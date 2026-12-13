@@ -114,11 +114,9 @@ std::uint64_t meterMicros = 0;
 
 std::size_t SideIndex(Side side) { return static_cast<std::size_t>(side); }
 
-Rank RankOf(Creature const* creature)
+Rank RankOfTemplateRank(std::uint32_t rank)
 {
-    if (creature->IsDungeonBoss())
-        return Rank::Boss;
-    switch (creature->GetCreatureTemplate()->rank)
+    switch (rank)
     {
         case CREATURE_ELITE_ELITE:
             return Rank::Elite;
@@ -130,6 +128,11 @@ Rank RankOf(Creature const* creature)
         default:
             return Rank::Normal;
     }
+}
+
+Rank RankOf(Creature const* creature)
+{
+    return creature->IsDungeonBoss() ? Rank::Boss : RankOfTemplateRank(creature->GetCreatureTemplate()->rank);
 }
 
 // Tuning value: the classes whose players fight with spells
@@ -1155,6 +1158,13 @@ AwarenessRules::HoldAct HoldOff(PlayerbotAI* botAI, bool left, std::uint32_t loo
 }
 
 std::uint32_t WorthHundredths(PlayerbotAI* botAI) { return static_cast<std::uint32_t>(WorthNow(botAI) * 100.0 + 0.5); }
+
+Rank RankOf(CreatureTemplate const* creatureTemplate)
+{
+    return creatureTemplate->HasFlagsExtra(CREATURE_FLAG_EXTRA_DUNGEON_BOSS)
+               ? Rank::Boss
+               : RankOfTemplateRank(creatureTemplate->rank);
+}
 
 bool CareStretch(PlayerbotAI* botAI)
 {
@@ -4153,8 +4163,8 @@ void JudgeLeave(PlayerbotAI* botAI)
     if (!store || !bot || !bot->IsAlive())
         return;
     store->leaveDue = false;
-    // The walk a death cut ends first, so the judgement reads no trip: Interrupted writes no Travel row and records
-    // no failed attempt, the Status row names why
+    // The walk a death cut ends first, so the judgement reads no trip: Interrupted records no failed attempt, and the
+    // Status row and the trip's abort row name why
     if (HeldTrip const* const walk = botAI->GetTravel().Trip(); walk && walk->tripId == store->droppedWalk)
     {
         StatusEnd::Note note;

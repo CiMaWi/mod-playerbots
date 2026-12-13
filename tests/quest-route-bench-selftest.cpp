@@ -12,7 +12,7 @@
 // over the given travel graph, as the planner job's.
 //   quest-route-bench-selftest <repo> <dbc> <graph> [--fixture <file> --states <file>] [--repeats N] [--seed S]
 //                              [--per-state <file>] [--switch <arm>]... [--tie <margin>] [--draw <margin>]...
-//                              [--bots N]
+//                              [--bots N] [--groups N]
 // <graph> is a folder of graph update files (TravelGraphSql::Load). Without --fixture and --states: a generated gather,
 // node rows over the given graph's nodes and generated logs (the manifest's run). The checks: the fixture's serializer
 // lists every member of its structs and reads back what it wrote; the plan is the same with and without a meter; a
@@ -52,7 +52,13 @@
 // node's, NodeZones). Per state and arm it prints the different first stops among the guids and the most taken one's
 // share; per arm the states split, the routes changed, the worth they have earned at the common time (the shorter of
 // the two routes' minutes) against the same guid's route without the draw, and the mean and worst microseconds per
-// route. Not a switch: the plain route and round 4's marks stay
+// route. Not a switch: the plain route and round 4's marks stay. groups-guilds WS2a: --groups N builds up to N quest
+// groups of 2 to 4 recorded states of one map, zone (the nearest graph node's, NodeZones), side and level band (a gap
+// of at most 4) by GroupRoute::Build, beside each member's own route: per group the shared route, each member's worth
+// per minute shared and alone, the far route's place, the build time per member beside the single build's, and the
+// stays counted twice (one quest's kill objective in two needs of different members), and (WS3a) the elite and group
+// quests the party's fight strength lists and those it is offered with their missing members. It also checks that a
+// group of one is the bot's own route on every state
 
 #include <algorithm>
 #include <array>
@@ -77,11 +83,13 @@
 
 #include "ClassQuestJoin.h"
 #include "GoalRoute.h"
+#include "GroupRoute.h"
 #include "NodeZones.h"
 #include "PlannerRouteCost.h"
 #include "PortalGateFiles.h"
 #include "QuestBenchFixture.h"
 #include "QuestExecRules.h"
+#include "QuestGroupRules.h"
 #include "QuestTakeFixture.h"
 #include "RouteRules.h"
 #include "TravelGraphSql.h"
@@ -1587,6 +1595,443 @@ bool ReadFile(std::filesystem::path const& path, std::string& bytes)
     bytes.assign(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
     return true;
 }
+// --- Groups (groups-guilds WS2a): quest groups from the recorded states
+
+constexpr std::size_t GROUP_LEVEL_GAP = 4;       // WS.3, WS.28: about the yellow band
+constexpr std::uint64_t TWIN_GUID = 1ull << 40;  // added to a state's guid for its twin
+constexpr float TWIN_TOLERANCE = 0.001f;         // a twin below its own rate by more is below
+constexpr std::size_t TWIN_ROWS = 6;             // the twins below alone printed with their routes
+
+struct GroupMemberData
+{
+    Snapshot bot;
+    Goals::Situation situation;
+    RouteContext context;
+    std::uint32_t zone{0};
+    // Its earnings per minute on its own route, as a group's plan projects them (a group of one), and the route's own
+    // worth per minute (the pull read anew after each stop, which ranks choices)
+    float aloneRate{0.0f};
+    float routeRate{0.0f};
+};
+
+struct Groups
+{
+    TravelGraph const& graph;
+    World const& world;
+    NodeZones const& zones;
+    GoalRoute::Depth depth;
+    int repeats;
+    std::size_t limit;
+
+    std::size_t built{0};
+    std::array<std::size_t, GroupRoute::MAX_MEMBERS + 1> bySize{};
+    std::size_t members{0};
+    std::size_t betterShared{0};
+    double sharedRate{0.0};
+    double aloneRate{0.0};
+    double groupMicros{0.0};
+    double singleMicros{0.0};
+    double groupWorst{0.0};
+    std::size_t mergedNeeds{0};
+    std::size_t shares{0};
+    // The one rule's verdicts (WS2b) on the groups built: recorded states hold no friendship
+    std::size_t stayers{0};
+    std::size_t wholeGroups{0};
+    std::size_t joiners{0};
+    std::size_t formable{0};
+    std::size_t killStops{0};
+    std::size_t doubledStops{0};
+    double stayMinutes{0.0};
+    double doubledMinutes{0.0};
+    std::size_t oneStates{0};
+    std::size_t oneDiffer{0};
+    std::size_t coverWrong{0};
+    std::size_t twinStates{0};
+    std::size_t twinBelow{0};
+    double twinShared{0.0};
+    double twinAlone{0.0};
+    std::vector<std::string> twinRows{};
+    std::vector<std::string> rows{};
+    std::vector<std::string> routes{};
+
+    std::uint32_t ZoneAt(std::uint32_t map, float x, float y, float z) const
+    {
+        std::vector<std::uint32_t> const nearest = graph.NearestNodes(map, x, y, z, 1);
+        return nearest.empty() ? 0 : zones.ZoneOf(nearest.front());
+    }
+
+    std::unique_ptr<GroupMemberData> Data(State const& state) const
+    {
+        auto data = std::make_unique<GroupMemberData>();
+        data->bot = state.bot;
+        TakeFixture::Answer(data->bot, world.index);
+        data->zone = ZoneAt(data->bot.position.map, data->bot.position.x, data->bot.position.y, data->bot.position.z);
+        Goals::Model const model = Goals::Prepare(data->bot, data->situation);
+        data->context.quests = &world.index;
+        data->context.weights = Goals::RouteWeightsFor(model);
+        data->context.deadly = [](Place const&, std::uint8_t, std::uint8_t) { return false; };
+        return data;
+    }
+
+    // The bot's own route and the mean microseconds of its builds
+    std::pair<Goals::RoutePlan, double> Alone(GroupMemberData const& data) const
+    {
+        NodeRoute::Search const search = NodeSearch(graph, data.bot.route, RouteCostInputs{});
+        std::pair<Goals::RoutePlan, double> out;
+        auto const started = std::chrono::steady_clock::now();
+        for (int r = 0; r < repeats; ++r)
+        {
+            NodeRoute::Meter meter;
+            out.first =
+                GoalRoute::Build(graph, world.nodes, search, data.bot, data.context, data.situation, {}, &meter, depth);
+        }
+        auto const took = std::chrono::steady_clock::now() - started;
+        out.second =
+            static_cast<double>(std::chrono::duration_cast<std::chrono::nanoseconds>(took).count()) / 1000.0 / repeats;
+        return out;
+    }
+
+    std::pair<GroupRoute::Plan, double> Together(std::vector<GroupMemberData const*> const& data, int times = 0) const
+    {
+        int const builds = times ? times : repeats;
+        std::vector<GroupRoute::Member> list;
+        for (GroupMemberData const* one : data)
+            list.push_back({&one->bot, &one->context, &one->situation,
+                            GroupRoute::MemberSearch(graph, one->bot.route, RouteCostInputs{}, data.size())});
+        std::pair<GroupRoute::Plan, double> out;
+        auto const started = std::chrono::steady_clock::now();
+        for (int r = 0; r < builds; ++r)
+        {
+            NodeRoute::Meter meter;
+            out.first = GroupRoute::Build(graph, world.nodes, list, depth, &meter);
+        }
+        auto const took = std::chrono::steady_clock::now() - started;
+        out.second =
+            static_cast<double>(std::chrono::duration_cast<std::chrono::nanoseconds>(took).count()) / 1000.0 / builds;
+        return out;
+    }
+
+    // Groups of one map, zone and side, by level: windows of 2, 3 and 4 distinct bots within the level gap
+    std::vector<std::vector<GroupMemberData const*>> Form(
+        std::vector<std::unique_ptr<GroupMemberData>> const& all) const
+    {
+        std::map<std::array<std::uint32_t, 3>, std::vector<GroupMemberData const*>> buckets;
+        for (auto const& data : all)
+            if (data->zone && data->bot.position.map != NORTHREND_MAP)
+                buckets[{data->bot.position.map, data->zone, data->bot.team}].push_back(data.get());
+        std::vector<std::vector<GroupMemberData const*>> groups;
+        std::size_t next = 2;
+        for (auto& [key, bucket] : buckets)
+        {
+            std::stable_sort(
+                bucket.begin(), bucket.end(), [](GroupMemberData const* a, GroupMemberData const* b)
+                { return a->bot.level != b->bot.level ? a->bot.level < b->bot.level : a->bot.bot < b->bot.bot; });
+            std::vector<bool> used(bucket.size(), false);
+            for (std::size_t first = 0; first < bucket.size(); ++first)
+            {
+                if (used[first])
+                    continue;
+                std::vector<GroupMemberData const*> group{bucket[first]};
+                std::vector<std::size_t> taken{first};
+                for (std::size_t i = first + 1; i < bucket.size() && group.size() < next; ++i)
+                {
+                    bool const same = std::any_of(group.begin(), group.end(), [&](GroupMemberData const* one)
+                                                  { return one->bot.bot == bucket[i]->bot.bot; });
+                    if (used[i] || same || bucket[i]->bot.level > bucket[first]->bot.level + GROUP_LEVEL_GAP)
+                        continue;
+                    group.push_back(bucket[i]);
+                    taken.push_back(i);
+                }
+                if (group.size() < 2)
+                    continue;
+                for (std::size_t const i : taken)
+                    used[i] = true;
+                groups.push_back(std::move(group));
+                next = next == GroupRoute::MAX_MEMBERS ? 2 : next + 1;
+            }
+        }
+        // spread over the buckets when there are more than asked for
+        if (groups.size() > limit)
+        {
+            std::vector<std::vector<GroupMemberData const*>> spread;
+            for (std::size_t i = 0; i < limit; ++i)
+                spread.push_back(std::move(groups[i * groups.size() / limit]));
+            return spread;
+        }
+        return groups;
+    }
+
+    void Doubled(GroupRoute::Plan const& plan)
+    {
+        for (QuestOrder const& order : plan.route.orders)
+        {
+            bool kill = false;
+            bool doubled = false;
+            for (std::size_t i = 0; i < order.expected.size(); ++i)
+            {
+                QuestOrderNeed const& need = order.expected[i];
+                if (!GroupRoute::Detail::IsKill(world.index, need, orderTeam))
+                    continue;
+                kill = true;
+                for (std::size_t j = i + 1; j < order.expected.size(); ++j)
+                {
+                    QuestOrderNeed const& other = order.expected[j];
+                    doubled = doubled || (other.quest == need.quest && other.objective == need.objective &&
+                                          !(other.members & need.members));
+                }
+            }
+            if (!kill)
+                continue;
+            ++killStops;
+            stayMinutes += order.pricedMinutes;
+            if (doubled)
+            {
+                ++doubledStops;
+                doubledMinutes += order.pricedMinutes;
+            }
+        }
+    }
+
+    std::uint8_t orderTeam{0};  // the side the group being read is of
+
+    static std::string StopsText(GroupRoute::MemberRoute const& route)
+    {
+        std::string out;
+        char number[32];
+        for (std::size_t s = 0; s < route.stops.size(); ++s)
+        {
+            std::snprintf(number, sizeof(number), "%s%.2f%s", s ? " " : "", route.stops[s],
+                          s < route.help.size() && route.help[s] ? "h" : "");
+            out += number;
+        }
+        return out;
+    }
+
+    static float MemberRate(GroupRoute::MemberRoute const& route)
+    {
+        return route.minutes > 0.0f ? route.worth / route.minutes : 0.0f;
+    }
+
+    // A state beside a copy of itself at its place (another guid, the same log and prices): each does what it would
+    // alone with shared kills, so each gets at least its own route's worth per minute
+    void Twins(std::vector<State> const& states, std::vector<std::unique_ptr<GroupMemberData>> const& all,
+               std::vector<Goals::RoutePlan> const& alones)
+    {
+        for (std::size_t i = 0; i < states.size(); ++i)
+        {
+            if (all[i]->bot.position.map == NORTHREND_MAP)
+                continue;
+            State copy = states[i];
+            copy.bot.bot += TWIN_GUID;
+            std::unique_ptr<GroupMemberData> const twin = Data(copy);
+            GroupRoute::Plan const plan = Together({all[i].get(), twin.get()}, 1).first;
+            if (plan.members.size() != 2)
+                continue;
+            ++twinStates;
+            float const own = all[i]->aloneRate;
+            bool below = false;
+            for (GroupRoute::MemberShare const& share : plan.members)
+            {
+                float const mine = MemberRate(share.route);
+                twinShared += mine;
+                twinAlone += own;
+                below = below || mine < own * (1.0f - TWIN_TOLERANCE);
+            }
+            if (!below)
+                continue;
+            ++twinBelow;
+            if (twinRows.size() >= TWIN_ROWS * 4)
+                continue;
+            char text[160];
+            std::snprintf(text, sizeof(text), "twin of bot %llu level %u: shared %.3f/min and %.3f/min, alone %.3f/min",
+                          static_cast<unsigned long long>(all[i]->bot.bot), static_cast<unsigned>(all[i]->bot.level),
+                          MemberRate(plan.members[0].route), MemberRate(plan.members[1].route), own);
+            twinRows.push_back(text);
+            twinRows.push_back("  shared: " + PlanColumns(plan.route));
+            twinRows.push_back("  member stops: " + StopsText(plan.members[0].route) + " | " +
+                               StopsText(plan.members[1].route));
+            twinRows.push_back("  alone:  " + PlanColumns(alones[i]));
+        }
+    }
+
+    std::string FarPlace(Goals::RoutePlan const& route) const
+    {
+        Goals::RoutePlan const* best = nullptr;
+        for (Goals::RoutePlan const& far : route.farRoutes)
+            if (!far.orders.empty() && (!best || RouteRate(far) > RouteRate(*best)))
+                best = &far;
+        if (!best)
+            return "-";
+        QuestOrder const& order = best->orders.front();
+        std::uint32_t const zone = order.mapId == NORTHREND_MAP ? 0 : ZoneAt(order.mapId, order.x, order.y, order.z);
+        char text[96];
+        std::snprintf(text, sizeof(text), "node %u map %u zone %u walk %.1f min, %.3f/min",
+                      order.mapId == NORTHREND_MAP ? 0 : order.node, order.mapId, zone, order.walkMinutes,
+                      RouteRate(*best));
+        return text;
+    }
+
+    void Run(std::vector<State> const& states)
+    {
+        std::vector<std::unique_ptr<GroupMemberData>> all;
+        for (State const& state : states)
+            all.push_back(Data(state));
+        // A group of one is the bot's own route, on every recorded state
+        std::vector<Goals::RoutePlan> alones;
+        for (auto const& data : all)
+        {
+            ++oneStates;
+            alones.push_back(Alone(*data).first);
+            GroupRoute::Plan const one = Together({data.get()}).first;
+            oneDiffer += Canon(one.route) == Canon(alones.back()) ? 0 : 1;
+            data->aloneRate = one.members.size() == 1 ? MemberRate(one.members.front().route) : 0.0f;
+            data->routeRate = RouteRate(alones.back());
+        }
+        Twins(states, all, alones);
+        for (std::vector<GroupMemberData const*> const& group : Form(all))
+        {
+            auto const [plan, micros] = Together(group);
+            if (plan.members.size() != group.size())
+                continue;
+            ++built;
+            ++bySize[group.size()];
+            mergedNeeds += plan.mergedNeeds;
+            orderTeam = group.front()->bot.team;
+            Doubled(plan);
+            groupMicros += micros;
+            double const perMember = micros / static_cast<double>(group.size());
+            groupWorst = std::max(groupWorst, perMember);
+            float const together = RouteRate(plan.route);
+            char text[256];
+            std::snprintf(text, sizeof(text),
+                          "group %zu: map %u zone %u side %u size %zu, %zu stops %.2f quests in %.1f min (%.3f/min), "
+                          "merged needs %zu, build %.0f us per member",
+                          built, group.front()->bot.position.map, group.front()->zone,
+                          static_cast<unsigned>(group.front()->bot.team), group.size(), plan.route.orders.size(),
+                          plan.route.worth, plan.route.minutes, together, plan.mergedNeeds, perMember);
+            rows.push_back(text);
+            // WS3a: the elite and group quests the party's fight strength lists, and those offered with their slots
+            std::string elite = "  elite listed:";
+            for (std::uint32_t const quest : plan.eliteListed)
+                elite += " " + std::to_string(quest);
+            elite += plan.eliteListed.empty() ? " none; offered:" : "; offered:";
+            for (Goals::EliteOffer const& offer : plan.route.eliteOffers)
+                elite += " " + std::to_string(offer.quest) + " (" + std::to_string(offer.slots) + " slots)";
+            rows.push_back(elite + (plan.route.eliteOffers.empty() ? " none" : ""));
+            double singles = 0.0;
+            std::vector<QuestGroupRules::Member> verdicts;
+            for (std::size_t m = 0; m < group.size(); ++m)
+            {
+                GroupRoute::MemberShare const& share = plan.members[m];
+                auto const [alone, aloneMicros] = Alone(*group[m]);
+                singles += aloneMicros;
+                singleMicros += aloneMicros;
+                ++members;
+                shares += share.shares.size();
+                coverWrong += share.route.orders.size() == plan.route.orders.size() ? 0 : 1;
+                float const mine = share.route.minutes > 0.0f ? share.route.worth / share.route.minutes : 0.0f;
+                float const own = group[m]->aloneRate;
+                sharedRate += mine;
+                aloneRate += own;
+                betterShared += mine > own ? 1 : 0;
+                std::size_t const helps =
+                    static_cast<std::size_t>(std::count(share.route.help.begin(), share.route.help.end(), true));
+                std::snprintf(text, sizeof(text),
+                              "  bot %llu level %u: shared %.3f/min (%zu help stops), alone %.3f/min (%zu stops, route "
+                              "%.3f/min), %zu shares",
+                              static_cast<unsigned long long>(group[m]->bot.bot),
+                              static_cast<unsigned>(group[m]->bot.level), mine, helps, own, alone.orders.size(),
+                              group[m]->routeRate, share.shares.size());
+                rows.push_back(text);
+                rows.push_back("    stops " + StopsText(share.route) + "; alone " + PlanColumns(alone));
+                verdicts.push_back({{share.route.worth, share.route.minutes},
+                                    {own, 1.0f},
+                                    group[m]->bot.level,
+                                    0,
+                                    group[m]->bot.traits
+                                        ? TraitRules::Unit(*group[m]->bot.traits, TraitRules::Trait::Sociability)
+                                        : 0.0f});
+            }
+            Verdicts(verdicts);
+            std::snprintf(text, sizeof(text),
+                          "  single build %.0f us per member; far: ", singles / static_cast<double>(group.size()));
+            rows.push_back(text + FarPlace(plan.route));
+            routes.push_back("route " + std::to_string(built) + ": " + PlanColumns(plan.route));
+        }
+    }
+
+    // Per member: its stay test, and the answer had it been the one to join the others
+    void Verdicts(std::vector<QuestGroupRules::Member> const& group)
+    {
+        QuestGroupRules::Tuning const tuning;
+        std::string line = "  verdicts:";
+        std::size_t stay = 0;
+        std::size_t join = 0;
+        for (std::size_t m = 0; m < group.size(); ++m)
+        {
+            std::vector<QuestGroupRules::Member> others = group;
+            others.erase(others.begin() + static_cast<std::ptrdiff_t>(m));
+            bool const stays = QuestGroupRules::Stays(group[m], tuning);
+            QuestGroupRules::Answer const answer = QuestGroupRules::Join(group[m], false, others, tuning);
+            stay += stays ? 1 : 0;
+            join += answer == QuestGroupRules::Answer::Join ? 1 : 0;
+            line += std::string(m ? " |" : "") + (stays ? " stays" : " leaves (rate)") + ", as newcomer " +
+                    QuestGroupRules::Word(answer);
+        }
+        stayers += stay;
+        wholeGroups += stay == group.size() ? 1 : 0;
+        joiners += join;
+        formable += join ? 1 : 0;
+        rows.push_back(line);
+    }
+
+    void Print() const
+    {
+        std::size_t const sharable = static_cast<std::size_t>(
+            std::count_if(world.index.quests.begin(), world.index.quests.end(),
+                          [](QuestRecord const& quest) { return (quest.flags & QuestFlag::SHAREABLE) != 0; }));
+        std::printf(
+            "\ngroups: %zu (of 2: %zu, of 3: %zu, of 4: %zu); quests in the index with the shareable bit %zu%s\n",
+            built, bySize[2], bySize[3], bySize[4], sharable,
+            sharable ? "" : " (a fixture older than the bit: no share takes)");
+        for (std::string const& line : rows)
+            std::printf("%s\n", line.c_str());
+        for (std::string const& line : routes)
+            std::printf("%s\n", line.c_str());
+        double const count = static_cast<double>(std::max<std::size_t>(members, 1));
+        double const groupCount = static_cast<double>(std::max<std::size_t>(built, 1));
+        std::printf(
+            "groups: %zu members, earned per minute %.3f shared against %.3f alone (mean), %zu better shared; %zu "
+            "needs merged, %zu shares\n",
+            members, sharedRate / count, aloneRate / count, betterShared, mergedNeeds, shares);
+        std::printf(
+            "groups: verdicts: %zu of %zu members stay, %zu of %zu groups hold every member; %zu members join the "
+            "others, %zu groups form by such a join\n",
+            stayers, members, wholeGroups, built, joiners, formable);
+        std::printf("groups: build %.0f us per member mean (%.0f worst), single build %.0f us; %.0f us per group\n",
+                    groupMicros / count, groupWorst, singleMicros / count, groupMicros / groupCount);
+        std::printf(
+            "groups: stays counted twice (one kill objective in two needs of different members) on %zu of %zu kill "
+            "stops, %.1f of %.1f priced minutes\n",
+            doubledStops, killStops, doubledMinutes, stayMinutes);
+        std::printf("groups: a group of one against the bot's own route: %zu of %zu states differ\n", oneDiffer,
+                    oneStates);
+        std::printf(
+            "groups: twins (a state beside a copy of itself): %zu of %zu below alone; earned per minute %.3f "
+            "shared against %.3f alone (mean)\n",
+            twinBelow, twinStates, twinShared / std::max(1.0, 2.0 * twinStates),
+            twinAlone / std::max(1.0, 2.0 * twinStates));
+        for (std::string const& line : twinRows)
+            std::printf("%s\n", line.c_str());
+    }
+
+    void Checks() const
+    {
+        Check(oneDiffer == 0 && oneStates > 0, "a group of one is the bot's own route on every state");
+        Check(coverWrong == 0, "every member's projection covers every stop");
+    }
+};
+
 }  // namespace
 
 int main(int argc, char** argv)
@@ -1595,7 +2040,8 @@ int main(int argc, char** argv)
     {
         std::printf(
             "usage: quest-route-bench-selftest <repo> <dbc> <graph> [--fixture <file> --states <file>] "
-            "[--repeats N] [--seed S] [--per-state <file>] [--far N] [--gates <dir>] [--draw M]... [--bots N]\n");
+            "[--repeats N] [--seed S] [--per-state <file>] [--far N] [--gates <dir>] [--draw M]... [--bots N] "
+            "[--groups N]\n");
         return 2;
     }
     std::filesystem::path const root = argv[1];
@@ -1611,6 +2057,7 @@ int main(int argc, char** argv)
     std::vector<float> drawMargins;
     std::vector<std::string> drawNames;
     std::size_t drawBots = DRAW_BOTS;
+    std::size_t groupLimit = 0;
     for (int i = 4; i + 1 < argc; i += 2)
     {
         std::string const option = argv[i];
@@ -1659,6 +2106,8 @@ int main(int argc, char** argv)
         }
         else if (option == "--bots")
             drawBots = static_cast<std::size_t>(std::max(1, std::atoi(argv[i + 1])));
+        else if (option == "--groups")
+            groupLimit = static_cast<std::size_t>(std::max(0, std::atoi(argv[i + 1])));
     }
     if (fixturePath.empty() != statesPath.empty())
     {
@@ -1776,9 +2225,10 @@ int main(int argc, char** argv)
     Bench bench{graph, world, repeats ? repeats : (real ? FIXTURE_REPEATS : GENERATED_REPEATS)};
     bench.switches = switches;
     std::optional<NodeZones> zones;
+    if (!drawMargins.empty() || groupLimit)
+        zones = NodeZones::Build(graph, world.nodes, world.index);
     if (!drawMargins.empty())
     {
-        zones = NodeZones::Build(graph, world.nodes, world.index);
         NodeZoneStats const& zoneStats = zones->Stats();
         std::printf("draw: node zones of %u nodes: %u from their quest places, %u from the nearest, %u without\n",
                     zoneStats.nodes, zoneStats.fromPlaces, zoneStats.fromNearest, zoneStats.without);
@@ -1795,6 +2245,15 @@ int main(int argc, char** argv)
     bench.PrintFar();
     bench.PrintDraws();
     bench.Checks();
+    if (groupLimit)
+    {
+        Groups groups{
+            graph,     world, *zones, switches.depth, repeats ? repeats : (real ? FIXTURE_REPEATS : GENERATED_REPEATS),
+            groupLimit};
+        groups.Run(states);
+        groups.Print();
+        groups.Checks();
+    }
     if (!perStatePath.empty())
     {
         std::ofstream out(perStatePath, std::ios::binary);

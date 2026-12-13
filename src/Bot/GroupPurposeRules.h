@@ -24,15 +24,17 @@
 // keeps (one per asker, one per group id); the selftest group-purpose-selftest.cpp compiles it.
 namespace GroupPurposeRules
 {
-// Append only: the number is stored (playerbots_group_purpose.kind). 1 is groups and guilds' Questing, not on this
-// branch yet: its word stays empty, so no console line names it and no stored row of it is admitted. Later plans add
-// EliteQuest, Raid, GuildEvent
+// Append only: the number is stored (playerbots_group_purpose.kind). Later plans add Raid, GuildEvent
 enum class Kind : uint8_t
 {
-    Meet = 0,    // be at a place together; ends when all are there
-    Dungeon = 2  // a dungeon run (dungeons WD5c): goes on past Ready, its run's end ends it
+    Meet = 0,        // be at a place together; ends when all are there
+    Questing = 1,    // quest together (WS13a, plan section 3.9): a party, at Ready at once, no deadline; done at fewer
+                     // than two members
+    Dungeon = 2,     // a dungeon run (dungeons WD5c): goes on past Ready, its run's end ends it
+    EliteQuest = 3,  // recruit what an elite quest lacks (WS3b, section 3.9 point 8): a lone bot's request, or its
+                     // questing group's purpose reopened; goes on as Questing at Ready
 };
-constexpr std::array<std::string_view, 3> KIND_WORDS = {"meet", "", "dungeon"};
+constexpr std::array<std::string_view, 4> KIND_WORDS = {"meet", "questing", "dungeon", "elite"};
 
 // Stored as the number (playerbots_group_purpose.state)
 enum class State : uint8_t
@@ -71,7 +73,7 @@ struct Purpose
     float y = 0.0f;
     float z = 0.0f;
     State state = State::Assembling;
-    uint32_t deadline = 0;  // absolute unix seconds (game time; lab-clock shifts it); never 0 while live
+    uint32_t deadline = 0;  // absolute unix seconds (game time; lab-clock shifts it); 0 only for a kind without one
     EndReason reason = EndReason::None;
     uint8_t step = 0;   // an assembly's current step while live; at a Failed end the failed one (failed:<step>)
     std::string needs;  // an assembly's needs (section 3.5), empty in WS10
@@ -122,6 +124,38 @@ inline bool IsLegalMove(State from, State to)
 
 // The kind's owner takes over at Ready; a Meet is done there
 inline bool EndsAtReady(Kind kind) { return kind == Kind::Meet; }
+// The kind a purpose goes on as once assembly hands it over at Ready (WS3b): an elite request's party quests on; the
+// others keep theirs
+inline Kind AfterReady(Kind kind) { return kind == Kind::EliteQuest ? Kind::Questing : kind; }
+// A questing group's purpose, or an elite request that quests on after it: its group is the questing board's and
+// outlives the request
+inline bool QuestingParty(Kind kind) { return AfterReady(kind) == Kind::Questing; }
+// A Ready purpose of `from` may take a request of `to` (WS3b): a questing group asks for an elite quest's helpers
+// through its own purpose, which assembles again and comes back at Ready
+inline bool ReopensAs(Kind from, Kind to) { return from == Kind::Questing && to != from && AfterReady(to) == from; }
+
+// A kind with assembly seeks and gathers its members; one without (Questing) is set for a party that exists, at Ready
+// at once: its owner takes over from the start
+inline bool Assembles(Kind kind) { return kind != Kind::Questing; }
+// A kind with no deadline stores 0 (WS13a: Questing ends by its members, never by time; lab-clock shifts only
+// deadlines above 0)
+inline bool HasDeadline(Kind kind) { return kind != Kind::Questing; }
+// A kind whose members plan as bots alone, every option and every errand (WS13a, WS.33); the others keep their members
+// to Join and the sick wait while they live
+inline bool MembersPlayFree(Kind kind) { return kind == Kind::Questing; }
+// The group is gone (the core disbands it when one member would remain): a kind that ends at fewer than two members is
+// done there, the others are cancelled
+inline EndReason DisbandReason(Kind kind) { return kind == Kind::Questing ? EndReason::Done : EndReason::Cancelled; }
+
+// A purpose set for a party that exists is on its way, at Ready for a kind without assembly; one set for a lone bot
+// seeks members first
+inline State InitialState(uint32_t group, Kind kind = Kind::Meet)
+{
+    if (!Assembles(kind))
+        return State::Ready;
+
+    return group ? State::Gathering : State::Assembling;
+}
 
 // Dungeons WD5f: a Ready dungeon purpose holds its party at the meeting place until it sets out (DungeonWish::SetsOut).
 // The step tells them apart, stored and published like an assembly's step, which the hand-over clears. A handed-over
@@ -287,8 +321,8 @@ inline bool AllInside(uint32_t group, uint32_t dungeonMap, std::vector<MemberPla
     return instance != 0;
 }
 
-// A purpose set for a party that exists is on its way; one set for a lone bot seeks members first
-inline State InitialState(uint32_t group) { return group ? State::Gathering : State::Assembling; }
+// The book's deadline rule: a kind with a deadline never stores 0, one without always does
+inline bool DeadlineFits(Purpose const& purpose) { return HasDeadline(purpose.kind) == (purpose.deadline != 0); }
 
 inline uint32_t SecondsLeft(Purpose const& purpose, uint32_t now)
 {
@@ -315,7 +349,8 @@ inline int64_t EndCode(EndReason reason, uint8_t step)
 }
 
 // The live purposes: at most one per asker and one per group id (0, no group yet, is shared). Every record in the
-// book is live (not Ended) and has a deadline; End takes a record out, so nothing can end it twice. One owner, the
+// book is live (not Ended) and has a deadline unless its kind has none; a kind without assembly holds a group and is
+// Ready. End takes a record out, so nothing can end it twice. One owner, the
 // world thread's manager; no lock.
 class Book
 {
@@ -325,8 +360,8 @@ public:
         Ok,
         AskerBusy,   // the asker has a live purpose
         GroupBusy,   // the group has a live purpose
-        NoDeadline,  // deadline 0, or not after now on a set
-        Invalid      // an unknown kind, or an Ended state
+        NoDeadline,  // deadline 0 (or not after now on a set) for a kind with one, not 0 for a kind without
+        Invalid      // an unknown kind, an Ended state, or a kind without assembly that is not a Ready party
     };
 
     // A stored row at startup: no time check (an overdue one ends at the first pass)
@@ -335,7 +370,9 @@ public:
         if (!ValidKind(static_cast<uint8_t>(purpose.kind)) || purpose.state == State::Ended ||
             static_cast<uint8_t>(purpose.state) >= STATE_WORDS.size())
             return Result::Invalid;
-        if (!purpose.deadline)
+        if (!Assembles(purpose.kind) && (!purpose.group || purpose.state != State::Ready))
+            return Result::Invalid;
+        if (!DeadlineFits(purpose))
             return Result::NoDeadline;
         if (_byAsker.count(purpose.asker))
             return Result::AskerBusy;
@@ -351,10 +388,10 @@ public:
         return Result::Ok;
     }
 
-    // A new purpose: its deadline must lie after now
+    // A new purpose: its deadline must lie after now (a kind without one has none)
     Result Set(Purpose const& purpose, uint32_t now)
     {
-        if (purpose.deadline <= now)
+        if (HasDeadline(purpose.kind) && purpose.deadline <= now)
             return Result::NoDeadline;
 
         return Admit(purpose);
@@ -369,6 +406,66 @@ public:
 
         it->second.state = to;
         return true;
+    }
+
+    // A questing group asks for what an elite quest lacks (WS3b): its Ready purpose takes the request's kind, meeting
+    // place, target, deadline, needs and step and assembles again; its asker and group stay. False when the asker
+    // has none, it is not Ready, the kinds do not reopen (ReopensAs) or the deadline does not fit the new kind
+    bool Reopen(uint32_t asker, Purpose const& request, uint32_t now)
+    {
+        auto const it = _byAsker.find(asker);
+        if (it == _byAsker.end() || it->second.state != State::Ready || !ReopensAs(it->second.kind, request.kind) ||
+            (HasDeadline(request.kind) ? request.deadline <= now : request.deadline != 0))
+            return false;
+
+        Purpose& reopened = it->second;
+        reopened.kind = request.kind;
+        reopened.map = request.map;
+        reopened.x = request.x;
+        reopened.y = request.y;
+        reopened.z = request.z;
+        reopened.target = request.target;
+        reopened.deadline = request.deadline;
+        reopened.needs = request.needs;
+        reopened.step = request.step;
+        reopened.state = State::Assembling;
+        return true;
+    }
+
+    // Assembly hands a Ready purpose of a kind that goes on to the kind's owner (dungeons WD5c, WS3b): it takes the
+    // kind it goes on as (AfterReady), its needs and step are cleared, so a restart loads no request for it, and its
+    // deadline becomes the owner's (0 for a kind without one). False when the asker has none, it is not Ready, its
+    // kind ends at Ready or has no assembly (nothing to hand over), the deadline does not fit, or the next kind has
+    // no assembly and the purpose no group
+    bool HandOver(uint32_t asker, uint32_t deadline, uint32_t now)
+    {
+        auto const it = _byAsker.find(asker);
+        if (it == _byAsker.end() || it->second.state != State::Ready || EndsAtReady(it->second.kind) ||
+            !Assembles(it->second.kind))
+            return false;
+        Kind const next = AfterReady(it->second.kind);
+        if ((HasDeadline(next) ? deadline <= now : deadline != 0) || (!Assembles(next) && !it->second.group))
+            return false;
+
+        it->second.kind = next;
+        it->second.needs.clear();
+        it->second.step = 0;
+        it->second.deadline = deadline;
+        return true;
+    }
+
+    // An elite request that ended before Ready while its purpose holds a group (WS3b): the party goes on as it would
+    // at Ready (Questing, no needs, no deadline); the request's end is assembly's. False when the asker has none, its
+    // kind does not change at Ready into one without assembly, or it holds no group
+    bool Return(uint32_t asker)
+    {
+        auto const it = _byAsker.find(asker);
+        if (it == _byAsker.end() || !it->second.group || EndsAtReady(it->second.kind) ||
+            AfterReady(it->second.kind) == it->second.kind || Assembles(AfterReady(it->second.kind)))
+            return false;
+
+        it->second.state = State::Ready;
+        return HandOver(asker, 0, 0);
     }
 
     // Assembly found the group of a group-0 purpose; refused when the group has one or the purpose a group already
@@ -396,6 +493,24 @@ public:
         return true;
     }
 
+    // Groups and guilds WS13c: the asker of a questing group left it while the group lives on, so the purpose passes
+    // to another member (the one who left is free again, the group keeps its purpose). False when the asker has none
+    // or `to` has a live purpose of its own
+    bool Reseat(uint32_t asker, uint32_t to)
+    {
+        auto const it = _byAsker.find(asker);
+        if (it == _byAsker.end() || !to || to == asker || _byAsker.count(to))
+            return false;
+
+        Purpose moved = std::move(it->second);
+        _byAsker.erase(it);
+        moved.asker = to;
+        if (moved.group)
+            _askerOfGroup[moved.group] = to;
+        _byAsker.emplace(to, std::move(moved));
+        return true;
+    }
+
     // Assembly's needs and current step of a live purpose (WS12b); false when the asker has none
     bool SetNeeds(uint32_t asker, std::string const& needs, uint8_t step)
     {
@@ -405,21 +520,6 @@ public:
 
         it->second.needs = needs;
         it->second.step = step;
-        return true;
-    }
-
-    // Assembly hands a Ready purpose of a kind that goes on to the kind's owner (dungeons WD5c): its needs and step
-    // are cleared, so a restart loads no request for it, and its deadline becomes the owner's. False when the asker
-    // has none, it is not Ready, its kind ends at Ready, or the deadline does not lie after now
-    bool HandOver(uint32_t asker, uint32_t deadline, uint32_t now)
-    {
-        auto const it = _byAsker.find(asker);
-        if (it == _byAsker.end() || it->second.state != State::Ready || EndsAtReady(it->second.kind) || deadline <= now)
-            return false;
-
-        it->second.needs.clear();
-        it->second.step = 0;
-        it->second.deadline = deadline;
         return true;
     }
 
@@ -499,12 +599,12 @@ public:
         return it == _askerOfGroup.end() ? nullptr : ByAsker(it->second);
     }
 
-    // The askers whose deadline has come (deadline <= now), in asker order
+    // The askers whose deadline has come (deadline <= now; none without a deadline), in asker order
     std::vector<uint32_t> Due(uint32_t now) const
     {
         std::vector<uint32_t> due;
         for (auto const& [asker, purpose] : _byAsker)
-            if (purpose.deadline <= now)
+            if (purpose.deadline && purpose.deadline <= now)
                 due.push_back(asker);
 
         std::sort(due.begin(), due.end());
@@ -525,13 +625,15 @@ public:
 
     size_t Size() const { return _byAsker.size(); }
 
-    // The book's invariant: every record live with a deadline, keyed by its asker, one per group id both ways
+    // The book's invariant: every record live with its kind's deadline, keyed by its asker, one per group id both ways
     bool Holds() const
     {
         size_t grouped = 0;
         for (auto const& [asker, purpose] : _byAsker)
         {
-            if (purpose.asker != asker || purpose.state == State::Ended || !purpose.deadline)
+            if (purpose.asker != asker || purpose.state == State::Ended || !DeadlineFits(purpose))
+                return false;
+            if (!Assembles(purpose.kind) && (!purpose.group || purpose.state != State::Ready))
                 return false;
             if (purpose.group)
             {

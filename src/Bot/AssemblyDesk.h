@@ -38,8 +38,36 @@ struct WantOrder
     float y = 0.0f;
     float z = 0.0f;
     uint32_t seconds = 0;  // 0: the family's default deadline
-    uint32_t target = 0;   // the kind's target (a dungeon's catalogue id); 0: none
+    uint32_t target = 0;   // the kind's target (a dungeon's catalogue id, an elite request's quest id); 0: none
+    // An elite request's figures for its candidates (Request::worth, workMinutes); the console gives none
+    float worth = 0.0f;
+    float workMinutes = 0.0f;
 };
+
+// The steps an elite request uses (WS3b): friends, guild and earshot. The worth provider pays a stranger only within
+// earshot, so zone and city would offer only to bots that decline
+constexpr std::string_view ELITE_STEPS = "123";
+
+// An elite request for `slots` members of any role in the band minLevel..maxLevel, the quest its target, the meeting
+// place the asking bot's position, the family's deadline (WS3b; the planner's executor); a request ParseNeeds reads
+inline WantOrder EliteWant(uint32_t quest, uint32_t slots, uint8_t minLevel, uint8_t maxLevel, uint32_t map, float x,
+                           float y, float z)
+{
+    WantOrder order;
+    order.kind = Kind::EliteQuest;
+    order.target = quest;
+    order.map = map;
+    order.x = x;
+    order.y = y;
+    order.z = z;
+    order.needs = std::string(ELITE_STEPS) + ' ';
+    uint8_t const low = std::max<uint8_t>(minLevel, 1);
+    std::string const slot = std::string(1, ROLE_LETTERS[static_cast<uint8_t>(Role::Any)]) + std::to_string(low) + "-" +
+                             std::to_string(std::max(low, maxLevel));
+    for (uint32_t index = 0; index < slots && index < MAX_SLOTS; ++index)
+        order.needs += (index ? "," : "") + slot;
+    return order;
+}
 
 // Empty on success, else what is wrong
 inline std::string ParseWant(std::string_view text, WantOrder& order)
@@ -156,8 +184,8 @@ public:
         return ended;
     }
 
-    // A request handed over at Ready (HandsOver, dungeons WD5c): out of the desk without an end and not remembered;
-    // its purpose goes on. Nothing when the asker has none or its request does not hand over
+    // A request handed over at Ready (HandsOver, dungeons WD5c, WS3b): out of the desk without an end and not
+    // remembered; its purpose goes on. Nothing when the asker has none or its request does not hand over
     std::optional<Request> HandOver(uint32_t asker)
     {
         auto const it = _byAsker.find(asker);
@@ -244,8 +272,8 @@ private:
 // request the rules ended, which must reach Desk::Finish (the request is gone after it); Present(request) the asker and
 // members within the meeting radius now (a Gathering request, every GATHER_LOOK_SECONDS); Ready(asker) all stood there:
 // the purpose moves to Ready (a meet ends Done there, and its end finishes the request); HandOver(asker) a request at
-// Ready whose kind goes on (HandsOver, dungeons WD5c), which must reach Desk::HandOver: the purpose lives on without
-// it. Every way out schedules the request again, ends it or hands it over
+// Ready whose kind goes on (HandsOver, dungeons WD5c, WS3b), which must reach Desk::HandOver: the purpose lives on
+// without it. Every way out schedules the request again, ends it or hands it over
 template <typename Hooks>
 void LookAt(Desk& desk, uint32_t asker, uint32_t now, Tuning const& tuning, uint32_t holdSeconds, Hooks& hooks)
 {

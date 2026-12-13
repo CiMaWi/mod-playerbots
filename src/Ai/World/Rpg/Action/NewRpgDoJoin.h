@@ -23,7 +23,8 @@
 // while the purpose lives. The status ends by itself: passed over (the offer gone without a membership), the purpose
 // ended or Ready (a dungeon's without a catalogue dungeon once it set out), the group left, cannot_come, a failed trip
 // in (its typed end), or its deadline (PastDeadline: the step's end and a grace, once joined the purpose's deadline,
-// read again each tick, and the grace)
+// read again each tick, and the grace). WS3b: an asker's own elite request starts it too, before its want reached the
+// world thread (DoJoin::asking): it waits until its purpose assembles, else ends not_asked
 class NewRpgDoJoinAction : public NewRpgBaseAction
 {
 public:
@@ -34,6 +35,9 @@ public:
     static bool PastDeadline(PlayerbotAI* botAI);
     // The time the world thread has after the step's end to seat the takers and join them
     static constexpr uint32 JOIN_GRACE_SECONDS = 30;
+    // An asker's want (WS3b) reaches the world thread's next pass; past this its purpose never began (the want was
+    // refused, or its request ended at once with no candidate) and the wait ends
+    static constexpr uint32 ASK_GRACE_SECONDS = 10;
     // The walk to the meeting place ends this close to it, well inside the meeting radius (AssemblyRules::MEET_YARDS)
     static constexpr float MEET_REACH_YARDS = 5.0f;
     // A held member short of provisions walks this close to the meeting place, a vendor's spawn (dungeons WD5f):

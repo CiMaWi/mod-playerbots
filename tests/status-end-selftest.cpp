@@ -42,7 +42,7 @@ constexpr bool EXPECTED_CLEAN_UP[StatusEnd::STATUS_COUNT][StatusEnd::OUTCOME_COU
     {false, false, false, false, false, false, false, false, false},  // rest
     {false, false, false, false, false, false, false, false, false},  // outdoor PvP
     {false, false, false, false, false, false, false, false, false},  // do gather
-    {true, true, true, true, true, false, true, true, true},          // travel: gap T1 (Interrupted)
+    {true, true, true, true, true, true, true, true, true},           // travel: every end (PA101)
     {true, true, true, true, true, false, false, true, true},         // errands: gaps E1, E2 (Stuck cleans up: CS14d)
     {true, true, true, true, true, true, true, true, true},           // do fish: the weapon back at every end (WR16b)
     {false, false, false, false, false, false, false, false, false},  // do join (WS12c)
@@ -198,18 +198,18 @@ int main()
     counts.Check(!StatusEnd::CleansUp(StatusEnd::STATUS_ERRANDS, Outcome::Ordered), "ordered errand end",
                  "errands x order: no clean-up");
     // Change 3 for starts (CS14f): a chat order's start or a GM trip order over a running trip ends it as Ordered
-    // (the abort arm runs), where the Interrupted start before it ran none (gap T1)
+    // (the abort arm runs), and so does an Interrupted one (PA101: a trip never goes without its end row)
     counts.Check(StatusEnd::CleansUp(StatusEnd::STATUS_TRAVEL, Outcome::Ordered) &&
-                     !StatusEnd::CleansUp(StatusEnd::STATUS_TRAVEL, Outcome::Interrupted),
-                 "ordered start over a trip", "Start(order) over travel: the abort arm; Start(interrupted): none");
+                     StatusEnd::CleansUp(StatusEnd::STATUS_TRAVEL, Outcome::Interrupted),
+                 "ordered start over a trip", "Start(order) and Start(interrupted) over travel: the abort arm");
 
     // Change 2 for starts (CS14f): an errand or inn start ends a running status as Interrupted (no clean-up of
-    // errands or a trip: gaps E1, T1), a sick start as Sick (both clean up: one row errand_sick / abort:sick); the
-    // planner judges neither
+    // errands: gap E1; a trip ends with its row, PA101), a sick start as Sick (both clean up: one row errand_sick /
+    // abort:sick); the planner judges neither
     counts.Check(!StatusEnd::CleansUp(StatusEnd::STATUS_ERRANDS, Outcome::Interrupted) &&
-                     !StatusEnd::CleansUp(StatusEnd::STATUS_TRAVEL, Outcome::Interrupted) &&
+                     StatusEnd::CleansUp(StatusEnd::STATUS_TRAVEL, Outcome::Interrupted) &&
                      !StatusEnd::Judged(Outcome::Interrupted),
-                 "interrupting start", "errand or inn start: no clean-up, not judged");
+                 "interrupting start", "errand or inn start: no errand clean-up, a trip's end row, not judged");
     counts.Check(StatusEnd::CleansUp(StatusEnd::STATUS_ERRANDS, Outcome::Sick) &&
                      StatusEnd::CleansUp(StatusEnd::STATUS_TRAVEL, Outcome::Sick) && !StatusEnd::Judged(Outcome::Sick),
                  "sick start", "sick rest over errands or a trip: their clean-up, not judged");
@@ -223,7 +223,7 @@ int main()
             if (!StatusEnd::CleansUp(st, static_cast<Outcome>(o)))
                 ++falseCells;
     std::snprintf(detail, sizeof(detail), "%d false cells", falseCells);
-    counts.Check(falseCells == 3, "clean-up table gaps", detail);
+    counts.Check(falseCells == 2, "clean-up table gaps", detail);
 
     // WT64c: the errand status's deadline clock leaves out the time its trips ran, ended and held
     counts.Check(StatusEnd::NoTripMs(1200000, 0, 0) == 1200000, "errand clock: no trip, the status's age", "");

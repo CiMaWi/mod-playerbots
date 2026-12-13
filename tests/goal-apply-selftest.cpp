@@ -2204,6 +2204,7 @@ void KindEnds()
         {GoalKind::TravelElsewhere, STATUS_TRAVEL, false, true},  // the trip's end
         {GoalKind::Fish, STATUS_DO_FISH, false, true},            // the fishing trip's deadline
         {GoalKind::Join, STATUS_DO_JOIN, false, true},            // the join's deadline
+        {GoalKind::EliteQuest, STATUS_DO_JOIN, false, true},      // the asker's wait: the join's deadline (WS3b)
         {GoalKind::Dungeon, STATUS_DO_JOIN, false, true},         // the asker's join deadline (WD5e-ii)
     }};
     std::string wrong;

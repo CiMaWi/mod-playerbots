@@ -32,6 +32,7 @@
 #include "QuestExecRules.h"
 #include "QuestIndex.h"
 #include "QuestItemUse.h"
+#include "RpgMemos.h"
 #include "StatsWeightCalculator.h"
 #include "TestConstraints.h"
 #include "TestProbe.h"
@@ -122,6 +123,19 @@ bool NewRpgDoQuestAction::DoCompletedQuest(NewRpgInfo::DoQuest& data)
         ResetWalk(data);
         data.lastReachPOI = getMSTime();
         auto const [ender, object] = EnderAt(questId, data.place);
+        // The giver search may have passed this ender over from afar, where the bot had no way to it (pathing PA199c)
+        auto& skipped = botAI->rpgMemos.skippedQuestGivers;
+        bool dropped = false;
+        for (auto skip = skipped.begin(); skip != skipped.end();)
+            if (skip->first.GetEntry() == ender && skip->first.IsGameObject() == object)
+            {
+                skip = skipped.erase(skip);
+                dropped = true;
+            }
+            else
+                ++skip;
+        if (dropped)
+            context->GetValue<ObjectGuid>("new rpg quest giver")->Reset();
         Trace(bot, "place_reached", "ender", yards, questId,
               {{"place", static_cast<float>(data.place)},
                {"entry", static_cast<float>(ender)},

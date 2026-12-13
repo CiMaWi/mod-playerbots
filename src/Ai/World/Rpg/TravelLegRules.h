@@ -146,7 +146,15 @@ constexpr std::uint32_t RIDE_PERIODS = 2;  // periods aboard at most (a missed e
 constexpr float PERIOD_FACTOR = 2.0f;
 constexpr std::uint32_t MIN_PERIOD_MS = 30 * 1000;  // the period assumed before a scan read it is at least this
 // Stored crossings (WT70c, WT.53): plain tuning values (WT.40)
-constexpr float DOCK_REACH_YARDS = 1.0f;    // the bot stands on a row's dock point within this
+constexpr float DOCK_REACH_YARDS = 1.0f;  // the bot stands on a row's dock point within this
+// PA170 (design case 3): a follower poses at its bot master's boarding stop from this near (straight yards from the
+// stop's first boarding row's dock point; further away it follows or travels), and the bot leader counts a follower
+// at the dock within FOLLOWER_DOCK_YARDS of one of the stop's boarding rows' dock points
+constexpr float FOLLOWER_NEAR_YARDS = 100.0f;
+constexpr float FOLLOWER_DOCK_YARDS = 4.0f;
+// A player master's reach of a stop (PA170 design §5): within this of one of its dock points it is read as boarding
+// there (step 1), or, off its vessel at another stop, as having stepped off there (step 2)
+constexpr float PLAYER_STOP_YARDS = 15.0f;
 constexpr float DECK_REACH_YARDS = 0.5f;    // and, aboard, on its deck point (by its own offset on the vessel)
 constexpr float PLACE_RADIUS_YARDS = 6.0f;  // the place aboard is drawn this near the exit's deck point
 constexpr float OFF_DECK_YARDS = TravelLifecycle::DECK_MESH_YARDS;  // a deck move ended further off the mesh: off_deck
@@ -513,6 +521,8 @@ inline char const* TransportSource(TransportEvent event)
             return "left";
         case TransportEvent::StrandedHearth:
             return "stranded_hearth";
+        case TransportEvent::LetGo:
+            return "let_go";
     }
     return "?";
 }
@@ -532,7 +542,8 @@ struct Observation
     TransportSight transport;  // transport legs only
     std::uint64_t aboardGuid{0};
     bool membershipAvailable{true};
-    bool boardMotion{false};  // the bot's own boarding move onto the transport it is aboard has not reported yet
+    bool boardMotion{false};     // the bot's own boarding move onto the transport it is aboard has not reported yet
+    bool followersAtDock{true};  // PA170: the bot's near followers stand at its boarding stop's dock (FillFollowers)
     std::optional<TravelLifecycle::Outcome> passengerOutcome;
     std::uint32_t legMs{0};  // the leg clock (TravelProgress::State::LegMs): the time the bot could act on the leg
     // WT70c: the leg's two stop records (Leg::crossFrom, crossTo in the graph's crossing index; null without one) and,
@@ -558,6 +569,11 @@ enum class Verdict : std::uint8_t
     Drop,    // an answer to an older request: keep waiting
     Refresh  // the bot changed maps or the answer is too old: the route is asked again (Resubmit)
 };
+
+// Whether a route ask stops the bot's move first (pathing G541, INTERFACE 1: from its ask the trip owns the bot's
+// move): one the trip did not order would carry the bot past GOAL_YARDS from where it asked and the answer is refused
+// Moved. carried: the move is not the bot's to stop (a taxi, a transport, a fall, a jump or a knockback)
+constexpr bool AskStopsMove(bool moving, bool ownsMove, bool carried) { return moving && !ownsMove && !carried; }
 
 inline Verdict Judge(RouteWait const& wait, std::uint32_t answerId, std::uint32_t botMapId, std::uint32_t nowMs)
 {
@@ -953,6 +969,8 @@ void StartLeg(Trip& trip, std::uint32_t index, std::uint32_t nowMs, NodeAt const
     trip.attempted = false;
     trip.boardCombatMs = 0;
     trip.followersWoken = false;
+    trip.carHeld = false;
+    trip.carLetGo = false;
     trip.leaveAsked = 0;
     trip.joinAsked = 0;
     trip.shortcut = Shortcut::None;
@@ -1152,6 +1170,36 @@ inline bool HasTimeFor(Trip const& trip, TravelCrossing::Stop const& stop, Trave
 // or the other way (Leave). What the glue read this tick: the record of the stop the vessel stands at (StopStoodAt;
 // null under way or at a place without a record) and its index, the vessel's progress in its period, the bot's world
 // point and, aboard, its offset, and the passenger check's verdict on the issued crossing
+// A point near a stop (PA170): on its map, within FOLLOWER_NEAR_YARDS of its first boarding row's dock point
+inline bool NearStop(TravelCrossing::Stop const& stop, TravelRoute::Point const& at)
+{
+    if (!stop.boardCount || at.mapId != stop.mapId)
+        return false;
+    TravelCrossing::Spot const& dock = stop.board[0].dock;
+    return TravelRoute::Distance(at, TravelRoute::Point{stop.mapId, dock.x, dock.y, dock.z}) <= FOLLOWER_NEAR_YARDS;
+}
+
+// A point within `yards` of one of a stop's dock points of one direction's rows (PA170)
+inline bool NearStopRows(TravelCrossing::Stop const& stop, TravelRoute::Point const& at,
+                         TravelCrossing::Direction direction, float yards)
+{
+    if (at.mapId != stop.mapId)
+        return false;
+    for (TravelCrossing::Row const& row : stop.Rows(direction))
+    {
+        TravelRoute::Point const dock{stop.mapId, row.dock.x, row.dock.y, row.dock.z};
+        if (TravelRoute::Distance(at, dock) <= yards)
+            return true;
+    }
+    return false;
+}
+
+// A point at a stop's dock (PA170): within FOLLOWER_DOCK_YARDS of one of its boarding rows' dock points
+inline bool AtStopDock(TravelCrossing::Stop const& stop, TravelRoute::Point const& at)
+{
+    return NearStopRows(stop, at, TravelCrossing::Direction::Board, FOLLOWER_DOCK_YARDS);
+}
+
 struct FollowView
 {
     std::uint32_t nowMs{0};
@@ -1179,6 +1227,15 @@ struct FollowView
     std::uint32_t masterTo{TravelCrossing::NO_STOP};
     TravelCrossing::Stop const* owedStop{nullptr};
     TravelCrossing::Stop const* owedLeave{nullptr};
+    // PA170 (design case 3 rule 1): the bot and its bot master ashore, the stop is the one the master's transport leg
+    // boards at. posed: the vessel does not stand there (vessel 0), or the master has not started its crossing (it may
+    // let the car go): the bot walks to its row's dock point and waits there, crossing nothing. hold: the bot aboard
+    // and its master crossing onto the same vessel at the stop it stands at: the bot stays aboard
+    bool posed{false};
+    bool hold{false};
+    // Rule (b) step 2 (PA170): an owed ride with no exit named, the stop the vessel stands at while its master, off
+    // it, stands at that stop's leaving docks (the stop it stepped off at); NO_STOP: none seen
+    std::uint32_t masterOffAt{TravelCrossing::NO_STOP};
 };
 
 struct FollowDecision
@@ -1260,6 +1317,8 @@ inline std::optional<FollowDecision> FollowOwed(FollowCrossing& follow, FollowVi
         owed = {};
         return std::nullopt;
     }
+    if (owed.to == TravelCrossing::NO_STOP && view.masterOffAt != TravelCrossing::NO_STOP)
+        owed.to = view.masterOffAt;
     if (view.nowMs - owed.sinceMs >= owed.boundMs)
     {
         notes.push_back({TransportEvent::FollowTimeout, owed.entry, (view.nowMs - owed.sinceMs) / 1000});
@@ -1362,6 +1421,11 @@ inline FollowDecision FollowStep(FollowCrossing& follow, FollowView const& view,
         decision.act = FollowAct::Wait;
         return decision;
     }
+    if (view.hold)
+    {
+        decision.act = FollowAct::Wait;
+        return decision;
+    }
     if (!view.stop)
     {
         bool const aheadRefused = follow.aheadRefused && view.ahead;
@@ -1399,6 +1463,14 @@ inline FollowDecision FollowStep(FollowCrossing& follow, FollowView const& view,
             decision.act = FollowAct::Walk;
             return decision;
         }
+        if (view.posed)
+        {
+            // Posed at the master's boarding stop: a car without a window is timed from its arrival
+            if (!view.vessel)
+                follow.posedMs = 0;
+            decision.act = FollowAct::Wait;
+            return decision;
+        }
     }
     else
     {
@@ -1424,7 +1496,7 @@ inline FollowDecision FollowStep(FollowCrossing& follow, FollowView const& view,
 inline bool FollowDue(FollowCrossing const& follow, FollowView const& view)
 {
     // A ride owed, or one that starts now: the step runs, the follow move is not issued
-    if (follow.crossMs || follow.owed.vessel || OwedFrom(follow, view) != TravelCrossing::NO_STOP)
+    if (follow.crossMs || follow.owed.vessel || view.hold || OwedFrom(follow, view) != TravelCrossing::NO_STOP)
         return true;
     if (!view.stop)
         return FollowAhead(follow, view).act != FollowAct::None;
@@ -2032,7 +2104,23 @@ inline Decision StepTransport(Trip& trip, Observation const& seen)
             return {Act::Walk, dock, FailReason::None};
         }
         if (!ready)
+        {
+            // The car held for the followers has gone (its stand ran out): the next one is boarded whatever happens
+            if (trip.carHeld)
+            {
+                trip.carHeld = false;
+                trip.carLetGo = true;
+            }
             return {Act::Wait, dock, FailReason::None};
+        }
+        // PA170 (design case 3 rule 2): a near follower not at the dock yet: the bot lets this one car go
+        if (!seen.followersAtDock && !trip.carLetGo)
+        {
+            if (!trip.carHeld)
+                note(TransportEvent::LetGo, seconds(trip.waitSinceMs));
+            trip.carHeld = true;
+            return {Act::Wait, dock, FailReason::None};
+        }
         trip.departed = false;
         enter(Boarding::Board);
     }

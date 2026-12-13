@@ -135,6 +135,9 @@ constexpr Set FLIPPER = Set{1} << 44;
 // the fight lost trigger never fires: the bot stays in a fight its judgement says to leave (awareness AW17, the stay
 // arm of `aw-retreat`)
 constexpr Set NORETREAT = Set{1} << 45;
+// the bot's followers read none of its travel and its leader rule is off: it is followed as a player is (pathing PA170
+// design §8; bit 46, kept free for it on the main line)
+constexpr Set ASPLAYER = Set{1} << 46;
 // the scripted mover of `aw redirect` runs: the bot follows its course and nothing else acts on it (awareness-2 AS1;
 // bit 47: 46 is taken on the awareness branch)
 constexpr Set REDIRECT = Set{1} << 47;
@@ -151,6 +154,9 @@ constexpr Set QUICKORDER = Set{1} << 51;
 // flight begins held (awareness-2 AS12b, the cases of `fleeing held`; bit 52: 46 is another branch's)
 constexpr Set SLOW = Set{1} << 52;
 constexpr std::uint32_t SLOW_SPELL = 1715;
+// groups and guilds WS13c (WS.31): a case bot forms and joins a questing group by itself only under it; a bot with any
+// other constraint and without it neither asks nor is asked (QuestGroupBoard's forming; bit 53: 46 is another branch's)
+constexpr Set QGROUPS = Set{1} << 53;
 constexpr std::uint32_t SLOW_PLAN_MS = 40 * 1000;
 constexpr Set FLY_FAILS = FLYFAIL | FLYABORT;
 
@@ -246,6 +252,9 @@ constexpr Row ROWS[] = {
      "auction buy step (AuctionVisit.cpp BuyerAt, BuildResaleLines): the bot is a flipper; its kinds stay drawn"},
     {"noretreat", Kind::Other, NORETREAT,
      "fight lost trigger (awareness AW17): the bot does not retreat from a fight its judgement says to leave"},
+    {"asplayer", Kind::Other, ASPLAYER,
+     "follow rules (MasterBoardsAt, MasterLegOn, FillFollowers): followers read no travel of the bot and it waits for "
+     "none; it is followed as a player"},
     {"redirect", Kind::Other, REDIRECT,
      "scripted mover (AwarenessRedirect.cpp, awareness-2 AS1): `aw redirect` runs only under it; nothing to apply"},
     {"nodraw", Kind::Other, NODRAW,
@@ -259,6 +268,9 @@ constexpr Row ROWS[] = {
      "steering test source (Steering.cpp, awareness-2 AS5b): `aw steer` adds entries only under it; nothing to apply"},
     {"slow", Kind::Other, SLOW,
      "applied (TestConstraintStates.cpp, awareness-2 AS12b): a snare on the bot, renewed while it does not flee"},
+    {"qgroups", Kind::Other, QGROUPS,
+     "questing group forming (QuestGroupBoard Ask): a bot with other rows forms and joins a questing group only under "
+     "it; nothing to apply"},
 };
 
 constexpr Set BitsOf(Kind kind)
@@ -504,8 +516,14 @@ inline bool ActsOnItsOwn(Set set) { return !(set & PASSIVE); }
 inline bool FactoryMayRun(Set set) { return !(set & NOFACTORY); }
 // redirect, read by AwarenessRedirect::Update before a run starts and at each of its updates (nothing to apply or undo)
 inline bool Redirects(Set set) { return (set & REDIRECT) != 0; }
+// qgroups (groups and guilds WS13c, WS.31), read where a questing group is asked for or joined: a bot without
+// constraints forms freely, a test's bot only under qgroups (nothing to apply or undo)
+inline bool FormsQuestGroups(Set set) { return set == 0 || (set & QGROUPS) != 0; }
 // steer, read by the steering layer's test source when it takes a post and renews its entries (nothing to apply)
 inline bool Steers(Set set) { return (set & STEER) != 0; }
+// asplayer, read by the follow rules (LegReadableAI, FillFollowers): the bot is followed as a player (nothing to
+// apply)
+inline bool FollowedAsPlayer(Set set) { return (set & ASPLAYER) != 0; }
 
 // A state row's apply and undo on the bot (Target: Player on the server, a model in the selftest). Each is idempotent
 template <class Target>

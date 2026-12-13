@@ -5610,8 +5610,11 @@ void GoalRoutes(std::uint32_t seed)
         Goals::Ranked const ranked = Goals::Rank(bot, situation);
         std::string const text = GoalText(route, ranked);
 
-        // The same route from the needs as this test states them
-        Pricing const pricing{context.weights, context.unlockBonus, bot.level, bot.race, bot.cls, bot.upgrades};
+        // The same route from the needs as this test states them; an elite quest the bot's own fight strength holds
+        // against gives needs alone (groups and guilds WS3a)
+        Pricing pricing{context.weights, context.unlockBonus, bot.level, bot.race, bot.cls, bot.upgrades};
+        std::array<EliteQuest::Fighter, 1> const self{GoalRoute::FighterOf(bot)};
+        pricing.party = EliteQuest::FightStrength(self);
         std::vector<Need> const needs = Needs(r.index, r.log, bot.team, pricing, bot.groupSize);
         NodeRoute::Ask ask;
         ask.mapId = made.mapId;

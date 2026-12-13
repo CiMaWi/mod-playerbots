@@ -38,6 +38,7 @@
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
 #include "PlayerbotsDatabase.h"
+#include "QuestGroupBoard.h"
 #include "RandomPlayerbotMgr.h"
 #include "SharedDefines.h"
 #include "ThreadCheck.h"
@@ -83,6 +84,14 @@ void NoteVisits(uint32 groupId, uint32 dungeon)
         if (IsBot(member))
             DungeonVisits::Note(member, dungeon);
     }
+}
+
+// WS.27: a questing group loots free for all, so a member's tagged kill and its loot are open to every member (the
+// core stores group loot at a group's creation and after a restart)
+void LootFreeForAll(Group* group)
+{
+    group->SetLootMethod(FREE_FOR_ALL);
+    group->SendUpdate();
 }
 
 // The first word and the rest of a console line
@@ -221,8 +230,15 @@ void GroupPurposeMgr::Update(uint32 diff)
         // could inherit it (groups are loaded by now)
         _checkGroups = false;
         for (Purpose const* purpose : _book.All())
-            if (purpose->group && !sGroupMgr->GetGroupByGUID(purpose->group))
+        {
+            if (!purpose->group)
+                continue;
+            Group* const party = sGroupMgr->GetGroupByGUID(purpose->group);
+            if (!party)
                 askers.push_back(purpose->asker);
+            else if (purpose->kind == Kind::Questing)
+                LootFreeForAll(party);
+        }
         for (uint32 const asker : askers)
             EndPurpose(asker, EndReason::Cancelled, 0, false);
     }
@@ -262,8 +278,10 @@ std::string GroupPurposeMgr::Set(Player* asker, SetOrder const& order)
     purpose.x = order.x;
     purpose.y = order.y;
     purpose.z = order.z;
-    purpose.state = InitialState(group);
-    purpose.deadline = now + order.seconds;
+    purpose.state = InitialState(group, order.kind);
+    // A kind without a deadline (WS13a: Questing) stores none, whatever the order's seconds
+    uint32 const seconds = HasDeadline(order.kind) ? order.seconds : 0;
+    purpose.deadline = seconds ? now + seconds : 0;
     purpose.target = order.target;
     purpose.needs = order.needs;
     purpose.step = order.step;
@@ -283,10 +301,10 @@ std::string GroupPurposeMgr::Set(Player* asker, SetOrder const& order)
 
     Save(purpose);
     Publish();
-    Emit(purpose, "set", order.seconds);
+    Emit(purpose, "set", seconds);
     RebuildMembers(group);
     LOG_INFO("playerbots", "Group purpose: {} set {} for group {} ({}), {} s", asker->GetName(), KindWord(order.kind),
-             group, StateWord(purpose.state), order.seconds);
+             group, StateWord(purpose.state), seconds);
     return "";
 }
 
@@ -325,14 +343,45 @@ bool GroupPurposeMgr::HandOver(uint32 asker, uint32 seconds)
 {
     PLAYERBOT_CHECK_WORLD_THREAD("GroupPurposeMgr::HandOver");
     uint32 const now = Now();
-    if (!seconds || !_book.HandOver(asker, now + seconds, now))
+    if (!_book.HandOver(asker, seconds ? now + seconds : 0, now))
         return false;
 
     Purpose const& purpose = *_book.ByAsker(asker);
     Save(purpose);
     Publish();
-    LOG_INFO("playerbots", "Group purpose: {} of {} (group {}) goes on past ready, {} s to its deadline",
-             KindWord(purpose.kind), NameOf(asker), purpose.group, seconds);
+    // WS3b: an elite party goes on as a questing group
+    if (purpose.kind == Kind::Questing)
+        if (Group* group = sGroupMgr->GetGroupByGUID(purpose.group))
+            LootFreeForAll(group);
+    LOG_INFO("playerbots", "Group purpose: {} (group {}) goes on past ready as {}, {} s to its deadline", NameOf(asker),
+             purpose.group, KindWord(purpose.kind), seconds);
+    return true;
+}
+
+bool GroupPurposeMgr::Reopen(uint32 asker, SetOrder const& order)
+{
+    PLAYERBOT_CHECK_WORLD_THREAD("GroupPurposeMgr::Reopen");
+    Drain();
+    uint32 const now = Now();
+    Purpose request;
+    request.kind = order.kind;
+    request.map = order.map;
+    request.x = order.x;
+    request.y = order.y;
+    request.z = order.z;
+    request.target = order.target;
+    request.deadline = HasDeadline(order.kind) && order.seconds ? now + order.seconds : 0;
+    request.needs = order.needs;
+    request.step = order.step;
+    if (!_book.Reopen(asker, request, now))
+        return false;
+
+    Purpose const purpose = *_book.ByAsker(asker);
+    Save(purpose);
+    Publish();
+    Emit(purpose, StateWord(State::Assembling).data(), SecondsLeft(purpose, now));
+    LOG_INFO("playerbots", "Group purpose: questing of {} (group {}) reopens as {} target {}, {} s", NameOf(asker),
+             purpose.group, KindWord(purpose.kind), purpose.target, SecondsLeft(purpose, now));
     return true;
 }
 
@@ -406,6 +455,14 @@ bool GroupPurposeMgr::ServesPurpose(Group const* group) const
 std::optional<GroupPurposeMgr::ViewEntry> GroupPurposeMgr::PurposeOf(Player const* bot) const
 {
     return PurposeIn(*CurrentView(), bot);
+}
+
+bool GroupPurposeMgr::HoldsErrands(Player const* bot) const
+{
+    if (!bot->GetGroup())
+        return false;
+    std::optional<ViewEntry> const purpose = PurposeOf(bot);
+    return !purpose || !GroupPurposeRules::MembersPlayFree(purpose->kind);
 }
 
 std::optional<GroupPurposeMgr::ViewEntry> GroupPurposeMgr::PurposeIn(View const& view, Player const* bot)
@@ -504,17 +561,23 @@ void GroupPurposeMgr::Drain()
                 }
                 // Assembly's next pass: a member is lost (its slot sought again), the asker's leave ends the request
                 if (Purpose const* purpose = _book.ByGroup(event.group))
+                {
                     AssemblyMgr::Instance().PushLeft(purpose->asker, event.member);
+                    // A questing group has no request to end (WS13c): the asker that left passes the purpose on
+                    if (purpose->kind == Kind::Questing && purpose->asker == event.member)
+                        Reseat(event.group, event.member);
+                }
                 break;
             }
             case HookKind::Disband:
                 // The group is gone: no release (its id may already be another group's). A run end held for it
-                // gives the reason: the party went apart on its way out
+                // gives the reason: the party went apart on its way out. Questing is done there: the core disbands a
+                // group when one member would remain (WS13a)
                 if (Purpose const* purpose = _book.ByGroup(event.group))
                 {
                     auto const held = _heldEnds.find(purpose->asker);
-                    EndPurpose(purpose->asker, held != _heldEnds.end() ? held->second.reason : EndReason::Cancelled, 0,
-                               false);
+                    EndPurpose(purpose->asker,
+                               held != _heldEnds.end() ? held->second.reason : DisbandReason(purpose->kind), 0, false);
                 }
                 break;
             case HookKind::RunDone:
@@ -596,6 +659,12 @@ void GroupPurposeMgr::Emit(Purpose const& purpose, char const* source, int64 amo
 
 bool GroupPurposeMgr::EndPurpose(uint32 asker, EndReason reason, uint8 step, bool release)
 {
+    // WS3b: whoever ends an elite request whose purpose holds a living group (its deadline, assembly's failure or
+    // cancel, a console end), the group quests on; only the group's own end (no release: a disband, a group lost over
+    // a restart) ends such a purpose
+    if (release && QuestOn(asker, reason, step))
+        return true;
+
     // Out of the book first: the disband our own release causes finds no purpose, so one end writes one row
     std::optional<Purpose> const ended = _book.End(asker, reason, step);
     if (!ended)
@@ -617,6 +686,10 @@ bool GroupPurposeMgr::EndPurpose(uint32 asker, EndReason reason, uint8 step, boo
     // Before the release, which removes the members: a purpose finished together counts for every bot pair (WS11a)
     if (reason == EndReason::Done && ended->group)
         FriendMgr::Instance().AddGoal(ended->group);
+    // A questing group's board entry goes with its purpose (WS13a), also one an elite request held (WS3b): a job out
+    // publishes to none
+    if (QuestingParty(ended->kind) && ended->group)
+        QuestGroupBoard::Instance().Forget(ended->group, static_cast<uint32>(EndCode(reason, ended->step)));
     if (release)
         Release(ended->group);
 
@@ -979,6 +1052,62 @@ bool GroupPurposeMgr::AnyBotInDungeon(uint32 groupId)
             return true;
     }
     return false;
+}
+
+bool GroupPurposeMgr::QuestOn(uint32 asker, EndReason reason, uint8 step)
+{
+    Purpose const* held = _book.ByAsker(asker);
+    Group* group = held && held->group && reason != EndReason::None ? sGroupMgr->GetGroupByGUID(held->group) : nullptr;
+    if (!group || group->GetMembersCount() < 2 || !_book.Return(asker))
+        return false;
+
+    Purpose const purpose = *_book.ByAsker(asker);
+    Save(purpose);
+    Publish();
+    Emit(purpose, StateWord(State::Ready).data(), 0);
+    LootFreeForAll(group);
+    LOG_INFO("playerbots", "Group purpose: the elite request of {} ended {}, group {} quests on", NameOf(asker),
+             EndWord(reason), purpose.group);
+    // The request ends with the reason (a failed one remembered), as at any purpose end
+    AssemblyMgr::Instance().OnPurposeEnded(asker, reason, step);
+    // An asker that left the group (its leave cancelled the request) passes the purpose on, as a questing one does
+    if (!group->IsMember(PlayerGuid(asker)))
+        Reseat(purpose.group, asker);
+    return true;
+}
+
+void GroupPurposeMgr::Reseat(uint32 groupId, uint32 asker)
+{
+    // A group of one is disbanded by the core: its Disband event ends the purpose
+    Group* group = sGroupMgr->GetGroupByGUID(groupId);
+    if (!group || group->GetMembersCount() < 2 || group->IsMember(PlayerGuid(asker)))
+        return;
+
+    uint32 to = group->GetLeaderGUID().GetCounter();
+    if (!to || to == asker || !group->IsMember(group->GetLeaderGUID()))
+    {
+        to = 0;
+        for (Group::MemberSlot const& slot : group->GetMemberSlots())
+            if (slot.guid.GetCounter() != asker)
+            {
+                to = slot.guid.GetCounter();
+                break;
+            }
+    }
+    if (!_book.Reseat(asker, to))
+    {
+        LOG_INFO("playerbots", "Group purpose: questing of group {} could not pass from {} to {}", groupId,
+                 NameOf(asker), NameOf(to));
+        return;
+    }
+
+    PlayerbotsDatabasePreparedStatement* stmt = PlayerbotsDatabase.GetPreparedStatement(PLAYERBOTS_DEL_GROUP_PURPOSE);
+    stmt->SetData(0, asker);
+    PlayerbotsDatabase.Execute(stmt);
+    Save(*_book.ByAsker(to));
+    Publish();
+    LOG_INFO("playerbots", "Group purpose: questing of group {} passes from {} to {}", groupId, NameOf(asker),
+             NameOf(to));
 }
 
 // World thread, after the purpose is published (WS1a): a party that existed before its purpose may hold members built

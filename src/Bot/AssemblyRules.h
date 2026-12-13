@@ -181,6 +181,10 @@ struct Request
     std::unordered_map<uint32_t, Offered> offered;  // in this step
     std::unordered_set<uint32_t> asked;             // in this round
     std::vector<uint32_t> lost;                     // could not come: never offered this request again
+    // An elite request's figures for its candidates' worth (WS3b): the asker's worth of the target in value units and
+    // its work in minutes; not saved, so 0 after a restart (then only a test's joins takes)
+    float worth = 0.0f;
+    float workMinutes = 0.0f;
 };
 
 inline std::string_view RoleWord(Role role)
@@ -666,8 +670,9 @@ inline void ReadyIfAllThere(Request& request)
         End(request, EndReason::Done);
 }
 
-// A request at Ready whose kind goes on (a dungeon, dungeons WD5c): assembly's part is done and the purpose is the
-// kind's owner's. The desk drops it without an end (Desk::HandOver): no purpose end, nothing remembered
+// A request at Ready whose kind goes on (a dungeon, dungeons WD5c; an elite request as questing, WS3b): assembly's
+// part is done and the purpose is the kind's owner's. The desk drops it without an end (Desk::HandOver): no purpose
+// end, nothing remembered
 inline bool HandsOver(Request const& request)
 {
     return request.state == State::Ready && !GroupPurposeRules::EndsAtReady(request.kind);

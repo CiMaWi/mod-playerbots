@@ -272,6 +272,7 @@ enum class Executor : std::uint8_t
     Fish,    // a fishing trip (professions WR16b): DO_FISH at the goal's water
     Route,   // the quest route (questing WQ18a): DO_QUEST with the route's next order (AdvanceRoute)
     Join,    // an assembly offer (groups and guilds WS12c): the take queued to the world thread, then the wait
+    Ask,     // an elite quest's request (groups and guilds WS3b): the want queued to the world thread, then the wait
     Dungeon  // the asker's dungeon (dungeons WD5e): its request queued to the world thread (WD5e-ii), then the wait
 };
 
@@ -339,6 +340,8 @@ inline Executor ExecutorFor(Active const& goal, Reach const& reach)
             return Executor::Fish;
         case Goals::GoalKind::Join:
             return Executor::Join;
+        case Goals::GoalKind::EliteQuest:
+            return Executor::Ask;
         case Goals::GoalKind::Dungeon:
             return Executor::Dungeon;
         default:
@@ -796,6 +799,7 @@ struct BotGoals
     bool orderEnded{false};        // questing-4 QU34: the order a switch waited for ended since then
     bool checkpoint{false};        // questing-4 QU35: a route order ended done since then (its field or its hand-ins)
     bool stall{false};             // questing-4 QU35: the stall net asked since then (Planner::BotState::stalled)
+    bool group{false};             // groups and guilds WS13c (WS.34): the bot joined a questing group since then
     // Questing-4 QU37c: the route orders done (the variation draw's seed) and whether a variation was taken since the
     // last one; memory only, a logout starts both anew
     std::uint32_t ordersDone{0};
@@ -1115,6 +1119,7 @@ inline Goals::Delta MomentsOf(BotGoals const& goals)
     moments.orderEnd = goals.orderEnded;
     moments.checkpoint = goals.checkpoint;
     moments.stall = goals.stall;
+    moments.group = goals.group;
     return moments;
 }
 
@@ -1124,6 +1129,7 @@ inline void SpendMoments(BotGoals& goals)
     goals.orderEnded = false;
     goals.checkpoint = false;
     goals.stall = false;
+    goals.group = false;
 }
 
 // Strength SG7: a plan decides (beside SpendMoments). One asked with the strength flag set made the checkpoint's choice

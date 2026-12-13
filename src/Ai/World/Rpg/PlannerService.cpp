@@ -22,6 +22,7 @@
 #include <utility>
 
 #include "AiObjectContext.h"
+#include "AssemblyConfig.h"
 #include "AssemblyMgr.h"
 #include "Awareness.h"
 #include "Bag.h"
@@ -83,7 +84,11 @@
 #include "Playerbots.h"
 #include "ProfessionConfig.h"
 #include "QuestFailRecord.h"
+#include "QuestFieldExec.h"
 #include "QuestFields.h"
+#include "QuestGroupBoard.h"
+#include "QuestGroupConfig.h"
+#include "QuestGroupRules.h"
 #include "RandomPlayerbotMgr.h"
 #include "ReputationMgr.h"
 #include "RouteService.h"
@@ -121,7 +126,7 @@ constexpr uint32 STATE_PURPOSE_BIT = 1u << 26;    // the bot serves a live group
 constexpr uint32 STATE_PURPOSE_STATE_SHIFT = 27;  // its state, bits 27-28
 constexpr uint32 STATE_PURPOSE_STATE_MASK = 3;
 constexpr uint32 STATE_PURPOSE_ASKED_BIT = 1u << 29;  // the bot asked for it
-constexpr uint32 STATE_PURPOSE_KIND_BIT = 1u << 30;   // its kind's low bit
+constexpr uint32 STATE_PURPOSE_KIND_BIT = 1u << 30;   // its kind's members play free (Questing, WS3b)
 constexpr uint32 STATE_SCOPE_BIT = 1u << 31;          // in Planner::BotState::stateKey: the bot keeps its possessions
 constexpr double NANOS_PER_MICRO = 1000.0;
 static_assert(SNAPSHOT_SKILLS ==
@@ -134,6 +139,13 @@ static_assert(SNAPSHOT_SKILLS ==
 static_assert(TAXI_WORDS == TaxiMaskSize, "the snapshot's taxi mask has PlayerTaxi's layout");
 static_assert(QUEST_COUNTERS == QUEST_OBJECTIVES_COUNT, "one counter per quest objective");
 static_assert(QUEST_ITEMS == QUEST_ITEM_OBJECTIVES_COUNT, "one held count per item objective");
+static_assert(Goals::PURPOSE_KIND_QUESTING == static_cast<std::uint8_t>(GroupPurposeRules::Kind::Questing),
+              "the goal model's questing kind is GroupPurposeRules' (WS13a)");
+static_assert(Goals::PURPOSE_KIND_ELITE == static_cast<std::uint8_t>(GroupPurposeRules::Kind::EliteQuest) &&
+                  Goals::PURPOSE_KIND_ELITE < Goals::OFFER_KINDS,
+              "the goal model's elite kind is GroupPurposeRules' and has a provider slot (WS3b)");
+static_assert(Goals::PURPOSE_READY == static_cast<std::uint8_t>(GroupPurposeRules::State::Ready),
+              "the goal model's Ready is GroupPurposeRules' (WS3b)");
 
 std::atomic<uint64> snapshotsBuilt{0};
 std::atomic<uint64> pendingLost{0};  // jobs out longer than RESULT_KEEP_MS that left no result: failed
@@ -205,7 +217,7 @@ uint32 PurposeKey(Planner::BotState& state, Player* bot)
         state.purposeBits =
             STATE_PURPOSE_BIT |
             ((static_cast<uint32>(purpose->state) & STATE_PURPOSE_STATE_MASK) << STATE_PURPOSE_STATE_SHIFT) |
-            ((static_cast<uint32>(purpose->kind) & 1u) ? STATE_PURPOSE_KIND_BIT : 0) |
+            (GroupPurposeRules::MembersPlayFree(purpose->kind) ? STATE_PURPOSE_KIND_BIT : 0) |
             (purpose->asker == bot->GetGUID().GetCounter() ? STATE_PURPOSE_ASKED_BIT : 0);
     }
     return state.purposeBits;
@@ -301,6 +313,17 @@ std::vector<Goals::JoinOffer> OffersOf(Planner::BotState const& state, Player* b
             offer.tierOpen = entry && !sDisableMgr->IsDisabledFor(DISABLE_TYPE_MAP, entry->mapId, nullptr);
             offer.friendAsker = FriendOrGuildMate(bot, note.asker);
         }
+        // WS3b: an elite request's figures and the candidate's own credit, the quest in its log or one it may take
+        offer.step = static_cast<uint8>(note.step);
+        offer.worth = note.worth;
+        offer.workMinutes = note.workMinutes;
+        if (note.kind == AssemblyRules::Kind::EliteQuest && note.target)
+            if (Quest const* quest = sObjectMgr->GetQuestTemplate(note.target))
+            {
+                QuestStatus const status = bot->GetQuestStatus(note.target);
+                offer.credit = status == QUEST_STATUS_INCOMPLETE ||
+                               (status == QUEST_STATUS_NONE && bot->CanTakeQuest(quest, false));
+            }
         offers.push_back(std::move(offer));
     }
     return offers;
@@ -987,6 +1010,35 @@ bool StartGoal(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Goal
             RpgStatus::Start(botAI, std::move(join), word);
             return true;
         }
+        case GoalApply::Executor::Ask:
+        {
+            // An elite quest's request (groups and guilds WS3b): the want goes to the world thread (AssemblyMgr::Want,
+            // which refuses what does not hold there), for the members the goal lacks, any role, from the party's
+            // level up by the quest groups' level gap; the meeting place is where the bot stands, the deadline the
+            // family's. The bot remembers the quest for assembly's memory, so the ask is not made again, and waits as
+            // its own asker (DO_JOIN) until its purpose assembles, then while it does
+            if (!goal.slots || !goal.target || !bot->IsAlive() || bot->GetMap()->Instanceable())
+                return false;
+            uint32 const now = static_cast<uint32>(GameTime::GetGameTime().count());
+            uint32 const low = goal.bandLevel ? goal.bandLevel : bot->GetLevel();
+            uint32 const high = std::min<uint32>(low + QuestGroupConfigStorage().LevelGap,
+                                                 sWorld->getIntConfig(CONFIG_MAX_PLAYER_LEVEL));
+            AssemblyRules::WantOrder order = AssemblyRules::EliteWant(
+                goal.target, goal.slots, static_cast<uint8>(std::min<uint32>(low, high)), static_cast<uint8>(high),
+                bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ());
+            order.worth = goal.valuePerMinute * goal.minutes;
+            order.workMinutes = goal.workMinutes;
+            uint32 const guid = bot->GetGUID().GetCounter();
+            AssemblyMgr::Instance().PushWant(guid, order);
+            botAI->planner.eliteAsked.emplace_back(goal.target, now + sPlayerbotAIConfig.Assembly.MemorySeconds);
+            NewRpgInfo::DoJoin join;
+            join.asker = guid;
+            join.asking = now + NewRpgDoJoinAction::ASK_GRACE_SECONDS;
+            join.deadline =
+                join.asking + sPlayerbotAIConfig.Assembly.DeadlineSeconds + NewRpgDoJoinAction::JOIN_GRACE_SECONDS;
+            RpgStatus::Start(botAI, std::move(join), word);
+            return true;
+        }
         case GoalApply::Executor::Travel:
             // ApplyTravelOrder's refusals: the route follower starts alive, on the ground and in the open world
             if (!Placed(bot, goal.place, false) || !bot->IsAlive() || bot->IsInFlight() ||
@@ -1540,6 +1592,16 @@ void TakeGoals(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Resu
     // A route goal's running order (questing WQ18b): its executor learns whether the new route replaces it
     // (RefreshRoute). If so, its next tick ends the order as replaced and the new route's first order follows; the
     // goal's row is written again for the new route, once, after the switch (part 3; questing-3 QT13)
+    // Groups-guilds WS13b: a running order of help alone (another member's needs) that the new plan does not begin
+    // with is replaced, not held to its stay's end: it serves no quest of the bot's own, so the group's newer share
+    // (its stop moved, its member's credits came) is followed at once
+    if (goals.route.running && goals.route.held && !goals.route.farOrder &&
+        QuestFieldExec::HelpOnly(*goals.route.running))
+    {
+        goals.route.replaced = true;
+        goals.route.held = false;
+        goals.route.heldAt = 0;
+    }
     bool const replaced = GoalApply::OrderReplaced(goals);
     std::uint32_t const changesAtPlan = goals.slot.Changes();
     if (goals.route.running)
@@ -2120,6 +2182,18 @@ Goals::Situation SituationOf(PlayerbotAI* botAI, Player* bot)
     situation.noDraw = TestConstraints::DrawHeld(botAI->testConstraints);
     if (!situation.offers.empty() || !situation.dungeons.empty())
         situation.specRoles = SpecRoles(bot);
+    // Groups and guilds WS3b: the job copies the route's elite offers (Goals::CopyEliteOffers) but not the quests the
+    // bot asked for within assembly's memory; the expected wait for the members they lack
+    {
+        uint32 const now = static_cast<uint32>(GameTime::GetGameTime().count());
+        std::vector<std::pair<uint32, uint32>>& asked = botAI->planner.eliteAsked;
+        std::erase_if(asked, [now](std::pair<uint32, uint32> const& entry) { return entry.second <= now; });
+        for (std::pair<uint32, uint32> const& entry : asked)
+            situation.eliteAsked.push_back(entry.first);
+        std::sort(situation.eliteAsked.begin(), situation.eliteAsked.end());
+        situation.eliteLive = true;
+        situation.eliteFillMinutes = static_cast<float>(QuestGroupConfigStorage().EliteFillSeconds) / MINUTE;
+    }
     if (situation.governed)
         situation.knownClassQuestSpells = ClassQuestCompletion::KnownSpells(bot);
     // WQ34: as the log's accept reads it (a failed hand-in too): a held given-up quest gives no need
@@ -2160,11 +2234,150 @@ void WriteSickArea(PlayerbotAI* botAI, Snapshot const& snapshot)
                        {{Goals::SickStoneWord(snapshot, Goals::FromTraits(snapshot)), 0.0f}});
 }
 
+// Groups and guilds WS13b: a questing group's online members by guid (the board's roster order) and who of them is
+// away as the bot can judge it on its map thread: dead or a ghost, on an errand trip, or with an interlude goal
+// (QuestGroupRules::Classify). A member on another map is not judged here: its own view judges it
+struct AwayView
+{
+    std::array<uint64, 8> roster{};
+    uint32 count = 0;
+    uint8 known = 0;
+    uint8 away = 0;
+};
+
+bool AwayNow(Player* member)
+{
+    if (!member->IsAlive())
+        return true;
+    PlayerbotAI* ai = GET_PLAYERBOT_AI(member);
+    if (!ai)
+        return false;
+    if (ai->rpgInfo.GetStatus() == RPG_ERRANDS)
+        return true;
+    GoalApply::BotGoals const* goals = ai->planner.goals.get();
+    return goals &&
+           QuestGroupRules::Classify(goals->slot.Query().kind, false, false) == QuestGroupRules::Use::Interlude;
+}
+
+AwayView AwayViewOf(Player* bot, Group* group)
+{
+    std::array<std::pair<uint64, Player*>, 8> found{};
+    uint32 count = 0;
+    for (GroupReference* ref = group->GetFirstMember(); ref && count < found.size(); ref = ref->next())
+        if (Player* member = ref->GetSource())
+            found[count++] = {member->GetGUID().GetRawValue(), member};
+    std::sort(found.begin(), found.begin() + count, [](auto const& a, auto const& b) { return a.first < b.first; });
+    AwayView view;
+    view.count = count;
+    for (uint32 i = 0; i < count; ++i)
+    {
+        view.roster[i] = found[i].first;
+        Player* member = found[i].second;
+        if (member != bot && (!member->IsInWorld() || member->GetMap() != bot->GetMap()))
+            continue;
+        view.known |= static_cast<uint8>(1u << i);
+        if (AwayNow(member))
+            view.away |= static_cast<uint8>(1u << i);
+    }
+    return view;
+}
+
+// Groups and guilds WS13a: a member of a questing group writes its inputs to the board (QuestGroupBoard::Write) and
+// gets its share of the group's published plan, set as the inputs' route; null for any other bot. The roster is every
+// online member, from every member's side the same; WS13b: with the bot's view of who is away; WS13c: `atBreak`, its
+// planner's checkpoint not yet planned (the one rule's natural break)
+std::shared_ptr<Goals::RoutePlan const> QuestShare(Player* bot, GoalsInputs& inputs, bool atBreak)
+{
+    if (!inputs.snapshot.purpose || inputs.snapshot.purposeKind != Goals::PURPOSE_KIND_QUESTING)
+        return nullptr;
+    Group* group = bot->GetGroup();
+    if (!group)
+        return nullptr;
+    AwayView const view = AwayViewOf(bot, group);
+    std::vector<uint64> roster(view.roster.begin(), view.roster.begin() + view.count);
+    QuestGroupBoard::Share const share = QuestGroupBoard::Instance().Write(
+        group->GetGUID().GetCounter(), bot->GetGUID().GetRawValue(), std::move(roster), view.known, view.away, atBreak,
+        inputs.snapshot, inputs.situation);
+    inputs.situation.route = share.route.get();
+    return share.route;
+}
+
+// Groups and guilds WS13a: a questing member's plan taken; one made from a newer share writes `QuestGroup stop` (id
+// its first stop's node, amount the share's version), so every member's row names the group's stop
+void NoteShareTaken(Player* bot, GoalApply::BotGoals const& goals)
+{
+    if (goals.lastRejected || goals.lastFailed || !goals.plan)
+        return;
+    uint32 const node = goals.plan->route.orders.empty() ? 0 : goals.plan->route.orders.front().node;
+    QuestGroupBoard::Took const took = QuestGroupBoard::Instance().Taken(bot->GetGUID().GetRawValue(), node);
+    if (!took.version)
+        return;
+    // WS13b: the first plan of a wait (id its stop, amount the members waited for) and the plan that moved on
+    if (took.wait)
+        EventLog::Emit(bot, EventLog::EventType::QuestGroup, "wait", took.waitNode, static_cast<int64>(took.wait));
+    EventLog::Emit(bot, EventLog::EventType::QuestGroup, "stop", took.node, static_cast<int64>(took.version));
+    if (took.moved)
+        EventLog::Emit(bot, EventLog::EventType::QuestGroup, "moved", took.node, static_cast<int64>(took.version));
+}
+
+// Groups and guilds WS13c (WS.36): a questing member's verdict (QuestGroupBoard::Leaving). Its chosen goal by questing
+// 4's kinds: an activity (the class quest, grind, a zone move or a trip elsewhere, an interest, an offer of another
+// purpose) leaves at once; an interlude keeps it up to AwaySeconds; the quest goal stays while the one rule holds at
+// its breaks. Writes `decision:qgroup` (stay or leave, the cause; value the shared rate over its own, alternatives both
+// rates and the margin; ref the group) and, on a leave, the GroupLeave row with the cause as it leaves. True: it leaves
+bool QuestGroupLeave(PlayerbotAI* botAI, Player* bot, Group* group, GoalApply::BotGoals const* goals)
+{
+    bool activity = false;
+    uint32 started = 0;
+    char const* kind = Goals::KindWord(Goals::GoalKind::None);
+    if (goals)
+    {
+        GoalApply::Active const& goal = goals->slot.Query();
+        bool const classQuest = goal.kind == Goals::GoalKind::Quest && goal.reason == ClassQuests::REASON_WORD;
+        // WS3b: a Join to its own purpose's asker is the way to its own group's meeting place (an elite request)
+        std::optional<GroupPurposeMgr::ViewEntry> const purpose =
+            goal.kind == Goals::GoalKind::Join ? GroupPurposeMgr::Instance().PurposeOf(bot) : std::nullopt;
+        bool const ownPurpose = purpose && purpose->asker == goal.target;
+        activity =
+            QuestGroupRules::Classify(goal.kind, classQuest, false, ownPurpose) == QuestGroupRules::Use::Activity;
+        started = goal.startedMs;
+        kind = Goals::KindWord(goal.kind);
+    }
+    QuestGroupBoard::Leave const leave =
+        QuestGroupBoard::Instance().Leaving(bot->GetGUID().GetRawValue(), activity, started);
+    if (!leave.word && !leave.reviewed)
+        return false;
+
+    uint32 const id = group->GetGUID().GetCounter();
+    std::string_view const cause = leave.word ? leave.word : "rule";
+    if (leave.reviewed)
+        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::QGroup, leave.word ? "leave" : "stay", cause,
+                           leave.alone > 0.0f ? leave.shared / leave.alone : 0.0f,
+                           {{"alone", leave.alone}, {"shared", leave.shared}, {"margin", leave.margin}}, id);
+    else if (leave.awaySeconds)
+        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::QGroup, "leave", cause,
+                           static_cast<float>(leave.awaySeconds), {}, id);
+    else
+        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::QGroup, "leave", cause, 0.0f, {{kind, 0.0f}}, id);
+    if (!leave.word)
+        return false;
+    LOG_INFO("playerbots", "Quest group: {} leaves {} ({})", bot->GetName(), id, leave.word);
+    botAI->LeaveOrDisbandGroup(leave.word);
+    return true;
+}
+
 // The goals job: the snapshot with the current goal, the plan's kept quests and the log quests' ages
 void SubmitGoals(PlayerbotAI* botAI, Player* bot, Planner::BotState& state, uint32 now)
 {
     GoalsInputs inputs = GoalsInputsOf(botAI, bot, state.stateVersion, now);
     GoalApply::BotGoals& goals = GoalsOf(botAI, bot);
+    // Groups and guilds WS13a (WS.26, WS.34): a questing member's inputs go to its group's board, which asks the
+    // group's job when its plan is older; the job plans with the member's share of the group's plan as its route,
+    // which the compute holds (Situation::route is not owned)
+    std::shared_ptr<Goals::RoutePlan const> const share = QuestShare(bot, inputs, goals.checkpoint);
+    // Groups and guilds WS13c, trigger 2 (WS.34): at the bot's moment, a friend online in its zone within the level gap
+    // is asked about
+    QuestGroupBoard::Instance().AtMoment(bot, inputs);
     // NR3c: the job plans from the snapshot's hand-over (the sick gate), so the edge is the snapshot's as much as the
     // errand trigger's (NoteSickOpen): an edge seen here writes its row only, the job is the plan; a hand-over this
     // snapshot found closed is the trigger's edge again (run 1: a plan that rested on a closed snapshot after the
@@ -2173,6 +2386,8 @@ void SubmitGoals(PlayerbotAI* botAI, Player* bot, Planner::BotState& state, uint
     if (inputs.snapshot.sickMs && GoalApply::SickOpenChanged(goals, inputs.snapshot.sickErrandOpen))
         WriteSickArea(botAI, inputs.snapshot);
     Compute compute = GoalsCompute(inputs.situation, inputs.rates, std::move(inputs.pathInputs));
+    if (share)
+        compute = [inner = std::move(compute), share](Snapshot const& taken) { return inner(taken); };
     // A test's slowplan row: the worker waits before the job, so the plan comes late (a worker a bot; tests only)
     if (TestConstraints::PlansSlowed(botAI->testConstraints))
         compute = [inner = std::move(compute)](Snapshot const& taken)
@@ -2327,6 +2542,8 @@ PlannerPool& Pool()
 
 void StartPlanner()
 {
+    // Groups and guilds WS3b: what joining an elite request is worth (before any planner job runs)
+    Goals::OfferWorths()[Goals::PURPOSE_KIND_ELITE] = &Goals::EliteJoinOffer;
     Pool().Start(sPlayerbotAIConfig.WorldTravel.PlannerThreads, RecordPerf);
     LOG_INFO("server.loading", "Planner pool started: {} worker thread(s)", Pool().Stats().threads);
 }
@@ -2594,6 +2811,10 @@ Snapshot FillSnapshot(Player* bot, std::uint32_t stateVersion)
     {
         snapshot.groupSize = static_cast<uint8>(group->GetMembersCount());
     }
+    // Groups and guilds WS3a: the fight strength's inputs, on the bot's thread
+    if (PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot))
+        snapshot.worthHundredths = Awareness::WorthHundredths(botAI);
+    snapshot.healthPct = static_cast<uint8>(std::clamp(std::lround(bot->GetHealthPct()), 0L, 100L));
     if (std::optional<GroupPurposeMgr::ViewEntry> const purpose = GroupPurposeMgr::Instance().PurposeOf(bot))
     {
         snapshot.purpose = true;
@@ -3194,6 +3415,19 @@ void PlannerHook(PlayerbotAI* botAI, Player* bot, std::function<bool(uint32)> co
         if (state.goals)
             state.goals->situationChanged = true;
     }
+    // Groups and guilds WS13a (WS.34): a questing member's group published a newer plan than its last job read; its
+    // share is a moment, taken at the end of its running order as any new route (one atomic load while no questing
+    // group has a board entry); WS13b: so is a change of who is away by the bot's view, and the end of a wait
+    if (state.purposeBits & STATE_PURPOSE_KIND_BIT)
+        if (Group* group = bot->GetGroup())
+        {
+            AwayView const view = AwayViewOf(bot, group);
+            if (QuestGroupBoard::Instance().ShareWaiting(bot->GetGUID().GetRawValue(), view.known, view.away))
+                state.AskPlan(ASK_SITUATION);
+            // WS13c (WS.36): the one rule at a break, an activity, an interlude too long: the member leaves
+            if (QuestGroupLeave(botAI, bot, group, state.goals.get()))
+                return;
+        }
 
     uint32 const now = getMSTime();
     if (state.goals)
@@ -3216,7 +3450,10 @@ void PlannerHook(PlayerbotAI* botAI, Player* bot, std::function<bool(uint32)> co
             {
                 goals->jobOut = false;
                 if (verdict == Verdict::Use)
+                {
                     TakeGoals(botAI, bot, *goals, *result, now, workable);
+                    NoteShareTaken(bot, *goals);
+                }
                 else
                 {
                     goals->lastRejected = true;

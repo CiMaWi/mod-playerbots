@@ -23,6 +23,7 @@
 #include <vector>
 
 #include "AssemblyDesk.h"
+#include "GroupPurposeRules.h"
 
 namespace
 {
@@ -126,15 +127,15 @@ struct SimHooks
         return present;
     }
 
-    // Dungeons WD5c: the purpose as the manager keeps it, when a case gives one (Move, End, HandOver), and the run's
-    // deadline a hand-over gives it
+    // Dungeons WD5c, WS3b: the purpose as the manager keeps it, when a case gives one (Move, End, HandOver), and the
+    // run's deadline a dungeon's hand-over gives it
     GroupPurposeRules::Book* book = nullptr;
     uint32_t runSeconds = 600;
     std::map<uint32_t, uint32_t> handovers;
     std::map<uint32_t, uint32_t> handedAt;
 
-    // GroupPurposeMgr::Move(asker, Ready): a meet ends Done there, and its end finishes the request; a dungeon's
-    // purpose stays at Ready
+    // GroupPurposeMgr::Move(asker, Ready): a meet ends Done there, and its end finishes the request; a dungeon's or an
+    // elite request's purpose stays at Ready
     void Ready(uint32_t asker)
     {
         ++readies;
@@ -150,16 +151,18 @@ struct SimHooks
             End(asker, EndReason::Done, 0);
         }
     }
-    // The manager's HandOver: the step's offers out, the request out of the desk, the purpose handed over
+    // The manager's HandOver: the step's offers out, the request out of the desk, the purpose handed over (a dungeon
+    // with the run's deadline, an elite party as questing: no deadline)
     void HandOver(uint32_t asker)
     {
         ++withdrawals;
-        if (!desk.HandOver(asker))
+        std::optional<Request> const handed = desk.HandOver(asker);
+        if (!handed)
             return;
         ++handovers[asker];
         handedAt[asker] = now;
         if (book)
-            book->HandOver(asker, now + runSeconds, now);
+            book->HandOver(asker, handed->kind == Kind::Dungeon ? now + runSeconds : 0, now);
     }
     // The manager's Close withdraws the step's offers, then ends the purpose
     void Close(uint32_t asker, EndReason reason, Step step)
@@ -216,6 +219,26 @@ void Grammar()
     Check(!ParseWant("meet d60-60 1 0 1 2", order).empty(), "missing place refused");
     Check(!ParseWant("meet d60-60 1 0 1 2 3 0", order).empty(), "zero seconds refused");
     Check(!ParseWant("meet d60-60 1 0 1 y 3", order).empty(), "non-number refused");
+    // WS3b: a target after the seconds (an elite request's quest)
+    Check(ParseWant("elite a10-20 123 1 2 3 4 90 1488", order).empty() && order.kind == Kind::EliteQuest &&
+              order.seconds == 90 && order.target == 1488 && order.needs == "123 a10-20",
+          "an elite want with seconds and target");
+    Check(ParseWant("meet a1-80 34 0 1 2 3 90", order).empty() && order.target == 0, "no target: 0");
+    Check(!ParseWant("elite a10-20 123 1 2 3 4 90 x", order).empty() &&
+              !ParseWant("elite a10-20 123 1 2 3 4 90 1 2", order).empty(),
+          "a non-number target or a word too many refused");
+    // WS3b: the planner's elite want, steps friends, guild, earshot; its needs read back as open any-role slots
+    WantOrder const elite = EliteWant(1488, 2, 25, 29, 1, 10.0f, 20.0f, 30.0f);
+    Request read;
+    Check(elite.kind == Kind::EliteQuest && elite.target == 1488 && elite.seconds == 0 && elite.map == 1 &&
+              elite.x == 10.0f && elite.needs == "123 a25-29,a25-29" && ParseNeeds(elite.needs, read) &&
+              read.slots.size() == 2 && read.slots[1].role == Role::Any && read.slots[1].minLevel == 25 &&
+              read.slots[1].maxLevel == 29 &&
+              read.steps == (StepBit(Step::Friends) | StepBit(Step::Guild) | StepBit(Step::Earshot)),
+          "the planner's elite want: two any-role slots in the band, friends to earshot, the family's deadline");
+    Check(EliteWant(7, 1, 0, 0, 0, 0.0f, 0.0f, 0.0f).needs == "123 a1-1" &&
+              EliteWant(7, 1, 30, 20, 0, 0.0f, 0.0f, 0.0f).needs == "123 a30-30",
+          "the elite band never starts below 1 nor ends below its start");
 }
 
 void Heap()
@@ -589,6 +612,90 @@ void Gathering()
               "Ready through Advance: Ready first, then handed over");
     }
 
+    // WS3b: a questing group's purpose reopened as an elite request: all there is Ready, and the request is handed
+    // over, not ended: no Finish, nothing remembered, nothing scheduled; the purpose quests on at Ready with no needs
+    // and no deadline, its group kept, and the group's own members are never the request's to lose
+    {
+        FailedMemory eliteMemory;
+        SimHooks maker(placeholder, eliteMemory, tuning);
+        Desk elite = FilledDesk(maker, now, 60);
+        elite.Find(7)->kind = Kind::EliteQuest;
+        GroupPurposeRules::Book book;
+        GroupPurposeRules::Purpose questing;
+        questing.asker = 7;
+        questing.group = 30;
+        questing.kind = Kind::Questing;
+        questing.state = State::Ready;
+        Check(book.Set(questing, now) == GroupPurposeRules::Book::Result::Ok, "a questing group's purpose");
+        GroupPurposeRules::Purpose request;
+        request.kind = Kind::EliteQuest;
+        request.deadline = now + 60;
+        request.needs = "3 d10-20,d10-20";
+        request.step = 3;
+        Check(book.Reopen(7, request, now) && book.ByAsker(7)->state == State::Assembling, "it reopens as the request");
+        SimHooks handing(elite, eliteMemory, tuning);
+        handing.book = &book;
+        handing.candidates[7][static_cast<uint8_t>(Step::Earshot)] = 2;
+        handing.now = now;
+        LookAt(elite, 7, now, tuning, 2, handing);
+        Request* asking = elite.Find(7);
+        Check(asking && !Lose(*asking, 555, now, tuning) && OpenSlots(*asking) == 2,
+              "a member the group had before is not the request's to lose");
+        for (auto const& [guid, offered] : asking->offered)
+            Receive(*asking, {guid, asking->serial, true, 8, 15, 1.0f, RoleBit(Role::Damage)}, now);
+        handing.now = now + 1;
+        LookAt(elite, 7, now + 1, tuning, 2, handing);
+        book.Move(7, State::Gathering);  // the manager's join moves it (not modelled here)
+        Check(elite.Find(7) && elite.Find(7)->state == State::Gathering, "the elite request gathers like a meet");
+        handing.there = {7, 100000, 100001};
+        handing.now = now + 4;
+        LookAt(elite, 7, now + 4, tuning, 2, handing);
+        GroupPurposeRules::Purpose const* kept = book.ByAsker(7);
+        Check(!elite.Find(7) && handing.readies == 1 && handing.handovers[7] == 1 && handing.finishes[7] == 0 &&
+                  !eliteMemory.Blocks(7, Kind::EliteQuest, 0, now + 5) && elite.Holds() && elite.Due(now + 100).empty(),
+              "an elite request at Ready: handed over once, not ended, not remembered, nothing scheduled");
+        Check(kept && kept->kind == Kind::Questing && kept->state == State::Ready && kept->needs.empty() &&
+                  kept->step == 0 && kept->deadline == 0 && kept->group == 30 && book.Holds(),
+              "its purpose quests on at Ready: no needs, no deadline, still its group's");
+        Check(!elite.HandOver(7), "a second hand-over finds nothing");
+
+        // Ready through Advance: a step over with nobody placed and everyone already there hands over too (the
+        // purpose moves to Ready first)
+        Desk late = FilledDesk(maker, now, 60);
+        late.Find(7)->kind = Kind::EliteQuest;
+        GroupPurposeRules::Book lateBook;
+        GroupPurposeRules::Purpose lone;
+        lone.asker = 7;
+        lone.kind = Kind::EliteQuest;
+        lone.deadline = now + 60;
+        lone.needs = request.needs;
+        Check(lateBook.Set(lone, now) == GroupPurposeRules::Book::Result::Ok && lateBook.AttachGroup(7, 31) &&
+                  lateBook.Move(7, State::Gathering),
+              "a lone asker's elite purpose with the group assembly made");
+        SimHooks advancing(late, eliteMemory, tuning);
+        advancing.book = &lateBook;
+        advancing.candidates[7][static_cast<uint8_t>(Step::Earshot)] = 2;
+        TakeAll(late, advancing, now);
+        Request* filled = late.Find(7);
+        Check(filled && filled->state == State::Gathering, "the second request is filled");
+        if (filled)
+        {
+            filled->state = State::Assembling;
+            filled->askerArrived = true;
+            for (Slot& slot : filled->slots)
+                slot.arrived = true;
+            filled->offered.clear();
+            filled->offersMade = true;
+            filled->stepEnds = now + 2;
+        }
+        advancing.now = now + 2;
+        LookAt(late, 7, now + 2, tuning, 2, advancing);
+        Check(!late.Find(7) && advancing.readies == 1 && advancing.handovers[7] == 1 && advancing.finishes[7] == 0 &&
+                  lateBook.ByAsker(7) && lateBook.ByAsker(7)->kind == Kind::Questing &&
+                  lateBook.ByAsker(7)->state == State::Ready && lateBook.ByAsker(7)->needs.empty() && late.Holds(),
+              "Ready through Advance: Ready first, then handed over as questing");
+    }
+
     // Never all there: the deadline ends it through the look
     Desk never = FilledDesk(hooks, now, 9);
     SimHooks absent(never, memory, tuning);
@@ -629,11 +736,13 @@ void GatherSearch()
         hooks.mix = &rng;
         hooks.presentPerMille = 300 + rng() % 700;
         uint32_t const deadline = 10 + rng() % 50;
-        // Dungeons WD5c: every other round a dungeon, which Ready hands over instead of ending
-        bool const dungeon = round % 2 == 1;
+        // Dungeons WD5c, WS3b: every other round a dungeon or an elite request, which Ready hands over instead of
+        // ending
+        Kind const kind = round % 2 == 0 ? Kind::Meet : (round % 4 == 1 ? Kind::Dungeon : Kind::EliteQuest);
+        bool const handing = kind != Kind::Meet;
         Start start = Start::Invalid;
         Request request = MakeRequest(7, "34 d10-20,d10-20", 0, deadline, memory, tuning, start);
-        request.kind = dungeon ? Kind::Dungeon : Kind::Meet;
+        request.kind = kind;
         desk.Add(request, 0);
         hooks.candidates[7][static_cast<uint8_t>(Step::Earshot)] = 1 + rng() % 3;
         hooks.candidates[7][static_cast<uint8_t>(Step::Zone)] = 1 + rng() % 3;
@@ -678,9 +787,9 @@ void GatherSearch()
         bool const readied = hooks.readies == 1;
         once = once && hooks.finishes[7] + hooks.handovers[7] == 1 && hooks.readies <= 1;
         inTime = inTime && (hooks.handovers[7] ? hooks.handedAt[7] : hooks.finishedAt[7]) <= deadline;
-        if (dungeon)
+        if (handing)
             honest = honest && !hooks.readyWithoutAll && (hooks.handovers[7] == 1) == readied &&
-                     (!readied || !memory.Blocks(7, Kind::Dungeon, 0, deadline + 3));
+                     (!readied || !memory.Blocks(7, kind, 0, deadline + 3));
         else
             honest =
                 honest && !hooks.readyWithoutAll && !hooks.handovers[7] && (hooks.how[7] == EndReason::Done) == readied;
@@ -690,8 +799,8 @@ void GatherSearch()
     Check(once, "gather search: every request ends or is handed over once, Ready at most once");
     Check(inTime, "gather search: every request ends or is handed over by its deadline");
     Check(honest,
-          "gather search: a meet done and a dungeon handed over only through Ready, Ready only after a look "
-          "that found everyone, a handed one not remembered");
+          "gather search: a meet done and a dungeon or an elite request handed over only through Ready, Ready only "
+          "after a look that found everyone, a handed one not remembered");
     Check(gathered > 1000 && lost > 50 && ready > 50 && handed > 20,
           "gather search: gathering, losses, readies and hand-overs exercised (" + std::to_string(gathered) + " " +
               std::to_string(lost) + " " + std::to_string(ready) + " " + std::to_string(handed) + ")");
@@ -789,10 +898,11 @@ void Search()
     Check(requests > 1000, "the search made enough requests");
 }
 
-// Dungeons WD5c: an `Assembly` row's id carries the request's kind above its own id; a meet's ids stay as they were
+// An `Assembly` row's id carries the request's kind above its own id (dungeons WD5c, WS3b); a meet's ids stay
 void RowIds()
 {
-    Check(RowId(Kind::Meet, 3) == 3 && RowId(Kind::Dungeon, 0) == 512 && RowId(Kind::Dungeon, 5) == 517,
+    Check(RowId(Kind::Meet, 3) == 3 && RowId(Kind::Dungeon, 0) == 512 && RowId(Kind::Dungeon, 5) == 517 &&
+              RowId(Kind::EliteQuest, 0) == 768 && RowId(Kind::EliteQuest, 2) == 770,
           "row ids: id + 256 x kind");
     Check(HANDED_OVER_CODE > static_cast<int64_t>(GroupPurposeRules::END_WORDS.size() - 1),
           "the hand-over's end code is no purpose end reason's");

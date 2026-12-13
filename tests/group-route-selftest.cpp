@@ -1,0 +1,983 @@
+/*
+ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
+ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
+ * or (at your option) any later version.
+ */
+
+// Offline proof of a quest group's shared plan (groups-guilds WS2a, GroupRoute.h; plan 3.9 points 2 and 5). The
+// invariants, on planted graphs and generated worlds (the seed is printed; argv[1] replays it):
+//  - a group of one is the bot's own route (GoalRoute::Build): the same stops, worth and minutes, its own crowd, draw,
+//    hearthstone and far pick applying as alone, its share the whole route;
+//  - a kill several members hold is one need: its stay counts once, its count the largest left, and its worth reaches
+//    every holder;
+//  - the needs of different members of one item, object or mark are never merged, and the log's advance takes a
+//    member's credits off its own needs only;
+//  - every member's projection covers every stop of the route and of each far route, its worth the sum of its stops';
+//  - two members with the same log at the same place (twins) each get at least their own route's worth per minute:
+//    they could do what each would alone, with the kills shared (both figures as a group's plan projects them). The
+//    route is a search (the best of a few first stops, then each step's best, no node twice), so on generated worlds
+//    a few twins' routes take another order and end below; there the twins' mean must be above alone and at most
+//    TWIN_BELOW_SHARE of the worlds below;
+//  - two members who finish a quest of items at one stop hand it in as one need, side by side;
+//  - the first walk is the slowest member's; a group walks without hearthstones;
+//  - a shareable quest a member holds is another's at once when its own facts allow it; one that is not keeps its
+//    giver;
+//  - WS3a: an elite quest is listed when the party's fight strength holds against its target and offered with the
+//    missing members when it does not; a lone bot below a held elite quest's target lists none of it and gets the
+//    offer; a dungeon quest and a target beyond a full party are neither; without eliteAllowed a group lists none.
+// Build (Git Bash, module root):
+//   clang-cl /std:c++20 /EHsc /W4 /WX /I src/Ai/World/Rpg /I src/Bot /I src/Mgr/Travel /I src/Ai/Awareness
+//     tests/group-route-selftest.cpp
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <memory>
+#include <optional>
+#include <random>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "GoalRoute.h"
+#include "GroupRoute.h"
+#include "NodeTargets.h"
+#include "NodeZones.h"
+#include "PlannerIndexes.h"
+#include "PlannerRouteCost.h"
+#include "QuestFields.h"
+#include "QuestRoute.h"
+#include "QuestTakeFixture.h"
+#include "RouteRules.h"
+#include "TravelGraph.h"
+
+using namespace Planner;
+using namespace Planner::QuestFields;
+
+namespace
+{
+constexpr std::uint32_t DEFAULT_SEED = 20261213;
+constexpr std::size_t WORLDS = 150;
+constexpr std::uint32_t MAP = 0;
+constexpr float RUN_SPEED = 7.0f;          // yards per second
+constexpr float SPACING = 150.0f;          // yards between grid nodes
+constexpr float TWIN_TOLERANCE = 1e-3f;    // a twin's share below its own rate by more is below
+constexpr float TWIN_BELOW_SHARE = 0.03f;  // of the generated worlds whose twins' search may end below alone
+constexpr std::uint8_t HUMAN = 1;
+constexpr std::uint32_t FIRST_CREATURE = 1001;
+constexpr std::uint32_t CREATURES = 6;
+constexpr std::uint32_t FIRST_NPC = 2001;
+constexpr std::uint32_t NPCS = 3;
+constexpr std::uint32_t FIRST_QUEST = 100;
+constexpr std::uint32_t ZONE_WEST = 10;
+constexpr std::uint32_t ZONE_EAST = 11;
+
+int passed = 0;
+int failed = 0;
+
+void Check(bool ok, std::string const& what)
+{
+    if (ok)
+        ++passed;
+    else
+    {
+        ++failed;
+        std::printf("FAIL: %s\n", what.c_str());
+    }
+}
+
+bool Near(float a, float b) { return std::fabs(a - b) <= 1e-3f * std::max(1.0f, std::fabs(b)); }
+
+// --- A planted world: graph nodes with walk links, the spawns they hold and the quests
+
+struct World
+{
+    struct At
+    {
+        std::uint32_t id{0};
+        float x{0.0f};
+        float y{0.0f};
+    };
+
+    std::vector<At> nodes;
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> links;
+    std::vector<FieldSpawn> spawns;
+    std::vector<NodeTargetRow> rows;
+    QuestGather gather;
+    TravelGraph graph;
+    std::optional<NodeTargets> targets;
+    QuestIndex index;
+    std::optional<NodeZones> zones;
+
+    void Node(std::uint32_t id, float x, float y = 0.0f) { nodes.push_back({id, x, y}); }
+    void Link(std::uint32_t a, std::uint32_t b) { links.emplace_back(a, b); }
+
+    At const& Find(std::uint32_t id) const
+    {
+        return *std::find_if(nodes.begin(), nodes.end(), [id](At const& node) { return node.id == id; });
+    }
+
+    Place PlaceOf(std::uint32_t id) const { return {MAP, Find(id).x, Find(id).y, 0.0f}; }
+
+    void Spawn(std::uint32_t node, std::uint32_t entry, int count = 1)
+    {
+        for (int i = 0; i < count; ++i)
+        {
+            FieldSpawn spawn;
+            spawn.kind = FieldKind::Creature;
+            spawn.entry = entry;
+            spawn.mapId = MAP;
+            spawn.x = Find(node).x;
+            spawn.y = Find(node).y;
+            spawn.respawnSecs = 300;
+            spawn.guid = static_cast<std::uint32_t>(spawns.size()) + 1;
+            spawns.push_back(spawn);
+            NodeTargetRow row;
+            row.node = node;
+            row.kind = static_cast<std::uint8_t>(FieldKind::Creature);
+            row.key = spawn.guid;
+            row.walkedYards = 30;
+            rows.push_back(row);
+        }
+    }
+
+    // An NPC at the node: its spawn and its place in the index
+    void Npc(std::uint32_t node, std::uint32_t entry)
+    {
+        Spawn(node, entry);
+        QuestPlace place;
+        place.mapId = MAP;
+        place.x = Find(node).x;
+        place.y = Find(node).y;
+        place.entry = entry;
+        gather.places.push_back(place);
+    }
+
+    void Quest(std::uint32_t id, std::uint32_t worth, std::vector<std::pair<std::uint32_t, std::uint32_t>> kills,
+               std::uint32_t giver, std::uint32_t ender, std::uint16_t flags = 0)
+    {
+        QuestRecord quest;
+        quest.id = id;
+        quest.xpBase = worth;
+        quest.flags = flags;
+        for (auto const& [creature, count] : kills)
+        {
+            QuestObjective objective;
+            objective.kind = ObjectiveKind::Kill;
+            objective.target = creature;
+            objective.count = count;
+            objective.poiIndex = static_cast<std::int32_t>(quest.objectives.size());  // its kill counter
+            quest.objectives.push_back(objective);
+        }
+        gather.quests.push_back(quest);
+        gather.relations.push_back({id, giver, false, false});
+        gather.relations.push_back({id, ender, false, true});
+    }
+
+    bool Plant()
+    {
+        TravelGraphBuilder builder;
+        for (At const& node : nodes)
+            builder.AddNode(node.id, "n" + std::to_string(node.id), MAP, node.x, node.y, 0.0f);
+        for (auto const& [a, b] : links)
+            for (auto const& [from, to] : {std::pair{a, b}, std::pair{b, a}})
+            {
+                TravelGraphBuilder::LinkRow row;
+                row.fromId = from;
+                row.toId = to;
+                row.type = 1;
+                row.distance = std::hypot(Find(from).x - Find(to).x, Find(from).y - Find(to).y);
+                builder.AddLink(row);
+            }
+        std::string error;
+        builder.EndLinks(error);
+        if (!links.empty())
+            builder.AddPoint(links.front().first, links.front().second, 0, MAP, Find(links.front().first).x,
+                             Find(links.front().first).y, 0.0f);
+        builder.Finish(graph, error);
+        graph.Publish(0, 0);
+        NodeTargetBuildRow build;
+        build.build = "test";
+        build.graphNodes = static_cast<std::uint32_t>(nodes.size());
+        targets.emplace(NodeTargets::Build(build, rows, spawns));
+        index = QuestIndex::Build(gather);
+        QuestIndex zoneIndex;
+        for (FieldSpawn const& spawn : spawns)
+        {
+            QuestPlace place;
+            place.spawn = spawn.guid;
+            place.zoneId = spawn.x < SPACING * 2.0f ? ZONE_WEST : ZONE_EAST;
+            zoneIndex.places.push_back(place);
+        }
+        zones.emplace(NodeZones::Build(graph, *targets, zoneIndex));
+        return error.empty();
+    }
+};
+
+// The class bonus a quest's count adds, by its xpBase (node-route selftest's Dial): quests of different worth
+std::vector<std::pair<std::uint32_t, float>> Dial(QuestIndex const& index)
+{
+    std::vector<std::pair<std::uint32_t, float>> bonus;
+    for (QuestRecord const& quest : index.quests)
+        if (quest.xpBase)
+            bonus.emplace_back(quest.id, static_cast<float>(quest.xpBase) - 1.0f);
+    std::sort(bonus.begin(), bonus.end());
+    return bonus;
+}
+
+// A member: its snapshot, context and situation, its log's slots with the kills done
+struct Bot
+{
+    Snapshot snapshot;
+    RouteContext context;
+    Goals::Situation situation;
+};
+
+Bot MakeBot(World const& world, std::uint64_t guid, std::uint8_t level, std::uint32_t node, std::vector<QuestSlot> log,
+            float runSpeed = RUN_SPEED)
+{
+    Bot bot;
+    Snapshot& s = bot.snapshot;
+    s.bot = guid;
+    s.level = level;
+    s.team = 0;
+    s.race = HUMAN;
+    s.cls = 1;
+    s.position = world.PlaceOf(node);
+    s.quests = std::move(log);
+    s.runSpeed = runSpeed;
+    s.route.runSpeed = runSpeed;
+    s.route.level = level;
+    s.route.team = 0;
+    std::vector<std::uint32_t> inLog;
+    for (QuestSlot const& slot : s.quests)
+        inLog.push_back(slot.quest);
+    std::sort(inLog.begin(), inLog.end());
+    s.takeable = TakeFixture::Answer(world.index, HUMAN, 1, level, {}, inLog);
+    bot.context.quests = &world.index;
+    bot.context.unlockBonus = Dial(world.index);
+    return bot;
+}
+
+QuestSlot Slot(std::uint32_t quest, std::uint16_t done = 0, std::uint16_t second = 0)
+{
+    QuestSlot slot;
+    slot.quest = quest;
+    slot.counters[0] = done;
+    slot.counters[1] = second;
+    return slot;
+}
+
+std::vector<GroupRoute::Member> MembersOf(World const& world, std::vector<Bot> const& bots, bool hearthInGroup = false)
+{
+    std::vector<GroupRoute::Member> members;
+    for (Bot const& bot : bots)
+        members.push_back(
+            {&bot.snapshot, &bot.context, &bot.situation,
+             GroupRoute::MemberSearch(world.graph, bot.snapshot.route, {}, hearthInGroup ? 1 : bots.size())});
+    return members;
+}
+
+bool SameOrders(std::vector<QuestOrder> const& a, std::vector<QuestOrder> const& b)
+{
+    if (a.size() != b.size())
+        return false;
+    for (std::size_t i = 0; i < a.size(); ++i)
+    {
+        QuestOrder const& x = a[i];
+        QuestOrder const& y = b[i];
+        if (x.node != y.node || x.word != y.word || x.expected.size() != y.expected.size() ||
+            x.walkMinutes != y.walkMinutes || x.minutes != y.minutes || x.pricedMinutes != y.pricedMinutes ||
+            x.worthPerMinute != y.worthPerMinute || x.crowdBots != y.crowdBots)
+            return false;
+        for (std::size_t n = 0; n < x.expected.size(); ++n)
+            if (!(x.expected[n] == y.expected[n]) || x.expected[n].credits != y.expected[n].credits)
+                return false;
+    }
+    return true;
+}
+
+bool SameRoute(Goals::RoutePlan const& a, Goals::RoutePlan const& b)
+{
+    if (!SameOrders(a.orders, b.orders) || a.worth != b.worth || a.minutes != b.minutes || a.tie != b.tie ||
+        a.noWay != b.noWay || a.cutShort != b.cutShort || a.farRoutes.size() != b.farRoutes.size())
+        return false;
+    for (std::size_t f = 0; f < a.farRoutes.size(); ++f)
+        if (!SameOrders(a.farRoutes[f].orders, b.farRoutes[f].orders) || a.farRoutes[f].worth != b.farRoutes[f].worth ||
+            a.farRoutes[f].move.perMinute != b.farRoutes[f].move.perMinute)
+            return false;
+    return true;
+}
+
+// A route's stops as node:priced minutes:worth per minute:quest/objective/credits/members+..., for a failure's line
+std::string OrdersText(Goals::RoutePlan const& route)
+{
+    std::string out;
+    char number[64];
+    for (QuestOrder const& order : route.orders)
+    {
+        std::snprintf(number, sizeof(number), "%s%u:%.2f+%.2f:%.3f:", out.empty() ? "" : "; ", order.node,
+                      order.walkMinutes, order.pricedMinutes, order.worthPerMinute);
+        out += number;
+        for (QuestOrderNeed const& need : order.expected)
+        {
+            std::snprintf(number, sizeof(number), " %u/%u/%u/%u", need.quest, need.objective, need.credits,
+                          static_cast<unsigned>(need.members));
+            out += number;
+        }
+    }
+    return out;
+}
+
+// Every member's projection covers every stop of the route and of each far route; its worth is its stops'
+bool Covers(GroupRoute::Plan const& plan, std::string& why)
+{
+    for (GroupRoute::MemberShare const& member : plan.members)
+    {
+        float sum = 0.0f;
+        for (float const stop : member.route.stops)
+            sum += stop;
+        if (member.route.stops.size() != plan.route.orders.size() || !Near(sum, member.route.worth))
+        {
+            why = "a member's stops' worth " + std::to_string(sum) + " is not its worth " +
+                  std::to_string(member.route.worth);
+            return false;
+        }
+        if (member.route.orders.size() != plan.route.orders.size() ||
+            member.route.help.size() != plan.route.orders.size() ||
+            member.farShares.size() != plan.route.farRoutes.size())
+        {
+            why = "a member's projection misses a stop";
+            return false;
+        }
+        for (std::size_t s = 0; s < member.route.orders.size(); ++s)
+            if (member.route.orders[s].node != plan.route.orders[s].node)
+            {
+                why = "a projected stop is at another node";
+                return false;
+            }
+        for (std::size_t f = 0; f < member.farShares.size(); ++f)
+            if (member.farShares[f].orders.size() != plan.route.farRoutes[f].orders.size())
+            {
+                why = "a member's far projection misses a stop";
+                return false;
+            }
+    }
+    return true;
+}
+
+// --- Merging and the advance on needs made by hand
+
+Need Made(std::uint32_t quest, std::uint32_t objective, NeedKind kind, std::uint32_t entry, std::uint32_t left,
+          float worth, std::uint8_t members)
+{
+    Need need{quest, objective, kind, {{FieldKind::Creature, entry, 1.0f}}, left, 0.0f, QuestPlan::KILL_SECONDS, {}};
+    need.worth = worth;
+    need.workPerCredit = kind == NeedKind::Kill || kind == NeedKind::Loot ? 0.1f : 0.0f;
+    need.workLeft = static_cast<float>(left) * need.workPerCredit;
+    need.worthPerCredit = kind == NeedKind::HandIn ? worth : PullPerCredit(worth, need.workPerCredit, need.workLeft);
+    need.members = members;
+    return need;
+}
+
+void MergeRules()
+{
+    std::vector<Need> one = {Made(1, 0, NeedKind::Kill, 7, 5, 1.0f, 1), Made(1, 1, NeedKind::Loot, 8, 3, 1.0f, 1),
+                             Made(2, HAND_IN, NeedKind::HandIn, 9, 1, 2.0f, 1)};
+    std::vector<Need> same = one;
+    MergeHolders(same);
+    bool unchanged = same.size() == one.size();
+    for (std::size_t i = 0; unchanged && i < one.size(); ++i)
+        unchanged = same[i].left == one[i].left && same[i].worthPerCredit == one[i].worthPerCredit &&
+                    same[i].seconds == one[i].seconds && same[i].members == one[i].members;
+    Check(unchanged, "merge: one member's needs stay as they are");
+
+    std::vector<Need> two = {
+        Made(1, 0, NeedKind::Kill, 7, 5, 1.0f, 1),         Made(1, 1, NeedKind::Loot, 8, 3, 1.0f, 1),
+        Made(1, 0, NeedKind::Kill, 7, 2, 0.5f, 2),         Made(1, 1, NeedKind::Loot, 8, 3, 0.5f, 2),
+        Made(2, HAND_IN, NeedKind::HandIn, 9, 1, 2.0f, 1), Made(2, HAND_IN, NeedKind::HandIn, 9, 1, 1.0f, 2),
+        Made(3, TAKE, NeedKind::Take, 9, 1, 1.0f, 1),      Made(3, TAKE, NeedKind::Take, 10, 1, 1.0f, 2)};
+    MergeHolders(two);
+    auto const find = [&two](std::uint32_t quest, std::uint32_t objective, std::uint8_t members)
+    {
+        return std::find_if(two.begin(), two.end(), [&](Need const& need)
+                            { return need.quest == quest && need.objective == objective && need.members == members; });
+    };
+    auto const kill = find(1, 0, 3);
+    Check(kill != two.end() && kill->left == 5 && Near(kill->worth, 1.5f) &&
+              Near(kill->seconds, QuestPlan::KILL_SECONDS / 2.0f) && find(1, 0, 1) == two.end(),
+          "merge: a kill both hold is one need, the largest count left, the summed worth, half the seconds");
+    Check(find(1, 1, 1) != two.end() && find(1, 1, 2) != two.end() && find(1, 1, 3) == two.end(),
+          "merge: an item stays each member's");
+    auto const handIn = find(2, HAND_IN, 3);
+    Check(handIn != two.end() && Near(handIn->worthPerCredit, 3.0f) && handIn->seconds == QuestPlan::KILL_SECONDS,
+          "merge: a hand-in of one quest is one need with the summed worth, done once");
+    Check(find(3, TAKE, 1) != two.end() && find(3, TAKE, 2) != two.end(),
+          "merge: takes at different givers stay each member's");
+    // The pull: a member's work left is that of the needs it holds; the shared kill reads its holders' mean
+    float const member1 = 5 * 0.1f + 3 * 0.1f;
+    float const member2 = 5 * 0.1f + 3 * 0.1f;
+    Check(kill != two.end() && Near(kill->worthPerCredit, PullPerCredit(1.5f, 0.1f, (member1 + member2) / 2.0f)),
+          "merge: the shared kill's pull reads its holders' mean work left");
+
+    // The advance: an expected credit of member 2's item drains member 2's need only
+    Route::Log log{two};
+    QuestOrder order;
+    order.expected.push_back({1, 1, 2, 2});
+    QuestIndex const empty;
+    Route::Advance(empty, Route::Ask{}, log, order);
+    auto const mine = std::find_if(log.needs.begin(), log.needs.end(), [](Need const& need)
+                                   { return need.quest == 1 && need.objective == 1 && need.members == 2; });
+    auto const theirs = std::find_if(log.needs.begin(), log.needs.end(), [](Need const& need)
+                                     { return need.quest == 1 && need.objective == 1 && need.members == 1; });
+    Check(mine != log.needs.end() && theirs != log.needs.end() && mine->left == 1 && theirs->left == 3,
+          "advance: a member's credits come off its own need, never another's");
+}
+
+// --- The hand-built worlds
+
+// Nodes 1 to 4 in a line, 300 yd apart; eight wolves at node 3, an NPC at node 4 who gives and ends quest 100 (six
+// wolves). Two members at node 1 hold it, one with four done
+void SharedKill()
+{
+    World world;
+    for (std::uint32_t id = 1; id <= 4; ++id)
+    {
+        world.Node(id, 300.0f * static_cast<float>(id - 1));
+        if (id > 1)
+            world.Link(id - 1, id);
+    }
+    world.Spawn(3, FIRST_CREATURE, 8);
+    world.Npc(4, FIRST_NPC);
+    world.Quest(FIRST_QUEST, 2, {{FIRST_CREATURE, 6}}, FIRST_NPC, FIRST_NPC);
+    Check(world.Plant(), "shared kill: the graph plants");
+    std::vector<Bot> bots = {MakeBot(world, 11, 10, 1, {Slot(FIRST_QUEST)}),
+                             MakeBot(world, 12, 10, 1, {Slot(FIRST_QUEST, 4)})};
+    std::vector<GroupRoute::Member> const members = MembersOf(world, bots);
+    GroupRoute::Plan const plan = GroupRoute::Build(world.graph, *world.targets, members);
+    Goals::RoutePlan const alone = GoalRoute::Build(world.graph, *world.targets, members[0].search, bots[0].snapshot,
+                                                    bots[0].context, bots[0].situation);
+    Check(!plan.route.orders.empty() && plan.route.orders.front().node == 3 && !alone.orders.empty() &&
+              alone.orders.front().node == 3,
+          "shared kill: the first stop is the wolves' alone and together");
+    if (plan.route.orders.empty() || alone.orders.empty())
+        return;
+    QuestOrder const& first = plan.route.orders.front();
+    Check(plan.mergedNeeds == 1 && first.expected.size() == 1 && first.expected.front().members == 3 &&
+              first.expected.front().credits == 6,
+          "shared kill: one need of both members, six kills");
+    Check(first.pricedMinutes < alone.orders.front().pricedMinutes,
+          "shared kill: the stay counts once, the kills shared (" + std::to_string(first.pricedMinutes) + " min of " +
+              std::to_string(alone.orders.front().pricedMinutes) + " alone)");
+    GroupRoute::MemberRoute const& one = plan.members[0].route;
+    GroupRoute::MemberRoute const& two = plan.members[1].route;
+    Check(!one.help.front() && !two.help.front() && one.orders.front().expected.front().credits == 6 &&
+              two.orders.front().expected.front().credits == 2 && one.worth > 0.0f && two.worth > 0.0f,
+          "shared kill: its worth reaches both holders, each with its own credits (" +
+              std::to_string(one.orders.front().expected.size()) + " " +
+              std::to_string(two.orders.front().expected.size()) + " " + std::to_string(one.worth) + " " +
+              std::to_string(two.worth) + ")");
+    std::string why;
+    Check(Covers(plan, why), "shared kill: " + why);
+    // The hand-in: both hand in at the NPC, one need side by side
+    bool handIn = false;
+    for (QuestOrder const& order : plan.route.orders)
+        for (QuestOrderNeed const& need : order.expected)
+            handIn = handIn || (need.objective == ORDER_HAND_IN && need.members == 3);
+    Check(handIn, "shared kill: the hand-in is both members' at once");
+    // Two members who finish the quest in one order, each by a need of its own (as an item's), hand it in as one need
+    Route::Log items{{Made(FIRST_QUEST, 0, NeedKind::Loot, FIRST_CREATURE, 2, 1.0f, 1),
+                      Made(FIRST_QUEST, 0, NeedKind::Loot, FIRST_CREATURE, 2, 1.0f, 2)}};
+    QuestOrder both;
+    both.expected.push_back({FIRST_QUEST, 0, 2, 1});
+    both.expected.push_back({FIRST_QUEST, 0, 2, 2});
+    std::vector<Route::MemberAsk> const memberAsks(2);
+    Route::Ask ask;
+    ask.members = memberAsks;
+    Route::Advance(world.index, ask, items, both);
+    std::vector<std::uint8_t> handIns;
+    for (Need const& need : items.needs)
+        if (need.objective == HAND_IN)
+            handIns.push_back(need.members);
+    // Twins: both hold the quest with none done; each earns at least its own route's worth per minute
+    std::vector<Bot> twins = {MakeBot(world, 21, 10, 1, {Slot(FIRST_QUEST)}),
+                              MakeBot(world, 22, 10, 1, {Slot(FIRST_QUEST)})};
+    std::vector<GroupRoute::Member> const pair = MembersOf(world, twins);
+    GroupRoute::Plan const together = GroupRoute::Build(world.graph, *world.targets, pair);
+    std::vector<Bot> const firstTwin = {twins.front()};
+    GroupRoute::Plan const lone = GroupRoute::Build(world.graph, *world.targets, MembersOf(world, firstTwin));
+    float const loneRate = lone.members.empty() || !(lone.route.minutes > 0.0f)
+                               ? 0.0f
+                               : lone.members.front().route.worth / lone.route.minutes;
+    bool twinsGain = loneRate > 0.0f && together.members.size() == 2 && together.route.minutes > 0.0f;
+    for (GroupRoute::MemberShare const& share : together.members)
+        twinsGain = twinsGain && share.route.worth / together.route.minutes >= loneRate * (1.0f - TWIN_TOLERANCE);
+    Check(twinsGain, "shared kill: twins each earn at least their own route's worth per minute (" +
+                         std::to_string(together.members.empty() ? 0.0f : together.members.front().route.worth) +
+                         " in " + std::to_string(together.route.minutes) + " min against " +
+                         std::to_string(lone.members.empty() ? 0.0f : lone.members.front().route.worth) + " in " +
+                         std::to_string(lone.route.minutes) + ")");
+    Check(handIns.size() == 1 && handIns.front() == 3,
+          "shared kill: members finishing in one order by their own needs hand in as one need (" +
+              std::to_string(handIns.size()) + " hand-ins)");
+}
+
+// A third member holds no quest of the stop: its order there is a help order that seeks the wolves without credit
+void HelpOrder()
+{
+    World world;
+    for (std::uint32_t id = 1; id <= 3; ++id)
+    {
+        world.Node(id, 300.0f * static_cast<float>(id - 1));
+        if (id > 1)
+            world.Link(id - 1, id);
+    }
+    world.Spawn(2, FIRST_CREATURE, 8);
+    world.Npc(3, FIRST_NPC);
+    world.Quest(FIRST_QUEST, 2, {{FIRST_CREATURE, 6}}, FIRST_NPC, FIRST_NPC);
+    Check(world.Plant(), "help order: the graph plants");
+    std::vector<Bot> bots = {MakeBot(world, 11, 10, 1, {Slot(FIRST_QUEST)}), MakeBot(world, 12, 10, 1, {})};
+    bots[1].snapshot.takeable.clear();
+    std::vector<GroupRoute::Member> const members = MembersOf(world, bots);
+    GroupRoute::Plan const plan = GroupRoute::Build(world.graph, *world.targets, members);
+    Check(!plan.route.orders.empty() && plan.members[1].route.help.front() &&
+              plan.members[1].route.orders.front().expected.size() == 1 &&
+              plan.members[1].route.orders.front().expected.front().credits == 0 &&
+              plan.members[1].route.orders.front().expected.front().quest == FIRST_QUEST,
+          "help order: the member without needs seeks the stop's kills, with no credit");
+    Check(!plan.route.orders.empty() && Near(plan.members[0].route.worth, plan.route.worth) &&
+              plan.members[1].route.worth == 0.0f,
+          "help order: the worth is the holder's");
+
+    // WS13b: a member held from quests by a test (Situation::questsHeld, noquest) lists none: it helps where it holds
+    // the quest itself
+    std::vector<Bot> held = {MakeBot(world, 11, 10, 1, {Slot(FIRST_QUEST)}),
+                             MakeBot(world, 12, 10, 1, {Slot(FIRST_QUEST)})};
+    held[1].situation.questsHeld = true;
+    std::vector<GroupRoute::Member> const heldMembers = MembersOf(world, held);
+    GroupRoute::Plan const heldPlan = GroupRoute::Build(world.graph, *world.targets, heldMembers);
+    Check(!heldPlan.route.orders.empty() && !heldPlan.members[0].route.help.front() &&
+              heldPlan.members[1].route.help.front() && heldPlan.members[1].route.worth == 0.0f,
+          "help order: a member held from quests lists none and helps");
+}
+
+// The first walk is the slowest member's: a member at half the speed doubles it. A group walks without hearthstones
+void SlowestWalk()
+{
+    World world;
+    world.Node(1, 0.0f);
+    world.Node(2, 6300.0f);
+    world.Node(3, 3000.0f);
+    world.Link(1, 3);
+    world.Link(3, 2);
+    world.Spawn(2, FIRST_CREATURE, 8);
+    world.Npc(2, FIRST_NPC);
+    world.Quest(FIRST_QUEST, 2, {{FIRST_CREATURE, 4}}, FIRST_NPC, FIRST_NPC);
+    Check(world.Plant(), "slowest walk: the graph plants");
+    GoalRoute::Depth depth;
+    depth.boundMinutes = 60.0f;
+    depth.horizonMinutes = 90.0f;
+    std::vector<Bot> bots = {MakeBot(world, 11, 10, 1, {Slot(FIRST_QUEST)}),
+                             MakeBot(world, 12, 10, 1, {Slot(FIRST_QUEST)}, RUN_SPEED / 2.0f)};
+    std::vector<GroupRoute::Member> const members = MembersOf(world, bots);
+    GroupRoute::Plan const plan = GroupRoute::Build(world.graph, *world.targets, members, depth);
+    Goals::RoutePlan const fast = GoalRoute::Build(world.graph, *world.targets, members[0].search, bots[0].snapshot,
+                                                   bots[0].context, bots[0].situation, {}, nullptr, depth);
+    Goals::RoutePlan const slow = GoalRoute::Build(world.graph, *world.targets, members[1].search, bots[1].snapshot,
+                                                   bots[1].context, bots[1].situation, {}, nullptr, depth);
+    Check(!plan.route.orders.empty() && !fast.orders.empty() && !slow.orders.empty() && plan.slowest == 1 &&
+              Near(plan.route.orders.front().walkMinutes, slow.orders.front().walkMinutes) &&
+              plan.route.orders.front().walkMinutes > fast.orders.front().walkMinutes,
+          "slowest walk: the group's first walk is the slower member's");
+    // With a ready stone bound beside the wolves each walks home in seconds alone; together no stone counts
+    for (Bot& bot : bots)
+    {
+        bot.snapshot.route.hasHearthstone = true;
+        bot.snapshot.route.hearth = {MAP, 6300.0f, 0.0f, 0.0f};
+        bot.snapshot.route.runSpeed = RUN_SPEED;
+    }
+    std::vector<GroupRoute::Member> const stoned = MembersOf(world, bots);
+    GroupRoute::Plan const together = GroupRoute::Build(world.graph, *world.targets, stoned, depth);
+    std::vector<Bot> const single = {bots[0]};
+    std::vector<GroupRoute::Member> const lone = MembersOf(world, single);
+    GroupRoute::Plan const one = GroupRoute::Build(world.graph, *world.targets, lone, depth);
+    Check(!together.route.orders.empty() && !one.route.orders.empty() &&
+              one.route.orders.front().walkMinutes < together.route.orders.front().walkMinutes,
+          "slowest walk: a group of one takes its stone, a group walks");
+}
+
+// Quest 100 is shareable and quest 101 not; member 1 holds both, member 2 may take both: 100 is shared to it at once
+// (its kills merged with the holder's, no take at the giver), 101 keeps its giver
+void ShareTakes()
+{
+    World world;
+    for (std::uint32_t id = 1; id <= 4; ++id)
+    {
+        world.Node(id, 300.0f * static_cast<float>(id - 1));
+        if (id > 1)
+            world.Link(id - 1, id);
+    }
+    world.Spawn(2, FIRST_CREATURE, 8);
+    world.Spawn(3, FIRST_CREATURE + 1, 8);
+    world.Npc(4, FIRST_NPC);
+    world.Quest(FIRST_QUEST, 2, {{FIRST_CREATURE, 4}}, FIRST_NPC, FIRST_NPC, QuestFlag::SHAREABLE);
+    world.Quest(FIRST_QUEST + 1, 2, {{FIRST_CREATURE + 1, 4}}, FIRST_NPC, FIRST_NPC);
+    Check(world.Plant(), "share takes: the graph plants");
+    std::vector<Bot> bots = {MakeBot(world, 11, 10, 1, {Slot(FIRST_QUEST), Slot(FIRST_QUEST + 1)}),
+                             MakeBot(world, 12, 10, 1, {})};
+    Check(std::binary_search(bots[1].snapshot.takeable.begin(), bots[1].snapshot.takeable.end(), FIRST_QUEST) &&
+              std::binary_search(bots[1].snapshot.takeable.begin(), bots[1].snapshot.takeable.end(), FIRST_QUEST + 1),
+          "share takes: the game lets member 2 take both");
+    std::vector<GroupRoute::Member> const members = MembersOf(world, bots);
+    GroupRoute::Plan const plan = GroupRoute::Build(world.graph, *world.targets, members);
+    std::vector<GroupRoute::SharedQuest> const& shares = plan.members[1].shares;
+    Check(shares.size() == 1 && shares.front().quest == FIRST_QUEST && shares.front().from == 0 &&
+              plan.members[0].shares.empty(),
+          "share takes: the shareable quest is shared to member 2, the other not");
+    bool merged = false;
+    bool takenAtGiver = false;
+    for (QuestOrder const& order : plan.route.orders)
+        for (QuestOrderNeed const& need : order.expected)
+        {
+            merged = merged || (need.quest == FIRST_QUEST && need.objective == 0 && need.members == 3);
+            takenAtGiver = takenAtGiver || (need.quest == FIRST_QUEST && need.objective == ORDER_TAKE);
+        }
+    Check(merged && !takenAtGiver, "share takes: the shared quest's kills are both members', no take at its giver");
+    // An index without the bit (an old fixture) shares nothing
+    world.index.quests[0].flags = 0;
+    GroupRoute::Plan const old = GroupRoute::Build(world.graph, *world.targets, members);
+    Check(old.members[1].shares.empty(), "share takes: without the shareable bit nothing is shared");
+}
+
+// --- Generated worlds
+
+struct Gen
+{
+    std::mt19937 random;
+
+    int Int(int low, int high) { return std::uniform_int_distribution<int>(low, high)(random); }
+    bool Chance(float p) { return std::uniform_real_distribution<float>(0.0f, 1.0f)(random) < p; }
+};
+
+// A grid of 3 to 5 nodes a side; creatures and NPCs at random nodes; quests of one or two kill objectives given and
+// ended by the NPCs, some shareable
+void Generate(Gen& gen, World& world)
+{
+    int const side = gen.Int(3, 5);
+    for (int x = 0; x < side; ++x)
+        for (int y = 0; y < side; ++y)
+        {
+            std::uint32_t const id = static_cast<std::uint32_t>(1 + x * side + y);
+            world.Node(id, SPACING * static_cast<float>(x), SPACING * static_cast<float>(y));
+            if (x)
+                world.Link(id - static_cast<std::uint32_t>(side), id);
+            if (y)
+                world.Link(id - 1, id);
+        }
+    std::uint32_t const nodes = static_cast<std::uint32_t>(side * side);
+    for (std::uint32_t c = 0; c < CREATURES; ++c)
+        for (int n = gen.Int(1, 2); n > 0; --n)
+            world.Spawn(static_cast<std::uint32_t>(gen.Int(1, static_cast<int>(nodes))), FIRST_CREATURE + c,
+                        gen.Int(3, 8));
+    for (std::uint32_t n = 0; n < NPCS; ++n)
+        world.Npc(static_cast<std::uint32_t>(gen.Int(1, static_cast<int>(nodes))), FIRST_NPC + n);
+    int const quests = gen.Int(2, 7);
+    for (int q = 0; q < quests; ++q)
+    {
+        std::vector<std::pair<std::uint32_t, std::uint32_t>> kills;
+        for (int k = gen.Int(1, 2); k > 0; --k)
+        {
+            std::uint32_t const creature = FIRST_CREATURE + static_cast<std::uint32_t>(gen.Int(0, CREATURES - 1));
+            if (std::none_of(kills.begin(), kills.end(),
+                             [creature](auto const& kill) { return kill.first == creature; }))
+                kills.emplace_back(creature, static_cast<std::uint32_t>(gen.Int(2, 8)));
+        }
+        world.Quest(FIRST_QUEST + static_cast<std::uint32_t>(q), static_cast<std::uint32_t>(gen.Int(1, 4)), kills,
+                    FIRST_NPC + static_cast<std::uint32_t>(gen.Int(0, NPCS - 1)),
+                    FIRST_NPC + static_cast<std::uint32_t>(gen.Int(0, NPCS - 1)),
+                    gen.Chance(0.5f) ? QuestFlag::SHAREABLE : 0);
+    }
+}
+
+Bot GenerateBot(Gen& gen, World const& world, std::uint64_t guid, std::uint32_t node)
+{
+    std::vector<QuestSlot> log;
+    for (QuestRecord const& quest : world.index.quests)
+        if (gen.Chance(0.5f))
+        {
+            QuestSlot slot = Slot(quest.id);
+            for (std::size_t at = 0; at < quest.objectives.size(); ++at)
+                slot.counters[at] =
+                    static_cast<std::uint16_t>(gen.Int(0, static_cast<int>(quest.objectives[at].count)));
+            if (gen.Chance(0.15f))
+                slot.state = QuestPlan::SLOT_COMPLETE;
+            log.push_back(slot);
+        }
+    Bot bot = MakeBot(world, guid, static_cast<std::uint8_t>(gen.Int(8, 12)), node, std::move(log),
+                      gen.Chance(0.3f) ? RUN_SPEED * 2.0f : RUN_SPEED);
+    return bot;
+}
+
+void GeneratedWorlds(std::uint32_t seed)
+{
+    Gen gen{std::mt19937(seed)};
+    std::size_t equal = 0;
+    std::size_t covered = 0;
+    std::size_t groups = 0;
+    std::size_t routed = 0;
+    std::size_t withCrowd = 0;
+    std::size_t withDraw = 0;
+    std::size_t withStone = 0;
+    std::size_t withFar = 0;
+    std::size_t twinRouted = 0;
+    std::size_t twinBelow = 0;
+    double twinShared = 0.0;
+    double twinAlone = 0.0;
+    std::string firstEqual;
+    std::string firstCover;
+    std::string firstTwin;
+    for (std::size_t w = 0; w < WORLDS; ++w)
+    {
+        World world;
+        Generate(gen, world);
+        if (!world.Plant())
+        {
+            Check(false, "generated: world " + std::to_string(w) + " plants");
+            continue;
+        }
+        std::uint32_t const nodes = static_cast<std::uint32_t>(world.nodes.size());
+        auto const anyNode = [&gen, nodes]()
+        { return static_cast<std::uint32_t>(gen.Int(1, static_cast<int>(nodes))); };
+        CrowdingSnapshot crowding;
+        for (int c = gen.Int(0, 3); c > 0; --c)
+            crowding.fieldBots[anyNode()] += static_cast<std::uint32_t>(gen.Int(1, 3));
+        GoalRoute::Depth depth;
+        if (gen.Chance(0.5f))
+        {
+            depth.drawZones = &*world.zones;
+            ++withDraw;
+        }
+        if (gen.Chance(0.4f))
+        {
+            depth.farPlaces = 2;
+            depth.zones = &*world.zones;
+            depth.taste = &FarTaste::FIRST_NUMBERS;
+            ++withFar;
+        }
+        // A group of one: the bot's own route on the same world, its crowd, draw, stone and far pick as alone
+        std::uint32_t const start = anyNode();
+        Bot bot = GenerateBot(gen, world, 1000 + w, start);
+        bot.snapshot.zone = world.zones->ZoneOf(world.graph.IndexOfId(start));
+        if (!crowding.fieldBots.empty())
+        {
+            bot.context.crowding = &crowding;
+            bot.situation.fieldOrderNode = crowding.fieldBots.begin()->first;
+            ++withCrowd;
+        }
+        if (gen.Chance(0.5f))
+        {
+            bot.snapshot.route.hasHearthstone = true;
+            Place const bound = world.PlaceOf(anyNode());
+            bot.snapshot.route.hearth = {bound.map, bound.x, bound.y, bound.z};
+            ++withStone;
+        }
+        if (gen.Chance(0.5f))
+            bot.snapshot.traits.emplace();
+        std::vector<Bot> const single = {bot};
+        std::vector<GroupRoute::Member> const lone = MembersOf(world, single);
+        GroupRoute::Plan const one = GroupRoute::Build(world.graph, *world.targets, lone, depth);
+        Goals::RoutePlan const own =
+            GoalRoute::Build(world.graph, *world.targets, lone.front().search, single.front().snapshot,
+                             single.front().context, single.front().situation, {}, nullptr, depth);
+        routed += own.orders.empty() ? 0 : 1;
+        bool const same = SameRoute(one.route, own) && one.members.size() == 1 &&
+                          one.members.front().route.orders.size() == own.orders.size() && one.mergedNeeds == 0;
+        equal += same ? 1 : 0;
+        if (!same && firstEqual.empty())
+            firstEqual = "world " + std::to_string(w) + ": " + std::to_string(one.route.orders.size()) + " stops, " +
+                         std::to_string(one.route.worth) + " worth of own " + std::to_string(own.orders.size()) +
+                         " stops, " + std::to_string(own.worth);
+        // Groups of 2 to 4 at one or two nodes: every member's projection covers every stop
+        std::size_t const size = static_cast<std::size_t>(gen.Int(2, static_cast<int>(GroupRoute::MAX_MEMBERS)));
+        std::vector<Bot> bots;
+        for (std::size_t m = 0; m < size; ++m)
+        {
+            bots.push_back(GenerateBot(gen, world, 2000 + w * 10 + m, m && gen.Chance(0.5f) ? anyNode() : start));
+            bots.back().context.crowding = &crowding;
+        }
+        std::vector<GroupRoute::Member> const members = MembersOf(world, bots);
+        GroupRoute::Plan const plan = GroupRoute::Build(world.graph, *world.targets, members, depth);
+        ++groups;
+        std::string why;
+        bool const covers = Covers(plan, why) && plan.members.size() == size;
+        covered += covers ? 1 : 0;
+        if (!covers && firstCover.empty())
+            firstCover = "world " + std::to_string(w) + ": " + why;
+        // Twins: a bot beside a copy of itself at its place, each at least at its own route's worth per minute
+        Bot const twin = GenerateBot(gen, world, 3000 + w, start);
+        std::vector<Bot> twins = {twin, twin};
+        twins.back().snapshot.bot += 1;
+        std::vector<GroupRoute::Member> const pair = MembersOf(world, twins);
+        GroupRoute::Plan const together = GroupRoute::Build(world.graph, *world.targets, pair);
+        std::vector<Bot> const self = {twin};
+        std::vector<GroupRoute::Member> const selfMember = MembersOf(world, self);
+        GroupRoute::Plan const selfPlan = GroupRoute::Build(world.graph, *world.targets, selfMember);
+        Goals::RoutePlan const& ownRoute = selfPlan.route;
+        if (ownRoute.orders.empty() || !(ownRoute.minutes > 0.0f) || together.members.size() != 2 ||
+            selfPlan.members.size() != 1)
+            continue;
+        ++twinRouted;
+        float const ownRate = selfPlan.members.front().route.worth / ownRoute.minutes;
+        bool below = false;
+        for (GroupRoute::MemberShare const& share : together.members)
+        {
+            float const rate = share.route.minutes > 0.0f ? share.route.worth / share.route.minutes : 0.0f;
+            twinShared += rate;
+            twinAlone += ownRate;
+            below = below || rate < ownRate * (1.0f - TWIN_TOLERANCE);
+        }
+        twinBelow += below ? 1 : 0;
+        if (below && firstTwin.empty())
+            firstTwin = "world " + std::to_string(w) + ": " + std::to_string(together.members[0].route.worth) +
+                        " and " + std::to_string(together.members[1].route.worth) + " worth in " +
+                        std::to_string(together.route.minutes) + " min (" +
+                        std::to_string(together.route.orders.size()) + " stops) against " +
+                        std::to_string(selfPlan.members.front().route.worth) + " in " +
+                        std::to_string(ownRoute.minutes) + " min (" + std::to_string(ownRoute.orders.size()) +
+                        " stops); shared " + OrdersText(together.route) + "; alone " + OrdersText(ownRoute);
+    }
+    std::printf("seed=%u worlds=%zu routed=%zu crowd=%zu draw=%zu stone=%zu far=%zu groups=%zu\n", seed, WORLDS, routed,
+                withCrowd, withDraw, withStone, withFar, groups);
+    Check(equal == WORLDS, "generated: a group of one is the bot's own route in " + std::to_string(equal) + " of " +
+                               std::to_string(WORLDS) + " worlds" +
+                               (firstEqual.empty() ? "" : "; first: " + firstEqual));
+    Check(covered == groups, "generated: every member's projection covers every stop in " + std::to_string(covered) +
+                                 " of " + std::to_string(groups) + " groups" +
+                                 (firstCover.empty() ? "" : "; first: " + firstCover));
+    Check(routed > WORLDS / 2, "generated: most worlds give a route (" + std::to_string(routed) + ")");
+    Check(twinRouted > WORLDS / 2 && twinShared >= twinAlone &&
+              static_cast<float>(twinBelow) <= TWIN_BELOW_SHARE * static_cast<float>(twinRouted),
+          "generated: twins each get at least their own route's worth per minute in " +
+              std::to_string(twinRouted - twinBelow) + " of " + std::to_string(twinRouted) + " worlds, mean " +
+              std::to_string(twinShared / std::max(1.0, 2.0 * static_cast<double>(twinRouted))) + " against " +
+              std::to_string(twinAlone / std::max(1.0, 2.0 * static_cast<double>(twinRouted))) + " alone" +
+              (firstTwin.empty() ? "" : "; first: " + firstTwin));
+}
+}  // namespace
+
+// Groups and guilds WS3a: elite quests against the party's fight strength. Level-10 members at the login prior and full
+// health (elite-quest selftest's planted cases): one holds a normal target of its level and lacks one member against an
+// elite two levels up; two hold that elite and lack one against an elite six levels up; a boss is beyond a full party
+bool Listed(GroupRoute::Plan const& plan, std::uint32_t quest)
+{
+    return std::binary_search(plan.eliteListed.begin(), plan.eliteListed.end(), quest);
+}
+
+std::uint32_t OfferedSlots(GroupRoute::Plan const& plan, std::uint32_t quest)
+{
+    auto const it = std::find_if(plan.route.eliteOffers.begin(), plan.route.eliteOffers.end(),
+                                 [quest](Goals::EliteOffer const& offer) { return offer.quest == quest; });
+    return it == plan.route.eliteOffers.end() ? 0 : it->slots;
+}
+
+std::string EliteText(GroupRoute::Plan const& plan)
+{
+    std::string text = "listed";
+    for (std::uint32_t const quest : plan.eliteListed)
+        text += " " + std::to_string(quest);
+    text += ", offered";
+    for (Goals::EliteOffer const& offer : plan.route.eliteOffers)
+        text += " " + std::to_string(offer.quest) + "x" + std::to_string(offer.slots);
+    return text;
+}
+
+void EliteQuests()
+{
+    constexpr std::uint8_t LEVEL = 10;
+    constexpr std::uint32_t NORMAL = FIRST_QUEST;  // elite flag, a normal target of the party's level
+    constexpr std::uint32_t ELITE_UP = FIRST_QUEST + 1;
+    constexpr std::uint32_t ELITE_FAR = FIRST_QUEST + 2;
+    constexpr std::uint32_t BOSS = FIRST_QUEST + 3;
+    constexpr std::uint32_t DUNGEON = FIRST_QUEST + 4;  // a normal target, but a dungeon quest
+    World world;
+    for (std::uint32_t id = 1; id <= 4; ++id)
+    {
+        world.Node(id, 300.0f * static_cast<float>(id - 1));
+        if (id > 1)
+            world.Link(id - 1, id);
+    }
+    world.Spawn(3, FIRST_CREATURE, 8);
+    world.Npc(2, FIRST_NPC);
+    auto const quest = [&world](std::uint32_t id, std::uint16_t flags, std::uint8_t level, AwarenessRules::Rank rank)
+    {
+        world.Quest(id, 2, {{FIRST_CREATURE, 4}}, FIRST_NPC, FIRST_NPC, flags);
+        world.gather.quests.back().foeLevel = level;
+        world.gather.quests.back().foeRank = static_cast<std::uint8_t>(rank);
+    };
+    quest(NORMAL, QuestFlag::ELITE, LEVEL, AwarenessRules::Rank::Normal);
+    quest(ELITE_UP, QuestFlag::ELITE, LEVEL + 2, AwarenessRules::Rank::Elite);
+    quest(ELITE_FAR, QuestFlag::ELITE, LEVEL + 6, AwarenessRules::Rank::Elite);
+    quest(BOSS, QuestFlag::ELITE, LEVEL, AwarenessRules::Rank::Boss);
+    quest(DUNGEON, QuestFlag::ELITE | QuestFlag::DUNGEON, LEVEL, AwarenessRules::Rank::Normal);
+    Check(world.Plant(), "elite: the graph plants");
+
+    std::vector<Bot> const lone = {MakeBot(world, 41, LEVEL, 1, {})};
+    GroupRoute::Plan const one = GroupRoute::Build(world.graph, *world.targets, MembersOf(world, lone));
+    Check(Listed(one, NORMAL) && !OfferedSlots(one, NORMAL),
+          "elite: a lone bot lists the elite quest whose normal target it holds (" + EliteText(one) + ")");
+    Check(!Listed(one, ELITE_UP) && OfferedSlots(one, ELITE_UP) == 1,
+          "elite: a lone bot below an elite two levels up lists none of it and gets the offer, 1 slot (" +
+              EliteText(one) + ")");
+
+    std::vector<Bot> const pair = {MakeBot(world, 42, LEVEL, 1, {}), MakeBot(world, 43, LEVEL, 1, {})};
+    GroupRoute::Plan const two = GroupRoute::Build(world.graph, *world.targets, MembersOf(world, pair));
+    Check(Listed(two, NORMAL) && Listed(two, ELITE_UP) && !OfferedSlots(two, ELITE_UP),
+          "elite: a pair that holds lists the quest and gets no offer (" + EliteText(two) + ")");
+    Check(!Listed(two, ELITE_FAR) && OfferedSlots(two, ELITE_FAR) == 1,
+          "elite: a pair below an elite six levels up lists none of it and gets the offer, 1 slot (" + EliteText(two) +
+              ")");
+    Check(!Listed(one, BOSS) && !OfferedSlots(one, BOSS) && !Listed(two, BOSS) && !OfferedSlots(two, BOSS) &&
+              !Listed(one, DUNGEON) && !OfferedSlots(one, DUNGEON) && !Listed(two, DUNGEON) &&
+              !OfferedSlots(two, DUNGEON),
+          "elite: a boss beyond a full party and a dungeon quest are neither listed nor offered (" + EliteText(one) +
+              " | " + EliteText(two) + ")");
+    GroupRoute::Plan const closed =
+        GroupRoute::Build(world.graph, *world.targets, MembersOf(world, pair), {}, nullptr, false);
+    Check(closed.eliteListed.empty() && closed.route.eliteOffers.empty(),
+          "elite: without eliteAllowed a group lists and offers none (" + EliteText(closed) + ")");
+
+    // Held in the log: a lone bot below its target lists none of its needs and gets the offer; a pair works it
+    std::vector<Bot> const holder = {MakeBot(world, 44, LEVEL, 1, {Slot(ELITE_UP)})};
+    GroupRoute::Plan const held = GroupRoute::Build(world.graph, *world.targets, MembersOf(world, holder));
+    Check(!Listed(held, ELITE_UP) && OfferedSlots(held, ELITE_UP) == 1,
+          "elite: a lone bot holding an elite quest above it lists none of it and gets the offer (" + EliteText(held) +
+              ")");
+    std::vector<Bot> const holders = {MakeBot(world, 45, LEVEL, 1, {Slot(ELITE_UP)}), MakeBot(world, 46, LEVEL, 1, {})};
+    GroupRoute::Plan const heldTwo = GroupRoute::Build(world.graph, *world.targets, MembersOf(world, holders));
+    Check(Listed(heldTwo, ELITE_UP) && !OfferedSlots(heldTwo, ELITE_UP),
+          "elite: a pair one of whom holds the elite quest lists it (" + EliteText(heldTwo) + ")");
+    // A hurt lone bot does not hold even the normal target: the quest is offered, not listed
+    std::vector<Bot> hurt = {MakeBot(world, 47, LEVEL, 1, {})};
+    hurt.front().snapshot.healthPct = 30;
+    GroupRoute::Plan const weak = GroupRoute::Build(world.graph, *world.targets, MembersOf(world, hurt));
+    Check(!Listed(weak, NORMAL) && OfferedSlots(weak, NORMAL) > 0,
+          "elite: a lone bot at 30 % health lists none of the normal target's quest and gets the offer (" +
+              EliteText(weak) + ")");
+}
+
+int main(int argc, char** argv)
+{
+    std::uint32_t seed = DEFAULT_SEED;
+    if (argc > 1)
+        seed = static_cast<std::uint32_t>(std::strtoul(argv[1], nullptr, 10));
+    MergeRules();
+    SharedKill();
+    HelpOrder();
+    SlowestWalk();
+    ShareTakes();
+    EliteQuests();
+    GeneratedWorlds(seed);
+    std::printf("group-route: %d passed, %d failed\n", passed, failed);
+    return failed ? 1 : 0;
+}

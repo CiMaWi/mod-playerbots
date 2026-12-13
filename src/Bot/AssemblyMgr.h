@@ -52,6 +52,11 @@ public:
         float y = 0.0f;
         float z = 0.0f;
         uint32 ends = 0;  // game time of its step's end
+        // WS3b: the step that offers it (a candidate's relation to the asker: friend, guildmate, within earshot) and an
+        // elite request's figures (Request::worth, workMinutes), which the kind's worth provider reads
+        AssemblyRules::Step step = AssemblyRules::Step::None;
+        float worth = 0.0f;
+        float workMinutes = 0.0f;
         // The step's open slots (role, level band; member 0): the candidate's own check reads them (WS12c)
         std::vector<AssemblyRules::Slot> open;
     };
@@ -97,9 +102,11 @@ public:
     // World thread: a lone random bot asks; empty on success, else why it was refused (and, when given, the
     // `Assembly refused` row's code)
     std::string Want(Player* asker, AssemblyRules::WantOrder const& order, int64* refusal = nullptr);
-    // Any thread (the asker's map thread, dungeons WD5e-ii): a bot's own request, asked at the world thread's next
-    // pass (Ask). No map thread calls Want
+    // Any thread (the asker's map thread: a bot's own dungeon request, dungeons WD5e-ii; its planner's EliteQuest
+    // goal, WS3b): a want queued for the world thread's next pass, which asks (Ask) if the bot is still online. No map
+    // thread calls Want
     void PushWant(QueuedWant want);
+    void PushWant(uint32 guid, AssemblyRules::WantOrder const& order) { PushWant(QueuedWant{guid, order}); }
     // World thread (the queued wants, the console): a dungeon request beyond the cap of live dungeon purposes
     // (Playerbots.Assembly.DungeonParties) is refused, any other goes to Want; the bot's decision:dungeon row says
     // want or refused. Empty on success, else why
@@ -133,14 +140,15 @@ private:
     bool MakeOffers(AssemblyRules::Request& request, uint32 now, AssemblyRules::Tuning const& tuning);
     // A request the rules ended: its purpose ends with the same reason, which comes back as OnPurposeEnded
     void Close(uint32 asker, AssemblyRules::EndReason reason, AssemblyRules::Step step);
-    // A request at Ready whose kind goes on (dungeons WD5c): out of the desk without an end, its purpose handed over
+    // A request at Ready whose kind goes on (dungeons WD5c, WS3b): out of the desk without an end, its purpose handed
+    // over
     void HandOver(uint32 asker);
     void SaveStep(AssemblyRules::Request const& request) const;
     // The step's offers out of the inbox
     void Withdraw(uint32 asker);
     // The queued answers into their requests: a counted one has its asker looked at in this pass
     void TakeAnswers(uint32 now);
-    // The queued wants (PushWant): each asker found online asks (Ask)
+    // The queued wants (PushWant): each asker found online asks (Ask), each Want's refusal its row
     void TakeWants();
     // The step's new members join the asker's group (made with the first of them); a failed join loses the bot
     void Join(uint32 asker, std::vector<uint32> const& taken, uint32 now, AssemblyRules::Tuning const& tuning);
@@ -199,10 +207,11 @@ private:
     std::vector<Gone> _gone;
     std::vector<Gone> _takingGone;
     std::atomic<bool> _goneQueued{false};
-    // The bots' own requests (PushWant), under _answersLock too
+    // The bots' own requests and the planners' wants (PushWant), under _answersLock too
     std::vector<QueuedWant> _wants;
     std::vector<QueuedWant> _takingWants;
     std::atomic<bool> _wantsQueued{false};
+    uint64 _wantsTaken = 0;    // the queued wants taken
     uint64 _wantsOffline = 0;  // a queued want whose asker logged out before the pass
 };
 

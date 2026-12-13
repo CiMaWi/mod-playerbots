@@ -76,6 +76,7 @@
 #include "PvpGearMgr.h"
 #include "PvpTest.h"
 #include "QuestFailRecord.h"
+#include "QuestGroupBoard.h"
 #include "PvpTestUtil.h"
 #include "RandomPlayerbotMgr.h"
 #include "ScriptMgr.h"
@@ -88,6 +89,7 @@
 #include "WorldThread.h"
 #include "RouteService.h"
 #include "TravelGraph.h"
+#include "UnreachedSpawns.h"
 #include "WorldScript.h"
 #include "WorldTravelConfig.h"
 #include "cmath"
@@ -887,6 +889,7 @@ public:
             Planner::StartPlanner();
             Planner::StartPlannerIndexes();  // gathers on this thread, builds on a planner worker
             Planner::LoadNodeTargets();      // QS23: one query per table; built from the quest gather, below
+            UnreachedSpawns::Load();         // pathing PA199e: one query, an immutable table before any bot runs
             Planner::StartQuestIndex();      // the same for the quest index
             // On this thread, from the loaded stores; immutable afterwards. Before the upkeep index, whose gather reads
             // which food and water restore something (NE8a)
@@ -940,6 +943,8 @@ public:
             TimeHookCall("WorldHook GroupPurpose", [diff] { GroupPurposeMgr::Instance().Update(diff); });
             // Assembly: the requests whose step time or deadline has come (a heap; nothing when none is due)
             TimeHookCall("WorldHook Assembly", [diff] { AssemblyMgr::Instance().Update(diff); });
+            // Questing groups' forming (WS13c): the evaluation jobs' answers (nothing when none waits)
+            TimeHookCall("WorldHook QuestGroup", [] { QuestGroupBoard::Instance().Update(); });
             // The bots' friendships: a pass over the groups every group sample, a write every FlushSeconds
             TimeHookCall("WorldHook Friends", [diff] { FriendMgr::Instance().Update(diff); });
             // The dungeon catalogue's provisions places: once, when the indexes are built; afterwards one bool

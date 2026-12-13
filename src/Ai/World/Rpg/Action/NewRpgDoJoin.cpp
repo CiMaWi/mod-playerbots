@@ -53,6 +53,21 @@ bool NewRpgDoJoinAction::Execute(Event /*event*/)
     std::shared_ptr<GroupPurposeMgr::View const> const view = GroupPurposeMgr::Instance().CurrentView();
     auto const found = view->byAsker.find(data->asker);
     GroupPurposeMgr::ViewEntry const* const purpose = found != view->byAsker.end() ? &found->second : nullptr;
+    // WS3b: the asker's want is on its way while its purpose is not assembling or gathering yet (none, or its questing
+    // group's at Ready); the world thread's refusal or an at once end leaves it so until the grace is over
+    if (data->asking)
+    {
+        if (purpose && (purpose->state == GroupPurposeRules::State::Assembling ||
+                        purpose->state == GroupPurposeRules::State::Gathering))
+            data->asking = 0;
+        else if (Now() > data->asking)
+        {
+            RpgStatus::End(botAI, StatusEnd::Outcome::Interrupted, {.word = "not_asked"});
+            return true;
+        }
+        else
+            return true;
+    }
     if (data->joined && !purpose)
     {
         RpgStatus::End(botAI, StatusEnd::Outcome::Finished, {.word = "purpose_ended"});
