@@ -3800,13 +3800,15 @@ constexpr bool InCareStretch(CareFacts const& facts)
 
 // AS13 (AS.29, AS.37, INTERFACE.md §19.4): danger, one event with a cause, raised by awareness: `fled_twice` once per
 // careful stretch (AfterFlight), `no_target` and `wait_out` at every such failure of an order, one event per order
-// (RaiseForOrder). The id of the `Retreat danger` row is the cause's value. AS18c adds the walk's cause (way_blocked)
+// (RaiseForOrder). The id of the `Retreat danger` row is the cause's value. AS18c adds the walk's cause: way_blocked at
+// every walk that finds no way round a creature (Steering::TakeBlocked; once per order through RaiseForOrder)
 enum class DangerCause : std::uint8_t
 {
     None,
-    NoTarget,   // the careful bot finds no target at the place that it would take
-    WaitOut,    // the wait for the place to clear runs out
-    FledTwice,  // the bot flees a second time within the careful stretch of the first
+    NoTarget,    // the careful bot finds no target at the place that it would take
+    WaitOut,     // the wait for the place to clear runs out
+    FledTwice,   // the bot flees a second time within the careful stretch of the first
+    WayBlocked,  // the walk finds no way round a creature it cannot take that stays put, or its wait runs out
     Count
 };
 
@@ -3822,6 +3824,8 @@ constexpr char const* Word(DangerCause cause)
             return "wait_out";
         case DangerCause::FledTwice:
             return "fled_twice";
+        case DangerCause::WayBlocked:
+            return "way_blocked";
         default:
             return "?";
     }
@@ -3891,7 +3895,7 @@ inline DangerCause RaisesDanger(bool inStretch, DangerCause raised, DangerCause 
     if (flightMutant == FlightMutant::DangerStretchOnly)
         return inStretch && raised == DangerCause::None ? tried : DangerCause::None;
 #endif
-    if (tried == DangerCause::NoTarget || tried == DangerCause::WaitOut)
+    if (tried == DangerCause::NoTarget || tried == DangerCause::WaitOut || tried == DangerCause::WayBlocked)
         return tried;
     return inStretch && raised == DangerCause::None ? tried : DangerCause::None;
 }

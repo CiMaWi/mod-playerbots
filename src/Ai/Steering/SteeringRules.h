@@ -91,7 +91,8 @@ enum class Mutant : std::uint8_t
     WalkNoNet,
     WalkWaitsForStayer,
     WalkRoundBlind,
-    WalkAnyEndFinal
+    WalkAnyEndFinal,
+    WalkDryByLength
 };
 
 inline Mutant mutant = Mutant::None;
@@ -1521,12 +1522,16 @@ struct Way
 {
     std::array<Point, WAY_POINTS> points{};  // the bot's place, then the spline's points on
     std::size_t count = 0;
-    bool fresh = false;  // its spline has run no longer than one watch interval: the walk ordered it from here
+    bool fresh = false;  // its spline has run no longer than FRESH_WAY_MS: the walk ordered it from here
     bool cut = false;    // cut at WAY_YARDS or at WAY_POINTS: its end is no order's
 };
 
-// A way is fresh while its spline has run (the core's MoveSpline::timePassed) no longer than one watch interval
-inline bool SplineFresh(std::uint32_t splineRunMs) { return splineRunMs <= WATCH_MS; }
+// A way is fresh while its spline has run (the core's MoveSpline::timePassed) no longer than two watch intervals: an
+// order the walk gives right after a step (`again` wakes the AI at once) is read at the next step one interval and the
+// update's lateness later. With one interval such a reorder was never fresh, and `again` stopped the bot over and over
+// while each reorder carried it closer, into the creature's reach (AS18c part 4, lab10: six `again` in a row)
+constexpr std::uint32_t FRESH_WAY_MS = 2 * WATCH_MS;
+inline bool SplineFresh(std::uint32_t splineRunMs) { return splineRunMs <= FRESH_WAY_MS; }
 
 // Only a fresh way's end is the walk's own (AS.49): a place, an object, a chest, a node, a trip's waypoint
 inline bool EndIsFinal(Way const& way)
@@ -1820,15 +1825,23 @@ inline Way Rest(Way const& kept, Point at)
     return rest;
 }
 
-// The detour has run dry (AS.49): the walk's point sits at the way's end (the way is no longer than WAY_AHEAD_YARDS),
-// and that end lies inside a keep-out or where the bot stands. Asked of a kept way's rest, and of a way that is not
-// fresh at the choice
+// The detour has run dry (AS.49): the walk's point sits at the way's end (the way is no longer than WAY_AHEAD_YARDS,
+// or no place from there on lies outside every keep-out), and that end lies inside a keep-out or where the bot stands.
+// Asked of a kept way's rest, and of a way that is not fresh at the choice. By length alone a stale way of 40 yd whose
+// end lay 3 yd from a creature of reach 30 was gone round towards that end: the bot stood at the keep-out's edge until
+// the net (AS18c, lab10's guarded chest)
 inline bool RunsDry(Way const& rest, Unit const* units, std::size_t unitCount, Met const* met, std::size_t metCount,
                     float petYards)
 {
-    if (!rest.count || WayLength(rest) > WAY_AHEAD_YARDS)
+    if (!rest.count)
         return false;
+#ifdef STEERING_RULES_MUTANTS
+    if (mutant == Mutant::WalkDryByLength && WayLength(rest) > WAY_AHEAD_YARDS)
+        return false;
+#endif
     Point const end = rest.points[rest.count - 1];
+    if (Length(Sub(WalkPoint(rest, units, unitCount, met, metCount, petYards), end)) > 0.01f)
+        return false;
     return Length(Sub(end, rest.points[0])) <= WAY_POINT_YARDS ||
            InKeepOut(end, units, unitCount, met, metCount, petYards);
 }
@@ -2117,6 +2130,46 @@ inline WayWait NextWait(WayWait const& before, WalkAnswer answer, std::uint32_t 
     if (answer == WalkAnswer::Danger)
         return before;
     return WayWait{};
+}
+
+// AS18c (AS.33, AS.53): the walk source's holds, the bot kept at its spot under the keep-outs: a wait for a creature
+// that moves, its choice asked again at the quest executor's look pace, and the hold after a danger until the walk
+// takes it (Steering::TakeBlocked). Every hold ends: at a fight, or at its bound (the wait's own net raises danger
+// first). Tuning values
+enum class WalkHold : std::uint8_t
+{
+    None,
+    Wait,
+    Blocked
+};
+
+enum class HoldKeep : std::uint8_t
+{
+    Renew,
+    Look,  // a wait asks the choice again
+    Fight,
+    Net
+};
+
+constexpr std::uint32_t WALK_LOOK_MS = 2000;     // the quest executor's look (QUEST_SCAN_MS)
+constexpr std::uint32_t BLOCKED_HOLD_MS = 3000;  // a walk takes the danger at its next tick
+constexpr std::uint32_t WAIT_HOLD_MS = WAY_WAIT_MS + 2 * WALK_LOOK_MS;
+
+inline char const* WordOf(HoldKeep keep)
+{
+    constexpr std::array<char const*, 4> WORDS{"renew", "look", "fight", "net"};
+    return WORDS[static_cast<std::size_t>(keep)];
+}
+
+inline HoldKeep KeepHold(WalkHold hold, bool inFight, std::uint32_t heldMs, std::uint32_t sinceLookMs)
+{
+    if (inFight)
+        return HoldKeep::Fight;
+    if (heldMs >= (hold == WalkHold::Wait ? WAIT_HOLD_MS : BLOCKED_HOLD_MS))
+        return HoldKeep::Net;
+    if (hold == WalkHold::Wait && sinceLookMs >= WALK_LOOK_MS)
+        return HoldKeep::Look;
+    return HoldKeep::Renew;
 }
 }  // namespace SteeringRules
 

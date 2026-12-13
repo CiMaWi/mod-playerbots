@@ -15,6 +15,7 @@
 #include <variant>
 #include <vector>
 
+#include "Awareness.h"
 #include "BotTravel.h"
 #include "BroadcastHelper.h"
 #include "ChatHelper.h"
@@ -65,6 +66,7 @@
 #include "QuestingConfig.h"
 #include "Random.h"
 #include "RpgMemos.h"
+#include "Steering.h"
 #include "TestConstraints.h"
 #include "TestProbe.h"
 #include "Timer.h"
@@ -499,6 +501,14 @@ bool NewRpgDoQuestAction::Execute(Event /*event*/)
     auto& data = *dataPtr;
     if (data.order)
         return DoOrder(data);
+    // Awareness AS18c (AS.33): a walk of the status without an order (a quest's place, exploring) found no way round a
+    // creature (Steering::TakeBlocked): the status ends with the danger outcome
+    if (!bot->IsInCombat() && !botAI->GetTravel().Trip() && Steering::TakeBlocked(botAI))
+    {
+        Awareness::RaiseWalkDanger(botAI);
+        RpgStatus::End(botAI, StatusEnd::Outcome::Danger, {.word = "way_blocked"});
+        return true;
+    }
     uint32 questId = data.questId;
     uint8 questStatus = bot->GetQuestStatus(questId);
     switch (questStatus)

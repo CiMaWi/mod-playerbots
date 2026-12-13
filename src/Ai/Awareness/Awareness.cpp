@@ -1325,6 +1325,13 @@ AwarenessRules::DangerCause RaiseOrderDanger(PlayerbotAI* botAI, AwarenessRules:
     return raise.cause;
 }
 
+void RaiseWalkDanger(PlayerbotAI* botAI)
+{
+    if (Player* const bot = botAI ? botAI->GetBot() : nullptr)
+        EventLog::Emit(bot, EventLog::EventType::Retreat, "danger",
+                       static_cast<uint32>(AwarenessRules::DangerCause::WayBlocked), 0);
+}
+
 AwarenessRules::SafePoint FindSafePoint(PlayerbotAI* botAI, Position const& centre, float radius)
 {
     PerfMonitorOperation* pmo =

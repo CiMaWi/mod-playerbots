@@ -12023,8 +12023,9 @@ void TestAs13Named()
 {
     Check(AllWordsDistinct<DangerCause>() && !std::strcmp(Word(DangerCause::FledTwice), "fled_twice") &&
               !std::strcmp(Word(DangerCause::NoTarget), "no_target") &&
-              !std::strcmp(Word(DangerCause::WaitOut), "wait_out"),
-          "danger: every cause has its word (no_target, wait_out, fled_twice)");
+              !std::strcmp(Word(DangerCause::WaitOut), "wait_out") &&
+              !std::strcmp(Word(DangerCause::WayBlocked), "way_blocked"),
+          "danger: every cause has its word (no_target, wait_out, fled_twice, way_blocked)");
     FlightStretch stretch;
     As13Flight first{As13At(0, 0.0f), As13At(10, 30.0f), FlightOutcome::Reset};
     first = As13Run(stretch, first);
@@ -12178,8 +12179,19 @@ void TestAs13Mutants()
 void TestAs13OrderNamed()
 {
     Check(static_cast<int>(DangerCause::NoTarget) == 1 && static_cast<int>(DangerCause::WaitOut) == 2 &&
-              static_cast<int>(DangerCause::FledTwice) == 3,
-          "order danger: the row ids are 1 no_target, 2 wait_out, 3 fled_twice");
+              static_cast<int>(DangerCause::FledTwice) == 3 && static_cast<int>(DangerCause::WayBlocked) == 4,
+          "order danger: the row ids are 1 no_target, 2 wait_out, 3 fled_twice, 4 way_blocked");
+    // AS18c: the walk's way_blocked is raised at every walk that finds no way round, in a stretch or not, raised before
+    // or not; once per order (RaiseForOrder)
+    Check(RaisesDanger(false, DangerCause::None, DangerCause::WayBlocked) == DangerCause::WayBlocked &&
+              RaisesDanger(true, DangerCause::FledTwice, DangerCause::WayBlocked) == DangerCause::WayBlocked,
+          "order danger: way_blocked in a stretch or not, raised before or not");
+    OrderDanger walk;
+    OrderRaise const blocked = RaiseForOrder(walk, 7000, DangerCause::WayBlocked, false, DangerCause::None);
+    OrderRaise const blockedAgain = RaiseForOrder(walk, 7000, DangerCause::WayBlocked, false, DangerCause::None);
+    Check(blocked.cause == DangerCause::WayBlocked && blocked.due && blockedAgain.cause == DangerCause::WayBlocked &&
+              !blockedAgain.due,
+          "order danger: an order's blocked way raises way_blocked, rowed once");
     Check(RaisesDanger(false, DangerCause::None, DangerCause::WaitOut) == DangerCause::WaitOut &&
               RaisesDanger(false, DangerCause::FledTwice, DangerCause::NoTarget) == DangerCause::NoTarget &&
               RaisesDanger(true, DangerCause::FledTwice, DangerCause::WaitOut) == DangerCause::WaitOut &&

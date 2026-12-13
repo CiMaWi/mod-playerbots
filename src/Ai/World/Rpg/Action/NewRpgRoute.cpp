@@ -20,6 +20,7 @@
 #include <unordered_set>
 
 #include "AreaDefines.h"
+#include "Awareness.h"
 #include "BankRulesInput.h"
 #include "BankVisit.h"
 #include "BotTraitMgr.h"
@@ -896,6 +897,16 @@ bool NewRpgTravelAction::StepTravel(HeldTrip* data, TravelProgress::Overdue over
         }
         return LegFailed(*data, reason, cause);
     }
+    // Awareness AS18c (AS.33, AS.55): the walk found no way round a creature (Steering::TakeBlocked): awareness's
+    // `way_blocked` danger, and the leg fails as a stretch given up (the replan leaves it out; after MAX_REPLANS the
+    // trip ends `danger`). A trip held for an order fails its leg; the order is not ended by the event. Only a leg
+    // that walks takes it: while the replan's route is pending (no leg) the walk's hold keeps the bot at its spot and
+    // the stamp goes stale (lab10: a second stamp 0.5 s after a replan failed "leg 1/0" and spent a replan)
+    if (data->CurrentLeg() && Steering::TakeBlocked(botAI))
+    {
+        Awareness::RaiseWalkDanger(botAI);
+        return LegFailed(*data, TravelLegs::FailReason::WayBlocked);
+    }
     // Killed twice on the leg or three times on the trip (PlayerbotAI::ChangeEngine counts it, the follower runs
     // again once the bot is back): the leg fails, its edge is avoided; the third death ends the trip
     if (TravelLegs::DiedTooOften(data->trip))
@@ -1175,7 +1186,9 @@ bool NewRpgTravelAction::LegFailed(HeldTrip& data, TravelLegs::FailReason reason
     if (!notedBefore)
         botAI->GetTravel().NoteFailure(
             reason == TravelLegs::FailReason::Stuck && cause ? cause : TravelLegs::FailWord(reason),
-            FailureOf(bot, data), data.tripId);
+            reason == TravelLegs::FailReason::WayBlocked ? TravelLegs::BlockedFrom(FailureOf(bot, data))
+                                                         : FailureOf(bot, data),
+            data.tripId);
     // The trip's third death also writes its goal's place, on any leg (the leg's own entry is none on a ride)
     if (auto const ended = TravelLegs::TripDeathsFailure(
             data.trip, reason,

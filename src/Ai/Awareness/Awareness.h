@@ -338,6 +338,10 @@ AfterFlight ReadAfterFlight(PlayerbotAI* botAI);
 AwarenessRules::DangerCause RaiseOrderDanger(PlayerbotAI* botAI, AwarenessRules::DangerCause cause,
                                              std::uint32_t order);
 
+// AS18c (AS.33): the walk's danger outside an order (a trip's leg, the gather walk, a quest status without an order):
+// its `Retreat danger` row, id `way_blocked`, at every walk that takes it (Steering::TakeBlocked). O(1)
+void RaiseWalkDanger(PlayerbotAI* botAI);
+
 // Where within `radius` of `centre` nobody reaches, at a place the bot can walk to (AwarenessRules::FindSafePoint,
 // INTERFACE.md §3.3): the candidates on their rings, the walkable test from the centre (ground within WALK_Z_YARDS of
 // the centre's height, no water, a complete path at most WALK_DETOUR times the straight line plus WALK_DETOUR_YARDS),

@@ -2690,6 +2690,9 @@ void CheckWalk(WalkWorld const& w, WalkIn const& in, WalkOut const& out)
     Point const end = way.points[way.count - 1];
     Point point;
     bool const sure = TruthWalkPoint(w, way, pet, point);
+    float const over = TruthLength(way) - WAY_AHEAD_YARDS;
+    bool const edge =
+        over > -WALK_EPS && std::fabs(over - WAY_POINT_STEP * std::round(over / WAY_POINT_STEP)) < WALK_EPS;
     std::array<bool, DIRECTIONS> good{};
     bool anyGood = false;
     for (std::size_t c = 0; c < DIRECTIONS; ++c)
@@ -2758,8 +2761,9 @@ void CheckWalk(WalkWorld const& w, WalkIn const& in, WalkOut const& out)
         if (!ownEnd && clearlyOn && out.gains)
             Check(31, c.answer == WalkAnswer::Round,
                   "the end of a way that is not fresh decides while the probe gains ground");
+        // AS18c: the point at the way's end (no place from 25 yd on outside every keep-out), whatever the length
         if (c.answer == WalkAnswer::Again)
-            Check(31, !ownEnd && TruthLength(way) <= WAY_AHEAD_YARDS + WALK_EPS,
+            Check(31, !ownEnd && (!sure || edge || std::hypot(point.x - end.x, point.y - end.y) < 1e-3f),
                   "the walk orders again on a fresh way, or with its point short of the way's end");
     }
 }
@@ -2872,14 +2876,22 @@ void CheckSource(WalkWorld const& w, Way const& kept, Point at)
         inside = inside || d < radius - WALK_EPS;
         outside = outside && d > radius + WALK_EPS;
     }
-    float const length = TruthLength(rest);
+    // the walk's point at the rest's end (AS18c): the rest no longer than 25 yd, or no place from there on outside
+    // every keep-out; a rest whose length lies within float noise of a sample place is left out
+    float const over = TruthLength(rest) - WAY_AHEAD_YARDS;
+    bool const edge =
+        over > -WALK_EPS && std::fabs(over - WAY_POINT_STEP * std::round(over / WAY_POINT_STEP)) < WALK_EPS;
+    Point point;
+    if (edge || !TruthWalkPoint(w, rest, pet, point))
+        return;
+    bool const atEnd = std::hypot(point.x - end.x, point.y - end.y) < 1e-3f;
     float const fromBot = std::hypot(end.x - at.x, end.y - at.y);
     bool const dry = RunsDry(rest, w.units.data(), w.units.size(), w.met.data(), w.met.size(), pet);
-    if (length > WAY_AHEAD_YARDS + WALK_EPS)
+    if (!atEnd)
         Check(32, !dry, "the walk source runs dry with its point short of the rest's end");
-    else if (length < WAY_AHEAD_YARDS - WALK_EPS && (inside || fromBot < WAY_POINT_YARDS - WALK_EPS))
+    else if (inside || fromBot < WAY_POINT_YARDS - WALK_EPS)
         Check(32, dry, "the walk source does not run dry at an end inside a keep-out or where the bot stands");
-    else if (length < WAY_AHEAD_YARDS - WALK_EPS && outside && fromBot > WAY_POINT_YARDS + WALK_EPS)
+    else if (outside && fromBot > WAY_POINT_YARDS + WALK_EPS)
         Check(32, !dry, "the walk source runs dry at an open end the bot has not reached");
 }
 
@@ -2959,8 +2971,9 @@ void CaseWalkCamp()
     currentCase = "walk-end";
     for (int fresh = 0; fresh < 2; ++fresh)
     {
+        // AS18c: the bot 60 yd short of the end, so that the walk's point (25 yd on) lies before the camp; from 30 yd
+        // short every place past 25 yd lay in the camp's keep-outs, a way that runs dry (ordered again)
         WalkWorld w = HandWalk({60.0f, 0.0f}, fresh != 0, 0.0f);
-        w.ground.bot.x = 30.0f;
         AddMet(w, 1, {45.0f, 9.0f}, 10.0f, Judged::Leave, false);
         AddMet(w, 2, {60.0f, 6.0f}, 10.0f, Judged::Leave, false);
         AddMet(w, 3, {55.0f, 25.0f}, 10.0f, Judged::Leave, false);
@@ -3134,6 +3147,39 @@ void CaseWalkPure()
 
 // Invariant 32: the way's cut and freshness, the rest from a bot off its way, the withdraw and the run-dry end, and the
 // walk ordering again on a stale way that runs dry in a keep-out (the same way fresh: the walk's own end, guarded)
+// AS18c: the walk's holds. Every hold ends: a fight ends it at once, a wait's hold at its bound past the wait's own net
+// (which raises danger first), a danger's hold at BLOCKED_HOLD_MS; a wait asks the choice again at the executor's look
+// pace and not between; a danger's hold never looks
+void CaseWalkHold()
+{
+    currentCase = "walk-hold";
+    Check(26,
+          KeepHold(WalkHold::Wait, true, 0, SteeringRules::WALK_LOOK_MS) == HoldKeep::Fight &&
+              KeepHold(WalkHold::Blocked, true, 0, 0) == HoldKeep::Fight,
+          "a fight ends every hold");
+    Check(26,
+          KeepHold(WalkHold::Wait, false, 500, 500) == HoldKeep::Renew &&
+              KeepHold(WalkHold::Wait, false, SteeringRules::WALK_LOOK_MS, SteeringRules::WALK_LOOK_MS) ==
+                  HoldKeep::Look &&
+              KeepHold(WalkHold::Wait, false, WAY_WAIT_MS, SteeringRules::WALK_LOOK_MS - 1) == HoldKeep::Renew,
+          "a wait looks again at the look pace, and renews between");
+    Check(26, WAIT_HOLD_MS > WAY_WAIT_MS && KeepHold(WalkHold::Wait, false, WAIT_HOLD_MS, 0) == HoldKeep::Net,
+          "a wait's hold ends past the wait's own net");
+    Check(26,
+          KeepHold(WalkHold::Blocked, false, BLOCKED_HOLD_MS - 1, SteeringRules::WALK_LOOK_MS * 4) == HoldKeep::Renew &&
+              KeepHold(WalkHold::Blocked, false, BLOCKED_HOLD_MS, 0) == HoldKeep::Net,
+          "a danger's hold never looks and ends at its bound");
+    bool ends = true;
+    for (std::uint32_t held = 0; held <= WAIT_HOLD_MS + 1000; held += 250)
+        for (WalkHold const hold : {WalkHold::Wait, WalkHold::Blocked})
+        {
+            HoldKeep const keep = KeepHold(hold, false, held, held % (SteeringRules::WALK_LOOK_MS + 500));
+            bool const due = held >= (hold == WalkHold::Wait ? WAIT_HOLD_MS : BLOCKED_HOLD_MS);
+            ends = ends && (keep == HoldKeep::Net) == due;
+        }
+    Check(26, ends, "every hold ends at its bound and not before");
+}
+
 void CaseWalkSource()
 {
     currentCase = "walk-source";
@@ -3143,7 +3189,8 @@ void CaseWalkSource()
           "a way of 110 yd is not cut at 90 yd");
     Way const whole = WayOf({0.0f, 0.0f}, bend.data(), 1, true);
     Check(32, !whole.cut && whole.count == 2, "a way of 50 yd is cut");
-    Check(32, SplineFresh(WATCH_MS) && !SplineFresh(WATCH_MS + 1), "a way is fresh other than within a watch interval");
+    Check(32, SplineFresh(WATCH_MS + 100) && SplineFresh(FRESH_WAY_MS) && !SplineFresh(FRESH_WAY_MS + 1),
+          "a reorder read at the next watch step is not fresh, or a way is fresh past two intervals");
     Check(31, !EndIsFinal(cut) && EndIsFinal(whole),
           "a cut way's end is the walk's own, or a fresh whole one's is not");
 
@@ -3187,6 +3234,21 @@ void CaseWalkSource()
         Check(0, out.each[0].answer == (fresh ? WalkAnswer::Danger : WalkAnswer::Again),
               "walk-source: a stale way running dry in a keep-out is not ordered again, or a fresh one is");
     }
+    // AS18c, lab10's guarded chest: a stale way of 40 yd (longer than the point ahead) whose end lies 3 yd from a
+    // creature of reach 30; every place from 25 yd on lies in its keep-out, so the way runs dry and is ordered again
+    // (its fresh twin is the destination: no way round)
+    for (int fresh = 0; fresh < 2; ++fresh)
+    {
+        WalkWorld g = HandWalk({40.0f, 0.0f}, fresh != 0, 0.0f);
+        AddMet(g, 1, {43.0f, 0.0f}, 30.0f, Judged::Leave, false);
+        Way const way = InOf(g).way;
+        CheckSource(g, way, {0.0f, 0.0f});
+        Check(32, RunsDry(way, g.units.data(), g.units.size(), g.met.data(), g.met.size(), 0.0f),
+              "walk-source: a way of 40 yd whose every place past 25 yd lies in a keep-out does not run dry");
+        WalkOut const out = LookWalk(fresh ? nullptr : "a stale way of 40 yd ending in a reach of 30 yd", g);
+        Check(0, out.each[0].answer == (fresh ? WalkAnswer::Danger : WalkAnswer::Again),
+              "walk-source: a stale way of 40 yd ending in a wide keep-out is not ordered again, or a fresh one is");
+    }
 
     // AS18b: the source at a step (KeepWalk): a fight ends the detour first, then the way clear, the rest run dry, its
     // net; else its entry moves on. Holds names the source that has entries
@@ -3223,8 +3285,9 @@ void CaseWalkSource()
 
     // AS18b, the flap on lab10: a creature 35 yd off with a reach of 18 yd has attention only while the bot walks
     // towards it; the layer's move round turns the bot's heading, so the withdraw reads the bot walking its rest
+    // (AS18c: the kept way runs on past the keep-out, so the rest does not run dry with its point at an end inside it)
     {
-        Way const along = Rest(kept, {20.0f, 4.0f});
+        Way const along = Rest(InOf(HandWalk({100.0f, 0.0f}, false, 0.0f)).way, {20.0f, 4.0f});
         std::array<Unit, 1> const far{WatchUnit(7, {55.0f, 0.0f}, 18.0f)};
         Watcher side;
         side.x = 20.0f;
@@ -3452,6 +3515,7 @@ void HandMade()
     CaseWalkStayer();
     CaseWalkPure();
     CaseWalkSource();
+    CaseWalkHold();
 }
 
 // A world from its seed: units that stand, move straight, turn, chase, blink and run home; walls, pockets, a void, an
@@ -3791,7 +3855,7 @@ struct MutantRow
     int invariant;
 };
 
-constexpr std::array<MutantRow, 29> MUTANTS{{
+constexpr std::array<MutantRow, 30> MUTANTS{{
     {Mutant::NoGround, "takes the best candidate without asking the ground", 1},
     {Mutant::RanksReversed, "compares the ranks in reverse", 2},
     {Mutant::RanksSummed, "sums the ranks", 2},
@@ -3821,6 +3885,7 @@ constexpr std::array<MutantRow, 29> MUTANTS{{
     {Mutant::WalkWaitsForStayer, "waits for a creature that stays put", 27},
     {Mutant::WalkRoundBlind, "asks no ground before going round", 30},
     {Mutant::WalkAnyEndFinal, "takes the end of any way as the walk's end", 31},
+    {Mutant::WalkDryByLength, "runs dry only on a way no longer than the point ahead", 32},
 }};
 
 void Mutants()

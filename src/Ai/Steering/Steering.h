@@ -117,6 +117,17 @@ struct Store
     std::uint32_t walkRounds = 0;
     std::array<std::uint32_t, 5> walkBacks{};  // by SteeringRules::WalkKeep (Renew unused)
     std::uint32_t walkAgain = 0;
+    // The walk's holds (AS18c, §19.7): the bot kept at its spot, waiting for a creature that moves or after a danger
+    // until its walk takes it; the danger's stamp the walk takes (TakeBlocked); the creature the walk chose to attack
+    // and the one its attack call names while it runs; counters: attacks, waits, dangers
+    SteeringRules::WalkHold hold = SteeringRules::WalkHold::None;
+    std::uint32_t holdLookMs = 0;
+    std::uint32_t blockedMs = 0;
+    std::uint64_t walkPicked = 0;
+    std::uint64_t walkAttack = 0;
+    std::uint32_t walkAttacks = 0;
+    std::uint32_t walkWaits = 0;
+    std::uint32_t walkBlocked = 0;
 };
 
 // Replaces the source's entries; each ends lapseMs from now (capped at LAPSE_CAP_MS); the next step comes at the next
@@ -137,6 +148,13 @@ SteeringRules::AttentionList const* Attention(PlayerbotAI const* botAI);
 // Whether the layer steers for the walk source (AS18b, §19.7): the walks' guards pause meanwhile (a trip's walk clock
 // and its order, GoTo's local clock, the quest executor's and the gather walk's stall tests). O(list)
 bool Walks(PlayerbotAI const* botAI);
+// The creature the walk attacks (AS18c, §19.7): named only while the walk's attack call runs, which the quest
+// executor's attack action reads before its status's held target; 0 otherwise
+std::uint64_t AttackOnWay(PlayerbotAI const* botAI);
+// Whether the walk found no way round (AS18c, danger `way_blocked`) within SteeringRules::BLOCKED_HOLD_MS: true once,
+// to the walk that asks first, and the hold that kept the bot ends. A trip fails its leg, the quest executor ends its
+// order `danger`, the gather walk its status with the danger outcome
+bool TakeBlocked(PlayerbotAI* botAI);
 
 // A raw order of the bot's AI: a move or a stop changes its motion; a turn in place launches a spline of its own,
 // which ends a move under way, so it counts as an order only while the bot moves

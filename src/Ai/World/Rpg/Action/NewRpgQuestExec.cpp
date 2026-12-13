@@ -21,6 +21,7 @@
 #include "BroadcastHelper.h"
 #include "ChatHelper.h"
 #include "ClassQuestRules.h"
+#include "CombatTarget.h"
 #include "Creature.h"
 #include "G3D/Vector2.h"
 #include "GameObject.h"
@@ -565,9 +566,14 @@ bool NewRpgDoQuestAction::DoOrder(NewRpgInfo::DoQuest& data)
     // target never reaches the engage while the danger lasts; ASL1). AwarenessRules::DangerEndsOrder is the rule
     if (!bot->IsInCombat())
     {
+        // Awareness AS18c (AS.33, AS.55): the walk found no way round a creature (Steering::TakeBlocked): with no trip
+        // under it the order ends `danger`, awareness's `way_blocked` (a trip takes it as a stretch it gave up)
+        bool const blocked = !botAI->GetTravel().Trip() && Steering::TakeBlocked(botAI);
+        if (blocked)
+            Awareness::RaiseOrderDanger(botAI, AwarenessRules::DangerCause::WayBlocked, run.startedAt);
         Awareness::AfterFlight const after = Awareness::ReadAfterFlight(botAI);
-        if (AwarenessRules::DangerEndsOrder(after.danger, GetMSTimeDiffToNow(after.dangerMs),
-                                            GetMSTimeDiffToNow(run.startedAt), false))
+        if (blocked || AwarenessRules::DangerEndsOrder(after.danger, GetMSTimeDiffToNow(after.dangerMs),
+                                                       GetMSTimeDiffToNow(run.startedAt), false))
         {
             Planner::QuestOrderEnd const end = Planner::QuestOrderEnd::Danger;
             NewRpgHelpers::StandFromOrderWait(botAI, Planner::QuestOrderEndName(end));
@@ -1266,7 +1272,9 @@ void NewRpgDoQuestAction::LeavePlace(NewRpgInfo::DoQuest& data)
 // the gather status's (professions WR20c)
 Unit* NewRpgAttackQuestTargetAction::GetTarget()
 {
-    ObjectGuid const target = SoughtTarget::Held(botAI->rpgInfo);
+    // Awareness AS18c: the creature the walk attacks (Steering::AttackOnWay), named while the walk's call runs
+    ObjectGuid const walk(Steering::AttackOnWay(botAI));
+    ObjectGuid const target = !walk.IsEmpty() ? walk : SoughtTarget::Held(botAI->rpgInfo);
     if (!target.IsAnyTypeCreature())
         return nullptr;
 
@@ -1307,8 +1315,26 @@ bool NewRpgAttackQuestTargetAction::Execute(Event /*event*/)
     }
 
     bool result = Attack(target);
-    LOG_DEBUG("playerbots", "[New RPG] {} attack quest target {} ({}): {}", bot->GetName(), target->GetName(),
-              target->GetGUID().ToString(), result ? "engaged" : "refused");
+    // Awareness AS18c: a refused attack names the door's first test that refused it (the same order as Attack)
+    char const* why = "";
+    if (!result)
+    {
+        CombatTarget::Cause const cause = CombatTarget::InvalidCause(botAI, target);
+        if (bot->HasUnitState(UNIT_STATE_IN_FLIGHT))
+            why = "flight";
+        else if (cause)
+            why = cause.Word();
+        else if (!bot->IsWithinLOSInMap(target))
+            why = "sight";
+        else if (botAI->IsInVehicle() && !botAI->IsInVehicle(false, false, true))
+            why = "vehicle";
+        else if (AlreadyAttacking(target, AI_VALUE(Unit*, "current target"), ShouldMelee(target)))
+            why = "already";
+        else
+            why = "other";
+    }
+    LOG_DEBUG("playerbots", "[New RPG] {} attack quest target {} ({}): {}{}{}", bot->GetName(), target->GetName(),
+              target->GetGUID().ToString(), result ? "engaged" : "refused", result ? "" : " ", why);
     return result;
 }
 

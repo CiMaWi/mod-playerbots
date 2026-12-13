@@ -149,7 +149,8 @@ inline constexpr CauseRow CAUSES[] = {
     {"no_crossing", Target::Leg, false},
     {"crossing_failed", Target::Leg, false},
     {"portal", Target::Leg, false},
-    {"no_arrival", Target::Leg, false},  // a portal leg that did not put the bot at its arrival: its link (PA164)
+    {"no_arrival", Target::Leg, false},   // a portal leg that did not put the bot at its arrival: its link (PA164)
+    {"way_blocked", Target::Leg, false},  // awareness AS18c: no way round a creature: the link or the piece on
     {"taxi", Target::Leg, false},
     {"fare", Target::Leg, false},
     {"landing", Target::Leg, false},
