@@ -6,20 +6,34 @@
 
 #include "QuestGroupBoard.h"
 
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <mutex>
 #include <string_view>
+#include <unordered_map>
 
 #include "Chat.h"
 #include "EventLog.h"
+#include "GoalModel.h"
 #include "Group.h"
 #include "GroupMgr.h"
 #include "GroupPurposeMgr.h"
+#include "GroupRoute.h"
 #include "Log.h"
 #include "ObjectAccessor.h"
+#include "PerfMonitor.h"
+#include "PlannerQuestInternal.h"
+#include "PlannerRouteCost.h"
+#include "PlannerService.h"
+#include "PlannerSnapshot.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
 #include "RandomPlayerbotMgr.h"
+#include "StringFormat.h"
 #include "ThreadCheck.h"
+#include "TravelGraph.h"
 
 namespace
 {
@@ -41,7 +55,353 @@ std::string_view Refusal(Player* bot, Player* first, GroupPurposeMgr const& purp
         return "on another map";
     return {};
 }
+
+// A member's plan inputs as its goals job had them: immutable copies, shared with the group's jobs that read them
+struct Inputs
+{
+    std::shared_ptr<Planner::Snapshot const> snapshot;
+    std::shared_ptr<Planner::Goals::Situation const> situation;
+};
+
+// A roster member's name for the console (its guid while it is offline)
+std::string NameOfGuid(uint64 guid)
+{
+    if (Player const* player = ObjectAccessor::FindConnectedPlayer(ObjectGuid(guid)))
+        return player->GetName();
+    return std::to_string(ObjectGuid(guid).GetCounter());
+}
+
+uint32 FirstNode(Planner::Goals::RoutePlan const* route)
+{
+    return route && !route->orders.empty() ? route->orders.front().node : 0;
+}
+
+constexpr float KEY_CELL_YARDS = 100.0f;
+
+// What the shared plan reads of a member's inputs (GroupRoute::Build: its listing, ask and first walk), as one key: an
+// own moment whose key is the one last counted leaves the group's plan current (run 1 of WS13a-2: idle members' moments
+// asked a new plan each, a group of four went through four versions in 20 s without a credit or a step)
+uint64 InputsKey(Planner::Snapshot const& snapshot, Planner::Goals::Situation const& situation)
+{
+    uint64 key = 1469598103934665603ull;
+    auto const mix = [&key](uint64 value) { key = (key ^ value) * 1099511628211ull; };
+    mix(snapshot.level);
+    mix(snapshot.position.map);
+    mix(snapshot.zone);
+    mix(static_cast<uint64>(static_cast<int64>(std::floor(snapshot.position.x / KEY_CELL_YARDS))));
+    mix(static_cast<uint64>(static_cast<int64>(std::floor(snapshot.position.y / KEY_CELL_YARDS))));
+    for (Planner::QuestSlot const& slot : snapshot.quests)
+    {
+        mix(slot.quest);
+        mix(slot.state);
+        for (uint16 const counter : slot.counters)
+            mix(counter);
+        for (uint16 const item : slot.items)
+            mix(item);
+    }
+    mix(snapshot.quests.size());
+    for (uint32 const quest : situation.givenUpQuests)
+        mix(quest);
+    mix(situation.givenUpQuests.size());
+    for (uint32 const quest : situation.setAsideQuests)
+        mix(quest);
+    mix(situation.setAsideQuests.size());
+    for (uint32 const node : situation.remembered.dry)
+        mix(node);
+    for (uint32 const node : situation.remembered.shut)
+        mix(node);
+    mix(situation.remembered.dry.size());
+    mix(situation.remembered.shut.size());
+    mix(situation.remembered.emptied.size());
+    mix(situation.fieldOrderNode);
+    mix(situation.sickSafePlace ? 1 : 0);
+    return key;
+}
 }  // namespace
+
+// A published shared plan: the inputs it answers, its roster (sorted guids), the group's route and each member's
+// projection in roster order (GroupRoute::Plan::members)
+struct QuestGroupBoard::Published
+{
+    uint32 version = 0;  // set at the publish: the entry's count of plans
+    uint64 inputSeq = 0;
+    std::vector<uint64> roster;
+    std::shared_ptr<Planner::Goals::RoutePlan const> route;
+    std::vector<std::shared_ptr<Planner::Goals::RoutePlan const>> shares;
+};
+
+struct QuestGroupBoard::State
+{
+    struct Member
+    {
+        Inputs inputs;
+        uint64 key = 0;           // InputsKey of the inputs it last marked the plan old with
+        uint32 asked = 0;         // the version of the share its newest job read (0: none)
+        uint32 held = 0;          // the version of the share in the plan it took last
+        uint32 heldNode = 0;      // that plan's first stop
+        bool shareAsked = false;  // ShareWaiting asked its plan for a newer share; the next Write clears it
+    };
+    struct Entry
+    {
+        uint64 token = 0;  // new with each roster: a job asked for another roster publishes nothing
+        std::vector<uint64> roster;
+        std::unordered_map<uint64, Member> members;
+        uint64 inputSeq = 0;  // the newest inputs' count (writes that only fetch a share do not count)
+        uint64 inFlight = 0;  // the job out (its id), 0: none
+        uint32 versions = 0;
+        uint32 jobs = 0;
+        uint32 dropped = 0;  // answers for an older roster, not published
+        uint32 failed = 0;   // builds that gave no plan (members on two maps, data not ready)
+        std::shared_ptr<Published const> published;
+    };
+
+    std::mutex mutex;
+    std::unordered_map<uint32, Entry> groups;
+    std::unordered_map<uint64, uint32> memberGroup;
+    uint64 ids = 0;  // tokens and job ids
+};
+
+QuestGroupBoard::QuestGroupBoard() : _state(std::make_unique<State>()) {}
+
+QuestGroupBoard::~QuestGroupBoard() = default;
+
+QuestGroupBoard::Share QuestGroupBoard::Write(uint32 group, uint64 member, std::vector<uint64> roster,
+                                              Planner::Snapshot const& snapshot,
+                                              Planner::Goals::Situation const& situation)
+{
+    Share share;
+    if (!group || std::find(roster.begin(), roster.end(), member) == roster.end())
+        return share;
+    Inputs inputs{std::make_shared<Planner::Snapshot const>(snapshot),
+                  std::make_shared<Planner::Goals::Situation const>(situation)};
+    uint64 const key = InputsKey(snapshot, situation);
+
+    std::vector<Inputs> asked;  // the job's inputs in roster order, when one goes out
+    uint64 job = 0;
+    uint64 token = 0;
+    uint64 inputSeq = 0;
+    {
+        std::lock_guard<std::mutex> lock(_state->mutex);
+        State::Entry& entry = _state->groups[group];
+        if (!entry.token || entry.roster != roster)
+        {
+            // A new roster: the members gone leave, the plan goes; a job out keeps its flag until it answers (never two
+            // at once) and publishes nothing (its token)
+            for (auto it = entry.members.begin(); it != entry.members.end();)
+                if (std::find(roster.begin(), roster.end(), it->first) == roster.end())
+                {
+                    _state->memberGroup.erase(it->first);
+                    it = entry.members.erase(it);
+                }
+                else
+                    ++it;
+            entry.token = ++_state->ids;
+            entry.roster = roster;
+            entry.published.reset();
+            ++entry.inputSeq;
+        }
+        _state->memberGroup[member] = group;
+        State::Member& own = entry.members[member];
+        // A job that fetches a new share (ShareWaiting asked it) marks nothing old: its walk since the last write would
+        // ask the next plan, whose share the others fetch with their walks, without end (run 2: a pair at its camp went
+        // through four versions in 12 s). Its inputs are still the newest the next job reads, and its own next moment
+        // counts what changed since the key last counted
+        bool const fetch = own.shareAsked;
+        own.shareAsked = false;
+        if (!own.inputs.snapshot || (!fetch && own.key != key))
+        {
+            ++entry.inputSeq;
+            own.key = key;
+        }
+        own.inputs = std::move(inputs);
+
+        if (Published const* published = entry.published.get())
+            for (size_t i = 0; i < published->roster.size() && i < published->shares.size(); ++i)
+                if (published->roster[i] == member)
+                {
+                    share.route = published->shares[i];
+                    share.version = published->version;
+                }
+        own.asked = share.version;
+
+        bool const complete = std::all_of(roster.begin(), roster.end(),
+                                          [&entry](uint64 guid)
+                                          {
+                                              auto const it = entry.members.find(guid);
+                                              return it != entry.members.end() && it->second.inputs.snapshot;
+                                          });
+        if (complete && !entry.inFlight && (!entry.published || entry.published->inputSeq < entry.inputSeq))
+        {
+            for (uint64 guid : roster)
+                asked.push_back(entry.members[guid].inputs);
+            job = ++_state->ids;
+            entry.inFlight = job;
+            ++entry.jobs;
+            token = entry.token;
+            inputSeq = entry.inputSeq;
+        }
+        _members.store(static_cast<uint32>(_state->memberGroup.size()), std::memory_order_relaxed);
+    }
+    if (!job)
+        return share;
+
+    // The group's job (WS.34): the published data taken here, on the member's thread, as a goals job takes it; the
+    // build on a worker over copies of the members' inputs, its answer published by the job itself
+    Planner::QuestJobData data = Planner::QuestJobDataNow();
+    Planner::RouteCostInputs route = Planner::RouteCostInputsNow();
+    bool const posted = Planner::Pool().Post(
+        [this, group, job, token, inputSeq, roster, asked = std::move(asked), data = std::move(data),
+         route = std::move(route)]
+        {
+            auto const started = std::chrono::steady_clock::now();
+            std::shared_ptr<Published> published;
+            try
+            {
+                if (data.quests && data.nodes)
+                {
+                    TravelGraph const& graph = TravelGraph::Instance();
+                    size_t const count = asked.size();
+                    // Reserved: the members point into these
+                    std::vector<Planner::RouteContext> contexts;
+                    std::vector<Planner::Goals::Situation> situations;
+                    std::vector<Planner::GroupRoute::Member> members;
+                    contexts.reserve(count);
+                    situations.reserve(count);
+                    members.reserve(count);
+                    for (Inputs const& member : asked)
+                    {
+                        Planner::Snapshot const& snapshot = *member.snapshot;
+                        situations.push_back(*member.situation);
+                        // No far lane: a group's far routes are not priced (GroupRoute::Build), so none is picked
+                        situations.back().routeMoves = false;
+                        contexts.push_back(data.Context(Planner::JobTravel(route, snapshot.route)));
+                        contexts.back().weights =
+                            Planner::Goals::RouteWeightsFor(Planner::Goals::Prepare(snapshot, situations.back()));
+                    }
+                    for (size_t i = 0; i < count; ++i)
+                        members.push_back(
+                            {asked[i].snapshot.get(), &contexts[i], &situations[i],
+                             Planner::GroupRoute::MemberSearch(graph, asked[i].snapshot->route, route, count)});
+                    Planner::GroupRoute::Plan plan = Planner::GroupRoute::Build(graph, *data.nodes, members);
+                    if (plan.members.size() == count)
+                    {
+                        published = std::make_shared<Published>();
+                        published->inputSeq = inputSeq;
+                        published->roster = roster;
+                        for (Planner::GroupRoute::MemberShare const& member : plan.members)
+                        {
+                            // Its own orders at every stop (or a help order), the group's figures otherwise
+                            auto own = std::make_shared<Planner::Goals::RoutePlan>(plan.route);
+                            own->orders = member.route.orders;
+                            own->worth = member.route.worth;
+                            for (size_t f = 0; f < own->farRoutes.size() && f < member.farShares.size(); ++f)
+                            {
+                                own->farRoutes[f].orders = member.farShares[f].orders;
+                                own->farRoutes[f].worth = member.farShares[f].worth;
+                            }
+                            published->shares.push_back(std::move(own));
+                        }
+                        published->route = std::make_shared<Planner::Goals::RoutePlan const>(std::move(plan.route));
+                    }
+                }
+            }
+            catch (...)
+            {
+                published.reset();
+            }
+            Publish(group, job, token, std::move(published));
+            if (PerformanceData* row = sPerfMonitor.acquire(PERF_MON_TOTAL, "planner qgroup plan"))
+                row->Record(static_cast<uint64>(std::max<long long>(
+                    std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - started)
+                        .count(),
+                    0)));
+        });
+    if (!posted)
+        Publish(group, job, token, nullptr);
+    return share;
+}
+
+void QuestGroupBoard::Publish(uint32 group, uint64 job, uint64 token, std::shared_ptr<Published> published)
+{
+    std::lock_guard<std::mutex> lock(_state->mutex);
+    auto const it = _state->groups.find(group);
+    if (it == _state->groups.end())
+        return;  // the purpose ended (Forget)
+    State::Entry& entry = it->second;
+    if (entry.inFlight == job)
+        entry.inFlight = 0;
+    if (entry.token != token)
+    {
+        ++entry.dropped;
+        return;
+    }
+    if (!published)
+    {
+        ++entry.failed;
+        return;
+    }
+    published->version = ++entry.versions;
+    entry.published = std::move(published);
+}
+
+bool QuestGroupBoard::ShareWaiting(uint64 member)
+{
+    if (!_members.load(std::memory_order_relaxed))
+        return false;
+    std::lock_guard<std::mutex> lock(_state->mutex);
+    auto const group = _state->memberGroup.find(member);
+    if (group == _state->memberGroup.end())
+        return false;
+    auto const entry = _state->groups.find(group->second);
+    if (entry == _state->groups.end() || !entry->second.published)
+        return false;
+    auto const own = entry->second.members.find(member);
+    if (own == entry->second.members.end() || own->second.shareAsked ||
+        own->second.asked >= entry->second.published->version)
+        return false;
+    own->second.shareAsked = true;
+    return true;
+}
+
+QuestGroupBoard::Took QuestGroupBoard::Taken(uint64 member, uint32 firstNode)
+{
+    Took took;
+    if (!_members.load(std::memory_order_relaxed))
+        return took;
+    std::lock_guard<std::mutex> lock(_state->mutex);
+    auto const group = _state->memberGroup.find(member);
+    if (group == _state->memberGroup.end())
+        return took;
+    auto const entry = _state->groups.find(group->second);
+    if (entry == _state->groups.end())
+        return took;
+    auto const own = entry->second.members.find(member);
+    if (own == entry->second.members.end())
+        return took;
+    State::Member& state = own->second;
+    bool const newer = state.asked > state.held;
+    state.held = state.asked;
+    state.heldNode = firstNode;
+    if (newer)
+    {
+        took.version = state.held;
+        took.node = firstNode;
+    }
+    return took;
+}
+
+void QuestGroupBoard::Forget(uint32 group)
+{
+    PLAYERBOT_CHECK_WORLD_THREAD("QuestGroupBoard::Forget");
+    std::lock_guard<std::mutex> lock(_state->mutex);
+    auto const it = _state->groups.find(group);
+    if (it == _state->groups.end())
+        return;
+    for (auto const& [guid, member] : it->second.members)
+        _state->memberGroup.erase(guid);
+    _state->groups.erase(it);
+    _members.store(static_cast<uint32>(_state->memberGroup.size()), std::memory_order_relaxed);
+}
 
 std::string QuestGroupBoard::Form(std::vector<Player*> const& bots)
 {
@@ -155,5 +515,107 @@ bool QuestGroupBoard::HandleListCommand(ChatHandler* handler, char const* /*args
                                  GroupPurposeRules::StateWord(purpose->state), members.empty() ? "-" : members);
     }
     handler->PSendSysMessage("QGROUP list: {} groups", count);
+    return true;
+}
+
+bool QuestGroupBoard::HandleCheckCommand(ChatHandler* handler, char const* args)
+{
+    PLAYERBOT_CHECK_WORLD_THREAD("QuestGroupBoard::HandleCheckCommand");
+    std::vector<std::string_view> const words = GroupPurposeRules::Words(args ? args : "");
+    if (words.empty())
+    {
+        handler->SendErrorMessage(
+            "QGROUP check: usage check <bot> [members=N] [version=V] [held=yes|no] [shared=yes|no]");
+        return false;
+    }
+    std::string const name(words.front());
+    Player* bot = ObjectAccessor::FindPlayerByName(name);
+    if (!bot)
+    {
+        handler->SendErrorMessage("QGROUP check: {} is not online", name);
+        return false;
+    }
+
+    Group const* group = bot->GetGroup();
+    uint32 const id = group ? group->GetGUID().GetCounter() : 0;
+    uint64 const self = bot->GetGUID().GetRawValue();
+    QuestGroupBoard& board = Instance();
+    std::lock_guard<std::mutex> lock(board._state->mutex);
+    auto const found = board._state->groups.find(id);
+    State::Entry const* entry = found != board._state->groups.end() ? &found->second : nullptr;
+    Published const* published = entry ? entry->published.get() : nullptr;
+    uint32 const version = published ? published->version : 0;
+    uint32 const node = published ? FirstNode(published->route.get()) : 0;
+
+    // A member holds the plan when its last plan taken read this version and begins at the shared first stop
+    auto const holds = [entry, version, node](uint64 guid)
+    {
+        if (!entry || !version)
+            return false;
+        auto const it = entry->members.find(guid);
+        return it != entry->members.end() && it->second.held == version && it->second.heldNode == node;
+    };
+    std::string held;
+    size_t holding = 0;
+    size_t written = 0;
+    if (entry)
+        for (uint64 guid : entry->roster)
+        {
+            auto const it = entry->members.find(guid);
+            bool const has = it != entry->members.end();
+            written += has && it->second.inputs.snapshot ? 1 : 0;
+            holding += holds(guid) ? 1 : 0;
+            held += Acore::StringFormat("{}{}:{}:{}", held.empty() ? "" : ",", NameOfGuid(guid),
+                                        has ? it->second.held : 0, has ? it->second.heldNode : 0);
+        }
+    size_t const members = entry ? entry->roster.size() : 0;
+    std::string const facts = Acore::StringFormat(
+        "group {} members {} inputs {} version {} node {} stops {} jobs {} out {} dropped {} failed {} held {}", id,
+        members, written, version, node, published && published->route ? published->route->orders.size() : 0,
+        entry ? entry->jobs : 0, entry && entry->inFlight ? 1 : 0, entry ? entry->dropped : 0,
+        entry ? entry->failed : 0, held.empty() ? "-" : held);
+
+    std::string gaps;
+    auto const gap = [&gaps](std::string const& text) { gaps += (gaps.empty() ? "" : ", ") + text; };
+    for (size_t i = 1; i < words.size(); ++i)
+    {
+        std::string_view const word = words[i];
+        size_t const equals = word.find('=');
+        std::string_view const key = word.substr(0, equals);
+        std::string_view const value = equals == std::string_view::npos ? std::string_view{} : word.substr(equals + 1);
+        if (key == "members")
+        {
+            if (std::to_string(members) != value)
+                gap(Acore::StringFormat("members {} not {}", members, value));
+        }
+        else if (key == "version")
+        {
+            if (std::to_string(version) != value)
+                gap(Acore::StringFormat("version {} not {}", version, value));
+        }
+        else if (key == "held" && (value == "yes" || value == "no"))
+        {
+            if (holds(self) != (value == "yes"))
+                gap(Acore::StringFormat("held {}", holds(self) ? "yes" : "no"));
+        }
+        else if (key == "shared" && (value == "yes" || value == "no"))
+        {
+            bool const shared = entry && version && holding == members;
+            if (shared != (value == "yes"))
+                gap(Acore::StringFormat("shared {} ({} of {} hold version {})", shared ? "yes" : "no", holding, members,
+                                        version));
+        }
+        else
+        {
+            handler->SendErrorMessage("QGROUP check: unknown {}", std::string(word));
+            return false;
+        }
+    }
+
+    std::string const reply = gaps.empty()
+                                  ? Acore::StringFormat("FIXTURE check {}: ok, {}", bot->GetName(), facts)
+                                  : Acore::StringFormat("FIXTURE check {}: gap, {}; {}", bot->GetName(), gaps, facts);
+    LOG_INFO("playerbots", "{}", reply);
+    handler->SendSysMessage(reply);
     return true;
 }

@@ -345,7 +345,8 @@ bool Covers(GroupRoute::Plan const& plan, std::string& why)
             return false;
         }
         if (member.route.orders.size() != plan.route.orders.size() ||
-            member.route.help.size() != plan.route.orders.size() || member.far.size() != plan.route.farRoutes.size())
+            member.route.help.size() != plan.route.orders.size() ||
+            member.farShares.size() != plan.route.farRoutes.size())
         {
             why = "a member's projection misses a stop";
             return false;
@@ -356,8 +357,8 @@ bool Covers(GroupRoute::Plan const& plan, std::string& why)
                 why = "a projected stop is at another node";
                 return false;
             }
-        for (std::size_t f = 0; f < member.far.size(); ++f)
-            if (member.far[f].orders.size() != plan.route.farRoutes[f].orders.size())
+        for (std::size_t f = 0; f < member.farShares.size(); ++f)
+            if (member.farShares[f].orders.size() != plan.route.farRoutes[f].orders.size())
             {
                 why = "a member's far projection misses a stop";
                 return false;

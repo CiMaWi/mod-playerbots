@@ -27,6 +27,7 @@
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
 #include "PlayerbotsDatabase.h"
+#include "QuestGroupBoard.h"
 #include "RandomPlayerbotMgr.h"
 #include "SharedDefines.h"
 #include "ThreadCheck.h"
@@ -525,6 +526,9 @@ bool GroupPurposeMgr::EndPurpose(uint32 asker, EndReason reason, uint8 step, boo
     // Before the release, which removes the members: a purpose finished together counts for every bot pair (WS11a)
     if (reason == EndReason::Done && ended->group)
         FriendMgr::Instance().AddGoal(ended->group);
+    // A questing group's board entry goes with its purpose (WS13a): a job out publishes to none
+    if (ended->kind == Kind::Questing && ended->group)
+        QuestGroupBoard::Instance().Forget(ended->group);
     if (release)
         Release(ended->group);
 

@@ -7,6 +7,8 @@
 #ifndef _PLAYERBOT_QUESTGROUPBOARD_H
 #define _PLAYERBOT_QUESTGROUPBOARD_H
 
+#include <atomic>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -15,8 +17,24 @@
 class ChatHandler;
 class Player;
 
+namespace Planner
+{
+struct Snapshot;
+namespace Goals
+{
+struct RoutePlan;
+struct Situation;
+}  // namespace Goals
+}  // namespace Planner
+
 // Questing groups (groups and guilds WS13a, plan section 3.9): bots that quest together as one group with the purpose
 // Questing (GroupPurposeRules), with no leader that decides (WS.23). World thread: forming a group and the console.
+// The board (WS13a-2, WS.26, WS.34): per group each member's newest plan inputs, written with its goals job's snapshot
+// on its map thread; one job per group on a planner worker makes the shared plan (GroupRoute::Build) from copies of
+// them, asked at a member's moment when the published plan is older than the newest inputs, never two at once; the
+// published plan (its version, roster and each member's projection) is read under the board's lock from any thread.
+// A member's goals job plans with its projection as its route (Situation::route), which takes the place of its route
+// at the end of its running order as any new route does (questing-4 QU34)
 class QuestGroupBoard
 {
 public:
@@ -35,12 +53,57 @@ public:
     // (id the group, amount the members). Empty on success, else why it was refused; nothing is left behind then
     std::string Form(std::vector<Player*> const& bots);
 
-    // playerbots qgroup form <bot> <bot> [<bot> <bot>] | list
+    // A member's share of its group's published plan: its projection of the shared route (null: none yet, or the
+    // plan is another roster's) and the plan's version (0: none)
+    struct Share
+    {
+        std::shared_ptr<Planner::Goals::RoutePlan const> route;
+        uint32 version = 0;
+    };
+    // A member's take of the plan its newest job made: the version it holds now and its first stop's node; version 0
+    // when the plan was made from no newer share than the one it held
+    struct Took
+    {
+        uint32 version = 0;
+        uint32 node = 0;
+    };
+
+    // The member's map thread, as its goals job goes out (WS.34): keeps copies of its inputs as its newest; at its own
+    // moment they mark the shared plan old when what the plan reads of them changed since they last did (its level,
+    // place by a 100 yd cell, quest log and counts, given-up and set-aside quests, node memory, field order,
+    // sickness); a job that fetches a new share (ShareWaiting's) marks nothing old. The roster is the group's online
+    // members (sorted guids); a change resets the entry, so a job out for the old one publishes nothing. Asks the
+    // group's job when every member of the roster has written, the plan is older than the newest inputs and no job is
+    // out. Answers the member's share of the published plan
+    Share Write(uint32 group, uint64 member, std::vector<uint64> roster, Planner::Snapshot const& snapshot,
+                Planner::Goals::Situation const& situation);
+    // Any thread, each planner tick of a questing member (one atomic load while no group has a board entry): true once
+    // per version when its group published a newer plan than the one its last job read
+    bool ShareWaiting(uint64 member);
+    // The member's map thread, the plan of its newest job taken (the pool answers only the newest job)
+    Took Taken(uint64 member, uint32 firstNode);
+    // World thread: the group's questing purpose ended; its entry goes, and a job out finds none to publish to
+    void Forget(uint32 group);
+
+    // playerbots qgroup form <bot> <bot> [<bot> <bot>] | list | check <bot> [members=N] [version=V] [held=yes|no]
+    // [shared=yes|no]
     static bool HandleFormCommand(ChatHandler* handler, char const* args);
     static bool HandleListCommand(ChatHandler* handler, char const* args);
+    static bool HandleCheckCommand(ChatHandler* handler, char const* args);
 
 private:
-    QuestGroupBoard() = default;
+    struct State;
+    struct Published;
+
+    QuestGroupBoard();
+    ~QuestGroupBoard();
+
+    // The group's job's answer, on the worker (null: the build failed): published when the entry it was asked for
+    // (token) still stands with that roster; the entry's job flag is cleared when it is this job's
+    void Publish(uint32 group, uint64 job, uint64 token, std::shared_ptr<Published> published);
+
+    std::unique_ptr<State> _state;
+    std::atomic<uint32> _members{0};  // members with a board entry: ShareWaiting's fast path
 };
 
 #endif

@@ -77,6 +77,7 @@
 #include "ProfessionConfig.h"
 #include "QuestFailRecord.h"
 #include "QuestFields.h"
+#include "QuestGroupBoard.h"
 #include "ReputationMgr.h"
 #include "RouteService.h"
 #include "SkillPathLive.h"
@@ -2073,11 +2074,49 @@ void WriteSickArea(PlayerbotAI* botAI, Snapshot const& snapshot)
                        {{Goals::SickStoneWord(snapshot, Goals::FromTraits(snapshot)), 0.0f}});
 }
 
+// Groups and guilds WS13a: a member of a questing group writes its inputs to the board (QuestGroupBoard::Write) and
+// gets its share of the group's published plan, set as the inputs' route; null for any other bot. The roster is every
+// online member, from every member's side the same
+std::shared_ptr<Goals::RoutePlan const> QuestShare(Player* bot, GoalsInputs& inputs)
+{
+    if (!inputs.snapshot.purpose || inputs.snapshot.purposeKind != Goals::PURPOSE_KIND_QUESTING)
+        return nullptr;
+    Group* group = bot->GetGroup();
+    if (!group)
+        return nullptr;
+    std::vector<uint64> roster;
+    for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+        if (Player* member = ref->GetSource())
+            roster.push_back(member->GetGUID().GetRawValue());
+    std::sort(roster.begin(), roster.end());
+    QuestGroupBoard::Share const share =
+        QuestGroupBoard::Instance().Write(group->GetGUID().GetCounter(), bot->GetGUID().GetRawValue(),
+                                          std::move(roster), inputs.snapshot, inputs.situation);
+    inputs.situation.route = share.route.get();
+    return share.route;
+}
+
+// Groups and guilds WS13a: a questing member's plan taken; one made from a newer share writes `QuestGroup stop` (id
+// its first stop's node, amount the share's version), so every member's row names the group's stop
+void NoteShareTaken(Player* bot, GoalApply::BotGoals const& goals)
+{
+    if (goals.lastRejected || goals.lastFailed || !goals.plan)
+        return;
+    uint32 const node = goals.plan->route.orders.empty() ? 0 : goals.plan->route.orders.front().node;
+    QuestGroupBoard::Took const took = QuestGroupBoard::Instance().Taken(bot->GetGUID().GetRawValue(), node);
+    if (took.version)
+        EventLog::Emit(bot, EventLog::EventType::QuestGroup, "stop", took.node, static_cast<int64>(took.version));
+}
+
 // The goals job: the snapshot with the current goal, the plan's kept quests and the log quests' ages
 void SubmitGoals(PlayerbotAI* botAI, Player* bot, Planner::BotState& state, uint32 now)
 {
     GoalsInputs inputs = GoalsInputsOf(botAI, bot, state.stateVersion, now);
     GoalApply::BotGoals& goals = GoalsOf(botAI, bot);
+    // Groups and guilds WS13a (WS.26, WS.34): a questing member's inputs go to its group's board, which asks the
+    // group's job when its plan is older; the job plans with the member's share of the group's plan as its route,
+    // which the compute holds (Situation::route is not owned)
+    std::shared_ptr<Goals::RoutePlan const> const share = QuestShare(bot, inputs);
     // NR3c: the job plans from the snapshot's hand-over (the sick gate), so the edge is the snapshot's as much as the
     // errand trigger's (NoteSickOpen): an edge seen here writes its row only, the job is the plan; a hand-over this
     // snapshot found closed is the trigger's edge again (run 1: a plan that rested on a closed snapshot after the
@@ -2086,6 +2125,8 @@ void SubmitGoals(PlayerbotAI* botAI, Player* bot, Planner::BotState& state, uint
     if (inputs.snapshot.sickMs && GoalApply::SickOpenChanged(goals, inputs.snapshot.sickErrandOpen))
         WriteSickArea(botAI, inputs.snapshot);
     Compute compute = GoalsCompute(inputs.situation, inputs.rates, std::move(inputs.pathInputs));
+    if (share)
+        compute = [inner = std::move(compute), share](Snapshot const& taken) { return inner(taken); };
     // A test's slowplan row: the worker waits before the job, so the plan comes late (a worker a bot; tests only)
     if (TestConstraints::PlansSlowed(botAI->testConstraints))
         compute = [inner = std::move(compute)](Snapshot const& taken)
@@ -3099,6 +3140,12 @@ void PlannerHook(PlayerbotAI* botAI, Player* bot, std::function<bool(uint32)> co
         if (state.goals)
             state.goals->situationChanged = true;
     }
+    // Groups and guilds WS13a (WS.34): a questing member's group published a newer plan than its last job read; its
+    // share is a moment, taken at the end of its running order as any new route (one atomic load while no questing
+    // group has a board entry)
+    if ((state.purposeBits & STATE_PURPOSE_KIND_BIT) &&
+        QuestGroupBoard::Instance().ShareWaiting(bot->GetGUID().GetRawValue()))
+        state.AskPlan(ASK_SITUATION);
 
     uint32 const now = getMSTime();
     if (state.goals)
@@ -3121,7 +3168,10 @@ void PlannerHook(PlayerbotAI* botAI, Player* bot, std::function<bool(uint32)> co
             {
                 goals->jobOut = false;
                 if (verdict == Verdict::Use)
+                {
                     TakeGoals(botAI, bot, *goals, *result, now, workable);
+                    NoteShareTaken(bot, *goals);
+                }
                 else
                 {
                     goals->lastRejected = true;

@@ -86,7 +86,9 @@ struct MemberRoute
 struct MemberShare
 {
     MemberRoute route;
-    std::vector<MemberRoute> far;     // per far route of the group's
+    // Per far route of the group's (no member is named `far` or `near`: empty macros of the Windows headers, and
+    // the server includes this header since WS13a's group job)
+    std::vector<MemberRoute> farShares;
     std::vector<SharedQuest> shares;  // the quests shared to it
 };
 
@@ -426,17 +428,17 @@ inline Plan Build(TravelGraph const& graph, NodeTargets const& targets, std::spa
                               GoalRoute::FactsOf(lead, *members.front().situation, listings.front()),
                               listings.front().pricing, listings.front().needs, depth, lead.zone);
 
-    std::vector<MemberRoute> near =
+    std::vector<MemberRoute> nearShares =
         Detail::Project(index, result.route.orders, result.route.minutes, ownNeeds, ownAsks, ask.team);
     for (std::size_t i = 0; i < count; ++i)
-        result.members[i].route = std::move(near[i]);
+        result.members[i].route = std::move(nearShares[i]);
     for (std::size_t f = 0; f < result.route.farRoutes.size(); ++f)
     {
         Goals::RoutePlan const& farRoute = result.route.farRoutes[f];
-        std::vector<MemberRoute> far =
+        std::vector<MemberRoute> projected =
             Detail::Project(index, farRoute.orders, farRoute.minutes, ownNeeds, ownAsks, ask.team);
         for (std::size_t i = 0; i < count; ++i)
-            result.members[i].far.push_back(std::move(far[i]));
+            result.members[i].farShares.push_back(std::move(projected[i]));
     }
     return result;
 }
