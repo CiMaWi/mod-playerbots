@@ -195,8 +195,20 @@ void GroupPurposeMgr::Update(uint32 diff)
         // could inherit it (groups are loaded by now)
         _checkGroups = false;
         for (Purpose const* purpose : _book.All())
-            if (purpose->group && !sGroupMgr->GetGroupByGUID(purpose->group))
+        {
+            if (!purpose->group)
+                continue;
+            Group* const party = sGroupMgr->GetGroupByGUID(purpose->group);
+            if (!party)
                 askers.push_back(purpose->asker);
+            else if (purpose->kind == Kind::Questing)
+            {
+                // WS.27: the core stores a group's loot method only at its creation, so a questing group comes back
+                // with group loot
+                party->SetLootMethod(FREE_FOR_ALL);
+                party->SendUpdate();
+            }
+        }
         for (uint32 const asker : askers)
             EndPurpose(asker, EndReason::Cancelled, 0, false);
     }

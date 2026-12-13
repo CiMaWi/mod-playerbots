@@ -1545,7 +1545,7 @@ bool QuestGroupBoard::HandleListCommand(ChatHandler* handler, char const* /*args
     QuestGroupBoard& board = Instance();
     {
         std::lock_guard<std::mutex> lock(board._state->formMutex);
-        handler->PSendSysMessage("QGROUP forming: asks {} jobs {} joins {} refused {} dropped {} pairs {}",
+        handler->PSendSysMessage("QGROUP forming: asks {} jobs {} joins {} declined {} dropped {} pairs {}",
                                  board._state->asks, board._state->jobs, board._state->joins, board._state->refused,
                                  board._state->dropped, board._state->pairs.Size());
     }
@@ -1560,7 +1560,7 @@ bool QuestGroupBoard::HandleCheckCommand(ChatHandler* handler, char const* args)
     if (words.empty())
     {
         handler->SendErrorMessage(
-            "QGROUP check: usage check <bot> [members=N] [version=V] [held=yes|no] [shared=yes|no]");
+            "QGROUP check: usage check <bot> [members=N] [version=V] [held=yes|no] [shared=yes|no] [loot=free|other]");
         return false;
     }
     std::string const name(words.front());
@@ -1624,14 +1624,15 @@ bool QuestGroupBoard::HandleCheckCommand(ChatHandler* handler, char const* args)
         waiting += Acore::StringFormat("{}{}<{}@{}:{}", waiting.empty() ? "" : ",", NameOfGuid(share.recipient),
                                        share.quest, NameOfGuid(share.holder), yards);
     }
+    std::string_view const loot = !group ? "-" : group->GetLootMethod() == FREE_FOR_ALL ? "free" : "other";
     std::string const facts = Acore::StringFormat(
         "group {} members {} inputs {} version {} node {} stops {} jobs {} out {} dropped {} failed {} held {} away {} "
-        "waits {} waiting {} left {} shares {} due {}",
+        "waits {} waiting {} left {} shares {} due {} loot {}",
         id, members, written, version, node, published && published->route ? published->route->orders.size() : 0,
         entry ? entry->jobs : 0, entry && entry->inFlight ? 1 : 0, entry ? entry->dropped : 0,
         entry ? entry->failed : 0, held.empty() ? "-" : held, entry ? static_cast<uint32>(entry->away) : 0,
         entry ? entry->waits : 0, entry && entry->waitFrom ? 1 : 0, entry ? entry->leftNode : 0,
-        shares.empty() ? "-" : shares, waiting.empty() ? "-" : waiting);
+        shares.empty() ? "-" : shares, waiting.empty() ? "-" : waiting, loot);
 
     std::string gaps;
     auto const gap = [&gaps](std::string const& text) { gaps += (gaps.empty() ? "" : ", ") + text; };
@@ -1662,6 +1663,11 @@ bool QuestGroupBoard::HandleCheckCommand(ChatHandler* handler, char const* args)
             if (shared != (value == "yes"))
                 gap(Acore::StringFormat("shared {} ({} of {} hold version {})", shared ? "yes" : "no", holding, members,
                                         version));
+        }
+        else if (key == "loot" && (value == "free" || value == "other"))
+        {
+            if (loot != value)
+                gap(Acore::StringFormat("loot {} not {}", loot, value));
         }
         else
         {
