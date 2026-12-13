@@ -14,6 +14,7 @@
 #include "Awareness.h"
 #include "BotEvents.h"
 #include "BotTactics.h"
+#include "CombatTallyState.h"
 #include "GameTime.h"
 #include "LastSpellCastValue.h"
 #include "PerfMonitor.h"
@@ -94,6 +95,13 @@ void PlayerbotAI::TakeEvents(bool isCasting)
         Awareness::OnFightHurt(this);
 
     wokenBy |= seen;
+    // The engine rule's ask (CF9e): at a combat edge or a victim gone at once, at a hit one reaction time later and
+    // only while the combat engine does not run
+    if (seen & (BotEvents::CombatBegin | BotEvents::VictimGone))
+        DueEngineAsk(0);
+    else if ((seen & BotEvents::Damage) && currentState != BOT_STATE_COMBAT)
+        DueEngineAsk(EventReactMs());
+
     BotEvents::Wake const wake = BotEvents::WakeFor(seen, (seen & ~BotEvents::SURPRISE) ? 0 : EventReactMs());
     if (wake.urgent && !isCasting && !killHeld)
     {
@@ -168,12 +176,14 @@ uint32 PlayerbotAI::NextTimerMs()
         if (cooldown.end > gameMs)
             next = std::min(next, cooldown.end - gameMs);
 
-    if (bot->getPowerType() == POWER_ENERGY && powerGate.NotedThisTick())
+    // Only an energy note: a cat's mana heal or a death knight's runes wait for something else
+    if (bot->getPowerType() == POWER_ENERGY && powerGate.NotedThisTick(CombatTally::Resource::Energy))
     {
         float const perSecond =
             (10.0f + bot->GetFloatValue(UNIT_FIELD_POWER_REGEN_FLAT_MODIFIER + AsUnderlyingType(POWER_ENERGY))) *
             sWorld->getRate(RATE_POWER_ENERGY);
-        if (uint32 const wait = BotEvents::PowerWaitMs(bot->GetPower(POWER_ENERGY), powerGate.Amount(), perSecond))
+        if (uint32 const wait = BotEvents::PowerWaitMs(bot->GetPower(POWER_ENERGY),
+                                                       powerGate.Amount(CombatTally::Resource::Energy), perSecond))
             next = std::min(next, wait);
     }
 

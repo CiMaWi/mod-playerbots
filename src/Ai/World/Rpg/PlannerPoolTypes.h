@@ -30,7 +30,7 @@ constexpr std::uint32_t SWEEP_MS = 1000;
 
 enum class JobKind : std::uint8_t
 {
-    Goals,  // the ranked goals with their circuit (WT14, GoalModel.h); PlannerService applies them (WT16)
+    Goals,  // the ranked goals with their route (WT14, GoalModel.h); PlannerService applies them (WT16)
 };
 
 namespace Goals

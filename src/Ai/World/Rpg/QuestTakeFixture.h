@@ -16,7 +16,7 @@
 #include "QuestIndex.h"
 
 // A stand-in for the game's answer about takes (Snapshot::takeable, questing WQ41b) in fixtures: the harnesses and the
-// circuit test commands, whose bots are no players the core could ask. The plan never reads it: the planner reads the
+// goals test commands, whose bots are no players the core could ask. The plan never reads it: the planner reads the
 // core's CanTakeQuest (PlannerService.cpp FillTakeable). It models what those fixtures need of the core's rules
 // (Player::CanTakeQuest): the quest's status, the minimum and maximum level, the race and class masks, the previous
 // quests, the exclusive groups and the breadcrumbs; no skill, standing or holiday
@@ -93,7 +93,7 @@ inline void Answer(Snapshot& bot, QuestIndex const& index)
     bot.takeable = Answer(index, bot.race, bot.cls, bot.level, rewarded, inLog);
 }
 
-// The bot with the answer for the context's quest index (a circuit context; none: as it was)
+// The bot with the answer for the context's quest index (a route context; none: as it was)
 template <typename Context>
 Snapshot Answered(Snapshot bot, Context const& context)
 {

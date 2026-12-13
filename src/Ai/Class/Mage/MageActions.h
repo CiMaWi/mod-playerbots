@@ -275,8 +275,9 @@ public:
 class CastDeepFreezeAction : public CastSpellAction
 {
 public:
+    // isPossible is CanCastSpell's, which lets Deep Freeze through a target's immunity; the cast gate and the test
+    // cast still ask cooldown and mana (CF9: an always-true override cast it without, I-C1's no_power rows)
     CastDeepFreezeAction(PlayerbotAI* botAI) : CastSpellAction(botAI, "deep freeze") {}
-    bool isPossible() override { return true; }
 };
 
 class CastRemoveCurseAction : public CastCureSpellAction

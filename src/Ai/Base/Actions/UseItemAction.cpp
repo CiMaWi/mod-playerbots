@@ -20,6 +20,8 @@
 #include "PlayerbotTextMgr.h"
 #include "Playerbots.h"
 #include "ServerFacade.h"
+#include "Steering.h"
+#include "TestConstraints.h"
 
 static constexpr uint32 SPELL_LEARNING_1 = 483;
 static constexpr uint32 SPELL_LEARNING_2 = 55884;
@@ -132,7 +134,7 @@ bool UseItemAction::UseGameObject(ObjectGuid guid)
     if (!go->IsWithinDistInMap(bot, go->GetInteractionDistance()))
         return fail("gameobject_interact_out_of_range_error", "Move closer to interact with this game object");
 
-    if (bot->isMoving())
+    if (bot->isMoving() && !Steering::Refuses(botAI))
         bot->StopMoving();
     ServerFacade::instance().SetFacingTo(bot, go);
 
@@ -273,7 +275,7 @@ bool UseItemAction::UseItem(Item* item, ObjectGuid goGuid, Unit* unitTarget)
     bot->ClearUnitState(UNIT_STATE_CHASE);
     bot->ClearUnitState(UNIT_STATE_FOLLOW);
 
-    if (bot->isMoving())
+    if (bot->isMoving() && !Steering::Refuses(botAI))
     {
         bot->StopMoving();
         botAI->SetNextCheckDelay(sPlayerbotAIConfig.GlobalCoolDown);
@@ -416,8 +418,11 @@ bool UseHearthStone::Execute(Event event)
     if (bot->isMoving())
     {
         MotionMaster& mm = *bot->GetMotionMaster();
-        bot->StopMoving();
-        mm.Clear();
+        if (!Steering::Refuses(botAI))
+        {
+            bot->StopMoving();
+            mm.Clear();
+        }
     }
 
     bool used = UseItemAction::Execute(event);
@@ -469,7 +474,7 @@ bool UseStartQuestItem::Execute(Event /*event*/)
     for (Item* questItem : AI_VALUE2(std::vector<Item*>, "inventory items", "start quest"))
     {
         Quest const* qInfo = sObjectMgr->GetQuestTemplate(questItem->GetTemplate()->StartQuest);
-        if (!QuestAction::CanAcceptQuest(bot, qInfo))
+        if (!TestConstraints::StartItemQuestTaken(QuestAction::CanAcceptQuest(bot, qInfo), botAI->testConstraints))
             continue;
 
         // UseItem can fail before the start-quest accept (e.g. a transient cast state), so keep
@@ -492,6 +497,8 @@ bool UseStartQuestItem::isUseful()
 
 bool UseStartQuestItem::isPossible()
 {
+    if (!TestConstraints::QuestChoicesAllowed(botAI->testConstraints))
+        return false;
     for (Item* questItem : AI_VALUE2(std::vector<Item*>, "inventory items", "start quest"))
         if (QuestAction::CanAcceptQuest(bot, sObjectMgr->GetQuestTemplate(questItem->GetTemplate()->StartQuest)))
             return true;

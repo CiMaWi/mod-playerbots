@@ -52,15 +52,13 @@ bool CastVanishAction::isUseful()
            !bot->HasAura(BG_EY_NETHERSTORM_FLAG_SPELL);
 }
 
-bool CastEnvenomAction::isUseful()
-{
-    return AI_VALUE2(uint8, "energy", "self target") >= 35;
-}
+// The energy is the cast gate's (CF9): the former 35 restated the spell's cost and skipped the gate's evidence
+bool CastEnvenomAction::isUseful() { return CastMeleeSpellAction::isUseful(); }
 
 bool CastEnvenomAction::isPossible()
 {
-    // alternate to eviscerate if talents unlearned
-    return bot->HasAura(SPELL_MASTER_POISONER_RANK_3);
+    // alternate to eviscerate if talents unlearned; CanCastSpell asks cooldown, cost and the test cast (CF9)
+    return bot->HasAura(SPELL_MASTER_POISONER_RANK_3) && CastMeleeSpellAction::isPossible();
 }
 
 bool CastTricksOfTheTradeOnMainTankAction::isUseful()

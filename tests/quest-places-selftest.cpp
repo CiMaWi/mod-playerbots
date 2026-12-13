@@ -7,22 +7,21 @@
 // Offline proof of where the quest executor walks (questing WT33b, QuestPlaceRules.h): the order of PLAN 3.1's places
 // (target spawns, item sources, area trigger, a POI only with a baked floor, else none), an absent and an invalid
 // floor (QuestPoiZStore: not baked, off the mesh, another map), a turn-in at the nearest ender spawn and the floored
-// turn-in POI only for a quest no spawn ends; and the invariant that the planner (CircuitBuilder's Locate, seen
-// through the plan's tasks and turn-ins) and the executor (QuestPlaces) get the same place for the same objective,
-// searched over a random fixture index. WT34 fix: an area's place is one of its members (the nearest the centroid),
-// never the centroid, which can lie inside the rock between a cave's floors or in the lake a camp stands around.
+// turn-in POI only for a quest no spawn ends (questing-3 QT6b: the invariant against the circuit's Locate went with
+// the circuit; the route walks to its field nodes, the executor picks its place there). WT34 fix: an area's place is
+// one of its members (the nearest the centroid), never the centroid, which can lie inside the rock between a cave's
+// floors or in the lake a camp stands around.
 // Build (Git Bash, module root): clang-cl /std:c++20 /EHsc /W4 /WX /I src/Ai/World/Rpg /I src/Bot
 //   tests/quest-places-selftest.cpp
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <limits>
-#include <random>
 #include <string>
 #include <vector>
 
-#include "QuestCircuit.h"
 #include "QuestPlaceRules.h"
+#include "QuestPlanTypes.h"
 #include "QuestPoiZStore.h"
 
 using namespace Planner;
@@ -476,164 +475,6 @@ void Members(QuestIndex const& idx)
           "the radius is the farthest member's distance from the place");
 }
 
-// The invariant over a random fixture index: for every objective of a plan task, the executor's place (PlaceOf from
-// the bot's position) is the planner's (Locate, the task's x, y, z), and the plan's ender is TurnInPlace's spawn
-void Invariant()
-{
-    std::mt19937 rng(20261119u);
-    auto const coord = [&rng](float lo, float hi) { return std::uniform_real_distribution<float>(lo, hi)(rng); };
-    auto const pick = [&rng](int n) { return std::uniform_int_distribution<int>(0, n - 1)(rng); };
-    constexpr std::uint32_t QUESTS = 400;
-    constexpr std::uint32_t FIRST = 10000;
-    Fixture f;
-    for (int camp = 0; camp < 6; ++camp)
-        f.Spawn(GIVER + 100 + static_cast<std::uint32_t>(camp), MAP_A, coord(0.0f, 3000.0f), coord(0.0f, 3000.0f),
-                coord(0.0f, 50.0f));
-    for (std::uint32_t q = FIRST; q < FIRST + QUESTS; ++q)
-    {
-        QuestRecord quest = Quest(q);
-        int const objectives = 1 + pick(3);
-        for (int o = 0; o < objectives; ++o)
-        {
-            std::uint32_t const entry = q * 10 + static_cast<std::uint32_t>(o);
-            switch (pick(4))
-            {
-                case 0:  // kill: one to three spawn groups, some on map B
-                    quest.objectives.push_back(Objective(ObjectiveKind::Kill, entry, o));
-                    for (int g = 0, groups = 1 + pick(3); g < groups; ++g)
-                        f.in.targets.push_back({entry, false, pick(5) ? MAP_A : MAP_B, coord(0.0f, 3000.0f),
-                                                coord(0.0f, 3000.0f), coord(-20.0f, 120.0f)});
-                    break;
-                case 1:  // item from sources, some needing skinning or friendly to a side
-                    quest.objectives.push_back(
-                        Objective(ObjectiveKind::Item, entry, POI_FIRST_ITEM + static_cast<std::int32_t>(o)));
-                    for (int s = 0, sources = 1 + pick(3); s < sources; ++s)
-                    {
-                        std::uint32_t const owner = entry * 10 + static_cast<std::uint32_t>(s);
-                        bool const skin = !pick(4);
-                        f.Source(owner, entry, skin ? SourceKind::Skin : SourceKind::Corpse);
-                        f.SourceSpawn(owner, coord(0.0f, 3000.0f), coord(0.0f, 3000.0f), coord(-20.0f, 120.0f),
-                                      skin ? SKINNING : 0, static_cast<std::uint8_t>(pick(4) ? 0 : 1 + pick(2)));
-                    }
-                    break;
-                default:  // item with only a POI: floors present, partial or absent
-                {
-                    std::int32_t const slot = POI_FIRST_ITEM + static_cast<std::int32_t>(o);
-                    quest.objectives.push_back(Objective(ObjectiveKind::Item, entry, slot));
-                    std::vector<std::pair<float, float>> points;
-                    std::vector<float> floors;
-                    float const cx = coord(0.0f, 3000.0f);
-                    float const cy = coord(0.0f, 3000.0f);
-                    for (int p = 0, n = 1 + pick(5); p < n; ++p)
-                    {
-                        points.emplace_back(cx + coord(-40.0f, 40.0f), cy + coord(-40.0f, 40.0f));
-                        floors.push_back(pick(4) ? coord(0.0f, 140.0f) : NO_FLOOR);
-                    }
-                    f.Poi(q, slot, std::move(points), std::move(floors));
-                    break;
-                }
-            }
-        }
-        f.Add(quest);
-        f.Relate(q, GIVER + 100 + static_cast<std::uint32_t>(pick(6)), false);
-        for (int e = 0, enders = pick(3); e < enders; ++e)
-        {
-            std::uint32_t const ender = 3000 + q * 4 + static_cast<std::uint32_t>(e);
-            f.Relate(q, ender, true);
-            f.Spawn(ender, pick(5) ? MAP_A : MAP_B, coord(0.0f, 3000.0f), coord(0.0f, 3000.0f), coord(0.0f, 90.0f));
-        }
-        if (pick(2))
-            f.Poi(q, POI_TURNIN, {{coord(0.0f, 3000.0f), coord(0.0f, 3000.0f)}},
-                  {pick(2) ? coord(0.0f, 90.0f) : NO_FLOOR});
-    }
-    QuestIndex const idx = QuestIndex::Build(f.in);
-    CircuitContext context;
-    context.quests = &idx;
-
-    int tasks = 0;
-    int turnIns = 0;
-    int mismatches = 0;
-    for (int b = 0; b < 300; ++b)
-    {
-        Snapshot bot;
-        bot.level = 10;
-        bot.race = 1;
-        bot.cls = 1;
-        bot.team = static_cast<std::uint8_t>(pick(2));
-        bot.position = {pick(6) ? MAP_A : MAP_B, coord(0.0f, 3000.0f), coord(0.0f, 3000.0f), coord(0.0f, 60.0f)};
-        bot.runSpeed = 7.0f;
-        bot.bagFree = 20;
-        if (pick(2))
-            bot.skills.push_back({SKINNING, 75, 150});
-        for (int s = 0, log = 3 + pick(8); s < log; ++s)
-        {
-            QuestSlot slot;
-            slot.quest = FIRST + static_cast<std::uint32_t>(pick(static_cast<int>(QUESTS)));
-            slot.counters[0] = static_cast<std::uint16_t>(pick(5));
-            if (!pick(6))
-                slot.state = Circuit::SLOT_COMPLETE;
-            if (std::none_of(bot.quests.begin(), bot.quests.end(),
-                             [&slot](QuestSlot const& q) { return q.quest == slot.quest; }))
-                bot.quests.push_back(slot);
-        }
-        auto const hasSkill = [&bot](std::uint16_t id)
-        {
-            return std::any_of(bot.skills.begin(), bot.skills.end(),
-                               [id](Skill const& s) { return s.id == id && s.value; });
-        };
-        CircuitPlan const plan = Circuit::CircuitBuilder(bot, context).Run();
-        for (CircuitStop const& stop : plan.stops)
-            for (CircuitTask const& task : stop.tasks)
-            {
-                QuestRecord const* quest = idx.Find(task.quest);
-                if (!quest || task.objective >= quest->objectives.size())
-                {
-                    ++mismatches;
-                    continue;
-                }
-                QuestObjective const& objective = quest->objectives[task.objective];
-                if (!QuestPlaces::Walked(objective.kind))
-                    continue;
-                ++tasks;
-                AreaPoint const* area = QuestPlaces::PlaceOf(objective, bot.position.map, bot.position.x,
-                                                             bot.position.y, bot.team, hasSkill);
-                if (!area || area->x != task.x || area->y != task.y || area->z != task.z)
-                {
-                    ++mismatches;
-                    if (mismatches <= 5)
-                        std::printf("     task quest %u objective %u: planner (%.1f %.1f %.1f) executor %s\n",
-                                    task.quest, static_cast<unsigned>(task.objective), task.x, task.y, task.z,
-                                    area ? (std::to_string(area->x) + " " + std::to_string(area->y) + " " +
-                                            std::to_string(area->z))
-                                               .c_str()
-                                         : "none");
-                }
-            }
-        for (CircuitTurnIn const& turnIn : plan.turnIns)
-        {
-            QuestRecord const* quest = idx.Find(turnIn.quest);
-            if (!quest || turnIn.ender == Circuit::NONE)
-                continue;
-            ++turnIns;
-            QuestPlace const& ender = idx.places[turnIn.ender];
-            AreaPoint const* area =
-                QuestPlaces::TurnInPlace(*quest, bot.position.map, bot.position.x, bot.position.y, bot.team);
-            if (!area || area->x != ender.x || area->y != ender.y || area->z != ender.z)
-            {
-                ++mismatches;
-                if (mismatches <= 5)
-                    std::printf("     turn-in quest %u: planner's ender (%.1f %.1f %.1f), executor's differs\n",
-                                turnIn.quest, ender.x, ender.y, ender.z);
-            }
-        }
-    }
-    std::printf("     invariant: %d objective tasks and %d turn-ins of 300 random bots' plans compared\n", tasks,
-                turnIns);
-    Check(tasks >= 100 && turnIns >= 30,
-          "the invariant is exercised (" + std::to_string(tasks) + " tasks, " + std::to_string(turnIns) + " turn-ins)");
-    Check(mismatches == 0, "planner and executor get the same place for every objective and turn-in (" +
-                               std::to_string(mismatches) + " differ)");
-}
 }  // namespace
 
 int main()
@@ -647,7 +488,6 @@ int main()
     Open(idx);
     Repick(idx);
     Members(idx);
-    Invariant();
     std::printf("QUEST places selftest: %d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

@@ -13,6 +13,7 @@
 
 #include "Creature.h"
 #include "DBCStores.h"
+#include "FarTaste.h"
 #include "Formulas.h"
 #include "GameEventMgr.h"
 #include "GameObject.h"
@@ -31,6 +32,7 @@
 #include "QuestFields.h"
 #include "QuestLevelRules.h"
 #include "QuestLogRules.h"
+#include "RpgMemos.h"
 #include "TestConstraints.h"
 #include "World.h"
 #include "WorldLog.h"
@@ -105,13 +107,16 @@ Planner::QuestLog::Held LogHeld(Player* bot, Quest const* quest)
 namespace
 {
 // The offer as the one accept reads it; its repeat kinds are the quest index's (PlannerQuests.cpp FlagsOf)
-Planner::QuestLog::Offer OfferOf(Player* bot, Quest const* quest)
+Planner::QuestLog::Offer OfferOf(Player* bot, Quest const* quest, Planner::QuestIndex const* index)
 {
+    Planner::QuestRecord const* record = index ? index->Find(quest->GetQuestId()) : nullptr;
     return {.id = quest->GetQuestId(),
             .level = quest->GetQuestLevel(),
             .repeats = quest->IsDaily() || quest->IsWeekly() || quest->IsRepeatable(),
             .holidayEnded = HolidayEnded(quest),
-            .gameAllows = bot->CanTakeQuest(quest, false)};
+            // questing-4 QU5: and the index's race mask, which keeps a class quest version for its home's races
+            .gameAllows = bot->CanTakeQuest(quest, false) && (!record || record->AllowsRaces(bot->getRaceMask())),
+            .listed = record && Planner::Listed(*record)};
 }
 }  // namespace
 
@@ -122,9 +127,17 @@ bool LogAccept::Allows(Quest const* quest)
         _built = true;
         _grayLevel = Acore::XP::GetGrayLevel(_bot->GetLevel());
         _givenUp = OrderRecord(GET_PLAYERBOT_AI(_bot), _bot)->givenUp;
+        _index = Planner::Quests();
     }
+    // Where it stands at the giver decides (a follow-up an ender offers too): FarTaste::TakesIn
+    // While the index builds no class quest is taken abroad
+    Planner::QuestRecord const* record = _index ? _index->Find(quest->GetQuestId()) : nullptr;
+    if (!Planner::FarTaste::TakesIn(_bot->GetZoneId(), _bot->getRace(), _bot->GetLevel(),
+                                    quest->GetRequiredClasses() != 0,
+                                    record && (record->abroadRaces & _bot->getRaceMask())))
+        return false;
     Planner::QuestLog::Facts const facts{.grayLevel = _grayLevel, .givenUp = _givenUp};
-    return Planner::QuestLog::Accepts(OfferOf(_bot, quest), facts);
+    return Planner::QuestLog::Accepts(OfferOf(_bot, quest, _index.get()), facts);
 }
 
 bool LogAccepts(PlayerbotAI* botAI, Player* bot, Quest const* quest)

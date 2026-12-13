@@ -75,6 +75,7 @@ struct BuffState
     std::uint32_t checkedMs{0};  // when bags and auras were read last
     std::uint32_t triedMs{0};    // when the queue's next pick was asked last
     std::uint32_t queuedMs{0};   // when the queue was filled
+    std::uint32_t mealMs{0};     // when the last buff meal began (BUFF_MEAL_MS long), 0 none
     std::uint32_t seenSerial{0};
     std::uint8_t seenAhead{0};
     bool started{false};

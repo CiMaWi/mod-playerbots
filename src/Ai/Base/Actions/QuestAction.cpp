@@ -16,6 +16,7 @@
 #include "Playerbots.h"
 #include "ReputationMgr.h"
 #include "ServerFacade.h"
+#include "Steering.h"
 #include <algorithm>
 #include <sstream>
 
@@ -193,7 +194,8 @@ bool QuestAction::ProcessQuests(WorldObject* questGiver)
         return false;
     }
 
-    if (!bot->HasInArc(CAST_ANGLE_IN_FRONT, questGiver, sPlayerbotAIConfig.SightDistance))
+    if (!bot->HasInArc(CAST_ANGLE_IN_FRONT, questGiver, sPlayerbotAIConfig.SightDistance) &&
+        !Steering::Refuses(botAI, Steering::Raw::Turn))
         bot->SetFacingToObject(questGiver);
 
     bot->SetTarget(guid);

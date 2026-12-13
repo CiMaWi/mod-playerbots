@@ -80,7 +80,10 @@ struct ModelUnits
     bool petImmune{false};
     bool hasPet{true};
     bool god{false};
-    bool traced{false};  // casttrace: the bot is in the combat record's registry (CombatRecord::Track)
+    bool traced{false};     // casttrace: the bot is in the combat record's registry (CombatRecord::Track)
+    bool clientLog{false};  // the quest log keeps a client's 25 slots
+    bool slowed{false};     // slow: the snare on the bot (renewed only while no flight is under way)
+    bool fleeing{false};
     int applies{0};
 };
 
@@ -105,9 +108,20 @@ void ApplyNoDamage(ModelUnits& units)
 void UndoNoDamage(ModelUnits& units) { units.god = false; }
 void ApplyTrace(ModelUnits& units) { units.traced = true; }
 void UndoTrace(ModelUnits& units) { units.traced = false; }
+void ApplyLog(ModelUnits& units) { units.clientLog = true; }
+void UndoLog(ModelUnits& units) { units.clientLog = false; }
+void ApplySlow(ModelUnits& units)
+{
+    if (!units.fleeing)
+        units.slowed = true;
+}
+void UndoSlow(ModelUnits& units) { units.slowed = false; }
 
-constexpr StateOps<ModelUnits> MODEL_OPS[] = {
-    {NOFIGHT, ApplyNoFight, UndoNoFight}, {NODAMAGE, ApplyNoDamage, UndoNoDamage}, {CASTTRACE, ApplyTrace, UndoTrace}};
+constexpr StateOps<ModelUnits> MODEL_OPS[] = {{NOFIGHT, ApplyNoFight, UndoNoFight},
+                                              {NODAMAGE, ApplyNoDamage, UndoNoDamage},
+                                              {CASTTRACE, ApplyTrace, UndoTrace},
+                                              {CLIENTLOG, ApplyLog, UndoLog},
+                                              {SLOW, ApplySlow, UndoSlow}};
 static_assert(Covered(MODEL_OPS) == APPLIED, "the model covers every applied row");
 
 struct ModelBot
@@ -240,6 +254,16 @@ bool RowWorks(Row const& row)
                !StartsFights(NOFIGHT) && StartsFights(HOLD | NODAMAGE);
     if (name == "nodamage")
         return applied.god && !applied.botImmune && !units.god;
+    if (name == "clientlog")
+        return applied.clientLog && !applied.god && !applied.botImmune && !units.clientLog;
+    if (name == "slow")
+    {
+        // a flight's slow runs out or a get-free tool ends it: no renewal while the bot flees
+        ModelUnits freed;
+        freed.fleeing = true;
+        KeepStates(MODEL_OPS, freed, SLOW);
+        return applied.slowed && !applied.god && !applied.botImmune && !units.slowed && !freed.slowed;
+    }
     // Fails only in the air and past the leg's middle; no other row fails a fly leg; nothing on the bot changes
     bool const untouched = !applied.god && !applied.botImmune && !applied.petImmune && applied.applies == 0;
     bool const failsRight = FlyLegFails(row.bit, 50.0f, 100.0f, true) && FlyLegFails(row.bit, 90.0f, 100.0f, true) &&
@@ -323,12 +347,6 @@ bool RowWorks(Row const& row)
         return untouched && !FactoryMayRun(NOFACTORY) && !FactoryMayRun(HOLD | NOFACTORY) && FactoryMayRun(0) &&
                FactoryMayRun(STATES & ~NOFACTORY) && FactoryMayRun(HOLD) && (NOFACTORY & HOLD) == 0 &&
                !EndsStatus(0, NOFACTORY);
-    // Only circuit holds the bot on the questing circuit (questing WQ18b); nothing on the bot changes, the hold never
-    // sets it, it ends no status
-    if (name == "circuit")
-        return untouched && HeldOnCircuit(CIRCUIT) && HeldOnCircuit(HOLD | CIRCUIT) && !HeldOnCircuit(0) &&
-               !HeldOnCircuit(STATES & ~CIRCUIT) && !HeldOnCircuit(HOLD) && (CIRCUIT & HOLD) == 0 &&
-               !EndsStatus(0, CIRCUIT);
     // Only nofly takes the bot's own flying out of a route request (taxis stay); nothing on the bot changes, the hold
     // never sets it, it ends no status
     if (name == "nofly")
@@ -381,6 +399,16 @@ bool RowWorks(Row const& row)
     if (name == "noretreat")
         return untouched && !Retreats(NORETREAT) && !Retreats(HOLD | NORETREAT) && Retreats(0) &&
                Retreats(STATES & ~NORETREAT) && Retreats(HOLD) && (NORETREAT & HOLD) == 0 && !EndsStatus(0, NORETREAT);
+    // Only redirect lets the scripted mover run (awareness-2 AS1); nothing on the bot changes, the hold never sets it,
+    // it ends no status
+    if (name == "redirect")
+        return untouched && Redirects(REDIRECT) && Redirects(HOLD | REDIRECT) && !Redirects(0) &&
+               !Redirects(STATES & ~REDIRECT) && !Redirects(HOLD) && (REDIRECT & HOLD) == 0 && !EndsStatus(0, REDIRECT);
+    // Only steer lets the steering layer's test source add entries (awareness-2 AS5b); nothing on the bot changes, the
+    // hold never sets it, it ends no status
+    if (name == "steer")
+        return untouched && Steers(STEER) && Steers(HOLD | STEER) && !Steers(0) && !Steers(STATES & ~STEER) &&
+               !Steers(HOLD) && (STEER & HOLD) == 0 && !EndsStatus(0, STEER);
     // Only noauction drops the auctioneer stops; nothing on the bot changes, the hold never sets it, it ends no status
     if (name == "noauction")
         return untouched && !AuctionStopsOffered(NOAUCTION) && !AuctionStopsOffered(HOLD | NOAUCTION) &&
@@ -413,11 +441,28 @@ bool RowWorks(Row const& row)
         return untouched && GhostWalksStand(GHOSTSTALL) && GhostWalksStand(HOLD | GHOSTSTALL) && !GhostWalksStand(0) &&
                !GhostWalksStand(STATES & ~GHOSTSTALL) && !GhostWalksStand(HOLD) && (GHOSTSTALL & HOLD) == 0 &&
                !EndsStatus(0, GHOSTSTALL);
+    // Only nodraw puts the bot in the questing draw's control group (questing-4 QU49): nothing on the bot changes, the
+    // hold never sets it, it ends no status
+    if (name == "nodraw")
+        return untouched && DrawHeld(NODRAW) && DrawHeld(HOLD | NODRAW) && !DrawHeld(0) &&
+               !DrawHeld(STATES & ~NODRAW) && !DrawHeld(HOLD) && (NODRAW & HOLD) == 0 && !EndsStatus(0, NODRAW);
+    // Only quickorder quickens the bot's field orders (questing-4 QU55): nothing on the bot changes, the hold never
+    // sets it, it ends no status
+    if (name == "quickorder")
+        return untouched && OrdersQuickened(QUICKORDER) && OrdersQuickened(HOLD | QUICKORDER) && !OrdersQuickened(0) &&
+               !OrdersQuickened(STATES & ~QUICKORDER) && !OrdersQuickened(HOLD) && (QUICKORDER & HOLD) == 0 &&
+               !EndsStatus(0, QUICKORDER);
     // Only joins makes every offer the bot may take a forced Join; nothing on the bot changes, the hold never sets it,
     // it ends no status
     if (name == "joins")
         return untouched && JoinsForced(JOINS) && JoinsForced(HOLD | JOINS) && !JoinsForced(0) &&
                !JoinsForced(STATES & ~JOINS) && !JoinsForced(HOLD) && (JOINS & HOLD) == 0 && !EndsStatus(0, JOINS);
+    // Only nogrind (and nofight) hold the grind pick (questing-3 QT48, QT.47): nogrind starts no other gate's fight
+    // refusal, nothing on the bot changes, the hold never sets it, it ends no status
+    if (name == "nogrind")
+        return untouched && !GrindPicks(NOGRIND) && !GrindPicks(HOLD | NOGRIND) && !GrindPicks(NOFIGHT) &&
+               GrindPicks(0) && GrindPicks(HOLD) && GrindPicks(STATES & ~(NOGRIND | NOFIGHT)) &&
+               StartsFights(NOGRIND) && (NOGRIND & HOLD) == 0 && !EndsStatus(0, NOGRIND);
     // Only nomeet refuses the way to the party's meeting place (groups and guilds WS12d); nothing on the bot changes,
     // the hold never sets it, it ends no status
     if (name == "nomeet")
@@ -508,9 +553,10 @@ void TestTable()
     Check(Names() ==
               "planner, status, errand, hearth, noquest, nofight, nodamage, flyfail, flyabort, nodestroy, notaxi, "
               "nomount, flee, nouse, nospend, realmaster, onsight, nofly, nocast, novendor, noplan, freeride, "
-              "shortgiveup, walkflush, casttrace, anypath, shortavoid, agedeath, passive, nofactory, circuit, "
-              "freewalk, often, noprofession, ghoststall, slowplan, noauction, joins, nomeet, leavehold, holder, "
-              "bidleast, bidworth, bidend, flipper, noretreat",
+              "shortgiveup, walkflush, casttrace, anypath, shortavoid, agedeath, passive, nofactory, "
+              "freewalk, often, noprofession, ghoststall, slowplan, noauction, joins, nomeet, leavehold, nogrind, "
+              "holder, bidleast, bidworth, bidend, flipper, noretreat, redirect, nodraw, quickorder, clientlog, steer, "
+              "slow",
           "names: every row for refusals");
     Check(
         Parse("flyfail").set == FLYFAIL && Format(FLYFAIL | NOFIGHT) == "nofight,flyfail" && (FLY_FAILS & CHOICES) == 0,
@@ -539,6 +585,9 @@ void TestTable()
               GiverSought(true, true, NOQUEST) && !GiverSought(false, true, NOQUEST) && !GiverSought(false, false, 0) &&
               GiverSought(false, true, HOLD & ~NOQUEST),
           "noquest: the giver search seeks a giver for a turn-in, never for an accept the bot may not make");
+    Check(StartItemQuestTaken(true, 0) && !StartItemQuestTaken(false, 0) && !StartItemQuestTaken(true, NOQUEST) &&
+              !StartItemQuestTaken(true, HOLD) && StartItemQuestTaken(true, HOLD & ~NOQUEST),
+          "noquest: a quest a bag item starts (the accept's source other) is not taken while the bot may accept none");
 }
 
 void TestHeldIdle()

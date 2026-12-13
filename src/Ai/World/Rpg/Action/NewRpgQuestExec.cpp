@@ -42,6 +42,7 @@
 #include "ObjectGuid.h"
 #include "ObjectMgr.h"
 #include "PathGenerator.h"
+#include "PlannerBotState.h"
 #include "PlannerService.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
@@ -58,7 +59,9 @@
 #include "QuestPackets.h"
 #include "QuestPlaceRules.h"
 #include "Random.h"
+#include "RpgMemos.h"
 #include "StatsWeightCalculator.h"
+#include "Steering.h"
 #include "TestConstraints.h"
 #include "Timer.h"
 #include "TravelMgr.h"
@@ -95,6 +98,20 @@ void Trace(Player* bot, std::string_view choice, std::string_view reason, float 
     // A transition of the executor: its next step in the same check when this one took no time (questing WQ55)
     if (PlayerbotAI* const botAI = GET_PLAYERBOT_AI(bot))
         botAI->ChainOn();
+}
+
+// Awareness ASL1: the relook's rows (`relook note`, `relook dropped`) name where the bot stands to the open flight
+// stretch: its yards from the take's place and its seconds since the stretch opened; -1 with none open. O(1)
+WorldLogFormat::Alternatives StretchAlternatives(PlayerbotAI* botAI, bool flight)
+{
+    Awareness::Store const* const store = botAI->awareness.get();
+    Player* const bot = botAI->GetBot();
+    bool const open = store && store->stretch.open && store->stretch.mapId == bot->GetMapId();
+    float const x = bot->GetPositionX();
+    float const y = bot->GetPositionY();
+    float const yards = open ? AwarenessRules::PlanarDistance(store->stretch.x, store->stretch.y, x, y) : -1.0f;
+    float const seconds = open ? GetMSTimeDiffToNow(store->stretch.startMs) / 1000.0f : -1.0f;
+    return {{"flight", flight ? 1.0f : 0.0f}, {"take_yd", yards}, {"since_s", seconds}};
 }
 
 // Questing-2 QS7a (the user, 2026-11-28): the quiet wait at an arrived order's place is sat out, so a waiting bot is
@@ -158,15 +175,8 @@ bool NextQuestStep(PlayerbotAI* botAI, Player* bot, NewRpgInfo::DoQuest const& d
     Planner::QuestPlaces::Skip skip;
     if (data.left != WorldPosition())
         skip = {true, data.left.GetPositionX(), data.left.GetPositionY()};
-    // A planner bot goes to the place nearest its plan's tasks for the quest, others to the nearest
-    auto const prefer = [botAI, questId](std::vector<Planner::QuestExec::Candidate> const& candidates)
-    {
-        std::vector<std::pair<float, float>> points;
-        points.reserve(candidates.size());
-        for (Planner::QuestExec::Candidate const& candidate : candidates)
-            points.emplace_back(candidate.place->x, candidate.place->y);
-        return Planner::PlannedPoi(botAI, questId, points);
-    };
+    // Every bot goes to the nearest place (questing-3 QT.33: the circuit's pick by its plan's tasks went with it)
+    auto const prefer = [](std::vector<Planner::QuestExec::Candidate> const&) { return -1; };
     uint32 const mapId = bot->GetMapId();
     step = Planner::QuestExec::Next(*record, log, open, mapId, bot->GetPositionX(), bot->GetPositionY(),
                                     static_cast<uint8>(bot->GetTeamId()), hasSkill, data.tried, skip, prefer);
@@ -281,7 +291,9 @@ bool NewRpgDoQuestAction::DoIncompleteQuest(NewRpgInfo::DoQuest& data)
     bool const talk = data.work == static_cast<uint8>(Work::Talk);
     // WT35b: a quest item at a use rule's target, or a class spell cast on it
     bool const uses = data.work == static_cast<uint8>(Work::Use) || data.work == static_cast<uint8>(Work::Cast);
-    bool const seeks = objects || talk || uses || data.work == static_cast<uint8>(Work::Kill) ||
+    // Questing-4 QU25: an event's giver beaten down for it
+    bool const beat = data.work == static_cast<uint8>(Work::Beat);
+    bool const seeks = objects || talk || uses || beat || data.work == static_cast<uint8>(Work::Kill) ||
                        data.work == static_cast<uint8>(Work::Loot);
     if (seeks)
     {
@@ -353,6 +365,8 @@ bool NewRpgDoQuestAction::EngageHeld(NewRpgInfo::DoQuest& data)
         if (std::find(chain.foes.begin(), chain.foes.end(), entry) != chain.foes.end())
             return EngageTarget(data);
     }
+    if (data.work == static_cast<uint8>(Work::Beat))
+        return EngageBeat(data);  // questing-4 QU25
     return objects ? EngageObject(data) : (talk ? EngageTalk(data) : (uses ? EngageUse(data) : EngageTarget(data)));
 }
 
@@ -366,6 +380,8 @@ bool NewRpgDoQuestAction::SeekHeld(NewRpgInfo::DoQuest& data, uint32 only)
         return SeekObject(data, QUEST_SCAN_YARDS, only);
     if (talk)
         return SeekTalk(data, QUEST_SCAN_YARDS);
+    if (data.work == static_cast<uint8>(Work::Beat))
+        return SeekBeat(data, QUEST_SCAN_YARDS);  // questing-4 QU25
     if (uses)
     {
         UseChain const chain = ChainOf(data);
@@ -518,12 +534,63 @@ void NoteExploreNeeds(Player* bot, Planner::QuestOrderRun const& run, float yard
             Trace(bot, "explore_need", "order", yards, run.open[spot.need].quest,
                   {{"trigger", static_cast<float>(spot.trigger)}, {"node", static_cast<float>(run.order.node)}});
 }
+
+// questing-4 QU18: the trip's giver rule may have skipped the very ender the order goes to; whether one did
+bool DropOrderEnderSkips(PlayerbotAI* botAI, Planner::QuestOrder const& order)
+{
+    std::shared_ptr<Planner::QuestIndex const> const index = Planner::Quests();
+    if (!index)
+        return false;
+    auto const isEnder = [&index](ObjectGuid const& giver, uint32 questId)
+    {
+        Planner::QuestRecord const* const record = index->Find(questId);
+        return record && std::any_of(record->enders.begin(), record->enders.end(),
+                                     [&index, &giver](uint32 at)
+                                     {
+                                         return at < index->places.size() &&
+                                                index->places[at].entry == giver.GetEntry() &&
+                                                index->places[at].isObject == giver.IsGameObject();
+                                     });
+    };
+    return Planner::QuestFieldExec::DropEnderSkips(botAI->rpgMemos.skippedQuestGivers, order, isEnder) > 0;
+}
 }  // namespace
 
 bool NewRpgDoQuestAction::DoOrder(NewRpgInfo::DoQuest& data)
 {
     Planner::QuestOrderRun& run = *data.order;
     uint32 const now = getMSTime();
+    // Awareness AS13 (AS.29): a flight does not end the order; the danger awareness raised while it ran does, `danger`,
+    // read at every step of the order out of combat (its walk, wait and engage alike: a bot fleeing on its way to the
+    // target never reaches the engage while the danger lasts; ASL1). AwarenessRules::DangerEndsOrder is the rule
+    if (!bot->IsInCombat())
+    {
+        Awareness::AfterFlight const after = Awareness::ReadAfterFlight(botAI);
+        if (AwarenessRules::DangerEndsOrder(after.danger, GetMSTimeDiffToNow(after.dangerMs),
+                                            GetMSTimeDiffToNow(run.startedAt), false))
+        {
+            Planner::QuestOrderEnd const end = Planner::QuestOrderEnd::Danger;
+            NewRpgHelpers::StandFromOrderWait(botAI, Planner::QuestOrderEndName(end));
+            ClearTarget(data);
+            RpgStatus::End(botAI, Planner::QuestFieldExec::OutcomeOf(end), {.word = Planner::QuestOrderEndName(end)});
+            return true;
+        }
+    }
+    // Awareness AS13 (AS.38): after a survived flight the pass-overs of the moment are looked at again, the look due
+    // (ASL1: a look that ends the relook and forgets none writes `relook dropped`, where the bot stands to the stretch)
+    if (data.relookAt)
+    {
+        bool const flight = Awareness::ReadAfterFlight(botAI).flight;
+        if (std::size_t const forgotten =
+                Planner::QuestExec::Relook(data.relook, data.relookAt, data.passed, flight, now))
+        {
+            if (data.targetGuid.IsEmpty())
+                data.lastScan = 0;
+            Trace(bot, "relook", "flight", static_cast<float>(forgotten), data.questId);
+        }
+        else if (!data.relookAt)
+            Trace(bot, "relook", "dropped", 0.0f, data.questId, StretchAlternatives(botAI, flight));
+    }
     // The held target's objective closed (its count met, its quest complete or gone): it is let go
     if (!data.targetGuid.IsEmpty() && !PickOpen(bot, data))
         ClearTarget(data);
@@ -539,9 +606,13 @@ bool NewRpgDoQuestAction::DoOrder(NewRpgInfo::DoQuest& data)
         if (yards <= Planner::QuestFieldExec::POINT_YARDS)
             ResetWalk(data);
         run.arrivedAt = Planner::QuestFieldExec::Stamp(now);
+        Planner::NoteProgress(botAI);  // questing-4 QU35: an arrival is progress (the stall net)
         Trace(bot, "place_reached", "order", yards, data.questId,
               {{"open", static_cast<float>(run.open.size())}, {"credits", static_cast<float>(run.wayCredits)}});
         NoteExploreNeeds(bot, run, yards);
+        // As SkipApproachedGiver: the value answers anew on its next read, not at its next turn
+        if (DropOrderEnderSkips(botAI, run.order))
+            context->GetValue<ObjectGuid>("new rpg quest giver")->Reset();
     }
     if (Planner::QuestFieldExec::PointNow(run, yards))
     {
@@ -563,6 +634,10 @@ bool NewRpgDoQuestAction::DoOrder(NewRpgInfo::DoQuest& data)
             elsewhere = NewRpgInternal::OrderEnderElsewhere(bot, run.order);
         Planner::QuestOrderEnd const end = Planner::QuestFieldExec::NameEnd(
             run, *found, [this](uint32 questId) { return BagsRefuseHandIn(bot, questId); }, elsewhere);
+        // Awareness AS13 (AS.37): a quiet that ended with every candidate left (QuietEnd's danger) is awareness's
+        // `no_target`, raised for this order (one event and one `Retreat danger` row per order); the order ends on it
+        if (end == Planner::QuestOrderEnd::Danger)
+            Awareness::RaiseOrderDanger(botAI, AwarenessRules::DangerCause::NoTarget, run.startedAt);
         NewRpgHelpers::StandFromOrderWait(botAI, Planner::QuestOrderEndName(end));
         ClearTarget(data);
         RpgStatus::End(botAI, Planner::QuestFieldExec::OutcomeOf(end), {.word = Planner::QuestOrderEndName(end)});
@@ -828,15 +903,6 @@ bool NewRpgDoQuestAction::EngageTarget(NewRpgInfo::DoQuest& data)
               {{"entry", static_cast<float>(data.targetGuid.GetEntry())}, {"gap", sinceLast / 1000.0f}});
     if (inCombat)
         return false;
-    // Awareness AW18 (AW.52): a fight the bot left gives its place up: an order ends `danger`, no walk back
-    if (Awareness::LeftFight(botAI) && data.order)
-    {
-        Planner::QuestOrderEnd const end = Planner::QuestOrderEnd::Danger;
-        NewRpgHelpers::StandFromOrderWait(botAI, Planner::QuestOrderEndName(end));
-        ClearTarget(data);
-        RpgStatus::End(botAI, Planner::QuestFieldExec::OutcomeOf(end), {.word = Planner::QuestOrderEndName(end)});
-        return true;
-    }
     data.lastEngage = getMSTime();
 
     Unit* unit = botAI->GetUnit(data.targetGuid);
@@ -1069,6 +1135,17 @@ void NewRpgDoQuestAction::PassOver(NewRpgInfo::DoQuest& data, char const* reason
     Trace(bot, "pass_over", reason, data.engagedMs / 1000.0f, data.questId,
           {{"entry", static_cast<float>(data.targetGuid.GetEntry())}});
     Planner::QuestExec::Remember(data.passed, data.passedNext, data.targetGuid);
+    // Awareness AS13 (AS.38): an order's pass-over of the moment after a flight is looked at again (DoOrder, Relook)
+    if (data.order)
+    {
+        std::string_view const why(reason);
+        bool const flight = Awareness::ReadAfterFlight(botAI).flight;
+        bool const moment = why == "invalid" || why == "left";
+        Planner::QuestExec::NotePassed(data.relook, data.relookAt, data.targetGuid, flight, moment, getMSTime());
+        // ASL1: a pass-over of the moment writes where the bot stands to an open flight stretch (`relook note`)
+        if (moment && botAI->awareness && botAI->awareness->stretch.open)
+            Trace(bot, "relook", "note", flight ? 1.0f : 0.0f, data.questId, StretchAlternatives(botAI, flight));
+    }
     ClearTarget(data);
     // questing WQ33: the walk's pass-over is a refused stand point or a stalled walk; a lone quest's third ends its
     // status, and data with it (the callers return at once)
@@ -1215,8 +1292,11 @@ bool NewRpgAttackQuestTargetAction::Execute(Event /*event*/)
     if (bot->isMoving() && lastMovement.priority < MovementPriority::MOVEMENT_COMBAT && !moveControlled)
     {
         lastMovement.clear();
-        bot->GetMotionMaster()->Clear(false);
-        bot->StopMoving();
+        if (!Steering::Refuses(botAI))
+        {
+            bot->GetMotionMaster()->Clear(false);
+            bot->StopMoving();
+        }
     }
 
     if (bot->IsMounted())

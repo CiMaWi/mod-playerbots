@@ -159,7 +159,13 @@ void TrainerAction::Iterate(Creature* creature, bool learnSpells, uint32 spellId
         out << chat->FormatSpell(spellInfo) << chat->formatMoney(cost);
 
         if (learnSpells)
+        {
+            // The command teaches from any distance; only a trainer at hand turns to the bot
+            if (bot->IsWithinDistInMap(creature, INTERACTION_DISTANCE))
+                creature->PauseMovementForInteraction(bot);
+
             Learn(spellInfo, cost, out);
+        }
 
         botAI->TellMaster(out);
     }

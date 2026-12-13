@@ -32,6 +32,9 @@ enum class EventType : uint8_t
     BridgeAct,
     BridgeOwnLine,
     CannedLine,
+    Carry,        // what a bot carries and wears, about hourly and at logout (questing QU4)
+    CarryLag,     // beside each Carry row: how far the bot lags behind its level (strength SG3)
+    CombatClock,  // the core's clock ended the fight with a creature (combat-foundation CF.73)
     Constraint,
     CraftVisit,
     Death,
@@ -89,9 +92,11 @@ enum class EventType : uint8_t
     Sick,
     SkillUp,
     SpellLearn,
+    Stall,  // test tools TT27b: a slow update (src its cause, id CPU ms, amount wall ms; bot 0 = the server)
     Starter,
     StarterDrop,
     Status,
+    Steer,  // the steering layer took a bot, changed its state, wobbled or handed it back (awareness-2 AS5c)
     Stuck,
     SwitchNotStarted,
     TaxiNode,
@@ -172,6 +177,9 @@ constexpr std::array<TypeRow, EVENT_TYPE_COUNT> TYPES = {{
     {EventType::BridgeAct, "BridgeAct", ROW_ONLY},
     {EventType::BridgeOwnLine, "BridgeOwnLine", ROW_ONLY},
     {EventType::CannedLine, "CannedLine", ROW_ONLY},
+    {EventType::Carry, "Carry", ROW_ONLY},
+    {EventType::CarryLag, "CarryLag", ROW_ONLY},
+    {EventType::CombatClock, "combat_clock", ROW_ONLY},
     {EventType::Constraint, "Constraint", ROW_ONLY},
     {EventType::CraftVisit, "CraftVisit", ROW_ONLY},
     {EventType::Death, "Death", RECORD_ROW | READ_RECORDER},
@@ -229,9 +237,11 @@ constexpr std::array<TypeRow, EVENT_TYPE_COUNT> TYPES = {{
     {EventType::Sick, "Sick", ROW_ONLY},
     {EventType::SkillUp, "SkillUp", RECORD_ROW},
     {EventType::SpellLearn, "SpellLearn", RECORD_ROW},
+    {EventType::Stall, "Stall", ROW_ONLY},
     {EventType::Starter, "Starter", ROW_ONLY},
     {EventType::StarterDrop, "StarterDrop", ROW_ONLY},
     {EventType::Status, "Status", ROW_ONLY},
+    {EventType::Steer, "Steer", ROW_ONLY},
     {EventType::Stuck, "Stuck", RECORDER_ROW},
     {EventType::SwitchNotStarted, "SwitchNotStarted", ROW_ONLY},
     {EventType::TaxiNode, "TaxiNode", RECORD_ROW},

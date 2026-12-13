@@ -10,12 +10,14 @@
 #include <algorithm>
 #include <cstdint>
 #include <deque>
+#include <map>
 #include <set>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include "ClassQuestRules.h"
+#include "FarTaste.h"
 #include "QuestIndex.h"
 
 // Upkeep 3.11 (WU38): the class-quest table on the quest index. The table keeps its own columns; the limits, the
@@ -85,7 +87,130 @@ inline Rows Join(QuestIndex const& index)
     return rows;
 }
 
-// Join and keep the rows with the index; before the index is published (its worker), after MarkRefusals
+// questing-4 QU5: a version's chain, its class quest and every predecessor the rows walk back to (alternatives too)
+inline std::vector<std::uint32_t> ChainQuests(Rows const& rows, Row const& classQuest)
+{
+    std::vector<std::uint32_t> chain{classQuest.quest()};
+    std::deque<std::pair<Row const*, int>> open{{&classQuest, 0}};
+    while (!open.empty())
+    {
+        auto const [row, depth] = open.front();
+        open.pop_front();
+        if (depth >= MAX_CHAIN)
+            continue;
+        for (std::uint32_t const prev : row->prev)
+            if (Row const* back = Find(rows, prev); back && std::find(chain.begin(), chain.end(), prev) == chain.end())
+            {
+                chain.push_back(prev);
+                open.emplace_back(back, depth + 1);
+            }
+    }
+    return chain;
+}
+
+// questing-4 QU5 (QU.2): the records of every class quest version and its chain keep only the races of the version's
+// home (ClassQuestRules.h HomeRaces); a step several versions share keeps the union. Once per index on its worker,
+// after MarkRefusals and before JoinInto, whose rows copy the masks. The number of records narrowed
+inline std::uint32_t NarrowToHomes(QuestIndex& index)
+{
+    Rows const rows = Join(index);                                                      // the database's masks
+    std::map<std::pair<std::uint32_t, std::uint32_t>, std::vector<Row const*>> groups;  // (spell, class): versions
+    for (Row const& row : rows)
+        if (IsClassQuest(row) && row.inIndex)
+            groups[{row.own->learns, row.classMask}].push_back(&row);
+    std::map<std::uint32_t, std::uint32_t> allowed;  // quest: the races of the versions whose chain holds it
+    for (auto const& [group, classQuests] : groups)
+    {
+        std::vector<Version> versions;
+        std::vector<std::vector<std::uint32_t>> chains;
+        for (Row const* classQuest : classQuests)
+        {
+            chains.push_back(ChainQuests(rows, *classQuest));
+            std::vector<std::uint32_t> const& chain = chains.back();
+            Version version{.quest = classQuest->quest(), .raceMask = classQuest->raceMask, .starts = {}};
+            for (std::uint32_t const quest : chain)
+            {
+                Row const* step = Find(rows, quest);
+                bool const first = std::none_of(step->prev.begin(), step->prev.end(), [&chain](std::uint32_t prev)
+                                                { return std::find(chain.begin(), chain.end(), prev) != chain.end(); });
+                QuestRecord const* record = first ? index.Find(quest) : nullptr;
+                for (std::uint32_t const giver : record ? record->givers : std::vector<std::uint32_t>{})
+                {
+                    QuestPlace const& place = index.places[giver];
+                    version.starts.push_back({place.mapId, place.x, place.y, place.zoneId});
+                }
+            }
+            versions.push_back(std::move(version));
+        }
+        std::vector<std::uint32_t> const kept = HomeRaces(versions);
+        for (std::size_t i = 0; i < chains.size(); ++i)
+            for (std::uint32_t const quest : chains[i])
+                allowed[quest] |= kept[i];
+    }
+    std::uint32_t narrowed = 0;
+    for (QuestRecord& record : index.quests)
+        if (auto const it = allowed.find(record.id); it != allowed.end())
+        {
+            std::uint32_t const mask = NarrowedMask(record.raceMask, it->second);
+            narrowed += mask != record.raceMask ? 1 : 0;
+            record.raceMask = mask;
+        }
+    return narrowed;
+}
+
+constexpr std::uint8_t LAST_RACE = 11;  // draenei
+
+// questing-4 QU6 (QU.5, its exception): a class quest given in another race's start zone is still taken there by a race
+// that has no version of it elsewhere. The versions of a step are the quest itself and the database's alternatives to
+// it (its positive exclusive group) that the race and the class may take; NarrowToHomes' masks leave another home's
+// version out. A breadcrumb is no step (the quest it leads to is taken without it) and is never marked. Sets
+// QuestRecord::abroadRaces, once per index on its worker after NarrowToHomes; the quests marked, with those races
+inline std::vector<std::pair<std::uint32_t, std::uint32_t>> MarkAbroad(QuestIndex& index)
+{
+    std::map<std::int32_t, std::vector<QuestRecord const*>> alternatives;
+    for (QuestRecord const& record : index.quests)
+        if (record.classMask && record.exclusiveGroup > 0)
+            alternatives[record.exclusiveGroup].push_back(&record);
+    // Whether a giver the race can use stands in another's start zone (abroad), or outside every such zone (not)
+    auto const given = [&index](QuestRecord const& record, std::uint8_t race, bool abroad)
+    {
+        return std::any_of(record.givers.begin(), record.givers.end(),
+                           [&](std::uint32_t at)
+                           {
+                               return at < index.places.size() && EnderUsable(index.places[at], SideOfRace(race)) &&
+                                      FarTaste::OtherStartZone(index.places[at].zoneId, race) == abroad;
+                           });
+    };
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> marked;
+    for (QuestRecord& record : index.quests)
+    {
+        if (!record.classMask || record.breadcrumbFor)
+            continue;
+        for (std::uint8_t race = 1; race <= LAST_RACE; ++race)
+        {
+            std::uint32_t const bit = 1u << (race - 1);
+            if (!FarTaste::StartZoneOf(race) || !record.AllowsRaces(bit) || !given(record, race, true) ||
+                given(record, race, false))
+                continue;
+            auto const group = alternatives.find(record.exclusiveGroup);
+            if (group != alternatives.end() && std::any_of(group->second.begin(), group->second.end(),
+                                                           [&](QuestRecord const* other)
+                                                           {
+                                                               return (other->classMask & record.classMask) &&
+                                                                      other->AllowsRaces(bit) &&
+                                                                      given(*other, race, false);
+                                                           }))
+                continue;
+            record.abroadRaces |= bit;
+        }
+        if (record.abroadRaces)
+            marked.emplace_back(record.id, record.abroadRaces);
+    }
+    return marked;
+}
+
+// Join and keep the rows with the index; before the index is published (its worker), after MarkRefusals and
+// NarrowToHomes
 inline void JoinInto(QuestIndex& index) { index.classRows = Join(index); }
 
 // A build for a harness or test: the index joined at once

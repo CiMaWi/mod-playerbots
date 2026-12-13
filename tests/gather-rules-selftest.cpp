@@ -49,7 +49,7 @@ using Gather::Node;
 using Gather::PoolLevel;
 using Gather::Seen;
 using Gather::Yield;
-using Planner::Circuit::Point;
+using Planner::QuestPlan::Point;
 
 namespace
 {
@@ -113,16 +113,16 @@ float NearestFirstYards(Point const& anchor, std::vector<Point> const& points)
         std::size_t best = points.size();
         float bestYards = 0.0f;
         for (std::size_t i = 0; i < points.size(); ++i)
-            if (!used[i] && (best == points.size() || Planner::Circuit::Yards(at, points[i]) < bestYards))
+            if (!used[i] && (best == points.size() || Planner::QuestPlan::Yards(at, points[i]) < bestYards))
             {
                 best = i;
-                bestYards = Planner::Circuit::Yards(at, points[i]);
+                bestYards = Planner::QuestPlan::Yards(at, points[i]);
             }
         used[best] = true;
         yards += bestYards;
         at = points[best];
     }
-    return yards + Planner::Circuit::Yards(at, anchor);
+    return yards + Planner::QuestPlan::Yards(at, anchor);
 }
 
 Node const* FindNode(std::vector<Node> const& nodes, std::uint32_t id)
@@ -192,7 +192,7 @@ void CheckCircuit(Circuit const& circuit, std::vector<Node> const& nodes, Point 
     std::vector<std::uint32_t> walk(points.size());
     for (std::uint32_t i = 0; i < walk.size(); ++i)
         walk[i] = i;
-    if (Planner::Circuit::PathYards(anchor, points, walk, anchor) > NearestFirstYards(anchor, points) + EPS_YARDS)
+    if (Planner::QuestPlan::PathYards(anchor, points, walk, anchor) > NearestFirstYards(anchor, points) + EPS_YARDS)
         ++v.longerThanNearest;
 }
 
@@ -1237,19 +1237,13 @@ void PrintCircuit(std::string const& where, Point const& anchor, Scenario const&
         std::cout << "none (no stop pays)\n";
         return;
     }
-    double const money = option.copperWorth * s.bot.rates.factor;
-    double const rest = option.xpWorth + option.itemWorth * s.bot.rates.exchange +
-                        Planner::Goals::BAND_XP_PER_MINUTE[WorldTravel::LevelBand(s.bot.level)] *
-                            Planner::Goals::SKILLUP_MINUTES * option.skillPoints;
     std::cout << circuit.stops.size() << " stops (" << kills << " kills, " << circuit.stops.size() - kills
               << " nodes), lap " << Fixed(circuit.lapYards, 0) << " yd / " << Fixed(circuit.lapMinutes) << " min, "
               << (circuit.once ? std::string("walked once")
                                : std::to_string(circuit.laps) + (circuit.laps == 1 ? " lap" : " laps"))
               << "; option: " << Fixed(option.gatherMinutes) << " min, copper " << Fixed(option.copperWorth, 0)
               << ", item worth " << Fixed(option.itemWorth, 0) << " c, skill points " << Fixed(option.skillPoints, 2)
-              << ", XP " << Fixed(option.xpWorth, 0) << "; to the planner a "
-              << (s.bot.shortOfGold && money > 0.0 && money >= rest ? "money goal (gold_short)" : "gather goal")
-              << " (money " << Fixed(money, 0) << " vs the rest " << Fixed(rest, 0) << " value units)\n";
+              << ", XP " << Fixed(option.xpWorth, 0) << "; to the planner a gather goal\n";
 }
 
 void PrintScenario(Scenario const& s)

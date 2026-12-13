@@ -27,9 +27,9 @@
 //    through (FloorZ, LiftOf: pathing PA161d);
 // 3. the occupants on that floor (the bots and players standing or headed there) keep APART_YARDS: the search goes on
 //    to the next free point;
-// 4. a creature has a front: an end beside it costs BESIDE_PRICE_YARDS more, behind it BEHIND_PRICE_YARDS more; an
-//    object has none. The search's sectors lie SIDE_MARGIN_DEGREES inside the sides SideOf names (SEARCH_FRONT_DEGREES,
-//    SEARCH_BEHIND_DEGREES), so an end on a sector's bound stands inside the side its row names (pathing PA167).
+// 4. a creature and an object are searched alike: the end lies where the bot's own way brings it, whichever way the
+//    target faces (questing QU.16: a creature turns to whoever talks to it, in the core). The stand row says on which
+//    side of the target the end lies, seen from where the bot came from (CameFrom, SideWord: near or far).
 //    A visit draws its ring near the target (VisitDraw, TALK_YARDS: as a player walks up to talk);
 //    an approach's end needs sight of the target (AskInSight, pathing PA161): a blind end is kept free as an occupant
 //    (BLIND_APART_YARDS) and the region asked again, at most MAX_SIGHT_ASKS ends in all; with none in sight the first
@@ -84,11 +84,6 @@ constexpr float OFF_FLOOR_YARDS = 1.0f;
 // The ring drawn for one walk is this wide: the search ends on its near side, so bots of one target end at their own
 // distances
 constexpr float RING_WIDTH_YARDS = 1.0f;
-// The front's prices (PA.16 item 3, PA.40 item 4): yards a creature's end beside or behind it adds to the way. Pathing
-// PA161: beside more than the way round a visit's ring (TALK_YARDS) from the flank to the front, behind more than the
-// way from the back to the front, so a bot from any side walks round to the front where it is floor
-constexpr float BESIDE_PRICE_YARDS = 6.0f;
-constexpr float BEHIND_PRICE_YARDS = 15.0f;
 // A visit's ring (pathing PA161, VisitDraw): its middle lies between the least and this, centre to centre, as near as a
 // player stands to talk or trade; the whole region is still asked where the ring holds no end
 constexpr float TALK_YARDS = 3.5f;
@@ -105,18 +100,9 @@ constexpr float OBJECT_SIGHT_YARDS = 1.0f;
 constexpr float OBJECT_FLOOR_ACROSS_YARDS = 1.0f;
 // The visit's end turns the bot to its target (pathing PA161) when the target lies outside this arc of its facing
 constexpr float FACE_DEGREES = 30.0f;
-// The sides (SideOf): in front within 45 degrees of the facing, behind beyond 135
-constexpr float FRONT_DEGREES = 45.0f;
-constexpr float BEHIND_DEGREES = 135.0f;
-// The search's sectors (Acore::CornerPath::Region::frontDegrees, behindDegrees; pathing PA167): the sides' bounds
-// moved this far towards the front. A bot from the flank walks round to the nearest point of the front, which is the
-// sector's bound: with the sides' own bounds it stood on the edge, where rounding named the side (Laresuun, 45.0
-// degrees, "beside"). Now that end lies inside the front by the margin, wider than the bearing the arrival's half yard
-// (ARRIVE_YARDS) turns at a talk's distance (TALK_YARDS: 8 degrees), so its row, its place and a check agree; an end
-// on the bound to behind stands inside beside the same way
-constexpr float SIDE_MARGIN_DEGREES = 10.0f;
-constexpr float SEARCH_FRONT_DEGREES = FRONT_DEGREES - SIDE_MARGIN_DEGREES;
-constexpr float SEARCH_BEHIND_DEGREES = BEHIND_DEGREES - SIDE_MARGIN_DEGREES;
+// Where the bot came from (CameFrom, questing QU.16): the way's last point at least this far across from the target,
+// beyond a visit's ring (TALK_YARDS), so it lies on the bot's way in and not on its last steps round the target
+constexpr float COME_YARDS = 8.0f;
 
 constexpr float PI = 3.14159265358979f;
 
@@ -136,13 +122,6 @@ enum ObjectType : std::uint32_t
     OBJECT_GUILD_BANK = 34
 };
 
-enum class Side : std::uint8_t
-{
-    Front,
-    Beside,
-    Behind
-};
-
 // A game object's model box in its own frame, scaled (GameObjectDisplayInfo min/max times the object's scale)
 struct Box
 {
@@ -160,7 +139,6 @@ struct Target
     float y{0.0f};
     float z{0.0f};
     float facing{0.0f};
-    bool faced{false};     // a creature: it has a front (PA.40 item 4); an object or a place has none
     float maxYards{0.0f};  // the greatest distance, measured as the core does (MaxYards)
     float minYards{0.0f};  // the least distance, centre to centre (MinYards)
     bool boxed{false};     // the core measures to the model box: maxYards is the box's margin, not a radius
@@ -280,42 +258,33 @@ inline bool OnFloor(float ax, float ay, float az, float bx, float by, float bz)
     return std::fabs(az - bz) <= Distance(ax, ay, 0.0f, bx, by, 0.0f) * FLOOR_SLOPE + ARRIVE_HEIGHT_YARDS;
 }
 
-// Degrees (0 to 180) between a creature's facing and the bearing from it to x, y; 0 without a front or at its place
-inline float OffFacing(Target const& target, float x, float y)
+// The bearing of x, y from the target's place: degrees from the world's x axis, -180 to 180 (the stand row's deg)
+inline float Bearing(Target const& target, float x, float y)
 {
-    float const dx = x - target.x;
-    float const dy = y - target.y;
-    if (!target.faced || dx * dx + dy * dy < 1e-6f)
+    return std::atan2(y - target.y, x - target.x) * 180.0f / PI;
+}
+
+// Where the bot came from (questing QU.16): walking back from the way's end, the bearing from the target of the first
+// point at least COME_YARDS across from it; the way's first point when none is (a bot that set out near the target);
+// 0 for an empty way
+inline float CameFrom(std::vector<std::array<float, 3>> const& way, Target const& target)
+{
+    if (way.empty())
         return 0.0f;
-    float off = std::atan2(dy, dx) - target.facing;
-    while (off > PI)
-        off -= 2.0f * PI;
-    while (off < -PI)
-        off += 2.0f * PI;
-    return std::fabs(off) * 180.0f / PI;
+    for (auto point = way.rbegin(); point != way.rend(); ++point)
+        if (Distance((*point)[0], (*point)[1], 0.0f, target.x, target.y, 0.0f) >= COME_YARDS)
+            return Bearing(target, (*point)[0], (*point)[1]);
+    return Bearing(target, way.front()[0], way.front()[1]);
 }
 
-// Front within FRONT_DEGREES of the target's facing, behind beyond BEHIND_DEGREES, beside between (the search's
-// sectors lie inside these: SEARCH_FRONT_DEGREES); a target without a front is in front everywhere
-inline Side SideOf(Target const& target, float x, float y)
+// The stand row's side of the target (questing QU.16): near when the end's bearing lies within 90 degrees of where the
+// bot came from (CameFrom), far when the bot walked round the target to it
+inline char const* SideWord(float cameDegrees, float endDegrees)
 {
-    float const degrees = OffFacing(target, x, y);
-    if (degrees <= FRONT_DEGREES)
-        return Side::Front;
-    return degrees > BEHIND_DEGREES ? Side::Behind : Side::Beside;
-}
-
-inline char const* Word(Side side)
-{
-    switch (side)
-    {
-        case Side::Front:
-            return "front";
-        case Side::Beside:
-            return "beside";
-        default:
-            return "behind";
-    }
+    float off = std::fmod(std::fabs(endDegrees - cameDegrees), 360.0f);
+    if (off > 180.0f)
+        off = 360.0f - off;
+    return off <= 90.0f ? "near" : "far";
 }
 
 // How far out (in 3D) the core's check can reach from the target's place
@@ -367,7 +336,6 @@ inline Target Placed(float x, float y, float z, float facing)
 inline Target ForCreature(float x, float y, float z, float facing, float size, float botSize, float callerYards)
 {
     Target target = Placed(x, y, z, facing);
-    target.faced = true;
     float const kind = MaxYards(CreatureReach(size, botSize));
     float const caller = CallerCap(callerYards, botSize, size);
     target.maxYards = kind < caller ? kind : caller;

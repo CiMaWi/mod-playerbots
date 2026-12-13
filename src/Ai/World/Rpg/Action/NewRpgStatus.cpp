@@ -32,6 +32,7 @@
 #include "ObjectGuid.h"
 #include "ObjectMgr.h"
 #include "OutdoorPvPMgr.h"
+#include "PlannerBotState.h"
 #include "PlannerService.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
@@ -230,7 +231,7 @@ bool NewRpgStatusUpdateAction::Execute(Event /*event*/)
         }
         case RPG_REST:
         {
-            // REST -> IDLE: a planned rest once rested; a sick bot's rest lasts until the sickness ends
+            // REST -> IDLE: after its length; a sick bot's wait lasts until the sickness ends
             if (Planner::StatusOver(botAI, status, Upkeep::RestEnds(info.HasStatusPersisted(statusRestDuration), sick),
                                     sick))
                 return true;

@@ -57,14 +57,6 @@ public:
     bool isUsefulWithoutControl() override { return true; }
 };
 
-class GoawayChatShortcutAction : public PositionsResetAction
-{
-public:
-    GoawayChatShortcutAction(PlayerbotAI* botAI) : PositionsResetAction(botAI, "runaway chat shortcut") {}
-
-    bool Execute(Event event) override;
-};
-
 class GrindChatShortcutAction : public PositionsResetAction
 {
 public:

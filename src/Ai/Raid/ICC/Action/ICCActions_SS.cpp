@@ -13,6 +13,7 @@
 #include "ObjectAccessor.h"
 #include "Playerbots.h"
 #include "RtiValue.h"
+#include "Steering.h"
 #include "Vehicle.h"
 
 bool IccValkyreSpearAction::Execute(Event /*event*/)
@@ -30,8 +31,11 @@ bool IccValkyreSpearAction::Execute(Event /*event*/)
     botAI->RemoveShapeshift();
 
     // Stop movement and click the spear
-    bot->GetMotionMaster()->Clear();
-    bot->StopMoving();
+    if (!Steering::Refuses(botAI))
+    {
+        bot->GetMotionMaster()->Clear();
+        bot->StopMoving();
+    }
     spear->HandleSpellClick(bot);
 
     // Dismount if mounted

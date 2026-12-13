@@ -90,6 +90,9 @@ struct NewRpgInfo
         uint32 lastWalk{0};
         std::array<ObjectGuid, 4> passed{};  // the last passed over (QuestExec::PASSED_TARGETS): a seek skips them
         uint8 passedNext{0};
+        // AS13 (AS.38): of them, those to look at again after a flight, and the newest one's time (QuestExec::Relook)
+        std::array<ObjectGuid, 4> relook{};
+        uint32 relookAt{0};
         uint8 traced{0};  // the once-per-hold or -walk trace rows written (NewRpgQuest.cpp)
         // Questing-2 QS28: the held target's attack calls (the first ATTACK_ROWS write a row) and the first one's
         // time (0: none yet), which bounds the critter exception (SoughtTarget::Engaging)
@@ -110,7 +113,8 @@ struct NewRpgInfo
         uint8 useTries{0};     // WT35b: the framework's retriable refusals at the held use target, the last ask
         uint32 useAskedAt{0};  // and whether a timed use at it runs (its row ends it)
         bool usePending{false};
-        uint32 useWaitMs{0};  // questing-3 QT9: the cooldown left at a not_ready refusal, waited out from useAskedAt
+        uint8 lastingPasses{0};  // questing-3 QT48 (LastingEnds): per order, so no ClearTarget resets it
+        uint32 useWaitMs{0};     // questing-3 QT9: the cooldown left at a not_ready refusal, waited out from useAskedAt
         // Questing-2 QS29 (QuestExec::AfterUseRefusal): the stand points where the held object's use was refused for
         // sight, the walk to the next one (its start, 0: none) and the objects left for sight in this status
         std::array<std::array<float, 3>, 3> sightRefused{};  // QuestExec::SIGHT_POINTS
@@ -165,6 +169,8 @@ struct NewRpgInfo
         // A creature stop: the bot's skin cast went at its kill (NoteHarvestCast). A node stop's take is read from
         // the record of harvest casts instead (Gather::OwnTakeInStatus), whichever came first, cast or target
         bool harvestCast{false};
+        // Strength SG8: an earning at full bags told the planner (Strength::AskAtFullBags)
+        bool bagsAsked{false};
         // The walk to the target and its watch (GatherRules.h Gather::WalkStalled), reset with the target
         std::array<float, 3> walkAnchor{};
         uint32 walkStalledMs{0};
@@ -292,7 +298,9 @@ struct NewRpgInfo
         bool vendorDone{false};  // the current stop's vendor part is done (or its vendor is gone)
         uint8 awayTraced{0};     // the walk's answer last traced at the current stop (NR1 group D): 0 none, 1 + answer
         ObjectGuid vendor;       // the current stop's vendor, found near its spawn on arrival
-        bool visited{false};     // an errand was done at some stop: the trip's minutes are measured
+        bool visited{false};     // an errand was done at some stop
+        bool opened{false};      // a stop paid the usual trip's minutes: a visited trip's minutes are measured (NQ8)
+        bool keptLogged{false};  // NQ23: what the sale keeps though marked for sale is logged, once a trip
         uint32 vendorEntry{0};   // the trip's first vendor (the world log, the Inventory rows)
         uint32 moneyAtStart{0};
         std::shared_ptr<UpkeepNeeds::VisitNeeds const> needs;  // the trip's needs (WU27): ErrandNeeds

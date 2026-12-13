@@ -51,12 +51,6 @@ public:
     bool IsActive() override;
 };
 
-class IceBarrierTrigger : public BuffTrigger
-{
-public:
-    IceBarrierTrigger(PlayerbotAI* botAI) : BuffTrigger(botAI, "ice barrier") {}
-};
-
 class NoManaGemTrigger : public Trigger
 {
 public:
@@ -115,11 +109,6 @@ class ArcanePowerTrigger : public BoostTrigger
 public:
     ArcanePowerTrigger(PlayerbotAI* botAI) : BoostTrigger(botAI, "arcane power") {}
 };
-class PresenceOfMindTrigger : public BoostTrigger
-{
-public:
-    PresenceOfMindTrigger(PlayerbotAI* botAI) : BoostTrigger(botAI, "presence of mind") {}
-};
 
 // CC, Interrupt, and Dispel Triggers
 
@@ -150,43 +139,11 @@ public:
 
 // Damage and Debuff Triggers
 
-class LivingBombTrigger : public DebuffTrigger
-{
-public:
-    LivingBombTrigger(PlayerbotAI* botAI) : DebuffTrigger(botAI, "living bomb", 1, true) {}
-    bool IsActive() override { return BuffTrigger::IsActive(); }
-};
-
-class LivingBombOnAttackersTrigger : public DebuffOnAttackerTrigger
-{
-public:
-    LivingBombOnAttackersTrigger(PlayerbotAI* botAI) : DebuffOnAttackerTrigger(botAI, "living bomb", true) {}
-    bool IsActive() override { return BuffTrigger::IsActive(); }
-};
-
-class FireballTrigger : public DebuffTrigger
-{
-public:
-    FireballTrigger(PlayerbotAI* botAI) : DebuffTrigger(botAI, "fireball", 1, true) {}
-};
-
 class ImprovedScorchTrigger : public DebuffTrigger
 {
 public:
     ImprovedScorchTrigger(PlayerbotAI* botAI) : DebuffTrigger(botAI, "improved scorch", 1, true, 0.5f) {}
     bool IsActive() override;
-};
-
-class PyroblastTrigger : public DebuffTrigger
-{
-public:
-    PyroblastTrigger(PlayerbotAI* botAI) : DebuffTrigger(botAI, "pyroblast", 1, true) {}
-};
-
-class FrostfireBoltTrigger : public DebuffTrigger
-{
-public:
-    FrostfireBoltTrigger(PlayerbotAI* botAI) : DebuffTrigger(botAI, "frostfire bolt", 1, true) {}
 };
 
 class FlamestrikeNearbyTrigger : public Trigger
@@ -201,19 +158,6 @@ public:
 protected:
     float radius;
     static const std::unordered_set<uint32> FLAMESTRIKE_SPELL_IDS;
-};
-
-class BlizzardChannelCheckTrigger : public Trigger
-{
-public:
-    BlizzardChannelCheckTrigger(PlayerbotAI* botAI, uint32 minEnemies = 2)
-        : Trigger(botAI, "blizzard channel check"), minEnemies(minEnemies) {}
-
-    bool IsActive() override;
-
-protected:
-    uint32 minEnemies;
-    static const std::unordered_set<uint32> BLIZZARD_SPELL_IDS;
 };
 
 class BlastWaveOffCdTrigger : public SpellNoCooldownTrigger

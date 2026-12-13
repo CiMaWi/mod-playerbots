@@ -250,8 +250,8 @@ void CheckHand()
 double KillMinutesOf(DropRow const& row, std::uint32_t botLevel, double handleSeconds)
 {
     double const level = (row.minLevel + row.maxLevel) / 2.0;
-    return row.spacing / (Planner::Circuit::DEFAULT_RUN_SPEED * 60.0) + FightMinutes(level, botLevel, row.eliteShare) +
-           handleSeconds / 60.0;
+    return row.spacing / (Planner::QuestPlan::DEFAULT_RUN_SPEED * 60.0) +
+           FightMinutes(level, botLevel, row.eliteShare) + handleSeconds / 60.0;
 }
 
 void CheckDrops()

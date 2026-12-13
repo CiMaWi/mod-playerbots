@@ -20,8 +20,12 @@ namespace paladin
 inline constexpr auto RetributionRows = spec::Rows(
     // Survive, Dispel, Interrupt
     SurviveRows, CureRows, FreedomRows, InterruptRows,
+    // Flight (awareness AS12b): the move tools and the racials
+    FleeMoveRows, race::RaceRows,
     // Heal
     ProtectRows,
+    // Flight (awareness AS12b): the hinders
+    FleeHinderRows,
     // Rotation
     SnareRows, ThreatRows, WisdomSwapRows, spec::Aoe("divine storm", spec::Centre::Self, 3),
     spec::Aoe("consecration", spec::Centre::Self, 3), spec::Cooldown("avenging wrath").Instead("avenging wrath"),

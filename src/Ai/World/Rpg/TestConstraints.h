@@ -90,11 +90,13 @@ constexpr Set PASSIVE = 268435456;
 // the random-bot manager's randomize and refresh skip the bot: a case bot is held still between its setup and its
 // verdict (pathing PA64; bit 29)
 constexpr Set NOFACTORY = 536870912;
-// the planner holds the bot on the questing circuit: its plans build and offer no quest route (questing WQ18b; bit
-// 30). It goes with the circuit (WQ28)
-constexpr Set CIRCUIT = 1073741824;
+// upstream's grind pick "attack anything" takes no mob, as for a bot the planner leads while its goal is no chosen
+// grind (WQ.45): a case that orders a quest with the planner held keeps the planner's no-grinding rule (questing-3
+// QT48, QT.47; bit 30, questing's circuit until QT6b). Attackers, the executor's targets and every other pick are
+// unchanged
+constexpr Set NOGRIND = Set{1} << 30;
 // each walk leg of the bot's own route ends by one teleport to its last waypoint, its rows a walk's: a test skips the
-// walks it does not test (test design, the user 2026-11-25; bit 31: bit 30 is questing's circuit)
+// walks it does not test (test design, the user 2026-11-25; bit 31: bit 30 is questing's nogrind)
 constexpr Set FREEWALK = 2147483648u;
 // the bot's `often` trigger fires at every check, with no random roll and no repeat delay: a timed case does not wait
 // for the roll of a held bot whose engine runs few ticks (shared-tools ST7; the first bit past 32)
@@ -134,8 +136,24 @@ constexpr Set FLIPPER = Set{1} << 44;
 // arm of `aw-retreat`)
 constexpr Set NORETREAT = Set{1} << 45;
 // the bot's followers read none of its travel and its leader rule is off: it is followed as a player is (pathing PA170
-// design §8; bit 46: bits 40 to 45 are taken on the main line)
+// design §8; bit 46, kept free for it on the main line)
 constexpr Set ASPLAYER = Set{1} << 46;
+// the scripted mover of `aw redirect` runs: the bot follows its course and nothing else acts on it (awareness-2 AS1;
+// bit 47: 46 is taken on the awareness branch)
+constexpr Set REDIRECT = Set{1} << 47;
+// The quest log keeps a client's 25 slots (the core's Player::SetUnlimitedQuestLog off)
+constexpr Set CLIENTLOG = Set{1} << 48;  // 46 is taken on an unlanded plan branch
+// the steering layer's test source adds its entries (`aw steer`, awareness-2 AS5b; bit 49: 46 is another branch's)
+constexpr Set STEER = Set{1} << 49;
+// the bot is in the questing draw's control group: its route draws nothing (questing-4 QU49; bit 50)
+constexpr Set NODRAW = Set{1} << 50;
+// the bot's field orders end a few times sooner: their stay, paid wait and look time are QuestFieldExec::QUICK_DIVISOR
+// times shorter, so a test's order ends `time` or `dry` in a minute or two (questing-4 QU55; bit 51)
+constexpr Set QUICKORDER = Set{1} << 51;
+// the bot is slowed (Hamstring's aura on it: half its speed for 15 s), renewed while no flight is under way, so a
+// flight begins held (awareness-2 AS12b, the cases of `fleeing held`; bit 52: 46 is another branch's)
+constexpr Set SLOW = Set{1} << 52;
+constexpr std::uint32_t SLOW_SPELL = 1715;
 constexpr std::uint32_t SLOW_PLAN_MS = 40 * 1000;
 constexpr Set FLY_FAILS = FLYFAIL | FLYABORT;
 
@@ -158,10 +176,11 @@ struct Row
 constexpr Row ROWS[] = {
     {"planner", Kind::Hold, PLANNER, "planner hook and idle gate"},
     {"status", Kind::Hold, STATUS, "idle status pick"},
-    {"errand", Kind::Hold, ERRAND, "errand and inn triggers (an order passes)"},
+    {"errand", Kind::Hold, ERRAND, "the errand trigger (an order passes)"},
     {"hearth", Kind::Hold, HEARTH, "trip and planner hearth, class teleport, off-mesh hearth"},
     {"noquest", Kind::Hold, NOQUEST,
-     "rpg quest pick: no quest accepted, none dropped by the log upkeep; planner: no quest goal offered or kept"},
+     "rpg quest pick and a bag item's quest: no quest accepted, none dropped by the log upkeep; planner: no quest "
+     "goal offered or kept"},
     {"nofight", Kind::Other, NOFIGHT, "immune to NPCs (bot and its pets), no grind or enemy player pick"},
     {"nodamage", Kind::Other, NODAMAGE, "god mode (CHEAT_GOD)"},
     {"flyfail", Kind::Other, FLYFAIL, "fly follower: the fly leg fails in the air past its middle, the trip replans"},
@@ -199,9 +218,6 @@ constexpr Row ROWS[] = {
     {"nofactory", Kind::Other, NOFACTORY,
      "RandomPlayerbotMgr::Randomize and Refresh: return before they change the bot (gold, gear, level, revive); a dead "
      "bot stays dead"},
-    {"circuit", Kind::Other, CIRCUIT,
-     "planner situation (PlannerService SituationOf): the bot is held on the questing circuit, its plans build and "
-     "offer no quest route"},
     {"freewalk", Kind::Other, FREEWALK,
      "route follower: a walk leg's rest is one teleport to its last waypoint, its rows a walk's"},
     {"often", Kind::Other, OFTEN, "often trigger (OftenTrigger::IsActive): fires at every check, no roll, no delay"},
@@ -219,6 +235,8 @@ constexpr Row ROWS[] = {
     {"leavehold", Kind::Other, LEAVEHOLD,
      "leave danger trigger (Awareness::LeaveDue): a rise's judgement waits until the row is off; a leaving under way "
      "goes on"},
+    {"nogrind", Kind::Other, NOGRIND,
+     "grind pick (NewRpgGrindMultiplier): attack anything picks no mob, as for a planner bot without a grind goal"},
     {"holder", Kind::Other, HOLDER,
      "auction stock (AuctionVisit.cpp HolderKeeps, DrawUnsold): the bot is a holder; its keeps stay drawn"},
     {"bidleast", Kind::Other, BIDLEAST,
@@ -234,6 +252,19 @@ constexpr Row ROWS[] = {
     {"asplayer", Kind::Other, ASPLAYER,
      "follow rules (MasterBoardsAt, MasterLegOn, FillFollowers): followers read no travel of the bot and it waits for "
      "none; it is followed as a player"},
+    {"redirect", Kind::Other, REDIRECT,
+     "scripted mover (AwarenessRedirect.cpp, awareness-2 AS1): `aw redirect` runs only under it; nothing to apply"},
+    {"nodraw", Kind::Other, NODRAW,
+     "planner route build (GoalRoute::Build): the bot draws nothing among equal new starts, as the control group"},
+    {"quickorder", Kind::Other, QUICKORDER,
+     "quest executor (QuestFieldExec::End, BeginPaidWait): a field order's stay, paid wait and look time are a quarter "
+     "as long"},
+    {"clientlog", Kind::Other, CLIENTLOG,
+     "applied (TestConstraintStates.cpp): the quest log keeps the 25 slots of a character a client plays"},
+    {"steer", Kind::Other, STEER,
+     "steering test source (Steering.cpp, awareness-2 AS5b): `aw steer` adds entries only under it; nothing to apply"},
+    {"slow", Kind::Other, SLOW,
+     "applied (TestConstraintStates.cpp, awareness-2 AS12b): a snare on the bot, renewed while it does not flee"},
 };
 
 constexpr Set BitsOf(Kind kind)
@@ -249,7 +280,7 @@ constexpr Set CHOICES = BitsOf(Kind::Hold);
 constexpr Set STATES = BitsOf(Kind::Other);
 // The rows with an apply and undo in STATE_OPS (TestConstraintStates.cpp); a row that only sets a bit its reader
 // checks needs no entry there
-constexpr Set APPLIED = NOFIGHT | NODAMAGE | CASTTRACE;
+constexpr Set APPLIED = NOFIGHT | NODAMAGE | CASTTRACE | CLIENTLOG | SLOW;
 constexpr Set HOLD = PLANNER | STATUS | ERRAND | HEARTH | NOQUEST;  // `route hold`: every hold row
 static_assert(HOLD == CHOICES && !(CHOICES & STATES), "hold is the hold rows; a bit is one row's");
 // The bits no row takes yet (the selftest prints them); a new row takes the lowest
@@ -317,9 +348,8 @@ inline Set Next(Set set, Set on, Set off) { return (set & ~off) | on; }
 // row changing never does
 inline bool EndsStatus(Set before, Set after) { return (after & ~before & CHOICES) != 0; }
 
-// The errand row turning off frees the errand checks at once: the retry wait after the last check (ERRAND_RETRY_MS,
-// ItemWorthRules.h) starts over from no check, so a check from before the hold does not delay the released bot's first
-// errand by up to five minutes
+// The errand row turning off forgets the needs' spoken levels (ItemWorthRules.h ForgetSpokenLevels), so a level spoken
+// while the hold refused the errand speaks again at the released bot's next look
 inline bool FreesErrands(Set before, Set after) { return (before & ~after & ERRAND) != 0; }
 
 // A release: a hold row turning off (`route release`, `route constraint <row> off`). The planner goals the bot holds
@@ -348,9 +378,15 @@ inline bool GiverSought(bool canReward, bool canAccept, Set set)
 {
     return canReward || (canAccept && QuestChoicesAllowed(set));
 }
+// the quest a bag item starts (UseStartQuestItem, the accept's row source `other`) is taken on the bot's own only while
+// it may accept one (questing-4 QU54: a looted item's quest came in under noquest)
+inline bool StartItemQuestTaken(bool accepts, Set set) { return accepts && QuestChoicesAllowed(set); }
 // "attack anything" picks no mob the bot could not hit anyway (the engine refuses both directions), and the enemy
 // player scan picks no player on sight (one already fighting the bot is still answered)
 inline bool StartsFights(Set set) { return !(set & NOFIGHT); }
+// "attack anything" picks a mob only while this holds: not under nofight, nor under nogrind (the pick alone: the bot
+// still answers attackers and kills what its executor seeks)
+inline bool GrindPicks(Set set) { return !(set & (NOFIGHT | NOGRIND)); }
 // flyfail and flyabort, read by the fly leg's follower on a tick in the air (NewRpgRoute.cpp; nothing to apply or
 // undo): the leg fails as its timeout would, once the bot has flown half the leg's straight 2D length and is in the
 // air, so the failure lies where a test chose the leg's middle (over land, over water)
@@ -456,6 +492,11 @@ inline std::int64_t DeathAgeSeconds(std::int64_t seconds, Set set)
 }
 // ghoststall, read where a walk of the dead is ordered (ReviveFromCorpseAction.cpp; nothing to apply or undo)
 inline bool GhostWalksStand(Set set) { return (set & GHOSTSTALL) != 0; }
+// nodraw, read where the planner's situation is built (Goals::Situation::noDraw; nothing to apply or undo)
+inline bool DrawHeld(Set set) { return (set & NODRAW) != 0; }
+// quickorder, read where an order starts (NewRpgQuest.cpp StartOrder sets QuestOrderRun::quick; nothing to apply or
+// undo): a test's field order ends by its stay, paid wait or look time in a quarter of their length
+inline bool OrdersQuickened(Set set) { return (set & QUICKORDER) != 0; }
 // slowplan, read where the bot's planner job is submitted (PlannerService.cpp SubmitGoals; nothing to apply or undo)
 inline bool PlansSlowed(Set set) { return (set & SLOWPLAN) != 0; }
 // joins, read where the planner's situation is built (Goals::Situation::joinsForced; nothing to apply or undo)
@@ -467,9 +508,10 @@ inline bool MeetRefused(Set set) { return (set & NOMEET) != 0; }
 inline bool ActsOnItsOwn(Set set) { return !(set & PASSIVE); }
 // false: the random-bot manager's Randomize and Refresh leave the bot alone
 inline bool FactoryMayRun(Set set) { return !(set & NOFACTORY); }
-// circuit, read where the planner fills a goals job's situation (PlannerService.cpp SituationOf; nothing to apply or
-// undo): the bot is held on the questing circuit, so its plans build and offer no quest route (questing WQ18b)
-inline bool HeldOnCircuit(Set set) { return (set & CIRCUIT) != 0; }
+// redirect, read by AwarenessRedirect::Update before a run starts and at each of its updates (nothing to apply or undo)
+inline bool Redirects(Set set) { return (set & REDIRECT) != 0; }
+// steer, read by the steering layer's test source when it takes a post and renews its entries (nothing to apply)
+inline bool Steers(Set set) { return (set & STEER) != 0; }
 
 // A state row's apply and undo on the bot (Target: Player on the server, a model in the selftest). Each is idempotent
 template <class Target>

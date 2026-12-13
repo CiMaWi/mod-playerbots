@@ -20,11 +20,13 @@
 #include "CombatTrace.h"
 #include "Event.h"
 #include "EventLog.h"
+#include "GenericSpellActions.h"
 #include "MoveSpline.h"
 #include "PerfMonitor.h"
 #include "Playerbots.h"
 #include "Queue.h"
 #include "SpecTable.h"
+#include "StallLog.h"
 #include "Strategy.h"
 #include "TestConstraints.h"
 #include "TestProbe.h"
@@ -42,6 +44,32 @@ static_assert(spec::BandInfo(spec::Band::Filler).floor == static_cast<uint32>(AC
 
 namespace
 {
+// The bot's current value of a power gate's resource in the gate's points (CombatTally::PowerGate): mana and health
+// in percent, rage and runic power in points; runes 0, their note's evidence is recency alone
+uint32 GatePoints(Player* bot, CombatTally::Resource resource)
+{
+    if (resource == CombatTally::Resource::Health)
+        return CombatTally::Percent(bot->GetHealth(), bot->GetMaxHealth());
+    if (resource == CombatTally::Resource::Runes)
+        return 0;
+    Powers const power = static_cast<Powers>(resource);
+    return CombatTally::PowerPoints(static_cast<CombatTally::PowerKind>(resource), bot->GetPower(power),
+                                    bot->GetMaxPower(power));
+}
+
+// A power gate of any resource unmet within its window and that resource still below its amount
+bool GateUnmet(Player* bot, CombatTally::PowerGate const& gate, uint32 now)
+{
+    uint32 recent = gate.Recent(now);
+    for (uint8 i = 0; recent; ++i, recent >>= 1)
+    {
+        auto const resource = static_cast<CombatTally::Resource>(i);
+        if ((recent & 1) && gate.Unmet(resource, now, GatePoints(bot, resource)))
+            return true;
+    }
+    return false;
+}
+
 // The candidate's cast test starts with no refusal (the fight tally and combat_offengine read it after isPossible);
 // always true
 bool ClearRefusal(PlayerbotAI* botAI, bool watched)
@@ -209,8 +237,10 @@ void Engine::Init()
 
 bool Engine::DoNextAction(Unit* /*unit*/, uint32 /*depth*/, bool minimal)
 {
-    PerfMonitorScope tickScope(PerfMonitor::IsEnabled() ? sPerfMonitor.acquire(PERF_MON_TOTAL, "Engine tick")
-                                                        : nullptr);
+    // A stall scope keeps the row: a slow tick names its longest action, trigger or value (StallLog.h)
+    StallScope const tickScope("Engine tick",
+                               PerfMonitor::IsEnabled() ? sPerfMonitor.acquire(PERF_MON_TOTAL, "Engine tick") : nullptr,
+                               botAI->GetBot());
     LogAction("--- AI Tick ---");
 
     if (TestProbe::On(botAI->testConstraints))
@@ -383,7 +413,8 @@ bool Engine::DoNextAction(Unit* /*unit*/, uint32 /*depth*/, bool minimal)
                     LogAction("A:%s - FAILED", action->getName().c_str());
                     if (follower)
                         followerFate = "failed";
-                    // CanCastSpell's probe ignores the power cost, so a lack of power shows only in the cast's prepare
+                    // The cast gate (CanCastSpell, CF.77) refuses a cast the bot cannot pay; a no_power here is a
+                    // breach of its invariant I-C1, kept as the witness
                     bool const failedNoPower = castRead && CombatTally::IsCast(action) &&
                                                botAI->LastPrepareResult() == static_cast<int32>(SPELL_FAILED_NO_POWER);
                     noPower |= failedNoPower;
@@ -468,6 +499,7 @@ bool Engine::DoNextAction(Unit* /*unit*/, uint32 /*depth*/, bool minimal)
         Player* const bot = botAI->GetBot();
         uint32 const now = getMSTime();
         CombatTally::Share share;
+        bool swinging = false;
         {
             PerfMonitorScope scope(
                 PerfMonitor::IsEnabled() && tallied ? sPerfMonitor.acquire(PERF_MON_TOTAL, "Combat tally") : nullptr);
@@ -487,10 +519,11 @@ bool Engine::DoNextAction(Unit* /*unit*/, uint32 /*depth*/, bool minimal)
             CombatTally::PowerKind const powerKind = static_cast<CombatTally::PowerKind>(powerType);
             uint32 const power = bot->GetPower(powerType);
             uint32 const maxPower = bot->GetMaxPower(powerType);
+            Unit* target = nullptr;
             if (CombatTally::NeedsReach(facts))
             {
-                facts.gateUnmet = botAI->powerGate.Unmet(now, CombatTally::PowerPoints(powerKind, power, maxPower));
-                Unit* target = bot->GetVictim();
+                facts.gateUnmet = GateUnmet(bot, botAI->powerGate, now);
+                target = bot->GetVictim();
                 if (!target)
                     target = bot->GetSelectedUnit();
                 facts.hasTarget = target && target != bot && target->IsAlive();
@@ -500,6 +533,11 @@ bool Engine::DoNextAction(Unit* /*unit*/, uint32 /*depth*/, bool minimal)
                                                 : bot->IsWithinMeleeRange(target));
             }
             share = CombatTally::Classify(facts);
+            // MEASURES §2.2, 5 (CF.80): an idle tick is "idle, swinging" while the automatic attack runs at the target
+            // (the swing with the target its victim, or the auto-repeat spell at it); the Fight row keeps their sum
+            if (share == CombatTally::Share::Idle && facts.hasTarget)
+                swinging = (bot->GetVictim() == target && bot->HasUnitState(UNIT_STATE_MELEE_ATTACKING)) ||
+                           CastSpellAction::AutoRepeatsAt(bot, target);
             if (tallied)
             {
                 CombatManager const& combat = bot->GetCombatManager();
@@ -523,13 +561,13 @@ bool Engine::DoNextAction(Unit* /*unit*/, uint32 /*depth*/, bool minimal)
                 CombatTrace::Known(botAI);
             if (share == CombatTally::Share::Idle || share == CombatTally::Share::Waiting ||
                 share == CombatTally::Share::Reach)
-                CombatTrace::Rejected(botAI, *rejects, CombatTrace::REJECTS_PER_TICK, now);
+                CombatTrace::Rejected(botAI, *rejects, CombatTrace::REJECTS_PER_TICK, now, swinging);
             else if (actionExecuted)
                 CombatTrace::Rejected(botAI, *rejects, CombatTrace::REJECTS_BEFORE_ACTION, now);
         }
         // casttrace: the tick's share for the sample rows (PlayerbotAI::UpdateAI writes them)
         if (traced)
-            CombatRecord::OnTick(botAI, share);
+            CombatRecord::OnTick(botAI, share, swinging);
     }
 
     queue.RemoveExpired();
@@ -726,13 +764,13 @@ Strategy* Engine::GetStrategy(std::string const name)
     return i != strategies.end() ? i->second : nullptr;
 }
 
-void Engine::ProcessTriggers(bool minimal)
+void Engine::ProcessTriggers(std::vector<TriggerNode*>& nodes, bool minimal)
 {
     std::unordered_map<Trigger*, Event> fires;
     uint32 now = getMSTime();
     // With no chat command pending every chat command trigger is unset: checking or resetting it is a no-op.
     bool const skipChatCommands = !aiObjectContext->HasPendingChatCommands();
-    for (std::vector<TriggerNode*>::iterator i = triggers.begin(); i != triggers.end(); i++)
+    for (std::vector<TriggerNode*>::iterator i = nodes.begin(); i != nodes.end(); i++)
     {
         TriggerNode* node = *i;
         if (!node)
@@ -780,7 +818,7 @@ void Engine::ProcessTriggers(bool minimal)
 
     if (!fires.empty())
     {
-        for (std::vector<TriggerNode*>::iterator i = triggers.begin(); i != triggers.end(); i++)
+        for (std::vector<TriggerNode*>::iterator i = nodes.begin(); i != nodes.end(); i++)
         {
             TriggerNode* node = *i;
             Trigger* trigger = node->getTrigger();
@@ -792,7 +830,7 @@ void Engine::ProcessTriggers(bool minimal)
         }
     }
 
-    for (std::vector<TriggerNode*>::iterator i = triggers.begin(); i != triggers.end(); i++)
+    for (std::vector<TriggerNode*>::iterator i = nodes.begin(); i != nodes.end(); i++)
     {
         if (skipChatCommands && (*i)->IsChatCommand())
             continue;

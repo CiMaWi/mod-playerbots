@@ -33,11 +33,14 @@
 #include <tuple>
 #include <vector>
 
+// The flight's wrong rules (PLAN AS11a), switched on by TestAs11aMutants
+#define AWARENESS_FLIGHT_MUTANTS
 #include "AwarenessRules.h"
 #include "DangerFold.h"
 #include "DangerRules.h"
 #include "DeathEdgeRules.h"
 #include "DeathRowRules.h"
+#include "FlightGateRules.h"
 #include "RouteRules.h"
 
 namespace
@@ -220,6 +223,15 @@ void TestAge()
           "age: outside a fight fresh up to its limit, stale beyond");
     Check(!IsFresh(1500, true) && IsFresh(1500, false), "age: 1.5 s is stale in a fight and fresh outside");
     Check(IsFresh(0, true) && IsFresh(0, false), "age: a picture just built is fresh");
+    // ReasonOf's bound on the stored picture
+    Check(PictureTellsEntry(true, FRESH_OUTSIDE_MS) && !PictureTellsEntry(true, FRESH_OUTSIDE_MS + 1),
+          "age: the stored picture explains an entry up to the bound outside a fight");
+    Check(!PictureTellsEntry(false, 0), "age: a picture never built explains no entry");
+    // OnDeath's bound on the last fight's enemies, from the fight's close
+    Check(DeathReadsFight(true, DEATH_FIGHT_MS * 10), "age: an open fight's enemies count at a death");
+    Check(DeathReadsFight(false, 0) && DeathReadsFight(false, DEATH_FIGHT_MS),
+          "age: a fight just closed counts at a death, up to the bound");
+    Check(!DeathReadsFight(false, DEATH_FIGHT_MS + 1), "age: a fight closed longer ago does not count at a death");
 }
 
 EntryFacts InLast(Busy busy)
@@ -912,6 +924,33 @@ Picture Fill(std::vector<Seen> const& units, std::size_t capacity = PICTURE_SIZE
     for (Seen const& unit : units)
         Admit(picture, unit, capacity);
     return picture;
+}
+
+// The fill's test before it describes a unit: what LeavesOut names, Admit keeps nowhere, and all else it keeps
+void TestLeavesOut()
+{
+    std::uint32_t random = 12345;
+    bool agrees = true;
+    int dropped = 0;
+    for (int round = 0; round < 200; ++round)
+    {
+        Picture picture;
+        picture.self.guid = BOT;
+        for (int i = 0; i < 40; ++i)
+        {
+            random = random * 1103515245u + 12345u;
+            Seen unit = Unit(static_cast<std::uint64_t>(1000 + i), static_cast<Side>((random >> 8) % 3));
+            unit.x = static_cast<float>((random >> 16) % 50);
+            bool const out = LeavesOut(picture, unit, 6);
+            dropped += out;
+            Admit(picture, unit, 6);
+            bool held = false;
+            for (Seen const& kept : UnitsOf(picture))
+                held = held || kept.guid == unit.guid;
+            agrees = agrees && out != held;
+        }
+    }
+    Check(agrees && dropped > 0, "fill: a unit left out by the test before its description is one Admit drops");
 }
 
 // The fill kept this many of each side of a Row, each side's nearest, and counted the rest
@@ -6716,9 +6755,6 @@ void TestAw53Named()
     far.deathYards = ROW_YARDS + 0.01f;
     CheckAw53(InCareStretch(care) && !InCareStretch(late) && !InCareStretch(far) && !InCareStretch(CareFacts{}),
               "named, the careful stretch: within 300 s of the rise and 40 yd of the death's place");
-    CheckAw53(HearsLeftFight(true, false, ROW_SECONDS) && HearsLeftFight(false, true, ROW_SECONDS - 1) &&
-                  !HearsLeftFight(false, true, ROW_SECONDS) && !HearsLeftFight(false, false, 0),
-              "named, a left fight: heard during the flight, then until the caller's read, at most 300 s");
 }
 
 FightLesson RandomLesson(Generator& generator)
@@ -10105,6 +10141,7 @@ struct FightReference
     double stayEnd = 0.0;
     double leaveEnd = 0.0;
     bool leave = false;
+    bool fixedLeave = false;  // by the fixed flight price per class AS.27 replaced (C = rate x T x the strengths)
 };
 
 FightReference ReferenceFight(FightInput const& fight)
@@ -10154,13 +10191,24 @@ FightReference ReferenceFight(FightInput const& fight)
             break;
     }
     double const stay = (ref.theirs / 1000.0 / worth) * (ref.theirs / 1000.0 / worth);
-    double const cost = rate / 1000.0 * ref.timer * (static_cast<double>(full) / 1000.0);
+    // AS.27: each unit costs its rate until its own reset, its timer from now (the bot struck it); within 30 yd of its
+    // home at the run pace the lead (at most 30 / 7 s) is shorter than every timer
+    double cost = 0.0;
+    for (std::uint8_t i = 0; i < fight.count; ++i)
+    {
+        FightUnit const& unit = fight.units[i];
+        int const level = std::max(1, fight.level + unit.levelDiff);
+        std::uint32_t const timer = static_cast<std::uint32_t>(11 + std::max(0, level / 10 - 2));
+        cost += rate / 1000.0 * (CreatureStrength(unit.rank, unit.levelDiff) / 1000.0) * timer;
+    }
+    double const fixedCost = rate / 1000.0 * ref.timer * (static_cast<double>(full) / 1000.0);
     ref.stayEnd = h - stay;
     ref.leaveEnd = h - cost;
     ref.ours = StrengthKept(worth, 0, fight.healthPct, RESERVE);
     bool const scoped = fight.player || fight.helped || fight.instanced || fight.fled;
-    ref.leave =
-        !scoped && fight.count > 0 && ref.ours < ref.theirs && std::max(0.0, ref.leaveEnd) > std::max(0.0, ref.stayEnd);
+    bool const lost = !scoped && fight.count > 0 && ref.ours < ref.theirs;
+    ref.leave = lost && ref.leaveEnd > 0.0 && std::max(0.0, ref.leaveEnd) > std::max(0.0, ref.stayEnd);
+    ref.fixedLeave = lost && std::max(0.0, h - fixedCost) > std::max(0.0, ref.stayEnd);
     return ref;
 }
 
@@ -10205,12 +10253,10 @@ void TestAw17Rows()
               UnitsChanged(3, 2, true) == FightWhy::Joined && UnitsChanged(3, 2, false) == FightWhy::Fewer &&
               UnitsChanged(2, 2, false) == FightWhy::Count && !std::strcmp(Word(FightWhy::Fewer), "fewer"),
           "AW17 moments: an entry or more references is a join, fewer with nobody new a drop (`fewer`), else none");
-    Check(!std::strcmp(RetreatEndWord(FlightEnd::Cornered, false), "nopoint") &&
-              !std::strcmp(RetreatEndWord(FlightEnd::Cornered, true), "nowalk") &&
-              !std::strcmp(RetreatEndWord(FlightEnd::Reset, true), "reset") &&
-              !std::strcmp(RetreatEndWord(FlightEnd::Died, false), "died") &&
-              !std::strcmp(RetreatEndWord(FlightEnd::Bound, true), "bound"),
-          "AW17 rows: the end's word, Cornered by its cause");
+    Check(MomentsOf(FleeFacts{false, true, true}) == FleeMoments{} &&
+              MomentsOf(FleeFacts{true, true, false}) == FleeMoments{true, true, false} &&
+              MomentsOf(FleeFacts{true, false, true}) == FleeMoments{true, false, true},
+          "AW17 moments: fleeing, caught (a chaser in reach) and held (a root, slow or stun) only inside a flight");
     Check(RetreatEndId(41.6f, 12999) == (42u | (12u << 16)) && RetreatEndId(-1.0f, 0) == 0 &&
               RetreatEndId(1e6f, 0xFFFFFFFFu) == 0xFFFFFFFFu,
           "AW17 rows: the end's id, yards | seconds << 16, both capped at 65535");
@@ -10224,7 +10270,7 @@ void TestAw17Rows()
 void TestAw56Named()
 {
     Check(AllWordsDistinct<FightVerdict>() && AllWordsDistinct<FightWhy>() && AllWordsDistinct<FightScope>() &&
-              AllWordsDistinct<FlightEnd>(),
+              AllWordsDistinct<FlightOutcome>(),
           "AW56 values: every verdict, moment, scope and flight end has its own word");
     FightInput fight;
     fight.worth = 2.0;
@@ -10254,14 +10300,6 @@ void TestAw56Named()
           "AW56 named: the leash timer by level, the bound twice it");
     Check(FallJudged(80.0f, 75.0f) && !FallJudged(80.0f, 75.5f) && !FallJudged(80.0f, 85.0f),
           "AW56 named: a fall of 5 points is a new moment");
-    std::array<Spot, RETREAT_CANDIDATES> spots{};
-    std::size_t const count =
-        RingSpots(10.0f, 20.0f, RETREAT_RING_LAST * RING_STEP_YARDS, spots.data(), spots.size(), RETREAT_RING_FIRST);
-    std::array<Spot, CANDIDATES_MAX> all{};
-    Check(count == RETREAT_CANDIDATES && std::fabs(spots[0].x - 48.75f) < 1e-4f &&
-              std::fabs(spots[0].y - 20.0f) < 1e-4f &&
-              RingSpots(0.0f, 0.0f, 3 * RING_STEP_YARDS, all.data(), all.size()) == 37 && all[0].x == 0.0f,
-          "AW56 named: rings 5 to 7 hold 108 candidates from 38.75 yd; the search's rings keep their centre");
 }
 
 // The ends, the line, better, the scope, order and flips
@@ -10326,11 +10364,13 @@ void TestAw56Fight()
         INVARIANT_CASES, bad, seed);
 
     bad = 0;
+    int fixedChanged = 0;
     for (int i = 0; i < INVARIANT_CASES; ++i)
     {
         FightInput const fight = RandomFightInput(generator, guid);
         FightAnswer const answer = JudgeFight(fight);
         FightReference const ref = ReferenceFight(fight);
+        fixedChanged += ref.leave != ref.fixedLeave;
         bool const leave = answer.verdict == FightVerdict::Leave;
         bad += leave && !(std::max(0.0, answer.leaveEnd) > std::max(0.0, answer.stayEnd));
         bad += leave != ref.leave || std::fabs(answer.stayEnd - ref.stayEnd) > 1e-9 ||
@@ -10338,6 +10378,8 @@ void TestAw56Fight()
                answer.ours != ref.ours || answer.timerSeconds != ref.timer || answer.why != fight.why;
         bad += fight.count == 0 && leave;
     }
+    std::printf("AS11b reading: %d of %d fights judged otherwise than by the fixed flight price\n", fixedChanged,
+                INVARIANT_CASES);
     ReportAw56(
         "fight-better: leave exactly when `target` would not take it and max(0, h - C) > max(0, h - S); no "
         "unit, stay",
@@ -10384,270 +10426,6 @@ void TestAw56Fight()
     }
     ReportAw56("fight-order: the answer does not depend on the units' order, repeats itself, and is held after a take",
                INVARIANT_CASES, bad, seed);
-}
-
-// A retreat's picture: the bot at 0 0 0, 1 to 4 chasers within 5 yd fighting it (their homes the fight's), 0 to 12
-// generated enemies around; a walkable test by a salted hash (three in four walkable), sometimes a smaller budget
-struct RetreatCase
-{
-    std::vector<Seen> units;
-    std::uint16_t leftOut = 0;
-    FightInput fight;
-    std::uint32_t salt = 0;
-    std::uint32_t testsMax = WALK_TESTS_MAX;
-};
-
-RetreatCase RandomRetreatCase(Generator& generator, std::uint64_t& guid)
-{
-    RetreatCase c;
-    c.fight = RandomFightInput(generator, guid, 1);
-    c.fight.count = std::min<std::uint8_t>(c.fight.count, 4);
-    for (std::uint8_t i = 0; i < c.fight.count; ++i)
-    {
-        FightUnit const& chaser = c.fight.units[i];
-        Seen unit = At(generator.Range(-5.0f, 5.0f), generator.Range(-5.0f, 5.0f), 0.0f, generator.Range(5.0f, 45.0f));
-        unit.guid = chaser.guid;
-        unit.side = Side::Enemy;
-        unit.type = UnitType::Creature;
-        unit.levelDiff = chaser.levelDiff;
-        unit.rank = chaser.rank;
-        unit.healthPct = chaser.healthPct;
-        unit.busy = Busy::Fighting;
-        unit.fightsGuid = BOT;
-        unit.fightsIndex = THE_BOT;
-        unit.homeX = chaser.homeX;
-        unit.homeY = chaser.homeY;
-        c.units.push_back(unit);
-    }
-    // The others stand up to 8 yd above or below the bot, so the way's second judgement at the ground's height counts
-    for (Seen unit : RandomEnemies(generator, guid))
-    {
-        unit.z = generator.Range(-8.0f, 8.0f);
-        unit.homeZ = unit.z;
-        c.units.push_back(unit);
-    }
-    c.leftOut = RandomLeftOut(generator);
-    c.salt = generator.Next();
-    c.testsMax = generator.Next() % 4 == 0 ? generator.Next() % WALK_TESTS_MAX : WALK_TESTS_MAX;
-    return c;
-}
-
-WalkAnswer RetreatWalk(std::uint32_t salt, std::size_t index, bool mayTest)
-{
-    if (!mayTest)
-        return WalkAnswer{};
-    std::uint32_t hash = salt ^ (static_cast<std::uint32_t>(index) * 2654435761u);
-    hash ^= hash >> 15;
-    hash *= 2246822519u;
-    hash ^= hash >> 13;
-    // The ground 6 yd below to 6 above the bot
-    float const ground = static_cast<float>(static_cast<int>((hash >> 8) % 13) - 6);
-    return WalkAnswer{hash % 4 ? Walk::Yes : Walk::No, true, ground};
-}
-
-RetreatGoal SearchRetreat(RetreatCase const& c)
-{
-    return RetreatGoalOf(
-        Pictured(c.units, c.leftOut), c.fight, 1000,
-        [&c](std::size_t index, Spot const&, bool mayTest) { return RetreatWalk(c.salt, index, mayTest); }, c.testsMax);
-}
-
-bool IsChaser(RetreatCase const& c, std::uint64_t guid)
-{
-    for (std::uint8_t j = 0; j < c.fight.count; ++j)
-        if (c.fight.units[j].guid == guid)
-            return true;
-    return false;
-}
-
-// §3.10 part 3 written out again over the candidates computed here: the usable ones (beyond every chaser's home, in
-// view of the whole picture, clear and with a clear way on the picture without the chasers) in Safer's order, then
-// the walkable test within the budget and the way judged again at the ground's height; `groundRefused` counts the
-// walkable candidates that second judgement turned down
-RetreatGoal ReferenceRetreat(RetreatCase const& c, int* groundRefused = nullptr)
-{
-    Picture const picture = Pictured(c.units, c.leftOut);
-    std::vector<Seen> others;
-    for (Seen const& unit : c.units)
-        if (!IsChaser(c, unit.guid))
-            others.push_back(unit);
-    Picture const without = Pictured(others, c.leftOut);
-    struct Usable
-    {
-        std::size_t index;
-        Spot spot;
-        PointAnswer answer;
-        float yards;
-    };
-    std::vector<Usable> usable;
-    std::size_t index = 0;
-    for (int k = 5; k <= 7; ++k)
-    {
-        float const yards = static_cast<float>(k) * 7.75f;
-        for (int j = 0; j < 6 * k; ++j, ++index)
-        {
-            double const angle = 6.283185307179586 * j / (6.0 * k);
-            Spot const spot{static_cast<float>(yards * std::cos(angle)), static_cast<float>(yards * std::sin(angle))};
-            bool ok = true;
-            for (std::uint8_t h = 0; h < c.fight.count; ++h)
-                ok = ok && PlanarDistance(c.fight.units[h].homeX, c.fight.units[h].homeY, spot.x, spot.y) >= 35.0f;
-            PointAnswer const answer = JudgePoint(without, spot.x, spot.y);
-            ok = ok && answer.clear && JudgePoint(picture, spot.x, spot.y).inView;
-            Approach const way{0.0f, 0.0f, 0.0f, spot.x, spot.y, 0.0f};
-            for (Seen const& unit : others)
-                ok = ok && !JoinsOnApproach(unit, way);
-            if (ok)
-                usable.push_back(Usable{index, spot, answer, PlanarDistance(0.0f, 0.0f, spot.x, spot.y)});
-        }
-    }
-    std::sort(usable.begin(), usable.end(), [](Usable const& a, Usable const& b)
-              { return Safer(a.answer, a.yards, a.index, b.answer, b.yards, b.index); });
-    RetreatGoal goal;
-    goal.usable = static_cast<std::uint16_t>(usable.size());
-    for (Usable const& u : usable)
-    {
-        WalkAnswer const walk = RetreatWalk(c.salt, u.index, goal.tests < c.testsMax);
-        goal.tests += walk.tested;
-        if (walk.walk == Walk::Unknown)
-        {
-            goal.outOfTests = true;
-            break;
-        }
-        if (walk.walk == Walk::No)
-            continue;
-        Approach const ground{0.0f, 0.0f, 0.0f, u.spot.x, u.spot.y, walk.z};
-        bool wayClear = true;
-        for (Seen const& unit : others)
-            wayClear = wayClear && !JoinsOnApproach(unit, ground);
-        if (!wayClear)
-        {
-            if (groundRefused)
-                ++*groundRefused;
-            continue;
-        }
-        goal.found = true;
-        goal.index = static_cast<std::int16_t>(u.index);
-        goal.x = u.spot.x;
-        goal.y = u.spot.y;
-        goal.z = walk.z;
-        break;
-    }
-    return goal;
-}
-
-void TestAw56Point()
-{
-    constexpr std::uint32_t seed = SEED + 57;
-    Generator generator;
-    generator.state = seed;
-    std::uint64_t guid = 57000;
-    int bad = 0;
-    int found = 0;
-    int cornered = 0;
-    int groundRefused = 0;
-    for (int i = 0; i < INVARIANT_CASES; ++i)
-    {
-        RetreatCase c = RandomRetreatCase(generator, guid);
-        RetreatGoal const goal = SearchRetreat(c);
-        RetreatGoal const ref = ReferenceRetreat(c, &groundRefused);
-        bad += goal.found != ref.found || goal.usable != ref.usable || goal.tests != ref.tests ||
-               goal.outOfTests != ref.outOfTests;
-        bad += goal.found && (goal.index != ref.index || goal.x != ref.x || goal.y != ref.y || goal.z != ref.z);
-        bad += goal.takeMs != 1000 || goal.leashYards != RETREAT_LEASH_YARDS ||
-               goal.timerSeconds != FlightTimerSeconds(c.fight) || goal.boundMs != 2 * 1000 * goal.timerSeconds ||
-               goal.chaserCount != c.fight.count;
-        if (goal.found)
-        {
-            // The point itself: beyond every chaser's home, clear of every other unit, its way too, in view, walkable
-            ++found;
-            std::vector<Seen> others;
-            for (Seen const& unit : c.units)
-                if (!IsChaser(c, unit.guid))
-                    others.push_back(unit);
-            for (std::uint8_t h = 0; h < c.fight.count; ++h)
-                bad += PlanarDistance(c.fight.units[h].homeX, c.fight.units[h].homeY, goal.x, goal.y) < 35.0f;
-            bad += !JudgePoint(Pictured(others, c.leftOut), goal.x, goal.y).clear ||
-                   !JudgePoint(Pictured(c.units, c.leftOut), goal.x, goal.y).inView ||
-                   RetreatWalk(c.salt, static_cast<std::size_t>(goal.index), true).walk != Walk::Yes;
-            Approach const way{0.0f, 0.0f, 0.0f, goal.x, goal.y, goal.z};
-            for (Seen const& unit : others)
-                bad += JoinsOnApproach(unit, way);
-        }
-        else
-            ++cornered;
-        // Neither the units' order nor the chasers' changes the point
-        Shuffle(c.units, generator);
-        c.fight = ShuffledFight(c.fight, generator);
-        RetreatGoal const again = SearchRetreat(c);
-        bad += again.found != goal.found || again.index != goal.index || again.chasers != goal.chasers;
-    }
-    std::printf("AW56 reading: point %d found, %d cornered, %d walkable candidates refused by the way at the ground\n",
-                found, cornered, groundRefused);
-    Check(found > 0 && cornered > 0 && groundRefused > 0,
-          "AW56 point: the draws find points, corner bots and refuse a way at the ground's height");
-    ReportAw56(
-        "retreat-point: a returned point is a candidate beyond the leash, clear, with a clear way, in view and "
-        "walkable, the first such in Safer's order within the budget; Cornered only when none; the units' "
-        "order changes nothing",
-        INVARIANT_CASES, bad, seed);
-}
-
-// Every flight ends within its bound by exactly one end, Cornered only at the take; the moments are false outside
-void TestAw56Flight()
-{
-    constexpr std::uint32_t seed = SEED + 58;
-    Generator generator;
-    generator.state = seed;
-    int bad = 0;
-    std::array<int, static_cast<std::size_t>(FlightEnd::Count)> ends{};
-    for (int i = 0; i < INVARIANT_CASES; ++i)
-    {
-        FlightFacts facts;
-        facts.takeMs = generator.Next();
-        facts.nowMs = facts.takeMs;
-        facts.boundMs = FlightBoundMs(LeashTimerSeconds(1 + static_cast<int>(generator.Next() % 83)));
-        facts.atTake = true;
-        facts.pointFound = generator.Next() % 8 != 0;
-        facts.walkStarted = generator.Next() % 20 != 0;
-        facts.fighting = static_cast<std::uint8_t>(1 + generator.Next() % 4);
-        facts.dead = generator.Next() % 100 == 0;
-        FlightEnd end = FlightStep(facts);
-        bad += (end == FlightEnd::Cornered) != (!facts.dead && (!facts.pointFound || !facts.walkStarted));
-        bad += end == FlightEnd::Died && !facts.dead;
-        facts.atTake = false;
-        int steps = 0;
-        while (end == FlightEnd::On && steps < 1000)
-        {
-            facts.nowMs += generator.Next() % 3000;
-            std::uint32_t const roll = generator.Next() % 20;
-            if (roll == 0)
-                facts.fighting = 0;
-            else if (roll == 1 && facts.fighting < 30)
-                ++facts.fighting;  // a creature joins: one more chaser, the same bound
-            facts.dead = generator.Next() % 200 == 0;
-            end = FlightStep(facts);
-            std::uint32_t const elapsed = facts.nowMs - facts.takeMs;
-            bad += end == FlightEnd::Cornered || (end == FlightEnd::On && elapsed >= facts.boundMs) ||
-                   (end == FlightEnd::Bound && elapsed < facts.boundMs) || (end == FlightEnd::Died && !facts.dead) ||
-                   (end == FlightEnd::Reset && (facts.fighting != 0 || facts.dead));
-            ++steps;
-        }
-        bad += end == FlightEnd::On;
-        ++ends[static_cast<std::size_t>(end) % ends.size()];
-        FleeFacts flee{false, generator.Next() % 2 == 0, generator.Next() % 2 == 0, generator.Next() % 2 == 0};
-        bad += !(MomentsOf(flee) == FleeMoments{});
-        flee.fleeing = true;
-        FleeMoments const moments = MomentsOf(flee);
-        bad += !moments.fleeing || moments.caught != flee.chaserInReach ||
-               moments.held != (flee.heldAura && !flee.atPoint);
-    }
-    std::printf("AW56 reading: flights ended reset %d, cornered %d, died %d, bound %d\n",
-                ends[static_cast<std::size_t>(FlightEnd::Reset)], ends[static_cast<std::size_t>(FlightEnd::Cornered)],
-                ends[static_cast<std::size_t>(FlightEnd::Died)], ends[static_cast<std::size_t>(FlightEnd::Bound)]);
-    ReportAw56(
-        "flight: every flight ends within FLIGHT_BOUND by one of Reset, Cornered, Died, Bound, Cornered only at "
-        "the take; the moments are false outside a flight",
-        INVARIANT_CASES, bad, seed);
 }
 
 // AW15's replay (§3.10 *The replay*), retreat.py's staged row with the take at 0 s, rule `paid`, health by `damage`,
@@ -10927,11 +10705,1207 @@ void TestAw56Replay(char const* file)
           "528 of 8,952 won ones, 99.55 % survived)");
 }
 
+// LT1b: the trail the bot keeps as it walks (it feeds the flight's entry)
+void TestLt1bTrail()
+{
+    // The walk in from 60 yd south; a step under TRAIL_STEP_YARDS keeps nothing
+    Trail trail;
+    float const walkIn[8] = {-60.0f, -55.0f, -50.0f, -40.0f, -30.0f, -20.0f, -10.0f, -3.0f};
+    for (int i = 0; i < 8; ++i)
+        KeepOnTrail(trail, 0, 0.0f, walkIn[i], 1000 + 1000 * static_cast<std::uint32_t>(i));
+    Check(trail.count == 6, "LT1b trail: a place each 10 yd walked, the shorter steps kept nothing");
+
+    // The ring holds the last TRAIL_POINTS places; another map starts it again
+    Trail ring;
+    for (int i = 0; i < 10; ++i)
+        KeepOnTrail(ring, 0, 10.0f * static_cast<float>(i), 0.0f, static_cast<std::uint32_t>(i));
+    Check(ring.count == TRAIL_POINTS && ring.points[(ring.next + TRAIL_POINTS - 1) % TRAIL_POINTS].x == 90.0f &&
+              ring.points[ring.next].x == 20.0f,
+          "LT1b trail: the ring keeps the last 8 places, oldest dropped");
+    KeepOnTrail(ring, 1, 0.0f, 0.0f, 11);
+    Check(ring.count == 1 && ring.mapId == 1, "LT1b trail: another map starts the trail again");
+}
+
+// AS9: the wading bound and the end row of an order's wait clock
+void TestWadeAndEnd()
+{
+    using namespace AwarenessRules;
+    float const ground = 60.0f;
+    Check(WadeOk(ground + 0.13f, ground), "wade: 0.13 yd accepted");
+    Check(WadeOk(ground + 0.29f, ground), "wade: 0.29 yd accepted");
+    Check(WadeOk(ground + 0.98f, ground), "wade: 0.98 yd accepted");
+    Check(!WadeOk(ground + 1.55f, ground), "wade: 1.55 yd refused");
+    Check(!WadeOk(ground + 2.83f, ground), "wade: 2.83 yd refused");
+    Check(WadeOk(-200000.0f, ground), "wade: no water accepted");
+    Check(WadeOk(ground - 3.0f, ground), "wade: water below the ground accepted");
+    WaitClock const on{true, 100, 0.0f, 0.0f};
+    WaitClock const none{};
+    WaitClock const again{true, 130, 0.0f, 0.0f};
+    std::uint32_t const order = HoldOwner(7);
+    Check(EndRowDue(on, none, order, true), "end: cleared clock of an order");
+    Check(EndRowDue(on, again, order, true), "end: replaced clock of an order");
+    Check(!EndRowDue(on, on, order, true), "end: a running clock has no end");
+    Check(!EndRowDue(none, none, order, true), "end: no clock, no end");
+    Check(!EndRowDue(on, none, GRIND_WAIT, true), "end: the grind's clock has no order end");
+    Check(!EndRowDue(on, none, order, false), "end: an order that wrote no wait row writes no end");
+}
+
+// AS11a: the flight on the layer (INTERFACE.md §19.2): its entries, the forecast of the chasers' reset, the take and
+// the ends. The three wrong rules of PLAN AS11a are switched on in TestAs11aMutants; each must fail its case
+FlightChaser FlightChaserAt(std::uint64_t guid, float x, float y, std::uint32_t timerSeconds,
+                            std::uint32_t lastStrikeMs, double costPerSecond, float reach = 5.0f)
+{
+    FlightChaser chaser;
+    chaser.guid = guid;
+    chaser.x = x;
+    chaser.y = y;
+    chaser.reachYards = reach;
+    chaser.timerSeconds = timerSeconds;
+    chaser.lastStrikeMs = lastStrikeMs;
+    chaser.costPerSecond = costPerSecond;
+    return chaser;  // its home at 0, 0
+}
+
+FlightSelf FlightSelfOf(double health, float speed = 7.0f, float slowShare = 0.0f, std::uint32_t slowMs = 0)
+{
+    FlightSelf self;
+    self.health = health;
+    self.speed = speed;
+    self.slowShare = slowShare;
+    self.slowMs = slowMs;
+    return self;
+}
+
+FlightChasers FlightChasersOf(std::initializer_list<FlightChaser> list)
+{
+    FlightChasers chasers;
+    for (FlightChaser const& chaser : list)
+        chasers.units[chasers.count++] = chaser;
+    return chasers;
+}
+
+constexpr char const* FLIGHT_SLOW_CASE =
+    "flight: a slow counts for its remaining seconds only (50 % for 4 s, the lead of 30 yd at 7 yd/s: 6.29 s, not "
+    "8.57)";
+constexpr char const* FLIGHT_TIMER_CASE =
+    "flight: the timer counts from the bot's last strike, not the chaser's blows (struck 5 s ago, in reach: 6 s)";
+constexpr char const* FLIGHT_RANK_CASE =
+    "flight: every home-distance entry ranks above every strike-reach entry, both above the trail (AS.26, AS.27)";
+
+bool FlightSlowCase()
+{
+    FlightChasers const chasers = FlightChasersOf({FlightChaserAt(1, 0.0f, 0.0f, 1, 0, 0.0)});
+    return ForecastFlight(chasers, FlightSelfOf(1.0, 7.0f, 0.5f, 4000), FlightTools{}, 0).resetMs[0] == 6286;
+}
+
+bool FlightTimerCase()
+{
+    FlightChasers const chasers = FlightChasersOf({FlightChaserAt(1, 32.0f, 0.0f, 11, 5000, 0.0)});
+    FlightSelf self = FlightSelfOf(1.0);
+    self.x = 31.0f;
+    return ForecastFlight(chasers, self, FlightTools{}, 10000).resetMs[0] == 6000;
+}
+
+// The entries' ranks against their shapes: a home distance is a point farther than FLIGHT_HOME_YARDS, a strike reach
+// a unit, the trail a point within
+bool FlightRanksHold(FlightEntries const& out)
+{
+    int homeLowest = -1;
+    int reachHighest = static_cast<int>(FlightRank::Count);
+    int reachLowest = -1;
+    int trailHighest = static_cast<int>(FlightRank::Count);
+    for (std::size_t i = 0; i < out.count; ++i)
+    {
+        FlightEntry const& entry = out.entries[i];
+        int const rank = static_cast<int>(entry.rank);
+        if (rank >= static_cast<int>(FlightRank::Count) || (i && entry.rank < out.entries[i - 1].rank))
+            return false;
+        if (entry.anchor == FlightAnchor::Unit)
+        {
+            reachHighest = std::min(reachHighest, rank);
+            reachLowest = std::max(reachLowest, rank);
+        }
+        else if (entry.kind == FlightKind::FartherThan)
+            homeLowest = std::max(homeLowest, rank);
+        else
+            trailHighest = std::min(trailHighest, rank);
+    }
+    return homeLowest < reachHighest && reachLowest < trailHighest;
+}
+
+Trail FlightTrailOf(std::uint32_t mapId, std::initializer_list<TrailPoint> points)
+{
+    Trail trail;
+    for (TrailPoint const& point : points)
+        KeepOnTrail(trail, mapId, point.x, point.y, point.ms);
+    return trail;
+}
+
+bool FlightRankCase()
+{
+    FlightChasers chasers =
+        FlightChasersOf({FlightChaserAt(1, 5.0f, 0.0f, 11, 0, 0.01), FlightChaserAt(2, 0.0f, 5.0f, 11, 0, 0.01, 30.0f),
+                         FlightChaserAt(3, 5.0f, 5.0f, 11, 0, 0.01)});
+    chasers.units[1].homeX = 40.0f;
+    chasers.units[2].fightsBot = false;
+    Trail const trail = FlightTrailOf(0, {{-40.0f, 0.0f, 1000}, {-20.0f, 0.0f, 2000}, {0.0f, 0.0f, 3000}});
+    FlightEntries out;
+    FlightEntriesOf(out, chasers, trail, 0, 0, 3000, 0);
+    return out.count == 5 && FlightRanksHold(out) &&
+           static_cast<int>(FlightRank::Home) < static_cast<int>(FlightRank::Reach) &&
+           static_cast<int>(FlightRank::Reach) < static_cast<int>(FlightRank::Trail);
+}
+
+void TestAs11aNamed()
+{
+    Check(FlightSlowCase(), FLIGHT_SLOW_CASE);
+    Check(FlightTimerCase(), FLIGHT_TIMER_CASE);
+    Check(FlightRankCase(), FLIGHT_RANK_CASE);
+
+    // The reset: the later of the lead and the timer
+    FlightChasers beyond = FlightChasersOf({FlightChaserAt(1, 40.0f, 0.0f, 11, 0, 0.05)});
+    FlightForecast forecast = ForecastFlight(beyond, FlightSelfOf(0.01), FlightTools{}, 20000);
+    Check(forecast.resetMs[0] == 0 && forecast.lives,
+          "flight: a chaser beyond the radius whose timer has run resets now and costs nothing");
+    FlightChasers atHome = FlightChasersOf({FlightChaserAt(1, 0.0f, 0.0f, 11, 5000, 0.05)});
+    Check(ForecastFlight(atHome, FlightSelfOf(1.0), FlightTools{}, 5000).resetMs[0] == 11000,
+          "flight: struck at the take, a chaser at its home resets at its timer (11 s, the lead 4.29 s)");
+    FlightChasers quick = FlightChasersOf({FlightChaserAt(1, 0.0f, 0.0f, 1, 0, 0.05)});
+    Check(ForecastFlight(quick, FlightSelfOf(1.0), FlightTools{}, 0).resetMs[0] == 4286,
+          "flight: a timer that ends first waits for the lead (30 yd at 7 yd/s: 4.29 s)");
+    Check(ForecastFlight(quick, FlightSelfOf(1.0, 7.0f, 1.0f, 3000), FlightTools{}, 0).resetMs[0] == 7286,
+          "flight: a 3 s root delays the lead by 3 s");
+    Check(ForecastFlight(quick, FlightSelfOf(1.0, 0.0f), FlightTools{}, 0).resetMs[0] == FLIGHT_NEVER_MS &&
+              !ForecastFlight(quick, FlightSelfOf(1.0, 0.0f), FlightTools{}, 0).lives,
+          "flight: a bot that cannot move never leads its chaser away and is caught");
+    // Lives against the cost per second over the seconds to the resets
+    FlightChasers one = FlightChasersOf({FlightChaserAt(1, 0.0f, 0.0f, 11, 0, 0.05)});
+    Check(!ForecastFlight(one, FlightSelfOf(0.5), FlightTools{}, 0).lives &&
+              ForecastFlight(one, FlightSelfOf(0.6), FlightTools{}, 0).lives,
+          "flight: 5 % a second for 11 s catches a bot at half health and spares one at 60 %");
+    FlightChasers two =
+        FlightChasersOf({FlightChaserAt(1, 0.0f, 0.0f, 11, 0, 0.02), FlightChaserAt(2, 0.0f, 0.0f, 15, 0, 0.02)});
+    forecast = ForecastFlight(two, FlightSelfOf(1.0), FlightTools{}, 0);
+    Check(std::fabs(forecast.lost - 0.52) < 1e-9 && forecast.nextResetMs == 11000 && forecast.lastResetMs == 15000 &&
+              forecast.chasing == 2,
+          "flight: each chaser costs until its own reset (2 % for 11 s and for 15 s: 52 %)");
+    two.units[1].fightsBot = false;
+    forecast = ForecastFlight(two, FlightSelfOf(1.0), FlightTools{}, 0);
+    Check(forecast.resetMs[1] == 0 && forecast.chasing == 1 && std::fabs(forecast.lost - 0.22) < 1e-9,
+          "flight: a creature that fights someone else counts in no forecast");
+    // The tools' shape (AS12b fills the list)
+    FlightTools tools;
+    tools.tools[tools.count++] = FlightTool{FlightToolKind::Hold, 0, 4000, 0.0f};
+    Check(std::fabs(ForecastFlight(one, FlightSelfOf(1.0), tools, 0).lost - 0.35) < 1e-9,
+          "flight: a 4 s hold takes the chaser out for its length (5 % for 7 of its 11 s)");
+    tools = FlightTools{};
+    tools.tools[tools.count++] = FlightTool{FlightToolKind::Speed, 0, 2000, 1.0f};
+    Check(ForecastFlight(quick, FlightSelfOf(1.0), tools, 0).resetMs[0] == 2286,
+          "flight: a speed tool shortens the lead (twice the speed for 2 s: 28 yd, the rest at 7 yd/s)");
+    tools = FlightTools{};
+    tools.tools[tools.count++] = FlightTool{FlightToolKind::Health, 0, 0, 0.2f};
+    forecast = ForecastFlight(one, FlightSelfOf(0.5), tools, 0);
+    Check(forecast.lives && std::fabs(forecast.healthEnd - 0.15) < 1e-6, "flight: a shield or heal adds its health");
+    Check(FlightTools{}.count == 0, "flight: the tool list starts empty");
+    // The engine's timer by the creature template's minlevel (Creature::GetLeashTimer), as AS2 logged it
+    Check(LeashTimerSeconds(8) == 11 && LeashTimerSeconds(43) == 13 && LeashTimerSeconds(69) == 15 &&
+              LeashTimerSeconds(70) == 16,
+          "flight: the leash timer by the template's minlevel is AS2's 11, 13, 15 and 16 s");
+    Check(std::fabs(FlightCostEstimate(1, Rank::Normal, 0) - 0.0077) < 1e-9 &&
+              std::fabs(FlightCostEstimate(2, Rank::Normal, 1) - 0.0092 * 1.2) < 1e-6,
+          "flight: the estimate is the class's flight rate times the chaser's strength at full health");
+    // The take: the judgement's leave with the forecast in place of the price per class
+    FightAnswer judged;
+    judged.chaserCount = 1;
+    judged.ours = 500;
+    judged.theirs = 2000;
+    judged.stayEnd = -0.5;
+    FlightForecast lives;
+    lives.lives = true;
+    lives.healthEnd = 0.3;
+    FlightForecast caught;
+    caught.healthEnd = -0.1;
+    FightAnswer taken = judged;
+    taken.ours = 2000;
+    FightAnswer player = judged;
+    player.scope = FightScope::Player;
+    FightAnswer better = judged;
+    better.stayEnd = 0.4;
+    Check(TakesFlight(judged, lives) && !TakesFlight(judged, caught) && !TakesFlight(taken, lives) &&
+              !TakesFlight(player, lives) && !TakesFlight(better, lives),
+          "flight: taken only when lost, forecast to live, and keeping more health than staying");
+    // The refused leave's row: stay with rule (a) holding, written once when the state turns true
+    FightAnswer refusedStay = judged;
+    FightAnswer wonStay = taken;
+    FightAnswer leaving = judged;
+    leaving.verdict = FightVerdict::Leave;
+    Check(LeaveRefused(refusedStay) && !LeaveRefused(wonStay) && !LeaveRefused(leaving) && !LeaveRefused(player) &&
+              !LeaveRefused(FightAnswer{}),
+          "flight: a leave is refused when the answer is stay while the units would not be taken");
+    // The ends
+    FlightNow now{false, 1, true, 1000, 30000, 2000};
+    FlightNow dead = now;
+    dead.dead = true;
+    dead.fighting = 0;
+    FlightNow reset = now;
+    reset.fighting = 0;
+    FlightNow caughtNow = now;
+    caughtNow.lives = false;
+    FlightNow bound = now;
+    bound.nowMs = 31000;
+    Check(FlightNext(now) == FlightOutcome::On && FlightNext(dead) == FlightOutcome::Died &&
+              FlightNext(reset) == FlightOutcome::Reset && FlightNext(caughtNow) == FlightOutcome::Caught &&
+              FlightNext(bound) == FlightOutcome::Bound && AllWordsDistinct<FlightOutcome>(),
+          "flight: the ends died, reset, caught and bound, else on");
+    FlightChasers three =
+        FlightChasersOf({FlightChaserAt(1, 0.0f, 0.0f, 11, 0, 0.0), FlightChaserAt(2, 0.0f, 0.0f, 15, 0, 0.0),
+                         FlightChaserAt(3, 0.0f, 0.0f, 20, 0, 0.0)});
+    three.units[2].fightsBot = false;
+    Check(FlightBoundOf(three) == 30000, "flight: the bound is two timers of the longest chaser's (15 s: 30 s)");
+    // The entries
+    FlightChasers chasers = FlightChasersOf({FlightChaserAt(7, 5.0f, 0.0f, 11, 0, 0.01, 2.5f),
+                                             FlightChaserAt(8, 0.0f, 5.0f, 11, 0, 0.01, 30.0f),
+                                             FlightChaserAt(9, 5.0f, 5.0f, 11, 0, 0.01)});
+    chasers.units[1].homeX = 40.0f;
+    chasers.units[2].fightsBot = false;
+    Trail const trail = FlightTrailOf(3, {{-40.0f, 0.0f, 1000}, {-20.0f, 0.0f, 2000}, {0.0f, 0.0f, 3000}});
+    FlightEntries out;
+    FlightEntriesOf(out, chasers, trail, 1, 3, 3000, 4500);
+    bool named = out.count == 5;
+    for (std::size_t i = 0; i < out.count; ++i)
+        named = named && out.entries[i].unitId != 9 && out.entries[i].endsAtMs == 4500;
+    named = named && out.entries[1].x == 40.0f && out.entries[1].range == FLIGHT_HOME_YARDS &&
+            out.entries[3].unitId == 8 && out.entries[3].range == 30.0f && out.entries[4].x == -20.0f &&
+            out.entries[4].kind == FlightKind::Within && out.entries[4].rank == FlightRank::Trail;
+    Check(named, "flight: two chasers' home distances, their strike reaches, then the trail's point");
+    FlightEntriesOf(out, chasers, trail, 1, 4, 3000, 4500);
+    Check(out.count == 4, "flight: no trail entry on another map");
+    FlightEntriesOf(out, chasers, trail, 1, 3, 3000 + TRAIL_AGE_MS + 1000, 4500);
+    Check(out.count == 4, "flight: no trail entry for a point kept too long before the take");
+    FlightEntriesOf(out, chasers, trail, 3, 3, 3000, 4500);
+    Check(out.count == 4, "flight: no trail entry past the trail's oldest point");
+    Check(FlightTrailStep(trail, 0, 1.0f, 1.0f) == 1 && FlightTrailStep(trail, 1, -19.0f, 2.0f) == 2 &&
+              FlightTrailStep(trail, 0, -10.0f, 0.0f) == 0,
+          "flight: the trail's step moves past each point the bot reached, and only those");
+}
+
+FlightChasers FlightChasersRandom(Generator& generator, std::uint32_t nowMs)
+{
+    FlightChasers chasers;
+    chasers.count = static_cast<std::uint8_t>(1 + generator.Next() % 4);
+    for (std::uint8_t i = 0; i < chasers.count; ++i)
+    {
+        FlightChaser chaser =
+            FlightChaserAt(100 + i, generator.Range(-60.0f, 60.0f), generator.Range(-60.0f, 60.0f),
+                           LeashTimerSeconds(static_cast<int>(1 + generator.Next() % 83)),
+                           nowMs - generator.Next() % 20000, generator.Range(0.0f, 0.1f), generator.Range(2.0f, 35.0f));
+        chaser.homeX = generator.Range(-60.0f, 60.0f);
+        chaser.homeY = generator.Range(-60.0f, 60.0f);
+        chaser.fightsBot = generator.Next() % 5 != 0;
+        chasers.units[i] = chaser;
+    }
+    return chasers;
+}
+
+FlightTool FlightToolRandom(Generator& generator, std::uint8_t chasers, bool speed)
+{
+    FlightToolKind kind = static_cast<FlightToolKind>(generator.Next() % 3);
+    if (!speed && kind == FlightToolKind::Speed)
+        kind = FlightToolKind::Hold;
+    float const amount = kind == FlightToolKind::Health ? generator.Range(0.0f, 0.5f) : generator.Range(0.0f, 1.0f);
+    return FlightTool{kind, static_cast<std::uint8_t>(generator.Next() % chasers), generator.Next() % 10000, amount};
+}
+
+FlightTools FlightToolsRandom(Generator& generator, std::uint8_t chasers, bool speed)
+{
+    FlightTools tools;
+    tools.count = static_cast<std::uint8_t>(generator.Next() % 4);
+    for (std::uint8_t i = 0; i < tools.count; ++i)
+        tools.tools[i] = FlightToolRandom(generator, chasers, speed);
+    return tools;
+}
+
+struct FlightBroken
+{
+    int health = 0;
+    int tool = 0;
+    int slow = 0;
+    int beyond = 0;
+    int bound = 0;
+    int ranks = 0;
+};
+
+// AS11a's invariants on 2000 generated flights (seed SEED); the first counterexample of each is printed when `print`
+FlightBroken FlightGenerated(bool print)
+{
+    Generator generator;
+    FlightBroken broken;
+    auto show = [print](int& count, char const* what, int i)
+    {
+        if (print && !count)
+            std::printf("flight %s: counterexample at case %d (seed %u)\n", what, i, SEED);
+        ++count;
+    };
+    for (int i = 0; i < 2000; ++i)
+    {
+        std::uint32_t const nowMs = 100000 + generator.Next() % 100000;
+        FlightChasers chasers = FlightChasersRandom(generator, nowMs);
+        FlightSelf self = FlightSelfOf(generator.Range(0.01f, 1.0f), generator.Range(3.0f, 14.0f));
+        self.x = generator.Range(-60.0f, 60.0f);
+        self.y = generator.Range(-60.0f, 60.0f);
+        if (generator.Next() % 2)
+        {
+            self.slowShare = generator.Range(0.0f, 1.0f);
+            self.slowMs = generator.Next() % 10000;
+        }
+        FlightTools tools = FlightToolsRandom(generator, chasers.count, true);
+        FlightForecast const base = ForecastFlight(chasers, self, tools, nowMs);
+
+        // More health never turns "lives" into "caught"
+        FlightSelf healthier = self;
+        healthier.health += generator.Range(0.0f, 0.5f);
+        if (base.lives && !ForecastFlight(chasers, healthier, tools, nowMs).lives)
+            show(broken.health, "more health", i);
+
+        // A tool never makes a forecast worse
+        FlightTools more = tools;
+        more.tools[more.count++] = FlightToolRandom(generator, chasers.count, true);
+        FlightForecast const helped = ForecastFlight(chasers, self, more, nowMs);
+        bool worse = helped.healthEnd < base.healthEnd - 1e-9 || (base.lives && !helped.lives);
+        for (std::size_t c = 0; c < chasers.count; ++c)
+            worse = worse || helped.resetMs[c] > base.resetMs[c];
+        if (worse)
+            show(broken.tool, "a tool", i);
+
+        // A slow with t seconds left moves no reset by more than t (no speed tool spent under it)
+        FlightTools const plain = FlightToolsRandom(generator, chasers.count, false);
+        FlightSelf const unslowed = FlightSelfOf(self.health, self.speed);
+        FlightSelf const slowed =
+            FlightSelfOf(self.health, self.speed, generator.Range(0.01f, 1.0f), 1 + generator.Next() % 10000);
+        FlightForecast const freeForecast = ForecastFlight(chasers, unslowed, plain, nowMs);
+        FlightForecast const slowForecast = ForecastFlight(chasers, slowed, plain, nowMs);
+        for (std::size_t c = 0; c < chasers.count; ++c)
+            if (slowForecast.resetMs[c] < freeForecast.resetMs[c] ||
+                slowForecast.resetMs[c] - freeForecast.resetMs[c] > slowed.slowMs + 1)
+            {
+                show(broken.slow, "a slow", i);
+                break;
+            }
+
+        // A chaser beyond the radius whose timer has run counts 0 seconds to its reset
+        FlightChasers gone = chasers;
+        FlightChaser& out = gone.units[generator.Next() % gone.count];
+        out.x = out.homeX + generator.Range(30.5f, 60.0f);
+        out.y = out.homeY;
+        out.lastStrikeMs = nowMs - out.timerSeconds * 1000 - generator.Next() % 5000;
+        FlightForecast const goneForecast = ForecastFlight(gone, self, tools, nowMs);
+        if (out.fightsBot && goneForecast.resetMs[&out - &gone.units[0]] != 0)
+            show(broken.beyond, "beyond the radius", i);
+
+        // Every flight ends: at the bound at the latest, for any input
+        std::uint32_t const takeMs = nowMs - generator.Next() % 100000;
+        std::uint32_t const boundMs = FlightBoundOf(chasers);
+        FlightNow const late{generator.Next() % 2 == 0,
+                             static_cast<std::uint8_t>(generator.Next() % 3),
+                             generator.Next() % 2 == 0,
+                             takeMs,
+                             boundMs,
+                             takeMs + boundMs + generator.Next() % 60000};
+        FlightNow const any{generator.Next() % 2 == 0,
+                            static_cast<std::uint8_t>(generator.Next() % 3),
+                            generator.Next() % 2 == 0,
+                            takeMs,
+                            boundMs,
+                            takeMs + generator.Next() % 100000};
+        if (FlightNext(late) == FlightOutcome::On || FlightNext(any) >= FlightOutcome::Count ||
+            boundMs > FLIGHT_BOUND_TIMERS * LeashTimerSeconds(83) * 1000)
+            show(broken.bound, "the bound", i);
+
+        // The entries' ranks; a creature that fights someone else gets none
+        Trail trail;
+        int const kept = static_cast<int>(generator.Next() % 12);
+        for (int k = 0; k < kept; ++k)
+            KeepOnTrail(trail, 0, generator.Range(-80.0f, 80.0f), generator.Range(-80.0f, 80.0f),
+                        nowMs - generator.Next() % 200000);
+        FlightEntries entries;
+        FlightEntriesOf(entries, chasers, trail, static_cast<std::uint8_t>(generator.Next() % 9), 0, nowMs, nowMs);
+        std::size_t fighting = 0;
+        bool named = true;
+        for (std::size_t c = 0; c < chasers.count; ++c)
+            fighting += chasers.units[c].fightsBot ? 1 : 0;
+        for (std::size_t e = 0; e < entries.count; ++e)
+            for (std::size_t c = 0; c < chasers.count; ++c)
+                if (!chasers.units[c].fightsBot && entries.entries[e].unitId == chasers.units[c].guid)
+                    named = false;
+        if (!FlightRanksHold(entries) || entries.count < 2 * fighting || entries.count > 2 * fighting + 1 || !named)
+            show(broken.ranks, "the ranks", i);
+    }
+    return broken;
+}
+
+void TestAs11aGenerated()
+{
+    FlightBroken const broken = FlightGenerated(true);
+    Check(!broken.health, "flight: 2000 generated flights, more health never turns lives into caught");
+    Check(!broken.tool, "flight: 2000 generated flights, a tool never makes a forecast worse");
+    Check(!broken.slow, "flight: 2000 generated flights, a slow with t seconds left moves no reset by more than t");
+    Check(!broken.beyond, "flight: 2000 generated flights, a chaser beyond the radius whose timer has run resets now");
+    Check(!broken.bound, "flight: 2000 generated flights, every flight ends at its bound at the latest");
+    Check(!broken.ranks, "flight: 2000 generated flights, the entries keep AS.26's ranks and skip other fights");
+}
+
+// PLAN AS11a's three wrong rules: each must fail its named case (and the slow and the ranks their generated ones)
+void TestAs11aMutants()
+{
+    flightMutant = FlightMutant::SlowForEver;
+    Check(!FlightSlowCase() && FlightGenerated(false).slow, "mutant: a slow counted for ever fails its cases");
+    flightMutant = FlightMutant::TimerFromBlow;
+    Check(!FlightTimerCase(), "mutant: the timer counted from the chaser's own blow fails its case");
+    flightMutant = FlightMutant::ReachAboveHome;
+    Check(!FlightRankCase() && FlightGenerated(false).ranks,
+          "mutant: the strike reach ranked above the home distance fails its cases");
+    flightMutant = FlightMutant::None;
+}
+
+// The replay's other cost source, the one not taken: the health share lost since the take over its seconds (0 at the
+// take, when nothing is seen yet)
+double FlightCostSeen(double lostShare, std::uint32_t sinceTakeMs)
+{
+    return sinceTakeMs ? std::max(0.0, lostShare) * 1000.0 / sinceTakeMs : 0.0;
+}
+
+// AS11a step 4: AS2's measured chases through the forecast, the cost per second by the estimate and by the loss seen
+// (the measure: scratchpad/awareness-2/AS11a-record.md). Prints the totals; the table per cell goes to `tableFile`
+void TestAs11aReplay(char const* file, char const* tableFile)
+{
+    std::ifstream in(file);
+    std::string line;
+    if (!in || !std::getline(in, line))
+    {
+        std::printf("AS11a replay: no data (%s)\n", file);
+        Check(false, "flight replay: tests/data/as-chase-cases.tsv is read");
+        return;
+    }
+    std::vector<std::string> const head = Cells(line, '\t');
+    char const* const names[] = {"case",   "arm",       "tool",   "class", "minlevel", "chasers", "hp_start",
+                                 "hp_max", "speed_bot", "walked", "end",   "end_ms",   "blows"};
+    std::array<int, 13> col{};
+    bool header = true;
+    for (std::size_t i = 0; i < col.size(); ++i)
+        header = header && (col[i] = ColumnOf(head, names[i])) >= 0;
+    Check(header, "flight replay: the header names its columns");
+    if (!header)
+        return;
+    enum Column
+    {
+        Case,
+        Arm,
+        Tool,
+        Class,
+        MinLevel,
+        ChaserCount,
+        HpStart,
+        HpMax,
+        SpeedBot,
+        Walked,
+        End,
+        EndMs,
+        Blows
+    };
+    struct Cell
+    {
+        int scored = 0, deadline = 0, path = 0;
+        std::array<int, 2> agree{}, falseCatch{}, miss{};
+        std::vector<double> forecastS, measuredS;
+    };
+    std::map<std::string, Cell> cells;
+    std::map<std::string, Cell> arms;
+    int rows = 0;
+    while (std::getline(in, line))
+    {
+        std::vector<std::string> const cell = Cells(line, '\t');
+        if (cell.size() != head.size())
+            continue;
+        ++rows;
+        auto const at = [&](Column c) { return cell[col[c]]; };
+        Cell& row = cells[at(Case)];
+        Cell& arm = arms[at(Arm)];
+        if (std::atof(at(Walked).c_str()) < 5.0)
+        {
+            ++row.path;
+            ++arm.path;
+            continue;
+        }
+        std::string const end = at(End);
+        if (end != "reset" && end != "died")
+        {
+            ++row.deadline;
+            ++arm.deadline;
+            continue;
+        }
+        int const chaserCount = std::max(1, std::atoi(at(ChaserCount).c_str()));
+        double const hpMax = std::atof(at(HpMax).c_str());
+        double const hpStart = std::atof(at(HpStart).c_str());
+        float const speed = static_cast<float>(std::atof(at(SpeedBot).c_str()));
+        float const walked = static_cast<float>(std::atof(at(Walked).c_str()));
+        std::uint32_t const endMs = static_cast<std::uint32_t>(std::atol(at(EndMs).c_str()));
+        std::uint32_t const timer = LeashTimerSeconds(std::atoi(at(MinLevel).c_str()));
+        double const estimate =
+            FlightCostEstimate(static_cast<std::uint8_t>(std::atoi(at(Class).c_str())), Rank::Normal, 0);
+        // The moments: the take, then each blow before the end with the health after it
+        std::vector<std::pair<std::uint32_t, double>> moments{{0, hpStart}};
+        if (at(Blows) != "-")
+            for (std::string const& blow : Cells(at(Blows), ','))
+            {
+                std::size_t const colon = blow.find(':');
+                std::uint32_t const ms = static_cast<std::uint32_t>(std::atol(blow.substr(0, colon).c_str()));
+                if (ms < endMs)
+                    moments.emplace_back(ms, std::atof(blow.substr(colon + 1).c_str()));
+            }
+        bool const died = end == "died";
+        for (int source = 0; source < 2; ++source)
+        {
+            bool caught = false;
+            for (auto const& [ms, hp] : moments)
+            {
+                double const seen = FlightCostSeen((hpStart - hp) / hpMax, ms) / chaserCount;
+                float const away = std::min(speed * static_cast<float>(ms) / 1000.0f, walked);
+                FlightChasers chasers;
+                for (int c = 0; c < chaserCount && c < static_cast<int>(FIGHT_UNITS_MAX); ++c)
+                    chasers.units[chasers.count++] = FlightChaserAt(static_cast<std::uint64_t>(c + 1), away, 0.0f,
+                                                                    timer, 0, source ? seen : estimate);
+                FlightTools tools;
+                if (at(Tool) == "root" && ms < 4000)
+                    tools.tools[tools.count++] = FlightTool{FlightToolKind::Hold, 0, 4000 - ms, 0.0f};
+                caught = caught || !ForecastFlight(chasers, FlightSelfOf(hp / hpMax, speed), tools, ms).lives;
+            }
+            for (Cell* c : {&row, &arm})
+            {
+                if (caught == died)
+                    ++c->agree[source];
+                else if (caught)
+                    ++c->falseCatch[source];
+                else
+                    ++c->miss[source];
+            }
+        }
+        ++row.scored;
+        ++arm.scored;
+        if (!died)
+        {
+            FlightChasers chasers = FlightChasersOf({FlightChaserAt(1, 0.0f, 0.0f, timer, 0, 0.0)});
+            double const forecastS =
+                ForecastFlight(chasers, FlightSelfOf(1.0, speed), FlightTools{}, 0).lastResetMs / 1000.0;
+            for (Cell* c : {&row, &arm})
+            {
+                c->forecastS.push_back(forecastS);
+                c->measuredS.push_back(endMs / 1000.0);
+            }
+        }
+    }
+    auto median = [](std::vector<double> values)
+    {
+        if (values.empty())
+            return -1.0;
+        std::sort(values.begin(), values.end());
+        return values[(values.size() - 1) / 2];
+    };
+    Cell all;
+    for (auto const& [name, c] : arms)
+    {
+        all.scored += c.scored;
+        all.deadline += c.deadline;
+        all.path += c.path;
+        for (int source = 0; source < 2; ++source)
+        {
+            all.agree[source] += c.agree[source];
+            all.falseCatch[source] += c.falseCatch[source];
+            all.miss[source] += c.miss[source];
+        }
+        all.forecastS.insert(all.forecastS.end(), c.forecastS.begin(), c.forecastS.end());
+        all.measuredS.insert(all.measuredS.end(), c.measuredS.begin(), c.measuredS.end());
+    }
+    arms["all"] = all;
+    auto rowText = [&](std::string const& name, Cell const& c)
+    {
+        char text[200];
+        std::snprintf(text, sizeof(text), "%-26s %3d %3d %3d | %3d %3d %3d | %3d %3d %3d | %5.1f %5.1f\n", name.c_str(),
+                      c.scored, c.deadline, c.path, c.agree[0], c.falseCatch[0], c.miss[0], c.agree[1], c.falseCatch[1],
+                      c.miss[1], median(c.forecastS), median(c.measuredS));
+        return std::string(text);
+    };
+    std::string const title =
+        "cell                       scored deadline path | estimate agree falsecatch miss | "
+        "seen agree falsecatch miss | reset s forecast measured (medians)\n";
+    if (tableFile)
+    {
+        std::ofstream table(tableFile);
+        table << title;
+        for (auto const& [name, c] : cells)
+            table << rowText(name, c);
+        for (auto const& [name, c] : arms)
+            table << rowText("arm " + name, c);
+    }
+    std::fputs(title.c_str(), stdout);
+    for (auto const& [name, c] : arms)
+        std::fputs(rowText("AS11a replay arm " + name, c).c_str(), stdout);
+    Check(rows == 342, "flight replay: AS2's 342 bots are read");
+}
+
+// AS12a (AS.28): the flight's gate by kind and purpose. Every attack kind is refused in every moment of a flight, with
+// every purpose, scope, cast time and target; outside a flight every row passes
+void TestAs12aAttacksRefused()
+{
+    using spec::Kind;
+    constexpr std::array<Kind, 14> attacks = {
+        Kind::Opener, Kind::Builder, Kind::Spender,   Kind::Filler,   Kind::Aoe,     Kind::Taunt,   Kind::Pet,
+        Kind::Proc,   Kind::Dispel,  Kind::Interrupt, Kind::Cooldown, Kind::Recover, Kind::Renewal, Kind::Form};
+    constexpr std::array<spec::Purpose, 3> purposes = {spec::Purpose::Close, spec::Purpose::Escape,
+                                                       spec::Purpose::Free};
+    constexpr std::array<spec::HealScope, 3> scopes = {spec::HealScope::One, spec::HealScope::Group,
+                                                       spec::HealScope::GroupHard};
+    bool attackRefused = true;
+    bool outsidePasses = true;
+    std::size_t toolKinds = 0;
+    for (std::size_t k = 0; k < spec::KIND_COUNT; ++k)
+    {
+        Kind const kind = static_cast<Kind>(k);
+        bool const attack = std::find(attacks.begin(), attacks.end(), kind) != attacks.end();
+        bool anyPass = false;
+        for (spec::Purpose const purpose : purposes)
+            for (spec::HealScope const scope : scopes)
+                for (bool const castTime : {false, true})
+                    for (bool const healsBot : {false, true})
+                    {
+                        FlightGateRow const row{kind, purpose, scope, castTime};
+                        outsidePasses = outsidePasses && FlightRowPasses(FleeMoments{}, row, healsBot);
+                        for (bool const inReach : {false, true})
+                            for (bool const held : {false, true})
+                            {
+                                bool const passes = FlightRowPasses(FleeMoments{true, inReach, held}, row, healsBot);
+                                anyPass = anyPass || passes;
+                                attackRefused = attackRefused && !(attack && passes);
+                            }
+                    }
+        toolKinds += anyPass;
+    }
+    Check(attackRefused,
+          "flight gate: no attack, taunt, pet, proc, dispel, interrupt, cooldown, recover, renewal or "
+          "form row passes during a flight");
+    Check(outsidePasses, "flight gate: outside a flight every row passes (the gate is a no-op)");
+    Check(toolKinds == 4, "flight gate: exactly four kinds can pass: defensive, control, move tool, heal");
+}
+
+// AS12a: the four purposes of AS.28 by name: survive, get away, hinder, get free; each instant only
+void TestAs12aPurposes()
+{
+    using spec::Kind;
+    using spec::Purpose;
+    FleeMoments const fleeing{true, false, false};
+    FleeMoments const inReach{true, true, false};
+    FleeMoments const held{true, false, true};
+    FlightGateRow const defensive{Kind::Defensive, Purpose::Close, spec::HealScope::One, false};
+    FlightGateRow const control{Kind::Control, Purpose::Close, spec::HealScope::One, false};
+    FlightGateRow const escape{Kind::MoveTool, Purpose::Escape, spec::HealScope::One, false};
+    FlightGateRow const closer{Kind::MoveTool, Purpose::Close, spec::HealScope::One, false};
+    FlightGateRow const getFree{Kind::MoveTool, Purpose::Free, spec::HealScope::One, false};
+    FlightGateRow const healOne{Kind::Heal, Purpose::Close, spec::HealScope::One, false};
+    FlightGateRow const healGroup{Kind::Heal, Purpose::Close, spec::HealScope::Group, false};
+    FlightGateRow const healHard{Kind::Heal, Purpose::Close, spec::HealScope::GroupHard, false};
+
+    Check(FlightRowPasses(fleeing, defensive, false) && FlightRowPasses(inReach, defensive, false),
+          "flight gate: survive: an instant defensive passes (its own health rule decides when)");
+    FlightGateRow slowDefensive = defensive;
+    slowDefensive.castTime = true;
+    Check(!FlightRowPasses(fleeing, slowDefensive, false), "flight gate: a defensive with a cast time is refused");
+    Check(FlightRowPasses(fleeing, escape, false) && FlightRowPasses(inReach, escape, false),
+          "flight gate: get away: an instant move tool of purpose Escape passes");
+    Check(!FlightRowPasses(fleeing, closer, false) && !FlightRowPasses(inReach, closer, false) &&
+              !FlightRowPasses(held, closer, false),
+          "flight gate: a gap closer (move tool of purpose Close) is refused");
+    Check(FlightRowPasses(fleeing, control, false) && FlightRowPasses(inReach, control, false),
+          "flight gate: hinder: an instant control row passes");
+    FlightGateRow slowControl = control;
+    slowControl.castTime = true;
+    Check(!FlightRowPasses(inReach, slowControl, false), "flight gate: a control row with a cast time is refused");
+    Check(!FlightRowPasses(fleeing, getFree, false) && !FlightRowPasses(inReach, getFree, false) &&
+              FlightRowPasses(held, getFree, false) && FlightRowPasses(FleeMoments{true, true, true}, getFree, false),
+          "flight gate: get free: a move tool of purpose Free passes only while the bot is held");
+    FlightGateRow slowFree = getFree;
+    slowFree.castTime = true;
+    Check(!FlightRowPasses(held, slowFree, false), "flight gate: a get-free tool with a cast time is refused");
+    Check(FlightRowPasses(fleeing, healOne, true) && !FlightRowPasses(fleeing, healOne, false),
+          "flight gate: survive: an instant heal of one passes only when its target is the bot itself");
+    Check(!FlightRowPasses(fleeing, healGroup, true) && !FlightRowPasses(fleeing, healHard, true),
+          "flight gate: a group heal is refused even with the bot as its target");
+    FlightGateRow slowHeal = healOne;
+    slowHeal.castTime = true;
+    Check(!FlightRowPasses(fleeing, slowHeal, true), "flight gate: a heal with a cast time is refused");
+}
+
+// AS12a: an action's name with several rows passes only when every row does; a name without a row is refused
+void TestAs12aNames()
+{
+    using spec::Kind;
+    using spec::Purpose;
+    FleeMoments const fleeing{true, false, false};
+    FlightGateRow const escape{Kind::MoveTool, Purpose::Escape, spec::HealScope::One, false};
+    FlightGateRow const closer{Kind::MoveTool, Purpose::Close, spec::HealScope::One, false};
+    FlightGateRow const defensive{Kind::Defensive, Purpose::Close, spec::HealScope::One, false};
+    FlightGateRow const heal{Kind::Heal, Purpose::Close, spec::HealScope::One, false};
+    std::array<FlightGateRow, 2> const dash = {escape, closer};
+    std::array<FlightGateRow, 2> const twoEscapes = {escape, escape};
+    std::array<FlightGateRow, 2> const shieldAndHeal = {defensive, heal};
+
+    Check(!FlightNamePasses(fleeing, {}, false) && FlightNamePasses(FleeMoments{}, {}, false),
+          "flight gate: an action without a row is refused during a flight and passes outside one");
+    Check(FlightNamePasses(fleeing, dash, false) && FlightNamePasses(FleeMoments{}, dash, false),
+          "flight gate: a name that is an escape in one row and a gap closer in another passes (AS.36)");
+    Check(FlightNamePasses(fleeing, twoEscapes, false), "flight gate: a name whose rows all pass passes");
+    std::array<FlightGateRow, 1> const healOnly = {heal};
+    Check(FlightNamePasses(fleeing, shieldAndHeal, false) && FlightNamePasses(fleeing, shieldAndHeal, true),
+          "flight gate: a name with a defensive and a heal row passes by its defensive (AS.36)");
+    Check(!FlightNamePasses(fleeing, healOnly, false) && FlightNamePasses(fleeing, healOnly, true),
+          "flight gate: a name with a heal row passes only with the bot as the heal's target");
+}
+
+// AS12b (AS.36, tentative): a name passes when one of its rows passes and none of its rows is an attack kind
+void TestAs12bNames()
+{
+    using spec::Kind;
+    using spec::Purpose;
+    FleeMoments const fleeing{true, true, false};
+    FleeMoments const held{true, true, true};
+    FlightGateRow const escape{Kind::MoveTool, Purpose::Escape, spec::HealScope::One, false};
+    FlightGateRow const closer{Kind::MoveTool, Purpose::Close, spec::HealScope::One, false};
+    FlightGateRow const getFree{Kind::MoveTool, Purpose::Free, spec::HealScope::One, false};
+    FlightGateRow const dispel{Kind::Dispel, Purpose::Close, spec::HealScope::One, false};
+    FlightGateRow const control{Kind::Control, Purpose::Close, spec::HealScope::One, false};
+    FlightGateRow const recover{Kind::Recover, Purpose::Close, spec::HealScope::One, false};
+    std::array<FlightGateRow, 2> const charge = {closer, closer};
+    std::array<FlightGateRow, 2> const freedom = {dispel, getFree};
+    std::array<FlightGateRow, 2> const thunderstorm = {escape, recover};
+    std::array<FlightGateRow, 2> const hamstring = {control, control};
+
+    Check(!FlightNamePasses(fleeing, charge, false), "flight gate: a pure gap closer is refused (no row passes)");
+    Check(FlightNamePasses(held, freedom, false) && !FlightNamePasses(fleeing, freedom, false),
+          "flight gate: a dispel and a get-free row of one name pass while held, not before");
+    Check(FlightNamePasses(fleeing, thunderstorm, false), "flight gate: an escape with a mana row passes");
+    Check(FlightNamePasses(fleeing, hamstring, false), "flight gate: a hinder with two control rows passes");
+    for (Kind const attack : {Kind::Builder, Kind::Spender, Kind::Filler, Kind::Opener, Kind::Aoe, Kind::Proc,
+                              Kind::Cooldown, Kind::Taunt, Kind::Pet, Kind::Interrupt})
+    {
+        std::array<FlightGateRow, 2> const shared = {
+            escape, FlightGateRow{attack, Purpose::Close, spec::HealScope::One, false}};
+        Check(FlightAttackKind(attack) && !FlightNamePasses(held, shared, true),
+              "flight gate: a name with an attack row is refused, whatever its other rows");
+    }
+    for (Kind const other : {Kind::Defensive, Kind::Dispel, Kind::MoveTool, Kind::Heal, Kind::Form, Kind::Renewal,
+                             Kind::Recover, Kind::Control})
+        Check(!FlightAttackKind(other), "flight gate: the survive, move, hinder and upkeep kinds are no attack");
+}
+
+// AS12b (AS.27, AS.36 tentative): the forecast counts a ready tool as used now. Any hostile spell on a chaser restarts
+// its timer at the cast (Unit::AtTargetAttacked); a stun, fear or disorient also pauses it for its length
+// (Creature::Update extends the leash while UNIT_STATE_LOST_CONTROL); a root does not pause it
+void TestAs12bTools()
+{
+    std::uint32_t const nowMs = 5000;
+    // Struck at 0, 11 s timer: 6 s left at 5 s; the lead (30 yd at 7 yd/s) is shorter
+    FlightChasers const one = FlightChasersOf({FlightChaserAt(1, 0.0f, 0.0f, 11, 0, 0.05)});
+    FlightForecast const bare = ForecastFlight(one, FlightSelfOf(1.0), FlightTools{}, nowMs);
+    Check(bare.resetMs[0] == 6000 && std::fabs(bare.lost - 0.30) < 1e-9, "flight tools: the case without a tool");
+    FlightTools root;
+    AddFlightTool(root, FlightTool{FlightToolKind::Hold, 0, 4000, 0.0f, true, false});
+    FlightForecast const rooted = ForecastFlight(one, FlightSelfOf(1.0), root, nowMs);
+    Check(rooted.resetMs[0] == 11000 && std::fabs(rooted.lost - 0.35) < 1e-9,
+          "flight tools: a root restarts the timer at the cast and holds the chaser for its length, no pause");
+    FlightTools stun;
+    AddFlightTool(stun, FlightTool{FlightToolKind::Hold, 0, 4000, 0.0f, true, true});
+    FlightForecast const stunned = ForecastFlight(one, FlightSelfOf(1.0), stun, nowMs);
+    Check(stunned.resetMs[0] == 15000 && std::fabs(stunned.lost - 0.55) < 1e-9,
+          "flight tools: a stun restarts the timer and pauses it for its length (11 s + 4 s, 4 s held)");
+    FlightTools snare;
+    AddFlightTool(snare, FlightTool{FlightToolKind::Strike, 0, 0, 0.0f, true, false});
+    FlightForecast const snared = ForecastFlight(one, FlightSelfOf(1.0), snare, nowMs);
+    Check(snared.resetMs[0] == 11000 && std::fabs(snared.lost - 0.55) < 1e-9,
+          "flight tools: a hostile spell that holds nothing (a snare) still restarts the timer");
+    Check(snared.lost > bare.lost, "flight tools: a strike can make the forecast worse, as the engine does");
+    FlightTools other;
+    AddFlightTool(other, FlightTool{FlightToolKind::Hold, 1, 4000, 0.0f, true, true});
+    Check(ForecastFlight(one, FlightSelfOf(1.0), other, nowMs).resetMs[0] == bare.resetMs[0],
+          "flight tools: a tool on another chaser leaves this one's reset");
+    FlightTools kept;
+    AddFlightTool(kept, FlightTool{FlightToolKind::Hold, 0, 4000, 0.0f});
+    Check(ForecastFlight(one, FlightSelfOf(1.0), kept, nowMs).resetMs[0] == bare.resetMs[0],
+          "flight tools: a hold already cast (no strike) keeps the chaser's timer: AS11a's replay unchanged");
+    // A get-free tool ends the slow on the bot now
+    FlightChasers const far = FlightChasersOf({FlightChaserAt(1, 0.0f, 0.0f, 1, 0, 0.01)});
+    FlightTools freeing;
+    AddFlightTool(freeing, FlightTool{FlightToolKind::Free, 0, 0, 0.0f});
+    std::uint32_t const slowed = ForecastFlight(far, FlightSelfOf(1.0, 7.0f, 0.5f, 10000), FlightTools{}, 0).resetMs[0];
+    std::uint32_t const freed = ForecastFlight(far, FlightSelfOf(1.0, 7.0f, 0.5f, 10000), freeing, 0).resetMs[0];
+    Check(freed < slowed && freed == ForecastFlight(far, FlightSelfOf(1.0), FlightTools{}, 0).resetMs[0],
+          "flight tools: a get-free tool ends the slow at once (the lead as unslowed)");
+    // A speed tool never lengthens the lead
+    FlightTools speed;
+    AddFlightTool(speed, FlightTool{FlightToolKind::Speed, 0, 3000, 0.4f});
+    Check(ForecastFlight(far, FlightSelfOf(1.0), speed, 0).resetMs[0] <
+              ForecastFlight(far, FlightSelfOf(1.0), FlightTools{}, 0).resetMs[0],
+          "flight tools: a speed tool shortens the lead of a chaser reached at the bot's pace");
+    FlightTools heal;
+    AddFlightTool(heal, FlightTool{FlightToolKind::Health, 0, 0, 0.25f});
+    Check(std::fabs(ForecastFlight(one, FlightSelfOf(0.5), heal, nowMs).healthEnd - (0.75 - bare.lost)) < 1e-9,
+          "flight tools: a heal adds its share to the health at the end");
+    FlightTools full;
+    for (std::size_t i = 0; i < FLIGHT_TOOLS_MAX; ++i)
+        AddFlightTool(full, FlightTool{FlightToolKind::Health, 0, 0, 0.01f});
+    Check(!AddFlightTool(full, FlightTool{}) && full.count == FLIGHT_TOOLS_MAX,
+          "flight tools: the list holds FLIGHT_TOOLS_MAX tools, the next is refused");
+}
+
+// AS13 (AS.29, INTERFACE.md §19.4): the careful stretch after a flight and the one danger in it. A flight of a
+// generated sequence: its take and its end (time, map, place), how it ended, whether the layer found no ground at its
+// last step, whether the bot rose before its take, and the danger AfterFlight raised at its end
+struct As13Flight
+{
+    StretchAt take;
+    StretchAt end;
+    FlightOutcome outcome = FlightOutcome::Reset;
+    bool noGround = false;
+    bool rise = false;
+    DangerCause raised = DangerCause::None;
+};
+
+StretchAt As13At(std::uint32_t seconds, float x, float y = 0.0f, std::uint32_t mapId = 0)
+{
+    return StretchAt{seconds * 1000, mapId, x, y};
+}
+
+// The reference, written apart from the rule: a stretch is a survived flight's end (not died, ground found), at its
+// take's place, for ROW_SECONDS from its end, within ROW_YARDS, on its map; a rise closes it
+bool As13Opens(As13Flight const& flight) { return flight.outcome != FlightOutcome::Died && !flight.noGround; }
+
+bool As13Within(StretchAt const& from, std::uint32_t fromMs, StretchAt const& at)
+{
+    return from.mapId == at.mapId && at.nowMs - fromMs < ROW_SECONDS * 1000 &&
+           std::hypot(from.x - at.x, from.y - at.y) <= ROW_YARDS;
+}
+
+// Whether flight k's take lies in the stretch of the newest survived flight before it, with no rise since
+bool As13InEffect(std::vector<As13Flight> const& flights, std::size_t k)
+{
+    for (std::size_t j = k; j-- > 0;)
+    {
+        if (flights[j + 1].rise)
+            return false;
+        if (As13Opens(flights[j]))
+            return As13Within(flights[j].take, flights[j].end.nowMs, flights[k].take);
+    }
+    return false;
+}
+
+As13Flight As13Run(FlightStretch& stretch, As13Flight flight)
+{
+    if (flight.rise)
+        StretchAtRise(stretch);
+    flight.raised = AfterFlight(stretch, FlightSeen{flight.take, flight.end, flight.outcome, flight.noGround});
+    return flight;
+}
+
+void TestAs13Named()
+{
+    Check(AllWordsDistinct<DangerCause>() && !std::strcmp(Word(DangerCause::FledTwice), "fled_twice") &&
+              !std::strcmp(Word(DangerCause::NoTarget), "no_target") &&
+              !std::strcmp(Word(DangerCause::WaitOut), "wait_out"),
+          "danger: every cause has its word (no_target, wait_out, fled_twice)");
+    FlightStretch stretch;
+    As13Flight first{As13At(0, 0.0f), As13At(10, 30.0f), FlightOutcome::Reset};
+    first = As13Run(stretch, first);
+    Check(first.raised == DangerCause::None && stretch.open && stretch.startMs == 10000 && stretch.x == 0.0f &&
+              DangerAt(stretch, As13At(11, 30.0f)) == DangerCause::None,
+          "danger: the first flight raises none; its reset opens the stretch at the take's place from its end");
+    As13Flight second{As13At(60, 10.0f), As13At(80, 50.0f), FlightOutcome::Caught};
+    second = As13Run(stretch, second);
+    Check(second.raised == DangerCause::FledTwice && DangerAt(stretch, As13At(81, 50.0f)) == DangerCause::FledTwice &&
+              DangerAt(stretch, As13At(81, 50.0f, 0.0f, 1)) == DangerCause::None &&
+              DangerAt(stretch, As13At(81, 95.0f)) == DangerCause::None &&
+              DangerAt(stretch, As13At(80 + ROW_SECONDS, 50.0f)) == DangerCause::None &&
+              DangerAt(stretch, As13At(80 + ROW_SECONDS - 1, 50.0f + ROW_YARDS)) == DangerCause::FledTwice,
+          "danger: a second flight within the stretch raises fled_twice, kept at the bot's place at its end until "
+          "the bot leaves 40 yd or 300 s pass");
+    As13Flight third{As13At(100, 5.0f), As13At(110, 40.0f), FlightOutcome::Bound};
+    third = As13Run(stretch, third);
+    Check(third.raised == DangerCause::None && stretch.startMs == 110000 &&
+              DangerAt(stretch, As13At(111, 40.0f)) == DangerCause::FledTwice,
+          "danger: a third flight in the same stretch raises none (once per stretch); the danger stays");
+
+    FlightStretch died;
+    As13Run(died, As13Flight{As13At(0, 0.0f), As13At(10, 20.0f), FlightOutcome::Died});
+    As13Flight afterDeath = As13Run(died, As13Flight{As13At(20, 0.0f), As13At(30, 20.0f), FlightOutcome::Reset});
+    Check(afterDeath.raised == DangerCause::None, "danger: a flight that ends in death opens no stretch");
+
+    FlightStretch noGround;
+    As13Run(noGround, As13Flight{As13At(0, 0.0f), As13At(22, 0.0f), FlightOutcome::Bound, true});
+    As13Flight again = As13Run(noGround, As13Flight{As13At(27, 0.0f), As13At(49, 0.0f), FlightOutcome::Bound, true});
+    Check(!noGround.open && again.raised == DangerCause::None,
+          "danger: a flight whose layer found no ground opens no stretch, so the engine rule's next take raises none");
+
+    FlightStretch rose;
+    As13Run(rose, As13Flight{As13At(0, 0.0f), As13At(10, 20.0f), FlightOutcome::Reset});
+    As13Flight afterRise{As13At(60, 0.0f), As13At(70, 20.0f), FlightOutcome::Reset};
+    afterRise.rise = true;
+    afterRise = As13Run(rose, afterRise);
+    Check(afterRise.raised == DangerCause::None && rose.open,
+          "danger: a rise closes the flight's stretch: the next flight is a first one");
+
+    FlightStretch late;
+    As13Run(late, As13Flight{As13At(0, 0.0f), As13At(10, 20.0f), FlightOutcome::Reset});
+    As13Flight out = As13Run(late, As13Flight{As13At(10 + ROW_SECONDS, 0.0f), As13At(320, 20.0f)});
+    As13Flight far = As13Run(late, As13Flight{As13At(330, ROW_YARDS + 1.0f), As13At(340, 60.0f)});
+    As13Flight in = As13Run(late, As13Flight{As13At(350, ROW_YARDS + 5.0f), As13At(360, 60.0f)});
+    Check(out.raised == DangerCause::None && far.raised == DangerCause::None && in.raised == DangerCause::FledTwice,
+          "danger: a flight after 300 s or beyond 40 yd is a first one; a new stretch raises once again");
+
+    // ASL1 (order-one-flight): the flight ended 58 yd from its take; the look again holds there, not the place's rule
+    FlightStretch back;
+    As13Run(back, As13Flight{As13At(0, 0.0f), As13At(12, 58.0f), FlightOutcome::Reset});
+    FlightStretch none;
+    As13Run(none, As13Flight{As13At(0, 0.0f), As13At(12, 20.0f), FlightOutcome::Died});
+    Check(AfterSurvivedFlight(back, As13At(15, 45.0f)) && !InFlightStretch(back, As13At(15, 45.0f)) &&
+              AfterSurvivedFlight(back, As13At(11 + ROW_SECONDS, 90.0f)) &&
+              !AfterSurvivedFlight(back, As13At(12 + ROW_SECONDS, 0.0f)) &&
+              !AfterSurvivedFlight(back, As13At(15, 0.0f, 0.0f, 1)) && !AfterSurvivedFlight(none, As13At(15, 0.0f)),
+          "relook: after a survived flight wherever the bot stands (45 and 90 yd from the take), until 300 s pass, "
+          "on its map; a flight that ends in death is none");
+}
+
+// Generated sequences of flights against the reference; `show` prints the first broken flight
+int As13Generated(bool show)
+{
+    Generator generator;
+    int broken = 0;
+    for (int sequence = 0; sequence < 400; ++sequence)
+    {
+        FlightStretch stretch;
+        std::vector<As13Flight> flights;
+        std::uint32_t seconds = 0;
+        for (int i = 0; i < 12; ++i)
+        {
+            As13Flight flight;
+            seconds += 1 + generator.Next() % 200;
+            std::uint32_t const mapId = generator.Next() % 10 ? 0 : 1;
+            flight.take = As13At(seconds, generator.Range(0.0f, 80.0f), generator.Range(0.0f, 30.0f), mapId);
+            seconds += 2 + generator.Next() % 30;
+            flight.end = As13At(seconds, generator.Range(0.0f, 120.0f), generator.Range(0.0f, 30.0f), mapId);
+            flight.outcome = static_cast<FlightOutcome>(1 + generator.Next() % 4);
+            flight.noGround = generator.Next() % 10 == 0;
+            flight.rise = i && generator.Next() % 20 == 0;
+            flights.push_back(As13Run(stretch, flight));
+            std::size_t const k = flights.size() - 1;
+            // The episode: the flights since the newest take outside every stretch; one raise at most in it
+            bool raisedBefore = false;
+            for (std::size_t j = k; j-- > 0 && As13InEffect(flights, j + 1);)
+                raisedBefore = raisedBefore || flights[j].raised != DangerCause::None;
+            bool const inEffect = As13InEffect(flights, k);
+            DangerCause const expected = inEffect && !raisedBefore ? DangerCause::FledTwice : DangerCause::None;
+            bool ok = flights[k].raised == expected && (k || flights[k].raised == DangerCause::None);
+            ok = ok && (!As13Opens(flight) || (stretch.open && stretch.startMs == flight.end.nowMs &&
+                                               stretch.x == flight.take.x && stretch.y == flight.take.y));
+            // The read: the newest raise of this episode, at the bot's place at that flight's end, for 300 s
+            StretchAt const probe = As13At(seconds + generator.Next() % 400, generator.Range(0.0f, 120.0f),
+                                           generator.Range(0.0f, 30.0f), mapId);
+            DangerCause kept = DangerCause::None;
+            for (std::size_t j = k + 1; j-- > 0;)
+            {
+                if (flights[j].raised != DangerCause::None)
+                {
+                    kept =
+                        As13Within(flights[j].end, flights[j].end.nowMs, probe) ? flights[j].raised : DangerCause::None;
+                    break;
+                }
+                if (!As13InEffect(flights, j))
+                    break;
+            }
+            ok = ok && DangerAt(stretch, probe) == kept;
+            if (!ok)
+            {
+                if (show && !broken)
+                    std::printf("  as13 sequence %d flight %zu: raised %s expected %s, read %s kept %s\n", sequence, k,
+                                Word(flights[k].raised), Word(expected), Word(DangerAt(stretch, probe)), Word(kept));
+                ++broken;
+            }
+        }
+    }
+    return broken;
+}
+
+void TestAs13Generated()
+{
+    Check(!As13Generated(true),
+          "danger: 400 generated sequences of 12 flights: none on a first flight, one on a "
+          "second within the stretch, none again while it lasts, kept for its place and time");
+}
+
+// PLAN AS13's two wrong rules: danger on the first flight, danger at every flight; each must fail
+void TestAs13Mutants()
+{
+    flightMutant = FlightMutant::DangerFirstFlight;
+    FlightStretch first;
+    bool const firstFails =
+        As13Run(first, As13Flight{As13At(0, 0.0f), As13At(10, 20.0f)}).raised != DangerCause::None &&
+        As13Generated(false) > 0;
+    flightMutant = FlightMutant::DangerEveryFlight;
+    FlightStretch every;
+    As13Run(every, As13Flight{As13At(0, 0.0f), As13At(10, 20.0f)});
+    As13Run(every, As13Flight{As13At(20, 0.0f), As13At(30, 20.0f)});
+    bool const everyFails =
+        As13Run(every, As13Flight{As13At(40, 0.0f), As13At(50, 20.0f)}).raised != DangerCause::None &&
+        As13Generated(false) > 0;
+    flightMutant = FlightMutant::None;
+    Check(firstFails, "mutant: danger on the first flight fails its cases");
+    Check(everyFails, "mutant: danger at every flight fails its cases");
+}
+
+// AS13 (AS.37): an order's danger. wait_out and no_target at every such failure, in a careful stretch or not, one
+// event per order keyed by its start stamp; a fled_twice raised while the order ran is its event; ids 1, 2, 3
+void TestAs13OrderNamed()
+{
+    Check(static_cast<int>(DangerCause::NoTarget) == 1 && static_cast<int>(DangerCause::WaitOut) == 2 &&
+              static_cast<int>(DangerCause::FledTwice) == 3,
+          "order danger: the row ids are 1 no_target, 2 wait_out, 3 fled_twice");
+    Check(RaisesDanger(false, DangerCause::None, DangerCause::WaitOut) == DangerCause::WaitOut &&
+              RaisesDanger(false, DangerCause::FledTwice, DangerCause::NoTarget) == DangerCause::NoTarget &&
+              RaisesDanger(true, DangerCause::FledTwice, DangerCause::WaitOut) == DangerCause::WaitOut &&
+              RaisesDanger(false, DangerCause::None, DangerCause::FledTwice) == DangerCause::None &&
+              RaisesDanger(true, DangerCause::FledTwice, DangerCause::FledTwice) == DangerCause::None &&
+              RaisesDanger(true, DangerCause::None, DangerCause::FledTwice) == DangerCause::FledTwice,
+          "order danger: the rule by cause: wait_out and no_target in a stretch or not, raised or not; fled_twice "
+          "only in a stretch, once");
+    OrderDanger kept;
+    OrderRaise const waitOut = RaiseForOrder(kept, 5000, DangerCause::WaitOut, false, DangerCause::None);
+    OrderRaise const again = RaiseForOrder(kept, 5000, DangerCause::NoTarget, false, DangerCause::None);
+    Check(waitOut.cause == DangerCause::WaitOut && waitOut.due && again.cause == DangerCause::WaitOut && !again.due,
+          "order danger: a wait that runs out outside any stretch raises wait_out, rowed; the same order asked again "
+          "answers its one event, not rowed");
+    OrderRaise const noTarget = RaiseForOrder(kept, 9000, DangerCause::NoTarget, true, DangerCause::None);
+    Check(noTarget.cause == DangerCause::NoTarget && noTarget.due,
+          "order danger: the next order's quiet with every candidate left raises no_target in a stretch, rowed");
+    OrderRaise const fled = RaiseForOrder(kept, 12000, DangerCause::NoTarget, true, DangerCause::FledTwice);
+    OrderRaise const fledAgain = RaiseForOrder(kept, 12000, DangerCause::WaitOut, false, DangerCause::None);
+    Check(fled.cause == DangerCause::FledTwice && !fled.due && fledAgain.cause == DangerCause::FledTwice &&
+              !fledAgain.due,
+          "order danger: a fled_twice raised while the order ran is its event: no second row, the order ends on it");
+    OrderDanger zero;
+    OrderRaise const atZero = RaiseForOrder(zero, 0, DangerCause::WaitOut, false, DangerCause::None);
+    Check(atZero.cause == DangerCause::WaitOut && atZero.due && zero.owner != GRIND_WAIT,
+          "order danger: an order stamped 0 is an order too (HoldOwner)");
+    // ASL1: the read that ends an order, at every step out of combat
+    Check(DangerEndsOrder(DangerCause::FledTwice, 2000, 60000, false) &&
+              DangerEndsOrder(DangerCause::WaitOut, 60000, 60000, false) &&
+              !DangerEndsOrder(DangerCause::FledTwice, 60001, 60000, false) &&
+              !DangerEndsOrder(DangerCause::None, 0, 60000, false) &&
+              !DangerEndsOrder(DangerCause::FledTwice, 2000, 60000, true),
+          "order danger: a danger raised while the order ran ends it out of combat (one raised at its start too); "
+          "one raised before it, none, or a fight in progress does not");
+    // A bot raised danger 10 s into its order on its walk to an object, then walks, waits and flees for minutes
+    // without an engage (ASL1, the 2-pull of a quest pool): the first step out of combat after the raise ends it
+    std::uint32_t const raiseAt = 10000;
+    int endedAt = -1;
+    for (int second = 0; second < 300 && endedAt < 0; ++second)
+    {
+        std::uint32_t const now = static_cast<std::uint32_t>(second) * 1000;
+        bool const raised = now >= raiseAt;
+        bool const inCombat = second % 7 < 3;  // the flights and pulls of the way
+        if (DangerEndsOrder(raised ? DangerCause::FledTwice : DangerCause::None, raised ? now - raiseAt : 0, now,
+                            inCombat))
+            endedAt = second;
+    }
+    Check(endedAt == 10,
+          "order danger: a raise on the walk ends the order at the first step out of combat after it, not at an "
+          "engage that never comes");
+}
+
+// Generated asks of orders (a run of asks per order, orders in turn) against the reference: per order, its first ask
+// is its event (the fled_twice raised in it, not rowed, else the tried cause, rowed); later asks answer it, unrowed
+int As13OrderGenerated(bool show)
+{
+    Generator generator;
+    int broken = 0;
+    for (int sequence = 0; sequence < 400; ++sequence)
+    {
+        OrderDanger kept;
+        std::uint32_t order = generator.Next() % 3 ? 1000 + generator.Next() % 1000 : 0;
+        bool first = true;
+        DangerCause event = DangerCause::None;
+        int rows = 0;
+        int rowsExpected = 0;
+        for (int i = 0; i < 20; ++i)
+        {
+            if (i && generator.Next() % 3 == 0)
+            {
+                order += 2 + generator.Next() % 100000;
+                first = true;
+            }
+            DangerCause const tried = generator.Next() % 2 ? DangerCause::WaitOut : DangerCause::NoTarget;
+            bool const inStretch = generator.Next() % 2 == 0;
+            DangerCause const fledInOrder = generator.Next() % 5 == 0 ? DangerCause::FledTwice : DangerCause::None;
+            OrderRaise const raise = RaiseForOrder(kept, order, tried, inStretch, fledInOrder);
+            bool dueExpected = false;
+            if (first)
+            {
+                event = fledInOrder != DangerCause::None ? fledInOrder : tried;
+                dueExpected = fledInOrder == DangerCause::None;
+                rowsExpected += dueExpected;
+                first = false;
+            }
+            rows += raise.due;
+            if (raise.cause != event || raise.due != dueExpected)
+            {
+                if (show && !broken)
+                    std::printf("  as13 order sequence %d ask %d: event %s due %d, expected %s due %d\n", sequence, i,
+                                Word(raise.cause), raise.due, Word(event), dueExpected);
+                ++broken;
+            }
+        }
+        if (rows != rowsExpected)
+            ++broken;
+    }
+    return broken;
+}
+
+void TestAs13OrderGenerated()
+{
+    Check(!As13OrderGenerated(true),
+          "order danger: 400 generated sequences of 20 asks: every order's failure raises its event, in a stretch "
+          "or not, one per order, rowed unless a flight's danger was already raised in it");
+}
+
+// AS.37's wrong rules of an order's danger: only in a stretch, rowed at every ask; each must fail
+void TestAs13OrderMutants()
+{
+    flightMutant = FlightMutant::DangerStretchOnly;
+    OrderDanger outside;
+    bool const stretchOnlyFails =
+        RaiseForOrder(outside, 5000, DangerCause::WaitOut, false, DangerCause::None).cause != DangerCause::WaitOut &&
+        As13OrderGenerated(false) > 0;
+    flightMutant = FlightMutant::DangerTwicePerOrder;
+    OrderDanger twice;
+    RaiseForOrder(twice, 5000, DangerCause::NoTarget, false, DangerCause::None);
+    bool const twiceFails = RaiseForOrder(twice, 5000, DangerCause::NoTarget, false, DangerCause::None).due &&
+                            As13OrderGenerated(false) > 0;
+    flightMutant = FlightMutant::None;
+    Check(stretchOnlyFails, "mutant: an order's danger only inside a stretch fails its cases");
+    Check(twiceFails, "mutant: an order's danger rowed at every ask fails its cases");
+}
+
 int main(int argc, char** argv)
 {
     TestValues();
+    TestWadeAndEnd();
     TestDisc();
     TestAge();
+    TestLeavesOut();
     TestReasons();
     TestBusyInLists();
     TestTwoFights();
@@ -10993,9 +11967,23 @@ int main(int argc, char** argv)
     TestAw56Named();
     TestAw17Rows();
     TestAw56Fight();
-    TestAw56Point();
-    TestAw56Flight();
+    TestLt1bTrail();
     TestAw56Replay(argc > 2 ? argv[2] : "tests/data/aw-fights.tsv");
+    TestAs11aNamed();
+    TestAs11aGenerated();
+    TestAs11aMutants();
+    TestAs11aReplay(argc > 4 ? argv[4] : "tests/data/as-chase-cases.tsv", argc > 5 ? argv[5] : nullptr);
+    TestAs12aAttacksRefused();
+    TestAs12aPurposes();
+    TestAs12aNames();
+    TestAs12bNames();
+    TestAs12bTools();
+    TestAs13Named();
+    TestAs13Generated();
+    TestAs13Mutants();
+    TestAs13OrderNamed();
+    TestAs13OrderGenerated();
+    TestAs13OrderMutants();
     std::printf("%d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

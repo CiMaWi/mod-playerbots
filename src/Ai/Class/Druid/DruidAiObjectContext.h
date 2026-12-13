@@ -9,7 +9,14 @@
 
 #include "AiObjectContext.h"
 
+class Player;
 class PlayerbotAI;
+
+namespace druid
+{
+// The Feral tab's choice of table (INTERFACE 15.1): cat once Cat Form is learned and Thick Hide not taken, else bear
+bool PlaysCat(Player* bot);
+}  // namespace druid
 
 class DruidAiObjectContext : public AiObjectContext
 {

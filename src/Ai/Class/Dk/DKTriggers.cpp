@@ -10,13 +10,6 @@
 #include "SharedDefines.h"
 #include <string>
 
-bool DKPresenceTrigger::IsActive()
-{
-    Unit* target = GetTarget();
-    return !botAI->HasAura("blood presence", target) && !botAI->HasAura("unholy presence", target) &&
-           !botAI->HasAura("frost presence", target);
-}
-
 bool PestilenceGlyphTrigger::IsActive()
 {
     if (!SpellTrigger::IsActive())

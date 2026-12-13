@@ -17,12 +17,10 @@
 #include "TravelMgr.h"
 #include "WorldTravelTypes.h"
 
-// The RPG actions' memos of the bot (PlayerbotAI::rpgMemos): the inn checks, the ghost's searches, the quest giver
+// The RPG actions' memos of the bot (PlayerbotAI::rpgMemos): the ghost's searches, the quest giver
 // talked to. A reset starts them fresh (StatusEnd::ResetOf); failed attempts are travel's record (BotTravel::Failures)
 struct RpgMemos
 {
-    uint32 lastInnMs{0};  // the last inn errand check (WorldTravel::InnCheckDue); 0 = never
-
     // GHOST (SpiritHealerAction): the last spirit healer search
     uint32 ghostHealerTs{0};
     // The last `death` row of the ghost's way back (WU33a, AwarenessRules::DeathRowOf): its step and reason, its time

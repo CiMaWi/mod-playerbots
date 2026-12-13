@@ -156,6 +156,9 @@ protected:
     // objective's area trigger and its message (NewRpgQuestExplore.cpp)
     bool SeekTalk(NewRpgInfo::DoQuest& data, float maxYards);
     bool EngageTalk(NewRpgInfo::DoQuest& data);
+    // Questing-4 QU25: the seek of an event's beaten giver and its engagement (NewRpgQuestTalk.cpp, BeatVerdict)
+    bool SeekBeat(NewRpgInfo::DoQuest& data, float maxYards);
+    bool EngageBeat(NewRpgInfo::DoQuest& data);
     // centre: the trigger's (an order keeps its aim in data.pos, questing-3 QT32)
     bool EngageTrigger(NewRpgInfo::DoQuest& data, WorldPosition const& centre);
     // WT35b: the seek of a use rule's target and the item's use there (NewRpgQuestUse.cpp)
@@ -260,15 +263,6 @@ private:
     // A ship's rider gets off first (TravelLegs::BeginOffFirst): the end waits. noted: the record of failed attempts
     // has this end already (a failed leg's, LegFailed; an end that waited for the deck)
     void EndTrip(HeldTrip& data, StatusEnd::Outcome outcome, char const* why, char const* source, bool noted = false);
-};
-
-// Starts an inn errand: a trip (RPG_TRAVEL) to the nearest level-fitting inn on the bot's map, where the bot binds its
-// hearthstone through the "home" action. Started by the "inn bind" trigger (the bind is far)
-class NewRpgStartInnAction : public NewRpgBaseAction
-{
-public:
-    NewRpgStartInnAction(PlayerbotAI* botAI) : NewRpgBaseAction(botAI, "new rpg start inn") {}
-    bool Execute(Event event) override;
 };
 
 // A trip at a transport leg past its approach (waiting at the dock, boarding, aboard, walking off) keeps the bot on

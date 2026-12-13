@@ -16,6 +16,7 @@
 #include "FishingTriggers.h"
 #include "FocusStrategy.h"
 #include "GenericTriggers.h"
+#include "GroupProvisions.h"
 #include "GuildTriggers.h"
 #include "HealthTriggers.h"
 #include "ItemFightTriggers.h"
@@ -65,6 +66,8 @@ public:
 
         creators["critical health"] = &TriggerContext::CriticalHealth;
         creators["low health"] = &TriggerContext::LowHealth;
+        creators["rest to full"] = &TriggerContext::RestToFull;
+        creators["provision vendor"] = &TriggerContext::ProvisionVendor;
         creators["medium health"] = &TriggerContext::MediumHealth;
         creators["almost full health"] = &TriggerContext::AlmostFullHealth;
 
@@ -126,6 +129,9 @@ public:
         creators["safe to drink"] = &TriggerContext::safe_to_drink;
         creators["world pvp retreat"] = &TriggerContext::world_pvp_retreat;
         creators["fight lost"] = &TriggerContext::fight_lost;
+        creators["fleeing"] = [](PlayerbotAI* botAI) { return new FleeingTrigger(botAI); };
+        creators["fleeing in reach"] = [](PlayerbotAI* botAI) { return new FleeingInReachTrigger(botAI); };
+        creators["fleeing held"] = [](PlayerbotAI* botAI) { return new FleeingHeldTrigger(botAI); };
         creators["not dps aoe target active"] = &TriggerContext::not_dps_aoe_target_active;
         creators["enemy player near"] = &TriggerContext::enemy_player_near;
 
@@ -159,7 +165,6 @@ public:
         creators["combo points 3 available"] = &TriggerContext::ComboPoints3Available;
         creators["target with combo points almost dead"] = &TriggerContext::target_with_combo_points_almost_dead;
         creators["combo points not full"] = &TriggerContext::ComboPointsNotFull;
-        creators["combo points not full and high energy"] = &TriggerContext::ComboPointsNotFullAndHighEnergy;
 
         creators["being attacked"] = &TriggerContext::BeingAttacked;
         creators["medium threat"] = &TriggerContext::MediumThreat;
@@ -287,7 +292,6 @@ public:
         creators["do fish status"] = &TriggerContext::do_fish_status;
         creators["do join status"] = &TriggerContext::do_join_status;
         creators["errands status"] = &TriggerContext::errands_status;
-        creators["inn bind"] = &TriggerContext::inn_bind;
         creators["trip held"] = &TriggerContext::trip_held;
         creators["follow aboard"] = &TriggerContext::follow_aboard;
         creators["inventory pressure"] = &TriggerContext::inventory_pressure;
@@ -365,6 +369,8 @@ private:
     static Trigger* LoseAggro(PlayerbotAI* botAI) { return new LoseAggroTrigger(botAI); }
     static Trigger* HasAggro(PlayerbotAI* botAI) { return new HasAggroTrigger(botAI); }
     static Trigger* LowHealth(PlayerbotAI* botAI) { return new LowHealthTrigger(botAI); }
+    static Trigger* RestToFull(PlayerbotAI* botAI) { return new RestToFullTrigger(botAI); }
+    static Trigger* ProvisionVendor(PlayerbotAI* botAI) { return new ProvisionVendorTrigger(botAI); }
     static Trigger* MediumHealth(PlayerbotAI* botAI) { return new MediumHealthTrigger(botAI); }
     static Trigger* AlmostFullHealth(PlayerbotAI* botAI) { return new AlmostFullHealthTrigger(botAI); }
     static Trigger* CriticalHealth(PlayerbotAI* botAI) { return new CriticalHealthTrigger(botAI); }
@@ -441,7 +447,6 @@ private:
         return new TargetWithComboPointsLowerHealTrigger(botAI, 3, 3.0f);
     }
     static Trigger* ComboPointsNotFull(PlayerbotAI* botAI) { return new ComboPointsNotFullTrigger(botAI); }
-    static Trigger* ComboPointsNotFullAndHighEnergy(PlayerbotAI* botAI) { return new TwoTriggers(botAI, "combo points not full", "high energy available"); }
     static Trigger* BeingAttacked(PlayerbotAI* botAI) { return new BeingAttackedTrigger(botAI); }
     static Trigger* MediumThreat(PlayerbotAI* botAI) { return new MediumThreatTrigger(botAI); }
     static Trigger* low_tank_threat(PlayerbotAI* botAI) { return new LowTankThreatTrigger(botAI); }
@@ -539,7 +544,6 @@ private:
     static Trigger* follow_aboard(PlayerbotAI* botAI) { return new FollowAboardTrigger(botAI); }
     static Trigger* inventory_pressure(PlayerbotAI* botAI) { return new InventoryPressureTrigger(botAI); }
     static Trigger* visit_active(PlayerbotAI* botAI) { return new VisitActiveTrigger(botAI); }
-    static Trigger* inn_bind(PlayerbotAI* botAI) { return new InnBindTrigger(botAI); }
     static Trigger* can_self_resurrect(PlayerbotAI* botAI) { return new SelfResurrectTrigger(botAI); }
     static Trigger* can_fish(PlayerbotAI* botAI) { return new CanFishTrigger(botAI); }
     static Trigger* can_use_fishing_bobber(PlayerbotAI* botAI) { return new CanUseFishingBobberTrigger(botAI); }

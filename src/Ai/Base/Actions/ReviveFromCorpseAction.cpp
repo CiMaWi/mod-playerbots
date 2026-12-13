@@ -25,6 +25,7 @@
 #include "PlayerbotTextMgr.h"
 #include "Playerbots.h"
 #include "RandomPlayerbotMgr.h"
+#include "RpgMemos.h"
 #include "ServerFacade.h"
 #include "SpellMgr.h"
 #include "StartingHistoryRules.h"

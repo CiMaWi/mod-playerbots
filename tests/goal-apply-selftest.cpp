@@ -6,16 +6,18 @@
 
 // Offline proof of applying the planner's goals (travel plan WT16, GoalInterface.h): who the planner leads (the pinned
 // table, questing WQ6e), source precedence, the ticket match, the idle step's fallback reasons and bounded wait, the
-// interlude's return, the executors (each quest option to what it names), the keep list, the circuit's next task, the
-// one stall rule of every goal the planner starts (keys, the log signature without XP, the circuit and delivery loops
-// it ends), the ends from outside it does not judge (change 2, CS14e), the planned point of interest, and that every
-// block ends (questing WQ6b: a search over every state of the blocks, with its mutants).
-// Build (Git Bash, module root): clang-cl /std:c++20 /EHsc /W4 /WX /I src/Ai/World/Rpg tests/goal-apply-selftest.cpp
+// interlude's return, the executors (each quest option to what it names), the one stall rule of every goal the planner
+// starts (keys, the log signature without XP, the loops of a stalled goal and a delivery it ends), the ends from
+// outside it does not judge (change 2, CS14e), the planned point of interest, and that every block ends (questing WQ6b:
+// a search over every state of the blocks, with its mutants). Build (Git Bash, module root): clang-cl /std:c++20 /EHsc
+// /W4 /WX /I src/Ai/World/Rpg tests/goal-apply-selftest.cpp
 
 #include <algorithm>
 #include <cstdio>
 #include <limits>
+#include <optional>
 #include <string>
+#include <vector>
 
 #include "ClassQuestRules.h"
 #include "GoalInterface.h"
@@ -29,6 +31,9 @@ namespace
 {
 using namespace Planner;
 using namespace Planner::GoalApply;
+
+// The gold of a bot that can pay a missed trip (NQ33: a price of 1 copper): its timed wait, not its hold, is under test
+constexpr std::uint64_t MISSED_RICH = 1;
 
 int passed = 0;
 int failed = 0;
@@ -48,34 +53,13 @@ Active GoalOf(Goals::GoalKind kind, std::uint32_t target, Source source)
     return goal;
 }
 
-// A planner goal as GoalModel makes it: the circuit (reason "circuit"), a delivery (target type quest), a move
+// A planner goal as GoalModel makes it: the route (target type route), a delivery (target type quest), a move
 Active Typed(Goals::GoalKind kind, Goals::TargetType targetType, char const* reason, std::uint32_t target = 1)
 {
     Active goal = GoalOf(kind, target, Source::Planner);
     goal.targetType = targetType;
     goal.reason = reason;
     return goal;
-}
-
-CircuitPlan SampleCircuit()
-{
-    CircuitPlan plan;
-    plan.ok = true;
-    plan.take = {{101, 0, 1.0f, false}, {102, 0, 1.0f, true}};
-    plan.deferred = {103};
-    plan.carried = {102};
-    CircuitStop first;
-    first.x = 100.0f;
-    first.y = 100.0f;
-    first.tasks = {{201, 0, 100.0f, 100.0f, 0.0f}, {202, 1, 110.0f, 100.0f, 0.0f}};
-    CircuitStop second;
-    second.x = 500.0f;
-    second.y = 500.0f;
-    second.tasks = {{201, 1, 500.0f, 500.0f, 0.0f}, {203, 0, 505.0f, 500.0f, 0.0f}};
-    plan.stops = {first, second};
-    plan.turnIns = {{204, 0, 0}};
-    plan.abandon = {{203, AbandonReason::Count}, {999, AbandonReason::Count}};
-    return plan;
 }
 
 // The block time of the cases before WQ6b: Planner.BlockMinutes' default, 10 minutes
@@ -112,7 +96,7 @@ struct HeaderRule
     {
         StartFacts const facts{key, SEARCH_LOG, 0, true, nowMs, blockMs};
         StartResult const result =
-            StartActive(goals, Goals::GoalKind::Quest, Executor::Circuit, facts, [refuses] { return !refuses; });
+            StartActive(goals, Goals::GoalKind::Quest, Executor::Deliver, facts, [refuses] { return !refuses; });
         Attempt const got = result == StartResult::Started   ? Attempt::Started
                             : result == StartResult::Refused ? Attempt::Refused
                                                              : Attempt::Blocked;
@@ -440,7 +424,7 @@ void RouteRules()
     constexpr std::uint64_t HUB_KEY = 40;
     using Word = QuestOrderWord;
     Active const routeGoal = Typed(Goals::GoalKind::Quest, Goals::TargetType::Route, Goals::ROUTE_REASON, 0);
-    std::uint64_t const routeKey = GoalKey(routeGoal, Executor::Route, HUB_KEY);
+    std::uint64_t const routeKey = GoalKey(routeGoal, Executor::Route);
     auto const anyOpen = [](QuestOrderNeed const&) { return true; };
     auto const sameAs = [](RouteNext const& next, QuestOrder const& order)
     { return next.step == RouteStep::Order && next.order && SameOrder(*next.order, order); };
@@ -449,14 +433,12 @@ void RouteRules()
         Reach const nowhere;
         Reach everywhere;
         everywhere.deliverable = everywhere.sameMap = everywhere.there = everywhere.workable = true;
-        Check(
-            ExecutorFor(routeGoal, nowhere) == Executor::Route &&
-                ExecutorFor(routeGoal, everywhere) == Executor::Route && RunsRoute(routeGoal) &&
-                !RunsCircuit(routeGoal) &&
-                !RunsRoute(Typed(Goals::GoalKind::Quest, Goals::TargetType::Default, Goals::CIRCUIT_REASON)) &&
-                !RunsRoute(Typed(Goals::GoalKind::Quest, Goals::TargetType::Field, Goals::CIRCUIT_REASON, 0)),
-            "route: its option runs the route executor wherever the bot is; a circuit, also one named field, does not "
-            "(mutant: RoleOf by the reason word)");
+        Check(ExecutorFor(routeGoal, nowhere) == Executor::Route &&
+                  ExecutorFor(routeGoal, everywhere) == Executor::Route && RunsRoute(routeGoal) &&
+                  !RunsRoute(Typed(Goals::GoalKind::Quest, Goals::TargetType::Default, Goals::ROUTE_REASON)) &&
+                  !RunsRoute(Typed(Goals::GoalKind::Quest, Goals::TargetType::Camp, Goals::ROUTE_REASON, 0)),
+              "route: its option runs the route executor wherever the bot is; a move named route does not "
+              "(mutant: RoleOf by the reason word)");
         std::size_t keys = 0;
         std::size_t meet = 0;
         std::vector<std::uint64_t> orderKeys;
@@ -489,15 +471,12 @@ void RouteRules()
                     {
                         Active goal = GoalOf(static_cast<Goals::GoalKind>(kind), target, Source::Planner);
                         goal.targetType = static_cast<Goals::TargetType>(type);
-                        std::uint64_t const key = GoalKey(goal, static_cast<Executor>(executor), HUB_KEY);
+                        std::uint64_t const key = GoalKey(goal, static_cast<Executor>(executor));
                         meet += IsOrderBlock(key) || NodeOfBlock(key) != 0;
                         meet += IsRouteKey(key) != (static_cast<Executor>(executor) == Executor::Route);
                     }
-        for (std::uint64_t const circuitKey :
-             {std::uint64_t{0}, std::uint64_t{40}, std::uint64_t{0xFFFFFFFFu}, CAMP_KEY | 7, CAMP_KEY | NO_CAMP})
-            meet += IsOrderBlock(circuitKey) || IsRouteKey(circuitKey);
         Check(keys > 1000 && meet == 0,
-              "route: the block keys of nodes, of points, of goals, of routes and of circuits never meet, a node's key "
+              "route: the block keys of nodes, of points, of goals and of routes never meet, a node's key "
               "gives its node back and a point's none, every one distinct (mutant: the tags at bit 40)");
     }
 
@@ -632,12 +611,12 @@ void RouteRules()
             EndRun(goals, LOG0, 0, 6000, BLOCK_MS);
             blocked += goals.stalled.has_value() || goals.stallRow.has_value();
         }
-        BotGoals circuit;
-        BeginRun(circuit, HUB_KEY, LOG0);
-        EndRun(circuit, LOG0, 0, 6000, BLOCK_MS);
-        Check(blocked == 0 && circuit.stalled && circuit.stallRow,
+        BotGoals other;
+        BeginRun(other, HUB_KEY, LOG0);
+        EndRun(other, LOG0, 0, 6000, BLOCK_MS);
+        Check(blocked == 0 && other.stalled && other.stallRow,
               "route: no other end of an order blocks anything, and a route's goal that ends without progress is not "
-              "stalled as a circuit's is (mutant: EndRun blocks the route's key)");
+              "stalled as another goal's is (mutant: EndRun blocks the route's key)");
         BotGoals refused;
         StartFacts facts;
         facts.key = routeKey;
@@ -649,9 +628,9 @@ void RouteRules()
         StartFacts hub = facts;
         hub.key = HUB_KEY;
         BotGoals refusedHub;
-        StartActive(refusedHub, Goals::GoalKind::Quest, Executor::Circuit, hub, []() { return false; });
+        StartActive(refusedHub, Goals::GoalKind::Quest, Executor::Deliver, hub, []() { return false; });
         Check(result == StartResult::Refused && !refused.stalled && !refused.stallRow && refusedHub.stalled,
-              "route: a refused start of the route blocks nothing either; a circuit's still blocks its key");
+              "route: a refused start of the route blocks nothing either; another goal's still blocks its key");
     }
 
     // TakePlan: the order that is running goes on when the new route begins with it
@@ -677,52 +656,62 @@ void RouteRules()
                    std::equal(held.route.running->expected.begin(), held.route.running->expected.end(),
                               of.expected.begin(), of.expected.end(), same);
         };
-        BotGoals working;
-        TakePlan(working, RouteOf({x, y}), 1000);
-        BeginRun(working, routeKey, LOG0);
-        AdvanceRoute(working, anyOpen, {});
-        TakePlan(working, RouteOf({z}), 2000, {.working = true});
+        QuestOrder const xElsewhere = OrderAt(12, 0, Word::Field, {{1, 0, 2}});  // x's quest at another place
+        BotGoals behind;
+        TakePlan(behind, RouteOf({x, y}), 1000);
+        BeginRun(behind, routeKey, LOG0);
+        AdvanceRoute(behind, anyOpen, {});
+        TakePlan(behind, RouteOf({z, xElsewhere}), 2000);
         Check(kept && carries(goals, refreshed) && goals.route.running->walkMinutes == x.walkMinutes &&
-                  KeptBy(goals) == OrderKept::First && KeptBy(working) == OrderKept::Working && carries(working, x),
+                  KeptBy(goals) == OrderKept::First && KeptBy(behind) == OrderKept::Working && carries(behind, x),
               "kept: a running order the new route begins with takes that plan's needs, its stay as it was; one kept "
-              "only because it is working keeps its own (mutant: the needs of the plan that started it stay)");
+              "behind another first stop keeps its own (mutant: the needs of the plan that started it stay)");
         EndOrder(goals, QuestOrderEnd::Time, LOG0, 3000, BLOCK_MS);
         bool const walksOn = sameAs(AdvanceRoute(goals, anyOpen, {}), z);
         Check(runs && kept && walksOn,
               "route: a refreshed route that begins with the running order leaves it running and never starts it "
               "again; the walk goes on behind it (mutant: every plan starts the route from its first order)");
 
-        BotGoals moved;
-        TakePlan(moved, RouteOf({x, y}), 1000);
-        BeginRun(moved, routeKey, LOG0);
-        AdvanceRoute(moved, anyOpen, {});
-        TakePlan(moved, RouteOf({y, x}), 2000);
-        bool const replaced = moved.route.replaced;
-        bool const givesFirst = sameAs(AdvanceRoute(moved, anyOpen, {}), y) && !moved.route.replaced;
+        // Questing-4 QU34 (rule 1): a walk under way and a fresh route with another first stop that still works its
+        // quest: the walk goes on, and at its own end the fresh route's first order follows; the kept order's own place
+        // in that route is passed over
+        auto const walking = [&](std::vector<QuestOrder> fresh)
+        {
+            BotGoals held;
+            TakePlan(held, RouteOf({x, y}), 1000);
+            BeginRun(held, routeKey, LOG0);
+            AdvanceRoute(held, anyOpen, {});
+            TakePlan(held, RouteOf(std::move(fresh)), 2000);
+            return held;
+        };
+        BotGoals moved = walking({y, z, x});
+        bool const goesOn = !moved.route.replaced && moved.route.running && SameOrder(*moved.route.running, x);
+        EndOrder(moved, QuestOrderEnd::Time, LOG0, 3000, BLOCK_MS);
+        bool const thenFirst = sameAs(AdvanceRoute(moved, anyOpen, {}), y) &&
+                               sameAs(AdvanceRoute(moved, anyOpen, {}), z) &&
+                               AdvanceRoute(moved, anyOpen, {}).step == RouteStep::Done;
         QuestOrder handIn = x;
         handIn.word = Word::HandIn;
-        BotGoals worded;
-        TakePlan(worded, RouteOf({x, y}), 1000);
-        BeginRun(worded, routeKey, LOG0);
-        AdvanceRoute(worded, anyOpen, {});
-        TakePlan(worded, RouteOf({handIn, y}), 2000);
-        BotGoals emptied;
-        TakePlan(emptied, RouteOf({x, y}), 1000);
-        BeginRun(emptied, routeKey, LOG0);
-        AdvanceRoute(emptied, anyOpen, {});
-        TakePlan(emptied, RouteOf({}), 2000);
+        BotGoals worded = walking({handIn, y});
+        bool const wordedKept = !worded.route.replaced;
+        EndOrder(worded, QuestOrderEnd::Done, LOG0, 3000, BLOCK_MS);
+        bool const handInNext = sameAs(AdvanceRoute(worded, anyOpen, {}), handIn);
+        BotGoals gone = walking({y, z});
+        BotGoals emptied = walking({});
         BotGoals idle;
         TakePlan(idle, RouteOf({x, y}), 1000);
         TakePlan(idle, RouteOf({y, x}), 2000);
-        Check(replaced && givesFirst && worded.route.replaced && emptied.route.replaced &&
+        Check(goesOn && thenFirst && wordedKept && handInNext && gone.route.replaced &&
+                  sameAs(AdvanceRoute(gone, anyOpen, {}), y) && emptied.route.replaced &&
                   AdvanceRoute(emptied, anyOpen, {}).step == RouteStep::Done && !idle.route.replaced &&
                   sameAs(AdvanceRoute(idle, anyOpen, {}), y),
-              "route: a new route that begins with another order, the same cell under another word or no order "
-              "replaces the running one, and the next order is the new route's first; no order running, nothing is "
-              "replaced (mutant: the running order always kept)");
+              "route: a new route that begins elsewhere but works the running order's quest lets the walk go on to "
+              "its own end, then gives its first order and passes the kept order's own place over; a route without "
+              "the order's quest, or with no order, replaces it; no order running, nothing is replaced (mutant: the "
+              "rule before QU34, every route that begins elsewhere replaces)");
 
-        // Every pair of a held and a refreshed route over three cells
-        std::vector<QuestOrder> const all = {x, y, z};
+        // Every pair of a held and a refreshed route over three cells, two of them one quest's
+        std::vector<QuestOrder> const all = {x, y, xElsewhere};
         std::size_t pairs = 0;
         std::size_t wrong = 0;
         for (std::uint32_t held = 1; held < 27; ++held)
@@ -745,9 +734,12 @@ void RouteRules()
                 AdvanceRoute(pair, anyOpen, {});
                 TakePlan(pair, RouteOf(after), 2000);
                 bool const same = !after.empty() && SameOrder(after.front(), before.front());
+                std::uint32_t const quest = before.front().expected.front().quest;
+                bool const questIn = std::any_of(after.begin(), after.end(), [quest](QuestOrder const& order)
+                                                 { return order.expected.front().quest == quest; });
                 ++pairs;
-                wrong += pair.route.replaced == same;
-                if (!same)
+                wrong += pair.route.replaced != (!same && !questIn);
+                if (pair.route.replaced)
                     continue;
                 EndOrder(pair, QuestOrderEnd::Time, LOG0, 3000, BLOCK_MS);
                 for (RouteNext next = AdvanceRoute(pair, anyOpen, {}); next.step == RouteStep::Order;
@@ -756,7 +748,7 @@ void RouteRules()
             }
         Check(pairs > 600 && wrong == 0,
               "route: over every pair of a held and a refreshed route the running order is replaced exactly when the "
-              "new route begins with another, and a kept one is never given again");
+              "new route begins elsewhere and works none of its quests, and a kept one is never given again");
     }
 
     // A new goal starts the route's progress anew; a refused start and an interlude keep it
@@ -778,7 +770,7 @@ void RouteRules()
         bool const keptOnInterlude = goals.route.running && goals.route.next == 1;
         ResumeRoute(goals.route);
         bool const again = sameAs(AdvanceRoute(goals, anyOpen, {}), x);
-        TakePlan(goals, RouteOf({y, x}), 3000);
+        TakePlan(goals, RouteOf({y}), 3000);
         ResumeRoute(goals.route);
         bool const replacedFirst = sameAs(AdvanceRoute(goals, anyOpen, {}), y);
         facts.key = HUB_KEY + 2;
@@ -861,7 +853,7 @@ void SeenEmpty()
 
     {
         // the report's plan (the order found a target lately, then saw its node empty)
-        OrderAtPlan const report{true, true};
+        OrderAtPlan const report{.emptied = true};
         QuestOrder priced = a;
         priced.pricedMinutes = 2.5f;
         BotGoals wait = running({a, b});
@@ -897,6 +889,129 @@ void SeenEmpty()
                   !timeNew && afterTime.dry.empty() && afterTime.emptied.size() == 1,
               "empty: a paid wait that ends dry remembers its node as dry and the route's next order follows; one "
               "the stay's time ends remembers nothing new");
+    }
+}
+
+// Questing-4 QU36 (QuestAside.h): a quest whose every listed node the bot saw empty in one round, or that the stall
+// net ended ASIDE_STALLS orders of in one round, is set aside until a level or a credit; the book's rules alone (the
+// service feeds it at a report and at the stall net's end, and the route reads Returns)
+void SetAside()
+{
+    using namespace Planner::QuestAside;
+    using Quests = std::vector<std::uint32_t>;
+    using Progress = std::optional<std::uint32_t>;
+    std::uint32_t reads = 0;
+    auto const listed8483 = [&reads]()
+    {
+        ++reads;
+        return Quests{19018, 1157};
+    };
+    auto const none = []() { return Quests{}; };
+    auto const held = [](std::uint32_t at) { return [at](std::uint32_t) -> Progress { return at; }; };
+    {
+        // bot 41 at 8483 on lab26-20261210-173109: 1157 seen empty at 0 s, 19018 at 10.3 s, 1157 again at 20.3 s
+        Book book;
+        std::optional<Aside> const first = NoteEmptyNode(book, 8483, 1157, listed8483, 9, 0);
+        std::optional<Aside> const second = NoteEmptyNode(book, 8483, 19018, listed8483, 9, 0);
+        std::optional<Aside> const third = NoteEmptyNode(book, 8483, 1157, listed8483, 9, 0);
+        std::optional<Aside> const stall = NoteStallEnd(book, 8483, 9, 0);
+        Quests const aside = Returns(book, 9, held(0));
+        Check(!first && second && second->quest == 8483 && second->cause == Cause::SeenEmpty && second->count == 2 &&
+                  CauseName(second->cause) == "seen_empty" && second->level == 9 && !third && !stall &&
+                  aside == Quests{8483} && reads == 1,
+              "aside: bot 41's looks at 8483 replayed: set aside at its second node, cause seen_empty, the listed "
+              "nodes read once; later looks and stall ends write nothing (mutant: a row per look)");
+    }
+    {
+        Book book;
+        auto const two = []() { return Quests{1, 2}; };
+        bool const one = !NoteEmptyNode(book, 7, 1, two, 5, 0) && !NoteEmptyNode(book, 7, 1, two, 5, 0) &&
+                         !NoteEmptyNode(book, 7, 3, two, 5, 0);
+        Check(one && Returns(book, 5, held(0)).empty(),
+              "aside: one listed node seen empty twice and an unlisted one: not set aside (mutant: one node is "
+              "enough)");
+        std::optional<Aside> const credit = NoteEmptyNode(book, 7, 2, two, 5, 1);
+        std::optional<Aside> const after = NoteEmptyNode(book, 7, 1, two, 5, 1);
+        Check(!credit && after && after->progress == 1,
+              "aside: a credit between the two looks starts the round anew: not set aside, until both nodes are seen "
+              "empty after it (mutant: credits ignored)");
+    }
+    {
+        // the returns: a level, a credit, the quest's leaving
+        auto const asideAt = [&](std::uint32_t quest)
+        {
+            Book book;
+            NoteStallEnd(book, quest, 9, 4);
+            NoteStallEnd(book, quest, 9, 4);
+            return book;
+        };
+        Book level = asideAt(7);
+        bool const stays = Returns(level, 9, held(4)) == Quests{7};
+        bool const atLevel = Returns(level, 10, held(4)).empty() && level.aside.empty();
+        bool const lookAfter = !NoteStallEnd(level, 7, 10, 4);  // the round begins anew at the return
+        Book credit = asideAt(7);
+        Book left = asideAt(7);
+        NoteEmptyNode(left, 8, 1, []() { return Quests{1, 2}; }, 9, 0);
+        Quests const gone = Returns(left, 9, [](std::uint32_t) -> Progress { return std::nullopt; });
+        Check(stays && atLevel && lookAfter && Returns(credit, 9, held(5)).empty() && gone.empty() &&
+                  left.aside.empty() && left.rounds.empty(),
+              "aside: it comes back at a level above its own, at a credit and when it leaves the log, which drops "
+              "its round too; after the return a new round begins (mutant: the old round set it aside again)");
+    }
+    {
+        Book book;
+        bool const once = !NoteStallEnd(book, 7, 5, 0);
+        std::optional<Aside> const twice = NoteStallEnd(book, 7, 5, 0);
+        Book credit;
+        NoteStallEnd(credit, 7, 5, 0);
+        Check(once && twice && twice->cause == Cause::StallNet && twice->count == ASIDE_STALLS &&
+                  CauseName(twice->cause) == "stall_net" && !NoteStallEnd(credit, 7, 5, 1) &&
+                  Returns(credit, 5, held(1)).empty(),
+              "aside: ASIDE_STALLS stall ends without a credit set the quest aside, cause stall_net; one does not, "
+              "nor two with a credit between (mutant: a stall end counted across credits)");
+    }
+    {
+        // QU52: two danger ends at one node set the quest aside, two at different nodes do not
+        Book same;
+        bool const first = !NoteDangerEnd(same, 7, 100, 5, 0);
+        std::optional<Aside> const second = NoteDangerEnd(same, 7, 100, 5, 0);
+        Book apart;
+        bool const apartNone = !NoteDangerEnd(apart, 7, 100, 5, 0) && !NoteDangerEnd(apart, 7, 200, 5, 0) &&
+                               Returns(apart, 5, held(0)).empty();
+        Book credit;
+        NoteDangerEnd(credit, 7, 100, 5, 0);
+        bool const creditNone = !NoteDangerEnd(credit, 7, 100, 5, 1) && Returns(credit, 5, held(1)).empty();
+        bool const nodeZero = !NoteDangerEnd(credit, 8, 0, 5, 0) && !NoteDangerEnd(credit, 8, 0, 5, 0);
+        Check(first && second && second->cause == Cause::Danger && second->count == ASIDE_DANGERS &&
+                  CauseName(second->cause) == "danger" && Returns(same, 5, held(0)) == Quests{7} && apartNone &&
+                  creditNone && nodeZero && Returns(same, 6, held(0)).empty(),
+              "aside: two danger ends at one node set the quest aside, cause danger; two at different nodes, two "
+              "with a credit between and a node of 0 do not; a level-up returns it (mutant: any two ends)");
+    }
+    {
+        // QU52: an order's end that arrives as an order's end and as a status failure is the route's order once
+        BotGoals goals;
+        QuestOrder const order = OrderAt(5, 0, QuestOrderWord::Field, {{1, 0, 3}});
+        TakePlan(goals, RouteOf({order}), 1000);
+        NextOrder(goals, [](QuestOrderNeed const&) { return true; }, NodeMemory{});
+        bool const own = IsRouteOrder(goals, order);
+        EndRouteOrder(goals, order, QuestOrderEnd::Danger, 11, 1000, 600000);
+        bool const second = IsRouteOrder(goals, order);
+        Check(own && !second,
+              "aside: a danger end consumes the route's running order, so the second report of it is no route "
+              "order and counts for nothing (the service's `route` guard)");
+    }
+    {
+        Book book;
+        bool given = false;
+        for (std::uint32_t node : {1u, 2u, 3u, 1u})
+            given = given || NoteEmptyNode(book, 7, node, none, 5, 0).has_value();
+        Book many;
+        for (std::uint32_t quest = 1; quest <= MAX_QUESTS + 5; ++quest)
+            NoteStallEnd(many, quest, 5, 0);
+        Check(!given && Returns(book, 5, held(0)).empty() && many.rounds.size() == MAX_QUESTS,
+              "aside: a quest with no listed node (a wide need, places only) is never set aside (mutant: a vacuous "
+              "every); the rounds stay bounded by the log");
     }
 }
 
@@ -937,6 +1052,19 @@ void RouteSwitch()
         Check(first && again && ended && second && third && done,
               "switch: an order its executor did not end is given again, its own end gives the next, the route's end "
               "uses the plan (mutant: NextOrder without ResumeRoute)");
+    }
+    {
+        // Questing-4 QU37c: an order done counts for the variation's seed and ends the variation taken; another end
+        // does neither, so a second variation waits for a quest order done
+        BotGoals goals = running({a, b});
+        goals.variationTaken = true;
+        EndRouteOrder(goals, a, QuestOrderEnd::Time, LOG0, 2000, BLOCK_MS);
+        bool const keptOnTime = goals.variationTaken && goals.ordersDone == 0;
+        bool const next = sameAs(NextOrder(goals, anyOpen, none), b);
+        EndRouteOrder(goals, b, QuestOrderEnd::Done, LOG0, 3000, BLOCK_MS);
+        Check(keptOnTime && next && !goals.variationTaken && goals.ordersDone == 1 && goals.checkpoint,
+              "switch: an order done counts one and ends the variation taken, a timed-out order neither (mutant: the "
+              "flag cleared at every order end)");
     }
     {
         BotGoals goals = running({a, b});
@@ -1022,22 +1150,22 @@ void RouteSwitch()
               "and follows with its second");
     }
     {
-        // Questing-3 QT29 (QT.12, QT.15): a working field order outlasts a route planned for another reason, which
-        // takes over at the order's own end; the first plan after a quest turned complete meets the ordinary rule
+        // Questing-4 QU34 (rule 1, QU.20): an order under way runs to its own end. A route planned meanwhile that
+        // begins elsewhere takes over at that end; a breaking moment, the order's quests gone from the route or an
+        // order begun while the plan was asked end it earlier
         QuestOrder const d = OrderAt(3, 7, Word::Field, {{5, 0, 2}});
-        OrderAtPlan const working{true, false};
-        OrderAtPlan const completion{true, true};
+        QuestOrder const a2 = OrderAt(6, 6, Word::Field, {{1, 0, 2}});  // the running order's quest elsewhere
         BotGoals goals = running({a, b});
-        TakePlan(goals, RouteOf({c, b}), 2000, working);
+        TakePlan(goals, RouteOf({c, a2}), 2000);
         bool const kept = !OrderReplaced(goals) && IsRouteOrder(goals, a);
         bool const noMemory = !EndRouteOrder(goals, a, QuestOrderEnd::Done, LOG0, 3000, BLOCK_MS);
         bool const takesOver = sameAs(NextOrder(goals, anyOpen, none), c) && !OrderReplaced(goals);
         EndRouteOrder(goals, c, QuestOrderEnd::Done, LOG0, 4000, BLOCK_MS);
-        bool const walksOn = sameAs(NextOrder(goals, anyOpen, none), b);
+        bool const walksOn = sameAs(NextOrder(goals, anyOpen, none), a2);
         Check(kept && noMemory && takesOver && walksOn,
-              "kept: a route planned for another reason, with another first stop, leaves a working field order "
-              "running; at the order's own end the new route's first order follows, then its second (mutant: every "
-              "newer route ends the running order)");
+              "hold: a route with another first stop that still works the order's quest leaves the order running; at "
+              "its own end the new route's first order follows, then its second (mutant: every newer route ends the "
+              "running order, the rule before QU34)");
 
         // Questing-3 QT37 (QT.25): the stop under way the route's ask reads is the running order's word and node while
         // its executor runs it, has not arrived and is not working; none otherwise
@@ -1055,60 +1183,129 @@ void RouteSwitch()
               "aim and not working; none in an interlude (no executor runs it), at the place, working, or with no "
               "order running (mutant: the arrival not read)");
 
-        BotGoals ready = running({a, b});
-        TakePlan(ready, RouteOf({c, b}), 2000, completion);
-        bool const marked = OrderReplaced(ready);
-        EndRouteOrder(ready, a, QuestOrderEnd::Replaced, LOG0, 3000, BLOCK_MS);
-        bool const atOnce = sameAs(NextOrder(ready, anyOpen, none), c);
-        BotGoals readySame = running({a, b});
-        TakePlan(readySame, RouteOf({a, c}), 2000, completion);
-        BotGoals readyIdle = running({a, b});
-        TakePlan(readyIdle, RouteOf({c, b}), 2000, OrderAtPlan{false, true});
-        Check(marked && atOnce && !OrderReplaced(readySame) && OrderReplaced(readyIdle),
-              "kept: the plan asked because a quest turned complete takes over a working order at once when it begins "
-              "with another order, and lets it go on when it begins with it (mutant: the completion's plan waits "
-              "too)");
+        // The breaking moments: each ends the order when the route begins elsewhere, none when it begins with it
+        std::size_t breaks = 0;
+        for (OrderAtPlan const at :
+             {OrderAtPlan{.died = true}, OrderAtPlan{.emptied = true}, OrderAtPlan{.stalled = true}})
+        {
+            BotGoals broken = running({a, b});
+            TakePlan(broken, RouteOf({c, a2}), 2000, at);
+            BotGoals first = running({a, b});
+            TakePlan(first, RouteOf({a, c}), 2000, at);
+            breaks += OrderReplaced(broken) && !OrderReplaced(first) && KeptBy(first) == OrderKept::First;
+        }
+        BotGoals gone = running({a, b});
+        TakePlan(gone, RouteOf({c, b}), 2000);
+        bool const marked = OrderReplaced(gone);
+        EndRouteOrder(gone, a, QuestOrderEnd::Replaced, LOG0, 3000, BLOCK_MS);
+        bool const atOnce = sameAs(NextOrder(gone, anyOpen, none), c);
+        Check(breaks == 3 && marked && atOnce,
+              "hold: a death, a node seen empty or the stall net since the last plan end the order when the new route "
+              "begins elsewhere and keep it as the first stop when it begins with it; a route that works none of the "
+              "order's quests ends it at once (mutant: a breaking moment waits too)");
+
+        // P2: an order begun while a plan was asked is that plan's to keep or replace
+        BotGoals asked = running({a, b});
+        NoteOrderBegun(asked.route, false, true);
+        TakePlan(asked, RouteOf({c, a2}), 2000);
+        BotGoals askedSame = running({a, b});
+        NoteOrderBegun(askedSame.route, false, true);
+        TakePlan(askedSame, RouteOf({a, c}), 2000);
+        bool const askedKept = !OrderReplaced(askedSame);
+        TakePlan(askedSame, RouteOf({c, a2}), 3000);  // the plan after it holds it as any
+        BotGoals resumed = running({a, b});
+        NoteOrderBegun(resumed.route, true, true);  // given again after an interlude while a plan is asked
+        TakePlan(resumed, RouteOf({c, a2}), 2000);
+        Check(OrderReplaced(asked) && askedKept && !OrderReplaced(askedSame) && !OrderReplaced(resumed),
+              "hold: an order that began while a plan was asked belongs to that plan, which replaces it when it begins "
+              "elsewhere and keeps it as its first stop; the plan after that holds it; an order given again after an "
+              "interlude is no new order (mutant: every order begun is provisional)");
+        {
+            // Questing-4 QU35 (review note 1): an order given again where the bot left it stays as it was; one the bot
+            // comes back to from elsewhere (a town errand, a bind trip) is the asked plan's, which replaces it
+            BotSpot const there{0, 100.0f, 100.0f};
+            BotGoals rested = running({a, b});
+            NoteOrderLeft(rested, a, StatusEnd::Outcome::Ordered, there);
+            NoteOrderBegun(rested.route, true, true, MovedFrom(rested.route.left, BotSpot{0, 105.0f, 100.0f}));
+            TakePlan(rested, RouteOf({c, a2}), 2000);
+            BotGoals away = running({a, b});
+            NoteOrderLeft(away, a, StatusEnd::Outcome::Ordered, there);
+            bool const moved = MovedFrom(away.route.left, BotSpot{0, 300.0f, 100.0f});  // 200 yd away
+            NoteOrderBegun(away.route, true, true, moved);
+            bool const spent = !away.route.left;
+            TakePlan(away, RouteOf({c, a2}), 2000);
+            BotGoals elsewhere = running({a, b});
+            NoteOrderLeft(elsewhere, a, StatusEnd::Outcome::Ordered, there);
+            bool const mapMoved = MovedFrom(elsewhere.route.left, BotSpot{1, 100.0f, 100.0f});
+            BotGoals stuck = running({a, b});
+            NoteOrderLeft(stuck, a, StatusEnd::Outcome::Stuck, there);  // a failure is no take-over
+            BotGoals other = running({a, b});
+            NoteOrderLeft(other, c, StatusEnd::Outcome::Ordered, there);  // not the route's order
+            Check(!OrderReplaced(rested) && moved && spent && OrderReplaced(away) && mapMoved && !stuck.route.left &&
+                      !other.route.left,
+                  "hold: an order given again where the bot left it (a rest beside the way) goes on; one it comes "
+                  "back to from 200 yd or another map is the asked plan's, which replaces it when it begins elsewhere; "
+                  "only a take-over of the route's order is noted (mutant: an order given again is never new)");
+
+            // Questing-4 QU35: the stall net's end is the order's own, failed: its node is remembered, dry at the
+            // place and unreached before it
+            BotGoals stalledThere = running({a, b});
+            bool const dry = EndRouteOrder(stalledThere, a, QuestOrderEnd::Stall, LOG0, 3000, BLOCK_MS, true);
+            BotGoals stalledOnWay = running({a, b});
+            bool const unreached = EndRouteOrder(stalledOnWay, a, QuestOrderEnd::Stall, LOG0, 3000, BLOCK_MS, false);
+            Check(dry && unreached && FailOfEnd(QuestOrderEnd::Stall, true) == OrderFail::Dry &&
+                      FailOfEnd(QuestOrderEnd::Stall, false) == OrderFail::Unreached &&
+                      std::string(QuestOrderEndName(QuestOrderEnd::Stall)) == "stall_net",
+                  "stall: the stall net ends the order by its own end stall_net and remembers its node, dry at the "
+                  "place and unreached before it (mutant: a stall remembers nothing)");
+        }
 
         BotGoals later = running({a, b});
-        TakePlan(later, RouteOf({c, b}), 2000, working);
-        TakePlan(later, RouteOf({c, b}), 3000);  // the order found nothing more by the next plan
+        TakePlan(later, RouteOf({c, a2}), 2000);
+        TakePlan(later, RouteOf({c, b}), 3000);  // the next plan works none of its quests
         bool const replacedLater = OrderReplaced(later);
         BotGoals again = running({a, b});
-        TakePlan(again, RouteOf({c, b}), 2000, working);
-        TakePlan(again, RouteOf({a, d}), 3000, working);
+        TakePlan(again, RouteOf({c, a2}), 2000);
+        TakePlan(again, RouteOf({a, d}), 3000);
         EndRouteOrder(again, a, QuestOrderEnd::Done, LOG0, 4000, BLOCK_MS);
         bool const second = sameAs(NextOrder(again, anyOpen, none), d);
         BotGoals back = running({a, b});
         TakePlan(back, RouteOf({c, b}), 2000);
         bool const wasMarked = OrderReplaced(back);
-        TakePlan(back, RouteOf({c, b}), 3000, working);  // marked, not yet ended, and working at the next plan
+        TakePlan(back, RouteOf({c, a2}), 3000);  // marked, not yet ended, and the next plan works its quest again
         Check(replacedLater && second && wasMarked && !OrderReplaced(back),
-              "kept: each plan taken judges anew: an order no longer working is replaced by the next plan, a later "
-              "route that begins with the kept order follows with its second, and an order marked replaced that "
-              "works at the next plan goes on");
+              "hold: each plan taken judges anew: a later plan without the order's quest replaces it, a later route "
+              "that begins with the held order follows with its second, and an order marked replaced that the next "
+              "plan works again goes on");
 
-        BotGoals taken = running({a, b});  // an interlude takes the bot from the kept order
-        TakePlan(taken, RouteOf({c, b}), 2000, working);
-        bool const notResumed = sameAs(NextOrder(taken, anyOpen, none), c);
+        BotGoals taken = running({a, b});  // an interlude takes the bot from the held order
+        TakePlan(taken, RouteOf({c, a2}), 2000);
+        bool const resumes = sameAs(NextOrder(taken, anyOpen, none), a) && IsRouteOrder(taken, a);
+        EndRouteOrder(taken, a, QuestOrderEnd::Done, LOG0, 3000, BLOCK_MS);
+        bool const thenFirst = sameAs(NextOrder(taken, anyOpen, none), c);
         BotGoals emptied = running({a, b});
-        TakePlan(emptied, RouteOf({}), 2000, working);
-        bool const emptyKept = !OrderReplaced(emptied) && IsRouteOrder(emptied, a);
-        EndRouteOrder(emptied, a, QuestOrderEnd::Time, LOG0, 3000, BLOCK_MS);
-        bool const ends = NextOrder(emptied, anyOpen, none).step == RouteStep::Done && emptied.planUsed;
+        TakePlan(emptied, RouteOf({}), 2000);
         BotGoals dry = running({a, b});
-        TakePlan(dry, RouteOf({c, a}), 2000, working);
+        TakePlan(dry, RouteOf({c, a}), 2000);
         bool const remembered = EndRouteOrder(dry, a, QuestOrderEnd::Dry, LOG0, 3000, BLOCK_MS);
         bool const first = sameAs(NextOrder(dry, anyOpen, RememberedNodes(dry, LOG0, 3000, BLOCK_MS)), c);
         EndRouteOrder(dry, c, QuestOrderEnd::Done, LOG0, 4000, BLOCK_MS);
         bool const passedOver =
             NextOrder(dry, anyOpen, RememberedNodes(dry, LOG0, 4000, BLOCK_MS)).step == RouteStep::Done;
+        BotGoals timed = running({a, b});
+        TakePlan(timed, RouteOf({c, a}), 2000);
+        EndRouteOrder(timed, a, QuestOrderEnd::Time, LOG0, 3000, BLOCK_MS);
+        NextOrder(timed, anyOpen, none);
+        EndRouteOrder(timed, c, QuestOrderEnd::Done, LOG0, 4000, BLOCK_MS);
+        bool const notAgain = NextOrder(timed, anyOpen, none).step == RouteStep::Done;
         BotGoals idle;
-        TakePlan(idle, RouteOf({a, b}), 1000, working);
-        Check(notResumed && emptyKept && ends && remembered && first && passedOver && !OrderReplaced(idle) &&
-                  sameAs(NextOrder(idle, anyOpen, none), a),
-              "kept: a kept order an interlude took the bot from is not given again (the new route's first order "
-              "is); a route with no order waits too and the goal ends at the order's end; a kept order's dry end "
-              "remembers its node as any does; no order running, nothing waits");
+        TakePlan(idle, RouteOf({a, b}), 1000);
+        Check(resumes && thenFirst && OrderReplaced(emptied) && remembered && first && passedOver && notAgain &&
+                  !OrderReplaced(idle) && sameAs(NextOrder(idle, anyOpen, none), a),
+              "hold: a held order an interlude took the bot from is given again, and the new route's first order "
+              "follows its end; a route with no order replaces it; a held order's dry end remembers its node, and its "
+              "own place later in the route is passed over at any end; no order running, nothing is held (mutant: "
+              "ResumeRoute without the held order)");
 
         // Questing-3 QT13: one plan taken writes at most one goal row, and it names the slot's goal. The route's row
         // for a replaced order is due only where the plan's switch left the route goal in the slot; a kept order
@@ -1125,7 +1322,7 @@ void RouteSwitch()
         };
         auto [toRest, wasRest] = replacedBy({});
         std::uint32_t changes = toRest.slot.Changes();
-        toRest.slot.Set(GoalOf(Goals::GoalKind::Rest, 0, Source::Planner));  // the switch starts an interlude
+        toRest.slot.Set(GoalOf(Goals::GoalKind::SickWait, 0, Source::Planner));  // the switch starts an interlude
         bool const restOverrules = !RouteRowDue(OrderReplaced(toRest), wasRest, changes, toRest.slot);
         auto [toGather, wasGather] = replacedBy({});
         changes = toGather.slot.Changes();
@@ -1136,7 +1333,7 @@ void RouteSwitch()
         bool const once = !RouteRowDue(true, true, refused.slot.Changes(), refused.slot);
         BotGoals resting = running({a, b});  // an interlude holds the slot while the plan replaces the order
         resting.slot.Set(routeGoal);
-        resting.slot.Set(GoalOf(Goals::GoalKind::Rest, 0, Source::Planner));
+        resting.slot.Set(GoalOf(Goals::GoalKind::SickWait, 0, Source::Planner));
         TakePlan(resting, RouteOf({c, b}), 2000);
         bool const restHolds =
             OrderReplaced(resting) && !RouteRowDue(true, false, resting.slot.Changes(), resting.slot);
@@ -1148,24 +1345,26 @@ void RouteSwitch()
 
         BotGoals keptSame = running({a, b});
         TakePlan(keptSame, RouteOf({a, c}), 2000);
-        auto [keptWorking, wasWorking] = replacedBy(working);
+        BotGoals keptBehind = running({a, b});
+        TakePlan(keptBehind, RouteOf({c, a2}), 2000);
         BotGoals replacedNow = replacedBy({}).first;
         BotGoals noOrder;
         TakePlan(noOrder, RouteOf({a, b}), 1000);
-        Check(KeptBy(keptSame) == OrderKept::First && KeptBy(keptWorking) == OrderKept::Working && !wasWorking &&
+        Check(KeptBy(keptSame) == OrderKept::First && KeptBy(keptBehind) == OrderKept::Working &&
                   KeptBy(replacedNow) == OrderKept::None && KeptBy(noOrder) == OrderKept::None &&
                   !RouteRowDue(OrderReplaced(keptSame), false, keptSame.slot.Changes(), keptSame.slot),
-              "kept: a plan that begins with the running order keeps it as the first stop, a working order outlasting "
-              "another first stop is kept working, a replaced or absent order is not kept; a kept order writes no "
-              "goal row (mutant: KeptBy by the replaced flag alone, every kept order First)");
+              "kept: a plan that begins with the running order keeps it as the first stop, an order outlasting "
+              "another first stop is kept behind it (kept_working), a replaced or absent order is not kept; a kept "
+              "order writes no goal row (mutant: KeptBy by the replaced flag alone, every kept order First)");
 
-        // Every pair of a held and a refreshed route over three field orders, in each state of the running order
-        std::vector<QuestOrder> const all = {a, c, d};
+        // Every pair of a held and a refreshed route over three field orders, two of them one quest's, in each state
+        // of the breaking moments and of an order begun while the plan was asked
+        std::vector<QuestOrder> const all = {a, c, a2};
         std::size_t pairs = 0;
         std::size_t wrong = 0;
         for (std::uint32_t held = 1; held < 27; ++held)
             for (std::uint32_t fresh = 0; fresh < 27; ++fresh)
-                for (std::uint32_t state = 0; state < 4; ++state)
+                for (std::uint32_t state = 0; state < 16; ++state)
                 {
                     auto const routeFrom = [&all](std::uint32_t code)
                     {
@@ -1178,24 +1377,37 @@ void RouteSwitch()
                     };
                     std::vector<QuestOrder> const before = routeFrom(held);
                     std::vector<QuestOrder> const after = routeFrom(fresh);
-                    OrderAtPlan const at{(state & 1) != 0, (state & 2) != 0};
+                    OrderAtPlan const at{
+                        .died = (state & 1) != 0, .emptied = (state & 2) != 0, .stalled = (state & 4) != 0};
+                    bool const asked = (state & 8) != 0;
                     BotGoals pair = running(before);
+                    NoteOrderBegun(pair.route, false, asked);
                     TakePlan(pair, RouteOf(after), 2000, at);
                     bool const same = !after.empty() && SameOrder(after.front(), before.front());
-                    bool const replaced = !same && !(at.working && !at.readyAsked);
+                    std::uint32_t const quest = before.front().expected.front().quest;
+                    bool const questIn = std::any_of(after.begin(), after.end(), [quest](QuestOrder const& order)
+                                                     { return order.expected.front().quest == quest; });
+                    bool const replaced = !same && (at.Breaks() || asked || !questIn);
                     ++pairs;
                     wrong += OrderReplaced(pair) != replaced;
-                    // the order's end, its own or as replaced, gives the new route's order behind it, or its first
+                    // the order's end, its own or as replaced, gives the new route's orders behind it, or from its
+                    // first; a held order's own place in it is passed over
                     EndRouteOrder(pair, before.front(), replaced ? QuestOrderEnd::Replaced : QuestOrderEnd::Done, LOG0,
                                   3000, BLOCK_MS);
-                    RouteNext const next = NextOrder(pair, anyOpen, none);
-                    std::size_t const want = same ? 1 : 0;
-                    wrong += want < after.size() ? !sameAs(next, after[want]) : next.step != RouteStep::Done;
+                    for (std::size_t index = same ? 1 : 0; index < after.size(); ++index)
+                    {
+                        if (!replaced && SameOrder(after[index], before.front()))
+                            continue;
+                        wrong += !sameAs(NextOrder(pair, anyOpen, none), after[index]);
+                        EndRouteOrder(pair, after[index], QuestOrderEnd::Done, LOG0, 4000, BLOCK_MS);
+                    }
+                    wrong += NextOrder(pair, anyOpen, none).step != RouteStep::Done;
                 }
-        Check(pairs > 2500 && wrong == 0,
-              "kept: over every pair of a held and a refreshed route and every state of the running order, it is "
-              "replaced exactly when the new route begins with another order and the order is not working or the "
-              "plan answers a completion; its end always gives the new route's next order");
+        Check(pairs > 10000 && wrong == 0,
+              "hold: over every pair of a held and a refreshed route and every state of the breaking moments and of "
+              "an order begun while the plan was asked, the running order is replaced exactly when the new route "
+              "begins elsewhere and a moment came, the order was the plan's, or the route works none of its quests; "
+              "its end gives the new route's orders and a held order is never given again");
     }
     {
         // WQ18b part 3 (fault F3): the place could not be reached. `time` before the arrival and a failed walk
@@ -1255,21 +1467,6 @@ void RouteSwitch()
               "danger) with one row and is over: a route of that order alone is done, 119 further plans naming it "
               "start none, and it is tried again after the block time; a stay that passed at the place and a "
               "take-over remember nothing (mutants: FailOrder without the block, FailOfEnd for dry only)");
-    }
-    {
-        // WQ18b part 3 (fault F2): a bot a test holds on the circuit gets no order of a route it held from before
-        BotGoals goals = running({a, b});
-        RouteNext const held = NextOrder(goals, anyOpen, none, true);
-        bool const ended =
-            held.step == RouteStep::Done && !goals.route.running && goals.route.next == 0 && goals.planUsed;
-        BotGoals fresh;
-        TakePlan(fresh, RouteOf({a, b}), 1000);
-        bool const none2 = NextOrder(fresh, anyOpen, none, true).step == RouteStep::Done && !fresh.route.running;
-        BotGoals free = running({a, b});
-        bool const goesOn = sameAs(NextOrder(free, anyOpen, none, false), a);
-        Check(ended && none2 && goesOn,
-              "switch: a bot held on the circuit gets no order: the route goal it held ends at the order boundary "
-              "and a new route starts none; a free bot is given its order again (mutant: NextOrder without the hold)");
     }
     {
         BotGoals goals = running({a, b});
@@ -1332,6 +1529,146 @@ std::size_t GrindBreaks(Rule rule, std::vector<Active> const& goals)
     return breaks;
 }
 
+// Questing-4 QU34 (items 2 and 4, P1, P3): the plan's switch over a walk under way. A due errand breaks it, and the
+// goal resumed after the errand takes the fresh route's first order; at 1 of 8 credits left the walk finishes first
+// and the errand follows at its end; a clearly better goal waits for that end too; a pick-up gives the order again
+void OrderToItsEnd()
+{
+    constexpr std::uint32_t BLOCK_MS = 10 * 60 * 1000;
+    constexpr std::uint64_t LOG0 = 11;
+    using Word = QuestOrderWord;
+    auto const anyOpen = [](QuestOrderNeed const&) { return true; };
+    auto const sameAs = [](RouteNext const& next, QuestOrder const& order)
+    { return next.step == RouteStep::Order && next.order && SameOrder(*next.order, order); };
+    QuestOrder const a = OrderAt(0, 0, Word::Field, {{1, 0, 3}});
+    QuestOrder const c = OrderAt(9, 9, Word::Field, {{4, 0, 5}});
+    QuestOrder const a2 = OrderAt(6, 6, Word::Field, {{1, 0, 2}});
+    QuestOrder const handIn = OrderAt(5, 0, Word::HandIn, {{1, ORDER_HAND_IN, 1}});
+    NodeMemory const none;
+    auto const option = [](Goals::GoalKind kind, std::uint32_t target, float rate)
+    {
+        Goals::Option made;
+        made.kind = kind;
+        made.target = target;
+        made.minutes = 10.0f;
+        made.valuePerMinute = rate;
+        made.value = rate * made.minutes;
+        made.reason = "made";
+        return made;
+    };
+    Goals::Option route = option(Goals::GoalKind::Quest, 0, 100.0f);
+    route.targetType = Goals::TargetType::Route;
+    Goals::Option errand = option(Goals::GoalKind::Errand, 7, 50.0f);
+    errand.level = Goals::NeedLevel::Pressing;
+    errand.reason = "repair_due";
+    Goals::Ranked due;
+    due.ok = true;
+    due.options = {errand, route};
+    Goals::Ranked better;
+    better.ok = true;
+    Goals::Option farRoute = option(Goals::GoalKind::Quest, 30, 400.0f);
+    farRoute.targetType = Goals::TargetType::Route;  // QU37: a far route, better by the margin inside the quest goal
+    better.options = {farRoute, route};
+    // the bot walks to its first order, and a fresh route begins elsewhere but works the order's quest
+    auto const walking = [&](QuestOrder const& first)
+    {
+        BotGoals goals;
+        TakePlan(goals, RouteOf({first, c}), 1000);
+        NextOrder(goals, anyOpen, none);
+        TakePlan(goals, RouteOf({c, a2}), 2000);
+        return goals;
+    };
+    // the plan's switch as the service asks it, the order's quests at `left` of their work
+    auto const decide = [&](BotGoals& goals, Goals::Ranked const& fresh, float left)
+    {
+        Goals::ReplanInput in;
+        in.current = {Goals::GoalKind::Quest, 0, 100.0f, false, false, Goals::TargetType::Route};
+        in.fresh = &fresh;
+        in.delta.orderEnd = std::exchange(goals.orderEnded, false);
+        in.delta.situation = !in.delta.orderEnd;
+        in.orderRuns = OrderUnderWay(goals);
+        in.finishFirst = in.orderRuns && FinishesFirst(*goals.route.running, [left](std::uint32_t) { return left; });
+        Goals::Replan const replan = Goals::ReplanDecision(in);
+        NoteReplan(goals, replan, replan.verdict != Goals::ReplanVerdict::Stay);
+        return replan;
+    };
+
+    BotGoals goes = walking(a);
+    bool const goesOn = !OrderReplaced(goes) && IsRouteOrder(goes, a);
+    BotGoals broken = walking(a);
+    Goals::Replan const breaks = decide(broken, due, 5.0f / 8.0f);
+    bool const afterErrand = sameAs(NextOrder(broken, anyOpen, none), c);  // the goal resumed after the errand
+    Check(goesOn && breaks.verdict == Goals::ReplanVerdict::Switch && breaks.reason == "repair_due" && afterErrand,
+          "order: a walk under way goes on under a fresh route with another first stop; a due errand breaks it, and "
+          "the goal resumed after the errand takes the fresh route's first order (mutant: the errand resumes the "
+          "broken walk)");
+
+    BotGoals finishing = walking(a);
+    Goals::Replan const waits = decide(finishing, due, 1.0f / 8.0f);
+    bool const stillRuns = !OrderReplaced(finishing) && IsRouteOrder(finishing, a);
+    EndRouteOrder(finishing, a, QuestOrderEnd::Done, LOG0, 4000, BLOCK_MS);
+    bool const ended = finishing.orderEnded;
+    bool const next = sameAs(NextOrder(finishing, anyOpen, none), c);
+    Goals::Replan const follows = decide(finishing, due, 1.0f / 8.0f);
+    BotGoals handing = walking(handIn);
+    Goals::Replan const handInWaits = decide(handing, due, 1.0f);
+    errand.level = Goals::NeedLevel::None;
+    errand.forced = true;
+    Goals::Ranked forced;
+    forced.ok = true;
+    forced.options = {errand, route};
+    BotGoals sick = walking(a);
+    Goals::Replan const forcedBreaks = decide(sick, forced, 1.0f / 8.0f);
+    Check(waits.verdict == Goals::ReplanVerdict::Stay && waits.reason == "finish_first" && stillRuns && ended && next &&
+              follows.verdict == Goals::ReplanVerdict::Switch && follows.chosen && follows.chosen->target == 7 &&
+              handInWaits.reason == "finish_first" && forcedBreaks.verdict == Goals::ReplanVerdict::Switch &&
+              OrderReplaced(sick),
+          "order: at 1 of 8 credits left the walk finishes first and the errand starts at the first plan after its "
+          "own end; a hand-in has no work left; a forced option always breaks (mutant: a due errand breaks every "
+          "order)");
+    {
+        // Questing-4 QU35: a route order done is a checkpoint, which ranks the goal, and the next order under way
+        // holds no switch back; a moment a Keep met stays for the plan that decides, which reads and spends it (review
+        // note 2: no clock ranks the goal again)
+        BotGoals doneAt = walking(a);
+        bool const none0 = !doneAt.checkpoint;
+        EndRouteOrder(doneAt, a, QuestOrderEnd::Done, LOG0, 4000, BLOCK_MS);
+        bool const set = doneAt.checkpoint;
+        NextOrder(doneAt, anyOpen, none);
+        Goals::Delta const atKeep = MomentsOf(doneAt);  // a fresh plan the bot kept: nothing spent
+        Goals::ReplanInput in;
+        in.current = {Goals::GoalKind::Quest, 0, 100.0f, false, false, Goals::TargetType::Route};
+        in.fresh = &better;
+        in.delta = MomentsOf(doneAt);
+        in.orderRuns = OrderUnderWay(doneAt);
+        Goals::Replan const ranked = Goals::ReplanDecision(in);
+        SpendMoments(doneAt);
+        BotGoals crossed = walking(a);
+        crossed.situationChanged = true;
+        crossed.stall = true;
+        Goals::Delta const kept = MomentsOf(crossed);
+        SpendMoments(crossed);
+        Goals::Delta const spent = MomentsOf(crossed);
+        Check(none0 && set && atKeep.checkpoint && in.orderRuns && ranked.verdict == Goals::ReplanVerdict::Switch &&
+                  ranked.reason == "checkpoint" && !doneAt.checkpoint && kept.situation && kept.stall &&
+                  !spent.situation && !spent.stall && !crossed.situationChanged,
+              "moments: a route order done is a checkpoint that ranks the goal, and the next order under way holds "
+              "no switch back; a moment survives a Keep, and the plan that decides reads and spends it (mutant: a "
+              "Keep spends the moment)");
+    }
+
+    BotGoals margin = walking(a);
+    Goals::Replan const later = decide(margin, better, 1.0f);
+    bool const marginRuns = !OrderReplaced(margin) && margin.route.switchWaits;
+    EndRouteOrder(margin, a, QuestOrderEnd::Time, LOG0, 4000, BLOCK_MS);
+    NextOrder(margin, anyOpen, none);
+    Goals::Replan const atEnd = decide(margin, better, 1.0f);
+    Check(later.verdict == Goals::ReplanVerdict::Stay && later.reason == "order_first" && marginRuns &&
+              atEnd.verdict == Goals::ReplanVerdict::Switch && atEnd.reason == "order_end",
+          "order: a clearly better goal waits for the walk's own end and starts at the plan after it (order_end) "
+          "(mutant: a margin switch ends the walk)");
+}
+
 void GrindRules()
 {
     Active const none;
@@ -1339,12 +1676,12 @@ void GrindRules()
     Active const bridgeGrind = GoalOf(Goals::GoalKind::Grind, 12, Source::Bridge);
     Active const moneySpot = Typed(Goals::GoalKind::Money, Goals::TargetType::Spot, "money");
     Active const moneyNode = Typed(Goals::GoalKind::Money, Goals::TargetType::Node, "money");
-    Active const circuit = Typed(Goals::GoalKind::Quest, Goals::TargetType::Default, "circuit");
+    Active const classTrip = Typed(Goals::GoalKind::Quest, Goals::TargetType::Camp, "class_quest");
     Active const route = Typed(Goals::GoalKind::Quest, Goals::TargetType::Route, "route", 0);
     Active const delivery = Typed(Goals::GoalKind::Quest, Goals::TargetType::Quest, "deliver");
-    std::vector<Active> others = {none, moneyNode, circuit, route, delivery};
+    std::vector<Active> others = {none, moneyNode, classTrip, route, delivery};
     for (Goals::GoalKind const kind : {Goals::GoalKind::MoveZone, Goals::GoalKind::Errand, Goals::GoalKind::BuyBag,
-                                       Goals::GoalKind::Rest, Goals::GoalKind::Gather, Goals::GoalKind::Hearth,
+                                       Goals::GoalKind::SickWait, Goals::GoalKind::Gather, Goals::GoalKind::Hearth,
                                        Goals::GoalKind::TravelElsewhere, Goals::GoalKind::Fish, Goals::GoalKind::Join})
         others.push_back(GoalOf(kind, 7, Source::Planner));
 
@@ -1396,7 +1733,7 @@ void RouteInPlace()
     constexpr std::uint64_t HUB_KEY = 40;
     using Word = QuestOrderWord;
     Active const routeGoal = Typed(Goals::GoalKind::Quest, Goals::TargetType::Route, Goals::ROUTE_REASON, 0);
-    std::uint64_t const routeKey = GoalKey(routeGoal, Executor::Route, HUB_KEY);
+    std::uint64_t const routeKey = GoalKey(routeGoal, Executor::Route);
     auto const anyOpen = [](QuestOrderNeed const&) { return true; };
     NodeMemory const none;
     BotSpot const spot{0, 100.0f, 100.0f};
@@ -1529,14 +1866,398 @@ void RouteInPlace()
     }
 }
 
+// Questing-3 QT3b (PLAN 4 point 2, design 6): the far goal's walk (NextFar): a trip to its order's place first, the
+// order once on arrival and never from another map, then done; a trip that ended short is remembered and not given
+// again; newer plans leave its order alone; the near route passes over an order of another map; the keys, the goal
+// row's option and the replan tell near and far apart
+void FarRoute()
+{
+    constexpr std::uint32_t BLOCK_MS = 10 * 60 * 1000;
+    constexpr std::uint64_t LOG0 = 11;
+    constexpr std::uint32_t NOW = 5000;
+    using Word = QuestOrderWord;
+    NodeMemory const none;
+    auto const anyOpen = [](QuestOrderNeed const&) { return true; };
+    QuestOrder const a = OrderAt(0, 0, Word::Field, {{1, 0, 3}});
+    QuestOrder const b = OrderAt(5, 0, Word::HandIn, {{2, ORDER_HAND_IN, 1}});
+    QuestOrder const f = OrderAt(3, 3, Word::Field, {{7, 0, 2}}, 1);                // the far stop, another map
+    QuestOrder const f2 = OrderAt(4, 3, Word::HandIn, {{8, ORDER_HAND_IN, 1}}, 1);  // the far route's later stop
+    QuestOrder const g = OrderAt(-20, 9, Word::Field, {{9, 0, 2}}, 1);              // another far place's stop
+    auto const farPlan = [&](std::vector<QuestOrder> near)
+    {
+        auto plan = std::make_shared<Goals::GoalPlan>();
+        plan->route.orders = std::move(near);
+        plan->route.farRoutes.resize(2);
+        plan->route.farRoutes[0].orders = {f, f2};
+        plan->route.farRoutes[1].orders = {g};
+        return std::shared_ptr<Goals::GoalPlan const>(std::move(plan));
+    };
+    struct Spot
+    {
+        std::uint32_t map;
+        float x;
+        float y;
+    };
+    Spot bot{0, 0.0f, 0.0f};
+    auto const arrived = [&bot](QuestOrder const& order)
+    {
+        float const dx = order.x - bot.x;
+        float const dy = order.y - bot.y;
+        return order.mapId == bot.map && dx * dx + dy * dy <= FAR_ARRIVED_YARDS * FAR_ARRIVED_YARDS;
+    };
+    auto const step = [&](BotGoals& goals, std::uint32_t node, NodeMemory const& memory)
+    { return NextFar(goals, node, memory, arrived, LOG0, NOW, BLOCK_MS); };
+    auto const is = [](RouteNext const& next, RouteStep kind, QuestOrder const& order)
+    { return next.step == kind && next.order && SameOrder(*next.order, order); };
+    auto const shut = [](NodeMemory const& memory, std::uint32_t node)
+    { return std::binary_search(memory.shut.begin(), memory.shut.end(), node); };
+
+    Active farGoal = GoalOf(Goals::GoalKind::Quest, f.node, Source::Planner);
+    farGoal.targetType = Goals::TargetType::Route;
+    farGoal.reason = Goals::ROUTE_FAR_REASON;
+    Active nearGoal = farGoal;
+    nearGoal.target = 0;
+    nearGoal.reason = Goals::ROUTE_REASON;
+    auto const holdFar = [&farGoal](BotGoals& goals)
+    {
+        goals.slot.Set(farGoal);
+        goals.run.key = GoalKey(farGoal, Executor::Route);
+        goals.run.running = true;
+    };
+    {
+        BotGoals goals;
+        TakePlan(goals, farPlan({a, b}), 1000);
+        holdFar(goals);
+        bot = {0, 0.0f, 0.0f};
+        bool const trip = is(step(goals, f.node, none), RouteStep::Trip, f) && !goals.route.running &&
+                          goals.slot.Query().target == f.node;
+        bot = {1, f.x + 30.0f, f.y};  // the trip's own end, short of the point by less than the arrival's yards
+        bool const order = is(step(goals, f.node, none), RouteStep::Order, f) && goals.route.running &&
+                           SameOrder(*goals.route.running, f);
+        // Questing-3 QT5a: the arrival makes the goal the near route's: slot and run under route_0's key, the far
+        // order its running order, given again after an interlude, never the held route's orders (the zone left's);
+        // once it ended, nothing until the plan the arrival asked for, whose route then gives the next order
+        Active const& held = goals.slot.Query();
+        bool const rekeyed = held.target == 0 && held.reason == Goals::ROUTE_REASON && !IsFarRoute(held) &&
+                             RunsRoute(held) && goals.run.key == GoalKey(nearGoal, Executor::Route) &&
+                             !goals.route.farOrder && goals.route.awaits && !AwaitsPlan(goals);
+        bool const again = is(NextOrderOnMap(goals, anyOpen, none, 1), RouteStep::Order, f);
+        goals.slot.Set(GoalOf(Goals::GoalKind::Hearth, 6791, Source::Planner));  // the bind's interlude
+        bool const resumed = goals.slot.End(NOW) && goals.slot.Query().target == 0 && RunsRoute(goals.slot.Query());
+        OrderNotStarted(goals);  // its executor refused once: given again, still not the held route's
+        bool const resumedOrder = is(NextOrderOnMap(goals, anyOpen, none, 1), RouteStep::Order, f);
+        EndRouteOrder(goals, f, QuestOrderEnd::Time, LOG0, NOW, BLOCK_MS);
+        bool const waits = AwaitsPlan(goals) && NextOrderOnMap(goals, anyOpen, none, 1).step == RouteStep::Done &&
+                           goals.planUsed && !goals.route.running;
+        TakePlan(goals, RouteOf({b, a}), 2000);  // the plan the arrival asked for, the new zone's route
+        bool const next = !goals.route.awaits && is(NextOrderOnMap(goals, anyOpen, none, 0), RouteStep::Order, b);
+        Check(rekeyed && again && resumed && resumedOrder && waits && next,
+              "far (QT5a): on arrival the far goal is the near route's (slot and run keyed route_0) and runs the far "
+              "order, given again after an interlude and a refusal; ended, it waits for the asked plan and never "
+              "gives the held route's orders of the zone left; the asked plan's route gives the next (mutants: no "
+              "re-key, the held route's next order, the goal ended at once)");
+        BotGoals there;
+        TakePlan(there, farPlan({a}), 1000);
+        bot = {1, f.x, f.y};
+        bool const atOnce = is(step(there, f.node, none), RouteStep::Order, f) && there.route.awaits;
+        holdFar(there);  // the slot set after the start (StartOption)
+        ArrivedAsNear(there, f.node);
+        bool const atOnceKeyed = there.slot.Query().target == 0;
+        {
+            Goals::Ranked ranked;
+            ranked.ok = true;
+            Goals::Option nearOption;
+            nearOption.targetType = Goals::TargetType::Route;
+            nearOption.minutes = 12.0f;
+            nearOption.valuePerMinute = 40.0f;
+            Goals::Option farOption = nearOption;
+            farOption.target = f.node;
+            farOption.valuePerMinute = 55.0f;
+            ranked.options = {farOption, Goals::Option{}, nearOption};
+            Goals::RoutePlan route;
+            route.farRoutes.resize(2);
+            route.farRoutes[0].orders = {g};
+            route.farRoutes[1].orders = {f};
+            route.farRoutes[0].move = {.zone = 13, .standZone = 40, .standBias = 1.45f, .plainPerMinute = 70.0f};
+            route.farRoutes[1].move = {.zone = 12,
+                                       .standZone = 40,
+                                       .countedTrip = 3.0f,
+                                       .contentMinutes = 90.0f,
+                                       .taste = 1.1f,
+                                       .standBias = 1.45f,
+                                       .plainPerMinute = 50.0f};
+            std::vector<GoalLog::OptionRow> const rows = GoalLog::RouteOptionRows(ranked, route);
+            Check(rows.size() == 2 && std::string(rows[0].word) == "far" && rows[0].zone == 12 &&
+                      rows[0].value == 55.0f && rows[0].figures.size() == 3 && rows[0].figures[0].value == 3.0f &&
+                      rows[0].figures[1].value == 90.0f && std::string(rows[1].word) == "near" &&
+                      rows[1].value == 40.0f && rows[1].figures.size() == 3 && rows[1].figures[0].value == 12.0f &&
+                      GoalLog::RouteOptionRows(Goals::Ranked{}, route).empty(),
+                  "far (QT3c): the option rows name each route option's worth per minute and minutes, the far one with "
+                  "its own move's zone, trip and content (mutant: the first far route's figures)");
+            Check(rows.size() == 2 && rows[1].zone == 40 && rows[1].figures.size() == 3 &&
+                      rows[1].figures[1].choice == "far_plain" && rows[1].figures[1].value == 70.0f &&
+                      rows[1].figures[2].choice == "stand_bias" && rows[1].figures[2].value == 1.45f,
+                  "far (QT5a): the near row names the zone the bot stands in, its race bias and the best far place's "
+                  "worth per minute without the zone's factors, of every far route (mutant: the shown far route's)");
+        }
+
+        Check(trip && order && atOnce && atOnceKeyed,
+              "far (QT3b): the far goal's order is a trip to its place first and runs on arrival (at once for a bot "
+              "already there, re-keyed once its slot is set); the far route's later stops are not given (mutants: "
+              "the order given before the trip, the later stop)");
+    }
+
+    {
+        BotGoals goals;
+        TakePlan(goals, farPlan({a}), 1000);
+        bot = {0, f.x, f.y};  // the far stop's point, on the bot's own map
+        bool const trip = is(step(goals, f.node, none), RouteStep::Trip, f);
+        goals.run.outside = false;  // the trip ended by itself
+        bool const failed = step(goals, f.node, none).step == RouteStep::Done && !goals.route.running;
+        NodeMemory const memory = RememberedNodes(goals, LOG0, NOW + 1000, BLOCK_MS);
+        bool const remembered = shut(memory, f.node) && goals.stallRow.has_value();
+        goals.route = {};  // the next far goal (StartActive)
+        bool const notAgain = step(goals, f.node, memory).step == RouteStep::Done;
+        goals.route = {};
+        bool const another = is(step(goals, g.node, memory), RouteStep::Trip, g);
+        Check(trip && failed && remembered && notAgain && another,
+              "far (QT3b): an order of another map is never given: a trip that ended by itself short of the place "
+              "(here at its point on the wrong map) ends the goal and remembers the node as not reached, so the same "
+              "far order is not given again while another far place's is (mutants: the map unread, the memory "
+              "unread)");
+    }
+
+    {
+        BotGoals goals;
+        TakePlan(goals, farPlan({a}), 1000);
+        bot = {0, 0.0f, 0.0f};
+        std::uint32_t trips = 0;
+        RouteNext next = step(goals, f.node, none);
+        while (next.step == RouteStep::Trip && trips <= FAR_TRIPS)
+        {
+            ++trips;
+            goals.run.outside = true;  // an interlude took the bot from its trip
+            next = step(goals, f.node, none);
+        }
+        bool const bounded = trips == FAR_TRIPS && next.step == RouteStep::Done &&
+                             shut(RememberedNodes(goals, LOG0, NOW + 1000, BLOCK_MS), f.node);
+        BotGoals resumed;
+        TakePlan(resumed, farPlan({a}), 1000);
+        bot = {0, 0.0f, 0.0f};
+        step(resumed, f.node, none);
+        resumed.run.outside = true;
+        bool const again = is(step(resumed, f.node, none), RouteStep::Trip, f);
+        bot = {1, f.x, f.y};
+        bool const then = is(step(resumed, f.node, none), RouteStep::Order, f);
+        Check(bounded && again && then,
+              "far (QT3b): a trip the bot was taken from is given again and then its order on arrival, at most "
+              "FAR_TRIPS trips in all, after which the goal ends with the node remembered (mutant: no bound)");
+    }
+
+    {
+        BotGoals goals;
+        TakePlan(goals, RouteOf({a}), 1000);  // a plan without that far route
+        bool const noFar = step(goals, f.node, none).step == RouteStep::Done && !goals.route.farOrder;
+        Check(noFar, "far (QT3b): a plan without the far node's route starts nothing");
+    }
+
+    {
+        BotGoals goals;
+        TakePlan(goals, farPlan({a}), 1000);
+        bot = {0, 0.0f, 0.0f};
+        step(goals, f.node, none);
+        TakePlan(goals, RouteOf({a, b}), 2000);  // a plan without the far route, under way
+        bot = {1, f.x, f.y};
+        bool const kept = is(step(goals, f.node, none), RouteStep::Order, f);
+        // Questing-3 QT5a: after arrival the order is the near route's running order: a route that begins with it
+        // keeps it, one that begins elsewhere replaces it
+        TakePlan(goals, RouteOf({f, a}), 3000);  // a near route that begins with the far order
+        bool const sameFirst =
+            !OrderReplaced(goals) && KeptMinutes(goals) && KeptBy(goals) == OrderKept::First && goals.route.next == 1;
+        TakePlan(goals, RouteOf({a}), 4000);  // one that begins elsewhere
+        bool const otherFirst =
+            OrderReplaced(goals) && goals.route.running && SameOrder(*goals.route.running, f) && goals.route.next == 0;
+        BotGoals underWay;
+        TakePlan(underWay, farPlan({a}), 1000);
+        bot = {0, 0.0f, 0.0f};
+        step(underWay, f.node, none);
+        TakePlan(underWay, RouteOf({f, a}), 2000);
+        bool const leftAlone = !OrderReplaced(underWay) && underWay.route.farOrder && !KeptMinutes(underWay);
+        Check(kept && sameFirst && otherFirst && leftAlone,
+              "far (QT3b, QT5a): plans taken under way leave the far order alone; after arrival the order is the near "
+              "route's, kept by a route that begins with it and replaced by one that does not (mutants: RefreshRoute "
+              "unaware of the far order, the arrival not ending it)");
+    }
+
+    {
+        QuestOrder const otherMap = OrderAt(2, 2, Word::Field, {{5, 0, 1}}, 1);
+        BotGoals goals;
+        TakePlan(goals, RouteOf({otherMap, a}), 1000);
+        RouteNext const next = NextOrderOnMap(goals, anyOpen, none, 0);
+        bool const passed = is(next, RouteStep::Order, a);
+        BotGoals only;
+        TakePlan(only, RouteOf({otherMap}), 1000);
+        bool const nothing = NextOrderOnMap(only, anyOpen, none, 0).step == RouteStep::Done && only.planUsed;
+        Check(passed && nothing,
+              "far (QT3b): the near route passes over an order of another map, which it never gives");
+    }
+
+    {
+        Active near = GoalOf(Goals::GoalKind::Quest, 0, Source::Planner);
+        near.targetType = Goals::TargetType::Route;
+        Active farGoal = GoalOf(Goals::GoalKind::Quest, f.node, Source::Planner);
+        farGoal.targetType = Goals::TargetType::Route;
+        farGoal.reason = Goals::ROUTE_FAR_REASON;
+        std::uint64_t const nearKey = GoalKey(near, Executor::Route);
+        std::uint64_t const farKey = GoalKey(farGoal, Executor::Route);
+        Goals::Ranked ranked;
+        ranked.ok = true;
+        Goals::Option farOption;
+        farOption.kind = Goals::GoalKind::Quest;
+        farOption.targetType = Goals::TargetType::Route;
+        farOption.target = f.node;
+        farOption.valuePerMinute = 12.0f;
+        farOption.minutes = 60.0f;
+        Goals::Option nearOption = farOption;
+        nearOption.target = 0;
+        nearOption.valuePerMinute = 10.0f;
+        nearOption.minutes = 20.0f;
+        ranked.options = {farOption, nearOption};
+        Check(nearKey != farKey && IsRouteKey(nearKey) && IsRouteKey(farKey) && IsFarRoute(farGoal) &&
+                  !IsFarRoute(near) && ExecutorFor(farGoal, Reach{}) == Executor::Route &&
+                  RouteOptionOf(ranked, 0) == 1 && RouteOptionOf(ranked, f.node) == 0 &&
+                  RouteOptionOf(ranked, g.node) == ranked.options.size(),
+              "far (QT3b): near and far route goals run the route's executor under keys of their own, and the goal "
+              "row names the option the slot holds (mutant: the first route option)");
+
+        // Design 7: a plan whose best is the far goal under way keeps it; another node of equal worth (the zone's
+        // best node changed) does not restart the trip; a near route worth more than the margin takes over
+        Goals::ReplanInput in;
+        in.current = {Goals::GoalKind::Quest, f.node, 12.0f, false, true, Goals::TargetType::Route};
+        in.delta.situation = true;  // a moment: the plan decides (questing-4 QU35, no clock)
+        in.fresh = &ranked;
+        bool const stays = Goals::ReplanDecision(in).verdict != Goals::ReplanVerdict::Switch;
+        Goals::Ranked moved = ranked;
+        moved.options[0].target = g.node;
+        in.fresh = &moved;
+        bool const noRestart = Goals::ReplanDecision(in).verdict != Goals::ReplanVerdict::Switch;
+        Goals::Ranked better = ranked;
+        better.options[1].valuePerMinute = 30.0f;
+        std::swap(better.options[0], better.options[1]);
+        in.fresh = &better;
+        Goals::Replan const over = Goals::ReplanDecision(in);
+        bool const nearWins = over.verdict == Goals::ReplanVerdict::Switch && over.chosen && over.chosen->target == 0;
+        Check(stays && noRestart && nearWins,
+              "far (QT3b, design 7): the far goal under way stays at every plan whose far option is it or another "
+              "node of equal worth, and a near route above the margin replaces it (mutant: IsCurrent without the "
+              "target)");
+    }
+}
+
+// Questing-4 QU35: with no clock that ranks a goal again, every kind ends by itself (its own end ends the goal, and the
+// idle step's full choice follows), and the stall net watches the kinds without a hard end of their own while the
+// status that carries them out runs. One row a kind, its end driven where its rule is pure here; the trips', the
+// errand's, fishing's and the join's deadlines live in their executors and are named
+void KindEnds()
+{
+    using Goals::GoalKind;
+    using namespace StatusEnd;
+    constexpr std::uint32_t MINUTE_MS = 60000;
+    constexpr std::uint32_t AT = 1 + 10 * MINUTE_MS;
+    constexpr std::uint32_t OVER = 1 + 20 * MINUTE_MS;  // ORDER_OVERRUN_FACTOR times the minutes
+    auto const endsBy = [](GoalKind kind, std::uint32_t status, std::uint32_t nowMs, char const* word)
+    {
+        Active goal;
+        goal.kind = kind;
+        goal.minutes = 10.0f;
+        goal.startedMs = 1;
+        PlannedFacts facts;
+        facts.status = status;
+        facts.nowMs = nowMs;
+        facts.owns = true;
+        PlannedAnswer const answer = PlannedEnd(goal, facts);
+        return answer.planned && answer.ends && answer.word && std::string(answer.word) == word;
+    };
+    struct Row
+    {
+        GoalKind kind;
+        std::uint32_t status;  // the status that carries it out
+        bool watched;          // the stall net watches it there
+        bool ends;             // its own end, driven where pure
+    };
+    std::array<Row, static_cast<std::size_t>(GoalKind::Count)> const rows = {{
+        {GoalKind::None, STATUS_IDLE, false, true},      // no goal: the idle step's full choice
+        {GoalKind::Quest, STATUS_DO_QUEST, true, true},  // the route's last stop; an order done is a checkpoint
+        {GoalKind::Grind, STATUS_WANDER_RANDOM, true,
+         endsBy(GoalKind::Grind, STATUS_WANDER_RANDOM, AT, "order_time") &&
+             endsBy(GoalKind::Grind, STATUS_GO_GRIND, OVER, "order_overrun")},
+        {GoalKind::MoveZone, STATUS_TRAVEL, false, true},  // the trip's end
+        {GoalKind::Money, STATUS_DO_GATHER, true,
+         endsBy(GoalKind::Money, STATUS_WANDER_RANDOM, AT, "order_time") &&
+             endsBy(GoalKind::Money, STATUS_DO_GATHER, OVER, "order_overrun")},
+        {GoalKind::Errand, STATUS_ERRANDS, false, WorldTravel::ERRAND_DEADLINE_MS > 0},  // the errand's deadline
+        {GoalKind::BuyBag, STATUS_ERRANDS, false, WorldTravel::ERRAND_DEADLINE_MS > 0},
+        {GoalKind::SickWait, STATUS_REST, false, !endsBy(GoalKind::SickWait, STATUS_REST, OVER, "order_overrun")},
+        {GoalKind::Gather, STATUS_DO_GATHER, true, endsBy(GoalKind::Gather, STATUS_DO_GATHER, OVER, "order_overrun")},
+        {GoalKind::Hearth, STATUS_TRAVEL, false, true},           // the bind trip's end
+        {GoalKind::TravelElsewhere, STATUS_TRAVEL, false, true},  // the trip's end
+        {GoalKind::Fish, STATUS_DO_FISH, false, true},            // the fishing trip's deadline
+        {GoalKind::Join, STATUS_DO_JOIN, false, true},            // the join's deadline
+    }};
+    std::string wrong;
+    for (std::size_t index = 0; index < rows.size(); ++index)
+    {
+        Row const& row = rows[index];
+        Goals::Option next;
+        next.kind = GoalKind::Grind;
+        next.target = 1;
+        next.minutes = 10.0f;
+        next.valuePerMinute = 1.0f;
+        Goals::Ranked fresh;
+        fresh.ok = true;
+        fresh.options = {next};
+        Goals::ReplanInput in;
+        in.current.kind = row.kind;
+        in.current.ended = true;
+        in.fresh = &fresh;
+        bool const ended = Goals::ReplanDecision(in).reason == "goal_ended";
+        bool const watched = StallWatched(row.kind, row.status) == row.watched &&
+                             !StallWatched(row.kind, STATUS_TRAVEL) && !StallWatched(row.kind, STATUS_ERRANDS) &&
+                             !StallWatched(row.kind, STATUS_REST) && !StallWatched(row.kind, STATUS_IDLE);
+        if (row.kind != static_cast<GoalKind>(index) || !row.ends || !ended || !watched)
+            wrong += std::string(Goals::KindWord(static_cast<GoalKind>(index))) + " ";
+    }
+    Check(wrong.empty(),
+          "kinds: every goal kind ends by itself and its end is a moment the plan decides at; the stall "
+          "net watches quest, grind, money and gather while they run and nothing in a trip, an errand or "
+          "a rest (mutant: a kind left to the clock)");
+    if (!wrong.empty())
+        std::printf("  kinds wrong: %s\n", wrong.c_str());
+    // QU35a: the stall net holds a watched run where the bot does not work its goal
+    bool const held =
+        StallHeld(STATUS_DO_QUEST, true, false, false) && StallHeld(STATUS_DO_QUEST, false, true, false) &&
+        StallHeld(STATUS_DO_QUEST, false, false, true) && StallHeld(STATUS_GO_GRIND, false, false, false) &&
+        StallHeld(STATUS_DO_GATHER, true, false, false);
+    bool const works = !StallHeld(STATUS_DO_QUEST, false, false, false) &&
+                       !StallHeld(STATUS_WANDER_RANDOM, false, false, false) &&
+                       !StallHeld(STATUS_DO_GATHER, false, false, false);
+    Check(held && works,
+          "kinds: the stall net holds a flight, a quest order's way and its respawn wait and a grind's walk, and "
+          "counts the work at the place (mutant: a flight counts toward a stall)");
+}
+
 int main()
 {
     SquareKeys();
     RouteRules();
     RouteSwitch();
+    OrderToItsEnd();
+    FarRoute();
     SeenEmpty();
+    SetAside();
     RouteInPlace();
     GrindRules();
+    KindEnds();
     // The pinned table of who the planner leads (questing WQ6e, WQ.39): every bot that keeps its possessions and
     // whose planner no test holds, whatever its guid. A bot that keeps none or whose planner a test holds keeps
     // upstream's pick; a bot the planner leads never gets upstream's pick from the idle step
@@ -1601,19 +2322,19 @@ int main()
     {
         Slot slot;
         slot.Set(GoalOf(Goals::GoalKind::Quest, 7, Source::Planner));
-        slot.Set(GoalOf(Goals::GoalKind::Rest, 0, Source::Planner));
+        slot.Set(GoalOf(Goals::GoalKind::SickWait, 0, Source::Planner));
         Check(slot.End(0) && slot.Query().kind == Goals::GoalKind::Quest && slot.Query().target == 7,
               "the quest goal goes on after the rest");
         Check(!slot.End(0) && !slot.Query().Is(), "the quest goal then ends for good");
-        slot.Set(GoalOf(Goals::GoalKind::Rest, 0, Source::Planner));
+        slot.Set(GoalOf(Goals::GoalKind::SickWait, 0, Source::Planner));
         Check(!slot.End(0) && !slot.Query().Is(), "an interlude without a goal before it just ends");
         slot.Set(GoalOf(Goals::GoalKind::Quest, 8, Source::Planner));
         slot.Set(GoalOf(Goals::GoalKind::Grind, 9, Source::Planner));
-        slot.Set(GoalOf(Goals::GoalKind::Rest, 0, Source::Planner));
+        slot.Set(GoalOf(Goals::GoalKind::SickWait, 0, Source::Planner));
         Check(slot.End(0) && slot.Query().kind == Goals::GoalKind::Grind,
               "a new goal replaces the interrupted one: the grind goes on, not the quest");
         slot.Set(GoalOf(Goals::GoalKind::Errand, 0, Source::Planner));
-        slot.Set(GoalOf(Goals::GoalKind::Rest, 0, Source::Planner));
+        slot.Set(GoalOf(Goals::GoalKind::SickWait, 0, Source::Planner));
         Check(slot.End(0) && slot.Query().kind == Goals::GoalKind::Grind, "two interludes return to the goal");
     }
 
@@ -1651,12 +2372,12 @@ int main()
 
         BotGoals goals;
         goals.slot.Set(GoalOf(Goals::GoalKind::Quest, 8, Source::Planner));
-        goals.slot.Set(GoalOf(Goals::GoalKind::Rest, 0, Source::Planner));
+        goals.slot.Set(GoalOf(Goals::GoalKind::SickWait, 0, Source::Planner));
         Check(apply(goals, HOLD, NOQUEST) && !goals.slot.End(0) && !goals.slot.Query().Is(),
               "a quest goal under a kept noquest ends, also behind an interlude (WR20c-3's case)");
         BotGoals routed;
         routed.slot.Set(Typed(Goals::GoalKind::Quest, Goals::TargetType::Route, Goals::ROUTE_REASON));
-        routed.slot.Set(GoalOf(Goals::GoalKind::Rest, 0, Source::Planner));
+        routed.slot.Set(GoalOf(Goals::GoalKind::SickWait, 0, Source::Planner));
         Check(apply(routed, HOLD, NOQUEST) && !routed.slot.End(0) && !routed.slot.Query().Is(),
               "a route goal (kind quest, target route) under a kept noquest ends too, behind an interlude (WQL5b)");
         goals.plan = std::make_shared<Goals::GoalPlan>();
@@ -1874,7 +2595,7 @@ int main()
                 if (applied == Applied::Started || applied == Applied::Interlude)
                 {
                     Goals::GoalKind const kind =
-                        applied == Applied::Started ? Goals::GoalKind::Grind : Goals::GoalKind::Rest;
+                        applied == Applied::Started ? Goals::GoalKind::Grind : Goals::GoalKind::SickWait;
                     bool const started = StartActive(goals, kind, Executor::Grind, {7, 1, 0, false},
                                                      [] { return true; }) == StartResult::Started;
                     return Answer{IdleAction::Apply, Fallback::None, started};
@@ -2041,13 +2762,11 @@ int main()
     Reach there;
     there.sameMap = true;
     there.there = true;
-    Active const circuit = Typed(Goals::GoalKind::Quest, Goals::TargetType::Default, Goals::CIRCUIT_REASON, 40);
     Active const delivery = Typed(Goals::GoalKind::Quest, Goals::TargetType::Quest, "delivery", 102);
-    Active const hubMove = Typed(Goals::GoalKind::Quest, Goals::TargetType::Default, "circuit_dry", 41);
-    Active const campMove = Typed(Goals::GoalKind::Quest, Goals::TargetType::Camp, "hub", 9);
-    Active const campCircuit = Typed(Goals::GoalKind::Quest, Goals::TargetType::Camp, Goals::CIRCUIT_REASON, 9);
-    Check(ExecutorFor(circuit, away) == Executor::Circuit && ExecutorFor(campCircuit, there) == Executor::Circuit,
-          "the plan's own circuit (at a hub or a camp) runs the local circuit");
+    Active const campMove = Typed(Goals::GoalKind::Quest, Goals::TargetType::Camp, "class_quest", 9);
+    Active const route = Typed(Goals::GoalKind::Quest, Goals::TargetType::Route, Goals::ROUTE_REASON, 0);
+    Check(ExecutorFor(route, away) == Executor::Route && ExecutorFor(route, there) == Executor::Route,
+          "the plan's own route runs the route executor");
     Check(ExecutorFor(delivery, onMap) == Executor::Deliver,
           "a delivery on the bot's map: DO_QUEST on the carried quest, which walks to its ender");
     Check(ExecutorFor(delivery, otherMap) == Executor::Travel, "a delivery on another map travels to the ender");
@@ -2074,16 +2793,15 @@ int main()
         Check(ExecutorFor(delivery, reach()) == Executor::None,
               "given up twice, the delivery is not started again (mutant: the feed without its limit)");
     }
-    Check(ExecutorFor(hubMove, away) == Executor::Travel && ExecutorFor(campMove, away) == Executor::Travel,
-          "a move to the next hub or camp in the zone travels there (Northshire to Goldshire)");
-    Check(ExecutorFor(hubMove, there) == Executor::None,
-          "a move that is there already does not start: the next plan's circuit stands for that hub");
+    Check(ExecutorFor(campMove, away) == Executor::Travel, "a move to a camp (a class quest's giver) travels there");
+    Check(ExecutorFor(campMove, there) == Executor::None,
+          "a move that is there already does not start: the next plan's route stands for that place");
     {
-        int circuits = 0;
-        for (Active const& goal : {delivery, hubMove, campMove})
+        int routes = 0;
+        for (Active const& goal : {delivery, campMove})
             for (Reach const& reach : {away, onMap, otherMap, there})
-                circuits += ExecutorFor(goal, reach) == Executor::Circuit ? 1 : 0;
-        Check(circuits == 0, "no delivery or move runs the local circuit (mutant: every quest option runs it)");
+                routes += ExecutorFor(goal, reach) == Executor::Route ? 1 : 0;
+        Check(routes == 0, "no delivery or move runs the route (mutant: every quest option runs it)");
     }
     Check(ExecutorFor(Typed(Goals::GoalKind::Money, Goals::TargetType::Node, "gold"), away) == Executor::Gather &&
               ExecutorFor(Typed(Goals::GoalKind::Money, Goals::TargetType::Spot, "gold"), away) == Executor::Grind,
@@ -2097,73 +2815,7 @@ int main()
               ExecutorFor(Typed(Goals::GoalKind::Hearth, Goals::TargetType::Default, "x"), away) == Executor::Bind,
           "errands and bags start through the errand entry, a hearth through the bind entry (WT63d)");
 
-    // The plan's keep list, next task and planned point of interest
     {
-        CircuitPlan const plan = SampleCircuit();
-        std::vector<std::uint32_t> const keep = KeepList(plan);
-        Check(Keeps(keep, 101) && Keeps(keep, 102) && Keeps(keep, 103) && Keeps(keep, 201) && Keeps(keep, 204),
-              "taken, carried, deferred, worked and turned-in quests are kept");
-        Check(!Keeps(keep, 203) && !Keeps(keep, 999) && !Keeps(keep, 300), "abandons and other quests are not");
-        CircuitTask const* task = NextTask(plan, [](std::uint32_t quest) { return quest != 201; });
-        Check(task && task->quest == 202, "the next task skips what the bot cannot work");
-        Check(!NextTask(plan, [](std::uint32_t) { return false; }), "no workable task: none");
-        std::vector<std::pair<float, float>> const points = {{900.0f, 900.0f}, {490.0f, 505.0f}, {120.0f, 90.0f}};
-        Check(NearestToTasks(plan, 201, points) == 1, "the point nearest any of the quest's tasks");
-        Check(NearestToTasks(plan, 201, {{900.0f, 900.0f}, {120.0f, 90.0f}}) == 1, "a task's nearest point");
-        Check(NearestToTasks(plan, 203, points) == 1, "another quest's tasks");
-        Check(NearestToTasks(plan, 300, points) == -1, "a quest without tasks: the executor's own pick");
-    }
-
-    // Turn-ins: complete log quests are walked to in the ender camps' order, after the incomplete tasks
-    {
-        CircuitPlan plan = SampleCircuit();
-        plan.enderCamps = {7, 3};
-        plan.turnIns = {{301, 0, 3}, {302, 0, 7}, {303, 0, 7}, {304, 0, 9}};
-        auto const completeOf = [](std::vector<std::uint32_t> quests)
-        {
-            return [quests](std::uint32_t quest)
-            { return std::find(quests.begin(), quests.end(), quest) != quests.end(); };
-        };
-        CircuitTurnIn const* turnIn = NextTurnIn(plan, completeOf({301, 303, 304}));
-        // Mutant: the list's own order would answer 301 (camp 3, the second camp)
-        CircuitTurnIn const* listOrder = nullptr;
-        for (CircuitTurnIn const& candidate : plan.turnIns)
-            if (!listOrder && completeOf({301, 303, 304})(candidate.quest))
-                listOrder = &candidate;
-        Check(turnIn && turnIn->quest == 303 && listOrder && listOrder->quest != turnIn->quest,
-              "the first ender camp's complete quest first, not the list's order (mutant: list order)");
-        turnIn = NextTurnIn(plan, completeOf({301, 304}));
-        Check(turnIn && turnIn->quest == 301, "then the next camp's");
-        turnIn = NextTurnIn(plan, completeOf({304}));
-        Check(turnIn && turnIn->quest == 304, "a camp outside enderCamps comes last");
-        Check(!NextTurnIn(plan, completeOf({})), "nothing complete: no turn-in");
-
-        // A quest goal's steps: tasks, then turn-ins, then once its givers, then done
-        auto const none = [](std::uint32_t) { return false; };
-        auto const all = [](std::uint32_t) { return true; };
-        QuestGoal goal;
-        QuestNext next = AdvanceQuest(goal, plan, all, completeOf({302}));
-        Check(next.step == QuestStep::Task && next.quest == 201, "a workable task comes first");
-        next = AdvanceQuest(goal, plan, none, completeOf({302}));
-        Check(next.step == QuestStep::TurnIn && next.quest == 302,
-              "no task left: a complete quest's turn-in (mutant: incomplete quests only)");
-        next = AdvanceQuest(goal, plan, none, completeOf({302}));
-        Check(next.step == QuestStep::Givers, "each turn-in once per goal, then the givers");
-        next = AdvanceQuest(goal, plan, none, completeOf({302}));
-        Check(next.step == QuestStep::Done, "the givers once per goal, then the goal ends");
-        CircuitPlan bare = SampleCircuit();
-        bare.take.clear();
-        bare.turnIns.clear();
-        QuestGoal idle;
-        Check(AdvanceQuest(idle, bare, none, none).step == QuestStep::Done,
-              "no takes and no turn-ins: no givers visit");
-        // An interlude cut the givers visit short (WT63c, live: an errand trip to a far bank): the resumed goal goes
-        // to its givers again instead of ending with nothing left
-        ResumeQuest(goal);
-        Check(AdvanceQuest(goal, plan, none, none).step == QuestStep::Givers,
-              "a resumed goal visits its givers again (mutant: the visit stays spent, the goal ends)");
-        Check(AdvanceQuest(goal, plan, none, none).step == QuestStep::Done, "once per resume");
-
         // The bag capacity edge (WT63c): the first look records, a change is a changed situation, the same is none
         {
             BotGoals seen;
@@ -2188,49 +2840,15 @@ int main()
                   "NR3: the sick hand-over is told the planner once per opening (mutant: every check, or once ever)");
         }
 
-        // The limit holds per goal, not per plan: a new plan at every idle keeps the goal's progress
+        // A new plan is taken; a new goal starts its run anew
         BotGoals goals;
         auto const shared = std::make_shared<Goals::GoalPlan>();
-        shared->circuit = plan;
         TakePlan(goals, shared, 1000);
         BeginRun(goals, 40, 5);
-        Check(AdvanceQuest(goals.quest, goals.plan->circuit, all, none).quest == 201, "the goal's first task");
-        Check(AdvanceQuest(goals.quest, goals.plan->circuit, none, none).step == QuestStep::Givers, "then its givers");
         TakePlan(goals, shared, 6000);
-        Check(goals.planMs == 6000 && goals.lastPlanMs == 1000 && !goals.planUsed, "the new plan is taken");
-        Check(AdvanceQuest(goals.quest, goals.plan->circuit, none, none).step == QuestStep::Done,
-              "a new plan does not send the bot to the givers again");
-        Check(AdvanceQuest(goals.quest, goals.plan->circuit, all, none).quest == 202,
-              "nor repeat the goal's started task");
-        // Mutant: a plan that resets the goal's progress (WT16-a's per-plan limit) visits the givers again
-        QuestGoal perPlan;
-        Check(AdvanceQuest(perPlan, goals.plan->circuit, none, none).step == QuestStep::Givers,
-              "(mutant: per-plan reset) the loop the per-goal limit ends");
+        Check(goals.planMs == 6000 && !goals.planUsed, "the new plan is taken");
         BeginRun(goals, 41, 5);
-        Check(goals.quest.started.empty() && !goals.quest.giversVisited && goals.run.startLog == 5 &&
-                  goals.run.key == 41 && goals.run.running,
-              "a new goal starts its run and its circuit progress anew");
-
-        // A running circuit goal keeps its own circuit (3.19 (6)): a plan taken away from its hub (an interlude's trip
-        // to a far vendor or bank) does not replace it, one for the same circuit refreshes it, and once the goal ends
-        // the newest plan's circuit counts again
-        BotGoals away;
-        auto const home = std::make_shared<Goals::GoalPlan>();
-        home->hub = 7;
-        auto const city = std::make_shared<Goals::GoalPlan>();
-        city->hub = 9;
-        TakePlan(away, home, 1000);
-        BeginRun(away, CircuitKey(*home), 5);
-        TakePlan(away, city, 2000);
-        bool const kept = away.circuitPlan == home && away.plan == city;
-        auto const homeAgain = std::make_shared<Goals::GoalPlan>(*home);
-        TakePlan(away, homeAgain, 3000);
-        bool const refreshed = away.circuitPlan == homeAgain;
-        EndRun(away, 6);
-        TakePlan(away, city, 4000);
-        Check(kept && refreshed && away.circuitPlan == city,
-              "a circuit goal runs its own hub's circuit while a plan for another comes (mutant: the newest plan's "
-              "always, or never refreshed)");
+        Check(goals.run.startLog == 5 && goals.run.key == 41 && goals.run.running, "a new goal starts its run anew");
     }
 
     // The stall rule: a goal that ended without progress does not start again under its key while the log, level and
@@ -2256,30 +2874,22 @@ int main()
         Check(LogSignature(log, 10, collected) != before,
               "a quest item collected changes it (mutant: level and slots only); XP is no input, kills lift nothing");
 
-        Goals::GoalPlan hubbed;
-        hubbed.hub = 40;
-        hubbed.circuit.homeCamp = 40;
-        Goals::GoalPlan hubless;
-        hubless.circuit.homeCamp = 40;
-        Check(CircuitKey(hubbed) == 40 && CircuitKey(hubless) == (CAMP_KEY | 40),
-              "a circuit's stall key: its hub, else its home camp, never a hub's key");
-
         BotGoals goals;
-        Check(MayStart(goals, 40, before), "no stall yet: the circuit runs");
+        Check(MayStart(goals, 40, before), "no stall yet: the goal runs");
         BeginRun(goals, 40, before);
         EndRun(goals, before);
-        Check(!goals.run.running && !MayStart(goals, 40, before), "the hub stalled: no goal runs its circuit again");
+        Check(!goals.run.running && !MayStart(goals, 40, before), "the goal stalled: it does not run again");
         // Mutant: a stall that ignores the log would also refuse after progress
         Check(MayStart(goals, 40, LogSignature(taken, 10, items)) && MayStart(goals, 40, LogSignature(log, 11, items)),
-              "a changed log or level lifts the stall (mutant: stall by hub only)");
+              "a changed log or level lifts the stall (mutant: stall by key only)");
         EndRun(goals, LogSignature(counted, 10, items));
         Check(!MayStart(goals, 40, before), "a goal whose run already ended marks and lifts nothing");
-        // A move between two hubs leaves the log as it was: each hub's circuit runs once, then both stay stalled
-        Check(MayStart(goals, 41, before), "after a move the next hub's circuit runs once");
+        // Two goals that leave the log as it was: each runs once, then both stay stalled
+        Check(MayStart(goals, 41, before), "the next goal runs once");
         BeginRun(goals, 41, before);
         EndRun(goals, before);
         Check(!MayStart(goals, 41, before) && !MayStart(goals, 40, before),
-              "back at the first hub both stay stalled (mutant: one stall entry, the bot bounces between them)");
+              "back at the first goal both stay stalled (mutant: one stall entry, the bot bounces between them)");
         BeginRun(goals, 40, before);
         EndRun(goals, LogSignature(counted, 10, items));
         Check(!goals.stalled && MayStart(goals, 40, before), "a goal that made progress lifts every stall");
@@ -2384,40 +2994,36 @@ int main()
         }
     }
 
-    // Keys: one per goal and executor, never a circuit's
+    // Keys: one per goal and executor
     {
-        std::uint64_t const circuitKey = 40;
-        std::uint64_t const deliverKey = GoalKey(delivery, Executor::Deliver, circuitKey);
-        std::uint64_t const tripKey = GoalKey(delivery, Executor::Travel, circuitKey);
-        Check(GoalKey(circuit, Executor::Circuit, circuitKey) == circuitKey &&
-                  GoalKey(campCircuit, Executor::Circuit, circuitKey) == circuitKey,
-              "every goal that runs the local circuit has the circuit's key, whatever its option named");
+        std::uint64_t const deliverKey = GoalKey(delivery, Executor::Deliver);
+        std::uint64_t const tripKey = GoalKey(delivery, Executor::Travel);
         Check(deliverKey != tripKey,
               "a delivery's trip to the ender's map and its turn-in there stall apart (mutant: key without executor)");
         Active const otherQuest = Typed(Goals::GoalKind::Quest, Goals::TargetType::Quest, "delivery", 103);
-        Active const sameHubMove = Typed(Goals::GoalKind::Quest, Goals::TargetType::Default, "circuit_dry", 40);
+        Active const sameTargetMove = Typed(Goals::GoalKind::Quest, Goals::TargetType::Camp, "class_quest", 102);
         Active const grind = Typed(Goals::GoalKind::Grind, Goals::TargetType::Spot, "grind", 102);
         std::uint64_t const keys[] = {deliverKey,
                                       tripKey,
-                                      GoalKey(otherQuest, Executor::Deliver, circuitKey),
-                                      GoalKey(sameHubMove, Executor::Travel, circuitKey),
-                                      GoalKey(grind, Executor::Grind, circuitKey),
-                                      circuitKey,
-                                      CAMP_KEY | 40};
+                                      GoalKey(otherQuest, Executor::Deliver),
+                                      GoalKey(sameTargetMove, Executor::Travel),
+                                      GoalKey(grind, Executor::Grind),
+                                      GoalKey(route, Executor::Route)};
         bool distinct = true;
         for (std::size_t i = 0; i < std::size(keys); ++i)
             for (std::size_t j = i + 1; j < std::size(keys); ++j)
                 distinct = distinct && keys[i] != keys[j];
-        Check(distinct, "deliveries, moves, grinds and circuits never share a key (a move to hub 40: not its circuit)");
+        Check(distinct,
+              "deliveries, moves, grinds and routes never share a key (a move and a grind with the "
+              "delivery's target: not its key)");
     }
 
     // Review 2's and 3's loops, one rule: at each idle the bot starts the first option that may start (its key not
-    // stalled), else the counted fallback runs; every run here ends with the log unchanged (takes the givers refuse,
+    // stalled), else the counted fallback runs; every run here ends with the log unchanged (a grind without a kill,
     // a delivery that fails at the ender)
     {
         auto const plan = std::make_shared<Goals::GoalPlan>();
-        plan->hub = 40;
-        plan->circuit = SampleCircuit();
+        Active const grind = Typed(Goals::GoalKind::Grind, Goals::TargetType::Spot, "grind", 21);
         struct Tally
         {
             int runs = 0;
@@ -2425,9 +3031,9 @@ int main()
             int trips = 0;
             int fallbacks = 0;
         };
-        // circuitOnly: the mutant of fix 2's rule, where only circuit goals have a run
-        auto const simulate = [&plan](std::vector<Active> const& ranked, Reach const& reach, std::uint64_t log,
-                                      int idles, bool circuitOnly)
+        // grindOnly: the mutant of fix 2's rule, where only the first kind of goal has a run
+        auto const simulate =
+            [&plan](std::vector<Active> const& ranked, Reach const& reach, std::uint64_t log, int idles, bool grindOnly)
         {
             BotGoals goals;
             TakePlan(goals, plan, 1000);
@@ -2440,13 +3046,13 @@ int main()
                     Executor const executor = ExecutorFor(option, reach);
                     if (executor == Executor::None)
                         continue;
-                    bool const tracked = !circuitOnly || executor == Executor::Circuit;
-                    std::uint64_t const key = GoalKey(option, executor, CircuitKey(*goals.plan));
+                    bool const tracked = !grindOnly || executor == Executor::Grind;
+                    std::uint64_t const key = GoalKey(option, executor);
                     if (tracked && !MayStart(goals, key, log))
                         continue;
                     if (tracked)
                         BeginRun(goals, key, log);
-                    tally.runs += executor == Executor::Circuit ? 1 : 0;
+                    tally.runs += executor == Executor::Grind ? 1 : 0;
                     tally.deliveries += executor == Executor::Deliver ? 1 : 0;
                     tally.trips += executor == Executor::Travel ? 1 : 0;
                     EndRun(goals, log);
@@ -2457,33 +3063,36 @@ int main()
             }
             return tally;
         };
-        std::vector<Active> const ranked = {circuit, delivery};
+        std::vector<Active> const ranked = {grind, delivery};
         Tally const one = simulate(ranked, onMap, 77, 6, false);
         Check(one.runs == 1 && one.deliveries == 1 && one.fallbacks == 4,
-              "the stalled circuit runs once, the failing delivery once, then the counted fallback");
+              "the stalled grind runs once, the failing delivery once, then the counted fallback");
         Tally const old = simulate(ranked, onMap, 77, 6, true);
         Check(old.runs == 1 && old.deliveries == 5 && old.fallbacks == 0,
-              "(mutant: only circuits stall) the failing delivery starts at every idle and never falls back");
+              "(mutant: only grinds stall) the failing delivery starts at every idle and never falls back");
         // A delivery on another map without a route: the trip aborts at once, stalls, the fallback runs
         Tally const trip = simulate({delivery}, otherMap, 77, 4, false);
         Check(trip.trips == 1 && trip.fallbacks == 3, "a trip that aborts stalls (mutant: travel, abort, again)");
         // A trip that arrived (on the ender's map now, the log unchanged): the turn-in there still starts
         BotGoals goals;
         TakePlan(goals, plan, 1000);
-        BeginRun(goals, GoalKey(delivery, ExecutorFor(delivery, otherMap), 40), 77);
+        BeginRun(goals, GoalKey(delivery, ExecutorFor(delivery, otherMap)), 77);
         EndRun(goals, 77);
-        Check(MayStart(goals, GoalKey(delivery, ExecutorFor(delivery, onMap), 40), 77),
+        Check(MayStart(goals, GoalKey(delivery, ExecutorFor(delivery, onMap)), 77),
               "after the trip the turn-in at the ender starts (mutant: one key per goal blocks it)");
-        // Progress lifts every stall: the circuit and the delivery run again
-        Check(MayStart(goals, 40, 78) && MayStart(goals, GoalKey(delivery, Executor::Travel, 40), 78),
+        // Progress lifts every stall: the grind and the delivery run again
+        BeginRun(goals, GoalKey(grind, Executor::Grind), 77);
+        EndRun(goals, 77);
+        Check(MayStart(goals, GoalKey(grind, Executor::Grind), 78) &&
+                  MayStart(goals, GoalKey(delivery, Executor::Travel), 78),
               "a changed log lets every stalled goal start again");
         // Interludes have no run: a rest during a run keeps it, so the run ends (and is judged) once
         Reach const restReach;
-        Check(ExecutorFor(Typed(Goals::GoalKind::Rest, Goals::TargetType::Default, "rest"), restReach) ==
-                      Executor::Rest &&
-                  Goals::IsInterlude(Goals::GoalKind::Rest),
+        Check(ExecutorFor(Typed(Goals::GoalKind::SickWait, Goals::TargetType::Default, "rest"), restReach) ==
+                      Executor::Wait &&
+                  Goals::IsInterlude(Goals::GoalKind::SickWait),
               "a rest is an interlude: it starts no run of its own");
-        // Mutant: review 2's rules, every quest option runs the circuit and one stall keyed by the option's target
+        // Mutant: review 2's rules, one stall keyed by the option's target
         std::optional<std::uint32_t> stalledTarget;
         int mutantRuns = 0;
         for (int idle = 0; idle < 6; ++idle)
@@ -2495,7 +3104,7 @@ int main()
                 stalledTarget = option.target;
                 break;
             }
-        Check(mutantRuns == 6, "(mutant: route by kind, stall by target) the circuit runs at every idle");
+        Check(mutantRuns == 6, "(mutant: stall by target) a goal runs at every idle");
     }
 
     // WQ6b: the same loops with the clock running, over every state: every block ends
@@ -2522,7 +3131,7 @@ int main()
         Check(!MayStart(goals, 52, 7),
               "a quest goal's XP is no progress: it stalls (mutant: XP counts for every kind)");
         Check(XpIsProgress(Goals::GoalKind::Money) && !XpIsProgress(Goals::GoalKind::TravelElsewhere) &&
-                  !XpIsProgress(Goals::GoalKind::Rest),
+                  !XpIsProgress(Goals::GoalKind::SickWait),
               "money counts its XP, a trip and a rest do not");
         std::uint64_t const levelUp = std::uint64_t{11} << 32;
         BeginRun(goals, 53, 7, (std::uint64_t{10} << 32) | 9000, true);
@@ -2706,17 +3315,6 @@ int main()
         Check(!BridgePause(own, false, 0) && own.slot.Query().Is(), "a resume keeps the planner's own goal");
     }
 
-    // The accept times the snapshot lacks
-    {
-        SeenQuests seen;
-        UpdateSeen(seen, {5, 3}, 1000);
-        UpdateSeen(seen, {3, 7}, 61000);
-        std::vector<QuestProgress> const progress = ProgressOf(seen, 121000);
-        Check(progress.size() == 2 && progress[0].quest == 3 && progress[0].elapsedMinutes == 2.0f &&
-                  progress[1].quest == 7 && progress[1].elapsedMinutes == 1.0f,
-              "a log quest's age runs from when it was first seen; a dropped one is forgotten");
-    }
-
     // The goal row: the started option first
     {
         Goals::Ranked ranked;
@@ -2761,7 +3359,7 @@ int main()
             BotGoals goals;
             goals.slot.Set(GoalOf(Goals::GoalKind::Grind, 1, Source::Planner));
             BeginRun(goals, OLD_KEY, LOG);
-            goals.quest.started = {7};
+            goals.route.next = 1;
             return goals;
         };
         auto const startsOver = [&ends, &calls](BotGoals& goals) -> std::function<bool()>
@@ -2781,13 +3379,12 @@ int main()
         };
         auto const unchanged = [](BotGoals const& goals)
         {
-            return goals.run.running && goals.run.key == OLD_KEY && !goals.run.outside &&
-                   goals.quest.started.size() == 1 && goals.slot.Query().kind == Goals::GoalKind::Grind &&
-                   !goals.stalled;
+            return goals.run.running && goals.run.key == OLD_KEY && !goals.run.outside && goals.route.next == 1 &&
+                   goals.slot.Query().kind == Goals::GoalKind::Grind && !goals.stalled;
         };
 
         BotGoals refused = running();
-        bool const refusedOnce = StartActive(refused, Goals::GoalKind::Quest, Executor::Circuit,
+        bool const refusedOnce = StartActive(refused, Goals::GoalKind::Quest, Executor::Deliver,
                                              {NEW_KEY, LOG, 0, true, 0, BLOCK}, refuses) == StartResult::Refused;
         bool const refusedBlocked = refused.stalled && refused.stalled->blocks.size() == 1 &&
                                     refused.stalled->blocks[0].key == NEW_KEY && !MayStart(refused, NEW_KEY, LOG) &&
@@ -2819,7 +3416,7 @@ int main()
         bool const started = StartActive(switched, Goals::GoalKind::Grind, Executor::Grind, {NEW_KEY, LOG, 0},
                                          startsOver(switched)) == StartResult::Started;
         Check(started && ends == 1 && switched.run.running && switched.run.key == NEW_KEY && !switched.run.outside &&
-                  switched.quest.started.empty() && !switched.stalled,
+                  switched.route.next == 0 && !switched.stalled,
               "a switch that starts ends one status, closes the old run without a stall and begins the new one "
               "unmarked (mutant: the run begun before the start)");
         NoteStatusEnd(switched, Outcome::Finished, true);
@@ -2840,7 +3437,7 @@ int main()
                                                startsOver(errand)) == StartResult::Started;
         errand.slot.Set(order);
         Check(errandStarted && errand.run.running && errand.run.key == OLD_KEY && errand.run.outside &&
-                  errand.quest.started.size() == 1 && errand.slot.Query().kind == Goals::GoalKind::Errand,
+                  errand.route.next == 1 && errand.slot.Query().kind == Goals::GoalKind::Errand,
               "an errand order starts as an interlude: the goal keeps its run (marked outside) and progress");
         NoteStatusEnd(errand, Outcome::Arrived, true);  // the trip's own end
         bool const resumed = errand.slot.End(0) && errand.slot.Query().kind == Goals::GoalKind::Grind;
@@ -2852,6 +3449,22 @@ int main()
             StartActive(refusedErrand, order.kind, Executor::Errand, {NEW_KEY, LOG}, refuses) == StartResult::Refused &&
                 unchanged(refusedErrand),
             "an errand the entry refuses changes nothing");
+        // NQ5: a start that cannot be tried this second calls no executor and notes nothing, plan after plan
+        {
+            StartFacts facts{NEW_KEY, LOG, 0, true, 1000, BLOCK};
+            facts.notYet = true;
+            BotGoals later = running();
+            calls = 0;
+            bool all = true;
+            for (int plan = 0; plan < 100; ++plan)
+                all =
+                    all && StartActive(later, order.kind, Executor::Errand, facts, refuses) == StartResult::NotYet &&
+                    StartActive(later, Goals::GoalKind::Hearth, Executor::Bind, facts, refuses) == StartResult::NotYet;
+            Check(all && calls == 0 && unchanged(later) && !later.stallRow && !later.situationChanged &&
+                      !RetryWaits(later, order.kind, 1001) && !MissedWaits(later, order, 20, 1001, MISSED_RICH),
+                  "a start that cannot begin this second leaves no wait and no block and asks for no plan "
+                  "(mutant: it counts as a refusal)");
+        }
 
         // The bridge's errand goal starts through the entry, as an interlude
         Place const here{0, 1.0f, 2.0f, 3.0f};
@@ -2874,7 +3487,7 @@ int main()
             StartActive(bind, hearth.kind, Executor::Bind, {NEW_KEY, LOG}, startsOver(bind)) == StartResult::Started;
         bind.slot.Set(hearth);
         Check(bindStarted && ends == 1 && bind.run.running && bind.run.key == OLD_KEY && bind.run.outside &&
-                  bind.quest.started.size() == 1 && bind.slot.Query().kind == Goals::GoalKind::Hearth &&
+                  bind.route.next == 1 && bind.slot.Query().kind == Goals::GoalKind::Hearth &&
                   bind.slot.Query().target == 1405,
               "a bind order that wins starts as an interlude: the goal keeps its run and progress, the slot its inn");
         NoteStatusEnd(bind, Outcome::Arrived, true);  // the bind trip's own end (RPG_TRAVEL)
@@ -2907,28 +3520,16 @@ int main()
                   BridgeRefused(BridgeOrder::GoTo) == BridgeAnswer::Failed,
               "a set-hearth the entry refuses takes no goal and answers nothing here (mutant: failed)");
         Check(!Owns(true, false) && Owns(true, true),
-              "a bot whose planner a test holds is not asked: its trigger binds as upstream's (mutant: Owns ignores "
-              "the hold)");
-        BotGoals edge;
-        bool const firstLook = BindFarChanged(edge, true);
-        bool const stillFar = BindFarChanged(edge, true);
-        bool const turnedNear = BindFarChanged(edge, false);
-        bool const stillNear = BindFarChanged(edge, false);
-        bool const turnedFar = BindFarChanged(edge, true);
-        BotGoals nearFirst;
-        bool const firstNear = BindFarChanged(nearFirst, false);
-        Check(!firstLook && !stillFar && turnedNear && !stillNear && turnedFar && !firstNear,
-              "the inn trigger's edge: a bind that turns far or near reports once, the first look records (mutant: "
-              "only the far edge reports)");
-        // NE3 cause A: the near edge bumps the state version (Planner::SituationChanged), so a plan taken while the
-        // bind was far fails its recheck after the bind
+              "a bot whose planner a test holds is not asked (mutant: Owns ignores the hold)");
+        // NE3 cause A: a bind bumps the state version (Planner::SituationChanged, NewRpgRoute's bind on arrival), so
+        // a plan taken while the bind was far fails its recheck after the bind
         Planner::Result taken;
         taken.stateVersion = 7;
         taken.takenMs = 1000;
         Planner::CurrentState now;
-        now.stateVersion = taken.stateVersion + (turnedNear ? 1 : 0);
+        now.stateVersion = taken.stateVersion + 1;
         Check(Planner::Recheck(taken, now) == Planner::Verdict::Version,
-              "a plan taken before the bind fails its recheck after it (mutant: the near edge reports nothing)");
+              "a plan taken before the bind fails its recheck after it (mutant: the version is not compared)");
     }
 
     // A failed interlude stamps its kind's retry time (WT63c, 3.19 (6)): the planner passes the kind over until then, a
@@ -2939,12 +3540,12 @@ int main()
         constexpr std::uint64_t ERRAND_KEY = 12;
         constexpr std::uint64_t LOG = 22;
         constexpr std::uint32_t NOW = 1000;
-        constexpr std::uint32_t RETRY = WorldTravel::ERRAND_RETRY_MS;
+        constexpr std::uint32_t RETRY = FAILED_GOAL_WAIT_MS;
         auto const starts = [] { return true; };
         BotGoals goals;
         Active const quest = GoalOf(Goals::GoalKind::Quest, 7, Source::Planner);
         bool const questStarted =
-            StartActive(goals, quest.kind, Executor::Circuit, {QUEST_KEY, LOG}, starts) == StartResult::Started;
+            StartActive(goals, quest.kind, Executor::Deliver, {QUEST_KEY, LOG}, starts) == StartResult::Started;
         goals.slot.Set(quest);
         Active const errand = GoalOf(Goals::GoalKind::Errand, 77, Source::Planner);
         bool const errandStarted =
@@ -2967,6 +3568,7 @@ int main()
               "after the failed errand the interrupted goal resumes with its run and does not stall");
         NoteInterludeEnd(goals, Goals::GoalKind::Errand, Outcome::Interrupted, NOW + 5);
         Check(RetryWaits(goals, Goals::GoalKind::Errand, NOW + 6), "an end from outside leaves the stamp as it was");
+        goals.slot.Set(errand);  // its next start (NQ20: one judged end per start)
         NoteInterludeEnd(goals, Goals::GoalKind::Errand, Outcome::Finished, NOW + 10);
         Check(!RetryWaits(goals, Goals::GoalKind::Errand, NOW + 11), "a finished errand clears the stamp");
         BotGoals other;
@@ -2975,17 +3577,41 @@ int main()
         Check(
             !RetryWaits(other, Goals::GoalKind::BuyBag, NOW + 1) && !RetryWaits(other, Goals::GoalKind::Quest, NOW + 1),
             "an interrupted interlude and a goal that is no interlude stamp nothing");
-        NoteInterludeEnd(other, Goals::GoalKind::Rest, Outcome::TimedOut, NOW);
-        Check(!RetryWaits(other, Goals::GoalKind::Rest, NOW + 1),
+        NoteInterludeEnd(other, Goals::GoalKind::SickWait, Outcome::TimedOut, NOW);
+        Check(!RetryWaits(other, Goals::GoalKind::SickWait, NOW + 1),
               "a rest that ran its time stamps nothing (mutant: every rest waits out the retry time)");
         constexpr std::uint32_t LATE = 0xFFFFFF00u;
+        other.slot.Set(GoalOf(Goals::GoalKind::BuyBag, 4498, Source::Planner));
         NoteInterludeEnd(other, Goals::GoalKind::BuyBag, Outcome::Stuck, LATE);
         Check(RetryWaits(other, Goals::GoalKind::BuyBag, 0x100u), "the wait holds across the clock's wrap");
+        // NQL4a (goal-train60-A): the plan taken during a trip ranked the trip first; at the trip's end the service
+        // moves the state version on, so that plan is no longer fresh and the idle step waits for the end's own plan.
+        // A quest order's end keeps the plan it runs on
+        {
+            auto const idleAfter = [](Goals::GoalKind kind)
+            {
+                std::uint32_t version = 4;
+                std::uint32_t const planVersion = version;  // taken during the goal, unused (it kept the goal)
+                if (EndChangesPlans(kind))  // however the trip ended: a visit may have come before its end
+                    ++version;
+                IdleInput in;
+                in.ready = true;
+                in.freshPlan = planVersion == version;
+                in.jobComing = true;  // the end asked for a plan (ASK_STATUS_END)
+                return DecideIdle(in).action;
+            };
+            Check(idleAfter(Goals::GoalKind::Errand) == IdleAction::Wait &&
+                      idleAfter(Goals::GoalKind::BuyBag) == IdleAction::Wait &&
+                      idleAfter(Goals::GoalKind::Quest) == IdleAction::Apply &&
+                      idleAfter(Goals::GoalKind::Gather) == IdleAction::Apply,
+                  "NQL4a: after an errand or a bag trip the plan from before it is not applied, the end's plan is "
+                  "waited for (mutant: the trainer twice); a quest's or gather's end applies the held plan");
+        }
         // WT63d: a bind that failed (the trip timed out, got stuck or was abandoned) stamps the hearth kind; the goal
         // it interrupted resumes without a stall; a bind set (arrived) clears the stamp
         BotGoals hearth;
         Active const quest2 = GoalOf(Goals::GoalKind::Quest, 7, Source::Planner);
-        StartActive(hearth, quest2.kind, Executor::Circuit, {QUEST_KEY, LOG}, starts);
+        StartActive(hearth, quest2.kind, Executor::Deliver, {QUEST_KEY, LOG}, starts);
         hearth.slot.Set(quest2);
         Active const bind = GoalOf(Goals::GoalKind::Hearth, 1405, Source::Planner);
         bool const bindStarted =
@@ -3025,12 +3651,29 @@ int main()
                          WorldTravel::InnEndOf(false, WorldTravel::InnStep::Fail).outcome, NOW);
         BotGoals took;
         NoteInterludeEnd(took, Goals::GoalKind::Hearth, Outcome::Abandoned, NOW);
+        took.slot.Set(bind);
         NoteInterludeEnd(took, Goals::GoalKind::Hearth, WorldTravel::InnEndOf(true, WorldTravel::InnStep::Bind).outcome,
                          NOW + 1);
         Check(unboundStamps && RetryWaits(stuckOut, Goals::GoalKind::Hearth, NOW + 1) &&
                   !RetryWaits(took, Goals::GoalKind::Hearth, NOW + 2),
               "an unbound arrival at the inn stamps the hearth's retry time, a bind that took clears it (mutant: the "
               "unbound end arrives)");
+
+        // NQ20: only the interlude's own end is judged: the walk away from the danger that ended the errand arrives,
+        // another status ends, and the same errand still waits; a new start of it is judged again
+        BotGoals fled;
+        Active const sale = GoalOf(Goals::GoalKind::Errand, 77, Source::Planner);
+        fled.slot.Set(sale);
+        NoteInterludeEnd(fled, sale.kind, Outcome::Danger, NOW);
+        NoteInterludeEnd(fled, sale.kind, Outcome::Arrived, NOW + 1);
+        NoteInterludeEnd(fled, sale.kind, Outcome::Finished, NOW + 2);
+        bool const waits =
+            RetryWaits(fled, sale.kind, NOW + RETRY - 1) && MissedWaits(fled, sale, 0, NOW + RETRY - 1, MISSED_RICH);
+        fled.slot.Set(sale);
+        NoteInterludeEnd(fled, sale.kind, Outcome::Arrived, NOW + RETRY);
+        Check(waits && !RetryWaits(fled, sale.kind, NOW + RETRY + 1),
+              "an errand ended by danger still waits after later statuses end; its next start is judged (mutant: any "
+              "status end is the goal's)");
     }
 
     // A plan that arrives during a fallback status is taken at once; other goal-less statuses stay
@@ -3066,7 +3709,7 @@ int main()
         plan->ranked.ok = true;
         Goals::Option errand;
         errand.kind = Goals::GoalKind::Errand;
-        errand.due = true;
+        errand.level = Goals::NeedLevel::Pressing;
         errand.reason = "repair";
         plan->ranked.options.push_back(errand);
         goals.plan = plan;
@@ -3077,11 +3720,11 @@ int main()
               "NR3: the sickness rest yields to the option the sick gate passed (mutant: kept, the bot rests out the "
               "sickness)");
         Check(OnFreshPlan(goals, false) == FreshPlan::Keep, "a status a switch may not cut stays");
-        plan->ranked.options.front().due = false;
+        plan->ranked.options.front().level = Goals::NeedLevel::None;
         Check(OnFreshPlan(goals, true) == FreshPlan::Take,
               "NR3: an errand that is not due (full bags in a capital) replaces the sickness rest too");
         plan->ranked.sickGoal = false;
-        plan->ranked.options.front().kind = Goals::GoalKind::Rest;
+        plan->ranked.options.front().kind = Goals::GoalKind::SickWait;
         Check(OnFreshPlan(goals, true) == FreshPlan::Keep, "a sick plan whose best option is a rest keeps the rest");
     }
 
@@ -3101,14 +3744,12 @@ int main()
             goal.startedMs = START;
             return goal;
         };
-        auto const facts = [](std::uint32_t status, std::uint32_t nowMs, float health = 100.0f, float mana = 100.0f)
+        auto const facts = [](std::uint32_t status, std::uint32_t nowMs)
         {
             PlannedFacts in;
             in.status = status;
             in.nowMs = nowMs;
             in.owns = true;
-            in.healthPercent = health;
-            in.manaPercent = mana;
             return in;
         };
         auto const goes = [](PlannedAnswer const& a) { return a.planned && !a.ends; };
@@ -3141,20 +3782,12 @@ int main()
                   !PlannedEnd(order(GoalKind::Grind), facts(STATUS_DO_GATHER, OVER)).planned &&
                   !PlannedEnd(order(GoalKind::Grind), facts(STATUS_WANDER_NPC, OVER)).planned,
               "a status that does not carry the goal's kind out is not planned: upstream's timer");
-        // rest: rested at the model's top threshold, the overrun, the sick rest's own end
-        Active const rest = order(GoalKind::Rest);
-        Check(ends(PlannedEnd(rest, facts(STATUS_REST, START, RESTED_PERCENT, RESTED_PERCENT)), Outcome::Finished,
-                   "rested") &&
-                  ends(PlannedEnd(rest, facts(STATUS_REST, START, 100.0f, -1.0f)), Outcome::Finished, "rested"),
-              "a planned rest ends finished rested once health and mana (a bot without mana: health) are back at the "
-              "rested threshold");
-        Check(goes(PlannedEnd(rest, facts(STATUS_REST, OVER - 1, RESTED_PERCENT - 1.0f, 100.0f))) &&
-                  goes(PlannedEnd(rest, facts(STATUS_REST, OVER - 1, 100.0f, RESTED_PERCENT - 1.0f))) &&
-                  ends(PlannedEnd(rest, facts(STATUS_REST, OVER, 50.0f, 100.0f)), Outcome::TimedOut, "order_overrun"),
-              "a rest not yet rested goes on (its minutes are no end) until the overrun bound");
-        Check(RESTED_PERCENT > Goals::REST_MAX * Goals::PERCENT_F - 0.01f,
-              "the rested threshold is at or above every bot's rest threshold: the option does not re-fire at once");
-        PlannedFacts sick = facts(STATUS_REST, START, 100.0f, 100.0f);
+        // the sick wait (NQ31: no planned rest is left): no rested end, no overrun; the sickness's end is its own
+        Active const rest = order(GoalKind::SickWait);
+        Check(
+            !PlannedEnd(rest, facts(STATUS_REST, START)).planned && !PlannedEnd(rest, facts(STATUS_REST, OVER)).planned,
+            "the sick wait is no planned order: neither rested nor overrun ends it (mutant: the old planned rest)");
+        PlannedFacts sick = facts(STATUS_REST, START);
         sick.sick = true;
         Check(!PlannedEnd(rest, sick).planned, "a sick bot's rest is no planned end: Upkeep::RestEnds decides");
         // the kinds whose executors end them: never PlannedEnd, in any status
@@ -3164,7 +3797,7 @@ int main()
             for (std::uint32_t status = STATUS_IDLE; status < STATUS_COUNT; ++status)
                 none = none && !PlannedEnd(order(kind), facts(status, OVER)).planned;
         Check(none,
-              "quest, circuit, delivery, move, travel, errand, buy_bag and hearth keep their executors' ends "
+              "quest, route, delivery, move, travel, errand, buy_bag and hearth keep their executors' ends "
               "and timers (mutant: PlannedEnd answers them)");
         // not planned: a bot the planner does not lead, a bridge goal, a fallback status, an order without minutes
         PlannedFacts notLed = facts(STATUS_WANDER_RANDOM, OVER);
@@ -3250,7 +3883,7 @@ int main()
               "a goal no interlude cut keeps its clock");
         plain.Set(interlude(GoalKind::Errand, START + MINUTE));
         plain.Set(grind(START + 2 * MINUTE));
-        plain.Set(interlude(GoalKind::Rest, START + 3 * MINUTE));
+        plain.Set(interlude(GoalKind::SickWait, START + 3 * MINUTE));
         Check(plain.End(START + 5 * MINUTE) && plain.Query().startedMs == START + 4 * MINUTE,
               "a new goal after an interlude: only the interlude that cut it moves its clock");
         Check(!walk.Bounded() && !spot.Bounded() && !plain.Bounded(),
@@ -3270,7 +3903,7 @@ int main()
         bool hit = false;
         for (int i = 0; i < 1000; ++i)
         {
-            many.Set(interlude(i % 2 ? GoalKind::Rest : GoalKind::Errand, at));
+            many.Set(interlude(i % 2 ? GoalKind::SickWait : GoalKind::Errand, at));
             at += 20 * MINUTE;
             bool const resumed = many.End(at);
             hit = hit || (resumed && many.Bounded());
@@ -3355,7 +3988,7 @@ int main()
             NoteInterludeEnd(goals, kind, outcome, NOW, repairDue);
             return RetryWaits(goals, kind, at);
         };
-        constexpr std::uint32_t RETRY = WorldTravel::ERRAND_RETRY_MS;
+        constexpr std::uint32_t RETRY = FAILED_GOAL_WAIT_MS;
         BotGoals repaired;
         repaired.failedMs[static_cast<std::size_t>(GoalKind::Errand)] = NOW;
         NoteInterludeEnd(repaired, GoalKind::Errand, Outcome::Finished, NOW + 1, false);
@@ -3368,6 +4001,36 @@ int main()
                   !repairEnd(GoalKind::BuyBag, Outcome::Finished, true, NOW + 1),
               "a due repair stamps only a finished errand: an end from outside and a bag trip with its bag stamp "
               "nothing");
+        // NQ23: an errand for full bags that finished with nothing sold misses, as a repair still due does: the same
+        // full bags would start the same trip again at once
+        auto const bagEnd = [](char const* reason, bool sold, bool& waits, bool& missed)
+        {
+            BotGoals goals;
+            Goals::Option option;
+            option.kind = GoalKind::Errand;
+            option.reason = reason;
+            Active const goal = FromOption(option, Source::Planner, NOW);
+            goals.slot.Set(goal);
+            goals.sold = sold;
+            NoteInterludeEnd(goals, GoalKind::Errand, Outcome::Finished, NOW + 1);
+            waits = RetryWaits(goals, GoalKind::Errand, NOW + 2);
+            missed = MissedWaits(goals, goal, 0, NOW + 2, MISSED_RICH);
+        };
+        bool bagWaits = false;
+        bool bagMissed = false;
+        bool bagRight = true;
+        for (char const* reason : {"bags_full", "bags_full_vendor_near"})
+        {
+            bagEnd(reason, false, bagWaits, bagMissed);
+            bagRight = bagRight && bagWaits && bagMissed;
+            bagEnd(reason, true, bagWaits, bagMissed);
+            bagRight = bagRight && !bagWaits && !bagMissed;
+        }
+        Check(bagRight,
+              "a bag errand that finished with nothing sold waits and counts as the goal's miss, one that sold clears "
+              "it (mutant: any finished errand clears)");
+        bagEnd("repair", false, bagWaits, bagMissed);
+        Check(!bagWaits && !bagMissed, "another errand reads nothing of what was sold");
         // NR14: an errand to a stop of its own (riding, training, the tame) that finished without what it went for
         // waits out the retry time as the due repair does: the due stop ranks first and would start the trip again
         auto const ownEnd = [](char const* reason, bool done, Outcome outcome)
@@ -3384,9 +4047,9 @@ int main()
         for (char const* reason : {Goals::TRAINING_REASON, Goals::RIDING_REASON, Goals::PET_REASON})
             ownMissed = ownMissed && ownEnd(reason, false, Outcome::Finished) &&
                         !ownEnd(reason, true, Outcome::Finished) && !ownEnd(reason, false, Outcome::Interrupted);
-        Check(ownMissed && !ownEnd("bags_full", false, Outcome::Finished),
+        Check(ownMissed && !ownEnd("repair", false, Outcome::Finished),
               "an errand to a stop of its own that finished without its result waits out the retry time, one that got "
-              "it clears; an end from outside and a sale errand read nothing of it (mutant: any finish clears, the "
+              "it clears; an end from outside and another errand read nothing of it (mutant: any finish clears, the "
               "due stop restarts the trip at once)");
         // NR14c: the missed goal's own wait doubles per miss in a row (5, 10, 20, then 40 min): a due stop that keeps
         // failing, or whose start keeps refusing, is tried less and less often; its success, a miss of another goal
@@ -3395,20 +4058,23 @@ int main()
             constexpr std::uint8_t LEVEL = 20;
             Active riding = GoalOf(GoalKind::Errand, 4732, Source::Planner);
             riding.reason = Goals::RIDING_REASON;
+            riding.price = MISSED_RICH;  // priced and rich enough: the timed waits, not the hold, are under test
             Active training = GoalOf(GoalKind::Errand, 911, Source::Planner);
             training.reason = Goals::TRAINING_REASON;
+            training.price = MISSED_RICH;
             BotGoals goals;
             goals.slot.Set(Active{riding});
             auto const missAt = [&goals](std::uint32_t at)
             {
+                goals.slot.Set(Active{goals.slot.Query()});  // the goal's next start
                 goals.ownStopDone = false;
                 NoteInterludeEnd(goals, GoalKind::Errand, Outcome::Finished, at, false, LEVEL);
             };
             // waits exactly `times` retry times from `at`
             auto const waitsFor = [&goals](Active const& goal, std::uint32_t at, std::uint32_t times)
             {
-                return MissedWaits(goals, goal, LEVEL, at + times * RETRY - 1) &&
-                       !MissedWaits(goals, goal, LEVEL, at + times * RETRY);
+                return MissedWaits(goals, goal, LEVEL, at + times * RETRY - 1, MISSED_RICH) &&
+                       !MissedWaits(goals, goal, LEVEL, at + times * RETRY, MISSED_RICH);
             };
             std::uint32_t at = NOW;
             bool grows = true;
@@ -3418,16 +4084,17 @@ int main()
                 grows = grows && waitsFor(riding, at, times);
                 at += times * RETRY;
             }
-            Check(grows && !MissedWaits(goals, training, LEVEL, NOW + 1) &&
+            Check(grows && !MissedWaits(goals, training, LEVEL, NOW + 1, MISSED_RICH) &&
                       !RetryWaits(goals, GoalKind::Errand, at - RETRY),
                   "a goal missed in a row waits 5, 10, 20, 40 and again 40 minutes; another goal of the kind waits "
                   "only the kind's 5 minutes (mutant: the wait stays 5 minutes, the due stop loops for ever)");
-            Check(!MissedWaits(goals, riding, LEVEL + 1, at - 1),
+            Check(!MissedWaits(goals, riding, LEVEL + 1, at - 1, MISSED_RICH),
                   "a new level starts the count anew: its due needs are new (mutant: the level is not compared)");
             missAt(at);
+            goals.slot.Set(Active{riding});
             goals.ownStopDone = true;
             NoteInterludeEnd(goals, GoalKind::Errand, Outcome::Finished, at + 1, false, LEVEL);
-            bool const cleared = !MissedWaits(goals, riding, LEVEL, at + 2);
+            bool const cleared = !MissedWaits(goals, riding, LEVEL, at + 2, MISSED_RICH);
             missAt(at + 2);
             bool const anew = waitsFor(riding, at + 2, 1);
             goals.slot.Set(Active{training});
@@ -3439,21 +4106,65 @@ int main()
                   "resets)");
             BotGoals refused;
             NoteRefused(refused, riding, LEVEL, NOW);
-            bool const once = MissedWaits(refused, riding, LEVEL, NOW + RETRY - 1) &&
-                              !MissedWaits(refused, riding, LEVEL, NOW + RETRY);
+            bool const once = MissedWaits(refused, riding, LEVEL, NOW + RETRY - 1, MISSED_RICH) &&
+                              !MissedWaits(refused, riding, LEVEL, NOW + RETRY, MISSED_RICH);
             NoteRefused(refused, riding, LEVEL, NOW + RETRY);
-            bool const twice = MissedWaits(refused, riding, LEVEL, NOW + 3 * RETRY - 1) &&
-                               !MissedWaits(refused, riding, LEVEL, NOW + 3 * RETRY);
+            bool const twice = MissedWaits(refused, riding, LEVEL, NOW + 3 * RETRY - 1, MISSED_RICH) &&
+                               !MissedWaits(refused, riding, LEVEL, NOW + 3 * RETRY, MISSED_RICH);
             BotGoals rested;
-            NoteRefused(rested, GoalOf(GoalKind::Rest, 0, Source::Planner), LEVEL, NOW);
+            NoteRefused(rested, GoalOf(GoalKind::SickWait, 0, Source::Planner), LEVEL, NOW);
             Check(once && twice && !RetryWaits(refused, GoalKind::Errand, NOW + 1) &&
-                      !MissedWaits(rested, GoalOf(GoalKind::Rest, 0, Source::Planner), LEVEL, NOW + 1),
+                      !MissedWaits(rested, GoalOf(GoalKind::SickWait, 0, Source::Planner), LEVEL, NOW + 1, MISSED_RICH),
                   "a refused start waits as a miss and grows the same way; it holds back only that goal, a rest's "
                   "refusal nothing (mutant: refusals stamp nothing, every plan runs the errand start again)");
+            Active stone = GoalOf(GoalKind::Errand, 0, Source::Planner);
+            stone.reason = Goals::SICK_HEARTH_REASON;
+            BotGoals stoneRefused;
+            NoteRefused(stoneRefused, stone, LEVEL, NOW);
+            Check(!MissedWaits(stoneRefused, stone, LEVEL, NOW + 1, MISSED_RICH) &&
+                      !RetryWaits(stoneRefused, GoalKind::Errand, NOW + 1),
+                  "a refused sick hearth is tried again at the next plan (mutant: it waits 5 minutes as a miss)");
+            // NQ33: two misses of one target for one cause hold the goal back with no end of time until its cause
+            // changed: the level, another target, or the bot's gold reaching the price the missed trip needed
+            {
+                constexpr std::uint32_t PRICE = 50;
+                Active bag = GoalOf(GoalKind::BuyBag, 4500, Source::Planner);
+                bag.reason = "bag_worth_price";
+                bag.price = PRICE;
+                BotGoals held;
+                held.slot.Set(Active{bag});
+                NoteInterludeEnd(held, GoalKind::BuyBag, Outcome::Finished, NOW, false, LEVEL);
+                bool const oneMiss =
+                    MissedWaits(held, bag, LEVEL, NOW + RETRY - 1, 0) && !MissedWaits(held, bag, LEVEL, NOW + RETRY, 0);
+                held.slot.Set(Active{bag});
+                NoteInterludeEnd(held, GoalKind::BuyBag, Outcome::Finished, NOW + RETRY, false, LEVEL);
+                std::uint32_t const years = NOW + 1000 * RETRY;
+                Check(oneMiss && MissedWaits(held, bag, LEVEL, years, 0),
+                      "a bag trip that missed twice is held back for good while nothing changed; one miss keeps "
+                      "today's 5 minutes (mutant: the wait still ends, the bot walks to the vendor every 40 minutes)");
+                Check(MissedWaits(held, bag, LEVEL, years, 1) && MissedWaits(held, bag, LEVEL, years, PRICE - 1),
+                      "gold below the price keeps the hold (mutant: one looted copper lifts it)");
+                Check(!MissedWaits(held, bag, LEVEL, years, PRICE) && !MissedWaits(held, bag, LEVEL, years, PRICE + 1),
+                      "gold at the price lifts the hold (mutant: the hold never ends, an infinite loop of no offers)");
+                Active other = GoalOf(GoalKind::BuyBag, 4501, Source::Planner);
+                other.reason = bag.reason;
+                Check(!MissedWaits(held, bag, LEVEL + 1, years, 0) && !MissedWaits(held, other, LEVEL, years, 0),
+                      "a new level or another vendor brings the offer back, poor as the bot is");
+                // price 0 (a bind costs nothing): gold never lifts the hold
+                Active bind = GoalOf(GoalKind::Hearth, 77, Source::Planner);
+                bind.reason = "bind";
+                BotGoals free;
+                free.slot.Set(Active{bind});
+                NoteInterludeEnd(free, GoalKind::Hearth, Outcome::Abandoned, NOW, false, LEVEL);
+                free.slot.Set(Active{bind});
+                NoteInterludeEnd(free, GoalKind::Hearth, Outcome::Abandoned, NOW + RETRY, false, LEVEL);
+                Check(MissedWaits(free, bind, LEVEL, years, 1000000) && !MissedWaits(free, bind, LEVEL + 1, years, 0),
+                      "a goal with no price is lifted by level or target only, never by gold");
+            }
         }
         bool rest = true;
         for (Outcome outcome : {Outcome::TimedOut, Outcome::Stuck, Outcome::Abandoned, Outcome::Finished})
-            rest = rest && !stamps(GoalKind::Rest, outcome, false);
+            rest = rest && !stamps(GoalKind::SickWait, outcome, false);
         Check(rest, "a rest stamps nothing: its order_overrun is no failure to retry");
     }
 
@@ -3614,7 +4325,7 @@ int main()
             orders.push_back(
                 OrderAt(cell * 3, 0, QuestOrderWord::Field, {{static_cast<std::uint32_t>(cell + 1), 0, 3}}));
         std::uint64_t const hubRoute =
-            GoalKey(Typed(GoalKind::Quest, Goals::TargetType::Route, Goals::ROUTE_REASON, 0), Executor::Route, 40);
+            GoalKey(Typed(GoalKind::Quest, Goals::TargetType::Route, Goals::ROUTE_REASON, 0), Executor::Route);
         BotSpot const rise{0, 100.0f, 100.0f};
         BotSpot const elsewhere{0, 130.0f, 100.0f};
         auto const onRoute = [&orders, hubRoute]()

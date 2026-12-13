@@ -16,9 +16,9 @@
 
 // Where a bot does an objective or turns a quest in (questing WT33b, PLAN 3.1): the index's places, which carry a real
 // height (a spawn's, or a baked floor for an objective with only a POI). One rule for the executor and the planner:
-// an objective's place is its nearest usable area on the bot's map, measured in the plane as the circuit's Locate
-// does (the first of equally near areas, in the index's order); a turn-in's place is the nearest ender spawn. No game
-// header: tests/quest-places-selftest.cpp checks it against the circuit over a fixture index
+// an objective's place is its nearest usable area on the bot's map, measured in the plane as the planner's
+// fields do (the first of equally near areas, in the index's order); a turn-in's place is the nearest ender spawn. No
+// game header: tests/quest-places-selftest.cpp checks it over a fixture index
 namespace Planner
 {
 namespace QuestPlaces

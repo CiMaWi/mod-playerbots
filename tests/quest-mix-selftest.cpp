@@ -16,11 +16,13 @@
 // 1). Each bot's route is built with 4 far places picked by its own factors (QT.38; GoalRoute::Depth::farPlaces,
 // taste, zones); the near route must be the one built without the far lane. Its destination is the planner's
 // comparison as PLAN 3.2 point 5 has it (QT3 builds it): the far route whose move is worth the most per minute
-// (FarTaste::WorthOfMove) when that beats the near route's worth per minute by the planner's margin (25 %), else the
-// near route's first stop; the zone of either (NodeZones). Printed per arm: where the bots of each race go, the share
-// that does not take the nearest zone (the zone other than the start zone whose nearest giver of a quest the bot may
-// take there is the fewest travel minutes away, by the bot's own search), each zone's share of all bots (one level
-// band: all are level 12), the share that moves far, and how often the far places picked lie in the nearest zones.
+// (FarTaste::WorthOfMove) when that beats the near route's worth per minute by the bot's margin, else the
+// near route's first stop; the zone of either (NodeZones). Questing-3 QT5a: the comparison is the planner's own,
+// Goals::ReplanDecision with the near route current at the bot's own margin (Moves). Printed per arm: where the bots of
+// each race go, the share that does not take the nearest zone (the zone other than the start zone whose nearest giver
+// of a quest the bot may take there is the fewest travel minutes away, by the bot's own search), each zone's share of
+// all bots (one level band: all are level 12), the share that moves far, and how often the far places picked lie in the
+// nearest zones.
 // --gates: the portal links' gates as the server's loader sets them (tests/PortalGateFiles.h); without it every portal
 // is open to both sides at every level, which makes far zones a few minutes away. --detail 1: per bot, the first
 // arm's near route, far routes and nearest zones, with the legs of each trip. --givers: a world export of each quest
@@ -38,6 +40,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iterator>
 #include <map>
 #include <sstream>
@@ -81,7 +84,6 @@ constexpr std::uint32_t NORTHREND_MAP = 571;  // sealed: its zones are printed b
 constexpr std::size_t FAR_PLACES = 4;         // QT.38: about 4 far places are tried
 constexpr std::uint8_t LEVEL = 12;            // the start zones' end (QT45, Unclear 2)
 constexpr std::uint32_t TRAIT_VERSION = 1;    // the server's first trait version (BotTraitMgr)
-constexpr float MOVE_MARGIN = 1.25f;          // the planner's margin for a goal over the current one (PLAN 3.2 point 5)
 
 // --- The arms: QT.36's first numbers, every taste at 1, and each number at half and double its distance from "no
 // effect" (QT45, Unclear 6). An arm that changes only the content cap ranks the first arm's far routes again. QT45c:
@@ -169,10 +171,10 @@ constexpr std::size_t NO_OPTION = static_cast<std::size_t>(-1);
 
 std::size_t BestMove(std::vector<FarOption> const& options, FarTaste::Bot const& bot, FarTaste::Numbers const& numbers,
                      std::vector<QuestFields::ZoneWorth> const& contents, std::span<std::uint32_t const> seen,
-                     float* bestOut = nullptr)
+                     FarTaste::MoveWorth* bestOut = nullptr)
 {
     std::size_t best = NO_OPTION;
-    float bestWorth = 0.0f;
+    FarTaste::MoveWorth bestWorth;
     for (std::size_t k = 0; k < options.size(); ++k)
     {
         FarOption const& option = options[k];
@@ -182,8 +184,8 @@ std::size_t BestMove(std::vector<FarOption> const& options, FarTaste::Bot const&
         move.tripMinutes = option.trip;
         move.unseen = option.zone && !std::binary_search(seen.begin(), seen.end(), option.zone);
         move.zone = option.zone;
-        float const worth = FarTaste::WorthOfMove(move, bot, numbers).perMinute;
-        if (worth > bestWorth)
+        FarTaste::MoveWorth const worth = FarTaste::WorthOfMove(move, bot, numbers);
+        if (worth.perMinute > bestWorth.perMinute)
         {
             best = k;
             bestWorth = worth;
@@ -230,6 +232,170 @@ struct Key
     bool operator<(Key const& other) const { return zone != other.zone ? zone < other.zone : mapId < other.mapId; }
     bool operator==(Key const& other) const = default;
 };
+
+// --- Questing-3 QT5a: the planner's own rule between staying and moving, and the arrival chain
+
+// The weights whose margin (Goals::ReplanMargin) is `margin`: patience alone, drive neutral
+Goals::Weights MarginWeights(float margin)
+{
+    Goals::Weights weights;
+    weights.patience = (margin / Goals::REPLAN_MARGIN - 1.0f) / Goals::PATIENCE_MARGIN_SPAN;
+    return weights;
+}
+
+// Whether the bot leaves its near route (worth `nearRate` a minute over `nearMinutes`) for the best far route (its
+// move's worth a minute over the content's and the counted trip's minutes, as GoalModel's AddFarRoute offers it): the
+// planner's ReplanDecision with the near route current and the bot's margin (QT5a: so also after an arrival); without
+// `margin`, ApplyPlan's pick of the ranking's front (the state before QT5a after an arrival)
+bool Moves(float nearRate, float nearMinutes, float farRate, float farMinutes, Goals::Weights const& weights,
+           bool margin)
+{
+    if (farRate <= 0.0f)
+        return false;
+    if (!margin)
+        return farRate > nearRate;
+    Goals::Option near;
+    near.kind = Goals::GoalKind::Quest;
+    near.targetType = Goals::TargetType::Route;
+    near.valuePerMinute = nearRate;
+    near.minutes = std::max(nearMinutes, Goals::MIN_OPTION_MINUTES);
+    Goals::Option far = near;
+    far.target = 1;
+    far.valuePerMinute = farRate;
+    far.minutes = std::max(farMinutes, Goals::MIN_OPTION_MINUTES);
+    Goals::Ranked ranked;
+    ranked.ok = true;
+    ranked.options = farRate > nearRate ? std::vector<Goals::Option>{far, near} : std::vector<Goals::Option>{near, far};
+    Goals::ReplanInput in;
+    in.current = {Goals::GoalKind::Quest, 0, nearRate, false, false, Goals::TargetType::Route};
+    in.fresh = &ranked;
+    in.delta.situation = true;
+    in.weights = weights;
+    Goals::Replan const replan = Goals::ReplanDecision(in);
+    return replan.verdict == Goals::ReplanVerdict::Switch && replan.chosen && replan.chosen->target != 0;
+}
+
+// Where the bot stands and what its plan there offers: its near route and each far route's move
+struct FarMoveAt
+{
+    Key to;
+    std::uint32_t node{0};  // the far stop (graph node id)
+    float perMinute{0.0f};
+    float minutes{0.0f};      // the content's and the counted trip's
+    float explorer{1.0f};     // the explorer's factor, AddFarRoute's choice only (QT.46 b)
+    bool unseenBonus{false};  // the zone is unseen and the bot's curiosity counts it more (FarTaste::UnseenFactor)
+};
+
+struct Stand
+{
+    Key at;
+    float nearRate{0.0f};
+    float nearMinutes{0.0f};
+    std::vector<FarMoveAt> far;
+};
+
+constexpr std::size_t CHAIN_MOVES = 4;
+
+struct ChainLeg
+{
+    Key from;
+    Key to;
+    float stay{0.0f};
+    float move{0.0f};
+    bool unseen{false};  // the zone moved to was unseen and counted more for it
+};
+
+struct Chain
+{
+    std::vector<ChainLeg> legs;
+    bool back{false};        // a move straight back to the zone the move before left, that move not to an unseen zone
+    bool backUnseen{false};  // such a move back after a move to an unseen zone (its curiosity's bonus, spent once)
+    bool loop{false};        // a move (zone to zone) made twice
+};
+
+// The stand at a node (0: where the bot starts) with these zones seen (sorted)
+using StandAt = std::function<Stand(std::uint32_t node, std::vector<std::uint32_t> const& seen)>;
+
+// The arrival chain (QT5a's invariant): the bot decides where it starts; each move puts it at the far stop's node
+// with the zone seen, where it decides again, up to CHAIN_MOVES moves. The first decision weighs the best move (the
+// highest worth a minute times the explorer's factor, AddFarRoute's pick) against the running near route by the
+// margin; `marginOnArrival` false is the state before QT5a, where after an arrival nothing was current and the higher
+// worth won
+Chain RunChain(StandAt const& standAt, std::uint32_t startZone, Goals::Weights const& weights, bool marginOnArrival)
+{
+    Chain chain;
+    std::vector<std::uint32_t> seen{startZone};
+    std::uint32_t node = 0;
+    while (chain.legs.size() < CHAIN_MOVES)
+    {
+        Stand const stand = standAt(node, seen);
+        FarMoveAt const* best = nullptr;
+        for (FarMoveAt const& move : stand.far)
+            if (move.perMinute > 0.0f && (!best || move.perMinute * move.explorer > best->perMinute * best->explorer))
+                best = &move;
+        bool const margin = chain.legs.empty() || marginOnArrival;
+        if (!best || !Moves(stand.nearRate, stand.nearMinutes, best->perMinute, best->minutes, weights, margin))
+            break;
+        bool const unseen = best->to.zone && !std::binary_search(seen.begin(), seen.end(), best->to.zone);
+        ChainLeg const leg{stand.at, best->to, stand.nearRate, best->perMinute, best->unseenBonus};
+        bool const back = !chain.legs.empty() && leg.to == chain.legs.back().from;
+        chain.back = chain.back || (back && !chain.legs.back().unseen);
+        chain.backUnseen = chain.backUnseen || (back && chain.legs.back().unseen);
+        for (ChainLeg const& done : chain.legs)
+            chain.loop = chain.loop || (done.from == leg.from && done.to == leg.to);
+        chain.legs.push_back(leg);
+        if (chain.loop)
+            break;
+        node = best->node;
+        if (unseen)
+            seen.insert(std::upper_bound(seen.begin(), seen.end(), best->to.zone), best->to.zone);
+    }
+    return chain;
+}
+
+// QT5a: a made world of zones, each with its stay's rate. At a node (a zone's id; 0: the start zone) the near route
+// earns the zone's rate and each other zone is a far move at that zone's rate, priced by FarTaste::WorthOfMove as
+// PriceMoves prices it (the first numbers, three hours of content and more). `rulesBC` false prices as before QT.46:
+// no standing zone (the destination's bias alone) and the explorer's factor in the worth
+StandAt MadeWorldAt(std::vector<std::pair<std::uint32_t, float>> const& rates, std::uint32_t start,
+                    FarTaste::Bot const& bot, float tripMinutes, bool rulesBC)
+{
+    return [rates, start, bot, tripMinutes, rulesBC](std::uint32_t node, std::vector<std::uint32_t> const& seen)
+    {
+        std::uint32_t const at = node ? node : start;
+        Stand stand;
+        stand.at = {at, 0};
+        stand.nearMinutes = 16.0f;
+        for (auto const& [zone, rate] : rates)
+        {
+            if (zone == at)
+            {
+                stand.nearRate = rate;
+                continue;
+            }
+            bool const unseen = !std::binary_search(seen.begin(), seen.end(), zone);
+            FarTaste::MoveWorth const worth = FarTaste::WorthOfMove({.rate = rate,
+                                                                     .content = rate * 1000.0f,
+                                                                     .tripMinutes = tripMinutes,
+                                                                     .unseen = unseen,
+                                                                     .zone = zone,
+                                                                     .standZone = rulesBC ? at : 0},
+                                                                    bot, FarTaste::FIRST_NUMBERS);
+            stand.far.push_back({{zone, 0},
+                                 zone,
+                                 rulesBC ? worth.perMinute : worth.perMinute * worth.explorer,
+                                 worth.contentMinutes + worth.countedTrip,
+                                 rulesBC ? worth.explorer : 1.0f,
+                                 FarTaste::UnseenFactor(unseen, bot, FarTaste::FIRST_NUMBERS) > 1.0f});
+        }
+        return stand;
+    };
+}
+
+// The chains of one bot: at its own margin, at 10, 25 and 60 %, and without rule A at its own margin
+constexpr std::size_t CHAIN_RULES = 5;
+constexpr std::array<char const*, CHAIN_RULES> CHAIN_RULE_NAMES = {
+    "own margin", "margin 10 %", "margin 25 %", "margin 60 %", "without rule A (own margin, none after arrival)"};
 
 // The cities (the eight capitals, the two neutral ones): they hold quests and count as places, but the table also reads
 // the nearest zone and the destinations without them, since a city is no questing zone to move to
@@ -476,6 +642,60 @@ void MadeWorld()
               tally.Top(tally.dest) == Key{40, 0} && tally.ranks[RANK_1] == 3 && tally.places == 6 &&
               std::fabs(tally.Effective() - 1.8f) < 0.01f,
           "tally: destinations, the nearest zone's share and the effective number of zones");
+
+    // QT5a: the arrival chain in a made world (MadeWorldAt), a level-12 human. From Elwynn (rate 50) the bot moves to
+    // Westfall (100), the zone tied to its race (x1.45 at its level); Darkshore (120) earns more than Westfall's stay
+    // but less than Westfall seen from afar. Without rule A (no margin after an arrival) it loops Westfall-Darkshore-
+    // Westfall. With A alone the bias counts only from afar, so at 10 % it still loops; with B (QT.46 a) the bot stays
+    // in Westfall at every margin. An explorer between two zones 60 minutes apart, both earning 100: before C its
+    // factor (x1.3) is in the worth and it loops at 10 and 25 %; with C (QT.46 b) it stays
+    constexpr std::uint32_t S = 12;   // Elwynn Forest
+    constexpr std::uint32_t X = 40;   // Westfall
+    constexpr std::uint32_t Y = 148;  // Darkshore
+    FarTaste::Bot const human{.guid = 1, .curiosity = 0.0f, .explorer = false, .race = 1, .level = 12};
+    std::vector<std::pair<std::uint32_t, float>> const westfall{{S, 50.0f}, {X, 100.0f}, {Y, 120.0f}};
+    StandAt const before = MadeWorldAt(westfall, S, human, 4.0f, false);
+    StandAt const made = MadeWorldAt(westfall, S, human, 4.0f, true);
+    Chain const withoutA = RunChain(before, S, MarginWeights(0.25f), false);
+    std::array<float, 3> constexpr MARGINS = {0.10f, 0.25f, 0.60f};
+    std::array<Chain, 3> aAlone;
+    std::array<Chain, 3> withBC;
+    for (std::size_t i = 0; i < MARGINS.size(); ++i)
+    {
+        aAlone[i] = RunChain(before, S, MarginWeights(MARGINS[i]), true);
+        withBC[i] = RunChain(made, S, MarginWeights(MARGINS[i]), true);
+    }
+    Check(std::fabs(Goals::ReplanMargin(MarginWeights(0.10f)) - 0.10f) < 1e-4f &&
+              std::fabs(Goals::ReplanMargin(MarginWeights(0.25f)) - 0.25f) < 1e-4f &&
+              std::fabs(Goals::ReplanMargin(MarginWeights(0.60f)) - 0.60f) < 1e-4f,
+          "chain (QT5a): the margin weights give 10, 25 and 60 %");
+    Check(
+        withoutA.loop && withoutA.back && aAlone[0].back && aAlone[0].loop && !aAlone[1].back &&
+            aAlone[1].legs.size() == 1 && aAlone[2].legs.size() == 1 && aAlone[1].legs[0].to == Key{X, 0},
+        "chain (QT5a): without rule A the race's zone and a richer one loop; with A alone the bot stays in its race's "
+        "zone at 25 and 60 %, at 10 % the one-sided bias still loops (QT.46's case, seen failing first)");
+    bool ends = true;
+    for (Chain const& chain : withBC)
+        ends = ends && chain.legs.size() == 1 && chain.legs[0].to == Key{X, 0} && !chain.back && !chain.loop &&
+               !chain.backUnseen;
+    Check(ends,
+          "chain (QT5a, QT.46 a): with the race bias counted over the standing zone's the bot moves to its "
+          "race's zone and stays there at 10, 25 and 60 % (mutant: no divisor)");
+    constexpr std::uint32_t P = 9001;
+    constexpr std::uint32_t Q = 9002;
+    FarTaste::Bot const explorer{.guid = 2, .curiosity = 0.0f, .explorer = true, .race = 1, .level = 12};
+    std::vector<std::pair<std::uint32_t, float>> const pair{{P, 100.0f}, {Q, 100.0f}};
+    StandAt const explorerBefore = MadeWorldAt(pair, P, explorer, 60.0f, false);
+    StandAt const explorerMade = MadeWorldAt(pair, P, explorer, 60.0f, true);
+    bool explorerEnds = true;
+    for (float const margin : MARGINS)
+        explorerEnds = explorerEnds && RunChain(explorerMade, P, MarginWeights(margin), true).legs.empty();
+    Check(RunChain(explorerBefore, P, MarginWeights(0.10f), true).loop &&
+              RunChain(explorerBefore, P, MarginWeights(0.25f), true).loop &&
+              RunChain(explorerBefore, P, MarginWeights(0.60f), true).legs.empty() && explorerEnds,
+          "chain (QT5a, QT.46 b): an explorer between two equal zones an hour apart loops at 10 and 25 % with its "
+          "factor in the worth; with the factor in the choice only it stays at every margin (mutant: the factor in "
+          "the worth)");
     std::printf("mix: made %zu arms\n", arms.size());
 }
 
@@ -698,11 +918,10 @@ struct Mix
     {
         NodeRoute::Search search = NodeSearch(graph, bot.route, RouteCostInputs{});
         Goals::Situation situation;
-        situation.onCircuit = false;
         Goals::Model const model = Goals::Prepare(bot, situation);
-        CircuitContext context;
+        RouteContext context;
         context.quests = &world.index;
-        context.weights = Goals::CircuitWeightsFor(model);
+        context.weights = Goals::RouteWeightsFor(model);
         context.deadly = [](Place const&, std::uint8_t, std::uint8_t) { return false; };
         if (pricing)
             *pricing = GoalRoute::PricingOf(bot, context, depth);
@@ -820,6 +1039,60 @@ struct Mix
         return text.str();
     }
 
+    // QT5a: the bot's stand at a node (0: where it starts) with these zones seen: its plan built there with the
+    // server's numbers (FarTaste::FIRST_NUMBERS), its log and level as they were; the near route's worth a minute and
+    // each far route's move as the planner prices it (RoutePlan::move, PriceMoves)
+    Stand StandOf(Snapshot const& start, std::uint32_t node, std::vector<std::uint32_t> const& seen) const
+    {
+        Snapshot bot = start;
+        if (node)
+        {
+            std::uint32_t const at = graph.IndexOfId(node);
+            TravelGraphNode const& where = graph.GetNode(at);
+            bot.position = {where.mapId, where.x, where.y, where.z};
+            bot.route.position = {where.mapId, where.x, where.y, where.z};
+            bot.zone = zones.ZoneOf(at);
+        }
+        GoalRoute::Depth depth;
+        depth.farPlaces = FAR_PLACES;
+        depth.taste = &FarTaste::FIRST_NUMBERS;
+        depth.zones = &zones;
+        depth.seenZones = seen;
+        Goals::RoutePlan const plan = Run(bot, depth, nullptr, nullptr);
+        FarTaste::Bot const tasteBot = FarTaste::BotOf(bot.bot, bot.traits, bot.race, bot.level);
+        Stand stand;
+        stand.at = node ? KeyOf(node) : Key{start.zone, start.position.map};
+        stand.nearRate = plan.minutes > 0.0f ? plan.worth / plan.minutes : 0.0f;
+        stand.nearMinutes = plan.minutes;
+        for (Goals::RoutePlan const& route : plan.farRoutes)
+            if (!route.orders.empty() && route.orders.front().node && route.move.perMinute > 0.0f)
+                stand.far.push_back(
+                    {KeyOf(route.orders.front().node), route.orders.front().node, route.move.perMinute,
+                     route.move.contentMinutes + route.move.countedTrip, route.move.explorer,
+                     FarTaste::UnseenFactor(route.move.unseen, tasteBot, FarTaste::FIRST_NUMBERS) > 1.0f});
+        return stand;
+    }
+
+    // QT5a: one bot's arrival chains (CHAIN_RULE_NAMES); a stand is built once per node and zones seen
+    std::array<Chain, CHAIN_RULES> ChainsOf(Snapshot const& bot, std::uint32_t startZone) const
+    {
+        std::map<std::pair<std::uint32_t, std::vector<std::uint32_t>>, Stand> cache;
+        StandAt const standAt = [&](std::uint32_t node, std::vector<std::uint32_t> const& seen)
+        {
+            auto const key = std::make_pair(node, seen);
+            auto const known = cache.find(key);
+            if (known != cache.end())
+                return known->second;
+            Stand stand = StandOf(bot, node, seen);
+            cache.emplace(key, stand);
+            return stand;
+        };
+        Goals::Weights const own = Goals::FromTraits(bot);
+        return {RunChain(standAt, startZone, own, true), RunChain(standAt, startZone, MarginWeights(0.10f), true),
+                RunChain(standAt, startZone, MarginWeights(0.25f), true),
+                RunChain(standAt, startZone, MarginWeights(0.60f), true), RunChain(standAt, startZone, own, false)};
+    }
+
     // One bot through every arm: outcomes[arm]
     std::vector<Outcome> Bot(Snapshot const& bot, std::uint32_t startZone) const
     {
@@ -838,6 +1111,7 @@ struct Mix
         std::vector<FarOption> firstOptions;
         std::vector<QuestFields::ZoneWorth> firstContents;
         float firstNearRate = 0.0f;
+        float firstNearMinutes = 0.0f;
         Key firstNear;
         std::vector<std::pair<float, Key>> order;  // the zones with content by their nearest giver's trip
         std::map<Key, std::uint32_t> orderNodes;   // --detail: each zone's nearest giver node (graph index)
@@ -854,6 +1128,7 @@ struct Mix
             std::vector<FarOption> options;
             std::vector<QuestFields::ZoneWorth> contents;
             float nearRate = 0.0f;
+            float nearMinutes = 0.0f;
             Key nearKey;
             if (arm.rebuild)
             {
@@ -861,6 +1136,7 @@ struct Mix
                 Goals::RoutePlan const plan = Run(bot, depth, nullptr, &pricing);
                 contents = QuestFields::ZoneContents(world.index, facts, pricing);
                 nearRate = plan.minutes > 0.0f ? plan.worth / plan.minutes : 0.0f;
+                nearMinutes = plan.minutes;
                 if (!plan.orders.empty())
                     nearKey = KeyOf(plan.orders.front().node);
                 if (detail && a == 0)
@@ -912,6 +1188,7 @@ struct Mix
                     firstOptions = options;
                     firstContents = contents;
                     firstNearRate = nearRate;
+                    firstNearMinutes = nearMinutes;
                     firstNear = nearKey;
                 }
             }
@@ -920,6 +1197,7 @@ struct Mix
                 options = firstOptions;
                 contents = firstContents;
                 nearRate = firstNearRate;
+                nearMinutes = firstNearMinutes;
                 nearKey = firstNear;
                 outcome.nearest = outcomes[0].nearest;
                 outcome.nearestMap = outcomes[0].nearestMap;
@@ -928,14 +1206,14 @@ struct Mix
                 outcome.ranks = outcomes[0].ranks;
                 outcome.places = outcomes[0].places;
             }
-            float moveWorth = 0.0f;
+            FarTaste::MoveWorth moveWorth;
             std::size_t const best = BestMove(options, tasteBot, arm.numbers, contents, seen, &moveWorth);
             if (detail && a == 0)
             {
                 std::ostringstream text;
                 text << "detail bot " << bot.bot << " race " << int(bot.race) << " curiosity " << tasteBot.curiosity
                      << " explorer " << tasteBot.explorer << " near " << nearKey.zone << ':' << nearKey.mapId
-                     << " rate " << nearRate << " best move " << moveWorth << '\n'
+                     << " rate " << nearRate << " best move " << moveWorth.perMinute << '\n'
                      << "  near stops " << nearStops << '\n';
                 for (FarOption const& option : options)
                     text << "  far " << option.zone << ':' << option.mapId << " trip " << option.trip << " worth "
@@ -951,7 +1229,9 @@ struct Mix
                          << "    legs " << LegsText(bot, orderNodes[order[k].second]) << '\n';
                 std::printf("%s", text.str().c_str());
             }
-            if (best != NO_OPTION && moveWorth > nearRate * MOVE_MARGIN)
+            if (best != NO_OPTION &&
+                Moves(nearRate, nearMinutes, moveWorth.perMinute, moveWorth.contentMinutes + moveWorth.countedTrip,
+                      Goals::FromTraits(bot), true))
             {
                 outcome.destZone = options[best].zone;
                 outcome.destMap = options[best].mapId;
@@ -1004,6 +1284,7 @@ int FixtureRun(int argc, char** argv)
     std::size_t perZone = 200;
     unsigned threads = 1;
     bool detail = false;
+    bool armsRun = true;
     for (int i = 4; i + 1 < argc; i += 2)
     {
         std::string const option = argv[i];
@@ -1019,6 +1300,8 @@ int FixtureRun(int argc, char** argv)
             gatesDir = argv[i + 1];
         else if (option == "--givers")
             giversPath = argv[i + 1];
+        else if (option == "--arms")
+            armsRun = std::atoi(argv[i + 1]) != 0;
     }
     if (fixturePath.empty())
     {
@@ -1152,6 +1435,77 @@ int FixtureRun(int argc, char** argv)
 
     std::vector<Arm> const arms = Arms();
     Mix const mix{graph, world, zones, arms, detail};
+    // QT5a: the arrival chains. With rules B and C (QT.46) no chain moves a zone to zone twice or straight back, at any
+    // margin, but once after a move to an unseen zone (its curiosity's bonus, spent on arrival): asserted for the four
+    // rules with A
+    std::vector<std::array<Chain, CHAIN_RULES>> chains(rows.size());
+    {
+        std::vector<std::thread> chainWorkers;
+        for (unsigned t = 0; t < threads; ++t)
+            chainWorkers.emplace_back(
+                [&, t]()
+                {
+                    for (std::size_t i = t; i < rows.size(); i += threads)
+                        chains[i] = mix.ChainsOf(rows[i].bot, START_ZONES[rows[i].start].zone);
+                });
+        for (std::thread& worker : chainWorkers)
+            worker.join();
+    }
+    for (std::size_t r = 0; r < CHAIN_RULES; ++r)
+    {
+        std::size_t moved = 0;
+        std::size_t again = 0;
+        std::size_t back = 0;
+        std::size_t backUnseen = 0;
+        std::size_t loops = 0;
+        std::size_t shown = 0;
+        std::string perStart;
+        std::string failing;
+        for (std::size_t s = 0; s < START_ZONES.size(); ++s)
+        {
+            std::size_t zoneBots = 0;
+            std::size_t zoneBack = 0;
+            std::size_t zoneLoops = 0;
+            for (std::size_t i = 0; i < rows.size(); ++i)
+            {
+                if (rows[i].start != s)
+                    continue;
+                Chain const& chain = chains[i][r];
+                ++zoneBots;
+                moved += chain.legs.empty() ? 0 : 1;
+                again += chain.legs.size() >= 2 ? 1 : 0;
+                back += chain.back ? 1 : 0;
+                backUnseen += chain.backUnseen ? 1 : 0;
+                loops += chain.loop ? 1 : 0;
+                zoneBack += chain.back ? 1 : 0;
+                zoneLoops += chain.loop ? 1 : 0;
+                if ((chain.back || chain.loop) && shown < 6)
+                {
+                    ++shown;
+                    std::ostringstream text;
+                    text << "    bot " << rows[i].bot.bot << " race " << int(rows[i].bot.race) << " margin "
+                         << Goals::ReplanMargin(Goals::FromTraits(rows[i].bot)) << ':';
+                    for (ChainLeg const& leg : chain.legs)
+                        text << ' ' << names.Of(leg.from) << " (" << leg.stay << ") -> " << names.Of(leg.to) << " ("
+                             << leg.move << ");";
+                    failing += text.str() + '\n';
+                }
+            }
+            perStart += std::string(perStart.empty() ? "" : "; ") + START_ZONES[s].name + " back " +
+                        std::to_string(zoneBack) + " loop " + std::to_string(zoneLoops) + " of " +
+                        std::to_string(zoneBots);
+        }
+        std::printf(
+            "mix: chain %s: %zu bots; moved %zu, moved again on arrival %zu, moved straight back %zu (after an unseen "
+            "zone %zu), a move made twice %zu\n  by start zone: %s\n%s",
+            CHAIN_RULE_NAMES[r], rows.size(), moved, again, back, backUnseen, loops, perStart.c_str(), failing.c_str());
+        if (r + 1 < CHAIN_RULES)
+            Check(back == 0 && loops == 0,
+                  std::string("chain (QT5a, QT.46): no bot moves straight back or twice, ") + CHAIN_RULE_NAMES[r]);
+    }
+    if (!armsRun)
+        return failed ? 1 : 0;
+
     std::vector<std::vector<Outcome>> outcomes(rows.size());
     std::vector<std::thread> workers;
     for (unsigned t = 0; t < threads; ++t)

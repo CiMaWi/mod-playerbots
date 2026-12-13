@@ -5,87 +5,51 @@
  */
 
 #include "GiveItemAction.h"
-#include "Event.h"
-#include "ItemCountValue.h"
-#include "Playerbots.h"
 
-std::vector<std::string> split(std::string const s, char delim);
+#include "EventLogFormat.h"
+#include "PartyMemberWithoutItemValue.h"
+#include "Playerbots.h"
+#include "WorldLog.h"
 
 bool GiveItemAction::Execute(Event /*event*/)
 {
     Unit* target = GetTarget();
-    if (!target)
-        return false;
-
-    Player* receiver = dynamic_cast<Player*>(target);
+    Player* receiver = target ? target->ToPlayer() : nullptr;
     if (!receiver)
         return false;
 
-    PlayerbotAI* receiverAi = GET_PLAYERBOT_AI(receiver);
-    if (!receiverAi)
-        return false;
-
-    if (receiverAi->GetAiObjectContext()->GetValue<uint32>("item count", item)->Get())
-        return true;
-
-    std::vector<Item*> items = InventoryAction::parseItems(item, ITERATE_ITEMS_IN_BAGS);
-    for (Item* item : items)
+    Item* give = nullptr;
+    ItemPosCountVec dest;
+    for (Item* item : Handout::Stacks(botAI, kind))
     {
-        if (receiver->CanUseItem(item->GetTemplate()) != EQUIP_ERR_OK)
+        ItemPosCountVec room;
+        if ((give && item->GetCount() <= give->GetCount()) ||
+            receiver->CanUseItem(item->GetTemplate()) != EQUIP_ERR_OK ||
+            receiver->CanStoreItem(NULL_BAG, NULL_SLOT, room, item, false) != EQUIP_ERR_OK)
             continue;
 
-        ItemPosCountVec dest;
-        InventoryResult msg = receiver->CanStoreItem(NULL_BAG, NULL_SLOT, dest, item, false);
-        if (msg == EQUIP_ERR_OK)
-        {
-            std::ostringstream out;
-            out << "Got " << chat->FormatItem(item->GetTemplate(), item->GetCount()) << " from " << bot->GetName();
-
-            bot->MoveItemFromInventory(item->GetBagSlot(), item->GetSlot(), true);
-            item->SetOwnerGUID(target->GetGUID());
-            receiver->MoveItemToInventory(dest, item, true);
-
-            receiverAi->TellMasterNoFacing(out.str());
-        }
-        else
-        {
-            std::ostringstream out;
-            out << "Cannot get " << chat->FormatItem(item->GetTemplate(), item->GetCount()) << " from "
-                << bot->GetName() << "- my bags are full";
-            receiverAi->TellError(out.str());
-        }
+        give = item;
+        dest = room;
     }
 
+    if (!give)
+        return false;
+
+    // Read before the move: the item may merge into the receiver's own stack and be gone
+    uint32 const entry = give->GetEntry();
+    float const count = static_cast<float>(give->GetCount());
+
+    bot->MoveItemFromInventory(give->GetBagSlot(), give->GetSlot(), true);
+    give->SetOwnerGUID(receiver->GetGUID());
+    receiver->MoveItemToInventory(dest, give, true);
+
+    WorldLog::Decision(receiver, WorldLogFormat::DecisionKind::Upkeep, "given", "conjured", count,
+                       {{kind == Planner::UpkeepStock::Food ? "food" : "water", count}}, entry);
     return true;
 }
 
-Unit* GiveItemAction::GetTarget() { return AI_VALUE2(Unit*, "party member without item", item); }
-
-bool GiveItemAction::isUseful()
-{
-    return GetTarget() && AI_VALUE2(uint8, "mana", "self target") > sPlayerbotAIConfig.LowMana;
-}
+bool GiveItemAction::isUseful() { return GetTarget() != nullptr; }
 
 Unit* GiveFoodAction::GetTarget() { return AI_VALUE(Unit*, "party member without food"); }
 
-bool GiveFoodAction::isUseful()
-{
-    if (!GetTarget())
-        return false;
-
-    bool isRandomBot = GetTarget()->IsPlayer() && sRandomPlayerbotMgr.IsRandomBot((Player*)GetTarget());
-
-    return !isRandomBot || (isRandomBot && !botAI->HasCheat(BotCheatMask::food));
-}
-
 Unit* GiveWaterAction::GetTarget() { return AI_VALUE(Unit*, "party member without water"); }
-
-bool GiveWaterAction::isUseful()
-{
-    if (!GetTarget())
-        return false;
-
-    bool isRandomBot = GetTarget()->IsPlayer() && sRandomPlayerbotMgr.IsRandomBot((Player*)GetTarget());
-
-    return !isRandomBot || (isRandomBot && !botAI->HasCheat(BotCheatMask::food));
-}

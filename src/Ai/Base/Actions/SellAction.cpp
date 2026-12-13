@@ -7,11 +7,13 @@
 #include "SellAction.h"
 
 #include <algorithm>
+#include <map>
 
 #include "BankRulesInput.h"
 #include "ChatHelper.h"
 #include "Event.h"
 #include "EventLog.h"
+#include "InventorySlots.h"
 #include "ItemPackets.h"
 #include "ItemUsageValue.h"
 #include "ItemVisitors.h"
@@ -19,6 +21,23 @@
 #include "Playerbots.h"
 #include "ProfessionRules.h"
 #include "PvpGearMgr.h"
+
+namespace
+{
+bool MarkedForSale(ItemUsage usage) { return usage == ITEM_USAGE_VENDOR || usage == ITEM_USAGE_AH; }
+
+class CarriedItemsVisitor : public IterateItemsVisitor
+{
+public:
+    bool Visit(Item* item) override
+    {
+        items.push_back(item);
+        return true;
+    }
+
+    std::vector<Item*> items;
+};
+}  // namespace
 
 class SellItemsVisitor : public IterateItemsVisitor
 {
@@ -88,7 +107,7 @@ public:
     bool Visit(Item* item) override
     {
         ItemUsage usage = context->GetValue<ItemUsage>("item usage", item->GetEntry())->Get();
-        if (usage != ITEM_USAGE_VENDOR && usage != ITEM_USAGE_AH)
+        if (!MarkedForSale(usage))
             return true;
 
         return SellItemsVisitor::Visit(item);
@@ -181,50 +200,86 @@ uint32 SellAction::GetQuestItemRequirement(uint32 itemId)
     return maxRequirement;
 }
 
+WorldTravel::SaleKeeps SellAction::KeepsOf(ItemTemplate const* proto)
+{
+    WorldTravel::SaleKeeps keeps;
+    keeps.Quest = GetQuestItemRequirement(proto->ItemId);
+
+    if (proto->Class == ITEM_CLASS_TRADE_GOODS || proto->Class == ITEM_CLASS_MISC || proto->Class == ITEM_CLASS_REAGENT)
+    {
+        // Needed class reagents (spells in the bot's book consume them): keep exactly 2 full
+        // stacks, so the sell stop point is consistent regardless of bag stack order.
+        bool lowBagSpace = context->GetValue<uint8>("bag space")->Get() > 50;
+        if (ItemUsageValue(botAI).IsItemNeededForUsefullSpell(proto, lowBagSpace))
+            keeps.Reagent = 2u * proto->GetMaxStackSize();
+    }
+    // A persistent bot's stock (WU28): the share the stock rule keeps
+    if (Planner::StockDecision const stock = Planner::StockFor(bot, botAI, proto); stock.decided)
+        keeps.Stock = stock.keep;
+
+    return keeps;
+}
+
+uint32 SellAction::CarriedCount(uint32 itemId)
+{
+    QueryItemCountVisitor visitor(itemId);
+    IterateItems(&visitor, ITERATE_ITEMS_IN_BAGS);
+    return visitor.GetCount();
+}
+
+VendorSale SellAction::ReadSale()
+{
+    BankMail::RefreshCarriedKeeps(botAI);  // as the sale does before it reads the usages
+    CarriedItemsVisitor carried;
+    IterateItems(&carried);  // the sale's own order: which stack stays partly sold depends on it
+
+    VendorSale sale;
+    std::map<uint32, WorldTravel::SaleWalk> walks;  // the keeps are asked once per item
+    for (Item* item : carried.items)
+    {
+        ItemTemplate const* proto = item->GetTemplate();
+        if (!MarkedForSale(context->GetValue<ItemUsage>("item usage", proto->ItemId)->Get()))
+            continue;
+
+        auto [walk, first] = walks.try_emplace(proto->ItemId);
+        if (first)
+            walk->second = {KeepsOf(proto), CarriedCount(proto->ItemId)};
+
+        WorldTravel::SaleAnswer const answer =
+            walk->second.Take(item->GetCount(), PvpGearMgr::Instance().IsWornItem(bot, item));
+        if (answer.Why == WorldTravel::SaleKeep::None)
+        {
+            if (WorldTravel::InGeneralSlot(bot, item) &&
+                WorldTravel::CountsAsSellable(proto->Quality == ITEM_QUALITY_POOR, true))
+                ++sale.slots;
+            continue;
+        }
+
+        auto kept = std::find_if(sale.kept.begin(), sale.kept.end(),
+                                 [proto](VendorSale::Kept const& other) { return other.entry == proto->ItemId; });
+        if (kept == sale.kept.end())
+            kept = sale.kept.insert(kept, {proto->ItemId, 0, answer.Why});
+        kept->count += item->GetCount() - answer.Sell;
+    }
+    return sale;
+}
+
 void SellAction::Sell(Item* item, bool force)
 {
     if (!item)
-        return;
-
-    if (PvpGearMgr::Instance().IsWornItem(bot, item))  // a worn PvP item or a displaced PvE item
         return;
 
     std::ostringstream out;
     uint32 itemId = item->GetEntry();
     ItemTemplate const* proto = item->GetTemplate();
 
-    uint32 keepRequirement = force ? 0 : GetQuestItemRequirement(itemId);
+    // A forced sale (a chat order) skips the keeps, never a worn PvP item or a displaced PvE item
+    WorldTravel::SaleKeeps keeps = force ? WorldTravel::SaleKeeps{} : KeepsOf(proto);
+    keeps.Worn = PvpGearMgr::Instance().IsWornItem(bot, item);
 
-    if (!force && (proto->Class == ITEM_CLASS_TRADE_GOODS || proto->Class == ITEM_CLASS_MISC ||
-        proto->Class == ITEM_CLASS_REAGENT))
-    {
-        // Needed class reagents (spells in the bot's book consume them): keep exactly 2 full
-        // stacks, so the sell stop point is consistent regardless of bag stack order.
-        bool lowBagSpace = context->GetValue<uint8>("bag space")->Get() > 50;
-        if (ItemUsageValue(botAI).IsItemNeededForUsefullSpell(proto, lowBagSpace))
-            keepRequirement = std::max(keepRequirement, 2u * proto->GetMaxStackSize());
-    }
-    // A persistent bot's stock (WU28): the share the stock rule keeps
-    if (Planner::StockDecision const stock = force ? Planner::StockDecision{} : Planner::StockFor(bot, botAI, proto);
-        stock.decided)
-        keepRequirement = std::max(keepRequirement, stock.keep);
-
-    uint32 countToSell = item->GetCount();
-
-    if (keepRequirement > 0)
-    {
-        QueryItemCountVisitor countVisitor(itemId);
-        IterateItems(&countVisitor, ITERATE_ITEMS_IN_BAGS);
-        uint32 totalCount = countVisitor.GetCount();
-
-        if (totalCount <= keepRequirement)
-            return;
-
-        // Sell only the excess, keeping the required amount in the stack.
-        uint32 excessCount = totalCount - keepRequirement;
-        if (item->GetCount() > excessCount)
-            countToSell = excessCount;
-    }
+    uint32 const countToSell = WorldTravel::SaleOf(keeps, item->GetCount(), CarriedCount(itemId)).Sell;
+    if (!countToSell)
+        return;
 
     GuidVector const vendors =
         sellAt ? GuidVector{sellAt} : botAI->GetAiObjectContext()->GetValue<GuidVector>("nearest npcs")->Get();
@@ -245,6 +300,8 @@ void SellAction::Sell(Item* item, bool force)
         WorldPackets::Item::SellItem nicePacket(std::move(p));
         nicePacket.Read();
         bot->GetSession()->HandleSellItemOpcode(nicePacket);
+        if (bot->GetMoney() > botMoney)
+            Planner::NoteSold(botAI);
 
         if (botAI->HasCheat(BotCheatMask::gold))
         {
@@ -255,8 +312,8 @@ void SellAction::Sell(Item* item, bool force)
         }
 
         out << "Selling " << chat->FormatItem(proto);
-        if (keepRequirement > 0)
-            out << " (keeping " << keepRequirement << ")";
+        if (keeps.Most() > 0)
+            out << " (keeping " << keeps.Most() << ")";
         botAI->TellMaster(out);
 
         bot->PlayDistanceSound(120);

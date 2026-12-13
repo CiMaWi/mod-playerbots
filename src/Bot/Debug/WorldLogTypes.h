@@ -38,7 +38,7 @@ enum class DecisionKind : uint8_t
     Inn,
     Upkeep,
     Death,
-    Circuit,
+    RouteGap,  // questing-3 QT6b: a plan's way gaps (QuestPlanTypes.h RouteGapRows); the circuit's kind before
     Goal,
     FightStart,  // world PvP (WP1): one row per meeting
     FightJoin,   // world PvP (WP5): one row per bystander and fight
@@ -75,22 +75,29 @@ enum class DecisionKind : uint8_t
     Offer,            // groups and guilds (WS12c): a candidate's answer to an offer (take, decline), the reason and
                       // the worth, ref the asker
     Fight,            // awareness (AW57): the fight judgement's verdict changed (stay, leave), with its two ends
+    Engine,           // combat foundation (CF9e): the engine rule's step (EngineRules.h): stuck_cast, noncombat_cast,
+                      // held, enter, wait, leave; reason the hold or the refusal, ref the unit's entry
+    PlanMoment,       // questing-4 (QU35): a plan job asked for, choice its moment (first, situation, stall, other,
+                      // status_end), reason the kind of the goal held, value the seconds since the bot's previous job
+    Strength,         // strength (SG6): the choice at a checkpoint, choice the remedy or none, reason holds or why
+                      // none, value the sum; the part with its lag, its level with its price, the minutes
     Follow            // pathing (PA170): a follower's wait where it lost its master (wait; off_floor, apart, no_route,
                       // instance; value the yards to the master)
 };
 
-constexpr size_t DECISION_KIND_COUNT = 42;
+constexpr size_t DECISION_KIND_COUNT = 45;
 // clang-format off: a grid of five words per line
 constexpr std::array<std::string_view, DECISION_KIND_COUNT> DECISION_KIND_WORDS = {
     "rpg_status",      "route",           "trip",            "errand",          "inn",
-    "upkeep",          "death",           "circuit",         "goal",            "fight_start",
+    "upkeep",          "death",           "route_gap",       "goal",            "fight_start",
     "fight_join",      "mail",            "bank",            "quest_use",       "fight_leave",
     "item_spend",      "item_buff",       "profession",      "quest_exec",      "combat_action",
     "combat_reject",   "combat_known",    "combat_table",    "combat_rows",     "combat_sample",
     "combat_effect",   "combat_cast",     "combat_heal",     "combat_dealt",    "stand",
     "combat_offengine", "target",         "auction",         "gear",            "way",
     "leave",           "population",      "quest_field",     "assemble",        "offer",
-    "fight",           "follow"};
+    "fight",           "engine",          "plan_moment",     "strength",
+    "follow"};
 // clang-format on
 static_assert(static_cast<size_t>(DecisionKind::Follow) + 1 == DECISION_KIND_COUNT, "a word for every decision kind");
 

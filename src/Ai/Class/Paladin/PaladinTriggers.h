@@ -14,16 +14,9 @@
 
 class PlayerbotAI;
 
-class HolyShieldTrigger : public BuffTrigger
-{
-public:
-    HolyShieldTrigger(PlayerbotAI* botAI);
-};
-
 BUFF_TRIGGER(RighteousFuryTrigger, "righteous fury");
 
 BUFF_TRIGGER(RetributionAuraTrigger, "retribution aura");
-BUFF_TRIGGER(SanctityAuraTrigger, "sanctity aura");
 
 class CrusaderAuraTrigger : public BuffTrigger
 {
@@ -42,16 +35,8 @@ public:
 };
 
 // judgements
-DEBUFF_TRIGGER(JudgementTrigger, "judgement");
-DEBUFF_TRIGGER(JudgementOfLightTrigger, "judgement of light");
-DEBUFF_TRIGGER(JudgementOfWisdomTrigger, "judgement of wisdom");
-
-DEBUFF_TRIGGER(ConsecrationTrigger, "consecration");
 
 // repentance triggers
-INTERRUPT_HEALER_TRIGGER(RepentanceOnHealerTrigger, "repentance on enemy healer");
-SNARE_TRIGGER(RepentanceSnareTrigger, "repentance on snare target");
-INTERRUPT_TRIGGER(RepentanceInterruptTrigger, "repentance");
 
 class HammerOfJusticeSnareTrigger : public SnareTargetTrigger
 {
@@ -124,19 +109,6 @@ public:
         : PartyMemberNeedCureTrigger(botAI, "cleanse", DISPEL_MAGIC) {}
 };
 
-class HammerOfJusticeEnemyHealerTrigger : public InterruptEnemyHealerTrigger
-{
-public:
-    HammerOfJusticeEnemyHealerTrigger(PlayerbotAI* botAI)
-        : InterruptEnemyHealerTrigger(botAI, "hammer of justice") {}
-};
-
-class DivineFavorTrigger : public BuffTrigger
-{
-public:
-    DivineFavorTrigger(PlayerbotAI* botAI) : BuffTrigger(botAI, "divine favor") {}
-};
-
 class DivineShieldLowHealthTrigger : public Trigger
 {
 public:
@@ -158,8 +130,6 @@ class TurnUndeadTrigger : public HasCcTargetTrigger
 public:
     TurnUndeadTrigger(PlayerbotAI* botAI) : HasCcTargetTrigger(botAI, "turn evil") {}
 };
-
-DEBUFF_TRIGGER(AvengerShieldTrigger, "avenger's shield");
 
 class BeaconOfLightOnMainTankTrigger : public BuffOnMainTankTrigger
 {

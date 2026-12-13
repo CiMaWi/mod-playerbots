@@ -229,7 +229,10 @@ enum class TalkHow : std::uint8_t
     None,
     Hello,
     Select,
-    Unknown
+    Unknown,
+    // Questing-4 QU25 (QU.10): an event's giver that turns on the player taking the quest and credits the event when
+    // beaten down (QuestRecord::eventUse; creature is the giver): taken, fought, handed in
+    Beat
 };
 
 struct TalkCredit
@@ -320,8 +323,15 @@ struct QuestRecord
     // CONDITION_WORLD_STATE), which other threads write; set on the world thread at the gather. The map thread's take
     // set does not ask the game for it, so it is never in the answer (its givers are event spawns the index leaves out)
     bool worldState{false};
+    // questing-4 QU6: the races (as raceMask) that may take it in another race's start zone, a class quest they have no
+    // version of elsewhere; set once on the index's worker (ClassQuestJoin.h MarkAbroad)
+    std::uint32_t abroadRaces{0};
 
     bool Has(std::uint16_t flag) const { return (flags & flag) != 0; }
+    // questing-4 QU5: whether a bot of these races (Player::getRaceMask) may take it by the record's race mask, which
+    // the index narrows for a class quest version to its home's races (ClassQuestJoin.h NarrowToHomes) where the
+    // database allows more; the one test of the take set (FillTakeable) and the accept (OfferOf)
+    bool AllowsRaces(std::uint32_t botRaceMask) const { return !raceMask || (raceMask & botRaceMask); }
 };
 
 // Quest givers and enders standing together
@@ -1092,6 +1102,20 @@ private:
                         if ((objective.kind == ObjectiveKind::Kill || objective.kind == ObjectiveKind::Item) &&
                             objective.placeFrom != PlaceFrom::Target && objective.placeFrom != PlaceFrom::Sources)
                             attach(*rule, objective);
+            // Questing-4 QU25: an event beaten out of its giver is worked at the giver's spawns, one area each
+            if (quest.event == QuestEvent::Script && quest.eventUse.talk.how == TalkHow::Beat &&
+                quest.eventUse.areas.empty())
+            {
+                for (std::uint32_t const giver : quest.givers)
+                {
+                    QuestPlace const& place = places[giver];
+                    if (!place.otherPhase && !place.isObject && place.entry == quest.eventUse.talk.creature)
+                        quest.eventUse.areas.push_back({place.mapId, place.x, place.y, place.z, 0.0f, 1, 0,
+                                                        place.hostileTo, place.entry, place.isObject});
+                }
+                if (!quest.eventUse.areas.empty())
+                    quest.eventUse.placeFrom = PlaceFrom::Target;
+            }
             // WT33b: the turn-in is at its enders' spawns, one area each (an ender stands where it is: no centroid);
             // the turn-in POI with a baked floor only for a quest no spawn ends (rule 5 after rule 1). WT35h: a spawn
             // outside the default phase is no ender; an area keeps its ender and the sides it is hostile to

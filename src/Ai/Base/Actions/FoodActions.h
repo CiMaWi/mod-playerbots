@@ -26,6 +26,9 @@ protected:
         : UseItemAction(botAI, name, false, "drink", ItemUse::Caller::Upkeep)
     {
     }
+
+private:
+    uint32 _noMealMs{0};  // the last refusal for want of a drink (NQ27's rest row)
 };
 
 class EatAction : public UseItemAction
@@ -36,6 +39,21 @@ public:
 
     bool Execute(Event event) override;
     bool isUseful() override;
+    bool isPossible() override;
+
+private:
+    uint32 _noMealMs{0};  // the last refusal for want of food (NQ27's rest row)
+};
+
+// NQ31 (NQ.19): a hurt bot eats and drinks to full before its order goes on, as it loots first. It starts the half
+// of the meal still missing (a drink first, as the base AI ordered them; both run together), then sits while a meal
+// of a pool it still fills runs. A bot with nothing to eat or drink goes on and regains as the game gives
+class RestToFullAction : public Action
+{
+public:
+    RestToFullAction(PlayerbotAI* botAI) : Action(botAI, "rest to full") {}
+
+    bool Execute(Event event) override;
     bool isPossible() override;
 };
 

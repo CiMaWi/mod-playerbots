@@ -11,18 +11,55 @@
 // merge and end-of-tick rules of fresh pushes; two rows on one interval trigger; the static checks; executed
 // relevances back to rows; the startup row checks on fake resolvers; CFK2's additions (INTERFACE §15.11): the Form
 // band and wait with the queue's count of actions pushed again, the Opener rule, a row whose action is no spell, and
-// the role nodes another role or an option adds.
-// Build (Git Bash, module root):
-//   clang-cl /std:c++20 /EHsc /W4 /WX /I src/Bot/Engine/Table tests/spec-table-selftest.cpp
+// the role nodes another role or an option adds; CF9f's Builder and Recover rules (I-C2, I-C3) and, over the 33 real
+// class tables (compiled with tests/stubs/table's Strategy.h), every Builder of a resource has a Spender of it.
+// Build (Git Bash, module root; the class table folders too, as tests/selftests.json lists them):
+//   clang-cl /std:c++20 /EHsc /W4 /WX /I src/Bot/Engine/Table /I tests/stubs/table /I src/Ai/Class/<Class>/Table ...
+//   tests/spec-table-selftest.cpp
 
 #include <cstdint>
 #include <cstdio>
+#include <array>
+#include <map>
 #include <set>
 #include <string>
 #include <utility>
 #include <vector>
 
+#include "ArmsTable.h"
+#include "BeastMasteryTable.h"
+#include "DeathKnightBloodTable.h"
+#include "DeathKnightFrostTable.h"
+#include "DeathKnightUnholyTable.h"
+#include "DiscTable.h"
+#include "DruidBalanceTable.h"
+#include "DruidBearTable.h"
+#include "DruidCatTable.h"
+#include "DruidRestoTable.h"
+#include "ElementalTable.h"
+#include "EnhancementTable.h"
+#include "FuryTable.h"
+#include "HolyDpsTable.h"
+#include "HolyHealTable.h"
+#include "HolyTable.h"
+#include "MageArcaneTable.h"
+#include "MageFireTable.h"
+#include "MageFrostTable.h"
+#include "MageFrostfireTable.h"
+#include "MarksmanshipTable.h"
+#include "OffhealTable.h"
+#include "PaladinProtectionTable.h"
+#include "ProtectionTable.h"
+#include "RestoTable.h"
+#include "RetributionTable.h"
+#include "RogueAssassinationTable.h"
+#include "RogueCombatTable.h"
+#include "ShadowTable.h"
 #include "SpecTable.h"
+#include "SurvivalTable.h"
+#include "WarlockAfflictionTable.h"
+#include "WarlockDemonologyTable.h"
+#include "WarlockDestructionTable.h"
 
 namespace
 {
@@ -497,6 +534,15 @@ inline constexpr auto InterruptThenTaunt =
 inline constexpr auto TauntAfterMove =
     spec::Rows(spec::MoveTool("charge", spec::Purpose::Close), spec::Taunt("taunt"), spec::Filler("melee"));
 inline constexpr auto RageRecover = spec::Rows(spec::Recover("bloodrage"), spec::Filler("melee"));
+inline constexpr auto RageNamed = spec::Rows(spec::Recover("bloodrage", spec::Resource::Rage), spec::Filler("melee"));
+inline constexpr auto ManaNamed = spec::Rows(spec::Recover("evocation", spec::Resource::Mana), spec::Filler("melee"));
+constexpr spec::Row TierAndResourceRow()
+{
+    spec::Row row = spec::Recover("evocation", spec::ManaTier::Low);
+    row.resource = spec::Resource::Rage;
+    return row;
+}
+inline constexpr auto TierAndResource = spec::Rows(TierAndResourceRow(), spec::Filler("melee"));
 inline constexpr auto EmptyAura = spec::Rows(spec::Spender("x").When(spec::Has("")), spec::Filler("melee"));
 
 template <size_t N>
@@ -537,6 +583,9 @@ static_assert(spec::Check(AoeFive) == spec::Fault::AoeCount);
 static_assert(spec::Check(TooManyWhen) == spec::Fault::TooManyTerms);
 static_assert(spec::Check(TooManyNeeds) == spec::Fault::TooManyTerms);
 static_assert(spec::Check(RageRecover) == spec::Fault::MissingInput);
+static_assert(spec::Check(RageNamed) == spec::Fault::None);
+static_assert(spec::Check(ManaNamed) == spec::Fault::MissingInput);
+static_assert(spec::Check(TierAndResource) == spec::Fault::MissingInput);
 static_assert(spec::Check(EmptyAura) == spec::Fault::EmptyName);
 static_assert(spec::Check(FullFillerBand<20>()) == spec::Fault::None);
 static_assert(spec::Check(FullFillerBand<21>()) == spec::Fault::OverCapacity);
@@ -545,6 +594,9 @@ void TestStaticChecks()
 {
     // The static_asserts above are the proof; this records that they compiled
     Check(true, "the static checks refuse band order, final filler, capacity, reserved, proc, aoe and term faults");
+    Check(true,
+          "a Recover row names a mana tier or another resource, never both or neither, or carries Instead "
+          "(CF9f)");
     Check(true,
           "Form rows head the Move band: a Form row after a Move tool or an Opener, or in the Rotation band, is a "
           "band-order fault; an Opener row and a non-spell Filler with Instead pass; an extra role without a "
@@ -849,6 +901,331 @@ void TestRowChecks()
           "a target renewal whose action keeps no life time is listed; one that keeps it, an Instead row and a self "
           "renewal are not");
 }
+
+// CF9f, I-C2 (INTERFACE §3.1): a Builder is held only while every resource its spell builds is full
+void TestBuilderRule()
+{
+    spec::BuilderGains const comboOnly{1, 0};
+    Check(spec::BuilderHeld(comboOnly, 5, 0, 100) && !spec::BuilderHeld(comboOnly, 4, 100, 100),
+          "a combo builder is held at 5 combo points and not at 4, whatever its power");
+    spec::BuilderGains const powerOnly{0, 100};
+    Check(spec::BuilderHeld(powerOnly, 0, 901, 1000) && !spec::BuilderHeld(powerOnly, 0, 900, 1000) &&
+              !spec::BuilderHeld(powerOnly, 5, 0, 1000),
+          "a power builder is held when its gain passes the maximum, not when it reaches it exactly");
+    spec::BuilderGains const both{1, 100};
+    Check(spec::BuilderHeld(both, 5, 950, 1000) && !spec::BuilderHeld(both, 4, 950, 1000) &&
+              !spec::BuilderHeld(both, 5, 500, 1000),
+          "a builder of two resources is held only when both are full");
+    Check(!spec::BuilderHeld(spec::BuilderGains{}, 5, 1000, 1000), "a builder of nothing the rule reads is never held");
+}
+
+// The Renewal rule's window (CF.79): the lead's maths and I-C4, a renewal never due at its stack target with more than
+// its lead left
+void TestRenewalWindow()
+{
+    using spec::EffectState;
+    using spec::Subject;
+    uint32_t const instant = spec::RenewalLeadMs(0, 1.0f);
+    Check(instant == 1500, "an instant's lead is one global cooldown, 1.5 s");
+    Check(spec::RenewalLeadMs(2000, 1.0f) == 3500, "a cast's lead adds its cast time now");
+    Check(spec::RenewalLeadMs(0, 0.8f) == 1200 && spec::RenewalLeadMs(1600, 0.8f) == 2800,
+          "haste shortens the global cooldown (the cast time comes hasted from the core)");
+    Check(spec::RenewalLeadMs(0, 0.5f) == 1000, "the global cooldown is at least 1 s");
+
+    Check(spec::RenewalDue(EffectState{}, 1, instant), "a missing effect is due");
+    Check(spec::RenewalDue(EffectState{true, 4, 20000}, 5, instant) &&
+              !spec::RenewalDue(EffectState{true, 5, 20000}, 5, instant),
+          "an effect below its stack target is due with its whole time left; at the target it is not");
+    Check(spec::RenewalDue(EffectState{true, 1, 1500}, 1, instant) &&
+              !spec::RenewalDue(EffectState{true, 1, 1501}, 1, instant),
+          "the lead's boundary: due at the lead, not a millisecond before");
+    Check(spec::RenewalDue(EffectState{true, 1, 3500}, 1, spec::RenewalLeadMs(2000, 1.0f)) &&
+              !spec::RenewalDue(EffectState{true, 1, 3501}, 1, spec::RenewalLeadMs(2000, 1.0f)),
+          "a cast with a cast time is due earlier by its cast time");
+    Check(!spec::RenewalDue(EffectState{true, 1, -1}, 1, instant),
+          "an effect without a duration is never due while it is there");
+
+    // whose effect counts: a mine subject counts only the bot's own; another's effect leaves it missing
+    EffectState const own{};
+    EffectState const another{true, 1, 20000};
+    auto const counted = [&](Subject subject) { return spec::CountsOwnOnly(subject) ? own : another; };
+    Check(spec::RenewalDue(counted(Subject::TargetMine), 1, instant) &&
+              spec::RenewalDue(counted(Subject::Attacker), 1, instant) &&
+              !spec::RenewalDue(counted(Subject::Target), 1, instant) &&
+              !spec::RenewalDue(counted(Subject::Self), 1, instant),
+          "TargetMine and Attacker count the bot's own effect, Target and Self anyone's");
+
+    static_assert(spec::Renewal("lacerate", Subject::TargetMine).Stacks(5).stacks == 5);
+    static_assert(spec::Renewal("rake", Subject::TargetMine).stacks == 1);
+
+    // I-C4 over the whole range: stack targets, stacks, time left, cast times and haste
+    bool holds = true;
+    for (uint32_t target = 1; target <= 5; ++target)
+        for (uint32_t stacks = 0; stacks <= 6; ++stacks)
+            for (int32_t left = -1; left <= 40000; left += left < 0 ? 1 : 125)
+                for (uint32_t cast = 0; cast <= 3500; cast += 500)
+                    for (float const haste : {1.0f, 0.85f, 0.7f, 0.5f})
+                    {
+                        uint32_t const lead = spec::RenewalLeadMs(cast, haste);
+                        EffectState const state{stacks > 0, stacks, left};
+                        bool const due = spec::RenewalDue(state, target, lead);
+                        if (due && state.present && stacks >= target &&
+                            (left < 0 || static_cast<uint32_t>(left) > lead))
+                            holds = false;
+                        if (!due &&
+                            (!state.present || stacks < target || (left >= 0 && static_cast<uint32_t>(left) <= lead)))
+                            holds = false;
+                    }
+    Check(holds, "I-C4: never due at the stack target with more than the lead left; always due otherwise");
+}
+
+// What each Builder of the real tables builds and each Spender spends, of the resources the Builder rule reads
+// (declared here: the spell data is the server's); a Builder missing from the list fails the harness
+enum class Built
+{
+    Nothing,
+    Combo,
+    RunicPower
+};
+
+std::map<std::string, Built> const BUILDS = {{"blood strike", Built::RunicPower},
+                                             {"death strike", Built::RunicPower},
+                                             {"heart strike", Built::RunicPower},
+                                             {"horn of winter", Built::RunicPower},
+                                             {"icy touch", Built::RunicPower},
+                                             {"obliterate", Built::RunicPower},
+                                             {"plague strike", Built::RunicPower},
+                                             {"scourge strike", Built::RunicPower},
+                                             {"backstab", Built::Combo},
+                                             {"claw", Built::Combo},
+                                             {"mangle (cat)", Built::Combo},
+                                             {"mutilate", Built::Combo},
+                                             {"shred", Built::Combo},
+                                             {"sinister strike", Built::Combo},
+                                             {"searing pain", Built::Nothing}};
+
+std::map<std::string, Built> const SPENDS = {{"corpse explosion", Built::RunicPower},
+                                             {"death coil", Built::RunicPower},
+                                             {"frost strike", Built::RunicPower},
+                                             {"rune strike", Built::RunicPower},
+                                             {"envenom", Built::Combo},
+                                             {"eviscerate", Built::Combo},
+                                             {"ferocious bite", Built::Combo},
+                                             {"maim", Built::Combo},
+                                             {"rip", Built::Combo},
+                                             {"rupture", Built::Combo}};
+
+std::vector<spec::TableView> RealTables()
+{
+    return {deathknight::BloodTable.View(),  deathknight::FrostTable.View(),   deathknight::UnholyTable.View(),
+            druid::BalanceTable.View(),      druid::BearTable.View(),          druid::CatTable.View(),
+            druid::RestoTable.View(),        hunter::BeastMasteryTable.View(), hunter::MarksmanshipTable.View(),
+            hunter::SurvivalTable.View(),    mage::ArcaneTable.View(),         mage::FireTable.View(),
+            mage::FrostTable.View(),         mage::FrostfireTable.View(),      paladin::HolyTable.View(),
+            paladin::OffhealTable.View(),    paladin::ProtectionTable.View(),  paladin::RetributionTable.View(),
+            priest::DiscTable.View(),        priest::HolyDpsTable.View(),      priest::HolyHealTable.View(),
+            priest::ShadowTable.View(),      rogue::AssassinationTable.View(), rogue::CombatTable.View(),
+            shaman::ElementalTable.View(),   shaman::EnhancementTable.View(),  shaman::RestoTable.View(),
+            warlock::AfflictionTable.View(), warlock::DemonologyTable.View(),  warlock::DestructionTable.View(),
+            warrior::ArmsTable.View(),       warrior::FuryTable.View(),        warrior::ProtectionTable.View()};
+}
+
+// CF9f's harness over the 33 class tables: every Builder is known, every table with a Builder of a resource has a
+// Spender of it; I-C3's input: every Recover row has a mana tier or names its resource, but the class-combat Instead
+// rows (soul shards, the last Life Tap)
+void TestRealTables()
+{
+    std::vector<spec::TableView> const tables = RealTables();
+    std::vector<std::string> unknown;
+    std::vector<std::string> unspent;
+    std::vector<std::string> recover;
+    std::set<std::string> const classCombat = {"create soul shard", "destroy soul shard", "life tap"};
+    size_t builders = 0;
+    for (spec::TableView const& table : tables)
+    {
+        std::set<Built> built;
+        std::set<Built> spent;
+        for (size_t i = 0; i < table.count; ++i)
+        {
+            spec::Row const& row = table.rows[i];
+            std::string const action(row.action);
+            if (row.kind == spec::Kind::Builder)
+            {
+                ++builders;
+                auto const found = BUILDS.find(action);
+                if (found == BUILDS.end())
+                    unknown.push_back(std::string(table.name) + ":" + action);
+                else if (found->second != Built::Nothing)
+                    built.insert(found->second);
+            }
+            else if (row.kind == spec::Kind::Spender)
+            {
+                auto const found = SPENDS.find(action);
+                if (found != SPENDS.end())
+                    spent.insert(found->second);
+            }
+            else if (row.kind == spec::Kind::Recover)
+            {
+                bool const named = row.mana != spec::ManaTier::None || row.resource != spec::Resource::None;
+                if (named == !row.instead.empty() || (!named && !classCombat.count(action)))
+                    recover.push_back(std::string(table.name) + ":" + action);
+            }
+        }
+        for (Built const resource : built)
+            if (!spent.count(resource))
+                unspent.push_back(std::string(table.name));
+    }
+    Check(tables.size() == 33 && builders > 0, "the harness reads the 33 class tables and their Builder rows");
+    Check(unknown.empty(), "every Builder row of the class tables is a known builder" +
+                               (unknown.empty() ? std::string() : " (unknown: " + unknown.front() + ")"));
+    Check(unspent.empty(), "every table with a Builder of a resource has a Spender of it" +
+                               (unspent.empty() ? std::string() : " (not: " + unspent.front() + ")"));
+    Check(recover.empty(), "every Recover row has a mana tier or a resource, but the class-combat Instead rows" +
+                               (recover.empty() ? std::string() : " (not: " + recover.front() + ")"));
+}
+
+// CF10b's harness (CF.80): the states in which a table's Filler rows must hold a possible one. The target is in melee
+// reach, or (a ranged or healing role only: a melee bot's reach ends at melee) at range; the bot carries nothing
+// ranged, a wand, or a ranged weapon with ammunition
+enum class FillerReach : uint8_t
+{
+    Melee,
+    Range
+};
+
+enum class Kit : uint8_t
+{
+    None,
+    Wand,
+    RangedAmmo
+};
+
+// A filler action's reach and gear. Melee swings in melee reach with any weapon or none; shoot (the wand) and auto
+// shot only beyond melee reach (the core's Spell::CheckRange: a ranged spell is too close within its minimum range plus
+// melee range); unstealth is the rogue's row without a target (never a filler at one)
+struct FillerModel
+{
+    FillerReach reach = FillerReach::Melee;
+    spec::Gear gear = spec::Gear::None;
+    bool targetless = false;
+};
+
+std::map<std::string, FillerModel> const FILLERS = {{"melee", {FillerReach::Melee, spec::Gear::None, false}},
+                                                    {"shoot", {FillerReach::Range, spec::Gear::Wand, false}},
+                                                    {"auto shot", {FillerReach::Range, spec::Gear::Ranged, false}},
+                                                    {"unstealth", {FillerReach::Melee, spec::Gear::None, true}}};
+
+bool Carries(Kit kit, spec::Gear gear)
+{
+    return gear == spec::Gear::None || (gear == spec::Gear::Wand && kit == Kit::Wand) ||
+           (gear == spec::Gear::Ranged && kit == Kit::RangedAmmo);
+}
+
+// The row is possible for the state: a known filler action in its reach, its gear and the row's Wields carried
+bool FillerPossible(spec::Row const& row, FillerReach reach, Kit kit, bool& unknown)
+{
+    auto const found = FILLERS.find(std::string(row.action));
+    if (found == FILLERS.end())
+    {
+        unknown = true;
+        return false;
+    }
+    FillerModel const& model = found->second;
+    if (model.targetless || model.reach != reach || !Carries(kit, model.gear))
+        return false;
+    for (uint8_t i = 0; i < row.needCount; ++i)
+        if (row.needs[i].need == spec::Need::Wields && !Carries(kit, row.needs[i].gear))
+            return false;
+    return true;
+}
+
+// Reads each table's Filler rows (the Filler band at its end) in every state and lists the states without a possible
+// one. The one the user accepted (CF.86, CF.87): a ranged bot without its ranged filler's gear (or a class with no
+// ranged filler) with its target at range waits as today; every other state has a filler.
+void TestFillers()
+{
+    std::vector<spec::TableView> const tables = RealTables();
+    std::vector<std::string> missing;
+    std::vector<std::string> unknownActions;
+    // per table in RealTables' order (two tables share the name resto): its name and the kits it has no filler with
+    std::vector<std::pair<std::string, std::vector<std::string>>> accepted;
+    std::array<char const*, 3> const kitWords = {"nothing ranged", "a wand", "a ranged weapon and ammunition"};
+    size_t states = 0;
+    size_t rangedFillers = 0;
+    for (spec::TableView const& table : tables)
+    {
+        size_t first = table.count;
+        while (first > 0 && table.rows[first - 1].kind == spec::Kind::Filler)
+            --first;
+        bool const ranged = table.role == spec::Role::Ranged || table.role == spec::Role::Healer;
+        accepted.push_back({std::string(table.name), {}});
+        for (FillerReach const reach : {FillerReach::Melee, FillerReach::Range})
+        {
+            if (reach == FillerReach::Range && !ranged)
+                continue;
+            for (Kit const kit : {Kit::None, Kit::Wand, Kit::RangedAmmo})
+            {
+                ++states;
+                bool unknown = false;
+                bool possible = false;
+                bool rangedGearCarried = false;
+                for (size_t i = first; i < table.count; ++i)
+                {
+                    spec::Row const& row = table.rows[i];
+                    possible = FillerPossible(row, reach, kit, unknown) || possible;
+                    auto const found = FILLERS.find(std::string(row.action));
+                    if (found != FILLERS.end() && found->second.reach == FillerReach::Range &&
+                        Carries(kit, found->second.gear))
+                        rangedGearCarried = true;
+                    if (unknown)
+                        unknownActions.push_back(std::string(table.name) + ":" + std::string(row.action));
+                    unknown = false;
+                }
+                std::string const state = std::string(table.name) + " (" +
+                                          (reach == FillerReach::Melee ? "melee reach" : "at range") + ", " +
+                                          kitWords[static_cast<size_t>(kit)] + ")";
+                if (possible)
+                {
+                    rangedFillers += reach == FillerReach::Range ? 1 : 0;
+                    continue;
+                }
+                if (reach == FillerReach::Range && !rangedGearCarried)
+                    accepted.back().second.push_back(kitWords[static_cast<size_t>(kit)]);
+                else
+                    missing.push_back(state);
+            }
+        }
+    }
+    std::printf(
+        "fillers: %zu states over %zu tables, %zu at range with a filler; without a filler (accepted, CF.86):\n",
+        states, tables.size(), rangedFillers);
+    for (auto const& [name, kits] : accepted)
+    {
+        if (kits.empty())
+            continue;
+        std::string line;
+        for (std::string const& kit : kits)
+            line += (line.empty() ? "" : ", ") + kit;
+        std::printf("  %s at range: %s\n", name.c_str(), line.c_str());
+    }
+    for (std::string const& state : missing)
+        std::printf("  NOT ACCEPTED: %s\n", state.c_str());
+    Check(unknownActions.empty(),
+          "every Filler row's action has a model" +
+              (unknownActions.empty() ? std::string() : " (not: " + unknownActions.front() + ")"));
+    Check(missing.empty(), "every table has a possible filler in each state but the accepted one (CF.80, CF.86)" +
+                               (missing.empty() ? std::string() : " (not: " + missing.front() + ")"));
+    auto const kitsOf = [&accepted](std::string const& name)
+    {
+        for (auto const& [table, kits] : accepted)
+            if (table == name)
+                return kits.size();
+        return size_t{9};
+    };
+    Check(kitsOf("fire") == 2 && kitsOf("bm") == 2 && kitsOf("balance") == 3 && kitsOf("arms") == 0,
+          "the accepted states are a ranged bot at range without its ranged filler's gear (a mage with no wand, a "
+          "hunter with no ammunition, a druid in any gear)");
+}
 }  // namespace
 
 int main()
@@ -868,6 +1245,10 @@ int main()
     TestOpener();
     TestNonSpellRow();
     TestRoleNodes();
+    TestBuilderRule();
+    TestRenewalWindow();
+    TestRealTables();
+    TestFillers();
     std::printf("%d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

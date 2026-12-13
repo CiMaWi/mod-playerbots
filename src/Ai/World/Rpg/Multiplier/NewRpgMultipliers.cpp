@@ -9,6 +9,8 @@
 #include <variant>
 
 #include "GoalInterface.h"
+#include "NewRpgInfo.h"
+#include "PlannerBotState.h"
 #include "PlannerService.h"
 #include "Playerbots.h"
 #include "TestConstraints.h"
@@ -24,7 +26,7 @@ float NewRpgGrindMultiplier::GetValue(Action* action)
     Planner::GoalApply::Active const none;
     Planner::GoalApply::GrindPick const pick = Planner::GoalApply::GrindPickOf(
         Planner::Owns(botAI), !bot->GetMap()->Instanceable(), goals ? goals->slot.Query() : none,
-        TestConstraints::StartsFights(botAI->testConstraints), bot->HasAura(Upkeep::SPELL_RESURRECTION_SICKNESS),
+        TestConstraints::GrindPicks(botAI->testConstraints), bot->HasAura(Upkeep::SPELL_RESURRECTION_SICKNESS),
         status == RPG_TRAVEL);
     if (pick != Planner::GoalApply::GrindPick::Upstream)
         return pick == Planner::GoalApply::GrindPick::Allow ? 1.0f : 0.0f;

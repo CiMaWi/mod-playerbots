@@ -24,7 +24,7 @@ namespace QuestFields
 // Seconds a kill costs, a use on a creature and an item's kill too; an object's use costs the object's seconds
 inline float SecondsPerTarget(FieldKind kind)
 {
-    return kind == FieldKind::Object ? Circuit::OBJECT_SECONDS : Circuit::KILL_SECONDS;
+    return kind == FieldKind::Object ? QuestPlan::OBJECT_SECONDS : QuestPlan::KILL_SECONDS;
 }
 
 // The same with the bench's factors (questing-3 QT33, RoughFigures); the route's offers price their stays by it

@@ -270,6 +270,20 @@ void CheckKind()
     Check(LifecycleRules::KindOf(false, true, true) == Kind::ArenaLab, "kind: arena lab before arena server");
     Check(LifecycleRules::KindOf(false, false, false) == Kind::Upstream, "kind: upstream");
 }
+
+// NQ4: the factory sets a bot's gold from level 2 on; a level-1 character keeps its start money. The amount from
+// level 2 is the factory's own range (not checked here): the start money of level 1 is the server's setting, which
+// this selftest does not know, so only whether the factory sets gold is checked.
+void CheckFactoryMoney()
+{
+    Check(!LifecycleRules::FactorySetsMoney(1), "NQ4: no gold set for a bot made at level 1");
+    Check(LifecycleRules::FactorySetsMoney(2), "NQ4: gold set for a bot made at level 2");
+    Check(LifecycleRules::FactorySetsMoney(80), "NQ4: gold set for a bot made at the top level");
+    bool everyLevelFromTwo = true;
+    for (uint32_t level = 2; level <= 80; ++level)
+        everyLevelFromTwo = everyLevelFromTwo && LifecycleRules::FactorySetsMoney(level);
+    Check(everyLevelFromTwo, "NQ4: gold set for every level from 2 to 80");
+}
 }  // namespace
 
 int main()
@@ -280,6 +294,7 @@ int main()
     CheckOrigin();
     CheckRandomizeAllowed();
     CheckKind();
+    CheckFactoryMoney();
 
     std::cout << "lifecycle selftest: " << passed << " passed, " << failed << " failed\n";
     return failed == 0 ? 0 : 1;

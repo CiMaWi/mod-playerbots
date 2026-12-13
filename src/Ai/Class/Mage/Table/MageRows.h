@@ -7,6 +7,7 @@
 #ifndef PLAYERBOTS_MAGEROWS_H
 #define PLAYERBOTS_MAGEROWS_H
 
+#include "RaceRows.h"
 #include "SpecTable.h"
 
 // Mage row groups (combat-foundation INTERFACE §9): the old generic list, which every spec played, with the options
@@ -64,10 +65,6 @@ inline constexpr auto ManaRows =
 // Option "cc": Polymorph on a crowd-control target
 inline constexpr auto CcRow = spec::Rows(spec::Control("polymorph").Instead("polymorph").Option("cc"));
 
-// Option "aoe": a Blizzard channel stopped once the pack is gone
-inline constexpr auto ChannelRow =
-    spec::Rows(spec::Spender("cancel channel").When(spec::Trigger("blizzard channel check")).Option("aoe"));
-
 // Option "aoe": Blizzard on a pack inside the bot's own Flamestrike, then Flamestrike and Blizzard on a pack
 inline constexpr auto AoeRows =
     spec::Rows(spec::Aoe("blizzard", spec::Centre::Ground, 3).When(spec::Trigger("flamestrike nearby")).Option("aoe"),
@@ -99,17 +96,24 @@ inline constexpr auto FireAoeRows = spec::Rows(spec::Proc("flamestrike", "firest
 inline constexpr auto HotStreakRow = spec::Rows(spec::Proc("pyroblast", "hot streak"));
 
 // Option "aoe": Living Bomb on an attacker without it
-inline constexpr auto BombAttackersRow = spec::Rows(
-    spec::Renewal("living bomb on attackers", Subject::Target).Instead("living bomb on attackers").Option("aoe"));
+inline constexpr auto BombAttackersRow =
+    spec::Rows(spec::Renewal("living bomb on attackers", Subject::Attacker).Option("aoe"));
 
 // Scorch while the target lacks the bot's Improved Scorch (or a debuff that replaces it), then the bot's Living Bomb
 inline constexpr auto FireDebuffRows =
     spec::Rows(spec::Renewal("scorch", Subject::TargetMine).Instead("improved scorch"),
-               spec::Renewal("living bomb", Subject::TargetMine).Instead("living bomb"));
+               spec::Renewal("living bomb", Subject::TargetMine));
 
 // Filler: the wand below every spell, then melee
 inline constexpr auto FillerRows =
     spec::Rows(spec::Filler("shoot").Requires(spec::Wields(spec::Gear::Wand)), spec::Filler("melee"));
+
+// Flight (awareness AS12b, AS.28): Frost Nova and Blink away while a chaser is in strike reach; Blink also breaks a
+// root or stun on the bot
+inline constexpr auto FleeMoveRows =
+    spec::Rows(spec::MoveTool("frost nova", spec::Purpose::Escape).Instead("fleeing in reach"),
+               spec::MoveTool("blink back", spec::Purpose::Escape).Instead("fleeing in reach"),
+               spec::MoveTool("blink back", spec::Purpose::Free));
 }  // namespace mage
 
 #endif

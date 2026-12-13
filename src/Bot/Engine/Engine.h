@@ -110,7 +110,9 @@ protected:
     bool MultiplyAndPush(std::vector<NextAction> actions, float forceRelevance, bool skipPrerequisites, Event event,
                          char const* pushType);
     void Reset();
-    void ProcessTriggers(bool minimal);
+    void ProcessTriggers(bool minimal) { ProcessTriggers(triggers, minimal); }
+    // One list of trigger nodes (the reaction engine also asks its cast reactions, CF.81)
+    void ProcessTriggers(std::vector<TriggerNode*>& nodes, bool minimal);
     void PushAgain(ActionNode* actionNode, float relevance, Event event);
     virtual Action* InitializeAction(ActionNode* actionNode);
     virtual bool ListenAndExecute(Action* action, Event event);

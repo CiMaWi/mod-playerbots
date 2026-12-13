@@ -32,7 +32,7 @@ struct Rule
 };
 
 // spell: the row's effect, else the spell of its action ("" when the action casts none)
-Rule Make(PlayerbotAI* botAI, spec::Row const& row, std::string const& spell);
+Rule Make(PlayerbotAI* botAI, spec::Row const& row, std::string const& spell, std::string const& cast = {});
 }  // namespace KindRule
 
 // "spec row::<strategy>#<index>": one table row of the bot's combat engine (INTERFACE §6). Live in a tick when the row

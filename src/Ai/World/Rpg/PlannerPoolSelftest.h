@@ -46,7 +46,7 @@ inline std::optional<Payload> PoolTestCompute(Snapshot const& snapshot)
     for (std::uint32_t const word : snapshot.taxiMask)
         mix(word);
     auto plan = std::make_shared<Goals::GoalPlan>();
-    plan->hub = static_cast<std::uint32_t>(hash ^ (hash >> 32));
+    plan->gatherRefusedItem = static_cast<std::uint32_t>(hash ^ (hash >> 32));
     return Payload{GoalsAnswer{std::move(plan), nullptr, nullptr}};
 }
 
@@ -103,7 +103,7 @@ inline std::uint32_t PoolSelftest(std::vector<std::string>& failures, std::vecto
     auto const checksum = [](Result const& result) -> std::uint64_t
     {
         GoalsAnswer const* answer = std::get_if<GoalsAnswer>(&result.payload);
-        return answer && answer->plan ? answer->plan->hub : 0;
+        return answer && answer->plan ? answer->plan->gatherRefusedItem : 0;
     };
     auto const expected = [&makeSnapshot, &checksum](std::uint64_t bot, std::uint32_t version) -> std::uint64_t
     { return checksum(Result{0, 0, 0, JobKind::Goals, *PoolTestCompute(makeSnapshot(bot, version))}); };
@@ -486,7 +486,7 @@ inline std::uint32_t PoolSelftest(std::vector<std::string>& failures, std::vecto
                 RouteCost::Hook(std::make_shared<RouteCost>(graph, snapshot.route, RouteCostInputs{}));
             float const seconds = travel ? travel(snapshot.position, goal) : NO_ROUTE_SECONDS;
             auto plan = std::make_shared<Goals::GoalPlan>();
-            plan->hub = seconds < 0.0f ? 0 : static_cast<std::uint32_t>(std::lround(seconds * MILLIS));
+            plan->gatherRefusedItem = seconds < 0.0f ? 0 : static_cast<std::uint32_t>(std::lround(seconds * MILLIS));
             return Payload{GoalsAnswer{std::move(plan), nullptr, nullptr}};
         };
         Snapshot snapshot = makeSnapshot(1, 1);

@@ -34,6 +34,7 @@
 #include "Playerbots.h"
 #include "StandRules.h"
 #include "StartingHistoryRules.h"
+#include "Steering.h"
 #include "StringFormat.h"
 #include "TestConstraints.h"
 #include "Timer.h"
@@ -220,6 +221,8 @@ bool DeckMove(PlayerbotAI* botAI, Player& bot, HeldTrip* data, Transport const& 
             TraceDeckRefusal(botAI, bot, data, ridden, to, what, static_cast<int32>(type), shortYards);
         return false;
     }
+    if (Steering::Refuses(botAI))
+        return false;
     if (bot.IsSitState())
         bot.SetStandState(UNIT_STAND_STATE_STAND);
     bot.GetMotionMaster()->Clear();
@@ -316,6 +319,8 @@ PassengerMotion Intent(Player const& bot, Transport const& transport, MotionKind
 void IssueTransportMove(Player& bot, std::optional<PassengerMotion>& slot, PassengerMotion motion, Point const& first,
                         TravelCrossing::Move const& move)
 {
+    if (Steering::Refuses(&bot))
+        return;
     if (bot.IsSitState())
         bot.SetStandState(UNIT_STAND_STATE_STAND);
     bot.GetMotionMaster()->Clear();

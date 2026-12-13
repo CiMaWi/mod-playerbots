@@ -299,7 +299,12 @@ bool UseNext(Player* bot, ItemUse::BuffState& state, std::uint32_t nowMs)
         if (cause == ItemUse::Cause::None)
         {
             state.queue.erase(state.queue.begin());
-            ItemUse::Use(bot, request);
+            ItemUse::UseResult const used = ItemUse::Use(bot, request);
+            // a food that is eaten sitting: standing up would end it before its buff
+            SpellInfo const* info = sSpellMgr->GetSpellInfo(used.spellId);
+            if (used.outcome == ItemUse::Outcome::Used && info &&
+                (info->AuraInterruptFlags & AURA_INTERRUPT_FLAG_NOT_SEATED))
+                state.mealMs = nowMs;
             return true;
         }
         if (Retries(cause))
@@ -352,8 +357,16 @@ bool UseBuffItemsAction::Execute(Event /*event*/)
     state.started = true;
     state.seenAhead = static_cast<std::uint8_t>(ahead);
     state.seenSerial = items.aheadSerial;
+    // the next queued use; a buff meal holds the bot until its buff is there, a fight ends the wait
+    auto const useNext = [&]
+    {
+        bool const used = UseNext(bot, state, now);
+        if (used && state.mealMs == now)
+            SetDuration(ItemUse::BUFF_MEAL_MS);
+        return used;
+    };
     if (!changed && !state.queue.empty())
-        return UseNext(bot, state, now);
+        return useNext();
 
     state.checkedMs = now;
     Holdings held;
@@ -410,7 +423,7 @@ bool UseBuffItemsAction::Execute(Event /*event*/)
     if (food.entry)
         state.queue.push_back(food);
     state.queuedMs = now;
-    return UseNext(bot, state, now);
+    return useNext();
 }
 
 namespace ItemUse

@@ -136,15 +136,15 @@ enum class BotStateTopic : uint8_t
 //               spellbook, no higher rank known), highest spell level first
 //   Plan (8):   code 0 goal: name = kind word (none without a goal), value = seconds in, extra = seconds planned;
 //               code 1 source: planner, bridge or group; code 2 reason: words (without a goal: not_planner,
-//               paused, planning, idle or the last fallback word); code 3 a next circuit stop: name = its first open
+//               paused, planning, idle or the last fallback word); code 3 a next route order: name = its first open
 //               quest's title, value = open tasks there, extra = yards
 //   Options (5): name = kind, reason and trait words, value = value per minute, extra = seconds, code 1 = the goal
 //               pursued now; empty out of the planner's scope or before a plan
 //   Route (12): to the argument (a place name or "x,y,z,map"): code 0 total: name = place word, value = seconds,
 //               extra = fare copper; code 1 legs in order: name = walk, portal, flight, transport or hearth, value =
 //               seconds, extra = fare; code 2 failed: name = unknown_place, graph_not_ready, no_route, ...
-//   QuestPlan (12): one row per circuit quest in walking order: name = title, value = quest id, code 0 take at a
-//               giver, 1 task (extra = task points), 2 turn in, 3 carried to another hub, 4 deferred
+//   QuestPlan (12): one row per quest route quest in walking order: name = title, value = quest id, code 0 take at
+//               a giver, 1 task (extra = task points), 2 turn in (codes 3 carried, 4 deferred went with the circuit)
 //   Bags (12):  code 0 free: value = free slots, extra = all slots; code 1 the next sell stop and code 2 a bag
 //               purchase from the plan: name = reason word, value = seconds, extra = vendor or item; code 3 mail
 //               waiting: value = unopened mails; code 4 mail seen: value = copper worth left there; code 5 mail

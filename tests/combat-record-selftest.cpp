@@ -7,7 +7,8 @@
 // Offline proof of what the combat record's hooks compute (combat-foundation CFM3a; src/Bot/Engine/
 // CombatRecordRules.h, MEASURES §1): the overheal, the heal slot (an empty slot, a periodic heal's second store),
 // the health before a heal, the damage table (merge, overflow to the rest row), the hostile-only rule for periodic
-// calls, the targets window, the key and seconds packing, the off and dispel words. It also times the hook's off path
+// calls, the targets window, the key and seconds packing, the off and dispel words, the unit row's first drop
+// (CFM13b). It also times the hook's off path
 // (CombatRecord::Any with no traced bot), the cost every server pays per hook call.
 // Build (Git Bash, module root):
 //   clang-cl /std:c++20 /EHsc /W4 /WX /O2 /I src/Bot/Engine tests/combat-record-selftest.cpp
@@ -125,6 +126,64 @@ void Packing()
           "dispel words");
 }
 
+// combat_offengine's unit row (CFM13b): the attackers value's first filter that drops a unit, in the code's order
+void UnitDrops()
+{
+    UnitFacts kept;
+    kept.onThreatList = kept.validAttack = kept.inRange = kept.realThreat = kept.visible = kept.seen = true;
+    kept.creature = kept.claimable = kept.inSight = true;
+    Check(FirstDrop(kept) == UnitDrop::Kept && UnitDropWord(FirstDrop(kept)) == "kept", "unit: every test passes");
+
+    UnitFacts off = kept;
+    off.onThreatList = false;
+    off.validAttack = false;
+    Check(UnitDropWord(FirstDrop(off)) == "no_threat", "unit: off the threat list is the first drop");
+
+    UnitFacts distant = kept;
+    distant.inRange = false;
+    distant.evading = true;
+    distant.inSight = false;
+    Check(UnitDropWord(FirstDrop(distant)) == "far", "unit: far before evade and line of sight");
+
+    UnitFacts dead = kept;
+    dead.realThreat = false;
+    dead.dead = true;
+    Check(UnitDropWord(FirstDrop(dead)) == "not_threat", "unit: hasRealThreat drops the dead before the dead test");
+
+    UnitFacts evade = kept;
+    evade.evading = true;
+    evade.claimable = false;
+    Check(UnitDropWord(FirstDrop(evade)) == "evade", "unit: evade before claimed");
+
+    UnitFacts claimed = kept;
+    claimed.claimable = false;
+    Check(UnitDropWord(FirstDrop(claimed)) == "claimed", "unit: a creature no clause allows");
+
+    UnitFacts player = kept;
+    player.creature = false;
+    player.claimable = false;
+    player.evading = true;
+    Check(FirstDrop(player) == UnitDrop::Kept, "unit: a player is never evade or claimed");
+
+    UnitFacts unseen = kept;
+    unseen.seen = false;
+    unseen.inSight = false;
+    Check(UnitDropWord(FirstDrop(unseen)) == "undetected", "unit: undetected before line of sight");
+
+    UnitFacts hidden = kept;
+    hidden.inSight = false;
+    Check(UnitDropWord(FirstDrop(hidden)) == "los", "unit: line of sight is the last test");
+
+    Check(UNIT_DROP_WORDS.size() == static_cast<std::size_t>(UnitDrop::Kept) + 1 &&
+              UnitDropWord(UnitDrop::PvpProhibited) == "pvp_prohibited" && UnitDropWord(UnitDrop::Critter) == "critter",
+          "unit: one word per drop");
+    std::uint32_t const all = UNIT_FACT_PLAYER | UNIT_FACT_PVP_REF | UNIT_FACT_THREAT_LIST | UNIT_FACT_IN_SIGHT |
+                              UNIT_FACT_EVADING | UNIT_FACT_IMMUNE_PC | UNIT_FACT_NOT_SELECTABLE |
+                              UNIT_FACT_NON_ATTACKABLE | UNIT_FACT_SEEN | UNIT_FACT_SUPPRESSED | UNIT_FACT_IN_COMBAT |
+                              UNIT_FACT_BOT_VICTIM;
+    Check(all == 4095 && KeyNumber(all) == static_cast<float>(all), "unit: the facts mask is exact in the row's float");
+}
+
 // The hook's off path: the relaxed load and the branch, timed over many calls
 void OffPath()
 {
@@ -147,6 +206,7 @@ int main()
     Table();
     Targets();
     Packing();
+    UnitDrops();
     OffPath();
     std::printf("%d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;

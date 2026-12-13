@@ -89,50 +89,37 @@ class MageTriggerFactoryInternal : public NamedObjectContext<Trigger>
 public:
     MageTriggerFactoryInternal()
     {
-        creators["fireball"] = &MageTriggerFactoryInternal::fireball;
-        creators["pyroblast"] = &MageTriggerFactoryInternal::pyroblast;
         creators["combustion"] = &MageTriggerFactoryInternal::combustion;
         creators["icy veins"] = &MageTriggerFactoryInternal::icy_veins;
-        creators["ice barrier"] = &MageTriggerFactoryInternal::ice_barrier;
         creators["arcane intellect"] = &MageTriggerFactoryInternal::arcane_intellect;
         creators["arcane intellect on party"] = &MageTriggerFactoryInternal::arcane_intellect_on_party;
         creators["mage armor"] = &MageTriggerFactoryInternal::mage_armor;
         creators["molten armor"] = &MageTriggerFactoryInternal::molten_armor;
         creators["remove curse"] = &MageTriggerFactoryInternal::remove_curse;
         creators["remove curse on party"] = &MageTriggerFactoryInternal::remove_curse_on_party;
-        creators["counterspell"] =&MageTriggerFactoryInternal::counterspell;
         creators["tactic interrupt counterspell"] = &MageTriggerFactoryInternal::tactic_interrupt_counterspell;
         creators["polymorph"] = &MageTriggerFactoryInternal::polymorph;
-        creators["living bomb"] = &MageTriggerFactoryInternal::living_bomb;
-        creators["living bomb on attackers"] = &MageTriggerFactoryInternal::living_bomb_on_attackers;
         creators["arcane power"] = &MageTriggerFactoryInternal::arcane_power;
-        creators["presence of mind"] = &MageTriggerFactoryInternal::presence_of_mind;
         creators["fire ward"] = &MageTriggerFactoryInternal::fire_ward;
         creators["frost ward"] = &MageTriggerFactoryInternal::frost_ward;
         creators["mirror image"] = &MageTriggerFactoryInternal::mirror_image;
         creators["no focus magic"] = &MageTriggerFactoryInternal::no_focus_magic;
-        creators["frostfire bolt"] = &MageTriggerFactoryInternal::frostfire_bolt;
         creators["improved scorch"] = &MageTriggerFactoryInternal::improved_scorch;
         creators["flamestrike nearby"] = &MageTriggerFactoryInternal::flamestrike_nearby;
         creators["icy veins on cd"] = &MageTriggerFactoryInternal::icy_veins_on_cd;
         creators["deep freeze on cd"] = &MageTriggerFactoryInternal::deep_freeze_on_cd;
         creators["no mana gem"] = &MageTriggerFactoryInternal::NoManaGem;
-        creators["blizzard channel check"] = &MageTriggerFactoryInternal::blizzard_channel_check;
         creators["blast wave off cd"] = &MageTriggerFactoryInternal::blast_wave_off_cd;
         creators["blast wave off cd and medium aoe"] = &MageTriggerFactoryInternal::blast_wave_off_cd_and_medium_aoe;
         creators["no firestarter strategy"] = &MageTriggerFactoryInternal::no_firestarter_strategy;
     }
 
 private:
-    static Trigger* presence_of_mind(PlayerbotAI* botAI) { return new PresenceOfMindTrigger(botAI); }
     static Trigger* frost_ward(PlayerbotAI* botAI) { return new FrostWardTrigger(botAI); }
     static Trigger* fire_ward(PlayerbotAI* botAI) { return new FireWardTrigger(botAI); }
     static Trigger* arcane_power(PlayerbotAI* botAI) { return new ArcanePowerTrigger(botAI); }
-    static Trigger* fireball(PlayerbotAI* botAI) { return new FireballTrigger(botAI); }
-    static Trigger* pyroblast(PlayerbotAI* botAI) { return new PyroblastTrigger(botAI); }
     static Trigger* combustion(PlayerbotAI* botAI) { return new CombustionTrigger(botAI); }
     static Trigger* icy_veins(PlayerbotAI* botAI) { return new IcyVeinsTrigger(botAI); }
-    static Trigger* ice_barrier(PlayerbotAI* botAI) { return new IceBarrierTrigger(botAI); }
     static Trigger* arcane_intellect(PlayerbotAI* botAI) { return new ArcaneIntellectTrigger(botAI); }
     static Trigger* arcane_intellect_on_party(PlayerbotAI* botAI) { return new ArcaneIntellectOnPartyTrigger(botAI); }
     static Trigger* mage_armor(PlayerbotAI* botAI) { return new MageArmorTrigger(botAI); }
@@ -140,23 +127,18 @@ private:
     // the non-combat "cure" list's (Strategy/GenericMageNonCombatStrategy.cpp); the tables' Dispel rows own theirs
     static Trigger* remove_curse(PlayerbotAI* botAI) { return new RemoveCurseTrigger(botAI); }
     static Trigger* remove_curse_on_party(PlayerbotAI* botAI) { return new PartyMemberRemoveCurseTrigger(botAI); }
-    static Trigger* counterspell(PlayerbotAI* botAI) { return new CounterspellInterruptSpellTrigger(botAI); }
     static Trigger* tactic_interrupt_counterspell(PlayerbotAI* botAI)
     {
         return new TacticInterruptTrigger(botAI, new CounterspellInterruptSpellTrigger(botAI));
     }
     static Trigger* polymorph(PlayerbotAI* botAI) { return new PolymorphTrigger(botAI); }
-    static Trigger* living_bomb(PlayerbotAI* botAI) { return new LivingBombTrigger(botAI); }
-    static Trigger* living_bomb_on_attackers(PlayerbotAI* botAI) { return new LivingBombOnAttackersTrigger(botAI); }
     static Trigger* mirror_image(PlayerbotAI* botAI) { return new MirrorImageTrigger(botAI); }
     static Trigger* no_focus_magic(PlayerbotAI* botAI) { return new NoFocusMagicTrigger(botAI); }
-    static Trigger* frostfire_bolt(PlayerbotAI* botAI) { return new FrostfireBoltTrigger(botAI); }
     static Trigger* improved_scorch(PlayerbotAI* botAI) { return new ImprovedScorchTrigger(botAI); }
     static Trigger* flamestrike_nearby(PlayerbotAI* botAI) { return new FlamestrikeNearbyTrigger(botAI); }
     static Trigger* icy_veins_on_cd(PlayerbotAI* botAI) { return new IcyVeinsCooldownTrigger(botAI); }
     static Trigger* deep_freeze_on_cd(PlayerbotAI* botAI) { return new DeepFreezeCooldownTrigger(botAI); }
     static Trigger* NoManaGem(PlayerbotAI* botAI) { return new NoManaGemTrigger(botAI); }
-    static Trigger* blizzard_channel_check(PlayerbotAI* botAI) { return new BlizzardChannelCheckTrigger(botAI); }
     static Trigger* blast_wave_off_cd(PlayerbotAI* botAI) { return new BlastWaveOffCdTrigger(botAI); }
     static Trigger* blast_wave_off_cd_and_medium_aoe(PlayerbotAI* botAI) { return new BlastWaveOffCdTriggerAndMediumAoeTrigger(botAI); }
     static Trigger* no_firestarter_strategy(PlayerbotAI* botAI) { return new NoFirestarterStrategyTrigger(botAI); }

@@ -1536,6 +1536,11 @@ Playerbots.Test.MissLog = 0
 # skipped:questing_only names the dropped ones. Read again on .reload config. Bots led by a player keep their own ways.
 Playerbots.Test.QuestingOnly = 0
 
+# Questing draw control group (questing-4 QU49): bots whose guid satisfies (guid / 10) % 100 < this value draw nothing
+# among equal new quest starts in their zone and keep the route without the draw; 0 = every bot draws. A switch for
+# the nights' comparison of the two groups. Read at the start (0..100).
+Playerbots.Questing.DrawControlPercent = 10
+
 # World log (on when Dir is set)
 # The server writes the world log to Dir, the session folder the hub's tools/ac.js sets on every start (empty = off):
 # append-only CSV segments per stream (event, state, meta, decision, recorder), each with a header row, named
@@ -1559,6 +1564,11 @@ Playerbots.Test.QuestingOnly = 0
 # per bot per RecorderCooldownSeconds (0..86400); a mark (the user's request) ignores it. About 9.5 KB per bot with
 # the defaults (meta start row ring_bytes).
 # Ring sizes apply to rings allocated after a reload; the cooldown too.
+# StallMs (1..60000): a slow update's limit. A bot's update, its engine's tick, the world hook, the random-bot
+# manager's tick or a part of the core's world update that takes longer writes a Stall event (src the longest
+# PerfMonitor operation begun inside it, id the thread's CPU ms, amount the wall ms; bot 0 for the server) and a
+# [Stall] line in Playerbots.log with the bot's status and the longest operation of each kind. Not before the end of
+# startup and the random-bot manager's first logins. Re-read on .reload config.
 # Console: "playerbots worldlog status" (rows written, dropped and waiting per stream; the recorder's rings and cases),
 # "playerbots worldlog selftest", "playerbots worldlog case <bot>" (a case of that bot now). In game (any player):
 # ".wlog mark <text>" (a mark row at your place and a case of each bot within 60 yd).
@@ -1567,6 +1577,7 @@ Playerbots.WorldLog.Dir = ""
 Playerbots.WorldLog.StateSeconds = 60
 Playerbots.WorldLog.SegmentMinutes = 60
 Playerbots.WorldLog.QueueRows = 200000
+Playerbots.WorldLog.StallMs = 250
 
 # Acquaintances
 # The server records which random bots each real player has met and how well: one row per (player, bot)
@@ -1951,25 +1962,21 @@ Playerbots.Natural.Path.Walk.Enable = 0
 # tells a full bot looting in the world not to destroy items when a trip is worth it. (Range: 0-1440; 0 = no trip
 # just for selling.) Default: 30
 
-# The inn a persistent bot binds at. The planner binds a bot whose hearthstone is far (over 1000 yd, or another map)
-# at a nearby inn only once the bot has stayed within 1000 yd of that inn for InnDwellMinutes without a break, or its
-# next planned goal lies there; until then it keeps its bind. (Range: 0-1440; 0 = no dwell.) Default: 15
-Playerbots.WorldTravel.InnDwellMinutes = 15
-
 # Every bot has a personality (30 traits and one to three interests, rolled once per bot and stored in
 # playerbots_bot_traits); the GM command `.playerbots traits <bot>` shows it. AllowEdit lets the same command set or
 # reroll a bot's traits (`set <trait> <value>`, `reroll`): a switch for test servers. (Range: 0-1.) Default: 0
 Playerbots.WorldTravel.Traits.AllowEdit = 0
 
 # The planner of persistent bots. Threads workers (read at startup) run planning jobs off the map threads on a
-# snapshot of the bot, built on its map thread when its situation changes (level, zone, life, group), a goal ends, or
-# SnapshotMinutes have passed. A result is used while the bot is alive and its situation unchanged, however long it
-# took: a changed situation asks for the next plan at once. Until the planner has an answer the bot waits a few
+# snapshot of the bot, built on its map thread when a plan is asked for: its situation changes (level, zone, life,
+# group), a goal or an order ends, or its goal made no progress for some minutes; never by the clock. A result is used
+# while the bot is alive and its situation unchanged, however long it took: a changed situation asks for the next plan
+# at once. Until the planner has an answer the bot waits a few
 # seconds, then rests or wanders until the plan comes. BlockMinutes: how long a planner goal that
 # ended without progress, or whose start was refused, may not start again while the quest log stays as it was (a
 # changed log lifts it sooner). Crowding.RefreshSeconds: how often the live crowding data the planner reads is
-# rebuilt. `.playerbots planner status` shows the counters. (Ranges: Threads 1-16; SnapshotMinutes 1-60;
-# BlockMinutes 1-240; Crowding.RefreshSeconds 1-300.) Defaults: 16, 5, 10, 5
+# rebuilt. `.playerbots planner status` shows the counters. (Ranges: Threads 1-16; BlockMinutes 1-240;
+# Crowding.RefreshSeconds 1-300.) Defaults: 16, 10, 5
 # Persistent bots take their next activity from the planner's ranked goals.
 
 # Honest upkeep of persistent bots: free handouts (food, ammo, repairs, trainer spells, weapon skills, riding, mounts,
@@ -4020,7 +4027,8 @@ Playerbots.RandomChangeMultiplier = 1
 Playerbots.TellWhenAvoidAoe = 0
 
 # Enable/Disable performance monitor
-Playerbots.PerfMonEnabled = 0
+# On by default: its timers name the cause of a slow update (Playerbots.WorldLog.StallMs). Read at startup.
+Playerbots.PerfMonEnabled = 1
 
 # Log an error (once per call site) when world-thread-only code runs on another thread, e.g. on a map update thread
 # with MapUpdate.Threads > 1, and log each event cache load that runs off the world thread

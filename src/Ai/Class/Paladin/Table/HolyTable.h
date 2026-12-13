@@ -22,6 +22,8 @@ using spec::HealScope;
 inline constexpr auto HolyRows = spec::Rows(
     // Survive, Dispel, Interrupt
     SurviveRows, CureRows, FreedomRows, InterruptRows,
+    // Flight (awareness AS12b): the move tools and the racials
+    FleeMoveRows, race::RaceRows,
     // Heal: Hand of Protection and Lay on Hands, then Holy Shock; Divine Sacrifice for the group and for a member at
     // critical health, cancelled right after it is up
     ProtectRows, spec::Heal("holy shock on party", HealthTier::Critical),
@@ -34,6 +36,8 @@ inline constexpr auto HolyRows = spec::Rows(
     // near full health Flash of Light, Holy Light standing in for it
     spec::Heal("flash of light on party", HealthTier::AlmostFull),
     spec::Heal("holy light on party", HealthTier::AlmostFull),
+    // Flight (awareness AS12b): the hinders
+    FleeHinderRows,
     // Rotation: Beacon of Light and Sacred Shield on the main tank, then the cooldowns
     SnareRows, spec::Renewal("beacon of light on main tank", Subject::Party).Instead("beacon of light on main tank"),
     spec::Renewal("sacred shield on main tank", Subject::Party).Instead("sacred shield on main tank"), ThreatRows,

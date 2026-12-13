@@ -19,6 +19,7 @@
 #include "Spell.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
+#include "Steering.h"
 #include "TravelLegRules.h"
 #include "WorldLog.h"
 #include "WorldLogFormat.h"
@@ -78,9 +79,10 @@ bool NewRpgTravelAction::UseStaticPortal(HeldTrip& data)
               bot->IsMounted() ? 1 : 0, usableMounted ? 1 : 0);
     if (bot->IsMounted() && !usableMounted)
         CheckMountStateAction::Dismount(bot, MountRules::How::Portal);
-    if (bot->isMoving())
+    if (bot->isMoving() && !Steering::Refuses(botAI))
         bot->StopMoving();
-    bot->SetFacingToObject(portal);
+    if (!Steering::Refuses(botAI, Steering::Raw::Turn))
+        bot->SetFacingToObject(portal);
     WorldPacket use(CMSG_GAMEOBJ_USE, 8);
     use << portal->GetGUID();
     bot->GetSession()->HandleGameObjectUseOpcode(use);
@@ -134,7 +136,7 @@ bool NewRpgTravelAction::CastTeleport(HeldTrip& data)
             CheckMountStateAction::Dismount(bot, MountRules::How::Hearth);
         if (bot->HasAuraType(SPELL_AURA_MOD_SHAPESHIFT))
             bot->RemoveAurasByType(SPELL_AURA_MOD_SHAPESHIFT);
-        if (bot->isMoving())
+        if (bot->isMoving() && !Steering::Refuses(botAI))
             bot->StopMoving();
     }
     TravelLegs::TeleportState state;

@@ -104,13 +104,6 @@ bool LifeTapTrigger::IsActive()
     return true;
 }
 
-// Checks if the Life Tap Glyph buff is active
-bool LifeTapGlyphBuffTrigger::IsActive()
-{
-    constexpr uint32 SPELL_LIFE_TAP_GLYPH = 63320;
-    return bot->HasAura(SPELL_LIFE_TAP_GLYPH) && BuffTrigger::IsActive();
-}
-
 // Checks if the target has a conflicting debuff that is equal to Curse of the Elements
 bool CurseOfTheElementsTrigger::IsActive()
 {
@@ -227,31 +220,5 @@ bool WrongPetTrigger::IsActive()
         return true;
 
     // Step 7: If we get here, the bot doesn't know the spell required to support the active pet strategy
-    return false;
-}
-
-const std::set<uint32> RainOfFireChannelCheckTrigger::RAIN_OF_FIRE_SPELL_IDS = {
-    5740,   // Rain of Fire Rank 1
-    6219,   // Rain of Fire Rank 2
-    11677,  // Rain of Fire Rank 3
-    11678,  // Rain of Fire Rank 4
-    27212,  // Rain of Fire Rank 5
-    47819,  // Rain of Fire Rank 6
-    47820   // Rain of Fire Rank 7
-};
-
-bool RainOfFireChannelCheckTrigger::IsActive()
-{
-    Player* bot = botAI->GetBot();
-
-    // Check if the bot is channeling a spell
-    if (Spell* spell = bot->GetCurrentSpell(CURRENT_CHANNELED_SPELL))
-    {
-        // Only trigger if the spell being channeled is Rain of Fire
-        if (RAIN_OF_FIRE_SPELL_IDS.count(spell->m_spellInfo->Id))
-            return !HasEnoughAoeTargets(botAI, bot->GetPosition(), sPlayerbotAIConfig.SightDistance, minEnemies);
-    }
-
-    // Not channeling Rain of Fire
     return false;
 }

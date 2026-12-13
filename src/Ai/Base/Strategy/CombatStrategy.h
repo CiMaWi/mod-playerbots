@@ -7,6 +7,7 @@
 #ifndef PLAYERBOTS_COMBATSTRATEGY_H
 #define PLAYERBOTS_COMBATSTRATEGY_H
 
+#include "Multiplier.h"
 #include "Strategy.h"
 
 class PlayerbotAI;
@@ -17,7 +18,19 @@ public:
     CombatStrategy(PlayerbotAI* botAI) : Strategy(botAI) {}
 
     void InitTriggers(std::vector<TriggerNode*>& triggers) override;
+    // The cast veto (CF.82), once per engine however many combat strategies it holds
+    void InitMultipliers(std::vector<Multiplier*>& multipliers) override;
     uint32 GetType() const override { return STRATEGY_TYPE_COMBAT; }
+};
+
+// The veto on a long cast at a dying target (CF.82, CastVetoRules.h): 0 for a hard cast at the hostile current target
+// that would land after the target's expected death, else 1
+class CastVetoMultiplier : public Multiplier
+{
+public:
+    explicit CastVetoMultiplier(PlayerbotAI* botAI) : Multiplier(botAI, "cast veto") {}
+
+    float GetValue(Action* action) override;
 };
 
 class AvoidAoeStrategy : public Strategy

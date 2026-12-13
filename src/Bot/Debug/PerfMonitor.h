@@ -29,6 +29,11 @@
 
 struct PerformanceData;
 
+namespace StallRecord
+{
+struct Record;
+}
+
 // The rows of the operations a bot has started and not finished yet, innermost last
 typedef std::vector<PerformanceData*> PerformanceStack;
 
@@ -60,7 +65,7 @@ struct PerformanceData
 {
     static constexpr std::size_t ShardCount = 32;
 
-    PerformanceData(std::string name, std::string chain);
+    PerformanceData(std::string name, std::string chain, uint8_t kind);
 
     void Record(uint64_t elapsed);
     void CountBlock();
@@ -71,6 +76,8 @@ struct PerformanceData
     std::string const Name;
     // What the row name of a child operation puts between its brackets: this name, then the names of the parents
     std::string const Chain;
+    // Its PerformanceMetric: a stall record keeps the longest operation per kind (StallRecord.h)
+    uint8_t const Kind;
 
 private:
     std::array<PerformanceShard, ShardCount> _shards;
@@ -96,6 +103,8 @@ private:
 
     PerformanceData* _data = nullptr;
     PerformanceStack* _stack = nullptr;
+    // The thread's innermost stall record at the start (StallRecord::Note)
+    StallRecord::Record const* _stall = nullptr;
     std::chrono::microseconds _started{};
 };
 
@@ -110,6 +119,7 @@ public:
 
 private:
     PerformanceData* data;
+    StallRecord::Record const* stall = nullptr;
     std::chrono::microseconds started{};
 };
 

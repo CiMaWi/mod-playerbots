@@ -78,6 +78,8 @@
 #include "ScriptMgr.h"
 #include "ServerScript.h"
 #include "SessionScript.h"
+#include "StallLog.h"
+#include "WorldLogBotState.h"
 #include "WorldLogWriter.h"
 #include "TestPlayer.h"
 #include "WorldThread.h"
@@ -433,6 +435,8 @@ public:
         // A bot's mailbox or bank visit ends with its row while its AI is still there (any logout path)
         if (PlayerbotAI* botAI = PlayerbotsMgr::instance().GetPlayerbotAI(player))
             BankMail::EndVisits(botAI, BankMail::VisitEnd::Logout);
+
+        WorldLog::WriteLogoutCarry(player);
 
         if (PlayerbotMgr* playerbotMgr = GET_PLAYERBOT_MGR(player))
         {
@@ -899,8 +903,9 @@ public:
         PlayerbotThreadCheck::SetWorldThread();  // Thread checks (Playerbots.DebugThreadChecks) compare against this
         {
             // Playerbots.PerfMonEnabled: one PerfMonitor row per call ("WorldHook ...", totals per world tick), so
-            // the pmon dump splits the serial world-thread cost; without the monitor the scopes do nothing
-            PerfMonitorScope const hookScope(sPerfMonitor.acquire(PERF_MON_TOTAL, "WorldHook total"));
+            // the pmon dump splits the serial world-thread cost. A stall scope keeps the row: a slow hook names its
+            // longest part (StallLog.h)
+            StallScope const hookScope("WorldHook total", sPerfMonitor.acquire(PERF_MON_TOTAL, "WorldHook total"));
             // Headless sessions whose login holder is in flight
             TimeHookCall("WorldHook PendingLogins", [] { PlayerbotHolder::UpdatePendingLogins(); });
             // Per-bot packet queues, world thread only
@@ -953,8 +958,12 @@ public:
                          });
             // Cached LFG state per bot, read on map threads
             TimeHookCall("WorldHook LfgStates", [diff] { PlayerbotsMgr::instance().RefreshLfgStates(diff); });
-            // World thread only
-            TimeHookCall("WorldHook UpdateAI", [diff] { sRandomPlayerbotMgr.UpdateAI(diff); });
+            // World thread only; a stall scope of its own, since the manager's tick has timed parts of its own
+            {
+                StallScope const managerScope("WorldHook UpdateAI",
+                                              sPerfMonitor.acquire(PERF_MON_TOTAL, "WorldHook UpdateAI"));
+                sRandomPlayerbotMgr.UpdateAI(diff);
+            }
         }
     }
 
@@ -969,6 +978,9 @@ public:
         TravelGraph::Instance().Shutdown();  // a load still running stops at its next chunk, before the pools close
         Planner::StopFlightMap();            // the same for the flight maps, at their next terrain file
         TestPlayerMgr::Instance().Shutdown();
+        // QU4: the bots' logout rows go while the writer still runs; the logouts below find it stopped
+        for (auto const& [guid, player] : ObjectAccessor::GetPlayers())
+            WorldLog::WriteLogoutCarry(player);
         WorldLogWriter::Instance().Shutdown();
         AcquaintanceMgr::Instance().Shutdown();
         FriendMgr::Instance().Shutdown();

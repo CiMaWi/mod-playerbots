@@ -14,6 +14,7 @@
 #include "Creature.h"
 #include "ErrandRules.h"
 #include "EventLog.h"
+#include "FarTaste.h"
 #include "NewRpgErrandInternal.h"
 #include "NewRpgInternal.h"
 #include "ObjectMgr.h"
@@ -223,9 +224,14 @@ void AddCraft(PlayerbotAI* botAI, Player* bot, Planner::PlannerIndexes const& in
 
     constexpr std::size_t STATION_STOPS = 3;
     std::vector<WorldTravel::ServiceStop> stations;
+    auto const usable = [&](Planner::Service const& spot)
+    {
+        return spot.focus == order->focus &&
+               Planner::FarTaste::HomeService(spot.zoneId, bot->getRace(), bot->GetLevel());
+    };
     for (Planner::Nearby const& found :
-         indexes.StationNearest(order->focus, bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(),
-                                bot->GetPositionZ(), STATION_STOPS, reachYards))
+         indexes.NearestWhere(Planner::ServiceKind::Station, bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(),
+                              bot->GetPositionZ(), STATION_STOPS, usable, reachYards))
     {
         Planner::Service const& station = indexes.services[found.index];
         stations.push_back(

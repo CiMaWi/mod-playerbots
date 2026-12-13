@@ -28,6 +28,7 @@
 #include "QuestExecRules.h"
 #include "QuestFieldExec.h"
 #include "QuestIndex.h"
+#include "Steering.h"
 #include "Timer.h"
 #include "WorldLog.h"
 #include "WorldLogFormat.h"
@@ -203,7 +204,7 @@ bool NewRpgDoQuestAction::EngageObject(NewRpgInfo::DoQuest& data)
         return true;
 
     ResetWalk(data);
-    if (bot->isMoving())
+    if (bot->isMoving() && !Steering::Refuses(botAI))
         bot->StopMoving();
     if (bot->IsMounted())
     {

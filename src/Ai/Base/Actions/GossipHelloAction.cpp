@@ -5,9 +5,11 @@
  */
 
 #include "GossipHelloAction.h"
+
 #include "Event.h"
 #include "GossipDef.h"
 #include "Playerbots.h"
+#include "Steering.h"
 
 bool GossipHelloAction::Execute(Event event)
 {
@@ -125,7 +127,8 @@ bool GossipHelloAction::Execute(ObjectGuid guid, int32 menuToSelect, bool silent
         WorldPacket p1;
         p1 << guid;
         bot->GetSession()->HandleGossipHelloOpcode(p1);
-        bot->SetFacingToObject(pCreature);
+        if (!Steering::Refuses(botAI, Steering::Raw::Turn))
+            bot->SetFacingToObject(pCreature);
 
         if (!silent)
         {

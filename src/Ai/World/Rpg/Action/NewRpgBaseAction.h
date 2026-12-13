@@ -122,6 +122,9 @@ protected:
     bool GiverApproachByTrip() const { return approachWalk && approachWalk->byTrip; }
     void SkipApproachedGiver();
     bool AcceptQuest(Quest const* quest, ObjectGuid guid);
+    // Questing-4 QU25 (QU.10): the held quest dropped and taken again at the giver in one call (the start of a beaten
+    // giver's event); true when it is back in the log
+    bool RestartQuest(Quest const* quest, ObjectGuid giver);
     bool TurnInQuest(Quest const* quest, ObjectGuid guid);
     bool OrganizeQuestLog();
 

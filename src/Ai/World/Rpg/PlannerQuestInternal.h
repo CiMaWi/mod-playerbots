@@ -9,7 +9,7 @@
 
 // What the quest index's server side (PlannerQuests.cpp) shares with its GM commands and harnesses
 // (PlannerQuestCommands.cpp), the spawn gather's (PlannerFields.cpp) and the quest statistics (PlannerQuestStats.cpp):
-// the circuit job's published data, the node targets' spawns and build, and a few statistics and census helpers.
+// the goals job's published data, the node targets' spawns and build, and a few statistics and census helpers.
 // Included by those .cpp files only, never by a header
 
 #include <array>
@@ -22,7 +22,7 @@
 #include "Define.h"
 #include "NodeTargets.h"
 #include "ObjectGuid.h"
-#include "QuestCircuit.h"
+#include "QuestPlanTypes.h"
 
 class ChatHandler;
 struct CreatureData;
@@ -30,14 +30,15 @@ struct GameObjectData;
 
 namespace Planner
 {
+class NodeZones;
 class UpkeepIndex;
 
 // Awareness's ground at a place for a healthy bot of the level and side (Awareness::GroundAt, lock-free, any thread):
 // the planner's DeadlyAt (questing-2 QS16b)
 bool DeadlyByAwareness(Place const& place, std::uint8_t level, std::uint8_t side);
 
-// The published data a circuit job reads, taken on the calling thread with the core's grey level difference
-struct CircuitData
+// The published data a goals job reads, taken on the calling thread with the core's grey level difference
+struct QuestJobData
 {
     std::shared_ptr<PlannerIndexes const> indexes;
     std::shared_ptr<QuestIndex const> quests;
@@ -45,12 +46,14 @@ struct CircuitData
     std::shared_ptr<CrowdingSnapshot const> crowding;
     // Questing-2 QS24c: the route's node targets, held by the job (null until published, or refused)
     std::shared_ptr<NodeTargets const> nodes;
+    // Questing-3 QT3b: each travel node's zone (NodeZones), published with the node targets and the quest index
+    std::shared_ptr<NodeZones const> zones;
 
     // The pointers stay valid while this data (or a copy of its shared pointers) lives; travel: the way's price
     // (a goals job's JobTravel), empty = straight yards
-    CircuitContext Context(TravelCost travel = {}) const
+    RouteContext Context(TravelCost travel = {}) const
     {
-        CircuitContext context;
+        RouteContext context;
         context.travel = std::move(travel);
         context.deadly = DeadlyByAwareness;
         context.quests = quests.get();
@@ -62,7 +65,7 @@ struct CircuitData
 };
 
 // Taken on the calling thread: the published indexes, quests, statistics and crowding, each null while not built
-CircuitData CircuitDataNow();
+QuestJobData QuestJobDataNow();
 
 // The class-quest table's spells the bot's class trainer teaches (upkeep WU20a): their quests are ordinary ones
 std::vector<uint32> ClassTrainerTaught(UpkeepIndex const& upkeep, uint8 cls);
@@ -94,6 +97,10 @@ void PostNodeTargetsBuild(std::shared_ptr<std::vector<FieldSpawn>> spawns);
 // QS23, PlannerNodes.cpp: on a planner worker: the loaded node target rows joined to the gathered spawns; published
 // once the travel graph is ready too. Nothing without loaded rows; never throws
 void BuildNodeTargets(std::vector<FieldSpawn> const& spawns);
+// Questing-3 QT3b, PlannerNodes.cpp: the nodes' zones, built and published once from the graph, the node targets and
+// the quest index by whichever of the two publishes comes last (each calls it after its own); null until then
+void PublishNodeZones();
+std::shared_ptr<NodeZones const> Zones();
 // QS24d, PlannerNodes.cpp: the node targets' two tables as they stand, read synchronously on the world thread (the
 // startup load and the lab's `planner benchfixture`); byKind counts the rows per kind, the last an unknown kind
 struct NodeTargetTables

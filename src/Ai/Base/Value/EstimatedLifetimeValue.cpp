@@ -31,6 +31,7 @@ float EstimatedLifetimeValue::Calculate()
 float EstimatedGroupDpsValue::Calculate()
 {
     float totalDps = 0;
+    ownDps = 0.0f;
 
     std::vector<Player*> groupPlayer = {bot};
     if (Group* group = bot->GetGroup())
@@ -79,16 +80,21 @@ float EstimatedGroupDpsValue::Calculate()
             gs_modifier = 0.75;
         if (gs_modifier > 4)
             gs_modifier = 4;
-        totalDps += basicDps * roleMultiplier * gs_modifier;
+        float const dps = basicDps * roleMultiplier * gs_modifier;
+        totalDps += dps;
+        if (player == bot)
+            ownDps = dps;
     }
     // Group buff bonus
+    float bonus = 1.0f;
     if (groupPlayer.size() >= 25)
-        totalDps *= 1.2;
+        bonus = 1.2f;
     else if (groupPlayer.size() >= 10)
-        totalDps *= 1.1;
+        bonus = 1.1f;
     else if (groupPlayer.size() >= 5)
-        totalDps *= 1.05;
-    return totalDps;
+        bonus = 1.05f;
+    ownDps *= bonus;
+    return totalDps * bonus;
 }
 
 float EstimatedGroupDpsValue::GetBasicDps(uint32 level)

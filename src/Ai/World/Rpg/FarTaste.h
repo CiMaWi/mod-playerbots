@@ -20,7 +20,9 @@
 // explorer's weight on a move to another zone, and the move's worth per minute. Pure: numbers in, numbers out, every
 // number in Numbers. Nothing here remembers a destination, and no term counts other bots (QT.33: the mix table measures
 // how evenly zones fill). QT45b (QT.38): the far places are picked with the same factors (PickValue). QT45c (QT.40): a
-// race bias for the zones tied to a race, in three tiers, fading with the bot's level (RaceBias), one more zone factor
+// race bias for the zones tied to a race, in three tiers, fading with the bot's level (RaceBias), one more zone factor.
+// QT5a (QT.46): a move counts its destination's race bias over the bias of the zone the bot stands in, and the
+// explorer's factor picks where to go, not whether to leave (WorthOfMove)
 namespace Planner
 {
 namespace FarTaste
@@ -179,6 +181,92 @@ constexpr std::uint32_t BLOOD_ELF = RaceBit(10);
 constexpr std::uint32_t DRAENEI = RaceBit(11);
 }  // namespace Races
 
+// LT1a (the user, 2026-12-10): below this level a bot is in its first zone, its race's start zone, where its quests
+// pay what it needs: it quests and does not farm (Goals::Prepare, AddNodes, AddSpots) and moves to no other zone
+// (FarDestination). The second zones' quests open at 10. Level 0 is unknown: no first zone
+constexpr std::uint8_t FIRST_ZONE_END_LEVEL = 10;
+
+constexpr bool InFirstZone(std::uint32_t level) { return level && level < FIRST_ZONE_END_LEVEL; }
+
+// The eight start zones (AreaTable.dbc), the races that start there and their capital; a death knight's start is none
+// of them
+struct StartZone
+{
+    std::uint32_t zone{0};
+    std::uint32_t races{0};
+    std::uint32_t capital{0};
+};
+
+inline constexpr std::array<StartZone, 8> RACE_START_ZONES{{
+    {12, Races::HUMAN, 1519},                // Elwynn Forest
+    {1, Races::DWARF | Races::GNOME, 1537},  // Dun Morogh
+    {141, Races::NIGHT_ELF, 1657},           // Teldrassil
+    {3524, Races::DRAENEI, 3557},            // Azuremyst Isle
+    {14, Races::ORC | Races::TROLL, 1637},   // Durotar
+    {215, Races::TAUREN, 1638},              // Mulgore
+    {85, Races::UNDEAD, 1497},               // Tirisfal Glades
+    {3430, Races::BLOOD_ELF, 3487},          // Eversong Woods
+}};
+
+// LT1a: whether a far route may go to the zone. A start zone only for the races that start there, at every level (no
+// human moves to Teldrassil); any other zone, a capital too, only from the second zone on, so a bot in its first zone
+// moves only home to its own start zone
+constexpr bool FarDestination(std::uint32_t zone, std::uint8_t race, std::uint32_t level)
+{
+    for (StartZone const& start : RACE_START_ZONES)
+        if (start.zone == zone)
+            return (start.races & RaceBit(race)) != 0;
+    return !InFirstZone(level);
+}
+
+// NQ21 (NQ.3, the user): whether a bot may use a service that stands in the zone: below level 10 only in its race's
+// start zone and capital, from 10 on everywhere
+constexpr bool HomeService(std::uint32_t zone, std::uint8_t race, std::uint32_t level)
+{
+    if (!InFirstZone(level))
+        return true;
+    for (StartZone const& start : RACE_START_ZONES)
+        if (start.races & RaceBit(race))
+            return zone == start.zone || zone == start.capital;
+    return true;
+}
+
+// LT1a2: the race's start zone (RACE_START_ZONES); 0: none
+constexpr std::uint32_t StartZoneOf(std::uint8_t race)
+{
+    for (StartZone const& start : RACE_START_ZONES)
+        if (start.races & RaceBit(race))
+            return start.zone;
+    return 0;
+}
+
+// Whether the zone is a start zone, and not the race's own
+constexpr bool OtherStartZone(std::uint32_t zone, std::uint8_t race)
+{
+    if (zone == StartZoneOf(race))
+        return false;
+    for (StartZone const& start : RACE_START_ZONES)
+        if (start.zone == zone)
+            return true;
+    return false;
+}
+
+// Whether a bot may take a quest given in the zone (a giver's or the bot's parent zone; Northshire Valley is Elwynn
+// Forest, Stormwind City is not). It bounds takes only: objectives and hand-ins stay where they are.
+// questing-4 QU6 (QU.5): never in another race's start zone, at any level, a class quest neither (QU5's narrowed race
+// masks refuse another home's version), except `abroad`: a class quest the race has no version of elsewhere
+// (ClassQuestJoin.h MarkAbroad). LT1a2: in its first zone a bot takes only in its race's start zone, but a class quest
+// (a class mask), whose giver may stand in a capital. A race without a start zone is not bound
+constexpr bool TakesIn(std::uint32_t zone, std::uint8_t race, std::uint32_t level, bool classQuest, bool abroad = false)
+{
+    std::uint32_t const home = StartZoneOf(race);
+    if (!home || zone == home)
+        return true;
+    if (OtherStartZone(zone, race))
+        return abroad;
+    return classQuest || !InFirstZone(level);
+}
+
 inline constexpr std::array<ZoneTie, 25> ZONE_TIES{{
     // Tier 1: the race's next zone
     {38, Races::DWARF | Races::GNOME, 1, 10, 20, 3.0f},          // Loch Modan, +300 % (QT.41)
@@ -275,7 +363,8 @@ inline float RateOf(float routeWorth, float routeMinutes, float tripMinutes)
 }
 
 // A move to a far place: the rate its route earns from arrival (RateOf), the zone's content in worth
-// (QuestFields::ZoneContents), the trip's minutes, whether the bot has not seen the zone, and the zone (QT45c)
+// (QuestFields::ZoneContents), the trip's minutes, whether the bot has not seen the zone, the zone (QT45c) and the zone
+// the bot stands in (QT5a; 0: unknown, no bias)
 struct Move
 {
     float rate{0.0f};
@@ -283,14 +372,18 @@ struct Move
     float tripMinutes{0.0f};
     bool unseen{false};
     std::uint32_t zone{0};
+    std::uint32_t standZone{0};
 };
 
 struct MoveWorth
 {
     float contentMinutes{0.0f};  // T: the minutes the content lasts at the rate, at most contentCapMinutes
     float countedTrip{0.0f};     // the trip's minutes as the bot counts them (CountedTrip)
-    float zoneFactor{1.0f};      // ZoneFactor
-    float perMinute{0.0f};       // the move's worth per minute
+    float zoneFactor{1.0f};      // QT5a: MoveFactor, the unseen zone's and the race biases'
+    float explorer{1.0f};        // QT5a (QT.46 b): ExplorerFactor, for the choice among far places only
+    float standBias{1.0f};       // QT5a: the standing zone's ZoneBias, the divisor of the destination's
+    float plainPerMinute{0.0f};  // QT5a: the worth per minute without the zone's factors (a night check's reading)
+    float perMinute{0.0f};       // the move's worth per minute: plainPerMinute x zoneFactor
 };
 
 // QT45b (QT.38): the value a far place is picked by, with the bot's own factors and no search of its own: its worth
@@ -306,21 +399,33 @@ inline float PickValue(float worth, float tripMinutes, float stayMinutes, std::u
     return worth / minutes * ZoneFactor(zone, tripMinutes, unseen, bot, numbers);
 }
 
+// QT5a (QT.46): a move's factor against the stay: the unseen zone's and the destination's race bias over the standing
+// zone's, so a zone counts the same seen from inside and from afar. The explorer's factor is not in it (MoveWorth)
+inline float MoveFactor(Move const& move, Bot const& bot, Numbers const& numbers)
+{
+    return UnseenFactor(move.unseen, bot, numbers) * ZoneBias(move.zone, bot.race, bot.level, numbers) /
+           ZoneBias(move.standZone, bot.race, bot.level, numbers);
+}
+
 // PLAN 3.2 point 10: a move is credited with the zone's whole content. Its worth per minute is the rate times
 // T / (T + trip), T the minutes the content lasts at the rate (up to contentCapMinutes) and the trip as the bot counts
-// it, times the zone's factor. Three hours of content and the whole trip counted: a trip of 10 / 30 / 60 minutes gives
-// 0.95 / 0.86 / 0.75 of the rate. No rate or no content: no worth
+// it, times the move's factor (MoveFactor). Three hours of content and the whole trip counted: a trip of 10 / 30 / 60
+// minutes gives 0.95 / 0.86 / 0.75 of the rate. No rate or no content: no worth. QT5a (QT.46 b): the explorer's factor
+// is given beside the worth, for the choice among the far places (AddFarRoute), not in the worth against the stay
 inline MoveWorth WorthOfMove(Move const& move, Bot const& bot, Numbers const& numbers)
 {
     MoveWorth worth;
     worth.countedTrip = CountedTrip(move.tripMinutes, bot, numbers);
-    worth.zoneFactor = ZoneFactor(move.zone, move.tripMinutes, move.unseen, bot, numbers);
+    worth.zoneFactor = MoveFactor(move, bot, numbers);
+    worth.explorer = ExplorerFactor(move.tripMinutes, bot, numbers);
+    worth.standBias = ZoneBias(move.standZone, bot.race, bot.level, numbers);
     if (move.rate <= 0.0f || move.content <= 0.0f)
         return worth;
     worth.contentMinutes = std::min(move.content / move.rate, numbers.contentCapMinutes);
     if (worth.contentMinutes <= 0.0f)
         return worth;
-    worth.perMinute = move.rate * worth.contentMinutes / (worth.contentMinutes + worth.countedTrip) * worth.zoneFactor;
+    worth.plainPerMinute = move.rate * worth.contentMinutes / (worth.contentMinutes + worth.countedTrip);
+    worth.perMinute = worth.plainPerMinute * worth.zoneFactor;
     return worth;
 }
 }  // namespace FarTaste

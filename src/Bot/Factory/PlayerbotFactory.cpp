@@ -940,9 +940,13 @@ void PlayerbotFactory::Randomize(bool incremental)
     // bot is randomized once (WU35), and Refresh does not complete (WU.24)
     Planner::ClassQuestCompletion::Request(bot, Planner::ClassQuests::When::Creation);
 
-    uint32 const randomizeMoney = urand(level * 100000, level * 5 * 100000);
-    bot->SetMoney(randomizeMoney);
-    EventLog::Honesty(bot, EventLog::HonestyKind::Gold, "factory_randomize", 0, randomizeMoney);
+    // Gold from level 2 on (NQ4): a level-1 character keeps its start money
+    if (LifecycleRules::FactorySetsMoney(level))
+    {
+        uint32 const randomizeMoney = urand(level * 100000, level * 5 * 100000);
+        bot->SetMoney(randomizeMoney);
+        EventLog::Honesty(bot, EventLog::HonestyKind::Gold, "factory_randomize", 0, randomizeMoney);
+    }
     bot->SetHealth(bot->GetMaxHealth());
     bot->SetPower(POWER_MANA, bot->GetMaxPower(POWER_MANA));
     bot->SaveToDB(false, false);
@@ -989,9 +993,13 @@ void PlayerbotFactory::Refresh()
     bot->DurabilityRepairAll(false, 1.0f, false);
     if (bot->isDead())
         bot->ResurrectPlayer(1.0f, false);
-    uint32 money = urand(level * 1000, level * 5 * 1000);
-    if (bot->GetMoney() < money)
-        bot->SetMoney(money);
+    // The same gold rule as Randomize (NQ4): a level-1 character keeps its start money
+    if (LifecycleRules::FactorySetsMoney(level))
+    {
+        uint32 money = urand(level * 1000, level * 5 * 1000);
+        if (bot->GetMoney() < money)
+            bot->SetMoney(money);
+    }
     // bot->SaveToDB(false, false);
 }
 

@@ -7,6 +7,7 @@
 #ifndef _PLAYERBOT_AWARENESSRETREAT_H
 #define _PLAYERBOT_AWARENESSRETREAT_H
 
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -18,7 +19,7 @@
 class PlayerbotAI;
 
 // Awareness AW17 (INTERFACE.md §3.10 part 4), the retreat from creatures: "retreat" holds "fight lost" -> "retreat"
-// above the rotation (ACTION_EMERGENCY + 2) and a multiplier that gives every action 0 while a flight is under way. In
+// above the rotation (ACTION_EMERGENCY + 2) and the flight's gate by purpose (AS12a) while a flight is under way. In
 // the combat and non-combat engines of every bot outside battlegrounds (a bot in combat with no target runs the
 // non-combat engine). The flight's step runs outside the engine (Awareness::OnFlightTick)
 class AwarenessRetreatStrategy : public Strategy
@@ -51,14 +52,51 @@ public:
     bool Execute(Event event) override;
 };
 
-// While a flight is under way the bot and its pets strike nothing: every action is vetoed (a direct blow restarts a
-// creature's leash timer); AW58's tools pass by the rows that name a moment
+// AS12a (AS.28): while a flight is under way the gate by purpose decides (AwarenessRules::FlightNamePasses): an
+// instant tool that survives, gets away, hinders or frees the bot passes; every attack, taunt, pet row, cast-time spell
+// and action without a row is vetoed (a direct blow restarts a creature's leash timer). `use item fight` passes for a
+// heal, a protection or speed. The lookup from an action's name to its rows is built once per table and standing state,
+// checked at a flight's first ask (SpecTableStrategy::Of walks the engine's names: never per tick)
 class AwarenessRetreatMultiplier : public Multiplier
 {
 public:
-    AwarenessRetreatMultiplier(PlayerbotAI* botAI) : Multiplier(botAI, "retreat") {}
+    AwarenessRetreatMultiplier(PlayerbotAI* botAI);
+    ~AwarenessRetreatMultiplier() override;
 
     float GetValue(Action* action) override;
+
+    struct Lookup;
+
+private:
+    std::unique_ptr<Lookup> lookup;
+};
+
+// AS12a: the flight's three moments (AS.28, AW.49), each O(1) from the moments of the flight's last step
+// (Awareness::Moments): a flight is under way
+class FleeingTrigger : public Trigger
+{
+public:
+    FleeingTrigger(PlayerbotAI* botAI) : Trigger(botAI, "fleeing") {}
+
+    bool IsActive() override;
+};
+
+// A chaser's strike-reach entry is broken: the bot stands within the reach a chaser strikes from
+class FleeingInReachTrigger : public Trigger
+{
+public:
+    FleeingInReachTrigger(PlayerbotAI* botAI) : Trigger(botAI, "fleeing in reach") {}
+
+    bool IsActive() override;
+};
+
+// The fleeing bot is slowed, rooted or stunned (the get-free rows' rule)
+class FleeingHeldTrigger : public Trigger
+{
+public:
+    FleeingHeldTrigger(PlayerbotAI* botAI) : Trigger(botAI, "fleeing held") {}
+
+    bool IsActive() override;
 };
 
 #endif

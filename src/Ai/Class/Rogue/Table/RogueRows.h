@@ -7,6 +7,7 @@
 #ifndef PLAYERBOTS_ROGUEROWS_H
 #define PLAYERBOTS_ROGUEROWS_H
 
+#include "RaceRows.h"
 #include "SpecTable.h"
 
 // Rogue row groups (combat-foundation INTERFACE §9): the old generic list, which every spec played, the stealth set as
@@ -74,6 +75,12 @@ inline constexpr auto KnivesRow = spec::Rows(spec::Aoe("fan of knives", spec::Ce
 // stealthed
 inline constexpr auto FillerRows =
     spec::Rows(spec::Filler("unstealth").Instead("unstealth").When(spec::Trigger("no target")), spec::Filler("melee"));
+
+// Flight (awareness AS12b, AS.28): Sprint away while a chaser is in strike reach; Gouge, then Blind, on that chaser
+inline constexpr auto FleeMoveRows =
+    spec::Rows(spec::MoveTool("sprint", spec::Purpose::Escape).Instead("fleeing in reach"));
+inline constexpr auto FleeHinderRows =
+    spec::Rows(spec::Control("gouge").Instead("fleeing in reach"), spec::Control("blind").Instead("fleeing in reach"));
 }  // namespace rogue
 
 #endif

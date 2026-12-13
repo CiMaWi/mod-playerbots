@@ -51,10 +51,9 @@ bool ParseBands(std::string const& text, WorldTravelConfig& out)
 
 constexpr uint32_t DayInSeconds = 86400;
 
-constexpr std::array<TravelRow, 18> TravelRows = {{
+constexpr std::array<TravelRow, 16> TravelRows = {{
     {"SightYards", &WorldTravelConfig::SightYards, 0, 2000},
     {"StuckAvoidSeconds", &WorldTravelConfig::StuckAvoidSeconds, 0, DayInSeconds},
-    {"InnDwellMinutes", &WorldTravelConfig::InnDwellMinutes, 0, 24 * 60, ConfigKind::TuningListed},
     {"RouteThreads", &WorldTravelConfig::RouteThreads, 1, 8},
     {"StuckPenalty", &WorldTravelConfig::StuckPenalty, 1, 100},
     {"Slots.LootPerHour", &WorldTravelConfig::SlotsLootPerHour, 0, 0, ConfigKind::Tuning, ConfigOutOfRange::Clamp,
@@ -71,7 +70,6 @@ constexpr std::array<TravelRow, 18> TravelRows = {{
     {"Errands.NextStopMinutes", &WorldTravelConfig::ErrandNextStopMinutes, 0, 24 * 60},
     {"Traits.AllowEdit", &WorldTravelConfig::TraitsAllowEdit, 0, 0, ConfigKind::Test},
     {"Planner.Threads", &WorldTravelConfig::PlannerThreads, 1, 16},
-    {"Planner.SnapshotMinutes", &WorldTravelConfig::PlannerSnapshotMinutes, 1, 60},
     {"Planner.BlockMinutes", &WorldTravelConfig::PlannerBlockMinutes, 1, 240},
     {"Crowding.RefreshSeconds", &WorldTravelConfig::CrowdingRefreshSeconds, 1, 300},
 }};

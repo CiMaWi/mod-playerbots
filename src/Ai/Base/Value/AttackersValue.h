@@ -21,6 +21,9 @@ public:
     AttackersValue(PlayerbotAI* botAI) : ObjectGuidListCalculatedValue(botAI, "attackers", 1 * IN_MILLISECONDS) {}
 
     GuidVector Calculate();
+    // The bit of CF.88: the last scan held a unit free of every control the predicate reads (EngineRules::
+    // FreeOfControl). Asks the value as every reader does (the scan at most once a second) and reads the bit
+    static bool FreeEnemy(PlayerbotAI* botAI);
     static bool IsPossibleTarget(Unit* attacker, Player* bot, float range = sPlayerbotAIConfig.SightDistance);
     static bool IsValidTarget(Unit* attacker, Player* bot);
 
@@ -29,6 +32,8 @@ private:
     void AddAttackersOf(Player* player, std::unordered_set<Unit*>& targets);
     void RemoveNonThreating(std::unordered_set<Unit*>& targets);
     bool hasRealThreat(Unit* attacker);
+
+    bool freeEnemy = false;
 };
 
 class PossibleAddsValue : public BoolCalculatedValue
@@ -46,6 +51,17 @@ class PrioritizedTargetsValue : public ManualSetValue<GuidVector>
 public:
     PrioritizedTargetsValue(PlayerbotAI* botAI, std::string const name = "prioritized targets")
         : ManualSetValue(botAI, GuidVector(), name)
+    {
+    }
+};
+
+// The unit of the master's explicit attack order (CF.88), exempt from the control clause and the drop's mark until
+// the bot attacks another unit by its own pick or the engine rule drops it (EngineRules::OrderAfterAttack, ...Drop)
+class OrderedTargetValue : public ManualSetValue<ObjectGuid>
+{
+public:
+    OrderedTargetValue(PlayerbotAI* botAI, std::string const name = "ordered target")
+        : ManualSetValue(botAI, ObjectGuid::Empty, name)
     {
     }
 };

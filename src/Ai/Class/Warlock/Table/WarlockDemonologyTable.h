@@ -24,15 +24,17 @@ inline constexpr std::string_view MetaFleeTrigger = "meta melee flee check";
 inline constexpr auto DemonologyRows = spec::Rows(
     // Survive, Dispel, Interrupt
     SurviveRows, FelhunterRows,
+    // Flight (awareness AS12b): the move tools, the racials, the hinders
+    race::RaceRows, FleeHinderRows,
     // Rotation: Demonic Empowerment on the pet first, then the mana and shard upkeep
     spec::Pet("demonic empowerment").Instead("demonic empowerment"), TapRow, ShardRows, CcRows, GlyphTapRow, CurseRows,
     spec::Cooldown("metamorphosis").Instead("metamorphosis"), TankRows, ImmolationAuraRow,
     // Option "meta melee": Demon Charge while Immolation Aura is up
     spec::Cooldown("demon charge").Instead("immolation aura active").Option("meta melee"), AoeRows,
-    spec::Renewal("corruption on attacker", Subject::Target).Instead("corruption on attacker"),
-    spec::Renewal("immolate on attacker", Subject::Target).Instead("immolate on attacker"), AgonyOnAttackerRow,
-    spec::Renewal("corruption", Subject::TargetMine).Instead("corruption"),
-    spec::Renewal("immolate", Subject::TargetMine).Instead("immolate"),
+    spec::Renewal("corruption on attacker", Subject::Attacker).Instead("corruption on attacker"),
+    spec::Renewal("immolate on attacker", Subject::Attacker), AgonyOnAttackerRow,
+    spec::Renewal("corruption", Subject::TargetMine).When(spec::TargetLacks("seed of corruption", spec::Mine)),
+    spec::Renewal("immolate", Subject::TargetMine),
     spec::Spender("drain soul").When(spec::Trigger("target critical health")), AgonyRow,
     // Soul Fire on Decimation with time left, Incinerate on Molten Core
     spec::Proc("soul fire", "decimation").Instead("decimation"), spec::Proc("incinerate", "molten core"),
