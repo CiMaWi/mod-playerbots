@@ -117,17 +117,15 @@ char const* JoinRefusal(Player const* asker, Player* bot)
     return nullptr;
 }
 
-// Why the asker cannot take members now (null: it can): it leads its purpose's group, or is still alone when the
-// purpose has none
+// Why the asker cannot take members now (null: it can): it is in its purpose's group (a questing group's purpose that
+// reopened may have another leader, WS3b), or is still alone when the purpose has none
 char const* LeadRefusal(Player const* asker, GroupPurposeRules::Purpose const* purpose)
 {
     if (!purpose || !asker || !asker->IsInWorld() || asker->IsBeingTeleported())
         return "the asker is not in the world";
     Group const* group = asker->GetGroup();
-    if (purpose->group
-            ? !group || group->GetGUID().GetCounter() != purpose->group || group->GetLeaderGUID() != asker->GetGUID()
-            : group != nullptr)
-        return "the asker leads no group of its purpose";
+    if (purpose->group ? !group || group->GetGUID().GetCounter() != purpose->group : group != nullptr)
+        return "the asker is in no group of its purpose";
     if (asker->GetMap()->Instanceable())
         return "the asker is in an instance";
     return nullptr;
@@ -241,25 +239,40 @@ std::string AssemblyMgr::Want(Player* asker, WantOrder const& order)
     PLAYERBOT_CHECK_WORLD_THREAD("AssemblyMgr::Want");
     uint32 const now = Now();
     Tuning const tuning = TuningNow();
-    auto const refuse = [asker](int64 code, std::string const& why)
+    auto const refuse = [asker, &order](int64 code, std::string const& why)
     {
-        EventLog::Emit(asker, EventLog::EventType::Assembly, "refused", 0, code);
+        EventLog::Emit(asker, EventLog::EventType::Assembly, "refused", RowId(order.kind, 0), code);
         LOG_INFO("playerbots", "Assembly: {} refused, {}", asker->GetName(), why);
         return why;
     };
 
     if (!sRandomPlayerbotMgr.IsRandomBot(asker))
         return refuse(REFUSED_NOT_RANDOM, "not a random bot");
-    // A grouped bot's purpose starts at Gathering; assembly makes the group at its first take (WS12c)
-    if (asker->GetGroup())
-        return refuse(REFUSED_GROUPED, "the bot is in a group: a request starts alone");
 
     Request request;
     request.asker = asker->GetGUID().GetCounter();
     request.kind = order.kind;
+    request.target = order.target;  // before Begin: the memory of failed requests is by kind and target
     request.deadline = now + (order.seconds ? order.seconds : sPlayerbotAIConfig.Assembly.DeadlineSeconds);
     if (!ParseNeeds(order.needs, request))
         return refuse(REFUSED_INVALID, "unreadable needs");
+
+    // A lone bot's request starts alone: assembly makes the group at its first take (WS12c). A grouped bot asks only
+    // through its questing group's Ready purpose, which reopens as the request and which assembly adds to (WS3b); the
+    // request is the purpose's asker's, which must be online, and the party stays within one group of five
+    GroupPurposeMgr& purposes = GroupPurposeMgr::Instance();
+    bool reopens = false;
+    if (Group const* group = asker->GetGroup())
+    {
+        GroupPurposeRules::Purpose const* questing = purposes.ByGroup(group->GetGUID().GetCounter());
+        if (!questing || questing->state != State::Ready || !GroupPurposeRules::ReopensAs(questing->kind, order.kind) ||
+            !ObjectAccessor::FindConnectedPlayer(PlayerGuid(questing->asker)))
+            return refuse(REFUSED_GROUPED, "the bot is in a group: a request starts alone or from a questing group");
+        if (group->isRaidGroup() || group->GetMembersCount() + request.slots.size() > MAXGROUPSIZE)
+            return refuse(REFUSED_INVALID, "the group has no room for the slots");
+        request.asker = questing->asker;
+        reopens = true;
+    }
     switch (Begin(request, _memory, now, tuning))
     {
         case Start::Ok:
@@ -280,14 +293,19 @@ std::string AssemblyMgr::Want(Player* asker, WantOrder const& order)
     set.target = request.target;
     set.needs = FormatNeeds(request);
     set.step = static_cast<uint8>(request.step);
-    std::string const busy = GroupPurposeMgr::Instance().Set(asker, set);
+    std::string busy;
+    if (!reopens)
+        busy = purposes.Set(asker, set);
+    else if (!purposes.Reopen(request.asker, set))
+        busy = "the questing purpose did not reopen";
     if (!busy.empty())
         return refuse(REFUSED_PURPOSE, busy);
 
     _desk.Add(request, now);
     Emit(request, "asked", static_cast<uint32>(request.slots.size()), set.seconds);
-    LOG_INFO("playerbots", "Assembly: {} asked {} target {}, {}, {} s", asker->GetName(), KindWord(request.kind),
-             request.target, set.needs, set.seconds);
+    LOG_INFO("playerbots", "Assembly: {} asked {} target {}, {}, {} s{}", asker->GetName(), KindWord(request.kind),
+             request.target, set.needs, set.seconds,
+             reopens ? " for its questing group, asker " + NameOf(request.asker) : std::string());
     // The first step's offers now, or a hold until the who snapshot lists the asker
     Process(request.asker, now, tuning);
     return "";
@@ -331,6 +349,7 @@ void AssemblyMgr::Process(uint32 asker, uint32 now, Tuning const& tuning)
         void Close(uint32 who, EndReason reason, Step step) { mgr.Close(who, reason, step); }
         std::vector<uint32> Present(Request const& gathering) { return mgr.AtMeetingPlace(gathering); }
         void Ready(uint32 who) { mgr.Ready(who); }
+        void HandOver(uint32 who) { mgr.HandOver(who); }
     } hooks{*this, now, tuning};
     LookAt(_desk, asker, now, tuning, HOLD_SECONDS, hooks);
 }
@@ -437,6 +456,28 @@ void AssemblyMgr::OnPurposeEnded(uint32 asker, EndReason reason, uint8 step)
     Emit(*ended, "end", static_cast<uint32>(ended->step), GroupPurposeRules::EndCode(reason, step));
     LOG_INFO("playerbots", "Assembly: the request of {} ended {} (step {})", NameOf(asker), EndWord(reason),
              StepWord(ended->step));
+}
+
+void AssemblyMgr::HandOver(uint32 asker)
+{
+    PLAYERBOT_CHECK_WORLD_THREAD("AssemblyMgr::HandOver");
+    Withdraw(asker);
+    _resume.erase(asker);
+    std::optional<Request> const handed = _desk.HandOver(asker);
+    if (!handed)
+        return;
+
+    // The purpose goes on as its kind's owner's (an elite party as a questing group, WS3b: no deadline); no needs, so
+    // a restart loads no request for it
+    GroupPurposeMgr& purposes = GroupPurposeMgr::Instance();
+    if (!purposes.HandOver(asker, 0))
+        LOG_ERROR("playerbots", "Assembly: the purpose of {} refused the hand-over", NameOf(asker));
+    GroupPurposeRules::Purpose const* purpose = purposes.ByAsker(asker);
+
+    Emit(*handed, "end", 0, HANDED_OVER_CODE);
+    LOG_INFO("playerbots", "Assembly: the request of {} handed its {} purpose over at ready (group {}, now {})",
+             NameOf(asker), KindWord(handed->kind), purpose ? purpose->group : 0,
+             purpose ? KindWord(purpose->kind) : std::string_view("none"));
 }
 
 void AssemblyMgr::SaveStep(Request const& request) const
@@ -741,7 +782,12 @@ void AssemblyMgr::Ready(uint32 asker)
     // The exit's evidence: every member's yards from the meeting place, all within MEET_YARDS
     LOG_INFO("playerbots", "Assembly: the party of {} is at the meeting place (within {:.0f} yd): {}", NameOf(asker),
              MEET_YARDS, _gatherYards);
-    GroupPurposeMgr::Instance().Move(asker, State::Ready);
+    GroupPurposeMgr& purposes = GroupPurposeMgr::Instance();
+    // Ready through a step's end (LookAt's Advance) finds the purpose still assembling: it gathers first
+    GroupPurposeRules::Purpose const* purpose = purposes.ByAsker(asker);
+    if (purpose && purpose->state == State::Assembling)
+        purposes.Move(asker, State::Gathering);
+    purposes.Move(asker, State::Ready);
 }
 
 void AssemblyMgr::PublishInbox()
@@ -766,14 +812,15 @@ std::shared_ptr<AssemblyMgr::Inbox const> AssemblyMgr::CurrentInbox() const
 
 void AssemblyMgr::Emit(Request const& request, char const* source, uint32 id, int64 amount) const
 {
-    // The asker's row: on its map when online, else without a place
+    // The asker's row: on its map when online, else without a place; the request's kind above the id
+    uint32 const rowId = RowId(request.kind, id);
     if (Player* asker = ObjectAccessor::FindConnectedPlayer(PlayerGuid(request.asker)))
     {
-        EventLog::Emit(asker, EventLog::EventType::Assembly, source, id, amount);
+        EventLog::Emit(asker, EventLog::EventType::Assembly, source, rowId, amount);
         return;
     }
 
-    EventLog::EmitAt(request.asker, WorldLogFormat::Place{}, EventLog::EventType::Assembly, source, id, amount);
+    EventLog::EmitAt(request.asker, WorldLogFormat::Place{}, EventLog::EventType::Assembly, source, rowId, amount);
 }
 
 bool AssemblyMgr::Holds() const

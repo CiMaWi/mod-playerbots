@@ -1638,8 +1638,13 @@ Playerbots.Friends.FadeSeconds = 1209600
 # failed; its asker does not ask for the same kind and target again for MemorySeconds (kept in memory only). The step
 # seconds are 1..3600 (CitySeconds 1..7200, from the asker's arrival in the capital; the deadline bounds its walk),
 # the deadline when the console names none and the memory 1..604800.
-# Console: .playerbots assembly want <bot> <kind> <slots> <steps> <map> <x> <y> <z> [<seconds>] (GM; slots as
-# <role><min>-<max>,.. with roles a t h d, steps as digits 12345) | assembly list (any player).
+# A meet ends done when all stand at the meeting place (ready). An elite request (groups and guilds WS3b; target: the
+# quest) goes on there: the request is handed over and the party quests on as a questing group; a grouped bot asks
+# only from its questing group, whose purpose assembles the slots into the group and quests on after the request,
+# however it ends.
+# Console: .playerbots assembly want <bot> <kind> <slots> <steps> <map> <x> <y> <z> [<seconds> [<target>]] (GM;
+# kinds meet, elite; slots as <role><min>-<max>,.. with roles a t h d, steps as digits 12345) | assembly list (any
+# player).
 #
 Playerbots.Assembly.FriendsSeconds = 20
 Playerbots.Assembly.GuildSeconds = 20

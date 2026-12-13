@@ -656,6 +656,21 @@ inline void ReadyIfAllThere(Request& request)
         End(request, EndReason::Done);
 }
 
+// A request at Ready whose kind goes on (a dungeon, dungeons WD5c; an elite request as questing, WS3b): assembly's
+// part is done and the purpose is the kind's owner's. The desk drops it without an end (Desk::HandOver): no purpose
+// end, nothing remembered
+inline bool HandsOver(Request const& request)
+{
+    return request.state == State::Ready && !GroupPurposeRules::EndsAtReady(request.kind);
+}
+
+// The `Assembly end` row's amount of a request handed over, beside the purpose end codes 1..5 an ended one gives
+constexpr int64_t HANDED_OVER_CODE = 6;
+
+// The id of an `Assembly` row: the row's own id (a step, the slots) with the request's kind above it, so a meet's
+// rows keep their ids
+inline uint32_t RowId(Kind kind, uint32_t id) { return id + 256 * static_cast<uint32_t>(kind); }
+
 struct Change
 {
     std::vector<uint32_t> taken;       // new members: the world thread adds each to the group (none once it ended)

@@ -24,15 +24,18 @@
 // keeps (one per asker, one per group id); the selftest group-purpose-selftest.cpp compiles it.
 namespace GroupPurposeRules
 {
-// Append only: the number is stored (playerbots_group_purpose.kind). Later plans add Dungeon, EliteQuest, Raid,
-// GuildEvent
+// Append only: the number is stored (playerbots_group_purpose.kind). 2 is the dungeons plan's Dungeon, not on this
+// branch yet: its word stays empty, so no console line names it and no stored row of it is admitted. Later plans add
+// Raid, GuildEvent
 enum class Kind : uint8_t
 {
-    Meet = 0,     // be at a place together; ends when all are there
-    Questing = 1  // quest together (WS13a, plan section 3.9): a party, at Ready at once, no deadline; done at fewer
-                  // than two members
+    Meet = 0,        // be at a place together; ends when all are there
+    Questing = 1,    // quest together (WS13a, plan section 3.9): a party, at Ready at once, no deadline; done at fewer
+                     // than two members
+    EliteQuest = 3,  // recruit what an elite quest lacks (WS3b, section 3.9 point 8): a lone bot's request, or its
+                     // questing group's purpose reopened; goes on as Questing at Ready
 };
-constexpr std::array<std::string_view, 2> KIND_WORDS = {"meet", "questing"};
+constexpr std::array<std::string_view, 4> KIND_WORDS = {"meet", "questing", "", "elite"};
 
 // Stored as the number (playerbots_group_purpose.state)
 enum class State : uint8_t
@@ -99,7 +102,7 @@ inline std::optional<T> ParseWord(std::array<std::string_view, N> const& words, 
 
 inline std::optional<Kind> ParseKind(std::string_view word) { return ParseWord<Kind>(KIND_WORDS, word); }
 inline std::optional<State> ParseState(std::string_view word) { return ParseWord<State>(STATE_WORDS, word); }
-inline bool ValidKind(uint8_t value) { return value < KIND_WORDS.size(); }
+inline bool ValidKind(uint8_t value) { return value < KIND_WORDS.size() && !KIND_WORDS[value].empty(); }
 
 // The legal moves: forward one state, Gathering back to Assembling (a member cannot come, its slot is sought again),
 // or to Ended from any live state; Ended has none
@@ -122,6 +125,15 @@ inline bool IsLegalMove(State from, State to)
 
 // The kind's owner takes over at Ready; a Meet is done there
 inline bool EndsAtReady(Kind kind) { return kind == Kind::Meet; }
+// The kind a purpose goes on as once assembly hands it over at Ready (WS3b): an elite request's party quests on; the
+// others keep theirs
+inline Kind AfterReady(Kind kind) { return kind == Kind::EliteQuest ? Kind::Questing : kind; }
+// A questing group's purpose, or an elite request that quests on after it: its group is the questing board's and
+// outlives the request
+inline bool QuestingParty(Kind kind) { return AfterReady(kind) == Kind::Questing; }
+// A Ready purpose of `from` may take a request of `to` (WS3b): a questing group asks for an elite quest's helpers
+// through its own purpose, which assembles again and comes back at Ready
+inline bool ReopensAs(Kind from, Kind to) { return from == Kind::Questing && to != from && AfterReady(to) == from; }
 
 // A kind with assembly seeks and gathers its members; one without (Questing) is set for a party that exists, at Ready
 // at once: its owner takes over from the start
@@ -218,6 +230,66 @@ public:
 
         it->second.state = to;
         return true;
+    }
+
+    // A questing group asks for what an elite quest lacks (WS3b): its Ready purpose takes the request's kind, meeting
+    // place, target, deadline, needs and step and assembles again; its asker and group stay. False when the asker
+    // has none, it is not Ready, the kinds do not reopen (ReopensAs) or the deadline does not fit the new kind
+    bool Reopen(uint32_t asker, Purpose const& request, uint32_t now)
+    {
+        auto const it = _byAsker.find(asker);
+        if (it == _byAsker.end() || it->second.state != State::Ready || !ReopensAs(it->second.kind, request.kind) ||
+            (HasDeadline(request.kind) ? request.deadline <= now : request.deadline != 0))
+            return false;
+
+        Purpose& reopened = it->second;
+        reopened.kind = request.kind;
+        reopened.map = request.map;
+        reopened.x = request.x;
+        reopened.y = request.y;
+        reopened.z = request.z;
+        reopened.target = request.target;
+        reopened.deadline = request.deadline;
+        reopened.needs = request.needs;
+        reopened.step = request.step;
+        reopened.state = State::Assembling;
+        return true;
+    }
+
+    // Assembly hands a Ready purpose of a kind that goes on to the kind's owner (dungeons WD5c, WS3b): it takes the
+    // kind it goes on as (AfterReady), its needs and step are cleared, so a restart loads no request for it, and its
+    // deadline becomes the owner's (0 for a kind without one). False when the asker has none, it is not Ready, its
+    // kind ends at Ready or has no assembly (nothing to hand over), the deadline does not fit, or the next kind has
+    // no assembly and the purpose no group
+    bool HandOver(uint32_t asker, uint32_t deadline, uint32_t now)
+    {
+        auto const it = _byAsker.find(asker);
+        if (it == _byAsker.end() || it->second.state != State::Ready || EndsAtReady(it->second.kind) ||
+            !Assembles(it->second.kind))
+            return false;
+        Kind const next = AfterReady(it->second.kind);
+        if ((HasDeadline(next) ? deadline <= now : deadline != 0) || (!Assembles(next) && !it->second.group))
+            return false;
+
+        it->second.kind = next;
+        it->second.needs.clear();
+        it->second.step = 0;
+        it->second.deadline = deadline;
+        return true;
+    }
+
+    // An elite request that ended before Ready while its purpose holds a group (WS3b): the party goes on as it would
+    // at Ready (Questing, no needs, no deadline); the request's end is assembly's. False when the asker has none, its
+    // kind does not change at Ready into one without assembly, or it holds no group
+    bool Return(uint32_t asker)
+    {
+        auto const it = _byAsker.find(asker);
+        if (it == _byAsker.end() || !it->second.group || EndsAtReady(it->second.kind) ||
+            AfterReady(it->second.kind) == it->second.kind || Assembles(AfterReady(it->second.kind)))
+            return false;
+
+        it->second.state = State::Ready;
+        return HandOver(asker, 0, 0);
     }
 
     // Assembly found the group of a group-0 purpose; refused when the group has one or the purpose a group already

@@ -28,7 +28,7 @@
 //   lets the memory remember a failed one; a second Finish of the same asker finds nothing.
 namespace AssemblyRules
 {
-// The console's want after the bot's name: <kind> <slots> <steps> <map> <x> <y> <z> [<seconds>]
+// The console's want after the bot's name: <kind> <slots> <steps> <map> <x> <y> <z> [<seconds> [<target>]]
 struct WantOrder
 {
     Kind kind = Kind::Meet;
@@ -38,14 +38,15 @@ struct WantOrder
     float y = 0.0f;
     float z = 0.0f;
     uint32_t seconds = 0;  // 0: the family's default deadline
+    uint32_t target = 0;   // the kind's target (an elite request's quest id); 0: none
 };
 
 // Empty on success, else what is wrong
 inline std::string ParseWant(std::string_view text, WantOrder& order)
 {
     std::vector<std::string_view> const words = GroupPurposeRules::Words(text);
-    if (words.size() < 7 || words.size() > 8)
-        return "wants <kind> <slots> <steps> <map> <x> <y> <z> [<seconds>]";
+    if (words.size() < 7 || words.size() > 9)
+        return "wants <kind> <slots> <steps> <map> <x> <y> <z> [<seconds> [<target>]]";
 
     std::optional<Kind> const kind = GroupPurposeRules::ParseKind(words[0]);
     if (!kind)
@@ -63,9 +64,12 @@ inline std::string ParseWant(std::string_view text, WantOrder& order)
         return "map and place must be numbers";
 
     order.seconds = 0;
-    if (words.size() == 8 && (!GroupPurposeRules::ParseUint(words[7], order.seconds) || !order.seconds ||
+    if (words.size() >= 8 && (!GroupPurposeRules::ParseUint(words[7], order.seconds) || !order.seconds ||
                               order.seconds > GroupPurposeRules::MAX_DEADLINE_SECONDS))
         return "seconds must be 1 to " + std::to_string(GroupPurposeRules::MAX_DEADLINE_SECONDS);
+    order.target = 0;
+    if (words.size() == 9 && !GroupPurposeRules::ParseUint(words[8], order.target))
+        return "target must be a number";
 
     order.kind = *kind;
     order.needs = needs;
@@ -152,6 +156,19 @@ public:
         return ended;
     }
 
+    // A request handed over at Ready (HandsOver, dungeons WD5c, WS3b): out of the desk without an end and not
+    // remembered; its purpose goes on. Nothing when the asker has none or its request does not hand over
+    std::optional<Request> HandOver(uint32_t asker)
+    {
+        auto const it = _byAsker.find(asker);
+        if (it == _byAsker.end() || !HandsOver(it->second.request))
+            return std::nullopt;
+
+        Request handed = std::move(it->second.request);
+        _byAsker.erase(it);
+        return handed;
+    }
+
     size_t Size() const { return _byAsker.size(); }
     // Heap entries, stale ones included
     size_t Entries() const { return _heap.size(); }
@@ -226,8 +243,9 @@ private:
 // Withdraw(asker) the ended step's offers out; StepStarted(request) a new step to save; Close(asker, reason, step) a
 // request the rules ended, which must reach Desk::Finish (the request is gone after it); Present(request) the asker and
 // members within the meeting radius now (a Gathering request, every GATHER_LOOK_SECONDS); Ready(asker) all stood there:
-// the purpose moves to Ready (a meet ends Done there, and its end finishes the request). Every way out schedules the
-// request again or ends it
+// the purpose moves to Ready (a meet ends Done there, and its end finishes the request); HandOver(asker) a request at
+// Ready whose kind goes on (HandsOver, dungeons WD5c, WS3b), which must reach Desk::HandOver: the purpose lives on
+// without it. Every way out schedules the request again, ends it or hands it over
 template <typename Hooks>
 void LookAt(Desk& desk, uint32_t asker, uint32_t now, Tuning const& tuning, uint32_t holdSeconds, Hooks& hooks)
 {
@@ -246,6 +264,11 @@ void LookAt(Desk& desk, uint32_t asker, uint32_t now, Tuning const& tuning, uint
                 request = desk.Find(asker);
                 if (!request)
                     return;
+                if (HandsOver(*request))
+                {
+                    hooks.HandOver(asker);
+                    return;
+                }
                 if (!Live(*request))
                 {
                     hooks.Close(asker, request->reason, request->step);
@@ -276,6 +299,15 @@ void LookAt(Desk& desk, uint32_t asker, uint32_t now, Tuning const& tuning, uint
 
         uint32_t const serial = request->serial;
         Change const change = Advance(*request, now, tuning);
+        if (HandsOver(*request))
+        {
+            // Ready through Advance: its step placed nobody (a slot it fills is not arrived yet) and everyone stood
+            // there. The purpose moves to Ready as at a look, then the request is handed over
+            hooks.Ready(asker);
+            if (desk.Find(asker))
+                hooks.HandOver(asker);
+            return;
+        }
         if (!Live(*request))
         {
             hooks.Close(asker, request->reason, request->step);

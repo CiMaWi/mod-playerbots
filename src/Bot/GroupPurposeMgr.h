@@ -82,6 +82,13 @@ public:
     // World thread (WS12b): assembly's needs and current step of a live purpose, saved asynchronously; not in the
     // published view (no publish). False when the asker has none
     bool SetNeeds(uint32 asker, std::string const& needs, uint8 step);
+    // World thread (dungeons WD5c, WS3b): assembly hands over a Ready purpose of a kind that goes on (Book::HandOver):
+    // it takes the kind it goes on as, its needs and step are cleared, its deadline is now + seconds (0: none, for a
+    // kind without one); saved and published. False when the book refuses it
+    bool HandOver(uint32 asker, uint32 seconds);
+    // World thread (WS3b): a questing group asks for an elite quest's helpers: its Ready purpose reopens as the
+    // order's request (Book::Reopen); saved, published, `Purpose assembling`. False when the book refuses it
+    bool Reopen(uint32 asker, GroupPurposeRules::SetOrder const& order);
     // World thread (WS12c): the group assembly made at a lone asker's first take, with the needs that hold its first
     // members; saved in one write, published, `Purpose grouped`. False when the asker has no purpose, the purpose a
     // group, or the group a purpose
@@ -147,6 +154,9 @@ private:
     void Publish();
     void Emit(GroupPurposeRules::Purpose const& purpose, char const* source, int64 amount) const;
     bool EndPurpose(uint32 asker, GroupPurposeRules::EndReason reason, uint8 step, bool release);
+    // WS3b: an elite request's purpose that holds a living group quests on instead of ending (Book::Return); the
+    // request ends with the reason. False when it does not apply
+    bool QuestOn(uint32 asker, GroupPurposeRules::EndReason reason, uint8 step);
     // WS13c: the asker left its questing group while two members or more stay: the purpose passes to the group's
     // leader (the core's pick after the leave), saved and published, so the one who left is free
     void Reseat(uint32 group, uint32 asker);

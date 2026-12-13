@@ -116,7 +116,7 @@ constexpr uint32 STATE_PURPOSE_BIT = 1u << 26;    // the bot serves a live group
 constexpr uint32 STATE_PURPOSE_STATE_SHIFT = 27;  // its state, bits 27-28
 constexpr uint32 STATE_PURPOSE_STATE_MASK = 3;
 constexpr uint32 STATE_PURPOSE_ASKED_BIT = 1u << 29;  // the bot asked for it
-constexpr uint32 STATE_PURPOSE_KIND_BIT = 1u << 30;   // its kind's low bit
+constexpr uint32 STATE_PURPOSE_KIND_BIT = 1u << 30;   // its kind's members play free (Questing, WS3b)
 constexpr uint32 STATE_SCOPE_BIT = 1u << 31;          // in Planner::BotState::stateKey: the bot keeps its possessions
 constexpr double NANOS_PER_MICRO = 1000.0;
 static_assert(SNAPSHOT_SKILLS ==
@@ -202,7 +202,7 @@ uint32 PurposeKey(Planner::BotState& state, Player* bot)
         state.purposeBits =
             STATE_PURPOSE_BIT |
             ((static_cast<uint32>(purpose->state) & STATE_PURPOSE_STATE_MASK) << STATE_PURPOSE_STATE_SHIFT) |
-            ((static_cast<uint32>(purpose->kind) & 1u) ? STATE_PURPOSE_KIND_BIT : 0) |
+            (GroupPurposeRules::MembersPlayFree(purpose->kind) ? STATE_PURPOSE_KIND_BIT : 0) |
             (purpose->asker == bot->GetGUID().GetCounter() ? STATE_PURPOSE_ASKED_BIT : 0);
     }
     return state.purposeBits;

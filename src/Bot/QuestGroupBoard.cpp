@@ -241,6 +241,15 @@ std::vector<uint64> OnlineRoster(Group* group)
     return roster;
 }
 
+// A member's group mapping goes only while it still names this group: one that joined another group meanwhile keeps
+// the newer one
+void EraseMapping(std::unordered_map<uint64, uint32>& memberGroup, uint64 member, uint32 group)
+{
+    auto const mapped = memberGroup.find(member);
+    if (mapped != memberGroup.end() && mapped->second == group)
+        memberGroup.erase(mapped);
+}
+
 char const* TriggerWord(QuestGroupBoard::Trigger trigger)
 {
     return trigger == QuestGroupBoard::Trigger::Friend ? "friend" : "tap";
@@ -534,11 +543,12 @@ QuestGroupBoard::Share QuestGroupBoard::Write(uint32 group, uint64 member, std::
         if (!entry.token || entry.roster != roster)
         {
             // A new roster: the members gone leave, the plan goes; a job out keeps its flag until it answers (never two
-            // at once) and publishes nothing (its token)
+            // at once) and publishes nothing (its token). A member gone keeps its mapping when it already belongs to
+            // another group
             for (auto it = entry.members.begin(); it != entry.members.end();)
                 if (std::find(roster.begin(), roster.end(), it->first) == roster.end())
                 {
-                    _state->memberGroup.erase(it->first);
+                    EraseMapping(_state->memberGroup, it->first, group);
                     it = entry.members.erase(it);
                 }
                 else
@@ -998,7 +1008,7 @@ void QuestGroupBoard::Forget(uint32 group, uint32 code)
             return;
         roster = it->second.roster;
         for (auto const& [guid, member] : it->second.members)
-            _state->memberGroup.erase(guid);
+            EraseMapping(_state->memberGroup, guid, group);
         _state->groups.erase(it);
         _members.store(static_cast<uint32>(_state->memberGroup.size()), std::memory_order_relaxed);
         std::erase_if(_state->pendingShares,
