@@ -4737,7 +4737,7 @@ void CheckShortcuts()
     Check(!TravelLegs::AskLeave(joinWalk, beside, nodeAt, linkYards, held), "join: the goal 380 yd away is no leave");
 
     // Join onto the goal's node (pathing PA115e): the leg ends on node 2, so that join's walk is the goal walk, bounded
-    // as it is (GoTo::ApproachBound, here 100): its way of 120 within the route's 138.3 is too long, node 1 is taken
+    // as it is (GoTo::ApproachBound, 100 given here): its way of 120 within the route's 138.3 is too long, node 1 wins
     Trip ontoGoal;
     ontoGoal.legs = {MakeLeg(LegType::Walk, beside, road[2], {0, 1, 2}, 40.0f)};
     TravelLegs::StartLeg(ontoGoal, 0, 1000, nodeAt);
