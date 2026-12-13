@@ -319,6 +319,7 @@
         {
             "file": "dungeon-catalog-selftest.cpp",
             "includes": [
+                "src/Ai/Awareness",
                 "src/Ai/World/Rpg",
                 "src/Bot",
                 "src/Mgr/Travel"

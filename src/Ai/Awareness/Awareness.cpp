@@ -29,6 +29,7 @@
 #include "DBCStores.h"
 #include "DangerFold.h"
 #include "DatabaseEnv.h"
+#include "DungeonCatalog.h"
 #include "EventLog.h"
 #include "EventLogFormat.h"
 #include "EventWanted.h"
@@ -4054,9 +4055,11 @@ void JudgeTripWay(PlayerbotAI* botAI)
     std::uint8_t const level = static_cast<std::uint8_t>(std::min<std::uint32_t>(bot->GetLevel(), 255));
     DangerRules::DangerPart const part =
         WayOf(trip->trip.legs, trip->trip.legs.front().from, goal, bot->GetTeamId(), level);
-    // Spared: a GM's order (`route go` names its place) and the leaving's walk out (§4.5: out of deadly ground the
-    // search's price gives the least deadly way)
-    DangerRules::WayVerdict const verdict = DangerRules::JudgeWay(part, !trip->place.empty() || LeaveWalks(botAI));
+    // Spared: a GM's order (`route go` names its place), the leaving's walk out (§4.5: out of deadly ground the
+    // search's price gives the least deadly way) and a gathered dungeon party's walk in (dungeons WD8a)
+    bool const spared =
+        !trip->place.empty() || LeaveWalks(botAI) || (DangerRules::Refuses(part) && DungeonCatalog::PartyWalksIn(bot));
+    DangerRules::WayVerdict const verdict = DangerRules::JudgeWay(part, spared);
     char const* const choice = DangerRules::WayChoice(verdict);
     if (!choice)
         return;

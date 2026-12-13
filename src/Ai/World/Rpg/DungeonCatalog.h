@@ -14,6 +14,7 @@
 #include "DungeonCatalogRules.h"
 
 class ChatHandler;
+class Player;
 
 // The dungeon catalogue (dungeons WD5b; rules in DungeonCatalogRules.h). Built on the world thread: the table rows,
 // the finder's facts and the entrance triggers at startup, the provisions places once the planner's indexes are built.
@@ -24,6 +25,7 @@ struct Catalogue
 {
     std::vector<Entry> entries;  // by band, then id
     bool provisionsResolved = false;
+    bool gatheringResolved = false;
 
     Entry const* Find(std::uint32_t id) const
     {
@@ -36,11 +38,16 @@ struct Catalogue
 
 // World thread, once at startup after the planner's indexes started: one query, then publish
 void Load();
-// World thread, every world update: returns at once until the planner's and upkeep indexes are built, then resolves
-// the provisions places once and publishes again; afterwards one bool
+// World thread, every world update: resolves the provisions places once the planner's and upkeep indexes are built,
+// and the gathering places (WD8a) once the travel graph is; each publishes again; afterwards two bools
 void TryResolve();
 // Any thread: the published catalogue (null before Load); a reader keeps its copy alive
 std::shared_ptr<Catalogue const> Current();
+
+// The bot's own thread (dungeons WD8a, WD.22): the bot is a member of a set-out dungeon party on its way in
+// (GroupPurposeMgr::GoesIn) and its entrance's outside point is not deadly for the gathered party at the bot's level;
+// awareness then walks it in by the least deadly way instead of refusing the way
+bool PartyWalksIn(Player const* bot);
 
 // `playerbots dungeon catalogue [<id>|<wing>]` (read only)
 bool HandleCatalogueCommand(ChatHandler* handler, char const* args);

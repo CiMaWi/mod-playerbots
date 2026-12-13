@@ -26,10 +26,16 @@
 //   walks or has the finder.
 // - The provisions place per faction (WD.26): the vendor of food payable in gold, open to every reputation, for the
 //   band's lowest level, of the faction's side or neutral, nearest the outside position and within the bound.
+// - The gathering place per faction (WD8a, WD.22): the candidate nearest the outside position, within its bound, whose
+//   ground does not refuse a lone bot of the band's top level; the outside position itself is a candidate.
 namespace DungeonCatalog
 {
 // WD.26's bound: straight yards from the entrance's outside position to the vendor
 constexpr float PROVISIONS_BOUND = 600.0f;
+// WD8a's bound: planar yards from the entrance's outside position to the gathering place
+constexpr float GATHERING_BOUND = 200.0f;
+// The party a gathering place is read for: a five-player dungeon's
+constexpr std::uint8_t PARTY_MEMBERS = 5;
 
 // The dungeon finder's ids of a Classic five-player dungeon (LFGDungeons.dbc)
 constexpr std::uint32_t FINDER_TYPE_DUNGEON = 1;
@@ -152,6 +158,54 @@ inline bool WithinBound(float distance)
     return std::isfinite(distance) && distance >= 0.0f && distance <= PROVISIONS_BOUND;
 }
 
+// A place on a map: a request's meeting place, a gathering place's candidate
+struct Meeting
+{
+    std::uint32_t mapId = 0;
+    float x = 0.0f;
+    float y = 0.0f;
+    float z = 0.0f;
+};
+
+// One faction's gathering place (WD8a): none when every candidate within the bound is refused
+struct Gathering
+{
+    bool found = false;
+    Meeting place;
+    float distance = 0.0f;      // planar yards from the outside position
+    std::uint32_t read = 0;     // the candidates within the bound on its map, the outside position among them
+    std::uint32_t refused = 0;  // of those, the ones the predicate refused
+};
+
+// The gathering place among the outside position (distance 0, so a clear one stays the place) and the candidates:
+// the nearest within the bound that `refused` (bool(Meeting const&)) does not refuse; a tie keeps the earlier
+template <typename Refused>
+Gathering GatheringOf(Meeting const& outside, std::vector<Meeting> const& candidates, Refused refused)
+{
+    Gathering gathering;
+    auto const consider = [&](Meeting const& point)
+    {
+        float const distance = std::hypot(point.x - outside.x, point.y - outside.y);
+        if (point.mapId != outside.mapId || !std::isfinite(distance) || distance > GATHERING_BOUND)
+            return;
+        ++gathering.read;
+        if (refused(point))
+        {
+            ++gathering.refused;
+            return;
+        }
+        if (gathering.found && distance >= gathering.distance)
+            return;
+        gathering.found = true;
+        gathering.place = point;
+        gathering.distance = distance;
+    };
+    consider(outside);
+    for (Meeting const& candidate : candidates)
+        consider(candidate);
+    return gathering;
+}
+
 // One faction's provisions place: none when no vendor qualifies within the bound
 struct Provisions
 {
@@ -183,6 +237,7 @@ struct Entry
     float insideY = 0.0f;
     float insideZ = 0.0f;
     std::array<Provisions, TEAMS> provisions{};
+    std::array<Gathering, TEAMS> gathering{};
 
     Reach ReachOf(Team team) const
     {
@@ -226,22 +281,19 @@ inline DungeonWish::Dungeon ToWish(Entry const& entry, Team team, bool tierOpen,
     return dungeon;
 }
 
-// A request's meeting place (dungeons WD5e, WD.26): the faction's provisions place, else the entrance's outside point
-// (no gathering place before WD8a)
-struct Meeting
-{
-    std::uint32_t mapId = 0;
-    float x = 0.0f;
-    float y = 0.0f;
-    float z = 0.0f;
-};
+inline Meeting OutsideOf(Entry const& entry) { return {entry.outsideMapId, entry.x, entry.y, entry.z}; }
 
+// A request's meeting place (dungeons WD5e, WD.26, WD8a): the faction's provisions place, else its gathering place,
+// else the entrance's outside point
 inline Meeting MeetingOf(Entry const& entry, Team team)
 {
     Provisions const& provisions = entry.provisions[static_cast<std::size_t>(team)];
     if (provisions.found)
         return {provisions.mapId, provisions.x, provisions.y, provisions.z};
-    return {entry.outsideMapId, entry.x, entry.y, entry.z};
+    Gathering const& gathering = entry.gathering[static_cast<std::size_t>(team)];
+    if (gathering.found)
+        return gathering.place;
+    return OutsideOf(entry);
 }
 
 // Dungeons WD6c (WD.15): a row the faction reaches by the finder meets in its capital nearest to the asker (`from`):

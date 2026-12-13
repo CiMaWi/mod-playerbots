@@ -14,6 +14,13 @@
 // 3. no provisions place beyond the bound, of the other side, or whose food needs reputation, currency or a level
 //    above the band's lowest; and the nearest such vendor within the bound is never missed;
 // 4. the wish's facts carry the entry's map, band, offer and figures; the finder only for the finder's reach.
+// Dungeons WD8a (the gathering place; "refused" = the ground is deadly for a healthy lone bot of the faction at the
+// band's top level):
+// 5a. a found gathering place is never refused;
+// 5b. it lies on the outside point's map within the bound, and no accepted candidate lies nearer;
+// 5c. the outside point is a candidate at distance 0: a not-refused entrance gathers where it did before;
+// 5d. no candidate within the bound accepted: not found, and the meeting stays the outside point;
+// 5e. deadliness falls with level and with the party's members, and no party turns guard ground non-deadly.
 
 #include <cmath>
 #include <cstdint>
@@ -24,6 +31,7 @@
 #include <string>
 #include <vector>
 
+#include "DangerRules.h"
 #include "DungeonCatalogRules.h"
 #include "DungeonWishRules.h"
 
@@ -124,6 +132,71 @@ std::optional<Vendor> PickByRules(std::vector<Vendor> const& vendors, Team team,
             best = vendor;
     }
     return best;
+}
+
+// Invariant 5: the gathering place's model, written apart from GatheringOf
+float Planar(Meeting const& a, Meeting const& b) { return std::hypot(a.x - b.x, a.y - b.y); }
+
+bool SamePoint(Meeting const& a, Meeting const& b)
+{
+    return a.mapId == b.mapId && a.x == b.x && a.y == b.y && a.z == b.z;
+}
+
+// The nearest accepted yards among the outside point and the candidates, none when nothing within the bound is
+template <typename Refused>
+std::optional<float> NearestAccepted(Meeting const& outside, std::vector<Meeting> const& candidates, Refused refused)
+{
+    std::vector<Meeting> all{outside};
+    all.insert(all.end(), candidates.begin(), candidates.end());
+    std::optional<float> best;
+    for (Meeting const& point : all)
+    {
+        float const yards = Planar(outside, point);
+        if (point.mapId != outside.mapId || !FiniteNonNegative(yards) || yards > GATHERING_BOUND || refused(point))
+            continue;
+        if (!best || yards < *best)
+            best = yards;
+    }
+    return best;
+}
+
+template <typename Refused>
+void CheckGathering(Meeting const& outside, std::vector<Meeting> const& candidates, Refused refused,
+                    std::string const& where)
+{
+    Gathering const gathering = GatheringOf(outside, candidates, refused);
+    std::optional<float> const best = NearestAccepted(outside, candidates, refused);
+    Check(!gathering.found || !refused(gathering.place), "invariant 5a: the place is never refused" + where);
+    Check(!gathering.found ||
+              (gathering.place.mapId == outside.mapId && Planar(outside, gathering.place) <= GATHERING_BOUND + 0.01f &&
+               std::fabs(gathering.distance - Planar(outside, gathering.place)) < 0.01f),
+          "invariant 5b: the place lies within the bound" + where);
+    Check(gathering.found == best.has_value() && (!best || std::fabs(gathering.distance - *best) < 0.01f),
+          "invariant 5b/5d: the nearest accepted, none nearer, none missed" + where);
+    Check(refused(outside) || (gathering.found && gathering.distance == 0.0f && SamePoint(gathering.place, outside)),
+          "invariant 5c: a not-refused outside point is the place" + where);
+
+    Entry entry;
+    entry.outsideMapId = outside.mapId;
+    entry.x = outside.x;
+    entry.y = outside.y;
+    entry.z = outside.z;
+    entry.gathering[static_cast<std::size_t>(Team::Horde)] = gathering;
+    Meeting const meeting = MeetingOf(entry, Team::Horde);
+    Check(SamePoint(meeting, gathering.found ? gathering.place : outside),
+          "invariant 5d: the meeting is the place, else the outside point" + where);
+    Check(SamePoint(MeetingOf(entry, Team::Alliance), outside),
+          "the other faction's unresolved place is its own" + where);
+}
+
+int DangerOf(DangerRules::Ground ground) { return static_cast<int>(ground); }
+
+DangerRules::CellFacts OneRank(AwarenessRules::Rank rank, std::uint8_t level)
+{
+    DangerRules::CellFacts facts;
+    facts.level[static_cast<std::size_t>(rank)] = level;
+    facts.count[static_cast<std::size_t>(rank)] = 1;
+    return facts;
 }
 
 // ---- Table cases ----
@@ -302,6 +375,82 @@ void Wish()
     Check(entry.outsideMapId == 1 && entry.x == 1811.0f, "the entry keeps the outside position");
 }
 
+// Dungeons WD8a: the gathering place and the party condition
+void GatheringTable()
+{
+    Meeting const outside{1, 100.0f, 100.0f, 0.0f};
+    // A candidate's z names it; z 0 is the outside point
+    auto const refusing = [](std::vector<float> zs)
+    {
+        return [zs](Meeting const& point)
+        {
+            for (float const z : zs)
+                if (point.z == z)
+                    return true;
+            return false;
+        };
+    };
+    std::vector<Meeting> const candidates = {{1, 150.0f, 100.0f, 1.0f},
+                                             {1, 180.0f, 100.0f, 2.0f},
+                                             {1, 100.0f, 300.0f, 3.0f},
+                                             {0, 101.0f, 100.0f, 4.0f},
+                                             {1, 350.0f, 100.0f, 5.0f}};
+
+    Gathering const clear = GatheringOf(outside, candidates, refusing({}));
+    Check(clear.found && clear.distance == 0.0f && SamePoint(clear.place, outside), "a clear entrance gathers there");
+    CheckGathering(outside, candidates, refusing({}), " (clear)");
+
+    Gathering const near = GatheringOf(outside, candidates, refusing({0.0f, 1.0f}));
+    Check(near.found && near.place.z == 2.0f && std::fabs(near.distance - 80.0f) < 0.01f,
+          "a refused entrance gathers at the nearest clear candidate, not one on another map");
+    Check(near.read == 4 && near.refused == 2, "the counts read the candidates within the bound on the map");
+    CheckGathering(outside, candidates, refusing({0.0f, 1.0f}), " (refused entrance)");
+
+    Gathering const beyond = GatheringOf(outside, candidates, refusing({0.0f, 1.0f, 2.0f}));
+    Check(beyond.found && beyond.place.z == 3.0f, "a candidate at the bound is within it");
+    Gathering const none = GatheringOf(outside, candidates, refusing({0.0f, 1.0f, 2.0f, 3.0f}));
+    Check(!none.found && none.read == 4 && none.refused == 4,
+          "all within the bound refused: not found (the far clear one and the other map's do not count)");
+    CheckGathering(outside, candidates, refusing({0.0f, 1.0f, 2.0f, 3.0f}), " (all refused)");
+    Gathering const empty = GatheringOf(outside, {}, refusing({0.0f}));
+    Check(!empty.found && empty.read == 1 && empty.refused == 1, "a refused entrance without candidates: not found");
+
+    // The provisions place still wins over a found gathering place
+    Entry entry;
+    entry.outsideMapId = 1;
+    entry.x = 100.0f;
+    entry.y = 100.0f;
+    std::size_t const horde = static_cast<std::size_t>(Team::Horde);
+    entry.gathering[horde] = near;
+    Check(SamePoint(MeetingOf(entry, Team::Horde), near.place), "without provisions the party meets at the place");
+    entry.provisions[horde].found = true;
+    entry.provisions[horde].mapId = 1;
+    entry.provisions[horde].x = 400.0f;
+    Check(MeetingOf(entry, Team::Horde).x == 400.0f, "a provisions place still wins");
+    entry.row.reach = {static_cast<std::uint8_t>(Reach::Walk), static_cast<std::uint8_t>(Reach::Walk)};
+    Check(MeetingOf(entry, Team::Horde, {{1, 0.0f, 0.0f, 0.0f}}, outside).x == 400.0f,
+          "a walk row's capitals do not change it");
+
+    // The party condition (5e)
+    using DangerRules::Condition;
+    using DangerRules::Ground;
+    using DangerRules::JudgeGround;
+    DangerRules::CellFacts const elite = OneRank(AwarenessRules::Rank::Elite, 33);
+    Check(JudgeGround(elite, 30, DangerRules::HEALTHY) == Ground::Deadly, "an elite 3 above refuses a lone bot");
+    Check(JudgeGround(elite, 30, Condition{100, false, PARTY_MEMBERS}) == Ground::Passable,
+          "five members accept the cell a lone bot is refused");
+    Check(JudgeGround(elite, 30, Condition{100, false, 0}) == Ground::Deadly &&
+              JudgeGround(elite, 30, Condition{100, false, 1}) == Ground::Deadly,
+          "no members or one is a lone bot");
+    Check(JudgeGround(elite, 30, Condition{100, true, PARTY_MEMBERS}) == Ground::Deadly, "a sick party stays refused");
+    DangerRules::CellFacts guards;
+    guards.guards = true;
+    Check(JudgeGround(guards, 80, Condition{100, false, 255}) == Ground::Deadly, "guards refuse any party");
+    Check(JudgeGround(OneRank(AwarenessRules::Rank::Boss, 30), 30, Condition{100, false, PARTY_MEMBERS}) ==
+              Ground::Deadly,
+          "a boss of the party's level outweighs five");
+}
+
 // ---- The search ----
 
 struct Rng
@@ -422,6 +571,70 @@ void Search(std::uint64_t seed)
     }
     Check(accepted > 1000 && withPlace > 1000, "the search reached accepted rows and places");
 }
+
+// Invariant 5 over generated entrances, candidates and ground (the seed is Search's)
+void GatheringSearch(std::uint64_t seed)
+{
+    Rng rng{(seed ? seed : 1) ^ 0x9E3779B97F4A7C15u};
+    std::uint32_t found = 0;
+    std::uint32_t moved = 0;
+    for (int round = 0; round < 20000; ++round)
+    {
+        std::string const where = " (round " + std::to_string(round) + ")";
+        Meeting const outside{rng.Below(2), rng.Uniform(-5000.0f, 5000.0f), rng.Uniform(-5000.0f, 5000.0f), -1.0f};
+        std::vector<Meeting> candidates(rng.Below(40));
+        for (std::size_t i = 0; i < candidates.size(); ++i)
+        {
+            float const angle = rng.Uniform(0.0f, 6.2832f);
+            float const yards = rng.Chance(5) ? GATHERING_BOUND : rng.Uniform(0.0f, 2.0f * GATHERING_BOUND);
+            candidates[i] = {rng.Chance(90) ? outside.mapId : 530u, outside.x + yards * std::cos(angle),
+                             outside.y + yards * std::sin(angle), static_cast<float>(i)};
+            if (rng.Chance(2))
+                candidates[i].x = NOT_A_NUMBER;
+        }
+        std::uint32_t const share = rng.Below(101);
+        std::vector<bool> refusedAt(candidates.size());
+        for (std::size_t i = 0; i < refusedAt.size(); ++i)
+            refusedAt[i] = rng.Below(100) < share;
+        bool const outsideRefused = rng.Below(100) < share;
+        auto const refused = [&](Meeting const& point)
+        {
+            if (point.z < 0.0f)
+                return outsideRefused;
+            return static_cast<bool>(refusedAt[static_cast<std::size_t>(point.z)]);
+        };
+        CheckGathering(outside, candidates, refused, where);
+        Gathering const gathering = GatheringOf(outside, candidates, refused);
+        found += gathering.found ? 1 : 0;
+        moved += gathering.found && gathering.distance > 0.0f ? 1 : 0;
+
+        // 5e: deadliness falls with level and with members; guards stay deadly for any party
+        DangerRules::CellFacts facts;
+        for (std::size_t r = 0; r < DangerRules::RANK_COUNT; ++r)
+            if (rng.Chance(40))
+            {
+                facts.level[r] = static_cast<std::uint8_t>(rng.Below(84));
+                facts.count[r] = static_cast<std::uint8_t>(1 + rng.Below(20));
+            }
+        facts.guards = rng.Chance(5);
+        std::uint8_t const level = static_cast<std::uint8_t>(1 + rng.Below(80));
+        std::uint8_t const members = static_cast<std::uint8_t>(1 + rng.Below(5));
+        DangerRules::Condition const party{static_cast<std::uint8_t>(rng.Below(101)), rng.Chance(10), members};
+        DangerRules::Condition const more{party.healthPct, party.sick, static_cast<std::uint8_t>(members + 1)};
+        int const here = DangerOf(DangerRules::JudgeGround(facts, level, party));
+        Check(DangerOf(DangerRules::JudgeGround(facts, level + 1, party)) <= here,
+              "invariant 5e: deadliness falls with level" + where);
+        Check(DangerOf(DangerRules::JudgeGround(facts, level, more)) <= here,
+              "invariant 5e: deadliness falls with members" + where);
+        Check(!facts.guards || here == DangerOf(DangerRules::Ground::Deadly),
+              "invariant 5e: no party turns guard ground non-deadly" + where);
+        DangerRules::Condition const lone{party.healthPct, party.sick};
+        Check(DangerRules::JudgeGround(facts, level, lone) ==
+                  DangerRules::JudgeGround(facts, level, DangerRules::Condition{party.healthPct, party.sick, 1}),
+              "a condition without members judges a lone bot" + where);
+    }
+    Check(found > 5000 && moved > 2000 && found < 20000, "the search reached found, moved and missing places");
+}
 }  // namespace
 
 int main(int argc, char** argv)
@@ -433,7 +646,9 @@ int main(int argc, char** argv)
     Refusals();
     FoodRules();
     Wish();
+    GatheringTable();
     Search(seed);
+    GatheringSearch(seed);
 
     std::cout << "dungeon-catalog: " << passed << " passed, " << failed << " failed\n";
     return failed ? 1 : 0;
