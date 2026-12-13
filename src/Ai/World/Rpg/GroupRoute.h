@@ -387,8 +387,8 @@ inline Plan Build(TravelGraph const& graph, NodeTargets const& targets, std::spa
             needs.insert(needs.end(), std::make_move_iterator(opened.begin()), std::make_move_iterator(opened.end()));
         }
     }
-    // Groups and guilds WS13b: a member held from quests by a test (Situation::questsHeld, the constraint noquest) works
-    // none of the group's: it lists no need, takes no shared quest and helps at every stop
+    // Groups and guilds WS13b: a member held from quests by a test (Situation::questsHeld, the constraint noquest)
+    // works none of the group's: it lists no need, takes no shared quest and helps at every stop
     for (std::size_t i = 0; i < count && !alone; ++i)
         if (members[i].situation->questsHeld)
         {
