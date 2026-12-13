@@ -15,9 +15,11 @@
 #include <string_view>
 #include <unordered_map>
 
+#include "AcceptQuestAction.h"
 #include "BotKind.h"
 #include "BotTraitMgr.h"
 #include "Chat.h"
+#include "Event.h"
 #include "EventLog.h"
 #include "FriendMgr.h"
 #include "FriendRules.h"
@@ -32,6 +34,7 @@
 #include "GroupRoute.h"
 #include "Log.h"
 #include "ObjectAccessor.h"
+#include "ObjectMgr.h"
 #include "PerfMonitor.h"
 #include "PlannerBotState.h"
 #include "PlannerIndexes.h"
@@ -45,6 +48,7 @@
 #include "Playerbots.h"
 #include "QuestGroupConfig.h"
 #include "QuestGroupRules.h"
+#include "QuestPackets.h"
 #include "RandomPlayerbotMgr.h"
 #include "StringFormat.h"
 #include "TestConstraints.h"
@@ -54,6 +58,8 @@
 #include "TravelGraph.h"
 #include "WorldLog.h"
 #include "WorldLogFormat.h"
+#include "WorldPacket.h"
+#include "WorldSession.h"
 
 namespace
 {
@@ -256,6 +262,98 @@ void MarkGroupMoment(Group* group)
 constexpr uint32 AGAIN_MS = 30 * IN_MILLISECONDS;  // an ask again waits this long for the group's board
 constexpr uint8 AGAIN_TRIES = 3;
 constexpr uint32 PAIR_PRUNE_MS = 60 * IN_MILLISECONDS;
+
+// WS13d: a quest a member's share takes from another member (GroupRoute::SharedQuest, the holder by its guid)
+struct SharedFrom
+{
+    uint32 quest = 0;
+    uint64 holder = 0;
+};
+// Holder and recipient stand together within the awareness help distance; the waiting shares are looked at once a
+// second (a share waits for a place, not for a moment of the planner)
+constexpr float SHARE_YARDS = 30.0f;
+constexpr uint32 SHARE_CHECK_MS = IN_MILLISECONDS;
+
+// Why a member of the sharer's group on its map does not take a shared quest: the core's push checks in their order
+// (WorldSession::HandlePushQuestToParty, whose answers go to the sharer's client), the game's take check split by the
+// part that fails; null when the push offers it to the member. A bot no client plays has no log limit (the fork's
+// "no limit" mark, questing WQ40), so `log_full` is a player's; its own limits are the quest log's rule (log_rule)
+char const* ShareRefusal(Player* member, Quest const* quest)
+{
+    if (!member->SatisfyQuestStatus(quest, false))
+        return "have";
+    if (member->GetQuestStatus(quest->GetQuestId()) == QUEST_STATUS_COMPLETE)
+        return "finished";
+    if (!member->CanTakeQuest(quest, false))
+    {
+        if (!member->SatisfyQuestLevel(quest, false))
+            return "level";
+        if (!member->SatisfyQuestPreviousQuest(quest, false) || !member->SatisfyQuestPrevChain(quest, false))
+            return "prerequisite";
+        return "cant_take";
+    }
+    if (!member->SatisfyQuestLog(false))
+        return "log_full";
+    if (member->GetDivider())
+        return "busy";
+    return nullptr;
+}
+
+// World thread: the holder shares the quest with its group as a player does: the core's push offers it to each member
+// on its map, and each bot it offered it to accepts by its own check (AcceptQuestShareAction: the game's take and the
+// quest log's rule). Rows: `decision:share given` on the holder (value the members on its map, ref the quest) and, on
+// each bot member, `taken` (reason `named`: its plan named the share, `party`: offered with the party) or `refused`
+// with the reason (ShareRefusal's, or `log_rule`: the bot's own accept, the quest log's rule, refused). Answers the
+// members on its map (guids)
+std::vector<uint64> GiveShare(Player* holder, uint32 questId, uint64 named)
+{
+    std::vector<uint64> reached;
+    Quest const* quest = sObjectMgr->GetQuestTemplate(questId);
+    Group* group = holder->GetGroup();
+    if (!quest || !group || !holder->CanShareQuest(questId))
+        return reached;
+    std::vector<std::pair<Player*, char const*>> members;
+    for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+    {
+        Player* member = ref->GetSource();
+        if (!member || member == holder || !member->IsInMap(holder))
+            continue;
+        members.emplace_back(member, ShareRefusal(member, quest));
+    }
+    WorldLog::Decision(holder, WorldLogFormat::DecisionKind::Share, "given", "plan", static_cast<float>(members.size()),
+                       {}, questId);
+    WorldPacket packet(CMSG_PUSHQUESTTOPARTY);
+    packet << questId;
+    WorldPackets::Quest::PushQuestToParty push(std::move(packet));
+    push.Read();
+    holder->GetSession()->HandlePushQuestToParty(push);
+    for (auto const& [member, refusal] : members)
+    {
+        uint64 const guid = member->GetGUID().GetRawValue();
+        reached.push_back(guid);
+        PlayerbotAI* botAI = GET_PLAYERBOT_AI(member);
+        if (!botAI)
+            continue;  // a player's client answers its own offer
+        char const* why = refusal;
+        if (!why && member->GetDivider() == holder->GetGUID())
+        {
+            WorldPacket offer(CMSG_PUSHQUESTTOPARTY);
+            offer << questId;
+            AcceptQuestShareAction accept(botAI);
+            accept.Execute(Event("accept quest share", offer, holder));
+        }
+        if (!why && member->FindQuestSlot(questId) >= member->GetQuestLogSize())
+            why = "log_rule";
+        if (why)
+            WorldLog::Decision(member, WorldLogFormat::DecisionKind::Share, "refused", why, 0.0f, {}, questId);
+        else
+            WorldLog::Decision(member, WorldLogFormat::DecisionKind::Share, "taken", guid == named ? "named" : "party",
+                               1.0f, {}, questId);
+    }
+    LOG_INFO("playerbots", "Quest group: {} shared quest {} with {} members", holder->GetName(), questId,
+             members.size());
+    return reached;
+}
 }  // namespace
 
 // WS13c: an evaluation job's answer for the world thread: the newcomer, the side it would join (a lone bot or a group
@@ -287,6 +385,8 @@ struct QuestGroupBoard::Published
     std::vector<uint64> roster;
     std::shared_ptr<Planner::Goals::RoutePlan const> route;
     std::vector<std::shared_ptr<Planner::Goals::RoutePlan const>> shares;
+    // WS13d: per member in roster order, the quests its share takes from another member (GiveShares gives them)
+    std::vector<std::vector<SharedFrom>> sharedFrom;
     // WS13b: the members away when its job was asked (bit i: roster[i]); a wait: the away members with work at the
     // first stop while no present member has any there (0: no wait), and that stop; moved: the job left the members
     // waited for out. Set at the publish: the entry's counts of waits and moves so far and its last wait's stop and
@@ -340,6 +440,16 @@ struct QuestGroupBoard::State
         uint64 reviewSeq = 0;
         bool atBreak = false;
         bool leaving = false;
+        // WS13d: the quests it was offered in this group (by a share named for it or with its party): each once
+        std::vector<uint32> offered;
+    };
+    // WS13d: a share the group's published plan names, waiting for holder and recipient to stand together
+    struct PendingShare
+    {
+        uint32 group = 0;
+        uint64 recipient = 0;
+        uint64 holder = 0;
+        uint32 quest = 0;
     };
     struct Entry
     {
@@ -371,7 +481,9 @@ struct QuestGroupBoard::State
     std::mutex mutex;
     std::unordered_map<uint32, Entry> groups;
     std::unordered_map<uint64, uint32> memberGroup;
-    uint64 ids = 0;  // tokens and job ids
+    uint64 ids = 0;                           // tokens and job ids
+    std::vector<PendingShare> pendingShares;  // WS13d, under `mutex`
+    uint32 lastShareCheck = 0;                // the world thread's
 
     // WS13c, forming (its own lock: asks come from every map thread, answers go to the world thread): the pairs asked
     // (a newcomer and the lone bot or group it was asked about), the answers waiting and the counters for the console
@@ -615,6 +727,11 @@ QuestGroupBoard::Share QuestGroupBoard::Write(uint32 group, uint64 member, std::
                                 own->farRoutes[f].worth = member.farShares[f].worth;
                             }
                             published->shares.push_back(std::move(own));
+                            // WS13d: the quests shared to it, their holders by guid
+                            std::vector<SharedFrom>& from = published->sharedFrom.emplace_back();
+                            for (Planner::GroupRoute::SharedQuest const& shared : member.shares)
+                                if (shared.from < jobRoster.size())
+                                    from.push_back({shared.quest, jobRoster[shared.from]});
                         }
                         // WS13c, the one rule at the members' breaks: each one's rate on this plan beside its own
                         // route's, built the same way from the same prices; only the one that falls shortest leaves
@@ -713,6 +830,19 @@ void QuestGroupBoard::Publish(uint32 group, uint64 job, uint64 token, bool movin
     published->moves = entry.moves;
     published->lastWaitNode = entry.waitNode;
     published->lastWaitCount = entry.waitCount;
+    // WS13d: the shares this plan names wait for holder and recipient to stand together (GiveShares), in place of the
+    // older plan's; a quest a member was offered once in this group is not shared to it again
+    std::vector<State::PendingShare>& pending = _state->pendingShares;
+    std::erase_if(pending, [group](State::PendingShare const& share) { return share.group == group; });
+    for (size_t i = 0; i < published->roster.size() && i < published->sharedFrom.size(); ++i)
+    {
+        auto const own = entry.members.find(published->roster[i]);
+        for (SharedFrom const& from : published->sharedFrom[i])
+            if (own == entry.members.end() || std::find(own->second.offered.begin(), own->second.offered.end(),
+                                                        from.quest) == own->second.offered.end())
+                pending.push_back({group, published->roster[i], from.holder, from.quest});
+    }
+    _sharesDue.store(static_cast<uint32>(pending.size()), std::memory_order_relaxed);
     entry.published = std::move(published);
 }
 
@@ -871,6 +1001,9 @@ void QuestGroupBoard::Forget(uint32 group, uint32 code)
             _state->memberGroup.erase(guid);
         _state->groups.erase(it);
         _members.store(static_cast<uint32>(_state->memberGroup.size()), std::memory_order_relaxed);
+        std::erase_if(_state->pendingShares,
+                      [group](State::PendingShare const& share) { return share.group == group; });
+        _sharesDue.store(static_cast<uint32>(_state->pendingShares.size()), std::memory_order_relaxed);
     }
     // The roster the board last had: a member that left by its own verdict ends with the group it left
     for (uint64 guid : roster)
@@ -1165,6 +1298,8 @@ void QuestGroupBoard::Update()
     std::vector<FormAnswer> answers;
     std::vector<FormAnswer> again;
     uint32 const now = getMSTime();
+    if (_sharesDue.load(std::memory_order_relaxed) && getMSTimeDiff(_state->lastShareCheck, now) >= SHARE_CHECK_MS)
+        GiveShares(now);
     {
         if (!_state->answersWaiting.load(std::memory_order_acquire) &&
             !_state->againWaiting.load(std::memory_order_acquire) &&
@@ -1202,6 +1337,60 @@ void QuestGroupBoard::Update()
         _state->again.insert(_state->again.end(), kept.begin(), kept.end());
         _state->againWaiting.store(true, std::memory_order_release);
     }
+}
+
+void QuestGroupBoard::GiveShares(uint32 now)
+{
+    _state->lastShareCheck = now;
+    std::vector<State::PendingShare> pending;
+    {
+        std::lock_guard<std::mutex> lock(_state->mutex);
+        pending = _state->pendingShares;
+    }
+    // (member, quest): offered, or nothing more to give (a share given reaches every member on the holder's map)
+    std::vector<std::pair<uint64, uint32>> settled;
+    auto const isSettled = [&settled](uint64 member, uint32 quest)
+    { return std::find(settled.begin(), settled.end(), std::make_pair(member, quest)) != settled.end(); };
+    for (State::PendingShare const& share : pending)
+    {
+        if (isSettled(share.recipient, share.quest))
+            continue;
+        Player* recipient = ObjectAccessor::FindConnectedPlayer(ObjectGuid(share.recipient));
+        Player* holder = ObjectAccessor::FindConnectedPlayer(ObjectGuid(share.holder));
+        Group* group = recipient ? recipient->GetGroup() : nullptr;
+        if (!holder || !group || holder->GetGroup() != group || group->GetGUID().GetCounter() != share.group ||
+            !recipient->IsInWorld() || !holder->IsInWorld() ||
+            recipient->FindQuestSlot(share.quest) < recipient->GetQuestLogSize() ||
+            holder->FindQuestSlot(share.quest) >= holder->GetQuestLogSize())
+        {
+            settled.emplace_back(share.recipient, share.quest);
+            continue;
+        }
+        if (!holder->IsWithinDistInMap(recipient, SHARE_YARDS))
+            continue;
+        for (uint64 member : GiveShare(holder, share.quest, share.recipient))
+            settled.emplace_back(member, share.quest);
+        settled.emplace_back(share.recipient, share.quest);
+    }
+    if (settled.empty())
+        return;
+    std::lock_guard<std::mutex> lock(_state->mutex);
+    std::erase_if(_state->pendingShares,
+                  [&isSettled](State::PendingShare const& share) { return isSettled(share.recipient, share.quest); });
+    for (auto const& [member, quest] : settled)
+    {
+        auto const group = _state->memberGroup.find(member);
+        if (group == _state->memberGroup.end())
+            continue;
+        auto const entry = _state->groups.find(group->second);
+        if (entry == _state->groups.end())
+            continue;
+        auto const own = entry->second.members.find(member);
+        if (own != entry->second.members.end() &&
+            std::find(own->second.offered.begin(), own->second.offered.end(), quest) == own->second.offered.end())
+            own->second.offered.push_back(quest);
+    }
+    _sharesDue.store(static_cast<uint32>(_state->pendingShares.size()), std::memory_order_relaxed);
 }
 
 void QuestGroupBoard::Apply(FormAnswer const& answer)
@@ -1415,13 +1604,34 @@ bool QuestGroupBoard::HandleCheckCommand(ChatHandler* handler, char const* args)
                                         has ? it->second.held : 0, has ? it->second.heldNode : 0);
         }
     size_t const members = entry ? entry->roster.size() : 0;
+    // WS13d: the shares the published plan names (recipient<quest@holder) and those waiting for holder and recipient
+    // to stand together (recipient<quest@holder:yards apart, -1 when one is not on the other's map)
+    std::string shares;
+    if (published)
+        for (size_t i = 0; i < published->roster.size() && i < published->sharedFrom.size(); ++i)
+            for (SharedFrom const& from : published->sharedFrom[i])
+                shares += Acore::StringFormat("{}{}<{}@{}", shares.empty() ? "" : ",", NameOfGuid(published->roster[i]),
+                                              from.quest, NameOfGuid(from.holder));
+    std::string waiting;
+    for (State::PendingShare const& share : board._state->pendingShares)
+    {
+        if (share.group != id)
+            continue;
+        Player* recipient = ObjectAccessor::FindConnectedPlayer(ObjectGuid(share.recipient));
+        Player* holder = ObjectAccessor::FindConnectedPlayer(ObjectGuid(share.holder));
+        int32 const yards =
+            recipient && holder && recipient->IsInMap(holder) ? static_cast<int32>(recipient->GetDistance(holder)) : -1;
+        waiting += Acore::StringFormat("{}{}<{}@{}:{}", waiting.empty() ? "" : ",", NameOfGuid(share.recipient),
+                                       share.quest, NameOfGuid(share.holder), yards);
+    }
     std::string const facts = Acore::StringFormat(
         "group {} members {} inputs {} version {} node {} stops {} jobs {} out {} dropped {} failed {} held {} away {} "
-        "waits {} waiting {} left {}",
+        "waits {} waiting {} left {} shares {} due {}",
         id, members, written, version, node, published && published->route ? published->route->orders.size() : 0,
         entry ? entry->jobs : 0, entry && entry->inFlight ? 1 : 0, entry ? entry->dropped : 0,
         entry ? entry->failed : 0, held.empty() ? "-" : held, entry ? static_cast<uint32>(entry->away) : 0,
-        entry ? entry->waits : 0, entry && entry->waitFrom ? 1 : 0, entry ? entry->leftNode : 0);
+        entry ? entry->waits : 0, entry && entry->waitFrom ? 1 : 0, entry ? entry->leftNode : 0,
+        shares.empty() ? "-" : shares, waiting.empty() ? "-" : waiting);
 
     std::string gaps;
     auto const gap = [&gaps](std::string const& text) { gaps += (gaps.empty() ? "" : ", ") + text; };

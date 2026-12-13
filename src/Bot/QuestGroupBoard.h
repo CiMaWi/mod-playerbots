@@ -143,7 +143,8 @@ public:
     // gap (Friends::View, Planner::Who) that may be asked is asked about, one a moment
     void AtMoment(Player* bot, Planner::GoalsInputs const& inputs);
     // World thread, each world tick: the evaluation jobs' answers. A yes that still holds joins and sets the planner's
-    // moment `group` for every member; every answer writes `decision:qgroup` on the newcomer
+    // moment `group` for every member; every answer writes `decision:qgroup` on the newcomer. WS13d: the quests the
+    // members' plans share (GroupRoute::MemberShare::shares) are given once holder and recipient stand together
     void Update();
 
     // playerbots qgroup form <bot> <bot> [<bot> <bot>] | list | check <bot> [members=N] [version=V] [held=yes|no]
@@ -173,8 +174,15 @@ private:
     // (token) still stands with that roster; the entry's job flag is cleared when it is this job's
     void Publish(uint32 group, uint64 job, uint64 token, bool moving, std::shared_ptr<Published> published);
 
+    // World thread (WS13d, plan 3.9 point 5, WS.29): the quests a member's plan takes from another member who holds
+    // them wait until both stand within SHARE_YARDS on one map; the holder then shares the quest as a player does
+    // (the core's push to its party) and every bot it reached accepts by its own check. Each member is offered a quest
+    // once per group; a share whose holder no longer holds it, or whose recipient left or took the quest, goes
+    void GiveShares(uint32 now);
+
     std::unique_ptr<State> _state;
-    std::atomic<uint32> _members{0};  // members with a board entry: ShareWaiting's fast path
+    std::atomic<uint32> _members{0};    // members with a board entry: ShareWaiting's fast path
+    std::atomic<uint32> _sharesDue{0};  // shares waiting for holder and recipient (WS13d): Update's fast path
 };
 
 #endif
