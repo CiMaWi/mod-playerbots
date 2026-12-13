@@ -142,7 +142,10 @@ void AbortTrip(PlayerbotAI* botAI, HeldTrip const& data, Outcome outcome, Status
                 {bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()}))
             botAI->GetTravel().NoteFailure(TravelLegs::TRIP_DEATHS_WORD, *failure, data.tripId);
     char const* const source = note.source ? note.source : StatusEnd::TripAbortSource(outcome);
-    std::string_view const reason = WorldLogFormat::AfterPrefix(source, TRAVEL_ABORT_PREFIX);
+    // An interrupted trip's row names who dropped it, the end's word (pathing PA101: awareness's leave_died)
+    std::string_view const reason = !note.source && note.word && outcome == Outcome::Interrupted
+                                        ? std::string_view(note.word)
+                                        : WorldLogFormat::AfterPrefix(source, TRAVEL_ABORT_PREFIX);
     std::string_view const why = note.text ? std::string_view(note.text) : reason;
     if (!StatusEnd::TripAbortLogsInfo(!data.place.empty(), outcome))
         LOG_DEBUG("playerbots", "[Route] {} gives the trip up: {}", bot->GetName(), why);
@@ -175,7 +178,7 @@ void Change(PlayerbotAI* botAI, NewRpgInfo::RpgData next, Outcome outcome, Statu
     NewRpgStatus const oldStatus = info.GetStatus();
     bool const toIdle = std::holds_alternative<NewRpgInfo::Idle>(next);
     BotTravel const& travel = botAI->GetTravel();
-    // The held trip's end rows. Travel's own trip ends by its status's clean-up (gap T1: none when interrupted);
+    // The held trip's end rows. Travel's own trip ends by its status's clean-up, at every end (PA101);
     // another holder's trip never outlives it (WT64b) and ends with the holder's outcome and note, at every end
     bool const tripRows =
         !StatusEnd::TripEndsHolder(travel.TripHolder()) || StatusEnd::CleansUp(travel.TripHolder(), outcome);

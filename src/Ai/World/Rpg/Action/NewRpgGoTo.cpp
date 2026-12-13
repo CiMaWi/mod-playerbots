@@ -714,7 +714,8 @@ GoTo::Answer NewRpgBaseAction::JudgedWalk(GoToWalk& walk, WorldPosition const& p
     {
         if (::GoTo::MarksFailure(quiet))
         {
-            EventLog::Emit(bot, EventLog::EventType::Stuck, word ? word : StatusEnd::Word(fallback), status);
+            if (WorldTravel::EndWritesStuckRow(word ? word : StatusEnd::Word(fallback)))
+                EventLog::Emit(bot, EventLog::EventType::Stuck, word ? word : StatusEnd::Word(fallback), status);
             if (local && word)
                 NoteLocalFailure(word, place);
         }

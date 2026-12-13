@@ -860,6 +860,10 @@ void CheckWaypointsAndAnswers()
               WhyAskAgain(asked, 7u, moved, young) == AskWhy::Moved,
           "an answer after the bot moved 15 yd from the ask: moved");
     Check(TravelLegs::Judge(asked, 7, near, young) == Verdict::Apply, "an answer 5 yd from the ask is applied");
+    // G541: a move the trip did not order stops at the ask, so the answer finds the bot where it asked
+    Check(TravelLegs::AskStopsMove(true, false, false) && !TravelLegs::AskStopsMove(false, false, false) &&
+              !TravelLegs::AskStopsMove(true, true, false) && !TravelLegs::AskStopsMove(true, false, true),
+          "an ask stops a moving bot's move unless it is the trip's own or carries it");
     Check(std::string(TravelLegs::AskWhyWord(AskWhy::Late)) == "late" &&
               std::string(TravelLegs::AskWhyWord(AskWhy::Stale)) == "stale" &&
               std::string(TravelLegs::AskWhyWord(AskWhy::OtherMap)) == "other_map" &&

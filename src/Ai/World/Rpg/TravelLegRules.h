@@ -570,6 +570,11 @@ enum class Verdict : std::uint8_t
     Refresh  // the bot changed maps or the answer is too old: the route is asked again (Resubmit)
 };
 
+// Whether a route ask stops the bot's move first (pathing G541, INTERFACE 1: from its ask the trip owns the bot's
+// move): one the trip did not order would carry the bot past GOAL_YARDS from where it asked and the answer is refused
+// Moved. carried: the move is not the bot's to stop (a taxi, a transport, a fall, a jump or a knockback)
+constexpr bool AskStopsMove(bool moving, bool ownsMove, bool carried) { return moving && !ownsMove && !carried; }
+
 inline Verdict Judge(RouteWait const& wait, std::uint32_t answerId, std::uint32_t botMapId, std::uint32_t nowMs)
 {
     if (answerId != wait.requestId)

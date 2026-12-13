@@ -891,6 +891,20 @@ bool NewRpgTravelAction::StepTravel(HeldTrip* data, TravelProgress::Overdue over
         if (reason == TravelLegs::FailReason::None)
         {
             botAI->GetTravel().TraceTravelInteraction("route_recovery", "stalled");
+            // A replan that asked for no route again (pathing G543): the row says who owned the bot meanwhile
+            if (data->trip.replans && data->trip.legs.empty())
+            {
+                float const askedS =
+                    data->route.requestedMs ? GetMSTimeDiffToNow(data->route.requestedMs) / 1000.0f : -1.0f;
+                WorldLog::Decision(
+                    bot, WorldLogFormat::DecisionKind::Trip, "stalled", "no_route_row", askedS,
+                    {{"owner", static_cast<float>(data->progress.CurrentOwner())},
+                     {"motion", data->progress.HasMotion() ? 1.0f : 0.0f},
+                     {"generator", static_cast<float>(bot->GetMotionMaster()->GetCurrentMovementGeneratorType())},
+                     {"moving", bot->isMoving() ? 1.0f : 0.0f},
+                     {"waiting", data->route.waiting ? 1.0f : 0.0f}},
+                    data->tripId);
+            }
             EndTrip(*data, StatusEnd::Outcome::Stuck, "stalled", "abort:stalled");
             return true;
         }

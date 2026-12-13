@@ -174,6 +174,15 @@ static void DirectWalkOf(Player* bot, TravelRoute::Request& request)
 
 bool NewRpgTravelAction::RequestRoute(HeldTrip& data)
 {
+    // From its ask the trip owns the bot's move (pathing G541): a move it did not order stops before the snapshot
+    bool const carried = bot->IsInFlight() || bot->GetTransport() ||
+                         bot->HasUnitMovementFlag(MOVEMENTFLAG_FALLING | MOVEMENTFLAG_FALLING_FAR) ||
+                         bot->GetMotionMaster()->GetCurrentMovementGeneratorType() == EFFECT_MOTION_TYPE;
+    if (TravelLegs::AskStopsMove(!bot->movespline->Finalized(), data.progress.Owns(bot->movespline->GetId()), carried))
+    {
+        bot->GetMotionMaster()->Clear();
+        bot->StopMoving();
+    }
     TravelRoute::Snapshot snapshot = TravelRoute::FillSnapshot(bot, botAI->GetTravel().NextRouteRequest());
     // Transports run (WT19; a failed ride's link is the record's, left out through the request). Flights only to
     // discovered nodes (the snapshot's taxi mask), their fares within the purse (the search's fare budget). The
@@ -255,8 +264,13 @@ bool NewRpgTravelAction::TakeRoute(HeldTrip& data)
         uint32 const waitedMs = now - data.route.requestedMs;
         if (!TravelLegs::Resubmit(data.trip))
         {
-            WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Trip, "no_answer", why, waitedMs / 1000.0f,
-                               {{"replans", static_cast<float>(data.trip.replans)}}, data.tripId);
+            // With the move the bot has as the ask fails: its generator and the status it runs under
+            WorldLog::Decision(
+                bot, WorldLogFormat::DecisionKind::Trip, "no_answer", why, waitedMs / 1000.0f,
+                {{"replans", static_cast<float>(data.trip.replans)},
+                 {"generator", static_cast<float>(bot->GetMotionMaster()->GetCurrentMovementGeneratorType())},
+                 {"status", static_cast<float>(botAI->rpgInfo.GetStatus())}},
+                data.tripId);
             return LegFailed(data, TravelLegs::FailReason::NoAnswer);
         }
         botAI->GetTravel().TraceTravelInteraction("route_recovery", "resubmit");
