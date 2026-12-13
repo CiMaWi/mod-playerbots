@@ -332,15 +332,17 @@ GoTo::Answer NewRpgBaseAction::Approach(ObjectGuid guid, float distance, bool en
         // The row: the end's side of the target, near (within 90 degrees of where the bot came from along its way:
         // StandRules::CameFrom, SideWord) or far (round the target), and how it was found (ok, wide: in the whole
         // region, crowded: asked again without the occupants, nearest: the region's nearest point; out_of_sight: no end
-        // asked sees the target, the first is taken), or none: unreachable (no way to the region) or trip (no way
-        // within GoTo::ApproachBound: the approach goes by a trip first, not a failure); value the end's yards across
+        // asked sees the target, the first is taken), or none: unreachable (no way to the region, or none within
+        // GoTo::ApproachBound after the approach's own trip) or trip (none within it yet: the approach goes by a trip
+        // first, not a failure); value the end's yards across
         // from the target, then the ring and the end's bearing from the target in degrees (the spread is read from the
         // rows)
         float const dx = region.end[0] - target.x;
         float const dy = region.end[1] - target.y;
         float const bearing = StandRules::Bearing(target, region.end[0], region.end[1]);
+        bool const trip = StandRules::TripFirst(found, region.tooLong, walk.tripped == guid);
         char const* side = "none";
-        char const* how = region.tooLong ? "trip" : "unreachable";
+        char const* how = trip ? "trip" : "unreachable";
         if (found)
         {
             std::vector<std::array<float, 3>> way;
@@ -354,7 +356,7 @@ GoTo::Answer NewRpgBaseAction::Approach(ObjectGuid guid, float distance, bool en
             bot, WorldLogFormat::DecisionKind::Stand, side, how, found ? std::sqrt(dx * dx + dy * dy) : 0.0f,
             {{"least", region.ring.least}, {"reach", region.ring.greatest}, {"deg", found ? bearing : 0.0f}},
             object->GetEntry());
-        if (!found && region.tooLong)
+        if (trip)
         {
             // A way far round (GoTo::ApproachBound: across a lift, round a wall) is the travel graph's: the trip's
             // route walks directly only where the mesh finds the way within the same bound (RouteRules' DirectChoice),
@@ -399,6 +401,7 @@ GoTo::Answer NewRpgBaseAction::Approach(ObjectGuid guid, float distance, bool en
             return trip;
 
         walk.byTrip = false;
+        walk.tripped = guid;
         walk.object = ObjectGuid();
         walk.state = {};
         return ::GoTo::Answer::Going;
@@ -444,6 +447,9 @@ GoTo::Answer NewRpgBaseAction::Approach(ObjectGuid guid, float distance, bool en
         return FailGoTo(walk, endsStatus, "no_path", StatusEnd::Outcome::Abandoned);
     }
     ::GoTo::Answer const answer = JudgedWalk(walk, anchor, point, StandRules::ARRIVE_YARDS, false, endsStatus, quiet);
+    // An arrival ends the approach: the next one to this object has its own trip
+    if (answer == ::GoTo::Answer::There)
+        walk.tripped = ObjectGuid();
     // The guard (check approach_there_out_of_reach): a There the arrival did not grant
     if (answer == ::GoTo::Answer::There && !(asked ? reaches : reachesNow()))
         arrivalRow("there_short");

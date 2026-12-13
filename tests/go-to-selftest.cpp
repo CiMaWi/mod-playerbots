@@ -992,10 +992,13 @@ void Bounds(Counts& c)
 {
     c.Check(GoTo::ApproachBound(10.0f) == GoTo::APPROACH_FLOOR_YARDS && GoTo::ApproachBound(50.0f) == 200.0f,
             "bound: the floor near, four times the straight line beyond it");
+    c.Check(GoTo::ApproachBound(20.0f) >= 150.0f,
+            "PA196: a way the leave's bound takes (150 yd) is walked on the mesh, however near its place lies");
     bool sameBound = true;
     for (float straight = 0.0f; straight <= 1000.0f; straight += 12.5f)
-        sameBound = sameBound && GoTo::ApproachBound(straight) == Acore::CornerPath::CostBound(straight);
-    c.Check(sameBound, "PA158: the approach's bound is the core's search bound (SearchBound.h)");
+        sameBound = sameBound && GoTo::ApproachBound(straight) ==
+                                     std::max(GoTo::APPROACH_FLOOR_YARDS, Acore::CornerPath::CostBound(straight));
+    c.Check(sameBound, "PA158: the approach's bound is the core's search bound (SearchBound.h) over its own floor");
     TravelWalk::StepAnswer answer;
     answer.result = true;
     answer.type = NORMAL;

@@ -42,12 +42,16 @@ constexpr float LOCAL_RANGE_YARDS = 70.0f;
 constexpr float APPROACH_RANGE_YARDS = 1000.0f;
 // An approach's search and a local piece's judge take no way dearer than APPROACH_STRETCH times the straight distance,
 // or APPROACH_FLOOR_YARDS where that is more (pathing PA115e): a way far round (across a lift, round a wall) is the
-// travel graph's, and the search ends at the bound instead of flooding the floor. The core's CostBound
-// (SearchBound.h, pathing PA158) is this rule; a chase's, follow's and fight's search take a flat bound of their own
-// (FIGHT_COST_BOUND_YARDS)
+// travel graph's, and the search ends at the bound instead of flooding the floor. The floor is the yards a trip leaves
+// or joins its route by on foot (TravelLegs::LEAVE_YARDS), so a way that walk takes is walked here too (pathing
+// PA196); beyond it the bound is the core's CostBound (SearchBound.h, pathing PA158). A chase's, follow's and fight's
+// search take a flat bound of their own (FIGHT_COST_BOUND_YARDS)
 constexpr float APPROACH_STRETCH = Acore::CornerPath::APPROACH_STRETCH;
-constexpr float APPROACH_FLOOR_YARDS = Acore::CornerPath::APPROACH_FLOOR_YARDS;
-inline float ApproachBound(float straightYards) { return Acore::CornerPath::CostBound(straightYards); }
+constexpr float APPROACH_FLOOR_YARDS = 150.0f;
+inline float ApproachBound(float straightYards)
+{
+    return std::max(APPROACH_FLOOR_YARDS, Acore::CornerPath::CostBound(straightYards));
+}
 // A roam sample is carried when its path ends this close to it (WT.40: a tuning value, the engine's hop step)
 constexpr float ROAM_REACH_YARDS = 5.0f;
 // The follower's order beyond the local range: its carried path's end gains this much on the place (the old far walk's
