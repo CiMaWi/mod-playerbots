@@ -40,7 +40,7 @@ namespace Planner
 {
 namespace GroupRoute
 {
-constexpr std::size_t MAX_MEMBERS = 4;  // WS.3: a quest group is at most four
+constexpr std::size_t MAX_MEMBERS = EliteQuest::MAX_PARTY;  // WS.3: a quest group is at most four
 static_assert(MAX_MEMBERS <= QuestFields::MEMBER_BITS);
 
 // A member as the plan reads it: its snapshot, its route context (prices, the quest index, the crowd), its situation
@@ -101,6 +101,9 @@ struct Plan
     float runSpeed{0.0f};        // the slowest member's, yd/s
     std::size_t slowest{0};      // the member whose place the route starts at and whose walks its later steps are
     std::size_t mergedNeeds{0};  // the members' needs merged into another's (shared kills, takes and hand-ins)
+    // WS3a: the elite and group quests listed (needs and takes, not hand-ins), sorted; the route's eliteOffers are the
+    // members', one per quest
+    std::vector<std::uint32_t> eliteListed;
 };
 
 namespace Detail
@@ -246,15 +249,16 @@ inline std::vector<MemberRoute> Project(QuestIndex const& index, std::span<Quest
 
 // The group's plan (Plan) of up to MAX_MEMBERS members on one map. The members' lists are their own routes' (by their
 // own prices, facts, given-up quests and memory; GoalRoute::ListNeeds), `eliteAllowed` their elite and group quests'
-// (WS3a's strength check; without it a group's lists hold none, as alone). A quest a member holds that is shareable
-// (QuestFlag::SHAREABLE) and that another may take by its own facts (Take::May) is that one's at once, at its place
-// with no walk: its needs as a take opens them, its take at the givers left out. The group's ask (WS.35): the lowest
-// member's level, the slowest member's run speed and place, the crowd without the members, no draw, no far pick and no
-// stop under way, the union of their memories and wanted services; each member's needs keep their prices and their
-// follow-ups and hand-ins are their own (Route::MemberAsk). A group of one is the bot's own route: its ask, search
-// (hearthstone and all), crowd, draw, far pick and far moves. The meter is the caller's or one of its own
+// that the party holds against (WS3a: the members' summed fight strength, EliteQuest::FightStrength, in every
+// member's pricing and facts; without it a group's lists hold none). Instance quests never. A quest a member holds that
+// is shareable (QuestFlag::SHAREABLE) and that another may take by its own facts (Take::May) is that one's at once, at
+// its place with no walk: its needs as a take opens them, its take at the givers left out. The group's ask (WS.35): the
+// lowest member's level, the slowest member's run speed and place, the crowd without the members, no draw, no far pick
+// and no stop under way, the union of their memories and wanted services; each member's needs keep their prices and
+// their follow-ups and hand-ins are their own (Route::MemberAsk). A group of one is the bot's own route: its ask,
+// search (hearthstone and all), crowd, draw, far pick and far moves. The meter is the caller's or one of its own
 inline Plan Build(TravelGraph const& graph, NodeTargets const& targets, std::span<Member const> members,
-                  GoalRoute::Depth const& depth = {}, NodeRoute::Meter* meter = nullptr, bool eliteAllowed = false)
+                  GoalRoute::Depth const& depth = {}, NodeRoute::Meter* meter = nullptr, bool eliteAllowed = true)
 {
     Plan result;
     std::size_t const count = members.size();
@@ -283,8 +287,8 @@ inline Plan Build(TravelGraph const& graph, NodeTargets const& targets, std::spa
         if (member.bot->position.map != lead.position.map)
             return result;
     bool const alone = count == 1;
-    std::uint8_t const listedSize =
-        alone ? lead.groupSize : static_cast<std::uint8_t>(eliteAllowed ? count : 1);  // QuestFields::Needs' size
+    // QuestFields::Needs' size: a group's elite quests come from its strength (pricing.party), never its size
+    std::uint8_t const listedSize = alone ? lead.groupSize : 1;
     result.slowest = slowest;
     result.level = members[lowest].bot->level;
     result.runSpeed = NodeSearchSpeed(lead.route);
@@ -293,6 +297,15 @@ inline Plan Build(TravelGraph const& graph, NodeTargets const& targets, std::spa
     listings.reserve(count);
     for (Member const& member : members)
         listings.push_back(GoalRoute::ListingOf(*member.bot, *member.context, *member.situation, depth));
+    if (!alone)
+    {
+        std::vector<EliteQuest::Fighter> fighters;
+        for (Member const& member : members)
+            fighters.push_back(GoalRoute::FighterOf(*member.bot));
+        EliteQuest::Party const party = eliteAllowed ? EliteQuest::FightStrength(fighters) : EliteQuest::Party{};
+        for (GoalRoute::Listing& listing : listings)
+            listing.pricing.party = party;
+    }
     GoalRoute::AskParts parts;
     NodeRoute::Ask ask = GoalRoute::AskOf(lead, *members[slowest].context, *members[slowest].situation, depth,
                                           listings[slowest], parts, meter);
@@ -344,12 +357,12 @@ inline Plan Build(TravelGraph const& graph, NodeTargets const& targets, std::spa
     ask.members = memberAsks;
 
     for (std::size_t i = 0; i < count; ++i)
-        GoalRoute::ListNeeds(listings[i], index, *members[i].bot, *members[i].situation, listedSize, eliteAllowed,
-                             ask.mapId, ask.x, ask.y, ask.farPlaces, *meter);
+        GoalRoute::ListNeeds(listings[i], index, *members[i].bot, *members[i].situation, listedSize, ask.mapId, ask.x,
+                             ask.y, ask.farPlaces, *meter);
     result.members.resize(count);
     for (std::size_t i = 0; i < count && !alone; ++i)
     {
-        Take::Facts const facts = GoalRoute::FactsOf(*members[i].bot, *members[i].situation, listings[i], eliteAllowed);
+        Take::Facts const facts = GoalRoute::FactsOf(*members[i].bot, *members[i].situation, listings[i]);
         std::vector<SharedQuest>& shares = result.members[i].shares;
         for (std::size_t k = 0; k < count; ++k)
             for (QuestSlot const& slot : members[k].bot->quests)
@@ -375,8 +388,17 @@ inline Plan Build(TravelGraph const& graph, NodeTargets const& targets, std::spa
 
     std::vector<std::vector<QuestFields::Need>> ownNeeds;
     std::vector<QuestFields::Need> needs;
+    std::vector<Goals::EliteOffer> eliteOffers;
     for (std::size_t i = 0; i < count; ++i)
     {
+        for (QuestFields::Need const& need : listings[i].needs)
+            if (QuestRecord const* quest = index.Find(need.quest);
+                quest && (quest->flags & Take::GROUP_FLAGS) && need.kind != QuestFields::NeedKind::HandIn)
+                result.eliteListed.push_back(need.quest);
+        for (Goals::EliteOffer& offer : listings[i].eliteOffers)
+            if (std::none_of(eliteOffers.begin(), eliteOffers.end(),
+                             [&offer](Goals::EliteOffer const& held) { return held.quest == offer.quest; }))
+                eliteOffers.push_back(std::move(offer));
         ownNeeds.push_back(listings[i].needs);
         for (QuestFields::Need need : listings[i].needs)
         {
@@ -387,11 +409,15 @@ inline Plan Build(TravelGraph const& graph, NodeTargets const& targets, std::spa
     std::size_t const listed = needs.size();
     QuestFields::MergeHolders(needs);
     result.mergedNeeds = listed - needs.size();
+    std::sort(result.eliteListed.begin(), result.eliteListed.end());
+    result.eliteListed.erase(std::unique(result.eliteListed.begin(), result.eliteListed.end()),
+                             result.eliteListed.end());
 
     NodeRoute::Search const search =
         alone ? members.front().search : Detail::GroupSearch(members, slowest, lead.position);
     NodeRoute::Plan plan = NodeRoute::Build(graph, targets, index, needs, ask, search);
     result.route = GoalRoute::RoutePlanOf(plan);
+    result.route.eliteOffers = std::move(eliteOffers);
     result.route.safeVisits = std::any_of(listings.begin(), listings.end(),
                                           [](GoalRoute::Listing const& listing) { return listing.safeVisits; });
     result.route.deadlyFields = meter->deadlyNodes - deadlyBefore;

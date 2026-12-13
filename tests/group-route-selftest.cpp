@@ -21,7 +21,10 @@
 //  - two members who finish a quest of items at one stop hand it in as one need, side by side;
 //  - the first walk is the slowest member's; a group walks without hearthstones;
 //  - a shareable quest a member holds is another's at once when its own facts allow it; one that is not keeps its
-//    giver.
+//    giver;
+//  - WS3a: an elite quest is listed when the party's fight strength holds against its target and offered with the
+//    missing members when it does not; a lone bot below a held elite quest's target lists none of it and gets the
+//    offer; a dungeon quest and a target beyond a full party are neither; without eliteAllowed a group lists none.
 // Build (Git Bash, module root):
 //   clang-cl /std:c++20 /EHsc /W4 /WX /I src/Ai/World/Rpg /I src/Bot /I src/Mgr/Travel /I src/Ai/Awareness
 //     tests/group-route-selftest.cpp
@@ -851,6 +854,106 @@ void GeneratedWorlds(std::uint32_t seed)
 }
 }  // namespace
 
+// Groups and guilds WS3a: elite quests against the party's fight strength. Level-10 members at the login prior and full
+// health (elite-quest selftest's planted cases): one holds a normal target of its level and lacks one member against an
+// elite two levels up; two hold that elite and lack one against an elite six levels up; a boss is beyond a full party
+bool Listed(GroupRoute::Plan const& plan, std::uint32_t quest)
+{
+    return std::binary_search(plan.eliteListed.begin(), plan.eliteListed.end(), quest);
+}
+
+std::uint32_t OfferedSlots(GroupRoute::Plan const& plan, std::uint32_t quest)
+{
+    auto const it = std::find_if(plan.route.eliteOffers.begin(), plan.route.eliteOffers.end(),
+                                 [quest](Goals::EliteOffer const& offer) { return offer.quest == quest; });
+    return it == plan.route.eliteOffers.end() ? 0 : it->slots;
+}
+
+std::string EliteText(GroupRoute::Plan const& plan)
+{
+    std::string text = "listed";
+    for (std::uint32_t const quest : plan.eliteListed)
+        text += " " + std::to_string(quest);
+    text += ", offered";
+    for (Goals::EliteOffer const& offer : plan.route.eliteOffers)
+        text += " " + std::to_string(offer.quest) + "x" + std::to_string(offer.slots);
+    return text;
+}
+
+void EliteQuests()
+{
+    constexpr std::uint8_t LEVEL = 10;
+    constexpr std::uint32_t NORMAL = FIRST_QUEST;  // elite flag, a normal target of the party's level
+    constexpr std::uint32_t ELITE_UP = FIRST_QUEST + 1;
+    constexpr std::uint32_t ELITE_FAR = FIRST_QUEST + 2;
+    constexpr std::uint32_t BOSS = FIRST_QUEST + 3;
+    constexpr std::uint32_t DUNGEON = FIRST_QUEST + 4;  // a normal target, but a dungeon quest
+    World world;
+    for (std::uint32_t id = 1; id <= 4; ++id)
+    {
+        world.Node(id, 300.0f * static_cast<float>(id - 1));
+        if (id > 1)
+            world.Link(id - 1, id);
+    }
+    world.Spawn(3, FIRST_CREATURE, 8);
+    world.Npc(2, FIRST_NPC);
+    auto const quest = [&world](std::uint32_t id, std::uint16_t flags, std::uint8_t level, AwarenessRules::Rank rank)
+    {
+        world.Quest(id, 2, {{FIRST_CREATURE, 4}}, FIRST_NPC, FIRST_NPC, flags);
+        world.gather.quests.back().foeLevel = level;
+        world.gather.quests.back().foeRank = static_cast<std::uint8_t>(rank);
+    };
+    quest(NORMAL, QuestFlag::ELITE, LEVEL, AwarenessRules::Rank::Normal);
+    quest(ELITE_UP, QuestFlag::ELITE, LEVEL + 2, AwarenessRules::Rank::Elite);
+    quest(ELITE_FAR, QuestFlag::ELITE, LEVEL + 6, AwarenessRules::Rank::Elite);
+    quest(BOSS, QuestFlag::ELITE, LEVEL, AwarenessRules::Rank::Boss);
+    quest(DUNGEON, QuestFlag::ELITE | QuestFlag::DUNGEON, LEVEL, AwarenessRules::Rank::Normal);
+    Check(world.Plant(), "elite: the graph plants");
+
+    std::vector<Bot> const lone = {MakeBot(world, 41, LEVEL, 1, {})};
+    GroupRoute::Plan const one = GroupRoute::Build(world.graph, *world.targets, MembersOf(world, lone));
+    Check(Listed(one, NORMAL) && !OfferedSlots(one, NORMAL),
+          "elite: a lone bot lists the elite quest whose normal target it holds (" + EliteText(one) + ")");
+    Check(!Listed(one, ELITE_UP) && OfferedSlots(one, ELITE_UP) == 1,
+          "elite: a lone bot below an elite two levels up lists none of it and gets the offer, 1 slot (" +
+              EliteText(one) + ")");
+
+    std::vector<Bot> const pair = {MakeBot(world, 42, LEVEL, 1, {}), MakeBot(world, 43, LEVEL, 1, {})};
+    GroupRoute::Plan const two = GroupRoute::Build(world.graph, *world.targets, MembersOf(world, pair));
+    Check(Listed(two, NORMAL) && Listed(two, ELITE_UP) && !OfferedSlots(two, ELITE_UP),
+          "elite: a pair that holds lists the quest and gets no offer (" + EliteText(two) + ")");
+    Check(!Listed(two, ELITE_FAR) && OfferedSlots(two, ELITE_FAR) == 1,
+          "elite: a pair below an elite six levels up lists none of it and gets the offer, 1 slot (" + EliteText(two) +
+              ")");
+    Check(!Listed(one, BOSS) && !OfferedSlots(one, BOSS) && !Listed(two, BOSS) && !OfferedSlots(two, BOSS) &&
+              !Listed(one, DUNGEON) && !OfferedSlots(one, DUNGEON) && !Listed(two, DUNGEON) &&
+              !OfferedSlots(two, DUNGEON),
+          "elite: a boss beyond a full party and a dungeon quest are neither listed nor offered (" + EliteText(one) +
+              " | " + EliteText(two) + ")");
+    GroupRoute::Plan const closed =
+        GroupRoute::Build(world.graph, *world.targets, MembersOf(world, pair), {}, nullptr, false);
+    Check(closed.eliteListed.empty() && closed.route.eliteOffers.empty(),
+          "elite: without eliteAllowed a group lists and offers none (" + EliteText(closed) + ")");
+
+    // Held in the log: a lone bot below its target lists none of its needs and gets the offer; a pair works it
+    std::vector<Bot> const holder = {MakeBot(world, 44, LEVEL, 1, {Slot(ELITE_UP)})};
+    GroupRoute::Plan const held = GroupRoute::Build(world.graph, *world.targets, MembersOf(world, holder));
+    Check(!Listed(held, ELITE_UP) && OfferedSlots(held, ELITE_UP) == 1,
+          "elite: a lone bot holding an elite quest above it lists none of it and gets the offer (" + EliteText(held) +
+              ")");
+    std::vector<Bot> const holders = {MakeBot(world, 45, LEVEL, 1, {Slot(ELITE_UP)}), MakeBot(world, 46, LEVEL, 1, {})};
+    GroupRoute::Plan const heldTwo = GroupRoute::Build(world.graph, *world.targets, MembersOf(world, holders));
+    Check(Listed(heldTwo, ELITE_UP) && !OfferedSlots(heldTwo, ELITE_UP),
+          "elite: a pair one of whom holds the elite quest lists it (" + EliteText(heldTwo) + ")");
+    // A hurt lone bot does not hold even the normal target: the quest is offered, not listed
+    std::vector<Bot> hurt = {MakeBot(world, 47, LEVEL, 1, {})};
+    hurt.front().snapshot.healthPct = 30;
+    GroupRoute::Plan const weak = GroupRoute::Build(world.graph, *world.targets, MembersOf(world, hurt));
+    Check(!Listed(weak, NORMAL) && OfferedSlots(weak, NORMAL) > 0,
+          "elite: a lone bot at 30 % health lists none of the normal target's quest and gets the offer (" +
+              EliteText(weak) + ")");
+}
+
 int main(int argc, char** argv)
 {
     std::uint32_t seed = DEFAULT_SEED;
@@ -861,6 +964,7 @@ int main(int argc, char** argv)
     HelpOrder();
     SlowestWalk();
     ShareTakes();
+    EliteQuests();
     GeneratedWorlds(seed);
     std::printf("group-route: %d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;

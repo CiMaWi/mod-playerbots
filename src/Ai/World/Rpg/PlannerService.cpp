@@ -2505,6 +2505,10 @@ Snapshot FillSnapshot(Player* bot, std::uint32_t stateVersion)
     {
         snapshot.groupSize = static_cast<uint8>(group->GetMembersCount());
     }
+    // Groups and guilds WS3a: the fight strength's inputs, on the bot's thread
+    if (PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot))
+        snapshot.worthHundredths = Awareness::WorthHundredths(botAI);
+    snapshot.healthPct = static_cast<uint8>(std::clamp(std::lround(bot->GetHealthPct()), 0L, 100L));
     if (std::optional<GroupPurposeMgr::ViewEntry> const purpose = GroupPurposeMgr::Instance().PurposeOf(bot))
     {
         snapshot.purpose = true;

@@ -165,6 +165,10 @@ struct Pricing
     std::span<std::pair<std::uint32_t, std::uint32_t> const> chainUpgrades{};
     // strength SG9 (SG.5): the bot's gear part is behind or far behind: its upgrades count double
     bool gearBehind{false};
+    // Groups and guilds WS3a: the fight strength of the party the route is for (the bot alone or its quest group): a
+    // held or opened elite or group quest it holds against gives needs at any group size (EliteQuest::Allows), and the
+    // takes get it as Take::Facts::party. size 0: none
+    EliteQuest::Party party{};
 };
 
 inline float UnlockBonusOf(Pricing const& pricing, std::uint32_t quest)
@@ -526,7 +530,8 @@ inline void MergeHolders(std::vector<Need>& needs)
 // hand-in too) gives none, its hand-in neither. A ready quest gives its hand-in, whatever its kind: a lone bot can hand
 // in what it holds complete, unless every ender is inside a dungeon (questing-2 QS30). Of an open quest none: one the
 // capability table refuses for the bot's side, a listed one (WQ38) and an elite, group or instance quest for a bot
-// alone (groupSize 1 or less). A slot of a quest the index lacks is passed over. A quest that is red for the bot
+// alone (groupSize 1 or less) unless the route's party holds against it (groups and guilds WS3a: pricing.party,
+// EliteQuest::Allows). A slot of a quest the index lacks is passed over. A quest that is red for the bot
 // (Take::ColourOf, pricing.level) gives none, its hand-in neither: it is held and waits for the bot's levels
 // (questing-2 QS.6)
 inline std::vector<Need> Needs(QuestIndex const& index, std::span<QuestSlot const> log, std::uint8_t team,
@@ -555,7 +560,8 @@ inline std::vector<Need> Needs(QuestIndex const& index, std::span<QuestSlot cons
             continue;
         }
         if (RefusedFor(*quest, team) || Listed(*quest) ||
-            ((quest->flags & (Take::GROUP_FLAGS | Take::INSTANCE_FLAGS)) && groupSize <= 1))
+            ((quest->flags & (Take::GROUP_FLAGS | Take::INSTANCE_FLAGS)) && groupSize <= 1 &&
+             !EliteQuest::Allows(*quest, pricing.party)))
             continue;
         float const workLeft = WorkLeft(*quest, slot);
         std::uint32_t worked = 0;
@@ -687,9 +693,10 @@ inline std::vector<std::uint32_t> TakeCandidates(QuestIndex const& index, std::u
 }
 
 // WQ17b: every candidate quest the take rules allow the bot (Take::May with the game's answer, WQ41; no elite or group
-// quest: WQ.43 point 3) as a need at its givers on the map (on every map when none: questing-3 QT2, the far lane). A
-// separate list from the log's Needs; a caller ranking both concatenates them. A take is only at the givers where the
-// bot takes (FarTaste::TakesIn); held quests' needs are Needs'
+// quest, WQ.43 point 3, but one its party holds against: facts.party, groups and guilds WS3a) as a need at its givers
+// on the map (on every map when none: questing-3 QT2, the far lane). A separate list from the log's Needs; a caller
+// ranking both concatenates them. A take is only at the givers where the bot takes (FarTaste::TakesIn); held quests'
+// needs are Needs'
 inline std::vector<Need> TakeNeeds(QuestIndex const& index, Take::Facts const& facts,
                                    std::optional<std::uint32_t> mapId, std::span<std::uint32_t const> candidates,
                                    Pricing const& pricing)

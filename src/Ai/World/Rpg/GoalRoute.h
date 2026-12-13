@@ -21,6 +21,7 @@
 #include <utility>
 #include <vector>
 
+#include "EliteQuestRules.h"
 #include "GoalModel.h"
 #include "NodeOffers.h"
 #include "NodeRoute.h"
@@ -200,14 +201,21 @@ struct Listing
     std::vector<std::uint32_t> inLog;
     NodeMemory remembered;
     std::vector<QuestFields::Need> needs;
-    bool safeVisits{false};  // a sick bot's needs: its safe visits (QuestFields::SafeVisits)
+    bool safeVisits{false};                      // a sick bot's needs: its safe visits (QuestFields::SafeVisits)
+    std::vector<Goals::EliteOffer> eliteOffers;  // WS3a: the elite quests its party lacks the strength for
 };
+
+// Groups and guilds WS3a: the bot as its fight strength reads it (EliteQuest::FightStrength)
+inline EliteQuest::Fighter FighterOf(Snapshot const& bot) { return {bot.worthHundredths, bot.healthPct, bot.level}; }
 
 inline Listing ListingOf(Snapshot const& bot, RouteContext const& context, Goals::Situation const& situation,
                          Depth const& depth)
 {
     Listing listing;
     listing.pricing = PricingOf(bot, context, depth);
+    // WS3a: the bot's own fight strength; a group's plan sets its party's (GroupRoute::Build)
+    std::array<EliteQuest::Fighter, 1> const self{FighterOf(bot)};
+    listing.pricing.party = EliteQuest::FightStrength(self);
     // Questing-4 QU36: the quests the planner set aside give no need either, for the route alone (the takes and the
     // class quests read givenUpQuests)
     std::set_union(situation.givenUpQuests.begin(), situation.givenUpQuests.end(), situation.setAsideQuests.begin(),
@@ -224,31 +232,83 @@ inline Listing ListingOf(Snapshot const& bot, RouteContext const& context, Goals
     return listing;
 }
 
-// The take rules' facts of the bot; elite and group quests only where `eliteGroup` (TakeNeeds still refuses them)
-inline Take::Facts FactsOf(Snapshot const& bot, Goals::Situation const& situation, Listing const& listing,
-                           bool eliteGroup = false)
+// The take rules' facts of the bot; elite and group quests only those its listing's party holds against (WS3a)
+inline Take::Facts FactsOf(Snapshot const& bot, Goals::Situation const& situation, Listing const& listing)
 {
     return {.race = bot.race,
             .level = bot.level,
-            .eliteGroup = eliteGroup,
+            .party = listing.pricing.party,
             .rewarded = bot.rewardedQuests,
             .inLog = listing.inLog,
             .givenUp = situation.givenUpQuests,
             .takeable = bot.takeable};
 }
 
+// Groups and guilds WS3a (plan 3.9 point 8): the elite and group quests the listing's party lacks the fight strength
+// for, each once with the members it lacks (EliteQuest::MissingSlots, at most MAX_PARTY in all): of `candidates` those
+// the take rules allow with elite quests allowed (Take::May with eliteGroup), and `withLog` the log's open ones (the
+// caller's when Needs leaves them out: a group size of 1 or less). Never a dungeon, raid or PvP quest or one ended only
+// inside a dungeon. Worth in quests (QuestWorth), work the objectives left by Detail::SecondsOf
+inline void ListEliteOffers(Listing& listing, QuestIndex const& index, Snapshot const& bot, Take::Facts const& facts,
+                            std::span<std::uint32_t const> candidates, bool withLog)
+{
+    EliteQuest::Party const& party = listing.pricing.party;
+    if (!party.size)
+        return;
+    auto const offer = [&listing, &index, &party](QuestRecord const& quest, QuestSlot const* slot)
+    {
+        if ((quest.flags & EliteQuest::NEVER_FLAGS) ||
+            std::any_of(listing.eliteOffers.begin(), listing.eliteOffers.end(),
+                        [&quest](Goals::EliteOffer const& held) { return held.quest == quest.id; }))
+            return;
+        std::uint32_t const slots = EliteQuest::MissingSlots(party, EliteQuest::FoeOf(quest), EliteQuest::MAX_PARTY);
+        if (!slots)
+            return;
+        float seconds = 0.0f;
+        for (std::uint32_t at = 0; at < QuestExec::ObjectiveCount(quest); ++at)
+        {
+            if (!QuestFields::Detail::Worked(quest, at))
+                continue;
+            QuestObjective const& objective = QuestExec::ObjectiveAt(quest, at);
+            std::uint32_t const left =
+                slot ? QuestFields::Detail::LeftOf(objective, *slot) : std::max<std::uint32_t>(objective.count, 1);
+            seconds += static_cast<float>(left) * QuestFields::Detail::SecondsOf(objective);
+        }
+        listing.eliteOffers.push_back({quest.id, QuestFields::QuestWorth(quest, listing.pricing, index),
+                                       seconds / 60.0f, static_cast<std::uint8_t>(slots), party.level});
+    };
+    Take::Facts open = facts;
+    open.eliteGroup = true;
+    for (std::uint32_t const id : candidates)
+        if (QuestRecord const* quest = index.Find(id))
+            if ((quest->flags & Take::GROUP_FLAGS) && !Take::May(*quest, open))
+                offer(*quest, nullptr);
+    if (!withLog)
+        return;
+    for (QuestSlot const& slot : bot.quests)
+    {
+        QuestRecord const* quest = slot.quest ? index.Find(slot.quest) : nullptr;
+        if (!quest || (slot.state & QuestPlan::SLOT_COMPLETE) || !(quest->flags & Take::GROUP_FLAGS) ||
+            Take::Holds(listing.notWorked, quest->id) || Take::IsRed(*quest, bot.level) ||
+            RefusedFor(*quest, bot.team) || Listed(*quest))
+            continue;
+        offer(*quest, &slot);
+    }
+}
+
 // The needs of the bot's route (Build): the log's open objectives and ready quests by `groupSize` (QuestFields::Needs:
-// elite, group and instance quests only above 1) and the takes the take rules allow the bot of every quest given on
-// the map of the point; with far places the takes of the game's answer given on no giver of that map; a sick bot's
-// safe visits of them. Groups-guilds WS2a: one listing for the bot alone and for each member of a group, `eliteGroup`
-// the takes' (Take::Facts::eliteGroup)
+// elite, group and instance quests only above 1, or those its party holds against) and the takes the take rules allow
+// the bot of every quest given on the map of the point; with far places the takes of the game's answer given on no
+// giver of that map; a sick bot's safe visits of them. Groups-guilds WS2a: one listing for the bot alone and for each
+// member of a group; WS3a: the elite offers of its party (ListEliteOffers)
 inline void ListNeeds(Listing& listing, QuestIndex const& index, Snapshot const& bot, Goals::Situation const& situation,
-                      std::uint32_t groupSize, bool eliteGroup, std::uint32_t mapId, float x, float y,
-                      std::size_t farPlaces, NodeRoute::Meter& meter)
+                      std::uint32_t groupSize, std::uint32_t mapId, float x, float y, std::size_t farPlaces,
+                      NodeRoute::Meter& meter)
 {
     listing.needs = QuestFields::Needs(index, bot.quests, bot.team, listing.pricing, groupSize, listing.notWorked);
-    Take::Facts const facts = FactsOf(bot, situation, listing, eliteGroup);
+    Take::Facts const facts = FactsOf(bot, situation, listing);
     std::vector<std::uint32_t> const candidates = QuestFields::TakeCandidates(index, mapId, x, y, WHOLE_MAP_YARDS);
+    ListEliteOffers(listing, index, bot, facts, candidates, groupSize <= 1);
     for (QuestFields::Need& take : QuestFields::TakeNeeds(index, facts, mapId, candidates, listing.pricing))
         listing.needs.push_back(std::move(take));
     meter.takes += static_cast<std::uint32_t>(candidates.size());
@@ -273,6 +333,7 @@ inline void ListNeeds(Listing& listing, QuestIndex const& index, Snapshot const&
                     rest.push_back(id);
         for (QuestFields::Need& take : QuestFields::TakeNeeds(index, facts, std::nullopt, rest, listing.pricing))
             listing.needs.push_back(std::move(take));
+        ListEliteOffers(listing, index, bot, facts, rest, false);
         meter.takes += static_cast<std::uint32_t>(rest.size());
     }
     // Questing-3 QT8 (NR.4): a sick bot's route holds only what needs no fight in its safe area, the hand-ins and
@@ -415,7 +476,7 @@ inline Goals::RoutePlan Build(TravelGraph const& graph, NodeTargets const& targe
     Listing listing = ListingOf(bot, context, situation, depth);
     AskParts parts;
     NodeRoute::Ask const ask = AskOf(bot, context, situation, depth, listing, parts, meter);
-    ListNeeds(listing, index, bot, situation, bot.groupSize, false, ask.mapId, ask.x, ask.y, ask.farPlaces, *meter);
+    ListNeeds(listing, index, bot, situation, bot.groupSize, ask.mapId, ask.x, ask.y, ask.farPlaces, *meter);
     std::uint64_t needsMicros = 0;
     if (begun)
         needsMicros = static_cast<std::uint64_t>(std::max<long long>(
@@ -424,6 +485,7 @@ inline Goals::RoutePlan Build(TravelGraph const& graph, NodeTargets const& targe
     NodeRoute::Plan plan = NodeRoute::Build(graph, targets, index, listing.needs, ask, search);
     result = RoutePlanOf(plan);
     result.safeVisits = listing.safeVisits;
+    result.eliteOffers = std::move(listing.eliteOffers);
     result.deadlyFields = meter->deadlyNodes - deadlyBefore;
     std::optional<Meter::Clock::time_point> pricingMoves;
     if (timer && ask.farPlaces)

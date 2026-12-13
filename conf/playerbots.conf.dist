@@ -1656,8 +1656,10 @@ Playerbots.Assembly.MemorySeconds = 1800
 # its gain is more than JoinStepPercent per member already in, every member still passes the stay test, at most four
 # are in and no member's level is more than LevelGap from its. A stop change waits WaitSeconds for a member on an
 # errand, waiting out a sickness or running back; a member away AwaySeconds leaves. A pair of bots is asked at most
-# once per AskSeconds. Percents 0..50 (JoinStepPercent 1..50), LevelGap 0..10, CloseFriendScore 1..1000000,
-# WaitSeconds 1..3600, AwaySeconds 1..86400, AskSeconds 1..604800.
+# once per AskSeconds. An elite or group quest the party lacks the fight strength for is offered as asking for the
+# missing members, its minutes the quest's work plus EliteFillSeconds, the expected wait for them (WS3a).
+# Percents 0..50 (JoinStepPercent 1..50), LevelGap 0..10, CloseFriendScore 1..1000000, WaitSeconds 1..3600,
+# AwaySeconds 1..86400, AskSeconds 1..604800, EliteFillSeconds 1..3600.
 #
 Playerbots.QuestGroup.StayMarginPercent = 10
 Playerbots.QuestGroup.MaxStayMarginPercent = 25
@@ -1667,6 +1669,7 @@ Playerbots.QuestGroup.CloseFriendScore = 200
 Playerbots.QuestGroup.WaitSeconds = 120
 Playerbots.QuestGroup.AwaySeconds = 900
 Playerbots.QuestGroup.AskSeconds = 1800
+Playerbots.QuestGroup.EliteFillSeconds = 300
 
 # Runtime arena team moves (with Playerbots.Ladder.Role = 1 or 2, below)
 # The GM/console commands .playerbots ladder depart <arenaTeamId> | arrive <arenaTeamId> | status [<id>] move

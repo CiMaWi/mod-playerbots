@@ -328,6 +328,10 @@ struct QuestRecord
     // questing-4 QU6: the races (as raceMask) that may take it in another race's start zone, a class quest they have no
     // version of elsewhere; set once on the index's worker (ClassQuestJoin.h MarkAbroad)
     std::uint32_t abroadRaces{0};
+    // Groups and guilds WS3a: the strongest creature its kill objectives name (EliteQuest::Stronger), its highest level
+    // and its rank (AwarenessRules::Rank's number, Awareness::RankOf); level 0: none, EliteQuest::FoeOf reads the quest
+    std::uint8_t foeLevel{0};
+    std::uint8_t foeRank{0};
 
     bool Has(std::uint16_t flag) const { return (flags & flag) != 0; }
     // questing-4 QU5: whether a bot of these races (Player::getRaceMask) may take it by the record's race mask, which

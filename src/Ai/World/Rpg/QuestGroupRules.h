@@ -38,6 +38,7 @@ struct Tuning
     std::uint32_t WaitSeconds = 120;       // 1..3600: a stop change waits this long for a member in an interlude
     std::uint32_t AwaySeconds = 900;       // 1..86400: a member in an interlude this long leaves
     std::uint32_t AskSeconds = 1800;       // 1..604800: a pair is asked at most once in this time
+    std::uint32_t EliteFillSeconds = 300;  // 1..3600: WS3a, the expected wait for the members an elite quest lacks
 };
 
 // What a route earns over its minutes (MemberRoute's worth and minutes: the shared plan's and, from a group of one
@@ -149,6 +150,7 @@ inline Use Classify(Goals::GoalKind kind, bool classQuest, bool runningBack)
         case Goals::GoalKind::SickWait:
         case Goals::GoalKind::Hearth:
             return Use::Interlude;
+        // EliteQuest (WS3a) too: another purpose with a party of its own, so it leaves the group's quest goal
         default:
             return Use::Activity;
     }

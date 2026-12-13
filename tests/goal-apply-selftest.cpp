@@ -2203,6 +2203,7 @@ void KindEnds()
         {GoalKind::TravelElsewhere, STATUS_TRAVEL, false, true},  // the trip's end
         {GoalKind::Fish, STATUS_DO_FISH, false, true},            // the fishing trip's deadline
         {GoalKind::Join, STATUS_DO_JOIN, false, true},            // the join's deadline
+        {GoalKind::EliteQuest, STATUS_IDLE, false, true},         // no executor before WS3b: never started (NoExecutor)
     }};
     std::string wrong;
     for (std::size_t index = 0; index < rows.size(); ++index)

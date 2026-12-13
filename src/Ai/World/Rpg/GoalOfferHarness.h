@@ -265,6 +265,23 @@ inline std::vector<Check> OfferChecks()
             droppedFor(sickRanked, SICK_REASON) && !droppedFor(sickRanked, PURPOSE_REASON) &&
             !Has(deadMember, GoalKind::Join) && !Has(askerless, GoalKind::Join),
         Summary(sickRanked) + " | " + Summary(deadMember) + " | " + Summary(askerless));
+
+    // Groups and guilds WS3a: an elite offer is an EliteQuest option with its missing members, at the bot's place,
+    // its minutes the work and the expected fill; an offer that lacks no member gives none
+    constexpr std::uint32_t ELITE_QUEST = 4031;
+    Situation elite = Base();
+    elite.eliteOffers = {{ELITE_QUEST, 1.0f, 4.0f, 2, 10}, {ELITE_QUEST + 1, 1.0f, 4.0f, 0, 10}};
+    elite.eliteFillMinutes = 5.0f;
+    Ranked const eliteRanked = Rank(bot, elite);
+    auto const eliteOption = std::find_if(eliteRanked.options.begin(), eliteRanked.options.end(),
+                                          [](Option const& option) { return option.kind == GoalKind::EliteQuest; });
+    bool const eliteShaped = eliteOption != eliteRanked.options.end() && eliteOption->target == ELITE_QUEST &&
+                             eliteOption->slots == 2 && std::fabs(eliteOption->minutes - 9.0f) < 1e-4f &&
+                             eliteOption->place.map == bot.position.map && eliteOption->place.x == bot.position.x;
+    bool const oneElite = std::count_if(eliteRanked.options.begin(), eliteRanked.options.end(),
+                                        [](Option const& option) { return option.kind == GoalKind::EliteQuest; }) == 1;
+    Add(checks, "elite: an offer lacking two members is an EliteQuest option with 2 slots, work and fill minutes",
+        eliteShaped && oneElite && std::string(KindWord(GoalKind::EliteQuest)) == "elite_quest", Summary(eliteRanked));
     return checks;
 }
 }  // namespace GoalHarness

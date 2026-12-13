@@ -19,7 +19,8 @@
             "includes": [
                 "src/Ai/World/Rpg",
                 "src/Bot",
-                "src/Mgr/Travel"
+                "src/Mgr/Travel",
+                "src/Ai/Awareness"
             ],
             "args": [
                 "{repo}"
@@ -36,7 +37,8 @@
             "includes": [
                 "src/Ai/World/Rpg",
                 "src/Bot",
-                "src/Mgr/Travel"
+                "src/Mgr/Travel",
+                "src/Ai/Awareness"
             ],
             "args": [
                 "{repo}"
@@ -134,7 +136,8 @@
             "includes": [
                 "src/Bot",
                 "src/Ai/World/Rpg",
-                "src/Mgr/Travel"
+                "src/Mgr/Travel",
+                "src/Ai/Awareness"
             ],
             "success": "\\d+ passed, 0 failed"
         },
@@ -253,7 +256,8 @@
             "includes": [
                 "src/Ai/World/Rpg",
                 "src/Bot",
-                "src/Mgr/Travel"
+                "src/Mgr/Travel",
+                "src/Ai/Awareness"
             ],
             "success": "\\d+ passed, 0 failed"
         },
@@ -321,7 +325,8 @@
             "includes": [
                 "src/Ai/World/Rpg",
                 "src/Bot",
-                "src/Mgr/Travel"
+                "src/Mgr/Travel",
+                "src/Ai/Awareness"
             ],
             "success": "earn-rules: \\d+ passed, 0 failed"
         },
@@ -417,7 +422,8 @@
             "includes": [
                 "src/Ai/World/Rpg",
                 "src/Bot",
-                "src/Mgr/Travel"
+                "src/Mgr/Travel",
+                "src/Ai/Awareness"
             ],
             "success": "FISH rules selftest: \\d+ checks, 0 failed \\(PASS\\)"
         },
@@ -426,7 +432,8 @@
             "includes": [
                 "src/Ai/World/Rpg",
                 "src/Bot",
-                "src/Mgr/Travel"
+                "src/Mgr/Travel",
+                "src/Ai/Awareness"
             ],
             "args": [
                 "{repo}"
@@ -441,7 +448,8 @@
             "includes": [
                 "src/Ai/World/Rpg",
                 "src/Bot",
-                "src/Mgr/Travel"
+                "src/Mgr/Travel",
+                "src/Ai/Awareness"
             ],
             "success": "gear-worth: \\d+ passed, 0 failed"
         },
@@ -480,6 +488,16 @@
             "success": "assembly-rules: \\d+ passed, 0 failed"
         },
         {
+            "file": "elite-quest-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Rpg",
+                "src/Bot",
+                "src/Mgr/Travel",
+                "src/Ai/Awareness"
+            ],
+            "success": "elite-quest: \\d+ passed, 0 failed"
+        },
+        {
             "file": "assembly-desk-selftest.cpp",
             "includes": [
                 "src/Ai/World/Rpg",
@@ -499,7 +517,8 @@
             "includes": [
                 "src/Ai/World/Rpg",
                 "src/Bot",
-                "src/Mgr/Travel"
+                "src/Mgr/Travel",
+                "src/Ai/Awareness"
             ],
             "success": "\\d+ passed, 0 failed"
         },
@@ -508,7 +527,8 @@
             "includes": [
                 "src/Ai/World/Rpg",
                 "src/Bot",
-                "src/Mgr/Travel"
+                "src/Mgr/Travel",
+                "src/Ai/Awareness"
             ],
             "success": "\\d+ passed, 0 failed"
         },
@@ -518,7 +538,8 @@
                 "src/Ai/Item",
                 "src/Ai/World/Rpg",
                 "src/Bot",
-                "src/Mgr/Travel"
+                "src/Mgr/Travel",
+                "src/Ai/Awareness"
             ],
             "args": [
                 "{repo}"
@@ -534,7 +555,8 @@
                 "src/Ai/Item",
                 "src/Ai/World/Rpg",
                 "src/Bot",
-                "src/Mgr/Travel"
+                "src/Mgr/Travel",
+                "src/Ai/Awareness"
             ],
             "args": [
                 "{repo}"
@@ -550,7 +572,8 @@
                 "src/Ai/Item",
                 "src/Ai/World/Rpg",
                 "src/Bot",
-                "src/Mgr/Travel"
+                "src/Mgr/Travel",
+                "src/Ai/Awareness"
             ],
             "args": [
                 "{repo}"
@@ -566,7 +589,8 @@
                 "src/Ai/Item",
                 "src/Ai/World/Rpg",
                 "src/Bot",
-                "src/Mgr/Travel"
+                "src/Mgr/Travel",
+                "src/Ai/Awareness"
             ],
             "args": [
                 "{repo}"
@@ -582,7 +606,8 @@
                 "src/Ai/Item",
                 "src/Ai/World/Rpg",
                 "src/Bot",
-                "src/Mgr/Travel"
+                "src/Mgr/Travel",
+                "src/Ai/Awareness"
             ],
             "success": "\\d+ passed, 0 failed"
         },
@@ -689,7 +714,8 @@
             "includes": [
                 "src/Ai/World/Rpg",
                 "src/Bot",
-                "src/Mgr/Travel"
+                "src/Mgr/Travel",
+                "src/Ai/Awareness"
             ],
             "args": [
                 "--repo",
@@ -705,7 +731,8 @@
             "includes": [
                 "src/Ai/World/Rpg",
                 "src/Bot",
-                "src/Mgr/Travel"
+                "src/Mgr/Travel",
+                "src/Ai/Awareness"
             ],
             "success": "\\d+ passed, 0 failed"
         },
@@ -730,7 +757,8 @@
                 "src/Ai/Item",
                 "src/Ai/World/Rpg",
                 "src/Bot",
-                "src/Mgr/Travel"
+                "src/Mgr/Travel",
+                "src/Ai/Awareness"
             ],
             "args": [
                 "{repo}"
@@ -760,7 +788,8 @@
             "includes": [
                 "src/Ai/World/Rpg",
                 "src/Bot",
-                "src/Mgr/Travel"
+                "src/Mgr/Travel",
+                "src/Ai/Awareness"
             ],
             "args": [
                 "{repo}"
@@ -775,7 +804,8 @@
             "includes": [
                 "src/Ai/World/Rpg",
                 "src/Bot",
-                "src/Mgr/Travel"
+                "src/Mgr/Travel",
+                "src/Ai/Awareness"
             ],
             "args": [
                 "{repo}"
@@ -855,7 +885,8 @@
             "includes": [
                 "src/Ai/World/Rpg",
                 "src/Bot",
-                "src/Mgr/Travel"
+                "src/Mgr/Travel",
+                "src/Ai/Awareness"
             ],
             "success": "seed=\\d+ cases=\\d+[\\s\\S]*\\d+ passed, 0 failed"
         },
@@ -864,7 +895,8 @@
             "includes": [
                 "src/Ai/World/Rpg",
                 "src/Bot",
-                "src/Mgr/Travel"
+                "src/Mgr/Travel",
+                "src/Ai/Awareness"
             ],
             "success": "seed=\\d+ logs=\\d+[\\s\\S]*\\d+ passed, 0 failed"
         },
@@ -873,7 +905,8 @@
             "includes": [
                 "src/Ai/World/Rpg",
                 "src/Bot",
-                "src/Mgr/Travel"
+                "src/Mgr/Travel",
+                "src/Ai/Awareness"
             ],
             "args": [
                 "--replay",
@@ -914,7 +947,8 @@
             "includes": [
                 "src/Ai/World/Rpg",
                 "src/Bot",
-                "src/Mgr/Travel"
+                "src/Mgr/Travel",
+                "src/Ai/Awareness"
             ],
             "success": "\\d+ passed, 0 failed"
         },
@@ -1297,7 +1331,8 @@
             "includes": [
                 "src/Ai/World/Rpg",
                 "src/Bot",
-                "src/Mgr/Travel"
+                "src/Mgr/Travel",
+                "src/Ai/Awareness"
             ],
             "success": "\\d+ passed, 0 failed"
         },

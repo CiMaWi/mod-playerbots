@@ -155,6 +155,9 @@ enum class GoalKind : std::uint8_t
     TravelElsewhere,
     Fish,  // professions WR16b: a fishing trip (GatherNode waters)
     Join,  // groups and guilds WS12c: an assembly offer taken (Situation::offers)
+    // groups and guilds WS3a: an elite or group quest the bot's party lacks the fight strength for, the members it
+    // lacks asked for (Situation::eliteOffers); WS3b's assembly request carries it out
+    EliteQuest,
     Count
 };
 // One word per line (clang-format would pack them)
@@ -172,7 +175,8 @@ constexpr std::array<char const*, static_cast<std::size_t>(GoalKind::Count)> KIN
     "hearth",
     "travel",
     "fish",
-    "join"};
+    "join",
+    "elite_quest"};
 // clang-format on
 
 inline char const* KindWord(GoalKind kind)
@@ -528,6 +532,18 @@ struct JoinOffer
     std::vector<OfferSlot> slots;  // the open ones
 };
 
+// Groups and guilds WS3a (plan 3.9 point 8): an elite or group quest the route's party does not hold against
+// (EliteQuest::Holds), with the members it lacks (EliteQuest::MissingSlots: any role, the band); GoalRoute::ListNeeds
+// finds them, one per quest
+struct EliteOffer
+{
+    std::uint32_t quest{0};
+    float worth{0.0f};        // in quests (QuestFields::QuestWorth)
+    float workMinutes{0.0f};  // its objectives' work (QuestFields::Detail::SecondsOf), without walks
+    std::uint8_t slots{0};    // the members it lacks, > 0
+    std::uint8_t level{0};    // the party's (its lowest member's): the band the slots ask
+};
+
 // What joining a purpose of its kind is worth to the bot, in value units, registered by the kind's content plan. A
 // kind without one is worth nothing, so no bot joins on its own (groups and guilds Part A registers none)
 using OfferWorth = float (*)(JoinOffer const&, Snapshot const&);
@@ -653,6 +669,10 @@ struct Situation
     // profession's gather option in nodes; none when no earning was chosen or no circuit fetches copper
     std::optional<GatherNode> earn;
     bool noDraw{false};  // questing-4 QU49: the constraint nodraw, the route draws nothing
+    // Groups and guilds WS3a: the route's elite offers (RoutePlan::eliteOffers) and the expected wait for the members
+    // they lack (Playerbots.QuestGroup.EliteFillSeconds); the live planner job hands in none until WS3b's executor
+    std::vector<EliteOffer> eliteOffers;
+    float eliteFillMinutes{0.0f};
 };
 
 // The candidate's own check of an offer (groups and guilds WS12c, plan section 3.6): nullptr when the bot may take it,
@@ -742,6 +762,8 @@ struct Option : Goal
     // Strength (SG6): the option is the remedy Strength::Choose named at this checkpoint (Ranked::strength). The needs'
     // own trainer or riding trip keeps its due place; a buy trip (SG7) or an earning (SG8) ranks as Tier::Strength
     bool strength{false};
+    // Groups and guilds WS3a: an EliteQuest option's missing members (EliteOffer::slots)
+    std::uint8_t slots{0};
     std::vector<std::string> traitNotes;
 };
 
@@ -886,6 +908,8 @@ struct RoutePlan
     // Only a test's depth asks for them (GoalRoute::Depth::farPlaces)
     std::vector<RoutePlan> farRoutes;
     FarMove move;  // a far route's (QT3a); the near route's stays empty
+    // Groups and guilds WS3a: the elite and group quests the route's party lacks the strength for (EliteOffer)
+    std::vector<EliteOffer> eliteOffers;
 };
 
 // QS24d: the world log's word for the route of a plan whose build searched (decision `quest_field`, choice `route`),
@@ -978,7 +1002,8 @@ constexpr std::array<KindPlace, static_cast<std::size_t>(GoalKind::Count)> KIND_
     {Tier::Need, 3},      // hearth
     {Tier::Quest, 0},     // travel
     {Tier::Interest, 1},  // fish
-    {Tier::Offer, 0}}};   // join
+    {Tier::Offer, 0},     // join
+    {Tier::Quest, 0}}};   // elite_quest: quest work, ranked by its worth per minute among the quest options
 // clang-format on
 constexpr std::uint8_t INTEREST_KINDS = 4;  // a kind no interest of the bot names follows the named ones
 // The skills that name a kind without quest work: a gathering profession its gathers, fishing its fishing trips
@@ -1150,6 +1175,7 @@ public:
         AddHearth();
         AddClassQuests();
         AddOffers();
+        AddEliteQuests();
         AddOwnJoin();
         if (Sick())
             AddSickRest();
@@ -1221,6 +1247,7 @@ private:
         switch (option.kind)
         {
             case GoalKind::Join:
+            case GoalKind::EliteQuest:
             case GoalKind::Quest:
             case GoalKind::MoveZone:
             case GoalKind::SickWait:
@@ -1953,6 +1980,27 @@ private:
                     answer.reason = _ranked.dropped.back().reason;
             }
             _ranked.offerAnswers.push_back(std::move(answer));
+        }
+    }
+
+    // Groups and guilds WS3a (plan 3.9 point 8): an EliteQuest option per elite offer, its target the quest, at the
+    // bot's place (the request gathers the party, WS3b), its worth the quest's over its work and the expected fill
+    // time, its slots the missing members
+    void AddEliteQuests()
+    {
+        for (EliteOffer const& offer : _situation.eliteOffers)
+        {
+            if (!offer.slots)
+                continue;
+            Option option;
+            option.kind = GoalKind::EliteQuest;
+            option.target = offer.quest;
+            option.place = _bot.position;
+            option.minutes = std::max(offer.workMinutes + _situation.eliteFillMinutes, MIN_OPTION_MINUTES);
+            option.expected = offer.worth;
+            option.slots = offer.slots;
+            option.reason = "elite_quest";
+            Add(std::move(option), {});
         }
     }
 

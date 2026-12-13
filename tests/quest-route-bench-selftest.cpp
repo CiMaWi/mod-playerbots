@@ -56,8 +56,9 @@
 // groups of 2 to 4 recorded states of one map, zone (the nearest graph node's, NodeZones), side and level band (a gap
 // of at most 4) by GroupRoute::Build, beside each member's own route: per group the shared route, each member's worth
 // per minute shared and alone, the far route's place, the build time per member beside the single build's, and the
-// stays counted twice (one quest's kill objective in two needs of different members). It also checks that a group of
-// one is the bot's own route on every state
+// stays counted twice (one quest's kill objective in two needs of different members), and (WS3a) the elite and group
+// quests the party's fight strength lists and those it is offered with their missing members. It also checks that a
+// group of one is the bot's own route on every state
 
 #include <algorithm>
 #include <array>
@@ -1909,6 +1910,14 @@ struct Groups
                           static_cast<unsigned>(group.front()->bot.team), group.size(), plan.route.orders.size(),
                           plan.route.worth, plan.route.minutes, together, plan.mergedNeeds, perMember);
             rows.push_back(text);
+            // WS3a: the elite and group quests the party's fight strength lists, and those offered with their slots
+            std::string elite = "  elite listed:";
+            for (std::uint32_t const quest : plan.eliteListed)
+                elite += " " + std::to_string(quest);
+            elite += plan.eliteListed.empty() ? " none; offered:" : "; offered:";
+            for (Goals::EliteOffer const& offer : plan.route.eliteOffers)
+                elite += " " + std::to_string(offer.quest) + " (" + std::to_string(offer.slots) + " slots)";
+            rows.push_back(elite + (plan.route.eliteOffers.empty() ? " none" : ""));
             double singles = 0.0;
             std::vector<QuestGroupRules::Member> verdicts;
             for (std::size_t m = 0; m < group.size(); ++m)

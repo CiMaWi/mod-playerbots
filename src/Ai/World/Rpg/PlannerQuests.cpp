@@ -28,6 +28,7 @@
 #include "Config.h"
 #include "DBCStores.h"
 #include "DatabaseEnv.h"
+#include "EliteQuestRules.h"
 #include "GameObjectData.h"
 #include "GatherLive.h"
 #include "GoalModel.h"
@@ -163,6 +164,17 @@ QuestRecord RecordOf(Quest const* quest)
         if (!npcOrGo)
             continue;
         bool const object = npcOrGo < 0;
+        // Groups and guilds WS3a: the strongest creature to kill is the quest's foe (QuestRecord::foeLevel)
+        if (CreatureTemplate const* creature =
+                object ? nullptr : sObjectMgr->GetCreatureTemplate(static_cast<uint32>(npcOrGo)))
+        {
+            EliteQuest::Foe const foe{creature->maxlevel, static_cast<std::uint8_t>(Awareness::RankOf(creature))};
+            if (!record.foeLevel || EliteQuest::Stronger(foe, {record.foeLevel, record.foeRank}))
+            {
+                record.foeLevel = foe.level;
+                record.foeRank = foe.rank;
+            }
+        }
         record.objectives.push_back({object ? ObjectiveKind::Object : ObjectiveKind::Kill,
                                      static_cast<uint32>(std::abs(npcOrGo)),
                                      quest->RequiredNpcOrGoCount[i],
