@@ -2628,6 +2628,34 @@ bool TruthWanted(WalkWorld const& w, std::uint64_t id)
     return false;
 }
 
+// The walk's point (AS18b): the first place 25 yd plus whole steps on along the way outside every keep-out of the
+// picture (the order's targets' dropped), else the way's end. False: a place nearer a keep-out's edge than WALK_EPS
+bool TruthWalkPoint(WalkWorld const& w, Way const& way, float pet, Point& point)
+{
+    float const length = TruthLength(way);
+    for (float yards = WAY_AHEAD_YARDS; yards < length; yards += WAY_POINT_STEP)
+    {
+        point = TruthAhead(way, yards);
+        bool inside = false;
+        for (Unit const& u : w.units)
+        {
+            Point centre;
+            Point velocity;
+            float radius = 0.0f;
+            if (TruthWanted(w, u.id) || !TruthKeepOut(u, pet, centre, radius, velocity))
+                continue;
+            float const d = std::hypot(point.x - centre.x, point.y - centre.y);
+            if (std::fabs(d - radius) < WALK_EPS)
+                return false;
+            inside = inside || d < radius;
+        }
+        if (!inside)
+            return true;
+    }
+    point = way.points[way.count - 1];
+    return true;
+}
+
 // A heading that keeps every keep-out over the horizon (the order's target's dropped), closes on the point over the
 // order's stretch and whose stretch the ground passes; lenient by float noise, so that invariants 29 and 30 agree
 bool TruthGood(WalkWorld const& w, WalkIn const& in, std::size_t candidate, Point point)
@@ -2660,7 +2688,8 @@ void CheckWalk(WalkWorld const& w, WalkIn const& in, WalkOut const& out)
     float const pet = in.bot.petYards;
     bool const ownEnd = way.fresh && !way.cut;
     Point const end = way.points[way.count - 1];
-    Point const point = TruthAhead(way, WAY_AHEAD_YARDS);
+    Point point;
+    bool const sure = TruthWalkPoint(w, way, pet, point);
     std::array<bool, DIRECTIONS> good{};
     bool anyGood = false;
     for (std::size_t c = 0; c < DIRECTIONS; ++c)
@@ -2708,16 +2737,17 @@ void CheckWalk(WalkWorld const& w, WalkIn const& in, WalkOut const& out)
             c.answer != WalkAnswer::Again)
             Check(27, c.answer == WalkAnswer::Danger,
                   "a creature that stays put on the way with no way round raises no danger at once");
-        if (c.answer == WalkAnswer::Round)
+        if (c.answer == WalkAnswer::Round && sure)
         {
             bool const moved = out.probe.move == Move::Go && out.probe.candidate < DIRECTIONS;
             Check(29, moved && good[out.probe.candidate],
                   "a go round whose probe move breaks a keep-out, does not close on the point or is refused by the "
                   "ground");
             Check(29, std::hypot(out.point.x - point.x, out.point.y - point.y) < 0.01f,
-                  "the walk's point is not 25 yd ahead on the way, or passes its end");
+                  "the walk's point is not the first place from 25 yd on along the way outside the keep-outs, or "
+                  "passes its end");
         }
-        if (!anyGood)
+        if (!anyGood && sure)
             Check(30, c.answer != WalkAnswer::Round,
                   "a creature is gone round where no heading keeps every keep-out, closes on the point and passes "
                   "the ground");
@@ -2961,7 +2991,7 @@ void CaseWalkCorridor()
     for (Row const& row : rows)
     {
         WalkWorld w = HandWalk({60.0f, 0.0f}, false, 1.0f);
-        AddMet(w, 1, {20.0f, 0.0f}, 8.0f, row.judged, row.moves);
+        AddMet(w, 1, {20.0f, 0.0f}, 8.5f, row.judged, row.moves);  // the walk's point on no keep-out's edge
         Check(0, LookWalk(row.name, w).each[0].answer == row.answer, "walk-corridor: another answer than the table's");
     }
 }
@@ -3079,7 +3109,7 @@ void CaseWalkStayer()
     for (Row const& row : rows)
     {
         WalkWorld w = HandWalk({60.0f, 0.0f}, false, 1.0f);
-        AddMet(w, 1, {20.0f, 0.0f}, 8.0f, row.judged, row.moves);
+        AddMet(w, 1, {20.0f, 0.0f}, 8.5f, row.judged, row.moves);  // the walk's point on no keep-out's edge
         Check(0, LookWalk(nullptr, w).each[0].answer == row.answer,
               "walk-stayer: a creature that stays put is waited for, or one that moves is not");
     }
@@ -3157,6 +3187,66 @@ void CaseWalkSource()
         Check(0, out.each[0].answer == (fresh ? WalkAnswer::Danger : WalkAnswer::Again),
               "walk-source: a stale way running dry in a keep-out is not ordered again, or a fresh one is");
     }
+
+    // AS18b: the source at a step (KeepWalk): a fight ends the detour first, then the way clear, the rest run dry, its
+    // net; else its entry moves on. Holds names the source that has entries
+    Way const rest = Rest(kept, {20.0f, 4.0f});
+    auto const keep = [&](std::vector<Met> const& met, bool fight, std::uint32_t steeredMs)
+    { return KeepWalk(rest, w.units.data(), w.units.size(), met.data(), met.size(), 0.0f, fight, steeredMs); };
+    std::vector<Met> const offOnly(w.met.begin(), w.met.begin() + 1);
+    Check(0, keep(w.met, true, 0) == WalkKeep::Fight, "walk-source: a fight does not end the detour first");
+    Check(0, keep(w.met, false, 0) == WalkKeep::Renew, "walk-source: a creature on the rest does not keep the detour");
+    Check(0, keep(w.met, false, WALK_NET_MS) == WalkKeep::Net, "walk-source: the detour's net does not end it");
+    Check(0, keep(offOnly, false, WALK_NET_MS) == WalkKeep::Clear, "walk-source: a clear way does not end the detour");
+    WalkWorld guarded = HandWalk({20.0f, 0.0f}, false, 0.0f);
+    AddMet(guarded, 1, {22.0f, 2.0f}, 5.0f, Judged::Leave, false);
+    Way const dryWay = InOf(guarded).way;
+    Check(0,
+          KeepWalk(dryWay, guarded.units.data(), guarded.units.size(), guarded.met.data(), guarded.met.size(), 0.0f,
+                   false, 0) == WalkKeep::Dry,
+          "walk-source: a rest that runs dry in a keep-out does not end the detour");
+    // AS18b, lab10's pet case: a keep-out wider than 25 yd on the way; the point 25 yd on lies inside it, where the
+    // bot stood at the keep-out's edge; the walk's point moves on to the first place past it
+    WalkWorld wide = HandWalk({60.0f, 0.0f}, false, 0.0f);
+    AddMet(wide, 1, {30.0f, 0.0f}, 25.5f, Judged::Leave, false);
+    Way const wideWay = InOf(wide).way;
+    Point const widePoint =
+        WalkPoint(wideWay, wide.units.data(), wide.units.size(), wide.met.data(), wide.met.size(), 0.0f);
+    Check(29,
+          InKeepOut(Ahead(wideWay, WAY_AHEAD_YARDS), wide.units.data(), wide.units.size(), wide.met.data(),
+                    wide.met.size(), 0.0f) &&
+              std::hypot(widePoint.x - 59.0f, widePoint.y) < 0.01f,
+          "walk-source: the walk's point stays inside a keep-out wider than 25 yd");
+    WalkOut const wideOut = LookWalk("a keep-out wider than the point ahead", wide);
+    Check(29, std::hypot(wideOut.point.x - 59.0f, wideOut.point.y) < 0.01f,
+          "walk-source: the choice's point stays inside a keep-out wider than 25 yd");
+
+    // AS18b, the flap on lab10: a creature 35 yd off with a reach of 18 yd has attention only while the bot walks
+    // towards it; the layer's move round turns the bot's heading, so the withdraw reads the bot walking its rest
+    {
+        Way const along = Rest(kept, {20.0f, 4.0f});
+        std::array<Unit, 1> const far{WatchUnit(7, {55.0f, 0.0f}, 18.0f)};
+        Watcher side;
+        side.x = 20.0f;
+        side.y = 4.0f;
+        side.velocity = {0.0f, 7.0f};
+        AttentionList const lost = Attend(side, far.data(), far.size());
+        AttentionList const walking = Attend(AlongWay(side, along, 7.0f), far.data(), far.size());
+        Check(0, lost.count == 0 && walking.count == 1,
+              "walk-source: the withdraw's attention follows the move round, not the bot walking its rest");
+        Met farMet;
+        farMet.unit = far[0];
+        Check(0, KeepWalk(along, far.data(), far.size(), &farMet, 1, 0.0f, false, 0) == WalkKeep::Renew,
+              "walk-source: a creature on the rest with attention by the rest does not keep the detour");
+    }
+
+    List list;
+    Entry entry;
+    entry.anchor = Anchor::Point;
+    entry.kind = Kind::Within;
+    entry.range = WAY_POINT_YARDS;
+    Replace(list, 2, &entry, 1, 0, 1000);
+    Check(0, Holds(list, 2) && !Holds(list, 1), "walk-source: Holds does not name the source with entries alone");
 }
 
 // A walk world from its seed: a path of 1 to 10 legs from the bot, fresh or not; a corridor along its first leg, loose

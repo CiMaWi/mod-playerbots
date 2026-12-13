@@ -688,8 +688,9 @@ GoTo::Answer NewRpgBaseAction::JudgedWalk(GoToWalk& walk, WorldPosition const& p
             // The one progress observer's walk rule (TravelProgressState.h): 90 s without 5 yd of advance on the
             // ordered move, sampled each second; the executor's ticks are its passes
             bool sampled = false;
-            TravelProgress::Owner const owner =
-                botAI->CanMove() ? TravelProgress::Owner::Walk : TravelProgress::Owner::Control;
+            TravelProgress::Owner const owner = !botAI->CanMove()        ? TravelProgress::Owner::Control
+                                                : Steering::Walks(botAI) ? TravelProgress::Owner::Steer
+                                                                         : TravelProgress::Owner::Walk;
             TravelProgress::MaintainWalk(walk.progress, {now, owner, false, 0}, read, sampled);
             walk.lastMs = now;
             if (walk.progress.TakeReason() == TravelProgress::Overdue::Walk)

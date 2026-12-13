@@ -35,6 +35,7 @@
 #include "SpellAuraDefines.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
+#include "Steering.h"
 #include "Timer.h"
 #include "WorldLog.h"
 #include "WorldLogStatus.h"
@@ -401,7 +402,7 @@ std::optional<bool> NewRpgDoGatherAction::WalkToStop(NewRpgInfo::DoGather& data,
     uint32 const sinceLast = first ? 0 : GetMSTimeDiffToNow(data.walkTickMs);
     data.walkTickMs = std::max<uint32>(getMSTime(), 1);
     if (Gather::WalkStalled(data.walkAnchor, data.walkStalledMs, first, sinceLast,
-                            {bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()}))
+                            {bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()}, Steering::Walks(botAI)))
     {
         if (Gather::IsCreatureStop(data.nodeSpawnId))
             ResolveFarmStop(data, false, GatherStopWords::UNREACHED, false, true);

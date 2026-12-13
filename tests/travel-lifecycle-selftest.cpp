@@ -1339,7 +1339,7 @@ void CheckSuccessorAndPartialPaths()
     Check(now > WALK_BUDGET_MS && state.Reason() == Overdue::None,
           "valid chunks to one waypoint last over ninety eligible seconds without false recovery");
 
-    for (Owner owner : {Owner::Combat, Owner::Loot, Owner::Giver, Owner::Control})
+    for (Owner owner : {Owner::Combat, Owner::Loot, Owner::Giver, Owner::Control, Owner::Steer})
     {
         ++now;
         sample(owner);
@@ -1532,7 +1532,7 @@ void CheckGeometricDetoursAndBounds()
         }
     }
 
-    for (Owner owner : {Owner::Combat, Owner::Control, Owner::Loot, Owner::Giver})
+    for (Owner owner : {Owner::Combat, Owner::Control, Owner::Loot, Owner::Giver, Owner::Steer})
     {
         state = {};
         now += 1000;
@@ -1781,6 +1781,13 @@ void CheckOwner()
     giver.giver = true;
     Check(OwnerOf(giver) == Owner::Giver && std::string_view(ResumeWord(Owner::Giver)) == "giver",
           "a giver the follower turned aside to owns the walk and pauses its clocks (QT38)");
+    OwnerFacts steered = leg;
+    steered.loot = false;
+    steered.steered = true;
+    Check(OwnerOf(steered) == Owner::Steer && std::string_view(ResumeWord(Owner::Steer)) == "steer",
+          "the steering layer going round a creature for the walk owns it and pauses its clocks (AS18b)");
+    steered.combat = true;
+    Check(OwnerOf(steered) == Owner::Combat, "a fight comes before the layer's detour");
     leg.external = true;
     Check(OwnerOf(leg) == Owner::Exempt, "a ride or a route wait owns nothing");
     leg.combat = true;

@@ -27,6 +27,7 @@
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
+#include "Steering.h"
 #include "TravelGraph.h"
 #include "TravelLegRules.h"
 #include "TravelMgr.h"
@@ -167,6 +168,10 @@ bool NewRpgTravelAction::MoveFarTo(WorldPosition dest)
     auto* const travel = botAI->GetTravel().Trip();
     if (!travel)
         return false;
+    // While the steering layer goes round a creature for the walk (AS18b, INTERFACE.md §19.7) the trip orders nothing:
+    // the tick is a pause, never a refused order, and its walk clock is paused by its owner (Owner::Steer)
+    if (Steering::Walks(botAI))
+        return true;
     // A refusal before the walk (a near teleport far from its last order, PlayerbotAI) orders nothing from here
     bool const refusedBefore = travel->walkRefused != TravelLegs::FailReason::None;
     bool moved = false;

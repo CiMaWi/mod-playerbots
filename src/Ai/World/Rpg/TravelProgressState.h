@@ -33,6 +33,7 @@ enum class Owner : std::uint8_t
     Giver,  // QT38: the follower turned aside to a quest giver in reach (HeldTrip::aside)
     Combat,
     Control,
+    Steer,  // AS18b: the steering layer goes round a creature for the walk (Steering::Walks)
     Exempt
 };
 
@@ -76,6 +77,8 @@ inline char const* ResumeWord(Owner owner)
             return "combat";
         case Owner::Control:
             return "control";
+        case Owner::Steer:
+            return "steer";
         default:
             return nullptr;
     }
@@ -96,7 +99,8 @@ struct OwnerFacts
     bool stepped{false};  // the follower has stepped this trip
     bool carried{false};  // a taxi carries the bot
     bool hasLeg{false};
-    bool walks{false};  // the leg is a walk, or a transport leg's approach
+    bool walks{false};    // the leg is a walk, or a transport leg's approach
+    bool steered{false};  // the steering layer goes round a creature for the walk (AS18b, Steering::Walks)
 };
 
 constexpr Owner OwnerOf(OwnerFacts const& facts)
@@ -113,6 +117,8 @@ constexpr Owner OwnerOf(OwnerFacts const& facts)
         return Owner::Loot;
     if (facts.giver)
         return Owner::Giver;
+    if (facts.steered)
+        return Owner::Steer;
     return !facts.hasLeg || facts.walks ? Owner::Walk : Owner::Leg;
 }
 
@@ -154,8 +160,8 @@ public:
             if (owner == Owner::Walk)
                 AddTime(_walkMs, elapsed);
         }
-        // A fight, control, loot or a giver pauses the walk (its resume word): the balance stays, its ground is not
-        // credited
+        // A fight, control, loot, a giver or the layer's detour pauses the walk (its resume word): the balance stays,
+        // its ground is not credited
         bool const paused = ResumeWord(owner) != nullptr;
         if (owner == Owner::Combat || (paused && _resume != Owner::Combat))
             _resume = owner;

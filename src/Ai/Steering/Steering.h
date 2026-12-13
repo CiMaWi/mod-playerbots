@@ -32,6 +32,15 @@ namespace Steering
 constexpr std::uint32_t STEP_MS = static_cast<std::uint32_t>(SteeringRules::STEP_SECONDS * 1000.0f);
 constexpr float NEAR_YARDS = 50.0f;  // the near picture's radius (§3)
 
+// A creature the walk's choice met at its last look (AS18b): its wait clock (AS.53) and its last answer, so a row comes
+// only when the answer changes
+struct WalkSeen
+{
+    std::uint64_t id = 0;
+    SteeringRules::WayWait wait;
+    SteeringRules::WalkAnswer last = SteeringRules::WalkAnswer::Nothing;
+};
+
 // One bot's layer: the list, the rule's memory, the clock, the order under way, the last step's output and the test
 // source's entries. Created at the first Set; everything in it is fixed size
 struct Store
@@ -97,6 +106,17 @@ struct Store
     std::uint32_t watchSteps = 0;
     std::uint32_t watchMs = 0;
     std::uint32_t watchWakes = 0;
+    // The walk source (AS18b, §19.7): the way kept at "go round" (the bot's spline from where it stood, cut at
+    // WAY_YARDS), when the detour began, the creatures the choice met at its last look, and the counters: choices,
+    // detours, handbacks by cause (the way clear, run dry, a fight, the net), orders again
+    SteeringRules::Way kept;
+    std::uint32_t walkBeginMs = 0;
+    std::array<WalkSeen, SteeringRules::UNITS_MAX> walkSeen{};
+    std::size_t walkSeenCount = 0;
+    std::uint32_t walkChoices = 0;
+    std::uint32_t walkRounds = 0;
+    std::array<std::uint32_t, 5> walkBacks{};  // by SteeringRules::WalkKeep (Renew unused)
+    std::uint32_t walkAgain = 0;
 };
 
 // Replaces the source's entries; each ends lapseMs from now (capped at LAPSE_CAP_MS); the next step comes at the next
@@ -114,6 +134,9 @@ bool Active(PlayerbotAI const* botAI);
 // The creatures with the bot's attention at the watch's last step (AS16, AS.31; SteeringRules::HasAttention); nullptr
 // while the watch is not armed or a source has entries. A creature newly in it woke the AI (BotEvents::Steer)
 SteeringRules::AttentionList const* Attention(PlayerbotAI const* botAI);
+// Whether the layer steers for the walk source (AS18b, §19.7): the walks' guards pause meanwhile (a trip's walk clock
+// and its order, GoTo's local clock, the quest executor's and the gather walk's stall tests). O(list)
+bool Walks(PlayerbotAI const* botAI);
 
 // A raw order of the bot's AI: a move or a stop changes its motion; a turn in place launches a spline of its own,
 // which ends a move under way, so it counts as an order only while the bot moves

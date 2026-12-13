@@ -267,6 +267,15 @@ inline void Empty(List& list) { list.count = 0; }
 
 inline bool Active(List const& list) { return list.count > 0; }
 
+// Whether this source has entries in the list
+inline bool Holds(List const& list, std::uint8_t source)
+{
+    for (std::size_t i = 0; i < list.count; ++i)
+        if (list.entries[i].source == source)
+            return true;
+    return false;
+}
+
 // Invariant 5: a velocity is the direction of the current move at the allowed speed, never measured
 inline Point Velocity(Unit const& unit)
 {
@@ -1504,6 +1513,7 @@ inline bool AnyNew(AttentionList const& before, AttentionList const& now)
 constexpr float WAY_YARDS = 90.0f;            // the way kept
 constexpr float WAY_AHEAD_YARDS = 25.0f;      // the walk's point ahead
 constexpr float WAY_POINT_YARDS = 3.0f;       // the walk's entry: within this of its point
+constexpr float WAY_POINT_STEP = 2.0f;        // past a keep-out the walk's point moves on by this
 constexpr std::uint32_t WAY_WAIT_MS = 30000;  // the wait for a creature that moves
 constexpr std::size_t WAY_POINTS = 64;
 
@@ -1716,6 +1726,25 @@ inline bool InKeepOut(Point at, Unit const* units, std::size_t unitCount, Met co
     return false;
 }
 
+// The walk's point (AS18b): the first place WAY_AHEAD_YARDS plus whole WAY_POINT_STEPs on along the way that lies
+// outside every default keep-out (the order's targets' dropped), else the way's end. A point inside a keep-out wider
+// than WAY_AHEAD_YARDS (a pet's distance added, creatures side by side) held the bot at the keep-out's edge beside the
+// creature: the nearest place to the point that keeps out, where no step gains (lab10, the pet case)
+inline Point WalkPoint(Way const& way, Unit const* units, std::size_t unitCount, Met const* met, std::size_t metCount,
+                       float petYards)
+{
+    if (!way.count)
+        return {};
+    float const length = WayLength(way);
+    for (float yards = WAY_AHEAD_YARDS; yards < length; yards += WAY_POINT_STEP)
+    {
+        Point const point = Ahead(way, yards);
+        if (!InKeepOut(point, units, unitCount, met, metCount, petYards))
+            return point;
+    }
+    return way.points[way.count - 1];
+}
+
 // The walk's entries as its source sets them (AS.32): within WAY_POINT_YARDS of the point ahead, and the order's
 // targets' default keep-outs dropped. The first entry is the walk's
 inline std::size_t WalkEntries(Point point, Met const* met, std::size_t metCount, std::uint8_t walkRank, Entry* out,
@@ -1804,6 +1833,19 @@ inline bool RunsDry(Way const& rest, Unit const* units, std::size_t unitCount, M
            InKeepOut(end, units, unitCount, met, metCount, petYards);
 }
 
+// The bot as the withdraw's attention reads it (AS18b): walking the rest of its kept way at its speed (towards the
+// place WAY_AHEAD_YARDS on), not the layer's move round, which turns its heading off the creature and drops the
+// attention a reach beyond ATTENTION_YARDS gave (lab10: a handback about 200 ms after each go round)
+inline Watcher AlongWay(Watcher bot, Way const& rest, float speed)
+{
+    bot.velocity = {};
+    Point const d = Sub(Ahead(rest, WAY_AHEAD_YARDS), Point{bot.x, bot.y});
+    float const length = Length(d);
+    if (length > 0.1f)
+        bot.velocity = Scale(d, speed / length);
+    return bot;
+}
+
 // The walk source withdraws (AS.32) when no creature with attention, the order's target and one that fights aside,
 // is on the rest of its kept way
 inline bool Withdraws(Way const& rest, Met const* met, std::size_t metCount, float petYards)
@@ -1812,6 +1854,37 @@ inline bool Withdraws(Way const& rest, Met const* met, std::size_t metCount, flo
         if (!met[i].wanted && !Fights(met[i].unit) && OnWay(met[i].unit, petYards, rest))
             return false;
     return true;
+}
+
+// The walk source at each step while it holds (AS18b, AS.49): its entry moves on along the rest of its kept way, or it
+// hands the bot back because the way is clear, the rest ran dry, a fight began or its net ran out
+enum class WalkKeep : std::uint8_t
+{
+    Renew,
+    Clear,
+    Dry,
+    Fight,
+    Net
+};
+
+constexpr std::uint32_t WALK_NET_MS = 30000;  // a detour's bound: a pocket or a creature that keeps pace ends it
+
+inline char const* WordOf(WalkKeep keep)
+{
+    constexpr std::array<char const*, 5> WORDS{"renew", "clear", "dry", "fight", "net"};
+    return WORDS[static_cast<std::size_t>(keep)];
+}
+
+inline WalkKeep KeepWalk(Way const& rest, Unit const* units, std::size_t unitCount, Met const* met,
+                         std::size_t metCount, float petYards, bool inFight, std::uint32_t steeredMs)
+{
+    if (inFight)
+        return WalkKeep::Fight;
+    if (Withdraws(rest, met, metCount, petYards))
+        return WalkKeep::Clear;
+    if (RunsDry(rest, units, unitCount, met, metCount, petYards))
+        return WalkKeep::Dry;
+    return steeredMs >= WALK_NET_MS ? WalkKeep::Net : WalkKeep::Renew;
 }
 
 enum class WalkAnswer : std::uint8_t
@@ -1934,8 +2007,8 @@ WalkOut Choose(WalkIn const& in, GroundTest&& ground)
 {
     WalkOut out;
     out.count = in.met ? std::min(in.metCount, UNITS_MAX) : 0;
-    out.point = Ahead(in.way, WAY_AHEAD_YARDS);
     float const pet = in.bot.petYards;
+    out.point = WalkPoint(in.way, in.units, in.units ? in.unitCount : 0, in.met, out.count, pet);
     bool const ownEnd = EndIsFinal(in.way);
     bool ask = false;
     for (std::size_t i = 0; i < out.count; ++i)
