@@ -281,6 +281,22 @@ void Wish()
     DungeonWish::Dungeon const horde = ToWish(entry, Team::Horde, false, -1.0f);
     Check(horde.finder && !horde.tierOpen && horde.walkMinutes < 0.0f, "the horde has the finder, no walk");
     Check(DungeonWish::Minutes(horde, DungeonWish::Tuning{}).has_value(), "the finder gives minutes");
+
+    // Dungeons WD6c: a finder row's party meets in the capital nearest to the asker, a walk row's as before
+    entry.provisions[static_cast<std::size_t>(Team::Horde)] = Provisions{};
+    entry.provisions[static_cast<std::size_t>(Team::Horde)].found = true;
+    entry.provisions[static_cast<std::size_t>(Team::Horde)].mapId = 1;
+    entry.provisions[static_cast<std::size_t>(Team::Horde)].x = 1700.0f;
+    std::vector<Meeting> const capitals = {
+        {0, 1500.0f, 200.0f, 10.0f}, {1, 1600.0f, -4400.0f, 10.0f}, {1, 9900.0f, 2300.0f, 1300.0f}};
+    Meeting const near = MeetingOf(entry, Team::Horde, capitals, {1, 1800.0f, -4000.0f, 0.0f});
+    Check(near.mapId == 1 && near.x == 1600.0f, "a finder row meets in the asker's nearest capital on its map");
+    Meeting const away = MeetingOf(entry, Team::Horde, capitals, {530, 0.0f, 0.0f, 0.0f});
+    Check(away.mapId == 0 && away.x == 1500.0f, "an asker on a map without a capital meets in the first capital");
+    Meeting const none = MeetingOf(entry, Team::Horde, {}, {1, 1800.0f, -4000.0f, 0.0f});
+    Check(none.mapId == 1 && none.x == 1700.0f, "no capitals: the finder row meets as before");
+    Meeting const walk = MeetingOf(entry, Team::Alliance, capitals, {1, 1800.0f, -4000.0f, 0.0f});
+    Check(walk.mapId == 1 && walk.x == 1811.0f, "a walk row meets at its provisions or entrance, not a capital");
     entry.row.reach = {9, 0};
     Check(entry.ReachOf(Team::Alliance) == Reach::Unknown, "a reach out of range reads as unknown");
     Check(entry.outsideMapId == 1 && entry.x == 1811.0f, "the entry keeps the outside position");

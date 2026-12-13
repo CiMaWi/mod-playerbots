@@ -152,6 +152,86 @@ inline bool GoesIn(Kind kind, State state, uint8_t step, uint32_t dungeonMap, ui
     return kind == Kind::Dungeon && state == State::Ready && step == SET_OUT_STEP && dungeonMap && botMap != dungeonMap;
 }
 
+// Dungeons WD6c (WD.15): how a member on its way in (GoesIn) gets there: its own trip to the entrance, or the dungeon
+// finder's teleport where the catalogue row says finder for its faction; that member takes no trip and stands at the
+// meeting place while the world thread queues its party
+enum class WayIn : uint8_t
+{
+    None,
+    Walk,
+    Finder
+};
+
+inline WayIn WayInOf(Kind kind, State state, uint8_t step, uint32_t dungeonMap, uint32_t botMap, bool finder)
+{
+    if (!GoesIn(kind, state, step, dungeonMap, botMap))
+        return WayIn::None;
+    return finder ? WayIn::Finder : WayIn::Walk;
+}
+
+// Dungeons WD6c: what the world thread does for a set-out finder party at one pass
+enum class FinderMove : uint8_t
+{
+    Wait,  // queued, a member inside or between maps, a member offline or a player leads: nothing now
+    Join,  // the group joins the finder for its one dungeon
+    Fail   // no group to queue, or its joins are spent: the purpose ends failed
+};
+
+// A purpose's joins per server run (the finder's queue is not stored): a queue lost after a join (a declined proposal,
+// a member's logout) is joined again, up to this many times
+constexpr uint32_t FINDER_JOINS = 3;
+
+// group: the purpose has a group; ready: every member online and in world, the leader a bot; queued: the group's
+// finder state is not none; inside: a member stands on the dungeon's map or is between maps
+inline FinderMove FinderMoveOf(bool group, bool ready, bool queued, bool inside, uint32_t joins)
+{
+    if (!group)
+        return FinderMove::Fail;
+    if (queued || inside || !ready)
+        return FinderMove::Wait;
+    return joins < FINDER_JOINS ? FinderMove::Join : FinderMove::Fail;
+}
+
+// Dungeons WD6c: the finder's roles of a party from each member's own, in group order (the leader first): at most one
+// tank, one healer and three damage dealers, as the finder's role check takes them (LFGMgr::CheckGroupRoles). A member
+// keeps its own role while that role's slot is free; the others fill the free slots in order, tank, healer, damage
+enum class FinderRole : uint8_t
+{
+    Tank,
+    Healer,
+    Damage
+};
+
+inline std::vector<FinderRole> FinderRoles(std::vector<FinderRole> const& own)
+{
+    std::array<uint8_t, 3> free = {1, 1, 3};
+    std::vector<FinderRole> roles(own.size(), FinderRole::Damage);
+    std::vector<bool> placed(own.size(), false);
+    for (size_t i = 0; i < own.size(); ++i)
+    {
+        uint8_t& slot = free[static_cast<size_t>(own[i])];
+        if (!slot)
+            continue;
+        --slot;
+        roles[i] = own[i];
+        placed[i] = true;
+    }
+    for (size_t i = 0; i < own.size(); ++i)
+    {
+        if (placed[i])
+            continue;
+        for (size_t role = 0; role < free.size(); ++role)
+        {
+            if (!free[role])
+                continue;
+            --free[role];
+            roles[i] = static_cast<FinderRole>(role);
+            break;
+        }
+    }
+    return roles;
+}
+
 // Dungeons WD6a (WD.21): what the world thread knows of a set-out party's member and its entry
 enum class EntrySeen : uint8_t
 {

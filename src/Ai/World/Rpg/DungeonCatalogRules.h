@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "DungeonWishRules.h"
 
@@ -241,6 +242,32 @@ inline Meeting MeetingOf(Entry const& entry, Team team)
     if (provisions.found)
         return {provisions.mapId, provisions.x, provisions.y, provisions.z};
     return {entry.outsideMapId, entry.x, entry.y, entry.z};
+}
+
+// Dungeons WD6c (WD.15): a row the faction reaches by the finder meets in its capital nearest to the asker (`from`):
+// the nearest by straight line on the asker's map, else the first capital on another map; the other rows, and a
+// finder row without capitals, as above
+inline Meeting MeetingOf(Entry const& entry, Team team, std::vector<Meeting> const& capitals, Meeting const& from)
+{
+    if (entry.ReachOf(team) != Reach::Finder || capitals.empty())
+        return MeetingOf(entry, team);
+
+    Meeting const* nearest = nullptr;
+    float nearestSquare = 0.0f;
+    for (Meeting const& capital : capitals)
+    {
+        if (capital.mapId != from.mapId)
+            continue;
+        float const dx = capital.x - from.x;
+        float const dy = capital.y - from.y;
+        float const square = dx * dx + dy * dy;
+        if (!nearest || square < nearestSquare)
+        {
+            nearest = &capital;
+            nearestSquare = square;
+        }
+    }
+    return nearest ? *nearest : capitals.front();
 }
 }  // namespace DungeonCatalog
 

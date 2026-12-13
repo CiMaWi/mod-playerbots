@@ -47,6 +47,8 @@ private:
     bool Gather(NewRpgInfo::DoJoin const& data, uint32 map, float x, float y, float z);
     // A dungeon party waiting to set out: the walk into the vendor's reach, or the wait within the meeting radius
     bool Hold(uint32 map, float x, float y, float z);
+    // The wait within the meeting radius, the walk back into it first (Hold's end; a finder row's member, WD6c)
+    bool Stand(uint32 map, float x, float y, float z);
     // A set-out member's trip in to the dungeon's arrival point (dungeons WD6a)
     bool GoIn(uint32 map, float x, float y, float z);
 };

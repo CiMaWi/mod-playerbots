@@ -9,6 +9,7 @@
 #include <memory>
 #include <sstream>
 #include <utility>
+#include <vector>
 
 #include "AssemblyConfig.h"
 #include "AssemblyMgr.h"
@@ -24,6 +25,7 @@
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
 #include "ThreadCheck.h"
+#include "TravelMgr.h"
 
 namespace
 {
@@ -38,7 +40,7 @@ std::string OrderOf(Player* bot, uint32 dungeon, AssemblyRules::WantOrder& order
 
     DungeonCatalog::Team const team =
         bot->GetTeamId() == TEAM_HORDE ? DungeonCatalog::Team::Horde : DungeonCatalog::Team::Alliance;
-    DungeonCatalog::Meeting const meeting = DungeonCatalog::MeetingOf(*entry, team);
+    DungeonCatalog::Meeting const meeting = DungeonAsk::MeetingFor(bot, *entry);
     // The needs read the band only; the tier and the walk do not change them
     DungeonWish::Dungeon const wish = DungeonCatalog::ToWish(*entry, team, true, 0.0f);
     order.kind = AssemblyRules::Kind::Dungeon;
@@ -62,6 +64,18 @@ uint8 SpecRoles(Player* bot)
     if (PlayerbotAI::IsHeal(bot, true))
         return AssemblyRules::RoleBit(AssemblyRules::Role::Healer);
     return AssemblyRules::RoleBit(AssemblyRules::Role::Damage);
+}
+
+DungeonCatalog::Meeting MeetingFor(Player* bot, DungeonCatalog::Entry const& entry)
+{
+    DungeonCatalog::Team const team =
+        bot->GetTeamId() == TEAM_HORDE ? DungeonCatalog::Team::Horde : DungeonCatalog::Team::Alliance;
+    std::vector<DungeonCatalog::Meeting> capitals;
+    if (entry.ReachOf(team) == DungeonCatalog::Reach::Finder)
+        for (WorldLocation const& spot : sTravelMgr.CapitalSpots(bot->GetTeamId()))
+            capitals.push_back({spot.GetMapId(), spot.GetPositionX(), spot.GetPositionY(), spot.GetPositionZ()});
+    return DungeonCatalog::MeetingOf(entry, team, capitals,
+                                     {bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()});
 }
 
 bool AtCap()

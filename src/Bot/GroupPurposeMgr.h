@@ -174,6 +174,7 @@ private:
     bool EndPurpose(uint32 asker, GroupPurposeRules::EndReason reason, uint8 step, bool release);
     void EndHeldRuns(uint32 now);
     void SetOutParties(uint32 now);
+    void JoinFinderParties();
     void NoteEntries(uint32 now);
     static std::vector<Player*> BotMembers(GroupPurposeRules::Purpose const& purpose);
     static std::vector<GroupPurposeRules::MemberPlace> MemberPlaces(uint32 group);
@@ -197,6 +198,9 @@ private:
     // Dungeons WD6a: what NoteEntries saw of each set-out party's members (by asker, then member); EndPurpose drops an
     // asker's entry, a restart starts empty
     std::unordered_map<uint32, std::unordered_map<uint32, GroupPurposeRules::EntrySeen>> _entries;
+    // Dungeons WD6c: each set-out finder party's joins of the dungeon finder in this server run (by asker; the queue is
+    // not stored, a restart joins again); EndPurpose drops an asker's entry
+    std::unordered_map<uint32, uint32> _finderJoins;
     bool _inDrain = false;
     uint32 _passElapsed = 0;
     bool _checkGroups = true;

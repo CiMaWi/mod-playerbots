@@ -9,11 +9,15 @@
 #include <string>
 #include <string_view>
 #include <unordered_set>
+#include <utility>
 
 #include "AssemblyConfig.h"
 #include "AssemblyMgr.h"
+#include "AssemblyRules.h"
 #include "CharacterCache.h"
 #include "Chat.h"
+#include "DBCStores.h"
+#include "DungeonAsk.h"
 #include "DungeonCatalog.h"
 #include "DungeonVisits.h"
 #include "DungeonWishRules.h"
@@ -24,6 +28,7 @@
 #include "GroupMgr.h"
 #include "GroupProvisions.h"
 #include "GroupScript.h"
+#include "LFGMgr.h"
 #include "Log.h"
 #include "Map.h"
 #include "ObjectAccessor.h"
@@ -224,6 +229,7 @@ void GroupPurposeMgr::Update(uint32 diff)
 
     EndHeldRuns(Now());
     SetOutParties(Now());
+    JoinFinderParties();
     NoteEntries(Now());
     for (uint32 const asker : _book.Due(Now()))
         EndPurpose(asker, EndReason::Deadline, 0, true);
@@ -597,6 +603,7 @@ bool GroupPurposeMgr::EndPurpose(uint32 asker, EndReason reason, uint8 step, boo
     _heldEnds.erase(asker);
     _setOutWaits.erase(asker);
     _entries.erase(asker);
+    _finderJoins.erase(asker);
 
     PlayerbotsDatabasePreparedStatement* stmt = PlayerbotsDatabase.GetPreparedStatement(PLAYERBOTS_DEL_GROUP_PURPOSE);
     stmt->SetData(0, asker);
@@ -647,10 +654,10 @@ void GroupPurposeMgr::EndHeldRuns(uint32 now)
 
 // World thread, once a second (dungeons WD5f, WD.26): a dungeon party that waits at its meeting place sets out once
 // every online bot member is provisioned (Provisions::Provisioned, read between map updates), at the latest after the
-// provisions wait, at once without a provisions place (DungeonWish::SetsOut): the step SET_OUT_STEP, saved and
-// published, and a `setout` row on every online bot member (members provisioned, seconds waited). Walks the waiting
-// purposes only; skipped while the catalogue's provisions places are not resolved, and for a party with no bot member
-// online (its faction is not known)
+// provisions wait, at once without a provisions place or at a finder row (DungeonWish::SetsOut; dungeons WD6c: such a
+// party meets in a capital): the step SET_OUT_STEP, saved and published, and a `setout` row on every online bot member
+// (members provisioned, seconds waited). Walks the waiting purposes only; skipped while the catalogue's provisions
+// places are not resolved, and for a party with no bot member online (its faction is not known)
 void GroupPurposeMgr::SetOutParties(uint32 now)
 {
     std::vector<uint32> const waiting = _book.WaitingToSetOut();
@@ -675,7 +682,8 @@ void GroupPurposeMgr::SetOutParties(uint32 now)
         DungeonCatalog::Team const team =
             members.front()->GetTeamId() == TEAM_HORDE ? DungeonCatalog::Team::Horde : DungeonCatalog::Team::Alliance;
         DungeonCatalog::Entry const* entry = purpose->target ? catalogue->Find(purpose->target) : nullptr;
-        bool const place = entry && entry->provisions[static_cast<size_t>(team)].found;
+        bool const finder = entry && entry->ReachOf(team) == DungeonCatalog::Reach::Finder;
+        bool const place = entry && !finder && entry->provisions[static_cast<size_t>(team)].found;
         uint32 const since = _setOutWaits.try_emplace(asker, now).first->second;
         uint32 const waited = now > since ? now - since : 0;
         if (!DungeonWish::SetsOut(place, static_cast<uint32>(members.size()), provisioned, waited, wait))
@@ -689,7 +697,9 @@ void GroupPurposeMgr::SetOutParties(uint32 now)
         for (Player* member : members)
             EventLog::DungeonRun(member, map, "setout", provisioned, waited);
         char const* why = "wait over";
-        if (!place)
+        if (finder)
+            why = "finder";
+        else if (!place)
             why = "no provisions place";
         else if (provisioned >= members.size())
             why = "all provisioned";
@@ -700,10 +710,11 @@ void GroupPurposeMgr::SetOutParties(uint32 now)
 }
 
 // World thread, once a second (dungeons WD6a, WD.21): each online bot member of a set-out dungeon party writes its
-// `enter walk` row once it stands on the dungeon's map after it was seen off it (GroupPurposeRules::LookAtEntry), with
-// the whole minutes since the party's Ready. One row per member and purpose, whatever its status did on the way (a
-// reset at the portal's far teleport included); a member between maps is looked at in a later pass. Walks the set-out
-// parties with a catalogue target only, and moves a party whose members all stand inside to ALL_IN_STEP (WD6b)
+// `enter walk` row (`enter finder` at a row its faction reaches by the finder, WD6c) once it stands on the dungeon's
+// map after it was seen off it (GroupPurposeRules::LookAtEntry), with the whole minutes since the party's Ready. One
+// row per member and purpose, whatever its status did on the way (a reset at the portal's far teleport included); a
+// member between maps is looked at in a later pass. Walks the set-out parties with a catalogue target only, and moves
+// a party whose members all stand inside to ALL_IN_STEP (WD6b)
 void GroupPurposeMgr::NoteEntries(uint32 now)
 {
     std::vector<uint32> const out = _book.SetOutDungeons();
@@ -728,9 +739,13 @@ void GroupPurposeMgr::NoteEntries(uint32 now)
             EntrySeen& state = seen[member->GetGUID().GetCounter()];
             EntryLook const look = LookAtEntry(state, member->GetMapId() == entry->mapId);
             state = look.next;
-            if (look.row)
-                EventLog::DungeonRun(member, entry->mapId, "enter walk", 0,
-                                     MinutesSinceReady(purpose->deadline, runSeconds, now));
+            if (!look.row)
+                continue;
+            DungeonCatalog::Team const team =
+                member->GetTeamId() == TEAM_HORDE ? DungeonCatalog::Team::Horde : DungeonCatalog::Team::Alliance;
+            EventLog::DungeonRun(member, entry->mapId,
+                                 entry->ReachOf(team) == DungeonCatalog::Reach::Finder ? "enter finder" : "enter walk",
+                                 0, MinutesSinceReady(purpose->deadline, runSeconds, now));
         }
         // Dungeons WD6b: once every member of the group stands in one instance of the dungeon, the party is all in,
         // the driver's cue (mod-dungeon-clear starts the run and calls NoteRunStarted). Read from the members' current
@@ -742,6 +757,150 @@ void GroupPurposeMgr::NoteEntries(uint32 now)
             LOG_INFO("playerbots", "Group purpose: the dungeon party of {} (group {}) is all in map {}", NameOf(asker),
                      purpose->group, entry->mapId);
         }
+    }
+}
+
+namespace
+{
+uint8 FinderRoleBit(FinderRole role)
+{
+    switch (role)
+    {
+        case FinderRole::Tank:
+            return lfg::PLAYER_ROLE_TANK;
+        case FinderRole::Healer:
+            return lfg::PLAYER_ROLE_HEALER;
+        case FinderRole::Damage:
+            break;
+    }
+    return lfg::PLAYER_ROLE_DAMAGE;
+}
+
+FinderRole OwnFinderRole(Player* member)
+{
+    uint8 const roles = DungeonAsk::SpecRoles(member);
+    if (roles & AssemblyRules::RoleBit(AssemblyRules::Role::Tank))
+        return FinderRole::Tank;
+    if (roles & AssemblyRules::RoleBit(AssemblyRules::Role::Healer))
+        return FinderRole::Healer;
+    return FinderRole::Damage;
+}
+
+// The first member the finder locks the dungeon for, and the lock's status (LfgLockStatusType), for the refusal's line
+std::string LockOf(std::vector<Player*> const& members, uint32 dungeon)
+{
+    LFGDungeonEntry const* finder = sLFGDungeonStore.LookupEntry(dungeon);
+    if (!finder)
+        return "no finder dungeon " + std::to_string(dungeon);
+    // The finder keys its lock list by the dungeon's entry: its id with the type in the top byte
+    uint32 const key = finder->ID + (finder->TypeID << 24);
+    for (Player* member : members)
+    {
+        lfg::LfgLockMap const& locks = sLFGMgr->GetLockedDungeons(member->GetGUID());
+        if (auto const lock = locks.find(key); lock != locks.end())
+            return member->GetName() + " locked, status " + std::to_string(lock->second);
+    }
+    return "no member locked";
+}
+}  // namespace
+
+// World thread, once a second (dungeons WD6c, WD.15): a set-out party whose catalogue row says finder for its faction
+// joins the dungeon finder as a group for that one dungeon (GroupPurposeRules::FinderMoveOf): the leader's join and
+// every other bot member's role at once (LFGMgr::JoinLfg, UpdateRoleCheck: no bot answers a role check), the roles
+// from their specs (FinderRoles). The members answer the proposal themselves (`lfg accept`), the finder's teleport
+// takes them in, NoteEntries writes `enter finder`. A join the finder refuses (its state stays none: a lock, a
+// deserter, a role mix it rejects), the finder switched off, a lone asker and spent joins end the purpose failed.
+// Walks the set-out parties with a catalogue target only
+void GroupPurposeMgr::JoinFinderParties()
+{
+    std::vector<uint32> const out = _book.SetOutDungeons();
+    if (out.empty())
+        return;
+    std::shared_ptr<DungeonCatalog::Catalogue const> const catalogue = DungeonCatalog::Current();
+    if (!catalogue)
+        return;
+
+    std::vector<std::pair<uint32, std::string>> failed;
+    for (uint32 const asker : out)
+    {
+        Purpose const* purpose = _book.ByAsker(asker);
+        DungeonCatalog::Entry const* entry = purpose->target ? catalogue->Find(purpose->target) : nullptr;
+        std::vector<Player*> const bots = entry ? BotMembers(*purpose) : std::vector<Player*>();
+        if (bots.empty())
+            continue;
+        DungeonCatalog::Team const team =
+            bots.front()->GetTeamId() == TEAM_HORDE ? DungeonCatalog::Team::Horde : DungeonCatalog::Team::Alliance;
+        if (entry->ReachOf(team) != DungeonCatalog::Reach::Finder)
+            continue;
+
+        // The members in group order, the leader first; every one online and settled, the leader a bot
+        Group* group = purpose->group ? sGroupMgr->GetGroupByGUID(purpose->group) : nullptr;
+        std::vector<Player*> members;
+        bool ready = false;
+        bool inside = false;
+        if (group)
+        {
+            Player* leader = ObjectAccessor::FindConnectedPlayer(group->GetLeaderGUID());
+            ready = IsBot(leader);
+            if (leader)
+                members.push_back(leader);
+            for (Group::MemberSlot const& slot : group->GetMemberSlots())
+            {
+                if (slot.guid == group->GetLeaderGUID())
+                    continue;
+                if (Player* member = ObjectAccessor::FindConnectedPlayer(slot.guid))
+                    members.push_back(member);
+                else
+                    ready = false;
+            }
+            for (Player* member : members)
+                if (!member->IsInWorld() || member->IsBeingTeleported() || member->GetMapId() == entry->mapId)
+                    inside = true;
+        }
+        bool const queued = group && sLFGMgr->GetState(group->GetGUID()) != lfg::LFG_STATE_NONE;
+        uint32& joins = _finderJoins[asker];
+        FinderMove const move = FinderMoveOf(group != nullptr, ready, queued, inside, joins);
+        if (move == FinderMove::Wait)
+            continue;
+        if (move == FinderMove::Fail)
+        {
+            failed.emplace_back(asker, group ? "its " + std::to_string(joins) + " finder joins are spent"
+                                             : std::string("a lone asker cannot queue"));
+            continue;
+        }
+        if (!sLFGMgr->isOptionEnabled(lfg::LFG_OPTION_ENABLE_DUNGEON_FINDER))
+        {
+            failed.emplace_back(asker, "the dungeon finder is off (DungeonFinder.OptionsMask)");
+            continue;
+        }
+
+        ++joins;
+        std::vector<FinderRole> own;
+        for (Player* member : members)
+            own.push_back(OwnFinderRole(member));
+        std::vector<FinderRole> const roles = FinderRoles(own);
+        std::string roleText;
+        for (FinderRole const role : roles)
+            roleText += role == FinderRole::Tank ? 't' : role == FinderRole::Healer ? 'h' : 'd';
+        lfg::LfgDungeonSet dungeons = {entry->row.id};
+        sLFGMgr->JoinLfg(members.front(), FinderRoleBit(roles.front()) | lfg::PLAYER_ROLE_LEADER, dungeons, "");
+        for (size_t i = 1; i < members.size(); ++i)
+            if (IsBot(members[i]))
+                sLFGMgr->UpdateRoleCheck(group->GetGUID(), members[i]->GetGUID(), FinderRoleBit(roles[i]));
+        lfg::LfgState const state = sLFGMgr->GetState(group->GetGUID());
+        LOG_INFO("playerbots",
+                 "Group purpose: the dungeon party of {} (group {}) joins the dungeon finder for dungeon {} (map {}), "
+                 "join {}, roles {}: finder state {}",
+                 NameOf(asker), purpose->group, entry->row.id, entry->mapId, joins, roleText,
+                 static_cast<uint32>(state));
+        if (state == lfg::LFG_STATE_NONE)
+            failed.emplace_back(asker, "the finder refused the join (" + LockOf(members, entry->row.id) + ")");
+    }
+    for (auto const& [asker, why] : failed)
+    {
+        LOG_INFO("playerbots", "Group purpose: the dungeon party of {} cannot use the dungeon finder: {}",
+                 NameOf(asker), why);
+        EndPurpose(asker, EndReason::Failed, SET_OUT_STEP, true);
     }
 }
 

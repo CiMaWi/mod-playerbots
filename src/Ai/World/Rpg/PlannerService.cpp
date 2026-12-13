@@ -333,7 +333,7 @@ std::vector<Goals::DungeonCandidate> DungeonsOf(Player* bot)
         if (!entry.row.offered || level < entry.minLevel || level > entry.maxLevel)
             continue;
         bool const tierOpen = !sDisableMgr->IsDisabledFor(DISABLE_TYPE_MAP, entry.mapId, nullptr);
-        DungeonCatalog::Meeting const meeting = DungeonCatalog::MeetingOf(entry, team);
+        DungeonCatalog::Meeting const meeting = DungeonAsk::MeetingFor(bot, entry);
         Goals::DungeonCandidate candidate;
         candidate.id = entry.row.id;
         candidate.facts = DungeonCatalog::ToWish(entry, team, tierOpen, std::numeric_limits<float>::quiet_NaN());
@@ -2599,7 +2599,8 @@ Snapshot FillSnapshot(Player* bot, std::uint32_t stateVersion)
         snapshot.purpose = true;
         snapshot.purposeKind = static_cast<uint8>(purpose->kind);
         // A dungeon party waiting to set out still meets (dungeons WD5f), and a set-out party's member goes in
-        // (WD6a): the model's Join sees both as gathering, the way in at the dungeon's entrance
+        // (WD6a): the model's Join sees both as gathering, the way in at the dungeon's entrance; a finder row's member
+        // (WD6c) stays at the meeting place, where the finder's teleport takes it
         bool const goesIn = GroupPurposeMgr::GoesIn(*purpose, bot);
         snapshot.purposeState = goesIn || GroupPurposeRules::StillMeeting(purpose->kind, purpose->state, purpose->step)
                                     ? static_cast<uint8>(GroupPurposeRules::State::Gathering)
@@ -2608,7 +2609,10 @@ Snapshot FillSnapshot(Player* bot, std::uint32_t stateVersion)
         snapshot.purposeAsker = purpose->asker;
         snapshot.purposePlace = Place{purpose->map, purpose->x, purpose->y, purpose->z};
         std::shared_ptr<DungeonCatalog::Catalogue const> const catalogue = goesIn ? DungeonCatalog::Current() : nullptr;
-        if (DungeonCatalog::Entry const* entry = catalogue ? catalogue->Find(purpose->target) : nullptr)
+        DungeonCatalog::Team const team =
+            bot->GetTeamId() == TEAM_HORDE ? DungeonCatalog::Team::Horde : DungeonCatalog::Team::Alliance;
+        if (DungeonCatalog::Entry const* entry = catalogue ? catalogue->Find(purpose->target) : nullptr;
+            entry && entry->ReachOf(team) != DungeonCatalog::Reach::Finder)
             snapshot.purposePlace = Place{entry->outsideMapId, entry->x, entry->y, entry->z};
         if (snapshot.purposeAsked && purpose->state == GroupPurposeRules::State::Assembling &&
             purpose->step == static_cast<uint8>(AssemblyRules::Step::City))

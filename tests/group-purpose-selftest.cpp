@@ -277,12 +277,61 @@ void GoInRules()
     EntryLook const stays = LookAtEntry(EntrySeen::Unseen, false);
     Check(!stays.row && stays.next == EntrySeen::Outside, "a member outside is noted outside");
 
+    // Dungeons WD6c: a finder row's member on its way in takes no trip; one inside, or not set out, has no way in
+    Check(WayInOf(Kind::Dungeon, State::Ready, SET_OUT_STEP, dungeon, outside, false) == WayIn::Walk &&
+              WayInOf(Kind::Dungeon, State::Ready, SET_OUT_STEP, dungeon, outside, true) == WayIn::Finder,
+          "a set-out member outside walks in, or waits for the finder where its row says finder");
+    Check(WayInOf(Kind::Dungeon, State::Ready, SET_OUT_STEP, dungeon, dungeon, true) == WayIn::None &&
+              WayInOf(Kind::Dungeon, State::Ready, 0, dungeon, outside, true) == WayIn::None &&
+              WayInOf(Kind::Dungeon, State::Ready, ALL_IN_STEP, dungeon, outside, true) == WayIn::None,
+          "inside, still waiting or all in: no way in by either");
+
     uint32_t const run = 14400;
     uint32_t const ready = 50000;
     Check(MinutesSinceReady(ready + run, run, ready + 125) == 2 && MinutesSinceReady(ready + run, run, ready) == 0,
           "the minutes since the Ready, whole");
     Check(MinutesSinceReady(100, run, 50) == 0 && MinutesSinceReady(ready + run, run, ready - 10) == 0,
           "no minutes before the Ready, nor from a deadline shorter than the run");
+}
+
+// Dungeons WD6c: the world thread's finder join, once a second for a set-out finder party
+void FinderRules()
+{
+    Check(FinderMoveOf(true, true, false, false, 0) == FinderMove::Join, "a ready party out of the queue joins");
+    Check(FinderMoveOf(true, true, true, false, 1) == FinderMove::Wait, "a queued party waits");
+    Check(FinderMoveOf(true, true, false, true, 1) == FinderMove::Wait,
+          "a party with a member inside or between maps waits: the finder's teleport is under way");
+    Check(FinderMoveOf(true, false, false, false, 0) == FinderMove::Wait,
+          "a member offline or a player leading: the party waits, the deadline bounds it");
+    Check(FinderMoveOf(false, true, false, false, 0) == FinderMove::Fail, "a lone asker cannot queue: it fails");
+    Check(FinderMoveOf(true, true, false, false, FINDER_JOINS - 1) == FinderMove::Join &&
+              FinderMoveOf(true, true, false, false, FINDER_JOINS) == FinderMove::Fail,
+          "a lost queue is joined again until the joins are spent, then the purpose fails");
+    Check(FinderMoveOf(true, true, true, false, FINDER_JOINS) == FinderMove::Wait,
+          "spent joins do not end a party still queued");
+
+    using R = FinderRole;
+    Check(FinderRoles({R::Tank, R::Healer, R::Damage, R::Damage, R::Damage}) ==
+              std::vector<R>({R::Tank, R::Healer, R::Damage, R::Damage, R::Damage}),
+          "an assembled party keeps its own roles");
+    Check(FinderRoles({R::Damage, R::Tank, R::Tank, R::Damage, R::Damage}) ==
+              std::vector<R>({R::Damage, R::Tank, R::Healer, R::Damage, R::Damage}),
+          "a second tank takes the free healer slot");
+    Check(FinderRoles({R::Damage, R::Damage, R::Damage, R::Damage, R::Healer}) ==
+              std::vector<R>({R::Damage, R::Damage, R::Damage, R::Tank, R::Healer}),
+          "a fourth damage dealer takes the free tank slot");
+    Check(FinderRoles({R::Healer, R::Healer, R::Healer}) == std::vector<R>({R::Healer, R::Tank, R::Damage}),
+          "a smaller party fills tank, then damage");
+    std::vector<R> const all = FinderRoles({R::Tank, R::Tank, R::Tank, R::Tank, R::Tank});
+    int tanks = 0;
+    int healers = 0;
+    for (R const role : all)
+    {
+        tanks += role == R::Tank ? 1 : 0;
+        healers += role == R::Healer ? 1 : 0;
+    }
+    Check(tanks == 1 && healers == 1 && all.size() == 5, "five tanks: one tank, one healer, three damage");
+    Check(FinderRoles({}).empty(), "no member, no roles");
 }
 
 // Dungeons WD6b: a set-out party is all in once every member of its group stands in one instance of its dungeon;
@@ -429,6 +478,7 @@ int main()
     HandOverRules();
     SetOutRules();
     GoInRules();
+    FinderRules();
     AllInRules();
     RunEndRules();
     Grammars();
