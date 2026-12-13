@@ -42,6 +42,7 @@
 #include "TravelLegRules.h"
 #include "TravelMgr.h"
 #include "TravelProgress.h"
+#include "UnreachedSpawns.h"
 #include "WorldLog.h"
 #include "WorldTravelRules.h"
 
@@ -332,11 +333,31 @@ GoTo::Answer NewRpgBaseAction::Approach(ObjectGuid guid, float distance, bool en
         // A taxi or a vessel carries the bot: no world floor to search from, and the walk waits until it is off
         if (bot->IsInFlight() || bot->GetTransport() || bot->HasUnitMovementFlag(MOVEMENTFLAG_ONTRANSPORT))
             return ::GoTo::Answer::Going;
-        // A live entry of the record refuses the object, or a start here, before any search (pathing PA199c)
-        std::string_view const refused = FailedAttempts::Refusal(
-            botAI->GetTravel().Failures(), SightOf(WorldPosition(object)), SightOf(WorldPosition(bot)), getMSTime());
-        if (!refused.empty())
-            return FailGoTo(walk, endsStatus, refused.data(), ::GoTo::OutcomeOf(refused.data()));
+        // A live entry of the record refuses the object, or a start here, before any search (pathing PA199c); then a
+        // listed unreached spawn at its spawn point (PA199e): row `trip unreached_spawn` (reason the list's cause,
+        // value the unit's yards from its spawn point, ref the spawn id), its Stuck row and its place entry
+        std::string_view const listed = UnreachedSpawns::CauseOf(object);
+        float const offSpawn = listed.empty() ? 0.0f : UnreachedSpawns::YardsFromSpawn(object);
+        ::GoTo::BeforeSearch const refused = ::GoTo::RefusedBeforeSearch(
+            FailedAttempts::Refusal(botAI->GetTravel().Failures(), SightOf(WorldPosition(object)),
+                                    SightOf(WorldPosition(bot)), getMSTime()),
+            listed, offSpawn);
+        if (refused.listed && ::GoTo::MarksFailure(quiet))
+        {
+            uint32 const spawn = UnreachedSpawns::SpawnOf(object);
+            LOG_DEBUG("playerbots",
+                      "[Route] {} approach to {} spawn {} refused: an unreached spawn ({}), {:.1f} yd from its spawn "
+                      "point, {:.0f} yd away",
+                      bot->GetName(), object->GetEntry(), spawn, listed, offSpawn, bot->GetExactDist(object));
+            WorldLog::Decision(
+                bot, WorldLogFormat::DecisionKind::Trip, "unreached_spawn", listed, offSpawn,
+                {{"bot_yd", bot->GetExactDist(object)}, {"entry", static_cast<float>(object->GetEntry())}}, spawn);
+            EventLog::Emit(bot, EventLog::EventType::Stuck, refused.word,
+                           static_cast<uint32>(botAI->rpgInfo.GetStatus()));
+            NoteLocalFailure(refused.word, WorldPosition(object));
+        }
+        if (refused.word)
+            return FailGoTo(walk, endsStatus, refused.word, ::GoTo::OutcomeOf(refused.word));
         StandRules::Target target = StandTargetOf(bot, object, distance);
         // an object's floor (pathing PA161d): its base may lie under the floor it rises through (a smithy's forge)
         if (object->ToGameObject())

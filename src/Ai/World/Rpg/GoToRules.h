@@ -203,6 +203,36 @@ inline float JudgeBound(float searchBound, float straightYards)
 // neither, so that its failure refuses no other work at that place
 inline bool MarksFailure(bool quiet) { return !quiet; }
 
+// Pathing PA199e: a spawn on the list of unreached spawns (UnreachedSpawns::CauseOf: PA199d's cause word) whose unit
+// stands within LISTED_SPAWN_YARDS of its spawn point is refused before the approach's search, with unreachable_poi
+// (INTERFACE 5: its place entry then refuses the object for a while); one that wandered off its point, onto floor a
+// bot may reach, is searched as any other
+constexpr float LISTED_SPAWN_YARDS = 5.0f;
+constexpr char const* LISTED_WORD = "unreachable_poi";
+
+inline char const* ListedRefusal(std::string_view cause, float yardsFromSpawn)
+{
+    return !cause.empty() && yardsFromSpawn <= LISTED_SPAWN_YARDS ? LISTED_WORD : nullptr;
+}
+
+// The approach's answer before its search (pathing PA199c, PA199e), in this order: a live entry of the record of
+// failed attempts (its word, no row of its own), then the list at the spawn point (listed: its rows and entry are
+// written); no word: the search runs
+struct BeforeSearch
+{
+    char const* word{nullptr};
+    bool listed{false};
+};
+
+inline BeforeSearch RefusedBeforeSearch(std::string_view recorded, std::string_view listedCause, float yardsFromSpawn)
+{
+    if (!recorded.empty())
+        return {recorded.data(), false};
+    if (char const* const word = ListedRefusal(listedCause, yardsFromSpawn))
+        return {word, true};
+    return {};
+}
+
 // A local piece's give-up (90 s without advance; WT64i round 5): giveUp() -> its word is the mover's give-up (its Stuck
 // row with the classified cause, the avoid, the off-mesh recovery); a quiet order skips it and ends with no word of its
 // own, so its failure marks nothing, as any of its failed ends (MarksFailure)

@@ -257,6 +257,47 @@ void Refusals(Counts& c)
     c.Check(!GoTo::ArrivedAtGiver(false, 2.0f), "giver: the trip leads elsewhere");
 }
 
+// Pathing PA199e: a listed unreached spawn at its spawn point is refused before the search (unreachable_poi, its rows
+// and place entry), one moved off its point is searched, an unlisted one is searched; a live record entry answers
+// first and writes no list row, so the place entry of the first refusal keeps a second approach from the list's rows
+void Listed(Counts& c)
+{
+    using FailedAttempts::SightPoint;
+    float const atPoint = 0.0f;
+    float const edge = GoTo::LISTED_SPAWN_YARDS;
+    float const off = GoTo::LISTED_SPAWN_YARDS + 1.0f;
+    GoTo::BeforeSearch const object = GoTo::RefusedBeforeSearch({}, "water", atPoint);
+    c.Check(object.listed && object.word && std::string_view(object.word) == "unreachable_poi" &&
+                GoTo::OutcomeOf(object.word) == Outcome::Abandoned,
+            "listed: an object at its point is refused before the search, unreachable_poi, abandoned");
+    GoTo::BeforeSearch const atEdge = GoTo::RefusedBeforeSearch({}, "island", edge);
+    c.Check(atEdge.listed && atEdge.word, "listed: a creature 5 yd from its spawn point is refused");
+    GoTo::BeforeSearch const moved = GoTo::RefusedBeforeSearch({}, "island", off);
+    c.Check(!moved.listed && !moved.word, "listed: a creature moved off its spawn point is searched");
+    GoTo::BeforeSearch const plain = GoTo::RefusedBeforeSearch({}, {}, atPoint);
+    c.Check(!plain.listed && !plain.word, "listed: an unlisted spawn is searched");
+
+    // the first refusal's place entry (NoteLocalFailure: a local piece's goal) refuses the next approach by the record
+    FailedAttempts::Record record;
+    SightPoint const spawn{1, 979.0f, -4705.2f, 46.7f};
+    SightPoint const bot{1, 990.0f, -4700.0f, 27.0f};
+    FailedAttempts::Failure failure;
+    failure.leg = FailedAttempts::Leg::LocalPiece;
+    failure.goal = spawn;
+    failure.spot = bot;
+    FailedAttempts::NoteFailure(record, object.word, failure, 1000, 600000);
+    GoTo::BeforeSearch const again =
+        GoTo::RefusedBeforeSearch(FailedAttempts::Refusal(record, spawn, bot, 2000), "island", atPoint);
+    c.Check(!again.listed && again.word && std::string_view(again.word) == "unreachable_poi",
+            "listed: a second approach is the record's refusal, no second list row");
+    GoTo::BeforeSearch const later =
+        GoTo::RefusedBeforeSearch(FailedAttempts::Refusal(record, spawn, bot, 602000), "island", atPoint);
+    c.Check(later.listed, "listed: after the entry's expiry the list refuses again");
+    SightPoint const wandered{1, spawn.X + 20.0f, spawn.Y, spawn.Z};
+    c.Check(FailedAttempts::Refusal(record, wandered, bot, 2000).empty(),
+            "listed: the entry refuses no unit that wandered 20 yd off the point");
+}
+
 void Roams(RoamFn roam, Counts& c)
 {
     c.Check(roam(NORMAL, 3.0f, 0.5f), "roam: a carried sample is ordered");
@@ -1082,6 +1123,7 @@ int main()
     Approaches(Real, GoTo::Carried, counts);
     Awaits(counts);
     Refusals(counts);
+    Listed(counts);
     Roams(GoTo::RoamCarried, counts);
     Legs(GoTo::LegCarried, counts);
     Bounds(counts);
