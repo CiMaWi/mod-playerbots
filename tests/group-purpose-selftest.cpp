@@ -176,6 +176,12 @@ void BookRules()
     stored.asker = 34;
     stored.group = 43;
     Check(book.Admit(stored) == Book::Result::Ok && book.Holds(), "a stored Questing row is admitted after a restart");
+    // WS13c: the asker leaves a group that lives on; the purpose passes to another member
+    Check(!book.Reseat(30, 34) && !book.Reseat(30, 30) && !book.Reseat(99, 35), "a purpose passes only to a free bot");
+    Check(book.Reseat(34, 35) && !book.ByAsker(34) && book.ByGroup(43) && book.ByGroup(43)->asker == 35 &&
+              book.ByAsker(35)->state == State::Ready && book.Holds(),
+          "the group keeps its purpose under its new asker, the old one is free");
+    Check(book.Reseat(35, 34) && book.ByGroup(43)->asker == 34, "and back");
     Check(book.End(30, DisbandReason(Kind::Questing)) && book.End(34, EndReason::Cancelled) && book.Size() == 1 &&
               book.Holds(),
           "Questing ends like any purpose");

@@ -89,9 +89,28 @@ public:
     // left out of the job. A job whose present members have no work at the first stop while away members do marks its
     // plan a wait (present members help there); once the wait has lasted WaitSeconds the next job leaves those away
     // members out (the plan moved on) and, until the group's first stop changes again, the stop left counts as shut in
-    // every member's memory, so a member coming back follows the group to its current stop
-    Share Write(uint32 group, uint64 member, std::vector<uint64> roster, uint8 known, uint8 away,
+    // every member's memory, so a member coming back follows the group to its current stop.
+    // WS13c: `atBreak`, the member's natural break (the planner's checkpoint: a route order done; the shared route
+    // ends with one too) not yet planned: its first write marks the plan old and asks the member's review, which the
+    // next job makes (the one rule on its shared and its own figures, QuestGroupRules)
+    Share Write(uint32 group, uint64 member, std::vector<uint64> roster, uint8 known, uint8 away, bool atBreak,
                 Planner::Snapshot const& snapshot, Planner::Goals::Situation const& situation);
+    // Why a member leaves its group (WS.36), or that the one rule kept it at a break; `word` null and `reviewed` false:
+    // nothing to say. The figures are the member's rates (worth per minute) on the shared plan and alone and its margin
+    struct Leave
+    {
+        char const* word = nullptr;  // rule, activity or away (GroupLeave's causes); null: it stays
+        bool reviewed = false;       // the one rule reviewed it at a break
+        float shared = 0.0f;
+        float alone = 0.0f;
+        float margin = 0.0f;
+        uint32 awaySeconds = 0;
+    };
+    // The member's map thread, each planner tick of a questing member (one atomic load while no group has a board
+    // entry): leaves at once for an activity chosen since it became a member (`activity`, its goal's start), after an
+    // interlude longer than AwaySeconds (the board's awaySince), or when its review at a break found it the member
+    // that falls shortest of the one rule (QuestGroupRules::Leaver); once per leave. A review it passed is said once
+    Leave Leaving(uint64 member, bool activity, uint32 goalStartedMs);
     // Any thread, each planner tick of a questing member (one atomic load while no group has a board entry): true once
     // per version when its group published a newer plan than the one its last job read; true too while the member's
     // view of who is away (`known`, `away`, by the board's roster) differs from the board's, and once when the group's
@@ -99,8 +118,9 @@ public:
     bool ShareWaiting(uint64 member, uint8 known, uint8 away);
     // The member's map thread, the plan of its newest job taken (the pool answers only the newest job)
     Took Taken(uint64 member, uint32 firstNode);
-    // World thread: the group's questing purpose ended; its entry goes, and a job out finds none to publish to
-    void Forget(uint32 group);
+    // World thread: the group's questing purpose ended; its entry goes, and a job out finds none to publish to. WS13c:
+    // every online member of its roster writes `QuestGroup ended` (id the group, amount the purpose's end code)
+    void Forget(uint32 group, uint32 code);
 
     // Forming (groups and guilds WS13c, plan 3.9 point 6, WS.28, WS.34): free bots form questing groups by themselves.
     // Two triggers ask the evaluation job: a bot on a field order passes over a target another free bot tapped whose

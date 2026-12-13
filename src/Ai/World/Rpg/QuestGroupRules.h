@@ -173,6 +173,35 @@ inline bool Stays(Member const& member, Tuning const& tuning)
     return member.shared.Rate() >= member.alone.Rate() * (1.0f - Margin(member, tuning));
 }
 
+// How far a member falls short of its stay test, as a share of the rate it needs to stay: 0 while it stays
+inline float Shortfall(Member const& member, Tuning const& tuning)
+{
+    float const needed = member.alone.Rate() * (1.0f - Margin(member, tuning));
+    float const shared = member.shared.Rate();
+    return needed > 0.0f && shared < needed ? 1.0f - shared / needed : 0.0f;
+}
+
+// Of the members reviewed at one shared plan (bit i of `reviewed`: members[i]), the one that leaves by the rule: the
+// one that falls shortest (WS.36, groups and guilds WS13c). The others that fail are reviewed again on the plan made
+// without it, which no longer holds its stops; -1: everyone reviewed stays
+inline int Leaver(std::span<Member const> members, std::uint32_t reviewed, Tuning const& tuning)
+{
+    int leaver = -1;
+    float worst = 0.0f;
+    for (std::size_t i = 0; i < members.size() && i < 32; ++i)
+    {
+        if (!((reviewed >> i) & 1u))
+            continue;
+        float const shortfall = Shortfall(members[i], tuning);
+        if (shortfall > worst)
+        {
+            worst = shortfall;
+            leaver = static_cast<int>(i);
+        }
+    }
+    return leaver;
+}
+
 // Whether `newcomer` joins the group of `members` (a lone bot asked is a group of one). The figures and friendships
 // are those of the group with the newcomer in
 inline Answer Join(Member const& newcomer, bool grouped, std::span<Member const> members, Tuning const& tuning)

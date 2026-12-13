@@ -62,6 +62,17 @@ void Table()
     Check(Margin(At(1.0f, 1.0f, 20, 0, -1.0f), tuning) == 0.1f, "an unsociable bot keeps the base");
     Check(Stays(At(8.5f, 10.0f, 20, tuning.CloseFriendScore), tuning), "a close friend alone widens halfway");
 
+    // WS13c-2: at one plan only the member that falls shortest leaves; the rest are reviewed on the plan without it
+    Check(Shortfall(At(9.0f, 10.0f), tuning) == 0.0f && Shortfall(At(0.0f, 0.0f), tuning) == 0.0f,
+          "a member that stays, or has nothing alone either, falls short by nothing");
+    Check(Shortfall(At(4.5f, 10.0f), tuning) > 0.49f && Shortfall(At(4.5f, 10.0f), tuning) < 0.51f,
+          "the shortfall is a share of the rate it needs");
+    std::vector<Member> const reviewed{At(8.0f, 10.0f), At(2.0f, 10.0f), At(10.0f, 10.0f), At(1.0f, 10.0f)};
+    Check(Leaver(reviewed, 0b0111u, tuning) == 1, "the one that falls shortest of those reviewed leaves");
+    Check(Leaver(reviewed, 0b1111u, tuning) == 3, "a member reviewed too and shorter still leaves first");
+    Check(Leaver(reviewed, 0b0100u, tuning) == -1 && Leaver(reviewed, 0u, tuning) == -1,
+          "nobody leaves when those reviewed stay");
+
     std::vector<Member> group{At(10.0f, 10.0f)};
     Check(Join(At(10.4f, 10.0f), false, group, tuning) == Answer::Gain, "a gain under one step is refused");
     Check(Join(At(10.6f, 10.0f), false, group, tuning) == Answer::Join, "a gain of one step joins one member");

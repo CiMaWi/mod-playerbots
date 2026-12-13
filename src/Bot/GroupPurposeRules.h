@@ -245,6 +245,24 @@ public:
         return true;
     }
 
+    // Groups and guilds WS13c: the asker of a questing group left it while the group lives on, so the purpose passes
+    // to another member (the one who left is free again, the group keeps its purpose). False when the asker has none
+    // or `to` has a live purpose of its own
+    bool Reseat(uint32_t asker, uint32_t to)
+    {
+        auto const it = _byAsker.find(asker);
+        if (it == _byAsker.end() || !to || to == asker || _byAsker.count(to))
+            return false;
+
+        Purpose moved = std::move(it->second);
+        _byAsker.erase(it);
+        moved.asker = to;
+        if (moved.group)
+            _askerOfGroup[moved.group] = to;
+        _byAsker.emplace(to, std::move(moved));
+        return true;
+    }
+
     // Assembly's needs and current step of a live purpose (WS12b); false when the asker has none
     bool SetNeeds(uint32_t asker, std::string const& needs, uint8_t step)
     {

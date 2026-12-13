@@ -2136,8 +2136,9 @@ AwayView AwayViewOf(Player* bot, Group* group)
 
 // Groups and guilds WS13a: a member of a questing group writes its inputs to the board (QuestGroupBoard::Write) and
 // gets its share of the group's published plan, set as the inputs' route; null for any other bot. The roster is every
-// online member, from every member's side the same; WS13b: with the bot's view of who is away
-std::shared_ptr<Goals::RoutePlan const> QuestShare(Player* bot, GoalsInputs& inputs)
+// online member, from every member's side the same; WS13b: with the bot's view of who is away; WS13c: `atBreak`, its
+// planner's checkpoint not yet planned (the one rule's natural break)
+std::shared_ptr<Goals::RoutePlan const> QuestShare(Player* bot, GoalsInputs& inputs, bool atBreak)
 {
     if (!inputs.snapshot.purpose || inputs.snapshot.purposeKind != Goals::PURPOSE_KIND_QUESTING)
         return nullptr;
@@ -2146,9 +2147,9 @@ std::shared_ptr<Goals::RoutePlan const> QuestShare(Player* bot, GoalsInputs& inp
         return nullptr;
     AwayView const view = AwayViewOf(bot, group);
     std::vector<uint64> roster(view.roster.begin(), view.roster.begin() + view.count);
-    QuestGroupBoard::Share const share =
-        QuestGroupBoard::Instance().Write(group->GetGUID().GetCounter(), bot->GetGUID().GetRawValue(),
-                                          std::move(roster), view.known, view.away, inputs.snapshot, inputs.situation);
+    QuestGroupBoard::Share const share = QuestGroupBoard::Instance().Write(
+        group->GetGUID().GetCounter(), bot->GetGUID().GetRawValue(), std::move(roster), view.known, view.away, atBreak,
+        inputs.snapshot, inputs.situation);
     inputs.situation.route = share.route.get();
     return share.route;
 }
@@ -2171,6 +2172,47 @@ void NoteShareTaken(Player* bot, GoalApply::BotGoals const& goals)
         EventLog::Emit(bot, EventLog::EventType::QuestGroup, "moved", took.node, static_cast<int64>(took.version));
 }
 
+// Groups and guilds WS13c (WS.36): a questing member's verdict (QuestGroupBoard::Leaving). Its chosen goal by questing
+// 4's kinds: an activity (the class quest, grind, a zone move or a trip elsewhere, an interest, an offer of another
+// purpose) leaves at once; an interlude keeps it up to AwaySeconds; the quest goal stays while the one rule holds at
+// its breaks. Writes `decision:qgroup` (stay or leave, the cause; value the shared rate over its own, alternatives both
+// rates and the margin; ref the group) and, on a leave, the GroupLeave row with the cause as it leaves. True: it leaves
+bool QuestGroupLeave(PlayerbotAI* botAI, Player* bot, Group* group, GoalApply::BotGoals const* goals)
+{
+    bool activity = false;
+    uint32 started = 0;
+    char const* kind = Goals::KindWord(Goals::GoalKind::None);
+    if (goals)
+    {
+        GoalApply::Active const& goal = goals->slot.Query();
+        bool const classQuest = goal.kind == Goals::GoalKind::Quest && goal.reason == ClassQuests::REASON_WORD;
+        activity = QuestGroupRules::Classify(goal.kind, classQuest, false) == QuestGroupRules::Use::Activity;
+        started = goal.startedMs;
+        kind = Goals::KindWord(goal.kind);
+    }
+    QuestGroupBoard::Leave const leave =
+        QuestGroupBoard::Instance().Leaving(bot->GetGUID().GetRawValue(), activity, started);
+    if (!leave.word && !leave.reviewed)
+        return false;
+
+    uint32 const id = group->GetGUID().GetCounter();
+    std::string_view const cause = leave.word ? leave.word : "rule";
+    if (leave.reviewed)
+        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::QGroup, leave.word ? "leave" : "stay", cause,
+                           leave.alone > 0.0f ? leave.shared / leave.alone : 0.0f,
+                           {{"alone", leave.alone}, {"shared", leave.shared}, {"margin", leave.margin}}, id);
+    else if (leave.awaySeconds)
+        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::QGroup, "leave", cause,
+                           static_cast<float>(leave.awaySeconds), {}, id);
+    else
+        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::QGroup, "leave", cause, 0.0f, {{kind, 0.0f}}, id);
+    if (!leave.word)
+        return false;
+    LOG_INFO("playerbots", "Quest group: {} leaves {} ({})", bot->GetName(), id, leave.word);
+    botAI->LeaveOrDisbandGroup(leave.word);
+    return true;
+}
+
 // The goals job: the snapshot with the current goal, the plan's kept quests and the log quests' ages
 void SubmitGoals(PlayerbotAI* botAI, Player* bot, Planner::BotState& state, uint32 now)
 {
@@ -2179,7 +2221,7 @@ void SubmitGoals(PlayerbotAI* botAI, Player* bot, Planner::BotState& state, uint
     // Groups and guilds WS13a (WS.26, WS.34): a questing member's inputs go to its group's board, which asks the
     // group's job when its plan is older; the job plans with the member's share of the group's plan as its route,
     // which the compute holds (Situation::route is not owned)
-    std::shared_ptr<Goals::RoutePlan const> const share = QuestShare(bot, inputs);
+    std::shared_ptr<Goals::RoutePlan const> const share = QuestShare(bot, inputs, goals.checkpoint);
     // Groups and guilds WS13c, trigger 2 (WS.34): at the bot's moment, a friend online in its zone within the level gap
     // is asked about
     QuestGroupBoard::Instance().AtMoment(bot, inputs);
@@ -3215,6 +3257,9 @@ void PlannerHook(PlayerbotAI* botAI, Player* bot, std::function<bool(uint32)> co
             AwayView const view = AwayViewOf(bot, group);
             if (QuestGroupBoard::Instance().ShareWaiting(bot->GetGUID().GetRawValue(), view.known, view.away))
                 state.AskPlan(ASK_SITUATION);
+            // WS13c (WS.36): the one rule at a break, an activity, an interlude too long: the member leaves
+            if (QuestGroupLeave(botAI, bot, group, state.goals.get()))
+                return;
         }
 
     uint32 const now = getMSTime();

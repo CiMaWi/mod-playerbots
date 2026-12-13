@@ -449,7 +449,12 @@ void GroupPurposeMgr::Drain()
                 }
                 // Assembly's next pass: a member is lost (its slot sought again), the asker's leave ends the request
                 if (Purpose const* purpose = _book.ByGroup(event.group))
+                {
                     AssemblyMgr::Instance().PushLeft(purpose->asker, event.member);
+                    // A questing group has no request to end (WS13c): the asker that left passes the purpose on
+                    if (purpose->kind == Kind::Questing && purpose->asker == event.member)
+                        Reseat(event.group, event.member);
+                }
                 break;
             }
             case HookKind::Disband:
@@ -536,11 +541,45 @@ bool GroupPurposeMgr::EndPurpose(uint32 asker, EndReason reason, uint8 step, boo
         FriendMgr::Instance().AddGoal(ended->group);
     // A questing group's board entry goes with its purpose (WS13a): a job out publishes to none
     if (ended->kind == Kind::Questing && ended->group)
-        QuestGroupBoard::Instance().Forget(ended->group);
+        QuestGroupBoard::Instance().Forget(ended->group, static_cast<uint32>(EndCode(reason, ended->step)));
     if (release)
         Release(ended->group);
 
     return true;
+}
+
+void GroupPurposeMgr::Reseat(uint32 groupId, uint32 asker)
+{
+    // A group of one is disbanded by the core: its Disband event ends the purpose
+    Group* group = sGroupMgr->GetGroupByGUID(groupId);
+    if (!group || group->GetMembersCount() < 2 || group->IsMember(PlayerGuid(asker)))
+        return;
+
+    uint32 to = group->GetLeaderGUID().GetCounter();
+    if (!to || to == asker || !group->IsMember(group->GetLeaderGUID()))
+    {
+        to = 0;
+        for (Group::MemberSlot const& slot : group->GetMemberSlots())
+            if (slot.guid.GetCounter() != asker)
+            {
+                to = slot.guid.GetCounter();
+                break;
+            }
+    }
+    if (!_book.Reseat(asker, to))
+    {
+        LOG_INFO("playerbots", "Group purpose: questing of group {} could not pass from {} to {}", groupId,
+                 NameOf(asker), NameOf(to));
+        return;
+    }
+
+    PlayerbotsDatabasePreparedStatement* stmt = PlayerbotsDatabase.GetPreparedStatement(PLAYERBOTS_DEL_GROUP_PURPOSE);
+    stmt->SetData(0, asker);
+    PlayerbotsDatabase.Execute(stmt);
+    Save(*_book.ByAsker(to));
+    Publish();
+    LOG_INFO("playerbots", "Group purpose: questing of group {} passes from {} to {}", groupId, NameOf(asker),
+             NameOf(to));
 }
 
 // World thread, after the purpose is published (WS1a): a party that existed before its purpose may hold members built

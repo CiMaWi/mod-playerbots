@@ -147,6 +147,9 @@ private:
     void Publish();
     void Emit(GroupPurposeRules::Purpose const& purpose, char const* source, int64 amount) const;
     bool EndPurpose(uint32 asker, GroupPurposeRules::EndReason reason, uint8 step, bool release);
+    // WS13c: the asker left its questing group while two members or more stay: the purpose passes to the group's
+    // leader (the core's pick after the leave), saved and published, so the one who left is free
+    void Reseat(uint32 group, uint32 asker);
     static void Release(uint32 group);
     static void RebuildMembers(uint32 group);
 
