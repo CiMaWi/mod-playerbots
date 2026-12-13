@@ -45,6 +45,8 @@ void TripEnded(PlayerbotAI* botAI, StatusEnd::Outcome outcome, StatusEnd::Note n
 char const* TripGoal(PlayerbotAI* botAI, bool inn);
 // The unread end of the trip the bot's status held, once: its outcome and bare cause word (arrived, no_route, ...)
 std::optional<StatusEnd::TripEnd> TakeTripEnd(PlayerbotAI* botAI);
+// The unread end of the follow code's trip, once (pathing PA170b: a trip whose route was not found begins the wait)
+std::optional<StatusEnd::TripEnd> TakeFollowTripEnd(PlayerbotAI* botAI);
 
 // The data of the two statuses with a rule of their own; the core begins a travel status's held trip to dest
 // (BotTravel::Trip) with its start and world log id

@@ -5,6 +5,7 @@
  */
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <optional>
 #include <vector>
@@ -462,7 +463,9 @@ G3D::Vector3 VectorOf(WorldObject const* unit)
 // Rule (a) step 1 (PA169 design §4): the floor round a master off the floor, by one region search from the bot: the
 // annulus from the formation's distance to REGION_YARDS on the map, an open height band and the height price, so the
 // floor nearest the master's height wins (under a diving master, the water's surface; beside one in the air over a
-// gorge, the edge). None when no point of it is reached
+// gorge, the edge). That floor's point over or under the master is taken when a way reaches it (PA170b sea-ratchet:
+// the region's point is the annulus's nearest, 30 yd off a diver; over a gorge no way reaches the air). None when no
+// point of it is reached
 std::optional<FollowFar::Spot> FloorNear(Player* bot, Unit* target, float formationYards)
 {
     PathRegion region;
@@ -477,7 +480,16 @@ std::optional<FollowFar::Spot> FloorNear(Player* bot, Unit* target, float format
     bool const found = path.CalculateRegionPath(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), region);
     if (!found || (path.GetPathType() & (PATHFIND_NOPATH | PATHFIND_SHORT_OF_REGION)))
         return std::nullopt;
-    G3D::Vector3 const& end = path.GetActualEndPosition();
+    G3D::Vector3 const end = path.GetActualEndPosition();
+    PathGenerator over(bot);
+    over.SetCaller(Acore::CornerPath::Caller::Follow);
+    if (over.CalculatePath(target->GetPositionX(), target->GetPositionY(), end.z) &&
+        (over.GetPathType() & PATHFIND_NORMAL))
+    {
+        G3D::Vector3 const& top = over.GetActualEndPosition();
+        if (target->GetExactDist2d(top.x, top.y) <= formationYards + 2.0f && std::fabs(top.z - end.z) <= 5.0f)
+            return FollowFar::Spot{bot->GetMapId(), top.x, top.y, top.z, true};
+    }
     return FollowFar::Spot{bot->GetMapId(), end.x, end.y, end.z, true};
 }
 
@@ -505,6 +517,7 @@ void WaitBegins(Player* bot, Unit* target, FollowFar::Memo& memo, FollowFar::Wai
               bot->GetGUID().GetCounter(), target->GetGUID().GetCounter(), FollowFar::CauseWord(cause), yards, at.x,
               at.y, at.z);
 }
+
 }  // namespace
 
 bool FollowFarStep(PlayerbotAI* botAI, Player* bot, Unit* target, float formationYards, std::optional<Position>& walkTo)
@@ -565,6 +578,18 @@ bool FollowFarStep(PlayerbotAI* botAI, Player* bot, Unit* target, float formatio
         if (!memo.masterOff && !target->GetTransport())
             memo.lastFloor = SpotOf(target);
     }
+    // Rule (a) step 4 (PA170b only-drop): a follow trip is asked at once and its route searched later, so a trip
+    // that found none comes back as its end; the bot then waits where it lost its master instead of asking again
+    if (!held && !memo.holdAt.set)
+        if (std::optional<StatusEnd::TripEnd> const end = RpgStatus::TakeFollowTripEnd(botAI);
+            end && end->word && FollowFar::NoTripReaches(end->word))
+        {
+            bool const apart =
+                !elsewhere && !memo.masterOff &&
+                PathGenerator::SamePiece(bot, VectorOf(bot), VectorOf(target)) == PathGenerator::Piece::APART;
+            WaitBegins(bot, target, memo, FollowFar::CauseOf(memo.masterOff, apart), straight);
+            return true;
+        }
     // A hold (a floor round a master off the floor, or a wait) lasts until HoldEnds; the bot walks to its point
     if (memo.holdAt.set && !held)
     {
@@ -595,9 +620,10 @@ bool FollowFarStep(PlayerbotAI* botAI, Player* bot, Unit* target, float formatio
                         travel.Failures(),
                         {goal->GetMapId(), goal->GetPositionX(), goal->GetPositionY(), goal->GetPositionZ()}, now)
                         .empty();
-    view.standing =
-        !held && !elsewhere && bot->GetMotionMaster()->GetCurrentMovementGeneratorType() == FOLLOW_MOTION_TYPE &&
-        bot->movespline->Finalized() && bot->GetExactDist2d(target) > formationYards + FollowFar::APART_YARDS;
+    // Height counts (PA170b way-round): a master below a ledge stands a few yards off on the map
+    view.standing = !held && !elsewhere &&
+                    bot->GetMotionMaster()->GetCurrentMovementGeneratorType() == FOLLOW_MOTION_TYPE &&
+                    bot->movespline->Finalized() && bot->GetExactDist(target) > formationYards + FollowFar::APART_YARDS;
     view.searchDue = getMSTimeDiff(memo.searchMs, now) >= FollowFar::SEARCH_MS;
     view.straight = straight;
     view.moved = !held ? 0.0f

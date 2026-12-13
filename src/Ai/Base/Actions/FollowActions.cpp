@@ -12,6 +12,7 @@
 #include "LastMovementValue.h"
 #include "Map.h"
 #include "NewRpgInternal.h"
+#include "NewRpgStatusEnd.h"
 #include "MoveSpline.h"
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
@@ -158,6 +159,11 @@ bool FollowAction::isUseful()
         master->GetMap() != bot->GetMap())
         return (!master->GetMap()->Instanceable() && !bot->GetMap()->Instanceable()) ||
                botAI->GetTravel().FollowMemo().cause != FollowFar::WaitCause::Instance;
+
+    // A follow trip held is stepped and ended by this action, also once the bot stands beside its master (PA170b
+    // way-round: a trip whose walk ended there was never stepped again)
+    if (target.empty() && botAI->GetTravel().Trip() && botAI->GetTravel().TripHolder() == RpgStatus::FOLLOW_HOLDER)
+        return true;
 
     float distance = 0.f;
     if (!target.empty())

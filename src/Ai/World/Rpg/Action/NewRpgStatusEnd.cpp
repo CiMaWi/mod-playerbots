@@ -374,6 +374,11 @@ std::optional<StatusEnd::TripEnd> RpgStatus::TakeTripEnd(PlayerbotAI* botAI)
     return RpgStatusCore::Hold(botAI->GetTravel()).TakeEnd(static_cast<uint32>(botAI->rpgInfo.GetStatus()));
 }
 
+std::optional<StatusEnd::TripEnd> RpgStatus::TakeFollowTripEnd(PlayerbotAI* botAI)
+{
+    return RpgStatusCore::Hold(botAI->GetTravel()).TakeEnd(FOLLOW_HOLDER);
+}
+
 NewRpgInfo::Travel RpgStatus::TripTo(WorldPosition dest, std::string place)
 {
     NewRpgInfo::Travel trip;

@@ -34,6 +34,7 @@
 #include "NaturalPath.h"
 #include "NaturalTurn.h"
 #include "NewRpgInternal.h"
+#include "NewRpgStatusEnd.h"
 #include "ObjectDefines.h"
 #include "ObjectGuid.h"
 #include "PathGenerator.h"
@@ -1127,11 +1128,17 @@ bool MovementAction::Follow(Unit* target, float distance, float angle)
     if (!target)
         return false;
 
-    // A master on another map is the far rule's alone (its x and y say nothing here)
+    // A master on another map is the far rule's alone (its x and y say nothing here). Beside it counts height
+    // (pathing PA170b way-round): a master below a ledge, a few yards off on the map, is followed
     bool const sameMap = target->GetMap() == bot->GetMap();
-    if (sameMap && !bot->InBattleground() &&
-        ServerFacade::instance().IsDistanceLessOrEqualThan(ServerFacade::instance().GetDistance2d(bot, target),
-                                                           sPlayerbotAIConfig.FollowDistance))
+    auto const beside = [&]()
+    {
+        return ServerFacade::instance().IsDistanceLessOrEqualThan(bot->GetDistance(target),
+                                                                  sPlayerbotAIConfig.FollowDistance);
+    };
+    // A follow trip held is stepped and ended by the far rule, also beside the master (PA170b way-round)
+    bool const followTrip = botAI->GetTravel().Trip() && botAI->GetTravel().TripHolder() == RpgStatus::FOLLOW_HOLDER;
+    if (sameMap && !bot->InBattleground() && !followTrip && beside())
     {
         // botAI->TellError("No need to follow");
         return false;
@@ -1158,13 +1165,23 @@ bool MovementAction::Follow(Unit* target, float distance, float angle)
     // spot (a taxi master's: its flight's end), planned at once; the follow generator walks only a way it finds
     std::optional<Position> walkTo;
     if (NewRpgInternal::FollowFarStep(botAI, bot, target, distance, walkTo))
-        return !walkTo ||
-               MoveTo(bot->GetMapId(), walkTo->GetPositionX(), walkTo->GetPositionY(), walkTo->GetPositionZ());
+    {
+        if (!walkTo)
+            return true;
+        // A hold's point is one a way reaches (the region search, the near search): moved to as it is, since the map
+        // height under a water surface is the sea floor (PA170b sea-ratchet: the best-path search refused it)
+        if (MoveTo(bot->GetMapId(), walkTo->GetPositionX(), walkTo->GetPositionY(), walkTo->GetPositionZ(), false,
+                   false, false, true))
+            return true;
+        LOG_DEBUG("playerbots", "[Route] follow_walk_refused bot={} to={:.1f},{:.1f},{:.1f} yards={:.1f}",
+                  bot->GetGUID().GetCounter(), walkTo->GetPositionX(), walkTo->GetPositionY(), walkTo->GetPositionZ(),
+                  bot->GetExactDist(*walkTo));
+        return false;
+    }
     if (!sameMap)
         return false;
 
-    if (ServerFacade::instance().IsDistanceLessOrEqualThan(ServerFacade::instance().GetDistance2d(bot, target),
-                                                           sPlayerbotAIConfig.FollowDistance))
+    if (beside())
     {
         // botAI->TellError("No need to follow");
         return false;
@@ -1173,8 +1190,7 @@ bool MovementAction::Follow(Unit* target, float distance, float angle)
     if (target->IsFriendlyTo(bot) && bot->IsMounted() && AI_VALUE(GuidVector, "all targets").empty())
         distance += angle;
 
-    if (!bot->InBattleground() && ServerFacade::instance().IsDistanceLessOrEqualThan(ServerFacade::instance().GetDistance2d(bot, target),
-                                                                           sPlayerbotAIConfig.FollowDistance))
+    if (!bot->InBattleground() && beside())
     {
         // botAI->TellError("No need to follow");
         return false;

@@ -8,6 +8,7 @@
 #define _PLAYERBOT_FOLLOWRULES_H
 
 #include <cstdint>
+#include <string_view>
 
 // How a follower reaches its master (pathing PA169 design §3 case 2, PA.53; PA170). Near, the core's follow generator
 // walks the corner search's way. With no way within the follow search's bound, the follow code holds a trip to the
@@ -92,7 +93,8 @@ struct View
     bool onFoot = false;     // its bot walks (no vessel, flight, passenger motion or route under way): it may end now
     bool flight = false;     // the master is on a taxi flight: the goal is the flight's end, never the generator's
     bool refused = false;    // the record of failed attempts refuses the goal
-    bool standing = false;   // the follow generator stands apart from the formation's place (its no-way stop)
+    bool standing = false;   // the follow generator stands apart from the formation's place, height counted (its no-way
+                             // stop; a master below a ledge is apart though it stands a few yards off on the map)
     bool searchDue = false;  // SEARCH_MS since the last near search
     float straight = 0.0f;   // the bot to the goal, on the map
     float moved = 0.0f;      // a held trip's end to the goal
@@ -113,9 +115,13 @@ constexpr Act Decide(View const& v)
     if (v.straight >= BOUND_YARDS)
         return v.refused ? Act::Wait : Act::Begin;
     if (v.refused)
-        return Act::Near;
+        return v.standing ? Act::Wait : Act::Near;  // a refused goal the generator stops short of: the bot waits
     return v.standing && v.searchDue ? Act::Search : Act::Near;
 }
+
+// A follow trip's end that says no trip reaches the master (rule (a) step 4): the trip is asked at once and its route
+// searched later, so its failure comes back as the trip's end word (TripEnd::word, bare)
+constexpr bool NoTripReaches(std::string_view word) { return word == "no_route" || word == "no_start"; }
 
 // The near search's answer: a way hands the bot to the generator (a held trip is dropped), none asks or keeps the trip
 constexpr Act AfterSearch(bool held, bool way) { return way ? Act::Near : (held ? Act::Step : Act::Begin); }
@@ -187,6 +193,12 @@ constexpr View Refused(View v)
 
 static_assert(Decide(Proof::Far()) == Act::Begin, "beyond the bound a trip is asked at once");
 static_assert(Decide(Proof::Refused(Proof::Far())) == Act::Wait, "a refused goal asks no trip: the bot waits");
+static_assert(Decide(Proof::Refused(Proof::StandingApart(false))) == Act::Wait &&
+                  Decide(Proof::Refused(View{})) == Act::Near,
+              "within the bound a refused goal the generator stops short of is waited for (PA170b only-drop)");
+static_assert(NoTripReaches("no_route") && NoTripReaches("no_start") && !NoTripReaches("near") &&
+                  !NoTripReaches("moved") && !NoTripReaches("arrived"),
+              "a follow trip whose route is not found begins the wait; one dropped or ended otherwise does not");
 static_assert(CauseOf(true, true) == WaitCause::OffFloor && CauseOf(false, true) == WaitCause::Apart &&
                   CauseOf(false, false) == WaitCause::NoRoute,
               "a wait's cause: the master off the floor first, then a floor no way joins");
