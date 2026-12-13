@@ -251,6 +251,11 @@ struct Store
     std::uint32_t flightPulled = 0;
     float flightNearest = -1.0f;
     AwarenessRules::FlightWatch flightWatch;
+    // AS29b (AS.46, S3): the flight's cause was the engine rule's leave (it never turns), when it last asked the turn,
+    // and the turn's last answer (its end row's ours and weight)
+    bool flightUnfightable = false;
+    std::uint32_t flightTurnAskMs = 0;
+    AwarenessRules::TargetAnswer flightTurn;
     AwarenessRules::FlightStretch stretch;
     // AS13 (AS.37): the last order's danger event, one per order (AwarenessRules::RaiseForOrder)
     AwarenessRules::OrderDanger orderDanger;

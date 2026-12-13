@@ -2501,6 +2501,7 @@ enum class FlightOutcome : std::uint8_t
     Caught,  // the forecast says the bot does not live through the resets, or the ground leaves it no way (AS.39): it
              // turns and the fight is judged again
     Bound,   // the take's forecast to the last reset and one leash timer more have passed (AS29): it turns as at caught
+    Turned,  // AS29b (AS.46): the fight judged again would be taken (JudgeTurn): the bot fights what follows it
     Count
 };
 
@@ -2518,6 +2519,8 @@ constexpr char const* Word(FlightOutcome outcome)
             return "caught";
         case FlightOutcome::Bound:
             return "bound";
+        case FlightOutcome::Turned:
+            return "turned";
         default:
             return "?";
     }
@@ -2536,6 +2539,7 @@ struct FlightNow
     std::uint32_t boundMs = 0;  // FlightBoundOf at the take
     std::uint32_t nowMs = 0;
     std::uint32_t foughtMs = 0;  // the take, or the last step at which a creature fought the bot
+    bool turns = false;  // AS29b: the turn's answer at this step (JudgeTurn), when the step asked it (TurnAsked)
 };
 
 // The bound of a flight (AS29): the take's forecast ms to the last reset plus one timer, the longest among the chasers;
@@ -2557,12 +2561,48 @@ constexpr FlightOutcome FlightNext(FlightNow const& now)
     // Nobody fights it: on for one quiet second, whatever the forecast or the ground say, then reset
     if (now.fighting == 0)
         return now.nowMs - now.foughtMs >= FLIGHT_QUIET_MS ? FlightOutcome::Reset : FlightOutcome::On;
+    // AS29b: a fight the bot would take ends the flight before a forecast that turned against it (both fight; the
+    // word says why)
+    if (now.turns)
+        return FlightOutcome::Turned;
     if (!now.lives)
         return FlightOutcome::Caught;
     if (now.nowMs - now.takeMs >= now.boundMs)
         return FlightOutcome::Bound;
     return FlightOutcome::On;
 }
+
+// AS29b (AS.46): a flight asks whether to turn when its chasers changed, else this often
+constexpr std::uint32_t FLIGHT_TURN_ASK_MS = 1000;
+
+constexpr bool TurnAsked(bool chasersChanged, std::uint32_t askedMs, std::uint32_t nowMs)
+{
+    return chasersChanged || nowMs - askedMs >= FLIGHT_TURN_ASK_MS;
+}
+
+// AS29b (AS.46, S3): the turn. While the bot flees, the fight is judged again as `target` judges a fight it would start
+// (JudgeTarget): on `aim`, the nearest creature that still fights the bot, on the picture at the bot's health and place
+// now, with what would join there (`joins`, the engine's call at this place as Awareness::JoinersIn gives it, and the
+// approach's joiners) and the careful stretch as that judgement keeps it (`careful`). The flight turns when that takes
+// the fight. Never for a flight of the engine rule's leave (`unfightable`: it fled from creatures the bot cannot fight,
+// and a turn would loop with the engine's retry), on an aim that is not a living unit fighting the bot, or while the
+// picture holds fewer units against the bot than `fighting`, the chasers that fight it now (one the picture misses
+// would weigh nothing). A turned fight takes no second flight (MayTakeFlight): it is judged as after `caught`
+inline TargetAnswer JudgeTurn(Picture const& picture, std::int16_t aim, UnitList const& joins, std::uint8_t fighting,
+                              bool careful, bool unfightable)
+{
+    if (unfightable || fighting == 0 || aim < 0 || aim >= picture.count)
+        return TargetAnswer{};
+    Seen const& unit = picture.units[aim];
+    if (unit.busy == Busy::Dead || !Fights(unit) || unit.fightsIndex != THE_BOT ||
+        SidesAround(picture, THE_BOT).against.size < fighting)
+        return TargetAnswer{};
+    return JudgeTarget(picture, THE_BOT, aim, joins, careful);
+}
+
+// The take's guard (AS.27, S3): one flight per fight; only the engine rule's leave (unfightable) is taken in a fight
+// that had one
+constexpr bool MayTakeFlight(bool fled, bool unfightable) { return !fled || unfightable; }
 
 // What the moments of active fleeing read (§3.10 part 5)
 struct FleeFacts
@@ -3843,7 +3883,8 @@ struct FlightSeen
 // AS13 (AS.29): a flight's end. A take outside the stretch begins a new one's count (its danger forgotten); a take
 // inside raises `fled_twice` once (RaisesDanger), kept at the bot's place at the end. Every end the bot survives
 // (reset, caught, bound) where the layer found ground opens the stretch at the take's place from now; a death opens
-// none. Returns the danger raised now, else none
+// none. A turned flight (AS29b, AS.46) is no failed flight: it opens none, and the danger its take raised stays as
+// built. Returns the danger raised now, else none
 inline DangerCause AfterFlight(FlightStretch& stretch, FlightSeen const& flight)
 {
     bool const inStretch = InFlightStretch(stretch, flight.take);

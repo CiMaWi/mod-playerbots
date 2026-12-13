@@ -12289,6 +12289,324 @@ void TestAs13OrderMutants()
     Check(twiceFails, "mutant: an order's danger rowed at every ask fails its cases");
 }
 
+// AS29b (AS.46, S3): the turn. A creature of the generated flights: at (x, y), its home there too, this aggro reach;
+// one that chases fights the bot, one that stayed is idle at its place or evading home
+Seen As29bFoe(std::uint64_t guid, int levelDiff, float x, float y, float reach, bool chases, bool evading = false)
+{
+    Seen unit = Foe(guid, levelDiff, chases ? BOT : 0);
+    unit.type = UnitType::Creature;
+    unit.x = x;
+    unit.y = y;
+    unit.homeX = x;
+    unit.homeY = y;
+    unit.reachYards = reach;
+    if (!chases && evading)
+        unit.busy = Busy::Evading;
+    return unit;
+}
+
+// The turn as the game side asks it: on the aim, with the engine's call at the aim's place
+TargetAnswer As29bTurn(Picture const& picture, std::uint64_t aim, std::uint8_t fighting, bool careful = false,
+                       bool unfightable = false)
+{
+    std::int16_t const slot = SlotOf(picture, aim);
+    return JudgeTurn(picture, slot, CallOf(picture, slot), fighting, careful, unfightable);
+}
+
+void TestAs29bNamed()
+{
+    Picture const one = Worthy({As29bFoe(101, 0, 3.0f, 0.0f, 10.0f, true)}, 2.0);
+    std::vector<Seen> threeUnits{As29bFoe(101, 0, 3.0f, 0.0f, 10.0f, true), As29bFoe(102, 0, 4.0f, 2.0f, 10.0f, true),
+                                 As29bFoe(103, 0, 4.0f, -2.0f, 10.0f, true)};
+    Picture const three = Worthy(threeUnits, 2.0);
+    Picture const twoLeft = Worthy({threeUnits[0], threeUnits[1]}, 2.0);
+    Check(As29bTurn(one, 101, 1).take && !As29bTurn(three, 101, 3).take && !As29bTurn(twoLeft, 101, 2).take,
+          "turn: one chaser of its level left is taken at full health; three, or two of the three, are not");
+    // The others back at their place: inside their reach the turn would pull them, so it waits
+    Picture const near = Worthy({As29bFoe(101, 0, 3.0f, 0.0f, 10.0f, true), As29bFoe(102, 0, -6.0f, 0.0f, 10.0f, false),
+                                 As29bFoe(103, 0, -6.0f, 3.0f, 10.0f, false, true)},
+                                2.0);
+    Picture const far = Worthy({As29bFoe(101, 0, 3.0f, 0.0f, 10.0f, true), As29bFoe(102, 0, -40.0f, 0.0f, 10.0f, false),
+                                As29bFoe(103, 0, -40.0f, 3.0f, 10.0f, false, true)},
+                               2.0);
+    TargetAnswer const nearTurn = As29bTurn(near, 101, 1);
+    Check(!nearTurn.take && nearTurn.joins.size == 2 && As29bTurn(far, 101, 1).take,
+          "turn: not within the reach of the creatures that stayed (both would join), taken 40 yd from them");
+    Picture const hurt = Worthy({As29bFoe(101, 0, 3.0f, 0.0f, 10.0f, true)}, 2.0, 50.0f);
+    Check(
+        !As29bTurn(hurt, 101, 1).take && !As29bTurn(one, 101, 1, false, true).take && !As29bTurn(one, 101, 2).take &&
+            !As29bTurn(far, 102, 1).take && !As29bTurn(one, 101, 0).take && !As29bTurn(one, 999, 1).take,
+        "turn: none at 50 % against one of its level, for the engine rule's leave, while the picture misses a chaser, "
+        "on a creature that does not fight the bot, without a chaser, or on no unit");
+    Check(As29bTurn(one, 101, 1, true).take && !As29bTurn(twoLeft, 101, 2, true).take,
+          "turn: careful takes one alone, never two");
+    // When it is asked; the take's guard
+    Check(TurnAsked(true, 5000, 5001) && !TurnAsked(false, 5000, 5000 + FLIGHT_TURN_ASK_MS - 1) &&
+              TurnAsked(false, 5000, 5000 + FLIGHT_TURN_ASK_MS) && FLIGHT_TURN_ASK_MS == 1000,
+          "turn: asked on a change of the chasers, else once a second");
+    Check(MayTakeFlight(false, false) && !MayTakeFlight(true, false) && MayTakeFlight(true, true) &&
+              MayTakeFlight(false, true),
+          "turn: one flight per fight; only the engine rule's leave is taken in a fight that had one");
+    // The end: turned before a forecast that turned, after a death and the quiet second
+    FlightNow on{false, 1, true, 1000, 30000, 2000, 2000};
+    FlightNow turns = on;
+    turns.turns = true;
+    FlightNow caughtTurns = turns;
+    caughtTurns.lives = false;
+    FlightNow boundTurns = turns;
+    boundTurns.nowMs = 31000;
+    FlightNow deadTurns = turns;
+    deadTurns.dead = true;
+    FlightNow quietTurns = turns;
+    quietTurns.fighting = 0;
+    FlightNow resetTurns = quietTurns;
+    resetTurns.foughtMs = resetTurns.nowMs - FLIGHT_QUIET_MS;
+    Check(FlightNext(turns) == FlightOutcome::Turned && FlightNext(caughtTurns) == FlightOutcome::Turned &&
+              FlightNext(boundTurns) == FlightOutcome::Turned && FlightNext(deadTurns) == FlightOutcome::Died &&
+              FlightNext(quietTurns) == FlightOutcome::On && FlightNext(resetTurns) == FlightOutcome::Reset &&
+              !std::strcmp(Word(FlightOutcome::Turned), "turned") && AllWordsDistinct<FlightOutcome>(),
+          "turn: the end turned when the rule turns and a creature fights the bot; a death and a reset come first");
+    // A turned flight opens no careful stretch, and its take's danger stays as built
+    FlightStretch stretch;
+    FlightSeen seen;
+    seen.take = StretchAt{1000, 0, 0.0f, 0.0f};
+    seen.end = StretchAt{9000, 0, 30.0f, 0.0f};
+    seen.outcome = FlightOutcome::Turned;
+    Check(AfterFlight(stretch, seen) == DangerCause::None && !stretch.open,
+          "turn: a turned flight opens no careful stretch and raises no danger of its own");
+}
+
+// A generated flight's moment: followers at the bot's heels, the creatures that stayed within or beyond their reach
+struct As29bCase
+{
+    Picture picture;        // as the bot sees it
+    Picture oracle;         // the followers and the stayers within reach, all on the bot; the others left out
+    Picture followersOnly;  // the wrong rule's: the followers alone
+    Picture swapped;        // the same units in reverse order
+    std::uint64_t aim = 0;  // the nearest follower
+    std::uint8_t fighting = 0;
+    std::uint8_t followers = 0;
+    std::uint8_t taken = 0;  // the chasers at the take: all of them
+    bool careful = false;
+    bool unfightable = false;
+};
+
+As29bCase As29bDraw(Generator& generator)
+{
+    As29bCase c;
+    double const worth = generator.Range(static_cast<float>(WORTH_FLOOR), static_cast<float>(WORTH_TOP));
+    float const health = generator.Range(15.0f, 100.0f);
+    c.followers = static_cast<std::uint8_t>(1 + generator.Next() % 3);
+    std::uint8_t const stayers = static_cast<std::uint8_t>(generator.Next() % 4);
+    c.taken = static_cast<std::uint8_t>(c.followers + stayers);
+    c.careful = generator.Next() % 4 == 0;
+    c.unfightable = generator.Next() % 8 == 0;
+    c.fighting = static_cast<std::uint8_t>(c.followers + (generator.Next() % 8 == 0 ? 1 : 0));
+    std::vector<Seen> units;
+    std::vector<Seen> oracle;
+    std::vector<Seen> followers;
+    float nearest = 0.0f;
+    for (std::uint8_t i = 0; i < c.followers; ++i)
+    {
+        float const yards = generator.Range(1.0f, 5.0f);
+        float const angle = generator.Range(0.0f, 6.28f);
+        Seen const unit = As29bFoe(100 + i, static_cast<int>(generator.Next() % 7) - 3, yards * std::cos(angle),
+                                   yards * std::sin(angle), generator.Range(5.0f, 20.0f), true);
+        units.push_back(unit);
+        oracle.push_back(unit);
+        followers.push_back(unit);
+        if (!c.aim || yards < nearest)
+        {
+            c.aim = unit.guid;
+            nearest = yards;
+        }
+    }
+    for (std::uint8_t i = 0; i < stayers; ++i)
+    {
+        float const reach = generator.Range(5.0f, 20.0f);
+        bool const within = generator.Next() % 2 == 0;
+        float const yards =
+            within ? generator.Range(0.5f, reach - 1.0f) : generator.Range(reach + 12.0f, reach + 60.0f);
+        float const angle = generator.Range(0.0f, 6.28f);
+        int const levelDiff = static_cast<int>(generator.Next() % 7) - 3;
+        Seen const unit = As29bFoe(200 + i, levelDiff, yards * std::cos(angle), yards * std::sin(angle), reach, false,
+                                   generator.Next() % 2 == 0);
+        units.push_back(unit);
+        if (within)
+            oracle.push_back(As29bFoe(200 + i, levelDiff, unit.x, unit.y, reach, true));
+    }
+    c.picture = Worthy(units, worth, health);
+    c.oracle = Worthy(oracle, worth, health);
+    c.followersOnly = Worthy(followers, worth, health);
+    std::reverse(units.begin(), units.end());
+    c.swapped = Worthy(units, worth, health);
+    return c;
+}
+
+using As29bRule = bool (*)(As29bCase const&);
+
+bool As29bReal(As29bCase const& c) { return As29bTurn(c.picture, c.aim, c.fighting, c.careful, c.unfightable).take; }
+
+// PLAN AS29b's wrong rules: turn as soon as one chaser is gone; turn by the chasers alone, inside the others' reach
+bool As29bOneGone(As29bCase const& c) { return !c.unfightable && c.followers < c.taken; }
+
+bool As29bInsideReach(As29bCase const& c)
+{
+    return !c.unfightable &&
+           JudgeTarget(c.followersOnly, THE_BOT, SlotOf(c.followersOnly, c.aim), UnitList{}, c.careful).take;
+}
+
+// The take rule as the generated world knows it: every creature that fights the bot there, and each that stayed
+// within its reach of the bot's place
+bool As29bTakes(As29bCase const& c)
+{
+    return !c.unfightable && c.fighting == c.followers &&
+           JudgeTarget(c.oracle, THE_BOT, SlotOf(c.oracle, c.aim), UnitList{}, c.careful).take;
+}
+
+// The cases on which a rule turns while the take rule fails (1000 generated moments)
+int As29bBroken(As29bRule rule, int& turns, int& held)
+{
+    Generator generator;
+    generator.state = SEED ^ 0x29B;
+    int broken = 0;
+    turns = 0;
+    held = 0;
+    for (int i = 0; i < 1000; ++i)
+    {
+        As29bCase const c = As29bDraw(generator);
+        bool const turned = rule(c);
+        turns += turned ? 1 : 0;
+        held += turned ? 0 : 1;
+        if (turned && !As29bTakes(c))
+            ++broken;
+    }
+    return broken;
+}
+
+void TestAs29bGenerated()
+{
+    int turns = 0;
+    int held = 0;
+    int const broken = As29bBroken(&As29bReal, turns, held);
+    std::printf("AS29b turn: 1000 generated moments, %d turns, %d holds, %d turns while the take rule fails\n", turns,
+                held, broken);
+    Check(!broken && turns > 50 && held > 50,
+          "turn: 1000 generated moments of a flight: no turn while the take rule fails (the stayers within reach "
+          "counted), turns and holds both reached");
+    // As soon as it would take them, and the same facts give the same answer, whatever the units' order
+    Generator generator;
+    generator.state = SEED ^ 0x29B;
+    int missed = 0;
+    int unsteady = 0;
+    for (int i = 0; i < 1000; ++i)
+    {
+        As29bCase const c = As29bDraw(generator);
+        TargetAnswer const answer = As29bTurn(c.picture, c.aim, c.fighting, c.careful, c.unfightable);
+        TargetAnswer const again = As29bTurn(c.picture, c.aim, c.fighting, c.careful, c.unfightable);
+        TargetAnswer const swapped = As29bTurn(c.swapped, c.aim, c.fighting, c.careful, c.unfightable);
+        missed += answer.take != As29bTakes(c) ? 1 : 0;
+        unsteady += answer.take != again.take || answer.ours != again.ours || answer.weight != again.weight ||
+                            answer.take != swapped.take || answer.ours != swapped.ours ||
+                            answer.weight != swapped.weight
+                        ? 1
+                        : 0;
+    }
+    Check(!missed && !unsteady,
+          "turn: generated, it turns exactly when the take rule holds; asked twice or on the units in another order "
+          "it answers the same");
+    // After a turn no leave in that fight: a fled fight answers stay at every edge (units join, health falls), and
+    // only the engine rule's leave passes the take's guard; unfled, the same inputs do leave
+    Generator fights;
+    fights.state = SEED ^ 0x29C;
+    int leftFled = 0;
+    int leftFresh = 0;
+    for (int i = 0; i < 1000; ++i)
+    {
+        FightInput fight;
+        fight.why = static_cast<FightWhy>(fights.Next() % 3);
+        fight.healthPct = fights.Range(1.0f, 100.0f);
+        fight.worth = fights.Range(static_cast<float>(WORTH_FLOOR), static_cast<float>(WORTH_TOP));
+        fight.playerClass = static_cast<std::uint8_t>(1 + fights.Next() % 11);
+        fight.level = static_cast<std::uint8_t>(10 + fights.Next() % 70);
+        fight.count = static_cast<std::uint8_t>(1 + fights.Next() % 5);
+        for (std::uint8_t u = 0; u < fight.count; ++u)
+        {
+            FightUnit& unit = fight.units[u];
+            unit.guid = 100 + u;
+            unit.levelDiff = static_cast<std::int16_t>(static_cast<int>(fights.Next() % 7) - 3);
+            unit.healthPct = fights.Range(10.0f, 100.0f);
+            unit.x = fights.Range(-10.0f, 10.0f);
+            unit.y = fights.Range(-10.0f, 10.0f);
+            unit.homeX = unit.x + fights.Range(-30.0f, 30.0f);
+            unit.homeY = unit.y + fights.Range(-30.0f, 30.0f);
+            unit.reachYards = 5.0f;
+            unit.pace = fights.Range(6.0f, 9.0f);
+        }
+        FightInput fled = fight;
+        fled.fled = true;
+        leftFled += JudgeFight(fled).verdict == FightVerdict::Leave ? 1 : 0;
+        leftFresh += JudgeFight(fight).verdict == FightVerdict::Leave ? 1 : 0;
+    }
+    Check(!leftFled && leftFresh > 50 && !MayTakeFlight(true, false) && MayTakeFlight(true, true),
+          "turn: 1000 generated fights after a turn answer stay (the same unfled leave in many); the take's guard "
+          "lets only the engine rule's leave through");
+    // Every flight still ends: a step that turns ends it at once, and none goes past its bound and the quiet second
+    Generator steps;
+    steps.state = SEED ^ 0x29D;
+    int unended = 0;
+    int wrongWord = 0;
+    int turned = 0;
+    for (int i = 0; i < 400; ++i)
+    {
+        FlightNow now;
+        now.takeMs = steps.Next();
+        now.boundMs = 5000 + steps.Next() % 60000;
+        now.foughtMs = now.takeMs;
+        std::uint8_t fighting = static_cast<std::uint8_t>(1 + steps.Next() % 3);
+        bool ended = false;
+        for (std::uint32_t t = 0; t <= now.boundMs + FLIGHT_QUIET_MS + 250; t += 250)
+        {
+            if (steps.Next() % 6 == 0)
+                fighting = static_cast<std::uint8_t>(steps.Next() % 4);
+            now.nowMs = now.takeMs + t;
+            now.fighting = fighting;
+            now.lives = steps.Next() % 10 != 0;
+            now.dead = steps.Next() % 400 == 0;
+            now.turns = steps.Next() % 30 == 0;
+            if (now.fighting)
+                now.foughtMs = now.nowMs;
+            FlightOutcome const outcome = FlightNext(now);
+            bool const turnsNow = now.turns && now.fighting && !now.dead;
+            if ((outcome == FlightOutcome::Turned) != turnsNow)
+                ++wrongWord;
+            if (outcome != FlightOutcome::On)
+            {
+                turned += outcome == FlightOutcome::Turned ? 1 : 0;
+                ended = true;
+                break;
+            }
+        }
+        unended += ended ? 0 : 1;
+    }
+    Check(!unended && !wrongWord && turned > 50,
+          "turn: 400 generated flights with turns at random all end by their bound and the quiet second; turned "
+          "exactly at a step whose rule turns while a creature fights the bot");
+}
+
+// PLAN AS29b: the two wrong rules each turn while the take rule fails
+void TestAs29bMutants()
+{
+    int turns = 0;
+    int held = 0;
+    int const oneGone = As29bBroken(&As29bOneGone, turns, held);
+    int const insideReach = As29bBroken(&As29bInsideReach, turns, held);
+    std::printf("AS29b mutants: one chaser gone %d, inside the others' reach %d counterexamples of 1000\n", oneGone,
+                insideReach);
+    Check(oneGone > 0, "mutant: turning as soon as one chaser is gone fails its cases");
+    Check(insideReach > 0, "mutant: turning inside the others' reach (the chasers alone judged) fails its cases");
+}
+
 int main(int argc, char** argv)
 {
     TestValues();
@@ -12376,6 +12694,9 @@ int main(int argc, char** argv)
     TestAs13OrderNamed();
     TestAs13OrderGenerated();
     TestAs13OrderMutants();
+    TestAs29bNamed();
+    TestAs29bGenerated();
+    TestAs29bMutants();
     std::printf("%d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

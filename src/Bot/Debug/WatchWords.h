@@ -254,6 +254,7 @@ constexpr Line TABLE[] = {
     {Kind::Fight, "reset", "", "Got away"},
     {Kind::Fight, "caught", "", "Turning to fight"},
     {Kind::Fight, "bound", "", "Turning to fight"},
+    {Kind::Fight, "turned", "", "Turning to fight: the odds are better"},
     {Kind::Fight, ATTACKED, "", "Attacking {who|an enemy}: it attacked me"},
     {Kind::Fight, ATTACKED_PLAYER, "", "Fighting {who}"},
     // fight_leave says nothing: its row names no one

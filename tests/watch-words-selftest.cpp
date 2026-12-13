@@ -128,6 +128,7 @@ int main()
     Says(Kind::Fight, "reset", "flight", none, "Got away");
     Says(Kind::Fight, "caught", "flight", none, "Turning to fight");
     Says(Kind::Fight, "bound", "flight", none, "Turning to fight");
+    Says(Kind::Fight, "turned", "flight", none, "Turning to fight: the odds are better");
     Says(Kind::Fight, "died", "flight", none, "");
     Says(Kind::Fight, WatchWords::ATTACKED, "", Names{"Defias Thug", "", ""}, "Attacking Defias Thug: it attacked me");
     Says(Kind::Death, "corpse_run", "first_run", none, "Walking back to the body");
