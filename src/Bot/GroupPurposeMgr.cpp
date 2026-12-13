@@ -231,8 +231,10 @@ std::string GroupPurposeMgr::Set(Player* asker, SetOrder const& order)
     purpose.x = order.x;
     purpose.y = order.y;
     purpose.z = order.z;
-    purpose.state = InitialState(group);
-    purpose.deadline = now + order.seconds;
+    purpose.state = InitialState(group, order.kind);
+    // A kind without a deadline (WS13a: Questing) stores none, whatever the order's seconds
+    uint32 const seconds = HasDeadline(order.kind) ? order.seconds : 0;
+    purpose.deadline = seconds ? now + seconds : 0;
     purpose.target = order.target;
     purpose.needs = order.needs;
     purpose.step = order.step;
@@ -252,10 +254,10 @@ std::string GroupPurposeMgr::Set(Player* asker, SetOrder const& order)
 
     Save(purpose);
     Publish();
-    Emit(purpose, "set", order.seconds);
+    Emit(purpose, "set", seconds);
     RebuildMembers(group);
     LOG_INFO("playerbots", "Group purpose: {} set {} for group {} ({}), {} s", asker->GetName(), KindWord(order.kind),
-             group, StateWord(purpose.state), order.seconds);
+             group, StateWord(purpose.state), seconds);
     return "";
 }
 
@@ -442,9 +444,10 @@ void GroupPurposeMgr::Drain()
                 break;
             }
             case HookKind::Disband:
-                // The group is gone: no release (its id may already be another group's)
+                // The group is gone: no release (its id may already be another group's). Questing is done there: the
+                // core disbands a group when one member would remain (WS13a)
                 if (Purpose const* purpose = _book.ByGroup(event.group))
-                    EndPurpose(purpose->asker, EndReason::Cancelled, 0, false);
+                    EndPurpose(purpose->asker, DisbandReason(purpose->kind), 0, false);
                 break;
         }
     }

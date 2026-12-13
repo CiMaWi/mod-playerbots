@@ -84,6 +84,7 @@
 #include "Population.h"
 #include "PvpGearMgr.h"
 #include "PvpTest.h"
+#include "QuestGroupBoard.h"
 #include "RandomPlayerbotFactory.h"
 #include "RandomPlayerbotMgr.h"
 #include "RouteCheck.h"
@@ -444,6 +445,12 @@ public:
             {"list", AssemblyMgr::HandleListCommand, SEC_PLAYER, Console::Yes},
         };
 
+        // Groups and guilds WS13a: questing groups; form changes the world, list reads
+        static ChatCommandTable playerbotsQuestGroupCommandTable = {
+            {"form", QuestGroupBoard::HandleFormCommand, SEC_GAMEMASTER, Console::Yes},
+            {"list", QuestGroupBoard::HandleListCommand, SEC_PLAYER, Console::Yes},
+        };
+
         static ChatCommandTable playerbotsGroupCommandTable = {
             {"list", GroupPurposeMgr::HandleListCommand, SEC_PLAYER, Console::Yes},
             {"check", GroupPurposeMgr::HandleCheckCommand, SEC_PLAYER, Console::Yes},
@@ -499,6 +506,7 @@ public:
             {"auction", playerbotsAuctionCommandTable},
             {"group", playerbotsGroupCommandTable},
             {"assembly", playerbotsAssemblyCommandTable},
+            {"qgroup", playerbotsQuestGroupCommandTable},
             // Groups and guilds WS11b: the online random bots of a zone (read only)
             {"who", Planner::HandleWhoCommand, SEC_GAMEMASTER, Console::Yes},
         };

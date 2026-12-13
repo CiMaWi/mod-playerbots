@@ -7,7 +7,8 @@
 // Offline selftest of a group's purpose (src/Bot/GroupPurposeRules.h, groups and guilds WS10): the legal moves, the
 // end reasons, the book's invariant (every live record has a deadline, at most one per asker and per group id, an
 // ended record is out of the book and cannot end twice, every record is ended by the pass after its deadline), and
-// the console's set and check grammars.
+// the console's set and check grammars; the kind Questing (WS13a): a Ready party at once, no deadline, done at a
+// disband.
 
 #include <iostream>
 #include <string>
@@ -66,11 +67,22 @@ void Moves()
 
     Check(InitialState(0) == State::Assembling && InitialState(7) == State::Gathering, "initial states");
     Check(EndsAtReady(Kind::Meet), "a Meet ends at Ready");
+    Check(InitialState(7, Kind::Questing) == State::Ready && InitialState(0, Kind::Questing) == State::Ready &&
+              InitialState(7, Kind::Meet) == State::Gathering,
+          "a kind without assembly starts at Ready");
+    Check(!EndsAtReady(Kind::Questing) && !Assembles(Kind::Questing) && Assembles(Kind::Meet),
+          "Questing does not end at Ready and has no assembly");
+    Check(MembersPlayFree(Kind::Questing) && !MembersPlayFree(Kind::Meet), "only Questing's members play free");
+    Check(DisbandReason(Kind::Questing) == EndReason::Done && DisbandReason(Kind::Meet) == EndReason::Cancelled,
+          "a disband ends Questing done (fewer than two members), a Meet cancelled");
 }
 
 void WordChecks()
 {
     Check(KindWord(Kind::Meet) == "meet" && ParseKind("meet") == Kind::Meet && !ParseKind("raid"), "kind words");
+    Check(KindWord(Kind::Questing) == "questing" && ParseKind("questing") == Kind::Questing && ValidKind(1) &&
+              !ValidKind(2),
+          "the questing word, the kind's number appended");
     Check(ParseState("gathering") == State::Gathering && !ParseState("none"), "state words");
     Check(EndWord(EndReason::Deadline) == "deadline" && EndWord(EndReason::LostMember) == "lost_member", "end words");
     for (uint8_t r = 1; r < END_WORDS.size(); ++r)
@@ -136,6 +148,37 @@ void BookRules()
         book.End(asker, EndReason::Deadline);
     Check(book.Due(now + 30).empty(), "no record outlives the pass after its deadline");
     Check(book.Holds() && book.Size() == 1, "invariant after the pass");
+
+    // Questing (WS13a): a Ready party with no deadline, never due; nothing else is admitted for it
+    Purpose quest = Make(30, 40, 0);
+    quest.kind = Kind::Questing;
+    quest.state = InitialState(40, Kind::Questing);
+    Purpose lone = quest;
+    lone.asker = 31;
+    lone.group = 0;
+    Purpose timed = quest;
+    timed.asker = 32;
+    timed.group = 41;
+    timed.deadline = now + 60;
+    Purpose gathering = quest;
+    gathering.asker = 33;
+    gathering.group = 42;
+    gathering.state = State::Gathering;
+    Check(book.Set(lone, now) == Book::Result::Invalid && book.Set(gathering, now) == Book::Result::Invalid,
+          "a Questing purpose needs a party at Ready");
+    Check(book.Set(timed, now) == Book::Result::NoDeadline, "a Questing purpose stores no deadline");
+    Check(book.Set(quest, now) == Book::Result::Ok && book.ByGroup(40)->state == State::Ready && book.Holds(),
+          "a party's Questing purpose is Ready at once");
+    std::vector<uint32_t> const late = book.Due(0xFFFFFFFFu);
+    Check(std::find(late.begin(), late.end(), 30u) == late.end(), "no deadline: never due");
+    Check(!book.Move(30, State::Gathering) && !book.Move(30, State::Assembling), "no move back from Ready");
+    Purpose stored = quest;
+    stored.asker = 34;
+    stored.group = 43;
+    Check(book.Admit(stored) == Book::Result::Ok && book.Holds(), "a stored Questing row is admitted after a restart");
+    Check(book.End(30, DisbandReason(Kind::Questing)) && book.End(34, EndReason::Cancelled) && book.Size() == 1 &&
+              book.Holds(),
+          "Questing ends like any purpose");
 
     std::optional<Purpose> const end = book.End(1, EndReason::Cancelled);
     Check(end && end->state == State::Ended && end->reason == EndReason::Cancelled && end->group == 10,

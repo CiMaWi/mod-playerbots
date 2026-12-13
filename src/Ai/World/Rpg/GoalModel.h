@@ -124,8 +124,10 @@ constexpr float HEARTH_CAST_MINUTES = 10.0f / 60.0f;  // the hearthstone's cast
 // The questing test's setting (Playerbots.Test.QuestingOnly, questing WQ37): an option that does not serve levelling
 constexpr char const* QUESTING_ONLY_REASON = "questing_only";
 // A bot with a live group purpose (groups and guilds WS12d, plan section 3.6) takes only Join and what keeps it alive
-// (rest; a sick bot keeps the sick gate): every other option is dropped with this word
+// (rest; a sick bot keeps the sick gate): every other option is dropped with this word. A questing group's member
+// (WS13a, WS.33) keeps every option: GroupPurposeRules::Kind::Questing's number (PlannerService checks both agree)
 constexpr char const* PURPOSE_REASON = "purpose";
+constexpr std::uint8_t PURPOSE_KIND_QUESTING = 1;
 
 // Needs-and-errands-4 NQ1 (NQ.1, plan 3.2): an inn is worth binding at when this many quests of the log call the bot
 // back near it (HomeRating; a first value); an inn in the bot's own capital is rated this at least
@@ -1271,8 +1273,10 @@ private:
             Drop(option, "noquest");
             return;
         }
-        // A live purpose (WS12d): only Join and the sick wait; a sick bot keeps the sick gate below
-        if (_bot.purpose && !Sick() && option.kind != GoalKind::Join && option.kind != GoalKind::SickWait)
+        // A live purpose (WS12d): only Join and the sick wait; a sick bot keeps the sick gate below. A questing group's
+        // member plans as a bot alone (WS13a)
+        if (_bot.purpose && _bot.purposeKind != PURPOSE_KIND_QUESTING && !Sick() && option.kind != GoalKind::Join &&
+            option.kind != GoalKind::SickWait)
         {
             Drop(option, PURPOSE_REASON);
             return;

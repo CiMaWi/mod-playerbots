@@ -80,6 +80,7 @@ enum class EventType : uint8_t
     QuestAccept,
     QuestDone,
     QuestFail,
+    QuestGroup,  // groups and guilds WS13a: a questing group formed, its stop changed (src the word, amount its figure)
     QuestOrder,
     QuestReady,
     QuestStall,  // questing WQ38: a quest worked on orders 10 minutes without a credit
@@ -225,6 +226,7 @@ constexpr std::array<TypeRow, EVENT_TYPE_COUNT> TYPES = {{
     {EventType::QuestAccept, "QuestAccept", ROW_ONLY},
     {EventType::QuestDone, "QuestDone", STARTER_RECORD_ROW},
     {EventType::QuestFail, "QuestFail", ROW_ONLY},
+    {EventType::QuestGroup, "QuestGroup", ROW_ONLY},
     {EventType::QuestOrder, "QuestOrder", ROW_ONLY},
     {EventType::QuestReady, "QuestReady", ROW_ONLY},
     {EventType::QuestStall, "QuestStall", ROW_ONLY},
