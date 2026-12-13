@@ -434,6 +434,11 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
     if (sPlayerbotAIConfig.Lone.TestMissLog)
         LogPreGateMisses();
 
+    // awareness AW17 (§3.10 part 4), AS27b: a fleeing bot's flight step on its own clock, ahead of the steering step
+    // (its renewal before the lapse is tested, after a long map update too), the AI's delays and the engine; a dead bot
+    // too (the dead engine has no retreat), not tied to the fight's open (the tally closes the fight before the reset)
+    if (awareness && awareness->fleeing)
+        Awareness::OnFlightTick(this);
     // The work mask's first load (CS5 design 6.2): zero skips the order, the constraints and the visit watch; each
     // step re-tests its bit on a fresh load (an applied order can start constraints, a visit or an aboard placement)
     uint32 const early = GetWork();
@@ -1105,13 +1110,8 @@ void PlayerbotAI::UpdateAIInternal([[maybe_unused]] uint32 elapsed, bool minimal
     // test's passive bot (no engine runs) records its joiners too; AW57: on awareness's own fight, with the log off too
     if (awareness && awareness->fightOpen)
         Awareness::OnFightTick(this);
-    // awareness AW17 (§3.10 part 4): the flight's step at every update of a fleeing bot, before its engine; a dead bot
-    // reaches it too (the dead engine has no retreat), and it is not tied to the fight's open (the tally closes the
-    // fight before the reset is seen)
-    if (awareness && awareness->fleeing)
-        Awareness::OnFlightTick(this);
-    // LT1b: the way the bot came, a flight's fallback point
-    else if (awareness)
+    // LT1b: the way the bot came, a flight's fallback point (not while it flees)
+    if (awareness)
         Awareness::KeepTrail(this);
 
     DoNextAction(minimal);

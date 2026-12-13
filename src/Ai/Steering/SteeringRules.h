@@ -767,13 +767,28 @@ struct Decision
     float endZ = 0.0f;
 };
 
+// A fresh creature whose radius the decided step enters (AS27b): an enemy free on its place that does not fight the
+// bot, its layer default (§4) broken on the order's stretch; the nearest the step comes to its centre
+struct Entered
+{
+    std::uint64_t id = 0;
+    float yards = 0.0f;
+    bool casts = false;  // marked as attacking from range: it fights from where it stands (AS.41)
+};
+
+constexpr std::size_t ENTERED_MAX = 4;
+static_assert(ORDER_SECONDS == INTERVAL_SECONDS, "the order's stretch is the first interval of the bot's track");
+
 struct Report
 {
     State state = State::Inactive;
     bool noProgress = false;
+    bool flees = false;         // a source stated that the bot flees (an AwayFrom entry, AS.39)
     std::uint32_t stuckMs = 0;  // since the highest broken rank last improved
     std::uint32_t quietMs = 0;  // since a keep-out last narrowed the choice
     std::array<EntryReport, ENTRIES_MAX> entries{};
+    std::array<Entered, ENTERED_MAX> entered{};  // the first ENTERED_MAX in the entries' order
+    std::uint8_t enteredCount = 0;
 };
 
 struct Output
@@ -1109,6 +1124,15 @@ Output Decide(Input const& in, GroundTest&& ground)
             depth = DepthInLastWorld(entry, depth);
 #endif
         depthNow[e] = depth;
+        // A fresh creature the decided step enters (AS27b): the order's stretch is the track's first interval
+        if (d.move == Move::Go && entry.source == DEFAULT_SOURCE && entry.kind == Kind::FartherThan &&
+            entry.anchor == Anchor::Unit && out.report.enteredCount < ENTERED_MAX)
+        {
+            float const nearest = SegmentMin(Sub(anchor[0], bot[0]), Sub(anchor[1], bot[1]));
+            if (entry.range - nearest > KEPT_YARDS)
+                out.report.entered[out.report.enteredCount++] =
+                    Entered{entry.unitId, nearest, p.units[p.unitOf[e]].attacksFromRange};
+        }
         if (depth > KEPT_YARDS)
         {
             r.state = EntryState::Broken;
@@ -1182,6 +1206,7 @@ Output Decide(Input const& in, GroundTest&& ground)
     m.lastDirection = d.move == Move::Go ? d.candidate : NO_DIRECTION;
 
     Report& report = out.report;
+    report.flees = p.flees;
     report.stuckMs = m.broken ? now - m.improvedAtMs : 0;
     report.noProgress = m.broken && report.stuckMs >= NO_PROGRESS_MS;
     report.quietMs = now - m.pushedAtMs;
@@ -1245,6 +1270,7 @@ struct WobbleCut
 
 // The wobble row's text, enough to draw the step again (AS26): `wobble <A> <B> <C> f<facing>` (degrees; `s` standing,
 // `-` no order), ` w<degrees>:<yards>` for each direction the ground refused with the yards it reached, then
+// `; h <x>/<y>` for each chaser's home a fleeing bot runs from (AwayFrom, its place from the bot's; AS27b), then
 // `; <rank><o|i> <x>/<y> r<range>` for each measured entry, highest rank first: `o` farther than, `i` within, its
 // anchor's place from the bot's, a moving unit's ` v<x>/<y>` (yards a second) and ` c` when it chases the bot. What
 // does not fit is cut by rank, lowest first, and ends the text as ` +<count>`. No comma: it is the row's separator
@@ -1290,7 +1316,24 @@ inline WobbleCut WobbleText(char* out, std::size_t cap, std::uint8_t a, std::uin
             add(part.data());
         }
     std::size_t const measured = p.rankStart[RANKS_MAX];
-    for (std::size_t i = 0; i < measured; ++i)
+    std::size_t left = measured;
+    for (std::size_t e = 0; e < p.listCount; ++e)
+        left += p.entries[e].kind == Kind::AwayFrom ? 1 : 0;
+    for (std::size_t e = 0; e < p.listCount && !made.cut; ++e)
+    {
+        Entry const& entry = p.entries[e];
+        if (entry.kind != Kind::AwayFrom)
+            continue;
+        std::snprintf(part.data(), part.size(), "; h %.1f/%.1f", entry.x - p.bot.x, entry.y - p.bot.y);
+        if (!add(part.data()))
+            made.cut = left;
+        else
+        {
+            ++made.written;
+            --left;
+        }
+    }
+    for (std::size_t i = 0; i < measured && !made.cut; ++i)
     {
         std::size_t const e = p.byRank[i];
         Entry const& entry = p.entries[e];
@@ -1316,10 +1359,11 @@ inline WobbleCut WobbleText(char* out, std::size_t cap, std::uint8_t a, std::uin
             std::snprintf(part.data() + size, part.size() - static_cast<std::size_t>(size), " c");
         if (!add(part.data()))
         {
-            made.cut = measured - i;
+            made.cut = left;
             break;
         }
         ++made.written;
+        --left;
     }
     if (made.cut)
     {

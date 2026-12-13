@@ -1990,6 +1990,37 @@ void CaseFleeStates()
     }
 }
 
+// AS27b: the report of a fleeing bot names the fresh creatures whose radius the decided step enters, with the nearest
+// the step comes to each centre, and none it keeps out of; the wobble row keeps the chasers' homes readable
+void CaseFleeReport()
+{
+    currentCase = "flee-report";
+    World world = OpenWorld({0.0f, 0.0f});
+    world.bodies.push_back(Enemy(301, {2.0f, 0.0f}, 6.0f));
+    world.bodies.push_back(Enemy(302, {30.0f, 30.0f}, 5.0f));
+    Script script;
+    script.walk.push_back(PointEntry({-5.0f, 0.0f}, Kind::AwayFrom, 0.0f, Rank::FlightHome));
+    Output out;
+    Play(world, script, 1, [&](int, Output const& o, Run const&) { out = o; });
+    Report const& report = out.report;
+    Check(0,
+          report.flees && out.decision.move == Move::Go && report.enteredCount == 1 && report.entered[0].id == 301 &&
+              report.entered[0].yards <= 2.0f + 1e-3f && !report.entered[0].casts,
+          "flee-report: the step out of a radius the bot stands in names that creature, nearest at most 2 yd");
+    std::array<char, WOBBLE_TEXT_MAX> text{};
+    WobbleCut const made = WobbleText(text.data(), text.size(), 0, 12, 0, out.prepared, 0, nullptr);
+    Check(0,
+          std::strstr(text.data(), "; h -5.0/0.0") && made.cut == 0 &&
+              made.written == out.prepared.rankStart[RANKS_MAX] + 1,
+          "flee-report: the wobble row writes the chaser's home before the ranked entries");
+    World far = OpenWorld({0.0f, 0.0f});
+    far.bodies.push_back(Enemy(302, {30.0f, 30.0f}, 5.0f));
+    Script quiet;
+    quiet.walk.push_back(PointEntry({-5.0f, 0.0f}, Kind::AwayFrom, 0.0f, Rank::FlightHome));
+    Play(far, quiet, 3, [&](int, Output const& o, Run const&)
+         { Check(0, o.report.flees && o.report.enteredCount == 0, "flee-report: a radius kept out of is not named"); });
+}
+
 // AS.40, AS.41: a fresh creature straight away from the home, a clear way beside it: the bot passes beside it without
 // entering its radius and gets away
 void CaseFleeBeside()
@@ -2241,6 +2272,7 @@ void HandMade()
     CaseRankOrder();
     CaseWobbleRow();
     CaseFleeStates();
+    CaseFleeReport();
     CaseFleeBeside();
     CaseFleeCorridors(false);
     CaseFleeCorridors(true);

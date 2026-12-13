@@ -215,6 +215,8 @@ struct Store
     std::uint8_t flightTrailStep = 0;
     std::uint64_t flightTarget = 0;
     std::uint32_t flightSetMs = 0;
+    // AS27b: the flight's last step (OnFlightTick runs on its own clock at the bot's update)
+    std::uint32_t flightTickMs = 0;
     float flightHomeYards = 0.0f;
     std::uint32_t flightPressed = 0;
     std::uint32_t flightPressedAway = 0;
@@ -226,6 +228,13 @@ struct Store
     // AS13 (AS.29): the layer found no ground at the flight's last step (the stretch does not open after it); the
     // careful stretch a survived flight opened and the one danger raised in it (AwarenessRules::AfterFlight)
     bool flightNoGround = false;
+    // AS27b (AS.41, F1 settled 2, 3): the fresh creatures the flight's decided steps entered (pulls, each once, with
+    // its head start; the forecast counts those AwarenessRules::PullsLive keeps), how many (at most the list), the
+    // nearest the bot came to one's centre (below 0: none), and what the ticks watch (turns, the slow)
+    AwarenessRules::FlightChasers flightPulls;
+    std::uint32_t flightPulled = 0;
+    float flightNearest = -1.0f;
+    AwarenessRules::FlightWatch flightWatch;
     AwarenessRules::FlightStretch stretch;
     // AS13 (AS.37): the last order's danger event, one per order (AwarenessRules::RaiseForOrder)
     AwarenessRules::OrderDanger orderDanger;
@@ -537,7 +546,8 @@ bool TakeFlight(PlayerbotAI* botAI, FlightCause cause = FlightCause::Lost);
 // LT1b: the bot's place onto its trail (AwarenessRules::KeepOnTrail) at each AI update of a living bot that does not
 // flee, fly or ride a transport and has a store. O(1)
 void KeepTrail(PlayerbotAI* botAI);
-// AW17, AS11b, the flight's step, at each AI update of a fleeing bot before its engine, a dead one too: the chasers
+// AW17, AS11b, the flight's step, at the update of a fleeing bot every FLIGHT_TICK_MS (AS27b; before the reaction, the
+// AI's delays and its engine), a dead one too: the chasers
 // read again and the forecast asked (AwarenessRules::FlightNext: died, reset, caught, bound), else the entries renewed
 // on a change or before they lapse; the flight orders no move of its own. An end clears the source, writes its
 // `Retreat` row and gives the held stances back; `caught` gives the target back. O(the bot's combat references)

@@ -10790,7 +10790,11 @@ constexpr char const* FLIGHT_SLOW_CASE =
 constexpr char const* FLIGHT_TIMER_CASE =
     "flight: the timer counts from the bot's last strike, not the chaser's blows (struck 5 s ago, in reach: 6 s)";
 constexpr char const* FLIGHT_RANK_CASE =
-    "flight: every home-distance entry ranks above every strike-reach entry, both above the trail (AS.26, AS.27)";
+    "flight: every chaser's home is the filter (AwayFrom, no range) and leads, every strike-reach entry ranks above "
+    "the trail (AS.26, AS.40)";
+constexpr char const* FLIGHT_PULL_CASE =
+    "flight: a pull costs from its catch-up to its reset (7 yd at 8 against 7 yd/s: from 7 s to 11 s, 1 % a second; "
+    "with a chaser's 22 %: 26 %)";
 
 bool FlightSlowCase()
 {
@@ -10806,8 +10810,8 @@ bool FlightTimerCase()
     return ForecastFlight(chasers, self, FlightTools{}, 10000).resetMs[0] == 6000;
 }
 
-// The entries' ranks against their shapes: a home distance is a point farther than FLIGHT_HOME_YARDS, a strike reach
-// a unit, the trail a point within
+// The entries' ranks against their shapes: a chaser's home is a point the bot flees from (AwayFrom, no range), a strike
+// reach a unit, the trail a point within
 bool FlightRanksHold(FlightEntries const& out)
 {
     int homeLowest = -1;
@@ -10825,10 +10829,12 @@ bool FlightRanksHold(FlightEntries const& out)
             reachHighest = std::min(reachHighest, rank);
             reachLowest = std::max(reachLowest, rank);
         }
-        else if (entry.kind == FlightKind::FartherThan)
+        else if (entry.kind == FlightKind::AwayFrom && entry.range == 0.0f)
             homeLowest = std::max(homeLowest, rank);
-        else
+        else if (entry.kind == FlightKind::Within)
             trailHighest = std::min(trailHighest, rank);
+        else
+            return false;  // a point farther than: a home kept as a range
     }
     return homeLowest < reachHighest && reachLowest < trailHighest;
 }
@@ -10854,6 +10860,90 @@ bool FlightRankCase()
     return out.count == 5 && FlightRanksHold(out) &&
            static_cast<int>(FlightRank::Home) < static_cast<int>(FlightRank::Reach) &&
            static_cast<int>(FlightRank::Reach) < static_cast<int>(FlightRank::Trail);
+}
+
+// AS27b: a chaser at its home struck at the take (2 % for 11 s) and a creature the first step pulled 7 yd behind the
+// bot
+FlightChasers FlightPullOf(float pace, bool casts)
+{
+    FlightChaser pull = FlightChaserAt(2, 0.0f, 0.0f, 11, 0, 0.01);
+    pull.catchMs = FlightCatchMs(7.0f, pace, casts, FlightSelfOf(1.0), FlightTools{});
+    return FlightChasersOf({pull});
+}
+
+bool FlightPullCase()
+{
+    FlightChasers const chasers = FlightChasersOf({FlightChaserAt(1, 0.0f, 0.0f, 11, 0, 0.02)});
+    FlightChasers const pulls = FlightPullOf(8.0f, false);
+    FlightForecast const forecast = ForecastFlight(chasers, FlightSelfOf(1.0), FlightTools{}, 0, &pulls);
+    return pulls.units[0].catchMs == 7000 && std::fabs(forecast.lost - 0.26) < 1e-9 && forecast.pulled == 1 &&
+           forecast.chasing == 1 && forecast.lastResetMs == 11000;
+}
+
+void TestAs27bNamed()
+{
+    Check(FlightPullCase(), FLIGHT_PULL_CASE);
+    FlightChasers const chasers = FlightChasersOf({FlightChaserAt(1, 0.0f, 0.0f, 11, 0, 0.02)});
+    FlightChasers const caster = FlightPullOf(0.0f, true);
+    FlightChasers const slower = FlightPullOf(6.0f, false);
+    Check(std::fabs(ForecastFlight(chasers, FlightSelfOf(1.0), FlightTools{}, 0, &caster).lost - 0.33) < 1e-9,
+          "flight: a pull that casts costs at once, from its pull to its reset (22 % and 11 %)");
+    FlightForecast const never = ForecastFlight(chasers, FlightSelfOf(1.0), FlightTools{}, 0, &slower);
+    Check(slower.units[0].catchMs == FLIGHT_NEVER_MS && std::fabs(never.lost - 0.22) < 1e-9 && never.pulled == 1,
+          "flight: a pull no faster than the bot never catches up and costs nothing");
+    FlightChasers const pulls = FlightPullOf(8.0f, false);
+    Check(std::fabs(ForecastFlight(chasers, FlightSelfOf(1.0), FlightTools{}, 5000, &pulls).lost -
+                    (0.02 * 6.0 + 0.01 * 4.0)) < 1e-9,
+          "flight: 5 s on, the pull still catches up 7 s after its pull");
+    Check(FlightCatchMs(7.0f, 8.0f, false, FlightSelfOf(1.0, 7.0f, 0.5f, 4000), FlightTools{}) ==
+              static_cast<std::uint32_t>(std::ceil(7.0 / 4.5 * 1000.0)),
+          "flight: a slowed bot is caught up sooner (8 against 3.5 yd/s)");
+    // The pulls the forecast counts: not one that joined the chasers, not one pulled FLIGHT_PULL_KEEP_MS ago
+    FlightChasers kept =
+        FlightChasersOf({FlightChaserAt(1, 0.0f, 0.0f, 11, 9000, 0.01), FlightChaserAt(2, 0.0f, 0.0f, 11, 9000, 0.01),
+                         FlightChaserAt(3, 0.0f, 0.0f, 11, 9000 - FLIGHT_PULL_KEEP_MS, 0.01)});
+    FlightChasers const live = PullsLive(kept, chasers, 9500);
+    Check(live.count == 1 && live.units[0].guid == 2, "flight: a joined or stale pull leaves the forecast");
+    // The moves row
+    Check(RetreatMovesId(3, 2) == (3u | (2u << 16)) && RetreatMovesId(70000, 70000) == 0xFFFFFFFFu &&
+              RetreatNearestAmount(-1.0f) == RETREAT_NONE_ENTERED && RetreatNearestAmount(2.9f) == 2 &&
+              RetreatNearestAmount(0.0f) == 0 && RetreatNearestAmount(300.0f) == 254,
+          "flight: the moves row's id and nearest pass");
+    // The watch: a straight run, a run back, a stand free, a stand held
+    auto run = [](FlightWatch& watch, float fromX, float speedX, std::uint32_t fromMs, std::uint32_t toMs, bool held,
+                  int& slows)
+    {
+        float advanced = 0.0f;
+        for (std::uint32_t t = fromMs; t <= toMs; t += 200)
+            slows +=
+                WatchStep(watch, fromX + speedX * static_cast<float>(t - fromMs) / 1000.0f, 0.0f, t, held, advanced)
+                    ? 1
+                    : 0;
+        return fromX + speedX * static_cast<float>(toMs - fromMs) / 1000.0f;
+    };
+    int slows = 0;
+    FlightWatch straight = WatchFrom(0.0f, 0.0f, 1000);
+    run(straight, 0.0f, 7.0f, 1000, 7000, false, slows);
+    Check(straight.turns == 0 && slows == 0 && !straight.slow, "flight: a straight run turns never and is not slow");
+    FlightWatch back = WatchFrom(0.0f, 0.0f, 1000);
+    float const there = run(back, 0.0f, 7.0f, 1000, 3000, false, slows);
+    run(back, there, -7.0f, 3000, 6000, false, slows);
+    Check(back.turns == 1 && slows == 0, "flight: a run back is one turn of more than 90 degrees");
+    FlightWatch stand = WatchFrom(0.0f, 0.0f, 1000);
+    float advanced = 9.0f;
+    bool early = false;
+    for (std::uint32_t t = 1000; t < 4000; t += 200)
+        early = early || WatchStep(stand, 0.5f, 0.0f, t, false, advanced);
+    bool const atThree = WatchStep(stand, 0.5f, 0.0f, 4000, false, advanced);
+    bool const again = WatchStep(stand, 0.5f, 0.0f, 4200, false, advanced);
+    Check(!early && atThree && std::fabs(advanced - 0.5f) < 1e-4f && !again && stand.turns == 0,
+          "flight: a bot free to move that advanced under 3 yd in 3 s is slow at that moment, once");
+    FlightWatch held = WatchFrom(0.0f, 0.0f, 1000);
+    int heldSlows = 0;
+    run(held, 0.0f, 0.0f, 1000, 3000, true, heldSlows);
+    run(held, 0.0f, 0.0f, 3200, 5800, false, heldSlows);
+    bool const late = WatchStep(held, 0.0f, 0.0f, 6000, false, advanced);
+    Check(heldSlows == 0 && late, "flight: a hold in the window keeps the slow off until 3 s free");
 }
 
 void TestAs11aNamed()
@@ -10974,10 +11064,11 @@ void TestAs11aNamed()
     bool named = out.count == 5;
     for (std::size_t i = 0; i < out.count; ++i)
         named = named && out.entries[i].unitId != 9 && out.entries[i].endsAtMs == 4500;
-    named = named && out.entries[1].x == 40.0f && out.entries[1].range == FLIGHT_HOME_YARDS &&
-            out.entries[3].unitId == 8 && out.entries[3].range == 30.0f && out.entries[4].x == -20.0f &&
-            out.entries[4].kind == FlightKind::Within && out.entries[4].rank == FlightRank::Trail;
-    Check(named, "flight: two chasers' home distances, their strike reaches, then the trail's point");
+    named = named && out.entries[1].x == 40.0f && out.entries[1].kind == FlightKind::AwayFrom &&
+            out.entries[1].range == 0.0f && out.entries[3].unitId == 8 && out.entries[3].range == 30.0f &&
+            out.entries[4].x == -20.0f && out.entries[4].kind == FlightKind::Within &&
+            out.entries[4].rank == FlightRank::Trail;
+    Check(named, "flight: two chasers' homes as the filter, their strike reaches, then the trail's point");
     FlightEntriesOf(out, chasers, trail, 1, 4, 3000, 4500);
     Check(out.count == 4, "flight: no trail entry on another map");
     FlightEntriesOf(out, chasers, trail, 1, 3, 3000 + TRAIL_AGE_MS + 1000, 4500);
@@ -11033,6 +11124,7 @@ struct FlightBroken
     int beyond = 0;
     int bound = 0;
     int ranks = 0;
+    int pull = 0;
 };
 
 // AS11a's invariants on 2000 generated flights (seed SEED); the first counterexample of each is printed when `print`
@@ -11139,6 +11231,18 @@ FlightBroken FlightGenerated(bool print)
                     named = false;
         if (!FlightRanksHold(entries) || entries.count < 2 * fighting || entries.count > 2 * fighting + 1 || !named)
             show(broken.ranks, "the ranks", i);
+
+        // AS27b: a pull never makes the forecast better
+        FlightChasers pulls = FlightChasersRandom(generator, nowMs);
+        for (std::size_t p = 0; p < pulls.count; ++p)
+        {
+            FlightChaser& pull = pulls.units[p];
+            pull.lastStrikeMs = nowMs - generator.Next() % 3000;
+            pull.catchMs = generator.Next() % 4 == 0 ? FLIGHT_NEVER_MS : generator.Next() % 15000;
+        }
+        FlightForecast const pulled = ForecastFlight(chasers, self, tools, nowMs, &pulls);
+        if (pulled.lost < base.lost - 1e-9 || pulled.healthEnd > base.healthEnd + 1e-9 || (!base.lives && pulled.lives))
+            show(broken.pull, "a pull", i);
     }
     return broken;
 }
@@ -11152,6 +11256,7 @@ void TestAs11aGenerated()
     Check(!broken.beyond, "flight: 2000 generated flights, a chaser beyond the radius whose timer has run resets now");
     Check(!broken.bound, "flight: 2000 generated flights, every flight ends at its bound at the latest");
     Check(!broken.ranks, "flight: 2000 generated flights, the entries keep AS.26's ranks and skip other fights");
+    Check(!broken.pull, "flight: 2000 generated flights, a pull never makes the forecast better");
 }
 
 // PLAN AS11a's three wrong rules: each must fail its named case (and the slow and the ranks their generated ones)
@@ -11161,9 +11266,14 @@ void TestAs11aMutants()
     Check(!FlightSlowCase() && FlightGenerated(false).slow, "mutant: a slow counted for ever fails its cases");
     flightMutant = FlightMutant::TimerFromBlow;
     Check(!FlightTimerCase(), "mutant: the timer counted from the chaser's own blow fails its case");
-    flightMutant = FlightMutant::ReachAboveHome;
+    flightMutant = FlightMutant::HomeAsRange;
     Check(!FlightRankCase() && FlightGenerated(false).ranks,
-          "mutant: the strike reach ranked above the home distance fails its cases");
+          "mutant: a chaser's home kept as a ranked range fails its cases");
+    flightMutant = FlightMutant::PullFromNow;
+    Check(!FlightPullCase(), "mutant: a pull that costs from its pull, its head start not counted, fails its case");
+    flightMutant = FlightMutant::PullDelaysAll;
+    Check(!FlightPullCase() && FlightGenerated(false).pull,
+          "mutant: a pull's head start that delays every chaser fails its case and the invariant");
     flightMutant = FlightMutant::None;
 }
 
@@ -11970,6 +12080,7 @@ int main(int argc, char** argv)
     TestLt1bTrail();
     TestAw56Replay(argc > 2 ? argv[2] : "tests/data/aw-fights.tsv");
     TestAs11aNamed();
+    TestAs27bNamed();
     TestAs11aGenerated();
     TestAs11aMutants();
     TestAs11aReplay(argc > 4 ? argv[4] : "tests/data/as-chase-cases.tsv", argc > 5 ? argv[5] : nullptr);
