@@ -61,11 +61,16 @@ public:
         uint32 version = 0;
     };
     // A member's take of the plan its newest job made: the version it holds now and its first stop's node; version 0
-    // when the plan was made from no newer share than the one it held
+    // when the plan was made from no newer share than the one it held. `wait`: the plan is the first of a wait (WS13b:
+    // nobody present has work at its first stop, `waitNode`, while away members do), the members waited for; `moved`:
+    // the plan that ended a wait by leaving the members waited for out
     struct Took
     {
         uint32 version = 0;
         uint32 node = 0;
+        uint32 wait = 0;
+        uint32 waitNode = 0;
+        bool moved = false;
     };
 
     // The member's map thread, as its goals job goes out (WS.34): keeps copies of its inputs as its newest; at its own
@@ -74,12 +79,22 @@ public:
     // sickness); a job that fetches a new share (ShareWaiting's) marks nothing old. The roster is the group's online
     // members (sorted guids); a change resets the entry, so a job out for the old one publishes nothing. Asks the
     // group's job when every member of the roster has written, the plan is older than the newest inputs and no job is
-    // out. Answers the member's share of the published plan
-    Share Write(uint32 group, uint64 member, std::vector<uint64> roster, Planner::Snapshot const& snapshot,
-                Planner::Goals::Situation const& situation);
+    // out. Answers the member's share of the published plan.
+    // WS13b: `known` and `away` (bit i: roster[i]) are the writer's view of who is away, of the members it can judge
+    // on its map (dead or a ghost, on an errand, in an interlude goal; a member on another map judges itself): a change
+    // of the board's marks the plan old; an
+    // away member's own write keeps the inputs it had (its needs hold the stop it left), and one that never wrote is
+    // left out of the job. A job whose present members have no work at the first stop while away members do marks its
+    // plan a wait (present members help there); once the wait has lasted WaitSeconds the next job leaves those away
+    // members out (the plan moved on) and, until the group's first stop changes again, the stop left counts as shut in
+    // every member's memory, so a member coming back follows the group to its current stop
+    Share Write(uint32 group, uint64 member, std::vector<uint64> roster, uint8 known, uint8 away,
+                Planner::Snapshot const& snapshot, Planner::Goals::Situation const& situation);
     // Any thread, each planner tick of a questing member (one atomic load while no group has a board entry): true once
-    // per version when its group published a newer plan than the one its last job read
-    bool ShareWaiting(uint64 member);
+    // per version when its group published a newer plan than the one its last job read; true too while the member's
+    // view of who is away (`known`, `away`, by the board's roster) differs from the board's, and once when the group's
+    // wait has lasted WaitSeconds (the bound: every wait ends)
+    bool ShareWaiting(uint64 member, uint8 known, uint8 away);
     // The member's map thread, the plan of its newest job taken (the pool answers only the newest job)
     Took Taken(uint64 member, uint32 firstNode);
     // World thread: the group's questing purpose ended; its entry goes, and a job out finds none to publish to
@@ -100,7 +115,7 @@ private:
 
     // The group's job's answer, on the worker (null: the build failed): published when the entry it was asked for
     // (token) still stands with that roster; the entry's job flag is cleared when it is this job's
-    void Publish(uint32 group, uint64 job, uint64 token, std::shared_ptr<Published> published);
+    void Publish(uint32 group, uint64 job, uint64 token, bool moving, std::shared_ptr<Published> published);
 
     std::unique_ptr<State> _state;
     std::atomic<uint32> _members{0};  // members with a board entry: ShareWaiting's fast path

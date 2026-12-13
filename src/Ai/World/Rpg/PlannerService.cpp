@@ -79,6 +79,7 @@
 #include "QuestFieldExec.h"
 #include "QuestFields.h"
 #include "QuestGroupBoard.h"
+#include "QuestGroupRules.h"
 #include "ReputationMgr.h"
 #include "RouteService.h"
 #include "SkillPathLive.h"
@@ -2085,9 +2086,57 @@ void WriteSickArea(PlayerbotAI* botAI, Snapshot const& snapshot)
                        {{Goals::SickStoneWord(snapshot, Goals::FromTraits(snapshot)), 0.0f}});
 }
 
+// Groups and guilds WS13b: a questing group's online members by guid (the board's roster order) and who of them is
+// away as the bot can judge it on its map thread: dead or a ghost, on an errand trip, or with an interlude goal
+// (QuestGroupRules::Classify). A member on another map is not judged here: its own view judges it
+struct AwayView
+{
+    std::array<uint64, 8> roster{};
+    uint32 count = 0;
+    uint8 known = 0;
+    uint8 away = 0;
+};
+
+bool AwayNow(Player* member)
+{
+    if (!member->IsAlive())
+        return true;
+    PlayerbotAI* ai = GET_PLAYERBOT_AI(member);
+    if (!ai)
+        return false;
+    if (ai->rpgInfo.GetStatus() == RPG_ERRANDS)
+        return true;
+    GoalApply::BotGoals const* goals = ai->planner.goals.get();
+    return goals &&
+           QuestGroupRules::Classify(goals->slot.Query().kind, false, false) == QuestGroupRules::Use::Interlude;
+}
+
+AwayView AwayViewOf(Player* bot, Group* group)
+{
+    std::array<std::pair<uint64, Player*>, 8> found{};
+    uint32 count = 0;
+    for (GroupReference* ref = group->GetFirstMember(); ref && count < found.size(); ref = ref->next())
+        if (Player* member = ref->GetSource())
+            found[count++] = {member->GetGUID().GetRawValue(), member};
+    std::sort(found.begin(), found.begin() + count, [](auto const& a, auto const& b) { return a.first < b.first; });
+    AwayView view;
+    view.count = count;
+    for (uint32 i = 0; i < count; ++i)
+    {
+        view.roster[i] = found[i].first;
+        Player* member = found[i].second;
+        if (member != bot && (!member->IsInWorld() || member->GetMap() != bot->GetMap()))
+            continue;
+        view.known |= static_cast<uint8>(1u << i);
+        if (AwayNow(member))
+            view.away |= static_cast<uint8>(1u << i);
+    }
+    return view;
+}
+
 // Groups and guilds WS13a: a member of a questing group writes its inputs to the board (QuestGroupBoard::Write) and
 // gets its share of the group's published plan, set as the inputs' route; null for any other bot. The roster is every
-// online member, from every member's side the same
+// online member, from every member's side the same; WS13b: with the bot's view of who is away
 std::shared_ptr<Goals::RoutePlan const> QuestShare(Player* bot, GoalsInputs& inputs)
 {
     if (!inputs.snapshot.purpose || inputs.snapshot.purposeKind != Goals::PURPOSE_KIND_QUESTING)
@@ -2095,14 +2144,11 @@ std::shared_ptr<Goals::RoutePlan const> QuestShare(Player* bot, GoalsInputs& inp
     Group* group = bot->GetGroup();
     if (!group)
         return nullptr;
-    std::vector<uint64> roster;
-    for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
-        if (Player* member = ref->GetSource())
-            roster.push_back(member->GetGUID().GetRawValue());
-    std::sort(roster.begin(), roster.end());
+    AwayView const view = AwayViewOf(bot, group);
+    std::vector<uint64> roster(view.roster.begin(), view.roster.begin() + view.count);
     QuestGroupBoard::Share const share =
         QuestGroupBoard::Instance().Write(group->GetGUID().GetCounter(), bot->GetGUID().GetRawValue(),
-                                          std::move(roster), inputs.snapshot, inputs.situation);
+                                          std::move(roster), view.known, view.away, inputs.snapshot, inputs.situation);
     inputs.situation.route = share.route.get();
     return share.route;
 }
@@ -2115,8 +2161,14 @@ void NoteShareTaken(Player* bot, GoalApply::BotGoals const& goals)
         return;
     uint32 const node = goals.plan->route.orders.empty() ? 0 : goals.plan->route.orders.front().node;
     QuestGroupBoard::Took const took = QuestGroupBoard::Instance().Taken(bot->GetGUID().GetRawValue(), node);
-    if (took.version)
-        EventLog::Emit(bot, EventLog::EventType::QuestGroup, "stop", took.node, static_cast<int64>(took.version));
+    if (!took.version)
+        return;
+    // WS13b: the first plan of a wait (id its stop, amount the members waited for) and the plan that moved on
+    if (took.wait)
+        EventLog::Emit(bot, EventLog::EventType::QuestGroup, "wait", took.waitNode, static_cast<int64>(took.wait));
+    EventLog::Emit(bot, EventLog::EventType::QuestGroup, "stop", took.node, static_cast<int64>(took.version));
+    if (took.moved)
+        EventLog::Emit(bot, EventLog::EventType::QuestGroup, "moved", took.node, static_cast<int64>(took.version));
 }
 
 // The goals job: the snapshot with the current goal, the plan's kept quests and the log quests' ages
@@ -3153,10 +3205,14 @@ void PlannerHook(PlayerbotAI* botAI, Player* bot, std::function<bool(uint32)> co
     }
     // Groups and guilds WS13a (WS.34): a questing member's group published a newer plan than its last job read; its
     // share is a moment, taken at the end of its running order as any new route (one atomic load while no questing
-    // group has a board entry)
-    if ((state.purposeBits & STATE_PURPOSE_KIND_BIT) &&
-        QuestGroupBoard::Instance().ShareWaiting(bot->GetGUID().GetRawValue()))
-        state.AskPlan(ASK_SITUATION);
+    // group has a board entry); WS13b: so is a change of who is away by the bot's view, and the end of a wait
+    if (state.purposeBits & STATE_PURPOSE_KIND_BIT)
+        if (Group* group = bot->GetGroup())
+        {
+            AwayView const view = AwayViewOf(bot, group);
+            if (QuestGroupBoard::Instance().ShareWaiting(bot->GetGUID().GetRawValue(), view.known, view.away))
+                state.AskPlan(ASK_SITUATION);
+        }
 
     uint32 const now = getMSTime();
     if (state.goals)

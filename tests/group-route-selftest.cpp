@@ -549,6 +549,17 @@ void HelpOrder()
     Check(!plan.route.orders.empty() && Near(plan.members[0].route.worth, plan.route.worth) &&
               plan.members[1].route.worth == 0.0f,
           "help order: the worth is the holder's");
+
+    // WS13b: a member held from quests by a test (Situation::questsHeld, noquest) lists none: it helps where it holds
+    // the quest itself
+    std::vector<Bot> held = {MakeBot(world, 11, 10, 1, {Slot(FIRST_QUEST)}),
+                             MakeBot(world, 12, 10, 1, {Slot(FIRST_QUEST)})};
+    held[1].situation.questsHeld = true;
+    std::vector<GroupRoute::Member> const heldMembers = MembersOf(world, held);
+    GroupRoute::Plan const heldPlan = GroupRoute::Build(world.graph, *world.targets, heldMembers);
+    Check(!heldPlan.route.orders.empty() && !heldPlan.members[0].route.help.front() &&
+              heldPlan.members[1].route.help.front() && heldPlan.members[1].route.worth == 0.0f,
+          "help order: a member held from quests lists none and helps");
 }
 
 // The first walk is the slowest member's: a member at half the speed doubles it. A group walks without hearthstones
