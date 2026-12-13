@@ -49,6 +49,7 @@
 #include "CraftCommands.h"
 #include "DBCStores.h"
 #include "DisableMgr.h"
+#include "DungeonCatalog.h"
 #include "EventLog.h"
 #include "EventLogFormat.h"
 #include "Fixture.h"
@@ -450,6 +451,11 @@ public:
             {"purpose", playerbotsGroupPurposeCommandTable},
         };
 
+        // Dungeons WD5b: the dungeon catalogue (read only)
+        static ChatCommandTable playerbotsDungeonCommandTable = {
+            {"catalogue", DungeonCatalog::HandleCatalogueCommand, SEC_PLAYER, Console::Yes},
+        };
+
         static ChatCommandTable playerbotsCommandTable = {
             {"bot", HandlePlayerbotCommand, SEC_PLAYER, Console::No},
             {"exec", HandleExecCommand, SEC_GAMEMASTER, Console::Yes},
@@ -499,6 +505,7 @@ public:
             {"auction", playerbotsAuctionCommandTable},
             {"group", playerbotsGroupCommandTable},
             {"assembly", playerbotsAssemblyCommandTable},
+            {"dungeon", playerbotsDungeonCommandTable},
             // Groups and guilds WS11b: the online random bots of a zone (read only)
             {"who", Planner::HandleWhoCommand, SEC_GAMEMASTER, Console::Yes},
         };

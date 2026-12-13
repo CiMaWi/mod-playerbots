@@ -317,6 +317,15 @@
             "success": "dk-start: \\d+ passed, 0 failed"
         },
         {
+            "file": "dungeon-catalog-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Rpg",
+                "src/Bot",
+                "src/Mgr/Travel"
+            ],
+            "success": "dungeon-catalog: \\d+ passed, 0 failed"
+        },
+        {
             "file": "dungeon-wish-selftest.cpp",
             "includes": [
                 "src/Ai/World/Rpg",

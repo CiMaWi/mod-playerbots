@@ -1,0 +1,49 @@
+/*
+ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
+ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
+ * or (at your option) any later version.
+ */
+
+#ifndef _PLAYERBOT_DUNGEONCATALOG_H
+#define _PLAYERBOT_DUNGEONCATALOG_H
+
+#include <cstdint>
+#include <memory>
+#include <vector>
+
+#include "DungeonCatalogRules.h"
+
+class ChatHandler;
+
+// The dungeon catalogue (dungeons WD5b; rules in DungeonCatalogRules.h). Built on the world thread: the table rows,
+// the finder's facts and the entrance triggers at startup, the provisions places once the planner's indexes are built.
+// Published immutable; any thread reads it.
+namespace DungeonCatalog
+{
+struct Catalogue
+{
+    std::vector<Entry> entries;  // by band, then id
+    bool provisionsResolved = false;
+
+    Entry const* Find(std::uint32_t id) const
+    {
+        for (Entry const& entry : entries)
+            if (entry.row.id == id)
+                return &entry;
+        return nullptr;
+    }
+};
+
+// World thread, once at startup after the planner's indexes started: one query, then publish
+void Load();
+// World thread, every world update: returns at once until the planner's and upkeep indexes are built, then resolves
+// the provisions places once and publishes again; afterwards one bool
+void TryResolve();
+// Any thread: the published catalogue (null before Load); a reader keeps its copy alive
+std::shared_ptr<Catalogue const> Current();
+
+// `playerbots dungeon catalogue [<id>|<wing>]` (read only)
+bool HandleCatalogueCommand(ChatHandler* handler, char const* args);
+}  // namespace DungeonCatalog
+
+#endif

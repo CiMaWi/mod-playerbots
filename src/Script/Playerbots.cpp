@@ -36,6 +36,7 @@
 #include "DangerRules.h"
 #include "DatabaseEnv.h"
 #include "DefensiveTacticStrategy.h"
+#include "DungeonCatalog.h"
 #include "FlightMap.h"
 #include "FocusStrategy.h"
 #include "FriendMgr.h"
@@ -888,6 +889,8 @@ public:
             // which food and water restore something (NE8a)
             ItemUseIndex::Build();
             Planner::StartUpkeepIndex();        // and for the upkeep index
+            // The dungeon catalogue (WD5b): one query and the finder's facts now; provisions once the indexes are built
+            DungeonCatalog::Load();
             AuctionReference::Gather();         // the item templates for the reference table (auction WA2a)
             Planner::StartRecipeIndex();        // and for the recipe index (professions WR3a)
             Planner::StartFishIndex();          // and for the fishing index (professions WR16a)
@@ -934,6 +937,8 @@ public:
             TimeHookCall("WorldHook Assembly", [diff] { AssemblyMgr::Instance().Update(diff); });
             // The bots' friendships: a pass over the groups every group sample, a write every FlushSeconds
             TimeHookCall("WorldHook Friends", [diff] { FriendMgr::Instance().Update(diff); });
+            // The dungeon catalogue's provisions places: once, when the indexes are built; afterwards one bool
+            TimeHookCall("WorldHook DungeonCatalog", [] { DungeonCatalog::TryResolve(); });
             // Opt-in; bot arena team rosters, every UpdateSeconds
             TimeHookCall("WorldHook ArenaTeamFormation", [diff] { ArenaTeamFormation::Instance().Update(diff); });
             // Opt-in PvP test jobs; returns at once when none runs
