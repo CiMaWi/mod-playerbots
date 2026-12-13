@@ -149,6 +149,10 @@ struct Snapshot
     float runSpeed{0.0f};
     bool mounted{false};
     std::uint8_t groupSize{0};  // 0 = no group
+    // Groups and guilds WS3a: the bot's learned worth in hundredths (Awareness::WorthHundredths; 0 unknown: the login
+    // prior) and its health in percent, its fight strength's inputs (EliteQuest::Fighter)
+    std::uint32_t worthHundredths{0};
+    std::uint8_t healthPct{100};
     // The live group purpose the bot serves (groups and guilds WS1a: its group's, or its own as an asker alone): kind
     // and state as GroupPurposeRules' numbers; asked: the bot asked for it; its asker and meeting place (WS12d: a
     // Gathering purpose's own Join goes there)

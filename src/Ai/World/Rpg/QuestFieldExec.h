@@ -187,7 +187,7 @@ bool CountAgain(std::span<QuestOrderOpen const> open, Worked const& worked, Gone
     return std::any_of(open.begin(), open.end(),
                        [&](QuestOrderOpen const& need)
                        {
-                           if (need.objective == QuestFields::TAKE)
+                           if (need.objective == QuestFields::TAKE || need.help)  // WS13b: no quest of the log
                                return false;
                            if (need.objective == QuestFields::HAND_IN)
                                return need.left > 0 && gone(need.quest);
@@ -204,7 +204,8 @@ std::vector<std::uint32_t> TurnedReady(std::span<QuestOrderOpen const> open, Rea
 {
     std::vector<std::uint32_t> quests;
     for (QuestOrderOpen const& need : open)
-        if (need.objective != QuestFields::HAND_IN && need.objective != QuestFields::TAKE && ready(need.quest))
+        if (need.objective != QuestFields::HAND_IN && need.objective != QuestFields::TAKE && !need.help &&
+            ready(need.quest))
             quests.push_back(need.quest);
     std::sort(quests.begin(), quests.end());
     quests.erase(std::unique(quests.begin(), quests.end()), quests.end());
@@ -872,6 +873,62 @@ void OpenTakes(std::vector<QuestOrderOpen>& open, QuestOrder const& order, Takea
             std::none_of(open.begin(), open.end(), [&expected](QuestOrderOpen const& need)
                          { return need.quest == expected.quest && need.objective == QuestFields::TAKE; }))
             open.push_back({expected.quest, QuestFields::TAKE, 1});
+}
+
+// Groups-guilds WS13b: a need of the group's plan the bot helps with: another member's (members set) with no credit
+// the plan expects of the bot's own log at this stop (GroupRoute's projection); hand-ins and takes are each member's
+inline bool HelpNeed(QuestOrderNeed const& need)
+{
+    return need.credits == 0 && need.members != 0 && need.objective != QuestFields::HAND_IN &&
+           need.objective != QuestFields::TAKE;
+}
+
+// WS13b: an order of help needs alone (a stop where the bot's own log gains nothing): a newer share of the group's
+// plan replaces it whenever that share begins elsewhere, not only at a breaking moment (PlannerService's TakeGoals)
+inline bool HelpOnly(QuestOrder const& order)
+{
+    return !order.expected.empty() && std::all_of(order.expected.begin(), order.expected.end(), HelpNeed);
+}
+
+// WS13b: the help needs an order expects are open needs of its count while the bot's log holds no open need of that
+// objective and the bot can help (helps(quest, objective): the objective has creatures to seek), one credit left each
+// ("the group's": the helper's log gains none, so it is never counted down and the order ends by its stay or its
+// quiet, never done). Appended after the log's needs and the takes, so the seeks' indexes into `open` stay. The
+// helper's kills give the members' credit: the core credits a kill to every member of the tapper's group near it
+template <typename Helps>
+void OpenHelps(std::vector<QuestOrderOpen>& open, QuestOrder const& order, Helps const& helps)
+{
+    for (QuestOrderNeed const& expected : order.expected)
+        if (HelpNeed(expected) &&
+            std::none_of(open.begin(), open.end(), [&expected](QuestOrderOpen const& need)
+                         { return need.quest == expected.quest && need.objective == expected.objective; }) &&
+            helps(expected.quest, expected.objective))
+            open.push_back({expected.quest, expected.objective, 1, 0, true});
+}
+
+// WS13b: a newer share of the same stop (QT46's needs, NewRpgInternal::MarkOrderNeeds) keeps each help need open while
+// it still expects it and closes one it no longer does (its member has its credits), in place, so the seeks' indexes
+// stay; OpenHelps then adds the new ones
+inline void KeepHelps(std::span<QuestOrderOpen> open, QuestOrder const& order)
+{
+    for (QuestOrderOpen& need : open)
+        if (need.help)
+            need.left = std::any_of(order.expected.begin(), order.expected.end(),
+                                    [&need](QuestOrderNeed const& expected)
+                                    {
+                                        return HelpNeed(expected) && expected.quest == need.quest &&
+                                               expected.objective == need.objective;
+                                    })
+                            ? 1
+                            : 0;
+}
+
+// WS13b: whether a pick's need (its quest and objective) is a help need still open: its target stays held though the
+// bot's log has no open objective for it (the executor's PickOpen)
+inline bool HelpOpen(std::span<QuestOrderOpen const> open, std::uint32_t quest, std::uint32_t objective)
+{
+    return std::any_of(open.begin(), open.end(), [quest, objective](QuestOrderOpen const& need)
+                       { return need.help && need.left && need.quest == quest && need.objective == objective; });
 }
 
 // WQ18b: whether a need an order expects is open for the bot now (GoalApply::AdvanceRoute's test, over the same count

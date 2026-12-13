@@ -452,6 +452,12 @@ bool RowWorks(Row const& row)
     if (name == "nodraw")
         return untouched && DrawHeld(NODRAW) && DrawHeld(HOLD | NODRAW) && !DrawHeld(0) &&
                !DrawHeld(STATES & ~NODRAW) && !DrawHeld(HOLD) && (NODRAW & HOLD) == 0 && !EndsStatus(0, NODRAW);
+    // A bot with no rows forms questing groups, one with other rows only under qgroups (groups and guilds WS13c,
+    // WS.31): nothing on the bot changes, the hold never sets it, it ends no status
+    if (name == "qgroups")
+        return untouched && FormsQuestGroups(0) && FormsQuestGroups(QGROUPS) && FormsQuestGroups(NOFIGHT | QGROUPS) &&
+               !FormsQuestGroups(NOFIGHT | NODAMAGE) && !FormsQuestGroups(HOLD) &&
+               !FormsQuestGroups(STATES & ~QGROUPS) && (QGROUPS & HOLD) == 0 && !EndsStatus(0, QGROUPS);
     // Only quickorder quickens the bot's field orders (questing-4 QU55): nothing on the bot changes, the hold never
     // sets it, it ends no status
     if (name == "quickorder")
@@ -562,7 +568,7 @@ void TestTable()
               "shortgiveup, walkflush, casttrace, anypath, shortavoid, agedeath, passive, nofactory, "
               "freewalk, often, noprofession, ghoststall, slowplan, noauction, joins, nomeet, leavehold, nogrind, "
               "holder, bidleast, bidworth, bidend, flipper, noretreat, asplayer, redirect, nodraw, quickorder, "
-              "clientlog, steer, slow",
+              "clientlog, steer, slow, qgroups",
           "names: every row for refusals");
     Check(
         Parse("flyfail").set == FLYFAIL && Format(FLYFAIL | NOFIGHT) == "nofight,flyfail" && (FLY_FAILS & CHOICES) == 0,

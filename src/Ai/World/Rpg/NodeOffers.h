@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -392,9 +393,19 @@ inline Offer Stay(std::uint32_t node, std::span<NodeSupply const> supply, std::s
             ++j;
         NodeSupply const& row = supply[hits[i].row];
         float const respawns = row.medianRespawn ? stay / static_cast<float>(row.medianRespawn) : 0.0f;
+        // Groups-guilds WS2a (WS.35): a kill a group's members share (QuestFields::MergeHolders) takes its seconds
+        // over them; one member's, or the bot's own, its own seconds
+        int sharers = 1;
+        for (std::size_t k = i; k < j; ++k)
+        {
+            Need const& served = needs[listed[hits[k].at].need];
+            if (served.kind == NeedKind::Kill)
+                sharers = std::max(sharers, std::popcount(served.members));
+        }
         items.push_back({static_cast<std::uint32_t>(serves.size()), static_cast<std::uint32_t>(j - i),
                          row.weight * crowd * (StandingShare(row, emptiedFor) + respawns),
-                         QuestFields::SecondsPerTarget(row.kind, rough) / crowd, 0.0f, hits[i].row});
+                         QuestFields::SecondsPerTarget(row.kind, rough) / crowd / static_cast<float>(sharers), 0.0f,
+                         hits[i].row});
         serves.insert(serves.end(), hits.begin() + static_cast<std::ptrdiff_t>(i),
                       hits.begin() + static_cast<std::ptrdiff_t>(j));
         i = j;

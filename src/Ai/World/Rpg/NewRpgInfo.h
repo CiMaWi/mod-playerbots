@@ -289,6 +289,9 @@ struct NewRpgInfo
         uint32 deadline{0};  // game time (s): the step's end and a grace; once joined, the purpose's deadline
         bool joined{false};  // the bot was seen in the asker's group
         std::optional<WorldPosition> city;  // the asker's step city (WS12e): the capital it walks to
+        // WS3b, an asker's own elite request: the game time until which its want, queued to the world thread, may
+        // still be on its way (its purpose not yet assembling); 0: none pending
+        uint32 asking{0};
     };
     struct Errands
     {

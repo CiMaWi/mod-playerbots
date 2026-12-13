@@ -78,6 +78,9 @@ struct BotState
     uint32 offerGeneration{0};
     uint64 offerSignature{0};
     std::vector<std::pair<uint32, uint32>> offersAnswered;
+    // Groups and guilds WS3b: the elite quests the bot asked for, (quest, game time until): within assembly's memory
+    // none is offered again (Situation::eliteAsked), so a refused or failed ask is not repeated
+    std::vector<std::pair<uint32, uint32>> eliteAsked;
     uint32 lastSnapshotMs{0};  // 0 = none yet
     uint32 jobVersion{0};      // the state version the job that is out was asked at
     bool snapshotDue{true};    // the situation changed or a goal ended since the last snapshot

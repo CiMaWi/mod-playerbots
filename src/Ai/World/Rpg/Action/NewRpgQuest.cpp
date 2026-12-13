@@ -170,6 +170,42 @@ bool Takeable(Player* bot, Planner::QuestLog::Record const& record, uint32 quest
            !std::binary_search(record.givenUp.begin(), record.givenUp.end(), questId);
 }
 
+// Groups-guilds WS13b: the creatures a help need seeks (the executor's SeekTarget over the same objective): a kill
+// objective's KillEntries, an item objective's droppers; none for any other work (each member uses, talks or opens
+// for itself)
+std::vector<uint32> HelpEntries(Player* bot, Planner::QuestIndex const& index, uint32 questId, uint32 objective)
+{
+    Planner::QuestRecord const* record = index.Find(questId);
+    if (!record || objective >= Planner::QuestExec::ObjectiveCount(*record))
+        return {};
+    Planner::QuestObjective const& work = Planner::QuestExec::ObjectiveAt(*record, objective);
+    switch (Planner::QuestExec::WorkOf(work, static_cast<uint8>(bot->GetTeamId())))
+    {
+        case Planner::QuestExec::Work::Kill:
+            return Planner::QuestExec::KillEntries(work);
+        case Planner::QuestExec::Work::Loot:
+            return work.seek;
+        default:
+            return {};
+    }
+}
+
+// WS13b: the order's help needs: those its share no longer expects close (QuestFieldExec::KeepHelps), new ones are
+// appended to its count with their seeks (OpenHelps)
+void AddHelps(Player* bot, Planner::QuestOrderRun& run)
+{
+    std::shared_ptr<Planner::QuestIndex const> const index = Planner::Quests();
+    if (!index)
+        return;
+    Planner::QuestFieldExec::KeepHelps(run.open, run.order);
+    std::size_t const from = run.open.size();
+    Planner::QuestFieldExec::OpenHelps(run.open, run.order, [&](uint32 questId, uint32 objective)
+                                       { return !HelpEntries(bot, *index, questId, objective).empty(); });
+    for (std::size_t at = from; at < run.open.size(); ++at)
+        for (uint32 const entry : HelpEntries(bot, *index, run.open[at].quest, run.open[at].objective))
+            run.seeks.push_back({entry, static_cast<uint32>(at), false});
+}
+
 // The order's count of the log (at its start and after each credit): the open needs, and what the looks seek for
 // them: every source of an objective's need (hand-ins and takes are steps WQ19b's and WQ31's)
 void CountOrder(Player* bot, Planner::QuestOrderRun& run, std::vector<Planner::QuestFields::Need> const& needs)
@@ -193,8 +229,6 @@ void CountOrder(Player* bot, Planner::QuestOrderRun& run, std::vector<Planner::Q
     std::shared_ptr<Planner::QuestLog::Record const> const record = NewRpgHelpers::OrderRecord(bot, run);
     Planner::QuestFieldExec::OpenTakes(run.open, run.order,
                                        [&](uint32 questId) { return Takeable(bot, *record, questId); });
-    // questing WQ33: a need's refused stand points stay counted until it gains a credit
-    Planner::QuestFieldExec::CarryRefusals(before, run.open);
     NewRpgInternal::KeepKillValues(GET_PLAYERBOT_AI(bot), needs);  // questing-2 QS25b: the pick's values
     run.seeks.clear();
     uint32 at = 0;
@@ -207,6 +241,9 @@ void CountOrder(Player* bot, Planner::QuestOrderRun& run, std::vector<Planner::Q
                 run.seeks.push_back({source.entry, at, source.kind == Planner::FieldKind::Object});
         ++at;
     }
+    AddHelps(bot, run);  // groups-guilds WS13b: after the takes, with their seeks
+    // questing WQ33: a need's refused stand points stay counted until it gains a credit
+    Planner::QuestFieldExec::CarryRefusals(before, run.open);
     run.lastCount = Planner::QuestFieldExec::Stamp(getMSTime());
 }
 
@@ -356,8 +393,9 @@ void TickStall(PlayerbotAI* botAI, Player* bot, Planner::QuestOrderRun const& ru
     std::vector<uint32> worked;
     for (Planner::QuestOrderNeed const& need : run.order.expected)
         if (need.objective != Planner::QuestFields::HAND_IN && need.objective != Planner::QuestFields::TAKE &&
-            std::any_of(run.open.begin(), run.open.end(), [&need](Planner::QuestOrderOpen const& open)
-                        { return open.quest == need.quest && open.objective == need.objective && open.left; }))
+            std::any_of(
+                run.open.begin(), run.open.end(), [&need](Planner::QuestOrderOpen const& open)
+                { return open.quest == need.quest && open.objective == need.objective && open.left && !open.help; }))
             worked.push_back(need.quest);
     Planner::QuestFailRows::Sums& sums = Planner::QuestStallsOf(botAI, bot);
     if (worked.empty() && sums.quests.empty())
@@ -1157,8 +1195,12 @@ std::function<bool(Planner::QuestOrderNeed const&)> NewRpgInternal::OrderNeedOpe
     auto const open = std::make_shared<std::vector<Planner::QuestOrderOpen> const>(
         Planner::QuestFieldExec::Open(LogNeeds(bot, *index)));
     std::shared_ptr<Planner::QuestLog::Record const> const record = NewRpgHelpers::OrderRecord(botAI, bot);
-    return [bot, open, record](Planner::QuestOrderNeed const& need)
+    // Groups-guilds WS13b: a help need the bot can help with is open for it (its executor counts it, OpenHelps), so
+    // the route starts a stop of help alone instead of passing it by
+    return [bot, open, record, index](Planner::QuestOrderNeed const& need)
     {
+        if (Planner::QuestFieldExec::HelpNeed(need))
+            return !HelpEntries(bot, *index, need.quest, need.objective).empty();
         return Planner::QuestFieldExec::NeedOpen(*open, need,
                                                  [&](uint32 questId) { return Takeable(bot, *record, questId); });
     };
@@ -1233,6 +1275,7 @@ void NewRpgInternal::MarkOrderNeeds(PlayerbotAI* botAI, Planner::QuestOrder cons
     // Once per take and count, so an order's walks still end; an aim that does not move keeps the arrival
     if (run.open.size() != counted)
         AimOrder(bot, *doing);
+    AddHelps(bot, run);  // groups-guilds WS13b: the share's help needs, with their seeks (no aim: they are the field's)
 }
 
 bool NewRpgInternal::OrderWorking(PlayerbotAI* botAI, Planner::QuestOrder const& order)

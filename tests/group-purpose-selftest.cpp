@@ -7,8 +7,11 @@
 // Offline selftest of a group's purpose (src/Bot/GroupPurposeRules.h, groups and guilds WS10): the legal moves, the
 // end reasons, the book's invariant (every live record has a deadline, at most one per asker and per group id, an
 // ended record is out of the book and cannot end twice, every record is ended by the pass after its deadline), and
-// the console's set and check grammars.
+// the console's set and check grammars; the kind Questing (WS13a): a Ready party at once, no deadline, done at a
+// disband; the kind EliteQuest (WS3b): never read as Questing, a questing group's purpose reopens as one, and its
+// party quests on after it, handed over at Ready or returned at an earlier end.
 
+#include <algorithm>
 #include <iostream>
 #include <string>
 
@@ -66,11 +69,27 @@ void Moves()
 
     Check(InitialState(0) == State::Assembling && InitialState(7) == State::Gathering, "initial states");
     Check(EndsAtReady(Kind::Meet), "a Meet ends at Ready");
+    Check(InitialState(7, Kind::Questing) == State::Ready && InitialState(0, Kind::Questing) == State::Ready &&
+              InitialState(7, Kind::Meet) == State::Gathering,
+          "a kind without assembly starts at Ready");
+    Check(!EndsAtReady(Kind::Questing) && !Assembles(Kind::Questing) && Assembles(Kind::Meet),
+          "Questing does not end at Ready and has no assembly");
+    Check(MembersPlayFree(Kind::Questing) && !MembersPlayFree(Kind::Meet), "only Questing's members play free");
+    Check(DisbandReason(Kind::Questing) == EndReason::Done && DisbandReason(Kind::Meet) == EndReason::Cancelled,
+          "a disband ends Questing done (fewer than two members), a Meet cancelled");
 }
 
 void WordChecks()
 {
     Check(KindWord(Kind::Meet) == "meet" && ParseKind("meet") == Kind::Meet && !ParseKind("raid"), "kind words");
+    Check(KindWord(Kind::Questing) == "questing" && ParseKind("questing") == Kind::Questing && ValidKind(1) &&
+              !ValidKind(2),
+          "the questing word, the kind's number appended");
+    // WS3b: 3 is the elite request; 2 is the dungeons plan's, whose word stays empty on this branch
+    Check(static_cast<uint8_t>(Kind::EliteQuest) == 3 && KindWord(Kind::EliteQuest) == "elite" &&
+              ParseKind("elite") == Kind::EliteQuest && ValidKind(3) && !ValidKind(4),
+          "the elite kind is 3");
+    Check(!ParseKind("") && !ValidKind(2), "the empty word names no kind and is not valid");
     Check(ParseState("gathering") == State::Gathering && !ParseState("none"), "state words");
     Check(EndWord(EndReason::Deadline) == "deadline" && EndWord(EndReason::LostMember) == "lost_member", "end words");
     for (uint8_t r = 1; r < END_WORDS.size(); ++r)
@@ -137,6 +156,43 @@ void BookRules()
     Check(book.Due(now + 30).empty(), "no record outlives the pass after its deadline");
     Check(book.Holds() && book.Size() == 1, "invariant after the pass");
 
+    // Questing (WS13a): a Ready party with no deadline, never due; nothing else is admitted for it
+    Purpose quest = Make(30, 40, 0);
+    quest.kind = Kind::Questing;
+    quest.state = InitialState(40, Kind::Questing);
+    Purpose lone = quest;
+    lone.asker = 31;
+    lone.group = 0;
+    Purpose timed = quest;
+    timed.asker = 32;
+    timed.group = 41;
+    timed.deadline = now + 60;
+    Purpose gathering = quest;
+    gathering.asker = 33;
+    gathering.group = 42;
+    gathering.state = State::Gathering;
+    Check(book.Set(lone, now) == Book::Result::Invalid && book.Set(gathering, now) == Book::Result::Invalid,
+          "a Questing purpose needs a party at Ready");
+    Check(book.Set(timed, now) == Book::Result::NoDeadline, "a Questing purpose stores no deadline");
+    Check(book.Set(quest, now) == Book::Result::Ok && book.ByGroup(40)->state == State::Ready && book.Holds(),
+          "a party's Questing purpose is Ready at once");
+    std::vector<uint32_t> const late = book.Due(0xFFFFFFFFu);
+    Check(std::find(late.begin(), late.end(), 30u) == late.end(), "no deadline: never due");
+    Check(!book.Move(30, State::Gathering) && !book.Move(30, State::Assembling), "no move back from Ready");
+    Purpose stored = quest;
+    stored.asker = 34;
+    stored.group = 43;
+    Check(book.Admit(stored) == Book::Result::Ok && book.Holds(), "a stored Questing row is admitted after a restart");
+    // WS13c: the asker leaves a group that lives on; the purpose passes to another member
+    Check(!book.Reseat(30, 34) && !book.Reseat(30, 30) && !book.Reseat(99, 35), "a purpose passes only to a free bot");
+    Check(book.Reseat(34, 35) && !book.ByAsker(34) && book.ByGroup(43) && book.ByGroup(43)->asker == 35 &&
+              book.ByAsker(35)->state == State::Ready && book.Holds(),
+          "the group keeps its purpose under its new asker, the old one is free");
+    Check(book.Reseat(35, 34) && book.ByGroup(43)->asker == 34, "and back");
+    Check(book.End(30, DisbandReason(Kind::Questing)) && book.End(34, EndReason::Cancelled) && book.Size() == 1 &&
+              book.Holds(),
+          "Questing ends like any purpose");
+
     std::optional<Purpose> const end = book.End(1, EndReason::Cancelled);
     Check(end && end->state == State::Ended && end->reason == EndReason::Cancelled && end->group == 10,
           "an end returns the ended record with its reason");
@@ -147,6 +203,84 @@ void BookRules()
     std::optional<Purpose> const failedEnd = book.End(2, EndReason::Failed, 4);
     Check(failedEnd && failedEnd->step == 4, "failed keeps its step");
     Check(book.Size() == 0 && book.Holds(), "empty book holds");
+}
+
+// WS3b: an elite request assembles with a deadline and is never read as Questing; a questing group's purpose reopens
+// as one; every way it goes on (Ready's hand-over, an earlier end with a group) leaves a questing party at Ready
+void EliteRules()
+{
+    Check(!MembersPlayFree(Kind::EliteQuest) && Assembles(Kind::EliteQuest) && HasDeadline(Kind::EliteQuest) &&
+              !EndsAtReady(Kind::EliteQuest) && DisbandReason(Kind::EliteQuest) == EndReason::Cancelled,
+          "an elite request assembles with a deadline, goes on at Ready and is never read as questing");
+    Check(AfterReady(Kind::EliteQuest) == Kind::Questing && AfterReady(Kind::Meet) == Kind::Meet &&
+              AfterReady(Kind::Questing) == Kind::Questing,
+          "an elite party goes on as questing, the others keep their kind");
+    Check(QuestingParty(Kind::Questing) && QuestingParty(Kind::EliteQuest) && !QuestingParty(Kind::Meet),
+          "questing parties");
+    Check(ReopensAs(Kind::Questing, Kind::EliteQuest) && !ReopensAs(Kind::Questing, Kind::Questing) &&
+              !ReopensAs(Kind::Meet, Kind::EliteQuest) && !ReopensAs(Kind::Questing, Kind::Meet) &&
+              !ReopensAs(Kind::EliteQuest, Kind::EliteQuest),
+          "only a questing purpose reopens, only as an elite request");
+
+    Book book;
+    uint32_t const now = 1000;
+    // A lone asker's request: assembling, group 0, a deadline
+    Purpose lone = Make(1, 0, now + 60);
+    lone.kind = Kind::EliteQuest;
+    lone.state = InitialState(0, Kind::EliteQuest);
+    lone.target = 1488;
+    lone.needs = "123 a10-20,a10-20";
+    lone.step = 1;
+    Check(lone.state == State::Assembling && book.Set(lone, now) == Book::Result::Ok, "a lone elite request assembles");
+    Check(!book.HandOver(1, 0, now) && !book.Return(1),
+          "neither handed over before Ready nor returned without a group");
+    Check(book.AttachGroup(1, 10) && book.Move(1, State::Gathering) && book.Move(1, State::Ready),
+          "its group made, gathered, ready");
+    Check(!book.HandOver(1, now + 600, now) && book.ByAsker(1)->kind == Kind::EliteQuest,
+          "a questing party takes no deadline");
+    Check(book.HandOver(1, 0, now), "handed over at Ready");
+    Purpose const* kept = book.ByAsker(1);
+    Check(kept && kept->kind == Kind::Questing && kept->state == State::Ready && kept->needs.empty() &&
+              kept->step == 0 && kept->deadline == 0 && kept->group == 10 && book.ByGroup(10) == kept && book.Holds(),
+          "handed over: questing at Ready, no needs, no deadline, still its group's");
+    Check(!book.HandOver(1, 0, now) && !book.Return(1), "a questing purpose is neither handed over nor returned");
+
+    // The questing group asks: its purpose reopens as the request
+    Purpose request;
+    request.kind = Kind::EliteQuest;
+    request.map = 1;
+    request.x = 5.0f;
+    request.target = 1488;
+    request.deadline = now + 60;
+    request.needs = "123 a10-20";
+    request.step = 1;
+    Purpose late = request;
+    late.deadline = now;
+    Purpose meet = request;
+    meet.kind = Kind::Meet;
+    Check(!book.Reopen(1, late, now) && !book.Reopen(1, meet, now) && !book.Reopen(9, request, now),
+          "a reopen needs a deadline after now, the elite kind and a purpose");
+    Check(book.Reopen(1, request, now), "a questing group's purpose reopens");
+    Purpose const reopened = *book.ByAsker(1);
+    Check(reopened.kind == Kind::EliteQuest && reopened.state == State::Assembling && reopened.group == 10 &&
+              reopened.asker == 1 && reopened.needs == request.needs && reopened.deadline == now + 60 &&
+              reopened.target == 1488 && reopened.map == 1 && book.ByGroup(10) == book.ByAsker(1) && book.Holds(),
+          "reopened: assembling for its group with the request's place, needs, target and deadline");
+    Check(!book.Reopen(1, request, now), "an assembling purpose does not reopen again");
+    Book restarted;
+    Check(restarted.Admit(reopened) == Book::Result::Ok && restarted.Holds(),
+          "a stored reopened purpose is admitted after a restart");
+
+    // Its request ends before Ready (failed, deadline, cancelled): the group quests on as at a hand-over
+    Check(book.Return(1), "an elite purpose with a group returns");
+    Purpose const* back = book.ByAsker(1);
+    Check(back && back->kind == Kind::Questing && back->state == State::Ready && back->needs.empty() &&
+              back->deadline == 0 && back->group == 10 && book.Holds(),
+          "returned: questing at Ready, no needs, no deadline, still its group's");
+    std::vector<uint32_t> const due = book.Due(0xFFFFFFFFu);
+    Check(std::find(due.begin(), due.end(), 1u) == due.end(), "never due again");
+    Check(book.Set(Make(2, 20, now + 60), now) == Book::Result::Ok && !book.Return(2), "a meet does not return");
+    Check(book.Move(2, State::Ready) && !book.HandOver(2, 0, now), "nor is a meet handed over");
 }
 
 void Grammars()
@@ -202,6 +336,7 @@ int main()
     Moves();
     WordChecks();
     BookRules();
+    EliteRules();
     Grammars();
     std::cout << "group-purpose: " << passed << " passed, " << failed << " failed\n";
     return failed ? 1 : 0;
