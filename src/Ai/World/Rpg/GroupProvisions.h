@@ -37,9 +37,12 @@ public:
     ProvisionVendorTrigger(PlayerbotAI* botAI);
 
     bool IsActive() override;
+    // Called by the action: only a purchase that ran uses a vendor up. A queued one that a higher action (a cast)
+    // let expire is raised again at the next check, so a member that stands at its vendor is not left without food
+    void Dealt(GuidVector const& vendors) { _visited = vendors; }
 
 private:
-    GuidVector _visited;
+    GuidVector _visited;  // dealt with and still in reach
 };
 
 // The purchase at the vendors in reach (UpkeepNeeds::PlanProvisions): the food and water the bot is short of, nothing

@@ -183,10 +183,11 @@ bool ProvisionVendorTrigger::IsActive()
         !UpkeepNeeds::ProvidesFor(bot->getClass(), Planner::UpkeepStock::Food))
         return false;
     GuidVector const vendors = VendorsInReach(botAI);
-    bool const met = std::any_of(vendors.begin(), vendors.end(), [this](ObjectGuid const& guid)
-                                 { return std::find(_visited.begin(), _visited.end(), guid) == _visited.end(); });
-    _visited = vendors;
-    return met;
+    // A vendor the bot left is met anew
+    std::erase_if(_visited, [&vendors](ObjectGuid const& guid)
+                  { return std::find(vendors.begin(), vendors.end(), guid) == vendors.end(); });
+    return std::any_of(vendors.begin(), vendors.end(), [this](ObjectGuid const& guid)
+                       { return std::find(_visited.begin(), _visited.end(), guid) == _visited.end(); });
 }
 
 bool BuyProvisionsAction::Execute(Event /*event*/)
@@ -197,7 +198,10 @@ bool BuyProvisionsAction::Execute(Event /*event*/)
         return false;
     // Every vendor in reach: the first may sell no food or water
     bool bought = false;
-    for (ObjectGuid const& guid : VendorsInReach(botAI))
+    GuidVector const vendors = VendorsInReach(botAI);
+    if (auto* const trigger = dynamic_cast<ProvisionVendorTrigger*>(context->GetTrigger("provision vendor")))
+        trigger->Dealt(vendors);
+    for (ObjectGuid const& guid : vendors)
         if (Creature* vendor = bot->GetNPCIfCanInteractWith(guid, UNIT_NPC_FLAG_VENDOR))
             bought = BuyAt(bot, vendor, *index) || bought;
     return bought;
