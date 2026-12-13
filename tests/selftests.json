@@ -828,6 +828,16 @@
             "success": "bench: fixture=[\\s\\S]*\\d+ passed, 0 failed"
         },
         {
+            "file": "quest-group-rules-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Rpg",
+                "src/Bot",
+                "src/Mgr/Travel",
+                "src/Ai/Awareness"
+            ],
+            "success": "quest-group-rules: \\d+ passed, 0 failed"
+        },
+        {
             "file": "quest-mix-selftest.cpp",
             "includes": [
                 "src/Ai/World/Rpg",

@@ -88,6 +88,7 @@
 #include "PortalGateFiles.h"
 #include "QuestBenchFixture.h"
 #include "QuestExecRules.h"
+#include "QuestGroupRules.h"
 #include "QuestTakeFixture.h"
 #include "RouteRules.h"
 #include "TravelGraphSql.h"
@@ -1632,6 +1633,11 @@ struct Groups
     double groupWorst{0.0};
     std::size_t mergedNeeds{0};
     std::size_t shares{0};
+    // The one rule's verdicts (WS2b) on the groups built: recorded states hold no friendship
+    std::size_t stayers{0};
+    std::size_t wholeGroups{0};
+    std::size_t joiners{0};
+    std::size_t formable{0};
     std::size_t killStops{0};
     std::size_t doubledStops{0};
     double stayMinutes{0.0};
@@ -1904,6 +1910,7 @@ struct Groups
                           plan.route.worth, plan.route.minutes, together, plan.mergedNeeds, perMember);
             rows.push_back(text);
             double singles = 0.0;
+            std::vector<QuestGroupRules::Member> verdicts;
             for (std::size_t m = 0; m < group.size(); ++m)
             {
                 GroupRoute::MemberShare const& share = plan.members[m];
@@ -1928,12 +1935,45 @@ struct Groups
                               group[m]->routeRate, share.shares.size());
                 rows.push_back(text);
                 rows.push_back("    stops " + StopsText(share.route) + "; alone " + PlanColumns(alone));
+                verdicts.push_back({{share.route.worth, share.route.minutes},
+                                    {own, 1.0f},
+                                    group[m]->bot.level,
+                                    0,
+                                    group[m]->bot.traits
+                                        ? TraitRules::Unit(*group[m]->bot.traits, TraitRules::Trait::Sociability)
+                                        : 0.0f});
             }
+            Verdicts(verdicts);
             std::snprintf(text, sizeof(text),
                           "  single build %.0f us per member; far: ", singles / static_cast<double>(group.size()));
             rows.push_back(text + FarPlace(plan.route));
             routes.push_back("route " + std::to_string(built) + ": " + PlanColumns(plan.route));
         }
+    }
+
+    // Per member: its stay test, and the answer had it been the one to join the others
+    void Verdicts(std::vector<QuestGroupRules::Member> const& group)
+    {
+        QuestGroupRules::Tuning const tuning;
+        std::string line = "  verdicts:";
+        std::size_t stay = 0;
+        std::size_t join = 0;
+        for (std::size_t m = 0; m < group.size(); ++m)
+        {
+            std::vector<QuestGroupRules::Member> others = group;
+            others.erase(others.begin() + static_cast<std::ptrdiff_t>(m));
+            bool const stays = QuestGroupRules::Stays(group[m], tuning);
+            QuestGroupRules::Answer const answer = QuestGroupRules::Join(group[m], false, others, tuning);
+            stay += stays ? 1 : 0;
+            join += answer == QuestGroupRules::Answer::Join ? 1 : 0;
+            line += std::string(m ? " |" : "") + (stays ? " stays" : " leaves (rate)") + ", as newcomer " +
+                    QuestGroupRules::Word(answer);
+        }
+        stayers += stay;
+        wholeGroups += stay == group.size() ? 1 : 0;
+        joiners += join;
+        formable += join ? 1 : 0;
+        rows.push_back(line);
     }
 
     void Print() const
@@ -1955,6 +1995,10 @@ struct Groups
             "groups: %zu members, earned per minute %.3f shared against %.3f alone (mean), %zu better shared; %zu "
             "needs merged, %zu shares\n",
             members, sharedRate / count, aloneRate / count, betterShared, mergedNeeds, shares);
+        std::printf(
+            "groups: verdicts: %zu of %zu members stay, %zu of %zu groups hold every member; %zu members join the "
+            "others, %zu groups form by such a join\n",
+            stayers, members, wholeGroups, built, joiners, formable);
         std::printf("groups: build %.0f us per member mean (%.0f worst), single build %.0f us; %.0f us per group\n",
                     groupMicros / count, groupWorst, singleMicros / count, groupMicros / groupCount);
         std::printf(

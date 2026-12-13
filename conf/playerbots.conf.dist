@@ -1649,6 +1649,25 @@ Playerbots.Assembly.CitySeconds = 600
 Playerbots.Assembly.DeadlineSeconds = 3600
 Playerbots.Assembly.MemorySeconds = 1800
 
+# Quest groups: who joins, stays and leaves (groups and guilds WS2b)
+# A member compares what it earns per minute on the group's shared route with what it would earn on its own. It stays
+# while the shared rate is at least its own less the margin: StayMarginPercent, widened towards MaxStayMarginPercent
+# by its friendship with a member (fully at CloseFriendScore) and by its sociability, each for half. A bot joins when
+# its gain is more than JoinStepPercent per member already in, every member still passes the stay test, at most four
+# are in and no member's level is more than LevelGap from its. A stop change waits WaitSeconds for a member on an
+# errand, waiting out a sickness or running back; a member away AwaySeconds leaves. A pair of bots is asked at most
+# once per AskSeconds. Percents 0..50 (JoinStepPercent 1..50), LevelGap 0..10, CloseFriendScore 1..1000000,
+# WaitSeconds 1..3600, AwaySeconds 1..86400, AskSeconds 1..604800.
+#
+Playerbots.QuestGroup.StayMarginPercent = 10
+Playerbots.QuestGroup.MaxStayMarginPercent = 25
+Playerbots.QuestGroup.JoinStepPercent = 5
+Playerbots.QuestGroup.LevelGap = 4
+Playerbots.QuestGroup.CloseFriendScore = 200
+Playerbots.QuestGroup.WaitSeconds = 120
+Playerbots.QuestGroup.AwaySeconds = 900
+Playerbots.QuestGroup.AskSeconds = 1800
+
 # Runtime arena team moves (with Playerbots.Ladder.Role = 1 or 2, below)
 # The GM/console commands .playerbots ladder depart <arenaTeamId> | arrive <arenaTeamId> | status [<id>] move
 # one random bot arena team out of and back into the running server. depart stops the members queueing, waits until
