@@ -542,6 +542,8 @@ void GroupPurposeMgr::Publish()
         ViewEntry const entry{purpose->asker, purpose->group, purpose->kind, purpose->state, purpose->deadline,
                               purpose->map,   purpose->x,     purpose->y,    purpose->z,     purpose->step};
         view->byAsker.emplace(purpose->asker, entry);
+        if (purpose->kind == GroupPurposeRules::Kind::Dungeon)
+            ++view->dungeons;
         if (purpose->group)
             view->byGroup.emplace(purpose->group, entry);
     }

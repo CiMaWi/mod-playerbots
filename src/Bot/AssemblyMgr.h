@@ -55,11 +55,31 @@ public:
         // The step's open slots (role, level band; member 0): the candidate's own check reads them (WS12c)
         std::vector<AssemblyRules::Slot> open;
     };
-    // What map threads read: one immutable copy per pass that changed an offer
+    // What map threads read: one immutable copy per pass that changed an offer or the memory of a dungeon request
     struct Inbox
     {
         std::unordered_map<uint32, std::vector<OfferNote>> byBot;
         uint64 sequence = 0;
+        // Dungeons WD5e-ii: the memory's blocks of dungeon requests, (asker << 32 | catalogue id) -> until (game
+        // time); an expired one may stay until the next copy, so a reader compares with its now
+        std::unordered_map<uint64, uint32> dungeonBlocks;
+
+        bool DungeonBlocked(uint32 asker, uint32 target, uint32 now) const
+        {
+            auto const it = dungeonBlocks.find((static_cast<uint64>(asker) << 32) | target);
+            return it != dungeonBlocks.end() && it->second > now;
+        }
+    };
+    // A bot's own request queued from its map thread (dungeons WD5e-ii, DungeonAsk::Request) with what its
+    // decision:dungeon row says: the reason word and the figures the bot weighed (0 where none, the console's)
+    struct QueuedWant
+    {
+        uint32 asker = 0;
+        AssemblyRules::WantOrder order;
+        std::string reason;
+        float worth = 0.0f;
+        float quests = 0.0f;
+        float minutes = 0.0f;
     };
 
     static AssemblyMgr& Instance()
@@ -74,8 +94,16 @@ public:
     // World thread, every world tick: the requests whose look has come (O(1) when none); the memory pruned now and then
     void Update(uint32 diff);
 
-    // World thread: a lone random bot asks; empty on success, else why it was refused
-    std::string Want(Player* asker, AssemblyRules::WantOrder const& order);
+    // World thread: a lone random bot asks; empty on success, else why it was refused (and, when given, the
+    // `Assembly refused` row's code)
+    std::string Want(Player* asker, AssemblyRules::WantOrder const& order, int64* refusal = nullptr);
+    // Any thread (the asker's map thread, dungeons WD5e-ii): a bot's own request, asked at the world thread's next
+    // pass (Ask). No map thread calls Want
+    void PushWant(QueuedWant want);
+    // World thread (the queued wants, the console): a dungeon request beyond the cap of live dungeon purposes
+    // (Playerbots.Assembly.DungeonParties) is refused, any other goes to Want; the bot's decision:dungeon row says
+    // want or refused. Empty on success, else why
+    std::string Ask(Player* asker, QueuedWant const& want);
     // World thread, GroupPurposeMgr::EndPurpose: every end of a purpose (assembly's own failure comes back here too)
     void OnPurposeEnded(uint32 asker, AssemblyRules::EndReason reason, uint8 step);
     // Any thread (a candidate's map thread, groups and guilds WS12c): its answer to the asker's offer (a take or a
@@ -112,6 +140,8 @@ private:
     void Withdraw(uint32 asker);
     // The queued answers into their requests: a counted one has its asker looked at in this pass
     void TakeAnswers(uint32 now);
+    // The queued wants (PushWant): each asker found online asks (Ask)
+    void TakeWants();
     // The step's new members join the asker's group (made with the first of them); a failed join loses the bot
     void Join(uint32 asker, std::vector<uint32> const& taken, uint32 now, AssemblyRules::Tuning const& tuning);
     // The queued members that cannot come or left (PushCannotCome, PushLeft)
@@ -169,6 +199,11 @@ private:
     std::vector<Gone> _gone;
     std::vector<Gone> _takingGone;
     std::atomic<bool> _goneQueued{false};
+    // The bots' own requests (PushWant), under _answersLock too
+    std::vector<QueuedWant> _wants;
+    std::vector<QueuedWant> _takingWants;
+    std::atomic<bool> _wantsQueued{false};
+    uint64 _wantsOffline = 0;  // a queued want whose asker logged out before the pass
 };
 
 #endif

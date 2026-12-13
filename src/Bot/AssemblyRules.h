@@ -317,6 +317,16 @@ public:
         return it != _expiry.end() && it->second > now;
     }
 
+    // Every block of the kind that still holds at now: visit(asker, target, until). The published view of a kind's
+    // blocks (dungeons WD5e-ii: the asker's map thread drops a blocked dungeon before it asks)
+    template <typename Visit>
+    void ForEach(Kind kind, uint32_t now, Visit&& visit) const
+    {
+        for (auto const& [key, expiry] : _expiry)
+            if (std::get<1>(key) == static_cast<uint8_t>(kind) && expiry > now)
+                visit(std::get<0>(key), std::get<2>(key), expiry);
+    }
+
     size_t Prune(uint32_t now)
     {
         size_t dropped = 0;

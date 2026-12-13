@@ -49,6 +49,7 @@ public:
     {
         std::unordered_map<uint32, ViewEntry> byGroup;  // grouped purposes
         std::unordered_map<uint32, ViewEntry> byAsker;  // every live purpose
+        uint32 dungeons = 0;                            // the live purposes of kind dungeon (dungeons WD5e-ii)
     };
 
     static GroupPurposeMgr& Instance()

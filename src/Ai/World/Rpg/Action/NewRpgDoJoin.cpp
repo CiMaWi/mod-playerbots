@@ -63,6 +63,10 @@ bool NewRpgDoJoinAction::Execute(Event /*event*/)
     bool const asker = data->asker == bot->GetGUID().GetCounter();
     if (asker || (group && group->IsMember(ObjectGuid::Create<HighGuid::Player>(data->asker))))
     {
+        // The bot's own request (dungeons WD5e-ii) is asked at the world thread's next pass: no purpose yet is the
+        // wait for it; a refused request leaves none, and the deadline's grace ends the wait
+        if (asker && !data->joined && !purpose)
+            return true;
         if (!purpose || (!asker && purpose->group != group->GetGUID().GetCounter()))
         {
             RpgStatus::End(botAI, StatusEnd::Outcome::Finished, {.word = "purpose_ended"});

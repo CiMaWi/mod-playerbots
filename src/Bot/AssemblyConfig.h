@@ -32,6 +32,9 @@ struct AssemblyConfig
     // 1..3600 (dungeons WD5c): the run's end ends the purpose once no bot member stands in a dungeon, at the latest
     // this long after the run ended (a walk out takes up to about 9 minutes)
     uint32 DungeonLeaveSeconds = 900;
+    // 1..1000 (dungeons WD5e-ii): at most so many live dungeon purposes at once; a bot's own request beyond it is
+    // refused and its option is not built
+    uint32 DungeonParties = 10;
 };
 
 template <typename Struct>

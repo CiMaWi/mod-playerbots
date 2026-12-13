@@ -38,6 +38,7 @@
 #include "CraftVisit.h"
 #include "DBCStores.h"
 #include "DisableMgr.h"
+#include "DungeonAsk.h"
 #include "DungeonCatalog.h"
 #include "DungeonVisits.h"
 #include "EventLog.h"
@@ -83,6 +84,7 @@
 #include "ProfessionConfig.h"
 #include "QuestFailRecord.h"
 #include "QuestFields.h"
+#include "RandomPlayerbotMgr.h"
 #include "ReputationMgr.h"
 #include "RouteService.h"
 #include "SkillPathLive.h"
@@ -210,15 +212,8 @@ uint32 PurposeKey(Planner::BotState& state, Player* bot)
 }
 
 // Assembly's offers (groups and guilds WS12c, plan section 3.6). The roles the bot's spec fills, as a take names them
-// (AssemblyRules::RoleBit): one, by spec
-uint8 SpecRoles(Player* bot)
-{
-    if (PlayerbotAI::IsTank(bot, true))
-        return AssemblyRules::RoleBit(AssemblyRules::Role::Tank);
-    if (PlayerbotAI::IsHeal(bot, true))
-        return AssemblyRules::RoleBit(AssemblyRules::Role::Healer);
-    return AssemblyRules::RoleBit(AssemblyRules::Role::Damage);
-}
+// (AssemblyRules::RoleBit): one, by spec; an asker's own slot the same (dungeons WD5e-ii)
+using DungeonAsk::SpecRoles;
 
 bool Answered(Planner::BotState const& state, uint32 asker, uint32 serial)
 {
@@ -318,7 +313,9 @@ std::vector<Goals::JoinOffer> OffersOf(Planner::BotState const& state, Player* b
 std::vector<Goals::DungeonCandidate> DungeonsOf(Player* bot)
 {
     std::vector<Goals::DungeonCandidate> candidates;
-    if (bot->GetGroup() || !bot->IsAlive() || GroupPurposeMgr::Instance().PurposeOf(bot))
+    // Assembly takes requests of lone random bots only (AssemblyMgr::Want)
+    if (bot->GetGroup() || !bot->IsAlive() || GroupPurposeMgr::Instance().PurposeOf(bot) ||
+        !sRandomPlayerbotMgr.IsRandomBot(bot))
         return candidates;
     std::shared_ptr<DungeonCatalog::Catalogue const> const catalogue = DungeonCatalog::Current();
     if (!catalogue)
@@ -327,6 +324,10 @@ std::vector<Goals::DungeonCandidate> DungeonsOf(Player* bot)
     DungeonCatalog::Team const team =
         bot->GetTeamId() == TEAM_HORDE ? DungeonCatalog::Team::Horde : DungeonCatalog::Team::Alliance;
     uint32 const guid = bot->GetGUID().GetCounter();
+    // WD5e-ii: assembly's memory of the bot's failed requests and the party cap, from their published views
+    bool const atCap = DungeonAsk::AtCap();
+    std::shared_ptr<AssemblyMgr::Inbox const> const inbox = AssemblyMgr::Instance().CurrentInbox();
+    uint32 const now = static_cast<uint32>(GameTime::GetGameTime().count());
     for (DungeonCatalog::Entry const& entry : catalogue->entries)
     {
         if (!entry.row.offered || level < entry.minLevel || level > entry.maxLevel)
@@ -338,6 +339,7 @@ std::vector<Goals::DungeonCandidate> DungeonsOf(Player* bot)
         candidate.facts = DungeonCatalog::ToWish(entry, team, tierOpen, std::numeric_limits<float>::quiet_NaN());
         candidate.place = {meeting.mapId, meeting.x, meeting.y, meeting.z};
         candidate.firstVisit = !DungeonVisits::Finished(guid, entry.row.id);
+        candidate.blocked = atCap || inbox->DungeonBlocked(guid, entry.row.id, now);
         candidates.push_back(std::move(candidate));
     }
     return candidates;
@@ -918,6 +920,20 @@ bool StartGoal(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Goal
                                Professions::ChoiceWord(Professions::Choice::Fish), Professions::ReasonWord(reason),
                                goal.minutes, {}, goal.target);
             NoteEstimate(bot, Professions::Reason::Trip, goal);
+            return true;
+        }
+        case GoalApply::Executor::Dungeon:
+        {
+            // Dungeons WD5e-ii: the bot's own request, queued to the world thread (DungeonAsk::Request); DO_JOIN as
+            // its asker waits for the purpose (a refused one never comes: the grace ends the wait), then walks with
+            // it. The figures ride to the decision:dungeon row: the worth in units, the quests in takes
+            if (!DungeonAsk::Request(bot, goal.target, goal.reason, {goal.units, goal.takes, goal.minutes}).empty())
+                return false;
+            NewRpgInfo::DoJoin join;
+            join.asker = bot->GetGUID().GetCounter();
+            join.deadline =
+                static_cast<uint32>(GameTime::GetGameTime().count()) + NewRpgDoJoinAction::JOIN_GRACE_SECONDS;
+            RpgStatus::Start(botAI, std::move(join), word);
             return true;
         }
         case GoalApply::Executor::Join:

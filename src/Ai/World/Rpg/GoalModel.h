@@ -730,7 +730,7 @@ struct Goal
     float valuePerMinute{0.0f};
     std::string reason;
     float takes{0.0f};  // a gather circuit's or fishing trip's estimate (GatherNode): the row WR25a writes at its start
-    float units{0.0f};
+    float units{0.0f};  // dungeons WD5e-ii: a Dungeon goal's quests in takes, its worth in units (its request's row)
     float fightMinutes{0.0f};
     bool observed{false};  // GatherNode::observed: the estimate's minutes from the observed rate
     // NQ1: a hearth goal's home ratings, the inn's and the present home's (AddHearth): the bind entry's inn row
@@ -1465,6 +1465,9 @@ private:
             option.minutes = wish->minutes;
             option.expected = wish->worth;
             option.reason = DUNGEON_QUESTS_REASON;
+            // WD5e-ii: the figures the request's decision:dungeon row carries (the goal keeps no `expected`)
+            option.takes = DungeonWish::QuestCount(facts);
+            option.units = wish->worth;
             Add(std::move(option), RiskInput{});
         }
     }
