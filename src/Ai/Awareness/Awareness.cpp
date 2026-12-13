@@ -2856,8 +2856,8 @@ bool ReadFlightStep(Player* bot, Store& store, SteeringRules::Report const* repo
         pull.timerSeconds = creature->GetLeashTimer();
         pull.lastStrikeMs = nowMs;
         pull.costPerSecond = AwarenessRules::FlightCostEstimate(bot->getClass(), seen.rank, seen.levelDiff);
-        pull.catchMs = AwarenessRules::FlightCatchMs(entered.yards, creature->GetSpeed(MOVE_RUN), entered.casts,
-                                                     BotFlightSelf(bot), store.flightTools);
+        pull.catchMs =
+            AwarenessRules::FlightCatchMs(entered.yards, pull.reachYards, creature->GetSpeed(MOVE_RUN), entered.casts);
         ++store.flightPulled;
     }
     return report->state == SteeringRules::State::NoWay || report->state == SteeringRules::State::NoGround;

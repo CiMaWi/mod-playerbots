@@ -10793,8 +10793,11 @@ constexpr char const* FLIGHT_RANK_CASE =
     "flight: every chaser's home is the filter (AwayFrom, no range) and leads, every strike-reach entry ranks above "
     "the trail (AS.26, AS.40)";
 constexpr char const* FLIGHT_PULL_CASE =
-    "flight: a pull costs from its catch-up to its reset (7 yd at 8 against 7 yd/s: from 7 s to 11 s, 1 % a second; "
-    "with a chaser's 22 %: 26 %)";
+    "flight: a pull costs from its catch-up to its reset (passed 13 yd off, reach 5, 8 yd/s: from 1 s to 11 s, 1 % a "
+    "second; with a chaser's 22 %: 32 %)";
+constexpr char const* FLIGHT_PULL_TABLE_CASE =
+    "flight: AS27c's table, the five measured melee cells (16/12/8 yd, 5.9 and 8.0 yd/s, reach 5): each catch-up at "
+    "most 0.5 s after the cell's earliest first blow";
 
 bool FlightSlowCase()
 {
@@ -10862,42 +10865,73 @@ bool FlightRankCase()
            static_cast<int>(FlightRank::Reach) < static_cast<int>(FlightRank::Trail);
 }
 
-// AS27b: a chaser at its home struck at the take (2 % for 11 s) and a creature the first step pulled 7 yd behind the
-// bot
-FlightChasers FlightPullOf(float pace, bool casts)
+// AS27b, AS27c: a chaser at its home struck at the take (2 % for 11 s) and a creature (reach 5) the first step passed
+// `yards` off, pulled at the take
+FlightChasers FlightPullOf(float yards, float pace, bool casts)
 {
     FlightChaser pull = FlightChaserAt(2, 0.0f, 0.0f, 11, 0, 0.01);
-    pull.catchMs = FlightCatchMs(7.0f, pace, casts, FlightSelfOf(1.0), FlightTools{});
+    pull.catchMs = FlightCatchMs(yards, pull.reachYards, pace, casts);
     return FlightChasersOf({pull});
 }
 
 bool FlightPullCase()
 {
     FlightChasers const chasers = FlightChasersOf({FlightChaserAt(1, 0.0f, 0.0f, 11, 0, 0.02)});
-    FlightChasers const pulls = FlightPullOf(8.0f, false);
+    FlightChasers const pulls = FlightPullOf(13.0f, 8.0f, false);
     FlightForecast const forecast = ForecastFlight(chasers, FlightSelfOf(1.0), FlightTools{}, 0, &pulls);
-    return pulls.units[0].catchMs == 7000 && std::fabs(forecast.lost - 0.26) < 1e-9 && forecast.pulled == 1 &&
+    return pulls.units[0].catchMs == 1000 && std::fabs(forecast.lost - 0.32) < 1e-9 && forecast.pulled == 1 &&
            forecast.chasing == 1 && forecast.lastResetMs == 11000;
+}
+
+// AS27c's table (NOTES Facts, "A fresh creature's pull, measured"): the earliest measured first blow per melee cell, ms
+// after the entry, against the pass yards (20 less the depth) and the creature's run pace
+bool FlightPullTableCase()
+{
+    struct Cell
+    {
+        float yards;
+        float pace;
+        std::uint32_t earliestBlowMs;
+    };
+    constexpr Cell CELLS[] = {
+        {16.0f, 5.9f, 1600}, {12.0f, 5.9f, 1400}, {8.0f, 5.9f, 1200}, {12.0f, 8.0f, 1100}, {8.0f, 8.0f, 2500}};
+    for (Cell const& cell : CELLS)
+        if (FlightCatchMs(cell.yards, 5.0f, cell.pace, false) > cell.earliestBlowMs + 500)
+            return false;
+    return true;
 }
 
 void TestAs27bNamed()
 {
     Check(FlightPullCase(), FLIGHT_PULL_CASE);
     FlightChasers const chasers = FlightChasersOf({FlightChaserAt(1, 0.0f, 0.0f, 11, 0, 0.02)});
-    FlightChasers const caster = FlightPullOf(0.0f, true);
-    FlightChasers const slower = FlightPullOf(6.0f, false);
+    Check(FlightPullTableCase(), FLIGHT_PULL_TABLE_CASE);
+    FlightChasers const caster = FlightPullOf(30.0f, 0.0f, true);
+    FlightChasers const slower = FlightPullOf(13.0f, 5.9f, false);
     Check(std::fabs(ForecastFlight(chasers, FlightSelfOf(1.0), FlightTools{}, 0, &caster).lost - 0.33) < 1e-9,
           "flight: a pull that casts costs at once, from its pull to its reset (22 % and 11 %)");
-    FlightForecast const never = ForecastFlight(chasers, FlightSelfOf(1.0), FlightTools{}, 0, &slower);
-    Check(slower.units[0].catchMs == FLIGHT_NEVER_MS && std::fabs(never.lost - 0.22) < 1e-9 && never.pulled == 1,
-          "flight: a pull no faster than the bot never catches up and costs nothing");
-    FlightChasers const pulls = FlightPullOf(8.0f, false);
-    Check(std::fabs(ForecastFlight(chasers, FlightSelfOf(1.0), FlightTools{}, 5000, &pulls).lost -
-                    (0.02 * 6.0 + 0.01 * 4.0)) < 1e-9,
-          "flight: 5 s on, the pull still catches up 7 s after its pull");
-    Check(FlightCatchMs(7.0f, 8.0f, false, FlightSelfOf(1.0, 7.0f, 0.5f, 4000), FlightTools{}) ==
-              static_cast<std::uint32_t>(std::ceil(7.0 / 4.5 * 1000.0)),
-          "flight: a slowed bot is caught up sooner (8 against 3.5 yd/s)");
+    FlightForecast const behind = ForecastFlight(chasers, FlightSelfOf(1.0), FlightTools{}, 0, &slower);
+    Check(slower.units[0].catchMs == 1356 && std::fabs(behind.lost - (0.22 + 0.01 * (11000 - 1356) / 1000.0)) < 1e-9 &&
+              behind.pulled == 1,
+          "flight: a pull slower than the bot (5.9 against 7 yd/s) catches up after its run (8 yd: 1.36 s) and costs");
+    FlightChasers const pulls = FlightPullOf(13.0f, 8.0f, false);
+    double const steady = ForecastFlight(chasers, FlightSelfOf(1.0), FlightTools{}, 0, &pulls).lost;
+    Check(
+        std::fabs(ForecastFlight(chasers, FlightSelfOf(1.0, 7.0f, 0.5f, 4000), FlightTools{}, 0, &pulls).lost -
+                  steady) < 1e-9 &&
+            std::fabs(ForecastFlight(chasers, FlightSelfOf(1.0, 9.0f), FlightTools{}, 0, &pulls).lost - steady) < 1e-9,
+        "flight: the bot's pace and a slow on it change no pull's catch-up (32 % slowed, at 7 and at 9 yd/s)");
+    Check(FlightCatchMs(8.0f, 5.0f, 8.0f, false) <= FlightCatchMs(12.0f, 5.0f, 8.0f, false) &&
+              FlightCatchMs(12.0f, 5.0f, 8.0f, false) <= FlightCatchMs(16.0f, 5.0f, 8.0f, false) &&
+              FlightCatchMs(4.0f, 5.0f, 8.0f, false) == 0 && FlightCatchMs(40.0f, 5.0f, 8.0f, true) == 0 &&
+              FlightCatchMs(3.0f, 5.0f, 0.0f, true) == 0 && FlightCatchMs(10.0f, 5.0f, 0.0f, false) == FLIGHT_NEVER_MS,
+          "flight: a deeper pass catches up no later, one within the reach and a caster at once, an unmoving creature "
+          "never");
+    FlightChasers const far = FlightPullOf(19.0f, 2.0f, false);
+    Check(far.units[0].catchMs == 7000 &&
+              std::fabs(ForecastFlight(chasers, FlightSelfOf(1.0), FlightTools{}, 5000, &far).lost -
+                        (0.02 * 6.0 + 0.01 * 4.0)) < 1e-9,
+          "flight: 5 s on, a pull passed 19 yd off at 2 yd/s still catches up 7 s after its pull");
     // The pulls the forecast counts: not one that joined the chasers, not one pulled FLIGHT_PULL_KEEP_MS ago
     FlightChasers kept =
         FlightChasersOf({FlightChaserAt(1, 0.0f, 0.0f, 11, 9000, 0.01), FlightChaserAt(2, 0.0f, 0.0f, 11, 9000, 0.01),
@@ -11274,6 +11308,9 @@ void TestAs11aMutants()
     flightMutant = FlightMutant::PullDelaysAll;
     Check(!FlightPullCase() && FlightGenerated(false).pull,
           "mutant: a pull's head start that delays every chaser fails its case and the invariant");
+    flightMutant = FlightMutant::PullChasedFromBehind;
+    Check(!FlightPullCase() && !FlightPullTableCase(),
+          "mutant: a pull chased from behind at the pace difference (as built in AS27b) fails its case and the table");
     flightMutant = FlightMutant::None;
 }
 

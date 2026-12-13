@@ -1932,6 +1932,7 @@ enum class FlightMutant : std::uint8_t
     HomeAsRange,    // AS27b's wrong rule: a chaser's home stays a ranked range (the leash radius), not the filter
     PullFromNow,    // a pulled creature costs from its pull, its head start not counted
     PullDelaysAll,  // a pull's head start delays every chaser's cost
+    PullChasedFromBehind,  // AS27b's as-built catch-up: a straight chase from the pass at the pace difference
     // PLAN AS13's wrong rules of the danger after a flight (RaisesDanger)
     DangerFirstFlight,  // danger raised on the first flight
     DangerEveryFlight,  // danger raised at every flight
@@ -2153,24 +2154,30 @@ inline std::uint32_t FlightResetMs(FlightChaser const& chaser, FlightSelf const&
     return std::max(lead, static_cast<std::uint32_t>(timer));
 }
 
-// AS.41 (AS27b): a fresh creature's reaction, from the bot entering its radius to its first move after the bot; 0 ms,
-// the earliest cost, so a pull never makes the forecast kinder than the engine (AS27c sets it from its table)
-constexpr std::uint32_t FLIGHT_PULL_REACTION_MS = 0;
 // A pull that does not fight the bot this long after it was pulled did not come: it leaves the forecast
 constexpr std::uint32_t FLIGHT_PULL_KEEP_MS = 1500;
 
-// AS.41: when a creature the bot's step pulled has caught up with it, from the pull: after its reaction, its head start
-// (`yards` between them) over the difference of the two paces, its own `pace` against the bot's (FlightPaceAt at the
-// pull); at once for one that casts; never for one no faster than the bot
-inline std::uint32_t FlightCatchMs(float yards, float pace, bool casts, FlightSelf const& self,
-                                   FlightTools const& tools)
+// AS.41 (AS27c): when a creature the bot's step pulled has caught up with it, from the pull: once it has run at its own
+// `pace` from where it stands to where the step passes it (`yards`, the nearest pass), less its `reach`; at once for
+// one that casts, never for one that cannot move. The bot's pace does not enter: AS27c's table shows a melee creature
+// cutting across and striking 1 to 4 s after the entry, slower than the bot or not. No reaction is added: the pull is
+// registered when the step's stretch first enters the radius, before the bot is inside it
+inline std::uint32_t FlightCatchMs(float yards, float reach, float pace, bool casts)
 {
     if (casts)
-        return FLIGHT_PULL_REACTION_MS;
-    double const gain = static_cast<double>(pace) - FlightPaceAt(self, tools, 0.0);
-    if (gain <= 0.0)
+        return 0;
+    if (!(pace > 0.0f))
         return FLIGHT_NEVER_MS;
-    double const ms = FLIGHT_PULL_REACTION_MS + std::max(0.0f, yards) / gain * 1000.0;
+    double ms = std::max(0.0f, yards - reach) / static_cast<double>(pace) * 1000.0;
+#ifdef AWARENESS_FLIGHT_MUTANTS
+    constexpr double MUTANT_BOT_PACE = 7.0;  // the pool bot's run pace (AS2), the chased bot of the as-built rule
+    if (flightMutant == FlightMutant::PullChasedFromBehind)
+    {
+        if (pace <= MUTANT_BOT_PACE)
+            return FLIGHT_NEVER_MS;
+        ms = std::max(0.0f, yards) / (pace - MUTANT_BOT_PACE) * 1000.0;
+    }
+#endif
     return static_cast<std::uint32_t>(std::min(std::ceil(ms), static_cast<double>(FLIGHT_NEVER_MS - 1)));
 }
 
