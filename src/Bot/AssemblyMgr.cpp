@@ -208,6 +208,8 @@ void AssemblyMgr::Update(uint32 diff)
         TakeAnswers(Now());
     if (_goneQueued.load(std::memory_order_relaxed))
         TakeGone(Now(), TuningNow());
+    if (_wanted.load(std::memory_order_relaxed))
+        TakeWants();
 
     std::vector<uint32> const due = _desk.Entries() ? _desk.Due(Now()) : std::vector<uint32>();
     if (due.empty())
@@ -253,6 +255,8 @@ std::string AssemblyMgr::Want(Player* asker, WantOrder const& order)
     request.asker = asker->GetGUID().GetCounter();
     request.kind = order.kind;
     request.target = order.target;  // before Begin: the memory of failed requests is by kind and target
+    request.worth = order.worth;
+    request.workMinutes = order.workMinutes;
     request.deadline = now + (order.seconds ? order.seconds : sPlayerbotAIConfig.Assembly.DeadlineSeconds);
     if (!ParseNeeds(order.needs, request))
         return refuse(REFUSED_INVALID, "unreadable needs");
@@ -393,6 +397,9 @@ bool AssemblyMgr::MakeOffers(Request& request, uint32 now, Tuning const& tuning)
     note.kind = request.kind;
     note.target = request.target;
     note.ends = request.stepEnds;
+    note.step = request.step;
+    note.worth = request.worth;
+    note.workMinutes = request.workMinutes;
     for (AssemblyRules::Slot const& slot : request.slots)
         if (!slot.member)
             note.open.push_back(slot);
@@ -520,6 +527,31 @@ void AssemblyMgr::PushAnswer(uint32 asker, AssemblyRules::Answer const& answer)
     std::lock_guard<std::mutex> const lock(_answersLock);
     _answers.emplace_back(asker, answer);
     _answered.store(true, std::memory_order_relaxed);
+}
+
+void AssemblyMgr::PushWant(uint32 guid, WantOrder const& order)
+{
+    std::lock_guard<std::mutex> const lock(_answersLock);
+    _wants.emplace_back(guid, order);
+    _wanted.store(true, std::memory_order_relaxed);
+}
+
+void AssemblyMgr::TakeWants()
+{
+    std::vector<std::pair<uint32, WantOrder>> wants;
+    {
+        std::lock_guard<std::mutex> const lock(_answersLock);
+        wants.swap(_wants);
+        _wanted.store(false, std::memory_order_relaxed);
+    }
+    for (auto const& [guid, order] : wants)
+    {
+        ++_wantsTaken;
+        Player* asker = ObjectAccessor::FindConnectedPlayer(PlayerGuid(guid));
+        if (!asker || !asker->IsInWorld() || !GET_PLAYERBOT_AI(asker))
+            continue;
+        Want(asker, order);
+    }
 }
 
 void AssemblyMgr::TakeAnswers(uint32 now)
@@ -902,9 +934,10 @@ bool AssemblyMgr::HandleListCommand(ChatHandler* handler, char const* /*args*/)
     handler->PSendSysMessage(
         "ASSEMBLY list: {} requests, {} bots with offers (inbox #{}), memory {}, passes {} (last {} "
         "due, {} us), steps {}, offers {}, answers {} ({} ignored), joins {} ({} failed), cannot_come {}, left {}, "
-        "ready {}, heap {}, invariant {}",
+        "ready {}, planner wants {}, heap {}, invariant {}",
         mgr._desk.Size(), inbox->byBot.size(), inbox->sequence, mgr._memory.Size(), mgr._passes, mgr._lastPassDue,
         mgr._lastPassMicroseconds, mgr._steps, mgr._offers, mgr._answersCounted, mgr._answersIgnored, mgr._joins,
-        mgr._joinsFailed, mgr._cannotCome, mgr._left, mgr._readies, mgr._desk.Entries(), mgr.Holds() ? "ok" : "broken");
+        mgr._joinsFailed, mgr._cannotCome, mgr._left, mgr._readies, mgr._wantsTaken, mgr._desk.Entries(),
+        mgr.Holds() ? "ok" : "broken");
     return true;
 }

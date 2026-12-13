@@ -216,6 +216,18 @@ void Grammar()
     Check(!ParseWant("elite a10-20 123 1 2 3 4 90 x", order).empty() &&
               !ParseWant("elite a10-20 123 1 2 3 4 90 1 2", order).empty(),
           "a non-number target or a word too many refused");
+    // WS3b: the planner's elite want, steps friends, guild, earshot; its needs read back as open any-role slots
+    WantOrder const elite = EliteWant(1488, 2, 25, 29, 1, 10.0f, 20.0f, 30.0f);
+    Request read;
+    Check(elite.kind == Kind::EliteQuest && elite.target == 1488 && elite.seconds == 0 && elite.map == 1 &&
+              elite.x == 10.0f && elite.needs == "123 a25-29,a25-29" && ParseNeeds(elite.needs, read) &&
+              read.slots.size() == 2 && read.slots[1].role == Role::Any && read.slots[1].minLevel == 25 &&
+              read.slots[1].maxLevel == 29 &&
+              read.steps == (StepBit(Step::Friends) | StepBit(Step::Guild) | StepBit(Step::Earshot)),
+          "the planner's elite want: two any-role slots in the band, friends to earshot, the family's deadline");
+    Check(EliteWant(7, 1, 0, 0, 0, 0.0f, 0.0f, 0.0f).needs == "123 a1-1" &&
+              EliteWant(7, 1, 30, 20, 0, 0.0f, 0.0f, 0.0f).needs == "123 a30-30",
+          "the elite band never starts below 1 nor ends below its start");
 }
 
 void Heap()

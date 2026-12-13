@@ -52,6 +52,11 @@ public:
         float y = 0.0f;
         float z = 0.0f;
         uint32 ends = 0;  // game time of its step's end
+        // WS3b: the step that offers it (a candidate's relation to the asker: friend, guildmate, within earshot) and an
+        // elite request's figures (Request::worth, workMinutes), which the kind's worth provider reads
+        AssemblyRules::Step step = AssemblyRules::Step::None;
+        float worth = 0.0f;
+        float workMinutes = 0.0f;
         // The step's open slots (role, level band; member 0): the candidate's own check reads them (WS12c)
         std::vector<AssemblyRules::Slot> open;
     };
@@ -76,6 +81,9 @@ public:
 
     // World thread: a lone random bot asks; empty on success, else why it was refused
     std::string Want(Player* asker, AssemblyRules::WantOrder const& order);
+    // Any thread (the asker's map thread, WS3b: its planner's EliteQuest goal): a want queued for the world thread's
+    // next pass, which calls Want if the bot is still online
+    void PushWant(uint32 guid, AssemblyRules::WantOrder const& order);
     // World thread, GroupPurposeMgr::EndPurpose: every end of a purpose (assembly's own failure comes back here too)
     void OnPurposeEnded(uint32 asker, AssemblyRules::EndReason reason, uint8 step);
     // Any thread (a candidate's map thread, groups and guilds WS12c): its answer to the asker's offer (a take or a
@@ -113,6 +121,8 @@ private:
     void Withdraw(uint32 asker);
     // The queued answers into their requests: a counted one has its asker looked at in this pass
     void TakeAnswers(uint32 now);
+    // The queued wants (PushWant), each Want's refusal its row
+    void TakeWants();
     // The step's new members join the asker's group (made with the first of them); a failed join loses the bot
     void Join(uint32 asker, std::vector<uint32> const& taken, uint32 now, AssemblyRules::Tuning const& tuning);
     // The queued members that cannot come or left (PushCannotCome, PushLeft)
@@ -170,6 +180,10 @@ private:
     std::vector<Gone> _gone;
     std::vector<Gone> _takingGone;
     std::atomic<bool> _goneQueued{false};
+    // The planners' wants (asker, order) since the world thread last took them (PushWant), under _answersLock too
+    std::vector<std::pair<uint32, AssemblyRules::WantOrder>> _wants;
+    std::atomic<bool> _wanted{false};
+    uint64 _wantsTaken = 0;
 };
 
 #endif

@@ -98,6 +98,7 @@ void Table()
     Check(Classify(GoalKind::Quest, false, false) == Use::Quest, "the quest goal stays");
     Check(Classify(GoalKind::Quest, true, false) == Use::Activity, "the class quest leaves");
     Check(Classify(GoalKind::None, false, false) == Use::Quest, "no goal chosen stays");
+    Check(Classify(GoalKind::EliteQuest, false, false) == Use::Quest, "the group's elite request stays (WS3b)");
     Check(Classify(GoalKind::Money, false, true) == Use::Interlude, "the run back after a death is an interlude");
     for (GoalKind const kind : {GoalKind::Errand, GoalKind::BuyBag, GoalKind::SickWait, GoalKind::Hearth})
         Check(Classify(kind, false, false) == Use::Interlude, "an interlude kind");

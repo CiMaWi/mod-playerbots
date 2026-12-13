@@ -22,6 +22,7 @@
 #include <utility>
 
 #include "AiObjectContext.h"
+#include "AssemblyConfig.h"
 #include "AssemblyMgr.h"
 #include "Awareness.h"
 #include "Bag.h"
@@ -79,6 +80,7 @@
 #include "QuestFieldExec.h"
 #include "QuestFields.h"
 #include "QuestGroupBoard.h"
+#include "QuestGroupConfig.h"
 #include "QuestGroupRules.h"
 #include "ReputationMgr.h"
 #include "RouteService.h"
@@ -131,6 +133,11 @@ static_assert(QUEST_COUNTERS == QUEST_OBJECTIVES_COUNT, "one counter per quest o
 static_assert(QUEST_ITEMS == QUEST_ITEM_OBJECTIVES_COUNT, "one held count per item objective");
 static_assert(Goals::PURPOSE_KIND_QUESTING == static_cast<std::uint8_t>(GroupPurposeRules::Kind::Questing),
               "the goal model's questing kind is GroupPurposeRules' (WS13a)");
+static_assert(Goals::PURPOSE_KIND_ELITE == static_cast<std::uint8_t>(GroupPurposeRules::Kind::EliteQuest) &&
+                  Goals::PURPOSE_KIND_ELITE < Goals::OFFER_KINDS,
+              "the goal model's elite kind is GroupPurposeRules' and has a provider slot (WS3b)");
+static_assert(Goals::PURPOSE_READY == static_cast<std::uint8_t>(GroupPurposeRules::State::Ready),
+              "the goal model's Ready is GroupPurposeRules' (WS3b)");
 
 std::atomic<uint64> snapshotsBuilt{0};
 std::atomic<uint64> pendingLost{0};  // jobs out longer than RESULT_KEEP_MS that left no result: failed
@@ -285,6 +292,17 @@ std::vector<Goals::JoinOffer> OffersOf(Planner::BotState const& state, Player* b
         offer.waitMinutes = note.ends > now ? static_cast<float>(note.ends - now) / MINUTE : 0.0f;
         for (AssemblyRules::Slot const& slot : note.open)
             offer.slots.push_back({static_cast<uint8>(slot.role), slot.minLevel, slot.maxLevel});
+        // WS3b: an elite request's figures and the candidate's own credit, the quest in its log or one it may take
+        offer.step = static_cast<uint8>(note.step);
+        offer.worth = note.worth;
+        offer.workMinutes = note.workMinutes;
+        if (note.kind == AssemblyRules::Kind::EliteQuest && note.target)
+            if (Quest const* quest = sObjectMgr->GetQuestTemplate(note.target))
+            {
+                QuestStatus const status = bot->GetQuestStatus(note.target);
+                offer.credit = status == QUEST_STATUS_INCOMPLETE ||
+                               (status == QUEST_STATUS_NONE && bot->CanTakeQuest(quest, false));
+            }
         offers.push_back(std::move(offer));
     }
     return offers;
@@ -901,6 +919,35 @@ bool StartGoal(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Goal
             join.deadline = note->ends + NewRpgDoJoinAction::JOIN_GRACE_SECONDS;
             SendAnswer(botAI, bot, note->asker, note->serial, true, way, goal.reason.c_str(),
                        goal.valuePerMinute * goal.minutes);
+            RpgStatus::Start(botAI, std::move(join), word);
+            return true;
+        }
+        case GoalApply::Executor::Ask:
+        {
+            // An elite quest's request (groups and guilds WS3b): the want goes to the world thread (AssemblyMgr::Want,
+            // which refuses what does not hold there), for the members the goal lacks, any role, from the party's
+            // level up by the quest groups' level gap; the meeting place is where the bot stands, the deadline the
+            // family's. The bot remembers the quest for assembly's memory, so the ask is not made again, and waits as
+            // its own asker (DO_JOIN) until its purpose assembles, then while it does
+            if (!goal.slots || !goal.target || !bot->IsAlive() || bot->GetMap()->Instanceable())
+                return false;
+            uint32 const now = static_cast<uint32>(GameTime::GetGameTime().count());
+            uint32 const low = goal.bandLevel ? goal.bandLevel : bot->GetLevel();
+            uint32 const high = std::min<uint32>(low + QuestGroupConfigStorage().LevelGap,
+                                                 sWorld->getIntConfig(CONFIG_MAX_PLAYER_LEVEL));
+            AssemblyRules::WantOrder order = AssemblyRules::EliteWant(
+                goal.target, goal.slots, static_cast<uint8>(std::min<uint32>(low, high)), static_cast<uint8>(high),
+                bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ());
+            order.worth = goal.valuePerMinute * goal.minutes;
+            order.workMinutes = goal.workMinutes;
+            uint32 const guid = bot->GetGUID().GetCounter();
+            AssemblyMgr::Instance().PushWant(guid, order);
+            botAI->planner.eliteAsked.emplace_back(goal.target, now + sPlayerbotAIConfig.Assembly.MemorySeconds);
+            NewRpgInfo::DoJoin join;
+            join.asker = guid;
+            join.asking = now + NewRpgDoJoinAction::ASK_GRACE_SECONDS;
+            join.deadline =
+                join.asking + sPlayerbotAIConfig.Assembly.DeadlineSeconds + NewRpgDoJoinAction::JOIN_GRACE_SECONDS;
             RpgStatus::Start(botAI, std::move(join), word);
             return true;
         }
@@ -2046,6 +2093,18 @@ Goals::Situation SituationOf(PlayerbotAI* botAI, Player* bot)
     situation.noDraw = TestConstraints::DrawHeld(botAI->testConstraints);
     if (!situation.offers.empty())
         situation.specRoles = SpecRoles(bot);
+    // Groups and guilds WS3b: the job copies the route's elite offers (Goals::CopyEliteOffers) but not the quests the
+    // bot asked for within assembly's memory; the expected wait for the members they lack
+    {
+        uint32 const now = static_cast<uint32>(GameTime::GetGameTime().count());
+        std::vector<std::pair<uint32, uint32>>& asked = botAI->planner.eliteAsked;
+        std::erase_if(asked, [now](std::pair<uint32, uint32> const& entry) { return entry.second <= now; });
+        for (std::pair<uint32, uint32> const& entry : asked)
+            situation.eliteAsked.push_back(entry.first);
+        std::sort(situation.eliteAsked.begin(), situation.eliteAsked.end());
+        situation.eliteLive = true;
+        situation.eliteFillMinutes = static_cast<float>(QuestGroupConfigStorage().EliteFillSeconds) / MINUTE;
+    }
     if (situation.governed)
         situation.knownClassQuestSpells = ClassQuestCompletion::KnownSpells(bot);
     // WQ34: as the log's accept reads it (a failed hand-in too): a held given-up quest gives no need
@@ -2389,6 +2448,8 @@ PlannerPool& Pool()
 
 void StartPlanner()
 {
+    // Groups and guilds WS3b: what joining an elite request is worth (before any planner job runs)
+    Goals::OfferWorths()[Goals::PURPOSE_KIND_ELITE] = &Goals::EliteJoinWorth;
     Pool().Start(sPlayerbotAIConfig.WorldTravel.PlannerThreads, RecordPerf);
     LOG_INFO("server.loading", "Planner pool started: {} worker thread(s)", Pool().Stats().threads);
 }

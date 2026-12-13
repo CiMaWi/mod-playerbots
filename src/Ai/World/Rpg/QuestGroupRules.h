@@ -145,12 +145,15 @@ inline Use Classify(Goals::GoalKind kind, bool classQuest, bool runningBack)
             return Use::Quest;
         case Goals::GoalKind::Quest:
             return classQuest ? Use::Activity : Use::Quest;
+        // WS3b: the group's own elite request (only its purpose's asker plans one, AsksElite); assembly adds to the
+        // group, so asking leaves nothing
+        case Goals::GoalKind::EliteQuest:
+            return Use::Quest;
         case Goals::GoalKind::Errand:
         case Goals::GoalKind::BuyBag:
         case Goals::GoalKind::SickWait:
         case Goals::GoalKind::Hearth:
             return Use::Interlude;
-        // EliteQuest (WS3a) too: another purpose with a party of its own, so it leaves the group's quest goal
         default:
             return Use::Activity;
     }

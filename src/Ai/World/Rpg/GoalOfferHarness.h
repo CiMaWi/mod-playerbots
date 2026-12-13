@@ -282,6 +282,104 @@ inline std::vector<Check> OfferChecks()
                                         [](Option const& option) { return option.kind == GoalKind::EliteQuest; }) == 1;
     Add(checks, "elite: an offer lacking two members is an EliteQuest option with 2 slots, work and fill minutes",
         eliteShaped && oneElite && std::string(KindWord(GoalKind::EliteQuest)) == "elite_quest", Summary(eliteRanked));
+
+    // WS3b: the option carries its request (the band's level, the work) to the executor; a test's noquest drops it
+    Add(
+        checks, "elite: the option carries the band's level and the work; noquest drops it",
+        eliteOption != eliteRanked.options.end() && eliteOption->bandLevel == 10 &&
+            std::fabs(eliteOption->workMinutes - 4.0f) < 1e-4f &&
+            [&]
+            {
+                Situation held = elite;
+                held.questsHeld = true;
+                Ranked const ranked = Rank(bot, held);
+                return !Has(ranked, GoalKind::EliteQuest) && droppedFor(ranked, "noquest");
+            }(),
+        Summary(eliteRanked));
+
+    // WS3b: who asks. A lone bot, or the asker of a questing group's purpose at Ready; never a member, a bot in a
+    // group without a purpose or one whose purpose assembles. The live copy takes the route's offers for such a bot,
+    // less the quests it asked for lately; the harness's own offers (eliteLive false) stay as given
+    Snapshot questMember = bot;
+    questMember.groupSize = 3;
+    questMember.purpose = true;
+    questMember.purposeKind = PURPOSE_KIND_QUESTING;
+    questMember.purposeState = PURPOSE_READY;
+    Snapshot groupAsker = questMember;
+    groupAsker.purposeAsked = true;
+    Snapshot assembling = groupAsker;
+    assembling.purposeKind = PURPOSE_KIND_ELITE;
+    assembling.purposeState = PURPOSE_ASSEMBLING;
+    Snapshot otherGroup = bot;
+    otherGroup.groupSize = 2;
+    RoutePlan offering;
+    offering.eliteOffers = {{ELITE_QUEST, 1.0f, 4.0f, 2, 10}, {ELITE_QUEST + 2, 1.0f, 4.0f, 1, 10}};
+    auto const copied = [&offering](Snapshot const& who, bool live, std::vector<std::uint32_t> asked)
+    {
+        Situation situation;
+        situation.eliteLive = live;
+        situation.eliteAsked = std::move(asked);
+        CopyEliteOffers(who, offering, situation);
+        std::vector<std::uint32_t> quests;
+        for (EliteOffer const& offer : situation.eliteOffers)
+            quests.push_back(offer.quest);
+        return quests;
+    };
+    bool const whoAsks = AsksElite(bot) && AsksElite(groupAsker) && !AsksElite(questMember) && !AsksElite(assembling) &&
+                         !AsksElite(otherGroup);
+    bool const copies = copied(bot, true, {}) == std::vector<std::uint32_t>{ELITE_QUEST, ELITE_QUEST + 2} &&
+                        copied(groupAsker, true, {ELITE_QUEST}) == std::vector<std::uint32_t>{ELITE_QUEST + 2} &&
+                        copied(questMember, true, {}).empty() && copied(bot, false, {}).empty();
+    Add(checks, "elite: a lone bot or a questing group's asker at Ready asks, no questMember; the asked are left out",
+        whoAsks && copies, "");
+
+    // WS3b, the worth provider (WS.32, WS.16): own credit is the quest's worth; a friend or guildmate is paid by its
+    // loyalty, a stranger within earshot by its generosity, a stranger farther off nothing; no figures, no worth
+    JoinOffer credit = OfferOf(1.0f, 0);
+    credit.kind = PURPOSE_KIND_ELITE;
+    credit.worth = 600.0f;
+    credit.workMinutes = 6.0f;
+    credit.step = static_cast<std::uint8_t>(AssemblyRules::Step::Zone);
+    JoinOffer stranger = credit;
+    credit.credit = true;
+    JoinOffer earshot = stranger;
+    earshot.step = static_cast<std::uint8_t>(AssemblyRules::Step::Earshot);
+    JoinOffer friendly = stranger;
+    friendly.step = static_cast<std::uint8_t>(AssemblyRules::Step::Friends);
+    JoinOffer guild = stranger;
+    guild.step = static_cast<std::uint8_t>(AssemblyRules::Step::Guild);
+    JoinOffer restarted = credit;
+    restarted.worth = 0.0f;
+    Snapshot loyal = bot;
+    loyal.traits = TraitRules::BotTraits{};
+    loyal.traits->Values[TraitRules::Index(TraitRules::Trait::Loyalty)] = TraitRules::MAX_VALUE;
+    loyal.traits->Values[TraitRules::Index(TraitRules::Trait::Generosity)] = -TraitRules::MAX_VALUE;
+    Snapshot generous = bot;
+    generous.traits = TraitRules::BotTraits{};
+    generous.traits->Values[TraitRules::Index(TraitRules::Trait::Loyalty)] = -TraitRules::MAX_VALUE;
+    generous.traits->Values[TraitRules::Index(TraitRules::Trait::Generosity)] = TraitRules::MAX_VALUE;
+    bool const paid = EliteJoinWorth(credit, loyal) == 600.0f && EliteJoinWorth(credit, generous) == 600.0f &&
+                      EliteJoinWorth(stranger, generous) == 0.0f && EliteJoinWorth(restarted, bot) == 0.0f &&
+                      EliteJoinWorth(friendly, loyal) == 600.0f && EliteJoinWorth(guild, loyal) == 600.0f &&
+                      EliteJoinWorth(friendly, generous) == 0.0f && EliteJoinWorth(earshot, generous) == 600.0f &&
+                      EliteJoinWorth(earshot, loyal) == 0.0f &&
+                      std::fabs(EliteJoinWorth(earshot, bot) - 300.0f) < 1e-3f;
+    Add(checks, "elite: credit pays the quest, a friend or guildmate by loyalty, earshot by generosity, else nothing",
+        paid, "");
+
+    // The registered provider prices the Join: its minutes the way, the wait and the help's work; a stranger beyond
+    // earshot declines (no_value), one that holds the quest takes it
+    OfferWorth& eliteProvider = OfferWorths()[PURPOSE_KIND_ELITE];
+    OfferWorth const keptElite = eliteProvider;
+    eliteProvider = EliteJoinWorth;
+    Ranked const takes = Rank(bot, OfferSituation({credit}, false));
+    Ranked const declines = Rank(bot, OfferSituation({stranger}, false));
+    eliteProvider = keptElite;
+    Option const* const helped = Find(takes, GoalKind::Join, OFFER_ASKER);
+    Add(checks, "elite: the provider prices the Join over the way, the wait and the work; beyond earshot no_value",
+        helped && std::fabs(helped->minutes - 8.0f) < 1e-3f && AnswerOf(takes).empty() &&
+            !Has(declines, GoalKind::Join) && AnswerOf(declines) == "no_value",
+        Summary(takes) + " | " + Summary(declines));
     return checks;
 }
 }  // namespace GoalHarness
