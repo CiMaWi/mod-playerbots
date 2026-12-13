@@ -205,6 +205,7 @@ private:
         std::array<float, 3> searchedFrom{};
         bool byTrip{false};  // the region's way is far round (GoTo::ApproachBound): a trip to the target first
         ObjectGuid tripped;  // the object whose trip has arrived: no second one (StandRules::TripFirst)
+        ObjectGuid awaited;  // no way to it yet: the status's trip under way leads there (GoTo::AwaitsTrip)
     };
     std::unique_ptr<GoToWalk> goTo;
     std::unique_ptr<GoToWalk> approachWalk;  // apart from goTo: a status walks to its place and approaches in turn

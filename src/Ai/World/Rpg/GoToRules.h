@@ -174,6 +174,16 @@ inline bool RepickStand(bool sameObject, float pickedReach, float reach, float o
     return !sameObject || pickedReach != reach || objectMovedYards > reach;
 }
 
+// An approach whose region search found no way while the status's own trip is under way to the target (pathing PA188:
+// an object behind a static portal, before the bot has crossed it) answers Going, and asks its search again when that
+// trip is over; the search's answer then stands. Under way: held by this status, the bot not yet at its end. To the
+// target: it ends within LOCAL_RANGE_YARDS of it across the floor (a portal's far side holds several floors)
+inline bool AwaitsTrip(bool heldByStatus, bool sameMap, float botToEndYards, float endToTargetYards)
+{
+    return heldByStatus && sameMap && botToEndYards > ARRIVED_YARDS + ARRIVED_DRIFT_YARDS &&
+           endToTargetYards <= LOCAL_RANGE_YARDS;
+}
+
 // Whether a failed end writes its marks (WT64i): the Stuck row and the place refused for a while (step 2). A quiet
 // order (an errand's sight step: a step toward an object out of sight, whose failure its caller passes over) writes
 // neither, so that its failure refuses no other work at that place

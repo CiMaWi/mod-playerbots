@@ -17,6 +17,7 @@
 #include "GoToRules.h"
 #include "GridNotifiers.h"
 #include "GridNotifiersImpl.h"
+#include "HeldTrip.h"
 #include "Log.h"
 #include "Map.h"
 #include "MeshMoveRules.h"
@@ -291,6 +292,19 @@ GoTo::Answer NewRpgBaseAction::Approach(ObjectGuid guid, float distance, bool en
     if (!object || !object->IsInWorld() || object->GetMapId() != bot->GetMapId())
         return ::GoTo::Answer::Failed;
     FreshWalk(walk);
+    // The status's own trip under way to the target (pathing PA188, GoTo::AwaitsTrip)
+    auto const awaitsTrip = [&]
+    {
+        BotTravel& travel = botAI->GetTravel();
+        HeldTrip const* const held = travel.Trip();
+        return held &&
+               ::GoTo::AwaitsTrip(travel.TripHolder() == walk.status, held->dest.GetMapId() == object->GetMapId(),
+                                  bot->GetExactDist(held->dest), held->dest.GetExactDist2d(object));
+    };
+    // An approach waiting for that trip asks no search until it is over
+    if (walk.awaited == guid && awaitsTrip())
+        return ::GoTo::Answer::Going;
+    walk.awaited = ObjectGuid();
     // The region (pathing PA.40, StandRules.h), searched once per object and reach (GoTo::RepickStand) from where the
     // bot stands: the walk's own ring between the least and the greatest distance, the target's floor, apart from the
     // bots standing or headed there, on whichever side of the target the bot's way brings it (questing QU.16). The
@@ -332,17 +346,18 @@ GoTo::Answer NewRpgBaseAction::Approach(ObjectGuid guid, float distance, bool en
         // The row: the end's side of the target, near (within 90 degrees of where the bot came from along its way:
         // StandRules::CameFrom, SideWord) or far (round the target), and how it was found (ok, wide: in the whole
         // region, crowded: asked again without the occupants, nearest: the region's nearest point; out_of_sight: no end
-        // asked sees the target, the first is taken), or none: unreachable (no way to the region, or none within
-        // GoTo::ApproachBound after the approach's own trip) or trip (none within it yet: the approach goes by a trip
-        // first, not a failure); value the end's yards across
+        // asked sees the target, the first is taken), or none: on_trip (the status's trip under way leads to the
+        // target), unreachable (no way to the region, or none within GoTo::ApproachBound after the approach's own trip)
+        // or trip (none within it yet: the approach goes by a trip first, not a failure); value the end's yards across
         // from the target, then the ring and the end's bearing from the target in degrees (the spread is read from the
         // rows)
         float const dx = region.end[0] - target.x;
         float const dy = region.end[1] - target.y;
         float const bearing = StandRules::Bearing(target, region.end[0], region.end[1]);
         bool const trip = StandRules::TripFirst(found, region.tooLong, walk.tripped == guid);
+        bool const awaits = !found && !trip && awaitsTrip();
         char const* side = "none";
-        char const* how = trip ? "trip" : "unreachable";
+        char const* how = trip ? "trip" : (awaits ? "on_trip" : "unreachable");
         if (found)
         {
             std::vector<std::array<float, 3>> way;
@@ -372,6 +387,12 @@ GoTo::Answer NewRpgBaseAction::Approach(ObjectGuid guid, float distance, bool en
             walk.anchor = WorldPosition(object);
             walk.reach = distance;
             walk.avoided = avoid.size();
+            return ::GoTo::Answer::Going;
+        }
+        if (awaits)
+        {
+            walk.awaited = guid;
+            walk.object = ObjectGuid();
             return ::GoTo::Answer::Going;
         }
         if (!found)

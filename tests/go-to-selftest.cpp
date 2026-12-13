@@ -213,6 +213,19 @@ void Approaches(DecideFn decide, CarriedFn carried, Counts& c)
 }
 
 // A roam sample (WT64g): carried and ending at the sample, else dropped and the next drawn (ROAM_SAMPLES as before)
+// Pathing PA188: an approach with no way to its target waits for the status's own trip that leads there, and fails
+// once that trip has ended elsewhere (the rows of the two lab13 QuestFails: a trip through a portal, the object 57 yd
+// across from its end)
+void Awaits(Counts& c)
+{
+    float const far = GoTo::ARRIVED_YARDS + 80.0f;
+    c.Check(GoTo::AwaitsTrip(true, true, far, 57.0f), "await: the status's trip under way to the target: going");
+    c.Check(!GoTo::AwaitsTrip(false, true, far, 57.0f), "await: the trip ended short, none held: failed");
+    c.Check(!GoTo::AwaitsTrip(true, true, GoTo::ARRIVED_YARDS, 57.0f), "await: the trip at its end: failed");
+    c.Check(!GoTo::AwaitsTrip(true, true, far, GoTo::LOCAL_RANGE_YARDS + 1.0f), "await: a trip elsewhere: failed");
+    c.Check(!GoTo::AwaitsTrip(true, false, far, 57.0f), "await: a trip to another map: failed");
+}
+
 void Roams(RoamFn roam, Counts& c)
 {
     c.Check(roam(NORMAL, 3.0f, 0.5f), "roam: a carried sample is ordered");
@@ -1036,6 +1049,7 @@ int main()
     Counts counts;
     Suite(Real, GoTo::Carried, counts);
     Approaches(Real, GoTo::Carried, counts);
+    Awaits(counts);
     Roams(GoTo::RoamCarried, counts);
     Legs(GoTo::LegCarried, counts);
     Bounds(counts);
