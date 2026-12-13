@@ -44,6 +44,7 @@
 #include "QuestFailRecord.h"
 #include "Random.h"
 #include "RpgNavMeshSnap.h"
+#include "Steering.h"
 #include "TestConstraints.h"
 #include "Timer.h"
 #include "TravelMgr.h"
@@ -136,6 +137,17 @@ bool NewRpgStatusUpdateAction::Execute(Event /*event*/)
     // A bot aboard a vessel with no trip gets off at its next stop (PA39b): the status waits while it does
     if (NewRpgInternal::VesselLeaveStep(botAI, bot))
         return true;
+    // Awareness AS18c (AS.33, INTERFACE.md §19.7): the walk found no way round a creature (Steering::TakeBlocked) and
+    // no walk of its own takes it: a trip takes it in its leg, a quest status and the gather walk in their actions.
+    // Every other status's walk (an errand's or a visit's walk, a grind's approach, a camp, a wander) ends the status
+    // with the danger outcome; this action runs ahead of the statuses' own each tick
+    if (status != RPG_IDLE && status != RPG_DO_QUEST && status != RPG_DO_GATHER && !bot->IsInCombat() &&
+        !botAI->GetTravel().Trip() && Steering::TakeBlocked(botAI))
+    {
+        Awareness::RaiseWalkDanger(botAI);
+        RpgStatus::End(botAI, StatusEnd::Outcome::Danger, {.word = "way_blocked"});
+        return true;
+    }
     switch (status)
     {
         case RPG_IDLE:

@@ -24,8 +24,10 @@
 #include "CellImpl.h"
 #include "Chat.h"
 #include "Creature.h"
+#include "EngineRules.h"
 #include "EventLog.h"
 #include "EventWanted.h"
+#include "GameTime.h"
 #include "GridNotifiers.h"
 #include "LastMovementValue.h"
 #include "Log.h"
@@ -726,11 +728,16 @@ std::size_t MetOf(Store const& store, SteeringRules::AttentionList const& attent
 }
 
 // What the awareness picture says of a creature (AS.51): whether the bot takes it (a unit the picture lacks is
-// unknown) and whether it wanders or walks a path
+// unknown) and whether it wanders or walks a path. A creature the combat engine dropped is left while its mark lasts
+// (AS18c fix round 2): the attack door refuses it, so the walk waits for it or raises danger instead of answering
+// "attack" at every look
 void Judge(PlayerbotAI* botAI, SteeringRules::Met& met)
 {
     AwarenessRules::TargetAnswer const answer = Awareness::JudgeTarget(botAI, met.unit.id);
-    met.judged = answer.take                                              ? SteeringRules::Judged::Take
+    EngineRules::DropMarks const& dropped = botAI->EngineDropMarks();
+    bool const refused =
+        !dropped.Empty() && dropped.Holds(met.unit.id, static_cast<std::uint64_t>(GameTime::GetGameTimeMS().count()));
+    met.judged = answer.take && !refused                                  ? SteeringRules::Judged::Take
                  : answer.reason == AwarenessRules::TargetReason::Unknown ? SteeringRules::Judged::Unknown
                                                                           : SteeringRules::Judged::Leave;
     AwarenessRules::Picture const& picture = Awareness::Look(botAI);
@@ -866,8 +873,12 @@ void AttackWalk(PlayerbotAI* botAI, Player* bot, Store& store, SteeringRules::Wa
     if (attacked && mounted && !bot->IsMounted())
         attacked = botAI->DoSpecificAction("new rpg attack quest target", Event(), true);
     store.walkAttack = 0;
-    if (attacked)
-        ++store.walkAttacks;
+    if (!attacked)
+        return;
+    ++store.walkAttacks;
+    // The hand-over's row (fix round 2): the attack door took the creature, the fight is the combat engine's now
+    Unit const* unit = botAI->GetUnit(ObjectGuid(out.lead));
+    WalkRow(bot, "engaged", SteeringRules::WordOf(why), unit ? bot->GetExactDist2d(unit) : 0.0f, out.lead);
 }
 
 // The bot's one answer (AS18b, AS18c; §19.7). Round: the walk source's entry at the point ahead, the way kept. Wait: a

@@ -1292,6 +1292,33 @@ bool NewRpgAttackQuestTargetAction::Execute(Event /*event*/)
     if (bot->IsFriendlyTo(target) || !bot->IsValidAttackTarget(target))
         return false;
 
+    // Awareness AS18c: the attack door's first test that refuses the target (the same order as Attack); empty: none
+    auto const refusal = [this, target]() -> char const*
+    {
+        CombatTarget::Cause const cause = CombatTarget::InvalidCause(botAI, target);
+        if (bot->HasUnitState(UNIT_STATE_IN_FLIGHT))
+            return "flight";
+        if (cause)
+            return cause.Word();
+        if (!bot->IsWithinLOSInMap(target))
+            return "sight";
+        if (botAI->IsInVehicle() && !botAI->IsInVehicle(false, false, true))
+            return "vehicle";
+        if (AlreadyAttacking(target, AI_VALUE(Unit*, "current target"), ShouldMelee(target)))
+            return "already";
+        return "";
+    };
+    // The walk's attack (fix round) asks the door first: one it refuses (no line of sight over a rise, a target the
+    // engine dropped) leaves the walk as it was, with no selection, halt or dismount (a halt at every look stopped the
+    // walk until its trip gave the leg up, `no_walk`); the walk asks again at its next look
+    if (Steering::AttackOnWay(botAI))
+        if (char const* why = refusal(); *why)
+        {
+            LOG_DEBUG("playerbots", "[New RPG] {} attack quest target {} ({}): refused {}", bot->GetName(),
+                      target->GetName(), target->GetGUID().ToString(), why);
+            return false;
+        }
+
     bot->SetSelection(target->GetGUID());
     context->GetValue<Unit*>("current target")->Set(target);
 
@@ -1315,24 +1342,11 @@ bool NewRpgAttackQuestTargetAction::Execute(Event /*event*/)
     }
 
     bool result = Attack(target);
-    // Awareness AS18c: a refused attack names the door's first test that refused it (the same order as Attack)
+    // Awareness AS18c: a refused attack names the door's first test that refused it
     char const* why = "";
     if (!result)
-    {
-        CombatTarget::Cause const cause = CombatTarget::InvalidCause(botAI, target);
-        if (bot->HasUnitState(UNIT_STATE_IN_FLIGHT))
-            why = "flight";
-        else if (cause)
-            why = cause.Word();
-        else if (!bot->IsWithinLOSInMap(target))
-            why = "sight";
-        else if (botAI->IsInVehicle() && !botAI->IsInVehicle(false, false, true))
-            why = "vehicle";
-        else if (AlreadyAttacking(target, AI_VALUE(Unit*, "current target"), ShouldMelee(target)))
-            why = "already";
-        else
+        if (why = refusal(); !*why)
             why = "other";
-    }
     LOG_DEBUG("playerbots", "[New RPG] {} attack quest target {} ({}): {}{}{}", bot->GetName(), target->GetName(),
               target->GetGUID().ToString(), result ? "engaged" : "refused", result ? "" : " ", why);
     return result;
