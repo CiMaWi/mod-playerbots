@@ -103,6 +103,10 @@ public:
     // The same rule on a view the caller holds (WS11b: the crowding pass takes the view once for every bot). The bot's
     // group is read: the bot's own thread, or the world thread while no map update runs
     static std::optional<ViewEntry> PurposeIn(View const& view, Player const* bot);
+    // Any thread, O(1) (WS13b, WS.33): whether the bot's group keeps it from its errands (NQ.15): every group but one
+    // whose purpose lets its members play free (a Questing group: its member runs its errand and the group waits for
+    // it); false for a lone bot. The bot's group is read: the bot's own thread
+    bool HoldsErrands(Player const* bot) const;
     // Any thread, O(1): counts the published views; a reader that keeps what it read with this number reads again
     // only when it changed
     uint32 Generation() const { return _generation.load(std::memory_order_acquire); }

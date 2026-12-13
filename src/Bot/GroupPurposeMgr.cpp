@@ -365,6 +365,14 @@ std::optional<GroupPurposeMgr::ViewEntry> GroupPurposeMgr::PurposeOf(Player cons
     return PurposeIn(*CurrentView(), bot);
 }
 
+bool GroupPurposeMgr::HoldsErrands(Player const* bot) const
+{
+    if (!bot->GetGroup())
+        return false;
+    std::optional<ViewEntry> const purpose = PurposeOf(bot);
+    return !purpose || !GroupPurposeRules::MembersPlayFree(purpose->kind);
+}
+
 std::optional<GroupPurposeMgr::ViewEntry> GroupPurposeMgr::PurposeIn(View const& view, Player const* bot)
 {
     if (Group const* group = bot->GetGroup())

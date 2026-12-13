@@ -223,9 +223,12 @@ bool EnderStallTries(Player* bot, NewRpgInfo::DoQuest const& data)
 }
 
 // questing WQ19a: whether the need an order picked last is still open in the log (its quest incomplete, its objective's
-// count not met)
+// count not met); groups-guilds WS13b: a help need's pick while the order still counts it open (no log holds it)
 bool PickOpen(Player* bot, NewRpgInfo::DoQuest const& data)
 {
+    if (data.order &&
+        Planner::QuestFieldExec::HelpOpen(data.order->open, data.questId, Planner::QuestExec::ObjectiveOf(data.place)))
+        return true;
     auto const it = bot->getQuestStatusMap().find(data.questId);
     return data.quest && it != bot->getQuestStatusMap().end() &&
            bot->GetQuestStatus(data.questId) == QUEST_STATUS_INCOMPLETE &&
@@ -1191,7 +1194,7 @@ void NewRpgDoQuestAction::StandRefusal(NewRpgInfo::DoQuest& data)
         return;
     Trace(bot, "need_closed", Field::NO_STAND, static_cast<float>(open[need].refusals), questId,
           {{"objective", static_cast<float>(open[need].objective)}, {"left", static_cast<float>(open[need].left)}});
-    if (report)
+    if (report && !open[need].help)  // groups-guilds WS13b: a help need's quest is in no log, so none is given up
         QuestGiveUp::Noted(botAI, data, Field::NO_STAND);
 }
 

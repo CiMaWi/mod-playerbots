@@ -2173,6 +2173,74 @@ void Bounds()
 }
 }  // namespace
 
+// Groups-guilds WS13b: a help order (another member's needs at the group's stop) is counted open, so it does not end
+// done at its first tick; it ends by its quiet or its stay. Its needs are no quest of the log: no recount, no ready
+// quest, and a newer share of the stop closes the help needs it no longer expects
+void HelpOrders()
+{
+    constexpr std::uint32_t QUEST_H = 7;
+    constexpr std::uint32_t QUEST_OWN = 8;
+    QuestOrder order;
+    order.word = QuestOrderWord::Field;
+    order.end = QuestOrderEnd::Done;
+    order.mapId = MAP_A;
+    order.x = -8779.0f;
+    order.y = -173.0f;
+    order.cell = FieldCellKeyAt(MAP_A, order.x, order.y);
+    order.expected = {{QUEST_H, 0, 0, 0b10}};
+    order.walkMinutes = 1.0f;
+    order.minutes = 5.0f;
+    QuestOrder mixed = order;
+    mixed.expected.push_back({QUEST_OWN, 0, 2, 0});
+    QuestOrder handIn = order;
+    handIn.expected = {{QUEST_H, HAND_IN, 0, 0b10}};
+    Check(X::HelpOnly(order) && !X::HelpOnly(mixed) && !X::HelpOnly(handIn) && !X::HelpOnly(QuestOrder{}),
+          "help: an order of another member's needs alone is help only; one with an own credit, a hand-in or no need "
+          "is not (mutant: members ignored)");
+    auto const helps = [](std::uint32_t, std::uint32_t) { return true; };
+    {
+        QuestOrderRun run;
+        run.order = order;
+        run.startedAt = run.lastCount = X::Stamp(1000);
+        X::OpenHelps(run.open, run.order, helps);
+        X::OpenHelps(run.open, run.order, helps);
+        bool const opened = run.open.size() == 1 && run.open[0].help && run.open[0].left == 1 &&
+                            X::ExpectedOpen(order, run.open) && !X::End(run, 1000, false);
+        run.arrivedAt = X::Stamp(2000);
+        Check(opened && !X::End(run, 2000 + X::LOOK_MS - 1, false) &&
+                  X::End(run, 2000 + X::LOOK_MS, false) == QuestOrderEnd::Dry,
+              "help: a help need is open once (left 1), so the order is not done at its first tick and ends dry by "
+              "its quiet at the place (mutant: OpenHelps opens nothing, the order ends done at once)");
+        auto const always = [](std::uint32_t) { return true; };
+        Check(!X::CountAgain(run.open, always, always) && X::TurnedReady(run.open, always).empty(),
+              "help: a help need's quest is in no log: the tick does not count again for it and names no ready "
+              "quest (mutant: help needs counted as worked)");
+        Check(X::HelpOpen(run.open, QUEST_H, 0) && !X::HelpOpen(run.open, QUEST_H, 1) &&
+                  !X::HelpOpen(run.open, QUEST_OWN, 0),
+              "help: the held pick of a help need stays open by the order's count (mutant: PickOpen asks the log)");
+        run.order = mixed;
+        run.order.expected.erase(run.order.expected.begin());
+        X::KeepHelps(run.open, run.order);
+        bool const closed = run.open[0].left == 0 && !X::HelpOpen(run.open, QUEST_H, 0);
+        run.order = order;
+        X::KeepHelps(run.open, run.order);
+        Check(closed && run.open[0].left == 1 && run.open.size() == 1,
+              "help: a newer share of the stop that no longer expects the help need closes it in place, and opens it "
+              "again when it is expected again (mutant: KeepHelps keeps every help need)");
+    }
+    {
+        std::vector<QuestOrderOpen> logged = {{QUEST_H, 0, 3}};
+        X::OpenHelps(logged, order, helps);
+        std::vector<QuestOrderOpen> none;
+        X::OpenHelps(none, order, [](std::uint32_t, std::uint32_t) { return false; });
+        std::vector<QuestOrderOpen> mine;
+        X::OpenHelps(mine, mixed, helps);
+        Check(logged.size() == 1 && !logged[0].help && none.empty() && mine.size() == 1 && mine[0].quest == QUEST_H,
+              "help: no help need where the log holds the objective open itself, none the bot cannot help with, and "
+              "an own need is never a help need (mutant: help needs added beside the log's)");
+    }
+}
+
 // WQ18b: an order of takes only (the pickup at a hub), the end that names the bags, the order's own end at the
 // status door
 void SwitchRules()
@@ -4081,6 +4149,7 @@ int main(int argc, char** argv)
     PickByWorth();
     SeenEmpty(seed);
     ExploreTriggers();
+    HelpOrders();
     std::printf("%d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

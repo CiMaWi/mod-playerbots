@@ -76,6 +76,7 @@
 #include "Playerbots.h"
 #include "ProfessionConfig.h"
 #include "QuestFailRecord.h"
+#include "QuestFieldExec.h"
 #include "QuestFields.h"
 #include "QuestGroupBoard.h"
 #include "ReputationMgr.h"
@@ -1455,6 +1456,16 @@ void TakeGoals(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Resu
     // A route goal's running order (questing WQ18b): its executor learns whether the new route replaces it
     // (RefreshRoute). If so, its next tick ends the order as replaced and the new route's first order follows; the
     // goal's row is written again for the new route, once, after the switch (part 3; questing-3 QT13)
+    // Groups-guilds WS13b: a running order of help alone (another member's needs) that the new plan does not begin
+    // with is replaced, not held to its stay's end: it serves no quest of the bot's own, so the group's newer share
+    // (its stop moved, its member's credits came) is followed at once
+    if (goals.route.running && goals.route.held && !goals.route.farOrder &&
+        QuestFieldExec::HelpOnly(*goals.route.running))
+    {
+        goals.route.replaced = true;
+        goals.route.held = false;
+        goals.route.heldAt = 0;
+    }
     bool const replaced = GoalApply::OrderReplaced(goals);
     std::uint32_t const changesAtPlan = goals.slot.Changes();
     if (goals.route.running)
