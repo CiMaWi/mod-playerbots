@@ -80,7 +80,7 @@ struct FinderFacts
     std::uint32_t groupId = 0;
 };
 
-// The entrance trigger's outside position and where it leads
+// The entrance trigger's outside position and where it leads: the teleport's map and arrival point
 struct TriggerFacts
 {
     bool found = false;  // both the trigger and its teleport exist
@@ -89,6 +89,9 @@ struct TriggerFacts
     float y = 0.0f;
     float z = 0.0f;
     std::uint32_t targetMapId = 0;
+    float targetX = 0.0f;
+    float targetY = 0.0f;
+    float targetZ = 0.0f;
 };
 
 enum class RowRefusal : std::uint8_t
@@ -174,6 +177,10 @@ struct Entry
     float x = 0.0f;
     float y = 0.0f;
     float z = 0.0f;
+    // The entrance teleport's arrival point on mapId (dungeons WD6a: the end of a member's trip in)
+    float insideX = 0.0f;
+    float insideY = 0.0f;
+    float insideZ = 0.0f;
     std::array<Provisions, TEAMS> provisions{};
 
     Reach ReachOf(Team team) const
@@ -196,6 +203,9 @@ inline Entry EntryOf(Row const& row, FinderFacts const& finder, TriggerFacts con
     entry.x = trigger.x;
     entry.y = trigger.y;
     entry.z = trigger.z;
+    entry.insideX = trigger.targetX;
+    entry.insideY = trigger.targetY;
+    entry.insideZ = trigger.targetZ;
     return entry;
 }
 

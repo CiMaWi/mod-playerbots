@@ -43,7 +43,8 @@ public:
         float x = 0.0f;
         float y = 0.0f;
         float z = 0.0f;
-        uint8 step = 0;  // assembly's current step (WS12e: city sends the asker to a capital)
+        uint8 step = 0;     // assembly's current step (WS12e: city sends the asker to a capital)
+        uint32 target = 0;  // the kind's target (a dungeon's catalogue id, dungeons WD6a), 0 for none
     };
     struct View
     {
@@ -108,6 +109,11 @@ public:
     // The same rule on a view the caller holds (WS11b: the crowding pass takes the view once for every bot). The bot's
     // group is read: the bot's own thread, or the world thread while no map update runs
     static std::optional<ViewEntry> PurposeIn(View const& view, Player const* bot);
+    // Any thread (dungeons WD6a): the purpose's dungeon map, from its target's catalogue entry; 0 when it names none
+    static uint32 DungeonMapOf(ViewEntry const& purpose);
+    // The bot's own thread (dungeons WD6a, GroupPurposeRules::GoesIn): the bot is a member of a set-out dungeon party
+    // and not on the dungeon's map yet
+    static bool GoesIn(ViewEntry const& purpose, Player const* bot);
     // Any thread, O(1): counts the published views; a reader that keeps what it read with this number reads again
     // only when it changed
     uint32 Generation() const { return _generation.load(std::memory_order_acquire); }
@@ -123,7 +129,8 @@ public:
     // its deadline
     void QueueRunEnd(uint32 group, bool done);
 
-    // playerbots group list | purpose <bot> <kind> <map> <x> <y> <z> [<seconds>] | purpose end <bot> | check <bot> ..
+    // playerbots group list | purpose <bot> <kind> <map> <x> <y> <z> [<seconds> [<target>]] | purpose end <bot> |
+    // check <bot> ..
     static bool HandleListCommand(ChatHandler* handler, char const* args);
     static bool HandlePurposeCommand(ChatHandler* handler, char const* args);
     static bool HandlePurposeEndCommand(ChatHandler* handler, char const* args);
@@ -163,6 +170,8 @@ private:
     bool EndPurpose(uint32 asker, GroupPurposeRules::EndReason reason, uint8 step, bool release);
     void EndHeldRuns(uint32 now);
     void SetOutParties(uint32 now);
+    void NoteEntries(uint32 now);
+    static std::vector<Player*> BotMembers(GroupPurposeRules::Purpose const& purpose);
     static bool AnyBotInDungeon(uint32 group);
     static void Release(uint32 group);
     static void RebuildMembers(uint32 group);
@@ -180,6 +189,9 @@ private:
     // Dungeons WD5f: when a waiting party's provisions wait began (game seconds), by asker; set at the first pass that
     // sees it waiting (a restart starts the wait again), dropped at its set-out and by EndPurpose
     std::unordered_map<uint32, uint32> _setOutWaits;
+    // Dungeons WD6a: what NoteEntries saw of each set-out party's members (by asker, then member); EndPurpose drops an
+    // asker's entry, a restart starts empty
+    std::unordered_map<uint32, std::unordered_map<uint32, GroupPurposeRules::EntrySeen>> _entries;
     bool _inDrain = false;
     uint32 _passElapsed = 0;
     bool _checkGroups = true;

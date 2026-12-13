@@ -224,6 +224,7 @@ void GroupPurposeMgr::Update(uint32 diff)
 
     EndHeldRuns(Now());
     SetOutParties(Now());
+    NoteEntries(Now());
     for (uint32 const asker : _book.Due(Now()))
         EndPurpose(asker, EndReason::Deadline, 0, true);
 }
@@ -421,6 +422,20 @@ std::optional<GroupPurposeMgr::ViewEntry> GroupPurposeMgr::PurposeIn(View const&
     return std::nullopt;
 }
 
+uint32 GroupPurposeMgr::DungeonMapOf(ViewEntry const& purpose)
+{
+    if (purpose.kind != Kind::Dungeon || !purpose.target)
+        return 0;
+    std::shared_ptr<DungeonCatalog::Catalogue const> const catalogue = DungeonCatalog::Current();
+    DungeonCatalog::Entry const* entry = catalogue ? catalogue->Find(purpose.target) : nullptr;
+    return entry ? entry->mapId : 0;
+}
+
+bool GroupPurposeMgr::GoesIn(ViewEntry const& purpose, Player const* bot)
+{
+    return GroupPurposeRules::GoesIn(purpose.kind, purpose.state, purpose.step, DungeonMapOf(purpose), bot->GetMapId());
+}
+
 void GroupPurposeMgr::QueueJoin(uint32 group, uint32 member, bool leader)
 {
     Push({leader ? HookKind::JoinLeader : HookKind::Join, group, member});
@@ -543,8 +558,9 @@ void GroupPurposeMgr::Publish()
     auto view = std::make_shared<View>();
     for (Purpose const* purpose : _book.All())
     {
-        ViewEntry const entry{purpose->asker, purpose->group, purpose->kind, purpose->state, purpose->deadline,
-                              purpose->map,   purpose->x,     purpose->y,    purpose->z,     purpose->step};
+        ViewEntry const entry{purpose->asker,    purpose->group, purpose->kind,  purpose->state,
+                              purpose->deadline, purpose->map,   purpose->x,     purpose->y,
+                              purpose->z,        purpose->step,  purpose->target};
         view->byAsker.emplace(purpose->asker, entry);
         if (purpose->kind == GroupPurposeRules::Kind::Dungeon)
             ++view->dungeons;
@@ -580,6 +596,7 @@ bool GroupPurposeMgr::EndPurpose(uint32 asker, EndReason reason, uint8 step, boo
         return false;
     _heldEnds.erase(asker);
     _setOutWaits.erase(asker);
+    _entries.erase(asker);
 
     PlayerbotsDatabasePreparedStatement* stmt = PlayerbotsDatabase.GetPreparedStatement(PLAYERBOTS_DEL_GROUP_PURPOSE);
     stmt->SetData(0, asker);
@@ -647,15 +664,7 @@ void GroupPurposeMgr::SetOutParties(uint32 now)
     for (uint32 const asker : waiting)
     {
         Purpose const* purpose = _book.ByAsker(asker);
-        std::vector<Player*> members;
-        if (Group* group = purpose->group ? sGroupMgr->GetGroupByGUID(purpose->group) : nullptr)
-        {
-            for (Group::MemberSlot const& slot : group->GetMemberSlots())
-                if (Player* member = ObjectAccessor::FindConnectedPlayer(slot.guid); IsBot(member))
-                    members.push_back(member);
-        }
-        else if (Player* alone = ObjectAccessor::FindConnectedPlayer(PlayerGuid(asker)); IsBot(alone))
-            members.push_back(alone);
+        std::vector<Player*> const members = BotMembers(*purpose);
         if (members.empty())
             continue;
 
@@ -688,6 +697,57 @@ void GroupPurposeMgr::SetOutParties(uint32 now)
                  "Group purpose: the dungeon party of {} (group {}) sets out, {} of {} provisioned, {} s waited ({})",
                  NameOf(asker), purpose->group, provisioned, members.size(), waited, why);
     }
+}
+
+// World thread, once a second (dungeons WD6a, WD.21): each online bot member of a set-out dungeon party writes its
+// `enter walk` row once it stands on the dungeon's map after it was seen off it (GroupPurposeRules::LookAtEntry), with
+// the whole minutes since the party's Ready. One row per member and purpose, whatever its status did on the way (a
+// reset at the portal's far teleport included); a member between maps is looked at in a later pass. Walks the set-out
+// parties with a catalogue target only
+void GroupPurposeMgr::NoteEntries(uint32 now)
+{
+    std::vector<uint32> const out = _book.SetOutDungeons();
+    if (out.empty())
+        return;
+    std::shared_ptr<DungeonCatalog::Catalogue const> const catalogue = DungeonCatalog::Current();
+    if (!catalogue)
+        return;
+
+    uint32 const runSeconds = sPlayerbotAIConfig.Assembly.DungeonRunSeconds;
+    for (uint32 const asker : out)
+    {
+        Purpose const* purpose = _book.ByAsker(asker);
+        DungeonCatalog::Entry const* entry = purpose->target ? catalogue->Find(purpose->target) : nullptr;
+        if (!entry)
+            continue;
+        std::unordered_map<uint32, EntrySeen>& seen = _entries[asker];
+        for (Player* member : BotMembers(*purpose))
+        {
+            if (!member->IsInWorld() || member->IsBeingTeleported())
+                continue;
+            EntrySeen& state = seen[member->GetGUID().GetCounter()];
+            EntryLook const look = LookAtEntry(state, member->GetMapId() == entry->mapId);
+            state = look.next;
+            if (look.row)
+                EventLog::DungeonRun(member, entry->mapId, "enter walk", 0,
+                                     MinutesSinceReady(purpose->deadline, runSeconds, now));
+        }
+    }
+}
+
+// World thread: the purpose's online bot members, its group's or the lone asker
+std::vector<Player*> GroupPurposeMgr::BotMembers(Purpose const& purpose)
+{
+    std::vector<Player*> members;
+    if (Group* group = purpose.group ? sGroupMgr->GetGroupByGUID(purpose.group) : nullptr)
+    {
+        for (Group::MemberSlot const& slot : group->GetMemberSlots())
+            if (Player* member = ObjectAccessor::FindConnectedPlayer(slot.guid); IsBot(member))
+                members.push_back(member);
+    }
+    else if (Player* alone = ObjectAccessor::FindConnectedPlayer(PlayerGuid(purpose.asker)); IsBot(alone))
+        members.push_back(alone);
+    return members;
 }
 
 // World thread, between map updates: an online bot member of the group stands on a dungeon map or is between maps (a
@@ -837,6 +897,15 @@ bool GroupPurposeMgr::HandlePurposeCommand(ChatHandler* handler, char const* arg
         handler->SendErrorMessage("GROUP purpose {}: refused, {}", name, wrong);
         return false;
     }
+    if (order.target)
+    {
+        std::shared_ptr<DungeonCatalog::Catalogue const> const catalogue = DungeonCatalog::Current();
+        if (!catalogue || !catalogue->Find(order.target))
+        {
+            handler->SendErrorMessage("GROUP purpose {}: refused, no catalogue dungeon {}", name, order.target);
+            return false;
+        }
+    }
 
     GroupPurposeMgr& mgr = Instance();
     std::string const refused = mgr.Set(bot, order);
@@ -846,7 +915,21 @@ bool GroupPurposeMgr::HandlePurposeCommand(ChatHandler* handler, char const* arg
         return false;
     }
 
-    Purpose const* purpose = mgr._book.ByAsker(bot->GetGUID().GetCounter());
+    uint32 const asker = bot->GetGUID().GetCounter();
+    if (order.target)
+    {
+        // Dungeons WD6a: a dungeon with a target is complete as the party stands (a lone bot: a test's trip). It is
+        // Ready at once and handed over as assembly hands one over, so SetOutParties sets it out at its provisions
+        bool const gathering = mgr._book.ByAsker(asker)->state == State::Gathering || mgr.Move(asker, State::Gathering);
+        if (!gathering || !mgr.Move(asker, State::Ready) ||
+            !mgr.HandOver(asker, sPlayerbotAIConfig.Assembly.DungeonRunSeconds))
+        {
+            handler->SendErrorMessage("GROUP purpose {}: set, but not made ready", bot->GetName());
+            return false;
+        }
+    }
+
+    Purpose const* purpose = mgr._book.ByAsker(asker);
     handler->PSendSysMessage("GROUP purpose {}: set, group {} {}", bot->GetName(), purpose->group,
                              Describe(*purpose, Now()));
     return true;

@@ -226,6 +226,8 @@ void SetOutRules()
               !StillMeeting(held->kind, held->state, held->step) && book.WaitingToSetOut().empty() && book.Holds(),
           "set out: no longer waiting, the members no longer meet");
     Check(!book.SetOut(2) && !book.SetOut(9), "it sets out once; nothing sets out without a purpose");
+    std::vector<uint32_t> const out = book.SetOutDungeons();
+    Check(out.size() == 1 && out[0] == 2, "the set-out dungeon is listed as set out");
 
     Check(book.Set(Make(1, 10, now + 60), now) == Book::Result::Ok && book.Move(1, State::Ready) && !book.SetOut(1) &&
               !WaitsToSetOut(Kind::Meet, State::Ready, 0),
@@ -240,6 +242,47 @@ void SetOutRules()
     std::optional<Purpose> const failed = restarted.End(2, EndReason::Failed, 0);
     Check(failed && EndCode(EndReason::Failed, failed->step) == static_cast<int64_t>(EndReason::Failed),
           "a failed run of a set-out party ends at step 0");
+}
+
+// Dungeons WD6a: a set-out party's member goes in until it stands on the dungeon's map; its `enter` row is written
+// once per member and purpose
+void GoInRules()
+{
+    uint32_t const dungeon = 389;
+    uint32_t const outside = 1;
+    Check(GoesIn(Kind::Dungeon, State::Ready, SET_OUT_STEP, dungeon, outside), "a set-out member outside goes in");
+    Check(!GoesIn(Kind::Dungeon, State::Ready, SET_OUT_STEP, dungeon, dungeon), "a member inside does not");
+    Check(!GoesIn(Kind::Dungeon, State::Ready, 0, dungeon, outside) &&
+              !GoesIn(Kind::Dungeon, State::Gathering, SET_OUT_STEP, dungeon, outside),
+          "a party still waiting or gathering does not go in");
+    Check(!GoesIn(Kind::Dungeon, State::Ready, SET_OUT_STEP, 0, outside) &&
+              !GoesIn(Kind::Meet, State::Ready, SET_OUT_STEP, dungeon, outside),
+          "a purpose without a catalogue dungeon, or another kind, does not go in");
+    Check(!StillMeeting(Kind::Dungeon, State::Ready, SET_OUT_STEP) &&
+              GoesIn(Kind::Dungeon, State::Ready, SET_OUT_STEP, dungeon, outside),
+          "after the set-out the members no longer meet, but go in: the planner's Join comes back for them");
+
+    // The world thread's looks, once a second: one row at the first look inside after one outside
+    EntrySeen seen = EntrySeen::Unseen;
+    int rows = 0;
+    for (bool const onMap : {false, false, true, true, false, true})
+    {
+        EntryLook const look = LookAtEntry(seen, onMap);
+        seen = look.next;
+        rows += look.row ? 1 : 0;
+    }
+    Check(rows == 1 && seen == EntrySeen::Inside, "outside, in, out and in again: one row");
+    EntryLook const restarted = LookAtEntry(EntrySeen::Unseen, true);
+    Check(!restarted.row && restarted.next == EntrySeen::Inside, "a member inside at its first look writes none");
+    EntryLook const stays = LookAtEntry(EntrySeen::Unseen, false);
+    Check(!stays.row && stays.next == EntrySeen::Outside, "a member outside is noted outside");
+
+    uint32_t const run = 14400;
+    uint32_t const ready = 50000;
+    Check(MinutesSinceReady(ready + run, run, ready + 125) == 2 && MinutesSinceReady(ready + run, run, ready) == 0,
+          "the minutes since the Ready, whole");
+    Check(MinutesSinceReady(100, run, 50) == 0 && MinutesSinceReady(ready + run, run, ready - 10) == 0,
+          "no minutes before the Ready, nor from a deadline shorter than the run");
 }
 
 // Dungeons WD5c: the driver's run end reaches a dungeon purpose only, and ends it once the members are out or at
@@ -272,6 +315,14 @@ void Grammars()
     Check(!ParseSet("meet 0 1 2 3 0", order).empty(), "zero seconds refused");
     Check(!ParseSet("meet 0 1 x 3", order).empty(), "non-number refused");
     Check(!ParseSet("meet 0 1 2 3 99999999", order).empty(), "too long refused");
+    Check(ParseSet("meet 1 1 2 3 20", order).empty() && order.target == 0, "no target without the word");
+    Check(ParseSet("dungeon 1 1 2 3 600 4", order).empty() && order.kind == Kind::Dungeon && order.seconds == 600 &&
+              order.target == 4,
+          "a dungeon with a catalogue target (WD6a)");
+    Check(ParseSet("dungeon 1 1 2 3 600", order).empty() && order.target == 0, "a later set without one clears it");
+    Check(!ParseSet("meet 1 1 2 3 600 4", order).empty() && !ParseSet("dungeon 1 1 2 3 600 0", order).empty() &&
+              !ParseSet("dungeon 1 1 2 3 600 x", order).empty() && !ParseSet("dungeon 1 1 2 3 600 4 5", order).empty(),
+          "a target on another kind, a zero or non-number target, an extra word refused");
 
     CheckWants wants;
     Check(ParseCheck("members=3 purpose=meet state=gathering", wants) && wants.members == 3u && wants.purposeWanted &&
@@ -315,6 +366,7 @@ int main()
     BookRules();
     HandOverRules();
     SetOutRules();
+    GoInRules();
     RunEndRules();
     Grammars();
     std::cout << "group-purpose: " << passed << " passed, " << failed << " failed\n";

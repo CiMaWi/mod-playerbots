@@ -140,6 +140,45 @@ inline bool StillMeeting(Kind kind, State state, uint8_t step)
     return state == State::Gathering || WaitsToSetOut(kind, state, step);
 }
 
+// Dungeons WD6a (WD.5): a set-out party's member goes in, by travel to its dungeon's entrance and through the portal,
+// until it stands on the dungeon's map. The one rule of DO_JOIN, the planner's Join and its snapshot, so a member that
+// died, relogged or restarted on the way gets its trip again. dungeonMap 0: the purpose names no catalogue dungeon
+inline bool GoesIn(Kind kind, State state, uint8_t step, uint32_t dungeonMap, uint32_t botMap)
+{
+    return kind == Kind::Dungeon && state == State::Ready && step == SET_OUT_STEP && dungeonMap && botMap != dungeonMap;
+}
+
+// Dungeons WD6a (WD.21): what the world thread knows of a set-out party's member and its entry
+enum class EntrySeen : uint8_t
+{
+    Unseen,   // not looked at yet
+    Outside,  // seen off the dungeon's map
+    Inside    // seen on it: its entry is noted
+};
+
+struct EntryLook
+{
+    EntrySeen next;
+    bool row;  // the member's `enter` row is written now
+};
+
+// One look at a member: the first look on the dungeon's map after one off it writes the row, once per member and
+// purpose; a member already inside at its first look (a restart) writes none, and one that leaves stays Inside
+inline EntryLook LookAtEntry(EntrySeen seen, bool onDungeonMap)
+{
+    if (seen == EntrySeen::Inside || onDungeonMap)
+        return {EntrySeen::Inside, seen == EntrySeen::Outside && onDungeonMap};
+    return {EntrySeen::Outside, false};
+}
+
+// The whole minutes from a handed-over dungeon's Ready to now: its deadline lies runSeconds after the Ready (a console
+// purpose handed over with the same seconds too)
+inline uint32_t MinutesSinceReady(uint32_t deadline, uint32_t runSeconds, uint32_t now)
+{
+    uint32_t const ready = deadline > runSeconds ? deadline - runSeconds : 0;
+    return now > ready ? (now - ready) / 60 : 0;
+}
+
 // A purpose set for a party that exists is on its way; one set for a lone bot seeks members first
 inline State InitialState(uint32_t group) { return group ? State::Gathering : State::Assembling; }
 
@@ -299,6 +338,18 @@ public:
         return waiting;
     }
 
+    // Dungeons WD6a: the askers whose dungeon party set out, in asker order
+    std::vector<uint32_t> SetOutDungeons() const
+    {
+        std::vector<uint32_t> out;
+        for (auto const& [asker, purpose] : _byAsker)
+            if (purpose.kind == Kind::Dungeon && purpose.state == State::Ready && purpose.step == SET_OUT_STEP)
+                out.push_back(asker);
+
+        std::sort(out.begin(), out.end());
+        return out;
+    }
+
     // Takes the live purpose out and returns it ended with its reason; nothing when there is none (an end of an end)
     std::optional<Purpose> End(uint32_t asker, EndReason reason, uint8_t step = 0)
     {
@@ -418,7 +469,7 @@ inline bool ParseFloat(std::string_view word, float& value)
     return end == text.c_str() + text.size();
 }
 
-// The console's set after the bot's name: <kind> <map> <x> <y> <z> [<seconds>]
+// The console's set after the bot's name: <kind> <map> <x> <y> <z> [<seconds> [<target>]]
 struct SetOrder
 {
     Kind kind = Kind::Meet;
@@ -427,7 +478,8 @@ struct SetOrder
     float y = 0.0f;
     float z = 0.0f;
     uint32_t seconds = DEFAULT_DEADLINE_SECONDS;
-    // Assembly's (WS12b), never the console's: the kind's target, the needs text and the first step
+    // The kind's target: assembly's (WS12b), or the console's for a dungeon (WD6a: a catalogue id, the purpose is set
+    // Ready at once); the needs text and the first step are assembly's only
     uint32_t target = 0;
     std::string needs;
     uint8_t step = 0;
@@ -437,8 +489,8 @@ struct SetOrder
 inline std::string ParseSet(std::string_view text, SetOrder& order)
 {
     std::vector<std::string_view> const words = Words(text);
-    if (words.size() < 5 || words.size() > 6)
-        return "wants <kind> <map> <x> <y> <z> [<seconds>]";
+    if (words.size() < 5 || words.size() > 7)
+        return "wants <kind> <map> <x> <y> <z> [<seconds> [<target>]]";
 
     std::optional<Kind> const kind = ParseKind(words[0]);
     if (!kind)
@@ -449,9 +501,18 @@ inline std::string ParseSet(std::string_view text, SetOrder& order)
         return "map and place must be numbers";
 
     order.seconds = DEFAULT_DEADLINE_SECONDS;
-    if (words.size() == 6 &&
+    if (words.size() >= 6 &&
         (!ParseUint(words[5], order.seconds) || !order.seconds || order.seconds > MAX_DEADLINE_SECONDS))
         return "seconds must be 1 to " + std::to_string(MAX_DEADLINE_SECONDS);
+
+    order.target = 0;
+    if (words.size() == 7)
+    {
+        if (order.kind != Kind::Dungeon)
+            return "only a dungeon takes a target";
+        if (!ParseUint(words[6], order.target) || !order.target)
+            return "the target must be a catalogue id";
+    }
 
     return "";
 }

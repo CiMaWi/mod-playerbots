@@ -947,8 +947,9 @@ bool StartGoal(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Goal
                 bool const city = purpose->asker == bot->GetGUID().GetCounter() &&
                                   purpose->state == GroupPurposeRules::State::Assembling &&
                                   purpose->step == static_cast<uint8>(AssemblyRules::Step::City);
+                // Dungeons WD6a: a set-out party's member on its way in takes the same status again
                 if (!GroupPurposeRules::StillMeeting(purpose->kind, purpose->state, purpose->step) &&
-                    (!city || !Placed(bot, goal.place, false)))
+                    !GroupPurposeMgr::GoesIn(*purpose, bot) && (!city || !Placed(bot, goal.place, false)))
                     return false;
                 NewRpgInfo::DoJoin join;
                 if (city)
@@ -2597,13 +2598,18 @@ Snapshot FillSnapshot(Player* bot, std::uint32_t stateVersion)
     {
         snapshot.purpose = true;
         snapshot.purposeKind = static_cast<uint8>(purpose->kind);
-        // A dungeon party waiting to set out still meets (dungeons WD5f): the model's Join sees it as gathering
-        snapshot.purposeState = GroupPurposeRules::StillMeeting(purpose->kind, purpose->state, purpose->step)
+        // A dungeon party waiting to set out still meets (dungeons WD5f), and a set-out party's member goes in
+        // (WD6a): the model's Join sees both as gathering, the way in at the dungeon's entrance
+        bool const goesIn = GroupPurposeMgr::GoesIn(*purpose, bot);
+        snapshot.purposeState = goesIn || GroupPurposeRules::StillMeeting(purpose->kind, purpose->state, purpose->step)
                                     ? static_cast<uint8>(GroupPurposeRules::State::Gathering)
                                     : static_cast<uint8>(purpose->state);
         snapshot.purposeAsked = purpose->asker == bot->GetGUID().GetCounter();
         snapshot.purposeAsker = purpose->asker;
         snapshot.purposePlace = Place{purpose->map, purpose->x, purpose->y, purpose->z};
+        std::shared_ptr<DungeonCatalog::Catalogue const> const catalogue = goesIn ? DungeonCatalog::Current() : nullptr;
+        if (DungeonCatalog::Entry const* entry = catalogue ? catalogue->Find(purpose->target) : nullptr)
+            snapshot.purposePlace = Place{entry->outsideMapId, entry->x, entry->y, entry->z};
         if (snapshot.purposeAsked && purpose->state == GroupPurposeRules::State::Assembling &&
             purpose->step == static_cast<uint8>(AssemblyRules::Step::City))
             for (WorldLocation const& spot : sTravelMgr.CapitalSpots(bot->GetTeamId()))

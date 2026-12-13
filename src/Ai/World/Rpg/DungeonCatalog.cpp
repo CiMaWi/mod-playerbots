@@ -63,6 +63,9 @@ TriggerFacts TriggerOf(std::uint32_t triggerId)
     facts.y = trigger->y;
     facts.z = trigger->z;
     facts.targetMapId = teleport->target_mapId;
+    facts.targetX = teleport->target_X;
+    facts.targetY = teleport->target_Y;
+    facts.targetZ = teleport->target_Z;
     return facts;
 }
 

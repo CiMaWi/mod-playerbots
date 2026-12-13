@@ -12,6 +12,7 @@
 
 #include "AssemblyMgr.h"
 #include "AssemblyRules.h"
+#include "DungeonCatalog.h"
 #include "GameTime.h"
 #include "Group.h"
 #include "GroupProvisions.h"
@@ -73,16 +74,26 @@ bool NewRpgDoJoinAction::Execute(Event /*event*/)
             RpgStatus::End(botAI, StatusEnd::Outcome::Finished, {.word = "purpose_ended"});
             return true;
         }
-        if (!data->joined)
-        {
-            data->joined = true;
-            data->deadline = purpose->deadline + JOIN_GRACE_SECONDS;
-        }
+        // The purpose's deadline, read again: a hand-over (dungeons WD5c) moves it, and the trip in (WD6a) runs to it
+        data->joined = true;
+        data->deadline = purpose->deadline + JOIN_GRACE_SECONDS;
         bool const held = GroupPurposeRules::WaitsToSetOut(purpose->kind, purpose->state, purpose->step);
         if (purpose->state == GroupPurposeRules::State::Ready && !held)
         {
-            // A purpose that goes on at Ready (not a meet), a dungeon once its party set out (WD5f): the party
-            // stands there, the goal is done
+            // Dungeons WD6a: a set-out party with a catalogue dungeon goes in (GroupPurposeRules::GoesIn); inside, the
+            // member stands where the portal put it while the purpose lives, for the driver to take the party on
+            std::shared_ptr<DungeonCatalog::Catalogue const> const catalogue =
+                purpose->kind == GroupPurposeRules::Kind::Dungeon && purpose->target ? DungeonCatalog::Current()
+                                                                                     : nullptr;
+            if (DungeonCatalog::Entry const* entry = catalogue ? catalogue->Find(purpose->target) : nullptr)
+            {
+                if (GroupPurposeRules::GoesIn(purpose->kind, purpose->state, purpose->step, entry->mapId,
+                                              bot->GetMapId()))
+                    return GoIn(entry->mapId, entry->insideX, entry->insideY, entry->insideZ);
+                return true;
+            }
+            // A purpose that goes on at Ready (not a meet), a dungeon without a catalogue dungeon once its party set
+            // out (WD5f): the party stands there, the goal is done
             RpgStatus::End(botAI, StatusEnd::Outcome::Finished, {.word = "ready"});
             return true;
         }
@@ -154,6 +165,15 @@ bool NewRpgDoJoinAction::Hold(uint32 map, float x, float y, float z)
         AssemblyRules::AtMeeting(bot->GetPositionX() - x, bot->GetPositionY() - y, bot->GetPositionZ() - z))
         return true;
     GoTo(place, MEET_REACH_YARDS);
+    return true;
+}
+
+bool NewRpgDoJoinAction::GoIn(uint32 map, float x, float y, float z)
+{
+    // The cross-map walk goes by trip: the route's Portal link is its portal leg, which walks into the entrance's
+    // trigger (UsePortal), and the far teleport keeps the status that holds the trip. A refused or failed trip ends the
+    // status by itself with its typed end (GoTo); the planner's Join (GoesIn) starts it again
+    GoTo(WorldPosition(map, x, y, z), INSIDE_REACH_YARDS);
     return true;
 }
 

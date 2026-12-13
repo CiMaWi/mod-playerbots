@@ -152,6 +152,9 @@ TriggerFacts BaseTrigger()
     trigger.y = -4410.0f;
     trigger.z = -18.0f;
     trigger.targetMapId = 389;
+    trigger.targetX = 3.8f;
+    trigger.targetY = -14.8f;
+    trigger.targetZ = -17.8f;
     return trigger;
 }
 
@@ -265,6 +268,10 @@ Entry BaseEntry() { return EntryOf(BaseRow(), BaseFinder(), BaseTrigger()); }
 void Wish()
 {
     Entry entry = BaseEntry();
+    // Dungeons WD6a: the entry keeps the outside point and the teleport's arrival point, the end of a trip in
+    Check(entry.outsideMapId == 1 && entry.x == 1811.0f && entry.z == -18.0f && entry.mapId == 389 &&
+              entry.insideX == 3.8f && entry.insideY == -14.8f && entry.insideZ == -17.8f,
+          "the entry keeps the trigger's outside point and its arrival point inside");
     entry.row.reach = {static_cast<std::uint8_t>(Reach::Walk), static_cast<std::uint8_t>(Reach::Finder)};
     DungeonWish::Dungeon const alliance = ToWish(entry, Team::Alliance, true, 12.0f);
     Check(alliance.map == 389 && alliance.minLevel == 13 && alliance.maxLevel == 18 && alliance.offered &&
