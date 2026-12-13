@@ -6,7 +6,9 @@
 
 // The steering layer's rule (src/Ai/Steering/SteeringRules.h; INTERFACE.md §6, §12): the hand-made cases of §4,
 // generated worlds played step by step with invariants 1 to 11 checked at every step, a counterexample search over
-// fixed seeds, each wrong rule of §12 built by the mutant switch and caught, and the time per decision.
+// fixed seeds, each wrong rule of §12 built by the mutant switch and caught, and the time per decision. A fleeing bot
+// (AS27a, §19.9): invariants 13 to 19 over generated camps, pockets and corridors with one to five chasers, the two
+// recorded moments of the stuck flight as fixed cases, and the decisions of a bot that does not flee pinned.
 
 #define STEERING_RULES_MUTANTS
 
@@ -57,8 +59,19 @@ constexpr std::uint32_t RENEW_LAPSE_MS = 1500;
 constexpr std::uint8_t SOURCE_WALK = 0;
 constexpr std::uint8_t SOURCE_CAST = 1;
 constexpr float CLEARANCE_YARDS = 0.5f;
-constexpr int INVARIANTS = 11;
+constexpr int INVARIANTS = 19;
+constexpr int LIVE_INVARIANT = 12;  // §12's one movement: checked live (AS5d), not here
 constexpr float EPS = 1e-3f;
+// A fleeing bot (AS27a)
+constexpr std::uint32_t FLEE_SEED = 20261213;
+constexpr int FLEE_WORLDS = 160;
+constexpr int FLEE_MUTANT_WORLDS = 60;
+constexpr int FLEE_STEPS = 60;
+constexpr float FLEE_REACH_YARDS = 5.0f;  // a melee chaser's strike reach
+constexpr float CLIP_YARDS = 1.0f;        // invariant 16: a pass at most this deep into melee creatures is a clip
+constexpr float ENTERED_YARDS = 0.01f;    // invariants 14 and 16: deeper than this is entered
+// Invariant 19: the decisions of the hand-made cases and the search at bf74acc9, before AS27a (none of them flees)
+constexpr std::uint64_t NON_FLEEING_FINGERPRINT = 0x87badffee98cb64full;
 
 std::uint8_t RankOf(Rank rank) { return Steering::RankValue(rank); }
 
@@ -83,9 +96,26 @@ struct Generator
 };
 
 // The invariant each one's own hand-made case proves; its checks are counted apart
-constexpr std::array<char const*, INVARIANTS + 1> OWN_CASE{
-    "",          "wall",   "rank-order", "stand-when-held", "between-directions", "blink", "chaser", "lapse", "pocket",
-    "breaks-in", "counts", "pure"};
+constexpr std::array<char const*, INVARIANTS + 1> OWN_CASE{"",
+                                                           "wall",
+                                                           "rank-order",
+                                                           "stand-when-held",
+                                                           "between-directions",
+                                                           "blink",
+                                                           "chaser",
+                                                           "lapse",
+                                                           "pocket",
+                                                           "breaks-in",
+                                                           "counts",
+                                                           "pure",
+                                                           "",
+                                                           "flee-states",
+                                                           "flee-beside",
+                                                           "flee-between",
+                                                           "flee-caster",
+                                                           "flee-beside",
+                                                           "flee-turn",
+                                                           "fingerprint"};
 
 struct Tally
 {
@@ -103,8 +133,43 @@ char const* currentCase = "";
 std::uint32_t currentSeed = 0;
 int currentStep = -1;
 int counterexamples = 0;
+// Invariant 18 (b): a fleeing bot's turns of more than 90 degrees between two steps by their first cause, by the rule's
+// own measures, and those of them that came back within 90 degrees of the held direction inside RETURN_STEPS steps.
+// A turn with no cause fails (AS.47: turns are counted, not forbidden)
+enum TurnCause : std::size_t
+{
+    TURN_GROUND,    // the ground refused the held direction
+    TURN_FILTER,    // the held direction no longer gains while an open direction does
+    TURN_KEEP_OUT,  // no direction within 90 degrees of it was as good at the default keep-out
+    TURN_REACH,     // ... at the chasers' reach
+    TURN_TRAIL,     // ... at the trail, its point gaining
+    TURN_OTHER,     // ... at another rank
+    TURN_NONE,
+    TURN_CAUSES
+};
+constexpr std::array<char const*, TURN_CAUSES> TURN_CAUSE_NAMES{
+    "the ground", "the filter", "the default keep-out", "the chasers' reach", "the trail", "another rank", "no cause"};
+constexpr int RETURN_STEPS = 5;
+std::array<long, TURN_CAUSES> turnCause{};
+std::array<long, TURN_CAUSES> turnReturns{};
 
-// Invariant 0 is a case's own expectation (§4 behaviour), 1 to 11 are §12's
+// The decisions of the hand-made cases and the search folded into one number (FNV-1a)
+std::uint64_t fingerprint = 14695981039346656037ull;
+bool fingerprinting = false;
+
+void Fold(std::uint64_t value)
+{
+    fingerprint ^= value;
+    fingerprint *= 1099511628211ull;
+}
+
+// Invariant 0 is a case's own expectation (§4 behaviour), 1 to 11 are §12's, 13 to 19 a fleeing bot's (AS27a):
+// 13 it never stands while it can move, and says no way only when the ground refused every direction; 14 with a way out
+// that enters no radius it enters none; 15 between two melee creatures whose radii close the way it passes between
+// them; 16 a caster's radius is not clipped where a melee creature's can be; 17 the distance from the chasers' homes
+// does not shrink over 3 s where a direction gains; 18 a within whose point lies on no gaining heading changes no
+// decision, and every turn of more than 90 degrees between two steps has a cause ranked above the run direction
+// (AS.47); 19 a bot that does not flee gets the decisions it got
 void Check(int invariant, bool pass, char const* what)
 {
     if (pass)
@@ -322,6 +387,9 @@ struct Run
     bool previousForcedOff = false;     // the last step's last direction would break a rank that can be kept
     bool previousInside = false;        // the last step: every option broke some rank
     bool insideWobbled = false;         // this stay inside has had its one exempt wobble (AS.23)
+    int turnFrom = -1;                  // invariant 18: the held direction of the last turn of more than 90 degrees
+    int turnLeft = 0;                   // the steps left in which coming back counts as its return
+    std::size_t turnCause = TURN_NONE;
     bool reached = false;
     int topBroken = 0;
     int noProgress = 0;
@@ -426,7 +494,109 @@ bool lastForcedOff = false;
 // Set by CheckRanks for invariant 4: the bot is inside something, every walkable option (standing too) breaks a rank
 bool insideNow = false;
 
-// Invariants 2 and 3 against the truth of the ground, for every option: a direction with one of its stops, standing
+// The filter's sum (AS.40), in double and on its own: the bot's planar distances from the homes the list states; a home
+// nearer than HOME_NEAR_YARDS gives no direction, so it is left out
+double HomeSum(Prepared const& p, double x, double y)
+{
+    double sum = 0.0;
+    for (std::size_t e = 0; e < p.listCount; ++e)
+    {
+        Entry const& entry = p.entries[e];
+        if (entry.kind == Kind::AwayFrom && std::hypot(p.bot.x - entry.x, p.bot.y - entry.y) >= HOME_NEAR_YARDS)
+            sum += std::hypot(x - entry.x, y - entry.y);
+    }
+    return sum;
+}
+
+// Whether a direction gains: the sum grows along it, by its difference over a micro-yard (the growth per yard against
+// the rule's tolerance)
+bool GainsAlong(Prepared const& p, double cosine, double sine)
+{
+    constexpr double STEP = 1e-6;
+    double const x = p.bot.x;
+    double const y = p.bot.y;
+    double const grows = (HomeSum(p, x + STEP * cosine, y + STEP * sine) - HomeSum(p, x, y)) / STEP;
+    return grows > GAIN_TOLERANCE;
+}
+
+bool GainsOn(Prepared const& p, std::size_t candidate)
+{
+    double const angle = static_cast<double>(candidate) * 6.283185307179586 / static_cast<double>(DIRECTIONS);
+    return GainsAlong(p, std::cos(angle), std::sin(angle));
+}
+
+bool Within90(std::size_t a, std::size_t b)
+{
+    return std::fabs(std::remainder(DirectionAngle(a) - DirectionAngle(b), TWO_PI)) <= TWO_PI / 4.0f + EPS;
+}
+
+// The directions a fleeing bot's rule narrows, by the test's own measure: the open ones that gain, or every open one
+// where none does
+std::uint32_t FilterSet(Prepared const& p, std::uint32_t refused)
+{
+    std::uint32_t open = 0;
+    std::uint32_t gaining = 0;
+    for (std::size_t c = 0; c < DIRECTIONS; ++c)
+        if (!(refused & (1u << c)))
+        {
+            open |= 1u << c;
+            if (GainsOn(p, c))
+                gaining |= 1u << c;
+        }
+    return gaining ? gaining : open;
+}
+
+// The nearest a segment comes to the origin (relative places)
+float NearestOnSegment(Point a, Point b)
+{
+    Point const d = Sub(b, a);
+    float const length2 = Dot(d, d);
+    float const t = length2 > 0.0f ? std::clamp(-Dot(a, d) / length2, 0.0f, 1.0f) : 0.0f;
+    return Length(Add(a, Scale(d, t)));
+}
+
+// A direction's depths into the radii of the creatures that do not fight a fleeing bot yet (AS.41), over the
+// look-ahead: the real aggro reach plus the pet's distance, at the creature's place while free, else at its home. The
+// start counts, so a bot already inside a radius enters it on every option
+struct Depths
+{
+    float melee = 0.0f;  // summed over the melee creatures entered
+    float caster = 0.0f;
+    float deepest = 0.0f;
+    int entered = 0;
+};
+
+Depths DepthsOf(Prepared const& p, std::size_t candidate)
+{
+    Depths out;
+    std::array<Point, INTERVALS + 1> bot;
+    std::array<Point, INTERVALS + 1> track;
+    BotTrack(p.bot, candidate, bot.data());
+    for (std::size_t u = 0; u < p.unitCount; ++u)
+    {
+        Unit const& unit = p.units[u];
+        if (unit.side != Side::Enemy || unit.aggroReach <= 0.0f || unit.targetsBot ||
+            unit.state == UnitState::FightsBot)
+            continue;
+        if (unit.state == UnitState::Free)
+            UnitTrack(unit, bot.data(), track.data());
+        else
+            track.fill(Point{unit.homeX, unit.homeY});
+        float nearest = std::numeric_limits<float>::max();
+        for (std::size_t k = 1; k <= FLEE_INTERVALS; ++k)
+            nearest = std::min(nearest, NearestOnSegment(Sub(track[k - 1], bot[k - 1]), Sub(track[k], bot[k])));
+        float const depth = unit.aggroReach + std::max(0.0f, p.bot.petYards) - nearest;
+        if (depth <= 0.0f)
+            continue;
+        (unit.attacksFromRange ? out.caster : out.melee) += depth;
+        out.deepest = std::max(out.deepest, depth);
+        ++out.entered;
+    }
+    return out;
+}
+
+// Invariants 2 and 3 against the truth of the ground, for every option: a direction with one of its stops, standing.
+// For a fleeing bot the options are the filter's (AS.40), without standing (AS.39)
 void CheckRanks(World const& world, Output const& out, std::size_t last)
 {
     lastForcedOff = false;
@@ -438,9 +608,11 @@ void CheckRanks(World const& world, Output const& out, std::size_t last)
     std::array<bool, OPTIONS> walkable{};
     std::array<std::array<float, RANKS_MAX>, OPTIONS> breaks{};
     bool same = true;
+    std::uint32_t const filtered = p.flees ? FilterSet(p, refusedNow) : 0;
     for (std::size_t c = 0; c < CANDIDATES; ++c)
     {
-        bool const open = c == STANDING || (p.canMove && !(refusedNow & (1u << c)));
+        bool const open =
+            c == STANDING ? !p.flees : p.canMove && !(refusedNow & (1u << c)) && (!p.flees || (filtered & (1u << c)));
         // The ground's truth: a refusal the fake ground would not give is a fault of the decision
         if (c != STANDING && (refusedNow & (1u << c)))
             Check(2, !Walkable(world, from, c, p.yards), "a walkable direction was refused");
@@ -515,8 +687,169 @@ void CheckRanks(World const& world, Output const& out, std::size_t last)
     bool standingKeeps = true;
     for (std::size_t i = 0; i < p.rankCount; ++i)
         standingKeeps = standingKeeps && breaks[STANDING_OPTION][p.ranks[i]] <= KEPT_YARDS;
-    if (standingKeeps)
+    if (standingKeeps && !p.flees)
         Check(3, out.decision.move == Move::Stand, "standing keeps every entry and the bot moves");
+}
+
+// Invariant 18 (b): the cause a turn is put down to when the narrowing of a rank left no direction within 90 degrees
+std::size_t RankCause(Prepared const& p, std::size_t rank)
+{
+    for (std::size_t i = p.rankStart[rank]; i < p.rankStart[rank + 1]; ++i)
+    {
+        Entry const& entry = p.entries[p.byRank[i]];
+        if (entry.source == DEFAULT_SOURCE && entry.kind == Kind::FartherThan)
+            return TURN_KEEP_OUT;
+    }
+    if (rank == RankOf(Rank::FlightReach))
+        return TURN_REACH;
+    return rank == RankOf(Rank::FlightTrail) ? TURN_TRAIL : TURN_OTHER;
+}
+
+// Invariant 18 (b): the first cause of a fleeing bot's turn away from `held`, by the rule's own measures and tolerance:
+// the ground refused it; the filter removed it; else, narrowing the filter's options rank by rank as the rule does, the
+// first rank after which no option of a direction within 90 degrees of it is left
+std::size_t TurnCauseOf(Prepared const& p, std::size_t held)
+{
+    if (refusedNow & (1u << held))
+        return TURN_GROUND;
+    std::uint32_t open = 0;
+    std::uint32_t gaining = 0;
+    for (std::size_t c = 0; c < DIRECTIONS; ++c)
+        if (!(refusedNow & (1u << c)))
+        {
+            open |= 1u << c;
+            if (p.gains[c])
+                gaining |= 1u << c;
+        }
+    std::uint32_t const set = gaining ? gaining : open;
+    if (!(set & (1u << held)))
+        return TURN_FILTER;
+    std::array<bool, OPTIONS> equal{};
+    for (std::size_t o = 0; o < STANDING_OPTION; ++o)
+        equal[o] = (set >> CandidateOf(o)) & 1u;
+    std::array<std::array<float, STOPS>, DIRECTIONS> breaks{};
+    for (std::size_t i = 0; i < p.rankCount; ++i)
+    {
+        std::size_t const r = p.ranks[i];
+        for (std::size_t c = 0; c < DIRECTIONS; ++c)
+            if (set & (1u << c))
+                StopBreaks(p, c, r, breaks[c].data());
+        float best = std::numeric_limits<float>::max();
+        for (std::size_t o = 0; o < STANDING_OPTION; ++o)
+            if (equal[o])
+                best = std::min(best, breaks[o / STOPS][o % STOPS]);
+        float const limit = best + Tolerance(best);
+        bool near = false;
+        for (std::size_t o = 0; o < STANDING_OPTION; ++o)
+        {
+            equal[o] = equal[o] && breaks[o / STOPS][o % STOPS] <= limit;
+            near = near || (equal[o] && Within90(CandidateOf(o), held));
+        }
+        if (!near)
+            return RankCause(p, r);
+    }
+    return TURN_NONE;
+}
+
+// Invariant 18 (a), by the test's own measure: where the bot flees and a within's point lies on no gaining heading (the
+// sum of the distances from the homes does not grow towards it), the rule without that entry decides the same
+void CheckTrail(World const& world, Input const& in, Output const& out)
+{
+    Prepared const& p = out.prepared;
+    Point const from{p.bot.x, p.bot.y};
+    for (std::size_t e = 0; e < p.listCount; ++e)
+    {
+        Entry const& entry = p.entries[e];
+        if (entry.kind != Kind::Within || !p.measured[e])
+            continue;
+        Point at{entry.x, entry.y};
+        if (entry.anchor != Anchor::Point)
+        {
+            Unit const& unit = p.units[p.unitOf[e]];
+            at = Add(Point{unit.x, unit.y}, entry.anchor == Anchor::Offset ? p.offsets[e] : Point{});
+        }
+        Point const to = Sub(at, from);
+        float const yards = Length(to);
+        if (yards >= HOME_NEAR_YARDS && GainsAlong(p, to.x / yards, to.y / yards))
+            continue;
+        std::array<Entry, LIST_MAX> without{};
+        std::size_t count = 0;
+        for (std::size_t f = 0; f < p.listCount; ++f)
+            if (f != e)
+                without[count++] = p.entries[f];
+        Input other = in;
+        other.entries = without.data();
+        other.entryCount = count;
+        Output const alone =
+            Decide(other, [&](float angle, float stretch) { return GroundOf(world, from, angle, stretch); });
+        Check(18, alone.decision.move == out.decision.move && alone.decision.candidate == out.decision.candidate,
+              "a within whose point lies on no gaining heading changed a fleeing bot's decision");
+    }
+}
+
+// Invariants 13, 14, 16, 17 and 18 (b) at a fleeing bot's step; the run holds the move of the step before
+void CheckFlee(Output const& out, Run& run)
+{
+    Prepared const& p = out.prepared;
+    Decision const& d = out.decision;
+    std::uint32_t const all = (1u << DIRECTIONS) - 1;
+    State const state = out.report.state;
+    int const previous = run.previous[1];
+    // 18 (b): whether the last turn came back within 90 degrees of the direction it left, inside RETURN_STEPS steps
+    if (run.turnLeft > 0)
+    {
+        --run.turnLeft;
+        if (d.move == Move::Go && Within90(d.candidate, static_cast<std::size_t>(run.turnFrom)))
+        {
+            ++turnReturns[run.turnCause];
+            run.turnLeft = 0;
+        }
+    }
+    if (!p.canMove)
+        Check(13, d.move == Move::None && state == State::CannotMove, "a fleeing bot that cannot move got an order");
+    else if (state != State::NoGround)
+        Check(13, d.move == Move::Go || (d.move == Move::None && state == State::NoWay && refusedNow == all),
+              "a fleeing bot that can move stood");
+    Check(13, state != State::NoWay || (d.move == Move::None && refusedNow == all),
+          "no way said while the ground left a direction");
+    if (d.move != Move::Go)
+        return;
+    std::uint32_t const options = FilterSet(p, refusedNow);
+    bool clear = false;
+    bool clip = false;
+    for (std::size_t c = 0; c < DIRECTIONS; ++c)
+        if (options & (1u << c))
+        {
+            Depths const depths = DepthsOf(p, c);
+            clear = clear || depths.entered == 0;
+            clip = clip || (depths.caster <= 0.0f && depths.melee <= CLIP_YARDS);
+        }
+    Depths const decided = DepthsOf(p, d.candidate);
+    if (clear)
+        Check(14, decided.deepest <= ENTERED_YARDS, "a fleeing bot entered a radius with a way out that enters none");
+    if (clip)
+        Check(16, decided.caster <= ENTERED_YARDS, "a fleeing bot clipped a caster where a melee creature would do");
+    bool gains = false;
+    for (std::size_t c = 0; c < DIRECTIONS; ++c)
+        gains = gains || (!(refusedNow & (1u << c)) && GainsOn(p, c));
+    if (gains)
+    {
+        Point const end = Add(Point{p.bot.x, p.bot.y}, Scale(Direction(d.candidate), p.bot.speed * HORIZON_SECONDS));
+        Check(17, GainsOn(p, d.candidate) && HomeSum(p, end.x, end.y) >= HomeSum(p, p.bot.x, p.bot.y) - 1e-4,
+              "the distance from the chasers' homes shrinks where a direction gains");
+    }
+    if (IsDirection(previous) && !Within90(d.candidate, static_cast<std::size_t>(previous)))
+    {
+        std::size_t const cause = TurnCauseOf(p, static_cast<std::size_t>(previous));
+        ++turnCause[cause];
+        Check(18, cause != TURN_NONE, "a fleeing bot turned more than 90 degrees with no cause above its direction");
+        if (Traced())
+            std::printf("   invariant 18: turn %d -> %d, %s\n", previous, static_cast<int>(d.candidate),
+                        TURN_CAUSE_NAMES[cause]);
+        run.turnFrom = previous;
+        run.turnLeft = RETURN_STEPS;
+        run.turnCause = cause;
+    }
 }
 
 // Invariants 5 and 6: every unit's predicted track, for a spread of the bot's candidates
@@ -564,7 +897,7 @@ void CheckReport(Output const& out)
     {
         Entry const& entry = p.entries[e];
         EntryReport const& report = out.report.entries[e];
-        if (entry.kind == Kind::DefaultRank || entry.kind == Kind::DefaultDrop)
+        if (entry.kind == Kind::DefaultRank || entry.kind == Kind::DefaultDrop || entry.kind == Kind::AwayFrom)
         {
             ok = ok && report.state == EntryState::Override;
             continue;
@@ -716,6 +1049,10 @@ Output PlayStep(World& world, Run& run, bool isStatic)
     std::size_t const before = allocations;
     Output const out = Decide(in, ground);
     std::size_t const allocated = allocations - before;
+    if (fingerprinting && !out.prepared.flees)
+        Fold(static_cast<std::uint64_t>(MoveValue(out.decision) + 2) |
+             static_cast<std::uint64_t>(out.report.state) << 8 | static_cast<std::uint64_t>(out.groundTests) << 16 |
+             static_cast<std::uint64_t>(out.refused) << 24 | static_cast<std::uint64_t>(out.report.noProgress) << 32);
     GroundLog again;
     auto groundAgain = [&](float angle, float yards)
     {
@@ -737,6 +1074,12 @@ Output PlayStep(World& world, Run& run, bool isStatic)
     }
     // 2, 3
     CheckRanks(world, out, in.memory.lastDirection);
+    // 13 to 18
+    if (p.flees)
+    {
+        CheckFlee(out, run);
+        CheckTrail(world, in, out);
+    }
     // 4, counted by angle: A, then B more than 7.5 degrees from A, then back within 7.5 of A. Exempt are a return the
     // ground forced (it refused B in this step, or A in the step before) and a turn that a rank which can be kept
     // forced (the last direction would have broken it: B in this step, or A in the step before), and (AS.23) one
@@ -931,6 +1274,47 @@ float DistanceTo(World const& world, Point at) { return Length(Sub(Point{world.b
 
 void NoStep(int, Output const&, Run const&) {}
 
+// A creature that does not fight the bot yet; it walks straight on with a velocity
+Body Fresh(std::uint64_t id, Point at, float aggroReach, bool casts, Point velocity = {})
+{
+    Body body = Enemy(id, at, aggroReach);
+    Unit& u = body.unit;
+    u.attacksFromRange = casts;
+    float const speed = Length(velocity);
+    if (speed > 0.0f)
+    {
+        body.mover = Mover::Straight;
+        u.moving = true;
+        u.allowedSpeed = speed;
+        u.moveAngle = std::atan2(velocity.y, velocity.x);
+        u.facing = u.moveAngle;
+    }
+    return body;
+}
+
+// A creature that fights a fleeing bot and closes on it, with the entries a flight states for it (AS27b's list): its
+// home, from which the bot flees, and its strike reach when `reach`
+void AddChaser(World& world, Script& script, std::uint64_t id, Point at, Point home, float speed, bool reach)
+{
+    Body body = Enemy(id, at);
+    Unit& u = body.unit;
+    body.mover = Mover::Chaser;
+    u.targetsBot = true;
+    u.state = UnitState::FightsBot;
+    u.allowedSpeed = speed;
+    u.closesTo = 2.0f;
+    u.homeX = home.x;
+    u.homeY = home.y;
+    Point const to = Sub(Point{world.bot.x, world.bot.y}, at);
+    u.moving = speed > 0.0f;
+    u.moveAngle = std::atan2(to.y, to.x);
+    u.facing = u.moveAngle;
+    world.bodies.push_back(body);
+    script.walk.push_back(PointEntry(home, Kind::AwayFrom, 0.0f, Rank::FlightHome));
+    if (reach)
+        script.walk.push_back(UnitEntry(id, Kind::FartherThan, FLEE_REACH_YARDS, Rank::FlightReach));
+}
+
 // §4: a place to go is an entry; the bot reaches it and stands
 void CasePlace()
 {
@@ -1088,7 +1472,7 @@ void CaseDefaults()
                                    UnitEntry(17, Kind::DefaultDrop, 0.0f, Rank::TestPlace)};
     std::array<Entry, UNITS_MAX> made{};
     std::size_t const count = AddDefaults(units.data(), units.size(), overrides.data(), overrides.size(),
-                                          RankOf(Rank::DefaultKeepOut), 0.0f, made.data(), made.size());
+                                          RankOf(Rank::DefaultKeepOut), 0.0f, false, made.data(), made.size());
     bool const shape = count == 4 && made[0].unitId == 10 && made[0].anchor == Anchor::Unit &&
                        made[0].rank == RankOf(Rank::DefaultKeepOut) && made[0].range == 13.0f &&
                        made[1].anchor == Anchor::Point && made[1].x == -50.0f && made[2].anchor == Anchor::Point &&
@@ -1099,11 +1483,24 @@ void CaseDefaults()
     // AS.24: with a pet out the margin grows by the distance the pet follows at, on every default
     currentCase = "default-pet";
     std::size_t const withPet = AddDefaults(units.data(), units.size(), overrides.data(), overrides.size(),
-                                            RankOf(Rank::DefaultKeepOut), 4.0f, made.data(), made.size());
+                                            RankOf(Rank::DefaultKeepOut), 4.0f, false, made.data(), made.size());
     bool petShape = withPet == 4;
     for (std::size_t i = 0; i < withPet; ++i)
-        petShape = petShape && made[i].range == units[0].aggroReach + AGGRO_MARGIN_YARDS + 4.0f;
+        petShape = petShape && made[i].range == units[0].aggroReach + AGGRO_MARGIN_YARDS + 4.0f &&
+                   made[i].intervals == INTERVALS && !made[i].whole;
     Check(0, petShape, "default-pet: every default is the reach plus the margin plus the pet's follow distance");
+    // AS.41: for a fleeing bot the reach without the margin, the pet's distance kept, over the first second; a creature
+    // marked as casting counts as entered to its centre
+    currentCase = "default-flee";
+    units[0].attacksFromRange = true;
+    std::size_t const fleeing = AddDefaults(units.data(), units.size(), overrides.data(), overrides.size(),
+                                            RankOf(Rank::DefaultKeepOut), 4.0f, true, made.data(), made.size());
+    bool fleeShape = fleeing == 4 && made[0].whole;
+    for (std::size_t i = 0; i < fleeing; ++i)
+        fleeShape = fleeShape && made[i].range == units[0].aggroReach + 4.0f && made[i].intervals == FLEE_INTERVALS &&
+                    made[i].whole == (i == 0);
+    units[0].attacksFromRange = false;
+    Check(0, fleeShape, "default-flee: the reach and the pet's distance without the margin, over the first second");
     {
         World world = OpenWorld({0.0f, 0.0f});
         world.isStatic = true;
@@ -1532,6 +1929,294 @@ void CaseWobbleRow()
           "wobble-row: A, B, A wobbles unless the ground forced the return");
 }
 
+// AS.39: a fleeing bot never stands. With nothing in its way every direction that gains ties: it runs and keeps its
+// direction. Walls all round: no way, said in that step. Stunned: no order
+void CaseFleeStates()
+{
+    currentCase = "flee-states";
+    {
+        World world = OpenWorld({0.0f, 0.0f});
+        world.bot.facing = 2.0f;
+        Script script;
+        script.walk.push_back(PointEntry({-6.0f, 2.0f}, Kind::AwayFrom, 0.0f, Rank::FlightHome));
+        script.walk.push_back(PointEntry({-8.0f, -3.0f}, Kind::AwayFrom, 0.0f, Rank::FlightHome));
+        int first = -2;
+        bool runs = true;
+        bool keeps = true;
+        Play(world, script, 10,
+             [&](int step, Output const& out, Run const&)
+             {
+                 runs = runs && out.decision.move == Move::Go;
+                 if (step == 0)
+                     first = MoveValue(out.decision);
+                 keeps = keeps && MoveValue(out.decision) == first;
+             });
+        Check(13, runs, "flee-states: a fleeing bot with nothing in its way runs");
+        Check(0, keeps, "flee-states: a tie keeps the last direction");
+    }
+    {
+        World world = OpenWorld({0.0f, 0.0f});
+        for (int side = 0; side < 8; ++side)
+        {
+            float const a = static_cast<float>(side) * TWO_PI / 8.0f;
+            float const b = static_cast<float>(side + 1) * TWO_PI / 8.0f;
+            world.walls.push_back({{2.0f * std::cos(a), 2.0f * std::sin(a)}, {2.0f * std::cos(b), 2.0f * std::sin(b)}});
+        }
+        Script script;
+        script.walk.push_back(PointEntry({-5.0f, 0.0f}, Kind::AwayFrom, 0.0f, Rank::FlightHome));
+        bool none = true;
+        Play(world, script, 3,
+             [&](int, Output const& out, Run const&)
+             {
+                 none = none && out.decision.move == Move::None && out.report.state == State::NoWay &&
+                        out.groundTests == DIRECTIONS;
+             });
+        Check(13, none, "flee-states: walls all round: no way, said in that step");
+    }
+    {
+        World world = OpenWorld({0.0f, 0.0f});
+        Script script;
+        script.walk.push_back(PointEntry({-5.0f, 0.0f}, Kind::AwayFrom, 0.0f, Rank::FlightHome));
+        script.stunFrom = 0;
+        script.stunTo = 3;
+        bool none = true;
+        Play(world, script, 3,
+             [&](int, Output const& out, Run const&)
+             {
+                 none = none && out.decision.move == Move::None && out.report.state == State::CannotMove &&
+                        out.groundTests == 0;
+             });
+        Check(13, none, "flee-states: a stunned fleeing bot gets no order and tests no ground");
+    }
+}
+
+// AS.40, AS.41: a fresh creature straight away from the home, a clear way beside it: the bot passes beside it without
+// entering its radius and gets away
+void CaseFleeBeside()
+{
+    currentCase = "flee-beside";
+    World world = OpenWorld({0.0f, 0.0f});
+    Script script;
+    AddChaser(world, script, 1, {-4.0f, 0.0f}, {-10.0f, 0.0f}, 5.0f, true);
+    Point const creature{14.0f, 0.0f};
+    world.bodies.push_back(Fresh(10, creature, 6.0f, false));
+    float nearest = std::numeric_limits<float>::max();
+    Point last{0.0f, 0.0f};
+    Play(world, script, 30,
+         [&](int, Output const&, Run const&)
+         {
+             Point const at{world.bot.x, world.bot.y};
+             nearest = std::min(nearest, NearestOnSegment(Sub(last, creature), Sub(at, creature)));
+             last = at;
+         });
+    Check(14, nearest >= 6.0f - ENTERED_YARDS, "flee-beside: the bot ran through the creature's radius");
+    Check(17, world.bot.x > 20.0f, "flee-beside: the bot got away past the creature");
+}
+
+// Invariants 15 and 16 on generated corridors closed by two creatures whose radii meet where they stand: two melee
+// creatures, the bot passes between them (where it crosses their line it is nearer the middle than half way to either);
+// a caster and a melee creature whose radii barely overlap, the bot never enters the caster's
+void CaseFleeCorridors(bool caster)
+{
+    currentCase = caster ? "flee-caster" : "flee-between";
+    Generator g(SEED + (caster ? 77u : 33u));
+    // Before the closed way the bot keeps out of the radii while a step to the side still does over the look-ahead
+    // (invariant 14), so it reaches the gap late: the case gives it 16 s and prints the latest crossing
+    int latest = -1;
+    for (int variant = 0; variant < 12; ++variant)
+    {
+        float const half = g.Range(5.0f, 8.0f);  // half the gap between the creatures
+        float const overlap = caster ? g.Range(0.2f, 0.45f) : g.Range(0.5f, 3.0f);
+        float const radius = half + overlap;
+        float const ahead = g.Range(12.0f, 18.0f);
+        float const start = g.Range(-1.0f, 1.0f);
+        World world = OpenWorld({0.0f, start});
+        // The walls run through the creatures: no way past them but between them
+        world.walls.push_back({{-20.0f, half}, {ahead + 30.0f, half}});
+        world.walls.push_back({{-20.0f, -half}, {ahead + 30.0f, -half}});
+        Script script;
+        AddChaser(world, script, 1, {-4.0f, start}, {g.Range(-15.0f, -5.0f), g.Range(-3.0f, 3.0f)}, 5.0f, true);
+        Point const upper{ahead, half};
+        Point const lower{ahead, -half};
+        world.bodies.push_back(Fresh(10, upper, radius, caster));
+        world.bodies.push_back(Fresh(11, lower, radius, false));
+        bool crossed = false;
+        float crossing = 0.0f;
+        float nearestCaster = std::numeric_limits<float>::max();
+        Point last{0.0f, start};
+        Play(world, script, 80,
+             [&](int step, Output const&, Run const&)
+             {
+                 Point const at{world.bot.x, world.bot.y};
+                 if (!crossed && last.x < ahead && at.x >= ahead)
+                 {
+                     crossed = true;
+                     crossing = last.y + (at.y - last.y) * (ahead - last.x) / (at.x - last.x);
+                     latest = std::max(latest, step);
+                 }
+                 nearestCaster = std::min(nearestCaster, NearestOnSegment(Sub(last, upper), Sub(at, upper)));
+                 last = at;
+             });
+        if (caster)
+            Check(16, crossed && nearestCaster >= radius - ENTERED_YARDS,
+                  "flee-caster: the bot entered the caster's radius where the melee creature's would do");
+        else
+            Check(15, crossed && std::fabs(crossing) < half / 2.0f,
+                  "flee-between: the bot did not pass between the two melee creatures");
+    }
+    if (!tally.quiet)
+        std::printf("%s: the latest crossing of the 12 corridors at step %d of 80\n", currentCase, latest);
+}
+
+// Invariant 18: a corridor that ends in a wall straight away from the home. The bot runs to the end; a turn of more
+// than 90 degrees comes only where the ground refused the held direction
+void CaseFleeTurn()
+{
+    currentCase = "flee-turn";
+    World world = OpenWorld({0.0f, 0.0f});
+    world.walls.push_back({{-30.0f, 4.0f}, {12.0f, 4.0f}});
+    world.walls.push_back({{-30.0f, -4.0f}, {12.0f, -4.0f}});
+    world.walls.push_back({{12.0f, -4.0f}, {12.0f, 4.0f}});
+    Script script;
+    AddChaser(world, script, 1, {-20.0f, 0.0f}, {-25.0f, 0.0f}, 3.0f, true);
+    int turns = 0;
+    int noWay = 0;
+    int previous = -2;
+    Play(world, script, 40,
+         [&](int, Output const& out, Run const&)
+         {
+             int const value = MoveValue(out.decision);
+             if (IsDirection(previous) && IsDirection(value) &&
+                 std::fabs(std::remainder(DirectionAngle(static_cast<std::size_t>(value)) -
+                                              DirectionAngle(static_cast<std::size_t>(previous)),
+                                          TWO_PI)) > TWO_PI / 4.0f + EPS)
+                 ++turns;
+             noWay += out.report.state == State::NoWay ? 1 : 0;
+             previous = value;
+         });
+    if (!tally.quiet)
+        std::printf("flee-turn: %d turns of more than 90 degrees, %d steps with no way, bot at (%.1f, %.1f)\n", turns,
+                    noWay, world.bot.x, world.bot.y);
+}
+
+// One creature as the wobble row printed it, from the bot's place: its keep-out (the reach plus the 3 yd margin) and
+// its velocity
+struct Printed
+{
+    float x;
+    float y;
+    float range;
+    float vx;
+    float vy;
+};
+
+// The two recorded moments of the stuck flight (NOTES Facts; the worlds of 2026-12-12, bot 53), as fixed cases. The
+// chasers the row cut stand 2.9 yd from the bot towards their homes. Under the old flight list (each home farther than
+// 35 yd, ranked) the rule stands, as recorded; under AS27a's the bot runs, and in the first it enters no radius
+void CaseMoment(bool first)
+{
+    currentCase = first ? "moment-154302" : "moment-154522";
+    constexpr float DEGREE = TWO_PI / 360.0f;
+    std::vector<Printed> const fresh =
+        first ? std::vector<Printed>{{38.4f, 20.6f, 20.0f, 0.0f, 0.0f},   {14.9f, 31.3f, 20.0f, 0.0f, 0.0f},
+                                     {34.1f, 31.4f, 21.0f, 2.4f, -0.7f},  {11.2f, -46.2f, 20.0f, 1.8f, 1.8f},
+                                     {20.8f, 12.7f, 20.0f, 0.0f, 0.0f},   {6.0f, -21.8f, 20.0f, 0.0f, 0.0f},
+                                     {21.3f, -18.2f, 20.0f, 0.7f, 2.4f},  {39.1f, -2.4f, 20.0f, 2.4f, -0.8f},
+                                     {32.8f, 4.4f, 21.0f, 0.0f, 0.0f},    {30.6f, 8.1f, 20.0f, 0.0f, 0.0f},
+                                     {-12.9f, 33.0f, 20.0f, 0.0f, 0.0f},  {-28.8f, -26.8f, 20.0f, 0.0f, 0.0f},
+                                     {-47.3f, -3.8f, 20.0f, 2.2f, -1.2f}, {-19.5f, 10.5f, 20.0f, 1.4f, 2.1f}}
+              : std::vector<Printed>{{43.4f, -11.4f, 20.0f, 0.0f, 0.0f},   {27.7f, -12.6f, 20.0f, -1.7f, -1.8f},
+                                     {37.7f, -27.2f, 20.0f, 0.0f, 0.0f},   {2.9f, 20.9f, 21.0f, 0.0f, 0.0f},
+                                     {-33.7f, 11.6f, 21.0f, -1.2f, -2.2f}, {-10.6f, -18.7f, 20.0f, -1.7f, 1.9f},
+                                     {-37.7f, -32.5f, 20.0f, -2.2f, -1.3f}};
+    std::vector<Point> const homes = first ? std::vector<Point>{{9.9f, -2.3f}, {0.8f, -2.5f}, {-3.2f, -11.6f}}
+                                           : std::vector<Point>{{-7.7f, 5.1f}, {-7.8f, -21.4f}};
+    std::vector<Point> const chasers = first ? std::vector<Point>{{2.8f, -0.6f}, {0.89f, -2.77f}, {-0.77f, -2.8f}}
+                                             : std::vector<Point>{{-2.9f, -0.8f}, {-2.9f, -0.8f}};
+    float const chaserSpeed = first ? 4.44f : 6.02f;
+    std::uint8_t const last = first ? 14 : 1;  // the move before the stand: 210 and 15 degrees
+    World world = OpenWorld({0.0f, 0.0f});
+    world.bot.facing = (first ? 210.0f : 15.0f) * DEGREE;
+    Script script;
+    for (std::size_t i = 0; i < chasers.size(); ++i)
+        AddChaser(world, script, 1 + i, chasers[i], homes[i], chaserSpeed, true);
+    if (!first)
+        script.walk.push_back(PointEntry({-17.9f, -11.1f}, Kind::Within, 3.0f, Rank::FlightTrail));
+    for (std::size_t i = 0; i < fresh.size(); ++i)
+        world.bodies.push_back(Fresh(10 + i, {fresh[i].x, fresh[i].y}, fresh[i].range - AGGRO_MARGIN_YARDS, false,
+                                     {fresh[i].vx, fresh[i].vy}));
+
+    // The old flight list: each home a ranked range
+    std::vector<Entry> old;
+    for (Entry const& entry : script.walk)
+        old.push_back(entry.kind == Kind::AwayFrom
+                          ? PointEntry({entry.x, entry.y}, Kind::FartherThan, 35.0f, Rank::FlightHome)
+                          : entry);
+    std::array<Unit, UNITS_MAX> units{};
+    for (std::size_t i = 0; i < world.bodies.size(); ++i)
+        units[i] = world.bodies[i].unit;
+    Input in;
+    in.bot = world.bot;
+    in.units = units.data();
+    in.unitCount = world.bodies.size();
+    in.entries = old.data();
+    in.entryCount = old.size();
+    in.defaultRank = RankOf(Rank::DefaultKeepOut);
+    in.memory.started = true;
+    in.memory.lastDirection = last;
+    in.nowMs = 1000;
+    Output const before = Decide(in, [&](float angle, float yards) { return GroundOf(world, {}, angle, yards); });
+    Check(0, before.decision.move == Move::Stand, "moment: under the old flight list the rule stands, as recorded");
+
+    // AS27a: played for 3 s from the recorded memory
+    Run run;
+    run.memory.started = true;
+    run.memory.lastDirection = last;
+    // The recorded moves were the old rule's: invariant 18 starts with the first step under AS27a
+    run.previous = {{-2, -2}};
+    std::array<char, 160> moves{};
+    std::size_t length = 0;
+    bool runs = true;
+    int enteredAhead = 0;  // creatures whose radius a decision's first second enters
+    float nearestPass = std::numeric_limits<float>::max();
+    for (int step = 0; step < 15; ++step)
+    {
+        currentStep = step;
+        if (step % RENEW_STEPS == 0)
+            Replace(run.list, SOURCE_WALK, script.walk.data(), script.walk.size(), run.now, RENEW_LAPSE_MS);
+        std::array<Unit, UNITS_MAX> seen{};
+        for (std::size_t i = 0; i < world.bodies.size(); ++i)
+            seen[i] = world.bodies[i].unit;
+        Point const from{world.bot.x, world.bot.y};
+        Output const out = PlayStep(world, run, false);
+        runs = runs && out.decision.move == Move::Go;
+        if (out.decision.move == Move::Go)
+            enteredAhead = std::max(enteredAhead, DepthsOf(out.prepared, out.decision.candidate).entered);
+        int const value = MoveValue(out.decision);
+        int const written = std::snprintf(moves.data() + length, moves.size() - length, "%s%d", length ? " " : "",
+                                          IsDirection(value) ? value * 360 / static_cast<int>(DIRECTIONS) : -1);
+        if (written > 0 && length + static_cast<std::size_t>(written) < moves.size())
+            length += static_cast<std::size_t>(written);
+        Point const to{world.bot.x, world.bot.y};
+        for (std::size_t i = 0; i < world.bodies.size(); ++i)
+            if (!seen[i].targetsBot)
+            {
+                Point const at{seen[i].x, seen[i].y};
+                nearestPass = std::min(nearestPass, NearestOnSegment(Sub(from, at), Sub(to, at)) - seen[i].aggroReach);
+            }
+    }
+    currentStep = -1;
+    Check(13, runs, "moment: the bot moves at every step");
+    if (first)
+        Check(14, nearestPass >= -ENTERED_YARDS, "moment: the bot enters no radius");
+    if (!tally.quiet)
+        std::printf(
+            "%s: old list %s; AS27a moves %s (degrees, 3 s); radii a decision's first second enters: %d; "
+            "nearest pass %.1f yd outside a radius\n",
+            currentCase, before.decision.move == Move::Stand ? "stands" : "moves", moves.data(), enteredAhead,
+            nearestPass);
+}
+
 void HandMade()
 {
     currentSeed = 0;
@@ -1555,6 +2240,13 @@ void HandMade()
     CasePure();
     CaseRankOrder();
     CaseWobbleRow();
+    CaseFleeStates();
+    CaseFleeBeside();
+    CaseFleeCorridors(false);
+    CaseFleeCorridors(true);
+    CaseFleeTurn();
+    CaseMoment(true);
+    CaseMoment(false);
 }
 
 // A world from its seed: units that stand, move straight, turn, chase, blink and run home; walls, pockets, a void, an
@@ -1740,6 +2432,153 @@ void Search(int worlds, bool record)
     currentSeed = 0;
 }
 
+// A fleeing bot's world from its seed (AS27a): one to five chasers with their homes around the bot, a camp of fresh
+// creatures at least 12 yd apart (some wandering, some casting, a few fighting someone else), a corridor, a pocket or
+// loose walls, sometimes a pet, a stun; the list a flight states (AS27b): each home, most chasers' reach, the trail
+void MakeFleeWorld(World& world, Script& script)
+{
+    Generator& g = world.rng;
+    world.bot.facing = g.Range(0.0f, TWO_PI);
+    world.bot.speed = 7.0f;
+    world.bot.canMove = true;
+    world.bot.petYards = g.Chance(0.2f) ? 4.0f : 0.0f;
+    constexpr std::array<float, 3> paces{4.5f, 6.0f, 8.0f};
+    int const chasers = g.Int(1, 5);
+    for (int i = 0; i < chasers; ++i)
+    {
+        float const homeAngle = g.Range(0.0f, TWO_PI);
+        float const homeYards = g.Range(2.0f, 25.0f);
+        float const angle = g.Range(0.0f, TWO_PI);
+        float const yards = g.Range(2.0f, 8.0f);
+        float const pace = paces[static_cast<std::size_t>(g.Int(0, 2))];
+        AddChaser(world, script, 1 + static_cast<std::uint64_t>(i), {std::cos(angle) * yards, std::sin(angle) * yards},
+                  {std::cos(homeAngle) * homeYards, std::sin(homeAngle) * homeYards}, pace, g.Chance(0.8f));
+    }
+    float const spread = g.Range(25.0f, 50.0f);
+    int const tries = g.Int(0, 60);
+    std::vector<Point> placed;
+    for (int t = 0; t < tries && world.bodies.size() < UNITS_MAX; ++t)
+    {
+        Point const at{g.Range(-spread, spread), g.Range(-spread, spread)};
+        float const aggro = g.Range(8.0f, 18.0f);
+        bool const casts = g.Chance(0.25f);
+        bool const wanders = g.Chance(0.25f);
+        float const heading = g.Range(0.0f, TWO_PI);
+        bool const busy = g.Chance(0.05f);
+        if (Length(at) < aggro + world.bot.petYards + 0.5f)
+            continue;  // the bot starts outside every radius
+        bool near = false;
+        for (Point const& other : placed)
+            near = near || Length(Sub(other, at)) < 12.0f;
+        if (near)
+            continue;
+        placed.push_back(at);
+        Body body = Fresh(100 + placed.size(), at, aggro, casts,
+                          wanders ? Point{std::cos(heading) * 2.5f, std::sin(heading) * 2.5f} : Point{});
+        if (wanders)
+            body.mover = Mover::Turner;
+        else if (busy)
+        {
+            body.unit.state = UnitState::FightsOther;
+            body.unit.homeX = at.x + std::cos(heading) * 15.0f;
+            body.unit.homeY = at.y + std::sin(heading) * 15.0f;
+            if (Length(Point{body.unit.homeX, body.unit.homeY}) < aggro + world.bot.petYards + 0.5f)
+                continue;
+        }
+        world.bodies.push_back(body);
+    }
+    float const walls = g.Range(0.0f, 1.0f);
+    float const turn = g.Range(0.0f, TWO_PI);
+    Point const forward{std::cos(turn), std::sin(turn)};
+    Point const side{-forward.y, forward.x};
+    if (walls < 0.3f)
+    {
+        Point const along = Scale(forward, 40.0f);
+        Point const across = Scale(side, g.Range(4.0f, 10.0f));
+        world.walls.push_back({Sub(across, along), Add(across, along)});
+        world.walls.push_back({Sub(Scale(across, -1.0f), along), Add(Scale(across, -1.0f), along)});
+    }
+    else if (walls < 0.5f)
+    {
+        float const width = g.Range(4.0f, 8.0f);
+        float const depth = g.Range(6.0f, 16.0f);
+        Point const back = Scale(forward, -3.0f);
+        Point const left = Add(back, Scale(side, width));
+        Point const right = Sub(back, Scale(side, width));
+        world.walls.push_back({left, right});
+        world.walls.push_back({left, Add(left, Scale(forward, depth))});
+        world.walls.push_back({right, Add(right, Scale(forward, depth))});
+    }
+    else if (walls < 0.75f)
+        for (int i = g.Int(1, 3); i > 0; --i)
+        {
+            float const angle = g.Range(0.0f, TWO_PI);
+            float const distance = g.Range(5.0f, 25.0f);
+            float const tilt = g.Range(0.0f, TWO_PI);
+            float const half = g.Range(2.5f, 12.5f);
+            Point const centre{std::cos(angle) * distance, std::sin(angle) * distance};
+            Point const length{std::cos(tilt) * half, std::sin(tilt) * half};
+            Wall const wall{Sub(centre, length), Add(centre, length)};
+            if (NearestOnSegment(wall.a, wall.b) > 1.5f)
+                world.walls.push_back(wall);
+        }
+    if (g.Chance(0.5f))
+    {
+        float const angle = g.Range(0.0f, TWO_PI);
+        float const yards = g.Range(8.0f, 20.0f);
+        script.walk.push_back(
+            PointEntry({std::cos(angle) * yards, std::sin(angle) * yards}, Kind::Within, 3.0f, Rank::FlightTrail));
+    }
+    if (g.Chance(0.1f))
+    {
+        script.stunFrom = g.Int(3, 30);
+        script.stunTo = script.stunFrom + g.Int(2, 8);
+    }
+}
+
+// Invariants 1 to 11 and 13 to 18 over fleeing worlds
+void SearchFlee(int worlds, bool record)
+{
+    long steps = 0;
+    long moved = 0;
+    long noWay = 0;
+    long cannotMove = 0;
+    for (int i = 0; i < worlds; ++i)
+    {
+        std::uint32_t const seed = FLEE_SEED + static_cast<std::uint32_t>(i) * 7919u;
+        currentSeed = seed;
+        currentCase = "flee-search";
+        World world(seed);
+        Script script;
+        MakeFleeWorld(world, script);
+        long const failedBefore = tally.failed;
+        Play(world, script, FLEE_STEPS,
+             [&](int, Output const& out, Run const&)
+             {
+                 ++steps;
+                 moved += out.decision.move == Move::Go ? 1 : 0;
+                 noWay += out.report.state == State::NoWay ? 1 : 0;
+                 cannotMove += out.report.state == State::CannotMove ? 1 : 0;
+             });
+        if (record && tally.failed > failedBefore && counterexamples++ < 10)
+            std::printf("counterexample: flee seed %u (%ld failing checks)\n", seed, tally.failed - failedBefore);
+    }
+    currentSeed = 0;
+    if (record)
+        std::printf(
+            "flee search: %d worlds of %d steps from seed %u: %ld steps, %ld moved, %ld no way, %ld cannot "
+            "move\n",
+            worlds, FLEE_STEPS, FLEE_SEED, steps, moved, noWay, cannotMove);
+    if (record)
+    {
+        std::printf("invariant 18 turns of more than 90 degrees (all cases), by first cause (returns within %d steps):",
+                    RETURN_STEPS);
+        for (std::size_t c = 0; c < TURN_CAUSES; ++c)
+            std::printf("%s %s %ld (%ld)", c ? "," : "", TURN_CAUSE_NAMES[c], turnCause[c], turnReturns[c]);
+        std::printf("\n");
+    }
+}
+
 struct MutantRow
 {
     Mutant mutant;
@@ -1747,7 +2586,7 @@ struct MutantRow
     int invariant;
 };
 
-constexpr std::array<MutantRow, 13> MUTANTS{{
+constexpr std::array<MutantRow, 17> MUTANTS{{
     {Mutant::NoGround, "takes the best candidate without asking the ground", 1},
     {Mutant::RanksReversed, "compares the ranks in reverse", 2},
     {Mutant::RanksSummed, "sums the ranks", 2},
@@ -1761,6 +2600,10 @@ constexpr std::array<MutantRow, 13> MUTANTS{{
     {Mutant::GroundPerCandidate, "tests the ground for every candidate", 10},
     {Mutant::ReadsTime, "reads the time", 11},
     {Mutant::HoldAtKeptRank, "holds the last heading at a rank the best keeps", 2},
+    {Mutant::StandingWinsTie, "lets standing win a fleeing bot's tie", 13},
+    {Mutant::KeepOutAheadWithMargin, "measures a fleeing bot's keep-outs 3 s ahead with the margin", 14},
+    {Mutant::AwayAboveKeepOuts, "ranks the way away above the keep-outs", 14},
+    {Mutant::TrailBehind, "lets the trail draw a fleeing bot towards a point behind it", 18},
 }};
 
 void Mutants()
@@ -1773,6 +2616,7 @@ void Mutants()
         mutant = row.mutant;
         HandMade();
         Search(MUTANT_WORLDS, false);
+        SearchFlee(FLEE_MUTANT_WORLDS, false);
         mutant = Mutant::None;
         Tally const found = tally;
         tally = kept;
@@ -1788,11 +2632,13 @@ void Mutants()
     }
 }
 
-// The largest allowed counts: every unit an enemy, the list full, the defaults added; open floor and a ring of walls
+// The largest allowed counts: every unit an enemy, the list full, the defaults added; open floor, a ring of walls, and
+// open floor for a fleeing bot (five homes in the list)
 void Timing()
 {
     currentCase = "timing";
-    for (int pass = 0; pass < 2; ++pass)
+    constexpr std::array<char const*, 3> passes{"open floor", "every direction refused", "fleeing, open floor"};
+    for (int pass = 0; pass < 3; ++pass)
     {
         World world(SEED);
         world.bot.speed = 7.0f;
@@ -1813,6 +2659,14 @@ void Timing()
         }
         script.walk.push_back(UnitEntry(101, Kind::Within, 25.0f, Rank::TestBand));
         script.walk.push_back(UnitEntry(101, Kind::FartherThan, 8.0f, Rank::TestBand));
+        if (pass == 2)
+        {
+            script.walk.resize(LIST_MAX - 5);
+            for (int home = 0; home < 5; ++home)
+                script.walk.push_back(
+                    PointEntry({-10.0f + static_cast<float>(home), -8.0f + 4.0f * static_cast<float>(home)},
+                               Kind::AwayFrom, 0.0f, Rank::FlightHome));
+        }
         if (pass == 1)
             for (int side = 0; side < 8; ++side)
             {
@@ -1852,7 +2706,7 @@ void Timing()
         std::printf(
             "time per decision at the largest counts (%zu units, %zu entries, %s): %.1f us, %u ground tests, "
             "%u rank breaks a step%s\n",
-            last.prepared.unitCount, last.prepared.entryCount, pass == 0 ? "open floor" : "every direction refused", us,
+            last.prepared.unitCount, last.prepared.entryCount, passes[static_cast<std::size_t>(pass)], us,
             last.groundTests, last.measured, sink == 12345.0f ? "." : "");
     }
 }
@@ -1872,7 +2726,8 @@ int main(int argc, char** argv)
 {
     if (argc == 3 && std::strcmp(argv[1], "trace") == 0)
     {
-        traceSeed = static_cast<std::uint32_t>(std::strtoul(argv[2], nullptr, 10));
+        bool const flee = argv[2][0] == 'f';  // `trace f<seed>`: a fleeing world
+        traceSeed = static_cast<std::uint32_t>(std::strtoul(argv[2] + (flee ? 1 : 0), nullptr, 10));
         traceCase = traceSeed ? nullptr : argv[2];
         tally.quiet = true;
         if (traceCase)
@@ -1880,10 +2735,13 @@ int main(int argc, char** argv)
         else
         {
             currentSeed = traceSeed;
-            currentCase = "search";
+            currentCase = flee ? "flee-search" : "search";
             World world(traceSeed);
             Script script;
-            MakeWorld(world, script);
+            if (flee)
+                MakeFleeWorld(world, script);
+            else
+                MakeWorld(world, script);
             std::printf("units %zu walls %zu place %s (%.1f, %.1f) static %d speed %.1f\n", world.bodies.size(),
                         world.walls.size(), world.placeOn ? "on" : "off", world.place.x, world.place.y,
                         world.isStatic ? 1 : 0, world.bot.speed);
@@ -1898,16 +2756,23 @@ int main(int argc, char** argv)
                             static_cast<int>(e.kind), e.range, e.rank, e.x, e.y);
             for (Wall const& w : world.walls)
                 std::printf("  wall (%.1f, %.1f) - (%.1f, %.1f)\n", w.a.x, w.a.y, w.b.x, w.b.y);
-            Play(world, script, WORLD_STEPS, NoStep);
+            Play(world, script, flee ? FLEE_STEPS : WORLD_STEPS, NoStep);
         }
         return 0;
     }
     Check(0, FlightRanksHold(),
           "flight: the default keep-out above the home distance, above the strike reach, above the trail, above the "
           "test goals; none of the flight's rows wakes the AI (AS.26, INTERFACE.md §19.1)");
+    fingerprinting = true;
     HandMade();
     std::printf("hand-made cases: %ld passed, %ld failed\n", tally.passed, tally.failed);
     Search(SEARCH_WORLDS, true);
+    fingerprinting = false;
+    std::printf("non-fleeing decisions: fingerprint %016llx, before AS27a %016llx\n",
+                static_cast<unsigned long long>(fingerprint), static_cast<unsigned long long>(NON_FLEEING_FINGERPRINT));
+    currentCase = "fingerprint";
+    Check(19, fingerprint == NON_FLEEING_FINGERPRINT, "a bot that does not flee got other decisions than before AS27a");
+    SearchFlee(FLEE_WORLDS, true);
     std::printf("search: %d worlds of %d steps from seed %u\n", SEARCH_WORLDS, WORLD_STEPS, SEED);
     std::printf(
         "invariant 4 exempted (all cases; search worlds): %ld returns the ground forced (%ld worlds), %ld "
@@ -1916,6 +2781,8 @@ int main(int argc, char** argv)
         exempted[0], exemptedWorlds[0], exempted[1], exemptedWorlds[1], exempted[2], exemptedWorlds[2]);
     for (int i = 1; i <= INVARIANTS; ++i)
     {
+        if (i == LIVE_INVARIANT)
+            continue;
         std::printf("invariant %d: %ld checks passed, %ld failed; its case \"%s\": %ld passed\n", i, tally.passedBy[i],
                     tally.failedBy[i], OWN_CASE[i], tally.passedInOwnCase[i]);
         currentCase = "invariants";

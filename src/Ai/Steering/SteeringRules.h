@@ -47,6 +47,11 @@ constexpr float REACH_SLACK_YARDS = 0.01f;
 constexpr float PROGRESS_YARDS = 0.5f;
 constexpr std::uint32_t NO_PROGRESS_MS = 3000;
 constexpr std::uint32_t LAPSE_CAP_MS = 5000;
+// A fleeing bot (AS.39 to AS.41; INTERFACE.md §19.9)
+constexpr std::size_t FLEE_INTERVALS = 2;  // its default keep-out is measured over the move's first second
+constexpr float GAIN_TOLERANCE = 1e-3f;    // float noise: a direction gains on the filter when it leads away by more
+constexpr float HOME_NEAR_YARDS = 0.1f;    // a chaser's home this near the bot gives the filter no direction
+static_assert(FLEE_INTERVALS >= 1 && FLEE_INTERVALS <= INTERVALS, "the look-ahead is part of the horizon");
 
 constexpr float TWO_PI = 6.28318531f;
 constexpr std::uint8_t NO_DIRECTION = 0xFF;
@@ -70,7 +75,11 @@ enum class Mutant : std::uint8_t
     LastWorld,
     GroundPerCandidate,
     ReadsTime,
-    HoldAtKeptRank
+    HoldAtKeptRank,
+    StandingWinsTie,
+    KeepOutAheadWithMargin,
+    AwayAboveKeepOuts,
+    TrailBehind
 };
 
 inline Mutant mutant = Mutant::None;
@@ -159,13 +168,16 @@ enum class Anchor : std::uint8_t
     Offset  // a point offset from a unit by its facing; it moves with the unit
 };
 
-// DefaultRank and DefaultDrop are a source's override of the layer's default for the unit it names (§4)
+// DefaultRank and DefaultDrop are a source's override of the layer's default for the unit it names (§4). AwayFrom
+// states that the bot flees (AS.39 to AS.41, §19.9): its point is the home of a creature that fights the bot; it has no
+// range and measures nothing
 enum class Kind : std::uint8_t
 {
     FartherThan,
     Within,
     DefaultRank,
-    DefaultDrop
+    DefaultDrop,
+    AwayFrom
 };
 
 // One ranked range requirement (§4)
@@ -179,6 +191,8 @@ struct Entry
     float range = 0.0f;
     std::uint8_t rank = 0;  // a value of Steering::Rank; 0 is the highest
     std::uint8_t source = 0;
+    std::uint8_t intervals = INTERVALS;  // a farther than is measured over the move's first intervals (AS.41)
+    bool whole = false;                  // a farther than entered at all counts as its whole range (a caster, AS.41)
     std::uint32_t endsAtMs = 0;
 };
 
@@ -280,10 +294,15 @@ inline float AllowedSpeed(SpeedOf const& in)
 // reach plus the margin, plus the distance the bot's pet follows at while it has one out (AS.24: a creature that
 // takes the pet takes the bot into the fight), at its place while free and at its home while it runs home or fights
 // someone else. A source overrides it for a unit it names: DefaultRank gives it that rank (the highest of several),
-// DefaultDrop drops it unless another source re-ranks it.
+// DefaultDrop drops it unless another source re-ranks it. For a fleeing bot (AS.41): the reach without the margin, the
+// pet's distance kept, measured over the move's first second; a creature marked as casting counts as entered to its
+// centre.
 inline std::size_t AddDefaults(Unit const* units, std::size_t unitCount, Entry const* list, std::size_t listCount,
-                               std::uint8_t defaultRank, float petYards, Entry* out, std::size_t outMax)
+                               std::uint8_t defaultRank, float petYards, bool flees, Entry* out, std::size_t outMax)
 {
+#ifdef STEERING_RULES_MUTANTS
+    flees = flees && mutant != Mutant::KeepOutAheadWithMargin;
+#endif
     std::size_t added = 0;
     for (std::size_t u = 0; u < unitCount && added < outMax; ++u)
     {
@@ -312,9 +331,14 @@ inline std::size_t AddDefaults(Unit const* units, std::size_t unitCount, Entry c
         Entry& made = out[added++];
         made = Entry{};
         made.kind = Kind::FartherThan;
-        made.range = unit.aggroReach + AGGRO_MARGIN_YARDS + std::max(0.0f, petYards);
+        made.range = unit.aggroReach + (flees ? 0.0f : AGGRO_MARGIN_YARDS) + std::max(0.0f, petYards);
         made.rank = rank;
         made.source = DEFAULT_SOURCE;
+        if (flees)
+        {
+            made.intervals = FLEE_INTERVALS;
+            made.whole = unit.attacksFromRange;
+        }
         if (unit.state == UnitState::Free)
         {
             made.anchor = Anchor::Unit;
@@ -406,7 +430,33 @@ struct Prepared
     std::array<bool, RANKS_MAX> keepOutRank{};
     bool canMove = false;
     float yards = 0.0f;  // the order's stretch
+    bool flees = false;  // a source states that the bot flees: an AwayFrom entry (AS.39)
+    Point away;          // the filter (AS.40): the sum of the unit vectors from the chasers' homes to the bot
+    std::array<bool, DIRECTIONS> gains{};  // the directions along which the sum of the distances from the homes grows
+    std::array<bool, ENTRIES_MAX> neutral{};  // a fleeing bot's within whose point lies on no gaining heading (AS.47)
 };
+
+// The filter of a fleeing bot (AS.40, F1 settled point 5): the sum of its planar distances from its chasers' homes. A
+// direction gains when the sum's gradient leads within 90 degrees of it; the sum being convex, it then grows along the
+// whole straight run. Where the vector vanishes none gains
+inline void PrepareFilter(Prepared& p)
+{
+    p.flees = false;
+    p.away = {};
+    for (std::size_t e = 0; e < p.listCount; ++e)
+    {
+        Entry const& entry = p.entries[e];
+        if (entry.kind != Kind::AwayFrom)
+            continue;
+        p.flees = true;
+        Point const from = Sub(Point{p.bot.x, p.bot.y}, Point{entry.x, entry.y});
+        float const yards = Length(from);
+        if (yards >= HOME_NEAR_YARDS)
+            p.away = Add(p.away, Scale(from, 1.0f / yards));
+    }
+    for (std::size_t c = 0; c < DIRECTIONS; ++c)
+        p.gains[c] = p.flees && Dot(Direction(c), p.away) > GAIN_TOLERANCE;
+}
 
 inline void Prepare(Input const& in, Prepared& p)
 {
@@ -415,9 +465,10 @@ inline void Prepare(Input const& in, Prepared& p)
     p.unitCount = in.units ? std::min(in.unitCount, UNITS_MAX) : 0;
     p.listCount = in.entries ? std::min(in.entryCount, LIST_MAX) : 0;
     std::copy_n(in.entries, p.listCount, p.entries.begin());
+    PrepareFilter(p);
     p.entryCount =
         p.listCount + AddDefaults(p.units, p.unitCount, p.entries.data(), p.listCount, in.defaultRank, in.bot.petYards,
-                                  p.entries.data() + p.listCount, ENTRIES_MAX - p.listCount);
+                                  p.flees, p.entries.data() + p.listCount, ENTRIES_MAX - p.listCount);
     p.canMove = in.bot.canMove && in.bot.speed > 0.0f;
     p.yards = in.bot.speed * ORDER_SECONDS;
     std::array<std::uint8_t, RANKS_MAX> counts{};
@@ -444,6 +495,26 @@ inline void Prepare(Input const& in, Prepared& p)
             }
         }
         p.measured[e] = true;
+        // AS.47: a within draws a fleeing bot only towards a point on a gaining heading; else it is equal for every
+        // option at its rank, measured and reported as before. Where the filter's vector vanishes no point gains
+        p.neutral[e] = false;
+        if (p.flees && entry.kind == Kind::Within)
+        {
+            Point at{entry.x, entry.y};
+            if (entry.anchor != Anchor::Point)
+            {
+                Unit const& unit = p.units[p.unitOf[e]];
+                at = {unit.x, unit.y};
+                if (entry.anchor == Anchor::Offset)
+                    at = Add(at, p.offsets[e]);
+            }
+            Point const to = Sub(at, Point{p.bot.x, p.bot.y});
+            float const yards = Length(to);
+            p.neutral[e] = yards < HOME_NEAR_YARDS || Dot(to, p.away) <= GAIN_TOLERANCE * yards;
+#ifdef STEERING_RULES_MUTANTS
+            p.neutral[e] = p.neutral[e] && mutant != Mutant::TrailBehind;
+#endif
+        }
         ++counts[entry.rank];
         if (entry.kind == Kind::FartherThan)
             p.keepOutRank[entry.rank] = true;
@@ -562,16 +633,22 @@ inline float Term(Entry const& entry, Point a, Point b)
 {
     if (entry.kind == Kind::Within)
         return std::max(0.0f, std::max(Length(a), Length(b)) - entry.range);
-    return std::max(0.0f, entry.range - SegmentKeepOut(a, b));
+    float const nearest = SegmentKeepOut(a, b);
+    if (entry.whole)
+        return nearest < entry.range ? entry.range : 0.0f;
+    return std::max(0.0f, entry.range - nearest);
 }
 
-// The measure (§6.3, as built): the mean of the interval depths over the horizon, along a bot track that may stop
+// The measure (§6.3, as built): the mean of the interval depths over the horizon, along a bot track that may stop; a
+// farther than of fewer intervals (a fleeing bot's default, AS.41) over the first of them
 inline float Break(Entry const& entry, Point const* anchor, Point const* bot)
 {
+    std::size_t const intervals =
+        entry.kind == Kind::FartherThan ? std::clamp<std::size_t>(entry.intervals, 1, INTERVALS) : INTERVALS;
     float sum = 0.0f;
-    for (std::size_t k = 1; k <= INTERVALS; ++k)
+    for (std::size_t k = 1; k <= intervals; ++k)
         sum += Term(entry, Sub(anchor[k - 1], bot[k - 1]), Sub(anchor[k], bot[k]));
-    return sum / static_cast<float>(INTERVALS);
+    return sum / static_cast<float>(intervals);
 }
 
 // One rank's break for a candidate that stops after `stop` intervals: the sum of its entries' breaks. A keep-out is
@@ -585,6 +662,8 @@ inline float RankBreak(Prepared const& p, std::size_t candidate, std::size_t ran
     float sum = 0.0f;
     for (std::size_t i = p.rankStart[rank]; i < p.rankStart[rank + 1]; ++i)
     {
+        if (p.neutral[p.byRank[i]])
+            continue;  // equal for every option (AS.47)
         Entry const& entry = p.entries[p.byRank[i]];
         BotTrack(p.bot, candidate, bot.data(), entry.kind == Kind::Within ? stop : INTERVALS);
         AnchorTrack(p, p.byRank[i], bot.data(), anchor.data());
@@ -606,6 +685,8 @@ inline void StopBreaks(Prepared const& p, std::size_t candidate, std::size_t ran
     for (std::size_t i = p.rankStart[rank]; i < p.rankStart[rank + 1]; ++i)
     {
         std::size_t const e = p.byRank[i];
+        if (p.neutral[e])
+            continue;  // equal for every option (AS.47)
         Entry const& entry = p.entries[e];
         if (candidate == STANDING || entry.kind != Kind::Within)
         {
@@ -641,7 +722,7 @@ inline void StopBreaks(Prepared const& p, std::size_t candidate, std::size_t ran
 
 enum class Move : std::uint8_t
 {
-    None,  // no order: the list is empty, the bot cannot move, or it stands on no ground
+    None,  // no order: the list is empty, the bot cannot move, it stands on no ground, or it flees and has no way
     Stand,
     Go
 };
@@ -654,7 +735,8 @@ enum class State : std::uint8_t
     Blocked,
     NoProgress,
     CannotMove,
-    NoGround
+    NoGround,
+    NoWay  // a fleeing bot, free to move, whose ground refused every direction: no move (AS.39; the flight is caught)
 };
 
 enum class EntryState : std::uint8_t
@@ -663,7 +745,7 @@ enum class EntryState : std::uint8_t
     BreaksIn,
     Broken,
     NoAnchor,  // its unit is not in the near picture: not measured
-    Override   // a DefaultRank or DefaultDrop entry
+    Override   // an entry that measures nothing: DefaultRank, DefaultDrop, AwayFrom
 };
 
 struct EntryReport
@@ -907,16 +989,40 @@ Output Decide(Input const& in, GroundTest&& ground)
     std::size_t pick = STANDING;
     bool pushed = false;
     bool noGround = false;
+    bool noWay = false;
     std::array<std::uint8_t, OPTIONS> set{};
     for (;;)
     {
         std::size_t count = 0;
         if (p.canMove)
+        {
+            // A fleeing bot (AS.40): the directions that gain on the filter, or every one where the ground left none
+            bool gaining = false;
+            for (std::size_t c = 0; c < DIRECTIONS && !gaining; ++c)
+                gaining = p.gains[c] && !refused[c];
             for (std::size_t c = 0; c < DIRECTIONS; ++c)
-                if (!refused[c])
+                if (!refused[c] && (!gaining || p.gains[c]))
                     for (std::size_t s = 0; s < STOPS; ++s)
                         set[count++] = static_cast<std::uint8_t>(c * STOPS + s);
-        set[count++] = static_cast<std::uint8_t>(STANDING_OPTION);
+        }
+        // Standing is no option for a fleeing bot (AS.39)
+        bool standing = !p.flees;
+#ifdef STEERING_RULES_MUTANTS
+        standing = standing || mutant == Mutant::StandingWinsTie;
+#endif
+        if (standing)
+            set[count++] = static_cast<std::uint8_t>(STANDING_OPTION);
+        if (!count)
+        {
+            noWay = p.canMove;
+            pick = STANDING;
+            break;
+        }
+#ifdef STEERING_RULES_MUTANTS
+        if (mutant == Mutant::AwayAboveKeepOuts && p.flees)
+            count = Keep(set, count, [&](std::size_t o)
+                         { return -Dot(Direction(CandidateOf(o)), p.away) * p.bot.speed * HORIZON_SECONDS; });
+#endif
         std::array<std::uint8_t, OPTIONS> const start = set;
         std::size_t const startCount = count;
         count = Narrow(p, set, count, breakAt, pushed);
@@ -940,6 +1046,7 @@ Output Decide(Input const& in, GroundTest&& ground)
 #endif
         if (out.groundTests >= GROUND_TESTS_MAX)
         {
+            noWay = p.flees;
             pick = STANDING;
             break;
         }
@@ -958,7 +1065,7 @@ Output Decide(Input const& in, GroundTest&& ground)
     }
 
     Decision& d = out.decision;
-    if (!p.canMove || noGround)
+    if (!p.canMove || noGround || noWay)
         d.move = Move::None;
     else if (pick == STANDING)
         d.move = Move::Stand;
@@ -985,7 +1092,7 @@ Output Decide(Input const& in, GroundTest&& ground)
     {
         Entry const& entry = p.entries[e];
         EntryReport& r = out.report.entries[e];
-        if (entry.kind == Kind::DefaultRank || entry.kind == Kind::DefaultDrop)
+        if (entry.kind == Kind::DefaultRank || entry.kind == Kind::DefaultDrop || entry.kind == Kind::AwayFrom)
         {
             r.state = EntryState::Override;
             continue;
@@ -1082,6 +1189,8 @@ Output Decide(Input const& in, GroundTest&& ground)
         report.state = State::CannotMove;
     else if (noGround)
         report.state = State::NoGround;
+    else if (noWay)
+        report.state = State::NoWay;
     else if (report.noProgress)
         report.state = State::NoProgress;
     else if (pick == STANDING && out.refused > 0)

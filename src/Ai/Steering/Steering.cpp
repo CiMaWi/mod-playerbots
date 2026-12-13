@@ -201,6 +201,8 @@ char const* StateWord(SteeringRules::State state)
             return "cannotmove";
         case SteeringRules::State::NoGround:
             return "noground";
+        case SteeringRules::State::NoWay:
+            return "noway";
     }
     return "other";
 }
@@ -806,6 +808,8 @@ char const* StateName(SteeringRules::State state)
             return "cannot move";
         case SteeringRules::State::NoGround:
             return "no ground";
+        case SteeringRules::State::NoWay:
+            return "no way";
     }
     return "?";
 }
@@ -844,6 +848,9 @@ std::string EntryText(Entry const& entry, SteeringRules::EntryReport const& repo
             break;
         case SteeringRules::Kind::Within:
             text += Acore::StringFormat(" within {:.1f}", entry.range);
+            break;
+        case SteeringRules::Kind::AwayFrom:
+            text += " away from it";
             break;
         default:
             text += " override";
