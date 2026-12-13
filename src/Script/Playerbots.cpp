@@ -86,6 +86,7 @@
 #include "WorldThread.h"
 #include "RouteService.h"
 #include "TravelGraph.h"
+#include "UnreachedSpawns.h"
 #include "WorldScript.h"
 #include "WorldTravelConfig.h"
 #include "cmath"
@@ -884,6 +885,7 @@ public:
             Planner::StartPlanner();
             Planner::StartPlannerIndexes();  // gathers on this thread, builds on a planner worker
             Planner::LoadNodeTargets();      // QS23: one query per table; built from the quest gather, below
+            UnreachedSpawns::Load();         // pathing PA199e: one query, an immutable table before any bot runs
             Planner::StartQuestIndex();      // the same for the quest index
             // On this thread, from the loaded stores; immutable afterwards. Before the upkeep index, whose gather reads
             // which food and water restore something (NE8a)

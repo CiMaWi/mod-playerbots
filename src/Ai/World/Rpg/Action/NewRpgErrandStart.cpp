@@ -25,7 +25,6 @@
 #include "BankVisit.h"
 #include "BotTraitMgr.h"
 #include "BotTravel.h"
-#include "CheckMountStateAction.h"
 #include "DBCStores.h"
 #include "ErrandRules.h"
 #include "FarTaste.h"
@@ -36,7 +35,6 @@
 #include "ItemUsageValue.h"
 #include "ItemWorthRules.h"
 #include "MailVisit.h"
-#include "MountRules.h"
 #include "NewRpgAction.h"
 #include "NewRpgErrandInternal.h"
 #include "NewRpgInfo.h"
@@ -924,11 +922,8 @@ bool NewRpgInternal::StartSickHearth(PlayerbotAI* botAI, char const* word)
         GroupPurposeMgr::Instance().HoldsErrands(bot) || bot->GetMap()->Instanceable() ||
         !WorldTravel::SickErrandOpen(botAI))
         return false;
-    // The core refuses a mounted cast (as NewRpgBaseAction::CastHearth)
     Unit::AuraEffectList const& mounts = bot->GetAuraEffectsByType(SPELL_AURA_MOUNTED);
     uint32 const mountSpell = mounts.empty() ? 0 : mounts.front()->GetId();
-    if (bot->IsMounted())
-        CheckMountStateAction::Dismount(bot, MountRules::How::Hearth);
     bool const cast = botAI->DoSpecificAction("hearthstone", Event(), true);
     // NR3c's trace (run 1: two paladins' casts ended interrupted:other within 0.1 s): the mount before, what the bot
     // casts after the use; one line per start

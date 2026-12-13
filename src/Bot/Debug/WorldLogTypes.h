@@ -83,10 +83,12 @@ enum class DecisionKind : uint8_t
                       // none, value the sum; the part with its lag, its level with its price, the minutes
     QGroup,           // groups and guilds (WS13c): a questing group's join (join, refused) and stay or leave (WS13c-2),
                       // reason the trigger or why, value shared over alone; alone, shared, step; ref the group or bot
-    Share             // groups and guilds (WS13d): a quest shared in a questing group (given, taken, refused)
+    Share,            // groups and guilds (WS13d): a quest shared in a questing group (given, taken, refused)
+    Follow            // pathing (PA170): a follower's wait where it lost its master (wait; off_floor, apart, no_route,
+                      // instance; value the yards to the master)
 };
 
-constexpr size_t DECISION_KIND_COUNT = 46;
+constexpr size_t DECISION_KIND_COUNT = 47;
 // clang-format off: a grid of five words per line
 constexpr std::array<std::string_view, DECISION_KIND_COUNT> DECISION_KIND_WORDS = {
     "rpg_status",      "route",           "trip",            "errand",          "inn",
@@ -98,9 +100,9 @@ constexpr std::array<std::string_view, DECISION_KIND_COUNT> DECISION_KIND_WORDS 
     "combat_offengine", "target",         "auction",         "gear",            "way",
     "leave",           "population",      "quest_field",     "assemble",        "offer",
     "fight",           "engine",          "plan_moment",     "strength",        "qgroup",
-    "share"};
+    "share",           "follow"};
 // clang-format on
-static_assert(static_cast<size_t>(DecisionKind::Share) + 1 == DECISION_KIND_COUNT, "a word for every decision kind");
+static_assert(static_cast<size_t>(DecisionKind::Follow) + 1 == DECISION_KIND_COUNT, "a word for every decision kind");
 
 constexpr size_t DECISION_ALTERNATIVES = 3;
 

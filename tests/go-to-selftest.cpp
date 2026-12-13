@@ -25,6 +25,7 @@
 #include <string_view>
 #include <vector>
 
+#include "FailedAttemptRules.h"
 #include "GoToRules.h"
 #include "TravelLegRules.h"
 #include "WorldTravelRules.h"
@@ -213,6 +214,90 @@ void Approaches(DecideFn decide, CarriedFn carried, Counts& c)
 }
 
 // A roam sample (WT64g): carried and ending at the sample, else dropped and the next drawn (ROAM_SAMPLES as before)
+// Pathing PA188: an approach with no way to its target waits for the status's own trip that leads there, and fails
+// once that trip has ended elsewhere (the rows of the two lab13 QuestFails: a trip through a portal, the object 57 yd
+// across from its end)
+void Awaits(Counts& c)
+{
+    float const far = GoTo::ARRIVED_YARDS + 80.0f;
+    c.Check(GoTo::AwaitsTrip(true, true, far, 57.0f), "await: the status's trip under way to the target: going");
+    c.Check(!GoTo::AwaitsTrip(false, true, far, 57.0f), "await: the trip ended short, none held: failed");
+    c.Check(!GoTo::AwaitsTrip(true, true, GoTo::ARRIVED_YARDS, 57.0f), "await: the trip at its end: failed");
+    c.Check(!GoTo::AwaitsTrip(true, true, far, GoTo::LOCAL_RANGE_YARDS + 1.0f), "await: a trip elsewhere: failed");
+    c.Check(!GoTo::AwaitsTrip(true, false, far, 57.0f), "await: a trip to another map: failed");
+}
+
+// Pathing PA199c: (a) an approach's stand search with no end leaves a place entry, (b) the record refuses that object
+// before a search and no neighbour beyond its reach, (c) the judge takes the region search's bound, (d) a status's trip
+// ends at a giver only where the bot is by it
+void Refusals(Counts& c)
+{
+    using FailedAttempts::SightPoint;
+    FailedAttempts::Record record;
+    SightPoint const object{0, -5842.8f, -2634.6f, 323.1f};
+    SightPoint const bot{0, -5850.2f, -2657.4f, 312.5f};
+    FailedAttempts::Failure failure;
+    failure.leg = FailedAttempts::Leg::LocalPiece;
+    failure.goal = object;
+    failure.spot = bot;
+    c.Check(FailedAttempts::Refusal(record, object, bot, 1000).empty(), "refusal: nothing noted, nothing refused");
+    FailedAttempts::NoteFailure(record, "no_path", failure, 1000, 600000);
+    c.Check(FailedAttempts::Refusal(record, object, bot, 2000) == "no_path", "refusal: the object with no end");
+    SightPoint const near{0, object.X + 5.0f, object.Y, object.Z};
+    SightPoint const far{0, object.X + 20.0f, object.Y, object.Z};
+    c.Check(FailedAttempts::Refusal(record, near, bot, 2000) == "no_path", "refusal: a neighbour within the reach");
+    c.Check(FailedAttempts::Refusal(record, far, bot, 2000).empty(), "refusal: another object is offered");
+    c.Check(FailedAttempts::Refusal(record, object, bot, 602000).empty(), "refusal: an expired entry refuses none");
+    float const line = 120.0f;
+    float const search = GoTo::ApproachBound(line);
+    c.Check(GoTo::JudgeBound(search, 40.0f) == search, "bound: the judge takes the region search's bound");
+    c.Check(GoTo::JudgeBound(0.0f, 40.0f) == GoTo::ApproachBound(40.0f), "bound: without one, the line judged");
+    c.Check(GoTo::ArrivedAtGiver(true, GoTo::ARRIVED_YARDS), "giver: the bot by it, the trip arrived");
+    c.Check(!GoTo::ArrivedAtGiver(true, 76.0f), "giver: seen from another floor, the trip goes on");
+    c.Check(!GoTo::ArrivedAtGiver(false, 2.0f), "giver: the trip leads elsewhere");
+}
+
+// Pathing PA199e: a listed unreached spawn at its spawn point is refused before the search (unreachable_poi, its rows
+// and place entry), one moved off its point is searched, an unlisted one is searched; a live record entry answers
+// first and writes no list row, so the place entry of the first refusal keeps a second approach from the list's rows
+void Listed(Counts& c)
+{
+    using FailedAttempts::SightPoint;
+    float const atPoint = 0.0f;
+    float const edge = GoTo::LISTED_SPAWN_YARDS;
+    float const off = GoTo::LISTED_SPAWN_YARDS + 1.0f;
+    GoTo::BeforeSearch const object = GoTo::RefusedBeforeSearch({}, "water", atPoint);
+    c.Check(object.listed && object.word && std::string_view(object.word) == "unreachable_poi" &&
+                GoTo::OutcomeOf(object.word) == Outcome::Abandoned,
+            "listed: an object at its point is refused before the search, unreachable_poi, abandoned");
+    GoTo::BeforeSearch const atEdge = GoTo::RefusedBeforeSearch({}, "island", edge);
+    c.Check(atEdge.listed && atEdge.word, "listed: a creature 5 yd from its spawn point is refused");
+    GoTo::BeforeSearch const moved = GoTo::RefusedBeforeSearch({}, "island", off);
+    c.Check(!moved.listed && !moved.word, "listed: a creature moved off its spawn point is searched");
+    GoTo::BeforeSearch const plain = GoTo::RefusedBeforeSearch({}, {}, atPoint);
+    c.Check(!plain.listed && !plain.word, "listed: an unlisted spawn is searched");
+
+    // the first refusal's place entry (NoteLocalFailure: a local piece's goal) refuses the next approach by the record
+    FailedAttempts::Record record;
+    SightPoint const spawn{1, 979.0f, -4705.2f, 46.7f};
+    SightPoint const bot{1, 990.0f, -4700.0f, 27.0f};
+    FailedAttempts::Failure failure;
+    failure.leg = FailedAttempts::Leg::LocalPiece;
+    failure.goal = spawn;
+    failure.spot = bot;
+    FailedAttempts::NoteFailure(record, object.word, failure, 1000, 600000);
+    GoTo::BeforeSearch const again =
+        GoTo::RefusedBeforeSearch(FailedAttempts::Refusal(record, spawn, bot, 2000), "island", atPoint);
+    c.Check(!again.listed && again.word && std::string_view(again.word) == "unreachable_poi",
+            "listed: a second approach is the record's refusal, no second list row");
+    GoTo::BeforeSearch const later =
+        GoTo::RefusedBeforeSearch(FailedAttempts::Refusal(record, spawn, bot, 602000), "island", atPoint);
+    c.Check(later.listed, "listed: after the entry's expiry the list refuses again");
+    SightPoint const wandered{1, spawn.X + 20.0f, spawn.Y, spawn.Z};
+    c.Check(FailedAttempts::Refusal(record, wandered, bot, 2000).empty(),
+            "listed: the entry refuses no unit that wandered 20 yd off the point");
+}
+
 void Roams(RoamFn roam, Counts& c)
 {
     c.Check(roam(NORMAL, 3.0f, 0.5f), "roam: a carried sample is ordered");
@@ -992,10 +1077,13 @@ void Bounds(Counts& c)
 {
     c.Check(GoTo::ApproachBound(10.0f) == GoTo::APPROACH_FLOOR_YARDS && GoTo::ApproachBound(50.0f) == 200.0f,
             "bound: the floor near, four times the straight line beyond it");
+    c.Check(GoTo::ApproachBound(20.0f) >= 150.0f,
+            "PA196: a way the leave's bound takes (150 yd) is walked on the mesh, however near its place lies");
     bool sameBound = true;
     for (float straight = 0.0f; straight <= 1000.0f; straight += 12.5f)
-        sameBound = sameBound && GoTo::ApproachBound(straight) == Acore::CornerPath::CostBound(straight);
-    c.Check(sameBound, "PA158: the approach's bound is the core's search bound (SearchBound.h)");
+        sameBound = sameBound && GoTo::ApproachBound(straight) ==
+                                     std::max(GoTo::APPROACH_FLOOR_YARDS, Acore::CornerPath::CostBound(straight));
+    c.Check(sameBound, "PA158: the approach's bound is the core's search bound (SearchBound.h) over its own floor");
     TravelWalk::StepAnswer answer;
     answer.result = true;
     answer.type = NORMAL;
@@ -1033,6 +1121,9 @@ int main()
     Counts counts;
     Suite(Real, GoTo::Carried, counts);
     Approaches(Real, GoTo::Carried, counts);
+    Awaits(counts);
+    Refusals(counts);
+    Listed(counts);
     Roams(GoTo::RoamCarried, counts);
     Legs(GoTo::LegCarried, counts);
     Bounds(counts);

@@ -196,8 +196,11 @@ void CheckOffMeshStays()
     using WorldTravel::OffMeshRecovery;
     using WorldTravel::OffMeshStays;
     Check(OffMeshStays(OffMeshRecovery::Seen) && OffMeshStays(OffMeshRecovery::NoPoly) &&
-              !OffMeshStays(OffMeshRecovery::Hearth) && !OffMeshStays(OffMeshRecovery::Snap),
-          "off mesh: only a recovery that left the bot in place notes its spot");
+              OffMeshStays(OffMeshRecovery::Hearth) && !OffMeshStays(OffMeshRecovery::Snap),
+          "off mesh: every recovery that did not move the bot (a started hearth too) notes its spot, a snap none");
+    Check(!WorldTravel::EndWritesStuckRow("off_mesh") && WorldTravel::EndWritesStuckRow("no_path") &&
+              WorldTravel::EndWritesStuckRow("stalled"),
+          "off mesh: the give-up is the one writer of its Stuck row");
 }
 
 void CheckHearthRefusal()

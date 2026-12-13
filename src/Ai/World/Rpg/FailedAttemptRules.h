@@ -178,6 +178,8 @@ inline constexpr CauseRow CAUSES[] = {
     {"order", Target::None, false},
     {"interrupted", Target::None, false},
     {"reset", Target::None, false},
+    {"status", Target::None, false},  // a follow trip a status's trip replaced (pathing PA170)
+    {"near", Target::None, false},    // a follow trip dropped for a near way (pathing PA170)
     {"abandoned", Target::None, false},
     {"arrived", Target::None, false},
     {"finished", Target::None, false},
@@ -475,10 +477,30 @@ std::string_view StartRefusedBy(Record const& record, SightPoint const& spot, st
     return {};
 }
 
+// The abort source of a trip that a live entry refusing a start (StartRefusedBy) ends before its first ask (pathing
+// G547): the entry's word, of the four words whose entry refuses a start
+inline char const* RefusedBeginSource(std::string_view cause)
+{
+    if (cause == NO_START_WORD)
+        return "abort:no_start";
+    if (cause == "off_mesh")
+        return "abort:off_mesh";
+    return cause == "takeoff" ? "abort:takeoff" : "abort:no_walk";
+}
+
 template <typename R = Rules>
 bool RefusesStartAt(Record const& record, SightPoint const& spot, std::uint32_t nowMs, bool asksRoute = true)
 {
     return !StartRefusedBy<R>(record, spot, nowMs, asksRoute).empty();
+}
+
+// The read before a path or region search (GoTo's step 2 and an approach's, pathing PA199c): the cause of a live entry
+// that refuses the place, else of one that refuses a start where the bot stands; empty when neither
+template <typename R = Rules>
+std::string_view Refusal(Record const& record, SightPoint const& place, SightPoint const& here, std::uint32_t nowMs)
+{
+    std::string_view const refused = IsPlaceRefused<R>(record, place, nowMs);
+    return !refused.empty() ? refused : StartRefusedBy<R>(record, here, nowMs, false);
 }
 
 // The pickers' one question (PA32): may a pick offer this place, the bot standing at here? The record is all it

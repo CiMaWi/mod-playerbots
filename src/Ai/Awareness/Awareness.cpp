@@ -4160,8 +4160,8 @@ void JudgeLeave(PlayerbotAI* botAI)
     if (!store || !bot || !bot->IsAlive())
         return;
     store->leaveDue = false;
-    // The walk a death cut ends first, so the judgement reads no trip: Interrupted writes no Travel row and records
-    // no failed attempt, the Status row names why
+    // The walk a death cut ends first, so the judgement reads no trip: Interrupted records no failed attempt, and the
+    // Status row and the trip's abort row name why
     if (HeldTrip const* const walk = botAI->GetTravel().Trip(); walk && walk->tripId == store->droppedWalk)
     {
         StatusEnd::Note note;

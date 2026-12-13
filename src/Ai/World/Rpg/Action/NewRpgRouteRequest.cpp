@@ -174,6 +174,15 @@ static void DirectWalkOf(Player* bot, TravelRoute::Request& request)
 
 bool NewRpgTravelAction::RequestRoute(HeldTrip& data)
 {
+    // From its ask the trip owns the bot's move (pathing G541): a move it did not order stops before the snapshot
+    bool const carried = bot->IsInFlight() || bot->GetTransport() ||
+                         bot->HasUnitMovementFlag(MOVEMENTFLAG_FALLING | MOVEMENTFLAG_FALLING_FAR) ||
+                         bot->GetMotionMaster()->GetCurrentMovementGeneratorType() == EFFECT_MOTION_TYPE;
+    if (TravelLegs::AskStopsMove(!bot->movespline->Finalized(), data.progress.Owns(bot->movespline->GetId()), carried))
+    {
+        bot->GetMotionMaster()->Clear();
+        bot->StopMoving();
+    }
     TravelRoute::Snapshot snapshot = TravelRoute::FillSnapshot(bot, botAI->GetTravel().NextRouteRequest());
     // Transports run (WT19; a failed ride's link is the record's, left out through the request). Flights only to
     // discovered nodes (the snapshot's taxi mask), their fares within the purse (the search's fare budget). The
@@ -222,8 +231,9 @@ bool NewRpgTravelAction::RequestRoute(HeldTrip& data)
 // asks for goal after goal from there. Refused there again once the entry expired, on a floor that joined none of its
 // scanned nodes and not aboard (FailedAttempts::Rules::RescuesStart), the bot gets the off-mesh recovery, its
 // hearthstone first; one that leaves it where it stands waits for the entry's next repeat (10, 20, 40, 80 min). The
-// trip itself ends no_route as before (its leg's reason, GoTo's word)
-bool NewRpgTravelAction::StartRefused(HeldTrip& data)
+// trip itself ends no_route as before (its leg's reason, GoTo's word). A walk off the graph that finds no polygon
+// under the bot is the same start refused (pathing G546), with joinsNone set
+bool NewRpgTravelAction::StartRefused(HeldTrip& data, bool joinsNone)
 {
     FailedAttempts::Failure failure;
     failure.spot = {bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()};
@@ -235,7 +245,7 @@ bool NewRpgTravelAction::StartRefused(HeldTrip& data)
         EventLog::Emit(bot, EventLog::EventType::Travel, "no_start", data.tripId,
                        *noted == FailedAttempts::Noted::Repeated ? 1 : 0);
     bool const rider = bot->GetTransport() || bot->HasUnitMovementFlag(MOVEMENTFLAG_ONTRANSPORT);
-    if (noted && FailedAttempts::Rules::RescuesStart(*noted, data.startJoinsNone, rider))
+    if (noted && FailedAttempts::Rules::RescuesStart(*noted, joinsNone, rider))
         EventLog::Emit(bot, EventLog::EventType::Travel, StartRescueSource(RecoverOffMesh()), data.tripId);
     return LegFailed(data, TravelLegs::FailReason::NoRoute, FailedAttempts::NO_START_WORD.data());
 }
@@ -254,8 +264,13 @@ bool NewRpgTravelAction::TakeRoute(HeldTrip& data)
         uint32 const waitedMs = now - data.route.requestedMs;
         if (!TravelLegs::Resubmit(data.trip))
         {
-            WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Trip, "no_answer", why, waitedMs / 1000.0f,
-                               {{"replans", static_cast<float>(data.trip.replans)}}, data.tripId);
+            // With the move the bot has as the ask fails: its generator and the status it runs under
+            WorldLog::Decision(
+                bot, WorldLogFormat::DecisionKind::Trip, "no_answer", why, waitedMs / 1000.0f,
+                {{"replans", static_cast<float>(data.trip.replans)},
+                 {"generator", static_cast<float>(bot->GetMotionMaster()->GetCurrentMovementGeneratorType())},
+                 {"status", static_cast<float>(botAI->rpgInfo.GetStatus())}},
+                data.tripId);
             return LegFailed(data, TravelLegs::FailReason::NoAnswer);
         }
         botAI->GetTravel().TraceTravelInteraction("route_recovery", "resubmit");
@@ -302,7 +317,7 @@ bool NewRpgTravelAction::TakeRoute(HeldTrip& data)
                             {"refused", static_cast<float>(TravelRoute::RefusedCount(counts))}},
                            data.tripId);
         if (route.failure == TravelRoute::Failure::NoStartNode)
-            return StartRefused(data);
+            return StartRefused(data, data.startJoinsNone);
         return LegFailed(data, TravelLegs::FailReason::NoRoute);
     }
     // Each start row once per trip (PA56: a first route of 0 s no longer writes them again at the replan)

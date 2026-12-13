@@ -135,6 +135,9 @@ constexpr Set FLIPPER = Set{1} << 44;
 // the fight lost trigger never fires: the bot stays in a fight its judgement says to leave (awareness AW17, the stay
 // arm of `aw-retreat`)
 constexpr Set NORETREAT = Set{1} << 45;
+// the bot's followers read none of its travel and its leader rule is off: it is followed as a player is (pathing PA170
+// design §8; bit 46, kept free for it on the main line)
+constexpr Set ASPLAYER = Set{1} << 46;
 // the scripted mover of `aw redirect` runs: the bot follows its course and nothing else acts on it (awareness-2 AS1;
 // bit 47: 46 is taken on the awareness branch)
 constexpr Set REDIRECT = Set{1} << 47;
@@ -249,6 +252,9 @@ constexpr Row ROWS[] = {
      "auction buy step (AuctionVisit.cpp BuyerAt, BuildResaleLines): the bot is a flipper; its kinds stay drawn"},
     {"noretreat", Kind::Other, NORETREAT,
      "fight lost trigger (awareness AW17): the bot does not retreat from a fight its judgement says to leave"},
+    {"asplayer", Kind::Other, ASPLAYER,
+     "follow rules (MasterBoardsAt, MasterLegOn, FillFollowers): followers read no travel of the bot and it waits for "
+     "none; it is followed as a player"},
     {"redirect", Kind::Other, REDIRECT,
      "scripted mover (AwarenessRedirect.cpp, awareness-2 AS1): `aw redirect` runs only under it; nothing to apply"},
     {"nodraw", Kind::Other, NODRAW,
@@ -515,6 +521,9 @@ inline bool Redirects(Set set) { return (set & REDIRECT) != 0; }
 inline bool FormsQuestGroups(Set set) { return set == 0 || (set & QGROUPS) != 0; }
 // steer, read by the steering layer's test source when it takes a post and renews its entries (nothing to apply)
 inline bool Steers(Set set) { return (set & STEER) != 0; }
+// asplayer, read by the follow rules (LegReadableAI, FillFollowers): the bot is followed as a player (nothing to
+// apply)
+inline bool FollowedAsPlayer(Set set) { return (set & ASPLAYER) != 0; }
 
 // A state row's apply and undo on the bot (Target: Player on the server, a model in the selftest). Each is idempotent
 template <class Target>

@@ -927,15 +927,18 @@ bool NewRpgBaseAction::SearchQuestGiverAndAcceptOrReward()
     }
 
     // The stand rule owns the walk at the giver (questing-2 QS7b): a trip of the bot's status to this giver ends here
-    // as arrived (its last link ends on the giver's own point), and the hand-in waits for the approach's end, so the
-    // bot hands in from its stand point by the giver, not from wherever the walk passes its reach
+    // as arrived once the bot is by the giver (its last link ends on the giver's own point), and the hand-in waits for
+    // the approach's end, so the bot hands in from its stand point by the giver, not from wherever the walk passes its
+    // reach
     BotTravel& travel = botAI->GetTravel();
     uint32 const status = static_cast<uint32>(botAI->rpgInfo.GetStatus());
-    if (HeldTrip const* const trip = travel.Trip(); trip && travel.TripHolder() == status &&
-                                                    !StatusEnd::TripEndsHolder(status) &&
-                                                    object->GetExactDist(trip->dest) <= INTERACTION_DISTANCE)
+    if (HeldTrip const* const trip = travel.Trip();
+        trip && travel.TripHolder() == status && !StatusEnd::TripEndsHolder(status) &&
+        ::GoTo::ArrivedAtGiver(object->GetExactDist(trip->dest) <= INTERACTION_DISTANCE, bot->GetExactDist(object)))
         RpgStatus::TripEnded(botAI, StatusEnd::Outcome::Arrived);
-    ::GoTo::Answer const approach = Approach(npcOrGo);
+    // Quiet: a giver seen in passing is skipped below, and no way from here does not refuse its place, which the
+    // status's own trip may still reach from another side (pathing PA199c)
+    ::GoTo::Answer const approach = Approach(npcOrGo, INTERACTION_DISTANCE, false, true);
     if (approach == ::GoTo::Answer::Going)
         return true;
     if (bot->CanInteractWithQuestGiver(object))
@@ -946,7 +949,7 @@ bool NewRpgBaseAction::SearchQuestGiverAndAcceptOrReward()
     }
     if (approach != ::GoTo::Answer::Failed)
         return true;
-    // Its stand point is not carried (the approach's Stuck row): skipped as a giver given up on
+    // Its stand point is not carried: skipped as a giver given up on
     memo.skippedQuestGivers[npcOrGo] = getMSTime();
     memo.questGiver.Clear();
     return false;
