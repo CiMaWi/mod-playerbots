@@ -21,6 +21,7 @@ enum class Source : std::uint8_t
 {
     Test,    // the as-steer scenario's source (AS5d)
     Flight,  // the flight from a lost fight (AS11b, INTERFACE.md §19.2)
+    Walk,    // the walk's way round a creature (AS18, INTERFACE.md §19.7)
     Count
 };
 
@@ -36,6 +37,7 @@ enum class Rank : std::uint8_t
     FlightTrail,  // near the way the bot came: the direction, lowest, so it never buys a break of the two above
     TestBand,     // Source::Test: a band to a unit (as-steer band); below the default, so it pulls no creature
     TestPlace,    // Source::Test: a place to go, below the default keep-out so pass-wanderer takes no fight
+    Walk,         // Source::Walk: follow the way the bot was on; lowest, so it never buys a break above (AS.32)
     Count
 };
 
