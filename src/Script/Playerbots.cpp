@@ -36,6 +36,9 @@
 #include "DangerRules.h"
 #include "DatabaseEnv.h"
 #include "DefensiveTacticStrategy.h"
+#include "DungeonCatalog.h"
+#include "DungeonOffer.h"
+#include "DungeonVisits.h"
 #include "FlightMap.h"
 #include "FocusStrategy.h"
 #include "FriendMgr.h"
@@ -864,6 +867,7 @@ public:
         BotRecordMgr::Instance().Load();   // The bots' record: one query for all rows, before any bot logs in
         BotStores::RegisterForget("record", [](uint32 guid) { BotRecordMgr::Instance().Forget(guid); });
         QuestFailRecord::Load();  // The quests the bots gave up: one query before any bot logs in; registers a forget
+        DungeonVisits::Load();    // The dungeons the bots finished (WD5d): the same
         AcquaintanceMgr::Instance().Load();  // One query for all rows, before any map runs
         BotStores::RegisterForget("acquaintance", [](uint32 guid) { AcquaintanceMgr::Instance().ForgetBot(guid); });
         GroupPurposeMgr::Instance().Load();  // The groups' purposes (WS10): one query, before any bot logs in
@@ -891,6 +895,10 @@ public:
             // which food and water restore something (NE8a)
             ItemUseIndex::Build();
             Planner::StartUpkeepIndex();        // and for the upkeep index
+            // The dungeon catalogue (WD5b): one query and the finder's facts now; provisions once the indexes are built
+            DungeonCatalog::Load();
+            // The joiner's dungeon offer worth (WD5d): registered before any planner job, which only reads it
+            DungeonOffer::Register();
             AuctionReference::Gather();         // the item templates for the reference table (auction WA2a)
             Planner::StartRecipeIndex();        // and for the recipe index (professions WR3a)
             Planner::StartFishIndex();          // and for the fishing index (professions WR16a)
@@ -939,6 +947,8 @@ public:
             TimeHookCall("WorldHook QuestGroup", [] { QuestGroupBoard::Instance().Update(); });
             // The bots' friendships: a pass over the groups every group sample, a write every FlushSeconds
             TimeHookCall("WorldHook Friends", [diff] { FriendMgr::Instance().Update(diff); });
+            // The dungeon catalogue's provisions places: once, when the indexes are built; afterwards one bool
+            TimeHookCall("WorldHook DungeonCatalog", [] { DungeonCatalog::TryResolve(); });
             // Opt-in; bot arena team rosters, every UpdateSeconds
             TimeHookCall("WorldHook ArenaTeamFormation", [diff] { ArenaTeamFormation::Instance().Update(diff); });
             // Opt-in PvP test jobs; returns at once when none runs

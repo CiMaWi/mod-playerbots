@@ -66,6 +66,12 @@ void EmitAt(uint32_t bot, WorldLogFormat::Place const& place, char const* type, 
 void Honesty(Player* bot, HonestyKind kind, char const* source, uint32_t id = 0, int64_t amount = 0);
 // The same by the kind's word (the old form, kept for unlanded callers); a word the table lacks is a row only
 void Honesty(Player* bot, char const* kind, char const* source, uint32_t id = 0, int64_t amount = 0);
+
+// A dungeon run's row (mod-dungeon-clear calls this): src = the word, id = the dungeon's map, amount = index and value
+inline void DungeonRun(Player* bot, uint32_t dungeonMap, char const* word, uint32_t index = 0, uint32_t value = 0)
+{
+    Emit(bot, EventType::DungeonRun, word, dungeonMap, DungeonRunAmount(index, value));
+}
 }  // namespace EventLog
 
 #endif

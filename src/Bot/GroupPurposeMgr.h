@@ -43,12 +43,14 @@ public:
         float x = 0.0f;
         float y = 0.0f;
         float z = 0.0f;
-        uint8 step = 0;  // assembly's current step (WS12e: city sends the asker to a capital)
+        uint8 step = 0;     // assembly's current step (WS12e: city sends the asker to a capital)
+        uint32 target = 0;  // the kind's target (a dungeon's catalogue id, dungeons WD6a), 0 for none
     };
     struct View
     {
         std::unordered_map<uint32, ViewEntry> byGroup;  // grouped purposes
         std::unordered_map<uint32, ViewEntry> byAsker;  // every live purpose
+        uint32 dungeons = 0;                            // the live purposes of kind dungeon (dungeons WD5e-ii)
     };
 
     static GroupPurposeMgr& Instance()
@@ -61,7 +63,8 @@ public:
     // logs in): one synchronous query for all rows
     void Load();
     // World thread, every world tick: drains the hook events; once a second ends the purposes whose deadline has come
-    // (and, at the first pass, those whose group did not survive the restart)
+    // (and, at the first pass, those whose group did not survive the restart) and sets out the dungeon parties that
+    // wait at their meeting place (dungeons WD5f)
     void Update(uint32 diff);
 
     // World thread, the manager's one entry for a new purpose (the console now; assembly and the bridge later): the
@@ -96,6 +99,10 @@ public:
     // World thread (WS12d): assembly takes a group of two apart (its member cannot come, so the core disbands the
     // group): the purpose goes on alone, group 0, saved and published. False when it has no group
     bool DetachGroup(uint32 asker);
+    // World thread (dungeons WD6b, mod-dungeon-clear): the driver started the run of a party whose purpose is all in
+    // (step GroupPurposeRules::ALL_IN_STEP, which the once-a-second pass sets); RUN_STEP, saved and published, once.
+    // False when the asker's party is not all in
+    bool NoteRunStarted(uint32 asker);
 
     // Any thread: the published view (never null after Load)
     std::shared_ptr<View const> CurrentView() const;
@@ -110,6 +117,11 @@ public:
     // The same rule on a view the caller holds (WS11b: the crowding pass takes the view once for every bot). The bot's
     // group is read: the bot's own thread, or the world thread while no map update runs
     static std::optional<ViewEntry> PurposeIn(View const& view, Player const* bot);
+    // Any thread (dungeons WD6a): the purpose's dungeon map, from its target's catalogue entry; 0 when it names none
+    static uint32 DungeonMapOf(ViewEntry const& purpose);
+    // The bot's own thread (dungeons WD6a, GroupPurposeRules::GoesIn): the bot is a member of a set-out dungeon party
+    // and not on the dungeon's map yet
+    static bool GoesIn(ViewEntry const& purpose, Player const* bot);
     // Any thread, O(1) (WS13b, WS.33): whether the bot's group keeps it from its errands (NQ.15): every group but one
     // whose purpose lets its members play free (a Questing group: its member runs its errand and the group waits for
     // it); false for a lone bot. The bot's group is read: the bot's own thread
@@ -123,8 +135,14 @@ public:
     void QueueKick(uint32 group, uint32 member);
     void QueueLeave(uint32 group, uint32 member);
     void QueueDisband(uint32 group);
+    // Any thread (dungeons WD5c, mod-dungeon-clear's run end): queue only. The group's dungeon purpose ends done or
+    // failed once no bot member stands in a dungeon, or after Playerbots.Assembly.DungeonLeaveSeconds; the members are
+    // released then. Another group, or one without a purpose, ignores it. Not stored: a restart leaves the purpose to
+    // its deadline
+    void QueueRunEnd(uint32 group, bool done);
 
-    // playerbots group list | purpose <bot> <kind> <map> <x> <y> <z> [<seconds>] | purpose end <bot> | check <bot> ..
+    // playerbots group list | purpose <bot> <kind> <map> <x> <y> <z> [<seconds> [<target>]] | purpose end <bot> |
+    // check <bot> ..
     static bool HandleListCommand(ChatHandler* handler, char const* args);
     static bool HandlePurposeCommand(ChatHandler* handler, char const* args);
     static bool HandlePurposeEndCommand(ChatHandler* handler, char const* args);
@@ -137,7 +155,15 @@ private:
         JoinLeader,
         Kick,
         Leave,  // any other removal (WS12d: assembly loses the member)
-        Disband
+        Disband,
+        RunDone,  // dungeons WD5c: the driver's run end
+        RunFailed
+    };
+    // A run end held until the members are out (dungeons WD5c)
+    struct HeldEnd
+    {
+        GroupPurposeRules::EndReason reason;
+        uint32 since;
     };
     struct HookEvent
     {
@@ -154,6 +180,13 @@ private:
     void Publish();
     void Emit(GroupPurposeRules::Purpose const& purpose, char const* source, int64 amount) const;
     bool EndPurpose(uint32 asker, GroupPurposeRules::EndReason reason, uint8 step, bool release);
+    void EndHeldRuns(uint32 now);
+    void SetOutParties(uint32 now);
+    void JoinFinderParties();
+    void NoteEntries(uint32 now);
+    static std::vector<Player*> BotMembers(GroupPurposeRules::Purpose const& purpose);
+    static std::vector<GroupPurposeRules::MemberPlace> MemberPlaces(uint32 group);
+    static bool AnyBotInDungeon(uint32 group);
     // WS3b: an elite request's purpose that holds a living group quests on instead of ending (Book::Return); the
     // request ends with the reason. False when it does not apply
     bool QuestOn(uint32 asker, GroupPurposeRules::EndReason reason, uint8 step);
@@ -172,6 +205,16 @@ private:
     // World thread only
     GroupPurposeRules::Book _book;
     std::vector<HookEvent> _draining;
+    std::unordered_map<uint32, HeldEnd> _heldEnds;  // by asker; EndPurpose drops an entry
+    // Dungeons WD5f: when a waiting party's provisions wait began (game seconds), by asker; set at the first pass that
+    // sees it waiting (a restart starts the wait again), dropped at its set-out and by EndPurpose
+    std::unordered_map<uint32, uint32> _setOutWaits;
+    // Dungeons WD6a: what NoteEntries saw of each set-out party's members (by asker, then member); EndPurpose drops an
+    // asker's entry, a restart starts empty
+    std::unordered_map<uint32, std::unordered_map<uint32, GroupPurposeRules::EntrySeen>> _entries;
+    // Dungeons WD6c: each set-out finder party's joins of the dungeon finder in this server run (by asker; the queue is
+    // not stored, a restart joins again); EndPurpose drops an asker's entry
+    std::unordered_map<uint32, uint32> _finderJoins;
     bool _inDrain = false;
     uint32 _passElapsed = 0;
     bool _checkGroups = true;

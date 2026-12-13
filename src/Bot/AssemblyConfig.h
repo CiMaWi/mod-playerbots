@@ -26,6 +26,18 @@ struct AssemblyConfig
     uint32 DeadlineSeconds = 3600;
     // 1..604800: a request that ended failed or at its deadline is not asked again (asker, kind, target) for so long
     uint32 MemorySeconds = 1800;
+    // 60..604800 (dungeons WD5c): a dungeon purpose handed over at Ready gets this deadline from then on, the bound of
+    // its trip and run; the run's end ends it before
+    uint32 DungeonRunSeconds = 14400;
+    // 1..3600 (dungeons WD5c): the run's end ends the purpose once no bot member stands in a dungeon, at the latest
+    // this long after the run ended (a walk out takes up to about 9 minutes)
+    uint32 DungeonLeaveSeconds = 900;
+    // 1..1000 (dungeons WD5e-ii): at most so many live dungeon purposes at once; a bot's own request beyond it is
+    // refused and its option is not built
+    uint32 DungeonParties = 10;
+    // 1..3600 (dungeons WD5f): a dungeon party at Ready waits at its provisions place until every member is
+    // provisioned, at most this long; a party without a provisions place sets out at once
+    uint32 DungeonProvisionsWaitSeconds = 120;
 };
 
 template <typename Struct>

@@ -55,6 +55,40 @@ constexpr int64 REFUSED_RECENTLY_FAILED = 2;
 constexpr int64 REFUSED_NOT_RANDOM = 3;
 constexpr int64 REFUSED_GROUPED = 4;
 constexpr int64 REFUSED_PURPOSE = 5;
+// Dungeons WD5e-ii: the live dungeon purposes are at Playerbots.Assembly.DungeonParties
+constexpr int64 REFUSED_CAP = 6;
+
+// A refusal's word in the asker's decision:dungeon row (the `Assembly refused` row's code)
+char const* RefusalWord(int64 code)
+{
+    switch (code)
+    {
+        case REFUSED_INVALID:
+            return "invalid";
+        case REFUSED_RECENTLY_FAILED:
+            return "recently_failed";
+        case REFUSED_NOT_RANDOM:
+            return "not_random";
+        case REFUSED_GROUPED:
+            return "grouped";
+        case REFUSED_PURPOSE:
+            return "purpose";
+        case REFUSED_CAP:
+            return "cap";
+        default:
+            return "other";
+    }
+}
+
+// The live purposes of kind dungeon (assembling, gathering or on their run), whoever set them. World thread
+uint32 LiveDungeonPurposes()
+{
+    uint32 live = 0;
+    for (GroupPurposeRules::Purpose const* purpose : GroupPurposeMgr::Instance().All())
+        if (purpose->kind == Kind::Dungeon)
+            ++live;
+    return live;
+}
 
 uint32 Now() { return static_cast<uint32>(GameTime::GetGameTime().count()); }
 
@@ -208,7 +242,8 @@ void AssemblyMgr::Update(uint32 diff)
         TakeAnswers(Now());
     if (_goneQueued.load(std::memory_order_relaxed))
         TakeGone(Now(), TuningNow());
-    if (_wanted.load(std::memory_order_relaxed))
+    // The bots' own requests (dungeons WD5e-ii): each asks now and has its first step's offers in this pass
+    if (_wantsQueued.load(std::memory_order_relaxed))
         TakeWants();
 
     std::vector<uint32> const due = _desk.Entries() ? _desk.Due(Now()) : std::vector<uint32>();
@@ -236,13 +271,15 @@ void AssemblyMgr::Update(uint32 diff)
         pmo->finish();
 }
 
-std::string AssemblyMgr::Want(Player* asker, WantOrder const& order)
+std::string AssemblyMgr::Want(Player* asker, WantOrder const& order, int64* refusal)
 {
     PLAYERBOT_CHECK_WORLD_THREAD("AssemblyMgr::Want");
     uint32 const now = Now();
     Tuning const tuning = TuningNow();
-    auto const refuse = [asker, &order](int64 code, std::string const& why)
+    auto const refuse = [asker, &order, refusal](int64 code, std::string const& why)
     {
+        if (refusal)
+            *refusal = code;
         EventLog::Emit(asker, EventLog::EventType::Assembly, "refused", RowId(order.kind, 0), code);
         LOG_INFO("playerbots", "Assembly: {} refused, {}", asker->GetName(), why);
         return why;
@@ -459,6 +496,9 @@ void AssemblyMgr::OnPurposeEnded(uint32 asker, EndReason reason, uint8 step)
     std::optional<Request> const ended = _desk.Finish(asker, reason, step, _memory, Now(), TuningNow());
     if (!ended)
         return;
+    // A dungeon request's end may be remembered: the published blocks follow (dungeons WD5e-ii)
+    if (ended->kind == Kind::Dungeon)
+        _inboxChanged = true;
 
     Emit(*ended, "end", static_cast<uint32>(ended->step), GroupPurposeRules::EndCode(reason, step));
     LOG_INFO("playerbots", "Assembly: the request of {} ended {} (step {})", NameOf(asker), EndWord(reason),
@@ -474,17 +514,38 @@ void AssemblyMgr::HandOver(uint32 asker)
     if (!handed)
         return;
 
-    // The purpose goes on as its kind's owner's (an elite party as a questing group, WS3b: no deadline); no needs, so
-    // a restart loads no request for it
+    // The purpose goes on as its kind's owner's, with the owner's deadline: a dungeon's the run's (dungeons WD5c), an
+    // elite party's none as a questing group (WS3b); no needs, so a restart loads no request for it
+    bool const dungeon = handed->kind == Kind::Dungeon;
     GroupPurposeMgr& purposes = GroupPurposeMgr::Instance();
-    if (!purposes.HandOver(asker, 0))
+    if (!purposes.HandOver(asker, dungeon ? sPlayerbotAIConfig.Assembly.DungeonRunSeconds : 0))
         LOG_ERROR("playerbots", "Assembly: the purpose of {} refused the hand-over", NameOf(asker));
+
+    // WD.11: a dungeon party's tank leads from Ready on (an asker that tanks has no tank slot and leads already). The
+    // purpose stays the asker's
+    std::string lead = NameOf(asker);
     GroupPurposeRules::Purpose const* purpose = purposes.ByAsker(asker);
+    Group* group = purpose && purpose->group ? sGroupMgr->GetGroupByGUID(purpose->group) : nullptr;
+    auto const tankSlot = std::find_if(handed->slots.begin(), handed->slots.end(),
+                                       [](Slot const& slot) { return slot.role == Role::Tank && slot.member; });
+    if (dungeon && group && tankSlot != handed->slots.end())
+    {
+        ObjectGuid const tank = PlayerGuid(tankSlot->member);
+        // ChangeLeader refuses an offline member and sends no update itself
+        if (group->IsMember(tank) && group->GetLeaderGUID() != tank && ObjectAccessor::FindConnectedPlayer(tank))
+        {
+            group->ChangeLeader(tank);
+            group->SendUpdate();
+        }
+    }
+    if (group)
+        lead = NameOf(group->GetLeaderGUID().GetCounter());
 
     Emit(*handed, "end", 0, HANDED_OVER_CODE);
-    LOG_INFO("playerbots", "Assembly: the request of {} handed its {} purpose over at ready (group {}, now {})",
+    LOG_INFO("playerbots",
+             "Assembly: the request of {} handed its {} purpose over at ready (group {}, now {}, led by {})",
              NameOf(asker), KindWord(handed->kind), purpose ? purpose->group : 0,
-             purpose ? KindWord(purpose->kind) : std::string_view("none"));
+             purpose ? KindWord(purpose->kind) : std::string_view("none"), lead);
 }
 
 void AssemblyMgr::SaveStep(Request const& request) const
@@ -529,29 +590,63 @@ void AssemblyMgr::PushAnswer(uint32 asker, AssemblyRules::Answer const& answer)
     _answered.store(true, std::memory_order_relaxed);
 }
 
-void AssemblyMgr::PushWant(uint32 guid, WantOrder const& order)
+void AssemblyMgr::PushWant(QueuedWant want)
 {
     std::lock_guard<std::mutex> const lock(_answersLock);
-    _wants.emplace_back(guid, order);
-    _wanted.store(true, std::memory_order_relaxed);
+    _wants.push_back(std::move(want));
+    _wantsQueued.store(true, std::memory_order_relaxed);
 }
 
 void AssemblyMgr::TakeWants()
 {
-    std::vector<std::pair<uint32, WantOrder>> wants;
     {
         std::lock_guard<std::mutex> const lock(_answersLock);
-        wants.swap(_wants);
-        _wanted.store(false, std::memory_order_relaxed);
+        _takingWants.swap(_wants);
+        _wantsQueued.store(false, std::memory_order_relaxed);
     }
-    for (auto const& [guid, order] : wants)
+
+    for (QueuedWant const& want : _takingWants)
     {
+        // A bot that logged out since it asked (or is no bot now) writes no row: its status ends with its session
         ++_wantsTaken;
-        Player* asker = ObjectAccessor::FindConnectedPlayer(PlayerGuid(guid));
+        Player* asker = ObjectAccessor::FindConnectedPlayer(PlayerGuid(want.asker));
         if (!asker || !asker->IsInWorld() || !GET_PLAYERBOT_AI(asker))
+        {
+            ++_wantsOffline;
             continue;
-        Want(asker, order);
+        }
+        Ask(asker, want);
     }
+    _takingWants.clear();
+}
+
+std::string AssemblyMgr::Ask(Player* asker, QueuedWant const& want)
+{
+    PLAYERBOT_CHECK_WORLD_THREAD("AssemblyMgr::Ask");
+    std::string refused;
+    int64 code = 0;
+    bool const dungeon = want.order.kind == Kind::Dungeon;
+    // The map thread's view drops the option at the cap already; a want in flight can pass it
+    if (dungeon && LiveDungeonPurposes() >= sPlayerbotAIConfig.Assembly.DungeonParties)
+    {
+        code = REFUSED_CAP;
+        refused = "the live dungeon parties are at the cap";
+        EventLog::Emit(asker, EventLog::EventType::Assembly, "refused", RowId(want.order.kind, 0), code);
+        LOG_INFO("playerbots", "Assembly: {} refused, {}", asker->GetName(), refused);
+    }
+    else
+        refused = Want(asker, want.order, &code);
+
+    if (!dungeon)
+        return refused;
+
+    bool const asked = refused.empty();
+    std::string_view const reason = asked ? std::string_view(want.reason) : std::string_view(RefusalWord(code));
+    WorldLogFormat::Alternatives const alternatives = {
+        {"dungeon", static_cast<float>(want.order.target)}, {"quests", want.quests}, {"minutes", want.minutes}};
+    WorldLog::Decision(asker, WorldLogFormat::DecisionKind::Dungeon, asked ? "want" : "refused", reason, want.worth,
+                       alternatives, want.order.target);
+    return refused;
 }
 
 void AssemblyMgr::TakeAnswers(uint32 now)
@@ -828,6 +923,8 @@ void AssemblyMgr::PublishInbox()
     auto inbox = std::make_shared<Inbox>();
     inbox->byBot = _inbox;
     inbox->sequence = ++_inboxSequence;
+    _memory.ForEach(Kind::Dungeon, Now(), [&inbox](uint32 asker, uint32 target, uint32 until)
+                    { inbox->dungeonBlocks.emplace((static_cast<uint64>(asker) << 32) | target, until); });
     inboxSlot.Publish(std::move(inbox));
     _generation.fetch_add(1, std::memory_order_release);
     _inboxChanged = false;
@@ -934,10 +1031,10 @@ bool AssemblyMgr::HandleListCommand(ChatHandler* handler, char const* /*args*/)
     handler->PSendSysMessage(
         "ASSEMBLY list: {} requests, {} bots with offers (inbox #{}), memory {}, passes {} (last {} "
         "due, {} us), steps {}, offers {}, answers {} ({} ignored), joins {} ({} failed), cannot_come {}, left {}, "
-        "ready {}, planner wants {}, heap {}, invariant {}",
+        "ready {}, planner wants {}, heap {}, wants offline {}, invariant {}",
         mgr._desk.Size(), inbox->byBot.size(), inbox->sequence, mgr._memory.Size(), mgr._passes, mgr._lastPassDue,
         mgr._lastPassMicroseconds, mgr._steps, mgr._offers, mgr._answersCounted, mgr._answersIgnored, mgr._joins,
         mgr._joinsFailed, mgr._cannotCome, mgr._left, mgr._readies, mgr._wantsTaken, mgr._desk.Entries(),
-        mgr.Holds() ? "ok" : "broken");
+        mgr._wantsOffline, mgr.Holds() ? "ok" : "broken");
     return true;
 }

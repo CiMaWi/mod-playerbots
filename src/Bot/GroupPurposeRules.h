@@ -24,18 +24,17 @@
 // keeps (one per asker, one per group id); the selftest group-purpose-selftest.cpp compiles it.
 namespace GroupPurposeRules
 {
-// Append only: the number is stored (playerbots_group_purpose.kind). 2 is the dungeons plan's Dungeon, not on this
-// branch yet: its word stays empty, so no console line names it and no stored row of it is admitted. Later plans add
-// Raid, GuildEvent
+// Append only: the number is stored (playerbots_group_purpose.kind). Later plans add Raid, GuildEvent
 enum class Kind : uint8_t
 {
     Meet = 0,        // be at a place together; ends when all are there
     Questing = 1,    // quest together (WS13a, plan section 3.9): a party, at Ready at once, no deadline; done at fewer
                      // than two members
+    Dungeon = 2,     // a dungeon run (dungeons WD5c): goes on past Ready, its run's end ends it
     EliteQuest = 3,  // recruit what an elite quest lacks (WS3b, section 3.9 point 8): a lone bot's request, or its
                      // questing group's purpose reopened; goes on as Questing at Ready
 };
-constexpr std::array<std::string_view, 4> KIND_WORDS = {"meet", "questing", "", "elite"};
+constexpr std::array<std::string_view, 4> KIND_WORDS = {"meet", "questing", "dungeon", "elite"};
 
 // Stored as the number (playerbots_group_purpose.state)
 enum class State : uint8_t
@@ -158,12 +157,189 @@ inline State InitialState(uint32_t group, Kind kind = Kind::Meet)
     return group ? State::Gathering : State::Assembling;
 }
 
+// Dungeons WD5f: a Ready dungeon purpose holds its party at the meeting place until it sets out (DungeonWish::SetsOut).
+// The step tells them apart, stored and published like an assembly's step, which the hand-over clears. A handed-over
+// dungeon's steps, in order: 0 waits at the meeting place, SET_OUT_STEP goes in (WD6a), ALL_IN_STEP stands inside one
+// instance for the driver's start (WD6b), RUN_STEP the driver started the run
+constexpr uint8_t SET_OUT_STEP = 1;
+constexpr uint8_t ALL_IN_STEP = 2;
+constexpr uint8_t RUN_STEP = 3;
+
+inline bool WaitsToSetOut(Kind kind, State state, uint8_t step)
+{
+    return kind == Kind::Dungeon && state == State::Ready && step < SET_OUT_STEP;
+}
+
+// The members still meet: the party gathers, or its dungeon waits to set out. The one rule of DO_JOIN, the planner's
+// Join and its snapshot, so a member that died, relogged or restarted while held comes back
+inline bool StillMeeting(Kind kind, State state, uint8_t step)
+{
+    return state == State::Gathering || WaitsToSetOut(kind, state, step);
+}
+
+// Dungeons WD6a (WD.5): a set-out party's member goes in, by travel to its dungeon's entrance and through the portal,
+// until it stands on the dungeon's map. The one rule of DO_JOIN, the planner's Join and its snapshot, so a member that
+// died, relogged or restarted on the way gets its trip again. From ALL_IN_STEP on nobody goes in: a member that walks
+// out after the run stays out. dungeonMap 0: the purpose names no catalogue dungeon
+inline bool GoesIn(Kind kind, State state, uint8_t step, uint32_t dungeonMap, uint32_t botMap)
+{
+    return kind == Kind::Dungeon && state == State::Ready && step == SET_OUT_STEP && dungeonMap && botMap != dungeonMap;
+}
+
+// Dungeons WD6c (WD.15): how a member on its way in (GoesIn) gets there: its own trip to the entrance, or the dungeon
+// finder's teleport where the catalogue row says finder for its faction; that member takes no trip and stands at the
+// meeting place while the world thread queues its party
+enum class WayIn : uint8_t
+{
+    None,
+    Walk,
+    Finder
+};
+
+inline WayIn WayInOf(Kind kind, State state, uint8_t step, uint32_t dungeonMap, uint32_t botMap, bool finder)
+{
+    if (!GoesIn(kind, state, step, dungeonMap, botMap))
+        return WayIn::None;
+    return finder ? WayIn::Finder : WayIn::Walk;
+}
+
+// Dungeons WD6c: what the world thread does for a set-out finder party at one pass
+enum class FinderMove : uint8_t
+{
+    Wait,  // queued, a member inside or between maps, a member offline or a player leads: nothing now
+    Join,  // the group joins the finder for its one dungeon
+    Fail   // no group to queue, or its joins are spent: the purpose ends failed
+};
+
+// A purpose's joins per server run (the finder's queue is not stored): a queue lost after a join (a declined proposal,
+// a member's logout) is joined again, up to this many times
+constexpr uint32_t FINDER_JOINS = 3;
+
+// group: the purpose has a group; ready: every member online and in world, the leader a bot; queued: the group's
+// finder state is not none; inside: a member stands on the dungeon's map or is between maps
+inline FinderMove FinderMoveOf(bool group, bool ready, bool queued, bool inside, uint32_t joins)
+{
+    if (!group)
+        return FinderMove::Fail;
+    if (queued || inside || !ready)
+        return FinderMove::Wait;
+    return joins < FINDER_JOINS ? FinderMove::Join : FinderMove::Fail;
+}
+
+// Dungeons WD6c: the finder's roles of a party from each member's own, in group order (the leader first): at most one
+// tank, one healer and three damage dealers, as the finder's role check takes them (LFGMgr::CheckGroupRoles). A member
+// keeps its own role while that role's slot is free; the others fill the free slots in order, tank, healer, damage
+enum class FinderRole : uint8_t
+{
+    Tank,
+    Healer,
+    Damage
+};
+
+inline std::vector<FinderRole> FinderRoles(std::vector<FinderRole> const& own)
+{
+    std::array<uint8_t, 3> free = {1, 1, 3};
+    std::vector<FinderRole> roles(own.size(), FinderRole::Damage);
+    std::vector<bool> placed(own.size(), false);
+    for (size_t i = 0; i < own.size(); ++i)
+    {
+        uint8_t& slot = free[static_cast<size_t>(own[i])];
+        if (!slot)
+            continue;
+        --slot;
+        roles[i] = own[i];
+        placed[i] = true;
+    }
+    for (size_t i = 0; i < own.size(); ++i)
+    {
+        if (placed[i])
+            continue;
+        for (size_t role = 0; role < free.size(); ++role)
+        {
+            if (!free[role])
+                continue;
+            --free[role];
+            roles[i] = static_cast<FinderRole>(role);
+            break;
+        }
+    }
+    return roles;
+}
+
+// Dungeons WD6a (WD.21): what the world thread knows of a set-out party's member and its entry
+enum class EntrySeen : uint8_t
+{
+    Unseen,   // not looked at yet
+    Outside,  // seen off the dungeon's map
+    Inside    // seen on it: its entry is noted
+};
+
+struct EntryLook
+{
+    EntrySeen next;
+    bool row;  // the member's `enter` row is written now
+};
+
+// One look at a member: the first look on the dungeon's map after one off it writes the row, once per member and
+// purpose; a member already inside at its first look (a restart) writes none, and one that leaves stays Inside
+inline EntryLook LookAtEntry(EntrySeen seen, bool onDungeonMap)
+{
+    if (seen == EntrySeen::Inside || onDungeonMap)
+        return {EntrySeen::Inside, seen == EntrySeen::Outside && onDungeonMap};
+    return {EntrySeen::Outside, false};
+}
+
+// The whole minutes from a handed-over dungeon's Ready to now: its deadline lies runSeconds after the Ready (a console
+// purpose handed over with the same seconds too)
+inline uint32_t MinutesSinceReady(uint32_t deadline, uint32_t runSeconds, uint32_t now)
+{
+    uint32_t const ready = deadline > runSeconds ? deadline - runSeconds : 0;
+    return now > ready ? (now - ready) / 60 : 0;
+}
+
+// Dungeons WD6b: one member of a set-out party as the world thread sees it
+struct MemberPlace
+{
+    bool bot = false;      // an online bot (no player, no self-bot)
+    bool settled = false;  // in world and not between maps
+    uint32_t map = 0;
+    uint32_t instance = 0;
+};
+
+// Dungeons WD6b (WD.12): every member of the party's group stands in one instance of its dungeon, the driver's cue. A
+// lone asker (group 0), a purpose without a catalogue dungeon, a player, an offline member and a member between maps
+// keep it from being all in
+inline bool AllInside(uint32_t group, uint32_t dungeonMap, std::vector<MemberPlace> const& members)
+{
+    if (!group || !dungeonMap || members.empty())
+        return false;
+
+    uint32_t const instance = members.front().instance;
+    for (MemberPlace const& member : members)
+        if (!member.bot || !member.settled || member.map != dungeonMap || member.instance != instance)
+            return false;
+    return instance != 0;
+}
+
 // The book's deadline rule: a kind with a deadline never stores 0, one without always does
 inline bool DeadlineFits(Purpose const& purpose) { return HasDeadline(purpose.kind) == (purpose.deadline != 0); }
 
 inline uint32_t SecondsLeft(Purpose const& purpose, uint32_t now)
 {
     return purpose.deadline > now ? purpose.deadline - now : 0;
+}
+
+// Dungeons WD5c: the driver's run end (mod-dungeon-clear) reaches only a dungeon purpose; done when all is cleared,
+// failed when the run ended without that
+inline bool TakesRunEnd(Kind kind) { return kind == Kind::Dungeon; }
+inline EndReason RunEndReason(bool done) { return done ? EndReason::Done : EndReason::Failed; }
+
+// The run end is held while a bot member still stands in a dungeon: the release takes the members out of the group,
+// and the core sends a member left without a group inside away after 60 s, in the middle of its walk out. The bound
+// (seconds since the run ended) ends it anyway. True: end the purpose now
+inline bool EndsHeldRun(bool anyInside, uint32_t heldSince, uint32_t now, uint32_t boundSeconds)
+{
+    return !anyInside || now - heldSince >= boundSeconds;
 }
 
 // The `Purpose ended` row's amount
@@ -347,6 +523,49 @@ public:
         return true;
     }
 
+    // Dungeons WD5f: the held party sets out (step SET_OUT_STEP). False when the asker has none or it does not wait
+    bool SetOut(uint32_t asker)
+    {
+        auto const it = _byAsker.find(asker);
+        if (it == _byAsker.end() || !WaitsToSetOut(it->second.kind, it->second.state, it->second.step))
+            return false;
+
+        it->second.step = SET_OUT_STEP;
+        return true;
+    }
+
+    // The askers whose dungeon waits to set out, in asker order
+    std::vector<uint32_t> WaitingToSetOut() const
+    {
+        std::vector<uint32_t> waiting;
+        for (auto const& [asker, purpose] : _byAsker)
+            if (WaitsToSetOut(purpose.kind, purpose.state, purpose.step))
+                waiting.push_back(asker);
+
+        std::sort(waiting.begin(), waiting.end());
+        return waiting;
+    }
+
+    // Dungeons WD6a: the askers whose dungeon party set out, in asker order
+    std::vector<uint32_t> SetOutDungeons() const
+    {
+        std::vector<uint32_t> out;
+        for (auto const& [asker, purpose] : _byAsker)
+            if (purpose.kind == Kind::Dungeon && purpose.state == State::Ready && purpose.step == SET_OUT_STEP)
+                out.push_back(asker);
+
+        std::sort(out.begin(), out.end());
+        return out;
+    }
+
+    // Dungeons WD6b: every member of the set-out party stands inside (AllInside), ALL_IN_STEP. False when the asker
+    // has none or its party is not set out
+    bool AllIn(uint32_t asker) { return Advance(asker, SET_OUT_STEP, ALL_IN_STEP); }
+
+    // Dungeons WD6b: the driver started the all-in party's run, RUN_STEP; once per purpose. False when the asker has
+    // none or its party is not all in
+    bool RunStarted(uint32_t asker) { return Advance(asker, ALL_IN_STEP, RUN_STEP); }
+
     // Takes the live purpose out and returns it ended with its reason; nothing when there is none (an end of an end)
     std::optional<Purpose> End(uint32_t asker, EndReason reason, uint8_t step = 0)
     {
@@ -429,6 +648,18 @@ public:
     }
 
 private:
+    // A Ready dungeon purpose's step from one value to the next; false when it has another
+    bool Advance(uint32_t asker, uint8_t from, uint8_t to)
+    {
+        auto const it = _byAsker.find(asker);
+        if (it == _byAsker.end() || it->second.kind != Kind::Dungeon || it->second.state != State::Ready ||
+            it->second.step != from)
+            return false;
+
+        it->second.step = to;
+        return true;
+    }
+
     std::unordered_map<uint32_t, Purpose> _byAsker;
     std::unordered_map<uint32_t, uint32_t> _askerOfGroup;
 };
@@ -468,7 +699,7 @@ inline bool ParseFloat(std::string_view word, float& value)
     return end == text.c_str() + text.size();
 }
 
-// The console's set after the bot's name: <kind> <map> <x> <y> <z> [<seconds>]
+// The console's set after the bot's name: <kind> <map> <x> <y> <z> [<seconds> [<target>]]
 struct SetOrder
 {
     Kind kind = Kind::Meet;
@@ -477,7 +708,8 @@ struct SetOrder
     float y = 0.0f;
     float z = 0.0f;
     uint32_t seconds = DEFAULT_DEADLINE_SECONDS;
-    // Assembly's (WS12b), never the console's: the kind's target, the needs text and the first step
+    // The kind's target: assembly's (WS12b), or the console's for a dungeon (WD6a: a catalogue id, the purpose is set
+    // Ready at once); the needs text and the first step are assembly's only
     uint32_t target = 0;
     std::string needs;
     uint8_t step = 0;
@@ -487,8 +719,8 @@ struct SetOrder
 inline std::string ParseSet(std::string_view text, SetOrder& order)
 {
     std::vector<std::string_view> const words = Words(text);
-    if (words.size() < 5 || words.size() > 6)
-        return "wants <kind> <map> <x> <y> <z> [<seconds>]";
+    if (words.size() < 5 || words.size() > 7)
+        return "wants <kind> <map> <x> <y> <z> [<seconds> [<target>]]";
 
     std::optional<Kind> const kind = ParseKind(words[0]);
     if (!kind)
@@ -499,9 +731,18 @@ inline std::string ParseSet(std::string_view text, SetOrder& order)
         return "map and place must be numbers";
 
     order.seconds = DEFAULT_DEADLINE_SECONDS;
-    if (words.size() == 6 &&
+    if (words.size() >= 6 &&
         (!ParseUint(words[5], order.seconds) || !order.seconds || order.seconds > MAX_DEADLINE_SECONDS))
         return "seconds must be 1 to " + std::to_string(MAX_DEADLINE_SECONDS);
+
+    order.target = 0;
+    if (words.size() == 7)
+    {
+        if (order.kind != Kind::Dungeon)
+            return "only a dungeon takes a target";
+        if (!ParseUint(words[6], order.target) || !order.target)
+            return "the target must be a catalogue id";
+    }
 
     return "";
 }
