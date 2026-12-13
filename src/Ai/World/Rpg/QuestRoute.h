@@ -154,7 +154,9 @@ inline std::vector<QuestFields::Need> Opened(QuestIndex const& index, Ask const&
 // The log after an order as the plan expects it: the expected credits off their needs, the pull of each quest worked
 // read anew (QuestFields::Repull, questing-4 QU39); a taken quest gets its objective needs (Detail::Opened); a quest
 // whose credits are then all expected gets its hand-in need. Groups-guilds WS2a: in a group's log a need is its
-// members' (QuestOrderNeed::members), and each holder of the quest whose credits are all expected gets its own hand-in
+// members' (QuestOrderNeed::members), and each holder of the quest whose credits are all expected gets its own hand-in;
+// the holders who finish it in one order get theirs as one need (HoldersNeedsOf: they hand in side by side), also when
+// their credits were each member's own needs (an item)
 inline void Advance(QuestIndex const& index, Ask const& ask, Log& log, QuestOrder const& order)
 {
     std::vector<std::pair<std::uint32_t, std::uint8_t>> worked;
@@ -181,7 +183,14 @@ inline void Advance(QuestIndex const& index, Ask const& ask, Log& log, QuestOrde
             log.needs.insert(log.needs.end(), opened.begin(), opened.end());
         }
         else
-            worked.emplace_back(expected.quest, expected.members);
+        {
+            auto const same = std::find_if(worked.begin(), worked.end(),
+                                           [&expected](auto const& one) { return one.first == expected.quest; });
+            if (same == worked.end())
+                worked.emplace_back(expected.quest, expected.members);
+            else
+                same->second |= expected.members;
+        }
     }
     for (auto const& [quest, members] : worked)
     {

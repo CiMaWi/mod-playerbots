@@ -72,12 +72,13 @@ struct SharedQuest
 
 // A member's part of a route: per stop its order, with its own needs there and its credits by its own log, or, where
 // it has none, a help order (help[i]): the stop's place and stay, its kill objectives as what the member seeks, with
-// no credit. Its worth is its share of each stop's (the worth of its own credits by its own prices, of all members'),
-// its minutes the route's: the group walks and stays together
+// no credit. Its worth is what its own credits earn it by its own prices (Project), its minutes the route's: the group
+// walks and stays together. A group of one's is the bot's own route's, the figure a member's share is compared with
 struct MemberRoute
 {
     std::vector<QuestOrder> orders;
     std::vector<bool> help;
+    std::vector<float> stops;  // its worth at each stop
     float worth{0.0f};
     float minutes{0.0f};
 };
@@ -184,20 +185,24 @@ inline bool IsKill(QuestIndex const& index, QuestOrderNeed const& need, std::uin
 }
 
 // Each member's part of a route (MemberRoute): its own needs of each stop, read off its own log as its own route
-// would advance it (Route::Advance, one need at a time so that a take opens what the stop works of it), and the
-// stop's worth shared by the worth of the members' own credits; a stop none of them has worth in goes to those who
-// have needs there, evenly (all of them when none has)
-inline std::vector<MemberRoute> Project(QuestIndex const& index, std::span<QuestOrder const> orders,
-                                        std::span<float const> stopWorth, float minutes,
+// would advance it (Route::Advance, one need at a time so that a take opens what the stop works of it), and what they
+// earn it: each credit at the worth per credit its need had when it came into the log (the pull then, questing-4
+// QU39). The pull read anew after each stop ranks the route's choices; earnings counted by it would grow with the
+// stops a quest's work is split over, so a slower bot alone, finishing a quest over two stays, would earn more for the
+// same work than a group finishing it in one. Counted at entry, a quest's remaining work earns its worth once
+inline std::vector<MemberRoute> Project(QuestIndex const& index, std::span<QuestOrder const> orders, float minutes,
                                         std::span<std::vector<QuestFields::Need> const> ownNeeds,
                                         std::span<Route::Ask const> ownAsks, std::uint8_t team)
 {
     std::size_t const count = ownNeeds.size();
     std::vector<MemberRoute> routes(count);
-    std::vector<std::vector<float>> values(count, std::vector<float>(orders.size(), 0.0f));
     for (std::size_t m = 0; m < count; ++m)
     {
         Route::Log log{ownNeeds[m]};
+        std::vector<float> earns;  // per need of the log: its worth per credit when it came in
+        earns.reserve(log.needs.size());
+        for (QuestFields::Need const& need : log.needs)
+            earns.push_back(need.worthPerCredit);
         MemberRoute& route = routes[m];
         route.minutes = minutes;
         for (std::size_t s = 0; s < orders.size(); ++s)
@@ -205,6 +210,7 @@ inline std::vector<MemberRoute> Project(QuestIndex const& index, std::span<Quest
             QuestOrder const& order = orders[s];
             QuestOrder mine = order;
             mine.expected.clear();
+            float worth = 0.0f;
             for (QuestOrderNeed const& expected : order.expected)
             {
                 if (!(expected.members & Bit(m)))
@@ -215,11 +221,13 @@ inline std::vector<MemberRoute> Project(QuestIndex const& index, std::span<Quest
                 if (it == log.needs.end())
                     continue;
                 QuestOrderNeed const own{expected.quest, expected.objective, std::min(it->left, expected.credits)};
-                values[m][s] += static_cast<float>(own.credits) * it->worthPerCredit;
+                worth += static_cast<float>(own.credits) * earns[static_cast<std::size_t>(it - log.needs.begin())];
                 mine.expected.push_back(own);
                 QuestOrder one;
                 one.expected.push_back(own);
                 Route::Advance(index, ownAsks[m], log, one);
+                for (std::size_t n = earns.size(); n < log.needs.size(); ++n)
+                    earns.push_back(log.needs[n].worthPerCredit);
             }
             bool const help = mine.expected.empty();
             if (help)
@@ -228,40 +236,11 @@ inline std::vector<MemberRoute> Project(QuestIndex const& index, std::span<Quest
                         mine.expected.push_back({expected.quest, expected.objective, 0, expected.members});
             route.orders.push_back(std::move(mine));
             route.help.push_back(help);
-        }
-    }
-    for (std::size_t s = 0; s < orders.size(); ++s)
-    {
-        float sum = 0.0f;
-        std::size_t working = 0;
-        for (std::size_t m = 0; m < count; ++m)
-        {
-            sum += values[m][s];
-            working += routes[m].help[s] ? 0 : 1;
-        }
-        for (std::size_t m = 0; m < count; ++m)
-        {
-            float share = 0.0f;
-            if (sum > 0.0f)
-                share = values[m][s] / sum;
-            else if (working)
-                share = routes[m].help[s] ? 0.0f : 1.0f / static_cast<float>(working);
-            else
-                share = 1.0f / static_cast<float>(count);
-            routes[m].worth += s < stopWorth.size() ? stopWorth[s] * share : 0.0f;
+            route.stops.push_back(worth);
+            route.worth += worth;
         }
     }
     return routes;
-}
-
-// The worth of each stop of a node plan, before its orders move into the goal model's
-inline std::vector<float> StopWorths(NodeRoute::Plan const& plan)
-{
-    std::vector<float> worths;
-    worths.reserve(plan.stops.size());
-    for (Route::Stop const& stop : plan.stops)
-        worths.push_back(stop.worth);
-    return worths;
 }
 }  // namespace Detail
 
@@ -412,10 +391,6 @@ inline Plan Build(TravelGraph const& graph, NodeTargets const& targets, std::spa
     NodeRoute::Search const search =
         alone ? members.front().search : Detail::GroupSearch(members, slowest, lead.position);
     NodeRoute::Plan plan = NodeRoute::Build(graph, targets, index, needs, ask, search);
-    std::vector<float> const nearWorth = Detail::StopWorths(plan);
-    std::vector<std::vector<float>> farWorth;
-    for (NodeRoute::Plan const& farPlan : plan.farRoutes)
-        farWorth.push_back(Detail::StopWorths(farPlan));
     result.route = GoalRoute::RoutePlanOf(plan);
     result.route.safeVisits = std::any_of(listings.begin(), listings.end(),
                                           [](GoalRoute::Listing const& listing) { return listing.safeVisits; });
@@ -426,14 +401,14 @@ inline Plan Build(TravelGraph const& graph, NodeTargets const& targets, std::spa
                               listings.front().pricing, listings.front().needs, depth, lead.zone);
 
     std::vector<MemberRoute> near =
-        Detail::Project(index, result.route.orders, nearWorth, result.route.minutes, ownNeeds, ownAsks, ask.team);
+        Detail::Project(index, result.route.orders, result.route.minutes, ownNeeds, ownAsks, ask.team);
     for (std::size_t i = 0; i < count; ++i)
         result.members[i].route = std::move(near[i]);
     for (std::size_t f = 0; f < result.route.farRoutes.size(); ++f)
     {
         Goals::RoutePlan const& farRoute = result.route.farRoutes[f];
         std::vector<MemberRoute> far =
-            Detail::Project(index, farRoute.orders, farWorth[f], farRoute.minutes, ownNeeds, ownAsks, ask.team);
+            Detail::Project(index, farRoute.orders, farRoute.minutes, ownNeeds, ownAsks, ask.team);
         for (std::size_t i = 0; i < count; ++i)
             result.members[i].far.push_back(std::move(far[i]));
     }

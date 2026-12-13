@@ -1595,7 +1595,10 @@ bool ReadFile(std::filesystem::path const& path, std::string& bytes)
 }
 // --- Groups (groups-guilds WS2a): quest groups from the recorded states
 
-constexpr std::size_t GROUP_LEVEL_GAP = 4;  // WS.3, WS.28: about the yellow band
+constexpr std::size_t GROUP_LEVEL_GAP = 4;       // WS.3, WS.28: about the yellow band
+constexpr std::uint64_t TWIN_GUID = 1ull << 40;  // added to a state's guid for its twin
+constexpr float TWIN_TOLERANCE = 0.001f;         // a twin below its own rate by more is below
+constexpr std::size_t TWIN_ROWS = 6;             // the twins below alone printed with their routes
 
 struct GroupMemberData
 {
@@ -1603,6 +1606,10 @@ struct GroupMemberData
     Goals::Situation situation;
     RouteContext context;
     std::uint32_t zone{0};
+    // Its earnings per minute on its own route, as a group's plan projects them (a group of one), and the route's own
+    // worth per minute (the pull read anew after each stop, which ranks choices)
+    float aloneRate{0.0f};
+    float routeRate{0.0f};
 };
 
 struct Groups
@@ -1632,6 +1639,11 @@ struct Groups
     std::size_t oneStates{0};
     std::size_t oneDiffer{0};
     std::size_t coverWrong{0};
+    std::size_t twinStates{0};
+    std::size_t twinBelow{0};
+    double twinShared{0.0};
+    double twinAlone{0.0};
+    std::vector<std::string> twinRows{};
     std::vector<std::string> rows{};
     std::vector<std::string> routes{};
 
@@ -1672,22 +1684,23 @@ struct Groups
         return out;
     }
 
-    std::pair<GroupRoute::Plan, double> Together(std::vector<GroupMemberData const*> const& data) const
+    std::pair<GroupRoute::Plan, double> Together(std::vector<GroupMemberData const*> const& data, int times = 0) const
     {
+        int const builds = times ? times : repeats;
         std::vector<GroupRoute::Member> list;
         for (GroupMemberData const* one : data)
             list.push_back({&one->bot, &one->context, &one->situation,
                             GroupRoute::MemberSearch(graph, one->bot.route, RouteCostInputs{}, data.size())});
         std::pair<GroupRoute::Plan, double> out;
         auto const started = std::chrono::steady_clock::now();
-        for (int r = 0; r < repeats; ++r)
+        for (int r = 0; r < builds; ++r)
         {
             NodeRoute::Meter meter;
             out.first = GroupRoute::Build(graph, world.nodes, list, depth, &meter);
         }
         auto const took = std::chrono::steady_clock::now() - started;
         out.second =
-            static_cast<double>(std::chrono::duration_cast<std::chrono::nanoseconds>(took).count()) / 1000.0 / repeats;
+            static_cast<double>(std::chrono::duration_cast<std::chrono::nanoseconds>(took).count()) / 1000.0 / builds;
         return out;
     }
 
@@ -1774,6 +1787,66 @@ struct Groups
 
     std::uint8_t orderTeam{0};  // the side the group being read is of
 
+    static std::string StopsText(GroupRoute::MemberRoute const& route)
+    {
+        std::string out;
+        char number[32];
+        for (std::size_t s = 0; s < route.stops.size(); ++s)
+        {
+            std::snprintf(number, sizeof(number), "%s%.2f%s", s ? " " : "", route.stops[s],
+                          s < route.help.size() && route.help[s] ? "h" : "");
+            out += number;
+        }
+        return out;
+    }
+
+    static float MemberRate(GroupRoute::MemberRoute const& route)
+    {
+        return route.minutes > 0.0f ? route.worth / route.minutes : 0.0f;
+    }
+
+    // A state beside a copy of itself at its place (another guid, the same log and prices): each does what it would
+    // alone with shared kills, so each gets at least its own route's worth per minute
+    void Twins(std::vector<State> const& states, std::vector<std::unique_ptr<GroupMemberData>> const& all,
+               std::vector<Goals::RoutePlan> const& alones)
+    {
+        for (std::size_t i = 0; i < states.size(); ++i)
+        {
+            if (all[i]->bot.position.map == NORTHREND_MAP)
+                continue;
+            State copy = states[i];
+            copy.bot.bot += TWIN_GUID;
+            std::unique_ptr<GroupMemberData> const twin = Data(copy);
+            GroupRoute::Plan const plan = Together({all[i].get(), twin.get()}, 1).first;
+            if (plan.members.size() != 2)
+                continue;
+            ++twinStates;
+            float const own = all[i]->aloneRate;
+            bool below = false;
+            for (GroupRoute::MemberShare const& share : plan.members)
+            {
+                float const mine = MemberRate(share.route);
+                twinShared += mine;
+                twinAlone += own;
+                below = below || mine < own * (1.0f - TWIN_TOLERANCE);
+            }
+            if (!below)
+                continue;
+            ++twinBelow;
+            if (twinRows.size() >= TWIN_ROWS * 4)
+                continue;
+            char text[160];
+            std::snprintf(text, sizeof(text), "twin of bot %llu level %u: shared %.3f/min and %.3f/min, alone %.3f/min",
+                          static_cast<unsigned long long>(all[i]->bot.bot), static_cast<unsigned>(all[i]->bot.level),
+                          MemberRate(plan.members[0].route), MemberRate(plan.members[1].route), own);
+            twinRows.push_back(text);
+            twinRows.push_back("  shared: " + PlanColumns(plan.route));
+            twinRows.push_back("  member stops: " + StopsText(plan.members[0].route) + " | " +
+                               StopsText(plan.members[1].route));
+            twinRows.push_back("  alone:  " + PlanColumns(alones[i]));
+        }
+    }
+
     std::string FarPlace(Goals::RoutePlan const& route) const
     {
         Goals::RoutePlan const* best = nullptr;
@@ -1797,11 +1870,17 @@ struct Groups
         for (State const& state : states)
             all.push_back(Data(state));
         // A group of one is the bot's own route, on every recorded state
+        std::vector<Goals::RoutePlan> alones;
         for (auto const& data : all)
         {
             ++oneStates;
-            oneDiffer += Canon(Together({data.get()}).first.route) == Canon(Alone(*data).first) ? 0 : 1;
+            alones.push_back(Alone(*data).first);
+            GroupRoute::Plan const one = Together({data.get()}).first;
+            oneDiffer += Canon(one.route) == Canon(alones.back()) ? 0 : 1;
+            data->aloneRate = one.members.size() == 1 ? MemberRate(one.members.front().route) : 0.0f;
+            data->routeRate = RouteRate(alones.back());
         }
+        Twins(states, all, alones);
         for (std::vector<GroupMemberData const*> const& group : Form(all))
         {
             auto const [plan, micros] = Together(group);
@@ -1835,19 +1914,20 @@ struct Groups
                 shares += share.shares.size();
                 coverWrong += share.route.orders.size() == plan.route.orders.size() ? 0 : 1;
                 float const mine = share.route.minutes > 0.0f ? share.route.worth / share.route.minutes : 0.0f;
-                float const own = RouteRate(alone);
+                float const own = group[m]->aloneRate;
                 sharedRate += mine;
                 aloneRate += own;
                 betterShared += mine > own ? 1 : 0;
                 std::size_t const helps =
                     static_cast<std::size_t>(std::count(share.route.help.begin(), share.route.help.end(), true));
                 std::snprintf(text, sizeof(text),
-                              "  bot %llu level %u: shared %.3f/min (%zu help stops), alone %.3f/min (%zu stops), "
-                              "%zu shares",
+                              "  bot %llu level %u: shared %.3f/min (%zu help stops), alone %.3f/min (%zu stops, route "
+                              "%.3f/min), %zu shares",
                               static_cast<unsigned long long>(group[m]->bot.bot),
                               static_cast<unsigned>(group[m]->bot.level), mine, helps, own, alone.orders.size(),
-                              share.shares.size());
+                              group[m]->routeRate, share.shares.size());
                 rows.push_back(text);
+                rows.push_back("    stops " + StopsText(share.route) + "; alone " + PlanColumns(alone));
             }
             std::snprintf(text, sizeof(text),
                           "  single build %.0f us per member; far: ", singles / static_cast<double>(group.size()));
@@ -1872,7 +1952,7 @@ struct Groups
         double const count = static_cast<double>(std::max<std::size_t>(members, 1));
         double const groupCount = static_cast<double>(std::max<std::size_t>(built, 1));
         std::printf(
-            "groups: %zu members, worth per minute %.3f shared against %.3f alone (mean), %zu better shared; %zu "
+            "groups: %zu members, earned per minute %.3f shared against %.3f alone (mean), %zu better shared; %zu "
             "needs merged, %zu shares\n",
             members, sharedRate / count, aloneRate / count, betterShared, mergedNeeds, shares);
         std::printf("groups: build %.0f us per member mean (%.0f worst), single build %.0f us; %.0f us per group\n",
@@ -1883,6 +1963,13 @@ struct Groups
             doubledStops, killStops, doubledMinutes, stayMinutes);
         std::printf("groups: a group of one against the bot's own route: %zu of %zu states differ\n", oneDiffer,
                     oneStates);
+        std::printf(
+            "groups: twins (a state beside a copy of itself): %zu of %zu below alone; earned per minute %.3f "
+            "shared against %.3f alone (mean)\n",
+            twinBelow, twinStates, twinShared / std::max(1.0, 2.0 * twinStates),
+            twinAlone / std::max(1.0, 2.0 * twinStates));
+        for (std::string const& line : twinRows)
+            std::printf("%s\n", line.c_str());
     }
 
     void Checks() const

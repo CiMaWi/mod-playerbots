@@ -12,8 +12,13 @@
 //    every holder;
 //  - the needs of different members of one item, object or mark are never merged, and the log's advance takes a
 //    member's credits off its own needs only;
-//  - every member's projection covers every stop of the route and of each far route, and the members' shares sum to
-//    the route's worth;
+//  - every member's projection covers every stop of the route and of each far route, its worth the sum of its stops';
+//  - two members with the same log at the same place (twins) each get at least their own route's worth per minute:
+//    they could do what each would alone, with the kills shared (both figures as a group's plan projects them). The
+//    route is a search (the best of a few first stops, then each step's best, no node twice), so on generated worlds
+//    a few twins' routes take another order and end below; there the twins' mean must be above alone and at most
+//    TWIN_BELOW_SHARE of the worlds below;
+//  - two members who finish a quest of items at one stop hand it in as one need, side by side;
 //  - the first walk is the slowest member's; a group walks without hearthstones;
 //  - a shareable quest a member holds is another's at once when its own facts allow it; one that is not keeps its
 //    giver.
@@ -52,8 +57,10 @@ namespace
 constexpr std::uint32_t DEFAULT_SEED = 20261213;
 constexpr std::size_t WORLDS = 150;
 constexpr std::uint32_t MAP = 0;
-constexpr float RUN_SPEED = 7.0f;  // yards per second
-constexpr float SPACING = 150.0f;  // yards between grid nodes
+constexpr float RUN_SPEED = 7.0f;          // yards per second
+constexpr float SPACING = 150.0f;          // yards between grid nodes
+constexpr float TWIN_TOLERANCE = 1e-3f;    // a twin's share below its own rate by more is below
+constexpr float TWIN_BELOW_SHARE = 0.03f;  // of the generated worlds whose twins' search may end below alone
 constexpr std::uint8_t HUMAN = 1;
 constexpr std::uint32_t FIRST_CREATURE = 1001;
 constexpr std::uint32_t CREATURES = 6;
@@ -300,13 +307,40 @@ bool SameRoute(Goals::RoutePlan const& a, Goals::RoutePlan const& b)
     return true;
 }
 
-// Every member's projection covers every stop of the route and of each far route; the shares sum to the worth
+// A route's stops as node:priced minutes:worth per minute:quest/objective/credits/members+..., for a failure's line
+std::string OrdersText(Goals::RoutePlan const& route)
+{
+    std::string out;
+    char number[64];
+    for (QuestOrder const& order : route.orders)
+    {
+        std::snprintf(number, sizeof(number), "%s%u:%.2f+%.2f:%.3f:", out.empty() ? "" : "; ", order.node,
+                      order.walkMinutes, order.pricedMinutes, order.worthPerMinute);
+        out += number;
+        for (QuestOrderNeed const& need : order.expected)
+        {
+            std::snprintf(number, sizeof(number), " %u/%u/%u/%u", need.quest, need.objective, need.credits,
+                          static_cast<unsigned>(need.members));
+            out += number;
+        }
+    }
+    return out;
+}
+
+// Every member's projection covers every stop of the route and of each far route; its worth is its stops'
 bool Covers(GroupRoute::Plan const& plan, std::string& why)
 {
-    float sum = 0.0f;
     for (GroupRoute::MemberShare const& member : plan.members)
     {
-        sum += member.route.worth;
+        float sum = 0.0f;
+        for (float const stop : member.route.stops)
+            sum += stop;
+        if (member.route.stops.size() != plan.route.orders.size() || !Near(sum, member.route.worth))
+        {
+            why = "a member's stops' worth " + std::to_string(sum) + " is not its worth " +
+                  std::to_string(member.route.worth);
+            return false;
+        }
         if (member.route.orders.size() != plan.route.orders.size() ||
             member.route.help.size() != plan.route.orders.size() || member.far.size() != plan.route.farRoutes.size())
         {
@@ -325,11 +359,6 @@ bool Covers(GroupRoute::Plan const& plan, std::string& why)
                 why = "a member's far projection misses a stop";
                 return false;
             }
-    }
-    if (!plan.members.empty() && !Near(sum, plan.route.worth))
-    {
-        why = "the shares sum to " + std::to_string(sum) + " of " + std::to_string(plan.route.worth);
-        return false;
     }
     return true;
 }
@@ -453,6 +482,41 @@ void SharedKill()
         for (QuestOrderNeed const& need : order.expected)
             handIn = handIn || (need.objective == ORDER_HAND_IN && need.members == 3);
     Check(handIn, "shared kill: the hand-in is both members' at once");
+    // Two members who finish the quest in one order, each by a need of its own (as an item's), hand it in as one need
+    Route::Log items{{Made(FIRST_QUEST, 0, NeedKind::Loot, FIRST_CREATURE, 2, 1.0f, 1),
+                      Made(FIRST_QUEST, 0, NeedKind::Loot, FIRST_CREATURE, 2, 1.0f, 2)}};
+    QuestOrder both;
+    both.expected.push_back({FIRST_QUEST, 0, 2, 1});
+    both.expected.push_back({FIRST_QUEST, 0, 2, 2});
+    std::vector<Route::MemberAsk> const memberAsks(2);
+    Route::Ask ask;
+    ask.members = memberAsks;
+    Route::Advance(world.index, ask, items, both);
+    std::vector<std::uint8_t> handIns;
+    for (Need const& need : items.needs)
+        if (need.objective == HAND_IN)
+            handIns.push_back(need.members);
+    // Twins: both hold the quest with none done; each earns at least its own route's worth per minute
+    std::vector<Bot> twins = {MakeBot(world, 21, 10, 1, {Slot(FIRST_QUEST)}),
+                              MakeBot(world, 22, 10, 1, {Slot(FIRST_QUEST)})};
+    std::vector<GroupRoute::Member> const pair = MembersOf(world, twins);
+    GroupRoute::Plan const together = GroupRoute::Build(world.graph, *world.targets, pair);
+    std::vector<Bot> const firstTwin = {twins.front()};
+    GroupRoute::Plan const lone = GroupRoute::Build(world.graph, *world.targets, MembersOf(world, firstTwin));
+    float const loneRate = lone.members.empty() || !(lone.route.minutes > 0.0f)
+                               ? 0.0f
+                               : lone.members.front().route.worth / lone.route.minutes;
+    bool twinsGain = loneRate > 0.0f && together.members.size() == 2 && together.route.minutes > 0.0f;
+    for (GroupRoute::MemberShare const& share : together.members)
+        twinsGain = twinsGain && share.route.worth / together.route.minutes >= loneRate * (1.0f - TWIN_TOLERANCE);
+    Check(twinsGain, "shared kill: twins each earn at least their own route's worth per minute (" +
+                         std::to_string(together.members.empty() ? 0.0f : together.members.front().route.worth) +
+                         " in " + std::to_string(together.route.minutes) + " min against " +
+                         std::to_string(lone.members.empty() ? 0.0f : lone.members.front().route.worth) + " in " +
+                         std::to_string(lone.route.minutes) + ")");
+    Check(handIns.size() == 1 && handIns.front() == 3,
+          "shared kill: members finishing in one order by their own needs hand in as one need (" +
+              std::to_string(handIns.size()) + " hand-ins)");
 }
 
 // A third member holds no quest of the stop: its order there is a help order that seeks the wolves without credit
@@ -651,8 +715,13 @@ void GeneratedWorlds(std::uint32_t seed)
     std::size_t withDraw = 0;
     std::size_t withStone = 0;
     std::size_t withFar = 0;
+    std::size_t twinRouted = 0;
+    std::size_t twinBelow = 0;
+    double twinShared = 0.0;
+    double twinAlone = 0.0;
     std::string firstEqual;
     std::string firstCover;
+    std::string firstTwin;
     for (std::size_t w = 0; w < WORLDS; ++w)
     {
         World world;
@@ -708,7 +777,6 @@ void GeneratedWorlds(std::uint32_t seed)
                              single.front().context, single.front().situation, {}, nullptr, depth);
         routed += own.orders.empty() ? 0 : 1;
         bool const same = SameRoute(one.route, own) && one.members.size() == 1 &&
-                          Near(one.members.front().route.worth, own.worth) &&
                           one.members.front().route.orders.size() == own.orders.size() && one.mergedNeeds == 0;
         equal += same ? 1 : 0;
         if (!same && firstEqual.empty())
@@ -731,6 +799,38 @@ void GeneratedWorlds(std::uint32_t seed)
         covered += covers ? 1 : 0;
         if (!covers && firstCover.empty())
             firstCover = "world " + std::to_string(w) + ": " + why;
+        // Twins: a bot beside a copy of itself at its place, each at least at its own route's worth per minute
+        Bot const twin = GenerateBot(gen, world, 3000 + w, start);
+        std::vector<Bot> twins = {twin, twin};
+        twins.back().snapshot.bot += 1;
+        std::vector<GroupRoute::Member> const pair = MembersOf(world, twins);
+        GroupRoute::Plan const together = GroupRoute::Build(world.graph, *world.targets, pair);
+        std::vector<Bot> const self = {twin};
+        std::vector<GroupRoute::Member> const selfMember = MembersOf(world, self);
+        GroupRoute::Plan const selfPlan = GroupRoute::Build(world.graph, *world.targets, selfMember);
+        Goals::RoutePlan const& ownRoute = selfPlan.route;
+        if (ownRoute.orders.empty() || !(ownRoute.minutes > 0.0f) || together.members.size() != 2 ||
+            selfPlan.members.size() != 1)
+            continue;
+        ++twinRouted;
+        float const ownRate = selfPlan.members.front().route.worth / ownRoute.minutes;
+        bool below = false;
+        for (GroupRoute::MemberShare const& share : together.members)
+        {
+            float const rate = share.route.minutes > 0.0f ? share.route.worth / share.route.minutes : 0.0f;
+            twinShared += rate;
+            twinAlone += ownRate;
+            below = below || rate < ownRate * (1.0f - TWIN_TOLERANCE);
+        }
+        twinBelow += below ? 1 : 0;
+        if (below && firstTwin.empty())
+            firstTwin = "world " + std::to_string(w) + ": " + std::to_string(together.members[0].route.worth) +
+                        " and " + std::to_string(together.members[1].route.worth) + " worth in " +
+                        std::to_string(together.route.minutes) + " min (" +
+                        std::to_string(together.route.orders.size()) + " stops) against " +
+                        std::to_string(selfPlan.members.front().route.worth) + " in " +
+                        std::to_string(ownRoute.minutes) + " min (" + std::to_string(ownRoute.orders.size()) +
+                        " stops); shared " + OrdersText(together.route) + "; alone " + OrdersText(ownRoute);
     }
     std::printf("seed=%u worlds=%zu routed=%zu crowd=%zu draw=%zu stone=%zu far=%zu groups=%zu\n", seed, WORLDS, routed,
                 withCrowd, withDraw, withStone, withFar, groups);
@@ -741,6 +841,13 @@ void GeneratedWorlds(std::uint32_t seed)
                                  " of " + std::to_string(groups) + " groups" +
                                  (firstCover.empty() ? "" : "; first: " + firstCover));
     Check(routed > WORLDS / 2, "generated: most worlds give a route (" + std::to_string(routed) + ")");
+    Check(twinRouted > WORLDS / 2 && twinShared >= twinAlone &&
+              static_cast<float>(twinBelow) <= TWIN_BELOW_SHARE * static_cast<float>(twinRouted),
+          "generated: twins each get at least their own route's worth per minute in " +
+              std::to_string(twinRouted - twinBelow) + " of " + std::to_string(twinRouted) + " worlds, mean " +
+              std::to_string(twinShared / std::max(1.0, 2.0 * static_cast<double>(twinRouted))) + " against " +
+              std::to_string(twinAlone / std::max(1.0, 2.0 * static_cast<double>(twinRouted))) + " alone" +
+              (firstTwin.empty() ? "" : "; first: " + firstTwin));
 }
 }  // namespace
 
