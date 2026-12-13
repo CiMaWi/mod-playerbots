@@ -6,10 +6,8 @@
 
 #include "DungeonOffer.h"
 
-#include <algorithm>
 #include <cstdint>
 #include <memory>
-#include <utility>
 #include <vector>
 
 #include "DungeonCatalog.h"
@@ -25,22 +23,6 @@ namespace DungeonOffer
 {
 namespace
 {
-// Whether one of the quest's enders stands on the dungeon's map
-bool EndsOn(Planner::QuestIndex const& index, Planner::QuestRecord const& quest, std::uint32_t mapId)
-{
-    return std::any_of(quest.enders.begin(), quest.enders.end(), [&index, mapId](std::uint32_t place)
-                       { return place < index.places.size() && index.places[place].mapId == mapId; });
-}
-
-// The quest's reward upgrade in tenths of a weighted level (the snapshot's sorted pairs), 0 without one
-std::uint32_t UpgradeOf(Planner::Snapshot const& bot, std::uint32_t quest)
-{
-    auto const it = std::lower_bound(bot.upgrades.begin(), bot.upgrades.end(), quest,
-                                     [](std::pair<std::uint32_t, std::uint32_t> const& entry, std::uint32_t id)
-                                     { return entry.first < id; });
-    return it != bot.upgrades.end() && it->first == quest ? it->second : 0;
-}
-
 std::uint8_t PartsOf(DungeonWish::JoinerParts const& parts)
 {
     std::uint8_t bits = 0;
@@ -63,27 +45,10 @@ float Worth(Planner::Goals::JoinOffer const& offer, Planner::Snapshot const& bot
     if (!entry)
         return 0.0f;
 
-    // The dungeon quests the bot holds or may take there, each once: an ender of theirs stands on the dungeon's map
+    // The dungeon quests the bot holds or may take there, each once (the asker's option counts the same: WD5e)
     std::shared_ptr<Planner::QuestIndex const> const index = Planner::Quests();
-    std::vector<DungeonWish::DungeonQuest> quests;
-    if (index)
-    {
-        auto const consider = [&](std::uint32_t id)
-        {
-            Planner::QuestRecord const* const record = index->Find(id);
-            if (!record || !record->Has(Planner::QuestFlag::DUNGEON_ENDER) || !EndsOn(*index, *record, entry->mapId))
-                return;
-            if (std::any_of(quests.begin(), quests.end(),
-                            [record](DungeonWish::DungeonQuest const& held) { return held.quest == record; }))
-                return;
-            // No class bonus: the job's is not in the snapshot, and it only orders offers among themselves
-            quests.push_back({record, UpgradeOf(bot, id), 0.0f});
-        };
-        for (Planner::QuestSlot const& slot : bot.quests)
-            consider(slot.quest);
-        for (std::uint32_t const id : bot.takeable)
-            consider(id);
-    }
+    std::vector<DungeonWish::DungeonQuest> const quests =
+        index ? DungeonWish::QuestsOn(*index, bot, entry->mapId) : std::vector<DungeonWish::DungeonQuest>{};
 
     DungeonWish::Bot facts;
     facts.level = bot.level;

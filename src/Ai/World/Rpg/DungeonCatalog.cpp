@@ -84,6 +84,10 @@ Provisions ProvisionsOf(Entry const& entry, Team team, Planner::PlannerIndexes c
     provisions.found = true;
     provisions.vendorEntry = vendor.entry;
     provisions.distance = nearest.front().distance;
+    provisions.mapId = vendor.mapId;
+    provisions.x = vendor.x;
+    provisions.y = vendor.y;
+    provisions.z = vendor.z;
     if (CreatureTemplate const* creature = sObjectMgr->GetCreatureTemplate(vendor.entry))
         provisions.vendorName = creature->Name;
     return provisions;

@@ -39,6 +39,7 @@
 #include "DBCStores.h"
 #include "DisableMgr.h"
 #include "DungeonCatalog.h"
+#include "DungeonVisits.h"
 #include "EventLog.h"
 #include "FarTaste.h"
 #include "Formulas.h"
@@ -308,6 +309,38 @@ std::vector<Goals::JoinOffer> OffersOf(Planner::BotState const& state, Player* b
         offers.push_back(std::move(offer));
     }
     return offers;
+}
+
+// Dungeons WD5e (plan section 3.4): the dungeons a bot alone, alive and without a purpose may ask a party for: the
+// catalogue's offered entries in its level band, with its faction's facts, the tier by the core's disables (as OffersOf
+// reads it), its meeting place and whether it is a first visit. The job fills the quests and the walks
+// (Goals::FillDungeons). O(catalogue) per snapshot
+std::vector<Goals::DungeonCandidate> DungeonsOf(Player* bot)
+{
+    std::vector<Goals::DungeonCandidate> candidates;
+    if (bot->GetGroup() || !bot->IsAlive() || GroupPurposeMgr::Instance().PurposeOf(bot))
+        return candidates;
+    std::shared_ptr<DungeonCatalog::Catalogue const> const catalogue = DungeonCatalog::Current();
+    if (!catalogue)
+        return candidates;
+    uint8 const level = bot->GetLevel();
+    DungeonCatalog::Team const team =
+        bot->GetTeamId() == TEAM_HORDE ? DungeonCatalog::Team::Horde : DungeonCatalog::Team::Alliance;
+    uint32 const guid = bot->GetGUID().GetCounter();
+    for (DungeonCatalog::Entry const& entry : catalogue->entries)
+    {
+        if (!entry.row.offered || level < entry.minLevel || level > entry.maxLevel)
+            continue;
+        bool const tierOpen = !sDisableMgr->IsDisabledFor(DISABLE_TYPE_MAP, entry.mapId, nullptr);
+        DungeonCatalog::Meeting const meeting = DungeonCatalog::MeetingOf(entry, team);
+        Goals::DungeonCandidate candidate;
+        candidate.id = entry.row.id;
+        candidate.facts = DungeonCatalog::ToWish(entry, team, tierOpen, std::numeric_limits<float>::quiet_NaN());
+        candidate.place = {meeting.mapId, meeting.x, meeting.y, meeting.z};
+        candidate.firstVisit = !DungeonVisits::Finished(guid, entry.row.id);
+        candidates.push_back(std::move(candidate));
+    }
+    return candidates;
 }
 
 // One answer of the bot to an offer, once per step: queued to the world thread (AssemblyMgr) and written as its
@@ -2063,10 +2096,11 @@ Goals::Situation SituationOf(PlayerbotAI* botAI, Player* bot)
     // Assembly's offers (groups and guilds WS12c): the ones not answered yet, with the candidate's own facts for its
     // check (Goals::OfferRefusal); a test's joins takes every one it may take
     situation.offers = OffersOf(botAI->planner, bot);
+    situation.dungeons = DungeonsOf(bot);  // dungeons WD5e: the asker's candidates
     situation.dead = !bot->IsAlive();
     situation.joinsForced = TestConstraints::JoinsForced(botAI->testConstraints);
     situation.noDraw = TestConstraints::DrawHeld(botAI->testConstraints);
-    if (!situation.offers.empty())
+    if (!situation.offers.empty() || !situation.dungeons.empty())
         situation.specRoles = SpecRoles(bot);
     if (situation.governed)
         situation.knownClassQuestSpells = ClassQuestCompletion::KnownSpells(bot);

@@ -23,6 +23,7 @@
 
 #include "AssemblyRules.h"
 #include "AuctionBuyList.h"
+#include "DungeonWishRules.h"
 #include "ErrandRules.h"
 #include "FarTaste.h"
 #include "GatherMemoryState.h"
@@ -153,8 +154,9 @@ enum class GoalKind : std::uint8_t
     Gather,
     Hearth,
     TravelElsewhere,
-    Fish,  // professions WR16b: a fishing trip (GatherNode waters)
-    Join,  // groups and guilds WS12c: an assembly offer taken (Situation::offers)
+    Fish,     // professions WR16b: a fishing trip (GatherNode waters)
+    Join,     // groups and guilds WS12c: an assembly offer taken (Situation::offers)
+    Dungeon,  // dungeons WD5e: the asker's party for its dungeon quests (Situation::dungeons)
     Count
 };
 // One word per line (clang-format would pack them)
@@ -172,7 +174,8 @@ constexpr std::array<char const*, static_cast<std::size_t>(GoalKind::Count)> KIN
     "hearth",
     "travel",
     "fish",
-    "join"};
+    "join",
+    "dungeon"};
 // clang-format on
 
 inline char const* KindWord(GoalKind kind)
@@ -578,6 +581,22 @@ inline Strength::Choice ChoiceOf(StrengthInputs const& in)
 }
 
 // The inputs the Snapshot lacks; the harness fills them, WT16 fills them live
+// Dungeons WD5e (plan section 3.4): a dungeon the bot may ask a party for, listed on the map thread for a bot alone,
+// alive and without a purpose: the catalogue's offered entries in its level band (Planner DungeonsOf). The job fills
+// its quests and its walk (FillDungeons)
+struct DungeonCandidate
+{
+    std::uint32_t id{0};  // the catalogue's id: the Dungeon goal's target
+    // ToWish's facts for the bot's faction: the tier by the core's disables, read on the map thread; the walk to the
+    // meeting place NaN until the job fills it (negative: no way)
+    DungeonWish::Dungeon facts;
+    Place place;             // the meeting place (DungeonCatalog::MeetingOf, WD.26)
+    bool firstVisit{false};  // no run of it finished yet (DungeonVisits)
+    bool blocked{false};     // assembly's memory of a failed request, or the party cap (dungeons WD5e-ii)
+    // The dungeon quests the bot holds or can take there (DungeonWish::QuestsOn), pointing into the job's quest index
+    std::vector<DungeonWish::DungeonQuest> quests;
+};
+
 struct Situation
 {
     RoutePlan const* route{nullptr};  // PlanGoals builds it (its build function); a harness hands one in
@@ -658,6 +677,8 @@ struct Situation
     // Assembly (groups and guilds WS12c): the bot's open offers, the roles its spec fills (a mask as OfferRoleFits
     // reads it), whether it is dead, and a test's joins (TestConstraints): each offer it may take is a forced Join
     std::vector<JoinOffer> offers;
+    // Dungeons WD5e: the dungeons the bot may ask a party for (AddDungeons); the spec roles are read beside them
+    std::vector<DungeonCandidate> dungeons;
     std::optional<Place> city;  // the asker's step city (WS12e): the nearest of Snapshot::cities by the route
     std::uint8_t specRoles{0};
     bool dead{false};
@@ -782,6 +803,8 @@ inline bool NeedAtHand(Option const& option, float runSpeed)
 constexpr char const* ROUTE_REASON = "route";  // the option of the quest route (its target type is its own)
 // Questing-3 QT3a (QT.31): the option of the best far route, its target the far node (the near route's is 0)
 constexpr char const* ROUTE_FAR_REASON = "route_far";
+// Dungeons WD5e: the asker's Dungeon option, its reason of its own its dungeon quests (the gear reason is strength's)
+constexpr char const* DUNGEON_QUESTS_REASON = "quests";
 // LT1a: a grind or a kill circuit a bot in its first zone is not offered (FarTaste::InFirstZone)
 constexpr char const* FIRST_ZONE_REASON = "first_zone";
 
@@ -956,7 +979,7 @@ enum class Tier : std::uint8_t
     Need,        // a need its own rule offers, in a fixed order: rest, errand, bag, hearth
     ClassQuest,  // the near route that takes a class quest, a lone trip to a class quest's giver (QT.36)
     Strength,    // the remedy Strength::Choose names at a checkpoint (strength SG.5, QU.25): Option::strength
-    Quest,       // the quest goal: the near and the far route, a move to another zone, travel elsewhere
+    Quest,       // the quest goal: the near and the far route, a move to another zone, travel elsewhere, a dungeon
     Interest,    // no quest work: the kind the bot's own interest names first, then gather, fish, money, grind
     Fallback,    // the sickness rest while another option passed the sick gate (NR.4)
     Count
@@ -998,7 +1021,8 @@ constexpr std::array<KindPlace, static_cast<std::size_t>(GoalKind::Count)> KIND_
     {Tier::Need, 3},      // hearth
     {Tier::Quest, 0},     // travel
     {Tier::Interest, 1},  // fish
-    {Tier::Offer, 0}}};   // join
+    {Tier::Offer, 0},     // join
+    {Tier::Quest, 0}}};   // dungeon
 // clang-format on
 constexpr std::uint8_t INTEREST_KINDS = 4;  // a kind no interest of the bot names follows the named ones
 // The skills that name a kind without quest work: a gathering profession its gathers, fishing its fishing trips
@@ -1159,6 +1183,7 @@ public:
         }
 
         AddRoute();
+        AddDungeons();
         AddSpots();
         AddNodes();
         AddWaters();
@@ -1407,6 +1432,41 @@ private:
         std::size_t const before = _options.size();
         Add(std::move(option), RiskInput{});
         _routed = _options.size() > before;
+    }
+
+    // Dungeons WD5e (plan section 3.4): the asker's far choice of the quest goal, one option per dungeon the map thread
+    // listed. Its reason of its own is its dungeon quests, counted as questing counts a quest (QU38), the first visit
+    // adding to them and never making one: DungeonWish::AskerOption, which also refuses a dungeon outside the band, a
+    // closed tier, an unoffered one, a lockout, no way, and a request assembly's memory or the party cap blocks. Its
+    // worth is in quests over the party's minutes, as the route's (RoutePlan::worth), so the two meet by their figure
+    // inside Tier::Quest; never converted by the band's rate. None for a grouped or dead bot; a live purpose and the
+    // sick gate drop it in Add (a dungeon fights: not peaceful), a test's noquest does not (no quest goal of its own)
+    void AddDungeons()
+    {
+        if (_bot.groupSize || _situation.dead)
+            return;
+        DungeonWish::Tuning const tuning;
+        for (DungeonCandidate const& candidate : _situation.dungeons)
+        {
+            DungeonWish::Bot facts;
+            facts.level = _bot.level;
+            facts.lockedOut = false;  // a normal dungeon binds nobody beyond its run; heroic lockouts come with WD10
+            facts.firstVisit = candidate.firstVisit;
+            facts.strength = _bot.strength;
+            facts.quests = candidate.quests;
+            std::optional<DungeonWish::Option> const wish =
+                DungeonWish::AskerOption(candidate.facts, facts, candidate.blocked, tuning);
+            if (!wish)
+                continue;
+            Option option;
+            option.kind = GoalKind::Dungeon;
+            option.target = candidate.id;
+            option.place = candidate.place;
+            option.minutes = wish->minutes;
+            option.expected = wish->worth;
+            option.reason = DUNGEON_QUESTS_REASON;
+            Add(std::move(option), RiskInput{});
+        }
     }
 
     // Questing-3 QT3a (QT.31): the far route whose move is worth the most per minute, an option of its own beside the
@@ -2269,22 +2329,38 @@ inline void RateInns(QuestIndex const& index, Snapshot const& bot, Situation& si
 // The way to each offer's meeting place (groups and guilds WS12c), for the offers whose way is not measured yet (NaN:
 // the service leaves it to the job): the travel cost, else straight yards at the run speed on the bot's map. No way
 // (no route, past the job's searches, another map without a cost) stays negative: the offer is declined no_way
+// The way to a place in minutes by the job's travel cost, else straight yards at the run speed on the bot's map; no
+// way: -1
+inline float WayMinutes(Snapshot const& bot, RouteContext const& context, float runSpeed, Place const& place)
+{
+    if (context.travel)
+    {
+        float const seconds = context.travel(bot.position, place);
+        return std::isfinite(seconds) && seconds >= 0.0f ? seconds / SECONDS_PER_MINUTE : -1.0f;
+    }
+    if (place.map == bot.position.map)
+        return WorldTravel::WalkMinutes(std::hypot(place.x - bot.position.x, place.y - bot.position.y), runSpeed);
+    return -1.0f;
+}
+
 inline void FillOfferWays(Snapshot const& bot, RouteContext const& context, float runSpeed, Situation& situation)
 {
     for (JoinOffer& offer : situation.offers)
+        if (std::isnan(offer.walkMinutes))
+            offer.walkMinutes = WayMinutes(bot, context, runSpeed, offer.place);
+}
+
+// Dungeons WD5e: each candidate's dungeon quests from the job's quest index (the joiner's collection,
+// DungeonWish::QuestsOn), then the walk to its meeting place, as an offer's, only for one with a quest and no block:
+// the other candidates ask no search. A harness hands in candidates with both filled
+inline void FillDungeons(Snapshot const& bot, RouteContext const& context, float runSpeed, Situation& situation)
+{
+    for (DungeonCandidate& candidate : situation.dungeons)
     {
-        if (!std::isnan(offer.walkMinutes))
-            continue;
-        if (context.travel)
-        {
-            float const seconds = context.travel(bot.position, offer.place);
-            offer.walkMinutes = std::isfinite(seconds) && seconds >= 0.0f ? seconds / SECONDS_PER_MINUTE : -1.0f;
-        }
-        else if (offer.place.map == bot.position.map)
-            offer.walkMinutes = WorldTravel::WalkMinutes(
-                std::hypot(offer.place.x - bot.position.x, offer.place.y - bot.position.y), runSpeed);
-        else
-            offer.walkMinutes = -1.0f;
+        if (candidate.quests.empty() && context.quests)
+            candidate.quests = DungeonWish::QuestsOn(*context.quests, bot, candidate.facts.map);
+        if (std::isnan(candidate.facts.walkMinutes) && !candidate.quests.empty() && !candidate.blocked)
+            candidate.facts.walkMinutes = WayMinutes(bot, context, runSpeed, candidate.place);
     }
 }
 
@@ -2338,6 +2414,7 @@ inline GoalPlan PlanGoals(Snapshot const& bot, RouteContext context, Situation s
     if (context.quests && !situation.inns.empty())
         RateInns(*context.quests, bot, situation);
     FillOfferWays(bot, context, model.runSpeed, situation);
+    FillDungeons(bot, context, model.runSpeed, situation);
     plan.routeGaps = situation.routeGaps;
     plan.ranked = Rank(bot, situation);
     for (GatherNode const& node : situation.nodes)

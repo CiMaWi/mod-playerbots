@@ -7,6 +7,7 @@
 #ifndef _PLAYERBOT_DUNGEONWISHRULES_H
 #define _PLAYERBOT_DUNGEONWISHRULES_H
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
@@ -14,8 +15,10 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "AssemblyRules.h"
+#include "PlannerSnapshot.h"
 #include "QuestIndex.h"
 #include "QuestTakeRules.h"
 #include "StrengthRules.h"
@@ -83,6 +86,36 @@ struct Bot
     Strength::Parts strength;
     std::span<DungeonQuest const> quests;
 };
+
+// The dungeon quests the bot holds or can take (the snapshot's slots, then its takeable ones: the core's CanTakeQuest),
+// each once: a quest flagged DUNGEON_ENDER with an ender on the dungeon's map, at its reward's upgrade. No class bonus:
+// the job's is not in the snapshot. The joiner's worth and the asker's option count these alike (dungeons WD5e); not
+// Take::May, which refuses dungeon quests to every lone bot (WD5a Unclear 6)
+inline std::vector<DungeonQuest> QuestsOn(Planner::QuestIndex const& index, Planner::Snapshot const& bot,
+                                          std::uint32_t mapId)
+{
+    std::vector<DungeonQuest> quests;
+    auto const endsOn = [&index, mapId](Planner::QuestRecord const& quest)
+    {
+        return std::any_of(quest.enders.begin(), quest.enders.end(), [&index, mapId](std::uint32_t place)
+                           { return place < index.places.size() && index.places[place].mapId == mapId; });
+    };
+    auto const consider = [&](std::uint32_t id)
+    {
+        Planner::QuestRecord const* const record = index.Find(id);
+        if (!record || !record->Has(Planner::QuestFlag::DUNGEON_ENDER) || !endsOn(*record))
+            return;
+        if (std::any_of(quests.begin(), quests.end(),
+                        [record](DungeonQuest const& held) { return held.quest == record; }))
+            return;
+        quests.push_back({record, Planner::Take::UpgradeOf(bot.upgrades, id), 0.0f});
+    };
+    for (Planner::QuestSlot const& slot : bot.quests)
+        consider(slot.quest);
+    for (std::uint32_t const id : bot.takeable)
+        consider(id);
+    return quests;
+}
 
 // Why a bot may not run a dungeon, in the order Check tests the rules
 enum class Refusal : std::uint8_t

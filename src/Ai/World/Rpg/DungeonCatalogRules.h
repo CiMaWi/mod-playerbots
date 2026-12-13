@@ -155,6 +155,11 @@ struct Provisions
     std::uint32_t vendorEntry = 0;
     std::string vendorName;
     float distance = 0.0f;
+    // The vendor's spawn: the meeting place of a request (dungeons WD5e, WD.26)
+    std::uint32_t mapId = 0;
+    float x = 0.0f;
+    float y = 0.0f;
+    float z = 0.0f;
 };
 
 // One dungeon (or wing) of the catalogue
@@ -208,6 +213,24 @@ inline DungeonWish::Dungeon ToWish(Entry const& entry, Team team, bool tierOpen,
     dungeon.runMinutes = entry.row.runMinutes;
     dungeon.wipeRate = entry.row.wipeRate;
     return dungeon;
+}
+
+// A request's meeting place (dungeons WD5e, WD.26): the faction's provisions place, else the entrance's outside point
+// (no gathering place before WD8a)
+struct Meeting
+{
+    std::uint32_t mapId = 0;
+    float x = 0.0f;
+    float y = 0.0f;
+    float z = 0.0f;
+};
+
+inline Meeting MeetingOf(Entry const& entry, Team team)
+{
+    Provisions const& provisions = entry.provisions[static_cast<std::size_t>(team)];
+    if (provisions.found)
+        return {provisions.mapId, provisions.x, provisions.y, provisions.z};
+    return {entry.outsideMapId, entry.x, entry.y, entry.z};
 }
 }  // namespace DungeonCatalog
 
