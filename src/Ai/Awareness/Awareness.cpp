@@ -47,6 +47,7 @@
 #include "MoveSpline.h"
 #include "NewRpgStatusEnd.h"
 #include "ObjectAccessor.h"
+#include "ObjectMgr.h"
 #include "PathGenerator.h"
 #include "PerfMonitor.h"
 #include "PlannerIndexes.h"
@@ -57,6 +58,7 @@
 #include "RouteService.h"
 #include "RpgMemos.h"
 #include "SkillPathBridge.h"
+#include "SmartScriptMgr.h"
 #include "SpecTableStrategy.h"
 #include "SpellAuraEffects.h"
 #include "SpellInfo.h"
@@ -91,6 +93,114 @@ using AwarenessRules::Role;
 using AwarenessRules::Seen;
 using AwarenessRules::Side;
 using AwarenessRules::UnitType;
+
+// AS28 (S1): per SmartAI creature kind the engine keeps at a spell's range, the longest max range of the harmful spells
+// its script casts on an enemy. Written once by LoadCasting before any map runs, read only afterwards
+namespace
+{
+std::unordered_map<std::uint32_t, float> castingReach;
+
+// Tuning value: the strike reach of a creature with mana whose C++ script cannot be read (AS28a: creature bolts of 30
+// yd)
+constexpr float CASTING_REACH_YARDS = 30.0f;
+
+bool ScriptCast(SmartScriptHolder const& event, std::uint32_t& spellId, std::uint32_t& flags)
+{
+    if (event.GetActionType() == SMART_ACTION_CAST)
+    {
+        spellId = event.action.cast.spell;
+        flags = event.action.cast.castFlags;
+        return true;
+    }
+    if (event.GetActionType() == SMART_ACTION_CUSTOM_CAST)
+    {
+        spellId = event.action.castCustom.spell;
+        flags = event.action.castCustom.flags;
+        return true;
+    }
+    return false;
+}
+
+// The engine's range mode (SmartAI::InitializeAI, SetMainSpell): the first harmful main spell decides, else the first
+// harmful combat-move spell; its max range when longer than melee, else 0
+float ScriptMainRange(SmartAIEventList const& events)
+{
+    for (std::uint32_t const wanted :
+         {static_cast<std::uint32_t>(SMARTCAST_MAIN_SPELL), static_cast<std::uint32_t>(SMARTCAST_COMBAT_MOVE)})
+        for (SmartScriptHolder const& event : events)
+        {
+            std::uint32_t spellId = 0;
+            std::uint32_t flags = 0;
+            if (!ScriptCast(event, spellId, flags) || !(flags & wanted))
+                continue;
+            SpellInfo const* info = sSpellMgr->GetSpellInfo(spellId);
+            if (info && info->IsPositive())
+                continue;
+            float const range = info ? info->GetMaxRange(false) : 0.0f;
+            if (range > NOMINAL_MELEE_RANGE)
+                return range;
+            break;
+        }
+    return 0.0f;
+}
+
+// A script's strike reach: 0 for one the engine does not keep at range, else the longest max range of its harmful
+// spells cast on an enemy (its victim, a hostile pick or the event's invoker), at least its main spell's
+float ScriptReach(SmartAIEventList const& events)
+{
+    float reach = ScriptMainRange(events);
+    if (!(reach > 0.0f))
+        return 0.0f;
+    for (SmartScriptHolder const& event : events)
+    {
+        std::uint32_t spellId = 0;
+        std::uint32_t flags = 0;
+        std::uint32_t const target = event.GetTargetType();
+        if (!ScriptCast(event, spellId, flags) || target < SMART_TARGET_VICTIM || target > SMART_TARGET_ACTION_INVOKER)
+            continue;
+        SpellInfo const* info = sSpellMgr->GetSpellInfo(spellId);
+        if (info && !info->IsPositive())
+            reach = std::max(reach, info->GetMaxRange(false));
+    }
+    return reach;
+}
+}  // namespace
+
+void LoadCasting()
+{
+    std::uint32_t const started = getMSTime();
+    castingReach.clear();
+    for (auto const& [entry, info] : *sObjectMgr->GetCreatureTemplates())
+    {
+        if (info.AIName != "SmartAI")
+            continue;
+        float const reach =
+            ScriptReach(sSmartScriptMgr->GetScript(static_cast<std::int32_t>(entry), SMART_SCRIPT_TYPE_CREATURE));
+        if (reach > 0.0f)
+            castingReach.emplace(entry, reach);
+    }
+    LOG_INFO("server.loading", ">> Awareness: {} creature kinds keep a spell's range by their scripts, in {} ms",
+             castingReach.size(), GetMSTimeDiffToNow(started));
+}
+
+Casting CastingOf(Creature const* creature)
+{
+    Casting casting;
+    if (!creature)
+        return casting;
+    float const distance = std::max(0.0f, creature->m_CombatDistance);
+    if (creature->GetAIName() == "SmartAI")
+    {
+        auto const known = castingReach.find(creature->GetEntry());
+        casting.reachYards = std::max(known != castingReach.end() ? known->second : 0.0f, distance);
+    }
+    else if (creature->GetScriptId() && !(distance > 0.0f))
+        casting.reachYards = creature->GetMaxPower(POWER_MANA) > 0 ? CASTING_REACH_YARDS : 0.0f;
+    else
+        casting.reachYards = distance;
+    casting.casts = casting.reachYards > 0.0f;
+    return casting;
+}
 
 namespace
 {
@@ -315,7 +425,10 @@ struct Worker
         seen.levelDiff = static_cast<std::int16_t>(int(unit->GetLevel()) - int(bot->GetLevel()));
         seen.rank = creature && !pet ? RankOf(creature) : Rank::Normal;
         seen.guard = creature && !pet && creature->IsGuard();
-        seen.casts = player ? CastsByClass(seen.playerClass) : unit->GetMaxPower(POWER_MANA) > 0;
+        // AS28 (S1): a creature by the engine's range mode, learned once per kind; a player by class, a pet by its mana
+        seen.casts = player             ? CastsByClass(seen.playerClass)
+                     : creature && !pet ? CastingOf(creature).casts
+                                        : unit->GetMaxPower(POWER_MANA) > 0;
         seen.creatureType = unit->GetCreatureType();
         seen.healthPct = unit->GetHealthPct();
         seen.x = unit->GetPositionX();
@@ -2273,6 +2386,8 @@ AwarenessRules::FightInput FightInputOf(Player* bot, Store& store, AwarenessRule
     fight.speed = self.speed;
     fight.slowShare = self.slowShare;
     fight.slowMs = self.slowMs;
+    fight.x = bot->GetPositionX();
+    fight.y = bot->GetPositionY();
     ObjectGuid const own = bot->GetGUID();
     auto add = [&](auto const& refs)
     {
@@ -2288,6 +2403,15 @@ AwarenessRules::FightInput FightInputOf(Player* bot, Store& store, AwarenessRule
             fight.player = fight.player || seen.type != UnitType::Creature;
             fight.units[fight.count++] = AwarenessRules::FightUnit{
                 seen.guid, seen.levelDiff, seen.rank, seen.healthPct, seen.homeX, seen.homeY, seen.x, seen.y};
+            // AS28 (AS.43): a creature's casting, strike reach and pace for the forecast; a player and a pet as melee
+            if (creature && !unit->IsControlledByPlayer())
+            {
+                AwarenessRules::FightUnit& added = fight.units[fight.count - 1];
+                Casting const casting = CastingOf(creature);
+                added.casts = casting.casts;
+                added.reachYards = std::max(creature->GetMeleeRange(bot), casting.reachYards);
+                added.pace = creature->GetSpeed(MOVE_RUN);
+            }
             if (!fight.helped)
                 for (Unit const* striker : unit->getAttackers())
                     if (striker != bot && striker->GetCharmerOrOwnerGUID() != own)
@@ -2592,7 +2716,11 @@ bool ReadChasers(Player* bot, Store& store, std::uint32_t nowMs, bool& inReach, 
         changed = changed || (kept != keptEnd && fought != chaser.fightsBot);
         chaser.x = creature->GetPositionX();
         chaser.y = creature->GetPositionY();
-        chaser.reachYards = std::max(creature->GetMeleeRange(bot), creature->m_CombatDistance);
+        // AS28 (AS.43): one the engine keeps at a spell's range strikes from that range, at its own pace
+        Casting const casting = CastingOf(creature);
+        chaser.reachYards = std::max(creature->GetMeleeRange(bot), casting.reachYards);
+        chaser.casts = casting.casts;
+        chaser.pace = creature->GetSpeed(MOVE_RUN);
         chaser.timerSeconds = creature->GetLeashTimer();
         std::int64_t const sinceMs =
             std::clamp<std::int64_t>((gameNow - creature->GetLastLeashExtensionTime()) * 1000, 0, nowMs);
@@ -2852,7 +2980,7 @@ bool ReadFlightStep(Player* bot, Store& store, SteeringRules::Report const* repo
         pull.y = creature->GetPositionY();
         pull.homeX = seen.homeX;
         pull.homeY = seen.homeY;
-        pull.reachYards = std::max(creature->GetMeleeRange(bot), creature->m_CombatDistance);
+        pull.reachYards = std::max(creature->GetMeleeRange(bot), CastingOf(creature).reachYards);
         pull.timerSeconds = creature->GetLeashTimer();
         pull.lastStrikeMs = nowMs;
         pull.costPerSecond = AwarenessRules::FlightCostEstimate(bot->getClass(), seen.rank, seen.levelDiff);

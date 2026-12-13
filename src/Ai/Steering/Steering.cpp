@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "AiObjectContext.h"
+#include "Awareness.h"
 #include "BotEvents.h"
 #include "CellImpl.h"
 #include "Chat.h"
@@ -450,7 +451,10 @@ SteeringRules::Unit Describe(Player* bot, Unit* unit)
         seen.aggroReach = creature->GetAggroRange(bot) + creature->m_CombatDistance;
     // Where its chase ends (ChaseMovementGenerator: both hitboxes plus contact), inside its strike reach
     seen.closesTo = unit->GetCombatReach() + bot->GetCombatReach() + CONTACT_DISTANCE;
-    seen.attacksFromRange = player ? CastsByClass(player->getClass()) : unit->GetMaxPower(POWER_MANA) > 0;
+    // AS28 (S1): a creature by the engine's range mode (Awareness::CastingOf), a player by class, a pet by its mana
+    seen.attacksFromRange = player ? CastsByClass(player->getClass())
+                            : npc  ? Awareness::CastingOf(creature).casts
+                                   : unit->GetMaxPower(POWER_MANA) > 0;
 
     // Home (§4): the idle generator's reset point (a patroller: where it left its path), else the home position
     seen.homeX = seen.x;

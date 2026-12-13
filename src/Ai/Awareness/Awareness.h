@@ -23,6 +23,7 @@
 
 class ChatHandler;
 class Corpse;
+class Creature;
 class Player;
 class PlayerbotAI;
 class Unit;
@@ -33,6 +34,17 @@ struct Position;
 // Every call runs on the bot's own map thread, or on the world thread between map updates (console commands)
 namespace Awareness
 {
+// AS28 (S1, AS.43): how a creature fights, as a player who knows the zone has learned it: whether the engine keeps it
+// at a spell's range (its SmartAI script's main or combat-move spell, else a combat distance; a C++-scripted creature
+// by its mana) and that range as its strike reach. Learned once per kind (LoadCasting, before any map runs); a lookup
+struct Casting
+{
+    bool casts = false;
+    float reachYards = 0.0f;  // 0 for one that closes to melee
+};
+void LoadCasting();
+Casting CastingOf(Creature const* creature);
+
 // The enemies of one fight that get a FightEnemy row (AW5); more are not written
 constexpr std::size_t FIGHT_ENEMIES_KEPT = 32;
 // The joiners a taken pick keeps for its target (AW54, the FightEnemy row's "named at the pull"); more go unmarked

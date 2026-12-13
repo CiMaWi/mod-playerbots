@@ -854,6 +854,7 @@ public:
         PlayerbotSpellRepository::Instance().Initialize();
         CheckMountStateAction::LoadPreferredMounts();
         BotStores::RegisterForget("preferred mounts", CheckMountStateAction::ForgetBot);
+        Awareness::LoadCasting();  // AS28: the creature kinds that keep a spell's range, from the scripts just loaded
 
         LOG_INFO("server.loading", "Loading gather node index...");
         GatherNodeMgr::instance().Load();

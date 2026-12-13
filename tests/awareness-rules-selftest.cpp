@@ -10453,6 +10453,7 @@ struct RetreatRow
     double lowest = 0.0;
     std::vector<RetreatEnemy> enemies;
     double worth = 0.0;
+    int casters = 0;  // the fixture's casters (the mana reading); which enemies they were is not recorded
 };
 
 // worth.py's unit() at full health, retreat.py's full(): what a creature's blows weigh
@@ -10471,7 +10472,9 @@ double RetreatMedian(std::vector<double> values)
 // retreat.py's trajectory and decide: the fight's moments (the open, each join, each fall of FIGHT_JUDGE_STEP) under
 // the health spread over the enemies' damage seconds and the kill order of K; the answer at the first moment the rule
 // leaves, else a stay
-FightAnswer RetreatDecide(RetreatRow const& row, double k)
+// AS28: `casterPace` above 0 makes the row's first `casters` enemies in joining order casters of 30 yd reach at that
+// pace, the bot 5 yd from them (the fixture names neither which enemies cast nor any place)
+FightAnswer RetreatDecide(RetreatRow const& row, double k, float casterPace = 0.0f)
 {
     constexpr double DT = 0.25;
     std::vector<RetreatEnemy> en = row.enemies;
@@ -10547,6 +10550,13 @@ FightAnswer RetreatDecide(RetreatRow const& row, double k)
             unit.levelDiff = static_cast<std::int16_t>(en[i].diff);
             unit.rank = en[i].rank;
             unit.healthPct = static_cast<float>(share * 100.0);
+            if (casterPace > 0.0f && static_cast<int>(i) < row.casters)
+            {
+                unit.casts = true;
+                unit.reachYards = 30.0f;
+                unit.pace = casterPace;
+                fight.x = 5.0f;
+            }
         }
         FightAnswer const answer = JudgeFight(fight);
         if (answer.verdict == FightVerdict::Leave)
@@ -10565,9 +10575,9 @@ void TestAw56Replay(char const* file)
         return;
     }
     std::vector<std::string> const head = Cells(line, '\t');
-    std::array<char const*, 11> const names{"bot",        "t",           "outcome",   "length_s",   "level", "class",
-                                            "group_size", "scene_group", "lowest_hp", "enemy_list", "hp"};
-    std::array<std::size_t, 11> col{};
+    std::array<char const*, 12> const names{"bot",        "t",           "outcome",   "length_s",   "level", "class",
+                                            "group_size", "scene_group", "lowest_hp", "enemy_list", "hp",    "casters"};
+    std::array<std::size_t, 12> col{};
     for (std::size_t k = 0; k < names.size(); ++k)
     {
         int const at = ColumnOf(head, names[k]);
@@ -10595,6 +10605,7 @@ void TestAw56Replay(char const* file)
         row.helped = std::atoi(cells[col[7]].c_str()) > 0 || std::atoi(cells[col[6]].c_str()) > 1;
         row.lowest = std::atof(cells[col[8]].c_str());
         row.hp = std::atof(cells[col[10]].c_str());
+        row.casters = std::atoi(cells[col[11]].c_str());
         for (std::string const& cell : Cells(cells[col[9]], ';'))
         {
             std::vector<std::string> const field = Cells(cell, ':');
@@ -10675,6 +10686,10 @@ void TestAw56Replay(char const* file)
     int wonLeft = 0;
     double survived = 0.0;
     constexpr double REFUSED = 7.0 / 156.0;  // AW16: walks MoveTo refused, fought on as recorded
+    // AS28: the judged fights with casters again, the casters slower than the bot (AS28a's 5.8 yd/s) or as fast (8.0)
+    constexpr std::array<float, 2> CASTER_PACES{5.8f, 8.0f};
+    int withCasters = 0;
+    std::array<int, 2> turnedStay{}, turnedLeave{}, turnedLostLeave{};
     for (RetreatRow const& row : keep)
     {
         lost += row.died;
@@ -10689,6 +10704,18 @@ void TestAw56Replay(char const* file)
                 continue;
         }
         FightAnswer const answer = RetreatDecide(row, kOf(row));
+        if (row.casters > 0)
+        {
+            ++withCasters;
+            for (std::size_t p = 0; p < CASTER_PACES.size(); ++p)
+            {
+                bool const castLeaves = RetreatDecide(row, kOf(row), CASTER_PACES[p]).verdict == FightVerdict::Leave;
+                bool const leaves = answer.verdict == FightVerdict::Leave;
+                turnedStay[p] += leaves && !castLeaves;
+                turnedLeave[p] += !leaves && castLeaves;
+                turnedLostLeave[p] += !leaves && castLeaves && row.died;
+            }
+        }
         if (answer.verdict != FightVerdict::Leave)
             continue;
         ++(row.alive ? wonLeft : lostLeft);
@@ -10700,6 +10727,15 @@ void TestAw56Replay(char const* file)
         "AW56 replay: %d judged (%d lost); lost left %d, won left %d, survived %.2f %% (retreat.py, take 0, AW17's "
         "rates: 9174 (222), 189, 528, 99.55)\n",
         n, lost, lostLeft, wonLeft, share);
+    std::printf(
+        "AS28 replay (AW56's judged fights with casters, the first ones joining casting, reach 30, the bot 5 yd "
+        "off): %d fights; casters at 5.8 yd/s: %d leaves turn to stay, %d stays turn to leave (%d of them lost "
+        "fights); at 8.0 yd/s: %d and %d (%d)\n",
+        withCasters, turnedStay[0], turnedLeave[0], turnedLostLeave[0], turnedStay[1], turnedLeave[1],
+        turnedLostLeave[1]);
+    Check(withCasters > 0 && turnedStay[0] == 0 && turnedStay[1] == 0 && turnedLeave[1] == 0,
+          "AS28 replay: a slower caster turns no leave to stay (it costs no more), one as fast as the bot changes no "
+          "verdict (it costs as a melee chaser)");
     Check(n == 9174 && lost == 222 && lostLeft == 189 && wonLeft == 528 && std::fabs(share - 99.55) < 0.005,
           "AW56 replay: the staged record's row equals retreat.py's with AW17's rates (189 of 222 lost fights left, "
           "528 of 8,952 won ones, 99.55 % survived)");
@@ -11294,6 +11330,180 @@ void TestAs11aGenerated()
 }
 
 // PLAN AS11a's three wrong rules: each must fail its named case (and the slow and the ranks their generated ones)
+// AS28 (AS.43): a chaser that casts or shoots, priced from AS28a's table (scratchpad/awareness-2/AS28a-record.md): one
+// slower than the bot stands and casts while the bot is within its reach and is led out once the bot is the leash
+// radius plus its reach from its home; one as fast or faster (or of unknown pace) costs as a melee chaser
+FlightChaser FlightCasterAt(float pace, float reach = 30.0f)
+{
+    FlightChaser chaser = FlightChaserAt(1, 0.0f, 0.0f, 11, 0, 0.02, reach);
+    chaser.casts = true;
+    chaser.pace = pace;
+    return chaser;
+}
+
+FlightSelf FlightSelfAt(float x, float speed = 7.0f, float slowShare = 0.0f, std::uint32_t slowMs = 0)
+{
+    FlightSelf self = FlightSelfOf(1.0, speed, slowShare, slowMs);
+    self.x = x;
+    return self;
+}
+
+constexpr char const* FLIGHT_CASTER_CASE =
+    "flight: a caster slower than the bot (5.8 against 7 yd/s, reach 30, the bot 5 yd off) costs only until the bot "
+    "is out of its reach (25 yd: 3.57 s of 2 %) and resets at its timer (11 s)";
+
+bool FlightCasterCase()
+{
+    FlightForecast const forecast =
+        ForecastFlight(FlightChasersOf({FlightCasterAt(5.8f)}), FlightSelfAt(5.0f), FlightTools{}, 0);
+    return forecast.resetMs[0] == 11000 && std::fabs(forecast.lost - 0.02 * 3572 / 1000.0) < 1e-9;
+}
+
+// AS28's marked case: a level-6 warrior at 85 % health against one normal creature three levels above it, 5 yd from
+// the creature at its home; `casts` with a reach of 30 yd at `pace`, else a melee creature
+FightAnswer As28Marked(bool casts, float pace)
+{
+    FightInput fight;
+    fight.healthPct = 85.0f;
+    fight.playerClass = 1;
+    fight.level = 6;
+    fight.x = 5.0f;
+    FightUnit& unit = fight.units[fight.count++];
+    unit.guid = 1;
+    unit.levelDiff = 3;
+    unit.casts = casts;
+    unit.reachYards = casts ? 30.0f : 5.0f;
+    unit.pace = pace;
+    return JudgeFight(fight);
+}
+
+void TestAs28Caster()
+{
+    Check(FlightCasterCase(), FLIGHT_CASTER_CASE);
+    FlightChaser const melee = FlightChaserAt(1, 0.0f, 0.0f, 11, 0, 0.02, 30.0f);
+    auto same = [](FlightChaser const& a, FlightChaser const& b, FlightSelf const& self, std::uint32_t nowMs)
+    {
+        FlightForecast const one = ForecastFlight(FlightChasersOf({a}), self, FlightTools{}, nowMs);
+        FlightForecast const two = ForecastFlight(FlightChasersOf({b}), self, FlightTools{}, nowMs);
+        return one.resetMs[0] == two.resetMs[0] && std::fabs(one.lost - two.lost) < 1e-12;
+    };
+    Check(same(FlightCasterAt(8.0f), melee, FlightSelfAt(5.0f), 0) &&
+              same(FlightCasterAt(7.0f), melee, FlightSelfAt(5.0f), 0) &&
+              same(FlightCasterAt(0.0f), melee, FlightSelfAt(5.0f), 0),
+          "flight: a caster as fast as the bot or faster (8.0, 7.0 yd/s), or of unknown pace, costs as a melee chaser "
+          "(22 % until 11 s)");
+    Check(same(FlightCasterAt(5.8f), melee, FlightSelfAt(5.0f, 7.0f, 0.5f, 4000), 0),
+          "flight: a bot slowed below the caster's pace (3.5 against 5.8 yd/s) is chased as by a melee chaser");
+    FlightForecast const out =
+        ForecastFlight(FlightChasersOf({FlightCasterAt(5.8f)}), FlightSelfAt(40.0f), FlightTools{}, 20000);
+    FlightForecast const meleeOut = ForecastFlight(FlightChasersOf({melee}), FlightSelfAt(40.0f), FlightTools{}, 20000);
+    Check(out.lost == 0.0 && out.resetMs[0] == 2858 && meleeOut.resetMs[0] == 4286,
+          "flight: past its timer, a caster that stands at its home is led out once the bot is 30 yd plus its reach "
+          "from that home (20 yd more: 2.86 s, a melee chaser there 4.29 s), and costs nothing out of its reach");
+    flightMutant = FlightMutant::CasterAsMelee;
+    Check(!FlightCasterCase(), "mutant: a caster priced as a melee chaser fails its case");
+    flightMutant = FlightMutant::None;
+
+    // Invariants over generated chasers that cast, one per case, the bot anywhere within 80 yd, slowed or not
+    Generator generator;
+    int fastAsMelee = 0, capped = 0, outFree = 0, farther = 0, reach = 0, led = 0;
+    for (int i = 0; i < INVARIANT_CASES; ++i)
+    {
+        std::uint32_t const nowMs = 100000 + generator.Next() % 100000;
+        FlightChaser chaser = FlightChaserAt(1, generator.Range(-40.0f, 40.0f), generator.Range(-40.0f, 40.0f),
+                                             11 + generator.Next() % 6, nowMs - generator.Next() % 20000,
+                                             generator.Range(0.001f, 0.05f), generator.Range(5.0f, 45.0f));
+        chaser.homeX = chaser.x + generator.Range(-30.0f, 30.0f);
+        chaser.homeY = chaser.y + generator.Range(-30.0f, 30.0f);
+        chaser.casts = true;
+        FlightSelf self = FlightSelfOf(1.0, generator.Range(3.0f, 14.0f));
+        self.x = chaser.x + generator.Range(-80.0f, 80.0f);
+        self.y = chaser.y + generator.Range(-80.0f, 80.0f);
+        if (generator.Next() % 2)
+        {
+            self.slowShare = generator.Range(0.0f, 1.0f);
+            self.slowMs = generator.Next() % 10000;
+        }
+        double const pace = FlightPaceAt(self, FlightTools{}, 0.0);
+        auto forecastOf = [&](FlightChaser const& one, FlightSelf const& at)
+        { return ForecastFlight(FlightChasersOf({one}), at, FlightTools{}, nowMs); };
+
+        // As fast as the bot or faster: as the same creature in melee
+        FlightChaser fast = chaser;
+        fast.pace = static_cast<float>(pace) + generator.Range(0.01f, 3.0f);  // past the float rounding of `pace`
+        FlightChaser asMelee = fast;
+        asMelee.casts = false;
+        FlightForecast const fastOne = forecastOf(fast, self);
+        FlightForecast const meleeOne = forecastOf(asMelee, self);
+        fastAsMelee += fastOne.resetMs[0] != meleeOne.resetMs[0] || std::fabs(fastOne.lost - meleeOne.lost) > 1e-12;
+
+        if (!(pace > 0.5))
+            continue;
+        FlightChaser slow = chaser;
+        slow.pace = generator.Range(0.1f, static_cast<float>(pace) - 0.01f);
+        FlightForecast const base = forecastOf(slow, self);
+        double const yards = PlanarDistance(slow.x, slow.y, self.x, self.y);
+        // At most its rate until its reset; nothing once the bot is out of its reach
+        capped += base.lost > slow.costPerSecond * base.resetMs[0] / 1000.0 + 1e-12;
+        outFree += yards >= slow.reachYards && base.lost != 0.0;
+        // Its reset: no earlier than its timer, nor (while it stands within its leash) than the bot's lead to the
+        // leash radius plus its reach from its home
+        double const home = PlanarDistance(slow.x, slow.y, slow.homeX, slow.homeY);
+        std::int64_t const timer = static_cast<std::int64_t>(slow.lastStrikeMs) + slow.timerSeconds * 1000 - nowMs;
+        led += base.resetMs[0] < std::max<std::int64_t>(0, timer) ||
+               (home < FLIGHT_LEASH_RADIUS_YARDS &&
+                base.resetMs[0] < FlightCoverMs(FLIGHT_LEASH_RADIUS_YARDS + slow.reachYards -
+                                                    PlanarDistance(self.x, self.y, slow.homeX, slow.homeY),
+                                                self, FlightTools{}));
+        // A longer reach costs no less
+        FlightChaser longer = slow;
+        longer.reachYards += generator.Range(0.1f, 20.0f);
+        reach += forecastOf(longer, self).lost < base.lost - 1e-12;
+        // The bot farther from a caster that stands at its home costs no more
+        FlightChaser atHome = slow;
+        atHome.homeX = atHome.x;
+        atHome.homeY = atHome.y;
+        if (yards > 0.1)
+        {
+            float const more = generator.Range(0.1f, 30.0f);
+            FlightSelf away = self;
+            away.x = self.x + static_cast<float>((self.x - slow.x) / yards) * more;
+            away.y = self.y + static_cast<float>((self.y - slow.y) / yards) * more;
+            farther += forecastOf(atHome, away).lost > forecastOf(atHome, self).lost + 1e-12;
+        }
+    }
+    std::printf(
+        "AS28 invariants: %d cases, counterexamples: as melee %d, capped %d, out of reach %d, led %d, reach %d, "
+        "farther %d (seed %u)\n",
+        INVARIANT_CASES, fastAsMelee, capped, outFree, led, reach, farther, SEED);
+    Check(fastAsMelee == 0,
+          "AS28 invariant: a caster as fast as the bot or faster costs as the same creature in melee");
+    Check(
+        capped == 0 && outFree == 0,
+        "AS28 invariant: a slower caster costs at most its rate until its reset, nothing once the bot is out of reach");
+    Check(led == 0,
+          "AS28 invariant: a slower caster resets no earlier than its timer and, within its leash, than the "
+          "bot's lead to the leash radius plus its reach from its home");
+    Check(reach == 0 && farther == 0,
+          "AS28 invariant: a longer reach costs no less, a bot farther from a caster at its home no more");
+
+    // The marked case (PLAN AS28's exit): what the judgement answers
+    FightAnswer const asMelee = As28Marked(false, 0.0f);
+    FightAnswer const slower = As28Marked(true, 5.8f);
+    FightAnswer const faster = As28Marked(true, 8.0f);
+    auto word = [](FightAnswer const& answer) { return answer.verdict == FightVerdict::Leave ? "leave" : "stay"; };
+    std::printf(
+        "AS28 marked case (level-6 warrior, 85 %%, one creature 3 levels above, 5 yd off): stay end %.3f; "
+        "melee: leave end %.3f (cost %.3f) %s; caster 5.8 yd/s: leave end %.3f (cost %.3f) %s; caster 8.0 "
+        "yd/s: leave end %.3f (cost %.3f) %s\n",
+        asMelee.stayEnd, asMelee.leaveEnd, asMelee.cost, word(asMelee), slower.leaveEnd, slower.cost, word(slower),
+        faster.leaveEnd, faster.cost, word(faster));
+    Check(slower.cost < asMelee.cost && std::fabs(faster.cost - asMelee.cost) < 1e-12 &&
+              std::fabs(slower.stayEnd - asMelee.stayEnd) < 1e-12,
+          "AS28 marked case: the slower caster's flight costs less than the melee creature's, the faster one's the "
+          "same; staying costs the same");
+}
+
 void TestAs11aMutants()
 {
     flightMutant = FlightMutant::SlowForEver;
@@ -12120,6 +12330,7 @@ int main(int argc, char** argv)
     TestAs27bNamed();
     TestAs11aGenerated();
     TestAs11aMutants();
+    TestAs28Caster();
     TestAs11aReplay(argc > 4 ? argv[4] : "tests/data/as-chase-cases.tsv", argc > 5 ? argv[5] : nullptr);
     TestAs12aAttacksRefused();
     TestAs12aPurposes();

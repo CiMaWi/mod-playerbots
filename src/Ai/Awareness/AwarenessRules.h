@@ -1811,6 +1811,11 @@ struct FightUnit
     float homeY = 0.0f;
     float x = 0.0f;  // its place (AS11b: the forecast's lead from its home)
     float y = 0.0f;
+    // AS28 (AS.43, S1): one the engine keeps at a spell's range (Awareness::CastingOf), its strike reach (that spell's
+    // range, else its melee range) and its run pace in yd/s, 0 unknown
+    bool casts = false;
+    float reachYards = 0.0f;
+    float pace = 0.0f;
 };
 
 constexpr std::size_t FIGHT_UNITS_MAX = PICTURE_SIZE;
@@ -1832,6 +1837,8 @@ struct FightInput
     float speed = FLIGHT_RUN_YARDS;
     float slowShare = 0.0f;
     std::uint32_t slowMs = 0;
+    float x = 0.0f;  // AS28: the bot's place, from which a caster's reach is measured
+    float y = 0.0f;
 };
 
 struct FightAnswer
@@ -1933,6 +1940,7 @@ enum class FlightMutant : std::uint8_t
     PullFromNow,    // a pulled creature costs from its pull, its head start not counted
     PullDelaysAll,  // a pull's head start delays every chaser's cost
     PullChasedFromBehind,  // AS27b's as-built catch-up: a straight chase from the pass at the pace difference
+    CasterAsMelee,         // AS28: a chaser that casts priced as a melee chaser, whatever its pace
     // PLAN AS13's wrong rules of the danger after a flight (RaisesDanger)
     DangerFirstFlight,  // danger raised on the first flight
     DangerEveryFlight,  // danger raised at every flight
@@ -2011,6 +2019,10 @@ struct FlightChaser
     // A pull (AS.41, AS27b): the ms from its pull (lastStrikeMs) until it has caught up with the bot, FLIGHT_NEVER_MS
     // never; 0 for a chaser that fights the bot, which costs from now
     std::uint32_t catchMs = 0;
+    // AS28 (AS.43): one the engine keeps at a spell's range (reachYards is then that range) and its run pace in yd/s,
+    // 0 unknown (FlightKeepsRange); a pull keeps both unset, its price is its catch-up (AS.41)
+    bool casts = false;
+    float pace = 0.0f;
 };
 
 struct FlightChasers
@@ -2137,11 +2149,34 @@ inline std::uint32_t FlightCoverMs(double yards, FlightSelf const& self, FlightT
 // the bot's pace (it follows the bot straight away from its home) and (b) its timer, counted from the bot's last strike
 // on it. The core restarts the timer only when the creature is struck or attacked (Unit.cpp DealDamage, Unit::Attack,
 // AtTargetAttacked), never by its own blows
+// AS28 (AS.43, AS28a's table): a chaser that casts or shoots and is slower than the bot keeps its range: it stands and
+// casts while the bot is within its reach and follows only to its leash, so it costs only while the bot is in reach and
+// is led out once the bot is the leash radius plus its reach from its home. One as fast as the bot or faster (an archer
+// at 8 against 7 yd/s) closes to melee and strikes until its reset, as a melee chaser; so does one of unknown pace
+inline bool FlightKeepsRange(FlightChaser const& chaser, FlightSelf const& self, FlightTools const& tools)
+{
+#ifdef AWARENESS_FLIGHT_MUTANTS
+    if (flightMutant == FlightMutant::CasterAsMelee)
+        return false;
+#endif
+    return chaser.casts && chaser.pace > 0.0f && chaser.pace < FlightPaceAt(self, tools, 0.0);
+}
+
+// AS28: the ms the bot stays within the strike reach of a chaser that keeps its range (FlightKeepsRange), which stands
+inline std::uint32_t FlightInReachMs(FlightChaser const& chaser, FlightSelf const& self, FlightTools const& tools)
+{
+    return FlightCoverMs(chaser.reachYards - PlanarDistance(chaser.x, chaser.y, self.x, self.y), self, tools);
+}
+
 inline std::uint32_t FlightResetMs(FlightChaser const& chaser, FlightSelf const& self, FlightTools const& tools,
                                    std::uint32_t nowMs)
 {
     double const home = PlanarDistance(chaser.x, chaser.y, chaser.homeX, chaser.homeY);
-    std::uint32_t const lead = FlightCoverMs(FLIGHT_LEASH_RADIUS_YARDS - home, self, tools);
+    double const left =
+        FlightKeepsRange(chaser, self, tools) && home < FLIGHT_LEASH_RADIUS_YARDS
+            ? FLIGHT_LEASH_RADIUS_YARDS + chaser.reachYards - PlanarDistance(self.x, self.y, chaser.homeX, chaser.homeY)
+            : FLIGHT_LEASH_RADIUS_YARDS - home;
+    std::uint32_t const lead = FlightCoverMs(left, self, tools);
     std::int64_t from = chaser.lastStrikeMs;
 #ifdef AWARENESS_FLIGHT_MUTANTS
     if (flightMutant == FlightMutant::TimerFromBlow &&
@@ -2206,8 +2241,9 @@ inline FlightChasers PullsLive(FlightChasers const& pulls, FlightChasers const& 
     return live;
 }
 
-// The forecast (AS.27): each chaser that fights the bot costs its share per second until its own reset, less the time
-// a hold keeps it out; the bot's health and its health tools against that sum. A pull (AS.41) is one more chaser that
+// The forecast (AS.27): each chaser that fights the bot costs its share per second until its own reset (one that keeps
+// its range, AS28: only while the bot is within its reach), less the time a hold keeps it out; the bot's health and its
+// health tools against that sum. A pull (AS.41) is one more chaser that
 // costs from the moment it has caught up until its own reset; it adds to `lost` and never takes from it
 inline FlightForecast ForecastFlight(FlightChasers const& chasers, FlightSelf const& self, FlightTools const& tools,
                                      std::uint32_t nowMs, FlightChasers const* pulls = nullptr)
@@ -2254,7 +2290,9 @@ inline FlightForecast ForecastFlight(FlightChasers const& chasers, FlightSelf co
                 if (FlightCatchLeftMs(pulls->units[p], nowMs) != FLIGHT_NEVER_MS)
                     held = std::max(held, FlightCatchLeftMs(pulls->units[p], nowMs));
 #endif
-        forecast.lost += std::max(0.0, struck.costPerSecond) * (reset - std::min(reset, held)) / 1000.0;
+        std::uint32_t const costMs =
+            FlightKeepsRange(struck, freed, tools) ? std::min(reset, FlightInReachMs(struck, freed, tools)) : reset;
+        forecast.lost += std::max(0.0, struck.costPerSecond) * (costMs - std::min(costMs, held)) / 1000.0;
     }
     std::size_t const pullCount = pulls ? std::min<std::size_t>(pulls->count, FIGHT_UNITS_MAX) : 0;
     for (std::size_t i = 0; i < pullCount; ++i)
@@ -2319,8 +2357,8 @@ inline bool LeaveRefused(FightAnswer const& judged)
 }
 
 // The judgement's chasers (AS11b): each unit at its place and home, just struck (the bot fights it), its leash timer at
-// its level, the class's rate by its strength as its cost per second; in guid order, so the forecast's sum does not
-// depend on the units' order
+// its level, the class's rate by its strength as its cost per second, its reach, pace and casting (AS28); in guid
+// order, so the forecast's sum does not depend on the units' order
 inline FlightChasers JudgedChasers(FightInput const& fight)
 {
     FlightChasers chasers;
@@ -2341,6 +2379,9 @@ inline FlightChasers JudgedChasers(FightInput const& fight)
         chaser.homeY = unit.homeY;
         chaser.timerSeconds = LeashTimerSeconds(static_cast<int>(fight.level) + unit.levelDiff);
         chaser.costPerSecond = FlightCostEstimate(fight.playerClass, unit.rank, unit.levelDiff);
+        chaser.reachYards = unit.reachYards;
+        chaser.casts = unit.casts;
+        chaser.pace = unit.pace;
     }
     return chasers;
 }
@@ -2352,6 +2393,8 @@ inline FlightSelf JudgedSelf(FightInput const& fight)
     self.speed = fight.speed;
     self.slowShare = fight.slowShare;
     self.slowMs = fight.slowMs;
+    self.x = fight.x;
+    self.y = fight.y;
     return self;
 }
 
