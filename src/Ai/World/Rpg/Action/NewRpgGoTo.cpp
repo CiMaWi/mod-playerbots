@@ -99,19 +99,77 @@ StandRules::Target StandTargetOf(Player* bot, WorldObject* object, float distanc
 // (StandRules::OBJECT_SIGHT_YARDS over its floor, StandRules::FloorZ: a forge's base under the smithy's floor is hidden
 // by that floor, pathing PA161d) against the world's models only, since its own model holds that point. Trees and
 // lamps (M2) do not hide a target, as for the bind's sight (NewRpgErrandVisit.cpp). Bot's map thread, a few per pick
-bool SeesFrom(Player* bot, WorldObject* object, StandRules::Target const& target, std::array<float, 3> const& end)
+// `aimed` takes the point looked at, for the test trace
+bool SeesFrom(Player* bot, WorldObject* object, StandRules::Target const& target, std::array<float, 3> const& end,
+              std::array<float, 3>* aimed = nullptr)
 {
     float const eye = end[2] + bot->GetCollisionHeight();
     if (object->ToUnit())
     {
         float x, y, z;
         object->GetHitSpherePointFor({end[0], end[1], eye}, x, y, z);
+        if (aimed)
+            *aimed = {x, y, z};
         return bot->GetMap()->isInLineOfSight(end[0], end[1], eye, x, y, z, bot->GetPhaseMask(), LINEOFSIGHT_ALL_CHECKS,
                                               VMAP::ModelIgnoreFlags::M2);
     }
-    return bot->GetMap()->isInLineOfSight(end[0], end[1], eye, object->GetPositionX(), object->GetPositionY(),
-                                          StandRules::FloorZ(target) + StandRules::OBJECT_SIGHT_YARDS,
-                                          bot->GetPhaseMask(), LINEOFSIGHT_CHECK_VMAP, VMAP::ModelIgnoreFlags::M2);
+    float const x = object->GetPositionX();
+    float const y = object->GetPositionY();
+    float const z = StandRules::FloorZ(target) + StandRules::OBJECT_SIGHT_YARDS;
+    if (aimed)
+        *aimed = {x, y, z};
+    return bot->GetMap()->isInLineOfSight(end[0], end[1], eye, x, y, z, bot->GetPhaseMask(), LINEOFSIGHT_CHECK_VMAP,
+                                          VMAP::ModelIgnoreFlags::M2);
+}
+
+// Yards from `from` towards `to` that the sight test sees: the whole way, else up to its first blocker (by halving)
+float SightYards(Player* bot, G3D::Vector3 const& from, G3D::Vector3 const& to, LineOfSightChecks checks)
+{
+    auto const sees = [&](G3D::Vector3 const& point)
+    {
+        return bot->GetMap()->isInLineOfSight(from.x, from.y, from.z, point.x, point.y, point.z, bot->GetPhaseMask(),
+                                              checks, VMAP::ModelIgnoreFlags::M2);
+    };
+    float const length = (to - from).magnitude();
+    if (sees(to))
+        return length;
+    G3D::Vector3 const way = (to - from).directionOrZero();
+    float seen = 0.0f;
+    float hidden = length;
+    while (hidden - seen > 0.05f)
+    {
+        float const middle = (seen + hidden) / 2.0f;
+        if (sees(from + way * middle))
+            seen = middle;
+        else
+            hidden = middle;
+    }
+    return seen;
+}
+
+// The test trace of one asked end (pathing PA200): the point looked at and what hides it, by the sight test's own rays:
+// yards seen from the eye towards the target and from the target towards the eye (the wall lies between), the blocker's
+// place on the eye's ray, and whether the static models alone already block (else a game object does)
+void TraceSight(Player* bot, WorldObject* object, StandRules::Target const& target, std::array<float, 3> const& end,
+                StandRules::Ring const& ring, std::size_t ask, char const* what)
+{
+    std::array<float, 3> at{};
+    bool const seen = SeesFrom(bot, object, target, end, &at);
+    LineOfSightChecks const checks = object->ToUnit() ? LINEOFSIGHT_ALL_CHECKS : LINEOFSIGHT_CHECK_VMAP;
+    G3D::Vector3 const eye(end[0], end[1], end[2] + bot->GetCollisionHeight());
+    G3D::Vector3 const aim(at[0], at[1], at[2]);
+    float const length = (aim - eye).magnitude();
+    float const fromEye = SightYards(bot, eye, aim, checks);
+    float const fromTarget = SightYards(bot, aim, eye, checks);
+    G3D::Vector3 const hit = eye + (aim - eye).directionOrZero() * fromEye;
+    bool const walls = SightYards(bot, eye, aim, LINEOFSIGHT_CHECK_VMAP) < length;
+    LOG_INFO("playerbots",
+             "[Probe] {} sight {} {} target {} end ({:.2f}, {:.2f}, {:.2f}) eye {:.2f} point ({:.2f}, {:.2f}, {:.2f}) "
+             "ring {:.2f}-{:.2f} centre ({:.2f}, {:.2f}, {:.2f}) seen {} length {:.2f} from-eye {:.2f} from-target "
+             "{:.2f} hit ({:.2f}, {:.2f}, {:.2f}) static {}",
+             bot->GetName(), what, ask, object->GetEntry(), end[0], end[1], end[2], eye.z, aim.x, aim.y, aim.z,
+             ring.least, ring.greatest, target.x, target.y, target.z, seen ? 1 : 0, length, fromEye, fromTarget, hit.x,
+             hit.y, hit.z, walls ? 1 : 0);
 }
 
 // The stand points bots took in the last minute (tuning), by place (StandRules::CountsFor): an approach or a trip's end
@@ -374,11 +432,27 @@ GoTo::Answer NewRpgBaseAction::Approach(ObjectGuid guid, float distance, bool en
                                ? static_cast<float>(rand_norm())
                                : StandRules::VisitDraw(target, static_cast<float>(rand_norm()));
         StandRules::Sight sight;
+        // Under a test constraint each asked end is traced, and the nearest end's sight that the ladder does not ask
+        // (pathing PA200)
+        StandRules::Ring askedRing;
+        std::size_t traced = 0;
         NewRpgInternal::RegionEnd region = StandRules::AskInSight<NewRpgInternal::RegionEnd>(
             [&](std::vector<std::array<float, 3>> const& blind)
-            { return NewRpgInternal::AskRegion(bot, from, target, occupants, draw, blind); },
-            [&](std::array<float, 3> const& end) { return SeesFrom(bot, object, target, end); }, sight);
+            {
+                NewRpgInternal::RegionEnd asked = NewRpgInternal::AskRegion(bot, from, target, occupants, draw, blind);
+                askedRing = asked.ring;
+                return asked;
+            },
+            [&](std::array<float, 3> const& end)
+            {
+                if (botAI->testConstraints)
+                    TraceSight(bot, object, target, end, askedRing, ++traced, "ask");
+                return SeesFrom(bot, object, target, end);
+            },
+            sight);
         bool const found = region.step == StandRules::RegionStep::Take;
+        if (botAI->testConstraints && found && region.shortOf)
+            TraceSight(bot, object, target, region.end, region.ring, traced, "nearest");
         // The row: the end's side of the target, near (within 90 degrees of where the bot came from along its way:
         // StandRules::CameFrom, SideWord) or far (round the target), and how it was found (ok, wide: in the whole
         // region, crowded: asked again without the occupants, nearest: the region's nearest point; out_of_sight: no end
