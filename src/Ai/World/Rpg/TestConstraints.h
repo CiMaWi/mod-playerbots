@@ -151,6 +151,9 @@ constexpr Set QUICKORDER = Set{1} << 51;
 // flight begins held (awareness-2 AS12b, the cases of `fleeing held`; bit 52: 46 is another branch's)
 constexpr Set SLOW = Set{1} << 52;
 constexpr std::uint32_t SLOW_SPELL = 1715;
+// groups and guilds WS13c (WS.31): a case bot forms and joins a questing group by itself only under it; a bot with any
+// other constraint and without it neither asks nor is asked (QuestGroupBoard's forming; bit 53: 46 is another branch's)
+constexpr Set QGROUPS = Set{1} << 53;
 constexpr std::uint32_t SLOW_PLAN_MS = 40 * 1000;
 constexpr Set FLY_FAILS = FLYFAIL | FLYABORT;
 
@@ -259,6 +262,9 @@ constexpr Row ROWS[] = {
      "steering test source (Steering.cpp, awareness-2 AS5b): `aw steer` adds entries only under it; nothing to apply"},
     {"slow", Kind::Other, SLOW,
      "applied (TestConstraintStates.cpp, awareness-2 AS12b): a snare on the bot, renewed while it does not flee"},
+    {"qgroups", Kind::Other, QGROUPS,
+     "questing group forming (QuestGroupBoard Ask): a bot with other rows forms and joins a questing group only under "
+     "it; nothing to apply"},
 };
 
 constexpr Set BitsOf(Kind kind)
@@ -504,6 +510,9 @@ inline bool ActsOnItsOwn(Set set) { return !(set & PASSIVE); }
 inline bool FactoryMayRun(Set set) { return !(set & NOFACTORY); }
 // redirect, read by AwarenessRedirect::Update before a run starts and at each of its updates (nothing to apply or undo)
 inline bool Redirects(Set set) { return (set & REDIRECT) != 0; }
+// qgroups (groups and guilds WS13c, WS.31), read where a questing group is asked for or joined: a bot without
+// constraints forms freely, a test's bot only under qgroups (nothing to apply or undo)
+inline bool FormsQuestGroups(Set set) { return set == 0 || (set & QGROUPS) != 0; }
 // steer, read by the steering layer's test source when it takes a post and renews its entries (nothing to apply)
 inline bool Steers(Set set) { return (set & STEER) != 0; }
 

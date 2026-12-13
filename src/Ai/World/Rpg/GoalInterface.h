@@ -271,7 +271,8 @@ enum class Executor : std::uint8_t
     Bind,    // the bind entry (a hearth: bind at this inn): the trip to the inn, bound on arrival, an interlude
     Fish,    // a fishing trip (professions WR16b): DO_FISH at the goal's water
     Route,   // the quest route (questing WQ18a): DO_QUEST with the route's next order (AdvanceRoute)
-    Join     // an assembly offer (groups and guilds WS12c): the take queued to the world thread, then the wait
+    Join,    // an assembly offer (groups and guilds WS12c): the take queued to the world thread, then the wait
+    Ask      // an elite quest's request (groups and guilds WS3b): the want queued to the world thread, then the wait
 };
 
 // What a quest goal names: a quest's delivery to its ender (an external goal's), a move to another camp (a class
@@ -338,6 +339,8 @@ inline Executor ExecutorFor(Active const& goal, Reach const& reach)
             return Executor::Fish;
         case Goals::GoalKind::Join:
             return Executor::Join;
+        case Goals::GoalKind::EliteQuest:
+            return Executor::Ask;
         default:
             return Executor::None;
     }
@@ -569,7 +572,7 @@ inline std::uint64_t GoalKey(Active const& goal, Executor executor)
 // 56 to 63 (below 128: never bit 63)
 constexpr std::uint64_t ORDER_KEY = 1ULL << 63;
 constexpr std::uint64_t NODE_KEY = 1ULL << 62;
-static_assert(static_cast<std::uint64_t>(Executor::Join) < 128);
+static_assert(static_cast<std::uint64_t>(Executor::Ask) < 128);
 
 inline bool IsRouteKey(std::uint64_t key) { return (key >> 56) == static_cast<std::uint64_t>(Executor::Route); }
 
@@ -793,6 +796,7 @@ struct BotGoals
     bool orderEnded{false};        // questing-4 QU34: the order a switch waited for ended since then
     bool checkpoint{false};        // questing-4 QU35: a route order ended done since then (its field or its hand-ins)
     bool stall{false};             // questing-4 QU35: the stall net asked since then (Planner::BotState::stalled)
+    bool group{false};             // groups and guilds WS13c (WS.34): the bot joined a questing group since then
     // Questing-4 QU37c: the route orders done (the variation draw's seed) and whether a variation was taken since the
     // last one; memory only, a logout starts both anew
     std::uint32_t ordersDone{0};
@@ -1112,6 +1116,7 @@ inline Goals::Delta MomentsOf(BotGoals const& goals)
     moments.orderEnd = goals.orderEnded;
     moments.checkpoint = goals.checkpoint;
     moments.stall = goals.stall;
+    moments.group = goals.group;
     return moments;
 }
 
@@ -1121,6 +1126,7 @@ inline void SpendMoments(BotGoals& goals)
     goals.orderEnded = false;
     goals.checkpoint = false;
     goals.stall = false;
+    goals.group = false;
 }
 
 // Strength SG7: a plan decides (beside SpendMoments). One asked with the strength flag set made the checkpoint's choice

@@ -25,6 +25,7 @@ class ChatHandler;
 class Corpse;
 class Player;
 class PlayerbotAI;
+struct CreatureTemplate;
 class Unit;
 struct GraveyardStruct;
 struct Position;
@@ -356,6 +357,10 @@ AwarenessRules::HoldAct HoldOff(PlayerbotAI* botAI, bool left, std::uint32_t loo
 
 // The bot's learned worth in hundredths (the `target` rows' ref); its start before the store exists
 std::uint32_t WorthHundredths(PlayerbotAI* botAI);
+
+// A creature template's rank as awareness's table reads it: its rank, a dungeon boss's flag as Boss (groups and guilds
+// WS3a: the planner's quest gather rates a quest's kill targets by it). Any thread: the template is read only
+AwarenessRules::Rank RankOf(CreatureTemplate const* creatureTemplate);
 
 // AW8: what this dead bot does next (AwarenessRules::NextOfDead): fills the facts once (own place and the search
 // around the corpse only within GHOST_LOOK_YARDS of it), asks the rule and keeps the step in the return's memo (its

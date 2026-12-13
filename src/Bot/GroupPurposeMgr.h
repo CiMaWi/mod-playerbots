@@ -82,6 +82,13 @@ public:
     // World thread (WS12b): assembly's needs and current step of a live purpose, saved asynchronously; not in the
     // published view (no publish). False when the asker has none
     bool SetNeeds(uint32 asker, std::string const& needs, uint8 step);
+    // World thread (dungeons WD5c, WS3b): assembly hands over a Ready purpose of a kind that goes on (Book::HandOver):
+    // it takes the kind it goes on as, its needs and step are cleared, its deadline is now + seconds (0: none, for a
+    // kind without one); saved and published. False when the book refuses it
+    bool HandOver(uint32 asker, uint32 seconds);
+    // World thread (WS3b): a questing group asks for an elite quest's helpers: its Ready purpose reopens as the
+    // order's request (Book::Reopen); saved, published, `Purpose assembling`. False when the book refuses it
+    bool Reopen(uint32 asker, GroupPurposeRules::SetOrder const& order);
     // World thread (WS12c): the group assembly made at a lone asker's first take, with the needs that hold its first
     // members; saved in one write, published, `Purpose grouped`. False when the asker has no purpose, the purpose a
     // group, or the group a purpose
@@ -103,6 +110,10 @@ public:
     // The same rule on a view the caller holds (WS11b: the crowding pass takes the view once for every bot). The bot's
     // group is read: the bot's own thread, or the world thread while no map update runs
     static std::optional<ViewEntry> PurposeIn(View const& view, Player const* bot);
+    // Any thread, O(1) (WS13b, WS.33): whether the bot's group keeps it from its errands (NQ.15): every group but one
+    // whose purpose lets its members play free (a Questing group: its member runs its errand and the group waits for
+    // it); false for a lone bot. The bot's group is read: the bot's own thread
+    bool HoldsErrands(Player const* bot) const;
     // Any thread, O(1): counts the published views; a reader that keeps what it read with this number reads again
     // only when it changed
     uint32 Generation() const { return _generation.load(std::memory_order_acquire); }
@@ -143,6 +154,12 @@ private:
     void Publish();
     void Emit(GroupPurposeRules::Purpose const& purpose, char const* source, int64 amount) const;
     bool EndPurpose(uint32 asker, GroupPurposeRules::EndReason reason, uint8 step, bool release);
+    // WS3b: an elite request's purpose that holds a living group quests on instead of ending (Book::Return); the
+    // request ends with the reason. False when it does not apply
+    bool QuestOn(uint32 asker, GroupPurposeRules::EndReason reason, uint8 step);
+    // WS13c: the asker left its questing group while two members or more stay: the purpose passes to the group's
+    // leader (the core's pick after the leave), saved and published, so the one who left is free
+    void Reseat(uint32 group, uint32 asker);
     static void Release(uint32 group);
     static void RebuildMembers(uint32 group);
 

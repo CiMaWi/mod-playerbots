@@ -79,11 +79,14 @@ enum class DecisionKind : uint8_t
                       // held, enter, wait, leave; reason the hold or the refusal, ref the unit's entry
     PlanMoment,       // questing-4 (QU35): a plan job asked for, choice its moment (first, situation, stall, other,
                       // status_end), reason the kind of the goal held, value the seconds since the bot's previous job
-    Strength          // strength (SG6): the choice at a checkpoint, choice the remedy or none, reason holds or why
+    Strength,         // strength (SG6): the choice at a checkpoint, choice the remedy or none, reason holds or why
                       // none, value the sum; the part with its lag, its level with its price, the minutes
+    QGroup,           // groups and guilds (WS13c): a questing group's join (join, refused) and stay or leave (WS13c-2),
+                      // reason the trigger or why, value shared over alone; alone, shared, step; ref the group or bot
+    Share             // groups and guilds (WS13d): a quest shared in a questing group (given, taken, refused)
 };
 
-constexpr size_t DECISION_KIND_COUNT = 44;
+constexpr size_t DECISION_KIND_COUNT = 46;
 // clang-format off: a grid of five words per line
 constexpr std::array<std::string_view, DECISION_KIND_COUNT> DECISION_KIND_WORDS = {
     "rpg_status",      "route",           "trip",            "errand",          "inn",
@@ -94,9 +97,10 @@ constexpr std::array<std::string_view, DECISION_KIND_COUNT> DECISION_KIND_WORDS 
     "combat_effect",   "combat_cast",     "combat_heal",     "combat_dealt",    "stand",
     "combat_offengine", "target",         "auction",         "gear",            "way",
     "leave",           "population",      "quest_field",     "assemble",        "offer",
-    "fight",           "engine",          "plan_moment",     "strength"};
+    "fight",           "engine",          "plan_moment",     "strength",        "qgroup",
+    "share"};
 // clang-format on
-static_assert(static_cast<size_t>(DecisionKind::Strength) + 1 == DECISION_KIND_COUNT, "a word for every decision kind");
+static_assert(static_cast<size_t>(DecisionKind::Share) + 1 == DECISION_KIND_COUNT, "a word for every decision kind");
 
 constexpr size_t DECISION_ALTERNATIVES = 3;
 

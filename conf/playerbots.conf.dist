@@ -1638,8 +1638,13 @@ Playerbots.Friends.FadeSeconds = 1209600
 # failed; its asker does not ask for the same kind and target again for MemorySeconds (kept in memory only). The step
 # seconds are 1..3600 (CitySeconds 1..7200, from the asker's arrival in the capital; the deadline bounds its walk),
 # the deadline when the console names none and the memory 1..604800.
-# Console: .playerbots assembly want <bot> <kind> <slots> <steps> <map> <x> <y> <z> [<seconds>] (GM; slots as
-# <role><min>-<max>,.. with roles a t h d, steps as digits 12345) | assembly list (any player).
+# A meet ends done when all stand at the meeting place (ready). An elite request (groups and guilds WS3b; target: the
+# quest) goes on there: the request is handed over and the party quests on as a questing group; a grouped bot asks
+# only from its questing group, whose purpose assembles the slots into the group and quests on after the request,
+# however it ends.
+# Console: .playerbots assembly want <bot> <kind> <slots> <steps> <map> <x> <y> <z> [<seconds> [<target>]] (GM;
+# kinds meet, elite; slots as <role><min>-<max>,.. with roles a t h d, steps as digits 12345) | assembly list (any
+# player).
 #
 Playerbots.Assembly.FriendsSeconds = 20
 Playerbots.Assembly.GuildSeconds = 20
@@ -1648,6 +1653,28 @@ Playerbots.Assembly.ZoneSeconds = 20
 Playerbots.Assembly.CitySeconds = 600
 Playerbots.Assembly.DeadlineSeconds = 3600
 Playerbots.Assembly.MemorySeconds = 1800
+
+# Quest groups: who joins, stays and leaves (groups and guilds WS2b)
+# A member compares what it earns per minute on the group's shared route with what it would earn on its own. It stays
+# while the shared rate is at least its own less the margin: StayMarginPercent, widened towards MaxStayMarginPercent
+# by its friendship with a member (fully at CloseFriendScore) and by its sociability, each for half. A bot joins when
+# its gain is more than JoinStepPercent per member already in, every member still passes the stay test, at most four
+# are in and no member's level is more than LevelGap from its. A stop change waits WaitSeconds for a member on an
+# errand, waiting out a sickness or running back; a member away AwaySeconds leaves. A pair of bots is asked at most
+# once per AskSeconds. An elite or group quest the party lacks the fight strength for is offered as asking for the
+# missing members, its minutes the quest's work plus EliteFillSeconds, the expected wait for them (WS3a).
+# Percents 0..50 (JoinStepPercent 1..50), LevelGap 0..10, CloseFriendScore 1..1000000, WaitSeconds 1..3600,
+# AwaySeconds 1..86400, AskSeconds 1..604800, EliteFillSeconds 1..3600.
+#
+Playerbots.QuestGroup.StayMarginPercent = 10
+Playerbots.QuestGroup.MaxStayMarginPercent = 25
+Playerbots.QuestGroup.JoinStepPercent = 5
+Playerbots.QuestGroup.LevelGap = 4
+Playerbots.QuestGroup.CloseFriendScore = 200
+Playerbots.QuestGroup.WaitSeconds = 120
+Playerbots.QuestGroup.AwaySeconds = 900
+Playerbots.QuestGroup.AskSeconds = 1800
+Playerbots.QuestGroup.EliteFillSeconds = 300
 
 # Runtime arena team moves (with Playerbots.Ladder.Role = 1 or 2, below)
 # The GM/console commands .playerbots ladder depart <arenaTeamId> | arrive <arenaTeamId> | status [<id>] move

@@ -1,0 +1,39 @@
+/*
+ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
+ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
+ * or (at your option) any later version.
+ */
+
+#include "QuestGroupConfig.h"
+
+#include <array>
+
+#include "ConfigTable.h"
+
+namespace
+{
+using QuestGroupRow = ConfigRow<QuestGroupConfig>;
+
+// Every key is listed in conf.dist: a scenario overlay sets the clocks to seconds. A join step of at least 1 keeps the
+// join stricter than the stay
+constexpr std::array<QuestGroupRow, 9> QuestGroupRows = {{
+    {"StayMarginPercent", &QuestGroupConfig::StayMarginPercent, 0, 50, ConfigKind::TuningListed},
+    {"MaxStayMarginPercent", &QuestGroupConfig::MaxStayMarginPercent, 0, 50, ConfigKind::TuningListed},
+    {"JoinStepPercent", &QuestGroupConfig::JoinStepPercent, 1, 50, ConfigKind::TuningListed},
+    {"LevelGap", &QuestGroupConfig::LevelGap, 0, 10, ConfigKind::TuningListed},
+    {"CloseFriendScore", &QuestGroupConfig::CloseFriendScore, 1, 1000000, ConfigKind::TuningListed},
+    {"WaitSeconds", &QuestGroupConfig::WaitSeconds, 1, 3600, ConfigKind::TuningListed},
+    {"AwaySeconds", &QuestGroupConfig::AwaySeconds, 1, 86400, ConfigKind::TuningListed},
+    {"AskSeconds", &QuestGroupConfig::AskSeconds, 1, 604800, ConfigKind::TuningListed},
+    {"EliteFillSeconds", &QuestGroupConfig::EliteFillSeconds, 1, 3600, ConfigKind::TuningListed},
+}};
+
+}  // namespace
+
+ConfigFamily<QuestGroupConfig> const QuestGroupFamily{"Playerbots.QuestGroup.", QuestGroupRows};
+
+QuestGroupConfig& QuestGroupConfigStorage()
+{
+    static QuestGroupConfig values;
+    return values;
+}

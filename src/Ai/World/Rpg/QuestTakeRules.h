@@ -15,6 +15,7 @@
 #include <span>
 #include <utility>
 
+#include "EliteQuestRules.h"
 #include "QuestIndex.h"
 #include "StrengthRules.h"
 
@@ -65,6 +66,9 @@ struct Facts
     std::uint8_t race{0};  // its side, for the executor's refusals
     std::uint8_t level{0};
     bool eliteGroup{false};  // elite and group quests allowed (the bot is in a group)
+    // Groups and guilds WS3a: the fight strength of the party the bot plans for (itself alone, or its quest group); an
+    // elite or group quest it holds against is allowed without eliteGroup (EliteQuest::Allows). size 0: none
+    EliteQuest::Party party{};
     std::span<std::uint32_t const> rewarded;
     std::span<std::uint32_t const> inLog;
     std::span<std::uint32_t const> givenUp;
@@ -323,7 +327,7 @@ inline std::optional<Reason> Own(QuestRecord const& quest, Facts const& bot)
         return Reason::Grey;
     if (quest.flags & INSTANCE_FLAGS)
         return Reason::Kind;
-    if ((quest.flags & GROUP_FLAGS) && !bot.eliteGroup)
+    if ((quest.flags & GROUP_FLAGS) && !bot.eliteGroup && !EliteQuest::Allows(quest, bot.party))
         return Reason::EliteGroup;
     return std::nullopt;
 }
