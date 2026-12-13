@@ -207,6 +207,7 @@ private:
         // search, not a second one to its end
         std::optional<TravelWalk::StepAnswer> searched;
         std::array<float, 3> searchedFrom{};
+        float bound{0.0f};   // the region search's bound, the approach's one (GoTo::JudgeBound)
         bool byTrip{false};  // the region's way is far round (GoTo::ApproachBound): a trip to the target first
         ObjectGuid tripped;  // the object whose trip has arrived: no second one (StandRules::TripFirst)
         ObjectGuid awaited;  // no way to it yet: the status's trip under way leads there (GoTo::AwaitsTrip)
@@ -218,6 +219,8 @@ private:
     ::GoTo::Answer JudgedWalk(GoToWalk& walk, WorldPosition const& place, WorldPosition const& target, float reach,
                               bool trips, bool endsStatus, bool quiet = false);
     void FreshWalk(GoToWalk& walk);
+    // The local piece's typed end at a place in the record of failed attempts
+    void NoteLocalFailure(char const* word, WorldPosition const& place);
     ::GoTo::Answer FailGoTo(GoToWalk& walk, bool endsStatus, char const* word, StatusEnd::Outcome fallback);
     // One roam sample: valid coords, no water, a carried path (GoTo::RoamCarried), then the order
     bool OrderRoamSample(float x, float y, float z, MovementPriority priority);

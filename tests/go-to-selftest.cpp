@@ -25,6 +25,7 @@
 #include <string_view>
 #include <vector>
 
+#include "FailedAttemptRules.h"
 #include "GoToRules.h"
 #include "TravelLegRules.h"
 #include "WorldTravelRules.h"
@@ -224,6 +225,36 @@ void Awaits(Counts& c)
     c.Check(!GoTo::AwaitsTrip(true, true, GoTo::ARRIVED_YARDS, 57.0f), "await: the trip at its end: failed");
     c.Check(!GoTo::AwaitsTrip(true, true, far, GoTo::LOCAL_RANGE_YARDS + 1.0f), "await: a trip elsewhere: failed");
     c.Check(!GoTo::AwaitsTrip(true, false, far, 57.0f), "await: a trip to another map: failed");
+}
+
+// Pathing PA199c: (a) an approach's stand search with no end leaves a place entry, (b) the record refuses that object
+// before a search and no neighbour beyond its reach, (c) the judge takes the region search's bound, (d) a status's trip
+// ends at a giver only where the bot is by it
+void Refusals(Counts& c)
+{
+    using FailedAttempts::SightPoint;
+    FailedAttempts::Record record;
+    SightPoint const object{0, -5842.8f, -2634.6f, 323.1f};
+    SightPoint const bot{0, -5850.2f, -2657.4f, 312.5f};
+    FailedAttempts::Failure failure;
+    failure.leg = FailedAttempts::Leg::LocalPiece;
+    failure.goal = object;
+    failure.spot = bot;
+    c.Check(FailedAttempts::Refusal(record, object, bot, 1000).empty(), "refusal: nothing noted, nothing refused");
+    FailedAttempts::NoteFailure(record, "no_path", failure, 1000, 600000);
+    c.Check(FailedAttempts::Refusal(record, object, bot, 2000) == "no_path", "refusal: the object with no end");
+    SightPoint const near{0, object.X + 5.0f, object.Y, object.Z};
+    SightPoint const far{0, object.X + 20.0f, object.Y, object.Z};
+    c.Check(FailedAttempts::Refusal(record, near, bot, 2000) == "no_path", "refusal: a neighbour within the reach");
+    c.Check(FailedAttempts::Refusal(record, far, bot, 2000).empty(), "refusal: another object is offered");
+    c.Check(FailedAttempts::Refusal(record, object, bot, 602000).empty(), "refusal: an expired entry refuses none");
+    float const line = 120.0f;
+    float const search = GoTo::ApproachBound(line);
+    c.Check(GoTo::JudgeBound(search, 40.0f) == search, "bound: the judge takes the region search's bound");
+    c.Check(GoTo::JudgeBound(0.0f, 40.0f) == GoTo::ApproachBound(40.0f), "bound: without one, the line judged");
+    c.Check(GoTo::ArrivedAtGiver(true, GoTo::ARRIVED_YARDS), "giver: the bot by it, the trip arrived");
+    c.Check(!GoTo::ArrivedAtGiver(true, 76.0f), "giver: seen from another floor, the trip goes on");
+    c.Check(!GoTo::ArrivedAtGiver(false, 2.0f), "giver: the trip leads elsewhere");
 }
 
 void Roams(RoamFn roam, Counts& c)
@@ -1050,6 +1081,7 @@ int main()
     Suite(Real, GoTo::Carried, counts);
     Approaches(Real, GoTo::Carried, counts);
     Awaits(counts);
+    Refusals(counts);
     Roams(GoTo::RoamCarried, counts);
     Legs(GoTo::LegCarried, counts);
     Bounds(counts);

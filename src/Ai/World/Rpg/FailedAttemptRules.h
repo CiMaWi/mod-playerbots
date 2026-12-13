@@ -483,6 +483,15 @@ bool RefusesStartAt(Record const& record, SightPoint const& spot, std::uint32_t 
     return !StartRefusedBy<R>(record, spot, nowMs, asksRoute).empty();
 }
 
+// The read before a path or region search (GoTo's step 2 and an approach's, pathing PA199c): the cause of a live entry
+// that refuses the place, else of one that refuses a start where the bot stands; empty when neither
+template <typename R = Rules>
+std::string_view Refusal(Record const& record, SightPoint const& place, SightPoint const& here, std::uint32_t nowMs)
+{
+    std::string_view const refused = IsPlaceRefused<R>(record, place, nowMs);
+    return !refused.empty() ? refused : StartRefusedBy<R>(record, here, nowMs, false);
+}
+
 // The pickers' one question (PA32): may a pick offer this place, the bot standing at here? The record is all it
 // reads, no second memory beside it: a goal whose route was none, a refused approach's place and a refused start are
 // all entries of it (one writer, BotTravel::NoteFailure). A pick always asks a route, so from a spot where no route

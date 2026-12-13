@@ -201,6 +201,7 @@ struct RegionEnd
     bool alone{false};      // asked again without the occupants
     bool usable{false};     // the target can be used from the end (StandRules::Usable)
     bool tooLong{false};    // no way within the approach's bound (GoTo::ApproachBound)
+    float bound{0.0f};      // the bound the search was given
     float cost{0.0f};       // the search's cost (the way and the end's prices; 0 without a corner search)
     StandRules::Ring ring;  // the last ring asked
     std::array<float, 3> end{};

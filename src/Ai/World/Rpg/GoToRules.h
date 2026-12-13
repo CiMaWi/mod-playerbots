@@ -184,6 +184,20 @@ inline bool AwaitsTrip(bool heldByStatus, bool sameMap, float botToEndYards, flo
            endToTargetYards <= LOCAL_RANGE_YARDS;
 }
 
+// A status's trip to a quest giver ends as arrived once the bot itself is by the giver, not merely in sight of it
+// (pathing PA199c, G544: a giver 76 yd below a walking bot ended its trip from the wrong floor)
+inline bool ArrivedAtGiver(bool tripEndsOnGiver, float botToGiverYards)
+{
+    return tripEndsOnGiver && botToGiverYards <= ARRIVED_YARDS;
+}
+
+// The bound an approach's judge takes (pathing PA199c, G538): the one its region search was given, the straight line
+// to the target, so that a shorter line to the end found does not refuse the way it found; the line judged without one
+inline float JudgeBound(float searchBound, float straightYards)
+{
+    return searchBound > 0.0f ? searchBound : ApproachBound(straightYards);
+}
+
 // Whether a failed end writes its marks (WT64i): the Stuck row and the place refused for a while (step 2). A quiet
 // order (an errand's sight step: a step toward an object out of sight, whose failure its caller passes over) writes
 // neither, so that its failure refuses no other work at that place
