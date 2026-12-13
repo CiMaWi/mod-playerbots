@@ -133,8 +133,10 @@ inline char const* Word(Answer answer)
 
 // A chosen goal by questing 4's kinds (QU.21, WS.33, WS.36). `classQuest`: a Quest option that is the class quest.
 // `runningBack`: the executor's run back after a death, which is no goal kind. A sick wait, a buy trip for strength
-// (an Errand) and the hearthstone are interludes; earning for strength is Money. None: nothing chosen, still in order
-inline Use Classify(Goals::GoalKind kind, bool classQuest, bool runningBack)
+// (an Errand) and the hearthstone are interludes; earning for strength is Money. None: nothing chosen, still in order.
+// `ownPurpose`: a Join whose target is the asker of the bot's own purpose, the way to its own group's meeting place
+// while the group gathers the members its asker asked for (WS3b): the group's own business, so it stays
+inline Use Classify(Goals::GoalKind kind, bool classQuest, bool runningBack, bool ownPurpose = false)
 {
     if (runningBack)
         return Use::Interlude;
@@ -149,6 +151,8 @@ inline Use Classify(Goals::GoalKind kind, bool classQuest, bool runningBack)
         // group, so asking leaves nothing
         case Goals::GoalKind::EliteQuest:
             return Use::Quest;
+        case Goals::GoalKind::Join:
+            return ownPurpose ? Use::Quest : Use::Activity;
         case Goals::GoalKind::Errand:
         case Goals::GoalKind::BuyBag:
         case Goals::GoalKind::SickWait:

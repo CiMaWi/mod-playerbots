@@ -299,7 +299,8 @@ inline std::vector<Check> OfferChecks()
 
     // WS3b: who asks. A lone bot, or the asker of a questing group's purpose at Ready; never a member, a bot in a
     // group without a purpose or one whose purpose assembles. The live copy takes the route's offers for such a bot,
-    // less the quests it asked for lately; the harness's own offers (eliteLive false) stay as given
+    // less the quests it asked for lately; the harness's own offers (eliteLive false) stay as given. A group's asker
+    // copies only from its group's plan: its own route prices it alone (WS3b part 3, lab11 run 1: a pair asked two)
     Snapshot questMember = bot;
     questMember.groupSize = 3;
     questMember.purpose = true;
@@ -314,12 +315,13 @@ inline std::vector<Check> OfferChecks()
     otherGroup.groupSize = 2;
     RoutePlan offering;
     offering.eliteOffers = {{ELITE_QUEST, 1.0f, 4.0f, 2, 10}, {ELITE_QUEST + 2, 1.0f, 4.0f, 1, 10}};
-    auto const copied = [&offering](Snapshot const& who, bool live, std::vector<std::uint32_t> asked)
+    auto const copied =
+        [&offering](Snapshot const& who, bool live, std::vector<std::uint32_t> asked, bool groupPlan = true)
     {
         Situation situation;
         situation.eliteLive = live;
         situation.eliteAsked = std::move(asked);
-        CopyEliteOffers(who, offering, situation);
+        CopyEliteOffers(who, offering, situation, groupPlan);
         std::vector<std::uint32_t> quests;
         for (EliteOffer const& offer : situation.eliteOffers)
             quests.push_back(offer.quest);
@@ -329,8 +331,11 @@ inline std::vector<Check> OfferChecks()
                          !AsksElite(otherGroup);
     bool const copies = copied(bot, true, {}) == std::vector<std::uint32_t>{ELITE_QUEST, ELITE_QUEST + 2} &&
                         copied(groupAsker, true, {ELITE_QUEST}) == std::vector<std::uint32_t>{ELITE_QUEST + 2} &&
-                        copied(questMember, true, {}).empty() && copied(bot, false, {}).empty();
-    Add(checks, "elite: a lone bot or a questing group's asker at Ready asks, no questMember; the asked are left out",
+                        copied(questMember, true, {}).empty() && copied(bot, false, {}).empty() &&
+                        copied(groupAsker, true, {}, false).empty() && copied(bot, true, {}, false).size() == 2;
+    Add(checks,
+        "elite: a lone bot or a questing group's asker at Ready asks, no questMember; the asked are left out; a "
+        "group's asker only from its group's plan",
         whoAsks && copies, "");
 
     // WS3b, the worth provider (WS.32, WS.16): own credit is the quest's worth; a friend or guildmate is paid by its

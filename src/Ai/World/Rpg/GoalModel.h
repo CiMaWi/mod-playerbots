@@ -2403,10 +2403,12 @@ inline void FillCityWay(Snapshot const& bot, RouteContext const& context, float 
         situation.city = bot.cities[*nearest];
 }
 
-// The live job's elite offers (WS3b): the route's, for a bot that may ask, less the ones it asked for lately
-inline void CopyEliteOffers(Snapshot const& bot, RoutePlan const& route, Situation& situation)
+// The live job's elite offers (WS3b): the route's, for a bot that may ask, less the ones it asked for lately. A
+// questing group's asker reads only its group's plan (`groupPlan`: the board's share the job planned with), priced by
+// the party's strength; its own route, built before the group's plan is out, prices the bot alone and asks too many
+inline void CopyEliteOffers(Snapshot const& bot, RoutePlan const& route, Situation& situation, bool groupPlan)
 {
-    if (!situation.eliteLive || !AsksElite(bot))
+    if (!situation.eliteLive || !AsksElite(bot) || (bot.groupSize && !groupPlan))
         return;
     for (EliteOffer const& offer : route.eliteOffers)
         if (!std::binary_search(situation.eliteAsked.begin(), situation.eliteAsked.end(), offer.quest))
@@ -2427,12 +2429,13 @@ inline GoalPlan PlanGoals(Snapshot const& bot, RouteContext context, Situation s
     plan.classFailed = situation.classFailed;
     context.weights = RouteWeightsFor(model);
     // The route's searches are the job's first after the class quests' (whose bonus prices it)
+    bool const groupPlan = situation.route != nullptr;
     if (situation.route)
         plan.route = *situation.route;
     else if (buildRoute)
         plan.route = buildRoute(bot, context, model, situation);
     situation.route = &plan.route;
-    CopyEliteOffers(bot, plan.route, situation);
+    CopyEliteOffers(bot, plan.route, situation, groupPlan);
     if (context.quests && !situation.inns.empty())
         RateInns(*context.quests, bot, situation);
     FillOfferWays(bot, context, model.runSpeed, situation);

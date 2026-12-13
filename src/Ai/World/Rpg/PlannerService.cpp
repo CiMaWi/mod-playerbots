@@ -2245,7 +2245,12 @@ bool QuestGroupLeave(PlayerbotAI* botAI, Player* bot, Group* group, GoalApply::B
     {
         GoalApply::Active const& goal = goals->slot.Query();
         bool const classQuest = goal.kind == Goals::GoalKind::Quest && goal.reason == ClassQuests::REASON_WORD;
-        activity = QuestGroupRules::Classify(goal.kind, classQuest, false) == QuestGroupRules::Use::Activity;
+        // WS3b: a Join to its own purpose's asker is the way to its own group's meeting place (an elite request)
+        std::optional<GroupPurposeMgr::ViewEntry> const purpose =
+            goal.kind == Goals::GoalKind::Join ? GroupPurposeMgr::Instance().PurposeOf(bot) : std::nullopt;
+        bool const ownPurpose = purpose && purpose->asker == goal.target;
+        activity =
+            QuestGroupRules::Classify(goal.kind, classQuest, false, ownPurpose) == QuestGroupRules::Use::Activity;
         started = goal.startedMs;
         kind = Goals::KindWord(goal.kind);
     }
