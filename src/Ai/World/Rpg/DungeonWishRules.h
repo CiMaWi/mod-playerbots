@@ -287,6 +287,18 @@ inline std::string Needs(std::uint8_t askerRoles, Dungeon const& dungeon)
 {
     return AssemblyRules::FormatNeeds(RequestOf(askerRoles, dungeon));
 }
+
+// The party's set-out from its meeting place (dungeons WD5f, WD.26). At Ready it waits at its provisions place until
+// every online bot member it counts is provisioned (Provisions::Provisioned), at most the provisions wait (seconds,
+// Playerbots.Assembly.DungeonProvisionsWaitSeconds); without a provisions place it sets out at once. With no member
+// counted only the wait's end sets it out. Nobody is given food: members fill up by the `provision vendor` trigger
+inline bool SetsOut(bool provisionsPlace, std::uint32_t members, std::uint32_t provisioned, std::uint32_t waited,
+                    std::uint32_t wait)
+{
+    if (!provisionsPlace || waited >= wait)
+        return true;
+    return members && provisioned >= members;
+}
 }  // namespace DungeonWish
 
 #endif

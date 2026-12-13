@@ -14,6 +14,7 @@
 #include "AssemblyRules.h"
 #include "GameTime.h"
 #include "Group.h"
+#include "GroupProvisions.h"
 #include "GroupPurposeMgr.h"
 #include "NewRpgInfo.h"
 #include "NewRpgStatusEnd.h"
@@ -77,12 +78,16 @@ bool NewRpgDoJoinAction::Execute(Event /*event*/)
             data->joined = true;
             data->deadline = purpose->deadline + JOIN_GRACE_SECONDS;
         }
-        if (purpose->state == GroupPurposeRules::State::Ready)
+        bool const held = GroupPurposeRules::WaitsToSetOut(purpose->kind, purpose->state, purpose->step);
+        if (purpose->state == GroupPurposeRules::State::Ready && !held)
         {
-            // A purpose that goes on at Ready (not a meet): the party stands there, the goal is done
+            // A purpose that goes on at Ready (not a meet), a dungeon once its party set out (WD5f): the party
+            // stands there, the goal is done
             RpgStatus::End(botAI, StatusEnd::Outcome::Finished, {.word = "ready"});
             return true;
         }
+        if (held)
+            return Hold(purpose->map, purpose->x, purpose->y, purpose->z);
         if (asker && purpose->state == GroupPurposeRules::State::Assembling &&
             purpose->step == static_cast<uint8>(AssemblyRules::Step::City))
         {
@@ -130,6 +135,25 @@ bool NewRpgDoJoinAction::Gather(NewRpgInfo::DoJoin const& data, uint32 map, floa
 
     AssemblyMgr::Instance().PushCannotCome(data.asker, bot->GetGUID().GetCounter());
     RpgStatus::End(botAI, StatusEnd::Outcome::Abandoned, {.word = "cannot_come"});
+    return true;
+}
+
+bool NewRpgDoJoinAction::Hold(uint32 map, float x, float y, float z)
+{
+    // A member short of food or water walks on into the vendor's reach (the meeting radius is wider than the reach of
+    // an interaction), where the `provision vendor` trigger buys; a provisioned one stands within the meeting radius.
+    // A failed walk ends the status by itself (GoTo's typed end) and is not cannot_come: the request is handed over,
+    // the planner's Join starts the way again, and the provisions wait bounds it
+    WorldPosition const place(map, x, y, z);
+    if (!Provisions::Provisioned(bot))
+    {
+        GoTo(place, VENDOR_REACH_YARDS);
+        return true;
+    }
+    if (bot->GetMapId() == map &&
+        AssemblyRules::AtMeeting(bot->GetPositionX() - x, bot->GetPositionY() - y, bot->GetPositionZ() - z))
+        return true;
+    GoTo(place, MEET_REACH_YARDS);
     return true;
 }
 

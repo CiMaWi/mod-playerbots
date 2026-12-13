@@ -62,7 +62,8 @@ public:
     // logs in): one synchronous query for all rows
     void Load();
     // World thread, every world tick: drains the hook events; once a second ends the purposes whose deadline has come
-    // (and, at the first pass, those whose group did not survive the restart)
+    // (and, at the first pass, those whose group did not survive the restart) and sets out the dungeon parties that
+    // wait at their meeting place (dungeons WD5f)
     void Update(uint32 diff);
 
     // World thread, the manager's one entry for a new purpose (the console now; assembly and the bridge later): the
@@ -161,6 +162,7 @@ private:
     void Emit(GroupPurposeRules::Purpose const& purpose, char const* source, int64 amount) const;
     bool EndPurpose(uint32 asker, GroupPurposeRules::EndReason reason, uint8 step, bool release);
     void EndHeldRuns(uint32 now);
+    void SetOutParties(uint32 now);
     static bool AnyBotInDungeon(uint32 group);
     static void Release(uint32 group);
     static void RebuildMembers(uint32 group);
@@ -175,6 +177,9 @@ private:
     GroupPurposeRules::Book _book;
     std::vector<HookEvent> _draining;
     std::unordered_map<uint32, HeldEnd> _heldEnds;  // by asker; EndPurpose drops an entry
+    // Dungeons WD5f: when a waiting party's provisions wait began (game seconds), by asker; set at the first pass that
+    // sees it waiting (a restart starts the wait again), dropped at its set-out and by EndPurpose
+    std::unordered_map<uint32, uint32> _setOutWaits;
     bool _inDrain = false;
     uint32 _passElapsed = 0;
     bool _checkGroups = true;

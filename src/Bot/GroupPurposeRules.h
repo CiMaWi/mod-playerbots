@@ -123,6 +123,23 @@ inline bool IsLegalMove(State from, State to)
 // The kind's owner takes over at Ready; a Meet is done there
 inline bool EndsAtReady(Kind kind) { return kind == Kind::Meet; }
 
+// Dungeons WD5f: a Ready dungeon purpose holds its party at the meeting place until it sets out (DungeonWish::SetsOut).
+// The step tells them apart, stored and published like an assembly's step, which the hand-over clears: anything but
+// SET_OUT_STEP waits
+constexpr uint8_t SET_OUT_STEP = 1;
+
+inline bool WaitsToSetOut(Kind kind, State state, uint8_t step)
+{
+    return kind == Kind::Dungeon && state == State::Ready && step != SET_OUT_STEP;
+}
+
+// The members still meet: the party gathers, or its dungeon waits to set out. The one rule of DO_JOIN, the planner's
+// Join and its snapshot, so a member that died, relogged or restarted while held comes back
+inline bool StillMeeting(Kind kind, State state, uint8_t step)
+{
+    return state == State::Gathering || WaitsToSetOut(kind, state, step);
+}
+
 // A purpose set for a party that exists is on its way; one set for a lone bot seeks members first
 inline State InitialState(uint32_t group) { return group ? State::Gathering : State::Assembling; }
 
@@ -257,6 +274,29 @@ public:
         it->second.step = 0;
         it->second.deadline = deadline;
         return true;
+    }
+
+    // Dungeons WD5f: the held party sets out (step SET_OUT_STEP). False when the asker has none or it does not wait
+    bool SetOut(uint32_t asker)
+    {
+        auto const it = _byAsker.find(asker);
+        if (it == _byAsker.end() || !WaitsToSetOut(it->second.kind, it->second.state, it->second.step))
+            return false;
+
+        it->second.step = SET_OUT_STEP;
+        return true;
+    }
+
+    // The askers whose dungeon waits to set out, in asker order
+    std::vector<uint32_t> WaitingToSetOut() const
+    {
+        std::vector<uint32_t> waiting;
+        for (auto const& [asker, purpose] : _byAsker)
+            if (WaitsToSetOut(purpose.kind, purpose.state, purpose.step))
+                waiting.push_back(asker);
+
+        std::sort(waiting.begin(), waiting.end());
+        return waiting;
     }
 
     // Takes the live purpose out and returns it ended with its reason; nothing when there is none (an end of an end)

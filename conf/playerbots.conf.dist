@@ -1646,6 +1646,9 @@ Playerbots.Friends.FadeSeconds = 1209600
 # DungeonLeaveSeconds (1..3600) after the run ended.
 # DungeonParties (1..1000, dungeons WD5e-ii): at most so many live dungeon purposes at once; a bot's own dungeon
 # request beyond it is refused, and no bot weighs a dungeon goal while the cap is reached.
+# DungeonProvisionsWaitSeconds (1..3600, dungeons WD5f): a dungeon party at Ready waits at its provisions place (its
+# meeting place) until every online bot member is provisioned, members short of food or water buying at the vendor
+# there, at most this long; then it sets out (a `setout` row). A party without a provisions place sets out at once.
 # Console: .playerbots assembly want <bot> <kind> <slots> <steps> <map> <x> <y> <z> [<seconds>] (GM; kinds meet,
 # dungeon; slots as <role><min>-<max>,.. with roles a t h d, steps as digits 12345) | assembly list (any player).
 # Console: .playerbots dungeon want <bot> <catalogue id> (GM): the bot's own dungeon request, as its goal makes it.
@@ -1660,6 +1663,7 @@ Playerbots.Assembly.MemorySeconds = 1800
 Playerbots.Assembly.DungeonRunSeconds = 14400
 Playerbots.Assembly.DungeonLeaveSeconds = 900
 Playerbots.Assembly.DungeonParties = 10
+Playerbots.Assembly.DungeonProvisionsWaitSeconds = 120
 
 # Runtime arena team moves (with Playerbots.Ladder.Role = 1 or 2, below)
 # The GM/console commands .playerbots ladder depart <arenaTeamId> | arrive <arenaTeamId> | status [<id>] move

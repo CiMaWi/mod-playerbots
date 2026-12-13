@@ -947,7 +947,8 @@ bool StartGoal(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Goal
                 bool const city = purpose->asker == bot->GetGUID().GetCounter() &&
                                   purpose->state == GroupPurposeRules::State::Assembling &&
                                   purpose->step == static_cast<uint8>(AssemblyRules::Step::City);
-                if (purpose->state != GroupPurposeRules::State::Gathering && (!city || !Placed(bot, goal.place, false)))
+                if (!GroupPurposeRules::StillMeeting(purpose->kind, purpose->state, purpose->step) &&
+                    (!city || !Placed(bot, goal.place, false)))
                     return false;
                 NewRpgInfo::DoJoin join;
                 if (city)
@@ -2596,7 +2597,10 @@ Snapshot FillSnapshot(Player* bot, std::uint32_t stateVersion)
     {
         snapshot.purpose = true;
         snapshot.purposeKind = static_cast<uint8>(purpose->kind);
-        snapshot.purposeState = static_cast<uint8>(purpose->state);
+        // A dungeon party waiting to set out still meets (dungeons WD5f): the model's Join sees it as gathering
+        snapshot.purposeState = GroupPurposeRules::StillMeeting(purpose->kind, purpose->state, purpose->step)
+                                    ? static_cast<uint8>(GroupPurposeRules::State::Gathering)
+                                    : static_cast<uint8>(purpose->state);
         snapshot.purposeAsked = purpose->asker == bot->GetGUID().GetCounter();
         snapshot.purposeAsker = purpose->asker;
         snapshot.purposePlace = Place{purpose->map, purpose->x, purpose->y, purpose->z};

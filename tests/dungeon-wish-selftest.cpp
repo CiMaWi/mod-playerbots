@@ -624,6 +624,20 @@ private:
     std::array<bool, 6> _brokenHere{};
 };
 
+// Dungeons WD5f: the set-out at the provisions place (WD.26), the exit's four cases and the edges
+void SetOutCases()
+{
+    std::uint32_t const wait = 120;
+    Check(SetsOut(true, 5, 5, 0, wait), "all provisioned at once: the party sets out at once");
+    Check(!SetsOut(true, 5, 4, 10, wait), "one short: the party waits");
+    Check(SetsOut(true, 5, 5, 40, wait), "the short one filled up: the party sets out before the wait's end");
+    Check(!SetsOut(true, 5, 4, wait - 1, wait), "one who cannot pay: the party waits up to the wait");
+    Check(SetsOut(true, 5, 4, wait, wait), "the wait is over: the party sets out short");
+    Check(SetsOut(false, 5, 0, 0, wait), "no provisions place: the party sets out at once");
+    Check(SetsOut(true, 4, 4, 0, wait), "an offline member is not counted, so not waited for");
+    Check(!SetsOut(true, 0, 0, 10, wait) && SetsOut(true, 0, 0, wait, wait), "no member counted: only the wait's end");
+}
+
 void Search(std::uint64_t seed)
 {
     std::cout << "seed=" << Hex(seed) << " cases=" << CASES << "\n";
@@ -658,6 +672,7 @@ int main(int argc, char** argv)
     Joiners();
     Memory();
     NeedsText();
+    SetOutCases();
     Search(seed);
 
     std::cout << "dungeon-wish: " << passed << " passed, " << failed << " failed\n";

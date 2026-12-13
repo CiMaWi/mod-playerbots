@@ -14,12 +14,15 @@
 #include "AssemblyMgr.h"
 #include "CharacterCache.h"
 #include "Chat.h"
+#include "DungeonCatalog.h"
 #include "DungeonVisits.h"
+#include "DungeonWishRules.h"
 #include "EventLog.h"
 #include "FriendMgr.h"
 #include "GameTime.h"
 #include "Group.h"
 #include "GroupMgr.h"
+#include "GroupProvisions.h"
 #include "GroupScript.h"
 #include "Log.h"
 #include "Map.h"
@@ -220,6 +223,7 @@ void GroupPurposeMgr::Update(uint32 diff)
     }
 
     EndHeldRuns(Now());
+    SetOutParties(Now());
     for (uint32 const asker : _book.Due(Now()))
         EndPurpose(asker, EndReason::Deadline, 0, true);
 }
@@ -575,6 +579,7 @@ bool GroupPurposeMgr::EndPurpose(uint32 asker, EndReason reason, uint8 step, boo
     if (!ended)
         return false;
     _heldEnds.erase(asker);
+    _setOutWaits.erase(asker);
 
     PlayerbotsDatabasePreparedStatement* stmt = PlayerbotsDatabase.GetPreparedStatement(PLAYERBOTS_DEL_GROUP_PURPOSE);
     stmt->SetData(0, asker);
@@ -620,6 +625,68 @@ void GroupPurposeMgr::EndHeldRuns(uint32 now)
         LOG_INFO("playerbots", "Group purpose: the run end of {} ends its purpose after {} s ({})", NameOf(end.asker),
                  end.waited, end.waited >= bound ? "bound" : "members out");
         EndPurpose(end.asker, end.reason, 0, true);
+    }
+}
+
+// World thread, once a second (dungeons WD5f, WD.26): a dungeon party that waits at its meeting place sets out once
+// every online bot member is provisioned (Provisions::Provisioned, read between map updates), at the latest after the
+// provisions wait, at once without a provisions place (DungeonWish::SetsOut): the step SET_OUT_STEP, saved and
+// published, and a `setout` row on every online bot member (members provisioned, seconds waited). Walks the waiting
+// purposes only; skipped while the catalogue's provisions places are not resolved, and for a party with no bot member
+// online (its faction is not known)
+void GroupPurposeMgr::SetOutParties(uint32 now)
+{
+    std::vector<uint32> const waiting = _book.WaitingToSetOut();
+    if (waiting.empty())
+        return;
+    std::shared_ptr<DungeonCatalog::Catalogue const> const catalogue = DungeonCatalog::Current();
+    if (!catalogue || !catalogue->provisionsResolved)
+        return;
+
+    uint32 const wait = sPlayerbotAIConfig.Assembly.DungeonProvisionsWaitSeconds;
+    for (uint32 const asker : waiting)
+    {
+        Purpose const* purpose = _book.ByAsker(asker);
+        std::vector<Player*> members;
+        if (Group* group = purpose->group ? sGroupMgr->GetGroupByGUID(purpose->group) : nullptr)
+        {
+            for (Group::MemberSlot const& slot : group->GetMemberSlots())
+                if (Player* member = ObjectAccessor::FindConnectedPlayer(slot.guid); IsBot(member))
+                    members.push_back(member);
+        }
+        else if (Player* alone = ObjectAccessor::FindConnectedPlayer(PlayerGuid(asker)); IsBot(alone))
+            members.push_back(alone);
+        if (members.empty())
+            continue;
+
+        uint32 provisioned = 0;
+        for (Player* member : members)
+            if (Provisions::Provisioned(member))
+                ++provisioned;
+        DungeonCatalog::Team const team =
+            members.front()->GetTeamId() == TEAM_HORDE ? DungeonCatalog::Team::Horde : DungeonCatalog::Team::Alliance;
+        DungeonCatalog::Entry const* entry = purpose->target ? catalogue->Find(purpose->target) : nullptr;
+        bool const place = entry && entry->provisions[static_cast<size_t>(team)].found;
+        uint32 const since = _setOutWaits.try_emplace(asker, now).first->second;
+        uint32 const waited = now > since ? now - since : 0;
+        if (!DungeonWish::SetsOut(place, static_cast<uint32>(members.size()), provisioned, waited, wait))
+            continue;
+
+        _book.SetOut(asker);
+        _setOutWaits.erase(asker);
+        Save(*purpose);
+        Publish();
+        uint32 const map = entry ? entry->mapId : 0;
+        for (Player* member : members)
+            EventLog::DungeonRun(member, map, "setout", provisioned, waited);
+        char const* why = "wait over";
+        if (!place)
+            why = "no provisions place";
+        else if (provisioned >= members.size())
+            why = "all provisioned";
+        LOG_INFO("playerbots",
+                 "Group purpose: the dungeon party of {} (group {}) sets out, {} of {} provisioned, {} s waited ({})",
+                 NameOf(asker), purpose->group, provisioned, members.size(), waited, why);
     }
 }
 

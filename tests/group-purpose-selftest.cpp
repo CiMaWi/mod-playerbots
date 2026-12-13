@@ -199,6 +199,49 @@ void HandOverRules()
           "a check for a ready dungeon");
 }
 
+// Dungeons WD5f: a handed-over dungeon waits to set out until SetOut, and its members still meet until then; a
+// restart keeps a set-out party set out, and the set-out step changes no end code
+void SetOutRules()
+{
+    Book book;
+    uint32_t const now = 1000;
+    Purpose dungeon = Make(2, 20, now + 60);
+    dungeon.kind = Kind::Dungeon;
+    dungeon.needs = "1 t40-80,a40-80";
+    dungeon.step = 1;
+    Check(StillMeeting(Kind::Dungeon, State::Gathering, 0) && StillMeeting(Kind::Meet, State::Gathering, 3),
+          "a gathering party still meets, whatever its step");
+    Check(!StillMeeting(Kind::Dungeon, State::Assembling, 0) && !StillMeeting(Kind::Meet, State::Ready, 0),
+          "an assembling party and a ready meet do not");
+    Check(book.Set(dungeon, now) == Book::Result::Ok && !book.SetOut(2) && book.WaitingToSetOut().empty(),
+          "a gathering dungeon does not set out");
+    Check(book.Move(2, State::Ready) && book.HandOver(2, now + 600, now), "the dungeon is ready and handed over");
+    Purpose const* held = book.ByAsker(2);
+    Check(
+        held && WaitsToSetOut(held->kind, held->state, held->step) && StillMeeting(held->kind, held->state, held->step),
+        "handed over: it waits to set out, its members still meet");
+    std::vector<uint32_t> const waiting = book.WaitingToSetOut();
+    Check(waiting.size() == 1 && waiting[0] == 2, "the waiting dungeon is listed");
+    Check(book.SetOut(2) && held->step == SET_OUT_STEP && !WaitsToSetOut(held->kind, held->state, held->step) &&
+              !StillMeeting(held->kind, held->state, held->step) && book.WaitingToSetOut().empty() && book.Holds(),
+          "set out: no longer waiting, the members no longer meet");
+    Check(!book.SetOut(2) && !book.SetOut(9), "it sets out once; nothing sets out without a purpose");
+
+    Check(book.Set(Make(1, 10, now + 60), now) == Book::Result::Ok && book.Move(1, State::Ready) && !book.SetOut(1) &&
+              !WaitsToSetOut(Kind::Meet, State::Ready, 0),
+          "a meet never waits to set out");
+
+    Book restarted;
+    Check(restarted.Admit(*held) == Book::Result::Ok && restarted.WaitingToSetOut().empty() &&
+              restarted.ByAsker(2)->step == SET_OUT_STEP,
+          "a restart keeps a set-out party set out");
+    std::optional<Purpose> const ended = book.End(2, EndReason::Done);
+    Check(ended && ended->step == 0 && EndCode(EndReason::Done, ended->step) == 1, "the set-out step is not an end's");
+    std::optional<Purpose> const failed = restarted.End(2, EndReason::Failed, 0);
+    Check(failed && EndCode(EndReason::Failed, failed->step) == static_cast<int64_t>(EndReason::Failed),
+          "a failed run of a set-out party ends at step 0");
+}
+
 // Dungeons WD5c: the driver's run end reaches a dungeon purpose only, and ends it once the members are out or at
 // the bound
 void RunEndRules()
@@ -271,6 +314,7 @@ int main()
     WordChecks();
     BookRules();
     HandOverRules();
+    SetOutRules();
     RunEndRules();
     Grammars();
     std::cout << "group-purpose: " << passed << " passed, " << failed << " failed\n";

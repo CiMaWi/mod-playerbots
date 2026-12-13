@@ -35,6 +35,9 @@ struct AssemblyConfig
     // 1..1000 (dungeons WD5e-ii): at most so many live dungeon purposes at once; a bot's own request beyond it is
     // refused and its option is not built
     uint32 DungeonParties = 10;
+    // 1..3600 (dungeons WD5f): a dungeon party at Ready waits at its provisions place until every member is
+    // provisioned, at most this long; a party without a provisions place sets out at once
+    uint32 DungeonProvisionsWaitSeconds = 120;
 };
 
 template <typename Struct>
