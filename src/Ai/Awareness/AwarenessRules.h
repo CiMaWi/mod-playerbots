@@ -1694,8 +1694,6 @@ SafePoint FindSafePoint(Picture const& picture, float fromX, float fromY, Spot c
 constexpr double FIGHT_JUDGE_STEP = 0.05;
 // The core's leash timer (Creature::GetLeashTimer): 11 s, one more for every 10 levels from level 30
 constexpr std::uint32_t LEASH_TIMER_SECONDS = 11;
-// A flight ends at the latest this many leash timers after the take
-constexpr std::uint32_t FLIGHT_BOUND_TIMERS = 2;
 // The bot's pace where a FightInput gives none: the core's run speed (baseMoveSpeed[MOVE_RUN]), yd/s
 constexpr float FLIGHT_RUN_YARDS = 7.0f;
 
@@ -1704,8 +1702,6 @@ constexpr std::uint32_t LeashTimerSeconds(int level)
 {
     return LEASH_TIMER_SECONDS + static_cast<std::uint32_t>(std::max(0, std::max(1, level) / 10 - 2));
 }
-
-constexpr std::uint32_t FlightBoundMs(std::uint32_t timerSeconds) { return FLIGHT_BOUND_TIMERS * timerSeconds * 1000; }
 
 // Whether a fall of the bot's health from the last judgement's to now is a new moment (§3.10 part 1)
 constexpr bool FallJudged(float lastPct, float nowPct)
@@ -2504,7 +2500,7 @@ enum class FlightOutcome : std::uint8_t
     Died,
     Caught,  // the forecast says the bot does not live through the resets, or the ground leaves it no way (AS.39): it
              // turns and the fight is judged again
-    Bound,   // FLIGHT_BOUND_TIMERS leash timers passed since the take
+    Bound,   // the take's forecast to the last reset and one leash timer more have passed (AS29): it turns as at caught
     Count
 };
 
@@ -2527,6 +2523,9 @@ constexpr char const* Word(FlightOutcome outcome)
     }
 }
 
+// AS29 (AS.42): a flight ends by reset only this long after the last creature stopped fighting the bot
+constexpr std::uint32_t FLIGHT_QUIET_MS = 1000;
+
 // The flight as its next step reads it, the chasers read again
 struct FlightNow
 {
@@ -2536,24 +2535,28 @@ struct FlightNow
     std::uint32_t takeMs = 0;
     std::uint32_t boundMs = 0;  // FlightBoundOf at the take
     std::uint32_t nowMs = 0;
+    std::uint32_t foughtMs = 0;  // the take, or the last step at which a creature fought the bot
 };
 
-// The bound of a flight taken from these chasers: FLIGHT_BOUND_TIMERS of the longest timer among them
-inline std::uint32_t FlightBoundOf(FlightChasers const& chasers)
+// The bound of a flight (AS29): the take's forecast ms to the last reset plus one timer, the longest among the chasers;
+// a forecast that never resets counts that timer in its place
+inline std::uint32_t FlightBoundOf(FlightChasers const& chasers, std::uint32_t lastResetMs)
 {
     std::uint32_t timer = 0;
     for (std::size_t i = 0; i < std::min<std::size_t>(chasers.count, FIGHT_UNITS_MAX); ++i)
         if (chasers.units[i].fightsBot)
             timer = std::max(timer, chasers.units[i].timerSeconds);
-    return FlightBoundMs(timer);
+    std::uint32_t const timerMs = timer * 1000;
+    return (lastResetMs == FLIGHT_NEVER_MS ? timerMs : lastResetMs) + timerMs;
 }
 
 constexpr FlightOutcome FlightNext(FlightNow const& now)
 {
     if (now.dead)
         return FlightOutcome::Died;
+    // Nobody fights it: on for one quiet second, whatever the forecast or the ground say, then reset
     if (now.fighting == 0)
-        return FlightOutcome::Reset;
+        return now.nowMs - now.foughtMs >= FLIGHT_QUIET_MS ? FlightOutcome::Reset : FlightOutcome::On;
     if (!now.lives)
         return FlightOutcome::Caught;
     if (now.nowMs - now.takeMs >= now.boundMs)

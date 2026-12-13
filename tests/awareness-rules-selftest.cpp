@@ -10296,8 +10296,8 @@ void TestAw56Named()
     fight.level = 60;
     fight.units[0].levelDiff = 2;
     Check(FlightTimerSeconds(fight) == 15 && LeashTimerSeconds(0) == 11 && LeashTimerSeconds(29) == 11 &&
-              LeashTimerSeconds(83) == 17 && FlightBoundMs(15) == 30000,
-          "AW56 named: the leash timer by level, the bound twice it");
+              LeashTimerSeconds(83) == 17,
+          "AW56 named: the leash timer by level");
     Check(FallJudged(80.0f, 75.0f) && !FallJudged(80.0f, 75.5f) && !FallJudged(80.0f, 85.0f),
           "AW56 named: a fall of 5 points is a new moment");
 }
@@ -11113,15 +11113,37 @@ void TestAs11aNamed()
     caughtNow.lives = false;
     FlightNow bound = now;
     bound.nowMs = 31000;
+    reset.foughtMs = now.nowMs - FLIGHT_QUIET_MS;
     Check(FlightNext(now) == FlightOutcome::On && FlightNext(dead) == FlightOutcome::Died &&
               FlightNext(reset) == FlightOutcome::Reset && FlightNext(caughtNow) == FlightOutcome::Caught &&
               FlightNext(bound) == FlightOutcome::Bound && AllWordsDistinct<FlightOutcome>(),
           "flight: the ends died, reset, caught and bound, else on");
+    // AS29 (AS.42): a reset takes one quiet second; within it the flight goes on, never caught by a lost way, and a
+    // creature fighting again is judged as any other
+    FlightNow quiet = now;
+    quiet.fighting = 0;
+    quiet.nowMs = 40000;
+    quiet.foughtMs = quiet.nowMs - FLIGHT_QUIET_MS + 1;
+    FlightNow noWay = quiet;
+    noWay.lives = false;
+    FlightNow past = quiet;
+    past.boundMs = 1000;
+    FlightNow again = noWay;
+    again.fighting = 1;
+    FlightNow over = noWay;
+    over.foughtMs = over.nowMs - FLIGHT_QUIET_MS;
+    Check(FlightNext(quiet) == FlightOutcome::On && FlightNext(noWay) == FlightOutcome::On &&
+              FlightNext(past) == FlightOutcome::On && FlightNext(again) == FlightOutcome::Caught &&
+              FlightNext(over) == FlightOutcome::Reset,
+          "flight: a reset takes one second without a fighting creature, and that second is never caught");
     FlightChasers three =
         FlightChasersOf({FlightChaserAt(1, 0.0f, 0.0f, 11, 0, 0.0), FlightChaserAt(2, 0.0f, 0.0f, 15, 0, 0.0),
                          FlightChaserAt(3, 0.0f, 0.0f, 20, 0, 0.0)});
     three.units[2].fightsBot = false;
-    Check(FlightBoundOf(three) == 30000, "flight: the bound is two timers of the longest chaser's (15 s: 30 s)");
+    Check(FlightBoundOf(three, 22000) == 37000 && FlightBoundOf(three, 0) == 15000 &&
+              FlightBoundOf(three, FLIGHT_NEVER_MS) == 30000,
+          "flight: the bound is the forecast's last reset plus the longest chaser's timer (22 + 15 s), a forecast that "
+          "never resets counting the timer in its place");
     // The entries
     FlightChasers chasers = FlightChasersOf({FlightChaserAt(7, 5.0f, 0.0f, 11, 0, 0.01, 2.5f),
                                              FlightChaserAt(8, 0.0f, 5.0f, 11, 0, 0.01, 30.0f),
@@ -11266,21 +11288,30 @@ FlightBroken FlightGenerated(bool print)
 
         // Every flight ends: at the bound at the latest, for any input
         std::uint32_t const takeMs = nowMs - generator.Next() % 100000;
-        std::uint32_t const boundMs = FlightBoundOf(chasers);
+        std::uint32_t const lastResetMs = generator.Next() % 4 == 0 ? FLIGHT_NEVER_MS : generator.Next() % 30000;
+        std::uint32_t const boundMs = FlightBoundOf(chasers, lastResetMs);
+        std::uint32_t const lateMs = takeMs + boundMs + generator.Next() % 60000;
         FlightNow const late{generator.Next() % 2 == 0,
                              static_cast<std::uint8_t>(generator.Next() % 3),
                              generator.Next() % 2 == 0,
                              takeMs,
                              boundMs,
-                             takeMs + boundMs + generator.Next() % 60000};
+                             lateMs,
+                             lateMs - generator.Next() % 3000};
+        std::uint32_t const anyMs = takeMs + generator.Next() % 100000;
         FlightNow const any{generator.Next() % 2 == 0,
                             static_cast<std::uint8_t>(generator.Next() % 3),
                             generator.Next() % 2 == 0,
                             takeMs,
                             boundMs,
-                            takeMs + generator.Next() % 100000};
-        if (FlightNext(late) == FlightOutcome::On || FlightNext(any) >= FlightOutcome::Count ||
-            boundMs > FLIGHT_BOUND_TIMERS * LeashTimerSeconds(83) * 1000)
+                            anyMs,
+                            anyMs - generator.Next() % 3000};
+        bool const lateQuiet = !late.dead && !late.fighting && late.nowMs - late.foughtMs < FLIGHT_QUIET_MS;
+        FlightOutcome const anyEnd = FlightNext(any);
+        bool const early =
+            anyEnd == FlightOutcome::Reset && (any.fighting || any.nowMs - any.foughtMs < FLIGHT_QUIET_MS);
+        if ((FlightNext(late) == FlightOutcome::On) != lateQuiet || anyEnd >= FlightOutcome::Count || early ||
+            boundMs > 30000 + LeashTimerSeconds(83) * 1000)
             show(broken.bound, "the bound", i);
 
         // The entries' ranks; a creature that fights someone else gets none
@@ -11324,7 +11355,9 @@ void TestAs11aGenerated()
     Check(!broken.tool, "flight: 2000 generated flights, a tool never makes a forecast worse");
     Check(!broken.slow, "flight: 2000 generated flights, a slow with t seconds left moves no reset by more than t");
     Check(!broken.beyond, "flight: 2000 generated flights, a chaser beyond the radius whose timer has run resets now");
-    Check(!broken.bound, "flight: 2000 generated flights, every flight ends at its bound at the latest");
+    Check(!broken.bound,
+          "flight: 2000 generated flights, every flight ends at its bound and a quiet second at the latest, a reset "
+          "never within it");
     Check(!broken.ranks, "flight: 2000 generated flights, the entries keep AS.26's ranks and skip other fights");
     Check(!broken.pull, "flight: 2000 generated flights, a pull never makes the forecast better");
 }

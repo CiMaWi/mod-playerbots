@@ -250,7 +250,10 @@ constexpr Line TABLE[] = {
     {Kind::Fight, "leave", "open", "Leaving the fight: too many enemies"},
     {Kind::Fight, "leave", "joined", "Leaving the fight: another enemy joined"},
     {Kind::Fight, "leave", "hurt", "Leaving the fight: hurt"},
-    {Kind::Fight, "stay", "fled", "Got away"},
+    // The flight's end (awareness AS29); the take's own stay row, scope fled, says nothing
+    {Kind::Fight, "reset", "", "Got away"},
+    {Kind::Fight, "caught", "", "Turning to fight"},
+    {Kind::Fight, "bound", "", "Turning to fight"},
     {Kind::Fight, ATTACKED, "", "Attacking {who|an enemy}: it attacked me"},
     {Kind::Fight, ATTACKED_PLAYER, "", "Fighting {who}"},
     // fight_leave says nothing: its row names no one

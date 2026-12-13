@@ -229,6 +229,10 @@ struct Store
     std::uint32_t flightSetMs = 0;
     // AS27b: the flight's last step (OnFlightTick runs on its own clock at the bot's update)
     std::uint32_t flightTickMs = 0;
+    // AS29 (AS.42): the last step at which a creature fought the bot, and the chasers the entries were last written
+    // from, so the quiet second before a reset keeps them
+    std::uint32_t flightFoughtMs = 0;
+    AwarenessRules::FlightChasers flightEntryChasers;
     float flightHomeYards = 0.0f;
     std::uint32_t flightPressed = 0;
     std::uint32_t flightPressedAway = 0;
