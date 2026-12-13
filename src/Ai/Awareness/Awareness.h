@@ -26,6 +26,7 @@ class Corpse;
 class Creature;
 class Player;
 class PlayerbotAI;
+class Spell;
 class Unit;
 struct GraveyardStruct;
 struct Position;
@@ -239,6 +240,8 @@ struct Store
     // AS12b (AS.27, AS.28): the flight's ready tools, read at the take, after each cast of the bot (its last spell's id
     // and second) and on a change of the chasers, never per tick; the forecast at each step reads this list
     AwarenessRules::FlightTools flightTools;
+    // AS31: the bot's own casts since the take, by spell (OnSpellCast); the end writes them
+    AwarenessRules::FlightCasts flightCasts;
     std::uint32_t flightCastId = 0;
     std::int64_t flightCastTime = 0;
     // AS13 (AS.29): the layer found no ground at the flight's last step (the stretch does not open after it); the
@@ -573,6 +576,10 @@ void KeepTrail(PlayerbotAI* botAI);
 // on a change or before they lapse; the flight orders no move of its own. An end clears the source, writes its
 // `Retreat` row and gives the held stances back; `caught` gives the target back. O(the bot's combat references)
 void OnFlightTick(PlayerbotAI* botAI);
+
+// AS31: the engine's spell hook (the caster's map thread): a fleeing bot's own cast, an item by its spell, is noted
+// for the flight's `Retreat tool` rows. Triggered casts and auto repeats are not the bot's choice and are left out
+void OnSpellCast(Spell const* spell, Unit* caster);
 // The test walk's order (AW.47; AwarenessRetreat.cpp): MovementAction::MoveTo to the point, forced, the last move's
 // memory cleared so a walk that stopped short can be ordered again; false when MoveTo refused it (rooted, stunned).
 // The test walk `aw walk` and the redirect take it

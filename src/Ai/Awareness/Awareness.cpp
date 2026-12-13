@@ -3055,6 +3055,10 @@ void EndFlight(PlayerbotAI* botAI, Player* bot, Store& store, AwarenessRules::Fl
     EventLog::Emit(bot, EventLog::EventType::Retreat, "moves",
                    AwarenessRules::RetreatMovesId(store.flightWatch.turns, store.flightPulled),
                    AwarenessRules::RetreatNearestAmount(store.flightNearest));
+    // AS31: what the flight used, for every bot: a row per spell (id the spell, amount its casts)
+    for (std::size_t i = 0; i < store.flightCasts.count; ++i)
+        EventLog::Emit(bot, EventLog::EventType::Retreat, "tool", store.flightCasts.spells[i],
+                       store.flightCasts.casts[i]);
     if (store.flightPressed)
         EventLog::Emit(bot, EventLog::EventType::Retreat, "pressed", store.flightPressed,
                        static_cast<int64>(store.flightPressedAway));
@@ -3175,6 +3179,7 @@ bool TakeFlight(PlayerbotAI* botAI, FlightCause cause)
     store->flightHomeYards = NearestHome(store->flightChasers, bot->GetPositionX(), bot->GetPositionY());
     store->flightPressed = 0;
     store->flightPressedAway = 0;
+    store->flightCasts = AwarenessRules::FlightCasts{};
     store->flightNoGround = false;
     store->flightPulls = AwarenessRules::FlightChasers{};
     store->flightPulled = 0;
@@ -3242,6 +3247,17 @@ void KeepTrail(PlayerbotAI* botAI)
         bot->GetTransport())
         return;
     AwarenessRules::KeepOnTrail(store->trail, bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(), getMSTime());
+}
+
+void OnSpellCast(Spell const* spell, Unit* caster)
+{
+    Player* player = caster ? caster->ToPlayer() : nullptr;
+    if (!player || !spell || spell->IsTriggered() || spell->IsAutoRepeat())
+        return;
+    PlayerbotAI* const botAI = PlayerbotsMgr::instance().GetPlayerbotAI(player);
+    Store* store = botAI ? botAI->awareness.get() : nullptr;
+    if (store && store->fleeing)
+        AwarenessRules::NoteFlightCast(store->flightCasts, spell->GetSpellInfo()->Id);
 }
 
 void OnFlightTick(PlayerbotAI* botAI)

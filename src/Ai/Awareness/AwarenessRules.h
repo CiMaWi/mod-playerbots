@@ -2057,6 +2057,32 @@ struct FlightTools
     std::uint8_t count = 0;
 };
 
+// AS31: the casts of a flight by spell, the end's `Retreat tool` rows. A spell past the list is not noted (the gate
+// lets only tools, heals and survive actions through, so a flight uses few)
+constexpr std::size_t FLIGHT_CASTS_MAX = 8;
+
+struct FlightCasts
+{
+    std::array<std::uint32_t, FLIGHT_CASTS_MAX> spells{};
+    std::array<std::uint16_t, FLIGHT_CASTS_MAX> casts{};
+    std::uint8_t count = 0;
+};
+
+constexpr void NoteFlightCast(FlightCasts& flight, std::uint32_t spell)
+{
+    std::size_t i = 0;
+    while (i < flight.count && flight.spells[i] != spell)
+        ++i;
+    if (i == FLIGHT_CASTS_MAX)
+        return;
+    if (i == flight.count)
+    {
+        flight.spells[i] = spell;
+        ++flight.count;
+    }
+    ++flight.casts[i];
+}
+
 // A tool onto the list; false when the list is full
 constexpr bool AddFlightTool(FlightTools& tools, FlightTool const& tool)
 {

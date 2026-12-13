@@ -11898,6 +11898,22 @@ void TestAs12bNames()
 // AS12b (AS.27, AS.36 tentative): the forecast counts a ready tool as used now. Any hostile spell on a chaser restarts
 // its timer at the cast (Unit::AtTargetAttacked); a stun, fear or disorient also pauses it for its length
 // (Creature::Update extends the leash while UNIT_STATE_LOST_CONTROL); a root does not pause it
+// AS31: the flight's casts by spell
+void TestAs31Casts()
+{
+    FlightCasts flight;
+    NoteFlightCast(flight, 100);
+    NoteFlightCast(flight, 200);
+    NoteFlightCast(flight, 100);
+    Check(flight.count == 2 && flight.spells[0] == 100 && flight.casts[0] == 2 && flight.casts[1] == 1,
+          "as31: a spell has one row, its casts counted");
+    for (std::uint32_t spell = 1; spell <= FLIGHT_CASTS_MAX + 2; ++spell)
+        NoteFlightCast(flight, spell);
+    NoteFlightCast(flight, 100);
+    Check(flight.count == FLIGHT_CASTS_MAX && flight.casts[0] == 3,
+          "as31: a full list keeps its spells and still counts them");
+}
+
 void TestAs12bTools()
 {
     std::uint32_t const nowMs = 5000;
@@ -12688,6 +12704,7 @@ int main(int argc, char** argv)
     TestAs12aNames();
     TestAs12bNames();
     TestAs12bTools();
+    TestAs31Casts();
     TestAs13Named();
     TestAs13Generated();
     TestAs13Mutants();
