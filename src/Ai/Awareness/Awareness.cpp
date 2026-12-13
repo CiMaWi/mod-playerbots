@@ -2832,7 +2832,8 @@ void AddSpellTools(Player* bot, SpellInfo const* info, AwarenessRules::FlightCha
 // AS12b (AS.27, AS.28): the ready rows of the flight's purposes in the bot's table (a defensive, a heal of one, a
 // hinder, a move tool to get away or free), each spell counted once as what it does; ready is the row's standing
 // Known, an instant spell and no cooldown on it. A get-free row counts as the slow on the bot ending now. Read at the
-// take, after each cast and on a change of the chasers, never per tick; no query
+// take, after each cast and on a change of the chasers, never per tick; no query. AS.48: a mounted bot rides, so a
+// spell the core refuses to a rider is not ready (the flight's multiplier does not ask it either)
 void ReadFlightTools(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t nowMs)
 {
     store.flightTools = AwarenessRules::FlightTools{};
@@ -2874,7 +2875,8 @@ void ReadFlightTools(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_
         CastSpellAction* const cast = dynamic_cast<CastSpellAction*>(context->GetAction(std::string(row.action)));
         uint32 const id = cast ? context->GetValue<uint32>("spell id", cast->getSpell())->Get() : 0;
         SpellInfo const* const info = id ? sSpellMgr->GetSpellInfo(id) : nullptr;
-        if (!info || info->CalcCastTime(bot) > 0 || info->IsChanneled() || bot->HasSpellCooldown(id))
+        if (!info || info->CalcCastTime(bot) > 0 || info->IsChanneled() || bot->HasSpellCooldown(id) ||
+            (bot->IsMounted() && !info->HasAttribute(SPELL_ATTR0_ALLOW_WHILE_MOUNTED)))
             continue;
         if (getFree)
         {
@@ -3204,6 +3206,11 @@ bool TakeFlight(PlayerbotAI* botAI, FlightCause cause)
     // A minion already passive is not held, but may strike on an order: every one is called back
     EncounterHelpers::CallBackPets(bot);
     EncounterHelpers::SetMinionStancesForHold(bot, true, store->stances);
+    // AS30: a flight taken before the fight reached the combat engine enters it now, without the engine rule's attack
+    // (the flight holds the rule at leaving), so its tools run as in any flight and its target is kept; whatever the
+    // take's end, the ends leave the engine as they leave a flight taken in combat
+    if (botAI->GetState() == BOT_STATE_NON_COMBAT)
+        botAI->ChangeEngine(BOT_STATE_COMBAT);
     // The layer moves the bot from here on: the flight issues no move of its own (INTERFACE.md §19.2). AS27b: its first
     // step is taken now (the next update would take it), so the forecast counts the creatures that step's way enters
     SetFlightEntries(botAI, bot, *store, nowMs);
