@@ -280,9 +280,11 @@ GoTo::Answer NewRpgBaseAction::Approach(ObjectGuid guid, float distance, bool en
     // none short`). A target not reachable from here ends no_path at once. The caller's avoided points count as
     // occupants (QS29: a quest use refused there for sight). Pathing PA161: the ring is drawn near
     // (StandRules::VisitDraw), and on its end the bot turns to the target. Pathing PA207 (PA.55): the region's ends are
-    // the sighted floor's points (SightFloor::Build, once per re-pick), a target no floor sees is refused before any
-    // search (a forge's focus excepted: used without sight), and the arrival asks sight from where the bot stands; a
-    // blind arrival asks the region once more from there (StandRules::AfterArrival, DropBlind) on the next tick
+    // the sighted floor's points (SightFloor::Build, once per re-pick), and the arrival asks sight from where the bot
+    // stands; a blind arrival asks the region once more from there (StandRules::AfterArrival, DropBlind) on the next
+    // tick. Pathing PA208b (PA.55 item 8): a target no floor sees, or none of whose seeing floor can be walked to (no
+    // way to it, or the trip to it failed: StandRules::FallsBack), is asked without sight; a cooking fire is not: no
+    // floor sees it, it is refused before any search, none walkable, it ends no_path
     bool const repick = !walk.byTrip && ::GoTo::RepickStand(walk.object == guid && walk.avoided == avoid.size(),
                                                             walk.reach, distance, object->GetExactDist(walk.anchor));
     bool const askAgain = !walk.byTrip && !repick && walk.askAgain && walk.sighted;
@@ -349,8 +351,11 @@ GoTo::Answer NewRpgBaseAction::Approach(ObjectGuid guid, float distance, bool en
         walk.draw = draw;
         walk.lift = target.lift;
         std::vector<PathRegion::Point> const& seen = walk.sighted->seen;
-        StandRules::SightVerdict const verdict =
-            StandRules::JudgeSight(walk.sighted->asked, seen.size(), liveTarget.body.forge);
+        walk.fire = liveTarget.body.fire;
+        StandRules::SightVerdict verdict = StandRules::JudgeSight(walk.sighted->asked, seen.size(), walk.fire);
+        // none of the seeing floor could be walked to earlier in this approach: without sight again
+        if (walk.unsighted == guid && StandRules::FallsBack(StandRules::BySight(verdict), walk.fire))
+            verdict = StandRules::SightVerdict::Unsighted;
         walk.bySight = StandRules::BySight(verdict);
         if (botAI->testConstraints)
             LOG_INFO("playerbots",
@@ -358,16 +363,18 @@ GoTo::Answer NewRpgBaseAction::Approach(ObjectGuid guid, float distance, bool en
                      "again {}",
                      bot->GetName(), object->GetEntry(), from[0], from[1], from[2], walk.sighted->asked, seen.size(),
                      static_cast<int>(verdict), askAgain ? 1 : 0);
-        // The row's counts: the seen points the region was asked with, the floor points asked for sight
+        // The row's counts: the floor points that see the target, the floor points asked for sight
         float const seenCount = static_cast<float>(seen.size());
         float const asked = static_cast<float>(walk.sighted->asked);
         if (verdict == StandRules::SightVerdict::Refused)
         {
-            // No floor sees the target (PA.55 item 8): refused before any search or trip, the object's place for a
-            // while (pathing PA199c), row `stand none out_of_sight`
-            LOG_DEBUG("playerbots",
-                      "[Route] {} approach to {} at ({:.1f}, {:.1f}, {:.1f}) refused: none of {} floor points sees it",
-                      bot->GetName(), object->GetEntry(), target.x, target.y, target.z, walk.sighted->asked);
+            // No floor sees a fire (PA.55 item 8): refused before any search or trip, the object's place for a while
+            // (pathing PA199c), row `stand none out_of_sight`
+            LOG_DEBUG(
+                "playerbots",
+                "[Route] {} approach to fire {} at ({:.1f}, {:.1f}, {:.1f}) refused: none of {} floor points sees "
+                "it",
+                bot->GetName(), object->GetEntry(), target.x, target.y, target.z, walk.sighted->asked);
             WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Stand, "none", "out_of_sight", 0.0f,
                                {{"seen", 0.0f}, {"pts", asked}, {"deg", 0.0f}}, object->GetEntry());
             if (::GoTo::MarksFailure(quiet))
@@ -378,25 +385,44 @@ GoTo::Answer NewRpgBaseAction::Approach(ObjectGuid guid, float distance, bool en
             }
             return FailGoTo(walk, endsStatus, "no_path", StatusEnd::Outcome::Abandoned);
         }
-        // One region search (the ladder's rungs, AskLadder) with the seen points as its only ends; a forge's focus no
-        // floor sees and a region without floor points ask it without them. The ask again keeps the approach's bound
-        std::vector<PathRegion::Point> const none;
-        NewRpgInternal::RegionEnd region = NewRpgInternal::AskRegion(
-            bot, from, target, occupants, draw, walk.bySight ? seen : none, askAgain ? walk.bound : 0.0f);
-        bool const found = region.step == StandRules::RegionStep::Take;
+        // One region search (the ladder's rungs, AskLadder) with the seen points as its only ends; without sight with
+        // every floor point asked (all within the target's reach, StandRules::SightedFloor), a region without floor
+        // points with none. No way to any seen point (NoPath): every target but a fire is asked once more, without
+        // sight, for the rest of the approach (StandRules::FallsBack), where floor no ray saw makes it another list
+        // (the same list from the same place answers the same). The ask again keeps the approach's bound
+        auto const askRegion = [&](bool bySight)
+        {
+            std::vector<PathRegion::Point> points = seen;
+            if (!bySight)
+                points.insert(points.end(), walk.sighted->blind.begin(), walk.sighted->blind.end());
+            return NewRpgInternal::AskRegion(bot, from, target, occupants, draw, points, askAgain ? walk.bound : 0.0f);
+        };
+        NewRpgInternal::RegionEnd region = askRegion(walk.bySight);
+        bool found = region.step == StandRules::RegionStep::Take;
+        StandRules::AskStep next = StandRules::AfterAsk(found, region.tooLong, walk.tripped == guid, awaitsTrip);
+        if (next == StandRules::AskStep::NoPath && StandRules::FallsBack(walk.bySight, walk.fire) &&
+            !walk.sighted->blind.empty())
+        {
+            verdict = StandRules::SightVerdict::Unsighted;
+            walk.bySight = false;
+            walk.unsighted = guid;
+            region = askRegion(false);
+            found = region.step == StandRules::RegionStep::Take;
+            next = StandRules::AfterAsk(found, region.tooLong, walk.tripped == guid, awaitsTrip);
+        }
         // The row: the end's side of the target, near (within 90 degrees of where the bot came from along its way:
         // StandRules::CameFrom, SideWord) or far (round the target), and how it was found (StandRules::SightedWord: ok,
         // wide: in the whole region, crowded: asked again without the occupants, nearest: the region's nearest point,
-        // never with seen points; out_of_sight: a forge's focus no floor sees, or refused above), or none: on_trip (the
-        // status's trip under way leads to the target), unreachable (no way to the region, or none within
-        // GoTo::ApproachBound after the approach's own trip; with seen over 0 a target passed for sight) or trip (none
-        // within it yet: the approach goes by a trip first, not a failure); value the end's yards across from the
-        // target, then the seen points asked, the floor points asked for sight and the end's bearing from the target in
-        // degrees (the spread is read from the rows)
+        // never with listed points; out_of_sight: without sight, where no floor sees the target (seen 0) or none of the
+        // seen points could be walked to (seen over 0), or a fire refused above), or none: on_trip (the status's trip
+        // under way leads to the target), unreachable (no way to the region, or none within GoTo::ApproachBound after
+        // the approach's own trip; with seen over 0 a fire passed for sight) or trip (none within it yet: the approach
+        // goes by a trip first, not a failure); value the end's yards across from the target, then the floor points
+        // that see the target, the floor points asked for sight and the end's bearing from the target in degrees (the
+        // spread is read from the rows)
         float const dx = region.end[0] - target.x;
         float const dy = region.end[1] - target.y;
         float const bearing = StandRules::Bearing(target, region.end[0], region.end[1]);
-        StandRules::AskStep const next = StandRules::AfterAsk(found, region.tooLong, walk.tripped == guid, awaitsTrip);
         bool const trip = next == StandRules::AskStep::Trip;
         bool const awaits = next == StandRules::AskStep::Await;
         char const* side = "none";
@@ -412,8 +438,7 @@ GoTo::Answer NewRpgBaseAction::Approach(ObjectGuid guid, float distance, bool en
         }
         WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Stand, side, how,
                            found ? std::sqrt(dx * dx + dy * dy) : 0.0f,
-                           {{"seen", walk.bySight ? seenCount : 0.0f}, {"pts", asked}, {"deg", found ? bearing : 0.0f}},
-                           object->GetEntry());
+                           {{"seen", seenCount}, {"pts", asked}, {"deg", found ? bearing : 0.0f}}, object->GetEntry());
         if (trip)
         {
             // A way far round (GoTo::ApproachBound: across a lift, round a wall) is the travel graph's: the trip's
@@ -425,7 +450,7 @@ GoTo::Answer NewRpgBaseAction::Approach(ObjectGuid guid, float distance, bool en
                 "first",
                 bot->GetName(), object->GetEntry(), target.x, target.y, target.z, bot->GetExactDist(object));
             // under the sighted floor to the seen point nearest the target (StandRules::TripAim), arrived within
-            // TRIP_AIM_YARDS; a forge's focus or a region without floor points: to the target's place
+            // TRIP_AIM_YARDS; without sight: to the target's place
             std::size_t const aim = walk.bySight ? StandRules::TripAim(seen, target, PlaceOf) : seen.size();
             walk.point = aim < seen.size()
                              ? WorldPosition(object->GetMapId(), seen[aim].at.x, seen[aim].at.y, seen[aim].at.z)
@@ -468,14 +493,43 @@ GoTo::Answer NewRpgBaseAction::Approach(ObjectGuid guid, float distance, bool en
         walk.bound = region.bound;
     }
     // The trip first (a way far round): to its seen point within StandRules::TRIP_AIM_YARDS, else to the target's place
-    // within its region's widest ring; there the set is built and the region asked again
+    // within its region's widest ring; there the set is built and the region asked again. A trip to a seen point that
+    // fails is none of the seeing floor walkable (StandRules::FallsBack, pathing PA208b): quiet and not ending the
+    // status, it goes on to the target's place, where the region is asked without sight; a fire's fails as any
     if (walk.byTrip)
     {
+        bool const toSeen = walk.point != WorldPosition();
+        bool const fallsBack = toSeen && StandRules::FallsBack(true, walk.fire);
+        // what FailGoTo clears and the trip to the place keeps
+        uint32 const status = walk.status;
+        uint32 const statusStart = walk.statusStart;
+        WorldPosition const tripAnchor = walk.anchor;
+        float const reach = walk.reach;
+        std::size_t const avoided = walk.avoided;
+        ObjectGuid const askedAgain = walk.askedAgain;
         ::GoTo::Answer const trip =
-            walk.point == WorldPosition()
+            !toSeen
                 ? JudgedWalk(walk, walk.anchor, walk.anchor,
                              StandRules::GreatestAcross(StandTargetOf(bot, object, distance)), true, endsStatus, quiet)
-                : JudgedWalk(walk, walk.point, walk.point, StandRules::TRIP_AIM_YARDS, true, endsStatus, quiet);
+                : JudgedWalk(walk, walk.point, walk.point, StandRules::TRIP_AIM_YARDS, true, endsStatus && !fallsBack,
+                             quiet || fallsBack);
+        if (trip == ::GoTo::Answer::Failed && fallsBack)
+        {
+            LOG_DEBUG("playerbots",
+                      "[Route] {} approach to {}: the trip to a seen point failed, on to its place without sight",
+                      bot->GetName(), object->GetEntry());
+            walk.status = status;
+            walk.statusStart = statusStart;
+            walk.object = guid;
+            walk.anchor = tripAnchor;
+            walk.reach = reach;
+            walk.avoided = avoided;
+            walk.askedAgain = askedAgain;
+            walk.unsighted = guid;
+            walk.byTrip = true;
+            walk.point = WorldPosition();
+            return ::GoTo::Answer::Going;
+        }
         if (trip != ::GoTo::Answer::There)
             return trip;
 
@@ -572,6 +626,7 @@ GoTo::Answer NewRpgBaseAction::Approach(ObjectGuid guid, float distance, bool en
     {
         walk.tripped = ObjectGuid();
         walk.askedAgain = ObjectGuid();
+        walk.unsighted = ObjectGuid();
         if (arrival == StandRules::Arrival::There)
         {
             walk.there = true;

@@ -1121,16 +1121,19 @@ TravelWalk::ProbePoint CutOnRim(Path const& points, TravelWalk::ProbePoint const
     return TravelWalk::ReachCut(points, place, reach + TravelWalk::CUT_MARGIN_YARDS);
 }
 
-// Pathing PA207 (PA.55): the approach under the sighted floor, run in NewRpgBaseAction::Approach's order with the
-// stand rules themselves (StandRules.h: SightedFloor, JudgeSight, AskLadder with AfterRegion's listed ends, AfterAsk,
-// TripAim, Arrive with sight, AfterArrival, DropBlind; GoTo::RepickStand) against a toy world: floor round a target
-// on a yard's grid, sectors a wall hides from the grid's rays, a rim along each wall's edge where the ray from where
-// the bot really stands is blind though the grid point's sees, a sector the bot's floor does not join (a counter's
-// inside), occupants, a stretch that puts the way beyond the bound (a trip first), a target that moves. The
-// invariant, searched over drawn worlds: every approach ends There in reach and, with seen points, in sight, or
-// no_path; no region ask repeats from the same place with the same set and target; an approach asks once per re-pick
-// and once after a blind arrival; one trip at most; a target no floor sees asks no region and takes no trip; with seen
-// points every end taken is one of them (never the region's nearest point) and the list is never empty
+// Pathing PA207, PA208b (PA.55): the approach under the sighted floor, run in NewRpgBaseAction::Approach's order with
+// the stand rules themselves (StandRules.h: SightedFloor, JudgeSight, FallsBack, AskLadder with AfterRegion's listed
+// ends, AfterAsk, TripAim, Arrive with sight, AfterArrival, DropBlind; GoTo::RepickStand) against a toy world: floor
+// round a target on a yard's grid, sectors a wall hides from the grid's rays, a rim along each wall's edge where the
+// ray from where the bot really stands is blind though the grid point's sees, a sector the bot's floor does not join
+// (a counter's inside), occupants, a stretch that puts the way beyond the bound (a trip first), a trip to a seen point
+// that fails, a target that moves, a cooking fire. The invariant, searched over drawn worlds: every approach ends
+// There in reach and, by sight, in sight, or no_path; no region ask repeats from the same place with the same set and
+// target; an approach asks once per re-pick, once after a blind arrival and once without sight when none of the
+// seeing floor can be walked to; one trip arrives at most; a fire is never used without sight and one no floor sees
+// asks no region and takes no trip; every other target is used without sight where no floor sees it or none of the
+// seeing floor can be walked to (no way, or the trip to it failed); every end taken is a listed point (never the
+// region's nearest point) and a list is empty only where no floor point was asked
 namespace Sighted
 {
 namespace SR = StandRules;
@@ -1153,7 +1156,7 @@ struct Sector
 struct World
 {
     SR::Target target = SR::ForPlace(0.0f, 0.0f, 0.0f, REACH_YARDS);
-    bool forge{false};
+    bool fire{false};
     std::vector<P> floor;       // every floor point, on z 0
     std::vector<Sector> walls;  // a grid point in one does not see the target
     float rim{0.0f};            // the ray from where the bot stands is blind this near a wall's edge
@@ -1162,8 +1165,9 @@ struct World
     P start{30.0f, 0.0f, 0.0f};
     float stretch{1.0f};  // a way's cost per yard across, before the trip and after it
     float stretchAfterTrip{1.0f};
-    bool tripArrives{true};
-    float moves{0.0f};  // the target moves this far along x when the bot first arrives
+    bool tripArrives{true};      // a trip to the target's place
+    bool seenTripArrives{true};  // a trip to a seen point (its floor unjoined to the graph's)
+    float moves{0.0f};           // the target moves this far along x when the bot first arrives
 };
 
 float Across(P const& place, float x, float y) { return std::hypot(place[0] - x, place[1] - y); }
@@ -1291,8 +1295,11 @@ enum class Mutant : std::uint8_t
 {
     None,
     NearestTaken,         // the listed ladder takes the region's nearest point
-    RefuseNone,           // a target no floor sees used without sight, as a forge
-    EmptyIsWhole,         // none seen asked as an empty list (the whole region)
+    RefuseUnseen,         // a target no floor sees refused, as before PA208b (only a fire is)
+    FireUnsighted,        // a fire no floor sees, or none of whose seeing floor is walkable, used without sight
+    EmptyIsWhole,         // an ask without sight with an empty list (the whole region, ends beyond the core's check)
+    NoFallback,           // seeing floor none of which can be walked to ends no_path
+    TripFailEnds,         // a failed trip to a seen point ends the approach
     ArriveBlind,          // the arrival asks no sight
     AskForever,           // a blind arrival asks again every time
     AskForeverKeepBlind,  // and keeps its set
@@ -1300,18 +1307,36 @@ enum class Mutant : std::uint8_t
     TripsTwice            // a trip after the approach's own trip
 };
 
+// How an approach ended
+enum class End : std::uint8_t
+{
+    Loops,
+    Refused,     // before any search
+    NoPath,      // after an ask
+    TripFailed,  // its trip did not arrive
+    Arrival,     // on its end: short, or blind again
+    There
+};
+
 struct Run
 {
     SR::SightVerdict verdict{SR::SightVerdict::Seen};  // the first set's, by the rule itself
+    bool fire{false};
+    End end{End::Loops};
     bool there{false};
     bool bySight{false};
-    bool loops{false};
     bool repeated{false};
     bool endUnlisted{false};
     bool emptyListed{false};
+    bool emptyUnsighted{false};  // an ask without sight with an empty list though floor points were asked
+    bool fireUnsighted{false};   // a fire asked without sight
+    bool couldFallBack{false};   // the last ask by sight answered no way, and floor no ray saw could be asked
+    bool tripToSeen{false};      // the last trip aimed at a seen point
     bool blindThere{false};
     int asks{0};
     int trips{0};
+    int failedTrips{0};
+    int fallbacks{0};
     int builds{0};
     int askedAgain{0};
     char const* word{""};
@@ -1323,6 +1348,7 @@ Run Approach(World const& world, std::mt19937& rng, Mutant mutant)
 {
     using SR::SightVerdict;
     Run run;
+    run.fire = world.fire;
     std::uniform_real_distribution<float> unit(0.0f, 1.0f);
     SR::Target target = world.target;
     P bot = world.start;
@@ -1333,7 +1359,10 @@ Run Approach(World const& world, std::mt19937& rng, Mutant mutant)
     bool tripped = false;
     bool askedAgain = false;
     bool moved = false;
+    bool unsighted = false;  // none of the seeing floor walkable: the rest of the approach without sight
+    bool const fire = world.fire && mutant != Mutant::FireUnsighted;
     std::vector<P> seen;
+    std::vector<P> blind;
     SightVerdict used = SightVerdict::Seen;
     struct Asked
     {
@@ -1348,6 +1377,47 @@ Run Approach(World const& world, std::mt19937& rng, Mutant mutant)
         float const angle = unit(rng) * TWO_PI;
         float const radius = unit(rng) * yards;
         return P{at[0] + radius * std::cos(angle), at[1] + radius * std::sin(angle), at[2]};
+    };
+    // One region ask (AskLadder): by sight the seen points, without it every floor point asked
+    auto const ask = [&](bool bySight)
+    {
+        std::vector<P> listed = seen;
+        if (!bySight)
+        {
+            if (mutant == Mutant::EmptyIsWhole)
+                listed.clear();
+            else
+                listed.insert(listed.end(), blind.begin(), blind.end());
+        }
+        run.emptyListed = run.emptyListed || (bySight && listed.empty());
+        run.emptyUnsighted = run.emptyUnsighted || (!bySight && listed.empty() && !(seen.empty() && blind.empty()));
+        run.fireUnsighted = run.fireUnsighted || (world.fire && !bySight);
+        for (Asked const& before : asked)
+            run.repeated = run.repeated || (before.set == listed && before.targetX == target.x &&
+                                            SR::PointYards(bot[0], bot[1], bot[2], before.from[0], before.from[1],
+                                                           before.from[2]) <= SR::ARRIVE_YARDS);
+        asked.push_back({bot, listed, target.x});
+        ++run.asks;
+        bool const listedRule = !listed.empty() && mutant != Mutant::NearestTaken;
+        Answer const answer = SR::AskLadder<Answer>(
+            [&](bool onRing, bool alone)
+            {
+                SR::Ring const ring = onRing ? SR::DrawRing(target, draw) : SR::WholeRing(target);
+                Answer one = Search(world, target, bot, listed.empty() ? nullptr : &listed, ring,
+                                    !world.occupants.empty() && !alone, bound, stretch, onRing, listedRule);
+                one.wide = !onRing;
+                one.alone = alone;
+                return one;
+            });
+        if (answer.step == SR::RegionStep::Take)
+            run.endUnlisted = run.endUnlisted ||
+                              (!listed.empty() && std::find(listed.begin(), listed.end(), answer.end) == listed.end());
+        return answer;
+    };
+    auto const after = [&](Answer const& answer)
+    {
+        return SR::AfterAsk(answer.step == SR::RegionStep::Take, answer.tooLong,
+                            tripped && mutant != Mutant::TripsTwice, [] { return false; });
     };
     enum class Phase : std::uint8_t
     {
@@ -1368,20 +1438,25 @@ Run Approach(World const& world, std::mt19937& rng, Mutant mutant)
                 if (SR::InRegion(target, whole, place))
                     floor.push_back(place);
             std::size_t count = 0;
+            blind.clear();
             seen = SR::SightedFloor(
                 floor, &bot, target, whole, placeOf, [&](P const& place)
-                { return place == bot ? LiveSees(world, target, place) : GridSees(world, target, place); }, count);
-            SightVerdict const verdict = SR::JudgeSight(count, seen.size(), world.forge);
+                { return place == bot ? LiveSees(world, target, place) : GridSees(world, target, place); }, count,
+                &blind);
+            SightVerdict const verdict = SR::JudgeSight(count, seen.size(), world.fire);
             if (run.builds == 1)
                 run.verdict = verdict;
             used = verdict;
-            if (verdict == SightVerdict::Refused && mutant == Mutant::RefuseNone)
-                used = SightVerdict::Forge;
-            if (verdict == SightVerdict::Refused && mutant == Mutant::EmptyIsWhole)
-                used = SightVerdict::NoFloor;
+            if (verdict == SightVerdict::Unsighted && mutant == Mutant::RefuseUnseen)
+                used = SightVerdict::Refused;
+            if (verdict == SightVerdict::Refused && mutant == Mutant::FireUnsighted)
+                used = count > 0 ? SightVerdict::Unsighted : SightVerdict::NoFloor;
+            if (unsighted && SR::FallsBack(SR::BySight(used), fire))
+                used = SightVerdict::Unsighted;
             if (used == SightVerdict::Refused)
             {
                 run.word = SR::SightedWord(used, false, false, false);
+                run.end = End::Refused;
                 return run;
             }
             run.bySight = SR::BySight(used);
@@ -1392,31 +1467,21 @@ Run Approach(World const& world, std::mt19937& rng, Mutant mutant)
         }
         if (phase == Phase::Ask)
         {
-            std::vector<P> const listed = run.bySight ? seen : std::vector<P>{};
-            run.emptyListed = run.emptyListed || (run.bySight && listed.empty());
-            for (Asked const& before : asked)
-                run.repeated = run.repeated || (before.set == listed && before.targetX == target.x &&
-                                                SR::PointYards(bot[0], bot[1], bot[2], before.from[0], before.from[1],
-                                                               before.from[2]) <= SR::ARRIVE_YARDS);
-            asked.push_back({bot, listed, target.x});
-            ++run.asks;
-            bool const listedRule = run.bySight && mutant != Mutant::NearestTaken;
-            Answer const answer = SR::AskLadder<Answer>(
-                [&](bool onRing, bool alone)
-                {
-                    SR::Ring const ring = onRing ? SR::DrawRing(target, draw) : SR::WholeRing(target);
-                    Answer one = Search(world, target, bot, run.bySight ? &listed : nullptr, ring,
-                                        !world.occupants.empty() && !alone, bound, stretch, onRing, listedRule);
-                    one.wide = !onRing;
-                    one.alone = alone;
-                    return one;
-                });
-            SR::AskStep const next = SR::AfterAsk(answer.step == SR::RegionStep::Take, answer.tooLong,
-                                                  tripped && mutant != Mutant::TripsTwice, [] { return false; });
+            Answer answer = ask(run.bySight);
+            SR::AskStep next = after(answer);
+            // none of the seen points walkable: once more without sight, where floor no ray saw makes it another ask
+            bool const more = !blind.empty();
+            if (next == SR::AskStep::NoPath && SR::FallsBack(run.bySight, fire) && more && mutant != Mutant::NoFallback)
+            {
+                used = SightVerdict::Unsighted;
+                run.bySight = false;
+                unsighted = true;
+                ++run.fallbacks;
+                answer = ask(false);
+                next = after(answer);
+            }
             if (next == SR::AskStep::Take)
             {
-                run.endUnlisted =
-                    run.endUnlisted || (run.bySight && std::find(seen.begin(), seen.end(), answer.end) == seen.end());
                 run.word = SR::SightedWord(used, answer.shortOf, answer.alone, answer.wide);
                 end = answer.end;
                 bot = near(end, WALK_JITTER_YARDS);
@@ -1425,20 +1490,40 @@ Run Approach(World const& world, std::mt19937& rng, Mutant mutant)
             }
             if (next == SR::AskStep::Trip)
             {
-                // to the seen point nearest the target, within a walk's reach; a forge's or no floor's: its place
+                // to the seen point nearest the target, within a walk's reach; without sight: its place. A trip to a
+                // seen point that fails goes on to the place, without sight (a fire's ends)
                 ++run.trips;
                 std::size_t const aim = SR::TripAim(seen, target, placeOf);
-                bool const toSeen = run.bySight && aim < seen.size();
-                run.tripAim = toSeen ? seen[aim] : P{target.x, target.y, target.z};
-                if (!world.tripArrives)
-                    return run;
-                bot = near(run.tripAim, (toSeen ? SR::TRIP_AIM_YARDS : SR::GreatestAcross(target)) * 0.9f);
+                run.tripToSeen = run.bySight && aim < seen.size();
+                run.tripAim = run.tripToSeen ? seen[aim] : P{target.x, target.y, target.z};
+                if (!(run.tripToSeen ? world.seenTripArrives : world.tripArrives))
+                {
+                    ++run.failedTrips;
+                    if (!run.tripToSeen || !SR::FallsBack(true, fire) || mutant == Mutant::TripFailEnds)
+                    {
+                        run.end = End::TripFailed;
+                        return run;
+                    }
+                    unsighted = true;
+                    ++run.trips;
+                    run.tripToSeen = false;
+                    run.tripAim = P{target.x, target.y, target.z};
+                    if (!world.tripArrives)
+                    {
+                        ++run.failedTrips;
+                        run.end = End::TripFailed;
+                        return run;
+                    }
+                }
+                bot = near(run.tripAim, (run.tripToSeen ? SR::TRIP_AIM_YARDS : SR::GreatestAcross(target)) * 0.9f);
                 run.tripEnd = bot;
                 tripped = true;
                 stretch = world.stretchAfterTrip;
                 phase = Phase::Repick;
                 continue;
             }
+            run.couldFallBack = SR::FallsBack(run.bySight, world.fire) && more;
+            run.end = End::NoPath;
             return run;
         }
         // the arrival; the target may have moved on the way (GoTo::RepickStand)
@@ -1462,9 +1547,11 @@ Run Approach(World const& world, std::mt19937& rng, Mutant mutant)
         if (next == SR::ArrivalStep::There)
         {
             run.there = true;
+            run.end = End::There;
             run.blindThere = !SR::Reaches(target, end, bot) || (run.bySight && !LiveSees(world, target, bot));
             return run;
         }
+        run.end = End::Arrival;
         if (next != SR::ArrivalStep::AskAgain)
             return run;
         // from where it stands, the blind points round it dropped, the approach's bound kept (PA199c)
@@ -1475,22 +1562,30 @@ Run Approach(World const& world, std::mt19937& rng, Mutant mutant)
             return run;
         phase = Phase::Ask;
     }
-    run.loops = true;
+    run.end = End::Loops;
     return run;
 }
 
 // The invariant; `why` names the first broken part
 bool Holds(Run const& run, char const*& why)
 {
-    why = run.loops                   ? "an approach that does not end"
-          : run.repeated              ? "an ask repeated from the same place"
-          : run.asks > run.builds + 1 ? "more asks than re-picks and one"
-          : run.trips > 1             ? "a second trip"
+    // a target lost: every target but a fire is used without sight where no floor sees it or none of the seeing floor
+    // can be walked to (PA.55 item 8)
+    bool const lost = !run.fire && (run.end == End::Refused || (run.end == End::NoPath && run.couldFallBack) ||
+                                    (run.end == End::TripFailed && run.tripToSeen));
+    why = run.end == End::Loops                       ? "an approach that does not end"
+          : run.repeated                              ? "an ask repeated from the same place"
+          : run.asks > run.builds + 1 + run.fallbacks ? "more asks than re-picks, one and the fallback"
+          : run.fallbacks > 1                         ? "a second fallback"
+          : run.trips - run.failedTrips > 1           ? "a second trip"
           : run.verdict == SR::SightVerdict::Refused && (run.asks || run.trips || run.there) ? "a refusal searched"
-          : run.endUnlisted ? "an end that is no seen point"
-          : run.emptyListed ? "an empty list of seen points"
-          : run.blindThere  ? "There out of reach or sight"
-                            : nullptr;
+          : run.fireUnsighted  ? "a fire used without sight"
+          : lost               ? "a target lost though it could be used without sight"
+          : run.endUnlisted    ? "an end that is no listed point"
+          : run.emptyListed    ? "an empty list of seen points"
+          : run.emptyUnsighted ? "an ask without sight with an empty list"
+          : run.blindThere     ? "There out of reach or sight"
+                               : nullptr;
     return !why;
 }
 
@@ -1502,7 +1597,7 @@ World Draw(std::mt19937& rng)
     World world;
     float const least = SR::LeastAcross(world.target);
     float const greatest = SR::GreatestAcross(world.target);
-    world.forge = unit(rng) < 0.3f;
+    world.fire = unit(rng) < 0.3f;
     bool const hole = unit(rng) < 0.08f;
     float const offsetX = SR::GridOffset(unit(rng));
     float const offsetY = SR::GridOffset(unit(rng));
@@ -1535,6 +1630,10 @@ World Draw(std::mt19937& rng)
     world.stretchAfterTrip = pick({1.0f, 1.0f, 60.0f});
     world.tripArrives = unit(rng) < 0.9f;
     world.moves = pick({0.0f, 0.0f, 0.0f, 2.0f, 12.0f});
+    world.seenTripArrives = unit(rng) < 0.8f;
+    // a counter's inside alone sees the target: walls round the rest
+    if (!world.apart.empty() && unit(rng) < 0.3f)
+        world.walls = {{world.apart.front().from + world.apart.front().width, TWO_PI - world.apart.front().width}};
     return world;
 }
 
@@ -1544,7 +1643,9 @@ struct Exercised
 {
     int there{0};
     int refused{0};
-    int forge{0};
+    int unsighted{0};
+    int fallback{0};
+    int tripFallback{0};
     int noFloor{0};
     int trips{0};
     int askedAgain{0};
@@ -1564,18 +1665,20 @@ int SearchWorlds(Mutant mutant, bool loud, Exercised& exercised)
         if (!Holds(run, why))
         {
             if (loud && broken == 0)
-                std::printf("PA207 invariant: world %d (seed %u): %s\n", index,
+                std::printf("PA208b invariant: world %d (seed %u): %s\n", index,
                             SEED + static_cast<std::uint32_t>(index), why);
             ++broken;
         }
         exercised.there += run.there ? 1 : 0;
         exercised.refused += run.verdict == SR::SightVerdict::Refused ? 1 : 0;
-        exercised.forge += run.verdict == SR::SightVerdict::Forge && run.there ? 1 : 0;
+        exercised.unsighted += run.verdict == SR::SightVerdict::Unsighted && run.there ? 1 : 0;
+        exercised.fallback += run.fallbacks > 0 && run.there ? 1 : 0;
+        exercised.tripFallback += run.failedTrips > 0 && run.there ? 1 : 0;
         exercised.noFloor += run.verdict == SR::SightVerdict::NoFloor ? 1 : 0;
         exercised.trips += run.trips;
         exercised.askedAgain += run.askedAgain;
         exercised.crowded += std::string_view(run.word) == "crowded" ? 1 : 0;
-        exercised.unreached += run.verdict == SR::SightVerdict::Seen && run.asks > 0 && !run.there ? 1 : 0;
+        exercised.unreached += run.fire && run.verdict == SR::SightVerdict::Seen && run.asks > 0 && !run.there ? 1 : 0;
     }
     return broken;
 }
@@ -1610,18 +1713,19 @@ void Suite(Counts& c)
         World world = Plain();
         world.walls.push_back({0.0f, TWO_PI});
         Run const run = Once(world);
-        c.Check(run.verdict == SightVerdict::Refused && !run.there && run.asks == 0 && run.trips == 0 &&
-                    std::string_view(run.word) == "out_of_sight",
-                "PA207: a target no floor sees is refused before its trip: no search, no trip, out_of_sight");
+        Run const old = Once(world, Mutant::RefuseUnseen);
+        c.Check(run.verdict == SightVerdict::Unsighted && run.there && !run.bySight && run.asks == 1 &&
+                    std::string_view(run.word) == "out_of_sight" && !old.there,
+                "PA208b: a target no floor sees: asked without sight on the floor within reach, There by reach, row "
+                "out_of_sight (mutant killed: refused as before)");
+        world.fire = true;
+        Run const fire = Once(world);
+        c.Check(fire.verdict == SightVerdict::Refused && !fire.there && fire.asks == 0 && fire.trips == 0 &&
+                    std::string_view(fire.word) == "out_of_sight",
+                "PA208b: a fire no floor sees is refused before its trip: no search, no trip, out_of_sight");
         world.stretch = 60.0f;
         Run const far = Once(world);
-        c.Check(far.asks == 0 && far.trips == 0, "PA207: refused before its trip also where the way is too long");
-        world.forge = true;
-        world.stretch = 1.0f;
-        Run const forge = Once(world);
-        c.Check(forge.verdict == SightVerdict::Forge && forge.there && !forge.bySight && forge.asks == 1 &&
-                    std::string_view(forge.word) == "out_of_sight",
-                "PA207: a forge no floor sees: the ladder without points, There by reach, row out_of_sight");
+        c.Check(far.asks == 0 && far.trips == 0, "PA208b: a fire refused before its trip also where the way is long");
     }
     {
         // only a narrow wedge east sees the target, and occupants fill it: asked again alone
@@ -1633,13 +1737,24 @@ void Suite(Counts& c)
         Run const run = Once(world);
         c.Check(run.there && run.asks == 1 && std::string_view(run.word) == "crowded",
                 "PA207: seen points all taken by others: asked without the occupants (crowded), There");
-        // the wedge's floor not joined to the bot's: no_path, never the region's nearest point (item 7)
+        // the wedge's floor not joined to the bot's: asked again without sight, There on the joined floor; a fire's
+        // ends no_path, never on the region's nearest point (item 7)
         world.occupants.clear();
         world.apart.push_back({-0.35f, 0.7f});
+        Run const unwalked = Once(world);
+        Run const kept = Once(world, Mutant::NoFallback);
+        c.Check(unwalked.there && unwalked.fallbacks == 1 && unwalked.asks == 2 && !unwalked.bySight &&
+                    !unwalked.endUnlisted && std::string_view(unwalked.word) == "out_of_sight" && !kept.there,
+                "PA208b: none of the seeing floor walkable: asked once more without sight, There, out_of_sight "
+                "(mutant killed: no_path)");
+        world.fire = true;
         Run const unreached = Once(world);
         Run const nearest = Once(world, Mutant::NearestTaken);
-        c.Check(!unreached.there && unreached.asks == 1 && !unreached.endUnlisted && nearest.endUnlisted,
-                "PA207: the sighted floor not reached ends no_path, the nearest point is no end (mutant killed)");
+        Run const fireUnsighted = Once(world, Mutant::FireUnsighted);
+        c.Check(!unreached.there && unreached.asks == 1 && !unreached.endUnlisted && nearest.endUnlisted &&
+                    fireUnsighted.fireUnsighted,
+                "PA208b: a fire's seeing floor not reached ends no_path, the nearest point is no end (mutants killed: "
+                "the nearest taken, the fire used without sight)");
     }
     {
         World world = Plain();
@@ -1649,6 +1764,20 @@ void Suite(Counts& c)
                     Across(run.tripAim, target.x, target.y) <= SR::LeastAcross(target) + 1.5f &&
                     Across(run.tripEnd, run.tripAim[0], run.tripAim[1]) <= SR::TRIP_AIM_YARDS,
                 "PA207: a way beyond the bound: one trip to the seen point nearest the target, a walk's reach, There");
+        // the trip to the seen point fails: on to the target's place, asked there without sight
+        World failing = world;
+        failing.seenTripArrives = false;
+        Run const fallen = Once(failing);
+        Run const ends = Once(failing, Mutant::TripFailEnds);
+        c.Check(fallen.there && fallen.trips == 2 && fallen.failedTrips == 1 && !fallen.bySight &&
+                    std::string_view(fallen.word) == "out_of_sight" &&
+                    Across(fallen.tripAim, target.x, target.y) < 0.001f && !ends.there,
+                "PA208b: a failed trip to a seen point goes on to the target's place, There without sight (mutant "
+                "killed: the approach ends)");
+        failing.fire = true;
+        Run const fire = Once(failing);
+        c.Check(!fire.there && fire.trips == 1 && fire.failedTrips == 1,
+                "PA208b: a fire's failed trip to a seen point ends the approach");
         // a wedge east alone sees it, and not from where a bot stands (the rim): the trip's end is no seen point
         world.walls.push_back({0.3f, TWO_PI - 0.6f});
         world.rim = 3.0f;
@@ -1696,10 +1825,12 @@ void Suite(Counts& c)
 
     // the invariant's search over drawn worlds, and each mutant on the same worlds
     Exercised exercised;
-    c.Check(SearchWorlds(Mutant::None, true, exercised) == 0, "PA207: the invariant holds over every drawn world");
-    c.Check(exercised.there > 0 && exercised.refused > 0 && exercised.forge > 0 && exercised.noFloor > 0 &&
-                exercised.trips > 0 && exercised.askedAgain > 0 && exercised.crowded > 0 && exercised.unreached > 0,
-            "PA207: the search met There, refusals, forges, no floor, trips, asks again, crowds and unreached floor");
+    c.Check(SearchWorlds(Mutant::None, true, exercised) == 0, "PA208b: the invariant holds over every drawn world");
+    c.Check(exercised.there > 0 && exercised.refused > 0 && exercised.unsighted > 0 && exercised.fallback > 0 &&
+                exercised.tripFallback > 0 && exercised.noFloor > 0 && exercised.trips > 0 &&
+                exercised.askedAgain > 0 && exercised.crowded > 0 && exercised.unreached > 0,
+            "PA208b: the search met There, fires refused, targets used without sight (none sees, none walkable, a "
+            "failed trip), no floor, trips, asks again, crowds and a fire's unreached floor");
     struct Broken
     {
         Mutant mutant;
@@ -1707,8 +1838,11 @@ void Suite(Counts& c)
     };
     Broken const broken[] = {
         {Mutant::NearestTaken, "PA207 mutant killed: the region's nearest point taken with seen points"},
-        {Mutant::RefuseNone, "PA207 mutant killed: a target no floor sees used without sight"},
-        {Mutant::EmptyIsWhole, "PA207 mutant killed: none seen asked as an empty list"},
+        {Mutant::RefuseUnseen, "PA208b mutant killed: a target no floor sees refused"},
+        {Mutant::FireUnsighted, "PA208b mutant killed: a fire used without sight"},
+        {Mutant::EmptyIsWhole, "PA208b mutant killed: an ask without sight with an empty list"},
+        {Mutant::NoFallback, "PA208b mutant killed: seeing floor none of which is walkable ends no_path"},
+        {Mutant::TripFailEnds, "PA208b mutant killed: a failed trip to a seen point ends the approach"},
         {Mutant::ArriveBlind, "PA207 mutant killed: an arrival without sight"},
         {Mutant::AskForever, "PA207 mutant killed: a blind arrival asks again every time"},
         {Mutant::AskForeverKeepBlind, "PA207 mutant killed: asked again every time from the same set"},
@@ -1720,10 +1854,10 @@ void Suite(Counts& c)
         c.Check(SearchWorlds(mutant.mutant, false, ignored) > 0, mutant.name);
     }
     std::printf(
-        "PA207 invariant: %d worlds, %d There, %d refused, %d forge There, %d no floor, %d trips, %d asks "
-        "again, %d crowded, %d unreached\n",
-        WORLDS, exercised.there, exercised.refused, exercised.forge, exercised.noFloor, exercised.trips,
-        exercised.askedAgain, exercised.crowded, exercised.unreached);
+        "PA208b invariant: %d worlds, %d There, %d fires refused, %d There unseen, %d There unwalked, %d There after "
+        "a failed trip, %d no floor, %d trips, %d asks again, %d crowded, %d fires unreached\n",
+        WORLDS, exercised.there, exercised.refused, exercised.unsighted, exercised.fallback, exercised.tripFallback,
+        exercised.noFloor, exercised.trips, exercised.askedAgain, exercised.crowded, exercised.unreached);
 }
 }  // namespace Sighted
 }  // namespace

@@ -156,23 +156,43 @@ void Ring_(Counts& counts)
                  "ring: draws apart give rings apart (bots end at their own distances)");
     counts.Check(Near(DrawRing(banker, -1.0f).least, least) && Near(DrawRing(banker, 2.0f).greatest, greatest),
                  "ring: a draw out of [0, 1] is held to it");
-    // A mailbox for the visit's 5.5 yd: its box, then the caller's bound
+    // A mailbox for a caller's 20 yd: as far as its box check reaches (pathing PA208b, LOOKS L-28), the corner of its
+    // box grown by the margin-kept reach on each axis (GameObject::IsAtInteractDistance), turned with it
     Target const far =
         ForObject(0.0f, 0.0f, 0.0f, 0.0f, OBJECT_MAILBOX, &MAILBOX_BOX, NO_TURN, 0.4f, BOT_SIZE_YARDS, 20.0f);
     float const boxGreatest = GreatestAcross(far);
-    bool held = true;
-    for (int i = 0; i < 16; ++i)
-    {
-        float const angle = 2.0f * PI * static_cast<float>(i) / 16.0f;
-        float const x = boxGreatest * std::cos(angle);
-        float const y = boxGreatest * std::sin(angle);
-        held = held && BoxYards(far, x, y, -far.depth) <= far.maxYards + 0.001f &&
-               BoxYards(far, x, y, far.depth) <= far.maxYards + 0.001f;
-    }
-    counts.Check(held && Near(boxGreatest, far.maxYards + 0.4f),
-                 "ring: a boxed object's greatest, its narrowest half plus the margin, holds the core's box check");
-    float const wide = far.maxYards + 0.5f;  // mutant: the box's widest half
-    counts.Check(BoxYards(far, 0.0f, wide, 0.0f) > far.maxYards, "mutant killed: a box's widest half (out of reach)");
+    float const cornerX = MAILBOX_BOX.maxX + far.maxYards;
+    float const cornerY = MAILBOX_BOX.maxY + far.maxYards;
+    counts.Check(Near(boxGreatest, std::sqrt(cornerX * cornerX + cornerY * cornerY)) &&
+                     Near(BoxYards(far, cornerX, cornerY, 0.0f), far.maxYards) &&
+                     InReach(far, {cornerX, cornerY, -far.depth}) &&
+                     !InReach(far, {cornerX * 1.06f, cornerY * 1.06f, 0.0f}),
+                 "ring: a boxed object's greatest is its grown box's corner, which the core's box check passes");
+    counts.Check(far.maxYards + 0.4f < boxGreatest - 1.0f,
+                 "mutant killed: the box's narrowest half plus the margin (the corners the core allows lost)");
+    counts.Check(
+        !InReach(far, {0.0f, boxGreatest, 0.0f}) && InReach(far, {0.0f, far.maxYards + 0.4f, 0.0f}),
+        "ring: on other bearings the ring runs beyond the box check (SightedFloor keeps only points in reach)");
+    float const eighth[4]{0.0f, 0.0f, 0.38268343f, 0.92387953f};  // 45 degrees about the vertical
+    Target const turned =
+        ForObject(0.0f, 0.0f, 0.0f, 0.0f, OBJECT_MAILBOX, &MAILBOX_BOX, eighth, 0.4f, BOT_SIZE_YARDS, 20.0f);
+    float const c = 0.70710678f;
+    std::array<float, 3> const turnedCorner{c * cornerX - c * cornerY, c * cornerX + c * cornerY, 0.0f};
+    counts.Check(Near(GreatestAcross(turned), boxGreatest) &&
+                     Near(BoxYards(turned, turnedCorner[0], turnedCorner[1], 0.0f), turned.maxYards) &&
+                     !Near(BoxYards(far, turnedCorner[0], turnedCorner[1], 0.0f), far.maxYards),
+                 "ring: a turned box's corner turns with it, the box check passes it there");
+    // a quest object's small box (book 176192: about 0.7 by 0.34 yd), used at the interaction distance: the ring
+    // reaches the caller's bound (6.42 yd), where its seen floor lies (5.39 to 6.32 yd, LOOKS L-28); the narrowest
+    // half's ring stopped at 5.23 yd
+    Box const bookBox{-0.35f, -0.17f, 0.0f, 0.35f, 0.17f, 0.25f};
+    Target const book = ForObject(0.0f, 0.0f, 0.0f, 0.0f, OBJECT_QUESTGIVER, &bookBox, NO_TURN, 0.389f, BOT_SIZE_YARDS,
+                                  INTERACTION_YARDS);
+    std::array<float, 3> const seenAt{6.3f * c, -6.3f * c, 0.0f};
+    counts.Check(InRegion(book, WholeRing(book), seenAt) && InReach(book, seenAt) &&
+                     Near(GreatestAcross(book), std::sqrt(book.capYards * book.capYards - book.depth * book.depth)),
+                 "ring: a quest object's floor seen at 6.3 yd lies in its ring and within the core's reach");
+    counts.Check(book.maxYards + 0.17f < 6.3f, "mutant killed: the narrowest half's ring (5.23 yd) loses it");
     Target const visit =
         ForObject(0.0f, 0.0f, 0.0f, 0.0f, OBJECT_MAILBOX, &MAILBOX_BOX, NO_TURN, 0.4f, BOT_SIZE_YARDS, 5.5f);
     float const capped = GreatestAcross(visit);
@@ -182,6 +202,24 @@ void Ring_(Counts& counts)
     counts.Check(
         GreatestAcross(tiny) >= LeastAcross(tiny) && DrawRing(tiny, 0.5f).least <= DrawRing(tiny, 0.5f).greatest,
         "ring: a reach under the band's depth still gives a ring at the least");
+    // a range-3 cooking fire, approached at 2 yd (under the band's depth, pathing PA208b): the ring is a grid step
+    // wide, a 1 yd grid at any offset has points in it, and the floor asked is within the core's reach
+    Target const fire = ForFocus(0.0f, 0.0f, 0.0f, 0.0f, 2.0f);
+    bool everyOffset = GreatestAcross(fire) >= LeastAcross(fire) + SIGHT_GRID_YARDS;
+    for (int ox = 0; ox < 10; ++ox)
+        for (int oy = 0; oy < 10; ++oy)
+        {
+            bool usable = false;
+            for (int ix = -4; ix <= 4; ++ix)
+                for (int iy = -4; iy <= 4; ++iy)
+                {
+                    std::array<float, 3> const point{static_cast<float>(ix) + 0.1f * static_cast<float>(ox),
+                                                     static_cast<float>(iy) + 0.1f * static_cast<float>(oy), 0.0f};
+                    usable = usable || (InRegion(fire, WholeRing(fire), point) && InReach(fire, point));
+                }
+            everyOffset = everyOffset && usable;
+        }
+    counts.Check(everyOffset, "ring: a fire approached at 2 yd has floor to ask and use it from at every grid offset");
 }
 
 // PA155: the band is what the reach allows, the height price picks the floor; an end is usable on the floor the
@@ -628,7 +666,7 @@ void SightFloor_(Counts& counts)
     // which the old single point at the middle would have called blind
     Target const benchTarget =
         ForObject(0.0f, 0.0f, 0.0f, 0.0f, OBJECT_CHAIR, &bench, NO_TURN, 1.0f, BOT_SIZE_YARDS, INTERACTION_YARDS);
-    std::vector<Place> const stand{{10.0f, 0.0f, 0.0f}};
+    std::vector<Place> const stand{{4.5f, 0.0f, 0.0f}};
     Place const* const noOwn = nullptr;
     auto const placeOf = [](Place const& place) { return place; };
     auto const behindWall = [&](float wallX)
@@ -641,12 +679,12 @@ void SightFloor_(Counts& counts)
     };
     std::size_t asked = 0;
     bool const frontBlind =
-        SightedFloor(stand, noOwn, benchTarget, WholeRing(benchTarget), placeOf, behindWall(5.0f), asked).empty();
+        SightedFloor(stand, noOwn, benchTarget, WholeRing(benchTarget), placeOf, behindWall(3.0f), asked).empty();
     bool const behindSeen =
         SightedFloor(stand, noOwn, benchTarget, WholeRing(benchTarget), placeOf, behindWall(1.0f), asked).size() == 1;
     counts.Check(frontBlind && behindSeen && asked == 1,
                  "sight: a wall in front of the body hides it, a wall behind its near face does not");
-    counts.Check(Crosses(1.0f, {10.0f, 0.0f, 1.0f}, {0.0f, 0.0f, 1.0f}),
+    counts.Check(Crosses(1.0f, {4.5f, 0.0f, 1.0f}, {0.0f, 0.0f, 1.0f}),
                  "mutant killed: the ray to the middle meets the wall behind the face");
 
     // a creature: the core's hit sphere, its middle at its collision height, towards the eye by its combat reach
@@ -681,6 +719,35 @@ void SightFloor_(Counts& counts)
     bool const noneSeen = SightedFloor(floor, &ownIn, place, ring, placeOf, never, asked, &blind).empty() && asked == 3;
     counts.Check(noneAsked && noneSeen && blind.size() == 3,
                  "sight: an empty set asks nothing; a set that sees nothing answers none seen of 3 asked");
+
+    // only floor the target can be used from is asked (pathing PA208b): a boxed object's ring reaches its box's
+    // corners, and its points beyond the box check on other bearings are none of the floor; the seen and the blind
+    // points together, the ends of an ask without sight, all pass the core's check
+    Box const bookBody{-0.35f, -0.17f, 0.0f, 0.35f, 0.17f, 0.25f};
+    Target const book = ForObject(0.0f, 0.0f, 0.0f, 0.0f, OBJECT_QUESTGIVER, &bookBody, NO_TURN, 0.389f, BOT_SIZE_YARDS,
+                                  INTERACTION_YARDS);
+    Ring const bookRing = WholeRing(book);
+    std::vector<Place> grid;
+    for (int ix = -16; ix <= 16; ++ix)
+        for (int iy = -16; iy <= 16; ++iy)
+        {
+            Place const point{0.5f * static_cast<float>(ix), 0.5f * static_cast<float>(iy), -0.5f};
+            if (InRegion(book, bookRing, point))
+                grid.push_back(point);
+        }
+    auto const westSees = [](Place const& feet) { return feet[0] < 0.0f; };
+    std::vector<Place> bookBlind;
+    std::vector<Place> const bookSeen = SightedFloor(grid, noOwn, book, bookRing, placeOf, westSees, asked, &bookBlind);
+    bool allReach = !bookSeen.empty() && !bookBlind.empty();
+    std::vector<Place> listed = bookSeen;
+    listed.insert(listed.end(), bookBlind.begin(), bookBlind.end());
+    for (Place const& point : listed)
+        allReach = allReach && InReach(book, point) && Usable(book, point, point[2]);
+    bool anyOut = false;
+    for (Place const& point : grid)
+        anyOut = anyOut || !InReach(book, point);
+    counts.Check(allReach && asked == bookSeen.size() + bookBlind.size() && asked < grid.size() && anyOut,
+                 "sight: of the ring's floor only points within the core's reach are asked, seen or blind");
 }
 
 // PA.55, pathing PA207: the approach's rules under the sighted floor (the go-to selftest searches their invariant)
@@ -710,25 +777,29 @@ void Sighted_(Counts& counts)
                      AfterRegion(false, false, false, false, false, false, true, true) == RegionStep::Unreachable,
                  "listed: no way within the bound keeps its rungs (a trip first is the approach's)");
 
-    // the verdict: per bot from its own set
+    // the verdict: per bot from its own set (PA.55 item 8, pathing PA208b: every target but a fire without sight)
     counts.Check(JudgeSight(140, 3, false) == SightVerdict::Seen && JudgeSight(140, 3, true) == SightVerdict::Seen,
-                 "verdict: seen points lead, a forge with sighted floor is judged by sight like any target");
-    counts.Check(JudgeSight(139, 0, false) == SightVerdict::Refused,
-                 "verdict: no floor sees the target (campfire 3797: 139 points, none sees): refused before its trip");
-    counts.Check(JudgeSight(139, 0, true) == SightVerdict::Forge,
-                 "verdict: a forge no floor sees is used without sight");
-    counts.Check(JudgeSight(0, 0, false) == SightVerdict::NoFloor && JudgeSight(0, 0, true) == SightVerdict::NoFloor,
+                 "verdict: seen points lead, a fire with sighted floor is judged by sight like any target");
+    counts.Check(
+        JudgeSight(139, 0, true) == SightVerdict::Refused && JudgeSight(0, 0, true) == SightVerdict::Refused,
+        "verdict: a fire no floor sees (campfire 3797: 139 points, none sees) or with no floor asked: refused");
+    counts.Check(JudgeSight(139, 0, false) == SightVerdict::Unsighted,
+                 "verdict: any other target no floor sees (a forge, a banker, a book) is used without sight");
+    counts.Check(JudgeSight(0, 0, false) == SightVerdict::NoFloor,
                  "verdict: no floor asked is no floor, not \"none sees\" (the ladder's own unreachable)");
-    counts.Check(BySight(SightVerdict::Seen) && !BySight(SightVerdict::NoFloor) && !BySight(SightVerdict::Forge) &&
+    counts.Check(BySight(SightVerdict::Seen) && !BySight(SightVerdict::NoFloor) && !BySight(SightVerdict::Unsighted) &&
                      !BySight(SightVerdict::Refused),
                  "verdict: points listed and sight asked on arrival only with seen points");
+    counts.Check(FallsBack(true, false) && !FallsBack(true, true) && !FallsBack(false, false),
+                 "fallback: seeing floor none of which can be walked to: every target but a fire without sight, and "
+                 "only from an ask by sight");
     counts.Check(std::string(SightedWord(SightVerdict::Refused, false, false, false)) == "out_of_sight" &&
-                     std::string(SightedWord(SightVerdict::Forge, true, true, true)) == "out_of_sight" &&
+                     std::string(SightedWord(SightVerdict::Unsighted, true, true, true)) == "out_of_sight" &&
                      std::string(SightedWord(SightVerdict::Seen, false, true, true)) == "crowded" &&
                      std::string(SightedWord(SightVerdict::Seen, false, false, true)) == "wide" &&
                      std::string(SightedWord(SightVerdict::Seen, false, false, false)) == "ok" &&
                      std::string(SightedWord(SightVerdict::NoFloor, true, false, false)) == "nearest",
-                 "word: out_of_sight for a target no floor sees, else the ladder's word");
+                 "word: out_of_sight for a target used without sight or a fire refused, else the ladder's word");
 
     // the grid's offset: in [0, 1), also for a draw a float rounds up to the step
     float const almost = GridOffset(0.99999999);

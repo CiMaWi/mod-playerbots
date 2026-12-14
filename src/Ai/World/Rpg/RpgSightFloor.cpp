@@ -82,7 +82,7 @@ Live Of(WorldObject const* object, float botSize, float callerYards)
     if (!info || info->type == GAMEOBJECT_TYPE_SPELL_FOCUS)
     {
         live.target = StandRules::ForFocus(x, y, z, facing, callerYards);
-        live.body.forge = info && info->spellFocus.focusId == StandRules::FORGE_FOCUS;
+        live.body.fire = info && info->spellFocus.focusId == StandRules::FIRE_FOCUS;
     }
     else
         live.target = StandRules::ForObject(x, y, z, facing, info->type, display ? &live.body.box : nullptr,
@@ -122,8 +122,7 @@ bool Sees(Map* map, uint32 phaseMask, StandRules::Target const& target, Body con
 }
 
 Floor Build(Map* map, uint32 phaseMask, StandRules::Target const& target, Body const& body,
-            StandRules::Ring const& ring, float eye, std::array<float, 3> const* own, float offsetX, float offsetY,
-            std::vector<PathRegion::Point>* blind)
+            StandRules::Ring const& ring, float eye, std::array<float, 3> const* own, float offsetX, float offsetY)
 {
     PerfMonitorScope scope(PerfMonitor::IsEnabled() ? sPerfMonitor.acquire(PERF_MON_TOTAL, "sight_floor") : nullptr);
     Floor floor;
@@ -135,8 +134,8 @@ Floor Build(Map* map, uint32 phaseMask, StandRules::Target const& target, Body c
     PathRegion::Point ownPoint;
     if (own)
         ownPoint.at = G3D::Vector3((*own)[0], (*own)[1], (*own)[2]);
-    floor.seen =
-        StandRules::SightedFloor(grid, own ? &ownPoint : nullptr, target, ring, PlaceOf, sees, floor.asked, blind);
+    floor.seen = StandRules::SightedFloor(grid, own ? &ownPoint : nullptr, target, ring, PlaceOf, sees, floor.asked,
+                                          &floor.blind);
     return floor;
 }
 
@@ -159,19 +158,18 @@ void Probe(Player* bot, uint32 entry, bool object)
     StandRules::Ring const ring = StandRules::WholeRing(live.target);
     float const eye = EyeOnFoot(bot);
     std::array<float, 3> const own{bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()};
-    std::vector<PathRegion::Point> blind;
     auto const started = std::chrono::steady_clock::now();
-    Floor const floor =
-        Build(bot->GetMap(), bot->GetPhaseMask(), live.target, live.body, ring, eye, &own, 0.0f, 0.0f, &blind);
+    Floor const floor = Build(bot->GetMap(), bot->GetPhaseMask(), live.target, live.body, ring, eye, &own, 0.0f, 0.0f);
     double const us = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - started).count();
     LogPoints(name, "seen", floor.seen);
-    LogPoints(name, "blind", blind);
+    LogPoints(name, "blind", floor.blind);
     auto const isOwn = [](PathRegion::Point const& point) { return !point.ref; };
-    char const* const ownWord = std::any_of(floor.seen.begin(), floor.seen.end(), isOwn) ? "seen"
-                                : std::any_of(blind.begin(), blind.end(), isOwn)         ? "blind"
-                                                                                         : "outside";
+    char const* const ownWord = std::any_of(floor.seen.begin(), floor.seen.end(), isOwn)     ? "seen"
+                                : std::any_of(floor.blind.begin(), floor.blind.end(), isOwn) ? "blind"
+                                                                                             : "outside";
     char const* const body = live.body.creature ? "creature" : StandRules::UsableBox(live.body.box) ? "box" : "sphere";
-    char const* const verdict = !floor.seen.empty() ? "" : (live.body.forge ? ", forge: ring kept" : ", not used");
+    char const* const verdict =
+        !floor.seen.empty() ? "" : (live.body.fire ? ", a fire: not used" : ", used without sight");
     uint32 const spawn = go ? go->GetSpawnId() : found->ToCreature()->GetSpawnId();
     LOG_INFO("playerbots",
              "[Route] {} sight done: {} {} spawn {} at ({:.2f}, {:.2f}, {:.2f}) floor {:.2f}, body {}, ring "

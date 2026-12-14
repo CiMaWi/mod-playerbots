@@ -32,8 +32,8 @@
 //    side of the target the end lies, seen from where the bot came from (CameFrom, SideWord: near or far).
 //    A visit draws its ring near the target (VisitDraw, TALK_YARDS: as a player walks up to talk);
 //    an approach's end needs sight of the target: with the sighted floor (PA.55, pathing PA207) the region's ends are
-//    the floor points that see it, a target no floor sees is refused (a forge's focus excepted: used without sight),
-//    and the arrival asks sight;
+//    the floor points that see it, and the arrival asks sight; a target no floor sees, or none of whose seeing floor
+//    can be walked to, is used without sight (PA.55 item 8, pathing PA208b), a cooking fire excepted: it is refused;
 // 5. what the search answers is read by AfterRegion, one ladder (pathing PA148): an end is taken only where the target
 //    can be used from it (Usable: by the height the bot will stand at, within the core's reach and on the floor the
 //    search chose); none on the
@@ -84,6 +84,9 @@ constexpr float OFF_FLOOR_YARDS = 1.0f;
 // The ring drawn for one walk is this wide: the search ends on its near side, so bots of one target end at their own
 // distances
 constexpr float RING_WIDTH_YARDS = 1.0f;
+// The sighted floor's grid step (pathing PA.55 item 1: one point per storey a yard apart, SightedFloor); the region is
+// never narrower than it (GreatestAcross)
+constexpr float SIGHT_GRID_YARDS = 1.0f;
 // A visit's ring (pathing PA161, VisitDraw): its middle lies between the least and this, centre to centre, as near as a
 // player stands to talk or trade; the whole region is still asked where the ring holds no end
 constexpr float TALK_YARDS = 3.5f;
@@ -207,12 +210,15 @@ inline float Distance(float ax, float ay, float az, float bx, float by, float bz
 
 // How far a point lies outside the model box, per axis as the core's test (the box grown by the radius on each axis,
 // GameObject::IsAtInteractDistance): the point passes a radius r exactly when this is at most r
-inline float BoxYards(Target const& target, float x, float y, float z)
+// v turned by the object's rotation (x, y, z, w), normalized, a zero quaternion no turn; `inverse` turns back, from the
+// world into the box's frame
+inline std::array<float, 3> TurnedBy(float const (&rotation)[4], bool inverse, float vx, float vy, float vz)
 {
-    float qx = -target.rotation[0];  // the inverse rotation takes the point into the box's frame
-    float qy = -target.rotation[1];
-    float qz = -target.rotation[2];
-    float qw = target.rotation[3];
+    float const sign = inverse ? -1.0f : 1.0f;
+    float qx = sign * rotation[0];
+    float qy = sign * rotation[1];
+    float qz = sign * rotation[2];
+    float qw = rotation[3];
     float const length = std::sqrt(qx * qx + qy * qy + qz * qz + qw * qw);
     if (length > 0.0f)
     {
@@ -223,21 +229,37 @@ inline float BoxYards(Target const& target, float x, float y, float z)
     }
     else
         qw = 1.0f;
-    float const vx = x - target.x;
-    float const vy = y - target.y;
-    float const vz = z - target.z;
     float const tx = 2.0f * (qy * vz - qz * vy);
     float const ty = 2.0f * (qz * vx - qx * vz);
     float const tz = 2.0f * (qx * vy - qy * vx);
-    float const lx = vx + qw * tx + (qy * tz - qz * ty);
-    float const ly = vy + qw * ty + (qz * tx - qx * tz);
-    float const lz = vz + qw * tz + (qx * ty - qy * tx);
+    return {vx + qw * tx + (qy * tz - qz * ty), vy + qw * ty + (qz * tx - qx * tz), vz + qw * tz + (qx * ty - qy * tx)};
+}
+
+inline float BoxYards(Target const& target, float x, float y, float z)
+{
+    std::array<float, 3> const local = TurnedBy(target.rotation, true, x - target.x, y - target.y, z - target.z);
     auto const outside = [](float value, float low, float high)
     { return value < low ? low - value : (value > high ? value - high : 0.0f); };
-    float const ox = outside(lx, target.box.minX, target.box.maxX);
-    float const oy = outside(ly, target.box.minY, target.box.maxY);
-    float const oz = outside(lz, target.box.minZ, target.box.maxZ);
+    float const ox = outside(local[0], target.box.minX, target.box.maxX);
+    float const oy = outside(local[1], target.box.minY, target.box.maxY);
+    float const oz = outside(local[2], target.box.minZ, target.box.maxZ);
     return ox > oy ? (ox > oz ? ox : oz) : (oy > oz ? oy : oz);
+}
+
+// How far across the map from the target's place the box check reaches (pathing PA208b, LOOKS L-28): the farthest
+// corner of the model box grown by `grow` on each axis, turned with the object
+inline float BoxCornerAcross(Target const& target, float grow)
+{
+    float farthest = 0.0f;
+    for (float const x : {target.box.minX - grow, target.box.maxX + grow})
+        for (float const y : {target.box.minY - grow, target.box.maxY + grow})
+            for (float const z : {target.box.minZ - grow, target.box.maxZ + grow})
+            {
+                std::array<float, 3> const corner = TurnedBy(target.rotation, false, x, y, z);
+                float const across = std::sqrt(corner[0] * corner[0] + corner[1] * corner[1]);
+                farthest = across > farthest ? across : farthest;
+            }
+    return farthest;
 }
 
 // The distance the greatest is measured in: to the model box for a boxed object, else centre to centre (3D)
@@ -393,9 +415,10 @@ inline Target ForFocus(float x, float y, float z, float facing, float yards)
 }
 
 // The region's distances across the map (PA.40 item 2). The least is the target's; the greatest keeps the core's check
-// for an end on a floor the target's depth under or over it: for a radius, at that depth; for a model box, the box's
-// narrowest half across plus its margin, since an end that far out lies at most the margin outside the box on each
-// axis; within the caller's bound
+// for an end on a floor the target's depth under or over it: for a radius, at that depth; for a model box, as far as
+// the box check reaches (BoxCornerAcross, pathing PA208b): the ring's points beyond the check on other bearings are
+// none of the sighted floor's (SightedFloor keeps only points within reach); within the caller's bound. At least a grid
+// step beyond the least, whatever the depth leaves (a cooking fire approached at 2 yd), so the grid has floor to ask
 inline float LeastAcross(Target const& target) { return target.minYards; }
 
 inline float GreatestAcross(Target const& target)
@@ -403,17 +426,11 @@ inline float GreatestAcross(Target const& target)
     float const depth = target.depth;
     auto const across = [depth](float yards)
     { return yards > depth ? std::sqrt(yards * yards - depth * depth) : 0.0f; };
-    float greatest = across(target.maxYards);
-    if (target.boxed)
-    {
-        float inner = std::fabs(target.box.minX);
-        for (float const half : {target.box.maxX, target.box.minY, target.box.maxY})
-            inner = std::fabs(half) < inner ? std::fabs(half) : inner;
-        greatest = target.maxYards + inner;
-    }
+    float greatest = target.boxed ? BoxCornerAcross(target, target.maxYards) : across(target.maxYards);
     if (target.capYards > 0.0f && across(target.capYards) < greatest)
         greatest = across(target.capYards);
-    return greatest > target.minYards ? greatest : target.minYards;
+    float const narrowest = target.minYards + SIGHT_GRID_YARDS;
+    return greatest > narrowest ? greatest : narrowest;
 }
 
 struct Ring
@@ -474,10 +491,9 @@ inline float ReachYards(Target const& target) { return target.maxYards + MARGIN_
 
 // The sighted floor (pathing PA.55): the floor points round a target from which a bot's eye sees it, found before the
 // search. This part is pure; SightFloor::Build (RpgSightFloor.h) asks the rays, the offline tool (tools/nav/sight)
-// takes the same aim. The grid's step (PA.55 item 1: one point per storey a yard apart)
-constexpr float SIGHT_GRID_YARDS = 1.0f;
-// A spell focus of the forge's kind (spellFocus.focusId): with no sighted floor it is used without sight (PA.55 item 8)
-constexpr std::uint32_t FORGE_FOCUS = 3;
+// takes the same aim
+// A cooking fire or campfire (spellFocus.focusId): never used without sight (PA.55 item 8), unlike every other target
+constexpr std::uint32_t FIRE_FOCUS = 4;
 // A blind arrival's ask again leaves out the seen points this near where the bot stands (DropBlind, pathing PA207): a
 // wall's blind side is a stretch, not one point
 constexpr float SIGHT_DROP_YARDS = 3.0f;
@@ -602,11 +618,22 @@ inline bool InRegion(Target const& target, Ring const& ring, std::array<float, 3
     return across >= ring.least && across <= ring.greatest && std::fabs(place[2] - FloorZ(target)) <= BandYards(target);
 }
 
+// Whether the core's own check passes from a bot standing at `bot`: to the model box or centre to centre, below the
+// core's reach, and within the caller's bound
+inline bool InReach(Target const& target, std::array<float, 3> const& bot)
+{
+    float const centre = Distance(bot[0], bot[1], bot[2], target.x, target.y, target.z);
+    return CoreYards(target, bot[0], bot[1], bot[2]) < ReachYards(target) &&
+           (target.capYards <= 0.0f || centre < target.capYards + MARGIN_YARDS);
+}
+
 // The sighted floor (PA.55 item 1): of the floor's points (a grid's, one per storey) and the bot's own place `own`
-// where it lies in the ring and band, those from which sees(place) holds (placeOf(point) -> std::array<float, 3>, the
+// where it lies in the ring and band, those from which the target can be used (InReach: a boxed object's ring reaches
+// its box's corners, pathing PA208b) and from which sees(place) holds (placeOf(point) -> std::array<float, 3>, the
 // floor under the eye; sees asked once per point, in that order). `asked` counts the points asked, `blind` (when given)
-// takes the others. No point seen is an answer of its own, "no floor sees the target", which the caller decides (to a
-// region search an empty list is the whole region)
+// takes the others asked: with the seen ones, the floor the target can be used from, which an ask without sight lists.
+// No point seen is an answer of its own, "no floor sees the target", which the caller decides (to a region search an
+// empty list is the whole region)
 template <class Point, class PlaceFn, class SeesFn>
 std::vector<Point> SightedFloor(std::vector<Point> const& floor, Point const* own, Target const& target,
                                 Ring const& ring, PlaceFn&& placeOf, SeesFn&& sees, std::size_t& asked,
@@ -616,6 +643,8 @@ std::vector<Point> SightedFloor(std::vector<Point> const& floor, Point const* ow
     asked = 0;
     auto const ask = [&](Point const& point)
     {
+        if (!InReach(target, placeOf(point)))
+            return;
         ++asked;
         if (sees(placeOf(point)))
             seen.push_back(point);
@@ -629,15 +658,11 @@ std::vector<Point> SightedFloor(std::vector<Point> const& floor, Point const* ow
     return seen;
 }
 
-// Where an approach may answer There (pathing PA96): the core's own check passes from the bot (to the model box or
-// centre to centre, below the core's reach, and within the caller's bound), and the bot stands on its end's floor
-// (OnFloor). The 3D check alone passes a bot on the floor below a target within reach
+// Where an approach may answer There (pathing PA96): the core's own check passes from the bot (InReach), and the bot
+// stands on its end's floor (OnFloor). The 3D check alone passes a bot on the floor below a target within reach
 inline bool Reaches(Target const& target, std::array<float, 3> const& point, std::array<float, 3> const& bot)
 {
-    float const centre = Distance(bot[0], bot[1], bot[2], target.x, target.y, target.z);
-    return CoreYards(target, bot[0], bot[1], bot[2]) < ReachYards(target) &&
-           (target.capYards <= 0.0f || centre < target.capYards + MARGIN_YARDS) &&
-           OnFloor(point[0], point[1], point[2], bot[0], bot[1], bot[2]);
+    return InReach(target, bot) && OnFloor(point[0], point[1], point[2], bot[0], bot[1], bot[2]);
 }
 
 // Whether the target can be used from a region's end (pathing PA155): the end where the bot will stand (the way's
@@ -741,38 +766,44 @@ inline float GridOffset(double draw)
     return offset < SIGHT_GRID_YARDS ? offset : std::nextafter(SIGHT_GRID_YARDS, 0.0f);
 }
 
-// The sighted floor's verdict, per bot from its own set (PA.55 items 7, 8): of `asked` floor points `seen` see the
-// target. Seen: the region's ends are the seen points and the arrival asks sight; NoFloor: none asked, the region holds
-// no floor point, which is not "none sees": the ladder without points (its own unreachable); Forge: a forge's focus
-// (FORGE_FOCUS) that no floor sees is used without sight: the ladder without points, row out_of_sight, an arrival
-// without sight; Refused: no floor sees the target: no search and no trip, the approach ends no_path (row
-// out_of_sight). An empty list of ends is the whole region to the core, never "none seen"
+// The sighted floor's verdict, per bot from its own set (PA.55 items 7, 8; pathing PA208b): of `asked` floor points
+// `seen` see the target; `fire`, a cooking fire or campfire (FIRE_FOCUS). Seen: the region's ends are the seen points
+// and the arrival asks sight; Refused: a fire with no floor that sees it: no search and no trip, the approach ends
+// no_path (row out_of_sight); Unsighted: any other target no floor sees is used without sight (a stopgap): the region's
+// ends are the floor points asked (all within reach), the arrival asks no sight, row out_of_sight; NoFloor: none asked,
+// the region holds no floor point, which is not "none sees": the ladder without points (its own unreachable). An empty
+// list of ends is the whole region to the core, never "none seen"
 enum class SightVerdict : std::uint8_t
 {
     Seen,
     NoFloor,
-    Forge,
+    Unsighted,
     Refused
 };
 
-constexpr SightVerdict JudgeSight(std::size_t asked, std::size_t seen, bool forge)
+constexpr SightVerdict JudgeSight(std::size_t asked, std::size_t seen, bool fire)
 {
     if (seen > 0)
         return SightVerdict::Seen;
-    if (asked == 0)
-        return SightVerdict::NoFloor;
-    return forge ? SightVerdict::Forge : SightVerdict::Refused;
+    if (fire)
+        return SightVerdict::Refused;
+    return asked == 0 ? SightVerdict::NoFloor : SightVerdict::Unsighted;
 }
 
 // The region is asked with the seen points as its ends, and the arrival asks sight, only where they exist
 constexpr bool BySight(SightVerdict verdict) { return verdict == SightVerdict::Seen; }
 
-// The stand row's reason under the sighted floor, first match: out_of_sight (a target no floor sees: refused, or a
-// forge used without sight), nearest (the region's nearest point, taken only without listed ends), crowded (asked
-// again without the occupants), wide (in the whole region), ok
+// None of the seeing floor can be walked to (PA.55 item 8, pathing PA208b): the region asked with the seen points
+// answers no way (AskStep::NoPath), or the trip to one fails. Every target but a fire is then asked without sight
+// (Unsighted, its list every floor point asked), for the rest of the approach; a fire ends no_path
+constexpr bool FallsBack(bool bySight, bool fire) { return bySight && !fire; }
+
+// The stand row's reason under the sighted floor, first match: out_of_sight (used without sight, or a fire refused),
+// nearest (the region's nearest point, taken only without listed ends), crowded (asked again without the occupants),
+// wide (in the whole region), ok
 inline char const* SightedWord(SightVerdict verdict, bool shortOf, bool alone, bool wide)
 {
-    if (verdict == SightVerdict::Forge || verdict == SightVerdict::Refused)
+    if (verdict == SightVerdict::Unsighted || verdict == SightVerdict::Refused)
         return "out_of_sight";
     if (shortOf)
         return "nearest";
@@ -802,7 +833,7 @@ AskStep AfterAsk(bool found, bool tooLong, bool tripped, AwaitsFn&& awaits)
 
 // The trip's aim under the sighted floor (pathing PA207): the seen point nearest the target across the map, the first
 // of equals, reached within TRIP_AIM_YARDS; placeOf(point) -> std::array<float, 3>.
-// None seen answers seen.size(): no trip of this kind (a forge's or a floorless target's trip goes to its place)
+// None seen answers seen.size(): no trip of this kind (a trip without sight goes to the target's place)
 template <class Point, class PlaceFn>
 std::size_t TripAim(std::vector<Point> const& seen, Target const& target, PlaceFn&& placeOf)
 {

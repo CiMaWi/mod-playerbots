@@ -38,7 +38,7 @@ struct Body
     StandRules::Box box;
     float rotation[4]{0.0f, 0.0f, 0.0f, 1.0f};
     float radius{0.0f};
-    bool forge{false};  // a spell focus of the forge's kind (StandRules::FORGE_FOCUS), used without sight (item 8)
+    bool fire{false};  // a cooking fire or campfire (StandRules::FIRE_FOCUS): never used without sight (item 8)
 };
 
 // A live creature's or object's stand target (pathing PA47; the approach's) and its body. The caller's reach
@@ -61,19 +61,19 @@ float CollisionHeightOf(uint32 displayId, float scale);
 
 struct Floor
 {
-    std::vector<PathRegion::Point> seen;  // on their polygons; the own place with ref 0
-    std::size_t asked{0};                 // the points asked; none seen of some asked is "no floor sees it"
+    std::vector<PathRegion::Point> seen;   // on their polygons; the own place with ref 0
+    std::vector<PathRegion::Point> blind;  // the others asked: with the seen ones, the ends of an ask without sight
+    std::size_t asked{0};                  // the points asked; none seen of some asked is "no floor sees it"
 };
 
 // The sighted floor of `target` (its stand target, its lift set) with its `body`, in the ring `ring` and the target's
 // band, for an eye `eye` yards over the floor, in the phase `phaseMask`: the grid's points at the offset
 // (offsetX, offsetY) in [0, StandRules::SIGHT_GRID_YARDS) and the bot's own place `own` when given and in the ring and
-// band; `blind` takes the points asked that do not see it. A creature by the core's test (eye to its hit sphere,
-// LINEOFSIGHT_ALL_CHECKS), an object to ObjectAim against the world's models (LINEOFSIGHT_CHECK_VMAP); trees and lamps
-// (M2) hide nothing. The map's thread; PerfMonitor row `sight_floor`
+// band, within the target's reach (StandRules::SightedFloor); `blind` the points asked that do not see it. A creature
+// by the core's test (eye to its hit sphere, LINEOFSIGHT_ALL_CHECKS), an object to ObjectAim against the world's models
+// (LINEOFSIGHT_CHECK_VMAP); trees and lamps (M2) hide nothing. The map's thread; PerfMonitor row `sight_floor`
 Floor Build(Map* map, uint32 phaseMask, StandRules::Target const& target, Body const& body,
-            StandRules::Ring const& ring, float eye, std::array<float, 3> const* own, float offsetX, float offsetY,
-            std::vector<PathRegion::Point>* blind = nullptr);
+            StandRules::Ring const& ring, float eye, std::array<float, 3> const* own, float offsetX, float offsetY);
 
 // Whether an eye `eye` yards over `place` (a floor point) sees the target (Build's test of one point): the approach's
 // arrival asks it of where the bot stands (pathing PA207). The map's thread

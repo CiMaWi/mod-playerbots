@@ -219,7 +219,11 @@ private:
         // The approach's sighted floor (pathing PA207, SightFloor::Build), built once per re-pick: its seen points are
         // the region's ends, and a blind arrival's ask again uses them less those round where the bot stands
         std::shared_ptr<SightFloor::Floor> sighted;
-        bool bySight{false};    // the ends were seen points: the arrival asks sight (StandRules::BySight)
+        bool bySight{false};  // the ends were seen points: the arrival asks sight (StandRules::BySight)
+        bool fire{false};     // the target is a cooking fire: never used without sight (StandRules::FIRE_FOCUS)
+        // the object none of whose seeing floor could be walked to (StandRules::FallsBack, pathing PA208b): its asks
+        // go without sight until the approach ends
+        ObjectGuid unsighted;
         bool askAgain{false};   // a blind arrival: the next tick asks the region again from where the bot stands
         ObjectGuid askedAgain;  // the object whose blind arrival asked again: no second one (StandRules::AfterArrival)
         float draw{0.0f};       // the re-pick's ring draw, which the ask again keeps

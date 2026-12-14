@@ -112,13 +112,16 @@ int main()
     row.standYards = 0.8660f;
     row.fragment = true;
     row.maxYards = 8.0f;
+    row.sight = Sight::Out;
     row.nodes = {{10, 4.0f}, {11, 5.0f}, {12, 6.0f}, {13, 7.0f}, {14, 8.0f}, {15, 9.0f}};
     std::string text = FormatRow(row);
     check(Columns(text) == COLUMNS && Columns(ColumnLine()) == COLUMNS,
-          "a stand row has 19 columns, as the column line");
-    check(ColumnLine().substr(ColumnLine().size() - 14) == "\tnodes5\tmax_yd" &&
+          "a stand row has 20 columns, as the column line");
+    check(ColumnLine().substr(ColumnLine().size() - 20) == "\tnodes5\tmax_yd\tsight" &&
               ColumnLine().find("side") == std::string::npos,
-          "nodes5 and max_yd are the last columns; no side column (questing QU.16: no target has a front)");
+          "nodes5, max_yd and sight are the last columns (sight trailing, pathing PA208b: readers take columns by "
+          "position); no side column (questing QU.16: no target has a front)");
+    check(text.substr(text.size() - 11) == "\t8.0000\tout", "a stand stood without sight: sight out");
     check(text.find("\tstand\t1.5000\t2.5000\t3.5000\t0.8660\t1\t10\t4.0000\t10:4.0000,11:5.0000,12:6.0000,13:7.0000,"
                     "14:8.0000") != std::string::npos &&
               text.find("15:") == std::string::npos,
@@ -128,17 +131,19 @@ int main()
     row.nodes.resize(2);
     text = FormatRow(row);
     check(Columns(text) == COLUMNS && text.find("\t10\t4.0000\t10:4.0000,11:5.0000") != std::string::npos &&
-              text.substr(text.size() - 26) == "10:4.0000,11:5.0000\t8.0000",
+              text.substr(text.size() - 30) == "10:4.0000,11:5.0000\t8.0000\tout",
           "nodes5 with fewer than five nodes, then the greatest distance");
     row.nodes.clear();
+    row.sight = Sight::Seen;
     text = FormatRow(row);
-    check(Columns(text) == COLUMNS && text.size() >= 13 && text.substr(text.size() - 13) == "\t-\t-\t-\t8.0000",
-          "no nodes: - fill");
+    check(Columns(text) == COLUMNS && text.size() >= 18 && text.substr(text.size() - 18) == "\t-\t-\t-\t8.0000\tseen",
+          "no nodes: - fill; a stand on floor that sees its target: sight seen");
     row.result = Result::SteepOnly;
     text = FormatRow(row);
     check(Columns(text) == COLUMNS && text.find("\tsteep_only\t-\t-\t-\t-\t-\t") != std::string::npos,
           "a row with no stand point: sx sy sz stand_yd and fragment are -");
-    check(text.substr(text.size() - 13) == "\t-\t-\t-\t8.0000", "a row with no stand point still has its max_yd");
+    check(text.substr(text.size() - 15) == "\t-\t-\t-\t8.0000\t-",
+          "a row with no stand point still has its max_yd, and no sight word");
     row.fragment = true;
     check(FormatRow(row).find("\t-\t-\t-\t-\t-\t") != std::string::npos, "the fragment column only on stand rows");
 
@@ -159,16 +164,18 @@ int main()
     each.fragment = false;
     Count(counts, each);
     each.result = Result::Stand;
-    each.forgeUnseen = true;
+    each.sight = Sight::Out;
     Count(counts, each);
-    check(counts.unseen == 1 && counts.forgeUnseen == 1 && counts.stand == 4,
-          "unseen targets and forges stood without sight are counted apart");
+    each.result = Result::OtherFloor;
+    Count(counts, each);
+    check(counts.unseen == 1 && counts.unsighted == 1 && counts.stand == 4 && counts.otherFloor == 2,
+          "unseen fires and targets stood without sight are counted apart, the latter only among stand rows");
     check(counts.stand + counts.steepOnly + counts.otherFloor + counts.noPoly + counts.noTile + counts.unseen ==
               counts.rows,
           "the classes add up to the rows");
     check(SummaryLine(counts) ==
-              "ROUTE check targets: 11 rows: stand 4 (fragment 1), steep_only 1, other_floor 1, no_poly 3, "
-              "no_tile 1, unseen 1, forge without sight 1",
+              "ROUTE check targets: 12 rows: stand 4 (fragment 1), steep_only 1, other_floor 2, no_poly 3, "
+              "no_tile 1, unseen 1, unsighted 1",
           "summary line");
 
     // Written in input order after a run sorted by map (stable), as the command does
