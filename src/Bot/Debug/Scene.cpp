@@ -282,6 +282,17 @@ std::string Queue(SceneFormat::Header header, std::shared_ptr<Frames const> fram
     return Acore::StringFormat("{} frames over {:.1f} s to {}", count, seconds, file.generic_string());
 }
 
+// World thread: the recording ends, its slot is free; `anyPlayer` stays true only while another records
+void EndRecording(PlayerSlot& slot)
+{
+    slot.key.store(0, std::memory_order_relaxed);
+    slot.recording.reset();
+    bool any = false;
+    for (PlayerSlot const& other : players)
+        any = any || other.key.load(std::memory_order_relaxed) != 0;
+    Scene::anyPlayer.store(any, std::memory_order_relaxed);
+}
+
 // World thread: a player's frames written under `name`; with `end` the recording ends and its slot is free
 std::string WritePlayer(PlayerSlot& slot, Player* player, std::string_view name, bool end)
 {
@@ -300,14 +311,7 @@ std::string WritePlayer(PlayerSlot& slot, Player* player, std::string_view name,
         reply = Queue<std::deque<SceneFormat::Frame>>(header, frames, "player", name);
     }
     if (end)
-    {
-        slot.key.store(0, std::memory_order_relaxed);
-        slot.recording.reset();
-        bool any = false;
-        for (PlayerSlot const& other : players)
-            any = any || other.key.load(std::memory_order_relaxed) != 0;
-        Scene::anyPlayer.store(any, std::memory_order_relaxed);
-    }
+        EndRecording(slot);
     return reply;
 }
 
@@ -446,8 +450,7 @@ void Scene::UpdatePlayers()
         if (!player)
         {
             // Not reached: a logout writes first (OnLogout)
-            slot.key.store(0, std::memory_order_relaxed);
-            slot.recording.reset();
+            EndRecording(slot);
             continue;
         }
         std::string const reply = WritePlayer(slot, player, "30min", true);
@@ -512,12 +515,7 @@ bool Scene::HandleCommand(ChatHandler* handler, char const* args)
 
     if (!player || !player->IsInWorld())
         handler->PSendSysMessage("WATCH: scene: no character {} in the world", who);
-    else if (GET_PLAYERBOT_AI(player))
-        handler->PSendSysMessage("WATCH: scene: {} is a bot; .playerbots watch {} records it", player->GetName(),
-                                 player->GetName());
-    else if (!WorldLog::Active())
-        handler->PSendSysMessage("WATCH: scene {}: WORLDLOG off: Playerbots.WorldLog.Dir was empty at startup",
-                                 player->GetName());
+    // Before the bot test: a player who turned on its self-bot during the recording still ends it
     else if (verb == "stop")
     {
         PlayerSlot* const slot = PlayerSlotOf(player->GetGUID().GetCounter());
@@ -526,6 +524,12 @@ bool Scene::HandleCommand(ChatHandler* handler, char const* args)
         else
             handler->PSendSysMessage("WATCH: scene {}: {}", player->GetName(), WritePlayer(*slot, player, name, true));
     }
+    else if (GET_PLAYERBOT_AI(player))
+        handler->PSendSysMessage("WATCH: scene: {} is a bot; .playerbots watch {} records it", player->GetName(),
+                                 player->GetName());
+    else if (!WorldLog::Active())
+        handler->PSendSysMessage("WATCH: scene {}: WORLDLOG off: Playerbots.WorldLog.Dir was empty at startup",
+                                 player->GetName());
     else if (PlayerSlot const* const slot = PlayerSlotOf(player->GetGUID().GetCounter()))
         handler->PSendSysMessage("WATCH: scene {}: recording already ({} frames)", player->GetName(),
                                  slot->recording ? slot->recording->pile.Count() : 0);
