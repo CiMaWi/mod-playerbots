@@ -91,10 +91,11 @@ Live Of(WorldObject const* object, float botSize, float callerYards)
     return live;
 }
 
-float EyeOnFoot(Unit const* unit)
+float EyeOnFoot(Unit const* unit) { return CollisionHeightOf(unit->GetNativeDisplayId(), unit->GetObjectScale()); }
+
+float CollisionHeightOf(uint32 displayId, float scale)
 {
-    float const scale = unit->GetObjectScale();
-    CreatureDisplayInfoEntry const* const display = sCreatureDisplayInfoStore.LookupEntry(unit->GetNativeDisplayId());
+    CreatureDisplayInfoEntry const* const display = sCreatureDisplayInfoStore.LookupEntry(displayId);
     CreatureModelDataEntry const* const model =
         display ? sCreatureModelDataStore.LookupEntry(display->ModelId) : nullptr;
     float const height = model ? scale * model->CollisionHeight * model->Scale * display->scale : 0.0f;

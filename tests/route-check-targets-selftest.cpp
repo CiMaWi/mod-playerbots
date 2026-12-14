@@ -80,11 +80,14 @@ int main()
     facts.stand = true;
     facts.steepNear = true;
     facts.otherFloor = true;
+    facts.unseen = true;
+    check(Classify(facts) == Result::Unseen, "no floor sees it: beats a stand and the polygon words");
     facts.tileKnown = false;
     check(Classify(facts) == Result::NoTile, "no tile beats everything");
     check(std::string(Word(Result::Stand)) == "stand" && std::string(Word(Result::SteepOnly)) == "steep_only" &&
               std::string(Word(Result::OtherFloor)) == "other_floor" &&
-              std::string(Word(Result::NoPoly)) == "no_poly" && std::string(Word(Result::NoTile)) == "no_tile",
+              std::string(Word(Result::NoPoly)) == "no_poly" && std::string(Word(Result::NoTile)) == "no_tile" &&
+              std::string(Word(Result::Unseen)) == "unseen",
           "result words");
 
     // The reach is inclusive, in 3D
@@ -152,11 +155,20 @@ int main()
     check(counts.rows == 9 && counts.stand == 3 && counts.fragment == 1 && counts.steepOnly == 1 &&
               counts.otherFloor == 1 && counts.noPoly == 3 && counts.noTile == 1,
           "counts per class, fragments among the stand rows");
-    check(counts.stand + counts.steepOnly + counts.otherFloor + counts.noPoly + counts.noTile == counts.rows,
+    each.result = Result::Unseen;
+    each.fragment = false;
+    Count(counts, each);
+    each.result = Result::Stand;
+    each.forgeUnseen = true;
+    Count(counts, each);
+    check(counts.unseen == 1 && counts.forgeUnseen == 1 && counts.stand == 4,
+          "unseen targets and forges stood without sight are counted apart");
+    check(counts.stand + counts.steepOnly + counts.otherFloor + counts.noPoly + counts.noTile + counts.unseen ==
+              counts.rows,
           "the classes add up to the rows");
     check(SummaryLine(counts) ==
-              "ROUTE check targets: 9 rows: stand 3 (fragment 1), steep_only 1, other_floor 1, no_poly 3, "
-              "no_tile 1",
+              "ROUTE check targets: 11 rows: stand 4 (fragment 1), steep_only 1, other_floor 1, no_poly 3, "
+              "no_tile 1, unseen 1, forge without sight 1",
           "summary line");
 
     // Written in input order after a run sorted by map (stable), as the command does

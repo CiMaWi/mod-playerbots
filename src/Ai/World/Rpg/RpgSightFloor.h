@@ -56,6 +56,9 @@ Live Of(WorldObject const* object, float botSize, float callerYards);
 // formula without its mount branch, from the same stores): a stand is judged for the bot on its feet, whatever it rides
 float EyeOnFoot(Unit const* unit);
 
+// The collision height of a display at a scale, from the same stores (EyeOnFoot's formula; a creature body's height)
+float CollisionHeightOf(uint32 displayId, float scale);
+
 struct Floor
 {
     std::vector<PathRegion::Point> seen;  // on their polygons; the own place with ref 0
