@@ -51,6 +51,7 @@
 #include "DisableMgr.h"
 #include "DungeonAsk.h"
 #include "DungeonCatalog.h"
+#include "DungeonRunMgr.h"
 #include "EventLog.h"
 #include "EventLogFormat.h"
 #include "Fixture.h"
@@ -465,10 +466,13 @@ public:
             {"purpose", playerbotsGroupPurposeCommandTable},
         };
 
-        // Dungeons WD5b: the dungeon catalogue (read only); WD5e-ii: want, a bot's own request (changes the world)
+        // Dungeons WD5b: the dungeon catalogue (read only); WD5e-ii: want, a bot's own request (changes the world);
+        // WD9c: prepare a stop (changes the world), the runs (read only)
         static ChatCommandTable playerbotsDungeonCommandTable = {
             {"catalogue", DungeonCatalog::HandleCatalogueCommand, SEC_PLAYER, Console::Yes},
             {"want", DungeonAsk::HandleWantCommand, SEC_GAMEMASTER, Console::Yes},
+            {"prepare", DungeonRunMgr::HandlePrepareCommand, SEC_GAMEMASTER, Console::Yes},
+            {"runs", DungeonRunMgr::HandleRunsCommand, SEC_PLAYER, Console::Yes},
         };
 
         static ChatCommandTable playerbotsCommandTable = {

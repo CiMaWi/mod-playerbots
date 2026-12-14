@@ -103,6 +103,13 @@ public:
     // (step GroupPurposeRules::ALL_IN_STEP, which the once-a-second pass sets); RUN_STEP, saved and published, once.
     // False when the asker's party is not all in
     bool NoteRunStarted(uint32 asker);
+    // World thread (dungeons WD9c): a restored run that cannot go on ends its purpose `reason` (failed, or a leaving
+    // row's stored end) as a run end does: held until no bot member stands in a dungeon, at the latest
+    // Playerbots.Assembly.DungeonLeaveSeconds. False without a purpose or with an end already held
+    bool HoldRunEnd(uint32 asker, GroupPurposeRules::EndReason reason);
+    // World thread (dungeons WD9c): the first pass's check of the stored purposes' groups ran (a purpose whose group
+    // did not survive the restart has ended); the dungeon runs' restore starts after it
+    bool GroupsChecked() const { return !_checkGroups; }
 
     // Any thread: the published view (never null after Load)
     std::shared_ptr<View const> CurrentView() const;

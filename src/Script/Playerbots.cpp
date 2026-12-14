@@ -38,6 +38,7 @@
 #include "DefensiveTacticStrategy.h"
 #include "DungeonCatalog.h"
 #include "DungeonOffer.h"
+#include "DungeonRunMgr.h"
 #include "DungeonVisits.h"
 #include "FlightMap.h"
 #include "FocusStrategy.h"
@@ -872,6 +873,7 @@ public:
         BotStores::RegisterForget("acquaintance", [](uint32 guid) { AcquaintanceMgr::Instance().ForgetBot(guid); });
         GroupPurposeMgr::Instance().Load();  // The groups' purposes (WS10): one query, before any bot logs in
         BotStores::RegisterForget("group purpose", [](uint32 guid) { GroupPurposeMgr::Instance().ForgetBot(guid); });
+        DungeonRunMgr::Instance().Load();  // The runs saved at a stop (WD9c): one query, after the purposes it keys on
         // Assembly's requests (WS12b): from the purposes just loaded, no query of its own
         AssemblyMgr::Instance().Load();
         FriendMgr::Instance().Load();  // The bots' friendships (WS11a): one query, before any bot logs in
@@ -941,6 +943,8 @@ public:
             TimeHookCall("WorldHook Acquaintance", [diff] { AcquaintanceMgr::Instance().Update(diff); });
             // The groups' purposes: drains the group hooks; once a second the deadlines of the live purposes
             TimeHookCall("WorldHook GroupPurpose", [diff] { GroupPurposeMgr::Instance().Update(diff); });
+            // Dungeon runs across a stop (WD9c): once a second, a pass over the tracked runs (nothing when none)
+            TimeHookCall("WorldHook DungeonRun", [diff] { DungeonRunMgr::Instance().Update(diff); });
             // Assembly: the requests whose step time or deadline has come (a heap; nothing when none is due)
             TimeHookCall("WorldHook Assembly", [diff] { AssemblyMgr::Instance().Update(diff); });
             // Questing groups' forming (WS13c): the evaluation jobs' answers (nothing when none waits)
