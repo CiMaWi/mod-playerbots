@@ -214,10 +214,9 @@ void Change(PlayerbotAI* botAI, NewRpgInfo::RpgData next, Outcome outcome, Statu
         bool const reached = quest->order->arrivedAt != 0;
         if (std::optional<Planner::QuestOrderEnd> const own =
                 QuestGiveUp::OrderEnded(botAI, *quest, outcome, note.word))
-            Planner::OnOrderEnd(botAI, quest->order->order, *own, reached, quest->order->left);
+            Planner::OnOrderEnd(botAI, quest->order->order, *own, reached);
         else
-            Planner::OnOrderFailed(botAI, quest->order->order, outcome, note.source ? note.source : note.word,
-                                   quest->order->left);
+            Planner::OnOrderFailed(botAI, quest->order->order, outcome, note.source ? note.source : note.word);
     }
     if (oldStatus != RPG_IDLE)
         Planner::OnStatusEnd(botAI, outcome, toIdle, note.source ? note.source : note.word);

@@ -27,6 +27,7 @@
 #include "GameObject.h"
 #include "GossipDef.h"
 #include "GridTerrainData.h"
+#include "Group.h"
 #include "ItemUsageValue.h"
 #include "Log.h"
 #include "LootObjectStack.h"
@@ -90,6 +91,8 @@ constexpr uint32 TARGET_THINK_MIN_MS = 400;
 constexpr uint32 TARGET_THINK_MAX_MS = 1000;
 constexpr uint8 TRACED_ATTACK = 1;
 constexpr uint8 TRACED_WALK = 2;
+// Groups-guilds WS16d-3: a walk to a mate takes a new aim once the mate has moved this far off the old one
+constexpr float MATE_STEP_YARDS = 10.0f;
 // Questing-2 QS28: the attack calls per hold that write a row (the night check counts calls per kill)
 constexpr uint8 ATTACK_ROWS = 10;
 
@@ -292,6 +295,24 @@ void CampTrigger(PlayerbotAI* botAI, Player* bot, Creature* creature, QuestGroup
     }
     if (partner)
         QuestGroupBoard::Instance().NoteCamp(bot, partner, cause);
+}
+
+// Groups-guilds WS16d-3 (WS.42): the mates at a party stop (QuestFieldExec::Mate): the other members of the bot's group
+// on its map (its thread), alive and within `range` of it; none where the order is no party stop. O(group size)
+std::vector<Planner::QuestFieldExec::Mate> PartyMates(Player* bot, Planner::QuestOrder const& order, float range)
+{
+    std::vector<Planner::QuestFieldExec::Mate> mates;
+    Group* const group = order.party ? bot->GetGroup() : nullptr;
+    if (!group)
+        return mates;
+    for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+    {
+        Player* const member = ref->GetSource();
+        if (member && member != bot && member->IsInMap(bot) && member->IsAlive() &&
+            bot->GetExactDist2d(member) <= range)
+            mates.push_back({member->GetPositionX(), member->GetPositionY(), member->GetPositionZ()});
+    }
+    return mates;
 }
 }  // namespace
 
@@ -755,6 +776,9 @@ bool NewRpgDoQuestAction::DoOrder(NewRpgInfo::DoQuest& data)
             return true;
         }
     }
+    // Groups-guilds WS16d-3 (WS.42): at a party stop a member apart from every present mate walks to the nearest
+    if (StepToMate(data))
+        return true;
     // Awareness AW54d (DP.23): a look that left a creature and holds none waits aside or ends the order (awareness's
     // NewRpgQuestWait.cpp); else nothing was left. AS33 (AS32 fault 1b): asked before the trigger's walk, since an
     // open wait holds every step to the aim, a trigger's too; a node whose look left a creature is not reported empty
@@ -843,6 +867,13 @@ bool NewRpgDoQuestAction::LookOrder(NewRpgInfo::DoQuest& data)
                 !Planner::QuestExec::Remembered(data.sightLeft, go->GetGUID()))
                 add(go->GetEntry(), true, 0, go->GetSpawnId(), go->GetPositionX(), go->GetPositionY());
     }
+    // Groups-guilds WS16d-3 (WS.42): at a party stop only the creatures within helpYards of a present mate
+    // (KeepByMates); the seek of the picked kind asks the same (partyMates, for this look's picks only)
+    std::vector<Planner::QuestFieldExec::Mate> mates = PartyMates(bot, run.order, range);
+    if (!Planner::QuestFieldExec::KeepByMates(candidates, mates, bot->GetPositionX(), bot->GetPositionY(),
+                                              AwarenessRules::STRENGTH.helpYards))
+        mates.clear();
+    partyMates = std::move(mates);
     Planner::QuestFieldExec::PickAsk const ask = OrderAsk(bot, data);
     std::shared_ptr<Planner::NodeTargets const> const nodes = Planner::Nodes();  // QS25a: once per look
     Planner::QuestFieldExec::NodeView const view = Planner::QuestFieldExec::ViewOf(nodes.get());
@@ -862,11 +893,41 @@ bool NewRpgDoQuestAction::LookOrder(NewRpgInfo::DoQuest& data)
         uint32 const need = candidates[*at].need;
         uint32 const entry = candidates[*at].entry;
         if (PickNeed(data, need) && SeekHeld(data, entry))
+        {
+            partyMates.clear();
             return true;
+        }
         std::erase_if(candidates, [need, entry](Candidate const& candidate)
                       { return candidate.need == need && candidate.entry == entry; });
     }
+    partyMates.clear();
     return false;
+}
+
+bool NewRpgDoQuestAction::StepToMate(NewRpgInfo::DoQuest& data)
+{
+    Planner::QuestOrderRun const& run = *data.order;
+    if (!run.order.party || !run.arrivedAt)
+        return false;
+    float const range = std::min(QUEST_SCAN_YARDS, sPlayerbotAIConfig.SightDistance);
+    std::vector<Planner::QuestFieldExec::Mate> const mates = PartyMates(bot, run.order, range);
+    float const reach = AwarenessRules::STRENGTH.helpYards;
+    float const x = bot->GetPositionX();
+    float const y = bot->GetPositionY();
+    if (!Planner::QuestFieldExec::StepsToMate(mates, x, y, reach))
+        return false;
+    std::optional<Planner::QuestFieldExec::NearestOf> const nearest = Planner::QuestFieldExec::NearestMate(mates, x, y);
+    Planner::QuestFieldExec::Mate const& mate = mates[nearest->index];
+    WorldPosition dest(bot->GetMapId(), mate.x, mate.y, mate.z);
+    // The walk's aim follows the mate only once it has moved off it by a step, so the walk is not begun anew each tick
+    bool const following =
+        data.walkDest != WorldPosition() && !data.walkToTarget &&
+        std::hypot(data.walkDest.GetPositionX() - mate.x, data.walkDest.GetPositionY() - mate.y) <= MATE_STEP_YARDS;
+    if (following)
+        dest = data.walkDest;
+    else
+        Trace(bot, "to_member", "party", nearest->yards, data.questId, {{"x", mate.x}, {"y", mate.y}});
+    return WalkOn(data, dest, bot->GetDistance(dest), false, 0, reach / 2.0f);
 }
 
 bool NewRpgDoQuestAction::PickNeed(NewRpgInfo::DoQuest& data, uint32 const need)
@@ -942,7 +1003,15 @@ bool NewRpgDoQuestAction::SeekTarget(NewRpgInfo::DoQuest& data, float maxYards, 
     // ones nearer than it, at most PICK_CANDIDATES, one class and no wait. When the pick takes none, Judge on each
     // keeps the left rows and the order's judgements, and the unasked one is taken
     std::shared_ptr<Planner::NodeTargets const> const nodes = data.order ? Planner::Nodes() : nullptr;  // QS25a: once
-    auto const valid = [this, &data, &nodes](Creature* creature) { return ValidTarget(data, creature, nodes.get()); };
+    // Groups-guilds WS16d-3: a party stop's look asks for a creature within helpYards of a mate (LookOrder's
+    // partyMates)
+    auto const valid = [this, &data, &nodes](Creature* creature)
+    {
+        return ValidTarget(data, creature, nodes.get()) &&
+               (partyMates.empty() ||
+                Planner::QuestFieldExec::NearMate(partyMates, creature->GetPositionX(), creature->GetPositionY(),
+                                                  AwarenessRules::STRENGTH.helpYards));
+    };
     std::vector<Creature*> asked;
     Creature* unasked = nullptr;
     auto const collect = [this, &asked, &unasked](Creature* creature)
@@ -1221,11 +1290,13 @@ Planner::TargetJudgement NewRpgDoQuestAction::Judge(NewRpgInfo::DoQuest& data, C
     }
     if (answer.reason == AwarenessRules::TargetReason::Unknown)
         return Planner::TargetJudgement::Unknown;
-    // WS16d-1: the fight's strength at the bot's level, the lowest of which a danger end remembers at the node
     if (data.order)
     {
-        Planner::QuestFieldExec::NoteJudged(*data.order, Planner::TargetJudgement::Left, getMSTime(), answer.weight,
-                                            bot->GetLevel());
+        Planner::QuestFieldExec::NoteJudged(*data.order, Planner::TargetJudgement::Left, getMSTime());
+        // Groups-guilds WS16d-3 (WS.40, PLAN 3.10 point 1): the danger entry is written at the judgement, the order's
+        // lowest fight left at the bot's level, before the camp trigger's ask below reads the bot's memory
+        if (Planner::QuestFieldExec::NoteLeft(*data.order, answer.weight, bot->GetLevel()))
+            Planner::NoteDangerJudged(botAI, data.order->order, data.order->left);
         // Groups and guilds WS16d-2, the camp trigger's cause left (WS.41), at every judgement (not only its row): a
         // partner within reach makes the camp a party's
         CampTrigger(botAI, bot, creature, QuestGroupBoard::Trigger::Left, campLookMs);

@@ -921,7 +921,8 @@ void DangerMemory()
 }
 
 // Groups-guilds WS16d-1 (WS.40): a danger entry's life on the bot. An order keeps the lowest fight left and the
-// strongest begun alone (NoteJudged, NoteTaken); its danger end writes the entry (NoteDanger), which leaves the node
+// strongest begun alone (NoteLeft, NoteTaken); WS16d-3: the judgement that lowers it writes the entry (NoteDanger,
+// before any end; an equal or stronger fight writes nothing), which leaves the node at its danger end
 // unshut (RememberOrder) and reaches the memory at any log (RememberedNodes); a held plan older than the entry does not
 // give an order there (HeldPlanMemory); a fight held alone at least as strong (ClearHeld), a level-up or the block time
 // (LapseDanger) clear it, and a release forgets it
@@ -936,20 +937,33 @@ void DangerEntries()
     QuestOrder const b = OrderAt(5, 0, Word::Field, {{2, 0, 3}});
     QuestOrderRun run;
     run.order = a;
-    X::NoteJudged(run, TargetJudgement::Left, 100, 3000, 10);
-    X::NoteJudged(run, TargetJudgement::Left, 200, 2000, 10);
-    X::NoteJudged(run, TargetJudgement::Left, 300, 2500, 10);
-    X::NoteJudged(run, TargetJudgement::Take, 400, 1000, 10);
-    X::NoteJudged(run, TargetJudgement::Left, 450);  // no strength given: counted, no entry
-    bool const lowest = run.left == DangerNode{a.node, 2000, 10} && run.refused == 4;
-    X::NoteJudged(run, TargetJudgement::Left, 500, 2600, 11);
-    bool const newestLevel = run.left == DangerNode{a.node, 2600, 11};
+    // The judgement's writes as Judge makes them (Planner::NoteDangerJudged): NoteDanger only when NoteLeft changed
+    BotGoals judged;
+    std::uint32_t writes = 0;
+    auto const judge = [&](std::uint32_t strength, std::uint8_t level, std::uint32_t at)
+    {
+        if (X::NoteLeft(run, strength, level) && NoteDanger(judged, run.left, at))
+            ++writes;
+    };
+    judge(3000, 10, 100);
+    bool const atOnce = HasDanger(judged, a.node) && writes == 1 && judged.danger.front().entry.strength == 3000;
+    judge(2000, 10, 200);
+    judge(2500, 10, 300);
+    judge(2000, 10, 350);
+    judge(0, 10, 450);  // no strength given: no entry
+    bool const lowest = run.left == DangerNode{a.node, 2000, 10} && writes == 2 && judged.danger.size() == 1 &&
+                        judged.danger.front().entry == run.left;
+    judge(2600, 11, 500);
+    bool const newestLevel = run.left == DangerNode{a.node, 2600, 11} && writes == 3 &&
+                             judged.danger.front().entry == run.left && judged.danger.front().sinceMs == 500;
+    Check(atOnce, "danger: the first fight left on an order writes the node's entry at the judgement, before any end");
     X::NoteTaken(run, 1500, 10);
     X::NoteTaken(run, 1800, 10);
     X::NoteTaken(run, 1200, 10);
     X::NoteTaken(run, 0, 10);
     Check(lowest && newestLevel && run.taken == DangerNode{a.node, 1800, 10},
-          "danger: an order keeps the lowest fight left and the strongest begun alone, at the newest level");
+          "danger: an order keeps the lowest fight left (written only when it changes) and the strongest begun alone, "
+          "at the newest level");
 
     constexpr std::uint32_t AT = 5000;
     BotGoals goals;
@@ -1414,6 +1428,22 @@ void RouteSwitch()
               "follows its end; a route with no order replaces it; a held order's dry end remembers its node, and its "
               "own place later in the route is passed over at any end; no order running, nothing is held (mutant: "
               "ResumeRoute without the held order)");
+
+        // Groups-guilds WS16d-3 (WS.40): a held order whose node got the bot's danger entry while it ran is not
+        // given again after the interlude, the new route's first order follows; marked for the party it goes on
+        BotGoals markedHeld = running({a, b});
+        TakePlan(markedHeld, RouteOf({c, a2}), 2000);
+        NoteDanger(markedHeld, {a.node, 2000, 10}, 2500);
+        bool const leftAfter = sameAs(NextOrder(markedHeld, anyOpen, none), c);
+        QuestOrder partyA = a;
+        partyA.party = true;
+        BotGoals party = running({partyA, b});
+        TakePlan(party, RouteOf({c, a2}), 2000);
+        NoteDanger(party, {a.node, 2000, 10}, 2500);
+        bool const partyResumes = sameAs(NextOrder(party, anyOpen, none), partyA);
+        Check(leftAfter && partyResumes,
+              "hold: a held order at a node the bot's danger entry marks is not given again after an interlude; "
+              "one marked for the party is (mutant: the resume without the danger check)");
 
         // Questing-3 QT13: one plan taken writes at most one goal row, and it names the slot's goal. The route's row
         // for a replaced order is due only where the plan's switch left the route goal in the slot; a kept order

@@ -140,6 +140,15 @@ uint64 InputsKey(Planner::Snapshot const& snapshot, Planner::Goals::Situation co
     mix(situation.remembered.dry.size());
     mix(situation.remembered.shut.size());
     mix(situation.remembered.emptied.size());
+    // Groups-guilds WS16d-3: a member's new danger entry marks the plan old, so the group's next plan weighs it (the
+    // stop the member alone does not hold becomes a party stop)
+    for (Planner::DangerNode const& entry : situation.remembered.danger)
+    {
+        mix(entry.node);
+        mix(entry.strength);
+        mix(entry.level);
+    }
+    mix(situation.remembered.danger.size());
     mix(situation.fieldOrderNode);
     mix(situation.sickSafePlace ? 1 : 0);
     return key;

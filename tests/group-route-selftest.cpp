@@ -37,6 +37,7 @@
 #include <memory>
 #include <optional>
 #include <random>
+#include <span>
 #include <string>
 #include <utility>
 #include <vector>
@@ -48,6 +49,7 @@
 #include "PlannerIndexes.h"
 #include "PlannerRouteCost.h"
 #include "QuestFields.h"
+#include "QuestGroupRules.h"
 #include "QuestRoute.h"
 #include "QuestTakeFixture.h"
 #include "RouteRules.h"
@@ -354,11 +356,19 @@ bool Covers(GroupRoute::Plan const& plan, std::string& why)
             return false;
         }
         for (std::size_t s = 0; s < member.route.orders.size(); ++s)
+        {
             if (member.route.orders[s].node != plan.route.orders[s].node)
             {
                 why = "a projected stop is at another node";
                 return false;
             }
+            // WS16d-3: the member's order carries its stop's party mark to the executor
+            if (member.route.orders[s].party != static_cast<bool>(member.route.party[s]))
+            {
+                why = "a member's order does not carry its stop's party mark";
+                return false;
+            }
+        }
         for (std::size_t f = 0; f < member.farShares.size(); ++f)
             if (member.farShares[f].orders.size() != plan.route.farRoutes[f].orders.size())
             {
@@ -707,6 +717,144 @@ void DangerMemory()
               !EliteQuest::HoldsStrength(pairParty, above.strength, LEVEL + 5) &&
               !EliteQuest::HoldsStrength(EliteQuest::Party{}, 1, LEVEL),
           "danger: an entry is read at the side's level; an empty side holds nothing");
+}
+
+// Groups-guilds WS16d-3 (WS.41, WS.42): the partner's answer at a camp, through the ask's own chain (QuestGroupBoard's
+// evaluation job, BuildMembers): each bot's own route as a group of one without its group size, the pair's shared
+// plan without route moves, each with the weights its situation gives; then the one rule (QuestGroupRules::Join)
+GroupRoute::Plan Evaluate(World const& world, std::vector<Bot> const& bots, bool alone)
+{
+    std::size_t const count = bots.size();
+    std::vector<Snapshot> snapshots;
+    std::vector<RouteContext> contexts;
+    std::vector<Goals::Situation> situations;
+    std::vector<GroupRoute::Member> members;
+    snapshots.reserve(count);
+    contexts.reserve(count);
+    situations.reserve(count);
+    for (Bot const& bot : bots)
+    {
+        snapshots.push_back(bot.snapshot);
+        situations.push_back(bot.situation);
+        situations.back().route = nullptr;
+        if (alone)
+            snapshots.back().groupSize = 0;
+        else
+            situations.back().routeMoves = false;
+        contexts.push_back(bot.context);
+        contexts.back().weights = Goals::RouteWeightsFor(Goals::Prepare(snapshots.back(), situations.back()));
+    }
+    for (std::size_t i = 0; i < count; ++i)
+        members.push_back({&snapshots[i], &contexts[i], &situations[i],
+                           GroupRoute::MemberSearch(world.graph, snapshots[i].route, {}, count)});
+    return GroupRoute::Build(world.graph, *world.targets, members);
+}
+
+struct CampAnswer
+{
+    QuestGroupRules::Answer answer{QuestGroupRules::Answer::Gain};
+    QuestGroupRules::Member newcomer;
+    bool aloneWorks{true};  // the newcomer's own route works the camp
+    bool sharedWorks{false};
+    std::uint32_t party{0};  // the shared plan's party marks at the camp
+    std::string orders;      // the shared route, then the newcomer's own
+};
+
+// The pair's last bot asks the first, as Ask and the evaluation job do (the members' own figures read as the second
+// pass reads them: the gain is answered first either way)
+CampAnswer AskAtCamp(World const& world, std::vector<Bot> const& pair, std::uint32_t camp)
+{
+    CampAnswer ask;
+    GroupRoute::Plan const shared = Evaluate(world, pair, false);
+    if (shared.members.size() != pair.size())
+        return ask;
+    std::vector<QuestGroupRules::Member> members(pair.size());
+    for (std::size_t i = 0; i < pair.size(); ++i)
+    {
+        GroupRoute::Plan const own = Evaluate(world, {pair[i]}, true);
+        members[i].level = pair[i].snapshot.level;
+        members[i].shared = {shared.members[i].route.worth, shared.members[i].route.minutes};
+        if (own.members.size() == 1)
+            members[i].alone = {own.members[0].route.worth, own.members[0].route.minutes};
+        if (i + 1 == pair.size())
+        {
+            ask.aloneWorks = Works(own.route, camp);
+            ask.orders = OrdersText(shared.route) + " / alone " + OrdersText(own.route);
+        }
+    }
+    ask.newcomer = members.back();
+    ask.answer = QuestGroupRules::Join(members.back(), false,
+                                       std::span<QuestGroupRules::Member const>(members.data(), members.size() - 1),
+                                       QuestGroupRules::Tuning{});
+    ask.sharedWorks = Works(shared.route, camp);
+    ask.party = PartyAt(shared, camp);
+    return ask;
+}
+
+std::string FiguresText(CampAnswer const& ask)
+{
+    return "alone " + std::to_string(ask.newcomer.alone.Rate()) + ", shared " +
+           std::to_string(ask.newcomer.shared.Rate()) + ", answer " + std::to_string(static_cast<int>(ask.answer)) +
+           "; " + ask.orders;
+}
+
+// Two bots whose only work of weight is a camp each holds a danger entry for (the entry the live bots of pack-camp
+// wrote at their judgement), and a light quest far off: the newcomer's own route leaves the camp, the pair's works it
+// as a party stop of both, and the answer is a join. The same pair with a quest ready to hand in beside its start (the
+// live fixture's quest 85, taken at a giver there): most of both figures is that hand-in, so the shared route gains
+// under one step and the newcomer is refused for gain
+void CampAsk()
+{
+    constexpr std::uint8_t LEVEL = 10;
+    constexpr std::uint32_t CAMP = 3;
+    constexpr std::uint32_t FAR_QUEST = FIRST_QUEST + 1;
+    constexpr std::uint32_t READY_QUEST = FIRST_QUEST + 2;
+    World world;
+    world.Node(1, 0.0f);     // the bots' start, at the camp's edge
+    world.Node(2, 40.0f);    // the giver beside it, ender of the ready quest
+    world.Node(3, 120.0f);   // the camp
+    world.Node(4, 600.0f);   // the camp quest's ender
+    world.Node(5, -900.0f);  // the light quest far off
+    world.Link(1, 2);
+    world.Link(2, 3);
+    world.Link(3, 4);
+    world.Link(1, 5);
+    world.Spawn(CAMP, FIRST_CREATURE, 8);
+    world.Spawn(5, FIRST_CREATURE + 1, 4);
+    world.Npc(4, FIRST_NPC);
+    world.Npc(2, FIRST_NPC + 1);
+    world.Npc(5, FIRST_NPC + 2);
+    world.Quest(FIRST_QUEST, 2, {{FIRST_CREATURE, 6}}, FIRST_NPC, FIRST_NPC);
+    world.Quest(FAR_QUEST, 1, {{FIRST_CREATURE + 1, 3}}, FIRST_NPC + 2, FIRST_NPC + 2);
+    world.Quest(READY_QUEST, 4, {{FIRST_CREATURE + 3, 1}}, FIRST_NPC + 1, FIRST_NPC + 1);
+    Check(world.Plant(), "camp ask: the graph plants");
+
+    std::array<EliteQuest::Fighter, 1> const one{EliteQuest::Fighter{0, 100, LEVEL}};
+    DangerNode const left{CAMP, EliteQuest::FightStrength(one).Ours() + 1, LEVEL};  // above one, below the pair
+    auto const bot = [&world, &left](std::uint64_t guid, bool ready)
+    {
+        std::vector<QuestSlot> log = {Slot(FIRST_QUEST), Slot(FAR_QUEST)};
+        if (ready)
+        {
+            log.push_back(Slot(READY_QUEST, 1));
+            log.back().state = QuestPlan::SLOT_COMPLETE;
+        }
+        Bot made = MakeBot(world, guid, LEVEL, 1, std::move(log));
+        made.situation.remembered.danger = {left};
+        return made;
+    };
+
+    CampAnswer const camp = AskAtCamp(world, {bot(11, false), bot(12, false)}, CAMP);
+    std::printf("camp ask, camp only: %s\n", FiguresText(camp).c_str());
+    Check(!camp.aloneWorks && camp.sharedWorks && camp.party == 3u && camp.answer == QuestGroupRules::Answer::Join,
+          "camp ask: two bots too weak alone for their camp join; the pair works it as a party stop (" +
+              FiguresText(camp) + ")");
+
+    CampAnswer const handIn = AskAtCamp(world, {bot(11, true), bot(12, true)}, CAMP);
+    std::printf("camp ask, ready hand-in: %s\n", FiguresText(handIn).c_str());
+    Check(handIn.answer == QuestGroupRules::Answer::Gain,
+          "camp ask: with a quest ready to hand in beside the start the newcomer is refused for gain (" +
+              FiguresText(handIn) + ")");
 }
 
 // The first walk is the slowest member's: a member at half the speed doubles it. A group walks without hearthstones
@@ -1125,6 +1273,7 @@ int main(int argc, char** argv)
     ShareTakes();
     EliteQuests();
     DangerMemory();
+    CampAsk();
     GeneratedWorlds(seed);
     std::printf("group-route: %d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;

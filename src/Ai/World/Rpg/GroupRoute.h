@@ -227,10 +227,15 @@ inline void MarkParty(QuestIndex const& index, std::span<QuestOrder const> order
         std::vector<bool>& party = routes[m].party;
         party.assign(orders.size(), false);
         for (std::size_t s = 0; s < orders.size() && !danger.empty(); ++s)
+        {
             party[s] = orders[s].node && NodeRoute::Unheld(danger, alone[m], orders[s].node) &&
                        std::any_of(orders[s].expected.begin(), orders[s].expected.end(),
                                    [&index, team](QuestOrderNeed const& need)
                                    { return NodeRoute::FightWork(KindAt(index, need, team)); });
+            // WS16d-3: the member's own order carries the mark to its executor (QuestOrder::party)
+            if (s < routes[m].orders.size())
+                routes[m].orders[s].party = party[s];
+        }
     }
 }
 

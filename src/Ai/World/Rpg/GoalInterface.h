@@ -647,7 +647,7 @@ struct EmptySeen
 
 constexpr std::size_t MAX_EMPTIED = 8;
 
-// Groups-guilds WS16d-1 (WS.40): a node where awareness's danger ended an order, with the fight it left there and the
+// Groups-guilds WS16d-1 (WS.40): a node where awareness left a fight while an order worked it, with that fight and the
 // time it was written (NoteDanger). Times as a block's; bounded as the nodes seen empty
 struct DangerSeen
 {
@@ -943,7 +943,10 @@ inline void RefreshRoute(RouteGoal& goal, Goals::RoutePlan const* fresh, OrderAt
     bool const same =
         goal.running && fresh && !fresh->orders.empty() && SameOrder(fresh->orders.front(), *goal.running);
     if (same)
+    {
         goal.running->expected = fresh->orders.front().expected;
+        goal.running->party = fresh->orders.front().party;  // groups-guilds WS16d-3: the executor's copy follows too
+    }
     goal.next = same ? 1 : 0;
     goal.replaced =
         goal.running.has_value() && !same && (at.Breaks() || provisional || !QuestInRoute(fresh, *goal.running));
@@ -1243,10 +1246,11 @@ inline bool HasDanger(BotGoals const& goals, std::uint32_t node)
                                [node](DangerSeen const& seen) { return seen.entry.node == node; });
 }
 
-// Groups-guilds WS16d-1 (WS.40): awareness's danger ended an order at `entry.node`, where the lowest fight it left
-// was `entry.strength` judged at `entry.level` (QuestOrderRun::left). The node's entry is this one, written now: the
-// newest judgement replaces an older one. Of more than MAX_DANGER nodes the oldest goes. No change of the log lifts
-// it: the place is as dangerous for any log (the coordinator's default, D4b). True: written
+// Groups-guilds WS16d-1 (WS.40): awareness left a fight while an order worked `entry.node`; the order's lowest fight
+// left is `entry.strength` judged at `entry.level` (QuestOrderRun::left), written at the judgement (WS16d-3,
+// Planner::NoteDangerJudged). The node's entry is this one, written now: the newest judgement replaces an older one. Of
+// more than MAX_DANGER nodes the oldest goes. No change of the log lifts it: the place is as dangerous for any log (the
+// coordinator's default, D4b). True: written
 inline bool NoteDanger(BotGoals& goals, DangerNode const& entry, std::uint32_t nowMs)
 {
     if (!entry.node || !entry.strength)
@@ -1610,6 +1614,14 @@ inline RouteNext NextOrder(BotGoals& goals, std::function<bool(QuestOrderNeed co
     if (goals.route.running)
     {
         ResumeRoute(goals.route);
+        // Groups-guilds WS16d-3 (WS.40): a kept order at a node where the bot's danger memory holds an entry, not
+        // marked for the party, is not given again: the interlude ended its stay where it left a fight, as the order's
+        // danger end would, and the held route's next order follows (a route lists the node only for a side that holds)
+        if (goals.route.running && !goals.route.running->party && HasDanger(goals, goals.route.running->node))
+        {
+            goals.route.running.reset();
+            goals.route.held = false;
+        }
         if (goals.route.running)  // questing-4 QU34: a kept order an interlude took the bot from
             return {RouteStep::Order, &*goals.route.running};
     }

@@ -177,6 +177,17 @@ struct QuestOrder
     // ordered there and the spawns of the kinds the stop needs (NodeRoute::Offer)
     std::uint32_t crowdBots{0};
     std::uint32_t spawns{0};
+    // Groups-guilds WS16d-3 (WS.42): a group member's stop whose fight needs the shared plan lists only for the party
+    // (GroupRoute::MemberRoute::party): the member works it together (QuestFieldExec::KeepByMates, StepsToMate)
+    bool party{false};
+};
+
+// Groups-guilds WS16d-3: another member present at a party stop, where it stands (QuestFieldExec::KeepByMates)
+struct PartyMate
+{
+    float x{0.0f};
+    float y{0.0f};
+    float z{0.0f};
 };
 
 // Whether a refreshed route's order is the running one: the same word and the same place, which is the node when
@@ -340,9 +351,9 @@ struct QuestOrderRun
     // Questing-4 QU55: the test constraint quickorder at the order's start (QuestFieldExec::QuickMs)
     bool quick{false};
     // Groups-guilds WS16d-1 (WS.40): the lowest fight strength awareness left on the order, at the order's node and
-    // the level judged at (QuestFieldExec::NoteJudged; strength 0: none), which a danger end remembers
-    // (GoalApply::NoteDanger); and the strongest fight the bot began alone (QuestFieldExec::NoteTaken), which a
-    // credit at the place makes a fight held there (GoalApply::ClearHeld)
+    // the level judged at (QuestFieldExec::NoteLeft; strength 0: none), the node's danger entry from that judgement on
+    // (WS16d-3: Planner::NoteDangerJudged, GoalApply::NoteDanger); and the strongest fight the bot began alone
+    // (QuestFieldExec::NoteTaken), which a credit at the place makes a fight held there (GoalApply::ClearHeld)
     DangerNode left;
     DangerNode taken;
 };
