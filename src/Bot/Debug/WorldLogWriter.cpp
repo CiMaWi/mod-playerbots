@@ -350,6 +350,36 @@ private:
     bool _namesChanged = false;
 };
 
+// Writer thread: a whole file under `<path>.part`, renamed to its name when complete, so a reader never meets half a
+// file; a failure is logged and leaves no file
+void WriteWholeFile(std::string const& path, std::function<bool(std::ostream&)> const& write)
+{
+    std::filesystem::path const target(path);
+    std::filesystem::path part = target;
+    part += ".part";
+    std::error_code error;
+    std::filesystem::create_directories(target.parent_path(), error);
+    bool written = false;
+    {
+        std::ofstream out(part, std::ios::out | std::ios::trunc | std::ios::binary);
+        written = out && write(out);
+        out.close();
+        written = written && !out.fail();
+    }
+    if (written)
+    {
+        std::filesystem::rename(part, target, error);
+        written = !error;
+    }
+    if (written)
+    {
+        LOG_INFO("playerbots", "[WorldLog] wrote {}", path);
+        return;
+    }
+    std::filesystem::remove(part, error);
+    LOG_ERROR("playerbots", "[WorldLog] cannot write {}", path);
+}
+
 }  // namespace
 
 // A travelling bot's death counts on its trip and leg at the death itself (WT10e-2c round 3): counted at the engine
@@ -620,6 +650,22 @@ std::vector<std::string> WorldLogWriter::WorldLogStatus()
     return lines;
 }
 
+bool WorldLogWriter::EnqueueFile(std::string path, std::function<bool(std::ostream&)> write)
+{
+    if (path.empty() || !write)
+        return false;
+
+    {
+        std::lock_guard<std::mutex> guard(_mutex);
+        if (_stop || !_writerRunning)
+            return false;
+
+        _files.push_back(FileJob{std::move(path), std::move(write)});
+    }
+    _wake.notify_all();
+    return true;
+}
+
 void WorldLogWriter::StartWriter()
 {
     _started = true;
@@ -654,18 +700,27 @@ void WorldLogWriter::WriterLoop(std::string dir)
         segments.Write(stream, startMs, {});
 
     std::vector<Chunk> batch;
+    std::vector<FileJob> files;
     bool stop = false;
     while (!stop)
     {
         {
             std::unique_lock<std::mutex> guard(_mutex);
-            _wake.wait_for(guard, std::chrono::milliseconds(WorldLogFormat::WRITER_WAKE_MS), [this] { return _stop; });
+            _wake.wait_for(guard, std::chrono::milliseconds(WorldLogFormat::WRITER_WAKE_MS),
+                           [this] { return _stop || !_files.empty(); });
             batch.swap(_queue);
+            files.swap(_files);
             for (Chunk const& chunk : batch)
                 _account.Taken(chunk.stream, chunk.rows);
 
             stop = _stop;
         }
+
+        // A whole file is written before the rows' empty wake and at the stop: none queued stays unwritten (EnqueueFile
+        // refuses once _stop is set)
+        for (FileJob const& job : files)
+            WriteWholeFile(job.path, job.write);
+        files.clear();
 
         if (batch.empty())
             continue;

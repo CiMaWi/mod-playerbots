@@ -1421,6 +1421,13 @@
                 "src/Bot"
             ],
             "success": "\\d+ passed, 0 failed"
+        },
+        {
+            "file": "scene-format-selftest.cpp",
+            "includes": [
+                "src/Bot/Debug"
+            ],
+            "success": "scene-format: \\d+ passed, 0 failed"
         }
     ]
 }

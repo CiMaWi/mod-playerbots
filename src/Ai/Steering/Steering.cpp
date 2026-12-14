@@ -1799,6 +1799,11 @@ std::string Sources(PlayerbotAI const* botAI)
     return Active(botAI) ? SourceWords(botAI->steering->list).substr(1) : std::string();
 }
 
+char const* LayerState(PlayerbotAI const* botAI)
+{
+    return Active(botAI) ? StateWord(botAI->steering->last.report.state) : nullptr;
+}
+
 bool Walks(PlayerbotAI const* botAI)
 {
     return botAI && botAI->steering && SteeringRules::Holds(botAI->steering->list, SourceValue(Source::Walk));

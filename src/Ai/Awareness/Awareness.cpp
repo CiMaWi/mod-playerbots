@@ -547,21 +547,20 @@ void FillSelf(PlayerbotAI* botAI, Player* bot, AwarenessRules::Self& self)
     self.role = RoleOf(bot);
     self.healthPct = bot->GetHealthPct();
     self.powerPct = bot->GetPowerPct(bot->getPowerType());
-    self.avgItemLevel = static_cast<float>(botAI->GetEquipGearScore(bot));
+    // A player (botAI null, the scene's AT3b) keeps the item level and worth defaults
+    self.avgItemLevel = botAI ? static_cast<float>(botAI->GetEquipGearScore(bot)) : 0.0f;
     self.speed = bot->GetSpeed(MOVE_RUN);  // AT1b: a bot runs to its target, mounted or not
     Unit* victim = bot->GetVictim();
     self.fightsGuid = victim ? victim->GetGUID().GetRawValue() : 0;
-    self.worth = botAI->awareness ? AwarenessRules::WorthOf(botAI->awareness->worth) : AwarenessRules::WORTH_START;
-    FillSide(bot, botAI->awareness.get(), self.petShare, self.petPct);
+    Store const* const own = botAI ? botAI->awareness.get() : nullptr;
+    self.worth = own ? AwarenessRules::WorthOf(own->worth) : AwarenessRules::WORTH_START;
+    FillSide(bot, own, self.petShare, self.petPct);
 }
 
-void Fill(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t nowMs,
-          std::vector<std::uint32_t>* dead = nullptr)
+// The picture itself, what Fill and the scene's Snapshot share: the self, the one grid visit, the links and the line
+// of sight of the kept units
+void Build(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t nowMs, std::vector<std::uint32_t>* dead)
 {
-    PerfMonitorOperation* pmo =
-        PerfMonitor::IsEnabled() ? sPerfMonitor.start(PERF_MON_VALUE, "surroundings", nullptr) : nullptr;
-    auto const started = std::chrono::steady_clock::now();
-
     Picture& picture = store.picture;
     picture = Picture{};
     store.deadSkipped = 0;
@@ -577,6 +576,17 @@ void Fill(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t nowMs,
     }
     picture.builtMs = nowMs;
     store.built = true;
+}
+
+void Fill(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t nowMs,
+          std::vector<std::uint32_t>* dead = nullptr)
+{
+    PerfMonitorOperation* pmo =
+        PerfMonitor::IsEnabled() ? sPerfMonitor.start(PERF_MON_VALUE, "surroundings", nullptr) : nullptr;
+    auto const started = std::chrono::steady_clock::now();
+
+    Build(botAI, bot, store, nowMs, dead);
+    Picture const& picture = store.picture;
 
     bool full = false;
     for (std::uint16_t const left : picture.leftOut)
@@ -1169,6 +1179,17 @@ constexpr float SAFE_RADIUS_MAX = 6.0f * AwarenessRules::RING_STEP_YARDS;
 }  // namespace
 
 Picture const& Look(PlayerbotAI* botAI) { return Read(botAI, false); }
+
+void Snapshot(PlayerbotAI* botAI, Player* subject, Store& into)
+{
+    if (!subject || !subject->IsInWorld())
+    {
+        into.picture = Picture{};
+        into.built = false;
+        return;
+    }
+    Build(botAI, subject, into, getMSTime(), nullptr);
+}
 
 AwarenessRules::PointAnswer JudgePoint(PlayerbotAI* botAI, Position const& position)
 {

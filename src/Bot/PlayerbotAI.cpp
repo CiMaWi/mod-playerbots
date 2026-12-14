@@ -108,6 +108,7 @@
 #include "RandomPlayerbotMgr.h"
 #include "ReactionEngine.h"
 #include "SayAction.h"
+#include "Scene.h"
 #include "ScriptMgr.h"
 #include "ServerFacade.h"
 #include "SharedDefines.h"
@@ -439,6 +440,9 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
     // so a fight that rises and falls between two AI ticks still ends it
     if (awareness && (awareness->fleeing || AwarenessRules::RecoveryLive(awareness->recovery)))
         Awareness::OnFlightTick(this);
+    // The scene's frame of a watched bot (Scene.h, awareness-3 AT3a): one relaxed load while no bot is watched
+    if (Scene::Any())
+        Scene::Sample(this, bot);
     // The work mask's first load (CS5 design 6.2): zero skips the order, the constraints and the visit watch; each
     // step re-tests its bit on a fresh load (an applied order can start constraints, a visit or an aboard placement)
     uint32 const early = GetWork();

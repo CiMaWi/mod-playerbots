@@ -302,6 +302,12 @@ struct Store
 // What is around the bot now, both sides; rebuilt first when it is older than its age (AwarenessRules::IsFresh)
 AwarenessRules::Picture const& Look(PlayerbotAI* botAI);
 
+// The scene's picture (awareness-3 AT3a, PLAN §3.6): a fresh fill of what is around `subject` into `into` (its
+// picture), through the same visit, reach, band and sight as Look, but never the subject's own store, its age or its
+// counters, so a watched bot knows nothing more than an unwatched one. botAI may be null (a player, AT3b): the self's
+// item level and worth keep their defaults. On the subject's map thread; an empty picture outside the world
+void Snapshot(PlayerbotAI* botAI, Player* subject, Store& into);
+
 // Who would join if the bot attacked this creature of its picture: the neighbours the engine would call when the
 // target enters the fight (AwarenessRules::WouldAssistByPlace, then the engine's CanAssistTo and the target's line
 // of sight to each). Slots of the picture; empty when the target is not a creature in it. No grid visit
