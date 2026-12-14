@@ -3621,6 +3621,22 @@ int main()
         other.slot.Set(GoalOf(Goals::GoalKind::BuyBag, 4498, Source::Planner));
         NoteInterludeEnd(other, Goals::GoalKind::BuyBag, Outcome::Stuck, LATE);
         Check(RetryWaits(other, Goals::GoalKind::BuyBag, 0x100u), "the wait holds across the clock's wrap");
+        // Planner PN10 (cause B1, today's behaviour, not a rule): a repair errand abandoned on its trip's third death
+        // (GoToRules: trip_deaths is Abandoned) stamps its kind, so every errand waits out the retry time, the other
+        // repairer's too, while a quest may start; the miss is the camp repairer's alone
+        BotGoals camp;
+        Active campRepair = GoalOf(Goals::GoalKind::Errand, 1669, Source::Planner);
+        campRepair.reason = "repair";
+        Active townRepair = GoalOf(Goals::GoalKind::Errand, 1668, Source::Planner);
+        townRepair.reason = "repair";
+        camp.slot.Set(campRepair);
+        NoteInterludeEnd(camp, Goals::GoalKind::Errand, Outcome::Abandoned, NOW, true, 19);
+        Check(RetryWaits(camp, Goals::GoalKind::Errand, NOW + 1) &&
+                  RetryWaits(camp, Goals::GoalKind::Errand, NOW + RETRY - 1) &&
+                  !RetryWaits(camp, Goals::GoalKind::Quest, NOW + 1) &&
+                  MissedWaits(camp, campRepair, 19, NOW + 1, 1000) && !MissedWaits(camp, townRepair, 19, NOW + 1, 1000),
+              "PN10: an errand abandoned on deaths holds every errand for the retry time, the other repairer's too, "
+              "while a quest may start; the miss is the camp repairer's alone");
         // NQL4a (goal-train60-A): the plan taken during a trip ranked the trip first; at the trip's end the service
         // moves the state version on, so that plan is no longer fresh and the idle step waits for the end's own plan.
         // A quest order's end keeps the plan it runs on

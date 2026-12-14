@@ -779,6 +779,28 @@ inline void Errands(std::vector<Check>& checks)
         none.bags.vendor.walkMinutes < 0.0f && none.bags.repairer.walkMinutes < 0.0f &&
             !Has(noneRanked, GoalKind::Errand),
         Summary(noneRanked));
+    // Planner PN10 (cause A, today's behaviour, not a rule): Flandy's two repairers by straight yards from its start,
+    // the camp's (1669, 911 yd) and the town's (1668, 916 yd): the nearer is the goal's whatever stands around it
+    // (VendorSeen holds no danger; `safe` is a sick bot's only); once the trip's third death refuses the camp's place
+    // (NQ20), the town's is the goal's
+    auto const repairsAt = [](Ranked const& ranked, std::uint32_t target)
+    {
+        return std::any_of(
+            ranked.options.begin(), ranked.options.end(), [target](Option const& option)
+            { return option.kind == GoalKind::Errand && option.target == target && option.reason == "repair"; });
+    };
+    Situation camp = Base();
+    FillErrandInputs(camp, {{1669, 911.2f, true}, {1668, 915.9f, true}}, {}, RUN_YARDS_PER_SECOND, 4);
+    Ranked const campRanked = Rank(worn, camp);
+    Situation campRefused = Base();
+    FillErrandInputs(campRefused, {{1669, 911.2f, true, false, true}, {1668, 915.9f, true}}, {}, RUN_YARDS_PER_SECOND,
+                     4);
+    Ranked const townRanked = Rank(worn, campRefused);
+    Add(checks,
+        "PN10: worn gear goes to the nearest repairer, a camp's 5 yd nearer than a town's; the camp refused, the "
+        "town's",
+        repairsAt(campRanked, 1669) && !repairsAt(campRanked, 1668) && repairsAt(townRanked, 1668),
+        Summary(campRanked) + " | " + Summary(townRanked));
 }
 
 inline void Careful(std::vector<Check>& checks)
