@@ -156,10 +156,12 @@ struct OfferAsk
 };
 
 // Questing-4 QU23a (QU.37, PLAN 3.7 rule 5): the bot's share of a field's supply by the other bots ordered to its
-// node per spawn of the kinds the stop needs there, from QU40's credits per bot minute: 1 up to a quarter bot per
-// spawn, 0.6 at a half, 0.5 at one, 0.45 from two, linear between. No bots or no spawns: the whole supply
-constexpr std::array<std::pair<float, float>, 4> CROWD_SHARE = {
-    {{0.25f, 1.0f}, {0.5f, 0.6f}, {1.0f, 0.5f}, {2.0f, 0.45f}}};
+// node per spawn of the kinds the stop needs there: 1 up to a quarter bot per spawn, 0.6 at a half and 0.5 at one
+// (QU40's credits per bot minute), 0.17 at one and a half and 0.12 from two, linear between. The last two are the
+// night of 2026-12-12 at levels 6-10: credits per order hour at 1-2 and at 2 or more other bots per spawn over those
+// under 0.5. No bots or no spawns: the whole supply
+constexpr std::array<std::pair<float, float>, 5> CROWD_SHARE = {
+    {{0.25f, 1.0f}, {0.5f, 0.6f}, {1.0f, 0.5f}, {1.5f, 0.17f}, {2.0f, 0.12f}}};
 
 inline float CrowdShare(std::uint32_t bots, std::uint32_t spawns)
 {
