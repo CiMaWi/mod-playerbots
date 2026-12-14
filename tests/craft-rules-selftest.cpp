@@ -57,7 +57,6 @@ RecipeView Smelt()
 {
     RecipeView recipe;
     recipe.spell = SMELT_COPPER;
-    recipe.skillNeeded = 1;
     recipe.product = COPPER_BAR;
     recipe.productCount = 1;
     recipe.focus = Focus::FORGE;
@@ -69,7 +68,6 @@ RecipeView Bracers()
 {
     RecipeView recipe;
     recipe.spell = BRACERS_SPELL;
-    recipe.skillNeeded = 1;
     recipe.product = COPPER_BRACERS;
     recipe.productCount = 1;
     recipe.focus = Focus::ANVIL;
@@ -83,7 +81,6 @@ BagState Bags()
 {
     BagState bags;
     bags.capacity = BAG_SLOTS;
-    bags.skill = 1;
     bags.maxStack[COPPER_ORE] = ORE_STACK;
     bags.maxStack[COPPER_BAR] = ORE_STACK;
     bags.items[COPPER_ORE] = 10;
@@ -99,10 +96,6 @@ void CheckCauses()
     Check(Check(Smelt(), bags) == Verdict::Castable, "a smelt at a forge with ore is castable");
     Check(VerdictWord(Verdict::NoStation) == "no_station" && VerdictWord(Verdict::BagsFull) == "bags_full",
           "the cause words are the decision reasons");
-
-    BagState noSkill = bags;
-    noSkill.skill = 0;
-    Check(Check(Smelt(), noSkill) == Verdict::NoSkill, "skill below the recipe's orange value");
 
     BagState noOre = bags;
     noOre.items.erase(COPPER_ORE);
@@ -136,10 +129,6 @@ void CheckCauses()
     rooms.capacity = rooms.SlotsUsed();
     Check(Check(Smelt(), rooms) == Verdict::Castable, "the last ore frees its slot for the bar");
 
-    BagState two = bars;
-    two.skill = 0;
-    two.items.erase(RUNED_ROD_TOOL);
-    Check(Check(Bracers(), two) == Verdict::NoSkill, "skill is the first cause");
     Check(InStationReach(4.9f, 5.0f) && InStationReach(5.0f, 5.0f) && !InStationReach(5.1f, 5.0f),
           "the station's own range is inclusive");
     Check(IsStationFocus(Focus::FORGE) && !IsStationFocus(2), "the station focus set");
@@ -198,7 +187,6 @@ CraftRules::RecipeView ViewOf(Recipes::Recipe const& recipe)
 {
     RecipeView view;
     view.spell = recipe.spell;
-    view.skillNeeded = recipe.minRank;
     view.focus = recipe.focus;
     if (recipe.effect == Recipes::Effect::Make)
     {
@@ -275,7 +263,6 @@ void Search(std::string const& root)
         std::vector<QueueEntry> queue;
         BagState bags;
         bags.capacity = 4 + static_cast<std::uint32_t>(pick(30));
-        bags.skill = static_cast<std::uint32_t>(pick(451));
         std::size_t const size = 1 + pick(MAX_QUEUE);
         for (std::size_t i = 0; i < size; ++i)
         {
@@ -334,6 +321,84 @@ void Search(std::string const& root)
     Check(boundBroken == 0, "CastsAllowed never exceeds what the bags hold and agrees with Check");
     Check(refusedWithout > 0, "without the reservation the search finds a counterexample (negative control)");
 }
+// Planner PN9: a visit that made nothing for the station's or the core's own answer leaves its end state; the craft is
+// not offered again while the bot stands as it did, and any change of the skill, an input's count, the tool categories
+// held or the free slots lifts the record. An interruption leaves none, so its craft is offered again
+void CheckFailedRecord()
+{
+    using BankMail::VisitEnd;
+    bool own = true;
+    for (VisitEnd const end : {VisitEnd::Done, VisitEnd::NoSpot, VisitEnd::Unreached, VisitEnd::NoMaterials,
+                               VisitEnd::NoStation, VisitEnd::BagsFull})
+        own = own && LeavesRecord(end, 0) && !LeavesRecord(end, 1);
+    Check(own, "record: the station's and the core's own ends leave one when nothing was made, never after a make");
+    bool interrupted = false;
+    for (VisitEnd const end : {VisitEnd::Timeout, VisitEnd::Combat, VisitEnd::Teleport, VisitEnd::Reset,
+                               VisitEnd::Death, VisitEnd::MapChange, VisitEnd::Logout})
+        interrupted = interrupted || LeavesRecord(end, 0);
+    Check(!interrupted, "record: an interruption leaves none (its craft is offered again)");
+
+    FailedCraft stew;
+    stew.spell = BRACERS_SPELL;
+    stew.skill = 64;
+    stew.freeSlots = 10;
+    stew.categories = 1;
+    stew.held = {{COPPER_BAR, 2}, {RUNED_ROD_TOOL, 1}};
+    std::vector<FailedCraft> records;
+    Check(!StillRefused(records, stew) && !RecordOf(records, BRACERS_SPELL, 0), "record: none before a failed visit");
+    Remember(records, stew);
+    Check(StillRefused(records, stew) && StillRefused(records, stew) && records.size() == 1,
+          "record: at the state it ended at the craft stays refused, read after read");
+
+    auto const lifts = [&](FailedCraft const& now, std::string const& what)
+    {
+        records.clear();
+        Remember(records, stew);
+        Check(!StillRefused(records, now) && records.empty(), "record: " + what + " lifts it and drops the record");
+    };
+    FailedCraft skilled = stew;
+    skilled.skill = 65;
+    lifts(skilled, "a skill point");
+    FailedCraft more = stew;
+    more.held[0].count = 4;
+    lifts(more, "a reagent's count");
+    FailedCraft tool = stew;
+    tool.held[1].count = 0;
+    lifts(tool, "a tool item's count");
+    FailedCraft hammer = stew;
+    hammer.categories = 0;
+    lifts(hammer, "the tool categories held");
+    FailedCraft room = stew;
+    room.freeSlots = 11;
+    lifts(room, "a freed bag slot");
+
+    records.clear();
+    Remember(records, stew);
+    FailedCraft milled;
+    milled.spell = SMELT_COPPER;
+    milled.source = COPPER_ORE;
+    milled.held = {{COPPER_ORE, 5}};
+    Remember(records, milled);
+    FailedCraft otherSource = milled;
+    otherSource.source = COPPER_BAR;
+    otherSource.held = {{COPPER_BAR, 5}};
+    Check(RecordOf(records, SMELT_COPPER, COPPER_ORE) && !RecordOf(records, SMELT_COPPER, COPPER_BAR) &&
+              !StillRefused(records, otherSource) && records.size() == 2,
+          "record: a processing cast's record is its item's; another item of the same spell is not refused");
+    Remember(records, more);
+    Check(records.size() == 2 && StillRefused(records, more) && !RecordOf(records, BRACERS_SPELL, 0)->held.empty() &&
+              RecordOf(records, BRACERS_SPELL, 0)->held[0].count == 4,
+          "record: a craft's newer failed visit replaces its record");
+    for (std::uint32_t spell = 1; spell <= FAILED_CRAFTS_KEPT; ++spell)
+    {
+        FailedCraft other = stew;
+        other.spell = 100 + spell;
+        Remember(records, other);
+    }
+    Check(records.size() == FAILED_CRAFTS_KEPT && !RecordOf(records, SMELT_COPPER, COPPER_ORE) &&
+              !RecordOf(records, BRACERS_SPELL, 0) && RecordOf(records, 100 + FAILED_CRAFTS_KEPT, 0),
+          "record: a bot keeps the newest " + std::to_string(FAILED_CRAFTS_KEPT));
+}
 }  // namespace
 
 int main(int argc, char** argv)
@@ -341,6 +406,7 @@ int main(int argc, char** argv)
     CheckCauses();
     CheckCounts();
     CheckOrder();
+    CheckFailedRecord();
     Search(argc > 1 ? argv[1] : ".");
     std::cout << "CRAFT rules selftest: " << passed + failed << " checks, " << failed << " failed ("
               << (failed ? "FAIL" : "PASS") << ")\n";

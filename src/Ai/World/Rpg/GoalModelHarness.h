@@ -18,6 +18,7 @@
 #include <utility>
 #include <vector>
 
+#include "ClassQuestJoin.h"
 #include "FishRules.h"
 #include "GatherRules.h"
 #include "GoalInterface.h"
@@ -735,6 +736,21 @@ inline void Errands(std::vector<Check>& checks)
             money == FLUSH ? buys : !buys, Summary(bagRanked));
     }
 
+    // PN32: the offer keeps back what the stop keeps back (bagKept), not the model's reserve alone: a purse a copper
+    // short of price and kept offers no bag trip the stop would refuse (mutant: the reserve alone)
+    {
+        Snapshot buyer = Bot(10, FLUSH);
+        buyer.bagFree = 2;
+        Situation offer = Base();
+        offer.bagOffers = {{4496, 77, 1.0f, 400, 6, 0}};
+        offer.bagKept = FLUSH - 399;
+        Ranked const short_ = Rank(buyer, offer);
+        offer.bagKept = ReserveAt(10);
+        Ranked const paid = Rank(buyer, offer);
+        Add(checks, "bag: no offer a copper short of the price over what the stop keeps back",
+            !Has(short_, GoalKind::BuyBag) && Has(paid, GoalKind::BuyBag), Summary(short_) + " | " + Summary(paid));
+    }
+
     // The live Situation's inputs (WT63c, InterludeInputs.h): the nearest vendor, the nearest repairer behind it, and
     // the bags larger than the smallest one carried within the walk limit
     constexpr float RUN_YARDS_PER_SECOND = 7.0f;
@@ -779,6 +795,28 @@ inline void Errands(std::vector<Check>& checks)
         none.bags.vendor.walkMinutes < 0.0f && none.bags.repairer.walkMinutes < 0.0f &&
             !Has(noneRanked, GoalKind::Errand),
         Summary(noneRanked));
+    // Planner PN10 (cause A, today's behaviour, not a rule): Flandy's two repairers by straight yards from its start,
+    // the camp's (1669, 911 yd) and the town's (1668, 916 yd): the nearer is the goal's whatever stands around it
+    // (VendorSeen holds no danger; `safe` is a sick bot's only); once the trip's third death refuses the camp's place
+    // (NQ20), the town's is the goal's
+    auto const repairsAt = [](Ranked const& ranked, std::uint32_t target)
+    {
+        return std::any_of(
+            ranked.options.begin(), ranked.options.end(), [target](Option const& option)
+            { return option.kind == GoalKind::Errand && option.target == target && option.reason == "repair"; });
+    };
+    Situation camp = Base();
+    FillErrandInputs(camp, {{1669, 911.2f, true}, {1668, 915.9f, true}}, {}, RUN_YARDS_PER_SECOND, 4);
+    Ranked const campRanked = Rank(worn, camp);
+    Situation campRefused = Base();
+    FillErrandInputs(campRefused, {{1669, 911.2f, true, false, true}, {1668, 915.9f, true}}, {}, RUN_YARDS_PER_SECOND,
+                     4);
+    Ranked const townRanked = Rank(worn, campRefused);
+    Add(checks,
+        "PN10: worn gear goes to the nearest repairer, a camp's 5 yd nearer than a town's; the camp refused, the "
+        "town's",
+        repairsAt(campRanked, 1669) && !repairsAt(campRanked, 1668) && repairsAt(townRanked, 1668),
+        Summary(campRanked) + " | " + Summary(townRanked));
 }
 
 inline void Careful(std::vector<Check>& checks)
@@ -2260,6 +2298,85 @@ inline void DungeonEnders(std::vector<Check>& checks)
     };
     Add(checks, "dungeon ender: a quest is marked only when every ender is inside",
         marked(INSIDE_QUEST) && !marked(ELITE_CARRIED) && !marked(MIXED_QUEST), "");
+}
+
+// Planner PN30: the core refuses a class quest while its breadcrumb is in the log (Player::SatisfyQuestBreadcrumb):
+// no camp trip to its giver then, and the near route that hands the breadcrumb in carries the class bonus
+inline void ClassBreadcrumb(std::vector<Check>& checks)
+{
+    constexpr std::uint32_t CHAIN_END = 1471;  // ClassQuests::TABLE: the undead warlock's Voidwalker
+    constexpr std::uint32_t FIRST_STEP = 1473;
+    constexpr std::uint32_t BREADCRUMB = 1478;
+    constexpr std::uint32_t CLASS_GIVER = 90001;
+    constexpr std::uint8_t UNDEAD = 5;
+    constexpr std::uint8_t WARLOCK = 9;
+    QuestGather gather;
+    gather.places.push_back({EASTERN, -9100.0f, 40.0f, 0.0f, CLASS_GIVER, false, ELWYNN, GOLDSHIRE_AREA, NO_CAMP});
+    for (std::uint32_t const id : {CHAIN_END, FIRST_STEP, BREADCRUMB})
+    {
+        QuestRecord quest;
+        quest.id = id;
+        quest.level = 10;
+        quest.minLevel = 10;
+        quest.xpBase = 500;
+        quest.classMask = 1u << (WARLOCK - 1);
+        quest.raceMask = 1u << (UNDEAD - 1);
+        if (id == CHAIN_END)
+            quest.prevAny = {static_cast<std::int32_t>(FIRST_STEP)};
+        if (id == BREADCRUMB)
+            quest.breadcrumbFor = FIRST_STEP;
+        else
+            gather.relations.push_back({id, CLASS_GIVER, false, false});
+        gather.quests.push_back(std::move(quest));
+    }
+    QuestIndex index = QuestIndex::Build(std::move(gather));
+    ClassQuests::JoinInto(index);
+    RouteContext context;
+    context.quests = &index;
+
+    Snapshot bot = Bot(10, 0);
+    bot.race = UNDEAD;
+    bot.cls = WARLOCK;
+    auto const plan = [&](bool held, bool handsIn)
+    {
+        Snapshot with = bot;
+        if (held)
+        {
+            QuestSlot slot;
+            slot.quest = BREADCRUMB;
+            with.quests.push_back(slot);
+        }
+        Situation situation = Base();
+        situation.governed = true;
+        situation.routeMoves = true;
+        RoutePlan route = SampleRoute(with, 120.0f);
+        if (handsIn)
+            route.orders.front().expected.push_back({BREADCRUMB, ORDER_HAND_IN, 0});
+        situation.route = &route;
+        return PlanAnswered{}(with, context, situation).ranked;
+    };
+    auto const camp = [](Ranked const& ranked)
+    {
+        return std::any_of(ranked.options.begin(), ranked.options.end(),
+                           [](Option const& one) { return one.targetType == TargetType::Camp; });
+    };
+    auto const routeBonus = [](Ranked const& ranked)
+    {
+        for (Option const& one : ranked.options)
+            if (one.targetType == TargetType::Route && one.target == 0)
+                return one.bonus;
+        return -1.0f;
+    };
+    Ranked const open = plan(false, false);
+    Ranked const handing = plan(true, true);
+    Ranked const elsewhere = plan(true, false);
+    Add(checks,
+        "class quest (PN30): with its breadcrumb held no camp trip to the class quest, which the core refuses; the "
+        "near route that hands the breadcrumb in carries the class bonus, one that does not carries none (mutants: "
+        "the trip kept; takes() reading no hand-in)",
+        camp(open) && routeBonus(open) == 0.0f && !camp(handing) && routeBonus(handing) > 0.0f && !camp(elsewhere) &&
+            routeBonus(elsewhere) == 0.0f,
+        Summary(open) + " / " + Summary(handing) + " / " + Summary(elsewhere));
 }
 
 // A forced goal (the sick rest, a bridge goal's stand-in) has no value of its own: it stays until it ends, and only a
@@ -3948,6 +4065,29 @@ inline void Variation(std::vector<Check>& checks)
         said(taken) + ", " + said(twice) + ", " + said(atOrderEnd) + ", " + said(atStall) + ", " + said(onTrip) + ", " +
             said(need) + ", " + said(without));
 
+    // Planner PN24 (PN.32): a checkpoint no job was asked for draws from the held plan as the fresh plan would,
+    // whatever moments it holds; only the variation is taken (a need waits for the next plan), and not twice
+    in.fresh = &sure;
+    in.delta = {};
+    in.delta.stall = true;
+    std::optional<Replan> const held = HeldVariation(in);
+    in.fresh = &needFirst;
+    std::optional<Replan> const heldNeed = HeldVariation(in);
+    in.fresh = &noTrip;
+    std::optional<Replan> const heldNone = HeldVariation(in);
+    in.fresh = &sure;
+    in.variationTaken = true;
+    std::optional<Replan> const heldTwice = HeldVariation(in);
+    in.variationTaken = false;
+    in.delta = {};
+    in.delta.checkpoint = true;
+    Add(checks,
+        "variation: the held plan's draw at a checkpoint without a job is the fresh plan's (same seed, same trip); "
+        "nothing below a need, without the trip, or a second time (mutant: the draw without the checkpoint)",
+        held && held->reason == VARIATION_REASON && held->chosen && held->chosen->target == 81 &&
+            held->variationSeed == taken.variationSeed && !heldNeed && !heldNone && !heldTwice,
+        held ? said(*held) : std::string("none"));
+
     // The same seed gives the same draw, and the goal row's ref replays it
     in.fresh = &sure;
     sure.variationChance = 0.5f;
@@ -4049,6 +4189,7 @@ inline std::vector<Check> SyntheticChecks()
     Robust(checks);
     LogRows(checks);
     DungeonEnders(checks);
+    ClassBreadcrumb(checks);
     OutsideGoal(checks);
     HiddenStops(checks);
     TargetsAndRepairs(checks);

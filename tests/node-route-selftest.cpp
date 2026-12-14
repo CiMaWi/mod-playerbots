@@ -2439,10 +2439,21 @@ float ValueAt(Fixed const& f, std::uint32_t node)
     return 0.0f;
 }
 
+// Planner PN3: the NPC of a quest's visit need in the index, standing at `at`
+void PlaceVisit(Fixed& f, std::uint32_t quest, NeedKind kind, std::uint32_t entry, Place const& at)
+{
+    for (QuestRecord& record : f.index.quests)
+        if (record.id == quest)
+            (kind == NeedKind::HandIn ? record.enders : record.givers)
+                .push_back(static_cast<std::uint32_t>(f.index.places.size()));
+    f.index.places.push_back(PlaceAt(entry, at.map, at.x, at.y));
+}
+
 // The bot at node 1; node 2 `near` yd one way, node 3 `far` yd the other. Node 2 holds eight wolves (quest 101) or,
 // with `handIn`, the clerk who ends the ready quest 103; node 3 eight boars (quest 102). Node 3's worth is set so that
 // its value per minute is `ratio` times node 2's. Built from one first stop, unless `whole`
-void TieWorld(Fixed& f, float near2, float far3, bool handIn, float ratio, bool whole = false)
+// visit3: node 3 is a take at the ender instead of the boar field
+void TieWorld(Fixed& f, float near2, float far3, bool handIn, float ratio, bool whole = false, bool visit3 = false)
 {
     f.p.Node(1, 0.0f, 0.0f);
     f.p.Node(2, -near2, 0.0f);
@@ -2453,11 +2464,18 @@ void TieWorld(Fixed& f, float near2, float far3, bool handIn, float ratio, bool 
         f.p.Spawn(2, FieldKind::Creature, CLERK);
     else
         f.p.Spawns(2, WOLF, 8);
-    f.p.Spawns(3, BOAR, 8);
+    if (visit3)
+        f.p.Spawn(3, FieldKind::Creature, ENDER);
+    else
+        f.p.Spawns(3, BOAR, 8);
     PlantFixed(f, "a tie");
     f.index = FixedIndex({MakeQuest(101, 100, {}), MakeQuest(102, 100, {}), MakeQuest(103, 100, {})});
     f.needs = {handIn ? VisitNeed(103, NeedKind::HandIn, CLERK, 10.0f) : KillNeed(101, WOLF, 8, 10.0f),
-               KillNeed(102, BOAR, 8, 10.0f)};
+               visit3 ? VisitNeed(102, NeedKind::Take, ENDER, 10.0f) : KillNeed(102, BOAR, 8, 10.0f)};
+    if (handIn)
+        PlaceVisit(f, 103, NeedKind::HandIn, CLERK, f.p.PlaceOf(2));
+    if (visit3)
+        PlaceVisit(f, 102, NeedKind::Take, ENDER, f.p.PlaceOf(3));
     f.ask = RouteAsk(f.p.PlaceOf(1));
     if (!whole)
         f.ask.firstStops = 1;
@@ -2502,6 +2520,7 @@ void TieKeys()
         bool shut{false};
         bool begun{false};           // questing-4 QU39: node 3's quest has credits
         std::uint32_t serviceAt{0};  // questing-4 QU50 (QU.38): the node a wanted need's service stands beside; 0: none
+        bool field3{false};          // planner PN3: the service stands 20 yd from node 3, which stays a field
     };
     float const within = 1.1f;
     UnderWay const toWolves{QuestOrderWord::Field, 2};
@@ -2554,7 +2573,8 @@ void TieKeys()
                   NodeRoute::TieWord::None,
                   {QuestOrderWord::HandIn, 2}},
              // Questing-4 QU50 (QU.38): a service beside the stop puts it after work at hand, the stop under way and a
-             // begun quest, and before a yellow hand-in and the shorter walk; only within the margin
+             // begun quest, and before a yellow hand-in and the shorter walk; only within the margin. Planner PN3: only
+             // a visit stop has the key
              Case{"a service beside the stop before a yellow hand-in",
                   400.0f,
                   300.0f,
@@ -2584,7 +2604,7 @@ void TieKeys()
              Case{"a begun quest before a service",
                   400.0f,
                   300.0f,
-                  false,
+                  true,
                   1.0f / within,
                   NodeRoute::TIE_MARGIN,
                   3,
@@ -2607,10 +2627,24 @@ void TieKeys()
                   false,
                   false,
                   3},
+             Case{"a service beside a field stop gets no key",
+                  300.0f,
+                  400.0f,
+                  false,
+                  within,
+                  NodeRoute::TIE_MARGIN,
+                  2,
+                  NodeRoute::TieWord::Walk,
+                  {},
+                  false,
+                  false,
+                  false,
+                  3,
+                  true},
          })
     {
         Fixed f;
-        TieWorld(f, c.near2, c.far3, c.handIn, c.ratio);
+        TieWorld(f, c.near2, c.far3, c.handIn, c.ratio, false, c.serviceAt == 3 && !c.field3);
         if (c.begun)  // its count stays the one the ratio set: the tie reads only that it has credits
         {
             f.needs[1].workPerCredit = 1.0f / 8.0f;
@@ -2622,7 +2656,8 @@ void TieKeys()
         if (c.serviceAt)
         {
             Place const at = f.p.PlaceOf(c.serviceAt);
-            services.push_back({WorldTravel::ErrandKind::Sell, {at.map, at.x + 10.0f, at.y, at.z}});
+            services.push_back(
+                {WorldTravel::ErrandKind::Sell, {at.map, at.x + (c.field3 ? 20.0f : 10.0f), at.y, at.z}});
             f.ask.services = services;
         }
         std::string const what = std::string("route: the tie, ") + c.what + ": ";
@@ -2707,6 +2742,8 @@ void ServiceHandIns()
     PlantFixed(f, "two hand-ins");
     f.index = FixedIndex({MakeQuest(103, 100, {}), MakeQuest(104, 100, {})});
     f.needs = {VisitNeed(103, NeedKind::HandIn, CLERK, 10.0f), VisitNeed(104, NeedKind::HandIn, ENDER, 10.0f)};
+    PlaceVisit(f, 103, NeedKind::HandIn, CLERK, f.p.PlaceOf(2));
+    PlaceVisit(f, 104, NeedKind::HandIn, ENDER, f.p.PlaceOf(3));
     f.ask = RouteAsk(f.p.PlaceOf(1));
     f.ask.firstStops = 1;
     f.ask.tieMargin = NodeRoute::TIE_MARGIN;
@@ -2717,7 +2754,8 @@ void ServiceHandIns()
           "route: of two equal hand-ins without a service the shorter walk is the first stop: " + TieText(plain));
     Place const at = f.p.PlaceOf(3);
     std::vector<WorldTravel::WantedService> const services{
-        {WorldTravel::ErrandKind::Sell, {at.map, at.x + 10.0f, at.y, at.z}}};
+        {WorldTravel::ErrandKind::Sell, {at.map, at.x + 10.0f, at.y, at.z}, 11},
+        {WorldTravel::ErrandKind::Repair, {at.map, at.x + 5.0f, at.y, at.z}, 12}};
     f.ask.services = services;
     NodeRoute::Meter meter;
     f.ask.meter = &meter;
@@ -2725,6 +2763,10 @@ void ServiceHandIns()
     Check(!served.stops.empty() && served.stops.front().order.node == 3 && served.tie == NodeRoute::TieWord::Need &&
               meter.tied[static_cast<std::size_t>(NodeRoute::TieWord::Need)] == 1,
           "route: of two equal hand-ins the one beside a vendor is the first stop, by the need: " + TieText(served));
+    Check(!plain.tieService && served.tieService && served.tieService->Entry == 12 &&
+              served.tieService->Kind == WorldTravel::ErrandKind::Repair &&
+              std::abs(served.tieServiceYards - 5.0f) < 0.1f,
+          "route: a tie by the need keeps the nearest of the two services and its yards, a tie by the walk none");
 }
 
 // A failed search gives an empty plan, and so does none
@@ -2842,6 +2884,58 @@ void PricedByWork()
           "priced: a stay its work fills is priced whole");
 }
 
+// Planner PN34 (PN.50): a look that sees its node empty stamps the order's need nodes in sight at the same moment, so
+// the held node and its neighbours are of one age and the held one wins on its shorter walk. A neighbour seen empty a
+// minute before the held node, and not stamped anew, has the older emptiness and wins: the traces' two-node swap.
+// Node 1 is held, node 2 lies 10 yd off, node 3 9000 yd off (past any route); node 4 (20 yd) holds nothing needed
+void SeenEmptyNeighbours()
+{
+    constexpr std::uint32_t PAIR_ENTRY = 644;
+    constexpr std::uint32_t HELD_MS = 100000;
+    Fixed f;
+    f.p.Node(1, 0.0f, 0.0f);
+    f.p.Node(2, 10.0f, 0.0f);
+    f.p.Node(3, 9000.0f, 0.0f);
+    f.p.Node(4, 20.0f, 0.0f);
+    f.p.Link(1, 2);
+    f.p.Link(2, 4);
+    f.p.Link(4, 3);
+    f.p.Spawns(1, PAIR_ENTRY, 2, 120);
+    f.p.Spawns(2, PAIR_ENTRY, 2, 120);
+    f.p.Spawns(3, PAIR_ENTRY, 2, 120);
+    PlantFixed(f, "seen empty neighbours");
+    f.needs = {KillNeed(92, PAIR_ENTRY, 2, 10.0f)};
+    f.ask = RouteAsk(f.p.PlaceOf(1));
+    f.ask.firstStops = 1;
+
+    auto const all = [](float, float, float) { return true; };
+    auto const sight = [&f](std::uint32_t map, float reach, auto const& visible)
+    { return NodeRoute::NeedNodesInSight(*f.world.targets, f.world.graph, f.needs, map, 0.0f, 0.0f, reach, visible); };
+    using Ids = std::vector<std::uint32_t>;
+    Check(sight(MAP_A, 100.0f, all) == Ids{1, 2} && sight(MAP_A, 9500.0f, all) == Ids{1, 2, 3} &&
+              sight(MAP_A, 100.0f, [](float x, float, float) { return x < 5.0f; }) == Ids{1} &&
+              sight(MAP_B, 100.0f, all).empty(),
+          "seen empty neighbours: the need's nodes on the map within the reach and in sight, nearest first (mutant: "
+          "no line of sight)");
+
+    auto const first = [&f](GoalApply::BotGoals const& goals)
+    {
+        NodeMemory const memory = GoalApply::RememberedNodes(goals, {}, HELD_MS, 600000);
+        NodeRoute::Ask ask = f.ask;
+        ask.emptiedNodes = memory.emptied;
+        NodeRoute::Plan const plan = RouteOf(f.world, f.index, f.needs, ask);
+        return plan.stops.empty() ? 0u : plan.stops[0].order.node;
+    };
+    GoalApply::BotGoals heldOnly;
+    GoalApply::NoteEmpty(heldOnly, 2, HELD_MS - 60000);
+    GoalApply::NoteEmpty(heldOnly, 1, HELD_MS);
+    GoalApply::BotGoals stamped = heldOnly;
+    GoalApply::NoteSeenEmpty(stamped, 1, sight(MAP_A, 100.0f, all), HELD_MS);
+    Check(first(heldOnly) == 2 && first(stamped) == 1,
+          "seen empty neighbours: with the held node alone stamped the neighbour seen a minute before wins; stamped "
+          "together the held one does (mutant: the held node alone)");
+}
+
 // Questing-3 QT28 (PLAN 3.6 point 4, QT.12): a node seen empty offers what has respawned when the bot arrives and is
 // priced by the wait for its last credit; after the respawn time it is full again. Node 2: four spawns that respawn in
 // 240 s (one a minute), 420 yd (a minute's walk) from the bot at node 1, where two kills are a minute's work
@@ -2910,17 +3004,19 @@ void SeenEmpty()
 
 // Questing-4 QU23a (QU.37, PLAN 3.7 rule 5): a field's supply is shared with the other bots ordered to its node, the
 // bot's share by bots per spawn of the kinds the stop needs there (NodeRoute::CrowdShare): 1 up to a quarter, 0.6 at a
-// half, 0.5 at one, 0.45 from two, linear between. The stay gets longer and the stop counts for less; no crowd, no
-// change. A kill takes 30 s. QU23b round 3 (QU.47): the share is the bot's rate (QU40's credits per bot minute), so a
-// kill in a crowd takes 30 s over the share, and the share binds where the bot's time bounds the stay too
+// half, 0.5 at one, 0.17 at one and a half, 0.12 from two, linear between. The stay gets longer and the stop counts for
+// less; no crowd, no change. A kill takes 30 s. QU23b round 3 (QU.47): the share is the bot's rate (QU40's credits per
+// bot minute), so a kill in a crowd takes 30 s over the share, and the share binds where the bot's time bounds the stay
+// too
 void CrowdedField()
 {
     constexpr std::uint32_t SLOW_FIELD = 644;     // eight spawns at node 2 that respawn in 1200 s
     constexpr std::uint32_t EVEN_FIELD = 645;     // eight spawns at nodes 2 and 3 of the two fields, 480 s
     constexpr std::uint32_t EMPTIED_FIELD = 646;  // four spawns at node 4 that respawn in 240 s
+    constexpr float LONG_STAY = 180.0f;           // minutes, above every price of the table
     // Bots per spawn over eight spawns and the share the table gives
-    std::vector<std::pair<std::uint32_t, float>> const table = {{0, 1.0f}, {2, 1.0f},    {3, 0.8f},   {4, 0.6f},
-                                                                {8, 0.5f}, {12, 0.475f}, {16, 0.45f}, {24, 0.45f}};
+    std::vector<std::pair<std::uint32_t, float>> const table = {
+        {0, 1.0f}, {2, 1.0f}, {3, 0.8f}, {4, 0.6f}, {8, 0.5f}, {10, 0.335f}, {12, 0.17f}, {16, 0.12f}, {24, 0.12f}};
     for (auto const& [bots, share] : table)
         Check(Near(NodeRoute::CrowdShare(bots, 8), share),
               "crowd: " + std::to_string(bots) + " bots at eight spawns give the share " + std::to_string(share) +
@@ -2948,22 +3044,25 @@ void CrowdedField()
               "crowd: " + at + "the stop counts the share of its ten kills: " + OfferText(counts));
         // The price: eight kills are four minutes' work alone and take as long over the share in a crowd, where the
         // bot's share of the eight stands and it waits for the rest, which come back over the respawn time at its
-        // share; the longer of the two (a 30-minute stay shows the wait unbounded)
-        NodeRoute::Offer const eight = offer(2, SLOW_FIELD, 8, 30.0f, bots);
+        // share; the longer of the two (a three-hour stay shows the wait unbounded)
+        NodeRoute::Offer const eight = offer(2, SLOW_FIELD, 8, LONG_STAY, bots);
         double const wait = share < 1.0f ? (8.0 - 8.0 * share) * 1200.0 / (8.0 * share) : 0.0;
         double const minutes = std::max(240.0 / share, wait) / 60.0;
         Check(Near(CreditsOf(eight, 0), 8.0) && Near(eight.pricedMinutes, minutes),
               "crowd: " + at + "eight kills are priced at " + std::to_string(minutes) +
                   " minutes: " + OfferText(eight) + " priced " + std::to_string(eight.pricedMinutes));
     }
-    Check(OfferText(offer(2, SLOW_FIELD, 40, STAY, 2)) == OfferText(offer(2, SLOW_FIELD, 40, STAY, 0)) &&
-              offer(2, SLOW_FIELD, 8, 30.0f, 2).pricedMinutes == offer(2, SLOW_FIELD, 8, 30.0f, 0).pricedMinutes,
-          "crowd: up to a quarter bot per spawn the offer is that of an empty field");
-    Check(offer(2, SLOW_FIELD, 8, 30.0f, 16).pricedMinutes > offer(2, SLOW_FIELD, 8, 30.0f, 12).pricedMinutes &&
-              offer(2, SLOW_FIELD, 8, 30.0f, 12).pricedMinutes > offer(2, SLOW_FIELD, 8, 30.0f, 8).pricedMinutes &&
-              offer(2, SLOW_FIELD, 8, 30.0f, 8).pricedMinutes > offer(2, SLOW_FIELD, 8, 30.0f, 4).pricedMinutes &&
-              offer(2, SLOW_FIELD, 8, 30.0f, 4).pricedMinutes > offer(2, SLOW_FIELD, 8, 30.0f, 3).pricedMinutes,
-          "crowd: from three bots at eight spawns the stay grows with the crowd");
+    Check(
+        OfferText(offer(2, SLOW_FIELD, 40, STAY, 2)) == OfferText(offer(2, SLOW_FIELD, 40, STAY, 0)) &&
+            offer(2, SLOW_FIELD, 8, LONG_STAY, 2).pricedMinutes == offer(2, SLOW_FIELD, 8, LONG_STAY, 0).pricedMinutes,
+        "crowd: up to a quarter bot per spawn the offer is that of an empty field");
+    Check(
+        offer(2, SLOW_FIELD, 8, LONG_STAY, 16).pricedMinutes > offer(2, SLOW_FIELD, 8, LONG_STAY, 12).pricedMinutes &&
+            offer(2, SLOW_FIELD, 8, LONG_STAY, 12).pricedMinutes >
+                offer(2, SLOW_FIELD, 8, LONG_STAY, 8).pricedMinutes &&
+            offer(2, SLOW_FIELD, 8, LONG_STAY, 8).pricedMinutes > offer(2, SLOW_FIELD, 8, LONG_STAY, 4).pricedMinutes &&
+            offer(2, SLOW_FIELD, 8, LONG_STAY, 4).pricedMinutes > offer(2, SLOW_FIELD, 8, LONG_STAY, 3).pricedMinutes,
+        "crowd: from three bots at eight spawns the stay grows with the crowd");
 
     // A node seen empty: what respawns is shared too. Four bots at four spawns (one per spawn) take half of the five
     // that come back in the stay, and two kills wait four minutes, not two
@@ -3012,6 +3111,29 @@ void CrowdedField()
         Check(!plan.stops.empty() && plan.stops[0].order.node == empty,
               "crowd: eight bots at node " + std::to_string(crowded) + "'s eight spawns, node " +
                   std::to_string(empty) + " is the first stop: " + TieText(plan));
+    }
+
+    // Two bots per spawn: the crowded field 200 yd away loses to an equal empty one 300 yd the other way
+    {
+        Fixed f;
+        f.p.Node(1, 0.0f, 0.0f);
+        f.p.Node(2, -200.0f, 0.0f);
+        f.p.Node(3, 300.0f, 0.0f);
+        f.p.Link(1, 2);
+        f.p.Link(1, 3);
+        f.p.Spawns(2, EVEN_FIELD, 8, 480);
+        f.p.Spawns(3, EVEN_FIELD, 8, 480);
+        PlantFixed(f, "crowd: a nearer full field");
+        f.needs = {KillNeed(99, EVEN_FIELD, 8, 10.0f)};
+        f.ask = RouteAsk(f.p.PlaceOf(1));
+        NodeRoute::Plan const open = RouteOf(f);
+        Check(!open.stops.empty() && open.stops[0].order.node == 2,
+              "crowd: no crowd, the nearer field is the first stop: " + RouteText(open));
+        std::vector<NodeCrowd> const crowd = {{2, 16}};
+        f.ask.crowd = crowd;
+        NodeRoute::Plan const plan = RouteOf(f);
+        Check(!plan.stops.empty() && plan.stops[0].order.node == 3,
+              "crowd: two bots per spawn 200 yd away, the free field 300 yd away is the first stop: " + TieText(plan));
     }
 
     // QU23b round 3 (QU.47), lab13's kobold field: eleven spawns that respawn in 180 s give a lone bot more than its
@@ -4845,6 +4967,75 @@ void GoalWantedServices()
           "goals: a sale or a repair 10 yd from the ender makes its hand-in the first stop, by the need (mutant: "
           "GoalRoute::Build does not hand Situation::wantedServices on): node " +
               std::to_string(first(sale)) + " / " + std::to_string(first(repair)));
+    Check(!plain.tieService && !far.tieService && repair.tieService &&
+              repair.tieService->Kind == WorldTravel::ErrandKind::Repair &&
+              std::abs(repair.tieServiceYards - 10.0f) < 0.1f,
+          "goals: the plan carries the service the need tie counted (mutant: RoutePlanOf drops it)");
+
+    // Planner PN2b (lab27-20261212-150012#86): the geometry of the mark, around the ender's node as the Goldshire
+    // node 24084. The trainer (Lyria Du Lac) stands 35 yd from the node's point, the ender (Innkeeper Farley) where
+    // the hand-in ends, 58 yd from it and 93 yd from the trainer. The pick-up (GoalModel ServiceAtHand), measured
+    // where the bot stands when the order ends, finds no service there, so (planner PN3) the tie counts none
+    constexpr std::uint32_t TRAINER = 913;
+    Place const lyria{ender.map, ender.x + 3.52f, ender.y + 34.99f, ender.z};
+    Place const farley{ender.map, ender.x - 0.18f, ender.y - 58.01f, ender.z};
+    std::vector<WorldTravel::WantedService> const training{
+        {WorldTravel::ErrandKind::Train, {lyria.map, lyria.x, lyria.y, lyria.z}, TRAINER}};
+    // The ender of 97 where the order ends, not on the node's point
+    QuestIndex moved;
+    auto const buildAt = [&](Place const& npc, std::vector<WorldTravel::WantedService> const& services)
+    {
+        QuestGather movedGather = gather;
+        movedGather.places[1] = PlaceAt(ENDER, npc.map, npc.x, npc.y);
+        moved = QuestIndex::Build(movedGather);
+        context.quests = &moved;
+        Goals::RoutePlan const route = build(services);
+        context.quests = &index;
+        return route;
+    };
+    Goals::RoutePlan const trained = buildAt(farley, training);
+    auto const pickUp = [&](Place const& at)
+    {
+        Goals::Situation situation;
+        situation.wantedServices = training;
+        situation.trainingWanted = true;
+        Goals::Ranked const ranked = Goals::Rank(GoalBot(4, 0, at, {}), situation);
+        for (Goals::Option const& option : ranked.options)
+            if (option.kind == Goals::GoalKind::Errand && option.reason == Goals::TRAINING_REASON &&
+                option.trainerEntry == TRAINER)
+                return true;
+        return false;
+    };
+    bool const atOrderEnd = pickUp(farley);
+    bool const atNodePoint = pickUp(ender);
+    Check(first(trained) == 2 && trained.tie != needWord && !trained.tieService,
+          "goals (PN3, mark #86): wanted training with its trainer 35 yd from the node but 93 yd from the ender does "
+          "not make that hand-in the first stop: node " +
+              std::to_string(first(trained)) + ", yards " + std::to_string(trained.tieServiceYards));
+    Check(!atOrderEnd && atNodePoint,
+          "goals (PN2b, mark #86): the pick-up at the hand-in's end, 58 yd from the node and 93 yd from the trainer, "
+          "finds no training; at the node's point it would (the tie's place against the pick-up's): order end " +
+              std::to_string(atOrderEnd) + ", node point " + std::to_string(atNodePoint));
+
+    // The NPC 40 yd from the node's point, the trainer 25 yd beyond it: 65 yd from the point, at hand at the order's
+    // end
+    Place const npc{ender.map, ender.x, ender.y + 40.0f, ender.z};
+    std::vector<WorldTravel::WantedService> const beyond{
+        {WorldTravel::ErrandKind::Train, {ender.map, ender.x, ender.y + 65.0f, ender.z}, TRAINER}};
+    Goals::RoutePlan const served = buildAt(npc, beyond);
+    Goals::Situation atEnd;
+    atEnd.wantedServices = beyond;
+    atEnd.trainingWanted = true;
+    Goals::Ranked const ranked = Goals::Rank(GoalBot(4, 0, npc, {}), atEnd);
+    bool const pickedUp =
+        std::any_of(ranked.options.begin(), ranked.options.end(), [](Goals::Option const& option)
+                    { return option.kind == Goals::GoalKind::Errand && option.reason == Goals::TRAINING_REASON; });
+    Check(first(served) == 3 && served.tie == needWord && served.tieService &&
+              std::abs(served.tieServiceYards - 25.0f) < 0.2f && pickedUp,
+          "goals (PN3): a trainer 25 yd from the ender, 65 yd from its node's point, makes the hand-in the first stop, "
+          "by the need, and the pick-up at the order's end takes the training: node " +
+              std::to_string(first(served)) + ", yards " + std::to_string(served.tieServiceYards) + ", picked up " +
+              std::to_string(pickedUp));
 }
 
 // Questing-3 QT8 (NR.4): a sick bot's route (the situation's safe test set) holds only hand-ins and takes at givers and
@@ -5769,6 +5960,7 @@ int main(int argc, char** argv)
     FailedSearch();
     PricedByWork();
     SeenEmpty();
+    SeenEmptyNeighbours();
     CrowdedField();
     CrowdCount();
     LastKillsFirst();

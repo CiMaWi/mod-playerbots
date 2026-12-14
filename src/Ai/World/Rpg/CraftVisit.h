@@ -59,8 +59,9 @@ std::string CraftVisitCounters();
 // no order
 std::optional<CraftOrder> RecipeOrder(Player* bot, uint32 spell, uint32 casts, char const*& refusal);
 // The craft errand (WR14), the bot's map thread (reads its bags): the skill path's first queued craft from position
-// from on that the bot knows, that is no enchant (it needs a target item) and whose reagents the bags hold; at = its
-// position in the queue. queueWorthCopper = the queue's net worth in copper (SkillPath::QueueWorth). Null: none
+// from on that the bot knows, that is no enchant (it needs a target item), whose reagents the bags hold and that no
+// record of a visit that made nothing at the bot's present state refuses (planner PN9, CraftRules::FailedCraft); at =
+// its position in the queue. queueWorthCopper = the queue's net worth in copper (SkillPath::QueueWorth). Null: none
 std::optional<CraftOrder> QueuedCraft(PlayerbotAI* botAI, std::size_t from, std::size_t& at, float& queueWorthCopper);
 // The first of those queued crafts that needs a station (WR14b): what a trip to a station is for; a craft without one
 // does at any stop. Null: none

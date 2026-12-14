@@ -17,10 +17,12 @@
 #include "Formulas.h"
 #include "GameEventMgr.h"
 #include "GameObject.h"
+#include "GoalInterface.h"
 #include "GossipDef.h"
 #include "NewRpgInfo.h"
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
+#include "PlannerBotState.h"
 #include "PlannerService.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
@@ -94,14 +96,47 @@ bool HolidayEnded(Quest const* quest)
     return event && !sGameEventMgr->IsActiveEvent(event);
 }
 
+namespace
+{
+// PN22: the yellow takes the bot's last plan counted (GoalRoute::ListNeeds); 0 without a plan, so the green rule
+// holds nothing
+std::uint32_t YellowTakes(Player* bot)
+{
+    PlayerbotAI* const botAI = GET_PLAYERBOT_AI(bot);
+    Planner::GoalApply::BotGoals const* const goals = botAI ? botAI->planner.goals.get() : nullptr;
+    return goals && goals->plan ? goals->plan->route.yellowTakes : 0;
+}
+
+// PN22: the green rule's work left of a quest of the bot's log (QuestLogRules' GreenWork); 0 while the index builds
+float HeldGreenWork(Player* bot, uint32 questId)
+{
+    std::shared_ptr<Planner::QuestIndex const> const index = Planner::Quests();
+    Planner::QuestRecord const* const record = index ? index->Find(questId) : nullptr;
+    // the colour first: the log's slots are read only for a green quest
+    if (!record || Planner::QuestLog::GreenWork(*record, bot->GetLevel(), 1.0f) == 0.0f)
+        return 0.0f;
+    std::vector<Planner::QuestSlot> slots;
+    Planner::FillSlots(bot, slots);
+    for (Planner::QuestSlot const& slot : slots)
+        if (slot.quest == questId)
+            return Planner::QuestFields::WorkLeft(*record, slot);
+    return 0.0f;
+}
+}  // namespace
+
 Planner::QuestLog::Held LogHeld(Player* bot, Quest const* quest)
 {
     QuestStatus const status = bot->GetQuestStatus(quest->GetQuestId());
-    return {.id = quest->GetQuestId(),
-            .level = quest->GetQuestLevel(),
-            .ready = status == QUEST_STATUS_COMPLETE,
-            .failed = status == QUEST_STATUS_FAILED,
-            .holidayEnded = HolidayEnded(quest)};
+    Planner::QuestLog::Held held{.id = quest->GetQuestId(),
+                                 .level = quest->GetQuestLevel(),
+                                 .ready = status == QUEST_STATUS_COMPLETE,
+                                 .failed = status == QUEST_STATUS_FAILED,
+                                 .holidayEnded = HolidayEnded(quest),
+                                 .yellowTakes = YellowTakes(bot)};
+    // Runs at every tick of the giver search: nothing is read unless enough yellow takes are counted
+    if (!held.ready && held.yellowTakes >= Planner::QuestLog::YELLOW_TAKES_IN_REACH)
+        held.greenWork = HeldGreenWork(bot, held.id);
+    return held;
 }
 
 namespace
@@ -110,13 +145,17 @@ namespace
 Planner::QuestLog::Offer OfferOf(Player* bot, Quest const* quest, Planner::QuestIndex const* index)
 {
     Planner::QuestRecord const* record = index ? index->Find(quest->GetQuestId()) : nullptr;
+    float const greenWork =
+        record ? Planner::QuestLog::GreenWork(*record, bot->GetLevel(), Planner::QuestFields::WorkLeft(*record, {}))
+               : 0.0f;
     return {.id = quest->GetQuestId(),
             .level = quest->GetQuestLevel(),
             .repeats = quest->IsDaily() || quest->IsWeekly() || quest->IsRepeatable(),
             .holidayEnded = HolidayEnded(quest),
             // questing-4 QU5: and the index's race mask, which keeps a class quest version for its home's races
             .gameAllows = bot->CanTakeQuest(quest, false) && (!record || record->AllowsRaces(bot->getRaceMask())),
-            .listed = record && Planner::Listed(*record)};
+            .listed = record && Planner::Listed(*record),
+            .greenWork = greenWork};
 }
 }  // namespace
 
@@ -128,6 +167,7 @@ bool LogAccept::Allows(Quest const* quest)
         _grayLevel = Acore::XP::GetGrayLevel(_bot->GetLevel());
         _givenUp = OrderRecord(GET_PLAYERBOT_AI(_bot), _bot)->givenUp;
         _index = Planner::Quests();
+        _yellowTakes = YellowTakes(_bot);
     }
     // Where it stands at the giver decides (a follow-up an ender offers too): FarTaste::TakesIn
     // While the index builds no class quest is taken abroad
@@ -136,7 +176,7 @@ bool LogAccept::Allows(Quest const* quest)
                                     quest->GetRequiredClasses() != 0,
                                     record && (record->abroadRaces & _bot->getRaceMask())))
         return false;
-    Planner::QuestLog::Facts const facts{.grayLevel = _grayLevel, .givenUp = _givenUp};
+    Planner::QuestLog::Facts const facts{.grayLevel = _grayLevel, .givenUp = _givenUp, .yellowTakes = _yellowTakes};
     return Planner::QuestLog::Accepts(OfferOf(_bot, quest, _index.get()), facts);
 }
 

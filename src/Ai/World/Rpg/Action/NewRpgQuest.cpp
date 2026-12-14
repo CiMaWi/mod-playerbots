@@ -499,6 +499,8 @@ void QuestGiveUp::Noted(PlayerbotAI* botAI, NewRpgInfo::DoQuest const& data, cha
 
 bool NewRpgDoQuestAction::Execute(Event /*event*/)
 {
+    // Planner PN45 (diagnosis): a test bot's cost of the executor (its PerfMonitor row is the action's own)
+    TestProbe::SectionTimer const execCost(botAI, botAI->testConstraints, TestProbe::Section::Exec, nullptr);
     NewRpgInfo& info = botAI->rpgInfo;
     if (auto* ordered = std::get_if<NewRpgInfo::DoQuest>(&info.data); ordered && ordered->ordered)
     {
@@ -529,7 +531,13 @@ bool NewRpgDoQuestAction::Execute(Event /*event*/)
         }
     }
 
-    if (SearchQuestGiverAndAcceptOrReward())
+    bool giver = false;
+    {
+        TestProbe::SectionTimer const giverCost(botAI, botAI->testConstraints, TestProbe::Section::Giver,
+                                                "quest exec giver");
+        giver = SearchQuestGiverAndAcceptOrReward();
+    }
+    if (giver)
     {
         // A giver in reach ends the order's quiet wait (QS7a)
         NewRpgHelpers::StandFromOrderWait(botAI, "giver");
@@ -576,6 +584,8 @@ QuestDropReason DropReasonOf(Planner::QuestLog::Drop drop)
             return QuestDropReason::Trivial;
         case Planner::QuestLog::Drop::HolidayEnded:
             return QuestDropReason::HolidayEnded;
+        case Planner::QuestLog::Drop::GreenBesideYellow:
+            return QuestDropReason::GreenBesideYellow;
         default:
             return QuestDropReason::Failed;
     }
@@ -602,10 +612,10 @@ void DropQuestSlot(Player* bot, uint16 slot, char const* reason)
 }
 
 // A bot the log's rule covers (NewRpgHelpers::KeepsLogRule) abandons only what QuestLogRules' Abandon says: a quest
-// that is not complete and grey by the game's line, whose holiday has ended or that the game marks failed; never for
-// a give-up, for what the executor cannot do, for a failed hand-in or for room (questing WQ34, WQ.46 item 4). A failed
-// quest's drop notes a give-up (QuestLogRules' GiveUpWord). Runs at every tick of the giver search: one pass over the
-// log, no database
+// that is not complete and grey by the game's line, whose holiday has ended, that the game marks failed or that is
+// green beside yellow (planner PN22); never for a give-up, for what the executor cannot do, for a failed hand-in or for
+// room (questing WQ34, WQ.46 item 4). A failed quest's drop notes a give-up (QuestLogRules' GiveUpWord). Runs at every
+// tick of the giver search: one pass over the log, no database
 bool OrganizeLogByRule(PlayerbotAI* botAI, Player* bot)
 {
     int32 const grayLevel = Acore::XP::GetGrayLevel(bot->GetLevel());

@@ -163,7 +163,7 @@ bool NewRpgDoQuestAction::SeekTalk(NewRpgInfo::DoQuest& data, float maxYards)
     std::shared_ptr<Planner::NodeTargets const> const nodes = data.order ? Planner::Nodes() : nullptr;
     for (Creature* creature : creatures)
     {
-        if (!OnOrder(data, creature, nodes.get()))
+        if (SkipListed(data, creature) || !OnOrder(data, creature, nodes.get()))
             continue;  // questing WQ20: one the order does not take (not of its place, off the way)
         Planner::QuestExec::TalkAct const act = Planner::QuestExec::TalkVerdict(See(bot, data, creature, talk));
         // One busy (a script's phase, a fight) is waited for: the look round of the place is held while it is in sight
@@ -312,7 +312,7 @@ bool NewRpgDoQuestAction::SeekBeat(NewRpgInfo::DoQuest& data, float maxYards)
     std::shared_ptr<Planner::NodeTargets const> const nodes = data.order ? Planner::Nodes() : nullptr;
     for (Creature* creature : creatures)
     {
-        if (!OnOrder(data, creature, nodes.get()) ||
+        if (SkipListed(data, creature) || !OnOrder(data, creature, nodes.get()) ||
             Planner::QuestExec::BeatVerdict(SeeBeat(bot, data, creature)) == Planner::QuestExec::BeatAct::Skip)
             continue;
         float const yards = bot->GetDistance(creature);

@@ -98,6 +98,22 @@ int main()
     Says(Kind::QuestExec, "use_pending", "use", quest, "Using a quest item for \"Gold Dust Exchange\"");
     Says(Kind::QuestUse, "item", "used", all, "Using Gold Dust on Kobold Vermin for \"Gold Dust Exchange\"");
     Says(Kind::QuestExec, "sit", "wait", quest, "Resting");
+
+    // The first stop of a new quest route (planner PN4, PN.11): each kind, each tie word
+    std::string const handIn = "New quest route: first to hand in \"Gold Dust Exchange\"";
+    Says(Kind::QuestField, "first_hand_in", "none", quest, handIn);
+    Says(Kind::QuestField, "first_take", "none", quest, "New quest route: first to take \"Gold Dust Exchange\"");
+    Says(Kind::QuestField, "first_field", "none", quest, "New quest route: first to work on \"Gold Dust Exchange\"");
+    std::pair<char const*, char const*> const ties[] = {
+        {"at_hand", "it is right here"},    {"under_way", "already on the way"},
+        {"begun", "already begun"},         {"need_train", "a trainer is there"},
+        {"need_sell", "a vendor is there"}, {"need_repair", "a repairer is there"},
+        {"need_shop", "a shop is there"},   {"yellow", "more quests to hand in"},
+        {"walk", "it is nearest"},          {"draw", "it felt like it"}};
+    for (auto const& [word, said] : ties)
+        Says(Kind::QuestField, "first_hand_in", word, quest, handIn + ": " + said);
+    Says(Kind::QuestField, "route", "ok", quest, "");
+    Says(Kind::QuestField, "tie_service", "sell", quest, "");
     Says(Kind::Goal, "rest:0", "low_mana", none, "Resting: low mana");
     Says(Kind::Goal, "rest:0", "sick", none, "Resting: sick");
     Says(Kind::RpgStatus, "rest", "none_available", none, "Resting: nothing to do");

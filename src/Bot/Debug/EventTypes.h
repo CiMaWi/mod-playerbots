@@ -108,6 +108,7 @@ enum class EventType : uint8_t
     Transport,
     Travel,
     TravelLootDefer,
+    TravelLootOpen,  // planner PN40: a loot window opened; its TravelLootRelease follows after the window's hold
     TravelLootRelease,
     Visit,  // a starter key, not a row: the record hands a bot's first entry to the starters under it
     VisitStart,
@@ -256,6 +257,7 @@ constexpr std::array<TypeRow, EVENT_TYPE_COUNT> TYPES = {{
     {EventType::Transport, "Transport", ROW_ONLY},
     {EventType::Travel, "Travel", RECORDER_ROW},
     {EventType::TravelLootDefer, "TravelLootDefer", ROW_ONLY},
+    {EventType::TravelLootOpen, "TravelLootOpen", ROW_ONLY},
     {EventType::TravelLootRelease, "TravelLootRelease", ROW_ONLY},
     {EventType::Visit, "Visit", READ_STARTER},
     {EventType::VisitStart, "VisitStart", ROW_ONLY},

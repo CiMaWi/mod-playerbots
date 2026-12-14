@@ -232,6 +232,13 @@ std::shared_ptr<UpkeepNeeds::VisitNeeds const> ErrandNeeds(PlayerbotAI* botAI,
                                           fresh.needs = Planner::ComputeErrandNeeds(botAI, fresh.snapshot, *index);
                                       });
 }
+
+void SpendFunded(PlayerbotAI* botAI, UpkeepNeeds::Need const& need, uint64 paid)
+{
+    auto* errands = std::get_if<NewRpgInfo::Errands>(&botAI->rpgInfo.data);
+    if (errands && errands->funds && paid)
+        UpkeepNeeds::SpendFund(*errands->funds, need, paid);
+}
 }  // namespace NewRpgInternal
 
 bool NewRpgErrandsAction::Execute(Event /*event*/)
@@ -382,12 +389,12 @@ bool NewRpgErrandsAction::Execute(Event /*event*/)
         if (shopping)
         {
             ShopAtVendor(botAI, vendor, repaired, stop.mountRank);
-            // NR21: the ordered bag must leave the visit's upkeep reserve, read after the shopping (ErrandNeeds
-            // refreshes on the money the shopping spent)
+            // NR21: the ordered bag must leave the visit's upkeep reserve and what the trip's plan still gives the
+            // later stops (MarketKept, PN32), read after the shopping (ErrandNeeds refreshes on the money it spent)
             std::shared_ptr<Planner::UpkeepIndex const> const index =
                 Planner::UpkeepIndexReady() ? Planner::CurrentUpkeepIndex() : nullptr;
             if (index)
-                BuyOrderedBag(botAI, vendor, ErrandNeeds(botAI, index)->needs.reserve);
+                BuyOrderedBag(botAI, vendor, UpkeepNeeds::MarketKept(ErrandNeeds(botAI, index)->needs));
         }
 
         if (bot->GetMoney() >= MIN_VENDOR_BALANCE)
@@ -435,8 +442,15 @@ bool NewRpgErrandsAction::Execute(Event /*event*/)
 
         if (bot->CanInteractWithQuestGiver(ender))
         {
+            std::size_t const waiting = stop.turnIns.size();
             InteractWithNpcOrGameObjectForQuest(ender->GetGUID());
             data->visited = true;
+            // One talk may hand in only some of the ender's quests (a reward rebuilds the quest menu, PN5): those
+            // handed in leave, the rest are talked to again; a talk that hands in none drops this one
+            std::erase_if(stop.turnIns, [this](NewRpgInfo::ErrandTurnIn const& left)
+                          { return bot->GetQuestStatus(left.questId) != QUEST_STATUS_COMPLETE; });
+            if (stop.turnIns.size() < waiting)
+                return true;
         }
         stop.turnIns.pop_back();
         return true;
@@ -578,44 +592,29 @@ bool NewRpgErrandsAction::Execute(Event /*event*/)
     return true;
 }
 
-bool NewRpgInternal::OrderedStop(PlayerbotAI* botAI, Planner::PlannerIndexes const& indexes, ErrandOrder const& order,
-                                 std::vector<NewRpgInfo::ErrandStop>& stops)
+std::optional<NewRpgInfo::ErrandStop> NewRpgInternal::OrderedSpot(PlayerbotAI* botAI,
+                                                                  Planner::PlannerIndexes const& indexes,
+                                                                  ErrandOrder const& order)
 {
     if (!order.order)
-        return false;
+        return std::nullopt;
+    NewRpgInfo::ErrandStop stop;
     if (order.trainer)
     {
         // NQ25: the planner's class trainer, wherever it stands: held to neither the walk nor the route limit. A spawn
-        // the record refuses (NQ20) is not added
-        NewRpgInfo::ErrandStop stop;
+        // the record refuses (NQ20) is none
         stop.pos = order.trainerPlace;
         stop.trainerEntry = order.trainer;
-        bool const refused =
-            !FailedAttempts::IsPlaceRefused(botAI->GetTravel().Failures(),
+        if (!FailedAttempts::IsPlaceRefused(botAI->GetTravel().Failures(),
                                             WorldTravel::SightPoint{stop.pos.GetMapId(), stop.pos.GetPositionX(),
                                                                     stop.pos.GetPositionY(), stop.pos.GetPositionZ()},
                                             getMSTime())
-                 .empty();
-        // NQL4a: a stop whose class trainer went to the ordered one and that has no other part is no stop
-        auto const bare = [](NewRpgInfo::ErrandStop const& other)
-        {
-            return !other.vendorEntry && !other.trainerEntry && !other.mountRank && !other.tameEntry &&
-                   !other.stableEntry && other.turnIns.empty() && !other.bankBefore && !other.bankAfter &&
-                   !other.mail && !other.craft && !other.auction;
-        };
-        return WorldTravel::PutOrderedTrainerFirst(stops, order.trainer, refused ? nullptr : &stop, bare);
+                 .empty())
+            return std::nullopt;
+        return stop;
     }
     if (!order.vendor)
-        return false;
-    // The order's vendor is the trip's purpose, so it comes first (WT63c run 2: last, behind a far stock stop, the
-    // sale or the bag waited minutes beside the vendor)
-    auto const named = std::find_if(stops.begin(), stops.end(), [&order](NewRpgInfo::ErrandStop const& stop)
-                                    { return stop.vendorEntry == order.vendor; });
-    if (named != stops.end())
-    {
-        std::rotate(stops.begin(), named, named + 1);
-        return false;
-    }
+        return std::nullopt;
     Player* bot = botAI->GetBot();
     for (Planner::Nearby const& found :
          indexes.NearestAll(Planner::ServiceKind::Vendor, bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(),
@@ -625,13 +624,46 @@ bool NewRpgInternal::OrderedStop(PlayerbotAI* botAI, Planner::PlannerIndexes con
         if (vendor.entry != order.vendor || SpawnRefused(botAI, vendor) ||  // NQ20: another spawn of the entry
             !Planner::Usable(bot, vendor.factionTemplate, vendor.zoneId))
             continue;
-        NewRpgInfo::ErrandStop stop;
         stop.pos = WorldPosition(vendor.mapId, vendor.x, vendor.y, vendor.z);
         stop.vendorEntry = vendor.entry;
-        stops.insert(stops.begin(), std::move(stop));
-        return true;
+        return stop;
     }
-    return false;
+    return std::nullopt;
+}
+
+bool NewRpgInternal::OrderedStop(ErrandOrder const& order, std::optional<NewRpgInfo::ErrandStop> const& spot,
+                                 std::size_t lead, std::vector<NewRpgInfo::ErrandStop>& stops)
+{
+    if (!order.order)
+        return false;
+    if (order.trainer)
+    {
+        // NQL4a: a stop whose class trainer went to the ordered one and that has no other part is no stop
+        auto const bare = [](NewRpgInfo::ErrandStop const& other)
+        {
+            return !other.vendorEntry && !other.trainerEntry && !other.mountRank && !other.tameEntry &&
+                   !other.stableEntry && other.turnIns.empty() && !other.bankBefore && !other.bankAfter &&
+                   !other.mail && !other.craft && !other.auction;
+        };
+        return WorldTravel::PutOrderedTrainerFirst(stops, order.trainer, spot ? &*spot : nullptr, bare, lead);
+    }
+    if (!order.vendor)
+        return false;
+    // The order's vendor is the trip's purpose, so it comes first (WT63c run 2: last, behind a far stock stop, the
+    // sale or the bag waited minutes beside the vendor); only the hand-ins on the way to it come before (PN5)
+    auto const first = stops.begin() + static_cast<std::ptrdiff_t>(std::min(lead, stops.size()));
+    auto const named = std::find_if(stops.begin(), stops.end(), [&order](NewRpgInfo::ErrandStop const& stop)
+                                    { return stop.vendorEntry == order.vendor; });
+    if (named != stops.end())
+    {
+        if (named > first)
+            std::rotate(first, named, named + 1);
+        return false;
+    }
+    if (!spot)
+        return false;
+    stops.insert(first, *spot);
+    return true;
 }
 
 uint32 NewRpgInternal::SellableSlots(PlayerbotAI* botAI) { return SellAction(botAI).ReadSale().slots; }

@@ -12,6 +12,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <set>
 #include <tuple>
 #include <unordered_map>
 #include <utility>
@@ -172,6 +173,9 @@ struct Rates
 struct Bot
 {
     std::unordered_map<std::uint16_t, std::uint32_t> skills;  // skill line -> value
+    // The recipe spells the bot knows (planner PN9): the core casts a known recipe below its first rank, so its rank
+    // gates only the unknown ones (learning it). Null: none; the owner outlives the bot's pricing
+    std::set<std::uint32_t> const* known{nullptr};
     Rates rates;
     PlaceRisk anyZone;  // the risk of a zone not in zones
     std::unordered_map<std::uint32_t, PlaceRisk> zones;
@@ -196,6 +200,8 @@ struct Bot
         auto const found = skills.find(static_cast<std::uint16_t>(skill));
         return found == skills.end() ? 0u : found->second;
     }
+
+    [[nodiscard]] bool Knows(std::uint32_t spell) const { return known && known->count(spell); }
 
     [[nodiscard]] PlaceRisk const& RiskOf(std::uint32_t zone) const
     {
@@ -527,7 +533,7 @@ private:
     // Its inputs plus its cast, over the items one cast makes; the walk to a station counts as zero here
     [[nodiscard]] Cost Made(Solver& solver, Recipes::Recipe const& recipe, std::uint32_t depth) const
     {
-        if (_bot.Skill(recipe.skill) < recipe.minRank)
+        if (_bot.Skill(recipe.skill) < recipe.minRank && !_bot.Knows(recipe.spell))
             return BlockedBy(Cause::NoSource);
         Cost cost;
         for (Recipes::ItemCount const& reagent : recipe.reagents)

@@ -7,6 +7,7 @@
 #include "Engine.h"
 
 #include <algorithm>
+#include <array>
 #include <mutex>
 #include <optional>
 #include <unordered_map>
@@ -1082,12 +1083,64 @@ struct ProbeBot
     std::unordered_map<std::string, ProbeActs> acts;
 };
 
+// Planner PN45: one section's counts in a bot's 30 s window
+struct ProbeCost
+{
+    uint32 calls = 0;
+    uint64 us = 0;
+    uint64 maxUs = 0;
+};
+
+struct ProbeCosts
+{
+    uint32 lineMs = 0;
+    std::array<ProbeCost, TestProbe::SECTIONS> sections{};
+};
+
+constexpr std::array<char const*, TestProbe::SECTIONS> SECTION_WORDS = {"exec", "giver", "find", "scan", "pick"};
+
 constexpr uint32 PROBE_LINE_MS = 30 * IN_MILLISECONDS;
 std::mutex probeLock;
 std::unordered_map<uint64, ProbeBot> probeBots;
+std::unordered_map<uint64, ProbeCosts> probeCosts;
 
 ProbeBot& ProbeOf(PlayerbotAI* botAI) { return probeBots[botAI->GetBot()->GetGUID().GetRawValue()]; }
 }  // namespace
+
+void TestProbe::Cost(PlayerbotAI* botAI, Section section, uint64 us)
+{
+    Player* bot = botAI->GetBot();
+    if (!bot)
+        return;
+
+    std::array<ProbeCost, SECTIONS> shown;
+    uint32 windowMs = 0;
+    {
+        std::lock_guard<std::mutex> lock(probeLock);
+        ProbeCosts& costs = probeCosts[bot->GetGUID().GetRawValue()];
+        ProbeCost& cost = costs.sections[static_cast<std::size_t>(section)];
+        ++cost.calls;
+        cost.us += us;
+        cost.maxUs = std::max(cost.maxUs, us);
+        // The line closes on the executor's own end, so a window holds whole executions
+        if (section != Section::Exec)
+            return;
+        uint32 const nowMs = getMSTime();
+        if (!costs.lineMs)
+            costs.lineMs = nowMs;
+        windowMs = getMSTimeDiff(costs.lineMs, nowMs);
+        if (windowMs < PROBE_LINE_MS)
+            return;
+        shown = costs.sections;
+        costs = ProbeCosts();
+        costs.lineMs = nowMs;
+    }
+    std::string text;
+    for (std::size_t i = 0; i < SECTIONS; ++i)
+        text += Acore::StringFormat(" {} {}/{}/{}", SECTION_WORDS[i], shown[i].calls, shown[i].us, shown[i].maxUs);
+    LOG_INFO("playerbots", "[ProbeCost] {} map {} at {:.0f} {:.0f} window {} ms (calls/us/max us){}", bot->GetName(),
+             bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(), windowMs, text);
+}
 
 void TestProbe::Update(PlayerbotAI* botAI, uint32 delayMs)
 {

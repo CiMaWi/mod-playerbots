@@ -14,6 +14,7 @@
 #include "BankMailService.h"
 #include "BankMailState.h"
 #include "CheckMountStateAction.h"
+#include "CraftRecord.h"
 #include "CraftRules.h"
 #include "EventLog.h"
 #include "GameObject.h"
@@ -154,7 +155,6 @@ CraftRules::RecipeView ViewOf(Recipes::Recipe const& recipe)
 {
     CraftRules::RecipeView view;
     view.spell = recipe.spell;
-    view.skillNeeded = recipe.minRank;
     view.product = recipe.product;
     view.productCount = recipe.productCount;
     view.focus = recipe.focus;
@@ -166,9 +166,8 @@ CraftRules::RecipeView ViewOf(Recipes::Recipe const& recipe)
 }
 
 // The bags as the craft rules see them for one recipe: the counts of its reagents, tools and product, the free
-// slots, the skill, the tool categories held and the station in reach
-CraftRules::BagState BagsOf(Player* bot, Recipes::Recipe const& recipe, CraftRules::RecipeView const& view,
-                            bool stationInReach)
+// slots, the tool categories held and the station in reach
+CraftRules::BagState BagsOf(Player* bot, CraftRules::RecipeView const& view, bool stationInReach)
 {
     CraftRules::BagState bags;
     auto const note = [&](uint32 item)
@@ -185,7 +184,6 @@ CraftRules::BagState BagsOf(Player* bot, Recipes::Recipe const& recipe, CraftRul
         note(tool);
     note(view.product);
     bags.capacity = WorldTravel::FreeGeneralSlots(bot) + bags.SlotsUsed();
-    bags.skill = bot->GetSkillValue(recipe.skill);
     for (uint32 category : view.toolCategories)
         if (bot->HasItemTotemCategory(category))
             bags.categoriesHeld.insert(category);
@@ -207,9 +205,8 @@ std::optional<VisitEnd> EndOfVerdict(CraftRules::Verdict verdict)
             return VisitEnd::BagsFull;
         case CraftRules::Verdict::NoStation:
             return VisitEnd::NoStation;
-        case CraftRules::Verdict::NoSkill:
         default:
-            return VisitEnd::Done;  // nothing more to make here; the log line names the cause
+            return VisitEnd::Done;
     }
 }
 
@@ -255,12 +252,22 @@ void WriteCraftRow(PlayerbotAI* botAI, Player* bot, CraftVisitData const& visit,
     using Professions::Reason;
     Planner::GoalApply::BotGoals const* goals = botAI->planner.goals.get();
     SkillPath::Path const* path = goals ? goals->path.get() : nullptr;
+    // PN9: a done end with nothing made names its cause, the core's refusal or a spell the index lacks; an interruption
+    // (and a full bag, wr-craft's row) stays locked
+    auto const indexLacks = [&visit]()
+    {
+        std::shared_ptr<Recipes::RecipeIndex const> const known = Planner::CurrentRecipeIndex();
+        return !ProcessOfSpell(visit.spell) && (!known || !RecipeOf(*known, visit.spell));
+    };
     // a craft for sale (WA7b) is told by its spell in the queue
     Reason const reason = visit.made ? (path && SkillPath::ForSale(*path, visit.spell) ? Reason::Sale : Reason::UseSoon)
                           : end == VisitEnd::NoMaterials ? Reason::NoSource
                           : end == VisitEnd::NoStation || end == VisitEnd::NoSpot || end == VisitEnd::Unreached
                               ? Reason::NoStation
-                              : Reason::Locked;
+                          : end != VisitEnd::Done ? Reason::Locked
+                          : visit.lastResult >= 0 ? Reason::NotReady
+                          : indexLacks()          ? Reason::NoRecipe
+                                                  : Reason::Locked;
     bool const lacked = !visit.made && end == VisitEnd::NoMaterials;
     std::shared_ptr<Recipes::RecipeIndex const> const index =
         visit.made || lacked ? Planner::CurrentRecipeIndex() : nullptr;
@@ -335,7 +342,7 @@ std::optional<VisitEnd> CheckCast(Player* bot, CraftVisitData& visit, Item*& tar
         if (!recipe)
             return VisitEnd::Done;
         CraftRules::RecipeView const view = ViewOf(*recipe);
-        if (std::optional<VisitEnd> const end = EndOfVerdict(CraftRules::Check(view, BagsOf(bot, *recipe, view, true))))
+        if (std::optional<VisitEnd> const end = EndOfVerdict(CraftRules::Check(view, BagsOf(bot, view, true))))
             return end;
         visit.productBefore = recipe->product ? bot->GetItemCount(recipe->product, false) : 0;
         visit.sourceBefore = recipe->reagents.empty() ? 0 : bot->GetItemCount(recipe->reagents.front().item, false);
@@ -526,6 +533,14 @@ bool WriteCraftEnd(PlayerbotAI* botAI, Player* bot, VisitState const& state, Vis
         WriteCraftRow(botAI, bot, visit, end);
     if (visit.made > 0 && !ProcessOfSpell(visit.spell))
         Planner::RememberMade(botAI, bot, visit.spell);
+    // Planner PN9: nothing made for the station's or the core's own answer: the queue skips the craft until the bot's
+    // state differs from this one (an interruption leaves no record: its craft is offered again)
+    if (visit.spell && CraftRules::LeavesRecord(end, visit.made))
+    {
+        std::shared_ptr<Recipes::RecipeIndex const> const index = Planner::CurrentRecipeIndex();
+        Recipes::Recipe const* recipe = index && !visit.source ? RecipeOf(*index, visit.spell) : nullptr;
+        CraftRules::Remember(botAI->bankMail.failedCrafts, CraftStateOf(bot, visit.spell, visit.source, recipe));
+    }
     EventLog::Emit(bot, EventLog::EventType::CraftVisit, how,
                    WorldLogFormat::PackVisitCounts(visit.made, visit.refused), freeAfter);
     LOG_DEBUG("playerbots",
@@ -638,7 +653,7 @@ std::optional<CraftOrder> RecipeOrder(Player* bot, uint32 spell, uint32 casts, c
     if (!casts)
     {
         CraftRules::RecipeView const view = ViewOf(*recipe);
-        casts = CraftRules::CastsAllowed(view, BagsOf(bot, *recipe, view, true));
+        casts = CraftRules::CastsAllowed(view, BagsOf(bot, view, true));
     }
     return CraftOrder{spell, 0, recipe->focus, std::max<uint32>(casts, 1)};
 }
@@ -664,7 +679,8 @@ std::optional<CraftOrder> QueuedCraft(PlayerbotAI* botAI, std::size_t from, std:
         {
             // Prospecting or milling the held item: the processing cast of `craft process`
             uint32 stacks = 0;
-            if (!bot->HasSpell(craft.spell) || !ProcessableItem(bot, craft.spell, craft.source, stacks))
+            if (!bot->HasSpell(craft.spell) || !ProcessableItem(bot, craft.spell, craft.source, stacks) ||
+                RecordRefuses(botAI, bot, craft.spell, craft.source, nullptr))
                 continue;
             at = i;
             return CraftOrder{craft.spell, craft.source, 0, std::min(casts, stacks)};
@@ -676,7 +692,7 @@ std::optional<CraftOrder> QueuedCraft(PlayerbotAI* botAI, std::size_t from, std:
         for (Recipes::ItemCount const& reagent : recipe->reagents)
             if (reagent.count)
                 casts = std::min(casts, bot->GetItemCount(reagent.item, false) / reagent.count);
-        if (!casts)
+        if (!casts || RecordRefuses(botAI, bot, craft.spell, 0, recipe))
             continue;
         at = i;
         return CraftOrder{craft.spell, 0, recipe->focus, casts};

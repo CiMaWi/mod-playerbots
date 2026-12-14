@@ -583,6 +583,10 @@ WatchWords::Names NamesOf(WatchWords::Row const& row, Player* bot)
                 }
             }
             break;
+        case Kind::QuestField:
+            if (Quest const* const stop = sObjectMgr->GetQuestTemplate(row.Id("quest")))
+                names.quest = stop->GetTitle();
+            break;
         case Kind::QuestUse:
             names.item = row.choice == "item" ? ItemName(row.Id("item")) : SpellName(row.Id("spell"));
             names.who = CreatureName(entry);

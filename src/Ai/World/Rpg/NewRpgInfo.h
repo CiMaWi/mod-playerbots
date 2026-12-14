@@ -36,7 +36,8 @@ struct HeldTrip;  // HeldTrip.h, not included here: the trip lives in BotTravel 
 namespace UpkeepNeeds
 {
 struct VisitNeeds;  // UpkeepNeedRules.h, not included here (CS16)
-}
+struct TripFunds;   // UpkeepNeedRules.h, not included here
+}  // namespace UpkeepNeeds
 
 struct NewRpgInfo
 {
@@ -122,6 +123,8 @@ struct NewRpgInfo
         uint32 repointAt{0};
         std::array<ObjectGuid, 32> sightLeft{};  // QuestExec::LEFT_TARGETS
         uint8 sightLeftNext{0};
+        // Planner PN42: the listed unreached spawns a pick has left, their rows written (a kind bit above the spawn id)
+        std::vector<uint64> listedSkipped{};
         // The held object's refused points, which its approach avoids (empty for every other target)
         std::vector<std::array<float, 3>> SightAvoid() const
         {
@@ -307,6 +310,8 @@ struct NewRpgInfo
         uint32 vendorEntry{0};   // the trip's first vendor (the world log, the Inventory rows)
         uint32 moneyAtStart{0};
         std::shared_ptr<UpkeepNeeds::VisitNeeds const> needs;  // the trip's needs (WU27): ErrandNeeds
+        // What the trip's plan gave each need (PN32): set at the start, less what each stop pays, gone with the trip
+        std::shared_ptr<UpkeepNeeds::TripFunds> funds;
         uint32 tripMs{0};  // the time the ended trips this status held ran (StatusEnd::NoTripMs: its deadline's clock)
     };
     struct Idle

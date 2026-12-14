@@ -516,7 +516,8 @@ StableStep StableAtMaster(PlayerbotAI* botAI, Creature* master, NewRpgInfo::Erra
     };
     if (!swap)
         return skip("stable_none", 0.0f);
-    if (!swap->due)
+    // The swap spends the share the trip's plan gave it (PN32)
+    if (!swap->due || swap->funded < swap->copper)
         return skip("stable_gold", static_cast<float>(swap->copper));
     if (!live)
         return skip("stable_pet", 0.0f);
@@ -547,6 +548,7 @@ StableStep StableAtMaster(PlayerbotAI* botAI, Creature* master, NewRpgInfo::Erra
                                       [oldNumber](Optional<PetStable::PetInfo> const& slot)
                                       { return slot && slot->PetNumber == oldNumber; });
     uint32 const paid = moneyBefore > bot->GetMoney() ? moneyBefore - bot->GetMoney() : 0;
+    SpendFunded(botAI, *swap, paid);
     if (!oldNumber || !inStable || after.CurrentPet || bot->GetPet())
         return skip("stable_failed", static_cast<float>(paid));
 

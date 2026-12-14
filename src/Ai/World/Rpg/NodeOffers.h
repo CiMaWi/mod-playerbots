@@ -160,10 +160,12 @@ struct OfferAsk
 };
 
 // Questing-4 QU23a (QU.37, PLAN 3.7 rule 5): the bot's share of a field's supply by the other bots ordered to its
-// node per spawn of the kinds the stop needs there, from QU40's credits per bot minute: 1 up to a quarter bot per
-// spawn, 0.6 at a half, 0.5 at one, 0.45 from two, linear between. No bots or no spawns: the whole supply
-constexpr std::array<std::pair<float, float>, 4> CROWD_SHARE = {
-    {{0.25f, 1.0f}, {0.5f, 0.6f}, {1.0f, 0.5f}, {2.0f, 0.45f}}};
+// node per spawn of the kinds the stop needs there: 1 up to a quarter bot per spawn, 0.6 at a half and 0.5 at one
+// (QU40's credits per bot minute), 0.17 at one and a half and 0.12 from two, linear between. The last two are the
+// night of 2026-12-12 at levels 6-10: credits per order hour at 1-2 and at 2 or more other bots per spawn over those
+// under 0.5. No bots or no spawns: the whole supply
+constexpr std::array<std::pair<float, float>, 5> CROWD_SHARE = {
+    {{0.25f, 1.0f}, {0.5f, 0.6f}, {1.0f, 0.5f}, {1.5f, 0.17f}, {2.0f, 0.12f}}};
 
 inline float CrowdShare(std::uint32_t bots, std::uint32_t spawns)
 {
@@ -319,6 +321,44 @@ inline std::optional<NodePoint> NearestNeedNode(NodeTargets const& targets, Trav
         }
     }
     return best;
+}
+
+// Planner PN34 (PN.50): the nodes of the needs a look from (x, y) covers: on the map, within the reach and passed by
+// `visible(x, y, z)`, each once, nearest first (the lower id at a tie). `visible` is asked only within the reach
+template <typename Visible>
+inline std::vector<std::uint32_t> NeedNodesInSight(NodeTargets const& targets, TravelGraph const& graph,
+                                                   std::span<Need const> needs, std::uint32_t mapId, float x, float y,
+                                                   float reachYards, Visible const& visible)
+{
+    std::vector<std::uint32_t> ids;
+    for (Need const& need : needs)
+    {
+        if (!need.left)
+            continue;
+        std::vector<std::uint32_t> const nodes = NodesOfNeed(targets, need).nodes;
+        ids.insert(ids.end(), nodes.begin(), nodes.end());
+    }
+    std::sort(ids.begin(), ids.end());
+    ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
+
+    std::vector<std::pair<float, std::uint32_t>> seen;  // squared yards, node id
+    for (std::uint32_t const id : ids)
+    {
+        std::uint32_t const index = graph.IndexOfId(id);
+        if (index == TravelGraph::NO_NODE)
+            continue;
+        TravelGraphNode const& at = graph.GetNode(index);
+        float const dx = at.x - x;
+        float const dy = at.y - y;
+        float const squared = dx * dx + dy * dy;
+        if (at.mapId == mapId && squared <= reachYards * reachYards && visible(at.x, at.y, at.z))
+            seen.emplace_back(squared, id);
+    }
+    std::sort(seen.begin(), seen.end());
+    std::vector<std::uint32_t> nearest;
+    for (auto const& [squared, id] : seen)
+        nearest.push_back(id);
+    return nearest;
 }
 
 // Whether the need is worked at its own seconds, not through its sources' kills and uses: a visit (a hand-in, a take,

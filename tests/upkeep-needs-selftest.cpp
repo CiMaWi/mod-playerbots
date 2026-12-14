@@ -1133,8 +1133,10 @@ void TrainingGold(UpkeepIndex const& index)
     Snapshot poor = Bot(index, CLASS_MAGE, 12, 800, 9);
     NeedList const list = ComputeNeeds(poor, index, Rates(12));
     Need const* need = Find(list, NeedOrder::Training);
-    Check(need && need->due && need->cheapest == 2000 && need->funded == 800,
-          "the need is due, its cheapest buyable spell costs 2000 (rank 2 at 900 needs 2010) and the gold pays 800");
+    Check(
+        need && need->due && need->cheapest == 2000 && need->funded == 0,
+        "the need is due, its cheapest buyable spell costs 2000 (rank 2 at 900 needs 2010): the gold's 800 buys none, "
+        "so the need takes none of it (PN32)");
     Check(need && TrainingLevel(*need) < NeedLevel::Pressing && !AnyErrandDue(list),
           "gold below the cheapest spell: no errand");
     Snapshot rankOnly = Bot(index, CLASS_MAGE, 12, 900, 9);
@@ -2783,6 +2785,198 @@ void MageHandout()
     Check(!ConjureWanted(0, false, false, true), "full bags: nothing");
 }
 
+// The trip's funding (PN32, PN.34) on hand-made lists: a repair of 100, class training of 400 (cheapest spell 150), a
+// weapon skill of 1000, arrows of 300 (lots of 50) and food of 200 (lots of 25). Each case against its control: the
+// funding before PN32 (stocks before training, every share kept, each stop funding anew from its gold)
+constexpr std::uint32_t TRIP_WEAPON_SPELL = 199;
+
+Need TripNeed(NeedOrder order, UpkeepKind kind, std::uint64_t copper, UpkeepStock stock = UpkeepStock::Count)
+{
+    Need need;
+    need.order = order;
+    need.kind = kind;
+    need.copper = copper;
+    need.stock = stock;
+    need.units = 1;
+    return need;
+}
+
+NeedList TripList(std::uint64_t money, std::uint64_t repair, bool training, bool ammo)
+{
+    NeedList list;
+    list.money = money;
+    if (repair)
+        list.needs.push_back(TripNeed(NeedOrder::Repair, UpkeepKind::Repair, repair));
+    if (ammo)
+    {
+        list.needs.push_back(TripNeed(NeedOrder::Ammo, UpkeepKind::Ammo, 300, UpkeepStock::Ammo));
+        list.needs.back().lotPrice = 50;
+    }
+    list.needs.push_back(TripNeed(NeedOrder::FoodWater, UpkeepKind::Food, 200, UpkeepStock::Food));
+    list.needs.back().lotPrice = 25;
+    if (training)
+    {
+        list.needs.push_back(TripNeed(NeedOrder::Training, UpkeepKind::TrainerSpell, 400));
+        list.needs.back().cheapest = 150;
+        list.needs.back().units = 2;
+    }
+    list.needs.push_back(TripNeed(NeedOrder::Training, UpkeepKind::WeaponSkill, 1000));
+    list.needs.back().item = TRIP_WEAPON_SPELL;
+    list.needs.back().due = true;
+    return list;
+}
+
+// Fund before PN32: the stocks before training and the weapon skill, every share kept whether it buys or not
+void OldFund(NeedList& list)
+{
+    auto const rank = [](NeedOrder order)
+    {
+        return order == NeedOrder::Training ? 2 * static_cast<int>(NeedOrder::ReagentPoison) + 1
+                                            : 2 * static_cast<int>(order);
+    };
+    std::stable_sort(list.needs.begin(), list.needs.end(),
+                     [&rank](Need const& a, Need const& b) { return rank(a.order) < rank(b.order); });
+    std::uint64_t left = list.money;
+    for (Need& need : list.needs)
+    {
+        need.funded = std::min(need.copper, left);
+        left -= need.funded;
+    }
+}
+
+// Fund in the PN.34 order but keeping every share (the control of the share that buys nothing)
+void KeepShares(NeedList& list)
+{
+    std::stable_sort(list.needs.begin(), list.needs.end(),
+                     [](Need const& a, Need const& b) { return a.order < b.order; });
+    std::uint64_t left = list.money;
+    for (Need& need : list.needs)
+    {
+        need.funded = std::min(need.copper, left);
+        left -= need.funded;
+    }
+}
+
+Need const* TripFind(NeedList const& list, UpkeepKind kind)
+{
+    for (Need const& need : list.needs)
+        if (need.kind == kind)
+            return &need;
+    return nullptr;
+}
+
+std::uint64_t KindFunded(NeedList const& list, UpkeepKind kind)
+{
+    Need const* need = TripFind(list, kind);
+    return need ? need->funded : 0;
+}
+
+// A stop on a trip: its list funded as the trip's start does, then by what is left of the plan
+NeedList AtStop(NeedList list, TripFunds const& plan)
+{
+    Fund(list);
+    ApplyTripFunds(list, plan);
+    return list;
+}
+
+void TripFunding()
+{
+    std::cout << "Scenario: the trip's plan funds repair, class training, the weapon skill, then the vendor buys\n";
+    // 1. The order: 1600 copper pays the repair, the training and the weapon skill whole; the arrows get the rest
+    NeedList order = TripList(1600, 100, true, true);
+    Fund(order);
+    NeedList oldOrder = TripList(1600, 100, true, true);
+    OldFund(oldOrder);
+    bool const ordered = order.needs.size() == 5 && order.needs[0].kind == UpkeepKind::Repair &&
+                         order.needs[1].kind == UpkeepKind::TrainerSpell &&
+                         order.needs[2].kind == UpkeepKind::WeaponSkill && order.needs[3].kind == UpkeepKind::Ammo;
+    auto const orderPays = [](NeedList const& list)
+    {
+        return KindFunded(list, UpkeepKind::Repair) == 100 && KindFunded(list, UpkeepKind::TrainerSpell) == 400 &&
+               KindFunded(list, UpkeepKind::WeaponSkill) == 1000 && KindFunded(list, UpkeepKind::Ammo) == 100 &&
+               KindFunded(list, UpkeepKind::Food) == 0;
+    };
+    std::cout << "    weapon funded " << KindFunded(order, UpkeepKind::WeaponSkill) << ", before PN32 "
+              << KindFunded(oldOrder, UpkeepKind::WeaponSkill) << "\n";
+    Check(
+        ordered && orderPays(order) && !orderPays(oldOrder),
+        "repair, class training and the weapon skill are paid whole before the arrows (before PN32: the weapon short)");
+
+    // 2. 220 copper: the training's share of 120 buys no spell, so it takes nothing and the arrows get it
+    NeedList poor = TripList(220, 100, true, true);
+    Fund(poor);
+    NeedList kept = TripList(220, 100, true, true);
+    KeepShares(kept);
+    auto const offTrip = [](NeedList const& list)
+    {
+        Need const* training = TripFind(list, UpkeepKind::TrainerSpell);
+        Need const* weapon = TripFind(list, UpkeepKind::WeaponSkill);
+        Need const* ammo = TripFind(list, UpkeepKind::Ammo);
+        return training && weapon && ammo && !StopBuys(*training) && !StopBuys(*weapon) && StopBuys(*ammo) &&
+               training->funded == 0 && weapon->funded == 0 && ammo->funded == 120;
+    };
+    Check(offTrip(poor) && !offTrip(kept),
+          "a training or weapon share that buys nothing takes nothing: no trainer or master stop, the arrows' stop "
+          "buys (every share kept: the training takes the 120, the arrows none)");
+
+    // 3. The plan at 1400 copper without training: repair, weapon, the arrows; the food gets nothing. A level-up on
+    // the way adds 400 of training; the shop repairs (1300 left) and buys only the arrows' share, the master teaches
+    NeedList start = TripList(1400, 100, false, true);
+    Fund(start);
+    TripFunds plan = PlanFunds(start);
+    NeedList const shop = AtStop(TripList(1300, 0, true, true), plan);
+    SpendFund(plan, *TripFind(shop, UpkeepKind::Ammo), 300);
+    NeedList const master = AtStop(TripList(1000, 0, true, false), plan);
+    NeedList anewShop = TripList(1300, 0, true, true);
+    Fund(anewShop);
+    std::uint64_t const anewSpent =
+        KindFunded(anewShop, UpkeepKind::Ammo) + KindFunded(anewShop, UpkeepKind::Food);  // the shop buys both
+    NeedList anewMaster = TripList(1300 - anewSpent, 0, true, false);
+    Fund(anewMaster);
+    NeedList oldShop = TripList(1300, 0, true, true);
+    OldFund(oldShop);
+    NeedList oldMaster =
+        TripList(1300 - KindFunded(oldShop, UpkeepKind::Ammo) - KindFunded(oldShop, UpkeepKind::Food), 0, true, false);
+    OldFund(oldMaster);
+    Need const* weapon = TripFind(master, UpkeepKind::WeaponSkill);
+    std::cout << "    at the master: weapon funded " << KindFunded(master, UpkeepKind::WeaponSkill)
+              << ", each stop funding anew " << KindFunded(anewMaster, UpkeepKind::WeaponSkill) << ", before PN32 "
+              << KindFunded(oldMaster, UpkeepKind::WeaponSkill) << "\n";
+    Check(KindFunded(shop, UpkeepKind::Ammo) == 300 && KindFunded(shop, UpkeepKind::Food) == 0 &&
+              KindFunded(shop, UpkeepKind::TrainerSpell) == 0,
+          "the shop spends only the arrows' share: no food the plan did not fund, no training it did not know");
+    Check(weapon && weapon->funded == weapon->copper && WeaponErrandDue(*weapon) &&
+              KindFunded(master, UpkeepKind::TrainerSpell) == 0 &&
+              KindFunded(anewMaster, UpkeepKind::WeaponSkill) < 1000 &&
+              KindFunded(oldMaster, UpkeepKind::WeaponSkill) < 1000,
+          "the weapon is funded whole at the master (each stop funding anew, or before PN32: short)");
+
+    // A trainer's payment leaves the training share: 250 of 400 paid, a spell of 150 from a level-up gets the rest
+    NeedList withTraining = TripList(1600, 100, true, true);
+    Fund(withTraining);
+    TripFunds trained = PlanFunds(withTraining);
+    SpendFund(trained, *TripFind(withTraining, UpkeepKind::TrainerSpell), 250);
+    NeedList again = TripList(1250, 0, true, true);
+    NeedList const second = AtStop(again, trained);
+    Check(KindFunded(second, UpkeepKind::TrainerSpell) == 150 && KindFunded(second, UpkeepKind::WeaponSkill) == 1000,
+          "a trainer's payment leaves the training share: a second trainer gets only the rest, the weapon its whole");
+
+    // 4. A repair grown on the way (100 to 300) is paid first; the needs after it keep at most their plan's share
+    TripFunds grown = PlanFunds(order);
+    NeedList const worn = AtStop(TripList(1600, 300, true, true), grown);
+    NeedList oldWorn = TripList(1600, 300, true, true);
+    OldFund(oldWorn);
+    auto const repairFirst = [](NeedList const& list)
+    {
+        return KindFunded(list, UpkeepKind::Repair) == 300 && KindFunded(list, UpkeepKind::TrainerSpell) == 400 &&
+               KindFunded(list, UpkeepKind::WeaponSkill) == 0 && KindFunded(list, UpkeepKind::Ammo) == 100 &&
+               KindFunded(list, UpkeepKind::Food) == 0;
+    };
+    Check(repairFirst(worn) && !repairFirst(oldWorn),
+          "a grown repair is paid whole first; the weapon's 900 left buys nothing, the arrows keep their plan's 100 "
+          "(before PN32: the arrows and food 500, the weapon short)");
+}
+
 int main(int argc, char** argv)
 {
     std::uint64_t const seed = argc > 1 ? std::strtoull(argv[1], nullptr, 10) : 2811;
@@ -2808,6 +3002,7 @@ int main(int argc, char** argv)
     RidingPlaces(index);
     TrainingPlaces(index);
     WeaponMasters();
+    TripFunding();
     ProfessionNeeds();
     TameSpawnLocks();
     PetNeed();
