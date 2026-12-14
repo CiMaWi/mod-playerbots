@@ -3050,6 +3050,37 @@ std::vector<uint32> ListedNodes(Player* bot, uint32 questId)
     return listed;
 }
 
+// Planner PN34 (PN.50): the nodes of the order's field needs a look from where the bot stands covers, nearest first;
+// none while the indexes or the graph build. Read at a report, once per emptiness
+std::vector<uint32> NodesSeenByLook(Player* bot, QuestOrder const& order)
+{
+    std::shared_ptr<QuestIndex const> const index = Quests();
+    std::shared_ptr<NodeTargets const> const targets = Nodes();
+    TravelGraph const& graph = TravelGraph::Instance();
+    if (!index || !targets || !graph.IsReady())
+        return {};
+    std::vector<uint32> const quests = FieldQuests(order);
+    std::vector<QuestSlot> slots;
+    FillSlots(bot, slots);
+    std::erase_if(slots, [&quests](QuestSlot const& slot)
+                  { return !std::binary_search(quests.begin(), quests.end(), slot.quest); });
+    Group const* const group = bot->GetGroup();
+    uint32 const groupSize = group ? group->GetMembersCount() : 1;
+    uint8 const team = bot->GetTeamId() == TEAM_HORDE ? 1 : 0;
+    std::vector<QuestFields::Need> needs = QuestFields::Needs(*index, slots, team, QuestFields::Pricing{}, groupSize);
+    std::erase_if(needs,
+                  [&order](QuestFields::Need const& need)
+                  {
+                      return need.objective == QuestFields::HAND_IN || need.objective == QuestFields::TAKE ||
+                             std::none_of(order.expected.begin(), order.expected.end(),
+                                          [&need](QuestOrderNeed const& one)
+                                          { return one.quest == need.quest && one.objective == need.objective; });
+                  });
+    return NodeRoute::NeedNodesInSight(*targets, graph, needs, bot->GetMapId(), bot->GetPositionX(),
+                                       bot->GetPositionY(), QuestFieldExec::REACH_YARDS,
+                                       [bot](float x, float y, float z) { return bot->IsWithinLOS(x, y, z); });
+}
+
 // The set-aside's row: quest_field set_aside, its cause, the listed nodes or the stall ends, the quest
 void NoteAside(Player* bot, std::optional<QuestAside::Aside> const& aside)
 {
@@ -3172,7 +3203,10 @@ bool NodeSeenEmpty(PlayerbotAI* botAI, QuestOrder const& order)
     Planner::BotState& state = botAI->planner;
     if (!state.goals || !GoalApply::IsRouteOrder(*state.goals, order))
         return false;
-    GoalApply::NoteEmpty(*state.goals, order.node, getMSTime());
+    // PN34: the order's other need nodes in sight are empty as of now too (NoteSeenEmpty)
+    Player* const looking = botAI->GetBot();
+    std::vector<uint32> const inSight = looking ? NodesSeenByLook(looking, order) : std::vector<uint32>{};
+    GoalApply::NoteSeenEmpty(*state.goals, order.node, inSight, getMSTime());
     // Questing-4 QU36: a field quest whose every listed node the bot saw empty in one round is set aside
     if (Player* const bot = botAI->GetBot())
         for (uint32 const quest : FieldQuests(order))

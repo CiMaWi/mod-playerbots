@@ -301,6 +301,44 @@ inline std::optional<NodePoint> NearestNeedNode(NodeTargets const& targets, Trav
     return best;
 }
 
+// Planner PN34 (PN.50): the nodes of the needs a look from (x, y) covers: on the map, within the reach and passed by
+// `visible(x, y, z)`, each once, nearest first (the lower id at a tie). `visible` is asked only within the reach
+template <typename Visible>
+inline std::vector<std::uint32_t> NeedNodesInSight(NodeTargets const& targets, TravelGraph const& graph,
+                                                   std::span<Need const> needs, std::uint32_t mapId, float x, float y,
+                                                   float reachYards, Visible const& visible)
+{
+    std::vector<std::uint32_t> ids;
+    for (Need const& need : needs)
+    {
+        if (!need.left)
+            continue;
+        std::vector<std::uint32_t> const nodes = NodesOfNeed(targets, need).nodes;
+        ids.insert(ids.end(), nodes.begin(), nodes.end());
+    }
+    std::sort(ids.begin(), ids.end());
+    ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
+
+    std::vector<std::pair<float, std::uint32_t>> seen;  // squared yards, node id
+    for (std::uint32_t const id : ids)
+    {
+        std::uint32_t const index = graph.IndexOfId(id);
+        if (index == TravelGraph::NO_NODE)
+            continue;
+        TravelGraphNode const& at = graph.GetNode(index);
+        float const dx = at.x - x;
+        float const dy = at.y - y;
+        float const squared = dx * dx + dy * dy;
+        if (at.mapId == mapId && squared <= reachYards * reachYards && visible(at.x, at.y, at.z))
+            seen.emplace_back(squared, id);
+    }
+    std::sort(seen.begin(), seen.end());
+    std::vector<std::uint32_t> nearest;
+    for (auto const& [squared, id] : seen)
+        nearest.push_back(id);
+    return nearest;
+}
+
 // Whether the need is worked at its own seconds, not through its sources' kills and uses: a visit (a hand-in, a take,
 // a talk), an explore, and any need found at its places
 inline bool WorkedAlone(Need const& need, bool atPlaces) { return atPlaces || !QuestFields::KilledOrUsed(need.kind); }

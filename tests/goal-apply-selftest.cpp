@@ -849,6 +849,16 @@ void SeenEmpty()
         Release(goals);
         Check(sorted && newest && RememberedNodes(goals, LOG0, start + 20000, BLOCK_MS) == NodeMemory{},
               "empty: at most MAX_EMPTIED nodes, the newest, listed by node; a test's release forgets them");
+        // PN34: the look's neighbours, nearest first, more than the cap
+        std::vector<std::uint32_t> const inSight{7, 8, 9, 10, 11, 12, 13, 14, 15, 16};
+        NoteEmpty(goals, 3, start);
+        NoteSeenEmpty(goals, 9, inSight, start + 1000);
+        std::vector<std::uint32_t> kept;
+        for (EmptySeen const& seen : goals.emptied)
+            kept.push_back(seen.node);
+        Check(kept == std::vector<std::uint32_t>{14, 13, 12, 11, 10, 8, 7, 9},
+              "empty: a look stamps the held node and its nearest, the held node newest, the oldest and the farthest "
+              "gone (mutant: the held node first, so the cap drops it)");
     }
 
     {

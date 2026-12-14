@@ -1236,6 +1236,21 @@ inline void NoteEmpty(BotGoals& goals, std::uint32_t node, std::uint32_t nowMs)
     goals.emptied.push_back({node, nowMs});
 }
 
+// Planner PN34 (PN.50): a look that sees its node empty sees the ground around it too: the order's other need nodes in
+// sight (nearest first) are seen empty at the same moment, so the held node is not priced older than its neighbours.
+// Of more than the cap the farthest are left out; the held node goes in last, so it is the newest
+inline void NoteSeenEmpty(BotGoals& goals, std::uint32_t held, std::span<std::uint32_t const> inSight,
+                          std::uint32_t nowMs)
+{
+    std::vector<std::uint32_t> others;
+    for (std::uint32_t const node : inSight)
+        if (node != held && others.size() + 1 < MAX_EMPTIED)
+            others.push_back(node);
+    for (auto node = others.rbegin(); node != others.rend(); ++node)
+        NoteEmpty(goals, *node, nowMs);
+    NoteEmpty(goals, held, nowMs);
+}
+
 // The nodes the bot's failed orders keep it from now (Situation::remembered, AdvanceRoute): those remembered at this
 // log within the block time, by their cause. A changed log frees them, as it lifts every stall. With them the nodes
 // seen empty and the seconds since (QT30), at any log

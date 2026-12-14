@@ -2884,6 +2884,58 @@ void PricedByWork()
           "priced: a stay its work fills is priced whole");
 }
 
+// Planner PN34 (PN.50): a look that sees its node empty stamps the order's need nodes in sight at the same moment, so
+// the held node and its neighbours are of one age and the held one wins on its shorter walk. A neighbour seen empty a
+// minute before the held node, and not stamped anew, has the older emptiness and wins: the traces' two-node swap.
+// Node 1 is held, node 2 lies 10 yd off, node 3 9000 yd off (past any route); node 4 (20 yd) holds nothing needed
+void SeenEmptyNeighbours()
+{
+    constexpr std::uint32_t PAIR_ENTRY = 644;
+    constexpr std::uint32_t HELD_MS = 100000;
+    Fixed f;
+    f.p.Node(1, 0.0f, 0.0f);
+    f.p.Node(2, 10.0f, 0.0f);
+    f.p.Node(3, 9000.0f, 0.0f);
+    f.p.Node(4, 20.0f, 0.0f);
+    f.p.Link(1, 2);
+    f.p.Link(2, 4);
+    f.p.Link(4, 3);
+    f.p.Spawns(1, PAIR_ENTRY, 2, 120);
+    f.p.Spawns(2, PAIR_ENTRY, 2, 120);
+    f.p.Spawns(3, PAIR_ENTRY, 2, 120);
+    PlantFixed(f, "seen empty neighbours");
+    f.needs = {KillNeed(92, PAIR_ENTRY, 2, 10.0f)};
+    f.ask = RouteAsk(f.p.PlaceOf(1));
+    f.ask.firstStops = 1;
+
+    auto const all = [](float, float, float) { return true; };
+    auto const sight = [&f](std::uint32_t map, float reach, auto const& visible)
+    { return NodeRoute::NeedNodesInSight(*f.world.targets, f.world.graph, f.needs, map, 0.0f, 0.0f, reach, visible); };
+    using Ids = std::vector<std::uint32_t>;
+    Check(sight(MAP_A, 100.0f, all) == Ids{1, 2} && sight(MAP_A, 9500.0f, all) == Ids{1, 2, 3} &&
+              sight(MAP_A, 100.0f, [](float x, float, float) { return x < 5.0f; }) == Ids{1} &&
+              sight(MAP_B, 100.0f, all).empty(),
+          "seen empty neighbours: the need's nodes on the map within the reach and in sight, nearest first (mutant: "
+          "no line of sight)");
+
+    auto const first = [&f](GoalApply::BotGoals const& goals)
+    {
+        NodeMemory const memory = GoalApply::RememberedNodes(goals, {}, HELD_MS, 600000);
+        NodeRoute::Ask ask = f.ask;
+        ask.emptiedNodes = memory.emptied;
+        NodeRoute::Plan const plan = RouteOf(f.world, f.index, f.needs, ask);
+        return plan.stops.empty() ? 0u : plan.stops[0].order.node;
+    };
+    GoalApply::BotGoals heldOnly;
+    GoalApply::NoteEmpty(heldOnly, 2, HELD_MS - 60000);
+    GoalApply::NoteEmpty(heldOnly, 1, HELD_MS);
+    GoalApply::BotGoals stamped = heldOnly;
+    GoalApply::NoteSeenEmpty(stamped, 1, sight(MAP_A, 100.0f, all), HELD_MS);
+    Check(first(heldOnly) == 2 && first(stamped) == 1,
+          "seen empty neighbours: with the held node alone stamped the neighbour seen a minute before wins; stamped "
+          "together the held one does (mutant: the held node alone)");
+}
+
 // Questing-3 QT28 (PLAN 3.6 point 4, QT.12): a node seen empty offers what has respawned when the bot arrives and is
 // priced by the wait for its last credit; after the respawn time it is full again. Node 2: four spawns that respawn in
 // 240 s (one a minute), 420 yd (a minute's walk) from the bot at node 1, where two kills are a minute's work
@@ -5908,6 +5960,7 @@ int main(int argc, char** argv)
     FailedSearch();
     PricedByWork();
     SeenEmpty();
+    SeenEmptyNeighbours();
     CrowdedField();
     CrowdCount();
     LastKillsFirst();
