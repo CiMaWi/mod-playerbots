@@ -535,10 +535,14 @@ inline Goals::RouteBuild Builder(TravelGraph const& graph, std::shared_ptr<NodeT
             depth.drawZones = zones.get();
             depth.drawControlPercent = drawControlPercent;
         }
+        // The user, 2026-12-14 (zone balance): the first numbers with the zone draws of the job's crowding snapshot
+        FarTaste::Numbers numbers = FarTaste::FIRST_NUMBERS;
+        if (context.crowding)
+            numbers.draws = context.crowding->zoneDraws;
         if (zones && situation.routeMoves)
         {
             depth.farPlaces = LIVE_FAR_PLACES;
-            depth.taste = &FarTaste::FIRST_NUMBERS;
+            depth.taste = &numbers;
             depth.zones = zones.get();
             depth.seenZones = situation.seenZones;
         }

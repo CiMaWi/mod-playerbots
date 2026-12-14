@@ -1659,9 +1659,11 @@ void MoveRules()
           "move: the bot's curiosity and interest Exploring from its traits; without traits neutral");
 }
 
-// Questing-3 QT45c (QT.40): a zone tied to the bot's race counts 50 / 35 / 20 % more by its tier, in full up to the
-// zone's level band, then less in a line to nothing 10 levels above the band's top; another race's zone, a zone
-// without a tie, a bot without a race and numbers without the bias give 1; the bias is one of the zone's factors
+// Questing-3 QT45c (QT.40): a zone tied to the bot's race counts 50 / 35 / 20 % more by its tier or its row's own
+// strength, in full through the zone's level band (the user, 2026-12-14), then less in a line to nothing 10 levels
+// above the band's top; a zone's content offset (a race-free row, 2026-12-14) applies to every race on top; another
+// race's zone without an offset, a zone without a row and numbers without the bias give 1; the bias is one of the
+// zone's factors
 void RaceBiasRules()
 {
     using namespace FarTaste;
@@ -1669,52 +1671,60 @@ void RaceBiasRules()
     constexpr std::uint32_t LOCH_MODAN = 38, WESTFALL = 40, BARRENS = 17, SILVERPINE = 130, ASHENVALE = 331;
     constexpr std::uint32_t DUSKWOOD = 10, STRANGLETHORN = 33, ELWYNN = 12, DARKSHORE = 148;
     Numbers const numbers = FIRST_NUMBERS;
-    Check(Near(ZoneBias(LOCH_MODAN, DWARF, 5, numbers), 4.0) && Near(ZoneBias(LOCH_MODAN, GNOME, 10, numbers), 4.0),
-          "race bias: Loch Modan is tier 1 for dwarves and gnomes with its own strength, 300 % more up to its band "
-          "(QT.41)");
-    Check(Near(ZoneBias(WESTFALL, HUMAN, 5, numbers), 1.5) && Near(ZoneBias(DARKSHORE, NIGHT_ELF, 10, numbers), 1.5) &&
-              Near(ZoneBias(BARRENS, ORC, 5, numbers), 1.5),
-          "race bias: another tier 1 row without its own strength keeps the tier's 50 %");
+    constexpr std::uint8_t DRAENEI = 11;
+    Check(
+        Near(ZoneBias(LOCH_MODAN, DWARF, 5, numbers), 1.25 * 5.0) &&
+            Near(ZoneBias(LOCH_MODAN, GNOME, 10, numbers), 1.25 * 5.0) &&
+            Near(ZoneBias(WESTFALL, HUMAN, 5, numbers), 1.15 * 2.0) &&
+            Near(ZoneBias(DARKSHORE, NIGHT_ELF, 10, numbers), 0.8 * 2.5),
+        "race bias: Loch Modan +25 % content offset times +400 % for dwarves and gnomes (QT.41, the user 2026-12-14); "
+        "Westfall +15 % times +100 % for humans, Darkshore -20 % times +150 % for night elves");
+    Check(Near(ZoneBias(DARKSHORE, DRAENEI, 10, numbers), 0.8 * 1.5) &&
+              Near(ZoneBias(BARRENS, ORC, 5, numbers), 0.9 * 1.5),
+          "race bias: a tier 1 row without its own strength keeps the tier's 50 %, times the zone's content offset");
     Check(Near(ZoneBias(DUSKWOOD, HUMAN, 12, numbers), 1.35) && Near(ZoneBias(STRANGLETHORN, TROLL, 12, numbers), 1.2),
           "race bias: Duskwood is tier 2 for humans (35 %), Stranglethorn Vale tier 3 for trolls (20 %)");
-    Check(ZoneBias(LOCH_MODAN, ORC, 5, numbers) == 1.0f && ZoneBias(BARRENS, DWARF, 5, numbers) == 1.0f &&
-              ZoneBias(SILVERPINE, HUMAN, 5, numbers) == 1.0f && ZoneBias(WESTFALL, UNDEAD, 5, numbers) == 1.0f &&
+    Check(!TieOf(LOCH_MODAN, ORC) && !TieOf(BARRENS, DWARF) && Near(ZoneBias(LOCH_MODAN, ORC, 5, numbers), 1.25) &&
+              ZoneBias(SILVERPINE, HUMAN, 5, numbers) == 1.0f && Near(ZoneBias(WESTFALL, UNDEAD, 5, numbers), 1.15) &&
               Near(ZoneBias(ASHENVALE, NIGHT_ELF, 5, numbers), 1.35) &&
               Near(ZoneBias(ASHENVALE, ORC, 5, numbers), 1.35) && ZoneBias(ASHENVALE, HUMAN, 5, numbers) == 1.0f,
-          "race bias: no Alliance race gets a Horde race's zone or the other way; a zone of both sides, each its own");
-    Check(ZoneBias(ELWYNN, HUMAN, 5, numbers) == 1.0f && ZoneBias(LOCH_MODAN, 0, 5, numbers) == 1.0f &&
+          "race bias: no Alliance race gets a Horde race's zone or the other way (only the zone's content offset); a "
+          "zone of both sides, each its own");
+    Check(ZoneBias(ELWYNN, HUMAN, 5, numbers) == 1.0f && Near(ZoneBias(LOCH_MODAN, 0, 5, numbers), 1.25) &&
               ZoneBias(0, DWARF, 5, numbers) == 1.0f,
-          "race bias: a zone without a tie, a bot without a race, no zone: 1");
-    // Loch Modan's band 10-20: full to 10, half at 20, a quarter at 25, none from 30
-    Check(Near(ZoneBias(WESTFALL, HUMAN, 10, numbers), 1.5) && Near(ZoneBias(WESTFALL, HUMAN, 15, numbers), 1.375) &&
-              Near(ZoneBias(WESTFALL, HUMAN, 20, numbers), 1.25) &&
-              Near(ZoneBias(WESTFALL, HUMAN, 25, numbers), 1.125) && ZoneBias(WESTFALL, HUMAN, 30, numbers) == 1.0f &&
-              Near(ZoneBias(LOCH_MODAN, DWARF, 10, numbers), 4.0) &&
-              Near(ZoneBias(LOCH_MODAN, DWARF, 15, numbers), 3.25) &&
-              Near(ZoneBias(LOCH_MODAN, DWARF, 20, numbers), 1.0 + 3.0 * 0.5) &&
-              Near(ZoneBias(LOCH_MODAN, DWARF, 25, numbers), 1.0 + 3.0 * 0.25) &&
+          "race bias: a zone without a row 1, a bot without a race the content offset only, no zone 1");
+    // Westfall's and Loch Modan's band 10-20: full to 20, half at 25, none from 30
+    Check(Near(ZoneBias(WESTFALL, HUMAN, 10, numbers), 2.3) && Near(ZoneBias(WESTFALL, HUMAN, 20, numbers), 2.3) &&
+              Near(ZoneBias(WESTFALL, HUMAN, 25, numbers), 1.075 * 1.5) &&
+              ZoneBias(WESTFALL, HUMAN, 30, numbers) == 1.0f && Near(ZoneBias(LOCH_MODAN, DWARF, 15, numbers), 6.25) &&
+              Near(ZoneBias(LOCH_MODAN, DWARF, 20, numbers), 6.25) &&
+              Near(ZoneBias(LOCH_MODAN, DWARF, 25, numbers), 1.125 * 3.0) &&
               ZoneBias(LOCH_MODAN, DWARF, 30, numbers) == 1.0f && ZoneBias(LOCH_MODAN, DWARF, 60, numbers) == 1.0f,
-          "race bias fades: full up to the band (10), falling in a line (20: half), none 10 levels above its top (30)");
+          "race bias fades: full through the band (20), falling in a line (25: half), none 10 levels above its top");
     bool falling = true;
     for (std::uint8_t level = 2; level <= 80; ++level)
         falling = falling && ZoneBias(STRANGLETHORN, TROLL, level, numbers) <=
                                  ZoneBias(STRANGLETHORN, TROLL, static_cast<std::uint8_t>(level - 1), numbers);
     Check(falling && Near(ZoneBias(STRANGLETHORN, TROLL, 30, numbers), 1.2) &&
               ZoneBias(STRANGLETHORN, TROLL, 55, numbers) == 1.0f,
-          "race bias fades: never rises with the level (Stranglethorn Vale, band 30-45: full at 30, none at 55)");
+          "race bias fades: never rises with the level (Stranglethorn Vale, band 30-45: full to 45, none at 55)");
     Numbers doubled = numbers;
     for (float& bias : doubled.raceBias)
         bias *= 2.0f;
     doubled.raceFadeLevels = 20.0f;
     doubled.raceZoneScale = 2.0f;
-    Check(Near(ZoneBias(WESTFALL, HUMAN, 5, doubled), 2.0) && Near(ZoneBias(WESTFALL, HUMAN, 25, doubled), 1.5),
-          "race bias: each number is the numbers' (bias doubled: tier 1 twice as much; fade over 20 levels)");
+    Check(Near(ZoneBias(WESTFALL, HUMAN, 5, doubled), 1.3 * 3.0) &&
+              Near(ZoneBias(WESTFALL, HUMAN, 25, doubled), 1.225 * 2.5) &&
+              Near(ZoneBias(DUSKWOOD, HUMAN, 5, doubled), 1.7),
+          "race bias: each number is the numbers' (doubled: the rows' own strengths and the tiers twice as much; fade "
+          "over 20 levels)");
     Numbers halved = numbers;
     halved.raceZoneScale = 0.5f;
     for (float& bias : halved.raceBias)
         bias *= 0.5f;
-    Check(Near(ZoneBias(LOCH_MODAN, DWARF, 5, halved), 2.5) && Near(ZoneBias(LOCH_MODAN, DWARF, 5, doubled), 7.0) &&
-              Near(ZoneBias(WESTFALL, HUMAN, 5, halved), 1.25) &&
+    Check(Near(ZoneBias(LOCH_MODAN, DWARF, 5, halved), 1.125 * 3.0) &&
+              Near(ZoneBias(LOCH_MODAN, DWARF, 5, doubled), 1.5 * 9.0) &&
+              Near(ZoneBias(WESTFALL, HUMAN, 5, halved), 1.075 * 1.5) &&
               ZoneBias(LOCH_MODAN, DWARF, 5, NoZoneBias(numbers)) == 1.0f,
           "race bias: a row's own strength scales with the half and double arms; without the bias 1");
     bool flat = true;
@@ -1725,14 +1735,14 @@ void RaceBiasRules()
     Check(flat, "race bias: numbers flat or without the bias give 1 for every zone and race");
     Bot const dwarf{.guid = 9, .curiosity = 1.0f, .race = DWARF, .level = 5};
     Bot const raceless{.guid = 9, .curiosity = 1.0f};
-    Check(Near(ZoneFactor(LOCH_MODAN, 45.0f, true, dwarf, numbers), 1.3 * 4.0) &&
+    Check(Near(ZoneFactor(LOCH_MODAN, 45.0f, true, dwarf, numbers), 1.3 * 6.25) &&
               ZoneFactor(LOCH_MODAN, 45.0f, true, dwarf, NoZoneBias(numbers)) ==
-                  ZoneFactor(LOCH_MODAN, 45.0f, true, raceless, numbers) &&
+                  ZoneFactor(ELWYNN, 45.0f, true, raceless, numbers) &&
               Near(PickValue(300.0f, 20.0f, 30.0f, LOCH_MODAN, false, dwarf, numbers),
-                   4.0 * PickValue(300.0f, 20.0f, 30.0f, LOCH_MODAN, false, raceless, numbers)),
+                   5.0 * PickValue(300.0f, 20.0f, 30.0f, LOCH_MODAN, false, raceless, numbers)),
           "race bias: one of the zone's factors, so in a far place's pick; without the bias today's factor");
     Move const move{.rate = 2.0f, .content = 360.0f, .tripMinutes = 30.0f, .zone = LOCH_MODAN};
-    Check(Near(WorthOfMove(move, dwarf, numbers).perMinute, 4.0 * WorthOfMove(move, raceless, numbers).perMinute) &&
+    Check(Near(WorthOfMove(move, dwarf, numbers).perMinute, 5.0 * WorthOfMove(move, raceless, numbers).perMinute) &&
               WorthOfMove(move, dwarf, Flat(numbers)).perMinute == WorthOfMove(move, raceless, Flat(numbers)).perMinute,
           "race bias: in a move's worth; with flat numbers the worth is today's");
     // QT5a (QT.46 a): a move counts its destination's bias over the bias of the zone the bot stands in
@@ -1742,27 +1752,41 @@ void RaceBiasRules()
         return WorthOfMove({.rate = 2.0f, .content = 360.0f, .tripMinutes = 30.0f, .zone = to, .standZone = stand},
                            human, numbers);
     };
-    Check(
-        Near(ZoneBias(WESTFALL, HUMAN, 12, numbers), 1.45) && Near(from(WESTFALL, DARKSHORE).zoneFactor, 1.0 / 1.45) &&
-            Near(from(WESTFALL, DUSKWOOD).zoneFactor, 1.35 / 1.45) && Near(from(WESTFALL, DARKSHORE).standBias, 1.45) &&
-            Near(from(ELWYNN, WESTFALL).zoneFactor, 1.45) && from(ELWYNN, DARKSHORE).zoneFactor == 1.0f &&
-            Near(from(0, WESTFALL).zoneFactor, 1.45) && from(0, DARKSHORE).standBias == 1.0f &&
-            Near(from(WESTFALL, DARKSHORE).plainPerMinute, from(ELWYNN, DARKSHORE).plainPerMinute) &&
-            Near(from(WESTFALL, DARKSHORE).perMinute * 1.45, from(ELWYNN, DARKSHORE).perMinute),
-        "race bias (QT5a, QT.46 a): from Westfall a level-12 human counts Darkshore x1/1.45 and Duskwood x1.35/1.45; "
-        "from Elwynn (no bias) and from an unknown zone as before; the worth without the zone's factors is the same "
-        "(mutant: no divisor)");
+    Check(Near(ZoneBias(WESTFALL, HUMAN, 12, numbers), 2.3) && Near(from(WESTFALL, DARKSHORE).zoneFactor, 0.8 / 2.3) &&
+              Near(from(WESTFALL, DUSKWOOD).zoneFactor, 1.35 / 2.3) && Near(from(WESTFALL, DARKSHORE).standBias, 2.3) &&
+              Near(from(ELWYNN, WESTFALL).zoneFactor, 2.3) && Near(from(ELWYNN, DARKSHORE).zoneFactor, 0.8) &&
+              Near(from(0, WESTFALL).zoneFactor, 2.3) && from(0, DARKSHORE).standBias == 1.0f &&
+              Near(from(WESTFALL, DARKSHORE).plainPerMinute, from(ELWYNN, DARKSHORE).plainPerMinute) &&
+              Near(from(WESTFALL, DARKSHORE).perMinute * 2.3, from(ELWYNN, DARKSHORE).perMinute),
+          "race bias (QT5a, QT.46 a): from Westfall a level-12 human counts Darkshore x0.8/2.3 and Duskwood x1.35/2.3; "
+          "from Elwynn (no bias) and from an unknown zone as before; the worth without the zone's factors is the same "
+          "(mutant: no divisor)");
     std::vector<std::uint32_t> zones;
+    std::vector<std::uint32_t> offsets;
     bool rows = true;
+    bool once = true;
     for (ZoneTie const& tie : ZONE_TIES)
     {
+        rows = rows && tie.zone && tie.bandLow < tie.bandHigh;
+        if (!tie.races)
+        {
+            offsets.push_back(tie.zone);
+            rows = rows && !tie.tier && tie.strength != 0.0f;
+            continue;
+        }
         zones.push_back(tie.zone);
-        rows = rows && tie.zone && tie.tier >= 1 && tie.tier <= 3 && tie.bandLow < tie.bandHigh;
+        rows = rows && tie.tier >= 1 && tie.tier <= 3;
+        for (ZoneTie const& other : ZONE_TIES)
+            once = once && (&other == &tie || other.zone != tie.zone || !(other.races & tie.races));
     }
     std::sort(zones.begin(), zones.end());
-    Check(rows && std::adjacent_find(zones.begin(), zones.end()) == zones.end() && ZONE_TIES.size() == 25,
-          "race bias: 25 zones, each once, with races, a tier of 1 to 3 and a level band");
-    // QT45d (QT.41): the general zone bias, on a table of its own rows (the real table has no race-free row yet)
+    std::sort(offsets.begin(), offsets.end());
+    Check(rows && once && std::unique(zones.begin(), zones.end()) - zones.begin() == 25 &&
+              std::adjacent_find(offsets.begin(), offsets.end()) == offsets.end() && offsets.size() == 7 &&
+              ZONE_TIES.size() == 33,
+          "race bias: 25 zones tied to races, a race in a zone once, with a tier of 1 to 3 and a level band; 7 content "
+          "offsets, a zone's once, with their own strength");
+    // QT45d (QT.41): the general zone bias, on a table of its own rows
     constexpr std::array<ZoneTie, 3> OWN{{{500, 0, 0, 10, 20, -0.5f},  // every race, half the factor's excess less
                                           {501, Races::ORC, 0, 10, 20, 1.0f},  // orcs only, +100 %
                                           {502, 0, 1, 10, 20}}};               // every race, tier 1
@@ -1776,7 +1800,8 @@ void RaceBiasRules()
     Check(
         Near(own(501, ORC, 5, numbers), 2.0) && own(501, DWARF, 5, numbers) == 1.0f && own(501, 0, 5, numbers) == 1.0f,
         "zone bias: a row with races applies to those only");
-    Check(Near(own(500, DWARF, 15, numbers), 0.625) && own(500, DWARF, 40, numbers) == 1.0f,
+    Check(Near(own(500, DWARF, 15, numbers), 0.5) && Near(own(500, DWARF, 25, numbers), 0.75) &&
+              own(500, DWARF, 40, numbers) == 1.0f,
           "zone bias: a race-free row fades with the level by the same rule");
     Numbers strong = numbers;
     strong.raceZoneScale = 10.0f;

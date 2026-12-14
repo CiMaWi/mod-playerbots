@@ -40,8 +40,9 @@ public:
     bool isUseful() override;
 };
 
-// AW9: a risen bot recovers before it takes up its work (awareness INTERFACE.md §3.6): it moves off a place someone
-// reaches, or stops, eats and drinks what it has and sits. Asked by the trigger `recovering`
+// AW9, AS15: after a rise or a flight's end a bot recovers before it takes up its work again (awareness INTERFACE.md
+// §3.6, §19.5): it rests where it is (stops, eats and drinks what it has, sits) and stands while the layer steps it
+// away from a creature that comes near. Asked by the trigger `recovering`
 class RecoverAction : public MovementAction
 {
 public:

@@ -43,6 +43,7 @@ bool NewRpgDoQuestAction::WaitAside(NewRpgInfo::DoQuest& data)
         case AwarenessRules::HoldAct::Crowded:
         {
             Planner::QuestOrderEnd const end = Planner::QuestOrderEnd::Danger;
+            Awareness::SpendOrderDanger(botAI);
             NewRpgHelpers::StandFromOrderWait(botAI, Planner::QuestOrderEndName(end));
             ClearTarget(data);
             RpgStatus::End(botAI, Planner::QuestFieldExec::OutcomeOf(end), {.word = Planner::QuestOrderEndName(end)});

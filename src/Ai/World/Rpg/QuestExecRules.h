@@ -640,13 +640,15 @@ inline bool PursuitOver(std::uint32_t engagedMs) { return engagedMs >= PURSUIT_M
 // One tick of a walk toward a held target or a place, `yards` from its end; `nearest` < 0 before its first tick.
 // A gain restarts its watch. A tick after a pause (travel carries the walk, or a fight moved the bot) first counts a
 // gain over `best`, the nearest any gain has reached, so pacing between two points is none; then the walk is measured
-// from where the bot stands. True: the walk is given up (the target passed over, the place tried), before travel's
-// give-up would end the order
+// from where the bot stands. A tick while the steering layer goes round a creature for the walk (`steered`, AS18b) is
+// such a pause and counts nothing. True: the walk is given up (the target passed over, the place tried), before
+// travel's give-up would end the order
 inline bool WalkStalled(float& nearest, float& best, std::uint32_t& stalledMs, bool first, std::uint32_t sinceLastMs,
-                        float yards)
+                        float yards, bool steered = false)
 {
-    bool const pause = !first && sinceLastMs > CLOCK_GAP_MS;
-    stalledMs += Counted(first, sinceLastMs);
+    bool const pause = steered || (!first && sinceLastMs > CLOCK_GAP_MS);
+    if (!steered)
+        stalledMs += Counted(first, sinceLastMs);
     if (nearest < 0.0f)
         nearest = best = yards;
     else if (yards + WALK_GAIN_YARDS < (pause ? best : nearest))

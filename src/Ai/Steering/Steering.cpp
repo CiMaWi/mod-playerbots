@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <memory>
@@ -18,12 +19,15 @@
 #include <vector>
 
 #include "AiObjectContext.h"
+#include "Awareness.h"
 #include "BotEvents.h"
 #include "CellImpl.h"
 #include "Chat.h"
 #include "Creature.h"
+#include "EngineRules.h"
 #include "EventLog.h"
 #include "EventWanted.h"
+#include "GameTime.h"
 #include "GridNotifiers.h"
 #include "LastMovementValue.h"
 #include "Log.h"
@@ -32,6 +36,7 @@
 #include "MoveSpline.h"
 #include "MoveSplineInit.h"
 #include "MovementGenerator.h"
+#include "NewRpgInfo.h"
 #include "PathGenerator.h"
 #include "PerfMonitor.h"
 #include "Pet.h"
@@ -42,6 +47,7 @@
 #include "TestConstraints.h"
 #include "TestOrders.h"
 #include "Timer.h"
+#include "WorldLog.h"
 
 namespace Steering
 {
@@ -65,33 +71,50 @@ constexpr float DEGREE = SteeringRules::TWO_PI / 360.0f;
 constexpr std::uint8_t NO_BREAK = 0xFF;
 // At most one `Steer wobble` row per bot in this time (AS5c): one case to draw, not a row per step
 constexpr std::uint32_t WOBBLE_ROW_GAP_MS = 10 * 1000;
+// The recovery's stay (AS15, AS.30): within about this many yards of where the bot rested
+constexpr float RECOVER_SPOT_YARDS = 2.0f;
 
 // Server-wide counters (§13)
 std::atomic<std::uint64_t> stepsAll{0};
 std::atomic<std::uint64_t> ordersAll{0};
 std::atomic<std::uint64_t> groundAll{0};
 std::atomic<std::uint64_t> refusedRawAll{0};
+std::atomic<std::uint64_t> watchStepsAll{0};
+std::atomic<std::uint64_t> watchMsAll{0};
+std::atomic<std::uint64_t> watchWakesAll{0};
 
-// The four rows (§13), named once
-PerformanceData* Row(int which)
+// The rows (§13), named once: the active layer's four; the watch's read and rule, and its whole step by the units seen
+enum RowOf : std::uint8_t
 {
-    static PerformanceData* const nearRow = sPerfMonitor.acquire(PERF_MON_VALUE, "steering near");
-    static PerformanceData* const decideRow = sPerfMonitor.acquire(PERF_MON_VALUE, "steering decide");
-    static PerformanceData* const groundRow = sPerfMonitor.acquire(PERF_MON_VALUE, "steering ground");
-    static PerformanceData* const orderRow = sPerfMonitor.acquire(PERF_MON_VALUE, "steering order");
+    ROW_NEAR,
+    ROW_DECIDE,
+    ROW_GROUND,
+    ROW_ORDER,
+    ROW_WATCH_READ,
+    ROW_WATCH_RULE,
+    ROW_WATCH_NONE,   // a watch step that saw no unit
+    ROW_WATCH_FEW,    // 1 to 8
+    ROW_WATCH_MANY,   // 9 to 32
+    ROW_WALK_CHOICE,  // the walk's choice at a watch step with attention, its judgements and probe (AS18b)
+    ROWS
+};
+
+PerformanceData* Row(RowOf which)
+{
+    static std::array<PerformanceData*, ROWS> const rows{
+        sPerfMonitor.acquire(PERF_MON_VALUE, "steering near"),
+        sPerfMonitor.acquire(PERF_MON_VALUE, "steering decide"),
+        sPerfMonitor.acquire(PERF_MON_VALUE, "steering ground"),
+        sPerfMonitor.acquire(PERF_MON_VALUE, "steering order"),
+        sPerfMonitor.acquire(PERF_MON_VALUE, "steering watch read"),
+        sPerfMonitor.acquire(PERF_MON_VALUE, "steering watch rule"),
+        sPerfMonitor.acquire(PERF_MON_VALUE, "steering watch step 0 units"),
+        sPerfMonitor.acquire(PERF_MON_VALUE, "steering watch step 1-8 units"),
+        sPerfMonitor.acquire(PERF_MON_VALUE, "steering watch step 9-32 units"),
+        sPerfMonitor.acquire(PERF_MON_VALUE, "steering walk choice")};
     if (!PerfMonitor::IsEnabled())
         return nullptr;
-    switch (which)
-    {
-        case 0:
-            return nearRow;
-        case 1:
-            return decideRow;
-        case 2:
-            return groundRow;
-        default:
-            return orderRow;
-    }
+    return rows[which];
 }
 
 // The test source's posts: `aw steer` on the world thread, taken on the bot's map thread at its next update
@@ -178,6 +201,10 @@ char const* SourceWord(std::uint8_t source)
             return "test";
         case Source::Flight:
             return "flight";
+        case Source::Walk:
+            return "walk";
+        case Source::Recover:
+            return "recover";
         default:
             return "other";
     }
@@ -201,6 +228,8 @@ char const* StateWord(SteeringRules::State state)
             return "cannotmove";
         case SteeringRules::State::NoGround:
             return "noground";
+        case SteeringRules::State::NoWay:
+            return "noway";
     }
     return "other";
 }
@@ -448,7 +477,10 @@ SteeringRules::Unit Describe(Player* bot, Unit* unit)
         seen.aggroReach = creature->GetAggroRange(bot) + creature->m_CombatDistance;
     // Where its chase ends (ChaseMovementGenerator: both hitboxes plus contact), inside its strike reach
     seen.closesTo = unit->GetCombatReach() + bot->GetCombatReach() + CONTACT_DISTANCE;
-    seen.attacksFromRange = player ? CastsByClass(player->getClass()) : unit->GetMaxPower(POWER_MANA) > 0;
+    // AS28 (S1): a creature by the engine's range mode (Awareness::CastingOf), a player by class, a pet by its mana
+    seen.attacksFromRange = player ? CastsByClass(player->getClass())
+                            : npc  ? Awareness::CastingOf(creature).casts
+                                   : unit->GetMaxPower(POWER_MANA) > 0;
 
     // Home (§4): the idle generator's reset point (a patroller: where it left its path), else the home position
     seen.homeX = seen.x;
@@ -465,9 +497,9 @@ SteeringRules::Unit Describe(Player* bot, Unit* unit)
     return seen;
 }
 
-void FillNear(Player* bot, Store& store)
+void FillNear(Player* bot, Store& store, RowOf row)
 {
-    PerfMonitorScope const scope(Row(0));
+    PerfMonitorScope const scope(Row(row));
     NearWorker worker{bot};
     for (std::size_t i = 0; i < store.list.count; ++i)
     {
@@ -497,7 +529,7 @@ bool OwnOrderRuns(Player* bot, Store const& store)
 // the end the ground gave; a decision to stand stops a moving bot once
 void Order(Player* bot, Store& store, SteeringRules::Decision const& decision)
 {
-    PerfMonitorScope const scope(Row(3));
+    PerfMonitorScope const scope(Row(ROW_ORDER));
     if (decision.move == SteeringRules::Move::Stand)
     {
         if (!bot->movespline->Finalized() && !store.stopped)
@@ -540,6 +572,13 @@ void Order(Player* bot, Store& store, SteeringRules::Decision const& decision)
 // The end (§10): the list is empty. The layer's own order under way ends with a clear or a lapse; when the layer had
 // the bot, it hands it back: "last movement" is cleared, so no wait for a move given before the layer took over and no
 // duplicate test of it holds the bot, and the AI is woken. Pathing's follower plans from where the bot stands
+// The watch disarms (AS16): its list goes with it
+void Disarm(Store& store)
+{
+    store.watching = false;
+    store.attention = SteeringRules::AttentionList{};
+}
+
 void End(PlayerbotAI* botAI, Player* bot, Store& store, EndWhy why)
 {
     if ((why == EndWhy::Cleared || why == EndWhy::Lapsed) && OwnOrderRuns(bot, store))
@@ -547,6 +586,12 @@ void End(PlayerbotAI* botAI, Player* bot, Store& store, EndWhy why)
         bot->StopMoving();
         ++store.stops;
     }
+    if (why == EndWhy::Died || why == EndWhy::Moved)
+        Disarm(store);
+    // AS15 (AS.56): a recovering bot keeps its watch; after a move (a teleport, another map) its recovery's next step
+    // arms it again where the bot is now (AS15 run 2: a bot teleported while it rested was attacked with no watch)
+    if (why == EndWhy::Moved && botAI->awareness && botAI->awareness->recovery.on)
+        botAI->awareness->recoverArm = true;
     bool const handBack = store.running;
     Empty(store);
     if (!handBack)
@@ -572,6 +617,475 @@ std::uint8_t HighestBroken(SteeringRules::Output const& out)
             highest = std::min(highest, rank);
     }
     return highest;
+}
+
+// The bot as the rule reads it
+SteeringRules::Bot BotOf(Player* bot)
+{
+    SteeringRules::Bot me;
+    me.x = bot->GetPositionX();
+    me.y = bot->GetPositionY();
+    me.facing = bot->GetOrientation();
+    me.canMove = CanMove(bot) && !bot->IsInFlight() && !bot->GetVehicle();
+    me.speed = me.canMove ? AllowedSpeed(bot, false) : 0.0f;
+    me.petYards = PetYards(bot);
+    return me;
+}
+
+// The ground's answer for one straight piece from `from` (§8)
+SteeringRules::GroundAnswer GroundAt(Player* bot, G3D::Vector3 const& from, float angle, float yards)
+{
+    PerfMonitorScope const scope(Row(ROW_GROUND));
+    PathGenerator::StraightLine const line = PathGenerator::StraightStep(bot, from, angle, yards);
+    SteeringRules::GroundAnswer answer;
+    switch (line.ground)
+    {
+        case Acore::Straight::Ground::FLOOR:
+            answer.status = SteeringRules::Ground::Floor;
+            break;
+        case Acore::Straight::Ground::NO_FLOOR:
+            answer.status = SteeringRules::Ground::NoFloor;
+            break;
+        default:
+            answer.status = SteeringRules::Ground::Unknown;
+            break;
+    }
+    answer.reached = line.yards;
+    answer.endX = line.end.x;
+    answer.endY = line.end.y;
+    answer.endZ = line.end.z;
+    return answer;
+}
+
+// The bot for the attention rule: its place, and its velocity toward its spline's next point
+SteeringRules::Watcher WatcherOf(Player* bot)
+{
+    SteeringRules::Watcher watcher;
+    watcher.x = bot->GetPositionX();
+    watcher.y = bot->GetPositionY();
+    watcher.petYards = PetYards(bot);
+    Movement::MoveSpline const* spline = bot->movespline;
+    if (spline->Finalized())
+        return watcher;
+    G3D::Vector3 const next = spline->CurrentDestination();
+    float const dx = next.x - watcher.x;
+    float const dy = next.y - watcher.y;
+    float const length = std::sqrt(dx * dx + dy * dy);
+    if (length > 0.1f)
+    {
+        float const speed = AllowedSpeed(bot, true) / length;
+        watcher.velocity = {dx * speed, dy * speed};
+    }
+    return watcher;
+}
+
+// The walk's way (AS18a's WayOf, AS.49): the bot's live spline from where it stands, the points after the one it
+// passed; fresh while the spline has run no longer than one watch interval. A bot that stands has a way of one point
+SteeringRules::Way WayNow(Player* bot)
+{
+    std::array<SteeringRules::Point, SteeringRules::WAY_POINTS> path{};
+    std::size_t count = 0;
+    bool fresh = false;
+    Movement::MoveSpline const* spline = bot->movespline;
+    if (!spline->Finalized())
+    {
+        auto const& curve = spline->_Spline();
+        fresh = SteeringRules::SplineFresh(static_cast<std::uint32_t>(std::max(0, spline->timePassed())));
+        for (int i = spline->_currentSplineIdx() + 1; i <= curve.last() && count < path.size(); ++i)
+        {
+            G3D::Vector3 const& point = curve.getPoint(i);
+            path[count++] = {point.x, point.y};
+        }
+    }
+    return SteeringRules::WayOf({bot->GetPositionX(), bot->GetPositionY()}, path.data(), count, fresh);
+}
+
+// The units the walk does not go round (§19.7): the order's target (the quest executor's held target, a gather stop's
+// creature) and the creature the bot chose to attack (its selection, the AI's current target)
+struct Targets
+{
+    std::array<std::uint64_t, 4> id{};
+    bool Has(std::uint64_t unit) const { return unit && std::find(id.begin(), id.end(), unit) != id.end(); }
+};
+
+Targets TargetsOf(PlayerbotAI* botAI, Player* bot)
+{
+    Targets targets;
+    if (auto const* quest = std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data))
+        targets.id[0] = quest->targetGuid.GetRawValue();
+    if (auto const* gather = std::get_if<NewRpgInfo::DoGather>(&botAI->rpgInfo.data))
+        targets.id[1] = gather->targetGuid.GetRawValue();
+    targets.id[2] = bot->GetTarget().GetRawValue();
+    if (Unit* current = botAI->GetAiObjectContext()->GetValue<Unit*>("current target")->Get())
+        targets.id[3] = current->GetGUID().GetRawValue();
+    return targets;
+}
+
+// The creatures with attention as the choice and the withdraw read them; the judgement and the wait come later
+std::size_t MetOf(Store const& store, SteeringRules::AttentionList const& attention, Targets const& targets,
+                  std::array<SteeringRules::Met, SteeringRules::UNITS_MAX>& met)
+{
+    std::size_t const count = std::min(attention.count, met.size());
+    for (std::size_t i = 0; i < count; ++i)
+    {
+        met[i] = SteeringRules::Met{};
+        met[i].unit = store.units[attention.unit[i]];
+        met[i].wanted = targets.Has(met[i].unit.id);
+    }
+    return count;
+}
+
+// What the awareness picture says of a creature (AS.51): whether the bot takes it (a unit the picture lacks is
+// unknown) and whether it wanders or walks a path. A creature the combat engine dropped is left while its mark lasts
+// (AS18c fix round 2): the attack door refuses it, so the walk waits for it or raises danger instead of answering
+// "attack" at every look
+void Judge(PlayerbotAI* botAI, SteeringRules::Met& met)
+{
+    AwarenessRules::TargetAnswer const answer = Awareness::JudgeTarget(botAI, met.unit.id);
+    EngineRules::DropMarks const& dropped = botAI->EngineDropMarks();
+    bool const refused =
+        !dropped.Empty() && dropped.Holds(met.unit.id, static_cast<std::uint64_t>(GameTime::GetGameTimeMS().count()));
+    met.judged = answer.take && !refused                                  ? SteeringRules::Judged::Take
+                 : answer.reason == AwarenessRules::TargetReason::Unknown ? SteeringRules::Judged::Unknown
+                                                                          : SteeringRules::Judged::Leave;
+    AwarenessRules::Picture const& picture = Awareness::Look(botAI);
+    for (std::uint8_t i = 0; i < picture.count; ++i)
+    {
+        AwarenessRules::Seen const& seen = picture.units[i];
+        if (seen.guid != met.unit.id)
+            continue;
+        met.moves = seen.wanderYards > 0.0f || seen.motion == AwarenessRules::Motion::Wandering ||
+                    seen.motion == AwarenessRules::Motion::Path;
+        return;
+    }
+}
+
+// The walk's row (AS18b): kind walk, the choice or `back`, its reason, ref the creature's entry
+void WalkRow(Player* bot, char const* choice, char const* reason, float value, std::uint64_t unit)
+{
+    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Walk, choice, reason, value, {},
+                       unit ? ObjectGuid(unit).GetEntry() : 0);
+}
+
+// The walk's choice (AS18b; the rule AS18a's SteeringRules::Choose, §19.7) at a watch step that found creatures with
+// attention, or at a wait's look along the way it kept. The awareness picture is read only for the order's targets and
+// the creatures on the way. A row per creature whose answer changed (none for nothing); the act is ActWalk's
+SteeringRules::WalkOut ChooseWalk(PlayerbotAI* botAI, Player* bot, Store& store,
+                                  SteeringRules::AttentionList const& attention, SteeringRules::Way const& way,
+                                  std::array<SteeringRules::Met, SteeringRules::UNITS_MAX>& met, std::uint32_t now)
+{
+    PerfMonitorScope const scope(Row(ROW_WALK_CHOICE));
+    ++store.walkChoices;
+    SteeringRules::WalkIn in;
+    in.bot = BotOf(bot);
+    in.way = way;
+    in.units = store.units.data();
+    in.unitCount = store.unitCount;
+    in.metCount = MetOf(store, attention, TargetsOf(botAI, bot), met);
+    in.met = met.data();
+    for (std::size_t i = 0; i < in.metCount; ++i)
+    {
+        for (std::size_t s = 0; s < store.walkSeenCount; ++s)
+            if (store.walkSeen[s].id == met[i].unit.id)
+                met[i].wait = store.walkSeen[s].wait;
+        if (met[i].wanted || SteeringRules::OnWay(met[i].unit, in.bot.petYards, in.way))
+            Judge(botAI, met[i]);
+    }
+    in.defaultRank = RankValue(Rank::DefaultKeepOut);
+    in.walkRank = RankValue(Rank::Walk);
+    in.walkSource = SourceValue(Source::Walk);
+    in.nowMs = now;
+    G3D::Vector3 const from(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ());
+    auto ground = [bot, &from, &store](float angle, float yards)
+    {
+        ++store.groundTests;
+        return GroundAt(bot, from, angle, yards);
+    };
+    SteeringRules::WalkOut const out = SteeringRules::Choose(in, ground);
+
+    std::array<WalkSeen, SteeringRules::UNITS_MAX> seen{};
+    for (std::size_t i = 0; i < out.count; ++i)
+    {
+        SteeringRules::WalkChoice const& choice = out.each[i];
+        SteeringRules::WalkAnswer last = SteeringRules::WalkAnswer::Nothing;
+        for (std::size_t s = 0; s < store.walkSeenCount; ++s)
+            if (store.walkSeen[s].id == choice.id)
+                last = store.walkSeen[s].last;
+        seen[i] = {choice.id, SteeringRules::NextWait(met[i].wait, choice.answer, now), choice.answer};
+        if (choice.answer != SteeringRules::WalkAnswer::Nothing && choice.answer != last)
+            WalkRow(bot, SteeringRules::WordOf(choice.answer), SteeringRules::WordOf(choice.why),
+                    bot->GetExactDist2d(met[i].unit.x, met[i].unit.y), choice.id);
+    }
+    store.walkSeen = seen;
+    store.walkSeenCount = out.count;
+    return out;
+}
+
+// The walk source withdraws (AS18b, AS18c): a `back` row with its cause and the time it steered; false when the list
+// emptied and the layer handed the bot back
+bool Withdraw(PlayerbotAI* botAI, Player* bot, Store& store, char const* why, std::uint32_t now)
+{
+    SteeringRules::Clear(store.list, SourceValue(Source::Walk));
+    store.hold = SteeringRules::WalkHold::None;
+    WalkRow(bot, "back", why, static_cast<float>(getMSTimeDiff(store.walkBeginMs, now)), 0);
+    if (SteeringRules::Active(store.list))
+        return true;
+    store.cleared = true;
+    End(botAI, bot, store, EndWhy::Cleared);
+    return false;
+}
+
+// A hold (AS18c): the walk's entry at the bot's spot with the drops of the order's targets, so the default keep-outs
+// alone move it; a new hold starts its clocks
+void Hold(PlayerbotAI* botAI, Player* bot, Store& store, SteeringRules::WalkHold hold, SteeringRules::Met const* met,
+          std::size_t metCount, std::uint32_t now)
+{
+    std::array<SteeringRules::Entry, SteeringRules::LIST_MAX> entries{};
+    std::size_t const count = SteeringRules::WalkEntries({bot->GetPositionX(), bot->GetPositionY()}, met, metCount,
+                                                         RankValue(Rank::Walk), entries.data(), entries.size());
+    if (store.hold != hold)
+    {
+        store.walkBeginMs = now;
+        store.holdLookMs = now;
+    }
+    store.hold = hold;
+    if (SteeringRules::Holds(store.list, SourceValue(Source::Walk)))
+        SteeringRules::Replace(store.list, SourceValue(Source::Walk), entries.data(), count, now, RENEW_LAPSE_MS);
+    else
+        Set(botAI, Source::Walk, entries.data(), count, RENEW_LAPSE_MS);
+}
+
+// The walk's attack (AS18c, AS.33, WQ.45): the creature goes to the fight as the bot's target through the call the
+// quest executor makes for its held target, which reads it from AttackOnWay. Only a creature the walk chose: one on
+// the way with no way round that the bot takes, or the one it chose before (the selection makes the creature
+// wanted). The status's own target stays its executor's; one the bot attacks is left
+void AttackWalk(PlayerbotAI* botAI, Player* bot, Store& store, SteeringRules::WalkOut const& out)
+{
+    SteeringRules::WalkWhy why = SteeringRules::WalkWhy::OffWay;
+    for (std::size_t i = 0; i < out.count; ++i)
+        if (out.each[i].id == out.lead)
+            why = out.each[i].why;
+    if (why != SteeringRules::WalkWhy::Takes && (why != SteeringRules::WalkWhy::Wanted || out.lead != store.walkPicked))
+        return;
+    Targets const targets = TargetsOf(botAI, bot);
+    if (targets.id[0] == out.lead || targets.id[1] == out.lead)
+        return;
+    if (Unit const* victim = bot->GetVictim(); victim && victim->GetGUID().GetRawValue() == out.lead)
+        return;
+    store.walkPicked = out.lead;
+    store.walkAttack = out.lead;
+    // A mounted bot's first call only dismounts; the attack follows in the same step, since a bot standing still has
+    // no watch step that would make the second call (part 4: the walk into the keep-out was refused meanwhile)
+    bool const mounted = bot->IsMounted();
+    bool attacked = botAI->DoSpecificAction("new rpg attack quest target", Event(), true);
+    if (attacked && mounted && !bot->IsMounted())
+        attacked = botAI->DoSpecificAction("new rpg attack quest target", Event(), true);
+    store.walkAttack = 0;
+    if (!attacked)
+        return;
+    ++store.walkAttacks;
+    // The hand-over's row (fix round 2): the attack door took the creature, the fight is the combat engine's now
+    Unit const* unit = botAI->GetUnit(ObjectGuid(out.lead));
+    WalkRow(bot, "engaged", SteeringRules::WordOf(why), unit ? bot->GetExactDist2d(unit) : 0.0f, out.lead);
+}
+
+// The bot's one answer (AS18b, AS18c; §19.7). Round: the walk source's entry at the point ahead, the way kept. Wait: a
+// hold at the bot's spot, the choice asked again at the executor's look pace. Danger: a hold and the stamp its walk
+// takes (TakeBlocked). Attack: AttackWalk. Again: the stale order stops and the AI wakes so the walk orders afresh. A
+// hold whose answer is none of round, wait and danger withdraws first. False: the layer handed the bot back
+bool ActWalk(PlayerbotAI* botAI, Player* bot, Store& store, SteeringRules::WalkOut const& out,
+             SteeringRules::Way const& way, SteeringRules::Met const* met, std::uint32_t now)
+{
+    using SteeringRules::WalkAnswer;
+    bool live = true;
+    if (SteeringRules::Holds(store.list, SourceValue(Source::Walk)) && out.answer != WalkAnswer::Round &&
+        out.answer != WalkAnswer::Wait && out.answer != WalkAnswer::Danger)
+        live = Withdraw(botAI, bot, store,
+                        out.answer == WalkAnswer::Nothing ? "clear" : SteeringRules::WordOf(out.answer), now);
+    switch (out.answer)
+    {
+        case WalkAnswer::Round:
+        {
+            std::array<SteeringRules::Entry, SteeringRules::LIST_MAX> entries{};
+            std::size_t const count = SteeringRules::WalkEntries(out.point, met, out.count, RankValue(Rank::Walk),
+                                                                 entries.data(), entries.size());
+            store.kept = way;
+            store.walkBeginMs = now;
+            store.hold = SteeringRules::WalkHold::None;
+            ++store.walkRounds;
+            Set(botAI, Source::Walk, entries.data(), count, RENEW_LAPSE_MS);
+            break;
+        }
+        case WalkAnswer::Wait:
+            if (store.hold != SteeringRules::WalkHold::Wait)
+            {
+                store.kept = way;
+                ++store.walkWaits;
+            }
+            Hold(botAI, bot, store, SteeringRules::WalkHold::Wait, met, out.count, now);
+            break;
+        case WalkAnswer::Danger:
+            if (store.hold != SteeringRules::WalkHold::Blocked)
+            {
+                store.blockedMs = std::max<std::uint32_t>(now, 1);
+                ++store.walkBlocked;
+            }
+            Hold(botAI, bot, store, SteeringRules::WalkHold::Blocked, met, out.count, now);
+            break;
+        case WalkAnswer::Attack:
+            AttackWalk(botAI, bot, store, out);
+            break;
+        case WalkAnswer::Again:
+            bot->StopMoving();
+            ++store.stops;
+            ++store.walkAgain;
+            botAI->GetAiObjectContext()->GetValue<LastMovement&>("last movement")->Get().clear();
+            WakeAI(botAI, store);
+            break;
+        case WalkAnswer::Nothing:
+            break;
+    }
+    return live;
+}
+
+// A hold at each step (AS18c; SteeringRules::KeepHold): it ends at a fight or its bound, a wait asks the choice again
+// along the way it kept at the executor's look pace (no creature with attention left: the way is clear), and the hold
+// renews at the bot's spot. False: the layer handed the bot back
+bool KeepHeld(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now)
+{
+    SteeringRules::HoldKeep const keep = SteeringRules::KeepHold(
+        store.hold, bot->IsInCombat(), getMSTimeDiff(store.walkBeginMs, now), getMSTimeDiff(store.holdLookMs, now));
+    if (keep == SteeringRules::HoldKeep::Fight || keep == SteeringRules::HoldKeep::Net)
+        return Withdraw(botAI, bot, store, SteeringRules::WordOf(keep), now);
+    SteeringRules::Way const rest = SteeringRules::Rest(store.kept, {bot->GetPositionX(), bot->GetPositionY()});
+    SteeringRules::AttentionList const attention = SteeringRules::Attend(
+        SteeringRules::AlongWay(WatcherOf(bot), rest, AllowedSpeed(bot, true)), store.units.data(), store.unitCount);
+    std::array<SteeringRules::Met, SteeringRules::UNITS_MAX> met{};
+    if (keep == SteeringRules::HoldKeep::Look)
+    {
+        store.holdLookMs = now;
+        if (!attention.count)
+        {
+            store.walkSeenCount = 0;
+            return Withdraw(botAI, bot, store, "clear", now);
+        }
+        SteeringRules::WalkOut const out = ChooseWalk(botAI, bot, store, attention, rest, met, now);
+        return ActWalk(botAI, bot, store, out, rest, met.data(), now);
+    }
+    Hold(botAI, bot, store, store.hold, met.data(), MetOf(store, attention, TargetsOf(botAI, bot), met), now);
+    return true;
+}
+
+// The walk source at each step while it holds (AS18b, AS.49; SteeringRules::KeepWalk): its entry moves to the walk's
+// point on the rest of its kept way (SteeringRules::WalkPoint), or it withdraws (the way clear, run dry, a fight, its
+// net) with a `back` row and the handback as built; a hold is KeepHeld's. False: the withdraw emptied the list and the
+// layer handed the bot back
+bool KeepWalk(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now)
+{
+    std::uint8_t const walk = SourceValue(Source::Walk);
+    if (!SteeringRules::Holds(store.list, walk))
+    {
+        store.hold = SteeringRules::WalkHold::None;
+        return true;
+    }
+    if (store.hold != SteeringRules::WalkHold::None)
+        return KeepHeld(botAI, bot, store, now);
+    float const pet = PetYards(bot);
+    SteeringRules::Way const rest = SteeringRules::Rest(store.kept, {bot->GetPositionX(), bot->GetPositionY()});
+    // attention as the bot walking its rest has it, not the layer's move round (SteeringRules::AlongWay)
+    SteeringRules::AttentionList const attention = SteeringRules::Attend(
+        SteeringRules::AlongWay(WatcherOf(bot), rest, AllowedSpeed(bot, true)), store.units.data(), store.unitCount);
+    std::array<SteeringRules::Met, SteeringRules::UNITS_MAX> met{};
+    std::size_t const metCount = MetOf(store, attention, TargetsOf(botAI, bot), met);
+    std::uint32_t const steeredMs = getMSTimeDiff(store.walkBeginMs, now);
+    SteeringRules::WalkKeep const keep = SteeringRules::KeepWalk(rest, store.units.data(), store.unitCount, met.data(),
+                                                                 metCount, pet, bot->IsInCombat(), steeredMs);
+    if (keep == SteeringRules::WalkKeep::Renew)
+    {
+        std::array<SteeringRules::Entry, SteeringRules::LIST_MAX> entries{};
+        std::size_t const count = SteeringRules::WalkEntries(
+            SteeringRules::WalkPoint(rest, store.units.data(), store.unitCount, met.data(), metCount, pet), met.data(),
+            metCount, RankValue(Rank::Walk), entries.data(), entries.size());
+        SteeringRules::Replace(store.list, walk, entries.data(), count, now, RENEW_LAPSE_MS);
+        return true;
+    }
+    ++store.walkBacks[static_cast<std::size_t>(keep)];
+    return Withdraw(botAI, bot, store, SteeringRules::WordOf(keep), now);
+}
+
+// What arms the watch and keeps it armed (SteeringRules::Watches): the bot moves (a raw move about to be given, or a
+// spline under way), outside a fight, alive, on no transport, vehicle or flight path; AS15 (AS.56): or it recovers
+// (Awareness::RecoverFactsOf: its recovery runs, or it is sick)
+SteeringRules::WatchIn WatchOf(PlayerbotAI* botAI, Player* bot, bool moves)
+{
+    SteeringRules::WatchIn in;
+    in.moves = moves;
+    in.inFight = bot->IsInCombat();
+    in.ghost = !bot->IsAlive();
+    in.aboard = bot->GetTransport() || bot->GetVehicle();
+    in.inFlight = bot->IsInFlight();
+    AwarenessRules::RecoverFacts recover;
+    if (Awareness::RecoverFactsOf(botAI, recover))
+    {
+        in.resting = recover.resting;
+        in.sick = recover.sick;
+    }
+    return in;
+}
+
+// AS15 (AS.56, AS.57): the watch asks recovery's near test, not the walk's choice, while the recovery runs, and for a
+// sick bot past it that stands outside a fight (one that walks its goal has the walk's choice)
+bool RecoveryWatch(SteeringRules::WatchIn const& in) { return in.resting || (in.sick && !in.moves && !in.inFight); }
+
+// The recovery's stay (AS15, AS.56): one entry of the source Recover, within RECOVER_SPOT_YARDS of where the bot
+// rested when a creature came near; a new stay stands the bot first, so the layer's first order never finds it
+// sitting (the layer may step before the AI's tick). The layer's step renews it (KeepRecover)
+void Stay(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now)
+{
+    std::uint8_t const recover = SourceValue(Source::Recover);
+    bool const holds = SteeringRules::Holds(store.list, recover);
+    if (!holds)
+    {
+        if (bot->getStandState() != UNIT_STAND_STATE_STAND)
+            bot->SetStandState(UNIT_STAND_STATE_STAND);
+        store.recoverX = bot->GetPositionX();
+        store.recoverY = bot->GetPositionY();
+        ++store.recoverSets;
+    }
+    SteeringRules::Entry entry;
+    entry.anchor = SteeringRules::Anchor::Point;
+    entry.x = store.recoverX;
+    entry.y = store.recoverY;
+    entry.kind = SteeringRules::Kind::Within;
+    entry.range = RECOVER_SPOT_YARDS;
+    entry.rank = RankValue(Rank::Recover);
+    if (holds)
+        SteeringRules::Replace(store.list, recover, &entry, 1, now, RENEW_LAPSE_MS);
+    else
+        Set(botAI, Source::Recover, &entry, 1, RENEW_LAPSE_MS);
+}
+
+// The stay at each step while it holds (AS15, AS.56): renewed while the bot recovers and a creature is near (the
+// picture FillNear just read), else withdrawn; a fight ends the recovery and so withdraws it. False: the withdraw
+// emptied the list and the layer handed the bot back (its `recover` action sits it again)
+bool KeepRecover(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now)
+{
+    std::uint8_t const recover = SourceValue(Source::Recover);
+    if (!SteeringRules::Holds(store.list, recover))
+        return true;
+    SteeringRules::WatchIn const in = WatchOf(botAI, bot, false);
+    if (!in.ghost && RecoveryWatch(in) &&
+        SteeringRules::AnyRecoveryNear(WatcherOf(bot), store.units.data(), store.unitCount))
+    {
+        Stay(botAI, bot, store, now);
+        return true;
+    }
+    SteeringRules::Clear(store.list, recover);
+    if (SteeringRules::Active(store.list))
+        return true;
+    store.cleared = true;
+    End(botAI, bot, store, EndWhy::Cleared);
+    return false;
 }
 
 void Step(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now)
@@ -604,15 +1118,12 @@ void Step(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now)
     store.lastY = bot->GetPositionY();
     store.lastStepMs = now;
     stepsAll.fetch_add(1, std::memory_order_relaxed);
-    FillNear(bot, store);
+    FillNear(bot, store, ROW_NEAR);
+    if (!KeepWalk(botAI, bot, store, now) || !KeepRecover(botAI, bot, store, now))
+        return;
 
     SteeringRules::Input in;
-    in.bot.x = bot->GetPositionX();
-    in.bot.y = bot->GetPositionY();
-    in.bot.facing = bot->GetOrientation();
-    in.bot.canMove = CanMove(bot) && !bot->IsInFlight() && !bot->GetVehicle();
-    in.bot.speed = in.bot.canMove ? AllowedSpeed(bot, false) : 0.0f;
-    in.bot.petYards = PetYards(bot);
+    in.bot = BotOf(bot);
     in.units = store.units.data();
     in.unitCount = store.unitCount;
     in.entries = store.list.entries.data();
@@ -626,25 +1137,7 @@ void Step(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now)
     store.refusedNow = 0;
     auto ground = [bot, &from, &store](float angle, float yards)
     {
-        PerfMonitorScope const scope(Row(2));
-        PathGenerator::StraightLine const line = PathGenerator::StraightStep(bot, from, angle, yards);
-        SteeringRules::GroundAnswer answer;
-        switch (line.ground)
-        {
-            case Acore::Straight::Ground::FLOOR:
-                answer.status = SteeringRules::Ground::Floor;
-                break;
-            case Acore::Straight::Ground::NO_FLOOR:
-                answer.status = SteeringRules::Ground::NoFloor;
-                break;
-            default:
-                answer.status = SteeringRules::Ground::Unknown;
-                break;
-        }
-        answer.reached = line.yards;
-        answer.endX = line.end.x;
-        answer.endY = line.end.y;
-        answer.endZ = line.end.z;
+        SteeringRules::GroundAnswer const answer = GroundAt(bot, from, angle, yards);
         if (!SteeringRules::Passes(answer, yards))
         {
             long const index = std::lround(angle / (SteeringRules::TWO_PI / SteeringRules::DIRECTIONS));
@@ -656,7 +1149,7 @@ void Step(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now)
     };
     SteeringRules::State const before = store.last.report.state;
     {
-        PerfMonitorScope const scope(Row(1));
+        PerfMonitorScope const scope(Row(ROW_DECIDE));
         store.last = SteeringRules::Decide(in, ground);
     }
     store.stepped = true;
@@ -678,6 +1171,101 @@ void Step(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now)
     store.moveA = store.moveB;
     store.moveB = move;
     store.refusedBefore = store.refusedNow;
+}
+
+// The watch's arming (AS16, AS.49): its first step at the next update; a re-order while armed brings nothing forward.
+// A store armed without entries takes the bot's map, so the update's map test does not end it
+void ArmStore(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now)
+{
+    store.watching = true;
+    store.nextWatchMs = now;
+    store.lastWatchMs = now;
+    store.mapId = bot->GetMapId();
+    store.instanceId = bot->GetInstanceId();
+    ++store.watchArms;
+    botAI->AddWork(BotWork::Steer);
+}
+
+void Arm(PlayerbotAI* botAI, Raw raw)
+{
+    if (botAI->steering && botAI->steering->watching)
+        return;
+    Player* bot = botAI->GetBot();
+    if (!SteeringRules::Watches(WatchOf(botAI, bot, raw == Raw::Move || !bot->movespline->Finalized())))
+        return;
+    ArmStore(botAI, bot, StoreOf(botAI), getMSTime());
+}
+
+// The watch's step (AS16, §19.6): every WATCH_MS while armed and no source has entries, the near picture and the
+// attention rule, nothing else; a creature newly with attention wakes the AI. It disarms once the bot stands, fights,
+// dies, boards or flies. Its whole step goes to a row by the units seen
+void Watch(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now)
+{
+    store.nextWatchMs = now + SteeringRules::WATCH_MS;
+    SteeringRules::WatchIn const in = WatchOf(botAI, bot, !bot->movespline->Finalized());
+    if (!SteeringRules::Watches(in))
+    {
+        Disarm(store);
+        return;
+    }
+    std::uint32_t const armedMs = getMSTimeDiff(store.lastWatchMs, now);
+    store.watchMs += armedMs;
+    store.lastWatchMs = now;
+    ++store.watchSteps;
+    watchStepsAll.fetch_add(1, std::memory_order_relaxed);
+    watchMsAll.fetch_add(armedMs, std::memory_order_relaxed);
+    bool const timed = PerfMonitor::IsEnabled();
+    auto const started = timed ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+    FillNear(bot, store, ROW_WATCH_READ);
+
+    SteeringRules::Watcher const watcher = WatcherOf(bot);
+    SteeringRules::AttentionList attention;
+    // AS15 (AS.56): a recovering bot's watch asks only whether a creature is near; the stay it then sets is the
+    // layer's (KeepRecover renews and withdraws it)
+    bool const recovering = RecoveryWatch(in);
+    bool creatureNear = false;
+    {
+        PerfMonitorScope const scope(Row(ROW_WATCH_RULE));
+        if (recovering)
+            creatureNear = SteeringRules::AnyRecoveryNear(watcher, store.units.data(), store.unitCount);
+        else
+            attention = SteeringRules::Attend(watcher, store.units.data(), store.unitCount);
+    }
+    if (timed)
+    {
+        RowOf const row = store.unitCount == 0 ? ROW_WATCH_NONE : store.unitCount <= 8 ? ROW_WATCH_FEW : ROW_WATCH_MANY;
+        if (PerformanceData* data = Row(row))
+            data->Record(static_cast<std::uint64_t>(
+                std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - started)
+                    .count()));
+    }
+    if (recovering)
+    {
+        store.attention = SteeringRules::AttentionList{};
+        store.walkSeenCount = 0;
+        if (creatureNear)
+            Stay(botAI, bot, store, now);
+        return;
+    }
+    bool const wake = SteeringRules::AnyNew(store.attention, attention);
+    store.attention = attention;
+    if (wake)
+    {
+        botAI->Notify(BotEvents::Steer);
+        ++store.watchWakes;
+        watchWakesAll.fetch_add(1, std::memory_order_relaxed);
+    }
+    // The walk's choice (AS18b), asked at every step that finds a creature with attention; a look with none forgets
+    // the creatures met and their waits
+    if (!attention.count)
+    {
+        store.walkSeenCount = 0;
+        return;
+    }
+    std::array<SteeringRules::Met, SteeringRules::UNITS_MAX> met{};
+    SteeringRules::Way const way = WayNow(bot);
+    SteeringRules::WalkOut const out = ChooseWalk(botAI, bot, store, attention, way, met, now);
+    ActWalk(botAI, bot, store, out, way, met.data(), now);
 }
 
 // The test source takes its posts: a set waits for its constraint (posted with it), a clear never does
@@ -806,6 +1394,8 @@ char const* StateName(SteeringRules::State state)
             return "cannot move";
         case SteeringRules::State::NoGround:
             return "no ground";
+        case SteeringRules::State::NoWay:
+            return "no way";
     }
     return "?";
 }
@@ -824,6 +1414,8 @@ char const* RankName(std::uint8_t rank)
             return "TestBand";
         case Rank::TestPlace:
             return "TestPlace";
+        case Rank::Walk:
+            return "Walk";
         default:
             return "?";
     }
@@ -844,6 +1436,9 @@ std::string EntryText(Entry const& entry, SteeringRules::EntryReport const& repo
             break;
         case SteeringRules::Kind::Within:
             text += Acore::StringFormat(" within {:.1f}", entry.range);
+            break;
+        case SteeringRules::Kind::AwayFrom:
+            text += " away from it";
             break;
         default:
             text += " override";
@@ -906,6 +1501,20 @@ std::vector<std::string> PrintLines(PlayerbotAI* botAI, Player* bot, std::string
                                                         : std::string("pet none");
     lines.push_back(Acore::StringFormat("[AW] {} steer last step: ground short{}; {}", bot->GetName(),
                                         shortOn.empty() ? std::string(" on none") : shortOn, petText));
+    // The watch (AS16): armed or not, the creatures with attention at its last step, its counters; the server's
+    lines.push_back(Acore::StringFormat(
+        "[AW] {} steer watch: armed {} attention {} arms {} steps {} armed {} ms wakes {}; server: watch steps {} "
+        "armed {} ms wakes {}",
+        bot->GetName(), store->watching ? "yes" : "no", store->attention.count, store->watchArms, store->watchSteps,
+        store->watchMs, store->watchWakes, watchStepsAll.load(), watchMsAll.load(), watchWakesAll.load()));
+    // The walk source (AS18b, AS18c): whether it holds, its choices, detours, handbacks by cause, orders again,
+    // attacks, waits and dangers
+    lines.push_back(Acore::StringFormat(
+        "[AW] {} steer walk: holds {} met {} choices {} round {} back clear {} dry {} fight {} net {} again {} attack "
+        "{} wait {} danger {}",
+        bot->GetName(), Walks(botAI) ? "yes" : "no", store->walkSeenCount, store->walkChoices, store->walkRounds,
+        store->walkBacks[1], store->walkBacks[2], store->walkBacks[3], store->walkBacks[4], store->walkAgain,
+        store->walkAttacks, store->walkWaits, store->walkBlocked));
     if (!SteeringRules::Active(store->list))
         return lines;
     SteeringRules::Prepared const& prepared = last.prepared;
@@ -969,6 +1578,22 @@ bool ParseItems(std::vector<std::string_view> const& words, std::size_t at, Post
 }
 }  // namespace
 
+void Recover(PlayerbotAI* botAI)
+{
+    Player* bot = botAI ? botAI->GetBot() : nullptr;
+    if (!bot || !SteeringRules::Watches(WatchOf(botAI, bot, false)))
+        return;
+    Store& store = StoreOf(botAI);
+    std::uint32_t const now = getMSTime();
+    if (!store.watching)
+        ArmStore(botAI, bot, store, now);
+    if (SteeringRules::Holds(store.list, SourceValue(Source::Recover)))
+        return;
+    FillNear(bot, store, ROW_WATCH_READ);
+    if (SteeringRules::AnyRecoveryNear(WatcherOf(bot), store.units.data(), store.unitCount))
+        Stay(botAI, bot, store, now);
+}
+
 void Set(PlayerbotAI* botAI, Source source, Entry const* entries, std::size_t count, std::uint32_t lapseMs)
 {
     Store& store = StoreOf(botAI);
@@ -1002,10 +1627,49 @@ SteeringRules::Report const* Read(PlayerbotAI const* botAI)
 
 bool Active(PlayerbotAI const* botAI) { return botAI->steering && SteeringRules::Active(botAI->steering->list); }
 
+bool Walks(PlayerbotAI const* botAI)
+{
+    return botAI && botAI->steering && SteeringRules::Holds(botAI->steering->list, SourceValue(Source::Walk));
+}
+
+std::uint64_t AttackOnWay(PlayerbotAI const* botAI)
+{
+    return botAI && botAI->steering ? botAI->steering->walkAttack : 0;
+}
+
+bool TakeBlocked(PlayerbotAI* botAI)
+{
+    Store* store = botAI ? botAI->steering.get() : nullptr;
+    if (!store || !store->blockedMs)
+        return false;
+    std::uint32_t const now = getMSTime();
+    bool const fresh = getMSTimeDiff(store->blockedMs, now) <= SteeringRules::BLOCKED_HOLD_MS;
+    store->blockedMs = 0;
+    if (store->hold == SteeringRules::WalkHold::Blocked && SteeringRules::Holds(store->list, SourceValue(Source::Walk)))
+    {
+        WalkRow(botAI->GetBot(), "back", "taken", static_cast<float>(getMSTimeDiff(store->walkBeginMs, now)), 0);
+        store->hold = SteeringRules::WalkHold::None;
+        Clear(botAI, Source::Walk);
+    }
+    return fresh;
+}
+
+SteeringRules::AttentionList const* Attention(PlayerbotAI const* botAI)
+{
+    Store const* store = botAI->steering.get();
+    return store && store->watching && !SteeringRules::Active(store->list) ? &store->attention : nullptr;
+}
+
 bool Refuses(PlayerbotAI* botAI, Raw raw)
 {
-    if (!botAI || !botAI->steering || !SteeringRules::Active(botAI->steering->list))
+    if (!botAI)
         return false;
+    Store const* store = botAI->steering.get();
+    if (!SteeringRules::RefusesRaw(store && SteeringRules::Active(store->list), store && store->watching))
+    {
+        Arm(botAI, raw);
+        return false;
+    }
     if (raw == Raw::Turn && botAI->GetBot()->movespline->Finalized())
         return false;
     ++botAI->steering->refusedRaw;
@@ -1033,9 +1697,14 @@ void Update(PlayerbotAI* botAI, Player* bot)
             store->mapId = bot->GetMapId();
             store->instanceId = bot->GetInstanceId();
         }
-        if (store->due || SteeringRules::Ended(store->nextStepMs, now))
+        // A store without entries steps only when a source changed them (the end); the watch steps while armed
+        if (store->due || (SteeringRules::Active(store->list) && SteeringRules::Ended(store->nextStepMs, now)))
             Step(botAI, bot, *store, now);
         if (SteeringRules::Active(store->list))
+            return;
+        if (store->watching && SteeringRules::Ended(store->nextWatchMs, now))
+            Watch(botAI, bot, *store, now);
+        if (store->watching)
             return;
     }
     botAI->EndWork(BotWork::Steer);
