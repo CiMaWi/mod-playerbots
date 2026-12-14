@@ -72,6 +72,11 @@ Floor Build(Map* map, uint32 phaseMask, StandRules::Target const& target, Body c
             StandRules::Ring const& ring, float eye, std::array<float, 3> const* own, float offsetX, float offsetY,
             std::vector<PathRegion::Point>* blind = nullptr);
 
+// Whether an eye `eye` yards over `place` (a floor point) sees the target (Build's test of one point): the approach's
+// arrival asks it of where the bot stands (pathing PA207). The map's thread
+bool Sees(Map* map, uint32 phaseMask, StandRules::Target const& target, Body const& body, float eye,
+          std::array<float, 3> const& place);
+
 // `playerbots route sight` (TestOrders): the sighted floor of the nearest loaded creature (`object` false) or object
 // of `entry` round the bot, at offset 0, with the whole ring and the offline tool's caller reach (a spell focus
 // StandRules::FOCUS_YARDS, else the interaction distance): `[Probe] <bot> sight seen|blind <n>: x,y,z ...` lines (the

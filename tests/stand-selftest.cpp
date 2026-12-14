@@ -755,6 +755,155 @@ void SightFloor_(Counts& counts)
                  "sight: an empty set asks nothing; a set that sees nothing answers none seen of 3 asked");
 }
 
+// PA.55, pathing PA207: the approach's rules under the sighted floor (the go-to selftest searches their invariant)
+struct LadderAnswer
+{
+    RegionStep step{RegionStep::Unreachable};
+    bool usable{false};
+    bool shortOf{false};
+    float cost{0.0f};
+    int rung{0};
+};
+
+void Sighted_(Counts& counts)
+{
+    // the ladder with listed ends: the drawn ring, the whole ring, then alone, then unreachable; never the nearest
+    counts.Check(AfterRegion(true, true, false, true, true, false, false, true) == RegionStep::Take &&
+                     AfterRegion(false, true, false, false, true, false, false, true) == RegionStep::Take,
+                 "listed: a seen point the target can be used from is taken");
+    counts.Check(AfterRegion(true, true, true, true, true, false, false, true) == RegionStep::Widen &&
+                     AfterRegion(false, true, true, true, true, false, false, true) == RegionStep::AskAlone &&
+                     AfterRegion(false, true, true, false, true, false, false, true) == RegionStep::Unreachable,
+                 "listed: the region's nearest point widens, asks alone, then is unreachable (item 7)");
+    counts.Check(AfterRegion(false, true, true, false, true) == RegionStep::Take,
+                 "mutant killed: without listed ends the nearest point is taken (the ladder before sight)");
+    counts.Check(AfterRegion(true, false, false, true, false, false, true, true) == RegionStep::Widen &&
+                     AfterRegion(false, false, false, true, false, false, true, true) == RegionStep::AskAlone &&
+                     AfterRegion(false, false, false, false, false, false, true, true) == RegionStep::Unreachable,
+                 "listed: no way within the bound keeps its rungs (a trip first is the approach's)");
+
+    // the verdict: per bot from its own set
+    counts.Check(JudgeSight(140, 3, false) == SightVerdict::Seen && JudgeSight(140, 3, true) == SightVerdict::Seen,
+                 "verdict: seen points lead, a forge with sighted floor is judged by sight like any target");
+    counts.Check(JudgeSight(139, 0, false) == SightVerdict::Refused,
+                 "verdict: no floor sees the target (campfire 3797: 139 points, none sees): refused before its trip");
+    counts.Check(JudgeSight(139, 0, true) == SightVerdict::Forge,
+                 "verdict: a forge no floor sees is used without sight");
+    counts.Check(JudgeSight(0, 0, false) == SightVerdict::NoFloor && JudgeSight(0, 0, true) == SightVerdict::NoFloor,
+                 "verdict: no floor asked is no floor, not \"none sees\" (the ladder's own unreachable)");
+    counts.Check(BySight(SightVerdict::Seen) && !BySight(SightVerdict::NoFloor) && !BySight(SightVerdict::Forge) &&
+                     !BySight(SightVerdict::Refused),
+                 "verdict: points listed and sight asked on arrival only with seen points");
+    counts.Check(std::string(SightedWord(SightVerdict::Refused, false, false, false)) == "out_of_sight" &&
+                     std::string(SightedWord(SightVerdict::Forge, true, true, true)) == "out_of_sight" &&
+                     std::string(SightedWord(SightVerdict::Seen, false, true, true)) == "crowded" &&
+                     std::string(SightedWord(SightVerdict::Seen, false, false, true)) == "wide" &&
+                     std::string(SightedWord(SightVerdict::Seen, false, false, false)) == "ok" &&
+                     std::string(SightedWord(SightVerdict::NoFloor, true, false, false)) == "nearest",
+                 "word: out_of_sight for a target no floor sees, else the ladder's word");
+
+    // the grid's offset: in [0, 1), also for a draw a float rounds up to the step
+    float const almost = GridOffset(0.99999999);
+    counts.Check(GridOffset(0.0) == 0.0f && Near(GridOffset(0.5), 0.5f) && almost < SIGHT_GRID_YARDS &&
+                     almost > 0.99f && GridOffset(1.0) < SIGHT_GRID_YARDS && GridOffset(-0.1) == 0.0f,
+                 "offset: a draw in [0, 1] lies in [0, SIGHT_GRID_YARDS)");
+    counts.Check(static_cast<float>(0.99999999) == SIGHT_GRID_YARDS,
+                 "offset: the plain float cast of that draw is the step (the clamp is needed)");
+
+    // the region's answer: take, a trip first once, the status's trip awaited, else no_path
+    int awaitsAsked = 0;
+    auto const awaits = [&awaitsAsked](bool answer)
+    {
+        return [&awaitsAsked, answer]
+        {
+            ++awaitsAsked;
+            return answer;
+        };
+    };
+    counts.Check(AfterAsk(true, false, false, awaits(true)) == AskStep::Take &&
+                     AfterAsk(false, true, false, awaits(true)) == AskStep::Trip && awaitsAsked == 0,
+                 "ask: an end is taken; no way within the bound goes by a trip first; the trip under way not asked");
+    counts.Check(AfterAsk(false, true, true, awaits(false)) == AskStep::NoPath &&
+                     AfterAsk(false, false, false, awaits(true)) == AskStep::Await &&
+                     AfterAsk(false, false, false, awaits(false)) == AskStep::NoPath && awaitsAsked == 3,
+                 "ask: after its trip no second; the status's trip awaited; else no_path");
+
+    // the trip's aim: the seen point nearest the target across the map
+    Target const smith = ForPlace(0.0f, 0.0f, 10.0f, 8.0f);
+    auto const placeOf = [](Place const& place) { return place; };
+    std::vector<Place> const seen{{6.0f, 0.0f, 10.0f}, {0.0f, -4.0f, 2.0f}, {4.0f, 0.0f, 30.0f}, {-4.0f, 0.0f, 10.0f}};
+    std::vector<Place> const none;
+    counts.Check(TripAim(seen, smith, placeOf) == 1 && TripAim(none, smith, placeOf) == 0,
+                 "trip aim: the seen point nearest across the map, the first of equals; none seen, no aim");
+
+    // the arrival: in reach and in sight; the ray asked only on the end within reach and by sight
+    Target const banker = ForCreature(0.0f, 0.0f, 0.0f, 0.0f, 1.5f, BOT_SIZE_YARDS, 10.0f);
+    std::array<float, 3> const end{3.0f, 0.0f, 0.0f};
+    int rays = 0;
+    auto const arrive = [&](std::array<float, 3> const& bot, bool bySight, bool sees)
+    {
+        return Arrive(
+            PointYards(bot[0], bot[1], bot[2], end[0], end[1], end[2]), [&] { return Reaches(banker, end, bot); },
+            bySight,
+            [&]
+            {
+                ++rays;
+                return sees;
+            });
+    };
+    counts.Check(arrive({3.1f, 0.0f, 0.0f}, true, false) == Arrival::Blind && rays == 1,
+                 "arrive: on its end in reach, the target out of sight: not There");
+    counts.Check(arrive({3.1f, 0.0f, 0.0f}, true, true) == Arrival::There && rays == 2,
+                 "arrive: on its end in reach and in sight: There");
+    counts.Check(arrive({3.1f, 0.0f, 0.0f}, false, false) == Arrival::There && rays == 2,
+                 "arrive: without seen points (a forge, no floor) no ray, There by reach");
+    counts.Check(arrive({6.0f, 0.0f, 0.0f}, true, true) == Arrival::Walk &&
+                     arrive({3.0f, 0.0f, -9.0f}, true, true) != Arrival::There && rays == 2,
+                 "arrive: off its end, or a floor under it, no ray");
+    counts.Check(AfterArrival(Arrival::Blind, false) == ArrivalStep::AskAgain &&
+                     AfterArrival(Arrival::Blind, true) == ArrivalStep::NoPath &&
+                     AfterArrival(Arrival::Short, false) == ArrivalStep::NoPath &&
+                     AfterArrival(Arrival::There, true) == ArrivalStep::There &&
+                     AfterArrival(Arrival::Walk, true) == ArrivalStep::Walk,
+                 "arrival: a first blind arrival asks again, a second ends no_path; short ends no_path");
+
+    // a blind arrival's set: the seen points round where the bot stands dropped; a floor over it kept
+    std::vector<Place> left{{1.0f, 0.0f, 0.0f}, {3.0f, 2.0f, 0.5f}, {1.0f, 0.0f, 5.0f}, {6.0f, 0.0f, 0.0f}};
+    bool const some = DropBlind(left, {1.0f, 0.5f, 0.0f}, placeOf);
+    counts.Check(
+        some && left.size() == 2 && NearPlace(left[0], {1.0f, 0.0f, 5.0f}) && NearPlace(left[1], {6.0f, 0.0f, 0.0f}),
+        "drop: the seen points within SIGHT_DROP_YARDS on its floor go, another floor's stays");
+    std::vector<Place> last{{1.0f, 0.0f, 0.0f}};
+    counts.Check(!DropBlind(last, {1.0f, 0.0f, 0.0f}, placeOf) && last.empty(),
+                 "drop: none left ends the approach (an empty list would be the whole region)");
+
+    // the ladder's searches in order: at most three; the drawn ring's usable end kept against a dearer whole one
+    auto const ladder = [](std::vector<LadderAnswer> const& rungs, int& asks)
+    {
+        asks = 0;
+        return AskLadder<LadderAnswer>(
+            [&](bool onRing, bool alone)
+            {
+                LadderAnswer answer = rungs[static_cast<std::size_t>(asks++)];
+                answer.rung = onRing ? 0 : (alone ? 2 : 1);
+                return answer;
+            });
+    };
+    int asks = 0;
+    LadderAnswer const widened = ladder({{RegionStep::Widen, false, false, 0.0f, 0},
+                                         {RegionStep::AskAlone, false, true, 0.0f, 0},
+                                         {RegionStep::Take, true, false, 9.0f, 0}},
+                                        asks);
+    counts.Check(asks == 3 && widened.rung == 2 && widened.step == RegionStep::Take,
+                 "ladder: the drawn ring, the whole region, then alone");
+    LadderAnswer const ringKept =
+        ladder({{RegionStep::Widen, true, false, 10.0f, 0}, {RegionStep::Take, true, false, 12.0f, 0}}, asks);
+    counts.Check(asks == 2 && ringKept.rung == 0 && ringKept.step == RegionStep::Take,
+                 "ladder: the drawn ring's usable end stands against a dearer whole region's");
+    LadderAnswer const taken = ladder({{RegionStep::Take, true, false, 3.0f, 0}}, asks);
+    counts.Check(asks == 1 && taken.rung == 0, "ladder: an end on the drawn ring asks nothing more");
+}
+
 // The marks (QU19): #22, Northshire's abbey (lab25-20261210-152743, the bot Trenz): it walked past Deputy Willem (823)
 // and talked to him from the other side, on both walks to him (rows 1796917678679 and 1796917708383; the mark fell
 // on the second). #3053, Stormwind (lab25-20261210-173108, Trenz, row 1796945866760): it walked behind a counter to
@@ -793,6 +942,7 @@ int main(int argc, char** argv)
     Sight_(counts);
     Lift_(counts);
     SightFloor_(counts);
+    Sighted_(counts);
     Replays(counts);
     std::cout << "stand: " << counts.passed << " passed, " << counts.failures << " failed\n";
     return counts.failures ? 1 : 0;

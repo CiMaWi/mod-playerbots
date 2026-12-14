@@ -33,7 +33,9 @@
 //    A visit draws its ring near the target (VisitDraw, TALK_YARDS: as a player walks up to talk);
 //    an approach's end needs sight of the target (AskInSight, pathing PA161): a blind end is kept free as an occupant
 //    (BLIND_APART_YARDS) and the region asked again, at most MAX_SIGHT_ASKS ends in all; with none in sight the first
-//    (the cheapest) is taken and its row says so (out_of_sight), since a refusal would lose a target a player uses;
+//    (the cheapest) is taken and its row says so (out_of_sight), since a refusal would lose a target a player uses.
+//    With the sighted floor (PA.55, pathing PA207) the region's ends are the floor points that see the target, a
+//    target no floor sees is refused (a forge's focus excepted: used without sight), and the arrival asks sight;
 // 5. what the search answers is read by AfterRegion, one ladder (pathing PA148): an end is taken only where the target
 //    can be used from it (Usable: by the height the bot will stand at, within the core's reach and on the floor the
 //    search chose); none on the
@@ -484,6 +486,13 @@ inline float ReachYards(Target const& target) { return target.maxYards + MARGIN_
 constexpr float SIGHT_GRID_YARDS = 1.0f;
 // A spell focus of the forge's kind (spellFocus.focusId): with no sighted floor it is used without sight (PA.55 item 8)
 constexpr std::uint32_t FORGE_FOCUS = 3;
+// A blind arrival's ask again leaves out the seen points this near where the bot stands (DropBlind, pathing PA207): a
+// wall's blind side is a stretch, not one point
+constexpr float SIGHT_DROP_YARDS = 3.0f;
+// A trip to a seen point (TripAim, pathing PA207) arrives this near it, so the region asked from there reaches it in a
+// few yards; a trip's usual GoTo::ARRIVED_YARDS (10) held a bot on a wall's blind side, 9 yd from its aim, as arrived
+// at once (sight-goal, run scenario-1797227899019): its ask again found no way and ended no_path
+constexpr float TRIP_AIM_YARDS = 3.0f;
 
 // A display box that can be an object's body (PA.55 item 3): an extent on every axis. A display without geometry holds
 // zeros or an inverted box (min over max); its object keeps the sphere
@@ -657,7 +666,8 @@ inline bool Usable(Target const& target, std::array<float, 3> const& end, float 
 // floor at the target's height, so the whole region is asked too (pathing PA155; TakesWhole picks between the two).
 // No way at all is not asked again (a wider region does not change the start), but for one: no way within the bound on
 // the whole region with occupants is what a crowd that fills every near end reads as, so it is asked without them
-// before any trip (pathing PA196)
+// before any trip (pathing PA196). listed: the caller listed the region's ends (the sighted floor's points, pathing
+// PA207): the region's nearest point is none of them and never taken (PA.55 item 7)
 enum class RegionStep : std::uint8_t
 {
     Take,
@@ -667,8 +677,10 @@ enum class RegionStep : std::uint8_t
 };
 
 inline RegionStep AfterRegion(bool onRing, bool found, bool shortOf, bool crowded, bool usable, bool offFloor = false,
-                              bool tooLong = false)
+                              bool tooLong = false, bool listed = false)
 {
+    if (listed && shortOf)
+        usable = false;
     // A drawn ring beyond GoTo::ApproachBound (pathing PA115e) says nothing of the whole region's nearer floor
     if (!found)
     {
@@ -698,6 +710,27 @@ constexpr bool TripFirst(bool found, bool tooLong, bool tripped) { return !found
 inline bool TakesWhole(RegionStep whole, float wholeCost, float ringCost)
 {
     return whole == RegionStep::Take && wholeCost <= ringCost;
+}
+
+// The ladder's searches in their order (NewRpgInternal::AskRegion): ask(onRing, alone) answers one region search (an
+// answer with `step` from AfterRegion, `usable`, `shortOf` and `cost`), the drawn ring with the occupants first. Widen
+// asks the whole region with them, where the drawn ring's usable end stands unless the whole region's is taken and
+// costs no more (TakesWhole); AskAlone asks the whole region without them. At most three searches
+template <class Answer, class AskFn>
+Answer AskLadder(AskFn&& ask)
+{
+    Answer answer = ask(true, false);
+    if (answer.step == RegionStep::Widen)
+    {
+        Answer ring = answer;
+        ring.step = RegionStep::Take;
+        answer = ask(false, false);
+        if (ring.usable && !ring.shortOf && !TakesWhole(answer.step, answer.cost, ring.cost))
+            return ring;
+    }
+    if (answer.step == RegionStep::AskAlone)
+        answer = ask(false, true);
+    return answer;
 }
 
 // What an end's sight leads to (pathing PA161), one ladder: Take an end that sees the target; AskAgain with the blind
@@ -771,6 +804,102 @@ Answer AskInSight(AskFn&& ask, SeesFn&& sees, Sight& sight)
     }
 }
 
+// The approach under the sighted floor (PA.55, pathing PA207), in its order: the set built once per re-pick
+// (SightedFloor, its grid at GridOffset), its verdict (JudgeSight), one region asked with the seen points as its only
+// ends (AskLadder, AfterRegion with `listed`), its answer (AfterAsk), a trip first to the seen point nearest the target
+// (TripAim), the arrival in reach and in sight (Arrive with sight, AfterArrival) and a blind arrival's one ask again
+// (DropBlind)
+
+// The grid's offset for one approach (PA.55 item 1): `draw` in [0, 1] (rand_norm) scaled to [0, SIGHT_GRID_YARDS);
+// a draw that reaches the step (a float rounds a draw under 1 up to 1) takes the last float under it
+inline float GridOffset(double draw)
+{
+    float const offset = static_cast<float>(draw * static_cast<double>(SIGHT_GRID_YARDS));
+    if (!(offset > 0.0f))
+        return 0.0f;
+    return offset < SIGHT_GRID_YARDS ? offset : std::nextafter(SIGHT_GRID_YARDS, 0.0f);
+}
+
+// The sighted floor's verdict, per bot from its own set (PA.55 items 7, 8): of `asked` floor points `seen` see the
+// target. Seen: the region's ends are the seen points and the arrival asks sight; NoFloor: none asked, the region holds
+// no floor point, which is not "none sees": the ladder without points (its own unreachable); Forge: a forge's focus
+// (FORGE_FOCUS) that no floor sees is used without sight: the ladder without points, row out_of_sight, an arrival
+// without sight; Refused: no floor sees the target: no search and no trip, the approach ends no_path (row
+// out_of_sight). An empty list of ends is the whole region to the core, never "none seen"
+enum class SightVerdict : std::uint8_t
+{
+    Seen,
+    NoFloor,
+    Forge,
+    Refused
+};
+
+constexpr SightVerdict JudgeSight(std::size_t asked, std::size_t seen, bool forge)
+{
+    if (seen > 0)
+        return SightVerdict::Seen;
+    if (asked == 0)
+        return SightVerdict::NoFloor;
+    return forge ? SightVerdict::Forge : SightVerdict::Refused;
+}
+
+// The region is asked with the seen points as its ends, and the arrival asks sight, only where they exist
+constexpr bool BySight(SightVerdict verdict) { return verdict == SightVerdict::Seen; }
+
+// The stand row's reason under the sighted floor, first match: out_of_sight (a target no floor sees: refused, or a
+// forge used without sight), nearest (the region's nearest point, taken only without listed ends), crowded (asked
+// again without the occupants), wide (in the whole region), ok
+inline char const* SightedWord(SightVerdict verdict, bool shortOf, bool alone, bool wide)
+{
+    if (verdict == SightVerdict::Forge || verdict == SightVerdict::Refused)
+        return "out_of_sight";
+    if (shortOf)
+        return "nearest";
+    return alone ? "crowded" : (wide ? "wide" : "ok");
+}
+
+// What an approach does with its region's answer (pathing PA196, PA207): Take its end; Trip, no way within the bound
+// goes by a trip first, once per approach (TripFirst); Await, the status's own trip is under way to the target
+// (awaits() -> bool, GoTo::AwaitsTrip, asked only then); else NoPath. A Refused verdict asks no region: NoPath before
+enum class AskStep : std::uint8_t
+{
+    Take,
+    Trip,
+    Await,
+    NoPath
+};
+
+template <class AwaitsFn>
+AskStep AfterAsk(bool found, bool tooLong, bool tripped, AwaitsFn&& awaits)
+{
+    if (found)
+        return AskStep::Take;
+    if (TripFirst(found, tooLong, tripped))
+        return AskStep::Trip;
+    return awaits() ? AskStep::Await : AskStep::NoPath;
+}
+
+// The trip's aim under the sighted floor (pathing PA207): the seen point nearest the target across the map, the first
+// of equals, reached within TRIP_AIM_YARDS; placeOf(point) -> std::array<float, 3>.
+// None seen answers seen.size(): no trip of this kind (a forge's or a floorless target's trip goes to its place)
+template <class Point, class PlaceFn>
+std::size_t TripAim(std::vector<Point> const& seen, Target const& target, PlaceFn&& placeOf)
+{
+    std::size_t best = seen.size();
+    float bestYards = 0.0f;
+    for (std::size_t index = 0; index < seen.size(); ++index)
+    {
+        std::array<float, 3> const place = placeOf(seen[index]);
+        float const yards = Distance(place[0], place[1], 0.0f, target.x, target.y, 0.0f);
+        if (best == seen.size() || yards < bestYards)
+        {
+            best = index;
+            bestYards = yards;
+        }
+    }
+    return best;
+}
+
 // How far a bot stands from its end as the approach's arrival measures it (pathing PA47, G350): across the
 // floor within ARRIVE_HEIGHT_YARDS of height, in 3D beyond (another floor). Arrived: within ARRIVE_YARDS
 inline float PointYards(float bx, float by, float bz, float px, float py, float pz)
@@ -784,7 +913,8 @@ enum class Arrival : std::uint8_t
 {
     Walk,   // the walk's measure says not yet
     There,  // on its end, and Reaches holds
-    Short   // on its end, Reaches refuses: the approach ends (no_path), a walk to where it stands would not end
+    Short,  // on its end, Reaches refuses: the approach ends (no_path), a walk to where it stands would not end
+    Blind   // on its end, Reaches holds, the target out of sight from where the bot stands (pathing PA207)
 };
 
 // An approach's arrival (PA96): on its end (PointYards within ARRIVE_YARDS), then Reaches, asked only then
@@ -795,6 +925,64 @@ Arrival Arrive(float pointYards, ReachesFn&& reaches)
     if (pointYards > ARRIVE_YARDS)
         return Arrival::Walk;
     return reaches() ? Arrival::There : Arrival::Short;
+}
+
+// The arrival under the sighted floor (PA.55, pathing PA207): in reach and in sight. sees() -> bool, one ray from where
+// the bot stands, asked only where Reaches holds and `bySight` (the approach's ends were seen points, BySight)
+template <class ReachesFn, class SeesFn>
+Arrival Arrive(float pointYards, ReachesFn&& reaches, bool bySight, SeesFn&& sees)
+{
+    Arrival const arrival = Arrive(pointYards, reaches);
+    if (arrival != Arrival::There || !bySight)
+        return arrival;
+    return sees() ? Arrival::There : Arrival::Blind;
+}
+
+// What an arrival leads to (pathing PA207): Walk on; There; NoPath (Short, or a second Blind); AskAgain, a first blind
+// arrival asks the region again from where the bot stands, with the seen points round it dropped (DropBlind) and the
+// approach's search bound kept (pathing PA199c). So an approach asks its region once per re-pick and once after a
+// blind arrival, and no ask repeats from the same place with the same set
+enum class ArrivalStep : std::uint8_t
+{
+    Walk,
+    There,
+    AskAgain,
+    NoPath
+};
+
+constexpr ArrivalStep AfterArrival(Arrival arrival, bool askedAgain)
+{
+    switch (arrival)
+    {
+        case Arrival::Walk:
+            return ArrivalStep::Walk;
+        case Arrival::There:
+            return ArrivalStep::There;
+        case Arrival::Blind:
+            return askedAgain ? ArrivalStep::NoPath : ArrivalStep::AskAgain;
+        default:
+            return ArrivalStep::NoPath;
+    }
+}
+
+// A blind arrival's set (pathing PA207): the seen points within SIGHT_DROP_YARDS of where the bot stands (PointYards:
+// across on its floor, in 3D to another) dropped, since a wall's blind side is a stretch; placeOf(point) ->
+// std::array<float, 3>. False when none is left: the approach ends no_path (an empty list is the whole region)
+template <class Point, class PlaceFn>
+bool DropBlind(std::vector<Point>& seen, std::array<float, 3> const& at, PlaceFn&& placeOf)
+{
+    std::size_t kept = 0;
+    for (std::size_t index = 0; index < seen.size(); ++index)
+    {
+        std::array<float, 3> const place = placeOf(seen[index]);
+        if (PointYards(at[0], at[1], at[2], place[0], place[1], place[2]) <= SIGHT_DROP_YARDS)
+            continue;
+        if (kept != index)
+            seen[kept] = seen[index];
+        ++kept;
+    }
+    seen.erase(seen.begin() + static_cast<std::ptrdiff_t>(kept), seen.end());
+    return !seen.empty();
 }
 }  // namespace StandRules
 

@@ -101,6 +101,25 @@ float EyeOnFoot(Unit const* unit)
     return height == 0.0f ? DEFAULT_COLLISION_HEIGHT * scale : height;
 }
 
+bool Sees(Map* map, uint32 phaseMask, StandRules::Target const& target, Body const& body, float eye,
+          std::array<float, 3> const& place)
+{
+    if (!map)
+        return false;
+    std::array<float, 3> const feet{target.x, target.y, target.z};
+    std::array<float, 3> const from{place[0], place[1], place[2] + eye};
+    if (body.creature)
+    {
+        std::array<float, 3> const aim = StandRules::CreatureAim(feet, body.height, body.reach, from);
+        return map->isInLineOfSight(from[0], from[1], from[2], aim[0], aim[1], aim[2], phaseMask,
+                                    LINEOFSIGHT_ALL_CHECKS, VMAP::ModelIgnoreFlags::M2);
+    }
+    std::array<float, 3> const aim =
+        StandRules::ObjectAim(feet, StandRules::FloorZ(target), &body.box, body.rotation, body.radius, from);
+    return map->isInLineOfSight(from[0], from[1], from[2], aim[0], aim[1], aim[2], phaseMask, LINEOFSIGHT_CHECK_VMAP,
+                                VMAP::ModelIgnoreFlags::M2);
+}
+
 Floor Build(Map* map, uint32 phaseMask, StandRules::Target const& target, Body const& body,
             StandRules::Ring const& ring, float eye, std::array<float, 3> const* own, float offsetX, float offsetY,
             std::vector<PathRegion::Point>* blind)
@@ -111,22 +130,7 @@ Floor Build(Map* map, uint32 phaseMask, StandRules::Target const& target, Body c
         return floor;
     std::vector<PathRegion::Point> const grid = PathGenerator::FloorPoints(
         map, NavMeshSnap::RegionOf(target, ring, {}), StandRules::SIGHT_GRID_YARDS, offsetX, offsetY);
-    std::array<float, 3> const feet{target.x, target.y, target.z};
-    float const floorZ = StandRules::FloorZ(target);
-    auto const sees = [&](std::array<float, 3> const& place)
-    {
-        std::array<float, 3> const from{place[0], place[1], place[2] + eye};
-        if (body.creature)
-        {
-            std::array<float, 3> const aim = StandRules::CreatureAim(feet, body.height, body.reach, from);
-            return map->isInLineOfSight(from[0], from[1], from[2], aim[0], aim[1], aim[2], phaseMask,
-                                        LINEOFSIGHT_ALL_CHECKS, VMAP::ModelIgnoreFlags::M2);
-        }
-        std::array<float, 3> const aim =
-            StandRules::ObjectAim(feet, floorZ, &body.box, body.rotation, body.radius, from);
-        return map->isInLineOfSight(from[0], from[1], from[2], aim[0], aim[1], aim[2], phaseMask,
-                                    LINEOFSIGHT_CHECK_VMAP, VMAP::ModelIgnoreFlags::M2);
-    };
+    auto const sees = [&](std::array<float, 3> const& place) { return Sees(map, phaseMask, target, body, eye, place); };
     PathRegion::Point ownPoint;
     if (own)
         ownPoint.at = G3D::Vector3((*own)[0], (*own)[1], (*own)[2]);

@@ -17,16 +17,22 @@
 // Build (Git Bash, module root): clang-cl /std:c++20 /EHsc /W4 /WX /I src/Ai/World/Rpg /I src/Bot /I src/Mgr/Travel
 //   tests/go-to-selftest.cpp
 
+#include <algorithm>
+#include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <initializer_list>
 #include <iterator>
 #include <optional>
+#include <random>
 #include <string_view>
 #include <vector>
 
 #include "FailedAttemptRules.h"
 #include "GoToRules.h"
+#include "StandRules.h"
 #include "TravelLegRules.h"
 #include "WorldTravelRules.h"
 
@@ -1114,6 +1120,612 @@ TravelWalk::ProbePoint CutOnRim(Path const& points, TravelWalk::ProbePoint const
 {
     return TravelWalk::ReachCut(points, place, reach + TravelWalk::CUT_MARGIN_YARDS);
 }
+
+// Pathing PA207 (PA.55): the approach under the sighted floor, run in NewRpgBaseAction::Approach's order with the
+// stand rules themselves (StandRules.h: SightedFloor, JudgeSight, AskLadder with AfterRegion's listed ends, AfterAsk,
+// TripAim, Arrive with sight, AfterArrival, DropBlind; GoTo::RepickStand) against a toy world: floor round a target
+// on a yard's grid, sectors a wall hides from the grid's rays, a rim along each wall's edge where the ray from where
+// the bot really stands is blind though the grid point's sees, a sector the bot's floor does not join (a counter's
+// inside), occupants, a stretch that puts the way beyond the bound (a trip first), a target that moves. The
+// invariant, searched over drawn worlds: every approach ends There in reach and, with seen points, in sight, or
+// no_path; no region ask repeats from the same place with the same set and target; an approach asks once per re-pick
+// and once after a blind arrival; one trip at most; a target no floor sees asks no region and takes no trip; with seen
+// points every end taken is one of them (never the region's nearest point) and the list is never empty
+namespace Sighted
+{
+namespace SR = StandRules;
+using P = std::array<float, 3>;
+
+constexpr float TWO_PI = 6.28318531f;
+constexpr float QUARTER_TURN = 1.57079633f;
+constexpr int MAX_STEPS = 16;
+constexpr int WORLDS = 3000;
+constexpr std::uint32_t SEED = 20261214u;
+constexpr float REACH_YARDS = 8.0f;        // the caller's reach: a place's target
+constexpr float WALK_JITTER_YARDS = 0.2f;  // a walk ends this near its end (within ARRIVE_YARDS)
+
+struct Sector
+{
+    float from{0.0f};   // radians round the target, counter-clockwise
+    float width{0.0f};  // TWO_PI or more: every bearing
+};
+
+struct World
+{
+    SR::Target target = SR::ForPlace(0.0f, 0.0f, 0.0f, REACH_YARDS);
+    bool forge{false};
+    std::vector<P> floor;       // every floor point, on z 0
+    std::vector<Sector> walls;  // a grid point in one does not see the target
+    float rim{0.0f};            // the ray from where the bot stands is blind this near a wall's edge
+    std::vector<Sector> apart;  // floor near the target the bot's floor does not join
+    std::vector<P> occupants;
+    P start{30.0f, 0.0f, 0.0f};
+    float stretch{1.0f};  // a way's cost per yard across, before the trip and after it
+    float stretchAfterTrip{1.0f};
+    bool tripArrives{true};
+    float moves{0.0f};  // the target moves this far along x when the bot first arrives
+};
+
+float Across(P const& place, float x, float y) { return std::hypot(place[0] - x, place[1] - y); }
+
+float Turn(float angle)
+{
+    float const turn = std::fmod(angle, TWO_PI);
+    return turn < 0.0f ? turn + TWO_PI : turn;
+}
+
+float BearingOf(SR::Target const& target, P const& place)
+{
+    return std::atan2(place[1] - target.y, place[0] - target.x);
+}
+
+bool InSector(Sector const& sector, float bearing)
+{
+    return sector.width >= TWO_PI || Turn(bearing - sector.from) <= sector.width;
+}
+
+// The grid point's ray (the set's)
+bool GridSees(World const& world, SR::Target const& target, P const& place)
+{
+    for (Sector const& wall : world.walls)
+        if (InSector(wall, BearingOf(target, place)))
+            return false;
+    return true;
+}
+
+// The ray from where the bot stands: blind along a wall's edge as well
+bool LiveSees(World const& world, SR::Target const& target, P const& place)
+{
+    if (!GridSees(world, target, place))
+        return false;
+    float const across = Across(place, target.x, target.y);
+    float const bearing = BearingOf(target, place);
+    for (Sector const& wall : world.walls)
+        for (float const edge : {wall.from, wall.from + wall.width})
+        {
+            float off = Turn(bearing - edge);
+            off = std::min(off, TWO_PI - off);
+            if (across * std::sin(std::min(off, QUARTER_TURN)) < world.rim)
+                return false;
+        }
+    return true;
+}
+
+// The floor a place lies on: an apart sector's near the target, else the bot's (-1)
+int FloorOf(World const& world, SR::Target const& target, P const& place)
+{
+    if (Across(place, target.x, target.y) > SR::GreatestAcross(target) + 3.0f)
+        return -1;
+    for (std::size_t index = 0; index < world.apart.size(); ++index)
+        if (InSector(world.apart[index], BearingOf(target, place)))
+            return static_cast<int>(index);
+    return -1;
+}
+
+// A region search's answer, as NewRpgInternal::RegionEnd carries it
+struct Answer
+{
+    SR::RegionStep step{SR::RegionStep::Unreachable};
+    bool usable{false};
+    bool shortOf{false};
+    bool tooLong{false};
+    float cost{0.0f};
+    P end{};
+    bool wide{false};
+    bool alone{false};
+};
+
+// The core's region search as the toy sees it: the cheapest of the ends (the listed points, else every floor point)
+// in the ring and band, on the bot's floor, clear of the occupants; none there: the floor's point nearest the target,
+// short of the region; a way dearer than the bound is too long. Read by AfterRegion as AskRegion reads it
+Answer Search(World const& world, SR::Target const& target, P const& from, std::vector<P> const* listed,
+              SR::Ring const& ring, bool crowded, float bound, float stretch, bool onRing, bool listedRule)
+{
+    Answer answer;
+    std::vector<P> const& ends = listed ? *listed : world.floor;
+    int const floor = FloorOf(world, target, from);
+    bool any = false;
+    P best{};
+    float bestCost = 0.0f;
+    for (P const& place : ends)
+    {
+        if (!SR::InRegion(target, ring, place) || FloorOf(world, target, place) != floor)
+            continue;
+        bool taken = false;
+        for (P const& occupant : world.occupants)
+            taken = taken || (crowded && Across(place, occupant[0], occupant[1]) < SR::APART_YARDS);
+        float const cost = Across(place, from[0], from[1]) * stretch;
+        if (taken || (any && cost >= bestCost))
+            continue;
+        any = true;
+        best = place;
+        bestCost = cost;
+    }
+    if (!any)
+    {
+        float nearest = 0.0f;
+        for (P const& place : world.floor)
+        {
+            float const yards = Across(place, target.x, target.y);
+            if (FloorOf(world, target, place) != floor || (any && yards >= nearest))
+                continue;
+            any = true;
+            best = place;
+            nearest = yards;
+        }
+        answer.shortOf = any;
+        bestCost = any ? Across(best, from[0], from[1]) * stretch : 0.0f;
+    }
+    bool const found = any && bestCost <= bound;
+    answer.tooLong = any && !found;
+    answer.end = best;
+    answer.cost = bestCost;
+    answer.usable = found && SR::Usable(target, best, best[2]);
+    answer.step =
+        SR::AfterRegion(onRing, found, answer.shortOf, crowded, answer.usable, false, answer.tooLong, listedRule);
+    return answer;
+}
+
+// One rule broken on purpose; each must fail the invariant's search or a named case
+enum class Mutant : std::uint8_t
+{
+    None,
+    NearestTaken,         // the listed ladder takes the region's nearest point
+    RefuseNone,           // a target no floor sees used without sight, as a forge
+    EmptyIsWhole,         // none seen asked as an empty list (the whole region)
+    ArriveBlind,          // the arrival asks no sight
+    AskForever,           // a blind arrival asks again every time
+    AskForeverKeepBlind,  // and keeps its set
+    KeepBlind,            // the one ask again keeps the blind points
+    TripsTwice            // a trip after the approach's own trip
+};
+
+struct Run
+{
+    SR::SightVerdict verdict{SR::SightVerdict::Seen};  // the first set's, by the rule itself
+    bool there{false};
+    bool bySight{false};
+    bool loops{false};
+    bool repeated{false};
+    bool endUnlisted{false};
+    bool emptyListed{false};
+    bool blindThere{false};
+    int asks{0};
+    int trips{0};
+    int builds{0};
+    int askedAgain{0};
+    char const* word{""};
+    P tripAim{};
+    P tripEnd{};
+};
+
+Run Approach(World const& world, std::mt19937& rng, Mutant mutant)
+{
+    using SR::SightVerdict;
+    Run run;
+    std::uniform_real_distribution<float> unit(0.0f, 1.0f);
+    SR::Target target = world.target;
+    P bot = world.start;
+    P end{};
+    float stretch = world.stretch;
+    float bound = 0.0f;
+    float draw = 0.0f;
+    bool tripped = false;
+    bool askedAgain = false;
+    bool moved = false;
+    std::vector<P> seen;
+    SightVerdict used = SightVerdict::Seen;
+    struct Asked
+    {
+        P from;
+        std::vector<P> set;
+        float targetX;
+    };
+    std::vector<Asked> asked;
+    auto const placeOf = [](P const& place) { return place; };
+    auto const near = [&](P const& at, float yards)
+    {
+        float const angle = unit(rng) * TWO_PI;
+        float const radius = unit(rng) * yards;
+        return P{at[0] + radius * std::cos(angle), at[1] + radius * std::sin(angle), at[2]};
+    };
+    enum class Phase : std::uint8_t
+    {
+        Repick,
+        Ask,
+        Arrive
+    };
+    Phase phase = Phase::Repick;
+    for (int step = 0; step < MAX_STEPS; ++step)
+    {
+        if (phase == Phase::Repick)
+        {
+            // the set, once per re-pick: the floor's points in the whole ring and band, and the bot's own place
+            ++run.builds;
+            SR::Ring const whole = SR::WholeRing(target);
+            std::vector<P> floor;
+            for (P const& place : world.floor)
+                if (SR::InRegion(target, whole, place))
+                    floor.push_back(place);
+            std::size_t count = 0;
+            seen = SR::SightedFloor(
+                floor, &bot, target, whole, placeOf, [&](P const& place)
+                { return place == bot ? LiveSees(world, target, place) : GridSees(world, target, place); }, count);
+            SightVerdict const verdict = SR::JudgeSight(count, seen.size(), world.forge);
+            if (run.builds == 1)
+                run.verdict = verdict;
+            used = verdict;
+            if (verdict == SightVerdict::Refused && mutant == Mutant::RefuseNone)
+                used = SightVerdict::Forge;
+            if (verdict == SightVerdict::Refused && mutant == Mutant::EmptyIsWhole)
+                used = SightVerdict::NoFloor;
+            if (used == SightVerdict::Refused)
+            {
+                run.word = SR::SightedWord(used, false, false, false);
+                return run;
+            }
+            run.bySight = SR::BySight(used);
+            bound = GoTo::ApproachBound(Across(bot, target.x, target.y));
+            draw = unit(rng);
+            phase = Phase::Ask;
+            continue;
+        }
+        if (phase == Phase::Ask)
+        {
+            std::vector<P> const listed = run.bySight ? seen : std::vector<P>{};
+            run.emptyListed = run.emptyListed || (run.bySight && listed.empty());
+            for (Asked const& before : asked)
+                run.repeated = run.repeated || (before.set == listed && before.targetX == target.x &&
+                                                SR::PointYards(bot[0], bot[1], bot[2], before.from[0], before.from[1],
+                                                               before.from[2]) <= SR::ARRIVE_YARDS);
+            asked.push_back({bot, listed, target.x});
+            ++run.asks;
+            bool const listedRule = run.bySight && mutant != Mutant::NearestTaken;
+            Answer const answer = SR::AskLadder<Answer>(
+                [&](bool onRing, bool alone)
+                {
+                    SR::Ring const ring = onRing ? SR::DrawRing(target, draw) : SR::WholeRing(target);
+                    Answer one = Search(world, target, bot, run.bySight ? &listed : nullptr, ring,
+                                        !world.occupants.empty() && !alone, bound, stretch, onRing, listedRule);
+                    one.wide = !onRing;
+                    one.alone = alone;
+                    return one;
+                });
+            SR::AskStep const next = SR::AfterAsk(answer.step == SR::RegionStep::Take, answer.tooLong,
+                                                  tripped && mutant != Mutant::TripsTwice, [] { return false; });
+            if (next == SR::AskStep::Take)
+            {
+                run.endUnlisted =
+                    run.endUnlisted || (run.bySight && std::find(seen.begin(), seen.end(), answer.end) == seen.end());
+                run.word = SR::SightedWord(used, answer.shortOf, answer.alone, answer.wide);
+                end = answer.end;
+                bot = near(end, WALK_JITTER_YARDS);
+                phase = Phase::Arrive;
+                continue;
+            }
+            if (next == SR::AskStep::Trip)
+            {
+                // to the seen point nearest the target, within a walk's reach; a forge's or no floor's: its place
+                ++run.trips;
+                std::size_t const aim = SR::TripAim(seen, target, placeOf);
+                bool const toSeen = run.bySight && aim < seen.size();
+                run.tripAim = toSeen ? seen[aim] : P{target.x, target.y, target.z};
+                if (!world.tripArrives)
+                    return run;
+                bot = near(run.tripAim, (toSeen ? SR::TRIP_AIM_YARDS : SR::GreatestAcross(target)) * 0.9f);
+                run.tripEnd = bot;
+                tripped = true;
+                stretch = world.stretchAfterTrip;
+                phase = Phase::Repick;
+                continue;
+            }
+            return run;
+        }
+        // the arrival; the target may have moved on the way (GoTo::RepickStand)
+        if (!moved && world.moves > 0.0f)
+        {
+            moved = true;
+            target.x += world.moves;
+            if (GoTo::RepickStand(true, REACH_YARDS, REACH_YARDS, world.moves))
+            {
+                phase = Phase::Repick;
+                continue;
+            }
+        }
+        float const pointYards = SR::PointYards(bot[0], bot[1], bot[2], end[0], end[1], end[2]);
+        auto const reaches = [&] { return SR::Reaches(target, end, bot); };
+        auto const sees = [&] { return LiveSees(world, target, bot); };
+        SR::Arrival const arrival = mutant == Mutant::ArriveBlind ? SR::Arrive(pointYards, reaches)
+                                                                  : SR::Arrive(pointYards, reaches, run.bySight, sees);
+        bool const bounded = mutant != Mutant::AskForever && mutant != Mutant::AskForeverKeepBlind;
+        SR::ArrivalStep const next = SR::AfterArrival(arrival, askedAgain && bounded);
+        if (next == SR::ArrivalStep::There)
+        {
+            run.there = true;
+            run.blindThere = !SR::Reaches(target, end, bot) || (run.bySight && !LiveSees(world, target, bot));
+            return run;
+        }
+        if (next != SR::ArrivalStep::AskAgain)
+            return run;
+        // from where it stands, the blind points round it dropped, the approach's bound kept (PA199c)
+        askedAgain = true;
+        ++run.askedAgain;
+        bool const keep = mutant == Mutant::KeepBlind || mutant == Mutant::AskForeverKeepBlind;
+        if (!keep && !SR::DropBlind(seen, bot, placeOf))
+            return run;
+        phase = Phase::Ask;
+    }
+    run.loops = true;
+    return run;
+}
+
+// The invariant; `why` names the first broken part
+bool Holds(Run const& run, char const*& why)
+{
+    why = run.loops                   ? "an approach that does not end"
+          : run.repeated              ? "an ask repeated from the same place"
+          : run.asks > run.builds + 1 ? "more asks than re-picks and one"
+          : run.trips > 1             ? "a second trip"
+          : run.verdict == SR::SightVerdict::Refused && (run.asks || run.trips || run.there) ? "a refusal searched"
+          : run.endUnlisted ? "an end that is no seen point"
+          : run.emptyListed ? "an empty list of seen points"
+          : run.blindThere  ? "There out of reach or sight"
+                            : nullptr;
+    return !why;
+}
+
+World Draw(std::mt19937& rng)
+{
+    std::uniform_real_distribution<float> unit(0.0f, 1.0f);
+    auto const pick = [&rng](std::initializer_list<float> values)
+    { return *(values.begin() + static_cast<std::ptrdiff_t>(rng() % values.size())); };
+    World world;
+    float const least = SR::LeastAcross(world.target);
+    float const greatest = SR::GreatestAcross(world.target);
+    world.forge = unit(rng) < 0.3f;
+    bool const hole = unit(rng) < 0.08f;
+    float const offsetX = SR::GridOffset(unit(rng));
+    float const offsetY = SR::GridOffset(unit(rng));
+    int const cells = static_cast<int>(greatest) + 5;
+    for (int ix = -cells; ix <= cells; ++ix)
+        for (int iy = -cells; iy <= cells; ++iy)
+        {
+            P const place{static_cast<float>(ix) + offsetX, static_cast<float>(iy) + offsetY, 0.0f};
+            if (!hole || Across(place, 0.0f, 0.0f) > greatest + 0.5f)
+                world.floor.push_back(place);
+        }
+    if (unit(rng) < 0.15f)
+        world.walls.push_back({0.0f, TWO_PI});
+    else
+        for (std::uint32_t count = rng() % 4; count > 0; --count)
+            world.walls.push_back({unit(rng) * TWO_PI, 0.2f + unit(rng) * 2.3f});
+    world.rim = pick({0.0f, 0.0f, 0.5f, 1.0f});
+    if (unit(rng) < 0.3f)
+        world.apart.push_back({unit(rng) * TWO_PI, 0.5f + unit(rng) * 2.5f});
+    for (std::uint32_t count = rng() % 11; count > 0; --count)
+    {
+        float const angle = unit(rng) * TWO_PI;
+        float const radius = least + unit(rng) * (greatest - least);
+        world.occupants.push_back({radius * std::cos(angle), radius * std::sin(angle), 0.0f});
+    }
+    float const startYards = unit(rng) < 0.2f ? least + unit(rng) * (greatest - least) : 8.0f + unit(rng) * 72.0f;
+    float const startAngle = unit(rng) * TWO_PI;
+    world.start = {startYards * std::cos(startAngle), startYards * std::sin(startAngle), 0.0f};
+    world.stretch = pick({1.0f, 1.3f, 3.0f, 60.0f});
+    world.stretchAfterTrip = pick({1.0f, 1.0f, 60.0f});
+    world.tripArrives = unit(rng) < 0.9f;
+    world.moves = pick({0.0f, 0.0f, 0.0f, 2.0f, 12.0f});
+    return world;
+}
+
+// Every world of the search under one mutant: the number of runs that break the invariant (the first is printed when
+// `loud`); `exercised` counts what the real rules met
+struct Exercised
+{
+    int there{0};
+    int refused{0};
+    int forge{0};
+    int noFloor{0};
+    int trips{0};
+    int askedAgain{0};
+    int crowded{0};
+    int unreached{0};
+};
+
+int SearchWorlds(Mutant mutant, bool loud, Exercised& exercised)
+{
+    int broken = 0;
+    for (int index = 0; index < WORLDS; ++index)
+    {
+        std::mt19937 rng(SEED + static_cast<std::uint32_t>(index));
+        World const world = Draw(rng);
+        Run const run = Approach(world, rng, mutant);
+        char const* why = nullptr;
+        if (!Holds(run, why))
+        {
+            if (loud && broken == 0)
+                std::printf("PA207 invariant: world %d (seed %u): %s\n", index,
+                            SEED + static_cast<std::uint32_t>(index), why);
+            ++broken;
+        }
+        exercised.there += run.there ? 1 : 0;
+        exercised.refused += run.verdict == SR::SightVerdict::Refused ? 1 : 0;
+        exercised.forge += run.verdict == SR::SightVerdict::Forge && run.there ? 1 : 0;
+        exercised.noFloor += run.verdict == SR::SightVerdict::NoFloor ? 1 : 0;
+        exercised.trips += run.trips;
+        exercised.askedAgain += run.askedAgain;
+        exercised.crowded += std::string_view(run.word) == "crowded" ? 1 : 0;
+        exercised.unreached += run.verdict == SR::SightVerdict::Seen && run.asks > 0 && !run.there ? 1 : 0;
+    }
+    return broken;
+}
+
+World Plain()
+{
+    World world;
+    int const cells = static_cast<int>(SR::GreatestAcross(world.target)) + 5;
+    for (int ix = -cells; ix <= cells; ++ix)
+        for (int iy = -cells; iy <= cells; ++iy)
+            world.floor.push_back({static_cast<float>(ix), static_cast<float>(iy), 0.0f});
+    return world;
+}
+
+Run Once(World const& world, Mutant mutant = Mutant::None)
+{
+    std::mt19937 rng(SEED);
+    return Approach(world, rng, mutant);
+}
+
+void Suite(Counts& c)
+{
+    using SR::SightVerdict;
+    SR::Target const target = Plain().target;
+    {
+        Run const run = Once(Plain());
+        c.Check(run.verdict == SightVerdict::Seen && run.there && run.bySight && run.asks == 1 && run.trips == 0 &&
+                    run.builds == 1,
+                "PA207: a target seen from its floor: one set, one ask, There in reach and in sight");
+    }
+    {
+        World world = Plain();
+        world.walls.push_back({0.0f, TWO_PI});
+        Run const run = Once(world);
+        c.Check(run.verdict == SightVerdict::Refused && !run.there && run.asks == 0 && run.trips == 0 &&
+                    std::string_view(run.word) == "out_of_sight",
+                "PA207: a target no floor sees is refused before its trip: no search, no trip, out_of_sight");
+        world.stretch = 60.0f;
+        Run const far = Once(world);
+        c.Check(far.asks == 0 && far.trips == 0, "PA207: refused before its trip also where the way is too long");
+        world.forge = true;
+        world.stretch = 1.0f;
+        Run const forge = Once(world);
+        c.Check(forge.verdict == SightVerdict::Forge && forge.there && !forge.bySight && forge.asks == 1 &&
+                    std::string_view(forge.word) == "out_of_sight",
+                "PA207: a forge no floor sees: the ladder without points, There by reach, row out_of_sight");
+    }
+    {
+        // only a narrow wedge east sees the target, and occupants fill it: asked again alone
+        World world = Plain();
+        world.walls.push_back({0.3f, TWO_PI - 0.6f});
+        for (int ix = 1; ix <= 7; ++ix)
+            for (int iy = -2; iy <= 2; ++iy)
+                world.occupants.push_back({static_cast<float>(ix), static_cast<float>(iy), 0.0f});
+        Run const run = Once(world);
+        c.Check(run.there && run.asks == 1 && std::string_view(run.word) == "crowded",
+                "PA207: seen points all taken by others: asked without the occupants (crowded), There");
+        // the wedge's floor not joined to the bot's: no_path, never the region's nearest point (item 7)
+        world.occupants.clear();
+        world.apart.push_back({-0.35f, 0.7f});
+        Run const unreached = Once(world);
+        Run const nearest = Once(world, Mutant::NearestTaken);
+        c.Check(!unreached.there && unreached.asks == 1 && !unreached.endUnlisted && nearest.endUnlisted,
+                "PA207: the sighted floor not reached ends no_path, the nearest point is no end (mutant killed)");
+    }
+    {
+        World world = Plain();
+        world.stretch = 60.0f;
+        Run const run = Once(world);
+        c.Check(run.trips == 1 && run.builds == 2 && run.there &&
+                    Across(run.tripAim, target.x, target.y) <= SR::LeastAcross(target) + 1.5f &&
+                    Across(run.tripEnd, run.tripAim[0], run.tripAim[1]) <= SR::TRIP_AIM_YARDS,
+                "PA207: a way beyond the bound: one trip to the seen point nearest the target, a walk's reach, There");
+        // a wedge east alone sees it, and not from where a bot stands (the rim): the trip's end is no seen point
+        world.walls.push_back({0.3f, TWO_PI - 0.6f});
+        world.rim = 3.0f;
+        world.stretchAfterTrip = 1000.0f;
+        Run const again = Once(world);
+        Run const twice = Once(world, Mutant::TripsTwice);
+        c.Check(again.trips == 1 && !again.there && twice.trips > 1,
+                "PA207: still too long after its trip: no_path, no second trip (mutant killed)");
+    }
+    {
+        // the ray from where the bot stands grazes a wall the grid point's clears: asked again once, There elsewhere
+        World world = Plain();
+        world.walls.push_back({0.02f, TWO_PI * 0.5f});
+        world.rim = 1.6f;
+        Run const run = Once(world);
+        Run const kept = Once(world, Mutant::KeepBlind);
+        c.Check(run.there && run.askedAgain == 1 && run.asks == 2 && !kept.there,
+                "PA207: in reach but blind is not There: asked again with the blind points dropped, then There "
+                "(mutant killed: the blind points kept)");
+        // a wedge blind from everywhere a bot stands: the second blind arrival ends no_path
+        World blind = Plain();
+        blind.walls.push_back({0.25f, TWO_PI - 0.5f});
+        blind.rim = 3.0f;
+        Run const ends = Once(blind);
+        Run const forever = Once(blind, Mutant::AskForever);
+        c.Check(!ends.there && ends.askedAgain == 1 && ends.asks <= 2 && forever.askedAgain > 1,
+                "PA207: blind again after the ask again: no_path (mutant killed: asked again every time)");
+    }
+    {
+        World world = Plain();
+        world.moves = 12.0f;
+        Run const run = Once(world);
+        c.Check(run.builds == 2 && run.there, "PA207: a target that moved beyond the reach: a new set, There");
+        World hole = Plain();
+        std::vector<P> kept;
+        for (P const& place : hole.floor)
+            if (Across(place, 0.0f, 0.0f) > SR::GreatestAcross(target) + 0.5f)
+                kept.push_back(place);
+        hole.floor = kept;
+        Run const none = Once(hole);
+        c.Check(
+            none.verdict == SightVerdict::NoFloor && none.asks == 1 && std::string_view(none.word) != "out_of_sight",
+            "PA207: no floor point asked is no floor, not out_of_sight: the ladder without points");
+    }
+
+    // the invariant's search over drawn worlds, and each mutant on the same worlds
+    Exercised exercised;
+    c.Check(SearchWorlds(Mutant::None, true, exercised) == 0, "PA207: the invariant holds over every drawn world");
+    c.Check(exercised.there > 0 && exercised.refused > 0 && exercised.forge > 0 && exercised.noFloor > 0 &&
+                exercised.trips > 0 && exercised.askedAgain > 0 && exercised.crowded > 0 && exercised.unreached > 0,
+            "PA207: the search met There, refusals, forges, no floor, trips, asks again, crowds and unreached floor");
+    struct Broken
+    {
+        Mutant mutant;
+        char const* name;
+    };
+    Broken const broken[] = {
+        {Mutant::NearestTaken, "PA207 mutant killed: the region's nearest point taken with seen points"},
+        {Mutant::RefuseNone, "PA207 mutant killed: a target no floor sees used without sight"},
+        {Mutant::EmptyIsWhole, "PA207 mutant killed: none seen asked as an empty list"},
+        {Mutant::ArriveBlind, "PA207 mutant killed: an arrival without sight"},
+        {Mutant::AskForever, "PA207 mutant killed: a blind arrival asks again every time"},
+        {Mutant::AskForeverKeepBlind, "PA207 mutant killed: asked again every time from the same set"},
+        {Mutant::TripsTwice, "PA207 mutant killed: a second trip"},
+    };
+    for (Broken const& mutant : broken)
+    {
+        Exercised ignored;
+        c.Check(SearchWorlds(mutant.mutant, false, ignored) > 0, mutant.name);
+    }
+    std::printf(
+        "PA207 invariant: %d worlds, %d There, %d refused, %d forge There, %d no floor, %d trips, %d asks "
+        "again, %d crowded, %d unreached\n",
+        WORLDS, exercised.there, exercised.refused, exercised.forge, exercised.noFloor, exercised.trips,
+        exercised.askedAgain, exercised.crowded, exercised.unreached);
+}
+}  // namespace Sighted
 }  // namespace
 
 int main()
@@ -1128,6 +1740,7 @@ int main()
     Legs(GoTo::LegCarried, counts);
     Bounds(counts);
     Causes(counts);
+    Sighted::Suite(counts);
     BeginRefused(GoTo::AfterBegin, counts);
     {
         Counts silent;
