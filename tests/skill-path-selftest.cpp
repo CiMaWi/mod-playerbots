@@ -427,6 +427,69 @@ void CheckSupply()
           "supply: a tailor without first aid has no bandage claim and keeps no cloth for one");
 }
 
+// Planner PN8 (a diagnosis, no fix; PN9 turns these checks): w3's bot 189 learned Westfall Stew (2543) from its recipe
+// item at cooking 63, which the item allows from 50, below the spell's own first rank 75 (SkillLineAbility's
+// MinSkillLineRank, the index's minRank). The use claim queues a known recipe at any skill (KnownMaker), the craft
+// rules at the station refuse it as no skill (the visit ends Done with nothing made: the `profession skip locked`
+// row), and the path's inputs keep no trace of the refusal: the next plan queues it again at the same worth
+void CheckKnownAboveSkill()
+{
+    constexpr std::uint32_t STEW = 733;
+    constexpr std::uint32_t VULTURE = 729;
+    constexpr std::uint32_t EYE = 730;
+    constexpr std::uint32_t SNOUT = 731;
+    constexpr std::uint32_t R_STEW = 2543;
+    constexpr std::uint32_t STEW_RANK = 75;
+    constexpr std::uint32_t COOKING_NOW = 64;
+    World world = SupplyWorld();
+    world.recipes.push_back(MakeRecipe(COOK, R_STEW, STEW, {{VULTURE, 1}, {EYE, 1}, {SNOUT, 1}}, 115, 155, 10000));
+    world.recipes.back().minRank = STEW_RANK;
+    world.recipes.back().focus = 4;
+    for (std::uint32_t const id : {STEW, VULTURE, EYE, SNOUT})
+        world.items.push_back(Fact(id));
+    RecipeIndex const index = world.Index();
+    PathWorld const paths = WorldOf(index, world);
+
+    PathBot cook = HandBot();
+    cook.skills = {{COOK, COOKING_NOW, 75}};
+    cook.knownRecipes = {R_STEW};
+    cook.held = {{VULTURE, 2}, {EYE, 2}, {SNOUT, 2}};
+    cook.consumables = {{STEW, 6, 0, 25.0f, FOOD_GROUP, true}};
+    Path const first = Weigh(cook, paths);
+    Check(QueuedCasts(first, R_STEW, false) == 2 && QueueWorth(first) > 0.0,
+          "known above skill: the food claim queues a known recipe below its first rank (" + Describe(first) + ")");
+
+    Recipe const* stew = index.RecipeOf(R_STEW);
+    CraftRules::RecipeView view;
+    CraftRules::BagState bags;
+    if (stew)
+    {
+        // as the craft visit's ViewOf and BagsOf read it (CraftVisit.cpp)
+        view.spell = stew->spell;
+        view.skillNeeded = stew->minRank;
+        view.product = stew->product;
+        view.productCount = stew->productCount;
+        view.focus = stew->focus;
+        for (ItemCount const& reagent : stew->reagents)
+            view.reagents.push_back({reagent.item, reagent.count});
+    }
+    bags.items = {{VULTURE, 2}, {EYE, 2}, {SNOUT, 2}};
+    bags.capacity = 16;
+    bags.skill = COOKING_NOW;
+    bags.focusInReach = {4};
+    Check(stew && CraftRules::Check(view, bags) == CraftRules::Verdict::NoSkill,
+          "known above skill: the craft rules refuse the queued recipe at the station as no skill");
+    CraftRules::BagState ranked = bags;
+    ranked.skill = STEW_RANK;
+    Check(stew && CraftRules::Check(view, ranked) == CraftRules::Verdict::Castable,
+          "known above skill: at its first rank the same bags cast it (control)");
+
+    // Nothing was made, so the bags, the skill and the wants are the visit's start: the next plan's path
+    Path const again = Weigh(cook, paths);
+    Check(QueuedCasts(again, R_STEW, false) == 2 && Near(QueueWorth(again), QueueWorth(first)),
+          "known above skill: the next path queues the refused recipe again at the same worth");
+}
+
 void CheckChances()
 {
     Recipes::ServerRates const stock;
@@ -2487,6 +2550,7 @@ int main(int argc, char** argv)
     CheckEconomySkill();
     CheckQueueWorth();
     CheckSupply();
+    CheckKnownAboveSkill();
     CheckHand();
     CheckAbilityGuard();
     CheckDropSources();
