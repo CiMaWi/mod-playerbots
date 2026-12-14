@@ -2717,7 +2717,8 @@ void ServiceHandIns()
           "route: of two equal hand-ins without a service the shorter walk is the first stop: " + TieText(plain));
     Place const at = f.p.PlaceOf(3);
     std::vector<WorldTravel::WantedService> const services{
-        {WorldTravel::ErrandKind::Sell, {at.map, at.x + 10.0f, at.y, at.z}}};
+        {WorldTravel::ErrandKind::Sell, {at.map, at.x + 10.0f, at.y, at.z}, 11},
+        {WorldTravel::ErrandKind::Repair, {at.map, at.x + 5.0f, at.y, at.z}, 12}};
     f.ask.services = services;
     NodeRoute::Meter meter;
     f.ask.meter = &meter;
@@ -2725,6 +2726,10 @@ void ServiceHandIns()
     Check(!served.stops.empty() && served.stops.front().order.node == 3 && served.tie == NodeRoute::TieWord::Need &&
               meter.tied[static_cast<std::size_t>(NodeRoute::TieWord::Need)] == 1,
           "route: of two equal hand-ins the one beside a vendor is the first stop, by the need: " + TieText(served));
+    Check(!plain.tieService && served.tieService && served.tieService->Entry == 12 &&
+              served.tieService->Kind == WorldTravel::ErrandKind::Repair &&
+              std::abs(served.tieServiceYards - 5.0f) < 0.1f,
+          "route: a tie by the need keeps the nearest of the two services and its yards, a tie by the walk none");
 }
 
 // A failed search gives an empty plan, and so does none
@@ -4873,6 +4878,46 @@ void GoalWantedServices()
           "goals: a sale or a repair 10 yd from the ender makes its hand-in the first stop, by the need (mutant: "
           "GoalRoute::Build does not hand Situation::wantedServices on): node " +
               std::to_string(first(sale)) + " / " + std::to_string(first(repair)));
+    Check(!plain.tieService && !far.tieService && repair.tieService &&
+              repair.tieService->Kind == WorldTravel::ErrandKind::Repair &&
+              std::abs(repair.tieServiceYards - 10.0f) < 0.1f,
+          "goals: the plan carries the service the need tie counted (mutant: RoutePlanOf drops it)");
+
+    // Planner PN2b (lab27-20261212-150012#86): the geometry of the mark, around the ender's node as the Goldshire
+    // node 24084. The trainer (Lyria Du Lac) stands 35 yd from the node's point, the ender (Innkeeper Farley) where
+    // the hand-in ends, 58 yd from it and 93 yd from the trainer. The tie counts the training at the node's point; the
+    // pick-up (GoalModel ServiceAtHand), measured where the bot stands when the order ends, finds no service, so the
+    // wanted training is never bought at the stop the tie chose; from the node's point it would be
+    constexpr std::uint32_t TRAINER = 913;
+    Place const lyria{ender.map, ender.x + 3.52f, ender.y + 34.99f, ender.z};
+    Place const farley{ender.map, ender.x - 0.18f, ender.y - 58.01f, ender.z};
+    std::vector<WorldTravel::WantedService> const training{
+        {WorldTravel::ErrandKind::Train, {lyria.map, lyria.x, lyria.y, lyria.z}, TRAINER}};
+    Goals::RoutePlan const trained = build(training);
+    auto const pickUp = [&](Place const& at)
+    {
+        Goals::Situation situation;
+        situation.wantedServices = training;
+        situation.trainingWanted = true;
+        Goals::Ranked const ranked = Goals::Rank(GoalBot(4, 0, at, {}), situation);
+        for (Goals::Option const& option : ranked.options)
+            if (option.kind == Goals::GoalKind::Errand && option.reason == Goals::TRAINING_REASON &&
+                option.trainerEntry == TRAINER)
+                return true;
+        return false;
+    };
+    bool const atOrderEnd = pickUp(farley);
+    bool const atNodePoint = pickUp(ender);
+    Check(first(trained) == 3 && trained.tie == needWord && trained.tieService &&
+              trained.tieService->Kind == WorldTravel::ErrandKind::Train && trained.tieService->Entry == TRAINER &&
+              std::abs(trained.tieServiceYards - 35.2f) < 0.2f,
+          "goals (PN2b, mark #86): wanted training with its trainer 35 yd from the ender's node point makes that "
+          "hand-in the first stop, by the need: node " +
+              std::to_string(first(trained)) + ", yards " + std::to_string(trained.tieServiceYards));
+    Check(!atOrderEnd && atNodePoint,
+          "goals (PN2b, mark #86): the pick-up at the hand-in's end, 58 yd from the node and 93 yd from the trainer, "
+          "finds no training; at the node's point it would (the tie's place against the pick-up's): order end " +
+              std::to_string(atOrderEnd) + ", node point " + std::to_string(atNodePoint));
 }
 
 // Questing-3 QT8 (NR.4): a sick bot's route (the situation's safe test set) holds only hand-ins and takes at givers and

@@ -1012,6 +1012,9 @@ struct RoutePlan
     // Questing-3 QT34: what the tie decided of the first stop (NodeRoute::TieWord: 0 nothing, 1 work at hand, 2 yellow
     // hand-ins, 3 the shorter walk), the `route` row's ref
     std::uint8_t tie{0};
+    // NodeRoute::Plan::tieService and its yards: what a tie decided by a wanted need counted on
+    std::optional<WorldTravel::WantedService> tieService;
+    float tieServiceYards{0.0f};
     // Questing-3 QT2 (QT.31, QT.32): the far places' routes (NodeRoute::Plan::farRoutes; no member is named `far`, an
     // empty macro of the Windows headers), best first; each one's first order is its far stop, whose walk is the trip.
     // Only a test's depth asks for them (GoalRoute::Depth::farPlaces)
