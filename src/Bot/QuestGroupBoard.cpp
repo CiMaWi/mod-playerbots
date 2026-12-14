@@ -1035,8 +1035,14 @@ void QuestGroupBoard::Forget(uint32 group, uint32 code)
     }
     // The roster the board last had: a member that left by its own verdict ends with the group it left
     for (uint64 guid : roster)
-        if (Player* member = ObjectAccessor::FindConnectedPlayer(ObjectGuid(guid)))
-            EventLog::Emit(member, EventLog::EventType::QuestGroup, "ended", group, static_cast<int64>(code));
+    {
+        Player* member = ObjectAccessor::FindConnectedPlayer(ObjectGuid(guid));
+        if (!member)
+            continue;
+        EventLog::Emit(member, EventLog::EventType::QuestGroup, "ended", group, static_cast<int64>(code));
+        WorldLog::Decision(member, WorldLogFormat::DecisionKind::QGroup, "end", "purpose_end", static_cast<float>(code),
+                           {}, group);
+    }
 }
 
 std::string QuestGroupBoard::Form(std::vector<Player*> const& bots)
@@ -1535,6 +1541,11 @@ void QuestGroupBoard::Apply(FormAnswer const& answer)
         return count(&State::dropped);
     WorldLog::Decision(newcomer, WorldLogFormat::DecisionKind::QGroup, "join", TriggerWord(answer.trigger), value,
                        figures, joined->GetGUID().GetCounter());
+    // WS.44: each member already in says who came (value the members now, ref the newcomer)
+    for (GroupReference* ref = joined->GetFirstMember(); ref; ref = ref->next())
+        if (Player* member = ref->GetSource(); member && member != newcomer)
+            WorldLog::Decision(member, WorldLogFormat::DecisionKind::QGroup, "joined", TriggerWord(answer.trigger),
+                               static_cast<float>(joined->GetMembersCount()), {}, newcomer->GetGUID().GetCounter());
     MarkGroupMoment(joined);
     count(&State::joins);
 }

@@ -26,6 +26,7 @@
 #include "Chat.h"
 #include "Config.h"
 #include "DBCStores.h"
+#include "Group.h"
 #include "Item.h"
 #include "Mail.h"
 #include "MailMgr.h"
@@ -519,16 +520,37 @@ std::string StopName(Player* bot, std::string const& choice)
     return CreatureName(stop.trainerEntry);
 }
 
+// The others of the bot's group, "A, B and C" (empty: none)
+std::string MemberNames(Player* bot)
+{
+    Group const* const group = bot ? bot->GetGroup() : nullptr;
+    if (!group)
+        return {};
+    std::vector<std::string> others;
+    for (Group::MemberSlot const& slot : group->GetMemberSlots())
+        if (slot.guid != bot->GetGUID())
+            others.push_back(slot.name);
+    std::string text;
+    for (size_t i = 0; i < others.size(); ++i)
+    {
+        if (i)
+            text += i + 1 == others.size() ? " and " : ", ";
+        text += others[i];
+    }
+    return text;
+}
+
 // The names a row's sentence takes; bot: the watched bot where it is in the world, else null
 WatchWords::Names NamesOf(WatchWords::Row const& row, Player* bot)
 {
     using Kind = WorldLogFormat::DecisionKind;
 
     WatchWords::Names names;
-    // The two quest executor kinds carry their quest as the row's ref
-    Quest const* const quest = (row.kind == Kind::QuestExec || row.kind == Kind::QuestUse) && row.ref
-                                   ? sObjectMgr->GetQuestTemplate(row.ref)
-                                   : nullptr;
+    // The quest executor's and the share rows carry their quest as the row's ref
+    Quest const* const quest =
+        (row.kind == Kind::QuestExec || row.kind == Kind::QuestUse || row.kind == Kind::Share) && row.ref
+            ? sObjectMgr->GetQuestTemplate(row.ref)
+            : nullptr;
     if (quest)
         names.quest = quest->GetTitle();
 
@@ -581,6 +603,12 @@ WatchWords::Names NamesOf(WatchWords::Row const& row, Player* bot)
         case Kind::FightStart:
         case Kind::FightJoin:
             names.who = PlayerName(row.ref);
+            break;
+        case Kind::QGroup:
+            if (row.choice == "join")
+                names.members = MemberNames(bot);
+            else if (row.choice == "joined")
+                names.who = PlayerName(row.ref);
             break;
         case Kind::Profession:
             if (uint32 const skin = row.Id("skin"))
