@@ -14191,6 +14191,193 @@ void TestAs65()
     Check(!PassesBlocked(true, full) && full == 255, "as65: the count never wraps");
 }
 
+// AT4b: the price before AT4a against AT4a's on fights with two or more enemies of two labs' world logs
+// (aw-fights-multi.tsv: HUB tools/awareness/boundary.js --multi-tsv). Each fight is judged from its opening health and
+// worth with every enemy that entered it at its health at entry (the widest moment), each fight-judgement flight also
+// at its take's health with the enemies entered by then; all act (the log holds no state). The stay end above a
+// margin calls the fight survivable: 0 for the old price, AT4_MARGIN (brief AT4, assumption 10) for the new one, both
+// printed at both. Fights with a player or a pet among the enemies are left out (not judged live)
+constexpr double AT4_MARGIN = 0.05;
+
+struct At4Enemy
+{
+    int diff = 0;
+    Rank rank = Rank::Normal;
+    float health = 100.0f;
+    float secs = 0.0f;
+};
+
+struct At4Called
+{
+    int won = 0;
+    int lost = 0;
+    int fled = 0;  // of won and lost, those with a flight
+};
+
+FightInput At4Input(std::vector<At4Enemy> const& enemies, double worth, float health, float upTo)
+{
+    FightInput fight;
+    fight.worth = worth;
+    fight.healthPct = health;
+    for (At4Enemy const& enemy : enemies)
+    {
+        if (enemy.secs > upTo || fight.count >= FIGHT_UNITS_MAX)
+            continue;
+        FightUnit& unit = fight.units[fight.count];
+        unit.guid = ++fight.count;
+        unit.levelDiff = static_cast<std::int16_t>(enemy.diff);
+        unit.rank = enemy.rank;
+        unit.healthPct = enemy.health;
+    }
+    return fight;
+}
+
+void TestAt4bReplay(char const* file)
+{
+    std::ifstream in(file);
+    std::string line;
+    if (!in || !std::getline(in, line))
+    {
+        Check(false, "AT4b replay: tests/data/aw-fights-multi.tsv is read");
+        return;
+    }
+    std::vector<std::string> const head = Cells(line, '\t');
+    std::array<char const*, 10> const names{"session", "outcome", "began",   "helped", "worth",
+                                            "hp",      "take_s",  "take_hp", "end",    "enemies"};
+    std::array<std::size_t, 10> col{};
+    for (std::size_t k = 0; k < names.size(); ++k)
+    {
+        int const at = ColumnOf(head, names[k]);
+        if (at < 0)
+        {
+            Check(false, "AT4b replay: the fixture names the columns the replay reads");
+            return;
+        }
+        col[k] = static_cast<std::size_t>(at);
+    }
+    // rules: old > 0, new > margin, old > margin, new > 0
+    std::array<char const*, 4> const rules{"old >0", "new >0.05", "old >0.05", "new >0"};
+    std::array<bool, 4> const isNew{false, true, false, true};
+    std::array<double, 4> const margins{0.0, AT4_MARGIN, AT4_MARGIN, 0.0};
+    std::array<char const*, 5> const sets{"all", "alone", "helped", "intentional alone", "alone without a flight"};
+    At4Called all[5];
+    At4Called called[5][4];
+    // flights: turned and won, turned and lost, caught, bound, died, reset, other
+    std::array<char const*, 7> const ends{"turned won", "turned lost", "caught", "bound", "died", "reset", "open"};
+    int flights[2][7] = {};     // [alone, helped] all judged flights
+    int refused[2][4][7] = {};  // those a rule calls survivable
+    int rows = 0;
+    int players = 0;
+    int capped = 0;
+    int noLeaveRow = 0;
+    int dearer = 0;  // fights the new price makes stronger than the old: never (all act)
+    while (std::getline(in, line))
+    {
+        std::vector<std::string> const cells = Cells(line, '\t');
+        if (cells.size() != head.size())
+            continue;
+        ++rows;
+        std::vector<At4Enemy> enemies;
+        bool player = false;
+        for (std::string const& cell : Cells(cells[col[9]], ';'))
+        {
+            std::vector<std::string> const field = Cells(cell, ':');
+            if (field.size() != 5)
+                continue;
+            At4Enemy enemy;
+            enemy.diff = std::atoi(field[0].c_str());
+            enemy.rank = static_cast<Rank>(std::clamp(std::atoi(field[1].c_str()), 0, 3));
+            player = player || std::atoi(field[2].c_str()) != 0;
+            enemy.health = static_cast<float>(std::atof(field[3].c_str()));
+            enemy.secs = static_cast<float>(std::atof(field[4].c_str()));
+            enemies.push_back(enemy);
+        }
+        if (player)
+        {
+            ++players;
+            continue;
+        }
+        capped += enemies.size() > FIGHT_UNITS_MAX;
+        bool const lost = cells[col[1]] == "died";
+        int const helped = cells[col[3]] == "1";
+        double const worth = std::atof(cells[col[4]].c_str()) / 100.0;
+        float const health = static_cast<float>(std::atof(cells[col[5]].c_str()));
+        float const takeSecs = static_cast<float>(std::atof(cells[col[6]].c_str()));
+        float const takeHealth = static_cast<float>(std::atof(cells[col[7]].c_str()));
+        bool const fled = takeSecs >= 0.0f;
+        FightInput const widest = At4Input(enemies, worth, health, 1.0e9f);
+        std::array<double, 2> const stay{JudgeFightSummed(widest).stayEnd, JudgeFight(widest).stayEnd};
+        dearer += stay[1] < stay[0] - 0.005;
+        std::array<bool, 5> const in_set{true, !helped, helped != 0, !helped && cells[col[2]] == "intentional",
+                                         !helped && !fled};
+        for (std::size_t set = 0; set < sets.size(); ++set)
+        {
+            if (!in_set[set])
+                continue;
+            ++(lost ? all[set].lost : all[set].won);
+            all[set].fled += fled;
+            for (std::size_t r = 0; r < rules.size(); ++r)
+                if (stay[isNew[r]] > margins[r])
+                {
+                    ++(lost ? called[set][r].lost : called[set][r].won);
+                    called[set][r].fled += fled;
+                }
+        }
+        if (!fled)
+            continue;
+        if (takeHealth < 0.0f)
+        {
+            ++noLeaveRow;
+            continue;
+        }
+        std::string const& how = cells[col[8]];
+        std::size_t const end = how == "turned"   ? (lost ? 1 : 0)
+                                : how == "caught" ? 2
+                                : how == "bound"  ? 3
+                                : how == "died"   ? 4
+                                : how == "reset"  ? 5
+                                                  : 6;
+        FightInput const at = At4Input(enemies, worth, takeHealth, takeSecs + 0.05f);
+        std::array<double, 2> const atStay{JudgeFightSummed(at).stayEnd, JudgeFight(at).stayEnd};
+        ++flights[helped][end];
+        for (std::size_t r = 0; r < rules.size(); ++r)
+            refused[helped][r][end] += atStay[isNew[r]] > margins[r];
+    }
+    std::printf(
+        "AT4b replay: %d fights with two or more enemies, %d left out (a player or a pet), %d over %zu units, "
+        "%d flights without a leave row\n",
+        rows, players, capped, FIGHT_UNITS_MAX, noLeaveRow);
+    for (std::size_t set = 0; set < sets.size(); ++set)
+    {
+        std::printf("AT4b replay %s: %d fights (%d won, %d lost, %d with a flight)\n", sets[set],
+                    all[set].won + all[set].lost, all[set].won, all[set].lost, all[set].fled);
+        for (std::size_t r = 0; r < rules.size(); ++r)
+        {
+            At4Called const& c = called[set][r];
+            std::printf("AT4b replay %s, %-9s survivable %5d: won %5d, lost %4d (won %5.2f %%), with a flight %5d\n",
+                        sets[set], rules[r], c.won + c.lost, c.won, c.lost, 100.0 * c.won / std::max(1, c.won + c.lost),
+                        c.fled);
+        }
+    }
+    for (int helped = 0; helped < 2; ++helped)
+    {
+        for (std::size_t r = 0; r <= rules.size(); ++r)
+        {
+            int const* const row = r ? refused[helped][r - 1] : flights[helped];
+            std::printf("AT4b replay flights %s, %-20s", helped ? "helped" : "alone", r ? rules[r - 1] : "judged");
+            int total = 0;
+            for (std::size_t e = 0; e < ends.size(); ++e)
+            {
+                total += row[e];
+                std::printf(" %s %d,", ends[e], row[e]);
+            }
+            std::printf(" all %d\n", total);
+        }
+    }
+    Check(rows > players && flights[0][5] > 0, "AT4b replay: the fixture holds fights and flights");
+    Check(dearer == 0, "AT4b replay: with every enemy acting the new price never exceeds the summed one");
+}
+
 int main(int argc, char** argv)
 {
     TestValues();
@@ -14268,6 +14455,7 @@ int main(int argc, char** argv)
     TestAt4aPrice();
     TestLt1bTrail();
     TestAw56Replay(argc > 2 ? argv[2] : "tests/data/aw-fights.tsv");
+    TestAt4bReplay(argc > 4 ? argv[4] : "tests/data/aw-fights-multi.tsv");
     TestAs11aNamed();
     TestAs27bNamed();
     TestAs11aGenerated();
