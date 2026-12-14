@@ -33,6 +33,9 @@ void Update(PlayerbotAI* botAI, uint32 delayMs);
 void Internal(PlayerbotAI* botAI);
 void Pass(PlayerbotAI* botAI);
 void Act(PlayerbotAI* botAI, std::string const& action, bool executed);
+// Planner PN54 (diagnosis, a released bot that picks no status): the idle pass's exit and the plan's answer, one
+// "[Probe] <bot> idle" line when the word changes or 30 s after the last one (Engine.cpp)
+void Idle(PlayerbotAI* botAI, std::string const& word);
 
 // Planner PN45 (diagnosis, a crowd at one quest): the quest executor's sections, timed per test bot (calls, total and
 // longest us), one "[ProbeCost]" line per bot every 30 s (Engine.cpp). Any test constraint counts, a fully held bot's

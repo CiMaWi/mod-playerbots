@@ -155,6 +155,12 @@ void TravelOrders::ApplyConstraints(PlayerbotAI* botAI, Player* bot, TravelOrder
     uint32 const latencyMs = GetMSTimeDiffToNow(order.postedMs);
     LOG_INFO("playerbots", "[Route] {} constraints: {} (taken after {} ms)", bot->GetName(), set, latencyMs);
     EventLog::Emit(bot, EventLog::EventType::Constraint, set.c_str(), 0, latencyMs);
+    // Planner PN54 (diagnosis): what a release freed, the status the bot holds, whether the weighted pick gave it, and
+    // the planner's job (out, due); the idle passes that follow write "[Probe] <bot> idle" (NewRpgStatus.cpp)
+    if (TestConstraints::Set const freed = before & ~after)
+        LOG_INFO("playerbots", "[Route] {} released {}: status {} picked {} job {} due {}", bot->GetName(),
+                 TestConstraints::Format(freed), static_cast<uint32>(botAI->rpgInfo.GetStatus()),
+                 botAI->rpgInfo.picked ? 1 : 0, botAI->planner.pending ? 1 : 0, botAI->planner.snapshotDue ? 1 : 0);
     // The planner row released while the bot holds a status the weighted pick gave it under the hold: that status
     // ends, so the planner's first goal follows the release. A risen sick bot picks its rest in the check it rises
     // in, before a test's release can reach it, and the rest would keep the planner out for minutes
