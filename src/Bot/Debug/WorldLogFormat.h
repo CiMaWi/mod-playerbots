@@ -58,7 +58,7 @@ constexpr std::array<std::string_view, STREAM_COUNT> STREAM_HEADERS = {
     "t,bot,type,src,id,amount,map,zone,area,x,y,played",
     "t,bot,map,zone,area,x,y,level,xp,money,hp,power,rpg,target,flags,free_slots,ilvl,dura_min,group",
     "t,kind,a,b,text",
-    "t,bot,kind,choice,reason,value,alt1,value1,alt2,value2,alt3,value3,ref",
+    "t,bot,kind,choice,reason,value,alt1,value1,alt2,value2,alt3,value3,ref,alt4,value4,alt5,value5",
     "case,t,bot,kind,name,detail,a,x,y,map",
 };
 
@@ -446,8 +446,18 @@ inline void AppendWord(std::string& out, std::string_view word)
     EventLog::AppendField(out, word.empty() ? std::string_view(EventLog::SOURCE_OTHER) : word);
 }
 
-// decision: t, bot, kind, choice, reason, value, alt1, value1, alt2, value2, alt3, value3, ref (a missing
-// alternative leaves its two fields empty)
+inline void AppendAlternative(std::string& out, DecisionRow const& row, size_t i)
+{
+    AppendSeparator(out);
+    if (i < row.alternatives.Count())
+        AppendWord(out, row.alternatives[i].word);
+    AppendSeparator(out);
+    if (i < row.alternatives.Count())
+        AppendValue(out, row.alternatives[i].value);
+}
+
+// decision: t, bot, kind, choice, reason, value, alt1, value1, alt2, value2, alt3, value3, ref, alt4, value4, alt5,
+// value5 (a missing alternative leaves its two fields empty)
 inline void AppendDecisionRow(std::string& out, DecisionRow const& row)
 {
     AppendNumber(out, row.t);
@@ -461,17 +471,13 @@ inline void AppendDecisionRow(std::string& out, DecisionRow const& row)
     AppendWord(out, row.reason);
     AppendSeparator(out);
     AppendValue(out, row.value);
-    for (size_t i = 0; i < DECISION_ALTERNATIVES; ++i)
-    {
-        AppendSeparator(out);
-        if (i < row.alternatives.Count())
-            AppendWord(out, row.alternatives[i].word);
-        AppendSeparator(out);
-        if (i < row.alternatives.Count())
-            AppendValue(out, row.alternatives[i].value);
-    }
+    // The columns after `ref` came later: a stream's columns are only ever added at the end
+    for (size_t i = 0; i < OFFERED_ALTERNATIVES; ++i)
+        AppendAlternative(out, row, i);
     AppendSeparator(out);
     AppendNumber(out, row.ref);
+    for (size_t i = OFFERED_ALTERNATIVES; i < DECISION_ALTERNATIVES; ++i)
+        AppendAlternative(out, row, i);
     out.push_back(ROW_END);
 }
 

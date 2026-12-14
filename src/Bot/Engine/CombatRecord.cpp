@@ -262,7 +262,7 @@ void CastRow(Spell* spell, Unit* caster, SpellInfo const* info, std::string_view
     WorldLogFormat::Alternatives alternatives;
     alternatives.Add({"unit", KeyNumber(KeyOf(caster))});
     alternatives.Add({"can_stop", CanStop(caster, info) ? 1.0f : 0.0f});
-    // a row holds three alternatives (DECISION_ALTERNATIVES): a stop's reason code is its value
+    // a combat row keeps to three alternatives: a stop's reason code is its value
     if (choice == CHOICE_STOPPED)
         alternatives.Add({"by_self", why != CastBreak::Reason::None ? 1.0f : 0.0f});
     else

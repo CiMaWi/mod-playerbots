@@ -2112,6 +2112,40 @@ inline char const* WordOf(WalkWhy why)
     return WORDS[static_cast<std::size_t>(why)];
 }
 
+// AT2a: the walk's refused attacks already written (`walk refused <word>`): a row once per creature and word and
+// REFUSED_ROW_MS. The walk asks again at every look, and a few creatures and words can be refused in turn
+constexpr std::uint32_t REFUSED_ROW_MS = 60000;
+constexpr std::size_t REFUSED_ROWS = 8;
+
+struct RefusedRow
+{
+    std::uint64_t id = 0;
+    std::string_view word;  // a literal
+    std::uint32_t atMs = 0;
+};
+
+struct RefusedRows
+{
+    std::array<RefusedRow, REFUSED_ROWS> rows{};
+    std::size_t next = 0;  // the oldest, overwritten by the next new pair
+};
+
+// Whether the row of this creature and word is due, and notes it written at nowMs (a millisecond clock that may wrap)
+inline bool TakeRefusedRow(RefusedRows& memo, std::uint64_t id, std::string_view word, std::uint32_t nowMs)
+{
+    for (RefusedRow& row : memo.rows)
+        if (row.id == id && row.word == word)
+        {
+            if (nowMs - row.atMs < REFUSED_ROW_MS)
+                return false;
+            row.atMs = nowMs;
+            return true;
+        }
+    memo.rows[memo.next] = {id, word, nowMs};
+    memo.next = (memo.next + 1) % REFUSED_ROWS;
+    return true;
+}
+
 struct WalkChoice
 {
     std::uint64_t id = 0;

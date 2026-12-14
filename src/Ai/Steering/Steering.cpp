@@ -822,10 +822,32 @@ void Judge(PlayerbotAI* botAI, SteeringRules::Met& met)
     }
 }
 
-// The walk's row (AS18b): kind walk, the choice or `back`, its reason, ref the creature's entry
-void WalkRow(Player* bot, char const* choice, char const* reason, float value, std::uint64_t unit)
+// The walk's row (AS18b): kind walk, the choice or `back`, its reason, ref the creature's entry. AT2a: a creature's row
+// also says which spawn (`guid`, its counter), `nosight` with the seconds since the bot last saw it, `dz` with the
+// height difference when past the creature's band (the two tests of SteeringRules::InBandAndSight), and `waited` the
+// seconds of the wait running for it
+void WalkRow(Player* bot, Store const& store, char const* choice, char const* reason, float value, std::uint64_t unit,
+             float waited = 0.0f)
 {
-    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Walk, choice, reason, value, {},
+    WorldLogFormat::Alternatives alternatives;
+    if (unit)
+    {
+        alternatives.Add({"guid", static_cast<float>(ObjectGuid(unit).GetCounter())});
+        for (std::size_t i = 0; i < store.unitCount; ++i)
+        {
+            SteeringRules::Unit const& seen = store.units[i];
+            if (seen.id != unit)
+                continue;
+            if (!seen.inSight)
+                alternatives.Add({"nosight", seen.unseenSeconds});
+            if (seen.heightToBot > seen.bandYards)
+                alternatives.Add({"dz", seen.heightToBot});
+            break;
+        }
+        if (waited > 0.0f)
+            alternatives.Add({"waited", waited});
+    }
+    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Walk, choice, reason, value, alternatives,
                        unit ? ObjectGuid(unit).GetEntry() : 0);
 }
 
@@ -875,8 +897,9 @@ SteeringRules::WalkOut ChooseWalk(PlayerbotAI* botAI, Player* bot, Store& store,
                 last = store.walkSeen[s].last;
         seen[i] = {choice.id, SteeringRules::NextWait(met[i].wait, choice.answer, now), choice.answer};
         if (choice.answer != SteeringRules::WalkAnswer::Nothing && choice.answer != last)
-            WalkRow(bot, SteeringRules::WordOf(choice.answer), SteeringRules::WordOf(choice.why),
-                    bot->GetExactDist2d(met[i].unit.x, met[i].unit.y), choice.id);
+            WalkRow(bot, store, SteeringRules::WordOf(choice.answer), SteeringRules::WordOf(choice.why),
+                    bot->GetExactDist2d(met[i].unit.x, met[i].unit.y), choice.id,
+                    met[i].wait.on ? static_cast<float>(now - met[i].wait.sinceMs) / 1000.0f : 0.0f);
     }
     store.walkSeen = seen;
     store.walkSeenCount = out.count;
@@ -889,7 +912,7 @@ bool Withdraw(PlayerbotAI* botAI, Player* bot, Store& store, char const* why, st
 {
     SteeringRules::Clear(store.list, SourceValue(Source::Walk));
     store.hold = SteeringRules::WalkHold::None;
-    WalkRow(bot, "back", why, static_cast<float>(getMSTimeDiff(store.walkBeginMs, now)), 0);
+    WalkRow(bot, store, "back", why, static_cast<float>(getMSTimeDiff(store.walkBeginMs, now)), 0);
     if (SteeringRules::Active(store.list))
         return true;
     store.cleared = true;
@@ -948,7 +971,7 @@ void AttackWalk(PlayerbotAI* botAI, Player* bot, Store& store, SteeringRules::Wa
     ++store.walkAttacks;
     // The hand-over's row (fix round 2): the attack door took the creature, the fight is the combat engine's now
     Unit const* unit = botAI->GetUnit(ObjectGuid(out.lead));
-    WalkRow(bot, "engaged", SteeringRules::WordOf(why), unit ? bot->GetExactDist2d(unit) : 0.0f, out.lead);
+    WalkRow(bot, store, "engaged", SteeringRules::WordOf(why), unit ? bot->GetExactDist2d(unit) : 0.0f, out.lead);
 }
 
 // The bot's one answer (AS18b, AS18c; §19.7). Round: the walk source's entry at the point ahead, the way kept. Wait: a
@@ -1701,6 +1724,18 @@ std::uint64_t AttackOnWay(PlayerbotAI const* botAI)
     return botAI && botAI->steering ? botAI->steering->walkAttack : 0;
 }
 
+void NoteRefusedAttack(PlayerbotAI* botAI, Unit const* target, char const* why)
+{
+    Store* store = botAI ? botAI->steering.get() : nullptr;
+    if (!store || !target)
+        return;
+    std::uint64_t const guid = target->GetGUID().GetRawValue();
+    if (!SteeringRules::TakeRefusedRow(store->walkRefused, guid, why, getMSTime()))
+        return;
+    Player* bot = botAI->GetBot();
+    WalkRow(bot, *store, "refused", why, bot->GetExactDist2d(target), guid);
+}
+
 bool TakeBlocked(PlayerbotAI* botAI)
 {
     Store* store = botAI ? botAI->steering.get() : nullptr;
@@ -1711,7 +1746,8 @@ bool TakeBlocked(PlayerbotAI* botAI)
     store->blockedMs = 0;
     if (store->hold == SteeringRules::WalkHold::Blocked && SteeringRules::Holds(store->list, SourceValue(Source::Walk)))
     {
-        WalkRow(botAI->GetBot(), "back", "taken", static_cast<float>(getMSTimeDiff(store->walkBeginMs, now)), 0);
+        WalkRow(botAI->GetBot(), *store, "back", "taken", static_cast<float>(getMSTimeDiff(store->walkBeginMs, now)),
+                0);
         store->hold = SteeringRules::WalkHold::None;
         Clear(botAI, Source::Walk);
     }

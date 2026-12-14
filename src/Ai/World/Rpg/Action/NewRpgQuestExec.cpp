@@ -1186,8 +1186,15 @@ Planner::TargetJudgement NewRpgDoQuestAction::Judge(NewRpgInfo::DoQuest& data, C
     {
         std::erase_if(leftRows, [now](auto const& row) { return AwarenessRules::RowDue(row.second, now); });
         leftRows[guid] = now;
+        // Awareness AT2a: what the watcher's sentence needs: ref the target's entry, ours, the other enemies, and
+        // the first joiners as `<clause>` <entry>
+        WorldLogFormat::Alternatives alternatives{{"ours", static_cast<float>(answer.ours) / 1000.0f},
+                                                  {"others", static_cast<float>(answer.others)}};
+        for (AwarenessRules::Joiner const& joiner : answer.named)
+            if (joiner.clause != AwarenessRules::JoinClause::None)
+                alternatives.Add({AwarenessRules::Word(joiner.clause), static_cast<float>(joiner.entry)});
         WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Target, "left", AwarenessRules::Word(answer.reason),
-                           static_cast<float>(answer.weight) / 1000.0f);
+                           static_cast<float>(answer.weight) / 1000.0f, alternatives, creature->GetEntry());
     }
     return Planner::TargetJudgement::Left;
 }
@@ -1371,6 +1378,7 @@ bool NewRpgAttackQuestTargetAction::Execute(Event /*event*/)
     if (Steering::AttackOnWay(botAI))
         if (char const* why = refusal(); *why)
         {
+            Steering::NoteRefusedAttack(botAI, target, why);
             LOG_DEBUG("playerbots", "[New RPG] {} attack quest target {} ({}): refused {}", bot->GetName(),
                       target->GetName(), target->GetGUID().ToString(), why);
             return false;

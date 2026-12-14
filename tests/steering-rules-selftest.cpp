@@ -4577,6 +4577,24 @@ bool RecoverRankHolds()
            RankOf(Rank::Recover) > Steering::RankValue(Steering::WAKE_RANK);
 }
 
+// AT2a: the walk's refused rows, once per creature, word and REFUSED_ROW_MS, the millisecond clock wrapping
+void TestRefusedRows()
+{
+    RefusedRows memo;
+    std::uint32_t const at = 0xFFFFF000u;
+    bool const pass = TakeRefusedRow(memo, 1, "sight", at) &&
+                      !TakeRefusedRow(memo, 1, "sight", at + REFUSED_ROW_MS - 1) &&
+                      TakeRefusedRow(memo, 1, "flight", at + 1) && TakeRefusedRow(memo, 2, "sight", at + 1) &&
+                      TakeRefusedRow(memo, 1, "sight", at + REFUSED_ROW_MS);
+    if (pass)
+    {
+        ++tally.passed;
+        return;
+    }
+    ++tally.failed;
+    std::printf("FAIL the walk's refused rows\n");
+}
+
 int main(int argc, char** argv)
 {
     if (argc == 3 && std::strcmp(argv[1], "trace") == 0)
@@ -4625,6 +4643,7 @@ int main(int argc, char** argv)
           "(AS.30, INTERFACE.md §19.5)");
     fingerprinting = true;
     HandMade();
+    TestRefusedRows();
     std::printf("hand-made cases: %ld passed, %ld failed\n", tally.passed, tally.failed);
     Search(SEARCH_WORLDS, true);
     fingerprinting = false;

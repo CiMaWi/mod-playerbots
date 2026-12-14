@@ -1362,6 +1362,40 @@ constexpr char const* Word(TargetReason reason)
     }
 }
 
+// AT2a: why a unit joins the fight `target` judges: the engine's call at the pull, or the clause of the approach that
+// matched it (ApproachClause; a creature on a path has no clause of its own, AW.44: its route ahead is its ground)
+enum class JoinClause : std::uint8_t
+{
+    None,
+    Call,
+    Reach,
+    Wander
+};
+
+constexpr char const* Word(JoinClause clause)
+{
+    switch (clause)
+    {
+        case JoinClause::Call:
+            return "call";
+        case JoinClause::Reach:
+            return "reach";
+        case JoinClause::Wander:
+            return "wander";
+        default:
+            return "none";
+    }
+}
+
+// AT2a: the joiners a left target's row names; more are only counted
+constexpr std::size_t JOINERS_NAMED = 3;
+
+struct Joiner
+{
+    std::uint32_t entry = 0;  // a player's is 0
+    JoinClause clause = JoinClause::None;
+};
+
 // The fight as it would stand; strengths in thousandths
 struct TargetAnswer
 {
@@ -1370,6 +1404,8 @@ struct TargetAnswer
     std::uint32_t ours = 0;
     std::uint32_t weight = 0;  // the fight's strength: `theirs` of that picture
     UnitList joins;            // the units given the bot in step 2, slots of the picture asked
+    std::uint8_t others = 0;   // AT2a: the enemies beside the target, the joiners and those already fighting
+    std::array<Joiner, JOINERS_NAMED> named{};  // AT2a: the first of `joins`
 };
 
 constexpr char const* Word(TargetAnswer const& answer) { return answer.take ? "take" : "leave"; }
@@ -1513,37 +1549,45 @@ inline bool WanderArrives(Seen const& unit, Approach const& approach)
 //   plus the margin, meets the approach within its band, and with its pace known it can get there in time
 //   (WanderArrives; the two discs are tested apart, which counts the wanderer wherever it can be and maybe more).
 // A creature on a path has no clause of its own (AW.44): its stored route ahead is its ground. Speed enters only the
-// wander's pace. AT1b: `endSees` stands for the unit's own, the end's sight being the judged target's
-inline bool JoinsOnApproach(Seen const& unit, Approach const& approach, bool endSees)
+// wander's pace. AT1b: `endSees` stands for the unit's own, the end's sight being the judged target's. AT2a: the clause
+// that matched first, None when it does not join
+inline JoinClause ApproachClause(Seen const& unit, Approach const& approach, bool endSees)
 {
     if (!CountsForPoint(unit) || (!unit.inSight && !endSees))
-        return false;
+        return JoinClause::None;
     if (ReachesEnd(unit, approach.toX, approach.toY, approach.toZ))
-        return true;
+        return JoinClause::Reach;
     float const band = unit.bandYards;
     float const reach = unit.reachYards;
     if (unit.wanderYards > 0.0f &&
         PieceReaches(approach, unit.homeX, unit.homeY, unit.homeX, unit.homeY, unit.homeZ, unit.wanderYards, reach,
                      band) &&
         WanderArrives(unit, approach))
-        return true;
+        return JoinClause::Wander;
     float const radius = unit.estimateRadius;
+    auto const reached = [](bool met) { return met ? JoinClause::Reach : JoinClause::None; };
     if (unit.busy == Busy::Evading)
-        return PieceReaches(approach, unit.homeX, unit.homeY, unit.homeX, unit.homeY, unit.homeZ, radius, reach, band);
+        return reached(
+            PieceReaches(approach, unit.homeX, unit.homeY, unit.homeX, unit.homeY, unit.homeZ, radius, reach, band));
     if (unit.busy == Busy::OnPath && unit.aheadCount > 0)
     {
         if (PieceReaches(approach, unit.x, unit.y, unit.aheadX[0], unit.aheadY[0], unit.z, radius, reach, band))
-            return true;
+            return JoinClause::Reach;
         for (std::size_t i = 1; i < unit.aheadCount && i < PATH_AHEAD_POINTS; ++i)
             if (PieceReaches(approach, unit.aheadX[i - 1], unit.aheadY[i - 1], unit.aheadX[i], unit.aheadY[i], unit.z,
                              radius, reach, band))
-                return true;
-        return false;
+                return JoinClause::Reach;
+        return JoinClause::None;
     }
     if (unit.busy == Busy::OnPath && (unit.moveX != 0.0f || unit.moveY != 0.0f))
-        return PieceReaches(approach, unit.x, unit.y, unit.x + unit.moveX * PATH_AHEAD_SECONDS,
-                            unit.y + unit.moveY * PATH_AHEAD_SECONDS, unit.z, radius, reach, band);
-    return PieceReaches(approach, unit.x, unit.y, unit.x, unit.y, unit.z, radius, reach, band);
+        return reached(PieceReaches(approach, unit.x, unit.y, unit.x + unit.moveX * PATH_AHEAD_SECONDS,
+                                    unit.y + unit.moveY * PATH_AHEAD_SECONDS, unit.z, radius, reach, band));
+    return reached(PieceReaches(approach, unit.x, unit.y, unit.x, unit.y, unit.z, radius, reach, band));
+}
+
+inline bool JoinsOnApproach(Seen const& unit, Approach const& approach, bool endSees)
+{
+    return ApproachClause(unit, approach, endSees) != JoinClause::None;
 }
 
 inline bool JoinsOnApproach(Seen const& unit, Approach const& approach)
@@ -1606,9 +1650,10 @@ inline std::uint32_t EndRaysWanted(Picture const& picture, std::int16_t target, 
 //    is given `self`, once however often it is named: the units of `joins` (the engine's call at the pull,
 //    Awareness::JoinersOf) and every unit that joins on the approach from `self` to the target (JoinsOnApproach).
 // 3. Each ally that stands by `self` (StandsBy) and fights nobody is given the target
-// AT1b: the units of `endBlind` (UnitBit) are not seen from the approach's end (EndRaysWanted, Awareness::EndBlindIn)
+// AT1b: the units of `endBlind` (UnitBit) are not seen from the approach's end (EndRaysWanted, Awareness::EndBlindIn).
+// AT2a: `clauses`, when given, gets each unit of `joined` its clause at the same index
 inline Picture AsTaken(Picture const& picture, std::int16_t self, std::int16_t target, UnitList const& joins,
-                       UnitList& joined, std::uint32_t endBlind = 0)
+                       UnitList& joined, std::uint32_t endBlind = 0, JoinClause* clauses = nullptr)
 {
     Picture taken = picture;
     bool const bot = self == THE_BOT;
@@ -1638,23 +1683,30 @@ inline Picture AsTaken(Picture const& picture, std::int16_t self, std::int16_t t
         setFight(static_cast<std::size_t>(target), selfGuid, self);
     if (aim.type == UnitType::Creature)
     {
-        auto join = [&](std::size_t slot)
+        auto join = [&](std::size_t slot, JoinClause clause)
         {
             Seen const& unit = picture.units[slot];
             if (given[slot] || unit.busy == Busy::Dead || Fights(unit))
                 return;
             given[slot] = true;
             setFight(slot, selfGuid, self);
+            if (clauses)
+                clauses[joined.size] = clause;
             joined.refs[joined.size++] = static_cast<std::int16_t>(slot);
         };
         for (std::uint8_t i = 0; i < joins.size; ++i)
             if (joins.refs[i] >= 0 && joins.refs[i] < picture.count)
-                join(static_cast<std::size_t>(joins.refs[i]));
+                join(static_cast<std::size_t>(joins.refs[i]), JoinClause::Call);
         Approach const approach = ApproachOf(picture, self, target);
         for (std::size_t i = 0; i < picture.count; ++i)
-            if (!given[i] && !Fights(picture.units[i]) &&
-                JoinsOnApproach(picture.units[i], approach, picture.units[i].endSees && !(endBlind & UnitBit(i))))
-                join(i);
+        {
+            if (given[i] || Fights(picture.units[i]))
+                continue;
+            JoinClause const clause =
+                ApproachClause(picture.units[i], approach, picture.units[i].endSees && !(endBlind & UnitBit(i)));
+            if (clause != JoinClause::None)
+                join(i, clause);
+        }
     }
     for (std::size_t i = 0; i < picture.count; ++i)
     {
@@ -1703,9 +1755,13 @@ inline TargetAnswer JudgeTarget(Picture const& picture, std::int16_t self, std::
     if (!selfLiving || target < 0 || target >= picture.count || target == self ||
         picture.units[target].busy == Busy::Dead)
         return answer;
-    Picture const taken = AsTaken(picture, self, target, joins, answer.joins, endBlind);
+    std::array<JoinClause, PICTURE_SIZE> clauses{};
+    Picture const taken = AsTaken(picture, self, target, joins, answer.joins, endBlind, clauses.data());
+    for (std::size_t i = 0; i < answer.joins.size && i < JOINERS_NAMED; ++i)
+        answer.named[i] = {picture.units[answer.joins.refs[i]].entry, clauses[i]};
     Sides const sides = SidesAround(taken, self);
     bool const alone = sides.against.size == 1 && sides.against.refs[0] == target;
+    answer.others = static_cast<std::uint8_t>(sides.against.size > 0 ? sides.against.size - 1 : 0);
     answer.ours = StrengthKeptAt(taken, self, careful ? CARE_RESERVE : RESERVE) + StrengthOf(taken, sides.beside);
     answer.weight = StrengthOf(taken, sides.against);
     answer.take = Takes(answer.ours, answer.weight) && (!careful || alone);

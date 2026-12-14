@@ -6417,6 +6417,23 @@ void TestAw12Generated()
                   std::adjacent_find(joined.begin(), joined.end()) == joined.end();
         for (std::uint8_t k = 0; k < again.joins.size; ++k)
             ok = ok && !Fights(picture.units[static_cast<std::size_t>(again.joins.refs[k])]);
+        // AT2a: the first joiners are named with their entry and clause, `call` exactly for the call's units
+        ok = ok && once.others >= once.joins.size;
+        for (std::uint8_t k = 0; k < JOINERS_NAMED; ++k)
+        {
+            Joiner const& joiner = once.named[k];
+            if (k >= once.joins.size)
+            {
+                ok = ok && joiner.clause == JoinClause::None;
+                continue;
+            }
+            std::int16_t const ref = once.joins.refs[k];
+            bool called = false;
+            for (std::uint8_t j = 0; j < call.size; ++j)
+                called = called || call.refs[j] == ref;
+            ok = ok && joiner.entry == picture.units[static_cast<std::size_t>(ref)].entry &&
+                 joiner.clause != JoinClause::None && (joiner.clause == JoinClause::Call) == called;
+        }
         bad += !ok;
     }
     ReportAw12("a joiner counts once, a unit that fights does not join", INVARIANT_CASES, bad, seed);

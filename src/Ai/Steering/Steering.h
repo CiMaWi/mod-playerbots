@@ -18,6 +18,7 @@
 class ChatHandler;
 class Player;
 class PlayerbotAI;
+class Unit;
 
 // The steering layer's game side (awareness-2 AS5b; INTERFACE.md §3, §5, §7, §10, §13). Sources add ranked entries
 // with a lapse on the bot's map thread; while any source has entries, the layer steps on its own clock from the early
@@ -128,6 +129,7 @@ struct Store
     std::uint32_t blockedMs = 0;
     std::uint64_t walkPicked = 0;
     std::uint64_t walkAttack = 0;
+    SteeringRules::RefusedRows walkRefused;  // AT2a: the refused attacks' rows written
     std::uint32_t walkAttacks = 0;
     std::uint32_t walkWaits = 0;
     std::uint32_t walkBlocked = 0;
@@ -163,6 +165,9 @@ std::uint64_t AttackOnWay(PlayerbotAI const* botAI);
 // to the walk that asks first, and the hold that kept the bot ends. A trip fails its leg, the quest executor ends its
 // order `danger`, the gather walk its status with the danger outcome
 bool TakeBlocked(PlayerbotAI* botAI);
+// Awareness AT2a: the walk's attack found its creature refused (`decision walk refused <word>`, once per creature, word
+// and minute); `why` is a literal
+void NoteRefusedAttack(PlayerbotAI* botAI, Unit const* target, char const* why);
 
 // A raw order of the bot's AI: a move or a stop changes its motion; a turn in place launches a spline of its own,
 // which ends a move under way, so it counts as an order only while the bot moves

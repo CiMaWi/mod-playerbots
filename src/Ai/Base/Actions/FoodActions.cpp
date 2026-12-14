@@ -133,6 +133,18 @@ void NoteNoMeal(Player* bot, uint32& lastMs, char const* reason, float percent)
     if (newRest)
         WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Upkeep, "rest", reason, percent);
 }
+
+// Awareness AT2a: RestToFullAction::Meal hands its caller to the eat and drink actions through the event's source
+constexpr char const* REST_MEAL = "rest meal";
+constexpr char const* RECOVER_MEAL = "recover meal";
+
+ItemUse::Caller MealCaller(Event& event, ItemUse::Caller own)
+{
+    std::string const source = event.GetSource();
+    if (source == REST_MEAL)
+        return ItemUse::Caller::Rest;
+    return source == RECOVER_MEAL ? ItemUse::Caller::Recover : own;
+}
 } // end anonymous namespace
 
 bool DrinkAction::Execute(Event event)
@@ -146,6 +158,7 @@ bool DrinkAction::Execute(Event event)
         return true;
     }
 
+    caller = MealCaller(event, _ownCaller);
     return UseItemAction::Execute(event);
 }
 
@@ -177,20 +190,21 @@ bool DrinkAction::isPossible()
     return false;
 }
 
-bool RestToFullAction::Meal(PlayerbotAI* botAI, Player* bot, Event event)
+bool RestToFullAction::Meal(PlayerbotAI* botAI, Player* bot, Event event, ItemUse::Caller caller)
 {
+    Event const meal(caller == ItemUse::Caller::Recover ? RECOVER_MEAL : REST_MEAL, event.getParam(), event.getOwner());
     bool const needHealth = !bot->IsFullHealth();
     bool const needMana = bot->GetMaxPower(POWER_MANA) && !IsFullMana(bot);
     bool const eating = Eating(bot);
     bool const drinking = Drinking(bot);
-    bool const started = (needMana && !drinking && botAI->DoSpecificAction("drink", event, true)) ||
-                         (needHealth && !eating && botAI->DoSpecificAction("eat", event, true));
+    bool const started = (needMana && !drinking && botAI->DoSpecificAction("drink", meal, true)) ||
+                         (needHealth && !eating && botAI->DoSpecificAction("eat", meal, true));
     return started || Upkeep::MealHolds(needHealth, needMana, eating, drinking);
 }
 
 bool RestToFullAction::Execute(Event event)
 {
-    if (!Meal(botAI, bot, event))
+    if (!Meal(botAI, bot, event, ItemUse::Caller::Rest))
         return false;
 
     SetDuration(REST_STEP_MS);
@@ -213,6 +227,7 @@ bool EatAction::Execute(Event event)
         return true;
     }
 
+    caller = MealCaller(event, ItemUse::Caller::Upkeep);
     return UseItemAction::Execute(event);
 }
 
