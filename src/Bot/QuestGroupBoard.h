@@ -123,22 +123,33 @@ public:
     void Forget(uint32 group, uint32 code);
 
     // Forming (groups and guilds WS13c, plan 3.9 point 6, WS.28, WS.34): free bots form questing groups by themselves.
-    // Two triggers ask the evaluation job: a bot on a field order passes over a target another free bot tapped whose
-    // running order seeks it too (the executor's pass-over is the moment), and a friend online in the bot's zone within
-    // the level gap, seen at the bot's moments. The job (a planner worker) builds the shared plan with the newcomer and
+    // Two triggers ask the evaluation job. The camp trigger (WS16d-2, WS.41, in place of WS13c's tap trigger): a bot on
+    // a field order passes over a quest target, tapped by another (cause tap) or left by awareness's judgement (cause
+    // left), while a free bot within CampYards of the target works an order that seeks it too (the executor's look is
+    // the moment, one ask a look at most). The friend trigger: a friend online in the bot's zone within the level gap,
+    // seen at the bot's moments. The job (a planner worker) builds the shared plan with the newcomer and
     // each side's own route and answers by the one rule (QuestGroupRules::Join); a yes joins on the world thread
     // with no invitation, master or summon: a pair makes a group, a group takes a lone bot, two groups never merge. A
-    // pair is asked at most once per AskSeconds; a test's bot only under the constraint qgroups (WS.31)
+    // pair is asked at most once per AskSeconds; a bot in an interlude (InInterlude) neither asks nor is asked, and
+    // that refusal spends no AskSeconds; a test's bot, and every bot while FreeForming is off, only under the
+    // constraint qgroups (WS.31, WS.45)
     enum class Trigger : uint8
     {
         Tap,
-        Friend
+        Friend,
+        Left
     };
     // The bot's map thread, O(1): whether the bot may ask or be asked at all (a bot that plays free: persistent or
-    // random, no master; a test's bot only under qgroups); the triggers' first test
+    // random, no master; a test's bot, and every bot while FreeForming is off, only under qgroups); the triggers' first
+    // test
     static bool MayForm(PlayerbotAI* botAI);
-    // The bot's map thread, trigger 1: the bot passed over a target the other tapped, whose running order seeks it too
-    void NoteTap(Player* bot, Player* tapper);
+    // The bot's map thread (or the world thread while no map update runs), O(1): the bot is in an interlude, on an
+    // errand trip or with an interlude goal (QuestGroupRules::Classify: an errand, a bag, the sick wait, the hearth);
+    // the dead and the ghost running back are not free (FreeToQuest). A questing group's member so is away (WS13b)
+    static bool InInterlude(Player* bot);
+    // The bot's map thread, the camp trigger: the bot passed over a target with the cause given (Tap or Left), and
+    // `partner` within the help reach works an order that seeks it too
+    void NoteCamp(Player* bot, Player* partner, Trigger cause);
     // The bot's map thread, as its goals job goes out, trigger 2: the first friend online in its zone within the level
     // gap (Friends::View, Planner::Who) that may be asked is asked about, one a moment
     void AtMoment(Player* bot, Planner::GoalsInputs const& inputs);

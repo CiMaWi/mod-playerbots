@@ -273,6 +273,17 @@ public:
 
     void Asked(std::uint64_t first, std::uint64_t second, std::uint32_t now) { _asked[Key(first, second)] = now; }
 
+    // Groups and guilds WS16d-2 (WS.41): the ask of the pair now, which it stamps; refused without a stamp while a side
+    // is in an interlude (an errand, the sick wait, the hearth), so that pair is asked again at its next moment and not
+    // only after AskSeconds
+    bool TakeAsk(std::uint64_t first, std::uint64_t second, std::uint32_t now, Tuning const& tuning, bool interlude)
+    {
+        if (interlude || !MayAsk(first, second, now, tuning))
+            return false;
+        Asked(first, second, now);
+        return true;
+    }
+
     // A yes that could not be applied was no answer: the pair may be asked again at once
     void Forget(std::uint64_t first, std::uint64_t second) { _asked.erase(Key(first, second)); }
 

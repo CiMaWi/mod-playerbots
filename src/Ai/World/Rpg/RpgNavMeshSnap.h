@@ -175,12 +175,10 @@ inline float ObjectLift(Map* map, StandRules::Target const& target)
 
 // The region an approach or a trip's end searches to (pathing PA.40, StandRules.h): a ring (the walk's DrawRing, or
 // the WholeRing), the band round the target's floor (BandYards, FloorZ) with the height price, the occupants on the
-// target's floor at APART_YARDS, the blind ends an approach asked before at BLIND_APART_YARDS (after the occupants:
-// pathing PA161); every side of the target alike (questing QU.16: no front). PathGenerator::CalculateRegionPath
-// searches it
+// target's floor at APART_YARDS; every side of the target alike (questing QU.16: no front).
+// PathGenerator::CalculateRegionPath searches it
 inline PathRegion RegionOf(StandRules::Target const& target, StandRules::Ring const& ring,
-                           std::vector<std::array<float, 3>> const& occupants,
-                           std::vector<std::array<float, 3>> const& blind = {})
+                           std::vector<std::array<float, 3>> const& occupants)
 {
     PathRegion region;
     region.centre = G3D::Vector3(target.x, target.y, StandRules::FloorZ(target));
@@ -192,8 +190,6 @@ inline PathRegion RegionOf(StandRules::Target const& target, StandRules::Ring co
     for (std::array<float, 3> const& occupant : occupants)
         if (StandRules::OnTargetFloor(target, occupant[2]))
             region.occupants.push_back({G3D::Vector3(occupant[0], occupant[1], occupant[2]), StandRules::APART_YARDS});
-    for (std::array<float, 3> const& end : blind)
-        region.occupants.push_back({G3D::Vector3(end[0], end[1], end[2]), StandRules::BLIND_APART_YARDS});
     return region;
 }
 }  // namespace NavMeshSnap

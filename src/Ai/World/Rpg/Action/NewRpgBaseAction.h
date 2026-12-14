@@ -27,6 +27,11 @@
 #include "TravelMgr.h"
 #include "TravelProgressState.h"
 
+namespace SightFloor
+{
+struct Floor;  // RpgSightFloor.h
+}  // namespace SightFloor
+
 namespace WorldTravel
 {
 enum class StuckCause : uint8_t;       // WorldTravelRules.h
@@ -211,6 +216,23 @@ private:
         bool byTrip{false};  // the region's way is far round (GoTo::ApproachBound): a trip to the target first
         ObjectGuid tripped;  // the object whose trip has arrived: no second one (StandRules::TripFirst)
         ObjectGuid awaited;  // no way to it yet: the status's trip under way leads there (GoTo::AwaitsTrip)
+        // The approach's sighted floor (pathing PA207, SightFloor::Build), built once per re-pick: its seen points are
+        // the region's ends, and a blind arrival's ask again uses them less those round where the bot stands
+        std::shared_ptr<SightFloor::Floor> sighted;
+        bool bySight{false};  // the ends were seen points: the arrival asks sight (StandRules::BySight)
+        bool fire{false};     // the target is a cooking fire: never used without sight (StandRules::FIRE_FOCUS)
+        // the object none of whose seeing floor could be walked to (StandRules::FallsBack, pathing PA208b): its asks
+        // go without sight until the approach ends
+        ObjectGuid unsighted;
+        bool askAgain{false};   // a blind arrival: the next tick asks the region again from where the bot stands
+        ObjectGuid askedAgain;  // the object whose blind arrival asked again: no second one (StandRules::AfterArrival)
+        float draw{0.0f};       // the re-pick's ring draw, which the ask again keeps
+        float lift{0.0f};       // the object's lift (NavMeshSnap::ObjectLift), for the arrival's ray
+        // The last There the arrival granted on this end: the bot's and the object's place then
+        // (StandRules::StillThere)
+        bool there{false};
+        std::array<float, 3> thereAt{};
+        std::array<float, 3> thereObject{};
     };
     std::unique_ptr<GoToWalk> goTo;
     std::unique_ptr<GoToWalk> approachWalk;  // apart from goTo: a status walks to its place and approaches in turn

@@ -12,7 +12,10 @@
 //  - strength sums are monotonic: a member more or a member's health more never lowers it;
 //  - a lone bot above the target holds, one below it lacks slots; missing slots are > 0 exactly when the party does
 //    not hold and newcomers within the cap make it hold;
-//  - no party holds without members, and a target beyond a full party gets no slots.
+//  - no party holds without members, and a target beyond a full party gets no slots;
+//  - WS16c (WS.43), one party one number: awareness's picture of the party (the lowest member as the bot, the others
+//    its group members, all on one target) gives as the least of its members' `target` views FightStrength's own;
+//    a weak member counts less than the prior, a strong one more.
 // Build (Git Bash, module root):
 //   clang-cl /std:c++20 /EHsc /W4 /WX /I src/Ai/World/Rpg /I src/Ai/Awareness tests/elite-quest-selftest.cpp
 
@@ -68,7 +71,8 @@ std::uint32_t LeastView(std::vector<Fighter> const& members)
         {
             Fighter const& m = members[j];
             double const share = static_cast<double>(m.healthPct) / 100.0 - (i == j ? AwarenessRules::RESERVE : 0.0);
-            view += AwarenessRules::StrengthByShare(WorthOf(m), m.level - level, share);
+            view +=
+                AwarenessRules::StrengthByShare(AwarenessRules::MemberWorth(m.worthHundredths), m.level - level, share);
         }
         least = std::min(least, view);
     }
@@ -200,6 +204,74 @@ void Random(std::uint32_t seed)
                                std::to_string(slotsExact) + " parties off");
     std::printf("elite-quest: seed %u, %d random parties\n", seed, RANDOM_PARTIES);
 }
+
+// WS16c (WS.43): one party, one number. The party as awareness pictures it: its lowest member as the bot (Self, its
+// worth by MemberWorth), the others as group members of the picture at their worth (0: not known), all fighting one
+// target; the least of every member's `target` view is FightStrength's Ours, exactly. A weak member counts less than
+// the prior, a strong one more
+void OneNumber(std::uint32_t seed)
+{
+    namespace AR = AwarenessRules;
+    Party const weak = Of({{START, 100, LEVEL}, {125, 100, LEVEL}});
+    Party const prior = Of({{START, 100, LEVEL}, {0, 100, LEVEL}});
+    Party const strong = Of({{START, 100, LEVEL}, {400, 100, LEVEL}});
+    Party const twoAtStart = Of({{START, 100, LEVEL}, {START, 100, LEVEL}});
+    Check(weak.Ours() < prior.Ours() && prior.Ours() < strong.Ours() && prior.Ours() == twoAtStart.Ours(),
+          "one number: a weak member counts less than one at the prior (unknown, 0), a strong one more");
+
+    std::mt19937 gen(seed + 16);
+    auto pick = [&gen](int low, int high) { return std::uniform_int_distribution<int>(low, high)(gen); };
+    constexpr std::uint64_t TARGET = 99;
+    int off = 0;
+    std::string firstFail;
+    for (int round = 0; round < RANDOM_PARTIES; ++round)
+    {
+        std::vector<Fighter> members;
+        int const size = pick(1, static_cast<int>(CAP));
+        std::uint8_t const base = static_cast<std::uint8_t>(pick(5, 75));
+        for (int i = 0; i < size; ++i)
+            members.push_back({static_cast<std::uint32_t>(pick(0, 3) ? pick(125, 400) : 0),
+                               static_cast<std::uint8_t>(pick(1, 100)),
+                               static_cast<std::uint8_t>(i == 0 ? base : base + pick(0, 4))});
+        AR::Picture picture;
+        picture.self.guid = 1;
+        picture.self.level = base;
+        picture.self.worth = AR::MemberWorth(members[0].worthHundredths);
+        picture.self.healthPct = members[0].healthPct;
+        picture.self.fightsGuid = TARGET;
+        AR::Seen& target = picture.units[picture.count++];
+        target.guid = TARGET;
+        target.side = AR::Side::Enemy;
+        target.rank = static_cast<Rank>(pick(0, static_cast<int>(Rank::Count) - 1));
+        for (int i = 1; i < size; ++i)
+        {
+            AR::Seen& unit = picture.units[picture.count++];
+            unit.guid = 100 + static_cast<std::uint64_t>(i);
+            unit.type = AR::UnitType::Player;
+            unit.side = AR::Side::Ally;
+            unit.kind = AR::Kind::Group;
+            unit.worthHundredths = members[i].worthHundredths;
+            unit.healthPct = members[i].healthPct;
+            unit.levelDiff = static_cast<std::int16_t>(members[i].level - base);
+            unit.busy = AR::Busy::Fighting;
+            unit.fightsGuid = TARGET;
+        }
+        AR::LinkUp(picture);
+        std::uint32_t least = AR::JudgeTarget(picture, AR::THE_BOT, 0, AR::UnitList{}).ours;
+        for (std::int16_t slot = 1; slot < static_cast<std::int16_t>(picture.count); ++slot)
+            least = std::min(least, AR::JudgeTarget(picture, slot, 0, AR::UnitList{}).ours);
+        std::uint32_t const ours = Of(members).Ours();
+        if (least != ours)
+        {
+            ++off;
+            if (firstFail.empty())
+                firstFail = "round " + std::to_string(round) + " size " + std::to_string(size) + ": awareness " +
+                            std::to_string(least) + ", FightStrength " + std::to_string(ours);
+        }
+    }
+    Check(off == 0, "one number: awareness's least view is FightStrength's, " + std::to_string(off) + " parties off" +
+                        (firstFail.empty() ? "" : "; first: " + firstFail));
+}
 }  // namespace
 
 int main(int argc, char** argv)
@@ -210,6 +282,7 @@ int main(int argc, char** argv)
     Planted();
     Quests();
     Random(seed);
+    OneNumber(seed);
     std::printf("elite-quest: %d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }
