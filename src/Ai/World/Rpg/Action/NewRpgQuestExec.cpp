@@ -37,6 +37,7 @@
 #include "NewRpgHelpers.h"
 #include "NewRpgInfo.h"
 #include "NewRpgInternal.h"
+#include "NewRpgQuestCamp.h"
 #include "NewRpgSoughtTarget.h"
 #include "NewRpgStatusEnd.h"
 #include "ObjectAccessor.h"
@@ -58,7 +59,6 @@
 #include "QuestFieldExec.h"
 #include "QuestGiveUp.h"
 #include "QuestGroupBoard.h"
-#include "QuestGroupConfig.h"
 #include "QuestLogRules.h"
 #include "QuestPackets.h"
 #include "QuestPlaceRules.h"
@@ -75,11 +75,14 @@
 #include "WorldPacket.h"
 #include "WorldSession.h"
 
+using NewRpgInternal::CampTrigger;
+using NewRpgInternal::PartyMates;
+using NewRpgInternal::QUEST_SCAN_MS;
+using NewRpgInternal::QUEST_SCAN_YARDS;
+
 namespace
 {
 // WT35a: the executor's seek and engagement (adapted from mod-playerbots PR #2632, head d4e5d110; tuning values)
-constexpr uint32 QUEST_SCAN_MS = 2 * IN_MILLISECONDS;         // a seek at most this often
-constexpr float QUEST_SCAN_YARDS = 150.0f;                    // and at most this far (and within sight)
 constexpr float QUEST_ENGAGE_YARDS = 30.0f;                   // within this and in sight: the attack
 constexpr float QUEST_TARGET_MOVED_YARDS = 10.0f;             // a held target that moved this far is walked to anew
 constexpr float QUEST_ARRIVE_YARDS = 10.0f;                   // at the place
@@ -91,8 +94,6 @@ constexpr uint32 TARGET_THINK_MIN_MS = 400;
 constexpr uint32 TARGET_THINK_MAX_MS = 1000;
 constexpr uint8 TRACED_ATTACK = 1;
 constexpr uint8 TRACED_WALK = 2;
-// Groups-guilds WS16d-3: a walk to a mate takes a new aim once the mate has moved this far off the old one
-constexpr float MATE_STEP_YARDS = 10.0f;
 // Questing-2 QS28: the attack calls per hold that write a row (the night check counts calls per kill)
 constexpr uint8 ATTACK_ROWS = 10;
 
@@ -239,80 +240,6 @@ bool PickOpen(Player* bot, NewRpgInfo::DoQuest const& data)
     return data.quest && it != bot->getQuestStatusMap().end() &&
            bot->GetQuestStatus(data.questId) == QUEST_STATUS_INCOMPLETE &&
            SlotOpen(data.quest, it->second, data.objectiveIdx);
-}
-
-// Groups and guilds WS13c: whether the other bot's running quest order seeks the creature kind (its published need:
-// the order's seeks, kills and drops alike). The other is on the bot's map, so its map thread is the bot's
-bool SeeksKind(Player* other, uint32 entry)
-{
-    PlayerbotAI* ai = GET_PLAYERBOT_AI(other);
-    auto const* doing = ai ? std::get_if<NewRpgInfo::DoQuest>(&ai->rpgInfo.data) : nullptr;
-    if (!doing || !doing->order)
-        return false;
-    for (Planner::QuestOrderSeek const& seek : doing->order->seeks)
-        if (!seek.object && seek.entry == entry)
-            return true;
-    return false;
-}
-
-// Groups and guilds WS16d-2, the camp trigger (WS.41, in place of WS13c's trigger 1): the bot on a field order passes
-// over `creature`, tapped by another (cause Tap) or left by awareness's judgement (cause Left), and a bot on its map
-// within CampYards of the creature works an order that seeks its kind too: the tapper first, else the nearest of the
-// players the bot sees (its "nearest friendly players", a look the AI keeps anyway). One search a look at most
-// (`lookMs`, the scan's QUEST_SCAN_MS), so a pack judged creature by creature asks once; the board's Ask holds the
-// free test, the interlude refusal and the pair limit
-void CampTrigger(PlayerbotAI* botAI, Player* bot, Creature* creature, QuestGroupBoard::Trigger cause, uint32& lookMs)
-{
-    uint32 const now = getMSTime();
-    if ((lookMs && getMSTimeDiff(lookMs, now) < QUEST_SCAN_MS) || !QuestGroupBoard::MayForm(botAI))
-        return;
-    lookMs = now ? now : 1;
-    float const reach = static_cast<float>(QuestGroupConfigStorage().CampYards);
-    uint32 const entry = creature->GetEntry();
-    auto const fits = [bot, creature, reach, entry](Player* other)
-    {
-        return other && other != bot && other->IsInWorld() && other->GetMap() == bot->GetMap() &&
-               other->GetDistance(creature) <= reach && SeeksKind(other, entry);
-    };
-    Player* partner = creature->GetLootRecipient();
-    if (!fits(partner))
-    {
-        partner = nullptr;
-        float nearest = reach;
-        for (ObjectGuid const& guid :
-             botAI->GetAiObjectContext()->GetValue<GuidVector>("nearest friendly players")->Get())
-        {
-            Player* other = ObjectAccessor::GetPlayer(*bot, guid);
-            if (!fits(other))
-                continue;
-            float const yards = other->GetDistance(creature);
-            if (yards <= nearest)
-            {
-                nearest = yards;
-                partner = other;
-            }
-        }
-    }
-    if (partner)
-        QuestGroupBoard::Instance().NoteCamp(bot, partner, cause);
-}
-
-// Groups-guilds WS16d-3 (WS.42): the mates at a party stop (QuestFieldExec::Mate): the other members of the bot's group
-// on its map (its thread), alive and within `range` of it; none where the order is no party stop. O(group size)
-std::vector<Planner::QuestFieldExec::Mate> PartyMates(Player* bot, Planner::QuestOrder const& order, float range)
-{
-    std::vector<Planner::QuestFieldExec::Mate> mates;
-    Group* const group = order.party ? bot->GetGroup() : nullptr;
-    if (!group)
-        return mates;
-    for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
-    {
-        Player* const member = ref->GetSource();
-        if (member && member != bot && member->IsInMap(bot) && member->IsAlive() &&
-            bot->GetExactDist2d(member) <= range)
-            mates.push_back({member->GetPositionX(), member->GetPositionY(), member->GetPositionZ()});
-    }
-    return mates;
 }
 }  // namespace
 
@@ -904,32 +831,6 @@ bool NewRpgDoQuestAction::LookOrder(NewRpgInfo::DoQuest& data)
     return false;
 }
 
-bool NewRpgDoQuestAction::StepToMate(NewRpgInfo::DoQuest& data)
-{
-    Planner::QuestOrderRun const& run = *data.order;
-    if (!run.order.party || !run.arrivedAt)
-        return false;
-    float const range = std::min(QUEST_SCAN_YARDS, sPlayerbotAIConfig.SightDistance);
-    std::vector<Planner::QuestFieldExec::Mate> const mates = PartyMates(bot, run.order, range);
-    float const reach = AwarenessRules::STRENGTH.helpYards;
-    float const x = bot->GetPositionX();
-    float const y = bot->GetPositionY();
-    if (!Planner::QuestFieldExec::StepsToMate(mates, x, y, reach))
-        return false;
-    std::optional<Planner::QuestFieldExec::NearestOf> const nearest = Planner::QuestFieldExec::NearestMate(mates, x, y);
-    Planner::QuestFieldExec::Mate const& mate = mates[nearest->index];
-    WorldPosition dest(bot->GetMapId(), mate.x, mate.y, mate.z);
-    // The walk's aim follows the mate only once it has moved off it by a step, so the walk is not begun anew each tick
-    bool const following =
-        data.walkDest != WorldPosition() && !data.walkToTarget &&
-        std::hypot(data.walkDest.GetPositionX() - mate.x, data.walkDest.GetPositionY() - mate.y) <= MATE_STEP_YARDS;
-    if (following)
-        dest = data.walkDest;
-    else
-        Trace(bot, "to_member", "party", nearest->yards, data.questId, {{"x", mate.x}, {"y", mate.y}});
-    return WalkOn(data, dest, bot->GetDistance(dest), false, 0, reach / 2.0f);
-}
-
 bool NewRpgDoQuestAction::PickNeed(NewRpgInfo::DoQuest& data, uint32 const need)
 {
     Planner::QuestOrderRun const& run = *data.order;
@@ -1273,46 +1174,6 @@ void NewRpgDoQuestAction::ClearTarget(NewRpgInfo::DoQuest& data)
 // one is not asked. A left one (strong, many) writes `decision target left <reason>` at most once per creature and
 // minute, as the grind does (GrindTargetValue::Takes), and on an order counts (QuestFieldExec::NoteJudged: an order
 // whose every target is left ends danger). One the picture does not hold is unknown: no row, never counted as left
-Planner::TargetJudgement NewRpgDoQuestAction::Judge(NewRpgInfo::DoQuest& data, Creature* creature)
-{
-    // Questing-2 QS28: nor is a critter nobody fights, which cannot fight back (awareness's picture leaves it out, so
-    // its answer would be unknown and the critter of a quest never held)
-    if (bot->IsFriendlyTo(creature) || (creature->IsCritter() && !creature->IsInCombat()))
-        return Planner::TargetJudgement::Unasked;
-    uint64 const guid = creature->GetGUID().GetRawValue();
-    AwarenessRules::TargetAnswer const answer = Awareness::JudgeTarget(botAI, guid);
-    if (answer.take)
-    {
-        // Groups-guilds WS16d-1 (WS.40): the held target's fight begun alone, which a credit at the place makes held
-        if (data.order && creature->GetGUID() == data.targetGuid && !bot->GetGroup())
-            Planner::QuestFieldExec::NoteTaken(*data.order, answer.weight, bot->GetLevel());
-        return Planner::TargetJudgement::Take;
-    }
-    if (answer.reason == AwarenessRules::TargetReason::Unknown)
-        return Planner::TargetJudgement::Unknown;
-    if (data.order)
-    {
-        Planner::QuestFieldExec::NoteJudged(*data.order, Planner::TargetJudgement::Left, getMSTime());
-        // Groups-guilds WS16d-3 (WS.40, PLAN 3.10 point 1): the danger entry is written at the judgement, the order's
-        // lowest fight left at the bot's level, before the camp trigger's ask below reads the bot's memory
-        if (Planner::QuestFieldExec::NoteLeft(*data.order, answer.weight, bot->GetLevel()))
-            Planner::NoteDangerJudged(botAI, data.order->order, data.order->left);
-        // Groups and guilds WS16d-2, the camp trigger's cause left (WS.41), at every judgement (not only its row): a
-        // partner within reach makes the camp a party's
-        CampTrigger(botAI, bot, creature, QuestGroupBoard::Trigger::Left, campLookMs);
-    }
-    std::time_t const now = std::time(nullptr);
-    auto const last = leftRows.find(guid);
-    if (AwarenessRules::RowDue(last == leftRows.end() ? 0 : static_cast<std::int64_t>(last->second), now))
-    {
-        std::erase_if(leftRows, [now](auto const& row) { return AwarenessRules::RowDue(row.second, now); });
-        leftRows[guid] = now;
-        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Target, "left", AwarenessRules::Word(answer.reason),
-                           static_cast<float>(answer.weight) / 1000.0f);
-    }
-    return Planner::TargetJudgement::Left;
-}
-
 void NewRpgDoQuestAction::PassOver(NewRpgInfo::DoQuest& data, char const* reason)
 {
     LOG_DEBUG("playerbots", "[New RPG] {} passes over quest target {} for quest {} ({})", bot->GetName(),
