@@ -1000,6 +1000,7 @@ struct RoutePlan
     float worth{0.0f};              // the stops' worth, in the plan's value units
     float minutes{0.0f};            // the walks and the stays
     std::uint32_t walkCalls{0};     // the route searches it asked (one per step)
+    std::uint32_t yellowTakes{0};   // PN22: the yellow quests to take on the bot's map (the log's green rule)
     std::uint32_t deadlyFields{0};  // QS16b: nodes priced with a needed row on deadly ground
     // Questing-2 QS24c: the route's gap (NodeRoute::Plan): the open needs that are not wide and that no node holds,
     // each quest and objective once, with its count left
