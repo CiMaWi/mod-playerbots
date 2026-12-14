@@ -1669,6 +1669,17 @@ Playerbots.Assembly.DungeonLeaveSeconds = 900
 Playerbots.Assembly.DungeonParties = 10
 Playerbots.Assembly.DungeonProvisionsWaitSeconds = 120
 
+# A dungeon run across a server stop (dungeons WD9c)
+# Console `.playerbots dungeon prepare <seconds>` (GM) holds every running dungeon run and saves one row per run in
+# playerbots_dungeon_run once all are settled (every member online, alive, inside, not in transfer or a fight, no loot
+# roll open), at the latest after <seconds>; `dungeon prepare cancel` returns them to running and deletes the rows;
+# `dungeon runs` lists the preparation and the runs. At the next start every member of a saved run logs in at once.
+# RestoreWaitSeconds (1..3600, tentative): a settled run resumes once every check holds (members inside and alive,
+# the roster, the instance's kills and the driver's format unchanged); otherwise, and for a run saved unsettled, its
+# purpose ends failed with the reason (`end abandoned <reason>`) at the latest this long after the start.
+#
+Playerbots.Dungeon.RestoreWaitSeconds = 300
+
 # Quest groups: who joins, stays and leaves (groups and guilds WS2b)
 # A member compares what it earns per minute on the group's shared route with what it would earn on its own. It stays
 # while the shared rate is at least its own less the margin: StayMarginPercent, widened towards MaxStayMarginPercent

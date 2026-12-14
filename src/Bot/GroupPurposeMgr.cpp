@@ -19,6 +19,7 @@
 #include "DBCStores.h"
 #include "DungeonAsk.h"
 #include "DungeonCatalog.h"
+#include "DungeonRunMgr.h"
 #include "DungeonVisits.h"
 #include "DungeonWishRules.h"
 #include "EventLog.h"
@@ -592,6 +593,8 @@ void GroupPurposeMgr::Drain()
                     break;
                 LOG_INFO("playerbots", "Group purpose: {} of {} (group {}) run ended {}, held until all are out",
                          KindWord(purpose->kind), NameOf(purpose->asker), purpose->group, EndWord(reason));
+                // A run that ends during a stop's preparation is saved leaving, with this end (WD9c)
+                DungeonRunMgr::Instance().NoteRunEnded(purpose->asker, reason);
                 // A done run is each bot member's finished dungeon (WD5d): a first visit is no reason to come again
                 if (reason == EndReason::Done)
                     NoteVisits(purpose->group, purpose->target);
@@ -673,6 +676,8 @@ bool GroupPurposeMgr::EndPurpose(uint32 asker, EndReason reason, uint8 step, boo
     _setOutWaits.erase(asker);
     _entries.erase(asker);
     _finderJoins.erase(asker);
+    // The purpose's dungeon run goes with it, and its saved row (WD9c)
+    DungeonRunMgr::Instance().NotePurposeEnded(asker);
 
     PlayerbotsDatabasePreparedStatement* stmt = PlayerbotsDatabase.GetPreparedStatement(PLAYERBOTS_DEL_GROUP_PURPOSE);
     stmt->SetData(0, asker);
@@ -1015,6 +1020,21 @@ bool GroupPurposeMgr::NoteRunStarted(uint32 asker)
     Publish();
     LOG_INFO("playerbots", "Group purpose: the driver started the dungeon run of {} (group {})", NameOf(asker),
              purpose->group);
+    // The run is tracked for a stop (WD9c): its map and instance from a member inside
+    DungeonRunMgr::Instance().NoteRunStarted(asker, purpose->group);
+    return true;
+}
+
+// World thread (dungeons WD9c): the restore's end of a run, held as a run end is (EndHeldRuns ends the purpose). No
+// NoteVisits: a restored run that cannot go on finished nothing in this server run
+bool GroupPurposeMgr::HoldRunEnd(uint32 asker, EndReason reason)
+{
+    PLAYERBOT_CHECK_WORLD_THREAD("GroupPurposeMgr::HoldRunEnd");
+    Purpose const* purpose = _book.ByAsker(asker);
+    if (!purpose || reason == EndReason::None || !_heldEnds.emplace(asker, HeldEnd{reason, Now()}).second)
+        return false;
+    LOG_INFO("playerbots", "Group purpose: {} of {} (group {}) restore ended {}, held until all are out",
+             KindWord(purpose->kind), NameOf(asker), purpose->group, EndWord(reason));
     return true;
 }
 
