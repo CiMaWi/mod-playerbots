@@ -16,7 +16,12 @@
 // check for the spawn's kind and size less a margin, or the row's reach for a station or a control):
 // - stand: the region search's end (sx sy sz, stand_yd); fragment 1: no point of the region is reachable
 //   from the nearest graph node and its nearest reachable point serves not (off the target's floor or out of the
-//   core's reach): the target is not reachable from the graph. Sight is not asked (pathing PA.40).
+//   core's reach): the target is not reachable from the graph. Where the target's sighted floor is found (pathing
+//   PA208, PA.55), the region's ends are the points that see it; where no floor sees the target, or none of the
+//   points that see it is reachable, every target but a cooking fire is stood without sight on the floor points
+//   within its reach (PA.55 item 8, pathing PA208b: sight `out`, counted apart as unsighted). A region none of its
+//   listed points is reachable in is fragment 1.
+// - unseen: no floor sees a cooking fire (PA.55 item 8): it gets no stand.
 // - steep_only: no point in the band, but a polygon within max_yd (3D) is steep ground, which the bots' filter leaves
 //   out.
 // - other_floor: no point, no steep, but a bots' polygon lies within max_yd horizontally on another level (the probe's
@@ -35,11 +40,14 @@ namespace RouteCheckTargetsRules
 constexpr float OTHER_FLOOR_VERTICAL_YARDS = 100.0f;
 // The nearest graph nodes listed per row (PA9 joins a stand point to its five nearest)
 constexpr std::size_t NODES_LISTED = 5;
-constexpr std::size_t COLUMNS = 19;
+constexpr std::size_t COLUMNS = 20;
+// The check has no bot: the median playable race's eye on foot (pathing PA.55 item 4)
+constexpr float EYE_YARDS = 2.03f;
 
 enum class Result : std::uint8_t
 {
     Stand,
+    Unseen,
     SteepOnly,
     OtherFloor,
     NoPoly,
@@ -63,6 +71,7 @@ struct Facts
 {
     bool tileKnown{false};
     bool stand{false};       // the region search's end (or its nearest point's)
+    bool unseen{false};      // no floor sees a fire: no search (StandRules::SightVerdict::Refused)
     bool steepNear{false};   // a steep polygon within reach (3D)
     bool otherFloor{false};  // a bots' polygon within reach horizontally, any level of the tall box
 };
@@ -71,6 +80,8 @@ inline Result Classify(Facts const& facts)
 {
     if (!facts.tileKnown)
         return Result::NoTile;
+    if (facts.unseen)
+        return Result::Unseen;
     if (facts.stand)
         return Result::Stand;
     if (facts.steepNear)
@@ -86,6 +97,8 @@ inline char const* Word(Result result)
     {
         case Result::Stand:
             return "stand";
+        case Result::Unseen:
+            return "unseen";
         case Result::SteepOnly:
             return "steep_only";
         case Result::OtherFloor:
@@ -136,6 +149,20 @@ struct Node
     float yards{0.0f};
 };
 
+// Whether a stand sees its target (the row's last column, pathing PA208b): None, no sight asked (no body, or unseen);
+// Seen, its floor sees the target; Out, stood without sight (no floor sees it, or none of the seeing floor reached)
+enum class Sight : std::uint8_t
+{
+    None,
+    Seen,
+    Out
+};
+
+inline char const* SightWord(Sight sight)
+{
+    return sight == Sight::Seen ? "seen" : (sight == Sight::Out ? "out" : "-");
+}
+
 struct Row
 {
     std::uint32_t index{0};  // 1-based among the usable input rows
@@ -146,6 +173,7 @@ struct Row
     float sz{0.0f};
     float standYards{0.0f};
     bool fragment{false};
+    Sight sight{Sight::None};
     float maxYards{0.0f};     // the stand rule's greatest distance
     std::vector<Node> nodes;  // nearest first
 };
@@ -160,7 +188,7 @@ inline std::string Num(float value)
 inline std::string ColumnLine()
 {
     return "row\tmap\tx\ty\tz\treach\tkind\tentry\tguid\tresult\tsx\tsy\tsz\tstand_yd\tfragment\tnode\tnode_"
-           "yd\tnodes5\tmax_yd";
+           "yd\tnodes5\tmax_yd\tsight";
 }
 
 inline std::string FormatRow(Row const& row)
@@ -182,7 +210,7 @@ inline std::string FormatRow(Row const& row)
         for (std::size_t i = 0; i < row.nodes.size() && i < NODES_LISTED; ++i)
             out += (i ? "," : "") + std::to_string(row.nodes[i].id) + ":" + Num(row.nodes[i].yards);
     }
-    out += "\t" + Num(row.maxYards);
+    out += "\t" + Num(row.maxYards) + "\t" + (stand ? SightWord(row.sight) : "-");
     return out;
 }
 
@@ -195,6 +223,8 @@ struct Counts
     std::uint32_t otherFloor{0};
     std::uint32_t noPoly{0};
     std::uint32_t noTile{0};
+    std::uint32_t unseen{0};     // no floor sees a fire: no stand
+    std::uint32_t unsighted{0};  // of the stand rows: stood without sight (Sight::Out)
 };
 
 inline void Count(Counts& counts, Row const& row)
@@ -206,6 +236,11 @@ inline void Count(Counts& counts, Row const& row)
             ++counts.stand;
             if (row.fragment)
                 ++counts.fragment;
+            if (row.sight == Sight::Out)
+                ++counts.unsighted;
+            break;
+        case Result::Unseen:
+            ++counts.unseen;
             break;
         case Result::SteepOnly:
             ++counts.steepOnly;
@@ -227,7 +262,8 @@ inline std::string SummaryLine(Counts const& counts)
     return "ROUTE check targets: " + std::to_string(counts.rows) + " rows: stand " + std::to_string(counts.stand) +
            " (fragment " + std::to_string(counts.fragment) + "), steep_only " + std::to_string(counts.steepOnly) +
            ", other_floor " + std::to_string(counts.otherFloor) + ", no_poly " + std::to_string(counts.noPoly) +
-           ", no_tile " + std::to_string(counts.noTile);
+           ", no_tile " + std::to_string(counts.noTile) + ", unseen " + std::to_string(counts.unseen) + ", unsighted " +
+           std::to_string(counts.unsighted);
 }
 }  // namespace RouteCheckTargetsRules
 

@@ -53,6 +53,8 @@ struct Order
     std::string status;
     std::uint32_t entry{0};
     bool flush{false};
+    std::uint32_t sight{0};
+    bool sightObject{false};
     std::uint32_t rememberNode{0};
     std::string remember;
 };
@@ -540,6 +542,14 @@ void TestTable()
         Merge(flushOrder, std::move(statusOrder));
         Check(flushOrder.flush && flushOrder.status == "grind" && flushOrder.entry == 3,
               "status order merged onto a flush: both stay");
+        Order sightOrder;
+        sightOrder.sight = 8670;
+        sightOrder.sightObject = true;
+        Check(!HasTrip(sightOrder) && TakeNow(sightOrder, true) && !NeedsNewRpg(sightOrder),
+              "sight probe (PA206): no trip, taken in a fight, needs no new rpg strategy");
+        Merge(flushOrder, std::move(sightOrder));
+        Check(flushOrder.sight == 8670 && flushOrder.sightObject && flushOrder.status == "grind",
+              "sight probe merged onto a trip: both stay");
         Order placedAt = aboardOrder;
         placedAt.aboardAt = 1;
         Order plain;
