@@ -305,6 +305,7 @@ public:
             {"way", HandleRouteWayCommand, SEC_GAMEMASTER, Console::Yes},
             {"start", HandleRouteStartCommand, SEC_GAMEMASTER, Console::Yes},
             {"flush", HandleRouteFlushCommand, SEC_GAMEMASTER, Console::Yes},
+            {"sight", HandleRouteSightCommand, SEC_GAMEMASTER, Console::Yes},
             {"links", HandleRouteLinksCommand, SEC_PLAYER, Console::Yes},
             {"query", RouteQuery::HandleCommand, SEC_PLAYER, Console::Yes},
             {"check", playerbotsRouteCheckCommandTable},
@@ -1588,6 +1589,28 @@ public:
         order.postedMs = getMSTime();
         TravelOrders::Post(botAI, std::move(order));
         handler->PSendSysMessage("ROUTE flush: {} ordered", target.GetName());
+        return true;
+    }
+
+    // `playerbots route sight <bot> npc|go <entry>` (tests, pathing PA206): the sighted floor of the nearest loaded
+    // creature or object of that entry round the bot, built on its map thread at grid offset 0 (SightFloor::Probe):
+    // its points as `[Probe]` lines and one `[Route] <bot> sight done: ...` line; nothing on the bot changes
+    static bool HandleRouteSightCommand(ChatHandler* handler, PlayerIdentifier target, std::string kind, uint32 entry)
+    {
+        PlayerbotAI* botAI = GetOnlineBotAI(handler, target);
+        if (!botAI)
+            return false;
+        if ((kind != "npc" && kind != "go") || !entry)
+        {
+            handler->SendErrorMessage("Usage: .playerbots route sight <bot> npc|go <entry>");
+            return false;
+        }
+        TravelOrder order;
+        order.sight = entry;
+        order.sightObject = kind == "go";
+        order.postedMs = getMSTime();
+        TravelOrders::Post(botAI, std::move(order));
+        handler->PSendSysMessage("ROUTE sight: {} {} {} ordered", target.GetName(), kind, entry);
         return true;
     }
 

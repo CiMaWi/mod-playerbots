@@ -35,6 +35,7 @@
 #include "Random.h"
 #include "RpgMemos.h"
 #include "RpgNavMeshSnap.h"
+#include "RpgSightFloor.h"
 #include "StandRules.h"
 #include "Steering.h"
 #include "TestConstraintStates.h"
@@ -67,31 +68,12 @@ WorldTravel::SightPoint SightOf(WorldPosition const& pos)
     return {pos.GetMapId(), pos.GetPositionX(), pos.GetPositionY(), pos.GetPositionZ()};
 }
 
-// The stand rule's target from the live creature or object (pathing PA47), as the offline check builds it from the
-// stores (RouteCheckTargets.cpp StandTarget): a creature's combat reach, an object's type, scaled model box and world
-// rotation, a spell focus's radius centre to centre; the caller's reach as its own check measures it
+// The stand rule's target from the live creature or object (pathing PA47; SightFloor::Of, which the sighted floor's
+// probe shares), as the offline check builds it from the stores (RouteCheckTargets.cpp StandTarget); the caller's reach
+// as its own check measures it
 StandRules::Target StandTargetOf(Player* bot, WorldObject* object, float distance)
 {
-    float const x = object->GetPositionX();
-    float const y = object->GetPositionY();
-    float const z = object->GetPositionZ();
-    float const facing = object->GetOrientation();
-    if (Unit const* const unit = object->ToUnit())
-        return StandRules::ForCreature(x, y, z, facing, unit->GetCombatReach(), bot->GetObjectSize(), distance);
-    GameObject const* const go = object->ToGameObject();
-    GameObjectTemplate const* const info = go ? go->GetGOInfo() : nullptr;
-    if (!info || info->type == GAMEOBJECT_TYPE_SPELL_FOCUS)
-        return StandRules::ForFocus(x, y, z, facing, distance);
-    GameObjectDisplayInfoEntry const* const display = sGameObjectDisplayInfoStore.LookupEntry(info->displayId);
-    float const scale = go->GetObjectScale();
-    StandRules::Box box;
-    if (display)
-        box = {display->minX * scale, display->minY * scale, display->minZ * scale,
-               display->maxX * scale, display->maxY * scale, display->maxZ * scale};
-    G3D::Quat const& turn = go->GetWorldRotation();
-    float const rotation[4]{turn.x, turn.y, turn.z, turn.w};
-    return StandRules::ForObject(x, y, z, facing, info->type, display ? &box : nullptr, rotation, go->GetObjectSize(),
-                                 bot->GetObjectSize(), distance);
+    return SightFloor::Of(object, bot->GetObjectSize(), distance).target;
 }
 
 // Whether the bot standing on a region's end sees the target (pathing PA161), with IsWithinLOSInMap's heights: the

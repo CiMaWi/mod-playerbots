@@ -641,6 +641,120 @@ void ReplayOne(Replay const& replay, Counts& counts)
                  std::string("replay ") + replay.name + ": the end on the side the bot came from, " + word);
 }
 
+// The sighted floor (pathing PA.55, PA206): where a ray looks at an object (ObjectAim: towards its middle until it
+// reaches its body) and at a creature (CreatureAim: the core's hit sphere), and the rule that keeps the floor points
+// that see the target (SightedFloor). A wall here is the plane x = wallX: a ray is blind when its segment crosses it
+using Place = std::array<float, 3>;
+
+bool Crosses(float wallX, Place const& from, Place const& to) { return (from[0] - wallX) * (to[0] - wallX) < 0.0f; }
+
+bool NearPlace(Place const& a, Place const& b) { return Near(a[0], b[0]) && Near(a[1], b[1]) && Near(a[2], b[2]); }
+
+void SightFloor_(Counts& counts)
+{
+    // a bench 4 yd long (x), 1 yd deep, 2 yd high about its base at the origin, standing on its floor
+    Box const bench{-2.0f, -0.5f, 0.0f, 2.0f, 0.5f, 2.0f};
+    Place const base{0.0f, 0.0f, 0.0f};
+    Place const east{10.0f, 0.0f, 1.0f};
+    Place const north{0.0f, 10.0f, 1.0f};
+    Place const flat = ObjectAim(base, 0.0f, &bench, NO_TURN, 1.5f, east);
+    counts.Check(NearPlace(flat, {2.0f, 0.0f, 1.0f}), "object aim: the ray towards the box's centre stops at its face");
+    counts.Check(!NearPlace(flat, {0.0f, 0.0f, 1.0f}), "mutant killed: the aim at the middle (the body never reached)");
+
+    // the bench turned a quarter about the vertical: its 4 yd now run along y
+    float const quarter[4]{0.0f, 0.0f, 0.70710678f, 0.70710678f};
+    Place const turnedEast = ObjectAim(base, 0.0f, &bench, quarter, 1.5f, east);
+    Place const turnedNorth = ObjectAim(base, 0.0f, &bench, quarter, 1.5f, north);
+    counts.Check(NearPlace(turnedEast, {0.5f, 0.0f, 1.0f}) && NearPlace(turnedNorth, {0.0f, 2.0f, 1.0f}),
+                 "object aim: a box turned a quarter is entered at its turned faces");
+    counts.Check(!NearPlace(turnedEast, flat), "mutant killed: the turn ignored");
+
+    // an eye inside the body sees it: the box's, and the sphere's of a body without a box
+    Place const inside{1.0f, 0.2f, 1.5f};
+    counts.Check(NearPlace(ObjectAim(base, 0.0f, &bench, NO_TURN, 1.5f, inside), inside) &&
+                     NearPlace(ObjectAim(base, 0.0f, nullptr, NO_TURN, 1.5f, {1.0f, 0.0f, 1.0f}), {1.0f, 0.0f, 1.0f}),
+                 "object aim: an eye inside the body looks at itself (seen)");
+
+    // a spell focus: its target holds no box (its ring stays the radius's); without a usable display box the sphere of
+    // its least distance round the point a yard over its floor, with one the box like any other object's
+    Target const focus = ForFocus(0.0f, 0.0f, 0.0f, 0.0f, FOCUS_YARDS);
+    float const radius = LeastAcross(focus);
+    Box const none{};
+    Place const sphere = ObjectAim(base, FloorZ(focus), nullptr, NO_TURN, radius, east);
+    counts.Check(!focus.boxed && Near(radius, 1.5f) && NearPlace(sphere, {1.5f, 0.0f, 1.0f}) &&
+                     NearPlace(ObjectAim(base, FloorZ(focus), &none, NO_TURN, radius, east), sphere),
+                 "object aim: a focus without a usable box is a sphere of its least distance, a yard over its floor");
+    counts.Check(!UsableBox(none) && UsableBox(bench) &&
+                     NearPlace(ObjectAim(base, FloorZ(focus), &bench, NO_TURN, radius, east), flat),
+                 "object aim: a focus with a usable display box takes the box");
+
+    // the point looked at lies above the floor: a flat box's centre is raised to a yard over the floor (here 0.5 yd
+    // over the base: the object's floor, FloorZ)
+    Box const mat{-1.0f, -1.0f, 0.0f, 1.0f, 1.0f, 0.2f};
+    Place const raised = ObjectAim(base, 0.5f, &mat, NO_TURN, 1.5f, {10.0f, 0.0f, 1.5f});
+    counts.Check(NearPlace(raised, {0.0f, 0.0f, 1.5f}),
+                 "object aim: a box's centre under a yard over the floor raised");
+    counts.Check(!Near(raised[2], 0.1f), "mutant killed: the box's centre in the floor");
+
+    // a wall in front of the body hides it; one behind the body's near face (inside the bench's length) does not,
+    // which the old single point at the middle would have called blind
+    Target const benchTarget =
+        ForObject(0.0f, 0.0f, 0.0f, 0.0f, OBJECT_CHAIR, &bench, NO_TURN, 1.0f, BOT_SIZE_YARDS, INTERACTION_YARDS);
+    std::vector<Place> const stand{{10.0f, 0.0f, 0.0f}};
+    Place const* const noOwn = nullptr;
+    auto const placeOf = [](Place const& place) { return place; };
+    auto const behindWall = [&](float wallX)
+    {
+        return [&, wallX](Place const& feet)
+        {
+            Place const eye{feet[0], feet[1], feet[2] + 1.0f};
+            return !Crosses(wallX, eye, ObjectAim(base, 0.0f, &bench, NO_TURN, 1.5f, eye));
+        };
+    };
+    std::size_t asked = 0;
+    bool const frontBlind =
+        SightedFloor(stand, noOwn, benchTarget, WholeRing(benchTarget), placeOf, behindWall(5.0f), asked).empty();
+    bool const behindSeen =
+        SightedFloor(stand, noOwn, benchTarget, WholeRing(benchTarget), placeOf, behindWall(1.0f), asked).size() == 1;
+    counts.Check(frontBlind && behindSeen && asked == 1,
+                 "sight: a wall in front of the body hides it, a wall behind its near face does not");
+    counts.Check(Crosses(1.0f, {10.0f, 0.0f, 1.0f}, {0.0f, 0.0f, 1.0f}),
+                 "mutant killed: the ray to the middle meets the wall behind the face");
+
+    // a creature: the core's hit sphere, its middle at its collision height, towards the eye by its combat reach
+    Place const hit = CreatureAim({0.0f, 0.0f, 0.0f}, 2.0f, 1.5f, {10.0f, 0.0f, 2.0f});
+    Place const close = CreatureAim({0.0f, 0.0f, 0.0f}, 2.0f, 1.5f, {0.6f, 0.0f, 2.0f});
+    counts.Check(NearPlace(hit, {1.5f, 0.0f, 2.0f}) && NearPlace(close, {1.5f, 0.0f, 2.0f}),
+                 "creature aim: the hit sphere's point facing the eye (an eye inside the sphere still takes its reach "
+                 "while its feet lie farther)");
+    counts.Check(!NearPlace(hit, {0.0f, 0.0f, 2.0f}), "mutant killed: the creature's middle");
+
+    // the own place: asked when it lies in the ring and band, else not; an empty set and a blind set told apart
+    Target const place = ForPlace(0.0f, 0.0f, 0.0f, 6.0f);
+    Ring const ring = WholeRing(place);
+    std::vector<Place> const floor{{2.0f, 0.0f, 0.0f}, {0.0f, 2.0f, 0.0f}};
+    Place const ownIn{3.0f, 0.0f, 0.0f};
+    Place const ownOut{ring.greatest + 1.0f, 0.0f, 0.0f};
+    Place const ownHigh{3.0f, 0.0f, BandYards(place) + 1.0f};
+    auto const always = [](Place const&) { return true; };
+    auto const never = [](Place const&) { return false; };
+    std::vector<Place> const withOwn = SightedFloor(floor, &ownIn, place, ring, placeOf, always, asked);
+    counts.Check(asked == 3 && withOwn.size() == 3 && NearPlace(withOwn.back(), ownIn),
+                 "sight: the own place inside the ring and band is one of the points");
+    std::size_t outAsked = 0;
+    std::size_t highAsked = 0;
+    bool const outKept = SightedFloor(floor, &ownOut, place, ring, placeOf, always, outAsked).size() == 2;
+    bool const highKept = SightedFloor(floor, &ownHigh, place, ring, placeOf, always, highAsked).size() == 2;
+    counts.Check(outKept && highKept && outAsked == 2 && highAsked == 2,
+                 "sight: the own place outside the ring or above the band is not asked");
+    std::vector<Place> const empty;
+    std::vector<Place> blind;
+    bool const noneAsked = SightedFloor(empty, &ownOut, place, ring, placeOf, always, asked).empty() && asked == 0;
+    bool const noneSeen = SightedFloor(floor, &ownIn, place, ring, placeOf, never, asked, &blind).empty() && asked == 3;
+    counts.Check(noneAsked && noneSeen && blind.size() == 3,
+                 "sight: an empty set asks nothing; a set that sees nothing answers none seen of 3 asked");
+}
+
 // The marks (QU19): #22, Northshire's abbey (lab25-20261210-152743, the bot Trenz): it walked past Deputy Willem (823)
 // and talked to him from the other side, on both walks to him (rows 1796917678679 and 1796917708383; the mark fell
 // on the second). #3053, Stormwind (lab25-20261210-173108, Trenz, row 1796945866760): it walked behind a counter to
@@ -678,6 +792,7 @@ int main(int argc, char** argv)
     Visit(counts);
     Sight_(counts);
     Lift_(counts);
+    SightFloor_(counts);
     Replays(counts);
     std::cout << "stand: " << counts.passed << " passed, " << counts.failures << " failed\n";
     return counts.failures ? 1 : 0;

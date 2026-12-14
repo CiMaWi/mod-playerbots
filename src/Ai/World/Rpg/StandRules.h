@@ -478,6 +478,156 @@ inline bool OnTargetFloor(Target const& target, float z) { return std::fabs(z - 
 // The core's reach as the region measures it: its greatest distance plus the margin it keeps inside the core's check
 inline float ReachYards(Target const& target) { return target.maxYards + MARGIN_YARDS; }
 
+// The sighted floor (pathing PA.55): the floor points round a target from which a bot's eye sees it, found before the
+// search. This part is pure; SightFloor::Build (RpgSightFloor.h) asks the rays, the offline tool (tools/nav/sight)
+// takes the same aim. The grid's step (PA.55 item 1: one point per storey a yard apart)
+constexpr float SIGHT_GRID_YARDS = 1.0f;
+// A spell focus of the forge's kind (spellFocus.focusId): with no sighted floor it is used without sight (PA.55 item 8)
+constexpr std::uint32_t FORGE_FOCUS = 3;
+
+// A display box that can be an object's body (PA.55 item 3): an extent on every axis. A display without geometry holds
+// zeros or an inverted box (min over max); its object keeps the sphere
+inline bool UsableBox(Box const& box) { return box.maxX > box.minX && box.maxY > box.minY && box.maxZ > box.minZ; }
+
+// Vector steps of the aims, operation for operation as G3D::Vector3 does them (the core's hit sphere, the tool's aim),
+// so the module, the selftest and the tool answer the same floats
+namespace SightMath
+{
+using Vec = std::array<float, 3>;
+
+inline Vec Add(Vec const& a, Vec const& b) { return {a[0] + b[0], a[1] + b[1], a[2] + b[2]}; }
+
+inline Vec Sub(Vec const& a, Vec const& b) { return {a[0] - b[0], a[1] - b[1], a[2] - b[2]}; }
+
+inline Vec Scaled(Vec const& a, float s) { return {a[0] * s, a[1] * s, a[2] * s}; }
+
+inline Vec Cross(Vec const& a, Vec const& b)
+{
+    return {a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]};
+}
+
+inline float Length(Vec const& a) { return std::sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]); }
+
+// G3D::Vector3::directionOrZero
+inline Vec DirectionOrZero(Vec const& a)
+{
+    float const length = Length(a);
+    if (length < 0.0000001f)
+        return {0.0f, 0.0f, 0.0f};
+    if (length < 1.00001f && length > 0.99999f)
+        return a;
+    return Scaled(a, 1.0f / length);
+}
+
+// v turned by the unit quaternion (u, w)
+inline Vec Turned(Vec const& u, float w, Vec const& v)
+{
+    Vec const s = Scaled(Cross(u, v), 2.0f);
+    return Add(Add(v, Scaled(s, w)), Cross(u, s));
+}
+}  // namespace SightMath
+
+// The point a creature is looked at (PA.55 item 3: the core's own test, WorldObject::GetHitSpherePointFor from plain
+// values): its hit sphere's middle `height` over its feet, towards the eye by its combat reach `reach`, or by the eye's
+// distance to its feet where that is less
+inline std::array<float, 3> CreatureAim(std::array<float, 3> const& feet, float height, float reach,
+                                        std::array<float, 3> const& eye)
+{
+    using namespace SightMath;
+    Vec const centre{feet[0], feet[1], feet[2] + height};
+    float const toFeet = Length(Sub(eye, feet));
+    return Add(centre, Scaled(DirectionOrZero(Sub(eye, centre)), reach < toFeet ? reach : toFeet));
+}
+
+// The point an object is looked at (PA.55 item 3): the ray from the eye towards the object's middle runs to where it
+// reaches the body. The middle is never lower than OBJECT_SIGHT_YARDS over the object's floor `floorZ` (FloorZ: a ray
+// aims above the floor). A usable display box (`box`, UsableBox; scaled, in the object's frame about its base `base`,
+// turned by `rotation` as BoxYards reads it, a zero quaternion no turn): towards the box's centre, raised to that
+// height where it lies lower, cut where the segment enters the box; a segment that never enters it runs to that point.
+// Without one (null or not usable): a sphere of `radius` (LeastAcross) round the point OBJECT_SIGHT_YARDS over the
+// floor, cut where the segment enters it. An eye inside the body sees it: the answer is the eye itself
+inline std::array<float, 3> ObjectAim(std::array<float, 3> const& base, float floorZ, Box const* box,
+                                      float const (&rotation)[4], float radius, std::array<float, 3> const& eye)
+{
+    using namespace SightMath;
+    float const least = floorZ + OBJECT_SIGHT_YARDS;
+    if (!box || !UsableBox(*box))
+    {
+        Vec const middle{base[0], base[1], least};
+        float const d = Length(Sub(middle, eye));
+        return d <= radius ? eye : Add(eye, Scaled(Sub(middle, eye), (d - radius) / d));
+    }
+    Vec u{rotation[0], rotation[1], rotation[2]};
+    float w = rotation[3];
+    float const length = std::sqrt((u[0] * u[0] + u[1] * u[1] + u[2] * u[2]) + w * w);
+    u = length > 0.0f ? Scaled(u, 1.0f / length) : Vec{0.0f, 0.0f, 0.0f};
+    w = length > 0.0f ? w / length : 1.0f;
+    float const low[3] = {box->minX, box->minY, box->minZ};
+    float const high[3] = {box->maxX, box->maxY, box->maxZ};
+    Vec const centre{(low[0] + high[0]) * 0.5f, (low[1] + high[1]) * 0.5f, (low[2] + high[2]) * 0.5f};
+    Vec aim = Add(base, Turned(u, w, centre));
+    aim[2] = aim[2] > least ? aim[2] : least;
+    Vec const back{-u[0], -u[1], -u[2]};
+    Vec const from = Turned(back, w, Sub(eye, base));  // the box's frame
+    Vec const way = Sub(Turned(back, w, Sub(aim, base)), from);
+    float in = 0.0f;
+    float out = 1.0f;
+    for (int i = 0; i < 3; ++i)
+    {
+        if (std::fabs(way[i]) < 1e-6f)
+        {
+            if (from[i] < low[i] || from[i] > high[i])
+                return aim;  // beside this slab all the way
+            continue;
+        }
+        float const a = (low[i] - from[i]) / way[i];
+        float const b = (high[i] - from[i]) / way[i];
+        float const enters = a < b ? a : b;
+        float const leaves = a < b ? b : a;
+        in = enters > in ? enters : in;
+        out = leaves < out ? leaves : out;
+    }
+    if (in > out + 1e-4f)
+        return aim;            // never enters
+    in = in < out ? in : out;  // only rounding makes a flat box's interval empty
+    return in <= 0.0f ? eye : Add(eye, Scaled(Sub(aim, eye), in));
+}
+
+// Whether a place lies in the region round the target: in the ring across the map and in the band (BandYards) round
+// the target's floor (FloorZ), both bounds included
+inline bool InRegion(Target const& target, Ring const& ring, std::array<float, 3> const& place)
+{
+    float const across = Distance(place[0], place[1], 0.0f, target.x, target.y, 0.0f);
+    return across >= ring.least && across <= ring.greatest && std::fabs(place[2] - FloorZ(target)) <= BandYards(target);
+}
+
+// The sighted floor (PA.55 item 1): of the floor's points (a grid's, one per storey) and the bot's own place `own`
+// where it lies in the ring and band, those from which sees(place) holds (placeOf(point) -> std::array<float, 3>, the
+// floor under the eye; sees asked once per point, in that order). `asked` counts the points asked, `blind` (when given)
+// takes the others. No point seen is an answer of its own, "no floor sees the target", which the caller decides (to a
+// region search an empty list is the whole region)
+template <class Point, class PlaceFn, class SeesFn>
+std::vector<Point> SightedFloor(std::vector<Point> const& floor, Point const* own, Target const& target,
+                                Ring const& ring, PlaceFn&& placeOf, SeesFn&& sees, std::size_t& asked,
+                                std::vector<Point>* blind = nullptr)
+{
+    std::vector<Point> seen;
+    asked = 0;
+    auto const ask = [&](Point const& point)
+    {
+        ++asked;
+        if (sees(placeOf(point)))
+            seen.push_back(point);
+        else if (blind)
+            blind->push_back(point);
+    };
+    for (Point const& point : floor)
+        ask(point);
+    if (own && InRegion(target, ring, placeOf(*own)))
+        ask(*own);
+    return seen;
+}
+
 // Where an approach may answer There (pathing PA96): the core's own check passes from the bot (to the model box or
 // centre to centre, below the core's reach, and within the caller's bound), and the bot stands on its end's floor
 // (OnFloor). The 3D check alone passes a bot on the floor below a target within reach
