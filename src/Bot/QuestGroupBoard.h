@@ -128,14 +128,16 @@ public:
     // the level gap, seen at the bot's moments. The job (a planner worker) builds the shared plan with the newcomer and
     // each side's own route and answers by the one rule (QuestGroupRules::Join); a yes joins on the world thread
     // with no invitation, master or summon: a pair makes a group, a group takes a lone bot, two groups never merge. A
-    // pair is asked at most once per AskSeconds; a test's bot only under the constraint qgroups (WS.31)
+    // pair is asked at most once per AskSeconds; a test's bot, and every bot while FreeForming is off, only under the
+    // constraint qgroups (WS.31, WS.45)
     enum class Trigger : uint8
     {
         Tap,
         Friend
     };
     // The bot's map thread, O(1): whether the bot may ask or be asked at all (a bot that plays free: persistent or
-    // random, no master; a test's bot only under qgroups); the triggers' first test
+    // random, no master; a test's bot, and every bot while FreeForming is off, only under qgroups); the triggers' first
+    // test
     static bool MayForm(PlayerbotAI* botAI);
     // The bot's map thread, trigger 1: the bot passed over a target the other tapped, whose running order seeks it too
     void NoteTap(Player* bot, Player* tapper);

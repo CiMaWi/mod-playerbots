@@ -28,6 +28,7 @@
 #include "Chat.h"
 #include "Config.h"
 #include "ConfigTable.h"
+#include "DungeonRunConfig.h"
 #include "FleeConfig.h"
 #include "FriendsConfig.h"
 #include "ItemUseConfig.h"
@@ -369,6 +370,7 @@ std::vector<ConfigTableEntry> BuildRegistry()
         MakeEntry(FriendsFamily, sPlayerbotAIConfig.Friends),
         MakeEntry(AssemblyFamily, sPlayerbotAIConfig.Assembly),
         MakeEntry(QuestGroupFamily, QuestGroupConfigStorage()),
+        MakeEntry(DungeonRunFamily, DungeonRunConfigStorage()),
         MakeEntry(MatchLogFamily, sPlayerbotAIConfig.MatchLog),
         MakeEntry(PvpTestFamily, sPlayerbotAIConfig.PvpTest),
         MakeEntry(TestPlayerFamily, sPlayerbotAIConfig.TestPlayer),

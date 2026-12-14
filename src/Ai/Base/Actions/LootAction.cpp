@@ -220,13 +220,31 @@ bool LootAction::Execute(Event /*event*/)
     return true;
 }
 
+namespace
+{
+// A member a person plays (a client's player or a self bot), so a free-for-all group's loot is theirs
+bool HasPersonMember(Group* group)
+{
+    for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+    {
+        if (IsPersonPlayer(ref->GetSource()))
+            return true;
+    }
+
+    return false;
+}
+}  // namespace
+
 bool LootAction::isUseful()
 {
     if (AI_VALUE(LootObjectStack*, "available loot")->HasInteraction())
         return false;
 
-    if (!sPlayerbotAIConfig.FreeMethodLoot && bot->GetGroup() && bot->GetGroup()->GetLootMethod() == FREE_FOR_ALL &&
-        !IsSelfBot(bot))
+    // Free for all: bots leave the loot to the people of the group; a group of bots alone (a questing group, WS.27)
+    // loots its kills
+    Group* group = bot->GetGroup();
+    if (!sPlayerbotAIConfig.FreeMethodLoot && group && group->GetLootMethod() == FREE_FOR_ALL && !IsSelfBot(bot) &&
+        HasPersonMember(group))
         return false;
 
     LootObject lootTarget = AI_VALUE(LootObject, "loot target");

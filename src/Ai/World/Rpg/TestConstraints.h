@@ -269,8 +269,8 @@ constexpr Row ROWS[] = {
     {"slow", Kind::Other, SLOW,
      "applied (TestConstraintStates.cpp, awareness-2 AS12b): a snare on the bot, renewed while it does not flee"},
     {"qgroups", Kind::Other, QGROUPS,
-     "questing group forming (QuestGroupBoard Ask): a bot with other rows forms and joins a questing group only under "
-     "it; nothing to apply"},
+     "questing group forming (QuestGroupBoard Ask): a bot with other rows, and every bot while "
+     "Playerbots.QuestGroup.FreeForming is off, forms and joins a questing group only under it; nothing to apply"},
 };
 
 constexpr Set BitsOf(Kind kind)
@@ -517,8 +517,9 @@ inline bool FactoryMayRun(Set set) { return !(set & NOFACTORY); }
 // redirect, read by AwarenessRedirect::Update before a run starts and at each of its updates (nothing to apply or undo)
 inline bool Redirects(Set set) { return (set & REDIRECT) != 0; }
 // qgroups (groups and guilds WS13c, WS.31), read where a questing group is asked for or joined: a bot without
-// constraints forms freely, a test's bot only under qgroups (nothing to apply or undo)
-inline bool FormsQuestGroups(Set set) { return set == 0 || (set & QGROUPS) != 0; }
+// constraints forms freely while freeForming (Playerbots.QuestGroup.FreeForming), any other only under qgroups
+// (nothing to apply or undo)
+inline bool FormsQuestGroups(Set set, bool freeForming) { return (freeForming && set == 0) || (set & QGROUPS) != 0; }
 // steer, read by the steering layer's test source when it takes a post and renews its entries (nothing to apply)
 inline bool Steers(Set set) { return (set & STEER) != 0; }
 // asplayer, read by the follow rules (LegReadableAI, FillFollowers): the bot is followed as a player (nothing to
@@ -614,6 +615,12 @@ void Merge(Order& pending, Order&& incoming)
         pending.aboardAt = incoming.aboardAt;
     }
     pending.flush = pending.flush || incoming.flush;  // a flush is no trip: it neither waits nor is replaced
+    // a sight probe is no trip either; the later replaces the earlier
+    if (incoming.sight)
+    {
+        pending.sight = incoming.sight;
+        pending.sightObject = incoming.sightObject;
+    }
     if (incoming.rememberNode)  // applied after the constraints: a release posted with it does not forget it
     {
         pending.rememberNode = incoming.rememberNode;

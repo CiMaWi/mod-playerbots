@@ -1669,6 +1669,17 @@ Playerbots.Assembly.DungeonLeaveSeconds = 900
 Playerbots.Assembly.DungeonParties = 10
 Playerbots.Assembly.DungeonProvisionsWaitSeconds = 120
 
+# A dungeon run across a server stop (dungeons WD9c)
+# Console `.playerbots dungeon prepare <seconds>` (GM) holds every running dungeon run and saves one row per run in
+# playerbots_dungeon_run once all are settled (every member online, alive, inside, not in transfer or a fight, no loot
+# roll open), at the latest after <seconds>; `dungeon prepare cancel` returns them to running and deletes the rows;
+# `dungeon runs` lists the preparation and the runs. At the next start every member of a saved run logs in at once.
+# RestoreWaitSeconds (1..3600, tentative): a settled run resumes once every check holds (members inside and alive,
+# the roster, the instance's kills and the driver's format unchanged); otherwise, and for a run saved unsettled, its
+# purpose ends failed with the reason (`end abandoned <reason>`) at the latest this long after the start.
+#
+Playerbots.Dungeon.RestoreWaitSeconds = 300
+
 # Quest groups: who joins, stays and leaves (groups and guilds WS2b)
 # A member compares what it earns per minute on the group's shared route with what it would earn on its own. It stays
 # while the shared rate is at least its own less the margin: StayMarginPercent, widened towards MaxStayMarginPercent
@@ -1680,6 +1691,8 @@ Playerbots.Assembly.DungeonProvisionsWaitSeconds = 120
 # missing members, its minutes the quest's work plus EliteFillSeconds, the expected wait for them (WS3a).
 # Percents 0..50 (JoinStepPercent 1..50), LevelGap 0..10, CloseFriendScore 1..1000000, WaitSeconds 1..3600,
 # AwaySeconds 1..86400, AskSeconds 1..604800, EliteFillSeconds 1..3600.
+# FreeForming: free bots form and join quest groups by themselves. 0 is for test runs (only a bot under the test
+# constraint qgroups does); the console command and dungeon group assembly are not affected.
 #
 Playerbots.QuestGroup.StayMarginPercent = 10
 Playerbots.QuestGroup.MaxStayMarginPercent = 25
@@ -1690,6 +1703,7 @@ Playerbots.QuestGroup.WaitSeconds = 120
 Playerbots.QuestGroup.AwaySeconds = 900
 Playerbots.QuestGroup.AskSeconds = 1800
 Playerbots.QuestGroup.EliteFillSeconds = 300
+Playerbots.QuestGroup.FreeForming = 1
 
 # Runtime arena team moves (with Playerbots.Ladder.Role = 1 or 2, below)
 # The GM/console commands .playerbots ladder depart <arenaTeamId> | arrive <arenaTeamId> | status [<id>] move
