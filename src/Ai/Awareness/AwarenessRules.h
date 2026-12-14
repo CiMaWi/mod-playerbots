@@ -1565,6 +1565,21 @@ inline Picture AsTaken(Picture const& picture, std::int16_t self, std::int16_t t
     return taken;
 }
 
+// AS.65: a walk to one target among others (a quest order's held creature, a gathering stop) that finds no way round
+// passes that target over and the caller picks another; it ends its order or status at this many in one of them
+constexpr std::uint8_t WAY_BLOCKED_PASSES = 3;
+
+// Whether this blocked walk passes its target over (true) or ends the order or status. A walk to a target counts in
+// `passes`, which the caller keeps per order or status; a walk to a place of its own (no target) ends it at once
+constexpr bool PassesBlocked(bool toTarget, std::uint8_t& passes)
+{
+    if (!toTarget)
+        return false;
+    if (passes < 255)
+        ++passes;
+    return passes < WAY_BLOCKED_PASSES;
+}
+
 // `target`'s predicate (§3.9 part 2), one function for both callers: the bot's side at its health less the reserve
 // holds the fight's weight. JudgeTarget asks it of a fight it would start, JudgeFight (§3.10 part 1, rule (a)) of the
 // fight it is in

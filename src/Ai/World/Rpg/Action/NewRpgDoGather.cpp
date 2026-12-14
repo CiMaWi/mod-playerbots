@@ -404,10 +404,26 @@ std::optional<bool> NewRpgDoGatherAction::WalkToStop(NewRpgInfo::DoGather& data,
     uint32 const sinceLast = first ? 0 : GetMSTimeDiffToNow(data.walkTickMs);
     data.walkTickMs = std::max<uint32>(getMSTime(), 1);
     // Awareness AS18c (AS.33): the walk found no way round a creature on its way to the stop (Steering::TakeBlocked;
-    // a trip under it takes it first): the stop is left as one not reached and the status ends with the danger outcome
+    // a trip under it takes it first): the stop is left as one not reached. AS.65: the status goes on to its next stop
+    // and ends with the danger outcome only at the third such stop (AwarenessRules::PassesBlocked)
     bool const blocked = !botAI->GetTravel().Trip() && Steering::TakeBlocked(botAI);
     if (blocked)
+    {
+        if (blockedStatusAt != botAI->rpgInfo.startT)
+        {
+            blockedStatusAt = botAI->rpgInfo.startT;
+            blockedStops = 0;
+        }
+        if (AwarenessRules::PassesBlocked(true, blockedStops))
+        {
+            if (Gather::IsCreatureStop(data.nodeSpawnId))
+                ResolveFarmStop(data, false, GatherStopWords::UNREACHED, false, true);
+            else
+                ResolveStop(data, false, true, STOP_UNREACHED);
+            return true;
+        }
         Awareness::RaiseWalkDanger(botAI);
+    }
     if (blocked ||
         Gather::WalkStalled(data.walkAnchor, data.walkStalledMs, first, sinceLast,
                             {bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()}, Steering::Walks(botAI)))

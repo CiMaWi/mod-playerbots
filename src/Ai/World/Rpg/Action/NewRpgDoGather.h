@@ -51,6 +51,9 @@ protected:
     // Max time waiting at a reached node for the loot pipeline to harvest
     // it before giving up and moving on.
     const uint32 nodeStayTime = 30 * IN_MILLISECONDS;
+    // Awareness AS.65: the status whose blocked stops are counted (its start), and how many were passed over
+    uint32 blockedStatusAt = 0;
+    uint8 blockedStops = 0;
     // The circuit's next stop due (respawn memory), or the end of the
     // status: true when a target is set.
     bool TargetNextStop(NewRpgInfo::DoGather& data);
