@@ -45,6 +45,7 @@
 #include "ObjectGuid.h"
 #include "ObjectMgr.h"
 #include "PathGenerator.h"
+#include "PerfMonitor.h"
 #include "PlannerBotState.h"
 #include "PlannerService.h"
 #include "Player.h"
@@ -68,7 +69,6 @@
 #include "StatsWeightCalculator.h"
 #include "Steering.h"
 #include "TestConstraints.h"
-#include "TestProbe.h"
 #include "Timer.h"
 #include "TravelMgr.h"
 #include "UnreachedSpawns.h"
@@ -646,6 +646,12 @@ bool NewRpgDoQuestAction::DoOrder(NewRpgInfo::DoQuest& data)
 {
     Planner::QuestOrderRun& run = *data.order;
     uint32 const now = getMSTime();
+    // Planner PN46: each part of the step is a PerfMonitor row, one after the other, so a [Stall] names the part it
+    // sat in (StallRecord.h); the look has its own two rows, outside every part
+    std::optional<PerfMonitorScope> part;
+    auto const partRow = [&part](char const* name)
+    { part.emplace(PerfMonitor::IsEnabled() ? sPerfMonitor.acquire(PERF_MON_TOTAL, name) : nullptr); };
+    partRow("quest exec danger");
     // Awareness AS13 (AS.29): a flight does not end the order; the danger awareness raised while it ran does, `danger`,
     // read at every step of the order out of combat (its walk, wait and engage alike: a bot fleeing on its way to the
     // target never reaches the engage while the danger lasts; ASL1). AwarenessRules::DangerEndsOrder is the rule
@@ -700,6 +706,7 @@ bool NewRpgDoQuestAction::DoOrder(NewRpgInfo::DoQuest& data)
         else if (!data.relookAt)
             Trace(bot, "relook", "dropped", 0.0f, data.questId, StretchAlternatives(botAI, flight));
     }
+    partRow("quest exec arrival");
     // The held target's objective closed (its count met, its quest complete or gone): it is let go
     if (!data.targetGuid.IsEmpty() && !PickOpen(bot, data))
         ClearTarget(data);
@@ -741,6 +748,7 @@ bool NewRpgDoQuestAction::DoOrder(NewRpgInfo::DoQuest& data)
         run.placeAt = Planner::QuestFieldExec::Stamp(now);
     // Questing WQ43 (L4): a bot still closing on its aim, between its fights, restarts the walk's bound
     Planner::QuestFieldExec::NoteCloser(run, yards, now);
+    partRow("quest exec end");
     // The order's own end (QuestFieldExec::End); of its ends only no_ender writes failure rows, and a hand-in the
     // bags refuse is none: the end names the bags (NameEnd, questing WQ18b)
     if (std::optional<Planner::QuestOrderEnd> const found =
@@ -767,9 +775,11 @@ bool NewRpgDoQuestAction::DoOrder(NewRpgInfo::DoQuest& data)
     using Planner::QuestFieldExec::OrderStep;
     if (Planner::QuestFieldExec::StepOf(!data.targetGuid.IsEmpty(), yards) == OrderStep::Target)
     {
+        partRow("quest exec engage");
         NewRpgHelpers::StandFromOrderWait(botAI, "target");
         return EngageHeld(data);
     }
+    part.reset();
     // A target let go makes the next look due at once (ClearTarget), so one in sight is taken before a step to the aim
     bool const look = !data.lastScan || GetMSTimeDiffToNow(data.lastScan) >= QUEST_SCAN_MS;
     if (look)
@@ -791,6 +801,7 @@ bool NewRpgDoQuestAction::DoOrder(NewRpgInfo::DoQuest& data)
     // Awareness AW54d (DP.23): a look that left a creature and holds none waits aside or ends the order (awareness's
     // NewRpgQuestWait.cpp); else nothing was left. AS33 (AS32 fault 1b): asked before the trigger's walk, since an
     // open wait holds every step to the aim, a trigger's too; a node whose look left a creature is not reported empty
+    partRow("quest exec aside");
     if (WaitAside(data))
         return true;
     // Questing-3 QT32 (QT.20): none in sight, the trigger of an open explore need is walked into before the node is
@@ -811,8 +822,10 @@ bool NewRpgDoQuestAction::DoOrder(NewRpgInfo::DoQuest& data)
     {
         WorldPosition const aim =
             run.waitSpot ? WorldPosition(bot->GetMapId(), run.waitX, run.waitY, run.waitZ) : data.pos;
+        partRow("quest exec walk");
         return WalkOn(data, aim, yards, false, 0, atYards);
     }
+    partRow("quest exec sit");
     if (data.walkDest != WorldPosition())
         ResetWalk(data);
     if (Planner::QuestFieldExec::MovesOn(run, now))
@@ -831,9 +844,9 @@ bool NewRpgDoQuestAction::LookOrder(NewRpgInfo::DoQuest& data)
     Planner::QuestOrderRun const& run = *data.order;
     if (run.seeks.empty())
         return false;
-    // Planner PN45 (diagnosis): the look's grid searches and its pick, timed apart
-    std::optional<TestProbe::SectionTimer> scanCost;
-    scanCost.emplace(botAI, botAI->testConstraints, TestProbe::Section::Scan, "quest exec look scan");
+    // The look's grid searches and its pick, two rows (PN45)
+    std::optional<PerfMonitorScope> scanRow;
+    scanRow.emplace(PerfMonitor::IsEnabled() ? sPerfMonitor.acquire(PERF_MON_TOTAL, "quest exec look scan") : nullptr);
     // One look per kind over the entries of every open need
     std::vector<uint32> creatureEntries;
     std::vector<uint32> objectEntries;
@@ -893,9 +906,9 @@ bool NewRpgDoQuestAction::LookOrder(NewRpgInfo::DoQuest& data)
                 !Planner::QuestExec::Remembered(data.sightLeft, go->GetGUID()) && !SkipListed(data, go))
                 add(go->GetEntry(), true, 0, go->GetSpawnId(), go->GetPositionX(), go->GetPositionY());
     }
-    scanCost.reset();
-    TestProbe::SectionTimer const pickCost(botAI, botAI->testConstraints, TestProbe::Section::Pick,
-                                           "quest exec look pick");
+    scanRow.reset();
+    PerfMonitorScope const pickRow(
+        PerfMonitor::IsEnabled() ? sPerfMonitor.acquire(PERF_MON_TOTAL, "quest exec look pick") : nullptr);
     Planner::QuestFieldExec::PickAsk const ask = OrderAsk(bot, data);
     std::shared_ptr<Planner::NodeTargets const> const nodes = Planner::Nodes();  // QS25a: once per look
     Planner::QuestFieldExec::NodeView const view = Planner::QuestFieldExec::ViewOf(nodes.get());

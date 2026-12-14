@@ -45,6 +45,7 @@
 #include "ObjectGuid.h"
 #include "ObjectMgr.h"
 #include "PathGenerator.h"
+#include "PerfMonitor.h"
 #include "PlannerBotState.h"
 #include "PlannerService.h"
 #include "Player.h"
@@ -496,8 +497,6 @@ void QuestGiveUp::Noted(PlayerbotAI* botAI, NewRpgInfo::DoQuest const& data, cha
 
 bool NewRpgDoQuestAction::Execute(Event /*event*/)
 {
-    // Planner PN45 (diagnosis): a test bot's cost of the executor (its PerfMonitor row is the action's own)
-    TestProbe::SectionTimer const execCost(botAI, botAI->testConstraints, TestProbe::Section::Exec, nullptr);
     NewRpgInfo& info = botAI->rpgInfo;
     if (auto* ordered = std::get_if<NewRpgInfo::DoQuest>(&info.data); ordered && ordered->ordered)
     {
@@ -514,6 +513,10 @@ bool NewRpgDoQuestAction::Execute(Event /*event*/)
     // it counts its credits instead, before the giver search can hand a quest in
     if (auto* doing = std::get_if<NewRpgInfo::DoQuest>(&info.data))
     {
+        // Planner PN46: the executor's parts are PerfMonitor rows of their own, so a [Stall] names the part it sat in
+        // (the longest row begun inside it, StallRecord.h); DoOrder's rows follow this one, none nests in another
+        PerfMonitorScope const row(PerfMonitor::IsEnabled() ? sPerfMonitor.acquire(PERF_MON_TOTAL, "quest exec credits")
+                                                            : nullptr);
         if (doing->order)
         {
             NoteOrderCredits(botAI, bot, *doing);
@@ -530,8 +533,8 @@ bool NewRpgDoQuestAction::Execute(Event /*event*/)
 
     bool giver = false;
     {
-        TestProbe::SectionTimer const giverCost(botAI, botAI->testConstraints, TestProbe::Section::Giver,
-                                                "quest exec giver");
+        PerfMonitorScope const row(PerfMonitor::IsEnabled() ? sPerfMonitor.acquire(PERF_MON_TOTAL, "quest exec giver")
+                                                            : nullptr);
         giver = SearchQuestGiverAndAcceptOrReward();
     }
     if (giver)
