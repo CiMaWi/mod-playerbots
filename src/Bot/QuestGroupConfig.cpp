@@ -16,7 +16,7 @@ using QuestGroupRow = ConfigRow<QuestGroupConfig>;
 
 // Every key is listed in conf.dist: a scenario overlay sets the clocks to seconds. A join step of at least 1 keeps the
 // join stricter than the stay
-constexpr std::array<QuestGroupRow, 10> QuestGroupRows = {{
+constexpr std::array<QuestGroupRow, 11> QuestGroupRows = {{
     {"StayMarginPercent", &QuestGroupConfig::StayMarginPercent, 0, 50, ConfigKind::TuningListed},
     {"MaxStayMarginPercent", &QuestGroupConfig::MaxStayMarginPercent, 0, 50, ConfigKind::TuningListed},
     {"JoinStepPercent", &QuestGroupConfig::JoinStepPercent, 1, 50, ConfigKind::TuningListed},
@@ -27,6 +27,7 @@ constexpr std::array<QuestGroupRow, 10> QuestGroupRows = {{
     {"AskSeconds", &QuestGroupConfig::AskSeconds, 1, 604800, ConfigKind::TuningListed},
     {"EliteFillSeconds", &QuestGroupConfig::EliteFillSeconds, 1, 3600, ConfigKind::TuningListed},
     {"FreeForming", &QuestGroupConfig::FreeForming, 0, 0, ConfigKind::Test},
+    {"CampYards", &QuestGroupConfig::CampYards, 5, 100, ConfigKind::TuningListed},
 }};
 
 }  // namespace

@@ -33,6 +33,7 @@
 #include "GroupPurposeMgr.h"
 #include "GroupRoute.h"
 #include "Log.h"
+#include "NewRpgInfo.h"
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
 #include "PerfMonitor.h"
@@ -252,7 +253,15 @@ void EraseMapping(std::unordered_map<uint64, uint32>& memberGroup, uint64 member
 
 char const* TriggerWord(QuestGroupBoard::Trigger trigger)
 {
-    return trigger == QuestGroupBoard::Trigger::Friend ? "friend" : "tap";
+    switch (trigger)
+    {
+        case QuestGroupBoard::Trigger::Friend:
+            return "friend";
+        case QuestGroupBoard::Trigger::Left:
+            return "left";
+        default:
+            return "tap";
+    }
 }
 
 // A join is a moment of every member's planner (WS.34): the moment `group` (reason opportunity_group) and a plan asked
@@ -1097,7 +1106,19 @@ bool QuestGroupBoard::MayForm(PlayerbotAI* botAI)
     return bot && (BotKind::LivingWorld() ? botAI->IsPersistentBot() : sRandomPlayerbotMgr.IsRandomBot(bot));
 }
 
-void QuestGroupBoard::NoteTap(Player* bot, Player* tapper) { Ask(bot, tapper, Trigger::Tap, nullptr); }
+bool QuestGroupBoard::InInterlude(Player* bot)
+{
+    PlayerbotAI* ai = GET_PLAYERBOT_AI(bot);
+    if (!ai)
+        return false;
+    if (ai->rpgInfo.GetStatus() == RPG_ERRANDS)
+        return true;
+    Planner::GoalApply::BotGoals const* goals = ai->planner.goals.get();
+    return goals && Planner::QuestGroupRules::Classify(goals->slot.Query().kind, false, false) ==
+                        Planner::QuestGroupRules::Use::Interlude;
+}
+
+void QuestGroupBoard::NoteCamp(Player* bot, Player* partner, Trigger cause) { Ask(bot, partner, cause, nullptr); }
 
 void QuestGroupBoard::AtMoment(Player* bot, Planner::GoalsInputs const& inputs)
 {
@@ -1143,6 +1164,9 @@ bool QuestGroupBoard::Ask(Player* asker, Player* candidate, Trigger trigger, Pla
     Group* candidateGroup = nullptr;
     if (!FreeToQuest(asker, askerGroup) || !FreeToQuest(candidate, candidateGroup))
         return false;
+    // WS16d-2 (WS.41): a bot in an interlude neither asks nor is asked, a refusal that spends no AskSeconds, so the
+    // pair is asked again at its next moment (PairMemory::TakeAsk; a player going to sell does not join at the camp)
+    bool const interlude = InInterlude(asker) || InInterlude(candidate);
     // Two groups never merge, and a member's own group is no ask
     if (askerGroup && candidateGroup)
         return false;
@@ -1183,9 +1207,8 @@ bool QuestGroupBoard::Ask(Player* asker, Player* candidate, Trigger trigger, Pla
     }
     {
         std::lock_guard<std::mutex> lock(_state->formMutex);
-        if (!_state->pairs.MayAsk(self, side, now, tuning))
+        if (!_state->pairs.TakeAsk(self, side, now, tuning, interlude))
             return false;
-        _state->pairs.Asked(self, side, now);
         ++_state->asks;
     }
     // A full group and the level gap are answered here, before any plan is built (QuestGroupRules::Join's order)

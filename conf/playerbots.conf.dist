@@ -1682,6 +1682,8 @@ Playerbots.Assembly.DungeonProvisionsWaitSeconds = 120
 # AwaySeconds 1..86400, AskSeconds 1..604800, EliteFillSeconds 1..3600.
 # FreeForming: free bots form and join quest groups by themselves. 0 is for test runs (only a bot under the test
 # constraint qgroups does); the console command and dungeon group assembly are not affected.
+# CampYards: a bot that passes over a quest target, tapped by another or left as too strong for it alone, asks whether
+# it quests together with a free bot within this many yards of the target whose running quest seeks it too (5..100).
 #
 Playerbots.QuestGroup.StayMarginPercent = 10
 Playerbots.QuestGroup.MaxStayMarginPercent = 25
@@ -1693,6 +1695,7 @@ Playerbots.QuestGroup.AwaySeconds = 900
 Playerbots.QuestGroup.AskSeconds = 1800
 Playerbots.QuestGroup.EliteFillSeconds = 300
 Playerbots.QuestGroup.FreeForming = 1
+Playerbots.QuestGroup.CampYards = 40
 
 # Runtime arena team moves (with Playerbots.Ladder.Role = 1 or 2, below)
 # The GM/console commands .playerbots ladder depart <arenaTeamId> | arrive <arenaTeamId> | status [<id>] move

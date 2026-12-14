@@ -57,6 +57,7 @@
 #include "QuestFieldExec.h"
 #include "QuestGiveUp.h"
 #include "QuestGroupBoard.h"
+#include "QuestGroupConfig.h"
 #include "QuestLogRules.h"
 #include "QuestPackets.h"
 #include "QuestPlaceRules.h"
@@ -237,21 +238,60 @@ bool PickOpen(Player* bot, NewRpgInfo::DoQuest const& data)
            SlotOpen(data.quest, it->second, data.objectiveIdx);
 }
 
-// Groups and guilds WS13c, trigger 1: the creature's tapper when it is a bot on the bot's map whose running quest order
-// seeks the creature's kind too (its published need: the order's seeks, kills and drops alike), else null
-Player* OverlappingTapper(Player* bot, Creature* creature)
+// Groups and guilds WS13c: whether the other bot's running quest order seeks the creature kind (its published need:
+// the order's seeks, kills and drops alike). The other is on the bot's map, so its map thread is the bot's
+bool SeeksKind(Player* other, uint32 entry)
 {
-    Player* tapper = creature->GetLootRecipient();
-    if (!tapper || tapper == bot || !tapper->IsInWorld() || tapper->GetMap() != bot->GetMap())
-        return nullptr;
-    PlayerbotAI* ai = GET_PLAYERBOT_AI(tapper);
+    PlayerbotAI* ai = GET_PLAYERBOT_AI(other);
     auto const* doing = ai ? std::get_if<NewRpgInfo::DoQuest>(&ai->rpgInfo.data) : nullptr;
     if (!doing || !doing->order)
-        return nullptr;
+        return false;
     for (Planner::QuestOrderSeek const& seek : doing->order->seeks)
-        if (!seek.object && seek.entry == creature->GetEntry())
-            return tapper;
-    return nullptr;
+        if (!seek.object && seek.entry == entry)
+            return true;
+    return false;
+}
+
+// Groups and guilds WS16d-2, the camp trigger (WS.41, in place of WS13c's trigger 1): the bot on a field order passes
+// over `creature`, tapped by another (cause Tap) or left by awareness's judgement (cause Left), and a bot on its map
+// within CampYards of the creature works an order that seeks its kind too: the tapper first, else the nearest of the
+// players the bot sees (its "nearest friendly players", a look the AI keeps anyway). One search a look at most
+// (`lookMs`, the scan's QUEST_SCAN_MS), so a pack judged creature by creature asks once; the board's Ask holds the
+// free test, the interlude refusal and the pair limit
+void CampTrigger(PlayerbotAI* botAI, Player* bot, Creature* creature, QuestGroupBoard::Trigger cause, uint32& lookMs)
+{
+    uint32 const now = getMSTime();
+    if ((lookMs && getMSTimeDiff(lookMs, now) < QUEST_SCAN_MS) || !QuestGroupBoard::MayForm(botAI))
+        return;
+    lookMs = now ? now : 1;
+    float const reach = static_cast<float>(QuestGroupConfigStorage().CampYards);
+    uint32 const entry = creature->GetEntry();
+    auto const fits = [bot, creature, reach, entry](Player* other)
+    {
+        return other && other != bot && other->IsInWorld() && other->GetMap() == bot->GetMap() &&
+               other->GetDistance(creature) <= reach && SeeksKind(other, entry);
+    };
+    Player* partner = creature->GetLootRecipient();
+    if (!fits(partner))
+    {
+        partner = nullptr;
+        float nearest = reach;
+        for (ObjectGuid const& guid :
+             botAI->GetAiObjectContext()->GetValue<GuidVector>("nearest friendly players")->Get())
+        {
+            Player* other = ObjectAccessor::GetPlayer(*bot, guid);
+            if (!fits(other))
+                continue;
+            float const yards = other->GetDistance(creature);
+            if (yards <= nearest)
+            {
+                nearest = yards;
+                partner = other;
+            }
+        }
+    }
+    if (partner)
+        QuestGroupBoard::Instance().NoteCamp(bot, partner, cause);
 }
 }  // namespace
 
@@ -790,11 +830,9 @@ bool NewRpgDoQuestAction::LookOrder(NewRpgInfo::DoQuest& data)
                 add(creature->GetEntry(), false, creature->GetGUID().GetRawValue(), creature->GetSpawnId(),
                     creature->GetPositionX(), creature->GetPositionY());
             }
-        // Groups and guilds WS13c, trigger 1 (plan 3.9 point 6): the pass-over of a target tapped by another free bot
-        // whose running order seeks it too asks whether the two quest together (one ask a look, at most)
-        if (passedOver && QuestGroupBoard::MayForm(botAI))
-            if (Player* tapper = OverlappingTapper(bot, passedOver))
-                QuestGroupBoard::Instance().NoteTap(bot, tapper);
+        // Groups and guilds WS16d-2, the camp trigger's cause tap (WS.41): the pass-over of a target another tapped
+        if (passedOver)
+            CampTrigger(botAI, bot, passedOver, QuestGroupBoard::Trigger::Tap, campLookMs);
     }
     if (!objectEntries.empty())
     {
@@ -1185,8 +1223,13 @@ Planner::TargetJudgement NewRpgDoQuestAction::Judge(NewRpgInfo::DoQuest& data, C
         return Planner::TargetJudgement::Unknown;
     // WS16d-1: the fight's strength at the bot's level, the lowest of which a danger end remembers at the node
     if (data.order)
+    {
         Planner::QuestFieldExec::NoteJudged(*data.order, Planner::TargetJudgement::Left, getMSTime(), answer.weight,
                                             bot->GetLevel());
+        // Groups and guilds WS16d-2, the camp trigger's cause left (WS.41), at every judgement (not only its row): a
+        // partner within reach makes the camp a party's
+        CampTrigger(botAI, bot, creature, QuestGroupBoard::Trigger::Left, campLookMs);
+    }
     std::time_t const now = std::time(nullptr);
     auto const last = leftRows.find(guid);
     if (AwarenessRules::RowDue(last == leftRows.end() ? 0 : static_cast<std::int64_t>(last->second), now))

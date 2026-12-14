@@ -2270,16 +2270,7 @@ struct AwayView
 
 bool AwayNow(Player* member)
 {
-    if (!member->IsAlive())
-        return true;
-    PlayerbotAI* ai = GET_PLAYERBOT_AI(member);
-    if (!ai)
-        return false;
-    if (ai->rpgInfo.GetStatus() == RPG_ERRANDS)
-        return true;
-    GoalApply::BotGoals const* goals = ai->planner.goals.get();
-    return goals &&
-           QuestGroupRules::Classify(goals->slot.Query().kind, false, false) == QuestGroupRules::Use::Interlude;
+    return !member->IsAlive() || QuestGroupBoard::InInterlude(member);
 }
 
 AwayView AwayViewOf(Player* bot, Group* group)

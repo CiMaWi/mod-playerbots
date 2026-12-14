@@ -189,6 +189,8 @@ public:
 
 private:
     std::unordered_map<uint64, std::time_t> leftRows;
+    // Groups and guilds WS16d-2: the last look of the camp trigger (getMSTime, 0: none), one a look at most
+    uint32 campLookMs = 0;
     // Awareness AS.65: the order whose blocked target walks are counted (its start), and how many passed over
     uint32 blockedOrderAt = 0;
     uint8 blockedPasses = 0;
