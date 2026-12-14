@@ -737,6 +737,7 @@ struct Situation
     std::vector<std::uint32_t> trainerTaught;                 // sorted: the table's spells the class trainer teaches
     std::vector<std::pair<std::uint32_t, float>> classBonus;  // PlanGoals fills: (quest, bonus in quests), sorted
     std::vector<ClassTrip> classTrips;                        // PlanGoals fills: one per bonus quest not in the log
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> classCrumbs;  // PlanGoals: (quest, its breadcrumb in the log)
     std::vector<ClassQuests::Due> classFailed;  // PlanGoals fills: the failed doable quests to complete (WU21a)
     RouteGaps routeGaps;                        // PlanGoals: the candidates its fills left out for want of a route
     // Assembly (groups and guilds WS12c): the bot's open offers, the roles its spec fills (a mask as OfferRoleFits
@@ -1443,22 +1444,26 @@ private:
     // QT.36), so its figure counts among class quests only. The kept near route carries the class quests it takes
     // (questing-3 QT5a part D: an order expects the quest's take), its figure raised by their unlock bonus over its
     // minutes; a quest it does not take is a lone trip to the giver's camp, worth its colour's count and bonus (in
-    // quests, questing-4 QU38) over the trip. Sick bots drop both (Add)
+    // quests, questing-4 QU38) over the trip. A quest whose breadcrumb is in the log has no trip, and the route that
+    // hands the breadcrumb in carries it (planner PN30; FillClassQuests). Sick bots drop both (Add)
     void AddClassQuests()
     {
         if (_situation.classBonus.empty())
             return;
         RoutePlan const* route = _routed ? _situation.route : nullptr;
-        auto const takes = [route](std::uint32_t quest)
+        auto const& crumbs = _situation.classCrumbs;
+        // the route takes the quest, or hands in the breadcrumb that opens it
+        auto const takes = [route, &crumbs](std::uint32_t quest)
         {
-            return route &&
-                   std::any_of(route->orders.begin(), route->orders.end(),
-                               [quest](QuestOrder const& order)
-                               {
-                                   return std::any_of(order.expected.begin(), order.expected.end(),
-                                                      [quest](QuestOrderNeed const& need)
-                                                      { return need.quest == quest && need.objective == ORDER_TAKE; });
-                               });
+            auto const meets = [quest, &crumbs](QuestOrderNeed const& need)
+            {
+                if (need.objective == ORDER_TAKE)
+                    return need.quest == quest;
+                return need.objective == ORDER_HAND_IN &&
+                       std::find(crumbs.begin(), crumbs.end(), std::make_pair(quest, need.quest)) != crumbs.end();
+            };
+            return route && std::any_of(route->orders.begin(), route->orders.end(), [&meets](QuestOrder const& order)
+                                        { return std::any_of(order.expected.begin(), order.expected.end(), meets); });
         };
         Option* carrier = nullptr;  // the near route's option
         for (Option& option : _options)
@@ -2372,6 +2377,7 @@ inline void FillClassQuests(Snapshot const& bot, RouteContext& context, Model co
 {
     situation.classBonus.clear();
     situation.classTrips.clear();
+    situation.classCrumbs.clear();
     situation.classFailed.clear();
     if (!situation.governed || !context.quests)
         return;
@@ -2388,7 +2394,13 @@ inline void FillClassQuests(Snapshot const& bot, RouteContext& context, Model co
     facts.knownSpells = situation.knownClassQuestSpells;
     std::vector<std::uint32_t> log;
     for (QuestSlot const& slot : bot.quests)
+    {
         log.push_back(slot.quest);
+        // PN30: the core refuses a quest while its breadcrumb is held (Player::SatisfyQuestBreadcrumb)
+        QuestRecord const* record = quests.Find(slot.quest);
+        if (record && record->breadcrumbFor)
+            situation.classCrumbs.emplace_back(record->breadcrumbFor, slot.quest);
+    }
     std::sort(log.begin(), log.end());
 
     auto const teaches = [&situation](std::uint32_t spell)
@@ -2418,8 +2430,12 @@ inline void FillClassQuests(Snapshot const& bot, RouteContext& context, Model co
     trips.erase(std::unique(trips.begin(), trips.end(),
                             [](ClassTrip const& a, ClassTrip const& b) { return a.quest == b.quest; }),
                 trips.end());
-    trips.erase(std::remove_if(trips.begin(), trips.end(), [](ClassTrip const& trip) { return trip.bonus <= 0.0f; }),
-                trips.end());
+    auto const barred = [&situation](ClassTrip const& trip)
+    {
+        return trip.bonus <= 0.0f || std::any_of(situation.classCrumbs.begin(), situation.classCrumbs.end(),
+                                                 [&trip](auto const& crumb) { return crumb.first == trip.quest; });
+    };
+    trips.erase(std::remove_if(trips.begin(), trips.end(), barred), trips.end());
     situation.classTrips = std::move(trips);
     context.unlockBonus = situation.classBonus;
 }

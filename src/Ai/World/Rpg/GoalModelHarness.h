@@ -18,6 +18,7 @@
 #include <utility>
 #include <vector>
 
+#include "ClassQuestJoin.h"
 #include "FishRules.h"
 #include "GatherRules.h"
 #include "GoalInterface.h"
@@ -2284,6 +2285,85 @@ inline void DungeonEnders(std::vector<Check>& checks)
         marked(INSIDE_QUEST) && !marked(ELITE_CARRIED) && !marked(MIXED_QUEST), "");
 }
 
+// Planner PN30: the core refuses a class quest while its breadcrumb is in the log (Player::SatisfyQuestBreadcrumb):
+// no camp trip to its giver then, and the near route that hands the breadcrumb in carries the class bonus
+inline void ClassBreadcrumb(std::vector<Check>& checks)
+{
+    constexpr std::uint32_t CHAIN_END = 1471;  // ClassQuests::TABLE: the undead warlock's Voidwalker
+    constexpr std::uint32_t FIRST_STEP = 1473;
+    constexpr std::uint32_t BREADCRUMB = 1478;
+    constexpr std::uint32_t CLASS_GIVER = 90001;
+    constexpr std::uint8_t UNDEAD = 5;
+    constexpr std::uint8_t WARLOCK = 9;
+    QuestGather gather;
+    gather.places.push_back({EASTERN, -9100.0f, 40.0f, 0.0f, CLASS_GIVER, false, ELWYNN, GOLDSHIRE_AREA, NO_CAMP});
+    for (std::uint32_t const id : {CHAIN_END, FIRST_STEP, BREADCRUMB})
+    {
+        QuestRecord quest;
+        quest.id = id;
+        quest.level = 10;
+        quest.minLevel = 10;
+        quest.xpBase = 500;
+        quest.classMask = 1u << (WARLOCK - 1);
+        quest.raceMask = 1u << (UNDEAD - 1);
+        if (id == CHAIN_END)
+            quest.prevAny = {static_cast<std::int32_t>(FIRST_STEP)};
+        if (id == BREADCRUMB)
+            quest.breadcrumbFor = FIRST_STEP;
+        else
+            gather.relations.push_back({id, CLASS_GIVER, false, false});
+        gather.quests.push_back(std::move(quest));
+    }
+    QuestIndex index = QuestIndex::Build(std::move(gather));
+    ClassQuests::JoinInto(index);
+    RouteContext context;
+    context.quests = &index;
+
+    Snapshot bot = Bot(10, 0);
+    bot.race = UNDEAD;
+    bot.cls = WARLOCK;
+    auto const plan = [&](bool held, bool handsIn)
+    {
+        Snapshot with = bot;
+        if (held)
+        {
+            QuestSlot slot;
+            slot.quest = BREADCRUMB;
+            with.quests.push_back(slot);
+        }
+        Situation situation = Base();
+        situation.governed = true;
+        situation.routeMoves = true;
+        RoutePlan route = SampleRoute(with, 120.0f);
+        if (handsIn)
+            route.orders.front().expected.push_back({BREADCRUMB, ORDER_HAND_IN, 0});
+        situation.route = &route;
+        return PlanAnswered{}(with, context, situation).ranked;
+    };
+    auto const camp = [](Ranked const& ranked)
+    {
+        return std::any_of(ranked.options.begin(), ranked.options.end(),
+                           [](Option const& one) { return one.targetType == TargetType::Camp; });
+    };
+    auto const routeBonus = [](Ranked const& ranked)
+    {
+        for (Option const& one : ranked.options)
+            if (one.targetType == TargetType::Route && one.target == 0)
+                return one.bonus;
+        return -1.0f;
+    };
+    Ranked const open = plan(false, false);
+    Ranked const handing = plan(true, true);
+    Ranked const elsewhere = plan(true, false);
+    Add(checks,
+        "class quest (PN30): with its breadcrumb held no camp trip to the class quest, which the core refuses; the "
+        "near route that hands the breadcrumb in carries the class bonus, one that does not carries none (mutants: "
+        "the trip kept; takes() reading no hand-in)",
+        camp(open) && routeBonus(open) == 0.0f && !camp(handing) && routeBonus(handing) > 0.0f && !camp(elsewhere) &&
+            routeBonus(elsewhere) == 0.0f,
+        Summary(open) + " / " + Summary(handing) + " / " + Summary(elsewhere));
+}
+
 // A forced goal (the sick rest, a bridge goal's stand-in) has no value of its own: it stays until it ends, and only a
 // stop worth more breaks in
 inline void OutsideGoal(std::vector<Check>& checks)
@@ -4094,6 +4174,7 @@ inline std::vector<Check> SyntheticChecks()
     Robust(checks);
     LogRows(checks);
     DungeonEnders(checks);
+    ClassBreadcrumb(checks);
     OutsideGoal(checks);
     HiddenStops(checks);
     TargetsAndRepairs(checks);
