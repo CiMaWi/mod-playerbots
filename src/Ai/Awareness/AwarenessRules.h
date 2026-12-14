@@ -339,6 +339,9 @@ struct Seen
     Motion motion = Motion::Standing;  // its kind of movement at the fill (AW32b)
     // AW53: a creature that wanders about its home, how far (the engine's wander distance); 0 for every other unit
     float wanderYards = 0.0f;
+    // Groups-guilds WS16c (WS.43): a member of the bot's group, its learned worth in hundredths as the fill reads it
+    // (Awareness::WorthHundredths); 0 for every other unit and for a member whose worth is not known (MemberWorth)
+    std::uint32_t worthHundredths = 0;
 };
 
 // AW53 (INTERFACE.md §3.9 part 1): the bot's worth at login, before it has learned from a fight of its own; the
@@ -915,8 +918,8 @@ constexpr char const* Word(Helper const& helper)
 // The one table of the rule: no other place holds a number of it, so a later fit changes the table and no logic
 struct StrengthTable
 {
-    // Another player's base (AW.18): a group member, an enemy player, known danger's typical bot. The bot's own is its
-    // learned worth (Self::worth, AW53)
+    // Another player's base (AW.18): an enemy player, an ally outside the group, known danger's typical bot. The bot's
+    // own is its learned worth (Self::worth, AW53), a group member's its own (MemberWorth, WS.43)
     double otherPlayer = 2.5;
     double levelStep = 1.2;       // times this for every level a unit stands above the bot, divided for every one below
     std::int16_t levelSpan = 20;  // the level difference is read between -levelSpan and +levelSpan
@@ -967,14 +970,41 @@ inline std::uint32_t StrengthKept(double base, int levelDiff, float healthPct, d
     return StrengthByShare(base, levelDiff, std::clamp(static_cast<double>(healthPct), 0.0, 100.0) / 100.0 - reserve);
 }
 
-// A unit's base: a creature by its rank, a pet's, another player's
+// Groups-guilds WS16c (WS.43): the one weighing of a group member, read by every side awareness judges (BaseOf) and
+// by the party's fight strength (EliteQuest::FightStrength). A member's base is its learned worth in hundredths, at
+// its health and level as any unit's; 0, a worth not known (a real player, a bot before its store), is the login
+// prior WORTH_START. Another player outside the group stays STRENGTH.otherPlayer
+inline double MemberWorth(std::uint32_t worthHundredths)
+{
+    return worthHundredths ? static_cast<double>(worthHundredths) / 100.0 : WORTH_START;
+}
+
+// One unit's strength by its health as a share of 1, whole and less RESERVE, `levelDiff` levels above the reader
+struct Weighed
+{
+    std::uint32_t whole{0};
+    std::uint32_t kept{0};
+};
+
+inline Weighed Weigh(double base, int levelDiff, double share)
+{
+    return {StrengthByShare(base, levelDiff, share), StrengthByShare(base, levelDiff, share - RESERVE)};
+}
+
+// A member weighed: its worth (MemberWorth) whole and less RESERVE
+inline Weighed WeighMember(std::uint32_t worthHundredths, int levelDiff, double share)
+{
+    return Weigh(MemberWorth(worthHundredths), levelDiff, share);
+}
+
+// A unit's base: a creature by its rank, a pet's, a group member's worth (MemberWorth), another player's
 inline double BaseOf(Seen const& unit)
 {
     if (unit.type == UnitType::Pet)
         return STRENGTH.pet;
     if (unit.type == UnitType::Creature)
         return STRENGTH.rank[std::min(static_cast<std::size_t>(unit.rank), STRENGTH.rank.size() - 1)];
-    return STRENGTH.otherPlayer;
+    return unit.kind == Kind::Group ? MemberWorth(unit.worthHundredths) : STRENGTH.otherPlayer;
 }
 
 // The same rule for every unit, whichever side it is on: a creature by its rank, a player, a pet; a dead unit is 0

@@ -36,7 +36,8 @@ struct HeldTrip;  // HeldTrip.h, not included here: the trip lives in BotTravel 
 namespace UpkeepNeeds
 {
 struct VisitNeeds;  // UpkeepNeedRules.h, not included here (CS16)
-}
+struct TripFunds;   // UpkeepNeedRules.h, not included here
+}  // namespace UpkeepNeeds
 
 struct NewRpgInfo
 {
@@ -310,6 +311,8 @@ struct NewRpgInfo
         uint32 vendorEntry{0};   // the trip's first vendor (the world log, the Inventory rows)
         uint32 moneyAtStart{0};
         std::shared_ptr<UpkeepNeeds::VisitNeeds const> needs;  // the trip's needs (WU27): ErrandNeeds
+        // What the trip's plan gave each need (PN32): set at the start, less what each stop pays, gone with the trip
+        std::shared_ptr<UpkeepNeeds::TripFunds> funds;
         uint32 tripMs{0};  // the time the ended trips this status held ran (StatusEnd::NoTripMs: its deadline's clock)
     };
     struct Idle

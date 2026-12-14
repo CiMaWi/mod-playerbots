@@ -726,8 +726,10 @@ struct Situation
     std::function<bool(std::uint32_t, float, float, std::uint32_t, std::uint32_t)> sickSafePlace;
     std::uint64_t reserveCopper{0};  // upkeep's reserve (NeedGoalBridge, WU16), unscaled: the model scales it by thrift
     std::uint64_t shortfallCopper{0};  // upkeep's shortfall against its reserve; 0 = none
-    std::string shortKind;             // the largest unpaid need's kind word (NeedShort's src)
-    std::string shortText;             // "12g 0s 0c short for journeyman riding", for the goal view
+    // PN32: what a stop's bag purchase keeps back (NeedGoalBridge, UpkeepNeeds::MarketKept), thrift already in it
+    std::uint64_t bagKept{0};
+    std::string shortKind;  // the largest unpaid need's kind word (NeedShort's src)
+    std::string shortText;  // "12g 0s 0c short for journeyman riding", for the goal view
     std::uint32_t bagBudgetPercent{BAG_BUDGET_PERCENT};
     // Class quests (upkeep WU20a, §3.11): the governed rule's inputs, from the map thread and the job
     bool governed{false};                                     // the bot keeps its possessions (GoalInterface.h)
@@ -737,6 +739,7 @@ struct Situation
     std::vector<std::uint32_t> trainerTaught;                 // sorted: the table's spells the class trainer teaches
     std::vector<std::pair<std::uint32_t, float>> classBonus;  // PlanGoals fills: (quest, bonus in quests), sorted
     std::vector<ClassTrip> classTrips;                        // PlanGoals fills: one per bonus quest not in the log
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> classCrumbs;  // PlanGoals: (quest, its breadcrumb in the log)
     std::vector<ClassQuests::Due> classFailed;  // PlanGoals fills: the failed doable quests to complete (WU21a)
     RouteGaps routeGaps;                        // PlanGoals: the candidates its fills left out for want of a route
     // Assembly (groups and guilds WS12c): the bot's open offers, the roles its spec fills (a mask as OfferRoleFits
@@ -1000,6 +1003,7 @@ struct RoutePlan
     float worth{0.0f};              // the stops' worth, in the plan's value units
     float minutes{0.0f};            // the walks and the stays
     std::uint32_t walkCalls{0};     // the route searches it asked (one per step)
+    std::uint32_t yellowTakes{0};   // PN22: the yellow quests to take on the bot's map (the log's green rule)
     std::uint32_t deadlyFields{0};  // QS16b: nodes priced with a needed row on deadly ground
     // Questing-2 QS24c: the route's gap (NodeRoute::Plan): the open needs that are not wide and that no node holds,
     // each quest and objective once, with its count left
@@ -1442,22 +1446,26 @@ private:
     // QT.36), so its figure counts among class quests only. The kept near route carries the class quests it takes
     // (questing-3 QT5a part D: an order expects the quest's take), its figure raised by their unlock bonus over its
     // minutes; a quest it does not take is a lone trip to the giver's camp, worth its colour's count and bonus (in
-    // quests, questing-4 QU38) over the trip. Sick bots drop both (Add)
+    // quests, questing-4 QU38) over the trip. A quest whose breadcrumb is in the log has no trip, and the route that
+    // hands the breadcrumb in carries it (planner PN30; FillClassQuests). Sick bots drop both (Add)
     void AddClassQuests()
     {
         if (_situation.classBonus.empty())
             return;
         RoutePlan const* route = _routed ? _situation.route : nullptr;
-        auto const takes = [route](std::uint32_t quest)
+        auto const& crumbs = _situation.classCrumbs;
+        // the route takes the quest, or hands in the breadcrumb that opens it
+        auto const takes = [route, &crumbs](std::uint32_t quest)
         {
-            return route &&
-                   std::any_of(route->orders.begin(), route->orders.end(),
-                               [quest](QuestOrder const& order)
-                               {
-                                   return std::any_of(order.expected.begin(), order.expected.end(),
-                                                      [quest](QuestOrderNeed const& need)
-                                                      { return need.quest == quest && need.objective == ORDER_TAKE; });
-                               });
+            auto const meets = [quest, &crumbs](QuestOrderNeed const& need)
+            {
+                if (need.objective == ORDER_TAKE)
+                    return need.quest == quest;
+                return need.objective == ORDER_HAND_IN &&
+                       std::find(crumbs.begin(), crumbs.end(), std::make_pair(quest, need.quest)) != crumbs.end();
+            };
+            return route && std::any_of(route->orders.begin(), route->orders.end(), [&meets](QuestOrder const& order)
+                                        { return std::any_of(order.expected.begin(), order.expected.end(), meets); });
         };
         Option* carrier = nullptr;  // the near route's option
         for (Option& option : _options)
@@ -2035,7 +2043,7 @@ private:
     }
 
     // A bag bought by WT2's rule: price within its worth to the bot (AH.5: the slots' time worth at its need factor, as
-    // the auction's bag line) and the budget after the reserve; the price is paid either way
+    // the auction's bag line) and the budget after what the stop keeps back (bagKept); the price is paid either way
     void AddBagOffers()
     {
         if (_situation.bagOffers.empty())
@@ -2057,8 +2065,7 @@ private:
             in.Price = offer.price;
             in.Worth = worth;
             in.Gold = _bot.money;
-            in.Reserve = _model.need.baseReserve;
-            in.ThriftPercent = static_cast<std::uint32_t>(Factor(W().thrift, THRIFT_RESERVE_SPAN) * PERCENT_F);
+            in.Reserve = _situation.bagKept;  // the stop's own amount, so no trip is offered that the stop refuses
             in.BudgetPercent = _situation.bagBudgetPercent;
             if (!WorldTravel::ShouldBuyBag(in))
             {
@@ -2371,6 +2378,7 @@ inline void FillClassQuests(Snapshot const& bot, RouteContext& context, Model co
 {
     situation.classBonus.clear();
     situation.classTrips.clear();
+    situation.classCrumbs.clear();
     situation.classFailed.clear();
     if (!situation.governed || !context.quests)
         return;
@@ -2387,7 +2395,13 @@ inline void FillClassQuests(Snapshot const& bot, RouteContext& context, Model co
     facts.knownSpells = situation.knownClassQuestSpells;
     std::vector<std::uint32_t> log;
     for (QuestSlot const& slot : bot.quests)
+    {
         log.push_back(slot.quest);
+        // PN30: the core refuses a quest while its breadcrumb is held (Player::SatisfyQuestBreadcrumb)
+        QuestRecord const* record = quests.Find(slot.quest);
+        if (record && record->breadcrumbFor)
+            situation.classCrumbs.emplace_back(record->breadcrumbFor, slot.quest);
+    }
     std::sort(log.begin(), log.end());
 
     auto const teaches = [&situation](std::uint32_t spell)
@@ -2417,8 +2431,12 @@ inline void FillClassQuests(Snapshot const& bot, RouteContext& context, Model co
     trips.erase(std::unique(trips.begin(), trips.end(),
                             [](ClassTrip const& a, ClassTrip const& b) { return a.quest == b.quest; }),
                 trips.end());
-    trips.erase(std::remove_if(trips.begin(), trips.end(), [](ClassTrip const& trip) { return trip.bonus <= 0.0f; }),
-                trips.end());
+    auto const barred = [&situation](ClassTrip const& trip)
+    {
+        return trip.bonus <= 0.0f || std::any_of(situation.classCrumbs.begin(), situation.classCrumbs.end(),
+                                                 [&trip](auto const& crumb) { return crumb.first == trip.quest; });
+    };
+    trips.erase(std::remove_if(trips.begin(), trips.end(), barred), trips.end());
     situation.classTrips = std::move(trips);
     context.unlockBonus = situation.classBonus;
 }
@@ -2635,6 +2653,9 @@ struct Delta
     bool orderEnd{false};    // questing-4 QU34: the order a switch waited for ended
     bool checkpoint{false};  // questing-4 QU35: a checkpoint of the activity (a route order done)
     bool stall{false};       // questing-4 QU35: the stall net asked
+    // Planner PN7: a status end held its ask after the order end and checkpoint above (GoalApply::StatusEndAsks): the
+    // route walks a later order since, so neither is a stop an errand rides on
+    bool passed{false};
 };
 
 struct ReplanInput
@@ -2647,6 +2668,9 @@ struct ReplanInput
     // work left that a due option waits for that end too
     bool orderRuns{false};
     bool finishFirst{false};
+    // Planner PN7: the plan decided replaced the running order, which the bot still walks (not under way for the
+    // switch, but no stop either)
+    bool orderReplacedNow{false};
     // Questing-4 QU37c: the variation's draw: the bot's guid counter, its quest orders done and whether a variation
     // was taken since the last one (GoalApply::BotGoals)
     std::uint32_t botKey{0};
@@ -2831,12 +2855,19 @@ inline Replan ReplanDecision(ReplanInput const& in)
             return replan;
         }
     }
+    // Planner PN7 (NQ.17): the at-hand radius has no direction, so an errand (each one here is below pressing) rides on
+    // a stop: while an order walks, under way or replaced by this plan, only the stall net or an order's end or
+    // checkpoint no held ask passed is one. A replaced walk sets no wait: its end is no stop (EndRouteOrder)
+    bool const stops = in.delta.stall || ((in.delta.orderEnd || in.delta.checkpoint) && !in.delta.passed);
+    bool orderFirst = false;
     if (higher)
     {
         Option const& next = options[best];
-        if (!orderRuns)
+        bool const rides = next.kind == GoalKind::Errand && (in.orderRuns || in.orderReplacedNow) && !stops;
+        if (!orderRuns && !rides)
             return IsInterlude(next.kind) ? pickUp(next) : switchTo(next);
-        replan.deferred = true;
+        replan.deferred = in.orderRuns;
+        orderFirst = true;
     }
     else if (best != none && KindPlaceOf(options[best]) == place && !IsInterlude(options[best].kind))
     {
@@ -2864,7 +2895,20 @@ inline Replan ReplanDecision(ReplanInput const& in)
         return replan;
     }
 
-    replan.reason = replan.deferred ? "order_first" : "current_best";
+    replan.reason = replan.deferred || orderFirst ? "order_first" : "current_best";
+    return replan;
+}
+
+// Planner PN24 (PN.32): the checkpoint no job was asked for: the held plan's variation draw, ReplanDecision's own
+// with the checkpoint as its only moment, so its conditions, seed and outcome are the fresh plan's. Only a variation
+// drawn is taken; any other verdict waits for the next plan
+inline std::optional<Replan> HeldVariation(ReplanInput in)
+{
+    in.delta = {};
+    in.delta.checkpoint = true;
+    Replan replan = ReplanDecision(in);
+    if (!replan.variationSeed)
+        return std::nullopt;
     return replan;
 }
 }  // namespace Goals

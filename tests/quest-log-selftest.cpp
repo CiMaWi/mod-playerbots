@@ -23,6 +23,7 @@
 #include <utility>
 #include <vector>
 
+#include "QuestFields.h"
 #include "QuestLogRules.h"
 #include "QuestTakeFixture.h"
 
@@ -854,8 +855,10 @@ void Run(std::uint32_t seed)
     Loops(ONE);
     Counts const one = GeneratedLogs(seed, ONE);
     Check(one.accepts > 0 && one.drops > 0, "wq34 generated: no accept or no drop");
+    // PN22's word has its own cases (GreenBesideYellowCases): the generated logs hold no work left
     for (std::size_t i = 0; i < one.words.size(); ++i)
-        Check(one.words[i] > 0, std::string("wq34 generated: no case answered ") + QuestLog::WORDS[i]);
+        Check(i == static_cast<std::size_t>(Drop::GreenBesideYellow) || one.words[i] > 0,
+              std::string("wq34 generated: no case answered ") + QuestLog::WORDS[i]);
     Counts const oldAcceptLoops = Loops(OLD_ACCEPT);
     Counts const oldAccept = GeneratedLogs(seed, OLD_ACCEPT);
     Check(oldAccept.broken[0] > 0 && oldAcceptLoops.broken[0] > 0,
@@ -917,6 +920,79 @@ void FailBookView()
     Check(QuestLog::Abandon(ready, GrayLevel(20)) == Drop::Keep, "abandon: a ready quest stays, grey or not");
 }
 
+// Planner PN22 (PN.31): a green quest with work left above the share leaves the log, and is not taken again, while the
+// last plan counted enough yellow takes; the drop, the accept and the route's takes read one predicate
+void GreenBesideYellowCases()
+{
+    constexpr std::uint8_t LEVEL = 20;  // grey to 13, green 14 to 17, yellow 18 to 22
+    constexpr std::uint32_t MANY = QuestLog::YELLOW_TAKES_IN_REACH;
+    constexpr std::uint32_t KILLS = 8;
+    auto const quest = [](std::uint32_t id, std::int32_t level, bool worked, std::uint32_t classMask = 0)
+    {
+        QuestRecord record = Plain(id, level);
+        record.classMask = classMask;
+        if (worked)
+        {
+            QuestObjective objective;
+            objective.kind = ObjectiveKind::Kill;
+            objective.target = 100;
+            objective.count = KILLS;
+            objective.poiIndex = 0;
+            record.objectives.push_back(objective);
+        }
+        return record;
+    };
+    // What the drop reads of a held quest with `done` of its kills, with `takes` yellow takes counted
+    auto const dropOf = [&](QuestRecord const& record, std::uint16_t done, std::uint32_t takes)
+    {
+        QuestSlot slot;
+        slot.quest = record.id;
+        slot.counters[0] = done;
+        QuestLog::Held held = HeldOf(record, false);
+        held.greenWork = QuestLog::GreenWork(record, LEVEL, QuestFields::WorkLeft(record, slot));
+        held.yellowTakes = takes;
+        return QuestLog::Abandon(held, GrayLevel(LEVEL));
+    };
+    // What the accept (and the route's takes) read of the same quest: the whole work
+    auto const refusalOf = [&](QuestRecord const& record, std::uint32_t takes)
+    {
+        QuestLog::Offer offer = QuestLog::OfferOf(record, true, false);
+        offer.greenWork = QuestLog::GreenWork(record, LEVEL, QuestFields::WorkLeft(record, {}));
+        std::vector<std::uint32_t> const none;
+        QuestLog::Facts const facts{.grayLevel = GrayLevel(LEVEL), .givenUp = none, .yellowTakes = takes};
+        return std::string(QuestLog::Word(QuestLog::Refuses(offer, facts)));
+    };
+    QuestRecord const green = quest(1, 15, true);
+    Check(dropOf(green, 0, MANY) == Drop::GreenBesideYellow &&
+              std::string(QuestLog::Word(Drop::GreenBesideYellow)) == "green_beside_yellow",
+          "green: a green quest at 0 credits with yellow takes in reach is dropped, with its own word");
+    Check(dropOf(green, KILLS - 1, MANY) == Drop::Keep, "green: one credit from done it stays");
+    Check(dropOf(green, 0, MANY - 1) == Drop::Keep, "green: without enough yellow takes it stays");
+    Check(dropOf(green, 0, 0) == Drop::Keep, "green: without a plan (no count) it stays");
+    Check(dropOf(quest(2, 15, true, 1u), 0, MANY) == Drop::Keep, "green: a class quest stays");
+    Check(dropOf(quest(3, 15, false), 0, MANY) == Drop::Keep, "green: a delivery (no worked objective) stays");
+    Check(dropOf(quest(4, 19, true), 0, MANY) == Drop::Keep, "green: a yellow quest stays");
+    Check(dropOf(quest(5, 10, true), 0, MANY) == Drop::Grey, "green: a grey quest leaves as grey, its own word first");
+    QuestLog::Held ready = HeldOf(green, true);
+    ready.greenWork = 1.0f;
+    ready.yellowTakes = MANY;
+    Check(QuestLog::Abandon(ready, GrayLevel(LEVEL)) == Drop::Keep, "green: a ready one is handed in");
+    // The accept refuses what the drop would drop, and no more of a delivery or a class quest
+    Check(refusalOf(green, MANY) == "green_beside_yellow", "green: the accept refuses it beside yellow takes");
+    Check(refusalOf(green, MANY - 1) == "none" && refusalOf(green, 0) == "none",
+          "green: the accept takes it without enough yellow takes");
+    Check(refusalOf(quest(2, 15, true, 1u), MANY) == "none" && refusalOf(quest(3, 15, false), MANY) == "none" &&
+              refusalOf(quest(4, 19, true), MANY) == "none",
+          "green: the accept takes a class quest, a delivery and a yellow quest");
+    // Whatever the drop reads, the accept refuses (invariant), for every credit count and count of takes
+    bool agree = true;
+    for (std::uint32_t takes = 0; takes <= MANY + 2; ++takes)
+        for (std::uint16_t done = 0; done <= KILLS; ++done)
+            if (dropOf(green, done, takes) == Drop::GreenBesideYellow && refusalOf(green, takes) == "none")
+                agree = false;
+    Check(agree, "green: whatever the drop reads, the accept refuses");
+}
+
 int main(int argc, char** argv)
 {
     std::uint32_t seed = DEFAULT_SEED;
@@ -926,6 +1002,7 @@ int main(int argc, char** argv)
     FailBookView();
     GeneratedCases(seed);
     Wq34::Run(seed);
+    GreenBesideYellowCases();
     std::printf("%d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

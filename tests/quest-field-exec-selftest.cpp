@@ -1795,6 +1795,44 @@ void FieldDry()
 
 // Questing-4 QU55: under the test constraint quickorder (run.quick) a field order's stay, its paid wait and its look
 // time are a QUICK_DIVISOR-th as long; a plain order's and a quick hand-in order's are not
+// Groups-guilds WS16d-3 (WS.42): at a party stop a member takes a creature only within helpYards of a present mate;
+// together with a mate and none near, it keeps them all (the pair moves on); apart, it steps to the nearest mate
+void PartyStop()
+{
+    constexpr float REACH = 30.0f;
+    auto const creature = [](float x, float y)
+    {
+        X::Candidate candidate;
+        candidate.kind = FieldKind::Creature;
+        candidate.x = x;
+        candidate.y = y;
+        return candidate;
+    };
+    std::vector<X::Candidate> look{creature(10.0f, 0.0f), creature(100.0f, 0.0f), creature(200.0f, 0.0f)};
+    std::vector<X::Candidate> kept = look;
+    Check(!X::KeepByMates(kept, {}, 0.0f, 0.0f, REACH) && kept.size() == 3,
+          "party: with no mate present the stop is worked as any other");
+    std::vector<X::Mate> const mates{{90.0f, 0.0f, 0.0f}, {300.0f, 0.0f, 0.0f}};
+    kept = look;
+    Check(X::KeepByMates(kept, mates, 0.0f, 0.0f, REACH) && kept.size() == 1 && kept.front().x == 100.0f,
+          "party: apart from its mates a member takes only a creature within reach of one");
+    Check(X::StepsToMate(mates, 0.0f, 0.0f, REACH) && X::NearestMate(mates, 0.0f, 0.0f)->index == 0,
+          "party: apart from its mates a member steps to the nearest");
+    Check(!X::StepsToMate(mates, 70.0f, 0.0f, REACH) && !X::StepsToMate({}, 0.0f, 0.0f, REACH),
+          "party: with a mate within reach, or none present, no step");
+    std::vector<X::Candidate> far{creature(150.0f, 0.0f), creature(10.0f, 0.0f)};
+    far.back().kind = FieldKind::Object;
+    kept = far;
+    Check(!X::KeepByMates(kept, mates, 70.0f, 0.0f, REACH) && kept.size() == 2,
+          "party: with a mate and no creature near either, the pair moves on: every creature stays");
+    kept = far;
+    Check(X::KeepByMates(kept, mates, 0.0f, 0.0f, REACH) && kept.size() == 1 && kept.front().kind == FieldKind::Object,
+          "party: apart, a creature far from every mate is left and an object stays");
+    kept = look;
+    Check(X::KeepByMates(kept, mates, 70.0f, 0.0f, REACH) && kept.size() == 1,
+          "party: with a mate and a creature near it, only the near ones");
+}
+
 void QuickOrder()
 {
     QuestOrderRun run;
@@ -4371,6 +4409,7 @@ int main(int argc, char** argv)
     FieldTwo();
     FieldDry();
     QuickOrder();
+    PartyStop();
     ReadyAtStart();
     HandIns();
     WayCases();

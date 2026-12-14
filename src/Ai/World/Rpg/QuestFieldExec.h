@@ -278,6 +278,26 @@ inline bool NoteJudged(QuestOrderRun& run, TargetJudgement judged, std::uint32_t
     return true;
 }
 
+// Groups-guilds WS16d-1, WS16d-3 (WS.40, PLAN 3.10 point 1): a fight awareness left on the order, of `strength`
+// (awareness's thousandths; 0: not given) judged at `level`: the lowest at that level is the order's danger entry
+// (run.left; a level since then replaces it), which the judgement writes to the node's memory at once
+// (Planner::NoteDangerJudged). True: the entry changed and is written; an equal or stronger fight writes nothing
+inline bool NoteLeft(QuestOrderRun& run, std::uint32_t strength, std::uint8_t level)
+{
+    if (!strength || (run.left.strength && run.left.level == level && strength >= run.left.strength))
+        return false;
+    run.left = {run.order.node, strength, level};
+    return true;
+}
+
+// Groups-guilds WS16d-1 (WS.40): a fight the bot begins alone on the order, of `strength` judged at `level`: the
+// strongest is kept (a level since then replaces it), and a credit at the place makes it a fight held there
+inline void NoteTaken(QuestOrderRun& run, std::uint32_t strength, std::uint8_t level)
+{
+    if (strength && (run.taken.level != level || strength > run.taken.strength))
+        run.taken = {run.order.node, strength, level};
+}
+
 // Questing-2 QS7a (the user, 2026-11-28: to tell waiting from being stuck): an arrived order's quiet wait is sat out.
 // The quiet runs from the arrival, the first stand at a node's point (QS25a: the bot sits only there) or the last
 // find, the latest of them; the bot sits once SIT_AFTER_MS of it passed, still and standing,
@@ -502,7 +522,7 @@ inline bool OffPlace(QuestOrder const& order, NodeView const& view, PickAsk cons
            !AtPlace(order, view, kind, spawn, mapId, x, y);
 }
 
-// The executor's look (its seek) at most this often, off a trip and on one (NewRpgQuestExec.cpp QUEST_SCAN_MS)
+// The executor's look (its seek) at most this often, off a trip and on one (LookDue; NewRpgQuestCamp.h QUEST_SCAN_MS)
 constexpr std::uint32_t SCAN_MS = 2 * 1000;
 
 // Whether the look is due: none yet (a target let go zeroes the stamp, so the next look is at once), or SCAN_MS since
@@ -1419,6 +1439,59 @@ inline char const* RowSource(QuestOrderWord word, QuestOrderEnd end)
     std::size_t const w = std::min<std::size_t>(static_cast<std::size_t>(word), 2);
     std::size_t const e = std::min<std::size_t>(static_cast<std::size_t>(end), 8);
     return SOURCES[w][e];
+}
+
+// Groups-guilds WS16d-3 (WS.42): a member works a party stop (QuestOrder::party) together. Its mates are the other
+// members present (in its group now, on its map, alive, within the look's range), where they stand (PartyMate). With
+// none present the stop is worked as any other
+using Mate = PartyMate;
+
+struct NearestOf
+{
+    std::size_t index{0};
+    float yards{0.0f};  // planar
+};
+
+inline std::optional<NearestOf> NearestMate(std::span<Mate const> mates, float x, float y)
+{
+    std::optional<NearestOf> nearest;
+    for (std::size_t i = 0; i < mates.size(); ++i)
+    {
+        float const yards = std::hypot(mates[i].x - x, mates[i].y - y);
+        if (!nearest || yards < nearest->yards)
+            nearest = NearestOf{i, yards};
+    }
+    return nearest;
+}
+
+inline bool NearMate(std::span<Mate const> mates, float x, float y, float reach)
+{
+    std::optional<NearestOf> const nearest = NearestMate(mates, x, y);
+    return nearest && nearest->yards <= reach;
+}
+
+// The look's creatures a member at a party stop may take: those within `reach` (awareness's helpYards) of a mate. One
+// that stands with a mate and finds none near either keeps them all, so the pair moves on together (its mate, then
+// apart, follows by StepsToMate). Objects are no fight and stay. Returns whether the rule applies to this look (the
+// seek of the picked kind then asks NearMate too); false with no mate
+inline bool KeepByMates(std::vector<Candidate>& candidates, std::span<Mate const> mates, float x, float y, float reach)
+{
+    if (mates.empty())
+        return false;
+    auto const apart = [mates, reach](Candidate const& candidate)
+    { return candidate.kind == FieldKind::Creature && !NearMate(mates, candidate.x, candidate.y, reach); };
+    bool const nearOne = std::any_of(candidates.begin(), candidates.end(), [&apart](Candidate const& candidate)
+                                     { return candidate.kind == FieldKind::Creature && !apart(candidate); });
+    if (!nearOne && NearMate(mates, x, y, reach))
+        return false;
+    std::erase_if(candidates, apart);
+    return true;
+}
+
+// Whether a member at a party stop walks to its nearest mate: it stands apart from every one present
+inline bool StepsToMate(std::span<Mate const> mates, float x, float y, float reach)
+{
+    return !mates.empty() && !NearMate(mates, x, y, reach);
 }
 }  // namespace QuestFieldExec
 }  // namespace Planner

@@ -385,7 +385,9 @@ bool NewRpgInternal::StartErrand(PlayerbotAI* botAI, ErrandOrder const& order)
     Planner::StockMask unmetKinds = 0;
     if (visit)
     {
+        // The trip's plan funds its needs once, from the bot's gold (PN32): its stops spend what it gives them
         needs = visit->needs;
+        UpkeepNeeds::Fund(needs);
         dueKinds = UpkeepNeeds::PayableKinds(needs, true);
         unmetKinds = UpkeepNeeds::PayableKinds(needs, false);
         if (dueKinds | unmetKinds)
@@ -464,7 +466,9 @@ bool NewRpgInternal::StartErrand(PlayerbotAI* botAI, ErrandOrder const& order)
     UpkeepNeeds::Need const* pet = nullptr;     // a hunter without a pet: the beast to tame (WU21b)
     bool const buysAtVendors = BuysAtVendors(botAI);
     // One profession learn or rank per trip (WR4b); a tool is a stock need, bought by the shop errand (WR5b)
-    UpkeepNeeds::Need const* const profession = ProfessionErrand(needs, buysAtVendors);
+    // A need whose share buys nothing puts no stop on the trip (UpkeepNeeds::StopBuys, PN.34)
+    UpkeepNeeds::Need const* const learnable = ProfessionErrand(needs, buysAtVendors);
+    UpkeepNeeds::Need const* const profession = learnable && UpkeepNeeds::StopBuys(*learnable) ? learnable : nullptr;
     bool const professionDue = profession && UpkeepNeeds::ProfessionErrandDue(*profession);
     // A test bot's profession inputs at its check: the needs, and the kept path's ranks (UpkeepNeeds::ComputeNeeds
     // skips a capped skill's rank that a known path does not buy)
@@ -489,12 +493,12 @@ bool NewRpgInternal::StartErrand(PlayerbotAI* botAI, ErrandOrder const& order)
     for (UpkeepNeeds::Need const& need : needs.needs)
     {
         if (need.kind == UpkeepKind::TrainerSpell)
-            training = &need;
+            training = UpkeepNeeds::StopBuys(need) ? &need : nullptr;
         else if (!riding && buysAtVendors && UpkeepNeeds::RidingErrandDue(need))
             riding = &need;
         else if (!weapon && buysAtVendors && UpkeepNeeds::WeaponErrandDue(need))
             weapon = &need;
-        else if (!pet && buysAtVendors && UpkeepNeeds::PetErrandDue(need))
+        else if (!pet && buysAtVendors && UpkeepNeeds::PetErrandDue(need) && UpkeepNeeds::StopBuys(need))
             pet = &need;
         Planner::StockMask const bit = Planner::StockBit(need.stock);
         if (!need.due || !UpkeepNeeds::StockPayable(need) || (dueInReach & bit))
@@ -862,6 +866,8 @@ bool NewRpgInternal::StartErrand(PlayerbotAI* botAI, ErrandOrder const& order)
     if (auto* errands = std::get_if<NewRpgInfo::Errands>(&botAI->rpgInfo.data))
     {
         errands->needs = visit;
+        if (visit)
+            errands->funds = std::make_shared<UpkeepNeeds::TripFunds>(UpkeepNeeds::PlanFunds(needs));
         // The order's stop stands behind the hand-ins on the way to it (PN5)
         WorldPosition const& first =
             errands->stops[std::min<std::size_t>(plan.BeforeOrdered, errands->stops.size() - 1)].pos;

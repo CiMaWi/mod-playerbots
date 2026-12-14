@@ -232,6 +232,13 @@ std::shared_ptr<UpkeepNeeds::VisitNeeds const> ErrandNeeds(PlayerbotAI* botAI,
                                           fresh.needs = Planner::ComputeErrandNeeds(botAI, fresh.snapshot, *index);
                                       });
 }
+
+void SpendFunded(PlayerbotAI* botAI, UpkeepNeeds::Need const& need, uint64 paid)
+{
+    auto* errands = std::get_if<NewRpgInfo::Errands>(&botAI->rpgInfo.data);
+    if (errands && errands->funds && paid)
+        UpkeepNeeds::SpendFund(*errands->funds, need, paid);
+}
 }  // namespace NewRpgInternal
 
 bool NewRpgErrandsAction::Execute(Event /*event*/)
@@ -382,12 +389,12 @@ bool NewRpgErrandsAction::Execute(Event /*event*/)
         if (shopping)
         {
             ShopAtVendor(botAI, vendor, repaired, stop.mountRank);
-            // NR21: the ordered bag must leave the visit's upkeep reserve, read after the shopping (ErrandNeeds
-            // refreshes on the money the shopping spent)
+            // NR21: the ordered bag must leave the visit's upkeep reserve and what the trip's plan still gives the
+            // later stops (MarketKept, PN32), read after the shopping (ErrandNeeds refreshes on the money it spent)
             std::shared_ptr<Planner::UpkeepIndex const> const index =
                 Planner::UpkeepIndexReady() ? Planner::CurrentUpkeepIndex() : nullptr;
             if (index)
-                BuyOrderedBag(botAI, vendor, ErrandNeeds(botAI, index)->needs.reserve);
+                BuyOrderedBag(botAI, vendor, UpkeepNeeds::MarketKept(ErrandNeeds(botAI, index)->needs));
         }
 
         if (bot->GetMoney() >= MIN_VENDOR_BALANCE)

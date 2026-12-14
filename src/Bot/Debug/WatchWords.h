@@ -9,6 +9,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -47,13 +48,28 @@ struct Row
                 return static_cast<std::uint32_t>(number);
         return 0;
     }
+
+    // The alternative of that word with two decimals (empty: none)
+    std::string Figure(std::string_view word) const
+    {
+        for (auto const& [name, number] : alternatives)
+        {
+            if (name != word)
+                continue;
+            char text[32];
+            std::snprintf(text, sizeof(text), "%.2f", number);
+            return text;
+        }
+        return {};
+    }
 };
 
 struct Names
 {
-    std::string who;    // a creature, object, NPC or player
-    std::string quest;  // the quest's title
-    std::string item;   // the item the creature drops for the quest (empty: to kill), or the item or spell used
+    std::string who;        // a creature, object, NPC or player
+    std::string quest;      // the quest's title
+    std::string item;       // the item the creature drops for the quest (empty: to kill), or the item or spell used
+    std::string members{};  // the others of the bot's group, "A, B and C"
 };
 
 // The words of a `why` slot
@@ -65,7 +81,9 @@ enum class Why : std::uint8_t
     Abort,
     Death,
     Profession,
-    Tie  // a quest route's first stop (planner PN4): NodeRoute::TIE_WORDS, a need tie with its errand kind
+    Tie,    // a quest route's first stop (planner PN4): NodeRoute::TIE_WORDS, a need tie with its errand kind
+    Leave,  // why a member leaves its questing group
+    Share   // why a shared quest is not taken
 };
 
 using Word = std::pair<std::string_view, std::string_view>;
@@ -151,6 +169,19 @@ constexpr Word TIE_WORDS_SAID[] = {{"at_hand", "it is right here"},    {"under_w
                                    {"need_shop", "a shop is there"},   {"yellow", "more quests to hand in"},
                                    {"walk", "it is nearest"},          {"draw", "it felt like it"}};
 
+constexpr Word LEAVE_WORDS[] = {
+    {"rule", "better off alone"}, {"activity", "something else to do"}, {"away", "away too long"}};
+
+// The core's push checks and the quest log's rule (QuestGroupBoard's share rows)
+constexpr Word SHARE_WORDS[] = {{"have", "already has it"},
+                                {"finished", "already done"},
+                                {"level", "wrong level"},
+                                {"prerequisite", "an earlier quest is missing"},
+                                {"cant_take", "cannot take it"},
+                                {"log_full", "the quest log is full"},
+                                {"busy", "busy with another offer"},
+                                {"log_rule", "not worth a place in the log"}};
+
 template <std::size_t N>
 constexpr std::string_view Find(Word const (&words)[N], std::string_view word)
 {
@@ -188,14 +219,19 @@ inline std::string_view WhyWords(Why why, std::string_view reason)
             return Find(PROFESSION_WORDS, reason);
         case Why::Tie:
             return Find(TIE_WORDS_SAID, reason);
+        case Why::Leave:
+            return Find(LEAVE_WORDS, reason);
+        case Why::Share:
+            return Find(SHARE_WORDS, reason);
         default:
             return {};
     }
 }
 
 // One row of the table. choice: the row's choice (a goal's up to its ':'), empty = any; reason: empty = any. Slots
-// of the text: {who}, {quest}, {item}, {why}; {who|word} says the word for an unknown name; {:why} is left out with
-// its ": " for a reason without words. Any other unfilled slot passes on to the next row of the same key
+// of the text: {who}, {quest}, {item}, {why}, {members}, and the row's figures {shared}, {alone}; {who|word} says the
+// word for an unknown name; {:why} is left out with its ": " for a reason without words. Any other unfilled slot passes
+// on to the next row of the same key
 struct Line
 {
     Kind kind;
@@ -295,6 +331,14 @@ constexpr Line TABLE[] = {
     {Kind::Profession, "craft", "", "Crafting: {why}", Why::Profession},
     {Kind::Profession, "learn", "", "Learning {item|a skill}"},
     {Kind::Profession, "rank", "", "Learning {item|a skill}"},
+    // Questing groups (WS.44): a refused ask and a stay say nothing. join: the newcomer's two rates
+    {Kind::QGroup, "join", "", "Grouping with {members|others}: {shared} a minute together, {alone} alone"},
+    {Kind::QGroup, "joined", "", "{who|Someone} joined the group"},
+    {Kind::QGroup, "leave", "", "Leaving the group{:why}", Why::Leave},
+    {Kind::QGroup, "end", "", "The group ended"},
+    {Kind::Share, "given", "", "Sharing \"{quest}\" with the group"},
+    {Kind::Share, "taken", "", "Taking the shared quest \"{quest}\""},
+    {Kind::Share, "refused", "", "Not taking the shared quest \"{quest}\"{:why}", Why::Share},
 };
 
 // The kinds the table holds; any thread (the map threads drop the other rows before they copy one)
@@ -332,10 +376,13 @@ inline std::string Fill(Line const& line, Row const& row, Names const& names)
             slot = slot.substr(0, bar);
         }
 
-        std::string_view value = slot == "who"     ? std::string_view(names.who)
-                                 : slot == "quest" ? std::string_view(names.quest)
-                                 : slot == "item"  ? std::string_view(names.item)
-                                                   : WhyWords(line.why, row.reason);
+        std::string const figure = slot == "shared" || slot == "alone" ? row.Figure(slot) : std::string();
+        std::string_view value = slot == "who"                         ? std::string_view(names.who)
+                                 : slot == "quest"                     ? std::string_view(names.quest)
+                                 : slot == "item"                      ? std::string_view(names.item)
+                                 : slot == "members"                   ? std::string_view(names.members)
+                                 : slot == "shared" || slot == "alone" ? std::string_view(figure)
+                                                                       : WhyWords(line.why, row.reason);
         if (value.empty())
             value = fallback;
         if (value.empty())

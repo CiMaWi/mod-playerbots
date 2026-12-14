@@ -45,6 +45,7 @@
 #include "MapMgr.h"
 #include "MaterialRules.h"
 #include "MotionMaster.h"
+#include "NewRpgInfo.h"
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
 #include "PerfMonitor.h"
@@ -954,6 +955,9 @@ UpkeepNeeds::NeedList ComputeErrandNeeds(PlayerbotAI* botAI, Snapshot const& sna
 {
     auto const started = std::chrono::steady_clock::now();
     UpkeepNeeds::NeedList list = UpkeepNeeds::ComputeNeeds(snapshot, index, BotNeedRates(botAI, snapshot));
+    // On an errand trip each need spends what is left of the trip's plan (PN32); before and after it, plain Fund
+    if (auto const* errands = std::get_if<NewRpgInfo::Errands>(&botAI->rpgInfo.data); errands && errands->funds)
+        UpkeepNeeds::ApplyTripFunds(list, *errands->funds);
     auto const us =
         std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - started).count();
     if (PerformanceData* row = sPerfMonitor.acquire(PERF_MON_TOTAL, "errand needs computed"))

@@ -10,6 +10,7 @@
 #include <ctime>
 #include <string>
 #include <unordered_map>
+#include <vector>
 
 #include "AttackAction.h"
 #include "Duration.h"
@@ -175,6 +176,8 @@ protected:
     // need's entries) and the need it picks, which becomes the executor's quest and objective
     bool DoOrder(NewRpgInfo::DoQuest& data);
     bool LookOrder(NewRpgInfo::DoQuest& data);
+    // Groups-guilds WS16d-3 (WS.42): at a party stop, a member apart from every present mate walks to the nearest
+    bool StepToMate(NewRpgInfo::DoQuest& data);
     bool PickNeed(NewRpgInfo::DoQuest& data, uint32 need);
     // Questing-3 QT32 (QT.20): an arrived order's walk into the trigger of an open explore need (QuestFieldExec::
     // PickTrigger; look: the look is due, so a need is picked anew), and the close of the worked one whose trigger
@@ -192,6 +195,10 @@ public:
 
 private:
     std::unordered_map<uint64, std::time_t> leftRows;
+    // Groups and guilds WS16d-2: the last look of the camp trigger (getMSTime, 0: none), one a look at most
+    uint32 campLookMs = 0;
+    // Groups-guilds WS16d-3: a party stop's mates while a look's picks are sought (LookOrder; empty: no such rule)
+    std::vector<Planner::PartyMate> partyMates;
     // Awareness AS.65: the order whose blocked target walks are counted (its start), and how many passed over
     uint32 blockedOrderAt = 0;
     uint8 blockedPasses = 0;
