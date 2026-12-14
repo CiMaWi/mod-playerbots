@@ -342,35 +342,26 @@ void CheckErrandStart()
     Check(!Upkeep::ErrandMayStart(32, false, false), "a status out of range is never ended");
 }
 
-// NR3 (NR.4): the hand-over of recover to the sick gate. Open only when sick, the bot restored (the rule recover waits
-// for, AwarenessRules::Restored) and on a clear point, with or without a repair due (NE11 needed one); which goal then
-// is the goal model's gate. Every other case rests as before, and the rest ends with the sickness (RestEnds), so the
-// wait has its exit
+// NR3 (NR.4): the hand-over of recover to the sick gate. Open only when sick, the recovery over (AS15: rested to
+// full, the net or a fight, AwarenessRules::RecoveryOver) and on a clear point, with or without a repair due (NE11
+// needed one); which goal then is the goal model's gate. Every other case rests as before, and the rest ends with the
+// sickness (RestEnds), so the wait has its exit
 void CheckSickErrandOpen()
 {
     AwarenessRules::RecoverFacts facts;
     facts.sick = true;
-    facts.healthPct = 100;
-    facts.powerPct = 100;
-    facts.usesMana = true;
-    facts.own.clear = true;
-    auto const open = [](AwarenessRules::RecoverFacts const& f, bool /*repairDue*/)
-    { return Upkeep::SickErrandOpen(f.sick, AwarenessRules::Restored(f), f.own.clear); };
-    Check(open(facts, true) && open(facts, false),
-          "sick, restored on a clear point: the hand-over opens, a repair due or not (mutant: only with a repair)");
+    facts.resting = false;
+    auto const open = [](AwarenessRules::RecoverFacts const& f, bool clear)
+    { return Upkeep::SickErrandOpen(f.sick, AwarenessRules::RecoveryOver(f), clear); };
+    Check(open(facts, true), "sick, the recovery over, on a clear point: the hand-over opens");
     AwarenessRules::RecoverFacts well = facts;
     well.sick = false;
     Check(!open(well, true), "a bot that is not sick is not this rule's (the errand rules of a healthy bot)");
-    AwarenessRules::RecoverFacts unclear = facts;
-    unclear.own.clear = false;
-    Check(!open(unclear, true) && AwarenessRules::RecoverStep(unclear) == AwarenessRules::RecoverAct::Move,
-          "on a place someone reaches recover moves the bot first; the errand waits");
+    Check(!open(facts, false), "on a place someone reaches the errand waits (the layer's stay keeps creatures off)");
     AwarenessRules::RecoverFacts low = facts;
-    low.healthPct = AwarenessRules::RECOVER_HEALTH_PCT - 1;
-    Check(!open(low, true), "health at 79 %: not restored, the bot rests");
-    AwarenessRules::RecoverFacts dry = facts;
-    dry.powerPct = AwarenessRules::RECOVER_POWER_PCT - 1;
-    Check(!open(dry, true), "a mana user at 79 % mana: not restored, the bot rests");
+    low.resting = true;
+    Check(!open(low, true) && AwarenessRules::Recovering(low) && !AwarenessRules::KeepsOnFoot(low),
+          "the recovery still runs: not over, the bot rests (a sick bot is not kept on foot)");
     // Nothing due: the hand-over opens, the goal model's sick gate finds no option and the bot rests (forced), as
     // GoalModelHarness's "a sick bot with nothing due rests" proves
     Check(!Upkeep::ErrandMayStart(7, true, open(low, true)) && Upkeep::RestEnds(true, false) &&

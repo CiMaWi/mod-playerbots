@@ -913,8 +913,8 @@ public:
     bool IsActive() override;
 };
 
-// AW9: a risen bot recovers before it takes up its work (awareness INTERFACE.md §3.6): sick, or within the bound of
-// its rise and not restored. Constant time: the store's rise, health, power, the sickness aura; it judges nothing
+// AW9, AS15: a bot recovers before it takes up its work (awareness INTERFACE.md §3.6, §19.5): sick, or its recovery
+// after a rise or a flight's end runs. Constant time: the store's recovery, the sickness aura; it judges nothing
 class RecoveringTrigger : public Trigger
 {
 public:

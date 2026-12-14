@@ -21,6 +21,7 @@
 #include "BroadcastHelper.h"
 #include "ChatHelper.h"
 #include "ClassQuestRules.h"
+#include "CombatTarget.h"
 #include "Creature.h"
 #include "G3D/Vector2.h"
 #include "GameObject.h"
@@ -586,11 +587,18 @@ bool NewRpgDoQuestAction::DoOrder(NewRpgInfo::DoQuest& data)
     // target never reaches the engage while the danger lasts; ASL1). AwarenessRules::DangerEndsOrder is the rule
     if (!bot->IsInCombat())
     {
+        // Awareness AS18c (AS.33, AS.55): the walk found no way round a creature (Steering::TakeBlocked): with no trip
+        // under it the order ends `danger`, awareness's `way_blocked` (a trip takes it as a stretch it gave up)
+        bool const blocked = !botAI->GetTravel().Trip() && Steering::TakeBlocked(botAI);
+        if (blocked)
+            Awareness::RaiseOrderDanger(botAI, AwarenessRules::DangerCause::WayBlocked, run.startedAt);
         Awareness::AfterFlight const after = Awareness::ReadAfterFlight(botAI);
-        if (AwarenessRules::DangerEndsOrder(after.danger, GetMSTimeDiffToNow(after.dangerMs),
-                                            GetMSTimeDiffToNow(run.startedAt), false))
+        if (blocked || AwarenessRules::DangerEndsOrder(after.danger, GetMSTimeDiffToNow(after.dangerMs),
+                                                       GetMSTimeDiffToNow(run.startedAt), false))
         {
             Planner::QuestOrderEnd const end = Planner::QuestOrderEnd::Danger;
+            // Awareness AS33: the event this order ends on ends no other (AwarenessRules::SpendOrderDanger)
+            Awareness::SpendOrderDanger(botAI);
             NewRpgHelpers::StandFromOrderWait(botAI, Planner::QuestOrderEndName(end));
             ClearTarget(data);
             RpgStatus::End(botAI, Planner::QuestFieldExec::OutcomeOf(end), {.word = Planner::QuestOrderEndName(end)});
@@ -658,7 +666,10 @@ bool NewRpgDoQuestAction::DoOrder(NewRpgInfo::DoQuest& data)
         // Awareness AS13 (AS.37): a quiet that ended with every candidate left (QuietEnd's danger) is awareness's
         // `no_target`, raised for this order (one event and one `Retreat danger` row per order); the order ends on it
         if (end == Planner::QuestOrderEnd::Danger)
+        {
             Awareness::RaiseOrderDanger(botAI, AwarenessRules::DangerCause::NoTarget, run.startedAt);
+            Awareness::SpendOrderDanger(botAI);
+        }
         NewRpgHelpers::StandFromOrderWait(botAI, Planner::QuestOrderEndName(end));
         ClearTarget(data);
         RpgStatus::End(botAI, Planner::QuestFieldExec::OutcomeOf(end), {.word = Planner::QuestOrderEndName(end)});
@@ -688,6 +699,11 @@ bool NewRpgDoQuestAction::DoOrder(NewRpgInfo::DoQuest& data)
             return true;
         }
     }
+    // Awareness AW54d (DP.23): a look that left a creature and holds none waits aside or ends the order (awareness's
+    // NewRpgQuestWait.cpp); else nothing was left. AS33 (AS32 fault 1b): asked before the trigger's walk, since an
+    // open wait holds every step to the aim, a trigger's too; a node whose look left a creature is not reported empty
+    if (WaitAside(data))
+        return true;
     // Questing-3 QT32 (QT.20): none in sight, the trigger of an open explore need is walked into before the node is
     // reported empty
     if (WorkTrigger(data, look))
@@ -697,10 +713,6 @@ bool NewRpgDoQuestAction::DoOrder(NewRpgInfo::DoQuest& data)
     }
     if (look)
         NoteEmptyLook(botAI, bot, data, yards);
-    // Awareness AW54d (DP.23): a look that left a creature and holds none waits aside or ends the order (awareness's
-    // NewRpgQuestWait.cpp); else nothing was left
-    if (WaitAside(data))
-        return true;
     // None in sight: to the aim (travel's walk), arrived or not (QS25a); only there the bot sits out the wait (QS7a;
     // the user, 2026-11-28). A node seen empty asks the planner at once (QT30); the order's dry end gives the choice
     // back to it where no plan answered or the wait it paid for brought nothing
@@ -1034,7 +1046,8 @@ bool NewRpgDoQuestAction::WalkOn(NewRpgInfo::DoQuest& data, WorldPosition const 
     data.lastWalk = getMSTime();
     // GoTo's own watch does not count a pause (its local piece's gap) and is longer than the executor's, which gives a
     // stalled walk up first
-    if (Planner::QuestExec::WalkStalled(data.walkNearest, data.walkBest, data.walkStalledMs, first, sinceLast, yards))
+    if (Planner::QuestExec::WalkStalled(data.walkNearest, data.walkBest, data.walkStalledMs, first, sinceLast, yards,
+                                        Steering::Walks(botAI)))
     {
         Trace(bot, "walk_stall", kind, yards, questId, where);
         if (toTarget)
@@ -1300,7 +1313,9 @@ void NewRpgDoQuestAction::LeavePlace(NewRpgInfo::DoQuest& data)
 // the gather status's (professions WR20c)
 Unit* NewRpgAttackQuestTargetAction::GetTarget()
 {
-    ObjectGuid const target = SoughtTarget::Held(botAI->rpgInfo);
+    // Awareness AS18c: the creature the walk attacks (Steering::AttackOnWay), named while the walk's call runs
+    ObjectGuid const walk(Steering::AttackOnWay(botAI));
+    ObjectGuid const target = !walk.IsEmpty() ? walk : SoughtTarget::Held(botAI->rpgInfo);
     if (!target.IsAnyTypeCreature())
         return nullptr;
 
@@ -1317,6 +1332,33 @@ bool NewRpgAttackQuestTargetAction::Execute(Event /*event*/)
 
     if (bot->IsFriendlyTo(target) || !bot->IsValidAttackTarget(target))
         return false;
+
+    // Awareness AS18c: the attack door's first test that refuses the target (the same order as Attack); empty: none
+    auto const refusal = [this, target]() -> char const*
+    {
+        CombatTarget::Cause const cause = CombatTarget::InvalidCause(botAI, target);
+        if (bot->HasUnitState(UNIT_STATE_IN_FLIGHT))
+            return "flight";
+        if (cause)
+            return cause.Word();
+        if (!bot->IsWithinLOSInMap(target))
+            return "sight";
+        if (botAI->IsInVehicle() && !botAI->IsInVehicle(false, false, true))
+            return "vehicle";
+        if (AlreadyAttacking(target, AI_VALUE(Unit*, "current target"), ShouldMelee(target)))
+            return "already";
+        return "";
+    };
+    // The walk's attack (fix round) asks the door first: one it refuses (no line of sight over a rise, a target the
+    // engine dropped) leaves the walk as it was, with no selection, halt or dismount (a halt at every look stopped the
+    // walk until its trip gave the leg up, `no_walk`); the walk asks again at its next look
+    if (Steering::AttackOnWay(botAI))
+        if (char const* why = refusal(); *why)
+        {
+            LOG_DEBUG("playerbots", "[New RPG] {} attack quest target {} ({}): refused {}", bot->GetName(),
+                      target->GetName(), target->GetGUID().ToString(), why);
+            return false;
+        }
 
     bot->SetSelection(target->GetGUID());
     context->GetValue<Unit*>("current target")->Set(target);
@@ -1341,8 +1383,13 @@ bool NewRpgAttackQuestTargetAction::Execute(Event /*event*/)
     }
 
     bool result = Attack(target);
-    LOG_DEBUG("playerbots", "[New RPG] {} attack quest target {} ({}): {}", bot->GetName(), target->GetName(),
-              target->GetGUID().ToString(), result ? "engaged" : "refused");
+    // Awareness AS18c: a refused attack names the door's first test that refused it
+    char const* why = "";
+    if (!result)
+        if (why = refusal(); !*why)
+            why = "other";
+    LOG_DEBUG("playerbots", "[New RPG] {} attack quest target {} ({}): {}{}{}", bot->GetName(), target->GetName(),
+              target->GetGUID().ToString(), result ? "engaged" : "refused", result ? "" : " ", why);
     return result;
 }
 

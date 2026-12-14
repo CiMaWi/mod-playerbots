@@ -1044,10 +1044,11 @@ constexpr std::uint32_t WALK_GAP_MS = 5000;
 constexpr std::uint32_t WALK_STALL_MS = 30000;
 constexpr float WALK_MOVE_YARDS = 5.0f;
 
+// A tick while the steering layer goes round a creature for the walk (`steered`, AS18b) is such a pause
 inline bool WalkStalled(std::array<float, 3>& anchor, std::uint32_t& stalledMs, bool first, std::uint32_t sinceLastMs,
-                        std::array<float, 3> const& at)
+                        std::array<float, 3> const& at, bool steered = false)
 {
-    if (first || sinceLastMs > WALK_GAP_MS)
+    if (first || steered || sinceLastMs > WALK_GAP_MS)
     {
         anchor = at;
         return stalledMs >= WALK_STALL_MS;

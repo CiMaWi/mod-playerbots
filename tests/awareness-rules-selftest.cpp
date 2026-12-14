@@ -42,6 +42,7 @@
 #include "DeathRowRules.h"
 #include "FlightGateRules.h"
 #include "RouteRules.h"
+#include "UpkeepRules.h"
 
 namespace
 {
@@ -2956,11 +2957,83 @@ void TestDeadFixed()
     facts.best.answer.weight = CreatureStrength(Rank::Elite, 0);
     facts.own = facts.best.answer;
     Check(Is(facts, DeadAct::Wait, DeadReason::GraveDanger), "dead 8 closed: an elite of its level: the wait");
+    // AS.64: the danger wait lasts GRAVE_DANGER_WAIT_SECONDS on its clock; then the body where the bot outlives its
+    // rise (below W x sqrt(0.5), 1.41 at the start worth), at a first death in a row, else the healer
+    facts.unclearSeconds = GRAVE_DANGER_WAIT_SECONDS - 1;
+    Check(Is(facts, DeadAct::Wait, DeadReason::GraveDanger), "dead 8 closed (AS.64): an elite: the wait before 60 s");
+    facts.unclearSeconds = GRAVE_DANGER_WAIT_SECONDS;
+    Check(Is(facts, DeadAct::WalkGrave, DeadReason::GraveDanger),
+          "dead 8 closed (AS.64): an elite of its level (2.0 against 1.41): the healer at 60 s, named grave_danger");
+    Check(ChoosesHealer(NextOfDead(facts)), "dead 8 closed (AS.64): that step chooses the healer, kept for the death");
     facts.graveWithoutHealer = true;
     Check(Is(facts, DeadAct::Wait, DeadReason::NoHealer), "dead 8 closed: both closures wait no_healer");
     facts.graveWithoutHealer = false;
     facts.ownedByPlayer = true;
     Check(Is(facts, DeadAct::Wait, DeadReason::NoClearPoint), "dead 8 closed: a player's bot keeps waiting");
+    facts.ownedByPlayer = false;
+    facts.best.answer.weight = CreatureStrength(Rank::Normal, 0);
+    facts.own = facts.best.answer;
+    Check(!TakeableAtRise(facts.best.answer, WORTH_START) && SurvivesAtRise(facts.best.answer, WORTH_START) &&
+              !SurvivesAtRise(facts.best.answer, WORTH_FLOOR),
+          "dead 8 closed (AS.64): one ordinary creature of its level: beyond the rise's line, within its survival");
+    Check(Is(facts, DeadAct::Rise, DeadReason::GraveDanger),
+          "dead 8 closed (AS.64): one ordinary creature of its level: the body at 60 s, at the point");
+    facts.atBest = false;
+    Check(Is(facts, DeadAct::WalkPoint, DeadReason::GraveDanger),
+          "dead 8 closed (AS.64): off the point the walk to it, named grave_danger");
+    facts.atBest = true;
+    facts.unclearSeconds = GRAVE_DANGER_WAIT_SECONDS - 1;
+    Check(Is(facts, DeadAct::Wait, DeadReason::GraveDanger), "dead 8 closed (AS.64): the same before 60 s: the wait");
+    facts.unclearSeconds = GRAVE_DANGER_WAIT_SECONDS;
+    facts.leaderDown = true;
+    Check(Is(facts, DeadAct::Wait, DeadReason::LeaderDown),
+          "dead 8 closed (AS.64): the body's rise waits a dead leader");
+    facts.leaderDown = false;
+    facts.deathsInRow = ROW_DEADLY_AT;
+    Check(Is(facts, DeadAct::WalkGrave, DeadReason::GraveDanger),
+          "dead 8 closed (AS.64): the same at the second death in a row: the healer");
+    facts.deathsInRow = 1;
+    facts.best.answer.inView = false;
+    Check(Is(facts, DeadAct::WalkGrave, DeadReason::GraveDanger),
+          "dead 8 closed (AS.64): a point out of view is not chosen: the healer");
+    facts.best.answer.inView = true;
+    facts.best.found = false;
+    Check(Is(facts, DeadAct::WalkGrave, DeadReason::GraveDanger), "dead 8 closed (AS.64): no point found: the healer");
+    facts.best.found = true;
+    // The healer chosen there is kept: beyond GHOST_LOOK_YARDS (where line 6 walks to the corpse) and before the
+    // danger wait's clock (a new look's clock), with an enemy player's hold, with a rise in reach
+    facts.dangerHealer = true;
+    facts.healerChosen = true;
+    facts.atBest = false;
+    facts.corpseYards = GHOST_LOOK_YARDS + 40.0f;
+    facts.unclearSeconds = 0;
+    Check(Is(facts, DeadAct::WalkGrave, DeadReason::GraveDanger),
+          "dead 3 closed (AS.64): the healer taken at the danger wait's end is kept beyond 60 yd, not WalkCorpse");
+    facts.dangerHealer = false;
+    Check(Is(facts, DeadAct::WalkCorpse, DeadReason::None),
+          "dead 6 (AS.64): without it the closed way's ghost walks to the corpse there, as built");
+    facts.dangerHealer = true;
+    facts.corpseYards = 1.0f;
+    facts.atBest = true;
+    facts.best.clear = true;
+    facts.best.answer = PointAnswer{};
+    facts.best.answer.inView = true;
+    Check(Is(facts, DeadAct::WalkGrave, DeadReason::GraveDanger),
+          "dead 3 closed (AS.64): the healer kept is kept with a clear point at the corpse");
+    facts.atGravePoint = true;
+    facts.healerInRange = true;
+    Check(Is(facts, DeadAct::HealerRevive, DeadReason::GraveDanger), "dead 3 closed (AS.64): the healer's revive");
+    // AS.60's first bullet: a gap that opens during the danger wait is taken at the body
+    facts = none;
+    facts.graveGround = Ground::Deadly;
+    facts.unclearSeconds = 45;
+    facts.best.clear = true;
+    facts.best.answer = PointAnswer{};
+    facts.best.answer.inView = true;
+    facts.own = facts.best.answer;
+    facts.own.clear = false;
+    Check(Is(facts, DeadAct::Rise, DeadReason::Clear),
+          "dead 7 closed (AS.60): the kept point turns clear at 45 s: the ghost rises there, clear");
     facts = none;
     facts.unclearSeconds = UNCLEAR_WAIT_SECONDS;
     facts.graveGround = Ground::Passable;
@@ -3140,7 +3213,8 @@ DeadFacts RandomDeadFacts(Generator& generator)
     facts.own = RandomAnswer(generator);
     facts.best = RandomBest(generator);
     facts.atBest = generator.Next() % 2;
-    facts.unclearSeconds = generator.Next() % 2 ? 0 : generator.Next() % (2 * UNCLEAR_WAIT_SECONDS);
+    // AS.64: the clock reaches past the danger wait's end
+    facts.unclearSeconds = generator.Next() % 2 ? 0 : generator.Next() % (2 * GRAVE_DANGER_WAIT_SECONDS);
     facts.corpseWalkFailed = generator.Next() % 8 == 0;
     facts.healerChosen = generator.Next() % 4 == 0;
     facts.graveKnown = generator.Next() % 8 != 0;
@@ -3155,6 +3229,23 @@ DeadFacts RandomDeadFacts(Generator& generator)
     facts.corpseGround = static_cast<Ground>(generator.Next() % 3);
     facts.graveGround = static_cast<Ground>(generator.Next() % 3);
     return facts;
+}
+
+// AS.64: the danger wait's end chooses the body (SurvivesAtRise at the best point, a first death in a row)
+bool BodyChosen(DeadFacts const& facts)
+{
+    return facts.deathsInRow < ROW_DEADLY_AT && facts.best.found && SurvivesAtRise(facts.best.answer, facts.worth);
+}
+
+// AS.64: the healer's step at the danger wait's end, or the one kept after it: a step of the healer's way with the
+// cause grave_danger, where the healer was chosen there or the danger wait is over on the danger closure alone and
+// the body is not chosen
+bool DangerHealerStep(DeadFacts const& facts, DeadStep const& step)
+{
+    bool const dangerClosed = facts.graveGround == Ground::Deadly && facts.corpseHere;
+    bool const chosenNow = !(facts.graveWithoutHealer && facts.corpseHere) &&
+                           facts.unclearSeconds >= GRAVE_DANGER_WAIT_SECONDS && !BodyChosen(facts);
+    return dangerClosed && (facts.dangerHealer || chosenNow) && step == HealerWayStep(facts, DeadReason::GraveDanger);
 }
 
 // AW38a: the healer's way is closed for this death (either closure: no healer at the grave, or its deadly ground)
@@ -3267,6 +3358,7 @@ void TowardRise(DeadFacts& facts, Generator& generator)
         facts.deathsInRow = 1 + generator.Next() % (ROW_HEALER_AT + 2);
         facts.healerChosen = generator.Next() % 2;
     }
+    facts.dangerHealer = false;  // AS.64: a death that took the healer at the danger wait's end does not rise
 }
 
 // The same answer with one more unit reaching it (§3.2's invariants: it reaches, so its over is at most the margin;
@@ -3283,6 +3375,20 @@ PointAnswer OneMoreReaching(PointAnswer answer, Generator& generator)
     answer.clearance = std::min(answer.clearance, generator.Range(-30.0f, POINT_MARGIN_YARDS));
     answer.inView = answer.inView && generator.Next() % 3 != 0;
     return answer;
+}
+
+// AS.64: a best point that one creature reaches, in view (levels -5 to +4, one in four of a higher rank), where the
+// danger wait's end decides between the body and the healer either way; on the danger closure past that wait
+void BesideOneAtDangerEnd(DeadFacts& facts, Generator& generator)
+{
+    facts.graveGround = Ground::Deadly;
+    facts.graveWithoutHealer = false;
+    facts.unclearSeconds = GRAVE_DANGER_WAIT_SECONDS + generator.Next() % 60;
+    PointAnswer one;
+    one.inView = true;
+    facts.best.answer = OneMoreReaching(one, generator);
+    facts.best.answer.inView = true;
+    facts.best.clear = false;
 }
 
 void TestDeadGenerated()
@@ -3322,6 +3428,7 @@ void TestDeadGenerated()
         std::uint32_t const accept = hard || generator.Next() % 3 == 0 ? 0 : 1 + generator.Next() % 4;  // 0: refuses
         std::uint32_t const start = generator.Next() % (GHOST_BOUND_SECONDS + 50);
         bool chosen = false;
+        bool dangerChosen = false;  // AS.64: the healer chosen at the danger wait's end (the memo's cause)
         bool withoutHealer = generator.Next() % 8 == 0;
         bool teleported = false;
         bool boundTaken = false;
@@ -3345,6 +3452,7 @@ void TestDeadGenerated()
             PastLineOne(facts);
             facts.ghostSeconds = seconds;
             facts.healerChosen = chosen;
+            facts.dangerHealer = dangerChosen;
             facts.corpseGround = facts.corpseHere ? corpseGround : Ground::Quiet;
             facts.graveGround = graveGround;
             // AW50: the clock does not go back
@@ -3371,6 +3479,8 @@ void TestDeadGenerated()
             bool const noWay = seconds < GHOST_BOUND_SECONDS && (boundTaken || NoWayLeft(facts));
             noWayRuns += noWay && !boundTaken;
             boundTaken = boundTaken || step.reason == DeadReason::NoWay || NoWayLeft(facts);
+            if (!chosen && ChoosesHealer(step) && !boundTaken)
+                dangerChosen = step.reason == DeadReason::GraveDanger;
             chosen = chosen || (ChoosesHealer(step) && !boundTaken);
             teleported = teleported || step.act == DeadAct::TeleportGrave;
             ended = Revives(step.act) || (step.act == DeadAct::Rise && accept && generator.Next() % accept == 0);
@@ -3436,10 +3546,13 @@ void TestDeadGenerated()
     int rises = 0;
     int closedRises = 0;
     int holdsRises = 0;
+    int dangerRises = 0;
     for (int i = 0; i < INVARIANT_CASES; ++i)
     {
         DeadFacts facts = RandomDeadFacts(generator);
         TowardRise(facts, generator);
+        if (generator.Next() % 4 == 0)
+            BesideOneAtDangerEnd(facts, generator);  // AS.64: rises at the body to judge
         DeadStep const step = NextOfDead(facts);
         if (step.act != DeadAct::Rise)
             continue;
@@ -3462,6 +3575,15 @@ void TestDeadGenerated()
                      RisesAt(facts.best.answer, true, facts.worth);
             ++holdsRises;
         }
+        else if (step.reason == DeadReason::GraveDanger)
+        {
+            // AS.64 (P5 restated): only on the danger closure alone, past the danger wait, at the point, at a first
+            // death in a row, where the bot outlives its rise
+            reason = closed && facts.graveGround == Ground::Deadly && !facts.graveWithoutHealer &&
+                     !facts.ownedByPlayer && facts.unclearSeconds >= GRAVE_DANGER_WAIT_SECONDS && facts.atBest &&
+                     BodyChosen(facts);
+            ++dangerRises;
+        }
         else if (step.reason == DeadReason::Leader)
             reason = facts.atLeader;
         bool const deadlyRow =
@@ -3477,6 +3599,8 @@ void TestDeadGenerated()
     Check(rises > INVARIANT_CASES / 100, "P5: the generated facts give rises to judge");
     Check(closedRises > INVARIANT_CASES / 1000, "P5: rises of a closed healer's way to judge");
     Check(holdsRises > 0, "P5: rises where the bot holds on a closed way to judge");
+    std::printf("AS.64 reading: P5 judged %d rises at the body at the danger wait's end\n", dangerRises);
+    Check(dangerRises > 0, "P5 (AS.64): rises at the body at the danger wait's end to judge");
     ReportDead("P5 rise-allowed", INVARIANT_CASES, counterexamples, SEED);
 
     // P6 Facts only: the same facts give the same step; at the same unclear clock (AW50: no precondition on the best,
@@ -3524,6 +3648,10 @@ void TestDeadGenerated()
         ++closures[closure];
         facts.graveWithoutHealer = closure != 1;
         facts.graveGround = closure != 0 ? Ground::Deadly : static_cast<Ground>(generator.Next() % 2);
+        facts.dangerHealer = false;  // AS.64: the healer kept from the danger wait's end is P24's
+        // AS.64 (P10 restated): on the danger closure alone past the danger wait the body or the healer (P23), so the
+        // row decides there and the closed way's wait is over
+        bool const pastDangerWait = closure == 1 && facts.unclearSeconds >= GRAVE_DANGER_WAIT_SECONDS;
         DeadStep const step = NextOfDead(facts);
         // AW50 (P10 restated): where no way is left the bound's steps (P18)
         if (NoWayLeft(facts))
@@ -3536,20 +3664,21 @@ void TestDeadGenerated()
         bool const graveWait = step == DeadStep{DeadAct::WaitGrave, DeadReason::NoHealer} && WalkFailed(facts) &&
                                facts.playerHold != PlayerHold::Healer && facts.graveWithoutHealer &&
                                (facts.reclaimHere || facts.ownedByPlayer);
-        counterexamples += (HealerWay(step.act) || Revives(step.act)) && !graveWait;
+        counterexamples += (HealerWay(step.act) || Revives(step.act)) && !graveWait &&
+                           !(pastDangerWait && DangerHealerStep(facts, step));
         counterexamples += closure == 1 && WalkFailed(facts) && facts.playerHold != PlayerHold::Healer &&
                            !(step == DeadStep{DeadAct::Wait, DeadReason::NoPath});
         DeadFacts other = facts;
         other.healerChosen = !facts.healerChosen;
         other.deathsInRow = 1 + generator.Next() % (ROW_HEALER_AT + 3);
         other.corpseGround = static_cast<Ground>(generator.Next() % 3);
-        counterexamples += !(NextOfDead(other) == step);
+        counterexamples += !pastDangerWait && !(NextOfDead(other) == step);
         DeadReason const waitWord = facts.graveWithoutHealer ? DeadReason::NoHealer : DeadReason::GraveDanger;
         DeadReason const otherWord = facts.graveWithoutHealer ? DeadReason::GraveDanger : DeadReason::NoHealer;
         bool const closedWait = step == DeadStep{DeadAct::Wait, waitWord};
         counterexamples += step == DeadStep{DeadAct::Wait, otherWord};
         closedWaits += closedWait;
-        if (facts.playerHold == PlayerHold::Healer || WalkFailed(facts))
+        if (facts.playerHold == PlayerHold::Healer || WalkFailed(facts) || pastDangerWait)
         {
             counterexamples += closedWait;
             continue;
@@ -3714,6 +3843,7 @@ void TestDeadGenerated()
     // deadly ground gives no WalkGrave, TeleportGrave, HealerRevive or ReviveGrave, and no WaitGrave but AW30b's
     // (no_healer, for a corpse walk that could not start where the grave had no healer)
     counterexamples = 0;
+    int dangerSteps = 0;
     for (int i = 0; i < INVARIANT_CASES; ++i)
     {
         DeadFacts facts = RandomDeadFacts(generator);
@@ -3723,6 +3853,7 @@ void TestDeadGenerated()
         facts.ghostSeconds %= GHOST_BOUND_SECONDS;
         facts.corpseHere = true;
         facts.graveGround = Ground::Deadly;
+        facts.dangerHealer = facts.healerChosen && generator.Next() % 2;  // AS.64: the healer kept from that end
         DeadStep const step = NextOfDead(facts);
         // AW50 (P13 restated, Addendum 3): AW30b's wait only within the reclaim's reach, but a player's bot's
         bool const aw30b = step == DeadStep{DeadAct::WaitGrave, DeadReason::NoHealer} && facts.graveWithoutHealer &&
@@ -3730,10 +3861,17 @@ void TestDeadGenerated()
         // AW50 (P13 restated): no way left takes the bound's steps, to the bound's grave the caller chooses
         if (NoWayLeft(facts))
             continue;
-        counterexamples += step.act == DeadAct::WalkGrave || step.act == DeadAct::TeleportGrave ||
-                           step.act == DeadAct::HealerRevive || step.act == DeadAct::ReviveGrave ||
-                           (step.act == DeadAct::WaitGrave && !aw30b);
+        // AS.64 (P13 restated): a healer's step into deadly ground only with grave_danger, where the healer was taken
+        // at the danger wait's end or that wait is over and the body is not chosen
+        bool const danger = DangerHealerStep(facts, step);
+        dangerSteps += danger;
+        counterexamples += (step.act == DeadAct::WalkGrave || step.act == DeadAct::TeleportGrave ||
+                            step.act == DeadAct::HealerRevive || step.act == DeadAct::ReviveGrave ||
+                            (step.act == DeadAct::WaitGrave && !aw30b)) &&
+                           !danger;
     }
+    std::printf("AS.64 reading: P13 %d healer's steps of the danger wait's end\n", dangerSteps);
+    Check(dangerSteps > INVARIANT_CASES / 100, "P13 (AS.64): healer's steps of the danger wait's end to judge");
     ReportDead("P13 no-rise-into-deadly-ground", INVARIANT_CASES, counterexamples, SEED);
 
     // P14 The rule is total over the grounds (AW38a): P1 (the bound is total) and P3 (the wait ends) for each of the
@@ -3818,6 +3956,73 @@ void TestDeadGenerated()
     std::printf("AW38a reading: P16 a worse corpse ground chose the healer in %d cases\n", chosenByGround);
     Check(chosenByGround > INVARIANT_CASES / 100, "P16: the generated facts give steps the corpse's ground changes");
     ReportDead("P16 corpse-ground-only-healer", INVARIANT_CASES, counterexamples, SEED);
+
+    // AS.64. P23 The danger wait ends: past lines 1 to 7 on a way the grave's deadly ground alone closed (the corpse
+    // here, not a player's bot, no hold, no failed walk, no winnerRises, the look around made, within
+    // GHOST_LOOK_YARDS), no Wait (grave_danger) at or after GRAVE_DANGER_WAIT_SECONDS on its clock. The choice is
+    // total: the body (Rise at the point, else the walk to it, grave_danger) exactly when its test holds
+    // (BodyChosen), else the healer's step named grave_danger
+    counterexamples = 0;
+    int bodies = 0;
+    int healers = 0;
+    for (int i = 0; i < INVARIANT_CASES; ++i)
+    {
+        DeadFacts facts = RandomDeadFacts(generator);
+        PastLineOne(facts);
+        facts.ghostSeconds %= GHOST_BOUND_SECONDS;
+        facts.corpseHere = true;
+        facts.corpseYards = generator.Range(0.0f, GHOST_LOOK_YARDS);
+        facts.graveGround = Ground::Deadly;
+        facts.graveWithoutHealer = false;
+        facts.ownedByPlayer = false;
+        facts.playerHold = PlayerHold::None;
+        facts.leaderAtCorpse = false;
+        facts.leaderDown = false;  // its wait is a named case's (dead 8 closed)
+        facts.corpseWalkFailed = false;
+        facts.boundTaken = false;
+        facts.winnerRises = false;
+        facts.dangerHealer = false;
+        facts.lookedAround = true;
+        if (facts.atBest)
+            facts.reclaimHere = true;
+        facts.unclearSeconds = GRAVE_DANGER_WAIT_SECONDS + (generator.Next() % 4 == 0 ? 0 : generator.Next() % 600);
+        if (generator.Next() % 2)
+            BesideOneAtDangerEnd(facts, generator);
+        DeadStep const step = NextOfDead(facts);
+        // Lines 7 and the wait's own line 8 come first (a clear point, a rise within the rise's line)
+        if (step.reason == DeadReason::Clear || step.reason == DeadReason::ReachedHolds)
+            continue;
+        counterexamples += step == DeadStep{DeadAct::Wait, DeadReason::GraveDanger};
+        bool const atPoint = facts.atBest && facts.best.found;
+        DeadStep const body = DeadStep{atPoint ? DeadAct::Rise : DeadAct::WalkPoint, DeadReason::GraveDanger};
+        bool const isBody = step == body;
+        bool const isHealer = step == HealerWayStep(facts, DeadReason::GraveDanger);
+        counterexamples += BodyChosen(facts) ? !isBody : !isHealer;
+        bodies += isBody;
+        healers += isHealer;
+    }
+    std::printf("AS.64 reading: P23 %d bodies, %d healers at the danger wait's end\n", bodies, healers);
+    Check(bodies > INVARIANT_CASES / 50 && healers > INVARIANT_CASES / 50, "P23: both choices judged");
+    ReportDead("P23 the-danger-wait-ends", INVARIANT_CASES, counterexamples, SEED);
+
+    // P24 The healer kept: with dangerHealer, the corpse here and the grave's ground deadly, before the bound and with
+    // a way left, only the healer's way steps named grave_danger, whatever else the facts say
+    counterexamples = 0;
+    for (int i = 0; i < INVARIANT_CASES; ++i)
+    {
+        DeadFacts facts = RandomDeadFacts(generator);
+        PastLineOne(facts);
+        facts.ghostSeconds %= GHOST_BOUND_SECONDS;
+        facts.corpseHere = true;
+        facts.graveGround = Ground::Deadly;
+        facts.healerChosen = true;
+        facts.dangerHealer = true;
+        facts.boundTaken = false;
+        if (NoWayLeft(facts))
+            continue;
+        counterexamples += !(NextOfDead(facts) == HealerWayStep(facts, DeadReason::GraveDanger));
+    }
+    ReportDead("P24 the-healer-kept", INVARIANT_CASES, counterexamples, SEED);
 
     // AW50 (INTERFACE.md §3.4, AW50; R-AW50-design.md, Proof obligations).
     // P17 The ghost keeps its point: runs of one-second looks by the corpse (at 0 0, within GHOST_LOOK_YARDS), the
@@ -4782,6 +4987,17 @@ void TestAw9Fixed()
               !std::strcmp(RiseWord(DeadStep{DeadAct::Rise, DeadReason::ReachedHolds}, true, true), "reached_holds") &&
               !std::strcmp(Word(DeadReason::DeadlyGround), "deadly_ground"),
           "death row (AW38a): corpse_walk/reached_holds, healer_walk and teleport deadly_ground, Rise reached_holds");
+    Check(RowIs("corpse_walk", "grave_danger", DeadAct::WalkPoint, DeadReason::GraveDanger, DeadReason::None) &&
+              RowIs("healer_walk", "grave_danger", DeadAct::WalkGrave, DeadReason::GraveDanger,
+                    DeadReason::GraveDanger) &&
+              RowIs("teleport", "grave_danger", DeadAct::TeleportGrave, DeadReason::GraveDanger,
+                    DeadReason::GraveDanger) &&
+              ChoosesHealer(DeadStep{DeadAct::WalkGrave, DeadReason::GraveDanger}) &&
+              !std::strcmp(RiseWord(DeadStep{DeadAct::Rise, DeadReason::GraveDanger}, true, true), "grave_danger") &&
+              !std::strcmp(Word(HealerCause({DeadAct::HealerRevive, DeadReason::GraveDanger}, DeadReason::GraveDanger)),
+                           "grave_danger"),
+          "death row (AS.64): corpse_walk, healer_walk and teleport grave_danger, Rise grave_danger, the healer's "
+          "revive names grave_danger");
     Check(RowIs("healer_walk", "corpse_runs_exhausted", DeadAct::WalkGrave, DeadReason::CorpseRunsExhausted,
                 DeadReason::CorpseRunsExhausted) &&
               RowIs("healer_walk", "corpse_camped", DeadAct::WalkGrave, DeadReason::None, DeadReason::CorpseCamped) &&
@@ -4803,62 +5019,15 @@ void TestAw9Fixed()
               RowIs("none", "none", DeadAct::None, DeadReason::None, DeadReason::None),
           "death row: none for the rise, the revives and no step");
 
-    // The recovery (P8)
+    // The recovery (P8; AS15 replaced the rise's own rule: TestAs15Begin/Ends): its readers' facts
     RecoverFacts facts;
-    Check(RecoverStep(facts) == RecoverAct::Done, "recover: risen whole and well: done");
-    facts.healthPct = 50;
-    facts.sinceRiseSeconds = 10;
-    Check(RecoverStep(facts) == RecoverAct::Rest, "recover: half health on a clear place: rest");
-    Check(KeepsOnFoot(facts), "recover: a resting bot keeps on foot: mounted it neither eats nor drinks");
-    facts.own.clear = false;
-    Check(RecoverStep(facts) == RecoverAct::Move, "recover: half health on a reached place: move");
-    Check(KeepsOnFoot(facts), "recover: and walks to its clear point on foot");
-    facts.own.clear = true;
-    facts.healthPct = RECOVER_HEALTH_PCT;
-    Check(RecoverStep(facts) == RecoverAct::Done, "recover: 80 % health is restored");
-    facts.healthPct = RECOVER_HEALTH_PCT - 1;
-    Check(RecoverStep(facts) == RecoverAct::Rest, "recover: 79 % health is not");
-    facts.healthPct = 100;
-    facts.powerPct = RECOVER_POWER_PCT - 1;
-    Check(RecoverStep(facts) == RecoverAct::Done, "recover: low power of a bot without mana counts nothing");
-    facts.usesMana = true;
-    Check(RecoverStep(facts) == RecoverAct::Rest, "recover: a mana user at 79 % mana rests");
-    facts.powerPct = RECOVER_POWER_PCT;
-    Check(RecoverStep(facts) == RecoverAct::Done, "recover: and is restored at 80 %");
-    Check(!KeepsOnFoot(facts), "recover: restored, it may mount");
-    facts.healthPct = 10;
-    facts.sinceRiseSeconds = RECOVER_BOUND_SECONDS - 1;
-    Check(RecoverStep(facts) == RecoverAct::Rest, "recover: before the bound it rests");
-    facts.sinceRiseSeconds = RECOVER_BOUND_SECONDS;
-    Check(RecoverStep(facts) == RecoverAct::Done, "recover: at the bound it is done");
-    Check(!KeepsOnFoot(facts), "recover: at the bound it may mount unrestored");
+    Check(!Recovering(facts) && RecoveryOver(facts) && !KeepsOnFoot(facts), "recover: nothing runs: done, may mount");
+    facts.resting = true;
+    Check(Recovering(facts) && !RecoveryOver(facts) && KeepsOnFoot(facts), "recover: resting: held on foot");
     facts.sick = true;
-    facts.healthPct = 100;
-    facts.sinceRiseSeconds = 500;
-    Check(RecoverStep(facts) == RecoverAct::Rest, "recover: sick: still recovering past the bound");
-    Check(!KeepsOnFoot(facts), "recover: a sick bot is not held: the sickness alone keeps none on foot");
-    facts.own.clear = false;
-    Check(RecoverStep(facts) == RecoverAct::Move, "recover: sick on a reached place: move");
-
-    // AW41: one recovery for every risen bot, and its end: restored, or the bound passed. Sick or not, mana or not
-    for (bool const sick : {false, true})
-        for (bool const usesMana : {false, true})
-        {
-            RecoverFacts risen;
-            risen.sick = sick;
-            risen.usesMana = usesMana;
-            risen.healthPct = 50;
-            risen.powerPct = 10;
-            risen.sinceRiseSeconds = RECOVER_BOUND_SECONDS - 1;
-            Check(!RecoveryOver(risen), "recovery: half health before the bound is not over");
-            risen.sinceRiseSeconds = RECOVER_BOUND_SECONDS;
-            Check(RecoveryOver(risen), "recovery: at the bound it is over, restored or not");
-            risen.sinceRiseSeconds = 0;
-            risen.healthPct = RECOVER_HEALTH_PCT;
-            Check(RecoveryOver(risen) == !usesMana, "recovery: whole health ends it at once without mana only");
-            risen.powerPct = RECOVER_POWER_PCT;
-            Check(RecoveryOver(risen), "recovery: restored it is over");
-        }
+    Check(Recovering(facts) && !KeepsOnFoot(facts), "recover: a sick bot is not held: the sickness keeps none on foot");
+    facts.resting = false;
+    Check(Recovering(facts) && RecoveryOver(facts), "recover: sick past the rest's end: over, still recovering");
 }
 
 void TestAw9Generated()
@@ -4934,33 +5103,19 @@ void TestAw9Generated()
     }
     ReportAw9("P7 row-over-events", deaths, counterexamples, SEED);
 
-    // P8 The recovery ends: Done whenever not sick and either restored or past the bound; Move only when the place is
-    // not clear; Rest only while recovering on a clear place
+    // P8 The readers' facts (AS15): recovering whenever sick or resting; over exactly when not resting; on foot only
+    // when resting and not sick
     counterexamples = 0;
     for (int i = 0; i < INVARIANT_CASES; ++i)
     {
         RecoverFacts facts;
-        facts.sinceRiseSeconds = generator.Next() % 3 == 0 ? RECOVER_BOUND_SECONDS - 1 + generator.Next() % 2
-                                                           : generator.Next() % (4 * RECOVER_BOUND_SECONDS);
-        facts.healthPct =
-            generator.Next() % 3 == 0 ? RECOVER_HEALTH_PCT - 1 + generator.Next() % 2 : generator.Next() % 101;
-        facts.powerPct =
-            generator.Next() % 3 == 0 ? RECOVER_POWER_PCT - 1 + generator.Next() % 2 : generator.Next() % 101;
-        facts.usesMana = generator.Next() % 2;
+        facts.resting = generator.Next() % 2;
         facts.sick = generator.Next() % 4 == 0;
-        facts.own = RandomAnswer(generator);
-        RecoverAct const act = RecoverStep(facts);
-        bool const restored = facts.healthPct >= 80 && (!facts.usesMana || facts.powerPct >= 80);
-        bool const pastBound = facts.sinceRiseSeconds >= 60;
-        bool const done = !facts.sick && (restored || pastBound);
-        counterexamples += done != (act == RecoverAct::Done);
-        counterexamples += done == Recovering(facts);
-        // AW41: the end of the one recovery, which the hand-over of a sick bot reads
-        counterexamples += RecoveryOver(facts) != (restored || pastBound);
-        counterexamples += act == RecoverAct::Move && facts.own.clear;
-        counterexamples += act == RecoverAct::Rest && !facts.own.clear;
+        counterexamples += Recovering(facts) != (facts.sick || facts.resting);
+        counterexamples += RecoveryOver(facts) == facts.resting;
+        counterexamples += KeepsOnFoot(facts) != (facts.resting && !facts.sick);
     }
-    ReportAw9("P8 recovery-ends", INVARIANT_CASES, counterexamples, SEED);
+    ReportAw9("P8 recovery-facts", INVARIANT_CASES, counterexamples, SEED);
 
     // The return's memo: the death key stays while the corpse comes onto the ghost's map or leaves it, and a new
     // death edge starts a new one
@@ -5040,9 +5195,10 @@ void TestAw9Generated()
                 bool const bound = step.reason == DeadReason::WaitEnded || step.reason == DeadReason::NoWay;
                 DeadReason const cause = bound ? step.reason : kept != DeadReason::None ? kept : step.reason;
                 std::string causeWord = "none";
-                for (DeadReason const c : {DeadReason::CorpseAway, DeadReason::CorpseRunsExhausted,
-                                           DeadReason::CorpseCamped, DeadReason::NoPath, DeadReason::NoClearPoint,
-                                           DeadReason::WaitEnded, DeadReason::DeadlyGround, DeadReason::NoWay})
+                for (DeadReason const c :
+                     {DeadReason::CorpseAway, DeadReason::CorpseRunsExhausted, DeadReason::CorpseCamped,
+                      DeadReason::NoPath, DeadReason::NoClearPoint, DeadReason::WaitEnded, DeadReason::DeadlyGround,
+                      DeadReason::NoWay, DeadReason::GraveDanger})
                 {
                     if (cause == c)
                         causeWord = Word(c);
@@ -5050,7 +5206,9 @@ void TestAw9Generated()
                 std::string way = "none";
                 std::string reason = "none";
                 if (step.act == DeadAct::WalkCorpse || step.act == DeadAct::WalkPoint)
-                    way = "corpse_walk", reason = step.reason == DeadReason::ReachedHolds ? "reached_holds" : "moving";
+                    way = "corpse_walk", reason = step.reason == DeadReason::ReachedHolds  ? "reached_holds"
+                                                  : step.reason == DeadReason::GraveDanger ? "grave_danger"
+                                                                                           : "moving";
                 else if (step.act == DeadAct::Wait && step.reason == DeadReason::NoClearPoint)
                     way = "wait", reason = "no_clear_point";
                 else if (step.act == DeadAct::Wait && step.reason == DeadReason::NoHealer)
@@ -9844,6 +10002,38 @@ void TestLeaveWalk()
     Check(!IsLeaveWalk(true, 0, -400.0f, 120.0f, 1, -400.0f, 120.0f), "the same spot on another map: the bot's own");
     Check(!IsLeaveWalk(true, 0, -400.0f, 120.0f, 0, -400.0f, 120.0f + 2.0f * LEAVE_TRIP_YARDS),
           "just beyond the reach: the bot's own");
+    // AS33 (AS32 fault 4): a death drops the leave's walk while it is walked, and after the leaving's `done` the same
+    // trip (the walk goes on to its place, ASL1); another trip or none is not dropped
+    Check(TripDeathDrops(41, true, 0) == 41, "death drop: the leave's walk under way is dropped");
+    Check(TripDeathDrops(41, false, 41) == 41, "death drop: the leave's walk after its done is dropped too");
+    Check(TripDeathDrops(52, false, 41) == 0, "death drop: another trip after a done is the bot's own: kept");
+    Check(TripDeathDrops(0, false, 41) == 0 && TripDeathDrops(0, true, 0) == 0, "death drop: no trip, none dropped");
+    Check(TripDeathDrops(52, false, 0) == 0, "death drop: no leave at all: none dropped");
+}
+
+// AS33 (AS32 fault 6): the points a corpse walk MoveTo refused tries, and what counts as a way to the corpse
+void TestCorpseNear()
+{
+    Spot const corpse = CorpseNearPoint(10.0f, -1940.0f, 160.0f, -1700.0f, 0);
+    Check(corpse.x == 10.0f && corpse.y == -1940.0f, "corpse near: the first point is the corpse");
+    for (std::uint32_t n = 1; n < CORPSE_NEAR_POINTS; ++n)
+    {
+        Spot const at = CorpseNearPoint(10.0f, -1940.0f, 160.0f, -1700.0f, n);
+        float const fromCorpse = PlanarDistance(at.x, at.y, 10.0f, -1940.0f);
+        Check(std::fabs(fromCorpse - CORPSE_NEAR_STEP_YARDS * static_cast<float>(n)) < 0.01f,
+              "corpse near: each point a step further from the corpse");
+        Check(std::fabs(fromCorpse + PlanarDistance(at.x, at.y, 160.0f, -1700.0f) -
+                        PlanarDistance(10.0f, -1940.0f, 160.0f, -1700.0f)) < 0.01f,
+              "corpse near: on the line to the ghost");
+        Check(fromCorpse <= CORPSE_NEAR_YARDS, "corpse near: within the reclaim's reach");
+    }
+    Spot const past = CorpseNearPoint(0.0f, 0.0f, 4.0f, 0.0f, 3);
+    Check(past.x == 4.0f && past.y == 0.0f, "corpse near: never past the ghost");
+    Spot const here = CorpseNearPoint(5.0f, 5.0f, 5.0f, 5.0f, 2);
+    Check(here.x == 5.0f && here.y == 5.0f, "corpse near: a ghost at the corpse keeps the corpse");
+    Check(ReachesCorpse(true, 0.0f) && ReachesCorpse(true, CORPSE_NEAR_YARDS), "corpse near: a path to it reaches");
+    Check(!ReachesCorpse(true, CORPSE_NEAR_YARDS + 0.5f), "corpse near: a path ending beyond the reach does not");
+    Check(!ReachesCorpse(false, 0.0f), "corpse near: no path, no way");
 }
 
 // AW55: care after a death, leaving at the third (INTERFACE.md §3.5, §3.6, §3.9 part 5; AW.36, AW.41). Each unit
@@ -10296,8 +10486,8 @@ void TestAw56Named()
     fight.level = 60;
     fight.units[0].levelDiff = 2;
     Check(FlightTimerSeconds(fight) == 15 && LeashTimerSeconds(0) == 11 && LeashTimerSeconds(29) == 11 &&
-              LeashTimerSeconds(83) == 17 && FlightBoundMs(15) == 30000,
-          "AW56 named: the leash timer by level, the bound twice it");
+              LeashTimerSeconds(83) == 17,
+          "AW56 named: the leash timer by level");
     Check(FallJudged(80.0f, 75.0f) && !FallJudged(80.0f, 75.5f) && !FallJudged(80.0f, 85.0f),
           "AW56 named: a fall of 5 points is a new moment");
 }
@@ -10453,6 +10643,7 @@ struct RetreatRow
     double lowest = 0.0;
     std::vector<RetreatEnemy> enemies;
     double worth = 0.0;
+    int casters = 0;  // the fixture's casters (the mana reading); which enemies they were is not recorded
 };
 
 // worth.py's unit() at full health, retreat.py's full(): what a creature's blows weigh
@@ -10471,7 +10662,9 @@ double RetreatMedian(std::vector<double> values)
 // retreat.py's trajectory and decide: the fight's moments (the open, each join, each fall of FIGHT_JUDGE_STEP) under
 // the health spread over the enemies' damage seconds and the kill order of K; the answer at the first moment the rule
 // leaves, else a stay
-FightAnswer RetreatDecide(RetreatRow const& row, double k)
+// AS28: `casterPace` above 0 makes the row's first `casters` enemies in joining order casters of 30 yd reach at that
+// pace, the bot 5 yd from them (the fixture names neither which enemies cast nor any place)
+FightAnswer RetreatDecide(RetreatRow const& row, double k, float casterPace = 0.0f)
 {
     constexpr double DT = 0.25;
     std::vector<RetreatEnemy> en = row.enemies;
@@ -10547,6 +10740,13 @@ FightAnswer RetreatDecide(RetreatRow const& row, double k)
             unit.levelDiff = static_cast<std::int16_t>(en[i].diff);
             unit.rank = en[i].rank;
             unit.healthPct = static_cast<float>(share * 100.0);
+            if (casterPace > 0.0f && static_cast<int>(i) < row.casters)
+            {
+                unit.casts = true;
+                unit.reachYards = 30.0f;
+                unit.pace = casterPace;
+                fight.x = 5.0f;
+            }
         }
         FightAnswer const answer = JudgeFight(fight);
         if (answer.verdict == FightVerdict::Leave)
@@ -10565,9 +10765,9 @@ void TestAw56Replay(char const* file)
         return;
     }
     std::vector<std::string> const head = Cells(line, '\t');
-    std::array<char const*, 11> const names{"bot",        "t",           "outcome",   "length_s",   "level", "class",
-                                            "group_size", "scene_group", "lowest_hp", "enemy_list", "hp"};
-    std::array<std::size_t, 11> col{};
+    std::array<char const*, 12> const names{"bot",        "t",           "outcome",   "length_s",   "level", "class",
+                                            "group_size", "scene_group", "lowest_hp", "enemy_list", "hp",    "casters"};
+    std::array<std::size_t, 12> col{};
     for (std::size_t k = 0; k < names.size(); ++k)
     {
         int const at = ColumnOf(head, names[k]);
@@ -10595,6 +10795,7 @@ void TestAw56Replay(char const* file)
         row.helped = std::atoi(cells[col[7]].c_str()) > 0 || std::atoi(cells[col[6]].c_str()) > 1;
         row.lowest = std::atof(cells[col[8]].c_str());
         row.hp = std::atof(cells[col[10]].c_str());
+        row.casters = std::atoi(cells[col[11]].c_str());
         for (std::string const& cell : Cells(cells[col[9]], ';'))
         {
             std::vector<std::string> const field = Cells(cell, ':');
@@ -10675,6 +10876,10 @@ void TestAw56Replay(char const* file)
     int wonLeft = 0;
     double survived = 0.0;
     constexpr double REFUSED = 7.0 / 156.0;  // AW16: walks MoveTo refused, fought on as recorded
+    // AS28: the judged fights with casters again, the casters slower than the bot (AS28a's 5.8 yd/s) or as fast (8.0)
+    constexpr std::array<float, 2> CASTER_PACES{5.8f, 8.0f};
+    int withCasters = 0;
+    std::array<int, 2> turnedStay{}, turnedLeave{}, turnedLostLeave{};
     for (RetreatRow const& row : keep)
     {
         lost += row.died;
@@ -10689,6 +10894,18 @@ void TestAw56Replay(char const* file)
                 continue;
         }
         FightAnswer const answer = RetreatDecide(row, kOf(row));
+        if (row.casters > 0)
+        {
+            ++withCasters;
+            for (std::size_t p = 0; p < CASTER_PACES.size(); ++p)
+            {
+                bool const castLeaves = RetreatDecide(row, kOf(row), CASTER_PACES[p]).verdict == FightVerdict::Leave;
+                bool const leaves = answer.verdict == FightVerdict::Leave;
+                turnedStay[p] += leaves && !castLeaves;
+                turnedLeave[p] += !leaves && castLeaves;
+                turnedLostLeave[p] += !leaves && castLeaves && row.died;
+            }
+        }
         if (answer.verdict != FightVerdict::Leave)
             continue;
         ++(row.alive ? wonLeft : lostLeft);
@@ -10700,6 +10917,15 @@ void TestAw56Replay(char const* file)
         "AW56 replay: %d judged (%d lost); lost left %d, won left %d, survived %.2f %% (retreat.py, take 0, AW17's "
         "rates: 9174 (222), 189, 528, 99.55)\n",
         n, lost, lostLeft, wonLeft, share);
+    std::printf(
+        "AS28 replay (AW56's judged fights with casters, the first ones joining casting, reach 30, the bot 5 yd "
+        "off): %d fights; casters at 5.8 yd/s: %d leaves turn to stay, %d stays turn to leave (%d of them lost "
+        "fights); at 8.0 yd/s: %d and %d (%d)\n",
+        withCasters, turnedStay[0], turnedLeave[0], turnedLostLeave[0], turnedStay[1], turnedLeave[1],
+        turnedLostLeave[1]);
+    Check(withCasters > 0 && turnedStay[0] == 0 && turnedStay[1] == 0 && turnedLeave[1] == 0,
+          "AS28 replay: a slower caster turns no leave to stay (it costs no more), one as fast as the bot changes no "
+          "verdict (it costs as a melee chaser)");
     Check(n == 9174 && lost == 222 && lostLeft == 189 && wonLeft == 528 && std::fabs(share - 99.55) < 0.005,
           "AW56 replay: the staged record's row equals retreat.py's with AW17's rates (189 of 222 lost fights left, "
           "528 of 8,952 won ones, 99.55 % survived)");
@@ -10790,7 +11016,14 @@ constexpr char const* FLIGHT_SLOW_CASE =
 constexpr char const* FLIGHT_TIMER_CASE =
     "flight: the timer counts from the bot's last strike, not the chaser's blows (struck 5 s ago, in reach: 6 s)";
 constexpr char const* FLIGHT_RANK_CASE =
-    "flight: every home-distance entry ranks above every strike-reach entry, both above the trail (AS.26, AS.27)";
+    "flight: every chaser's home is the filter (AwayFrom, no range) and leads, every strike-reach entry ranks above "
+    "the trail (AS.26, AS.40)";
+constexpr char const* FLIGHT_PULL_CASE =
+    "flight: a pull costs from its catch-up to its reset (passed 13 yd off, reach 5, 8 yd/s: from 1 s to 11 s, 1 % a "
+    "second; with a chaser's 22 %: 32 %)";
+constexpr char const* FLIGHT_PULL_TABLE_CASE =
+    "flight: AS27c's table, the five measured melee cells (16/12/8 yd, 5.9 and 8.0 yd/s, reach 5): each catch-up at "
+    "most 0.5 s after the cell's earliest first blow";
 
 bool FlightSlowCase()
 {
@@ -10806,8 +11039,8 @@ bool FlightTimerCase()
     return ForecastFlight(chasers, self, FlightTools{}, 10000).resetMs[0] == 6000;
 }
 
-// The entries' ranks against their shapes: a home distance is a point farther than FLIGHT_HOME_YARDS, a strike reach
-// a unit, the trail a point within
+// The entries' ranks against their shapes: a chaser's home is a point the bot flees from (AwayFrom, no range), a strike
+// reach a unit, the trail a point within
 bool FlightRanksHold(FlightEntries const& out)
 {
     int homeLowest = -1;
@@ -10825,10 +11058,12 @@ bool FlightRanksHold(FlightEntries const& out)
             reachHighest = std::min(reachHighest, rank);
             reachLowest = std::max(reachLowest, rank);
         }
-        else if (entry.kind == FlightKind::FartherThan)
+        else if (entry.kind == FlightKind::AwayFrom && entry.range == 0.0f)
             homeLowest = std::max(homeLowest, rank);
-        else
+        else if (entry.kind == FlightKind::Within)
             trailHighest = std::min(trailHighest, rank);
+        else
+            return false;  // a point farther than: a home kept as a range
     }
     return homeLowest < reachHighest && reachLowest < trailHighest;
 }
@@ -10854,6 +11089,121 @@ bool FlightRankCase()
     return out.count == 5 && FlightRanksHold(out) &&
            static_cast<int>(FlightRank::Home) < static_cast<int>(FlightRank::Reach) &&
            static_cast<int>(FlightRank::Reach) < static_cast<int>(FlightRank::Trail);
+}
+
+// AS27b, AS27c: a chaser at its home struck at the take (2 % for 11 s) and a creature (reach 5) the first step passed
+// `yards` off, pulled at the take
+FlightChasers FlightPullOf(float yards, float pace, bool casts)
+{
+    FlightChaser pull = FlightChaserAt(2, 0.0f, 0.0f, 11, 0, 0.01);
+    pull.catchMs = FlightCatchMs(yards, pull.reachYards, pace, casts);
+    return FlightChasersOf({pull});
+}
+
+bool FlightPullCase()
+{
+    FlightChasers const chasers = FlightChasersOf({FlightChaserAt(1, 0.0f, 0.0f, 11, 0, 0.02)});
+    FlightChasers const pulls = FlightPullOf(13.0f, 8.0f, false);
+    FlightForecast const forecast = ForecastFlight(chasers, FlightSelfOf(1.0), FlightTools{}, 0, &pulls);
+    return pulls.units[0].catchMs == 1000 && std::fabs(forecast.lost - 0.32) < 1e-9 && forecast.pulled == 1 &&
+           forecast.chasing == 1 && forecast.lastResetMs == 11000;
+}
+
+// AS27c's table (NOTES Facts, "A fresh creature's pull, measured"): the earliest measured first blow per melee cell, ms
+// after the entry, against the pass yards (20 less the depth) and the creature's run pace
+bool FlightPullTableCase()
+{
+    struct Cell
+    {
+        float yards;
+        float pace;
+        std::uint32_t earliestBlowMs;
+    };
+    constexpr Cell CELLS[] = {
+        {16.0f, 5.9f, 1600}, {12.0f, 5.9f, 1400}, {8.0f, 5.9f, 1200}, {12.0f, 8.0f, 1100}, {8.0f, 8.0f, 2500}};
+    for (Cell const& cell : CELLS)
+        if (FlightCatchMs(cell.yards, 5.0f, cell.pace, false) > cell.earliestBlowMs + 500)
+            return false;
+    return true;
+}
+
+void TestAs27bNamed()
+{
+    Check(FlightPullCase(), FLIGHT_PULL_CASE);
+    FlightChasers const chasers = FlightChasersOf({FlightChaserAt(1, 0.0f, 0.0f, 11, 0, 0.02)});
+    Check(FlightPullTableCase(), FLIGHT_PULL_TABLE_CASE);
+    FlightChasers const caster = FlightPullOf(30.0f, 0.0f, true);
+    FlightChasers const slower = FlightPullOf(13.0f, 5.9f, false);
+    Check(std::fabs(ForecastFlight(chasers, FlightSelfOf(1.0), FlightTools{}, 0, &caster).lost - 0.33) < 1e-9,
+          "flight: a pull that casts costs at once, from its pull to its reset (22 % and 11 %)");
+    FlightForecast const behind = ForecastFlight(chasers, FlightSelfOf(1.0), FlightTools{}, 0, &slower);
+    Check(slower.units[0].catchMs == 1356 && std::fabs(behind.lost - (0.22 + 0.01 * (11000 - 1356) / 1000.0)) < 1e-9 &&
+              behind.pulled == 1,
+          "flight: a pull slower than the bot (5.9 against 7 yd/s) catches up after its run (8 yd: 1.36 s) and costs");
+    FlightChasers const pulls = FlightPullOf(13.0f, 8.0f, false);
+    double const steady = ForecastFlight(chasers, FlightSelfOf(1.0), FlightTools{}, 0, &pulls).lost;
+    Check(
+        std::fabs(ForecastFlight(chasers, FlightSelfOf(1.0, 7.0f, 0.5f, 4000), FlightTools{}, 0, &pulls).lost -
+                  steady) < 1e-9 &&
+            std::fabs(ForecastFlight(chasers, FlightSelfOf(1.0, 9.0f), FlightTools{}, 0, &pulls).lost - steady) < 1e-9,
+        "flight: the bot's pace and a slow on it change no pull's catch-up (32 % slowed, at 7 and at 9 yd/s)");
+    Check(FlightCatchMs(8.0f, 5.0f, 8.0f, false) <= FlightCatchMs(12.0f, 5.0f, 8.0f, false) &&
+              FlightCatchMs(12.0f, 5.0f, 8.0f, false) <= FlightCatchMs(16.0f, 5.0f, 8.0f, false) &&
+              FlightCatchMs(4.0f, 5.0f, 8.0f, false) == 0 && FlightCatchMs(40.0f, 5.0f, 8.0f, true) == 0 &&
+              FlightCatchMs(3.0f, 5.0f, 0.0f, true) == 0 && FlightCatchMs(10.0f, 5.0f, 0.0f, false) == FLIGHT_NEVER_MS,
+          "flight: a deeper pass catches up no later, one within the reach and a caster at once, an unmoving creature "
+          "never");
+    FlightChasers const far = FlightPullOf(19.0f, 2.0f, false);
+    Check(far.units[0].catchMs == 7000 &&
+              std::fabs(ForecastFlight(chasers, FlightSelfOf(1.0), FlightTools{}, 5000, &far).lost -
+                        (0.02 * 6.0 + 0.01 * 4.0)) < 1e-9,
+          "flight: 5 s on, a pull passed 19 yd off at 2 yd/s still catches up 7 s after its pull");
+    // The pulls the forecast counts: not one that joined the chasers, not one pulled FLIGHT_PULL_KEEP_MS ago
+    FlightChasers kept =
+        FlightChasersOf({FlightChaserAt(1, 0.0f, 0.0f, 11, 9000, 0.01), FlightChaserAt(2, 0.0f, 0.0f, 11, 9000, 0.01),
+                         FlightChaserAt(3, 0.0f, 0.0f, 11, 9000 - FLIGHT_PULL_KEEP_MS, 0.01)});
+    FlightChasers const live = PullsLive(kept, chasers, 9500);
+    Check(live.count == 1 && live.units[0].guid == 2, "flight: a joined or stale pull leaves the forecast");
+    // The moves row
+    Check(RetreatMovesId(3, 2) == (3u | (2u << 16)) && RetreatMovesId(70000, 70000) == 0xFFFFFFFFu &&
+              RetreatNearestAmount(-1.0f) == RETREAT_NONE_ENTERED && RetreatNearestAmount(2.9f) == 2 &&
+              RetreatNearestAmount(0.0f) == 0 && RetreatNearestAmount(300.0f) == 254,
+          "flight: the moves row's id and nearest pass");
+    // The watch: a straight run, a run back, a stand free, a stand held
+    auto run = [](FlightWatch& watch, float fromX, float speedX, std::uint32_t fromMs, std::uint32_t toMs, bool held,
+                  int& slows)
+    {
+        float advanced = 0.0f;
+        for (std::uint32_t t = fromMs; t <= toMs; t += 200)
+            slows +=
+                WatchStep(watch, fromX + speedX * static_cast<float>(t - fromMs) / 1000.0f, 0.0f, t, held, advanced)
+                    ? 1
+                    : 0;
+        return fromX + speedX * static_cast<float>(toMs - fromMs) / 1000.0f;
+    };
+    int slows = 0;
+    FlightWatch straight = WatchFrom(0.0f, 0.0f, 1000);
+    run(straight, 0.0f, 7.0f, 1000, 7000, false, slows);
+    Check(straight.turns == 0 && slows == 0 && !straight.slow, "flight: a straight run turns never and is not slow");
+    FlightWatch back = WatchFrom(0.0f, 0.0f, 1000);
+    float const there = run(back, 0.0f, 7.0f, 1000, 3000, false, slows);
+    run(back, there, -7.0f, 3000, 6000, false, slows);
+    Check(back.turns == 1 && slows == 0, "flight: a run back is one turn of more than 90 degrees");
+    FlightWatch stand = WatchFrom(0.0f, 0.0f, 1000);
+    float advanced = 9.0f;
+    bool early = false;
+    for (std::uint32_t t = 1000; t < 4000; t += 200)
+        early = early || WatchStep(stand, 0.5f, 0.0f, t, false, advanced);
+    bool const atThree = WatchStep(stand, 0.5f, 0.0f, 4000, false, advanced);
+    bool const again = WatchStep(stand, 0.5f, 0.0f, 4200, false, advanced);
+    Check(!early && atThree && std::fabs(advanced - 0.5f) < 1e-4f && !again && stand.turns == 0,
+          "flight: a bot free to move that advanced under 3 yd in 3 s is slow at that moment, once");
+    FlightWatch held = WatchFrom(0.0f, 0.0f, 1000);
+    int heldSlows = 0;
+    run(held, 0.0f, 0.0f, 1000, 3000, true, heldSlows);
+    run(held, 0.0f, 0.0f, 3200, 5800, false, heldSlows);
+    bool const late = WatchStep(held, 0.0f, 0.0f, 6000, false, advanced);
+    Check(heldSlows == 0 && late, "flight: a hold in the window keeps the slow off until 3 s free");
 }
 
 void TestAs11aNamed()
@@ -10953,15 +11303,37 @@ void TestAs11aNamed()
     caughtNow.lives = false;
     FlightNow bound = now;
     bound.nowMs = 31000;
+    reset.foughtMs = now.nowMs - FLIGHT_QUIET_MS;
     Check(FlightNext(now) == FlightOutcome::On && FlightNext(dead) == FlightOutcome::Died &&
               FlightNext(reset) == FlightOutcome::Reset && FlightNext(caughtNow) == FlightOutcome::Caught &&
               FlightNext(bound) == FlightOutcome::Bound && AllWordsDistinct<FlightOutcome>(),
           "flight: the ends died, reset, caught and bound, else on");
+    // AS29 (AS.42): a reset takes one quiet second; within it the flight goes on, never caught by a lost way, and a
+    // creature fighting again is judged as any other
+    FlightNow quiet = now;
+    quiet.fighting = 0;
+    quiet.nowMs = 40000;
+    quiet.foughtMs = quiet.nowMs - FLIGHT_QUIET_MS + 1;
+    FlightNow noWay = quiet;
+    noWay.lives = false;
+    FlightNow past = quiet;
+    past.boundMs = 1000;
+    FlightNow again = noWay;
+    again.fighting = 1;
+    FlightNow over = noWay;
+    over.foughtMs = over.nowMs - FLIGHT_QUIET_MS;
+    Check(FlightNext(quiet) == FlightOutcome::On && FlightNext(noWay) == FlightOutcome::On &&
+              FlightNext(past) == FlightOutcome::On && FlightNext(again) == FlightOutcome::Caught &&
+              FlightNext(over) == FlightOutcome::Reset,
+          "flight: a reset takes one second without a fighting creature, and that second is never caught");
     FlightChasers three =
         FlightChasersOf({FlightChaserAt(1, 0.0f, 0.0f, 11, 0, 0.0), FlightChaserAt(2, 0.0f, 0.0f, 15, 0, 0.0),
                          FlightChaserAt(3, 0.0f, 0.0f, 20, 0, 0.0)});
     three.units[2].fightsBot = false;
-    Check(FlightBoundOf(three) == 30000, "flight: the bound is two timers of the longest chaser's (15 s: 30 s)");
+    Check(FlightBoundOf(three, 22000) == 37000 && FlightBoundOf(three, 0) == 15000 &&
+              FlightBoundOf(three, FLIGHT_NEVER_MS) == 30000,
+          "flight: the bound is the forecast's last reset plus the longest chaser's timer (22 + 15 s), a forecast that "
+          "never resets counting the timer in its place");
     // The entries
     FlightChasers chasers = FlightChasersOf({FlightChaserAt(7, 5.0f, 0.0f, 11, 0, 0.01, 2.5f),
                                              FlightChaserAt(8, 0.0f, 5.0f, 11, 0, 0.01, 30.0f),
@@ -10974,10 +11346,11 @@ void TestAs11aNamed()
     bool named = out.count == 5;
     for (std::size_t i = 0; i < out.count; ++i)
         named = named && out.entries[i].unitId != 9 && out.entries[i].endsAtMs == 4500;
-    named = named && out.entries[1].x == 40.0f && out.entries[1].range == FLIGHT_HOME_YARDS &&
-            out.entries[3].unitId == 8 && out.entries[3].range == 30.0f && out.entries[4].x == -20.0f &&
-            out.entries[4].kind == FlightKind::Within && out.entries[4].rank == FlightRank::Trail;
-    Check(named, "flight: two chasers' home distances, their strike reaches, then the trail's point");
+    named = named && out.entries[1].x == 40.0f && out.entries[1].kind == FlightKind::AwayFrom &&
+            out.entries[1].range == 0.0f && out.entries[3].unitId == 8 && out.entries[3].range == 30.0f &&
+            out.entries[4].x == -20.0f && out.entries[4].kind == FlightKind::Within &&
+            out.entries[4].rank == FlightRank::Trail;
+    Check(named, "flight: two chasers' homes as the filter, their strike reaches, then the trail's point");
     FlightEntriesOf(out, chasers, trail, 1, 4, 3000, 4500);
     Check(out.count == 4, "flight: no trail entry on another map");
     FlightEntriesOf(out, chasers, trail, 1, 3, 3000 + TRAIL_AGE_MS + 1000, 4500);
@@ -11033,6 +11406,7 @@ struct FlightBroken
     int beyond = 0;
     int bound = 0;
     int ranks = 0;
+    int pull = 0;
 };
 
 // AS11a's invariants on 2000 generated flights (seed SEED); the first counterexample of each is printed when `print`
@@ -11104,21 +11478,30 @@ FlightBroken FlightGenerated(bool print)
 
         // Every flight ends: at the bound at the latest, for any input
         std::uint32_t const takeMs = nowMs - generator.Next() % 100000;
-        std::uint32_t const boundMs = FlightBoundOf(chasers);
+        std::uint32_t const lastResetMs = generator.Next() % 4 == 0 ? FLIGHT_NEVER_MS : generator.Next() % 30000;
+        std::uint32_t const boundMs = FlightBoundOf(chasers, lastResetMs);
+        std::uint32_t const lateMs = takeMs + boundMs + generator.Next() % 60000;
         FlightNow const late{generator.Next() % 2 == 0,
                              static_cast<std::uint8_t>(generator.Next() % 3),
                              generator.Next() % 2 == 0,
                              takeMs,
                              boundMs,
-                             takeMs + boundMs + generator.Next() % 60000};
+                             lateMs,
+                             lateMs - generator.Next() % 3000};
+        std::uint32_t const anyMs = takeMs + generator.Next() % 100000;
         FlightNow const any{generator.Next() % 2 == 0,
                             static_cast<std::uint8_t>(generator.Next() % 3),
                             generator.Next() % 2 == 0,
                             takeMs,
                             boundMs,
-                            takeMs + generator.Next() % 100000};
-        if (FlightNext(late) == FlightOutcome::On || FlightNext(any) >= FlightOutcome::Count ||
-            boundMs > FLIGHT_BOUND_TIMERS * LeashTimerSeconds(83) * 1000)
+                            anyMs,
+                            anyMs - generator.Next() % 3000};
+        bool const lateQuiet = !late.dead && !late.fighting && late.nowMs - late.foughtMs < FLIGHT_QUIET_MS;
+        FlightOutcome const anyEnd = FlightNext(any);
+        bool const early =
+            anyEnd == FlightOutcome::Reset && (any.fighting || any.nowMs - any.foughtMs < FLIGHT_QUIET_MS);
+        if ((FlightNext(late) == FlightOutcome::On) != lateQuiet || anyEnd >= FlightOutcome::Count || early ||
+            boundMs > 30000 + LeashTimerSeconds(83) * 1000)
             show(broken.bound, "the bound", i);
 
         // The entries' ranks; a creature that fights someone else gets none
@@ -11139,6 +11522,18 @@ FlightBroken FlightGenerated(bool print)
                     named = false;
         if (!FlightRanksHold(entries) || entries.count < 2 * fighting || entries.count > 2 * fighting + 1 || !named)
             show(broken.ranks, "the ranks", i);
+
+        // AS27b: a pull never makes the forecast better
+        FlightChasers pulls = FlightChasersRandom(generator, nowMs);
+        for (std::size_t p = 0; p < pulls.count; ++p)
+        {
+            FlightChaser& pull = pulls.units[p];
+            pull.lastStrikeMs = nowMs - generator.Next() % 3000;
+            pull.catchMs = generator.Next() % 4 == 0 ? FLIGHT_NEVER_MS : generator.Next() % 15000;
+        }
+        FlightForecast const pulled = ForecastFlight(chasers, self, tools, nowMs, &pulls);
+        if (pulled.lost < base.lost - 1e-9 || pulled.healthEnd > base.healthEnd + 1e-9 || (!base.lives && pulled.lives))
+            show(broken.pull, "a pull", i);
     }
     return broken;
 }
@@ -11150,20 +11545,205 @@ void TestAs11aGenerated()
     Check(!broken.tool, "flight: 2000 generated flights, a tool never makes a forecast worse");
     Check(!broken.slow, "flight: 2000 generated flights, a slow with t seconds left moves no reset by more than t");
     Check(!broken.beyond, "flight: 2000 generated flights, a chaser beyond the radius whose timer has run resets now");
-    Check(!broken.bound, "flight: 2000 generated flights, every flight ends at its bound at the latest");
+    Check(!broken.bound,
+          "flight: 2000 generated flights, every flight ends at its bound and a quiet second at the latest, a reset "
+          "never within it");
     Check(!broken.ranks, "flight: 2000 generated flights, the entries keep AS.26's ranks and skip other fights");
+    Check(!broken.pull, "flight: 2000 generated flights, a pull never makes the forecast better");
 }
 
 // PLAN AS11a's three wrong rules: each must fail its named case (and the slow and the ranks their generated ones)
+// AS28 (AS.43): a chaser that casts or shoots, priced from AS28a's table (scratchpad/awareness-2/AS28a-record.md): one
+// slower than the bot stands and casts while the bot is within its reach and is led out once the bot is the leash
+// radius plus its reach from its home; one as fast or faster (or of unknown pace) costs as a melee chaser
+FlightChaser FlightCasterAt(float pace, float reach = 30.0f)
+{
+    FlightChaser chaser = FlightChaserAt(1, 0.0f, 0.0f, 11, 0, 0.02, reach);
+    chaser.casts = true;
+    chaser.pace = pace;
+    return chaser;
+}
+
+FlightSelf FlightSelfAt(float x, float speed = 7.0f, float slowShare = 0.0f, std::uint32_t slowMs = 0)
+{
+    FlightSelf self = FlightSelfOf(1.0, speed, slowShare, slowMs);
+    self.x = x;
+    return self;
+}
+
+constexpr char const* FLIGHT_CASTER_CASE =
+    "flight: a caster slower than the bot (5.8 against 7 yd/s, reach 30, the bot 5 yd off) costs only until the bot "
+    "is out of its reach (25 yd: 3.57 s of 2 %) and resets at its timer (11 s)";
+
+bool FlightCasterCase()
+{
+    FlightForecast const forecast =
+        ForecastFlight(FlightChasersOf({FlightCasterAt(5.8f)}), FlightSelfAt(5.0f), FlightTools{}, 0);
+    return forecast.resetMs[0] == 11000 && std::fabs(forecast.lost - 0.02 * 3572 / 1000.0) < 1e-9;
+}
+
+// AS28's marked case: a level-6 warrior at 85 % health against one normal creature three levels above it, 5 yd from
+// the creature at its home; `casts` with a reach of 30 yd at `pace`, else a melee creature
+FightAnswer As28Marked(bool casts, float pace)
+{
+    FightInput fight;
+    fight.healthPct = 85.0f;
+    fight.playerClass = 1;
+    fight.level = 6;
+    fight.x = 5.0f;
+    FightUnit& unit = fight.units[fight.count++];
+    unit.guid = 1;
+    unit.levelDiff = 3;
+    unit.casts = casts;
+    unit.reachYards = casts ? 30.0f : 5.0f;
+    unit.pace = pace;
+    return JudgeFight(fight);
+}
+
+void TestAs28Caster()
+{
+    Check(FlightCasterCase(), FLIGHT_CASTER_CASE);
+    FlightChaser const melee = FlightChaserAt(1, 0.0f, 0.0f, 11, 0, 0.02, 30.0f);
+    auto same = [](FlightChaser const& a, FlightChaser const& b, FlightSelf const& self, std::uint32_t nowMs)
+    {
+        FlightForecast const one = ForecastFlight(FlightChasersOf({a}), self, FlightTools{}, nowMs);
+        FlightForecast const two = ForecastFlight(FlightChasersOf({b}), self, FlightTools{}, nowMs);
+        return one.resetMs[0] == two.resetMs[0] && std::fabs(one.lost - two.lost) < 1e-12;
+    };
+    Check(same(FlightCasterAt(8.0f), melee, FlightSelfAt(5.0f), 0) &&
+              same(FlightCasterAt(7.0f), melee, FlightSelfAt(5.0f), 0) &&
+              same(FlightCasterAt(0.0f), melee, FlightSelfAt(5.0f), 0),
+          "flight: a caster as fast as the bot or faster (8.0, 7.0 yd/s), or of unknown pace, costs as a melee chaser "
+          "(22 % until 11 s)");
+    Check(same(FlightCasterAt(5.8f), melee, FlightSelfAt(5.0f, 7.0f, 0.5f, 4000), 0),
+          "flight: a bot slowed below the caster's pace (3.5 against 5.8 yd/s) is chased as by a melee chaser");
+    FlightForecast const out =
+        ForecastFlight(FlightChasersOf({FlightCasterAt(5.8f)}), FlightSelfAt(40.0f), FlightTools{}, 20000);
+    FlightForecast const meleeOut = ForecastFlight(FlightChasersOf({melee}), FlightSelfAt(40.0f), FlightTools{}, 20000);
+    Check(out.lost == 0.0 && out.resetMs[0] == 2858 && meleeOut.resetMs[0] == 4286,
+          "flight: past its timer, a caster that stands at its home is led out once the bot is 30 yd plus its reach "
+          "from that home (20 yd more: 2.86 s, a melee chaser there 4.29 s), and costs nothing out of its reach");
+    flightMutant = FlightMutant::CasterAsMelee;
+    Check(!FlightCasterCase(), "mutant: a caster priced as a melee chaser fails its case");
+    flightMutant = FlightMutant::None;
+
+    // Invariants over generated chasers that cast, one per case, the bot anywhere within 80 yd, slowed or not
+    Generator generator;
+    int fastAsMelee = 0, capped = 0, outFree = 0, farther = 0, reach = 0, led = 0;
+    for (int i = 0; i < INVARIANT_CASES; ++i)
+    {
+        std::uint32_t const nowMs = 100000 + generator.Next() % 100000;
+        FlightChaser chaser = FlightChaserAt(1, generator.Range(-40.0f, 40.0f), generator.Range(-40.0f, 40.0f),
+                                             11 + generator.Next() % 6, nowMs - generator.Next() % 20000,
+                                             generator.Range(0.001f, 0.05f), generator.Range(5.0f, 45.0f));
+        chaser.homeX = chaser.x + generator.Range(-30.0f, 30.0f);
+        chaser.homeY = chaser.y + generator.Range(-30.0f, 30.0f);
+        chaser.casts = true;
+        FlightSelf self = FlightSelfOf(1.0, generator.Range(3.0f, 14.0f));
+        self.x = chaser.x + generator.Range(-80.0f, 80.0f);
+        self.y = chaser.y + generator.Range(-80.0f, 80.0f);
+        if (generator.Next() % 2)
+        {
+            self.slowShare = generator.Range(0.0f, 1.0f);
+            self.slowMs = generator.Next() % 10000;
+        }
+        double const pace = FlightPaceAt(self, FlightTools{}, 0.0);
+        auto forecastOf = [&](FlightChaser const& one, FlightSelf const& at)
+        { return ForecastFlight(FlightChasersOf({one}), at, FlightTools{}, nowMs); };
+
+        // As fast as the bot or faster: as the same creature in melee
+        FlightChaser fast = chaser;
+        fast.pace = static_cast<float>(pace) + generator.Range(0.01f, 3.0f);  // past the float rounding of `pace`
+        FlightChaser asMelee = fast;
+        asMelee.casts = false;
+        FlightForecast const fastOne = forecastOf(fast, self);
+        FlightForecast const meleeOne = forecastOf(asMelee, self);
+        fastAsMelee += fastOne.resetMs[0] != meleeOne.resetMs[0] || std::fabs(fastOne.lost - meleeOne.lost) > 1e-12;
+
+        if (!(pace > 0.5))
+            continue;
+        FlightChaser slow = chaser;
+        slow.pace = generator.Range(0.1f, static_cast<float>(pace) - 0.01f);
+        FlightForecast const base = forecastOf(slow, self);
+        double const yards = PlanarDistance(slow.x, slow.y, self.x, self.y);
+        // At most its rate until its reset; nothing once the bot is out of its reach
+        capped += base.lost > slow.costPerSecond * base.resetMs[0] / 1000.0 + 1e-12;
+        outFree += yards >= slow.reachYards && base.lost != 0.0;
+        // Its reset: no earlier than its timer, nor (while it stands within its leash) than the bot's lead to the
+        // leash radius plus its reach from its home
+        double const home = PlanarDistance(slow.x, slow.y, slow.homeX, slow.homeY);
+        std::int64_t const timer = static_cast<std::int64_t>(slow.lastStrikeMs) + slow.timerSeconds * 1000 - nowMs;
+        led += base.resetMs[0] < std::max<std::int64_t>(0, timer) ||
+               (home < FLIGHT_LEASH_RADIUS_YARDS &&
+                base.resetMs[0] < FlightCoverMs(FLIGHT_LEASH_RADIUS_YARDS + slow.reachYards -
+                                                    PlanarDistance(self.x, self.y, slow.homeX, slow.homeY),
+                                                self, FlightTools{}));
+        // A longer reach costs no less
+        FlightChaser longer = slow;
+        longer.reachYards += generator.Range(0.1f, 20.0f);
+        reach += forecastOf(longer, self).lost < base.lost - 1e-12;
+        // The bot farther from a caster that stands at its home costs no more
+        FlightChaser atHome = slow;
+        atHome.homeX = atHome.x;
+        atHome.homeY = atHome.y;
+        if (yards > 0.1)
+        {
+            float const more = generator.Range(0.1f, 30.0f);
+            FlightSelf away = self;
+            away.x = self.x + static_cast<float>((self.x - slow.x) / yards) * more;
+            away.y = self.y + static_cast<float>((self.y - slow.y) / yards) * more;
+            farther += forecastOf(atHome, away).lost > forecastOf(atHome, self).lost + 1e-12;
+        }
+    }
+    std::printf(
+        "AS28 invariants: %d cases, counterexamples: as melee %d, capped %d, out of reach %d, led %d, reach %d, "
+        "farther %d (seed %u)\n",
+        INVARIANT_CASES, fastAsMelee, capped, outFree, led, reach, farther, SEED);
+    Check(fastAsMelee == 0,
+          "AS28 invariant: a caster as fast as the bot or faster costs as the same creature in melee");
+    Check(
+        capped == 0 && outFree == 0,
+        "AS28 invariant: a slower caster costs at most its rate until its reset, nothing once the bot is out of reach");
+    Check(led == 0,
+          "AS28 invariant: a slower caster resets no earlier than its timer and, within its leash, than the "
+          "bot's lead to the leash radius plus its reach from its home");
+    Check(reach == 0 && farther == 0,
+          "AS28 invariant: a longer reach costs no less, a bot farther from a caster at its home no more");
+
+    // The marked case (PLAN AS28's exit): what the judgement answers
+    FightAnswer const asMelee = As28Marked(false, 0.0f);
+    FightAnswer const slower = As28Marked(true, 5.8f);
+    FightAnswer const faster = As28Marked(true, 8.0f);
+    auto word = [](FightAnswer const& answer) { return answer.verdict == FightVerdict::Leave ? "leave" : "stay"; };
+    std::printf(
+        "AS28 marked case (level-6 warrior, 85 %%, one creature 3 levels above, 5 yd off): stay end %.3f; "
+        "melee: leave end %.3f (cost %.3f) %s; caster 5.8 yd/s: leave end %.3f (cost %.3f) %s; caster 8.0 "
+        "yd/s: leave end %.3f (cost %.3f) %s\n",
+        asMelee.stayEnd, asMelee.leaveEnd, asMelee.cost, word(asMelee), slower.leaveEnd, slower.cost, word(slower),
+        faster.leaveEnd, faster.cost, word(faster));
+    Check(slower.cost < asMelee.cost && std::fabs(faster.cost - asMelee.cost) < 1e-12 &&
+              std::fabs(slower.stayEnd - asMelee.stayEnd) < 1e-12,
+          "AS28 marked case: the slower caster's flight costs less than the melee creature's, the faster one's the "
+          "same; staying costs the same");
+}
+
 void TestAs11aMutants()
 {
     flightMutant = FlightMutant::SlowForEver;
     Check(!FlightSlowCase() && FlightGenerated(false).slow, "mutant: a slow counted for ever fails its cases");
     flightMutant = FlightMutant::TimerFromBlow;
     Check(!FlightTimerCase(), "mutant: the timer counted from the chaser's own blow fails its case");
-    flightMutant = FlightMutant::ReachAboveHome;
+    flightMutant = FlightMutant::HomeAsRange;
     Check(!FlightRankCase() && FlightGenerated(false).ranks,
-          "mutant: the strike reach ranked above the home distance fails its cases");
+          "mutant: a chaser's home kept as a ranked range fails its cases");
+    flightMutant = FlightMutant::PullFromNow;
+    Check(!FlightPullCase(), "mutant: a pull that costs from its pull, its head start not counted, fails its case");
+    flightMutant = FlightMutant::PullDelaysAll;
+    Check(!FlightPullCase() && FlightGenerated(false).pull,
+          "mutant: a pull's head start that delays every chaser fails its case and the invariant");
+    flightMutant = FlightMutant::PullChasedFromBehind;
+    Check(!FlightPullCase() && !FlightPullTableCase(),
+          "mutant: a pull chased from behind at the pace difference (as built in AS27b) fails its case and the table");
     flightMutant = FlightMutant::None;
 }
 
@@ -11508,6 +12088,22 @@ void TestAs12bNames()
 // AS12b (AS.27, AS.36 tentative): the forecast counts a ready tool as used now. Any hostile spell on a chaser restarts
 // its timer at the cast (Unit::AtTargetAttacked); a stun, fear or disorient also pauses it for its length
 // (Creature::Update extends the leash while UNIT_STATE_LOST_CONTROL); a root does not pause it
+// AS31: the flight's casts by spell
+void TestAs31Casts()
+{
+    FlightCasts flight;
+    NoteFlightCast(flight, 100);
+    NoteFlightCast(flight, 200);
+    NoteFlightCast(flight, 100);
+    Check(flight.count == 2 && flight.spells[0] == 100 && flight.casts[0] == 2 && flight.casts[1] == 1,
+          "as31: a spell has one row, its casts counted");
+    for (std::uint32_t spell = 1; spell <= FLIGHT_CASTS_MAX + 2; ++spell)
+        NoteFlightCast(flight, spell);
+    NoteFlightCast(flight, 100);
+    Check(flight.count == FLIGHT_CASTS_MAX && flight.casts[0] == 3,
+          "as31: a full list keeps its spells and still counts them");
+}
+
 void TestAs12bTools()
 {
     std::uint32_t const nowMs = 5000;
@@ -11617,8 +12213,9 @@ void TestAs13Named()
 {
     Check(AllWordsDistinct<DangerCause>() && !std::strcmp(Word(DangerCause::FledTwice), "fled_twice") &&
               !std::strcmp(Word(DangerCause::NoTarget), "no_target") &&
-              !std::strcmp(Word(DangerCause::WaitOut), "wait_out"),
-          "danger: every cause has its word (no_target, wait_out, fled_twice)");
+              !std::strcmp(Word(DangerCause::WaitOut), "wait_out") &&
+              !std::strcmp(Word(DangerCause::WayBlocked), "way_blocked"),
+          "danger: every cause has its word (no_target, wait_out, fled_twice, way_blocked)");
     FlightStretch stretch;
     As13Flight first{As13At(0, 0.0f), As13At(10, 30.0f), FlightOutcome::Reset};
     first = As13Run(stretch, first);
@@ -11767,13 +12364,243 @@ void TestAs13Mutants()
     Check(everyFails, "mutant: danger at every flight fails its cases");
 }
 
+// AS15 (AS.30, AS.56 to AS.58): the recovery after a flight's end and a rise; its begin, its ends, the stretch's clock
+RecoverStepOut As15Step(Recovery& recovery, std::uint32_t nowMs, bool inCombat, bool attacked = false,
+                        bool full = false, bool dead = false, std::uint32_t netMs = RECOVER_NET_SECONDS * 1000)
+{
+    RecoverNow now;
+    now.nowMs = nowMs;
+    now.netMs = netMs;
+    now.inCombat = inCombat;
+    now.attacked = attacked;
+    now.full = full;
+    now.dead = dead;
+    return RecoveryStep(recovery, now);
+}
+
+void TestAs15Begin()
+{
+    Recovery reset;
+    RecoveryAtEnd(reset, FlightOutcome::Reset, true, 1000);
+    Check(reset.on && !reset.due && reset.beginMs == 1000 && reset.from == RecoverFrom::Reset,
+          "recovery: a reset begins it at the end");
+    for (FlightOutcome const end : {FlightOutcome::Caught, FlightOutcome::Bound, FlightOutcome::Turned})
+    {
+        Recovery due;
+        RecoveryAtEnd(due, end, end != FlightOutcome::Turned, 1000);
+        Check(due.due && !due.on, "recovery: caught, bound and turned mark it due, not begun");
+        RecoverStepOut const fighting = As15Step(due, 4000, true, true);
+        Check(!fighting.begun && fighting.end == RecoverEnd::None && due.due,
+              "recovery: a due recovery waits through the fight the end left running");
+        RecoverStepOut const fell = As15Step(due, 9000, false);
+        Check(fell.begun && due.on && due.beginMs == 9000, "recovery: it begins when the combat flag falls");
+        Check(As15Step(due, 9000 + RECOVER_NET_SECONDS * 1000 - 1, false).end == RecoverEnd::None &&
+                  As15Step(due, 9000 + RECOVER_NET_SECONDS * 1000, false).end == RecoverEnd::Net,
+              "recovery: the net counts from the flag's fall, not from the end");
+    }
+    Recovery died;
+    RecoveryAtEnd(died, FlightOutcome::Caught, true, 1000);
+    RecoverStepOut const dead = As15Step(died, 2000, true, true, false, true);
+    Check(!RecoveryLive(died) && dead.end == RecoverEnd::None && !dead.begun,
+          "recovery: a due recovery dies with the bot without a row (the rise brings its own)");
+    Recovery replaced;
+    RecoveryAtEnd(replaced, FlightOutcome::Caught, true, 1000);
+    RecoveryAtEnd(replaced, FlightOutcome::Reset, false, 5000);
+    Check(replaced.on && replaced.beginMs == 5000 && replaced.from == RecoverFrom::Reset && !replaced.stretch,
+          "recovery: a later flight's end replaces a due one");
+    RecoveryAtEnd(replaced, FlightOutcome::Died, false, 6000);
+    Check(!RecoveryLive(replaced), "recovery: a death at a flight's end leaves none");
+    Recovery rise;
+    RecoveryAtRise(rise, 7000);
+    Check(rise.on && rise.beginMs == 7000 && rise.from == RecoverFrom::Rise && !rise.stretch,
+          "recovery: a rise begins it at once");
+    Recovery none;
+    Check(As15Step(none, 1000, false, false, true).end == RecoverEnd::None && !RecoveryLive(none),
+          "recovery: no recovery, no step");
+}
+
+void TestAs15Ends()
+{
+    // Rested is needs and errands' full (AS.57), health and a mana user's mana at 100 %
+    Check(Upkeep::RestFull(100.0f, -1.0f) && Upkeep::RestFull(100.0f, 100.0f) && !Upkeep::RestFull(99.0f, 100.0f) &&
+              !Upkeep::RestFull(100.0f, 99.0f) && !Upkeep::RestFull(80.0f, 80.0f),
+          "recovery: rested is health and a mana user's mana full; 80 % is not");
+    Check(!Upkeep::RestGoesOn(true, 100.0f, 100.0f, false, 45.0f, 40.0f) &&
+              Upkeep::RestGoesOn(true, 100.0f, 99.0f, false, 45.0f, 40.0f),
+          "recovery: NQ31's rest ends at the same full");
+    Recovery rested;
+    RecoveryAtRise(rested, 1000);
+    Check(As15Step(rested, 2000, false, false, Upkeep::RestFull(99.0f, -1.0f)).end == RecoverEnd::None,
+          "recovery: 99 % health rests on");
+    RecoverStepOut const full = As15Step(rested, 31000, false, false, Upkeep::RestFull(100.0f, -1.0f));
+    Check(full.end == RecoverEnd::Rested && full.seconds == 30 && !RecoveryLive(rested),
+          "recovery: it ends rested, 30 s after its begin");
+    Recovery already;
+    RecoveryAtEnd(already, FlightOutcome::Reset, true, 1000);
+    Check(As15Step(already, 1000, true, false, true).end == RecoverEnd::Rested,
+          "recovery: a bot full at its begin ends it at once");
+    Recovery net;
+    RecoveryAtEnd(net, FlightOutcome::Reset, true, 0xFFFFF000u);
+    Check(As15Step(net, 0xFFFFF000u + RECOVER_NET_SECONDS * 1000 - 1, false).end == RecoverEnd::None,
+          "recovery: before the net it rests on (across the clock's wrap)");
+    RecoverStepOut const atNet = As15Step(net, 0xFFFFF000u + RECOVER_NET_SECONDS * 1000, false);
+    Check(atNet.end == RecoverEnd::Net && atNet.seconds == RECOVER_NET_SECONDS && atNet.stretch,
+          "recovery: at the net it ends, counted from the begin");
+    Recovery shortNet;
+    RecoveryAtRise(shortNet, 1000);
+    Check(As15Step(shortNet, 6000, false, false, false, false, 5000).end == RecoverEnd::Net,
+          "recovery: a test's short net ends it as the net does");
+    // A fight that begins: the flag rises after it was down; in a reset's gap a unit attacking the bot
+    Recovery gap;
+    RecoveryAtEnd(gap, FlightOutcome::Reset, true, 1000);
+    Check(As15Step(gap, 1500, true).end == RecoverEnd::None,
+          "recovery: the core's last reference after a reset is no fight");
+    Check(As15Step(gap, 1800, true, true).end == RecoverEnd::Fight, "recovery: in the reset's gap an attack is one");
+    Recovery flag;
+    RecoveryAtEnd(flag, FlightOutcome::Reset, true, 1000);
+    As15Step(flag, 1500, false);
+    Check(As15Step(flag, 2000, true).end == RecoverEnd::Fight,
+          "recovery: once the flag was down, its rise begins a fight that ends the recovery");
+    Recovery dies;
+    RecoveryAtRise(dies, 1000);
+    RecoverStepOut const died = As15Step(dies, 11000, false, false, false, true);
+    Check(died.end == RecoverEnd::Died && died.seconds == 10 && !RecoveryLive(dies), "recovery: death ends it");
+}
+
+void TestAs15Stretch()
+{
+    FlightStretch stretch;
+    stretch.open = true;
+    stretch.startMs = 1000;
+    RecoverStepOut out;
+    out.end = RecoverEnd::Rested;
+    out.stretch = true;
+    StretchAtRecoveryEnd(stretch, out, 50000);
+    Check(stretch.startMs == 50000, "stretch: the flight's stretch counts from its recovery's end (AS.29, §19.4)");
+    out.stretch = false;
+    StretchAtRecoveryEnd(stretch, out, 90000);
+    Check(stretch.startMs == 50000, "stretch: a recovery whose end opened none (turned, no ground) moves nothing");
+    out.stretch = true;
+    out.end = RecoverEnd::None;
+    StretchAtRecoveryEnd(stretch, out, 90000);
+    Check(stretch.startMs == 50000, "stretch: a recovery still running moves nothing");
+    FlightStretch closed;
+    out.end = RecoverEnd::Net;
+    StretchAtRecoveryEnd(closed, out, 90000);
+    Check(!closed.open && closed.startMs == 0, "stretch: a closed stretch (a rise since) stays closed");
+}
+
+// Generated sequences: every end (and a rise), a fight the end left running for some seconds, steps of 0.4 to 1 s
+// with a full bot at times; a third of the resets keep the core's flag up without an attacker. Every recovery ends,
+// and at the latest at the first step past the net from its begin; a net end only past it. Returns the broken ones
+int As15Generated(bool show)
+{
+    std::uint32_t state = 20261214;
+    auto next = [&state]()
+    {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        return state;
+    };
+    int broken = 0;
+    for (int sequence = 0; sequence < 400; ++sequence)
+    {
+        Recovery recovery;
+        std::uint32_t now = sequence % 7 == 0 ? 0xFFFF0000u + next() % 0x8000u : 1000 + next() % 100000;
+        std::uint32_t const net = 5000 + next() % (RECOVER_NET_SECONDS * 1000);
+        constexpr std::array<FlightOutcome, 4> ENDS{FlightOutcome::Reset, FlightOutcome::Caught, FlightOutcome::Bound,
+                                                    FlightOutcome::Turned};
+        if (next() % 5 == 0)
+            RecoveryAtRise(recovery, now);
+        else
+            RecoveryAtEnd(recovery, ENDS[next() % ENDS.size()], next() % 2 == 0, now);
+        bool const stuck = recovery.on && next() % 3 == 0;
+        int const fightSteps = static_cast<int>(next() % 20);
+        int const fullAt = next() % 4 == 0 ? static_cast<int>(next() % 200) : -1;
+        std::uint32_t begin = recovery.on ? now : 0;
+        bool ended = false;
+        bool wrong = false;
+        for (int step = 0; step < 600 && !ended; ++step)
+        {
+            now += 400 + next() % 600;
+            bool const due = recovery.due;
+            bool const inCombat = due ? step < fightSteps : stuck;
+            RecoverStepOut const out = As15Step(recovery, now, inCombat, false, step == fullAt, false, net);
+            if (out.begun)
+                begin = now;
+            if (out.end == RecoverEnd::None)
+            {
+                wrong = wrong || (!due && now - begin >= net);
+                continue;
+            }
+            ended = true;
+            wrong = wrong || (out.end == RecoverEnd::Net && now - begin < net) ||
+                    (out.end == RecoverEnd::Rested && step != fullAt) || out.end == RecoverEnd::Fight ||
+                    out.end == RecoverEnd::Died;
+        }
+        if (!ended || wrong)
+        {
+            if (show && !broken)
+                std::printf("  as15 sequence %d: ended %d wrong %d (net %u ms, stuck %d)\n", sequence, ended, wrong,
+                            net, stuck);
+            ++broken;
+        }
+    }
+    return broken;
+}
+
+void TestAs15Generated()
+{
+    Check(!As15Generated(true),
+          "recovery: 400 generated sequences: every recovery ends, at the latest at the net from its begin");
+}
+
+// AS.58's wrong rule "waits without end": no net, or a net from a moment that may never come; each must fail
+void TestAs15Mutants()
+{
+    flightMutant = FlightMutant::RecoverNoNet;
+    bool const noNetFails = As15Generated(false) > 0;
+    flightMutant = FlightMutant::RecoverNetFromFlag;
+    bool const fromFlagFails = As15Generated(false) > 0;
+    flightMutant = FlightMutant::None;
+    Check(noNetFails, "mutant: a recovery without its net fails its cases");
+    Check(fromFlagFails, "mutant: a net counted from the flag's fall fails its cases");
+}
+
+// AS15 (AS.30): the leave after a rise yields to the recovery until the layer reports it cannot hold the keep-outs
+void TestAs15Leave()
+{
+    LeaveStepFacts facts;
+    facts.ground = Ground::Passable;
+    facts.recovering = true;
+    facts.placeKnown = true;
+    Check(LeaveStep(facts).act == LeaveAct::Yield, "leave: a recovering bot the layer holds yields");
+    facts.cannotHold = true;
+    Check(LeaveStep(facts).act == LeaveAct::Walk, "leave: blocked or no progress while it recovers: it walks off");
+    facts.recovering = false;
+    facts.cannotHold = false;
+    Check(LeaveStep(facts).act == LeaveAct::Walk, "leave: past the recovery it walks off as built");
+}
+
 // AS13 (AS.37): an order's danger. wait_out and no_target at every such failure, in a careful stretch or not, one
 // event per order keyed by its start stamp; a fled_twice raised while the order ran is its event; ids 1, 2, 3
 void TestAs13OrderNamed()
 {
     Check(static_cast<int>(DangerCause::NoTarget) == 1 && static_cast<int>(DangerCause::WaitOut) == 2 &&
-              static_cast<int>(DangerCause::FledTwice) == 3,
-          "order danger: the row ids are 1 no_target, 2 wait_out, 3 fled_twice");
+              static_cast<int>(DangerCause::FledTwice) == 3 && static_cast<int>(DangerCause::WayBlocked) == 4,
+          "order danger: the row ids are 1 no_target, 2 wait_out, 3 fled_twice, 4 way_blocked");
+    // AS18c: the walk's way_blocked is raised at every walk that finds no way round, in a stretch or not, raised before
+    // or not; once per order (RaiseForOrder)
+    Check(RaisesDanger(false, DangerCause::None, DangerCause::WayBlocked) == DangerCause::WayBlocked &&
+              RaisesDanger(true, DangerCause::FledTwice, DangerCause::WayBlocked) == DangerCause::WayBlocked,
+          "order danger: way_blocked in a stretch or not, raised before or not");
+    OrderDanger walk;
+    OrderRaise const blocked = RaiseForOrder(walk, 7000, DangerCause::WayBlocked, false, DangerCause::None);
+    OrderRaise const blockedAgain = RaiseForOrder(walk, 7000, DangerCause::WayBlocked, false, DangerCause::None);
+    Check(blocked.cause == DangerCause::WayBlocked && blocked.due && blockedAgain.cause == DangerCause::WayBlocked &&
+              !blockedAgain.due,
+          "order danger: an order's blocked way raises way_blocked, rowed once");
     Check(RaisesDanger(false, DangerCause::None, DangerCause::WaitOut) == DangerCause::WaitOut &&
               RaisesDanger(false, DangerCause::FledTwice, DangerCause::NoTarget) == DangerCause::NoTarget &&
               RaisesDanger(true, DangerCause::FledTwice, DangerCause::WaitOut) == DangerCause::WaitOut &&
@@ -11824,6 +12651,40 @@ void TestAs13OrderNamed()
     Check(endedAt == 10,
           "order danger: a raise on the walk ends the order at the first step out of combat after it, not at an "
           "engage that never comes");
+    // AS33 (AS32 fault 3): a danger event ends at most one order. Two orders begun in one millisecond share a start
+    // stamp: the first ends `danger` on its wait_out (spent), the second's own wait_out is a new event with its row
+    OrderDanger same;
+    FlightStretch calm;
+    OrderRaise const firstOut = RaiseForOrder(same, 20000, DangerCause::WaitOut, false, DangerCause::None);
+    SpendOrderDanger(same, calm);
+    OrderRaise const secondOut = RaiseForOrder(same, 20000, DangerCause::WaitOut, false, DangerCause::None);
+    OrderRaise const secondAgain = RaiseForOrder(same, 20000, DangerCause::NoTarget, false, DangerCause::None);
+    Check(firstOut.due && secondOut.cause == DangerCause::WaitOut && secondOut.due &&
+              secondAgain.cause == DangerCause::WaitOut && !secondAgain.due && !calm.dangerSpent,
+          "order danger: an order ended on its event spends it; the next order under the same stamp raises its own, "
+          "rowed, and answers that one after");
+    // A fled_twice raised as one order ends and the next begins (the same millisecond): the order that ends on it
+    // spends it, the next order does not end on it; other readers still see it (DangerAt)
+    FlightStretch raisedStretch;
+    As13Run(raisedStretch, As13Flight{As13At(100, 0.0f), As13At(110, 30.0f), FlightOutcome::Reset});
+    As13Run(raisedStretch, As13Flight{As13At(120, 10.0f), As13At(130, 40.0f), FlightOutcome::Caught});
+    StretchAt const atRaise = As13At(130, 40.0f);
+    bool const endsFirst = DangerEndsOrder(OrderDangerAt(raisedStretch, atRaise), 0, 60000, false);
+    OrderDanger previous;
+    SpendOrderDanger(previous, raisedStretch);
+    bool const endsNext = DangerEndsOrder(OrderDangerAt(raisedStretch, atRaise), 0, 0, false);
+    OrderRaise const nextOut = RaiseForOrder(previous, 130000, DangerCause::WaitOut, false,
+                                             raisedStretch.dangerSpent ? DangerCause::None : raisedStretch.danger);
+    Check(raisedStretch.danger == DangerCause::FledTwice && endsFirst && !endsNext &&
+              DangerAt(raisedStretch, atRaise) == DangerCause::FledTwice && nextOut.cause == DangerCause::WaitOut &&
+              nextOut.due,
+          "order danger: a fled_twice an order ended on ends no next order, begun in its millisecond or later; the "
+          "next order's own wait_out is its event, rowed");
+    // A later flight's new raise in a new stretch is a new event again
+    As13Run(raisedStretch, As13Flight{As13At(400, 500.0f), As13At(410, 530.0f), FlightOutcome::Reset});
+    As13Run(raisedStretch, As13Flight{As13At(420, 510.0f), As13At(430, 540.0f), FlightOutcome::Caught});
+    Check(!raisedStretch.dangerSpent && OrderDangerAt(raisedStretch, As13At(430, 540.0f)) == DangerCause::FledTwice,
+          "order danger: a new fled_twice is unspent: it ends the order it is raised in");
 }
 
 // Generated asks of orders (a run of asks per order, orders in turn) against the reference: per order, its first ask
@@ -11899,6 +12760,604 @@ void TestAs13OrderMutants()
     Check(twiceFails, "mutant: an order's danger rowed at every ask fails its cases");
 }
 
+// AS29b (AS.46, S3): the turn. A creature of the generated flights: at (x, y), its home there too, this aggro reach;
+// one that chases fights the bot, one that stayed is idle at its place or evading home
+Seen As29bFoe(std::uint64_t guid, int levelDiff, float x, float y, float reach, bool chases, bool evading = false)
+{
+    Seen unit = Foe(guid, levelDiff, chases ? BOT : 0);
+    unit.type = UnitType::Creature;
+    unit.x = x;
+    unit.y = y;
+    unit.homeX = x;
+    unit.homeY = y;
+    unit.reachYards = reach;
+    if (!chases && evading)
+        unit.busy = Busy::Evading;
+    return unit;
+}
+
+// The turn as the game side asks it: on the aim, with the engine's call at the aim's place
+TargetAnswer As29bTurn(Picture const& picture, std::uint64_t aim, std::uint8_t fighting, bool careful = false,
+                       bool unfightable = false)
+{
+    std::int16_t const slot = SlotOf(picture, aim);
+    return JudgeTurn(picture, slot, CallOf(picture, slot), fighting, careful, unfightable);
+}
+
+void TestAs29bNamed()
+{
+    Picture const one = Worthy({As29bFoe(101, 0, 3.0f, 0.0f, 10.0f, true)}, 2.0);
+    std::vector<Seen> threeUnits{As29bFoe(101, 0, 3.0f, 0.0f, 10.0f, true), As29bFoe(102, 0, 4.0f, 2.0f, 10.0f, true),
+                                 As29bFoe(103, 0, 4.0f, -2.0f, 10.0f, true)};
+    Picture const three = Worthy(threeUnits, 2.0);
+    Picture const twoLeft = Worthy({threeUnits[0], threeUnits[1]}, 2.0);
+    Check(As29bTurn(one, 101, 1).take && !As29bTurn(three, 101, 3).take && !As29bTurn(twoLeft, 101, 2).take,
+          "turn: one chaser of its level left is taken at full health; three, or two of the three, are not");
+    // The others back at their place: inside their reach the turn would pull them, so it waits
+    Picture const near = Worthy({As29bFoe(101, 0, 3.0f, 0.0f, 10.0f, true), As29bFoe(102, 0, -6.0f, 0.0f, 10.0f, false),
+                                 As29bFoe(103, 0, -6.0f, 3.0f, 10.0f, false, true)},
+                                2.0);
+    Picture const far = Worthy({As29bFoe(101, 0, 3.0f, 0.0f, 10.0f, true), As29bFoe(102, 0, -40.0f, 0.0f, 10.0f, false),
+                                As29bFoe(103, 0, -40.0f, 3.0f, 10.0f, false, true)},
+                               2.0);
+    TargetAnswer const nearTurn = As29bTurn(near, 101, 1);
+    Check(!nearTurn.take && nearTurn.joins.size == 2 && As29bTurn(far, 101, 1).take,
+          "turn: not within the reach of the creatures that stayed (both would join), taken 40 yd from them");
+    Picture const hurt = Worthy({As29bFoe(101, 0, 3.0f, 0.0f, 10.0f, true)}, 2.0, 50.0f);
+    Check(
+        !As29bTurn(hurt, 101, 1).take && !As29bTurn(one, 101, 1, false, true).take && !As29bTurn(one, 101, 2).take &&
+            !As29bTurn(far, 102, 1).take && !As29bTurn(one, 101, 0).take && !As29bTurn(one, 999, 1).take,
+        "turn: none at 50 % against one of its level, for the engine rule's leave, while the picture misses a chaser, "
+        "on a creature that does not fight the bot, without a chaser, or on no unit");
+    Check(As29bTurn(one, 101, 1, true).take && !As29bTurn(twoLeft, 101, 2, true).take,
+          "turn: careful takes one alone, never two");
+    // When it is asked; the take's guard
+    Check(TurnAsked(true, 5000, 5001) && !TurnAsked(false, 5000, 5000 + FLIGHT_TURN_ASK_MS - 1) &&
+              TurnAsked(false, 5000, 5000 + FLIGHT_TURN_ASK_MS) && FLIGHT_TURN_ASK_MS == 1000,
+          "turn: asked on a change of the chasers, else once a second");
+    Check(MayTakeFlight(false, false) && !MayTakeFlight(true, false) && MayTakeFlight(true, true) &&
+              MayTakeFlight(false, true),
+          "turn: one flight per fight; only the engine rule's leave is taken in a fight that had one");
+    // The end: turned before a forecast that turned, after a death and the quiet second
+    FlightNow on{false, 1, true, 1000, 30000, 2000, 2000};
+    FlightNow turns = on;
+    turns.turns = true;
+    FlightNow caughtTurns = turns;
+    caughtTurns.lives = false;
+    FlightNow boundTurns = turns;
+    boundTurns.nowMs = 31000;
+    FlightNow deadTurns = turns;
+    deadTurns.dead = true;
+    FlightNow quietTurns = turns;
+    quietTurns.fighting = 0;
+    FlightNow resetTurns = quietTurns;
+    resetTurns.foughtMs = resetTurns.nowMs - FLIGHT_QUIET_MS;
+    Check(FlightNext(turns) == FlightOutcome::Turned && FlightNext(caughtTurns) == FlightOutcome::Turned &&
+              FlightNext(boundTurns) == FlightOutcome::Turned && FlightNext(deadTurns) == FlightOutcome::Died &&
+              FlightNext(quietTurns) == FlightOutcome::On && FlightNext(resetTurns) == FlightOutcome::Reset &&
+              !std::strcmp(Word(FlightOutcome::Turned), "turned") && AllWordsDistinct<FlightOutcome>(),
+          "turn: the end turned when the rule turns and a creature fights the bot; a death and a reset come first");
+    // A turned flight opens no careful stretch, and its take's danger stays as built
+    FlightStretch stretch;
+    FlightSeen seen;
+    seen.take = StretchAt{1000, 0, 0.0f, 0.0f};
+    seen.end = StretchAt{9000, 0, 30.0f, 0.0f};
+    seen.outcome = FlightOutcome::Turned;
+    Check(AfterFlight(stretch, seen) == DangerCause::None && !stretch.open,
+          "turn: a turned flight opens no careful stretch and raises no danger of its own");
+}
+
+// A generated flight's moment: followers at the bot's heels, the creatures that stayed within or beyond their reach
+struct As29bCase
+{
+    Picture picture;        // as the bot sees it
+    Picture oracle;         // the followers and the stayers within reach, all on the bot; the others left out
+    Picture followersOnly;  // the wrong rule's: the followers alone
+    Picture swapped;        // the same units in reverse order
+    std::uint64_t aim = 0;  // the nearest follower
+    std::uint8_t fighting = 0;
+    std::uint8_t followers = 0;
+    std::uint8_t taken = 0;  // the chasers at the take: all of them
+    bool careful = false;
+    bool unfightable = false;
+};
+
+As29bCase As29bDraw(Generator& generator)
+{
+    As29bCase c;
+    double const worth = generator.Range(static_cast<float>(WORTH_FLOOR), static_cast<float>(WORTH_TOP));
+    float const health = generator.Range(15.0f, 100.0f);
+    c.followers = static_cast<std::uint8_t>(1 + generator.Next() % 3);
+    std::uint8_t const stayers = static_cast<std::uint8_t>(generator.Next() % 4);
+    c.taken = static_cast<std::uint8_t>(c.followers + stayers);
+    c.careful = generator.Next() % 4 == 0;
+    c.unfightable = generator.Next() % 8 == 0;
+    c.fighting = static_cast<std::uint8_t>(c.followers + (generator.Next() % 8 == 0 ? 1 : 0));
+    std::vector<Seen> units;
+    std::vector<Seen> oracle;
+    std::vector<Seen> followers;
+    float nearest = 0.0f;
+    for (std::uint8_t i = 0; i < c.followers; ++i)
+    {
+        float const yards = generator.Range(1.0f, 5.0f);
+        float const angle = generator.Range(0.0f, 6.28f);
+        Seen const unit = As29bFoe(100 + i, static_cast<int>(generator.Next() % 7) - 3, yards * std::cos(angle),
+                                   yards * std::sin(angle), generator.Range(5.0f, 20.0f), true);
+        units.push_back(unit);
+        oracle.push_back(unit);
+        followers.push_back(unit);
+        if (!c.aim || yards < nearest)
+        {
+            c.aim = unit.guid;
+            nearest = yards;
+        }
+    }
+    for (std::uint8_t i = 0; i < stayers; ++i)
+    {
+        float const reach = generator.Range(5.0f, 20.0f);
+        bool const within = generator.Next() % 2 == 0;
+        float const yards =
+            within ? generator.Range(0.5f, reach - 1.0f) : generator.Range(reach + 12.0f, reach + 60.0f);
+        float const angle = generator.Range(0.0f, 6.28f);
+        int const levelDiff = static_cast<int>(generator.Next() % 7) - 3;
+        Seen const unit = As29bFoe(200 + i, levelDiff, yards * std::cos(angle), yards * std::sin(angle), reach, false,
+                                   generator.Next() % 2 == 0);
+        units.push_back(unit);
+        if (within)
+            oracle.push_back(As29bFoe(200 + i, levelDiff, unit.x, unit.y, reach, true));
+    }
+    c.picture = Worthy(units, worth, health);
+    c.oracle = Worthy(oracle, worth, health);
+    c.followersOnly = Worthy(followers, worth, health);
+    std::reverse(units.begin(), units.end());
+    c.swapped = Worthy(units, worth, health);
+    return c;
+}
+
+using As29bRule = bool (*)(As29bCase const&);
+
+bool As29bReal(As29bCase const& c) { return As29bTurn(c.picture, c.aim, c.fighting, c.careful, c.unfightable).take; }
+
+// PLAN AS29b's wrong rules: turn as soon as one chaser is gone; turn by the chasers alone, inside the others' reach
+bool As29bOneGone(As29bCase const& c) { return !c.unfightable && c.followers < c.taken; }
+
+bool As29bInsideReach(As29bCase const& c)
+{
+    return !c.unfightable &&
+           JudgeTarget(c.followersOnly, THE_BOT, SlotOf(c.followersOnly, c.aim), UnitList{}, c.careful).take;
+}
+
+// The take rule as the generated world knows it: every creature that fights the bot there, and each that stayed
+// within its reach of the bot's place
+bool As29bTakes(As29bCase const& c)
+{
+    return !c.unfightable && c.fighting == c.followers &&
+           JudgeTarget(c.oracle, THE_BOT, SlotOf(c.oracle, c.aim), UnitList{}, c.careful).take;
+}
+
+// The cases on which a rule turns while the take rule fails (1000 generated moments)
+int As29bBroken(As29bRule rule, int& turns, int& held)
+{
+    Generator generator;
+    generator.state = SEED ^ 0x29B;
+    int broken = 0;
+    turns = 0;
+    held = 0;
+    for (int i = 0; i < 1000; ++i)
+    {
+        As29bCase const c = As29bDraw(generator);
+        bool const turned = rule(c);
+        turns += turned ? 1 : 0;
+        held += turned ? 0 : 1;
+        if (turned && !As29bTakes(c))
+            ++broken;
+    }
+    return broken;
+}
+
+void TestAs29bGenerated()
+{
+    int turns = 0;
+    int held = 0;
+    int const broken = As29bBroken(&As29bReal, turns, held);
+    std::printf("AS29b turn: 1000 generated moments, %d turns, %d holds, %d turns while the take rule fails\n", turns,
+                held, broken);
+    Check(!broken && turns > 50 && held > 50,
+          "turn: 1000 generated moments of a flight: no turn while the take rule fails (the stayers within reach "
+          "counted), turns and holds both reached");
+    // As soon as it would take them, and the same facts give the same answer, whatever the units' order
+    Generator generator;
+    generator.state = SEED ^ 0x29B;
+    int missed = 0;
+    int unsteady = 0;
+    for (int i = 0; i < 1000; ++i)
+    {
+        As29bCase const c = As29bDraw(generator);
+        TargetAnswer const answer = As29bTurn(c.picture, c.aim, c.fighting, c.careful, c.unfightable);
+        TargetAnswer const again = As29bTurn(c.picture, c.aim, c.fighting, c.careful, c.unfightable);
+        TargetAnswer const swapped = As29bTurn(c.swapped, c.aim, c.fighting, c.careful, c.unfightable);
+        missed += answer.take != As29bTakes(c) ? 1 : 0;
+        unsteady += answer.take != again.take || answer.ours != again.ours || answer.weight != again.weight ||
+                            answer.take != swapped.take || answer.ours != swapped.ours ||
+                            answer.weight != swapped.weight
+                        ? 1
+                        : 0;
+    }
+    Check(!missed && !unsteady,
+          "turn: generated, it turns exactly when the take rule holds; asked twice or on the units in another order "
+          "it answers the same");
+    // After a turn no leave in that fight: a fled fight answers stay at every edge (units join, health falls), and
+    // only the engine rule's leave passes the take's guard; unfled, the same inputs do leave
+    Generator fights;
+    fights.state = SEED ^ 0x29C;
+    int leftFled = 0;
+    int leftFresh = 0;
+    for (int i = 0; i < 1000; ++i)
+    {
+        FightInput fight;
+        fight.why = static_cast<FightWhy>(fights.Next() % 3);
+        fight.healthPct = fights.Range(1.0f, 100.0f);
+        fight.worth = fights.Range(static_cast<float>(WORTH_FLOOR), static_cast<float>(WORTH_TOP));
+        fight.playerClass = static_cast<std::uint8_t>(1 + fights.Next() % 11);
+        fight.level = static_cast<std::uint8_t>(10 + fights.Next() % 70);
+        fight.count = static_cast<std::uint8_t>(1 + fights.Next() % 5);
+        for (std::uint8_t u = 0; u < fight.count; ++u)
+        {
+            FightUnit& unit = fight.units[u];
+            unit.guid = 100 + u;
+            unit.levelDiff = static_cast<std::int16_t>(static_cast<int>(fights.Next() % 7) - 3);
+            unit.healthPct = fights.Range(10.0f, 100.0f);
+            unit.x = fights.Range(-10.0f, 10.0f);
+            unit.y = fights.Range(-10.0f, 10.0f);
+            unit.homeX = unit.x + fights.Range(-30.0f, 30.0f);
+            unit.homeY = unit.y + fights.Range(-30.0f, 30.0f);
+            unit.reachYards = 5.0f;
+            unit.pace = fights.Range(6.0f, 9.0f);
+        }
+        FightInput fled = fight;
+        fled.fled = true;
+        leftFled += JudgeFight(fled).verdict == FightVerdict::Leave ? 1 : 0;
+        leftFresh += JudgeFight(fight).verdict == FightVerdict::Leave ? 1 : 0;
+    }
+    Check(!leftFled && leftFresh > 50 && !MayTakeFlight(true, false) && MayTakeFlight(true, true),
+          "turn: 1000 generated fights after a turn answer stay (the same unfled leave in many); the take's guard "
+          "lets only the engine rule's leave through");
+    // Every flight still ends: a step that turns ends it at once, and none goes past its bound and the quiet second
+    Generator steps;
+    steps.state = SEED ^ 0x29D;
+    int unended = 0;
+    int wrongWord = 0;
+    int turned = 0;
+    for (int i = 0; i < 400; ++i)
+    {
+        FlightNow now;
+        now.takeMs = steps.Next();
+        now.boundMs = 5000 + steps.Next() % 60000;
+        now.foughtMs = now.takeMs;
+        std::uint8_t fighting = static_cast<std::uint8_t>(1 + steps.Next() % 3);
+        bool ended = false;
+        for (std::uint32_t t = 0; t <= now.boundMs + FLIGHT_QUIET_MS + 250; t += 250)
+        {
+            if (steps.Next() % 6 == 0)
+                fighting = static_cast<std::uint8_t>(steps.Next() % 4);
+            now.nowMs = now.takeMs + t;
+            now.fighting = fighting;
+            now.lives = steps.Next() % 10 != 0;
+            now.dead = steps.Next() % 400 == 0;
+            now.turns = steps.Next() % 30 == 0;
+            if (now.fighting)
+                now.foughtMs = now.nowMs;
+            FlightOutcome const outcome = FlightNext(now);
+            bool const turnsNow = now.turns && now.fighting && !now.dead;
+            if ((outcome == FlightOutcome::Turned) != turnsNow)
+                ++wrongWord;
+            if (outcome != FlightOutcome::On)
+            {
+                turned += outcome == FlightOutcome::Turned ? 1 : 0;
+                ended = true;
+                break;
+            }
+        }
+        unended += ended ? 0 : 1;
+    }
+    Check(!unended && !wrongWord && turned > 50,
+          "turn: 400 generated flights with turns at random all end by their bound and the quiet second; turned "
+          "exactly at a step whose rule turns while a creature fights the bot");
+}
+
+// PLAN AS29b: the two wrong rules each turn while the take rule fails
+void TestAs29bMutants()
+{
+    int turns = 0;
+    int held = 0;
+    int const oneGone = As29bBroken(&As29bOneGone, turns, held);
+    int const insideReach = As29bBroken(&As29bInsideReach, turns, held);
+    std::printf("AS29b mutants: one chaser gone %d, inside the others' reach %d counterexamples of 1000\n", oneGone,
+                insideReach);
+    Check(oneGone > 0, "mutant: turning as soon as one chaser is gone fails its cases");
+    Check(insideReach > 0, "mutant: turning inside the others' reach (the chasers alone judged) fails its cases");
+}
+
+// AS34 (AS.59): the bot's side in the worth, the bot and its pet
+void CheckAs34(bool ok, char const* what)
+{
+    std::printf("AS34 %s: %s\n", what, ok ? "passed" : "FAILED");
+    Check(ok, what);
+}
+
+// The fight judgement as it stood before AS.59, on the bot's own health: the no-pet answers must equal it
+FightAnswer JudgeFightOwn(FightInput const& fight)
+{
+    FightAnswer answer;
+    answer.why = fight.why;
+    double const worth = std::clamp(fight.worth, WORTH_FLOOR, WORTH_TOP);
+    double const health = std::clamp(static_cast<double>(fight.healthPct), 0.0, 100.0) / 100.0;
+    std::size_t const count = std::min<std::size_t>(fight.count, FIGHT_UNITS_MAX);
+    for (std::size_t i = 0; i < count; ++i)
+    {
+        FightUnit const& unit = fight.units[i];
+        double const base = STRENGTH.rank[std::min(static_cast<std::size_t>(unit.rank), STRENGTH.rank.size() - 1)];
+        answer.theirs += Strength(base, unit.levelDiff, unit.healthPct);
+    }
+    answer.timerSeconds = FlightTimerSeconds(fight);
+    answer.chaserCount = ChasersOf(fight, answer.chasers);
+    double const stay = (answer.theirs / 1000.0 / worth) * (answer.theirs / 1000.0 / worth);
+    FlightForecast const forecast = ForecastFlight(JudgedChasers(fight), JudgedSelf(fight), FlightTools{}, 0);
+    answer.cost = forecast.lost;
+    answer.stayEnd = health - stay;
+    answer.leaveEnd = forecast.healthEnd;
+    answer.ours = StrengthKept(worth, 0, fight.healthPct, RESERVE);
+    if (fight.player)
+        answer.scope = FightScope::Player;
+    else if (fight.helped)
+        answer.scope = FightScope::Helped;
+    else if (fight.instanced)
+        answer.scope = FightScope::Instance;
+    else if (fight.fled)
+        answer.scope = FightScope::Fled;
+    if (answer.scope == FightScope::Judged && answer.chaserCount > 0 && !Takes(answer.ours, answer.theirs) &&
+        forecast.lives && std::max(0.0, forecast.healthEnd) > std::max(0.0, answer.stayEnd))
+        answer.verdict = FightVerdict::Leave;
+    return answer;
+}
+
+// A creature fight of the side as it closed: the bot's and the pet's start and lowest, the pet's share
+FightLesson SideLesson(std::uint32_t strength, float petShare, float ownStart, float ownLowest, float petStart,
+                       float petLowest, bool died = false)
+{
+    return Lesson(strength, SidePct(ownStart, petShare, petStart), SidePct(ownLowest, petShare, petLowest), died);
+}
+
+void TestAs34Side()
+{
+    constexpr std::uint32_t seed = SEED + 34;
+    Generator generator;
+    generator.state = seed;
+    std::uint64_t guid = 1;
+
+    // 1. No pet: every answer is the one on the bot's own health, exactly (wrong rule caught: a side read with no pet)
+    int differs = 0;
+    for (int i = 0; i < INVARIANT_CASES; ++i)
+    {
+        Self self;
+        self.healthPct = generator.Range(0.0f, 100.0f);
+        self.worth = generator.Range(static_cast<float>(WORTH_FLOOR), static_cast<float>(WORTH_TOP));
+        Picture picture;
+        picture.self = self;
+        FightInput const fight = RandomFightInput(generator, guid);
+        float const other = generator.Range(0.0f, 100.0f);
+        differs += StrengthOf(self) != Strength(self.worth, 0, self.healthPct) ||
+                   StrengthKeptAt(picture, THE_BOT, RESERVE) != StrengthKept(self.worth, 0, self.healthPct, RESERVE) ||
+                   !(JudgeFight(fight) == JudgeFightOwn(fight)) ||
+                   SidePct(self.healthPct, 0.0f, other) != self.healthPct;
+    }
+    std::printf(
+        "AS34 invariant no pet, every answer as on the bot's own health: %d cases, %d counterexamples (seed %u)\n",
+        INVARIANT_CASES, differs, seed);
+    Check(differs == 0, "AS34 no pet: strength, take, fight judgement and side equal the bot's own health's");
+
+    // 2. The pet takes the blows (wrong rule caught: the bot's own health only, which reads 0 cost and the top)
+    Worth worth;
+    double beaten = WORTH_START * WORTH_START * WORTH_PRIOR;
+    double spent = WORTH_PRIOR;
+    for (int k = 0; k < 20; ++k)
+    {
+        worth = Learned(worth, SideLesson(1000, 0.45f, 100.0f, 100.0f, 100.0f, 40.0f));
+        beaten = WORTH_DECAY * beaten + 1.0;
+        spent = WORTH_DECAY * spent + 0.45 * 0.6;
+    }
+    double const expected = std::sqrt(beaten / spent);
+    std::printf("AS34 the pet takes the blows: worth %.3f after 20 fights (decayed sums %.3f, top %.1f)\n",
+                WorthOf(worth), expected, WORTH_TOP);
+    CheckAs34(WorthOf(worth) < WORTH_TOP - 0.5 && std::fabs(WorthOf(worth) - expected) < 1e-3,
+              "named, the pet takes the blows: 20 fights of F 1.0 the bot pays nothing of and its pet (45 % of the "
+              "side) 60 %, the side's cost 27 %: the worth ends below the top, at the decayed sums' value");
+
+    // 3. The pet dies in a fight the bot survives (wrong rule caught: a pet's death costs nothing, or counts as lost)
+    FightLesson const petDied = SideLesson(1000, 0.4f, 100.0f, 100.0f, 100.0f, 0.0f);
+    Worth const afterPetDied = Learned(Worth{}, petDied);
+    CheckAs34(!petDied.died && LearnsFrom(petDied) && std::fabs(petDied.startPct - petDied.lowestPct - 40.0f) < 1e-3 &&
+                  std::fabs(afterPetDied.spent - (WORTH_DECAY * WORTH_PRIOR + 0.4)) < 1e-6 &&
+                  std::fabs(afterPetDied.beaten - (WORTH_DECAY * Worth{}.beaten + 1.0)) < 1e-6,
+              "named, the pet dies in a fight the bot survives: the cost holds the pet's whole start share (40 %), "
+              "a dear won fight, not a lost one");
+
+    // 4. The bot dies with its pet beside it (wrong rule caught: the death costs only the bot's share)
+    FightLesson const botDied = SideLesson(3000, 0.4f, 100.0f, 0.0f, 100.0f, 70.0f, true);
+    Worth const afterBotDied = Learned(Worth{}, botDied);
+    CheckAs34(std::fabs(afterBotDied.spent - (WORTH_DECAY * WORTH_PRIOR + 1.0)) < 1e-6 &&
+                  WorthOf(afterBotDied) <= WORTH_START + 1e-12,
+              "named, the bot dies with a pet: the cost is the side's start (100 %), the worth does not rise");
+
+    // 5. The gate reads the side's start (wrong rule caught: the bot's own start alone)
+    CheckAs34(
+        !LearnsFrom(SideLesson(1000, 0.4f, 100.0f, 90.0f, 70.0f, 60.0f)) &&
+            LearnsFrom(SideLesson(1000, 0.4f, 100.0f, 90.0f, 80.0f, 60.0f)),
+        "named, the gate: the bot full and its pet at 70 % (side 88 %) is not learned from, at 80 % (92 %) it is");
+
+    // 6. The readings (wrong rule caught: the bot's own health read with its fight's pet dead)
+    Self halved;
+    halved.worth = 2.4;
+    halved.petShare = 0.5f;
+    halved.petPct = 0.0f;
+    Picture halvedPicture;
+    halvedPicture.self = halved;
+    CheckAs34(
+        StrengthOf(halved) == Strength(2.4, 0, 50.0f) &&
+            std::fabs(StrengthOf(halved) / 1000.0 - 2.4 * std::sqrt(0.5)) < 1e-3 &&
+            StrengthKeptAt(halvedPicture, THE_BOT, RESERVE) == StrengthKept(2.4, 0, 50.0f, RESERVE) &&
+            std::fabs(StrengthKeptAt(halvedPicture, THE_BOT, RESERVE) / 1000.0 - 2.4 * std::sqrt(0.5 - RESERVE)) < 1e-3,
+        "named, the readings: the bot full, its fight's pet dead, the pet half the side: strength W x sqrt(0.5), "
+        "the take W x sqrt(0.5 - 1/3)");
+    int floor = 0;
+    int bolder = 0;
+    for (int i = 0; i < INVARIANT_CASES; ++i)
+    {
+        double const w = generator.Next() % 4 == 0
+                             ? WORTH_FLOOR
+                             : generator.Range(static_cast<float>(WORTH_FLOOR), static_cast<float>(WORTH_TOP));
+        float const share = generator.Next() % 3 == 0 ? 0.0f : generator.Range(0.0f, 0.7f);
+        Picture whole = Worthy({Foe(101, -static_cast<int>(generator.Next() % 21))}, w, 100.0f);
+        whole.self.petShare = share;
+        whole.self.petPct = 100.0f;
+        floor += !JudgeTarget(whole, THE_BOT, 0, UnitList{}).take;
+        // More pet health never turns take into leave
+        Picture lower =
+            Worthy({Foe(102, static_cast<int>(generator.Next() % 7) - 3)}, w, generator.Range(1.0f, 100.0f));
+        lower.self.petShare = share;
+        lower.self.petPct = generator.Range(0.0f, 100.0f);
+        Picture higher = lower;
+        higher.self.petPct = generator.Range(lower.self.petPct, 100.0f);
+        bolder += JudgeTarget(lower, THE_BOT, 0, UnitList{}).take && !JudgeTarget(higher, THE_BOT, 0, UnitList{}).take;
+    }
+    std::printf("AS34 invariant floor and pet health: %d cases, %d and %d counterexamples (seed %u)\n", INVARIANT_CASES,
+                floor, bolder, seed);
+    Check(floor == 0,
+          "AS34 floor: a whole side at full health alone takes one ordinary creature at or below its level");
+    Check(bolder == 0, "AS34 more pet health never turns take into leave");
+
+    // 7. The fight judgement (wrong rule caught: the forecast's own end in place of the side's, which reads the leave
+    // above what the pair keeps). AS.63: the pet the more hurt, so the side counts
+    FightInput fight;
+    fight.worth = 1.63;
+    fight.playerClass = 1;
+    fight.level = 20;
+    fight.count = 1;
+    fight.units[0].guid = 7;
+    fight.healthPct = 70.0f;
+    fight.petShare = 0.5f;
+    fight.petPct = 40.0f;
+    FightAnswer const judged = JudgeFight(fight);
+    double const ownEnd = 0.7 - judged.cost;
+    std::printf("AS34 the fight judgement: stay ends at %.3f of the side, leave at %.3f (the bot's own end %.3f)\n",
+                judged.stayEnd, judged.leaveEnd, ownEnd);
+    CheckAs34(judged.verdict == FightVerdict::Leave &&
+                  std::fabs(judged.stayEnd - (0.55 - 1.0 / (1.63 * 1.63))) < 1e-6 &&
+                  std::fabs(judged.leaveEnd - (0.55 - 0.5 * judged.cost)) < 1e-6 && judged.leaveEnd < ownEnd - 1e-6,
+              "named, the fight judgement: the bot at 70 %, its pet at 40 %, half the side (side 55 %): leaving keeps "
+              "more of the side than staying, the leave end the side's (below the bot's own end)");
+
+    // AS.63, the pet stands back (wrong rule caught: AS.59's mix, which reads the bot's 30 % as 13.5 %)
+    Worth backWorth;
+    Worth mixWorth;
+    double backBeaten = WORTH_START * WORTH_START * WORTH_PRIOR;
+    double backSpent = WORTH_PRIOR;
+    for (int k = 0; k < 20; ++k)
+    {
+        backWorth = Learned(backWorth, SideLesson(1000, 0.55f, 100.0f, 70.0f, 100.0f, 100.0f));
+        mixWorth = Learned(mixWorth, Lesson(1000, 100.0f, 0.45f * 70.0f + 0.55f * 100.0f, false));
+        backBeaten = WORTH_DECAY * backBeaten + 1.0;
+        backSpent = WORTH_DECAY * backSpent + 0.3;
+    }
+    std::printf("AS.63 the pet stands back: worth %.3f after 20 fights (own-health sums %.3f, AS.59's mix %.3f)\n",
+                WorthOf(backWorth), std::sqrt(backBeaten / backSpent), WorthOf(mixWorth));
+    CheckAs34(std::fabs(WorthOf(backWorth) - std::sqrt(backBeaten / backSpent)) < 1e-3 &&
+                  WorthOf(mixWorth) > WorthOf(backWorth) + 0.3,
+              "named (AS.63), the pet stands back: 20 fights of F 1.0 the bot pays 30 % of and its pet (55 % of the "
+              "side) nothing: the worth is the bot's own health's decayed sums, below AS.59's mix");
+
+    // AS.63, the judgement with the bot hurt and its pet full (wrong rule caught: the side's mix, 70 %)
+    FightInput standsBack = fight;
+    standsBack.healthPct = 40.0f;
+    standsBack.petPct = 100.0f;
+    FightAnswer const backJudged = JudgeFight(standsBack);
+    std::printf("AS.63 the bot at 40 %%, its pet full: stay ends at %.3f, leave at %.3f, verdict %d\n",
+                backJudged.stayEnd, backJudged.leaveEnd, static_cast<int>(backJudged.verdict));
+    CheckAs34(std::fabs(backJudged.stayEnd - (0.4 - 1.0 / (1.63 * 1.63))) < 1e-6 &&
+                  std::fabs(backJudged.leaveEnd - (0.4 - backJudged.cost)) < 1e-6 &&
+                  backJudged.ours == StrengthKept(1.63, 0, 40.0f, RESERVE),
+              "named (AS.63), the bot at 40 %, its pet full, half the side: the health 0.40, the leave end the "
+              "forecast's own end");
+
+    // AS.63, SidePct over generated values: at most the bot's own and at most the mix; the mix where the pet is the
+    // more hurt (or as hurt), the bot's own otherwise; never lower for more pet health
+    int sideCounter = 0;
+    for (int i = 0; i < INVARIANT_CASES; ++i)
+    {
+        float const own = generator.Range(0.0f, 100.0f);
+        float const share = generator.Next() % 4 == 0 ? 0.0f : generator.Range(0.0f, 1.0f);
+        float const pet = generator.Range(0.0f, 100.0f);
+        float const morePet = generator.Range(pet, 100.0f);
+        float const mix = (1.0f - share) * own + share * pet;
+        float const side = SidePct(own, share, pet);
+        sideCounter += side > own + 1e-4f || side > mix + 1e-4f;
+        sideCounter += std::fabs(side - (pet <= own ? mix : own)) > 1e-3f;
+        sideCounter += SidePct(own, share, morePet) < side - 1e-4f;
+    }
+    std::printf("AS.63 invariant the worth's health: %d cases, %d counterexamples (seed %u)\n", INVARIANT_CASES,
+                sideCounter, seed);
+    Check(sideCounter == 0,
+          "AS.63 the worth's health: never above the bot's own or the mix, never lower for a "
+          "healthier pet");
+
+    // §3.9's invariants with a pet: the worth stays in bounds, a lost fight never raises it, the side's lowest never
+    // above its start
+    int bounds = 0;
+    int lostRaises = 0;
+    for (int i = 0; i < INVARIANT_CASES; ++i)
+    {
+        Worth sums;
+        bool ok = true;
+        bool lostOk = true;
+        int const fights = static_cast<int>(generator.Next() % 40);
+        for (int k = 0; k < fights; ++k)
+        {
+            float const share = generator.Range(0.0f, 0.7f);
+            float const ownStart = generator.Range(80.0f, 100.0f);
+            float const petStart = generator.Range(0.0f, 100.0f);
+            bool const died = generator.Next() % 6 == 0;
+            FightLesson const fightLesson = SideLesson(static_cast<std::uint32_t>(generator.Next() % 5000), share,
+                                                       ownStart, died ? 0.0f : generator.Range(0.0f, ownStart),
+                                                       petStart, generator.Range(0.0f, petStart), died);
+            double const before = WorthOf(sums);
+            sums = Learned(sums, fightLesson);
+            double const now = WorthOf(sums);
+            ok = ok && now >= WORTH_FLOOR && now <= WORTH_TOP && fightLesson.lowestPct <= fightLesson.startPct + 1e-3f;
+            lostOk = lostOk && (!died || now <= before + 1e-12);
+        }
+        bounds += !ok;
+        lostRaises += !lostOk;
+    }
+    std::printf("AS34 invariant worth with a pet: %d cases, %d out of bounds, %d lost fights raising (seed %u)\n",
+                INVARIANT_CASES, bounds, lostRaises, seed);
+    Check(bounds == 0 && lostRaises == 0, "AS34 worth with a pet: within bounds, a lost fight never raises it");
+
+    // The row: its word names the first gate, its id and amount pack and unpack
+    FightLesson rowLesson = SideLesson(1234, 0.45f, 100.0f, 80.0f, 100.0f, 40.0f);
+    std::uint32_t const id = LessonId(rowLesson, 0.45f);
+    std::uint64_t const amount = LessonAmount(rowLesson, 1.93, 100.0f, 80.0f);
+    CheckAs34(
+        (id & 127) == 100 && ((id >> 7) & 127) == 62 && ((id >> 14) & 127) == 45 && !((id >> 21) & 1) &&
+            (amount & 0xFFFFFF) == 1234 && ((amount >> 24) & 511) == 193 && ((amount >> 33) & 127) == 100 &&
+            ((amount >> 40) & 127) == 80 &&
+            !std::strcmp(LessonWord(rowLesson, false, false, false, false), "learned") &&
+            !std::strcmp(LessonWord(rowLesson, true, true, false, false), "fled") &&
+            !std::strcmp(LessonWord(SideLesson(1000, 0.4f, 100.0f, 90.0f, 70.0f, 60.0f), false, false, false, false),
+                         "hurt"),
+        "the FightLesson row: side start | lowest << 7 | pet share << 14 | died << 21; F | worth << 24 | own "
+        "start << 33 | own lowest << 40; the word the first gate");
+}
+
 int main(int argc, char** argv)
 {
     TestValues();
@@ -11937,6 +13396,7 @@ int main(int argc, char** argv)
     TestAw12Generated();
     TestReplay(argc > 2 ? argv[2] : "tests/data/aw-fights.tsv");
     TestAw53Named();
+    TestAs34Side();
     TestAw53Worth();
     TestAw53Take();
     TestAw53Joins();
@@ -11961,6 +13421,7 @@ int main(int argc, char** argv)
     TestLeave();
     TestLeaveStep();
     TestLeaveWalk();
+    TestCorpseNear();
     TestAw55RiseLine();
     TestAw55Row();
     TestAw55Care();
@@ -11970,20 +13431,32 @@ int main(int argc, char** argv)
     TestLt1bTrail();
     TestAw56Replay(argc > 2 ? argv[2] : "tests/data/aw-fights.tsv");
     TestAs11aNamed();
+    TestAs27bNamed();
     TestAs11aGenerated();
     TestAs11aMutants();
+    TestAs28Caster();
     TestAs11aReplay(argc > 4 ? argv[4] : "tests/data/as-chase-cases.tsv", argc > 5 ? argv[5] : nullptr);
     TestAs12aAttacksRefused();
     TestAs12aPurposes();
     TestAs12aNames();
     TestAs12bNames();
     TestAs12bTools();
+    TestAs31Casts();
     TestAs13Named();
     TestAs13Generated();
     TestAs13Mutants();
+    TestAs15Begin();
+    TestAs15Ends();
+    TestAs15Stretch();
+    TestAs15Generated();
+    TestAs15Mutants();
+    TestAs15Leave();
     TestAs13OrderNamed();
     TestAs13OrderGenerated();
     TestAs13OrderMutants();
+    TestAs29bNamed();
+    TestAs29bGenerated();
+    TestAs29bMutants();
     std::printf("%d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

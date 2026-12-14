@@ -123,7 +123,13 @@ int main()
     Says(Kind::Fight, "leave", "open", none, "Leaving the fight: too many enemies");
     Says(Kind::Fight, "leave", "joined", none, "Leaving the fight: another enemy joined");
     Says(Kind::Fight, "leave", "hurt", none, "Leaving the fight: hurt");
-    Says(Kind::Fight, "stay", "fled", none, "Got away");
+    // AS29 (AS.42): the flight speaks its end; the take's own stay row (scope fled) says nothing
+    Says(Kind::Fight, "stay", "fled", none, "");
+    Says(Kind::Fight, "reset", "flight", none, "Got away");
+    Says(Kind::Fight, "caught", "flight", none, "Turning to fight");
+    Says(Kind::Fight, "bound", "flight", none, "Turning to fight");
+    Says(Kind::Fight, "turned", "flight", none, "Turning to fight: the odds are better");
+    Says(Kind::Fight, "died", "flight", none, "");
     Says(Kind::Fight, WatchWords::ATTACKED, "", Names{"Defias Thug", "", ""}, "Attacking Defias Thug: it attacked me");
     Says(Kind::Death, "corpse_run", "first_run", none, "Walking back to the body");
     Says(Kind::Death, "spirit_healer", "corpse_camped", none,

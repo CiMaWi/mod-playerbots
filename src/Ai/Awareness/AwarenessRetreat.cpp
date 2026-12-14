@@ -73,7 +73,8 @@ struct AwarenessRetreatMultiplier::Lookup
     struct Rows
     {
         std::vector<AwarenessRules::FlightGateRow> rows;
-        bool heals = false;  // a heal row: its pass reads the action's target
+        bool heals = false;   // a heal row: its pass reads the action's target
+        bool onFoot = false;  // AS.48: its spell is not cast mounted, so a mounted flight does not ask it
     };
 
     spec::Row const* table = nullptr;  // the table built from, and its standing state's version
@@ -96,6 +97,17 @@ bool HasCastTime(AiObjectContext* context, Player* bot, Action* action)
     uint32 const spellId = context->GetValue<uint32>("spell id", cast->getSpell())->Get();
     SpellInfo const* const info = spellId ? sSpellMgr->GetSpellInfo(spellId) : nullptr;
     return info && (info->CalcCastTime(bot) > 0 || info->IsChanneled());
+}
+
+// A row's spell is refused to a mounted player (the core's cast check), from the spell data in memory (no query)
+bool CastOnFootOnly(AiObjectContext* context, Action* action)
+{
+    CastSpellAction* const cast = dynamic_cast<CastSpellAction*>(action);
+    if (!cast)
+        return false;
+    uint32 const spellId = context->GetValue<uint32>("spell id", cast->getSpell())->Get();
+    SpellInfo const* const info = spellId ? sSpellMgr->GetSpellInfo(spellId) : nullptr;
+    return info && !info->IsPassive() && !info->HasAttribute(SPELL_ATTR0_ALLOW_WHILE_MOUNTED);
 }
 
 // At a flight's first ask: the bot's table, rebuilt only when it or its standing state changed
@@ -127,6 +139,7 @@ void CheckLookup(PlayerbotAI* botAI, AwarenessRetreatMultiplier::Lookup& lookup)
         entry.rows.push_back(
             AwarenessRules::FlightGateRow{row.kind, row.purpose, row.scope, HasCastTime(context, bot, action)});
         entry.heals = entry.heals || row.kind == spec::Kind::Heal;
+        entry.onFoot = entry.onFoot || CastOnFootOnly(context, action);
     }
 }
 
@@ -164,6 +177,9 @@ float AwarenessRetreatMultiplier::GetValue(Action* action)
         CheckLookup(botAI, *lookup);
     auto const found = lookup->byName.find(name);
     if (found == lookup->byName.end())
+        return 0.0f;
+    // AS.48: a bot that flees mounted rides; its tools wait until it is off the mount (no code dismounts it)
+    if (found->second.onFoot && botAI->GetBot()->IsMounted())
         return 0.0f;
     bool const healsBot = found->second.heals && action->GetTarget() == botAI->GetBot();
     return AwarenessRules::FlightNamePasses(moments, found->second.rows, healsBot) ? 1.0f : 0.0f;

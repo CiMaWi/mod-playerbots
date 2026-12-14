@@ -85,12 +85,12 @@ bool WorldTravel::ErrandMayStart(PlayerbotAI* botAI) { return !ErrandRefusal(bot
 
 bool WorldTravel::SickErrandOpen(PlayerbotAI* botAI)
 {
-    // The cheap facts first: recover's in constant time, the point's judgement last (as RecoverAction::Execute judges
-    // it). Which goal the bot then takes is the goal model's sick gate (NR3)
+    // The cheap facts first: recover's in constant time, the point's judgement last (NR3's clear point). Which goal
+    // the bot then takes is the goal model's sick gate (NR3)
     Player* bot = botAI->GetBot();
     bool const sick = bot->HasAura(Upkeep::SPELL_RESURRECTION_SICKNESS);
     AwarenessRules::RecoverFacts facts;
-    // AW41: needs and errands' `restored` is the recovery's end (restored, or its bound passed)
+    // AW41, AS15 (AS.57): needs and errands' `restored` is the recovery's end (rested, the net, a fight)
     bool const over = sick && Awareness::RecoverFactsOf(botAI, facts) && AwarenessRules::RecoveryOver(facts);
     bool const clear =
         over && AwarenessRules::JudgePoint(Awareness::Look(botAI), bot->GetPositionX(), bot->GetPositionY()).clear;

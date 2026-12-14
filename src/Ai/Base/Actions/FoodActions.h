@@ -55,6 +55,10 @@ public:
 
     bool Execute(Event event) override;
     bool isPossible() override;
+
+    // NQ31, AS15 (AS.57): the rest's meal step, one for the rest to full and awareness's `recover`: a drink when mana
+    // is short and none runs, else food when health is short and none runs; true while a meal started or runs
+    static bool Meal(PlayerbotAI* botAI, Player* bot, Event event);
 };
 
 #endif
