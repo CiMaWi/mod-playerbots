@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -94,6 +95,37 @@ struct NodeMember
     NodeTargetKind kind{NodeTargetKind::Creature};
 };
 
+// Where one spawn or one node stands
+struct Spot
+{
+    float x{0.0f};
+    float y{0.0f};
+    float z{0.0f};
+};
+
+// How far a bot's field look reaches (PN44): a member spawn farther from its node point is out of sight there
+constexpr float FIELD_SIGHT_YARDS = 100.0f;
+
+// A field node with member spawns beyond that: how many of them, and the nearest and farthest from the node point
+struct FarNode
+{
+    std::uint32_t node{0};
+    std::uint32_t spawns{0};
+    std::uint32_t beyond{0};
+    float nearest{0.0f};
+    float farthest{0.0f};
+};
+
+struct FarSpawns
+{
+    std::uint32_t fieldNodes{0};      // nodes with a member spawn
+    std::uint32_t nodesBeyond{0};     // of them with a spawn beyond the yards
+    std::uint32_t nodesAllBeyond{0};  // and with every spawn beyond them
+    std::uint32_t spawns{0};          // member spawns, one per node holding it
+    std::uint32_t spawnsBeyond{0};
+    std::vector<FarNode> worst;  // the farthest nearest spawn first, then the farthest spawn
+};
+
 // One entry's spawns at one node
 struct NodeSupply
 {
@@ -102,6 +134,7 @@ struct NodeSupply
     std::uint32_t spawns{0};
     std::uint32_t medianRespawn{0};  // of the spawns with a respawn time, the lower median of an even count; 0 if none
     float weight{0.0f};              // the sum of the spawns' shares
+    std::uint32_t firstSpot{0};      // the spawns' points: `spawns` of them from here (SpotsOf)
     FieldKind kind{FieldKind::Creature};
 };
 
@@ -211,6 +244,7 @@ public:
             joined.emplace_back(m.node, kind, m.entry, static_cast<std::uint32_t>(m.key), std::get<2>(*it));
         }
         std::sort(joined.begin(), joined.end());
+        targets._spots.reserve(joined.size());
         std::vector<std::uint32_t> respawns;
         for (std::size_t first = 0; first < joined.size();)
         {
@@ -218,6 +252,7 @@ public:
             supply.node = std::get<0>(joined[first]);
             supply.kind = std::get<1>(joined[first]);
             supply.entry = std::get<2>(joined[first]);
+            supply.firstSpot = static_cast<std::uint32_t>(targets._spots.size());
             respawns.clear();
             std::size_t last = first;
             for (; last < joined.size() && std::get<0>(joined[last]) == supply.node &&
@@ -226,6 +261,7 @@ public:
             {
                 FieldSpawn const& s = spawns[std::get<4>(joined[last])];
                 ++supply.spawns;
+                targets._spots.push_back({s.x, s.y, s.z});
                 supply.weight += s.share;
                 if (s.respawnSecs)
                     respawns.push_back(s.respawnSecs);
@@ -312,6 +348,51 @@ public:
                                                             static_cast<std::size_t>(last - first));
     }
 
+    // The points of one supply's spawns (a supply of this dataset)
+    std::span<Spot const> SpotsOf(NodeSupply const& supply) const
+    {
+        return std::span<Spot const>(_spots).subspan(supply.firstSpot, supply.spawns);
+    }
+
+    // PN44: the field nodes with member spawns more than `yards` from their node point, `worst` of them listed.
+    // pointOf(id): that node's Spot
+    template <typename PointOf>
+    FarSpawns BeyondNodePoint(float yards, std::size_t worst, PointOf const& pointOf) const
+    {
+        FarSpawns found;
+        for (std::size_t first = 0; first < _supply.size();)
+        {
+            FarNode node;
+            node.node = _supply[first].node;
+            node.nearest = std::numeric_limits<float>::max();
+            Spot const at = pointOf(node.node);
+            for (; first < _supply.size() && _supply[first].node == node.node; ++first)
+                for (Spot const& spot : SpotsOf(_supply[first]))
+                {
+                    float const dx = spot.x - at.x;
+                    float const dy = spot.y - at.y;
+                    float const dz = spot.z - at.z;
+                    float const distance = std::sqrt(dx * dx + dy * dy + dz * dz);
+                    ++node.spawns;
+                    node.beyond += distance > yards ? 1 : 0;
+                    node.nearest = std::min(node.nearest, distance);
+                    node.farthest = std::max(node.farthest, distance);
+                }
+            ++found.fieldNodes;
+            found.spawns += node.spawns;
+            found.spawnsBeyond += node.beyond;
+            if (!node.beyond)
+                continue;
+            ++found.nodesBeyond;
+            found.nodesAllBeyond += node.beyond == node.spawns ? 1 : 0;
+            found.worst.push_back(node);
+        }
+        std::sort(found.worst.begin(), found.worst.end(), [](FarNode const& a, FarNode const& b)
+                  { return std::tie(b.nearest, b.farthest, a.node) < std::tie(a.nearest, a.farthest, b.node); });
+        found.worst.resize(std::min(worst, found.worst.size()));
+        return found;
+    }
+
     // The nodes that hold a spawn of the entry, sorted by id
     std::vector<std::uint32_t> NodesOf(FieldKind kind, std::uint32_t entry) const
     {
@@ -355,7 +436,7 @@ public:
     {
         return sizeof(*this) + _members.capacity() * sizeof(NodeMember) + _supply.capacity() * sizeof(NodeSupply) +
                _byKey.capacity() * sizeof(KeyRef) + _byEntry.capacity() * sizeof(EntryRef) +
-               _rowNodes.capacity() * sizeof(std::uint32_t);
+               _rowNodes.capacity() * sizeof(std::uint32_t) + _spots.capacity() * sizeof(Spot);
     }
 
 private:
@@ -386,6 +467,7 @@ private:
 
     std::vector<NodeMember> _members;      // by (node, kind, key)
     std::vector<NodeSupply> _supply;       // by (node, kind, entry)
+    std::vector<Spot> _spots;              // the member spawns' points, in the supplies' order
     std::vector<KeyRef> _byKey;            // by (kind, key, node)
     std::vector<EntryRef> _byEntry;        // by (kind, entry, node)
     std::vector<std::uint32_t> _rowNodes;  // every row's node id, joined or not, sorted and unique: the refusal's
