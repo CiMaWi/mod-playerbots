@@ -104,6 +104,8 @@ void Dispatch(Player* bot, EventLog::EventType type, std::string_view word, std:
     if (!bot || word.empty() || !EventLog::Wanted(type) || BotWatch::IsWatcher(bot))
         return;
 
+    BotWatch::NoteEvent(bot, type, source, id);
+
     if (EventLog::ReadBy(type, EventLog::READ_ROW) && WorldLog::Active())
         EmitWorldLogEvent(bot, type, word, source, id, amount);
 

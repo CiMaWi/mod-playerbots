@@ -1405,7 +1405,12 @@
         {
             "file": "watch-words-selftest.cpp",
             "includes": [
-                "src/Bot/Debug"
+                "src/Bot/Debug",
+                "src/Ai/Awareness",
+                "src/Ai/Steering",
+                "src/Ai/World/Rpg",
+                "src/Bot",
+                "src/Mgr/Travel"
             ],
             "success": "\\d+ passed, 0 failed"
         },

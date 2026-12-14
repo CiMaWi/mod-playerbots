@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "Action.h"
+#include "AwarenessRules.h"
 #include "Bag.h"
 #include "BankMailState.h"
 #include "BotEvents.h"
@@ -26,6 +27,7 @@
 #include "Chat.h"
 #include "Config.h"
 #include "DBCStores.h"
+#include "EventTypes.h"
 #include "Item.h"
 #include "Mail.h"
 #include "MailMgr.h"
@@ -480,6 +482,14 @@ std::string PlayerName(uint32 counter)
     return name;
 }
 
+// The area the bot is in; empty: not known
+std::string PlaceName(Player* bot)
+{
+    AreaTableEntry const* const area = bot ? sAreaTableStore.LookupEntry(bot->GetAreaId()) : nullptr;
+    char const* const name = area ? area->area_name[LOCALE_enUS] : nullptr;
+    return name ? name : "";
+}
+
 // The item an attacked creature is wanted for: empty when the creature itself is the quest's kill
 std::string DropName(Player* bot, Quest const* quest, uint32 entry)
 {
@@ -568,6 +578,13 @@ WatchWords::Names NamesOf(WatchWords::Row const& row, Player* bot)
         case Kind::Target:
             if (row.choice == "grind")
                 names.who = CreatureName(static_cast<uint32>(row.value));
+            // Only the executor's `left` row has `ours`, and its ref is the entry; the grind's ref is the worth
+            else if (row.choice == "left" && row.Alt("ours"))
+                names.who = CreatureName(row.ref);
+            break;
+        case Kind::Walk:
+            if (row.ref)
+                names.who = CreatureName(row.ref);
             break;
         case Kind::Errand:
             names.who = StopName(bot, row.choice);
@@ -577,6 +594,8 @@ WatchWords::Names NamesOf(WatchWords::Row const& row, Player* bot)
                 names.who = CreatureName(entry);
             else if (row.choice == WatchWords::ATTACKED_PLAYER)
                 names.who = PlayerName(row.ref);
+            else if (row.choice == WatchWords::DANGER)
+                names.place = PlaceName(bot);
             break;
         case Kind::FightStart:
         case Kind::FightJoin:
@@ -603,7 +622,23 @@ WatchWords::Names NamesOf(WatchWords::Row const& row, Player* bot)
         default:
             break;
     }
+    if (row.choice == WatchWords::ORDER_END)
+        names.place = PlaceName(bot);
     return names;
+}
+
+// The creature a watched bot's walk waits for, from its `wait` row to the walk's next answer; world thread only
+std::unordered_map<uint32, std::string> walkWaits;
+
+// A wait is remembered for the idle line, any other answer of the walk ends it
+void NoteWalkWait(uint32 bot, WatchWords::Row const& row, WatchWords::Names const& names)
+{
+    if (row.kind != WorldLogFormat::DecisionKind::Walk || row.choice == WatchWords::REFUSED)
+        return;
+    if (row.choice == "wait")
+        walkWaits[bot] = WatchWords::Awaited(row, names);
+    else
+        walkWaits.erase(bot);
 }
 
 // The rows kept since the last tick as sentences, each also a "[Watch]" line of Playerbots.log
@@ -622,8 +657,9 @@ std::unordered_map<uint32, std::vector<std::string>> TakeThoughts()
         if (!bot)
             continue;
 
-        std::string sentence =
-            WatchWords::Sentence(thought.row, NamesOf(thought.row, bot->IsInWorld() ? bot : nullptr));
+        WatchWords::Names const names = NamesOf(thought.row, bot->IsInWorld() ? bot : nullptr);
+        NoteWalkWait(thought.bot, thought.row, names);
+        std::string sentence = WatchWords::Sentence(thought.row, names);
         if (!repeats.Takes(thought.bot, sentence))
             continue;
 
@@ -853,6 +889,10 @@ WatchWords::Standing StandingOf(Player* bot, PlayerbotAI* botAI)
     standing.lowHealth = bot->GetHealthPct() < float(sPlayerbotAIConfig.MediumHealth);
     auto const* doing = std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data);
     standing.respawn = doing && doing->order && doing->order->emptyAt;
+    if (Quest const* const quest = doing ? sObjectMgr->GetQuestTemplate(doing->questId) : nullptr)
+        standing.quest = quest->GetTitle();
+    if (auto const awaited = walkWaits.find(bot->GetGUID().GetCounter()); awaited != walkWaits.end())
+        standing.awaits = awaited->second;
     return standing;
 }
 
@@ -871,6 +911,9 @@ void IdleLine(Player* bot, std::vector<std::string>& lines)
     {
         if (idleSinceMs && idleNextS > IDLE_FIRST_S)
             line = Acore::StringFormat("~ went on after {} s", getMSTimeDiff(idleSinceMs, nowMs) / IN_MILLISECONDS);
+        // It went on: what its walk waited for is over
+        if (idleSinceMs)
+            walkWaits.erase(bot->GetGUID().GetCounter());
         idleSinceMs = 0;
     }
     else
@@ -906,7 +949,10 @@ void IdleLine(Player* bot, std::vector<std::string>& lines)
         return;
     LOG_INFO("playerbots", "[Watch] {} {}", bot->GetName(), line);
     if (!said.empty())
+    {
+        LOG_INFO("playerbots", "[Watch] {} {}", bot->GetName(), said);
         lines.push_back(std::move(said));
+    }
 }
 
 // "playerbots watch fresh <bot>": the online bot as its race and class are created (Player::Create's outfit, spells,
@@ -1164,6 +1210,34 @@ void BotWatch::NoteAttacked(Player const* bot, Unit const* attacker)
     Keep(std::move(thought));
 }
 
+void BotWatch::NoteEvent(Player const* bot, EventLog::EventType type, std::string_view source, uint32 id)
+{
+    if (!anyWatch.load(std::memory_order_relaxed) || !bot || !Holds(watchedKeys, bot->GetGUID().GetCounter()))
+        return;
+
+    WatchWords::Event event;
+    switch (type)
+    {
+        case EventLog::EventType::QuestOrder:
+            event = WatchWords::Event::Order;
+            break;
+        case EventLog::EventType::Retreat:
+            event = WatchWords::Event::Retreat;
+            break;
+        case EventLog::EventType::Travel:
+            event = WatchWords::Event::Travel;
+            break;
+        default:
+            return;
+    }
+    Thought thought{bot->GetGUID().GetCounter(), {}};
+    if (!WatchWords::EventRow(event, source, thought.row))
+        return;
+    if (thought.row.choice == WatchWords::DANGER)
+        thought.row.reason = AwarenessRules::Word(static_cast<AwarenessRules::DangerCause>(id));
+    Keep(std::move(thought));
+}
+
 bool BotWatch::IsWatcher(Player const* player)
 {
     return player && anyWatch.load(std::memory_order_relaxed) && Holds(watcherKeys, player->GetGUID().GetCounter());
@@ -1187,6 +1261,7 @@ void BotWatch::Update(uint32 diff)
         waiting.clear();
         mirrored.clear();
         repeats.Keep({});
+        walkWaits.clear();
         return;
     }
 
@@ -1240,6 +1315,8 @@ void BotWatch::Update(uint32 diff)
         it = std::find(bots.begin(), bots.end(), it->first) == bots.end() ? progress.erase(it) : std::next(it);
 
     repeats.Keep(bots);
+    for (auto it = walkWaits.begin(); it != walkWaits.end();)
+        it = std::find(bots.begin(), bots.end(), it->first) == bots.end() ? walkWaits.erase(it) : std::next(it);
 
     std::unordered_map<uint32, std::vector<std::string>> lines = TakeThoughts();
     std::unordered_map<uint32, std::vector<QuestRise>> rises;

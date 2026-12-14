@@ -7,8 +7,10 @@
 #ifndef _PLAYERBOT_WATCHWORDS_H
 #define _PLAYERBOT_WATCHWORDS_H
 
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -28,6 +30,11 @@ using Kind = WorldLogFormat::DecisionKind;
 // The choices of a fight the bot did not choose: no decision row, the awareness hands the fact over (kind Fight)
 constexpr char const* ATTACKED = "attacked";
 constexpr char const* ATTACKED_PLAYER = "attacked_player";
+// The choices of the rows made from events (awareness AT2a, EventRow): no decision row says these
+constexpr char const* ORDER_END = "order_end";    // kind QuestExec, reason the end's word
+constexpr char const* DANGER = "danger";          // kind Fight, reason the cause's word
+constexpr char const* REFUSED = "refused";        // kind Fight: a leave the forecast refused
+constexpr char const* LEG_FAILED = "leg_failed";  // kind Trip, reason the failure's word
 
 // A decision row as the watch keeps it: copies, the row's own words end with the writer's call
 struct Row
@@ -47,13 +54,23 @@ struct Row
                 return static_cast<std::uint32_t>(number);
         return 0;
     }
+
+    // The alternative of that word (nullptr: none)
+    float const* Alt(std::string_view word) const
+    {
+        for (auto const& [name, number] : alternatives)
+            if (name == word)
+                return &number;
+        return nullptr;
+    }
 };
 
 struct Names
 {
-    std::string who;    // a creature, object, NPC or player
-    std::string quest;  // the quest's title
-    std::string item;   // the item the creature drops for the quest (empty: to kill), or the item or spell used
+    std::string who;      // a creature, object, NPC or player
+    std::string quest;    // the quest's title
+    std::string item;     // the item the creature drops for the quest (empty: to kill), or the item or spell used
+    std::string place{};  // the area the bot is in
 };
 
 // The words of a `why` slot
@@ -64,7 +81,10 @@ enum class Why : std::uint8_t
     Errand,  // an errand trip's start reasons, else the goal's
     Abort,
     Death,
-    Profession
+    Profession,
+    Danger,   // why an order or a flight raised danger (AwarenessRules::DangerCause)
+    Refused,  // why the walk's attack was refused
+    Leg       // why a leg of a trip failed (TravelLegs::FailReason)
 };
 
 using Word = std::pair<std::string_view, std::string_view>;
@@ -143,6 +163,48 @@ constexpr Word PROFESSION_WORDS[] = {{"use_soon", "needs it soon"},
                                      {"interest", "likes it"},
                                      {"sale", "to sell"}};
 
+constexpr Word DANGER_WORDS[] = {{"no_target", "nothing here I could take"},
+                                 {"wait_out", "the place did not clear"},
+                                 {"fled_twice", "I had to run twice"},
+                                 {"way_blocked", "the way is blocked"}};
+
+constexpr Word REFUSED_WORDS[] = {{"sight", "I cannot see it"},
+                                  {"unseen", "I cannot see it"},
+                                  {"flight", "I am flying"},
+                                  {"vehicle", "I am in a vehicle"},
+                                  {"already", "I am at it already"},
+                                  {"cc", "it is held by crowd control"},
+                                  {"immune", "it cannot be hurt"},
+                                  {"untargetable", "it cannot be targeted"},
+                                  {"dead", "it is dead"},
+                                  {"nofight", "I start no fight"},
+                                  {"left_alone", "I leave it alone"}};
+
+constexpr Word LEG_WORDS[] = {{"timeout", "took too long"},
+                              {"wrong_map", "on the wrong map"},
+                              {"stuck", "got stuck"},
+                              {"portal", "the portal is not there"},
+                              {"fare", "cannot pay the fare"},
+                              {"landing", "landed in the wrong place"},
+                              {"unsupported", "cannot travel that way"},
+                              {"no_answer", "no route answer"},
+                              {"no_route", "no route"},
+                              {"taxi", "the flight path failed"},
+                              {"hearth", "the hearthstone failed"},
+                              {"off_mesh", "off the walkable ground"},
+                              {"death", "died too often"},
+                              {"transport_lost", "lost the ship"},
+                              {"no_exit", "could not get off"},
+                              {"takeoff", "could not take off"},
+                              {"no_path", "no path"},
+                              {"no_walk", "cannot walk there"},
+                              {"no_crossing", "no way across"},
+                              {"crossing_failed", "could not board"},
+                              {"teleport", "the teleport failed"},
+                              {"moved", "teleported astray"},
+                              {"no_arrival", "the portal led nowhere"},
+                              {"way_blocked", "the way is blocked"}};
+
 template <std::size_t N>
 constexpr std::string_view Find(Word const (&words)[N], std::string_view word)
 {
@@ -178,14 +240,22 @@ inline std::string_view WhyWords(Why why, std::string_view reason)
             return Find(DEATH_WORDS, reason);
         case Why::Profession:
             return Find(PROFESSION_WORDS, reason);
+        case Why::Danger:
+            return Find(DANGER_WORDS, reason);
+        case Why::Refused:
+            return Find(REFUSED_WORDS, reason);
+        case Why::Leg:
+            return Find(LEG_WORDS, reason);
         default:
             return {};
     }
 }
 
 // One row of the table. choice: the row's choice (a goal's up to its ':'), empty = any; reason: empty = any. Slots
-// of the text: {who}, {quest}, {item}, {why}; {who|word} says the word for an unknown name; {:why} is left out with
-// its ": " for a reason without words. Any other unfilled slot passes on to the next row of the same key
+// of the text: {who}, {quest}, {item}, {place}, {why} and the row's numbers: {#name} whole, {~name} with one decimal,
+// name `value` or an alternative's word. {who|word} says the word for an unknown name; {:why} is left out with its
+// ": " for a reason without words; a part in [ ] is left out when a slot in it is unfilled or a whole number in it
+// is 0. Any other unfilled slot passes on to the next row of the same key
 struct Line
 {
     Kind kind;
@@ -252,11 +322,23 @@ constexpr Line TABLE[] = {
     {Kind::Fight, "leave", "open", "Leaving the fight: too many enemies"},
     {Kind::Fight, "leave", "joined", "Leaving the fight: another enemy joined"},
     {Kind::Fight, "leave", "hurt", "Leaving the fight: hurt"},
-    // The flight's end (awareness AS29); the take's own stay row, scope fled, says nothing
+    {Kind::Fight, "leave", "fewer", "Leaving the fight: still too much for me"},
+    // A stay after a leave; the take's own stay row, scope fled, says nothing
+    {Kind::Fight, "stay", "open", "Staying in the fight after all"},
+    {Kind::Fight, "stay", "joined", "Staying in the fight after all"},
+    {Kind::Fight, "stay", "hurt", "Staying in the fight after all"},
+    {Kind::Fight, "stay", "fewer", "Staying in the fight: fewer enemies now"},
+    {Kind::Fight, "stay", "helped", "Staying in the fight: I am not alone"},
+    {Kind::Fight, "stay", "player", "Staying in the fight"},
+    {Kind::Fight, "stay", "instance", "Staying in the fight"},
+    {Kind::Fight, REFUSED, "", "Staying in the fight: running away would not save me"},
+    {Kind::Fight, DANGER, "", "Too dangerous in {place|this place}{:why}", Why::Danger},
+    // The flight's end (awareness AS29)
     {Kind::Fight, "reset", "", "Got away"},
     {Kind::Fight, "caught", "", "Turning to fight"},
     {Kind::Fight, "bound", "", "Turning to fight"},
     {Kind::Fight, "turned", "", "Turning to fight: the odds are better"},
+    {Kind::Fight, "died", "flight", "Died running away"},
     {Kind::Fight, ATTACKED, "", "Attacking {who|an enemy}: it attacked me"},
     {Kind::Fight, ATTACKED_PLAYER, "", "Fighting {who}"},
     // fight_leave says nothing: its row names no one
@@ -282,6 +364,46 @@ constexpr Line TABLE[] = {
     {Kind::Profession, "craft", "", "Crafting: {why}", Why::Profession},
     {Kind::Profession, "learn", "", "Learning {item|a skill}"},
     {Kind::Profession, "rank", "", "Learning {item|a skill}"},
+    // A target left (awareness AT2a): the grind's row has no `ours`, so it names no creature and no numbers
+    {Kind::Target, "left", "strong", "Left {who|a creature}: it is too strong for me[ ({~value} against {~ours})]"},
+    {Kind::Target, "left", "many",
+     "Left {who|a creature}: with [{#others} ]others it is too strong for me[ ({~value} against {~ours})]"},
+    {Kind::Target, "wait", "order", "Waiting for this place to clear"},
+    {Kind::Target, "wait", "", "Waiting for the creatures here to clear"},
+    {Kind::Target, "crowded", "", "Too crowded here: giving this place up"},
+    {Kind::Target, "end", "", "Done waiting here[ after {#value} s]"},
+    // The walk's answers about a creature with attention
+    {Kind::Walk, "wait", "",
+     "Waiting for {who|a creature}, {#value} yd away[, {#waited} s so far][, out of sight for {#nosight} s]"},
+    {Kind::Walk, "round", "", "Going round {who|a creature}, {#value} yd away"},
+    {Kind::Walk, "attack", "", "{who|A creature} is in my way, {#value} yd away: attacking it"},
+    {Kind::Walk, "engaged", "", "Attacking {who|a creature}: it is on my way"},
+    {Kind::Walk, "danger", "stays_put",
+     "Giving this way up: {who|a creature} is in it, {#value} yd away, and stays put"},
+    {Kind::Walk, "danger", "waited_out", "Giving this way up: waited long enough for {who|a creature}"},
+    {Kind::Walk, "danger", "", "Giving this way up: {who|a creature} is in it"},
+    {Kind::Walk, "again", "", "Looking for a new way[ past {who}]"},
+    {Kind::Walk, REFUSED, "", "Cannot attack {who|a creature} from here{:why}", Why::Refused},
+    {Kind::Walk, "back", "", "Back on my way"},
+    // Recovery after a flight or a rise
+    {Kind::Recover, "begin", "reset", "Got away: recovering[ (health {#health} %)]"},
+    {Kind::Recover, "begin", "rise", "Back on my feet: recovering[ (health {#health} %)]"},
+    {Kind::Recover, "begin", "", "Fight over: recovering[ (health {#health} %)]"},
+    {Kind::Recover, "rested", "", "Recovered[ after {#value} s]: going on"},
+    {Kind::Recover, "net", "", "Still not full[ after {#value} s]: going on"},
+    {Kind::Recover, "fight", "", "Recovery broken off[ after {#value} s]: fighting again"},
+    {Kind::Recover, "died", "", "Died while recovering"},
+    // An order's end, by its end word
+    {Kind::QuestExec, ORDER_END, "done", "Finished in {place|this place}: the work here is done"},
+    {Kind::QuestExec, ORDER_END, "arrived", "Arrived in {place|this place}"},
+    {Kind::QuestExec, ORDER_END, "time", "Leaving {place|this place}: spent long enough here"},
+    {Kind::QuestExec, ORDER_END, "dry", "Leaving {place|this place}: nothing more to find"},
+    {Kind::QuestExec, ORDER_END, "replaced", "Leaving {place|this place}: new plans"},
+    {Kind::QuestExec, ORDER_END, "no_ender", "Leaving {place|this place}: could not hand the quest in"},
+    {Kind::QuestExec, ORDER_END, "bags", "Leaving {place|this place}: no bag space for the hand-in"},
+    {Kind::QuestExec, ORDER_END, "danger", "Leaving {place|this place}: too dangerous"},
+    {Kind::QuestExec, ORDER_END, "stall_net", "Leaving {place|this place}: no progress here"},
+    {Kind::Trip, LEG_FAILED, "", "Gave up part of the way{:why}", Why::Leg},
 };
 
 // The kinds the table holds; any thread (the map threads drop the other rows before they copy one)
@@ -293,17 +415,46 @@ constexpr bool Listens(Kind kind)
     return false;
 }
 
+// A {#name} or {~name} slot's number; empty: the row has no such alternative
+inline std::string Number(Row const& row, std::string_view name, bool whole)
+{
+    float const* const number = name == "value" ? &row.value : row.Alt(name);
+    if (!number)
+        return {};
+    if (whole)
+        return std::to_string(std::lround(*number));
+    char text[32];
+    std::snprintf(text, sizeof(text), "%.1f", static_cast<double>(*number));
+    return text;
+}
+
 // The text with its slots filled; empty when one cannot be
 inline std::string Fill(Line const& line, Row const& row, Names const& names)
 {
     std::string out;
     std::string_view rest = line.text;
+    std::size_t part = std::string::npos;  // where the open [ ] part begins in the text so far
+    bool dropPart = false;
     while (!rest.empty())
     {
-        std::size_t const open = rest.find('{');
+        std::size_t const open = rest.find_first_of("{[]");
         out += rest.substr(0, open);
         if (open == std::string_view::npos)
             break;
+        if (rest[open] != '{')
+        {
+            if (rest[open] == '[')
+                part = out.size();
+            else
+            {
+                if (dropPart)
+                    out.resize(part);
+                part = std::string::npos;
+                dropPart = false;
+            }
+            rest.remove_prefix(open + 1);
+            continue;
+        }
         std::size_t const close = rest.find('}', open);
         std::string_view slot = rest.substr(open + 1, close - open - 1);
         rest.remove_prefix(close + 1);
@@ -319,23 +470,85 @@ inline std::string Fill(Line const& line, Row const& row, Names const& names)
             slot = slot.substr(0, bar);
         }
 
-        std::string_view value = slot == "who"     ? std::string_view(names.who)
-                                 : slot == "quest" ? std::string_view(names.quest)
-                                 : slot == "item"  ? std::string_view(names.item)
-                                                   : WhyWords(line.why, row.reason);
+        std::string number;
+        std::string_view value;
+        if (!slot.empty() && (slot.front() == '#' || slot.front() == '~'))
+        {
+            number = Number(row, slot.substr(1), slot.front() == '#');
+            value = number;
+            // A whole number of 0 says nothing: its optional part is left out
+            if (value == "0" && part != std::string::npos)
+                dropPart = true;
+        }
+        else
+            value = slot == "who"     ? std::string_view(names.who)
+                    : slot == "quest" ? std::string_view(names.quest)
+                    : slot == "item"  ? std::string_view(names.item)
+                    : slot == "place" ? std::string_view(names.place)
+                                      : WhyWords(line.why, row.reason);
         if (value.empty())
             value = fallback;
         if (value.empty())
         {
             if (optional)
                 continue;
-            return {};
+            if (part == std::string::npos)
+                return {};
+            dropPart = true;
+            continue;
         }
         if (optional)
             out += ": ";
         out += value;
     }
     return out;
+}
+
+// The events the watch words (awareness AT2a): an order's end, a retreat's danger or refusal, a failed leg
+enum class Event : std::uint8_t
+{
+    Order,
+    Retreat,
+    Travel
+};
+
+// An event's source as a row of the table; false: the watch says nothing of it. A danger's reason is its cause's
+// word, which the caller sets from the event's id
+inline bool EventRow(Event event, std::string_view source, Row& row)
+{
+    std::size_t const colon = source.find(':');
+    std::string_view const tail = colon == std::string_view::npos ? std::string_view() : source.substr(colon + 1);
+    switch (event)
+    {
+        case Event::Order:
+            if (tail.empty())
+                return false;
+            row.kind = Kind::QuestExec;
+            row.choice = ORDER_END;
+            break;
+        case Event::Retreat:
+            if (source != DANGER && source != REFUSED)
+                return false;
+            row.kind = Kind::Fight;
+            row.choice = source;
+            break;
+        case Event::Travel:
+            if (source.substr(0, colon) != LEG_FAILED || tail.empty())
+                return false;
+            row.kind = Kind::Trip;
+            row.choice = LEG_FAILED;
+            break;
+        default:
+            return false;
+    }
+    row.reason = tail;
+    return true;
+}
+
+// What the walk waits for, from its `wait` row, for the idle line
+inline std::string Awaited(Row const& row, Names const& names)
+{
+    return (names.who.empty() ? std::string("a creature") : names.who) + ", " + Number(row, "value", true) + " yd away";
 }
 
 // The row's sentence; empty: the row says nothing
@@ -392,9 +605,12 @@ struct Standing
     bool lowMana = false;
     bool lowHealth = false;
     bool respawn = false;  // its quest order waits where the node is empty
+    std::string quest;     // the title of the quest it does
+    std::string awaits;    // the creature its walk waits for (Awaited)
 };
 
-// The idle line of the chat, e.g. "Waiting for 6 s: resting, low mana"; status: the RPG status's word
+// The idle line of the chat, e.g. "Waiting for 6 s: resting, low mana" or "... do quest: <title>"; status: the RPG
+// status's word
 inline std::string Waiting(std::uint32_t seconds, Standing const& standing, std::string_view status)
 {
     std::string line = "Waiting for " + std::to_string(seconds) + " s: ";
@@ -409,9 +625,13 @@ inline std::string Waiting(std::uint32_t seconds, Standing const& standing, std:
             return line + ", low mana";
         return standing.lowHealth ? line + ", low health" : line;
     }
+    if (!standing.awaits.empty())
+        return line + "for " + standing.awaits;
+    std::string const quest =
+        status == "do quest" && !standing.quest.empty() ? "do quest: " + standing.quest : std::string();
     if (standing.respawn)
-        return line + "for a respawn";
-    return line + std::string(status);
+        return line + "for a respawn" + (quest.empty() ? quest : ", " + quest);
+    return line + (quest.empty() ? std::string(status) : quest);
 }
 }  // namespace WatchWords
 

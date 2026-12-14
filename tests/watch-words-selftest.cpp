@@ -1,6 +1,8 @@
 // Standalone check of the watch's plain words (src/Bot/Debug/WatchWords.h, test tools TT25): each table row gives its
 // sentence, an unknown row none, a repeat none, a player only the name, and every goal reason of GoalModel.h has
-// words (the files are read, so a new reason without words fails). Run from the repository root.
+// words (the files are read, so a new reason without words fails). Every decision word of the kinds target, walk,
+// fight, recover, of an order's end and of a failed leg that the rules can write has a sentence (awareness AT2a: the
+// word tables are walked). Run from the repository root.
 #include <cstdint>
 #include <fstream>
 #include <iostream>
@@ -9,6 +11,10 @@
 #include <string>
 #include <vector>
 
+#include "AwarenessRules.h"
+#include "QuestOrderTypes.h"
+#include "SteeringRules.h"
+#include "TravelLegRules.h"
 #include "WatchWords.h"
 
 namespace
@@ -48,6 +54,169 @@ void Says(Kind kind, std::string const& choice, std::string const& reason, Names
     Check(said == expected, choice + " " + reason + ": \"" + said + "\", expected \"" + expected + "\"");
 }
 
+// The row says something, with no name and no number known
+void Worded(Row const& row)
+{
+    Check(!WatchWords::Sentence(row, {}).empty(),
+          "no sentence: kind " + std::to_string(static_cast<int>(row.kind)) + " " + row.choice + " " + row.reason);
+}
+
+void Worded(Kind kind, std::string const& choice, std::string const& reason) { Worded(Make(kind, choice, reason)); }
+
+Row Numbered(Kind kind, std::string const& choice, std::string const& reason, float value,
+             std::vector<std::pair<std::string, float>> alternatives = {})
+{
+    Row row = Make(kind, choice, reason);
+    row.value = value;
+    row.alternatives = std::move(alternatives);
+    return row;
+}
+
+void Reads(Row const& row, Names const& names, std::string const& expected)
+{
+    std::string const said = WatchWords::Sentence(row, names);
+    Check(said == expected, row.choice + " " + row.reason + ": \"" + said + "\", expected \"" + expected + "\"");
+}
+
+// The word tables of the rules, walked
+void EveryWordHasASentence()
+{
+    namespace AR = AwarenessRules;
+    namespace SR = SteeringRules;
+
+    // target: `left` for the reasons it is written with, the grind's and the order's waits and their end
+    Worded(Kind::Target, "left", AR::Word(AR::TargetReason::Strong));
+    Worded(Kind::Target, "left", AR::Word(AR::TargetReason::Many));
+    for (AR::HoldAct const act : {AR::HoldAct::Wait, AR::HoldAct::Crowded})
+        Worded(Kind::Target, AR::Word(act), "order");
+    for (AR::PickAct const act : {AR::PickAct::Wait, AR::PickAct::Crowded})
+        for (AR::TargetReason const reason : {AR::TargetReason::Strong, AR::TargetReason::Many})
+            Worded(Kind::Target, AR::Word(act), AR::Word(reason));
+    Worded(Kind::Target, "end", "order");
+    Worded(Kind::Target, "grind", "value");
+    Worded(Kind::Target, "grind", "plain");
+
+    // walk: every answer but nothing (no row), its attack and its hand-back, with every why
+    for (int answer = 1; answer <= static_cast<int>(SR::WalkAnswer::Again); ++answer)
+        for (int why = 0; why <= static_cast<int>(SR::WalkWhy::RunDry); ++why)
+            Worded(Kind::Walk, SR::WordOf(static_cast<SR::WalkAnswer>(answer)),
+                   SR::WordOf(static_cast<SR::WalkWhy>(why)));
+    for (int why = 0; why <= static_cast<int>(SR::WalkWhy::RunDry); ++why)
+        Worded(Kind::Walk, "engaged", SR::WordOf(static_cast<SR::WalkWhy>(why)));
+    for (char const* why : {"flight", "sight", "vehicle", "already", "other", "nofight", "left_alone", "immune"})
+        Worded(Kind::Walk, "refused", why);
+    for (char const* why : {"clear", "dry", "fight", "net", "taken", "attack", "again"})
+        Worded(Kind::Walk, "back", why);
+
+    // fight: the verdicts with their moments and scopes, the flight's ends, its refusal and its danger
+    for (AR::FightVerdict const verdict : {AR::FightVerdict::Stay, AR::FightVerdict::Leave})
+        for (int why = 0; why < static_cast<int>(AR::FightWhy::Count); ++why)
+            Worded(Kind::Fight, AR::Word(verdict), AR::Word(static_cast<AR::FightWhy>(why)));
+    for (AR::FightScope const scope : {AR::FightScope::Player, AR::FightScope::Helped, AR::FightScope::Instance})
+        Worded(Kind::Fight, "stay", AR::Word(scope));
+    Check(WatchWords::Sentence(Make(Kind::Fight, "stay", AR::Word(AR::FightScope::Fled)), {}).empty(),
+          "the take's own stay row says nothing");
+    for (int end = 1; end < static_cast<int>(AR::FlightOutcome::Count); ++end)
+        Worded(Kind::Fight, AR::Word(static_cast<AR::FlightOutcome>(end)), "flight");
+    Row refused;
+    Check(WatchWords::EventRow(WatchWords::Event::Retreat, "refused", refused), "a refused leave is a row");
+    Worded(refused);
+    for (int cause = 1; cause < static_cast<int>(AR::DangerCause::Count); ++cause)
+    {
+        Row row;
+        Check(WatchWords::EventRow(WatchWords::Event::Retreat, "danger", row), "a danger is a row");
+        row.reason = AR::Word(static_cast<AR::DangerCause>(cause));
+        Worded(row);
+        Check(!WatchWords::Find(WatchWords::DANGER_WORDS, row.reason).empty(), "danger without words: " + row.reason);
+    }
+
+    // recover: the begin by what began it, the ends
+    for (int from = 1; from <= static_cast<int>(AR::RecoverFrom::Rise); ++from)
+        Worded(Kind::Recover, "begin", AR::RecoverWord(static_cast<AR::RecoverFrom>(from)));
+    for (int end = 1; end <= static_cast<int>(AR::RecoverEnd::Died); ++end)
+        Worded(Kind::Recover, AR::RecoverWord(static_cast<AR::RecoverEnd>(end)), "reset");
+
+    // an order's end: every word with every end
+    for (int word = 0; word <= static_cast<int>(Planner::QuestOrderWord::Way); ++word)
+        for (int end = 0; end <= static_cast<int>(Planner::QuestOrderEnd::Stall); ++end)
+        {
+            std::string const source =
+                std::string(Planner::QuestOrderWordName(static_cast<Planner::QuestOrderWord>(word))) + ":" +
+                Planner::QuestOrderEndName(static_cast<Planner::QuestOrderEnd>(end));
+            Row row;
+            Check(WatchWords::EventRow(WatchWords::Event::Order, source, row), "an order's end is a row: " + source);
+            Worded(row);
+        }
+
+    // a failed leg: every reason has words
+    for (int reason = 1; reason <= static_cast<int>(TravelLegs::FailReason::WayBlocked); ++reason)
+    {
+        Row row;
+        std::string const source = TravelLegs::LegFailedSource(static_cast<TravelLegs::FailReason>(reason));
+        Check(WatchWords::EventRow(WatchWords::Event::Travel, source, row), "a failed leg is a row: " + source);
+        Worded(row);
+        Check(!WatchWords::Find(WatchWords::LEG_WORDS, row.reason).empty(), "leg reason without words: " + row.reason);
+    }
+    Row other;
+    Check(!WatchWords::EventRow(WatchWords::Event::Travel, "arrived", other), "an arrival is no row");
+    Check(!WatchWords::EventRow(WatchWords::Event::Retreat, "take", other), "a take is no row");
+}
+
+// The sentences with their numbers and places
+void Numbers()
+{
+    Names const bear{"Young Forest Bear", "", "", ""};
+    Names const place{"", "", "", "Northshire Valley"};
+
+    Reads(Numbered(Kind::Target, "left", "many", 2.4f, {{"ours", 1.5f}, {"others", 2.0f}, {"call", 475.0f}}), bear,
+          "Left Young Forest Bear: with 2 others it is too strong for me (2.4 against 1.5)");
+    Reads(Numbered(Kind::Target, "left", "strong", 2.4f, {{"ours", 1.5f}, {"others", 0.0f}}), bear,
+          "Left Young Forest Bear: it is too strong for me (2.4 against 1.5)");
+    // The grind's row has no `ours`: it names no creature and no numbers
+    Reads(Numbered(Kind::Target, "left", "many", 2.4f, {{"careful", 1.0f}}), {},
+          "Left a creature: with others it is too strong for me");
+    Reads(Numbered(Kind::Walk, "wait", "moves", 22.4f, {{"guid", 7.0f}}), bear,
+          "Waiting for Young Forest Bear, 22 yd away");
+    Reads(Numbered(Kind::Walk, "wait", "moves", 22.0f, {{"waited", 6.0f}, {"nosight", 4.0f}}), bear,
+          "Waiting for Young Forest Bear, 22 yd away, 6 s so far, out of sight for 4 s");
+    Reads(Numbered(Kind::Walk, "round", "round", 18.0f), bear, "Going round Young Forest Bear, 18 yd away");
+    Reads(Numbered(Kind::Walk, "danger", "waited_out", 18.0f), bear,
+          "Giving this way up: waited long enough for Young Forest Bear");
+    Reads(Numbered(Kind::Walk, "danger", "stays_put", 18.0f), bear,
+          "Giving this way up: Young Forest Bear is in it, 18 yd away, and stays put");
+    Reads(Numbered(Kind::Walk, "again", "run_dry", 18.0f), {}, "Looking for a new way");
+    Reads(Numbered(Kind::Walk, "refused", "sight", 18.0f), bear,
+          "Cannot attack Young Forest Bear from here: I cannot see it");
+    Reads(Numbered(Kind::Recover, "begin", "reset", 0.0f, {{"health", 41.6f}}), {},
+          "Got away: recovering (health 42 %)");
+    Reads(Numbered(Kind::Recover, "rested", "reset", 12.0f), {}, "Recovered after 12 s: going on");
+    Reads(Numbered(Kind::Recover, "rested", "reset", 0.3f), {}, "Recovered: going on");
+
+    Row row;
+    WatchWords::EventRow(WatchWords::Event::Order, "field:danger", row);
+    Reads(row, place, "Leaving Northshire Valley: too dangerous");
+    WatchWords::EventRow(WatchWords::Event::Retreat, "danger", row);
+    row.reason = "way_blocked";
+    Reads(row, place, "Too dangerous in Northshire Valley: the way is blocked");
+    WatchWords::EventRow(WatchWords::Event::Travel, "leg_failed:no_walk", row);
+    Reads(row, {}, "Gave up part of the way: cannot walk there");
+
+    // What the walk waits for, said by the idle line with the seconds it stands
+    WatchWords::Standing standing;
+    standing.awaits = WatchWords::Awaited(Numbered(Kind::Walk, "wait", "moves", 22.4f), bear);
+    Check(WatchWords::Waiting(6, standing, "do quest") == "Waiting for 6 s: for Young Forest Bear, 22 yd away",
+          "idle: the walk's creature");
+    standing = {};
+    standing.quest = "Kobold Camp Cleanup";
+    Check(WatchWords::Waiting(2, standing, "do quest") == "Waiting for 2 s: do quest: Kobold Camp Cleanup",
+          "idle: the quest");
+    Check(WatchWords::Waiting(2, standing, "errands") == "Waiting for 2 s: errands", "idle: another status");
+    standing.respawn = true;
+    Check(
+        WatchWords::Waiting(2, standing, "do quest") == "Waiting for 2 s: for a respawn, do quest: Kobold Camp Cleanup",
+        "idle: a respawn names the quest");
+}
+
 // The goal reasons the model writes: the reason constants and every literal assigned to a reason, without the
 // filters' words (an option dropped by them never reaches a goal row) and the offer's and replan's own words
 std::set<std::string> GoalReasons(std::string const& path)
@@ -77,6 +246,9 @@ std::set<std::string> GoalReasons(std::string const& path)
 
 int main()
 {
+    EveryWordHasASentence();
+    Numbers();
+
     Names const all{"Kobold Vermin", "Gold Dust Exchange", "Gold Dust"};
     Names const kill{"Kobold Vermin", "Gold Dust Exchange", ""};
     Names const quest{"", "Gold Dust Exchange", ""};
@@ -129,7 +301,7 @@ int main()
     Says(Kind::Fight, "caught", "flight", none, "Turning to fight");
     Says(Kind::Fight, "bound", "flight", none, "Turning to fight");
     Says(Kind::Fight, "turned", "flight", none, "Turning to fight: the odds are better");
-    Says(Kind::Fight, "died", "flight", none, "");
+    Says(Kind::Fight, "died", "flight", none, "Died running away");
     Says(Kind::Fight, WatchWords::ATTACKED, "", Names{"Defias Thug", "", ""}, "Attacking Defias Thug: it attacked me");
     Says(Kind::Death, "corpse_run", "first_run", none, "Walking back to the body");
     Says(Kind::Death, "spirit_healer", "corpse_camped", none,
@@ -148,7 +320,7 @@ int main()
     Says(Kind::QuestExec, "pass_over", "gone", all, "");
     Says(Kind::QuestExec, "use_done", "use", all, "");
     Says(Kind::QuestUse, "item", "refused", all, "");
-    Says(Kind::Target, "left", "strong", all, "");
+    Says(Kind::Target, "left", "strong", all, "Left Kobold Vermin: it is too strong for me");
     Says(Kind::Goal, "none:0", "no_options", all, "");
     Says(Kind::Goal, "skipped:questing_only", "questing_only", all, "");
     Says(Kind::Goal, "quest:30", "route", all, "");

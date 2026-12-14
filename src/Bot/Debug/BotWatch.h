@@ -7,11 +7,18 @@
 #ifndef _PLAYERBOT_BOTWATCH_H
 #define _PLAYERBOT_BOTWATCH_H
 
+#include <string_view>
+
 #include "Define.h"
 
 class ChatHandler;
 class Player;
 class Unit;
+
+namespace EventLog
+{
+enum class EventType : uint8_t;
+}
 
 namespace WorldLogFormat
 {
@@ -32,6 +39,8 @@ namespace BotWatch
 void Update(uint32 diff);
 // Any thread: a decision row as it is written; kept for the watchers when it is the watched bot's
 void NoteDecision(WorldLogFormat::DecisionRow const& row);
+// Any thread: an event as it is written; the watched bot's order ends, dangers and failed legs are said (AT2a)
+void NoteEvent(Player const* bot, EventLog::EventType type, std::string_view source, uint32 id);
 // Any thread: a fight the bot did not choose opened on it (it has no decision row)
 void NoteAttacked(Player const* bot, Unit const* attacker);
 // "playerbots watch <bot>|off", without a word the state
