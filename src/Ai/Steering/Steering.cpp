@@ -1085,6 +1085,9 @@ bool ActWalk(PlayerbotAI* botAI, Player* bot, Store& store, SteeringRules::WalkO
                 store.blockedMs = std::max<std::uint32_t>(now, 1);
                 ++store.walkBlocked;
             }
+            // The near fill reads the kept heights while this hold stands: not an earlier walk's
+            if (fresh)
+                store.keptHeights = HeightsNow(bot);
             Hold(botAI, bot, store, SteeringRules::WalkHold::Blocked, met, out.count, now);
             break;
         case WalkAnswer::Attack:
