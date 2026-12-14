@@ -5535,16 +5535,29 @@ void ReportAw12(char const* name, int cases, int counterexamples, std::uint32_t 
 // within the unit's reach plus the margin of its ground (§3.2: its route ahead, its home when evading, its place,
 // against its estimate's disc) or of its wander disc; -1 when every sample lies farther by more than the sampling's
 // error (a distance to a set changes by at most the step between two samples) or the unit does not count; 0 between
+// AT1a: a unit neither the bot's place nor the approach's end sees is -1; a sample counts only within the unit's
+// height band of the ground it measures from (a sample nearer the band's edge than one step's rise is the edge's:
+// it can decide no join, never a join); a wanderer's disc counts only where its pace lets it come within its reach
+// plus the margin of the approach on the map, sampled the same way
 int SampledJoin(Seen const& unit, Approach const& approach)
 {
-    if (!CountsForPoint(unit) || Fights(unit))
+    if (!CountsForPoint(unit) || Fights(unit) || (!unit.inSight && !unit.endSees))
         return -1;
     constexpr int SAMPLES = 2000;
+    constexpr float FAR = 1.0e9f;
     double const dx = double(approach.toX) - approach.fromX;
     double const dy = double(approach.toY) - approach.fromY;
     double const dz = double(approach.toZ) - approach.fromZ;
     float const groundZ = unit.busy == Busy::Evading ? unit.homeZ : unit.z;
-    float least = 1.0e9f;
+    float const slack = static_cast<float>(std::fabs(dz) / SAMPLES) + 0.01f;
+    bool const paced = unit.wanderSpeed > 0.0f && approach.seconds > 0.0f;
+    float const paceRadius = paced ? unit.estimateRadius + unit.wanderSpeed * approach.seconds : 0.0f;
+    // The least over the samples inside the band (sure) and inside the band widened by the slack (edge)
+    float groundSure = FAR;
+    float groundEdge = FAR;
+    float wanderSure = FAR;
+    float wanderEdge = FAR;
+    float pace = paced ? FAR : -FAR;
     for (int k = 0; k <= SAMPLES; ++k)
     {
         double const t = static_cast<double>(k) / SAMPLES;
@@ -5552,17 +5565,31 @@ int SampledJoin(Seen const& unit, Approach const& approach)
         float const y = static_cast<float>(approach.fromY + t * dy);
         float const z = static_cast<float>(approach.fromZ + t * dz);
         float const planar = std::max(0.0f, GroundDistance(unit, x, y) - unit.estimateRadius);
-        least = std::min(least, std::hypot(planar, groundZ - z) - unit.reachYards);
+        float const ground = std::hypot(planar, groundZ - z) - unit.reachYards;
+        if (std::fabs(groundZ - z) <= unit.bandYards - slack)
+            groundSure = std::min(groundSure, ground);
+        if (std::fabs(groundZ - z) <= unit.bandYards + slack)
+            groundEdge = std::min(groundEdge, ground);
         if (unit.wanderYards > 0.0f)
         {
             float const disc = std::max(0.0f, PlanarDistance(unit.homeX, unit.homeY, x, y) - unit.wanderYards);
-            least = std::min(least, std::hypot(disc, unit.homeZ - z) - unit.reachYards);
+            float const wander = std::hypot(disc, unit.homeZ - z) - unit.reachYards;
+            if (std::fabs(unit.homeZ - z) <= unit.bandYards - slack)
+                wanderSure = std::min(wanderSure, wander);
+            if (std::fabs(unit.homeZ - z) <= unit.bandYards + slack)
+                wanderEdge = std::min(wanderEdge, wander);
         }
+        if (paced)
+            pace = std::min(pace, PlanarDistance(unit.x, unit.y, x, y) - paceRadius - unit.reachYards);
     }
-    float const error = static_cast<float>(std::sqrt(dx * dx + dy * dy + dz * dz) / SAMPLES / 2.0) + 0.01f;
-    if (least <= POINT_MARGIN_YARDS - 0.01f)
+    float const error = static_cast<float>(std::sqrt(dx * dx + dy * dy + dz * dz) / SAMPLES) + 0.01f;
+    float const in = POINT_MARGIN_YARDS - 0.01f;
+    float const out = POINT_MARGIN_YARDS + error;
+    if (groundSure <= in || (wanderSure <= in && pace <= in))
         return 1;
-    return least > POINT_MARGIN_YARDS + error ? -1 : 0;
+    bool const groundOut = groundEdge > out;
+    bool const wanderOut = unit.wanderYards <= 0.0f || wanderEdge > out || pace > out;
+    return groundOut && wanderOut ? -1 : 0;
 }
 
 // §3.8's join by reach as it stood: the target's place or the bot's, from the unit's ground
@@ -7205,6 +7232,427 @@ void TestAw53Joins()
         added += !c.Target().take && more.Target().take;
     }
     ReportAw53("joins: an enemy added never turns leave into take", INVARIANT_CASES, added, seed);
+}
+
+// AT1a (AT.5): who joins on the approach, over worlds with floors over each other and walls
+void ReportAt1a(char const* name, int cases, int counterexamples, std::uint32_t seed)
+{
+    std::printf("AT1a invariant %s: %d cases, %d counterexamples (seed %u)\n", name, cases, counterexamples, seed);
+    Check(cases > 0 && counterexamples == 0, name);
+}
+
+void CheckAt1a(bool ok, char const* what)
+{
+    std::printf("AT1a %s: %s\n", what, ok ? "passed" : "FAILED");
+    Check(ok, what);
+}
+
+// The join on the approach as it stood before AT1a: both ends, no band, no sight, no pace. PieceReaches with every
+// height searches the whole approach as it did (its stretch is 0 to 1)
+bool OldJoinsOnApproach(Seen const& unit, Approach const& approach)
+{
+    if (!CountsForPoint(unit))
+        return false;
+    auto reaches = [&unit](float x, float y, float z)
+    {
+        float const planar = std::max(0.0f, GroundDistance(unit, x, y) - unit.estimateRadius);
+        float const groundZ = unit.busy == Busy::Evading ? unit.homeZ : unit.z;
+        return std::hypot(planar, groundZ - z) - unit.reachYards <= POINT_MARGIN_YARDS;
+    };
+    if (reaches(approach.fromX, approach.fromY, approach.fromZ) || reaches(approach.toX, approach.toY, approach.toZ))
+        return true;
+    float const radius = unit.estimateRadius;
+    float const reach = unit.reachYards;
+    float const all = NO_BAND_YARDS;
+    if (unit.wanderYards > 0.0f && PieceReaches(approach, unit.homeX, unit.homeY, unit.homeX, unit.homeY, unit.homeZ,
+                                                unit.wanderYards, reach, all))
+        return true;
+    if (unit.busy == Busy::Evading)
+        return PieceReaches(approach, unit.homeX, unit.homeY, unit.homeX, unit.homeY, unit.homeZ, radius, reach, all);
+    if (unit.busy == Busy::OnPath && unit.aheadCount > 0)
+    {
+        if (PieceReaches(approach, unit.x, unit.y, unit.aheadX[0], unit.aheadY[0], unit.z, radius, reach, all))
+            return true;
+        for (std::size_t i = 1; i < unit.aheadCount && i < PATH_AHEAD_POINTS; ++i)
+            if (PieceReaches(approach, unit.aheadX[i - 1], unit.aheadY[i - 1], unit.aheadX[i], unit.aheadY[i], unit.z,
+                             radius, reach, all))
+                return true;
+        return false;
+    }
+    if (unit.busy == Busy::OnPath && (unit.moveX != 0.0f || unit.moveY != 0.0f))
+        return PieceReaches(approach, unit.x, unit.y, unit.x + unit.moveX * PATH_AHEAD_SECONDS,
+                            unit.y + unit.moveY * PATH_AHEAD_SECONDS, unit.z, radius, reach, all);
+    return PieceReaches(approach, unit.x, unit.y, unit.x, unit.y, unit.z, radius, reach, all);
+}
+
+// A wall from floor to sky: sight between two places on the map crosses it or not
+struct SightWall
+{
+    float ax = 0.0f;
+    float ay = 0.0f;
+    float bx = 0.0f;
+    float by = 0.0f;
+};
+
+bool SightCrosses(SightWall const& wall, float px, float py, float qx, float qy)
+{
+    auto side = [](double ox, double oy, double ax, double ay, double bx, double by)
+    { return (ax - ox) * (by - oy) - (ay - oy) * (bx - ox); };
+    double const s1 = side(wall.ax, wall.ay, wall.bx, wall.by, px, py);
+    double const s2 = side(wall.ax, wall.ay, wall.bx, wall.by, qx, qy);
+    double const s3 = side(px, py, qx, qy, wall.ax, wall.ay);
+    double const s4 = side(px, py, qx, qy, wall.bx, wall.by);
+    return ((s1 < 0.0 && s2 > 0.0) || (s1 > 0.0 && s2 < 0.0)) && ((s3 < 0.0 && s4 > 0.0) || (s3 > 0.0 && s4 < 0.0));
+}
+
+bool SightOpen(std::vector<SightWall> const& walls, float px, float py, float qx, float qy)
+{
+    for (SightWall const& wall : walls)
+        if (SightCrosses(wall, px, py, qx, qy))
+            return false;
+    return true;
+}
+
+constexpr float STOREY_YARDS = 7.0f;             // the height between two floors over each other
+constexpr float CREATURE_Z_ATTACK_YARDS = 3.0f;  // the engine's CREATURE_Z_ATTACK_RANGE
+
+// One join case: the approach from the bot to a target, a unit near it filled as the game side will fill it (the band
+// with both sizes, the sight from both ends to its place, a wanderer's pace on half of them, the approach's time on
+// most), and the walls. A quarter of the worlds have one floor and no wall
+struct JoinWorld
+{
+    Approach approach;
+    Seen unit;
+    std::vector<SightWall> walls;
+    bool oneFloor = false;
+};
+
+JoinWorld RandomJoinWorld(Generator& generator, std::uint64_t guid)
+{
+    JoinWorld world;
+    world.oneFloor = generator.Next() % 4 == 0;
+    auto floor = [&]() { return world.oneFloor ? 0 : static_cast<int>(generator.Next() % 5) - 2; };
+    auto height = [&](int storey) { return storey * STOREY_YARDS + generator.Range(-1.0f, 1.0f); };
+    Seen target = Foe(1);
+    target.x = generator.Range(-60.0f, 60.0f);
+    target.y = generator.Range(-60.0f, 60.0f);
+    int const botFloor = floor();
+    target.z = height(generator.Next() % 3 ? botFloor : floor());
+    Approach& approach = world.approach;
+    approach = Approach{0.0f, 0.0f, height(botFloor), target.x, target.y, target.z};
+    float const length = std::hypot(std::hypot(target.x, target.y), target.z - approach.fromZ);
+    approach.seconds = generator.Next() % 4 ? length / generator.Range(2.5f, 14.0f) : 0.0f;
+    Seen unit = RandomNeighbour(generator, guid, target);
+    int const unitFloor = generator.Next() % 2 ? botFloor : floor();
+    unit.z = height(unitFloor);
+    unit.homeZ = world.oneFloor || generator.Next() % 5 ? height(unitFloor) : height(floor());
+    float const size = generator.Range(0.5f, 3.0f);
+    float const combat = generator.Next() % 3 ? 0.0f : generator.Range(0.0f, 2.0f);
+    float const botSize = generator.Range(0.3f, 1.5f);
+    unit.bandYards = generator.Next() % 10 ? CREATURE_Z_ATTACK_YARDS + combat + size + botSize : NO_BAND_YARDS;
+    unit.wanderSpeed = unit.wanderYards > 0.0f && generator.Next() % 2 ? generator.Range(0.5f, 4.0f) : 0.0f;
+    std::uint32_t const walls = world.oneFloor ? 0 : generator.Next() % 4;
+    for (std::uint32_t k = 0; k < walls; ++k)
+    {
+        float const along = generator.Range(0.0f, 1.0f);
+        float const cx = along * target.x + generator.Range(-25.0f, 25.0f);
+        float const cy = along * target.y + generator.Range(-25.0f, 25.0f);
+        float const angle = generator.Range(0.0f, 6.2831853f);
+        float const half = generator.Range(3.0f, 20.0f);
+        world.walls.push_back(SightWall{cx - std::cos(angle) * half, cy - std::sin(angle) * half,
+                                        cx + std::cos(angle) * half, cy + std::sin(angle) * half});
+    }
+    unit.inSight = SightOpen(world.walls, approach.fromX, approach.fromY, unit.x, unit.y);
+    unit.endSees = SightOpen(world.walls, approach.toX, approach.toY, unit.x, unit.y);
+    world.unit = unit;
+    return world;
+}
+
+// A place the unit can be at during the approach, by its ground as the picture holds it: its estimate's disc about its
+// place (its home when evading, along its route or its velocity's stretch on a path) at its ground's height; for a
+// wanderer also a place of its wander disc at its home's height that its pace reaches by the approach's end. False
+// when the draw found none
+bool DrawPlace(Generator& generator, Seen const& unit, Approach const& approach, bool wander, float& x, float& y,
+               float& z)
+{
+    auto inDisc = [&](float radius, float& px, float& py)
+    {
+        float const angle = generator.Range(0.0f, 6.2831853f);
+        float const r = radius * std::sqrt(generator.Range(0.0f, 1.0f));
+        px += std::cos(angle) * r;
+        py += std::sin(angle) * r;
+    };
+    if (wander)
+    {
+        for (int attempt = 0; attempt < 20; ++attempt)
+        {
+            x = unit.homeX;
+            y = unit.homeY;
+            inDisc(unit.wanderYards, x, y);
+            z = unit.homeZ;
+            bool const paced = unit.wanderSpeed > 0.0f && approach.seconds > 0.0f;
+            if (!paced ||
+                PlanarDistance(unit.x, unit.y, x, y) <= unit.estimateRadius + unit.wanderSpeed * approach.seconds)
+                return true;
+        }
+        return false;
+    }
+    x = unit.x;
+    y = unit.y;
+    z = unit.z;
+    if (unit.busy == Busy::Evading)
+    {
+        x = unit.homeX;
+        y = unit.homeY;
+        z = unit.homeZ;
+    }
+    else if (unit.busy == Busy::OnPath && unit.aheadCount > 0)
+    {
+        std::size_t const piece = generator.Next() % unit.aheadCount;
+        float const ax = piece ? unit.aheadX[piece - 1] : unit.x;
+        float const ay = piece ? unit.aheadY[piece - 1] : unit.y;
+        float const u = generator.Range(0.0f, 1.0f);
+        x = ax + u * (unit.aheadX[piece] - ax);
+        y = ay + u * (unit.aheadY[piece] - ay);
+    }
+    else if (unit.busy == Busy::OnPath && (unit.moveX != 0.0f || unit.moveY != 0.0f))
+    {
+        float const u = generator.Range(0.0f, 1.0f);
+        x += u * unit.moveX * PATH_AHEAD_SECONDS;
+        y += u * unit.moveY * PATH_AHEAD_SECONDS;
+    }
+    inDisc(unit.estimateRadius, x, y);
+    return true;
+}
+
+// The engine's test (Creature::CanStartAttack) at a point of the approach for a place the unit can be at: straight
+// within its reach, within its band in height, in sight from the point of where it is (AT.5); margins for float noise
+bool EngineJoins(Generator& generator, JoinWorld const& world)
+{
+    Seen const& unit = world.unit;
+    Approach const& approach = world.approach;
+    if (!CountsForPoint(unit) || Fights(unit))
+        return false;
+    constexpr int PLACES = 24;
+    constexpr int POINTS = 200;
+    for (int p = 0; p < PLACES; ++p)
+    {
+        float qx = 0.0f;
+        float qy = 0.0f;
+        float qz = 0.0f;
+        if (!DrawPlace(generator, unit, approach, unit.wanderYards > 0.0f && p % 2 == 1, qx, qy, qz))
+            continue;
+        for (int k = 0; k <= POINTS; ++k)
+        {
+            float const t = static_cast<float>(k) / POINTS;
+            float const px = approach.fromX + t * (approach.toX - approach.fromX);
+            float const py = approach.fromY + t * (approach.toY - approach.fromY);
+            float const pz = approach.fromZ + t * (approach.toZ - approach.fromZ);
+            if (std::fabs(qz - pz) <= unit.bandYards - 0.01f &&
+                std::hypot(PlanarDistance(qx, qy, px, py), qz - pz) <= unit.reachYards - 0.01f &&
+                SightOpen(world.walls, px, py, unit.x, unit.y))
+                return true;
+        }
+    }
+    return false;
+}
+
+// Invariants (AT1a): 1 a unit outside its band at every point of the approach never joins; 2 a unit the engine's three
+// conditions let attack at a point of the approach joins (no undercount), for every unit one wall at most hides (the
+// shadow of one wall is convex: hidden from both ends, hidden from the whole approach); 3 with one floor and no wall
+// every answer is as before when the pace is unknown, and a known pace only drops joiners; 4 the joiners do not depend
+// on the units' order. Besides, the rule is its sampled oracle wherever the sampling decides
+void TestAt1aJoins()
+{
+    constexpr std::uint32_t seed = SEED + 70;
+    Generator generator;
+    generator.state = seed;
+    int sampled = 0;
+    int undecided = 0;
+    int outOfBand = 0;
+    int outOfBandCases = 0;
+    int under = 0;
+    int engineCases = 0;
+    int betweenEnds = 0;
+    int manyWalls = 0;
+    int asBefore = 0;
+    int paceAdded = 0;
+    int flatCases = 0;
+    for (int i = 0; i < INVARIANT_CASES; ++i)
+    {
+        JoinWorld const world = RandomJoinWorld(generator, 2);
+        Seen const& unit = world.unit;
+        Approach const& approach = world.approach;
+        bool const joins = !Fights(unit) && JoinsOnApproach(unit, approach);
+        int const oracle = SampledJoin(unit, approach);
+        undecided += oracle == 0;
+        sampled += oracle != 0 && joins != (oracle > 0);
+        // 1: every ground height the rule measures from is farther than the band from the approach's heights
+        float const low = std::min(approach.fromZ, approach.toZ);
+        float const high = std::max(approach.fromZ, approach.toZ);
+        auto apart = [&](float z) { return std::max(low - z, z - high) > unit.bandYards + 0.01f; };
+        bool const evading = unit.busy == Busy::Evading;
+        if ((evading || apart(unit.z)) && ((!evading && unit.wanderYards <= 0.0f) || apart(unit.homeZ)))
+        {
+            ++outOfBandCases;
+            outOfBand += joins;
+        }
+        // 2: the engine's truth; with two walls or more a unit seen only between the ends is counted apart
+        if (EngineJoins(generator, world))
+        {
+            ++engineCases;
+            if (world.walls.size() <= 1)
+                under += !joins;
+            else
+            {
+                ++manyWalls;
+                betweenEnds += !joins;
+            }
+        }
+        // 3: one floor, no wall
+        if (world.oneFloor)
+        {
+            ++flatCases;
+            bool const old = !Fights(unit) && OldJoinsOnApproach(unit, approach);
+            Approach unpaced = approach;
+            unpaced.seconds = 0.0f;
+            asBefore += (!Fights(unit) && JoinsOnApproach(unit, unpaced)) != old;
+            paceAdded += joins && !old;
+        }
+    }
+    std::printf("AT1a join oracle: %d of %d cases within the sampling's error, not decided\n", undecided,
+                INVARIANT_CASES);
+    ReportAt1a(
+        "joins: reach within the band on the approach, the end in it, sight from either end, the pace; "
+        "nothing else",
+        INVARIANT_CASES, sampled, seed);
+    ReportAt1a("joins: a unit outside its band at every point of the approach never joins", outOfBandCases, outOfBand,
+               seed);
+    ReportAt1a("joins: a unit the engine could let attack at a point of the approach joins (one wall at most)",
+               engineCases - manyWalls, under, seed);
+    std::printf(
+        "AT1a joins: %d of %d engine joiners behind two walls or more seen only between the ends (not counted "
+        "by the rule; the walk's keep-out meets them)\n",
+        betweenEnds, manyWalls);
+    ReportAt1a("joins: one floor and no wall, an unknown pace: every answer as before", flatCases, asBefore, seed);
+    ReportAt1a("joins: one floor and no wall, a known pace: no joiner that did not join before", flatCases, paceAdded,
+               seed);
+
+    // 4: the same picture in another order, through `target` (AsTaken builds the approach and its time)
+    int reordered = 0;
+    for (int i = 0; i < INVARIANT_CASES / 10; ++i)
+    {
+        std::vector<Seen> units;
+        Seen target = Foe(1);
+        target.x = generator.Range(-60.0f, 60.0f);
+        target.y = generator.Range(-60.0f, 60.0f);
+        units.push_back(target);
+        std::size_t const more = 2 + generator.Next() % 7;
+        float const botZ = generator.Range(-8.0f, 8.0f);
+        for (std::size_t k = 0; k < more; ++k)
+        {
+            Seen unit = RandomNeighbour(generator, 10 + k, target);
+            unit.bandYards = generator.Next() % 10 ? generator.Range(3.8f, 10.0f) : NO_BAND_YARDS;
+            unit.endSees = generator.Next() % 2 == 0;
+            unit.inSight = generator.Next() % 3 != 0;
+            unit.wanderSpeed = unit.wanderYards > 0.0f && generator.Next() % 2 ? generator.Range(0.5f, 4.0f) : 0.0f;
+            units.push_back(unit);
+        }
+        float const speed = generator.Next() % 3 ? generator.Range(2.5f, 14.0f) : 0.0f;
+        auto joiners = [&](std::vector<Seen> const& order)
+        {
+            Picture picture = Worthy(order, 2.5);
+            picture.self.z = botZ;
+            picture.self.speed = speed;
+            std::int16_t slot = 0;
+            for (std::size_t s = 0; s < order.size(); ++s)
+                if (order[s].guid == target.guid)
+                    slot = static_cast<std::int16_t>(s);
+            TargetAnswer const answer = JudgeTarget(picture, THE_BOT, slot, UnitList{});
+            std::vector<std::uint64_t> guids;
+            for (std::uint8_t j = 0; j < answer.joins.size; ++j)
+                guids.push_back(picture.units[answer.joins.refs[j]].guid);
+            std::sort(guids.begin(), guids.end());
+            return guids;
+        };
+        std::vector<Seen> shuffled = units;
+        for (std::size_t s = shuffled.size(); s > 1; --s)
+            std::swap(shuffled[s - 1], shuffled[generator.Next() % s]);
+        reordered += joiners(units) != joiners(shuffled);
+    }
+    ReportAt1a("joins: the joiners do not depend on the units' order", INVARIANT_CASES / 10, reordered, seed);
+}
+
+// AT1a by name: the approach from the bot at 0 0 0 to 40 0 0 unless named; a creature with a 10 yd reach and a 5 yd
+// band
+void TestAt1aNamed()
+{
+    Approach const flat{0.0f, 0.0f, 0.0f, 40.0f, 0.0f, 0.0f};
+    Seen above = Foe(2);
+    above.x = 20.0f;
+    above.y = 5.0f;
+    above.z = 8.0f;
+    above.reachYards = 10.0f;
+    above.bandYards = 5.0f;
+    Seen flyer = above;
+    flyer.bandYards = NO_BAND_YARDS;
+    CheckAt1a(!JoinsOnApproach(above, flat) && JoinsOnApproach(flyer, flat) && OldJoinsOnApproach(above, flat),
+              "named: a creature on the floor 8 yd above the approach joins no more, a flyer there still joins");
+    // The approach rises 1 yd in 2; the planar-nearest point lies 13.5 yd below the creature, a later point within
+    // its band and its reach plus the margin
+    Approach const slope{0.0f, 0.0f, 0.0f, 40.0f, 0.0f, 20.0f};
+    Seen climb = Foe(3);
+    climb.x = 5.0f;
+    climb.y = 8.0f;
+    climb.z = 16.0f;
+    climb.reachYards = 18.0f;
+    climb.bandYards = 5.0f;
+    Seen beyond = climb;
+    beyond.z = 30.0f;
+    CheckAt1a(JoinsOnApproach(climb, slope) && !JoinsOnApproach(beyond, slope),
+              "named: on a slope the band is searched along the approach, not at its nearest point");
+    Seen hidden = above;
+    hidden.z = 0.0f;
+    hidden.inSight = false;
+    hidden.endSees = false;
+    Seen fromEnd = hidden;
+    fromEnd.endSees = true;
+    Seen fromBot = hidden;
+    fromBot.inSight = true;
+    CheckAt1a(!JoinsOnApproach(hidden, flat) && JoinsOnApproach(fromEnd, flat) && JoinsOnApproach(fromBot, flat),
+              "named: a creature neither end sees joins no more, one either end sees still joins");
+    // A wanderer whose disc reaches the approach while it stands 38 yd off it: at 1 yd/s it cannot come in the 5.7 s
+    // the bot needs at 7 yd/s, at 6 yd/s it can, at an unknown pace it is counted
+    Seen wanderer = Foe(4);
+    wanderer.x = 20.0f;
+    wanderer.y = 38.0f;
+    wanderer.homeX = 20.0f;
+    wanderer.homeY = 25.0f;
+    wanderer.wanderYards = 15.0f;
+    wanderer.reachYards = 10.0f;
+    Approach timed = flat;
+    timed.seconds = 40.0f / 7.0f;
+    Seen slow = wanderer;
+    slow.wanderSpeed = 1.0f;
+    Seen quick = wanderer;
+    quick.wanderSpeed = 6.0f;
+    CheckAt1a(JoinsOnApproach(wanderer, timed) && !JoinsOnApproach(slow, timed) && JoinsOnApproach(quick, timed) &&
+                  JoinsOnApproach(slow, flat),
+              "named: a wanderer joins by where its pace lets it be when the bot arrives");
+    Seen aim = Foe(1);
+    aim.x = 40.0f;
+    auto joinsVia = [&](float speed)
+    {
+        Picture picture = Worthy({aim, slow}, 2.5);
+        picture.self.speed = speed;
+        return JudgeTarget(picture, THE_BOT, 0, UnitList{}).joins.size == 1;
+    };
+    CheckAt1a(!joinsVia(7.0f) && joinsVia(0.0f), "named: `target` times the approach by the bot's speed");
+    // The bot's own place is the approach's first point: a creature reaching only it still joins (the brief's reading)
+    Seen behind = Foe(5);
+    behind.x = -10.0f;
+    behind.reachYards = 8.0f;
+    CheckAt1a(JoinsOnApproach(behind, flat), "named: a creature whose reach covers only the bot's place still joins");
 }
 
 // A pick's case: a generated fight's picture, 1 to PICK_CANDIDATES candidates of classes 0 to 2
@@ -13439,6 +13887,8 @@ int main(int argc, char** argv)
     TestAw53Worth();
     TestAw53Take();
     TestAw53Joins();
+    TestAt1aNamed();
+    TestAt1aJoins();
     TestAw53Pick();
     TestAw54dHold();
     TestAw54dOwner();

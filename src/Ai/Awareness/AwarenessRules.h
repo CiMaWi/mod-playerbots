@@ -26,6 +26,11 @@ constexpr std::size_t PICTURE_SIZE = 32;
 constexpr std::uint32_t FRESH_IN_FIGHT_MS = 1000;
 constexpr std::uint32_t FRESH_OUTSIDE_MS = 3000;
 
+// AT.5: a creature that cannot fly starts no fight past a height difference of 3 yd plus its combat distance, measured
+// between the two bodies' edges (WorldObject::GetDistanceZ), so a unit's band holds both sizes too; a flyer's band
+// and the default take every height
+constexpr float NO_BAND_YARDS = 1.0e9f;
+
 // A unit's link to a unit that is not in the array (fightsIndex)
 constexpr std::int16_t NOT_IN_PICTURE = -1;
 // A unit's link to the bot itself, which is not in the array: it is Picture::self
@@ -339,6 +344,12 @@ struct Seen
     Motion motion = Motion::Standing;  // its kind of movement at the fill (AW32b)
     // AW53: a creature that wanders about its home, how far (the engine's wander distance); 0 for every other unit
     float wanderYards = 0.0f;
+    // AT1a (AT.5), read by the join on the approach: the height band the engine allows it against this bot; whether
+    // the end of the approach being judged (the target's place) sees it, the bot's own place being inSight; a
+    // wanderer's pace in yd/s, 0 when unknown. The defaults take every height and sight and the whole wander disc
+    float bandYards = NO_BAND_YARDS;
+    bool endSees = true;
+    float wanderSpeed = 0.0f;
 };
 
 // AW53 (INTERFACE.md §3.9 part 1): the bot's worth at login, before it has learned from a fight of its own; the
@@ -358,6 +369,7 @@ struct Self
     float healthPct = 100.0f;
     float powerPct = 100.0f;
     float avgItemLevel = 0.0f;  // of what it wears
+    float speed = 0.0f;         // AT1a: the speed it approaches a target at, yd/s; 0 when unknown
     std::uint64_t fightsGuid = 0;
     std::int16_t fightsIndex = NOT_IN_PICTURE;
     double worth = WORTH_START;  // AW53: its strength at full health, learned from its own fights (WorthOf)
@@ -1382,6 +1394,7 @@ struct Approach
     float toX = 0.0f;
     float toY = 0.0f;
     float toZ = 0.0f;
+    float seconds = 0.0f;  // AT1a: how long the approach takes; 0 when unknown
 };
 
 // The planar distance between the segments a-b and c-d (either may be one point): 0 where they cross, else the least
@@ -1406,25 +1419,42 @@ constexpr int APPROACH_STEPS = 40;
 // Whether a ground piece reaches the approach: the planar segment a-b (a creature's route ahead, or one point) at the
 // height `z`, widened on the map by `radius`, comes within `reach` plus POINT_MARGIN_YARDS of a point of the approach,
 // straight in three dimensions. That distance is a point's distance to a flat set, convex along the approach, so a
-// golden-section search finds its least; a piece farther on the map than that is not searched
+// golden-section search finds its least; a piece farther on the map than that is not searched.
+// AT1a: only a point of the approach within `band` of `z` in height counts. The approach's height is linear, so those
+// points are one stretch of it, and the search runs over that stretch alone; with no such point nothing reaches
 inline bool PieceReaches(Approach const& approach, float ax, float ay, float bx, float by, float z, float radius,
-                         float reach)
+                         float reach, float band)
 {
     float const limit = reach + POINT_MARGIN_YARDS;
     float const planar = SegmentsDistance(ax, ay, bx, by, approach.fromX, approach.fromY, approach.toX, approach.toY);
     if (planar - radius > limit + 0.01f)
         return false;
+    double low = 0.0;
+    double high = 1.0;
+    double const rise = double(approach.toZ) - approach.fromZ;
+    double const bottom = double(z) - band - approach.fromZ;
+    double const top = double(z) + band - approach.fromZ;
+    if (rise == 0.0)
+    {
+        if (bottom > 0.0 || top < 0.0)
+            return false;
+    }
+    else
+    {
+        low = std::max(low, std::min(bottom / rise, top / rise));
+        high = std::min(high, std::max(bottom / rise, top / rise));
+        if (low > high)
+            return false;
+    }
     auto over = [&](double t)
     {
         float const x = static_cast<float>(approach.fromX + t * (double(approach.toX) - approach.fromX));
         float const y = static_cast<float>(approach.fromY + t * (double(approach.toY) - approach.fromY));
-        double const height = approach.fromZ + t * (double(approach.toZ) - approach.fromZ);
+        double const height = approach.fromZ + t * rise;
         double const flat = std::max(0.0f, SegmentDistance(ax, ay, bx, by, x, y) - radius);
         return std::hypot(flat, double(z) - height) - limit;
     };
     constexpr double GOLDEN = 0.6180339887498949;
-    double low = 0.0;
-    double high = 1.0;
     double c = high - GOLDEN * (high - low);
     double d = low + GOLDEN * (high - low);
     double overC = over(c);
@@ -1451,49 +1481,69 @@ inline bool PieceReaches(Approach const& approach, float ax, float ay, float bx,
     return std::min(overC, overD) <= 0.0;
 }
 
-// The unit's ground at the approach's ends, as §3.8's join by reach measured it (GroundDistance, its estimate's disc)
+// The unit's ground at the approach's end, as §3.8's join by reach measured it (GroundDistance, its estimate's disc),
+// within its height band (AT1a)
 inline bool ReachesEnd(Seen const& unit, float x, float y, float z)
 {
     float const planar = std::max(0.0f, GroundDistance(unit, x, y) - unit.estimateRadius);
     float const groundZ = unit.busy == Busy::Evading ? unit.homeZ : unit.z;
-    return std::hypot(planar, groundZ - z) - unit.reachYards <= POINT_MARGIN_YARDS;
+    return std::fabs(groundZ - z) <= unit.bandYards &&
+           std::hypot(planar, groundZ - z) - unit.reachYards <= POINT_MARGIN_YARDS;
 }
 
-// `target` step 2 by place (§3.9 part 3): a unit that counts for a point (§3.2) joins when
+// AT1a: whether a wanderer can be near the approach by its end: the disc about its place that its pace covers in the
+// approach's time (its estimate's disc added) comes within its reach plus POINT_MARGIN_YARDS of the approach on the
+// map. An unknown pace or time: it can, from anywhere in its wander disc
+inline bool WanderArrives(Seen const& unit, Approach const& approach)
+{
+    if (unit.wanderSpeed <= 0.0f || approach.seconds <= 0.0f)
+        return true;
+    float const radius = unit.estimateRadius + unit.wanderSpeed * approach.seconds;
+    return SegmentDistance(approach.fromX, approach.fromY, approach.toX, approach.toY, unit.x, unit.y) - radius <=
+           unit.reachYards + POINT_MARGIN_YARDS;
+}
+
+// `target` step 2 by place (§3.9 part 3): a unit that counts for a point (§3.2) and that the bot's place or the
+// approach's end sees (AT1a: inSight, endSees) joins when
 // - reach: from its ground as §3.2 gives it (an evading creature's home at its home's height, a creature on a path
 //   along its route ahead, else its place; the planar part against its estimate's disc) its reach plus
-//   POINT_MARGIN_YARDS covers a point of the approach, its ends included;
-// - wander: it wanders (wanderYards above 0) and its wander disc about its home, at its home's height, grown by its
-//   reach plus the margin, meets the approach.
-// A creature on a path has no clause of its own (AW.44): its stored route ahead is its ground. No speed enters
+//   POINT_MARGIN_YARDS covers a point of the approach within its height band of that ground (bandYards), the end
+//   included; the bot's own place is no end of its own (AT1a), only the approach's first point;
+// - wander: it wanders (wanderYards above 0), its wander disc about its home, at its home's height, grown by its reach
+//   plus the margin, meets the approach within its band, and with its pace known it can get there in time
+//   (WanderArrives; the two discs are tested apart, which counts the wanderer wherever it can be and maybe more).
+// A creature on a path has no clause of its own (AW.44): its stored route ahead is its ground. Speed enters only the
+// wander's pace
 inline bool JoinsOnApproach(Seen const& unit, Approach const& approach)
 {
-    if (!CountsForPoint(unit))
+    if (!CountsForPoint(unit) || (!unit.inSight && !unit.endSees))
         return false;
-    if (ReachesEnd(unit, approach.fromX, approach.fromY, approach.fromZ) ||
-        ReachesEnd(unit, approach.toX, approach.toY, approach.toZ))
+    if (ReachesEnd(unit, approach.toX, approach.toY, approach.toZ))
         return true;
-    if (unit.wanderYards > 0.0f && PieceReaches(approach, unit.homeX, unit.homeY, unit.homeX, unit.homeY, unit.homeZ,
-                                                unit.wanderYards, unit.reachYards))
+    float const band = unit.bandYards;
+    float const reach = unit.reachYards;
+    if (unit.wanderYards > 0.0f &&
+        PieceReaches(approach, unit.homeX, unit.homeY, unit.homeX, unit.homeY, unit.homeZ, unit.wanderYards, reach,
+                     band) &&
+        WanderArrives(unit, approach))
         return true;
     float const radius = unit.estimateRadius;
-    float const reach = unit.reachYards;
     if (unit.busy == Busy::Evading)
-        return PieceReaches(approach, unit.homeX, unit.homeY, unit.homeX, unit.homeY, unit.homeZ, radius, reach);
+        return PieceReaches(approach, unit.homeX, unit.homeY, unit.homeX, unit.homeY, unit.homeZ, radius, reach, band);
     if (unit.busy == Busy::OnPath && unit.aheadCount > 0)
     {
-        if (PieceReaches(approach, unit.x, unit.y, unit.aheadX[0], unit.aheadY[0], unit.z, radius, reach))
+        if (PieceReaches(approach, unit.x, unit.y, unit.aheadX[0], unit.aheadY[0], unit.z, radius, reach, band))
             return true;
         for (std::size_t i = 1; i < unit.aheadCount && i < PATH_AHEAD_POINTS; ++i)
             if (PieceReaches(approach, unit.aheadX[i - 1], unit.aheadY[i - 1], unit.aheadX[i], unit.aheadY[i], unit.z,
-                             radius, reach))
+                             radius, reach, band))
                 return true;
         return false;
     }
     if (unit.busy == Busy::OnPath && (unit.moveX != 0.0f || unit.moveY != 0.0f))
         return PieceReaches(approach, unit.x, unit.y, unit.x + unit.moveX * PATH_AHEAD_SECONDS,
-                            unit.y + unit.moveY * PATH_AHEAD_SECONDS, unit.z, radius, reach);
-    return PieceReaches(approach, unit.x, unit.y, unit.x, unit.y, unit.z, radius, reach);
+                            unit.y + unit.moveY * PATH_AHEAD_SECONDS, unit.z, radius, reach, band);
+    return PieceReaches(approach, unit.x, unit.y, unit.x, unit.y, unit.z, radius, reach, band);
 }
 
 // `target` steps 1 to 3 (§3.8, step 2 as §3.9 part 3 has it): the picture as it would be if `self` (THE_BOT or a slot)
@@ -1548,7 +1598,12 @@ inline Picture AsTaken(Picture const& picture, std::int16_t self, std::int16_t t
         for (std::uint8_t i = 0; i < joins.size; ++i)
             if (joins.refs[i] >= 0 && joins.refs[i] < picture.count)
                 join(static_cast<std::size_t>(joins.refs[i]));
-        Approach const approach{selfX, selfY, selfZ, aim.x, aim.y, aim.z};
+        // AT1a: the approach's time from the bot's speed; a slot's is not known
+        Approach approach{selfX, selfY, selfZ, aim.x, aim.y, aim.z};
+        if (bot && picture.self.speed > 0.0f)
+            approach.seconds = std::sqrt((aim.x - selfX) * (aim.x - selfX) + (aim.y - selfY) * (aim.y - selfY) +
+                                         (aim.z - selfZ) * (aim.z - selfZ)) /
+                               picture.self.speed;
         for (std::size_t i = 0; i < picture.count; ++i)
             if (!given[i] && !Fights(picture.units[i]) && JoinsOnApproach(picture.units[i], approach))
                 join(i);

@@ -40,6 +40,11 @@ constexpr float INTERVAL_SECONDS = HORIZON_SECONDS / INTERVALS;
 constexpr float STEP_SECONDS = 0.2f;
 constexpr float ORDER_SECONDS = 0.5f;  // the order's stretch: 3.5 yd on foot
 constexpr float AGGRO_MARGIN_YARDS = 3.0f;
+// AT.5: a creature that cannot fly starts no fight past a height difference of 3 yd plus its combat distance, measured
+// between the two bodies' edges (WorldObject::GetDistanceZ), so a unit's band holds both sizes too; a flyer's band
+// and the default take every height
+constexpr float NO_BAND_YARDS = 1.0e9f;
+constexpr float SIGHT_LAPSE_SECONDS = 1.0f;  // a default keep-out lapses for sight only after this long out of sight
 constexpr float RANK_TOLERANCE_YARDS = 0.25f;
 constexpr float HOLD_YARDS = 1.0f;    // §6.5: how much worse the held last direction may be at a rank broken anyway
 constexpr float KEPT_YARDS = 0.001f;  // a break this small is float noise: the entry is kept
@@ -93,7 +98,11 @@ enum class Mutant : std::uint8_t
     WalkRoundBlind,
     WalkAnyEndFinal,
     WalkDryByLength,
-    RecoverCircle
+    RecoverCircle,
+    ThreatAnyHeight,
+    ThreatSightAtOnce,
+    ThreatIgnoresSight,
+    ThreatBandsFighter
 };
 
 inline Mutant mutant = Mutant::None;
@@ -169,11 +178,38 @@ struct Unit
     float homeX = 0.0f;  // where it runs home to: a patrol's reset point, else its home position (§4)
     float homeY = 0.0f;
     float facing = 0.0f;
+    // AT1a (AT.5): the height difference between the bot and its keep-out's anchor (its place, its home while it runs
+    // home or fights someone else), never negative, the band the engine allows it, the bot's sight of it now, and how
+    // long it has been out of that sight. The defaults take every height and sight
+    float heightToBot = 0.0f;
+    float bandYards = NO_BAND_YARDS;
+    bool inSight = true;
+    float unseenSeconds = 0.0f;
 #ifdef STEERING_RULES_MUTANTS
     float lastX = 0.0f;
     float lastY = 0.0f;
 #endif
 };
+
+// A creature that targets or fights the bot: the fight has begun, and the fight's rules own it (AS.32)
+inline bool Fights(Unit const& unit) { return unit.targetsBot || unit.state == UnitState::FightsBot; }
+
+// AT.5: whether the engine could let a creature start on the bot from where its keep-out stands: inside its height
+// band, and in sight or out of it for less than SIGHT_LAPSE_SECONDS, so a keep-out does not flicker at a corner. Its
+// range is the keep-out's own disc
+inline bool InBandAndSight(Unit const& unit)
+{
+#ifdef STEERING_RULES_MUTANTS
+    bool const band = mutant == Mutant::ThreatAnyHeight || unit.heightToBot <= unit.bandYards;
+    if (mutant == Mutant::ThreatIgnoresSight)
+        return band;
+    if (mutant == Mutant::ThreatSightAtOnce)
+        return band && unit.inSight;
+    return band && (unit.inSight || unit.unseenSeconds < SIGHT_LAPSE_SECONDS);
+#else
+    return unit.heightToBot <= unit.bandYards && (unit.inSight || unit.unseenSeconds < SIGHT_LAPSE_SECONDS);
+#endif
+}
 
 enum class Anchor : std::uint8_t
 {
@@ -313,13 +349,13 @@ inline float AllowedSpeed(SpeedOf const& in)
     return in.walkFlag ? std::min(in.walk, in.top) : in.top;
 }
 
-// The layer's own keep-outs (§4): for every enemy with an aggro reach that does not target the bot, farther than the
-// reach plus the margin, plus the distance the bot's pet follows at while it has one out (AS.24: a creature that
-// takes the pet takes the bot into the fight), at its place while free and at its home while it runs home or fights
-// someone else. A source overrides it for a unit it names: DefaultRank gives it that rank (the highest of several),
-// DefaultDrop drops it unless another source re-ranks it. For a fleeing bot (AS.41): the reach without the margin, the
-// pet's distance kept, measured over the move's first second; a creature marked as casting counts as entered to its
-// centre.
+// The layer's own keep-outs (§4): for every enemy with an aggro reach that does not target the bot and that the engine
+// could let start on it (InBandAndSight, AT.5), farther than the reach plus the margin, plus the distance the bot's
+// pet follows at while it has one out (AS.24: a creature that takes the pet takes the bot into the fight), at its
+// place while free and at its home while it runs home or fights someone else. A source overrides it for a unit it
+// names: DefaultRank gives it that rank (the highest of several), DefaultDrop drops it unless another source re-ranks
+// it. For a fleeing bot (AS.41): the reach without the margin, the pet's distance kept, measured over the move's first
+// second; a creature marked as casting counts as entered to its centre.
 inline std::size_t AddDefaults(Unit const* units, std::size_t unitCount, Entry const* list, std::size_t listCount,
                                std::uint8_t defaultRank, float petYards, bool flees, Entry* out, std::size_t outMax)
 {
@@ -330,8 +366,7 @@ inline std::size_t AddDefaults(Unit const* units, std::size_t unitCount, Entry c
     for (std::size_t u = 0; u < unitCount && added < outMax; ++u)
     {
         Unit const& unit = units[u];
-        if (unit.side != Side::Enemy || unit.aggroReach <= 0.0f || unit.targetsBot ||
-            unit.state == UnitState::FightsBot)
+        if (unit.side != Side::Enemy || unit.aggroReach <= 0.0f || Fights(unit) || !InBandAndSight(unit))
             continue;
         bool dropped = false;
         bool reranked = false;
@@ -1454,14 +1489,17 @@ struct AttentionList
     std::array<std::uint64_t, UNITS_MAX> id{};
 };
 
-// A creature that would attack: an enemy with an aggro reach against this bot (a player or a neutral creature has none)
+// A creature that would attack: an enemy with an aggro reach against this bot (a player or a neutral creature has
+// none) that fights it, or that the engine could let start on it (InBandAndSight, AT.5)
 inline bool WouldAttack(Unit const& unit)
 {
 #ifdef STEERING_RULES_MUTANTS
     if (mutant == Mutant::AttentionAnySide)
         return true;
+    if (mutant == Mutant::ThreatBandsFighter)
+        return unit.side == Side::Enemy && unit.aggroReach > 0.0f && InBandAndSight(unit);
 #endif
-    return unit.side == Side::Enemy && unit.aggroReach > 0.0f;
+    return unit.side == Side::Enemy && unit.aggroReach > 0.0f && (Fights(unit) || InBandAndSight(unit));
 }
 
 // The default keep-out's disc (AS.31): at a creature's place while it is free or fights the bot, at its home while it
@@ -1696,9 +1734,6 @@ inline bool KeepOutOf(Unit const& unit, float petYards, Point& centre, float& ra
     radius = made.range;
     return true;
 }
-
-// A creature that targets or fights the bot: the fight has begun, and the fight's rules own it (AS.32)
-inline bool Fights(Unit const& unit) { return unit.targetsBot || unit.state == UnitState::FightsBot; }
 
 // "On the way" (AS18a): its keep-out touches the way, or it moves onto it within ATTENTION_SECONDS, straight on
 inline bool OnWay(Unit const& unit, float petYards, Way const& way)

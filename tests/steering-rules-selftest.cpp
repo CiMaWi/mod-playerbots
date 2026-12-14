@@ -62,7 +62,7 @@ constexpr std::uint32_t RENEW_LAPSE_MS = 1500;
 constexpr std::uint8_t SOURCE_WALK = 0;
 constexpr std::uint8_t SOURCE_CAST = 1;
 constexpr float CLEARANCE_YARDS = 0.5f;
-constexpr int INVARIANTS = 33;
+constexpr int INVARIANTS = 37;
 constexpr int LIVE_INVARIANT = 12;  // §12's one movement: checked live (AS5d), not here
 constexpr float EPS = 1e-3f;
 // A fleeing bot (AS27a)
@@ -147,7 +147,11 @@ constexpr std::array<char const*, INVARIANTS + 1> OWN_CASE{"",
                                                            "walk-corridor",
                                                            "walk-end",
                                                            "walk-source",
-                                                           "recover-near"};
+                                                           "recover-near",
+                                                           "threat-band",
+                                                           "threat-sight",
+                                                           "threat-floor",
+                                                           "threat-order"};
 
 struct Tally
 {
@@ -217,7 +221,13 @@ void Fold(std::uint64_t value)
 // only on a way that is not fresh; 32 the way is cut at 90 yd, and the walk source withdraws when no creature with
 // attention touches the rest of its way and runs dry at an end inside a keep-out or where the bot stands. Recovery's
 // (AS15, AS.56): 33 a creature is near exactly when it would attack and its keep-out disc covers the standing bot now
-// or within the horizon, the 30 yd circle alone making none near; every creature near has attention
+// or within the horizon, the 30 yd circle alone making none near; every creature near has attention. Who is a threat
+// (AT1a, AT.5), over worlds with floors over each other and walls: 34 a creature that does not fight the bot and is
+// outside the engine's height band, or out of sight for SIGHT_LAPSE_SECONDS, has no keep-out, no attention, is not
+// near and is on no way, and one that fights the bot keeps what it had; 35 one the engine could let start on the bot
+// (inside its band and in sight, or out of sight for less than the lapse) keeps its keep-out, and where the bot stands
+// in its reach that keep-out covers the bot, gives attention and is near; 36 with one floor and no wall every answer
+// is the one the new inputs' defaults give, and those answer as before AT1a; 37 no answer depends on the units' order
 void Check(int invariant, bool pass, char const* what)
 {
     if (pass)
@@ -3912,6 +3922,409 @@ void SearchFlee(int worlds, bool record)
     }
 }
 
+// AT1a (AT.5): who is a threat. The truth is the engine's own test (Creature::CanStartAttack) from raw heights, sizes,
+// combat distances and walls; the near picture's units are filled from the same world as the game side will fill them
+constexpr int THREAT_WORLDS = 4000;
+constexpr int THREAT_MUTANT_WORLDS = 400;
+constexpr std::uint32_t THREAT_SEED = 20261215;
+constexpr float STOREY_YARDS = 7.0f;             // the height between two floors over each other
+constexpr float CREATURE_Z_ATTACK_YARDS = 3.0f;  // the engine's CREATURE_Z_ATTACK_RANGE
+
+// A creature of a threat world: its unit, and what the engine reads of it
+struct ThreatBody
+{
+    Unit unit;
+    float z = 0.0f;
+    float homeZ = 0.0f;
+    float size = 0.0f;    // its object size (GetObjectSize)
+    float combat = 0.0f;  // its combat distance
+    bool flies = false;
+};
+
+struct ThreatWorld
+{
+    Watcher bot;
+    float botZ = 0.0f;
+    float botSize = 0.0f;
+    bool oneFloor = false;
+    std::vector<Wall> walls;
+    std::vector<ThreatBody> bodies;
+    Way way;
+};
+
+struct ThreatCount
+{
+    long units = 0;
+    long outOfBand = 0;
+    long lapsed = 0;
+    long graced = 0;
+    long reached = 0;
+    long oneFloor = 0;
+};
+
+bool ThreatSees(ThreatWorld const& world, Point from, Point to)
+{
+    for (Wall const& wall : world.walls)
+        if (Crosses(from, to, wall))
+            return false;
+    return true;
+}
+
+bool AtHome(Unit const& unit) { return unit.state == UnitState::RunsHome || unit.state == UnitState::FightsOther; }
+
+// The unit with AT1a's inputs at their defaults: every height and sight
+Unit Defaulted(Unit unit)
+{
+    unit.heightToBot = 0.0f;
+    unit.bandYards = NO_BAND_YARDS;
+    unit.inSight = true;
+    unit.unseenSeconds = 0.0f;
+    return unit;
+}
+
+// A world of floors over each other (a quarter of them one floor without walls), up to three walls, up to UNITS_MAX
+// creatures of every side, state and reach; the way runs from the bot through two turns
+ThreatWorld MakeThreatWorld(std::uint32_t seed)
+{
+    ThreatWorld world;
+    Generator g(seed);
+    world.oneFloor = g.Chance(0.25f);
+    auto height = [&](int floor) { return floor * STOREY_YARDS + g.Range(-1.0f, 1.0f); };
+    int const botFloor = world.oneFloor ? 0 : g.Int(-2, 2);
+    Watcher& bot = world.bot;
+    bot.x = g.Range(-100.0f, 100.0f);
+    bot.y = g.Range(-100.0f, 100.0f);
+    constexpr std::array<float, 4> SPEEDS{0.0f, 2.5f, 7.0f, 14.0f};
+    float const speed = SPEEDS[static_cast<std::size_t>(g.Int(0, 3))];
+    float const heading = g.Range(0.0f, TWO_PI);
+    bot.velocity = {std::cos(heading) * speed, std::sin(heading) * speed};
+    bot.petYards = g.Chance(0.3f) ? g.Range(2.0f, 6.0f) : 0.0f;
+    world.botZ = height(botFloor);
+    world.botSize = g.Range(0.3f, 1.5f);
+    Point at{bot.x, bot.y};
+    world.way.points[world.way.count++] = at;
+    for (int k = 0; k < 2; ++k)
+    {
+        float const turn = heading + g.Range(-1.0f, 1.0f);
+        at = Add(at, Point{std::cos(turn) * 20.0f, std::sin(turn) * 20.0f});
+        world.way.points[world.way.count++] = at;
+    }
+    int const walls = world.oneFloor ? 0 : g.Int(0, 3);
+    for (int k = 0; k < walls; ++k)
+    {
+        float const angle = g.Range(0.0f, TWO_PI);
+        float const distance = g.Range(3.0f, 40.0f);
+        Point const a{bot.x + std::cos(angle) * distance, bot.y + std::sin(angle) * distance};
+        float const along = g.Range(0.0f, TWO_PI);
+        float const length = g.Range(5.0f, 30.0f);
+        world.walls.push_back(Wall{a, Add(a, Point{std::cos(along) * length, std::sin(along) * length})});
+    }
+    std::size_t const count = static_cast<std::size_t>(g.Int(0, static_cast<int>(UNITS_MAX)));
+    for (std::size_t u = 0; u < count; ++u)
+    {
+        ThreatBody body;
+        float const angle = g.Range(0.0f, TWO_PI);
+        float const distance = g.Range(0.0f, 50.0f);
+        Unit unit = WatchUnit(100 + u, {bot.x + std::cos(angle) * distance, bot.y + std::sin(angle) * distance},
+                              g.Chance(0.2f) ? 0.0f : g.Range(3.0f, 45.0f));
+        unit.side = g.Chance(0.15f) ? Side::Ally : Side::Enemy;
+        unit.moving = g.Chance(0.5f);
+        unit.moveAngle = g.Range(0.0f, TWO_PI);
+        unit.allowedSpeed = g.Chance(0.1f) ? 0.0f : g.Range(1.0f, 14.0f);
+        unit.targetsBot = g.Chance(0.1f);
+        unit.state = static_cast<UnitState>(g.Int(0, 3));
+        unit.homeX = unit.x + g.Range(-30.0f, 30.0f);
+        unit.homeY = unit.y + g.Range(-30.0f, 30.0f);
+        int const floor = world.oneFloor ? 0 : (g.Chance(0.5f) ? botFloor : g.Int(-2, 2));
+        body.z = height(floor);
+        body.homeZ = world.oneFloor || g.Chance(0.8f) ? height(floor) : height(g.Int(-2, 2));
+        body.size = g.Range(0.5f, 3.0f);
+        body.combat = g.Chance(0.7f) ? 0.0f : g.Range(0.0f, 2.0f);
+        body.flies = g.Chance(0.1f);
+        // The fill: the height at the keep-out's anchor, the band with both sizes (GetDistanceZ), the bot's sight
+        unit.heightToBot = std::fabs((AtHome(unit) ? body.homeZ : body.z) - world.botZ);
+        unit.bandYards = body.flies ? NO_BAND_YARDS : CREATURE_Z_ATTACK_YARDS + body.combat + body.size + world.botSize;
+        unit.inSight = ThreatSees(world, Point{bot.x, bot.y}, Point{unit.x, unit.y});
+        unit.unseenSeconds = unit.inSight ? 0.0f : g.Range(0.0f, 3.0f);
+        body.unit = unit;
+        world.bodies.push_back(body);
+    }
+    return world;
+}
+
+// The layer's entries for the units in this order, sorted so two orders compare
+std::vector<Entry> SortedDefaults(std::vector<Unit> const& units, float petYards)
+{
+    std::array<Entry, ENTRIES_MAX> out{};
+    std::size_t const made =
+        AddDefaults(units.data(), units.size(), nullptr, 0, 1, petYards, false, out.data(), out.size());
+    std::vector<Entry> entries(out.begin(), out.begin() + static_cast<std::ptrdiff_t>(made));
+    std::sort(entries.begin(), entries.end(),
+              [](Entry const& a, Entry const& b)
+              {
+                  if (a.unitId != b.unitId)
+                      return a.unitId < b.unitId;
+                  if (a.x != b.x)
+                      return a.x < b.x;
+                  return a.y < b.y;
+              });
+    return entries;
+}
+
+std::vector<std::uint64_t> SortedAttention(Watcher const& bot, std::vector<Unit> const& units)
+{
+    AttentionList const list = Attend(bot, units.data(), units.size());
+    std::vector<std::uint64_t> ids(list.id.begin(), list.id.begin() + static_cast<std::ptrdiff_t>(list.count));
+    std::sort(ids.begin(), ids.end());
+    return ids;
+}
+
+bool SameEntries(std::vector<Entry> const& a, std::vector<Entry> const& b)
+{
+    if (a.size() != b.size())
+        return false;
+    for (std::size_t i = 0; i < a.size(); ++i)
+        if (a[i].unitId != b[i].unitId || a[i].anchor != b[i].anchor || a[i].x != b[i].x || a[i].y != b[i].y ||
+            a[i].range != b[i].range || a[i].rank != b[i].rank)
+            return false;
+    return true;
+}
+
+// Invariants 34 to 37 over one world; true when every check passed
+bool CheckThreat(ThreatWorld const& world, std::uint32_t seed, ThreatCount& count)
+{
+    long const failedBefore = tally.failed;
+    Watcher const& bot = world.bot;
+    Point const at{bot.x, bot.y};
+    std::vector<Unit> units;
+    count.oneFloor += world.oneFloor;
+    for (ThreatBody const& body : world.bodies)
+    {
+        Unit const& unit = body.unit;
+        Unit const plain = Defaulted(unit);
+        units.push_back(unit);
+        ++count.units;
+        Point centre;
+        float radius = 0.0f;
+        bool const kept = KeepOutOf(unit, bot.petYards, centre, radius);
+        bool const attention = HasAttention(bot, unit);
+        bool const near = RecoveryNear(bot, unit);
+        bool const onWay = OnWay(unit, bot.petYards, world.way);
+        bool const enemy = unit.side == Side::Enemy && unit.aggroReach > 0.0f;
+        // The engine: GetDistanceZ against 3 yd plus the combat distance, unless it flies; a margin for float noise
+        float const anchorZ = AtHome(unit) ? body.homeZ : body.z;
+        float const distanceZ = std::max(0.0f, std::fabs(anchorZ - world.botZ) - body.size - world.botSize);
+        float const allowed = CREATURE_Z_ATTACK_YARDS + body.combat;
+        bool const outOfBand = !body.flies && distanceZ > allowed + EPS;
+        bool const inBand = body.flies || distanceZ < allowed - EPS;
+        bool const sees = ThreatSees(world, at, Point{unit.x, unit.y});
+        bool const lapsed = !sees && unit.unseenSeconds >= SIGHT_LAPSE_SECONDS;
+        bool const graced = !sees && unit.unseenSeconds < SIGHT_LAPSE_SECONDS - EPS;
+        count.outOfBand += enemy && outOfBand;
+        count.lapsed += enemy && lapsed;
+        if (Fights(unit))
+            Check(
+                34,
+                attention == HasAttention(bot, plain) && near == RecoveryNear(bot, plain) &&
+                    onWay == OnWay(plain, bot.petYards, world.way),
+                "a creature that fights the bot gained or lost attention, nearness or the way by its height or sight");
+        else if (outOfBand || lapsed)
+            Check(34, !kept && !attention && !near && !onWay,
+                  "a creature outside its height band, or out of sight for a second, has a keep-out, attention, "
+                  "nearness or a place on the way");
+        if (!Fights(unit) && enemy && inBand && (sees || graced))
+        {
+            count.graced += graced;
+            Check(35, kept && radius >= unit.aggroReach + AGGRO_MARGIN_YARDS - EPS,
+                  "a creature the engine could let start on the bot (band and sight, or the lapse's grace) has no "
+                  "keep-out");
+            float const reach3 = std::hypot(Length(Sub(Point{unit.x, unit.y}, at)), body.z - world.botZ);
+            if (unit.state == UnitState::Free && sees && reach3 < unit.aggroReach - EPS)
+            {
+                ++count.reached;
+                Check(35, kept && Length(Sub(centre, at)) < radius && attention && near,
+                      "a creature in whose reach, band and sight the bot stands does not keep it out");
+            }
+        }
+        if (world.oneFloor)
+        {
+            Point plainCentre;
+            float plainRadius = 0.0f;
+            bool const plainKept = KeepOutOf(plain, bot.petYards, plainCentre, plainRadius);
+            Check(36,
+                  kept == plainKept &&
+                      (!kept || (centre.x == plainCentre.x && centre.y == plainCentre.y && radius == plainRadius)) &&
+                      attention == HasAttention(bot, plain) && near == RecoveryNear(bot, plain) &&
+                      onWay == OnWay(plain, bot.petYards, world.way),
+                  "one floor, no wall: an answer differs from the defaults'");
+        }
+        // The defaults answer as before AT1a: a keep-out for every enemy with a reach that does not fight the bot,
+        // attention's and nearness's test for every enemy with a reach
+        Point plainCentre;
+        float plainRadius = 0.0f;
+        Check(36,
+              KeepOutOf(plain, bot.petYards, plainCentre, plainRadius) == (enemy && !Fights(plain)) &&
+                  WouldAttack(plain) == enemy,
+              "the defaults answer other than before AT1a");
+    }
+    // Invariant 37: the same units in another order
+    std::vector<Unit> shuffled = units;
+    Generator g(seed ^ 0x5a5a5a5au);
+    for (std::size_t i = shuffled.size(); i > 1; --i)
+        std::swap(shuffled[i - 1], shuffled[g.Next() % i]);
+    Check(
+        37,
+        SameEntries(SortedDefaults(units, bot.petYards), SortedDefaults(shuffled, bot.petYards)) &&
+            SortedAttention(bot, units) == SortedAttention(bot, shuffled) &&
+            AnyRecoveryNear(bot, units.data(), units.size()) == AnyRecoveryNear(bot, shuffled.data(), shuffled.size()),
+        "the units' order changes an answer");
+    return tally.failed == failedBefore;
+}
+
+// Invariants 34 to 37 by hand: the bot at height 0 with size 1, a creature 10 yd east with a 12 yd reach, size 1 and
+// no combat distance (a band of 5 yd), the way along the x axis through it
+Unit ThreatUnit(std::uint64_t id, Point at, float heightToBot)
+{
+    Unit unit = WatchUnit(id, at, 12.0f);
+    unit.heightToBot = heightToBot;
+    unit.bandYards = CREATURE_Z_ATTACK_YARDS + 1.0f + 1.0f;
+    return unit;
+}
+
+Way ThreatWay()
+{
+    Way way;
+    way.points[way.count++] = Point{0.0f, 0.0f};
+    way.points[way.count++] = Point{30.0f, 0.0f};
+    return way;
+}
+
+bool Threatens(Watcher const& bot, Unit const& unit)
+{
+    Point centre;
+    float radius = 0.0f;
+    return KeepOutOf(unit, bot.petYards, centre, radius) && HasAttention(bot, unit) && RecoveryNear(bot, unit) &&
+           OnWay(unit, bot.petYards, ThreatWay());
+}
+
+bool Ignores(Watcher const& bot, Unit const& unit)
+{
+    Point centre;
+    float radius = 0.0f;
+    return !KeepOutOf(unit, bot.petYards, centre, radius) && !HasAttention(bot, unit) && !RecoveryNear(bot, unit) &&
+           !OnWay(unit, bot.petYards, ThreatWay());
+}
+
+void CaseThreatBand()
+{
+    currentCase = "threat-band";
+    Watcher bot;
+    Unit const above = ThreatUnit(1, {10.0f, 0.0f}, 8.0f);
+    Check(34, Ignores(bot, above), "threat-band: a creature on the floor 8 yd above is a threat");
+    Unit flyer = above;
+    flyer.bandYards = NO_BAND_YARDS;
+    Check(35, Threatens(bot, flyer), "threat-band: a flyer 8 yd above is no threat");
+    Check(35, Threatens(bot, ThreatUnit(2, {10.0f, 0.0f}, 4.5f)),
+          "threat-band: a creature 4.5 yd above, inside the band its sizes give, is no threat");
+    Unit fighter = above;
+    fighter.targetsBot = true;
+    Check(34, HasAttention(bot, fighter) && RecoveryNear(bot, fighter),
+          "threat-band: a creature that targets the bot from 8 yd above lost its attention");
+    Unit away = above;
+    away.state = UnitState::RunsHome;
+    away.homeX = 10.0f;
+    away.homeY = 0.0f;
+    away.heightToBot = 1.0f;  // its home on the bot's floor
+    Check(35, Threatens(bot, away), "threat-band: a creature running home to the bot's floor has no keep-out there");
+}
+
+void CaseThreatSight()
+{
+    currentCase = "threat-sight";
+    Watcher bot;
+    Unit unit = ThreatUnit(1, {10.0f, 0.0f}, 0.0f);
+    Check(35, Threatens(bot, unit), "threat-sight: a creature in sight is no threat");
+    unit.inSight = false;
+    unit.unseenSeconds = 0.5f;
+    Check(35, Threatens(bot, unit), "threat-sight: a creature out of sight for half a second lost its keep-out");
+    unit.unseenSeconds = 1.0f;
+    Check(34, Ignores(bot, unit), "threat-sight: a creature out of sight for a second is a threat");
+    unit.unseenSeconds = 2.0f;
+    Check(34, Ignores(bot, unit), "threat-sight: a creature out of sight for two seconds is a threat");
+}
+
+void CaseThreatFloor()
+{
+    currentCase = "threat-floor";
+    Watcher bot;
+    bot.velocity = {7.0f, 0.0f};
+    for (float x : {5.0f, 14.0f, 26.0f, 40.0f})
+    {
+        Unit const unit = ThreatUnit(1, {x, 3.0f}, 0.8f);
+        Unit const plain = Defaulted(unit);
+        Point centre;
+        Point plainCentre;
+        float radius = 0.0f;
+        float plainRadius = 0.0f;
+        Check(36,
+              KeepOutOf(unit, 0.0f, centre, radius) == KeepOutOf(plain, 0.0f, plainCentre, plainRadius) &&
+                  radius == plainRadius && HasAttention(bot, unit) == HasAttention(bot, plain) &&
+                  RecoveryNear(bot, unit) == RecoveryNear(bot, plain) &&
+                  OnWay(unit, 0.0f, ThreatWay()) == OnWay(plain, 0.0f, ThreatWay()),
+              "threat-floor: a creature on the bot's floor in sight answers other than with the defaults");
+    }
+}
+
+void CaseThreatOrder()
+{
+    currentCase = "threat-order";
+    Watcher bot;
+    std::vector<Unit> units{ThreatUnit(1, {10.0f, 0.0f}, 8.0f), ThreatUnit(2, {12.0f, 4.0f}, 0.0f),
+                            ThreatUnit(3, {-8.0f, 2.0f}, 1.0f)};
+    units[2].inSight = false;
+    units[2].unseenSeconds = 0.4f;
+    std::vector<Unit> const reversed(units.rbegin(), units.rend());
+    Check(37,
+          SameEntries(SortedDefaults(units, 0.0f), SortedDefaults(reversed, 0.0f)) &&
+              SortedAttention(bot, units) == SortedAttention(bot, reversed) && SortedDefaults(units, 0.0f).size() == 2,
+          "threat-order: the order of three creatures changes the keep-outs or the attention");
+}
+
+void ThreatCases()
+{
+    currentSeed = 0;
+    CaseThreatBand();
+    CaseThreatSight();
+    CaseThreatFloor();
+    CaseThreatOrder();
+}
+
+void SearchThreat(int worlds, bool record)
+{
+    ThreatCount count;
+    long failedWorlds = 0;
+    for (int w = 0; w < worlds; ++w)
+    {
+        std::uint32_t const seed = THREAT_SEED + static_cast<std::uint32_t>(w) * 7919u;
+        currentSeed = seed;
+        currentCase = "threat-search";
+        ThreatWorld const world = MakeThreatWorld(seed);
+        if (!CheckThreat(world, seed, count))
+        {
+            ++failedWorlds;
+            if (record && counterexamples++ < 10)
+                std::printf("counterexample: threat world seed %u (%zu units)\n", seed, world.bodies.size());
+        }
+    }
+    if (record)
+        std::printf(
+            "threat search: %d worlds from seed %u (%ld one floor), %ld units: %ld enemies outside their band, "
+            "%ld out of sight past the lapse, %ld kept in the lapse's grace, %ld with the bot in reach; %ld "
+            "worlds failed\n",
+            worlds, THREAT_SEED, count.oneFloor, count.units, count.outOfBand, count.lapsed, count.graced,
+            count.reached, failedWorlds);
+}
+
 struct MutantRow
 {
     Mutant mutant;
@@ -3919,7 +4332,7 @@ struct MutantRow
     int invariant;
 };
 
-constexpr std::array<MutantRow, 31> MUTANTS{{
+constexpr std::array<MutantRow, 35> MUTANTS{{
     {Mutant::NoGround, "takes the best candidate without asking the ground", 1},
     {Mutant::RanksReversed, "compares the ranks in reverse", 2},
     {Mutant::RanksSummed, "sums the ranks", 2},
@@ -3951,6 +4364,10 @@ constexpr std::array<MutantRow, 31> MUTANTS{{
     {Mutant::WalkAnyEndFinal, "takes the end of any way as the walk's end", 31},
     {Mutant::WalkDryByLength, "runs dry only on a way no longer than the point ahead", 32},
     {Mutant::RecoverCircle, "counts the 30 yd circle as near for a recovering bot", 33},
+    {Mutant::ThreatAnyHeight, "keeps out a creature at any height", 34},
+    {Mutant::ThreatIgnoresSight, "keeps out a creature however long it is out of sight", 34},
+    {Mutant::ThreatBandsFighter, "measures a creature that fights the bot by its band and sight", 34},
+    {Mutant::ThreatSightAtOnce, "drops a keep-out as soon as its creature is out of sight", 35},
 }};
 
 void Mutants()
@@ -3966,6 +4383,8 @@ void Mutants()
         SearchFlee(FLEE_MUTANT_WORLDS, false);
         SearchWatch(WATCH_MUTANT_WORLDS, false);
         SearchWalk(WALK_MUTANT_WORLDS, false);
+        ThreatCases();
+        SearchThreat(THREAT_MUTANT_WORLDS, false);
         mutant = Mutant::None;
         Tally const found = tally;
         tally = kept;
@@ -4138,6 +4557,8 @@ int main(int argc, char** argv)
     SearchFlee(FLEE_WORLDS, true);
     SearchWatch(WATCH_WORLDS, true);
     SearchWalk(WALK_WORLDS, true);
+    ThreatCases();
+    SearchThreat(THREAT_WORLDS, true);
     std::printf("search: %d worlds of %d steps from seed %u\n", SEARCH_WORLDS, WORLD_STEPS, SEED);
     std::printf(
         "invariant 4 exempted (all cases; search worlds): %ld returns the ground forced (%ld worlds), %ld "
