@@ -590,6 +590,22 @@ bool NewRpgDoQuestAction::DoOrder(NewRpgInfo::DoQuest& data)
         // Awareness AS18c (AS.33, AS.55): the walk found no way round a creature (Steering::TakeBlocked): with no trip
         // under it the order ends `danger`, awareness's `way_blocked` (a trip takes it as a stretch it gave up)
         bool const blocked = !botAI->GetTravel().Trip() && Steering::TakeBlocked(botAI);
+        // AS.65: a walk to a held target passes that target over and the next look picks another; the order ends only
+        // at the third in one order (AwarenessRules::PassesBlocked) or on a walk to its place
+        if (blocked)
+        {
+            if (blockedOrderAt != run.startedAt)
+            {
+                blockedOrderAt = run.startedAt;
+                blockedPasses = 0;
+            }
+            bool const toTarget = data.walkToTarget && !data.targetGuid.IsEmpty();
+            if (AwarenessRules::PassesBlocked(toTarget, blockedPasses))
+            {
+                PassOver(data, "way_blocked");
+                return true;
+            }
+        }
         if (blocked)
             Awareness::RaiseOrderDanger(botAI, AwarenessRules::DangerCause::WayBlocked, run.startedAt);
         Awareness::AfterFlight const after = Awareness::ReadAfterFlight(botAI);

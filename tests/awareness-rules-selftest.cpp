@@ -13358,6 +13358,45 @@ void TestAs34Side()
         "start << 33 | own lowest << 40; the word the first gate");
 }
 
+// AS.65: a target beside a camp is no target: `target` already counts every free creature whose reach and the margin
+// cover the approach's end, the target's place (JoinsOnApproach), so the pick leaves it. What the walk still meets (a
+// route off the straight line) passes the target over (PassesBlocked)
+Seen Camp(std::uint64_t guid, float x, float y, float reach)
+{
+    Seen unit = Foe(guid);
+    unit.x = x;
+    unit.y = y;
+    unit.reachYards = reach;
+    return unit;
+}
+
+void TestAs65()
+{
+    // The bot at 0 0, the target 30 yd away; a camp of two 14 yd beyond it (outside the 10 yd call), reach 12
+    Picture const camp =
+        Linked({Camp(101, 30.0f, 0.0f, 12.0f), Camp(102, 44.0f, 0.0f, 12.0f), Camp(103, 44.0f, 4.0f, 12.0f)});
+    TargetAnswer const left = JudgeTarget(camp, THE_BOT, SlotOf(camp, 101), CallOf(camp, SlotOf(camp, 101)));
+    Check(CallOf(camp, SlotOf(camp, 101)).size == 0 && !left.take && left.reason == TargetReason::Many &&
+              left.joins.size == 2,
+          "as65: a camp whose reach and margin cover the target's place joins, and the target is left");
+    Picture const far =
+        Linked({Camp(101, 30.0f, 0.0f, 12.0f), Camp(102, 45.5f, 0.0f, 12.0f), Camp(103, 45.5f, 4.0f, 12.0f)});
+    Check(JudgeTarget(far, THE_BOT, SlotOf(far, 101), CallOf(far, SlotOf(far, 101))).take,
+          "as65: a camp beyond its reach and the margin (15.5 yd, 12 + 3) is no part of the fight");
+
+    // The blocked walk: two targets passed over in one order or status, the third ends it; a place ends it at once
+    std::uint8_t passes = 0;
+    bool const first = PassesBlocked(true, passes);
+    bool const second = PassesBlocked(true, passes);
+    bool const third = PassesBlocked(true, passes);
+    Check(first && second && !third && passes == WAY_BLOCKED_PASSES,
+          "as65: two blocked target walks pass their targets over, the third ends the order");
+    std::uint8_t place = 0;
+    Check(!PassesBlocked(false, place) && place == 0, "as65: a blocked walk to a place ends it at once");
+    std::uint8_t full = 255;
+    Check(!PassesBlocked(true, full) && full == 255, "as65: the count never wraps");
+}
+
 int main(int argc, char** argv)
 {
     TestValues();
@@ -13457,6 +13496,7 @@ int main(int argc, char** argv)
     TestAs29bNamed();
     TestAs29bGenerated();
     TestAs29bMutants();
+    TestAs65();
     std::printf("%d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

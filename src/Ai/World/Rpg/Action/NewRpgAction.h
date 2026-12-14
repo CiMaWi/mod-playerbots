@@ -189,6 +189,9 @@ public:
 
 private:
     std::unordered_map<uint64, std::time_t> leftRows;
+    // Awareness AS.65: the order whose blocked target walks are counted (its start), and how many passed over
+    uint32 blockedOrderAt = 0;
+    uint8 blockedPasses = 0;
 };
 
 // Attacks the target the quest executor or the gather status holds (questing WT35a, professions WR20c;
