@@ -178,6 +178,7 @@ void MountAtVendor(PlayerbotAI* botAI, Creature* vendor, std::shared_ptr<Planner
     }
 
     uint32 const paid = moneyBefore > bot->GetMoney() ? moneyBefore - bot->GetMoney() : 0;
+    SpendFunded(botAI, *need, paid);
     {
         // The mount's price goes to its SpellLearn row as a lesson's (none when the item was bought before)
         EventLog::LessonScope const lesson(bot, paid);
@@ -298,6 +299,8 @@ void ShopAtVendor(PlayerbotAI* botAI, Creature* vendor, bool repaired, uint32 mo
         uint32 const moneyBefore = bot->GetMoney();
         uint32 const bought = BuyLots(bot, vendor, slot, line.item, lots);
         uint32 const paid = moneyBefore > bot->GetMoney() ? moneyBefore - bot->GetMoney() : 0;
+        if (line.need < needs.needs.size())
+            SpendFunded(botAI, needs.needs[line.need], paid);
         if (!bought && tool)
         {
             toolRow(Professions::Choice::Skip, Professions::Reason::Access, line.copper);

@@ -128,14 +128,15 @@ constexpr std::array<RidingRank, 5> RIDING_RANKS = {{
     {54197, 0, RideKind::ColdWeather, 0.0f, "cold weather flying"},
 }};
 
-// The fixed order in which short gold is spent (§3.3)
+// The fixed order in which short gold is spent (§3.3; PN.34: the class training and the weapon skills a bot knows it
+// must pay come before the vendor buys)
 enum class NeedOrder : std::uint8_t
 {
     Repair,
+    Training,  // class training, then the weapon skills (WU15a)
     Ammo,
     FoodWater,
     ReagentPoison,
-    Training,
     Riding,
     Pet,  // a hunter's pet (WU21b) and its stable (WU21c)
     Use,  // item use WI9b: the potions, elixirs, scrolls and bandages demand wants, from the gold above the reserve
@@ -1948,8 +1949,21 @@ inline void AddMarketNeeds(NeedList& list, NeedRates const& rates)
     }
 }
 
-// Short gold is spent in the fixed order: each need takes what is left (a bot repairs what it can, learns what it
-// can); the use items and the market's lines take only the gold above the reserve
+// A share buys something of its need (PN32): class training the cheapest waiting spell, a weapon skill its whole
+// price; the other needs buy what a share pays (a repair in part, stocks by the lot; their stops judge the rest)
+inline bool ShareBuys(Need const& need, std::uint64_t share)
+{
+    if (need.kind == UpkeepKind::TrainerSpell)
+        return share >= need.cheapest;
+    if (need.kind == UpkeepKind::WeaponSkill)
+        return share >= need.copper;
+    return true;
+}
+
+// Short gold is spent in the fixed order (PN.34: repair, class training, the weapon skills, then the vendor buys from
+// what is left): each need takes what is left (a bot repairs what it can, learns what it can); a training or weapon
+// share that buys nothing (ShareBuys) takes nothing, so it leaves the gold to the needs after it; the use items and the
+// market's lines take only the gold above the reserve
 inline void Fund(NeedList& list)
 {
     std::stable_sort(list.needs.begin(), list.needs.end(),
@@ -1959,11 +1973,82 @@ inline void Fund(NeedList& list)
     for (Need& need : list.needs)
     {
         bool const aboveOnly = need.order == NeedOrder::Use || need.order == NeedOrder::Market;
-        need.funded = std::min(need.copper, aboveOnly ? std::min(left, above) : left);
+        std::uint64_t const share = std::min(need.copper, aboveOnly ? std::min(left, above) : left);
+        need.funded = ShareBuys(need, share) ? share : 0;
         left -= need.funded;
         if (aboveOnly)
             above -= need.funded;
     }
+}
+
+// The trip's plan (PN32, PN.34): the bot knows its expenses ahead, so the trip's start funds its needs once (Fund) and
+// every stop spends only what that gave its need, less what earlier stops paid for it. A need the plan did not fund
+// (a spell waiting since a level-up on the way) gets nothing on this trip; a repair grown on the way still comes
+// first. The plan ends with the trip
+struct TripFund
+{
+    UpkeepKind kind{UpkeepKind::Repair};
+    UpkeepStock stock{UpkeepStock::Count};
+    std::uint8_t useSlot{0};
+    std::uint32_t item{0};
+    std::uint64_t copper{0};  // what is left of the plan's share
+};
+
+struct TripFunds
+{
+    std::vector<TripFund> funds;
+};
+
+// The need a plan's share belongs to: the class training and the pet one each, a consumable stock or use slot one
+// each (its item is the offer the gold reaches, which may change on the way); a weapon skill, riding rank, profession
+// step, tool or market line by its item
+inline bool FundIsFor(TripFund const& fund, Need const& need)
+{
+    bool const byItem = need.kind != UpkeepKind::TrainerSpell && need.kind != UpkeepKind::Pet &&
+                        (need.stock == UpkeepStock::Count || need.stock == UpkeepStock::Tool);
+    return fund.kind == need.kind && fund.stock == need.stock && fund.useSlot == need.useSlot &&
+           (!byItem || fund.item == need.item);
+}
+
+// The plan's shares: each funded need but the repair, which the gold pays first at every stop
+inline TripFunds PlanFunds(NeedList const& list)
+{
+    TripFunds plan;
+    for (Need const& need : list.needs)
+        if (need.order != NeedOrder::Repair && need.funded)
+            plan.funds.push_back({need.kind, need.stock, need.useSlot, need.item, need.funded});
+    return plan;
+}
+
+// A stop's funding (the list after Fund, in its order): the repair what the gold pays, every other need the least of
+// its price, what is left of its share and the gold left, by ShareBuys as Fund does
+inline void ApplyTripFunds(NeedList& list, TripFunds const& plan)
+{
+    std::uint64_t left = list.money;
+    for (Need& need : list.needs)
+    {
+        std::uint64_t planned = need.copper;
+        if (need.order != NeedOrder::Repair)
+        {
+            auto const fund = std::find_if(plan.funds.begin(), plan.funds.end(),
+                                           [&need](TripFund const& each) { return FundIsFor(each, need); });
+            planned = fund != plan.funds.end() ? fund->copper : 0;
+        }
+        std::uint64_t const share = std::min({need.copper, planned, left});
+        need.funded = ShareBuys(need, share) ? share : 0;
+        left -= need.funded;
+    }
+}
+
+// What a stop paid for a need leaves its share
+inline void SpendFund(TripFunds& plan, Need const& need, std::uint64_t paid)
+{
+    for (TripFund& fund : plan.funds)
+        if (FundIsFor(fund, need))
+        {
+            fund.copper -= std::min(fund.copper, paid);
+            return;
+        }
 }
 
 // The copper the market leaves in the purse (auction house WA4b, PLAN 3.6), as Fund pays it: the market takes only
@@ -2042,8 +2127,8 @@ inline std::string Money(std::uint64_t copper)
 
 inline char const* OrderWord(NeedOrder order)
 {
-    constexpr std::array<char const*, 10> WORDS = {"repair", "ammo", "food and water", "reagents", "training", "riding",
-                                                   "pet",    "use",  "profession",     "market"};
+    constexpr std::array<char const*, 10> WORDS = {"repair", "training", "ammo", "food and water", "reagents",
+                                                   "riding", "pet",      "use",  "profession",     "market"};
     return WORDS[static_cast<std::size_t>(order)];
 }
 
@@ -2101,6 +2186,18 @@ inline std::string Describe(RankValue const& value)
 inline bool StockPayable(Need const& need)
 {
     return need.stock != UpkeepStock::Count && need.lotPrice > 0 && need.funded >= need.lotPrice;
+}
+
+// A trip's stop buys something for the need (PN32, PN.34): class training the cheapest waiting spell (TrainingLevel),
+// a stock a lot (StockPayable), any other need its whole price (a tame's is 0). The trip leaves off a stop whose need's
+// share buys nothing; the repair follows its wear (RepairLevel)
+inline bool StopBuys(Need const& need)
+{
+    if (need.kind == UpkeepKind::TrainerSpell)
+        return TrainingLevel(need) != NeedLevel::None;
+    if (need.stock != UpkeepStock::Count)
+        return StockPayable(need);
+    return need.funded >= need.copper;
 }
 
 inline bool StockErrandDue(NeedList const& list)
@@ -2251,6 +2348,7 @@ struct ShopLine
     std::uint64_t wanted{0};  // the price up to the target: this vendor's, the best offer's when it sells none
     std::uint8_t useSlot{0};  // use items: demand's slot (the rows' word) ...
     std::uint64_t above{0};   // ... and the gold above the reserve
+    std::size_t need{0};      // its need's position in the list (what the purchase spends leaves the trip's plan)
 };
 
 constexpr std::uint32_t MAX_LOTS_PER_PURCHASE = 255;  // BuyItemFromVendorSlot's count is a uint8
@@ -2276,6 +2374,7 @@ inline std::vector<ShopLine> PlanShopping(NeedList const& list, UpkeepIndex cons
         line.item = need.item;
         line.wanted = need.copper;
         line.useSlot = need.useSlot;
+        line.need = static_cast<std::size_t>(&need - list.needs.data());
         line.above = list.money > list.reserve ? list.money - list.reserve : 0;
         VendorOffer const* offer = NamedNeed(need)
                                        ? NamedOfferOf(index, snapshot, need.stock, need.useItems, vendorEntry)

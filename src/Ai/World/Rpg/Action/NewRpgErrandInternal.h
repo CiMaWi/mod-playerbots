@@ -110,6 +110,8 @@ bool BuysAtVendors(PlayerbotAI* botAI);
 // else one computed now (counted, kept with the trip); map thread only
 std::shared_ptr<UpkeepNeeds::VisitNeeds const> ErrandNeeds(PlayerbotAI* botAI,
                                                            std::shared_ptr<Planner::UpkeepIndex const> const& index);
+// What a stop paid for a need leaves the trip's plan (PN32): later stops spend only what is left of the need's share
+void SpendFunded(PlayerbotAI* botAI, UpkeepNeeds::Need const& need, uint64 paid);
 WorldTravel::ErrandPlace ErrandPlaceOf(Planner::Service const& spawn);
 // The trainer part of an errand stop (trainerEntry and its kind) from the trip stop's errands; false = none
 bool TrainerPart(WorldTravel::TripStop const& tripStop, NewRpgInfo::ErrandStop& stop);
