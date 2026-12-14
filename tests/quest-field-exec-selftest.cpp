@@ -4252,6 +4252,39 @@ void ExploreTriggers()
               Name(tried.end) + " at " + std::to_string(tried.seconds) + " s)");
 }
 
+// Planner PN48 (PN.56): the follower of a held trip yields its tick to the order's executor while the do-quest status
+// holds the trip with an order and the bot is on foot on a walk leg: for a due look (the trip's clocks go on) and for
+// a held target (the trip aside); else, and on a flight, a vessel's leg, another holder's trip or without an order,
+// it steps the trip
+void TripYields()
+{
+    using X::TripYield;
+    std::uint32_t const quest = StatusEnd::STATUS_DO_QUEST;
+    Check(X::LookDue(0, 0) && !X::LookDue(5, X::SCAN_MS - 1) && X::LookDue(5, X::SCAN_MS),
+          "trip yield: the look is due with no look yet (a target let go) or SCAN_MS after the last (mutant: the "
+          "stamp's zero read as a look just now)");
+    Check(X::YieldOf(quest, true, true, true, true, false) == TripYield::Look &&
+              X::YieldOf(quest, true, true, true, false, false) == TripYield::Step,
+          "trip yield: on foot on a walk with an order, a due look yields and a look not due steps the trip "
+          "(mutant: the look's clock ignored)");
+    Check(X::YieldOf(quest, true, true, true, false, true) == TripYield::Target &&
+              X::YieldOf(quest, true, true, true, true, true) == TripYield::Target,
+          "trip yield: a held target yields with the trip aside, the look due or not (mutant: the hold read only "
+          "when a look is due)");
+    bool none = true;
+    for (bool const look : {false, true})
+        for (bool const held : {false, true})
+            none = none && X::YieldOf(quest, true, false, true, look, held) == TripYield::Step &&
+                   X::YieldOf(quest, true, true, false, look, held) == TripYield::Step &&
+                   X::YieldOf(StatusEnd::STATUS_GO_GRIND, true, true, true, look, held) == TripYield::Step &&
+                   X::YieldOf(StatusEnd::STATUS_TRAVEL_FLIGHT, true, true, true, look, held) == TripYield::Step &&
+                   X::YieldOf(quest, false, true, true, look, held) == TripYield::Step;
+    Check(none,
+          "trip yield: a flight or vessel (not on foot), a vessel's leg (not a walk), another holder's trip and "
+          "a quest without an order step the trip whatever the look and the hold (mutant: the givers' gate or "
+          "the holder dropped)");
+}
+
 int main(int argc, char** argv)
 {
     std::uint32_t seed = DEFAULT_SEED;
@@ -4291,6 +4324,7 @@ int main(int argc, char** argv)
     SeenEmpty(seed);
     ExploreTriggers();
     HelpOrders();
+    TripYields();
     std::printf("%d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

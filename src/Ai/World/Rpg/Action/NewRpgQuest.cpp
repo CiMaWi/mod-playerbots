@@ -1167,7 +1167,21 @@ void NoteFieldNode(Player* bot, Planner::QuestOrder const& order)
 }
 }  // namespace
 
-bool NewRpgInternal::StartFieldOrder(PlayerbotAI* botAI, Player* bot, float x, float y, float z, float minutes)
+bool NewRpgInternal::YieldToOrder(PlayerbotAI* botAI, bool onFoot, bool walking, bool& aside)
+{
+    namespace Field = Planner::QuestFieldExec;
+    auto const* data = std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data);
+    bool const ordered = data && data->order;
+    Field::TripYield const yield =
+        Field::YieldOf(botAI->GetTravel().TripHolder(), ordered, onFoot, walking,
+                       ordered && Field::LookDue(data->lastScan, GetMSTimeDiffToNow(data->lastScan)),
+                       ordered && !data->targetGuid.IsEmpty());
+    aside = yield == Field::TripYield::Target;
+    return yield != Field::TripYield::Step;
+}
+
+bool NewRpgInternal::StartFieldOrder(PlayerbotAI* botAI, Player* bot, float x, float y, float z, float minutes,
+                                     float allowance)
 {
     std::shared_ptr<Planner::QuestIndex const> const index = Planner::Quests();
     if (!index)
@@ -1188,6 +1202,7 @@ bool NewRpgInternal::StartFieldOrder(PlayerbotAI* botAI, Player* bot, float x, f
     Planner::QuestOrder order =
         at ? Planner::QuestFieldExec::FieldOrder(view, needs, bot->GetMapId(), at->node, at->x, at->y, at->z, minutes)
            : Planner::QuestFieldExec::FieldOrder(view, needs, bot->GetMapId(), 0, x, y, z, minutes);
+    order.allowanceYards = std::max(allowance, 0.0f);  // planner PN48: as the planner's orders carry the route's
     LOG_INFO("playerbots", "[Route] {} field order for the point {:.0f} {:.0f}: node {} at {:.1f} {:.1f} {:.1f}",
              bot->GetName(), x, y, order.node, order.x, order.y, order.z);
     // a test order without a node writes no row: a 0 is a route's fault (quest_field_orders_without_node)

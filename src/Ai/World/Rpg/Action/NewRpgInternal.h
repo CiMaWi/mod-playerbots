@@ -126,9 +126,10 @@ bool FollowFarStep(PlayerbotAI* botAI, Player* bot, Unit* target, float formatio
 // The quest executor, called by the test orders (`route quest`): DoQuest for a quest in the bot's log, else false
 bool StartOrderedQuest(PlayerbotAI* botAI, Player* bot, uint32 questId);
 // The executor on a field order (questing WQ19a, `route field`): DoQuest in order mode at the node nearest x, y of the
-// bot's map that holds an open need (none: at x, y, z) for `minutes`, expecting the needs worked there; false while
-// the indexes build
-bool StartFieldOrder(PlayerbotAI* botAI, Player* bot, float x, float y, float z, float minutes);
+// bot's map that holds an open need (none: at x, y, z) for `minutes`, expecting the needs worked there, taking on the
+// walk what the log needs within `allowance` yards of the way (planner PN48; 0: the place only); false while the
+// indexes build
+bool StartFieldOrder(PlayerbotAI* botAI, Player* bot, float x, float y, float z, float minutes, float allowance);
 // The quest's progress in the bot's log, its objectives' counts summed (questing WT35c: the give-up clock restarts when
 // it rises; questing-4 QU36: a credit starts a set-aside round anew)
 uint32 QuestProgress(Player* bot, uint32 questId);
@@ -164,6 +165,9 @@ std::function<bool(uint32)> OrderEnderElsewhere(Player* bot, Planner::QuestOrder
 // Right after a DoQuest start (an order, a pick): ends it at once when the step function refuses the quest or finds
 // no place (QuestExec::EndWord), before any walk or fight; true when it ended
 bool EndQuestAtStart(PlayerbotAI* botAI, Player* bot);
+// Planner PN48 (PN.56): whether the follower of a held trip yields its tick to the quest order's executor
+// (QuestFieldExec::YieldOf, NewRpgTravelAction::Execute); aside: the executor holds a target, the trip's clocks pause
+bool YieldToOrder(PlayerbotAI* botAI, bool onFoot, bool walking, bool& aside);
 // The quests the bot has given up (QuestLog::Record::givenUp, a failed hand-in too): the picker and planner skip them
 std::vector<uint32> GivenUpQuests(Player* bot);
 // Questing-2 QS25b (QS.25): the bot's kill values (PlayerbotAI::planner.killValues) built anew from its open needs

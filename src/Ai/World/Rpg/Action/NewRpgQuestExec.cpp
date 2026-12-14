@@ -22,7 +22,6 @@
 #include "BroadcastHelper.h"
 #include "ChatHelper.h"
 #include "ClassQuestRules.h"
-#include "CombatTarget.h"
 #include "Creature.h"
 #include "G3D/Vector2.h"
 #include "GameObject.h"
@@ -81,7 +80,7 @@
 namespace
 {
 // WT35a: the executor's seek and engagement (adapted from mod-playerbots PR #2632, head d4e5d110; tuning values)
-constexpr uint32 QUEST_SCAN_MS = 2 * IN_MILLISECONDS;         // a seek at most this often
+// a seek at most every QuestFieldExec::SCAN_MS (LookDue: the order's on a trip reads it too, planner PN48)
 constexpr float QUEST_SCAN_YARDS = 150.0f;                    // and at most this far (and within sight)
 constexpr float QUEST_ENGAGE_YARDS = 30.0f;                   // within this and in sight: the attack
 constexpr float QUEST_TARGET_MOVED_YARDS = 10.0f;             // a held target that moved this far is walked to anew
@@ -364,7 +363,7 @@ bool NewRpgDoQuestAction::DoIncompleteQuest(NewRpgInfo::DoQuest& data)
     {
         if (!data.targetGuid.IsEmpty())
             return EngageHeld(data);
-        if (!data.lastScan || GetMSTimeDiffToNow(data.lastScan) >= QUEST_SCAN_MS)
+        if (Planner::QuestFieldExec::LookDue(data.lastScan, GetMSTimeDiffToNow(data.lastScan)))
         {
             data.lastScan = getMSTime();
             if (SeekHeld(data))
@@ -781,7 +780,7 @@ bool NewRpgDoQuestAction::DoOrder(NewRpgInfo::DoQuest& data)
     }
     part.reset();
     // A target let go makes the next look due at once (ClearTarget), so one in sight is taken before a step to the aim
-    bool const look = !data.lastScan || GetMSTimeDiffToNow(data.lastScan) >= QUEST_SCAN_MS;
+    bool const look = Planner::QuestFieldExec::LookDue(data.lastScan, GetMSTimeDiffToNow(data.lastScan));
     if (look)
     {
         data.lastScan = getMSTime();
@@ -798,6 +797,10 @@ bool NewRpgDoQuestAction::DoOrder(NewRpgInfo::DoQuest& data)
             return true;
         }
     }
+    // Planner PN48 (PN.56): on the order's trip a look that holds nothing ends the pass (no wait, trigger, empty look
+    // or walk): the trip is the walk, and its follower steps on (QuestFieldExec::YieldOf)
+    if (botAI->GetTravel().Trip())
+        return false;
     // Awareness AW54d (DP.23): a look that left a creature and holds none waits aside or ends the order (awareness's
     // NewRpgQuestWait.cpp); else nothing was left. AS33 (AS32 fault 1b): asked before the trigger's walk, since an
     // open wait holds every step to the aim, a trigger's too; a node whose look left a creature is not reported empty
@@ -1099,7 +1102,8 @@ bool NewRpgDoQuestAction::EngageTarget(NewRpgInfo::DoQuest& data)
 
     // A switch needs a target twice as close, so equally near creatures do not take turns; on an order only to one of
     // the held kind, which its pick chose by worth (questing-2 QS25b)
-    if (yards > QUEST_ENGAGE_YARDS && (!data.lastScan || GetMSTimeDiffToNow(data.lastScan) >= QUEST_SCAN_MS))
+    if (yards > QUEST_ENGAGE_YARDS &&
+        Planner::QuestFieldExec::LookDue(data.lastScan, GetMSTimeDiffToNow(data.lastScan)))
     {
         data.lastScan = getMSTime();
         ObjectGuid const held = data.targetGuid;
@@ -1429,90 +1433,6 @@ void NewRpgDoQuestAction::LeavePlace(NewRpgInfo::DoQuest& data)
     data.lastReachPOI = 0;
     data.pos = WorldPosition();
     data.objectiveIdx = 0;
-}
-
-// Ported/adapted from mod-playerbots PR #2632 (head d4e5d110): the targeted attack, of the quest status's target or
-// the gather status's (professions WR20c)
-Unit* NewRpgAttackQuestTargetAction::GetTarget()
-{
-    // Awareness AS18c: the creature the walk attacks (Steering::AttackOnWay), named while the walk's call runs
-    ObjectGuid const walk(Steering::AttackOnWay(botAI));
-    ObjectGuid const target = !walk.IsEmpty() ? walk : SoughtTarget::Held(botAI->rpgInfo);
-    if (!target.IsAnyTypeCreature())
-        return nullptr;
-
-    return botAI->GetUnit(target);
-}
-
-bool NewRpgAttackQuestTargetAction::Execute(Event /*event*/)
-{
-    verbose = false;
-
-    Unit* target = GetTarget();
-    if (!target || !target->IsInWorld() || !target->IsAlive())
-        return false;
-
-    if (bot->IsFriendlyTo(target) || !bot->IsValidAttackTarget(target))
-        return false;
-
-    // Awareness AS18c: the attack door's first test that refuses the target (the same order as Attack); empty: none
-    auto const refusal = [this, target]() -> char const*
-    {
-        CombatTarget::Cause const cause = CombatTarget::InvalidCause(botAI, target);
-        if (bot->HasUnitState(UNIT_STATE_IN_FLIGHT))
-            return "flight";
-        if (cause)
-            return cause.Word();
-        if (!bot->IsWithinLOSInMap(target))
-            return "sight";
-        if (botAI->IsInVehicle() && !botAI->IsInVehicle(false, false, true))
-            return "vehicle";
-        if (AlreadyAttacking(target, AI_VALUE(Unit*, "current target"), ShouldMelee(target)))
-            return "already";
-        return "";
-    };
-    // The walk's attack (fix round) asks the door first: one it refuses (no line of sight over a rise, a target the
-    // engine dropped) leaves the walk as it was, with no selection, halt or dismount (a halt at every look stopped the
-    // walk until its trip gave the leg up, `no_walk`); the walk asks again at its next look
-    if (Steering::AttackOnWay(botAI))
-        if (char const* why = refusal(); *why)
-        {
-            LOG_DEBUG("playerbots", "[New RPG] {} attack quest target {} ({}): refused {}", bot->GetName(),
-                      target->GetName(), target->GetGUID().ToString(), why);
-            return false;
-        }
-
-    bot->SetSelection(target->GetGUID());
-    context->GetValue<Unit*>("current target")->Set(target);
-
-    // Halt even when the attack is deferred: the in-flight spline ends on the mob itself.
-    LastMovement& lastMovement = AI_VALUE(LastMovement&, "last movement");
-    bool moveControlled = bot->GetMotionMaster()->GetMotionSlotType(MOTION_SLOT_CONTROLLED) != NULL_MOTION_TYPE;
-    if (bot->isMoving() && lastMovement.priority < MovementPriority::MOVEMENT_COMBAT && !moveControlled)
-    {
-        lastMovement.clear();
-        if (!Steering::Refuses(botAI))
-        {
-            bot->GetMotionMaster()->Clear(false);
-            bot->StopMoving();
-        }
-    }
-
-    if (bot->IsMounted())
-    {
-        bot->Dismount();
-        return true;
-    }
-
-    bool result = Attack(target);
-    // Awareness AS18c: a refused attack names the door's first test that refused it
-    char const* why = "";
-    if (!result)
-        if (why = refusal(); !*why)
-            why = "other";
-    LOG_DEBUG("playerbots", "[New RPG] {} attack quest target {} ({}): {}{}{}", bot->GetName(), target->GetName(),
-              target->GetGUID().ToString(), result ? "engaged" : "refused", result ? "" : " ", why);
-    return result;
 }
 
 bool NewRpgInternal::EndQuestAtStart(PlayerbotAI* botAI, Player* bot)

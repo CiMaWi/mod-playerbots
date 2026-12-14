@@ -23,6 +23,7 @@
 #include "NodeTargets.h"
 #include "QuestFields.h"
 #include "QuestOrderTypes.h"
+#include "StatusEndRules.h"
 #include "StatusEndTypes.h"
 
 // The executor on an order (questing plan WQ19a, PLAN 3.10 part 4, WQ.43 points 5 and 6): at the order's place the
@@ -499,6 +500,32 @@ inline bool OffPlace(QuestOrder const& order, NodeView const& view, PickAsk cons
 {
     return order.word == QuestOrderWord::Field && !ask.onWay && mapId == order.mapId &&
            !AtPlace(order, view, kind, spawn, mapId, x, y);
+}
+
+// The executor's look (its seek) at most this often, off a trip and on one (NewRpgQuestExec.cpp QUEST_SCAN_MS)
+constexpr std::uint32_t SCAN_MS = 2 * 1000;
+
+// Whether the look is due: none yet (a target let go zeroes the stamp, so the next look is at once), or SCAN_MS since
+constexpr bool LookDue(std::uint32_t lastScan, std::uint32_t sinceMs) { return !lastScan || sinceMs >= SCAN_MS; }
+
+// Planner PN48 (PLAN 3.13, PN.56 shape a): what the follower of a held trip does with its tick (NewRpgTravelAction)
+// while the trip carries a bot whose quest order the do-quest status holds. On foot on a walk leg (the givers' gate,
+// StatusEnd::FollowerTakesGivers) it yields to the executor (3.0) when the order's look is due, as off a trip, and for
+// the whole engage of a target the executor holds, while the trip is aside and its clocks pause; else it steps the
+// trip, and on a flight, a vessel's leg or another status's trip always. The executor's yielded look that holds
+// nothing ends its pass at once (DoOrder): the trip is the walk, and a kill's end lets the trip step on from there
+enum class TripYield : std::uint8_t
+{
+    Step,   // the follower steps the trip
+    Look,   // the executor looks this tick; the trip's clocks go on
+    Target  // the executor engages its held target; the trip is aside
+};
+
+constexpr TripYield YieldOf(std::uint32_t holder, bool ordered, bool onFoot, bool walking, bool lookDue, bool held)
+{
+    if (holder != StatusEnd::STATUS_DO_QUEST || !ordered || !StatusEnd::FollowerTakesGivers(holder, onFoot, walking))
+        return TripYield::Step;
+    return held ? TripYield::Target : (lookDue ? TripYield::Look : TripYield::Step);
 }
 
 // questing WQ33: a held target whose stand point or walk is refused (its pass-over `walk`: no stand point the mesh
