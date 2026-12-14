@@ -70,12 +70,20 @@ CrossingPlan IssueCrossing(Player& bot, std::optional<PassengerMotion>& slot, Tr
                            TravelCrossing::Row const& row, TravelCrossing::Direction direction);
 std::optional<Outcome> TakePassengerOutcome(Player& bot, HeldTrip& data);
 void FillCrossings(Player const& bot, TravelLegs::Trip const& trip, TravelLegs::Observation& seen);
+void FillFollowers(Player* bot, TravelLegs::Trip const& trip, TravelLegs::Observation& seen);
 void KeepOnFootAtTransport(Player* bot, TravelLegs::Trip const& trip);
 bool DockPointGivenUp(Player* bot, HeldTrip& data);
 void CrossByRow(Player* bot, HeldTrip& data, Transport& transport, TravelLegs::Observation const& seen);
 void WalkDeckToRow(PlayerbotAI* botAI, Player* bot, HeldTrip& data, TravelLegs::Observation const& seen);
 void TakePlace(PlayerbotAI* botAI, Player* bot, HeldTrip& data, TravelLegs::Observation const& seen);
 void WatchDeckMove(Player* bot, HeldTrip& data);
+// The vessel readings and the deck walk the route follower and the follower's step share (NewRpgTransport.cpp)
+Point OffsetOf(Player const& bot);
+TravelCrossing::Stop const* StopStoodAt(Transport const& transport);
+Transport* CarBySpawn(Map& map, uint32 spawnId, uint32 entry);
+void ReadProgress(Transport* transport, uint32& periodMs, uint32& progressMs);
+bool DeckMove(PlayerbotAI* botAI, Player& bot, HeldTrip* data, Transport const& ridden, TravelCrossing::Spot const& to,
+              char const* what);
 void LogAboardScan(Player* bot, TravelLegs::Trip const& trip, TravelLegs::Observation const& seen, TravelLegs::Act act);
 // PA36 trace (debug log only): a transport leg's leave start and ride on past its stop, and an approach that has not
 // reached its dock after 30 s. sightBefore: the trip's last scan before this tick's step
@@ -93,7 +101,8 @@ TravelLegs::OffStep GetOffFirst(PlayerbotAI* botAI, Player* bot, HeldTrip& data)
 bool VesselLeaveStep(PlayerbotAI* botAI, Player* bot);
 bool PassengerOwnsTravel(Player const& bot, HeldTrip const& data);
 
-// A follower at its master's vessel (BotTravel::FollowAboard, WT70d)
+// A follower at its master's vessel (BotTravel::FollowAboard, WT70d) and the far rule: NewRpgFollow.cpp defines
+// these but TransportLegPaceMs, TravelScanPaceMs, TracePassengerEnd and WakeFollowers (NewRpgTransport.cpp)
 TravelLegs::FollowAct FollowAboardStep(PlayerbotAI* botAI, Player* bot, TravelLegs::FollowCrossing& follow,
                                        std::optional<PassengerMotion>& motion, Position& walkTo);
 bool FollowAboardDue(PlayerbotAI* botAI, Player* bot, TravelLegs::FollowCrossing const& follow);
@@ -106,7 +115,12 @@ void TracePassengerEnd(PlayerbotAI* botAI, Player* bot, TravelLifecycle::Passeng
 bool FollowWalkEnded(Player* bot, TravelLegs::FollowCrossing& follow, float yards, bool refused);
 // A bot whose transport leg starts wakes its followers once (TravelLegs::WakeFollowers, WT70d-b)
 void WakeFollowers(Player* bot, TravelLegs::Trip& trip);
-bool HasStopRecords(Transport const& transport);
+// The far rule of a follower (pathing PA170, FollowRules.h): true while the follow code's trip to its master's spot
+// moves the bot or it stands, false: the follow generator moves it (any trip of the follow code has ended).
+// formationYards: the formation's distance to the master. walkTo: set when the bot walks to a hold's point (rule (a):
+// the floor round a master off the floor, or a wait's point), which the caller's MoveTo issues
+bool FollowFarStep(PlayerbotAI* botAI, Player* bot, Unit* target, float formationYards,
+                   std::optional<Position>& walkTo);
 
 // The quest executor, called by the test orders (`route quest`): DoQuest for a quest in the bot's log, else false
 bool StartOrderedQuest(PlayerbotAI* botAI, Player* bot, uint32 questId);
@@ -187,6 +201,7 @@ struct RegionEnd
     bool alone{false};      // asked again without the occupants
     bool usable{false};     // the target can be used from the end (StandRules::Usable)
     bool tooLong{false};    // no way within the approach's bound (GoTo::ApproachBound)
+    float bound{0.0f};      // the bound the search was given
     float cost{0.0f};       // the search's cost (the way and the end's prices; 0 without a corner search)
     StandRules::Ring ring;  // the last ring asked
     std::array<float, 3> end{};

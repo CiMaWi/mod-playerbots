@@ -12,6 +12,7 @@
 #include "BotTravel.h"
 #include "CraftVisit.h"
 #include "GoalModel.h"
+#include "GroupPurposeMgr.h"
 #include "ItemWorthRules.h"
 #include "NewRpgInternal.h"
 #include "NewRpgTriggers.h"
@@ -64,7 +65,8 @@ char const* ErrandRefusal(PlayerbotAI* botAI, bool sickErrandOpen)
         return "combat";
     if (!bot->IsAlive())
         return "dead";
-    if (bot->GetGroup())
+    // Groups-guilds WS13b (WS.33): a Questing group's member runs its errands; every other group holds them (NQ.15)
+    if (GroupPurposeMgr::Instance().HoldsErrands(bot))
         return "group";
     if (bot->GetMap()->Instanceable())
         return "instance";

@@ -231,9 +231,16 @@ void After(Counts& counts)
     // PA115e: the drawn ring's way beyond the approach's bound asks the whole region; the whole region's does not widen
     counts.Check(AfterRegion(true, false, false, false, false, false, true) == RegionStep::Widen &&
                      AfterRegion(true, false, true, true, false, false, true) == RegionStep::Widen &&
-                     AfterRegion(false, false, false, false, false, false, true) == RegionStep::Unreachable &&
-                     AfterRegion(false, false, false, true, false, false, true) == RegionStep::Unreachable,
+                     AfterRegion(false, false, false, false, false, false, true) == RegionStep::Unreachable,
                  "after: no way on the drawn ring within the bound: ask the whole region; none there: not reachable");
+    // PA196: the crowd's rung before any trip
+    counts.Check(AfterRegion(false, false, false, true, false, false, true) == RegionStep::AskAlone,
+                 "after: every end of the whole region taken reads as too long: ask again without the occupants");
+    // PA196: one trip per approach
+    counts.Check(TripFirst(false, true, false) && !TripFirst(false, true, true),
+                 "trip: a way beyond the bound goes by a trip first, once; after it the approach ends");
+    counts.Check(!TripFirst(false, false, false) && !TripFirst(true, false, false) && !TripFirst(true, true, false),
+                 "trip: a region with no way at all, or with an end taken, asks none");
     // PA155: the drawn ring's usable end off the target's floor asks the whole region; the whole region's answer has no
     // further rung for it; the cheaper of the two by cost
     counts.Check(AfterRegion(true, true, false, true, true, true) == RegionStep::Widen &&

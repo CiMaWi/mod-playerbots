@@ -123,6 +123,9 @@ struct Ask
     // Questing-4 QU50 (QU.38): the places that serve the bot's wanted needs; a stop within STOP_JOIN_YARDS of one is
     // before the others in the tie (TieKey::servesNeed). Empty: no such key
     std::span<WorldTravel::WantedService const> services;
+    // Groups-guilds WS2a: a group's members, by their bit in QuestFields::Need::members (Route::Ask::members); empty:
+    // the bot's own route
+    std::span<Route::MemberAsk const> members;
     Meter* meter{nullptr};  // null: nothing is counted and no clock is read
 };
 
@@ -214,6 +217,7 @@ inline Route::Ask RouteAskOf(Ask const& ask)
     route.givenUp = ask.givenUp;
     route.pricing = ask.pricing;
     route.safe = ask.safe;
+    route.members = ask.members;
     return route;
 }
 
@@ -582,14 +586,15 @@ inline QuestOrder OrderOf(Choice const& choice, std::span<Need const> needs, Ask
     for (NeedCredits const& one : offer.needs)
     {
         Need const& need = needs[one.need];
-        QuestOrderNeed const expected{need.quest, need.objective, Route::Detail::Taken(need, one.credits)};
+        QuestOrderNeed const expected{need.quest, need.objective, Route::Detail::Taken(need, one.credits),
+                                      need.members};
         (need.kind == NeedKind::HandIn ? order.expected : rest).push_back(expected);
     }
     order.expected.insert(order.expected.end(), rest.begin(), rest.end());
     for (NeedCredits const& one : offer.opened)
     {
         Need const& need = opening[one.need];
-        order.expected.push_back({need.quest, need.objective, Route::Detail::Taken(need, one.credits)});
+        order.expected.push_back({need.quest, need.objective, Route::Detail::Taken(need, one.credits), need.members});
     }
     order.word = offer.visitOnly ? QuestOrderWord::HandIn : QuestOrderWord::Field;
     order.end = QuestOrderEnd::Done;
@@ -689,7 +694,7 @@ inline std::vector<Need> AheadNeeds(QuestIndex const& index, Route::Ask const& a
     {
         if (need.kind != NeedKind::Take || !need.left)
             continue;
-        std::vector<Need> opened = Route::Detail::Opened(index, advance, need.quest);
+        std::vector<Need> opened = Route::Detail::Opened(index, advance, need.quest, need.members);
         ahead.insert(ahead.end(), std::make_move_iterator(opened.begin()), std::make_move_iterator(opened.end()));
     }
     return ahead;
@@ -890,7 +895,8 @@ inline void Take(Walk& walk, Choice const& choice, QuestIndex const& index, Rout
             walk.offers.Changed(i);
     for (QuestOrderNeed const& expected : stop.order.expected)
         for (std::uint32_t i = 0; expected.objective == ORDER_TAKE && i < walk.ahead.needs.size(); ++i)
-            if (walk.ahead.needs[i].quest == expected.quest && walk.ahead.needs[i].left)
+            if (walk.ahead.needs[i].quest == expected.quest && walk.ahead.needs[i].left &&
+                !(walk.ahead.needs[i].members & ~expected.members))
             {
                 walk.ahead.needs[i].left = 0;
                 walk.aheadOffers.Changed(i);

@@ -860,6 +860,10 @@ void CheckWaypointsAndAnswers()
               WhyAskAgain(asked, 7u, moved, young) == AskWhy::Moved,
           "an answer after the bot moved 15 yd from the ask: moved");
     Check(TravelLegs::Judge(asked, 7, near, young) == Verdict::Apply, "an answer 5 yd from the ask is applied");
+    // G541: a move the trip did not order stops at the ask, so the answer finds the bot where it asked
+    Check(TravelLegs::AskStopsMove(true, false, false) && !TravelLegs::AskStopsMove(false, false, false) &&
+              !TravelLegs::AskStopsMove(true, true, false) && !TravelLegs::AskStopsMove(true, false, true),
+          "an ask stops a moving bot's move unless it is the trip's own or carries it");
     Check(std::string(TravelLegs::AskWhyWord(AskWhy::Late)) == "late" &&
               std::string(TravelLegs::AskWhyWord(AskWhy::Stale)) == "stale" &&
               std::string(TravelLegs::AskWhyWord(AskWhy::OtherMap)) == "other_map" &&
@@ -4776,7 +4780,7 @@ void CheckShortcuts()
     Check(!TravelLegs::AskLeave(joinWalk, beside, nodeAt, linkYards, held), "join: the goal 380 yd away is no leave");
 
     // Join onto the goal's node (pathing PA115e): the leg ends on node 2, so that join's walk is the goal walk, bounded
-    // as it is (GoTo::ApproachBound, here 100): its way of 120 within the route's 138.3 is too long, node 1 is taken
+    // as it is (GoTo::ApproachBound, 100 given here): its way of 120 within the route's 138.3 is too long, node 1 wins
     Trip ontoGoal;
     ontoGoal.legs = {MakeLeg(LegType::Walk, beside, road[2], {0, 1, 2}, 40.0f)};
     TravelLegs::StartLeg(ontoGoal, 0, 1000, nodeAt);

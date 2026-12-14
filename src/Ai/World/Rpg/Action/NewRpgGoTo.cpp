@@ -17,6 +17,7 @@
 #include "GoToRules.h"
 #include "GridNotifiers.h"
 #include "GridNotifiersImpl.h"
+#include "HeldTrip.h"
 #include "Log.h"
 #include "Map.h"
 #include "MeshMoveRules.h"
@@ -41,6 +42,7 @@
 #include "TravelLegRules.h"
 #include "TravelMgr.h"
 #include "TravelProgress.h"
+#include "UnreachedSpawns.h"
 #include "WorldLog.h"
 #include "WorldTravelRules.h"
 
@@ -180,6 +182,7 @@ RegionEnd AskRegion(Player* bot, std::array<float, 3> const& from, StandRules::T
     bool onRing = true;
     float const bound = ::GoTo::ApproachBound(TravelWalk::Distance(
         TravelWalk::ProbePoint{from[0], from[1], from[2]}, TravelWalk::ProbePoint{target.x, target.y, target.z}));
+    answer.bound = bound;
     auto const search = [&]
     {
         answer.ring = {region.least, region.greatest};
@@ -251,6 +254,15 @@ RegionEnd AskRegion(Player* bot, std::array<float, 3> const& from, StandRules::T
 }
 }  // namespace NewRpgInternal
 
+void NewRpgBaseAction::NoteLocalFailure(char const* word, WorldPosition const& place)
+{
+    FailedAttempts::Failure failure;
+    failure.leg = FailedAttempts::Leg::LocalPiece;
+    failure.goal = SightOf(place);
+    failure.spot = SightOf(WorldPosition(bot));
+    botAI->GetTravel().NoteFailure(word, failure, 0);
+}
+
 GoTo::Answer NewRpgBaseAction::FailGoTo(GoToWalk& walk, bool endsStatus, char const* word, StatusEnd::Outcome fallback)
 {
     walk = GoToWalk{};
@@ -291,6 +303,19 @@ GoTo::Answer NewRpgBaseAction::Approach(ObjectGuid guid, float distance, bool en
     if (!object || !object->IsInWorld() || object->GetMapId() != bot->GetMapId())
         return ::GoTo::Answer::Failed;
     FreshWalk(walk);
+    // The status's own trip under way to the target (pathing PA188, GoTo::AwaitsTrip)
+    auto const awaitsTrip = [&]
+    {
+        BotTravel& travel = botAI->GetTravel();
+        HeldTrip const* const held = travel.Trip();
+        return held &&
+               ::GoTo::AwaitsTrip(travel.TripHolder() == walk.status, held->dest.GetMapId() == object->GetMapId(),
+                                  bot->GetExactDist(held->dest), held->dest.GetExactDist2d(object));
+    };
+    // An approach waiting for that trip asks no search until it is over
+    if (walk.awaited == guid && awaitsTrip())
+        return ::GoTo::Answer::Going;
+    walk.awaited = ObjectGuid();
     // The region (pathing PA.40, StandRules.h), searched once per object and reach (GoTo::RepickStand) from where the
     // bot stands: the walk's own ring between the least and the greatest distance, the target's floor, apart from the
     // bots standing or headed there, on whichever side of the target the bot's way brings it (questing QU.16). The
@@ -308,6 +333,31 @@ GoTo::Answer NewRpgBaseAction::Approach(ObjectGuid guid, float distance, bool en
         // A taxi or a vessel carries the bot: no world floor to search from, and the walk waits until it is off
         if (bot->IsInFlight() || bot->GetTransport() || bot->HasUnitMovementFlag(MOVEMENTFLAG_ONTRANSPORT))
             return ::GoTo::Answer::Going;
+        // A live entry of the record refuses the object, or a start here, before any search (pathing PA199c); then a
+        // listed unreached spawn at its spawn point (PA199e): row `trip unreached_spawn` (reason the list's cause,
+        // value the unit's yards from its spawn point, ref the spawn id), its Stuck row and its place entry
+        std::string_view const listed = UnreachedSpawns::CauseOf(object);
+        float const offSpawn = listed.empty() ? 0.0f : UnreachedSpawns::YardsFromSpawn(object);
+        ::GoTo::BeforeSearch const refused = ::GoTo::RefusedBeforeSearch(
+            FailedAttempts::Refusal(botAI->GetTravel().Failures(), SightOf(WorldPosition(object)),
+                                    SightOf(WorldPosition(bot)), getMSTime()),
+            listed, offSpawn);
+        if (refused.listed && ::GoTo::MarksFailure(quiet))
+        {
+            uint32 const spawn = UnreachedSpawns::SpawnOf(object);
+            LOG_DEBUG("playerbots",
+                      "[Route] {} approach to {} spawn {} refused: an unreached spawn ({}), {:.1f} yd from its spawn "
+                      "point, {:.0f} yd away",
+                      bot->GetName(), object->GetEntry(), spawn, listed, offSpawn, bot->GetExactDist(object));
+            WorldLog::Decision(
+                bot, WorldLogFormat::DecisionKind::Trip, "unreached_spawn", listed, offSpawn,
+                {{"bot_yd", bot->GetExactDist(object)}, {"entry", static_cast<float>(object->GetEntry())}}, spawn);
+            EventLog::Emit(bot, EventLog::EventType::Stuck, refused.word,
+                           static_cast<uint32>(botAI->rpgInfo.GetStatus()));
+            NoteLocalFailure(refused.word, WorldPosition(object));
+        }
+        if (refused.word)
+            return FailGoTo(walk, endsStatus, refused.word, ::GoTo::OutcomeOf(refused.word));
         StandRules::Target target = StandTargetOf(bot, object, distance);
         // an object's floor (pathing PA161d): its base may lie under the floor it rises through (a smithy's forge)
         if (object->ToGameObject())
@@ -332,15 +382,18 @@ GoTo::Answer NewRpgBaseAction::Approach(ObjectGuid guid, float distance, bool en
         // The row: the end's side of the target, near (within 90 degrees of where the bot came from along its way:
         // StandRules::CameFrom, SideWord) or far (round the target), and how it was found (ok, wide: in the whole
         // region, crowded: asked again without the occupants, nearest: the region's nearest point; out_of_sight: no end
-        // asked sees the target, the first is taken), or none: unreachable (no way to the region) or trip (no way
-        // within GoTo::ApproachBound: the approach goes by a trip first, not a failure); value the end's yards across
+        // asked sees the target, the first is taken), or none: on_trip (the status's trip under way leads to the
+        // target), unreachable (no way to the region, or none within GoTo::ApproachBound after the approach's own trip)
+        // or trip (none within it yet: the approach goes by a trip first, not a failure); value the end's yards across
         // from the target, then the ring and the end's bearing from the target in degrees (the spread is read from the
         // rows)
         float const dx = region.end[0] - target.x;
         float const dy = region.end[1] - target.y;
         float const bearing = StandRules::Bearing(target, region.end[0], region.end[1]);
+        bool const trip = StandRules::TripFirst(found, region.tooLong, walk.tripped == guid);
+        bool const awaits = !found && !trip && awaitsTrip();
         char const* side = "none";
-        char const* how = region.tooLong ? "trip" : "unreachable";
+        char const* how = trip ? "trip" : (awaits ? "on_trip" : "unreachable");
         if (found)
         {
             std::vector<std::array<float, 3>> way;
@@ -354,7 +407,7 @@ GoTo::Answer NewRpgBaseAction::Approach(ObjectGuid guid, float distance, bool en
             bot, WorldLogFormat::DecisionKind::Stand, side, how, found ? std::sqrt(dx * dx + dy * dy) : 0.0f,
             {{"least", region.ring.least}, {"reach", region.ring.greatest}, {"deg", found ? bearing : 0.0f}},
             object->GetEntry());
-        if (!found && region.tooLong)
+        if (trip)
         {
             // A way far round (GoTo::ApproachBound: across a lift, round a wall) is the travel graph's: the trip's
             // route walks directly only where the mesh finds the way within the same bound (RouteRules' DirectChoice),
@@ -372,11 +425,21 @@ GoTo::Answer NewRpgBaseAction::Approach(ObjectGuid guid, float distance, bool en
             walk.avoided = avoid.size();
             return ::GoTo::Answer::Going;
         }
+        if (awaits)
+        {
+            walk.awaited = guid;
+            walk.object = ObjectGuid();
+            return ::GoTo::Answer::Going;
+        }
         if (!found)
         {
+            // No end of the region: the object's place is refused for a while (pathing PA199c, INTERFACE 9)
             if (::GoTo::MarksFailure(quiet))
+            {
                 EventLog::Emit(bot, EventLog::EventType::Stuck, "no_path",
                                static_cast<uint32>(botAI->rpgInfo.GetStatus()));
+                NoteLocalFailure("no_path", WorldPosition(object));
+            }
             return FailGoTo(walk, endsStatus, "no_path", StatusEnd::Outcome::Abandoned);
         }
         NewRpgInternal::ClaimStand(bot, region.end[0], region.end[1], region.end[2], now);
@@ -387,6 +450,7 @@ GoTo::Answer NewRpgBaseAction::Approach(ObjectGuid guid, float distance, bool en
         walk.avoided = avoid.size();
         walk.searched = std::move(region.way);
         walk.searchedFrom = from;
+        walk.bound = region.bound;
     }
     // The trip first (a way far round): to the target's place, within its region's widest ring; there the region is
     // asked again
@@ -399,6 +463,7 @@ GoTo::Answer NewRpgBaseAction::Approach(ObjectGuid guid, float distance, bool en
             return trip;
 
         walk.byTrip = false;
+        walk.tripped = walk.object;
         walk.object = ObjectGuid();
         walk.state = {};
         return ::GoTo::Answer::Going;
@@ -440,10 +505,16 @@ GoTo::Answer NewRpgBaseAction::Approach(ObjectGuid guid, float distance, bool en
                   bot->GetName(), live.x, live.y, live.z, StandRules::CoreYards(live, at[0], at[1], at[2]),
                   StandRules::ReachYards(live), at[2] - live.z, at[0], at[1], at[2], on[0], on[1], on[2]);
         if (::GoTo::MarksFailure(quiet))
+        {
             EventLog::Emit(bot, EventLog::EventType::Stuck, "no_path", static_cast<uint32>(botAI->rpgInfo.GetStatus()));
+            NoteLocalFailure("no_path", anchor);
+        }
         return FailGoTo(walk, endsStatus, "no_path", StatusEnd::Outcome::Abandoned);
     }
     ::GoTo::Answer const answer = JudgedWalk(walk, anchor, point, StandRules::ARRIVE_YARDS, false, endsStatus, quiet);
+    // An arrival ends the approach: the next one to this object has its own trip
+    if (answer == ::GoTo::Answer::There)
+        walk.tripped = ObjectGuid();
     // The guard (check approach_there_out_of_reach): a There the arrival did not grant
     if (answer == ::GoTo::Answer::There && !(asked ? reaches : reachesNow()))
         arrivalRow("there_short");
@@ -510,9 +581,7 @@ GoTo::Answer NewRpgBaseAction::JudgedWalk(GoToWalk& walk, WorldPosition const& p
         // follower's ends are its own, and the trip's end tells
         FailedAttempts::Record const& record = travel.Failures();
         WorldTravel::SightPoint const here = SightOf(WorldPosition(bot));
-        std::string_view refused = FailedAttempts::IsPlaceRefused(record, SightOf(place), now);
-        if (refused.empty())
-            refused = FailedAttempts::StartRefusedBy(record, here, now, false);
+        std::string_view const refused = FailedAttempts::Refusal(record, SightOf(place), here, now);
         if (!refused.empty())
             facts.refused = refused.data();  // the cause table's literal
         else if (std::string_view const route = FailedAttempts::StartRefusedBy(record, here, now, true); !route.empty())
@@ -559,7 +628,8 @@ GoTo::Answer NewRpgBaseAction::JudgedWalk(GoToWalk& walk, WorldPosition const& p
         TravelWalk::StepAnswer answer =
             searched
                 ? std::move(*walk.searched)
-                : NewRpgInternal::AskTravelPath(bot, from, to, ::GoTo::ApproachBound(TravelWalk::Distance(from, to)));
+                : NewRpgInternal::AskTravelPath(
+                      bot, from, to, ::GoTo::JudgeBound(trips ? 0.0f : walk.bound, TravelWalk::Distance(from, to)));
         walk.searched.reset();
         // A place off the joined floor (pathing PA129, GoTo::AsksPlaceRegion): the region round it within the reach,
         // searched from the bot; a region end taken is the walk's (its way judged and ordered below as the place's)
@@ -638,23 +708,16 @@ GoTo::Answer NewRpgBaseAction::JudgedWalk(GoToWalk& walk, WorldPosition const& p
         ::GoTo::Decide(facts, walk.state, [&] { return RpgStatus::TakeTripEnd(botAI); }, judge);
 
     // The local piece's typed end in the record of failed attempts (the trip's own ends are noted by the follower)
-    auto const noteLocal = [&](char const* word)
-    {
-        FailedAttempts::Failure failure;
-        failure.leg = FailedAttempts::Leg::LocalPiece;
-        failure.goal = SightOf(place);
-        failure.spot = SightOf(WorldPosition(bot));
-        travel.NoteFailure(word, failure, 0);
-    };
     // A failed end that is read here and not by a give-up of the mover: its Stuck row and, for a local piece, its
     // entry in the record (step 2 refuses the place for a while); a quiet order's failure writes neither
     auto const failed = [&](char const* word, StatusEnd::Outcome fallback, bool local)
     {
         if (::GoTo::MarksFailure(quiet))
         {
-            EventLog::Emit(bot, EventLog::EventType::Stuck, word ? word : StatusEnd::Word(fallback), status);
+            if (WorldTravel::EndWritesStuckRow(word ? word : StatusEnd::Word(fallback)))
+                EventLog::Emit(bot, EventLog::EventType::Stuck, word ? word : StatusEnd::Word(fallback), status);
             if (local && word)
-                noteLocal(word);
+                NoteLocalFailure(word, place);
         }
         return FailGoTo(walk, endsStatus, word, fallback);
     };
@@ -705,7 +768,7 @@ GoTo::Answer NewRpgBaseAction::JudgedWalk(GoToWalk& walk, WorldPosition const& p
                                                                 return WorldTravel::StuckCauseWord(cause);
                                                             });
                 if (word && cause != WorldTravel::StuckCause::OffMesh)
-                    noteLocal(word);
+                    NoteLocalFailure(word, place);
                 localEnded();
                 return FailGoTo(walk, endsStatus, word, StatusEnd::Outcome::Stuck);
             }

@@ -7,6 +7,7 @@
 #include "LootRollAction.h"
 
 #include "Event.h"
+#include "GearWorthInput.h"
 #include "Group.h"
 #include "ItemUsageValue.h"
 #include "LootAction.h"
@@ -14,6 +15,25 @@
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
 #include "SkillPathLive.h"
+#include "WorldLog.h"
+
+namespace
+{
+char const* RollWord(RollVote vote)
+{
+    switch (vote)
+    {
+        case NEED:
+            return "need";
+        case GREED:
+            return "greed";
+        case DISENCHANT:
+            return "disenchant";
+        default:
+            return "pass";
+    }
+}
+}  // namespace
 
 bool LootRollAction::Execute(Event /*event*/)
 {
@@ -38,6 +58,7 @@ bool LootRollAction::Execute(Event /*event*/)
             randomProperty = -((int)roll->itemRandomSuffix);
 
         RollVote vote = PASS;
+        uint32 worthCopper = 0;
         ItemTemplate const* proto = sObjectMgr->GetItemTemplate(itemId);
         if (!proto)
             continue;
@@ -66,7 +87,18 @@ bool LootRollAction::Execute(Event /*event*/)
             {
                 case ITEM_CLASS_WEAPON:
                 case ITEM_CLASS_ARMOR:
-                    if (usage == ITEM_USAGE_EQUIP || usage == ITEM_USAGE_REPLACE || usage == ITEM_USAGE_BAD_EQUIP)
+                {
+                    bool const upgrade = usage == ITEM_USAGE_EQUIP || usage == ITEM_USAGE_REPLACE;
+                    if (upgrade)
+                    {
+                        std::optional<GearWorth::LiveInput> const input =
+                            GearWorth::ReadInput(botAI, proto, randomProperty);
+                        worthCopper = input ? GearWorth::Worth(input->worth) : 0;
+                    }
+
+                    GearWorth::RollChoice const choice =
+                        GearWorth::RollOf({upgrade, worthCopper, usage != ITEM_USAGE_NONE});
+                    if (choice == GearWorth::RollChoice::Need)
                     {
                         if (!RollUniqueCheck(proto, bot))
                             vote = NEED;
@@ -75,9 +107,10 @@ bool LootRollAction::Execute(Event /*event*/)
                         else
                             vote = GREED;
                     }
-                    else if (usage != ITEM_USAGE_NONE)
+                    else if (choice == GearWorth::RollChoice::Greed)
                         vote = GREED;
                     break;
+                }
                 case ITEM_CLASS_RECIPE:
                     if (!sPlayerbotAIConfig.LootRollRecipe)
                         vote = PASS;
@@ -110,6 +143,9 @@ bool LootRollAction::Execute(Event /*event*/)
                 break;
             default:
                 group->CountRollVote(bot->GetGUID(), guid, vote);
+                if (proto->Class == ITEM_CLASS_WEAPON || proto->Class == ITEM_CLASS_ARMOR)
+                    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Gear, "roll", RollWord(vote),
+                                       static_cast<float>(worthCopper), {}, itemId);
                 break;
         }
         voted = true;

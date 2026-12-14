@@ -59,6 +59,8 @@ constexpr std::uint16_t WEEKLY = 0x0040;
 constexpr std::uint16_t REPEATABLE = 0x0080;
 constexpr std::uint16_t SEASONAL = 0x0100;
 constexpr std::uint16_t DUNGEON_ENDER = 0x0200;  // every ender spawn lies on a dungeon's map (MarkDungeonEnders)
+// Groups-guilds WS2a (plan 3.9 point 5): a holder can share it with its group (the core's QUEST_FLAGS_SHARABLE)
+constexpr std::uint16_t SHAREABLE = 0x0400;
 }  // namespace QuestFlag
 
 enum class ObjectiveKind : std::uint8_t
@@ -326,6 +328,10 @@ struct QuestRecord
     // questing-4 QU6: the races (as raceMask) that may take it in another race's start zone, a class quest they have no
     // version of elsewhere; set once on the index's worker (ClassQuestJoin.h MarkAbroad)
     std::uint32_t abroadRaces{0};
+    // Groups and guilds WS3a: the strongest creature its kill objectives name (EliteQuest::Stronger), its highest level
+    // and its rank (AwarenessRules::Rank's number, Awareness::RankOf); level 0: none, EliteQuest::FoeOf reads the quest
+    std::uint8_t foeLevel{0};
+    std::uint8_t foeRank{0};
 
     bool Has(std::uint16_t flag) const { return (flags & flag) != 0; }
     // questing-4 QU5: whether a bot of these races (Player::getRaceMask) may take it by the record's race mask, which

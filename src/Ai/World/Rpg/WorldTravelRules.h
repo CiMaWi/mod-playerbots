@@ -295,11 +295,14 @@ constexpr char const* OffMeshRecoveryWord(OffMeshRecovery recovery)
     }
 }
 
-// A recovery that left the bot where it was: its spot goes to the record of failed attempts (off_mesh)
-constexpr bool OffMeshStays(OffMeshRecovery recovery)
-{
-    return recovery == OffMeshRecovery::Seen || recovery == OffMeshRecovery::NoPoly;
-}
+// A recovery that left the bot where it was: its spot goes to the record of failed attempts (off_mesh). A hearthstone
+// cast has only started there (an attack interrupts it, pathing G542); a snap moved the bot, and noting it would
+// refuse the trips that start beside it
+constexpr bool OffMeshStays(OffMeshRecovery recovery) { return recovery != OffMeshRecovery::Snap; }
+
+// Whether a trip's or a move's end writes its own Stuck row: off_mesh is the give-up's (GiveUpWalk, the one writer;
+// pathing G542), so one fault is one row
+constexpr bool EndWritesStuckRow(std::string_view word) { return word != "off_mesh"; }
 
 // What the bot looked like when the hearthstone action refused (the reason word of the hearth_refused decision row).
 // A mounted bot is the common case: the core refuses the cast (SPELL_FAILED_NOT_MOUNTED) where a player's client

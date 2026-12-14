@@ -39,6 +39,7 @@ enum class EventType : uint8_t
     CraftVisit,
     Death,
     DeathScene,  // beside the Death row of a bot (awareness AW5)
+    DungeonRun,  // a dungeon run of a bot party (dungeons WD1a)
     Equip,
     Fight,
     FightEnemy,   // a unit that entered a bot's fight (awareness AW5)
@@ -81,6 +82,7 @@ enum class EventType : uint8_t
     QuestAccept,
     QuestDone,
     QuestFail,
+    QuestGroup,  // groups and guilds WS13a: a questing group formed, its stop changed (src the word, amount its figure)
     QuestOrder,
     QuestReady,
     QuestStall,  // questing WQ38: a quest worked on orders 10 minutes without a credit
@@ -185,6 +187,7 @@ constexpr std::array<TypeRow, EVENT_TYPE_COUNT> TYPES = {{
     {EventType::CraftVisit, "CraftVisit", ROW_ONLY},
     {EventType::Death, "Death", RECORD_ROW | READ_RECORDER},
     {EventType::DeathScene, "DeathScene", ROW_ONLY},
+    {EventType::DungeonRun, "DungeonRun", ROW_ONLY},
     {EventType::Equip, "Equip", STARTER_RECORD_ROW},
     {EventType::Fight, "Fight", ROW_ONLY},
     {EventType::FightEnemy, "FightEnemy", ROW_ONLY},
@@ -227,6 +230,7 @@ constexpr std::array<TypeRow, EVENT_TYPE_COUNT> TYPES = {{
     {EventType::QuestAccept, "QuestAccept", ROW_ONLY},
     {EventType::QuestDone, "QuestDone", STARTER_RECORD_ROW},
     {EventType::QuestFail, "QuestFail", ROW_ONLY},
+    {EventType::QuestGroup, "QuestGroup", ROW_ONLY},
     {EventType::QuestOrder, "QuestOrder", ROW_ONLY},
     {EventType::QuestReady, "QuestReady", ROW_ONLY},
     {EventType::QuestStall, "QuestStall", ROW_ONLY},
@@ -422,6 +426,16 @@ constexpr bool HonestyRowsMatch()
 }
 
 static_assert(HonestyRowsMatch(), "a type row per honesty kind, \"Honesty\" + the kind's word, in order");
+
+// A DungeonRun row's amount (world-log.md): the word's index (wing, boss, point, members) and its value (bosses,
+// seconds, minutes) in one number; a value from the scale on is clamped below it
+constexpr int64_t DUNGEON_RUN_INDEX_SCALE = 100000;
+
+constexpr int64_t DungeonRunAmount(uint32_t index, uint32_t value)
+{
+    int64_t const clamped = value < DUNGEON_RUN_INDEX_SCALE ? value : DUNGEON_RUN_INDEX_SCALE - 1;
+    return index * DUNGEON_RUN_INDEX_SCALE + clamped;
+}
 }  // namespace EventLog
 
 #endif

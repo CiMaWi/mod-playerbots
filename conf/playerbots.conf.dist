@@ -331,13 +331,14 @@ Playerbots.TwoRoundsGearInit = 0
 Playerbots.FreeMethodLoot = 0
 
 # Bots' Roll level bots will use for items they Need (0 = pass, 1 = greed, 2 = need)
-# Default: 1 (greed)
-Playerbots.LootNeedRollLevel = 1
+# Bots Need a weapon or armour piece only when it is an upgrade worth something to them
+# Default: 2 (need)
+Playerbots.LootNeedRollLevel = 2
 
 # Enable bots to roll GREED on items (global toggle)
 # If disabled, bots will PASS instead of GREED on all items
-# Default: 0 (disabled - bots only NEED or PASS)
-Playerbots.LootGreedRollLevel = 0
+# Default: 1 (enabled)
+Playerbots.LootGreedRollLevel = 1
 
 # Enable bots to roll on recipes. Will NEED on learnable profession recipes they don't already know
 # Bots will roll GREED on BoE recipes they can't learn if LootRollGreed is enabled.
@@ -1638,8 +1639,23 @@ Playerbots.Friends.FadeSeconds = 1209600
 # failed; its asker does not ask for the same kind and target again for MemorySeconds (kept in memory only). The step
 # seconds are 1..3600 (CitySeconds 1..7200, from the asker's arrival in the capital; the deadline bounds its walk),
 # the deadline when the console names none and the memory 1..604800.
-# Console: .playerbots assembly want <bot> <kind> <slots> <steps> <map> <x> <y> <z> [<seconds>] (GM; slots as
-# <role><min>-<max>,.. with roles a t h d, steps as digits 12345) | assembly list (any player).
+# A meet ends done when all stand at the meeting place (ready). A dungeon (dungeons WD5c) goes on there: the request
+# is handed over, the party's tank takes the lead, and the purpose's deadline becomes DungeonRunSeconds from then
+# (60..604800), the bound of its trip and run; the run's end ends it before. That end (done when all is cleared,
+# else failed) waits until no bot member stands in a dungeon, so the members leave the group outside; at the latest
+# DungeonLeaveSeconds (1..3600) after the run ended. An elite request (groups and guilds WS3b; target: the quest)
+# goes on there too: the request is handed over and the party quests on as a questing group; a grouped bot asks only
+# from its questing group, whose purpose assembles the slots into the group and quests on after the request, however
+# it ends.
+# DungeonParties (1..1000, dungeons WD5e-ii): at most so many live dungeon purposes at once; a bot's own dungeon
+# request beyond it is refused, and no bot weighs a dungeon goal while the cap is reached.
+# DungeonProvisionsWaitSeconds (1..3600, dungeons WD5f): a dungeon party at Ready waits at its provisions place (its
+# meeting place) until every online bot member is provisioned, members short of food or water buying at the vendor
+# there, at most this long; then it sets out (a `setout` row). A party without a provisions place sets out at once.
+# Console: .playerbots assembly want <bot> <kind> <slots> <steps> <map> <x> <y> <z> [<seconds> [<target>]] (GM;
+# kinds meet, dungeon, elite; slots as <role><min>-<max>,.. with roles a t h d, steps as digits 12345) | assembly
+# list (any player).
+# Console: .playerbots dungeon want <bot> <catalogue id> (GM): the bot's own dungeon request, as its goal makes it.
 #
 Playerbots.Assembly.FriendsSeconds = 20
 Playerbots.Assembly.GuildSeconds = 20
@@ -1648,6 +1664,32 @@ Playerbots.Assembly.ZoneSeconds = 20
 Playerbots.Assembly.CitySeconds = 600
 Playerbots.Assembly.DeadlineSeconds = 3600
 Playerbots.Assembly.MemorySeconds = 1800
+Playerbots.Assembly.DungeonRunSeconds = 14400
+Playerbots.Assembly.DungeonLeaveSeconds = 900
+Playerbots.Assembly.DungeonParties = 10
+Playerbots.Assembly.DungeonProvisionsWaitSeconds = 120
+
+# Quest groups: who joins, stays and leaves (groups and guilds WS2b)
+# A member compares what it earns per minute on the group's shared route with what it would earn on its own. It stays
+# while the shared rate is at least its own less the margin: StayMarginPercent, widened towards MaxStayMarginPercent
+# by its friendship with a member (fully at CloseFriendScore) and by its sociability, each for half. A bot joins when
+# its gain is more than JoinStepPercent per member already in, every member still passes the stay test, at most four
+# are in and no member's level is more than LevelGap from its. A stop change waits WaitSeconds for a member on an
+# errand, waiting out a sickness or running back; a member away AwaySeconds leaves. A pair of bots is asked at most
+# once per AskSeconds. An elite or group quest the party lacks the fight strength for is offered as asking for the
+# missing members, its minutes the quest's work plus EliteFillSeconds, the expected wait for them (WS3a).
+# Percents 0..50 (JoinStepPercent 1..50), LevelGap 0..10, CloseFriendScore 1..1000000, WaitSeconds 1..3600,
+# AwaySeconds 1..86400, AskSeconds 1..604800, EliteFillSeconds 1..3600.
+#
+Playerbots.QuestGroup.StayMarginPercent = 10
+Playerbots.QuestGroup.MaxStayMarginPercent = 25
+Playerbots.QuestGroup.JoinStepPercent = 5
+Playerbots.QuestGroup.LevelGap = 4
+Playerbots.QuestGroup.CloseFriendScore = 200
+Playerbots.QuestGroup.WaitSeconds = 120
+Playerbots.QuestGroup.AwaySeconds = 900
+Playerbots.QuestGroup.AskSeconds = 1800
+Playerbots.QuestGroup.EliteFillSeconds = 300
 
 # Runtime arena team moves (with Playerbots.Ladder.Role = 1 or 2, below)
 # The GM/console commands .playerbots ladder depart <arenaTeamId> | arrive <arenaTeamId> | status [<id>] move

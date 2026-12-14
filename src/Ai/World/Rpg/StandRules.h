@@ -505,7 +505,9 @@ inline bool Usable(Target const& target, std::array<float, 3> const& end, float 
 // usable: the target can be used from the end (Usable), for every end: an end off the floor the search chose is none
 // of the target's; offFloor: the drawn ring's usable end lies off the target's floor (OffFloor) and the region holds
 // floor at the target's height, so the whole region is asked too (pathing PA155; TakesWhole picks between the two).
-// No way at all is not asked again: a wider region does not change the start
+// No way at all is not asked again (a wider region does not change the start), but for one: no way within the bound on
+// the whole region with occupants is what a crowd that fills every near end reads as, so it is asked without them
+// before any trip (pathing PA196)
 enum class RegionStep : std::uint8_t
 {
     Take,
@@ -519,7 +521,13 @@ inline RegionStep AfterRegion(bool onRing, bool found, bool shortOf, bool crowde
 {
     // A drawn ring beyond GoTo::ApproachBound (pathing PA115e) says nothing of the whole region's nearer floor
     if (!found)
-        return onRing && tooLong ? RegionStep::Widen : RegionStep::Unreachable;
+    {
+        if (!tooLong)
+            return RegionStep::Unreachable;
+        if (onRing)
+            return RegionStep::Widen;
+        return crowded ? RegionStep::AskAlone : RegionStep::Unreachable;
+    }
     if (!shortOf && usable)
         return onRing && offFloor ? RegionStep::Widen : RegionStep::Take;
     if (onRing)
@@ -528,6 +536,11 @@ inline RegionStep AfterRegion(bool onRing, bool found, bool shortOf, bool crowde
         return RegionStep::AskAlone;
     return shortOf && usable ? RegionStep::Take : RegionStep::Unreachable;
 }
+
+// A region the ladder answers Unreachable for want of a way within the bound goes by a trip first (a way far round is
+// the travel graph's), once per approach: where the approach's own trip has arrived (`tripped`), a second such answer
+// ends it no_path, whatever the region has become (pathing PA196)
+constexpr bool TripFirst(bool found, bool tooLong, bool tripped) { return !found && tooLong && !tripped; }
 
 // The whole region's answer against the drawn ring's usable end off the target's floor (pathing PA155): the whole
 // region's end is taken where it is one (Take) and costs no more (the search's cost: the way and the end's prices);

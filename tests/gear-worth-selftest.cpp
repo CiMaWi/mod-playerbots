@@ -563,6 +563,53 @@ void CheckRoute()
     Check(RouteOf({true, true, true, false, true}) == Route::Never, "route: a keeper never buys a non-upgrade");
 }
 
+// The group loot roll over generated items: the spec enters only through the scores, the bot's level and the band
+void CheckRoll()
+{
+    using GearWorth::RollChoice;
+    using GearWorth::RollOf;
+
+    float const itemScores[] = {0.0f, 40.0f, 100.0f, 103.0f, 130.0f, 400.0f};
+    float const wornScores[] = {0.0f, 40.0f, 100.0f, 130.0f};
+    std::uint32_t const levels[] = {10, 35, 60, 80};
+    int const itemLevelAheads[] = {-6, -3, -2, 0, 3};
+    for (float const wornScore : wornScores)
+        for (std::uint32_t const level : levels)
+            for (int const ahead : itemLevelAheads)
+            {
+                bool neededBelow = false;
+                for (float const itemScore : itemScores)
+                {
+                    WorthInput in = Base();
+                    in.itemScore = itemScore;
+                    in.wornScore = wornScore;
+                    in.level = level;
+                    in.itemLevel = static_cast<std::uint32_t>(static_cast<int>(level) + ahead);
+                    in.hoursPerLevel = GearWorth::HoursPerLevel(level);
+                    std::uint32_t const worth = GearWorth::Worth(in);
+                    std::string const at = std::to_string(itemScore) + "/" + std::to_string(wornScore) + " level " +
+                                           std::to_string(level) + " ahead " + std::to_string(ahead);
+
+                    for (bool const hasUse : {false, true})
+                    {
+                        Check(RollOf({false, worth, hasUse}) == (hasUse ? RollChoice::Greed : RollChoice::Pass),
+                              "roll: no upgrade is never needed " + at);
+                        RollChoice const choice = RollOf({true, worth, hasUse});
+                        Check(choice == (worth > 0 ? RollChoice::Need : RollChoice::Greed),
+                              "roll: an upgrade is needed exactly when worth something " + at);
+                    }
+
+                    bool const needs = RollOf({true, worth, true}) == RollChoice::Need;
+                    Check(!needs || itemScore > wornScore, "roll: no gain is never needed " + at);
+                    Check(!needs || ahead > -3 || level >= GearWorth::LEVEL_CAP,
+                          "roll: an outgrown item is never needed below the cap " + at);
+                    Check(needs || !neededBelow, "roll: a higher item score keeps the need " + at);
+                    neededBelow = neededBelow || needs;
+                }
+            }
+    Check(RollOf({true, 1, false}) == RollChoice::Need, "roll: the smallest worth is needed");
+}
+
 void CheckChoice()
 {
     using GearWorth::BestBuy;
@@ -704,6 +751,7 @@ int main()
     CheckCeiling();
     CheckHoursPerLevel();
     CheckRoute();
+    CheckRoll();
     CheckChoice();
     CheckPick();
     CheckNoOfferSlot();

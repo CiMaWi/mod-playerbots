@@ -101,9 +101,11 @@ constexpr Word GOAL_WORDS[] = {{"sick", "sick"},
                                {"joins", "joining others"},
                                {"gathering", "others are gathering"},
                                {"city", "to the city"},
+                               {"quests", "my quests lead into a dungeon"},
                                {"bind_far", "the inn is far from here"},
                                {"home", "quests call me back here"},
-                               {"capital", "the capital is a good home"}};
+                               {"capital", "the capital is a good home"},
+                               {"elite_quest", "an elite quest it can take on"}};
 
 constexpr Word ERRAND_WORDS[] = {{"repair_due", "gear is damaged"},
                                  {"stock_due", "supplies are low"},

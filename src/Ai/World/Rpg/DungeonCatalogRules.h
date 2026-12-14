@@ -1,0 +1,326 @@
+/*
+ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
+ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
+ * or (at your option) any later version.
+ */
+
+#ifndef _PLAYERBOT_DUNGEONCATALOGRULES_H
+#define _PLAYERBOT_DUNGEONCATALOGRULES_H
+
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "DungeonWishRules.h"
+
+// The dungeon catalogue's rules (dungeons WD5b, plan section 3.3, WD.14, WD.19, WD.26). Pure and std only: the loader
+// (DungeonCatalog.cpp) feeds the table row, the dungeon finder's facts and the entrance trigger's facts as plain data.
+// tests/dungeon-catalog-selftest.cpp checks it.
+//
+// - A row names a Classic five-player dungeon (or wing) by its finder id; a row the facts refuse is left out.
+// - Offered (WD.14) only with measured run minutes, so an offered entry is never without minutes for a faction that
+//   walks or has the finder.
+// - The provisions place per faction (WD.26): the vendor of food payable in gold, open to every reputation, for the
+//   band's lowest level, of the faction's side or neutral, nearest the outside position and within the bound.
+// - The gathering place per faction (WD8a, WD.22): the candidate nearest the outside position, within its bound, whose
+//   ground does not refuse a lone bot of the band's top level; the outside position itself is a candidate.
+namespace DungeonCatalog
+{
+// WD.26's bound: straight yards from the entrance's outside position to the vendor
+constexpr float PROVISIONS_BOUND = 600.0f;
+// WD8a's bound: planar yards from the entrance's outside position to the gathering place
+constexpr float GATHERING_BOUND = 200.0f;
+// The party a gathering place is read for: a five-player dungeon's
+constexpr std::uint8_t PARTY_MEMBERS = 5;
+
+// The dungeon finder's ids of a Classic five-player dungeon (LFGDungeons.dbc)
+constexpr std::uint32_t FINDER_TYPE_DUNGEON = 1;
+constexpr std::uint32_t FINDER_DIFFICULTY_NORMAL = 0;
+constexpr std::uint32_t FINDER_EXPANSION_CLASSIC = 0;
+constexpr std::uint32_t FINDER_GROUP_CLASSIC = 1;
+
+enum class Team : std::uint8_t
+{
+    Alliance,
+    Horde
+};
+constexpr std::size_t TEAMS = 2;
+constexpr std::array<std::string_view, TEAMS> TEAM_WORDS = {"a", "h"};
+
+// How a faction reaches the dungeon (the travel case's verdict, WD6a)
+enum class Reach : std::uint8_t
+{
+    Unknown,
+    Walk,
+    Finder
+};
+constexpr std::size_t REACHES = 3;
+constexpr std::array<std::string_view, REACHES> REACH_WORDS = {"unknown", "walk", "finder"};
+
+// One row of playerbots_dungeon_catalogue
+struct Row
+{
+    std::uint32_t id = 0;  // LFGDungeons.dbc ID
+    std::string wing;      // the driver's wing token, empty where it needs none
+    std::uint32_t trigger = 0;
+    float runMinutes = 0.0f;  // 0: unmeasured
+    float wipeRate = 0.0f;    // wipes per run
+    std::array<std::uint8_t, TEAMS> reach{};
+    bool offered = false;
+};
+
+// The finder's row for the id, as the loader reads it
+struct FinderFacts
+{
+    bool found = false;
+    std::string name;
+    std::uint32_t mapId = 0;
+    std::uint32_t minLevel = 0;
+    std::uint32_t maxLevel = 0;
+    std::uint32_t typeId = 0;
+    std::uint32_t difficulty = 0;
+    std::uint32_t expansion = 0;
+    std::uint32_t groupId = 0;
+};
+
+// The entrance trigger's outside position and where it leads: the teleport's map and arrival point
+struct TriggerFacts
+{
+    bool found = false;  // both the trigger and its teleport exist
+    std::uint32_t mapId = 0;
+    float x = 0.0f;
+    float y = 0.0f;
+    float z = 0.0f;
+    std::uint32_t targetMapId = 0;
+    float targetX = 0.0f;
+    float targetY = 0.0f;
+    float targetZ = 0.0f;
+};
+
+enum class RowRefusal : std::uint8_t
+{
+    None,
+    UnknownId,
+    NotClassicParty,
+    UnknownTrigger,
+    TriggerElsewhere,
+    BadReach,
+    BadNumber,
+    OfferedUnmeasured
+};
+constexpr std::array<std::string_view, 8> ROW_REFUSAL_WORDS = {
+    "",          "unknown_id", "not_classic_party", "unknown_trigger", "trigger_elsewhere",
+    "bad_reach", "bad_number", "offered_unmeasured"};
+
+inline bool IsClassicParty(FinderFacts const& finder)
+{
+    return finder.typeId == FINDER_TYPE_DUNGEON && finder.difficulty == FINDER_DIFFICULTY_NORMAL &&
+           finder.expansion == FINDER_EXPANSION_CLASSIC && finder.groupId == FINDER_GROUP_CLASSIC;
+}
+
+inline RowRefusal CheckRow(Row const& row, FinderFacts const& finder, TriggerFacts const& trigger)
+{
+    if (!finder.found)
+        return RowRefusal::UnknownId;
+    if (!IsClassicParty(finder) || !finder.minLevel || finder.minLevel > finder.maxLevel || finder.maxLevel > 255)
+        return RowRefusal::NotClassicParty;
+    if (!trigger.found)
+        return RowRefusal::UnknownTrigger;
+    if (trigger.targetMapId != finder.mapId || !std::isfinite(trigger.x) || !std::isfinite(trigger.y) ||
+        !std::isfinite(trigger.z))
+        return RowRefusal::TriggerElsewhere;
+    for (std::uint8_t const reach : row.reach)
+        if (reach >= REACHES)
+            return RowRefusal::BadReach;
+    if (!std::isfinite(row.runMinutes) || row.runMinutes < 0.0f || !std::isfinite(row.wipeRate) || row.wipeRate < 0.0f)
+        return RowRefusal::BadNumber;
+    if (row.offered && row.runMinutes <= 0.0f)
+        return RowRefusal::OfferedUnmeasured;
+    return RowRefusal::None;
+}
+
+// Whether a vendor's food offer makes it a provisions place for the band: gold alone, no reputation, the lowest level
+inline bool FoodOfferCounts(bool goldOnly, std::uint32_t requiredFaction, std::uint32_t requiredLevel,
+                            std::uint32_t bandMinLevel)
+{
+    return goldOnly && !requiredFaction && requiredLevel <= bandMinLevel;
+}
+
+// Whether a vendor spawn may be the faction's provisions place: it sells such food and serves the faction
+inline bool KeepsVendor(bool sellsFood, bool servesTeam) { return sellsFood && servesTeam; }
+
+inline bool WithinBound(float distance)
+{
+    return std::isfinite(distance) && distance >= 0.0f && distance <= PROVISIONS_BOUND;
+}
+
+// A place on a map: a request's meeting place, a gathering place's candidate
+struct Meeting
+{
+    std::uint32_t mapId = 0;
+    float x = 0.0f;
+    float y = 0.0f;
+    float z = 0.0f;
+};
+
+// One faction's gathering place (WD8a): none when every candidate within the bound is refused
+struct Gathering
+{
+    bool found = false;
+    Meeting place;
+    float distance = 0.0f;      // planar yards from the outside position
+    std::uint32_t read = 0;     // the candidates within the bound on its map, the outside position among them
+    std::uint32_t refused = 0;  // of those, the ones the predicate refused
+};
+
+// The gathering place among the outside position (distance 0, so a clear one stays the place) and the candidates:
+// the nearest within the bound that `refused` (bool(Meeting const&)) does not refuse; a tie keeps the earlier
+template <typename Refused>
+Gathering GatheringOf(Meeting const& outside, std::vector<Meeting> const& candidates, Refused refused)
+{
+    Gathering gathering;
+    auto const consider = [&](Meeting const& point)
+    {
+        float const distance = std::hypot(point.x - outside.x, point.y - outside.y);
+        if (point.mapId != outside.mapId || !std::isfinite(distance) || distance > GATHERING_BOUND)
+            return;
+        ++gathering.read;
+        if (refused(point))
+        {
+            ++gathering.refused;
+            return;
+        }
+        if (gathering.found && distance >= gathering.distance)
+            return;
+        gathering.found = true;
+        gathering.place = point;
+        gathering.distance = distance;
+    };
+    consider(outside);
+    for (Meeting const& candidate : candidates)
+        consider(candidate);
+    return gathering;
+}
+
+// One faction's provisions place: none when no vendor qualifies within the bound
+struct Provisions
+{
+    bool found = false;
+    std::uint32_t vendorEntry = 0;
+    std::string vendorName;
+    float distance = 0.0f;
+    // The vendor's spawn: the meeting place of a request (dungeons WD5e, WD.26)
+    std::uint32_t mapId = 0;
+    float x = 0.0f;
+    float y = 0.0f;
+    float z = 0.0f;
+};
+
+// One dungeon (or wing) of the catalogue
+struct Entry
+{
+    Row row;
+    std::string name;
+    std::uint32_t mapId = 0;
+    std::uint8_t minLevel = 0;
+    std::uint8_t maxLevel = 0;
+    std::uint32_t outsideMapId = 0;
+    float x = 0.0f;
+    float y = 0.0f;
+    float z = 0.0f;
+    // The entrance teleport's arrival point on mapId (dungeons WD6a: the end of a member's trip in)
+    float insideX = 0.0f;
+    float insideY = 0.0f;
+    float insideZ = 0.0f;
+    std::array<Provisions, TEAMS> provisions{};
+    std::array<Gathering, TEAMS> gathering{};
+
+    Reach ReachOf(Team team) const
+    {
+        std::uint8_t const reach = row.reach[static_cast<std::size_t>(team)];
+        return reach < REACHES ? static_cast<Reach>(reach) : Reach::Unknown;
+    }
+};
+
+// An accepted row and its facts as the catalogue keeps them (CheckRow passed)
+inline Entry EntryOf(Row const& row, FinderFacts const& finder, TriggerFacts const& trigger)
+{
+    Entry entry;
+    entry.row = row;
+    entry.name = finder.name;
+    entry.mapId = finder.mapId;
+    entry.minLevel = static_cast<std::uint8_t>(finder.minLevel);
+    entry.maxLevel = static_cast<std::uint8_t>(finder.maxLevel);
+    entry.outsideMapId = trigger.mapId;
+    entry.x = trigger.x;
+    entry.y = trigger.y;
+    entry.z = trigger.z;
+    entry.insideX = trigger.targetX;
+    entry.insideY = trigger.targetY;
+    entry.insideZ = trigger.targetZ;
+    return entry;
+}
+
+// The wish's facts of the dungeon for one faction; the caller supplies the tier and the walk (negative: none)
+inline DungeonWish::Dungeon ToWish(Entry const& entry, Team team, bool tierOpen, float walkMinutes)
+{
+    DungeonWish::Dungeon dungeon;
+    dungeon.map = entry.mapId;
+    dungeon.minLevel = entry.minLevel;
+    dungeon.maxLevel = entry.maxLevel;
+    dungeon.tierOpen = tierOpen;
+    dungeon.offered = entry.row.offered;
+    dungeon.walkMinutes = walkMinutes;
+    dungeon.finder = entry.ReachOf(team) == Reach::Finder;
+    dungeon.runMinutes = entry.row.runMinutes;
+    dungeon.wipeRate = entry.row.wipeRate;
+    return dungeon;
+}
+
+inline Meeting OutsideOf(Entry const& entry) { return {entry.outsideMapId, entry.x, entry.y, entry.z}; }
+
+// A request's meeting place (dungeons WD5e, WD.26, WD8a): the faction's provisions place, else its gathering place,
+// else the entrance's outside point
+inline Meeting MeetingOf(Entry const& entry, Team team)
+{
+    Provisions const& provisions = entry.provisions[static_cast<std::size_t>(team)];
+    if (provisions.found)
+        return {provisions.mapId, provisions.x, provisions.y, provisions.z};
+    Gathering const& gathering = entry.gathering[static_cast<std::size_t>(team)];
+    if (gathering.found)
+        return gathering.place;
+    return OutsideOf(entry);
+}
+
+// Dungeons WD6c (WD.15): a row the faction reaches by the finder meets in its capital nearest to the asker (`from`):
+// the nearest by straight line on the asker's map, else the first capital on another map; the other rows, and a
+// finder row without capitals, as above
+inline Meeting MeetingOf(Entry const& entry, Team team, std::vector<Meeting> const& capitals, Meeting const& from)
+{
+    if (entry.ReachOf(team) != Reach::Finder || capitals.empty())
+        return MeetingOf(entry, team);
+
+    Meeting const* nearest = nullptr;
+    float nearestSquare = 0.0f;
+    for (Meeting const& capital : capitals)
+    {
+        if (capital.mapId != from.mapId)
+            continue;
+        float const dx = capital.x - from.x;
+        float const dy = capital.y - from.y;
+        float const square = dx * dx + dy * dy;
+        if (!nearest || square < nearestSquare)
+        {
+            nearest = &capital;
+            nearestSquare = square;
+        }
+    }
+    return nearest ? *nearest : capitals.front();
+}
+}  // namespace DungeonCatalog
+
+#endif

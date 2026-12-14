@@ -169,8 +169,10 @@ bool NewRpgStatusUpdateAction::Execute(Event /*event*/)
                 return true;
             if (step.wait || !gate.status)
                 return false;
-            // A bot with a live group purpose (groups and guilds WS12d) only rests while it waits for its party
-            step.purpose = GroupPurposeMgr::Instance().PurposeOf(bot).has_value();
+            // A bot with a live group purpose (groups and guilds WS12d) only rests while it waits for its party; a
+            // questing group's member plays as a bot alone (WS13a)
+            std::optional<GroupPurposeMgr::ViewEntry> const purpose = GroupPurposeMgr::Instance().PurposeOf(bot);
+            step.purpose = purpose && !GroupPurposeRules::MembersPlayFree(purpose->kind);
             return RandomChangeStatus(Planner::IdleStatuses(step), step.reason, step.note);
         }
 

@@ -33,6 +33,8 @@
 #include "NaturalMove.h"
 #include "NaturalPath.h"
 #include "NaturalTurn.h"
+#include "NewRpgInternal.h"
+#include "NewRpgStatusEnd.h"
 #include "ObjectDefines.h"
 #include "ObjectGuid.h"
 #include "PathGenerator.h"
@@ -1126,65 +1128,21 @@ bool MovementAction::Follow(Unit* target, float distance, float angle)
     if (!target)
         return false;
 
-    if (!bot->InBattleground() && ServerFacade::instance().IsDistanceLessOrEqualThan(ServerFacade::instance().GetDistance2d(bot, target),
-                                                                           sPlayerbotAIConfig.FollowDistance))
+    // A master on another map is the far rule's alone (its x and y say nothing here). Beside it counts height
+    // (pathing PA170b way-round): a master below a ledge, a few yards off on the map, is followed
+    bool const sameMap = target->GetMap() == bot->GetMap();
+    auto const beside = [&]()
+    {
+        return ServerFacade::instance().IsDistanceLessOrEqualThan(bot->GetDistance(target),
+                                                                  sPlayerbotAIConfig.FollowDistance);
+    };
+    // A follow trip held is stepped and ended by the far rule, also beside the master (PA170b way-round)
+    bool const followTrip = botAI->GetTravel().Trip() && botAI->GetTravel().TripHolder() == RpgStatus::FOLLOW_HOLDER;
+    if (sameMap && !bot->InBattleground() && !followTrip && beside())
     {
         // botAI->TellError("No need to follow");
         return false;
     }
-
-    /*
-    if (!bot->InBattleground()
-        && ServerFacade::instance().IsDistanceLessOrEqualThan(ServerFacade::instance().GetDistance2d(bot, target->GetPositionX(),
-    target->GetPositionY()), sPlayerbotAIConfig.SightDistance)
-        && abs(bot->GetPositionZ() - target->GetPositionZ()) >= sPlayerbotAIConfig.SpellDistance &&
-    botAI->HasGameClientMaster()
-        && (target->GetMapId() && bot->GetMapId() != target->GetMapId()))
-    {
-        bot->StopMoving();
-        bot->GetMotionMaster()->Clear();
-
-        float x = bot->GetPositionX();
-        float y = bot->GetPositionY();
-        float z = target->GetPositionZ();
-        if (target->GetMapId() && bot->GetMapId() != target->GetMapId())
-        {
-            if ((target->GetMap() && target->GetMap()->IsBattlegroundOrArena()) || (bot->GetMap() &&
-    bot->GetMap()->IsBattlegroundOrArena())) return false;
-
-            bot->RemoveAurasWithInterruptFlags(AURA_INTERRUPT_FLAG_TELEPORTED | AURA_INTERRUPT_FLAG_CHANGE_MAP);
-            bot->TeleportTo(target->GetMapId(), x, y, z, bot->GetOrientation());
-        }
-        else
-        {
-            bot->Relocate(x, y, z, bot->GetOrientation());
-        }
-
-        AI_VALUE(LastMovement&, "last movement").Set(target);
-        ClearIdleState();
-        return true;
-    }
-
-    if (!IsMovingAllowed(target) && botAI->HasGameClientMaster())
-    {
-        if ((target->GetMap() && target->GetMap()->IsBattlegroundOrArena()) || (bot->GetMap() &&
-    bot->GetMap()->IsBattlegroundOrArena())) return false;
-
-        if (bot->isDead() && botAI->GetMaster()->IsAlive())
-        {
-            bot->ResurrectPlayer(1.0f, false);
-            botAI->TellMasterNoFacing("I live, again!");
-        }
-        else
-            botAI->TellError("I am stuck while following");
-
-        bot->CombatStop(true);
-        botAI->TellMasterNoFacing("I will there soon.");
-        bot->RemoveAurasWithInterruptFlags(AURA_INTERRUPT_FLAG_TELEPORTED | AURA_INTERRUPT_FLAG_CHANGE_MAP);
-        bot->TeleportTo(target->GetMapId(), target->GetPositionX(), target->GetPositionY(), target->GetPositionZ(),
-    target->GetOrientation()); return false;
-    }
-    */
 
     // Move to target corpse if alive.
     if (!target->IsAlive() && bot->IsAlive() && target->GetGUID().IsPlayer())
@@ -1203,55 +1161,27 @@ bool MovementAction::Follow(Unit* target, float distance, float angle)
         }
     }
 
-    if (ServerFacade::instance().IsDistanceGreaterOrEqualThan(ServerFacade::instance().GetDistance2d(bot, target),
-                                                    sPlayerbotAIConfig.SightDistance))
+    // The far rule (pathing PA170, PA.53): with no near way the follow code's trip carries the bot to its master's
+    // spot (a taxi master's: its flight's end), planned at once; the follow generator walks only a way it finds
+    std::optional<Position> walkTo;
+    if (NewRpgInternal::FollowFarStep(botAI, bot, target, distance, walkTo))
     {
-        if (target->GetGUID().IsPlayer())
-        {
-            Player* pTarget = (Player*)target;
-
-            PlayerbotAI* targetBotAI = GET_PLAYERBOT_AI(pTarget);
-            if (targetBotAI)  // Try to move to where the bot is going if it is closer and in the same direction.
-            {
-                WorldPosition botPos(bot);
-                WorldPosition tarPos(target);
-                WorldPosition longMove =
-                    targetBotAI->GetAiObjectContext()->GetValue<WorldPosition>("last long move")->Get();
-
-                if (longMove)
-                {
-                    float lDist = botPos.fDist(longMove);
-                    float tDist = botPos.fDist(tarPos);
-                    float ang = botPos.getAngleBetween(tarPos, longMove);
-                    if ((lDist * 1.5 < tDist && ang < static_cast<float>(M_PI) / 2) ||
-                        target->HasUnitState(UNIT_STATE_IN_FLIGHT))
-                    {
-                        return MoveTo(longMove.GetMapId(), longMove.GetPositionX(), longMove.GetPositionY(), longMove.GetPositionZ());
-                    }
-                }
-            }
-            else
-            {
-                if (pTarget->HasUnitState(UNIT_STATE_IN_FLIGHT))  // Move to where the player is flying to.
-                {
-                    TaxiPathNodeList const& tMap =
-                        static_cast<FlightPathMovementGenerator*>(pTarget->GetMotionMaster()->top())->GetPath();
-                    if (!tMap.empty())
-                    {
-                        auto tEnd = tMap.back();
-                        if (tEnd)
-                            return MoveTo(tEnd->mapid, tEnd->x, tEnd->y, tEnd->z);
-                    }
-                }
-            }
-        }
-
-        if (!target->HasUnitState(UNIT_STATE_IN_FLIGHT))
-            return MoveTo(target, sPlayerbotAIConfig.FollowDistance);
+        if (!walkTo)
+            return true;
+        // A hold's point is one a way reaches (the region search, the near search): moved to as it is, since the map
+        // height under a water surface is the sea floor (PA170b sea-ratchet: the best-path search refused it)
+        if (MoveTo(bot->GetMapId(), walkTo->GetPositionX(), walkTo->GetPositionY(), walkTo->GetPositionZ(), false,
+                   false, false, true))
+            return true;
+        LOG_DEBUG("playerbots", "[Route] follow_walk_refused bot={} to={:.1f},{:.1f},{:.1f} yards={:.1f}",
+                  bot->GetGUID().GetCounter(), walkTo->GetPositionX(), walkTo->GetPositionY(), walkTo->GetPositionZ(),
+                  bot->GetExactDist(*walkTo));
+        return false;
     }
+    if (!sameMap)
+        return false;
 
-    if (ServerFacade::instance().IsDistanceLessOrEqualThan(ServerFacade::instance().GetDistance2d(bot, target),
-                                                 sPlayerbotAIConfig.FollowDistance))
+    if (beside())
     {
         // botAI->TellError("No need to follow");
         return false;
@@ -1260,8 +1190,7 @@ bool MovementAction::Follow(Unit* target, float distance, float angle)
     if (target->IsFriendlyTo(bot) && bot->IsMounted() && AI_VALUE(GuidVector, "all targets").empty())
         distance += angle;
 
-    if (!bot->InBattleground() && ServerFacade::instance().IsDistanceLessOrEqualThan(ServerFacade::instance().GetDistance2d(bot, target),
-                                                                           sPlayerbotAIConfig.FollowDistance))
+    if (!bot->InBattleground() && beside())
     {
         // botAI->TellError("No need to follow");
         return false;

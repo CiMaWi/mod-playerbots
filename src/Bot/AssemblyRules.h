@@ -181,6 +181,10 @@ struct Request
     std::unordered_map<uint32_t, Offered> offered;  // in this step
     std::unordered_set<uint32_t> asked;             // in this round
     std::vector<uint32_t> lost;                     // could not come: never offered this request again
+    // An elite request's figures for its candidates' worth (WS3b): the asker's worth of the target in value units and
+    // its work in minutes; not saved, so 0 after a restart (then only a test's joins takes)
+    float worth = 0.0f;
+    float workMinutes = 0.0f;
 };
 
 inline std::string_view RoleWord(Role role)
@@ -315,6 +319,16 @@ public:
     {
         auto const it = _expiry.find(KeyOf(asker, kind, target));
         return it != _expiry.end() && it->second > now;
+    }
+
+    // Every block of the kind that still holds at now: visit(asker, target, until). The published view of a kind's
+    // blocks (dungeons WD5e-ii: the asker's map thread drops a blocked dungeon before it asks)
+    template <typename Visit>
+    void ForEach(Kind kind, uint32_t now, Visit&& visit) const
+    {
+        for (auto const& [key, expiry] : _expiry)
+            if (std::get<1>(key) == static_cast<uint8_t>(kind) && expiry > now)
+                visit(std::get<0>(key), std::get<2>(key), expiry);
     }
 
     size_t Prune(uint32_t now)
@@ -655,6 +669,21 @@ inline void ReadyIfAllThere(Request& request)
     if (GroupPurposeRules::EndsAtReady(request.kind))
         End(request, EndReason::Done);
 }
+
+// A request at Ready whose kind goes on (a dungeon, dungeons WD5c; an elite request as questing, WS3b): assembly's
+// part is done and the purpose is the kind's owner's. The desk drops it without an end (Desk::HandOver): no purpose
+// end, nothing remembered
+inline bool HandsOver(Request const& request)
+{
+    return request.state == State::Ready && !GroupPurposeRules::EndsAtReady(request.kind);
+}
+
+// The `Assembly end` row's amount of a request handed over, beside the purpose end codes 1..5 an ended one gives
+constexpr int64_t HANDED_OVER_CODE = 6;
+
+// The id of an `Assembly` row: the row's own id (a step, the slots) with the request's kind above it, so a meet's
+// rows keep their ids
+inline uint32_t RowId(Kind kind, uint32_t id) { return id + 256 * static_cast<uint32_t>(kind); }
 
 struct Change
 {

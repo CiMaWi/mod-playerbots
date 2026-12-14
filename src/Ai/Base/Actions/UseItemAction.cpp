@@ -12,10 +12,13 @@
 #include "AcceptQuestAction.h"
 #include "BotTravel.h"
 #include "ChatHelper.h"
+#include "CheckMountStateAction.h"
 #include "Event.h"
 #include "ItemUsageValue.h"
 #include "ItemUse.h"
 #include "LootObjectStack.h"
+#include "MountRules.h"
+#include "NewRpgHelpers.h"
 #include "PlayerbotAIConfig.h"
 #include "PlayerbotTextMgr.h"
 #include "Playerbots.h"
@@ -415,6 +418,16 @@ bool UseManaPotion::isUseful() { return AI_VALUE2(bool, "combat", "self target")
 
 bool UseHearthStone::Execute(Event event)
 {
+    // The core refuses the stone mounted or in a form, where a player's client leaves both first (every caller's one
+    // rule, pathing PA183); on the ground only, in the air that would be a fall
+    if (!bot->IsFlying() && !bot->IsInFlight())
+    {
+        if (bot->IsMounted())
+            CheckMountStateAction::Dismount(bot, MountRules::How::Hearth);
+        if (NewRpgHelpers::RealShapeshift(bot))
+            bot->RemoveAurasByType(SPELL_AURA_MOD_SHAPESHIFT);
+    }
+
     if (bot->isMoving())
     {
         MotionMaster& mm = *bot->GetMotionMaster();

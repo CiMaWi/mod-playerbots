@@ -133,6 +133,16 @@ void PlayerbotsDatabaseConnection::DoPrepareStatements()
     // Questing WQ38: the quests known to be impossible, read once at startup with the quest index
     PrepareStatement(PLAYERBOTS_SEL_QUEST_IMPOSSIBLE, "SELECT `Quest`, `Cause` FROM `playerbots_quest_impossible`",
                      CONNECTION_SYNCH);
+    // Dungeons WD5b: the dungeon catalogue, read once at startup
+    PrepareStatement(PLAYERBOTS_SEL_DUNGEON_CATALOGUE,
+                     "SELECT `id`, `wing`, `area_trigger`, `run_minutes`, `wipes_per_run`, `reach_alliance`, "
+                     "`reach_horde`, `offered` FROM `playerbots_dungeon_catalogue`",
+                     CONNECTION_SYNCH);
+    // Dungeons WD5d: the dungeons each bot finished, read once at startup, a new pair written at a run's end
+    PrepareStatement(PLAYERBOTS_SEL_BOT_DUNGEON_ALL, "SELECT `guid`, `dungeon` FROM `playerbots_bot_dungeon`",
+                     CONNECTION_SYNCH);
+    PrepareStatement(PLAYERBOTS_INS_BOT_DUNGEON,
+                     "INSERT IGNORE INTO `playerbots_bot_dungeon` (`guid`, `dungeon`) VALUES (?, ?)", CONNECTION_ASYNC);
     // WA1d: the auction index's trade history, read once at startup, rewritten by the world thread's asynchronous save
     PrepareStatement(PLAYERBOTS_SEL_AUCTION_HISTORY,
                      "SELECT `Item`, `Kind`, `Time`, `UnitPrice`, `Count`, `AuctionId` "

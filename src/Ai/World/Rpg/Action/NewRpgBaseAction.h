@@ -85,7 +85,7 @@ protected:
     // An off-mesh bot's way back onto the mesh (WorldTravel::OffMeshNext): hearth, else an unseen short move; which
     // one it took
     WorldTravel::OffMeshRecovery RecoverOffMesh();
-    // Casts the hearthstone as a player would (off the mount first, on the ground). On a refusal `refusal` holds the
+    // Casts the hearthstone (UseHearthStone leaves the mount and form first). On a refusal `refusal` holds the
     // reason word (WorldTravel::HearthRefusalWord) and `castResult` the core's SpellCastResult for cast_failed
     bool CastHearth(char const*& refusal, float& castResult);
     // The last yards to an object (WT64g; PLAN 3.20 (8), sites 12-14): a vendor, a quest giver or ender, a trainer, a
@@ -117,9 +117,13 @@ protected:
 
     /* QUEST RELATED ACTION */
     bool SearchQuestGiverAndAcceptOrReward();
-    // QT38 review: whether the giver search's approach goes by a trip of its own (a stand only reached far round), and
-    // the skip of that giver as a failed approach's: its walk dropped, the giver value read again
-    bool GiverApproachByTrip() const { return approachWalk && approachWalk->byTrip; }
+    // QT38 review: whether the giver search's approach waits on a trip, its own (a stand only reached far round) or the
+    // status's (pathing PA188), neither of which a held trip can walk off; and the skip of that giver as a failed
+    // approach's: its walk dropped, the giver value read again
+    bool GiverApproachByTrip() const
+    {
+        return approachWalk && (approachWalk->byTrip || !approachWalk->awaited.IsEmpty());
+    }
     void SkipApproachedGiver();
     bool AcceptQuest(Quest const* quest, ObjectGuid guid);
     // Questing-4 QU25 (QU.10): the held quest dropped and taken again at the giver in one call (the start of a beaten
@@ -203,7 +207,10 @@ private:
         // search, not a second one to its end
         std::optional<TravelWalk::StepAnswer> searched;
         std::array<float, 3> searchedFrom{};
+        float bound{0.0f};   // the region search's bound, the approach's one (GoTo::JudgeBound)
         bool byTrip{false};  // the region's way is far round (GoTo::ApproachBound): a trip to the target first
+        ObjectGuid tripped;  // the object whose trip has arrived: no second one (StandRules::TripFirst)
+        ObjectGuid awaited;  // no way to it yet: the status's trip under way leads there (GoTo::AwaitsTrip)
     };
     std::unique_ptr<GoToWalk> goTo;
     std::unique_ptr<GoToWalk> approachWalk;  // apart from goTo: a status walks to its place and approaches in turn
@@ -212,6 +219,8 @@ private:
     ::GoTo::Answer JudgedWalk(GoToWalk& walk, WorldPosition const& place, WorldPosition const& target, float reach,
                               bool trips, bool endsStatus, bool quiet = false);
     void FreshWalk(GoToWalk& walk);
+    // The local piece's typed end at a place in the record of failed attempts
+    void NoteLocalFailure(char const* word, WorldPosition const& place);
     ::GoTo::Answer FailGoTo(GoToWalk& walk, bool endsStatus, char const* word, StatusEnd::Outcome fallback);
     // One roam sample: valid coords, no water, a carried path (GoTo::RoamCarried), then the order
     bool OrderRoamSample(float x, float y, float z, MovementPriority priority);

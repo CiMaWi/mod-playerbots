@@ -25,17 +25,16 @@
 #include "BankVisit.h"
 #include "BotTraitMgr.h"
 #include "BotTravel.h"
-#include "CheckMountStateAction.h"
 #include "DBCStores.h"
 #include "ErrandRules.h"
 #include "FarTaste.h"
 #include "GoalInterface.h"
+#include "GroupPurposeMgr.h"
 #include "InterludeInputs.h"
 #include "InventorySlots.h"
 #include "ItemUsageValue.h"
 #include "ItemWorthRules.h"
 #include "MailVisit.h"
-#include "MountRules.h"
 #include "NewRpgAction.h"
 #include "NewRpgErrandInternal.h"
 #include "NewRpgInfo.h"
@@ -357,8 +356,9 @@ bool NewRpgInternal::StartErrand(PlayerbotAI* botAI, ErrandOrder const& order)
     // A held errand row refuses the trigger's trip, also one fired before the hold was taken (WU15a); an order passes
     // it. An order skips the trigger's worth rules, not its refusals of what cannot be done (ErrandMayStart,
     // ErrandBlocked)
-    if (order.order ? (ErrandBlocked(botAI) || bot->GetGroup() || bot->GetMap()->Instanceable())
-                    : !TestConstraints::ErrandAllowed(botAI->testConstraints))
+    if (order.order
+            ? (ErrandBlocked(botAI) || GroupPurposeMgr::Instance().HoldsErrands(bot) || bot->GetMap()->Instanceable())
+            : !TestConstraints::ErrandAllowed(botAI->testConstraints))
         return false;
 
     // Strength SG7: the buy trip is on from its errand's start until its strength goal ends (set once the trip
@@ -919,13 +919,11 @@ bool NewRpgInternal::StartSickHearth(PlayerbotAI* botAI, char const* word)
     if (!bot->HasAura(Upkeep::SPELL_RESURRECTION_SICKNESS) || !TestConstraints::HearthAllowed(botAI->testConstraints) ||
         !bot->HasItemCount(StartingHistory::ITEM_HEARTHSTONE, 1, false) || bot->HasSpellCooldown(HEARTHSTONE_SPELL) ||
         bot->IsInCombat() || bot->IsFlying() || bot->IsInFlight() || bot->IsNonMeleeSpellCast(false) ||
-        bot->GetGroup() || bot->GetMap()->Instanceable() || !WorldTravel::SickErrandOpen(botAI))
+        GroupPurposeMgr::Instance().HoldsErrands(bot) || bot->GetMap()->Instanceable() ||
+        !WorldTravel::SickErrandOpen(botAI))
         return false;
-    // The core refuses a mounted cast (as NewRpgBaseAction::CastHearth)
     Unit::AuraEffectList const& mounts = bot->GetAuraEffectsByType(SPELL_AURA_MOUNTED);
     uint32 const mountSpell = mounts.empty() ? 0 : mounts.front()->GetId();
-    if (bot->IsMounted())
-        CheckMountStateAction::Dismount(bot, MountRules::How::Hearth);
     bool const cast = botAI->DoSpecificAction("hearthstone", Event(), true);
     // NR3c's trace (run 1: two paladins' casts ended interrupted:other within 0.1 s): the mount before, what the bot
     // casts after the use; one line per start
@@ -955,7 +953,7 @@ bool NewRpgInternal::StartBind(PlayerbotAI* botAI, BindOrder const& order)
         if (TestProbe::On(botAI->testConstraints))
             LOG_INFO("playerbots", "[Probe] {} bind start {}", bot->GetName(), word);
     };
-    if (ErrandBlocked(botAI) || bot->GetGroup() || bot->GetMap()->Instanceable())
+    if (ErrandBlocked(botAI) || GroupPurposeMgr::Instance().HoldsErrands(bot) || bot->GetMap()->Instanceable())
     {
         probe("refused");
         return false;

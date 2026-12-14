@@ -29,6 +29,7 @@
 #include "DBCStores.h"
 #include "DangerFold.h"
 #include "DatabaseEnv.h"
+#include "DungeonCatalog.h"
 #include "EventLog.h"
 #include "EventLogFormat.h"
 #include "EventWanted.h"
@@ -224,11 +225,9 @@ std::uint64_t meterMicros = 0;
 
 std::size_t SideIndex(Side side) { return static_cast<std::size_t>(side); }
 
-Rank RankOf(Creature const* creature)
+Rank RankOfTemplateRank(std::uint32_t rank)
 {
-    if (creature->IsDungeonBoss())
-        return Rank::Boss;
-    switch (creature->GetCreatureTemplate()->rank)
+    switch (rank)
     {
         case CREATURE_ELITE_ELITE:
             return Rank::Elite;
@@ -240,6 +239,11 @@ Rank RankOf(Creature const* creature)
         default:
             return Rank::Normal;
     }
+}
+
+Rank RankOf(Creature const* creature)
+{
+    return creature->IsDungeonBoss() ? Rank::Boss : RankOfTemplateRank(creature->GetCreatureTemplate()->rank);
 }
 
 // Tuning value: the classes whose players fight with spells
@@ -1310,6 +1314,13 @@ AwarenessRules::HoldAct HoldOff(PlayerbotAI* botAI, bool left, std::uint32_t loo
 }
 
 std::uint32_t WorthHundredths(PlayerbotAI* botAI) { return static_cast<std::uint32_t>(WorthNow(botAI) * 100.0 + 0.5); }
+
+Rank RankOf(CreatureTemplate const* creatureTemplate)
+{
+    return creatureTemplate->HasFlagsExtra(CREATURE_FLAG_EXTRA_DUNGEON_BOSS)
+               ? Rank::Boss
+               : RankOfTemplateRank(creatureTemplate->rank);
+}
 
 bool CareStretch(PlayerbotAI* botAI)
 {
@@ -4543,9 +4554,11 @@ void JudgeTripWay(PlayerbotAI* botAI)
     std::uint8_t const level = static_cast<std::uint8_t>(std::min<std::uint32_t>(bot->GetLevel(), 255));
     DangerRules::DangerPart const part =
         WayOf(trip->trip.legs, trip->trip.legs.front().from, goal, bot->GetTeamId(), level);
-    // Spared: a GM's order (`route go` names its place) and the leaving's walk out (§4.5: out of deadly ground the
-    // search's price gives the least deadly way)
-    DangerRules::WayVerdict const verdict = DangerRules::JudgeWay(part, !trip->place.empty() || LeaveWalks(botAI));
+    // Spared: a GM's order (`route go` names its place), the leaving's walk out (§4.5: out of deadly ground the
+    // search's price gives the least deadly way) and a gathered dungeon party's walk in (dungeons WD8a)
+    bool const spared =
+        !trip->place.empty() || LeaveWalks(botAI) || (DangerRules::Refuses(part) && DungeonCatalog::PartyWalksIn(bot));
+    DangerRules::WayVerdict const verdict = DangerRules::JudgeWay(part, spared);
     char const* const choice = DangerRules::WayChoice(verdict);
     if (!choice)
         return;
@@ -4639,8 +4652,8 @@ void JudgeLeave(PlayerbotAI* botAI)
     if (!store || !bot || !bot->IsAlive())
         return;
     store->leaveDue = false;
-    // The walk a death cut ends first, so the judgement reads no trip: Interrupted writes no Travel row and records
-    // no failed attempt, the Status row names why
+    // The walk a death cut ends first, so the judgement reads no trip: Interrupted records no failed attempt, and the
+    // Status row and the trip's abort row name why
     if (HeldTrip const* const walk = botAI->GetTravel().Trip(); walk && walk->tripId == store->droppedWalk)
     {
         StatusEnd::Note note;

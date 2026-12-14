@@ -49,6 +49,8 @@
 #include "CraftCommands.h"
 #include "DBCStores.h"
 #include "DisableMgr.h"
+#include "DungeonAsk.h"
+#include "DungeonCatalog.h"
 #include "EventLog.h"
 #include "EventLogFormat.h"
 #include "Fixture.h"
@@ -84,6 +86,7 @@
 #include "Population.h"
 #include "PvpGearMgr.h"
 #include "PvpTest.h"
+#include "QuestGroupBoard.h"
 #include "RandomPlayerbotFactory.h"
 #include "RandomPlayerbotMgr.h"
 #include "RouteCheck.h"
@@ -118,6 +121,10 @@
 #include "WorldSession.h"
 
 using namespace Acore::ChatCommands;
+
+// `route move`'s jump (PA170 tests): a player's run speed across, a small rise (the core's MoveJump arc)
+constexpr float ROUTE_MOVE_JUMP_SPEED = 7.0f;
+constexpr float ROUTE_MOVE_JUMP_RISE = 4.0f;
 
 class playerbots_commandscript : public CommandScript
 {
@@ -278,6 +285,7 @@ public:
             {"selftest", TravelGraph::HandleSelftestCommand, SEC_GAMEMASTER, Console::Yes},
             {"go", HandleRouteGoCommand, SEC_GAMEMASTER, Console::Yes},
             {"corner", HandleRouteCornerCommand, SEC_GAMEMASTER, Console::Yes},
+            {"move", HandleRouteMoveCommand, SEC_GAMEMASTER, Console::Yes},
             {"stop", HandleRouteStopCommand, SEC_GAMEMASTER, Console::Yes},
             {"transport", HandleRouteTransportCommand, SEC_GAMEMASTER, Console::Yes},
             {"hold", HandleRouteHoldCommand, SEC_GAMEMASTER, Console::Yes},
@@ -444,10 +452,23 @@ public:
             {"list", AssemblyMgr::HandleListCommand, SEC_PLAYER, Console::Yes},
         };
 
+        // Groups and guilds WS13a: questing groups; form changes the world, list reads
+        static ChatCommandTable playerbotsQuestGroupCommandTable = {
+            {"form", QuestGroupBoard::HandleFormCommand, SEC_GAMEMASTER, Console::Yes},
+            {"list", QuestGroupBoard::HandleListCommand, SEC_PLAYER, Console::Yes},
+            {"check", QuestGroupBoard::HandleCheckCommand, SEC_PLAYER, Console::Yes},
+        };
+
         static ChatCommandTable playerbotsGroupCommandTable = {
             {"list", GroupPurposeMgr::HandleListCommand, SEC_PLAYER, Console::Yes},
             {"check", GroupPurposeMgr::HandleCheckCommand, SEC_PLAYER, Console::Yes},
             {"purpose", playerbotsGroupPurposeCommandTable},
+        };
+
+        // Dungeons WD5b: the dungeon catalogue (read only); WD5e-ii: want, a bot's own request (changes the world)
+        static ChatCommandTable playerbotsDungeonCommandTable = {
+            {"catalogue", DungeonCatalog::HandleCatalogueCommand, SEC_PLAYER, Console::Yes},
+            {"want", DungeonAsk::HandleWantCommand, SEC_GAMEMASTER, Console::Yes},
         };
 
         static ChatCommandTable playerbotsCommandTable = {
@@ -499,6 +520,8 @@ public:
             {"auction", playerbotsAuctionCommandTable},
             {"group", playerbotsGroupCommandTable},
             {"assembly", playerbotsAssemblyCommandTable},
+            {"dungeon", playerbotsDungeonCommandTable},
+            {"qgroup", playerbotsQuestGroupCommandTable},
             // Groups and guilds WS11b: the online random bots of a zone (read only)
             {"who", Planner::HandleWhoCommand, SEC_GAMEMASTER, Console::Yes},
         };
@@ -745,6 +768,35 @@ public:
                                  target.GetName(), order.place, dest->mapId, dest->x, dest->y, dest->z,
                                  target.GetName(), order.place);
         TravelOrders::Post(botAI, std::move(order));
+        return true;
+    }
+
+    // `playerbots route move <bot> walk|jump <x,y,z,map>` (tests, pathing PA170): a player-like master's own move (the
+    // test row asplayer) with no trip and no route: walk, the engine's point move with a path; jump, the core's
+    // MoveJump to the point (a ledge's drop, a jump into water). A point on the bot's map only
+    static bool HandleRouteMoveCommand(ChatHandler* handler, PlayerIdentifier target, Tail args)
+    {
+        PlayerbotAI* botAI = GetOnlineBotAI(handler, target);
+        if (!botAI)
+            return false;
+        Player* const bot = botAI->GetBot();
+        std::string const text(args);
+        std::size_t const space = text.find(' ');
+        std::string const kind = text.substr(0, space);
+        std::optional<TravelRoute::Point> const dest =
+            space == std::string::npos ? std::nullopt : TravelPlaces::Resolve(text.substr(space + 1));
+        if ((kind != "walk" && kind != "jump") || !dest || dest->mapId != bot->GetMapId())
+        {
+            handler->SendErrorMessage(
+                "Usage: .playerbots route move <bot> walk|jump <x,y,z,map>, a point on the bot's map");
+            return false;
+        }
+        if (kind == "jump")
+            bot->GetMotionMaster()->MoveJump(dest->x, dest->y, dest->z, ROUTE_MOVE_JUMP_SPEED, ROUTE_MOVE_JUMP_RISE);
+        else
+            bot->GetMotionMaster()->MovePoint(0, dest->x, dest->y, dest->z);
+        handler->PSendSysMessage("ROUTE move: {} {} to ({:.1f}, {:.1f}, {:.1f})", target.GetName(), kind, dest->x,
+                                 dest->y, dest->z);
         return true;
     }
 

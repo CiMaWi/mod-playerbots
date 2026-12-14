@@ -149,6 +149,8 @@ struct QuestOrderNeed
     std::uint32_t quest{0};
     std::uint32_t objective{ORDER_HAND_IN};
     std::uint32_t credits{0};  // the credits the plan took off the need for this stop; 0: less than one expected
+    // Groups-guilds WS2a: the members of a group's plan whose need it is (QuestFields::Need::members); 0: the bot's
+    std::uint8_t members{0};
 
     bool operator==(QuestOrderNeed const& other) const { return quest == other.quest && objective == other.objective; }
 };
@@ -236,6 +238,9 @@ struct QuestOrderOpen
     std::uint32_t objective{ORDER_HAND_IN};
     std::uint32_t left{0};
     std::uint8_t refusals{0};  // WQ33: refused stand points or walks at its targets (QuestFieldExec::RefuseNeed)
+    // Groups-guilds WS13b: another member's need the bot helps with (QuestFieldExec::OpenHelps): not in its log, so
+    // its one credit left is never counted down
+    bool help{false};
 };
 
 // WQ19a: one entry the executor's look seeks for an open need; one look per kind (creatures, objects) covers the

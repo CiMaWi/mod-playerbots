@@ -33,7 +33,7 @@ namespace Planner
 namespace BenchFixture
 {
 constexpr std::uint32_t MAGIC = 0x46514250u;  // "PBQF"
-constexpr std::uint32_t FORMAT = 7;           // 7: a quest record's abroadRaces (questing-4 QU6)
+constexpr std::uint32_t FORMAT = 8;           // 8: a quest record's foeLevel and foeRank (groups and guilds WS3a)
 
 template <typename S, typename T>
 concept Is = std::is_same_v<std::remove_const_t<S>, T>;
@@ -69,7 +69,8 @@ void Fields(Io& io, S& s)
 {
     io(s.id, s.level, s.minLevel, s.maxLevel, s.raceMask, s.classMask, s.zoneOrSort, s.type, s.suggestedPlayers,
        s.flags, s.xpBase, s.copperReward, s.prev, s.next, s.nextInChain, s.exclusiveGroup, s.breadcrumbFor, s.givers,
-       s.enders, s.objectives, s.prevAny, s.event, s.eventUse, s.refused, s.impossible, s.worldState, s.abroadRaces);
+       s.enders, s.objectives, s.prevAny, s.event, s.eventUse, s.refused, s.impossible, s.worldState, s.abroadRaces,
+       s.foeLevel, s.foeRank);
 }
 
 template <typename Io, Is<QuestRelation> S>
