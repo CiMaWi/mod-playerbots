@@ -1513,10 +1513,10 @@ inline bool WanderArrives(Seen const& unit, Approach const& approach)
 //   plus the margin, meets the approach within its band, and with its pace known it can get there in time
 //   (WanderArrives; the two discs are tested apart, which counts the wanderer wherever it can be and maybe more).
 // A creature on a path has no clause of its own (AW.44): its stored route ahead is its ground. Speed enters only the
-// wander's pace
-inline bool JoinsOnApproach(Seen const& unit, Approach const& approach)
+// wander's pace. AT1b: `endSees` stands for the unit's own, the end's sight being the judged target's
+inline bool JoinsOnApproach(Seen const& unit, Approach const& approach, bool endSees)
 {
-    if (!CountsForPoint(unit) || (!unit.inSight && !unit.endSees))
+    if (!CountsForPoint(unit) || (!unit.inSight && !endSees))
         return false;
     if (ReachesEnd(unit, approach.toX, approach.toY, approach.toZ))
         return true;
@@ -1546,6 +1546,58 @@ inline bool JoinsOnApproach(Seen const& unit, Approach const& approach)
     return PieceReaches(approach, unit.x, unit.y, unit.x, unit.y, unit.z, radius, reach, band);
 }
 
+inline bool JoinsOnApproach(Seen const& unit, Approach const& approach)
+{
+    return JoinsOnApproach(unit, approach, unit.endSees);
+}
+
+// The approach `target` judges: from `self` (THE_BOT or a slot) to the target's place; its time from the bot's speed
+// (AT1a), a slot's not known
+inline Approach ApproachOf(Picture const& picture, std::int16_t self, std::int16_t target)
+{
+    bool const bot = self == THE_BOT;
+    Seen const& aim = picture.units[target];
+    float const selfX = bot ? picture.self.x : picture.units[self].x;
+    float const selfY = bot ? picture.self.y : picture.units[self].y;
+    float const selfZ = bot ? picture.self.z : picture.units[self].z;
+    Approach approach{selfX, selfY, selfZ, aim.x, aim.y, aim.z};
+    if (bot && picture.self.speed > 0.0f)
+        approach.seconds = std::sqrt((aim.x - selfX) * (aim.x - selfX) + (aim.y - selfY) * (aim.y - selfY) +
+                                     (aim.z - selfZ) * (aim.z - selfZ)) /
+                           picture.self.speed;
+    return approach;
+}
+
+// AT1b: a picture's units as bits, for the end's sight of one judgement (AsTaken's `endBlind`)
+static_assert(PICTURE_SIZE <= 32, "a unit's bit must fit in 32 bits");
+constexpr std::uint32_t UnitBit(std::size_t slot) { return std::uint32_t(1) << slot; }
+
+// AT1b (AT.5): the units whose join on the bot's approach to `target` hangs on whether the approach's end sees them:
+// the bot does not see them, and they join when the end does (JoinsOnApproach). Of these alone the caller asks the
+// engine (Awareness::EndBlindIn); for every other unit the end's sight changes no join. None for a target that is no
+// creature (no approach is read) and none `joins` already brings
+inline std::uint32_t EndRaysWanted(Picture const& picture, std::int16_t target, UnitList const& joins)
+{
+    if (target < 0 || target >= picture.count || picture.units[target].type != UnitType::Creature)
+        return 0;
+    std::uint32_t named = 0;
+    for (std::uint8_t i = 0; i < joins.size; ++i)
+        if (joins.refs[i] >= 0 && joins.refs[i] < picture.count)
+            named |= UnitBit(static_cast<std::size_t>(joins.refs[i]));
+    Approach const approach = ApproachOf(picture, THE_BOT, target);
+    std::uint32_t wanted = 0;
+    for (std::size_t i = 0; i < picture.count; ++i)
+    {
+        Seen const& unit = picture.units[i];
+        if (static_cast<std::int16_t>(i) == target || (named & UnitBit(i)) || unit.inSight || !unit.endSees ||
+            unit.busy == Busy::Dead || Fights(unit))
+            continue;
+        if (JoinsOnApproach(unit, approach, true))
+            wanted |= UnitBit(i);
+    }
+    return wanted;
+}
+
 // `target` steps 1 to 3 (§3.8, step 2 as §3.9 part 3 has it): the picture as it would be if `self` (THE_BOT or a slot)
 // attacked `target`, a living unit of the picture other than `self`. Slots stay as they are; `joined` receives the
 // units given `self` in step 2.
@@ -1554,8 +1606,9 @@ inline bool JoinsOnApproach(Seen const& unit, Approach const& approach)
 //    is given `self`, once however often it is named: the units of `joins` (the engine's call at the pull,
 //    Awareness::JoinersOf) and every unit that joins on the approach from `self` to the target (JoinsOnApproach).
 // 3. Each ally that stands by `self` (StandsBy) and fights nobody is given the target
+// AT1b: the units of `endBlind` (UnitBit) are not seen from the approach's end (EndRaysWanted, Awareness::EndBlindIn)
 inline Picture AsTaken(Picture const& picture, std::int16_t self, std::int16_t target, UnitList const& joins,
-                       UnitList& joined)
+                       UnitList& joined, std::uint32_t endBlind = 0)
 {
     Picture taken = picture;
     bool const bot = self == THE_BOT;
@@ -1563,7 +1616,6 @@ inline Picture AsTaken(Picture const& picture, std::int16_t self, std::int16_t t
     std::uint64_t const selfGuid = bot ? picture.self.guid : picture.units[self].guid;
     float const selfX = bot ? picture.self.x : picture.units[self].x;
     float const selfY = bot ? picture.self.y : picture.units[self].y;
-    float const selfZ = bot ? picture.self.z : picture.units[self].z;
     auto setFight = [&taken](std::size_t slot, std::uint64_t guid, std::int16_t ref)
     {
         taken.units[slot].busy = Busy::Fighting;
@@ -1598,14 +1650,10 @@ inline Picture AsTaken(Picture const& picture, std::int16_t self, std::int16_t t
         for (std::uint8_t i = 0; i < joins.size; ++i)
             if (joins.refs[i] >= 0 && joins.refs[i] < picture.count)
                 join(static_cast<std::size_t>(joins.refs[i]));
-        // AT1a: the approach's time from the bot's speed; a slot's is not known
-        Approach approach{selfX, selfY, selfZ, aim.x, aim.y, aim.z};
-        if (bot && picture.self.speed > 0.0f)
-            approach.seconds = std::sqrt((aim.x - selfX) * (aim.x - selfX) + (aim.y - selfY) * (aim.y - selfY) +
-                                         (aim.z - selfZ) * (aim.z - selfZ)) /
-                               picture.self.speed;
+        Approach const approach = ApproachOf(picture, self, target);
         for (std::size_t i = 0; i < picture.count; ++i)
-            if (!given[i] && !Fights(picture.units[i]) && JoinsOnApproach(picture.units[i], approach))
+            if (!given[i] && !Fights(picture.units[i]) &&
+                JoinsOnApproach(picture.units[i], approach, picture.units[i].endSees && !(endBlind & UnitBit(i))))
                 join(i);
     }
     for (std::size_t i = 0; i < picture.count; ++i)
@@ -1645,9 +1693,9 @@ constexpr bool Takes(std::uint32_t ours, std::uint32_t weight) { return ours >= 
 // `weight`. `careful` (the stretch after a death, set by the caller) keeps CARE_RESERVE instead and takes only a fight
 // with the target alone: one enemy on the picture as it would be. `reason` is Strong when the target's own strength is
 // above `ours`, else Many; Unknown (leave) when the target is not a living unit of the picture other than `self`.
-// `joins` are slots of this picture
+// `joins` are slots of this picture; `endBlind` the units the approach's end does not see (AsTaken)
 inline TargetAnswer JudgeTarget(Picture const& picture, std::int16_t self, std::int16_t target, UnitList const& joins,
-                                bool careful = false)
+                                bool careful = false, std::uint32_t endBlind = 0)
 {
     TargetAnswer answer;
     bool const selfLiving =
@@ -1655,7 +1703,7 @@ inline TargetAnswer JudgeTarget(Picture const& picture, std::int16_t self, std::
     if (!selfLiving || target < 0 || target >= picture.count || target == self ||
         picture.units[target].busy == Busy::Dead)
         return answer;
-    Picture const taken = AsTaken(picture, self, target, joins, answer.joins);
+    Picture const taken = AsTaken(picture, self, target, joins, answer.joins, endBlind);
     Sides const sides = SidesAround(taken, self);
     bool const alone = sides.against.size == 1 && sides.against.refs[0] == target;
     answer.ours = StrengthKeptAt(taken, self, careful ? CARE_RESERVE : RESERVE) + StrengthOf(taken, sides.beside);
@@ -4370,13 +4418,14 @@ constexpr float WAIT_AWAY_YARDS = 40.0f;
 constexpr float WAIT_ARRIVED_YARDS = 2.0f;  // within this of the wait's point the bot stands and waits
 static_assert(RISE_YARDS < WAIT_AWAY_YARDS, "a walk to the wait's clear point must never clear the wait's clock");
 
-// A candidate: a slot of the picture, the caller's class for it (0 best) and the units the engine's call at the pull
-// would bring (Awareness::JoinersOf)
+// A candidate: a slot of the picture, the caller's class for it (0 best), the units the engine's call at the pull
+// would bring (Awareness::JoinersOf) and those its place does not see (AT1b, AsTaken's `endBlind`)
 struct PickCandidate
 {
     std::int16_t slot = -1;
     std::uint8_t tier = 0;
     UnitList joins;
+    std::uint32_t endBlind = 0;
 };
 
 enum class PickAct : std::uint8_t
@@ -4670,7 +4719,7 @@ PickAnswer PickTarget(Picture const& picture, PickCandidate const* candidates, s
     for (std::size_t i = 0; i < count; ++i)
     {
         TargetAnswer const& judged = answer.answers[i] =
-            JudgeTarget(picture, THE_BOT, candidates[i].slot, candidates[i].joins, careful);
+            JudgeTarget(picture, THE_BOT, candidates[i].slot, candidates[i].joins, careful, candidates[i].endBlind);
         ++answer.judged;
         if (!judged.take)
             continue;

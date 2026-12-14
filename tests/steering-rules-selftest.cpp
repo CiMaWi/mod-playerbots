@@ -62,7 +62,7 @@ constexpr std::uint32_t RENEW_LAPSE_MS = 1500;
 constexpr std::uint8_t SOURCE_WALK = 0;
 constexpr std::uint8_t SOURCE_CAST = 1;
 constexpr float CLEARANCE_YARDS = 0.5f;
-constexpr int INVARIANTS = 37;
+constexpr int INVARIANTS = 38;
 constexpr int LIVE_INVARIANT = 12;  // §12's one movement: checked live (AS5d), not here
 constexpr float EPS = 1e-3f;
 // A fleeing bot (AS27a)
@@ -151,7 +151,8 @@ constexpr std::array<char const*, INVARIANTS + 1> OWN_CASE{"",
                                                            "threat-band",
                                                            "threat-sight",
                                                            "threat-floor",
-                                                           "threat-order"};
+                                                           "threat-order",
+                                                           "sight-memory"};
 
 struct Tally
 {
@@ -227,7 +228,11 @@ void Fold(std::uint64_t value)
 // near and is on no way, and one that fights the bot keeps what it had; 35 one the engine could let start on the bot
 // (inside its band and in sight, or out of sight for less than the lapse) keeps its keep-out, and where the bot stands
 // in its reach that keep-out covers the bot, gives attention and is near; 36 with one floor and no wall every answer
-// is the one the new inputs' defaults give, and those answer as before AT1a; 37 no answer depends on the units' order
+// is the one the new inputs' defaults give, and those answer as before AT1a; 37 no answer depends on the units' order.
+// The near fill's sight (AT1b): 38 a unit whose sight matters (SightMatters) and that it does not ask of the engine
+// (SightDecides) gains or loses no attention and no nearness by its sight, and one it asks has either in sight; an
+// unknown sight counts the unit, a sight lost lapses SIGHT_LAPSE_SECONDS after the last one seen, one never seen at
+// once, and no older answer replaces a newer
 void Check(int invariant, bool pass, char const* what)
 {
     if (pass)
@@ -4167,6 +4172,28 @@ bool CheckThreat(ThreatWorld const& world, std::uint32_t seed, ThreatCount& coun
                   WouldAttack(plain) == enemy,
               "the defaults answer other than before AT1a");
     }
+    // Invariant 38: a unit's sight changes attention or nearness only where the near fill asks the engine for it. The
+    // fill leaves a unit whose sight does not matter (SightMatters) in sight
+    for (ThreatBody const& body : world.bodies)
+    {
+        if (!SightMatters(body.unit))
+            continue;
+        Unit seen = body.unit;
+        seen.inSight = true;
+        seen.unseenSeconds = 0.0f;
+        Unit blind = body.unit;
+        blind.inSight = false;
+        blind.unseenSeconds = SIGHT_LAPSE_SECONDS;
+        bool const asked = SightDecides(bot, body.unit);
+        if (asked)
+            Check(38, HasAttention(bot, seen) || RecoveryNear(bot, seen),
+                  "the near fill asks the sight of a unit that has no attention and is not near in sight");
+        else
+            Check(38,
+                  HasAttention(bot, seen) == HasAttention(bot, blind) &&
+                      RecoveryNear(bot, seen) == RecoveryNear(bot, blind),
+                  "a unit whose sight the near fill does not ask changes attention or nearness by its sight");
+    }
     // Invariant 37: the same units in another order
     std::vector<Unit> shuffled = units;
     Generator g(seed ^ 0x5a5a5a5au);
@@ -4290,6 +4317,54 @@ void CaseThreatOrder()
           "threat-order: the order of three creatures changes the keep-outs or the attention");
 }
 
+// Invariant 38 by hand: the near fill's sight memory of one creature 10 yd east (ThreatUnit), read as the near fill
+// reads it (SightInto) and as the keep-out takes it (Threatens, Ignores)
+void CaseSightMemory()
+{
+    currentCase = "sight-memory";
+    Watcher bot;
+    Unit unit = ThreatUnit(1, {10.0f, 0.0f}, 0.0f);
+    auto read = [&unit](SightMemo const& memo, std::uint32_t now)
+    {
+        SightInto(memo, now, unit);
+        return unit;
+    };
+    SightMemo memo;
+    memo.id = 1;
+    Check(38, Threatens(bot, read(memo, 1000)) && SightStale(memo, 1000),
+          "sight-memory: a creature of unknown sight is no threat, or is not asked");
+    TakeSight(memo, false, 1000);
+    Check(38, Ignores(bot, read(memo, 1000)), "sight-memory: a creature never seen and out of sight is a threat");
+    TakeSight(memo, true, 2000);
+    TakeSight(memo, false, 2400);
+    Check(38, Threatens(bot, read(memo, 2400)) && !SightStale(memo, 2800) && SightStale(memo, 2900),
+          "sight-memory: a creature lost 0.4 s after it was seen lost its keep-out, or its answer aged wrongly");
+    Check(38, Threatens(bot, read(memo, 2900)), "sight-memory: a creature seen 0.9 s ago lost its keep-out");
+    Check(38, Ignores(bot, read(memo, 3000)), "sight-memory: a creature seen a second ago is still a threat");
+    TakeSight(memo, true, 2300);  // an older answer (the awareness picture's) after a newer one
+    Check(38, Ignores(bot, read(memo, 3000)) && memo.checkedMs == 2400,
+          "sight-memory: an older answer replaced a newer one");
+    SightMemo wrapped;
+    TakeSight(wrapped, true, 0xFFFFFF00u);
+    TakeSight(wrapped, false, 0x00000100u);
+    Check(38, Threatens(bot, read(wrapped, 0x00000200u)) && Ignores(bot, read(wrapped, 0x00000400u)),
+          "sight-memory: the lapse is measured wrongly across the clock's wrap");
+    Unit far = ThreatUnit(2, {45.0f, 0.0f}, 0.0f);
+    Unit above = ThreatUnit(3, {10.0f, 0.0f}, 8.0f);
+    Unit fighter = ThreatUnit(4, {10.0f, 0.0f}, 0.0f);
+    fighter.targetsBot = true;
+    Unit home = ThreatUnit(5, {10.0f, 0.0f}, 0.0f);
+    home.state = UnitState::RunsHome;
+    home.homeX = 10.0f;
+    Check(38,
+          SightDecides(bot, ThreatUnit(1, {10.0f, 0.0f}, 0.0f)) && !SightDecides(bot, far) &&
+              !SightDecides(bot, above) && !SightDecides(bot, fighter) && !SightDecides(bot, home),
+          "sight-memory: the near fill asks the sight of the wrong creatures");
+    Watcher rider;
+    rider.velocity = {14.0f, 0.0f};
+    Check(38, SightDecides(rider, far), "sight-memory: a rider closing on a keep-out beyond 30 yd is not asked");
+}
+
 void ThreatCases()
 {
     currentSeed = 0;
@@ -4297,6 +4372,7 @@ void ThreatCases()
     CaseThreatSight();
     CaseThreatFloor();
     CaseThreatOrder();
+    CaseSightMemory();
 }
 
 void SearchThreat(int worlds, bool record)
@@ -4332,7 +4408,7 @@ struct MutantRow
     int invariant;
 };
 
-constexpr std::array<MutantRow, 35> MUTANTS{{
+constexpr std::array<MutantRow, 37> MUTANTS{{
     {Mutant::NoGround, "takes the best candidate without asking the ground", 1},
     {Mutant::RanksReversed, "compares the ranks in reverse", 2},
     {Mutant::RanksSummed, "sums the ranks", 2},
@@ -4368,6 +4444,8 @@ constexpr std::array<MutantRow, 35> MUTANTS{{
     {Mutant::ThreatIgnoresSight, "keeps out a creature however long it is out of sight", 34},
     {Mutant::ThreatBandsFighter, "measures a creature that fights the bot by its band and sight", 34},
     {Mutant::ThreatSightAtOnce, "drops a keep-out as soon as its creature is out of sight", 35},
+    {Mutant::SightAskedNearOnly, "asks the engine's sight only within 30 yd", 38},
+    {Mutant::SightNeverSeenGraced, "graces a creature never seen as one lost from sight", 38},
 }};
 
 void Mutants()

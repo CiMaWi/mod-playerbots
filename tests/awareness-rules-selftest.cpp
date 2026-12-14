@@ -7583,6 +7583,78 @@ void TestAt1aJoins()
     ReportAt1a("joins: the joiners do not depend on the units' order", INVARIANT_CASES / 10, reordered, seed);
 }
 
+// AT1b: the end's rays (EndRaysWanted, AsTaken's endBlind). The engine's sight from the target's place is drawn per
+// unit; asking it of the wanted units alone and marking those it does not see judges as a picture where every unit's
+// end sight is known; the pick judges each candidate with its own mask
+void TestAt1bEndRays()
+{
+    constexpr std::uint32_t seed = SEED + 71;
+    Generator generator;
+    generator.state = seed;
+    int const cases = INVARIANT_CASES / 10;
+    int differ = 0;
+    int picked = 0;
+    int masked = 0;
+    int asked = 0;
+    int unseen = 0;
+    auto sorted = [](UnitList const& list)
+    {
+        std::vector<std::int16_t> refs(list.refs.begin(), list.refs.begin() + list.size);
+        std::sort(refs.begin(), refs.end());
+        return refs;
+    };
+    auto noPoint = [](float, float) { return SafePoint{}; };
+    for (int i = 0; i < cases; ++i)
+    {
+        std::vector<Seen> units;
+        Seen target = Foe(1);
+        target.x = generator.Range(-60.0f, 60.0f);
+        target.y = generator.Range(-60.0f, 60.0f);
+        units.push_back(target);
+        std::size_t const more = 2 + generator.Next() % 7;
+        for (std::size_t k = 0; k < more; ++k)
+        {
+            Seen unit = RandomNeighbour(generator, 10 + k, target);
+            unit.bandYards = generator.Next() % 10 ? generator.Range(3.8f, 10.0f) : NO_BAND_YARDS;
+            unit.inSight = generator.Next() % 3 != 0;
+            unit.wanderSpeed = unit.wanderYards > 0.0f && generator.Next() % 2 ? generator.Range(0.5f, 4.0f) : 0.0f;
+            units.push_back(unit);
+        }
+        Picture picture = Worthy(units, 2.5);
+        picture.self.z = generator.Range(-8.0f, 8.0f);
+        picture.self.speed = generator.Next() % 3 ? generator.Range(2.5f, 14.0f) : 0.0f;
+        Picture known = picture;
+        std::uint32_t const wanted = EndRaysWanted(picture, 0, UnitList{});
+        std::uint32_t blind = 0;
+        for (std::size_t s = 0; s < picture.count; ++s)
+        {
+            bool const sees = generator.Next() % 2 == 0;
+            known.units[s].endSees = sees;
+            unseen += !picture.units[s].inSight;
+            if (!(wanted & UnitBit(s)))
+                continue;
+            ++asked;
+            if (!sees)
+                blind |= UnitBit(s);
+        }
+        masked += blind != 0;
+        TargetAnswer const answer = JudgeTarget(picture, THE_BOT, 0, UnitList{}, false, blind);
+        TargetAnswer const oracle = JudgeTarget(known, THE_BOT, 0, UnitList{});
+        differ += sorted(answer.joins) != sorted(oracle.joins) || answer.take != oracle.take;
+        std::array<PickCandidate, 1> candidates{};
+        candidates[0].slot = 0;
+        candidates[0].endBlind = blind;
+        PickAnswer const pick = PickTarget(picture, candidates.data(), 1, false, WaitClock{}, 100, noPoint);
+        picked += sorted(pick.answers[0].joins) != sorted(answer.joins) || pick.answers[0].take != answer.take;
+    }
+    std::printf("AT1b end rays: %d of %d units out of the bot's sight asked, %d of %d judgements with a blind unit\n",
+                asked, unseen, masked, cases);
+    std::printf("AT1b invariant end rays: %d cases, %d counterexamples, the pick %d (seed %u)\n", cases, differ, picked,
+                seed);
+    Check(masked > 0 && differ == 0, "end rays: asking only the wanted units judges as every end sight known");
+    Check(picked == 0, "end rays: the pick judges a candidate with its own mask");
+}
+
 // AT1a by name: the approach from the bot at 0 0 0 to 40 0 0 unless named; a creature with a 10 yd reach and a 5 yd
 // band
 void TestAt1aNamed()
@@ -13889,6 +13961,7 @@ int main(int argc, char** argv)
     TestAw53Joins();
     TestAt1aNamed();
     TestAt1aJoins();
+    TestAt1bEndRays();
     TestAw53Pick();
     TestAw54dHold();
     TestAw54dOwner();

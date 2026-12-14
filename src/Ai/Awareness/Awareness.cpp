@@ -450,9 +450,18 @@ struct Worker
         if (creature && !pet && seen.side == Side::Enemy && creature->HasReactState(REACT_AGGRESSIVE) &&
             !creature->IsCivilian() && !creature->IsImmuneToPC())
             seen.reachYards = creature->GetAggroRange(bot) + creature->m_CombatDistance;
-        // AW54 (§3.9 part 3): a creature that roams about its home (random movement) within its wander distance
+        // AT1b (AT.5): the engine's height band (Creature::CanStartAttack: 3 yd and the combat distance between the
+        // two bodies' edges, WorldObject::GetDistanceZ), none for a flyer
+        if (creature && !pet && !creature->CanFly())
+            seen.bandYards =
+                CREATURE_Z_ATTACK_RANGE + creature->m_CombatDistance + creature->GetObjectSize() + bot->GetObjectSize();
+        // AW54 (§3.9 part 3): a creature that roams about its home (random movement) within its wander distance, at
+        // its walking pace (AT1b; RandomMovementGenerator walks)
         if (creature && !pet && creature->GetDefaultMovementType() == RANDOM_MOTION_TYPE)
+        {
             seen.wanderYards = creature->GetWanderDistance();
+            seen.wanderSpeed = creature->GetSpeed(MOVE_WALK);
+        }
 
         MovementGeneratorType const generator =
             creature ? creature->GetMotionMaster()->GetCurrentMovementGeneratorType() : NULL_MOTION_TYPE;
@@ -539,6 +548,7 @@ void FillSelf(PlayerbotAI* botAI, Player* bot, AwarenessRules::Self& self)
     self.healthPct = bot->GetHealthPct();
     self.powerPct = bot->GetPowerPct(bot->getPowerType());
     self.avgItemLevel = static_cast<float>(botAI->GetEquipGearScore(bot));
+    self.speed = bot->GetSpeed(MOVE_RUN);  // AT1b: a bot runs to its target, mounted or not
     Unit* victim = bot->GetVictim();
     self.fightsGuid = victim ? victim->GetGUID().GetRawValue() : 0;
     self.worth = botAI->awareness ? AwarenessRules::WorthOf(botAI->awareness->worth) : AwarenessRules::WORTH_START;
@@ -653,11 +663,14 @@ std::vector<std::string> Listing(Player* bot, Store const& store)
                                               spline.FinalDestination().y, spline.Duration() - spline.timePassed()));
             }
         lines.push_back(Acore::StringFormat(
-            "AW unit {} {} | {} {} | {} | d{:+} {} | hp {:.0f}% | {:.1f} yd | reach {:.1f} | {} -> {} | {}{}{}{}", i,
-            NameOf(bot, unit), AwarenessRules::Word(unit.side), AwarenessRules::Word(unit.kind),
+            "AW unit {} {} | {} {} | {} | d{:+} {} | hp {:.0f}% | {:.1f} yd | reach {:.1f} | band {} | {} -> {} | "
+            "{}{}{}{}",
+            i, NameOf(bot, unit), AwarenessRules::Word(unit.side), AwarenessRules::Word(unit.kind),
             AwarenessRules::Word(unit.type), int(unit.levelDiff), AwarenessRules::Word(unit.rank), unit.healthPct,
-            AwarenessRules::DistanceToDisc(unit, self.x, self.y), unit.reachYards, AwarenessRules::Word(unit.busy),
-            Whom(unit), unit.inSight ? "sight" : "no sight",
+            AwarenessRules::DistanceToDisc(unit, self.x, self.y), unit.reachYards,
+            unit.bandYards >= AwarenessRules::NO_BAND_YARDS ? std::string("any")
+                                                            : Acore::StringFormat("{:.1f}", unit.bandYards),
+            AwarenessRules::Word(unit.busy), Whom(unit), unit.inSight ? "sight" : "no sight",
             unit.moveX != 0.0f || unit.moveY != 0.0f
                 ? Acore::StringFormat(" | move {:.2f} {:.2f} at {:.1f} {:.1f}", unit.moveX, unit.moveY, unit.x, unit.y)
                 : std::string(),
@@ -719,6 +732,29 @@ AwarenessRules::UnitList JoinersIn(Player* bot, Picture const& picture, std::int
             joiners.refs[joiners.size++] = static_cast<std::int16_t>(i);
     }
     return joiners;
+}
+
+// AT1b (AT.5): of the units whose join on the bot's approach to `slot` hangs on the approach's end seeing them
+// (AwarenessRules::EndRaysWanted), those the engine says do not see the target's place: AsTaken's `endBlind`. A
+// creature the bot cannot find keeps the picture's word. Slots of `picture`, the bot's current picture
+std::uint32_t EndBlindIn(Player* bot, Picture const& picture, std::int16_t slot, AwarenessRules::UnitList const& joins)
+{
+    std::uint32_t const wanted = AwarenessRules::EndRaysWanted(picture, slot, joins);
+    if (!wanted)
+        return 0;
+    Seen const& aim = picture.units[slot];
+    std::uint32_t blind = 0;
+    for (std::size_t i = 0; i < picture.count; ++i)
+    {
+        if (!(wanted & AwarenessRules::UnitBit(i)))
+            continue;
+        Creature* creature = ObjectAccessor::GetCreature(*bot, ObjectGuid(picture.units[i].guid));
+        // IsWithinLOS raises the point by the asker's height: the line ends at the bot's eyes at the target's place
+        if (creature &&
+            !creature->IsWithinLOS(aim.x, aim.y, aim.z + bot->GetCollisionHeight() - creature->GetCollisionHeight()))
+            blind |= AwarenessRules::UnitBit(i);
+    }
+    return blind;
 }
 
 // AS9: one `end` row for an order's wait clock that ends (cleared, or replaced by a new clock), by the order's owner
@@ -1175,8 +1211,9 @@ AwarenessRules::TargetAnswer JudgeTarget(PlayerbotAI* botAI, std::uint64_t targe
     {
         // The joiners on this same picture: JoinersOf would Look again, and a rebuild between would renumber the slots
         std::int16_t const slot = AwarenessRules::SlotOf(picture, targetGuid);
-        answer = AwarenessRules::JudgeTarget(picture, AwarenessRules::THE_BOT, slot, JoinersIn(bot, picture, slot),
-                                             CareStretch(botAI));
+        AwarenessRules::UnitList const joins = JoinersIn(bot, picture, slot);
+        answer = AwarenessRules::JudgeTarget(picture, AwarenessRules::THE_BOT, slot, joins, CareStretch(botAI),
+                                             EndBlindIn(bot, picture, slot, joins));
     }
     if (pmo)
         pmo->finish();
@@ -1207,7 +1244,9 @@ TargetPick PickTarget(PlayerbotAI* botAI, TargetOffer const* offers, std::size_t
     for (std::size_t i = 0; i < count; ++i)
     {
         std::int16_t const slot = AwarenessRules::SlotOf(picture, offers[i].guid);
-        candidates[i] = AwarenessRules::PickCandidate{slot, offers[i].tier, JoinersIn(bot, picture, slot)};
+        AwarenessRules::UnitList const joins = JoinersIn(bot, picture, slot);
+        candidates[i] =
+            AwarenessRules::PickCandidate{slot, offers[i].tier, joins, EndBlindIn(bot, picture, slot, joins)};
     }
     // FindSafePoint reads the picture again: the rules ask it after every judgement, and no slot is read after it
     float const z = bot->GetPositionZ();

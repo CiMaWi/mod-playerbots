@@ -82,6 +82,8 @@ std::atomic<std::uint64_t> refusedRawAll{0};
 std::atomic<std::uint64_t> watchStepsAll{0};
 std::atomic<std::uint64_t> watchMsAll{0};
 std::atomic<std::uint64_t> watchWakesAll{0};
+std::atomic<std::uint64_t> sightPictureAll{0};  // AT1b: the near fill's sights read from the awareness picture
+std::atomic<std::uint64_t> sightRaysAll{0};     // and asked of the engine
 
 // The rows (§13), named once: the active layer's four; the watch's read and rule, and its whole step by the units seen
 enum RowOf : std::uint8_t
@@ -485,6 +487,7 @@ SteeringRules::Unit Describe(Player* bot, Unit* unit)
     // Home (§4): the idle generator's reset point (a patroller: where it left its path), else the home position
     seen.homeX = seen.x;
     seen.homeY = seen.y;
+    float homeZ = seen.z;
     if (npc)
     {
         float x = 0.0f, y = 0.0f, z = 0.0f, o = 0.0f;
@@ -493,11 +496,31 @@ SteeringRules::Unit Describe(Player* bot, Unit* unit)
             creature->GetHomePosition(x, y, z, o);
         seen.homeX = x;
         seen.homeY = y;
+        homeZ = z;
     }
+    // AT1b (AT.5): the engine's height band (Creature::CanStartAttack: 3 yd and the combat distance between the two
+    // bodies' edges, WorldObject::GetDistanceZ), none for a flyer, and the height to the keep-out's anchor
+    if (npc && !creature->CanFly())
+        seen.bandYards =
+            CREATURE_Z_ATTACK_RANGE + creature->m_CombatDistance + creature->GetObjectSize() + bot->GetObjectSize();
+    seen.heightToBot = std::fabs((SteeringRules::KeepOutAtHome(seen) ? homeZ : seen.z) - bot->GetPositionZ());
     return seen;
 }
 
-void FillNear(Player* bot, Store& store, RowOf row)
+SteeringRules::Watcher WatcherOf(Player* bot);
+
+// AT1b: the awareness picture as it stands, when it is fresh by its own age (Awareness::Read): a near read never
+// rebuilds it
+AwarenessRules::Picture const* FreshPicture(PlayerbotAI* botAI, Player* bot, std::uint32_t now)
+{
+    Awareness::Store const* awareness = botAI ? botAI->awareness.get() : nullptr;
+    if (!awareness || !awareness->built ||
+        !AwarenessRules::IsFresh(getMSTimeDiff(awareness->picture.builtMs, now), bot->IsInCombat() || !bot->IsAlive()))
+        return nullptr;
+    return &awareness->picture;
+}
+
+void FillNear(PlayerbotAI* botAI, Player* bot, Store& store, RowOf row)
 {
     PerfMonitorScope const scope(Row(row));
     NearWorker worker{bot};
@@ -509,9 +532,48 @@ void FillNear(Player* bot, Store& store, RowOf row)
             worker.named[worker.namedCount++] = entry.unitId;
     }
     Cell::VisitObjects(bot, worker, NEAR_YARDS);
-    store.unitCount = worker.keptCount;
+    // AT1b (AT.5): each unit's sight where it enters the rules (SightMatters): the awareness picture's while that is
+    // fresh, the engine's for a unit whose sight decides the step (SightDecides) when no answer of the last
+    // SIGHT_RECHECK_MS is held, else what the bot last knew
+    std::uint32_t const now = getMSTime();
+    AwarenessRules::Picture const* picture = FreshPicture(botAI, bot, now);
+    SteeringRules::Watcher const watcher = WatcherOf(bot);
+    std::array<SteeringRules::SightMemo, SteeringRules::UNITS_MAX> sight{};
+    std::uint32_t pictured = 0;
+    std::uint32_t rays = 0;
     for (std::size_t i = 0; i < worker.keptCount; ++i)
-        store.units[i] = Describe(bot, worker.kept[i]);
+    {
+        SteeringRules::Unit& unit = store.units[i] = Describe(bot, worker.kept[i]);
+        SteeringRules::SightMemo& memo = sight[i];
+        memo.id = unit.id;
+        for (std::size_t m = 0; m < store.sightCount; ++m)
+            if (store.sight[m].id == unit.id)
+            {
+                memo = store.sight[m];
+                break;
+            }
+        if (!SteeringRules::SightMatters(unit))
+            continue;
+        std::int16_t const slot = picture ? AwarenessRules::SlotOf(*picture, unit.id) : AwarenessRules::NOT_IN_PICTURE;
+        if (slot >= 0)
+        {
+            SteeringRules::TakeSight(memo, picture->units[slot].inSight, picture->builtMs);
+            ++pictured;
+        }
+        else if (SteeringRules::SightStale(memo, now) && SteeringRules::SightDecides(watcher, unit))
+        {
+            SteeringRules::TakeSight(memo, worker.kept[i]->IsWithinLOSInMap(bot), now);
+            ++rays;
+        }
+        SteeringRules::SightInto(memo, now, unit);
+    }
+    store.unitCount = worker.keptCount;
+    store.sight = sight;
+    store.sightCount = worker.keptCount;
+    if (pictured)
+        sightPictureAll.fetch_add(pictured, std::memory_order_relaxed);
+    if (rays)
+        sightRaysAll.fetch_add(rays, std::memory_order_relaxed);
 }
 
 bool OwnOrderRuns(Player* bot, Store const& store)
@@ -1118,7 +1180,7 @@ void Step(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now)
     store.lastY = bot->GetPositionY();
     store.lastStepMs = now;
     stepsAll.fetch_add(1, std::memory_order_relaxed);
-    FillNear(bot, store, ROW_NEAR);
+    FillNear(botAI, bot, store, ROW_NEAR);
     if (!KeepWalk(botAI, bot, store, now) || !KeepRecover(botAI, bot, store, now))
         return;
 
@@ -1182,6 +1244,7 @@ void ArmStore(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now)
     store.lastWatchMs = now;
     store.mapId = bot->GetMapId();
     store.instanceId = bot->GetInstanceId();
+    store.sightCount = 0;
     ++store.watchArms;
     botAI->AddWork(BotWork::Steer);
 }
@@ -1216,7 +1279,7 @@ void Watch(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now)
     watchMsAll.fetch_add(armedMs, std::memory_order_relaxed);
     bool const timed = PerfMonitor::IsEnabled();
     auto const started = timed ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
-    FillNear(bot, store, ROW_WATCH_READ);
+    FillNear(botAI, bot, store, ROW_WATCH_READ);
 
     SteeringRules::Watcher const watcher = WatcherOf(bot);
     SteeringRules::AttentionList attention;
@@ -1504,9 +1567,10 @@ std::vector<std::string> PrintLines(PlayerbotAI* botAI, Player* bot, std::string
     // The watch (AS16): armed or not, the creatures with attention at its last step, its counters; the server's
     lines.push_back(Acore::StringFormat(
         "[AW] {} steer watch: armed {} attention {} arms {} steps {} armed {} ms wakes {}; server: watch steps {} "
-        "armed {} ms wakes {}",
+        "armed {} ms wakes {} sights from picture {} rays {}",
         bot->GetName(), store->watching ? "yes" : "no", store->attention.count, store->watchArms, store->watchSteps,
-        store->watchMs, store->watchWakes, watchStepsAll.load(), watchMsAll.load(), watchWakesAll.load()));
+        store->watchMs, store->watchWakes, watchStepsAll.load(), watchMsAll.load(), watchWakesAll.load(),
+        sightPictureAll.load(), sightRaysAll.load()));
     // The walk source (AS18b, AS18c): whether it holds, its choices, detours, handbacks by cause, orders again,
     // attacks, waits and dangers
     lines.push_back(Acore::StringFormat(
@@ -1589,7 +1653,7 @@ void Recover(PlayerbotAI* botAI)
         ArmStore(botAI, bot, store, now);
     if (SteeringRules::Holds(store.list, SourceValue(Source::Recover)))
         return;
-    FillNear(bot, store, ROW_WATCH_READ);
+    FillNear(botAI, bot, store, ROW_WATCH_READ);
     if (SteeringRules::AnyRecoveryNear(WatcherOf(bot), store.units.data(), store.unitCount))
         Stay(botAI, bot, store, now);
 }

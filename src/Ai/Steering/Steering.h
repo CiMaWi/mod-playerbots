@@ -49,6 +49,9 @@ struct Store
     SteeringRules::Memory memory;
     std::array<SteeringRules::Unit, SteeringRules::UNITS_MAX> units{};
     std::size_t unitCount = 0;
+    // AT1b: what the near fill knows of the sight of each unit of `units`, in their order (SteeringRules::SightMemo)
+    std::array<SteeringRules::SightMemo, SteeringRules::UNITS_MAX> sight{};
+    std::size_t sightCount = 0;
     SteeringRules::Output last;  // the last step's decision and report; Read returns its report
     bool stepped = false;
     std::uint32_t nextStepMs = 0;

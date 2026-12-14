@@ -45,6 +45,7 @@ constexpr float AGGRO_MARGIN_YARDS = 3.0f;
 // and the default take every height
 constexpr float NO_BAND_YARDS = 1.0e9f;
 constexpr float SIGHT_LAPSE_SECONDS = 1.0f;  // a default keep-out lapses for sight only after this long out of sight
+constexpr std::uint32_t SIGHT_RECHECK_MS = 500;  // AT1b: the engine's sight of a unit answers the near fill this long
 constexpr float RANK_TOLERANCE_YARDS = 0.25f;
 constexpr float HOLD_YARDS = 1.0f;    // §6.5: how much worse the held last direction may be at a rank broken anyway
 constexpr float KEPT_YARDS = 0.001f;  // a break this small is float noise: the entry is kept
@@ -102,7 +103,9 @@ enum class Mutant : std::uint8_t
     ThreatAnyHeight,
     ThreatSightAtOnce,
     ThreatIgnoresSight,
-    ThreatBandsFighter
+    ThreatBandsFighter,
+    SightAskedNearOnly,
+    SightNeverSeenGraced
 };
 
 inline Mutant mutant = Mutant::None;
@@ -1572,6 +1575,87 @@ inline bool AnyRecoveryNear(Watcher const& bot, Unit const* units, std::size_t u
         if (RecoveryNear(bot, units[u]))
             return true;
     return false;
+}
+
+// AT1b (AT.5): whether the bot's sight of a unit enters its rules: an enemy that would attack, does not fight the bot
+// and keeps out at its own place within its band. A keep-out at a home takes every sight: the creature will stand
+// there, not where it is seen from now
+inline bool SightMatters(Unit const& unit)
+{
+    return unit.side == Side::Enemy && unit.aggroReach > 0.0f && !Fights(unit) && !KeepOutAtHome(unit) &&
+           unit.heightToBot <= unit.bandYards;
+}
+
+// AT1b: whether that sight decides the step: the unit has attention or is near when in sight (HasAttention,
+// RecoveryNear), so the near fill asks the engine for it. Otherwise the sight changes neither, and the unit keeps
+// what the bot last knew of it
+inline bool SightDecides(Watcher const& bot, Unit unit)
+{
+    if (!SightMatters(unit))
+        return false;
+    unit.inSight = true;
+    unit.unseenSeconds = 0.0f;
+#ifdef STEERING_RULES_MUTANTS
+    if (mutant == Mutant::SightAskedNearOnly)
+    {
+        Point const from = Sub(KeepOutAnchor(unit), Point{bot.x, bot.y});
+        return Dot(from, from) <= ATTENTION_YARDS * ATTENTION_YARDS;
+    }
+#endif
+    return HasAttention(bot, unit) || RecoveryNear(bot, unit);
+}
+
+// AT1b: the near fill's memory of one unit's sight, kept by its id across reads (the near picture is rebuilt at each):
+// the last answer (the awareness picture's or the engine's) and when it was taken, and when the bot last saw the unit
+struct SightMemo
+{
+    std::uint64_t id = 0;
+    bool known = false;
+    bool sight = true;
+    bool seenEver = false;
+    std::uint32_t checkedMs = 0;
+    std::uint32_t seenMs = 0;
+};
+
+// An answer taken at `atMs` (a millisecond clock that may wrap), unless the memory holds a later one
+inline void TakeSight(SightMemo& memo, bool sight, std::uint32_t atMs)
+{
+    if (memo.known && static_cast<std::int32_t>(atMs - memo.checkedMs) < 0)
+        return;
+    memo.known = true;
+    memo.sight = sight;
+    memo.checkedMs = atMs;
+    if (sight && (!memo.seenEver || static_cast<std::int32_t>(atMs - memo.seenMs) > 0))
+    {
+        memo.seenEver = true;
+        memo.seenMs = atMs;
+    }
+}
+
+// Whether the engine is asked again for a unit whose sight decides: no answer yet, or one SIGHT_RECHECK_MS old
+inline bool SightStale(SightMemo const& memo, std::uint32_t nowMs)
+{
+    return !memo.known || nowMs - memo.checkedMs >= SIGHT_RECHECK_MS;
+}
+
+// The unit's sight from its memory: an unknown sight is in sight (the unit counts, as before AT1b); one out of sight
+// has been for as long as since the bot last saw it, and one never seen has been past the lapse
+inline void SightInto(SightMemo const& memo, std::uint32_t nowMs, Unit& unit)
+{
+    unit.inSight = !memo.known || memo.sight;
+    if (unit.inSight)
+    {
+        unit.unseenSeconds = 0.0f;
+        return;
+    }
+#ifdef STEERING_RULES_MUTANTS
+    if (mutant == Mutant::SightNeverSeenGraced && !memo.seenEver)
+    {
+        unit.unseenSeconds = static_cast<float>(nowMs - memo.checkedMs) / 1000.0f;
+        return;
+    }
+#endif
+    unit.unseenSeconds = memo.seenEver ? static_cast<float>(nowMs - memo.seenMs) / 1000.0f : SIGHT_LAPSE_SECONDS;
 }
 
 inline AttentionList Attend(Watcher const& bot, Unit const* units, std::size_t unitCount)
