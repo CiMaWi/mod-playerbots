@@ -315,6 +315,8 @@ inline char const* FailWord(FailReason reason)
             return "moved";
         case FailReason::NoArrival:
             return "no_arrival";
+        case FailReason::WayBlocked:
+            return "way_blocked";
     }
     return "?";
 }
@@ -399,6 +401,8 @@ inline char const* LegFailedSource(FailReason reason)
             return "leg_failed:moved";
         case FailReason::NoArrival:
             return "leg_failed:no_arrival";
+        case FailReason::WayBlocked:
+            return "leg_failed:way_blocked";
     }
     return "leg_failed:?";
 }
@@ -455,12 +459,14 @@ inline char const* AbortSource(FailReason reason)
             return "abort:moved";
         case FailReason::NoArrival:
             return "abort:no_arrival";
+        case FailReason::WayBlocked:
+            return "abort:way_blocked";
     }
     return "abort:?";
 }
 
 // The outcome of a trip a failed leg ends (RpgStatus::End): a timed-out leg TimedOut, a stuck walk or a bot off the
-// mesh Stuck, every other failure Abandoned
+// mesh Stuck, a way awareness found blocked Danger (AS18c), every other failure Abandoned
 constexpr StatusEnd::Outcome FailOutcome(FailReason reason)
 {
     switch (reason)
@@ -470,6 +476,8 @@ constexpr StatusEnd::Outcome FailOutcome(FailReason reason)
         case FailReason::Stuck:
         case FailReason::OffMesh:
             return StatusEnd::Outcome::Stuck;
+        case FailReason::WayBlocked:
+            return StatusEnd::Outcome::Danger;
         default:
             return StatusEnd::Outcome::Abandoned;
     }
@@ -3551,6 +3559,15 @@ inline WorldTravel::SightPoint FailurePoint(Point const& at) { return {at.mapId,
 // two points off the graph, the ride's stops, the portal's or the taxi path's first hop, the fly leg's air link, the
 // hearthstone; the trip's goal and the bot's spot. A stuck book cause reaches this only from a bot on the mesh (an
 // off-mesh give-up goes to the recovery, which notes its own spot)
+// Awareness AS18c (AS.55): a blocked way's key (FailReason::WayBlocked): a walk off the graph is the piece from the
+// bot's spot to its end, not from the piece's old start; any other key as FailureOf gave it (a graph walk's link)
+inline FailedAttempts::Failure BlockedFrom(FailedAttempts::Failure failure)
+{
+    if (failure.leg == FailedAttempts::Leg::OffGraphWalk)
+        failure.walkFrom = failure.spot;
+    return failure;
+}
+
 inline FailedAttempts::Failure FailureOf(Trip const& trip, Point const& goal, Point const& spot)
 {
     FailedAttempts::Failure failure;

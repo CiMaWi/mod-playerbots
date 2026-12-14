@@ -214,6 +214,8 @@ constexpr Case CASES[] = {
     {"crossing_failed", Leg::Ride, false, Expect::Link},
     {"portal", Leg::Portal, false, Expect::Link},
     {"no_arrival", Leg::Portal, false, Expect::Link},
+    {"way_blocked", Leg::GraphWalk, false, Expect::Link},     // awareness AS18c: the link given up
+    {"way_blocked", Leg::OffGraphWalk, false, Expect::Walk},  // or the piece (from the spot: BlockedFrom)
     {"taxi", Leg::Taxi, false, Expect::Link},
     {"fare", Leg::Taxi, false, Expect::Link},
     {"landing", Leg::Taxi, false, Expect::Link},
@@ -553,7 +555,7 @@ void Table(Counts& counts)
     counts.Check(unique, "table: one row per word");
 
     bool legWords = true;
-    for (int reason = 0; reason <= static_cast<int>(TravelLegs::FailReason::NoArrival); ++reason)
+    for (int reason = 0; reason <= static_cast<int>(TravelLegs::FailReason::WayBlocked); ++reason)
     {
         auto const fail = static_cast<TravelLegs::FailReason>(reason);
         legWords = legWords && FailedAttempts::FindCause(TravelLegs::FailWord(fail)) &&
@@ -584,13 +586,14 @@ void Table(Counts& counts)
                (InGoToCauses(row.word) || row.word == "none" || row.word == "inn_failed" || row.word == "inn_no_walk");
     counts.Check(goTo, "table: in step with GoTo::CAUSES");
 
-    // An end from outside, a service or the bot's own mishap writes nothing
+    // An end from outside, a service or the bot's own mishap writes nothing (awareness AS18c's way_blocked ends a trip
+    // `danger` and blames its leg: a creature on the way the bot cannot pass)
     bool outside = true;
     for (CauseRow const& row : FailedAttempts::CAUSES)
     {
         StatusEnd::Outcome const outcome = GoTo::OutcomeOf(row.word.data());
         bool const blames = outcome == StatusEnd::Outcome::Abandoned || outcome == StatusEnd::Outcome::Stuck ||
-                            row.word == "timeout" || row.word == "inn_failed";
+                            row.word == "timeout" || row.word == "inn_failed" || row.word == "way_blocked";
         outside = outside && (blames || row.target == Target::None);
     }
     counts.Check(outside, "table: an interrupted, ordered, sick or finished end writes nothing");

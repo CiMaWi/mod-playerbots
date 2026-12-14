@@ -54,6 +54,7 @@
 #include "TravelGraph.h"
 #include "TravelMgr.h"
 #include "World.h"
+#include "WorldLog.h"
 #include "WorldTravelConfig.h"
 #include "WorldTravelRules.h"
 
@@ -223,6 +224,34 @@ uint8 GiverHostility(uint32 factionTemplate)
 
 namespace
 {
+// The user, 2026-12-14 (zone balance): a spawn a player of either side can fight for XP: a normal mob (no elite, rare
+// or boss), no critter, no trigger, no service or civilian, attackable and selectable, and friendly to neither side
+bool CountsForZoneSize(CreatureTemplate const& creature)
+{
+    if (creature.npcflag || creature.rank != CREATURE_ELITE_NORMAL || creature.type == CREATURE_TYPE_CRITTER ||
+        (creature.flags_extra & (CREATURE_FLAG_EXTRA_TRIGGER | CREATURE_FLAG_EXTRA_CIVILIAN)) ||
+        (creature.unit_flags & (UNIT_FLAG_NON_ATTACKABLE | UNIT_FLAG_NOT_SELECTABLE)))
+        return false;
+    FactionTemplateEntry const* faction = sFactionTemplateStore.LookupEntry(creature.faction);
+    if (!faction)
+        return false;
+    uint32 const sides = FACTION_MASK_ALLIANCE | FACTION_MASK_HORDE;
+    return !((faction->ourMask | faction->friendlyMask) & sides);
+}
+
+// The level the leading tenth of the online bots has reached (the population's front); 0 without bots
+uint8 FrontLevel(std::vector<uint8>& levels)
+{
+    if (levels.empty())
+        return 0;
+    std::size_t const at = levels.size() * 9 / 10;
+    std::nth_element(levels.begin(), levels.begin() + at, levels.end());
+    return levels[at];
+}
+
+uint32 zoneDrawLogTimer = 0;
+constexpr uint32 ZONE_DRAW_LOG_MS = 5 * MINUTE * IN_MILLISECONDS;
+
 // World thread only: copies what the build needs from the core's stores and TravelMgr's caches (both change at
 // runtime: GM spawns, `.reload config` rebuilds TravelMgr), so the worker reads only this copy
 GatherInput GatherWorld()
@@ -246,7 +275,17 @@ GatherInput GatherWorld()
         if (!botMaps.count(data.mapid) || creatureEvents.count(guid))
             continue;
         CreatureTemplate const* creature = sObjectMgr->GetCreatureTemplate(data.id);
-        if (!creature || !(creature->npcflag & NpcFlag::SERVICES))
+        if (!creature)
+            continue;
+        // The user, 2026-12-14 (zone balance): a zone's size is its killable normal-mob spawns
+        if (CountsForZoneSize(*creature))
+        {
+            uint32 zoneId = 0;
+            uint32 areaId = 0;
+            if (ResolveArea(data.mapid, data.posX, data.posY, data.posZ, zoneId, areaId))
+                ++input.zoneMobs[zoneId];
+        }
+        if (!(creature->npcflag & NpcFlag::SERVICES))
             continue;
         SpawnRecord spawn;
         spawn.mapId = data.mapid;
@@ -629,9 +668,11 @@ void UpdateCrowding(uint32 diff)
     crowdingTimer += diff;
     if (crowdingTimer < sPlayerbotAIConfig.WorldTravel.CrowdingRefreshSeconds * IN_MILLISECONDS)
         return;
+    uint32 const elapsed = crowdingTimer;
     crowdingTimer = 0;
     PLAYERBOT_CHECK_WORLD_THREAD("Planner::UpdateCrowding");
     PerfMonitorOperation* pmo = sPerfMonitor.start(PERF_MON_TOTAL, "planner crowding");
+    std::vector<uint8> botLevels;
 
     auto snapshot = std::make_shared<CrowdingSnapshot>();
     // WS11b: the who data in the same pass. One copy of the purpose view for the whole pass (PurposeOf copies it under
@@ -657,6 +698,8 @@ void UpdateCrowding(uint32 diff)
             PlayerbotAI* botAI = GET_PLAYERBOT_AI(player);
             snapshot->Add(player->GetMapId(), zoneId, areaId, botAI != nullptr,
                           botAI && botAI->rpgInfo.GetStatus() == RPG_DO_GATHER);
+            if (botAI)
+                botLevels.push_back(static_cast<uint8>(player->GetLevel()));
             // Questing-4 QU23b: the bot's running field order, read here as the gather status is: map threads set
             // and end orders, and none runs during this world-thread hook (World::Update calls the script hooks after
             // MapMgr::Update has waited for every map)
@@ -665,6 +708,42 @@ void UpdateCrowding(uint32 diff)
             // Assembly and the friendship store deal in random bots: no altbot, no self bot
             if (botAI && ListedInWho(player, botAI))
                 who->Add(WhoOf(player, zoneId, *purposes));
+        }
+    }
+    // The user, 2026-12-14 (zone balance): each sized zone's draw, from every player in it, bots and humans of both
+    // sides. Every ZONE_DRAW_LOG_MS one row per zone whose raw draw lies beyond the cap (an empty zone the cap holds
+    // back, or a full one), with the population's front and the zone's top level: a zone still beyond the cap after
+    // the front has passed its levels is a finding (night check zone_draw_beyond_cap_after_front)
+    zoneDrawLogTimer += elapsed;
+    if (std::shared_ptr<PlannerIndexes const> const indexes = Indexes())
+    {
+        std::vector<FarTaste::ZoneLoad> loads;
+        loads.reserve(indexes->zoneMobs.size());
+        for (auto const& [zone, mobs] : indexes->zoneMobs)
+        {
+            auto const it = snapshot->byZone.find(zone);
+            uint32 const players = it == snapshot->byZone.end() ? 0 : it->second.bots + it->second.players;
+            loads.push_back({zone, mobs, players});
+        }
+        snapshot->zoneDraws = FarTaste::ZoneDraws(loads);
+        if (zoneDrawLogTimer >= ZONE_DRAW_LOG_MS)
+        {
+            zoneDrawLogTimer = 0;
+            float const front = static_cast<float>(FrontLevel(botLevels));
+            for (FarTaste::ZoneDraw const& draw : snapshot->zoneDraws)
+            {
+                if (draw.raw <= FarTaste::ZONE_DRAW_CAP && draw.raw >= 1.0f / FarTaste::ZONE_DRAW_CAP)
+                    continue;
+                auto const it = snapshot->byZone.find(draw.zone);
+                uint32 const players = it == snapshot->byZone.end() ? 0 : it->second.bots + it->second.players;
+                ZoneRecord const* record = indexes->FindZone(draw.zone);
+                WorldLog::ServerDecision(WorldLogFormat::DecisionKind::QuestField, "zone_draw",
+                                         draw.raw > FarTaste::ZONE_DRAW_CAP ? "empty" : "full", draw.raw,
+                                         {{"players", static_cast<float>(players)},
+                                          {"front", front},
+                                          {"top", record ? static_cast<float>(record->high) : 0.0f}},
+                                         draw.zone);
+            }
         }
     }
     snapshot->takenMs = getMSTime();

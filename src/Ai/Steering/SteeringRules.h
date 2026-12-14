@@ -47,6 +47,11 @@ constexpr float REACH_SLACK_YARDS = 0.01f;
 constexpr float PROGRESS_YARDS = 0.5f;
 constexpr std::uint32_t NO_PROGRESS_MS = 3000;
 constexpr std::uint32_t LAPSE_CAP_MS = 5000;
+// A fleeing bot (AS.39 to AS.41; INTERFACE.md §19.9)
+constexpr std::size_t FLEE_INTERVALS = 2;  // its default keep-out is measured over the move's first second
+constexpr float GAIN_TOLERANCE = 1e-3f;    // float noise: a direction gains on the filter when it leads away by more
+constexpr float HOME_NEAR_YARDS = 0.1f;    // a chaser's home this near the bot gives the filter no direction
+static_assert(FLEE_INTERVALS >= 1 && FLEE_INTERVALS <= INTERVALS, "the look-ahead is part of the horizon");
 
 constexpr float TWO_PI = 6.28318531f;
 constexpr std::uint8_t NO_DIRECTION = 0xFF;
@@ -70,7 +75,25 @@ enum class Mutant : std::uint8_t
     LastWorld,
     GroundPerCandidate,
     ReadsTime,
-    HoldAtKeptRank
+    HoldAtKeptRank,
+    StandingWinsTie,
+    KeepOutAheadWithMargin,
+    AwayAboveKeepOuts,
+    TrailBehind,
+    WatchRefuses,
+    AttentionNearOnly,
+    AttentionStill,
+    AttentionAnySide,
+    WalkOffWay,
+    WalkRoundsTarget,
+    WalkFightsOnWay,
+    WalkUnknownTakes,
+    WalkNoNet,
+    WalkWaitsForStayer,
+    WalkRoundBlind,
+    WalkAnyEndFinal,
+    WalkDryByLength,
+    RecoverCircle
 };
 
 inline Mutant mutant = Mutant::None;
@@ -159,13 +182,16 @@ enum class Anchor : std::uint8_t
     Offset  // a point offset from a unit by its facing; it moves with the unit
 };
 
-// DefaultRank and DefaultDrop are a source's override of the layer's default for the unit it names (§4)
+// DefaultRank and DefaultDrop are a source's override of the layer's default for the unit it names (§4). AwayFrom
+// states that the bot flees (AS.39 to AS.41, §19.9): its point is the home of a creature that fights the bot; it has no
+// range and measures nothing
 enum class Kind : std::uint8_t
 {
     FartherThan,
     Within,
     DefaultRank,
-    DefaultDrop
+    DefaultDrop,
+    AwayFrom
 };
 
 // One ranked range requirement (§4)
@@ -179,6 +205,8 @@ struct Entry
     float range = 0.0f;
     std::uint8_t rank = 0;  // a value of Steering::Rank; 0 is the highest
     std::uint8_t source = 0;
+    std::uint8_t intervals = INTERVALS;  // a farther than is measured over the move's first intervals (AS.41)
+    bool whole = false;                  // a farther than entered at all counts as its whole range (a caster, AS.41)
     std::uint32_t endsAtMs = 0;
 };
 
@@ -241,6 +269,15 @@ inline void Empty(List& list) { list.count = 0; }
 
 inline bool Active(List const& list) { return list.count > 0; }
 
+// Whether this source has entries in the list
+inline bool Holds(List const& list, std::uint8_t source)
+{
+    for (std::size_t i = 0; i < list.count; ++i)
+        if (list.entries[i].source == source)
+            return true;
+    return false;
+}
+
 // Invariant 5: a velocity is the direction of the current move at the allowed speed, never measured
 inline Point Velocity(Unit const& unit)
 {
@@ -280,10 +317,15 @@ inline float AllowedSpeed(SpeedOf const& in)
 // reach plus the margin, plus the distance the bot's pet follows at while it has one out (AS.24: a creature that
 // takes the pet takes the bot into the fight), at its place while free and at its home while it runs home or fights
 // someone else. A source overrides it for a unit it names: DefaultRank gives it that rank (the highest of several),
-// DefaultDrop drops it unless another source re-ranks it.
+// DefaultDrop drops it unless another source re-ranks it. For a fleeing bot (AS.41): the reach without the margin, the
+// pet's distance kept, measured over the move's first second; a creature marked as casting counts as entered to its
+// centre.
 inline std::size_t AddDefaults(Unit const* units, std::size_t unitCount, Entry const* list, std::size_t listCount,
-                               std::uint8_t defaultRank, float petYards, Entry* out, std::size_t outMax)
+                               std::uint8_t defaultRank, float petYards, bool flees, Entry* out, std::size_t outMax)
 {
+#ifdef STEERING_RULES_MUTANTS
+    flees = flees && mutant != Mutant::KeepOutAheadWithMargin;
+#endif
     std::size_t added = 0;
     for (std::size_t u = 0; u < unitCount && added < outMax; ++u)
     {
@@ -312,9 +354,14 @@ inline std::size_t AddDefaults(Unit const* units, std::size_t unitCount, Entry c
         Entry& made = out[added++];
         made = Entry{};
         made.kind = Kind::FartherThan;
-        made.range = unit.aggroReach + AGGRO_MARGIN_YARDS + std::max(0.0f, petYards);
+        made.range = unit.aggroReach + (flees ? 0.0f : AGGRO_MARGIN_YARDS) + std::max(0.0f, petYards);
         made.rank = rank;
         made.source = DEFAULT_SOURCE;
+        if (flees)
+        {
+            made.intervals = FLEE_INTERVALS;
+            made.whole = unit.attacksFromRange;
+        }
         if (unit.state == UnitState::Free)
         {
             made.anchor = Anchor::Unit;
@@ -406,7 +453,33 @@ struct Prepared
     std::array<bool, RANKS_MAX> keepOutRank{};
     bool canMove = false;
     float yards = 0.0f;  // the order's stretch
+    bool flees = false;  // a source states that the bot flees: an AwayFrom entry (AS.39)
+    Point away;          // the filter (AS.40): the sum of the unit vectors from the chasers' homes to the bot
+    std::array<bool, DIRECTIONS> gains{};  // the directions along which the sum of the distances from the homes grows
+    std::array<bool, ENTRIES_MAX> neutral{};  // a fleeing bot's within whose point lies on no gaining heading (AS.47)
 };
+
+// The filter of a fleeing bot (AS.40, F1 settled point 5): the sum of its planar distances from its chasers' homes. A
+// direction gains when the sum's gradient leads within 90 degrees of it; the sum being convex, it then grows along the
+// whole straight run. Where the vector vanishes none gains
+inline void PrepareFilter(Prepared& p)
+{
+    p.flees = false;
+    p.away = {};
+    for (std::size_t e = 0; e < p.listCount; ++e)
+    {
+        Entry const& entry = p.entries[e];
+        if (entry.kind != Kind::AwayFrom)
+            continue;
+        p.flees = true;
+        Point const from = Sub(Point{p.bot.x, p.bot.y}, Point{entry.x, entry.y});
+        float const yards = Length(from);
+        if (yards >= HOME_NEAR_YARDS)
+            p.away = Add(p.away, Scale(from, 1.0f / yards));
+    }
+    for (std::size_t c = 0; c < DIRECTIONS; ++c)
+        p.gains[c] = p.flees && Dot(Direction(c), p.away) > GAIN_TOLERANCE;
+}
 
 inline void Prepare(Input const& in, Prepared& p)
 {
@@ -415,9 +488,10 @@ inline void Prepare(Input const& in, Prepared& p)
     p.unitCount = in.units ? std::min(in.unitCount, UNITS_MAX) : 0;
     p.listCount = in.entries ? std::min(in.entryCount, LIST_MAX) : 0;
     std::copy_n(in.entries, p.listCount, p.entries.begin());
+    PrepareFilter(p);
     p.entryCount =
         p.listCount + AddDefaults(p.units, p.unitCount, p.entries.data(), p.listCount, in.defaultRank, in.bot.petYards,
-                                  p.entries.data() + p.listCount, ENTRIES_MAX - p.listCount);
+                                  p.flees, p.entries.data() + p.listCount, ENTRIES_MAX - p.listCount);
     p.canMove = in.bot.canMove && in.bot.speed > 0.0f;
     p.yards = in.bot.speed * ORDER_SECONDS;
     std::array<std::uint8_t, RANKS_MAX> counts{};
@@ -444,6 +518,26 @@ inline void Prepare(Input const& in, Prepared& p)
             }
         }
         p.measured[e] = true;
+        // AS.47: a within draws a fleeing bot only towards a point on a gaining heading; else it is equal for every
+        // option at its rank, measured and reported as before. Where the filter's vector vanishes no point gains
+        p.neutral[e] = false;
+        if (p.flees && entry.kind == Kind::Within)
+        {
+            Point at{entry.x, entry.y};
+            if (entry.anchor != Anchor::Point)
+            {
+                Unit const& unit = p.units[p.unitOf[e]];
+                at = {unit.x, unit.y};
+                if (entry.anchor == Anchor::Offset)
+                    at = Add(at, p.offsets[e]);
+            }
+            Point const to = Sub(at, Point{p.bot.x, p.bot.y});
+            float const yards = Length(to);
+            p.neutral[e] = yards < HOME_NEAR_YARDS || Dot(to, p.away) <= GAIN_TOLERANCE * yards;
+#ifdef STEERING_RULES_MUTANTS
+            p.neutral[e] = p.neutral[e] && mutant != Mutant::TrailBehind;
+#endif
+        }
         ++counts[entry.rank];
         if (entry.kind == Kind::FartherThan)
             p.keepOutRank[entry.rank] = true;
@@ -562,16 +656,22 @@ inline float Term(Entry const& entry, Point a, Point b)
 {
     if (entry.kind == Kind::Within)
         return std::max(0.0f, std::max(Length(a), Length(b)) - entry.range);
-    return std::max(0.0f, entry.range - SegmentKeepOut(a, b));
+    float const nearest = SegmentKeepOut(a, b);
+    if (entry.whole)
+        return nearest < entry.range ? entry.range : 0.0f;
+    return std::max(0.0f, entry.range - nearest);
 }
 
-// The measure (§6.3, as built): the mean of the interval depths over the horizon, along a bot track that may stop
+// The measure (§6.3, as built): the mean of the interval depths over the horizon, along a bot track that may stop; a
+// farther than of fewer intervals (a fleeing bot's default, AS.41) over the first of them
 inline float Break(Entry const& entry, Point const* anchor, Point const* bot)
 {
+    std::size_t const intervals =
+        entry.kind == Kind::FartherThan ? std::clamp<std::size_t>(entry.intervals, 1, INTERVALS) : INTERVALS;
     float sum = 0.0f;
-    for (std::size_t k = 1; k <= INTERVALS; ++k)
+    for (std::size_t k = 1; k <= intervals; ++k)
         sum += Term(entry, Sub(anchor[k - 1], bot[k - 1]), Sub(anchor[k], bot[k]));
-    return sum / static_cast<float>(INTERVALS);
+    return sum / static_cast<float>(intervals);
 }
 
 // One rank's break for a candidate that stops after `stop` intervals: the sum of its entries' breaks. A keep-out is
@@ -585,6 +685,8 @@ inline float RankBreak(Prepared const& p, std::size_t candidate, std::size_t ran
     float sum = 0.0f;
     for (std::size_t i = p.rankStart[rank]; i < p.rankStart[rank + 1]; ++i)
     {
+        if (p.neutral[p.byRank[i]])
+            continue;  // equal for every option (AS.47)
         Entry const& entry = p.entries[p.byRank[i]];
         BotTrack(p.bot, candidate, bot.data(), entry.kind == Kind::Within ? stop : INTERVALS);
         AnchorTrack(p, p.byRank[i], bot.data(), anchor.data());
@@ -606,6 +708,8 @@ inline void StopBreaks(Prepared const& p, std::size_t candidate, std::size_t ran
     for (std::size_t i = p.rankStart[rank]; i < p.rankStart[rank + 1]; ++i)
     {
         std::size_t const e = p.byRank[i];
+        if (p.neutral[e])
+            continue;  // equal for every option (AS.47)
         Entry const& entry = p.entries[e];
         if (candidate == STANDING || entry.kind != Kind::Within)
         {
@@ -641,7 +745,7 @@ inline void StopBreaks(Prepared const& p, std::size_t candidate, std::size_t ran
 
 enum class Move : std::uint8_t
 {
-    None,  // no order: the list is empty, the bot cannot move, or it stands on no ground
+    None,  // no order: the list is empty, the bot cannot move, it stands on no ground, or it flees and has no way
     Stand,
     Go
 };
@@ -654,7 +758,8 @@ enum class State : std::uint8_t
     Blocked,
     NoProgress,
     CannotMove,
-    NoGround
+    NoGround,
+    NoWay  // a fleeing bot, free to move, whose ground refused every direction: no move (AS.39; the flight is caught)
 };
 
 enum class EntryState : std::uint8_t
@@ -663,7 +768,7 @@ enum class EntryState : std::uint8_t
     BreaksIn,
     Broken,
     NoAnchor,  // its unit is not in the near picture: not measured
-    Override   // a DefaultRank or DefaultDrop entry
+    Override   // an entry that measures nothing: DefaultRank, DefaultDrop, AwayFrom
 };
 
 struct EntryReport
@@ -685,13 +790,28 @@ struct Decision
     float endZ = 0.0f;
 };
 
+// A fresh creature whose radius the decided step enters (AS27b): an enemy free on its place that does not fight the
+// bot, its layer default (§4) broken on the order's stretch; the nearest the step comes to its centre
+struct Entered
+{
+    std::uint64_t id = 0;
+    float yards = 0.0f;
+    bool casts = false;  // marked as attacking from range: it fights from where it stands (AS.41)
+};
+
+constexpr std::size_t ENTERED_MAX = 4;
+static_assert(ORDER_SECONDS == INTERVAL_SECONDS, "the order's stretch is the first interval of the bot's track");
+
 struct Report
 {
     State state = State::Inactive;
     bool noProgress = false;
+    bool flees = false;         // a source stated that the bot flees (an AwayFrom entry, AS.39)
     std::uint32_t stuckMs = 0;  // since the highest broken rank last improved
     std::uint32_t quietMs = 0;  // since a keep-out last narrowed the choice
     std::array<EntryReport, ENTRIES_MAX> entries{};
+    std::array<Entered, ENTERED_MAX> entered{};  // the first ENTERED_MAX in the entries' order
+    std::uint8_t enteredCount = 0;
 };
 
 struct Output
@@ -907,16 +1027,40 @@ Output Decide(Input const& in, GroundTest&& ground)
     std::size_t pick = STANDING;
     bool pushed = false;
     bool noGround = false;
+    bool noWay = false;
     std::array<std::uint8_t, OPTIONS> set{};
     for (;;)
     {
         std::size_t count = 0;
         if (p.canMove)
+        {
+            // A fleeing bot (AS.40): the directions that gain on the filter, or every one where the ground left none
+            bool gaining = false;
+            for (std::size_t c = 0; c < DIRECTIONS && !gaining; ++c)
+                gaining = p.gains[c] && !refused[c];
             for (std::size_t c = 0; c < DIRECTIONS; ++c)
-                if (!refused[c])
+                if (!refused[c] && (!gaining || p.gains[c]))
                     for (std::size_t s = 0; s < STOPS; ++s)
                         set[count++] = static_cast<std::uint8_t>(c * STOPS + s);
-        set[count++] = static_cast<std::uint8_t>(STANDING_OPTION);
+        }
+        // Standing is no option for a fleeing bot (AS.39)
+        bool standing = !p.flees;
+#ifdef STEERING_RULES_MUTANTS
+        standing = standing || mutant == Mutant::StandingWinsTie;
+#endif
+        if (standing)
+            set[count++] = static_cast<std::uint8_t>(STANDING_OPTION);
+        if (!count)
+        {
+            noWay = p.canMove;
+            pick = STANDING;
+            break;
+        }
+#ifdef STEERING_RULES_MUTANTS
+        if (mutant == Mutant::AwayAboveKeepOuts && p.flees)
+            count = Keep(set, count, [&](std::size_t o)
+                         { return -Dot(Direction(CandidateOf(o)), p.away) * p.bot.speed * HORIZON_SECONDS; });
+#endif
         std::array<std::uint8_t, OPTIONS> const start = set;
         std::size_t const startCount = count;
         count = Narrow(p, set, count, breakAt, pushed);
@@ -940,6 +1084,7 @@ Output Decide(Input const& in, GroundTest&& ground)
 #endif
         if (out.groundTests >= GROUND_TESTS_MAX)
         {
+            noWay = p.flees;
             pick = STANDING;
             break;
         }
@@ -958,7 +1103,7 @@ Output Decide(Input const& in, GroundTest&& ground)
     }
 
     Decision& d = out.decision;
-    if (!p.canMove || noGround)
+    if (!p.canMove || noGround || noWay)
         d.move = Move::None;
     else if (pick == STANDING)
         d.move = Move::Stand;
@@ -985,7 +1130,7 @@ Output Decide(Input const& in, GroundTest&& ground)
     {
         Entry const& entry = p.entries[e];
         EntryReport& r = out.report.entries[e];
-        if (entry.kind == Kind::DefaultRank || entry.kind == Kind::DefaultDrop)
+        if (entry.kind == Kind::DefaultRank || entry.kind == Kind::DefaultDrop || entry.kind == Kind::AwayFrom)
         {
             r.state = EntryState::Override;
             continue;
@@ -1002,6 +1147,15 @@ Output Decide(Input const& in, GroundTest&& ground)
             depth = DepthInLastWorld(entry, depth);
 #endif
         depthNow[e] = depth;
+        // A fresh creature the decided step enters (AS27b): the order's stretch is the track's first interval
+        if (d.move == Move::Go && entry.source == DEFAULT_SOURCE && entry.kind == Kind::FartherThan &&
+            entry.anchor == Anchor::Unit && out.report.enteredCount < ENTERED_MAX)
+        {
+            float const nearest = SegmentMin(Sub(anchor[0], bot[0]), Sub(anchor[1], bot[1]));
+            if (entry.range - nearest > KEPT_YARDS)
+                out.report.entered[out.report.enteredCount++] =
+                    Entered{entry.unitId, nearest, p.units[p.unitOf[e]].attacksFromRange};
+        }
         if (depth > KEPT_YARDS)
         {
             r.state = EntryState::Broken;
@@ -1075,6 +1229,7 @@ Output Decide(Input const& in, GroundTest&& ground)
     m.lastDirection = d.move == Move::Go ? d.candidate : NO_DIRECTION;
 
     Report& report = out.report;
+    report.flees = p.flees;
     report.stuckMs = m.broken ? now - m.improvedAtMs : 0;
     report.noProgress = m.broken && report.stuckMs >= NO_PROGRESS_MS;
     report.quietMs = now - m.pushedAtMs;
@@ -1082,6 +1237,8 @@ Output Decide(Input const& in, GroundTest&& ground)
         report.state = State::CannotMove;
     else if (noGround)
         report.state = State::NoGround;
+    else if (noWay)
+        report.state = State::NoWay;
     else if (report.noProgress)
         report.state = State::NoProgress;
     else if (pick == STANDING && out.refused > 0)
@@ -1136,6 +1293,7 @@ struct WobbleCut
 
 // The wobble row's text, enough to draw the step again (AS26): `wobble <A> <B> <C> f<facing>` (degrees; `s` standing,
 // `-` no order), ` w<degrees>:<yards>` for each direction the ground refused with the yards it reached, then
+// `; h <x>/<y>` for each chaser's home a fleeing bot runs from (AwayFrom, its place from the bot's; AS27b), then
 // `; <rank><o|i> <x>/<y> r<range>` for each measured entry, highest rank first: `o` farther than, `i` within, its
 // anchor's place from the bot's, a moving unit's ` v<x>/<y>` (yards a second) and ` c` when it chases the bot. What
 // does not fit is cut by rank, lowest first, and ends the text as ` +<count>`. No comma: it is the row's separator
@@ -1181,7 +1339,24 @@ inline WobbleCut WobbleText(char* out, std::size_t cap, std::uint8_t a, std::uin
             add(part.data());
         }
     std::size_t const measured = p.rankStart[RANKS_MAX];
-    for (std::size_t i = 0; i < measured; ++i)
+    std::size_t left = measured;
+    for (std::size_t e = 0; e < p.listCount; ++e)
+        left += p.entries[e].kind == Kind::AwayFrom ? 1 : 0;
+    for (std::size_t e = 0; e < p.listCount && !made.cut; ++e)
+    {
+        Entry const& entry = p.entries[e];
+        if (entry.kind != Kind::AwayFrom)
+            continue;
+        std::snprintf(part.data(), part.size(), "; h %.1f/%.1f", entry.x - p.bot.x, entry.y - p.bot.y);
+        if (!add(part.data()))
+            made.cut = left;
+        else
+        {
+            ++made.written;
+            --left;
+        }
+    }
+    for (std::size_t i = 0; i < measured && !made.cut; ++i)
     {
         std::size_t const e = p.byRank[i];
         Entry const& entry = p.entries[e];
@@ -1207,10 +1382,11 @@ inline WobbleCut WobbleText(char* out, std::size_t cap, std::uint8_t a, std::uin
             std::snprintf(part.data() + size, part.size() - static_cast<std::size_t>(size), " c");
         if (!add(part.data()))
         {
-            made.cut = measured - i;
+            made.cut = left;
             break;
         }
         ++made.written;
+        --left;
     }
     if (made.cut)
     {
@@ -1219,6 +1395,838 @@ inline WobbleCut WobbleText(char* out, std::size_t cap, std::uint8_t a, std::uin
             made.length += static_cast<std::size_t>(size);
     }
     return made;
+}
+
+// The watch (AS16, AS.31; INTERFACE.md §19.6): the layer's third state, beside inactive and active. A raw order that
+// moves a bot outside a fight arms it, and it stays armed while the bot moves so; while armed and no source has
+// entries, the layer reads its near picture every WATCH_MS and says which creatures have the bot's attention. It issues
+// no order and refuses none
+constexpr float ATTENTION_YARDS = 30.0f;              // the quest executor's engage distance
+constexpr float ATTENTION_SECONDS = HORIZON_SECONDS;  // how far ahead a longer reach counts as entered
+constexpr std::uint32_t WATCH_MS = 500;
+
+// What arms the watch at a raw order and keeps it armed at its step. AS15 (AS.56): a recovering bot is watched standing
+// or not; through the combat flag while its recovery runs (a reset's end can come before the core's last reference
+// ends; a fight that begins ends the recovery), while the flag is down when only its sickness keeps it recovering
+struct WatchIn
+{
+    bool moves = false;     // the order moves the bot (a turn only while a spline runs); at a step: a spline runs
+    bool inFight = false;   // the bot is in combat
+    bool ghost = false;     // dead or a ghost
+    bool aboard = false;    // on a transport or a vehicle
+    bool inFlight = false;  // on a flight path
+    bool resting = false;   // its recovery runs (AwarenessRules::Recovery: begun, not ended)
+    bool sick = false;      // recovering only by its sickness (AS.57)
+};
+
+inline bool Watches(WatchIn const& in)
+{
+    if (in.ghost || in.aboard || in.inFlight)
+        return false;
+    return in.resting || (!in.inFight && (in.moves || in.sick));
+}
+
+// The refusal (§7) by the layer's state: only a source's entries refuse a raw order, the watch never does
+inline bool RefusesRaw(bool listActive, [[maybe_unused]] bool watching)
+{
+#ifdef STEERING_RULES_MUTANTS
+    if (mutant == Mutant::WatchRefuses)
+        return listActive || watching;
+#endif
+    return listActive;
+}
+
+// The watching bot: its place, its move now (its spline's direction at the spline's speed; none while it stands) and
+// the distance its pet follows at (AS.24)
+struct Watcher
+{
+    float x = 0.0f;
+    float y = 0.0f;
+    Point velocity;
+    float petYards = 0.0f;
+};
+
+// The creatures with the bot's attention: their indices in the picture and their ids, in the picture's order
+struct AttentionList
+{
+    std::size_t count = 0;
+    std::array<std::uint8_t, UNITS_MAX> unit{};
+    std::array<std::uint64_t, UNITS_MAX> id{};
+};
+
+// A creature that would attack: an enemy with an aggro reach against this bot (a player or a neutral creature has none)
+inline bool WouldAttack(Unit const& unit)
+{
+#ifdef STEERING_RULES_MUTANTS
+    if (mutant == Mutant::AttentionAnySide)
+        return true;
+#endif
+    return unit.side == Side::Enemy && unit.aggroReach > 0.0f;
+}
+
+// The default keep-out's disc (AS.31): at a creature's place while it is free or fights the bot, at its home while it
+// runs home or fights someone else
+inline bool KeepOutAtHome(Unit const& unit)
+{
+    return unit.state == UnitState::RunsHome || unit.state == UnitState::FightsOther;
+}
+
+inline Point KeepOutAnchor(Unit const& unit)
+{
+    return KeepOutAtHome(unit) ? Point{unit.homeX, unit.homeY} : Point{unit.x, unit.y};
+}
+
+// Whether that disc (the reach plus the margin and the pet's distance) covers the bot now or within
+// ATTENTION_SECONDS, both moving straight on (a disc at a home stays)
+inline bool KeepOutComes(Watcher const& bot, Unit const& unit)
+{
+    Point const from = Sub(KeepOutAnchor(unit), Point{bot.x, bot.y});
+#ifdef STEERING_RULES_MUTANTS
+    bool const still = mutant == Mutant::AttentionStill;
+#else
+    bool constexpr still = false;
+#endif
+    Point const closing = Sub(KeepOutAtHome(unit) || still ? Point{} : Velocity(unit), bot.velocity);
+    float const reach = unit.aggroReach + AGGRO_MARGIN_YARDS + std::max(0.0f, bot.petYards);
+    return SegmentMin(from, Add(from, Scale(closing, ATTENTION_SECONDS))) < reach;
+}
+
+// Attention (AS.31): a creature that would attack has it within ATTENTION_YARDS, or when the bot's movement enters its
+// default keep-out's disc within ATTENTION_SECONDS (KeepOutComes). A reach shorter than 30 yd counts too: a rider
+// enters it from beyond 30 yd within the second
+inline bool HasAttention(Watcher const& bot, Unit const& unit)
+{
+    if (!WouldAttack(unit))
+        return false;
+    Point const from = Sub(KeepOutAnchor(unit), Point{bot.x, bot.y});
+    if (Dot(from, from) <= ATTENTION_YARDS * ATTENTION_YARDS)
+        return true;
+#ifdef STEERING_RULES_MUTANTS
+    if (mutant == Mutant::AttentionNearOnly)
+        return false;
+#endif
+    return KeepOutComes(bot, unit);
+}
+
+// AS15 (AS.56): recovery's near. A creature that would attack whose default keep-out covers the bot's place now or
+// within ATTENTION_SECONDS, the creature moving straight on and the bot standing: attention's keep-out clause without
+// its 30 yd circle (the walk's attack range; a resting bot measures "near" by the creature's reach)
+inline bool RecoveryNear(Watcher const& bot, Unit const& unit)
+{
+    if (!WouldAttack(unit))
+        return false;
+#ifdef STEERING_RULES_MUTANTS
+    if (mutant == Mutant::RecoverCircle)
+    {
+        Point const from = Sub(KeepOutAnchor(unit), Point{bot.x, bot.y});
+        if (Dot(from, from) <= ATTENTION_YARDS * ATTENTION_YARDS)
+            return true;
+    }
+#endif
+    Watcher standing = bot;
+    standing.velocity = Point{};
+    return KeepOutComes(standing, unit);
+}
+
+inline bool AnyRecoveryNear(Watcher const& bot, Unit const* units, std::size_t unitCount)
+{
+    for (std::size_t u = 0; u < unitCount && u < UNITS_MAX; ++u)
+        if (RecoveryNear(bot, units[u]))
+            return true;
+    return false;
+}
+
+inline AttentionList Attend(Watcher const& bot, Unit const* units, std::size_t unitCount)
+{
+    AttentionList list;
+    for (std::size_t u = 0; u < unitCount && u < UNITS_MAX; ++u)
+        if (HasAttention(bot, units[u]))
+        {
+            list.unit[list.count] = static_cast<std::uint8_t>(u);
+            list.id[list.count++] = units[u].id;
+        }
+    return list;
+}
+
+// Whether a creature has attention now that had none at the list before (the watch's wake)
+inline bool AnyNew(AttentionList const& before, AttentionList const& now)
+{
+    for (std::size_t i = 0; i < now.count; ++i)
+    {
+        bool known = false;
+        for (std::size_t j = 0; j < before.count && !known; ++j)
+            known = before.id[j] == now.id[i];
+        if (!known)
+            return true;
+    }
+    return false;
+}
+
+// The walk's choice (AS18a; AS.31, AS.33, AS.49 to AS.53; INTERFACE.md §19.7): what a walking bot does about each
+// creature that has its attention: nothing, go round, attack, wait, or raise danger; and, on a way whose end is only
+// its order's and runs dry there, have the walk order again (AS.49). The way is the bot's live spline from the bot, cut
+// at WAY_YARDS; whether a heading gains ground is the layer's own first step on a scratch copy (AS.50); what moves and
+// what can be taken come from the awareness picture (AS.51). Nothing is kept between looks: the walk's wait clock is
+// the caller's, one per creature (AS.53), never awareness's WaitClock
+constexpr float WAY_YARDS = 90.0f;            // the way kept
+constexpr float WAY_AHEAD_YARDS = 25.0f;      // the walk's point ahead
+constexpr float WAY_POINT_YARDS = 3.0f;       // the walk's entry: within this of its point
+constexpr float WAY_POINT_STEP = 2.0f;        // past a keep-out the walk's point moves on by this
+constexpr std::uint32_t WAY_WAIT_MS = 30000;  // the wait for a creature that moves
+constexpr std::size_t WAY_POINTS = 64;
+
+struct Way
+{
+    std::array<Point, WAY_POINTS> points{};  // the bot's place, then the spline's points on
+    std::size_t count = 0;
+    bool fresh = false;  // its spline has run no longer than FRESH_WAY_MS: the walk ordered it from here
+    bool cut = false;    // cut at WAY_YARDS or at WAY_POINTS: its end is no order's
+};
+
+// A way is fresh while its spline has run (the core's MoveSpline::timePassed) no longer than two watch intervals: an
+// order the walk gives right after a step (`again` wakes the AI at once) is read at the next step one interval and the
+// update's lateness later. With one interval such a reorder was never fresh, and `again` stopped the bot over and over
+// while each reorder carried it closer, into the creature's reach (AS18c part 4, lab10: six `again` in a row)
+constexpr std::uint32_t FRESH_WAY_MS = 2 * WATCH_MS;
+inline bool SplineFresh(std::uint32_t splineRunMs) { return splineRunMs <= FRESH_WAY_MS; }
+
+// Only a fresh way's end is the walk's own (AS.49): a place, an object, a chest, a node, a trip's waypoint
+inline bool EndIsFinal(Way const& way)
+{
+#ifdef STEERING_RULES_MUTANTS
+    if (mutant == Mutant::WalkAnyEndFinal)
+        return way.count > 0;
+#endif
+    return way.count > 0 && way.fresh && !way.cut;
+}
+
+// The way from the bot along a path's points, cut at WAY_YARDS (its last piece shortened) or at WAY_POINTS
+inline Way WayOf(Point bot, Point const* path, std::size_t count, bool fresh)
+{
+    Way way;
+    way.fresh = fresh;
+    way.points[0] = bot;
+    way.count = 1;
+    float length = 0.0f;
+    for (std::size_t i = 0; i < count; ++i)
+    {
+        if (way.count == WAY_POINTS)
+        {
+            way.cut = true;
+            break;
+        }
+        Point const from = way.points[way.count - 1];
+        float const piece = Length(Sub(path[i], from));
+        if (length + piece >= WAY_YARDS)
+        {
+            float const share = piece > 0.0f ? (WAY_YARDS - length) / piece : 0.0f;
+            way.points[way.count++] = Add(from, Scale(Sub(path[i], from), share));
+            way.cut = length + piece > WAY_YARDS || i + 1 < count;
+            break;
+        }
+        length += piece;
+        way.points[way.count++] = path[i];
+    }
+    return way;
+}
+
+inline float WayLength(Way const& way)
+{
+    float length = 0.0f;
+    for (std::size_t i = 1; i < way.count; ++i)
+        length += Length(Sub(way.points[i], way.points[i - 1]));
+    return length;
+}
+
+// The point this far along the way, never past its end
+inline Point Ahead(Way const& way, float yards)
+{
+    if (!way.count)
+        return {};
+    for (std::size_t i = 1; i < way.count; ++i)
+    {
+        Point const d = Sub(way.points[i], way.points[i - 1]);
+        float const piece = Length(d);
+        if (piece > 0.0f && piece >= yards)
+            return Add(way.points[i - 1], Scale(d, yards / piece));
+        yards -= piece;
+    }
+    return way.points[way.count - 1];
+}
+
+inline float CrossOf(Point a, Point b) { return a.x * b.y - a.y * b.x; }
+
+// The nearest two pieces come: none where they cross, else an end's distance from the other piece
+inline float PieceToPiece(Point a, Point b, Point c, Point d)
+{
+    Point const ab = Sub(b, a);
+    Point const cd = Sub(d, c);
+    float const den = CrossOf(ab, cd);
+    if (den != 0.0f)
+    {
+        Point const ac = Sub(c, a);
+        float const t = CrossOf(ac, cd) / den;
+        float const u = CrossOf(ac, ab) / den;
+        if (t >= 0.0f && t <= 1.0f && u >= 0.0f && u <= 1.0f)
+            return 0.0f;
+    }
+    return std::min(std::min(SegmentMin(Sub(c, a), Sub(d, a)), SegmentMin(Sub(c, b), Sub(d, b))),
+                    std::min(SegmentMin(Sub(a, c), Sub(b, c)), SegmentMin(Sub(a, d), Sub(b, d))));
+}
+
+// The nearest a point that moves straight from a to b comes to the way
+inline float FromWay(Way const& way, Point a, Point b)
+{
+    if (way.count == 1)
+        return SegmentMin(Sub(a, way.points[0]), Sub(b, way.points[0]));
+    float nearest = std::numeric_limits<float>::max();
+    for (std::size_t i = 1; i < way.count; ++i)
+        nearest = std::min(nearest, PieceToPiece(a, b, way.points[i - 1], way.points[i]));
+    return nearest;
+}
+
+// A creature's default keep-out as the layer makes it (§4, AddDefaults): its centre now and its radius; false when it
+// has none (it targets or fights the bot, or would not attack). A free one's centre moves with it
+inline bool KeepOutOf(Unit const& unit, float petYards, Point& centre, float& radius)
+{
+    Entry made;
+    if (!AddDefaults(&unit, 1, nullptr, 0, 0, petYards, false, &made, 1))
+        return false;
+    centre = made.anchor == Anchor::Unit ? Point{unit.x, unit.y} : Point{made.x, made.y};
+    radius = made.range;
+    return true;
+}
+
+// A creature that targets or fights the bot: the fight has begun, and the fight's rules own it (AS.32)
+inline bool Fights(Unit const& unit) { return unit.targetsBot || unit.state == UnitState::FightsBot; }
+
+// "On the way" (AS18a): its keep-out touches the way, or it moves onto it within ATTENTION_SECONDS, straight on
+inline bool OnWay(Unit const& unit, float petYards, Way const& way)
+{
+#ifdef STEERING_RULES_MUTANTS
+    if (mutant == Mutant::WalkOffWay)
+        return way.count > 0;
+#endif
+    Point centre;
+    float radius = 0.0f;
+    if (!way.count || !KeepOutOf(unit, petYards, centre, radius))
+        return false;
+    Point const to = unit.state == UnitState::Free ? Add(centre, Scale(Velocity(unit), ATTENTION_SECONDS)) : centre;
+    return FromWay(way, centre, to) < radius;
+}
+
+// What the awareness picture says of a creature with attention (AS.51)
+enum class Judged : std::uint8_t
+{
+    Take,
+    Leave,
+    Unknown  // the picture lacks it or cannot judge it: not takeable, and it counts as one that moves
+};
+
+// The walk's wait for one creature (AS.53): its own clock, from its first wait answer, kept by the caller
+struct WayWait
+{
+    bool on = false;
+    std::uint32_t sinceMs = 0;
+};
+
+// A creature with the bot's attention, as the choice reads it
+struct Met
+{
+    Unit unit;            // its near picture's unit, the same as in the picture handed in
+    bool wanted = false;  // its order's target
+    Judged judged = Judged::Unknown;
+    bool moves =
+        false;  // it wanders or patrols (the awareness picture's wanderYards above 0, or motion Wandering or Path)
+    WayWait wait;
+};
+
+inline bool Takeable(Met const& met)
+{
+#ifdef STEERING_RULES_MUTANTS
+    if (mutant == Mutant::WalkUnknownTakes)
+        return met.judged != Judged::Leave;
+#endif
+    return met.judged == Judged::Take;
+}
+
+// Only a creature with neither wander nor path stays put (AS.33); an unknown one counts as moving (AS.51)
+inline bool Moves(Met const& met)
+{
+#ifdef STEERING_RULES_MUTANTS
+    if (mutant == Mutant::WalkWaitsForStayer)
+        return true;
+#endif
+    return met.judged == Judged::Unknown || met.moves;
+}
+
+inline bool Wanted(std::uint64_t id, Met const* met, std::size_t metCount)
+{
+#ifdef STEERING_RULES_MUTANTS
+    if (mutant == Mutant::WalkRoundsTarget)
+        return false;
+#endif
+    for (std::size_t i = 0; i < metCount; ++i)
+        if (met[i].wanted && met[i].unit.id == id)
+            return true;
+    return false;
+}
+
+// Whether a point lies inside a default keep-out of the picture, the order's target's dropped
+inline bool InKeepOut(Point at, Unit const* units, std::size_t unitCount, Met const* met, std::size_t metCount,
+                      float petYards)
+{
+    for (std::size_t u = 0; u < unitCount && u < UNITS_MAX; ++u)
+    {
+        if (Wanted(units[u].id, met, metCount))
+            continue;
+        Point centre;
+        float radius = 0.0f;
+        if (KeepOutOf(units[u], petYards, centre, radius) && Length(Sub(at, centre)) < radius)
+            return true;
+    }
+    return false;
+}
+
+// The walk's point (AS18b): the first place WAY_AHEAD_YARDS plus whole WAY_POINT_STEPs on along the way that lies
+// outside every default keep-out (the order's targets' dropped), else the way's end. A point inside a keep-out wider
+// than WAY_AHEAD_YARDS (a pet's distance added, creatures side by side) held the bot at the keep-out's edge beside the
+// creature: the nearest place to the point that keeps out, where no step gains (lab10, the pet case)
+inline Point WalkPoint(Way const& way, Unit const* units, std::size_t unitCount, Met const* met, std::size_t metCount,
+                       float petYards)
+{
+    if (!way.count)
+        return {};
+    float const length = WayLength(way);
+    for (float yards = WAY_AHEAD_YARDS; yards < length; yards += WAY_POINT_STEP)
+    {
+        Point const point = Ahead(way, yards);
+        if (!InKeepOut(point, units, unitCount, met, metCount, petYards))
+            return point;
+    }
+    return way.points[way.count - 1];
+}
+
+// The walk's entries as its source sets them (AS.32): within WAY_POINT_YARDS of the point ahead, and the order's
+// targets' default keep-outs dropped. The first entry is the walk's
+inline std::size_t WalkEntries(Point point, Met const* met, std::size_t metCount, std::uint8_t walkRank, Entry* out,
+                               std::size_t outMax)
+{
+    if (!outMax)
+        return 0;
+    std::size_t count = 0;
+    Entry& walk = out[count++];
+    walk = Entry{};
+    walk.anchor = Anchor::Point;
+    walk.x = point.x;
+    walk.y = point.y;
+    walk.kind = Kind::Within;
+    walk.range = WAY_POINT_YARDS;
+    walk.rank = walkRank;
+    for (std::size_t i = 0; i < metCount && count < outMax; ++i)
+    {
+        if (!Wanted(met[i].unit.id, met, metCount))
+            continue;
+        Entry& drop = out[count++];
+        drop = Entry{};
+        drop.anchor = Anchor::Unit;
+        drop.unitId = met[i].unit.id;
+        drop.kind = Kind::DefaultDrop;
+        drop.rank = walkRank;
+    }
+    return count;
+}
+
+// The rest of a kept way from where the bot stands: the bot's place, the nearest place on the way, and the way on
+inline Way Rest(Way const& kept, Point at)
+{
+    Way rest;
+    rest.fresh = kept.fresh;
+    rest.cut = kept.cut;
+    rest.points[0] = at;
+    rest.count = 1;
+    if (!kept.count)
+        return rest;
+    Point nearest = kept.points[0];
+    float best = Length(Sub(at, nearest));
+    std::size_t next = 1;
+    for (std::size_t i = 1; i < kept.count; ++i)
+    {
+        Point const a = kept.points[i - 1];
+        Point const d = Sub(kept.points[i], a);
+        float const length2 = Dot(d, d);
+        float const t = length2 > 0.0f ? std::clamp(Dot(Sub(at, a), d) / length2, 0.0f, 1.0f) : 0.0f;
+        Point const q = Add(a, Scale(d, t));
+        float const yards = Length(Sub(at, q));
+        if (yards < best)
+        {
+            best = yards;
+            nearest = q;
+            next = i;
+        }
+    }
+    auto const add = [&rest](Point p)
+    {
+        if (Length(Sub(p, rest.points[rest.count - 1])) <= KEPT_YARDS)
+            return;
+        if (rest.count == WAY_POINTS)
+        {
+            rest.cut = true;
+            return;
+        }
+        rest.points[rest.count++] = p;
+    };
+    add(nearest);
+    for (std::size_t i = next; i < kept.count; ++i)
+        add(kept.points[i]);
+    return rest;
+}
+
+// The detour has run dry (AS.49): the walk's point sits at the way's end (the way is no longer than WAY_AHEAD_YARDS,
+// or no place from there on lies outside every keep-out), and that end lies inside a keep-out or where the bot stands.
+// Asked of a kept way's rest, and of a way that is not fresh at the choice. By length alone a stale way of 40 yd whose
+// end lay 3 yd from a creature of reach 30 was gone round towards that end: the bot stood at the keep-out's edge until
+// the net (AS18c, lab10's guarded chest)
+inline bool RunsDry(Way const& rest, Unit const* units, std::size_t unitCount, Met const* met, std::size_t metCount,
+                    float petYards)
+{
+    if (!rest.count)
+        return false;
+#ifdef STEERING_RULES_MUTANTS
+    if (mutant == Mutant::WalkDryByLength && WayLength(rest) > WAY_AHEAD_YARDS)
+        return false;
+#endif
+    Point const end = rest.points[rest.count - 1];
+    if (Length(Sub(WalkPoint(rest, units, unitCount, met, metCount, petYards), end)) > 0.01f)
+        return false;
+    return Length(Sub(end, rest.points[0])) <= WAY_POINT_YARDS ||
+           InKeepOut(end, units, unitCount, met, metCount, petYards);
+}
+
+// The bot as the withdraw's attention reads it (AS18b): walking the rest of its kept way at its speed (towards the
+// place WAY_AHEAD_YARDS on), not the layer's move round, which turns its heading off the creature and drops the
+// attention a reach beyond ATTENTION_YARDS gave (lab10: a handback about 200 ms after each go round)
+inline Watcher AlongWay(Watcher bot, Way const& rest, float speed)
+{
+    bot.velocity = {};
+    Point const d = Sub(Ahead(rest, WAY_AHEAD_YARDS), Point{bot.x, bot.y});
+    float const length = Length(d);
+    if (length > 0.1f)
+        bot.velocity = Scale(d, speed / length);
+    return bot;
+}
+
+// The walk source withdraws (AS.32) when no creature with attention, the order's target and one that fights aside,
+// is on the rest of its kept way
+inline bool Withdraws(Way const& rest, Met const* met, std::size_t metCount, float petYards)
+{
+    for (std::size_t i = 0; i < metCount; ++i)
+        if (!met[i].wanted && !Fights(met[i].unit) && OnWay(met[i].unit, petYards, rest))
+            return false;
+    return true;
+}
+
+// The walk source at each step while it holds (AS18b, AS.49): its entry moves on along the rest of its kept way, or it
+// hands the bot back because the way is clear, the rest ran dry, a fight began or its net ran out
+enum class WalkKeep : std::uint8_t
+{
+    Renew,
+    Clear,
+    Dry,
+    Fight,
+    Net
+};
+
+constexpr std::uint32_t WALK_NET_MS = 30000;  // a detour's bound: a pocket or a creature that keeps pace ends it
+
+inline char const* WordOf(WalkKeep keep)
+{
+    constexpr std::array<char const*, 5> WORDS{"renew", "clear", "dry", "fight", "net"};
+    return WORDS[static_cast<std::size_t>(keep)];
+}
+
+inline WalkKeep KeepWalk(Way const& rest, Unit const* units, std::size_t unitCount, Met const* met,
+                         std::size_t metCount, float petYards, bool inFight, std::uint32_t steeredMs)
+{
+    if (inFight)
+        return WalkKeep::Fight;
+    if (Withdraws(rest, met, metCount, petYards))
+        return WalkKeep::Clear;
+    if (RunsDry(rest, units, unitCount, met, metCount, petYards))
+        return WalkKeep::Dry;
+    return steeredMs >= WALK_NET_MS ? WalkKeep::Net : WalkKeep::Renew;
+}
+
+enum class WalkAnswer : std::uint8_t
+{
+    Nothing,
+    Round,   // the layer becomes active with the walk's entry (AS.32)
+    Attack,  // the order's target (the executor's pick), or a takeable creature with no way round
+    Wait,    // under the keep-outs, on the walk's own clock
+    Danger,  // "way blocked" (AS.33)
+    Again    // the way that is not fresh ran dry: the walk orders again from where the bot stands (AS.49)
+};
+
+enum class WalkWhy : std::uint8_t
+{
+    OffWay,
+    Fights,
+    Wanted,
+    Round,
+    Takes,
+    Moves,
+    WaitedOut,
+    StaysPut,
+    RunDry
+};
+
+inline char const* WordOf(WalkAnswer answer)
+{
+    constexpr std::array<char const*, 6> WORDS{"nothing", "round", "attack", "wait", "danger", "again"};
+    return WORDS[static_cast<std::size_t>(answer)];
+}
+
+inline char const* WordOf(WalkWhy why)
+{
+    constexpr std::array<char const*, 9> WORDS{"off_way", "fights",     "wanted",    "round",  "takes",
+                                               "moves",   "waited_out", "stays_put", "run_dry"};
+    return WORDS[static_cast<std::size_t>(why)];
+}
+
+struct WalkChoice
+{
+    std::uint64_t id = 0;
+    WalkAnswer answer = WalkAnswer::Nothing;
+    WalkWhy why = WalkWhy::OffWay;
+    bool onWay = false;
+    bool destination = false;  // the way's end is the walk's own and lies inside its keep-out
+};
+
+struct WalkIn
+{
+    Bot bot;  // its place is the way's first point
+    Way way;
+    Unit const* units = nullptr;  // the near picture: the probe's keep-outs
+    std::size_t unitCount = 0;
+    Met const* met = nullptr;  // the creatures with attention
+    std::size_t metCount = 0;
+    std::uint8_t defaultRank = 0;  // Steering::Rank::DefaultKeepOut
+    std::uint8_t walkRank = 0;     // Steering::Rank::Walk
+    std::uint8_t walkSource = 0;   // Steering::Source::Walk
+    std::uint32_t nowMs = 0;
+};
+
+struct WalkOut
+{
+    std::array<WalkChoice, UNITS_MAX> each{};  // per creature with attention, in the order handed in
+    std::size_t count = 0;
+    WalkAnswer answer = WalkAnswer::Nothing;  // the bot's one answer
+    std::uint64_t lead = 0;                   // the creature that gives it; 0 for nothing
+    Point point;                              // the walk's point ahead
+    bool probed = false;
+    bool gains = false;  // a heading gains ground
+    Decision probe;      // the probe's decision, when it ran
+};
+
+// "A heading gains ground" (AS.50): the layer's step on a scratch copy, the picture's default keep-outs and the walk's
+// entries, with the same ground; a move on which every keep-out holds over the horizon and the walk's entry closes
+template <typename GroundTest>
+bool Probe(WalkIn const& in, Point point, Decision& decision, GroundTest&& ground)
+{
+    std::array<Entry, LIST_MAX> entries{};
+    std::size_t const count =
+        WalkEntries(point, in.met, in.met ? in.metCount : 0, in.walkRank, entries.data(), entries.size());
+    for (std::size_t e = 0; e < count; ++e)
+        entries[e].source = in.walkSource;
+    Input probe;
+    probe.bot = in.bot;
+    probe.units = in.units;
+    probe.unitCount = in.units ? in.unitCount : 0;
+    probe.entries = entries.data();
+    probe.entryCount = count;
+    probe.defaultRank = in.defaultRank;
+    probe.nowMs = in.nowMs;
+#ifdef STEERING_RULES_MUTANTS
+    auto const open = [&in](float angle, float yards)
+    {
+        return GroundAnswer{Ground::Floor, yards, in.bot.x + std::cos(angle) * yards,
+                            in.bot.y + std::sin(angle) * yards, 0.0f};
+    };
+    Output const out = mutant == Mutant::WalkRoundBlind ? Decide(probe, open) : Decide(probe, ground);
+#else
+    Output const out = Decide(probe, ground);
+#endif
+    decision = out.decision;
+    if (out.decision.move != Move::Go)
+        return false;
+    for (std::size_t e = out.prepared.listCount; e < out.prepared.entryCount; ++e)
+        if (out.report.entries[e].state != EntryState::Holds)
+            return false;
+    EntryReport const& walk = out.report.entries[0];
+    return walk.state == EntryState::Broken && walk.closing;
+}
+
+// The choice (AS.31's table; AS.33; AS.49 to AS.51), per creature with attention: the order's target is attacked when
+// takeable, else left to its executor; one that fights the bot is the fight's; one off the way gets nothing. On the
+// way: on a way that is not fresh and runs dry, the walk orders again; else where a heading gains ground and the way's
+// own end does not lie in its keep-out, it is gone round; else a takeable one is attacked, one that moves is waited for
+// until its net, and one that stays put raises danger. The probe runs at most once, only for a creature on the way. The
+// bot's one answer: an attack, then danger, a wait, ordering again, going round; among equals the nearest creature
+template <typename GroundTest>
+WalkOut Choose(WalkIn const& in, GroundTest&& ground)
+{
+    WalkOut out;
+    out.count = in.met ? std::min(in.metCount, UNITS_MAX) : 0;
+    float const pet = in.bot.petYards;
+    out.point = WalkPoint(in.way, in.units, in.units ? in.unitCount : 0, in.met, out.count, pet);
+    bool const ownEnd = EndIsFinal(in.way);
+    bool ask = false;
+    for (std::size_t i = 0; i < out.count; ++i)
+    {
+        Met const& met = in.met[i];
+        WalkChoice& choice = out.each[i];
+        choice.id = met.unit.id;
+        if (Wanted(met.unit.id, in.met, out.count))
+        {
+            choice.why = WalkWhy::Wanted;
+            choice.answer = Takeable(met) ? WalkAnswer::Attack : WalkAnswer::Nothing;
+            continue;
+        }
+        if (Fights(met.unit))
+        {
+            choice.why = WalkWhy::Fights;
+            continue;
+        }
+        choice.onWay = OnWay(met.unit, pet, in.way);
+        if (!choice.onWay)
+            continue;
+        Point centre;
+        float radius = 0.0f;
+        choice.destination = ownEnd && KeepOutOf(met.unit, pet, centre, radius) &&
+                             Length(Sub(in.way.points[in.way.count - 1], centre)) < radius;
+        ask = ask || !choice.destination;
+    }
+    bool const dry = ask && !ownEnd && RunsDry(in.way, in.units, in.unitCount, in.met, out.count, pet);
+    if (ask && !dry)
+    {
+        out.probed = true;
+        out.gains = Probe(in, out.point, out.probe, ground);
+    }
+    for (std::size_t i = 0; i < out.count; ++i)
+    {
+        Met const& met = in.met[i];
+        WalkChoice& choice = out.each[i];
+        if (!choice.onWay)
+            continue;
+#ifdef STEERING_RULES_MUTANTS
+        if (mutant == Mutant::WalkFightsOnWay)
+        {
+            choice.answer = WalkAnswer::Attack;
+            choice.why = WalkWhy::Takes;
+            continue;
+        }
+#endif
+        if (!choice.destination && dry)
+        {
+            choice.answer = WalkAnswer::Again;
+            choice.why = WalkWhy::RunDry;
+        }
+        else if (!choice.destination && out.gains)
+        {
+            choice.answer = WalkAnswer::Round;
+            choice.why = WalkWhy::Round;
+        }
+        else if (Takeable(met))
+        {
+            choice.answer = WalkAnswer::Attack;
+            choice.why = WalkWhy::Takes;
+        }
+        else if (!Moves(met))
+        {
+            choice.answer = WalkAnswer::Danger;
+            choice.why = WalkWhy::StaysPut;
+        }
+        else
+        {
+            bool ranOut = met.wait.on && Ended(met.wait.sinceMs + WAY_WAIT_MS, in.nowMs);
+#ifdef STEERING_RULES_MUTANTS
+            ranOut = ranOut && mutant != Mutant::WalkNoNet;
+#endif
+            choice.answer = ranOut ? WalkAnswer::Danger : WalkAnswer::Wait;
+            choice.why = ranOut ? WalkWhy::WaitedOut : WalkWhy::Moves;
+        }
+    }
+    constexpr std::array<std::uint8_t, 6> PRIORITY{0, 1, 5, 3, 4, 2};  // by WalkAnswer
+    std::uint8_t best = 0;
+    float bestYards = 0.0f;
+    for (std::size_t i = 0; i < out.count; ++i)
+    {
+        WalkChoice const& choice = out.each[i];
+        std::uint8_t const priority = PRIORITY[static_cast<std::size_t>(choice.answer)];
+        if (!priority)
+            continue;
+        float const yards = Length(Sub(Point{in.met[i].unit.x, in.met[i].unit.y}, Point{in.bot.x, in.bot.y}));
+        if (priority > best ||
+            (priority == best && (yards < bestYards || (yards == bestYards && choice.id < out.lead))))
+        {
+            best = priority;
+            bestYards = yards;
+            out.answer = choice.answer;
+            out.lead = choice.id;
+        }
+    }
+    return out;
+}
+
+// The walk's wait clock for one creature after a look's answer (AS.53): it starts at the first wait, holds through the
+// danger its net raised, and clears at any other answer
+inline WayWait NextWait(WayWait const& before, WalkAnswer answer, std::uint32_t nowMs)
+{
+    if (answer == WalkAnswer::Wait)
+        return before.on ? before : WayWait{true, nowMs};
+    if (answer == WalkAnswer::Danger)
+        return before;
+    return WayWait{};
+}
+
+// AS18c (AS.33, AS.53): the walk source's holds, the bot kept at its spot under the keep-outs: a wait for a creature
+// that moves, its choice asked again at the quest executor's look pace, and the hold after a danger until the walk
+// takes it (Steering::TakeBlocked). Every hold ends: at a fight, or at its bound (the wait's own net raises danger
+// first). Tuning values
+enum class WalkHold : std::uint8_t
+{
+    None,
+    Wait,
+    Blocked
+};
+
+enum class HoldKeep : std::uint8_t
+{
+    Renew,
+    Look,  // a wait asks the choice again
+    Fight,
+    Net
+};
+
+constexpr std::uint32_t WALK_LOOK_MS = 2000;     // the quest executor's look (QUEST_SCAN_MS)
+constexpr std::uint32_t BLOCKED_HOLD_MS = 3000;  // a walk takes the danger at its next tick
+constexpr std::uint32_t WAIT_HOLD_MS = WAY_WAIT_MS + 2 * WALK_LOOK_MS;
+
+inline char const* WordOf(HoldKeep keep)
+{
+    constexpr std::array<char const*, 4> WORDS{"renew", "look", "fight", "net"};
+    return WORDS[static_cast<std::size_t>(keep)];
+}
+
+inline HoldKeep KeepHold(WalkHold hold, bool inFight, std::uint32_t heldMs, std::uint32_t sinceLookMs)
+{
+    if (inFight)
+        return HoldKeep::Fight;
+    if (heldMs >= (hold == WalkHold::Wait ? WAIT_HOLD_MS : BLOCKED_HOLD_MS))
+        return HoldKeep::Net;
+    if (hold == WalkHold::Wait && sinceLookMs >= WALK_LOOK_MS)
+        return HoldKeep::Look;
+    return HoldKeep::Renew;
 }
 }  // namespace SteeringRules
 

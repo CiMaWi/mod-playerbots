@@ -1024,7 +1024,7 @@ void CheckEventSources()
                            std::string("leg_done:") + TravelRoute::LegTypeWord(type);
     Check(legs, "events: leg_done:<leg type> for every leg type");
     bool reasons = true;
-    for (int r = 0; r <= static_cast<int>(FailReason::NoArrival); ++r)
+    for (int r = 0; r <= static_cast<int>(FailReason::WayBlocked); ++r)
     {
         FailReason const reason = static_cast<FailReason>(r);
         std::string const word = TravelLegs::FailWord(reason);
@@ -1059,8 +1059,9 @@ void CheckEventSources()
         {FailReason::Teleport, Outcome::Abandoned},
         {FailReason::Moved, Outcome::Abandoned},
         {FailReason::NoArrival, Outcome::Abandoned},
+        {FailReason::WayBlocked, Outcome::Danger},
     };
-    static_assert(sizeof(outcomes) / sizeof(outcomes[0]) == static_cast<std::size_t>(FailReason::NoArrival) + 1,
+    static_assert(sizeof(outcomes) / sizeof(outcomes[0]) == static_cast<std::size_t>(FailReason::WayBlocked) + 1,
                   "every fail reason has its outcome line");
     for (auto const& [reason, outcome] : outcomes)
         Check(TravelLegs::FailOutcome(reason) == outcome, std::string("outcome: ") + TravelLegs::FailWord(reason) +
@@ -2228,6 +2229,44 @@ std::vector<std::pair<bool, std::string>> OrderWalkCase(OrderWalk orderWalk)
     checks.emplace_back(back.walks.empty() && back.links.size() == 1 && back.AvoidsEdge(1, 3),
                         "order walk: a ride's no_exit refuses its link, no walk");
     return checks;
+}
+
+// Awareness AS18c (AS.55): a blocked way is a stretch given up: the leg's key in the record (a graph walk's link; a
+// walk off the graph from the bot's spot to the piece's end, not from its old start), a replan within MAX_REPLANS
+// and then the trip's end `danger`; its words have their rows
+void CheckWayBlocked()
+{
+    Check(std::string(TravelLegs::FailWord(FailReason::WayBlocked)) == "way_blocked" &&
+              TravelLegs::FailOutcome(FailReason::WayBlocked) == StatusEnd::Outcome::Danger,
+          "way blocked: its word, and a trip it ends ends `danger`");
+    FailedAttempts::Failure off;
+    off.leg = FailedAttempts::Leg::OffGraphWalk;
+    off.walkFrom = {0, 10.0f, 10.0f, 0.0f};
+    off.walkTo = {0, 90.0f, 10.0f, 0.0f};
+    off.spot = {0, 40.0f, 12.0f, 0.0f};
+    FailedAttempts::Failure const blocked = TravelLegs::BlockedFrom(off);
+    Check(blocked.walkFrom.X == 40.0f && blocked.walkFrom.Y == 12.0f && blocked.walkTo.X == 90.0f,
+          "way blocked: a walk off the graph is keyed from the bot's spot to the piece's end");
+    FailedAttempts::Failure link;
+    link.leg = FailedAttempts::Leg::GraphWalk;
+    link.fromNode = 1;
+    link.toNode = 2;
+    link.walkFrom = {0, 1.0f, 1.0f, 0.0f};
+    link.spot = {0, 40.0f, 12.0f, 0.0f};
+    FailedAttempts::Failure const kept = TravelLegs::BlockedFrom(link);
+    Check(kept.fromNode == 1 && kept.toNode == 2 && kept.walkFrom.X == 1.0f,
+          "way blocked: a graph walk keeps its link (the mutant that keys every walk from the spot is killed)");
+    Trip trip = StartedTrip(FullRoute());
+    Check(Go(trip, At(NODES[1], 2000), NodeAt).act == Act::Walk, "way blocked: the walk heads on along its link");
+    FailedAttempts::Record record;
+    Check(Failed(record, trip, FailReason::WayBlocked) == TravelLegs::Recovery::Replan &&
+              Refused(record).AvoidsEdge(1, 2),
+          "way blocked: replan 1 of 3; the record refuses the link to the next route");
+    for (int replan = 2; replan <= TravelLegs::MAX_REPLANS; ++replan)
+        Check(TravelLegs::AfterFailure(trip, FailReason::WayBlocked) == TravelLegs::Recovery::Replan,
+              "way blocked: replan " + std::to_string(replan) + " of 3");
+    Check(TravelLegs::AfterFailure(trip, FailReason::WayBlocked) == TravelLegs::Recovery::Abort,
+          "way blocked: the fourth blocked way ends the trip");
 }
 
 void CheckRefusedOrderWalk()
@@ -5084,6 +5123,7 @@ int main()
     CheckFailedRows();
     CheckNoCrossing();
     CheckRefusedOrderWalk();
+    CheckWayBlocked();
     CheckWaitClockAndLoss();
     CheckBack();
     CheckDeckReach();

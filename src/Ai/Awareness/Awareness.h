@@ -23,8 +23,10 @@
 
 class ChatHandler;
 class Corpse;
+class Creature;
 class Player;
 class PlayerbotAI;
+class Spell;
 struct CreatureTemplate;
 class Unit;
 struct GraveyardStruct;
@@ -34,6 +36,17 @@ struct Position;
 // Every call runs on the bot's own map thread, or on the world thread between map updates (console commands)
 namespace Awareness
 {
+// AS28 (S1, AS.43): how a creature fights, as a player who knows the zone has learned it: whether the engine keeps it
+// at a spell's range (its SmartAI script's main or combat-move spell, else a combat distance; a C++-scripted creature
+// by its mana) and that range as its strike reach. Learned once per kind (LoadCasting, before any map runs); a lookup
+struct Casting
+{
+    bool casts = false;
+    float reachYards = 0.0f;  // 0 for one that closes to melee
+};
+void LoadCasting();
+Casting CastingOf(Creature const* creature);
+
 // The enemies of one fight that get a FightEnemy row (AW5); more are not written
 constexpr std::size_t FIGHT_ENEMIES_KEPT = 32;
 // The joiners a taken pick keeps for its target (AW54, the FightEnemy row's "named at the pull"); more go unmarked
@@ -165,6 +178,9 @@ struct Store
     Leaving leaving;
     // The trip id of a leaving's walk a death cut: ended at the next rise's judgement (0: none)
     std::uint32_t droppedWalk = 0;
+    // AS33 (AS32 fault 4): the trip id of a leaving's walk that ended `done` while the walk goes on (ASL1): a death on
+    // it still drops it (AwarenessRules::TripDeathDrops); ended by the next death (0: none)
+    std::uint32_t leaveTrip = 0;
     // AW33b: the self-rise rule's last ask (one per tick), the first ask of a body whose death has no edge's stamp,
     // and the self-resurrection it ordered (the Rise row's `self`); all ended by the rise and by the next death
     std::uint32_t selfRiseAskMs = 0;
@@ -181,8 +197,14 @@ struct Store
     std::uint32_t fightStrength = 0;
     bool fightCreaturesOnly = true;
     bool fightBeside = false;
+    // AS.59: the side's health (the bot and the fight's pet) at the start and its lowest; the fight's pet, fixed at the
+    // open (0: none), and its share of the side's maximum health then; the bot's own start and lowest, for the row
     float fightStartPct = 100.0f;
     float fightLowestPct = 100.0f;
+    std::uint64_t fightPetGuid = 0;
+    float fightPetShare = 0.0f;
+    float fightOwnStartPct = 100.0f;
+    float fightOwnLowestPct = 100.0f;
     // AW57 (§3.10 part 1): the fight judgement's last answer (stay at the open, before the first), the bot's health it
     // was judged at, and the combat references counted at the last tick (a join past the kept enemies raises it)
     AwarenessRules::FightAnswer fightAnswer;
@@ -216,18 +238,42 @@ struct Store
     std::uint8_t flightTrailStep = 0;
     std::uint64_t flightTarget = 0;
     std::uint32_t flightSetMs = 0;
+    // AS27b: the flight's last step (OnFlightTick runs on its own clock at the bot's update)
+    std::uint32_t flightTickMs = 0;
+    // AS29 (AS.42): the last step at which a creature fought the bot, and the chasers the entries were last written
+    // from, so the quiet second before a reset keeps them
+    std::uint32_t flightFoughtMs = 0;
+    AwarenessRules::FlightChasers flightEntryChasers;
     float flightHomeYards = 0.0f;
     std::uint32_t flightPressed = 0;
     std::uint32_t flightPressedAway = 0;
     // AS12b (AS.27, AS.28): the flight's ready tools, read at the take, after each cast of the bot (its last spell's id
     // and second) and on a change of the chasers, never per tick; the forecast at each step reads this list
     AwarenessRules::FlightTools flightTools;
+    // AS31: the bot's own casts since the take, by spell (OnSpellCast); the end writes them
+    AwarenessRules::FlightCasts flightCasts;
     std::uint32_t flightCastId = 0;
     std::int64_t flightCastTime = 0;
     // AS13 (AS.29): the layer found no ground at the flight's last step (the stretch does not open after it); the
     // careful stretch a survived flight opened and the one danger raised in it (AwarenessRules::AfterFlight)
     bool flightNoGround = false;
+    // AS27b (AS.41, F1 settled 2, 3): the fresh creatures the flight's decided steps entered (pulls, each once, with
+    // its head start; the forecast counts those AwarenessRules::PullsLive keeps), how many (at most the list), the
+    // nearest the bot came to one's centre (below 0: none), and what the ticks watch (turns, the slow)
+    AwarenessRules::FlightChasers flightPulls;
+    std::uint32_t flightPulled = 0;
+    float flightNearest = -1.0f;
+    AwarenessRules::FlightWatch flightWatch;
+    // AS29b (AS.46, S3): the flight's cause was the engine rule's leave (it never turns), when it last asked the turn,
+    // and the turn's last answer (its end row's ours and weight)
+    bool flightUnfightable = false;
+    std::uint32_t flightTurnAskMs = 0;
+    AwarenessRules::TargetAnswer flightTurn;
     AwarenessRules::FlightStretch stretch;
+    // AS15 (AS.30, AS.58): the one recovery after a survived flight end or a rise (begun, or due at the combat flag's
+    // fall), stepped at the bot's update (OnFlightTick)
+    AwarenessRules::Recovery recovery;
+    bool recoverArm = false;  // a rise's recovery: the layer's watch arms at the next update (RecoveryTick)
     // AS13 (AS.37): the last order's danger event, one per order (AwarenessRules::RaiseForOrder)
     AwarenessRules::OrderDanger orderDanger;
     // The pick's wait (and the quest executor's hold, AW54d): its clock on the map it began on, its point while the
@@ -287,7 +333,8 @@ bool CareStretch(PlayerbotAI* botAI);
 // AS13 (AS.29, INTERFACE.md §19.4): what a caller reads after a flight: the careful stretch (CareStretch) and the
 // danger awareness raised, its cause or none, with its getMSTime stamp. The danger is kept until the bot is ROW_YARDS
 // from where it stood at the raise or ROW_SECONDS have passed (AwarenessRules::DangerAt): any number of readers, in
-// any order; the read clears nothing. A caller ends its order on a danger raised while that order ran. O(1)
+// any order; the read clears nothing. A caller ends its order on a danger raised while that order ran, and one an
+// order already ended on is none here (AS33, AwarenessRules::OrderDangerAt). O(1)
 struct AfterFlight
 {
     bool careful = false;
@@ -305,6 +352,13 @@ AfterFlight ReadAfterFlight(PlayerbotAI* botAI);
 // no store. O(1), the bot's map thread
 AwarenessRules::DangerCause RaiseOrderDanger(PlayerbotAI* botAI, AwarenessRules::DangerCause cause,
                                              std::uint32_t order);
+// AS33 (AS32 fault 3): the caller ended its order `danger`: the event it ended on is spent and ends no other order
+// (AwarenessRules::SpendOrderDanger). O(1)
+void SpendOrderDanger(PlayerbotAI* botAI);
+
+// AS18c (AS.33): the walk's danger outside an order (a trip's leg, the gather walk, a quest status without an order):
+// its `Retreat danger` row, id `way_blocked`, at every walk that takes it (Steering::TakeBlocked). O(1)
+void RaiseWalkDanger(PlayerbotAI* botAI);
 
 // Where within `radius` of `centre` nobody reaches, at a place the bot can walk to (AwarenessRules::FindSafePoint,
 // INTERFACE.md §3.3): the candidates on their rings, the walkable test from the centre (ground within WALK_Z_YARDS of
@@ -416,9 +470,9 @@ void LoadGraveSides();
 void ChooseHealer(PlayerbotAI* botAI);
 // The deaths in a row of the bot's last death (INTERFACE.md §3.5), 1 at least
 std::uint32_t DeathsInRow(PlayerbotAI* botAI);
-// AW9, after the rise (INTERFACE.md §3.6): the facts a trigger may read in constant time (the store's rise, health,
-// power, the sickness aura; `own` stays unjudged); false for a bot that has not risen since its login, is dead, in a
-// battleground or led by a real player
+// AW9, AS15 (INTERFACE.md §3.6, §19.5): the facts a trigger may read in constant time: the recovery runs (after a
+// flight's end or a rise), the sickness aura of a bot that rose since its login; false for a bot without a store, dead,
+// in a battleground or led by a real player
 bool RecoverFactsOf(PlayerbotAI* botAI, AwarenessRules::RecoverFacts& facts);
 // `playerbots aw look <bot> [target=<entry|guid:<counter>|name>]`: the picture, one unit per line; with a target
 // also the line of who would join it
@@ -542,11 +596,16 @@ bool TakeFlight(PlayerbotAI* botAI, FlightCause cause = FlightCause::Lost);
 // LT1b: the bot's place onto its trail (AwarenessRules::KeepOnTrail) at each AI update of a living bot that does not
 // flee, fly or ride a transport and has a store. O(1)
 void KeepTrail(PlayerbotAI* botAI);
-// AW17, AS11b, the flight's step, at each AI update of a fleeing bot before its engine, a dead one too: the chasers
+// AW17, AS11b, the flight's step, at the update of a fleeing bot every FLIGHT_TICK_MS (AS27b; before the reaction, the
+// AI's delays and its engine), a dead one too: the chasers
 // read again and the forecast asked (AwarenessRules::FlightNext: died, reset, caught, bound), else the entries renewed
 // on a change or before they lapse; the flight orders no move of its own. An end clears the source, writes its
 // `Retreat` row and gives the held stances back; `caught` gives the target back. O(the bot's combat references)
 void OnFlightTick(PlayerbotAI* botAI);
+
+// AS31: the engine's spell hook (the caster's map thread): a fleeing bot's own cast, an item by its spell, is noted
+// for the flight's `Retreat tool` rows. Triggered casts and auto repeats are not the bot's choice and are left out
+void OnSpellCast(Spell const* spell, Unit* caster);
 // The test walk's order (AW.47; AwarenessRetreat.cpp): MovementAction::MoveTo to the point, forced, the last move's
 // memory cleared so a walk that stopped short can be ordered again; false when MoveTo refused it (rooted, stunned).
 // The test walk `aw walk` and the redirect take it

@@ -86,12 +86,17 @@ enum class DecisionKind : uint8_t
     Share,            // groups and guilds (WS13d): a quest shared in a questing group (given, taken, refused)
     Follow,           // pathing (PA170): a follower's wait where it lost its master (wait; off_floor, apart, no_route,
                       // instance; value the yards to the master)
-    Dungeon           // dungeons (WD5e-ii): a bot's own dungeon request answered on the world thread, choice want or
+    Dungeon,          // dungeons (WD5e-ii): a bot's own dungeon request answered on the world thread, choice want or
                       // refused, reason the bot's (quests, gear, console) or the refusal's; value the worth; the
                       // dungeon, its quests, the minutes; ref the catalogue id
+    Walk,             // awareness (AS18b): the walk's choice about a creature with attention (round, attack, wait,
+                      // danger, again; reason its why), value the yards to it, ref its entry; `back` the detour's
+                      // handback (clear, dry, fight, net), value the ms it steered
+    Recover           // awareness (AS15): the recovery's begin (choice begin) and end (rested, net, fight, died),
+                      // reason what began it (reset, caught, bound, turned, rise), value the seconds since its begin
 };
 
-constexpr size_t DECISION_KIND_COUNT = 48;
+constexpr size_t DECISION_KIND_COUNT = 50;
 // clang-format off: a grid of five words per line
 constexpr std::array<std::string_view, DECISION_KIND_COUNT> DECISION_KIND_WORDS = {
     "rpg_status",      "route",           "trip",            "errand",          "inn",
@@ -103,9 +108,9 @@ constexpr std::array<std::string_view, DECISION_KIND_COUNT> DECISION_KIND_WORDS 
     "combat_offengine", "target",         "auction",         "gear",            "way",
     "leave",           "population",      "quest_field",     "assemble",        "offer",
     "fight",           "engine",          "plan_moment",     "strength",        "qgroup",
-    "share",           "follow",          "dungeon"};
+    "share",           "follow",          "dungeon",         "walk",            "recover"};
 // clang-format on
-static_assert(static_cast<size_t>(DecisionKind::Dungeon) + 1 == DECISION_KIND_COUNT, "a word for every decision kind");
+static_assert(static_cast<size_t>(DecisionKind::Recover) + 1 == DECISION_KIND_COUNT, "a word for every decision kind");
 
 constexpr size_t DECISION_ALTERNATIVES = 3;
 

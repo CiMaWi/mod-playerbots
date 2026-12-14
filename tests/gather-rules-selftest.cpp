@@ -1544,6 +1544,16 @@ void WalkCases()
     fresh();
     Check(!walk(0.0f, 1) && !walk(0.0f, 10, 20000) && !walk(0.0f, 29) && walk(0.0f, 1),
           "walk: ticks far apart (a fight in the combat engine) never count toward the stall");
+    // AS18b: the ticks while the steering layer goes round a creature for the walk are a pause
+    fresh();
+    bool steeredFired = walk(0.0f, 25);
+    for (int i = 0; i < 120; ++i)
+    {
+        at[1] = static_cast<float>(i % 3);
+        steeredFired = Gather::WalkStalled(anchor, stalled, false, 1000, at, true) || steeredFired;
+    }
+    Check(!steeredFired && !walk(0.0f, 5) && walk(0.0f, 1),
+          "walk: two minutes the layer steers count nothing; the clock goes on from its balance and still runs out");
 }
 
 // The server's rates (WR29): a take's skill points are the chance times the gathering step, at most to the cap, the

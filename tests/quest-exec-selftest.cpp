@@ -682,6 +682,25 @@ struct ClockRules
     { return StallTries(quest, MAP_A, 0.0f, 0.0f, team, tried, key); };
 };
 
+// AS18b: a walk the steering layer steers round a creature counts nothing toward its stall; after the detour the
+// clock goes on from its balance, measured from where the bot stands, and still runs out
+void SteeredWalk()
+{
+    float nearest = -1.0f;
+    float best = -1.0f;
+    std::uint32_t stalled = 0;
+    bool fired = WalkStalled(nearest, best, stalled, true, 0, 100.0f);
+    for (int i = 0; i < 20; ++i)
+        fired = WalkStalled(nearest, best, stalled, false, 1000, 100.0f) || fired;
+    for (int i = 0; i < 120; ++i)
+        fired = WalkStalled(nearest, best, stalled, false, 1000, 100.0f + static_cast<float>(i % 7), true) || fired;
+    Check(!fired && stalled == 20000, "a walk the layer steers round a creature counts nothing toward its stall");
+    for (int i = 0; i < 9; ++i)
+        fired = WalkStalled(nearest, best, stalled, false, 1000, 100.0f) || fired;
+    Check(!fired && WalkStalled(nearest, best, stalled, false, 1000, 100.0f),
+          "after the detour the walk's clock goes on from its balance and still runs out");
+}
+
 // WT35h: the turn-in's enders. Nearest usable first, an unusable or tried one passed over, every one tried no_ender
 // (none on the map no_place), a fresh start over the same tried set the same ender; a walk that gains nothing tries
 // its ender while another is left, the last one's walk starts again and the order's give-up clock ends it no_ender
@@ -1402,6 +1421,7 @@ void Givers()
 
 int main()
 {
+    SteeredWalk();
     UseChains();
     Rewards();
     Givers();

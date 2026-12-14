@@ -177,7 +177,7 @@ bool DrinkAction::isPossible()
     return false;
 }
 
-bool RestToFullAction::Execute(Event event)
+bool RestToFullAction::Meal(PlayerbotAI* botAI, Player* bot, Event event)
 {
     bool const needHealth = !bot->IsFullHealth();
     bool const needMana = bot->GetMaxPower(POWER_MANA) && !IsFullMana(bot);
@@ -185,7 +185,12 @@ bool RestToFullAction::Execute(Event event)
     bool const drinking = Drinking(bot);
     bool const started = (needMana && !drinking && botAI->DoSpecificAction("drink", event, true)) ||
                          (needHealth && !eating && botAI->DoSpecificAction("eat", event, true));
-    if (!started && !Upkeep::MealHolds(needHealth, needMana, eating, drinking))
+    return started || Upkeep::MealHolds(needHealth, needMana, eating, drinking);
+}
+
+bool RestToFullAction::Execute(Event event)
+{
+    if (!Meal(botAI, bot, event))
         return false;
 
     SetDuration(REST_STEP_MS);

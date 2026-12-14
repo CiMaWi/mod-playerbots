@@ -620,6 +620,27 @@ void MadeWorld()
     Check(BestMove(tied, dwarf, arms[0].numbers, tiedContents, tiedSeen) == 1 &&
               BestMove(tied, dwarf, named("race bias"), tiedContents, tiedSeen) == 0,
           "destination: the race bias draws a dwarf to Loch Modan, which pays a little less");
+
+    // The user, 2026-12-14 (zone balance): a zone draws by its mobs per player over the mean of the sized zones that
+    // hold anyone (here 2,400 mobs, 60 players: 40), within the cap; an empty zone counts one player; a zone under
+    // ZONE_SIZE_MIN (a city) has no draw. The draw multiplies the far pick's zone factor and the move's factor
+    std::vector<FarTaste::ZoneLoad> const loads{{1, 1000, 10}, {2, 1000, 30}, {3, 1000, 0}, {4, 20, 5}, {5, 400, 20}};
+    std::vector<FarTaste::ZoneDraw> const draws = FarTaste::ZoneDraws(loads);
+    auto near = [](float a, float b) { return std::fabs(a - b) < 1e-3f; };
+    Check(draws.size() == 4 && near(FarTaste::DrawOf(draws, 1), 2.0f) && near(draws[0].raw, 2.5f) &&
+              near(FarTaste::DrawOf(draws, 2), 1000.0f / 30.0f / 40.0f) && near(FarTaste::DrawOf(draws, 3), 2.0f) &&
+              near(FarTaste::DrawOf(draws, 4), 1.0f) && near(FarTaste::DrawOf(draws, 5), 0.5f) &&
+              FarTaste::ZoneDraws(std::vector<FarTaste::ZoneLoad>{{1, 1000, 0}}).empty(),
+          "zone draw: mobs per player over the mean, capped; an empty zone at the cap, a city none, no players none");
+    FarTaste::Numbers drawn = arms[0].numbers;
+    drawn.draws = draws;
+    FarTaste::Move const toEmpty{.rate = 10.0f, .content = 3000.0f, .tripMinutes = 10.0f, .zone = 1, .standZone = 2};
+    Check(near(FarTaste::ZoneFactor(1, 10.0f, false, neutral, drawn),
+               2.0f * FarTaste::ZoneFactor(1, 10.0f, false, neutral, arms[0].numbers)) &&
+              near(FarTaste::MoveFactor(toEmpty, neutral, drawn) /
+                       FarTaste::MoveFactor(toEmpty, neutral, arms[0].numbers),
+                   2.0f / (1000.0f / 30.0f / 40.0f)),
+          "zone draw: it multiplies the far pick's zone factor, and a move's by the destination's over the stand's");
     Check(BestMove({}, neutral, arms[0].numbers, contents, seen) == NO_OPTION &&
               BestMove({{3, 0, 5.0f, 100.0f, 30.0f}}, neutral, arms[0].numbers, contents, seen) == NO_OPTION,
           "destination: no far route, or one in a zone without content, is no move");
@@ -644,14 +665,15 @@ void MadeWorld()
           "tally: destinations, the nearest zone's share and the effective number of zones");
 
     // QT5a: the arrival chain in a made world (MadeWorldAt), a level-12 human. From Elwynn (rate 50) the bot moves to
-    // Westfall (100), the zone tied to its race (x1.45 at its level); Darkshore (120) earns more than Westfall's stay
-    // but less than Westfall seen from afar. Without rule A (no margin after an arrival) it loops Westfall-Darkshore-
-    // Westfall. With A alone the bias counts only from afar, so at 10 % it still loops; with B (QT.46 a) the bot stays
-    // in Westfall at every margin. An explorer between two zones 60 minutes apart, both earning 100: before C its
-    // factor (x1.3) is in the worth and it loops at 10 and 25 %; with C (QT.46 b) it stays
-    constexpr std::uint32_t S = 12;   // Elwynn Forest
-    constexpr std::uint32_t X = 40;   // Westfall
-    constexpr std::uint32_t Y = 148;  // Darkshore
+    // Westfall (100), the zone tied to its race (x2.3 at its level: content offset and race); Dustwallow Marsh (120, no
+    // bias; Darkshore before the content offsets of 2026-12-14) earns more than Westfall's stay but less than Westfall
+    // seen from afar. Without rule A (no margin after an arrival) it loops Westfall-Dustwallow-Westfall. With A alone
+    // the bias counts only from afar, so at 10 % it still loops; with B (QT.46 a) the bot stays in Westfall at every
+    // margin. An explorer between two zones 60 minutes apart, both earning 100: before C its factor (x1.3) is in the
+    // worth and it loops at 10 and 25 %; with C (QT.46 b) it stays
+    constexpr std::uint32_t S = 12;  // Elwynn Forest
+    constexpr std::uint32_t X = 40;  // Westfall
+    constexpr std::uint32_t Y = 15;  // Dustwallow Marsh
     FarTaste::Bot const human{.guid = 1, .curiosity = 0.0f, .explorer = false, .race = 1, .level = 12};
     std::vector<std::pair<std::uint32_t, float>> const westfall{{S, 50.0f}, {X, 100.0f}, {Y, 120.0f}};
     StandAt const before = MadeWorldAt(westfall, S, human, 4.0f, false);

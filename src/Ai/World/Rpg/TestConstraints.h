@@ -614,6 +614,12 @@ void Merge(Order& pending, Order&& incoming)
         pending.aboardAt = incoming.aboardAt;
     }
     pending.flush = pending.flush || incoming.flush;  // a flush is no trip: it neither waits nor is replaced
+    // a sight probe is no trip either; the later replaces the earlier
+    if (incoming.sight)
+    {
+        pending.sight = incoming.sight;
+        pending.sightObject = incoming.sightObject;
+    }
     if (incoming.rememberNode)  // applied after the constraints: a release posted with it does not forget it
     {
         pending.rememberNode = incoming.rememberNode;

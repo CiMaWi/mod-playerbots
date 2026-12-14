@@ -9,6 +9,8 @@
 #include "MoveSpline.h"
 #include "NewRpgInternal.h"
 #include "Player.h"
+#include "Playerbots.h"
+#include "Steering.h"
 #include "TravelGraph.h"
 #include "TravelProgress.h"
 
@@ -41,6 +43,7 @@ void ObserveTravelProgress(BotTravel& block, Player& bot, HeldTrip& travel, uint
     facts.carried = bot.IsInFlight();
     facts.hasLeg = leg != nullptr;
     facts.walks = leg && (leg->type == TravelRoute::LegType::Walk || approach);
+    facts.steered = Steering::Walks(GET_PLAYERBOT_AI(&bot));
     Owner const owner = TravelProgress::OwnerOf(facts);
     bool const walkDue = progress.Reason() == TravelProgress::Overdue::Walk;
     auto const sample =

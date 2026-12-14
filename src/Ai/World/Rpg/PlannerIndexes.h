@@ -23,6 +23,7 @@
 #include <vector>
 
 #include "ContentLocks.h"
+#include "FarTaste.h"
 
 // What the planner reads (travel plan WT12b, PLAN 3.8): the immutable indexes (zones, services, hubs) built once on a
 // worker from a copy the world thread gathered, and the crowding counts the world thread publishes every few seconds.
@@ -229,6 +230,8 @@ struct GatherInput
     std::vector<SpawnRecord> spawns;
     std::vector<ZoneRecord> zones;
     std::uint32_t unresolved{0};  // spawns without a map or area at gather time, skipped
+    // The user, 2026-12-14 (zone balance): each zone's size, its killable normal-mob spawns (FarTaste::ZoneDraws)
+    std::unordered_map<std::uint32_t, std::uint32_t> zoneMobs;
 };
 
 struct GatherLeftOut
@@ -484,12 +487,15 @@ public:
     std::vector<ZoneRecord> zones;  // sorted by zone id
     std::vector<Service> services;  // in a canonical order (map, position, entry)
     std::vector<Hub> hubs;          // ordered by map, then their first spawn
+    // The user, 2026-12-14 (zone balance): zone -> its killable normal-mob spawns, its size (FarTaste::ZoneDraws)
+    std::unordered_map<std::uint32_t, std::uint32_t> zoneMobs;
     IndexStats stats;
 
     static PlannerIndexes Build(GatherInput input)
     {
         PlannerIndexes indexes;
         indexes.stats.unresolved = input.unresolved;
+        indexes.zoneMobs = std::move(input.zoneMobs);
         indexes.BuildZones(std::move(input.zones));
         indexes.BuildServices(std::move(input.spawns));
         indexes.BuildHubs();
@@ -870,6 +876,9 @@ struct CrowdingSnapshot
     // (GoalApply::FieldOrderNode); players hold no order. Node ids are unique across maps
     std::unordered_map<std::uint32_t, std::uint32_t> fieldBots;
     std::uint32_t fieldOrders{0};
+    // The user, 2026-12-14 (zone balance): each sized zone's draw from this pass's players and the indexes' sizes
+    // (FarTaste::ZoneDraws); empty before the indexes are ready
+    std::vector<FarTaste::ZoneDraw> zoneDraws;
 
     void AddFieldOrder(std::uint32_t node)
     {
