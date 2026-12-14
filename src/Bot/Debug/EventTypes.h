@@ -41,9 +41,10 @@ enum class EventType : uint8_t
     DeathScene,  // beside the Death row of a bot (awareness AW5)
     Equip,
     Fight,
-    FightEnemy,  // a unit that entered a bot's fight (awareness AW5)
-    FightMore,   // directly after its Fight row, the same src (combat-foundation MEASURES §2.1)
-    FightScene,  // a bot's fight began (awareness AW5)
+    FightEnemy,   // a unit that entered a bot's fight (awareness AW5)
+    FightLesson,  // a bot's fight closed: what its worth read of it (awareness-2 AS.59)
+    FightMore,    // directly after its Fight row, the same src (combat-foundation MEASURES §2.1)
+    FightScene,   // a bot's fight began (awareness AW5)
     FishTrip,
     Flee,
     Flight,
@@ -187,6 +188,7 @@ constexpr std::array<TypeRow, EVENT_TYPE_COUNT> TYPES = {{
     {EventType::Equip, "Equip", STARTER_RECORD_ROW},
     {EventType::Fight, "Fight", ROW_ONLY},
     {EventType::FightEnemy, "FightEnemy", ROW_ONLY},
+    {EventType::FightLesson, "FightLesson", ROW_ONLY},
     {EventType::FightMore, "FightMore", ROW_ONLY},
     {EventType::FightScene, "FightScene", ROW_ONLY},
     {EventType::FishTrip, "FishTrip", ROW_ONLY},

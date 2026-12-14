@@ -50,6 +50,7 @@
 #include "ObjectMgr.h"
 #include "PathGenerator.h"
 #include "PerfMonitor.h"
+#include "Pet.h"
 #include "PlannerIndexes.h"
 #include "PlannerService.h"
 #include "Player.h"
@@ -481,6 +482,47 @@ struct Worker
     }
 };
 
+// AS.59: the side's pet, the bot's living pet that stays (a hunter's pet, a warlock's demon, a lasting ghoul or water
+// elemental); a timed summon, a guardian, a totem or a charmed unit is not. O(1)
+Pet* SidePet(Player* bot)
+{
+    Pet* pet = bot->GetPet();
+    return pet && pet->IsAlive() && !pet->isTemporarySummoned() ? pet : nullptr;
+}
+
+// Its maximum health over the side's (the bot's plus its own); 0 with no pet
+float PetShareOf(Player* bot, Pet const* pet)
+{
+    if (!pet)
+        return 0.0f;
+    double const own = static_cast<double>(bot->GetMaxHealth());
+    double const its = static_cast<double>(pet->GetMaxHealth());
+    return own + its > 0.0 ? static_cast<float>(its / (own + its)) : 0.0f;
+}
+
+// The open fight's pet's health in percent; 0 when it died or went, or the fight opened with none
+float FightPetPct(Player* bot, Store const& store)
+{
+    if (!store.fightPetGuid)
+        return 0.0f;
+    Pet* pet = bot->GetPet();
+    return pet && pet->IsAlive() && pet->GetGUID().GetRawValue() == store.fightPetGuid ? pet->GetHealthPct() : 0.0f;
+}
+
+// The side's pet as Self and FightInput read it: the open fight's pet while a fight is open, else the living pet now
+void FillSide(Player* bot, Store const* store, float& petShare, float& petPct)
+{
+    if (store && store->fightOpen)
+    {
+        petShare = store->fightPetShare;
+        petPct = FightPetPct(bot, *store);
+        return;
+    }
+    Pet const* pet = SidePet(bot);
+    petShare = PetShareOf(bot, pet);
+    petPct = pet ? pet->GetHealthPct() : 0.0f;
+}
+
 void FillSelf(PlayerbotAI* botAI, Player* bot, AwarenessRules::Self& self)
 {
     self.guid = bot->GetGUID().GetRawValue();
@@ -496,6 +538,7 @@ void FillSelf(PlayerbotAI* botAI, Player* bot, AwarenessRules::Self& self)
     Unit* victim = bot->GetVictim();
     self.fightsGuid = victim ? victim->GetGUID().GetRawValue() : 0;
     self.worth = botAI->awareness ? AwarenessRules::WorthOf(botAI->awareness->worth) : AwarenessRules::WORTH_START;
+    FillSide(bot, botAI->awareness.get(), self.petShare, self.petPct);
 }
 
 void Fill(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t nowMs,
@@ -2392,6 +2435,7 @@ AwarenessRules::FightInput FightInputOf(Player* bot, Store& store, AwarenessRule
     fight.why = why;
     fight.healthPct = bot->GetHealthPct();
     fight.worth = AwarenessRules::WorthOf(store.worth);
+    FillSide(bot, &store, fight.petShare, fight.petPct);
     fight.playerClass = bot->getClass();
     fight.level = static_cast<std::uint8_t>(bot->GetLevel());
     fight.instanced = bot->GetMap() && bot->GetMap()->Instanceable();
@@ -2512,7 +2556,14 @@ void OnFightOpen(PlayerbotAI* botAI)
     store.fightOpen = true;
     store.fightStrength = 0;
     store.fightCreaturesOnly = true;
-    store.fightStartPct = bot->GetHealthPct();
+    // AS.59: the fight's side, fixed at the open: the pet out and alive now, at its maximum health now
+    Pet const* pet = SidePet(bot);
+    store.fightPetGuid = pet ? pet->GetGUID().GetRawValue() : 0;
+    store.fightPetShare = PetShareOf(bot, pet);
+    store.fightOwnStartPct = bot->GetHealthPct();
+    store.fightOwnLowestPct = store.fightOwnStartPct;
+    store.fightStartPct =
+        AwarenessRules::SidePct(store.fightOwnStartPct, store.fightPetShare, pet ? pet->GetHealthPct() : 0.0f);
     store.fightLowestPct = store.fightStartPct;
     EndWait(store, bot, AwarenessRules::ClockEvent::FightOpen);
 
@@ -2579,11 +2630,13 @@ void OnFightClose(PlayerbotAI* botAI)
     Player* bot = botAI->GetBot();
     if (!bot || !store.fightOpen)
         return;
+    // AS.59: the side's lowest with its health now (the fight's pet, 0 when it died or went)
+    float const ownNow = bot->GetHealthPct();
+    float const sideNow = AwarenessRules::SidePct(ownNow, store.fightPetShare, FightPetPct(bot, store));
     store.fightOpen = false;
     store.fightCloseMs = getMSTime();
     // More enemies than the store keeps: an F it does not know; AW17: a fight with a flight teaches the worth nothing
-    if (store.fightEnemyCount >= FIGHT_ENEMIES_KEPT || store.fled)
-        return;
+    bool const many = store.fightEnemyCount >= FIGHT_ENEMIES_KEPT;
     // AW54 (§3.9 part 1): not from a fight the tally split (a running part lasts SPLIT_MS) or a logout closed
     bool const split = getMSTimeDiff(store.fightStartMs, getMSTime()) >= CombatTally::SPLIT_MS;
     bool const logout = bot->GetSession() && bot->GetSession()->PlayerLogout();
@@ -2591,12 +2644,21 @@ void OnFightClose(PlayerbotAI* botAI)
     lesson.closed = !split && !logout;
     lesson.died = !bot->IsAlive();
     lesson.startPct = store.fightStartPct;
-    lesson.lowestPct = std::min(store.fightLowestPct, bot->GetHealthPct());
+    lesson.lowestPct = std::min(store.fightLowestPct, sideNow);
     lesson.beside = store.fightBeside;
     lesson.enemies = store.fightEnemyCount;
     lesson.creaturesOnly = store.fightCreaturesOnly;
     lesson.strength = store.fightStrength;
-    store.worth = AwarenessRules::Learned(store.worth, lesson);
+    AwarenessRules::Worth const next = many || store.fled ? store.worth : AwarenessRules::Learned(store.worth, lesson);
+    // AS.59: a row for every closed fight, its word the first gate that kept the worth from learning
+    if (EventLog::Wanted(EventLog::EventType::FightLesson))
+        EventLog::Emit(bot, EventLog::EventType::FightLesson,
+                       AwarenessRules::LessonWord(lesson, store.fled, many, split, logout),
+                       AwarenessRules::LessonId(lesson, store.fightPetShare),
+                       static_cast<int64>(AwarenessRules::LessonAmount(lesson, AwarenessRules::WorthOf(next),
+                                                                       store.fightOwnStartPct,
+                                                                       std::min(store.fightOwnLowestPct, ownNow))));
+    store.worth = next;
 }
 
 void OnFightTick(PlayerbotAI* botAI)
@@ -2606,8 +2668,14 @@ void OnFightTick(PlayerbotAI* botAI)
     if (!store || !bot)
         return;
     // AW54: the fight's lowest health, the worth's cost
+    // AS.59: the side's, the fight's pet counting with 0 once it died or went
     if (store->fightOpen)
-        store->fightLowestPct = std::min(store->fightLowestPct, bot->GetHealthPct());
+    {
+        float const own = bot->GetHealthPct();
+        store->fightOwnLowestPct = std::min(store->fightOwnLowestPct, own);
+        store->fightLowestPct = std::min(store->fightLowestPct,
+                                         AwarenessRules::SidePct(own, store->fightPetShare, FightPetPct(bot, *store)));
+    }
     // AW57, AW17: a change of the units fighting the bot, a join (an enemy entered below, or more references than the
     // last tick: a fight past its kept enemies enters nobody) or a drop (fewer references and nobody entered)
     std::uint32_t const refs = CombatRefs(bot);

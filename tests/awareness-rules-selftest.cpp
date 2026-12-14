@@ -12860,6 +12860,231 @@ void TestAs29bMutants()
     Check(insideReach > 0, "mutant: turning inside the others' reach (the chasers alone judged) fails its cases");
 }
 
+// AS34 (AS.59): the bot's side in the worth, the bot and its pet
+void CheckAs34(bool ok, char const* what)
+{
+    std::printf("AS34 %s: %s\n", what, ok ? "passed" : "FAILED");
+    Check(ok, what);
+}
+
+// The fight judgement as it stood before AS.59, on the bot's own health: the no-pet answers must equal it
+FightAnswer JudgeFightOwn(FightInput const& fight)
+{
+    FightAnswer answer;
+    answer.why = fight.why;
+    double const worth = std::clamp(fight.worth, WORTH_FLOOR, WORTH_TOP);
+    double const health = std::clamp(static_cast<double>(fight.healthPct), 0.0, 100.0) / 100.0;
+    std::size_t const count = std::min<std::size_t>(fight.count, FIGHT_UNITS_MAX);
+    for (std::size_t i = 0; i < count; ++i)
+    {
+        FightUnit const& unit = fight.units[i];
+        double const base = STRENGTH.rank[std::min(static_cast<std::size_t>(unit.rank), STRENGTH.rank.size() - 1)];
+        answer.theirs += Strength(base, unit.levelDiff, unit.healthPct);
+    }
+    answer.timerSeconds = FlightTimerSeconds(fight);
+    answer.chaserCount = ChasersOf(fight, answer.chasers);
+    double const stay = (answer.theirs / 1000.0 / worth) * (answer.theirs / 1000.0 / worth);
+    FlightForecast const forecast = ForecastFlight(JudgedChasers(fight), JudgedSelf(fight), FlightTools{}, 0);
+    answer.cost = forecast.lost;
+    answer.stayEnd = health - stay;
+    answer.leaveEnd = forecast.healthEnd;
+    answer.ours = StrengthKept(worth, 0, fight.healthPct, RESERVE);
+    if (fight.player)
+        answer.scope = FightScope::Player;
+    else if (fight.helped)
+        answer.scope = FightScope::Helped;
+    else if (fight.instanced)
+        answer.scope = FightScope::Instance;
+    else if (fight.fled)
+        answer.scope = FightScope::Fled;
+    if (answer.scope == FightScope::Judged && answer.chaserCount > 0 && !Takes(answer.ours, answer.theirs) &&
+        forecast.lives && std::max(0.0, forecast.healthEnd) > std::max(0.0, answer.stayEnd))
+        answer.verdict = FightVerdict::Leave;
+    return answer;
+}
+
+// A creature fight of the side as it closed: the bot's and the pet's start and lowest, the pet's share
+FightLesson SideLesson(std::uint32_t strength, float petShare, float ownStart, float ownLowest, float petStart,
+                       float petLowest, bool died = false)
+{
+    return Lesson(strength, SidePct(ownStart, petShare, petStart), SidePct(ownLowest, petShare, petLowest), died);
+}
+
+void TestAs34Side()
+{
+    constexpr std::uint32_t seed = SEED + 34;
+    Generator generator;
+    generator.state = seed;
+    std::uint64_t guid = 1;
+
+    // 1. No pet: every answer is the one on the bot's own health, exactly (wrong rule caught: a side read with no pet)
+    int differs = 0;
+    for (int i = 0; i < INVARIANT_CASES; ++i)
+    {
+        Self self;
+        self.healthPct = generator.Range(0.0f, 100.0f);
+        self.worth = generator.Range(static_cast<float>(WORTH_FLOOR), static_cast<float>(WORTH_TOP));
+        Picture picture;
+        picture.self = self;
+        FightInput const fight = RandomFightInput(generator, guid);
+        float const other = generator.Range(0.0f, 100.0f);
+        differs += StrengthOf(self) != Strength(self.worth, 0, self.healthPct) ||
+                   StrengthKeptAt(picture, THE_BOT, RESERVE) != StrengthKept(self.worth, 0, self.healthPct, RESERVE) ||
+                   !(JudgeFight(fight) == JudgeFightOwn(fight)) ||
+                   SidePct(self.healthPct, 0.0f, other) != self.healthPct;
+    }
+    std::printf(
+        "AS34 invariant no pet, every answer as on the bot's own health: %d cases, %d counterexamples (seed %u)\n",
+        INVARIANT_CASES, differs, seed);
+    Check(differs == 0, "AS34 no pet: strength, take, fight judgement and side equal the bot's own health's");
+
+    // 2. The pet takes the blows (wrong rule caught: the bot's own health only, which reads 0 cost and the top)
+    Worth worth;
+    double beaten = WORTH_START * WORTH_START * WORTH_PRIOR;
+    double spent = WORTH_PRIOR;
+    for (int k = 0; k < 20; ++k)
+    {
+        worth = Learned(worth, SideLesson(1000, 0.45f, 100.0f, 100.0f, 100.0f, 40.0f));
+        beaten = WORTH_DECAY * beaten + 1.0;
+        spent = WORTH_DECAY * spent + 0.45 * 0.6;
+    }
+    double const expected = std::sqrt(beaten / spent);
+    std::printf("AS34 the pet takes the blows: worth %.3f after 20 fights (decayed sums %.3f, top %.1f)\n",
+                WorthOf(worth), expected, WORTH_TOP);
+    CheckAs34(WorthOf(worth) < WORTH_TOP - 0.5 && std::fabs(WorthOf(worth) - expected) < 1e-3,
+              "named, the pet takes the blows: 20 fights of F 1.0 the bot pays nothing of and its pet (45 % of the "
+              "side) 60 %, the side's cost 27 %: the worth ends below the top, at the decayed sums' value");
+
+    // 3. The pet dies in a fight the bot survives (wrong rule caught: a pet's death costs nothing, or counts as lost)
+    FightLesson const petDied = SideLesson(1000, 0.4f, 100.0f, 100.0f, 100.0f, 0.0f);
+    Worth const afterPetDied = Learned(Worth{}, petDied);
+    CheckAs34(!petDied.died && LearnsFrom(petDied) && std::fabs(petDied.startPct - petDied.lowestPct - 40.0f) < 1e-3 &&
+                  std::fabs(afterPetDied.spent - (WORTH_DECAY * WORTH_PRIOR + 0.4)) < 1e-6 &&
+                  std::fabs(afterPetDied.beaten - (WORTH_DECAY * Worth{}.beaten + 1.0)) < 1e-6,
+              "named, the pet dies in a fight the bot survives: the cost holds the pet's whole start share (40 %), "
+              "a dear won fight, not a lost one");
+
+    // 4. The bot dies with its pet beside it (wrong rule caught: the death costs only the bot's share)
+    FightLesson const botDied = SideLesson(3000, 0.4f, 100.0f, 0.0f, 100.0f, 70.0f, true);
+    Worth const afterBotDied = Learned(Worth{}, botDied);
+    CheckAs34(std::fabs(afterBotDied.spent - (WORTH_DECAY * WORTH_PRIOR + 1.0)) < 1e-6 &&
+                  WorthOf(afterBotDied) <= WORTH_START + 1e-12,
+              "named, the bot dies with a pet: the cost is the side's start (100 %), the worth does not rise");
+
+    // 5. The gate reads the side's start (wrong rule caught: the bot's own start alone)
+    CheckAs34(
+        !LearnsFrom(SideLesson(1000, 0.4f, 100.0f, 90.0f, 70.0f, 60.0f)) &&
+            LearnsFrom(SideLesson(1000, 0.4f, 100.0f, 90.0f, 80.0f, 60.0f)),
+        "named, the gate: the bot full and its pet at 70 % (side 88 %) is not learned from, at 80 % (92 %) it is");
+
+    // 6. The readings (wrong rule caught: the bot's own health read with its fight's pet dead)
+    Self halved;
+    halved.worth = 2.4;
+    halved.petShare = 0.5f;
+    halved.petPct = 0.0f;
+    Picture halvedPicture;
+    halvedPicture.self = halved;
+    CheckAs34(
+        StrengthOf(halved) == Strength(2.4, 0, 50.0f) &&
+            std::fabs(StrengthOf(halved) / 1000.0 - 2.4 * std::sqrt(0.5)) < 1e-3 &&
+            StrengthKeptAt(halvedPicture, THE_BOT, RESERVE) == StrengthKept(2.4, 0, 50.0f, RESERVE) &&
+            std::fabs(StrengthKeptAt(halvedPicture, THE_BOT, RESERVE) / 1000.0 - 2.4 * std::sqrt(0.5 - RESERVE)) < 1e-3,
+        "named, the readings: the bot full, its fight's pet dead, the pet half the side: strength W x sqrt(0.5), "
+        "the take W x sqrt(0.5 - 1/3)");
+    int floor = 0;
+    int bolder = 0;
+    for (int i = 0; i < INVARIANT_CASES; ++i)
+    {
+        double const w = generator.Next() % 4 == 0
+                             ? WORTH_FLOOR
+                             : generator.Range(static_cast<float>(WORTH_FLOOR), static_cast<float>(WORTH_TOP));
+        float const share = generator.Next() % 3 == 0 ? 0.0f : generator.Range(0.0f, 0.7f);
+        Picture whole = Worthy({Foe(101, -static_cast<int>(generator.Next() % 21))}, w, 100.0f);
+        whole.self.petShare = share;
+        whole.self.petPct = 100.0f;
+        floor += !JudgeTarget(whole, THE_BOT, 0, UnitList{}).take;
+        // More pet health never turns take into leave
+        Picture lower =
+            Worthy({Foe(102, static_cast<int>(generator.Next() % 7) - 3)}, w, generator.Range(1.0f, 100.0f));
+        lower.self.petShare = share;
+        lower.self.petPct = generator.Range(0.0f, 100.0f);
+        Picture higher = lower;
+        higher.self.petPct = generator.Range(lower.self.petPct, 100.0f);
+        bolder += JudgeTarget(lower, THE_BOT, 0, UnitList{}).take && !JudgeTarget(higher, THE_BOT, 0, UnitList{}).take;
+    }
+    std::printf("AS34 invariant floor and pet health: %d cases, %d and %d counterexamples (seed %u)\n", INVARIANT_CASES,
+                floor, bolder, seed);
+    Check(floor == 0,
+          "AS34 floor: a whole side at full health alone takes one ordinary creature at or below its level");
+    Check(bolder == 0, "AS34 more pet health never turns take into leave");
+
+    // 7. The fight judgement (wrong rule caught: the forecast's own end against the side's stay end, which stays)
+    FightInput fight;
+    fight.worth = 1.63;
+    fight.playerClass = 1;
+    fight.level = 20;
+    fight.count = 1;
+    fight.units[0].guid = 7;
+    fight.healthPct = 40.0f;
+    fight.petShare = 0.5f;
+    fight.petPct = 100.0f;
+    FightAnswer const judged = JudgeFight(fight);
+    double const ownEnd = 0.4 - judged.cost;
+    std::printf("AS34 the fight judgement: stay ends at %.3f of the side, leave at %.3f (the bot's own end %.3f)\n",
+                judged.stayEnd, judged.leaveEnd, ownEnd);
+    CheckAs34(judged.verdict == FightVerdict::Leave && std::fabs(judged.stayEnd - (0.7 - 1.0 / (1.63 * 1.63))) < 1e-6 &&
+                  std::fabs(judged.leaveEnd - (0.7 - 0.5 * judged.cost)) < 1e-6 && ownEnd <= judged.stayEnd,
+              "named, the fight judgement: the bot at 40 %, its pet full, half the side (side 70 %): leaving keeps "
+              "more of the side than staying, where the bot's own end against the side's stay end would stay");
+
+    // §3.9's invariants with a pet: the worth stays in bounds, a lost fight never raises it, the side's lowest never
+    // above its start
+    int bounds = 0;
+    int lostRaises = 0;
+    for (int i = 0; i < INVARIANT_CASES; ++i)
+    {
+        Worth sums;
+        bool ok = true;
+        bool lostOk = true;
+        int const fights = static_cast<int>(generator.Next() % 40);
+        for (int k = 0; k < fights; ++k)
+        {
+            float const share = generator.Range(0.0f, 0.7f);
+            float const ownStart = generator.Range(80.0f, 100.0f);
+            float const petStart = generator.Range(0.0f, 100.0f);
+            bool const died = generator.Next() % 6 == 0;
+            FightLesson const fightLesson = SideLesson(static_cast<std::uint32_t>(generator.Next() % 5000), share,
+                                                       ownStart, died ? 0.0f : generator.Range(0.0f, ownStart),
+                                                       petStart, generator.Range(0.0f, petStart), died);
+            double const before = WorthOf(sums);
+            sums = Learned(sums, fightLesson);
+            double const now = WorthOf(sums);
+            ok = ok && now >= WORTH_FLOOR && now <= WORTH_TOP && fightLesson.lowestPct <= fightLesson.startPct + 1e-3f;
+            lostOk = lostOk && (!died || now <= before + 1e-12);
+        }
+        bounds += !ok;
+        lostRaises += !lostOk;
+    }
+    std::printf("AS34 invariant worth with a pet: %d cases, %d out of bounds, %d lost fights raising (seed %u)\n",
+                INVARIANT_CASES, bounds, lostRaises, seed);
+    Check(bounds == 0 && lostRaises == 0, "AS34 worth with a pet: within bounds, a lost fight never raises it");
+
+    // The row: its word names the first gate, its id and amount pack and unpack
+    FightLesson rowLesson = SideLesson(1234, 0.45f, 100.0f, 80.0f, 100.0f, 40.0f);
+    std::uint32_t const id = LessonId(rowLesson, 0.45f);
+    std::uint64_t const amount = LessonAmount(rowLesson, 1.93, 100.0f, 80.0f);
+    CheckAs34(
+        (id & 127) == 100 && ((id >> 7) & 127) == 62 && ((id >> 14) & 127) == 45 && !((id >> 21) & 1) &&
+            (amount & 0xFFFFFF) == 1234 && ((amount >> 24) & 511) == 193 && ((amount >> 33) & 127) == 100 &&
+            ((amount >> 40) & 127) == 80 &&
+            !std::strcmp(LessonWord(rowLesson, false, false, false, false), "learned") &&
+            !std::strcmp(LessonWord(rowLesson, true, true, false, false), "fled") &&
+            !std::strcmp(LessonWord(SideLesson(1000, 0.4f, 100.0f, 90.0f, 70.0f, 60.0f), false, false, false, false),
+                         "hurt"),
+        "the FightLesson row: side start | lowest << 7 | pet share << 14 | died << 21; F | worth << 24 | own "
+        "start << 33 | own lowest << 40; the word the first gate");
+}
+
 int main(int argc, char** argv)
 {
     TestValues();
@@ -12898,6 +13123,7 @@ int main(int argc, char** argv)
     TestAw12Generated();
     TestReplay(argc > 2 ? argv[2] : "tests/data/aw-fights.tsv");
     TestAw53Named();
+    TestAs34Side();
     TestAw53Worth();
     TestAw53Take();
     TestAw53Joins();

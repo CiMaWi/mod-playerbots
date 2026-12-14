@@ -361,7 +361,21 @@ struct Self
     std::uint64_t fightsGuid = 0;
     std::int16_t fightsIndex = NOT_IN_PICTURE;
     double worth = WORTH_START;  // AW53: its strength at full health, learned from its own fights (WorthOf)
+    // AS.59: its side's pet (Awareness's SidePet; the open fight's pet while a fight is open): the pet's maximum health
+    // over the side's, 0 with no pet, and the pet's health in percent, 0 when it died or went
+    float petShare = 0.0f;
+    float petPct = 0.0f;
 };
+
+// AS.59 (§3.9 parts 1 and 2): the health of the bot's side, the bot and its pet, in percent of their maximum health
+// together; `petShare` is the pet's maximum health over the side's. With no pet (share 0) it is the bot's own, exactly
+inline float SidePct(float ownPct, float petShare, float petPct)
+{
+    float const share = std::clamp(petShare, 0.0f, 1.0f);
+    return std::clamp((1.0f - share) * ownPct + share * petPct, 0.0f, 100.0f);
+}
+
+inline float SidePct(Self const& self) { return SidePct(self.healthPct, self.petShare, self.petPct); }
 
 struct Picture
 {
@@ -966,8 +980,8 @@ inline std::uint32_t StrengthOf(Seen const& unit)
     return unit.busy == Busy::Dead ? 0 : Strength(BaseOf(unit), unit.levelDiff, unit.healthPct);
 }
 
-// The bot is a unit like the others: its learned worth as its base, level difference 0, its own health
-inline std::uint32_t StrengthOf(Self const& self) { return Strength(self.worth, 0, self.healthPct); }
+// The bot is a unit like the others: its learned worth as its base, level difference 0, its side's health (AS.59)
+inline std::uint32_t StrengthOf(Self const& self) { return Strength(self.worth, 0, SidePct(self)); }
 
 // The strength of a slot or THE_BOT; 0 for a ref that names no unit
 inline std::uint32_t StrengthAt(Picture const& picture, std::int16_t ref)
@@ -981,7 +995,7 @@ inline std::uint32_t StrengthAt(Picture const& picture, std::int16_t ref)
 inline std::uint32_t StrengthKeptAt(Picture const& picture, std::int16_t ref, double reserve)
 {
     if (ref == THE_BOT)
-        return StrengthKept(picture.self.worth, 0, picture.self.healthPct, reserve);
+        return StrengthKept(picture.self.worth, 0, SidePct(picture.self), reserve);
     if (ref < 0 || ref >= picture.count || picture.units[ref].busy == Busy::Dead)
         return 0;
     Seen const& unit = picture.units[ref];
@@ -1003,12 +1017,14 @@ inline double WorthOf(Worth const& worth)
     return std::clamp(std::sqrt(ratio), WORTH_FLOOR, WORTH_TOP);
 }
 
-// A fight as it closed, what the worth reads of it (Awareness::OnFightClose fills it)
+// A fight as it closed, what the worth reads of it (Awareness::OnFightClose fills it). AS.59: the healths are the
+// side's (SidePct): the bot and the pet out and alive at the open, at its maximum health then; a pet that died or went
+// in the fight counts with 0 health, so a pet lost in a fight the bot lives through makes it a dear won fight
 struct FightLesson
 {
     bool closed = false;         // it ended alive or died: not split by running or a logout
     bool died = false;           // it ended in the bot's death
-    float startPct = 100.0f;     // the bot's health as the fight began
+    float startPct = 100.0f;     // the side's health as the fight began
     float lowestPct = -1.0f;     // its lowest health in the fight; below 0 when not known
     bool beside = false;         // a group of more than one, or a group member or an ally in the scene
     std::uint8_t enemies = 0;    // the fight's enemies
@@ -1043,6 +1059,46 @@ inline Worth Learned(Worth const& worth, FightLesson const& fight)
     next.beaten = WORTH_DECAY * worth.beaten + beaten;
     next.spent = WORTH_DECAY * worth.spent + cost;
     return next;
+}
+
+// AS.59: the `FightLesson` row of every closed fight. Its word: `learned`, else the first gate that kept the worth from
+// learning: `fled` (a flight in the fight), `many` (more enemies than the store keeps), `split`, `logout`, `hurt`
+// (begun below LEARN_FROM_PCT), `beside`, `player` (not creatures only), `unknown` (no enemy or no lowest health)
+inline char const* LessonWord(FightLesson const& fight, bool fled, bool many, bool split, bool logout)
+{
+    if (fled)
+        return "fled";
+    if (many)
+        return "many";
+    if (split)
+        return "split";
+    if (logout)
+        return "logout";
+    if (fight.startPct < LEARN_FROM_PCT)
+        return "hurt";
+    if (fight.beside)
+        return "beside";
+    if (!fight.creaturesOnly)
+        return "player";
+    return LearnsFrom(fight) ? "learned" : "unknown";
+}
+
+// Its id: the side's start % | the side's lowest % << 7 | the pet's share % << 14 | died << 21 (7 bits each, then 1)
+inline std::uint32_t LessonId(FightLesson const& fight, float petShare)
+{
+    auto pct = [](float value) { return static_cast<std::uint32_t>(std::lround(std::clamp(value, 0.0f, 100.0f))); };
+    return pct(fight.startPct) | pct(std::max(0.0f, fight.lowestPct)) << 7 | pct(petShare * 100.0f) << 14 |
+           std::uint32_t{fight.died} << 21;
+}
+
+// Its amount: F in thousandths (24 bits) | the worth after it in hundredths << 24 (9 bits) | the bot's own start %
+// << 33 | its own lowest % << 40 (7 bits each): the own healths are the old rule's cost, for a replay
+inline std::uint64_t LessonAmount(FightLesson const& fight, double worthAfter, float ownStartPct, float ownLowestPct)
+{
+    auto pct = [](float value) { return static_cast<std::uint64_t>(std::lround(std::clamp(value, 0.0f, 100.0f))); };
+    std::uint64_t const worth = static_cast<std::uint64_t>(std::lround(std::clamp(worthAfter * 100.0, 0.0, 511.0)));
+    return std::min<std::uint64_t>(fight.strength, 0xFFFFFF) | worth << 24 | pct(ownStartPct) << 33 |
+           pct(ownLowestPct) << 40;
 }
 
 // A side's strength: the sum of its units'
@@ -1821,6 +1877,9 @@ struct FightInput
     FightWhy why = FightWhy::Open;
     float healthPct = 100.0f;    // the bot's
     double worth = WORTH_START;  // W, the store's (WorthOf)
+    // AS.59: the side's pet as in Self (the open fight's pet): its share of the side's maximum health and its health
+    float petShare = 0.0f;
+    float petPct = 0.0f;
     std::uint8_t playerClass = 0;
     std::uint8_t level = 1;
     std::array<FightUnit, FIGHT_UNITS_MAX> units{};
@@ -1842,10 +1901,12 @@ struct FightAnswer
     FightVerdict verdict = FightVerdict::Stay;
     FightWhy why = FightWhy::Open;
     FightScope scope = FightScope::Judged;
-    double stayEnd = 0.0;            // the bot's health as a share at the end of staying, h - S; signed
-    double leaveEnd = 0.0;           // and at the end of a flight, h - C
+    double stayEnd = 0.0;            // the side's health as a share at the end of staying, h - S; signed (AS.59)
+    double leaveEnd = 0.0;           // and at the end of a flight, h - ownShare x C
+    double ownShare = 1.0;           // AS.59: the bot's maximum health over the side's (1 with no pet)
+    double petPart = 0.0;            // and the pet's health as a share of the side's (0 with no pet)
     std::uint32_t theirs = 0;        // the units' strength by the table, thousandths
-    std::uint32_t ours = 0;          // the bot's worth at its health less RESERVE, thousandths
+    std::uint32_t ours = 0;          // the bot's worth at its side's health less RESERVE, thousandths
     double cost = 0.0;               // C, the forecast's loss until the chasers' resets as a share of health
     std::uint32_t timerSeconds = 0;  // T, the highest leash timer among the chasers
     std::array<std::uint64_t, FIGHT_UNITS_MAX> chasers{};  // the units' guids, ascending
@@ -2365,11 +2426,18 @@ inline double FlightCostEstimate(std::uint8_t playerClass, Rank rank, int levelD
 // The take (AS.27): the judgement's leave (JudgeFight) with the forecast in place of the fixed flight price per
 // class: rule (a), the units would not be taken, and (b), the flight keeps more health than staying; (b) holds only
 // when the forecast says the bot lives through the resets
+// AS.59: the side's health at a flight's end: the forecast models the blows on the bot (the pet is called back), so the
+// bot's own end weighs by its share and the pet keeps its health; with no pet it is the forecast's end, exactly
+inline double SideLeaveEnd(FightAnswer const& judged, FlightForecast const& forecast)
+{
+    return judged.ownShare * forecast.healthEnd + judged.petPart;
+}
+
 inline bool TakesFlight(FightAnswer const& judged, FlightForecast const& forecast)
 {
     if (judged.scope != FightScope::Judged || judged.chaserCount == 0 || Takes(judged.ours, judged.theirs))
         return false;
-    return forecast.lives && std::max(0.0, forecast.healthEnd) > std::max(0.0, judged.stayEnd);
+    return forecast.lives && std::max(0.0, SideLeaveEnd(judged, forecast)) > std::max(0.0, judged.stayEnd);
 }
 
 // A leave the forecast refused (AS11b): the answer is stay, but rule (a) holds (the units would not be taken at this
@@ -2427,13 +2495,18 @@ inline FlightSelf JudgedSelf(FightInput const& fight)
 // forecast says its chasers cost until their resets (JudgedChasers), in place of a fixed price per class; leave exactly
 // when TakesFlight: (a) `target` would not take these units at this health (Takes with RESERVE) and (b) the bot lives
 // through the resets and keeps more health than staying, an end at or below 0 being death. The scope's cases answer
-// stay first; so does a fight with no unit
+// stay first; so does a fight with no unit. AS.59: both ends, the health and `ours` are the side's (SidePct), staying
+// ending at side - S and leaving at side - ownShare x C (SideLeaveEnd); the forecast stays in the bot's own health
 inline FightAnswer JudgeFight(FightInput const& fight)
 {
     FightAnswer answer;
     answer.why = fight.why;
     double const worth = std::clamp(fight.worth, WORTH_FLOOR, WORTH_TOP);
-    double const health = std::clamp(static_cast<double>(fight.healthPct), 0.0, 100.0) / 100.0;
+    float const sidePct = SidePct(fight.healthPct, fight.petShare, fight.petPct);
+    double const health = static_cast<double>(sidePct) / 100.0;
+    double const petShare = std::clamp(static_cast<double>(fight.petShare), 0.0, 1.0);
+    answer.ownShare = 1.0 - petShare;
+    answer.petPart = petShare * std::clamp(static_cast<double>(fight.petPct), 0.0, 100.0) / 100.0;
     std::size_t const count = std::min<std::size_t>(fight.count, FIGHT_UNITS_MAX);
     // Whole thousandths, so no sum depends on the units' order
     for (std::size_t i = 0; i < count; ++i)
@@ -2448,8 +2521,8 @@ inline FightAnswer JudgeFight(FightInput const& fight)
     FlightForecast const forecast = ForecastFlight(JudgedChasers(fight), JudgedSelf(fight), FlightTools{}, 0);
     answer.cost = forecast.lost;
     answer.stayEnd = health - stay;
-    answer.leaveEnd = forecast.healthEnd;
-    answer.ours = StrengthKept(worth, 0, fight.healthPct, RESERVE);
+    answer.leaveEnd = SideLeaveEnd(answer, forecast);
+    answer.ours = StrengthKept(worth, 0, sidePct, RESERVE);
     if (fight.player)
         answer.scope = FightScope::Player;
     else if (fight.helped)

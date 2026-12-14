@@ -196,8 +196,14 @@ struct Store
     std::uint32_t fightStrength = 0;
     bool fightCreaturesOnly = true;
     bool fightBeside = false;
+    // AS.59: the side's health (the bot and the fight's pet) at the start and its lowest; the fight's pet, fixed at the
+    // open (0: none), and its share of the side's maximum health then; the bot's own start and lowest, for the row
     float fightStartPct = 100.0f;
     float fightLowestPct = 100.0f;
+    std::uint64_t fightPetGuid = 0;
+    float fightPetShare = 0.0f;
+    float fightOwnStartPct = 100.0f;
+    float fightOwnLowestPct = 100.0f;
     // AW57 (§3.10 part 1): the fight judgement's last answer (stay at the open, before the first), the bot's health it
     // was judged at, and the combat references counted at the last tick (a join past the kept enemies raises it)
     AwarenessRules::FightAnswer fightAnswer;
