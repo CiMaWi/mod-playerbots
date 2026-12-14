@@ -3000,7 +3000,8 @@ void OnStatusEnd(PlayerbotAI* botAI, StatusEnd::Outcome outcome, bool toIdle, ch
             ++state.stateVersion;
         bool const repairDue = kind == Goals::GoalKind::Errand && outcome == StatusEnd::Outcome::Finished &&
                                WorldTravel::RepairLevelOf(botAI->GetBot()) >= WorldTravel::NeedLevel::Pressing;
-        GoalApply::NoteInterludeEnd(*state.goals, kind, outcome, getMSTime(), repairDue, botAI->GetBot()->GetLevel());
+        GoalApply::NoteInterludeEnd(*state.goals, kind, outcome, getMSTime(), repairDue, botAI->GetBot()->GetLevel(),
+                                    note);
         LogStrengthEnd(botAI, *state.goals);       // strength SG7: a buy trip's end row
         GoalApply::NoteStrengthEnd(*state.goals);  // strength SG6: a strength goal's end, however it ends
     }

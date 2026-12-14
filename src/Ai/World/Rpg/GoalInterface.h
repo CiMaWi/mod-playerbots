@@ -1783,9 +1783,10 @@ inline bool EndChangesPlans(Goals::GoalKind kind)
 // an errand for full bags that sold nothing (sold unset, NQ23: the same bags would start the same trip again).
 // Every failure is also the goal's miss (NoteMissed), a success of that goal ends its count. Only the end of the
 // status the goal started is judged (NQ20, TakeEnd): the walk away from the danger that ended an errand arrives
-// while the errand still holds the slot, and says nothing about it
+// while the errand still holds the slot, and says nothing about it. An errand ended on its trip's deaths (endWord
+// "trip_deaths") stamps no kind: its miss and the place's refusal hold that trip, another stop may start at once
 inline void NoteInterludeEnd(BotGoals& goals, Goals::GoalKind kind, StatusEnd::Outcome outcome, std::uint32_t nowMs,
-                             bool repairDue = false, std::uint8_t level = 0)
+                             bool repairDue = false, std::uint8_t level = 0, char const* endWord = nullptr)
 {
     if (!Goals::IsInterlude(kind) || kind == Goals::GoalKind::SickWait || !goals.slot.TakeEnd())
         return;
@@ -1804,7 +1805,8 @@ inline void NoteInterludeEnd(BotGoals& goals, Goals::GoalKind kind, StatusEnd::O
     }
     else if (StatusEnd::Judged(outcome))
     {
-        failed = std::max<std::uint32_t>(nowMs, 1);
+        if (kind != Goals::GoalKind::Errand || !endWord || std::string_view(endWord) != "trip_deaths")
+            failed = std::max<std::uint32_t>(nowMs, 1);
         NoteMissed(goals, goal, level, nowMs);
     }
 }

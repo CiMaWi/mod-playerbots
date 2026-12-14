@@ -3833,22 +3833,30 @@ int main()
         other.slot.Set(GoalOf(Goals::GoalKind::BuyBag, 4498, Source::Planner));
         NoteInterludeEnd(other, Goals::GoalKind::BuyBag, Outcome::Stuck, LATE);
         Check(RetryWaits(other, Goals::GoalKind::BuyBag, 0x100u), "the wait holds across the clock's wrap");
-        // Planner PN10 (cause B1, today's behaviour, not a rule): a repair errand abandoned on its trip's third death
-        // (GoToRules: trip_deaths is Abandoned) stamps its kind, so every errand waits out the retry time, the other
-        // repairer's too, while a quest may start; the miss is the camp repairer's alone
+        // Planner PN11 (PN10's cause B1): a repair errand ended on its trip's third death (GoToRules: trip_deaths is
+        // Abandoned) is the camp repairer's miss alone and stamps no kind, so the other repairer starts at once
         BotGoals camp;
         Active campRepair = GoalOf(Goals::GoalKind::Errand, 1669, Source::Planner);
         campRepair.reason = "repair";
         Active townRepair = GoalOf(Goals::GoalKind::Errand, 1668, Source::Planner);
         townRepair.reason = "repair";
         camp.slot.Set(campRepair);
-        NoteInterludeEnd(camp, Goals::GoalKind::Errand, Outcome::Abandoned, NOW, true, 19);
-        Check(RetryWaits(camp, Goals::GoalKind::Errand, NOW + 1) &&
-                  RetryWaits(camp, Goals::GoalKind::Errand, NOW + RETRY - 1) &&
-                  !RetryWaits(camp, Goals::GoalKind::Quest, NOW + 1) &&
-                  MissedWaits(camp, campRepair, 19, NOW + 1, 1000) && !MissedWaits(camp, townRepair, 19, NOW + 1, 1000),
-              "PN10: an errand abandoned on deaths holds every errand for the retry time, the other repairer's too, "
-              "while a quest may start; the miss is the camp repairer's alone");
+        NoteInterludeEnd(camp, Goals::GoalKind::Errand, Outcome::Abandoned, NOW, true, 19, "trip_deaths");
+        Check(
+            !RetryWaits(camp, Goals::GoalKind::Errand, NOW + 1) && MissedWaits(camp, campRepair, 19, NOW + 1, 1000) &&
+                !MissedWaits(camp, townRepair, 19, NOW + 1, 1000),
+            "PN11: an errand abandoned on deaths holds its own stop only (mutant: the kind stamp holds every errand)");
+        BotGoals walkless;
+        walkless.slot.Set(campRepair);
+        NoteInterludeEnd(walkless, Goals::GoalKind::Errand, Outcome::Abandoned, NOW, true, 19, "no_walk");
+        Check(RetryWaits(walkless, Goals::GoalKind::Errand, NOW + 1), "an errand abandoned for another cause stamps");
+        // The town repairer's trip dies out too. One miss is remembered, now the town's: what still holds 1669 is the
+        // trip_deaths refusal of its place (FillErrandSeen, ErrandHarness I1), not this state
+        camp.slot.Set(townRepair);
+        NoteInterludeEnd(camp, Goals::GoalKind::Errand, Outcome::Abandoned, NOW, true, 19, "trip_deaths");
+        Check(!RetryWaits(camp, Goals::GoalKind::Errand, NOW + 1) && MissedWaits(camp, townRepair, 19, NOW + 1, 1000) &&
+                  !MissedWaits(camp, campRepair, 19, NOW + 1, 1000),
+              "a second death end holds the second stop and stamps no kind either");
         // NQL4a (goal-train60-A): the plan taken during a trip ranked the trip first; at the trip's end the service
         // moves the state version on, so that plan is no longer fresh and the idle step waits for the end's own plan.
         // A quest order's end keeps the plan it runs on
