@@ -154,6 +154,21 @@ uint64 InputsKey(Planner::Snapshot const& snapshot, Planner::Goals::Situation co
     return key;
 }
 
+// The danger entries' part of a member's inputs alone (Write: a new entry marks the plan old on a fetch too)
+uint64 DangerKey(Planner::Goals::Situation const& situation)
+{
+    uint64 key = 1469598103934665603ull;
+    auto const mix = [&key](uint64 value) { key = (key ^ value) * 1099511628211ull; };
+    for (Planner::DangerNode const& entry : situation.remembered.danger)
+    {
+        mix(entry.node);
+        mix(entry.strength);
+        mix(entry.level);
+    }
+    mix(situation.remembered.danger.size());
+    return key;
+}
+
 // GroupRoute::Build over copies of the members' inputs as a group's job takes them (WS13a-2): no far lane (a group's
 // far routes are unpriced), the stop a moved plan left shut (WS13b). WS13c, `alone`: one member's own route as the one
 // rule counts it, its snapshot an ungrouped bot's (no elite or instance quest listed by a group's size) and its far
@@ -440,6 +455,7 @@ struct QuestGroupBoard::State
     {
         Inputs inputs;
         uint64 key = 0;           // InputsKey of the inputs it last marked the plan old with
+        uint64 dangerKey = 0;     // and their DangerKey
         uint32 asked = 0;         // the version of the share its newest job read (0: none)
         uint32 held = 0;          // the version of the share in the plan it took last
         uint32 heldNode = 0;      // that plan's first stop
@@ -618,10 +634,17 @@ QuestGroupBoard::Share QuestGroupBoard::Write(uint32 group, uint64 member, std::
         own.shareAsked = false;
         // An away member's own write keeps the inputs it had: its needs hold the stop it left (WS13b)
         bool const keep = own.inputs.snapshot && selfAway;
-        if (!own.inputs.snapshot || (!fetch && !keep && own.key != key))
+        // Groups-guilds WS16d-3: a new danger entry marks the plan old on a fetch too. The entry a judgement writes
+        // just after the write that asked the plan comes with the fetch of that plan, and the stop it makes a party
+        // stop stayed unmarked until the member's next own moment, the order's end (WSL3c review, WS16d-3 run 6). An
+        // entry changes only at a judgement, a clear or a lapse, so this asks no plan without end
+        uint64 const dangerKey = DangerKey(situation);
+        bool const dangerNew = own.inputs.snapshot && own.dangerKey != dangerKey;
+        if (!own.inputs.snapshot || (!keep && (dangerNew || (!fetch && own.key != key))))
         {
             ++entry.inputSeq;
             own.key = key;
+            own.dangerKey = dangerKey;
         }
         if (!keep)
             own.inputs = std::move(inputs);
@@ -1018,13 +1041,17 @@ QuestGroupBoard::Took QuestGroupBoard::Taken(uint64 member, uint32 firstNode)
 void QuestGroupBoard::Forget(uint32 group, uint32 code)
 {
     PLAYERBOT_CHECK_WORLD_THREAD("QuestGroupBoard::Forget");
-    std::vector<uint64> roster;
+    std::vector<std::pair<uint64, bool>> roster;  // each member, and whether it left by its own verdict (Leaving)
     {
         std::lock_guard<std::mutex> lock(_state->mutex);
         auto const it = _state->groups.find(group);
         if (it == _state->groups.end())
             return;
-        roster = it->second.roster;
+        for (uint64 guid : it->second.roster)
+        {
+            auto const member = it->second.members.find(guid);
+            roster.emplace_back(guid, member != it->second.members.end() && member->second.leaving);
+        }
         for (auto const& [guid, member] : it->second.members)
             EraseMapping(_state->memberGroup, guid, group);
         _state->groups.erase(it);
@@ -1033,15 +1060,17 @@ void QuestGroupBoard::Forget(uint32 group, uint32 code)
                       [group](State::PendingShare const& share) { return share.group == group; });
         _sharesDue.store(static_cast<uint32>(_state->pendingShares.size()), std::memory_order_relaxed);
     }
-    // The roster the board last had: a member that left by its own verdict ends with the group it left
-    for (uint64 guid : roster)
+    // The roster the board last had: a member that left by its own verdict ends with the group it left; WS.44: the end
+    // is said by the members still in it, one that left said its leave (WSL3c review)
+    for (auto const& [guid, left] : roster)
     {
         Player* member = ObjectAccessor::FindConnectedPlayer(ObjectGuid(guid));
         if (!member)
             continue;
         EventLog::Emit(member, EventLog::EventType::QuestGroup, "ended", group, static_cast<int64>(code));
-        WorldLog::Decision(member, WorldLogFormat::DecisionKind::QGroup, "end", "purpose_end", static_cast<float>(code),
-                           {}, group);
+        if (!left)
+            WorldLog::Decision(member, WorldLogFormat::DecisionKind::QGroup, "end", "purpose_end",
+                               static_cast<float>(code), {}, group);
     }
 }
 

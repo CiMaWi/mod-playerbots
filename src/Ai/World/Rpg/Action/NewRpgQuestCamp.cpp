@@ -177,8 +177,13 @@ Planner::TargetJudgement NewRpgDoQuestAction::Judge(NewRpgInfo::DoQuest& data, C
     {
         Planner::QuestFieldExec::NoteJudged(*data.order, Planner::TargetJudgement::Left, getMSTime());
         // Groups-guilds WS16d-3 (WS.40, PLAN 3.10 point 1): the danger entry is written at the judgement, the order's
-        // lowest fight left at the bot's level, before the camp trigger's ask below reads the bot's memory
-        if (Planner::QuestFieldExec::NoteLeft(*data.order, answer.weight, bot->GetLevel()))
+        // lowest fight left at the bot's level, before the camp trigger's ask below reads the bot's memory. Only a
+        // field order at its place works its node: a hand-in's or a walk's look judges creatures elsewhere, whose
+        // entry would keep the bot from a node it never fought at (WSL3c review: entries at hand-in nodes hundreds
+        // of yards from the fight)
+        Planner::QuestOrderRun& run = *data.order;
+        if (run.order.word == Planner::QuestOrderWord::Field && run.arrivedAt &&
+            Planner::QuestFieldExec::NoteLeft(run, answer.weight, bot->GetLevel()))
             Planner::NoteDangerJudged(botAI, data.order->order, data.order->left);
         // Groups and guilds WS16d-2, the camp trigger's cause left (WS.41), at every judgement (not only its row): a
         // partner within reach makes the camp a party's
