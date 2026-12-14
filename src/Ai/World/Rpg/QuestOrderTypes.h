@@ -350,6 +350,17 @@ struct QuestOrderRun
     std::uint32_t paidMs{0};
     // Questing-4 QU55: the test constraint quickorder at the order's start (QuestFieldExec::QuickMs)
     bool quick{false};
+    // Planner PN44 (PN.50): the wait's place among the sought entries' spawns (QuestFieldExec::DrawPlace), drawn once
+    // arrived and again after each sit there (MovesOn), forgotten with the aim (NewAim): whether it was drawn, the
+    // drawn spawn + 1 (0: none, the node's point is the place), the place, when the bot first stood at it (PlaceNow)
+    // and the length of the sit there (SatDown)
+    bool waitDrawn{false};
+    std::uint32_t waitSpot{0};
+    float waitX{0.0f};
+    float waitY{0.0f};
+    float waitZ{0.0f};
+    std::uint32_t placeAt{0};
+    std::uint32_t sitMs{0};
     // Groups-guilds WS16d-1 (WS.40): the lowest fight strength awareness left on the order, at the order's node and
     // the level judged at (QuestFieldExec::NoteLeft; strength 0: none), the node's danger entry from that judgement on
     // (WS16d-3: Planner::NoteDangerJudged, GoalApply::NoteDanger); and the strongest fight the bot began alone

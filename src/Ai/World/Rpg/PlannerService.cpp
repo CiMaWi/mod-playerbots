@@ -3675,7 +3675,7 @@ IdleStep OnIdle(PlayerbotAI* botAI, Player* bot, std::function<bool(uint32)> con
 
     // A plan the bridge paused: the bot stands idle until resumed (GoalApply::StillPaused)
     if (GoalApply::StillPaused(goals, now))
-        return {false, true, nullptr};
+        return {false, true, "paused"};
     // Planner PN24: the own end whose ask the status end held (GoalApply::StatusEndAsks), spent at this step: the route
     // goes on, or the ask is made below (OwesAsk)
     std::optional<QuestOrderEnd> const heldAsk = std::exchange(goals.heldAsk, std::nullopt);
@@ -3720,7 +3720,7 @@ IdleStep OnIdle(PlayerbotAI* botAI, Player* bot, std::function<bool(uint32)> con
         // weighs a move against it by the bot's margin. No job coming: it ends as any goal
         if (goals.run.running && GoalApply::RunsRoute(current) && GoalApply::AwaitsPlan(goals) &&
             (state.pending || state.snapshotDue))
-            return {false, true, nullptr};
+            return {false, true, "awaits_plan"};
         if (goals.run.running && !Goals::IsInterlude(current.kind))
             GoalApply::EndRun(goals, LogNow(bot), XpNow(bot), now, BlockMs(), GainNow(bot));
         NoteStalled(bot, goals);
@@ -3777,7 +3777,7 @@ IdleStep OnIdle(PlayerbotAI* botAI, Player* bot, std::function<bool(uint32)> con
         if (!goals.waitCounted)
             planWaits.fetch_add(1, std::memory_order_relaxed);
         goals.waitCounted = true;
-        return {false, true, nullptr};
+        return {false, true, "plan_wait"};
     }
     goals.idleSinceMs = 0;
     goals.waitCounted = false;

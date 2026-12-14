@@ -707,6 +707,45 @@ void CheckSaleKeeps()
     Check(std::string(WorldTravel::SaleKeepWord(SaleKeep::Worn)) == "kept_worn", "sale: the worn word");
 }
 
+// Planner PN49 (PN.53): the kept stock is what a full bag gives up last; the units beyond it are ordinary items
+void CheckKeptStock()
+{
+    using WorldTravel::KeptStockFacts;
+    using WorldTravel::KeptUnits;
+    KeptStockFacts stone;
+    stone.Hearthstone = true;
+    Check(KeptUnits(stone, 0, 1) == 1, "kept stock: the hearthstone, with no stock to keep");
+
+    KeptStockFacts ammo;
+    ammo.UsableAmmo = true;
+    Check(KeptUnits(ammo, 1000, 600) == 600, "kept stock: usable ammunition below the stock is kept whole");
+    Check(KeptUnits(ammo, 1000, 1400) == 1000, "kept stock: usable ammunition beyond the stock keeps the stock");
+    Check(KeptUnits(KeptStockFacts{}, 1000, 600) == 0, "kept stock: ammunition the bot does not shoot is not kept");
+
+    KeptStockFacts water;
+    water.Provision = true;
+    Check(KeptUnits(water, 40, 5) == 5, "kept stock: water within the stock is kept");
+    Check(KeptUnits(water, 40, 55) == 40, "kept stock: water above the stock keeps the stock, the rest may go");
+    Check(KeptUnits(water, 0, 5) == 0, "kept stock: water demand keeps none of is not kept");
+    Check(KeptUnits(KeptStockFacts{}, 40, 5) == 0, "kept stock: an item no keeper decides is not kept");
+
+    // The loot destroy's walk (LootAction DestroyForLoot): a stack the kept units reach into stays whole, the later
+    // stacks of the item may go; space then passes over every kept stack and takes the junk
+    uint32_t left = KeptUnits(water, 40, 20 + 20 + 15);
+    std::vector<bool> keptStacks;
+    for (uint32_t const stack : {20u, 20u, 15u})
+        keptStacks.push_back(WorldTravel::TakeKeptStack(left, stack));
+    Check(keptStacks == std::vector<bool>{true, true, false}, "kept stock: the stacks beyond the stock may go");
+    left = KeptUnits(water, 30, 20 + 20);
+    keptStacks.clear();
+    for (uint32_t const stack : {20u, 20u})
+        keptStacks.push_back(WorldTravel::TakeKeptStack(left, stack));
+    Check(keptStacks == std::vector<bool>{true, true}, "kept stock: a stack the kept units reach into stays whole");
+
+    std::vector<SpaceCandidate> bags = {{5, true}, {30, false}, {1, true}};  // water kept, junk, the stone
+    Check(WorldTravel::LowestWorthVictim(bags) == 1, "kept stock: a full bag's destroy takes the junk, not the water");
+}
+
 int main()
 {
     CheckBands();
@@ -720,6 +759,7 @@ int main()
     CheckErrands();
     CheckGreys();
     CheckSaleKeeps();
+    CheckKeptStock();
     CheckProfessionMaterials();
 
     std::cout << passed << " passed, " << failed << " failed\n";

@@ -50,6 +50,7 @@ struct Order
     std::uint32_t quest{0};
     bool field{false};
     float minutes{0.0f};
+    float detour{0.0f};
     std::string status;
     std::uint32_t entry{0};
     bool flush{false};
@@ -775,6 +776,16 @@ void TestMerge()
     Check(remembering.pending->off == HOLD && remembering.pending->rememberNode == 11990 &&
               remembering.pending->remember == "dry" && remembering.pending->on == NOFIGHT,
           "merge: a release, a memory and a later constraint stay one order");
+    // Planner PN48: a field order posted after a constraint in one take keeps its allowance
+    ModelBot field;
+    field.Post(Off(HOLD));
+    Order ordered = Go("field");
+    ordered.field = true;
+    ordered.minutes = 10.0f;
+    ordered.detour = 184.0f;
+    field.Post(std::move(ordered));
+    Check(field.pending->field && field.pending->minutes == 10.0f && field.pending->detour == 184.0f,
+          "merge: a field order after a constraint keeps its stay and its allowance");
 }
 
 void TestTakeAtNextUpdate()

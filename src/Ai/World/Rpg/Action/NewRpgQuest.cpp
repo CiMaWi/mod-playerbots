@@ -45,6 +45,7 @@
 #include "ObjectGuid.h"
 #include "ObjectMgr.h"
 #include "PathGenerator.h"
+#include "PerfMonitor.h"
 #include "PlannerBotState.h"
 #include "PlannerService.h"
 #include "Player.h"
@@ -499,8 +500,6 @@ void QuestGiveUp::Noted(PlayerbotAI* botAI, NewRpgInfo::DoQuest const& data, cha
 
 bool NewRpgDoQuestAction::Execute(Event /*event*/)
 {
-    // Planner PN45 (diagnosis): a test bot's cost of the executor (its PerfMonitor row is the action's own)
-    TestProbe::SectionTimer const execCost(botAI, botAI->testConstraints, TestProbe::Section::Exec, nullptr);
     NewRpgInfo& info = botAI->rpgInfo;
     if (auto* ordered = std::get_if<NewRpgInfo::DoQuest>(&info.data); ordered && ordered->ordered)
     {
@@ -517,11 +516,18 @@ bool NewRpgDoQuestAction::Execute(Event /*event*/)
     // it counts its credits instead, before the giver search can hand a quest in
     if (auto* doing = std::get_if<NewRpgInfo::DoQuest>(&info.data))
     {
+        // Planner PN46: the executor's parts are PerfMonitor rows of their own, so a [Stall] names the part it sat in
+        // (the longest row begun inside it, StallRecord.h); DoOrder's rows follow this one, none nests in another
+        PerfMonitorScope const row(PerfMonitor::IsEnabled() ? sPerfMonitor.acquire(PERF_MON_TOTAL, "quest exec credits")
+                                                            : nullptr);
         if (doing->order)
         {
             NoteOrderCredits(botAI, bot, *doing);
-            // AimOrder may have ended the status: the order is read again
-            if (auto* still = std::get_if<NewRpgInfo::DoQuest>(&info.data); still && still->order)
+            // AimOrder may have ended the status: the order is read again. A held trip's yielded looks count nothing
+            // toward the stall, its turned-aside engage counts (PN48 fix, QuestFailRows::Counts)
+            HeldTrip const* const trip = botAI->GetTravel().Trip();
+            if (auto* still = std::get_if<NewRpgInfo::DoQuest>(&info.data);
+                still && still->order && Planner::QuestFailRows::Counts(trip != nullptr, trip && trip->aside))
                 TickStall(botAI, bot, *still->order);
         }
         else if (char const* const cause = TickPursuit(botAI, bot, *doing))
@@ -533,8 +539,8 @@ bool NewRpgDoQuestAction::Execute(Event /*event*/)
 
     bool giver = false;
     {
-        TestProbe::SectionTimer const giverCost(botAI, botAI->testConstraints, TestProbe::Section::Giver,
-                                                "quest exec giver");
+        PerfMonitorScope const row(PerfMonitor::IsEnabled() ? sPerfMonitor.acquire(PERF_MON_TOTAL, "quest exec giver")
+                                                            : nullptr);
         giver = SearchQuestGiverAndAcceptOrReward();
     }
     if (giver)
@@ -1179,7 +1185,22 @@ void NoteFieldParty(Player* bot, Planner::QuestOrder const& order)
 }
 }  // namespace
 
-bool NewRpgInternal::StartFieldOrder(PlayerbotAI* botAI, Player* bot, float x, float y, float z, float minutes)
+bool NewRpgInternal::YieldToOrder(PlayerbotAI* botAI, bool onFoot, bool walking, bool& aside)
+{
+    namespace Field = Planner::QuestFieldExec;
+    auto const* data = std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data);
+    bool const ordered = data && data->order;
+    bool const held = ordered && !data->targetGuid.IsEmpty();
+    Field::TripYield const yield =
+        Field::YieldOf(botAI->GetTravel().TripHolder(), ordered, onFoot, walking,
+                       ordered && Field::LookDue(data->lastScan, GetMSTimeDiffToNow(data->lastScan)), held,
+                       held && data->tripCarried == data->targetGuid);
+    aside = yield == Field::TripYield::Target;
+    return yield != Field::TripYield::Step;
+}
+
+bool NewRpgInternal::StartFieldOrder(PlayerbotAI* botAI, Player* bot, float x, float y, float z, float minutes,
+                                     float allowance)
 {
     std::shared_ptr<Planner::QuestIndex const> const index = Planner::Quests();
     if (!index)
@@ -1200,6 +1221,7 @@ bool NewRpgInternal::StartFieldOrder(PlayerbotAI* botAI, Player* bot, float x, f
     Planner::QuestOrder order =
         at ? Planner::QuestFieldExec::FieldOrder(view, needs, bot->GetMapId(), at->node, at->x, at->y, at->z, minutes)
            : Planner::QuestFieldExec::FieldOrder(view, needs, bot->GetMapId(), 0, x, y, z, minutes);
+    order.allowanceYards = std::max(allowance, 0.0f);  // planner PN48: as the planner's orders carry the route's
     LOG_INFO("playerbots", "[Route] {} field order for the point {:.0f} {:.0f}: node {} at {:.1f} {:.1f} {:.1f}",
              bot->GetName(), x, y, order.node, order.x, order.y, order.z);
     // a test order without a node writes no row: a 0 is a route's fault (quest_field_orders_without_node)

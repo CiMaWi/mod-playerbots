@@ -812,6 +812,9 @@ bool NewRpgTravelAction::Execute(Event /*event*/)
     data->aside = aside;
     if (aside)
         return true;
+    // Planner PN48 (PN.56): an order's look due or its target held yields the tick to its executor (3.0)
+    if (YieldToOrder(botAI, onFoot, !leg || leg->type == TravelRoute::LegType::Walk, data->aside))
+        return false;
     return StepTravel(data, TravelProgress::Overdue::None);
 }
 
