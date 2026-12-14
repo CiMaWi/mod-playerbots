@@ -3597,6 +3597,146 @@ void SitOut()
     Check(X::SIT_AFTER_MS < X::LOOK_MS, "sit: before the dry end");
 }
 
+// Planner PN44 (PN.50): the wait at places drawn among the sought entries' spawns, the sit at each and the move on
+void WaitPlaces()
+{
+    std::vector<FieldSpawn> const spawns =
+        Numbered({MakeSpawn(FieldKind::Creature, 257, MAP_A, 80.0f, 0.0f),    // 0-2: the sought workers at A
+                  MakeSpawn(FieldKind::Creature, 257, MAP_A, 90.0f, 10.0f),   //
+                  MakeSpawn(FieldKind::Creature, 257, MAP_A, 85.0f, -12.0f),  //
+                  MakeSpawn(FieldKind::Creature, 300, MAP_A, 3.0f, 3.0f),     // 3: another entry at A's point
+                  MakeSpawn(FieldKind::Creature, 257, MAP_A, 0.0f, 60.0f)});  // 4: a worker at B
+    Members members;
+    Hold(members, NODE_A, spawns, {0, 1, 2, 3});
+    Hold(members, NODE_B, spawns, {4});
+    NodeTargets const targets = Plant(spawns, members);
+    X::NodeView const view = X::ViewOf(&targets);
+    std::vector<Need> const needs = {MakeNeed(15, 0, NeedKind::Kill, {{FieldKind::Creature, 257, 1.0f}}, 7)};
+    QuestOrderRun run;
+    run.order = X::FieldOrder(view, needs, MAP_A, NODE_A, 0.0f, 0.0f, 0.0f, 5.0f);
+    run.open = X::Open(needs);
+    run.seeks = {{257, 0, false}};
+    run.startedAt = 500;
+
+    // the first place is drawn once arrived, at a field order's node only
+    QuestOrderRun npcRun = run;
+    npcRun.aimNpc = true;
+    npcRun.arrivedAt = 1000;
+    Check(!X::DrawsPlace(run) && !X::DrawsPlace(npcRun) && X::WaitYards(run) == X::POINT_YARDS,
+          "wait place: none before the arrival nor at an NPC; the node's point is the wait's place until drawn");
+    run.arrivedAt = 1000;
+    Check(X::DrawsPlace(run), "wait place: drawn at the arrival");
+
+    // the place lies a few yards off a sought spawn of the order's node: not at another entry's spawn at the node's
+    // point (mutant: every member), not at the entry's spawn at another node (mutant: the entry anywhere)
+    auto const inside = [](float value, float low, float high)
+    { return value >= low - 0.01f && value <= high + 0.01f; };
+    bool close = true;
+    bool spread = true;
+    std::set<std::uint32_t> drawnSpots;
+    for (float const spotRoll : {0.0f, 0.3f, 0.5f, 0.8f, 1.0f})
+        for (float const offsetRoll : {0.0f, 0.5f, 1.0f})
+        {
+            std::optional<X::WaitPlace> const place = X::DrawPlace(view, run, spotRoll, 0.25f, offsetRoll);
+            if (!place)
+            {
+                close = false;
+                continue;
+            }
+            drawnSpots.insert(place->spot);
+            float const yards = X::NearestSpawnYards(view, run, place->at.x, place->at.y);
+            close = close && place->spots == 3 && place->spawn.x >= 80.0f &&
+                    inside(yards, X::PLACE_OFFSET_MIN_YARDS, X::PLACE_OFFSET_MAX_YARDS);
+            spread = spread && inside(std::hypot(place->at.x - place->spawn.x, place->at.y - place->spawn.y),
+                                      X::PLACE_OFFSET_MIN_YARDS, X::PLACE_OFFSET_MAX_YARDS);
+        }
+    Check(close && spread && drawnSpots.size() == 3,
+          "wait place: a few yards off one of the three sought spawns of the node, each of them drawn by some roll");
+
+    // two bots draw different places, also round one spawn
+    std::optional<X::WaitPlace> const one = X::DrawPlace(view, run, 0.1f, 0.2f, 0.3f);
+    std::optional<X::WaitPlace> const two = X::DrawPlace(view, run, 0.7f, 0.6f, 0.9f);
+    std::optional<X::WaitPlace> const sameSpawn = X::DrawPlace(view, run, 0.1f, 0.7f, 0.3f);
+    Check(one && two && sameSpawn && one->spot != two->spot && sameSpawn->spot == one->spot &&
+              std::hypot(one->at.x - two->at.x, one->at.y - two->at.y) > X::PLACE_YARDS &&
+              std::hypot(one->at.x - sameSpawn->at.x, one->at.y - sameSpawn->at.y) > 1.0f,
+          "wait place: two bots' rolls draw two places, also two at one spawn");
+
+    // a target in sight comes before the wait wherever the bot stands; none, the walk to the place, the wait within
+    // PLACE_YARDS of it
+    X::TakePlace(run, one->spot, one->at.x, one->at.y, one->at.z);
+    Check(!X::DrawsPlace(run) && X::WaitYards(run) == X::PLACE_YARDS &&
+              X::StepOf(true, 2.0f, X::WaitYards(run)) == X::OrderStep::Target &&
+              X::StepOf(true, 60.0f, X::WaitYards(run)) == X::OrderStep::Target &&
+              X::StepOf(false, 9.0f, X::WaitYards(run)) == X::OrderStep::ToAim &&
+              X::StepOf(false, X::PLACE_YARDS, X::WaitYards(run)) == X::OrderStep::Wait,
+          "wait place: no wait with a target in sight; none, to the place and the wait there (mutant: the point's 10 "
+          "yards)");
+
+    // the first stand at the place is the point's (the dry clock, the empty look) and the place's
+    std::uint32_t now = 20000;
+    Check(!X::PointNow(run, 9.0f) && !X::PlaceNow(run, 9.0f) && X::PointNow(run, 3.0f) && X::PlaceNow(run, 3.0f),
+          "wait place: stood at within PLACE_YARDS");
+    run.pointAt = X::Stamp(now);
+    run.placeAt = X::Stamp(now);
+    Check(X::SeesEmpty(run, 3.0f, now, false) && !X::SeesEmpty(run, 9.0f, now, false),
+          "wait place: the empty look is judged at the place, not 9 yards off it");
+
+    // the sit at it lasts its drawn length, then the next place is drawn at another spawn
+    Check(!X::SitsDown(run, true, now + X::SIT_AFTER_MS - 1) && X::SitsDown(run, true, now + X::SIT_AFTER_MS),
+          "wait place: the sit SIT_AFTER_MS after the stand at the place");
+    now += X::SIT_AFTER_MS;
+    X::SatDown(run, now, X::SitLengthMs(run, 0.0f));
+    QuestOrderRun quick = run;
+    quick.quick = true;
+    Check(run.sitMs == X::SIT_MIN_MS && X::SitLengthMs(run, 1.0f) == X::SIT_MAX_MS &&
+              X::SitLengthMs(quick, 1.0f) == X::SIT_MAX_MS / X::QUICK_DIVISOR && X::SIT_MIN_MS >= 10 * 1000,
+          "wait place: a sit lasts SIT_MIN_MS to SIT_MAX_MS, a quickorder's a quarter");
+    Check(!X::MovesOn(run, now + run.sitMs - 1) && X::MovesOn(run, now + run.sitMs),
+          "wait place: the sit's end moves on");
+    std::uint32_t const quietBefore = X::QuietMs(run, now + run.sitMs);
+    now += run.sitMs;
+    X::StoodUp(run, now, false);
+    bool other = true;
+    for (float const spotRoll : {0.0f, 0.2f, 0.5f, 0.7f, 1.0f})
+    {
+        std::optional<X::WaitPlace> const next = X::DrawPlace(view, run, spotRoll, 0.5f, 0.5f);
+        other = other && next && next->spot != run.waitSpot;
+    }
+    std::optional<X::WaitPlace> const next = X::DrawPlace(view, run, 0.5f, 0.5f, 0.5f);
+    X::TakePlace(run, next->spot, next->at.x, next->at.y, next->at.z);
+    Check(other && !run.placeAt && X::QuietMs(run, now) == quietBefore && !X::SitsDown(run, true, now + 60000),
+          "wait place: the next place is another spawn's; moving keeps the dry clock and the bot sits only there");
+    Check(X::PlaceNow(run, 2.0f) && !X::PointNow(run, 2.0f), "wait place: the next place is stood at, the point once");
+    now += 10000;
+    run.placeAt = X::Stamp(now);
+    Check(!X::SitsDown(run, true, now + X::SIT_AFTER_MS - 1) && X::SitsDown(run, true, now + X::SIT_AFTER_MS),
+          "wait place: a new place, a new sit (mutant: once per quiet)");
+
+    // one spawn: the next place is round the same spawn; none of a sought entry: the node's point, no moves
+    QuestOrderRun lone = run;
+    lone.order.node = NODE_B;
+    lone.waitSpot = 1;
+    std::optional<X::WaitPlace> const round = X::DrawPlace(view, lone, 0.9f, 0.9f, 0.9f);
+    QuestOrderRun none = run;
+    none.seeks = {{999, 0, false}};
+    QuestOrderRun noData = run;
+    QuestOrderRun noPlace = run;
+    X::TakePlace(noPlace, 0, 0.0f, 0.0f, 0.0f);
+    X::SatDown(noPlace, now, X::SIT_MIN_MS);
+    Check(round && round->spot == 1 && round->spots == 1 && !X::DrawPlace(view, none, 0.5f, 0.5f, 0.5f) &&
+              !X::DrawPlace(NO_NODES, noData, 0.5f, 0.5f, 0.5f) &&
+              X::NearestSpawnYards(view, none, 0.0f, 0.0f) < 0.0f && X::WaitYards(noPlace) == X::POINT_YARDS &&
+              !X::MovesOn(noPlace, now + X::SIT_MAX_MS),
+          "wait place: one spawn, round it again; no sought spawn or no dataset, the node's point and no move");
+
+    // a new aim forgets the place
+    QuestOrderRun aimed = run;
+    X::NewAim(aimed);
+    aimed.arrivedAt = now;
+    Check(!aimed.waitSpot && !aimed.placeAt && X::DrawsPlace(aimed), "wait place: a new aim draws anew");
+}
+
 // Questing-2 QS25b (QS.25): the pick by worth per second, the walk at run speed and the kill's or use's seconds counted
 void PickByWorth()
 {
@@ -4144,6 +4284,7 @@ int main(int argc, char** argv)
     WalkWhileClosing(seed);
     HandInLeftLog();
     SitOut();
+    WaitPlaces();
     ArrivalDropsEnderSkips();
     ArrivalAndAim();
     PickByWorth();

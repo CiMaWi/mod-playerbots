@@ -12,6 +12,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <numbers>
 #include <optional>
 #include <span>
 #include <string_view>
@@ -121,6 +122,13 @@ inline void NoteCloser(QuestOrderRun& run, float yards, std::uint32_t now)
 // aim
 constexpr float ARRIVE_BEYOND_REACH_YARDS = 50.0f;
 constexpr float POINT_YARDS = 10.0f;  // at the aim itself: the bot walks to it and waits there
+// Planner PN44 (PN.50): an arrived field order at a node waits at a place drawn among its sought entries' spawns
+// (DrawPlace) instead of the node's point; the bot stands at it within this, in the plane, and the yards the steps
+// below are given are then to it. Without one (no spawn of a sought entry at the node), the node's point
+constexpr float PLACE_YARDS = 4.0f;
+
+// The yards within which the bot stands at its wait's place: the drawn place's, else the aim's
+inline float WaitYards(QuestOrderRun const& run) { return run.waitSpot ? PLACE_YARDS : POINT_YARDS; }
 
 inline float ArriveYards(QuestOrder const& order, NodeView const& view, bool aimNpc)
 {
@@ -141,23 +149,34 @@ inline bool ArrivesNow(QuestOrderRun const& run, float yards)
     return !run.arrivedAt && yards <= std::max(run.arriveYards, POINT_YARDS);
 }
 
-// A new aim is a new walk: its arrival, its distances and its point are taken anew
+// A new aim is a new walk: its arrival, its distances, its point and its wait's place are taken anew
 inline void NewAim(QuestOrderRun& run)
 {
     run.arrivedAt = 0;
     run.pointAt = 0;
     run.closerAt = 0;
     run.bestYards = 0.0f;
+    run.waitDrawn = false;
+    run.waitSpot = 0;
+    run.placeAt = 0;
 }
 
-// Whether this tick first finds the bot at its node's point (the trace point_reached), once per aim
+// Whether this tick first finds the bot at its node's point (the trace point_reached), once per aim. PN44: with a
+// drawn place (yards to it), at that place: the first stand among the spawns
 inline bool PointNow(QuestOrderRun const& run, float yards)
 {
-    return run.arrivedAt && !run.pointAt && HasPoint(run) && yards <= POINT_YARDS;
+    return run.arrivedAt && !run.pointAt && HasPoint(run) && yards <= WaitYards(run);
+}
+
+// PN44: whether this tick first finds the bot at its present drawn place (each place once; yards to it)
+inline bool PlaceNow(QuestOrderRun const& run, float yards)
+{
+    return run.arrivedAt && run.waitSpot && !run.placeAt && yards <= PLACE_YARDS;
 }
 
 // QS25a (QS.23): one rule for the aim, arrived or not: a target the order takes in sight first; none, to the aim (a
-// node's point, an NPC, a way's end) while farther than POINT_YARDS; there the bot waits and sits out the quiet
+// node's point, an NPC, a way's end) while farther than POINT_YARDS; there the bot waits and sits out the quiet.
+// PN44: the aim of an arrived field order at a node is its drawn place, stood at within atYards (WaitYards)
 enum class OrderStep : std::uint8_t
 {
     Target,
@@ -165,11 +184,11 @@ enum class OrderStep : std::uint8_t
     Wait
 };
 
-inline OrderStep StepOf(bool target, float yards)
+inline OrderStep StepOf(bool target, float yards, float atYards = POINT_YARDS)
 {
     if (target)
         return OrderStep::Target;
-    return yards > POINT_YARDS ? OrderStep::ToAim : OrderStep::Wait;
+    return yards > atYards ? OrderStep::ToAim : OrderStep::Wait;
 }
 
 // QS25a: the walk's bound at the start: the plan's walk when the order brings one (a route order: its search's
@@ -277,21 +296,27 @@ inline std::uint32_t QuietSince(QuestOrderRun const& run)
     return Later(run.lastFound, Later(run.pointAt, run.arrivedAt));
 }
 
+// PN44: each drawn place the bot reached starts a quiet of its own for the sit (not for the dry clock: QuietMs), so
+// it sits once at every place
+inline std::uint32_t SitQuiet(QuestOrderRun const& run) { return Later(QuietSince(run), run.placeAt); }
+
 inline bool SitsDown(QuestOrderRun const& run, bool still, std::uint32_t now)
 {
     if (!run.arrivedAt || run.sitting || !still)
         return false;
-    std::uint32_t const since = QuietSince(run);
+    std::uint32_t const since = SitQuiet(run);
     if (run.satQuiet == since || now - since < SIT_AFTER_MS)
         return false;
     return !run.stoodAt || now - run.stoodAt >= SIT_AFTER_MS;
 }
 
-inline void SatDown(QuestOrderRun& run, std::uint32_t now)
+// sitMs: how long the sit at a drawn place lasts before the next place (SitLengthMs, MovesOn); 0 lasts the quiet
+inline void SatDown(QuestOrderRun& run, std::uint32_t now, std::uint32_t sitMs = 0)
 {
     run.sitting = true;
     run.satAt = Stamp(now);
-    run.satQuiet = QuietSince(run);
+    run.satQuiet = SitQuiet(run);
+    run.sitMs = sitMs;
 }
 
 // The ms it sat; stood by something else, the quiet is not spent
@@ -305,6 +330,122 @@ inline std::uint32_t StoodUp(QuestOrderRun& run, std::uint32_t now, bool byOther
         run.stoodAt = Stamp(now);
     }
     return sat;
+}
+
+// Planner PN44 (PN.50, the user: wait at random places near the expected spawns, so that bots do not all wait on one
+// spot and none waits at a node point far from its spawns; move between them; sit at each, to show the wait). The
+// places are drawn among the node's member spawns of the entries the order's looks seek (an unreached spawn is no
+// member, PN43), a few yards off the drawn spawn; the executor puts the place on the mesh, once per draw. A sit at a
+// drawn place lasts SIT_MIN_MS to SIT_MAX_MS (quickorder: a quarter), then the next place is drawn, at another spawn
+// where there is one; the order's stay and the paid wait still end it (End). The rolls are the caller's, in [0, 1]
+constexpr float PLACE_OFFSET_MIN_YARDS = 1.5f;
+constexpr float PLACE_OFFSET_MAX_YARDS = 4.0f;
+constexpr std::uint32_t SIT_MIN_MS = 20 * 1000;
+constexpr std::uint32_t SIT_MAX_MS = 45 * 1000;
+
+struct WaitPlace
+{
+    std::uint32_t spot{0};   // the drawn spawn among the order's (ForWaitSpawns), + 1: QuestOrderRun::waitSpot
+    std::uint32_t spots{0};  // how many it was drawn among
+    Spot spawn;              // the drawn spawn's point
+    Spot at;                 // the place, a few yards off it
+};
+
+// The spawns the wait's places are drawn among: of an arrived field order at a node, the node's member spawns of the
+// entries its looks seek, in the node targets' order
+template <typename Visit>
+void ForWaitSpawns(NodeView const& view, QuestOrderRun const& run, Visit&& visit)
+{
+    if (!view.targets || !HasPoint(run))
+        return;
+    for (NodeSupply const& supply : view.targets->SupplyOf(run.order.node))
+    {
+        bool const object = supply.kind == FieldKind::Object;
+        if (std::none_of(run.seeks.begin(), run.seeks.end(), [&supply, object](QuestOrderSeek const& seek)
+                         { return seek.entry == supply.entry && seek.object == object; }))
+            continue;
+        for (Spot const& spot : view.targets->SpotsOf(supply))
+            visit(spot);
+    }
+}
+
+// A roll in [0, 1] as one of count (count > 0)
+inline std::uint32_t RollOf(float roll, std::uint32_t count)
+{
+    auto const at = static_cast<std::uint32_t>(std::clamp(roll, 0.0f, 1.0f) * static_cast<float>(count));
+    return std::min(at, count - 1);
+}
+
+// The next place: a spawn drawn among the wait's (another than the present place's where there are two or more), and
+// a point offset from it at a drawn angle and distance. None without a spawn: the node's point is the place then
+inline std::optional<WaitPlace> DrawPlace(NodeView const& view, QuestOrderRun const& run, float spotRoll,
+                                          float angleRoll, float offsetRoll)
+{
+    std::uint32_t count = 0;
+    ForWaitSpawns(view, run, [&count](Spot const&) { ++count; });
+    if (!count)
+        return std::nullopt;
+    bool const other = run.waitSpot && run.waitSpot <= count && count > 1;
+    std::uint32_t pick = RollOf(spotRoll, other ? count - 1 : count);
+    if (other && pick + 1 >= run.waitSpot)
+        ++pick;
+    WaitPlace place;
+    place.spot = pick + 1;
+    place.spots = count;
+    std::uint32_t index = 0;
+    ForWaitSpawns(view, run,
+                  [&place, &index, pick](Spot const& spot)
+                  {
+                      if (index++ == pick)
+                          place.spawn = spot;
+                  });
+    float const angle = std::clamp(angleRoll, 0.0f, 1.0f) * 2.0f * std::numbers::pi_v<float>;
+    float const offset =
+        PLACE_OFFSET_MIN_YARDS + std::clamp(offsetRoll, 0.0f, 1.0f) * (PLACE_OFFSET_MAX_YARDS - PLACE_OFFSET_MIN_YARDS);
+    place.at = {place.spawn.x + offset * std::cos(angle), place.spawn.y + offset * std::sin(angle), place.spawn.z};
+    return place;
+}
+
+// The drawn place as the order's (the executor's place, on the mesh), or none: the node's point. The bot is not at it
+// yet (PlaceNow)
+inline void TakePlace(QuestOrderRun& run, std::uint32_t spot, float x, float y, float z)
+{
+    run.waitDrawn = true;
+    run.waitSpot = spot;
+    run.waitX = x;
+    run.waitY = y;
+    run.waitZ = z;
+    run.placeAt = 0;
+}
+
+// Whether the arrived order draws its first place now: a field order at a node, once per aim
+inline bool DrawsPlace(QuestOrderRun const& run) { return run.arrivedAt && !run.waitDrawn && HasPoint(run); }
+
+// A sit's length at a drawn place, from its roll
+inline std::uint32_t SitLengthMs(QuestOrderRun const& run, float roll)
+{
+    float const span = static_cast<float>(SIT_MAX_MS - SIT_MIN_MS);
+    return QuickMs(run, SIT_MIN_MS + static_cast<std::uint32_t>(std::clamp(roll, 0.0f, 1.0f) * span));
+}
+
+// Whether the sit at a drawn place lasted its length: the bot stands up and the next place is drawn
+inline bool MovesOn(QuestOrderRun const& run, std::uint32_t now)
+{
+    return run.sitting && run.waitSpot && run.sitMs && now - run.satAt >= run.sitMs;
+}
+
+// The yards in the plane from a point to the nearest of the wait's spawns; -1 without one (the sit row's spawn_yd)
+inline float NearestSpawnYards(NodeView const& view, QuestOrderRun const& run, float x, float y)
+{
+    float best = -1.0f;
+    ForWaitSpawns(view, run,
+                  [&best, x, y](Spot const& spot)
+                  {
+                      float const yards = std::hypot(spot.x - x, spot.y - y);
+                      if (best < 0.0f || yards < best)
+                          best = yards;
+                  });
+    return best;
 }
 
 // WQ20: whether a point is on the way: walking to it and on to the place is at most the allowance longer than
@@ -606,13 +747,15 @@ inline bool EmptyHolds(QuestOrderRun const& run)
 // node's reach (the arrival is 50 yd beyond the reach, farther than a look sees). And only when nothing else explains
 // the look: an order that seeks nothing (explore needs), one aimed at an NPC, one at no node and a way are never
 // empty, a candidate awareness left since the quiet began is a target (the look time's end names it danger), and a
-// bot that fights or loots has not looked around yet
+// bot that fights or loots has not looked around yet. Planner PN44: with a drawn place, the bot stands at it (yards
+// to it), among the sought spawns; the look takes any target within its 100 yd (no sight line: a target behind a
+// wall is walked to, not waited beside), so none taken there means none within sight of the spawns
 inline bool SeesEmpty(QuestOrderRun const& run, float yards, std::uint32_t now, bool busy)
 {
     QuestOrder const& order = run.order;
     if (order.word != QuestOrderWord::Field || !order.node || run.aimNpc || run.seeks.empty())
         return false;
-    if (!run.pointAt || yards > POINT_YARDS || busy || EmptyHolds(run))
+    if (!run.pointAt || yards > WaitYards(run) || busy || EmptyHolds(run))
         return false;
     return !LeftInQuiet(run, now);
 }

@@ -64,6 +64,7 @@
 #include "QuestPlaceRules.h"
 #include "Random.h"
 #include "RpgMemos.h"
+#include "RpgNavMeshSnap.h"
 #include "StatsWeightCalculator.h"
 #include "Steering.h"
 #include "TestConstraints.h"
@@ -135,8 +136,46 @@ void SitOut(Player* bot, Planner::QuestOrderRun& run, uint32 questId, float yard
     if (!Planner::QuestFieldExec::SitsDown(run, still, now))
         return;
     bot->SetStandState(UNIT_STAND_STATE_SIT);
-    Planner::QuestFieldExec::SatDown(run, now);
-    Trace(bot, "sit", "wait", yards, questId);
+    // Planner PN44: the sit at a drawn place lasts a drawn length (MovesOn); the row names where the bot sits and its
+    // yards to the nearest spawn of a sought entry at the node (-1: none), once per sit (a row keeps 3 alternatives)
+    Planner::QuestFieldExec::SatDown(run, now, Planner::QuestFieldExec::SitLengthMs(run, frand(0.0f, 1.0f)));
+    std::shared_ptr<Planner::NodeTargets const> const nodes = Planner::Nodes();
+    float const x = bot->GetPositionX();
+    float const y = bot->GetPositionY();
+    float const spawnYards =
+        Planner::QuestFieldExec::NearestSpawnYards(Planner::QuestFieldExec::ViewOf(nodes.get()), run, x, y);
+    Trace(bot, "sit", "wait", yards, questId, {{"spawn_yd", spawnYards}, {"x", x}, {"y", y}});
+}
+
+// Planner PN44 (PN.50): the wait's next place (QuestFieldExec::DrawPlace) put on the mesh round its spawn; a place the
+// mesh does not carry there (or whose tile is not loaded) is the spawn's own point. None drawn: the node's point. Once
+// at the arrival and once after each sit at a place, never per look
+void DrawWaitPlace(Player* bot, NewRpgInfo::DoQuest& data, bool move)
+{
+    constexpr float SNAP_ACROSS_YARDS = 2.0f;
+    constexpr float SNAP_VERTICAL_YARDS = 8.0f;
+    Planner::QuestOrderRun& run = *data.order;
+    std::shared_ptr<Planner::NodeTargets const> const nodes = Planner::Nodes();
+    std::optional<Planner::QuestFieldExec::WaitPlace> const place = Planner::QuestFieldExec::DrawPlace(
+        Planner::QuestFieldExec::ViewOf(nodes.get()), run, frand(0.0f, 1.0f), frand(0.0f, 1.0f), frand(0.0f, 1.0f));
+    if (!place)
+    {
+        Planner::QuestFieldExec::TakePlace(run, 0, 0.0f, 0.0f, 0.0f);
+        return;
+    }
+    float x = place->at.x;
+    float y = place->at.y;
+    float z = place->at.z;
+    if (NavMeshSnap::Nearest(bot->GetMap(), x, y, z, SNAP_ACROSS_YARDS, SNAP_VERTICAL_YARDS) !=
+        NavMeshSnap::Result::Found)
+    {
+        x = place->spawn.x;
+        y = place->spawn.y;
+        z = place->spawn.z;
+    }
+    Planner::QuestFieldExec::TakePlace(run, place->spot, x, y, z);
+    Trace(bot, "wait_place", move ? "move" : "arrival", bot->GetExactDist2d(x, y), data.questId,
+          {{"x", x}, {"y", y}, {"spawn_yd", std::hypot(x - place->spawn.x, y - place->spawn.y)}});
 }
 
 // Whether the objective in this quest-log slot (0..3 creature or object, QUEST_OBJECTIVES_COUNT + i item i) still
@@ -667,7 +706,7 @@ bool NewRpgDoQuestAction::DoOrder(NewRpgInfo::DoQuest& data)
     // A held target is work found: the dry clock waits while the bot works one
     if (!data.targetGuid.IsEmpty())
         run.lastFound = Planner::QuestFieldExec::Stamp(now);
-    float const yards = bot->GetDistance(data.pos);
+    float yards = bot->GetDistance(data.pos);
     // Questing-2 QS25a (QS.23): a field order at a node arrives within the node's reach plus 50 yd of its point, every
     // other aim at the aim (QuestFieldExec::ArrivesNow); the stay counts from there, a node order's dry clock from its
     // point or a find (QuietMs)
@@ -684,6 +723,13 @@ bool NewRpgDoQuestAction::DoOrder(NewRpgInfo::DoQuest& data)
         if (DropOrderEnderSkips(botAI, run.order))
             context->GetValue<ObjectGuid>("new rpg quest giver")->Reset();
     }
+    // Planner PN44 (PN.50): an arrived field order at a node waits at a place drawn among its sought entries' spawns,
+    // not at the node's point: from the arrival on its yards are to that place, in the plane, so the first stand
+    // (pointAt), the empty look, the walk and the sit are all at it. Without a place, the node's point as before
+    if (Planner::QuestFieldExec::DrawsPlace(run))
+        DrawWaitPlace(bot, data, false);
+    if (run.waitSpot)
+        yards = bot->GetExactDist2d(run.waitX, run.waitY);
     if (Planner::QuestFieldExec::PointNow(run, yards))
     {
         run.pointAt = Planner::QuestFieldExec::Stamp(now);
@@ -691,6 +737,8 @@ bool NewRpgDoQuestAction::DoOrder(NewRpgInfo::DoQuest& data)
               {{"node", static_cast<float>(run.order.node)},
                {"since_s", (now - run.arrivedAt) / static_cast<float>(IN_MILLISECONDS)}});
     }
+    if (Planner::QuestFieldExec::PlaceNow(run, yards))
+        run.placeAt = Planner::QuestFieldExec::Stamp(now);
     // Questing WQ43 (L4): a bot still closing on its aim, between its fights, restarts the walk's bound
     Planner::QuestFieldExec::NoteCloser(run, yards, now);
     // The order's own end (QuestFieldExec::End); of its ends only no_ender writes failure rows, and a hand-in the
@@ -756,11 +804,23 @@ bool NewRpgDoQuestAction::DoOrder(NewRpgInfo::DoQuest& data)
         NoteEmptyLook(botAI, bot, data, yards);
     // None in sight: to the aim (travel's walk), arrived or not (QS25a); only there the bot sits out the wait (QS7a;
     // the user, 2026-11-28). A node seen empty asks the planner at once (QT30); the order's dry end gives the choice
-    // back to it where no plan answered or the wait it paid for brought nothing
-    if (Planner::QuestFieldExec::StepOf(false, yards) == OrderStep::ToAim)
-        return WalkOn(data, data.pos, yards, false, 0, Planner::QuestFieldExec::POINT_YARDS);
+    // back to it where no plan answered or the wait it paid for brought nothing. PN44: the aim of an arrived field
+    // order at a node is its drawn place, and a sit there that lasted its length walks on to the next place
+    float const atYards = Planner::QuestFieldExec::WaitYards(run);
+    if (Planner::QuestFieldExec::StepOf(false, yards, atYards) == OrderStep::ToAim)
+    {
+        WorldPosition const aim =
+            run.waitSpot ? WorldPosition(bot->GetMapId(), run.waitX, run.waitY, run.waitZ) : data.pos;
+        return WalkOn(data, aim, yards, false, 0, atYards);
+    }
     if (data.walkDest != WorldPosition())
         ResetWalk(data);
+    if (Planner::QuestFieldExec::MovesOn(run, now))
+    {
+        NewRpgHelpers::StandFromOrderWait(botAI, "move");
+        DrawWaitPlace(bot, data, true);
+        return true;
+    }
     SitOut(bot, run, data.questId, yards);
     return false;
 }
