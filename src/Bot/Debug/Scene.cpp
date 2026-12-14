@@ -75,9 +75,31 @@ Slot* SlotOf(uint32 key)
 
 std::string_view WordOf(char const* word) { return word ? std::string_view(word) : std::string_view(); }
 
-// The subject and its way: the points left of its running move and its goal (the move's end); none standing. An
-// initialized spline only: a unit that never moved has empty arrays (WalkState.cpp's crash)
-void FillBody(Player* bot, SceneFormat::Frame& frame)
+// While the walk holds the bot (a wait, a danger) its move is stopped: the way the walk kept from where it stood and
+// that way's end, which it walks on when the hold ends (Steering.h, `keptHeights`); the layer's own short orders are
+// not the bot's way. A way cut at its last point has no end of its own. False: no hold, the running move is the way
+bool FillKept(PlayerbotAI* botAI, SceneFormat::Frame& frame)
+{
+    Steering::Store const* const steer = botAI->steering.get();
+    if (!steer || steer->hold == SteeringRules::WalkHold::None || !Steering::Walks(botAI))
+        return false;
+
+    SteeringRules::WayHeights const& kept = steer->keptHeights;
+    size_t const count = std::min(kept.count, kept.points.size());
+    for (size_t i = 1; i < count && frame.wayCount < SceneFormat::WAY_POINTS; ++i)
+        frame.way[frame.wayCount++] = {kept.points[i].x, kept.points[i].y, kept.z[i]};
+    if (count > 1 && count < kept.points.size())
+    {
+        frame.hasGoal = true;
+        frame.goal = {kept.points[count - 1].x, kept.points[count - 1].y, kept.z[count - 1]};
+    }
+    return true;
+}
+
+// The subject and its way: the points left of its running move and its goal (the move's end), or the walk's kept way
+// while it holds the bot (FillKept); none standing. An initialized spline only: a unit that never moved has empty
+// arrays (WalkState.cpp's crash)
+void FillBody(PlayerbotAI* botAI, Player* bot, SceneFormat::Frame& frame)
 {
     SceneFormat::Self& self = frame.self;
     self.guid = bot->GetGUID().GetRawValue();
@@ -92,9 +114,14 @@ void FillBody(Player* bot, SceneFormat::Frame& frame)
 
     Movement::MoveSpline const* const spline = bot->movespline;
     if (!spline || !spline->Initialized() || spline->Finalized())
+    {
+        FillKept(botAI, frame);
         return;
+    }
 
     self.speed = spline->Velocity();
+    if (FillKept(botAI, frame))
+        return;
     auto const& path = spline->_Spline().getPoints();
     int32 const last = spline->_Spline().last();
     for (int32 i = spline->_currentSplineIdx() + 1;
@@ -181,7 +208,7 @@ void Scene::Sample(PlayerbotAI* botAI, Player* bot)
     Awareness::Snapshot(botAI, bot, recording.store);
     SceneFormat::Frame& frame = recording.ring.Next();
     frame.t = WorldLog::NowMs();
-    FillBody(bot, frame);
+    FillBody(botAI, bot, frame);
     FillHeld(botAI, frame);
     BotWatch::DecisionsAfter(
         bot->GetGUID().GetCounter(), recording.decisionSeq,
