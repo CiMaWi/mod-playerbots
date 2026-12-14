@@ -22,7 +22,7 @@ class PlayerbotAI;
 namespace NewRpgInternal
 {
 inline constexpr uint32 QUEST_SCAN_MS = Planner::QuestFieldExec::SCAN_MS;  // a seek at most this often
-inline constexpr float QUEST_SCAN_YARDS = 150.0f;             // and at most this far (and within sight)
+inline constexpr float QUEST_SCAN_YARDS = 150.0f;                          // and at most this far (and within sight)
 
 void CampTrigger(PlayerbotAI* botAI, Player* bot, Creature* creature, QuestGroupBoard::Trigger cause, uint32& lookMs);
 std::vector<Planner::QuestFieldExec::Mate> PartyMates(Player* bot, Planner::QuestOrder const& order, float range);
