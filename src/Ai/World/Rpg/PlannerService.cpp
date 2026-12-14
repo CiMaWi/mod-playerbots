@@ -396,6 +396,27 @@ void SendAnswer(PlayerbotAI* botAI, Player* bot, uint32 asker, uint32 serial, bo
 // How long a planner goal's key stays blocked (GoalApply::BlockKey, questing WQ6b)
 uint32 BlockMs() { return sPlayerbotAIConfig.WorldTravel.PlannerBlockMinutes * MINUTE * IN_MILLISECONDS; }
 
+// Groups-guilds WS16d-1 (WS.40): a danger entry's row, `quest_field danger_mark` (written; reason the order's word) or
+// `danger_clear` (reason `held`, `level`, `expired`); value the node, alternatives the fight's strength in ordinary
+// creatures and the level it was judged at
+void LogDanger(Player* bot, std::string_view choice, std::string_view reason, DangerNode const& entry)
+{
+    constexpr float PER_CREATURE = 1000.0f;
+    WorldLog::Decision(
+        bot, WorldLogFormat::DecisionKind::QuestField, choice, reason, static_cast<float>(entry.node),
+        {{"strength", static_cast<float>(entry.strength) / PER_CREATURE}, {"level", static_cast<float>(entry.level)}});
+}
+
+// The bot's danger entries a level-up or the block time cleared, each with its row (GoalApply::LapseDanger), before
+// the memory is read
+void LapseDanger(Player* bot, GoalApply::BotGoals& goals, uint32 now)
+{
+    if (goals.danger.empty())
+        return;
+    for (GoalApply::DangerLapsed const& lapsed : GoalApply::LapseDanger(goals, bot->GetLevel(), now, BlockMs()))
+        LogDanger(bot, "danger_clear", GoalApply::DangerLapseWord(lapsed.cause), lapsed.entry);
+}
+
 Place PlaceOf(Player* bot) { return {bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()}; }
 
 // What Player::DurabilityRepair would charge for the item, without repairing it (DurabilityRepairAll(false, ...)
@@ -784,7 +805,9 @@ bool StartRoute(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, uin
 {
     uint64 const log = LogNow(bot);
     uint32 const now = getMSTime();
-    NodeMemory const memory = GoalApply::RememberedNodes(goals, log, now, BlockMs());
+    LapseDanger(bot, goals, now);
+    // WS16d-1: a danger entry newer than the held plan shuts its node for that plan (GoalApply::HeldPlanMemory)
+    NodeMemory const memory = GoalApply::HeldPlanMemory(goals, GoalApply::RememberedNodes(goals, log, now, BlockMs()));
     if (target)
         return StartFar(botAI, bot, goals, target, memory, log, now, word);
     std::function<bool(QuestOrderNeed const&)> const open = NewRpgInternal::OrderNeedOpen(botAI, bot);
@@ -2247,16 +2270,7 @@ struct AwayView
 
 bool AwayNow(Player* member)
 {
-    if (!member->IsAlive())
-        return true;
-    PlayerbotAI* ai = GET_PLAYERBOT_AI(member);
-    if (!ai)
-        return false;
-    if (ai->rpgInfo.GetStatus() == RPG_ERRANDS)
-        return true;
-    GoalApply::BotGoals const* goals = ai->planner.goals.get();
-    return goals &&
-           QuestGroupRules::Classify(goals->slot.Query().kind, false, false) == QuestGroupRules::Use::Interlude;
+    return !member->IsAlive() || QuestGroupBoard::InInterlude(member);
 }
 
 AwayView AwayViewOf(Player* bot, Group* group)
@@ -2433,7 +2447,9 @@ GoalsInputs GoalsInputsOf(PlayerbotAI* botAI, Player* bot, uint32 stateVersion, 
     // The needs rates read the bot's slot measure here; the job computes the needs list from them (upkeep WU16)
     // Item use's answer is a map-thread cache: the path's share of it is copied into the job here (WR11)
     inputs.situation = SituationOf(botAI, bot);
-    // The nodes the bot's failed orders keep it from (questing-3 QT25): its route leaves them out by their cause
+    // The nodes the bot's failed orders keep it from (questing-3 QT25): its route leaves them out by their cause; and
+    // its danger entries (groups-guilds WS16d-1), those a level-up or the block time cleared gone first
+    LapseDanger(bot, goals, now);
     inputs.situation.remembered = GoalApply::RememberedNodes(goals, LogNow(bot), now, BlockMs());
     // Questing-4 QU36: the quests set aside, less those a level, a credit or the log's change brought back
     inputs.situation.setAsideQuests = QuestAside::Returns(goals.aside, bot->GetLevel(),
@@ -2980,11 +2996,6 @@ void OnOrderEnd(PlayerbotAI* botAI, QuestOrder const& order, QuestOrderEnd end, 
         for (uint32 const quest : FieldQuests(order))
             NoteAside(bot, QuestAside::NoteStallEnd(goals.aside, quest, bot->GetLevel(),
                                                     NewRpgInternal::QuestProgress(bot, quest)));
-    // Questing-4 QU52: the second danger end of a quest's orders at one node sets it aside (`route`: once per order)
-    if (route && end == QuestOrderEnd::Danger)
-        for (uint32 const quest : FieldQuests(order))
-            NoteAside(bot, QuestAside::NoteDangerEnd(goals.aside, quest, order.node, bot->GetLevel(),
-                                                     NewRpgInternal::QuestProgress(bot, quest)));
 }
 
 void OnOrderFailed(PlayerbotAI* botAI, QuestOrder const& order, StatusEnd::Outcome outcome, char const* note)
@@ -3004,11 +3015,6 @@ void OnOrderFailed(PlayerbotAI* botAI, QuestOrder const& order, StatusEnd::Outco
         NoteStalled(bot, goals);  // the remembered node's row
     if (route && GoalApply::EndInPlace(goals, SpotOf(bot), log, now, BlockMs()))
         NoteStalled(bot, goals);  // the route goal's row
-    // Questing-4 QU52: a status danger (awareness's causes) counts like the order's own danger end
-    if (route && outcome == StatusEnd::Outcome::Danger)
-        for (uint32 const quest : FieldQuests(order))
-            NoteAside(bot, QuestAside::NoteDangerEnd(goals.aside, quest, order.node, bot->GetLevel(),
-                                                     NewRpgInternal::QuestProgress(bot, quest)));
 }
 
 namespace
@@ -3033,6 +3039,30 @@ RememberEnd const* RememberEndOf(std::string_view cause)
     return found == REMEMBER_ENDS.end() ? nullptr : &*found;
 }
 }  // namespace
+
+void NoteDangerJudged(PlayerbotAI* botAI, QuestOrder const& order, DangerNode const& left)
+{
+    Planner::BotState& state = botAI->planner;
+    Player* const bot = botAI->GetBot();
+    if (!state.goals || !bot || left.node != order.node || !GoalApply::NoteDanger(*state.goals, left, getMSTime()))
+        return;
+    LogDanger(bot, "danger_mark", QuestOrderWordName(order.word), left);
+    ++state.stateVersion;  // a job out from before the entry would list the node for the bot alone
+}
+
+bool NoteDangerHeld(PlayerbotAI* botAI, DangerNode const& taken)
+{
+    Planner::BotState& state = botAI->planner;
+    Player* const bot = botAI->GetBot();
+    if (!state.goals || !bot || state.goals->danger.empty())
+        return false;
+    std::optional<DangerNode> const cleared = GoalApply::ClearHeld(*state.goals, taken);
+    if (!cleared)
+        return false;
+    LogDanger(bot, "danger_clear", "held", *cleared);
+    ++state.stateVersion;  // a plan out from before it would leave the node out
+    return true;
+}
 
 bool IsRememberCause(std::string_view cause) { return cause == REMEMBER_EMPTY || RememberEndOf(cause) != nullptr; }
 

@@ -3051,7 +3051,7 @@ inline void Routes(std::vector<Check>& checks)
         return made;
     };
     Situation job = Base();
-    job.remembered = {{7}, {9}, {}};
+    job.remembered = {{7}, {9}, {}, {}};
     GoalPlan const made = Goals::PlanGoals(bot, RouteContext{}, job, build);
     GoalPlan const again = Goals::PlanGoals(bot, RouteContext{}, job, build);
     std::uint32_t const builtTwice = builds;

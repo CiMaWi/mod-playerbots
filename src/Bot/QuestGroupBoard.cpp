@@ -33,6 +33,7 @@
 #include "GroupPurposeMgr.h"
 #include "GroupRoute.h"
 #include "Log.h"
+#include "NewRpgInfo.h"
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
 #include "PerfMonitor.h"
@@ -139,8 +140,32 @@ uint64 InputsKey(Planner::Snapshot const& snapshot, Planner::Goals::Situation co
     mix(situation.remembered.dry.size());
     mix(situation.remembered.shut.size());
     mix(situation.remembered.emptied.size());
+    // Groups-guilds WS16d-3: a member's new danger entry marks the plan old, so the group's next plan weighs it (the
+    // stop the member alone does not hold becomes a party stop)
+    for (Planner::DangerNode const& entry : situation.remembered.danger)
+    {
+        mix(entry.node);
+        mix(entry.strength);
+        mix(entry.level);
+    }
+    mix(situation.remembered.danger.size());
     mix(situation.fieldOrderNode);
     mix(situation.sickSafePlace ? 1 : 0);
+    return key;
+}
+
+// The danger entries' part of a member's inputs alone (Write: a new entry marks the plan old on a fetch too)
+uint64 DangerKey(Planner::Goals::Situation const& situation)
+{
+    uint64 key = 1469598103934665603ull;
+    auto const mix = [&key](uint64 value) { key = (key ^ value) * 1099511628211ull; };
+    for (Planner::DangerNode const& entry : situation.remembered.danger)
+    {
+        mix(entry.node);
+        mix(entry.strength);
+        mix(entry.level);
+    }
+    mix(situation.remembered.danger.size());
     return key;
 }
 
@@ -252,7 +277,15 @@ void EraseMapping(std::unordered_map<uint64, uint32>& memberGroup, uint64 member
 
 char const* TriggerWord(QuestGroupBoard::Trigger trigger)
 {
-    return trigger == QuestGroupBoard::Trigger::Friend ? "friend" : "tap";
+    switch (trigger)
+    {
+        case QuestGroupBoard::Trigger::Friend:
+            return "friend";
+        case QuestGroupBoard::Trigger::Left:
+            return "left";
+        default:
+            return "tap";
+    }
 }
 
 // A join is a moment of every member's planner (WS.34): the moment `group` (reason opportunity_group) and a plan asked
@@ -422,6 +455,7 @@ struct QuestGroupBoard::State
     {
         Inputs inputs;
         uint64 key = 0;           // InputsKey of the inputs it last marked the plan old with
+        uint64 dangerKey = 0;     // and their DangerKey
         uint32 asked = 0;         // the version of the share its newest job read (0: none)
         uint32 held = 0;          // the version of the share in the plan it took last
         uint32 heldNode = 0;      // that plan's first stop
@@ -600,10 +634,17 @@ QuestGroupBoard::Share QuestGroupBoard::Write(uint32 group, uint64 member, std::
         own.shareAsked = false;
         // An away member's own write keeps the inputs it had: its needs hold the stop it left (WS13b)
         bool const keep = own.inputs.snapshot && selfAway;
-        if (!own.inputs.snapshot || (!fetch && !keep && own.key != key))
+        // Groups-guilds WS16d-3: a new danger entry marks the plan old on a fetch too. The entry a judgement writes
+        // just after the write that asked the plan comes with the fetch of that plan, and the stop it makes a party
+        // stop stayed unmarked until the member's next own moment, the order's end (WSL3c review, WS16d-3 run 6). An
+        // entry changes only at a judgement, a clear or a lapse, so this asks no plan without end
+        uint64 const dangerKey = DangerKey(situation);
+        bool const dangerNew = own.inputs.snapshot && own.dangerKey != dangerKey;
+        if (!own.inputs.snapshot || (!keep && (dangerNew || (!fetch && own.key != key))))
         {
             ++entry.inputSeq;
             own.key = key;
+            own.dangerKey = dangerKey;
         }
         if (!keep)
             own.inputs = std::move(inputs);
@@ -1000,13 +1041,17 @@ QuestGroupBoard::Took QuestGroupBoard::Taken(uint64 member, uint32 firstNode)
 void QuestGroupBoard::Forget(uint32 group, uint32 code)
 {
     PLAYERBOT_CHECK_WORLD_THREAD("QuestGroupBoard::Forget");
-    std::vector<uint64> roster;
+    std::vector<std::pair<uint64, bool>> roster;  // each member, and whether it left by its own verdict (Leaving)
     {
         std::lock_guard<std::mutex> lock(_state->mutex);
         auto const it = _state->groups.find(group);
         if (it == _state->groups.end())
             return;
-        roster = it->second.roster;
+        for (uint64 guid : it->second.roster)
+        {
+            auto const member = it->second.members.find(guid);
+            roster.emplace_back(guid, member != it->second.members.end() && member->second.leaving);
+        }
         for (auto const& [guid, member] : it->second.members)
             EraseMapping(_state->memberGroup, guid, group);
         _state->groups.erase(it);
@@ -1015,10 +1060,18 @@ void QuestGroupBoard::Forget(uint32 group, uint32 code)
                       [group](State::PendingShare const& share) { return share.group == group; });
         _sharesDue.store(static_cast<uint32>(_state->pendingShares.size()), std::memory_order_relaxed);
     }
-    // The roster the board last had: a member that left by its own verdict ends with the group it left
-    for (uint64 guid : roster)
-        if (Player* member = ObjectAccessor::FindConnectedPlayer(ObjectGuid(guid)))
-            EventLog::Emit(member, EventLog::EventType::QuestGroup, "ended", group, static_cast<int64>(code));
+    // The roster the board last had: a member that left by its own verdict ends with the group it left; WS.44: the end
+    // is said by the members still in it, one that left said its leave (WSL3c review)
+    for (auto const& [guid, left] : roster)
+    {
+        Player* member = ObjectAccessor::FindConnectedPlayer(ObjectGuid(guid));
+        if (!member)
+            continue;
+        EventLog::Emit(member, EventLog::EventType::QuestGroup, "ended", group, static_cast<int64>(code));
+        if (!left)
+            WorldLog::Decision(member, WorldLogFormat::DecisionKind::QGroup, "end", "purpose_end",
+                               static_cast<float>(code), {}, group);
+    }
 }
 
 std::string QuestGroupBoard::Form(std::vector<Player*> const& bots)
@@ -1097,7 +1150,19 @@ bool QuestGroupBoard::MayForm(PlayerbotAI* botAI)
     return bot && (BotKind::LivingWorld() ? botAI->IsPersistentBot() : sRandomPlayerbotMgr.IsRandomBot(bot));
 }
 
-void QuestGroupBoard::NoteTap(Player* bot, Player* tapper) { Ask(bot, tapper, Trigger::Tap, nullptr); }
+bool QuestGroupBoard::InInterlude(Player* bot)
+{
+    PlayerbotAI* ai = GET_PLAYERBOT_AI(bot);
+    if (!ai)
+        return false;
+    if (ai->rpgInfo.GetStatus() == RPG_ERRANDS)
+        return true;
+    Planner::GoalApply::BotGoals const* goals = ai->planner.goals.get();
+    return goals && Planner::QuestGroupRules::Classify(goals->slot.Query().kind, false, false) ==
+                        Planner::QuestGroupRules::Use::Interlude;
+}
+
+void QuestGroupBoard::NoteCamp(Player* bot, Player* partner, Trigger cause) { Ask(bot, partner, cause, nullptr); }
 
 void QuestGroupBoard::AtMoment(Player* bot, Planner::GoalsInputs const& inputs)
 {
@@ -1143,6 +1208,9 @@ bool QuestGroupBoard::Ask(Player* asker, Player* candidate, Trigger trigger, Pla
     Group* candidateGroup = nullptr;
     if (!FreeToQuest(asker, askerGroup) || !FreeToQuest(candidate, candidateGroup))
         return false;
+    // WS16d-2 (WS.41): a bot in an interlude neither asks nor is asked, a refusal that spends no AskSeconds, so the
+    // pair is asked again at its next moment (PairMemory::TakeAsk; a player going to sell does not join at the camp)
+    bool const interlude = InInterlude(asker) || InInterlude(candidate);
     // Two groups never merge, and a member's own group is no ask
     if (askerGroup && candidateGroup)
         return false;
@@ -1183,9 +1251,8 @@ bool QuestGroupBoard::Ask(Player* asker, Player* candidate, Trigger trigger, Pla
     }
     {
         std::lock_guard<std::mutex> lock(_state->formMutex);
-        if (!_state->pairs.MayAsk(self, side, now, tuning))
+        if (!_state->pairs.TakeAsk(self, side, now, tuning, interlude))
             return false;
-        _state->pairs.Asked(self, side, now);
         ++_state->asks;
     }
     // A full group and the level gap are answered here, before any plan is built (QuestGroupRules::Join's order)
@@ -1503,6 +1570,11 @@ void QuestGroupBoard::Apply(FormAnswer const& answer)
         return count(&State::dropped);
     WorldLog::Decision(newcomer, WorldLogFormat::DecisionKind::QGroup, "join", TriggerWord(answer.trigger), value,
                        figures, joined->GetGUID().GetCounter());
+    // WS.44: each member already in says who came (value the members now, ref the newcomer)
+    for (GroupReference* ref = joined->GetFirstMember(); ref; ref = ref->next())
+        if (Player* member = ref->GetSource(); member && member != newcomer)
+            WorldLog::Decision(member, WorldLogFormat::DecisionKind::QGroup, "joined", TriggerWord(answer.trigger),
+                               static_cast<float>(joined->GetMembersCount()), {}, newcomer->GetGUID().GetCounter());
     MarkGroupMoment(joined);
     count(&State::joins);
 }

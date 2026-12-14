@@ -143,6 +143,26 @@ int main()
     Says(Kind::Profession, "craft", "sale", none, "Crafting: to sell");
     Says(Kind::Profession, "learn", "access", Names{"", "", "Mining"}, "Learning Mining");
 
+    // Questing groups (WS.44): the join's members and figures, a member's own word of the newcomer, leave, end, share
+    Row join = Make(Kind::QGroup, "join", "tap");
+    join.alternatives = {{"alone", 0.41f}, {"shared", 0.62f}, {"step", 1.0f}};
+    Names party;
+    party.members = "Horto and Yurina";
+    std::string said = WatchWords::Sentence(join, party);
+    Check(said == "Grouping with Horto and Yurina: 0.62 a minute together, 0.41 alone", "join: " + said);
+    said = WatchWords::Sentence(join, none);
+    Check(said == "Grouping with others: 0.62 a minute together, 0.41 alone", "join without names: " + said);
+    Says(Kind::QGroup, "joined", "tap", Names{"Horto", "", ""}, "Horto joined the group");
+    Says(Kind::QGroup, "leave", "rule", none, "Leaving the group: better off alone");
+    Says(Kind::QGroup, "leave", "activity", none, "Leaving the group: something else to do");
+    Says(Kind::QGroup, "leave", "away", none, "Leaving the group: away too long");
+    Says(Kind::QGroup, "stay", "rule", none, "");
+    Says(Kind::QGroup, "refused", "gain", none, "");
+    Says(Kind::QGroup, "end", "purpose_end", none, "The group ended");
+    Says(Kind::Share, "given", "plan", quest, "Sharing \"Gold Dust Exchange\" with the group");
+    Says(Kind::Share, "taken", "party", quest, "Taking the shared quest \"Gold Dust Exchange\"");
+    Says(Kind::Share, "refused", "have", quest, "Not taking the shared quest \"Gold Dust Exchange\": already has it");
+
     // A row that is not in the table says nothing
     Says(Kind::QuestExec, "hold", "object", all, "");
     Says(Kind::QuestExec, "pass_over", "gone", all, "");

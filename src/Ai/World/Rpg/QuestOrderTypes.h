@@ -177,6 +177,17 @@ struct QuestOrder
     // ordered there and the spawns of the kinds the stop needs (NodeRoute::Offer)
     std::uint32_t crowdBots{0};
     std::uint32_t spawns{0};
+    // Groups-guilds WS16d-3 (WS.42): a group member's stop whose fight needs the shared plan lists only for the party
+    // (GroupRoute::MemberRoute::party): the member works it together (QuestFieldExec::KeepByMates, StepsToMate)
+    bool party{false};
+};
+
+// Groups-guilds WS16d-3: another member present at a party stop, where it stands (QuestFieldExec::KeepByMates)
+struct PartyMate
+{
+    float x{0.0f};
+    float y{0.0f};
+    float z{0.0f};
 };
 
 // Whether a refreshed route's order is the running one: the same word and the same place, which is the node when
@@ -206,15 +217,28 @@ struct NodeCrowd
     bool operator==(NodeCrowd const& other) const = default;
 };
 
+// Groups-guilds WS16b (WS.40): a node where awareness left a fight while an order worked it: the lowest fight strength
+// it left there, in awareness's thousandths (1000: one ordinary creature of the level judged at), and that level
+struct DangerNode
+{
+    std::uint32_t node{0};
+    std::uint32_t strength{0};
+    std::uint8_t level{0};
+
+    bool operator==(DangerNode const& other) const = default;
+};
+
 // The nodes the bot's failed orders keep it from for the block time (questing-3 QT25, QT.11), each list sorted: a dry
 // node gives no field work, so a hand-in or a take there stays a stop; a shut node (danger, unreached) gives nothing.
 // No node beside them is touched. The nodes it saw empty (QT30, sorted by node) keep it from nothing: the route
-// prices them by what has respawned since (NodeRoute::Ask::emptiedNodes)
+// prices them by what has respawned since (NodeRoute::Ask::emptiedNodes). WS16b (WS.40): the danger entries, one per
+// node and sorted by node, give their fight needs only to a side that holds against them (NodeRoute::Ask::dangerNodes)
 struct NodeMemory
 {
     std::vector<std::uint32_t> dry;
     std::vector<std::uint32_t> shut;
     std::vector<EmptiedNode> emptied;
+    std::vector<DangerNode> danger;
 
     bool operator==(NodeMemory const& other) const = default;
 };
@@ -326,6 +350,12 @@ struct QuestOrderRun
     std::uint32_t paidMs{0};
     // Questing-4 QU55: the test constraint quickorder at the order's start (QuestFieldExec::QuickMs)
     bool quick{false};
+    // Groups-guilds WS16d-1 (WS.40): the lowest fight strength awareness left on the order, at the order's node and
+    // the level judged at (QuestFieldExec::NoteLeft; strength 0: none), the node's danger entry from that judgement on
+    // (WS16d-3: Planner::NoteDangerJudged, GoalApply::NoteDanger); and the strongest fight the bot began alone
+    // (QuestFieldExec::NoteTaken), which a credit at the place makes a fight held there (GoalApply::ClearHeld)
+    DangerNode left;
+    DangerNode taken;
 };
 }  // namespace Planner
 
