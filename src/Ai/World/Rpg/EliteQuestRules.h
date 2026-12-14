@@ -28,7 +28,7 @@ namespace EliteQuest
 constexpr std::size_t MAX_PARTY = 4;  // WS.3: a quest group is at most four
 
 // A member as the strength reads it: its learned worth in hundredths (Awareness::WorthHundredths; 0 unknown: the
-// login prior), its health in percent and its level
+// login prior, AwarenessRules::MemberWorth), its health in percent and its level
 struct Fighter
 {
     std::uint32_t worthHundredths{0};
@@ -55,28 +55,11 @@ struct Party
     std::uint32_t Ours() const { return whole - drop; }
 };
 
-inline double WorthOf(Fighter const& fighter)
-{
-    return fighter.worthHundredths ? static_cast<double>(fighter.worthHundredths) / 100.0 : AwarenessRules::WORTH_START;
-}
-
-// One unit's strength whole and at its health less the reserve, `levelDiff` levels above the party's level
-struct Weighed
-{
-    std::uint32_t whole{0};
-    std::uint32_t kept{0};
-};
-
-inline Weighed Weigh(double base, int levelDiff, double share)
-{
-    return {AwarenessRules::StrengthByShare(base, levelDiff, share),
-            AwarenessRules::StrengthByShare(base, levelDiff, share - AwarenessRules::RESERVE)};
-}
-
 // WS.37, the one function: the party's fight strength as awareness's JudgeTarget weighs a side, once from each
 // member's view (that member at its health less RESERVE, the others whole); the party holds only what every member's
 // view holds, so the reserve is kept once, by the member whose reserve takes the most. A member or health more never
-// lowers it
+// lowers it. Each member by awareness's one member weighing (AwarenessRules::WeighMember, WS.43), so a party reads
+// here the number awareness's side gives it
 inline Party FightStrength(std::span<Fighter const> members)
 {
     Party party;
@@ -87,8 +70,8 @@ inline Party FightStrength(std::span<Fighter const> members)
                       ->level;
     for (Fighter const& member : members)
     {
-        Weighed const weighed =
-            Weigh(WorthOf(member), member.level - party.level, static_cast<double>(member.healthPct) / 100.0);
+        AwarenessRules::Weighed const weighed = AwarenessRules::WeighMember(
+            member.worthHundredths, member.level - party.level, static_cast<double>(member.healthPct) / 100.0);
         party.whole += weighed.whole;
         party.drop = std::max(party.drop, weighed.whole - weighed.kept);
         ++party.size;
@@ -129,7 +112,7 @@ inline Party WithNewcomers(Party party, std::uint32_t count)
 {
     if (!count)
         return party;
-    Weighed const newcomer = Weigh(AwarenessRules::STRENGTH.otherPlayer, 0, 1.0);
+    AwarenessRules::Weighed const newcomer = AwarenessRules::Weigh(AwarenessRules::STRENGTH.otherPlayer, 0, 1.0);
     party.whole += count * newcomer.whole;
     party.drop = std::max(party.drop, newcomer.whole - newcomer.kept);
     party.size = static_cast<std::uint8_t>(party.size + count);
