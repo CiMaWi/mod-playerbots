@@ -662,6 +662,19 @@ void Memory()
     Check(memory.Blocks(1, Kind::Meet, 6, now) && !memory.Blocks(1, Kind::Meet, 7, now) &&
               !memory.Blocks(1, Kind::Meet, 8, now),
           "failed and deadline count, cancelled and done do not");
+    std::vector<uint32_t> listed;
+    bool untilRight = true;
+    memory.ForEach(Kind::Meet, now,
+                   [&](uint32_t asker, uint32_t target, uint32_t until)
+                   {
+                       listed.push_back(asker * 100 + target);
+                       untilRight = untilRight && until == now + 300;
+                   });
+    Check(listed == std::vector<uint32_t>{105, 106} && untilRight, "the kind's live blocks listed with their end");
+    uint32_t others = 0;
+    memory.ForEach(Kind::Dungeon, now, [&others](uint32_t, uint32_t, uint32_t) { ++others; });
+    memory.ForEach(Kind::Meet, now + 300, [&others](uint32_t, uint32_t, uint32_t) { ++others; });
+    Check(others == 0, "another kind's blocks and expired ones are not listed");
     Check(memory.Size() == 2 && memory.Prune(now + 299) == 0 && memory.Prune(now + 300) == 2 && memory.Size() == 0,
           "expired entries drop");
 }

@@ -49,6 +49,8 @@
 #include "CraftCommands.h"
 #include "DBCStores.h"
 #include "DisableMgr.h"
+#include "DungeonAsk.h"
+#include "DungeonCatalog.h"
 #include "EventLog.h"
 #include "EventLogFormat.h"
 #include "Fixture.h"
@@ -463,6 +465,12 @@ public:
             {"purpose", playerbotsGroupPurposeCommandTable},
         };
 
+        // Dungeons WD5b: the dungeon catalogue (read only); WD5e-ii: want, a bot's own request (changes the world)
+        static ChatCommandTable playerbotsDungeonCommandTable = {
+            {"catalogue", DungeonCatalog::HandleCatalogueCommand, SEC_PLAYER, Console::Yes},
+            {"want", DungeonAsk::HandleWantCommand, SEC_GAMEMASTER, Console::Yes},
+        };
+
         static ChatCommandTable playerbotsCommandTable = {
             {"bot", HandlePlayerbotCommand, SEC_PLAYER, Console::No},
             {"exec", HandleExecCommand, SEC_GAMEMASTER, Console::Yes},
@@ -512,6 +520,7 @@ public:
             {"auction", playerbotsAuctionCommandTable},
             {"group", playerbotsGroupCommandTable},
             {"assembly", playerbotsAssemblyCommandTable},
+            {"dungeon", playerbotsDungeonCommandTable},
             {"qgroup", playerbotsQuestGroupCommandTable},
             // Groups and guilds WS11b: the online random bots of a zone (read only)
             {"who", Planner::HandleWhoCommand, SEC_GAMEMASTER, Console::Yes},

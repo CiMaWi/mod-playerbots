@@ -48,6 +48,7 @@ struct Condition
 {
     std::uint8_t healthPct = 100;
     bool sick = false;
+    std::uint8_t members = 1;  // dungeons WD8a: a gathered party's members walk together, their strength added
 };
 inline constexpr Condition HEALTHY{100, false};
 inline constexpr Condition SICK{50, true};  // as the spirit healer leaves a bot
@@ -79,7 +80,9 @@ inline Ground JudgeGround(CellFacts const& facts, std::uint8_t level, Condition 
         return Ground::Quiet;
     if (condition.sick)
         return Ground::Deadly;
-    std::uint32_t const bot = AwarenessRules::Strength(AwarenessRules::STRENGTH.otherPlayer, 0, condition.healthPct);
+    double const members = std::max<std::uint8_t>(condition.members, 1);
+    std::uint32_t const bot =
+        AwarenessRules::Strength(AwarenessRules::STRENGTH.otherPlayer * members, 0, condition.healthPct);
     for (std::size_t r = 0; r < RANK_COUNT; ++r)
         if (facts.count[r] &&
             AwarenessRules::Strength(AwarenessRules::STRENGTH.rank[r], facts.level[r] - level, 100.0f) > bot)

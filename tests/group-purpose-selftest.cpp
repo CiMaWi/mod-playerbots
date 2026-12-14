@@ -69,6 +69,7 @@ void Moves()
 
     Check(InitialState(0) == State::Assembling && InitialState(7) == State::Gathering, "initial states");
     Check(EndsAtReady(Kind::Meet), "a Meet ends at Ready");
+    Check(!EndsAtReady(Kind::Dungeon), "a Dungeon goes on past Ready");
     Check(InitialState(7, Kind::Questing) == State::Ready && InitialState(0, Kind::Questing) == State::Ready &&
               InitialState(7, Kind::Meet) == State::Gathering,
           "a kind without assembly starts at Ready");
@@ -82,14 +83,16 @@ void Moves()
 void WordChecks()
 {
     Check(KindWord(Kind::Meet) == "meet" && ParseKind("meet") == Kind::Meet && !ParseKind("raid"), "kind words");
-    Check(KindWord(Kind::Questing) == "questing" && ParseKind("questing") == Kind::Questing && ValidKind(1) &&
-              !ValidKind(2),
+    Check(KindWord(Kind::Questing) == "questing" && ParseKind("questing") == Kind::Questing && ValidKind(1),
           "the questing word, the kind's number appended");
-    // WS3b: 3 is the elite request; 2 is the dungeons plan's, whose word stays empty on this branch
+    // Dungeons WD5c: 2 is the dungeon; WS3b: 3 is the elite request
+    Check(static_cast<uint8_t>(Kind::Dungeon) == 2 && KindWord(Kind::Dungeon) == "dungeon" &&
+              ParseKind("dungeon") == Kind::Dungeon && ValidKind(2),
+          "the dungeon kind is 2");
     Check(static_cast<uint8_t>(Kind::EliteQuest) == 3 && KindWord(Kind::EliteQuest) == "elite" &&
               ParseKind("elite") == Kind::EliteQuest && ValidKind(3) && !ValidKind(4),
           "the elite kind is 3");
-    Check(!ParseKind("") && !ValidKind(2), "the empty word names no kind and is not valid");
+    Check(!ParseKind("") && ValidKind(0), "the empty word names no kind");
     Check(ParseState("gathering") == State::Gathering && !ParseState("none"), "state words");
     Check(EndWord(EndReason::Deadline) == "deadline" && EndWord(EndReason::LostMember) == "lost_member", "end words");
     for (uint8_t r = 1; r < END_WORDS.size(); ++r)
@@ -205,6 +208,261 @@ void BookRules()
     Check(book.Size() == 0 && book.Holds(), "empty book holds");
 }
 
+// Dungeons WD5c: assembly hands a Ready dungeon over; its needs go, its deadline becomes the run's, and a restart
+// admits it as it is (no needs: assembly loads no request for it)
+void HandOverRules()
+{
+    Book book;
+    uint32_t const now = 1000;
+    Purpose dungeon = Make(2, 20, now + 60);
+    dungeon.kind = Kind::Dungeon;
+    dungeon.needs = "1 t40-80,a40-80";
+    dungeon.step = 1;
+    Check(book.Set(Make(1, 10, now + 60), now) == Book::Result::Ok && book.Set(dungeon, now) == Book::Result::Ok,
+          "a meet and a dungeon set");
+    Check(!book.HandOver(2, now + 600, now) && book.ByAsker(2)->needs == dungeon.needs,
+          "a gathering purpose is not handed over");
+    Check(book.Move(1, State::Ready) && !book.HandOver(1, now + 600, now) && book.ByAsker(1)->deadline == now + 60,
+          "a meet is not handed over (it ends at Ready)");
+    Check(book.Move(2, State::Ready) && !book.HandOver(2, now, now) && !book.HandOver(2, 0, now),
+          "a hand-over's deadline lies after now");
+    Check(book.HandOver(2, now + 600, now), "a ready dungeon is handed over");
+    Purpose const* kept = book.ByAsker(2);
+    Check(kept && kept->state == State::Ready && kept->needs.empty() && kept->step == 0 &&
+              kept->deadline == now + 600 && kept->group == 20 && book.ByGroup(20) == kept && book.Holds(),
+          "handed over: live at Ready, no needs, the run's deadline, still its group's");
+    std::vector<uint32_t> const due = book.Due(now + 60);
+    Check(due.size() == 1 && due[0] == 1, "the old deadline no longer ends it");
+    Check(!book.HandOver(9, now + 600, now), "no hand-over without a purpose");
+
+    Book restarted;
+    Check(restarted.Admit(*kept) == Book::Result::Ok && restarted.ByAsker(2)->state == State::Ready &&
+              restarted.ByAsker(2)->needs.empty(),
+          "a restart admits the handed-over purpose at Ready");
+
+    SetOrder order;
+    Check(ParseSet("dungeon 0 1 2 3", order).empty() && order.kind == Kind::Dungeon, "a console dungeon purpose");
+    CheckWants wants;
+    Check(ParseCheck("members=3 purpose=dungeon state=ready", wants) && wants.purpose == Kind::Dungeon &&
+              wants.state == State::Ready,
+          "a check for a ready dungeon");
+}
+
+// Dungeons WD5f: a handed-over dungeon waits to set out until SetOut, and its members still meet until then; a
+// restart keeps a set-out party set out, and the set-out step changes no end code
+void SetOutRules()
+{
+    Book book;
+    uint32_t const now = 1000;
+    Purpose dungeon = Make(2, 20, now + 60);
+    dungeon.kind = Kind::Dungeon;
+    dungeon.needs = "1 t40-80,a40-80";
+    dungeon.step = 1;
+    Check(StillMeeting(Kind::Dungeon, State::Gathering, 0) && StillMeeting(Kind::Meet, State::Gathering, 3),
+          "a gathering party still meets, whatever its step");
+    Check(!StillMeeting(Kind::Dungeon, State::Assembling, 0) && !StillMeeting(Kind::Meet, State::Ready, 0),
+          "an assembling party and a ready meet do not");
+    Check(book.Set(dungeon, now) == Book::Result::Ok && !book.SetOut(2) && book.WaitingToSetOut().empty(),
+          "a gathering dungeon does not set out");
+    Check(book.Move(2, State::Ready) && book.HandOver(2, now + 600, now), "the dungeon is ready and handed over");
+    Purpose const* held = book.ByAsker(2);
+    Check(
+        held && WaitsToSetOut(held->kind, held->state, held->step) && StillMeeting(held->kind, held->state, held->step),
+        "handed over: it waits to set out, its members still meet");
+    std::vector<uint32_t> const waiting = book.WaitingToSetOut();
+    Check(waiting.size() == 1 && waiting[0] == 2, "the waiting dungeon is listed");
+    Check(book.SetOut(2) && held->step == SET_OUT_STEP && !WaitsToSetOut(held->kind, held->state, held->step) &&
+              !StillMeeting(held->kind, held->state, held->step) && book.WaitingToSetOut().empty() && book.Holds(),
+          "set out: no longer waiting, the members no longer meet");
+    Check(!book.SetOut(2) && !book.SetOut(9), "it sets out once; nothing sets out without a purpose");
+    std::vector<uint32_t> const out = book.SetOutDungeons();
+    Check(out.size() == 1 && out[0] == 2, "the set-out dungeon is listed as set out");
+
+    Check(book.Set(Make(1, 10, now + 60), now) == Book::Result::Ok && book.Move(1, State::Ready) && !book.SetOut(1) &&
+              !WaitsToSetOut(Kind::Meet, State::Ready, 0),
+          "a meet never waits to set out");
+
+    Book restarted;
+    Check(restarted.Admit(*held) == Book::Result::Ok && restarted.WaitingToSetOut().empty() &&
+              restarted.ByAsker(2)->step == SET_OUT_STEP,
+          "a restart keeps a set-out party set out");
+    std::optional<Purpose> const ended = book.End(2, EndReason::Done);
+    Check(ended && ended->step == 0 && EndCode(EndReason::Done, ended->step) == 1, "the set-out step is not an end's");
+    std::optional<Purpose> const failed = restarted.End(2, EndReason::Failed, 0);
+    Check(failed && EndCode(EndReason::Failed, failed->step) == static_cast<int64_t>(EndReason::Failed),
+          "a failed run of a set-out party ends at step 0");
+}
+
+// Dungeons WD6a: a set-out party's member goes in until it stands on the dungeon's map; its `enter` row is written
+// once per member and purpose
+void GoInRules()
+{
+    uint32_t const dungeon = 389;
+    uint32_t const outside = 1;
+    Check(GoesIn(Kind::Dungeon, State::Ready, SET_OUT_STEP, dungeon, outside), "a set-out member outside goes in");
+    Check(!GoesIn(Kind::Dungeon, State::Ready, SET_OUT_STEP, dungeon, dungeon), "a member inside does not");
+    Check(!GoesIn(Kind::Dungeon, State::Ready, 0, dungeon, outside) &&
+              !GoesIn(Kind::Dungeon, State::Gathering, SET_OUT_STEP, dungeon, outside),
+          "a party still waiting or gathering does not go in");
+    Check(!GoesIn(Kind::Dungeon, State::Ready, SET_OUT_STEP, 0, outside) &&
+              !GoesIn(Kind::Meet, State::Ready, SET_OUT_STEP, dungeon, outside),
+          "a purpose without a catalogue dungeon, or another kind, does not go in");
+    Check(!StillMeeting(Kind::Dungeon, State::Ready, SET_OUT_STEP) &&
+              GoesIn(Kind::Dungeon, State::Ready, SET_OUT_STEP, dungeon, outside),
+          "after the set-out the members no longer meet, but go in: the planner's Join comes back for them");
+
+    // The world thread's looks, once a second: one row at the first look inside after one outside
+    EntrySeen seen = EntrySeen::Unseen;
+    int rows = 0;
+    for (bool const onMap : {false, false, true, true, false, true})
+    {
+        EntryLook const look = LookAtEntry(seen, onMap);
+        seen = look.next;
+        rows += look.row ? 1 : 0;
+    }
+    Check(rows == 1 && seen == EntrySeen::Inside, "outside, in, out and in again: one row");
+    EntryLook const restarted = LookAtEntry(EntrySeen::Unseen, true);
+    Check(!restarted.row && restarted.next == EntrySeen::Inside, "a member inside at its first look writes none");
+    EntryLook const stays = LookAtEntry(EntrySeen::Unseen, false);
+    Check(!stays.row && stays.next == EntrySeen::Outside, "a member outside is noted outside");
+
+    // Dungeons WD6c: a finder row's member on its way in takes no trip; one inside, or not set out, has no way in
+    Check(WayInOf(Kind::Dungeon, State::Ready, SET_OUT_STEP, dungeon, outside, false) == WayIn::Walk &&
+              WayInOf(Kind::Dungeon, State::Ready, SET_OUT_STEP, dungeon, outside, true) == WayIn::Finder,
+          "a set-out member outside walks in, or waits for the finder where its row says finder");
+    Check(WayInOf(Kind::Dungeon, State::Ready, SET_OUT_STEP, dungeon, dungeon, true) == WayIn::None &&
+              WayInOf(Kind::Dungeon, State::Ready, 0, dungeon, outside, true) == WayIn::None &&
+              WayInOf(Kind::Dungeon, State::Ready, ALL_IN_STEP, dungeon, outside, true) == WayIn::None,
+          "inside, still waiting or all in: no way in by either");
+
+    uint32_t const run = 14400;
+    uint32_t const ready = 50000;
+    Check(MinutesSinceReady(ready + run, run, ready + 125) == 2 && MinutesSinceReady(ready + run, run, ready) == 0,
+          "the minutes since the Ready, whole");
+    Check(MinutesSinceReady(100, run, 50) == 0 && MinutesSinceReady(ready + run, run, ready - 10) == 0,
+          "no minutes before the Ready, nor from a deadline shorter than the run");
+}
+
+// Dungeons WD6c: the world thread's finder join, once a second for a set-out finder party
+void FinderRules()
+{
+    Check(FinderMoveOf(true, true, false, false, 0) == FinderMove::Join, "a ready party out of the queue joins");
+    Check(FinderMoveOf(true, true, true, false, 1) == FinderMove::Wait, "a queued party waits");
+    Check(FinderMoveOf(true, true, false, true, 1) == FinderMove::Wait,
+          "a party with a member inside or between maps waits: the finder's teleport is under way");
+    Check(FinderMoveOf(true, false, false, false, 0) == FinderMove::Wait,
+          "a member offline or a player leading: the party waits, the deadline bounds it");
+    Check(FinderMoveOf(false, true, false, false, 0) == FinderMove::Fail, "a lone asker cannot queue: it fails");
+    Check(FinderMoveOf(true, true, false, false, FINDER_JOINS - 1) == FinderMove::Join &&
+              FinderMoveOf(true, true, false, false, FINDER_JOINS) == FinderMove::Fail,
+          "a lost queue is joined again until the joins are spent, then the purpose fails");
+    Check(FinderMoveOf(true, true, true, false, FINDER_JOINS) == FinderMove::Wait,
+          "spent joins do not end a party still queued");
+
+    using R = FinderRole;
+    Check(FinderRoles({R::Tank, R::Healer, R::Damage, R::Damage, R::Damage}) ==
+              std::vector<R>({R::Tank, R::Healer, R::Damage, R::Damage, R::Damage}),
+          "an assembled party keeps its own roles");
+    Check(FinderRoles({R::Damage, R::Tank, R::Tank, R::Damage, R::Damage}) ==
+              std::vector<R>({R::Damage, R::Tank, R::Healer, R::Damage, R::Damage}),
+          "a second tank takes the free healer slot");
+    Check(FinderRoles({R::Damage, R::Damage, R::Damage, R::Damage, R::Healer}) ==
+              std::vector<R>({R::Damage, R::Damage, R::Damage, R::Tank, R::Healer}),
+          "a fourth damage dealer takes the free tank slot");
+    Check(FinderRoles({R::Healer, R::Healer, R::Healer}) == std::vector<R>({R::Healer, R::Tank, R::Damage}),
+          "a smaller party fills tank, then damage");
+    std::vector<R> const all = FinderRoles({R::Tank, R::Tank, R::Tank, R::Tank, R::Tank});
+    int tanks = 0;
+    int healers = 0;
+    for (R const role : all)
+    {
+        tanks += role == R::Tank ? 1 : 0;
+        healers += role == R::Healer ? 1 : 0;
+    }
+    Check(tanks == 1 && healers == 1 && all.size() == 5, "five tanks: one tank, one healer, three damage");
+    Check(FinderRoles({}).empty(), "no member, no roles");
+}
+
+// Dungeons WD6b: a set-out party is all in once every member of its group stands in one instance of its dungeon;
+// from then on nobody waits, meets or goes in (a member that walked out after the run stays out), and the driver's
+// run is started at most once per purpose
+void AllInRules()
+{
+    uint32_t const dungeon = 389;
+    uint32_t const outside = 1;
+    for (uint8_t const step : {ALL_IN_STEP, RUN_STEP})
+        Check(!WaitsToSetOut(Kind::Dungeon, State::Ready, step) && !StillMeeting(Kind::Dungeon, State::Ready, step) &&
+                  !GoesIn(Kind::Dungeon, State::Ready, step, dungeon, outside) &&
+                  !GoesIn(Kind::Dungeon, State::Ready, step, dungeon, dungeon),
+              "all in or running: nobody waits, meets or goes in, step " + std::to_string(step));
+
+    MemberPlace const inside{true, true, dungeon, 7};
+    std::vector<MemberPlace> five(5, inside);
+    Check(AllInside(20, dungeon, five), "five bots in one instance of the dungeon are all in");
+    Check(AllInside(20, dungeon, {inside, inside}), "every member of a smaller group counts");
+    std::vector<MemberPlace> one = five;
+    one[4].map = outside;
+    Check(!AllInside(20, dungeon, one), "one member outside: not all in");
+    one = five;
+    one[2].instance = 8;
+    Check(!AllInside(20, dungeon, one), "one member in a copy of its own: not all in");
+    one = five;
+    one[3].settled = false;
+    Check(!AllInside(20, dungeon, one), "one member between maps: not all in");
+    one = five;
+    one[1] = MemberPlace{};
+    Check(!AllInside(20, dungeon, one), "a player or an offline member: not all in");
+    Check(!AllInside(0, dungeon, {inside}), "a lone asker is never all in");
+    Check(!AllInside(20, 0, five) && !AllInside(20, dungeon, {}), "no catalogue dungeon or no member: not all in");
+
+    Book book;
+    uint32_t const now = 1000;
+    Purpose party = Make(2, 20, now + 60);
+    party.kind = Kind::Dungeon;
+    Check(book.Set(party, now) == Book::Result::Ok && book.Move(2, State::Ready) && book.HandOver(2, now + 600, now),
+          "the dungeon party is ready and handed over");
+    Purpose const* held = book.ByAsker(2);
+    Check(!book.AllIn(2) && !book.RunStarted(2) && held->step == 0, "a held party is not all in and starts no run");
+    Check(book.SetOut(2) && !book.RunStarted(2), "set out: no run before the party is all in");
+    Check(book.AllIn(2) && held->step == ALL_IN_STEP && !book.AllIn(2), "all in once");
+    Check(book.SetOutDungeons().empty() && book.WaitingToSetOut().empty() && !book.SetOut(2),
+          "all in: no longer set out, never sets out again");
+    int starts = 0;
+    for (int pass = 0; pass < 3; ++pass)
+        starts += book.RunStarted(2) ? 1 : 0;
+    Check(starts == 1 && held->step == RUN_STEP && !book.AllIn(2), "the run is started once per purpose");
+
+    Book restarted;
+    Check(restarted.Admit(*held) == Book::Result::Ok && restarted.ByAsker(2)->step == RUN_STEP &&
+              !restarted.RunStarted(2) && !restarted.AllIn(2) && restarted.WaitingToSetOut().empty(),
+          "a restart keeps a started run started");
+    std::optional<Purpose> const ended = book.End(2, EndReason::Done);
+    Check(ended && EndCode(EndReason::Done, ended->step) == 1, "the run's steps are not an end's");
+
+    Book meet;
+    Check(meet.Set(Make(1, 10, now + 60), now) == Book::Result::Ok && meet.Move(1, State::Ready) && !meet.AllIn(1) &&
+              !meet.RunStarted(1),
+          "another kind is never all in");
+}
+
+// Dungeons WD5c: the driver's run end reaches a dungeon purpose only, and ends it once the members are out or at
+// the bound
+void RunEndRules()
+{
+    Check(TakesRunEnd(Kind::Dungeon) && !TakesRunEnd(Kind::Meet), "only a dungeon purpose takes a run end");
+    Check(RunEndReason(true) == EndReason::Done && RunEndReason(false) == EndReason::Failed,
+          "all cleared is done, any other run end failed");
+    Check(EndCode(RunEndReason(false), 0) == static_cast<int64_t>(EndReason::Failed), "a failed run ends at step 0");
+
+    uint32_t const since = 5000;
+    uint32_t const bound = 900;
+    Check(!EndsHeldRun(true, since, since, bound), "a member inside: held");
+    Check(!EndsHeldRun(true, since, since + bound - 1, bound), "held up to the bound");
+    Check(EndsHeldRun(true, since, since + bound, bound), "the bound ends it with a member inside");
+    Check(EndsHeldRun(false, since, since, bound), "all out: ends at once");
+    Check(EndsHeldRun(false, since, since + 1, 1), "all out after a second");
+}
+
 // WS3b: an elite request assembles with a deadline and is never read as Questing; a questing group's purpose reopens
 // as one; every way it goes on (Ready's hand-over, an earlier end with a group) leaves a questing party at Ready
 void EliteRules()
@@ -295,6 +553,14 @@ void Grammars()
     Check(!ParseSet("meet 0 1 2 3 0", order).empty(), "zero seconds refused");
     Check(!ParseSet("meet 0 1 x 3", order).empty(), "non-number refused");
     Check(!ParseSet("meet 0 1 2 3 99999999", order).empty(), "too long refused");
+    Check(ParseSet("meet 1 1 2 3 20", order).empty() && order.target == 0, "no target without the word");
+    Check(ParseSet("dungeon 1 1 2 3 600 4", order).empty() && order.kind == Kind::Dungeon && order.seconds == 600 &&
+              order.target == 4,
+          "a dungeon with a catalogue target (WD6a)");
+    Check(ParseSet("dungeon 1 1 2 3 600", order).empty() && order.target == 0, "a later set without one clears it");
+    Check(!ParseSet("meet 1 1 2 3 600 4", order).empty() && !ParseSet("dungeon 1 1 2 3 600 0", order).empty() &&
+              !ParseSet("dungeon 1 1 2 3 600 x", order).empty() && !ParseSet("dungeon 1 1 2 3 600 4 5", order).empty(),
+          "a target on another kind, a zero or non-number target, an extra word refused");
 
     CheckWants wants;
     Check(ParseCheck("members=3 purpose=meet state=gathering", wants) && wants.members == 3u && wants.purposeWanted &&
@@ -336,6 +602,12 @@ int main()
     Moves();
     WordChecks();
     BookRules();
+    HandOverRules();
+    SetOutRules();
+    GoInRules();
+    FinderRules();
+    AllInRules();
+    RunEndRules();
     EliteRules();
     Grammars();
     std::cout << "group-purpose: " << passed << " passed, " << failed << " failed\n";

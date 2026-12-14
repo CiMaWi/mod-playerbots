@@ -16,10 +16,15 @@
 // is Gathering the bot walks to the meeting place (the shared walker, GoTo) unless it stands within the meeting
 // radius, and waits there; while it is Assembling again (a member was lost) it waits. A refused or given up way (or
 // the test constraint nomeet) is cannot_come: reported to assembly (AssemblyMgr::PushCannotCome), which takes the bot
-// out of the group and seeks its slot again. The status ends by itself: passed over (the offer gone without a
-// membership), the purpose ended or Ready, the group left, cannot_come, or its deadline (PastDeadline: the step's end
-// and a grace, once joined the purpose's deadline and the grace). WS3b: an asker's own elite request starts it too,
-// before its want reached the world thread (DoJoin::asking): it waits until its purpose assembles, else ends not_asked
+// out of the group and seeks its slot again. A dungeon party at Ready waits at its meeting place until it sets out
+// (dungeons WD5f, GroupPurposeRules::WaitsToSetOut): a member not provisioned walks on into the vendor's reach, the
+// others stand within the meeting radius. Once it set out, a member of a party with a catalogue dungeon goes in
+// (dungeons WD6a, GroupPurposeRules::GoesIn): the trip to the entrance teleport's arrival point, and inside it stands
+// while the purpose lives. The status ends by itself: passed over (the offer gone without a membership), the purpose
+// ended or Ready (a dungeon's without a catalogue dungeon once it set out), the group left, cannot_come, a failed trip
+// in (its typed end), or its deadline (PastDeadline: the step's end and a grace, once joined the purpose's deadline,
+// read again each tick, and the grace). WS3b: an asker's own elite request starts it too, before its want reached the
+// world thread (DoJoin::asking): it waits until its purpose assembles, else ends not_asked
 class NewRpgDoJoinAction : public NewRpgBaseAction
 {
 public:
@@ -35,10 +40,21 @@ public:
     static constexpr uint32 ASK_GRACE_SECONDS = 10;
     // The walk to the meeting place ends this close to it, well inside the meeting radius (AssemblyRules::MEET_YARDS)
     static constexpr float MEET_REACH_YARDS = 5.0f;
+    // A held member short of provisions walks this close to the meeting place, a vendor's spawn (dungeons WD5f):
+    // inside the reach of an interaction (INTERACTION_DISTANCE, 5.5 yd)
+    static constexpr float VENDOR_REACH_YARDS = 3.0f;
+    // The trip in ends this close to the entrance teleport's arrival point, where the portal puts the bot (WD6a)
+    static constexpr float INSIDE_REACH_YARDS = 5.0f;
 
 private:
     // In the party: the way to the meeting place and the wait there, by the purpose's state
     bool Gather(NewRpgInfo::DoJoin const& data, uint32 map, float x, float y, float z);
+    // A dungeon party waiting to set out: the walk into the vendor's reach, or the wait within the meeting radius
+    bool Hold(uint32 map, float x, float y, float z);
+    // The wait within the meeting radius, the walk back into it first (Hold's end; a finder row's member, WD6c)
+    bool Stand(uint32 map, float x, float y, float z);
+    // A set-out member's trip in to the dungeon's arrival point (dungeons WD6a)
+    bool GoIn(uint32 map, float x, float y, float z);
 };
 
 #endif

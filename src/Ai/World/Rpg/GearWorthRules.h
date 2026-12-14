@@ -153,6 +153,29 @@ inline Route RouteOf(RouteInput const& in)
     return in.upgrade && in.goldPrice ? Route::ByWorth : Route::Never;
 }
 
+// A bot's group loot roll on a weapon or armour piece (dungeons WD4, gear WG.13)
+enum class RollChoice : std::uint8_t
+{
+    Pass,
+    Greed,
+    Need
+};
+
+struct RollInput
+{
+    bool upgrade{false};           // "item usage" is EQUIP or REPLACE (R4)
+    std::uint32_t worthCopper{0};  // Worth of the item, 0 when not an upgrade
+    bool hasUse{false};            // "item usage" is anything but none
+};
+
+// Need only for an upgrade that is worth something: one without a gain, or outgrown below the level cap, is greeded
+inline RollChoice RollOf(RollInput const& in)
+{
+    if (in.upgrade && in.worthCopper > 0)
+        return RollChoice::Need;
+    return in.upgrade || in.hasUse ? RollChoice::Greed : RollChoice::Pass;
+}
+
 // A vendor item the upgrade rule would wear, with its worth to the bot
 struct Offer
 {

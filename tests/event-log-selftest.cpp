@@ -53,6 +53,15 @@ std::vector<std::string> const HONESTY_KINDS = {"Teleport", "Item",      "Gold",
 int failures = 0;
 int passes = 0;
 
+// The last call of the typed Emit (the game's is in WorldLogWriter.cpp, not linked here)
+struct Emitted
+{
+    EventLog::EventType type = EventLog::EventType::Unknown;
+    std::string source;
+    uint32_t id = 0;
+    int64_t amount = 0;
+} lastEmit;
+
 void Report(bool ok, std::string const& what)
 {
     if (ok)
@@ -431,7 +440,30 @@ void CheckCarry()
            "carry: then one per interval");
 }
 
+void CheckDungeonRun()
+{
+    using EventLog::DUNGEON_RUN_INDEX_SCALE;
+    using EventLog::DungeonRunAmount;
+
+    Report(EventLog::FromWord("DungeonRun") == EventLog::EventType::DungeonRun, "dungeon run: the type's word");
+    int64_t const amount = DungeonRunAmount(4, 754);
+    Report(amount / DUNGEON_RUN_INDEX_SCALE == 4 && amount % DUNGEON_RUN_INDEX_SCALE == 754,
+           "dungeon run: index and value read back");
+    Report(DungeonRunAmount(2, 250000) == 3 * DUNGEON_RUN_INDEX_SCALE - 1,
+           "dungeon run: a large value is clamped, the index stays");
+
+    EventLog::DungeonRun(nullptr, 36, "end done", 0, 41);
+    Report(lastEmit.type == EventLog::EventType::DungeonRun && lastEmit.source == "end done" && lastEmit.id == 36 &&
+               lastEmit.amount == 41,
+           "dungeon run: the helper's row is word, map and amount");
+}
+
 }  // namespace
+
+void EventLog::Emit(Player* /*bot*/, EventType type, char const* source, uint32_t id, int64_t amount)
+{
+    lastEmit = {type, source, id, amount};
+}
 
 int main()
 {
@@ -445,6 +477,7 @@ int main()
     CheckTypes();
     CheckGates();
     CheckCarry();
+    CheckDungeonRun();
 
     std::cout << "event-log-selftest: " << passes << " passed, " << failures << " failed\n";
     return failures ? 1 : 0;

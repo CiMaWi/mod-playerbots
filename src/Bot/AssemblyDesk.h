@@ -38,7 +38,7 @@ struct WantOrder
     float y = 0.0f;
     float z = 0.0f;
     uint32_t seconds = 0;  // 0: the family's default deadline
-    uint32_t target = 0;   // the kind's target (an elite request's quest id); 0: none
+    uint32_t target = 0;   // the kind's target (a dungeon's catalogue id, an elite request's quest id); 0: none
     // An elite request's figures for its candidates (Request::worth, workMinutes); the console gives none
     float worth = 0.0f;
     float workMinutes = 0.0f;

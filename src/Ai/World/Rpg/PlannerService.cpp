@@ -32,14 +32,21 @@
 #include "BotTraitMgr.h"
 #include "BotTravel.h"
 #include "BridgeKnowledgeRules.h"
+#include "CharacterCache.h"
 #include "Chat.h"
 #include "ClassQuestCompletion.h"
 #include "ClassQuestRules.h"
 #include "CraftVisit.h"
 #include "DBCStores.h"
+#include "DisableMgr.h"
+#include "DungeonAsk.h"
+#include "DungeonCatalog.h"
+#include "DungeonVisits.h"
 #include "EventLog.h"
 #include "FarTaste.h"
 #include "Formulas.h"
+#include "FriendMgr.h"
+#include "FriendsConfig.h"
 #include "GameTime.h"
 #include "GatherLive.h"
 #include "GatherRules.h"
@@ -82,6 +89,7 @@
 #include "QuestGroupBoard.h"
 #include "QuestGroupConfig.h"
 #include "QuestGroupRules.h"
+#include "RandomPlayerbotMgr.h"
 #include "ReputationMgr.h"
 #include "RouteService.h"
 #include "SkillPathLive.h"
@@ -216,15 +224,8 @@ uint32 PurposeKey(Planner::BotState& state, Player* bot)
 }
 
 // Assembly's offers (groups and guilds WS12c, plan section 3.6). The roles the bot's spec fills, as a take names them
-// (AssemblyRules::RoleBit): one, by spec
-uint8 SpecRoles(Player* bot)
-{
-    if (PlayerbotAI::IsTank(bot, true))
-        return AssemblyRules::RoleBit(AssemblyRules::Role::Tank);
-    if (PlayerbotAI::IsHeal(bot, true))
-        return AssemblyRules::RoleBit(AssemblyRules::Role::Healer);
-    return AssemblyRules::RoleBit(AssemblyRules::Role::Damage);
-}
+// (AssemblyRules::RoleBit): one, by spec; an asker's own slot the same (dungeons WD5e-ii)
+using DungeonAsk::SpecRoles;
 
 bool Answered(Planner::BotState const& state, uint32 asker, uint32 serial)
 {
@@ -268,8 +269,21 @@ bool OffersChanged(Planner::BotState& state, Player* bot)
     return true;
 }
 
+// Dungeons WD5d: whether the asker is a friend of the bot (the friend view's score at the friend threshold) or a mate
+// of its guild (the character cache's guild of the asker)
+bool FriendOrGuildMate(Player* bot, uint32 asker)
+{
+    std::shared_ptr<FriendRules::FriendView const> const friends = Friends::View();
+    for (std::pair<uint32_t, uint32_t> const& pair : friends->Of(bot->GetGUID().GetCounter()))
+        if (pair.first == asker && pair.second >= sPlayerbotAIConfig.Friends.FriendScore)
+            return true;
+    uint32 const guild = bot->GetGuildId();
+    return guild && guild == sCharacterCache->GetCharacterGuildIdByGuid(ObjectGuid::Create<HighGuid::Player>(asker));
+}
+
 // The offers the bot has not answered, for its situation: the meeting place, the wait until the step's end (when the
-// takers are seated) and the open slots; the job measures the way (Goals::FillOfferWays)
+// takers are seated) and the open slots; the job measures the way (Goals::FillOfferWays). A dungeon offer also reads
+// here, on the map thread, what its provider may not read on a worker: the tier's disables and the asker's ties
 std::vector<Goals::JoinOffer> OffersOf(Planner::BotState const& state, Player* bot)
 {
     std::vector<Goals::JoinOffer> offers;
@@ -292,6 +306,13 @@ std::vector<Goals::JoinOffer> OffersOf(Planner::BotState const& state, Player* b
         offer.waitMinutes = note.ends > now ? static_cast<float>(note.ends - now) / MINUTE : 0.0f;
         for (AssemblyRules::Slot const& slot : note.open)
             offer.slots.push_back({static_cast<uint8>(slot.role), slot.minLevel, slot.maxLevel});
+        if (offer.kind == static_cast<uint8>(GroupPurposeRules::Kind::Dungeon))
+        {
+            std::shared_ptr<DungeonCatalog::Catalogue const> const catalogue = DungeonCatalog::Current();
+            DungeonCatalog::Entry const* const entry = catalogue ? catalogue->Find(note.target) : nullptr;
+            offer.tierOpen = entry && !sDisableMgr->IsDisabledFor(DISABLE_TYPE_MAP, entry->mapId, nullptr);
+            offer.friendAsker = FriendOrGuildMate(bot, note.asker);
+        }
         // WS3b: an elite request's figures and the candidate's own credit, the quest in its log or one it may take
         offer.step = static_cast<uint8>(note.step);
         offer.worth = note.worth;
@@ -308,10 +329,50 @@ std::vector<Goals::JoinOffer> OffersOf(Planner::BotState const& state, Player* b
     return offers;
 }
 
+// Dungeons WD5e (plan section 3.4): the dungeons a bot alone, alive and without a purpose may ask a party for: the
+// catalogue's offered entries in its level band, with its faction's facts, the tier by the core's disables (as OffersOf
+// reads it), its meeting place and whether it is a first visit. The job fills the quests and the walks
+// (Goals::FillDungeons). O(catalogue) per snapshot
+std::vector<Goals::DungeonCandidate> DungeonsOf(Player* bot)
+{
+    std::vector<Goals::DungeonCandidate> candidates;
+    // Assembly takes requests of lone random bots only (AssemblyMgr::Want)
+    if (bot->GetGroup() || !bot->IsAlive() || GroupPurposeMgr::Instance().PurposeOf(bot) ||
+        !sRandomPlayerbotMgr.IsRandomBot(bot))
+        return candidates;
+    std::shared_ptr<DungeonCatalog::Catalogue const> const catalogue = DungeonCatalog::Current();
+    if (!catalogue)
+        return candidates;
+    uint8 const level = bot->GetLevel();
+    DungeonCatalog::Team const team =
+        bot->GetTeamId() == TEAM_HORDE ? DungeonCatalog::Team::Horde : DungeonCatalog::Team::Alliance;
+    uint32 const guid = bot->GetGUID().GetCounter();
+    // WD5e-ii: assembly's memory of the bot's failed requests and the party cap, from their published views
+    bool const atCap = DungeonAsk::AtCap();
+    std::shared_ptr<AssemblyMgr::Inbox const> const inbox = AssemblyMgr::Instance().CurrentInbox();
+    uint32 const now = static_cast<uint32>(GameTime::GetGameTime().count());
+    for (DungeonCatalog::Entry const& entry : catalogue->entries)
+    {
+        if (!entry.row.offered || level < entry.minLevel || level > entry.maxLevel)
+            continue;
+        bool const tierOpen = !sDisableMgr->IsDisabledFor(DISABLE_TYPE_MAP, entry.mapId, nullptr);
+        DungeonCatalog::Meeting const meeting = DungeonAsk::MeetingFor(bot, entry);
+        Goals::DungeonCandidate candidate;
+        candidate.id = entry.row.id;
+        candidate.facts = DungeonCatalog::ToWish(entry, team, tierOpen, std::numeric_limits<float>::quiet_NaN());
+        candidate.place = {meeting.mapId, meeting.x, meeting.y, meeting.z};
+        candidate.firstVisit = !DungeonVisits::Finished(guid, entry.row.id);
+        candidate.blocked = atCap || inbox->DungeonBlocked(guid, entry.row.id, now);
+        candidates.push_back(std::move(candidate));
+    }
+    return candidates;
+}
+
 // One answer of the bot to an offer, once per step: queued to the world thread (AssemblyMgr) and written as its
-// decision:offer row (take or decline, the reason, the worth; ref the asker)
+// decision:offer row (take or decline, the reason, the worth; ref the asker). A dungeon offer's row names the
+// dungeon and the provider's reasons (dungeons WD5d: alternatives dungeon, quests, parts); other kinds none
 void SendAnswer(PlayerbotAI* botAI, Player* bot, uint32 asker, uint32 serial, bool take, float way, char const* reason,
-                float worth)
+                float worth, Goals::OfferAnswer const* plan)
 {
     botAI->planner.offersAnswered.emplace_back(asker, serial);
     AssemblyRules::Answer answer;
@@ -323,7 +384,13 @@ void SendAnswer(PlayerbotAI* botAI, Player* bot, uint32 asker, uint32 serial, bo
     answer.way = way;
     answer.roles = SpecRoles(bot);
     AssemblyMgr::Instance().PushAnswer(asker, answer);
-    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Offer, take ? "take" : "decline", reason, worth, {}, asker);
+    WorldLogFormat::Alternatives alternatives;
+    if (plan && plan->kind == static_cast<uint8>(GroupPurposeRules::Kind::Dungeon))
+        alternatives = {{"dungeon", static_cast<float>(plan->target)},
+                        {"quests", plan->reasons.quests},
+                        {"parts", static_cast<float>(plan->reasons.parts)}};
+    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Offer, take ? "take" : "decline", reason, worth, alternatives,
+                       asker);
 }
 
 // How long a planner goal's key stays blocked (GoalApply::BlockKey, questing WQ6b)
@@ -878,6 +945,20 @@ bool StartGoal(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Goal
             NoteEstimate(bot, Professions::Reason::Trip, goal);
             return true;
         }
+        case GoalApply::Executor::Dungeon:
+        {
+            // Dungeons WD5e-ii: the bot's own request, queued to the world thread (DungeonAsk::Request); DO_JOIN as
+            // its asker waits for the purpose (a refused one never comes: the grace ends the wait), then walks with
+            // it. The figures ride to the decision:dungeon row: the worth in units, the quests in takes
+            if (!DungeonAsk::Request(bot, goal.target, goal.reason, {goal.units, goal.takes, goal.minutes}).empty())
+                return false;
+            NewRpgInfo::DoJoin join;
+            join.asker = bot->GetGUID().GetCounter();
+            join.deadline =
+                static_cast<uint32>(GameTime::GetGameTime().count()) + NewRpgDoJoinAction::JOIN_GRACE_SECONDS;
+            RpgStatus::Start(botAI, std::move(join), word);
+            return true;
+        }
         case GoalApply::Executor::Join:
         {
             // Its own purpose's way (groups and guilds WS12d): a bot whose purpose gathers, the asker or a member,
@@ -889,7 +970,9 @@ bool StartGoal(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Goal
                 bool const city = purpose->asker == bot->GetGUID().GetCounter() &&
                                   purpose->state == GroupPurposeRules::State::Assembling &&
                                   purpose->step == static_cast<uint8>(AssemblyRules::Step::City);
-                if (purpose->state != GroupPurposeRules::State::Gathering && (!city || !Placed(bot, goal.place, false)))
+                // Dungeons WD6a: a set-out party's member on its way in takes the same status again
+                if (!GroupPurposeRules::StillMeeting(purpose->kind, purpose->state, purpose->step) &&
+                    !GroupPurposeMgr::GoesIn(*purpose, bot) && (!city || !Placed(bot, goal.place, false)))
                     return false;
                 NewRpgInfo::DoJoin join;
                 if (city)
@@ -917,8 +1000,13 @@ bool StartGoal(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Goal
             join.asker = note->asker;
             join.serial = note->serial;
             join.deadline = note->ends + NewRpgDoJoinAction::JOIN_GRACE_SECONDS;
+            Goals::OfferAnswer const* answer = nullptr;
+            if (goals.plan)
+                for (Goals::OfferAnswer const& planned : goals.plan->ranked.offerAnswers)
+                    if (planned.asker == note->asker && planned.serial == note->serial)
+                        answer = &planned;
             SendAnswer(botAI, bot, note->asker, note->serial, true, way, goal.reason.c_str(),
-                       goal.valuePerMinute * goal.minutes);
+                       goal.valuePerMinute * goal.minutes, answer);
             RpgStatus::Start(botAI, std::move(join), word);
             return true;
         }
@@ -1324,7 +1412,7 @@ void DeclineOffers(PlayerbotAI* botAI, Player* bot, Goals::Ranked const& ranked,
         if (!(waitForApply && offer.reason.empty()) && !Answered(botAI->planner, offer.asker, offer.serial))
             SendAnswer(botAI, bot, offer.asker, offer.serial, false, 0.0f,
                        offer.reason.empty() ? Goals::UntakenWord(ranked, offer.asker) : offer.reason.c_str(),
-                       offer.worth);
+                       offer.worth, &offer);
 }
 
 // The plan's best option that can start; a plan starts at most one new goal
@@ -2088,10 +2176,11 @@ Goals::Situation SituationOf(PlayerbotAI* botAI, Player* bot)
     // Assembly's offers (groups and guilds WS12c): the ones not answered yet, with the candidate's own facts for its
     // check (Goals::OfferRefusal); a test's joins takes every one it may take
     situation.offers = OffersOf(botAI->planner, bot);
+    situation.dungeons = DungeonsOf(bot);  // dungeons WD5e: the asker's candidates
     situation.dead = !bot->IsAlive();
     situation.joinsForced = TestConstraints::JoinsForced(botAI->testConstraints);
     situation.noDraw = TestConstraints::DrawHeld(botAI->testConstraints);
-    if (!situation.offers.empty())
+    if (!situation.offers.empty() || !situation.dungeons.empty())
         situation.specRoles = SpecRoles(bot);
     // Groups and guilds WS3b: the job copies the route's elite offers (Goals::CopyEliteOffers) but not the quests the
     // bot asked for within assembly's memory; the expected wait for the members they lack
@@ -2454,7 +2543,7 @@ PlannerPool& Pool()
 void StartPlanner()
 {
     // Groups and guilds WS3b: what joining an elite request is worth (before any planner job runs)
-    Goals::OfferWorths()[Goals::PURPOSE_KIND_ELITE] = &Goals::EliteJoinWorth;
+    Goals::OfferWorths()[Goals::PURPOSE_KIND_ELITE] = &Goals::EliteJoinOffer;
     Pool().Start(sPlayerbotAIConfig.WorldTravel.PlannerThreads, RecordPerf);
     LOG_INFO("server.loading", "Planner pool started: {} worker thread(s)", Pool().Stats().threads);
 }
@@ -2730,10 +2819,22 @@ Snapshot FillSnapshot(Player* bot, std::uint32_t stateVersion)
     {
         snapshot.purpose = true;
         snapshot.purposeKind = static_cast<uint8>(purpose->kind);
-        snapshot.purposeState = static_cast<uint8>(purpose->state);
+        // A dungeon party waiting to set out still meets (dungeons WD5f), and a set-out party's member goes in
+        // (WD6a): the model's Join sees both as gathering, the way in at the dungeon's entrance; a finder row's member
+        // (WD6c) stays at the meeting place, where the finder's teleport takes it
+        bool const goesIn = GroupPurposeMgr::GoesIn(*purpose, bot);
+        snapshot.purposeState = goesIn || GroupPurposeRules::StillMeeting(purpose->kind, purpose->state, purpose->step)
+                                    ? static_cast<uint8>(GroupPurposeRules::State::Gathering)
+                                    : static_cast<uint8>(purpose->state);
         snapshot.purposeAsked = purpose->asker == bot->GetGUID().GetCounter();
         snapshot.purposeAsker = purpose->asker;
         snapshot.purposePlace = Place{purpose->map, purpose->x, purpose->y, purpose->z};
+        std::shared_ptr<DungeonCatalog::Catalogue const> const catalogue = goesIn ? DungeonCatalog::Current() : nullptr;
+        DungeonCatalog::Team const team =
+            bot->GetTeamId() == TEAM_HORDE ? DungeonCatalog::Team::Horde : DungeonCatalog::Team::Alliance;
+        if (DungeonCatalog::Entry const* entry = catalogue ? catalogue->Find(purpose->target) : nullptr;
+            entry && entry->ReachOf(team) != DungeonCatalog::Reach::Finder)
+            snapshot.purposePlace = Place{entry->outsideMapId, entry->x, entry->y, entry->z};
         if (snapshot.purposeAsked && purpose->state == GroupPurposeRules::State::Assembling &&
             purpose->step == static_cast<uint8>(AssemblyRules::Step::City))
             for (WorldLocation const& spot : sTravelMgr.CapitalSpots(bot->GetTeamId()))
