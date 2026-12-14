@@ -206,15 +206,28 @@ struct NodeCrowd
     bool operator==(NodeCrowd const& other) const = default;
 };
 
+// Groups-guilds WS16b (WS.40): a node where awareness left a fight while an order worked it: the lowest fight strength
+// it left there, in awareness's thousandths (1000: one ordinary creature of the level judged at), and that level
+struct DangerNode
+{
+    std::uint32_t node{0};
+    std::uint32_t strength{0};
+    std::uint8_t level{0};
+
+    bool operator==(DangerNode const& other) const = default;
+};
+
 // The nodes the bot's failed orders keep it from for the block time (questing-3 QT25, QT.11), each list sorted: a dry
 // node gives no field work, so a hand-in or a take there stays a stop; a shut node (danger, unreached) gives nothing.
 // No node beside them is touched. The nodes it saw empty (QT30, sorted by node) keep it from nothing: the route
-// prices them by what has respawned since (NodeRoute::Ask::emptiedNodes)
+// prices them by what has respawned since (NodeRoute::Ask::emptiedNodes). WS16b (WS.40): the danger entries, one per
+// node and sorted by node, give their fight needs only to a side that holds against them (NodeRoute::Ask::dangerNodes)
 struct NodeMemory
 {
     std::vector<std::uint32_t> dry;
     std::vector<std::uint32_t> shut;
     std::vector<EmptiedNode> emptied;
+    std::vector<DangerNode> danger;
 
     bool operator==(NodeMemory const& other) const = default;
 };

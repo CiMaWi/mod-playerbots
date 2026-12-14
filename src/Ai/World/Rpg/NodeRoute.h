@@ -101,6 +101,11 @@ struct Ask
     std::span<std::uint32_t const> shutNodes;   // sorted: nodes the bot's memory leaves out whole
     std::span<EmptiedNode const> emptiedNodes;  // sorted by node: nodes the bot saw empty, with the seconds since
     std::span<NodeCrowd const> crowd;           // sorted by node: the other bots ordered to a node (QU23a, QU.37)
+    // Groups-guilds WS16b (WS.40): sorted by node: the memory's danger entries, whose nodes list fight needs only when
+    // `side` holds against them (OfferAsk::dangerNodes); `side` the bot alone (GoalRoute::AskOf) or the group's party
+    // (GroupRoute::Build)
+    std::span<DangerNode const> dangerNodes;
+    EliteQuest::Party side{};
     QuestFields::Pricing pricing{};
     QuestFields::PlaceTest const* safe{nullptr};  // questing-4 QU39 (QU.33): a sick bot's safe area (Route::Ask::safe)
     // Test inputs, not tuning values: the first stops a whole route is built from, and whether the build reads a
@@ -232,6 +237,8 @@ inline OfferAsk OfferAskOf(Ask const& ask)
     offers.dryNodes = ask.dryNodes;
     offers.emptiedNodes = ask.emptiedNodes;
     offers.crowdNodes = ask.crowd;
+    offers.dangerNodes = ask.dangerNodes;
+    offers.side = ask.side;
     offers.meter = ask.meter;
     offers.rough = ask.pricing.rough;
     offers.everyMap = ask.farPlaces > 0;

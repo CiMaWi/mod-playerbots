@@ -149,8 +149,12 @@ struct OfferAsk
     std::span<std::uint32_t const> dryNodes;    // sorted: nodes that list only hand-ins and takes (VisitAlone)
     std::span<EmptiedNode const> emptiedNodes;  // sorted by node: each offers what has respawned when the bot arrives
     std::span<NodeCrowd const> crowdNodes;      // sorted by node: each shares its field with these bots (CrowdShare)
-    Meter* meter{nullptr};                      // null: nothing is counted and no clock is read
-    QuestFields::RoughFigures rough{};          // questing-3 QT33: the bench's test inputs (Pricing::rough)
+    // Groups-guilds WS16b (WS.40): sorted by node: a node's fight work is listed only when `side` holds against its
+    // entry (Unheld); `side` the bot alone or the group's party
+    std::span<DangerNode const> dangerNodes;
+    EliteQuest::Party side{};
+    Meter* meter{nullptr};              // null: nothing is counted and no clock is read
+    QuestFields::RoughFigures rough{};  // questing-3 QT33: the bench's test inputs (Pricing::rough)
     // Questing-3 QT2 (QT.32): a need is listed at its nodes on every map, not only on the route's (the far lane)
     bool everyMap{false};
 };
@@ -180,6 +184,24 @@ inline float CrowdShare(std::uint32_t bots, std::uint32_t spawns)
 
 // A need a node the bot's memory holds dry still lists (questing-3 QT25, QT.11): a hand-in or a take, not field work
 inline bool VisitAlone(NeedKind kind) { return kind == NeedKind::HandIn || kind == NeedKind::Take; }
+
+// Groups-guilds WS16b (WS.40): a need that is a fight with the node's creatures: a kill or an item from their corpses
+inline bool FightWork(NeedKind kind) { return kind == NeedKind::Kill || kind == NeedKind::Loot; }
+
+// The danger entry of `node` in `danger` (sorted by node); null: none
+inline DangerNode const* DangerOf(std::span<DangerNode const> danger, std::uint32_t node)
+{
+    auto const it = std::lower_bound(danger.begin(), danger.end(), node,
+                                     [](DangerNode const& entry, std::uint32_t id) { return entry.node < id; });
+    return it != danger.end() && it->node == node ? &*it : nullptr;
+}
+
+// WS16b (WS.40): whether `side` lacks the strength for the danger entry of `node`; no entry: it does not
+inline bool Unheld(std::span<DangerNode const> danger, EliteQuest::Party const& side, std::uint32_t node)
+{
+    DangerNode const* const entry = DangerOf(danger, node);
+    return entry && !EliteQuest::HoldsStrength(side, entry->strength, entry->level);
+}
 
 struct NeedCredits
 {
@@ -622,7 +644,7 @@ public:
 
     // Lists the needs not listed yet: each open need that is not wide adds itself to its nodes on the route's map (on
     // every map for the far lane: OfferAsk::everyMap), but field work not to a node the bot's memory holds dry
-    // (VisitAlone)
+    // (VisitAlone), and a fight not to a node whose danger entry the side does not hold (WS16b, Unheld)
     void List(std::span<Need const> needs)
     {
         for (std::uint32_t i = static_cast<std::uint32_t>(_needs.size()); i < needs.size(); ++i)
@@ -641,7 +663,9 @@ public:
                     std::uint32_t const index = _graph->IndexOfId(id);
                     if (index == TravelGraph::NO_NODE ||
                         (!_ask.everyMap && _graph->GetNode(index).mapId != _ask.mapId) ||
-                        (!VisitAlone(need.kind) && std::binary_search(_ask.dryNodes.begin(), _ask.dryNodes.end(), id)))
+                        (!VisitAlone(need.kind) &&
+                         std::binary_search(_ask.dryNodes.begin(), _ask.dryNodes.end(), id)) ||
+                        (FightWork(need.kind) && Unheld(_ask.dangerNodes, _ask.side, id)))
                         continue;
                     std::uint32_t const slot = SlotOf(id, index);
                     _nodes[slot].needs.push_back({i, WorkedAlone(need, found.atPlaces)});

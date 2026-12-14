@@ -8,10 +8,12 @@
 #define _PLAYERBOT_GROUPROUTE_H
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <iterator>
 #include <span>
+#include <tuple>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -73,11 +75,13 @@ struct SharedQuest
 // A member's part of a route: per stop its order, with its own needs there and its credits by its own log, or, where
 // it has none, a help order (help[i]): the stop's place and stay, its kill objectives as what the member seeks, with
 // no credit. Its worth is what its own credits earn it by its own prices (Project), its minutes the route's: the group
-// walks and stays together. A group of one's is the bot's own route's, the figure a member's share is compared with
+// walks and stays together. A group of one's is the bot's own route's, the figure a member's share is compared with.
+// WS16b (WS.42): party[i], the stop's fight needs are the plan's only for the party: worked together (MarkParty)
 struct MemberRoute
 {
     std::vector<QuestOrder> orders;
     std::vector<bool> help;
+    std::vector<bool> party;
     std::vector<float> stops;  // its worth at each stop
     float worth{0.0f};
     float minutes{0.0f};
@@ -129,12 +133,21 @@ inline std::vector<NodeCrowd> CrowdOf(std::unordered_map<std::uint32_t, std::uin
     return crowd;
 }
 
-// WS.35: a node any member's memory leaves out is left out; a node seen empty by several, as the latest saw it
+// WS.35: a node any member's memory leaves out is left out; a node seen empty by several, as the latest saw it; WS16b
+// (WS.40): a node's danger entries of several members, the strongest (SortMemory)
 inline void JoinMemory(NodeMemory& joined, NodeMemory const& memory)
 {
     joined.dry.insert(joined.dry.end(), memory.dry.begin(), memory.dry.end());
     joined.shut.insert(joined.shut.end(), memory.shut.begin(), memory.shut.end());
     joined.emptied.insert(joined.emptied.end(), memory.emptied.begin(), memory.emptied.end());
+    joined.danger.insert(joined.danger.end(), memory.danger.begin(), memory.danger.end());
+}
+
+// WS16b: whether danger entry `a` is stronger than `b`, both read at the lower of their levels (EliteQuest::StrengthAt)
+inline bool Stronger(DangerNode const& a, DangerNode const& b)
+{
+    std::uint8_t const level = std::min(a.level, b.level);
+    return EliteQuest::StrengthAt(a.strength, a.level, level) > EliteQuest::StrengthAt(b.strength, b.level, level);
 }
 
 inline void SortMemory(NodeMemory& memory)
@@ -149,6 +162,15 @@ inline void SortMemory(NodeMemory& memory)
     memory.emptied.erase(std::unique(memory.emptied.begin(), memory.emptied.end(),
                                      [](EmptiedNode const& a, EmptiedNode const& b) { return a.node == b.node; }),
                          memory.emptied.end());
+    std::sort(memory.danger.begin(), memory.danger.end(), [](DangerNode const& a, DangerNode const& b)
+              { return std::tie(a.node, a.level, a.strength) < std::tie(b.node, b.level, b.strength); });
+    std::vector<DangerNode> strongest;
+    for (DangerNode const& entry : memory.danger)
+        if (strongest.empty() || strongest.back().node != entry.node)
+            strongest.push_back(entry);
+        else if (Stronger(entry, strongest.back()))
+            strongest.back() = entry;
+    memory.danger = std::move(strongest);
 }
 
 // The group's search (plan 3.9 point 2): from the group's start each member walks from its own place and a node costs
@@ -179,14 +201,37 @@ inline NodeRoute::Search GroupSearch(std::span<Member const> members, std::size_
     };
 }
 
-// Whether the order's need is a kill objective of its quest (a help order seeks those)
-inline bool IsKill(QuestIndex const& index, QuestOrderNeed const& need, std::uint8_t team)
+// The kind of the order's need by its quest's objective; NeedKind::Count: a hand-in, a take or no such objective
+inline QuestFields::NeedKind KindAt(QuestIndex const& index, QuestOrderNeed const& need, std::uint8_t team)
 {
     QuestRecord const* quest = index.Find(need.quest);
     if (!quest || need.objective >= QuestExec::ObjectiveCount(*quest))
-        return false;
-    return QuestFields::Detail::KindOf(QuestExec::WorkOf(QuestExec::ObjectiveAt(*quest, need.objective), team)) ==
-           QuestFields::NeedKind::Kill;
+        return QuestFields::NeedKind::Count;
+    return QuestFields::Detail::KindOf(QuestExec::WorkOf(QuestExec::ObjectiveAt(*quest, need.objective), team));
+}
+
+// Whether the order's need is a kill objective of its quest (a help order seeks those)
+inline bool IsKill(QuestIndex const& index, QuestOrderNeed const& need, std::uint8_t team)
+{
+    return KindAt(index, need, team) == QuestFields::NeedKind::Kill;
+}
+
+// Groups-guilds WS16b (WS.42): marks each member's stops whose fight needs the plan lists only for the party
+// (MemberRoute::party): a stop with a fight need (NodeRoute::FightWork) at a node of `danger` whose entry the member
+// `alone`, a party of one, does not hold against. The route listed it, so the party holds
+inline void MarkParty(QuestIndex const& index, std::span<QuestOrder const> orders, std::span<DangerNode const> danger,
+                      std::span<EliteQuest::Party const> alone, std::uint8_t team, std::vector<MemberRoute>& routes)
+{
+    for (std::size_t m = 0; m < routes.size(); ++m)
+    {
+        std::vector<bool>& party = routes[m].party;
+        party.assign(orders.size(), false);
+        for (std::size_t s = 0; s < orders.size() && !danger.empty(); ++s)
+            party[s] = orders[s].node && NodeRoute::Unheld(danger, alone[m], orders[s].node) &&
+                       std::any_of(orders[s].expected.begin(), orders[s].expected.end(),
+                                   [&index, team](QuestOrderNeed const& need)
+                                   { return NodeRoute::FightWork(KindAt(index, need, team)); });
+    }
 }
 
 // Each member's part of a route (MemberRoute): its own needs of each stop, read off its own log as its own route
@@ -257,8 +302,11 @@ inline std::vector<MemberRoute> Project(QuestIndex const& index, std::span<Quest
 // its place with no walk: its needs as a take opens them, its take at the givers left out. The group's ask (WS.35): the
 // lowest member's level, the slowest member's run speed and place, the crowd without the members, no draw, no far pick
 // and no stop under way, the union of their memories and wanted services; each member's needs keep their prices and
-// their follow-ups and hand-ins are their own (Route::MemberAsk). A group of one is the bot's own route: its ask,
-// search (hearthstone and all), crowd, draw, far pick and far moves. The meter is the caller's or one of its own
+// their follow-ups and hand-ins are their own (Route::MemberAsk). WS16b (WS.40, WS.42): a node's fight needs are
+// listed only when the side holds against its danger entry (NodeRoute::Ask::dangerNodes; the party's summed strength
+// whether or not `eliteAllowed`), and each member's stop it alone would not hold is marked (MarkParty). A group of one
+// is the bot's own route: its ask, search (hearthstone and all), crowd, draw, far pick and far moves. The meter is the
+// caller's or one of its own
 inline Plan Build(TravelGraph const& graph, NodeTargets const& targets, std::span<Member const> members,
                   GoalRoute::Depth const& depth = {}, NodeRoute::Meter* meter = nullptr, bool eliteAllowed = true)
 {
@@ -299,15 +347,19 @@ inline Plan Build(TravelGraph const& graph, NodeTargets const& targets, std::spa
     listings.reserve(count);
     for (Member const& member : members)
         listings.push_back(GoalRoute::ListingOf(*member.bot, *member.context, *member.situation, depth));
-    if (!alone)
+    // WS16b: each member alone, a party of one (ListingOf), and the side, the bot alone or the party
+    std::vector<EliteQuest::Party> soloParties;
+    std::vector<EliteQuest::Fighter> fighters;
+    for (Member const& member : members)
     {
-        std::vector<EliteQuest::Fighter> fighters;
-        for (Member const& member : members)
-            fighters.push_back(GoalRoute::FighterOf(*member.bot));
-        EliteQuest::Party const party = eliteAllowed ? EliteQuest::FightStrength(fighters) : EliteQuest::Party{};
-        for (GoalRoute::Listing& listing : listings)
-            listing.pricing.party = party;
+        std::array<EliteQuest::Fighter, 1> const self{GoalRoute::FighterOf(*member.bot)};
+        fighters.push_back(self.front());
+        soloParties.push_back(EliteQuest::FightStrength(self));
     }
+    EliteQuest::Party const side = alone ? listings.front().pricing.party : EliteQuest::FightStrength(fighters);
+    if (!alone)
+        for (GoalRoute::Listing& listing : listings)
+            listing.pricing.party = eliteAllowed ? side : EliteQuest::Party{};
     GoalRoute::AskParts parts;
     NodeRoute::Ask ask = GoalRoute::AskOf(lead, *members[slowest].context, *members[slowest].situation, depth,
                                           listings[slowest], parts, meter);
@@ -335,6 +387,8 @@ inline Plan Build(TravelGraph const& graph, NodeTargets const& targets, std::spa
         ask.dryNodes = memory.dry;
         ask.shutNodes = memory.shut;
         ask.emptiedNodes = memory.emptied;
+        ask.dangerNodes = memory.danger;
+        ask.side = side;
         ask.crowd = parts.crowd;
         ask.services = services;
         ask.underWay = {};
@@ -438,6 +492,7 @@ inline Plan Build(TravelGraph const& graph, NodeTargets const& targets, std::spa
 
     std::vector<MemberRoute> nearShares =
         Detail::Project(index, result.route.orders, result.route.minutes, ownNeeds, ownAsks, ask.team);
+    Detail::MarkParty(index, result.route.orders, ask.dangerNodes, soloParties, ask.team, nearShares);
     for (std::size_t i = 0; i < count; ++i)
         result.members[i].route = std::move(nearShares[i]);
     for (std::size_t f = 0; f < result.route.farRoutes.size(); ++f)
@@ -445,6 +500,7 @@ inline Plan Build(TravelGraph const& graph, NodeTargets const& targets, std::spa
         Goals::RoutePlan const& farRoute = result.route.farRoutes[f];
         std::vector<MemberRoute> projected =
             Detail::Project(index, farRoute.orders, farRoute.minutes, ownNeeds, ownAsks, ask.team);
+        Detail::MarkParty(index, farRoute.orders, ask.dangerNodes, soloParties, ask.team, projected);
         for (std::size_t i = 0; i < count; ++i)
             result.members[i].farShares.push_back(std::move(projected[i]));
     }

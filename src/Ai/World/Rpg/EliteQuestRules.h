@@ -109,6 +109,20 @@ inline bool Holds(Party const& party, Foe foe)
     return party.size && AwarenessRules::Takes(party.Ours(), FoeStrength(foe, party.level));
 }
 
+// Groups-guilds WS16b (WS.40): a fight's strength judged at `judgedLevel` (a node's danger entry, thousandths) at
+// `level` as the party's level, by awareness's level rule (StrengthByShare)
+inline std::uint32_t StrengthAt(std::uint32_t strength, std::uint8_t judgedLevel, std::uint8_t level)
+{
+    return AwarenessRules::StrengthByShare(static_cast<double>(strength) / 1000.0,
+                                           static_cast<int>(judgedLevel) - static_cast<int>(level), 1.0);
+}
+
+// Whether the party holds against a fight of `strength` judged at `judgedLevel`: Holds' rule for a remembered fight
+inline bool HoldsStrength(Party const& party, std::uint32_t strength, std::uint8_t judgedLevel)
+{
+    return party.size && AwarenessRules::Takes(party.Ours(), StrengthAt(strength, judgedLevel, party.level));
+}
+
 // The party with `count` newcomers of the band: each another player's base (awareness's table) at the party's level
 // and full health, so each counts whole and keeps the reserve in its own view
 inline Party WithNewcomers(Party party, std::uint32_t count)

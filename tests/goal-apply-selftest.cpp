@@ -892,6 +892,33 @@ void SeenEmpty()
     }
 }
 
+// Groups-guilds WS16b (WS.40): a danger entry is part of the memory (a changed entry is a changed memory) and keeps
+// the bot from no order: the route lists a node's fight needs by the side's strength, and a group member's party stop
+// stands though its own memory holds the node, so a held plan's order there is given (a shut node's is not)
+void DangerMemory()
+{
+    using Word = QuestOrderWord;
+    auto const anyOpen = [](QuestOrderNeed const&) { return true; };
+    QuestOrder const a = OrderAt(0, 0, Word::Field, {{1, 0, 3}});
+    NodeMemory marked;
+    marked.danger.push_back({a.node, 5000, 10});
+    NodeMemory stronger = marked;
+    stronger.danger.front().strength = 6000;
+    NodeMemory higher = marked;
+    higher.danger.front().level = 11;
+    Check(!(marked == NodeMemory{}) && !(marked == stronger) && !(marked == higher) &&
+              marked == NodeMemory{{}, {}, {}, {{a.node, 5000, 10}}},
+          "danger: an entry, its strength and its level are part of the memory (a changed one replans)");
+    NodeMemory shut;
+    shut.shut.push_back(a.node);
+    BotGoals goals;
+    TakePlan(goals, RouteOf({a}), 1000);
+    RouteNext const next = NextOrder(goals, anyOpen, marked);
+    Check(!Remembered(marked, a) && Remembered(shut, a) && next.step == RouteStep::Order && next.order &&
+              SameOrder(*next.order, a),
+          "danger: a held plan's field order at a node with a danger entry is given; the route's rule decides");
+}
+
 // Questing-4 QU36 (QuestAside.h): a quest whose every listed node the bot saw empty in one round, or that the stall
 // net ended ASIDE_STALLS orders of in one round, is set aside until a level or a credit; the book's rules alone (the
 // service feeds it at a report and at the stall net's end, and the route reads Returns)
@@ -2257,6 +2284,7 @@ int main()
     OrderToItsEnd();
     FarRoute();
     SeenEmpty();
+    DangerMemory();
     SetAside();
     RouteInPlace();
     GrindRules();
