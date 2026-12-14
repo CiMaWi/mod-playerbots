@@ -814,6 +814,13 @@ struct BotGoals
     // it is set carries the choice (GoalPlan::strengthAsked) and deciding that plan spends it (SpendStrength). The
     // moments cannot carry it: SpendMoments clears checkpoint also for a plan asked before it, which made no choice
     bool strengthDue{false};
+    // Planner PN24 (PN.32): the route order's own end that the status end after it reads (EndRouteOrder, spent by
+    // StatusEndAsks), the own end whose ask that status end held for the idle step (OwesAsk, PlannerService OnIdle),
+    // and whether the last status end that asked was an own end the route could go on from (the spare count's guard)
+    std::optional<QuestOrderEnd> ownEnd;
+    bool ownEndReached{false};
+    std::optional<QuestOrderEnd> heldAsk;
+    bool ownEndAsked{false};
     QuestLog::Round pickups;  // a bot on an order: the accepts since its last plan (NotePickup)
     bool paused{false};       // the bridge paused the bot's plan (BridgePause)
     std::uint32_t pausedMs{0};
@@ -1421,6 +1428,8 @@ inline bool EndRouteOrder(BotGoals& goals, QuestOrder const& ended, QuestOrderEn
         ++goals.ordersDone;
         goals.variationTaken = false;
     }
+    goals.ownEnd = end;  // planner PN24: the status end that follows reads it (AsksAtStatusEnd)
+    goals.ownEndReached = reached;
     return EndOrder(goals, end, log, nowMs, blockMs, reached);
 }
 
@@ -1506,6 +1515,46 @@ inline RouteNext NextOrder(BotGoals& goals, std::function<bool(QuestOrderNeed co
 // taken: the goal waits for that plan while one is coming (the service's idle step) instead of ending, so the plan's
 // switch weighs a move against the new zone's own route by the bot's margin
 inline bool AwaitsPlan(BotGoals const& goals) { return goals.route.awaits && !goals.route.running; }
+
+// Planner PN24 (PN.32): an order's own end the route goes on from: done, arrived, replaced, or its time passed at the
+// place. A failure (FailOfEnd: dry, danger, the stall net, the time passed before the place) and a hand-in the bags
+// or the ender refused are not
+constexpr bool OwnEndGoesOn(QuestOrderEnd end, bool reached)
+{
+    return FailOfEnd(end, reached) == OrderFail::None && end != QuestOrderEnd::Bags && end != QuestOrderEnd::NoEnder;
+}
+
+// Planner PN24 (PN.32): whether a status end that leaves the bot idle asks a plan. It asks none when it is the near
+// route's own end of its running order that goes on (OwnEndGoesOn) and the held route has an order after it: the
+// route gives that order, and the checkpoint reads the held plan (Goals::HeldVariation). A failure or danger end, the
+// last order, a far goal, a goal that waits for an asked plan, a run its ends in place ended and any other goal ask
+inline bool AsksAtStatusEnd(BotGoals const& goals, StatusEnd::Outcome outcome)
+{
+    if (!goals.ownEnd || !OwnEndGoesOn(*goals.ownEnd, goals.ownEndReached) || outcome == StatusEnd::Outcome::Danger)
+        return true;
+    Active const& goal = goals.slot.Query();
+    bool const ordersLeft = goals.plan && goals.route.next < goals.plan->route.orders.size();
+    return !(goals.run.running && RunsRoute(goal) && goal.target == 0 && !goals.route.awaits && !goals.route.running &&
+             ordersLeft);
+}
+
+// The status end's part of it (Planner::OnStatusEnd): true asks a plan; an ask the rule holds is the idle step's
+// (OwesAsk). Every status end spends the own end it read, so a later end reads none
+inline bool StatusEndAsks(BotGoals& goals, StatusEnd::Outcome outcome, bool toIdle)
+{
+    bool const asks = toIdle && AsksAtStatusEnd(goals, outcome);
+    if (toIdle && !asks)
+        goals.heldAsk = goals.ownEnd;
+    if (asks)
+        goals.ownEndAsked = goals.ownEnd && OwnEndGoesOn(*goals.ownEnd, goals.ownEndReached);
+    goals.ownEnd.reset();
+    return asks;
+}
+
+// Planner PN24: the idle step after a held ask whose route gave no order (a remembered or refused order, none on the
+// map, the goal ended): the ask is made now unless a job is out or due. No bot is left without an order and without
+// a plan coming
+constexpr bool OwesAsk(bool askHeld, bool jobComing) { return askHeld && !jobComing; }
 
 // The order NextOrder gave could not start (its executor refused): the route gives it again at its next start
 inline void OrderNotStarted(BotGoals& goals) { ResumeRoute(goals.route); }

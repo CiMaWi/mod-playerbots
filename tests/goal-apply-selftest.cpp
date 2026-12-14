@@ -1015,6 +1015,217 @@ void SetAside()
     }
 }
 
+// Planner PN24 (PN.32): a status end to idle asks a plan, unless it is the near route's own end of an order the route
+// goes on from while the held route has an order after it; the idle step asks a held ask whose route gave no order
+void HeldAsk()
+{
+    constexpr std::uint32_t BLOCK_MS = 10 * 60 * 1000;
+    constexpr std::uint64_t LOG0 = 11;
+    using Word = QuestOrderWord;
+    using Outcome = StatusEnd::Outcome;
+    auto const anyOpen = [](QuestOrderNeed const&) { return true; };
+    NodeMemory const none;
+    std::vector<QuestOrder> const orders = {OrderAt(0, 0, Word::Field, {{1, 0, 3}}),
+                                            OrderAt(5, 0, Word::HandIn, {{2, ORDER_HAND_IN, 1}}),
+                                            OrderAt(9, 9, Word::Field, {{4, 0, 5}})};
+    Active const near = Typed(Goals::GoalKind::Quest, Goals::TargetType::Route, Goals::ROUTE_REASON, 0);
+    Active const far = Typed(Goals::GoalKind::Quest, Goals::TargetType::Route, Goals::ROUTE_REASON, 7);
+    Active const grind = GoalOf(Goals::GoalKind::Grind, 3, Source::Planner);
+    // A bot whose goal runs the first order of a route of `count` orders
+    auto const onRoute = [&](std::size_t count, Active const& goal)
+    {
+        BotGoals goals;
+        BeginRun(goals, 1, LOG0);
+        goals.slot.Set(goal);
+        TakePlan(goals, RouteOf({orders.begin(), orders.begin() + static_cast<std::ptrdiff_t>(count)}), 1000);
+        NextOrder(goals, anyOpen, none);
+        return goals;
+    };
+    std::vector<QuestOrderEnd> const ends = {QuestOrderEnd::Done, QuestOrderEnd::Arrived,  QuestOrderEnd::Time,
+                                             QuestOrderEnd::Dry,  QuestOrderEnd::Replaced, QuestOrderEnd::NoEnder,
+                                             QuestOrderEnd::Bags, QuestOrderEnd::Danger,   QuestOrderEnd::Stall};
+    // The table's own word for an end the route goes on from (not the header's OwnEndGoesOn)
+    auto const goesOn = [](QuestOrderEnd end, bool reached)
+    {
+        return end == QuestOrderEnd::Done || end == QuestOrderEnd::Arrived || end == QuestOrderEnd::Replaced ||
+               (end == QuestOrderEnd::Time && reached);
+    };
+
+    // The rule's table: each own end, reached or not, each outcome, by the route's state
+    enum class Held : std::uint8_t
+    {
+        Left,     // the near route's order with orders after it
+        Last,     // its last order
+        Far,      // a far goal's order
+        InPlace,  // its ends in place ended the run (EndInPlace)
+        Other,    // the slot holds another goal
+        Awaits,   // a far arrival's order, waiting for the asked plan
+        Count
+    };
+    std::size_t rows = 0;
+    std::size_t wrong = 0;
+    for (std::uint8_t s = 0; s < static_cast<std::uint8_t>(Held::Count); ++s)
+    {
+        Held const state = static_cast<Held>(s);
+        for (QuestOrderEnd const end : ends)
+            for (bool const reached : {false, true})
+                for (Outcome const outcome : {Outcome::Finished, Outcome::TimedOut, Outcome::Danger})
+                {
+                    BotGoals goals = onRoute(state == Held::Last ? 1 : 3, state == Held::Far     ? far
+                                                                          : state == Held::Other ? grind
+                                                                                                 : near);
+                    goals.run.running = state != Held::InPlace;
+                    goals.route.awaits = state == Held::Awaits;
+                    QuestOrder const ended = *goals.route.running;
+                    EndRouteOrder(goals, ended, end, LOG0, 2000, BLOCK_MS, reached);
+                    bool const asks = StatusEndAsks(goals, outcome, true);
+                    bool const expected = !(state == Held::Left && goesOn(end, reached) && outcome != Outcome::Danger);
+                    wrong += asks != expected || goals.ownEnd.has_value() || goals.heldAsk.has_value() == asks;
+                    ++rows;
+                }
+    }
+    Check(rows == 6 * 9 * 2 * 3 && wrong == 0,
+          "held ask: an own end the route goes on from (done, arrived, replaced, its time at the place) asks no plan "
+          "while the near route holds an order after it; a failure, danger, the bags, no ender, the last order, a far "
+          "goal, an ended run, another goal and a goal awaiting its plan ask (mutant: Time held unreached)");
+    {
+        // A failure that is not the order's own end asks; an own end's ask is held and spent; the next status end
+        // reads no own end and asks; an end that leaves the bot busy asks and holds nothing; the spare guard is set
+        // only by an own end the route could go on from
+        BotGoals goals = onRoute(3, near);
+        QuestOrder const first = *goals.route.running;
+        FailRouteOrder(goals, first, Outcome::Stuck, nullptr, LOG0, 2000, BLOCK_MS);
+        bool const failAsks = StatusEndAsks(goals, Outcome::Stuck, true) && !goals.ownEndAsked;
+        NextOrder(goals, anyOpen, none);
+        QuestOrder const second = *goals.route.running;
+        EndRouteOrder(goals, second, QuestOrderEnd::Done, LOG0, 3000, BLOCK_MS);
+        bool const held = !StatusEndAsks(goals, Outcome::Finished, true) && goals.heldAsk == QuestOrderEnd::Done;
+        goals.heldAsk.reset();
+        bool const againAsks = StatusEndAsks(goals, Outcome::Finished, true) && !goals.heldAsk;
+        NextOrder(goals, anyOpen, none);
+        QuestOrder const third = *goals.route.running;
+        EndRouteOrder(goals, third, QuestOrderEnd::Done, LOG0, 4000, BLOCK_MS);
+        bool const busy = !StatusEndAsks(goals, Outcome::Finished, false) && !goals.heldAsk && !goals.ownEnd;
+        BotGoals last = onRoute(1, near);
+        QuestOrder const only = *last.route.running;
+        EndRouteOrder(last, only, QuestOrderEnd::Done, LOG0, 2000, BLOCK_MS);
+        bool const guard = StatusEndAsks(last, Outcome::Finished, true) && last.ownEndAsked;
+        Check(failAsks && held && againAsks && busy && guard,
+              "held ask: a failure asks, a done order's ask is held, the next end asks, a busy end holds nothing, the "
+              "last order's ask sets the spare guard (mutant: the own end kept past its status end)");
+    }
+
+    // The invariant search: over every sequence of order ends on routes of 1 to 3 orders (each own end, reached or
+    // not, and two failures), with the route's next order remembered or refused and a job answered or not before the
+    // next end, no idle step leaves the bot without an order and without a job out or due. Mutants: no ask at the idle
+    // step (OwesAsk), and with it every own end held whatever the route holds
+    struct Choice
+    {
+        bool own;
+        QuestOrderEnd end;
+        bool reached;
+        Outcome outcome;
+    };
+    std::vector<Choice> choices;
+    for (QuestOrderEnd const end : ends)
+        for (bool const reached : {false, true})
+            choices.push_back({true, end, reached, end == QuestOrderEnd::Time ? Outcome::TimedOut : Outcome::Finished});
+    choices.push_back({false, QuestOrderEnd::Done, false, Outcome::Stuck});
+    choices.push_back({false, QuestOrderEnd::Done, false, Outcome::Danger});
+    struct Model
+    {
+        bool owes;  // the idle step asks a held ask whose route gave no order
+        bool rule;  // the rule holds an ask only while the route holds orders
+    };
+    struct Found
+    {
+        std::size_t steps{0};
+        std::size_t bad{0};
+        std::size_t held{0};
+        std::size_t owed{0};
+    };
+    struct Node
+    {
+        BotGoals goals;
+        bool jobDue{false};
+    };
+    auto const search = [&](Model const& model)
+    {
+        Found found;
+        for (std::size_t count = 1; count <= orders.size(); ++count)
+        {
+            std::vector<Node> open;
+            open.push_back({onRoute(count, near), false});
+            while (!open.empty())
+            {
+                Node const node = std::move(open.back());
+                open.pop_back();
+                for (Choice const& choice : choices)
+                    for (std::uint8_t way = 0; way < 8; ++way)
+                    {
+                        bool const skip = way & 1;
+                        bool const refuse = way & 2;
+                        bool const answered = way & 4;
+                        if (answered && !node.jobDue)
+                            continue;
+                        Node next = node;
+                        next.jobDue = next.jobDue && !answered;
+                        BotGoals& goals = next.goals;
+                        QuestOrder const ended = *goals.route.running;
+                        if (choice.own)
+                            EndRouteOrder(goals, ended, choice.end, LOG0, 2000, BLOCK_MS, choice.reached);
+                        else
+                            FailRouteOrder(goals, ended, choice.outcome, nullptr, LOG0, 2000, BLOCK_MS);
+                        bool asks = StatusEndAsks(goals, choice.outcome, true);
+                        if (!model.rule && choice.own && OwnEndGoesOn(choice.end, choice.reached))
+                        {
+                            asks = false;
+                            goals.heldAsk = choice.end;
+                        }
+                        found.held += !asks;
+                        next.jobDue = next.jobDue || asks;
+                        // The idle step (PlannerService OnIdle): the route's next order, else the owed ask
+                        std::optional<QuestOrderEnd> const heldAsk = std::exchange(goals.heldAsk, std::nullopt);
+                        bool wentOn = false;
+                        if (goals.run.running && RunsRoute(goals.slot.Query()))
+                        {
+                            NodeMemory memory;
+                            if (skip && goals.plan && goals.route.next < goals.plan->route.orders.size())
+                                memory.shut = {goals.plan->route.orders[goals.route.next].node};
+                            if (NextOrder(goals, anyOpen, memory).step == RouteStep::Order)
+                            {
+                                wentOn = !refuse;
+                                if (refuse)
+                                    OrderNotStarted(goals);
+                            }
+                        }
+                        bool const owes = model.owes && OwesAsk(heldAsk.has_value(), next.jobDue);
+                        found.owed += owes;
+                        next.jobDue = next.jobDue || owes;
+                        ++found.steps;
+                        found.bad += !wentOn && !next.jobDue;
+                        if (wentOn)
+                            open.push_back(std::move(next));
+                    }
+            }
+        }
+        return found;
+    };
+    Found const real = search({true, true});
+    Found const noOwed = search({false, true});
+    Found const holdAll = search({false, false});
+    std::printf(
+        "info: PN24 held asks: %zu idle steps, %zu asks held, %zu asked at the idle step, %zu stranded; "
+        "mutants: no owed ask strands %zu, every own end held strands %zu\n",
+        real.steps, real.held, real.owed, real.bad, noOwed.bad, holdAll.bad);
+    Check(real.steps > 0 && real.bad == 0 && real.held > 0 && real.owed > 0,
+          "held ask: no sequence of order ends leaves the bot without an order and without a job out or due; asks "
+          "are held, and the idle step asks the ones whose route gave no order");
+    Check(noOwed.bad > 0, "held ask (mutant: no ask at the idle step) strands a bot whose next order is remembered");
+    Check(holdAll.bad > noOwed.bad,
+          "held ask (mutant: no owed ask, every own end held) strands more, at the last order too");
+}
+
 // Questing WQ18b: the rules the service walks a bot through its route with: the order at each start of the route's
 // executor (NextOrder), the executor's own end of an order (EndRouteOrder), the remembered node's row
 void RouteSwitch()
@@ -2288,6 +2499,7 @@ int main()
     SquareKeys();
     RouteRules();
     RouteSwitch();
+    HeldAsk();
     OrderToItsEnd();
     FarRoute();
     SeenEmpty();

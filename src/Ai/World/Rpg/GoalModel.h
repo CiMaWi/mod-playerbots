@@ -2867,6 +2867,19 @@ inline Replan ReplanDecision(ReplanInput const& in)
     replan.reason = replan.deferred ? "order_first" : "current_best";
     return replan;
 }
+
+// Planner PN24 (PN.32): the checkpoint no job was asked for: the held plan's variation draw, ReplanDecision's own
+// with the checkpoint as its only moment, so its conditions, seed and outcome are the fresh plan's. Only a variation
+// drawn is taken; any other verdict waits for the next plan
+inline std::optional<Replan> HeldVariation(ReplanInput in)
+{
+    in.delta = {};
+    in.delta.checkpoint = true;
+    Replan replan = ReplanDecision(in);
+    if (!replan.variationSeed)
+        return std::nullopt;
+    return replan;
+}
 }  // namespace Goals
 }  // namespace Planner
 

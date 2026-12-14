@@ -161,6 +161,7 @@ constexpr std::array<char const*, static_cast<std::size_t>(AskClass::Count)> ASK
                                                                                           "status_end", "stall"};
 std::array<std::atomic<uint64>, static_cast<std::size_t>(AskClass::Count)> asks{};
 std::atomic<uint64> asksSpare{0};
+std::atomic<uint64> asksHeld{0};  // planner PN24: status ends whose ask the route held (GoalApply::StatusEndAsks)
 
 // A count's PerfMonitor row (its calls are the count), for the nights
 void CountRow(char const* name)
@@ -1495,6 +1496,73 @@ bool Preemptible(NewRpgStatus status)
            status == RPG_REST || status == RPG_WANDER_NPC || status == RPG_WANDER_RANDOM || status == RPG_DO_FISH;
 }
 
+// What the plan's switch weighs (Goals::ReplanDecision): the current goal, the held plan, the moments, the bot's
+// weights, the order under way and the variation's draw
+Goals::ReplanInput ReplanInputOf(Player* bot, GoalApply::BotGoals const& goals, Goals::Delta const& moments)
+{
+    GoalApply::Active const& current = goals.slot.Query();
+    Goals::ReplanInput in;
+    in.current = {current.kind, current.target, current.valuePerMinute, false, false, current.targetType};
+    in.fresh = &goals.plan->ranked;
+    in.delta = moments;
+    // NQ8, NQ32: the plan's errand for a need at hand is the opportunity the replan picks up (a plan holds one errand)
+    for (Goals::Option const& option : goals.plan->ranked.options)
+        if (option.kind == Goals::GoalKind::Errand)
+        {
+            in.delta.needAtHand = Goals::NeedAtHand(option, bot->GetSpeed(MOVE_RUN));
+            break;
+        }
+    Snapshot traits;
+    traits.traits = BotTraitMgr::instance().Find(bot->GetGUID().GetCounter());
+    in.weights = Goals::FromTraits(traits);
+    // Questing-4 QU34: the order under way and the work its quests have left, from the bot's log and the shared index;
+    // a quest the bot does not hold, or an index still building, counts as all its work left
+    in.orderRuns = GoalApply::OrderUnderWay(goals);
+    if (in.orderRuns)
+        in.finishFirst = GoalApply::FinishesFirst(*goals.route.running, WorkLeftOf(bot));
+    // Questing-4 QU37c: the variation's draw
+    in.botKey = bot->GetGUID().GetCounter();
+    in.ordersDone = goals.ordersDone;
+    in.variationTaken = goals.variationTaken;
+    return in;
+}
+
+// A switch's chosen option starts (ConsiderSwitch, StartHeldVariation): a plan starts at most one new goal
+GoalApply::StartResult StartReplan(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals,
+                                   Goals::Replan const& replan, uint32 now, QuestTests const& tests)
+{
+    Goals::Ranked const& ranked = goals.plan->ranked;
+    std::size_t index = 0;
+    while (index < ranked.options.size() && !Goals::SameTarget(ranked.options[index], *replan.chosen))
+        ++index;
+    GoalApply::StartResult const result = StartOption(botAI, bot, goals, *replan.chosen, index, now, LogNow(bot), tests,
+                                                      SWITCH_WORD, replan.variationSeed);
+    GoalApply::NoteReplan(goals, replan, result == GoalApply::StartResult::Started);
+    if (result != GoalApply::StartResult::Started)
+    {
+        NoteNotStarted(bot, result, replan.chosen->kind);
+        return result;
+    }
+    goals.variationTaken = goals.variationTaken || replan.variationSeed.has_value();
+    goals.planUsed = true;
+    goalSwitches.fetch_add(1, std::memory_order_relaxed);
+    return result;
+}
+
+// Planner PN24 (PN.32): a checkpoint whose ask the route held reads the held plan: its variation draw (Goals::
+// HeldVariation), before the route's next order. True: the variation started. The moments stay for the next plan,
+// which draws the same at the same checkpoint
+bool StartHeldVariation(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, uint32 now,
+                        QuestTests const& tests)
+{
+    if (!goals.plan)
+        return false;
+    std::optional<Goals::Replan> const replan =
+        Goals::HeldVariation(ReplanInputOf(bot, goals, GoalApply::MomentsOf(goals)));
+    return replan && replan->chosen &&
+           StartReplan(botAI, bot, goals, *replan, now, tests) == GoalApply::StartResult::Started;
+}
+
 // A fresh plan (GoalApply::OnFreshPlan): for a planner goal ReplanDecision says stay, switch or pick up, and a switch
 // starts the chosen option at once; during a fallback status the plan's best option starts the same way. The start
 // ends the running status as interrupted; an option that cannot start ends nothing (counted). A sickness rest the
@@ -1549,31 +1617,7 @@ void ConsiderSwitch(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals,
         probe(-1, "keep", nullptr, -1);
         return;
     }
-    GoalApply::Active const& current = goals.slot.Query();
-    Goals::ReplanInput in;
-    in.current = {current.kind, current.target, current.valuePerMinute, false, false, current.targetType};
-    in.fresh = &goals.plan->ranked;
-    in.delta = moments;
-    // NQ8, NQ32: the plan's errand for a need at hand is the opportunity the replan picks up (a plan holds one errand)
-    for (Goals::Option const& option : goals.plan->ranked.options)
-        if (option.kind == Goals::GoalKind::Errand)
-        {
-            in.delta.needAtHand = Goals::NeedAtHand(option, bot->GetSpeed(MOVE_RUN));
-            break;
-        }
-    Snapshot traits;
-    traits.traits = BotTraitMgr::instance().Find(bot->GetGUID().GetCounter());
-    in.weights = Goals::FromTraits(traits);
-    // Questing-4 QU34: the order under way and the work its quests have left, from the bot's log and the shared index;
-    // a quest the bot does not hold, or an index still building, counts as all its work left
-    in.orderRuns = GoalApply::OrderUnderWay(goals);
-    if (in.orderRuns)
-        in.finishFirst = GoalApply::FinishesFirst(*goals.route.running, WorkLeftOf(bot));
-    // Questing-4 QU37c: the variation's draw
-    in.botKey = bot->GetGUID().GetCounter();
-    in.ordersDone = goals.ordersDone;
-    in.variationTaken = goals.variationTaken;
-    Goals::Replan const replan = Goals::ReplanDecision(in);
+    Goals::Replan const replan = Goals::ReplanDecision(ReplanInputOf(bot, goals, moments));
     LogStrength(bot, goals);
     SpendPlanMoments(botAI, goals);
     if (replan.verdict == Goals::ReplanVerdict::Stay || !replan.chosen)
@@ -1582,22 +1626,8 @@ void ConsiderSwitch(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals,
         probe(static_cast<int>(replan.verdict), replan.reason, replan.chosen ? &*replan.chosen : nullptr, -1);
         return;
     }
-    Goals::Ranked const& ranked = goals.plan->ranked;
-    std::size_t index = 0;
-    while (index < ranked.options.size() && !Goals::SameTarget(ranked.options[index], *replan.chosen))
-        ++index;
-    GoalApply::StartResult const result = StartOption(botAI, bot, goals, *replan.chosen, index, now, LogNow(bot), tests,
-                                                      SWITCH_WORD, replan.variationSeed);
+    GoalApply::StartResult const result = StartReplan(botAI, bot, goals, replan, now, tests);
     probe(static_cast<int>(replan.verdict), replan.reason, &*replan.chosen, static_cast<int>(result));
-    GoalApply::NoteReplan(goals, replan, result == GoalApply::StartResult::Started);
-    if (result != GoalApply::StartResult::Started)
-    {
-        NoteNotStarted(bot, result, replan.chosen->kind);
-        return;
-    }
-    goals.variationTaken = goals.variationTaken || replan.variationSeed.has_value();
-    goals.planUsed = true;  // a plan starts at most one new goal
-    goalSwitches.fetch_add(1, std::memory_order_relaxed);
 }
 
 // A checked answer of the job the bot waited for: kept as its plan (in scope only)
@@ -2949,8 +2979,16 @@ TravelCost JobTravel(RouteCostInputs const& inputs, TravelRoute::Snapshot const&
 void OnStatusEnd(PlayerbotAI* botAI, StatusEnd::Outcome outcome, bool toIdle, char const* note)
 {
     Planner::BotState& state = botAI->planner;
-    if (toIdle)
-        state.AskPlan(ASK_STATUS_END);  // a goal ended
+    // Planner PN24 (PN.32): a goal ended; an order's own end while the route holds orders asks none
+    // (GoalApply::AsksAtStatusEnd), and the idle step asks it if the route gives no order (OwesAsk)
+    bool const asks = state.goals ? GoalApply::StatusEndAsks(*state.goals, outcome, toIdle) : toIdle;
+    if (asks)
+        state.AskPlan(ASK_STATUS_END);
+    else if (toIdle)
+    {
+        asksHeld.fetch_add(1, std::memory_order_relaxed);
+        CountRow("planner status end held");
+    }
     if (state.goals)
     {
         GoalApply::NoteStatusEnd(*state.goals, outcome, toIdle, note);
@@ -3569,6 +3607,9 @@ IdleStep OnIdle(PlayerbotAI* botAI, Player* bot, std::function<bool(uint32)> con
     // A plan the bridge paused: the bot stands idle until resumed (GoalApply::StillPaused)
     if (GoalApply::StillPaused(goals, now))
         return {false, true, nullptr};
+    // Planner PN24: the own end whose ask the status end held (GoalApply::StatusEndAsks), spent at this step: the route
+    // goes on, or the ask is made below (OwesAsk)
+    std::optional<QuestOrderEnd> const heldAsk = std::exchange(goals.heldAsk, std::nullopt);
 
     // The current goal goes on: the route's next order (questing WQ18b: StartRoute
     // gives the order again when its executor did not end it), or the goal an interlude interrupted. A goal whose
@@ -3578,16 +3619,24 @@ IdleStep OnIdle(PlayerbotAI* botAI, Player* bot, std::function<bool(uint32)> con
     if (goals.slot.Query().Is())
     {
         GoalApply::Active const current = goals.slot.Query();
-        bool const goesOn =
-            goals.run.running && GoalApply::RunsRoute(current) && StartRoute(botAI, bot, goals, current.target);
+        bool const routeRuns = goals.run.running && GoalApply::RunsRoute(current);
+        // Planner PN24 (PN.32): the checkpoint of a held ask reads the held plan: its variation, before the next order.
+        // A job out or due draws it from the fresh plan instead (ConsiderSwitch)
+        if (routeRuns && heldAsk == QuestOrderEnd::Done && !state.pending && !state.snapshotDue &&
+            StartHeldVariation(botAI, bot, goals, now, tests))
+        {
+            Publish(bot, goals);
+            return {true, false, nullptr};
+        }
+        bool const goesOn = routeRuns && StartRoute(botAI, bot, goals, current.target);
         if (goesOn)
         {
-            // The bot holds its next order, and the status's end alone asked for a plan: counted, for the question
-            // whether such an end needs one (once a job)
+            // The bot holds its next order, and an order's own end the route went on from alone asked for a plan
+            // (PN24: the guard of AsksAtStatusEnd; a failure end asks, and is not counted): once a job
             AskClass const asked = state.pending       ? state.jobClass
                                    : state.snapshotDue ? AskClassOf(!state.lastSnapshotMs, state.dueWhy)
                                                        : AskClass::Count;
-            if (asked == AskClass::StatusEnd && !std::exchange(state.spareNoted, true))
+            if (asked == AskClass::StatusEnd && goals.ownEndAsked && !std::exchange(state.spareNoted, true))
             {
                 asksSpare.fetch_add(1, std::memory_order_relaxed);
                 CountRow("planner ask spare");
@@ -3637,6 +3686,10 @@ IdleStep OnIdle(PlayerbotAI* botAI, Player* bot, std::function<bool(uint32)> con
     // A goal's or a pause's end above shows now: a bot that waits below publishes nothing until its job's answer
     if (GoalApply::ViewStale(goals))
         Publish(bot, goals);
+    // Planner PN24: a held ask whose route gave no order (a remembered or refused order, none on the map, the goal
+    // ended) is asked now, unless a job is out or due: no bot stays without an order and without a plan coming
+    if (GoalApply::OwesAsk(heldAsk.has_value(), state.pending || state.snapshotDue))
+        state.AskPlan(ASK_STATUS_END);
 
     GoalApply::IdleInput in;
     in.ready = GoalsDataReady();
@@ -3886,10 +3939,10 @@ std::vector<std::string> PlannerStatus()
     auto const asked = [](AskClass c) { return asks[static_cast<std::size_t>(c)].load(std::memory_order_relaxed); };
     lines.push_back(
         Acore::StringFormat("PLANNER asks: jobs asked for by first {}, situation {}, status end {} ({} while the "
-                            "goal went on), other {}, stall {}; {} jobs over 1 s",
+                            "goal went on; {} held for the route's next order), other {}, stall {}; {} jobs over 1 s",
                             asked(AskClass::First), asked(AskClass::Situation), asked(AskClass::StatusEnd),
-                            asksSpare.load(std::memory_order_relaxed), asked(AskClass::Other), asked(AskClass::Stall),
-                            slowJobs.load(std::memory_order_relaxed)));
+                            asksSpare.load(std::memory_order_relaxed), asksHeld.load(std::memory_order_relaxed),
+                            asked(AskClass::Other), asked(AskClass::Stall), slowJobs.load(std::memory_order_relaxed)));
     std::size_t plannerBots = 0;
     {
         std::lock_guard<std::mutex> lock(viewsMutex);

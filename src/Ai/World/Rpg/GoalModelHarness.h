@@ -3970,6 +3970,29 @@ inline void Variation(std::vector<Check>& checks)
         said(taken) + ", " + said(twice) + ", " + said(atOrderEnd) + ", " + said(atStall) + ", " + said(onTrip) + ", " +
             said(need) + ", " + said(without));
 
+    // Planner PN24 (PN.32): a checkpoint no job was asked for draws from the held plan as the fresh plan would,
+    // whatever moments it holds; only the variation is taken (a need waits for the next plan), and not twice
+    in.fresh = &sure;
+    in.delta = {};
+    in.delta.stall = true;
+    std::optional<Replan> const held = HeldVariation(in);
+    in.fresh = &needFirst;
+    std::optional<Replan> const heldNeed = HeldVariation(in);
+    in.fresh = &noTrip;
+    std::optional<Replan> const heldNone = HeldVariation(in);
+    in.fresh = &sure;
+    in.variationTaken = true;
+    std::optional<Replan> const heldTwice = HeldVariation(in);
+    in.variationTaken = false;
+    in.delta = {};
+    in.delta.checkpoint = true;
+    Add(checks,
+        "variation: the held plan's draw at a checkpoint without a job is the fresh plan's (same seed, same trip); "
+        "nothing below a need, without the trip, or a second time (mutant: the draw without the checkpoint)",
+        held && held->reason == VARIATION_REASON && held->chosen && held->chosen->target == 81 &&
+            held->variationSeed == taken.variationSeed && !heldNeed && !heldNone && !heldTwice,
+        held ? said(*held) : std::string("none"));
+
     // The same seed gives the same draw, and the goal row's ref replays it
     in.fresh = &sure;
     sure.variationChance = 0.5f;
