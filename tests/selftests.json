@@ -331,6 +331,13 @@
             "success": "dungeon-catalog: \\d+ passed, 0 failed"
         },
         {
+            "file": "dungeon-run-selftest.cpp",
+            "includes": [
+                "src/Bot"
+            ],
+            "success": "dungeon-run: \\d+ passed, 0 failed"
+        },
+        {
             "file": "dungeon-wish-selftest.cpp",
             "includes": [
                 "src/Ai/World/Rpg",

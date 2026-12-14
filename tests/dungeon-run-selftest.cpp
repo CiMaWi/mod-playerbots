@@ -1,0 +1,1026 @@
+/*
+ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
+ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
+ * or (at your option) any later version.
+ */
+
+// Offline selftest of the dungeon run's lifecycle rules (src/Bot/DungeonRunRules.h, dungeons WD9b). The invariants of
+// plan section 3.8.3 are written first, apart from the rules they check (their own settled and resume predicates);
+// table cases and a search over generated events (starts, ends, gones, prepares, cancels, passes with random facts,
+// time jumps, restarts with restore passes; the seed is printed, argv[1] replays it) then look for a counterexample:
+// 1. every run present at prepare is saved by the deadline (settled, unsettled or leaving); none stays preparing;
+// 2. a run is saved settled only if it is settled at the save; a settled run pulled into a fight goes back to
+//    preparing;
+// 3. a run is saved at most once per stop;
+// 4. prepare twice keeps the first deadline; cancel returns every run to running, deletes the rows and lifts the
+//    holds; nothing ends;
+// 5. no run starts while preparing or saved;
+// 6. a stuck run does not hold the others: each settles on its own; the save waits for all settled or the deadline;
+// 7. never resumed with a roster, map, instance, kill mask or version that differs from the row, or with a member
+//    dead or outside;
+// 8. a restore twice does nothing: the row goes at the verdict, and no_record is judged only in the first pass;
+// 9. the restore grants and completes nothing: its only acts are the driver's start with carried progress and the
+//    walk out;
+// 10. no state without an exit: preparing ends at the deadline, saved at the shutdown or cancel, restoring at the
+//     restore wait.
+
+#include <algorithm>
+#include <array>
+#include <cstdint>
+#include <cstdlib>
+#include <iostream>
+#include <map>
+#include <set>
+#include <sstream>
+#include <string>
+#include <vector>
+
+#include "DungeonRunRules.h"
+
+using namespace DungeonRunRules;
+using GroupPurposeRules::RUN_STEP;
+using PurposeEnd = GroupPurposeRules::EndReason;
+
+namespace
+{
+int passed = 0;
+int failed = 0;
+
+void Check(bool ok, std::string const& what)
+{
+    if (ok)
+        ++passed;
+    else
+    {
+        ++failed;
+        std::cout << "FAIL: " << what << "\n";
+    }
+}
+
+constexpr std::uint64_t SEED = 0x9b0d1e5c2a7f4433ULL;
+constexpr uint32_t WAIT = 300;
+
+struct Invariant
+{
+    char const* name = "";
+    int held = 0;
+    int broken = 0;
+    std::string first = "";
+};
+
+std::array<Invariant, 10> invariants = {{{"every run present at prepare is saved by the deadline"},
+                                         {"saved settled only if settled at the save; a fight unsettles"},
+                                         {"a run is saved at most once per stop"},
+                                         {"prepare twice keeps the deadline; cancel restores running, rows, holds"},
+                                         {"no run starts while preparing or saved"},
+                                         {"a stuck run does not hold the others"},
+                                         {"never resumed with a difference from the row"},
+                                         {"a restore twice does nothing"},
+                                         {"the restore grants and completes nothing"},
+                                         {"no state without an exit"}}};
+
+std::string context;
+
+void Hold(size_t number, bool ok, std::string const& what)
+{
+    Invariant& entry = invariants[number - 1];
+    if (ok)
+    {
+        ++entry.held;
+        return;
+    }
+    if (!entry.broken++)
+        entry.first = context + ": " + what;
+}
+
+// The oracles: the plan's predicates, written apart from the header
+std::string OracleUnsettled(RunFacts const& facts, uint32_t map, uint32_t instance)
+{
+    bool offline = facts.members.empty();
+    bool dead = false;
+    bool outside = false;
+    bool transfer = false;
+    bool fight = false;
+    for (MemberFacts const& member : facts.members)
+    {
+        offline |= !member.online;
+        dead |= !member.alive;
+        outside |= member.map != map || member.instance != instance;
+        transfer |= member.transfer;
+        fight |= member.combat;
+    }
+    if (offline)
+        return "offline";
+    if (dead)
+        return "dead";
+    if (outside)
+        return "outside";
+    if (transfer)
+        return "transfer";
+    if (fight)
+        return "fight";
+    if (facts.rollOpen)
+        return "roll";
+    if (facts.sequence || !facts.boundaryHolds)
+        return "sequence";
+    return "";
+}
+
+bool OracleResumable(Record const& record, RestoreFacts const& facts)
+{
+    if (record.kind != SaveKind::Settled || !facts.instanceAlive || !facts.driver || facts.version != record.version ||
+        facts.killMask != record.killMask)
+        return false;
+    for (uint32_t const guid : record.members)
+    {
+        bool fine = false;
+        for (RestoreMember const& member : facts.members)
+            if (member.guid == guid)
+                fine = member.online && member.alive && member.map == record.map && member.instance == record.instance;
+        if (!fine)
+            return false;
+    }
+    std::set<uint32_t> const a(record.members.begin(), record.members.end());
+    std::set<uint32_t> const b(facts.roster.begin(), facts.roster.end());
+    return a == b;
+}
+
+uint32_t MapOf(uint32_t asker) { return 30 + asker; }
+uint32_t InstanceOf(uint32_t asker) { return 1000 + asker; }
+
+std::vector<uint32_t> GuidsOf(uint32_t asker, uint32_t count)
+{
+    std::vector<uint32_t> guids;
+    for (uint32_t i = 1; i <= count; ++i)
+        guids.push_back(asker * 10 + i);
+    return guids;
+}
+
+RunFacts Calm(uint32_t asker, uint32_t count = 5)
+{
+    RunFacts facts;
+    for (uint32_t const guid : GuidsOf(asker, count))
+        facts.members.push_back({guid, true, true, MapOf(asker), InstanceOf(asker), false, false});
+    return facts;
+}
+
+Record Row(uint32_t asker, SaveKind kind = SaveKind::Settled, uint32_t count = 5)
+{
+    Record record;
+    record.asker = asker;
+    record.kind = kind;
+    record.reason = kind == SaveKind::Unsettled ? "fight" : kind == SaveKind::Leaving ? "done" : "";
+    record.map = MapOf(asker);
+    record.instance = InstanceOf(asker);
+    record.killMask = 0x5;
+    record.members = GuidsOf(asker, count);
+    record.version = 1;
+    record.progress = "p" + std::to_string(asker);
+    return record;
+}
+
+RestoreFacts Matching(Record const& record)
+{
+    RestoreFacts facts;
+    for (uint32_t const guid : record.members)
+        facts.members.push_back({guid, true, true, record.map, record.instance});
+    facts.instanceAlive = true;
+    facts.roster = record.members;
+    facts.killMask = record.killMask;
+    facts.driver = true;
+    facts.version = record.version;
+    return facts;
+}
+
+// A pass over a facts table (a run missing from it reads calm); restore facts from a table, else matching
+PassResult Pass(Book& book, uint32_t now, std::map<uint32_t, RunFacts> const& runFacts = {},
+                std::map<uint32_t, RestoreFacts> const& restoreFacts = {}, uint32_t wait = WAIT)
+{
+    return book.Pass(
+        now,
+        [&runFacts](uint32_t asker)
+        {
+            auto const it = runFacts.find(asker);
+            return it == runFacts.end() ? Calm(asker) : it->second;
+        },
+        [&restoreFacts](uint32_t asker, Record const& record)
+        {
+            auto const it = restoreFacts.find(asker);
+            return it == restoreFacts.end() ? Matching(record) : it->second;
+        },
+        wait);
+}
+
+State StateOf(Book const& book, uint32_t asker)
+{
+    Book::Run const* run = book.Find(asker);
+    return run ? run->state : State::Running;
+}
+
+bool Has(std::vector<uint32_t> const& list, uint32_t value)
+{
+    return std::find(list.begin(), list.end(), value) != list.end();
+}
+
+Record const* Written(PassResult const& result, uint32_t asker)
+{
+    for (Record const& record : result.write)
+        if (record.asker == asker)
+            return &record;
+    return nullptr;
+}
+
+// Invariant cases, one each, written before the code
+void InvariantCases()
+{
+    context = "table";
+    {
+        Book book;
+        book.Start(1, MapOf(1), InstanceOf(1));
+        book.Start(2, MapOf(2), InstanceOf(2));
+        book.Start(3, MapOf(3), InstanceOf(3));
+        book.End(3, PurposeEnd::Done);
+        book.Prepare(100, 10);
+        std::map<uint32_t, RunFacts> facts = {{2, Calm(2)}};
+        facts[2].members[0].combat = true;
+        PassResult early = Pass(book, 105, facts);
+        Check(!early.saved, "1: no save before the deadline while one is unsettled");
+        PassResult late = Pass(book, 110, facts);
+        Record const* one = Written(late, 1);
+        Record const* two = Written(late, 2);
+        Record const* three = Written(late, 3);
+        Check(late.saved && one && two && three, "1: every run saved at the deadline");
+        Check(one && one->kind == SaveKind::Settled && one->reason.empty(), "1: a settled run saved settled");
+        Check(two && two->kind == SaveKind::Unsettled && two->reason == "fight", "1: a fighting run saved unsettled");
+        Check(three && three->kind == SaveKind::Leaving && three->reason == "done", "1: a leaving run saved leaving");
+        Check(StateOf(book, 1) == State::Saved && StateOf(book, 2) == State::Saved, "1: none stays preparing");
+        Check(one && one->members == GuidsOf(1, 5) && one->map == MapOf(1) && one->instance == InstanceOf(1),
+              "1: the record carries members, map and instance");
+    }
+    {
+        Book book;
+        book.Start(1, MapOf(1), InstanceOf(1));
+        book.Start(2, MapOf(2), InstanceOf(2));
+        book.Prepare(0, 20);
+        std::map<uint32_t, RunFacts> facts = {{2, Calm(2)}};
+        facts[2].members[1].map = 1;
+        Pass(book, 1, facts);
+        Check(StateOf(book, 1) == State::Settled, "2: a calm run settles");
+        facts[1] = Calm(1);
+        facts[1].members[4].combat = true;
+        Pass(book, 2, facts);
+        Check(StateOf(book, 1) == State::Preparing, "2: a settled run pulled into a fight goes back to preparing");
+        facts.erase(2);
+        PassResult saved = Pass(book, 3, facts);
+        Check(!saved.saved, "2: no save while the fought run is unsettled");
+        PassResult atDeadline = Pass(book, 20, facts);
+        Record const* one = Written(atDeadline, 1);
+        Check(one && one->kind == SaveKind::Unsettled && one->reason == "fight", "2: saved unsettled, not settled");
+    }
+    {
+        Book book;
+        book.Start(1, MapOf(1), InstanceOf(1));
+        book.Prepare(0, 30);
+        PassResult first = Pass(book, 1);
+        PassResult second = Pass(book, 2);
+        book.Prepare(3, 30);
+        PassResult third = Pass(book, 4);
+        Check(first.saved && first.write.size() == 1, "3: saved once");
+        Check(!second.saved && second.write.empty() && third.write.empty(), "3: never a second time in the stop");
+    }
+    {
+        Book book;
+        book.Start(1, MapOf(1), InstanceOf(1));
+        book.Start(2, MapOf(2), InstanceOf(2));
+        PrepareResult first = book.Prepare(100, 60);
+        PrepareResult again = book.Prepare(130, 600);
+        Check(first.first && !again.first && again.deadline == 160 && book.Deadline() == 160,
+              "4: prepare twice keeps the first deadline");
+        Check(first.held.size() == 2 && again.held.empty(), "4: the holds are given once");
+        Pass(book, 131);
+        ReleaseResult cancel = book.Cancel();
+        Check(cancel.deleteRows.size() == 2 && Has(cancel.deleteRows, 1) && Has(cancel.deleteRows, 2),
+              "4: cancel deletes the written rows");
+        Check(cancel.released.size() == 2 && book.MayStartRuns(), "4: cancel lifts the holds");
+        Check(StateOf(book, 1) == State::Running && StateOf(book, 2) == State::Running && book.Runs().size() == 2,
+              "4: every run back to running, nothing ends");
+    }
+    {
+        Book book;
+        book.Prepare(0, 5);
+        Check(!book.Start(1, MapOf(1), InstanceOf(1)) && !book.MayStartRuns(), "5: no start while preparing");
+        Pass(book, 0);
+        Check(book.CurrentPhase() == Phase::Saved && !book.Start(1, MapOf(1), InstanceOf(1)),
+              "5: no start while saved");
+        book.Cancel();
+        Check(book.Start(1, MapOf(1), InstanceOf(1)), "5: a start after the cancel");
+        Book restore;
+        restore.Startup(0, {Row(2)}, {{2, RUN_STEP}});
+        restore.Prepare(0, 10);
+        PassResult held = Pass(restore, 1);
+        Check(held.acts.empty() && StateOf(restore, 2) == State::Restoring, "5: no resume while preparing");
+        restore.Cancel();
+        PassResult resumed = Pass(restore, 2);
+        Check(resumed.acts.size() == 1 && resumed.acts[0].act == Act::Resume, "5: the resume after the cancel");
+    }
+    {
+        Book book;
+        for (uint32_t asker = 1; asker <= 4; ++asker)
+            book.Start(asker, MapOf(asker), InstanceOf(asker));
+        book.Prepare(0, 50);
+        std::map<uint32_t, RunFacts> facts = {{4, Calm(4)}};
+        facts[4].sequence = true;
+        for (uint32_t now = 1; now < 50; ++now)
+            Check(!Pass(book, now, facts).saved, "6: the save waits for the stuck run");
+        Check(StateOf(book, 1) == State::Settled && StateOf(book, 2) == State::Settled &&
+                  StateOf(book, 3) == State::Settled && StateOf(book, 4) == State::Preparing,
+              "6: each settles on its own");
+        PassResult saved = Pass(book, 50, facts);
+        Check(saved.saved && saved.write.size() == 4 && Written(saved, 4)->reason == "sequence",
+              "6: the deadline saves all");
+    }
+    {
+        Record const row = Row(1);
+        std::vector<std::pair<std::string, RestoreFacts>> differences;
+        RestoreFacts f = Matching(row);
+        f.roster.push_back(99);
+        differences.push_back({"roster", f});
+        f = Matching(row);
+        f.members[2].map = 7;
+        differences.push_back({"map", f});
+        f = Matching(row);
+        f.members[2].instance = 7;
+        differences.push_back({"instance", f});
+        f = Matching(row);
+        f.killMask = 0x7;
+        differences.push_back({"kill mask", f});
+        f = Matching(row);
+        f.version = 2;
+        differences.push_back({"version", f});
+        f = Matching(row);
+        f.driver = false;
+        differences.push_back({"no driver", f});
+        f = Matching(row);
+        f.members[0].alive = false;
+        differences.push_back({"dead", f});
+        f = Matching(row);
+        f.instanceAlive = false;
+        differences.push_back({"instance gone", f});
+        for (auto const& [what, facts] : differences)
+            for (uint32_t waited : {0u, WAIT - 1, WAIT, WAIT + 50})
+                Check(Judge(row, facts, waited, WAIT).verdict != Verdict::Resume, "7: never resumed with " + what);
+        Check(Judge(row, Matching(row), 0, WAIT).verdict == Verdict::Resume, "7: resumed when all match");
+        RestoreFacts reordered = Matching(row);
+        std::reverse(reordered.roster.begin(), reordered.roster.end());
+        Check(Judge(row, reordered, 0, WAIT).verdict == Verdict::Resume, "7: the roster is a set");
+    }
+    {
+        Book book;
+        StartupResult first = book.Startup(0, {Row(1), Row(2)}, {{1, RUN_STEP}, {2, RUN_STEP}, {3, RUN_STEP}});
+        StartupResult second = book.Startup(5, {Row(1), Row(2)}, {{1, RUN_STEP}, {2, RUN_STEP}, {3, RUN_STEP}});
+        Check(first.acts.size() == 1 && first.acts[0].reason == EndReason::NoRecord, "8: no_record in the first pass");
+        Check(second.acts.empty() && second.login.empty() && second.dropRows.empty(),
+              "8: a second startup does nothing");
+        std::map<uint32_t, RestoreFacts> facts = {{2, Matching(Row(2))}};
+        facts[2].killMask = 0;
+        PassResult verdicts = Pass(book, WAIT, {}, facts);
+        PassResult again = Pass(book, WAIT + 1, {}, facts);
+        Check(verdicts.acts.size() == 2 && again.acts.empty(), "8: a verdict once, then nothing");
+        Check(!book.Find(2) && book.Find(1) && StateOf(book, 1) == State::Running, "8: the row goes at the verdict");
+    }
+    {
+        Book book;
+        Record leaving = Row(3, SaveKind::Leaving);
+        leaving.reason = "failed";
+        StartupResult start =
+            book.Startup(0, {Row(1), Row(2, SaveKind::Unsettled), leaving}, {{1, 3}, {2, 3}, {3, 3}, {4, 3}});
+        PassResult result = Pass(book, 1);
+        std::vector<RestoreAct> acts = start.acts;
+        acts.insert(acts.end(), result.acts.begin(), result.acts.end());
+        Check(acts.size() == 4, "9: four verdicts");
+        for (RestoreAct const& act : acts)
+        {
+            Check(act.act == Act::Resume || act.act == Act::WalkOut, "9: only resume and walk out");
+            if (act.act == Act::Resume)
+                Check(act.asker == 1 && act.record.progress == "p1", "9: the resume carries the stored progress");
+            if (act.asker == 3)
+                Check(act.act == Act::WalkOut && act.reason == EndReason::None && act.storedEnd == PurposeEnd::Failed,
+                      "9: a leaving row walks out with its stored end");
+        }
+    }
+    {
+        Book book;
+        book.Start(1, MapOf(1), InstanceOf(1));
+        book.Prepare(10, 3);
+        std::map<uint32_t, RunFacts> facts = {{1, Calm(1)}};
+        facts[1].members[0].online = false;
+        Pass(book, 12, facts);
+        Check(book.CurrentPhase() == Phase::Preparing, "10: preparing before the deadline");
+        Pass(book, 13, facts);
+        Check(book.CurrentPhase() == Phase::Saved, "10: preparing ends at the deadline");
+        PassResult kept = Pass(book, 16, facts);
+        Check(book.CurrentPhase() == Phase::Saved && kept.release.deleteRows.empty(), "10: saved within the seconds");
+        PassResult expired = Pass(book, 17, facts);
+        Check(book.CurrentPhase() == Phase::None && Has(expired.release.deleteRows, 1) &&
+                  StateOf(book, 1) == State::Running,
+              "10: saved ends without a shutdown, rows deleted");
+        Book restore;
+        restore.Startup(0, {Row(2)}, {{2, RUN_STEP}});
+        std::map<uint32_t, RestoreFacts> missing = {{2, Matching(Row(2))}};
+        missing[2].members.pop_back();
+        Check(Pass(restore, WAIT - 1, {}, missing).acts.empty(), "10: restoring waits");
+        PassResult ended = Pass(restore, WAIT, {}, missing);
+        Check(ended.acts.size() == 1 && ended.acts[0].reason == EndReason::MemberMissing && !restore.Find(2),
+              "10: restoring ends at the restore wait");
+    }
+}
+
+// The Do text's inputs at any moment
+void TableCases()
+{
+    context = "table";
+    {
+        // prepare in each of the six states
+        Book book;
+        book.Startup(0, {Row(6)}, {{6, RUN_STEP}});
+        std::map<uint32_t, RestoreFacts> missing = {{6, Matching(Row(6))}};
+        missing[6].members[0].online = false;
+        for (uint32_t asker = 1; asker <= 3; ++asker)
+            book.Start(asker, MapOf(asker), InstanceOf(asker));
+        book.End(3, PurposeEnd::Done);
+        PrepareResult prepared = book.Prepare(10, 100);
+        Check(StateOf(book, 1) == State::Preparing && prepared.held.size() == 2, "prepare: running to preparing");
+        Check(StateOf(book, 3) == State::Leaving && StateOf(book, 6) == State::Restoring,
+              "prepare: leaving and restoring stay");
+        std::map<uint32_t, RunFacts> facts = {{2, Calm(2)}};
+        facts[2].rollOpen = true;
+        Pass(book, 11, facts, missing);
+        book.Prepare(12, 1);
+        Check(StateOf(book, 1) == State::Settled && StateOf(book, 2) == State::Preparing && book.Deadline() == 110,
+              "prepare: settled and preparing stay, the deadline too");
+        PassResult saved = Pass(book, 110, facts, missing);
+        Check(saved.saved && saved.write.size() == 3 && !Written(saved, 6), "prepare: a restoring run is not saved");
+        book.Prepare(111, 0);
+        Check(StateOf(book, 1) == State::Saved && book.CurrentPhase() == Phase::Saved, "prepare: saved stays");
+        ReleaseResult cancel = book.Cancel();
+        Check(!Has(cancel.deleteRows, 6) && StateOf(book, 6) == State::Restoring && StateOf(book, 3) == State::Leaving,
+              "cancel: the restoring row stays, the leaving run stays leaving");
+        Check(book.Cancel().deleteRows.empty() && book.Cancel().released.empty(), "cancel twice: nothing more");
+        Check(StateOf(book, 1) == State::Running && StateOf(book, 2) == State::Running, "cancel: back to running");
+    }
+    {
+        // a deadline of 0
+        Book book;
+        book.Start(1, MapOf(1), InstanceOf(1));
+        book.Start(2, MapOf(2), InstanceOf(2));
+        book.Prepare(50, 0);
+        std::map<uint32_t, RunFacts> facts = {{2, Calm(2)}};
+        facts[2].members[0].transfer = true;
+        PassResult result = Pass(book, 50, facts);
+        Check(result.saved && Written(result, 1)->kind == SaveKind::Settled && Written(result, 2)->reason == "transfer",
+              "deadline 0: saved on the first pass, the unsettled one unsettled");
+        Check(Pass(book, 50, facts).release.released.empty(), "deadline 0: saved within the same second");
+        Check(Pass(book, 51, facts).release.released.size() == 2, "deadline 0: expires the next second");
+    }
+    {
+        // no runs: saved at once
+        Book book;
+        book.Prepare(0, 300);
+        Check(Pass(book, 0).saved && book.PhaseText(0) == "saved", "no runs: saved on the first pass");
+        Book other;
+        other.Start(1, MapOf(1), InstanceOf(1));
+        other.Prepare(0, 300);
+        std::map<uint32_t, RunFacts> facts = {{1, Calm(1)}};
+        facts[1].members[0].alive = false;
+        Pass(other, 10, facts);
+        Check(other.PhaseText(10) == "preparing 290 s" && Book().PhaseText(0) == "none", "the console's phase text");
+    }
+    {
+        // the run ends during the preparation, or its purpose ends
+        Book book;
+        for (uint32_t asker = 1; asker <= 3; ++asker)
+            book.Start(asker, MapOf(asker), InstanceOf(asker));
+        book.Prepare(0, 30);
+        std::map<uint32_t, RunFacts> facts = {{1, Calm(1)}, {3, Calm(3)}};
+        facts[1].members[0].combat = true;
+        facts[3].members[0].combat = true;
+        Pass(book, 1, facts);
+        Check(book.End(1, PurposeEnd::Failed) && StateOf(book, 1) == State::Leaving, "a run end: to leaving");
+        Check(!book.Gone(3) && !book.Find(3), "a purpose end: the run goes, no row");
+        PassResult early = Pass(book, 2, facts);
+        Check(!early.saved, "a leaving run holds the save");
+        Check(!book.Gone(1), "all out: gone, nothing saved");
+        PassResult saved = Pass(book, 3, facts);
+        Check(saved.saved && saved.write.size() == 1 && Written(saved, 2), "the save after the leaving run went");
+        Check(!book.End(2, PurposeEnd::Done) || StateOf(book, 2) == State::Saved, "a run end after the save: saved");
+        Check(book.Gone(2), "a purpose end after the save: its row goes");
+        Book late;
+        late.Start(1, MapOf(1), InstanceOf(1));
+        late.Prepare(0, 5);
+        Pass(late, 0);
+        late.End(1, PurposeEnd::Done);
+        Check(StateOf(late, 1) == State::Saved, "an end after the save keeps the record");
+        late.Cancel();
+        Check(StateOf(late, 1) == State::Leaving, "a cancel after that end: leaving");
+    }
+    {
+        // each unsettled reason once, each before the next
+        RunFacts all = Calm(1);
+        all.members[0].online = false;
+        all.members[1].alive = false;
+        all.members[2].map = 9;
+        all.members[3].transfer = true;
+        all.members[4].combat = true;
+        all.rollOpen = true;
+        all.sequence = true;
+        std::array<std::string_view, 7> const order = {"offline", "dead", "outside", "transfer",
+                                                       "fight",   "roll", "sequence"};
+        for (std::string_view const word : order)
+        {
+            Unsettled const reason = FirstUnsettled(all, MapOf(1), InstanceOf(1));
+            Check(UnsettledWord(reason) == word, std::string("unsettled order: ") + std::string(word));
+            if (word == "offline")
+                all.members[0].online = true;
+            else if (word == "dead")
+                all.members[1].alive = true;
+            else if (word == "outside")
+                all.members[2].map = MapOf(1);
+            else if (word == "transfer")
+                all.members[3].transfer = false;
+            else if (word == "fight")
+                all.members[4].combat = false;
+            else if (word == "roll")
+                all.rollOpen = false;
+            else
+                all.sequence = false;
+        }
+        Check(FirstUnsettled(all, MapOf(1), InstanceOf(1)) == Unsettled::None, "unsettled order: settled at last");
+        all.boundaryHolds = false;
+        Check(FirstUnsettled(all, MapOf(1), InstanceOf(1)) == Unsettled::Sequence, "a failed boundary is sequence");
+        RunFacts other = Calm(1);
+        other.members[3].instance = 4;
+        Check(FirstUnsettled(other, MapOf(1), InstanceOf(1)) == Unsettled::Outside, "another instance is outside");
+        Check(FirstUnsettled(RunFacts(), 1, 1) == Unsettled::Offline, "no members: offline");
+        RunFacts acrossMembers = Calm(1);
+        acrossMembers.members[0].alive = false;
+        acrossMembers.members[4].online = false;
+        Check(FirstUnsettled(acrossMembers, MapOf(1), InstanceOf(1)) == Unsettled::Offline,
+              "any offline member before any dead one");
+    }
+    {
+        // each restore reason once, each before the next
+        Record const row = Row(1);
+        RestoreFacts f = Matching(row);
+        f.members.pop_back();
+        f.members[0].alive = false;
+        f.instanceAlive = false;
+        f.members[1].map = 2;
+        f.members[2].instance = 2;
+        f.roster.pop_back();
+        f.killMask = 0;
+        f.version = 9;
+        std::array<EndReason, 8> const order = {
+            EndReason::MemberMissing, EndReason::MemberDead,    EndReason::InstanceGone,    EndReason::MemberOutside,
+            EndReason::InstanceGone,  EndReason::RosterChanged, EndReason::ProgressChanged, EndReason::Version};
+        for (size_t i = 0; i < order.size(); ++i)
+        {
+            Judgement const early = Judge(row, f, WAIT - 1, WAIT);
+            Judgement const judged = Judge(row, f, WAIT, WAIT);
+            Check(early.verdict == Verdict::Wait, "restore order: waits before the wait ends");
+            Check(judged.verdict == Verdict::End && judged.reason == order[i],
+                  "restore order " + std::to_string(i + 1) + ": " + std::string(EndWord(order[i])));
+            switch (i)
+            {
+                case 0:
+                    f.members.push_back({15, true, true, row.map, row.instance});
+                    break;
+                case 1:
+                    f.members[0].alive = true;
+                    break;
+                case 2:
+                    f.instanceAlive = true;
+                    break;
+                case 3:
+                    f.members[1].map = row.map;
+                    break;
+                case 4:
+                    f.members[2].instance = row.instance;
+                    break;
+                case 5:
+                    f.roster = row.members;
+                    break;
+                case 6:
+                    f.killMask = row.killMask;
+                    break;
+                default:
+                    f.version = row.version;
+                    break;
+            }
+        }
+        Check(Judge(row, f, 0, WAIT).verdict == Verdict::Resume, "restore order: resumed at last");
+        f.driver = false;
+        Check(Judge(row, f, WAIT, WAIT).reason == EndReason::Version, "no driver hook: refused version");
+    }
+    {
+        // a restore wait that ends with one member missing
+        Record const unsettled = Row(1, SaveKind::Unsettled);
+        Record const leaving = Row(2, SaveKind::Leaving);
+        RestoreFacts lacking = Matching(unsettled);
+        lacking.members.erase(lacking.members.begin() + 2);
+        Check(Judge(unsettled, lacking, WAIT - 1, WAIT).verdict == Verdict::Wait, "unsettled: waits for the members");
+        Judgement const ended = Judge(unsettled, lacking, WAIT, WAIT);
+        Check(ended.verdict == Verdict::End && ended.reason == EndReason::Unsettled,
+              "unsettled: the wait ends it unsettled");
+        RestoreFacts outside = Matching(unsettled);
+        outside.members[0].map = 1;
+        Check(Judge(unsettled, outside, 0, WAIT).reason == EndReason::Unsettled, "unsettled: ends once all are online");
+        RestoreFacts leavingLacking = Matching(leaving);
+        leavingLacking.members[1].online = false;
+        Check(Judge(leaving, leavingLacking, WAIT, WAIT).verdict == Verdict::EndAsStored,
+              "leaving: the wait ends it as stored");
+        Check(Judge(leaving, Matching(leaving), 0, WAIT).verdict == Verdict::EndAsStored, "leaving: at once");
+        RestoreFacts settledLacking = Matching(Row(3));
+        settledLacking.members[4].online = false;
+        Check(Judge(Row(3), settledLacking, WAIT, WAIT).reason == EndReason::MemberMissing,
+              "settled: member_missing at the wait");
+        Check(Judge(Row(3), settledLacking, 0, 0).verdict == Verdict::End, "a restore wait of 0 judges at once");
+    }
+    {
+        // the first pass's split
+        Book book;
+        Record bad = Row(4);
+        bad.reason = "x";
+        StartupResult start =
+            book.Startup(0, {Row(1), Row(2), bad}, {{1, RUN_STEP}, {3, RUN_STEP}, {4, RUN_STEP}, {5, 1}});
+        Check(Has(start.dropRows, 2) && Has(start.dropRows, 4) && start.dropRows.size() == 2,
+              "startup: rows without a purpose or inadmissible go");
+        Check(start.acts.size() == 2 && Has(start.login, 3) && Has(start.login, 4) && Has(start.login, 1) &&
+                  !Has(start.login, 5),
+              "startup: no_record for run-step purposes without a row, members logged in");
+        Check(StateOf(book, 1) == State::Restoring && !book.Find(5), "startup: a row restores; earlier steps alone");
+    }
+    {
+        // the record: members, kinds and reasons
+        Check(FormatMembers({1, 22, 333}) == "1 22 333", "members: formatted");
+        Check(ParseMembers("1 22 333") == std::vector<uint32_t>({1, 22, 333}), "members: parsed");
+        Check(ParseMembers("  7\t8 ").has_value(), "members: spaces and tabs");
+        for (std::string_view const bad :
+             {"", "   ", "0", "1 0", "1 x", "1 -2", "+3", "1 1", "1 2 3 4 5 6", "4294967296", "1.5"})
+            Check(!ParseMembers(bad), "members: refuses '" + std::string(bad) + "'");
+        Check(FormatMembers({}).empty() && FormatMembers({1, 2, 3, 4, 5, 6}).empty(), "members: format refuses");
+        Check(FormatMembers({4294967295u, 4294967294u, 4294967293u, 4294967292u, 4294967291u}).size() <=
+                  MAX_MEMBERS_CHARS,
+              "members: five widest guids fit the column");
+        for (std::string_view const word : END_WORDS)
+            Check(word.size() <= MAX_REASON_CHARS && ParseEndReason(word).has_value() == !word.empty(),
+                  "reason words fit and parse");
+        Check(SaveKindWord(*ParseSaveKind(2)) == "leaving" && !ParseSaveKind(3), "kinds: stored numbers");
+        Check(static_cast<int>(SaveKind::Settled) == 0 && static_cast<int>(SaveKind::Unsettled) == 1 &&
+                  static_cast<int>(SaveKind::Leaving) == 2,
+              "kinds: append only");
+        Record noEnd = Row(1, SaveKind::Leaving);
+        noEnd.reason = "";
+        Record settledReason = Row(1);
+        settledReason.reason = "fight";
+        Check(Admissible(Row(1)) && Admissible(Row(1, SaveKind::Unsettled)) && Admissible(Row(1, SaveKind::Leaving)) &&
+                  !Admissible(noEnd) && !Admissible(settledReason),
+              "records: admissible by kind");
+    }
+}
+
+struct Rng
+{
+    std::uint64_t state;
+
+    uint32_t Next()
+    {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        return static_cast<uint32_t>(state >> 32);
+    }
+
+    uint32_t Below(uint32_t bound) { return bound ? Next() % bound : 0; }
+    uint32_t Range(uint32_t low, uint32_t high) { return low + Below(high - low + 1); }
+    bool Chance(uint32_t perMille) { return Below(1000) < perMille; }
+};
+
+RunFacts RandomRunFacts(Rng& rng, uint32_t asker, uint32_t count)
+{
+    RunFacts facts = Calm(asker, count);
+    if (rng.Chance(400))
+        return facts;
+    for (MemberFacts& member : facts.members)
+    {
+        member.online = !rng.Chance(40);
+        member.alive = !rng.Chance(40);
+        if (rng.Chance(40))
+            member.map = 1;
+        if (rng.Chance(20))
+            member.instance = 7;
+        member.transfer = rng.Chance(20);
+        member.combat = rng.Chance(120);
+    }
+    facts.rollOpen = rng.Chance(50);
+    facts.sequence = rng.Chance(70);
+    facts.boundaryHolds = !rng.Chance(30);
+    return facts;
+}
+
+RestoreFacts RandomRestoreFacts(Rng& rng, Record const& record, uint32_t waited)
+{
+    RestoreFacts facts = Matching(record);
+    bool const lateLogin = waited < 3;
+    facts.members.clear();
+    for (uint32_t const guid : record.members)
+    {
+        if (rng.Chance(lateLogin ? 300 : 40))
+            continue;
+        RestoreMember member{guid, !rng.Chance(30), !rng.Chance(40), record.map, record.instance};
+        if (rng.Chance(40))
+            member.map = 1;
+        if (rng.Chance(40))
+            member.instance = 2;
+        facts.members.push_back(member);
+    }
+    facts.instanceAlive = !rng.Chance(40);
+    if (rng.Chance(40))
+        facts.roster.push_back(999);
+    if (rng.Chance(40) && !facts.roster.empty())
+        facts.roster.erase(facts.roster.begin());
+    if (rng.Chance(40))
+        facts.killMask ^= 0x2;
+    facts.driver = !rng.Chance(30);
+    if (rng.Chance(30))
+        facts.version = static_cast<uint8_t>(record.version + 1);
+    return facts;
+}
+
+// A search over generated event sequences, with restarts that load what the save wrote
+void Search(std::uint64_t seed)
+{
+    Rng rng{seed};
+    int saves = 0;
+    int restarts = 0;
+    int resumes = 0;
+    for (int sequence = 0; sequence < 3000; ++sequence)
+    {
+        Book book;
+        uint32_t now = rng.Range(0, 1000);
+        std::map<uint32_t, uint32_t> counts;         // members per live run
+        std::set<uint32_t> present;                  // runs present at the stop's prepare and still there
+        std::map<uint32_t, int> savesThisStop;       // writes per asker in this stop
+        std::map<uint32_t, Record> rowsWritten;      // rows written in this stop and not deleted
+        std::map<uint32_t, std::string> progressOf;  // restoring rows' progress
+        std::set<uint32_t> judged;                   // askers with a verdict since the start
+        uint32_t restoreSince = 0;
+        uint32_t savedAt = 0;
+        uint32_t seconds = 0;
+        bool restored = false;
+        for (int event = 0; event < 60; ++event)
+        {
+            context = "seed " + std::to_string(seed) + " sequence " + std::to_string(sequence) + " event " +
+                      std::to_string(event);
+            uint32_t const asker = rng.Range(1, 5);
+            uint32_t const pick = rng.Below(100);
+            if (pick < 18)
+            {
+                bool const may = book.MayStartRuns();
+                bool const had = book.Find(asker) != nullptr;
+                bool const started = book.Start(asker, MapOf(asker), InstanceOf(asker));
+                Hold(5, may || !started, "a start while preparing or saved");
+                if (started && !had)
+                    counts[asker] = rng.Range(1, 5);
+            }
+            else if (pick < 24)
+                book.End(asker, rng.Chance(500) ? PurposeEnd::Done : PurposeEnd::Failed);
+            else if (pick < 29)
+            {
+                bool const row = book.Gone(asker);
+                Hold(8, row == (rowsWritten.count(asker) > 0 || progressOf.count(asker) > 0),
+                     "a purpose end's row answer differs from the rows stored");
+                rowsWritten.erase(asker);
+                progressOf.erase(asker);
+                present.erase(asker);
+                counts.erase(asker);
+            }
+            else if (pick < 38)
+            {
+                Phase const before = book.CurrentPhase();
+                uint32_t const deadlineBefore = book.Deadline();
+                PrepareResult const prepared = book.Prepare(now, rng.Range(0, 8));
+                if (before == Phase::None)
+                {
+                    seconds = prepared.deadline - now;
+                    savesThisStop.clear();
+                    present.clear();
+                    for (auto const& [run, info] : book.Runs())
+                        if (info.state == State::Preparing || info.state == State::Leaving)
+                            present.insert(run);
+                }
+                else
+                    Hold(4, !prepared.first && book.Deadline() == deadlineBefore,
+                         "a second prepare moved the deadline");
+            }
+            else if (pick < 43)
+            {
+                size_t const runsBefore = book.Runs().size();
+                Phase const before = book.CurrentPhase();
+                ReleaseResult const cancel = book.Cancel();
+                std::set<uint32_t> const deleted(cancel.deleteRows.begin(), cancel.deleteRows.end());
+                std::set<uint32_t> rows;
+                for (auto const& [run, record] : rowsWritten)
+                    rows.insert(run);
+                bool restoredRunning = true;
+                for (auto const& [run, info] : book.Runs())
+                    restoredRunning = restoredRunning && info.state != State::Preparing &&
+                                      info.state != State::Settled && info.state != State::Saved;
+                if (before != Phase::None)
+                    Hold(4,
+                         book.MayStartRuns() && restoredRunning && deleted == rows && book.Runs().size() == runsBefore,
+                         "cancel left a run held, a row, or ended one");
+                rowsWritten.clear();
+                present.clear();
+            }
+            else if (pick < 46 && book.CurrentPhase() == Phase::Saved && rng.Chance(500))
+            {
+                // the shutdown: what the save wrote is loaded at the next start
+                std::vector<Record> records;
+                for (auto const& [run, written] : rowsWritten)
+                {
+                    Record record = written;
+                    record.killMask = rng.Below(8);
+                    record.version = 1;
+                    record.progress = "progress " + std::to_string(rng.Next());
+                    records.push_back(record);
+                }
+                std::vector<PurposeFacts> purposes;
+                for (Record const& record : records)
+                    if (!rng.Chance(150))
+                        purposes.push_back({record.asker, RUN_STEP});
+                purposes.push_back({6, RUN_STEP});
+                book = Book();
+                now += rng.Range(1, 60);
+                restoreSince = now;
+                StartupResult const start = book.Startup(now, records, purposes);
+                StartupResult const second = book.Startup(now, records, purposes);
+                Hold(8, second.acts.empty() && second.login.empty() && second.dropRows.empty(),
+                     "a second startup acted");
+                progressOf.clear();
+                rowsWritten.clear();
+                present.clear();
+                judged.clear();
+                for (Record const& record : records)
+                    if (book.Find(record.asker))
+                        progressOf[record.asker] = record.progress;
+                bool noRecordOnly = true;
+                for (RestoreAct const& act : start.acts)
+                    noRecordOnly = noRecordOnly && act.act == Act::WalkOut && act.reason == EndReason::NoRecord &&
+                                   !book.Find(act.asker);
+                Hold(9, noRecordOnly, "the first pass did more than no_record walk outs");
+                counts.clear();
+                for (Record const& record : records)
+                    counts[record.asker] = static_cast<uint32_t>(record.members.size());
+                restored = true;
+                ++restarts;
+            }
+            else
+            {
+                now += rng.Chance(100) ? rng.Range(4, 400) : rng.Range(0, 2);
+                uint32_t const wait = rng.Chance(500) ? 0 : rng.Range(1, 6);
+                std::map<uint32_t, RunFacts> runFacts;
+                for (auto const& [run, info] : book.Runs())
+                    if (info.state != State::Restoring)
+                        runFacts[run] = RandomRunFacts(rng, run, counts.count(run) ? counts[run] : 1);
+                std::map<uint32_t, RestoreFacts> restoreFacts;
+                uint32_t const waited = now - restoreSince;
+                for (auto const& [run, info] : book.Runs())
+                    if (info.state == State::Restoring)
+                        restoreFacts[run] =
+                            rng.Chance(500) ? Matching(info.record) : RandomRestoreFacts(rng, info.record, waited);
+
+                Phase const before = book.CurrentPhase();
+                uint32_t const deadline = book.Deadline();
+                std::map<uint32_t, State> statesBefore;
+                for (auto const& [run, info] : book.Runs())
+                    statesBefore[run] = info.state;
+                PassResult const result = Pass(book, now, runFacts, restoreFacts, wait);
+
+                if (before == Phase::Preparing)
+                {
+                    bool allSettled = true;
+                    for (auto const& [run, state] : statesBefore)
+                    {
+                        if (state == State::Leaving)
+                            allSettled = false;
+                        if (state == State::Preparing || state == State::Settled)
+                            allSettled =
+                                allSettled && OracleUnsettled(runFacts[run], MapOf(run), InstanceOf(run)).empty();
+                    }
+                    Hold(6, result.saved == (allSettled || now >= deadline),
+                         "the save neither waited for all settled nor came at the deadline");
+                    Hold(10, now < deadline || book.CurrentPhase() == Phase::Saved, "preparing past the deadline");
+                    if (!result.saved)
+                        for (auto const& [run, info] : book.Runs())
+                            if (info.state == State::Preparing || info.state == State::Settled)
+                                Hold(6,
+                                     (info.state == State::Settled) ==
+                                         OracleUnsettled(runFacts[run], MapOf(run), InstanceOf(run)).empty(),
+                                     "a run did not settle on its own facts");
+                    if (result.saved)
+                    {
+                        ++saves;
+                        savedAt = now;
+                        std::set<uint32_t> written;
+                        for (Record const& record : result.write)
+                        {
+                            written.insert(record.asker);
+                            rowsWritten[record.asker] = record;
+                            Hold(3, ++savesThisStop[record.asker] == 1, "saved twice in one stop");
+                            std::string const oracle =
+                                OracleUnsettled(runFacts[record.asker], MapOf(record.asker), InstanceOf(record.asker));
+                            if (record.kind == SaveKind::Settled)
+                                Hold(2, oracle.empty(), "saved settled while unsettled: " + oracle);
+                            else if (record.kind == SaveKind::Unsettled)
+                                Hold(2, !oracle.empty() && record.reason == oracle, "unsettled with a wrong reason");
+                        }
+                        for (uint32_t const run : present)
+                            Hold(1, written.count(run) > 0, "a run present at prepare was not saved");
+                        for (auto const& [run, info] : book.Runs())
+                            Hold(1, info.state != State::Preparing && info.state != State::Settled,
+                                 "a run stayed preparing after the save");
+                    }
+                }
+                else
+                {
+                    Hold(3, result.write.empty(), "a write outside the preparation");
+                    if (before == Phase::Saved)
+                    {
+                        bool const expired = now > savedAt && now - savedAt > seconds;
+                        Hold(10, expired == (book.CurrentPhase() == Phase::None), "saved did not end at its expiry");
+                        if (expired)
+                        {
+                            std::set<uint32_t> const deleted(result.release.deleteRows.begin(),
+                                                             result.release.deleteRows.end());
+                            std::set<uint32_t> rows;
+                            for (auto const& [run, record] : rowsWritten)
+                                rows.insert(run);
+                            Hold(4, deleted == rows, "the expiry did not delete the rows");
+                            rowsWritten.clear();
+                            present.clear();
+                        }
+                    }
+                }
+
+                for (RestoreAct const& act : result.acts)
+                {
+                    Hold(8, judged.insert(act.asker).second && !book.Find(act.asker) == (act.act == Act::WalkOut),
+                         "a second verdict, or a row kept past its verdict");
+                    Hold(9, act.act == Act::Resume || act.act == Act::WalkOut, "an act outside resume and walk out");
+                    std::string const stored = progressOf.count(act.asker) ? progressOf[act.asker] : "";
+                    progressOf.erase(act.asker);
+                    if (act.act != Act::Resume)
+                        continue;
+                    ++resumes;
+                    Hold(5, book.CurrentPhase() == Phase::None, "resumed while preparing or saved");
+                    Hold(7, OracleResumable(act.record, restoreFacts[act.asker]), "resumed with a difference");
+                    Hold(9, act.record.progress == stored, "the resume changed progress");
+                }
+                if (restored && book.CurrentPhase() == Phase::None && now - restoreSince >= wait)
+                    for (auto const& [run, info] : book.Runs())
+                        Hold(10, info.state != State::Restoring, "restoring past the restore wait");
+            }
+        }
+    }
+    std::cout << "search: " << saves << " saves, " << restarts << " restarts, " << resumes << " resumes\n";
+    Check(saves > 2000 && restarts > 200 && resumes > 50, "the search reached saves, restarts and resumes");
+}
+}  // namespace
+
+int main(int argc, char** argv)
+{
+    std::uint64_t seed = SEED;
+    if (argc > 1)
+        seed = std::strtoull(argv[1], nullptr, 0);
+
+    InvariantCases();
+    TableCases();
+    Search(seed);
+
+    std::ostringstream hex;
+    hex << std::hex << seed;
+    for (size_t i = 0; i < invariants.size(); ++i)
+    {
+        Invariant const& entry = invariants[i];
+        std::cout << "invariant " << i + 1 << " (" << entry.name << "): held over " << entry.held
+                  << " generated checks";
+        if (entry.broken)
+            std::cout << ", broken in " << entry.broken << "; first: " << entry.first;
+        std::cout << "\n";
+        Check(!entry.broken, std::string("invariant ") + entry.name + " (search seed 0x" + hex.str() + ")");
+        Check(entry.held > 0, std::string("invariant ") + entry.name + " exercised by the search");
+    }
+
+    std::cout << "dungeon-run: " << passed << " passed, " << failed << " failed\n";
+    return failed ? 1 : 0;
+}
