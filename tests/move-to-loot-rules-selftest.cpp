@@ -9,7 +9,8 @@
 // rule restarted the clock at such a gap and never gave up); a gain restarts the clock, jitter does not; a reached
 // target is never given up; a new target starts its own clock; a chest the chest rule took (QT41) restarts its clock
 // after a pause between calls; a target farther than max(loot distance, its reach) is beyond reach (planner PN41).
-// Where the bot stands is a live test (nr-loot-mounted), the far target one too (loot-kneel far-chest).
+// Where the bot stands is a live test (nr-loot-mounted); the far target was shown live once (planner PN41's runs) and
+// the night check move_to_loot_stalls_per_1000_bot_hours (stalls.sql) counts what it leaves.
 // Build (Git Bash, module root):
 //   clang-cl /std:c++20 /EHsc /W4 /WX /I src/Ai/Base/Actions tests/move-to-loot-rules-selftest.cpp
 
