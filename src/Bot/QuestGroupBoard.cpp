@@ -1088,7 +1088,8 @@ std::string QuestGroupBoard::Form(std::vector<Player*> const& bots)
 
 bool QuestGroupBoard::MayForm(PlayerbotAI* botAI)
 {
-    if (!botAI || botAI->GetMaster() || !TestConstraints::FormsQuestGroups(botAI->testConstraints))
+    if (!botAI || botAI->GetMaster() ||
+        !TestConstraints::FormsQuestGroups(botAI->testConstraints, QuestGroupConfigStorage().FreeForming))
         return false;
     Player* bot = botAI->GetBot();
     // The planner's own test of a bot that plays free (PlannerIndexes ListedInWho): the persistent flag in a living

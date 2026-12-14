@@ -454,12 +454,14 @@ bool RowWorks(Row const& row)
     if (name == "nodraw")
         return untouched && DrawHeld(NODRAW) && DrawHeld(HOLD | NODRAW) && !DrawHeld(0) &&
                !DrawHeld(STATES & ~NODRAW) && !DrawHeld(HOLD) && (NODRAW & HOLD) == 0 && !EndsStatus(0, NODRAW);
-    // A bot with no rows forms questing groups, one with other rows only under qgroups (groups and guilds WS13c,
-    // WS.31): nothing on the bot changes, the hold never sets it, it ends no status
+    // A bot with no rows forms questing groups while free forming is on, one with other rows only under qgroups
+    // (groups and guilds WS13c, WS.31, WS.45): nothing on the bot changes, the hold never sets it, it ends no status
     if (name == "qgroups")
-        return untouched && FormsQuestGroups(0) && FormsQuestGroups(QGROUPS) && FormsQuestGroups(NOFIGHT | QGROUPS) &&
-               !FormsQuestGroups(NOFIGHT | NODAMAGE) && !FormsQuestGroups(HOLD) &&
-               !FormsQuestGroups(STATES & ~QGROUPS) && (QGROUPS & HOLD) == 0 && !EndsStatus(0, QGROUPS);
+        return untouched && FormsQuestGroups(0, true) && !FormsQuestGroups(0, false) &&
+               FormsQuestGroups(QGROUPS, true) && FormsQuestGroups(QGROUPS, false) &&
+               FormsQuestGroups(NOFIGHT | QGROUPS, false) && !FormsQuestGroups(NOFIGHT | NODAMAGE, true) &&
+               !FormsQuestGroups(HOLD, true) && !FormsQuestGroups(STATES & ~QGROUPS, true) && (QGROUPS & HOLD) == 0 &&
+               !EndsStatus(0, QGROUPS);
     // Only quickorder quickens the bot's field orders (questing-4 QU55): nothing on the bot changes, the hold never
     // sets it, it ends no status
     if (name == "quickorder")
