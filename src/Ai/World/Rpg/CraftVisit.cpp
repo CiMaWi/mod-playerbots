@@ -14,6 +14,7 @@
 #include "BankMailService.h"
 #include "BankMailState.h"
 #include "CheckMountStateAction.h"
+#include "CraftRecord.h"
 #include "CraftRules.h"
 #include "EventLog.h"
 #include "GameObject.h"
@@ -207,40 +208,6 @@ std::optional<VisitEnd> EndOfVerdict(CraftRules::Verdict verdict)
         default:
             return VisitEnd::Done;
     }
-}
-
-// Planner PN9: the state a craft's failed-attempt record compares (CraftRules::FailedCraft): the skill, the inputs
-// held and the free slots. recipe: the recipe's index row, null for a processing cast of source (or a spell the index
-// lacks). Bag reads: the bot's own map thread inside its AI update, or the world thread between the map updates
-CraftRules::FailedCraft CraftStateOf(Player* bot, uint32 spell, uint32 source, Recipes::Recipe const* recipe)
-{
-    CraftRules::FailedCraft state;
-    state.spell = spell;
-    state.source = source;
-    state.freeSlots = WorldTravel::FreeGeneralSlots(bot);
-    if (source)
-        state.held.push_back({source, bot->GetItemCount(source, false)});
-    else if (recipe)
-    {
-        state.skill = bot->GetSkillValue(recipe->skill);
-        for (Recipes::ItemCount const& reagent : recipe->reagents)
-            state.held.push_back({reagent.item, bot->GetItemCount(reagent.item, false)});
-        for (uint32 const tool : recipe->tools)
-            state.held.push_back({tool, bot->GetItemCount(tool, false)});
-        for (uint32 const category : recipe->toolCategories)
-            if (bot->HasItemTotemCategory(category))
-                ++state.categories;
-    }
-    return state;
-}
-
-// The craft's record stands: its last visit made nothing for the station's or the core's own answer, and the bot's
-// state is the one it ended at. A few comparisons while the bot has no record (the errand trigger's path)
-bool RecordRefuses(PlayerbotAI* botAI, Player* bot, uint32 spell, uint32 source, Recipes::Recipe const* recipe)
-{
-    std::vector<CraftRules::FailedCraft>& records = botAI->bankMail.failedCrafts;
-    return CraftRules::RecordOf(records, spell, source) &&
-           CraftRules::StillRefused(records, CraftStateOf(bot, spell, source, recipe));
 }
 
 // A cast the core refused (PlayerbotAI::LastPrepareResult): the visit's end for it; the raw result is logged
