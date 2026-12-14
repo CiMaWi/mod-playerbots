@@ -959,12 +959,21 @@ constexpr double CARE_RESERVE = 0.5;
 
 // A unit's strength by its health as a share of 1: its base, times levelStep for every level it stands above the bot
 // (divided for every one below), times the share (held within 0 and 1) to healthExponent; rounded once
-inline std::uint32_t StrengthByShare(double base, int levelDiff, double share)
+inline double StrengthFull(double base, int levelDiff)
 {
     int const span = STRENGTH.levelSpan;
-    double const value = 1000.0 * base * std::pow(STRENGTH.levelStep, std::clamp(levelDiff, -span, span)) *
-                         std::pow(std::clamp(share, 0.0, 1.0), STRENGTH.healthExponent);
-    return static_cast<std::uint32_t>(std::lround(value));
+    return 1000.0 * base * std::pow(STRENGTH.levelStep, std::clamp(levelDiff, -span, span));
+}
+
+// The same before the rounding; the price (AT4a) reads it, so one unit prices exactly as its strength
+inline double StrengthValue(double full, double share)
+{
+    return full * std::pow(std::clamp(share, 0.0, 1.0), STRENGTH.healthExponent);
+}
+
+inline std::uint32_t StrengthByShare(double base, int levelDiff, double share)
+{
+    return static_cast<std::uint32_t>(std::lround(StrengthValue(StrengthFull(base, levelDiff), share)));
 }
 
 // A unit's strength: the same by its health in percent
@@ -1044,7 +1053,7 @@ struct FightLesson
     bool beside = false;         // a group of more than one, or a group member or an ally in the scene
     std::uint8_t enemies = 0;    // the fight's enemies
     bool creaturesOnly = true;   // every enemy a creature (no player, no pet)
-    std::uint32_t strength = 0;  // F: the enemies' strengths by the table as each entered, summed (thousandths)
+    std::uint32_t strength = 0;  // F: the enemies' price (Price) as each entered (thousandths)
 };
 
 // What the worth learns from (§3.9 part 1): a fight closed alive or died, begun at 90 % health or more, with nobody
@@ -1123,6 +1132,109 @@ inline std::uint32_t StrengthOf(Picture const& picture, UnitList const& list)
     for (std::uint8_t i = 0; i < list.size; ++i)
         sum += StrengthAt(picture, list.refs[i]);
     return sum;
+}
+
+// AT4a (§3.3, AT.6): whether an enemy can act. One that flees (the engine's fleeing state, or its generators for
+// fear, timed flight and running for help) or that a control effect holds costs nothing while that lasts
+enum class Acting : std::uint8_t
+{
+    Acts,
+    Flees,
+    Held
+};
+
+// A unit as the fight's price reads it: its strength at full health and at its health (unrounded), whether it acts
+struct PricedUnit
+{
+    double full = 0.0;
+    double strength = 0.0;
+    bool acts = true;
+};
+
+inline PricedUnit PricedOf(double base, int levelDiff, float healthPct, bool acts = true)
+{
+    double const full = StrengthFull(base, levelDiff);
+    return {full, StrengthValue(full, std::clamp(static_cast<double>(healthPct), 0.0, 100.0) / 100.0), acts};
+}
+
+inline PricedUnit PricedOf(Seen const& unit)
+{
+    return unit.busy == Busy::Dead ? PricedUnit{} : PricedOf(BaseOf(unit), unit.levelDiff, unit.healthPct);
+}
+
+// The fight's price squared (thousandths squared), W^2 times the health it costs. Each acting enemy costs its strength
+// for as long as it lives, killed one after another in the order by health share, lowest first: of all orders the one
+// that costs least, so neither the input's order nor a rise of one enemy's health can lower it. The bot itself kills
+// the lowest absolute health first (DpsTargetValue), the same order for enemies of equal maximum health. An enemy that
+// cannot act comes after them, for its own kill alone; when it acts again the fight is judged again
+inline double PriceSquared(PricedUnit const* units, std::size_t count)
+{
+    std::array<PricedUnit, PICTURE_SIZE> sorted{};
+    count = std::min(count, sorted.size());
+    std::copy(units, units + count, sorted.begin());
+    // Its kill's length is full x share, and share orders as strength / full; the full order makes ties exact
+    auto const ratio = [](PricedUnit const& unit) { return unit.full > 0.0 ? unit.strength / unit.full : 0.0; };
+    std::sort(sorted.begin(), sorted.begin() + count,
+              [&ratio](PricedUnit const& a, PricedUnit const& b)
+              {
+                  if (a.acts != b.acts)
+                      return a.acts;
+                  if (ratio(a) != ratio(b))
+                      return ratio(a) < ratio(b);
+                  return a.full != b.full ? a.full < b.full : a.strength < b.strength;
+              });
+    double squared = 0.0;
+    double killed = 0.0;  // the acting enemies' kills so far, each full x share (thousandths)
+    for (std::size_t i = 0; i < count; ++i)
+    {
+        PricedUnit const& unit = sorted[i];
+        if (unit.full <= 0.0 || unit.strength <= 0.0)
+            continue;
+        if (!unit.acts)
+        {
+            squared += unit.strength * unit.strength;
+            continue;
+        }
+        killed += unit.strength * unit.strength / unit.full;
+        squared += unit.full * killed;
+    }
+    return squared;
+}
+
+// The price as a strength (thousandths), comparable with `ours` (Takes) and written in rows as `theirs`; W cancels,
+// so it needs no worth of the side it prices. One enemy prices exactly as its Strength, so a single fight's lesson
+// and verdict stand as before
+inline std::uint32_t Price(PricedUnit const* units, std::size_t count)
+{
+    std::size_t priced = 0;
+    std::size_t last = 0;
+    for (std::size_t i = 0; i < count; ++i)
+    {
+        if (units[i].full > 0.0 && units[i].strength > 0.0)
+        {
+            ++priced;
+            last = i;
+        }
+    }
+    if (priced == 1)
+        return static_cast<std::uint32_t>(std::lround(units[last].strength));
+    return static_cast<std::uint32_t>(std::lround(std::sqrt(PriceSquared(units, count))));
+}
+
+// A side's price on the picture (`target`): the picture knows no unit's state, so every unit acts
+inline std::uint32_t PriceOf(Picture const& picture, UnitList const& list)
+{
+    std::array<PricedUnit, PICTURE_SIZE> units{};
+    std::size_t count = 0;
+    for (std::uint8_t i = 0; i < list.size && count < units.size(); ++i)
+    {
+        std::int16_t const ref = list.refs[i];
+        if (ref == THE_BOT)
+            units[count++] = PricedOf(picture.self.worth, 0, SidePct(picture.self));
+        else if (ref >= 0 && ref < picture.count)
+            units[count++] = PricedOf(picture.units[ref]);
+    }
+    return Price(units.data(), count);
 }
 
 // It stands by this place (§3.8 `target` step 3 and the point's support): a living ally of a kind standsBy names
@@ -1763,7 +1875,7 @@ inline TargetAnswer JudgeTarget(Picture const& picture, std::int16_t self, std::
     bool const alone = sides.against.size == 1 && sides.against.refs[0] == target;
     answer.others = static_cast<std::uint8_t>(sides.against.size > 0 ? sides.against.size - 1 : 0);
     answer.ours = StrengthKeptAt(taken, self, careful ? CARE_RESERVE : RESERVE) + StrengthOf(taken, sides.beside);
-    answer.weight = StrengthOf(taken, sides.against);
+    answer.weight = PriceOf(taken, sides.against);
     answer.take = Takes(answer.ours, answer.weight) && (!careful || alone);
     if (!answer.take)
         answer.reason = StrengthAt(picture, target) > answer.ours ? TargetReason::Strong : TargetReason::Many;
@@ -2045,9 +2157,16 @@ struct FightUnit
     bool casts = false;
     float reachYards = 0.0f;
     float pace = 0.0f;
+    Acting acting = Acting::Acts;  // AT4a: one that cannot act is priced for its own kill alone
 };
 
 constexpr std::size_t FIGHT_UNITS_MAX = PICTURE_SIZE;
+
+inline PricedUnit PricedOf(FightUnit const& unit)
+{
+    double const base = STRENGTH.rank[std::min(static_cast<std::size_t>(unit.rank), STRENGTH.rank.size() - 1)];
+    return PricedOf(base, unit.levelDiff, unit.healthPct, unit.acting == Acting::Acts);
+}
 
 struct FightInput
 {
@@ -2082,7 +2201,7 @@ struct FightAnswer
     double leaveEnd = 0.0;           // and at the end of a flight, h - ownShare x C
     double ownShare = 1.0;           // AS.59: the bot's maximum health over the side's (1 with no pet)
     double petPart = 0.0;            // and the pet's health as a share of the side's (0 with no pet)
-    std::uint32_t theirs = 0;        // the units' strength by the table, thousandths
+    std::uint32_t theirs = 0;        // the units' price (PriceOf), thousandths
     std::uint32_t ours = 0;          // the bot's worth at its side's health less RESERVE, thousandths
     double cost = 0.0;               // C, the forecast's loss until the chasers' resets as a share of health
     std::uint32_t timerSeconds = 0;  // T, the highest leash timer among the chasers
@@ -2675,6 +2794,16 @@ inline FlightSelf JudgedSelf(FightInput const& fight)
 // through the resets and keeps more health than staying, an end at or below 0 being death. The scope's cases answer
 // stay first; so does a fight with no unit. AS.59: both ends, the health and `ours` are the side's (SidePct), staying
 // ending at side - S and leaving at side - ownShare x C (SideLeaveEnd); the forecast stays in the bot's own health
+// The fight's units by their price (§3.3), each in its state
+inline std::uint32_t PriceOf(FightInput const& fight)
+{
+    std::array<PricedUnit, FIGHT_UNITS_MAX> units{};
+    std::size_t const count = std::min<std::size_t>(fight.count, FIGHT_UNITS_MAX);
+    for (std::size_t i = 0; i < count; ++i)
+        units[i] = PricedOf(fight.units[i]);
+    return Price(units.data(), count);
+}
+
 inline FightAnswer JudgeFight(FightInput const& fight)
 {
     FightAnswer answer;
@@ -2685,14 +2814,7 @@ inline FightAnswer JudgeFight(FightInput const& fight)
     double const petShare = std::clamp(static_cast<double>(fight.petShare), 0.0, 1.0);
     answer.ownShare = 1.0 - petShare;
     answer.petPart = petShare * std::clamp(static_cast<double>(fight.petPct), 0.0, 100.0) / 100.0;
-    std::size_t const count = std::min<std::size_t>(fight.count, FIGHT_UNITS_MAX);
-    // Whole thousandths, so no sum depends on the units' order
-    for (std::size_t i = 0; i < count; ++i)
-    {
-        FightUnit const& unit = fight.units[i];
-        double const base = STRENGTH.rank[std::min(static_cast<std::size_t>(unit.rank), STRENGTH.rank.size() - 1)];
-        answer.theirs += Strength(base, unit.levelDiff, unit.healthPct);
-    }
+    answer.theirs = PriceOf(fight);
     answer.timerSeconds = FlightTimerSeconds(fight);
     answer.chaserCount = ChasersOf(fight, answer.chasers);
     double const stay = (answer.theirs / 1000.0 / worth) * (answer.theirs / 1000.0 / worth);

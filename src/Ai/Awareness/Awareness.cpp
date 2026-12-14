@@ -2439,9 +2439,9 @@ bool Enter(Player* bot, Store& store, Unit* unit, bool chosen, bool struckFirst,
     std::int16_t const slot =
         store.built ? AwarenessRules::SlotOf(store.picture, now.guid) : AwarenessRules::NOT_IN_PICTURE;
     Seen const* pictured = slot >= 0 ? &store.picture.units[slot] : nullptr;
+    // AW54, AT4a: F, the enemies' price as each entered; a player or a pet among them leaves the fight unlearned
+    store.fightPriced[store.fightEnemyCount] = AwarenessRules::PricedOf(now);
     store.fightEnemies[store.fightEnemyCount++] = now.guid;
-    // AW54: F, each enemy's strength as it entered; a player or a pet among them leaves the fight unlearned
-    store.fightStrength += AwarenessRules::StrengthOf(now);
     store.fightCreaturesOnly = store.fightCreaturesOnly && now.type == UnitType::Creature;
     AwarenessRules::EnemyRow row;
     row.tenths = getMSTimeDiff(store.fightStartMs, nowMs) / 100;
@@ -2625,7 +2625,6 @@ void OnFightOpen(PlayerbotAI* botAI)
     store.fightStartMs = nowMs;
     // AW54: the fight as the worth reads it, kept whether or not a row is wanted; a fight's open ends the pick's wait
     store.fightOpen = true;
-    store.fightStrength = 0;
     store.fightCreaturesOnly = true;
     // AS.59: the fight's side, fixed at the open: the pet out and alive now, at its maximum health now
     Pet const* pet = SidePet(bot);
@@ -2719,7 +2718,7 @@ void OnFightClose(PlayerbotAI* botAI)
     lesson.beside = store.fightBeside;
     lesson.enemies = store.fightEnemyCount;
     lesson.creaturesOnly = store.fightCreaturesOnly;
-    lesson.strength = store.fightStrength;
+    lesson.strength = AwarenessRules::Price(store.fightPriced.data(), store.fightEnemyCount);
     AwarenessRules::Worth const next = many || store.fled ? store.worth : AwarenessRules::Learned(store.worth, lesson);
     // AS.59: a row for every closed fight, its word the first gate that kept the worth from learning
     if (EventLog::Wanted(EventLog::EventType::FightLesson))

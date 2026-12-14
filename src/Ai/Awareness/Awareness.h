@@ -190,11 +190,11 @@ struct Store
     AwarenessRules::SelfRiseAct selfRiseAct = AwarenessRules::SelfRiseAct::Wait;
     // AW54 (§3.9): the learned worth's sums, from the prior at each login (AW.40: a new store, no table)
     AwarenessRules::Worth worth;
-    // The open fight as the worth reads it (OnFightOpen to OnFightClose): the enemies' strengths as each entered
-    // (thousandths), whether all were creatures, whether anyone stood beside the bot, its health at the start and the
-    // lowest an update saw
+    // The open fight as the worth reads it (OnFightOpen to OnFightClose): the enemies as each entered, priced at the
+    // close (AT4a; the same index as fightEnemies), whether all were creatures, whether anyone stood beside the bot,
+    // its health at the start and the lowest an update saw
     bool fightOpen = false;
-    std::uint32_t fightStrength = 0;
+    std::array<AwarenessRules::PricedUnit, FIGHT_ENEMIES_KEPT> fightPriced{};
     bool fightCreaturesOnly = true;
     bool fightBeside = false;
     // AS.59: the side's health (the bot and the fight's pet) at the start and its lowest; the fight's pet, fixed at the
