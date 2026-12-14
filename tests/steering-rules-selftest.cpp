@@ -227,7 +227,8 @@ void Fold(std::uint64_t value)
 // outside the engine's height band, or out of sight for SIGHT_LAPSE_SECONDS, has no keep-out, no attention, is not
 // near and is on no way, and one that fights the bot keeps what it had; 35 one the engine could let start on the bot
 // (inside its band and in sight, or out of sight for less than the lapse) keeps its keep-out, and where the bot stands
-// in its reach that keep-out covers the bot, gives attention and is near; 36 with one floor and no wall every answer
+// in its reach that keep-out covers the bot, gives attention and is near, the band measured where the bot stands or
+// its way runs within the keep-out's radius (HeightToWay, AT2a3); 36 with one floor and no wall every answer
 // is the one the new inputs' defaults give, and those answer as before AT1a; 37 no answer depends on the units' order.
 // The near fill's sight (AT1b): 38 a unit whose sight matters (SightMatters) and that it does not ask of the engine
 // (SightDecides) gains or loses no attention and no nearness by its sight, and one it asks has either in sight; an
@@ -4365,6 +4366,91 @@ void CaseSightMemory()
     Check(38, SightDecides(rider, far), "sight-memory: a rider closing on a keep-out beyond 30 yd is not asked");
 }
 
+// AT2a3: a creature out of sight where the bot stands is asked from the point of its way nearest to it
+void CaseWaySight()
+{
+    currentCase = "way-sight";
+    Watcher bot;
+    Point const way[] = {{0.0f, 0.0f}, {30.0f, 0.0f}, {60.0f, 0.0f}};
+    float const wayZ[] = {10.0f, 12.0f, 14.0f};
+    Point at;
+    float atZ = 0.0f;
+    Check(38,
+          WaySightPoint({40.0f, 5.0f}, 30.0f, way, wayZ, 3, at, atZ) && std::fabs(at.x - 40.0f) < 0.01f &&
+              std::fabs(at.y) < 0.01f && std::fabs(atZ - 12.67f) < 0.01f,
+          "way-sight: the way's point nearest to a creature beside it is not where its sight is asked");
+    Check(38,
+          !WaySightPoint({40.0f, 40.0f}, 30.0f, way, wayZ, 3, at, atZ) &&
+              !WaySightPoint({40.0f, 5.0f}, 30.0f, way, wayZ, 1, at, atZ) &&
+              !WaySightPoint({-5.0f, 0.0f}, 30.0f, way, wayZ, 3, at, atZ),
+          "way-sight: a way that never comes within the reach, or whose nearest point is the bot's place, asks again");
+    Unit unit = ThreatUnit(1, {10.0f, 0.0f}, 0.0f);
+    auto read = [&unit](SightMemo const& memo, std::uint32_t now)
+    {
+        SightInto(memo, now, unit);
+        return unit;
+    };
+    SightMemo memo;
+    memo.id = 1;
+    TakeSight(memo, false, 1000);
+    Check(38, Ignores(bot, read(memo, 1000)) && WaySightStale(memo, 1000),
+          "way-sight: a creature never seen from the bot's place is a threat before its way is asked");
+    TakeWaySight(memo, true, 1000);
+    Check(38, Threatens(bot, read(memo, 1000)) && !WaySightStale(memo, 1400) && WaySightStale(memo, 1500),
+          "way-sight: a creature in sight of the bot's way is no threat, or its answer aged wrongly");
+    TakeSight(memo, false, 1500);
+    TakeWaySight(memo, false, 1500);
+    Check(38, Threatens(bot, read(memo, 1900)) && Ignores(bot, read(memo, 2000)),
+          "way-sight: a way turned away from a creature dropped it at once or kept it past the lapse");
+}
+
+// Invariants 34 and 35 on a slope (AT2a3, as-walk/wait's lanes): the bot runs east along the x axis, a creature with a
+// 28 yd reach (a keep-out radius of 31 yd) 40 yd ahead and a band of 5.8 yd. Its height is measured where the bot
+// stands or its way runs within the radius (HeightToWay), as the engine tests the band when its range passes
+void CaseThreatSlope()
+{
+    currentCase = "threat-slope";
+    Watcher bot;
+    bot.velocity = {7.0f, 0.0f};
+    float constexpr radius = 28.0f + AGGRO_MARGIN_YARDS;
+    auto measured = [](Point at, float z, Point const* way, float const* wayZ, std::size_t count)
+    {
+        Unit unit = WatchUnit(1, at, 28.0f);
+        unit.bandYards = 5.8f;
+        unit.heightToBot = HeightToWay(at, z, radius, way, wayZ, count);
+        return unit;
+    };
+    auto takes = [&bot](Unit const& unit, Point const* way, std::size_t count)
+    {
+        Way kept;
+        for (std::size_t i = 0; i < count; ++i)
+            kept.points[kept.count++] = way[i];
+        Point centre;
+        float keptRadius = 0.0f;
+        return KeepOutOf(unit, 0.0f, centre, keptRadius) && HasAttention(bot, unit) && OnWay(unit, 0.0f, kept);
+    };
+    // The lane: the bot in a dip 6.4 yd below the creature, the way climbing to it
+    Point const slope[] = {{0.0f, 0.0f}, {20.0f, 0.0f}, {40.0f, 0.0f}, {60.0f, 0.0f}};
+    float const slopeZ[] = {126.0f, 126.5f, 131.5f, 133.0f};
+    Unit const up = measured({40.0f, 0.0f}, 132.4f, slope, slopeZ, 4);
+    Check(35, up.heightToBot <= up.bandYards && takes(up, slope, 4),
+          "threat-slope: a creature up the slope on the bot's way is no threat while the bot is below its band");
+    Unit const standing = measured({40.0f, 0.0f}, 132.4f, slope, slopeZ, 1);
+    Check(34, standing.heightToBot > standing.bandYards && !HasAttention(bot, standing),
+          "threat-slope: a bot with no way ahead measures the band other than at its place");
+    // The mine: the way runs over the hill 20 yd above the creature
+    float const hillZ[] = {40.0f, 41.0f, 40.0f, 39.0f};
+    Unit const below = measured({40.0f, 0.0f}, 20.0f, slope, hillZ, 4);
+    Check(34, below.heightToBot > below.bandYards && !takes(below, slope, 4),
+          "threat-slope: a creature 20 yd below the way over a hill is a threat");
+    // The way reaches the creature's height only past its radius: it never stands in reach and band at once
+    Point const past[] = {{0.0f, 0.0f}, {71.0f, 0.0f}, {100.0f, 0.0f}};
+    float const pastZ[] = {120.0f, 120.0f, 132.4f};
+    Unit const beyond = measured({40.0f, 0.0f}, 132.4f, past, pastZ, 3);
+    Check(34, beyond.heightToBot > beyond.bandYards && !HasAttention(bot, beyond),
+          "threat-slope: a height the way reaches outside the creature's reach counts");
+}
+
 void ThreatCases()
 {
     currentSeed = 0;
@@ -4372,7 +4458,9 @@ void ThreatCases()
     CaseThreatSight();
     CaseThreatFloor();
     CaseThreatOrder();
+    CaseThreatSlope();
     CaseSightMemory();
+    CaseWaySight();
 }
 
 void SearchThreat(int worlds, bool record)
@@ -4408,7 +4496,7 @@ struct MutantRow
     int invariant;
 };
 
-constexpr std::array<MutantRow, 37> MUTANTS{{
+constexpr std::array<MutantRow, 39> MUTANTS{{
     {Mutant::NoGround, "takes the best candidate without asking the ground", 1},
     {Mutant::RanksReversed, "compares the ranks in reverse", 2},
     {Mutant::RanksSummed, "sums the ranks", 2},
@@ -4446,6 +4534,8 @@ constexpr std::array<MutantRow, 37> MUTANTS{{
     {Mutant::ThreatSightAtOnce, "drops a keep-out as soon as its creature is out of sight", 35},
     {Mutant::SightAskedNearOnly, "asks the engine's sight only within 30 yd", 38},
     {Mutant::SightNeverSeenGraced, "graces a creature never seen as one lost from sight", 38},
+    {Mutant::ThreatBandHere, "measures the band at the bot's place alone", 35},
+    {Mutant::SightAtPlaceAlone, "asks the sight at the bot's place alone, not along its way", 38},
 }};
 
 void Mutants()

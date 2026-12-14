@@ -423,7 +423,44 @@ struct NearWorker
     }
 };
 
-SteeringRules::Unit Describe(Player* bot, Unit* unit)
+// AT2a3: the bot's place and its live spline's points on, with their heights: where the bot will stand when a
+// creature's range passes, so the band is measured there (SteeringRules::HeightToWay). A bot that stands has its place
+SteeringRules::WayHeights HeightsNow(Player* bot)
+{
+    SteeringRules::WayHeights way;
+    way.points[0] = {bot->GetPositionX(), bot->GetPositionY()};
+    way.z[0] = bot->GetPositionZ();
+    way.count = 1;
+    Movement::MoveSpline const* spline = bot->movespline;
+    if (spline->Finalized())
+        return way;
+    auto const& curve = spline->_Spline();
+    for (int i = spline->_currentSplineIdx() + 1; i <= curve.last() && way.count < way.points.size(); ++i)
+    {
+        G3D::Vector3 const& point = curve.getPoint(i);
+        way.points[way.count] = {point.x, point.y};
+        way.z[way.count++] = point.z;
+    }
+    return way;
+}
+
+// AT2a3: while the walk holds, the bot's place and the way it kept (from the spot where the walk took it), which it
+// walks on when the hold ends; the layer's own short orders are not the bot's way
+SteeringRules::WayHeights KeptHeights(Player* bot, SteeringRules::WayHeights const& kept)
+{
+    SteeringRules::WayHeights way;
+    way.points[0] = {bot->GetPositionX(), bot->GetPositionY()};
+    way.z[0] = bot->GetPositionZ();
+    way.count = 1;
+    for (std::size_t i = 0; i < kept.count && way.count < way.points.size(); ++i)
+    {
+        way.points[way.count] = kept.points[i];
+        way.z[way.count++] = kept.z[i];
+    }
+    return way;
+}
+
+SteeringRules::Unit Describe(Player* bot, Unit* unit, SteeringRules::WayHeights const& way)
 {
     SteeringRules::Unit seen;
     Creature* creature = unit->ToCreature();
@@ -499,11 +536,15 @@ SteeringRules::Unit Describe(Player* bot, Unit* unit)
         homeZ = z;
     }
     // AT1b (AT.5): the engine's height band (Creature::CanStartAttack: 3 yd and the combat distance between the two
-    // bodies' edges, WorldObject::GetDistanceZ), none for a flyer, and the height to the keep-out's anchor
+    // bodies' edges, WorldObject::GetDistanceZ), none for a flyer, and the height to the keep-out's anchor where the
+    // bot stands or will within the keep-out's radius (AT2a3)
     if (npc && !creature->CanFly())
         seen.bandYards =
             CREATURE_Z_ATTACK_RANGE + creature->m_CombatDistance + creature->GetObjectSize() + bot->GetObjectSize();
-    seen.heightToBot = std::fabs((SteeringRules::KeepOutAtHome(seen) ? homeZ : seen.z) - bot->GetPositionZ());
+    seen.heightToBot = SteeringRules::HeightToWay(SteeringRules::KeepOutAnchor(seen),
+                                                  SteeringRules::KeepOutAtHome(seen) ? homeZ : seen.z,
+                                                  seen.aggroReach + SteeringRules::AGGRO_MARGIN_YARDS + PetYards(bot),
+                                                  way.points.data(), way.z.data(), way.count);
     return seen;
 }
 
@@ -541,9 +582,14 @@ void FillNear(PlayerbotAI* botAI, Player* bot, Store& store, RowOf row)
     std::array<SteeringRules::SightMemo, SteeringRules::UNITS_MAX> sight{};
     std::uint32_t pictured = 0;
     std::uint32_t rays = 0;
+    SteeringRules::WayHeights const way = !worker.keptCount ? SteeringRules::WayHeights{}
+                                          : SteeringRules::Holds(store.list, SourceValue(Source::Walk))
+                                              ? KeptHeights(bot, store.keptHeights)
+                                              : HeightsNow(bot);
+    float const petYards = worker.keptCount ? PetYards(bot) : 0.0f;
     for (std::size_t i = 0; i < worker.keptCount; ++i)
     {
-        SteeringRules::Unit& unit = store.units[i] = Describe(bot, worker.kept[i]);
+        SteeringRules::Unit& unit = store.units[i] = Describe(bot, worker.kept[i], way);
         SteeringRules::SightMemo& memo = sight[i];
         memo.id = unit.id;
         for (std::size_t m = 0; m < store.sightCount; ++m)
@@ -564,6 +610,24 @@ void FillNear(PlayerbotAI* botAI, Player* bot, Store& store, RowOf row)
         {
             SteeringRules::TakeSight(memo, worker.kept[i]->IsWithinLOSInMap(bot), now);
             ++rays;
+        }
+        // AT2a3 (AT.5): out of sight where the bot stands, the unit is asked from the point of its way nearest to it,
+        // where the engine will ask (WaySightPoint); the line ends at the bot's eyes there (as EndBlindIn's)
+        if (memo.known && !memo.sight && SteeringRules::WaySightStale(memo, now) &&
+            SteeringRules::SightDecides(watcher, unit))
+        {
+            SteeringRules::Point at;
+            float atZ = 0.0f;
+            bool waySight = false;
+            if (SteeringRules::WaySightPoint(SteeringRules::KeepOutAnchor(unit),
+                                             unit.aggroReach + SteeringRules::AGGRO_MARGIN_YARDS + petYards,
+                                             way.points.data(), way.z.data(), way.count, at, atZ))
+            {
+                Unit const* seen = worker.kept[i];
+                waySight = seen->IsWithinLOS(at.x, at.y, atZ + bot->GetCollisionHeight() - seen->GetCollisionHeight());
+                ++rays;
+            }
+            SteeringRules::TakeWaySight(memo, waySight, now);
         }
         SteeringRules::SightInto(memo, now, unit);
     }
@@ -983,6 +1047,8 @@ bool ActWalk(PlayerbotAI* botAI, Player* bot, Store& store, SteeringRules::WalkO
 {
     using SteeringRules::WalkAnswer;
     bool live = true;
+    // AT2a3: a way taken from the watch (no hold yet) is the live spline: its heights are kept with it
+    bool const fresh = !SteeringRules::Holds(store.list, SourceValue(Source::Walk));
     if (SteeringRules::Holds(store.list, SourceValue(Source::Walk)) && out.answer != WalkAnswer::Round &&
         out.answer != WalkAnswer::Wait && out.answer != WalkAnswer::Danger)
         live = Withdraw(botAI, bot, store,
@@ -995,6 +1061,8 @@ bool ActWalk(PlayerbotAI* botAI, Player* bot, Store& store, SteeringRules::WalkO
             std::size_t const count = SteeringRules::WalkEntries(out.point, met, out.count, RankValue(Rank::Walk),
                                                                  entries.data(), entries.size());
             store.kept = way;
+            if (fresh)
+                store.keptHeights = HeightsNow(bot);
             store.walkBeginMs = now;
             store.hold = SteeringRules::WalkHold::None;
             ++store.walkRounds;
@@ -1005,6 +1073,8 @@ bool ActWalk(PlayerbotAI* botAI, Player* bot, Store& store, SteeringRules::WalkO
             if (store.hold != SteeringRules::WalkHold::Wait)
             {
                 store.kept = way;
+                if (fresh)
+                    store.keptHeights = HeightsNow(bot);
                 ++store.walkWaits;
             }
             Hold(botAI, bot, store, SteeringRules::WalkHold::Wait, met, out.count, now);

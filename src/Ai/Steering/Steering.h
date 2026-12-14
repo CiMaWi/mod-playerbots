@@ -114,6 +114,7 @@ struct Store
     // WAY_YARDS), when the detour began, the creatures the choice met at its last look, and the counters: choices,
     // detours, handbacks by cause (the way clear, run dry, a fight, the net), orders again
     SteeringRules::Way kept;
+    SteeringRules::WayHeights keptHeights;  // AT2a3: the kept spline's points with their heights, the band's measure
     std::uint32_t walkBeginMs = 0;
     std::array<WalkSeen, SteeringRules::UNITS_MAX> walkSeen{};
     std::size_t walkSeenCount = 0;
