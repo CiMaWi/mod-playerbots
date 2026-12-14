@@ -142,6 +142,9 @@ struct Plan
     // A search failed: at the first step the plan is empty, at a later one the route ends with the stops before it
     TravelRoute::Failure failure{TravelRoute::Failure::None};
     TieWord tie{TieWord::None};  // what the tie decided of the first stop (Build)
+    // The wanted need's service the tie counted and its yards from the stop's point; set when tie is Need
+    std::optional<WorldTravel::WantedService> tieService;
+    float tieServiceYards{0.0f};
     // Questing-3 QT2: the far places' routes (Ask::farPlaces), best first; each begins with its far stop, whose walk
     // is the trip. Their searches are their own, not the plan's
     std::vector<Plan> farRoutes;
@@ -322,6 +325,8 @@ struct TieKey
     bool underWay{false};  // questing-3 QT36b, QT37: the ask's stop under way
     bool begun{false};
     bool servesNeed{false};  // questing-4 QU50 (QU.38): the stop is within STOP_JOIN_YARDS of a wanted need's service
+    WorldTravel::WantedService const* service{nullptr};  // the nearest such service, into Ask::services
+    float serviceYards{0.0f};
     std::uint32_t yellowHandIns{0};
     float walkSeconds{0.0f};
 };
@@ -383,7 +388,15 @@ inline TieKey TieKeyOf(Choice const& choice, std::span<Need const> needs, QuestI
         WorldTravel::ErrandPlace const at{choice.candidate.mapId, choice.candidate.x, choice.candidate.y,
                                           choice.candidate.z};
         for (WorldTravel::WantedService const& service : ask.services)
-            key.servesNeed = key.servesNeed || WorldTravel::Yards(at, service.Place) <= WorldTravel::STOP_JOIN_YARDS;
+        {
+            float const yards = WorldTravel::Yards(at, service.Place);
+            if (yards <= WorldTravel::STOP_JOIN_YARDS && (!key.service || yards < key.serviceYards))
+            {
+                key.service = &service;
+                key.serviceYards = yards;
+            }
+        }
+        key.servesNeed = key.service != nullptr;
     }
     for (NeedCredits const& one : choice.candidate.offer->needs)
     {
@@ -1066,6 +1079,8 @@ inline Plan Build(TravelGraph const& graph, NodeTargets const& targets, QuestInd
     std::optional<Detail::Walk> drawnWalk;  // questing-4 QU48: the draw's route from a stop none was begun at
     Detail::Walk* taken = &base;
     TieWord tie = TieWord::None;
+    std::optional<WorldTravel::WantedService> tieService;
+    float tieServiceYards = 0.0f;
     std::vector<Plan> farRoutes;
     if (ask.maxStops > 0 && ask.horizonMinutes > 0.0f)
     {
@@ -1212,6 +1227,15 @@ inline Plan Build(TravelGraph const& graph, NodeTargets const& targets, QuestInd
                     tie = TieWordOf(TieKeyOf(*first, base.log.needs, index, ask),
                                     TieKeyOf(*displaced, base.log.needs, index, ask));
             }
+            if (tie == TieWord::Need)
+            {
+                TieKey const key = TieKeyOf(*first, base.log.needs, index, ask);
+                if (key.service)
+                {
+                    tieService = *key.service;
+                    tieServiceYards = key.serviceYards;
+                }
+            }
             if (ask.meter && ask.meter->choices)
                 *ask.meter->choices = ListChoices(choices, *first, base.log.needs, index, ask, base.ahead.needs);
             if (firsts == 1)
@@ -1231,6 +1255,8 @@ inline Plan Build(TravelGraph const& graph, NodeTargets const& targets, QuestInd
     }
     Plan plan = std::move(taken->plan);
     plan.tie = tie;
+    plan.tieService = tieService;
+    plan.tieServiceYards = tieServiceYards;
     plan.farRoutes = std::move(farRoutes);
     if (ask.meter)
     {

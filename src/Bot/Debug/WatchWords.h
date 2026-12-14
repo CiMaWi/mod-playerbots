@@ -64,7 +64,8 @@ enum class Why : std::uint8_t
     Errand,  // an errand trip's start reasons, else the goal's
     Abort,
     Death,
-    Profession
+    Profession,
+    Tie  // a quest route's first stop (planner PN4): NodeRoute::TIE_WORDS, a need tie with its errand kind
 };
 
 using Word = std::pair<std::string_view, std::string_view>;
@@ -143,6 +144,13 @@ constexpr Word PROFESSION_WORDS[] = {{"use_soon", "needs it soon"},
                                      {"interest", "likes it"},
                                      {"sale", "to sell"}};
 
+// `none` has no words: a route no tie decided names its first stop alone
+constexpr Word TIE_WORDS_SAID[] = {{"at_hand", "it is right here"},    {"under_way", "already on the way"},
+                                   {"begun", "already begun"},         {"need_train", "a trainer is there"},
+                                   {"need_sell", "a vendor is there"}, {"need_repair", "a repairer is there"},
+                                   {"need_shop", "a shop is there"},   {"yellow", "more quests to hand in"},
+                                   {"walk", "it is nearest"},          {"draw", "it felt like it"}};
+
 template <std::size_t N>
 constexpr std::string_view Find(Word const (&words)[N], std::string_view word)
 {
@@ -178,6 +186,8 @@ inline std::string_view WhyWords(Why why, std::string_view reason)
             return Find(DEATH_WORDS, reason);
         case Why::Profession:
             return Find(PROFESSION_WORDS, reason);
+        case Why::Tie:
+            return Find(TIE_WORDS_SAID, reason);
         default:
             return {};
     }
@@ -210,6 +220,9 @@ constexpr Line TABLE[] = {
     {Kind::QuestExec, "explore_used", "", "Exploring for \"{quest}\""},
     {Kind::QuestExec, "talk_used", "", "Talking to {who|someone} for \"{quest}\""},
     {Kind::QuestExec, "sit", "", "Resting"},
+    {Kind::QuestField, "first_hand_in", "", "New quest route: first to hand in \"{quest}\"{:why}", Why::Tie},
+    {Kind::QuestField, "first_take", "", "New quest route: first to take \"{quest}\"{:why}", Why::Tie},
+    {Kind::QuestField, "first_field", "", "New quest route: first to work on \"{quest}\"{:why}", Why::Tie},
     {Kind::QuestUse, "", "used", "Using {item|a quest item} on {who} for \"{quest}\""},
     {Kind::QuestUse, "", "used", "Using {item|a quest item} for \"{quest}\""},
     {Kind::Target, "grind", "value", "Attacking {who|a creature}: useful for a quest"},
