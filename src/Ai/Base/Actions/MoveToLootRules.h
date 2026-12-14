@@ -7,6 +7,7 @@
 #ifndef _PLAYERBOT_MOVETOLOOTRULES_H
 #define _PLAYERBOT_MOVETOLOOTRULES_H
 
+#include <algorithm>
 #include <cstdint>
 
 // The progress watch of MoveToLootAction: when a loot target the bot gets no nearer to is given up.
@@ -48,6 +49,11 @@ inline bool GiveUp(Watch& watch, std::uint64_t target, float distance, std::uint
     watch = Watch{};
     return true;
 }
+// A target farther than the yards it may be taken from (`lootYards`, Playerbots.LootDistance, or its `reach`: a chest
+// the chest rule took, a node passed by) is out of the bot's reach: the bot was carried or walked away from it, and a
+// path search to it can hold the map update for most of a second (planner PN41). The pickup's own bound
+// (LootObjectStack::GetNearest)
+inline bool Beyond(float distance, float lootYards, float reach) { return distance > std::max(lootYards, reach); }
 }  // namespace MoveToLootRules
 
 #endif

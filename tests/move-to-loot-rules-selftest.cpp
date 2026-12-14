@@ -8,7 +8,8 @@
 // bot gets no nearer to is given up 5 s after its first call, also when the calls come 10 s or more apart (the old
 // rule restarted the clock at such a gap and never gave up); a gain restarts the clock, jitter does not; a reached
 // target is never given up; a new target starts its own clock; a chest the chest rule took (QT41) restarts its clock
-// after a pause between calls. Where the bot stands is a live test (nr-loot-mounted).
+// after a pause between calls; a target farther than max(loot distance, its reach) is beyond reach (planner PN41).
+// Where the bot stands is a live test (nr-loot-mounted), the far target one too (loot-kneel far-chest).
 // Build (Git Bash, module root):
 //   clang-cl /std:c++20 /EHsc /W4 /WX /I src/Ai/Base/Actions tests/move-to-loot-rules-selftest.cpp
 
@@ -142,6 +143,19 @@ int main()
             if (GiveUp(chestSteady, CORPSE, 8.0f, t, CONTACT, true))
                 givenAt = static_cast<long>(t);
         Check(givenAt == 5000, "chest: calls 1 s apart without a gain: given up at 5 s");
+    }
+
+    // The bound (PN41): beyond max(loot distance, reach) a target is dropped before any path search
+    {
+        constexpr float LOOT = 15.0f;    // Playerbots.LootDistance's default
+        constexpr float SIGHT = 100.0f;  // a chest the chest rule took: min(150, Playerbots.SightDistance)
+        Check(!Beyond(14.0f, LOOT, 0.0f), "a corpse within the loot distance is in reach");
+        Check(!Beyond(LOOT, LOOT, 0.0f), "the loot distance itself is in reach");
+        Check(Beyond(15.5f, LOOT, 0.0f), "a corpse past the loot distance is beyond");
+        Check(!Beyond(90.0f, LOOT, SIGHT), "a chest within the rule's sight is in reach");
+        Check(Beyond(4150.0f, LOOT, SIGHT), "a chest the bot was carried 4150 yd from is beyond");
+        Check(Beyond(16.0f, LOOT, 5.0f) && !Beyond(14.0f, LOOT, 5.0f),
+              "a reach below the loot distance changes nothing");
     }
 
     // The millisecond clock wraps (getMSTime): the difference is unsigned
