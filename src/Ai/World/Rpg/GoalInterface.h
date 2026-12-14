@@ -821,6 +821,9 @@ struct BotGoals
     bool ownEndReached{false};
     std::optional<QuestOrderEnd> heldAsk;
     bool ownEndAsked{false};
+    // Planner PN7: the last status end to idle held its ask, so the route walks on from the moments before it
+    // (Goals::Delta::passed); spent with them
+    bool stopPassed{false};
     QuestLog::Round pickups;  // a bot on an order: the accepts since its last plan (NotePickup)
     bool paused{false};       // the bridge paused the bot's plan (BridgePause)
     std::uint32_t pausedMs{0};
@@ -1127,6 +1130,7 @@ inline Goals::Delta MomentsOf(BotGoals const& goals)
     moments.checkpoint = goals.checkpoint;
     moments.stall = goals.stall;
     moments.group = goals.group;
+    moments.passed = goals.stopPassed;
     return moments;
 }
 
@@ -1137,6 +1141,7 @@ inline void SpendMoments(BotGoals& goals)
     goals.checkpoint = false;
     goals.stall = false;
     goals.group = false;
+    goals.stopPassed = false;
 }
 
 // Strength SG7: a plan decides (beside SpendMoments). One asked with the strength flag set made the checkpoint's choice
@@ -1420,7 +1425,9 @@ inline bool EndRouteOrder(BotGoals& goals, QuestOrder const& ended, QuestOrderEn
 {
     if (!IsRouteOrder(goals, ended))
         return false;
-    goals.orderEnded = goals.orderEnded || std::exchange(goals.route.switchWaits, false);
+    // Planner PN7: a replaced walk's end is no stop; a switch that waits waits for the next order's end
+    if (end != QuestOrderEnd::Replaced)
+        goals.orderEnded = goals.orderEnded || std::exchange(goals.route.switchWaits, false);
     goals.checkpoint = goals.checkpoint || end == QuestOrderEnd::Done;    // questing-4 QU35: the activity's checkpoint
     goals.strengthDue = goals.strengthDue || end == QuestOrderEnd::Done;  // strength SG7: its choice is due
     if (end == QuestOrderEnd::Done)  // questing-4 QU37c: a quest order between two variations
@@ -1524,6 +1531,23 @@ constexpr bool OwnEndGoesOn(QuestOrderEnd end, bool reached)
     return FailOfEnd(end, reached) == OrderFail::None && end != QuestOrderEnd::Bags && end != QuestOrderEnd::NoEnder;
 }
 
+// Planner PN7 (PN.32): whether the held plan's switch changes the goal at this status end: ReplanDecision's own, with
+// the moments since the last plan and the next order walking, as the plan asked here meets them (a pick-up, a deferred
+// pressing need, a better goal; an end with no moment changes nothing). Its variation is the idle step's
+// (Goals::HeldVariation), so none is drawn here. Only the fresh plan switches: the held plan prices from its snapshot
+inline bool StopSwitches(BotGoals const& goals)
+{
+    Active const& goal = goals.slot.Query();
+    Goals::ReplanInput in;
+    in.current = {goal.kind, goal.target, goal.valuePerMinute, false, false, goal.targetType};
+    in.fresh = &goals.plan->ranked;
+    in.delta = MomentsOf(goals);
+    in.delta.passed = false;
+    in.orderRuns = true;
+    in.variationTaken = true;
+    return Goals::ReplanDecision(in).verdict != Goals::ReplanVerdict::Stay;
+}
+
 // Planner PN24 (PN.32): whether a status end that leaves the bot idle asks a plan. It asks none when it is the near
 // route's own end of its running order that goes on (OwnEndGoesOn) and the held route has an order after it: the
 // route gives that order, and the checkpoint reads the held plan (Goals::HeldVariation). A failure or danger end, the
@@ -1539,14 +1563,18 @@ inline bool AsksAtStatusEnd(BotGoals const& goals, StatusEnd::Outcome outcome)
 }
 
 // The status end's part of it (Planner::OnStatusEnd): true asks a plan; an ask the rule holds is the idle step's
-// (OwesAsk). Every status end spends the own end it read, so a later end reads none
+// (OwesAsk), and its moments are passed (BotGoals::stopPassed). A held end at which the held plan switches asks too
+// (planner PN7: StopSwitches), and no spare one. Every status end spends the own end it read, so a later end reads none
 inline bool StatusEndAsks(BotGoals& goals, StatusEnd::Outcome outcome, bool toIdle)
 {
-    bool const asks = toIdle && AsksAtStatusEnd(goals, outcome);
+    bool const routeAsks = toIdle && AsksAtStatusEnd(goals, outcome);
+    bool const asks = routeAsks || (toIdle && StopSwitches(goals));
+    if (toIdle)
+        goals.stopPassed = !asks;
     if (toIdle && !asks)
         goals.heldAsk = goals.ownEnd;
     if (asks)
-        goals.ownEndAsked = goals.ownEnd && OwnEndGoesOn(*goals.ownEnd, goals.ownEndReached);
+        goals.ownEndAsked = routeAsks && goals.ownEnd && OwnEndGoesOn(*goals.ownEnd, goals.ownEndReached);
     goals.ownEnd.reset();
     return asks;
 }

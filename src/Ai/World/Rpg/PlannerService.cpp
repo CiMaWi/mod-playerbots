@@ -1566,8 +1566,10 @@ bool StartHeldVariation(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& go
 // A fresh plan (GoalApply::OnFreshPlan): for a planner goal ReplanDecision says stay, switch or pick up, and a switch
 // starts the chosen option at once; during a fallback status the plan's best option starts the same way. The start
 // ends the running status as interrupted; an option that cannot start ends nothing (counted). A sickness rest the
-// bot's own status started is adopted: the SickWait goal and its row, the status runs on
-void ConsiderSwitch(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, uint32 now, QuestTests const& tests)
+// bot's own status started is adopted: the SickWait goal and its row, the status runs on. `orderReplacedNow`: this
+// plan replaced the running order (planner PN7: the walk goes on, no stop for an errand)
+void ConsiderSwitch(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, uint32 now, QuestTests const& tests,
+                    bool orderReplacedNow)
 {
     // Questing-4 QU35 (review note 2): the moments since the last plan that decided; a Keep leaves them to the next
     Goals::Delta const moments = GoalApply::MomentsOf(goals);
@@ -1617,7 +1619,9 @@ void ConsiderSwitch(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals,
         probe(-1, "keep", nullptr, -1);
         return;
     }
-    Goals::Replan const replan = Goals::ReplanDecision(ReplanInputOf(bot, goals, moments));
+    Goals::ReplanInput in = ReplanInputOf(bot, goals, moments);
+    in.orderReplacedNow = orderReplacedNow;
+    Goals::Replan const replan = Goals::ReplanDecision(in);
     LogStrength(bot, goals);
     SpendPlanMoments(botAI, goals);
     if (replan.verdict == Goals::ReplanVerdict::Stay || !replan.chosen)
@@ -1755,7 +1759,7 @@ void TakeGoals(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Resu
         default:
             break;
     }
-    ConsiderSwitch(botAI, bot, goals, now, TestsOf(bot, workable));
+    ConsiderSwitch(botAI, bot, goals, now, TestsOf(bot, workable), replaced && !wasReplaced);
     if (GoalApply::RouteRowDue(replaced, wasReplaced, changesAtPlan, goals.slot))
         LogRouteGoal(bot, *answer->plan, goals.slot.Query().target);
     // Assembly's offers (groups and guilds WS12c): a take started its Join goal above; every other offer the plan

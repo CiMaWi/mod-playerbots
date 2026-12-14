@@ -2635,6 +2635,9 @@ struct Delta
     bool orderEnd{false};    // questing-4 QU34: the order a switch waited for ended
     bool checkpoint{false};  // questing-4 QU35: a checkpoint of the activity (a route order done)
     bool stall{false};       // questing-4 QU35: the stall net asked
+    // Planner PN7: a status end held its ask after the order end and checkpoint above (GoalApply::StatusEndAsks): the
+    // route walks a later order since, so neither is a stop an errand rides on
+    bool passed{false};
 };
 
 struct ReplanInput
@@ -2647,6 +2650,9 @@ struct ReplanInput
     // work left that a due option waits for that end too
     bool orderRuns{false};
     bool finishFirst{false};
+    // Planner PN7: the plan decided replaced the running order, which the bot still walks (not under way for the
+    // switch, but no stop either)
+    bool orderReplacedNow{false};
     // Questing-4 QU37c: the variation's draw: the bot's guid counter, its quest orders done and whether a variation
     // was taken since the last one (GoalApply::BotGoals)
     std::uint32_t botKey{0};
@@ -2831,12 +2837,19 @@ inline Replan ReplanDecision(ReplanInput const& in)
             return replan;
         }
     }
+    // Planner PN7 (NQ.17): the at-hand radius has no direction, so an errand (each one here is below pressing) rides on
+    // a stop: while an order walks, under way or replaced by this plan, only the stall net or an order's end or
+    // checkpoint no held ask passed is one. A replaced walk sets no wait: its end is no stop (EndRouteOrder)
+    bool const stops = in.delta.stall || ((in.delta.orderEnd || in.delta.checkpoint) && !in.delta.passed);
+    bool orderFirst = false;
     if (higher)
     {
         Option const& next = options[best];
-        if (!orderRuns)
+        bool const rides = next.kind == GoalKind::Errand && (in.orderRuns || in.orderReplacedNow) && !stops;
+        if (!orderRuns && !rides)
             return IsInterlude(next.kind) ? pickUp(next) : switchTo(next);
-        replan.deferred = true;
+        replan.deferred = in.orderRuns;
+        orderFirst = true;
     }
     else if (best != none && KindPlaceOf(options[best]) == place && !IsInterlude(options[best].kind))
     {
@@ -2864,7 +2877,7 @@ inline Replan ReplanDecision(ReplanInput const& in)
         return replan;
     }
 
-    replan.reason = replan.deferred ? "order_first" : "current_best";
+    replan.reason = replan.deferred || orderFirst ? "order_first" : "current_best";
     return replan;
 }
 
