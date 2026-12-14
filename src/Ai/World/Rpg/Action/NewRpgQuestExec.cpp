@@ -576,6 +576,8 @@ bool NewRpgDoQuestAction::DoOrder(NewRpgInfo::DoQuest& data)
                                                        GetMSTimeDiffToNow(run.startedAt), false))
         {
             Planner::QuestOrderEnd const end = Planner::QuestOrderEnd::Danger;
+            // Awareness AS33: the event this order ends on ends no other (AwarenessRules::SpendOrderDanger)
+            Awareness::SpendOrderDanger(botAI);
             NewRpgHelpers::StandFromOrderWait(botAI, Planner::QuestOrderEndName(end));
             ClearTarget(data);
             RpgStatus::End(botAI, Planner::QuestFieldExec::OutcomeOf(end), {.word = Planner::QuestOrderEndName(end)});
@@ -643,7 +645,10 @@ bool NewRpgDoQuestAction::DoOrder(NewRpgInfo::DoQuest& data)
         // Awareness AS13 (AS.37): a quiet that ended with every candidate left (QuietEnd's danger) is awareness's
         // `no_target`, raised for this order (one event and one `Retreat danger` row per order); the order ends on it
         if (end == Planner::QuestOrderEnd::Danger)
+        {
             Awareness::RaiseOrderDanger(botAI, AwarenessRules::DangerCause::NoTarget, run.startedAt);
+            Awareness::SpendOrderDanger(botAI);
+        }
         NewRpgHelpers::StandFromOrderWait(botAI, Planner::QuestOrderEndName(end));
         ClearTarget(data);
         RpgStatus::End(botAI, Planner::QuestFieldExec::OutcomeOf(end), {.word = Planner::QuestOrderEndName(end)});
@@ -673,6 +678,11 @@ bool NewRpgDoQuestAction::DoOrder(NewRpgInfo::DoQuest& data)
             return true;
         }
     }
+    // Awareness AW54d (DP.23): a look that left a creature and holds none waits aside or ends the order (awareness's
+    // NewRpgQuestWait.cpp); else nothing was left. AS33 (AS32 fault 1b): asked before the trigger's walk, since an
+    // open wait holds every step to the aim, a trigger's too; a node whose look left a creature is not reported empty
+    if (WaitAside(data))
+        return true;
     // Questing-3 QT32 (QT.20): none in sight, the trigger of an open explore need is walked into before the node is
     // reported empty
     if (WorkTrigger(data, look))
@@ -682,10 +692,6 @@ bool NewRpgDoQuestAction::DoOrder(NewRpgInfo::DoQuest& data)
     }
     if (look)
         NoteEmptyLook(botAI, bot, data, yards);
-    // Awareness AW54d (DP.23): a look that left a creature and holds none waits aside or ends the order (awareness's
-    // NewRpgQuestWait.cpp); else nothing was left
-    if (WaitAside(data))
-        return true;
     // None in sight: to the aim (travel's walk), arrived or not (QS25a); only there the bot sits out the wait (QS7a;
     // the user, 2026-11-28). A node seen empty asks the planner at once (QT30); the order's dry end gives the choice
     // back to it where no plan answered or the wait it paid for brought nothing

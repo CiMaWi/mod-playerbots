@@ -177,6 +177,9 @@ struct Store
     Leaving leaving;
     // The trip id of a leaving's walk a death cut: ended at the next rise's judgement (0: none)
     std::uint32_t droppedWalk = 0;
+    // AS33 (AS32 fault 4): the trip id of a leaving's walk that ended `done` while the walk goes on (ASL1): a death on
+    // it still drops it (AwarenessRules::TripDeathDrops); ended by the next death (0: none)
+    std::uint32_t leaveTrip = 0;
     // AW33b: the self-rise rule's last ask (one per tick), the first ask of a body whose death has no edge's stamp,
     // and the self-resurrection it ordered (the Rise row's `self`); all ended by the rise and by the next death
     std::uint32_t selfRiseAskMs = 0;
@@ -323,7 +326,8 @@ bool CareStretch(PlayerbotAI* botAI);
 // AS13 (AS.29, INTERFACE.md §19.4): what a caller reads after a flight: the careful stretch (CareStretch) and the
 // danger awareness raised, its cause or none, with its getMSTime stamp. The danger is kept until the bot is ROW_YARDS
 // from where it stood at the raise or ROW_SECONDS have passed (AwarenessRules::DangerAt): any number of readers, in
-// any order; the read clears nothing. A caller ends its order on a danger raised while that order ran. O(1)
+// any order; the read clears nothing. A caller ends its order on a danger raised while that order ran, and one an
+// order already ended on is none here (AS33, AwarenessRules::OrderDangerAt). O(1)
 struct AfterFlight
 {
     bool careful = false;
@@ -341,6 +345,9 @@ AfterFlight ReadAfterFlight(PlayerbotAI* botAI);
 // no store. O(1), the bot's map thread
 AwarenessRules::DangerCause RaiseOrderDanger(PlayerbotAI* botAI, AwarenessRules::DangerCause cause,
                                              std::uint32_t order);
+// AS33 (AS32 fault 3): the caller ended its order `danger`: the event it ended on is spent and ends no other order
+// (AwarenessRules::SpendOrderDanger). O(1)
+void SpendOrderDanger(PlayerbotAI* botAI);
 
 // AS18c (AS.33): the walk's danger outside an order (a trip's leg, the gather walk, a quest status without an order):
 // its `Retreat danger` row, id `way_blocked`, at every walk that takes it (Steering::TakeBlocked). O(1)

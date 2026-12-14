@@ -9784,6 +9784,38 @@ void TestLeaveWalk()
     Check(!IsLeaveWalk(true, 0, -400.0f, 120.0f, 1, -400.0f, 120.0f), "the same spot on another map: the bot's own");
     Check(!IsLeaveWalk(true, 0, -400.0f, 120.0f, 0, -400.0f, 120.0f + 2.0f * LEAVE_TRIP_YARDS),
           "just beyond the reach: the bot's own");
+    // AS33 (AS32 fault 4): a death drops the leave's walk while it is walked, and after the leaving's `done` the same
+    // trip (the walk goes on to its place, ASL1); another trip or none is not dropped
+    Check(TripDeathDrops(41, true, 0) == 41, "death drop: the leave's walk under way is dropped");
+    Check(TripDeathDrops(41, false, 41) == 41, "death drop: the leave's walk after its done is dropped too");
+    Check(TripDeathDrops(52, false, 41) == 0, "death drop: another trip after a done is the bot's own: kept");
+    Check(TripDeathDrops(0, false, 41) == 0 && TripDeathDrops(0, true, 0) == 0, "death drop: no trip, none dropped");
+    Check(TripDeathDrops(52, false, 0) == 0, "death drop: no leave at all: none dropped");
+}
+
+// AS33 (AS32 fault 6): the points a corpse walk MoveTo refused tries, and what counts as a way to the corpse
+void TestCorpseNear()
+{
+    Spot const corpse = CorpseNearPoint(10.0f, -1940.0f, 160.0f, -1700.0f, 0);
+    Check(corpse.x == 10.0f && corpse.y == -1940.0f, "corpse near: the first point is the corpse");
+    for (std::uint32_t n = 1; n < CORPSE_NEAR_POINTS; ++n)
+    {
+        Spot const at = CorpseNearPoint(10.0f, -1940.0f, 160.0f, -1700.0f, n);
+        float const fromCorpse = PlanarDistance(at.x, at.y, 10.0f, -1940.0f);
+        Check(std::fabs(fromCorpse - CORPSE_NEAR_STEP_YARDS * static_cast<float>(n)) < 0.01f,
+              "corpse near: each point a step further from the corpse");
+        Check(std::fabs(fromCorpse + PlanarDistance(at.x, at.y, 160.0f, -1700.0f) -
+                        PlanarDistance(10.0f, -1940.0f, 160.0f, -1700.0f)) < 0.01f,
+              "corpse near: on the line to the ghost");
+        Check(fromCorpse <= CORPSE_NEAR_YARDS, "corpse near: within the reclaim's reach");
+    }
+    Spot const past = CorpseNearPoint(0.0f, 0.0f, 4.0f, 0.0f, 3);
+    Check(past.x == 4.0f && past.y == 0.0f, "corpse near: never past the ghost");
+    Spot const here = CorpseNearPoint(5.0f, 5.0f, 5.0f, 5.0f, 2);
+    Check(here.x == 5.0f && here.y == 5.0f, "corpse near: a ghost at the corpse keeps the corpse");
+    Check(ReachesCorpse(true, 0.0f) && ReachesCorpse(true, CORPSE_NEAR_YARDS), "corpse near: a path to it reaches");
+    Check(!ReachesCorpse(true, CORPSE_NEAR_YARDS + 0.5f), "corpse near: a path ending beyond the reach does not");
+    Check(!ReachesCorpse(false, 0.0f), "corpse near: no path, no way");
 }
 
 // AW55: care after a death, leaving at the third (INTERFACE.md §3.5, §3.6, §3.9 part 5; AW.36, AW.41). Each unit
@@ -12401,6 +12433,40 @@ void TestAs13OrderNamed()
     Check(endedAt == 10,
           "order danger: a raise on the walk ends the order at the first step out of combat after it, not at an "
           "engage that never comes");
+    // AS33 (AS32 fault 3): a danger event ends at most one order. Two orders begun in one millisecond share a start
+    // stamp: the first ends `danger` on its wait_out (spent), the second's own wait_out is a new event with its row
+    OrderDanger same;
+    FlightStretch calm;
+    OrderRaise const firstOut = RaiseForOrder(same, 20000, DangerCause::WaitOut, false, DangerCause::None);
+    SpendOrderDanger(same, calm);
+    OrderRaise const secondOut = RaiseForOrder(same, 20000, DangerCause::WaitOut, false, DangerCause::None);
+    OrderRaise const secondAgain = RaiseForOrder(same, 20000, DangerCause::NoTarget, false, DangerCause::None);
+    Check(firstOut.due && secondOut.cause == DangerCause::WaitOut && secondOut.due &&
+              secondAgain.cause == DangerCause::WaitOut && !secondAgain.due && !calm.dangerSpent,
+          "order danger: an order ended on its event spends it; the next order under the same stamp raises its own, "
+          "rowed, and answers that one after");
+    // A fled_twice raised as one order ends and the next begins (the same millisecond): the order that ends on it
+    // spends it, the next order does not end on it; other readers still see it (DangerAt)
+    FlightStretch raisedStretch;
+    As13Run(raisedStretch, As13Flight{As13At(100, 0.0f), As13At(110, 30.0f), FlightOutcome::Reset});
+    As13Run(raisedStretch, As13Flight{As13At(120, 10.0f), As13At(130, 40.0f), FlightOutcome::Caught});
+    StretchAt const atRaise = As13At(130, 40.0f);
+    bool const endsFirst = DangerEndsOrder(OrderDangerAt(raisedStretch, atRaise), 0, 60000, false);
+    OrderDanger previous;
+    SpendOrderDanger(previous, raisedStretch);
+    bool const endsNext = DangerEndsOrder(OrderDangerAt(raisedStretch, atRaise), 0, 0, false);
+    OrderRaise const nextOut = RaiseForOrder(previous, 130000, DangerCause::WaitOut, false,
+                                             raisedStretch.dangerSpent ? DangerCause::None : raisedStretch.danger);
+    Check(raisedStretch.danger == DangerCause::FledTwice && endsFirst && !endsNext &&
+              DangerAt(raisedStretch, atRaise) == DangerCause::FledTwice && nextOut.cause == DangerCause::WaitOut &&
+              nextOut.due,
+          "order danger: a fled_twice an order ended on ends no next order, begun in its millisecond or later; the "
+          "next order's own wait_out is its event, rowed");
+    // A later flight's new raise in a new stretch is a new event again
+    As13Run(raisedStretch, As13Flight{As13At(400, 500.0f), As13At(410, 530.0f), FlightOutcome::Reset});
+    As13Run(raisedStretch, As13Flight{As13At(420, 510.0f), As13At(430, 540.0f), FlightOutcome::Caught});
+    Check(!raisedStretch.dangerSpent && OrderDangerAt(raisedStretch, As13At(430, 540.0f)) == DangerCause::FledTwice,
+          "order danger: a new fled_twice is unspent: it ends the order it is raised in");
 }
 
 // Generated asks of orders (a run of asks per order, orders in turn) against the reference: per order, its first ask
@@ -12856,6 +12922,7 @@ int main(int argc, char** argv)
     TestLeave();
     TestLeaveStep();
     TestLeaveWalk();
+    TestCorpseNear();
     TestAw55RiseLine();
     TestAw55Row();
     TestAw55Care();

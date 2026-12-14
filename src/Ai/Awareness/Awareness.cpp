@@ -1299,7 +1299,7 @@ AfterFlight ReadAfterFlight(PlayerbotAI* botAI)
     read.careful = CareStretch(botAI);
     AwarenessRules::StretchAt const at{getMSTime(), bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY()};
     read.flight = AwarenessRules::AfterSurvivedFlight(store->stretch, at);
-    read.danger = AwarenessRules::DangerAt(store->stretch, at);
+    read.danger = AwarenessRules::OrderDangerAt(store->stretch, at);
     read.dangerMs = read.danger != AwarenessRules::DangerCause::None ? store->stretch.dangerMs : 0;
     return read;
 }
@@ -1312,17 +1312,25 @@ AwarenessRules::DangerCause RaiseOrderDanger(PlayerbotAI* botAI, AwarenessRules:
     Store& store = *botAI->awareness;
     std::uint32_t const now = getMSTime();
     std::uint32_t const ran = getMSTimeDiff(order, now);
-    // The flight's danger raised while this order ran (its stamp no older than the order's start) is the order's event
-    AwarenessRules::DangerCause const fled =
-        store.stretch.danger != AwarenessRules::DangerCause::None && getMSTimeDiff(store.stretch.dangerMs, now) <= ran
-            ? store.stretch.danger
-            : AwarenessRules::DangerCause::None;
+    // The flight's danger raised while this order ran (its stamp no older than the order's start) is the order's
+    // event, unless an earlier order ended on it (AS33)
+    AwarenessRules::DangerCause const fled = !store.stretch.dangerSpent &&
+                                                     store.stretch.danger != AwarenessRules::DangerCause::None &&
+                                                     getMSTimeDiff(store.stretch.dangerMs, now) <= ran
+                                                 ? store.stretch.danger
+                                                 : AwarenessRules::DangerCause::None;
     AwarenessRules::OrderRaise const raise =
         AwarenessRules::RaiseForOrder(store.orderDanger, order, cause, CareStretch(botAI), fled);
     if (raise.due)
         EventLog::Emit(bot, EventLog::EventType::Retreat, "danger", static_cast<uint32>(raise.cause),
                        static_cast<int64>(ran / 1000));
     return raise.cause;
+}
+
+void SpendOrderDanger(PlayerbotAI* botAI)
+{
+    if (botAI && botAI->awareness)
+        AwarenessRules::SpendOrderDanger(botAI->awareness->orderDanger, botAI->awareness->stretch);
 }
 
 void RaiseWalkDanger(PlayerbotAI* botAI)
@@ -3857,9 +3865,13 @@ void OnDeath(Player* bot, Unit* killer, std::uint32_t killerEntry)
     }
     store.died = std::max<std::uint32_t>(static_cast<std::uint32_t>(time(nullptr)), 1);
     store.leaveDue = false;
-    // The death ends the leaving; its walk is not the bot's own goal and is not walked again after the rise
-    if (LeaveWalks(botAI))
-        store.droppedWalk = botAI->GetTravel().Trip()->tripId;
+    // The death ends the leaving; its walk is not the bot's own goal and is not walked again after the rise, also
+    // after the leaving's `done` (AS33)
+    HeldTrip const* const held = botAI->GetTravel().Trip();
+    if (std::uint32_t const drop =
+            AwarenessRules::TripDeathDrops(held ? held->tripId : 0, LeaveWalks(botAI), store.leaveTrip))
+        store.droppedWalk = drop;
+    store.leaveTrip = 0;
     store.leaving = Leaving{};
     store.selfRiseAskMs = 0;
     store.selfRiseStartMs = 0;

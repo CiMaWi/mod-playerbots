@@ -3077,6 +3077,35 @@ inline DeadFacts AfterWalkFailed(DeadFacts facts, DeadStep const& last)
     return facts;
 }
 
+// AS33 (AS32 fault 6): MovementAction::MoveTo seeks its path only to the map's height under the target
+// (SearchForBestPath), and finds none at a corpse off the mesh (in a hole of it, as at the Kolkar pools: the corpse
+// half a yard above that height, every probe the same height), even where the walk's own path search reaches the
+// corpse or a point beside it. A corpse walk MoveTo refuses goes, by that path search, to the first of these points
+// it reaches: the corpse, then points on the line to the ghost CORPSE_NEAR_STEP_YARDS apart. A path (normal or
+// incomplete) that ends within CORPSE_NEAR_YARDS of the corpse is a way to it: the rule rises there (the reclaim's
+// reach) or looks from as near as it got
+constexpr float CORPSE_NEAR_STEP_YARDS = 6.0f;
+constexpr std::uint32_t CORPSE_NEAR_POINTS = 6;
+constexpr float CORPSE_NEAR_YARDS = RISE_YARDS - ARRIVE_YARDS;
+static_assert(CORPSE_NEAR_STEP_YARDS * (CORPSE_NEAR_POINTS - 1) <= CORPSE_NEAR_YARDS,
+              "every point of the corpse's line lies within the reclaim's reach");
+
+// The n-th point of that line (0: the corpse), never past the ghost
+inline Spot CorpseNearPoint(float corpseX, float corpseY, float ghostX, float ghostY, std::uint32_t n)
+{
+    float const yards = PlanarDistance(corpseX, corpseY, ghostX, ghostY);
+    if (yards <= 0.0f)
+        return {corpseX, corpseY};
+    float const along = std::min(yards, CORPSE_NEAR_STEP_YARDS * static_cast<float>(n));
+    return {corpseX + (ghostX - corpseX) * along / yards, corpseY + (ghostY - corpseY) * along / yards};
+}
+
+// The path search's answer is a way to the corpse: a path whose end lies within CORPSE_NEAR_YARDS of it
+constexpr bool ReachesCorpse(bool pathFound, float endCorpseYards)
+{
+    return pathFound && endCorpseYards <= CORPSE_NEAR_YARDS;
+}
+
 // AW50, no way left (rule line 2): a closed healer's way, a failed walk out of the reclaim's reach (Addendum 3; was
 // beyond GHOST_LOOK_YARDS, which it implies: within the reach the ghost can still rise where it stands), not a player's
 // bot and no enemy player's hold that asks for the healer. Nothing the wait depends on changes during the death: the
@@ -3824,6 +3853,14 @@ inline bool IsLeaveWalk(bool walkBegun, std::uint32_t placeMap, float placeX, fl
     return walkBegun && placeMap == tripMap && PlanarDistance(placeX, placeY, tripX, tripY) <= LEAVE_TRIP_YARDS;
 }
 
+// AS33 (AS32 fault 4): the trip a death drops (the store's droppedWalk; 0: none): the held trip while it is the
+// leaving's walk (`leaveWalks`, IsLeaveWalk), and the same trip after the leaving's `done` (`leaveTripAfterDone`: the
+// walk goes on to its place, ASL1, and stays the leave's). Any other trip is the bot's own
+inline std::uint32_t TripDeathDrops(std::uint32_t heldTrip, bool leaveWalks, std::uint32_t leaveTripAfterDone)
+{
+    return heldTrip && (leaveWalks || heldTrip == leaveTripAfterDone) ? heldTrip : 0;
+}
+
 // AW55 (AW46's cause A): the walk's place is reached within the follower's reached distance at a route's end
 // (GoTo::ARRIVED_YARDS; ReviveFromCorpseAction.cpp asserts the two agree)
 constexpr float LEAVE_ARRIVED_YARDS = 10.0f;
@@ -4010,7 +4047,8 @@ struct StretchAt
 // AS13 (AS.29): the careful stretch a flight opened, and the one danger raised in it. `open`: the newest start is a
 // flight's end the bot survived (a rise closes it: its own stretch is the rise's). The clock counts from the flight's
 // end (`startMs`; AS15's recovery end moves it), the place is the flight's take. The danger is kept with its time and
-// the bot's place at the end of the flight that raised it
+// the bot's place at the end of the flight that raised it. AS33 (AS32 fault 3): `dangerSpent`, an order ended on it
+// (SpendOrderDanger): it ends no other order
 struct FlightStretch
 {
     bool open = false;
@@ -4023,6 +4061,7 @@ struct FlightStretch
     std::uint32_t dangerMapId = 0;
     float dangerX = 0.0f;
     float dangerY = 0.0f;
+    bool dangerSpent = false;
 };
 
 // The rise's stretch rule (InCareStretch) at `at`, from `startMs` and the place (mapId, x, y)
@@ -4091,6 +4130,7 @@ inline DangerCause AfterFlight(FlightStretch& stretch, FlightSeen const& flight)
     if (raised != DangerCause::None)
     {
         stretch.danger = raised;
+        stretch.dangerSpent = false;
         stretch.dangerMs = flight.end.nowMs;
         stretch.dangerMapId = flight.end.mapId;
         stretch.dangerX = flight.end.x;
@@ -4137,6 +4177,14 @@ inline DangerCause DangerAt(FlightStretch const& stretch, StretchAt const& at)
 inline bool DangerEndsOrder(DangerCause danger, std::uint32_t sinceDangerMs, std::uint32_t sinceOrderMs, bool inCombat)
 {
     return !inCombat && danger != DangerCause::None && sinceDangerMs <= sinceOrderMs;
+}
+
+// AS33 (AS32 fault 3): the stretch's danger an order may end on: DangerAt's, unless an order already ended on it (one
+// event ends at most one order; an order begun in the millisecond of the raise is no longer taken for the order it
+// ended)
+inline DangerCause OrderDangerAt(FlightStretch const& stretch, StretchAt const& at)
+{
+    return stretch.dangerSpent ? DangerCause::None : DangerAt(stretch, at);
 }
 
 // AW53 (§3.9 part 4): the pick. A caller passes at most PICK_CANDIDATES candidates, its first by its own order; it
@@ -4332,11 +4380,13 @@ constexpr std::uint32_t GRIND_WAIT = 0;
 constexpr std::uint32_t HoldOwner(std::uint32_t orderStart) { return orderStart != GRIND_WAIT ? orderStart : 1; }
 
 // AS13 (AS.37): an order's danger, one event per order keyed by its start stamp (HoldOwner). The store keeps the last
-// order's event; GRIND_WAIT: none yet
+// order's event; GRIND_WAIT: none yet. AS33 (AS32 fault 3): `spent`, the order ended `danger` on it (SpendOrderDanger):
+// a later ask under the same stamp is another order's (two orders begun in one millisecond)
 struct OrderDanger
 {
     std::uint32_t owner = GRIND_WAIT;
     DangerCause cause = DangerCause::None;
+    bool spent = false;
 };
 
 struct OrderRaise
@@ -4357,7 +4407,7 @@ inline OrderRaise RaiseForOrder(OrderDanger& kept, std::uint32_t orderStart, Dan
     if (flightMutant == FlightMutant::DangerTwicePerOrder)
         kept.owner = GRIND_WAIT;
 #endif
-    if (kept.owner == owner)
+    if (kept.owner == owner && !kept.spent)
         return {kept.cause, false};
     if (fledInOrder != DangerCause::None)
     {
@@ -4369,6 +4419,15 @@ inline OrderRaise RaiseForOrder(OrderDanger& kept, std::uint32_t orderStart, Dan
         return {};
     kept = {owner, raised};
     return {raised, true};
+}
+
+// AS33 (AS32 fault 3): one danger event ends at most one order. An order that ends `danger` spends the order's event
+// and the stretch's danger: the next order needs its own raise and row (RaiseForOrder), and does not end on the
+// stretch's danger the earlier order ended on (OrderDangerAt)
+inline void SpendOrderDanger(OrderDanger& kept, FlightStretch& stretch)
+{
+    kept.spent = true;
+    stretch.dangerSpent = stretch.danger != DangerCause::None;
 }
 
 // The rows a wait's answers have written: `wait` and `crowded`, and the caller that answered last

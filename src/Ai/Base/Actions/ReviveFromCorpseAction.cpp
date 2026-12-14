@@ -6,8 +6,11 @@
 
 #include "ReviveFromCorpseAction.h"
 
+#include <optional>
+
 #include "Awareness.h"
 #include "BotEvents.h"
+#include "BotTravel.h"
 #include "CellImpl.h"
 #include "CheckMountStateAction.h"
 #include "Corpse.h"
@@ -94,6 +97,34 @@ float GateValue(Player* bot, AwarenessRules::WalkGate gate, Awareness::DeadMemo 
         pathType = path.GetPathType();
     }
     return static_cast<float>(static_cast<std::uint32_t>(gate) * 1000 + pathType);
+}
+
+// AS33 (AS32 fault 6): where a corpse walk MoveTo refused goes (AwarenessRules::CorpseNearPoint): the walk's own path
+// search to each point of the corpse's line in turn (the corpse at its own height, the others on the ground below
+// it), the end of the first path that is a way to the corpse (ReachesCorpse); none: no way there
+std::optional<G3D::Vector3> CorpseNearWay(Player* bot, float x, float y, float z)
+{
+    constexpr float GROUND_ABOVE_YARDS = 2.0f;
+    for (std::uint32_t n = 0; n < AwarenessRules::CORPSE_NEAR_POINTS; ++n)
+    {
+        AwarenessRules::Spot const at =
+            AwarenessRules::CorpseNearPoint(x, y, bot->GetPositionX(), bot->GetPositionY(), n);
+        float atZ = z;
+        if (n)
+        {
+            float const ground = bot->GetMapHeight(at.x, at.y, z + GROUND_ABOVE_YARDS);
+            if (ground != INVALID_HEIGHT)
+                atZ = ground;
+        }
+        PathGenerator path(bot);
+        path.CalculatePath(at.x, at.y, atZ, false);
+        G3D::Vector3 const& end = path.GetActualEndPosition();
+        uint32 const type = path.GetPathType();
+        bool const found = (type & (PATHFIND_NORMAL | PATHFIND_INCOMPLETE)) && !(type & PATHFIND_NOPATH);
+        if (AwarenessRules::ReachesCorpse(found, AwarenessRules::PlanarDistance(end.x, end.y, x, y)))
+            return end;
+    }
+    return std::nullopt;
 }
 
 // WU33a: the ghost's way back on record. One `death` row when the step or its reason differs from the last row's of
@@ -306,10 +337,21 @@ bool FindCorpseAction::Execute(Event /*event*/)
             else if (IsWaitingForLastMove(MovementPriority::MOVEMENT_NORMAL) || IsDuplicateMove(x, y, z))
                 moved = true;
             else if (!(moved = MoveTo(to ? to->GetMapId() : bot->GetMapId(), x, y, z, false, false)))
+            {
                 // AW50a: why the order was refused, read here at awareness's own call (MoveTo's own tests unchanged)
                 gate = bot->IsBeingTeleported() ? AwarenessRules::WalkGate::Teleport
                        : !IsMovingAllowed()     ? AwarenessRules::WalkGate::CannotMove
                                                 : AwarenessRules::WalkGate::NoPath;
+                // AS33 (AS32 fault 6): MoveTo's search reaches only the ground under the corpse; the walk's own path
+                // search goes to the corpse or beside it (CorpseNearWay), along the core's path to that exact point
+                if (gate == AwarenessRules::WalkGate::NoPath && act == DeadAct::WalkCorpse && to)
+                {
+                    if (std::optional<G3D::Vector3> const way = CorpseNearWay(bot, x, y, z))
+                        moved = MoveTo(to->GetMapId(), way->x, way->y, way->z, false, false, false, true);
+                    if (moved)
+                        gate = AwarenessRules::WalkGate::None;
+                }
+            }
         }
         if (moved)
         {
@@ -847,6 +889,8 @@ bool LeaveDangerAction::Step()
     {
         WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Leave, "done", AwarenessRules::LeaveEndWord(answer.end),
                            since, where);
+        // AS33 (AS32 fault 4): the walk goes on to its place after the done (ASL1); a death on it still drops it
+        store->leaveTrip = Awareness::LeaveWalks(botAI) ? botAI->GetTravel().Trip()->tripId : 0;
         leaving = Awareness::Leaving{};
         return false;
     }
