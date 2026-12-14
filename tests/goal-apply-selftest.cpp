@@ -1667,6 +1667,40 @@ void OrderToItsEnd()
               atEnd.verdict == Goals::ReplanVerdict::Switch && atEnd.reason == "order_end",
           "order: a clearly better goal waits for the walk's own end and starts at the plan after it (order_end) "
           "(mutant: a margin switch ends the walk)");
+
+    // Planner PN6 (diagnosis, lab27 mark #130): a wanted errand at hand (wanted training) over a walk under way. A
+    // fresh route that keeps serving the walk's quest leaves the order under way, and the pick-up waits; a fresh route
+    // that no longer serves it replaces the order, so no order is under way and the same plan picks the errand up in
+    // mid-walk, wherever the trainer lies (the at-hand radius has no direction)
+    Goals::Option wanted = option(Goals::GoalKind::Errand, 911, 4.68f);
+    wanted.level = Goals::NeedLevel::Wanted;
+    wanted.reason = "training";
+    Goals::Ranked atHand;
+    atHand.ok = true;
+    atHand.options = {wanted, route};
+    auto const pickUpAt = [&](BotGoals const& goals)
+    {
+        Goals::ReplanInput in;
+        in.current = {Goals::GoalKind::Quest, 0, 100.0f, false, false, Goals::TargetType::Route};
+        in.fresh = &atHand;
+        in.delta.situation = true;  // the mark's moment: a quest pick-up round's plan
+        in.delta.needAtHand = true;
+        in.orderRuns = OrderUnderWay(goals);
+        return Goals::ReplanDecision(in);
+    };
+    BotGoals keeps = walking(a);
+    BotGoals replacing;
+    TakePlan(replacing, RouteOf({a, c}), 1000);
+    NextOrder(replacing, anyOpen, none);
+    TakePlan(replacing, RouteOf({c}), 2000);  // the fresh route works no quest of the order under way
+    Goals::Replan const waitsForWalk = pickUpAt(keeps);
+    Goals::Replan const pickedMidWalk = pickUpAt(replacing);
+    Check(!OrderReplaced(keeps) && waitsForWalk.verdict == Goals::ReplanVerdict::Stay && waitsForWalk.deferred &&
+              OrderReplaced(replacing) && !OrderUnderWay(replacing) &&
+              pickedMidWalk.verdict == Goals::ReplanVerdict::PickUp && pickedMidWalk.chosen &&
+              pickedMidWalk.chosen->target == 911 && pickedMidWalk.reason == "opportunity_at_hand",
+          "PN6: a wanted errand at hand waits for a walk under way, but a fresh route that replaces the walk's order "
+          "leaves no order under way and the same plan picks the errand up in mid-walk (opportunity_at_hand)");
 }
 
 void GrindRules()
