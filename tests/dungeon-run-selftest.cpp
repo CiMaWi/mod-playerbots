@@ -18,7 +18,8 @@
 // 6. a stuck run does not hold the others: each settles on its own; the save waits for all settled or the deadline;
 // 7. never resumed with a roster, map, instance, kill mask or version that differs from the row, or with a member
 //    dead or outside;
-// 8. a restore twice does nothing: the row goes at the verdict, and no_record is judged only in the first pass;
+// 8. a restore twice does nothing: the row goes at the verdict; a run-step purpose without a row is found only in the
+//    first pass and judged no_record once, when its members are online or at the restore wait;
 // 9. the restore grants and completes nothing: its only acts are the driver's start with carried progress and the
 //    walk out;
 // 10. no state without an exit: preparing ends at the deadline, saved at the shutdown or cancel, restoring at the
@@ -315,7 +316,7 @@ void InvariantCases()
         book.Cancel();
         Check(book.Start(1, MapOf(1), InstanceOf(1)), "5: a start after the cancel");
         Book restore;
-        restore.Startup(0, {Row(2)}, {{2, RUN_STEP}});
+        restore.Startup(0, {Row(2)}, {{2, RUN_STEP, {}}});
         restore.Prepare(0, 10);
         PassResult held = Pass(restore, 1);
         Check(held.acts.empty() && StateOf(restore, 2) == State::Restoring, "5: no resume while preparing");
@@ -376,27 +377,26 @@ void InvariantCases()
     }
     {
         Book book;
-        StartupResult first = book.Startup(0, {Row(1), Row(2)}, {{1, RUN_STEP}, {2, RUN_STEP}, {3, RUN_STEP}});
-        StartupResult second = book.Startup(5, {Row(1), Row(2)}, {{1, RUN_STEP}, {2, RUN_STEP}, {3, RUN_STEP}});
-        Check(first.acts.size() == 1 && first.acts[0].reason == EndReason::NoRecord, "8: no_record in the first pass");
-        Check(second.acts.empty() && second.login.empty() && second.dropRows.empty(),
-              "8: a second startup does nothing");
+        std::vector<PurposeFacts> const purposes = {{1, RUN_STEP, {}}, {2, RUN_STEP, {}}, {3, RUN_STEP, GuidsOf(3, 5)}};
+        StartupResult first = book.Startup(0, {Row(1), Row(2)}, purposes);
+        StartupResult second = book.Startup(5, {Row(1), Row(2)}, purposes);
+        Check(Has(first.login, 3) && book.Find(3) && book.Find(3)->noRecord, "8: no_record found in the first pass");
+        Check(second.login.empty() && second.dropRows.empty(), "8: a second startup does nothing");
         std::map<uint32_t, RestoreFacts> facts = {{2, Matching(Row(2))}};
         facts[2].killMask = 0;
         PassResult verdicts = Pass(book, WAIT, {}, facts);
         PassResult again = Pass(book, WAIT + 1, {}, facts);
-        Check(verdicts.acts.size() == 2 && again.acts.empty(), "8: a verdict once, then nothing");
-        Check(!book.Find(2) && book.Find(1) && StateOf(book, 1) == State::Running, "8: the row goes at the verdict");
+        Check(verdicts.acts.size() == 3 && again.acts.empty(), "8: a verdict once, then nothing");
+        Check(!book.Find(2) && !book.Find(3) && book.Find(1) && StateOf(book, 1) == State::Running,
+              "8: the row goes at the verdict");
     }
     {
         Book book;
         Record leaving = Row(3, SaveKind::Leaving);
         leaving.reason = "failed";
-        StartupResult start =
-            book.Startup(0, {Row(1), Row(2, SaveKind::Unsettled), leaving}, {{1, 3}, {2, 3}, {3, 3}, {4, 3}});
-        PassResult result = Pass(book, 1);
-        std::vector<RestoreAct> acts = start.acts;
-        acts.insert(acts.end(), result.acts.begin(), result.acts.end());
+        book.Startup(0, {Row(1), Row(2, SaveKind::Unsettled), leaving},
+                     {{1, 3, {}}, {2, 3, {}}, {3, 3, {}}, {4, 3, GuidsOf(4, 5)}});
+        std::vector<RestoreAct> const acts = Pass(book, 1).acts;
         Check(acts.size() == 4, "9: four verdicts");
         for (RestoreAct const& act : acts)
         {
@@ -425,7 +425,7 @@ void InvariantCases()
                   StateOf(book, 1) == State::Running,
               "10: saved ends without a shutdown, rows deleted");
         Book restore;
-        restore.Startup(0, {Row(2)}, {{2, RUN_STEP}});
+        restore.Startup(0, {Row(2)}, {{2, RUN_STEP, {}}});
         std::map<uint32_t, RestoreFacts> missing = {{2, Matching(Row(2))}};
         missing[2].members.pop_back();
         Check(Pass(restore, WAIT - 1, {}, missing).acts.empty(), "10: restoring waits");
@@ -442,7 +442,7 @@ void TableCases()
     {
         // prepare in each of the six states
         Book book;
-        book.Startup(0, {Row(6)}, {{6, RUN_STEP}});
+        book.Startup(0, {Row(6)}, {{6, RUN_STEP, {}}});
         std::map<uint32_t, RestoreFacts> missing = {{6, Matching(Row(6))}};
         missing[6].members[0].online = false;
         for (uint32_t asker = 1; asker <= 3; ++asker)
@@ -651,13 +651,40 @@ void TableCases()
         Record bad = Row(4);
         bad.reason = "x";
         StartupResult start =
-            book.Startup(0, {Row(1), Row(2), bad}, {{1, RUN_STEP}, {3, RUN_STEP}, {4, RUN_STEP}, {5, 1}});
+            book.Startup(0, {Row(1), Row(2), bad},
+                         {{1, RUN_STEP, {}}, {3, RUN_STEP, GuidsOf(3, 5)}, {4, RUN_STEP, GuidsOf(4, 5)}, {5, 1, {}}});
         Check(Has(start.dropRows, 2) && Has(start.dropRows, 4) && start.dropRows.size() == 2,
               "startup: rows without a purpose or inadmissible go");
-        Check(start.acts.size() == 2 && Has(start.login, 3) && Has(start.login, 4) && Has(start.login, 1) &&
-                  !Has(start.login, 5),
+        Check(Has(start.login, 3) && Has(start.login, 4) && Has(start.login, 1) && !Has(start.login, 5) &&
+                  book.Find(3)->noRecord && book.Find(4)->noRecord && !book.Find(1)->noRecord,
               "startup: no_record for run-step purposes without a row, members logged in");
         Check(StateOf(book, 1) == State::Restoring && !book.Find(5), "startup: a row restores; earlier steps alone");
+    }
+    {
+        // a run-step purpose without a row: no verdict before its members are online (the walk out reaches only
+        // members in the world), then no_record; at the latest at the restore wait; its end deletes no row
+        Record noRow;
+        noRow.asker = 7;
+        noRow.members = GuidsOf(7, 5);
+        Book book;
+        book.Startup(0, {}, {{7, RUN_STEP, noRow.members}});
+        std::map<uint32_t, RestoreFacts> late = {{7, Matching(noRow)}};
+        late[7].members[2].online = false;
+        Check(Pass(book, 1, {}, late).acts.empty() && StateOf(book, 7) == State::Restoring,
+              "no_record: waits for its members");
+        PassResult const ended = Pass(book, 2);
+        Check(ended.acts.size() == 1 && ended.acts[0].act == Act::WalkOut &&
+                  ended.acts[0].reason == EndReason::NoRecord && !book.Find(7),
+              "no_record: ends once its members are online");
+        Book bound;
+        bound.Startup(0, {}, {{7, RUN_STEP, noRow.members}});
+        Check(Pass(bound, WAIT - 1, {}, late).acts.empty(), "no_record: waits within the restore wait");
+        PassResult const atWait = Pass(bound, WAIT, {}, late);
+        Check(atWait.acts.size() == 1 && atWait.acts[0].reason == EndReason::NoRecord,
+              "no_record: ends at the restore wait");
+        Book gone;
+        gone.Startup(0, {}, {{7, RUN_STEP, noRow.members}});
+        Check(!gone.Gone(7) && !gone.Find(7), "no_record: its purpose's end deletes no row");
     }
     {
         // the record: members, kinds and reasons
@@ -857,15 +884,14 @@ void Search(std::uint64_t seed)
                 std::vector<PurposeFacts> purposes;
                 for (Record const& record : records)
                     if (!rng.Chance(150))
-                        purposes.push_back({record.asker, RUN_STEP});
-                purposes.push_back({6, RUN_STEP});
+                        purposes.push_back({record.asker, RUN_STEP, {}});
+                purposes.push_back({6, RUN_STEP, GuidsOf(6, 5)});
                 book = Book();
                 now += rng.Range(1, 60);
                 restoreSince = now;
                 StartupResult const start = book.Startup(now, records, purposes);
                 StartupResult const second = book.Startup(now, records, purposes);
-                Hold(8, second.acts.empty() && second.login.empty() && second.dropRows.empty(),
-                     "a second startup acted");
+                Hold(8, second.login.empty() && second.dropRows.empty(), "a second startup acted");
                 progressOf.clear();
                 rowsWritten.clear();
                 present.clear();
@@ -873,11 +899,9 @@ void Search(std::uint64_t seed)
                 for (Record const& record : records)
                     if (book.Find(record.asker))
                         progressOf[record.asker] = record.progress;
-                bool noRecordOnly = true;
-                for (RestoreAct const& act : start.acts)
-                    noRecordOnly = noRecordOnly && act.act == Act::WalkOut && act.reason == EndReason::NoRecord &&
-                                   !book.Find(act.asker);
-                Hold(9, noRecordOnly, "the first pass did more than no_record walk outs");
+                Book::Run const* const noRecord = book.Find(6);
+                Hold(8, noRecord && noRecord->noRecord && noRecord->state == State::Restoring && Has(start.login, 6),
+                     "a purpose without a row did not wait for its members");
                 counts.clear();
                 for (Record const& record : records)
                     counts[record.asker] = static_cast<uint32_t>(record.members.size());
@@ -977,6 +1001,13 @@ void Search(std::uint64_t seed)
                     Hold(8, judged.insert(act.asker).second && !book.Find(act.asker) == (act.act == Act::WalkOut),
                          "a second verdict, or a row kept past its verdict");
                     Hold(9, act.act == Act::Resume || act.act == Act::WalkOut, "an act outside resume and walk out");
+                    if (act.asker == 6)
+                    {
+                        Hold(9, act.act == Act::WalkOut && act.reason == EndReason::NoRecord,
+                             "a purpose without a row ended other than no_record");
+                        Hold(8, waited >= wait || AllOnline(GuidsOf(6, 5), restoreFacts[6]),
+                             "no_record judged before its members were online");
+                    }
                     std::string const stored = progressOf.count(act.asker) ? progressOf[act.asker] : "";
                     progressOf.erase(act.asker);
                     if (act.act != Act::Resume)

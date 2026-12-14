@@ -23,7 +23,8 @@ class ChatHandler;
 // them at the console's `prepare`, saves one row per run in playerbots_dungeon_run in one synchronous transaction
 // when the preparation ends, and at the next start reads the rows before any bot logs in (Load), logs the members in
 // at its first pass and gives each run its verdict: resumed, or `end abandoned <reason>` with its purpose ended
-// failed. One owner, no lock; only MayStartRuns is read from any thread. The rules are DungeonRunRules.h.
+// failed (a run-step purpose without a row: `no_record`, once its members are online). One owner, no lock; only
+// MayStartRuns is read from any thread. The rules are DungeonRunRules.h.
 class DungeonRunMgr
 {
 public:

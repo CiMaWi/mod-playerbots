@@ -341,6 +341,17 @@ inline EndReason FirstFailing(Record const& record, RestoreFacts const& facts)
     return EndReason::None;
 }
 
+// Every one of `members` is online
+inline bool AllOnline(std::vector<uint32_t> const& members, RestoreFacts const& facts)
+{
+    return std::all_of(members.begin(), members.end(),
+                       [&facts](uint32_t guid)
+                       {
+                           RestoreMember const* member = FindMember(facts, guid);
+                           return member && member->online;
+                       });
+}
+
 // The restore's verdict on an admissible row after `waited` of the restore wait's `wait` seconds. A settled row
 // resumes once every check holds and otherwise ends at the wait with its first failing reason; an unsettled or
 // leaving row ends as soon as every member is online (for the walk out), at the latest at the wait
@@ -349,13 +360,7 @@ inline Judgement Judge(Record const& record, RestoreFacts const& facts, uint32_t
     bool const waitOver = waited >= wait;
     if (record.kind != SaveKind::Settled)
     {
-        bool const allOnline = std::all_of(record.members.begin(), record.members.end(),
-                                           [&facts](uint32_t guid)
-                                           {
-                                               RestoreMember const* member = FindMember(facts, guid);
-                                               return member && member->online;
-                                           });
-        if (!allOnline && !waitOver)
+        if (!AllOnline(record.members, facts) && !waitOver)
             return {};
         if (record.kind == SaveKind::Unsettled)
             return {Verdict::End, EndReason::Unsettled};
@@ -371,11 +376,23 @@ inline Judgement Judge(Record const& record, RestoreFacts const& facts, uint32_t
     return {Verdict::End, failing};
 }
 
+// A run-step purpose without a row ends no_record as soon as its group's members are online (the walk out reaches
+// only members in the world), at the latest at the wait
+inline Judgement JudgeNoRecord(std::vector<uint32_t> const& members, RestoreFacts const& facts, uint32_t waited,
+                               uint32_t wait)
+{
+    if (!AllOnline(members, facts) && waited < wait)
+        return {};
+
+    return {Verdict::End, EndReason::NoRecord};
+}
+
 // A live purpose at the start
 struct PurposeFacts
 {
     uint32_t asker = 0;
-    uint8_t step = 0;  // GroupPurposeRules::RUN_STEP marks a run-step purpose
+    uint8_t step = 0;               // GroupPurposeRules::RUN_STEP marks a run-step purpose
+    std::vector<uint32_t> members;  // its group's members: a run-step purpose without a row waits for them
 };
 
 // One restore act for the coordinator to execute; the row of `asker` is deleted with it
@@ -392,7 +409,6 @@ struct StartupResult
 {
     std::vector<uint32_t> dropRows;  // rows without a live purpose, or not admissible: deleted, no verdict
     std::vector<uint32_t> login;     // askers whose members are logged in (records and no_record purposes)
-    std::vector<RestoreAct> acts;    // the no_record ends
 };
 
 struct PrepareResult
@@ -427,7 +443,8 @@ public:
         uint32_t instance = 0;
         GroupPurposeRules::EndReason end = GroupPurposeRules::EndReason::None;  // the held end of a run that ended
         bool written = false;                                                   // its row was written in this stop
-        Record record;                                                          // Restoring: the loaded row
+        Record record;          // Restoring: the loaded row; for a purpose without one, only asker and members
+        bool noRecord = false;  // Restoring: a run-step purpose without a row, it ends no_record
     };
 
     // A run start or a driver resume: refused while preparing or saved, or for an asker with a run
@@ -461,7 +478,7 @@ public:
         auto const it = _runs.find(asker);
         if (it == _runs.end())
             return false;
-        bool const row = it->second.written || it->second.state == State::Restoring;
+        bool const row = it->second.written || (it->second.state == State::Restoring && !it->second.noRecord);
         _runs.erase(it);
         return row;
     }
@@ -520,7 +537,8 @@ public:
     }
 
     // The first world pass after the start, once: records without a live purpose go; a run-step purpose without an
-    // admissible record ends no_record; the others are restoring from `now`
+    // admissible record and the records are restoring from `now`; such a purpose ends no_record once its members are
+    // online
     StartupResult Startup(uint32_t now, std::vector<Record> const& records, std::vector<PurposeFacts> const& purposes)
     {
         StartupResult result;
@@ -551,13 +569,15 @@ public:
         }
         for (PurposeFacts const& purpose : purposes)
         {
-            if (purpose.step != GroupPurposeRules::RUN_STEP || restored.count(purpose.asker))
+            if (purpose.step != GroupPurposeRules::RUN_STEP || restored.count(purpose.asker) ||
+                _runs.count(purpose.asker))
                 continue;
+            Run& run = _runs[purpose.asker];
+            run.state = State::Restoring;
+            run.noRecord = true;
+            run.record.asker = purpose.asker;
+            run.record.members = purpose.members;
             result.login.push_back(purpose.asker);
-            RestoreAct act;
-            act.asker = purpose.asker;
-            act.reason = EndReason::NoRecord;
-            result.acts.push_back(act);
         }
 
         return result;
@@ -665,7 +685,9 @@ private:
                 ++it;
                 continue;
             }
-            Judgement const judgement = Judge(run.record, restoreFacts(it->first, run.record), waited, wait);
+            RestoreFacts const facts = restoreFacts(it->first, run.record);
+            Judgement const judgement = run.noRecord ? JudgeNoRecord(run.record.members, facts, waited, wait)
+                                                     : Judge(run.record, facts, waited, wait);
             if (judgement.verdict == Verdict::Wait || (judgement.verdict == Verdict::Resume && !MayStartRuns()))
             {
                 ++it;

@@ -115,7 +115,7 @@ void DungeonRunMgr::Update(uint32 diff)
 
 // The first pass, once: rows without a live dungeon purpose and rows that are not admissible go; every member of a
 // remaining row and of a run-step purpose without one logs in now, ahead of the population; such a purpose ends
-// no_record
+// no_record once its members are online (a later pass), so that the walk out reaches them
 void DungeonRunMgr::Startup(uint32 now)
 {
     _started = true;
@@ -123,7 +123,9 @@ void DungeonRunMgr::Startup(uint32 now)
     std::vector<PurposeFacts> purposes;
     for (GroupPurposeRules::Purpose const* purpose : GroupPurposeMgr::Instance().All())
         if (purpose->kind == GroupPurposeRules::Kind::Dungeon)
-            purposes.push_back({purpose->asker, purpose->step});
+            purposes.push_back(
+                {purpose->asker, purpose->step,
+                 purpose->step == GroupPurposeRules::RUN_STEP ? MembersOf(purpose->asker) : std::vector<uint32>()});
 
     StartupResult const result = _book.Startup(now, _loaded, purposes);
     for (uint32 const asker : result.dropRows)
@@ -136,14 +138,18 @@ void DungeonRunMgr::Startup(uint32 now)
     }
 
     std::vector<uint32> logins;
+    size_t noRecord = 0;
     uint32 const uptime = static_cast<uint32>(GameTime::GetUptime().count());
     for (uint32 const asker : result.login)
     {
         Book::Run const* run = _book.Find(asker);
         std::vector<uint32> const members = run ? run->record.members : MembersOf(asker);
         logins.insert(logins.end(), members.begin(), members.end());
-        if (!run)
+        if (!run || run->noRecord)
+        {
+            ++noRecord;
             continue;
+        }
         _savedText[asker] =
             std::string(SaveKindWord(run->record.kind)) + (run->record.reason.empty() ? "" : " " + run->record.reason);
         // The record taken: the members it names and the seconds since the server started
@@ -158,12 +164,9 @@ void DungeonRunMgr::Startup(uint32 now)
         for (uint32 const guid : logins)
             command += " " + std::to_string(guid);
         LOG_INFO("playerbots", "Dungeon run: {} saved runs, {} purposes without a record; their members log in",
-                 result.login.size() - result.acts.size(), result.acts.size());
+                 result.login.size() - noRecord, noRecord);
         RandomPlayerbotMgr::HandlePlayerbotConsoleCommand(nullptr, command.c_str());
     }
-
-    for (RestoreAct const& act : result.acts)
-        Execute(act, 0);
     Refresh();
 }
 
