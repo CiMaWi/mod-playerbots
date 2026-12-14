@@ -96,6 +96,7 @@
 #include "RouteCheckTargets.h"
 #include "RouteCheckVessel.h"
 #include "RouteQuery.h"
+#include "Scene.h"
 #include "ScriptMgr.h"
 #include "SpecTableStrategy.h"
 #include "Steering.h"
@@ -520,6 +521,8 @@ public:
             {"combat", playerbotsCombatCommandTable},
             {"fixture", Fixture::HandleCommand, SEC_GAMEMASTER, Console::Yes},
             {"watch", playerbotsWatchCommandTable},
+            // Awareness-3 AT3b: a player's own scene recording (only reads the player and the world)
+            {"scene", Scene::HandleCommand, SEC_PLAYER, Console::Yes},
             {"bridge", playerbotsBridgeCommandTable},
             {"item", playerbotsItemCommandTable},
             {"auction", playerbotsAuctionCommandTable},

@@ -8,19 +8,26 @@
 
 #include <algorithm>
 #include <array>
+#include <deque>
 #include <filesystem>
 #include <memory>
 #include <ostream>
+#include <sstream>
 
 #include "Awareness.h"
 #include "AwarenessRules.h"
 #include "BotWatch.h"
+#include "Chat.h"
 #include "GitRevision.h"
+#include "Log.h"
 #include "MoveSpline.h"
 #include "NewRpgInfo.h"
+#include "ObjectAccessor.h"
+#include "ObjectMgr.h"
 #include "PerfMonitor.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
+#include "Playerbots.h"
 #include "SceneFormat.h"
 #include "Steering.h"
 #include "SteeringRules.h"
@@ -31,6 +38,7 @@
 #include "WorldLogWriter.h"
 
 std::atomic<bool> Scene::anyScene{false};
+std::atomic<bool> Scene::anyPlayer{false};
 
 namespace
 {
@@ -61,6 +69,37 @@ struct Slot
 };
 
 std::array<Slot, SLOTS> slots;
+
+// The players that record at once (AT3b)
+constexpr size_t PLAYER_SLOTS = 8;
+
+// A player's recording (AT3b): no AI, so no store of its own to read; the frames' picture is filled into this one
+struct PlayerRecording
+{
+    SceneFormat::Pile pile;
+    SceneFormat::Clock clock;
+    Awareness::Store store;
+};
+
+// As Slot: the key is read by the map threads; key and recording change only on the world thread
+struct PlayerSlot
+{
+    std::atomic<uint32> key{0};
+    std::unique_ptr<PlayerRecording> recording;
+};
+
+std::array<PlayerSlot, PLAYER_SLOTS> players;
+
+PlayerSlot* PlayerSlotOf(uint32 key)
+{
+    if (!key)
+        return nullptr;
+
+    for (PlayerSlot& slot : players)
+        if (slot.key.load(std::memory_order_relaxed) == key)
+            return &slot;
+    return nullptr;
+}
 
 Slot* SlotOf(uint32 key)
 {
@@ -96,9 +135,29 @@ bool FillKept(PlayerbotAI* botAI, SceneFormat::Frame& frame)
     return true;
 }
 
+// The subject's pace: the running move's speed (a server's move: a bot's walk, a flight, the test player's route),
+// else the speed its movement flags name (a client's own move: a player's frames), 0 standing. An initialized spline
+// only: a unit that never moved has empty arrays (WalkState.cpp's crash)
+float PaceOf(Player* subject)
+{
+    Movement::MoveSpline const* const spline = subject->movespline;
+    if (spline && spline->Initialized() && !spline->Finalized())
+        return spline->Velocity();
+    if (!subject->isMoving())
+        return 0.0f;
+
+    bool const back = subject->HasUnitMovementFlag(MOVEMENTFLAG_BACKWARD);
+    if (subject->HasUnitMovementFlag(MOVEMENTFLAG_SWIMMING))
+        return subject->GetSpeed(back ? MOVE_SWIM_BACK : MOVE_SWIM);
+    if (subject->HasUnitMovementFlag(MOVEMENTFLAG_FLYING))
+        return subject->GetSpeed(back ? MOVE_FLIGHT_BACK : MOVE_FLIGHT);
+    if (back)
+        return subject->GetSpeed(MOVE_RUN_BACK);
+    return subject->GetSpeed(subject->HasUnitMovementFlag(MOVEMENTFLAG_WALKING) ? MOVE_WALK : MOVE_RUN);
+}
+
 // The subject and its way: the points left of its running move and its goal (the move's end), or the walk's kept way
-// while it holds the bot (FillKept); none standing. An initialized spline only: a unit that never moved has empty
-// arrays (WalkState.cpp's crash)
+// while it holds the bot (FillKept); none standing. A player (botAI null, AT3b) has no way: where it goes is its own
 void FillBody(PlayerbotAI* botAI, Player* bot, SceneFormat::Frame& frame)
 {
     SceneFormat::Self& self = frame.self;
@@ -111,6 +170,9 @@ void FillBody(PlayerbotAI* botAI, Player* bot, SceneFormat::Frame& frame)
     self.hp = bot->GetHealthPct();
     self.mounted = bot->IsMounted();
     self.fight = bot->IsInCombat();
+    self.speed = PaceOf(bot);
+    if (!botAI)
+        return;
 
     Movement::MoveSpline const* const spline = bot->movespline;
     if (!spline || !spline->Initialized() || spline->Finalized())
@@ -119,7 +181,6 @@ void FillBody(PlayerbotAI* botAI, Player* bot, SceneFormat::Frame& frame)
         return;
     }
 
-    self.speed = spline->Velocity();
     if (FillKept(botAI, frame))
         return;
     auto const& path = spline->_Spline().getPoints();
@@ -191,6 +252,68 @@ void FillUnits(Steering::Store const* steer, AwarenessRules::Picture const& pict
         unit.answer = AnswerOn(steer, seen.guid);
     }
 }
+
+// <store>/scenes/<session>/<utc>-<who>[-<name>].jsonl, the header's session set; WorldLog::Dir() is
+// <store>/<instance>/raw/<session>
+std::filesystem::path SceneFile(SceneFormat::Header& header, std::string_view who, std::string_view name)
+{
+    std::filesystem::path session(WorldLog::Dir());
+    if (!session.has_filename())
+        session = session.parent_path();
+    header.session = session.filename().string();
+    header.core = GitRevision::GetHash();
+    return session.parent_path().parent_path().parent_path() / "scenes" / header.session /
+           SceneFormat::FileName(WorldLog::NowMs(), who, name);
+}
+
+// World thread: the frames handed to the writer thread, which formats them; the reply (frames and file, or why none)
+template <class Frames>
+std::string Queue(SceneFormat::Header header, std::shared_ptr<Frames const> frames, std::string_view who,
+                  std::string_view name)
+{
+    std::filesystem::path const file = SceneFile(header, who, name);
+    double const seconds = static_cast<double>(frames->back().t - frames->front().t) / 1000.0;
+    size_t const count = frames->size();
+    bool const queued = WorldLogWriter::Instance().EnqueueFile(
+        file.string(), [header, frames](std::ostream& out) { return SceneFormat::WriteFile(out, header, *frames); });
+    if (!queued)
+        return "the world log's writer does not run, not written";
+
+    return Acore::StringFormat("{} frames over {:.1f} s to {}", count, seconds, file.generic_string());
+}
+
+// World thread: a player's frames written under `name`; with `end` the recording ends and its slot is free
+std::string WritePlayer(PlayerSlot& slot, Player* player, std::string_view name, bool end)
+{
+    PlayerRecording& recording = *slot.recording;
+    std::string reply = "no frame yet";
+    if (recording.pile.Count())
+    {
+        SceneFormat::Header header;
+        header.subject = "player";
+        header.who = player->GetName();
+        header.map = player->GetMapId();
+        header.instance = player->GetInstanceId();
+        // The end moves the frames out; a piece (a mark) copies them and the recording goes on
+        auto frames = end ? std::make_shared<std::deque<SceneFormat::Frame>>(recording.pile.Take())
+                          : std::make_shared<std::deque<SceneFormat::Frame>>(recording.pile.Frames());
+        reply = Queue<std::deque<SceneFormat::Frame>>(header, frames, "player", name);
+    }
+    if (end)
+    {
+        slot.key.store(0, std::memory_order_relaxed);
+        slot.recording.reset();
+        bool any = false;
+        for (PlayerSlot const& other : players)
+            any = any || other.key.load(std::memory_order_relaxed) != 0;
+        Scene::anyPlayer.store(any, std::memory_order_relaxed);
+    }
+    return reply;
+}
+
+constexpr char const* SCENE_USAGE =
+    "WATCH: scene: usage: .playerbots scene me start|stop [<name>] (a game master or the console names a character "
+    "instead of me)";
 }  // namespace
 
 void Scene::Sample(PlayerbotAI* botAI, Player* bot)
@@ -278,27 +401,150 @@ std::string Scene::Write(Player* bot, std::string_view name)
     if (!ring.Count())
         return "no frame yet";
 
-    auto const frames = std::make_shared<std::vector<SceneFormat::Frame>>(ring.Ordered());
     SceneFormat::Header header;
-    std::filesystem::path session(WorldLog::Dir());
-    if (!session.has_filename())
-        session = session.parent_path();
-    header.session = session.filename().string();
     header.subject = "bot";
     header.who = bot->GetName();
     header.map = bot->GetMapId();
     header.instance = bot->GetInstanceId();
-    header.core = GitRevision::GetHash();
+    return Queue<std::vector<SceneFormat::Frame>>(
+        header, std::make_shared<std::vector<SceneFormat::Frame>>(ring.Ordered()), header.who, name);
+}
 
-    // WorldLog::Dir() is <store>/<instance>/raw/<session>
-    std::filesystem::path const file = session.parent_path().parent_path().parent_path() / "scenes" / header.session /
-                                       SceneFormat::FileName(WorldLog::NowMs(), header.who, name);
-    double const seconds = static_cast<double>(frames->back().t - frames->front().t) / 1000.0;
-    size_t const count = frames->size();
-    bool const queued = WorldLogWriter::Instance().EnqueueFile(
-        file.string(), [header, frames](std::ostream& out) { return SceneFormat::WriteFile(out, header, *frames); });
-    if (!queued)
-        return "the world log's writer does not run, not written";
+void Scene::SamplePlayer(Player* player)
+{
+    PlayerSlot* const slot = PlayerSlotOf(player->GetGUID().GetCounter());
+    if (!slot || !slot->recording || !player->IsInWorld())
+        return;
 
-    return Acore::StringFormat("{} frames over {:.1f} s to {}", count, seconds, file.generic_string());
+    PlayerRecording& recording = *slot->recording;
+    // Full, it waits for the world thread's write (UpdatePlayers)
+    if (recording.pile.Full() || !SceneFormat::Due(recording.clock, getMSTime()))
+        return;
+
+    PerfMonitorOperation* pmo =
+        PerfMonitor::IsEnabled() ? sPerfMonitor.start(PERF_MON_VALUE, "scene player", nullptr) : nullptr;
+    // The same picture as a bot's, the AI's inputs neutral (Awareness.cpp FillSelf); it reads the player and the
+    // world and changes neither
+    Awareness::Snapshot(nullptr, player, recording.store);
+    SceneFormat::Frame& frame = *recording.pile.Next();
+    frame.t = WorldLog::NowMs();
+    FillBody(nullptr, player, frame);
+    FillUnits(nullptr, recording.store.picture, frame);
+    if (pmo)
+        pmo->finish();
+}
+
+void Scene::UpdatePlayers()
+{
+    for (PlayerSlot& slot : players)
+    {
+        uint32 const key = slot.key.load(std::memory_order_relaxed);
+        if (!key || !slot.recording || !slot.recording->pile.Full())
+            continue;
+
+        Player* const player = ObjectAccessor::FindConnectedPlayer(ObjectGuid::Create<HighGuid::Player>(key));
+        if (!player)
+        {
+            // Not reached: a logout writes first (OnLogout)
+            slot.key.store(0, std::memory_order_relaxed);
+            slot.recording.reset();
+            continue;
+        }
+        std::string const reply = WritePlayer(slot, player, "30min", true);
+        LOG_INFO("playerbots", "WATCH: scene {}: thirty minutes, the recording ends: {}", player->GetName(), reply);
+        if (WorldSession* const session = player->GetSession())
+            ChatHandler(session).PSendSysMessage("WATCH: scene {}: thirty minutes, the recording ends: {}",
+                                                 player->GetName(), reply);
+    }
+}
+
+void Scene::OnLogout(Player* player)
+{
+    PlayerSlot* const slot = PlayerSlotOf(player->GetGUID().GetCounter());
+    if (!slot || !slot->recording)
+        return;
+
+    std::string const reply = WritePlayer(*slot, player, "logout", true);
+    LOG_INFO("playerbots", "WATCH: scene {}: logout, the recording ends: {}", player->GetName(), reply);
+}
+
+std::string Scene::MarkPiece(Player* marker, std::string_view name)
+{
+    PlayerSlot* const slot = PlayerSlotOf(marker->GetGUID().GetCounter());
+    if (!slot || !slot->recording)
+        return {};
+
+    return Acore::StringFormat("; scene me: {}", WritePlayer(*slot, marker, name, false));
+}
+
+bool Scene::HandleCommand(ChatHandler* handler, char const* args)
+{
+    std::istringstream in(args ? args : "");
+    std::string who;
+    std::string verb;
+    std::string name;
+    in >> who >> verb;
+    std::getline(in >> std::ws, name);
+    if (who.empty() || (verb != "start" && verb != "stop"))
+    {
+        handler->SendSysMessage(SCENE_USAGE);
+        return true;
+    }
+
+    WorldSession* const session = handler->GetSession();
+    Player* player = nullptr;
+    if (who == "me")
+    {
+        player = session ? session->GetPlayer() : nullptr;
+        if (!player)
+        {
+            handler->PSendSysMessage("WATCH: scene me: the console has no character; name one instead of me");
+            return true;
+        }
+    }
+    else if (session && session->GetSecurity() < SEC_GAMEMASTER)
+    {
+        handler->PSendSysMessage("WATCH: scene: naming a character is for game masters and the console; use me");
+        return true;
+    }
+    else
+        player = normalizePlayerName(who) ? ObjectAccessor::FindPlayerByName(who) : nullptr;
+
+    if (!player || !player->IsInWorld())
+        handler->PSendSysMessage("WATCH: scene: no character {} in the world", who);
+    else if (GET_PLAYERBOT_AI(player))
+        handler->PSendSysMessage("WATCH: scene: {} is a bot; .playerbots watch {} records it", player->GetName(),
+                                 player->GetName());
+    else if (!WorldLog::Active())
+        handler->PSendSysMessage("WATCH: scene {}: WORLDLOG off: Playerbots.WorldLog.Dir was empty at startup",
+                                 player->GetName());
+    else if (verb == "stop")
+    {
+        PlayerSlot* const slot = PlayerSlotOf(player->GetGUID().GetCounter());
+        if (!slot || !slot->recording)
+            handler->PSendSysMessage("WATCH: scene {}: not recording", player->GetName());
+        else
+            handler->PSendSysMessage("WATCH: scene {}: {}", player->GetName(), WritePlayer(*slot, player, name, true));
+    }
+    else if (PlayerSlot const* const slot = PlayerSlotOf(player->GetGUID().GetCounter()))
+        handler->PSendSysMessage("WATCH: scene {}: recording already ({} frames)", player->GetName(),
+                                 slot->recording ? slot->recording->pile.Count() : 0);
+    else
+    {
+        auto const open = std::find_if(players.begin(), players.end(), [](PlayerSlot const& each)
+                                       { return !each.key.load(std::memory_order_relaxed); });
+        if (open == players.end())
+            handler->PSendSysMessage("WATCH: scene: {} players record already, none more", PLAYER_SLOTS);
+        else
+        {
+            open->recording = std::make_unique<PlayerRecording>();
+            open->key.store(player->GetGUID().GetCounter(), std::memory_order_relaxed);
+            anyPlayer.store(true, std::memory_order_relaxed);
+            handler->PSendSysMessage(
+                "WATCH: scene {}: recording, two frames a second for at most thirty minutes; "
+                ".playerbots scene me stop [<name>] writes it",
+                player->GetName());
+        }
+    }
+    return true;
 }

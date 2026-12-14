@@ -14,6 +14,7 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <deque>
 #include <fstream>
 #include <sstream>
 #include <string>
@@ -96,6 +97,33 @@ void TestRing()
     for (std::size_t i = 0; i < SceneFormat::RING_FRAMES + 5; ++i)
         full.Next().t = i;
     Check(full.Count() == 600 && full.Ordered().front().t == 5, "ring: five minutes are 600 frames");
+}
+
+void TestPile()
+{
+    SceneFormat::Pile pile(3);
+    Check(pile.Count() == 0 && !pile.Full(), "pile: empty at first");
+    SceneFormat::Frame const* first = nullptr;
+    for (std::uint64_t t = 1; t <= 3; ++t)
+    {
+        SceneFormat::Frame* const frame = pile.Next();
+        Check(frame != nullptr, "pile: a frame until the cap");
+        if (!frame)
+            return;
+        frame->t = t;
+        first = first ? first : frame;
+    }
+    Check(first->t == 1, "pile: a frame stays where it was taken");
+    Check(pile.Full() && !pile.Next() && pile.Count() == 3, "pile: full at the cap, no frame more");
+    std::deque<SceneFormat::Frame> const taken = pile.Take();
+    Check(taken.size() == 3 && taken.front().t == 1 && taken.back().t == 3, "pile: taken in order");
+    Check(pile.Count() == 0 && !pile.Full(), "pile: empty after the take");
+    Check(SceneFormat::PLAYER_FRAMES * SceneFormat::INTERVAL_MS == 30u * 60u * 1000u, "pile: thirty minutes");
+    std::ostringstream out;
+    SceneFormat::Header header;
+    header.subject = "player";
+    Check(SceneFormat::WriteFile(out, header, taken) && Has(out.str(), "\"subject\":\"player\""),
+          "pile: written as a file");
 }
 
 SceneFormat::Frame SampleFrame(std::uint64_t t, float x)
@@ -252,6 +280,7 @@ int main(int argc, char** argv)
 {
     TestBeat();
     TestRing();
+    TestPile();
     TestLines();
     TestNames();
     TestFile(argc > 1 ? argv[1] : nullptr);

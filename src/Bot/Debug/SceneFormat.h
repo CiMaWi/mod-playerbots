@@ -12,6 +12,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <ostream>
 #include <string>
 #include <string_view>
@@ -33,6 +34,8 @@ constexpr std::size_t WAY_POINTS = 32;    // a longer way keeps its first points
 constexpr std::size_t DECISIONS_MAX = 5;  // BotWatch keeps five rows per bot
 constexpr std::size_t NAME_MAX = 40;
 constexpr float NO_BAND = 1.0e9f;  // AwarenessRules::NO_BAND_YARDS: no height band (a flyer), null in the file
+// Thirty minutes at INTERVAL_MS: a player's recording ends there (AT3b)
+constexpr std::size_t PLAYER_FRAMES = 3600;
 
 struct Point
 {
@@ -195,6 +198,39 @@ private:
     std::vector<Frame> _frames;
     std::size_t _next = 0;
     std::size_t _count = 0;
+};
+
+// A player's recording from start to stop (AT3b): one frame more at each beat, at most its cap. It grows instead of
+// taking thirty minutes of storage at the start, and a deque never moves the frames it holds. Full, it takes no frame:
+// the world thread then writes it and ends the recording
+class Pile
+{
+public:
+    explicit Pile(std::size_t cap = PLAYER_FRAMES) : _cap(cap ? cap : 1) {}
+
+    // The next frame, or null when the pile is full
+    Frame* Next()
+    {
+        if (Full())
+            return nullptr;
+        return &_frames.emplace_back();
+    }
+
+    bool Full() const { return _frames.size() >= _cap; }
+    std::size_t Count() const { return _frames.size(); }
+    std::deque<Frame> const& Frames() const { return _frames; }
+
+    // The frames moved out (the recording's end), the pile empty again
+    std::deque<Frame> Take()
+    {
+        std::deque<Frame> taken;
+        taken.swap(_frames);
+        return taken;
+    }
+
+private:
+    std::size_t _cap;
+    std::deque<Frame> _frames;
 };
 
 // A JSON string with its quotes
@@ -448,8 +484,9 @@ inline void AppendFrame(std::string& out, Frame const& frame)
     out.append("]}");
 }
 
-// The header and one line per frame; false when the stream failed
-inline bool WriteFile(std::ostream& out, Header const& header, std::vector<Frame> const& frames)
+// The header and one line per frame (a vector of a ring's copy or a pile's deque); false when the stream failed
+template <class Frames>
+bool WriteFile(std::ostream& out, Header const& header, Frames const& frames)
 {
     std::string line = HeaderLine(header);
     line.push_back('\n');

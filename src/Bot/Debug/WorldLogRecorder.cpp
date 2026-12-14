@@ -384,9 +384,10 @@ bool WorldLog::HandleMarkCommand(ChatHandler* handler, char const* args)
 
     // The scene of the bot the marker watches (awareness-3 AT3a), named by the mark's text
     Player* const watched = BotWatch::WatchedBotOf(marker);
-    std::string const scene =
-        watched ? Acore::StringFormat("; scene {}: {}", watched->GetName(), Scene::Write(watched, text))
-                : std::string();
+    std::string scene = watched ? Acore::StringFormat("; scene {}: {}", watched->GetName(), Scene::Write(watched, text))
+                                : std::string();
+    // The marker's own recording (AT3b): a piece named by the mark, the recording goes on
+    scene += Scene::MarkPiece(marker, text);
 
     handler->PSendSysMessage(
         "WORLDLOG mark t={}: a case requested for {} bots within {} yd (each at its next position push){}{}", t, bots,
