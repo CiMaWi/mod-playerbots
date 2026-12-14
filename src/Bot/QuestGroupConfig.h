@@ -10,10 +10,12 @@
 #include "QuestGroupRules.h"
 
 // Quest groups' margins and clocks (Playerbots.QuestGroup.*, rules QuestGroupRules.h), read at config load. The members
-// are named after their keys without the prefix; their defaults and meanings are the rules' Tuning's.
+// are named after their keys without the prefix; the Tuning members' defaults and meanings are the rules'.
 
 struct QuestGroupConfig : Planner::QuestGroupRules::Tuning
 {
+    // Free bots form and join questing groups by themselves; off, only a bot under the test constraint qgroups does
+    bool FreeForming = true;
 };
 
 template <typename Struct>
