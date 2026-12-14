@@ -78,9 +78,10 @@ enum class EndReason : uint8_t
     InstanceGone,  // the instance or the bind to it is gone, or a member stands in another instance
     ProgressChanged,
     RosterChanged,
-    Version
+    Version,  // no driver, or a progress format the driver does not write
+    Refused   // the driver refused the resume (its progress unreadable or its start refused; its log line says why)
 };
-constexpr std::array<std::string_view, 10> END_WORDS = {"",
+constexpr std::array<std::string_view, 11> END_WORDS = {"",
                                                         "unsettled",
                                                         "no_record",
                                                         "member_missing",
@@ -89,7 +90,8 @@ constexpr std::array<std::string_view, 10> END_WORDS = {"",
                                                         "instance_gone",
                                                         "progress_changed",
                                                         "roster_changed",
-                                                        "version"};
+                                                        "version",
+                                                        "refused"};
 
 enum class Phase : uint8_t
 {

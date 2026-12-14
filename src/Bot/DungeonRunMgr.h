@@ -44,7 +44,7 @@ public:
         void (*hold)(uint32 asker) = nullptr;                   // the drain flag: the run starts no new pull
         void (*unhold)(uint32 asker) = nullptr;                 // the drain flag lifted
         std::string (*exportProgress)(uint32 asker) = nullptr;  // the run's progress for its row (version below)
-        // The run goes on from its record's progress; false: refused, the run ends `version`
+        // The run goes on from its record's progress; false: refused, the run ends `refused`
         bool (*resume)(uint32 asker, DungeonRunRules::Record const& record) = nullptr;
         void (*release)(uint32 asker) = nullptr;  // the members inside walk out
         uint8 version = 0;                        // the progress format the export writes and the resume reads

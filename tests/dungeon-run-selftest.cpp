@@ -701,6 +701,9 @@ void TableCases()
         for (std::string_view const word : END_WORDS)
             Check(word.size() <= MAX_REASON_CHARS && ParseEndReason(word).has_value() == !word.empty(),
                   "reason words fit and parse");
+        Check(EndWord(EndReason::Refused) == "refused" && ParseEndReason("refused") == EndReason::Refused &&
+                  EndWord(EndReason::Version) == "version",
+              "reasons: a driver's refused resume has its own word, apart from version");
         Check(SaveKindWord(*ParseSaveKind(2)) == "leaving" && !ParseSaveKind(3), "kinds: stored numbers");
         Check(static_cast<int>(SaveKind::Settled) == 0 && static_cast<int>(SaveKind::Unsettled) == 1 &&
                   static_cast<int>(SaveKind::Leaving) == 2,

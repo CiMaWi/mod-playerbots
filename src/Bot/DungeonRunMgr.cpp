@@ -263,6 +263,7 @@ void DungeonRunMgr::Execute(RestoreAct const& act, uint32 waited)
 {
     if (act.reason != EndReason::NoRecord)
         DeleteRow(act.asker);
+    EndReason reason = act.reason;
     if (act.act == Act::Resume)
     {
         if (_hasDriver && _driver.resume && _driver.resume(act.asker, act.record))
@@ -271,24 +272,20 @@ void DungeonRunMgr::Execute(RestoreAct const& act, uint32 waited)
             LOG_INFO("playerbots", "Dungeon run: the run of {} resumed after {} s", act.asker, waited);
             return;
         }
-        // The driver refused the progress: the run cannot go on
+        // The driver refused the resume (its progress unreadable, or its start refused; its warning says why): the run
+        // cannot go on and its members walk out. Its row is deleted above
         _book.Gone(act.asker);
-        RestoreAct refused = act;
-        refused.act = Act::WalkOut;
-        refused.reason = EndReason::Version;
-        Execute(refused, waited);
-        return;
+        reason = EndReason::Refused;
     }
 
     GroupPurposeRules::EndReason end = act.storedEnd;
-    if (act.reason != EndReason::None)
+    if (reason != EndReason::None)
     {
         end = GroupPurposeRules::EndReason::Failed;
-        EmitRow(act.asker, DungeonMap(act.asker), "end abandoned " + std::string(EndWord(act.reason)), 0, waited);
+        EmitRow(act.asker, DungeonMap(act.asker), "end abandoned " + std::string(EndWord(reason)), 0, waited);
     }
     LOG_INFO("playerbots", "Dungeon run: the restore of {} ends its purpose {} ({}) after {} s", act.asker,
-             GroupPurposeRules::EndWord(end), act.reason != EndReason::None ? EndWord(act.reason) : "as stored",
-             waited);
+             GroupPurposeRules::EndWord(end), reason != EndReason::None ? EndWord(reason) : "as stored", waited);
     if (_hasDriver && _driver.release)
         _driver.release(act.asker);
     GroupPurposeMgr::Instance().HoldRunEnd(act.asker, end);
@@ -375,7 +372,7 @@ RestoreFacts DungeonRunMgr::RestoreFactsOf(uint32 asker, Record const& record) c
         {
             // Online once its bot AI is attached too: the core adds a logging-in bot to the world before playerbots
             // gives it its AI, and the driver's resume and walk out need that AI (a start refused "holds a player or
-            // an offline member" ended three runs `version` when 115 members logged in at once; dungeons WD9e)
+            // an offline member" ended three runs when 115 members logged in at once; dungeons WD9e)
             member.online = player->IsInWorld() && !player->IsBeingTeleported() && GET_PLAYERBOT_AI(player);
             member.alive = player->IsAlive();
             member.map = player->GetMapId();
