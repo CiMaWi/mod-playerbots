@@ -434,4 +434,12 @@ std::uint32_t KeptUnitsOf(PlayerbotAI* botAI, std::uint32_t entry)
 
     return WorldTravel::KeptUnits(facts, stockKeep, bot->GetItemCount(entry, false));
 }
+
+bool KeptStacks::Take(Item const* item)
+{
+    auto [left, first] = keptLeft.try_emplace(item->GetEntry(), 0);
+    if (first)
+        left->second = KeptUnitsOf(botAI, item->GetEntry());
+    return WorldTravel::TakeKeptStack(left->second, item->GetCount());
+}
 }  // namespace ItemUse

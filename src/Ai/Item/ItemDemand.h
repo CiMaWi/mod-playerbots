@@ -8,10 +8,12 @@
 #define _PLAYERBOT_ITEMDEMAND_H
 
 #include <cstdint>
+#include <unordered_map>
 #include <vector>
 
 #include "ItemDemandRules.h"
 
+class Item;
 class Player;
 class PlayerbotAI;
 
@@ -60,6 +62,20 @@ bool DemandAnswers(PlayerbotAI* botAI);
 // hearthstone, food and water up to demand's keep, usable ammunition up to the stock rule's (Planner::StockFor); 0 for
 // every other item. One bag count, the cached demand answer, and for ammunition one bag walk
 std::uint32_t KeptUnitsOf(PlayerbotAI* botAI, std::uint32_t entry);
+
+// The kept stock per stack, the one marking every destroy of single stacks reads (the loot's space destroy, the room
+// before a hand-in): asked of each stack in the bags' order, true when the item's kept units not yet met reach into it
+// (WorldTravel::TakeKeptStack), so it stays whole; KeptUnitsOf is read once per item
+class KeptStacks
+{
+public:
+    explicit KeptStacks(PlayerbotAI* botAI) : botAI(botAI) {}
+    bool Take(Item const* item);
+
+private:
+    PlayerbotAI* botAI;
+    std::unordered_map<std::uint32_t, std::uint32_t> keptLeft;
+};
 }  // namespace ItemUse
 
 #endif
