@@ -2010,18 +2010,21 @@ inline void NoteFallback(BotGoals& goals, Fallback reason, std::uint32_t nowMs)
     goals.inFallback = true;
 }
 
-// What a fresh plan does to the running status (3.5): nothing; a replan of the planner's goal (ReplanDecision); or,
-// during a fallback status, the plan's best option that can start. A goal-less status that is no fallback (a
-// sickness rest, a command, a test's order) and an external goal stay; a sickness rest yields to a plan whose best
-// option passed the sick gate (NR3, Ranked::sickGoal: an errand in the safe area, the bind, the stone in)
+// What a fresh plan does to the running status (3.5): nothing; a replan of the planner's goal (ReplanDecision);
+// during a fallback status, the plan's best option that can start; or the adoption of a sickness rest. A goal-less
+// status that is no fallback (a sickness rest, a command, a test's order) and an external goal stay; a sickness rest
+// yields to a plan whose best option passed the sick gate (NR3, Ranked::sickGoal: an errand in the safe area, the
+// bind, the stone in), and one the bot's own status started (sickRest: resting under resurrection sickness) becomes
+// the SickWait goal of a plan that ranks SickWait first: the status runs on
 enum class FreshPlan : std::uint8_t
 {
     Keep,
     Replan,
-    Take
+    Take,
+    Adopt
 };
 
-inline FreshPlan OnFreshPlan(BotGoals const& goals, bool preemptible)
+inline FreshPlan OnFreshPlan(BotGoals const& goals, bool preemptible, bool sickRest = false)
 {
     Active const& current = goals.slot.Query();
     if (!preemptible || (current.Is() && IsExternal(current.source)))
@@ -2030,7 +2033,11 @@ inline FreshPlan OnFreshPlan(BotGoals const& goals, bool preemptible)
         return FreshPlan::Replan;
     if (!goals.plan || !goals.plan->ranked.ok)
         return FreshPlan::Keep;
-    return goals.inFallback || goals.plan->ranked.sickGoal ? FreshPlan::Take : FreshPlan::Keep;
+    if (goals.inFallback || goals.plan->ranked.sickGoal)
+        return FreshPlan::Take;
+    std::vector<Goals::Option> const& options = goals.plan->ranked.options;
+    return sickRest && !options.empty() && options.front().kind == Goals::GoalKind::SickWait ? FreshPlan::Adopt
+                                                                                             : FreshPlan::Keep;
 }
 
 // The bridge's goal orders (WT18a, BridgeGoals.h). The planner's goal and the bridge's own give way

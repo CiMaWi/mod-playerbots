@@ -3781,6 +3781,34 @@ int main()
         Check(OnFreshPlan(goals, true) == FreshPlan::Keep, "a sick plan whose best option is a rest keeps the rest");
     }
 
+    // PN33: the four answers by state for a resting bot; a sickness rest of no goal becomes the plan's SickWait goal
+    {
+        BotGoals goals;
+        std::shared_ptr<Goals::GoalPlan> const plan = std::make_shared<Goals::GoalPlan>();
+        plan->ranked.ok = true;
+        Goals::Option wait;
+        wait.kind = Goals::GoalKind::SickWait;
+        plan->ranked.options.push_back(wait);
+        goals.plan = plan;
+        Check(OnFreshPlan(goals, true, true) == FreshPlan::Adopt,
+              "a sickness rest is adopted by a plan that ranks SickWait first (mutant: Keep, no goal row)");
+        Check(OnFreshPlan(goals, true) == FreshPlan::Keep,
+              "a goal-less rest that is no sickness rest is kept (mutant: any rest is adopted)");
+        Check(OnFreshPlan(goals, false, true) == FreshPlan::Keep, "a status a switch may not cut is not adopted");
+        plan->ranked.options.front().kind = Goals::GoalKind::Errand;
+        Check(OnFreshPlan(goals, true, true) == FreshPlan::Keep,
+              "a sickness rest is not adopted by a plan whose best option is no SickWait (mutant: it is)");
+        plan->ranked.options.clear();
+        Check(OnFreshPlan(goals, true, true) == FreshPlan::Keep, "a plan with no option adopts nothing");
+        plan->ranked.options.push_back(wait);
+        NoteFallback(goals, Fallback::NoOption, 100);
+        Check(OnFreshPlan(goals, true, true) == FreshPlan::Take,
+              "a fallback rest is taken, not adopted (mutant: the adopt test comes first)");
+        goals.slot.Set(GoalOf(Goals::GoalKind::SickWait, 0, Source::Planner));
+        Check(OnFreshPlan(goals, true, true) == FreshPlan::Replan,
+              "a goal in the slot is replanned, never adopted again (mutant: adopted on every plan)");
+    }
+
     // WT63e: a planned status ends by its order's condition (3.19 (4)): the end table per kind and the overrun bound
     {
         using Goals::GoalKind;

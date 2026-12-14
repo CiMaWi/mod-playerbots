@@ -1497,13 +1497,15 @@ bool Preemptible(NewRpgStatus status)
 
 // A fresh plan (GoalApply::OnFreshPlan): for a planner goal ReplanDecision says stay, switch or pick up, and a switch
 // starts the chosen option at once; during a fallback status the plan's best option starts the same way. The start
-// ends the running status as interrupted; an option that cannot start ends nothing (counted)
+// ends the running status as interrupted; an option that cannot start ends nothing (counted). A sickness rest the
+// bot's own status started is adopted: the SickWait goal and its row, the status runs on
 void ConsiderSwitch(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, uint32 now, QuestTests const& tests)
 {
     // Questing-4 QU35 (review note 2): the moments since the last plan that decided; a Keep leaves them to the next
     Goals::Delta const moments = GoalApply::MomentsOf(goals);
     NewRpgStatus const status = botAI->rpgInfo.GetStatus();
-    GoalApply::FreshPlan const fresh = GoalApply::OnFreshPlan(goals, Preemptible(status));
+    bool const sickRest = status == RPG_REST && bot->HasAura(Upkeep::SPELL_RESURRECTION_SICKNESS);
+    GoalApply::FreshPlan const fresh = GoalApply::OnFreshPlan(goals, Preemptible(status), sickRest);
     // A test bot's trace (WT63c): what the fresh plan did; verdict -1 = no replan, result -1 = no start tried
     auto const probe = [&](int verdict, std::string const& reason, Goals::Option const* chosen, int result)
     {
@@ -1525,6 +1527,21 @@ void ConsiderSwitch(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals,
         else
             NoteNotStarted(bot, first.result, first.kind);  // the best option's refusal names why
         probe(-1, "take", nullptr, started ? 0 : static_cast<int>(first.result));
+        return;
+    }
+    if (fresh == GoalApply::FreshPlan::Adopt)
+    {
+        // What a started SickWait records, without a start: the rest is already under way
+        Goals::Ranked const& ranked = goals.plan->ranked;
+        LogStrength(bot, goals);
+        goals.planUsed = true;
+        goals.slot.Set(GoalApply::FromOption(ranked.options.front(), GoalApply::Source::Planner, now));
+        goals.noOptionRun = 0;
+        LogGoal(bot, ranked, goals.plan->route);
+        DeclineOffers(botAI, bot, ranked, false);
+        SpendPlanMoments(botAI, goals);
+        goalsApplied.fetch_add(1, std::memory_order_relaxed);
+        probe(-1, "adopt", &ranked.options.front(), 0);
         return;
     }
     if (fresh != GoalApply::FreshPlan::Replan)
