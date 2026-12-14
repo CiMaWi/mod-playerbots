@@ -31,11 +31,9 @@
 //    target faces (questing QU.16: a creature turns to whoever talks to it, in the core). The stand row says on which
 //    side of the target the end lies, seen from where the bot came from (CameFrom, SideWord: near or far).
 //    A visit draws its ring near the target (VisitDraw, TALK_YARDS: as a player walks up to talk);
-//    an approach's end needs sight of the target (AskInSight, pathing PA161): a blind end is kept free as an occupant
-//    (BLIND_APART_YARDS) and the region asked again, at most MAX_SIGHT_ASKS ends in all; with none in sight the first
-//    (the cheapest) is taken and its row says so (out_of_sight), since a refusal would lose a target a player uses.
-//    With the sighted floor (PA.55, pathing PA207) the region's ends are the floor points that see the target, a
-//    target no floor sees is refused (a forge's focus excepted: used without sight), and the arrival asks sight;
+//    an approach's end needs sight of the target: with the sighted floor (PA.55, pathing PA207) the region's ends are
+//    the floor points that see it, a target no floor sees is refused (a forge's focus excepted: used without sight),
+//    and the arrival asks sight;
 // 5. what the search answers is read by AfterRegion, one ladder (pathing PA148): an end is taken only where the target
 //    can be used from it (Usable: by the height the bot will stand at, within the core's reach and on the floor the
 //    search chose); none on the
@@ -89,14 +87,8 @@ constexpr float RING_WIDTH_YARDS = 1.0f;
 // A visit's ring (pathing PA161, VisitDraw): its middle lies between the least and this, centre to centre, as near as a
 // player stands to talk or trade; the whole region is still asked where the ring holds no end
 constexpr float TALK_YARDS = 3.5f;
-// Sight of the target (pathing PA161, AskInSight): ends asked in all for one approach (the first and the asks again),
-// and the room a blind end keeps free, so the next ask ends elsewhere (wider than APART_YARDS: a wall's blind side is
-// a stretch, not a point)
-constexpr std::size_t MAX_SIGHT_ASKS = 4;
-constexpr float BLIND_APART_YARDS = 3.0f;
-// An object's point of sight over its floor (pathing PA161, PA161d: FloorZ): an object has no hit sphere, its middle
-// a yard up
-constexpr float OBJECT_SIGHT_YARDS = 1.0f;
+// The least height of an object's aim over its floor (ObjectAim; PA.55 item 3): a ray aims above the floor
+constexpr float AIM_OVER_FLOOR_YARDS = 1.0f;
 // An object's place as its floor is read (pathing PA161d, LiftOf): the bots' floor within this much across of its base
 // (the mesh keeps off a wall by a body's width, and an object holds no floor of its own: the mesh has no objects)
 constexpr float OBJECT_FLOOR_ACROSS_YARDS = 1.0f;
@@ -549,17 +541,17 @@ inline std::array<float, 3> CreatureAim(std::array<float, 3> const& feet, float 
 }
 
 // The point an object is looked at (PA.55 item 3): the ray from the eye towards the object's middle runs to where it
-// reaches the body. The middle is never lower than OBJECT_SIGHT_YARDS over the object's floor `floorZ` (FloorZ: a ray
+// reaches the body. The middle is never lower than AIM_OVER_FLOOR_YARDS over the object's floor `floorZ` (FloorZ: a ray
 // aims above the floor). A usable display box (`box`, UsableBox; scaled, in the object's frame about its base `base`,
 // turned by `rotation` as BoxYards reads it, a zero quaternion no turn): towards the box's centre, raised to that
 // height where it lies lower, cut where the segment enters the box; a segment that never enters it runs to that point.
-// Without one (null or not usable): a sphere of `radius` (LeastAcross) round the point OBJECT_SIGHT_YARDS over the
+// Without one (null or not usable): a sphere of `radius` (LeastAcross) round the point AIM_OVER_FLOOR_YARDS over the
 // floor, cut where the segment enters it. An eye inside the body sees it: the answer is the eye itself
 inline std::array<float, 3> ObjectAim(std::array<float, 3> const& base, float floorZ, Box const* box,
                                       float const (&rotation)[4], float radius, std::array<float, 3> const& eye)
 {
     using namespace SightMath;
-    float const least = floorZ + OBJECT_SIGHT_YARDS;
+    float const least = floorZ + AIM_OVER_FLOOR_YARDS;
     if (!box || !UsableBox(*box))
     {
         Vec const middle{base[0], base[1], least};
@@ -733,77 +725,6 @@ Answer AskLadder(AskFn&& ask)
     return answer;
 }
 
-// What an end's sight leads to (pathing PA161), one ladder: Take an end that sees the target; AskAgain with the blind
-// end kept free while fewer than MAX_SIGHT_ASKS ends were asked; TakeBest, the first end asked (the search's cheapest),
-// out of sight, when the asks are spent or no other end is found (found: the last ask answered Take)
-enum class SightStep : std::uint8_t
-{
-    Take,
-    AskAgain,
-    TakeBest
-};
-
-inline SightStep AfterSight(bool found, bool seen, std::size_t asks)
-{
-    if (!found)
-        return SightStep::TakeBest;
-    if (seen)
-        return SightStep::Take;
-    return asks < MAX_SIGHT_ASKS ? SightStep::AskAgain : SightStep::TakeBest;
-}
-
-// An approach's sight (AskInSight): the ends asked whose sight was tested, and whether the end taken sees the target
-struct Sight
-{
-    std::size_t asks{0};
-    bool seen{false};
-};
-
-// The stand row's reason for a taken end (pathing PA161), first match: nearest (the region's nearest point, whose
-// sight is not asked), out_of_sight (no end asked sees the target), crowded (asked again without the occupants), wide
-// (in the whole region), ok
-inline char const* TakenWord(bool shortOf, bool seen, bool alone, bool wide)
-{
-    if (shortOf)
-        return "nearest";
-    if (!seen)
-        return "out_of_sight";
-    return alone ? "crowded" : (wide ? "wide" : "ok");
-}
-
-// The region asked for an end in sight (pathing PA161): ask(blind) answers a region search with the blind ends kept
-// free (an answer with `step`, `end` and `shortOf`), sees(end) whether the target is in sight from an end. A first
-// answer that is no end, or the region's nearest point (shortOf: the search fell short of the region, and blind discs
-// cannot bring a region it does not reach), returns as it is (sight asks 0); else the ladder of AfterSight, where a
-// later nearest point counts as no end found. Bounded: MAX_SIGHT_ASKS asks and sight tests
-template <class Answer, class AskFn, class SeesFn>
-Answer AskInSight(AskFn&& ask, SeesFn&& sees, Sight& sight)
-{
-    std::vector<std::array<float, 3>> blind;
-    Answer answer = ask(blind);
-    if (answer.step != RegionStep::Take || answer.shortOf)
-        return answer;
-    Answer const best = answer;
-    for (;;)
-    {
-        bool const found = answer.step == RegionStep::Take && !answer.shortOf;
-        if (found)
-            ++sight.asks;
-        bool const seen = found && sees(answer.end);
-        switch (AfterSight(found, seen, sight.asks))
-        {
-            case SightStep::Take:
-                sight.seen = true;
-                return answer;
-            case SightStep::TakeBest:
-                return best;
-            default:
-                blind.push_back(answer.end);
-                answer = ask(blind);
-        }
-    }
-}
-
 // The approach under the sighted floor (PA.55, pathing PA207), in its order: the set built once per re-pick
 // (SightedFloor, its grid at GridOffset), its verdict (JudgeSight), one region asked with the seen points as its only
 // ends (AskLadder, AfterRegion with `listed`), its answer (AfterAsk), a trip first to the seen point nearest the target
@@ -936,6 +857,14 @@ Arrival Arrive(float pointYards, ReachesFn&& reaches, bool bySight, SeesFn&& see
     if (arrival != Arrival::There || !bySight)
         return arrival;
     return sees() ? Arrival::There : Arrival::Blind;
+}
+
+// A granted There holds while neither the bot nor its object has moved: the arrival's checks and ray would answer the
+// same, so they are not asked again
+inline bool StillThere(std::array<float, 3> const& bot, std::array<float, 3> const& thereBot,
+                       std::array<float, 3> const& object, std::array<float, 3> const& thereObject)
+{
+    return bot == thereBot && object == thereObject;
 }
 
 // What an arrival leads to (pathing PA207): Walk on; There; NoPath (Short, or a second Blind); AskAgain, a first blind

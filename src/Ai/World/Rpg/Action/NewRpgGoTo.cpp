@@ -76,84 +76,6 @@ StandRules::Target StandTargetOf(Player* bot, WorldObject* object, float distanc
     return SightFloor::Of(object, bot->GetObjectSize(), distance).target;
 }
 
-// Whether the bot standing on a region's end sees the target (pathing PA161), with IsWithinLOSInMap's heights: the
-// bot's eyes over the end, a creature's hit sphere towards them (its own model is no wall); an object's middle
-// (StandRules::OBJECT_SIGHT_YARDS over its floor, StandRules::FloorZ: a forge's base under the smithy's floor is hidden
-// by that floor, pathing PA161d) against the world's models only, since its own model holds that point. Trees and
-// lamps (M2) do not hide a target, as for the bind's sight (NewRpgErrandVisit.cpp). Bot's map thread, a few per pick
-// `aimed` takes the point looked at, for the test trace
-bool SeesFrom(Player* bot, WorldObject* object, StandRules::Target const& target, std::array<float, 3> const& end,
-              std::array<float, 3>* aimed = nullptr)
-{
-    float const eye = end[2] + bot->GetCollisionHeight();
-    if (object->ToUnit())
-    {
-        float x, y, z;
-        object->GetHitSpherePointFor({end[0], end[1], eye}, x, y, z);
-        if (aimed)
-            *aimed = {x, y, z};
-        return bot->GetMap()->isInLineOfSight(end[0], end[1], eye, x, y, z, bot->GetPhaseMask(), LINEOFSIGHT_ALL_CHECKS,
-                                              VMAP::ModelIgnoreFlags::M2);
-    }
-    float const x = object->GetPositionX();
-    float const y = object->GetPositionY();
-    float const z = StandRules::FloorZ(target) + StandRules::OBJECT_SIGHT_YARDS;
-    if (aimed)
-        *aimed = {x, y, z};
-    return bot->GetMap()->isInLineOfSight(end[0], end[1], eye, x, y, z, bot->GetPhaseMask(), LINEOFSIGHT_CHECK_VMAP,
-                                          VMAP::ModelIgnoreFlags::M2);
-}
-
-// Yards from `from` towards `to` that the sight test sees: the whole way, else up to its first blocker (by halving)
-float SightYards(Player* bot, G3D::Vector3 const& from, G3D::Vector3 const& to, LineOfSightChecks checks)
-{
-    auto const sees = [&](G3D::Vector3 const& point)
-    {
-        return bot->GetMap()->isInLineOfSight(from.x, from.y, from.z, point.x, point.y, point.z, bot->GetPhaseMask(),
-                                              checks, VMAP::ModelIgnoreFlags::M2);
-    };
-    float const length = (to - from).magnitude();
-    if (sees(to))
-        return length;
-    G3D::Vector3 const way = (to - from).directionOrZero();
-    float seen = 0.0f;
-    float hidden = length;
-    while (hidden - seen > 0.05f)
-    {
-        float const middle = (seen + hidden) / 2.0f;
-        if (sees(from + way * middle))
-            seen = middle;
-        else
-            hidden = middle;
-    }
-    return seen;
-}
-
-// The test trace of one asked end (pathing PA200): the point looked at and what hides it, by the sight test's own rays:
-// yards seen from the eye towards the target and from the target towards the eye (the wall lies between), the blocker's
-// place on the eye's ray, and whether the static models alone already block (else a game object does)
-void TraceSight(Player* bot, WorldObject* object, StandRules::Target const& target, std::array<float, 3> const& end,
-                StandRules::Ring const& ring, std::size_t ask, char const* what)
-{
-    std::array<float, 3> at{};
-    bool const seen = SeesFrom(bot, object, target, end, &at);
-    LineOfSightChecks const checks = object->ToUnit() ? LINEOFSIGHT_ALL_CHECKS : LINEOFSIGHT_CHECK_VMAP;
-    G3D::Vector3 const eye(end[0], end[1], end[2] + bot->GetCollisionHeight());
-    G3D::Vector3 const aim(at[0], at[1], at[2]);
-    float const length = (aim - eye).magnitude();
-    float const fromEye = SightYards(bot, eye, aim, checks);
-    float const fromTarget = SightYards(bot, aim, eye, checks);
-    G3D::Vector3 const hit = eye + (aim - eye).directionOrZero() * fromEye;
-    bool const walls = SightYards(bot, eye, aim, LINEOFSIGHT_CHECK_VMAP) < length;
-    LOG_INFO("playerbots",
-             "[Probe] {} sight {} {} target {} end ({:.2f}, {:.2f}, {:.2f}) eye {:.2f} point ({:.2f}, {:.2f}, {:.2f}) "
-             "ring {:.2f}-{:.2f} centre ({:.2f}, {:.2f}, {:.2f}) seen {} length {:.2f} from-eye {:.2f} from-target "
-             "{:.2f} hit ({:.2f}, {:.2f}, {:.2f}) static {}",
-             bot->GetName(), what, ask, object->GetEntry(), end[0], end[1], end[2], eye.z, aim.x, aim.y, aim.z,
-             ring.least, ring.greatest, target.x, target.y, target.z, seen ? 1 : 0, length, fromEye, fromTarget, hit.x,
-             hit.y, hit.z, walls ? 1 : 0);
-}
-
 // A sighted floor point's place (StandRules' rules on seen points)
 std::array<float, 3> PlaceOf(PathRegion::Point const& point) { return {point.at.x, point.at.y, point.at.z}; }
 
@@ -509,6 +431,7 @@ GoTo::Answer NewRpgBaseAction::Approach(ObjectGuid guid, float distance, bool en
                              ? WorldPosition(object->GetMapId(), seen[aim].at.x, seen[aim].at.y, seen[aim].at.z)
                              : WorldPosition();
             walk.byTrip = true;
+            walk.there = false;
             walk.state = {};
             walk.object = guid;
             walk.anchor = WorldPosition(object);
@@ -534,6 +457,7 @@ GoTo::Answer NewRpgBaseAction::Approach(ObjectGuid guid, float distance, bool en
             return FailGoTo(walk, endsStatus, "no_path", StatusEnd::Outcome::Abandoned);
         }
         NewRpgInternal::ClaimStand(bot, region.end[0], region.end[1], region.end[2], now);
+        walk.there = false;
         walk.object = guid;
         walk.anchor = WorldPosition(object);
         walk.point = WorldPosition(object->GetMapId(), region.end[0], region.end[1], region.end[2]);
@@ -567,6 +491,10 @@ GoTo::Answer NewRpgBaseAction::Approach(ObjectGuid guid, float distance, bool en
     // live object's target, built only when the bot is on its end
     std::array<float, 3> const at{bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()};
     std::array<float, 3> const on{point.GetPositionX(), point.GetPositionY(), point.GetPositionZ()};
+    std::array<float, 3> const objectAt{object->GetPositionX(), object->GetPositionY(), object->GetPositionZ()};
+    // A There already granted from here to the object there (StandRules::StillThere): no check and no ray again
+    bool const still = walk.there && StandRules::StillThere(at, walk.thereAt, objectAt, walk.thereObject);
+    walk.there = still;
     StandRules::Target live;
     SightFloor::Live current;
     bool asked = false;
@@ -599,8 +527,9 @@ GoTo::Answer NewRpgBaseAction::Approach(ObjectGuid guid, float distance, bool en
                            object->GetEntry());
     };
     StandRules::Arrival const arrival =
-        StandRules::Arrive(StandRules::PointYards(at[0], at[1], at[2], on[0], on[1], on[2]), reachesNow,
-                           walk.bySight && walk.sighted, seesNow);
+        still ? StandRules::Arrival::There
+              : StandRules::Arrive(StandRules::PointYards(at[0], at[1], at[2], on[0], on[1], on[2]), reachesNow,
+                                   walk.bySight && walk.sighted, seesNow);
     if (arrival == StandRules::Arrival::Blind)
     {
         // In reach, out of sight (pathing PA207): the first asks the region once more from here with the seen points
@@ -643,9 +572,15 @@ GoTo::Answer NewRpgBaseAction::Approach(ObjectGuid guid, float distance, bool en
     {
         walk.tripped = ObjectGuid();
         walk.askedAgain = ObjectGuid();
+        if (arrival == StandRules::Arrival::There)
+        {
+            walk.there = true;
+            walk.thereAt = at;
+            walk.thereObject = objectAt;
+        }
     }
     // The guard (check approach_there_out_of_reach): a There the arrival did not grant
-    if (answer == ::GoTo::Answer::There && !(asked ? reaches : reachesNow()))
+    if (answer == ::GoTo::Answer::There && !still && !(asked ? reaches : reachesNow()))
         arrivalRow("there_short");
     // On its end the bot turns to its target (pathing PA161), once: then the target lies in the arc
     if (answer == ::GoTo::Answer::There && !bot->HasInArc(StandRules::FACE_DEGREES * StandRules::PI / 180.0f, object))

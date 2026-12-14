@@ -616,7 +616,7 @@ void Suite(DecideFn decide, CarriedFn carried, Counts& c)
 using StandFn = bool (*)(bool sameObject, float pickedReach, float reach, float objectMovedYards);
 using MarksFn = bool (*)(bool quiet);
 
-void SightStep(StandFn stand, MarksFn marks, Counts& c)
+void RepickStep(StandFn stand, MarksFn marks, Counts& c)
 {
     c.Check(stand(true, 5.5f, 1.0f, 0.0f), "stand: a changed reach asks the stand point again");
     c.Check(!stand(true, 1.0f, 1.0f, 0.0f), "stand: the same object and reach keep the point");
@@ -1818,23 +1818,23 @@ int main()
         counts.Check(silent.failures > 0, mutant.name);
     }
 
-    SightStep(GoTo::RepickStand, GoTo::MarksFailure, counts);
+    RepickStep(GoTo::RepickStand, GoTo::MarksFailure, counts);
     {
         Counts silent;
         silent.loud = false;
-        SightStep(StandWithoutReach, GoTo::MarksFailure, silent);
+        RepickStep(StandWithoutReach, GoTo::MarksFailure, silent);
         counts.Check(silent.failures > 0, "mutant killed: the stand point kept when the reach changes");
     }
     {
         Counts silent;
         silent.loud = false;
-        SightStep(StandEveryCall, GoTo::MarksFailure, silent);
+        RepickStep(StandEveryCall, GoTo::MarksFailure, silent);
         counts.Check(silent.failures > 0, "mutant killed: the stand point asked on every call");
     }
     {
         Counts silent;
         silent.loud = false;
-        SightStep(GoTo::RepickStand, MarksAlways, silent);
+        RepickStep(GoTo::RepickStand, MarksAlways, silent);
         counts.Check(silent.failures > 0, "mutant killed: the sight step's quiet flag off (a Stuck row and an avoid)");
     }
     GiveUpStep([](bool quiet, auto const& giveUp) { return GoTo::GiveUpWord(quiet, giveUp); }, counts);

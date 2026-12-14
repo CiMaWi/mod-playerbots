@@ -224,6 +224,11 @@ private:
         ObjectGuid askedAgain;  // the object whose blind arrival asked again: no second one (StandRules::AfterArrival)
         float draw{0.0f};       // the re-pick's ring draw, which the ask again keeps
         float lift{0.0f};       // the object's lift (NavMeshSnap::ObjectLift), for the arrival's ray
+        // The last There the arrival granted on this end: the bot's and the object's place then
+        // (StandRules::StillThere)
+        bool there{false};
+        std::array<float, 3> thereAt{};
+        std::array<float, 3> thereObject{};
     };
     std::unique_ptr<GoToWalk> goTo;
     std::unique_ptr<GoToWalk> approachWalk;  // apart from goTo: a status walks to its place and approaches in turn

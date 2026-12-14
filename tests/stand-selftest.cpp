@@ -6,11 +6,11 @@
 
 // Offline selftest of where a bot stands to use a creature or an object (StandRules.h; pathing PA46, PA.16, PA.40):
 // the target's reach, the region's ring and band, what a region search's answer leads to, the arrival, the visit's
-// ring, the sight ladder (pathing PA161) and the stand row's side (questing QU.16: CameFrom, SideWord). Each case
+// ring and the stand row's side (questing QU.16: CameFrom, SideWord). Each case
 // beside its mutant (one rule broken on purpose), which must fail it. The search itself is the core's
 // (Acore::CornerPath::FindRegion, tests of the core); it is proven live by the stand scenarios and offline by `route
-// check targets`; the sight cases model it (ToySearch: the cheapest end of a sampled ring by straight walk, clear of
-// the occupants and the blind ends).
+// check targets`; the side cases model it (ToySearch: the cheapest end of a sampled ring by straight walk, clear of
+// the occupants).
 // Usage: stand-selftest [replay]; `replay` runs only the replays of marked stands (questing QU19), which the default
 // run holds too
 #include <array>
@@ -295,6 +295,11 @@ void ByPlace(Counts& counts)
 // bot, on its end's floor. Each case beside its mutant
 void Arrival_(Counts& counts)
 {
+    std::array<float, 3> const stood{1.0f, 2.0f, 3.0f};
+    std::array<float, 3> const target{4.0f, 2.0f, 3.0f};
+    counts.Check(StillThere(stood, stood, target, target), "still: bot and object unmoved, the There holds");
+    counts.Check(!StillThere({1.0f, 2.1f, 3.0f}, stood, target, target), "still: a moved bot is asked again");
+    counts.Check(!StillThere(stood, stood, {4.0f, 2.0f, 3.1f}, target), "still: a moved object is asked again");
     float const end[3]{2.89f, 0.0f, 0.0f};
     counts.Check(PointYards(1.07f, 0.0f, 0.0f, end[0], end[1], end[2]) > ARRIVE_YARDS,
                  "arrival: a bot near the target but off its end has not arrived");
@@ -355,14 +360,13 @@ void Visit(Counts& counts)
                  "visit: a target whose region lies within TALK_YARDS keeps its whole draw");
 }
 
-// The sight cases' model of the core's region search (Acore::CornerPath::FindRegion): ends sampled on a ring round the
+// The side cases' model of the core's region search (Acore::CornerPath::FindRegion): ends sampled on a ring round the
 // target at 0 (radius RING_YARDS, every degree), the cheapest by straight walk from the bot, none within APART_YARDS of
-// an occupant or BLIND_APART_YARDS of a blind end; every side of the target alike (questing QU.16)
+// an occupant; every side of the target alike (questing QU.16)
 struct ToyAnswer
 {
     RegionStep step{RegionStep::Unreachable};
     std::array<float, 3> end{};
-    bool shortOf{false};
 };
 
 constexpr float RING_YARDS = 3.0f;
@@ -375,9 +379,8 @@ struct ToySearch
     // mutant: a creature's front priced as before questing QU.16, the target facing east: an end more than 35 degrees
     // off the facing costs 6 yd more, beyond 125 degrees 15 yd
     bool fronted{false};
-    bool nearest{false};  // the search falls short of the region: its answer is the region's nearest point
 
-    ToyAnswer operator()(std::vector<std::array<float, 3>> const& blind) const
+    ToyAnswer operator()() const
     {
         ToyAnswer answer;
         float least = 1e9f;
@@ -388,8 +391,6 @@ struct ToySearch
             bool free = true;
             for (std::array<float, 3> const& occupant : occupants)
                 free = free && Distance(end[0], end[1], 0.0f, occupant[0], occupant[1], 0.0f) >= APART_YARDS;
-            for (std::array<float, 3> const& point : blind)
-                free = free && Distance(end[0], end[1], 0.0f, point[0], point[1], 0.0f) >= BLIND_APART_YARDS;
             if (!free)
                 continue;
             float cost = Distance(end[0], end[1], 0.0f, from[0], from[1], 0.0f);
@@ -404,7 +405,6 @@ struct ToySearch
                 answer.end = end;
             }
         }
-        answer.shortOf = nearest && answer.step == RegionStep::Take;
         return answer;
     }
 };
@@ -417,14 +417,6 @@ ToySearch Toy(Target const& target, float x, float y)
     return search;
 }
 
-template <class SeesFn>
-ToyAnswer Pick(ToySearch const& search, SeesFn&& sees, Sight& sight)
-{
-    return AskInSight<ToyAnswer>(search, sees, sight);
-}
-
-bool SeesAll(std::array<float, 3> const&) { return true; }
-
 // The stand row's side of a toy's end: its way is straight, from the bot to the end
 std::string SideOfToy(ToySearch const& search, ToyAnswer const& answer)
 {
@@ -432,123 +424,59 @@ std::string SideOfToy(ToySearch const& search, ToyAnswer const& answer)
     return SideWord(CameFrom(way, search.target), Bearing(search.target, answer.end[0], answer.end[1]));
 }
 
-// PA161, questing QU.16: the end on the bot's side, sight asked for a few ends of one visit, two bots on two spots.
-// Each beside its mutant
-void Sight_(Counts& counts)
+// PA161, questing QU.16: the end on the bot's side, two bots on two spots. Each beside its mutant
+void Sides_(Counts& counts)
 {
-    counts.Check(AfterSight(true, true, 1) == SightStep::Take && AfterSight(true, false, 1) == SightStep::AskAgain &&
-                     AfterSight(true, false, MAX_SIGHT_ASKS) == SightStep::TakeBest &&
-                     AfterSight(false, false, 2) == SightStep::TakeBest,
-                 "sight: an end in sight is taken, a blind one asks again until the asks are spent, then the first");
     Target const vendor = ForCreature(0.0f, 0.0f, 0.0f, 0.0f, 1.0f, BOT_SIZE_YARDS, 5.5f);
-    // 1. a bot from any of 8 directions ends on its own side of the target, in sight at the first ask, near it
+    // 1. a bot from any of 8 directions ends on its own side of the target, near it
     bool allNear = true;
     for (int direction = 0; direction < 8; ++direction)
     {
         float const angle = static_cast<float>(direction) * PI / 4.0f;
         ToySearch const toy = Toy(vendor, 10.0f * std::cos(angle), 10.0f * std::sin(angle));
-        Sight sight;
-        ToyAnswer const end = Pick(toy, SeesAll, sight);
+        ToyAnswer const end = toy();
         float const yards = Distance(end.end[0], end.end[1], 0.0f, 0.0f, 0.0f, 0.0f);
-        allNear = allNear && end.step == RegionStep::Take && SideOfToy(toy, end) == "near" && sight.seen &&
-                  sight.asks == 1 && yards >= LeastAcross(vendor) && yards <= TALK_YARDS;
+        allNear = allNear && end.step == RegionStep::Take && SideOfToy(toy, end) == "near" &&
+                  yards >= LeastAcross(vendor) && yards <= TALK_YARDS;
     }
-    counts.Check(allNear, "every side: a bot from each of 8 directions ends near, in sight at the first ask");
+    counts.Check(allNear, "every side: a bot from each of 8 directions ends near");
     ToySearch const fromBehind = Toy(vendor, -10.0f, 0.0f);
-    Sight sight;
-    ToyAnswer const behindEnd = Pick(fromBehind, SeesAll, sight);
+    ToyAnswer const behindEnd = fromBehind();
     float const behindYards = Distance(behindEnd.end[0], behindEnd.end[1], 0.0f, 0.0f, 0.0f, 0.0f);
     ToySearch fronted = fromBehind;
     fronted.fronted = true;
-    Sight frontedSight;
-    counts.Check(SideOfToy(fronted, Pick(fronted, SeesAll, frontedSight)) == "far",
+    counts.Check(SideOfToy(fronted, fronted()) == "far",
                  "mutant killed: the front's old prices send a bot from behind the target round to its far side");
-    // 2. a wall on the bot's side (every end more than 2 yd north of the target blind): the nearest end in sight, still
-    //    on the bot's side
-    auto const wall = [](std::array<float, 3> const& end) { return end[1] <= 2.0f; };
-    ToySearch const fromFlank = Toy(vendor, 0.0f, 10.0f);
-    Sight walled;
-    ToyAnswer const side = Pick(fromFlank, wall, walled);
-    counts.Check(side.step == RegionStep::Take && wall(side.end) && walled.seen &&
-                     SideOfToy(fromFlank, side) == "near" && walled.asks <= MAX_SIGHT_ASKS,
-                 "walled: the nearest end in sight, near, within MAX_SIGHT_ASKS asks");
-    Sight unasked;
-    ToyAnswer const blindFront = Pick(fromFlank, SeesAll, unasked);
-    counts.Check(!wall(blindFront.end), "mutant killed: without sight the end behind the wall is taken");
-    // 3. no candidate with sight: the first end (the cheapest) is taken, marked out of sight; the asks bounded
-    int tests = 0;
-    auto const never = [&tests](std::array<float, 3> const&)
-    {
-        ++tests;
-        return false;
-    };
-    Sight none;
-    ToyAnswer const best = Pick(fromFlank, never, none);
-    counts.Check(best.step == RegionStep::Take && Near(best.end[0], blindFront.end[0]) &&
-                     Near(best.end[1], blindFront.end[1]) && !none.seen && none.asks == MAX_SIGHT_ASKS &&
-                     tests == static_cast<int>(MAX_SIGHT_ASKS),
-                 "no sight: the first end is taken out of sight (no refusal), after MAX_SIGHT_ASKS sight tests");
-    counts.Check(AfterSight(true, false, MAX_SIGHT_ASKS * 10) != SightStep::AskAgain,
-                 "mutant killed: an ask without bound (AskAgain past MAX_SIGHT_ASKS)");
-    // 4. two bots: the second's occupants hold the first's end, so it takes another, APART_YARDS off; both near
-    Sight firstSight;
-    ToyAnswer const first = Pick(fromBehind, SeesAll, firstSight);
+    // 2. two bots: the second's occupants hold the first's end, so it takes another, APART_YARDS off; both near
+    ToyAnswer const first = fromBehind();
     ToySearch second = fromBehind;
     second.occupants.push_back(first.end);
-    Sight secondSight;
-    ToyAnswer const next = Pick(second, SeesAll, secondSight);
+    ToyAnswer const next = second();
     float const apart = Distance(first.end[0], first.end[1], 0.0f, next.end[0], next.end[1], 0.0f);
     counts.Check(next.step == RegionStep::Take && apart >= APART_YARDS && SideOfToy(fromBehind, first) == "near" &&
                      SideOfToy(second, next) == "near",
                  "two bots: two spots, APART_YARDS apart, both near");
     ToySearch const ignoring = fromBehind;
-    Sight ignoringSight;
-    ToyAnswer const same = Pick(ignoring, SeesAll, ignoringSight);
+    ToyAnswer const same = ignoring();
     counts.Check(Near(same.end[0], first.end[0]) && Near(same.end[1], first.end[1]),
                  "mutant killed: occupants ignored, the second bot takes the first's spot");
-    // 5. never on the target: every end taken here lies at or beyond the least (Visit: every ring from the least)
+    // 3. never on the target: every end taken here lies at or beyond the least (Visit: every ring from the least)
     counts.Check(behindYards >= LeastAcross(vendor) &&
-                     Distance(side.end[0], side.end[1], 0.0f, 0.0f, 0.0f, 0.0f) >= LeastAcross(vendor) &&
                      Distance(next.end[0], next.end[1], 0.0f, 0.0f, 0.0f, 0.0f) >= LeastAcross(vendor),
                  "never on the target: every end at or beyond the least");
-    // 6. a creature and an object at one place give one end: neither has a front
+    // 4. a creature and an object at one place give one end: neither has a front
     Target const mailbox =
         ForObject(0.0f, 0.0f, 0.0f, 0.0f, OBJECT_MAILBOX, &MAILBOX_BOX, NO_TURN, 0.4f, BOT_SIZE_YARDS, 20.0f);
     ToySearch const toMailbox = Toy(mailbox, -10.0f, 0.0f);
-    Sight mailSight;
-    ToyAnswer const mail = Pick(toMailbox, SeesAll, mailSight);
+    ToyAnswer const mail = toMailbox();
     counts.Check(Near(mail.end[0], behindEnd.end[0]) && Near(mail.end[1], behindEnd.end[1]) &&
                      SideOfToy(toMailbox, mail) == "near",
                  "alike: a creature and an object at one place, from one bot, give one end, near");
     ToySearch frontedVendor = Toy(vendor, -10.0f, 0.0f);
     frontedVendor.fronted = true;
-    Sight frontedVendorSight;
-    ToyAnswer const walkedRound = Pick(frontedVendor, SeesAll, frontedVendorSight);
+    ToyAnswer const walkedRound = frontedVendor();
     counts.Check(!Near(walkedRound.end[0], mail.end[0]) || !Near(walkedRound.end[1], mail.end[1]),
                  "mutant killed: a creature charged a front walks round to another end than the object's");
-    // 7. the region's nearest point (the search fell short of the region): taken as it is, its sight not asked (blind
-    //    discs cannot bring a region the search does not reach), the row's word nearest, not out_of_sight (PA161d)
-    ToySearch shortOfRegion = fromFlank;
-    shortOfRegion.nearest = true;
-    int nearTests = 0;
-    auto const blindNear = [&nearTests](std::array<float, 3> const&)
-    {
-        ++nearTests;
-        return false;
-    };
-    Sight nearSight;
-    ToyAnswer const near = Pick(shortOfRegion, blindNear, nearSight);
-    counts.Check(near.step == RegionStep::Take && near.shortOf && nearSight.asks == 0 && nearTests == 0 &&
-                     std::string(TakenWord(near.shortOf, nearSight.seen, false, false)) == "nearest",
-                 "nearest: the region's nearest point is taken without a sight ask, its row's word nearest");
-    ToySearch unmarked = shortOfRegion;
-    unmarked.nearest = false;
-    nearTests = 0;
-    Sight unmarkedSight;
-    ToyAnswer const asked = Pick(unmarked, blindNear, unmarkedSight);
-    counts.Check(nearTests == static_cast<int>(MAX_SIGHT_ASKS) &&
-                     std::string(TakenWord(asked.shortOf, unmarkedSight.seen, false, false)) == "out_of_sight",
-                 "mutant killed: a nearest point asked as a ring's end: every sight test spent, out_of_sight");
 }
 
 // PA161d: an object's floor over its base. A smithy's forge (Goldshire's, 4090): its base on the ground, the building's
@@ -588,13 +516,13 @@ void Lift_(Counts& counts)
 }
 
 // Replays of marked stands (questing QU19): a mark's target, the stand row's ring and where the bot came from,
-// searched by the sight cases' model widened to the ring's band (every degree, every quarter yard from the least to
+// searched by the side cases' model widened to the ring's band (every degree, every quarter yard from the least to
 // the greatest; the cheapest end by straight walk, as ToySearch). Each prints the taken end and its side (its way runs
 // straight from the bot's turn to the end: CameFrom, SideWord) and expects it near, on the side the bot came from.
 // Read from the night: the target, the ring (the row's least and reach) and the bot's last turn before its straight
 // walk to the ring (the trail's, where the core's search on that night's mesh turns too: `corner region`, QU19's
 // notes). Modelled: the walk from that turn is straight and the creature no obstacle (the mesh holds no creature: the
-// core's way at #22 passes within a yard of the deputy's centre). Not modelled: the mesh itself, the sight asks,
+// core's way at #22 passes within a yard of the deputy's centre). Not modelled: the mesh itself, sight,
 // occupants
 struct Replay
 {
@@ -939,7 +867,7 @@ int main(int argc, char** argv)
     ByPlace(counts);
     Arrival_(counts);
     Visit(counts);
-    Sight_(counts);
+    Sides_(counts);
     Lift_(counts);
     SightFloor_(counts);
     Sighted_(counts);
