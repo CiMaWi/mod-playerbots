@@ -12,6 +12,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <deque>
+#include <limits>
 #include <optional>
 #include <span>
 #include <utility>
@@ -56,6 +57,8 @@ constexpr float TIE_MARGIN = 0.2f;
 constexpr float DRAW_MARGIN = 0.35f;
 constexpr std::uint64_t DRAW_SALT = 0xD4A3C0FFEE5A17EDULL;
 constexpr std::uint32_t DRAW_CONTROL_PERCENT = 10;  // Playerbots.Questing.DrawControlPercent's default (QU49)
+// Planner PN3: an interact reach, how far from an NPC an order that ends at it leaves the bot (TieKeyOf)
+constexpr float VISIT_REACH_YARDS = 5.0f;
 
 // Questing-3 QT45b (QT.38): the bot's own factors on the far places' pick (FarTaste::PickValue): the bot, the numbers,
 // each node's zone and the zones the bot has seen (sorted). A node of zone 0 counts as seen
@@ -120,8 +123,8 @@ struct Ask
     FarPick const* farPick{nullptr};
     // Questing-4 QU48 (QU.36): the bot's draw among equal new starts in its zone (DrawPick); null: none, today's build
     Draw const* draw{nullptr};
-    // Questing-4 QU50 (QU.38): the places that serve the bot's wanted needs; a stop within STOP_JOIN_YARDS of one is
-    // before the others in the tie (TieKey::servesNeed). Empty: no such key
+    // Questing-4 QU50 (QU.38): the places that serve the bot's wanted needs; a stop whose order ends within reach of
+    // one is before the others in the tie (TieKey::servesNeed). Empty: no such key
     std::span<WorldTravel::WantedService const> services;
     // Groups-guilds WS2a: a group's members, by their bit in QuestFields::Need::members (Route::Ask::members); empty:
     // the bot's own route
@@ -142,7 +145,8 @@ struct Plan
     // A search failed: at the first step the plan is empty, at a later one the route ends with the stops before it
     TravelRoute::Failure failure{TravelRoute::Failure::None};
     TieWord tie{TieWord::None};  // what the tie decided of the first stop (Build)
-    // The wanted need's service the tie counted and its yards from the stop's point; set when tie is Need
+    // The wanted need's service the tie counted and its largest yards from the NPCs of the stop's order; set when tie
+    // is Need
     std::optional<WorldTravel::WantedService> tieService;
     float tieServiceYards{0.0f};
     // Questing-3 QT2: the far places' routes (Ask::farPlaces), best first; each begins with its far stop, whose walk
@@ -324,8 +328,8 @@ struct TieKey
     bool atHand{false};
     bool underWay{false};  // questing-3 QT36b, QT37: the ask's stop under way
     bool begun{false};
-    bool servesNeed{false};  // questing-4 QU50 (QU.38): the stop is within STOP_JOIN_YARDS of a wanted need's service
-    WorldTravel::WantedService const* service{nullptr};  // the nearest such service, into Ask::services
+    bool servesNeed{false};  // questing-4 QU50 (QU.38): the stop's order ends within reach of a wanted need's service
+    WorldTravel::WantedService const* service{nullptr};  // the best such service, into Ask::services
     float serviceYards{0.0f};
     std::uint32_t yellowHandIns{0};
     float walkSeconds{0.0f};
@@ -376,6 +380,47 @@ inline bool IsUnderWay(Choice const& choice, Ask const& ask)
     return word == ask.underWay.word;
 }
 
+// Planner PN3: where the order of a visit stop can end: the NPCs it visits, per need the usable place nearest the
+// node's point. Empty when a need has none
+inline std::vector<WorldTravel::ErrandPlace> VisitPlaces(Choice const& choice, std::span<Need const> needs,
+                                                         QuestIndex const& index, Ask const& ask)
+{
+    WorldTravel::ErrandPlace const point{choice.candidate.mapId, choice.candidate.x, choice.candidate.y,
+                                         choice.candidate.z};
+    std::vector<WorldTravel::ErrandPlace> visits;
+    for (NeedCredits const& one : choice.candidate.offer->needs)
+    {
+        Need const& need = needs[one.need];
+        QuestRecord const* quest = index.Find(need.quest);
+        if (!quest)
+            return {};
+        WorldTravel::ErrandPlace nearest;
+        float nearestYards = std::numeric_limits<float>::infinity();
+        for (std::uint32_t at : need.kind == NeedKind::HandIn ? quest->enders : quest->givers)
+        {
+            if (at >= index.places.size())
+                continue;
+            QuestPlace const& place = index.places[at];
+            FieldKind const kind = place.isObject ? FieldKind::Object : FieldKind::Creature;
+            if (!EnderUsable(place, ask.team) ||
+                std::none_of(need.sources.begin(), need.sources.end(), [&](NeedSource const& source)
+                             { return source.kind == kind && source.entry == place.entry; }))
+                continue;
+            WorldTravel::ErrandPlace const here{place.mapId, place.x, place.y, place.z};
+            float const yards = WorldTravel::Yards(point, here);  // infinite on another map
+            if (yards < nearestYards)
+            {
+                nearest = here;
+                nearestYards = yards;
+            }
+        }
+        if (std::isinf(nearestYards))
+            return {};
+        visits.push_back(nearest);
+    }
+    return visits;
+}
+
 inline TieKey TieKeyOf(Choice const& choice, std::span<Need const> needs, QuestIndex const& index, Ask const& ask)
 {
     float const speed = ask.runSpeed > 0.0f ? ask.runSpeed : QuestPlan::DEFAULT_RUN_SPEED;
@@ -383,17 +428,20 @@ inline TieKey TieKeyOf(Choice const& choice, std::span<Need const> needs, QuestI
     TieKey key;
     key.walkSeconds = choice.candidate.seconds;
     key.underWay = IsUnderWay(choice, ask);
-    if (!ask.services.empty())
+    // Planner PN3: a field order ends wherever its last target stood, so only a visit stop has the need key
+    if (!ask.services.empty() && choice.candidate.offer->visitOnly)
     {
-        WorldTravel::ErrandPlace const at{choice.candidate.mapId, choice.candidate.x, choice.candidate.y,
-                                          choice.candidate.z};
+        std::vector<WorldTravel::ErrandPlace> const visits = VisitPlaces(choice, needs, index, ask);
         for (WorldTravel::WantedService const& service : ask.services)
         {
-            float const yards = WorldTravel::Yards(at, service.Place);
-            if (yards <= WorldTravel::STOP_JOIN_YARDS && (!key.service || yards < key.serviceYards))
+            float farthest = visits.empty() ? std::numeric_limits<float>::infinity() : 0.0f;
+            for (WorldTravel::ErrandPlace const& visit : visits)
+                farthest = std::max(farthest, WorldTravel::Yards(visit, service.Place));
+            if (farthest <= WorldTravel::STOP_JOIN_YARDS - VISIT_REACH_YARDS &&
+                (!key.service || farthest < key.serviceYards))
             {
                 key.service = &service;
-                key.serviceYards = yards;
+                key.serviceYards = farthest;
             }
         }
         key.servesNeed = key.service != nullptr;
