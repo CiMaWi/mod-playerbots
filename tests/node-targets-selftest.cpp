@@ -7,7 +7,8 @@
 // The quest targets per travel graph node (questing-2 QS23): the join by kind and guid (the two guid spaces overlap),
 // the supply against a brute count on a planted set, a member of two nodes in both, areatriggers and floors as loaded,
 // spawns without a node and rows without a spawn counted, both refusals (another graph's node count, an unknown node
-// id) and an unknown kind, determinism under shuffled input, and the publish latch in either order and under a race.
+// id) and an unknown kind, listed spawns left out, determinism under shuffled input, and the publish latch in either
+// order and under a race.
 // Standalone:
 //   clang-cl /std:c++20 /EHsc /W4 /I src/Ai/World/Rpg tests/node-targets-selftest.cpp
 
@@ -348,11 +349,33 @@ void Latch()
     }
     Check(exactlyOnce, "two threads racing: exactly one publishes, every round");
 }
+void Listed()
+{
+    // Node 10 holds only listed spawns, node 11 one listed and one not; object 1 shares creature 1's guid
+    std::vector<FieldSpawn> spawns = {
+        Spawn(FieldKind::Creature, 1, 100),
+        Spawn(FieldKind::Creature, 2, 100),
+        Spawn(FieldKind::Creature, 3, 100),
+        Spawn(FieldKind::Object, 1, 200),
+    };
+    std::uint32_t const listed =
+        LeaveOutListed(spawns, [](FieldSpawn const& s) { return s.kind == FieldKind::Creature && s.guid <= 2; });
+    Check(listed == 2 && spawns.size() == 2, "the listed spawns are left out and counted");
+    std::vector<NodeTargetRow> const rows = {
+        Row(10, CREATURE, 1, 10), Row(10, CREATURE, 2, 10), Row(11, CREATURE, 2, 10),
+        Row(11, CREATURE, 3, 10), Row(12, OBJECT, 1, 10),
+    };
+    NodeTargets const t = NodeTargets::Build(BuildRow(GRAPH_NODES), rows, spawns);
+    Check(t.MembersOf(10).empty() && t.SupplyOf(10).empty(), "a node of only listed spawns offers nothing");
+    Check(t.SupplyOf(11).size() == 1 && t.SupplyOf(11)[0].spawns == 1, "the other spawn stays in the supply");
+    Check(t.MembersOf(12).size() == 1, "the object of a listed creature's guid stays");
+}
 }  // namespace
 
 int main()
 {
     JoinAndMembers();
+    Listed();
     BruteCount();
     Latch();
     std::printf("node-targets selftest: %d passed, %d failed\n", passed, failed);

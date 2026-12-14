@@ -26,6 +26,10 @@ void Load();
 // world database, listed for the map it stands on. Any thread, O(1). The callers' one question (INTERFACE 5)
 std::string_view CauseOf(WorldObject const* object);
 
+// CauseOf by the table's own key, for a spawn that is no object: kind 0 a creature, 1 a game object, and its spawn
+// id (PN43: the node targets' build). Any thread, O(1)
+std::string_view CauseOfSpawn(uint8 kind, uint32 spawnId);
+
 // The object's spawn id (the world database's guid), 0 for an object that is no spawn (a summon, a player)
 uint32 SpawnOf(WorldObject const* object);
 
