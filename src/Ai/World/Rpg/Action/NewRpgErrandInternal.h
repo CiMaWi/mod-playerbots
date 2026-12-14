@@ -9,6 +9,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <vector>
 
 #include "Define.h"
@@ -87,9 +88,13 @@ bool StartBind(PlayerbotAI* botAI, BindOrder const& order);
 // did not take is logged with its result, the bind before and after and the innkeeper (WT63d-b); one out of the
 // innkeeper's sight names him in `outOfSight`, whom the bot then walks up to (WT63e-b)
 bool BindAtInn(PlayerbotAI* botAI, char const*& why, ObjectGuid& outOfSight);
-// The order's anchor (NewRpgErrandVisit.cpp): its vendor is the trip's first stop, at the spawn nearest the bot on its
-// map that is not refused (NQ20) when no stop has it yet. True when it was added
-bool OrderedStop(PlayerbotAI* botAI, Planner::PlannerIndexes const& indexes, ErrandOrder const& order,
+// The order's anchor (NewRpgErrandVisit.cpp): the stop of its trainer, or of its vendor at the spawn nearest the bot on
+// its map; none for an unordered trip or a spawn that is refused (NQ20)
+std::optional<NewRpgInfo::ErrandStop> OrderedSpot(PlayerbotAI* botAI, Planner::PlannerIndexes const& indexes,
+                                                  ErrandOrder const& order);
+// Makes the order's stop the trip's first behind the `lead` hand-in stops (PN5): the trip's own stop of that entry,
+// else `spot`. True when it is that stop (the trainer), or was added (the vendor)
+bool OrderedStop(ErrandOrder const& order, std::optional<NewRpgInfo::ErrandStop> const& spot, std::size_t lead,
                  std::vector<NewRpgInfo::ErrandStop>& stops);
 // The bag vendor nearest the bot on its map that trades with it, is not refused and sells the bag (the index, the
 // vendor lists in memory); 0 = none

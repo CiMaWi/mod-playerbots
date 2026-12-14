@@ -714,6 +714,14 @@ bool NewRpgInternal::StartErrand(PlayerbotAI* botAI, ErrandOrder const& order)
                             .empty();
             });
     }
+    // PN5: the plan places its hand-ins on the trip with the order's stop first
+    std::optional<NewRpgInfo::ErrandStop> const spot = OrderedSpot(botAI, *indexes, order);
+    if (spot)
+    {
+        request.OrderedEntry = order.trainer ? order.trainer : order.vendor;
+        request.OrderedPlace = {spot->pos.GetMapId(), spot->pos.GetPositionX(), spot->pos.GetPositionY(),
+                                spot->pos.GetPositionZ()};
+    }
     std::vector<WorldTravel::DroppedVendor> dropped;
     WorldTravel::TripPlan const plan = PlanErrandTrip(botAI, request, snapshot.Stops, offers, dropped);
     if (WorldLog::Active())
@@ -807,7 +815,7 @@ bool NewRpgInternal::StartErrand(PlayerbotAI* botAI, ErrandOrder const& order)
     }
 
     // An order is not refused by worth (planning 3.19 (7)): the vendor it names is on the trip
-    bool const ordered = OrderedStop(botAI, *indexes, order, stops);
+    bool const ordered = OrderedStop(order, spot, plan.BeforeOrdered, stops);
     anyVendor = (ordered && !order.trainer) || anyVendor;
     anyTrainer = (ordered && order.trainer) || anyTrainer;
     // The world log's decision row: the sellable stacks and free slots, the trip's stops and errands it weighed
@@ -854,7 +862,9 @@ bool NewRpgInternal::StartErrand(PlayerbotAI* botAI, ErrandOrder const& order)
     if (auto* errands = std::get_if<NewRpgInfo::Errands>(&botAI->rpgInfo.data))
     {
         errands->needs = visit;
-        WorldPosition const& first = errands->stops.front().pos;
+        // The order's stop stands behind the hand-ins on the way to it (PN5)
+        WorldPosition const& first =
+            errands->stops[std::min<std::size_t>(plan.BeforeOrdered, errands->stops.size() - 1)].pos;
         errands->opened =
             WorldTravel::TripOpened(plan) ||
             (ordered && WorldTravel::Yards(request.Start, {first.GetMapId(), first.GetPositionX(), first.GetPositionY(),
@@ -896,6 +906,12 @@ bool NewRpgInternal::StartErrand(PlayerbotAI* botAI, ErrandOrder const& order)
             WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Errand,
                                WorldTravel::ErrandKindName(refusal.Offer.Kind), refusal.Reason, 0.0f,
                                {{"worth", refusal.Offer.WorthCopper}});
+    // The ready hand-ins the trip passes (PN5): the value the seconds passing the ender would add, the ref the quest
+    if (WorldLog::Active())
+        for (WorldTravel::PassedHandIn const& passed : plan.Passed)
+            WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Errand,
+                               WorldTravel::ErrandKindName(passed.Offer.Kind), "passed", passed.DetourMinutes * MINUTE,
+                               {}, passed.Offer.Id);
     // With the bot's work known the cost holds the way back there (QS5): back_min, what it adds to the walk
     if (WorldLog::Active())
         for (WorldTravel::Refusal const& refusal : plan.Refused)
