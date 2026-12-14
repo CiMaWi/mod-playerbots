@@ -200,6 +200,18 @@ void PlayerbotsDatabaseConnection::DoPrepareStatements()
                      CONNECTION_ASYNC);
     PrepareStatement(PLAYERBOTS_DEL_GROUP_PURPOSE, "DELETE FROM playerbots_group_purpose WHERE asker = ?",
                      CONNECTION_ASYNC);
+    // Dungeons WD9c: the runs saved at a stop, read once at startup; written and deleted synchronously by the world
+    // thread (the save is one transaction, the console's `saved` follows it; rare: a stop, a verdict, a purpose end)
+    PrepareStatement(PLAYERBOTS_SEL_DUNGEON_RUN_ALL,
+                     "SELECT asker, kind, reason, map, instance_id, kill_mask, members, version, progress "
+                     "FROM playerbots_dungeon_run",
+                     CONNECTION_SYNCH);
+    PrepareStatement(PLAYERBOTS_DEL_DUNGEON_RUN, "DELETE FROM playerbots_dungeon_run WHERE asker = ?",
+                     CONNECTION_SYNCH);
+    PrepareStatement(PLAYERBOTS_INS_DUNGEON_RUN,
+                     "INSERT INTO playerbots_dungeon_run (asker, kind, reason, map, instance_id, kill_mask, members, "
+                     "version, progress) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                     CONNECTION_SYNCH);
     PrepareStatement(PLAYERBOTS_SEL_FRIENDSHIP_ALL,
                      "SELECT bot_a, bot_b, first_met, last_met, group_seconds, goals, score FROM playerbots_friendship",
                      CONNECTION_SYNCH);
