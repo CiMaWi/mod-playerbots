@@ -247,15 +247,28 @@ constexpr bool MayTake(TargetJudgement judged)
     return judged == TargetJudgement::Unasked || judged == TargetJudgement::Take;
 }
 
-// An answer on an order: a left one counts and stamps the run (End: danger), any other is none (true: it counted)
-inline bool NoteJudged(QuestOrderRun& run, TargetJudgement judged, std::uint32_t now)
+// An answer on an order: a left one counts and stamps the run (End: danger), any other is none (true: it counted).
+// Groups-guilds WS16d-1: a left one's fight `strength` (awareness's thousandths, 0: not given) judged at `level` is
+// kept when it is the lowest at that level (a level since then replaces it): the order's danger entry (run.left)
+inline bool NoteJudged(QuestOrderRun& run, TargetJudgement judged, std::uint32_t now, std::uint32_t strength = 0,
+                       std::uint8_t level = 0)
 {
     if (judged != TargetJudgement::Left)
         return false;
     if (run.refused < 0xFFFF)
         ++run.refused;
     run.lastLeft = Stamp(now);
+    if (strength && (!run.left.strength || run.left.level != level || strength < run.left.strength))
+        run.left = {run.order.node, strength, level};
     return true;
+}
+
+// Groups-guilds WS16d-1 (WS.40): a fight the bot begins alone on the order, of `strength` judged at `level`: the
+// strongest is kept (a level since then replaces it), and a credit at the place makes it a fight held there
+inline void NoteTaken(QuestOrderRun& run, std::uint32_t strength, std::uint8_t level)
+{
+    if (strength && (run.taken.level != level || strength > run.taken.strength))
+        run.taken = {run.order.node, strength, level};
 }
 
 // Questing-2 QS7a (the user, 2026-11-28: to tell waiting from being stuck): an arrived order's quiet wait is sat out.

@@ -22,6 +22,7 @@
 
 #include "BridgeGoals.h"
 #include "EarnRules.h"
+#include "EliteQuestRules.h"
 #include "GatherRules.h"
 #include "GoalModel.h"
 #include "InterludeInputs.h"
@@ -646,6 +647,16 @@ struct EmptySeen
 
 constexpr std::size_t MAX_EMPTIED = 8;
 
+// Groups-guilds WS16d-1 (WS.40): a node where awareness's danger ended an order, with the fight it left there and the
+// time it was written (NoteDanger). Times as a block's; bounded as the nodes seen empty
+struct DangerSeen
+{
+    DangerNode entry;
+    std::uint32_t sinceMs{0};
+};
+
+constexpr std::size_t MAX_DANGER = MAX_EMPTIED;
+
 // A block still holds at nowMs
 inline bool BlockHolds(Block const& block, std::uint32_t nowMs, std::uint32_t blockMs)
 {
@@ -784,6 +795,7 @@ struct BotGoals
     Run run;                                      // the current goal's run (the stall rule)
     std::optional<Stalled> stalled;               // keys blocked: no progress, or a refused start
     std::vector<EmptySeen> emptied;               // nodes seen empty, oldest first (NoteEmpty)
+    std::vector<DangerSeen> danger;               // WS16d-1: danger entries, one per node, oldest first (NoteDanger)
     std::uint32_t dangerLoggedMs{0};              // the last quest_field danger rows (QS16b, once a minute)
     bool inFallback{false};                       // the status is the idle step's fallback (NoteFallback)
     bool jobOut{false};                           // a job is out; Submit drops an older one, so its result is the one
@@ -1224,13 +1236,90 @@ inline void NoteEmpty(BotGoals& goals, std::uint32_t node, std::uint32_t nowMs)
     goals.emptied.push_back({node, nowMs});
 }
 
+// Groups-guilds WS16d-1 (WS.40): whether the bot holds a danger entry at the node
+inline bool HasDanger(BotGoals const& goals, std::uint32_t node)
+{
+    return node && std::any_of(goals.danger.begin(), goals.danger.end(),
+                               [node](DangerSeen const& seen) { return seen.entry.node == node; });
+}
+
+// Groups-guilds WS16d-1 (WS.40): awareness's danger ended an order at `entry.node`, where the lowest fight it left
+// was `entry.strength` judged at `entry.level` (QuestOrderRun::left). The node's entry is this one, written now: the
+// newest judgement replaces an older one. Of more than MAX_DANGER nodes the oldest goes. No change of the log lifts
+// it: the place is as dangerous for any log (the coordinator's default, D4b). True: written
+inline bool NoteDanger(BotGoals& goals, DangerNode const& entry, std::uint32_t nowMs)
+{
+    if (!entry.node || !entry.strength)
+        return false;
+    std::erase_if(goals.danger, [&entry](DangerSeen const& seen) { return seen.entry.node == entry.node; });
+    if (goals.danger.size() >= MAX_DANGER)
+        goals.danger.erase(goals.danger.begin());
+    goals.danger.push_back({entry, nowMs});
+    return true;
+}
+
+// Groups-guilds WS16d-1 (WS.40): a fight `taken` alone at its node succeeded (a credit at the place): the node's entry
+// is cleared when that fight was at least as strong, both at the entry's level (EliteQuest::StrengthAt, awareness's
+// level rule). The entry cleared, or none
+inline std::optional<DangerNode> ClearHeld(BotGoals& goals, DangerNode const& taken)
+{
+    auto const found = std::find_if(goals.danger.begin(), goals.danger.end(),
+                                    [&taken](DangerSeen const& seen) { return seen.entry.node == taken.node; });
+    if (!taken.node || !taken.strength || found == goals.danger.end() ||
+        EliteQuest::StrengthAt(taken.strength, taken.level, found->entry.level) < found->entry.strength)
+        return std::nullopt;
+    DangerNode const cleared = found->entry;
+    goals.danger.erase(found);
+    return cleared;
+}
+
+// Why an entry lapsed (LapseDanger): the bot gained a level since its judgement, or its block time passed
+enum class DangerLapse : std::uint8_t
+{
+    Level,
+    Expired
+};
+
+constexpr char const* DangerLapseWord(DangerLapse lapse) { return lapse == DangerLapse::Level ? "level" : "expired"; }
+
+struct DangerLapsed
+{
+    DangerNode entry;
+    DangerLapse cause{DangerLapse::Expired};
+};
+
+// Groups-guilds WS16d-1 (WS.40): the entries a level-up (judged below `level`) or the block time cleared, removed and
+// returned, each once, for their rows. The bot's map thread, before each read of the memory (RememberedNodes)
+inline std::vector<DangerLapsed> LapseDanger(BotGoals& goals, std::uint8_t level, std::uint32_t nowMs,
+                                             std::uint32_t blockMs)
+{
+    std::vector<DangerLapsed> lapsed;
+    std::erase_if(goals.danger,
+                  [&](DangerSeen const& seen)
+                  {
+                      if (seen.entry.level < level)
+                          lapsed.push_back({seen.entry, DangerLapse::Level});
+                      else if (nowMs - seen.sinceMs >= blockMs)
+                          lapsed.push_back({seen.entry, DangerLapse::Expired});
+                      else
+                          return false;
+                      return true;
+                  });
+    return lapsed;
+}
+
 // The nodes the bot's failed orders keep it from now (Situation::remembered, AdvanceRoute): those remembered at this
 // log within the block time, by their cause. A changed log frees them, as it lifts every stall. With them the nodes
-// seen empty and the seconds since (QT30), at any log
+// seen empty and the seconds since (QT30), and the danger entries within the block time (WS16d-1), at any log
 inline NodeMemory RememberedNodes(BotGoals const& goals, std::uint64_t log, std::uint32_t nowMs, std::uint32_t blockMs)
 {
     constexpr float MS_PER_SECOND = 1000.0f;
     NodeMemory memory;
+    for (DangerSeen const& seen : goals.danger)
+        if (nowMs - seen.sinceMs < blockMs)
+            memory.danger.push_back(seen.entry);
+    std::sort(memory.danger.begin(), memory.danger.end(),
+              [](DangerNode const& a, DangerNode const& b) { return a.node < b.node; });
     for (EmptySeen const& seen : goals.emptied)
         memory.emptied.push_back({seen.node, static_cast<float>(nowMs - seen.sinceMs) / MS_PER_SECOND});
     std::sort(memory.emptied.begin(), memory.emptied.end(),
@@ -1324,6 +1413,11 @@ constexpr bool FailsOrder(StatusEnd::Outcome outcome) { return FailOfOutcome(out
 inline bool RememberOrder(BotGoals& goals, QuestOrder const& order, OrderFail cause, StatusEnd::Outcome outcome,
                           char const* note, std::uint64_t log, std::uint32_t nowMs, std::uint32_t blockMs)
 {
+    // Groups-guilds WS16d-1 (the coordinator's default, D4b): a danger end at a node with a danger entry leaves the
+    // node to that memory, which keeps a side too weak away and lets one that holds plan it; with no entry (nothing
+    // judged to remember) the node is shut as before
+    if (cause == OrderFail::Danger && HasDanger(goals, order.node))
+        return false;
     if (!BlockKey(goals, OrderBlockKey(order), log, nowMs, blockMs, cause))
         return false;
     goals.stallRow = StallRow{Goals::GoalKind::Quest, true, outcome, note, false, order.node};
@@ -1368,6 +1462,26 @@ inline bool Remembered(NodeMemory const& memory, QuestOrder const& order)
     auto const holds = [&order](std::vector<std::uint32_t> const& nodes)
     { return std::binary_search(nodes.begin(), nodes.end(), order.node); };
     return order.node && (holds(memory.shut) || (order.word == QuestOrderWord::Field && holds(memory.dry)));
+}
+
+// Groups-guilds WS16d-1 (WS.40): the memory a held plan's next order is read against (AdvanceRoute, NextFar): a danger
+// entry written after the plan's snapshot (planMs) is one that plan did not weigh, so its node is shut for it until a
+// plan that knows the entry comes (which lists the node only for a side that holds)
+inline NodeMemory HeldPlanMemory(BotGoals const& goals, NodeMemory memory)
+{
+    bool added = false;
+    for (DangerSeen const& seen : goals.danger)
+        if (!goals.planMs || static_cast<std::int32_t>(seen.sinceMs - goals.planMs) > 0)
+        {
+            memory.shut.push_back(seen.entry.node);
+            added = true;
+        }
+    if (added)
+    {
+        std::sort(memory.shut.begin(), memory.shut.end());
+        memory.shut.erase(std::unique(memory.shut.begin(), memory.shut.end()), memory.shut.end());
+    }
+    return memory;
 }
 
 // The route goal's next order (questing WQ18a): the held route's next that the memory does not keep the bot from
@@ -1918,6 +2032,7 @@ inline bool Release(BotGoals& goals)
     goals.planUsed = true;
     goals.stalled.reset();
     goals.emptied.clear();
+    goals.danger.clear();
     goals.inPlace = {};
     if (!goals.slot.Cancel(Source::Planner))
         return false;

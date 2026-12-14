@@ -1175,11 +1175,18 @@ Planner::TargetJudgement NewRpgDoQuestAction::Judge(NewRpgInfo::DoQuest& data, C
     uint64 const guid = creature->GetGUID().GetRawValue();
     AwarenessRules::TargetAnswer const answer = Awareness::JudgeTarget(botAI, guid);
     if (answer.take)
+    {
+        // Groups-guilds WS16d-1 (WS.40): the held target's fight begun alone, which a credit at the place makes held
+        if (data.order && creature->GetGUID() == data.targetGuid && !bot->GetGroup())
+            Planner::QuestFieldExec::NoteTaken(*data.order, answer.weight, bot->GetLevel());
         return Planner::TargetJudgement::Take;
+    }
     if (answer.reason == AwarenessRules::TargetReason::Unknown)
         return Planner::TargetJudgement::Unknown;
+    // WS16d-1: the fight's strength at the bot's level, the lowest of which a danger end remembers at the node
     if (data.order)
-        Planner::QuestFieldExec::NoteJudged(*data.order, Planner::TargetJudgement::Left, getMSTime());
+        Planner::QuestFieldExec::NoteJudged(*data.order, Planner::TargetJudgement::Left, getMSTime(), answer.weight,
+                                            bot->GetLevel());
     std::time_t const now = std::time(nullptr);
     auto const last = leftRows.find(guid);
     if (AwarenessRules::RowDue(last == leftRows.end() ? 0 : static_cast<std::int64_t>(last->second), now))

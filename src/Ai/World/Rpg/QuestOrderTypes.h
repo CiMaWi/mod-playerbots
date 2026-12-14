@@ -339,6 +339,12 @@ struct QuestOrderRun
     std::uint32_t paidMs{0};
     // Questing-4 QU55: the test constraint quickorder at the order's start (QuestFieldExec::QuickMs)
     bool quick{false};
+    // Groups-guilds WS16d-1 (WS.40): the lowest fight strength awareness left on the order, at the order's node and
+    // the level judged at (QuestFieldExec::NoteJudged; strength 0: none), which a danger end remembers
+    // (GoalApply::NoteDanger); and the strongest fight the bot began alone (QuestFieldExec::NoteTaken), which a
+    // credit at the place makes a fight held there (GoalApply::ClearHeld)
+    DangerNode left;
+    DangerNode taken;
 };
 }  // namespace Planner
 

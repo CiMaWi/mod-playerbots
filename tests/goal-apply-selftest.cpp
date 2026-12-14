@@ -24,6 +24,7 @@
 #include "GoalModelLog.h"
 #include "PlannerPoolTypes.h"
 #include "QuestFailBook.h"
+#include "QuestFieldExec.h"
 #include "TestConstraints.h"
 #include "WorldTravelRules.h"
 
@@ -917,6 +918,86 @@ void DangerMemory()
     Check(!Remembered(marked, a) && Remembered(shut, a) && next.step == RouteStep::Order && next.order &&
               SameOrder(*next.order, a),
           "danger: a held plan's field order at a node with a danger entry is given; the route's rule decides");
+}
+
+// Groups-guilds WS16d-1 (WS.40): a danger entry's life on the bot. An order keeps the lowest fight left and the
+// strongest begun alone (NoteJudged, NoteTaken); its danger end writes the entry (NoteDanger), which leaves the node
+// unshut (RememberOrder) and reaches the memory at any log (RememberedNodes); a held plan older than the entry does not
+// give an order there (HeldPlanMemory); a fight held alone at least as strong (ClearHeld), a level-up or the block time
+// (LapseDanger) clear it, and a release forgets it
+void DangerEntries()
+{
+    namespace X = Planner::QuestFieldExec;
+    using Word = QuestOrderWord;
+    constexpr std::uint32_t BLOCK_MS = 10 * 60 * 1000;
+    constexpr std::uint64_t LOG1 = 12;
+    constexpr std::uint64_t LOG2 = 13;
+    QuestOrder const a = OrderAt(0, 0, Word::Field, {{1, 0, 3}});
+    QuestOrder const b = OrderAt(5, 0, Word::Field, {{2, 0, 3}});
+    QuestOrderRun run;
+    run.order = a;
+    X::NoteJudged(run, TargetJudgement::Left, 100, 3000, 10);
+    X::NoteJudged(run, TargetJudgement::Left, 200, 2000, 10);
+    X::NoteJudged(run, TargetJudgement::Left, 300, 2500, 10);
+    X::NoteJudged(run, TargetJudgement::Take, 400, 1000, 10);
+    X::NoteJudged(run, TargetJudgement::Left, 450);  // no strength given: counted, no entry
+    bool const lowest = run.left == DangerNode{a.node, 2000, 10} && run.refused == 4;
+    X::NoteJudged(run, TargetJudgement::Left, 500, 2600, 11);
+    bool const newestLevel = run.left == DangerNode{a.node, 2600, 11};
+    X::NoteTaken(run, 1500, 10);
+    X::NoteTaken(run, 1800, 10);
+    X::NoteTaken(run, 1200, 10);
+    X::NoteTaken(run, 0, 10);
+    Check(lowest && newestLevel && run.taken == DangerNode{a.node, 1800, 10},
+          "danger: an order keeps the lowest fight left and the strongest begun alone, at the newest level");
+
+    constexpr std::uint32_t AT = 5000;
+    BotGoals goals;
+    TakePlan(goals, RouteOf({a, b}), 1000);
+    bool const written = NoteDanger(goals, {a.node, 2000, 10}, AT) && !NoteDanger(goals, {0, 2000, 10}, AT) &&
+                         !NoteDanger(goals, {a.node, 0, 10}, AT) && goals.danger.size() == 1 &&
+                         HasDanger(goals, a.node);
+    bool const unshut =
+        !RememberOrder(goals, a, OrderFail::Danger, StatusEnd::Outcome::TimedOut, "danger", LOG1, AT, BLOCK_MS) &&
+        !goals.stalled;
+    bool const otherShut =
+        RememberOrder(goals, b, OrderFail::Danger, StatusEnd::Outcome::TimedOut, "danger", LOG1, AT, BLOCK_MS);
+    NodeMemory const memory = RememberedNodes(goals, LOG1, AT + 1, BLOCK_MS);
+    bool const inMemory = memory.danger == std::vector<DangerNode>{{a.node, 2000, 10}} &&
+                          memory.shut == std::vector<std::uint32_t>{b.node} &&
+                          RememberedNodes(goals, LOG2, AT + 1, BLOCK_MS).danger == memory.danger;
+    Check(written && unshut && otherShut && inMemory,
+          "danger: the end's entry leaves its node unshut and reaches the memory at any log; an end without one shuts");
+    goals.planMs = AT - 1;
+    bool const olderPlan = Remembered(HeldPlanMemory(goals, memory), a) && !Remembered(memory, a);
+    goals.planMs = AT + 1;
+    bool const newerPlan = !Remembered(HeldPlanMemory(goals, memory), a) && HeldPlanMemory(goals, memory) == memory;
+    Check(olderPlan && newerPlan,
+          "danger: a held plan older than the entry gives no order at its node; a newer one may");
+
+    bool const weakKeeps = !ClearHeld(goals, {a.node, 1999, 10}) && !ClearHeld(goals, {b.node, 9000, 10}) &&
+                           !ClearHeld(goals, {a.node, 1600, 11}) && HasDanger(goals, a.node);
+    std::optional<DangerNode> const cleared = ClearHeld(goals, {a.node, 1700, 11});  // 2040 at level 10
+    Check(weakKeeps && cleared && *cleared == DangerNode{a.node, 2000, 10} && !HasDanger(goals, a.node),
+          "danger: a fight held alone at least as strong at the entry's level clears it; a weaker one keeps it");
+
+    NoteDanger(goals, {a.node, 2000, 10}, AT);
+    NoteDanger(goals, {b.node, 3000, 11}, AT + 100);
+    bool const none = LapseDanger(goals, 10, AT + BLOCK_MS - 1, BLOCK_MS).empty() && goals.danger.size() == 2;
+    std::vector<DangerLapsed> const levelUp = LapseDanger(goals, 11, AT + 1000, BLOCK_MS);
+    bool const byLevel =
+        levelUp.size() == 1 && levelUp.front().entry.node == a.node && levelUp.front().cause == DangerLapse::Level;
+    std::vector<DangerLapsed> const expired = LapseDanger(goals, 11, AT + 100 + BLOCK_MS, BLOCK_MS);
+    bool const byTime = expired.size() == 1 && expired.front().cause == DangerLapse::Expired && goals.danger.empty();
+    NoteDanger(goals, {a.node, 2000, 10}, 0xFFFFFF00u);
+    bool const wraps = LapseDanger(goals, 10, 0x100, BLOCK_MS).empty() &&
+                       RememberedNodes(goals, LOG1, 0x100, BLOCK_MS).danger.size() == 1;
+    for (std::uint32_t i = 1; i <= MAX_DANGER + 2; ++i)
+        NoteDanger(goals, {1000 + i, 2000, 10}, AT + i);
+    bool const bounded = goals.danger.size() == MAX_DANGER && goals.danger.front().entry.node == 1003;
+    Release(goals);
+    Check(none && byLevel && byTime && wraps && bounded && goals.danger.empty(),
+          "danger: a level-up and the block time clear an entry, across the clock's wrap; bounded; a release forgets");
 }
 
 // Questing-4 QU36 (QuestAside.h): a quest whose every listed node the bot saw empty in one round, or that the stall
@@ -2285,6 +2366,7 @@ int main()
     FarRoute();
     SeenEmpty();
     DangerMemory();
+    DangerEntries();
     SetAside();
     RouteInPlace();
     GrindRules();

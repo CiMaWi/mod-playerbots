@@ -200,14 +200,22 @@ void OnStatusEnd(PlayerbotAI* botAI, StatusEnd::Outcome outcome, bool toIdle, ch
 // time before the arrival: GoalApply::FailOfEnd) remembers the order's node with that cause for the block time, with
 // one GoalStalled row. The third end in a row within 10 yd of where the first began and without progress (WQ42,
 // GoalApply::EndInPlace) fails the route's goal and blocks its key, with a second row (abandoned/in_place). Nothing
-// for a bot the planner does not own or for an order that is not its route's. O(1)
-void OnOrderEnd(PlayerbotAI* botAI, QuestOrder const& order, QuestOrderEnd end, bool reached);
+// for a bot the planner does not own or for an order that is not its route's. O(1). Groups-guilds WS16d-1 (WS.40): a
+// danger end with a fight awareness left (`left`: QuestOrderRun::left) writes that node's danger entry first
+// (`quest_field danger_mark`), and the node is then not shut (GoalApply::RememberOrder)
+void OnOrderEnd(PlayerbotAI* botAI, QuestOrder const& order, QuestOrderEnd end, bool reached,
+                DangerNode const& left = {});
 // The same door, when an order's status ended by anything else (part 3). A failure of its walk or work
 // (GoalApply::FailsOrder: stuck, abandoned, timed out, danger; `note`: the end's word, a literal) ends the route's
 // running order and remembers its node (danger, or unreached), so the route does not give it again, and counts as an
 // end in place does above; any other end (a take-over) leaves the order to be given again and counts nothing but
-// where the bot left it (questing-4 QU35, GoalApply::NoteOrderLeft). O(1)
-void OnOrderFailed(PlayerbotAI* botAI, QuestOrder const& order, StatusEnd::Outcome outcome, char const* note);
+// where the bot left it (questing-4 QU35, GoalApply::NoteOrderLeft). O(1). A status danger writes `left` as OnOrderEnd
+void OnOrderFailed(PlayerbotAI* botAI, QuestOrder const& order, StatusEnd::Outcome outcome, char const* note,
+                   DangerNode const& left = {});
+// Groups-guilds WS16d-1 (WS.40): a credit at the place of an order whose strongest fight begun alone was `taken`
+// (QuestOrderRun::taken; the bot in no group): the node's danger entry is cleared when that fight was at least as
+// strong (GoalApply::ClearHeld; `quest_field danger_clear held`). The bot's map thread, O(1)
+void NoteDangerHeld(PlayerbotAI* botAI, DangerNode const& taken);
 // Questing-4 QU35: progress the bot's log does not show (an order's arrival) starts the stall net's window anew
 void NoteProgress(PlayerbotAI* botAI);
 // A test's memory (`playerbots route remember`, questing-3 QT25b): the bot remembers the travel-graph node as a
