@@ -520,8 +520,11 @@ bool NewRpgDoQuestAction::Execute(Event /*event*/)
         if (doing->order)
         {
             NoteOrderCredits(botAI, bot, *doing);
-            // AimOrder may have ended the status: the order is read again
-            if (auto* still = std::get_if<NewRpgInfo::DoQuest>(&info.data); still && still->order)
+            // AimOrder may have ended the status: the order is read again. A held trip's yielded looks count nothing
+            // toward the stall, its turned-aside engage counts (PN48 fix, QuestFailRows::Counts)
+            HeldTrip const* const trip = botAI->GetTravel().Trip();
+            if (auto* still = std::get_if<NewRpgInfo::DoQuest>(&info.data);
+                still && still->order && Planner::QuestFailRows::Counts(trip != nullptr, trip && trip->aside))
                 TickStall(botAI, bot, *still->order);
         }
         else if (char const* const cause = TickPursuit(botAI, bot, *doing))
@@ -1172,10 +1175,11 @@ bool NewRpgInternal::YieldToOrder(PlayerbotAI* botAI, bool onFoot, bool walking,
     namespace Field = Planner::QuestFieldExec;
     auto const* data = std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data);
     bool const ordered = data && data->order;
+    bool const held = ordered && !data->targetGuid.IsEmpty();
     Field::TripYield const yield =
         Field::YieldOf(botAI->GetTravel().TripHolder(), ordered, onFoot, walking,
-                       ordered && Field::LookDue(data->lastScan, GetMSTimeDiffToNow(data->lastScan)),
-                       ordered && !data->targetGuid.IsEmpty());
+                       ordered && Field::LookDue(data->lastScan, GetMSTimeDiffToNow(data->lastScan)), held,
+                       held && data->tripCarried == data->targetGuid);
     aside = yield == Field::TripYield::Target;
     return yield != Field::TripYield::Step;
 }

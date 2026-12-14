@@ -78,6 +78,7 @@ struct NewRpgInfo
         // target; nothing else is kept, the quest log is the state (QuestExecRules.h)
         ObjectGuid targetGuid{};
         WorldPosition targetPos{};
+        ObjectGuid tripCarried{};  // Planner PN48 fix: the held target whose approach waits on a trip (YieldOf)
         uint32 lastScan{0};
         uint32 lastEngage{0};      // the last engage tick out of a fight
         uint32 engagedMs{0};       // the held target's pursuit clock (QuestExec::Pursue)

@@ -776,7 +776,13 @@ bool NewRpgDoQuestAction::DoOrder(NewRpgInfo::DoQuest& data)
     {
         partRow("quest exec engage");
         NewRpgHelpers::StandFromOrderWait(botAI, "target");
-        return EngageHeld(data);
+        ObjectGuid const target = data.targetGuid;
+        bool const engaged = EngageHeld(data);
+        // PN48 fix (QuestFieldExec::YieldOf): a held target whose approach waits on a trip lets the trip step; the
+        // engage may have ended the status or let the target go, so the data is read again
+        if (auto* still = std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data); still && still->targetGuid == target)
+            still->tripCarried = ApproachByTrip(target) ? target : ObjectGuid::Empty;
+        return engaged;
     }
     part.reset();
     // A target let go makes the next look due at once (ClearTarget), so one in sight is taken before a step to the aim
@@ -1258,6 +1264,7 @@ void NewRpgDoQuestAction::ClearTarget(NewRpgInfo::DoQuest& data)
     }
     data.targetGuid = ObjectGuid::Empty;
     data.targetPos = WorldPosition();
+    data.tripCarried = ObjectGuid::Empty;
     data.engagedMs = 0;
     data.ticking = false;
     data.attackCalls = 0;

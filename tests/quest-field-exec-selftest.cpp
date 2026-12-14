@@ -4254,8 +4254,8 @@ void ExploreTriggers()
 
 // Planner PN48 (PN.56): the follower of a held trip yields its tick to the order's executor while the do-quest status
 // holds the trip with an order and the bot is on foot on a walk leg: for a due look (the trip's clocks go on) and for
-// a held target (the trip aside); else, and on a flight, a vessel's leg, another holder's trip or without an order,
-// it steps the trip
+// a held target (the trip aside) its engage reaches without the trip; else, and on a flight, a vessel's leg, another
+// holder's trip or without an order, it steps the trip
 void TripYields()
 {
     using X::TripYield;
@@ -4263,26 +4263,95 @@ void TripYields()
     Check(X::LookDue(0, 0) && !X::LookDue(5, X::SCAN_MS - 1) && X::LookDue(5, X::SCAN_MS),
           "trip yield: the look is due with no look yet (a target let go) or SCAN_MS after the last (mutant: the "
           "stamp's zero read as a look just now)");
-    Check(X::YieldOf(quest, true, true, true, true, false) == TripYield::Look &&
-              X::YieldOf(quest, true, true, true, false, false) == TripYield::Step,
+    Check(X::YieldOf(quest, true, true, true, true, false, false) == TripYield::Look &&
+              X::YieldOf(quest, true, true, true, false, false, false) == TripYield::Step,
           "trip yield: on foot on a walk with an order, a due look yields and a look not due steps the trip "
           "(mutant: the look's clock ignored)");
-    Check(X::YieldOf(quest, true, true, true, false, true) == TripYield::Target &&
-              X::YieldOf(quest, true, true, true, true, true) == TripYield::Target,
+    Check(X::YieldOf(quest, true, true, true, false, true, false) == TripYield::Target &&
+              X::YieldOf(quest, true, true, true, true, true, false) == TripYield::Target,
           "trip yield: a held target yields with the trip aside, the look due or not (mutant: the hold read only "
           "when a look is due)");
+    Check(X::YieldOf(quest, true, true, true, false, true, true) == TripYield::Step &&
+              X::YieldOf(quest, true, true, true, true, true, true) == TripYield::Step,
+          "trip yield (PN48 fix): a held target whose approach waits on the trip steps the trip, the look due or not "
+          "(mutant: the hold yields always, and neither the trip nor the approach moves)");
     bool none = true;
     for (bool const look : {false, true})
         for (bool const held : {false, true})
-            none = none && X::YieldOf(quest, true, false, true, look, held) == TripYield::Step &&
-                   X::YieldOf(quest, true, true, false, look, held) == TripYield::Step &&
-                   X::YieldOf(StatusEnd::STATUS_GO_GRIND, true, true, true, look, held) == TripYield::Step &&
-                   X::YieldOf(StatusEnd::STATUS_TRAVEL_FLIGHT, true, true, true, look, held) == TripYield::Step &&
-                   X::YieldOf(quest, false, true, true, look, held) == TripYield::Step;
+            for (bool const carried : {false, true})
+                none =
+                    none && X::YieldOf(quest, true, false, true, look, held, carried) == TripYield::Step &&
+                    X::YieldOf(quest, true, true, false, look, held, carried) == TripYield::Step &&
+                    X::YieldOf(StatusEnd::STATUS_GO_GRIND, true, true, true, look, held, carried) == TripYield::Step &&
+                    X::YieldOf(StatusEnd::STATUS_TRAVEL_FLIGHT, true, true, true, look, held, carried) ==
+                        TripYield::Step &&
+                    X::YieldOf(quest, false, true, true, look, held, carried) == TripYield::Step;
     Check(none,
           "trip yield: a flight or vessel (not on foot), a vessel's leg (not a walk), another holder's trip and "
           "a quest without an order step the trip whatever the look and the hold (mutant: the givers' gate or "
           "the holder dropped)");
+    // The follower and the executor in turn, as NewRpgTravelAction and DoOrder run them: the executor runs only on a
+    // yielded tick and then records whether its approach waits on the trip (DoQuest::tripCarried). An approach that
+    // waits turns the answer to Step once and keeps it for the whole trip; one that acts by itself keeps the target
+    for (bool const waits : {false, true})
+    {
+        bool carried = false;
+        std::uint32_t changes = 0;
+        std::uint32_t stepped = 0;
+        TripYield last = TripYield::Target;
+        for (std::uint32_t tick = 0; tick < 60; ++tick)
+        {
+            TripYield const yield = X::YieldOf(quest, true, true, true, tick % 2 == 0, true, carried);
+            changes += yield != last ? 1 : 0;
+            stepped += yield == TripYield::Step ? 1 : 0;
+            last = yield;
+            if (yield != TripYield::Step)
+                carried = waits;
+        }
+        std::string const what = waits ? "waits" : "acts";
+        Check(waits ? changes == 1 && stepped == 59 : changes == 0 && stepped == 0,
+              "trip yield (PN48 fix): over 60 ticks a held target whose approach waits on the trip turns the trip to "
+              "step once and for good, and one the engage reaches by itself holds the trip aside throughout (mutant: "
+              "the wait read anew each tick, flipping between the two): " +
+                  what);
+    }
+}
+
+// Planner PN48 fix (QuestFailRows::Counts): the order's executor looks every SCAN_MS on a held trip, but the trip
+// adds at most GAP_MS to the stall sum; a turned-aside engage counts as ordered work
+void TripStall()
+{
+    namespace F = Planner::QuestFailRows;
+    Check(F::Counts(false, false) && F::Counts(true, true) && !F::Counts(true, false),
+          "trip stall: a tick off a trip and an engage the trip is aside for count; a yielded look on a trip does "
+          "not (mutant: every executor tick counts)");
+    constexpr std::uint32_t QUEST = 7;
+    constexpr std::uint32_t START = 1000;
+    std::uint32_t const limit = F::LimitMs(false);
+    for (bool const gated : {true, false})
+    {
+        F::Sums sums;
+        bool row = false;
+        std::uint32_t now = START;
+        row = F::Tick(sums, QUEST, 3, now, limit).has_value() || row;
+        // A 12-minute trip with a look every SCAN_MS and a 30 s engage aside after 6 minutes, then a tick off it
+        for (std::uint32_t ms = 0; ms < 12 * F::MINUTE_MS; ms += X::SCAN_MS)
+        {
+            now = START + X::SCAN_MS + ms;
+            bool const aside = ms >= 6 * F::MINUTE_MS && ms < 6 * F::MINUTE_MS + 30 * 1000;
+            if (!gated || F::Counts(true, aside))
+                row = F::Tick(sums, QUEST, 3, now, limit).has_value() || row;
+        }
+        row = F::Tick(sums, QUEST, 3, now + X::SCAN_MS, limit).has_value() || row;
+        std::uint32_t const worked = sums.quests.empty() ? 0 : sums.quests[0].workedMs;
+        if (gated)
+            Check(!row && worked <= 2 * F::GAP_MS + 30 * 1000,
+                  "trip stall: a 12-minute trip with one 30 s engage aside adds two pauses of at most GAP_MS and the "
+                  "engage, and writes no QuestStall row (mutant: the trip's looks add up): " +
+                      std::to_string(worked) + " ms");
+        else
+            Check(row, "trip stall: the ungated looks would add the trip's length and write a row (the mutant shows)");
+    }
 }
 
 int main(int argc, char** argv)
@@ -4325,6 +4394,7 @@ int main(int argc, char** argv)
     ExploreTriggers();
     HelpOrders();
     TripYields();
+    TripStall();
     std::printf("%d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

@@ -166,7 +166,8 @@ std::function<bool(uint32)> OrderEnderElsewhere(Player* bot, Planner::QuestOrder
 // no place (QuestExec::EndWord), before any walk or fight; true when it ended
 bool EndQuestAtStart(PlayerbotAI* botAI, Player* bot);
 // Planner PN48 (PN.56): whether the follower of a held trip yields its tick to the quest order's executor
-// (QuestFieldExec::YieldOf, NewRpgTravelAction::Execute); aside: the executor holds a target, the trip's clocks pause
+// (QuestFieldExec::YieldOf, NewRpgTravelAction::Execute); aside: the executor holds a target its engage reaches
+// without the trip (DoQuest::tripCarried), the trip's clocks pause
 bool YieldToOrder(PlayerbotAI* botAI, bool onFoot, bool walking, bool& aside);
 // The quests the bot has given up (QuestLog::Record::givenUp, a failed hand-in too): the picker and planner skip them
 std::vector<uint32> GivenUpQuests(Player* bot);

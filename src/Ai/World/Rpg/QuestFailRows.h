@@ -35,6 +35,11 @@ constexpr std::uint32_t MAX_LEVEL_IN_AMOUNT = 999;
 
 inline std::uint32_t LimitMs(bool shortened) { return shortened ? SHORT_LIMIT_MS : LIMIT_MS; }
 
+// Planner PN48 fix: whether an order's tick counts. A held trip's follower yields the executor a look every few
+// seconds (QuestFieldExec::YieldOf); those ticks count nothing, so the trip stays one pause of at most GAP_MS at the
+// next tick that counts. An engage the trip is turned aside for (tripAside) is ordered work and counts as off a trip
+constexpr bool Counts(bool tripHeld, bool tripAside) { return !tripHeld || tripAside; }
+
 // One quest's sum: its progress when last ticked (the sum of its counts: a rise is a credit), the ordered time since
 // its last credit and when its next row is due
 struct Sum

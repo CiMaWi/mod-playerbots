@@ -130,6 +130,13 @@ protected:
         return approachWalk && (approachWalk->byTrip || !approachWalk->awaited.IsEmpty());
     }
     void SkipApproachedGiver();
+    // Planner PN48 fix: the same for the approach to this object (the order's held target), its own trip or the
+    // status's
+    bool ApproachByTrip(ObjectGuid guid) const
+    {
+        return approachWalk &&
+               ((approachWalk->byTrip && approachWalk->object == guid) || approachWalk->awaited == guid);
+    }
     bool AcceptQuest(Quest const* quest, ObjectGuid guid);
     // Questing-4 QU25 (QU.10): the held quest dropped and taken again at the giver in one call (the start of a beaten
     // giver's event); true when it is back in the log
