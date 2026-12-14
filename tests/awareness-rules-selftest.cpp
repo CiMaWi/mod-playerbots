@@ -2957,11 +2957,83 @@ void TestDeadFixed()
     facts.best.answer.weight = CreatureStrength(Rank::Elite, 0);
     facts.own = facts.best.answer;
     Check(Is(facts, DeadAct::Wait, DeadReason::GraveDanger), "dead 8 closed: an elite of its level: the wait");
+    // AS.64: the danger wait lasts GRAVE_DANGER_WAIT_SECONDS on its clock; then the body where the bot outlives its
+    // rise (below W x sqrt(0.5), 1.41 at the start worth), at a first death in a row, else the healer
+    facts.unclearSeconds = GRAVE_DANGER_WAIT_SECONDS - 1;
+    Check(Is(facts, DeadAct::Wait, DeadReason::GraveDanger), "dead 8 closed (AS.64): an elite: the wait before 60 s");
+    facts.unclearSeconds = GRAVE_DANGER_WAIT_SECONDS;
+    Check(Is(facts, DeadAct::WalkGrave, DeadReason::GraveDanger),
+          "dead 8 closed (AS.64): an elite of its level (2.0 against 1.41): the healer at 60 s, named grave_danger");
+    Check(ChoosesHealer(NextOfDead(facts)), "dead 8 closed (AS.64): that step chooses the healer, kept for the death");
     facts.graveWithoutHealer = true;
     Check(Is(facts, DeadAct::Wait, DeadReason::NoHealer), "dead 8 closed: both closures wait no_healer");
     facts.graveWithoutHealer = false;
     facts.ownedByPlayer = true;
     Check(Is(facts, DeadAct::Wait, DeadReason::NoClearPoint), "dead 8 closed: a player's bot keeps waiting");
+    facts.ownedByPlayer = false;
+    facts.best.answer.weight = CreatureStrength(Rank::Normal, 0);
+    facts.own = facts.best.answer;
+    Check(!TakeableAtRise(facts.best.answer, WORTH_START) && SurvivesAtRise(facts.best.answer, WORTH_START) &&
+              !SurvivesAtRise(facts.best.answer, WORTH_FLOOR),
+          "dead 8 closed (AS.64): one ordinary creature of its level: beyond the rise's line, within its survival");
+    Check(Is(facts, DeadAct::Rise, DeadReason::GraveDanger),
+          "dead 8 closed (AS.64): one ordinary creature of its level: the body at 60 s, at the point");
+    facts.atBest = false;
+    Check(Is(facts, DeadAct::WalkPoint, DeadReason::GraveDanger),
+          "dead 8 closed (AS.64): off the point the walk to it, named grave_danger");
+    facts.atBest = true;
+    facts.unclearSeconds = GRAVE_DANGER_WAIT_SECONDS - 1;
+    Check(Is(facts, DeadAct::Wait, DeadReason::GraveDanger), "dead 8 closed (AS.64): the same before 60 s: the wait");
+    facts.unclearSeconds = GRAVE_DANGER_WAIT_SECONDS;
+    facts.leaderDown = true;
+    Check(Is(facts, DeadAct::Wait, DeadReason::LeaderDown),
+          "dead 8 closed (AS.64): the body's rise waits a dead leader");
+    facts.leaderDown = false;
+    facts.deathsInRow = ROW_DEADLY_AT;
+    Check(Is(facts, DeadAct::WalkGrave, DeadReason::GraveDanger),
+          "dead 8 closed (AS.64): the same at the second death in a row: the healer");
+    facts.deathsInRow = 1;
+    facts.best.answer.inView = false;
+    Check(Is(facts, DeadAct::WalkGrave, DeadReason::GraveDanger),
+          "dead 8 closed (AS.64): a point out of view is not chosen: the healer");
+    facts.best.answer.inView = true;
+    facts.best.found = false;
+    Check(Is(facts, DeadAct::WalkGrave, DeadReason::GraveDanger), "dead 8 closed (AS.64): no point found: the healer");
+    facts.best.found = true;
+    // The healer chosen there is kept: beyond GHOST_LOOK_YARDS (where line 6 walks to the corpse) and before the
+    // danger wait's clock (a new look's clock), with an enemy player's hold, with a rise in reach
+    facts.dangerHealer = true;
+    facts.healerChosen = true;
+    facts.atBest = false;
+    facts.corpseYards = GHOST_LOOK_YARDS + 40.0f;
+    facts.unclearSeconds = 0;
+    Check(Is(facts, DeadAct::WalkGrave, DeadReason::GraveDanger),
+          "dead 3 closed (AS.64): the healer taken at the danger wait's end is kept beyond 60 yd, not WalkCorpse");
+    facts.dangerHealer = false;
+    Check(Is(facts, DeadAct::WalkCorpse, DeadReason::None),
+          "dead 6 (AS.64): without it the closed way's ghost walks to the corpse there, as built");
+    facts.dangerHealer = true;
+    facts.corpseYards = 1.0f;
+    facts.atBest = true;
+    facts.best.clear = true;
+    facts.best.answer = PointAnswer{};
+    facts.best.answer.inView = true;
+    Check(Is(facts, DeadAct::WalkGrave, DeadReason::GraveDanger),
+          "dead 3 closed (AS.64): the healer kept is kept with a clear point at the corpse");
+    facts.atGravePoint = true;
+    facts.healerInRange = true;
+    Check(Is(facts, DeadAct::HealerRevive, DeadReason::GraveDanger), "dead 3 closed (AS.64): the healer's revive");
+    // AS.60's first bullet: a gap that opens during the danger wait is taken at the body
+    facts = none;
+    facts.graveGround = Ground::Deadly;
+    facts.unclearSeconds = 45;
+    facts.best.clear = true;
+    facts.best.answer = PointAnswer{};
+    facts.best.answer.inView = true;
+    facts.own = facts.best.answer;
+    facts.own.clear = false;
+    Check(Is(facts, DeadAct::Rise, DeadReason::Clear),
+          "dead 7 closed (AS.60): the kept point turns clear at 45 s: the ghost rises there, clear");
     facts = none;
     facts.unclearSeconds = UNCLEAR_WAIT_SECONDS;
     facts.graveGround = Ground::Passable;
@@ -3141,7 +3213,8 @@ DeadFacts RandomDeadFacts(Generator& generator)
     facts.own = RandomAnswer(generator);
     facts.best = RandomBest(generator);
     facts.atBest = generator.Next() % 2;
-    facts.unclearSeconds = generator.Next() % 2 ? 0 : generator.Next() % (2 * UNCLEAR_WAIT_SECONDS);
+    // AS.64: the clock reaches past the danger wait's end
+    facts.unclearSeconds = generator.Next() % 2 ? 0 : generator.Next() % (2 * GRAVE_DANGER_WAIT_SECONDS);
     facts.corpseWalkFailed = generator.Next() % 8 == 0;
     facts.healerChosen = generator.Next() % 4 == 0;
     facts.graveKnown = generator.Next() % 8 != 0;
@@ -3156,6 +3229,23 @@ DeadFacts RandomDeadFacts(Generator& generator)
     facts.corpseGround = static_cast<Ground>(generator.Next() % 3);
     facts.graveGround = static_cast<Ground>(generator.Next() % 3);
     return facts;
+}
+
+// AS.64: the danger wait's end chooses the body (SurvivesAtRise at the best point, a first death in a row)
+bool BodyChosen(DeadFacts const& facts)
+{
+    return facts.deathsInRow < ROW_DEADLY_AT && facts.best.found && SurvivesAtRise(facts.best.answer, facts.worth);
+}
+
+// AS.64: the healer's step at the danger wait's end, or the one kept after it: a step of the healer's way with the
+// cause grave_danger, where the healer was chosen there or the danger wait is over on the danger closure alone and
+// the body is not chosen
+bool DangerHealerStep(DeadFacts const& facts, DeadStep const& step)
+{
+    bool const dangerClosed = facts.graveGround == Ground::Deadly && facts.corpseHere;
+    bool const chosenNow = !(facts.graveWithoutHealer && facts.corpseHere) &&
+                           facts.unclearSeconds >= GRAVE_DANGER_WAIT_SECONDS && !BodyChosen(facts);
+    return dangerClosed && (facts.dangerHealer || chosenNow) && step == HealerWayStep(facts, DeadReason::GraveDanger);
 }
 
 // AW38a: the healer's way is closed for this death (either closure: no healer at the grave, or its deadly ground)
@@ -3268,6 +3358,7 @@ void TowardRise(DeadFacts& facts, Generator& generator)
         facts.deathsInRow = 1 + generator.Next() % (ROW_HEALER_AT + 2);
         facts.healerChosen = generator.Next() % 2;
     }
+    facts.dangerHealer = false;  // AS.64: a death that took the healer at the danger wait's end does not rise
 }
 
 // The same answer with one more unit reaching it (§3.2's invariants: it reaches, so its over is at most the margin;
@@ -3284,6 +3375,20 @@ PointAnswer OneMoreReaching(PointAnswer answer, Generator& generator)
     answer.clearance = std::min(answer.clearance, generator.Range(-30.0f, POINT_MARGIN_YARDS));
     answer.inView = answer.inView && generator.Next() % 3 != 0;
     return answer;
+}
+
+// AS.64: a best point that one creature reaches, in view (levels -5 to +4, one in four of a higher rank), where the
+// danger wait's end decides between the body and the healer either way; on the danger closure past that wait
+void BesideOneAtDangerEnd(DeadFacts& facts, Generator& generator)
+{
+    facts.graveGround = Ground::Deadly;
+    facts.graveWithoutHealer = false;
+    facts.unclearSeconds = GRAVE_DANGER_WAIT_SECONDS + generator.Next() % 60;
+    PointAnswer one;
+    one.inView = true;
+    facts.best.answer = OneMoreReaching(one, generator);
+    facts.best.answer.inView = true;
+    facts.best.clear = false;
 }
 
 void TestDeadGenerated()
@@ -3323,6 +3428,7 @@ void TestDeadGenerated()
         std::uint32_t const accept = hard || generator.Next() % 3 == 0 ? 0 : 1 + generator.Next() % 4;  // 0: refuses
         std::uint32_t const start = generator.Next() % (GHOST_BOUND_SECONDS + 50);
         bool chosen = false;
+        bool dangerChosen = false;  // AS.64: the healer chosen at the danger wait's end (the memo's cause)
         bool withoutHealer = generator.Next() % 8 == 0;
         bool teleported = false;
         bool boundTaken = false;
@@ -3346,6 +3452,7 @@ void TestDeadGenerated()
             PastLineOne(facts);
             facts.ghostSeconds = seconds;
             facts.healerChosen = chosen;
+            facts.dangerHealer = dangerChosen;
             facts.corpseGround = facts.corpseHere ? corpseGround : Ground::Quiet;
             facts.graveGround = graveGround;
             // AW50: the clock does not go back
@@ -3372,6 +3479,8 @@ void TestDeadGenerated()
             bool const noWay = seconds < GHOST_BOUND_SECONDS && (boundTaken || NoWayLeft(facts));
             noWayRuns += noWay && !boundTaken;
             boundTaken = boundTaken || step.reason == DeadReason::NoWay || NoWayLeft(facts);
+            if (!chosen && ChoosesHealer(step) && !boundTaken)
+                dangerChosen = step.reason == DeadReason::GraveDanger;
             chosen = chosen || (ChoosesHealer(step) && !boundTaken);
             teleported = teleported || step.act == DeadAct::TeleportGrave;
             ended = Revives(step.act) || (step.act == DeadAct::Rise && accept && generator.Next() % accept == 0);
@@ -3437,10 +3546,13 @@ void TestDeadGenerated()
     int rises = 0;
     int closedRises = 0;
     int holdsRises = 0;
+    int dangerRises = 0;
     for (int i = 0; i < INVARIANT_CASES; ++i)
     {
         DeadFacts facts = RandomDeadFacts(generator);
         TowardRise(facts, generator);
+        if (generator.Next() % 4 == 0)
+            BesideOneAtDangerEnd(facts, generator);  // AS.64: rises at the body to judge
         DeadStep const step = NextOfDead(facts);
         if (step.act != DeadAct::Rise)
             continue;
@@ -3463,6 +3575,15 @@ void TestDeadGenerated()
                      RisesAt(facts.best.answer, true, facts.worth);
             ++holdsRises;
         }
+        else if (step.reason == DeadReason::GraveDanger)
+        {
+            // AS.64 (P5 restated): only on the danger closure alone, past the danger wait, at the point, at a first
+            // death in a row, where the bot outlives its rise
+            reason = closed && facts.graveGround == Ground::Deadly && !facts.graveWithoutHealer &&
+                     !facts.ownedByPlayer && facts.unclearSeconds >= GRAVE_DANGER_WAIT_SECONDS && facts.atBest &&
+                     BodyChosen(facts);
+            ++dangerRises;
+        }
         else if (step.reason == DeadReason::Leader)
             reason = facts.atLeader;
         bool const deadlyRow =
@@ -3478,6 +3599,8 @@ void TestDeadGenerated()
     Check(rises > INVARIANT_CASES / 100, "P5: the generated facts give rises to judge");
     Check(closedRises > INVARIANT_CASES / 1000, "P5: rises of a closed healer's way to judge");
     Check(holdsRises > 0, "P5: rises where the bot holds on a closed way to judge");
+    std::printf("AS.64 reading: P5 judged %d rises at the body at the danger wait's end\n", dangerRises);
+    Check(dangerRises > 0, "P5 (AS.64): rises at the body at the danger wait's end to judge");
     ReportDead("P5 rise-allowed", INVARIANT_CASES, counterexamples, SEED);
 
     // P6 Facts only: the same facts give the same step; at the same unclear clock (AW50: no precondition on the best,
@@ -3525,6 +3648,10 @@ void TestDeadGenerated()
         ++closures[closure];
         facts.graveWithoutHealer = closure != 1;
         facts.graveGround = closure != 0 ? Ground::Deadly : static_cast<Ground>(generator.Next() % 2);
+        facts.dangerHealer = false;  // AS.64: the healer kept from the danger wait's end is P24's
+        // AS.64 (P10 restated): on the danger closure alone past the danger wait the body or the healer (P23), so the
+        // row decides there and the closed way's wait is over
+        bool const pastDangerWait = closure == 1 && facts.unclearSeconds >= GRAVE_DANGER_WAIT_SECONDS;
         DeadStep const step = NextOfDead(facts);
         // AW50 (P10 restated): where no way is left the bound's steps (P18)
         if (NoWayLeft(facts))
@@ -3537,20 +3664,21 @@ void TestDeadGenerated()
         bool const graveWait = step == DeadStep{DeadAct::WaitGrave, DeadReason::NoHealer} && WalkFailed(facts) &&
                                facts.playerHold != PlayerHold::Healer && facts.graveWithoutHealer &&
                                (facts.reclaimHere || facts.ownedByPlayer);
-        counterexamples += (HealerWay(step.act) || Revives(step.act)) && !graveWait;
+        counterexamples += (HealerWay(step.act) || Revives(step.act)) && !graveWait &&
+                           !(pastDangerWait && DangerHealerStep(facts, step));
         counterexamples += closure == 1 && WalkFailed(facts) && facts.playerHold != PlayerHold::Healer &&
                            !(step == DeadStep{DeadAct::Wait, DeadReason::NoPath});
         DeadFacts other = facts;
         other.healerChosen = !facts.healerChosen;
         other.deathsInRow = 1 + generator.Next() % (ROW_HEALER_AT + 3);
         other.corpseGround = static_cast<Ground>(generator.Next() % 3);
-        counterexamples += !(NextOfDead(other) == step);
+        counterexamples += !pastDangerWait && !(NextOfDead(other) == step);
         DeadReason const waitWord = facts.graveWithoutHealer ? DeadReason::NoHealer : DeadReason::GraveDanger;
         DeadReason const otherWord = facts.graveWithoutHealer ? DeadReason::GraveDanger : DeadReason::NoHealer;
         bool const closedWait = step == DeadStep{DeadAct::Wait, waitWord};
         counterexamples += step == DeadStep{DeadAct::Wait, otherWord};
         closedWaits += closedWait;
-        if (facts.playerHold == PlayerHold::Healer || WalkFailed(facts))
+        if (facts.playerHold == PlayerHold::Healer || WalkFailed(facts) || pastDangerWait)
         {
             counterexamples += closedWait;
             continue;
@@ -3715,6 +3843,7 @@ void TestDeadGenerated()
     // deadly ground gives no WalkGrave, TeleportGrave, HealerRevive or ReviveGrave, and no WaitGrave but AW30b's
     // (no_healer, for a corpse walk that could not start where the grave had no healer)
     counterexamples = 0;
+    int dangerSteps = 0;
     for (int i = 0; i < INVARIANT_CASES; ++i)
     {
         DeadFacts facts = RandomDeadFacts(generator);
@@ -3724,6 +3853,7 @@ void TestDeadGenerated()
         facts.ghostSeconds %= GHOST_BOUND_SECONDS;
         facts.corpseHere = true;
         facts.graveGround = Ground::Deadly;
+        facts.dangerHealer = facts.healerChosen && generator.Next() % 2;  // AS.64: the healer kept from that end
         DeadStep const step = NextOfDead(facts);
         // AW50 (P13 restated, Addendum 3): AW30b's wait only within the reclaim's reach, but a player's bot's
         bool const aw30b = step == DeadStep{DeadAct::WaitGrave, DeadReason::NoHealer} && facts.graveWithoutHealer &&
@@ -3731,10 +3861,17 @@ void TestDeadGenerated()
         // AW50 (P13 restated): no way left takes the bound's steps, to the bound's grave the caller chooses
         if (NoWayLeft(facts))
             continue;
-        counterexamples += step.act == DeadAct::WalkGrave || step.act == DeadAct::TeleportGrave ||
-                           step.act == DeadAct::HealerRevive || step.act == DeadAct::ReviveGrave ||
-                           (step.act == DeadAct::WaitGrave && !aw30b);
+        // AS.64 (P13 restated): a healer's step into deadly ground only with grave_danger, where the healer was taken
+        // at the danger wait's end or that wait is over and the body is not chosen
+        bool const danger = DangerHealerStep(facts, step);
+        dangerSteps += danger;
+        counterexamples += (step.act == DeadAct::WalkGrave || step.act == DeadAct::TeleportGrave ||
+                            step.act == DeadAct::HealerRevive || step.act == DeadAct::ReviveGrave ||
+                            (step.act == DeadAct::WaitGrave && !aw30b)) &&
+                           !danger;
     }
+    std::printf("AS.64 reading: P13 %d healer's steps of the danger wait's end\n", dangerSteps);
+    Check(dangerSteps > INVARIANT_CASES / 100, "P13 (AS.64): healer's steps of the danger wait's end to judge");
     ReportDead("P13 no-rise-into-deadly-ground", INVARIANT_CASES, counterexamples, SEED);
 
     // P14 The rule is total over the grounds (AW38a): P1 (the bound is total) and P3 (the wait ends) for each of the
@@ -3819,6 +3956,73 @@ void TestDeadGenerated()
     std::printf("AW38a reading: P16 a worse corpse ground chose the healer in %d cases\n", chosenByGround);
     Check(chosenByGround > INVARIANT_CASES / 100, "P16: the generated facts give steps the corpse's ground changes");
     ReportDead("P16 corpse-ground-only-healer", INVARIANT_CASES, counterexamples, SEED);
+
+    // AS.64. P23 The danger wait ends: past lines 1 to 7 on a way the grave's deadly ground alone closed (the corpse
+    // here, not a player's bot, no hold, no failed walk, no winnerRises, the look around made, within
+    // GHOST_LOOK_YARDS), no Wait (grave_danger) at or after GRAVE_DANGER_WAIT_SECONDS on its clock. The choice is
+    // total: the body (Rise at the point, else the walk to it, grave_danger) exactly when its test holds
+    // (BodyChosen), else the healer's step named grave_danger
+    counterexamples = 0;
+    int bodies = 0;
+    int healers = 0;
+    for (int i = 0; i < INVARIANT_CASES; ++i)
+    {
+        DeadFacts facts = RandomDeadFacts(generator);
+        PastLineOne(facts);
+        facts.ghostSeconds %= GHOST_BOUND_SECONDS;
+        facts.corpseHere = true;
+        facts.corpseYards = generator.Range(0.0f, GHOST_LOOK_YARDS);
+        facts.graveGround = Ground::Deadly;
+        facts.graveWithoutHealer = false;
+        facts.ownedByPlayer = false;
+        facts.playerHold = PlayerHold::None;
+        facts.leaderAtCorpse = false;
+        facts.leaderDown = false;  // its wait is a named case's (dead 8 closed)
+        facts.corpseWalkFailed = false;
+        facts.boundTaken = false;
+        facts.winnerRises = false;
+        facts.dangerHealer = false;
+        facts.lookedAround = true;
+        if (facts.atBest)
+            facts.reclaimHere = true;
+        facts.unclearSeconds = GRAVE_DANGER_WAIT_SECONDS + (generator.Next() % 4 == 0 ? 0 : generator.Next() % 600);
+        if (generator.Next() % 2)
+            BesideOneAtDangerEnd(facts, generator);
+        DeadStep const step = NextOfDead(facts);
+        // Lines 7 and the wait's own line 8 come first (a clear point, a rise within the rise's line)
+        if (step.reason == DeadReason::Clear || step.reason == DeadReason::ReachedHolds)
+            continue;
+        counterexamples += step == DeadStep{DeadAct::Wait, DeadReason::GraveDanger};
+        bool const atPoint = facts.atBest && facts.best.found;
+        DeadStep const body = DeadStep{atPoint ? DeadAct::Rise : DeadAct::WalkPoint, DeadReason::GraveDanger};
+        bool const isBody = step == body;
+        bool const isHealer = step == HealerWayStep(facts, DeadReason::GraveDanger);
+        counterexamples += BodyChosen(facts) ? !isBody : !isHealer;
+        bodies += isBody;
+        healers += isHealer;
+    }
+    std::printf("AS.64 reading: P23 %d bodies, %d healers at the danger wait's end\n", bodies, healers);
+    Check(bodies > INVARIANT_CASES / 50 && healers > INVARIANT_CASES / 50, "P23: both choices judged");
+    ReportDead("P23 the-danger-wait-ends", INVARIANT_CASES, counterexamples, SEED);
+
+    // P24 The healer kept: with dangerHealer, the corpse here and the grave's ground deadly, before the bound and with
+    // a way left, only the healer's way steps named grave_danger, whatever else the facts say
+    counterexamples = 0;
+    for (int i = 0; i < INVARIANT_CASES; ++i)
+    {
+        DeadFacts facts = RandomDeadFacts(generator);
+        PastLineOne(facts);
+        facts.ghostSeconds %= GHOST_BOUND_SECONDS;
+        facts.corpseHere = true;
+        facts.graveGround = Ground::Deadly;
+        facts.healerChosen = true;
+        facts.dangerHealer = true;
+        facts.boundTaken = false;
+        if (NoWayLeft(facts))
+            continue;
+        counterexamples += !(NextOfDead(facts) == HealerWayStep(facts, DeadReason::GraveDanger));
+    }
+    ReportDead("P24 the-healer-kept", INVARIANT_CASES, counterexamples, SEED);
 
     // AW50 (INTERFACE.md §3.4, AW50; R-AW50-design.md, Proof obligations).
     // P17 The ghost keeps its point: runs of one-second looks by the corpse (at 0 0, within GHOST_LOOK_YARDS), the
@@ -4783,6 +4987,17 @@ void TestAw9Fixed()
               !std::strcmp(RiseWord(DeadStep{DeadAct::Rise, DeadReason::ReachedHolds}, true, true), "reached_holds") &&
               !std::strcmp(Word(DeadReason::DeadlyGround), "deadly_ground"),
           "death row (AW38a): corpse_walk/reached_holds, healer_walk and teleport deadly_ground, Rise reached_holds");
+    Check(RowIs("corpse_walk", "grave_danger", DeadAct::WalkPoint, DeadReason::GraveDanger, DeadReason::None) &&
+              RowIs("healer_walk", "grave_danger", DeadAct::WalkGrave, DeadReason::GraveDanger,
+                    DeadReason::GraveDanger) &&
+              RowIs("teleport", "grave_danger", DeadAct::TeleportGrave, DeadReason::GraveDanger,
+                    DeadReason::GraveDanger) &&
+              ChoosesHealer(DeadStep{DeadAct::WalkGrave, DeadReason::GraveDanger}) &&
+              !std::strcmp(RiseWord(DeadStep{DeadAct::Rise, DeadReason::GraveDanger}, true, true), "grave_danger") &&
+              !std::strcmp(Word(HealerCause({DeadAct::HealerRevive, DeadReason::GraveDanger}, DeadReason::GraveDanger)),
+                           "grave_danger"),
+          "death row (AS.64): corpse_walk, healer_walk and teleport grave_danger, Rise grave_danger, the healer's "
+          "revive names grave_danger");
     Check(RowIs("healer_walk", "corpse_runs_exhausted", DeadAct::WalkGrave, DeadReason::CorpseRunsExhausted,
                 DeadReason::CorpseRunsExhausted) &&
               RowIs("healer_walk", "corpse_camped", DeadAct::WalkGrave, DeadReason::None, DeadReason::CorpseCamped) &&
@@ -4980,9 +5195,10 @@ void TestAw9Generated()
                 bool const bound = step.reason == DeadReason::WaitEnded || step.reason == DeadReason::NoWay;
                 DeadReason const cause = bound ? step.reason : kept != DeadReason::None ? kept : step.reason;
                 std::string causeWord = "none";
-                for (DeadReason const c : {DeadReason::CorpseAway, DeadReason::CorpseRunsExhausted,
-                                           DeadReason::CorpseCamped, DeadReason::NoPath, DeadReason::NoClearPoint,
-                                           DeadReason::WaitEnded, DeadReason::DeadlyGround, DeadReason::NoWay})
+                for (DeadReason const c :
+                     {DeadReason::CorpseAway, DeadReason::CorpseRunsExhausted, DeadReason::CorpseCamped,
+                      DeadReason::NoPath, DeadReason::NoClearPoint, DeadReason::WaitEnded, DeadReason::DeadlyGround,
+                      DeadReason::NoWay, DeadReason::GraveDanger})
                 {
                     if (cause == c)
                         causeWord = Word(c);
@@ -4990,7 +5206,9 @@ void TestAw9Generated()
                 std::string way = "none";
                 std::string reason = "none";
                 if (step.act == DeadAct::WalkCorpse || step.act == DeadAct::WalkPoint)
-                    way = "corpse_walk", reason = step.reason == DeadReason::ReachedHolds ? "reached_holds" : "moving";
+                    way = "corpse_walk", reason = step.reason == DeadReason::ReachedHolds  ? "reached_holds"
+                                                  : step.reason == DeadReason::GraveDanger ? "grave_danger"
+                                                                                           : "moving";
                 else if (step.act == DeadAct::Wait && step.reason == DeadReason::NoClearPoint)
                     way = "wait", reason = "no_clear_point";
                 else if (step.act == DeadAct::Wait && step.reason == DeadReason::NoHealer)
@@ -13018,24 +13236,79 @@ void TestAs34Side()
           "AS34 floor: a whole side at full health alone takes one ordinary creature at or below its level");
     Check(bolder == 0, "AS34 more pet health never turns take into leave");
 
-    // 7. The fight judgement (wrong rule caught: the forecast's own end against the side's stay end, which stays)
+    // 7. The fight judgement (wrong rule caught: the forecast's own end in place of the side's, which reads the leave
+    // above what the pair keeps). AS.63: the pet the more hurt, so the side counts
     FightInput fight;
     fight.worth = 1.63;
     fight.playerClass = 1;
     fight.level = 20;
     fight.count = 1;
     fight.units[0].guid = 7;
-    fight.healthPct = 40.0f;
+    fight.healthPct = 70.0f;
     fight.petShare = 0.5f;
-    fight.petPct = 100.0f;
+    fight.petPct = 40.0f;
     FightAnswer const judged = JudgeFight(fight);
-    double const ownEnd = 0.4 - judged.cost;
+    double const ownEnd = 0.7 - judged.cost;
     std::printf("AS34 the fight judgement: stay ends at %.3f of the side, leave at %.3f (the bot's own end %.3f)\n",
                 judged.stayEnd, judged.leaveEnd, ownEnd);
-    CheckAs34(judged.verdict == FightVerdict::Leave && std::fabs(judged.stayEnd - (0.7 - 1.0 / (1.63 * 1.63))) < 1e-6 &&
-                  std::fabs(judged.leaveEnd - (0.7 - 0.5 * judged.cost)) < 1e-6 && ownEnd <= judged.stayEnd,
-              "named, the fight judgement: the bot at 40 %, its pet full, half the side (side 70 %): leaving keeps "
-              "more of the side than staying, where the bot's own end against the side's stay end would stay");
+    CheckAs34(judged.verdict == FightVerdict::Leave &&
+                  std::fabs(judged.stayEnd - (0.55 - 1.0 / (1.63 * 1.63))) < 1e-6 &&
+                  std::fabs(judged.leaveEnd - (0.55 - 0.5 * judged.cost)) < 1e-6 && judged.leaveEnd < ownEnd - 1e-6,
+              "named, the fight judgement: the bot at 70 %, its pet at 40 %, half the side (side 55 %): leaving keeps "
+              "more of the side than staying, the leave end the side's (below the bot's own end)");
+
+    // AS.63, the pet stands back (wrong rule caught: AS.59's mix, which reads the bot's 30 % as 13.5 %)
+    Worth backWorth;
+    Worth mixWorth;
+    double backBeaten = WORTH_START * WORTH_START * WORTH_PRIOR;
+    double backSpent = WORTH_PRIOR;
+    for (int k = 0; k < 20; ++k)
+    {
+        backWorth = Learned(backWorth, SideLesson(1000, 0.55f, 100.0f, 70.0f, 100.0f, 100.0f));
+        mixWorth = Learned(mixWorth, Lesson(1000, 100.0f, 0.45f * 70.0f + 0.55f * 100.0f, false));
+        backBeaten = WORTH_DECAY * backBeaten + 1.0;
+        backSpent = WORTH_DECAY * backSpent + 0.3;
+    }
+    std::printf("AS.63 the pet stands back: worth %.3f after 20 fights (own-health sums %.3f, AS.59's mix %.3f)\n",
+                WorthOf(backWorth), std::sqrt(backBeaten / backSpent), WorthOf(mixWorth));
+    CheckAs34(std::fabs(WorthOf(backWorth) - std::sqrt(backBeaten / backSpent)) < 1e-3 &&
+                  WorthOf(mixWorth) > WorthOf(backWorth) + 0.3,
+              "named (AS.63), the pet stands back: 20 fights of F 1.0 the bot pays 30 % of and its pet (55 % of the "
+              "side) nothing: the worth is the bot's own health's decayed sums, below AS.59's mix");
+
+    // AS.63, the judgement with the bot hurt and its pet full (wrong rule caught: the side's mix, 70 %)
+    FightInput standsBack = fight;
+    standsBack.healthPct = 40.0f;
+    standsBack.petPct = 100.0f;
+    FightAnswer const backJudged = JudgeFight(standsBack);
+    std::printf("AS.63 the bot at 40 %%, its pet full: stay ends at %.3f, leave at %.3f, verdict %d\n",
+                backJudged.stayEnd, backJudged.leaveEnd, static_cast<int>(backJudged.verdict));
+    CheckAs34(std::fabs(backJudged.stayEnd - (0.4 - 1.0 / (1.63 * 1.63))) < 1e-6 &&
+                  std::fabs(backJudged.leaveEnd - (0.4 - backJudged.cost)) < 1e-6 &&
+                  backJudged.ours == StrengthKept(1.63, 0, 40.0f, RESERVE),
+              "named (AS.63), the bot at 40 %, its pet full, half the side: the health 0.40, the leave end the "
+              "forecast's own end");
+
+    // AS.63, SidePct over generated values: at most the bot's own and at most the mix; the mix where the pet is the
+    // more hurt (or as hurt), the bot's own otherwise; never lower for more pet health
+    int sideCounter = 0;
+    for (int i = 0; i < INVARIANT_CASES; ++i)
+    {
+        float const own = generator.Range(0.0f, 100.0f);
+        float const share = generator.Next() % 4 == 0 ? 0.0f : generator.Range(0.0f, 1.0f);
+        float const pet = generator.Range(0.0f, 100.0f);
+        float const morePet = generator.Range(pet, 100.0f);
+        float const mix = (1.0f - share) * own + share * pet;
+        float const side = SidePct(own, share, pet);
+        sideCounter += side > own + 1e-4f || side > mix + 1e-4f;
+        sideCounter += std::fabs(side - (pet <= own ? mix : own)) > 1e-3f;
+        sideCounter += SidePct(own, share, morePet) < side - 1e-4f;
+    }
+    std::printf("AS.63 invariant the worth's health: %d cases, %d counterexamples (seed %u)\n", INVARIANT_CASES,
+                sideCounter, seed);
+    Check(sideCounter == 0,
+          "AS.63 the worth's health: never above the bot's own or the mix, never lower for a "
+          "healthier pet");
 
     // §3.9's invariants with a pet: the worth stays in bounds, a lost fight never raises it, the side's lowest never
     // above its start

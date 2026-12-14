@@ -3517,6 +3517,12 @@ constexpr std::uint32_t RISE_ORDER_MS = 5000;
 // graph is densest (a town), asked once per leaving
 constexpr std::size_t LEAVE_NODES = 256;
 
+// AS.64: this death took the healer at the danger wait's end (the rule's fact dangerHealer)
+bool DangerHealer(DeadMemo const& memo)
+{
+    return memo.healerChosen && memo.healerReason == AwarenessRules::DeadReason::GraveDanger;
+}
+
 DeadMemo const& AskAndKeep(DeadMemo& memo)
 {
     memo.last = AwarenessRules::NextOfDead(memo.facts);
@@ -3563,6 +3569,7 @@ DeadMemo const& NextOfDead(PlayerbotAI* botAI, Corpse const* corpse)
     facts.ownedByPlayer = botAI->HasGameClientMaster();
     facts.corpseHere = corpse != nullptr;
     facts.healerChosen = memo.healerChosen;
+    facts.dangerHealer = DangerHealer(memo);
     facts.boundTaken = memo.boundTaken;
     facts.lookedAround = memo.lookedAround;
     facts.graveWithoutHealer = memo.graveWithoutHealer;
@@ -3647,6 +3654,7 @@ DeadMemo const& NextOfDeadWalkFailed(PlayerbotAI* botAI)
     memo.facts = AwarenessRules::AfterWalkFailed(memo.facts, memo.last);
     memo.lookedAround = memo.lookedAround || memo.facts.lookedAround;
     memo.facts.healerChosen = memo.healerChosen;
+    memo.facts.dangerHealer = DangerHealer(memo);
     memo.facts.graveWithoutHealer = memo.graveWithoutHealer;
     return AskAndKeep(memo);
 }
@@ -3698,6 +3706,7 @@ DeadMemo const& NextOfDeadAtGrave(PlayerbotAI* botAI, GraveFacts const& grave)
     memo.facts.graveWalkFailed = grave.walkFailed;
     memo.facts.teleportSeen = grave.seen;
     memo.facts.healerChosen = memo.healerChosen;
+    memo.facts.dangerHealer = DangerHealer(memo);
     // AW30b: the ghost stood at its grave and a search near its point found no living spirit healer: this death's
     // healer's way is closed while its corpse lies on this map (AwarenessRules::NextOfDead, line 3)
     memo.graveWithoutHealer =

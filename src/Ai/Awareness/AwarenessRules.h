@@ -368,11 +368,14 @@ struct Self
 };
 
 // AS.59 (§3.9 parts 1 and 2): the health of the bot's side, the bot and its pet, in percent of their maximum health
-// together; `petShare` is the pet's maximum health over the side's. With no pet (share 0) it is the bot's own, exactly
+// together; `petShare` is the pet's maximum health over the side's. AS.63: the worth's health is the lower of that mix
+// and the bot's own, so a pet counts while it is the more hurt of the two and never lifts the reading above the bot's
+// own (a pet that keeps back leaves the bot's own health to run out). No pet (share 0): the bot's own, exactly
 inline float SidePct(float ownPct, float petShare, float petPct)
 {
     float const share = std::clamp(petShare, 0.0f, 1.0f);
-    return std::clamp((1.0f - share) * ownPct + share * petPct, 0.0f, 100.0f);
+    float const mix = (1.0f - share) * ownPct + share * petPct;
+    return std::clamp(std::min(ownPct, mix), 0.0f, 100.0f);
 }
 
 inline float SidePct(Self const& self) { return SidePct(self.healthPct, self.petShare, self.petPct); }
@@ -2427,10 +2430,11 @@ inline double FlightCostEstimate(std::uint8_t playerClass, Rank rank, int levelD
 // class: rule (a), the units would not be taken, and (b), the flight keeps more health than staying; (b) holds only
 // when the forecast says the bot lives through the resets
 // AS.59: the side's health at a flight's end: the forecast models the blows on the bot (the pet is called back), so the
-// bot's own end weighs by its share and the pet keeps its health; with no pet it is the forecast's end, exactly
+// bot's own end weighs by its share and the pet keeps its health; with no pet it is the forecast's end, exactly.
+// AS.63: never above the bot's own end, as the worth's health is never above the bot's own (SidePct)
 inline double SideLeaveEnd(FightAnswer const& judged, FlightForecast const& forecast)
 {
-    return judged.ownShare * forecast.healthEnd + judged.petPart;
+    return std::min(forecast.healthEnd, judged.ownShare * forecast.healthEnd + judged.petPart);
 }
 
 inline bool TakesFlight(FightAnswer const& judged, FlightForecast const& forecast)
@@ -2880,6 +2884,11 @@ constexpr float WALK_PROGRESS_YARDS = 30.0f;
 // the health the core's reclaim gives (ResurrectPlayer(0.5f)), at which a bot holds a point on a closed healer's way
 constexpr std::uint32_t ROW_DEADLY_AT = 2;
 constexpr float RISE_HEALTH_PCT = 50.0f;
+// AS.64 (filling in AS.60): how long a ghost whose healer's way the grave's deadly ground closed waits for a clear
+// point, on the wait's own clock (unclearSeconds); then it chooses once between its body and the healer (tuning: the
+// user's "about one minute")
+constexpr std::uint32_t GRAVE_DANGER_WAIT_SECONDS = 60;
+static_assert(GRAVE_DANGER_WAIT_SECONDS >= UNCLEAR_WAIT_SECONDS, "the danger wait ends after the wait for a point");
 
 // Known danger's judgement of a place for a bot (INTERFACE.md §4.2; DangerRules::JudgeGround), ordered: a larger value
 // is more dangerous. Here so the rule of the dead reads it game-free; DangerRules::Ground names this type
@@ -2919,6 +2928,7 @@ struct DeadFacts
     std::uint32_t unclearSeconds = 0;  // since the first look without a clear point, 0 for none
     bool corpseWalkFailed = false;     // the walk to the corpse or the point could not start this tick
     bool healerChosen = false;         // this death already took the healer's way
+    bool dangerHealer = false;         // AS.64: and took it at the danger wait's end (the memo's cause grave_danger)
     bool boundTaken = false;           // AW50: this death already took the bound's steps where no way was left
     bool lookedAround = false;  // AW50: a look of this death had every candidate in view or was made at the corpse
     bool winnerRises = false;   // AW50, Addendum 3: this look's search found a point to rise at now (WinnerRises)
@@ -3072,6 +3082,14 @@ inline std::uint32_t RiseLine(double worth) { return StrengthKept(worth, 0, RISE
 inline bool TakeableAtRise(PointAnswer const& answer, double worth)
 {
     return answer.inView && answer.reaching > 0 && answer.weight <= RiseLine(worth);
+}
+
+// AS.64: at the danger wait's end the body is the less bad of two deadly places where the bot, rising at half health,
+// outlives what reaches the point by its own worth: the point in view and its weight below W x sqrt(0.5), the take's
+// test at the rise's health without the reserve (1.41 at the start worth: one ordinary creature up to a level above)
+inline bool SurvivesAtRise(PointAnswer const& answer, double worth)
+{
+    return answer.inView && answer.weight < Strength(worth, 0, RISE_HEALTH_PCT);
 }
 
 // A step of the corpse's way; of the healer's way (a step of the bound has the reason wait_ended); a revive
@@ -3242,11 +3260,14 @@ inline DeadStep NextOfDead(DeadFacts const& facts)
     // healer (AW30b) or (AW38a) lies in ground deadly for the bot as that revive leaves it. On either closure an enemy
     // player's hold that asks for the healer waits as line 4 does; a walk that cannot start waits at the grave
     // without a healer, on the danger closure alone where the ghost stands (tried again next tick); the corpse's way
-    // follows. AW38a: a second death in a row at a corpse in deadly ground takes an open way (a player would)
+    // follows. AW38a: a second death in a row at a corpse in deadly ground takes an open way (a player would). AS.64:
+    // the healer taken at the danger wait's end (line 8) is kept for the death, also beyond GHOST_LOOK_YARDS
     bool const healerClosed = facts.graveWithoutHealer && facts.corpseHere;
     bool const dangerClosed = facts.graveGround == Ground::Deadly && facts.corpseHere;
     if (healerClosed || dangerClosed)
     {
+        if (dangerClosed && facts.dangerHealer)
+            return HealerWayStep(facts, DeadReason::GraveDanger);
         if (facts.playerHold == PlayerHold::Healer)
             return {DeadAct::Wait, DeadReason::Player};
         if (WalkFailed(facts))
@@ -3303,7 +3324,9 @@ inline DeadStep NextOfDead(DeadFacts const& facts)
     // (after AW50e): a point within the line is in view (TakeableAtRise), so at it the ghost rises; it walks only to a
     // point it does not stand at. Addendum 3: while this look's search found a point to rise at (winnerRises) the
     // wait's step goes on, as only the kept point's hold keeps the ghost from it, and the hold ends within
-    // POINT_HOLD_SECONDS; only then the exits
+    // POINT_HOLD_SECONDS; only then the exits. AS.64: on the danger closure the wait lasts GRAVE_DANGER_WAIT_SECONDS
+    // on its clock; then the body where the bot outlives its rise at the best point (SurvivesAtRise) at a first death
+    // in a row (ROW_DEADLY_AT: a bot that rose here and died again takes the grave), else the healer, kept (line 3)
     if (facts.best.unseen > 0 && !facts.lookedAround && facts.corpseYards > ARRIVE_YARDS)
         return {DeadAct::WalkCorpse, DeadReason::NoClearPoint};
     DeadStep const waitStep = facts.best.found && !facts.atBest ? DeadStep{DeadAct::WalkPoint, DeadReason::NoClearPoint}
@@ -3322,7 +3345,14 @@ inline DeadStep NextOfDead(DeadFacts const& facts)
     if (healerClosed)
         return {DeadAct::Wait, DeadReason::NoHealer};
     if (dangerClosed)
-        return {DeadAct::Wait, DeadReason::GraveDanger};
+    {
+        if (facts.unclearSeconds < GRAVE_DANGER_WAIT_SECONDS)
+            return {DeadAct::Wait, DeadReason::GraveDanger};
+        if (facts.deathsInRow < ROW_DEADLY_AT && facts.best.found && SurvivesAtRise(facts.best.answer, facts.worth))
+            return atPoint && facts.reclaimHere ? RiseUnlessLeaderDown(facts, DeadReason::GraveDanger)
+                                                : DeadStep{DeadAct::WalkPoint, DeadReason::GraveDanger};
+        return HealerWayStep(facts, DeadReason::GraveDanger);
+    }
     return HealerWayStep(facts, DeadReason::NoClearPoint);
 }
 
