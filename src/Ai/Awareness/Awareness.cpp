@@ -206,6 +206,44 @@ Casting CastingOf(Creature const* creature)
 
 namespace
 {
+// AT5a: the engine's signs that a unit cannot act (AwarenessRules::EnemyState). Rooted counts only for a creature that
+// fights in melee and stands out of the bot's reach; a creature's flight picture (MotionOf) does not tell fleeing
+std::uint16_t StatesOf(Player* bot, Unit* unit)
+{
+    using AwarenessRules::EnemyState;
+    using AwarenessRules::StateBit;
+    std::uint16_t states = 0;
+    if (unit->HasUnitState(UNIT_STATE_FLEEING))
+        states |= StateBit(EnemyState::Fleeing);
+    switch (unit->GetMotionMaster()->GetCurrentMovementGeneratorType())
+    {
+        case FLEEING_MOTION_TYPE:
+            states |= StateBit(EnemyState::FearMotion);
+            break;
+        case TIMED_FLEEING_MOTION_TYPE:
+            states |= StateBit(EnemyState::TimedFlight);
+            break;
+        case ASSISTANCE_MOTION_TYPE:
+        case ASSISTANCE_DISTRACT_MOTION_TYPE:
+            states |= StateBit(EnemyState::SeeksHelp);
+            break;
+        default:
+            break;
+    }
+    if (unit->HasUnitState(UNIT_STATE_STUNNED) || unit->HasAuraType(SPELL_AURA_MOD_STUN))
+        states |= StateBit(EnemyState::Stunned);
+    if (unit->HasUnitState(UNIT_STATE_CONFUSED) || unit->HasAuraType(SPELL_AURA_MOD_CONFUSE))
+        states |= StateBit(EnemyState::Confused);
+    if (unit->HasAuraType(SPELL_AURA_MOD_FEAR))
+        states |= StateBit(EnemyState::Feared);
+    Creature const* creature = unit->ToCreature();
+    if (creature && !unit->IsControlledByPlayer() &&
+        (unit->HasUnitState(UNIT_STATE_ROOT) || unit->HasAuraType(SPELL_AURA_MOD_ROOT)) &&
+        !unit->IsWithinMeleeRange(bot) && !CastingOf(creature).casts)
+        states |= StateBit(EnemyState::RootedAway);
+    return states;
+}
+
 // Tuning value: the sight range, the range `possible targets` uses; planar, so a count of spawns compares
 constexpr float SIGHT_YARDS = 100.0f;
 // Tuning value: how far an observed aggro distance may lie from the reach the picture named (PLAN AW4); a
@@ -1668,6 +1706,27 @@ static void JudgeFightCommand(ChatHandler* handler, PlayerbotAI* botAI, Player* 
             AwarenessRules::Word(answer->scope), answer->stayEnd, answer->leaveEnd, Figure(answer->theirs),
             Figure(answer->ours), answer->cost, answer->timerSeconds, answer->chaserCount, store.fightJudgedPct,
             WorthHundredths(botAI) / 100.0f, getMSTimeDiff(store.fightStartMs, getMSTime()));
+        // AT5a: whether the stored answer waits for a kill, and each judged enemy's states now (entry, acting, the
+        // engine's signs, its movement generator, its health; `still` marks one judged as not acting)
+        line += Acore::StringFormat(" | finishing {} target {} | enemies", answer->finishing ? 1 : 0,
+                                    bot->GetVictim() ? bot->GetVictim()->GetEntry() : 0);
+        for (std::uint8_t i = 0; i < answer->chaserCount; ++i)
+        {
+            Unit* unit = ObjectAccessor::GetUnit(*bot, ObjectGuid(answer->chasers[i]));
+            if (!unit)
+                continue;
+            std::uint16_t const states = StatesOf(bot, unit);
+            std::string words;
+            for (std::uint8_t s = 0; s < static_cast<std::uint8_t>(AwarenessRules::EnemyState::Count); ++s)
+                if (states & (1u << s))
+                    words += (words.empty() ? "" : "+") +
+                             std::string(AwarenessRules::Word(static_cast<AwarenessRules::EnemyState>(s)));
+            line += Acore::StringFormat(" {}:{}{}:{}:motion{}:{:.0f}%", unit->GetEntry(),
+                                        AwarenessRules::Word(AwarenessRules::ActingOf(states)),
+                                        (answer->still >> i) & 1u ? "(still)" : "", words.empty() ? "-" : words,
+                                        static_cast<int>(unit->GetMotionMaster()->GetCurrentMovementGeneratorType()),
+                                        unit->GetHealthPct());
+        }
         got = {AwarenessRules::Word(answer->verdict), AwarenessRules::Word(answer->scope)};
     }
     Reply(handler, bot, line, expect, got);
@@ -2542,6 +2601,7 @@ AwarenessRules::FightInput FightInputOf(Player* bot, Store& store, AwarenessRule
                 added.reachYards = std::max(creature->GetMeleeRange(bot), casting.reachYards);
                 added.pace = creature->GetSpeed(MOVE_RUN);
             }
+            fight.units[fight.count - 1].acting = AwarenessRules::ActingOf(StatesOf(bot, unit));
             if (!fight.helped)
                 for (Unit const* striker : unit->getAttackers())
                     if (striker != bot && striker->GetCharmerOrOwnerGUID() != own)
@@ -2554,7 +2614,24 @@ AwarenessRules::FightInput FightInputOf(Player* bot, Store& store, AwarenessRule
     CombatManager const& combat = bot->GetCombatManager();
     add(combat.GetPvECombatRefs());
     add(combat.GetPvPCombatRefs());
+    Unit const* victim = bot->GetVictim();
+    fight.target = victim ? victim->GetGUID().GetRawValue() : bot->GetTarget().GetRawValue();
     return fight;
+}
+
+// AT5a: a chaser judged as not acting acts now (one dead or gone is the edge `fewer`'s); O(1) with none watched
+bool ActsAgain(Player* bot, Store const& store)
+{
+    AwarenessRules::FightAnswer const& answer = store.fightAnswer;
+    for (std::uint8_t i = 0; answer.still && i < answer.chaserCount; ++i)
+    {
+        if (!((answer.still >> i) & 1u))
+            continue;
+        Unit* unit = ObjectAccessor::GetUnit(*bot, ObjectGuid(answer.chasers[i]));
+        if (unit && unit->IsAlive() && AwarenessRules::ActingOf(StatesOf(bot, unit)) == AwarenessRules::Acting::Acts)
+            return true;
+    }
+    return false;
 }
 
 // Asks the fight judgement and keeps its answer; a `decision fight` row when the verdict changed (the open's start
@@ -2566,7 +2643,8 @@ void JudgeOpenFight(Player* bot, Store& store, AwarenessRules::FightWhy why)
         PerfMonitor::IsEnabled() ? sPerfMonitor.start(PERF_MON_VALUE, "awareness fight", nullptr) : nullptr;
     AwarenessRules::FightInput const input = FightInputOf(bot, store, why);
     AwarenessRules::FightAnswer const answer = AwarenessRules::JudgeFight(input);
-    bool const changed = answer.verdict != store.fightAnswer.verdict;
+    // AT5a: a finishing wait begun or ended writes its row too (stay `finishing`; at the kill leave, or stay dropped)
+    bool const changed = answer.verdict != store.fightAnswer.verdict || answer.finishing != store.fightAnswer.finishing;
     // The leave the forecast refused (once, when the state turns true; a refused take already wrote its row)
     if (AwarenessRules::LeaveRefused(answer) && !AwarenessRules::LeaveRefused(store.fightAnswer))
         EventLog::Emit(bot, EventLog::EventType::Retreat, "refused", answer.chaserCount,
@@ -2575,8 +2653,9 @@ void JudgeOpenFight(Player* bot, Store& store, AwarenessRules::FightWhy why)
     store.fightJudgedPct = input.healthPct;
     if (changed)
     {
-        char const* reason = answer.scope == AwarenessRules::FightScope::Judged ? AwarenessRules::Word(answer.why)
-                                                                                : AwarenessRules::Word(answer.scope);
+        char const* reason = answer.scope != AwarenessRules::FightScope::Judged ? AwarenessRules::Word(answer.scope)
+                             : answer.finishing                                 ? "finishing"
+                                                                                : AwarenessRules::Word(answer.why);
         WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Fight, AwarenessRules::Word(answer.verdict), reason,
                            static_cast<float>(Figure(answer.theirs)),
                            {{"stay", static_cast<float>(answer.stayEnd)},
@@ -2776,7 +2855,11 @@ void OnFightTick(PlayerbotAI* botAI)
         entered(combat.GetPvPCombatRefs());
     }
     // A dead bot's fight is not judged (its references drop at the death)
-    AwarenessRules::FightWhy const why = AwarenessRules::UnitsChanged(lastRefs, refs, newcomer);
+    AwarenessRules::FightWhy why = AwarenessRules::UnitsChanged(lastRefs, refs, newcomer);
+    // AT5a: an enemy that could not act acts again: judged again, as at a join
+    if (why == AwarenessRules::FightWhy::Count && store->fightOpen && store->fightAnswer.still &&
+        ActsAgain(bot, *store))
+        why = AwarenessRules::FightWhy::Acts;
     if (why != AwarenessRules::FightWhy::Count && store->fightOpen && bot->IsInWorld() && bot->IsAlive())
         JudgeOpenFight(bot, *store, why);
 }

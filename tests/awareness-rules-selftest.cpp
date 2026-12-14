@@ -10998,7 +10998,8 @@ FightReference ReferenceFight(FightInput const& fight)
     ref.leaveEnd = h - cost;
     ref.ours = StrengthKept(worth, 0, fight.healthPct, RESERVE);
     bool const scoped = fight.player || fight.helped || fight.instanced || fight.fled;
-    bool const lost = !scoped && fight.count > 0 && ref.ours < ref.theirs;
+    // AT5a: staying lost at or below the margin (rule (a), the reserve not kept, is gone)
+    bool const lost = !scoped && fight.count > 0 && ref.stayEnd <= LEAVE_MARGIN;
     ref.leave = lost && ref.leaveEnd > 0.0 && std::max(0.0, ref.leaveEnd) > std::max(0.0, ref.stayEnd);
     ref.fixedLeave = lost && std::max(0.0, h - fixedCost) > std::max(0.0, ref.stayEnd);
     return ref;
@@ -11077,8 +11078,9 @@ void TestAw56Named()
           "AW56 named: a warrior at full health stays against one creature of its level (25 % to kill, 8.5 % to flee)");
     fight.healthPct = 40.0f;
     answer = JudgeFight(fight);
-    Check(answer.verdict == FightVerdict::Leave && answer.scope == FightScope::Judged,
-          "AW56 named: at 40 % `target` would not take it, and a flight keeps 32 % against staying's 15 %");
+    Check(answer.verdict == FightVerdict::Stay && answer.scope == FightScope::Judged && !LeaveRefused(answer),
+          "AW56 named: at 40 % it stays: staying keeps 15 %, above the margin (AT5a; before, rule (a) left: `target` "
+          "would not take it)");
     fight.healthPct = 20.0f;
     fight.units[0].levelDiff = 3;
     fight.units[0].rank = Rank::Elite;
@@ -11173,7 +11175,7 @@ void TestAw56Fight()
     std::printf("AS11b reading: %d of %d fights judged otherwise than by the fixed flight price\n", fixedChanged,
                 INVARIANT_CASES);
     ReportAw56(
-        "fight-better: leave exactly when `target` would not take it and max(0, h - C) > max(0, h - S); no "
+        "fight-better: leave exactly when staying ends at or below the margin and max(0, h - C) > max(0, h - S); no "
         "unit, stay",
         INVARIANT_CASES, bad, seed);
 
@@ -11221,8 +11223,9 @@ void TestAw56Fight()
 }
 
 // The judgement with the price before AT4a, each unit's strength summed whatever its state, and otherwise as
-// JudgeFight: the replay compares the two prices (AT4b)
-FightAnswer JudgeFightSummed(FightInput const& fight)
+// JudgeFight: the replay compares the two prices (AT4b). `before`: also the leave before AT5a (rule (a): the units not
+// taken at the reserve, no margin), as retreat.py judged
+FightAnswer JudgeFightSummed(FightInput const& fight, bool before = false)
 {
     FightAnswer answer = JudgeFight(fight);
     answer.theirs = 0;
@@ -11238,6 +11241,15 @@ FightAnswer JudgeFightSummed(FightInput const& fight)
     answer.stayEnd = health - stay;
     FlightForecast const forecast = ForecastFlight(JudgedChasers(fight), JudgedSelf(fight), FlightTools{}, 0);
     answer.verdict = TakesFlight(answer, forecast) ? FightVerdict::Leave : FightVerdict::Stay;
+    if (before)
+    {
+        answer.finishing = false;
+        bool const lost =
+            answer.scope == FightScope::Judged && answer.chaserCount > 0 && !Takes(answer.ours, answer.theirs);
+        answer.verdict = lost && forecast.lives && std::max(0.0, answer.leaveEnd) > std::max(0.0, answer.stayEnd)
+                             ? FightVerdict::Leave
+                             : FightVerdict::Stay;
+    }
     return answer;
 }
 
@@ -11446,7 +11458,7 @@ double RetreatMedian(std::vector<double> values)
 // leaves, else a stay
 // AS28: `casterPace` above 0 makes the row's first `casters` enemies in joining order casters of 30 yd reach at that
 // pace, the bot 5 yd from them (the fixture names neither which enemies cast nor any place)
-// AT4a: `summed` judges by the price before AT4a (JudgeFightSummed), as retreat.py did
+// AT4a: `summed` judges by the price before AT4a and the leave before AT5a (JudgeFightSummed), as retreat.py did
 FightAnswer RetreatDecide(RetreatRow const& row, double k, float casterPace = 0.0f, bool summed = false)
 {
     constexpr double DT = 0.25;
@@ -11531,7 +11543,7 @@ FightAnswer RetreatDecide(RetreatRow const& row, double k, float casterPace = 0.
                 fight.x = 5.0f;
             }
         }
-        FightAnswer const answer = summed ? JudgeFightSummed(fight) : JudgeFight(fight);
+        FightAnswer const answer = summed ? JudgeFightSummed(fight, true) : JudgeFight(fight);
         if (answer.verdict == FightVerdict::Leave)
             return answer;
     }
@@ -11712,7 +11724,8 @@ void TestAw56Replay(char const* file)
         "AW56 replay, the summed price: %d judged (%d lost); lost left %d, won left %d, survived %.2f %% (retreat.py, "
         "take 0, AW17's rates: 9174 (222), 189, 528, 99.55)\n",
         n, lost, lostLeftSummed, wonLeftSummed, shareSummed);
-    std::printf("AW56 replay, AT4a's price: lost left %d, won left %d, survived %.2f %%\n", lostLeft, wonLeft, share);
+    std::printf("AW56 replay, AT4a's price and AT5a's leave: lost left %d, won left %d, survived %.2f %%\n", lostLeft,
+                wonLeft, share);
     std::printf(
         "AS28 replay (AW56's judged fights with casters, the first ones joining casting, reach 30, the bot 5 yd "
         "off): %d fights; casters at 5.8 yd/s: %d leaves turn to stay, %d stays turn to leave (%d of them lost "
@@ -11726,9 +11739,9 @@ void TestAw56Replay(char const* file)
               std::fabs(shareSummed - 99.55) < 0.005,
           "AW56 replay: the staged record's row equals retreat.py's with AW17's rates (189 of 222 lost fights left, "
           "528 of 8,952 won ones, 99.55 % survived)");
-    Check(lostLeft == 181 && wonLeft == 430 && std::fabs(share - 99.46) < 0.005,
-          "AW56 replay, AT4a's price (several enemies weigh less): 181 of 222 lost fights left, 430 won ones, 99.46 % "
-          "survived");
+    Check(lostLeft == 158 && wonLeft == 193 && std::fabs(share - 99.23) < 0.005,
+          "AW56 replay, AT4a's price and AT5a's leave (margin, no rule (a)): 158 of 222 lost fights left, 193 won "
+          "ones, 99.23 % survived (AT4a's price with rule (a): 181, 430, 99.46 %)");
 }
 
 // LT1b: the trail the bot keeps as it walks (it feeds the flight's entry)
@@ -12081,17 +12094,26 @@ void TestAs11aNamed()
     player.scope = FightScope::Player;
     FightAnswer better = judged;
     better.stayEnd = 0.4;
-    Check(TakesFlight(judged, lives) && !TakesFlight(judged, caught) && !TakesFlight(taken, lives) &&
-              !TakesFlight(player, lives) && !TakesFlight(better, lives),
-          "flight: taken only when lost, forecast to live, and keeping more health than staying");
-    // The refused leave's row: stay with rule (a) holding, written once when the state turns true
+    FightAnswer atMargin = judged;
+    atMargin.stayEnd = LEAVE_MARGIN;
+    FightAnswer aboveMargin = judged;
+    aboveMargin.stayEnd = LEAVE_MARGIN + 0.001;
+    Check(TakesFlight(judged, lives) && !TakesFlight(judged, caught) && TakesFlight(taken, lives) &&
+              !TakesFlight(player, lives) && !TakesFlight(better, lives) && TakesFlight(atMargin, lives) &&
+              !TakesFlight(aboveMargin, lives),
+          "flight: taken only when staying ends at or below the margin (AT5a: the reserve no longer counts), forecast "
+          "to live, and keeping more health than staying");
+    // The refused leave's row: stay with staying at or below the margin, written once when the state turns true
     FightAnswer refusedStay = judged;
-    FightAnswer wonStay = taken;
+    FightAnswer wonStay = better;
     FightAnswer leaving = judged;
     leaving.verdict = FightVerdict::Leave;
+    FightAnswer waiting = judged;
+    waiting.finishing = true;
     Check(LeaveRefused(refusedStay) && !LeaveRefused(wonStay) && !LeaveRefused(leaving) && !LeaveRefused(player) &&
-              !LeaveRefused(FightAnswer{}),
-          "flight: a leave is refused when the answer is stay while the units would not be taken");
+              !LeaveRefused(waiting) && !LeaveRefused(FightAnswer{}),
+          "flight: a leave is refused when the answer is stay while staying ends at or below the margin, not while it "
+          "waits for a kill");
     // The ends
     FlightNow now{false, 1, true, 1000, 30000, 2000};
     FlightNow dead = now;
@@ -13909,7 +13931,7 @@ FightAnswer JudgeFightOwn(FightInput const& fight)
         answer.scope = FightScope::Instance;
     else if (fight.fled)
         answer.scope = FightScope::Fled;
-    if (answer.scope == FightScope::Judged && answer.chaserCount > 0 && !Takes(answer.ours, answer.theirs) &&
+    if (answer.scope == FightScope::Judged && answer.chaserCount > 0 && answer.stayEnd <= LEAVE_MARGIN &&
         forecast.lives && std::max(0.0, forecast.healthEnd) > std::max(0.0, answer.stayEnd))
         answer.verdict = FightVerdict::Leave;
     return answer;
@@ -14033,7 +14055,7 @@ void TestAs34Side()
     // 7. The fight judgement (wrong rule caught: the forecast's own end in place of the side's, which reads the leave
     // above what the pair keeps). AS.63: the pet the more hurt, so the side counts
     FightInput fight;
-    fight.worth = 1.63;
+    fight.worth = 1.25;
     fight.playerClass = 1;
     fight.level = 20;
     fight.count = 1;
@@ -14046,7 +14068,7 @@ void TestAs34Side()
     std::printf("AS34 the fight judgement: stay ends at %.3f of the side, leave at %.3f (the bot's own end %.3f)\n",
                 judged.stayEnd, judged.leaveEnd, ownEnd);
     CheckAs34(judged.verdict == FightVerdict::Leave &&
-                  std::fabs(judged.stayEnd - (0.55 - 1.0 / (1.63 * 1.63))) < 1e-6 &&
+                  std::fabs(judged.stayEnd - (0.55 - 1.0 / (1.25 * 1.25))) < 1e-6 &&
                   std::fabs(judged.leaveEnd - (0.55 - 0.5 * judged.cost)) < 1e-6 && judged.leaveEnd < ownEnd - 1e-6,
               "named, the fight judgement: the bot at 70 %, its pet at 40 %, half the side (side 55 %): leaving keeps "
               "more of the side than staying, the leave end the side's (below the bot's own end)");
@@ -14077,9 +14099,9 @@ void TestAs34Side()
     FightAnswer const backJudged = JudgeFight(standsBack);
     std::printf("AS.63 the bot at 40 %%, its pet full: stay ends at %.3f, leave at %.3f, verdict %d\n",
                 backJudged.stayEnd, backJudged.leaveEnd, static_cast<int>(backJudged.verdict));
-    CheckAs34(std::fabs(backJudged.stayEnd - (0.4 - 1.0 / (1.63 * 1.63))) < 1e-6 &&
+    CheckAs34(std::fabs(backJudged.stayEnd - (0.4 - 1.0 / (1.25 * 1.25))) < 1e-6 &&
                   std::fabs(backJudged.leaveEnd - (0.4 - backJudged.cost)) < 1e-6 &&
-                  backJudged.ours == StrengthKept(1.63, 0, 40.0f, RESERVE),
+                  backJudged.ours == StrengthKept(1.25, 0, 40.0f, RESERVE),
               "named (AS.63), the bot at 40 %, its pet full, half the side: the health 0.40, the leave end the "
               "forecast's own end");
 
@@ -14378,6 +14400,295 @@ void TestAt4bReplay(char const* file)
     Check(dearer == 0, "AT4b replay: with every enemy acting the new price never exceeds the summed one");
 }
 
+// AT5a (§3.4, AT.2): the leave without rule (a), at a margin, and the wait for the target's kill
+void ReportAt5(char const* name, int cases, int counterexamples, std::uint32_t seed)
+{
+    std::printf("AT5a invariant %s: %d cases, %d counterexamples (seed %u)\n", name, cases, counterexamples, seed);
+    Check(cases >= INVARIANT_CASES && counterexamples == 0, name);
+}
+
+// §3.4 written out again: judged, staying forecast at or below the margin, the flight forecast to live and to end above
+// staying
+bool LeaveReference(FightInput const& fight, FightAnswer const& answer)
+{
+    FlightForecast const forecast = ForecastFlight(JudgedChasers(fight), JudgedSelf(fight), FlightTools{}, 0);
+    double const leaveEnd = std::min(forecast.healthEnd, answer.ownShare * forecast.healthEnd + answer.petPart);
+    return answer.scope == FightScope::Judged && fight.count > 0 && answer.stayEnd <= LEAVE_MARGIN && forecast.lives &&
+           std::max(0.0, leaveEnd) > std::max(0.0, answer.stayEnd);
+}
+
+// The bot's target is one of the fight's units at or below FINISH_PCT
+bool FinishingReference(FightInput const& fight)
+{
+    for (std::uint8_t i = 0; i < fight.count; ++i)
+        if (fight.target != 0 && fight.units[i].guid == fight.target)
+            return fight.units[i].healthPct <= FINISH_PCT;
+    return false;
+}
+
+// A generated fight for the leave: half of them at low health; a target among the units (often about to die), none,
+// or one outside the fight
+FightInput At5Fight(Generator& generator, std::uint64_t& guid)
+{
+    FightInput fight = WithActing(RandomFightInput(generator, guid, 1), generator);
+    if (generator.Next() % 2)
+        fight.healthPct = generator.Range(1.0f, 30.0f);
+    std::size_t const t = generator.Next() % fight.count;
+    std::uint32_t const pick = generator.Next() % 8;
+    fight.target = pick == 0 ? 0 : pick == 1 ? guid++ : fight.units[t].guid;
+    if (generator.Next() % 2)
+        fight.units[t].healthPct = generator.Range(1.0f, 2.0f * FINISH_PCT);
+    return fight;
+}
+
+void TestAt5aNamed()
+{
+    bool states = ActingOf(0) == Acting::Acts && !std::strcmp(Word(ActingOf(0)), "acts") &&
+                  !std::strcmp(Word(FightWhy::Acts), "acts") && !std::strcmp(Word(EnemyState::SeeksHelp), "seeks-help");
+    for (EnemyState flees :
+         {EnemyState::Fleeing, EnemyState::FearMotion, EnemyState::TimedFlight, EnemyState::SeeksHelp})
+        states = states && ActingOf(StateBit(flees)) == Acting::Flees;
+    for (EnemyState holds : {EnemyState::Stunned, EnemyState::Confused, EnemyState::Feared, EnemyState::RootedAway})
+        states = states && ActingOf(StateBit(holds)) == Acting::Held &&
+                 ActingOf(StateBit(holds) | StateBit(EnemyState::Fleeing)) == Acting::Held;
+    Check(states, "AT5a named: each fleeing sign gives flees, each control effect held (also while fleeing)");
+
+    // Two creatures of level, the bot's target at 5 %, the bot at 60 % and worth 1.25: staying costs 1.1 / 1.5625
+    FightInput fight;
+    fight.worth = 1.25;
+    fight.healthPct = 60.0f;
+    fight.count = 2;
+    fight.units[0].guid = 1;
+    fight.units[0].healthPct = 5.0f;
+    fight.units[1].guid = 2;
+    fight.target = 1;
+    FightAnswer const waits = JudgeFight(fight);
+    FightInput untargeted = fight;
+    untargeted.target = 0;
+    FightInput healthy = fight;
+    healthy.units[0].healthPct = 15.0f;
+    FightAnswer const leaves = JudgeFight(untargeted);
+    std::printf("AT5a named: stay end %.4f, leave end %.4f; without the target %s\n", waits.stayEnd, waits.leaveEnd,
+                Word(leaves.verdict));
+    Check(std::fabs(waits.stayEnd - (0.6 - 1.1 / 1.5625)) < 1e-3 && LeaveReference(fight, waits) && waits.finishing &&
+              waits.verdict == FightVerdict::Stay && !LeaveRefused(waits) && leaves.verdict == FightVerdict::Leave &&
+              !leaves.finishing && !JudgeFight(healthy).finishing,
+          "AT5a named: a lost fight waits for a target at 5 % (stay, `finishing`, not refused); without a target or at "
+          "15 % it leaves");
+    FightInput killed = fight;
+    killed.units[0] = killed.units[1];
+    killed.count = 1;
+    killed.target = 0;
+    killed.why = FightWhy::Fewer;
+    FightAnswer const after = JudgeFight(killed);
+    Check(!after.finishing && (after.verdict == FightVerdict::Leave) == LeaveReference(killed, after),
+          "AT5a named: at the kill the wait ends: the fight with one chaser fewer is left or stayed by the rule");
+    FightInput held = fight;
+    held.units[1].acting = Acting::Held;
+    Check(JudgeFight(held).still == 2u && JudgeFight(fight).still == 0u,
+          "AT5a named: the answer watches the chaser that cannot act (guid 2: bit 1)");
+}
+
+void TestAt5aLeave()
+{
+    constexpr std::uint32_t seed = SEED + 5001;
+    Generator generator;
+    generator.state = seed;
+    std::uint64_t guid = 5001000;
+
+    int bad = 0;
+    int leaves = 0;
+    int refusals = 0;
+    for (int i = 0; i < INVARIANT_CASES; ++i)
+    {
+        FightInput const fight = At5Fight(generator, guid);
+        FightAnswer const answer = JudgeFight(fight);
+        bool const leave = LeaveReference(fight, answer);
+        bool const finishing = FinishingReference(fight);
+        bad += (answer.verdict == FightVerdict::Leave) != (leave && !finishing);
+        bad += answer.finishing != (leave && finishing);
+        bad += answer.verdict == FightVerdict::Leave && answer.stayEnd > LEAVE_MARGIN;
+        bad += LeaveRefused(answer) != (answer.scope == FightScope::Judged && fight.count > 0 && !answer.finishing &&
+                                        answer.verdict == FightVerdict::Stay && answer.stayEnd <= LEAVE_MARGIN);
+        leaves += answer.verdict == FightVerdict::Leave;
+        refusals += LeaveRefused(answer);
+    }
+    std::printf("AT5a leave-margin: %d leaves, %d refusals of %d\n", leaves, refusals, INVARIANT_CASES);
+    ReportAt5(
+        "leave-margin: a bot leaves exactly when staying ends at or below the margin and the flight ends better, "
+        "unless its target is about to die; never while staying ends above it; a refusal is stay at or below it",
+        leaves > INVARIANT_CASES / 50 && refusals > 0 ? INVARIANT_CASES : 0, bad, seed);
+
+    bad = 0;
+    int waits = 0;
+    int taken = 0;
+    for (int attempt = 0; waits < INVARIANT_CASES && attempt < 100 * INVARIANT_CASES; ++attempt)
+    {
+        // The bot's target about to die
+        FightInput fight = At5Fight(generator, guid);
+        std::size_t const t = generator.Next() % fight.count;
+        fight.units[t].healthPct = generator.Range(1.0f, FINISH_PCT);
+        fight.target = fight.units[t].guid;
+        FightAnswer const answer = JudgeFight(fight);
+        if (!answer.finishing)
+            continue;
+        ++waits;
+        bad += answer.verdict != FightVerdict::Stay || !FinishingReference(fight) || LeaveRefused(answer);
+        // The kill: the target leaves the units, the bot aims at none or at one not about to die
+        FightInput killed = fight;
+        killed.why = FightWhy::Fewer;
+        killed.count = 0;
+        for (std::uint8_t k = 0; k < fight.count; ++k)
+            if (fight.units[k].guid != fight.target)
+                killed.units[killed.count++] = fight.units[k];
+        killed.target = 0;
+        if (killed.count > 0 && generator.Next() % 2)
+        {
+            std::size_t const next = generator.Next() % killed.count;
+            killed.units[next].healthPct = generator.Range(FINISH_PCT + 0.1f, 100.0f);
+            killed.target = killed.units[next].guid;
+        }
+        FightAnswer const after = JudgeFight(killed);
+        bad += after.finishing || (after.verdict == FightVerdict::Leave) != LeaveReference(killed, after);
+        taken += after.verdict == FightVerdict::Leave;
+    }
+    std::printf("AT5a finish-wait: %d waits, %d taken at the kill\n", waits, taken);
+    ReportAt5(
+        "finish-wait: a leave waits only while the bot's target is one of the units at or below FINISH_PCT; judged "
+        "again at that kill (one chaser fewer, no target about to die) it is taken or dropped",
+        waits, bad, seed);
+
+    bad = 0;
+    for (int i = 0; i < INVARIANT_CASES; ++i)
+    {
+        FightInput const fight = At5Fight(generator, guid);
+        FightAnswer const answer = JudgeFight(fight);
+        bad += !(answer == JudgeFight(fight)) || !(answer == JudgeFight(ShuffledFight(fight, generator)));
+        bad += answer.verdict == FightVerdict::Leave && Takes(answer.ours, answer.theirs);
+        for (std::uint8_t k = 0; k < fight.count; ++k)
+        {
+            FightUnit const& unit = fight.units[k];
+            std::size_t const at = static_cast<std::size_t>(
+                std::find(answer.chasers.begin(), answer.chasers.begin() + answer.chaserCount, unit.guid) -
+                answer.chasers.begin());
+            bad += ((answer.still >> at) & 1u) != (unit.acting != Acting::Acts ? 1u : 0u);
+        }
+    }
+    ReportAt5(
+        "no-back-and-forth: the answer is a function of the fight (any order, repeated alike); a fight left is never "
+        "one the turn takes again at that moment (the margin lies below the reserve); the units watched for `acts` "
+        "are exactly those that cannot act",
+        INVARIANT_CASES, bad, seed);
+}
+
+// AT5a's leave over the recorded fights of two or more enemies (aw-fights-multi.tsv, as AT4b), by the count of enemies
+// at the judged moment: the open (the enemies there in the first 0.05 s, the opening health), the widest (every
+// enemy, the opening health) and each flight's take (the enemies by then, the take's health). The bot's target is the
+// entered enemy with the lowest health (its choice for enemies of equal maximum health). A baseline, not asserted
+struct At5Tally
+{
+    std::array<int, 2> stay{};  // [won, lost]: staying forecast above the margin
+    std::array<int, 2> leave{};
+    std::array<int, 2> refused{};
+    std::array<int, 2> waits{};
+};
+
+void TestAt5aReplay(char const* file)
+{
+    std::ifstream in(file);
+    std::string line;
+    if (!in || !std::getline(in, line))
+    {
+        Check(false, "AT5a replay: tests/data/aw-fights-multi.tsv is read");
+        return;
+    }
+    std::vector<std::string> const head = Cells(line, '\t');
+    std::array<char const*, 7> const names{"outcome", "worth", "hp", "take_s", "take_hp", "enemies", "helped"};
+    std::array<std::size_t, 7> col{};
+    for (std::size_t k = 0; k < names.size(); ++k)
+    {
+        int const at = ColumnOf(head, names[k]);
+        if (at < 0)
+        {
+            Check(false, "AT5a replay: the fixture names the columns the replay reads");
+            return;
+        }
+        col[k] = static_cast<std::size_t>(at);
+    }
+    std::array<char const*, 3> const moments{"open", "widest", "take"};
+    At5Tally tally[3][3];  // [moment][enemies 1, 2, 3+]
+    int fights = 0;
+    while (std::getline(in, line))
+    {
+        std::vector<std::string> const cells = Cells(line, '\t');
+        if (cells.size() != head.size() || cells[col[6]] == "1")
+            continue;
+        std::vector<At4Enemy> enemies;
+        bool player = false;
+        for (std::string const& cell : Cells(cells[col[5]], ';'))
+        {
+            std::vector<std::string> const field = Cells(cell, ':');
+            if (field.size() != 5)
+                continue;
+            At4Enemy enemy;
+            enemy.diff = std::atoi(field[0].c_str());
+            enemy.rank = static_cast<Rank>(std::clamp(std::atoi(field[1].c_str()), 0, 3));
+            player = player || std::atoi(field[2].c_str()) != 0;
+            enemy.health = static_cast<float>(std::atof(field[3].c_str()));
+            enemy.secs = static_cast<float>(std::atof(field[4].c_str()));
+            enemies.push_back(enemy);
+        }
+        if (player || enemies.empty())
+            continue;
+        ++fights;
+        int const lost = cells[col[0]] == "died";
+        double const worth = std::atof(cells[col[1]].c_str()) / 100.0;
+        float const health = static_cast<float>(std::atof(cells[col[2]].c_str()));
+        float const takeSecs = static_cast<float>(std::atof(cells[col[3]].c_str()));
+        float const takeHealth = static_cast<float>(std::atof(cells[col[4]].c_str()));
+        for (std::size_t m = 0; m < moments.size(); ++m)
+        {
+            if (m == 2 && (takeSecs < 0.0f || takeHealth < 0.0f))
+                continue;
+            FightInput fight = m == 0   ? At4Input(enemies, worth, health, 0.05f)
+                               : m == 1 ? At4Input(enemies, worth, health, 1.0e9f)
+                                        : At4Input(enemies, worth, takeHealth, takeSecs + 0.05f);
+            if (fight.count == 0)
+                continue;
+            std::uint8_t lowest = 0;
+            for (std::uint8_t k = 1; k < fight.count; ++k)
+                if (fight.units[k].healthPct < fight.units[lowest].healthPct)
+                    lowest = k;
+            fight.target = fight.units[lowest].guid;
+            FightAnswer const answer = JudgeFight(fight);
+            At5Tally& t = tally[m][std::min<std::size_t>(fight.count, 3) - 1];
+            std::array<int, 2>& bin = answer.verdict == FightVerdict::Leave ? t.leave
+                                      : answer.finishing                    ? t.waits
+                                      : LeaveRefused(answer)                ? t.refused
+                                                                            : t.stay;
+            ++bin[lost];
+        }
+    }
+    std::printf("AT5a replay: %d fights alone with two or more enemies (margin %.2f, finishing at %.0f %%)\n", fights,
+                LEAVE_MARGIN, FINISH_PCT);
+    for (std::size_t m = 0; m < moments.size(); ++m)
+        for (std::size_t n = 0; n < 3; ++n)
+        {
+            At5Tally const& t = tally[m][n];
+            int const stays = t.stay[0] + t.stay[1];
+            std::printf(
+                "AT5a replay %-6s %s: stay %5d (lost %4d, won %5.2f %%), leave %5d (lost %4d), refused %5d (lost %4d), "
+                "waits %3d (lost %3d)\n",
+                moments[m],
+                n == 0   ? "1 enemy "
+                : n == 1 ? "2       "
+                         : "3+      ",
+                stays, t.stay[1], 100.0 * t.stay[0] / std::max(1, stays), t.leave[0] + t.leave[1], t.leave[1],
+                t.refused[0] + t.refused[1], t.refused[1], t.waits[0] + t.waits[1], t.waits[1]);
+        }
+    Check(fights > 0, "AT5a replay: the fixture holds fights alone");
+}
+
 int main(int argc, char** argv)
 {
     TestValues();
@@ -14456,6 +14767,9 @@ int main(int argc, char** argv)
     TestLt1bTrail();
     TestAw56Replay(argc > 2 ? argv[2] : "tests/data/aw-fights.tsv");
     TestAt4bReplay(argc > 4 ? argv[4] : "tests/data/aw-fights-multi.tsv");
+    TestAt5aNamed();
+    TestAt5aLeave();
+    TestAt5aReplay(argc > 4 ? argv[4] : "tests/data/aw-fights-multi.tsv");
     TestAs11aNamed();
     TestAs27bNamed();
     TestAs11aGenerated();

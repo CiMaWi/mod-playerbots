@@ -1143,6 +1143,77 @@ enum class Acting : std::uint8_t
     Held
 };
 
+constexpr char const* Word(Acting acting)
+{
+    switch (acting)
+    {
+        case Acting::Acts:
+            return "acts";
+        case Acting::Flees:
+            return "flees";
+        case Acting::Held:
+            return "held";
+        default:
+            return "?";
+    }
+}
+
+// AT5a: the engine's signs that an enemy cannot act (Awareness::StatesOf), one bit each: the fleeing unit state and
+// the generators of fear, timed flight and running for help; a stun or confusion (state or aura), a fear aura, and a
+// melee creature rooted out of the bot's reach
+enum class EnemyState : std::uint8_t
+{
+    Fleeing,
+    FearMotion,
+    TimedFlight,
+    SeeksHelp,
+    Stunned,
+    Confused,
+    Feared,
+    RootedAway,
+    Count
+};
+
+constexpr std::uint16_t StateBit(EnemyState state)
+{
+    return static_cast<std::uint16_t>(1u << static_cast<unsigned>(state));
+}
+
+constexpr char const* Word(EnemyState state)
+{
+    switch (state)
+    {
+        case EnemyState::Fleeing:
+            return "fleeing";
+        case EnemyState::FearMotion:
+            return "fear-motion";
+        case EnemyState::TimedFlight:
+            return "timed-flight";
+        case EnemyState::SeeksHelp:
+            return "seeks-help";
+        case EnemyState::Stunned:
+            return "stunned";
+        case EnemyState::Confused:
+            return "confused";
+        case EnemyState::Feared:
+            return "feared";
+        case EnemyState::RootedAway:
+            return "rooted-away";
+        default:
+            return "?";
+    }
+}
+
+// A control effect holds the enemy before it counts as fleeing (a feared one runs by the fear's generator too)
+constexpr Acting ActingOf(std::uint16_t states)
+{
+    std::uint16_t const held = StateBit(EnemyState::Stunned) | StateBit(EnemyState::Confused) |
+                               StateBit(EnemyState::Feared) | StateBit(EnemyState::RootedAway);
+    if (states & held)
+        return Acting::Held;
+    return states ? Acting::Flees : Acting::Acts;
+}
+
 // A unit as the fight's price reads it: its strength at full health and at its health (unrounded), whether it acts
 struct PricedUnit
 {
@@ -2061,13 +2132,15 @@ enum class FightVerdict : std::uint8_t
     Count
 };
 
-// The moment that asked: the fight's open, a join, a fall of health, a drop of the units fighting the bot (AW17)
+// The moment that asked: the fight's open, a join, a fall of health, a drop of the units fighting the bot (AW17), an
+// enemy that could not act at the last judgement acts again (AT5a)
 enum class FightWhy : std::uint8_t
 {
     Open,
     Joined,
     Hurt,
     Fewer,
+    Acts,
     Count
 };
 
@@ -2107,6 +2180,8 @@ constexpr char const* Word(FightWhy why)
             return "hurt";
         case FightWhy::Fewer:
             return "fewer";
+        case FightWhy::Acts:
+            return "acts";
         default:
             return "?";
     }
@@ -2190,7 +2265,10 @@ struct FightInput
     std::uint32_t slowMs = 0;
     float x = 0.0f;  // AS28: the bot's place, from which a caster's reach is measured
     float y = 0.0f;
+    std::uint64_t target = 0;  // AT5a: the bot's target (its victim, else its selection), 0 none
 };
+
+static_assert(FIGHT_UNITS_MAX <= 32, "FightAnswer::still holds one bit per chaser");
 
 struct FightAnswer
 {
@@ -2207,6 +2285,8 @@ struct FightAnswer
     std::uint32_t timerSeconds = 0;  // T, the highest leash timer among the chasers
     std::array<std::uint64_t, FIGHT_UNITS_MAX> chasers{};  // the units' guids, ascending
     std::uint8_t chaserCount = 0;
+    bool finishing = false;   // AT5a: a leave that waits for the kill of the bot's target (the verdict is stay)
+    std::uint32_t still = 0;  // AT5a: the chasers (bit i: chasers[i]) that could not act, watched for the edge `acts`
 
     bool operator==(FightAnswer const&) const = default;
 };
@@ -2730,20 +2810,54 @@ inline double SideLeaveEnd(FightAnswer const& judged, FlightForecast const& fore
     return std::min(forecast.healthEnd, judged.ownShare * forecast.healthEnd + judged.petPart);
 }
 
+// AT5a (§3.4, AT.2): staying is lost when it is forecast to end at or below this share of the side's health (a tuning
+// value read on the nights). It lies below RESERVE, so a fight left is never one the flight's turn takes again
+constexpr double LEAVE_MARGIN = 0.05;
+// AT5a: the bot's target is about to die at or below this health in % (about one more of the bot's blows)
+constexpr float FINISH_PCT = 10.0f;
+static_assert(LEAVE_MARGIN < RESERVE, "a left fight would be taken again at once");
+
+// The leave (AS11b, AT5a): judged, staying forecast to end at or below the margin, and the flight forecast to live
+// through the resets and to keep more than staying. AT5a dropped rule (a) (the reserve not kept)
 inline bool TakesFlight(FightAnswer const& judged, FlightForecast const& forecast)
 {
-    if (judged.scope != FightScope::Judged || judged.chaserCount == 0 || Takes(judged.ours, judged.theirs))
+    if (judged.scope != FightScope::Judged || judged.chaserCount == 0 || judged.stayEnd > LEAVE_MARGIN)
         return false;
     return forecast.lives && std::max(0.0, SideLeaveEnd(judged, forecast)) > std::max(0.0, judged.stayEnd);
 }
 
-// A leave the forecast refused (AS11b): the answer is stay, but rule (a) holds (the units would not be taken at this
-// health); so the bot would have left, had the flight lived through the resets and kept more than staying. TakeFlight
-// turns a Leave answer to stay too, so the same state marks its refusal: a row is written when this turns true
+// A leave the forecast refused (AS11b): the answer is stay, but staying ends at or below the margin and no finishing
+// wait holds it; so the bot would have left, had the flight lived through the resets and kept more than staying.
+// TakeFlight turns a Leave answer to stay too, so the same state marks its refusal: a row is written when this turns
+// true
 inline bool LeaveRefused(FightAnswer const& judged)
 {
     return judged.verdict == FightVerdict::Stay && judged.scope == FightScope::Judged && judged.chaserCount > 0 &&
-           !Takes(judged.ours, judged.theirs);
+           !judged.finishing && judged.stayEnd <= LEAVE_MARGIN;
+}
+
+// AT5a (§3.4): the bot's target is one of the fight's units and about to die; a leave waits for its kill, where the
+// edge `fewer` judges the fight again with one chaser fewer
+inline bool Finishing(FightInput const& fight)
+{
+    std::size_t const count = std::min<std::size_t>(fight.count, FIGHT_UNITS_MAX);
+    for (std::size_t i = 0; fight.target && i < count; ++i)
+        if (fight.units[i].guid == fight.target)
+            return fight.units[i].healthPct <= FINISH_PCT;
+    return false;
+}
+
+// AT5a: the bits of the answer's chasers (guids ascending) that could not act
+inline std::uint32_t StillOf(FightInput const& fight, FightAnswer const& answer)
+{
+    std::uint32_t still = 0;
+    std::size_t const count = std::min<std::size_t>(fight.count, FIGHT_UNITS_MAX);
+    auto const end = answer.chasers.begin() + answer.chaserCount;
+    for (std::size_t i = 0; i < count; ++i)
+        if (fight.units[i].acting != Acting::Acts)
+            still |=
+                1u << (std::lower_bound(answer.chasers.begin(), end, fight.units[i].guid) - answer.chasers.begin());
+    return still;
 }
 
 // The judgement's chasers (AS11b): each unit at its place and home, just struck (the bot fights it), its leash timer at
@@ -2831,8 +2945,12 @@ inline FightAnswer JudgeFight(FightInput const& fight)
         answer.scope = FightScope::Instance;
     else if (fight.fled)
         answer.scope = FightScope::Fled;
+    answer.still = StillOf(fight, answer);
     if (TakesFlight(answer, forecast))
-        answer.verdict = FightVerdict::Leave;
+    {
+        answer.finishing = Finishing(fight);
+        answer.verdict = answer.finishing ? FightVerdict::Stay : FightVerdict::Leave;
+    }
     return answer;
 }
 
