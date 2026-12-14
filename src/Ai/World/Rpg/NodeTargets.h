@@ -115,8 +115,20 @@ struct NodeTargetsStats
     std::uint32_t spawnsWithoutNode{0};  // gathered spawns no row names
     std::uint32_t rowsWithoutSpawn{0};   // spawn rows naming no gathered spawn: not members
     std::uint32_t unknownKindRows{0};
-    std::uint32_t buildMs{0};  // the caller's
+    std::uint32_t listedLeftOut{0};  // LeaveOutListed's count: the caller's
+    std::uint32_t buildMs{0};        // the caller's
 };
+
+// Takes the listed spawns out of the gathered ones before Build and returns how many (PN43: no walk reaches them,
+// so a node offers none of them; their rows then name no gathered spawn)
+template <typename IsListed>
+std::uint32_t LeaveOutListed(std::vector<FieldSpawn>& spawns, IsListed isListed)
+{
+    auto const kept = std::remove_if(spawns.begin(), spawns.end(), isListed);
+    std::uint32_t const count = static_cast<std::uint32_t>(spawns.end() - kept);
+    spawns.erase(kept, spawns.end());
+    return count;
+}
 
 class NodeTargets
 {

@@ -31,6 +31,7 @@
 #include "StringFormat.h"
 #include "Timer.h"
 #include "TravelGraph.h"
+#include "UnreachedSpawns.h"
 
 namespace Planner
 {
@@ -106,10 +107,10 @@ void FinishNodeTargets()
     NodeTargetsStats const& s = nodes->Stats();
     LOG_INFO("playerbots",
              "Quest node targets {} published: {} nodes with members, {} members ({} creature, {} object, {} "
-             "areatrigger, {} floor), {} spawns without a node, {} spawn rows without a spawn, built in {} ms, about "
-             "{:.1f} MB (estimate)",
+             "areatrigger, {} floor), {} spawns without a node, {} spawn rows without a spawn, listedLeftOut {} "
+             "(unreached spawns), built in {} ms, about {:.1f} MB (estimate)",
              build.build, s.nodes, s.members, s.membersByKind[0], s.membersByKind[1], s.membersByKind[2],
-             s.membersByKind[3], s.spawnsWithoutNode, s.rowsWithoutSpawn, s.buildMs,
+             s.membersByKind[3], s.spawnsWithoutNode, s.rowsWithoutSpawn, s.listedLeftOut, s.buildMs,
              static_cast<double>(nodes->ApproxBytes()) / BYTES_PER_MB);
     nodeBook.Publish(std::move(nodes));
     nodeState.store(NodeTargetsState::Ready, std::memory_order_release);
@@ -203,7 +204,7 @@ void LoadNodeTargets()
     nodeState.store(NodeTargetsState::Loaded, std::memory_order_release);
 }
 
-void BuildNodeTargets(std::vector<FieldSpawn> const& spawns)
+void BuildNodeTargets(std::vector<FieldSpawn>& spawns)
 {
     std::unique_ptr<LoadedRows> rows;
     {
@@ -215,8 +216,13 @@ void BuildNodeTargets(std::vector<FieldSpawn> const& spawns)
     auto const start = std::chrono::steady_clock::now();
     try
     {
+        // PN43: the spawns no walk reaches are no node's members or supply
+        std::uint32_t const listed =
+            LeaveOutListed(spawns, [](FieldSpawn const& s)
+                           { return !UnreachedSpawns::CauseOfSpawn(static_cast<uint8>(s.kind), s.guid).empty(); });
         auto nodes = std::make_shared<NodeTargets>(NodeTargets::Build(std::move(rows->build), rows->rows, spawns));
         rows.reset();  // the loaded rows are not kept
+        nodes->MutableStats().listedLeftOut = listed;
         nodes->MutableStats().buildMs = MsSince(start);
         {
             std::lock_guard<std::mutex> lock(nodeLock);

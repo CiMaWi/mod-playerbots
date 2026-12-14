@@ -122,6 +122,8 @@ struct NewRpgInfo
         uint32 repointAt{0};
         std::array<ObjectGuid, 32> sightLeft{};  // QuestExec::LEFT_TARGETS
         uint8 sightLeftNext{0};
+        // Planner PN42: the listed unreached spawns a pick has left, their rows written (a kind bit above the spawn id)
+        std::vector<uint64> listedSkipped{};
         // The held object's refused points, which its approach avoids (empty for every other target)
         std::vector<std::array<float, 3>> SightAvoid() const
         {

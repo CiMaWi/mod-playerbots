@@ -496,6 +496,8 @@ void QuestGiveUp::Noted(PlayerbotAI* botAI, NewRpgInfo::DoQuest const& data, cha
 
 bool NewRpgDoQuestAction::Execute(Event /*event*/)
 {
+    // Planner PN45 (diagnosis): a test bot's cost of the executor (its PerfMonitor row is the action's own)
+    TestProbe::SectionTimer const execCost(botAI, botAI->testConstraints, TestProbe::Section::Exec, nullptr);
     NewRpgInfo& info = botAI->rpgInfo;
     if (auto* ordered = std::get_if<NewRpgInfo::DoQuest>(&info.data); ordered && ordered->ordered)
     {
@@ -526,7 +528,13 @@ bool NewRpgDoQuestAction::Execute(Event /*event*/)
         }
     }
 
-    if (SearchQuestGiverAndAcceptOrReward())
+    bool giver = false;
+    {
+        TestProbe::SectionTimer const giverCost(botAI, botAI->testConstraints, TestProbe::Section::Giver,
+                                                "quest exec giver");
+        giver = SearchQuestGiverAndAcceptOrReward();
+    }
+    if (giver)
     {
         // A giver in reach ends the order's quiet wait (QS7a)
         NewRpgHelpers::StandFromOrderWait(botAI, "giver");

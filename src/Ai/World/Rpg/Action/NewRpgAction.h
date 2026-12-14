@@ -130,7 +130,10 @@ protected:
     bool SeekTarget(NewRpgInfo::DoQuest& data, float maxYards, uint32 only = 0);
     bool EngageTarget(NewRpgInfo::DoQuest& data);
     // nodes: Planner::Nodes() on an order, taken once per seek or tick by the caller (questing-2 QS25a)
-    bool ValidTarget(NewRpgInfo::DoQuest const& data, Creature* creature, Planner::NodeTargets const* nodes) const;
+    bool ValidTarget(NewRpgInfo::DoQuest& data, Creature* creature, Planner::NodeTargets const* nodes) const;
+    // Planner PN42: whether a pick leaves a listed unreached spawn at its spawn point, which the approach would refuse
+    // (GoTo::ListedRefusal), with its `quest_exec skip_unreached` row once per status and spawn
+    bool SkipListed(NewRpgInfo::DoQuest& data, WorldObject const* target) const;
     // Questing-2 QS16a: awareness's judgement of a creature the bot would fight (Awareness::JudgeTarget), with its
     // row and an order's count; leftRows: the last row's time per creature (at most one a minute, as the grind's)
     Planner::TargetJudgement Judge(NewRpgInfo::DoQuest& data, Creature* creature);

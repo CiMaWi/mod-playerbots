@@ -8,6 +8,7 @@
 #define PLAYERBOTS_MOVEMENTACTIONS_H
 
 #include <cmath>
+#include <limits>
 
 #include "Action.h"
 #include "LastMovementValue.h"
@@ -49,8 +50,10 @@ protected:
                      bool counted = false, MovementPriority priority = MovementPriority::MOVEMENT_NORMAL);
     bool MoveTo(WorldObject* target, float distance = 0.0f,
                 MovementPriority priority = MovementPriority::MOVEMENT_NORMAL);
+    // tries: the failed MoveTo calls (each a path search) before it gives up; points out of sight cost none
     bool MoveNear(WorldObject* target, float distance = sPlayerbotAIConfig.ContactDistance,
-                  MovementPriority priority = MovementPriority::MOVEMENT_NORMAL);
+                  MovementPriority priority = MovementPriority::MOVEMENT_NORMAL,
+                  uint32 tries = std::numeric_limits<uint32>::max());
     float GetFollowAngle();
     bool Follow(Unit* target, float distance = sPlayerbotAIConfig.FollowDistance);
     bool Follow(Unit* target, float distance, float angle);

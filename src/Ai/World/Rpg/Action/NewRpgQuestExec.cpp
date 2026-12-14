@@ -9,6 +9,7 @@
 #include <ctime>
 #include <list>
 #include <memory>
+#include <optional>
 #include <string_view>
 #include <utility>
 #include <variant>
@@ -25,6 +26,7 @@
 #include "Creature.h"
 #include "G3D/Vector2.h"
 #include "GameObject.h"
+#include "GoToRules.h"
 #include "GossipDef.h"
 #include "GridTerrainData.h"
 #include "ItemUsageValue.h"
@@ -65,8 +67,10 @@
 #include "StatsWeightCalculator.h"
 #include "Steering.h"
 #include "TestConstraints.h"
+#include "TestProbe.h"
 #include "Timer.h"
 #include "TravelMgr.h"
+#include "UnreachedSpawns.h"
 #include "WorldLog.h"
 #include "WorldLogFormat.h"
 #include "WorldLogStatus.h"
@@ -482,6 +486,27 @@ void LogOffPlace(Player* bot, NewRpgInfo::DoQuest& data)
 }
 }  // namespace
 
+bool NewRpgDoQuestAction::SkipListed(NewRpgInfo::DoQuest& data, WorldObject const* target) const
+{
+    std::string_view const cause = UnreachedSpawns::CauseOf(target);
+    if (cause.empty())
+        return false;
+    float const offSpawn = UnreachedSpawns::YardsFromSpawn(target);
+    if (!::GoTo::ListedRefusal(cause, offSpawn))
+        return false;
+    uint32 const spawn = UnreachedSpawns::SpawnOf(target);
+    uint64 const key = (target->ToGameObject() ? uint64(1) << 32 : 0) | spawn;
+    if (std::find(data.listedSkipped.begin(), data.listedSkipped.end(), key) == data.listedSkipped.end())
+    {
+        data.listedSkipped.push_back(key);
+        // not the file's Trace: a skip is no step of the executor, so it chains no next one
+        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::QuestExec, "skip_unreached", cause, offSpawn,
+                           {{"spawn", static_cast<float>(spawn)}, {"entry", static_cast<float>(target->GetEntry())}},
+                           data.questId);
+    }
+    return true;
+}
+
 bool NewRpgDoQuestAction::OnOrder(NewRpgInfo::DoQuest const& data, WorldObject const* target,
                                   Planner::NodeTargets const* nodes) const
 {
@@ -746,6 +771,9 @@ bool NewRpgDoQuestAction::LookOrder(NewRpgInfo::DoQuest& data)
     Planner::QuestOrderRun const& run = *data.order;
     if (run.seeks.empty())
         return false;
+    // Planner PN45 (diagnosis): the look's grid searches and its pick, timed apart
+    std::optional<TestProbe::SectionTimer> scanCost;
+    scanCost.emplace(botAI, botAI->testConstraints, TestProbe::Section::Scan, "quest exec look scan");
     // One look per kind over the entries of every open need
     std::vector<uint32> creatureEntries;
     std::vector<uint32> objectEntries;
@@ -785,7 +813,7 @@ bool NewRpgDoQuestAction::LookOrder(NewRpgInfo::DoQuest& data)
                     passedOver = passedOver ? passedOver : creature;
                     continue;
                 }
-                if (Planner::QuestExec::Remembered(data.passed, creature->GetGUID()))
+                if (Planner::QuestExec::Remembered(data.passed, creature->GetGUID()) || SkipListed(data, creature))
                     continue;
                 add(creature->GetEntry(), false, creature->GetGUID().GetRawValue(), creature->GetSpawnId(),
                     creature->GetPositionX(), creature->GetPositionY());
@@ -802,9 +830,12 @@ bool NewRpgDoQuestAction::LookOrder(NewRpgInfo::DoQuest& data)
         bot->GetGameObjectListWithEntryInGrid(objects, objectEntries, range);
         for (GameObject* go : objects)
             if (go->isSpawned() && !Planner::QuestExec::Remembered(data.passed, go->GetGUID()) &&
-                !Planner::QuestExec::Remembered(data.sightLeft, go->GetGUID()))
+                !Planner::QuestExec::Remembered(data.sightLeft, go->GetGUID()) && !SkipListed(data, go))
                 add(go->GetEntry(), true, 0, go->GetSpawnId(), go->GetPositionX(), go->GetPositionY());
     }
+    scanCost.reset();
+    TestProbe::SectionTimer const pickCost(botAI, botAI->testConstraints, TestProbe::Section::Pick,
+                                           "quest exec look pick");
     Planner::QuestFieldExec::PickAsk const ask = OrderAsk(bot, data);
     std::shared_ptr<Planner::NodeTargets const> const nodes = Planner::Nodes();  // QS25a: once per look
     Planner::QuestFieldExec::NodeView const view = Planner::QuestFieldExec::ViewOf(nodes.get());
@@ -853,7 +884,7 @@ bool NewRpgDoQuestAction::PickNeed(NewRpgInfo::DoQuest& data, uint32 const need)
     return true;
 }
 
-bool NewRpgDoQuestAction::ValidTarget(NewRpgInfo::DoQuest const& data, Creature* creature,
+bool NewRpgDoQuestAction::ValidTarget(NewRpgInfo::DoQuest& data, Creature* creature,
                                       Planner::NodeTargets const* nodes) const
 {
     // Open (alive, not tapped by another: its kill would bring no credit, not friendly) and not passed over
@@ -863,6 +894,8 @@ bool NewRpgDoQuestAction::ValidTarget(NewRpgInfo::DoQuest const& data, Creature*
     if ((data.work == static_cast<uint8>(Planner::QuestExec::Work::Use) ||
          data.work == static_cast<uint8>(Planner::QuestExec::Work::Cast)) &&
         !bot->IsHostileTo(creature))
+        return false;
+    if (SkipListed(data, creature))
         return false;
     // questing WQ20: on an order a creature the order does not take (QuestFieldExec::OnOrder: before the arrival not
     // of its place and beyond the way's allowance) is left, though nearer than the one the look picked

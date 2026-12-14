@@ -276,6 +276,11 @@ void Listed(Counts& c)
     c.Check(!moved.listed && !moved.word, "listed: a creature moved off its spawn point is searched");
     GoTo::BeforeSearch const plain = GoTo::RefusedBeforeSearch({}, {}, atPoint);
     c.Check(!plain.listed && !plain.word, "listed: an unlisted spawn is searched");
+    // planner PN42: the quest picks ask the list's rule without the record, and leave what it refuses
+    c.Check(GoTo::ListedRefusal("island", atPoint) && GoTo::ListedRefusal("no_floor", edge),
+            "listed: a pick leaves a listed spawn within 5 yd of its spawn point");
+    c.Check(!GoTo::ListedRefusal("water", off) && !GoTo::ListedRefusal({}, atPoint),
+            "listed: a pick takes a listed spawn moved off its point, and an unlisted one");
 
     // the first refusal's place entry (NoteLocalFailure: a local piece's goal) refuses the next approach by the record
     FailedAttempts::Record record;

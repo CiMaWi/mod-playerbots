@@ -96,7 +96,7 @@ std::optional<FieldSpawn> FieldObject(ObjectGuid::LowType guid, GameObjectData c
 void PostNodeTargetsBuild(std::shared_ptr<std::vector<FieldSpawn>> spawns);
 // QS23, PlannerNodes.cpp: on a planner worker: the loaded node target rows joined to the gathered spawns; published
 // once the travel graph is ready too. Nothing without loaded rows; never throws
-void BuildNodeTargets(std::vector<FieldSpawn> const& spawns);
+void BuildNodeTargets(std::vector<FieldSpawn>& spawns);
 // Questing-3 QT3b, PlannerNodes.cpp: the nodes' zones, built and published once from the graph, the node targets and
 // the quest index by whichever of the two publishes comes last (each calls it after its own); null until then
 void PublishNodeZones();
