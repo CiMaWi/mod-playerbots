@@ -335,11 +335,13 @@ void CheckPublication()
     std::atomic<bool> done{false};
     std::atomic<int> torn{0};
     std::atomic<long> reads{0};
+    std::atomic<int> started{0};
     std::vector<std::thread> readers;
     for (int r = 0; r < READERS; ++r)
         readers.emplace_back(
             [&]
             {
+                bool counted = false;
                 while (!done)
                 {
                     std::shared_ptr<UpkeepIndex const> const held = book.Current();
@@ -347,8 +349,16 @@ void CheckPublication()
                     if (!mage || mage->spells.size() != 4 || held->version == 0)
                         ++torn;
                     ++reads;
+                    if (!counted)
+                    {
+                        counted = true;
+                        ++started;
+                    }
                 }
             });
+    // a reader scheduled late must not find the publishing already over
+    while (started < READERS)
+        std::this_thread::yield();
     for (int i = 0; i < PUBLISHES; ++i)
     {
         auto next = std::make_shared<UpkeepIndex>(UpkeepIndex::Build(Synthetic()));
