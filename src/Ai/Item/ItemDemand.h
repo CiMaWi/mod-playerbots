@@ -56,6 +56,10 @@ DemandVerdict DemandVerdictOf(PlayerbotAI* botAI, std::uint32_t entry);
 std::uint32_t DemandWorthEach(PlayerbotAI* botAI, std::uint32_t entry);
 // Whether demand answers for this bot: a persistent bot and a built index
 bool DemandAnswers(PlayerbotAI* botAI);
+// The units of the item the bags carry that are kept stock (planner PN49, WorldTravel::KeptUnits): every
+// hearthstone, food and water up to demand's keep, usable ammunition up to the stock rule's (Planner::StockFor); 0 for
+// every other item. One bag count, the cached demand answer, and for ammunition one bag walk
+std::uint32_t KeptUnitsOf(PlayerbotAI* botAI, std::uint32_t entry);
 }  // namespace ItemUse
 
 #endif

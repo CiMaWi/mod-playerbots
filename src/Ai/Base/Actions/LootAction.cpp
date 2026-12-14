@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <optional>
+#include <unordered_map>
 
 #include "BankRulesInput.h"
 #include "BroadcastHelper.h"
@@ -85,6 +86,8 @@ bool DestroyForLoot(PlayerbotAI* botAI, AiObjectContext* context, uint32 lootWor
     float const sellMultiplier = static_cast<float>(sRandomPlayerbotMgr.GetSellMultiplier(bot));
     std::vector<WorldTravel::SpaceCandidate> candidates;
     candidates.reserve(visitor.items.size());
+    // The kept stock (planner PN49): per item, the kept units not yet met by a stack in the bags' order
+    std::unordered_map<uint32, uint32> keptLeft;
     for (Item* item : visitor.items)
     {
         WorldTravel::SpaceCandidate candidate;
@@ -93,7 +96,12 @@ bool DestroyForLoot(PlayerbotAI* botAI, AiObjectContext* context, uint32 lootWor
         // one may go. Mana gems carry no conjured flag; their limit category (ItemLimitCategory.dbc 4) holds them all
         ItemTemplate const* proto = item->GetTemplate();
         bool const conjured = proto->IsConjuredConsumable() || proto->ItemLimitCategory == MANA_GEM_LIMIT_CATEGORY;
-        candidate.Protected = !WorldTravel::InGeneralSlot(bot, item) || PvpGearMgr::Instance().IsWornItem(bot, item) ||
+        auto [kept, first] = keptLeft.try_emplace(item->GetEntry(), 0);
+        if (first)
+            kept->second = ItemUse::KeptUnitsOf(botAI, item->GetEntry());
+        bool const inKeptStock = WorldTravel::TakeKeptStack(kept->second, item->GetCount());
+        candidate.Protected = inKeptStock || !WorldTravel::InGeneralSlot(bot, item) ||
+                              PvpGearMgr::Instance().IsWornItem(bot, item) ||
                               (conjured && bot->CanUseItem(proto) == EQUIP_ERR_OK);
         if (!candidate.Protected)
         {

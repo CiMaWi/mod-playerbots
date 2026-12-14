@@ -30,6 +30,7 @@
 #include "PlayerbotAIConfig.h"
 #include "ProfessionRules.h"
 #include "RecipeIndex.h"
+#include "StartingHistoryRules.h"
 #include "Timer.h"
 #include "WorldTravelConfig.h"
 
@@ -403,5 +404,34 @@ std::uint32_t DemandWorthEach(PlayerbotAI* botAI, std::uint32_t entry)
     if (!proto || proto->Class != ITEM_CLASS_CONSUMABLE || !DemandAnswers(botAI))
         return 0;
     return WorthEachOf(DemandOf(botAI, entry), entry);
+}
+
+std::uint32_t KeptUnitsOf(PlayerbotAI* botAI, std::uint32_t entry)
+{
+    ItemTemplate const* proto = sObjectMgr->GetItemTemplate(entry);
+    Player* bot = botAI ? botAI->GetBot() : nullptr;
+    if (!proto || !bot)
+        return 0;
+
+    WorldTravel::KeptStockFacts facts;
+    facts.Hearthstone = entry == StartingHistory::ITEM_HEARTHSTONE;
+    std::uint32_t stockKeep = 0;
+    if (proto->Class == ITEM_CLASS_PROJECTILE)
+    {
+        Planner::StockDecision const stock = Planner::StockFor(bot, botAI, proto);
+        facts.UsableAmmo = stock.decided;
+        stockKeep = stock.keep;
+    }
+    else if (proto->Class == ITEM_CLASS_CONSUMABLE && DemandAnswers(botAI))
+    {
+        for (DemandKeep const& keep : DemandOf(botAI, entry).keeps)
+            if (keep.entry == entry && (keep.slot == DemandSlot::Food || keep.slot == DemandSlot::Drink))
+            {
+                facts.Provision = true;
+                stockKeep = std::max(stockKeep, keep.keepUnits);
+            }
+    }
+
+    return WorldTravel::KeptUnits(facts, stockKeep, bot->GetItemCount(entry, false));
 }
 }  // namespace ItemUse
