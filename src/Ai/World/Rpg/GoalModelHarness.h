@@ -736,6 +736,21 @@ inline void Errands(std::vector<Check>& checks)
             money == FLUSH ? buys : !buys, Summary(bagRanked));
     }
 
+    // PN32: the offer keeps back what the stop keeps back (bagKept), not the model's reserve alone: a purse a copper
+    // short of price and kept offers no bag trip the stop would refuse (mutant: the reserve alone)
+    {
+        Snapshot buyer = Bot(10, FLUSH);
+        buyer.bagFree = 2;
+        Situation offer = Base();
+        offer.bagOffers = {{4496, 77, 1.0f, 400, 6, 0}};
+        offer.bagKept = FLUSH - 399;
+        Ranked const short_ = Rank(buyer, offer);
+        offer.bagKept = ReserveAt(10);
+        Ranked const paid = Rank(buyer, offer);
+        Add(checks, "bag: no offer a copper short of the price over what the stop keeps back",
+            !Has(short_, GoalKind::BuyBag) && Has(paid, GoalKind::BuyBag), Summary(short_) + " | " + Summary(paid));
+    }
+
     // The live Situation's inputs (WT63c, InterludeInputs.h): the nearest vendor, the nearest repairer behind it, and
     // the bags larger than the smallest one carried within the walk limit
     constexpr float RUN_YARDS_PER_SECOND = 7.0f;

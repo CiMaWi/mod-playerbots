@@ -726,8 +726,10 @@ struct Situation
     std::function<bool(std::uint32_t, float, float, std::uint32_t, std::uint32_t)> sickSafePlace;
     std::uint64_t reserveCopper{0};  // upkeep's reserve (NeedGoalBridge, WU16), unscaled: the model scales it by thrift
     std::uint64_t shortfallCopper{0};  // upkeep's shortfall against its reserve; 0 = none
-    std::string shortKind;             // the largest unpaid need's kind word (NeedShort's src)
-    std::string shortText;             // "12g 0s 0c short for journeyman riding", for the goal view
+    // PN32: what a stop's bag purchase keeps back (NeedGoalBridge, UpkeepNeeds::MarketKept), thrift already in it
+    std::uint64_t bagKept{0};
+    std::string shortKind;  // the largest unpaid need's kind word (NeedShort's src)
+    std::string shortText;  // "12g 0s 0c short for journeyman riding", for the goal view
     std::uint32_t bagBudgetPercent{BAG_BUDGET_PERCENT};
     // Class quests (upkeep WU20a, §3.11): the governed rule's inputs, from the map thread and the job
     bool governed{false};                                     // the bot keeps its possessions (GoalInterface.h)
@@ -2041,7 +2043,7 @@ private:
     }
 
     // A bag bought by WT2's rule: price within its worth to the bot (AH.5: the slots' time worth at its need factor, as
-    // the auction's bag line) and the budget after the reserve; the price is paid either way
+    // the auction's bag line) and the budget after what the stop keeps back (bagKept); the price is paid either way
     void AddBagOffers()
     {
         if (_situation.bagOffers.empty())
@@ -2063,8 +2065,7 @@ private:
             in.Price = offer.price;
             in.Worth = worth;
             in.Gold = _bot.money;
-            in.Reserve = _model.need.baseReserve;
-            in.ThriftPercent = static_cast<std::uint32_t>(Factor(W().thrift, THRIFT_RESERVE_SPAN) * PERCENT_F);
+            in.Reserve = _situation.bagKept;  // the stop's own amount, so no trip is offered that the stop refuses
             in.BudgetPercent = _situation.bagBudgetPercent;
             if (!WorldTravel::ShouldBuyBag(in))
             {
