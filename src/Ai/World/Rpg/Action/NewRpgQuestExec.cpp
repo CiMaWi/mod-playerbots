@@ -9,6 +9,7 @@
 #include <ctime>
 #include <list>
 #include <memory>
+#include <optional>
 #include <string_view>
 #include <utility>
 #include <variant>
@@ -66,6 +67,7 @@
 #include "StatsWeightCalculator.h"
 #include "Steering.h"
 #include "TestConstraints.h"
+#include "TestProbe.h"
 #include "Timer.h"
 #include "TravelMgr.h"
 #include "UnreachedSpawns.h"
@@ -769,6 +771,9 @@ bool NewRpgDoQuestAction::LookOrder(NewRpgInfo::DoQuest& data)
     Planner::QuestOrderRun const& run = *data.order;
     if (run.seeks.empty())
         return false;
+    // Planner PN45 (diagnosis): the look's grid searches and its pick, timed apart
+    std::optional<TestProbe::SectionTimer> scanCost;
+    scanCost.emplace(botAI, botAI->testConstraints, TestProbe::Section::Scan, "quest exec look scan");
     // One look per kind over the entries of every open need
     std::vector<uint32> creatureEntries;
     std::vector<uint32> objectEntries;
@@ -828,6 +833,9 @@ bool NewRpgDoQuestAction::LookOrder(NewRpgInfo::DoQuest& data)
                 !Planner::QuestExec::Remembered(data.sightLeft, go->GetGUID()) && !SkipListed(data, go))
                 add(go->GetEntry(), true, 0, go->GetSpawnId(), go->GetPositionX(), go->GetPositionY());
     }
+    scanCost.reset();
+    TestProbe::SectionTimer const pickCost(botAI, botAI->testConstraints, TestProbe::Section::Pick,
+                                           "quest exec look pick");
     Planner::QuestFieldExec::PickAsk const ask = OrderAsk(bot, data);
     std::shared_ptr<Planner::NodeTargets const> const nodes = Planner::Nodes();  // QS25a: once per look
     Planner::QuestFieldExec::NodeView const view = Planner::QuestFieldExec::ViewOf(nodes.get());
