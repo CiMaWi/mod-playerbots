@@ -10,6 +10,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <string>
 #include <string_view>
 
 #include "SteeringRanks.h"
@@ -153,6 +154,8 @@ void Clear(PlayerbotAI* botAI, Source source);
 SteeringRules::Report const* Read(PlayerbotAI const* botAI);
 // Whether any source has entries
 bool Active(PlayerbotAI const* botAI);
+// The words of the sources with entries, each once; empty when not Active (`watch why`)
+std::string Sources(PlayerbotAI const* botAI);
 // The creatures with the bot's attention at the watch's last step (AS16, AS.31; SteeringRules::HasAttention); nullptr
 // while the watch is not armed or a source has entries. A creature newly in it woke the AI (BotEvents::Steer)
 SteeringRules::AttentionList const* Attention(PlayerbotAI const* botAI);

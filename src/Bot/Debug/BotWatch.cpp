@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <deque>
 #include <memory>
 #include <mutex>
 #include <shared_mutex>
@@ -22,12 +23,14 @@
 #include "Bag.h"
 #include "BankMailState.h"
 #include "BotEvents.h"
+#include "BotTravel.h"
 #include "BridgeTexts.h"
 #include "CharacterCache.h"
 #include "Chat.h"
 #include "Config.h"
 #include "DBCStores.h"
 #include "EventTypes.h"
+#include "GoalInterface.h"
 #include "Item.h"
 #include "Mail.h"
 #include "MailMgr.h"
@@ -48,6 +51,7 @@
 #include "SharedDefines.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
+#include "Steering.h"
 #include "StringFormat.h"
 #include "TestPlayer.h"
 #include "Timer.h"
@@ -124,6 +128,17 @@ bool AutoOn() { return sConfigMgr->GetOption<bool>("Playerbots.Watch.OnLogin", f
 
 std::mutex thoughtLock;
 std::vector<Thought> thoughts;
+// The last decision rows per watched bot, newest last (`watch why`, AT2b); under thoughtLock
+constexpr size_t PAST_ROWS = 5;
+struct Past
+{
+    WorldLogFormat::DecisionKind kind;
+    std::string choice;
+    std::string reason;
+    float value;
+    uint32 atMs;
+};
+std::unordered_map<uint32, std::deque<Past>> recent;
 // The last sentence said per watched bot; world thread only
 WatchWords::Repeats repeats;
 
@@ -1169,12 +1184,146 @@ ObjectGuid AutoBotOf(Player* watcher)
                                 !fresh && !next ? "the bot you watched is gone; " : "", Describe(bot, candidates)));
     return guid;
 }
+void Remember(WorldLogFormat::DecisionRow const& row)
+{
+    Past past{row.kind, std::string(row.choice), std::string(row.reason), row.value, getMSTime()};
+    std::lock_guard<std::mutex> guard(thoughtLock);
+    std::deque<Past>& rows = recent[static_cast<uint32>(row.bot)];
+    rows.push_back(std::move(past));
+    if (rows.size() > PAST_ROWS)
+        rows.pop_front();
+}
+
+char const* LegWord(TravelRoute::LegType type)
+{
+    switch (type)
+    {
+        case TravelRoute::LegType::Walk:
+            return "walk";
+        case TravelRoute::LegType::Portal:
+            return "portal";
+        case TravelRoute::LegType::Flight:
+            return "flight";
+        case TravelRoute::LegType::Transport:
+            return "transport";
+        case TravelRoute::LegType::Hearth:
+            return "hearth";
+        case TravelRoute::LegType::Fly:
+            return "fly";
+        case TravelRoute::LegType::StaticPortal:
+            return "static_portal";
+        case TravelRoute::LegType::Teleport:
+            return "teleport";
+    }
+    return "other";
+}
+
+// `watch why`: the watched bot's goal, status, order, trip, steering and last decisions, a line each; world thread
+void TellWhy(ChatHandler* handler, Player* bot, PlayerbotAI* botAI)
+{
+    handler->PSendSysMessage("WATCH: why {}", bot->GetName());
+
+    Planner::GoalApply::BotGoals const* const goals = botAI->planner.goals.get();
+    if (goals && goals->slot.Query().Is())
+    {
+        Planner::GoalApply::Active const& goal = goals->slot.Query();
+        handler->PSendSysMessage("WATCH: goal: {} {} ({}), from the {}", Planner::Goals::KindWord(goal.kind),
+                                 goal.target, goal.reason, Planner::GoalApply::SourceWord(goal.source));
+    }
+    else
+        handler->PSendSysMessage("WATCH: goal: none");
+
+    handler->PSendSysMessage("WATCH: status: {}",
+                             WorldLog::NewRpgStatusWord(static_cast<int32>(botAI->rpgInfo.GetStatus())));
+
+    NewRpgInfo::DoQuest const* const doing = std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data);
+    Planner::QuestOrderRun const* const run = doing && doing->order ? &*doing->order : nullptr;
+    // The quest the executor picked last; before its first pick the order's first expected one
+    uint32 questId = doing ? doing->questId : 0;
+    if (!questId && run && !run->order.expected.empty())
+        questId = run->order.expected.front().quest;
+    Quest const* const quest = questId ? sObjectMgr->GetQuestTemplate(questId) : nullptr;
+    if (run || questId)
+        handler->PSendSysMessage("WATCH: order: {}, quest {} {}",
+                                 run ? Planner::QuestOrderWordName(run->order.word) : "none", questId,
+                                 quest ? quest->GetTitle() : "(none)");
+    else
+        handler->PSendSysMessage("WATCH: order: none");
+
+    if (HeldTrip const* const trip = botAI->GetTravel().Trip())
+    {
+        TravelRoute::Leg const* const leg = trip->CurrentLeg();
+        std::string const where =
+            leg ? Acore::StringFormat("leg {}/{} {}", trip->trip.legIdx + 1, trip->trip.legs.size(), LegWord(leg->type))
+                : std::string("no leg yet");
+        handler->PSendSysMessage("WATCH: trip: to map {} {:.0f} {:.0f}, {}", trip->dest.GetMapId(),
+                                 trip->dest.GetPositionX(), trip->dest.GetPositionY(), where);
+    }
+    else
+        handler->PSendSysMessage("WATCH: trip: none");
+
+    std::string const sources = Steering::Sources(botAI);
+    handler->PSendSysMessage("WATCH: steering: {}", sources.empty() ? "off" : sources);
+
+    std::vector<Past> past;
+    {
+        std::lock_guard<std::mutex> guard(thoughtLock);
+        auto const rows = recent.find(bot->GetGUID().GetCounter());
+        if (rows != recent.end())
+            past.assign(rows->second.rbegin(), rows->second.rend());
+    }
+    if (past.empty())
+        handler->PSendSysMessage("WATCH: decisions: none yet");
+    for (size_t i = 0; i < past.size(); ++i)
+        handler->PSendSysMessage("WATCH: decision {}: {} s ago, {} {}, reason {}, value {:.1f}", i + 1,
+                                 GetMSTimeDiffToNow(past[i].atMs) / IN_MILLISECONDS,
+                                 WorldLogFormat::DecisionKindWord(past[i].kind), past[i].choice,
+                                 past[i].reason.empty() ? "-" : past[i].reason, past[i].value);
+}
+
+// `watch why [<bot>]`: without a name the named watch's bot, else the one the calling player watches
+void Why(ChatHandler* handler, std::string who)
+{
+    Player* bot = nullptr;
+    bool const named = namedOn.load(std::memory_order_relaxed);
+    if (!who.empty())
+    {
+        bot = normalizePlayerName(who) ? ObjectAccessor::FindPlayerByName(who) : nullptr;
+        if (!bot)
+        {
+            handler->PSendSysMessage("WATCH: why: no online bot named {}", who);
+            return;
+        }
+    }
+    else if (named)
+        bot = ObjectAccessor::FindConnectedPlayer(watchedGuid);
+    else if (WorldSession* const session = handler->GetSession())
+    {
+        std::lock_guard<std::mutex> guard(autoLock);
+        auto const held = autoBots.find(session->GetPlayer()->GetGUID().GetCounter());
+        if (held != autoBots.end())
+            bot = ObjectAccessor::FindConnectedPlayer(held->second);
+    }
+
+    if (!bot)
+        handler->PSendSysMessage("WATCH: why: no watched bot is online");
+    else if (!Holds(watchedKeys, bot->GetGUID().GetCounter()) && !(named && bot->GetGUID() == watchedGuid))
+        handler->PSendSysMessage("WATCH: why: {} is not watched", bot->GetName());
+    else if (PlayerbotAI* const botAI = GET_PLAYERBOT_AI(bot))
+        TellWhy(handler, bot, botAI);
+    else
+        handler->PSendSysMessage("WATCH: why: {} is no bot", bot->GetName());
+}
 }  // namespace
 
 void BotWatch::NoteDecision(WorldLogFormat::DecisionRow const& row)
 {
     if (!anyWatch.load(std::memory_order_relaxed) || !Holds(watchedKeys, static_cast<uint32>(row.bot)) ||
-        !WatchWords::Listens(row.kind))
+        row.kind == WorldLogFormat::DecisionKind::CombatAction)
+        return;
+
+    Remember(row);
+    if (!WatchWords::Listens(row.kind))
         return;
 
     Thought thought{static_cast<uint32>(row.bot), {}};
@@ -1262,6 +1411,8 @@ void BotWatch::Update(uint32 diff)
         mirrored.clear();
         repeats.Keep({});
         walkWaits.clear();
+        std::lock_guard<std::mutex> thoughtGuard(thoughtLock);
+        recent.clear();
         return;
     }
 
@@ -1315,6 +1466,11 @@ void BotWatch::Update(uint32 diff)
         it = std::find(bots.begin(), bots.end(), it->first) == bots.end() ? progress.erase(it) : std::next(it);
 
     repeats.Keep(bots);
+    {
+        std::lock_guard<std::mutex> guard(thoughtLock);
+        std::erase_if(recent, [&bots](auto const& entry)
+                      { return std::find(bots.begin(), bots.end(), entry.first) == bots.end(); });
+    }
     for (auto it = walkWaits.begin(); it != walkWaits.end();)
         it = std::find(bots.begin(), bots.end(), it->first) == bots.end() ? walkWaits.erase(it) : std::next(it);
 
@@ -1410,6 +1566,12 @@ bool BotWatch::HandleCommand(ChatHandler* handler, char const* args)
             handler->PSendSysMessage(
                 "WATCH: fresh: {} is a new race {} class {} character, level {}, {} copper, {} mails deleted", who,
                 bot->getRace(), bot->getClass(), bot->GetLevel(), bot->GetMoney(), mails);
+        return true;
+    }
+
+    if (name == "why")
+    {
+        Why(handler, second.substr(0, second.find(' ')));
         return true;
     }
 

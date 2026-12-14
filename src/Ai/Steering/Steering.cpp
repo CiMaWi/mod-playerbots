@@ -252,16 +252,14 @@ char const* EndWord(EndWhy why)
     return "other";
 }
 
-// `begin <sources>`: each source with entries once, in the list's order; id the entries
-void BeginRow(Player* bot, Store const& store)
+// Each source with entries once, in the list's order, a space before each
+std::string SourceWords(SteeringRules::List const& list)
 {
-    if (!EventLog::Wanted(EventLog::EventType::Steer))
-        return;
-    std::string text = "begin";
+    std::string text;
     std::uint32_t seen = 0;
-    for (std::size_t i = 0; i < store.list.count; ++i)
+    for (std::size_t i = 0; i < list.count; ++i)
     {
-        std::uint8_t const source = store.list.entries[i].source;
+        std::uint8_t const source = list.entries[i].source;
         std::uint32_t const bit = source < 32 ? 1u << source : 0x80000000u;
         if (seen & bit)
             continue;
@@ -269,6 +267,15 @@ void BeginRow(Player* bot, Store const& store)
         text += ' ';
         text += SourceWord(source);
     }
+    return text;
+}
+
+// `begin <sources>`: the sources with entries; id the entries
+void BeginRow(Player* bot, Store const& store)
+{
+    if (!EventLog::Wanted(EventLog::EventType::Steer))
+        return;
+    std::string const text = "begin" + SourceWords(store.list);
     EventLog::Emit(bot, EventLog::EventType::Steer, text.c_str(), static_cast<std::uint32_t>(store.list.count), 0);
 }
 
@@ -1786,6 +1793,11 @@ SteeringRules::Report const* Read(PlayerbotAI const* botAI)
 }
 
 bool Active(PlayerbotAI const* botAI) { return botAI->steering && SteeringRules::Active(botAI->steering->list); }
+
+std::string Sources(PlayerbotAI const* botAI)
+{
+    return Active(botAI) ? SourceWords(botAI->steering->list).substr(1) : std::string();
+}
 
 bool Walks(PlayerbotAI const* botAI)
 {

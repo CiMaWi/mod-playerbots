@@ -43,7 +43,8 @@ void NoteDecision(WorldLogFormat::DecisionRow const& row);
 void NoteEvent(Player const* bot, EventLog::EventType type, std::string_view source, uint32 id);
 // Any thread: a fight the bot did not choose opened on it (it has no decision row)
 void NoteAttacked(Player const* bot, Unit const* attacker);
-// "playerbots watch <bot>|off", without a word the state
+// "playerbots watch <bot>|off", without a word the state; "why [<bot>]": a watched bot's goal, status, order,
+// trip, steering and last five decisions (AT2b)
 bool HandleCommand(ChatHandler* handler, char const* args);
 // "playerbots watch next [<watcher>]": the login watch's next bot of the player's race and class (a watcher named by
 // the console or a game master)
