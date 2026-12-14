@@ -20,6 +20,7 @@
 #include "Map.h"
 #include "ObjectAccessor.h"
 #include "Player.h"
+#include "Playerbots.h"
 #include "PlayerbotsDatabase.h"
 #include "RandomPlayerbotMgr.h"
 #include "ThreadCheck.h"
@@ -342,7 +343,10 @@ RunFacts DungeonRunMgr::RunFactsOf(uint32 asker, uint32 now)
     Book::Run const* run = _book.Find(asker);
     held.reason = run ? FirstUnsettled(facts, run->map, run->instance) : Unsettled::None;
     if (!combat)
+    {
         held.fightSince = 0;
+        held.fightEntry = 0;
+    }
     else
     {
         if (!held.fightSince)
@@ -369,7 +373,10 @@ RestoreFacts DungeonRunMgr::RestoreFactsOf(uint32 asker, Record const& record) c
         member.guid = guid;
         if (Player* player = ObjectAccessor::FindConnectedPlayer(PlayerGuid(guid)))
         {
-            member.online = player->IsInWorld() && !player->IsBeingTeleported();
+            // Online once its bot AI is attached too: the core adds a logging-in bot to the world before playerbots
+            // gives it its AI, and the driver's resume and walk out need that AI (a start refused "holds a player or
+            // an offline member" ended three runs `version` when 115 members logged in at once; dungeons WD9e)
+            member.online = player->IsInWorld() && !player->IsBeingTeleported() && GET_PLAYERBOT_AI(player);
             member.alive = player->IsAlive();
             member.map = player->GetMapId();
             member.instance = player->GetInstanceId();
