@@ -1820,8 +1820,10 @@ std::uint64_t KindPlaced(TradeItems const& trade, Result const& result, std::siz
     return total;
 }
 
-// An item of the kind had a standing price (by offers) at some hour's end and a path line for it reached the
-// auctioneer (bought, refused or skipped for any reason)
+// An item of the kind had a standing price (by offers) at some hour's end and a path line for it met an offer under its
+// ceiling at the auctioneer (bought, refused, or skipped for a reason other than no offer or an offer over the ceiling:
+// since WPC15 a line of a material the path gets otherwise asks at its own cost, and a market dearer than that is no
+// fault)
 bool KindStandingAsked(TradeItems const& trade, Result const& result, std::size_t kind)
 {
     for (auto const& [item, tally] : result.items)
@@ -1830,7 +1832,9 @@ bool KindStandingAsked(TradeItems const& trade, Result const& result, std::size_
             continue;
         std::uint64_t asked = 0;
         for (std::size_t band = 0; band < WorldTravel::LEVEL_BAND_COUNT; ++band)
-            asked += tally.pathPlaced[band] + tally.pathRefused[band] + Sum(tally.pathSkips[band]);
+            asked += tally.pathPlaced[band] + tally.pathRefused[band] + Sum(tally.pathSkips[band]) -
+                     tally.pathSkips[band][MarketSim::Slot(AuctionWords::Reason::NoOffer)] -
+                     tally.pathSkips[band][MarketSim::Slot(AuctionWords::Reason::OverCeiling)];
         bool const stood = std::any_of(result.hours.begin(), result.hours.end(),
                                        [item](MarketSim::HourTally const& hour)
                                        {
@@ -2176,10 +2180,14 @@ Built ColdStartPreset(std::string const& repo, std::uint32_t seed)
         std::uint64_t lockedSales = 0;
         for (std::size_t kind = 0; kind < TRADE_KIND_COUNT; ++kind)
             lockedSales += KindSales(*trade, locked, kind, 0, WorldTravel::LEVEL_BAND_COUNT - 1);
-        Check(!beforePaths->linesSeen && !PathPlaced(locked) && !lockedSales,
-              "cold start before: no path line, path buy or trade sale (" + std::to_string(beforePaths->linesSeen) +
-                  " lines, " + std::to_string(PathPlaced(locked)) + " buys, " + std::to_string(lockedSales) +
-                  " sales)");
+        // Before (WPC15): without a standing price no material is the auction's, but a stretch's lacking units still
+        // have lines at what getting them otherwise costs, so the cold market moves on the lots under those costs; the
+        // standing price (AH8) adds the paths that take the auction as their source: more buys after
+        Check(beforePaths->linesSeen && PathPlaced(locked) && lockedSales && PathPlaced(result) > PathPlaced(locked),
+              "cold start before: own-cost path lines buy the lots under their costs, fewer than after (" +
+                  std::to_string(beforePaths->linesSeen) + " lines, " + std::to_string(PathPlaced(locked)) +
+                  " buys, " + std::to_string(lockedSales) + " sales; after " + std::to_string(PathPlaced(result)) +
+                  " buys)");
         // After (AH.18): the rule guarantees path buys where an item stands priced and a path asks the auction for
         // it; each kind's sales to the bands 1 to 3 are printed, not required (they depend on the reference values
         // and the paths' own sources, which the fixture assumes)

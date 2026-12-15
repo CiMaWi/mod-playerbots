@@ -702,6 +702,21 @@ void CheckDropSources()
               cloth->via == DROP_ZONE,
           "WR20a: the tailor's path takes its cloth from the drop row's zone: " + Describe(tailorPath) + " | " +
               MaterialsOf(tailorPath));
+    // WPC15: the looted cloth is a lack the path records (its buy line's units) at its own cost, the kills' minutes at
+    // what the bot's minute is worth (a drop pays no copper): the line's ceiling (AuctionBuyList.h PathLines). Control:
+    // a bot whose minute is worth twice as much counts the cloth at about twice the copper, so the cost is the time
+    PathBot dear = tailor;
+    dear.rates.minuteValue = tailor.rates.minuteValue * 2.0f;
+    Path const dearPath = Weigh(dear, WorldOf(dropped, tailoring));
+    Material const* dearCloth = MaterialOf(dearPath, LINEN);
+    std::cout << "  WPC15: looted linen wanted " << (cloth ? cloth->wanted : 0u) << " of " << (cloth ? cloth->used : 0u)
+              << " at " << (cloth ? cloth->copperEach : 0u)
+              << " c; at a minute worth twice: " << (dearCloth ? dearCloth->copperEach : 0u) << " c\n";
+    Check(cloth && cloth->wanted > 0 && cloth->wanted <= cloth->used && cloth->copperEach > 0,
+          "WPC15: the looted cloth is a lack of the path, at its kills' minutes as its unit cost");
+    Check(cloth && dearCloth && dearCloth->source == cloth->source &&
+              dearCloth->copperEach + 1 >= 2 * cloth->copperEach && dearCloth->copperEach <= 2 * cloth->copperEach + 1,
+          "control: a minute worth twice counts the looted cloth at twice the copper (the cost is the time, caught)");
     PathBot horde = tailor;
     horde.side = Materials::SideBit(1);
     RecipeIndex friendly = tailoring.Index();

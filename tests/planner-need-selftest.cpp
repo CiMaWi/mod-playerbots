@@ -1046,13 +1046,17 @@ void MarketPaths(UpkeepIndex const& index, Recipes::RecipeIndex const& recipes)
     std::size_t controlDiffer = 0;
     std::size_t unsoldDiffer = 0;
     std::size_t changed = 0;
-    // The path's buy lines (WA7b): exactly the wanted materials the auction sells cheapest with another way, each at
-    // the other way's cost, not below the auction's; none without a market
+    // The path's buy lines (WA7b, WPC15): exactly the wanted materials, each at most what getting it otherwise costs
+    // (the other way's cost where the auction sells it cheapest, not below the auction's; the planned source's own cost
+    // for any other); without a market none is the auction's
     std::uint8_t const auctionKind = static_cast<std::uint8_t>(Materials::Kind::Auction);
     std::size_t plainLines = 0;
     std::size_t marketLines = 0;
     std::size_t lineViolations = 0;
     std::size_t controlCaught = 0;
+    std::size_t auctionLines = 0;
+    std::size_t plainAuctionLines = 0;
+    std::size_t marketAuctionLines = 0;
     std::size_t plainSales = 0;  // crafts for sale (WA7b): none without a market
     std::size_t marketSales = 0;
     auto const linesOf = [&](SkillPath::Path const& path)
@@ -1067,7 +1071,7 @@ void MarketPaths(UpkeepIndex const& index, Recipes::RecipeIndex const& recipes)
         for (SkillPath::Material const& material : path.materials)
         {
             lineViolations += material.source != auctionKind && material.otherCopperEach != 0;
-            if (!material.wanted || material.source != auctionKind)
+            if (!material.wanted || !material.copperEach)
                 continue;
             ++expected;
             auto const line = std::find_if(lines.begin(), lines.end(), [&material](AuctionRules::BuyLine const& l)
@@ -1077,6 +1081,9 @@ void MarketPaths(UpkeepIndex const& index, Recipes::RecipeIndex const& recipes)
             lineViolations += line == lines.end() || line->units != material.wanted ||
                               AuctionRules::CeilingOf(*line) != ceiling ||
                               (material.otherCopperEach && material.otherCopperEach < material.copperEach);
+            if (material.source != auctionKind)
+                continue;
+            ++auctionLines;
             // control: a ceiling at the auction's own cost is never above that cost
             controlCaught +=
                 AuctionRules::CeilingOf(AuctionRules::PathLine(material.item, material.wanted, material.copperEach, 0,
@@ -1097,7 +1104,9 @@ void MarketPaths(UpkeepIndex const& index, Recipes::RecipeIndex const& recipes)
             ++compared;
             differ += same ? 0 : 1;
             unsoldDiffer += serial == Serial(PathOf(bot, index, sample, recipes, true, unsold)) ? 0 : 1;
+            std::size_t const auctionBefore = auctionLines;
             plainLines += linesOf(plain.path);
+            plainAuctionLines += auctionLines - auctionBefore;
             plainSales += SaleCrafts(plain.path);
             std::string const control =
                 Serial(PathOf(bot, index, sample, recipes, true, unsold, SkillPath::Fault::AnyMarket));
@@ -1108,8 +1117,10 @@ void MarketPaths(UpkeepIndex const& index, Recipes::RecipeIndex const& recipes)
             SkillPathBridge::Computed const all = PathOf(bot, index, sample, recipes, true, everything);
             changed += Serial(sold) != serial || Serial(all) != serial ? 1 : 0;
             SkillPathBridge::Computed const bargain = PathOf(bot, index, sample, recipes, true, cheap);
+            std::size_t const auctionMarket = auctionLines;
             std::size_t const bargainLines = linesOf(bargain.path);
             marketLines += linesOf(sold.path) + linesOf(all.path) + bargainLines;
+            marketAuctionLines += auctionLines - auctionMarket;
             marketSales += SaleCrafts(sold.path) + SaleCrafts(all.path) + SaleCrafts(bargain.path);
             std::cout << "  " << sample.name << ", " << Money(money) << "\n"
                       << "    no market:                  " << PathWords(plain.path) << "\n"
@@ -1127,12 +1138,13 @@ void MarketPaths(UpkeepIndex const& index, Recipes::RecipeIndex const& recipes)
               << " printed bots change with a market\n";
     Check(compared > 0 && differ == 0, "an empty market gives every sample the vendor-only path and needs");
     Check(controlDiffer > 0, "control any_market: a market without prices changes a decision");
-    std::cout << "  path buy lines (WA7b): " << plainLines << " without a market, " << marketLines
-              << " with one; violations " << lineViolations << "; control auction-cost ceilings: " << controlCaught
-              << '\n';
-    Check(plainLines == 0 && marketLines > 0 && lineViolations == 0,
-          "a path line exactly where the auction sells a wanted material cheapest, at the other way's cost");
-    Check(controlCaught == marketLines, "control: a ceiling at the auction's own cost bounds nothing (caught)");
+    std::cout << "  path buy lines (WA7b, WPC15): " << plainLines << " without a market (" << plainAuctionLines
+              << " the auction's), " << marketLines << " with one (" << marketAuctionLines << " the auction's); "
+              << "violations " << lineViolations << "; control auction-cost ceilings: " << controlCaught << '\n';
+    Check(plainLines > 0 && plainAuctionLines == 0 && marketAuctionLines > 0 && lineViolations == 0,
+          "a path line for each wanted material, at most what getting it otherwise costs; the auction's only with a "
+          "market");
+    Check(controlCaught == auctionLines, "control: a ceiling at the auction's own cost bounds nothing (caught)");
     std::cout << "  crafts for sale (WA7b): " << plainSales << " without a market, " << marketSales
               << " in the printed bots' markets\n";
     Check(plainSales == 0, "no craft for sale without a market");

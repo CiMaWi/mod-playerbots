@@ -2133,9 +2133,9 @@ void CheckBuyListHand()
           "AH.5: an unknown need pays at the reserve's share; a flush bot (share 1/8) eight times the bag's worth, at "
           "most a stocking vendor's price; a bot at a quarter of its reserve's weight (share 4) a quarter");
 
-    // The skill path's lines (WA7b, AH8): only a material the auction sells cheapest, for its wanted units, its ceiling
-    // the cheapest other way's cost, or what the path counted at the auction where that is the only source; none for
-    // a material another source sells cheapest or none wanted
+    // The skill path's lines (WA7b, AH8, WPC15): every wanted material, for its wanted units, its ceiling the cheapest
+    // other way's cost where the auction sells it cheapest, what the path counted at the auction where that is the
+    // only source, and the planned source's own cost for any other; none for a material none wanted
     struct PathMaterialRow
     {
         std::uint32_t item;
@@ -2157,12 +2157,12 @@ void CheckBuyListHand()
         BuyList(PathLines(materials, AUCTION_KIND, atReserve, [](std::uint32_t) { return 0u; }, payoutOf, noVendor));
     for (BuyLine const& line : pathLines)
         std::cout << "  path line " << line.item << " x" << line.units << " ceiling " << CeilingOf(line) << '\n';
-    Check(pathLines.size() == 2 && pathLines[0].item == 820 && pathLines[0].units == 5 &&
+    Check(pathLines.size() == 3 && pathLines[0].item == 820 && pathLines[0].units == 5 &&
               pathLines[0].owner == LineOwner::Path && CeilingOf(pathLines[0]) == 90 &&
-              pathLines[0].excessUnitWorth == 4 && pathLines[1].item == 823 && pathLines[1].units == 2 &&
-              CeilingOf(pathLines[1]) == 70,
-          "a path line only for a wanted material the auction sells cheapest, at most its other way's cost, or what "
-          "the path counted where the auction is the only source");
+              pathLines[0].excessUnitWorth == 4 && pathLines[1].item == 821 && CeilingOf(pathLines[1]) == 40 &&
+              pathLines[2].item == 823 && pathLines[2].units == 2 && CeilingOf(pathLines[2]) == 70,
+          "a path line for each wanted material: at most its other way's cost where the auction sells it cheapest, "
+          "its own source's cost where another does, what the path counted where the auction is the only source");
     // AH8: an auction-only material's ceiling is the price the path counted, at any need factor. The path counts a
     // unit at its typical price x factor, shown as copper at the exchange (SkillPathRules.h CopperOf: rounded up); the
     // line takes that over the bot's factor. Controls: the rule before AH8 (no worth without another source) drops
@@ -2352,6 +2352,150 @@ void CheckBuyListHand()
     Check(no.kind == BuyKind::Skip && no.reason == AuctionWords::Reason::Budget && yes.kind == BuyKind::Buyout &&
               yes.price == 600,
           "the leader's buyout needs its whole 600 above the reserve, not the 400 the core takes");
+}
+
+// WPC15 (WPC.27): a stretch's lacking units get a path line whatever their planned source, its ceiling what getting
+// them otherwise costs this bot, its time included (the planned source's own cost), at most a stocking vendor's price,
+// over the bot's share. A tailor that loots its linen at 40 c a unit (the kills' minutes) and lacks 12 buys a lot under
+// 40 and none above; the units never exceed the lack; the visit pays only from the gold above what the bot keeps.
+// Controls per invariant: the rule before WPC15 (auction-sourced lines only), a rule that reads no bags, a purse not
+// read
+void CheckPathLinesAnySource()
+{
+    struct Row
+    {
+        std::uint32_t item;
+        std::uint32_t used;
+        std::uint32_t wanted;
+        std::uint8_t source;
+        std::uint32_t otherCopperEach;
+        std::uint32_t copperEach;
+    };
+    // Materials::Kind
+    constexpr std::uint8_t BOUGHT = 1;
+    constexpr std::uint8_t GATHERED = 2;
+    constexpr std::uint8_t DROPPED = 6;
+    constexpr std::uint8_t AUCTION = 7;
+    constexpr std::uint32_t LINEN = 2589;
+    CopperWeight const atReserve{0.5f, 0.5f};
+    auto const nothingHeld = [](std::uint32_t) { return 0u; };
+    auto const payoutOf = [](std::uint32_t) { return 1u; };
+    auto const noVendor = [](std::uint32_t) { return 0u; };
+    auto const linesOf = [&](std::vector<Row> const& rows, CopperWeight weight, auto const& held, auto const& vendor)
+    { return BuyList(PathLines(rows, AUCTION, weight, held, payoutOf, vendor)); };
+    auto const ceilingOf = [](std::vector<BuyLine> const& lines)
+    { return lines.empty() ? std::uint64_t{0} : CeilingOf(lines[0]); };
+
+    // (i) the looter's line, a gatherer's, none held in full or blocked; control: the rule before WPC15
+    std::vector<Row> const looter = {{LINEN, 12, 12, DROPPED, 0, 40}};
+    std::vector<BuyLine> const lines = linesOf(looter, atReserve, nothingHeld, noVendor);
+    std::cout << "  looted linen (40 c a unit in kill minutes), lacking 12: " << lines.size() << " line, x"
+              << (lines.empty() ? 0u : lines[0].units) << " ceiling " << ceilingOf(lines) << " c\n";
+    Check(lines.size() == 1 && lines[0].item == LINEN && lines[0].units == 12 && lines[0].owner == LineOwner::Path &&
+              ceilingOf(lines) == 40,
+          "WPC15: a looted material the stretch lacks gets a path line at its own cost, for the units it lacks");
+    Check(ceilingOf(linesOf({{LINEN, 12, 12, GATHERED, 0, 40}}, atReserve, nothingHeld, noVendor)) == 40,
+          "WPC15: a gathered material too");
+    Check(linesOf(
+              looter, atReserve, [](std::uint32_t) { return 12u; }, noVendor)
+                  .empty() &&
+              linesOf({{LINEN, 12, 12, 0, 0, 0}}, atReserve, nothingHeld, noVendor).empty(),
+          "WPC15: none for a material held in full, none for a blocked one");
+    std::vector<Row> auctionSourced;
+    for (Row const& row : looter)
+        if (row.source == AUCTION)
+            auctionSourced.push_back(row);
+    Check(linesOf(auctionSourced, atReserve, nothingHeld, noVendor).empty(),
+          "control: the rule before WPC15 (a line only where the auction sells cheapest) gives the looter none "
+          "(caught)");
+
+    // (ii) an offer under the bot's own cost is bought, one above is not; a poorer bot's minute is worth less copper,
+    // a richer one's more (the income rule's share); the visit pays from the gold above what the bot keeps
+    auto const choose = [&](std::uint32_t lotBuyout, std::vector<BuyLine> const& at, std::uint64_t spendable)
+    {
+        std::vector<AuctionFacts> lots(1);
+        lots[0].id = 31;
+        lots[0].item = LINEN;
+        lots[0].count = 12;
+        lots[0].startBid = lotBuyout;
+        lots[0].buyout = lotBuyout;
+        lots[0].endTime = MARKET_NOW + 3600;
+        lots[0].houseId = BUYER_HOUSE;
+        AuctionIndex::Snapshot const snapshot = Publish(lots);
+        AuctionIndex::ItemEntry const* entry = snapshot.Find(LINEN);
+        BuyInput buyer;
+        buyer.spendable = spendable;
+        buyer.now = MARKET_NOW;
+        buyer.ownGuid = BUYER_GUID;
+        return entry && !at.empty() ? ChooseLine(entry->offers, at[0], BUYER_HOUSE, {}, buyer) : BuyChoice{};
+    };
+    std::vector<BuyLine> const poorer = linesOf(looter, {0.5f, 1.0f}, nothingHeld, noVendor);
+    std::vector<BuyLine> const richer = linesOf(looter, {1.0f, 0.5f}, nothingHeld, noVendor);
+    BuyChoice const under = choose(12 * 30, lines, 100000);
+    BuyChoice const above = choose(12 * 50, lines, 100000);
+    BuyChoice const poorUnder = choose(12 * 30, poorer, 100000);
+    BuyChoice const short5 = choose(12 * 30, lines, 300);
+    std::cout << "  a lot of 12 at 30 c: " << (under.kind == BuyKind::Buyout ? "bought" : "skipped")
+              << "; at 50 c: " << (above.kind == BuyKind::Buyout ? "bought" : "skipped")
+              << "; ceilings at share 2 and 1/2: " << ceilingOf(poorer) << " and " << ceilingOf(richer)
+              << " c; 300 c above the kept gold: " << (short5.kind == BuyKind::Buyout ? "bought" : "skipped") << '\n';
+    Check(under.kind == BuyKind::Buyout && under.price == 360,
+          "WPC15: a lot under the looter's own cost is bought out (under_ceiling)");
+    Check(above.kind == BuyKind::Skip && above.reason == Reason::OverCeiling,
+          "WPC15: a lot above the looter's own cost is not bought (over_ceiling)");
+    Check(ceilingOf(poorer) == 20 && ceilingOf(richer) == 80 && poorUnder.kind == BuyKind::Skip,
+          "WPC15: the own cost is paid at the bot's share (AH.19's income rule): a poorer bot pays at most 20 c, so "
+          "the 30 c lot is over its ceiling; a richer one up to 80 c");
+    Check(short5.kind == BuyKind::Skip && short5.reason == Reason::Budget,
+          "WPC15: with 300 c above the gold it keeps, the 360 c lot is not bought (budget)");
+    Check(choose(12 * 30, lines, 360).kind == BuyKind::Buyout,
+          "control: the same lot with its price above the kept gold is bought (the purse decided, caught)");
+
+    // (iii) the units never exceed the lack, at every source, use, want and holding; control: a rule that reads no
+    // bags asks for more than the bot lacks
+    std::size_t over = 0;
+    std::size_t controlOver = 0;
+    for (std::uint8_t const source : {BOUGHT, GATHERED, DROPPED, AUCTION})
+        for (std::uint32_t const used : {5u, 12u, 30u})
+            for (std::uint32_t wanted = 0; wanted <= used; ++wanted)
+                for (std::uint32_t held = 0; held <= used + 5; ++held)
+                {
+                    std::vector<Row> const row = {{LINEN, used, wanted, source, source == AUCTION ? 90u : 0u, 40}};
+                    std::uint32_t const lack = std::min(wanted, used > held ? used - held : 0u);
+                    std::vector<BuyLine> const now =
+                        linesOf(row, atReserve, [held](std::uint32_t) { return held; }, noVendor);
+                    std::vector<BuyLine> const unread = linesOf(row, atReserve, nothingHeld, noVendor);
+                    over += !now.empty() && now[0].units > lack;
+                    over += now.empty() != (lack == 0);
+                    controlOver += !unread.empty() && unread[0].units > lack;
+                }
+    Check(!over,
+          "WPC15: a path line's units are the lack, never more, at every source (" + std::to_string(over) + " wrong)");
+    Check(controlOver > 0, "control: a rule that reads no bags asks for more than the lack (" +
+                               std::to_string(controlOver) + " over, caught)");
+
+    // (iv) a vendor-stocked material keeps AH.19's cap at every share then and now; (v) an auction-only one keeps the
+    // price its path counted. Control: the vendor's cap left out pays a flush bot above the vendor
+    constexpr std::uint32_t VENDOR = 40;
+    std::size_t vendorOver = 0;
+    std::uint64_t flushControl = 0;
+    for (float const then : {0.125f, 1.0f, 4.0f})
+        for (float const now : {0.125f, 1.0f, 4.0f})
+        {
+            auto const counted = static_cast<std::uint32_t>(std::ceil(static_cast<double>(VENDOR) * then));
+            std::vector<Row> const thread = {{2320, 6, 6, BOUGHT, 0, counted}};
+            std::vector<BuyLine> const capped =
+                linesOf(thread, {1.0f, now}, nothingHeld, [](std::uint32_t) { return VENDOR; });
+            vendorOver += capped.empty() || ceilingOf(capped) > VENDOR;
+            if (then == 1.0f && now == 0.125f)
+                flushControl = ceilingOf(linesOf(thread, {1.0f, now}, nothingHeld, noVendor));
+        }
+    Check(!vendorOver, "WPC15: a vendor-stocked material's line is paid at most the vendor's price at every share (" +
+                           std::to_string(vendorOver) + " wrong)");
+    Check(flushControl == VENDOR * 8,
+          "control: without the vendor's price a bot at share 1/8 pays eight times it (caught)");
+    Check(ceilingOf(linesOf({{832, 4, 4, AUCTION, 0, 70}}, atReserve, nothingHeld, noVendor)) == 70,
+          "WPC15: an auction-only material keeps the price its path counted");
 }
 
 // A buying visit's world: the buy list, the house's lots of its items (some the bot's own, some it leads), lots of
@@ -2584,6 +2728,7 @@ void CheckNamedLine()
 void SearchBuying()
 {
     CheckBuyListHand();
+    CheckPathLinesAnySource();
     CheckNamedLine();
     WidthTally width;
     VisitTally rule;

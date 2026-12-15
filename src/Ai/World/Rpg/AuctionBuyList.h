@@ -98,13 +98,14 @@ inline std::uint32_t BagCeiling(std::uint32_t worthCopper, std::uint32_t vendorC
                                                               std::numeric_limits<std::uint32_t>::max()));
 }
 
-// A skill path's material (auction house WA7b and AH8, PLAN 3.1 R3): as every line, the lesser of worth and getting
-// over the bot's need factor, both counted by the path at the neutral exchange. Getting is what the cheapest other way
-// costs (otherCopperEach), and so is the worth: the path's saving bounds the price. Where the auction is the only
-// source (otherCopperEach 0) the worth is what the path counted for a unit there (copperEach): the bot pays up to the
-// price its chosen climb assumed, and a dearer lot is over its ceiling. A material a spawned vendor stocks is paid at
-// most the vendor's price (AH.19, as a bag: vendorCopperEach, 0 none), whatever the bot's factor was when the path
-// counted it
+// A skill path's material (auction house WA7b and AH8, profession coverage WPC15 and WPC.27, PLAN 3.1 R3): as every
+// line, the lesser of worth and getting over the bot's need factor, both counted by the path at the neutral exchange.
+// Getting is what getting the unit otherwise costs this bot, its time included (otherCopperEach: PathLines passes the
+// cheapest way but the auction, or the planned source's own cost), and so is the worth: without the unit the path pays
+// that way, so the path never loses more. Where the auction is the only source (otherCopperEach 0) the worth is what
+// the path counted for a unit there (copperEach): the bot pays up to the price its chosen climb assumed, and a dearer
+// lot is over its ceiling. A material a spawned vendor stocks is paid at most the vendor's price (AH.19, as a bag:
+// vendorCopperEach, 0 none), whatever the bot's factor was when the path counted it
 inline BuyLine PathLine(std::uint32_t item, std::uint32_t units, std::uint32_t copperEach,
                         std::uint32_t otherCopperEach, CopperWeight weight, std::uint32_t payoutCopperEach,
                         std::uint32_t vendorCopperEach)
@@ -120,13 +121,17 @@ inline BuyLine PathLine(std::uint32_t item, std::uint32_t units, std::uint32_t c
     return LineOf(LineOwner::Path, item, units, worth, getting, share, payoutCopperEach);
 }
 
-// The skill path's lines: each material whose cheapest source is the auction (source == auctionKind, the pricer's
-// Materials::Kind::Auction), for the units the bot lacks now: its want when the path was computed, at most what the
-// path uses beyond the units the bot holds at this moment (heldNow(item): bags and bank, as the path counts them). The
-// kept path is older than the bags, so a bot that gathered or was sent the material since buys no unit it already
-// holds, and one whose bags emptied never asks for more than the path's want. Recipes and ranks stay with the trainers
-// and vendors. weight: the bot's copper weight now; payout(item): one unit's vendor payout in copper; vendor(item): a
-// unit's price at a spawned vendor that stocks it, 0 none
+// The skill path's lines (WPC15, WPC.27): each wanted material whatever its planned source, for the units the bot lacks
+// now: its want when the path was computed, at most what the path uses beyond the units the bot holds at this moment
+// (heldNow(item): bags and bank, as the path counts them). The kept path is older than the bags, so a bot that gathered
+// or was sent the material since buys no unit it already holds, and one whose bags emptied never asks for more than the
+// path's want. Getting it otherwise: for a material the auction sells cheapest (source == auctionKind, the pricer's
+// Materials::Kind::Auction) the cheapest other way's cost (otherCopperEach, 0 auction-only); for any other its planned
+// source's own cost (copperEach: a vendor's price, or the minutes of the kills, nodes and casts at what the bot's
+// minute is worth), so a tailor that loots its cloth buys a lot under what its looting costs and none above. A blocked
+// material (copperEach 0) has no line. Recipes and ranks stay with the trainers and vendors. weight: the bot's copper
+// weight now; payout(item): one unit's vendor payout in copper; vendor(item): a unit's price at a spawned vendor that
+// stocks it, 0 none
 template <typename MaterialList, typename Held, typename Payout, typename Vendor>
 std::vector<BuyLine> PathLines(MaterialList const& materials, std::uint8_t auctionKind, CopperWeight weight,
                                Held const& heldNow, Payout const& payout, Vendor const& vendor)
@@ -134,13 +139,14 @@ std::vector<BuyLine> PathLines(MaterialList const& materials, std::uint8_t aucti
     std::vector<BuyLine> lines;
     for (auto const& material : materials)
     {
-        if (!material.wanted || material.source != auctionKind)
+        if (!material.wanted)
             continue;
         std::uint32_t const held = heldNow(material.item);
         std::uint32_t const lacking = material.used > held ? material.used - held : 0;
+        std::uint32_t const other = material.source == auctionKind ? material.otherCopperEach : material.copperEach;
         if (std::uint32_t const units = std::min<std::uint32_t>(material.wanted, lacking))
-            lines.push_back(PathLine(material.item, units, material.copperEach, material.otherCopperEach, weight,
-                                     payout(material.item), vendor(material.item)));
+            lines.push_back(PathLine(material.item, units, material.copperEach, other, weight, payout(material.item),
+                                     vendor(material.item)));
     }
     return lines;
 }

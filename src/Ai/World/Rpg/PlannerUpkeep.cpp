@@ -1086,12 +1086,13 @@ std::vector<AuctionRules::BuyLine> BuyListOf(PlayerbotAI* botAI)
         }
     }
 
-    // The skill path's materials the auction sells cheapest (auction house WA7b and AH8, PLAN 3.7): the kept path's
-    // wants there, each at most what getting it the cheapest other way costs, or what the path counted at the auction
-    // where it is the only source, and at most a stocking vendor's price (AH.19), at the copper weight above (none
-    // without a plan); funded as the market's claim, after the profession reserve (UpkeepNeeds::Fund). The path was
-    // computed earlier: the units held now (bags and bank, as the path's snapshot counts them, and the mail) come off
-    // its want
+    // The skill path's materials (auction house WA7b and AH8, profession coverage WPC15, PLAN 3.7): the kept path's
+    // wants whatever their planned source, each at most what getting it otherwise costs this bot, its time included,
+    // or what the path counted at the auction where it is the only source, and at most a stocking vendor's price
+    // (AH.19, WPC.27), at the copper weight above (none without a plan); funded as the market's claim, after the
+    // profession reserve (UpkeepNeeds::Fund), and paid at the visit from the gold above what the bot keeps. The path
+    // was computed earlier: the units held now (bags and bank, as the path's snapshot counts them, and the mail) come
+    // off its want
     GoalApply::BotGoals const* goals = botAI->planner.goals.get();
     if (SkillPath::Path const* path = KeptPath(botAI); path && goals && goals->plan)
     {
