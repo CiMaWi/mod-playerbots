@@ -7,11 +7,25 @@
 #ifndef PLAYERBOTS_LOOTINTERACTION_H
 #define PLAYERBOTS_LOOTINTERACTION_H
 
+#include <algorithm>
 #include <cstdint>
 
 namespace LootInteraction
 {
 constexpr uint32_t PhaseMs = 15000;
+
+// A response's window stays open a human time before its release (planner PN40, PN.51): the bot kneels once per corpse,
+// one corpse after another. The hold is the shortest one, a drawn share of the spread and a little per item stored
+// (at most HoldItemsCounted items): 1 to 3 s
+constexpr uint32_t HoldMinMs = 1000;
+constexpr uint32_t HoldSpreadMs = 1000;
+constexpr uint32_t HoldPerItemMs = 250;
+constexpr uint32_t HoldItemsCounted = 4;
+
+inline uint32_t HoldMs(uint32_t drawnMs, uint32_t stored)
+{
+    return HoldMinMs + std::min(drawnMs, HoldSpreadMs) + std::min(stored, HoldItemsCounted) * HoldPerItemMs;
+}
 
 enum class Phase : uint8_t
 {
@@ -30,6 +44,8 @@ struct Transaction
     bool Worked = false;
     bool Deferred = false;
     bool Left = false;
+    bool Holding = false;    // the response came: the window is held open until ReleaseAt
+    uint32_t ReleaseAt = 0;  // getMSTime of the held window's release
 
     bool Pending() const { return Current == Phase::Requested || Current == Phase::AwaitingRelease; }
     bool AllowsAttempt(uint64_t guid) const
@@ -96,6 +112,8 @@ struct Transaction
         Worked = false;
         Deferred = false;
         Left = false;
+        Holding = false;
+        ReleaseAt = 0;
         _paused = false;
     }
 
@@ -104,6 +122,23 @@ private:
     uint32_t _remainingMs = 0;
     bool _paused = false;
 };
+
+// The held window's release is due once its hold has passed (the clock wraps)
+inline bool ReleaseDue(Transaction const& state, uint32_t now)
+{
+    return state.Holding && static_cast<int32_t>(now - state.ReleaseAt) >= 0;
+}
+
+// Queues the held window's release once due (once); the core closes the window and ConsumeClosed ends the transaction
+template <class Release>
+bool ReleaseWhenDue(Transaction& state, uint32_t now, Release&& release)
+{
+    if (!ReleaseDue(state, now))
+        return false;
+    state.Holding = false;
+    release();
+    return true;
+}
 
 enum class Attempt : uint8_t
 {
@@ -155,13 +190,17 @@ inline uint32_t FreeAfterStore(uint32_t freeSlots, uint32_t stored)
 }
 
 // The response disposition and matching core close share this seam with the offline adapter. A target left for room
-// stays as left; a game object with nothing stored keeps its time backoff; anything else is done and removed.
+// stays as left; a game object with nothing stored keeps its time backoff; anything else is done and removed. The
+// transaction's own window is held open holdMs (ReleaseWhenDue releases it); a stale or unsolicited response's window
+// is released at once, as nothing else would close it
 template <class Defer, class Leave, class Remove, class Release>
 void CompleteResponse(Transaction& state, uint64_t guid, uint32_t gold, uint32_t stored, bool gameObject,
-                      bool leftForRoom, Defer&& defer, Leave&& leave, Remove&& remove, Release&& release)
+                      bool leftForRoom, uint32_t now, uint32_t holdMs, Defer&& defer, Leave&& leave, Remove&& remove,
+                      Release&& release)
 {
     bool const deferred = !leftForRoom && !stored && gameObject;
-    if (state.Guid == guid && state.Current == Phase::AwaitingRelease)
+    bool const own = state.Guid == guid && state.Current == Phase::AwaitingRelease;
+    if (own)
     {
         state.Worked = gold != 0 || stored != 0;
         state.Deferred = deferred;
@@ -173,7 +212,13 @@ void CompleteResponse(Transaction& state, uint64_t guid, uint32_t gold, uint32_t
         defer();
     else
         remove();
-    release();
+    if (!own)
+        release();
+    else if (!state.Holding)
+    {
+        state.Holding = true;
+        state.ReleaseAt = now + holdMs;
+    }
 }
 
 template <class Finish>

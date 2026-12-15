@@ -1081,6 +1081,9 @@ struct ProbeBot
     uint32 internals = 0;
     uint32 passes = 0;
     std::unordered_map<std::string, ProbeActs> acts;
+    // Planner PN54: the last idle line's word and time (kept across the 30 s window's reset)
+    std::string idleWord;
+    uint32 idleMs = 0;
 };
 
 constexpr uint32 PROBE_LINE_MS = 30 * IN_MILLISECONDS;
@@ -1118,8 +1121,12 @@ void TestProbe::Update(PlayerbotAI* botAI, uint32 delayMs)
         counts.updates = probe.updates;
         counts.internals = probe.internals;
         counts.passes = probe.passes;
+        std::string idleWord = std::move(probe.idleWord);
+        uint32 const idleMs = probe.idleMs;
         probe = ProbeBot();
         probe.lineMs = nowMs;
+        probe.idleWord = std::move(idleWord);
+        probe.idleMs = idleMs;
     }
     LOG_INFO("playerbots",
              "[Probe] {} upd {} int {} pass {} state {} combat {} rpg {} delay {} newrpg {} alive {} rows {} acts{}",
@@ -1146,4 +1153,22 @@ void TestProbe::Act(PlayerbotAI* botAI, std::string const& action, bool executed
     std::lock_guard<std::mutex> lock(probeLock);
     ProbeActs& acts = ProbeOf(botAI).acts[action];
     ++(executed ? acts.ok : acts.fail);
+}
+
+void TestProbe::Idle(PlayerbotAI* botAI, std::string const& word)
+{
+    Player* bot = botAI->GetBot();
+    if (!bot)
+        return;
+
+    uint32 const nowMs = getMSTime();
+    {
+        std::lock_guard<std::mutex> lock(probeLock);
+        ProbeBot& probe = ProbeOf(botAI);
+        if (probe.idleMs && word == probe.idleWord && getMSTimeDiff(probe.idleMs, nowMs) < PROBE_LINE_MS)
+            return;
+        probe.idleWord = word;
+        probe.idleMs = std::max<uint32>(nowMs, 1);
+    }
+    LOG_INFO("playerbots", "[Probe] {} idle {}", bot->GetName(), word);
 }

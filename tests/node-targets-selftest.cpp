@@ -7,7 +7,8 @@
 // The quest targets per travel graph node (questing-2 QS23): the join by kind and guid (the two guid spaces overlap),
 // the supply against a brute count on a planted set, a member of two nodes in both, areatriggers and floors as loaded,
 // spawns without a node and rows without a spawn counted, both refusals (another graph's node count, an unknown node
-// id) and an unknown kind, determinism under shuffled input, and the publish latch in either order and under a race.
+// id) and an unknown kind, listed spawns left out, determinism under shuffled input, and the publish latch in either
+// order and under a race.
 // Standalone:
 //   clang-cl /std:c++20 /EHsc /W4 /I src/Ai/World/Rpg tests/node-targets-selftest.cpp
 
@@ -305,6 +306,46 @@ void BruteCount()
     Check(same, "shuffled input gives the same targets, sums included");
 }
 
+// PN44: the supplies keep their spawns' points, and the count of those out of sight of the node point
+void Spots()
+{
+    auto const at = [](std::uint32_t guid, std::uint32_t entry, float x, float y, float z)
+    {
+        FieldSpawn s = Spawn(FieldKind::Creature, guid, entry);
+        s.x = x;
+        s.y = y;
+        s.z = z;
+        return s;
+    };
+    // Node 10 at (0, 0, 0): one of three spawns beyond. Node 11 there too: both beyond, one by height. Node 12: none
+    std::vector<FieldSpawn> const spawns = {
+        at(1, 100, 30, 40, 0), at(2, 100, 0, 100, 0), at(3, 101, 120, 160, 0),
+        at(4, 100, 0, 150, 0), at(5, 100, 60, 0, 90), at(6, 100, 10, 0, 0),
+    };
+    std::vector<NodeTargetRow> const rows = {
+        Row(10, CREATURE, 3, 10), Row(10, CREATURE, 1, 10), Row(10, CREATURE, 2, 10),   Row(11, CREATURE, 4, 10),
+        Row(11, CREATURE, 5, 10), Row(12, CREATURE, 6, 10), Row(13, TRIGGER, 4021, 10),
+    };
+    NodeTargets const t = NodeTargets::Build(BuildRow(GRAPH_NODES), rows, spawns);
+    std::span<NodeSupply const> const supply = t.SupplyOf(10);
+    Check(supply.size() == 2 && t.SpotsOf(supply[0]).size() == 2 && t.SpotsOf(supply[1]).size() == 1,
+          "a supply keeps one point per spawn");
+    Check(t.SpotsOf(supply[0])[0].x == 30 && t.SpotsOf(supply[0])[1].y == 100 && t.SpotsOf(supply[1])[0].x == 120,
+          "the points are the supply's own, by guid");
+    Check(t.SpotsOf(t.SupplyOf(11)[0])[1].z == 90, "the next node's points follow with their height");
+
+    auto const origin = [](std::uint32_t) { return Spot{}; };
+    FarSpawns const found = t.BeyondNodePoint(FIELD_SIGHT_YARDS, 10, origin);
+    Check(found.fieldNodes == 3 && found.spawns == 6, "three field nodes; an areatrigger's node is none");
+    Check(found.nodesBeyond == 2 && found.nodesAllBeyond == 1 && found.spawnsBeyond == 3,
+          "beyond 100 yd: at 100 yd is in sight, height counts");
+    Check(found.worst.size() == 2 && found.worst[0].node == 11 && found.worst[1].node == 10 &&
+              found.worst[1].beyond == 1 && found.worst[1].spawns == 3 && Near(found.worst[1].nearest, 50) &&
+              Near(found.worst[1].farthest, 200),
+          "the worst node is the one whose nearest spawn is farthest");
+    Check(t.BeyondNodePoint(FIELD_SIGHT_YARDS, 1, origin).worst.size() == 1, "the list is cut to the count asked");
+}
+
 void Latch()
 {
     {
@@ -348,11 +389,34 @@ void Latch()
     }
     Check(exactlyOnce, "two threads racing: exactly one publishes, every round");
 }
+void Listed()
+{
+    // Node 10 holds only listed spawns, node 11 one listed and one not; object 1 shares creature 1's guid
+    std::vector<FieldSpawn> spawns = {
+        Spawn(FieldKind::Creature, 1, 100),
+        Spawn(FieldKind::Creature, 2, 100),
+        Spawn(FieldKind::Creature, 3, 100),
+        Spawn(FieldKind::Object, 1, 200),
+    };
+    std::uint32_t const listed =
+        LeaveOutListed(spawns, [](FieldSpawn const& s) { return s.kind == FieldKind::Creature && s.guid <= 2; });
+    Check(listed == 2 && spawns.size() == 2, "the listed spawns are left out and counted");
+    std::vector<NodeTargetRow> const rows = {
+        Row(10, CREATURE, 1, 10), Row(10, CREATURE, 2, 10), Row(11, CREATURE, 2, 10),
+        Row(11, CREATURE, 3, 10), Row(12, OBJECT, 1, 10),
+    };
+    NodeTargets const t = NodeTargets::Build(BuildRow(GRAPH_NODES), rows, spawns);
+    Check(t.MembersOf(10).empty() && t.SupplyOf(10).empty(), "a node of only listed spawns offers nothing");
+    Check(t.SupplyOf(11).size() == 1 && t.SupplyOf(11)[0].spawns == 1, "the other spawn stays in the supply");
+    Check(t.MembersOf(12).size() == 1, "the object of a listed creature's guid stays");
+}
 }  // namespace
 
 int main()
 {
     JoinAndMembers();
+    Listed();
+    Spots();
     BruteCount();
     Latch();
     std::printf("node-targets selftest: %d passed, %d failed\n", passed, failed);

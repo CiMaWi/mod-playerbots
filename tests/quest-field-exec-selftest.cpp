@@ -1795,6 +1795,44 @@ void FieldDry()
 
 // Questing-4 QU55: under the test constraint quickorder (run.quick) a field order's stay, its paid wait and its look
 // time are a QUICK_DIVISOR-th as long; a plain order's and a quick hand-in order's are not
+// Groups-guilds WS16d-3 (WS.42): at a party stop a member takes a creature only within helpYards of a present mate;
+// together with a mate and none near, it keeps them all (the pair moves on); apart, it steps to the nearest mate
+void PartyStop()
+{
+    constexpr float REACH = 30.0f;
+    auto const creature = [](float x, float y)
+    {
+        X::Candidate candidate;
+        candidate.kind = FieldKind::Creature;
+        candidate.x = x;
+        candidate.y = y;
+        return candidate;
+    };
+    std::vector<X::Candidate> look{creature(10.0f, 0.0f), creature(100.0f, 0.0f), creature(200.0f, 0.0f)};
+    std::vector<X::Candidate> kept = look;
+    Check(!X::KeepByMates(kept, {}, 0.0f, 0.0f, REACH) && kept.size() == 3,
+          "party: with no mate present the stop is worked as any other");
+    std::vector<X::Mate> const mates{{90.0f, 0.0f, 0.0f}, {300.0f, 0.0f, 0.0f}};
+    kept = look;
+    Check(X::KeepByMates(kept, mates, 0.0f, 0.0f, REACH) && kept.size() == 1 && kept.front().x == 100.0f,
+          "party: apart from its mates a member takes only a creature within reach of one");
+    Check(X::StepsToMate(mates, 0.0f, 0.0f, REACH) && X::NearestMate(mates, 0.0f, 0.0f)->index == 0,
+          "party: apart from its mates a member steps to the nearest");
+    Check(!X::StepsToMate(mates, 70.0f, 0.0f, REACH) && !X::StepsToMate({}, 0.0f, 0.0f, REACH),
+          "party: with a mate within reach, or none present, no step");
+    std::vector<X::Candidate> far{creature(150.0f, 0.0f), creature(10.0f, 0.0f)};
+    far.back().kind = FieldKind::Object;
+    kept = far;
+    Check(!X::KeepByMates(kept, mates, 70.0f, 0.0f, REACH) && kept.size() == 2,
+          "party: with a mate and no creature near either, the pair moves on: every creature stays");
+    kept = far;
+    Check(X::KeepByMates(kept, mates, 0.0f, 0.0f, REACH) && kept.size() == 1 && kept.front().kind == FieldKind::Object,
+          "party: apart, a creature far from every mate is left and an object stays");
+    kept = look;
+    Check(X::KeepByMates(kept, mates, 70.0f, 0.0f, REACH) && kept.size() == 1,
+          "party: with a mate and a creature near it, only the near ones");
+}
+
 void QuickOrder()
 {
     QuestOrderRun run;
@@ -3597,6 +3635,146 @@ void SitOut()
     Check(X::SIT_AFTER_MS < X::LOOK_MS, "sit: before the dry end");
 }
 
+// Planner PN44 (PN.50): the wait at places drawn among the sought entries' spawns, the sit at each and the move on
+void WaitPlaces()
+{
+    std::vector<FieldSpawn> const spawns =
+        Numbered({MakeSpawn(FieldKind::Creature, 257, MAP_A, 80.0f, 0.0f),    // 0-2: the sought workers at A
+                  MakeSpawn(FieldKind::Creature, 257, MAP_A, 90.0f, 10.0f),   //
+                  MakeSpawn(FieldKind::Creature, 257, MAP_A, 85.0f, -12.0f),  //
+                  MakeSpawn(FieldKind::Creature, 300, MAP_A, 3.0f, 3.0f),     // 3: another entry at A's point
+                  MakeSpawn(FieldKind::Creature, 257, MAP_A, 0.0f, 60.0f)});  // 4: a worker at B
+    Members members;
+    Hold(members, NODE_A, spawns, {0, 1, 2, 3});
+    Hold(members, NODE_B, spawns, {4});
+    NodeTargets const targets = Plant(spawns, members);
+    X::NodeView const view = X::ViewOf(&targets);
+    std::vector<Need> const needs = {MakeNeed(15, 0, NeedKind::Kill, {{FieldKind::Creature, 257, 1.0f}}, 7)};
+    QuestOrderRun run;
+    run.order = X::FieldOrder(view, needs, MAP_A, NODE_A, 0.0f, 0.0f, 0.0f, 5.0f);
+    run.open = X::Open(needs);
+    run.seeks = {{257, 0, false}};
+    run.startedAt = 500;
+
+    // the first place is drawn once arrived, at a field order's node only
+    QuestOrderRun npcRun = run;
+    npcRun.aimNpc = true;
+    npcRun.arrivedAt = 1000;
+    Check(!X::DrawsPlace(run) && !X::DrawsPlace(npcRun) && X::WaitYards(run) == X::POINT_YARDS,
+          "wait place: none before the arrival nor at an NPC; the node's point is the wait's place until drawn");
+    run.arrivedAt = 1000;
+    Check(X::DrawsPlace(run), "wait place: drawn at the arrival");
+
+    // the place lies a few yards off a sought spawn of the order's node: not at another entry's spawn at the node's
+    // point (mutant: every member), not at the entry's spawn at another node (mutant: the entry anywhere)
+    auto const inside = [](float value, float low, float high)
+    { return value >= low - 0.01f && value <= high + 0.01f; };
+    bool close = true;
+    bool spread = true;
+    std::set<std::uint32_t> drawnSpots;
+    for (float const spotRoll : {0.0f, 0.3f, 0.5f, 0.8f, 1.0f})
+        for (float const offsetRoll : {0.0f, 0.5f, 1.0f})
+        {
+            std::optional<X::WaitPlace> const place = X::DrawPlace(view, run, spotRoll, 0.25f, offsetRoll);
+            if (!place)
+            {
+                close = false;
+                continue;
+            }
+            drawnSpots.insert(place->spot);
+            float const yards = X::NearestSpawnYards(view, run, place->at.x, place->at.y);
+            close = close && place->spots == 3 && place->spawn.x >= 80.0f &&
+                    inside(yards, X::PLACE_OFFSET_MIN_YARDS, X::PLACE_OFFSET_MAX_YARDS);
+            spread = spread && inside(std::hypot(place->at.x - place->spawn.x, place->at.y - place->spawn.y),
+                                      X::PLACE_OFFSET_MIN_YARDS, X::PLACE_OFFSET_MAX_YARDS);
+        }
+    Check(close && spread && drawnSpots.size() == 3,
+          "wait place: a few yards off one of the three sought spawns of the node, each of them drawn by some roll");
+
+    // two bots draw different places, also round one spawn
+    std::optional<X::WaitPlace> const one = X::DrawPlace(view, run, 0.1f, 0.2f, 0.3f);
+    std::optional<X::WaitPlace> const two = X::DrawPlace(view, run, 0.7f, 0.6f, 0.9f);
+    std::optional<X::WaitPlace> const sameSpawn = X::DrawPlace(view, run, 0.1f, 0.7f, 0.3f);
+    Check(one && two && sameSpawn && one->spot != two->spot && sameSpawn->spot == one->spot &&
+              std::hypot(one->at.x - two->at.x, one->at.y - two->at.y) > X::PLACE_YARDS &&
+              std::hypot(one->at.x - sameSpawn->at.x, one->at.y - sameSpawn->at.y) > 1.0f,
+          "wait place: two bots' rolls draw two places, also two at one spawn");
+
+    // a target in sight comes before the wait wherever the bot stands; none, the walk to the place, the wait within
+    // PLACE_YARDS of it
+    X::TakePlace(run, one->spot, one->at.x, one->at.y, one->at.z);
+    Check(!X::DrawsPlace(run) && X::WaitYards(run) == X::PLACE_YARDS &&
+              X::StepOf(true, 2.0f, X::WaitYards(run)) == X::OrderStep::Target &&
+              X::StepOf(true, 60.0f, X::WaitYards(run)) == X::OrderStep::Target &&
+              X::StepOf(false, 9.0f, X::WaitYards(run)) == X::OrderStep::ToAim &&
+              X::StepOf(false, X::PLACE_YARDS, X::WaitYards(run)) == X::OrderStep::Wait,
+          "wait place: no wait with a target in sight; none, to the place and the wait there (mutant: the point's 10 "
+          "yards)");
+
+    // the first stand at the place is the point's (the dry clock, the empty look) and the place's
+    std::uint32_t now = 20000;
+    Check(!X::PointNow(run, 9.0f) && !X::PlaceNow(run, 9.0f) && X::PointNow(run, 3.0f) && X::PlaceNow(run, 3.0f),
+          "wait place: stood at within PLACE_YARDS");
+    run.pointAt = X::Stamp(now);
+    run.placeAt = X::Stamp(now);
+    Check(X::SeesEmpty(run, 3.0f, now, false) && !X::SeesEmpty(run, 9.0f, now, false),
+          "wait place: the empty look is judged at the place, not 9 yards off it");
+
+    // the sit at it lasts its drawn length, then the next place is drawn at another spawn
+    Check(!X::SitsDown(run, true, now + X::SIT_AFTER_MS - 1) && X::SitsDown(run, true, now + X::SIT_AFTER_MS),
+          "wait place: the sit SIT_AFTER_MS after the stand at the place");
+    now += X::SIT_AFTER_MS;
+    X::SatDown(run, now, X::SitLengthMs(run, 0.0f));
+    QuestOrderRun quick = run;
+    quick.quick = true;
+    Check(run.sitMs == X::SIT_MIN_MS && X::SitLengthMs(run, 1.0f) == X::SIT_MAX_MS &&
+              X::SitLengthMs(quick, 1.0f) == X::SIT_MAX_MS / X::QUICK_DIVISOR && X::SIT_MIN_MS >= 10 * 1000,
+          "wait place: a sit lasts SIT_MIN_MS to SIT_MAX_MS, a quickorder's a quarter");
+    Check(!X::MovesOn(run, now + run.sitMs - 1) && X::MovesOn(run, now + run.sitMs),
+          "wait place: the sit's end moves on");
+    std::uint32_t const quietBefore = X::QuietMs(run, now + run.sitMs);
+    now += run.sitMs;
+    X::StoodUp(run, now, false);
+    bool other = true;
+    for (float const spotRoll : {0.0f, 0.2f, 0.5f, 0.7f, 1.0f})
+    {
+        std::optional<X::WaitPlace> const next = X::DrawPlace(view, run, spotRoll, 0.5f, 0.5f);
+        other = other && next && next->spot != run.waitSpot;
+    }
+    std::optional<X::WaitPlace> const next = X::DrawPlace(view, run, 0.5f, 0.5f, 0.5f);
+    X::TakePlace(run, next->spot, next->at.x, next->at.y, next->at.z);
+    Check(other && !run.placeAt && X::QuietMs(run, now) == quietBefore && !X::SitsDown(run, true, now + 60000),
+          "wait place: the next place is another spawn's; moving keeps the dry clock and the bot sits only there");
+    Check(X::PlaceNow(run, 2.0f) && !X::PointNow(run, 2.0f), "wait place: the next place is stood at, the point once");
+    now += 10000;
+    run.placeAt = X::Stamp(now);
+    Check(!X::SitsDown(run, true, now + X::SIT_AFTER_MS - 1) && X::SitsDown(run, true, now + X::SIT_AFTER_MS),
+          "wait place: a new place, a new sit (mutant: once per quiet)");
+
+    // one spawn: the next place is round the same spawn; none of a sought entry: the node's point, no moves
+    QuestOrderRun lone = run;
+    lone.order.node = NODE_B;
+    lone.waitSpot = 1;
+    std::optional<X::WaitPlace> const round = X::DrawPlace(view, lone, 0.9f, 0.9f, 0.9f);
+    QuestOrderRun none = run;
+    none.seeks = {{999, 0, false}};
+    QuestOrderRun noData = run;
+    QuestOrderRun noPlace = run;
+    X::TakePlace(noPlace, 0, 0.0f, 0.0f, 0.0f);
+    X::SatDown(noPlace, now, X::SIT_MIN_MS);
+    Check(round && round->spot == 1 && round->spots == 1 && !X::DrawPlace(view, none, 0.5f, 0.5f, 0.5f) &&
+              !X::DrawPlace(NO_NODES, noData, 0.5f, 0.5f, 0.5f) &&
+              X::NearestSpawnYards(view, none, 0.0f, 0.0f) < 0.0f && X::WaitYards(noPlace) == X::POINT_YARDS &&
+              !X::MovesOn(noPlace, now + X::SIT_MAX_MS),
+          "wait place: one spawn, round it again; no sought spawn or no dataset, the node's point and no move");
+
+    // a new aim forgets the place
+    QuestOrderRun aimed = run;
+    X::NewAim(aimed);
+    aimed.arrivedAt = now;
+    Check(!aimed.waitSpot && !aimed.placeAt && X::DrawsPlace(aimed), "wait place: a new aim draws anew");
+}
+
 // Questing-2 QS25b (QS.25): the pick by worth per second, the walk at run speed and the kill's or use's seconds counted
 void PickByWorth()
 {
@@ -4112,6 +4290,108 @@ void ExploreTriggers()
               Name(tried.end) + " at " + std::to_string(tried.seconds) + " s)");
 }
 
+// Planner PN48 (PN.56): the follower of a held trip yields its tick to the order's executor while the do-quest status
+// holds the trip with an order and the bot is on foot on a walk leg: for a due look (the trip's clocks go on) and for
+// a held target (the trip aside) its engage reaches without the trip; else, and on a flight, a vessel's leg, another
+// holder's trip or without an order, it steps the trip
+void TripYields()
+{
+    using X::TripYield;
+    std::uint32_t const quest = StatusEnd::STATUS_DO_QUEST;
+    Check(X::LookDue(0, 0) && !X::LookDue(5, X::SCAN_MS - 1) && X::LookDue(5, X::SCAN_MS),
+          "trip yield: the look is due with no look yet (a target let go) or SCAN_MS after the last (mutant: the "
+          "stamp's zero read as a look just now)");
+    Check(X::YieldOf(quest, true, true, true, true, false, false) == TripYield::Look &&
+              X::YieldOf(quest, true, true, true, false, false, false) == TripYield::Step,
+          "trip yield: on foot on a walk with an order, a due look yields and a look not due steps the trip "
+          "(mutant: the look's clock ignored)");
+    Check(X::YieldOf(quest, true, true, true, false, true, false) == TripYield::Target &&
+              X::YieldOf(quest, true, true, true, true, true, false) == TripYield::Target,
+          "trip yield: a held target yields with the trip aside, the look due or not (mutant: the hold read only "
+          "when a look is due)");
+    Check(X::YieldOf(quest, true, true, true, false, true, true) == TripYield::Step &&
+              X::YieldOf(quest, true, true, true, true, true, true) == TripYield::Step,
+          "trip yield (PN48 fix): a held target whose approach waits on the trip steps the trip, the look due or not "
+          "(mutant: the hold yields always, and neither the trip nor the approach moves)");
+    bool none = true;
+    for (bool const look : {false, true})
+        for (bool const held : {false, true})
+            for (bool const carried : {false, true})
+                none =
+                    none && X::YieldOf(quest, true, false, true, look, held, carried) == TripYield::Step &&
+                    X::YieldOf(quest, true, true, false, look, held, carried) == TripYield::Step &&
+                    X::YieldOf(StatusEnd::STATUS_GO_GRIND, true, true, true, look, held, carried) == TripYield::Step &&
+                    X::YieldOf(StatusEnd::STATUS_TRAVEL_FLIGHT, true, true, true, look, held, carried) ==
+                        TripYield::Step &&
+                    X::YieldOf(quest, false, true, true, look, held, carried) == TripYield::Step;
+    Check(none,
+          "trip yield: a flight or vessel (not on foot), a vessel's leg (not a walk), another holder's trip and "
+          "a quest without an order step the trip whatever the look and the hold (mutant: the givers' gate or "
+          "the holder dropped)");
+    // The follower and the executor in turn, as NewRpgTravelAction and DoOrder run them: the executor runs only on a
+    // yielded tick and then records whether its approach waits on the trip (DoQuest::tripCarried). An approach that
+    // waits turns the answer to Step once and keeps it for the whole trip; one that acts by itself keeps the target
+    for (bool const waits : {false, true})
+    {
+        bool carried = false;
+        std::uint32_t changes = 0;
+        std::uint32_t stepped = 0;
+        TripYield last = TripYield::Target;
+        for (std::uint32_t tick = 0; tick < 60; ++tick)
+        {
+            TripYield const yield = X::YieldOf(quest, true, true, true, tick % 2 == 0, true, carried);
+            changes += yield != last ? 1 : 0;
+            stepped += yield == TripYield::Step ? 1 : 0;
+            last = yield;
+            if (yield != TripYield::Step)
+                carried = waits;
+        }
+        std::string const what = waits ? "waits" : "acts";
+        Check(waits ? changes == 1 && stepped == 59 : changes == 0 && stepped == 0,
+              "trip yield (PN48 fix): over 60 ticks a held target whose approach waits on the trip turns the trip to "
+              "step once and for good, and one the engage reaches by itself holds the trip aside throughout (mutant: "
+              "the wait read anew each tick, flipping between the two): " +
+                  what);
+    }
+}
+
+// Planner PN48 fix (QuestFailRows::Counts): the order's executor looks every SCAN_MS on a held trip, but the trip
+// adds at most GAP_MS to the stall sum; a turned-aside engage counts as ordered work
+void TripStall()
+{
+    namespace F = Planner::QuestFailRows;
+    Check(F::Counts(false, false) && F::Counts(true, true) && !F::Counts(true, false),
+          "trip stall: a tick off a trip and an engage the trip is aside for count; a yielded look on a trip does "
+          "not (mutant: every executor tick counts)");
+    constexpr std::uint32_t QUEST = 7;
+    constexpr std::uint32_t START = 1000;
+    std::uint32_t const limit = F::LimitMs(false);
+    for (bool const gated : {true, false})
+    {
+        F::Sums sums;
+        bool row = false;
+        std::uint32_t now = START;
+        row = F::Tick(sums, QUEST, 3, now, limit).has_value() || row;
+        // A 12-minute trip with a look every SCAN_MS and a 30 s engage aside after 6 minutes, then a tick off it
+        for (std::uint32_t ms = 0; ms < 12 * F::MINUTE_MS; ms += X::SCAN_MS)
+        {
+            now = START + X::SCAN_MS + ms;
+            bool const aside = ms >= 6 * F::MINUTE_MS && ms < 6 * F::MINUTE_MS + 30 * 1000;
+            if (!gated || F::Counts(true, aside))
+                row = F::Tick(sums, QUEST, 3, now, limit).has_value() || row;
+        }
+        row = F::Tick(sums, QUEST, 3, now + X::SCAN_MS, limit).has_value() || row;
+        std::uint32_t const worked = sums.quests.empty() ? 0 : sums.quests[0].workedMs;
+        if (gated)
+            Check(!row && worked <= 2 * F::GAP_MS + 30 * 1000,
+                  "trip stall: a 12-minute trip with one 30 s engage aside adds two pauses of at most GAP_MS and the "
+                  "engage, and writes no QuestStall row (mutant: the trip's looks add up): " +
+                      std::to_string(worked) + " ms");
+        else
+            Check(row, "trip stall: the ungated looks would add the trip's length and write a row (the mutant shows)");
+    }
+}
+
 int main(int argc, char** argv)
 {
     std::uint32_t seed = DEFAULT_SEED;
@@ -4129,6 +4409,7 @@ int main(int argc, char** argv)
     FieldTwo();
     FieldDry();
     QuickOrder();
+    PartyStop();
     ReadyAtStart();
     HandIns();
     WayCases();
@@ -4144,12 +4425,15 @@ int main(int argc, char** argv)
     WalkWhileClosing(seed);
     HandInLeftLog();
     SitOut();
+    WaitPlaces();
     ArrivalDropsEnderSkips();
     ArrivalAndAim();
     PickByWorth();
     SeenEmpty(seed);
     ExploreTriggers();
     HelpOrders();
+    TripYields();
+    TripStall();
     std::printf("%d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

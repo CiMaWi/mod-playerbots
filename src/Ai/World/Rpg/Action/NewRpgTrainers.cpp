@@ -99,6 +99,7 @@ void TrainAtTrainer(PlayerbotAI* botAI, Creature* creature)
     }
 
     uint32 const paid = moneyBefore > bot->GetMoney() ? moneyBefore - bot->GetMoney() : 0;
+    SpendFunded(botAI, need, paid);
     EventLog::Emit(bot, EventLog::EventType::TrainerVisit, "class", creature->GetEntry(), int64(paid));
     if (learned)
     {
@@ -168,6 +169,7 @@ void RideAtTrainer(PlayerbotAI* botAI, Creature* creature)
     }
 
     uint32 const paid = moneyBefore > bot->GetMoney() ? moneyBefore - bot->GetMoney() : 0;
+    SpendFunded(botAI, need, paid);
     EventLog::Emit(bot, EventLog::EventType::TrainerVisit, "riding", creature->GetEntry(), int64(paid));
     if (!refusal)
     {
@@ -223,7 +225,9 @@ void LearnAtWeaponMaster(PlayerbotAI* botAI, Creature* creature)
                 refused = true;
                 continue;
             }
+            uint32 const before = bot->GetMoney();
             trainer->TeachSpell(creature, bot, spell->SpellId);
+            SpendFunded(botAI, need, before > bot->GetMoney() ? before - bot->GetMoney() : 0);
             if (trainer->CanTeachSpell(bot, spell))
                 refused = true;
             else

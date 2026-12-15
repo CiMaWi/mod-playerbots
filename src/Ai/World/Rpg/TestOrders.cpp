@@ -125,7 +125,7 @@ bool ApplyTravelOrder(PlayerbotAI* botAI, Player* bot, TravelOrder const& order)
                applied;
     if (order.field)
         return StartFieldOrder(botAI, bot, order.dest.GetPositionX(), order.dest.GetPositionY(),
-                               order.dest.GetPositionZ(), order.minutes) ||
+                               order.dest.GetPositionZ(), order.minutes, order.detour) ||
                applied;
     if (order.quest)
         return StartOrderedQuest(botAI, bot, order.quest) || applied;

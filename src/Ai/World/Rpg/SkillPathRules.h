@@ -496,6 +496,7 @@ public:
         for (SkillLevel const& level : _skills)
             materials.skills[level.skill] = level.value;
         materials.skills[skill] = at;
+        materials.known = &_known;
         materials.rates = _rates;
         materials.anyZone = _bot.anyZone;
         materials.zones = _bot.risks;

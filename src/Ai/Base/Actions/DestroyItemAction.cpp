@@ -7,10 +7,12 @@
 #include "DestroyItemAction.h"
 
 #include <algorithm>
+#include <unordered_map>
 
 #include "Event.h"
 #include "EventLog.h"
 #include "ItemCountValue.h"
+#include "ItemDemand.h"
 #include "Playerbots.h"
 #include "PvpGearMgr.h"
 #include "QuestItemUse.h"
@@ -111,10 +113,22 @@ bool SmartDestroyItemAction::Execute(Event /*event*/)
         ITEM_USAGE_SKILL);  // Items that might help tradeskill are more important than above but still expenable.
     bestToDestroy.push_back(ITEM_USAGE_USE);  // These are more likely to be usefull 'soon' but still expenable.
 
+    // The kept stock (planner PN49) stays: one destroy frees every stack of an id, so an id with kept units is passed
+    // over whole, per item id once
+    std::unordered_map<uint32, bool> kept;
+    auto const inKeptStock = [this, &kept](Item* item)
+    {
+        auto [known, first] = kept.try_emplace(item->GetEntry(), false);
+        if (first)
+            known->second = ItemUse::KeptUnitsOf(botAI, item->GetEntry()) > 0;
+        return known->second;
+    };
+
     for (auto& usage : bestToDestroy)
     {
         std::vector<Item*> items = AI_VALUE2(std::vector<Item*>, "inventory items", "usage " + std::to_string(usage));
         std::reverse(items.begin(), items.end());
+        std::erase_if(items, inKeptStock);
 
         // The quest usage lists what a quest of the bot wants: an item it owns as a quest item stays (QU51)
         if (usage == ITEM_USAGE_QUEST)

@@ -124,7 +124,7 @@ bool MovementAction::MoveNear(uint32 mapId, float x, float y, float z, float dis
     return MoveTo(mapId, x + cos(angle) * distance, y + sin(angle) * distance, z, false, false, false, false, priority);
 }
 
-bool MovementAction::MoveNear(WorldObject* target, float distance, MovementPriority priority)
+bool MovementAction::MoveNear(WorldObject* target, float distance, MovementPriority priority, uint32 tries)
 {
     if (!target)
         return false;
@@ -151,6 +151,8 @@ bool MovementAction::MoveNear(WorldObject* target, float distance, MovementPrior
         bool moved = MoveTo(target->GetMapId(), x, y, z, false, false, false, false, priority);
         if (moved)
             return true;
+        if (--tries == 0)
+            return false;
     }
 
     return false;
@@ -2643,21 +2645,31 @@ bool MoveToLootAction::Execute(Event /*event*/)
     if (!target)
         return false;
 
-    // Drop a target the bot is not getting closer to (blocked path, pulled elsewhere), so the next
-    // pickup chooses a closer reachable one.
-    if (MoveToLootRules::GiveUp(lootWatch, loot.guid.GetRawValue(), bot->GetDistance(target), getMSTime(),
-                                sPlayerbotAIConfig.ContactDistance, loot.chest))
+    // Dropping a target defers it, so the next pickup chooses a closer reachable one
+    auto const drop = [&](char const* why)
     {
+        lootWatch = MoveToLootRules::Watch{};
         availableLoot->DeferLoot(loot.guid, "walk");
         if (WorldLog::Active())
-            EventLog::Emit(bot, EventLog::EventType::TravelLootDefer, "no_progress", 0,
+            EventLog::Emit(bot, EventLog::EventType::TravelLootDefer, why, 0,
                            static_cast<int64>(loot.guid.GetRawValue()));
         if (AI_VALUE(LootObject, "loot target").guid == loot.guid)
             context->GetValue<LootObject>("loot target")->Set(LootObject());
         return false;
-    }
+    };
 
-    if (MoveNear(target, sPlayerbotAIConfig.ContactDistance))
+    // A target beyond its reach (the bot carried or walked away from it) is dropped before any path search (PN41)
+    float const distance = bot->GetDistance(target);
+    if (MoveToLootRules::Beyond(distance, sPlayerbotAIConfig.LootDistance, availableLoot->Reach(loot.guid)))
+        return drop("beyond_reach");
+
+    // A target the bot is not getting closer to (blocked path, pulled elsewhere)
+    if (MoveToLootRules::GiveUp(lootWatch, loot.guid.GetRawValue(), distance, getMSTime(),
+                                sPlayerbotAIConfig.ContactDistance, loot.chest))
+        return drop("no_progress");
+
+    // One failed path search ends the walk round the target: an unreachable one costs a search, not nine (PN41)
+    if (MoveNear(target, sPlayerbotAIConfig.ContactDistance, MovementPriority::MOVEMENT_NORMAL, 1))
         return true;
 
     // A target passed by (GatherPassBy) is fetched from afar, where no point round it need be in sight (the way rounded

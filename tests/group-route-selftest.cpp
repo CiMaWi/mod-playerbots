@@ -30,12 +30,14 @@
 //     tests/group-route-selftest.cpp
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
 #include <optional>
 #include <random>
+#include <span>
 #include <string>
 #include <utility>
 #include <vector>
@@ -47,6 +49,7 @@
 #include "PlannerIndexes.h"
 #include "PlannerRouteCost.h"
 #include "QuestFields.h"
+#include "QuestGroupRules.h"
 #include "QuestRoute.h"
 #include "QuestTakeFixture.h"
 #include "RouteRules.h"
@@ -346,17 +349,26 @@ bool Covers(GroupRoute::Plan const& plan, std::string& why)
         }
         if (member.route.orders.size() != plan.route.orders.size() ||
             member.route.help.size() != plan.route.orders.size() ||
+            member.route.party.size() != plan.route.orders.size() ||
             member.farShares.size() != plan.route.farRoutes.size())
         {
             why = "a member's projection misses a stop";
             return false;
         }
         for (std::size_t s = 0; s < member.route.orders.size(); ++s)
+        {
             if (member.route.orders[s].node != plan.route.orders[s].node)
             {
                 why = "a projected stop is at another node";
                 return false;
             }
+            // WS16d-3: the member's order carries its stop's party mark to the executor
+            if (member.route.orders[s].party != static_cast<bool>(member.route.party[s]))
+            {
+                why = "a member's order does not carry its stop's party mark";
+                return false;
+            }
+        }
         for (std::size_t f = 0; f < member.farShares.size(); ++f)
             if (member.farShares[f].orders.size() != plan.route.farRoutes[f].orders.size())
             {
@@ -560,6 +572,289 @@ void HelpOrder()
     Check(!heldPlan.route.orders.empty() && !heldPlan.members[0].route.help.front() &&
               heldPlan.members[1].route.help.front() && heldPlan.members[1].route.worth == 0.0f,
           "help order: a member held from quests lists none and helps");
+}
+
+// Groups-guilds WS16b (WS.40, WS.42): the danger memory. A node's fight needs are listed only when the side holds
+// against its entry (EliteQuest::HoldsStrength): the bot alone, a party of one, or the group's party; the group joins
+// its members' entries, the strongest per node; a member's stop is marked party where it alone would not hold. An entry
+// at a node without fight needs, or none, leaves the route as it was
+bool Works(Goals::RoutePlan const& route, std::uint32_t node)
+{
+    return std::any_of(route.orders.begin(), route.orders.end(),
+                       [node](QuestOrder const& order)
+                       {
+                           return order.node == node &&
+                                  std::any_of(
+                                      order.expected.begin(), order.expected.end(), [](QuestOrderNeed const& need)
+                                      { return need.quest == FIRST_QUEST && need.objective == 0 && need.credits; });
+                       });
+}
+
+// Each member's party marks at the route's stops at `node`, joined: member i's bit set where one of them is marked
+std::uint32_t PartyAt(GroupRoute::Plan const& plan, std::uint32_t node)
+{
+    std::uint32_t marks = 0;
+    for (std::size_t m = 0; m < plan.members.size(); ++m)
+        for (std::size_t s = 0; s < plan.route.orders.size() && s < plan.members[m].route.party.size(); ++s)
+            if (plan.route.orders[s].node == node && plan.members[m].route.party[s])
+                marks |= 1u << m;
+    return marks;
+}
+
+std::uint32_t AllParty(GroupRoute::Plan const& plan)
+{
+    std::uint32_t marks = 0;
+    for (QuestOrder const& order : plan.route.orders)
+        marks |= PartyAt(plan, order.node);
+    return marks;
+}
+
+void DangerMemory()
+{
+    constexpr std::uint8_t LEVEL = 10;
+    constexpr std::uint32_t STRONG_WORTH = 400;  // hundredths: twice the starting worth
+    World world;
+    for (std::uint32_t id = 1; id <= 4; ++id)
+    {
+        world.Node(id, 300.0f * static_cast<float>(id - 1));
+        if (id > 1)
+            world.Link(id - 1, id);
+    }
+    world.Spawn(3, FIRST_CREATURE, 8);
+    world.Npc(4, FIRST_NPC);
+    world.Quest(FIRST_QUEST, 2, {{FIRST_CREATURE, 6}}, FIRST_NPC, FIRST_NPC);
+    Check(world.Plant(), "danger: the graph plants");
+    auto const bot = [&world](std::uint64_t guid, std::uint32_t worth, std::vector<DangerNode> danger)
+    {
+        Bot made = MakeBot(world, guid, LEVEL, 1, {Slot(FIRST_QUEST)});
+        made.snapshot.worthHundredths = worth;
+        made.situation.remembered.danger = std::move(danger);
+        return made;
+    };
+    auto const lone = [&world](Bot const& made)
+    {
+        std::vector<Bot> const bots = {made};
+        std::vector<GroupRoute::Member> const members = MembersOf(world, bots);
+        return GoalRoute::Build(world.graph, *world.targets, members[0].search, bots[0].snapshot, bots[0].context,
+                                bots[0].situation);
+    };
+    std::array<EliteQuest::Fighter, 1> const one{EliteQuest::Fighter{0, 100, LEVEL}};
+    std::uint32_t const soloOurs = EliteQuest::FightStrength(one).Ours();
+    DangerNode const above{3, soloOurs + 1, LEVEL};  // above one ordinary bot, below a pair of them
+
+    // The invariant: an entry at a node without fight needs (the hand-in's, the empty one's) leaves every route as
+    // it was, lone, as a group of one and as a pair, with no stop marked
+    Bot const plain = bot(11, 0, {});
+    Goals::RoutePlan const before = lone(plain);
+    std::vector<Bot> const plainPair = {bot(11, 0, {}), bot(12, 0, {})};
+    GroupRoute::Plan const pairBefore = GroupRoute::Build(world.graph, *world.targets, MembersOf(world, plainPair));
+    std::vector<DangerNode> const elsewhere = {{2, 9000, LEVEL}, {4, 9000, LEVEL}};
+    Bot const noFight = bot(11, 0, elsewhere);
+    std::vector<Bot> const noFightPair = {bot(11, 0, elsewhere), bot(12, 0, elsewhere)};
+    GroupRoute::Plan const pairElsewhere =
+        GroupRoute::Build(world.graph, *world.targets, MembersOf(world, noFightPair));
+    GroupRoute::Plan const oneElsewhere = GroupRoute::Build(world.graph, *world.targets, MembersOf(world, {noFight}));
+    Check(Works(before, 3) && SameRoute(lone(noFight), before) && SameRoute(oneElsewhere.route, before) &&
+              SameRoute(pairElsewhere.route, pairBefore.route) && !AllParty(pairBefore) && !AllParty(pairElsewhere),
+          "danger: an entry at nodes without fight needs leaves the lone, one-member and pair routes as they were (" +
+              OrdersText(pairElsewhere.route) + ")");
+
+    // A lone bot below the entry does not work the node, alone or as a group of one; a stronger bot does, unmarked
+    Bot const weak = bot(11, 0, {above});
+    Goals::RoutePlan const weakRoute = lone(weak);
+    GroupRoute::Plan const weakOne = GroupRoute::Build(world.graph, *world.targets, MembersOf(world, {weak}));
+    Bot const strong = bot(13, STRONG_WORTH, {above});
+    GroupRoute::Plan const strongOne = GroupRoute::Build(world.graph, *world.targets, MembersOf(world, {strong}));
+    Check(!Works(weakRoute, 3) && SameRoute(weakOne.route, weakRoute) && Works(lone(strong), 3) &&
+              Works(strongOne.route, 3) && !AllParty(strongOne),
+          "danger: a lone bot below the entry does not work its node; a stronger bot works it alone, unmarked (" +
+              OrdersText(weakRoute) + ")");
+
+    // A pair that holds works it and both are marked (neither alone would hold); with a stronger member only the
+    // weaker is marked
+    std::vector<Bot> const pair = {bot(11, 0, {above}), bot(12, 0, {})};
+    GroupRoute::Plan const together = GroupRoute::Build(world.graph, *world.targets, MembersOf(world, pair));
+    std::vector<Bot> const mixed = {bot(11, 0, {above}), bot(13, STRONG_WORTH, {})};
+    GroupRoute::Plan const withStrong = GroupRoute::Build(world.graph, *world.targets, MembersOf(world, mixed));
+    Check(
+        Works(together.route, 3) && PartyAt(together, 3) == 3u && AllParty(together) == 3u &&
+            Works(withStrong.route, 3) && PartyAt(withStrong, 3) == 1u && AllParty(withStrong) == 1u,
+        "danger: a pair that holds works the node, its stop marked party for each member that alone would not hold (" +
+            OrdersText(together.route) + ")");
+    std::string why;
+    Check(Covers(together, why) && Covers(withStrong, why), "danger: " + why);
+    // Without elite quests (eliteAllowed false) the side is still the party
+    GroupRoute::Plan const closed =
+        GroupRoute::Build(world.graph, *world.targets, MembersOf(world, pair), {}, nullptr, false);
+    Check(Works(closed.route, 3) && PartyAt(closed, 3) == 3u,
+          "danger: the side is the party also where the group's elite quests are closed");
+
+    // The join keeps the strongest entry per node, compared at the lower level: an entry above the pair from one
+    // member keeps the pair from the node though the other's is weaker
+    DangerNode const beyond{3, 2 * soloOurs + 1000, LEVEL};
+    std::vector<Bot> const joined = {bot(11, 0, {above}), bot(12, 0, {beyond})};
+    GroupRoute::Plan const kept = GroupRoute::Build(world.graph, *world.targets, MembersOf(world, joined));
+    NodeMemory memory;
+    GroupRoute::Detail::JoinMemory(memory, NodeMemory{{}, {}, {}, {{3, 1634, 10}, {5, 100, 10}}});
+    GroupRoute::Detail::JoinMemory(memory, NodeMemory{{}, {}, {}, {{3, 1500, 12}}});
+    GroupRoute::Detail::SortMemory(memory);
+    NodeMemory lower;
+    GroupRoute::Detail::JoinMemory(lower, NodeMemory{{}, {}, {}, {{3, 1000, 12}}});
+    GroupRoute::Detail::JoinMemory(lower, NodeMemory{{}, {}, {}, {{3, 1634, 10}}});
+    GroupRoute::Detail::SortMemory(lower);
+    Check(!Works(kept.route, 3) && memory.danger == std::vector<DangerNode>{{3, 1500, 12}, {5, 100, 10}} &&
+              lower.danger == std::vector<DangerNode>{{3, 1634, 10}},
+          "danger: the join keeps the strongest entry per node, read at the lower level");
+
+    // The level rule: an entry judged at a lower level weighs less, one judged higher more (awareness's levelStep)
+    EliteQuest::Party higherSolo = EliteQuest::FightStrength(one);
+    higherSolo.level = LEVEL + 4;
+    std::array<EliteQuest::Fighter, 2> const two{one.front(), one.front()};
+    EliteQuest::Party const pairParty = EliteQuest::FightStrength(two);
+    Check(!EliteQuest::HoldsStrength(EliteQuest::FightStrength(one), above.strength, LEVEL) &&
+              EliteQuest::HoldsStrength(higherSolo, above.strength, LEVEL) &&
+              EliteQuest::HoldsStrength(pairParty, above.strength, LEVEL) &&
+              !EliteQuest::HoldsStrength(pairParty, above.strength, LEVEL + 5) &&
+              !EliteQuest::HoldsStrength(EliteQuest::Party{}, 1, LEVEL),
+          "danger: an entry is read at the side's level; an empty side holds nothing");
+}
+
+// Groups-guilds WS16d-3 (WS.41, WS.42): the partner's answer at a camp, through the ask's own chain (QuestGroupBoard's
+// evaluation job, BuildMembers): each bot's own route as a group of one without its group size, the pair's shared
+// plan without route moves, each with the weights its situation gives; then the one rule (QuestGroupRules::Join)
+GroupRoute::Plan Evaluate(World const& world, std::vector<Bot> const& bots, bool alone)
+{
+    std::size_t const count = bots.size();
+    std::vector<Snapshot> snapshots;
+    std::vector<RouteContext> contexts;
+    std::vector<Goals::Situation> situations;
+    std::vector<GroupRoute::Member> members;
+    snapshots.reserve(count);
+    contexts.reserve(count);
+    situations.reserve(count);
+    for (Bot const& bot : bots)
+    {
+        snapshots.push_back(bot.snapshot);
+        situations.push_back(bot.situation);
+        situations.back().route = nullptr;
+        if (alone)
+            snapshots.back().groupSize = 0;
+        else
+            situations.back().routeMoves = false;
+        contexts.push_back(bot.context);
+        contexts.back().weights = Goals::RouteWeightsFor(Goals::Prepare(snapshots.back(), situations.back()));
+    }
+    for (std::size_t i = 0; i < count; ++i)
+        members.push_back({&snapshots[i], &contexts[i], &situations[i],
+                           GroupRoute::MemberSearch(world.graph, snapshots[i].route, {}, count)});
+    return GroupRoute::Build(world.graph, *world.targets, members);
+}
+
+struct CampAnswer
+{
+    QuestGroupRules::Answer answer{QuestGroupRules::Answer::Gain};
+    QuestGroupRules::Member newcomer;
+    bool aloneWorks{true};  // the newcomer's own route works the camp
+    bool sharedWorks{false};
+    std::uint32_t party{0};  // the shared plan's party marks at the camp
+    std::string orders;      // the shared route, then the newcomer's own
+};
+
+// The pair's last bot asks the first, as Ask and the evaluation job do (the members' own figures read as the second
+// pass reads them: the gain is answered first either way)
+CampAnswer AskAtCamp(World const& world, std::vector<Bot> const& pair, std::uint32_t camp)
+{
+    CampAnswer ask;
+    GroupRoute::Plan const shared = Evaluate(world, pair, false);
+    if (shared.members.size() != pair.size())
+        return ask;
+    std::vector<QuestGroupRules::Member> members(pair.size());
+    for (std::size_t i = 0; i < pair.size(); ++i)
+    {
+        GroupRoute::Plan const own = Evaluate(world, {pair[i]}, true);
+        members[i].level = pair[i].snapshot.level;
+        members[i].shared = {shared.members[i].route.worth, shared.members[i].route.minutes};
+        if (own.members.size() == 1)
+            members[i].alone = {own.members[0].route.worth, own.members[0].route.minutes};
+        if (i + 1 == pair.size())
+        {
+            ask.aloneWorks = Works(own.route, camp);
+            ask.orders = OrdersText(shared.route) + " / alone " + OrdersText(own.route);
+        }
+    }
+    ask.newcomer = members.back();
+    ask.answer = QuestGroupRules::Join(members.back(), false,
+                                       std::span<QuestGroupRules::Member const>(members.data(), members.size() - 1),
+                                       QuestGroupRules::Tuning{});
+    ask.sharedWorks = Works(shared.route, camp);
+    ask.party = PartyAt(shared, camp);
+    return ask;
+}
+
+std::string FiguresText(CampAnswer const& ask)
+{
+    return "alone " + std::to_string(ask.newcomer.alone.Rate()) + ", shared " +
+           std::to_string(ask.newcomer.shared.Rate()) + ", answer " + std::to_string(static_cast<int>(ask.answer)) +
+           "; " + ask.orders;
+}
+
+// Two bots whose only work of weight is a camp each holds a danger entry for (the entry the live bots of pack-camp
+// wrote at their judgement), and a light quest far off: the newcomer's own route leaves the camp, the pair's works it
+// as a party stop of both, and the answer is a join. The same pair with a quest ready to hand in beside its start (the
+// live fixture's quest 85, taken at a giver there): most of both figures is that hand-in, so the shared route gains
+// under one step and the newcomer is refused for gain
+void CampAsk()
+{
+    constexpr std::uint8_t LEVEL = 10;
+    constexpr std::uint32_t CAMP = 3;
+    constexpr std::uint32_t FAR_QUEST = FIRST_QUEST + 1;
+    constexpr std::uint32_t READY_QUEST = FIRST_QUEST + 2;
+    World world;
+    world.Node(1, 0.0f);     // the bots' start, at the camp's edge
+    world.Node(2, 40.0f);    // the giver beside it, ender of the ready quest
+    world.Node(3, 120.0f);   // the camp
+    world.Node(4, 600.0f);   // the camp quest's ender
+    world.Node(5, -900.0f);  // the light quest far off
+    world.Link(1, 2);
+    world.Link(2, 3);
+    world.Link(3, 4);
+    world.Link(1, 5);
+    world.Spawn(CAMP, FIRST_CREATURE, 8);
+    world.Spawn(5, FIRST_CREATURE + 1, 4);
+    world.Npc(4, FIRST_NPC);
+    world.Npc(2, FIRST_NPC + 1);
+    world.Npc(5, FIRST_NPC + 2);
+    world.Quest(FIRST_QUEST, 2, {{FIRST_CREATURE, 6}}, FIRST_NPC, FIRST_NPC);
+    world.Quest(FAR_QUEST, 1, {{FIRST_CREATURE + 1, 3}}, FIRST_NPC + 2, FIRST_NPC + 2);
+    world.Quest(READY_QUEST, 4, {{FIRST_CREATURE + 3, 1}}, FIRST_NPC + 1, FIRST_NPC + 1);
+    Check(world.Plant(), "camp ask: the graph plants");
+
+    std::array<EliteQuest::Fighter, 1> const one{EliteQuest::Fighter{0, 100, LEVEL}};
+    DangerNode const left{CAMP, EliteQuest::FightStrength(one).Ours() + 1, LEVEL};  // above one, below the pair
+    auto const bot = [&world, &left](std::uint64_t guid, bool ready)
+    {
+        std::vector<QuestSlot> log = {Slot(FIRST_QUEST), Slot(FAR_QUEST)};
+        if (ready)
+        {
+            log.push_back(Slot(READY_QUEST, 1));
+            log.back().state = QuestPlan::SLOT_COMPLETE;
+        }
+        Bot made = MakeBot(world, guid, LEVEL, 1, std::move(log));
+        made.situation.remembered.danger = {left};
+        return made;
+    };
+
+    CampAnswer const camp = AskAtCamp(world, {bot(11, false), bot(12, false)}, CAMP);
+    std::printf("camp ask, camp only: %s\n", FiguresText(camp).c_str());
+    Check(!camp.aloneWorks && camp.sharedWorks && camp.party == 3u && camp.answer == QuestGroupRules::Answer::Join,
+          "camp ask: two bots too weak alone for their camp join; the pair works it as a party stop (" +
+              FiguresText(camp) + ")");
+
+    CampAnswer const handIn = AskAtCamp(world, {bot(11, true), bot(12, true)}, CAMP);
+    std::printf("camp ask, ready hand-in: %s\n", FiguresText(handIn).c_str());
+    Check(handIn.answer == QuestGroupRules::Answer::Gain,
+          "camp ask: with a quest ready to hand in beside the start the newcomer is refused for gain (" +
+              FiguresText(handIn) + ")");
 }
 
 // The first walk is the slowest member's: a member at half the speed doubles it. A group walks without hearthstones
@@ -977,6 +1272,8 @@ int main(int argc, char** argv)
     SlowestWalk();
     ShareTakes();
     EliteQuests();
+    DangerMemory();
+    CampAsk();
     GeneratedWorlds(seed);
     std::printf("group-route: %d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;

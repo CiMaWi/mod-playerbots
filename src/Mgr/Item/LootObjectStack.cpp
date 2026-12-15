@@ -561,11 +561,24 @@ bool LootObjectStack::OwnsCast(Spell const* spell) const
     return guid && (spell->m_targets.GetGOTargetGUID() == guid || spell->m_targets.GetUnitTargetGUID() == guid);
 }
 
+static void QueueLootRelease(Player* bot, ObjectGuid guid)
+{
+    WorldPacket* packet = new WorldPacket(CMSG_LOOT_RELEASE, 8);
+    *packet << guid;
+    bot->GetSession()->QueuePacket(packet);
+}
+
 bool LootObjectStack::LootOpened(ObjectGuid guid)
 {
     if (!_interaction.Open(guid.GetRawValue(), getMSTime()))
         return false;
 
+    // The open's row (planner PN40): its TravelLootRelease comes at least the window's hold later
+    EventLog::Emit(bot, EventLog::EventType::TravelLootOpen,
+                   guid.IsGameObject() ? "object"
+                   : guid.IsItem()     ? "item"
+                                       : "corpse",
+                   InteractionGeneration(), static_cast<int64>(guid.GetRawValue()));
     Trace("open", "response");
     return true;
 }
@@ -573,14 +586,9 @@ bool LootObjectStack::LootOpened(ObjectGuid guid)
 void LootObjectStack::CompleteResponse(ObjectGuid guid, uint32 gold, uint32 stored, bool leftForRoom)
 {
     LootInteraction::CompleteResponse(
-        _interaction, guid.GetRawValue(), gold, stored, guid.IsGameObject(), leftForRoom,
-        [&] { DeferLoot(guid, "open"); }, [&] { LeaveLoot(guid, stored); }, [&] { Remove(guid); },
-        [&]
-        {
-            WorldPacket* packet = new WorldPacket(CMSG_LOOT_RELEASE, 8);
-            *packet << guid;
-            bot->GetSession()->QueuePacket(packet);
-        });
+        _interaction, guid.GetRawValue(), gold, stored, guid.IsGameObject(), leftForRoom, getMSTime(),
+        LootInteraction::HoldMs(urand(0, LootInteraction::HoldSpreadMs), stored), [&] { DeferLoot(guid, "open"); },
+        [&] { LeaveLoot(guid, stored); }, [&] { Remove(guid); }, [&] { QueueLootRelease(bot, guid); });
 }
 
 bool LootObjectStack::AcceptUnsolicitedLoot(ObjectGuid guid)
@@ -655,6 +663,13 @@ void LootObjectStack::Observe(uint32 now, bool canMove)
 
     if (_interaction.Current == LootInteraction::Phase::AwaitingRelease)
     {
+        // The held window's release when its hold has passed (planner PN40); the core closes it before a later look
+        LootInteraction::ReleaseWhenDue(_interaction, now,
+                                        [&]
+                                        {
+                                            QueueLootRelease(bot, guid);
+                                            Trace("hold", "due");
+                                        });
         if (LootInteraction::ConsumeClosed(_interaction, bot->GetLootGUID().GetRawValue(),
                                            GET_PLAYERBOT_AI(bot)->GetTravel().completedLootInteractions,
                                            [&](char const* detail)

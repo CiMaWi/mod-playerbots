@@ -9,6 +9,7 @@
 #include <ctime>
 #include <list>
 #include <memory>
+#include <optional>
 #include <string_view>
 #include <utility>
 #include <variant>
@@ -21,12 +22,13 @@
 #include "BroadcastHelper.h"
 #include "ChatHelper.h"
 #include "ClassQuestRules.h"
-#include "CombatTarget.h"
 #include "Creature.h"
 #include "G3D/Vector2.h"
 #include "GameObject.h"
+#include "GoToRules.h"
 #include "GossipDef.h"
 #include "GridTerrainData.h"
+#include "Group.h"
 #include "ItemUsageValue.h"
 #include "Log.h"
 #include "LootObjectStack.h"
@@ -36,6 +38,7 @@
 #include "NewRpgHelpers.h"
 #include "NewRpgInfo.h"
 #include "NewRpgInternal.h"
+#include "NewRpgQuestCamp.h"
 #include "NewRpgSoughtTarget.h"
 #include "NewRpgStatusEnd.h"
 #include "ObjectAccessor.h"
@@ -43,6 +46,7 @@
 #include "ObjectGuid.h"
 #include "ObjectMgr.h"
 #include "PathGenerator.h"
+#include "PerfMonitor.h"
 #include "PlannerBotState.h"
 #include "PlannerService.h"
 #include "Player.h"
@@ -62,22 +66,26 @@
 #include "QuestPlaceRules.h"
 #include "Random.h"
 #include "RpgMemos.h"
+#include "RpgNavMeshSnap.h"
 #include "StatsWeightCalculator.h"
 #include "Steering.h"
 #include "TestConstraints.h"
 #include "Timer.h"
 #include "TravelMgr.h"
+#include "UnreachedSpawns.h"
 #include "WorldLog.h"
 #include "WorldLogFormat.h"
 #include "WorldLogStatus.h"
 #include "WorldPacket.h"
 #include "WorldSession.h"
 
+using NewRpgInternal::CampTrigger;
+using NewRpgInternal::PartyMates;
+using NewRpgInternal::QUEST_SCAN_YARDS;
+
 namespace
 {
 // WT35a: the executor's seek and engagement (adapted from mod-playerbots PR #2632, head d4e5d110; tuning values)
-constexpr uint32 QUEST_SCAN_MS = 2 * IN_MILLISECONDS;         // a seek at most this often
-constexpr float QUEST_SCAN_YARDS = 150.0f;                    // and at most this far (and within sight)
 constexpr float QUEST_ENGAGE_YARDS = 30.0f;                   // within this and in sight: the attack
 constexpr float QUEST_TARGET_MOVED_YARDS = 10.0f;             // a held target that moved this far is walked to anew
 constexpr float QUEST_ARRIVE_YARDS = 10.0f;                   // at the place
@@ -131,8 +139,46 @@ void SitOut(Player* bot, Planner::QuestOrderRun& run, uint32 questId, float yard
     if (!Planner::QuestFieldExec::SitsDown(run, still, now))
         return;
     bot->SetStandState(UNIT_STAND_STATE_SIT);
-    Planner::QuestFieldExec::SatDown(run, now);
-    Trace(bot, "sit", "wait", yards, questId);
+    // Planner PN44: the sit at a drawn place lasts a drawn length (MovesOn); the row names where the bot sits and its
+    // yards to the nearest spawn of a sought entry at the node (-1: none), once per sit (a row keeps 3 alternatives)
+    Planner::QuestFieldExec::SatDown(run, now, Planner::QuestFieldExec::SitLengthMs(run, frand(0.0f, 1.0f)));
+    std::shared_ptr<Planner::NodeTargets const> const nodes = Planner::Nodes();
+    float const x = bot->GetPositionX();
+    float const y = bot->GetPositionY();
+    float const spawnYards =
+        Planner::QuestFieldExec::NearestSpawnYards(Planner::QuestFieldExec::ViewOf(nodes.get()), run, x, y);
+    Trace(bot, "sit", "wait", yards, questId, {{"spawn_yd", spawnYards}, {"x", x}, {"y", y}});
+}
+
+// Planner PN44 (PN.50): the wait's next place (QuestFieldExec::DrawPlace) put on the mesh round its spawn; a place the
+// mesh does not carry there (or whose tile is not loaded) is the spawn's own point. None drawn: the node's point. Once
+// at the arrival and once after each sit at a place, never per look
+void DrawWaitPlace(Player* bot, NewRpgInfo::DoQuest& data, bool move)
+{
+    constexpr float SNAP_ACROSS_YARDS = 2.0f;
+    constexpr float SNAP_VERTICAL_YARDS = 8.0f;
+    Planner::QuestOrderRun& run = *data.order;
+    std::shared_ptr<Planner::NodeTargets const> const nodes = Planner::Nodes();
+    std::optional<Planner::QuestFieldExec::WaitPlace> const place = Planner::QuestFieldExec::DrawPlace(
+        Planner::QuestFieldExec::ViewOf(nodes.get()), run, frand(0.0f, 1.0f), frand(0.0f, 1.0f), frand(0.0f, 1.0f));
+    if (!place)
+    {
+        Planner::QuestFieldExec::TakePlace(run, 0, 0.0f, 0.0f, 0.0f);
+        return;
+    }
+    float x = place->at.x;
+    float y = place->at.y;
+    float z = place->at.z;
+    if (NavMeshSnap::Nearest(bot->GetMap(), x, y, z, SNAP_ACROSS_YARDS, SNAP_VERTICAL_YARDS) !=
+        NavMeshSnap::Result::Found)
+    {
+        x = place->spawn.x;
+        y = place->spawn.y;
+        z = place->spawn.z;
+    }
+    Planner::QuestFieldExec::TakePlace(run, place->spot, x, y, z);
+    Trace(bot, "wait_place", move ? "move" : "arrival", bot->GetExactDist2d(x, y), data.questId,
+          {{"x", x}, {"y", y}, {"spawn_yd", std::hypot(x - place->spawn.x, y - place->spawn.y)}});
 }
 
 // Whether the objective in this quest-log slot (0..3 creature or object, QUEST_OBJECTIVES_COUNT + i item i) still
@@ -236,23 +282,6 @@ bool PickOpen(Player* bot, NewRpgInfo::DoQuest const& data)
            bot->GetQuestStatus(data.questId) == QUEST_STATUS_INCOMPLETE &&
            SlotOpen(data.quest, it->second, data.objectiveIdx);
 }
-
-// Groups and guilds WS13c, trigger 1: the creature's tapper when it is a bot on the bot's map whose running quest order
-// seeks the creature's kind too (its published need: the order's seeks, kills and drops alike), else null
-Player* OverlappingTapper(Player* bot, Creature* creature)
-{
-    Player* tapper = creature->GetLootRecipient();
-    if (!tapper || tapper == bot || !tapper->IsInWorld() || tapper->GetMap() != bot->GetMap())
-        return nullptr;
-    PlayerbotAI* ai = GET_PLAYERBOT_AI(tapper);
-    auto const* doing = ai ? std::get_if<NewRpgInfo::DoQuest>(&ai->rpgInfo.data) : nullptr;
-    if (!doing || !doing->order)
-        return nullptr;
-    for (Planner::QuestOrderSeek const& seek : doing->order->seeks)
-        if (!seek.object && seek.entry == creature->GetEntry())
-            return tapper;
-    return nullptr;
-}
 }  // namespace
 
 bool NewRpgDoQuestAction::DoIncompleteQuest(NewRpgInfo::DoQuest& data)
@@ -321,7 +350,7 @@ bool NewRpgDoQuestAction::DoIncompleteQuest(NewRpgInfo::DoQuest& data)
     {
         if (!data.targetGuid.IsEmpty())
             return EngageHeld(data);
-        if (!data.lastScan || GetMSTimeDiffToNow(data.lastScan) >= QUEST_SCAN_MS)
+        if (Planner::QuestFieldExec::LookDue(data.lastScan, GetMSTimeDiffToNow(data.lastScan)))
         {
             data.lastScan = getMSTime();
             if (SeekHeld(data))
@@ -482,6 +511,27 @@ void LogOffPlace(Player* bot, NewRpgInfo::DoQuest& data)
 }
 }  // namespace
 
+bool NewRpgDoQuestAction::SkipListed(NewRpgInfo::DoQuest& data, WorldObject const* target) const
+{
+    std::string_view const cause = UnreachedSpawns::CauseOf(target);
+    if (cause.empty())
+        return false;
+    float const offSpawn = UnreachedSpawns::YardsFromSpawn(target);
+    if (!::GoTo::ListedRefusal(cause, offSpawn))
+        return false;
+    uint32 const spawn = UnreachedSpawns::SpawnOf(target);
+    uint64 const key = (target->ToGameObject() ? uint64(1) << 32 : 0) | spawn;
+    if (std::find(data.listedSkipped.begin(), data.listedSkipped.end(), key) == data.listedSkipped.end())
+    {
+        data.listedSkipped.push_back(key);
+        // not the file's Trace: a skip is no step of the executor, so it chains no next one
+        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::QuestExec, "skip_unreached", cause, offSpawn,
+                           {{"spawn", static_cast<float>(spawn)}, {"entry", static_cast<float>(target->GetEntry())}},
+                           data.questId);
+    }
+    return true;
+}
+
 bool NewRpgDoQuestAction::OnOrder(NewRpgInfo::DoQuest const& data, WorldObject const* target,
                                   Planner::NodeTargets const* nodes) const
 {
@@ -582,6 +632,12 @@ bool NewRpgDoQuestAction::DoOrder(NewRpgInfo::DoQuest& data)
 {
     Planner::QuestOrderRun& run = *data.order;
     uint32 const now = getMSTime();
+    // Planner PN46: each part of the step is a PerfMonitor row, one after the other, so a [Stall] names the part it
+    // sat in (StallRecord.h); the look has its own two rows, outside every part
+    std::optional<PerfMonitorScope> part;
+    auto const partRow = [&part](char const* name)
+    { part.emplace(PerfMonitor::IsEnabled() ? sPerfMonitor.acquire(PERF_MON_TOTAL, name) : nullptr); };
+    partRow("quest exec danger");
     // Awareness AS13 (AS.29): a flight does not end the order; the danger awareness raised while it ran does, `danger`,
     // read at every step of the order out of combat (its walk, wait and engage alike: a bot fleeing on its way to the
     // target never reaches the engage while the danger lasts; ASL1). AwarenessRules::DangerEndsOrder is the rule
@@ -636,13 +692,14 @@ bool NewRpgDoQuestAction::DoOrder(NewRpgInfo::DoQuest& data)
         else if (!data.relookAt)
             Trace(bot, "relook", "dropped", 0.0f, data.questId, StretchAlternatives(botAI, flight));
     }
+    partRow("quest exec arrival");
     // The held target's objective closed (its count met, its quest complete or gone): it is let go
     if (!data.targetGuid.IsEmpty() && !PickOpen(bot, data))
         ClearTarget(data);
     // A held target is work found: the dry clock waits while the bot works one
     if (!data.targetGuid.IsEmpty())
         run.lastFound = Planner::QuestFieldExec::Stamp(now);
-    float const yards = bot->GetDistance(data.pos);
+    float yards = bot->GetDistance(data.pos);
     // Questing-2 QS25a (QS.23): a field order at a node arrives within the node's reach plus 50 yd of its point, every
     // other aim at the aim (QuestFieldExec::ArrivesNow); the stay counts from there, a node order's dry clock from its
     // point or a find (QuietMs)
@@ -659,6 +716,13 @@ bool NewRpgDoQuestAction::DoOrder(NewRpgInfo::DoQuest& data)
         if (DropOrderEnderSkips(botAI, run.order))
             context->GetValue<ObjectGuid>("new rpg quest giver")->Reset();
     }
+    // Planner PN44 (PN.50): an arrived field order at a node waits at a place drawn among its sought entries' spawns,
+    // not at the node's point: from the arrival on its yards are to that place, in the plane, so the first stand
+    // (pointAt), the empty look, the walk and the sit are all at it. Without a place, the node's point as before
+    if (Planner::QuestFieldExec::DrawsPlace(run))
+        DrawWaitPlace(bot, data, false);
+    if (run.waitSpot)
+        yards = bot->GetExactDist2d(run.waitX, run.waitY);
     if (Planner::QuestFieldExec::PointNow(run, yards))
     {
         run.pointAt = Planner::QuestFieldExec::Stamp(now);
@@ -666,8 +730,11 @@ bool NewRpgDoQuestAction::DoOrder(NewRpgInfo::DoQuest& data)
               {{"node", static_cast<float>(run.order.node)},
                {"since_s", (now - run.arrivedAt) / static_cast<float>(IN_MILLISECONDS)}});
     }
+    if (Planner::QuestFieldExec::PlaceNow(run, yards))
+        run.placeAt = Planner::QuestFieldExec::Stamp(now);
     // Questing WQ43 (L4): a bot still closing on its aim, between its fights, restarts the walk's bound
     Planner::QuestFieldExec::NoteCloser(run, yards, now);
+    partRow("quest exec end");
     // The order's own end (QuestFieldExec::End); of its ends only no_ender writes failure rows, and a hand-in the
     // bags refuse is none: the end names the bags (NameEnd, questing WQ18b)
     if (std::optional<Planner::QuestOrderEnd> const found =
@@ -694,11 +761,19 @@ bool NewRpgDoQuestAction::DoOrder(NewRpgInfo::DoQuest& data)
     using Planner::QuestFieldExec::OrderStep;
     if (Planner::QuestFieldExec::StepOf(!data.targetGuid.IsEmpty(), yards) == OrderStep::Target)
     {
+        partRow("quest exec engage");
         NewRpgHelpers::StandFromOrderWait(botAI, "target");
-        return EngageHeld(data);
+        ObjectGuid const target = data.targetGuid;
+        bool const engaged = EngageHeld(data);
+        // PN48 fix (QuestFieldExec::YieldOf): a held target whose approach waits on a trip lets the trip step; the
+        // engage may have ended the status or let the target go, so the data is read again
+        if (auto* still = std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data); still && still->targetGuid == target)
+            still->tripCarried = ApproachByTrip(target) ? target : ObjectGuid::Empty;
+        return engaged;
     }
+    part.reset();
     // A target let go makes the next look due at once (ClearTarget), so one in sight is taken before a step to the aim
-    bool const look = !data.lastScan || GetMSTimeDiffToNow(data.lastScan) >= QUEST_SCAN_MS;
+    bool const look = Planner::QuestFieldExec::LookDue(data.lastScan, GetMSTimeDiffToNow(data.lastScan));
     if (look)
     {
         data.lastScan = getMSTime();
@@ -715,9 +790,17 @@ bool NewRpgDoQuestAction::DoOrder(NewRpgInfo::DoQuest& data)
             return true;
         }
     }
+    // Planner PN48 (PN.56): on the order's trip a look that holds nothing ends the pass (no wait, trigger, empty look
+    // or walk): the trip is the walk, and its follower steps on (QuestFieldExec::YieldOf)
+    if (botAI->GetTravel().Trip())
+        return false;
+    // Groups-guilds WS16d-3 (WS.42): at a party stop a member apart from every present mate walks to the nearest
+    if (StepToMate(data))
+        return true;
     // Awareness AW54d (DP.23): a look that left a creature and holds none waits aside or ends the order (awareness's
     // NewRpgQuestWait.cpp); else nothing was left. AS33 (AS32 fault 1b): asked before the trigger's walk, since an
     // open wait holds every step to the aim, a trigger's too; a node whose look left a creature is not reported empty
+    partRow("quest exec aside");
     if (WaitAside(data))
         return true;
     // Questing-3 QT32 (QT.20): none in sight, the trigger of an open explore need is walked into before the node is
@@ -731,11 +814,25 @@ bool NewRpgDoQuestAction::DoOrder(NewRpgInfo::DoQuest& data)
         NoteEmptyLook(botAI, bot, data, yards);
     // None in sight: to the aim (travel's walk), arrived or not (QS25a); only there the bot sits out the wait (QS7a;
     // the user, 2026-11-28). A node seen empty asks the planner at once (QT30); the order's dry end gives the choice
-    // back to it where no plan answered or the wait it paid for brought nothing
-    if (Planner::QuestFieldExec::StepOf(false, yards) == OrderStep::ToAim)
-        return WalkOn(data, data.pos, yards, false, 0, Planner::QuestFieldExec::POINT_YARDS);
+    // back to it where no plan answered or the wait it paid for brought nothing. PN44: the aim of an arrived field
+    // order at a node is its drawn place, and a sit there that lasted its length walks on to the next place
+    float const atYards = Planner::QuestFieldExec::WaitYards(run);
+    if (Planner::QuestFieldExec::StepOf(false, yards, atYards) == OrderStep::ToAim)
+    {
+        WorldPosition const aim =
+            run.waitSpot ? WorldPosition(bot->GetMapId(), run.waitX, run.waitY, run.waitZ) : data.pos;
+        partRow("quest exec walk");
+        return WalkOn(data, aim, yards, false, 0, atYards);
+    }
+    partRow("quest exec sit");
     if (data.walkDest != WorldPosition())
         ResetWalk(data);
+    if (Planner::QuestFieldExec::MovesOn(run, now))
+    {
+        NewRpgHelpers::StandFromOrderWait(botAI, "move");
+        DrawWaitPlace(bot, data, true);
+        return true;
+    }
     SitOut(bot, run, data.questId, yards);
     return false;
 }
@@ -746,6 +843,9 @@ bool NewRpgDoQuestAction::LookOrder(NewRpgInfo::DoQuest& data)
     Planner::QuestOrderRun const& run = *data.order;
     if (run.seeks.empty())
         return false;
+    // The look's grid searches and its pick, two rows (PN45)
+    std::optional<PerfMonitorScope> scanRow;
+    scanRow.emplace(PerfMonitor::IsEnabled() ? sPerfMonitor.acquire(PERF_MON_TOTAL, "quest exec look scan") : nullptr);
     // One look per kind over the entries of every open need
     std::vector<uint32> creatureEntries;
     std::vector<uint32> objectEntries;
@@ -785,16 +885,14 @@ bool NewRpgDoQuestAction::LookOrder(NewRpgInfo::DoQuest& data)
                     passedOver = passedOver ? passedOver : creature;
                     continue;
                 }
-                if (Planner::QuestExec::Remembered(data.passed, creature->GetGUID()))
+                if (Planner::QuestExec::Remembered(data.passed, creature->GetGUID()) || SkipListed(data, creature))
                     continue;
                 add(creature->GetEntry(), false, creature->GetGUID().GetRawValue(), creature->GetSpawnId(),
                     creature->GetPositionX(), creature->GetPositionY());
             }
-        // Groups and guilds WS13c, trigger 1 (plan 3.9 point 6): the pass-over of a target tapped by another free bot
-        // whose running order seeks it too asks whether the two quest together (one ask a look, at most)
-        if (passedOver && QuestGroupBoard::MayForm(botAI))
-            if (Player* tapper = OverlappingTapper(bot, passedOver))
-                QuestGroupBoard::Instance().NoteTap(bot, tapper);
+        // Groups and guilds WS16d-2, the camp trigger's cause tap (WS.41): the pass-over of a target another tapped
+        if (passedOver)
+            CampTrigger(botAI, bot, passedOver, QuestGroupBoard::Trigger::Tap, campLookMs);
     }
     if (!objectEntries.empty())
     {
@@ -802,9 +900,19 @@ bool NewRpgDoQuestAction::LookOrder(NewRpgInfo::DoQuest& data)
         bot->GetGameObjectListWithEntryInGrid(objects, objectEntries, range);
         for (GameObject* go : objects)
             if (go->isSpawned() && !Planner::QuestExec::Remembered(data.passed, go->GetGUID()) &&
-                !Planner::QuestExec::Remembered(data.sightLeft, go->GetGUID()))
+                !Planner::QuestExec::Remembered(data.sightLeft, go->GetGUID()) && !SkipListed(data, go))
                 add(go->GetEntry(), true, 0, go->GetSpawnId(), go->GetPositionX(), go->GetPositionY());
     }
+    // Groups-guilds WS16d-3 (WS.42): at a party stop only the creatures within helpYards of a present mate
+    // (KeepByMates); the seek of the picked kind asks the same (partyMates, for this look's picks only)
+    std::vector<Planner::QuestFieldExec::Mate> mates = PartyMates(bot, run.order, range);
+    if (!Planner::QuestFieldExec::KeepByMates(candidates, mates, bot->GetPositionX(), bot->GetPositionY(),
+                                              AwarenessRules::STRENGTH.helpYards))
+        mates.clear();
+    partyMates = std::move(mates);
+    scanRow.reset();
+    PerfMonitorScope const pickRow(
+        PerfMonitor::IsEnabled() ? sPerfMonitor.acquire(PERF_MON_TOTAL, "quest exec look pick") : nullptr);
     Planner::QuestFieldExec::PickAsk const ask = OrderAsk(bot, data);
     std::shared_ptr<Planner::NodeTargets const> const nodes = Planner::Nodes();  // QS25a: once per look
     Planner::QuestFieldExec::NodeView const view = Planner::QuestFieldExec::ViewOf(nodes.get());
@@ -824,10 +932,14 @@ bool NewRpgDoQuestAction::LookOrder(NewRpgInfo::DoQuest& data)
         uint32 const need = candidates[*at].need;
         uint32 const entry = candidates[*at].entry;
         if (PickNeed(data, need) && SeekHeld(data, entry))
+        {
+            partyMates.clear();
             return true;
+        }
         std::erase_if(candidates, [need, entry](Candidate const& candidate)
                       { return candidate.need == need && candidate.entry == entry; });
     }
+    partyMates.clear();
     return false;
 }
 
@@ -853,7 +965,7 @@ bool NewRpgDoQuestAction::PickNeed(NewRpgInfo::DoQuest& data, uint32 const need)
     return true;
 }
 
-bool NewRpgDoQuestAction::ValidTarget(NewRpgInfo::DoQuest const& data, Creature* creature,
+bool NewRpgDoQuestAction::ValidTarget(NewRpgInfo::DoQuest& data, Creature* creature,
                                       Planner::NodeTargets const* nodes) const
 {
     // Open (alive, not tapped by another: its kill would bring no credit, not friendly) and not passed over
@@ -863,6 +975,8 @@ bool NewRpgDoQuestAction::ValidTarget(NewRpgInfo::DoQuest const& data, Creature*
     if ((data.work == static_cast<uint8>(Planner::QuestExec::Work::Use) ||
          data.work == static_cast<uint8>(Planner::QuestExec::Work::Cast)) &&
         !bot->IsHostileTo(creature))
+        return false;
+    if (SkipListed(data, creature))
         return false;
     // questing WQ20: on an order a creature the order does not take (QuestFieldExec::OnOrder: before the arrival not
     // of its place and beyond the way's allowance) is left, though nearer than the one the look picked
@@ -904,7 +1018,15 @@ bool NewRpgDoQuestAction::SeekTarget(NewRpgInfo::DoQuest& data, float maxYards, 
     // ones nearer than it, at most PICK_CANDIDATES, one class and no wait. When the pick takes none, Judge on each
     // keeps the left rows and the order's judgements, and the unasked one is taken
     std::shared_ptr<Planner::NodeTargets const> const nodes = data.order ? Planner::Nodes() : nullptr;  // QS25a: once
-    auto const valid = [this, &data, &nodes](Creature* creature) { return ValidTarget(data, creature, nodes.get()); };
+    // Groups-guilds WS16d-3: a party stop's look asks for a creature within helpYards of a mate (LookOrder's
+    // partyMates)
+    auto const valid = [this, &data, &nodes](Creature* creature)
+    {
+        return ValidTarget(data, creature, nodes.get()) &&
+               (partyMates.empty() ||
+                Planner::QuestFieldExec::NearMate(partyMates, creature->GetPositionX(), creature->GetPositionY(),
+                                                  AwarenessRules::STRENGTH.helpYards));
+    };
     std::vector<Creature*> asked;
     Creature* unasked = nullptr;
     auto const collect = [this, &asked, &unasked](Creature* creature)
@@ -993,7 +1115,8 @@ bool NewRpgDoQuestAction::EngageTarget(NewRpgInfo::DoQuest& data)
 
     // A switch needs a target twice as close, so equally near creatures do not take turns; on an order only to one of
     // the held kind, which its pick chose by worth (questing-2 QS25b)
-    if (yards > QUEST_ENGAGE_YARDS && (!data.lastScan || GetMSTimeDiffToNow(data.lastScan) >= QUEST_SCAN_MS))
+    if (yards > QUEST_ENGAGE_YARDS &&
+        Planner::QuestFieldExec::LookDue(data.lastScan, GetMSTimeDiffToNow(data.lastScan)))
     {
         data.lastScan = getMSTime();
         ObjectGuid const held = data.targetGuid;
@@ -1148,6 +1271,7 @@ void NewRpgDoQuestAction::ClearTarget(NewRpgInfo::DoQuest& data)
     }
     data.targetGuid = ObjectGuid::Empty;
     data.targetPos = WorldPosition();
+    data.tripCarried = ObjectGuid::Empty;
     data.engagedMs = 0;
     data.ticking = false;
     data.attackCalls = 0;
@@ -1166,39 +1290,6 @@ void NewRpgDoQuestAction::ClearTarget(NewRpgInfo::DoQuest& data)
 // one is not asked. A left one (strong, many) writes `decision target left <reason>` at most once per creature and
 // minute, as the grind does (GrindTargetValue::Takes), and on an order counts (QuestFieldExec::NoteJudged: an order
 // whose every target is left ends danger). One the picture does not hold is unknown: no row, never counted as left
-Planner::TargetJudgement NewRpgDoQuestAction::Judge(NewRpgInfo::DoQuest& data, Creature* creature)
-{
-    // Questing-2 QS28: nor is a critter nobody fights, which cannot fight back (awareness's picture leaves it out, so
-    // its answer would be unknown and the critter of a quest never held)
-    if (bot->IsFriendlyTo(creature) || (creature->IsCritter() && !creature->IsInCombat()))
-        return Planner::TargetJudgement::Unasked;
-    uint64 const guid = creature->GetGUID().GetRawValue();
-    AwarenessRules::TargetAnswer const answer = Awareness::JudgeTarget(botAI, guid);
-    if (answer.take)
-        return Planner::TargetJudgement::Take;
-    if (answer.reason == AwarenessRules::TargetReason::Unknown)
-        return Planner::TargetJudgement::Unknown;
-    if (data.order)
-        Planner::QuestFieldExec::NoteJudged(*data.order, Planner::TargetJudgement::Left, getMSTime());
-    std::time_t const now = std::time(nullptr);
-    auto const last = leftRows.find(guid);
-    if (AwarenessRules::RowDue(last == leftRows.end() ? 0 : static_cast<std::int64_t>(last->second), now))
-    {
-        std::erase_if(leftRows, [now](auto const& row) { return AwarenessRules::RowDue(row.second, now); });
-        leftRows[guid] = now;
-        // Awareness AT2a: what the watcher's sentence needs: ref the target's entry, ours, the other enemies, and
-        // the first joiners as `<clause>` <entry>
-        WorldLogFormat::Alternatives alternatives{{"ours", static_cast<float>(answer.ours) / 1000.0f},
-                                                  {"others", static_cast<float>(answer.others)}};
-        for (AwarenessRules::Joiner const& joiner : answer.named)
-            if (joiner.clause != AwarenessRules::JoinClause::None)
-                alternatives.Add({AwarenessRules::Word(joiner.clause), static_cast<float>(joiner.entry)});
-        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Target, "left", AwarenessRules::Word(answer.reason),
-                           static_cast<float>(answer.weight) / 1000.0f, alternatives, creature->GetEntry());
-    }
-    return Planner::TargetJudgement::Left;
-}
-
 void NewRpgDoQuestAction::PassOver(NewRpgInfo::DoQuest& data, char const* reason)
 {
     LOG_DEBUG("playerbots", "[New RPG] {} passes over quest target {} for quest {} ({})", bot->GetName(),
@@ -1330,91 +1421,6 @@ void NewRpgDoQuestAction::LeavePlace(NewRpgInfo::DoQuest& data)
     data.lastReachPOI = 0;
     data.pos = WorldPosition();
     data.objectiveIdx = 0;
-}
-
-// Ported/adapted from mod-playerbots PR #2632 (head d4e5d110): the targeted attack, of the quest status's target or
-// the gather status's (professions WR20c)
-Unit* NewRpgAttackQuestTargetAction::GetTarget()
-{
-    // Awareness AS18c: the creature the walk attacks (Steering::AttackOnWay), named while the walk's call runs
-    ObjectGuid const walk(Steering::AttackOnWay(botAI));
-    ObjectGuid const target = !walk.IsEmpty() ? walk : SoughtTarget::Held(botAI->rpgInfo);
-    if (!target.IsAnyTypeCreature())
-        return nullptr;
-
-    return botAI->GetUnit(target);
-}
-
-bool NewRpgAttackQuestTargetAction::Execute(Event /*event*/)
-{
-    verbose = false;
-
-    Unit* target = GetTarget();
-    if (!target || !target->IsInWorld() || !target->IsAlive())
-        return false;
-
-    if (bot->IsFriendlyTo(target) || !bot->IsValidAttackTarget(target))
-        return false;
-
-    // Awareness AS18c: the attack door's first test that refuses the target (the same order as Attack); empty: none
-    auto const refusal = [this, target]() -> char const*
-    {
-        CombatTarget::Cause const cause = CombatTarget::InvalidCause(botAI, target);
-        if (bot->HasUnitState(UNIT_STATE_IN_FLIGHT))
-            return "flight";
-        if (cause)
-            return cause.Word();
-        if (!bot->IsWithinLOSInMap(target))
-            return "sight";
-        if (botAI->IsInVehicle() && !botAI->IsInVehicle(false, false, true))
-            return "vehicle";
-        if (AlreadyAttacking(target, AI_VALUE(Unit*, "current target"), ShouldMelee(target)))
-            return "already";
-        return "";
-    };
-    // The walk's attack (fix round) asks the door first: one it refuses (no line of sight over a rise, a target the
-    // engine dropped) leaves the walk as it was, with no selection, halt or dismount (a halt at every look stopped the
-    // walk until its trip gave the leg up, `no_walk`); the walk asks again at its next look
-    if (Steering::AttackOnWay(botAI))
-        if (char const* why = refusal(); *why)
-        {
-            Steering::NoteRefusedAttack(botAI, target, why);
-            LOG_DEBUG("playerbots", "[New RPG] {} attack quest target {} ({}): refused {}", bot->GetName(),
-                      target->GetName(), target->GetGUID().ToString(), why);
-            return false;
-        }
-
-    bot->SetSelection(target->GetGUID());
-    context->GetValue<Unit*>("current target")->Set(target);
-
-    // Halt even when the attack is deferred: the in-flight spline ends on the mob itself.
-    LastMovement& lastMovement = AI_VALUE(LastMovement&, "last movement");
-    bool moveControlled = bot->GetMotionMaster()->GetMotionSlotType(MOTION_SLOT_CONTROLLED) != NULL_MOTION_TYPE;
-    if (bot->isMoving() && lastMovement.priority < MovementPriority::MOVEMENT_COMBAT && !moveControlled)
-    {
-        lastMovement.clear();
-        if (!Steering::Refuses(botAI))
-        {
-            bot->GetMotionMaster()->Clear(false);
-            bot->StopMoving();
-        }
-    }
-
-    if (bot->IsMounted())
-    {
-        bot->Dismount();
-        return true;
-    }
-
-    bool result = Attack(target);
-    // Awareness AS18c: a refused attack names the door's first test that refused it
-    char const* why = "";
-    if (!result)
-        if (why = refusal(); !*why)
-            why = "other";
-    LOG_DEBUG("playerbots", "[New RPG] {} attack quest target {} ({}): {}{}{}", bot->GetName(), target->GetName(),
-              target->GetGUID().ToString(), result ? "engaged" : "refused", result ? "" : " ", why);
-    return result;
 }
 
 bool NewRpgInternal::EndQuestAtStart(PlayerbotAI* botAI, Player* bot)

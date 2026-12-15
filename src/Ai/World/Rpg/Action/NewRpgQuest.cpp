@@ -45,6 +45,7 @@
 #include "ObjectGuid.h"
 #include "ObjectMgr.h"
 #include "PathGenerator.h"
+#include "PerfMonitor.h"
 #include "PlannerBotState.h"
 #include "PlannerService.h"
 #include "Player.h"
@@ -343,6 +344,9 @@ void NoteOrderCredits(PlayerbotAI* botAI, Player* bot, NewRpgInfo::DoQuest& data
     {
         (run.arrivedAt ? run.placeCredits : run.wayCredits) += rise;
         run.lastFound = Planner::QuestFieldExec::Stamp(getMSTime());
+        // Groups-guilds WS16d-1 (WS.40): a credit at the place after a fight begun alone: a fight held there
+        if (run.arrivedAt && run.taken.strength && !bot->GetGroup() && Planner::NoteDangerHeld(botAI, run.taken))
+            run.left = {};  // WS16d-3: a fight left there after it writes the entry anew
     }
     // A quest taken on the order (questing WQ31, WQ18b): the place gave something, so the dry clock restarts; its
     // take need closes at the count below
@@ -512,11 +516,18 @@ bool NewRpgDoQuestAction::Execute(Event /*event*/)
     // it counts its credits instead, before the giver search can hand a quest in
     if (auto* doing = std::get_if<NewRpgInfo::DoQuest>(&info.data))
     {
+        // Planner PN46: the executor's parts are PerfMonitor rows of their own, so a [Stall] names the part it sat in
+        // (the longest row begun inside it, StallRecord.h); DoOrder's rows follow this one, none nests in another
+        PerfMonitorScope const row(PerfMonitor::IsEnabled() ? sPerfMonitor.acquire(PERF_MON_TOTAL, "quest exec credits")
+                                                            : nullptr);
         if (doing->order)
         {
             NoteOrderCredits(botAI, bot, *doing);
-            // AimOrder may have ended the status: the order is read again
-            if (auto* still = std::get_if<NewRpgInfo::DoQuest>(&info.data); still && still->order)
+            // AimOrder may have ended the status: the order is read again. A held trip's yielded looks count nothing
+            // toward the stall, its turned-aside engage counts (PN48 fix, QuestFailRows::Counts)
+            HeldTrip const* const trip = botAI->GetTravel().Trip();
+            if (auto* still = std::get_if<NewRpgInfo::DoQuest>(&info.data);
+                still && still->order && Planner::QuestFailRows::Counts(trip != nullptr, trip && trip->aside))
                 TickStall(botAI, bot, *still->order);
         }
         else if (char const* const cause = TickPursuit(botAI, bot, *doing))
@@ -526,7 +537,13 @@ bool NewRpgDoQuestAction::Execute(Event /*event*/)
         }
     }
 
-    if (SearchQuestGiverAndAcceptOrReward())
+    bool giver = false;
+    {
+        PerfMonitorScope const row(PerfMonitor::IsEnabled() ? sPerfMonitor.acquire(PERF_MON_TOTAL, "quest exec giver")
+                                                            : nullptr);
+        giver = SearchQuestGiverAndAcceptOrReward();
+    }
+    if (giver)
     {
         // A giver in reach ends the order's quiet wait (QS7a)
         NewRpgHelpers::StandFromOrderWait(botAI, "giver");
@@ -573,6 +590,8 @@ QuestDropReason DropReasonOf(Planner::QuestLog::Drop drop)
             return QuestDropReason::Trivial;
         case Planner::QuestLog::Drop::HolidayEnded:
             return QuestDropReason::HolidayEnded;
+        case Planner::QuestLog::Drop::GreenBesideYellow:
+            return QuestDropReason::GreenBesideYellow;
         default:
             return QuestDropReason::Failed;
     }
@@ -599,10 +618,10 @@ void DropQuestSlot(Player* bot, uint16 slot, char const* reason)
 }
 
 // A bot the log's rule covers (NewRpgHelpers::KeepsLogRule) abandons only what QuestLogRules' Abandon says: a quest
-// that is not complete and grey by the game's line, whose holiday has ended or that the game marks failed; never for
-// a give-up, for what the executor cannot do, for a failed hand-in or for room (questing WQ34, WQ.46 item 4). A failed
-// quest's drop notes a give-up (QuestLogRules' GiveUpWord). Runs at every tick of the giver search: one pass over the
-// log, no database
+// that is not complete and grey by the game's line, whose holiday has ended, that the game marks failed or that is
+// green beside yellow (planner PN22); never for a give-up, for what the executor cannot do, for a failed hand-in or for
+// room (questing WQ34, WQ.46 item 4). A failed quest's drop notes a give-up (QuestLogRules' GiveUpWord). Runs at every
+// tick of the giver search: one pass over the log, no database
 bool OrganizeLogByRule(PlayerbotAI* botAI, Player* bot)
 {
     int32 const grayLevel = Acore::XP::GetGrayLevel(bot->GetLevel());
@@ -1154,9 +1173,34 @@ void NoteFieldNode(Player* bot, Planner::QuestOrder const& order)
         {{"walk_min", order.walkMinutes}, {"stay_min", order.minutes}, {"spawns", static_cast<float>(order.spawns)}},
         order.crowdBots);
 }
+
+// Groups-guilds WS16d-3 (WS.42): a route order at a party stop, as it starts or as a plan marks the running one; value
+// the node, alternative the group's members
+void NoteFieldParty(Player* bot, Planner::QuestOrder const& order)
+{
+    Group const* const group = bot->GetGroup();
+    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::QuestField, "party", Planner::QuestOrderWordName(order.word),
+                       static_cast<float>(order.node),
+                       {{"members", static_cast<float>(group ? group->GetMembersCount() : 1)}}, 0);
+}
 }  // namespace
 
-bool NewRpgInternal::StartFieldOrder(PlayerbotAI* botAI, Player* bot, float x, float y, float z, float minutes)
+bool NewRpgInternal::YieldToOrder(PlayerbotAI* botAI, bool onFoot, bool walking, bool& aside)
+{
+    namespace Field = Planner::QuestFieldExec;
+    auto const* data = std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data);
+    bool const ordered = data && data->order;
+    bool const held = ordered && !data->targetGuid.IsEmpty();
+    Field::TripYield const yield =
+        Field::YieldOf(botAI->GetTravel().TripHolder(), ordered, onFoot, walking,
+                       ordered && Field::LookDue(data->lastScan, GetMSTimeDiffToNow(data->lastScan)), held,
+                       held && data->tripCarried == data->targetGuid);
+    aside = yield == Field::TripYield::Target;
+    return yield != Field::TripYield::Step;
+}
+
+bool NewRpgInternal::StartFieldOrder(PlayerbotAI* botAI, Player* bot, float x, float y, float z, float minutes,
+                                     float allowance)
 {
     std::shared_ptr<Planner::QuestIndex const> const index = Planner::Quests();
     if (!index)
@@ -1177,6 +1221,7 @@ bool NewRpgInternal::StartFieldOrder(PlayerbotAI* botAI, Player* bot, float x, f
     Planner::QuestOrder order =
         at ? Planner::QuestFieldExec::FieldOrder(view, needs, bot->GetMapId(), at->node, at->x, at->y, at->z, minutes)
            : Planner::QuestFieldExec::FieldOrder(view, needs, bot->GetMapId(), 0, x, y, z, minutes);
+    order.allowanceYards = std::max(allowance, 0.0f);  // planner PN48: as the planner's orders carry the route's
     LOG_INFO("playerbots", "[Route] {} field order for the point {:.0f} {:.0f}: node {} at {:.1f} {:.1f} {:.1f}",
              bot->GetName(), x, y, order.node, order.x, order.y, order.z);
     // a test order without a node writes no row: a 0 is a route's fault (quest_field_orders_without_node)
@@ -1224,6 +1269,8 @@ bool NewRpgInternal::StartRouteOrder(PlayerbotAI* botAI, Player* bot, Planner::Q
         return false;
     if (order.word == Planner::QuestOrderWord::Field)
         NoteFieldNode(bot, order);
+    if (order.party)
+        NoteFieldParty(bot, order);
     // The planner's start: the Status row's word is its own (a switch, a resume), a running status ends as interrupted
     return StartOrder(botAI, bot, order, LogNeeds(bot, *index), Planner::QuestOrderWordName(order.word),
                       {word, StatusEnd::Outcome::Interrupted, false});
@@ -1274,6 +1321,10 @@ void NewRpgInternal::MarkOrderNeeds(PlayerbotAI* botAI, Planner::QuestOrder cons
         return;
     Planner::QuestOrderRun& run = *doing->order;
     run.order.expected = order.expected;
+    // Groups-guilds WS16d-3: a plan that marks the running order's stop for the party says so once
+    if (order.party && !run.order.party)
+        NoteFieldParty(botAI->GetBot(), order);
+    run.order.party = order.party;
     // Only the takes are added: the count already holds every need of the log, and a recount here would take a
     // quest turned ready since the last tick before NoteOrderCredits names it
     Player* const bot = botAI->GetBot();

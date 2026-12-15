@@ -456,7 +456,13 @@ struct Worker
         if (seen.side == Side::Ally)
         {
             if (player)
+            {
                 seen.kind = InGroup(unit->GetGUID()) ? Kind::Group : Kind::Player;
+                // Groups-guilds WS16c (WS.43): a member counts at its own learned worth; on screen it is on this map,
+                // so its store is this thread's. A real player has no store: the login prior (MemberWorth)
+                if (seen.kind == Kind::Group)
+                    seen.worthHundredths = WorthHundredths(GET_PLAYERBOT_AI(player));
+            }
             else if (pet)
                 seen.kind = InGroup(owner) ? Kind::Group : Kind::Player;
             else

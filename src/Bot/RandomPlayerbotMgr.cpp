@@ -2821,9 +2821,13 @@ void RandomPlayerbotMgr::Randomize(Player* bot)
         return;
     }
 
-    // a test's case bot is held still (nofactory); a made bot's creation above is its case's setup, not a refresh
-    // (the creation pass writes its created row after this call: skipping it would mark an uncreated bot created)
-    if (PlayerbotAI* heldAI = GET_PLAYERBOT_AI(bot); heldAI && !TestConstraints::FactoryMayRun(heldAI->testConstraints))
+    // a test's case bot is held still (nofactory), but its creation is its case's setup, not a refresh (the creation
+    // pass writes its created row after this call: skipping it would mark an uncreated bot created)
+    uint32 const botId = bot->GetGUID().GetCounter();
+    if (PlayerbotAI* heldAI = GET_PLAYERBOT_AI(bot);
+        heldAI && !TestConstraints::FactoryMayRun(heldAI->testConstraints) &&
+        !LifecycleRules::CreationDue(GetEventValue(botId, LifecycleRules::CreatedEvent) != 0,
+                                     GetEventValue(botId, MadeAtLevelEvent) != 0, bot->GetTotalPlayedTime()))
         return;
 
     // Upstream: reroll below level 3 (Death Knights below 56), downgrade at max level when DowngradeMaxLevelBot,
@@ -3056,7 +3060,14 @@ uint32 RandomPlayerbotMgr::GetZoneLevel(uint16 mapId, float teleX, float teleY, 
 void RandomPlayerbotMgr::Refresh(Player* bot)
 {
     PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot);
-    if (!botAI || !TestConstraints::FactoryMayRun(botAI->testConstraints))
+    if (!botAI)
+        return;
+
+    // nofactory holds a bot still, but not the creation of an uncreated one (Randomize)
+    uint32 const botId = bot->GetGUID().GetCounter();
+    if (!TestConstraints::FactoryMayRun(botAI->testConstraints) &&
+        !LifecycleRules::CreationDue(GetEventValue(botId, LifecycleRules::CreatedEvent) != 0,
+                                     GetEventValue(botId, MadeAtLevelEvent) != 0, bot->GetTotalPlayedTime()))
         return;
 
     if (bot->isDead())

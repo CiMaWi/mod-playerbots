@@ -122,6 +122,12 @@ void Table()
     Check(memory.MayAsk(2, 1, 100 + tuning.AskSeconds, tuning), "asked again after AskSeconds");
     memory.Prune(100 + tuning.AskSeconds, tuning);
     Check(memory.Size() == 0, "and forgotten");
+
+    // WS16d-2 (WS.41): a side in an interlude is not asked, and that refusal spends no AskSeconds
+    Check(!memory.TakeAsk(4, 5, 200, tuning, true), "a side in an interlude is not asked");
+    Check(memory.Size() == 0 && memory.MayAsk(5, 4, 200, tuning), "the refusal stamps nothing");
+    Check(memory.TakeAsk(5, 4, 201, tuning, false), "asked at its next moment after the interlude");
+    Check(!memory.TakeAsk(4, 5, 202, tuning, false), "then held for AskSeconds as every ask");
 }
 
 struct Generator

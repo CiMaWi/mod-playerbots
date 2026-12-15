@@ -427,6 +427,85 @@ void CheckSupply()
           "supply: a tailor without first aid has no bandage claim and keeps no cloth for one");
 }
 
+// Planner PN8, PN9: w3's bot 189 learned Westfall Stew (2543) from its recipe item at cooking 63, which the item allows
+// from 50, below the spell's own first rank 75 (SkillLineAbility's MinSkillLineRank, the index's minRank). The use
+// claim queues a known recipe at any skill (KnownMaker) and the core casts it there (pn-craft-loop, 2026-12-14: 2543 at
+// cooking 64, 2662 at blacksmithing 25). PN8 found the craft rules refusing it at the station as no skill, a visit
+// that made nothing while the next plan queued it again; since PN9 the craft rules and the material rules ask no rank
+// of a known recipe, and a refusal for another cause is the failed-attempt record's (craft-rules selftest)
+void CheckKnownAboveSkill()
+{
+    constexpr std::uint32_t STEW = 733;
+    constexpr std::uint32_t VULTURE = 729;
+    constexpr std::uint32_t EYE = 730;
+    constexpr std::uint32_t SNOUT = 731;
+    constexpr std::uint32_t R_STEW = 2543;
+    constexpr std::uint32_t STEW_RANK = 75;
+    constexpr std::uint32_t COOKING_NOW = 64;
+    World world = SupplyWorld();
+    world.recipes.push_back(MakeRecipe(COOK, R_STEW, STEW, {{VULTURE, 1}, {EYE, 1}, {SNOUT, 1}}, 115, 155, 10000));
+    world.recipes.back().minRank = STEW_RANK;
+    world.recipes.back().focus = 4;
+    for (std::uint32_t const id : {STEW, VULTURE, EYE, SNOUT})
+        world.items.push_back(Fact(id));
+    RecipeIndex const index = world.Index();
+    PathWorld const paths = WorldOf(index, world);
+
+    PathBot cook = HandBot();
+    cook.skills = {{COOK, COOKING_NOW, 75}};
+    cook.knownRecipes = {R_STEW};
+    cook.held = {{VULTURE, 2}, {EYE, 2}, {SNOUT, 2}};
+    cook.consumables = {{STEW, 6, 0, 25.0f, FOOD_GROUP, true}};
+    Path const first = Weigh(cook, paths);
+    Check(QueuedCasts(first, R_STEW, false) == 2 && QueueWorth(first) > 0.0,
+          "known above skill: the food claim queues a known recipe below its first rank (" + Describe(first) + ")");
+
+    Recipe const* stew = index.RecipeOf(R_STEW);
+    CraftRules::RecipeView view;
+    CraftRules::BagState bags;
+    if (stew)
+    {
+        // as the craft visit's ViewOf and BagsOf read it (CraftVisit.cpp)
+        view.spell = stew->spell;
+        view.product = stew->product;
+        view.productCount = stew->productCount;
+        view.focus = stew->focus;
+        for (ItemCount const& reagent : stew->reagents)
+            view.reagents.push_back({reagent.item, reagent.count});
+    }
+    bags.items = {{VULTURE, 2}, {EYE, 2}, {SNOUT, 2}};
+    bags.capacity = 16;
+    bags.focusInReach = {4};
+    Check(stew && CraftRules::Check(view, bags) == CraftRules::Verdict::Castable,
+          "known above skill: the craft rules cast the queued recipe at the station below its first rank, as the core "
+          "does");
+    CraftRules::BagState away = bags;
+    away.focusInReach.clear();
+    Check(stew && CraftRules::Check(view, away) == CraftRules::Verdict::NoStation,
+          "known above skill: away from a fire the same bags do not cast it (control)");
+
+    // The material rules price the stew as made by the cook that knows it below its rank, not by one that does not
+    // (a world whose vendors sell the reagents, so only the recipe's own gate decides)
+    World shop = world;
+    for (std::uint32_t const id : {VULTURE, EYE, SNOUT})
+        shop.vendors.push_back({id, 10, 1, 1, 0});
+    RecipeIndex const shopIndex = shop.Index();
+    // (a pricer holds its bot by reference: one bot each)
+    Materials::Bot below;
+    below.skills[COOK] = COOKING_NOW;
+    std::set<std::uint32_t> const known = {R_STEW};
+    Materials::Bot knows = below;
+    knows.known = &known;
+    Materials::Bot ranked = below;
+    ranked.skills[COOK] = STEW_RANK;
+    Check(Materials::Pricer(shopIndex, below).UnitCost(STEW).Blocked() &&
+              Materials::Pricer(shopIndex, knows).UnitCost(STEW).kind == Materials::Kind::Made,
+          "known above skill: the material rules make the stew by the known recipe below its rank, an unknown one "
+          "stays blocked");
+    Check(Materials::Pricer(shopIndex, ranked).UnitCost(STEW).kind == Materials::Kind::Made,
+          "known above skill: at its rank any cook may make it (control)");
+}
+
 void CheckChances()
 {
     Recipes::ServerRates const stock;
@@ -2487,6 +2566,7 @@ int main(int argc, char** argv)
     CheckEconomySkill();
     CheckQueueWorth();
     CheckSupply();
+    CheckKnownAboveSkill();
     CheckHand();
     CheckAbilityGuard();
     CheckDropSources();

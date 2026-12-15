@@ -146,6 +146,9 @@ constexpr float UNOPENED_MAIL_VISIT_SHARE = 0.5f;
 
 // An errand place this close to a stop is done at that stop (a town square; quest camps cluster at 25 to 70 yd)
 constexpr float STOP_JOIN_YARDS = 40.0f;
+// A ready hand-in is a stop of a trip when passing its ender adds no more walk than this, about one stop's visit; one
+// within twice this that the trip does not take is named in its rows (PN5, PN.10)
+constexpr float HAND_IN_DETOUR_MINUTES = 1.0f;
 // A trip opens at most this many detours
 constexpr std::size_t MAX_DETOUR_STOPS = 3;
 // A need that is not due joins a stop the trip makes anyway and never pays a detour
@@ -381,7 +384,8 @@ inline uint32_t VendorServices(ErrandSnapshot const& snapshot, uint32_t vendorEn
     return services;
 }
 
-// Without a worth (NQ.2): the route owns hand-ins, a trip only does those at a place it stops at anyway
+// Without a worth (NQ.2): the route owns hand-ins, a trip takes the ones on its way (PN5): at a stop it makes anyway or
+// within HAND_IN_DETOUR_MINUTES off its legs
 inline void ProvideTurnIns(ErrandSnapshot const& snapshot, std::vector<ErrandOffer>& offers)
 {
     for (CompletedQuest const& quest : snapshot.Completed)
@@ -827,6 +831,10 @@ struct TripRequest
     // The bot's work, where it goes on after the trip (its route's next stop, QS5); none: no route, a test
     bool HasWork = false;
     ErrandPlace Work;
+    // The order's vendor or trainer and its spawn: the trip's first stop, the plan's own or one the errand start adds.
+    // Hand-ins are placed on the trip as it will be walked (PN5). 0: an unordered trip
+    std::uint32_t OrderedEntry = 0;
+    ErrandPlace OrderedPlace;
 };
 
 struct Refusal
@@ -838,10 +846,19 @@ struct Refusal
     float BackMinutes = 0.0f;  // what the way back to the work adds to WalkMinutes in the cost (CostMinutes)
 };
 
+// A ready hand-in the trip passes without taking it, within twice HAND_IN_DETOUR_MINUTES (PN5)
+struct PassedHandIn
+{
+    ErrandOffer Offer;
+    float DetourMinutes = 0.0f;  // the walk passing its ender would add (InsertYards)
+};
+
 struct TripPlan
 {
     std::vector<TripStop> Stops;
     std::vector<Refusal> Refused;
+    std::vector<PassedHandIn> Passed;
+    std::size_t BeforeOrdered = 0;  // the hand-in stops walked before the ordered one (PN5)
 };
 
 inline bool StopTakes(TripStop const& stop, ErrandOffer const& offer)
@@ -1114,8 +1131,8 @@ inline TripPlan PlanTrip(TripRequest const& request, std::vector<ServiceStop> co
                     done[i] = true;
                 }
     };
-    // The candidate places: the known service stops, then each errand's own place. An ender is none: a hand-in opens no
-    // stop, not even for a craft that is done anywhere
+    // The candidate places: the known service stops, then each errand's own place. An ender is none: a hand-in is worth
+    // nothing to the detour rule and gets its stop below (PN5), where no craft joins it
     std::vector<TripStop> candidates;
     for (ServiceStop const& service : known)
         candidates.push_back({service.Place, service.Services, service.Id, service.Trainer, false, 0.0f, {}});
@@ -1417,7 +1434,7 @@ inline TripPlan PlanTrip(TripRequest const& request, std::vector<ServiceStop> co
     }
     for (std::size_t i = 0; i < offers.size(); ++i)
     {
-        // A hand-in that no stop took stays the route's: no refusal
+        // A hand-in makes no refusal: it gets a stop below or stays the route's
         if (done[i] || offers[i].Kind == ErrandKind::TurnIn)
             continue;
 
@@ -1469,8 +1486,81 @@ inline TripPlan PlanTrip(TripRequest const& request, std::vector<ServiceStop> co
             refusal.Reason = capped[i] || (paired && capped[stock]) ? "detour_cap" : "detour_not_worth";
         plan.Refused.push_back(refusal);
     }
+    // PN5: the trip as it will be walked. The ordered stop comes first, a stand-in where the errand start adds it
+    bool standIn = false;
+    if (request.OrderedEntry)
+    {
+        auto const named =
+            std::find_if(plan.Stops.begin(), plan.Stops.end(), [&request](TripStop const& stop)
+                         { return stop.Id == request.OrderedEntry || stop.Trainer == request.OrderedEntry; });
+        standIn = named == plan.Stops.end();
+        if (standIn)
+            plan.Stops.insert(plan.Stops.begin(),
+                              TripStop{request.OrderedPlace, 0, request.OrderedEntry, 0, false, 0.0f, {}});
+        else
+            std::rotate(plan.Stops.begin(), named, named + 1);
+    }
+    // A hand-in still pending whose ender lies within HAND_IN_DETOUR_MINUTES off the trip's legs is a stop, the
+    // smallest detour first, with the other hand-ins at that place. It makes no trip of its own, changes no other stop
+    // or refusal and counts against no cap
+    auto const handInMinutes = [&plan, &offers, &request](std::size_t i, std::size_t& index)
+    { return WalkMinutes(InsertYards(request.Start, plan.Stops, offers[i].Place, index), request.YardsPerSecond); };
+    while (!plan.Stops.empty())
+    {
+        std::size_t best = offers.size();
+        std::size_t bestIndex = 0;
+        float bestMinutes = 0.0f;
+        for (std::size_t i = 0; i < offers.size(); ++i)
+        {
+            if (done[i] || offers[i].Kind != ErrandKind::TurnIn)
+                continue;
+
+            std::size_t index = 0;
+            float const minutes = handInMinutes(i, index);
+            if (!(minutes <= HAND_IN_DETOUR_MINUTES) || (best < offers.size() && !(minutes < bestMinutes)))
+                continue;
+
+            best = i;
+            bestIndex = index;
+            bestMinutes = minutes;
+        }
+        if (best == offers.size())
+            break;
+
+        TripStop stop{offers[best].Place, offers[best].Service, offers[best].Target, 0, false, bestMinutes, {}};
+        stop.CostMinutes = bestMinutes;
+        for (std::size_t i = 0; i < offers.size(); ++i)
+            if (!done[i] && offers[i].Kind == ErrandKind::TurnIn && StopTakes(stop, offers[i]))
+            {
+                stop.Errands.push_back(offers[i]);
+                done[i] = true;
+            }
+        plan.Stops.insert(plan.Stops.begin() + static_cast<std::ptrdiff_t>(bestIndex), std::move(stop));
+    }
     RankBeforeMount(plan.Stops);
     SellBeforeCraft(plan.Stops);
+    for (std::size_t i = 0; !plan.Stops.empty() && i < offers.size(); ++i)
+    {
+        if (done[i] || offers[i].Kind != ErrandKind::TurnIn)
+            continue;
+
+        std::size_t index = 0;
+        float const minutes = handInMinutes(i, index);
+        if (minutes <= 2.0f * HAND_IN_DETOUR_MINUTES)
+            plan.Passed.push_back({offers[i], minutes});
+    }
+    if (standIn)
+        std::erase_if(plan.Stops, [&request](TripStop const& stop)
+                      { return !stop.OnRoute && stop.Errands.empty() && stop.Id == request.OrderedEntry; });
+    auto const handInsOnly = [](TripStop const& stop)
+    {
+        return !stop.Errands.empty() &&
+               std::all_of(stop.Errands.begin(), stop.Errands.end(),
+                           [](ErrandOffer const& errand) { return errand.Kind == ErrandKind::TurnIn; });
+    };
+    if (request.OrderedEntry)
+        while (plan.BeforeOrdered < plan.Stops.size() && handInsOnly(plan.Stops[plan.BeforeOrdered]))
+            ++plan.BeforeOrdered;
     return plan;
 }
 
@@ -1602,29 +1692,35 @@ constexpr char const* ErrandEndWord(ErrandEndRow row)
     return "";
 }
 
-// NQ25: the trainer the planner ordered is the trip's first stop, wherever it stands: no walk limit, no route limit, no
-// worth test (the planner priced its journey, NQ.4 NQ.20). A stop of the trip that already has the trainer's entry is
-// moved to the front; else `ordered` is put there. No entry (an unordered trip), or none to add (`ordered` null: its
-// spawn refused, NQ20) leaves the stops as they are. One class trainer a trip (NQL4a): the ordered one trains, so every
-// other stop gives up its class trainer, and a stop that `bare` then finds without a part is left out (goal-train60-A:
-// Stormwind's 914 trained, then the trip's own stop at 5480 beside it skipped train_short). A riding trainer, a weapon
-// master and a profession trainer keep their stops. True when the trainer is the first stop afterwards. Stop needs
-// `trainerEntry`, `trainerRiding`, `trainerWeapon` and `trainerProfession`
+// NQ25: the trainer the planner ordered is the trip's first stop behind the `lead` hand-in stops (PN5), wherever it
+// stands: no walk limit, no route limit, no worth test (the planner priced its journey, NQ.4 NQ.20). A stop of the trip
+// that already has the trainer's entry is moved to the front; else `ordered` is put there. No entry (an unordered
+// trip), or none to add (`ordered` null: its spawn refused, NQ20) leaves the stops as they are. One class trainer a
+// trip (NQL4a): the ordered one trains, so every other stop gives up its class trainer, and a stop that `bare` then
+// finds without a part is left out (goal-train60-A: Stormwind's 914 trained, then the trip's own stop at 5480 beside it
+// skipped train_short). A riding trainer, a weapon master and a profession trainer keep their stops. True when the
+// trainer is the first stop afterwards. Stop needs `trainerEntry`, `trainerRiding`, `trainerWeapon` and
+// `trainerProfession`
 template <typename Stop, typename Bare>
-bool PutOrderedTrainerFirst(std::vector<Stop>& stops, std::uint32_t entry, Stop const* ordered, Bare const& bare)
+bool PutOrderedTrainerFirst(std::vector<Stop>& stops, std::uint32_t entry, Stop const* ordered, Bare const& bare,
+                            std::size_t lead = 0)
 {
     if (!entry)
         return false;
+    std::size_t at = std::min(lead, stops.size());
     auto const named =
         std::find_if(stops.begin(), stops.end(), [entry](Stop const& stop) { return stop.trainerEntry == entry; });
     if (named != stops.end())
-        std::rotate(stops.begin(), named, named + 1);
+    {
+        at = std::min(at, static_cast<std::size_t>(named - stops.begin()));
+        std::rotate(stops.begin() + static_cast<std::ptrdiff_t>(at), named, named + 1);
+    }
     else if (ordered)
-        stops.insert(stops.begin(), *ordered);
+        stops.insert(stops.begin() + static_cast<std::ptrdiff_t>(at), *ordered);
     else
         return false;
-    auto kept = stops.begin() + 1;
-    for (auto stop = stops.begin() + 1; stop != stops.end(); ++stop)
+    auto kept = stops.begin() + static_cast<std::ptrdiff_t>(at) + 1;
+    for (auto stop = kept; stop != stops.end(); ++stop)
     {
         bool const classTrainer =
             stop->trainerEntry && !stop->trainerRiding && !stop->trainerWeapon && !stop->trainerProfession;

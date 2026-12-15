@@ -93,6 +93,7 @@ void LearnAtProfessionTrainer(PlayerbotAI* botAI, Creature* creature)
                 {
                     ++(choice == Choice::Rank ? ranks : learns);
                     uint32 const spent = before > bot->GetMoney() ? before - bot->GetMoney() : 0;
+                    SpendFunded(botAI, need, spent);
                     WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Profession, Professions::ChoiceWord(choice),
                                        Professions::ReasonWord(Reason::Access), static_cast<float>(spent), weighed,
                                        spell->SpellId);

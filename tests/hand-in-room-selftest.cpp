@@ -7,7 +7,8 @@
 // Standalone check of the room before a hand-in (src/Ai/World/Rpg/HandInRoomRules.h, questing WQ43): the slots a
 // reward takes, and over generated bags the invariant: afterwards the free slots cover the need, or nothing is
 // destroyed when the stacks that may go cannot cover it; no kept stack is chosen; the cheapest go first; nothing is
-// destroyed when room suffices.
+// destroyed when room suffices. Since planner PN49 the kept stock (ItemWorthRules.h, KeptUnits and TakeKeptStack, the
+// marking the loot's space destroy reads too) is a kept stack: water within the stock target stays, cheap as it is.
 #include <algorithm>
 #include <cstdint>
 #include <iostream>
@@ -16,6 +17,7 @@
 #include <vector>
 
 #include "HandInRoomRules.h"
+#include "ItemWorthRules.h"
 
 namespace Room = Planner::HandInRoom;
 
@@ -62,6 +64,44 @@ void CheckExamples()
     Check(Room::Victims(bags, 5).empty(), "more short than stacks that may go: nothing destroyed");
     std::vector<Room::Stack> const kept = {{0, true}, {0, true}};
     Check(Room::Victims(kept, 1).empty(), "kept stacks only: nothing destroyed (mutant: kept ignored)");
+}
+
+// The kept stock at a hand-in (planner PN49): the bags in their order, each stack kept when the room's own rule keeps
+// it or the kept units not yet met reach into it (ItemUse::KeptStacks on the game side)
+void CheckKeptStock()
+{
+    WorldTravel::KeptStockFacts water;
+    water.Provision = true;
+    struct Slot
+    {
+        bool water;
+        std::uint32_t count;
+        std::uint64_t value;  // sell price times count: water sells 1 c each
+    };
+    auto const mark = [&water](std::vector<Slot> const& slots, std::uint32_t stockKeep)
+    {
+        std::uint32_t held = 0;
+        for (Slot const& slot : slots)
+            held += slot.water ? slot.count : 0;
+        std::uint32_t left = WorldTravel::KeptUnits(water, stockKeep, held);
+        std::vector<Room::Stack> stacks;
+        for (Slot const& slot : slots)
+            stacks.push_back({slot.value, slot.water && WorldTravel::TakeKeptStack(left, slot.count)});
+        return stacks;
+    };
+
+    // The live case hand-in-keeps-water: 2 water (2 c) within a stock of 40, one Okra (6 c), the rest kept
+    std::vector<Room::Stack> const live = mark({{true, 2, 2}, {false, 1, 6}}, 40);
+    Check(Room::Victims(live, 1) == std::vector<std::size_t>{1},
+          "kept stock: the junk goes, not the cheaper water within the stock (mutant: kept stock ignored)");
+    Check(Room::Victims(mark({{true, 2, 2}}, 40), 1).empty(),
+          "kept stock: water within the stock alone frees nothing, the hand-in ends as for other kept stacks");
+    // 55 water against a stock of 40: the stacks the 40 reach into stay, the third (15 c) goes before the junk
+    std::vector<Room::Stack> const surplus = mark({{true, 20, 20}, {true, 20, 20}, {true, 15, 15}, {false, 1, 30}}, 40);
+    Check(Room::Victims(surplus, 1) == std::vector<std::size_t>{2}, "kept stock: the water beyond the stock may go");
+    Check(Room::Victims(surplus, 2) == std::vector<std::size_t>{2, 3}, "kept stock: then the junk, never the stock");
+    Check(Room::Victims(mark({{true, 20, 20}, {true, 20, 20}, {false, 1, 30}}, 30), 1) == std::vector<std::size_t>{2},
+          "kept stock: a stack the kept units reach into stays whole");
 }
 
 // The invariant over generated bags
@@ -118,6 +158,7 @@ int main()
 {
     CheckSlots();
     CheckExamples();
+    CheckKeptStock();
     CheckGenerated();
     std::cout << passed << " passed, " << failed << " failed\n";
     return failed ? 1 : 0;

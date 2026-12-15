@@ -1469,32 +1469,37 @@ public:
         return true;
     }
 
-    // `playerbots route field <bot> <x> <y> <z> [minutes]` (tests, questing WQ19a; questing-2 QS25a: the height): a
-    // field order at the node nearest that point of the bot's map that holds an open need of the log (none: at the
-    // point), the stay `minutes` (default 15): the executor works the node's members (NewRpgInternal::StartFieldOrder);
-    // the world-log rows are Status order 5 0 and, at its end, one QuestOrder row
+    // `playerbots route field <bot> <x> <y> <z> [minutes] [allowance]` (tests, questing WQ19a; questing-2 QS25a: the
+    // height): a field order at the node nearest that point of the bot's map that holds an open need of the log (none:
+    // at the point), the stay `minutes` (default 15): the executor works the node's members
+    // (NewRpgInternal::StartFieldOrder), and on the walk what the log needs within `allowance` yards of the way
+    // (planner PN48; default 0: the place only); the world-log rows are Status order 5 0 and, at its end, one
+    // QuestOrder row
     static bool HandleRouteFieldCommand(ChatHandler* handler, PlayerIdentifier target, float x, float y, float z,
-                                        Optional<float> minutes)
+                                        Optional<float> minutes, Optional<float> allowance)
     {
         constexpr float FIELD_ORDER_MINUTES = 15.0f;
         PlayerbotAI* botAI = GetOnlineBotAI(handler, target);
         if (!botAI)
             return false;
         float const stay = minutes.value_or(FIELD_ORDER_MINUTES);
-        if (stay <= 0.0f)
+        float const yards = allowance.value_or(0.0f);
+        if (stay <= 0.0f || yards < 0.0f)
         {
-            handler->SendErrorMessage("Usage: .playerbots route field <bot> <x> <y> <z> [minutes > 0]");
+            handler->SendErrorMessage(
+                "Usage: .playerbots route field <bot> <x> <y> <z> [minutes > 0] [allowance >= 0]");
             return false;
         }
         TravelOrder order;
         order.field = true;
         order.dest = WorldPosition(0, x, y, z);  // the bot's map, taken where the order is applied
         order.minutes = stay;
+        order.detour = yards;
         order.place = "field";
         order.postedMs = getMSTime();
         TravelOrders::Post(botAI, std::move(order));
-        handler->PSendSysMessage("ROUTE field: {} at {:.0f} {:.0f} {:.0f} for {:.0f} min ordered", target.GetName(), x,
-                                 y, z, stay);
+        handler->PSendSysMessage("ROUTE field: {} at {:.0f} {:.0f} {:.0f} for {:.0f} min, allowance {:.0f} yd, ordered",
+                                 target.GetName(), x, y, z, stay, yards);
         return true;
     }
 

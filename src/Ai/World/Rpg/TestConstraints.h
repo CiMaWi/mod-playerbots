@@ -606,6 +606,7 @@ void Merge(Order& pending, Order&& incoming)
         pending.quest = incoming.quest;
         pending.field = incoming.field;
         pending.minutes = incoming.minutes;
+        pending.detour = incoming.detour;  // planner PN48: a field order's allowance
         pending.status = std::move(incoming.status);
         pending.entry = incoming.entry;
     }

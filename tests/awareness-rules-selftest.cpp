@@ -5617,11 +5617,12 @@ Seen Foe(std::uint64_t guid, int levelDiff = 0, std::uint64_t fights = 0, Rank r
 }
 
 // An ally of this kind at this place, of the bot's level at full health: a player, or a creature for a guard or a
-// creature
+// creature. §3.8's examples weigh every player at 2.5, so a group member is worth 2.5 (WS16c: its own worth)
 Seen Friend(std::uint64_t guid, Kind kind, float x = 0.0f, float y = 0.0f, std::uint64_t fights = 0)
 {
     Seen unit = Unit(guid, Side::Ally, fights);
     unit.kind = kind;
+    unit.worthHundredths = kind == Kind::Group ? 250 : 0;
     unit.type = kind == Kind::Guard || kind == Kind::Creature ? UnitType::Creature : UnitType::Player;
     unit.x = x;
     unit.y = y;
@@ -6088,6 +6089,10 @@ Seen RandomFighter(Generator& generator, std::uint64_t guid, Side side)
     {
         unit.kind = static_cast<Kind>(1 + generator.Next() % 4);
         unit.type = unit.kind == Kind::Guard || unit.kind == Kind::Creature ? UnitType::Creature : UnitType::Player;
+        // WS16c: a group member at a worth of its own (1.25 to 4.0) or not known (0, the prior), drawn from its guid so
+        // the generator's stream stays as it was
+        if (unit.kind == Kind::Group)
+            unit.worthHundredths = guid % 4 == 0 ? 0 : static_cast<std::uint32_t>(125 + guid * 37 % 276);
     }
     return unit;
 }
@@ -6162,6 +6167,97 @@ bool SameAnswers(FightCase const& a, FightCase const& b)
     TargetAnswer const tb = b.Target();
     return sa.holds == sb.holds && sa.ours == sb.ours && sa.theirs == sb.theirs && ta.take == tb.take &&
            ta.reason == tb.reason && ta.ours == tb.ours && ta.weight == tb.weight;
+}
+
+// Groups-guilds WS16c (WS.43): a group member counts at its own learned worth (MemberWorth), at the login prior when
+// it is not known; every other player stays at otherPlayer. A member at the prior differs from today's numbers (a
+// member at otherPlayer) by the prior's difference, otherPlayer - WORTH_START = 0.5 of base per member at its health
+// and level: 500 thousandths for a whole member of the bot's level, 1 more at most for the rounding
+void TestWs16cMember()
+{
+    Seen member = Friend(2, Kind::Group);
+    member.worthHundredths = 0;
+    Seen weak = member;
+    weak.worthHundredths = 125;
+    Seen strong = member;
+    strong.worthHundredths = 400;
+    Seen enemy = Foe(4);
+    enemy.type = UnitType::Player;
+    Seen pet = strong;
+    pet.type = UnitType::Pet;
+    Check(StrengthOf(member) == 2000 && StrengthOf(Friend(3, Kind::Player)) == 2500 && StrengthOf(enemy) == 2500 &&
+              StrengthOf(pet) == 0,
+          "WS16c: a member of unknown worth counts at the prior 2.0, another ally and an enemy player at 2.5, a pet 0");
+    Check(StrengthOf(weak) == 1250 && StrengthOf(strong) == 4000,
+          "WS16c: a weak member (worth 1.25) counts less than the prior, a strong one (4.0) more");
+    Seen hurt = strong;
+    hurt.healthPct = 25.0f;
+    hurt.levelDiff = 2;
+    Check(StrengthOf(hurt) == 2880 && WeighMember(400, 2, 0.25).whole == 2880,
+          "WS16c: a member's worth at its health and level as any unit's: 4.0 x 1.44 x sqrt(0.25) = 2.88");
+
+    // An elite three levels up (3.456) against the bot worth 2.5, kept 2.041, and one member fighting it: a weak
+    // member leaves it, the prior and a strong member take it; today's member (otherPlayer) was 0.5 more
+    auto with = [](Seen unit)
+    {
+        unit.busy = Busy::Fighting;
+        unit.fightsGuid = 10;
+        return TargetAt(Linked({Foe(10, 3, 0, Rank::Elite), unit}), 10);
+    };
+    Check(Answered(with(weak), false, TargetReason::Strong, 2041 + 1250, 3456) &&
+              Answered(with(member), true, TargetReason::None, 2041 + 2000, 3456) &&
+              Answered(with(strong), true, TargetReason::None, 2041 + 4000, 3456) &&
+              Answered(with(Friend(3, Kind::Player)), true, TargetReason::None, 2041 + 2500, 3456),
+          "WS16c: an elite 3 up, a weak member leaves it, the prior and a strong one take it, an outsider 2.5");
+    // The member's own view: its worth less the reserve, the bot whole beside it
+    Seen fighting = strong;
+    fighting.busy = Busy::Fighting;
+    fighting.fightsGuid = 10;
+    Picture const pair = Linked({Foe(10, 3, 0, Rank::Elite), fighting}, 100.0f, 10);
+    Check(JudgeTarget(pair, 1, 0, UnitList{}).ours == WeighMember(400, 0, 1.0).kept + 2500,
+          "WS16c: from the member's view, its worth less the reserve (3.266) and the bot whole");
+
+    constexpr std::uint32_t seed = SEED + 316;
+    Generator generator;
+    generator.state = seed;
+    int bad = 0;
+    int bolder = 0;
+    for (int i = 0; i < INVARIANT_CASES; ++i)
+    {
+        std::vector<Seen> units{Foe(10, static_cast<int>(generator.Next() % 9) - 3, 0,
+                                    static_cast<Rank>(generator.Next() % static_cast<std::uint32_t>(Rank::Count)))};
+        std::uint32_t const members = 1 + generator.Next() % 4;
+        std::uint32_t today = 0;
+        std::uint32_t bound = 0;
+        for (std::uint32_t m = 0; m < members; ++m)
+        {
+            Seen unit = Friend(20 + m, Kind::Group, 0.0f, 0.0f, 10);
+            unit.worthHundredths = 0;
+            unit.levelDiff = static_cast<std::int16_t>(static_cast<int>(generator.Next() % 11) - 5);
+            unit.healthPct = generator.Range(1.0f, 100.0f);
+            today += Strength(STRENGTH.otherPlayer, unit.levelDiff, unit.healthPct);
+            bound += Strength(STRENGTH.otherPlayer - WORTH_START, unit.levelDiff, unit.healthPct) + 1;
+            units.push_back(unit);
+        }
+        Picture const picture = Linked(units, generator.Range(10.0f, 100.0f), 10);
+        std::uint32_t const atPrior = JudgeSides(picture, THE_BOT).ours - StrengthAt(picture, THE_BOT);
+        TargetAnswer const answer = TargetAt(picture, 10);
+        bad += atPrior > today || today - atPrior > bound ||
+               answer.ours != StrengthKeptAt(picture, THE_BOT, RESERVE) + atPrior;
+        // One member's worth raised: never less ours, never a take lost
+        std::size_t const one = 1 + generator.Next() % members;
+        std::vector<Seen> weaker = units;
+        std::vector<Seen> stronger = units;
+        weaker[one].worthHundredths = 125 + generator.Next() % 276;
+        stronger[one].worthHundredths =
+            weaker[one].worthHundredths + generator.Next() % (401 - weaker[one].worthHundredths);
+        TargetAnswer const low = TargetAt(Linked(weaker, picture.self.healthPct, 10), 10);
+        TargetAnswer const high = TargetAt(Linked(stronger, picture.self.healthPct, 10), 10);
+        bolder += high.ours < low.ours || (low.take && !high.take);
+    }
+    ReportAw12("WS16c: members at the prior against today's otherPlayer, within the prior's difference",
+               INVARIANT_CASES, bad, seed);
+    ReportAw12("WS16c: a member's worth more never lowers ours nor loses a take", INVARIANT_CASES, bolder, seed);
 }
 
 void TestAw12Generated()
@@ -7082,14 +7178,16 @@ void TestAw53Take()
         bool const alone = around.enemies.size == 1 && around.enemies.refs[0] == slot;
         exact += answer.take != (kept + helpers >= weight) || answer.ours != kept + helpers ||
                  answer.weight != weight || care.take != (careKept + helpers >= weight && alone);
-        // A slot asking: the same reserve on that unit's own part, at its own base (a player's otherPlayer, a
-        // creature's rank, a pet's); drawn by a generator of its own so the other cases stay as they were
+        // A slot asking: the same reserve on that unit's own part, at its own base (a group member's worth, the
+        // prior when unknown, WS16c; another player's otherPlayer, a creature's rank, a pet's); drawn by a generator
+        // of its own so the other cases stay as they were
         std::int16_t const asker = static_cast<std::int16_t>(asking.Next() % picture.count);
         Seen const& by = picture.units[asker];
         if (asker != slot && by.busy != Busy::Dead)
         {
+            double const member = by.worthHundredths ? by.worthHundredths / 100.0 : WORTH_START;
             double const base =
-                by.type == UnitType::Player ? STRENGTH.otherPlayer
+                by.type == UnitType::Player ? (by.kind == Kind::Group ? member : STRENGTH.otherPlayer)
                 : by.type == UnitType::Pet
                     ? STRENGTH.pet
                     : STRENGTH.rank[std::min(static_cast<std::size_t>(by.rank), STRENGTH.rank.size() - 1)];
@@ -15061,6 +15159,7 @@ int main(int argc, char** argv)
     TestStrengthFixed();
     TestAw12Named();
     TestAw12Generated();
+    TestWs16cMember();
     TestReplay(argc > 2 ? argv[2] : "tests/data/aw-fights.tsv");
     TestAw53Named();
     TestAs34Side();
