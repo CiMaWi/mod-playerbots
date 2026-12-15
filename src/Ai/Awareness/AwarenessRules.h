@@ -581,6 +581,8 @@ struct UnitList
 {
     std::array<std::int16_t, PICTURE_SIZE> refs{};
     std::uint8_t size = 0;
+    // AT6a: of a list of joiners, the units the target's formation brings (UnitBit of the slot; JoinFormation)
+    std::uint32_t formation = 0;
 };
 
 // The two sides of the fight around a unit; the unit itself is in neither list
@@ -1546,13 +1548,15 @@ constexpr char const* Word(TargetReason reason)
 }
 
 // AT2a: why a unit joins the fight `target` judges: the engine's call at the pull, or the clause of the approach that
-// matched it (ApproachClause; a creature on a path has no clause of its own, AW.44: its route ahead is its ground)
+// matched it (ApproachClause; a creature on a path has no clause of its own, AW.44: its route ahead is its ground).
+// AT6a: Formation, the target's formation brings it (JoinFormation)
 enum class JoinClause : std::uint8_t
 {
     None,
     Call,
     Reach,
-    Wander
+    Wander,
+    Formation
 };
 
 constexpr char const* Word(JoinClause clause)
@@ -1561,6 +1565,8 @@ constexpr char const* Word(JoinClause clause)
     {
         case JoinClause::Call:
             return "call";
+        case JoinClause::Formation:
+            return "formation";
         case JoinClause::Reach:
             return "reach";
         case JoinClause::Wander:
@@ -1799,6 +1805,47 @@ inline Approach ApproachOf(Picture const& picture, std::int16_t self, std::int16
 static_assert(PICTURE_SIZE <= 32, "a unit's bit must fit in 32 bits");
 constexpr std::uint32_t UnitBit(std::size_t slot) { return std::uint32_t(1) << slot; }
 
+// AT6a (AT.9): the engine's formation rule, two bits of the formation row's groupAI (core CreatureGroups.h,
+// GroupAIFlags)
+constexpr std::uint16_t FORMATION_MEMBERS_ASSIST_LEADER = 0x001;
+constexpr std::uint16_t FORMATION_LEADER_ASSISTS_MEMBERS = 0x002;
+
+// Whether the target's formation enters the target's fight (core CreatureGroup::MemberEngagingTarget): the leader
+// engaged calls the members under MEMBER_ASSIST_LEADER, another member engaged calls the rest and the leader under
+// LEADER_ASSIST_MEMBER. `groupAI` is the engaged unit's own formation row's
+constexpr bool FormationCalls(std::uint16_t groupAI, bool targetLeads)
+{
+    return (groupAI & (targetLeads ? FORMATION_MEMBERS_ASSIST_LEADER : FORMATION_LEADER_ASSISTS_MEMBERS)) != 0;
+}
+
+// AT6a: `joins` (the engine's call at the target's place) with the target's formation. `members` are the slots of
+// the target's formation members the engine lets attack the bot (the caller asks it; a member outside the picture
+// cannot be counted). When the formation calls, each of them that lives and fights nobody (the engine: no victim)
+// joins, whatever its side, place and sight: added once and marked in `joins.formation`; one the place already named
+// is only marked. Otherwise `joins` stays as it is
+inline void JoinFormation(Picture const& picture, std::int16_t target, UnitList& joins, UnitList const& members,
+                          std::uint16_t groupAI, bool targetLeads)
+{
+    if (!FormationCalls(groupAI, targetLeads))
+        return;
+    for (std::uint8_t i = 0; i < members.size; ++i)
+    {
+        std::int16_t const ref = members.refs[i];
+        if (ref < 0 || ref >= picture.count || ref == target)
+            continue;
+        Seen const& unit = picture.units[ref];
+        std::uint32_t const bit = UnitBit(static_cast<std::size_t>(ref));
+        if (unit.busy == Busy::Dead || Fights(unit) || (joins.formation & bit))
+            continue;
+        joins.formation |= bit;
+        bool named = false;
+        for (std::uint8_t k = 0; k < joins.size; ++k)
+            named = named || joins.refs[k] == ref;
+        if (!named && joins.size < PICTURE_SIZE)
+            joins.refs[joins.size++] = ref;
+    }
+}
+
 // AT1b (AT.5): the units whose join on the bot's approach to `target` hangs on whether the approach's end sees them:
 // the bot does not see them, and they join when the end does (JoinsOnApproach). Of these alone the caller asks the
 // engine (Awareness::EndBlindIn); for every other unit the end's sight changes no join. None for a target that is no
@@ -1834,7 +1881,8 @@ inline std::uint32_t EndRaysWanted(Picture const& picture, std::int16_t target, 
 //    Awareness::JoinersOf) and every unit that joins on the approach from `self` to the target (JoinsOnApproach).
 // 3. Each ally that stands by `self` (StandsBy) and fights nobody is given the target
 // AT1b: the units of `endBlind` (UnitBit) are not seen from the approach's end (EndRaysWanted, Awareness::EndBlindIn).
-// AT2a: `clauses`, when given, gets each unit of `joined` its clause at the same index
+// AT2a: `clauses`, when given, gets each unit of `joined` its clause at the same index; AT6a: a unit of `joins` marked
+// in `joins.formation` joins as Formation, the others of `joins` as Call
 inline Picture AsTaken(Picture const& picture, std::int16_t self, std::int16_t target, UnitList const& joins,
                        UnitList& joined, std::uint32_t endBlind = 0, JoinClause* clauses = nullptr)
 {
@@ -1875,11 +1923,16 @@ inline Picture AsTaken(Picture const& picture, std::int16_t self, std::int16_t t
             setFight(slot, selfGuid, self);
             if (clauses)
                 clauses[joined.size] = clause;
+            if (clause == JoinClause::Formation)
+                joined.formation |= UnitBit(slot);
             joined.refs[joined.size++] = static_cast<std::int16_t>(slot);
         };
         for (std::uint8_t i = 0; i < joins.size; ++i)
             if (joins.refs[i] >= 0 && joins.refs[i] < picture.count)
-                join(static_cast<std::size_t>(joins.refs[i]), JoinClause::Call);
+            {
+                std::size_t const slot = static_cast<std::size_t>(joins.refs[i]);
+                join(slot, (joins.formation & UnitBit(slot)) ? JoinClause::Formation : JoinClause::Call);
+            }
         Approach const approach = ApproachOf(picture, self, target);
         for (std::size_t i = 0; i < picture.count; ++i)
         {

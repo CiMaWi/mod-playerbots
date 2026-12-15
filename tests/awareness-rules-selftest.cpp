@@ -14773,6 +14773,157 @@ void TestAt5aReplay(char const* file)
     Check(fights > 0, "AT5a replay: the fixture holds fights alone");
 }
 
+bool Holds(UnitList const& list, std::int16_t ref)
+{
+    for (std::uint8_t i = 0; i < list.size; ++i)
+        if (list.refs[i] == ref)
+            return true;
+    return false;
+}
+
+// AT6a (AT.9): the escorted target of the Brackwell Pumpkin Patch as named: a leader 2 levels above a bot of worth
+// 2.0 at full health (1.44 against 1.63), its two escorts of the bot's level 3 and 4 yd from it, all three neutral,
+// the formation's groupAI 515 (both assist bits and follow)
+void TestAt6aNamed()
+{
+    auto creature = [](std::uint64_t guid, std::uint32_t entry, std::int16_t levelDiff, float x, float y)
+    {
+        Seen unit;
+        unit.guid = guid;
+        unit.entry = entry;
+        unit.side = Side::Neither;
+        unit.type = UnitType::Creature;
+        unit.levelDiff = levelDiff;
+        unit.x = x;
+        unit.y = y;
+        return unit;
+    };
+    auto patch = [&](float escortYards)
+    {
+        Picture picture = Linked({creature(101, 330, 2, 30.0f, 0.0f), creature(102, 390, 0, 30.0f + escortYards, 0.0f),
+                                  creature(103, 390, 0, 30.0f, escortYards)});
+        picture.self.worth = 2.0;
+        return picture;
+    };
+    auto joined = [](Picture const& picture, std::uint64_t target, std::vector<std::uint64_t> const& members,
+                     std::uint16_t groupAI, bool leads)
+    {
+        std::int16_t const slot = SlotOf(picture, target);
+        UnitList joins = CallOf(picture, slot);
+        JoinFormation(picture, slot, joins, ListOf(picture, members), groupAI, leads);
+        return joins;
+    };
+    Picture const near = patch(3.5f);
+    std::int16_t const leader = SlotOf(near, 101);
+    TargetAnswer const alone = JudgeTarget(near, THE_BOT, leader, CallOf(near, leader));
+    UnitList const formation = joined(near, 101, {102, 103}, 515, true);
+    TargetAnswer const with = JudgeTarget(near, THE_BOT, leader, formation);
+    std::printf("AT6a named: alone %s %.2f against %.2f; with the formation %s %s %.2f, joins %u (%s %u, %s %u)\n",
+                alone.take ? "take" : "leave", alone.weight / 1000.0, alone.ours / 1000.0, with.take ? "take" : "leave",
+                Word(with.reason), with.weight / 1000.0, static_cast<unsigned>(with.joins.size), Word(with.named[0].clause),
+                with.named[0].entry, Word(with.named[1].clause), with.named[1].entry);
+    Check(CallOf(near, leader).size == 0 && alone.take && !with.take && with.reason == TargetReason::Many &&
+              with.joins.size == 2 && with.named[0].clause == JoinClause::Formation &&
+              with.named[1].clause == JoinClause::Formation && with.named[0].entry == 390 &&
+              with.named[2].clause == JoinClause::None && !std::strcmp(Word(JoinClause::Formation), "formation"),
+          "AT6a named: the neutral leader alone is a take; with its two neutral escorts it is left (many), both named "
+          "`formation`");
+    Picture const far = patch(40.0f);
+    Check(JudgeTarget(far, THE_BOT, leader, joined(far, 101, {102, 103}, 515, true)).joins.size == 2,
+          "AT6a named: escorts 40 yd off join all the same");
+    UnitList const follow = joined(near, 101, {102, 103}, 0x200, true);
+    UnitList const memberUnderLeaderBit = joined(near, 102, {101, 103}, FORMATION_MEMBERS_ASSIST_LEADER, false);
+    UnitList const memberCalls = joined(near, 102, {101, 103}, FORMATION_LEADER_ASSISTS_MEMBERS, false);
+    UnitList const leaderUnderMemberBit = joined(near, 101, {102, 103}, FORMATION_LEADER_ASSISTS_MEMBERS, true);
+    Check(follow.size == 0 && follow.formation == 0 && memberUnderLeaderBit.size == 0 &&
+              leaderUnderMemberBit.size == 0 && memberCalls.size == 2 && Holds(memberCalls, leader),
+          "AT6a named: without the assist bit of its direction no member joins; an escort attacked calls the leader "
+          "and the other escort under LEADER_ASSIST_MEMBER");
+    Picture busy = near;
+    busy.units[static_cast<std::size_t>(SlotOf(busy, 102))].busy = Busy::Dead;
+    Seen& fighting = busy.units[static_cast<std::size_t>(SlotOf(busy, 103))];
+    fighting.busy = Busy::Fighting;
+    fighting.fightsGuid = 99;
+    Check(joined(busy, 101, {102, 103}, 515, true).size == 0, "AT6a named: a dead or a fighting escort does not join");
+}
+
+// AT6a's invariants over generated fights (AW12's generator, a quarter of the creatures made neutral): the target's
+// formation members (any creatures of the picture, the target among them at times) under a random groupAI and
+// direction. JoinFormation keeps the place's joiners in their order, names no unit twice, and adds and marks exactly
+// the members that live and fight nobody when the rule of the direction calls; the judgement counts every marked
+// member and names it `formation`; with no member or no call it answers as the place's joiners alone
+void TestAt6aGenerated()
+{
+    constexpr std::uint32_t seed = SEED + 6001;
+    Generator generator;
+    generator.state = seed;
+    std::uint64_t guid = 1000;
+    int bad = 0;
+    int called = 0;
+    for (int i = 0; i < INVARIANT_CASES; ++i)
+    {
+        FightCase c = RandomFight(generator, guid);
+        // A formation is the engine's for creatures only (JoinersIn asks none for a player or a pet)
+        for (Seen& unit : c.units)
+            if (unit.guid == c.target)
+                unit.type = UnitType::Creature;
+        for (Seen& unit : c.units)
+            if (unit.type == UnitType::Creature && generator.Next() % 4 == 0)
+            {
+                unit.side = Side::Neither;
+                unit.kind = Kind::None;
+            }
+        Picture const picture = c.Built();
+        std::int16_t const slot = SlotOf(picture, c.target);
+        UnitList const call = CallOf(picture, slot);
+        UnitList members;
+        for (std::size_t k = 0; k < picture.count; ++k)
+            if (picture.units[k].type == UnitType::Creature && generator.Next() % 3 == 0)
+                members.refs[members.size++] = static_cast<std::int16_t>(k);
+        std::uint16_t const groupAI = static_cast<std::uint16_t>(generator.Next() % 0x400);
+        bool const leads = generator.Next() % 2 == 0;
+        UnitList joins = call;
+        JoinFormation(picture, slot, joins, members, groupAI, leads);
+        bool const calls = FormationCalls(groupAI, leads);
+        bool ok = calls == ((groupAI & (leads ? 0x001 : 0x002)) != 0) && joins.size >= call.size;
+        for (std::uint8_t k = 0; k < call.size; ++k)
+            ok = ok && joins.refs[k] == call.refs[k];
+        std::vector<std::uint64_t> const guids = Guids(picture, joins);
+        ok = ok && std::adjacent_find(guids.begin(), guids.end()) == guids.end();
+        std::uint32_t expected = 0;
+        for (std::uint8_t k = 0; k < members.size; ++k)
+        {
+            std::int16_t const ref = members.refs[k];
+            Seen const& unit = picture.units[static_cast<std::size_t>(ref)];
+            if (calls && ref != slot && unit.busy != Busy::Dead && !Fights(unit))
+                expected |= UnitBit(static_cast<std::size_t>(ref));
+        }
+        ok = ok && joins.formation == expected;
+        for (std::uint8_t k = 0; k < joins.size; ++k)
+            ok = ok && (Holds(call, joins.refs[k]) || (expected & UnitBit(static_cast<std::size_t>(joins.refs[k]))));
+        for (std::size_t k = 0; k < picture.count; ++k)
+            ok = ok && (!(expected & UnitBit(k)) || Holds(joins, static_cast<std::int16_t>(k)));
+        TargetAnswer const answer = JudgeTarget(picture, THE_BOT, slot, joins);
+        for (std::size_t k = 0; k < picture.count; ++k)
+            ok = ok && (!(expected & UnitBit(k)) || Holds(answer.joins, static_cast<std::int16_t>(k)));
+        for (std::uint8_t k = 0; k < answer.joins.size && k < JOINERS_NAMED; ++k)
+            ok = ok && (answer.named[k].clause == JoinClause::Formation) ==
+                           ((expected & UnitBit(static_cast<std::size_t>(answer.joins.refs[k]))) != 0);
+        ok = ok && answer.joins.formation == expected;
+        if (expected == 0)
+        {
+            TargetAnswer const plain = JudgeTarget(picture, THE_BOT, slot, call);
+            ok = ok && plain.take == answer.take && plain.reason == answer.reason && plain.ours == answer.ours &&
+                 plain.weight == answer.weight && Guids(picture, plain.joins) == Guids(picture, answer.joins);
+        }
+        called += expected != 0;
+        bad += !ok;
+    }
+    std::printf("AT6a invariant formation joins: %d cases (%d with a member joining), %d counterexamples (seed %u)\n",
+                INVARIANT_CASES, called, bad, seed);
+    Check(bad == 0 && called > INVARIANT_CASES / 10, "AT6a invariant: the formation joins with the target");
+}
+
 int main(int argc, char** argv)
 {
     TestValues();
@@ -14854,6 +15005,8 @@ int main(int argc, char** argv)
     TestAt5aNamed();
     TestAt5aLeave();
     TestAt5aReplay(argc > 4 ? argv[4] : "tests/data/aw-fights-multi.tsv");
+    TestAt6aNamed();
+    TestAt6aGenerated();
     TestAs11aNamed();
     TestAs27bNamed();
     TestAs11aGenerated();

@@ -26,6 +26,7 @@
 #include "CombatTally.h"
 #include "Corpse.h"
 #include "Creature.h"
+#include "CreatureGroups.h"
 #include "DBCStores.h"
 #include "DangerFold.h"
 #include "DatabaseEnv.h"
@@ -779,6 +780,28 @@ AwarenessRules::UnitList JoinersIn(Player* bot, Picture const& picture, std::int
         if (neighbour && neighbour->CanAssistTo(target, bot) && target->IsWithinLOSInMap(neighbour))
             joiners.refs[joiners.size++] = static_cast<std::int16_t>(i);
     }
+    // AT6a (AT.9): the target's formation, whatever its members' side and place (AwarenessRules::JoinFormation). Its
+    // rule is the target's own row's, as the engine reads it at the engage; read through the group, never the
+    // formation manager's map (its operator[] inserts)
+    CreatureGroup const* formation = target->GetFormation();
+    if (!formation)
+        return joiners;
+    CreatureGroup::CreatureGroupMemberType const& members = formation->GetMembers();
+    auto const own = members.find(target);
+    if (own == members.end())
+        return joiners;
+    AwarenessRules::UnitList inPicture;
+    for (auto const& entry : members)
+    {
+        Creature* member = entry.first;
+        if (!member || member == target || inPicture.size >= AwarenessRules::PICTURE_SIZE)
+            continue;
+        std::int16_t const ref = AwarenessRules::SlotOf(picture, member->GetGUID().GetRawValue());
+        if (ref >= 0 && member->IsValidAttackTarget(bot))
+            inPicture.refs[inPicture.size++] = ref;
+    }
+    AwarenessRules::JoinFormation(picture, slot, joiners, inPicture, own->second.groupAI,
+                                  formation->GetLeader() == target);
     return joiners;
 }
 
