@@ -487,6 +487,14 @@ inline Plan Build(TravelGraph const& graph, NodeTargets const& targets, std::spa
     NodeRoute::Plan plan = NodeRoute::Build(graph, targets, index, needs, ask, search);
     result.route = GoalRoute::RoutePlanOf(plan);
     result.route.eliteOffers = std::move(eliteOffers);
+    // Dungeons WD26: the members for the asker's dungeon option (Goals::RouteParty), their quests each once
+    result.route.party.members = static_cast<std::uint8_t>(count);
+    result.route.party.minLevel = members[lowest].bot->level;
+    for (Member const& member : members)
+    {
+        result.route.party.maxLevel = std::max(result.route.party.maxLevel, member.bot->level);
+        DungeonWish::AddPartyQuests(index, *member.bot, result.route.party.dungeonQuests);
+    }
     result.route.safeVisits = std::any_of(listings.begin(), listings.end(),
                                           [](GoalRoute::Listing const& listing) { return listing.safeVisits; });
     result.route.deadlyFields = meter->deadlyNodes - deadlyBefore;

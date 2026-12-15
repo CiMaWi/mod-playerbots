@@ -194,9 +194,12 @@ private:
     static std::vector<Player*> BotMembers(GroupPurposeRules::Purpose const& purpose);
     static std::vector<GroupPurposeRules::MemberPlace> MemberPlaces(uint32 group);
     static bool AnyBotInDungeon(uint32 group);
-    // WS3b: an elite request's purpose that holds a living group quests on instead of ending (Book::Return); the
-    // request ends with the reason. False when it does not apply
+    // WS3b: an elite request's purpose that holds a living group quests on instead of ending (Book::Return), and a
+    // questing group's dungeon at its end (dungeons WD26) once no bot member stands in a dungeon; the request ends with
+    // the reason. False when it does not apply
     bool QuestOn(uint32 asker, GroupPurposeRules::EndReason reason, uint8 step);
+    // Dungeons WD26: a questing group back from a dungeon keeps the questing rule's members (QuestingLeavers)
+    static void TrimToQuesting(uint32 group, uint32 asker);
     // WS13c: the asker left its questing group while two members or more stay: the purpose passes to the group's
     // leader (the core's pick after the leave), saved and published, so the one who left is free
     void Reseat(uint32 group, uint32 asker);

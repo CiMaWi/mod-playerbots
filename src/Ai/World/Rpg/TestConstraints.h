@@ -157,6 +157,9 @@ constexpr std::uint32_t SLOW_SPELL = 1715;
 // groups and guilds WS13c (WS.31): a case bot forms and joins a questing group by itself only under it; a bot with any
 // other constraint and without it neither asks nor is asked (QuestGroupBoard's forming; bit 53: 46 is another branch's)
 constexpr Set QGROUPS = Set{1} << 53;
+// a bot held by noquest still computes and takes its dungeon's quests (dungeons WD27-ii; bit 54): the dungeon take list
+// is the one quest choice it passes, every other quest choice stays held
+constexpr Set TAKEQUEST = Set{1} << 54;
 constexpr std::uint32_t SLOW_PLAN_MS = 40 * 1000;
 constexpr Set FLY_FAILS = FLYFAIL | FLYABORT;
 
@@ -271,6 +274,9 @@ constexpr Row ROWS[] = {
     {"qgroups", Kind::Other, QGROUPS,
      "questing group forming (QuestGroupBoard Ask): a bot with other rows, and every bot while "
      "Playerbots.QuestGroup.FreeForming is off, forms and joins a questing group only under it; nothing to apply"},
+    {"takequest", Kind::Other, TAKEQUEST,
+     "dungeon take list (DungeonQuests.cpp ListOf): computed and acted on although noquest holds the bot; nothing to "
+     "apply"},
 };
 
 constexpr Set BitsOf(Kind kind)
@@ -378,6 +384,9 @@ inline bool LeaveJudged(Set set) { return !(set & LEAVEHOLD); }
 inline bool Retreats(Set set) { return !(set & NORETREAT); }
 // the rpg quest pick accepts and the quest log upkeep drops only while this holds (a turn-in stays allowed)
 inline bool QuestChoicesAllowed(Set set) { return !(set & NOQUEST); }
+// the dungeon's take list (DungeonQuests.cpp ListOf) is computed while the bot may take a quest, or under takequest
+// whatever noquest holds (nothing else passes: every other quest choice reads QuestChoicesAllowed)
+inline bool DungeonTakeAllowed(Set set) { return QuestChoicesAllowed(set) || (set & TAKEQUEST) != 0; }
 // the giver search (NewRpgHelpers::FindQuestGiver) walks to a giver with a turn-in, or with a quest to accept only
 // while the bot may accept one: otherwise it stands at a giver it will take nothing from
 inline bool GiverSought(bool canReward, bool canAccept, Set set)

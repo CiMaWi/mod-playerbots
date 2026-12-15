@@ -38,6 +38,9 @@ struct AssemblyConfig
     // 1..3600 (dungeons WD5f): a dungeon party at Ready waits at its provisions place until every member is
     // provisioned, at most this long; a party without a provisions place sets out at once
     uint32 DungeonProvisionsWaitSeconds = 120;
+    // 0..2000 (dungeons WD27, WD.33): in that wait each member takes the dungeon's quests whose giver stands within so
+    // many yards of the meeting place; a giver farther away is not walked to
+    uint32 DungeonQuestBoundYards = 250;
 };
 
 template <typename Struct>

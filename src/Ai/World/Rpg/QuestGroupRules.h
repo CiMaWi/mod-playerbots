@@ -147,9 +147,10 @@ inline Use Classify(Goals::GoalKind kind, bool classQuest, bool runningBack, boo
             return Use::Quest;
         case Goals::GoalKind::Quest:
             return classQuest ? Use::Activity : Use::Quest;
-        // WS3b: the group's own elite request (only its purpose's asker plans one, AsksElite); assembly adds to the
-        // group, so asking leaves nothing
+        // WS3b: the group's own elite request (only its purpose's asker plans one, AsksElite), and dungeons WD26: its
+        // dungeon (only the asker, DungeonPartyOf); assembly adds to the group, so asking leaves nothing
         case Goals::GoalKind::EliteQuest:
+        case Goals::GoalKind::Dungeon:
             return Use::Quest;
         case Goals::GoalKind::Join:
             return ownPurpose ? Use::Quest : Use::Activity;

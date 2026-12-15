@@ -61,6 +61,8 @@ constexpr std::uint16_t SEASONAL = 0x0100;
 constexpr std::uint16_t DUNGEON_ENDER = 0x0200;  // every ender spawn lies on a dungeon's map (MarkDungeonEnders)
 // Groups-guilds WS2a (plan 3.9 point 5): a holder can share it with its group (the core's QUEST_FLAGS_SHARABLE)
 constexpr std::uint16_t SHAREABLE = 0x0400;
+// Dungeons WD27 (WD.33): every worked objective lies on one dungeon's map (MarkDungeonObjectives)
+constexpr std::uint16_t DUNGEON_OBJECTIVES = 0x0800;
 }  // namespace QuestFlag
 
 enum class ObjectiveKind : std::uint8_t
@@ -618,6 +620,37 @@ void MarkDungeonEnders(QuestGather& gather, IsDungeonMap const& isDungeonMap)
     for (QuestRecord& quest : gather.quests)
         if (auto const it = quests.find(quest.id); it != quests.end() && it->second)
             quest.flags |= QuestFlag::DUNGEON_ENDER;
+}
+
+// Dungeons WD27 (WD.33): the one map every worked objective of the quest lies on (each objective but the turn-in and
+// one met at the take has areas, all on that map); none for a quest without such an objective or with an area elsewhere
+inline std::optional<std::uint32_t> ObjectivesMap(QuestRecord const& quest)
+{
+    std::optional<std::uint32_t> map;
+    for (QuestObjective const& objective : quest.objectives)
+    {
+        if (objective.kind == ObjectiveKind::Turnin || objective.given)
+            continue;
+        if (objective.areas.empty())
+            return std::nullopt;
+        for (AreaPoint const& area : objective.areas)
+        {
+            if (map && *map != area.mapId)
+                return std::nullopt;
+            map = area.mapId;
+        }
+    }
+    return map;
+}
+
+// Dungeons WD27: marks the quests whose worked objectives all lie on one dungeon's map (QuestFlag::DUNGEON_OBJECTIVES);
+// after the index's build, which places the objectives, and before its publish
+template <typename IsDungeonMap>
+void MarkDungeonObjectives(std::vector<QuestRecord>& quests, IsDungeonMap const& isDungeonMap)
+{
+    for (QuestRecord& quest : quests)
+        if (std::optional<std::uint32_t> const map = ObjectivesMap(quest); map && isDungeonMap(*map))
+            quest.flags |= QuestFlag::DUNGEON_OBJECTIVES;
 }
 
 // Immutable once built. Readers on any thread hold a shared_ptr to it

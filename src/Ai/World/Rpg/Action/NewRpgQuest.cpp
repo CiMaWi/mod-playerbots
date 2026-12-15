@@ -712,21 +712,50 @@ bool NewRpgBaseAction::InteractWithNpcOrGameObjectForQuest(ObjectGuid guid)
             botAI->RecordQuestAccepted(quest->GetQuestId());
             LOG_DEBUG("playerbots", "[New RPG] {} accept quest {}", bot->GetName(), quest->GetQuestId());
         }
-        if (status == QUEST_STATUS_COMPLETE && MakeRoomForHandIn(quest))
-        {
-            TurnInQuest(quest, guid);
-            Planner::NoteBusiness(botAI);
-            if (botAI->GetMaster())
-                botAI->TellMasterNoFacing(PlayerbotTextMgr::instance().GetBotTextOrDefault(
-                    "new_rpg_quest_rewarded",
-                    "Quest rewarded %quest",
-                    {{"%quest", ChatHelper::FormatQuest(quest)}}));
-            BroadcastHelper::BroadcastQuestTurnedIn(botAI, bot, quest);
-            botAI->RecordQuestRewarded(quest->GetQuestId());
-            LOG_DEBUG("playerbots", "[New RPG] {} turned in quest {}", bot->GetName(), quest->GetQuestId());
-        }
+        if (status == QUEST_STATUS_COMPLETE)
+            HandInQuest(quest, guid);
     }
     return true;
+}
+
+bool NewRpgBaseAction::HandInQuest(Quest const* quest, ObjectGuid guid)
+{
+    if (!MakeRoomForHandIn(quest))
+        return false;
+    TurnInQuest(quest, guid);
+    Planner::NoteBusiness(botAI);
+    if (botAI->GetMaster())
+        botAI->TellMasterNoFacing(PlayerbotTextMgr::instance().GetBotTextOrDefault(
+            "new_rpg_quest_rewarded", "Quest rewarded %quest", {{"%quest", ChatHelper::FormatQuest(quest)}}));
+    BroadcastHelper::BroadcastQuestTurnedIn(botAI, bot, quest);
+    botAI->RecordQuestRewarded(quest->GetQuestId());
+    LOG_DEBUG("playerbots", "[New RPG] {} turned in quest {}", bot->GetName(), quest->GetQuestId());
+    return bot->GetQuestRewardStatus(quest->GetQuestId());
+}
+
+uint32 NewRpgBaseAction::HandInAt(PlayerbotAI* botAI, ObjectGuid guid)
+{
+    Player* const bot = botAI->GetBot();
+    auto* const rpg = dynamic_cast<NewRpgBaseAction*>(botAI->GetAiObjectContext()->GetAction("new rpg status update"));
+    WorldObject* const object = ObjectAccessor::GetWorldObject(*bot, guid);
+    if (!rpg || !object || !bot->CanInteractWithQuestGiver(object))
+        return 0;
+
+    // The ids first: a reward can send the next quest of a chain, which makes the menu again
+    bot->PrepareQuestMenu(guid);
+    QuestMenu const& menu = bot->PlayerTalkClass->GetQuestMenu();
+    std::vector<uint32> ids;
+    for (uint8 idx = 0; idx < menu.GetMenuItemCount(); ++idx)
+        ids.push_back(menu.GetItem(idx).QuestId);
+
+    uint32 handedIn = 0;
+    for (uint32 const id : ids)
+    {
+        Quest const* quest = sObjectMgr->GetQuestTemplate(id);
+        if (quest && bot->GetQuestStatus(id) == QUEST_STATUS_COMPLETE && rpg->HandInQuest(quest, guid))
+            ++handedIn;
+    }
+    return handedIn;
 }
 
 bool NewRpgBaseAction::IsWithinInteractionDist(Object* questGiver)
