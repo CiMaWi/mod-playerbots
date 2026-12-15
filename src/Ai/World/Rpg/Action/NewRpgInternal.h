@@ -167,6 +167,10 @@ std::function<bool(uint32)> OrderEnderElsewhere(Player* bot, Planner::QuestOrder
 // (QuestAway::Judge): the quest is then held out of the route and the picks until the respawn time (GivenUpQuests),
 // and the end is `ender_away`, no failure row. False: an ender stands (or none is near), today's no_ender
 bool NoteEnderAway(PlayerbotAI* botAI, uint32 questId);
+// The quiet wait at an arrived order's place (NewRpgQuestSit.cpp): sit it out, once per quiet (questing-2 QS7a), and
+// draw the next place to wait at (planner PN44), at the arrival and after each sit
+void SitOut(Player* bot, Planner::QuestOrderRun& run, uint32 questId, float yards);
+void DrawWaitPlace(Player* bot, NewRpgInfo::DoQuest& data, bool move);
 // Right after a DoQuest start (an order, a pick): ends it at once when the step function refuses the quest or finds
 // no place (QuestExec::EndWord), before any walk or fight; true when it ended
 bool EndQuestAtStart(PlayerbotAI* botAI, Player* bot);
