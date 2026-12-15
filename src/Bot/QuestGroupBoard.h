@@ -136,6 +136,7 @@ public:
         bool on = false;
         bool set = false;
         bool idle = false;
+        bool waiting = false;  // WS17f (WS.50): the member's party wait runs (NotePartyWait began it)
         float x = 0.0f;
         float y = 0.0f;
     };
@@ -152,6 +153,20 @@ public:
     // The member's map thread: its order ended, it left the stop; its busy mark lapses (an away member's lapses on the
     // write that marks it away, a dead one is away)
     void NoteSpotRelease(uint64 member);
+    // Groups-guilds WS17f (WS.50): the member's map thread, a look at a party stop whose members at the spot do not
+    // hold together (QuestGroupRules::PartyReady false; O(1) under the mutex). The first such look starts the member's
+    // wait clock (`begun`); a look after it lasted WaitSeconds (QuestGroupRules::PartyWaitOver) marks the members
+    // missing at the spot (`missing`, guids) away on the board (`over`): the plan is old, and the next one is made for
+    // those there (GroupRoute::Member::away). A member so marked counts again when its look reaches the spot (ReadSpot)
+    // or the stop ends
+    struct PartyWait
+    {
+        bool begun = false;
+        bool over = false;
+    };
+    PartyWait NotePartyWait(uint64 member, uint32 node, std::vector<uint64> const& missing);
+    // The member's map thread: the members at the spot hold together; its wait clock stops
+    void NotePartyReady(uint64 member);
     // WS17c, the member's map thread: whether the member's newest job read a share of its group's plan (the plan the
     // pool answers is that job's): its route is then the group's (GoalApply::OrderAtPlan::share)
     bool ReadShare(uint64 member) const;

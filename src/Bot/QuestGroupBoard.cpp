@@ -360,6 +360,9 @@ struct QuestGroupBoard::FormAnswer
     Inputs lone;        // the newcomer's own inputs, kept for an ask again
     uint8 tries = 0;    // asks again before this one
     uint32 againUntil = 0;
+    // A Member answer: the first member below its own stay test, its figures (the refusal row's m_ values)
+    Figures memberShared;
+    Figures memberAlone;
 };
 
 // A published shared plan: the inputs it answers, its roster (sorted guids), the group's route and each member's
@@ -421,6 +424,11 @@ struct QuestGroupBoard::State
         bool away = false;
         uint32 awaySince = 0;
         bool waitedOut = false;
+        // WS17f (WS.50): its party wait at the held stop began then (getMSTime, never 0; 0: none), and whether such a
+        // wait marked it away (missing at the spot): left out of the side until its look reaches the spot or the stop
+        // ends (Member::away in the jobs; the members' views of who is away do not clear it)
+        uint32 partyWaitMs = 0;
+        bool partyAway = false;
         // The plan its newest job read: whether it held a share of it, the group's counts of waits and moves then,
         // the last wait's stop and members waited for, and whether the member was away in it; the counts it wrote
         // its rows for (a member away in a wait, or waited for at a move, writes none for them)
@@ -498,6 +506,11 @@ struct QuestGroupBoard::State
         if (change.ended == Planner::QuestGroupRules::StopEnd::None)
             return;
         entry.spot.Clear();
+        for (auto& [guid, mate] : entry.members)
+        {
+            mate.partyWaitMs = 0;
+            mate.partyAway = false;
+        }
         ++entry.stopEnds;
         entry.endMs = std::max<uint32>(getMSTime(), 1);
         entry.endNode = change.endedNode;
@@ -602,7 +615,11 @@ QuestGroupBoard::Share QuestGroupBoard::Write(uint32 group, uint64 member, std::
             entry.hold.Reset();
             entry.spot.Clear();
             for (auto& [guid, mate] : entry.members)
+            {
                 mate.away = false;
+                mate.partyWaitMs = 0;
+                mate.partyAway = false;
+            }
         }
         _state->memberGroup[member] = group;
         State::Member& own = entry.members[member];  // element references outlive the map's rehashes
@@ -708,7 +725,7 @@ QuestGroupBoard::Share QuestGroupBoard::Write(uint32 group, uint64 member, std::
                 State::Member const& mate = entry.members[guid];
                 if (!mate.inputs.snapshot || (mate.away && mate.waitedOut))
                     continue;
-                if (mate.away && jobRoster.size() < 8)
+                if ((mate.away || mate.partyAway) && jobRoster.size() < 8)
                     jobAway |= static_cast<uint8>(1u << jobRoster.size());
                 if (mate.reviewSeq && !mate.away && !mate.leaving && jobRoster.size() < 32)
                     jobReviewed |= 1u << jobRoster.size();
@@ -1119,8 +1136,15 @@ QuestGroupBoard::SpotView QuestGroupBoard::ReadSpot(uint64 member, uint32 node, 
         view.set = true;
     }
     spot.Release(member);
+    // WS17f (WS.50): a member a party wait marked away is back at the stop; the plan counts it again
+    if (own->partyAway)
+    {
+        own->partyAway = false;
+        ++entry->inputSeq;
+    }
     view.on = true;
     view.idle = spot.Idle(getMSTime());
+    view.waiting = own->partyWaitMs != 0;
     view.x = spot.x;
     view.y = spot.y;
     return view;
@@ -1159,6 +1183,51 @@ void QuestGroupBoard::NoteSpotRelease(uint64 member)
     State::Member* own = nullptr;
     if (State::Entry* const entry = _state->EntryOf(member, &own))
         entry->spot.Release(member);
+}
+
+QuestGroupBoard::PartyWait QuestGroupBoard::NotePartyWait(uint64 member, uint32 node,
+                                                          std::vector<uint64> const& missing)
+{
+    PartyWait wait;
+    if (!_members.load(std::memory_order_relaxed) || !node)
+        return wait;
+    std::lock_guard<std::mutex> lock(_state->mutex);
+    State::Member* own = nullptr;
+    State::Entry* const entry = _state->EntryOf(member, &own);
+    if (!entry || own->away || entry->hold.Held().node != node)
+        return wait;
+    uint32 const now = std::max<uint32>(getMSTime(), 1);
+    if (!own->partyWaitMs)
+    {
+        own->partyWaitMs = now;
+        wait.begun = true;
+        return wait;
+    }
+    if (!Planner::QuestGroupRules::PartyWaitOver(own->partyWaitMs, now, QuestGroupConfigStorage()))
+        return wait;
+    own->partyWaitMs = 0;  // one mark a wait: a member still short waits anew under the plan made for those there
+    for (uint64 guid : missing)
+    {
+        auto const mate = entry->members.find(guid);
+        if (mate == entry->members.end() || mate->second.away || mate->second.partyAway)
+            continue;
+        mate->second.partyAway = true;
+        entry->spot.Release(guid);
+        wait.over = true;
+    }
+    if (wait.over)
+        ++entry->inputSeq;
+    return wait;
+}
+
+void QuestGroupBoard::NotePartyReady(uint64 member)
+{
+    if (!_members.load(std::memory_order_relaxed))
+        return;
+    std::lock_guard<std::mutex> lock(_state->mutex);
+    State::Member* own = nullptr;
+    if (_state->EntryOf(member, &own))
+        own->partyWaitMs = 0;
 }
 
 bool QuestGroupBoard::ReadShare(uint64 member) const
@@ -1482,6 +1551,13 @@ bool QuestGroupBoard::Ask(Player* asker, Player* candidate, Trigger trigger, Pla
                                 members[i].alone = aloneOf(i);
                             answer.answer = Planner::QuestGroupRules::Join(newcomer, false, side, tuning);
                         }
+                        for (size_t i = 0; answer.answer == Answer::Member && i + 1 < count; ++i)
+                            if (!Planner::QuestGroupRules::Stays(members[i], tuning))
+                            {
+                                answer.memberShared = members[i].shared;
+                                answer.memberAlone = members[i].alone;
+                                break;
+                            }
                         answer.shared = newcomer.shared;
                         answer.alone = newcomer.alone;
                     }
@@ -1623,8 +1699,16 @@ void QuestGroupBoard::Apply(FormAnswer const& answer)
         return count(&State::dropped);
     float const alone = answer.alone.Rate();
     float const shared = answer.shared.Rate();
-    WorldLogFormat::Alternatives const figures{
-        {"alone", alone}, {"shared", shared}, {"step", answer.step}, {"fit", static_cast<float>(answer.fit)}};
+    // A Member refusal names the member below its stay test in place of the step (five alternatives at most)
+    bool const member = answer.built && answer.answer == Answer::Member;
+    WorldLogFormat::Alternatives figures{{"alone", alone}, {"shared", shared}, {"fit", static_cast<float>(answer.fit)}};
+    if (member)
+    {
+        figures.Add({"m_alone", answer.memberAlone.Rate()});
+        figures.Add({"m_shared", answer.memberShared.Rate()});
+    }
+    else
+        figures.Add({"step", answer.step});
     float const value = alone > 0.0f ? shared / alone : 0.0f;
     uint32 const ref = answer.group ? answer.group : ObjectGuid(answer.other).GetCounter();
     if (!answer.built || answer.answer != Answer::Join)

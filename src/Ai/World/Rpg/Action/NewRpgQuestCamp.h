@@ -29,7 +29,10 @@ void CampTrigger(PlayerbotAI* botAI, Player* bot, Creature* creature, QuestGroup
 // Groups-guilds WS17f (WS.49): a look of an arrived order at its group's held stop asks the group's spot
 // (QuestGroupBoard::ReadSpot) and keeps its candidates to it (QuestFieldExec::SpotAnswer); none: no group stop, the
 // look works as any other. The member that set the spot writes it (`QuestGroup spot`, `quest_exec spot`)
-std::optional<Planner::QuestFieldExec::SpotChoice> AskSpot(Player* bot, Planner::QuestOrderRun const& run,
+// The wait place of a member whose look reads its group's spot: the spot itself (no spawn of its own to move on from)
+inline constexpr uint32 GROUP_SPOT_PLACE = 0xFFFFFFFF;
+
+std::optional<Planner::QuestFieldExec::SpotChoice> AskSpot(Player* bot, Planner::QuestOrderRun& run,
                                                            std::vector<Planner::QuestFieldExec::Candidate>& candidates,
                                                            uint32 questId);
 // The spot moved to a take of the member's (SpotWord::Move): the board's move and its rows

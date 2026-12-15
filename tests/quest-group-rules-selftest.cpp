@@ -1057,6 +1057,13 @@ void FitTable()
     Check(asked(arms, 10.6f) == Answer::Gain && asked(arms, 11.1f) == Answer::Join,
           "a second arms warrior asks the step and five points more");
     Check(asked(prot, 10.6f) == Answer::Join, "another spec of the class asks the step only");
+    // The fit eases the newcomer's gain, never the asked member's own stay test (lab11 WS17f run 1, friend-lead: equal
+    // rates, the newcomer passed its gain by the fit and the asked lone bot fell below its own margin: refused, member)
+    group[0] = At(5.0f, 10.0f);
+    group[0].seat = arms;
+    Check(asked(holy, 10.0f) == Answer::Member, "a member below its margin refuses a newcomer whatever its fit");
+    group[0] = At(10.0f, 10.0f);
+    group[0].seat = arms;
     std::printf("fit: joins at shared 10.04 of 10.0 (step 5%%): priest=%s mage=%s warrior=%s\n",
                 Word(asked(holy, 10.04f)), Word(asked(mage, 10.04f)), Word(asked(arms, 10.04f)));
     Tuning wide = tuning;

@@ -837,7 +837,8 @@ bool NewRpgDoQuestAction::DoOrder(NewRpgInfo::DoQuest& data)
     partRow("quest exec sit");
     if (data.walkDest != WorldPosition())
         ResetWalk(data);
-    if (Planner::QuestFieldExec::MovesOn(run, now))
+    // WS17f: a member at its group's spot stays there; the spot moves with the group's takes (MoveSpot)
+    if (run.waitSpot != NewRpgInternal::GROUP_SPOT_PLACE && Planner::QuestFieldExec::MovesOn(run, now))
     {
         NewRpgHelpers::StandFromOrderWait(botAI, "move");
         DrawWaitPlace(bot, data, true);
@@ -920,7 +921,7 @@ bool NewRpgDoQuestAction::LookOrder(NewRpgInfo::DoQuest& data)
     bool const seen = !candidates.empty();
     spotBusyMs = 0;  // the look holds no target: ReadSpot let its mark lapse
     std::optional<Planner::QuestFieldExec::SpotChoice> const spot =
-        NewRpgInternal::AskSpot(bot, run, candidates, data.questId);
+        NewRpgInternal::AskSpot(bot, *data.order, candidates, data.questId);
     spotWord = spot ? static_cast<uint8>(1 + static_cast<uint8>(spot->word)) : 0;
     spotNode = run.order.node;
     spotX = spot ? spot->x : 0.0f;

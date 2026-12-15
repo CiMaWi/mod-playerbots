@@ -316,6 +316,8 @@ public:
                                                 PLAYERHOOK_ON_AFTER_WORLDPORT,
                                                 PLAYERHOOK_ON_UPDATE_ZONE,
                                                 PLAYERHOOK_ON_LOGOUT,
+                                                PLAYERHOOK_ON_LOGIN,
+                                                PLAYERHOOK_ON_PLAYER_LEARN_TALENTS,
                                                 PLAYERHOOK_ON_PLAYER_RESURRECT,
                                                 PLAYERHOOK_ON_PLAYER_JUST_DIED,
                                                 PLAYERHOOK_ON_PLAYER_ENTER_COMBAT,
@@ -495,7 +497,8 @@ public:
             BotRecordMgr::Instance().OnCombatLeave(player, true);
     }
 
-    // WS17g: the core calls this for a bot's login too (CharacterHandler.cpp); every login writes its first Spec row
+    // WS17g: the core calls this for a bot's login too (CharacterHandler.cpp); every login writes its first Spec row.
+    // Both Spec hooks are listed above: an unlisted hook is never called (WS17f run 1 wrote no Spec row)
     void OnPlayerLogin(Player* player) override { NoteSpec(player, "login"); }
 
     // WS17g: after each learned rank (Player::LearnTalent), so a respec to another tab writes its row. The reset hook
