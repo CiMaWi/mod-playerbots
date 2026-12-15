@@ -144,6 +144,21 @@ Item* StackOf(Player* bot, uint32 entry, uint32 minCount)
     return found;
 }
 
+// WPC35b: the smallest stack of the entry, the vellum a scroll is cast on: the core takes the one vellum from it, so
+// a last vellum frees its slot for the scroll as the craft rules count it
+Item* SmallestStackOf(Player* bot, uint32 entry)
+{
+    Item* found = nullptr;
+    ForEachBagItem(bot,
+                   [&](Item* item)
+                   {
+                       if (item->GetEntry() == entry && (!found || item->GetCount() < found->GetCount()))
+                           found = item;
+                       return true;
+                   });
+    return found;
+}
+
 Recipes::Recipe const* RecipeOf(Recipes::RecipeIndex const& index, uint32 spell) { return index.RecipeOf(spell); }
 
 // WPC34: the permanent enchant a recipe spell puts on (its SPELL_EFFECT_ENCHANT_ITEM), 0 for none (a processing
@@ -320,6 +335,9 @@ void WriteCraftRow(PlayerbotAI* botAI, Player* bot, CraftVisitData const& visit,
     // WPC34: an enchant recipe's permanent enchant; a done end of one with nothing cast found no worn piece it was
     // worth going on
     uint32 const enchant = visit.source ? 0 : PermanentEnchantOf(visit.spell);
+    // WPC35b: a scroll's recipe (Recipes::ScrollKey) writes its enchant spell, the row's fourth alternative `scroll`
+    // names the scroll
+    bool const scroll = Recipes::IsScrollKey(visit.spell);
     // a craft for sale (WA7b) is told by its spell in the queue
     Reason const reason = visit.made ? (path && SkillPath::ForSale(*path, visit.spell) ? Reason::Sale : Reason::UseSoon)
                           : end == VisitEnd::NoMaterials ? Reason::NoSource
@@ -359,15 +377,20 @@ void WriteCraftRow(PlayerbotAI* botAI, Player* bot, CraftVisitData const& visit,
         if (lacked)
             missing = LackedReagent(bot, *recipe);
     }
+    std::shared_ptr<Recipes::RecipeIndex const> const known = scroll ? Planner::CurrentRecipeIndex() : nullptr;
+    Recipes::Recipe const* scrollRow = known ? RecipeOf(*known, visit.spell) : nullptr;
     WorldLogFormat::Alternatives alternatives{
         {"reagents", static_cast<float>(reagents)},
         {"made", static_cast<float>(visit.made)},
         {lacked ? "missing" : "source", static_cast<float>(lacked ? missing : visit.source)}};
     if (enchant)
         alternatives.Add({"enchant", static_cast<float>(enchant)});
+    else if (scroll)
+        alternatives.Add({"scroll", static_cast<float>(scrollRow ? scrollRow->product : 0)});
     WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Profession,
                        Professions::ChoiceWord(visit.made ? Choice::Craft : Choice::Skip),
-                       Professions::ReasonWord(reason), static_cast<float>(products), alternatives, visit.spell);
+                       Professions::ReasonWord(reason), static_cast<float>(products), alternatives,
+                       Recipes::CastSpell(visit.spell));
 }
 
 uint32 StepBoundMs(uint32 spell)
@@ -419,6 +442,15 @@ std::optional<VisitEnd> CheckCast(Player* bot, CraftVisitData& visit, Item*& tar
                       bot->GetName(), target->GetEntry(), static_cast<uint32>(target->GetSlot()),
                       PermanentEnchantOf(visit.spell), target->GetEnchantmentId(PERM_ENCHANTMENT_SLOT));
         }
+        // WPC35b: a scroll's recipe casts its enchant on a vellum stack of the bot's own (the core refuses another's
+        // and destroys one of the stack as it creates the scroll); the craft rules above counted the vellum as a
+        // reagent and the room for the scroll with it gone
+        else if (recipe->vellum)
+        {
+            target = SmallestStackOf(bot, recipe->vellum);
+            if (!target)
+                return VisitEnd::NoMaterials;
+        }
         visit.productBefore = recipe->product ? bot->GetItemCount(recipe->product, false) : 0;
         visit.sourceBefore = recipe->reagents.empty() ? 0 : bot->GetItemCount(recipe->reagents.front().item, false);
     }
@@ -465,8 +497,8 @@ VisitTurn StartCast(PlayerbotAI* botAI, Player* bot, CraftVisitData& visit)
     }
 
     // The real spell, as a player casts it; a nocast test bot starts none (TestConstraints::CastsOnItsOwn). An own
-    // fire is lit first (WR15), once the recipe's own checks pass
-    uint32 const spell = visit.fire ? visit.fire : visit.spell;
+    // fire is lit first (WR15), once the recipe's own checks pass; a scroll's recipe casts its enchant spell (WPC35b)
+    uint32 const spell = visit.fire ? visit.fire : Recipes::CastSpell(visit.spell);
     if (!botAI->CastSpell(spell, bot, visit.fire ? nullptr : target))
     {
         ++visit.refused;
@@ -619,10 +651,12 @@ bool WriteCraftEnd(PlayerbotAI* botAI, Player* bot, VisitState const& state, Vis
     EventLog::Emit(bot, EventLog::EventType::CraftVisit, how,
                    WorldLogFormat::PackVisitCounts(visit.made, visit.refused), freeAfter);
     LOG_DEBUG("playerbots",
-              "[Professions] {} craft visit {}: spell {} source {}, {} of {} made, {} refused, cast result "
+              "[Professions] {} craft visit {}: spell {}{} source {}, {} of {} made, {} refused, cast result "
               "{}, {} free, {} s",
-              bot->GetName(), how, visit.spell, visit.source, visit.made, visit.wanted, visit.refused, visit.lastResult,
-              freeAfter, getMSTimeDiff(state.startedMs, getMSTime()) / IN_MILLISECONDS);
+              bot->GetName(), how, Recipes::CastSpell(visit.spell),
+              Recipes::IsScrollKey(visit.spell) ? " (scroll)" : "", visit.source, visit.made, visit.wanted,
+              visit.refused, visit.lastResult, freeAfter,
+              getMSTimeDiff(state.startedMs, getMSTime()) / IN_MILLISECONDS);
 
     // A made upgrade is put on now (the one way to use an item); what it replaces stays for the vendor errand
     bool const made = visit.made > 0;
@@ -720,7 +754,7 @@ std::optional<CraftOrder> RecipeOrder(Player* bot, uint32 spell, uint32 casts, c
         refusal = "the spell is no recipe of the recipe index";
         return std::nullopt;
     }
-    if (!bot->HasSpell(spell))
+    if (!bot->HasSpell(Recipes::CastSpell(spell)))
     {
         refusal = "no recipe known (the bot has not learned the spell)";
         return std::nullopt;
@@ -761,7 +795,7 @@ std::optional<CraftOrder> QueuedCraft(PlayerbotAI* botAI, std::size_t from, std:
             return CraftOrder{craft.spell, craft.source, 0, std::min(casts, stacks)};
         }
         Recipes::Recipe const* recipe = index->RecipeOf(craft.spell);
-        if (!recipe || !bot->HasSpell(craft.spell))
+        if (!recipe || !bot->HasSpell(Recipes::CastSpell(craft.spell)))
             continue;
         for (Recipes::ItemCount const& reagent : recipe->reagents)
             if (reagent.count)
@@ -769,7 +803,8 @@ std::optional<CraftOrder> QueuedCraft(PlayerbotAI* botAI, std::size_t from, std:
         if (!casts || RecordRefuses(botAI, bot, craft.spell, 0, recipe))
             continue;
         // WPC34: an enchant goes on a worn piece of the bot's own that takes it (the bags first: the worn read and
-        // its scores come last); with none it is not offered (WPC35 gives it a vellum)
+        // its scores come last); with none it is not offered. Its scroll is a recipe of its own, cast on a vellum the
+        // reagents above counted (WPC35b)
         if (recipe->effect == Recipes::Effect::Enchant && !EnchantTarget(bot, craft.spell))
             continue;
         at = i;

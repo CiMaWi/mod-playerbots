@@ -488,6 +488,85 @@ void CheckEnchantTarget()
     Check(PieceFor(worn, minorHealth) == std::optional<std::size_t>(1),
           "enchant: of worse ones, the one it gains most on");
 }
+
+// WPC35b: the visit casts a scroll's recipe as any recipe the craft rules check: the vellum is a reagent (also the
+// cast's target), so a cast needs one, the vellum leaves with the dust before the scroll comes, and the vellum bounds
+// the casts. Control: the gear enchant row of the same spell (no vellum among its reagents) is castable without one
+RecipeView ViewOfRecipe(Recipes::Recipe const& recipe)
+{
+    RecipeView view;
+    view.spell = recipe.spell;
+    view.product = recipe.product;
+    view.productCount = recipe.productCount;
+    view.focus = recipe.focus;
+    for (Recipes::ItemCount const& reagent : recipe.reagents)
+        view.reagents.push_back({reagent.item, reagent.count});
+    view.tools = recipe.tools;
+    view.toolCategories = recipe.toolCategories;
+    return view;
+}
+
+void CheckScrollCast()
+{
+    constexpr std::uint32_t MINOR_HEALTH = 7418;
+    constexpr std::uint32_t STRANGE_DUST = 10940;
+    constexpr std::uint32_t ARMOR_VELLUM = 38682;
+    constexpr std::uint32_t SCROLL = 38679;
+    constexpr std::uint32_t ROD_CATEGORY = 6;
+    constexpr std::uint32_t STACK = 20;
+    Recipes::Recipe gear;
+    gear.skill = 333;
+    gear.spell = MINOR_HEALTH;
+    gear.effect = Recipes::Effect::Enchant;
+    gear.reagents = {{STRANGE_DUST, 1}};
+    gear.toolCategories = {ROD_CATEGORY};
+    gear.scroll = SCROLL;
+    gear.vellumClass = Recipes::VELLUM_ARMOR;
+    Recipes::ItemFact vellum;
+    vellum.id = ARMOR_VELLUM;
+    vellum.known = true;
+    vellum.itemClass = 7;
+    vellum.subClass = Recipes::VELLUM_ARMOR;
+    vellum.itemLevel = 1;
+    std::vector<Recipes::Recipe> const derived = Recipes::DerivedScrolls({gear}, {vellum});
+    Check(derived.size() == 1, "scroll cast: the enchant derives one scroll row");
+    if (derived.size() != 1)
+        return;
+    Recipes::Recipe const& row = derived.front();
+    Check(
+        Recipes::IsScrollKey(row.spell) && Recipes::CastSpell(row.spell) == MINOR_HEALTH && row.vellum == ARMOR_VELLUM,
+        "scroll cast: the row casts the enchant spell on its vellum");
+    RecipeView const scroll = ViewOfRecipe(row);
+    RecipeView const plain = ViewOfRecipe(gear);
+    Check(!row.reagents.empty() && row.reagents.front().item == STRANGE_DUST,
+          "scroll cast: the first reagent (the visit's source count) is the dust, not the vellum target");
+
+    BagState bags;
+    bags.capacity = BAG_SLOTS;
+    bags.maxStack[STRANGE_DUST] = STACK;
+    bags.maxStack[ARMOR_VELLUM] = STACK;
+    bags.maxStack[SCROLL] = STACK;
+    bags.items[STRANGE_DUST] = 3;
+    bags.categoriesHeld = {ROD_CATEGORY};
+    Check(Check(scroll, bags) == Verdict::NoMaterials, "scroll cast: no vellum, no cast");
+    Check(Check(plain, bags) == Verdict::Castable,
+          "scroll cast control: the gear row of the spell is castable without a vellum");
+
+    bags.items[ARMOR_VELLUM] = 2;
+    Check(Check(scroll, bags) == Verdict::Castable, "scroll cast: dust, a vellum and the rod");
+    Check(CastsAllowed(scroll, bags) == 2 && CastsAllowed(plain, bags) == 3,
+          "scroll cast: the vellum bounds the casts (control: the gear row counts the dust alone)");
+
+    BagState full = bags;
+    full.items[ARMOR_VELLUM] = 1;
+    full.capacity = full.SlotsUsed();
+    Check(Check(scroll, full) == Verdict::Castable, "scroll cast: the last vellum frees its slot for the scroll");
+    full.items[ARMOR_VELLUM] = 2;
+    full.capacity = full.SlotsUsed();
+    Check(Check(scroll, full) == Verdict::BagsFull, "scroll cast: no slot for the scroll while vellum and dust stay");
+    bags.categoriesHeld.clear();
+    Check(Check(scroll, bags) == Verdict::NoTool, "scroll cast: the rod is needed as for the gear row");
+}
 }  // namespace
 
 int main(int argc, char** argv)
@@ -497,6 +576,7 @@ int main(int argc, char** argv)
     CheckOrder();
     CheckFailedRecord();
     CheckEnchantTarget();
+    CheckScrollCast();
     Search(argc > 1 ? argv[1] : ".");
     std::cout << "CRAFT rules selftest: " << passed + failed << " checks, " << failed << " failed ("
               << (failed ? "FAIL" : "PASS") << ")\n";
