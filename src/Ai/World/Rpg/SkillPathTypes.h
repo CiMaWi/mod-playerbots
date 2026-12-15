@@ -135,7 +135,7 @@ struct Material
     std::uint32_t item{0};
     std::uint32_t used{0};        // units the path uses, held or not
     std::uint32_t wanted{0};      // of them, the units beyond what the bot holds (its Want)
-    std::uint32_t copperEach{0};  // one unit's cost by its cheapest source, in copper
+    std::uint32_t copperEach{0};  // one unit's cost by its cheapest source, copper at the neutral exchange
     std::uint16_t skill{0};       // the profession of the first step that uses it; 0: a use's craft
     std::uint16_t dueSkill{0};    // the skill that step starts at; 0: used now
     std::uint8_t source{0};       // that source's Materials::Kind (0: blocked)
@@ -143,6 +143,9 @@ struct Material
     // Auction house WA7b: a unit's cost by the cheapest source but the auction, in copper, when the auction is the
     // cheapest (the Path buy line's ceiling); 0: another source is the cheapest, or the auction is the only one
     std::uint32_t otherCopperEach{0};
+    // WPC35: of the cheapest source, the copper the bot pays a unit (Materials::Cost::copperPaid: a vendor's or the
+    // auction's price, a made unit's bought inputs); 0 for a unit it gathers or loots
+    std::uint32_t paidCopperEach{0};
 };
 
 // A craft for the next stop, in the order of claims: uses, their intermediates, skill, then sale

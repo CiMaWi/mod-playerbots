@@ -339,8 +339,10 @@ SkillPath::Path const* KeptPath(PlayerbotAI* botAI)
 
 std::uint32_t MaterialCopperEach(SkillPath::Path const* path, std::uint32_t item)
 {
+    // WPC35: the path counts a unit at the neutral exchange, a bought one at the bot's need factor, so a flush bot's
+    // 40 copper vellum is 4 there; a made lot's cost (AH.17) is the copper the bot paid, its minutes where more
     if (SkillPath::Material const* material = path ? SkillPath::MaterialOf(*path, item) : nullptr)
-        return material->copperEach;
+        return std::max(material->copperEach, material->paidCopperEach);
     ItemTemplate const* proto = sObjectMgr->GetItemTemplate(item);
     return proto ? proto->SellPrice : 0;
 }

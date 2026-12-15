@@ -1024,6 +1024,8 @@ public:
             {
                 Materials::Cost const unit = pricer.UnitCost(item);
                 material.copperEach = CopperOf(unit.value);
+                material.paidCopperEach = static_cast<std::uint32_t>(
+                    std::min(std::ceil(std::max(unit.copperPaid, 0.0)), static_cast<double>(UINT32_MAX)));
                 material.source = static_cast<std::uint8_t>(unit.kind);
                 material.via = unit.via;
                 if (unit.kind != Materials::Kind::Auction)

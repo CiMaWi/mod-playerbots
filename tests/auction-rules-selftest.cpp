@@ -5541,6 +5541,18 @@ void CheckWorthShare()
     RuleShown(flushBag > 1000 && flushGear > 1000 && BagCeiling(1000, 0, poor) == 250,
               "share: control: a flush bot's bag and gear lines keep its share and pay over the worth (" +
                   std::to_string(flushBag) + ", " + std::to_string(flushGear) + ")");
+
+    // WPC35d: a path line's worth is the path's own number, so the buyer's belief draw leaves it: an auction-only
+    // vellum counted at 40 copper by a bot at share 0.17 keeps its ceiling of 40 at a draw of 0.8 (wpc-scroll's
+    // Shulda: 33 with the draw). Control: a use line's worth carries the draw
+    BuyLine const vellum = PathLine(38682, 1, 7, 0, {1.0f, 0.17f}, 0, 0);
+    std::uint64_t const vellumDrawn = CeilingOf(DrawnLine(vellum, 0.8));
+    BuyLine const food = UseLine(900, 1, 1000, 0, 0, flush);
+    std::uint64_t const foodDrawn = CeilingOf(DrawnLine(food, 0.8));
+    RuleShown(CeilingOf(vellum) == 41 && vellumDrawn == CeilingOf(vellum),
+              "draw: a path line keeps its ceiling at a buyer's draw of 0.8 (" + std::to_string(vellumDrawn) + ")");
+    RuleShown(foodDrawn == 800 && CeilingOf(food) == 1000,
+              "draw: control: a use line's worth carries the draw (" + std::to_string(foodDrawn) + " of 1000)");
 }
 
 // AH.17 as applied: a cheap product made for sale lists at its floor where no lot stands ahead (control: the same lot

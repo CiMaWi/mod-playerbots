@@ -1358,6 +1358,28 @@ void CheckScrollFirstLot()
     auto const [unlistedCheaper, unlistedClimbs] = run(Fault::None, false);
     Check(!unlistedCheaper && !unlistedClimbs,
           "control never_listed: a scroll the market never lists gets no first lot, no climb makes one (caught)");
+
+    // WPC35d: a flush bot (need factor a tenth of the exchange) counts the dust its vendor sells at 2 silver at 20
+    // neutral copper; the material keeps the 200 it pays, which a made scroll's cost reads (SkillPathLive.cpp
+    // MaterialCopperEach, AH.17: a first lot starts at what it cost to make). Control: the neutral number alone (the
+    // rule before) puts the scroll's dust at a tenth of its price
+    PathBot flush = bot;
+    flush.rates.factor = 0.1f;
+    PathWorld paths = WorldOf(index, world, Fault::None);
+    paths.market = Market::View{snapshot, {}, LiveAuctionConfig(), {}};
+    paths.own.drawId = 1;
+    Path const flushPath = Weigh(flush, paths);
+    Material const* const kept = MaterialOf(flushPath, DUST);
+    std::uint32_t const neutral = kept ? kept->copperEach : 0;
+    std::uint32_t const paid = kept ? kept->paidCopperEach : 0;
+    std::cout << "scroll dust's copper (WPC35d, flush bot): "
+              << (flushPath.chosen == NONE ? std::string("none chosen (") + ReasonWord(flushPath.reason) + ")"
+                                           : "chosen " + std::to_string(flushPath.weighed[flushPath.chosen].from) +
+                                                 "->" + std::to_string(flushPath.weighed[flushPath.chosen].to))
+              << ", dust neutral " << neutral << ", paid " << paid << "\n";
+    Check(kept && paid == 200 && std::max(neutral, paid) == 200,
+          "made cost: a flush bot's dust keeps the 200 copper it pays beside the path's neutral number");
+    Check(kept && neutral < 200, "control neutral_only: the path's neutral copper alone is under the price (caught)");
 }
 
 // WA7b (PLAN 3.7, professions WR.6): a craft for sale is the last claim. Five bars held; the bracers are a use (two
