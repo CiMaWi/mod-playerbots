@@ -97,6 +97,14 @@ struct Yield
     std::uint32_t otherCopper{0};   // a listing's expected proceeds (Market::View::ProceedsOf, WA7a), 0: none
 };
 
+// Negative controls of the selftest; None in the server. PointsIndependent: every point of a pool counts its share
+// as if it were a node of its own (the rule before WPC27b)
+enum class Fault : std::uint8_t
+{
+    None,
+    PointsIndependent
+};
+
 struct SkillValue
 {
     std::uint16_t skill{0};
@@ -114,6 +122,7 @@ struct Gatherer
     bool shortOfGold{false};                   // the planner's need: money below the reserve
     std::uint32_t zone{0};                     // where the circuit is planned: the observed rate's zone (WPC13b)
     GatherRate::View gatherRates;              // the observed minutes per take; empty: the static rule
+    Fault fault{Fault::None};                  // a negative control of the selftest
 
     [[nodiscard]] SkillValue const* Find(std::uint16_t skill) const
     {
@@ -149,7 +158,9 @@ struct Node
     std::uint32_t required{0};
     Planner::QuestPlan::Point at;
     std::uint32_t respawnSecs{0};
-    float share{1.0f};  // PoolShare: how often the spawn point holds a node; a creature's: 1 unless seen dead
+    float share{1.0f};          // PoolShare: how often the spawn point holds a node; a creature's: 1 unless seen dead
+    std::uint32_t pool{0};      // its own pool, 0: none; the points of one pool are alternatives (WPC27b)
+    std::uint32_t poolLive{0};  // the nodes that pool holds at once (its MaxLimit)
     Materials::PlaceRisk risk;
     std::vector<Yield> yields;  // a node's per gathering, a creature's loot per kill
     StopKind kind{StopKind::Object};
@@ -176,6 +187,7 @@ struct Hide
 struct Circuit
 {
     std::vector<std::uint32_t> stops;  // spawn ids in walk order, from and back to the anchor
+    std::vector<float> takes;          // per stop: the take a visit expects (its share of its pool's live nodes)
     float lapYards{0.0f};
     float lapMinutes{0.0f};
     std::uint32_t longestRespawnSecs{0};
@@ -676,19 +688,61 @@ inline double FactorOf(Factors const& factors, GatherRate::Way way)
     return way == GatherRate::Way::None ? 1.0 : factors[static_cast<std::size_t>(way)];
 }
 
+struct Candidate
+{
+    std::size_t at;
+    float yards;
+    double expected;
+    double minuteCost;
+    double stopMinutes;  // a gathering's or a kill's, times the take
+    double take;         // the share, or its part of its pool's live nodes: the take a visit expects
+    double factor;       // its way's observed factor
+};
+
+// The points of one pool are alternatives (professions WPC27b): a lap finds at most the nodes the pool holds at once
+// (its MaxLimit), so the pool's live nodes are given out over its points in reach, a point seen holding one first,
+// then nearest first (candidates come nearest first), each point at most its share; a point left no take is no stop,
+// the others' worth and minutes scale with their take. The bot never reads which point is up: unseen points keep
+// their pool share while the pool has live nodes left. O(n log n)
+inline void ShareOutPools(std::vector<Candidate>& candidates, std::vector<Node> const& nodes)
+{
+    std::vector<std::size_t> pooled;
+    for (std::size_t i = 0; i < candidates.size(); ++i)
+        if (nodes[candidates[i].at].pool)
+            pooled.push_back(i);
+    if (pooled.empty())
+        return;
+    std::stable_sort(pooled.begin(), pooled.end(),
+                     [&](std::size_t a, std::size_t b)
+                     {
+                         std::uint32_t const poolA = nodes[candidates[a].at].pool;
+                         std::uint32_t const poolB = nodes[candidates[b].at].pool;
+                         return poolA != poolB ? poolA < poolB : candidates[a].take > candidates[b].take;
+                     });
+    std::uint32_t pool = 0;
+    double live = 0.0;
+    for (std::size_t const i : pooled)
+    {
+        Node const& node = nodes[candidates[i].at];
+        if (node.pool != pool)
+        {
+            pool = node.pool;
+            live = static_cast<double>(node.poolLive);
+        }
+        Candidate& candidate = candidates[i];
+        double const take = std::min(candidate.take, live);
+        live -= take;
+        double const part = candidate.take > 0.0 ? take / candidate.take : 0.0;
+        candidate.expected *= part;
+        candidate.stopMinutes *= part;
+        candidate.take = take;
+    }
+    std::erase_if(candidates, [](Candidate const& candidate) { return !(candidate.expected > 0.0); });
+}
+
 inline Circuit Loop(Planner::QuestPlan::Point const& anchor, std::vector<Node> const& nodes, Gatherer const& bot,
                     float radius, float sessionMinutes, bool creatures, bool& wanted, Factors const& factors)
 {
-    struct Candidate
-    {
-        std::size_t at;
-        float yards;
-        double expected;
-        double minuteCost;
-        double stopMinutes;  // a gathering's or a kill's, times the share
-        double take;         // the share: the take a visit expects
-        double factor;       // its way's observed factor
-    };
     std::vector<Candidate> candidates;
     for (std::size_t at = 0; at < nodes.size(); ++at)
     {
@@ -706,6 +760,8 @@ inline Circuit Loop(Planner::QuestPlan::Point const& anchor, std::vector<Node> c
     auto const nearer = [&nodes](Candidate const& a, Candidate const& b)
     { return a.yards != b.yards ? a.yards < b.yards : Key(nodes[a.at]) < Key(nodes[b.at]); };
     std::sort(candidates.begin(), candidates.end(), nearer);
+    if (bot.fault != Fault::PointsIndependent)
+        ShareOutPools(candidates, nodes);
     if (candidates.size() > CIRCUIT_STOPS)
         candidates.resize(CIRCUIT_STOPS);
 
@@ -763,6 +819,7 @@ inline Circuit Loop(Planner::QuestPlan::Point const& anchor, std::vector<Node> c
         order.push_back(static_cast<std::uint32_t>(points.size()));
         points.push_back(node.at);
         circuit.stops.push_back(Key(node));
+        circuit.takes.push_back(static_cast<float>(candidate.take));
         circuit.longestRespawnSecs = std::max(circuit.longestRespawnSecs, node.respawnSecs);
         circuit.worthPerLap += candidate.expected;
         stopping += candidate.stopMinutes;
@@ -830,11 +887,12 @@ inline Circuit BuildCircuit(Planner::QuestPlan::Point const& anchor, std::vector
 }
 
 // The planner's gather option of a circuit (WR13b, WR20b): the first stop its target, the laps' minutes, the stops'
-// yields x share x laps in raw copper (a unit the skill path pays more for than a vendor as item worth, else as
+// yields x take x laps in raw copper (a unit the skill path pays more for than a vendor as item worth, else as
 // copper: the planner weighs each by its need; a kill's coins and its skinned hide included), the skill points
-// expected (the engine's chance x share x laps, at most the skill's room; a skinned hide's as a node's), the kills'
-// XP (none for grey) and the stops' mean risk. An empty circuit is no option (id 0); one of kills without a skin asks
-// no skill (skill 0)
+// expected (the engine's chance x take x laps, at most the skill's room; a skinned hide's as a node's), the kills'
+// XP (none for grey) and the stops' mean risk. A stop's take is the circuit's (WPC27b: its part of its pool's live
+// nodes), its share without one. An empty circuit is no option (id 0); one of kills without a skin asks no skill
+// (skill 0)
 inline Planner::Goals::GatherNode CircuitOption(Circuit const& circuit, std::vector<Node> const& nodes,
                                                 Gatherer const& bot, std::uint32_t map)
 {
@@ -879,8 +937,9 @@ inline Planner::Goals::GatherNode CircuitOption(Circuit const& circuit, std::vec
             option.required = static_cast<std::uint16_t>(std::min<std::uint32_t>(required, UINT16_MAX));
         }
     };
-    for (std::uint32_t const stop : circuit.stops)
+    for (std::size_t index = 0; index < circuit.stops.size(); ++index)
     {
+        std::uint32_t const stop = circuit.stops[index];
         auto const at =
             std::find_if(nodes.begin(), nodes.end(), [stop](Node const& node) { return Key(node) == stop; });
         // The row's way of the circuit (professions WPC13a): every herb stop, whatever the bot may use
@@ -895,7 +954,8 @@ inline Planner::Goals::GatherNode CircuitOption(Circuit const& circuit, std::vec
             option.place = {map, node.at.x, node.at.y, node.at.z};
         }
         ++counted;
-        double const share = std::clamp(node.share, 0.0f, 1.0f);
+        double const share = index < circuit.takes.size() ? std::clamp(circuit.takes[index], 0.0f, 1.0f)
+                                                          : std::clamp(node.share, 0.0f, 1.0f);
         takes += share;
         addYields(node.yields, share);
         if (node.kind == StopKind::Creature)

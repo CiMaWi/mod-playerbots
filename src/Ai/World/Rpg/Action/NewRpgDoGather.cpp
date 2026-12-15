@@ -604,6 +604,15 @@ void NewRpgDoGatherAction::ResolveStop(NewRpgInfo::DoGather& data, bool taken, b
     // The respawn memory: taken, found empty or written off, the bot comes back after the respawn at the earliest
     if (spawn)
         botAI->rpgInfo.gatherMemory.Note(spawn->spawnId, getMSTime(), spawn->respawnSecs * IN_MILLISECONDS);
+    // A pool of one live node holds none until the taken node's respawn draws the next point (PoolMgr::UpdatePool at
+    // the respawn): its other points on the circuit are noted for that long too (professions WPC27b), so no lap walks
+    // to them. Only the circuit's: the memory holds about a lap's stops
+    if (taken && spawn && spawn->pool && spawn->poolLive == 1)
+        if (std::vector<ObjectGuid::LowType> const* members = sGatherNodeMgr.PoolMembers(spawn->pool))
+            for (ObjectGuid::LowType const member : *members)
+                if (member != spawn->spawnId &&
+                    std::find(data.circuit.begin(), data.circuit.end(), member) != data.circuit.end())
+                    botAI->rpgInfo.gatherMemory.Note(member, getMSTime(), spawn->respawnSecs * IN_MILLISECONDS);
     if (planned)
         ++data.next;
     // Off a circuit every node is taken once; on it only a written-off one stays out

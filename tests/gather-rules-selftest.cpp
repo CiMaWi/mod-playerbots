@@ -2083,6 +2083,140 @@ void NightTable(std::string const& repo, bool everyPair)
     }
 }
 
+// WPC27b: the points of one pool are alternatives. The takes a circuit expects at a pool's points (pool 0: at all
+// its stops)
+double TakesOf(Circuit const& circuit, std::vector<Node> const& nodes, std::uint32_t pool)
+{
+    double takes = 0.0;
+    for (std::size_t i = 0; i < circuit.stops.size() && i < circuit.takes.size(); ++i)
+        if (Node const* node = FindNode(nodes, circuit.stops[i]); node && (!pool || node->pool == pool))
+            takes += circuit.takes[i];
+    return takes;
+}
+
+bool Close(double a, double b) { return std::abs(a - b) <= 1e-3 * std::max(1.0, std::abs(b)); }
+
+// Five points of a pool that holds one node (the core's equal roll: a fifth each), near the anchor and worth a stop
+std::vector<Node> PoolOfFive(std::uint32_t pool)
+{
+    std::vector<Node> nodes;
+    for (std::uint32_t i = 0; i < 5; ++i)
+    {
+        Node node = NodeAt(200 + i, HERBALISM, 1, 20.0f + 8.0f * static_cast<float>(i), 10.0f, 600, 0.2f, 400);
+        node.pool = pool;
+        node.poolLive = 1;
+        nodes.push_back(node);
+    }
+    return nodes;
+}
+
+void PoolCases()
+{
+    Point const anchor{0.0f, 0.0f, 0.0f};
+    Gatherer const bot = BotWith(100, 0, 0);
+    std::vector<Node> const nodes = PoolOfFive(7);
+    Circuit const blind = Gather::BuildCircuit(anchor, nodes, bot);
+    Check(Close(TakesOf(blind, nodes, 7), 1.0), "five points of a pool of one node count as one expected node");
+    std::vector<Node> seen = nodes;
+    Gather::ApplySight(seen, {Gather::Key(nodes[3])}, {});
+    Circuit const sighted = Gather::BuildCircuit(anchor, seen, bot);
+    Check(Close(TakesOf(sighted, seen, 7), 1.0) && sighted.stops == std::vector<std::uint32_t>{Gather::Key(nodes[3])},
+          "one of the five seen holding the node: one expected node, that point the pool's only stop");
+    Planner::Goals::GatherNode const option = Gather::CircuitOption(sighted, seen, bot, 0);
+    Check(Close(option.takes, TakesOf(sighted, seen, 0) * option.laps), "the option's takes are the circuit's");
+    // Control: every point counted on its own expects the seen node and four fifths more
+    Gatherer control = bot;
+    control.fault = Gather::Fault::PointsIndependent;
+    Check(TakesOf(Gather::BuildCircuit(anchor, seen, control), seen, 7) > 1.0 + 1e-3,
+          "control: points counted on their own expect more than the pool's one node");
+}
+
+struct PoolViolations
+{
+    int overLive = 0;   // a pool's stops expect more takes than it holds live nodes
+    int optionOff = 0;  // the option's takes differ from the circuit's
+    int pooledStops = 0;
+    int circuits = 0;
+};
+
+// Random fields with pools of 1 to 3 live nodes over 2 to 8 points beside unpooled nodes, a random part seen up or
+// empty: a lap never expects more takes at a pool than it holds live nodes
+PoolViolations PoolSearch(Gather::Fault fault, std::uint32_t seed)
+{
+    std::mt19937 rng(seed);
+    std::uniform_real_distribution<float> unit(0.0f, 1.0f);
+    std::uniform_int_distribution<int> skillPick(1, 300);
+    std::uniform_int_distribution<int> livePick(1, 3);
+    std::uniform_int_distribution<int> pointsPick(2, 8);
+    PoolViolations v;
+    for (int world = 0; world < WORLDS; ++world)
+    {
+        Point const anchor{unit(rng) * 500.0f, unit(rng) * 500.0f, 0.0f};
+        Gatherer bot =
+            BotWith(static_cast<std::uint32_t>(skillPick(rng)), static_cast<std::uint32_t>(skillPick(rng)), 0);
+        bot.fault = fault;
+        std::vector<Node> nodes = RandomField(rng, anchor);
+        std::vector<std::uint32_t> lives;
+        int const pools = 1 + static_cast<int>(unit(rng) * 4.0f);
+        for (int p = 0; p < pools; ++p)
+        {
+            std::uint32_t const live = static_cast<std::uint32_t>(livePick(rng));
+            int const points = pointsPick(rng);
+            float const spread = 50.0f + unit(rng) * 550.0f;
+            Point const center{anchor.x + (unit(rng) - 0.5f) * 1200.0f, anchor.y + (unit(rng) - 0.5f) * 1200.0f, 0.0f};
+            std::uint16_t const skill = unit(rng) < 0.5f ? HERBALISM : MINING;
+            for (int i = 0; i < points; ++i)
+            {
+                Node node = NodeAt(static_cast<std::uint32_t>(5000 + p * 16 + i), skill, 1,
+                                   center.x + (unit(rng) - 0.5f) * spread, center.y + (unit(rng) - 0.5f) * spread, 600,
+                                   std::min(1.0f, static_cast<float>(live) / static_cast<float>(points)), 300);
+                node.pool = static_cast<std::uint32_t>(900 + p);
+                node.poolLive = live;
+                nodes.push_back(node);
+            }
+            lives.push_back(live);
+        }
+        std::vector<std::uint32_t> up;
+        std::vector<std::uint32_t> down;
+        for (Node const& node : nodes)
+        {
+            float const roll = unit(rng);
+            if (roll < 0.2f)
+                up.push_back(Gather::Key(node));
+            else if (roll < 0.4f)
+                down.push_back(Gather::Key(node));
+        }
+        std::sort(up.begin(), up.end());
+        std::sort(down.begin(), down.end());
+        Gather::ApplySight(nodes, up, down);
+        Circuit const circuit = Gather::BuildCircuit(anchor, nodes, bot);
+        if (circuit.stops.empty())
+            continue;
+        ++v.circuits;
+        for (int p = 0; p < pools; ++p)
+            if (TakesOf(circuit, nodes, static_cast<std::uint32_t>(900 + p)) > lives[p] + 1e-4)
+                ++v.overLive;
+        for (std::uint32_t const stop : circuit.stops)
+            v.pooledStops += FindNode(nodes, stop)->pool ? 1 : 0;
+        Planner::Goals::GatherNode const option = Gather::CircuitOption(circuit, nodes, bot, 0);
+        if (!Close(option.takes, TakesOf(circuit, nodes, 0) * option.laps))
+            ++v.optionOff;
+    }
+    return v;
+}
+
+void PoolSearchChecks()
+{
+    PoolViolations const v = PoolSearch(Gather::Fault::None, 20261215);
+    PoolViolations const control = PoolSearch(Gather::Fault::PointsIndependent, 20261215);
+    std::cout << "pools: " << v.circuits << " circuits, " << v.pooledStops << " pooled stops; over live " << v.overLive
+              << " (control " << control.overLive << "), option off " << v.optionOff << "\n";
+    Check(v.pooledStops > 0, "the pool search plans pooled stops");
+    Check(v.overLive == 0, "a lap never expects more takes at a pool than it holds live nodes");
+    Check(control.overLive > 0, "control: points counted on their own expect more than their pool holds");
+    Check(v.optionOff == 0, "the option's takes are the circuit's takes times its laps");
+}
+
 int main(int argc, char** argv)
 {
     std::string repo = ".";
@@ -2108,6 +2242,8 @@ int main(int argc, char** argv)
     UnarmedCases();
     WalkCases();
     Search();
+    PoolCases();
+    PoolSearchChecks();
     CreatureCases();
     CreatureSearch();
     RateCases();
