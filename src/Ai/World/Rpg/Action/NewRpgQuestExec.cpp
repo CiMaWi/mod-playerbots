@@ -914,7 +914,7 @@ bool NewRpgDoQuestAction::LookOrder(NewRpgInfo::DoQuest& data)
                 !Planner::QuestExec::Remembered(data.sightLeft, go->GetGUID()) && !SkipListed(data, go))
                 add(go->GetEntry(), true, 0, go->GetSpawnId(), go->GetPositionX(), go->GetPositionY());
     }
-    // Groups-guilds WS17f (WS.49): at the group's held stop, arrived, the look keeps to the group's spot
+    // Groups-guilds WS17f (WS.49): at the group's held stop, arrived or on its way, the look keeps to the group's spot
     // (QuestFieldExec::SpotAnswer): Take, only the candidates within helpYards of it (the seek of the picked kind asks
     // the same, spotWord for this look's picks); Move, any, and the spot goes to the take; Walk and Stay take none
     // (StepToSpot). Targets seen but kept from are a find: a member waiting on the others' fight is not dry
@@ -959,9 +959,14 @@ bool NewRpgDoQuestAction::LookOrder(NewRpgInfo::DoQuest& data)
         float const atY = candidates[*at].y;
         if (PickNeed(data, need) && SeekHeld(data, entry))
         {
-            // WS17f: the take at the spot marks the member busy there; a Move takes the spot along
+            // WS17f: the take at the spot marks the member busy there; a Move takes the spot along (spotX, spotY: the
+            // spot the held target's switch keeps to, SeekTarget)
             if (spot && spot->word == SpotWord::Move)
+            {
                 NewRpgInternal::MoveSpot(bot, run, atX, atY, data.questId);
+                spotX = atX;
+                spotY = atY;
+            }
             else if (spot)
                 QuestGroupBoard::Instance().NoteSpotBusy(bot->GetGUID().GetRawValue(), run.order.node);
             spotBusyMs = spot ? std::max<uint32>(getMSTime(), 1) : 0;
@@ -1050,8 +1055,11 @@ bool NewRpgDoQuestAction::SeekTarget(NewRpgInfo::DoQuest& data, float maxYards, 
     // ones nearer than it, at most PICK_CANDIDATES, one class and no wait. When the pick takes none, Judge on each
     // keeps the left rows and the order's judgements, and the unasked one is taken
     std::shared_ptr<Planner::NodeTargets const> const nodes = data.order ? Planner::Nodes() : nullptr;  // QS25a: once
-    // Groups-guilds WS17f (WS.49): a look kept to the group's spot (LookOrder's Take) seeks within helpYards of it
-    bool const atSpot = spotWord == 1 + static_cast<uint8>(Planner::QuestFieldExec::SpotWord::Take);
+    // Groups-guilds WS17f (WS.49): a look kept to the group's spot (LookOrder's Take) seeks within helpYards of it, and
+    // so does the switch of a target taken at the spot (EngageHeld's look on its way; run 7: a member walking to a spot
+    // target switched to one 63 yd from the spot)
+    bool const spotHeld = spotBusyMs && !data.targetGuid.IsEmpty() && data.order && spotNode == data.order->order.node;
+    bool const atSpot = spotHeld || spotWord == 1 + static_cast<uint8>(Planner::QuestFieldExec::SpotWord::Take);
     auto const valid = [this, &data, &nodes, atSpot](Creature* creature)
     {
         return ValidTarget(data, creature, nodes.get()) &&

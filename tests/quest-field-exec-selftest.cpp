@@ -4356,10 +4356,15 @@ void TripStall()
 }
 
 // Groups-guilds WS17e (WS.49): the spot a quest group works a stop around (X::Spot, X::SpotAnswer, the code the board
-// entry and the look run), over generated stops: 2 to 4 members over 5 to 40 scattered creatures and objects, arrivals
-// at random rounds (some never), fights of 1 to 3 looks, deaths, absences and members that vanish without a release.
-// A round is one look of each member present (2 s); the look's pick is the nearest. By the harness's own rules:
-//  1. every candidate taken stands within helpYards of the spot;
+// entry and the look run), over generated stops: 2 to 4 members over 5 to 40 scattered creatures and objects, whose
+// orders begin at random rounds (some never) 60 to 200 yd off, fights of 1 to 3 looks, deaths, absences and members
+// that vanish without a release. Round 6: a member asks the spot from its order's first look, arrived or on its way,
+// and the first look that sees a target sets it where the member stands (ReadSpot's `found`). A round is one look of
+// each member present (2 s); the look's pick is the nearest. Round 8: a member holding a target more than 5 yd off is
+// on its way to it, and the executor's switch look (SeekTarget from EngageHeld) may take a free one twice as near,
+// within helpYards of the spot when the hold was a spot take; the member stands at its target after that round. By
+// the harness's own rules:
+//  1. every candidate taken, or switched to, stands within helpYards of the spot;
 //  2. the spot moves only while no present member holds a target, so two members never move it in turn without a
 //     take between (a move is its mover's take);
 //  3. with candidates left and every member present, a take comes within candidates * 2 + members rounds;
@@ -4372,7 +4377,9 @@ enum class SpotMutant : std::uint8_t
     IgnoreIdle,  // the spot moves while a member fights there
     NoMove,      // the spot never moves
     NoRelease,   // a kill, death or absence releases no mark
-    NoLapse      // a mark never lapses
+    NoLapse,     // a mark never lapses
+    OwnWay,      // round 6's fault: a member on its way (over 60 yd from the stop) takes by its own look, no spot
+    FreeSwitch   // round 7's fault: the switch on the way to a spot target takes the nearer one wherever it stands
 };
 
 struct SpotCounts
@@ -4382,6 +4389,7 @@ struct SpotCounts
     std::size_t takes{0};
     std::size_t moves{0};
     std::size_t walks{0};
+    std::size_t switches{0};
     std::size_t absentRuns{0};
     std::size_t farTakes{0};
     std::size_t busyMoves{0};
@@ -4405,6 +4413,7 @@ struct SpotMember
     bool vanished{false};
     int awayRounds{0};
     std::uint64_t target{0};  // the candidate it holds; 0: none
+    bool spotTake{false};     // the hold was a take at the spot (its switch keeps to the spot)
     int fightLeft{0};
 
     bool Present() const { return arrived && !dead && !vanished && !awayRounds; }
@@ -4448,7 +4457,10 @@ SpotCounts SpotRuns(std::uint32_t seed, SpotMutant mutant, std::size_t runs)
         {
             members[i].guid = 100 + i;
             members[i].arrival = !i ? 0 : chance(0.15f) ? -1 : integer(0, 8);
-            inDisk(60.0f, members[i].x, members[i].y);
+            float const angle = real(0.0f, 2.0f * std::numbers::pi_v<float>);
+            float const off = real(60.0f, 200.0f);
+            members[i].x = off * std::cos(angle);
+            members[i].y = off * std::sin(angle);
             absent = absent || members[i].arrival < 0;
         }
         counts.absentRuns += absent ? 1 : 0;
@@ -4483,10 +4495,7 @@ SpotCounts SpotRuns(std::uint32_t seed, SpotMutant mutant, std::size_t runs)
             {
                 SpotMember& member = members[i];
                 if (!member.arrived && member.arrival == round)
-                {
                     member.arrived = true;
-                    spot.Arrive(1, member.x, member.y);
-                }
                 if (member.awayRounds)
                 {
                     --member.awayRounds;
@@ -4496,6 +4505,44 @@ SpotCounts SpotRuns(std::uint32_t seed, SpotMutant mutant, std::size_t runs)
                     continue;
                 if (member.target)
                 {
+                    auto const held = std::find_if(field.begin(), field.end(), [&member](X::Candidate const& c)
+                                                   { return c.guid == member.target; });
+                    float const yards = held == field.end() ? 0.0f : std::hypot(held->x - member.x, held->y - member.y);
+                    if (yards > 5.0f)
+                    {
+                        // On its way: the switch look takes a free target twice as near, kept to the spot
+                        X::Candidate const* nearer = nullptr;
+                        float best = yards * 0.5f;
+                        for (X::Candidate const& candidate : field)
+                        {
+                            float const d = std::hypot(candidate.x - member.x, candidate.y - member.y);
+                            bool const kept = !member.spotTake || mutant == SpotMutant::FreeSwitch ||
+                                              std::hypot(candidate.x - spot.x, candidate.y - spot.y) <= HELP;
+                            if (d < best && kept &&
+                                std::none_of(
+                                    members.begin(), members.end(),
+                                    [&candidate](SpotMember const& other) { return other.target == candidate.guid; }))
+                            {
+                                nearer = &candidate;
+                                best = d;
+                            }
+                        }
+                        X::Candidate const& to = nearer ? *nearer : *held;
+                        if (nearer)
+                        {
+                            ++counts.switches;
+                            member.target = nearer->guid;
+                            if (member.spotTake && std::hypot(to.x - spot.x, to.y - spot.y) > HELP + 1e-3f)
+                            {
+                                ++counts.farTakes;
+                                note("a switch " + std::to_string(std::hypot(to.x - spot.x, to.y - spot.y)) +
+                                         " yd from the spot",
+                                     round);
+                            }
+                        }
+                        member.x = to.x;
+                        member.y = to.y;
+                    }
                     if (--member.fightLeft > 0)
                     {
                         spot.Busy(member.guid, nowMs);
@@ -4512,13 +4559,18 @@ SpotCounts SpotRuns(std::uint32_t seed, SpotMutant mutant, std::size_t runs)
                                      [&candidate](SpotMember const& other) { return other.target == candidate.guid; }))
                         look.push_back(candidate);
                 std::vector<X::Candidate> const all = look;
+                bool const onWay = mutant == SpotMutant::OwnWay && std::hypot(member.x, member.y) > 60.0f;
+                if (!spot.set && !look.empty() && !onWay)
+                    spot.Arrive(1, member.x, member.y);
                 bool const idle =
                     mutant == SpotMutant::IgnoreIdle ||
                     (mutant == SpotMutant::NoLapse ? std::none_of(spot.busy.begin(), spot.busy.end(),
                                                                   [](X::SpotMark const& mark) { return mark.guid; })
                                                    : spot.Idle(nowMs));
                 X::SpotChoice const choice = X::SpotAnswer(look, spot, member.x, member.y, idle, HELP);
-                X::SpotWord word = choice.word;
+                X::SpotWord word = onWay ? X::SpotWord::Take : choice.word;
+                if (onWay)
+                    look = all;
                 if (word == X::SpotWord::Move && mutant == SpotMutant::NoMove)
                     word = X::SpotWord::Stay;
                 if (word == X::SpotWord::Take && mutant == SpotMutant::NoFilter)
@@ -4556,9 +4608,8 @@ SpotCounts SpotRuns(std::uint32_t seed, SpotMutant mutant, std::size_t runs)
                          round);
                 }
                 member.target = pick.guid;
+                member.spotTake = !onWay;
                 member.fightLeft = integer(1, 3);
-                member.x = pick.x;
-                member.y = pick.y;
                 spot.Busy(member.guid, nowMs);
                 ++counts.takes;
                 took = true;
@@ -4616,11 +4667,11 @@ void SpotWalk(std::uint32_t seed)
     constexpr std::size_t MUTANT_RUNS = 600;
     SpotCounts const counts = SpotRuns(seed, SpotMutant::None, RUNS);
     std::printf(
-        "spot: seed=%u runs=%zu rounds=%zu takes=%zu moves=%zu walks=%zu with-absent=%zu max-stall=%zu "
+        "spot: seed=%u runs=%zu rounds=%zu takes=%zu moves=%zu walks=%zu switches=%zu with-absent=%zu max-stall=%zu "
         "max-held=%zu\n",
-        seed, counts.runs, counts.rounds, counts.takes, counts.moves, counts.walks, counts.absentRuns, counts.maxStall,
-        counts.maxHeld);
-    Check(counts.farTakes == 0, "spot (WS17e 1): every take within helpYards of the spot; " +
+        seed, counts.runs, counts.rounds, counts.takes, counts.moves, counts.walks, counts.switches, counts.absentRuns,
+        counts.maxStall, counts.maxHeld);
+    Check(counts.farTakes == 0, "spot (WS17e 1): every take and switch within helpYards of the spot; " +
                                     std::to_string(counts.farTakes) + " counterexamples " + counts.first);
     Check(counts.busyMoves == 0, "spot (WS17e 2): the spot moves only when idle; " + std::to_string(counts.busyMoves) +
                                      " counterexamples " + counts.first);
@@ -4630,8 +4681,9 @@ void SpotWalk(std::uint32_t seed)
               std::to_string(counts.stalls) + " counterexamples " + counts.first);
     Check(counts.heldUp == 0, "spot (WS17e 4): an absent member holds the spot up no longer than the lapse; " +
                                   std::to_string(counts.heldUp) + " counterexamples " + counts.first);
-    Check(counts.takes > RUNS * 5 && counts.moves > RUNS && counts.walks > 0 && counts.absentRuns > RUNS / 10,
-          "spot: the runs take, move the spot, walk and leave members absent");
+    Check(counts.takes > RUNS * 5 && counts.moves > RUNS && counts.walks > 0 && counts.switches > 0 &&
+              counts.absentRuns > RUNS / 10,
+          "spot: the runs take, move the spot, walk, switch on the way and leave members absent");
     struct Expect
     {
         SpotMutant mutant;
@@ -4642,7 +4694,9 @@ void SpotWalk(std::uint32_t seed)
                                  Expect{SpotMutant::IgnoreIdle, "ignore-idle", &SpotCounts::busyMoves},
                                  Expect{SpotMutant::NoMove, "no-move", &SpotCounts::stalls},
                                  Expect{SpotMutant::NoRelease, "no-release", &SpotCounts::stalls},
-                                 Expect{SpotMutant::NoLapse, "no-lapse", &SpotCounts::heldUp}})
+                                 Expect{SpotMutant::NoLapse, "no-lapse", &SpotCounts::heldUp},
+                                 Expect{SpotMutant::OwnWay, "own-way", &SpotCounts::farTakes},
+                                 Expect{SpotMutant::FreeSwitch, "free-switch", &SpotCounts::farTakes}})
     {
         SpotCounts const broken = SpotRuns(seed, expect.mutant, MUTANT_RUNS);
         std::printf("spot mutant %s: far=%zu busy-moves=%zu stalls=%zu held-up=%zu\n", expect.name, broken.farTakes,

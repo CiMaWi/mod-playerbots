@@ -370,6 +370,22 @@ inline bool PartyReady(std::span<EliteQuest::Fighter const> atSpot, PartyFoe con
     return !foe.elite || EliteQuest::Holds(party, *foe.elite);
 }
 
+// WS17f round 8: where the first look of a member at its group's held stop that sees a target sets the spot. At a group
+// stop the member's aim (its drawn wait place, else where it stands), so the order's own walk and the walk to the spot
+// have one aim; at a party stop where the member stands: the drawn place lies beside the spawn of a foe one member
+// alone does not hold, and the party gathers out of its reach (run 8: both leads' walks to it ended in the elite's
+// danger, and no party wait began)
+struct SpotAim
+{
+    float x;
+    float y;
+};
+
+inline SpotAim FirstSpotAim(bool party, bool drawn, float waitX, float waitY, float x, float y)
+{
+    return party || !drawn ? SpotAim{x, y} : SpotAim{waitX, waitY};
+}
+
 // Whether the wait for a member missing at a party stop, begun at `sinceMs` (getMSTime's; 0: no wait), lasted
 // WaitSeconds: the member then counts as away (Member::away, GroupRoute::Build), so the plan is made anew for those
 // there

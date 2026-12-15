@@ -16,6 +16,7 @@
 #include <unordered_map>
 
 #include "AcceptQuestAction.h"
+#include "AwarenessRules.h"
 #include "BotKind.h"
 #include "BotTraitMgr.h"
 #include "Chat.h"
@@ -1120,7 +1121,8 @@ QuestGroupBoard::State::Entry* QuestGroupBoard::State::EntryOf(uint64 member, Me
     return &found->second;
 }
 
-QuestGroupBoard::SpotView QuestGroupBoard::ReadSpot(uint64 member, uint32 node, float x, float y)
+QuestGroupBoard::SpotView QuestGroupBoard::ReadSpot(uint64 member, uint32 node, float x, float y, float atX, float atY,
+                                                    bool found)
 {
     SpotView view;
     if (!_members.load(std::memory_order_relaxed) || !node)
@@ -1133,12 +1135,14 @@ QuestGroupBoard::SpotView QuestGroupBoard::ReadSpot(uint64 member, uint32 node, 
     Planner::QuestFieldExec::Spot& spot = entry->spot;
     if (!spot.set || spot.node != node)
     {
+        if (!found)
+            return view;  // nothing in sight yet: the order's own look and walk
         spot.Arrive(node, x, y);
         view.set = true;
     }
     spot.Release(member);
-    // WS17f (WS.50): a member a party wait marked away is back at the stop; the plan counts it again
-    if (own->partyAway)
+    // WS17f (WS.50): a member a party wait marked away is back at the spot; the plan counts it again
+    if (own->partyAway && std::hypot(atX - spot.x, atY - spot.y) <= AwarenessRules::STRENGTH.helpYards)
     {
         own->partyAway = false;
         ++entry->inputSeq;

@@ -208,16 +208,21 @@ std::optional<Planner::QuestFieldExec::SpotChoice> AskSpot(Player* bot, Planner:
                                                            std::vector<Planner::QuestFieldExec::Candidate>& candidates,
                                                            uint32 questId)
 {
-    if (!run.arrivedAt || !run.order.node || !bot->GetGroup())
+    if (!run.order.node || !bot->GetGroup())
         return std::nullopt;
     float const x = bot->GetPositionX();
     float const y = bot->GetPositionY();
-    // WS17f (WS.49): the spot is every member's wait place at the stop. The first arrival sets it at its own aim (its
-    // drawn wait place, else where it stands: the order counts as arrived up to 50 yd short of it), and a member's wait
-    // place follows the spot, so the order's own walk and the walk to the spot have one aim (run 1: 125 yd apart)
+    // WS17f (WS.49): the spot is every member's wait place at the stop. A member asks it from its order's first look,
+    // arrived or on its way (round 6: members of a spread stop took and killed on their way and never arrived, so no
+    // spot was set and their fights stood anywhere). The first look that sees a target of the stop sets it at the
+    // member's aim (its drawn wait place, else where it stands; at a party stop where it stands, FirstSpotAim), and a
+    // member's wait place follows the spot, so the order's own walk and the walk to the spot have one aim (run 1: 125
+    // yd apart)
     bool const drawn = run.waitSpot && run.waitSpot != GROUP_SPOT_PLACE;
+    Planner::QuestGroupRules::SpotAim const aim =
+        Planner::QuestGroupRules::FirstSpotAim(run.order.party, drawn, run.waitX, run.waitY, x, y);
     QuestGroupBoard::SpotView const view = QuestGroupBoard::Instance().ReadSpot(
-        bot->GetGUID().GetRawValue(), run.order.node, drawn ? run.waitX : x, drawn ? run.waitY : y);
+        bot->GetGUID().GetRawValue(), run.order.node, aim.x, aim.y, x, y, !candidates.empty());
     if (!view.on)
         return std::nullopt;
     if (run.waitSpot != GROUP_SPOT_PLACE || std::hypot(run.waitX - view.x, run.waitY - view.y) > 1.0f)
@@ -236,15 +241,19 @@ std::optional<Planner::QuestFieldExec::SpotChoice> AskSpot(Player* bot, Planner:
     float const help = AwarenessRules::STRENGTH.helpYards;
     Planner::QuestFieldExec::SpotChoice choice =
         Planner::QuestFieldExec::SpotAnswer(candidates, spot, x, y, view.idle, help);
-    // WS17f (WS.50): a take at a party stop waits for the party at the spot: the member walks to the spot, or stands
-    // there (the look's candidates stay a find, so the stop is not dry)
+    // WS17f (WS.50): a take at a party stop waits for the party at the spot: a member not there walks to it first (its
+    // wait begins there), one there stands until the party holds (the look's candidates stay a find, so the stop is
+    // not dry)
     using Planner::QuestFieldExec::SpotWord;
-    if (run.order.party && (choice.word == SpotWord::Take || choice.word == SpotWord::Move) &&
-        PartyWaits(bot, run, view.x, view.y, view.waiting, questId))
+    if (run.order.party && (choice.word == SpotWord::Take || choice.word == SpotWord::Move))
     {
-        choice.word = bot->GetExactDist2d(view.x, view.y) > help ? SpotWord::Walk : SpotWord::Stay;
-        choice.x = view.x;
-        choice.y = view.y;
+        bool const there = bot->GetExactDist2d(view.x, view.y) <= help;
+        if (!there || PartyWaits(bot, run, view.x, view.y, view.waiting, questId))
+        {
+            choice.word = there ? SpotWord::Stay : SpotWord::Walk;
+            choice.x = view.x;
+            choice.y = view.y;
+        }
     }
     return choice;
 }
@@ -259,7 +268,7 @@ void MoveSpot(Player* bot, Planner::QuestOrderRun const& run, float x, float y, 
 bool NewRpgDoQuestAction::StepToSpot(NewRpgInfo::DoQuest& data)
 {
     Planner::QuestOrderRun const& run = *data.order;
-    if (!spotWord || spotNode != run.order.node || !run.arrivedAt)
+    if (!spotWord || spotNode != run.order.node)
         return false;
     auto const word = static_cast<Planner::QuestFieldExec::SpotWord>(spotWord - 1);
     // Another member is busy at the spot and nothing is in reach of it: the member stands until its next look

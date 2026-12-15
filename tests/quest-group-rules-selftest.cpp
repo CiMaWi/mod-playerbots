@@ -885,6 +885,9 @@ PartyCounts PartyRuns(PartyMutant mutant, std::size_t runs)
             for (std::size_t i = 0; i < size; ++i)
             {
                 arrived[i] = arrived[i] || arrival[i] == second;
+                // WS17f round 6: a member a wait marked away counts again once it stands at the spot (ReadSpot)
+                if (arrival[i] == second)
+                    away[i] = false;
                 if (arrived[i] && !away[i])
                     atSpot.push_back(fighters[i]);
                 else
@@ -947,6 +950,22 @@ PartyCounts PartyRuns(PartyMutant mutant, std::size_t runs)
         }
     }
     return counts;
+}
+
+// WS17f round 8: the first spot's aim: a group stop's spot at the member's drawn wait place (else where it stands), a
+// party stop's where the member stands, out of the foe's reach (mutant: the drawn place at a party stop too)
+void SpotAims()
+{
+    using Planner::QuestGroupRules::FirstSpotAim;
+    auto const at = [](Planner::QuestGroupRules::SpotAim const aim, float x, float y)
+    { return aim.x == x && aim.y == y; };
+    bool const group = at(FirstSpotAim(false, true, 1.0f, 2.0f, 70.0f, 80.0f), 1.0f, 2.0f) &&
+                       at(FirstSpotAim(false, false, 1.0f, 2.0f, 70.0f, 80.0f), 70.0f, 80.0f);
+    bool const party = at(FirstSpotAim(true, true, 1.0f, 2.0f, 70.0f, 80.0f), 70.0f, 80.0f) &&
+                       at(FirstSpotAim(true, false, 1.0f, 2.0f, 70.0f, 80.0f), 70.0f, 80.0f);
+    Check(group && party,
+          "spot aim (WS17f round 8): a group stop's first spot at the drawn wait place, else where the "
+          "member stands; a party stop's where the member stands, never beside the foe's spawn");
 }
 
 void PartyWalk()
@@ -1087,6 +1106,7 @@ int main()
     KeySearch();
     HoldSearch();
     PartyTable();
+    SpotAims();
     PartyWalk();
     std::printf("quest-group-rules: %d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
