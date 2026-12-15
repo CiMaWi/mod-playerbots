@@ -402,20 +402,39 @@ void Mirror(Player* watcher, Player* bot, bool whole)
     MirrorVitals(watcher, bot);
 }
 
-// A game master no one sees or attacks, flying; set again whenever a login dropped it. Not undone: a relog of a
-// player account drops it
+// The invisible stalker's model (the core's DefaultInvisibleModel): a GM-invisible player is still drawn by itself
+constexpr uint32 WATCHER_INVISIBLE_DISPLAY = 11686;
+
+// A game master no one sees or attacks, in an invisible model, flying with gravity off. The body, the model and the
+// flight are each tested every tick and put back where a teleport or a login dropped them
 void Prepare(Player* watcher)
 {
-    if (watcher->IsGameMaster() && !watcher->isGMVisible())
-        return;
+    if (!watcher->IsGameMaster() || watcher->isGMVisible())
+    {
+        watcher->SetGameMaster(true);
+        watcher->SetGMVisible(false);
+        // The two calls above take the level from the account's; a plain account watches the same way
+        watcher->SetServerSideVisibility(SERVERSIDE_VISIBILITY_GM, SEC_GAMEMASTER);
+        watcher->SetServerSideVisibilityDetect(SERVERSIDE_VISIBILITY_GM, SEC_GAMEMASTER);
+        watcher->SetFaction(FACTION_FRIENDLY);
+    }
 
-    watcher->SetGameMaster(true);
-    watcher->SetGMVisible(false);
-    // The two calls above take the level from the account's; a plain account watches the same way
-    watcher->SetServerSideVisibility(SERVERSIDE_VISIBILITY_GM, SEC_GAMEMASTER);
-    watcher->SetServerSideVisibilityDetect(SERVERSIDE_VISIBILITY_GM, SEC_GAMEMASTER);
-    watcher->SetFaction(FACTION_FRIENDLY);
-    watcher->SetCanFly(true);
+    if (watcher->GetDisplayId() != WATCHER_INVISIBLE_DISPLAY)
+        watcher->SetDisplayId(WATCHER_INVISIBLE_DISPLAY);
+    if (!watcher->HasUnitMovementFlag(MOVEMENTFLAG_CAN_FLY))
+        watcher->SetCanFly(true);
+    // Without it a teleport onto a flying bot leaves the watcher falling until the next one
+    if (!watcher->HasUnitMovementFlag(MOVEMENTFLAG_DISABLE_GRAVITY))
+        watcher->SetDisableGravity(true);
+}
+
+// The watch ended for this watcher: the native model and gravity back (the game master state stays, as before)
+void Unbody(Player* watcher)
+{
+    if (watcher->GetDisplayId() == WATCHER_INVISIBLE_DISPLAY)
+        watcher->DeMorph();
+    if (watcher->HasUnitMovementFlag(MOVEMENTFLAG_DISABLE_GRAVITY))
+        watcher->SetDisableGravity(false);
 }
 
 void Unview(Player* watcher, Player* bot)
@@ -1543,7 +1562,10 @@ void BotWatch::Update(uint32 diff)
     for (Player* watcher : watchers)
         if (Holds(watcherKeys, watcher->GetGUID().GetCounter()) &&
             std::find(watcherIds.begin(), watcherIds.end(), watcher->GetGUID().GetCounter()) == watcherIds.end())
+        {
             Release(watcher, ObjectGuid());
+            Unbody(watcher);
+        }
     Store(watchedKeys, bots);
     Store(watcherKeys, watcherIds);
     // The scene's rings follow the watched bots, with or without a watcher (Scene.h)

@@ -96,6 +96,112 @@ inline Situation DungeonSituation(std::vector<DungeonCandidate> dungeons)
     return situation;
 }
 
+// Dungeons WD26 (WD.32): a questing group's asker at Ready asks from its group's plan (Goals::DungeonPartyOf), counting
+// the quests its members hold or can take; nobody else in a group asks, nor the asker without that plan, in a full
+// group or with a member outside the band
+inline void GroupChecks(std::vector<Check>& checks, Snapshot const& bot, DungeonCandidate const& candidate)
+{
+    Snapshot asker = bot;
+    asker.groupSize = 3;
+    asker.purpose = true;
+    asker.purposeKind = PURPOSE_KIND_QUESTING;
+    asker.purposeAsked = true;
+    asker.purposeState = PURPOSE_READY;
+    RoutePlan groupRoute;
+    groupRoute.party.members = 3;
+    groupRoute.party.minLevel = bot.level;
+    groupRoute.party.maxLevel = 12;
+    groupRoute.party.dungeonQuests = {{DUNGEON_TAKEN, 0}};
+    auto const ranked = [&candidate](Snapshot const& who, RoutePlan const* route)
+    {
+        Situation situation = DungeonSituation({candidate});
+        situation.route = route;
+        return Rank(who, situation);
+    };
+    auto const party = [&groupRoute](std::uint8_t members, std::uint8_t minLevel, std::uint8_t maxLevel)
+    {
+        RoutePlan route = groupRoute;
+        route.party.members = members;
+        route.party.minLevel = minLevel;
+        route.party.maxLevel = maxLevel;
+        return route;
+    };
+
+    Ranked const asks = ranked(asker, &groupRoute);
+    Option const* const option = Find(asks, GoalKind::Dungeon, DUNGEON_ID);
+    Add(checks, "dungeon WD26: a questing group's asker at Ready with its group's plan asks, as a quest goal",
+        option && option->reason == DUNGEON_QUESTS_REASON && KindPlaceOf(*option) == KindPlace{Tier::Quest, 0},
+        Summary(asks));
+
+    Snapshot member = asker;
+    member.purposeAsked = false;
+    Snapshot gathering = asker;
+    gathering.purposeState = PURPOSE_GATHERING;
+    Snapshot elite = asker;
+    elite.purposeKind = PURPOSE_KIND_ELITE;
+    Snapshot full = asker;
+    full.groupSize = DungeonWish::PARTY_SIZE;
+    RoutePlan const own = party(1, bot.level, bot.level);
+    RoutePlan const fullRoute = party(DungeonWish::PARTY_SIZE, bot.level, bot.level);
+    RoutePlan const tooHigh = party(3, bot.level, 20);
+    RoutePlan const tooLow = party(3, 5, bot.level);
+    std::string asked;
+    for (auto const& [word, result] : {std::pair<char const*, Ranked>{"member", ranked(member, &groupRoute)},
+                                       {"gathering", ranked(gathering, &groupRoute)},
+                                       {"elite", ranked(elite, &groupRoute)},
+                                       {"no plan", ranked(asker, nullptr)},
+                                       {"own route", ranked(asker, &own)},
+                                       {"full", ranked(full, &fullRoute)},
+                                       {"member above the band", ranked(asker, &tooHigh)},
+                                       {"member below the band", ranked(asker, &tooLow)}})
+        if (Has(result, GoalKind::Dungeon))
+            asked += std::string(" ") + word + ": " + Summary(result);
+    Add(checks,
+        "dungeon WD26: no option for another member, an asker not at Ready or of another kind, without the group's "
+        "plan of every member, in a full group, or with a member outside the band",
+        asked.empty(), asked);
+
+    // The group's quests: every member's dungeon quests of every dungeon, each once; the job reads the dungeon's
+    Snapshot first = bot;
+    QuestSlot slot;
+    slot.quest = DUNGEON_QUEST;
+    first.quests = {slot};
+    first.takeable = {DUNGEON_TAKEN};
+    Snapshot second = bot;
+    second.takeable = {DUNGEON_TAKEN, OUTSIDE_QUEST, PLAIN_ENDER};
+    std::vector<DungeonWish::PartyQuest> listed;
+    DungeonWish::AddPartyQuests(DungeonIndex(), first, listed);
+    DungeonWish::AddPartyQuests(DungeonIndex(), second, listed);
+    std::vector<DungeonWish::DungeonQuest> const here = DungeonWish::QuestsOn(DungeonIndex(), listed, ASKED_MAP);
+    Add(checks,
+        "dungeon WD26: the group lists its members' dungeon quests once each; the dungeon's are those ended on its map",
+        listed.size() == 3 && listed[0].quest == DUNGEON_QUEST && listed[1].quest == DUNGEON_TAKEN &&
+            listed[2].quest == OUTSIDE_QUEST && here.size() == 2 && here[0].quest &&
+            here[0].quest->id == DUNGEON_QUEST && here[1].quest && here[1].quest->id == DUNGEON_TAKEN,
+        std::to_string(listed.size()) + " listed, " + std::to_string(here.size()) + " here");
+
+    // The job: an asker that holds no dungeon quest asks for one a member can take; none when no member has one
+    RouteContext context;
+    context.quests = &DungeonIndex();
+    Snapshot empty = asker;
+    empty.quests.clear();
+    empty.takeable.clear();
+    DungeonCandidate const unfilled = CandidateOf({}, std::numeric_limits<float>::quiet_NaN());
+    Situation withMembers = DungeonSituation({unfilled});
+    withMembers.route = &groupRoute;
+    RoutePlan noQuests = groupRoute;
+    noQuests.party.dungeonQuests = {{OUTSIDE_QUEST, 0}, {PLAIN_ENDER, 0}};
+    Situation withoutQuests = DungeonSituation({unfilled});
+    withoutQuests.route = &noQuests;
+    GoalPlan const byMembers = Goals::PlanGoals(empty, context, withMembers);
+    GoalPlan const byNone = Goals::PlanGoals(empty, context, withoutQuests);
+    Option const* const planned = Find(byMembers.ranked, GoalKind::Dungeon, DUNGEON_ID);
+    Add(checks,
+        "dungeon WD26: the job counts a quest a member can take for an asker that holds none; no member's, no option",
+        planned && planned->takes > 0.0f && std::isfinite(planned->minutes) && !Has(byNone.ranked, GoalKind::Dungeon),
+        Summary(byMembers.ranked) + " | " + Summary(byNone.ranked));
+}
+
 inline std::vector<Check> DungeonChecks()
 {
     std::vector<Check> checks;
@@ -340,6 +446,8 @@ inline std::vector<Check> DungeonChecks()
         planned && planned->minutes > waitRun && std::isfinite(planned->minutes) &&
             !Has(empty.ranked, GoalKind::Dungeon) && !Has(unreachable.ranked, GoalKind::Dungeon),
         Summary(filled.ranked) + " | " + Summary(empty.ranked) + " | " + Summary(unreachable.ranked));
+
+    GroupChecks(checks, bot, candidate);
     return checks;
 }
 }  // namespace GoalHarness

@@ -92,11 +92,14 @@ enum class DecisionKind : uint8_t
     Walk,             // awareness (AS18b): the walk's choice about a creature with attention (round, attack, wait,
                       // danger, again; reason its why), value the yards to it, ref its entry; `back` the detour's
                       // handback (clear, dry, fight, net), value the ms it steered
-    Recover           // awareness (AS15): the recovery's begin (choice begin) and end (rested, net, fight, died),
+    Recover,          // awareness (AS15): the recovery's begin (choice begin) and end (rested, net, fight, died),
                       // reason what began it (reset, caught, bound, turned, rise), value the seconds since its begin
+    Take,             // dungeons (WD27): a party member's take of its dungeon's quest before the set-out, choice
+                      // dungeon_quest, reason taken or why not (no_giver, unreachable, refused, not_offered); value
+                      // the giver's yards from the meeting place, ref the quest
 };
 
-constexpr size_t DECISION_KIND_COUNT = 50;
+constexpr size_t DECISION_KIND_COUNT = 51;
 // clang-format off: a grid of five words per line
 constexpr std::array<std::string_view, DECISION_KIND_COUNT> DECISION_KIND_WORDS = {
     "rpg_status",      "route",           "trip",            "errand",          "inn",
@@ -108,9 +111,10 @@ constexpr std::array<std::string_view, DECISION_KIND_COUNT> DECISION_KIND_WORDS 
     "combat_offengine", "target",         "auction",         "gear",            "way",
     "leave",           "population",      "quest_field",     "assemble",        "offer",
     "fight",           "engine",          "plan_moment",     "strength",        "qgroup",
-    "share",           "follow",          "dungeon",         "walk",            "recover"};
+    "share",           "follow",          "dungeon",         "walk",            "recover",
+    "take"};
 // clang-format on
-static_assert(static_cast<size_t>(DecisionKind::Recover) + 1 == DECISION_KIND_COUNT, "a word for every decision kind");
+static_assert(static_cast<size_t>(DecisionKind::Take) + 1 == DECISION_KIND_COUNT, "a word for every decision kind");
 
 // The alternatives a row holds (the last two came with awareness AT2a, their columns after `ref`); Offer keeps the
 // best OFFERED_ALTERNATIVES

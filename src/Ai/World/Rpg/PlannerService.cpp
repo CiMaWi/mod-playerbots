@@ -42,6 +42,7 @@
 #include "DungeonAsk.h"
 #include "DungeonCatalog.h"
 #include "DungeonVisits.h"
+#include "DungeonWishRules.h"
 #include "EventLog.h"
 #include "FarTaste.h"
 #include "Formulas.h"
@@ -330,16 +331,23 @@ std::vector<Goals::JoinOffer> OffersOf(Planner::BotState const& state, Player* b
     return offers;
 }
 
-// Dungeons WD5e (plan section 3.4): the dungeons a bot alone, alive and without a purpose may ask a party for: the
-// catalogue's offered entries in its level band, with its faction's facts, the tier by the core's disables (as OffersOf
-// reads it), its meeting place and whether it is a first visit. The job fills the quests and the walks
-// (Goals::FillDungeons). O(catalogue) per snapshot
+// Dungeons WD5e (plan section 3.4): the dungeons a bot alone, alive and without a purpose, or a questing group's asker
+// at Ready (WD26), may ask a party for: the catalogue's offered entries in its level band, with its faction's facts,
+// the tier by the core's disables (as OffersOf reads it), its meeting place and whether it is a first visit. The job
+// fills the quests and the walks and checks the members' band (Goals::FillDungeons, DungeonPartyOf). O(catalogue) per
+// snapshot
 std::vector<Goals::DungeonCandidate> DungeonsOf(Player* bot)
 {
     std::vector<Goals::DungeonCandidate> candidates;
-    // Assembly takes requests of lone random bots only (AssemblyMgr::Want)
-    if (bot->GetGroup() || !bot->IsAlive() || GroupPurposeMgr::Instance().PurposeOf(bot) ||
-        !sRandomPlayerbotMgr.IsRandomBot(bot))
+    // Assembly takes requests of lone random bots and of a questing group's asker through its Ready purpose, which
+    // reopens as the request (AssemblyMgr::Want)
+    Group const* const group = bot->GetGroup();
+    std::optional<GroupPurposeMgr::ViewEntry> const purpose = GroupPurposeMgr::Instance().PurposeOf(bot);
+    bool const groupAsker = group && purpose && purpose->kind == GroupPurposeRules::Kind::Questing &&
+                            purpose->state == GroupPurposeRules::State::Ready &&
+                            purpose->asker == bot->GetGUID().GetCounter() && !group->isRaidGroup() &&
+                            group->GetMembersCount() < DungeonWish::PARTY_SIZE;
+    if (((group || purpose) && !groupAsker) || !bot->IsAlive() || !sRandomPlayerbotMgr.IsRandomBot(bot))
         return candidates;
     std::shared_ptr<DungeonCatalog::Catalogue const> const catalogue = DungeonCatalog::Current();
     if (!catalogue)
@@ -384,6 +392,9 @@ void SendAnswer(PlayerbotAI* botAI, Player* bot, uint32 asker, uint32 serial, bo
     answer.level = static_cast<uint8>(bot->GetLevel());
     answer.way = way;
     answer.roles = SpecRoles(bot);
+    Planner::QuestGroupRules::Seat const seat = DungeonAsk::SeatOf(bot);
+    answer.spec = seat.spec;
+    answer.heals = seat.heals;
     AssemblyMgr::Instance().PushAnswer(asker, answer);
     WorldLogFormat::Alternatives alternatives;
     if (plan && plan->kind == static_cast<uint8>(GroupPurposeRules::Kind::Dungeon))
@@ -1752,6 +1763,15 @@ void TakeGoals(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Resu
     at.died = std::exchange(botAI->planner.died, false);
     at.stalled = std::exchange(botAI->planner.stalled, false);
     goals.stall = goals.stall || at.stalled;
+    // Groups and guilds WS17c (WS.48): a questing group's share replaces a running order at another stop at once, or
+    // at the end of the target the executor holds for it (RefreshRoute; TargetEnded in the planner's tick); an order
+    // at the share's first stop goes on. A help order is no exception any more: it too finishes its target first
+    at.share = (botAI->planner.purposeBits & STATE_PURPOSE_KIND_BIT) &&
+               QuestGroupBoard::Instance().ReadShare(bot->GetGUID().GetRawValue());
+    if (at.share && goals.route.running)
+        if (NewRpgInfo::DoQuest const* doing = std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data))
+            at.targetInHand =
+                doing->order && !doing->targetGuid.IsEmpty() && SameOrder(doing->order->order, *goals.route.running);
     GoalApply::TakePlan(goals, answer->plan, result.takenMs, at);
     goals.planVersion = result.stateVersion;
     // NQ32: the repair's level, the needs list's wanted stock and training rise at the plan that first finds them: the
@@ -1770,16 +1790,6 @@ void TakeGoals(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Resu
     // A route goal's running order (questing WQ18b): its executor learns whether the new route replaces it
     // (RefreshRoute). If so, its next tick ends the order as replaced and the new route's first order follows; the
     // goal's row is written again for the new route, once, after the switch (part 3; questing-3 QT13)
-    // Groups-guilds WS13b: a running order of help alone (another member's needs) that the new plan does not begin
-    // with is replaced, not held to its stay's end: it serves no quest of the bot's own, so the group's newer share
-    // (its stop moved, its member's credits came) is followed at once
-    if (goals.route.running && goals.route.held && !goals.route.farOrder &&
-        QuestFieldExec::HelpOnly(*goals.route.running))
-    {
-        goals.route.replaced = true;
-        goals.route.held = false;
-        goals.route.heldAt = 0;
-    }
     bool const replaced = GoalApply::OrderReplaced(goals);
     std::uint32_t const changesAtPlan = goals.slot.Changes();
     if (goals.route.running)
@@ -2423,10 +2433,7 @@ struct AwayView
     uint8 away = 0;
 };
 
-bool AwayNow(Player* member)
-{
-    return !member->IsAlive() || QuestGroupBoard::InInterlude(member);
-}
+bool AwayNow(Player* member) { return !member->IsAlive() || QuestGroupBoard::InInterlude(member); }
 
 AwayView AwayViewOf(Player* bot, Group* group)
 {
@@ -2482,6 +2489,10 @@ void NoteShareTaken(Player* bot, GoalApply::BotGoals const& goals)
     if (!took.version)
         return;
     // WS13b: the first plan of a wait (id its stop, amount the members waited for) and the plan that moved on
+    // WS17c: the group's held stop over since its last take (id the stop, amount StopEnd's code)
+    if (took.stopOverCode)
+        EventLog::Emit(bot, EventLog::EventType::QuestGroup, "stop_over", took.stopOverNode,
+                       static_cast<int64>(took.stopOverCode));
     if (took.wait)
         EventLog::Emit(bot, EventLog::EventType::QuestGroup, "wait", took.waitNode, static_cast<int64>(took.wait));
     EventLog::Emit(bot, EventLog::EventType::QuestGroup, "stop", took.node, static_cast<int64>(took.version));
@@ -2543,7 +2554,9 @@ void SubmitGoals(PlayerbotAI* botAI, Player* bot, Planner::BotState& state, uint
     // Groups and guilds WS13a (WS.26, WS.34): a questing member's inputs go to its group's board, which asks the
     // group's job when its plan is older; the job plans with the member's share of the group's plan as its route,
     // which the compute holds (Situation::route is not owned)
-    std::shared_ptr<Goals::RoutePlan const> const share = QuestShare(bot, inputs, goals.checkpoint);
+    // (a test's `noleave` row: its breaks ask no review, so it never leaves by the one rule)
+    std::shared_ptr<Goals::RoutePlan const> const share =
+        QuestShare(bot, inputs, goals.checkpoint && !TestConstraints::KeepsQuestGroup(botAI->testConstraints));
     // Groups and guilds WS13c, trigger 2 (WS.34): at the bot's moment, a friend online in its zone within the level gap
     // is asked about
     QuestGroupBoard::Instance().AtMoment(bot, inputs);
@@ -3183,11 +3196,22 @@ void OnOrderEnd(PlayerbotAI* botAI, QuestOrder const& order, QuestOrderEnd end, 
     if (!state.goals || !bot)
         return;
     GoalApply::BotGoals& goals = *state.goals;
+    // Groups and guilds WS17f (WS.49): a member whose order ended left its stop: its busy mark on the spot lapses
+    if (bot->GetGroup())
+        QuestGroupBoard::Instance().NoteSpotRelease(bot->GetGUID().GetRawValue());
     bool const route = GoalApply::IsRouteOrder(goals, order);
     uint64 const log = LogNow(bot);
     uint32 const now = getMSTime();
     if (GoalApply::EndRouteOrder(goals, order, end, log, now, BlockMs(), reached))
         NoteStalled(bot, goals);  // the remembered node's row
+    // Groups and guilds WS17c (WS.48): a questing member's route order that ended without success (dry, time, danger,
+    // unreached, a stall) at its group's held stop ends that stop (`failed`). A help order (no own need of the bot's
+    // there) ends by its stay or its quiet, never done: its end is no failure of the stop, whose work is the members'
+    // own (`done` once none is left)
+    if (route && (state.purposeBits & STATE_PURPOSE_KIND_BIT) && !QuestFieldExec::HelpOnly(order) &&
+        (end == QuestOrderEnd::Time || end == QuestOrderEnd::Dry || end == QuestOrderEnd::Danger ||
+         end == QuestOrderEnd::Stall))
+        QuestGroupBoard::Instance().NoteOrderFailed(bot->GetGUID().GetRawValue(), order.node);
     if (route && GoalApply::EndInPlace(goals, SpotOf(bot), log, now, BlockMs()))
         NoteStalled(bot, goals);  // the route goal's row
     // Questing-4 QU36: a field quest the stall net ended ASIDE_STALLS orders of in one round is set aside
@@ -3205,6 +3229,8 @@ void OnOrderFailed(PlayerbotAI* botAI, QuestOrder const& order, StatusEnd::Outco
         return;
     GoalApply::BotGoals& goals = *state.goals;
     GoalApply::NoteOrderLeft(goals, order, outcome, SpotOf(bot));  // a take-over: where the bot left its order
+    if (bot->GetGroup())
+        QuestGroupBoard::Instance().NoteSpotRelease(bot->GetGUID().GetRawValue());  // WS17f: as OnOrderEnd
     if (!GoalApply::FailsOrder(outcome))
         return;
     bool const route = GoalApply::IsRouteOrder(goals, order);
@@ -3212,6 +3238,9 @@ void OnOrderFailed(PlayerbotAI* botAI, QuestOrder const& order, StatusEnd::Outco
     uint32 const now = getMSTime();
     if (GoalApply::FailRouteOrder(goals, order, outcome, note, log, now, BlockMs()))
         NoteStalled(bot, goals);  // the remembered node's row
+    // WS17c: as an order's own failed end; a help order's fails no stop (OnOrderEnd)
+    if (route && (state.purposeBits & STATE_PURPOSE_KIND_BIT) && !QuestFieldExec::HelpOnly(order))
+        QuestGroupBoard::Instance().NoteOrderFailed(bot->GetGUID().GetRawValue(), order.node);
     if (route && GoalApply::EndInPlace(goals, SpotOf(bot), log, now, BlockMs()))
         NoteStalled(bot, goals);  // the route goal's row
 }
@@ -3660,6 +3689,14 @@ void PlannerHook(PlayerbotAI* botAI, Player* bot, std::function<bool(uint32)> co
             if (QuestGroupLeave(botAI, bot, group, state.goals.get()))
                 return;
         }
+    // Groups and guilds WS17c (WS.48): a running order a share replaces once the executor's target ends
+    // (GoalApply::RefreshRoute's toTargetEnd) is replaced when the executor holds no target any more
+    if (state.goals && state.goals->route.toTargetEnd)
+    {
+        NewRpgInfo::DoQuest const* doing = std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data);
+        if ((!doing || doing->targetGuid.IsEmpty()) && GoalApply::TargetEnded(state.goals->route))
+            NewRpgInternal::MarkOrderReplaced(botAI, *state.goals->route.running, true);
+    }
 
     uint32 const now = getMSTime();
     if (state.goals)

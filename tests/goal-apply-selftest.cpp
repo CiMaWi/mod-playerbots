@@ -16,6 +16,7 @@
 #include <cstdio>
 #include <limits>
 #include <optional>
+#include <random>
 #include <string>
 #include <vector>
 
@@ -2828,12 +2829,127 @@ void KindEnds()
           "counts the work at the place (mutant: a flight counts toward a stall)");
 }
 
+// Groups-guilds WS17b (WS.48), invariant 4: a questing group's share replaces a running order at another node than its
+// first stop when it is taken, unless the executor holds a target, and then at that target's end (TargetEnded); an
+// order at the share's first node goes on. A plan that is no share keeps the rule of before, case by case
+void ShareRefresh()
+{
+    constexpr std::uint64_t LOG0 = 11;
+    constexpr std::uint32_t SHARE_SEED = 20261215;
+    constexpr std::size_t SHARE_SEARCHES = 20000;
+    using Word = QuestOrderWord;
+    Active const routeGoal = Typed(Goals::GoalKind::Quest, Goals::TargetType::Route, Goals::ROUTE_REASON, 0);
+    std::uint64_t const routeKey = GoalKey(routeGoal, Executor::Route);
+    auto const anyOpen = [](QuestOrderNeed const&) { return true; };
+    // The bot runs `running` and takes `fresh` at `at`
+    auto const take =
+        [&](QuestOrder const& running, std::vector<QuestOrder> fresh, OrderAtPlan const& at, bool provisional = false)
+    {
+        BotGoals goals;
+        TakePlan(goals, RouteOf({running}), 1000);
+        BeginRun(goals, routeKey, LOG0);
+        AdvanceRoute(goals, anyOpen, {});
+        goals.route.provisional = provisional;
+        TakePlan(goals, RouteOf(std::move(fresh)), 2000, at);
+        return goals;
+    };
+    QuestOrder const x = OrderAt(0, 0, Word::Field, {{1, 0, 3}});
+    QuestOrder const y = OrderAt(5, 0, Word::Field, {{1, 1, 2}});
+    QuestOrder handIn = x;
+    handIn.word = Word::HandIn;
+    OrderAtPlan share;
+    share.share = true;
+    OrderAtPlan holding = share;
+    holding.targetInHand = true;
+    BotGoals const lone = take(x, {y, x}, {});
+    BotGoals const now = take(x, {y, x}, share);
+    BotGoals atTarget = take(x, {y, x}, holding);
+    BotGoals const there = take(x, {handIn, y}, share);
+    BotGoals const same = take(x, {x, y}, share);
+    bool const loneHeld = lone.route.held && !OrderReplaced(lone) && !lone.route.toTargetEnd;
+    bool const replacedNow = OrderReplaced(now) && !now.route.held;
+    bool const toTarget = atTarget.route.held && atTarget.route.toTargetEnd && !OrderReplaced(atTarget);
+    bool const ended =
+        TargetEnded(atTarget.route) && OrderReplaced(atTarget) && !atTarget.route.held && !TargetEnded(atTarget.route);
+    bool const goesOn = there.route.held && !OrderReplaced(there) && !there.route.toTargetEnd && !OrderReplaced(same) &&
+                        same.route.next == 1;
+    Check(loneHeld && replacedNow && toTarget && ended && goesOn,
+          "share (WS17b): a lone plan keeps the order to its end; a share replaces it at once, or at its target's end "
+          "when the executor holds one; an order at the share's first node goes on (mutants: no mark read, the target "
+          "ignored, TargetEnded a no-op)");
+
+    // The search: random running orders and fresh routes of three nodes and two words, random breaking moments, marks
+    // and targets in hand
+    std::mt19937 random(SHARE_SEED);
+    auto const pick = [&random](int low, int high) { return std::uniform_int_distribution<int>(low, high)(random); };
+    std::vector<QuestOrder> pool;
+    for (std::int32_t cell = 0; cell < 3; ++cell)
+        for (Word const word : {Word::Field, Word::HandIn})
+            for (std::uint32_t quest = 1; quest <= 2; ++quest)
+                pool.push_back(OrderAt(cell, 0, word, {{quest, word == Word::HandIn ? ORDER_HAND_IN : 0, 1}}));
+    std::size_t ran = 0;
+    std::size_t shares = 0;
+    std::size_t loneFaults = 0;
+    std::size_t keptFaults = 0;
+    std::size_t targetFaults = 0;
+    std::size_t keptBefore = 0;
+    for (std::size_t n = 0; n < SHARE_SEARCHES; ++n)
+    {
+        QuestOrder const running = pool[static_cast<std::size_t>(pick(0, static_cast<int>(pool.size()) - 1))];
+        std::vector<QuestOrder> fresh;
+        for (int k = pick(0, 3); k > 0; --k)
+            fresh.push_back(pool[static_cast<std::size_t>(pick(0, static_cast<int>(pool.size()) - 1))]);
+        OrderAtPlan at;
+        at.share = pick(0, 1) == 1;
+        at.targetInHand = pick(0, 1) == 1;
+        at.died = pick(0, 5) == 0;
+        at.emptied = pick(0, 5) == 0;
+        at.stalled = pick(0, 5) == 0;
+        bool const provisional = pick(0, 3) == 0;
+        std::shared_ptr<Goals::GoalPlan const> const plan = RouteOf(fresh);
+        bool const sameFirst = !fresh.empty() && SameOrder(fresh.front(), running);
+        bool const replacedBefore = !sameFirst && (at.Breaks() || provisional || !QuestInRoute(&plan->route, running));
+        bool const elsewhere = !fresh.empty() && !sameFirst && fresh.front().node != running.node;
+        BotGoals goals = take(running, fresh, at, provisional);
+        if (!goals.route.running)
+            continue;
+        ++ran;
+        bool const held = goals.route.held;
+        bool const replaced = OrderReplaced(goals);
+        if (!at.share)
+        {
+            loneFaults +=
+                replaced != replacedBefore || held != (!sameFirst && !replacedBefore) || goals.route.toTargetEnd;
+            continue;
+        }
+        ++shares;
+        keptBefore += !replacedBefore && !sameFirst && elsewhere && !at.targetInHand ? 1 : 0;
+        keptFaults += (held && elsewhere && !at.targetInHand) || (!elsewhere && replaced != replacedBefore) ? 1 : 0;
+        if (held && elsewhere)
+        {
+            bool const ends = goals.route.toTargetEnd && TargetEnded(goals.route);
+            targetFaults += !ends || goals.route.held || !OrderReplaced(goals) ? 1 : 0;
+        }
+        else
+            targetFaults += goals.route.toTargetEnd || TargetEnded(goals.route) ? 1 : 0;
+    }
+    std::printf("info: share search seed=%u: %zu takes, %zu shares; the rule of before keeps %zu orders elsewhere\n",
+                SHARE_SEED, ran, shares, keptBefore);
+    Check(ran == SHARE_SEARCHES && loneFaults == 0,
+          "share (WS17b): a plan that is no share keeps the rule of before in every generated take");
+    Check(keptFaults == 0 && targetFaults == 0 && keptBefore > 0,
+          "share (WS17b invariant 4): after a take no member without a target in hand keeps an order elsewhere, one "
+          "with keeps it to its target's end; at the first node the rule of before holds (the rule of before broke it "
+          "in some takes)");
+}
+
 int main()
 {
     SquareKeys();
     RouteRules();
     RouteSwitch();
     HeldAsk();
+    ShareRefresh();
     OrderToItsEnd();
     FarRoute();
     FarStops();

@@ -15,6 +15,11 @@
 // 5. the option's figure never compares with another place: it carries only quests and minutes, and a quest's XP size
 //    and copper do not change it;
 // 6. a failed request is not repeated inside assembly's memory.
+// Dungeons WD27 (WD.33):
+// 7. a dungeon's quests are those that end inside it or whose every worked objective lies on its map, nothing else;
+// 8. the take list holds only quests the member can take (the game's answer, not grey, not given up, not repeatable,
+//    not impossible) whose giver its side can use stands on the meeting place's map within the bound;
+// 9. the set-out waits at most the provisions wait, takes pending or not, and with none pending answers as before.
 
 #include <algorithm>
 #include <array>
@@ -395,6 +400,109 @@ void NeedsText()
     }
 }
 
+// Dungeons WD26 (WD.32, WD.3): a questing group's request seeks exactly the roles its members leave open, PARTY_SIZE
+// less the members, each in the band; a lone asker's is the party of one; a group whose roles leave no seat asks none
+void PartyNeeds()
+{
+    using AssemblyRules::Role;
+    using AssemblyRules::RoleBit;
+    std::uint8_t const tank = RoleBit(Role::Tank);
+    std::uint8_t const healer = RoleBit(Role::Healer);
+    std::uint8_t const damage = RoleBit(Role::Damage);
+    auto const words = [](std::optional<AssemblyRules::Request> const& request)
+    {
+        if (!request)
+            return std::string("none");
+        return AssemblyRules::FormatNeeds(*request);
+    };
+    struct Case
+    {
+        std::vector<std::uint8_t> members;
+        char const* needs;
+        char const* name;
+    };
+    std::vector<Case> const cases = {
+        {{tank, damage, damage}, "12345 h15-21,d15-21", "a tank and two damage dealers: a healer and a damage dealer"},
+        {{damage, healer}, "12345 t15-21,d15-21,d15-21", "a damage dealer and a healer: a tank and two damage dealers"},
+        {{tank, tank, healer}, "12345 d15-21,d15-21", "a second tank deals damage: two damage dealers"},
+        {{healer, healer, healer, damage}, "12345 t15-21", "surplus healers deal damage: the tank"},
+        {{static_cast<std::uint8_t>(tank | healer), healer},
+         "12345 d15-21,d15-21,d15-21",
+         "a tank and healer spec tanks"},
+        {{damage, damage, damage, damage}, "none", "four damage dealers leave no seat"},
+        {{tank, healer, damage, damage, damage}, "none", "a full party asks for nothing"},
+        {{}, "12345 t15-21,h15-21,d15-21,d15-21,d15-21", "no member: the whole party"},
+    };
+    for (Case const& entry : cases)
+    {
+        std::string const needs = words(PartyRequestOf(entry.members, 15, 21));
+        Check(needs == entry.needs, std::string(entry.name) + ": " + needs);
+    }
+
+    // The lone asker's request is the party of one
+    Dungeon const dungeon = BaseDungeon();
+    for (std::uint8_t const roles : {tank, healer, damage, std::uint8_t{0}})
+    {
+        std::array<std::uint8_t, 1> const one = {roles};
+        AssemblyRules::Request const lone = RequestOf(roles, dungeon);
+        Check(words(PartyRequestOf(one, dungeon.minLevel, dungeon.maxLevel)) == AssemblyRules::FormatNeeds(lone),
+              "a lone asker's request is its party of one");
+    }
+
+    // Every party of one to five members: no request, or exactly PARTY_SIZE less the members in the band
+    std::uint32_t parties = 0;
+    std::uint32_t wrong = 0;
+    std::array<std::uint8_t, 4> const kinds = {tank, healer, damage, static_cast<std::uint8_t>(tank | healer)};
+    for (std::size_t count = 1; count <= PARTY_SIZE; ++count)
+    {
+        std::size_t combos = 1;
+        for (std::size_t i = 0; i < count; ++i)
+            combos *= kinds.size();
+        for (std::size_t code = 0; code < combos; ++code)
+        {
+            std::vector<std::uint8_t> members;
+            for (std::size_t i = 0, rest = code; i < count; ++i, rest /= kinds.size())
+                members.push_back(kinds[rest % kinds.size()]);
+            std::optional<AssemblyRules::Request> const request = PartyRequestOf(members, 15, 21);
+            ++parties;
+            if (!request)
+                continue;
+            std::array<std::uint32_t, 4> filled = {};
+            for (std::uint8_t const roles : members)
+                ++filled[static_cast<std::size_t>(AskerRole(roles))];
+            bool ok = request->slots.size() == PARTY_SIZE - count;
+            for (AssemblyRules::Slot const& slot : request->slots)
+            {
+                ok = ok && slot.minLevel == 15 && slot.maxLevel == 21 && !slot.member;
+                ++filled[static_cast<std::size_t>(slot.role)];
+            }
+            // A slot is never a role a member fills already beyond its seats: a tank and a healer at most once each
+            std::uint32_t const tanks = filled[static_cast<std::size_t>(Role::Tank)];
+            std::uint32_t const healers = filled[static_cast<std::size_t>(Role::Healer)];
+            bool const seated = std::none_of(request->slots.begin(), request->slots.end(),
+                                             [&](AssemblyRules::Slot const& slot)
+                                             {
+                                                 return (slot.role == Role::Tank && tanks > PARTY_TANKS) ||
+                                                        (slot.role == Role::Healer && healers > PARTY_HEALERS);
+                                             });
+            if (!ok || !seated)
+                ++wrong;
+        }
+    }
+    Check(parties > 0 && wrong == 0,
+          "every party's slots are PARTY_SIZE less its members, in the band, no second tank or healer sought (" +
+              std::to_string(wrong) + " of " + std::to_string(parties) + " wrong)");
+
+    // The band: every member inside, as the job and assembly check it
+    Dungeon band = BaseDungeon();
+    Check(InBand(band, band.minLevel) && InBand(band, band.maxLevel) &&
+              !InBand(band, static_cast<std::uint8_t>(band.minLevel - 1)) &&
+              !InBand(band, static_cast<std::uint8_t>(band.maxLevel + 1)),
+          "the band holds its ends and nothing outside");
+    band.minLevel = 0;
+    Check(!InBand(band, 18), "no band: nobody is in it");
+}
+
 // ---- The search ----
 
 std::string Hex(std::uint64_t value)
@@ -638,6 +746,276 @@ void SetOutCases()
     Check(!SetsOut(true, 0, 0, 10, wait) && SetsOut(true, 0, 0, wait, wait), "no member counted: only the wait's end");
 }
 
+// Dungeons WD27: a small generator for the property checks (the seed is the search's)
+class Draw
+{
+public:
+    explicit Draw(std::uint64_t seed) : _state(seed ? seed : 1) {}
+    std::uint32_t Range(std::uint32_t low, std::uint32_t high)
+    {
+        _state ^= _state << 13;
+        _state ^= _state >> 7;
+        _state ^= _state << 17;
+        return low + static_cast<std::uint32_t>(_state % (static_cast<std::uint64_t>(high - low) + 1));
+    }
+    bool Chance(std::uint32_t inThousand) { return Range(0, 999) < inThousand; }
+
+private:
+    std::uint64_t _state;
+};
+
+Planner::QuestObjective ObjectiveOn(std::vector<std::uint32_t> const& maps,
+                                    Planner::ObjectiveKind kind = Planner::ObjectiveKind::Kill)
+{
+    Planner::QuestObjective objective;
+    objective.kind = kind;
+    for (std::uint32_t const map : maps)
+    {
+        Planner::AreaPoint area;
+        area.mapId = map;
+        objective.areas.push_back(area);
+    }
+    return objective;
+}
+
+// Invariant 7: the quests of a dungeon (InsideQuest), the index's mark (MarkDungeonObjectives) and the counts that read
+// them (QuestsOn for a bot and a group, AddPartyQuests)
+void InsideQuests()
+{
+    constexpr std::uint32_t DUNGEON = 34;
+    constexpr std::uint32_t WORLD = 0;
+    Planner::QuestIndex index;
+    Planner::QuestPlace inside;
+    inside.mapId = DUNGEON;
+    Planner::QuestPlace outside;
+    outside.mapId = WORLD;
+    index.places = {inside, outside};
+    auto const quest = [](std::uint32_t id, std::vector<Planner::QuestObjective> objectives, std::uint32_t ender)
+    {
+        QuestRecord record;
+        record.id = id;
+        record.level = 20;
+        record.xpBase = 100;
+        record.objectives = std::move(objectives);
+        record.enders = {ender};
+        return record;
+    };
+    QuestRecord endsInside = quest(1, {ObjectiveOn({DUNGEON})}, 0);
+    endsInside.flags = QuestFlag::DUNGEON_ENDER;
+    Planner::QuestObjective given = ObjectiveOn({}, Planner::ObjectiveKind::Item);
+    given.given = true;
+    index.quests = {
+        endsInside,
+        quest(2, {ObjectiveOn({DUNGEON, DUNGEON}), ObjectiveOn({WORLD}, Planner::ObjectiveKind::Turnin)}, 1),
+        quest(3, {ObjectiveOn({DUNGEON}), ObjectiveOn({WORLD}, Planner::ObjectiveKind::Item)}, 1),
+        quest(4, {ObjectiveOn({DUNGEON}), ObjectiveOn({}, Planner::ObjectiveKind::Item)}, 1),
+        quest(5, {ObjectiveOn({WORLD}, Planner::ObjectiveKind::Turnin)}, 1),
+        quest(6, {ObjectiveOn({DUNGEON}, Planner::ObjectiveKind::Object), given}, 1),
+        quest(7, {ObjectiveOn({WORLD})}, 1),
+        quest(8, {ObjectiveOn({DUNGEON, WORLD})}, 1),
+    };
+    Planner::MarkDungeonObjectives(index.quests, [](std::uint32_t map) { return map == DUNGEON; });
+
+    std::vector<std::uint32_t> flagged;
+    for (QuestRecord const& record : index.quests)
+        if (record.Has(QuestFlag::DUNGEON_OBJECTIVES))
+            flagged.push_back(record.id);
+    Check(flagged == std::vector<std::uint32_t>{1, 2, 6},
+          "the mark: every worked objective on the dungeon's map (turn-in and a given item apart), none mixed or "
+          "unplaced");
+    Check(Planner::ObjectivesMap(*index.Find(7)) == WORLD && !index.Find(7)->Has(QuestFlag::DUNGEON_OBJECTIVES),
+          "objectives on a map that is no dungeon's: not marked");
+    Check(!Planner::ObjectivesMap(*index.Find(5)), "a quest with only its turn-in has no objectives' map");
+
+    Planner::Snapshot bot;
+    bot.takeable = {1, 2, 3, 4, 5, 6, 7, 8};
+    std::vector<std::uint32_t> on;
+    for (DungeonQuest const& held : QuestsOn(index, bot, DUNGEON))
+        on.push_back(held.quest->id);
+    std::sort(on.begin(), on.end());
+    Check(on == std::vector<std::uint32_t>{1, 2, 6}, "a bot's dungeon quests: ends inside or done inside");
+    Check(QuestsOn(index, bot, DUNGEON + 1).empty(), "another dungeon's map counts none of them");
+    Check(InsideQuest(index, *index.Find(1), DUNGEON) && InsideQuest(index, *index.Find(2), DUNGEON) &&
+              !InsideQuest(index, *index.Find(3), DUNGEON) && !InsideQuest(index, *index.Find(8), DUNGEON),
+          "InsideQuest: the ender's map or the objectives' map, never a mixed one");
+
+    std::vector<PartyQuest> party;
+    AddPartyQuests(index, bot, party);
+    std::vector<std::uint32_t> listed;
+    for (PartyQuest const& held : party)
+        listed.push_back(held.quest);
+    std::sort(listed.begin(), listed.end());
+    Check(listed == std::vector<std::uint32_t>{1, 2, 6}, "a questing group's dungeon quests include those done inside");
+    Check(QuestsOn(index, std::span<PartyQuest const>(party), DUNGEON).size() == 3,
+          "the group's quests of the dungeon count the same three");
+
+    // Held quests: an incomplete one counts as before; a complete one only where it ends inside
+    Planner::Snapshot holder;
+    for (std::uint32_t const id : {1u, 2u, 6u})
+        holder.quests.push_back({id, 0, {}, {}});
+    auto const countOn = [&](Planner::Snapshot const& member)
+    {
+        std::vector<std::uint32_t> ids;
+        for (DungeonQuest const& held : QuestsOn(index, member, DUNGEON))
+            ids.push_back(held.quest->id);
+        std::sort(ids.begin(), ids.end());
+        return ids;
+    };
+    Check(countOn(holder) == std::vector<std::uint32_t>{1, 2, 6}, "incomplete held quests count, as before");
+    for (Planner::QuestSlot& slot : holder.quests)
+        slot.state = Planner::QuestPlan::SLOT_COMPLETE;
+    Check(countOn(holder) == std::vector<std::uint32_t>{1},
+          "complete held quests count only where they end inside (done inside, handed in outside: no reason)");
+    party.clear();
+    AddPartyQuests(index, holder, party);
+    Check(party.size() == 1 && party[0].quest == 1, "a group's list keeps a complete quest only by its inside ender");
+}
+
+// Invariant 8: the take list (TakeList), table cases and a property search
+void TakeLists(std::uint64_t seed)
+{
+    constexpr std::uint32_t MEET_MAP = 0;
+    constexpr float BOUND = 250.0f;
+    Planner::QuestIndex index;
+    auto const place = [](std::uint32_t map, float x, std::uint8_t hostileTo = 0, bool otherPhase = false)
+    {
+        Planner::QuestPlace giver;
+        giver.mapId = map;
+        giver.x = x;
+        giver.hostileTo = hostileTo;
+        giver.otherPhase = otherPhase;
+        return giver;
+    };
+    // 0 at the meeting place, 1 at 100 yd, 2 at 300 yd, 3 hostile to the Alliance at 10 yd, 4 on another map, 5 in
+    // another phase, 6 on the bound
+    index.places = {place(MEET_MAP, 0.0f),     place(MEET_MAP, 100.0f), place(MEET_MAP, 300.0f),
+                    place(MEET_MAP, 10.0f, 1), place(1, 0.0f),          place(MEET_MAP, 5.0f, 0, true),
+                    place(MEET_MAP, BOUND)};
+    auto const quest =
+        [](std::uint32_t id, std::vector<std::uint32_t> givers, std::int32_t level = 20, std::uint16_t flags = 0)
+    {
+        QuestRecord record;
+        record.id = id;
+        record.level = level;
+        record.flags = flags;
+        record.givers = std::move(givers);
+        return record;
+    };
+    QuestRecord impossible = quest(20, {0});
+    impossible.impossible = "no_spawn";
+    index.quests = {quest(10, {1}),
+                    quest(11, {2}),
+                    quest(12, {1, 0}),
+                    quest(13, {3}),
+                    quest(14, {4}),
+                    quest(15, {5}),
+                    quest(16, {0}, 20, QuestFlag::REPEATABLE),
+                    quest(17, {0}, 20, QuestFlag::DAILY),
+                    quest(18, {0}, 5),
+                    quest(19, {0}, -1),
+                    impossible,
+                    quest(21, {0}),
+                    quest(22, {0}),
+                    quest(23, {}),
+                    quest(24, {6})};
+    std::vector<TakeCandidate> candidates;
+    for (QuestRecord const& record : index.quests)
+        candidates.push_back({record.id, record.id != 21, record.id == 22});
+    candidates.push_back({99, true, false});  // not in the index
+
+    TakeFacts facts;
+    facts.greyLevel = 10;
+    facts.mapId = MEET_MAP;
+    facts.bound = BOUND;
+    auto const ids = [&index, &candidates](TakeFacts const& asked)
+    {
+        std::vector<std::uint32_t> result;
+        for (Take const& take : TakeList(index, candidates, asked))
+            result.push_back(take.quest);
+        return result;
+    };
+    Check(ids(facts) == std::vector<std::uint32_t>{12, 19, 10, 24},
+          "the Alliance member's list: takeable, usable givers within the bound, nearest first, then by id");
+    std::vector<Take> const alliance = TakeList(index, candidates, facts);
+    Check(alliance.front().giver == 0 && Near(alliance.front().yards, 0.0f) && alliance[2].giver == 1 &&
+              Near(alliance[2].yards, 100.0f),
+          "a quest with two givers is walked to its nearest, its yards from the meeting place");
+    TakeFacts horde = facts;
+    horde.team = 1;
+    Check(ids(horde) == std::vector<std::uint32_t>{12, 19, 13, 10, 24}, "a giver hostile to one side serves the other");
+    TakeFacts tight = facts;
+    tight.bound = 0.0f;
+    Check(ids(tight) == std::vector<std::uint32_t>{12, 19}, "a bound of 0: only givers at the meeting place");
+    TakeFacts broken = facts;
+    broken.bound = NOT_A_NUMBER;
+    Check(ids(broken).empty(), "no bound: no take");
+    TakeFacts elsewhere = facts;
+    elsewhere.mapId = 1;
+    Check(ids(elsewhere) == std::vector<std::uint32_t>{14}, "only givers on the meeting place's map");
+    Check(TakeList(index, std::span<TakeCandidate const>(), facts).empty(), "no candidate: an empty list");
+
+    Draw draw(seed);
+    std::uint32_t broke = 0;
+    for (std::uint32_t round = 0; round < 2000; ++round)
+    {
+        std::vector<TakeCandidate> drawn;
+        for (QuestRecord const& record : index.quests)
+            if (draw.Chance(700))
+                drawn.push_back({record.id, draw.Chance(600), draw.Chance(150)});
+        TakeFacts asked = facts;
+        asked.team = static_cast<std::uint8_t>(draw.Range(0, 1));
+        asked.greyLevel = static_cast<std::int32_t>(draw.Range(0, 30));
+        asked.bound = static_cast<float>(draw.Range(0, 400));
+        std::vector<Take> const takes = TakeList(index, drawn, asked);
+        float last = -1.0f;
+        for (Take const& take : takes)
+        {
+            auto const it = std::find_if(drawn.begin(), drawn.end(), [&take](TakeCandidate const& candidate)
+                                         { return candidate.quest == take.quest; });
+            QuestRecord const* const record = index.Find(take.quest);
+            Planner::QuestPlace const& giver = index.places[take.giver];
+            bool const ok = it != drawn.end() && it->canTake && !it->givenUp && record &&
+                            !(record->flags & (QuestFlag::REPEATABLE | QuestFlag::DAILY)) &&
+                            record->impossible.empty() && !(record->level > 0 && record->level <= asked.greyLevel) &&
+                            giver.mapId == asked.mapId && Planner::EnderUsable(giver, asked.team) &&
+                            take.yards <= asked.bound && take.yards >= last;
+            last = take.yards;
+            if (!ok)
+                ++broke;
+        }
+    }
+    Check(!broke, "search: every listed quest is takeable, its giver usable and within the bound, nearest first");
+}
+
+// Invariant 9: the set-out with takes pending (SetsOut's pendingTakes)
+void SetOutTakes(std::uint64_t seed)
+{
+    std::uint32_t const wait = 30;
+    Check(!SetsOut(true, 5, 5, 0, wait, 1), "a member with a take pending holds a provisioned party");
+    Check(SetsOut(true, 5, 5, 12, wait, 0), "the take done: the party sets out before the wait's end");
+    Check(SetsOut(true, 5, 5, wait, wait, 2), "the wait is over: the party sets out with takes pending");
+    Check(!SetsOut(false, 5, 0, 10, wait, 1) && SetsOut(false, 5, 0, wait, wait, 1),
+          "no provisions place: pending takes hold it up to the wait");
+    Check(SetsOut(false, 5, 0, 0, wait, 0), "no provisions place and nothing pending: at once, as before");
+
+    Draw draw(seed ^ 0x5e70u);
+    std::uint32_t broke = 0;
+    for (std::uint32_t round = 0; round < 5000; ++round)
+    {
+        bool const place = draw.Chance(500);
+        std::uint32_t const members = draw.Range(0, 5);
+        std::uint32_t const provisioned = draw.Range(0, members);
+        std::uint32_t const pending = draw.Chance(500) ? 0 : draw.Range(1, 5);
+        std::uint32_t const asked = draw.Range(1, 200);
+        std::uint32_t const waited = draw.Range(0, 2 * asked);
+        bool const out = SetsOut(place, members, provisioned, waited, asked, pending);
+        bool const before = !place || waited >= asked || (members && provisioned >= members);
+        if ((waited >= asked && !out) || (!pending && out != before) || (pending && waited < asked && out))
+            ++broke;
+    }
+    Check(!broke, "search: never past the wait, held while takes are pending, the old answers with none");
+}
+
 void Search(std::uint64_t seed)
 {
     std::cout << "seed=" << Hex(seed) << " cases=" << CASES << "\n";
@@ -672,7 +1050,11 @@ int main(int argc, char** argv)
     Joiners();
     Memory();
     NeedsText();
+    PartyNeeds();
     SetOutCases();
+    InsideQuests();
+    TakeLists(seed);
+    SetOutTakes(seed);
     Search(seed);
 
     std::cout << "dungeon-wish: " << passed << " passed, " << failed << " failed\n";

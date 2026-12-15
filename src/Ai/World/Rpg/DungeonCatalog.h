@@ -26,6 +26,7 @@ struct Catalogue
     std::vector<Entry> entries;  // by band, then id
     bool provisionsResolved = false;
     bool gatheringResolved = false;
+    bool questsResolved = false;  // dungeons WD27: Entry::quests filled
 
     Entry const* Find(std::uint32_t id) const
     {
@@ -39,7 +40,8 @@ struct Catalogue
 // World thread, once at startup after the planner's indexes started: one query, then publish
 void Load();
 // World thread, every world update: resolves the provisions places once the planner's and upkeep indexes are built,
-// and the gathering places (WD8a) once the travel graph is; each publishes again; afterwards two bools
+// the gathering places (WD8a) once the travel graph is, and each dungeon's quests (WD27) once the quest index is; each
+// publishes again; afterwards three bools
 void TryResolve();
 // Any thread: the published catalogue (null before Load); a reader keeps its copy alive
 std::shared_ptr<Catalogue const> Current();

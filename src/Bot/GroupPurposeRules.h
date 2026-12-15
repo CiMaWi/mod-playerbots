@@ -77,6 +77,9 @@ struct Purpose
     EndReason reason = EndReason::None;
     uint8_t step = 0;   // an assembly's current step while live; at a Failed end the failed one (failed:<step>)
     std::string needs;  // an assembly's needs (section 3.5), empty in WS10
+    // Dungeons WD26: the kind a reopened purpose came from (ReopensAs: Questing), which it returns to at its end
+    // (ReturnsAs); Meet, stored 0, for a purpose set as it is or back to its first kind
+    Kind origin = Kind::Meet;
 };
 
 template <size_t N>
@@ -131,8 +134,40 @@ inline Kind AfterReady(Kind kind) { return kind == Kind::EliteQuest ? Kind::Ques
 // outlives the request
 inline bool QuestingParty(Kind kind) { return AfterReady(kind) == Kind::Questing; }
 // A Ready purpose of `from` may take a request of `to` (WS3b): a questing group asks for an elite quest's helpers
-// through its own purpose, which assembles again and comes back at Ready
-inline bool ReopensAs(Kind from, Kind to) { return from == Kind::Questing && to != from && AfterReady(to) == from; }
+// through its own purpose, which assembles again and comes back at Ready; or for a dungeon (dungeons WD26, WD.32),
+// which runs and returns to questing at its end
+inline bool ReopensAs(Kind from, Kind to)
+{
+    return from == Kind::Questing && (to == Kind::EliteQuest || to == Kind::Dungeon);
+}
+// The kind a purpose that ends while its group lives goes on as (GroupPurposeMgr::QuestOn): its origin when it was
+// reopened, else the kind it goes on as at Ready. The kind itself: it ends
+inline Kind ReturnsAs(Purpose const& purpose)
+{
+    return purpose.origin != Kind::Meet ? purpose.origin : AfterReady(purpose.kind);
+}
+// The origin a stored purpose may hold: none, or the kind it reopened from
+inline bool OriginFits(Purpose const& purpose)
+{
+    return purpose.origin == Kind::Meet || ReopensAs(purpose.origin, purpose.kind);
+}
+
+// Dungeons WD26 (WD.32): a questing group back from a dungeon keeps at most `limit` members (the questing rule,
+// QuestGroupRules::MAX_MEMBERS): the last to join leave first (the group's member order; the recruits joined last),
+// never one that may not be asked to (its asker, a player). `removable` in the group's order; the indices of the
+// members that leave, last first
+inline std::vector<size_t> QuestingLeavers(std::vector<bool> const& removable, size_t limit)
+{
+    std::vector<size_t> leavers;
+    size_t count = removable.size();
+    for (size_t i = removable.size(); i-- > 0 && count > limit;)
+        if (removable[i])
+        {
+            leavers.push_back(i);
+            --count;
+        }
+    return leavers;
+}
 
 // A kind with assembly seeks and gathers its members; one without (Questing) is set for a party that exists, at Ready
 // at once: its owner takes over from the start
@@ -372,6 +407,8 @@ public:
             return Result::Invalid;
         if (!Assembles(purpose.kind) && (!purpose.group || purpose.state != State::Ready))
             return Result::Invalid;
+        if (!ValidKind(static_cast<uint8_t>(purpose.origin)) || !OriginFits(purpose))
+            return Result::Invalid;
         if (!DeadlineFits(purpose))
             return Result::NoDeadline;
         if (_byAsker.count(purpose.asker))
@@ -408,8 +445,9 @@ public:
         return true;
     }
 
-    // A questing group asks for what an elite quest lacks (WS3b): its Ready purpose takes the request's kind, meeting
-    // place, target, deadline, needs and step and assembles again; its asker and group stay. False when the asker
+    // A questing group asks for what an elite quest lacks (WS3b) or for a dungeon (WD26): its Ready purpose takes the
+    // request's kind, meeting place, target, deadline, needs and step and assembles again, remembering the kind it came
+    // from (origin); its asker and group stay. False when the asker
     // has none, it is not Ready, the kinds do not reopen (ReopensAs) or the deadline does not fit the new kind
     bool Reopen(uint32_t asker, Purpose const& request, uint32_t now)
     {
@@ -419,6 +457,7 @@ public:
             return false;
 
         Purpose& reopened = it->second;
+        reopened.origin = reopened.kind;
         reopened.kind = request.kind;
         reopened.map = request.map;
         reopened.x = request.x;
@@ -434,9 +473,10 @@ public:
 
     // Assembly hands a Ready purpose of a kind that goes on to the kind's owner (dungeons WD5c, WS3b): it takes the
     // kind it goes on as (AfterReady), its needs and step are cleared, so a restart loads no request for it, and its
-    // deadline becomes the owner's (0 for a kind without one). False when the asker has none, it is not Ready, its
-    // kind ends at Ready or has no assembly (nothing to hand over), the deadline does not fit, or the next kind has
-    // no assembly and the purpose no group
+    // deadline becomes the owner's (0 for a kind without one); a kind without assembly forgets its origin (it is back),
+    // a dungeon keeps it for its end. False when the asker has none, it is not Ready, its kind ends at Ready or has no
+    // assembly (nothing to hand over), the deadline does not fit, or the next kind has no assembly and the purpose no
+    // group
     bool HandOver(uint32_t asker, uint32_t deadline, uint32_t now)
     {
         auto const it = _byAsker.find(asker);
@@ -451,21 +491,33 @@ public:
         it->second.needs.clear();
         it->second.step = 0;
         it->second.deadline = deadline;
+        if (!Assembles(next))
+            it->second.origin = Kind::Meet;
         return true;
     }
 
-    // An elite request that ended before Ready while its purpose holds a group (WS3b): the party goes on as it would
-    // at Ready (Questing, no needs, no deadline); the request's end is assembly's. False when the asker has none, its
-    // kind does not change at Ready into one without assembly, or it holds no group
+    // A purpose that ends while it holds a group and goes on as a kind without assembly (ReturnsAs): an elite request
+    // ended before Ready (WS3b), or a questing group's dungeon at any end (dungeons WD26). The party goes on as that
+    // kind at Ready, as a hand-over leaves it: no needs, no step, no deadline, no origin; the request's end is
+    // assembly's. False when the asker has none, it holds no group, its kind ends at Ready, or it goes on as itself or
+    // as a kind with assembly
     bool Return(uint32_t asker)
     {
         auto const it = _byAsker.find(asker);
-        if (it == _byAsker.end() || !it->second.group || EndsAtReady(it->second.kind) ||
-            AfterReady(it->second.kind) == it->second.kind || Assembles(AfterReady(it->second.kind)))
+        if (it == _byAsker.end() || !it->second.group || EndsAtReady(it->second.kind))
+            return false;
+        Kind const next = ReturnsAs(it->second);
+        if (next == it->second.kind || Assembles(next))
             return false;
 
-        it->second.state = State::Ready;
-        return HandOver(asker, 0, 0);
+        Purpose& back = it->second;
+        back.kind = next;
+        back.state = State::Ready;
+        back.needs.clear();
+        back.step = 0;
+        back.deadline = 0;
+        back.origin = Kind::Meet;
+        return true;
     }
 
     // Assembly found the group of a group-0 purpose; refused when the group has one or the purpose a group already
@@ -631,7 +683,8 @@ public:
         size_t grouped = 0;
         for (auto const& [asker, purpose] : _byAsker)
         {
-            if (purpose.asker != asker || purpose.state == State::Ended || !DeadlineFits(purpose))
+            if (purpose.asker != asker || purpose.state == State::Ended || !DeadlineFits(purpose) ||
+                !OriginFits(purpose))
                 return false;
             if (!Assembles(purpose.kind) && (!purpose.group || purpose.state != State::Ready))
                 return false;

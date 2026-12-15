@@ -176,8 +176,9 @@ protected:
     // need's entries) and the need it picks, which becomes the executor's quest and objective
     bool DoOrder(NewRpgInfo::DoQuest& data);
     bool LookOrder(NewRpgInfo::DoQuest& data);
-    // Groups-guilds WS16d-3 (WS.42): at a party stop, a member apart from every present mate walks to the nearest
-    bool StepToMate(NewRpgInfo::DoQuest& data);
+    // Groups-guilds WS17f (WS.49): at its group's held stop a member walks to the group's spot (`to_spot`) or stands
+    // there while another is busy, as its last look answered (spotWord)
+    bool StepToSpot(NewRpgInfo::DoQuest& data);
     bool PickNeed(NewRpgInfo::DoQuest& data, uint32 need);
     // Questing-3 QT32 (QT.20): an arrived order's walk into the trigger of an open explore need (QuestFieldExec::
     // PickTrigger; look: the look is due, so a need is picked anew), and the close of the worked one whose trigger
@@ -197,8 +198,15 @@ private:
     std::unordered_map<uint64, std::time_t> leftRows;
     // Groups and guilds WS16d-2: the last look of the camp trigger (getMSTime, 0: none), one a look at most
     uint32 campLookMs = 0;
-    // Groups-guilds WS16d-3: a party stop's mates while a look's picks are sought (LookOrder; empty: no such rule)
-    std::vector<Planner::PartyMate> partyMates;
+    // Groups-guilds WS17f (WS.49): the group's spot as the last look at the group's held stop (spotNode) answered
+    // (QuestFieldExec::SpotAnswer, 1 + its SpotWord; 0: no spot rule): during that look's picks a Take keeps the seek
+    // within helpYards of the spot; until the next look a Walk goes to it and a Stay stands. spotBusyMs: the member's
+    // busy mark on the board renewed last (getMSTime; 0: it took no target at a spot)
+    uint8 spotWord = 0;
+    uint32 spotNode = 0;
+    float spotX = 0.0f;
+    float spotY = 0.0f;
+    uint32 spotBusyMs = 0;
     // Awareness AS.65: the order whose blocked target walks are counted (its start), and how many passed over
     uint32 blockedOrderAt = 0;
     uint8 blockedPasses = 0;

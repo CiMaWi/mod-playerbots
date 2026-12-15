@@ -66,6 +66,11 @@ public:
     // navmesh query per second (a trip's end always reads)
     bool GetToGround(Ground::Origin origin, uint32 tripId = 0);
 
+    // Dungeons WD28: every quest the bot holds complete handed in at the ender within its reach, by the giver visit's
+    // own turn-in (HandInQuest); the count handed in. For a driver outside the rpg actions (mod-dungeon-clear's run):
+    // the bot's own rpg action carries the rule
+    static uint32 HandInAt(PlayerbotAI* botAI, ObjectGuid guid);
+
 protected:
     /* MOVEMENT RELATED */
     // A status's walk to its place (WT64b; GoToRules.h, NewRpgGoTo.cpp): There (within reach: do the work; also the
@@ -142,6 +147,9 @@ protected:
     // giver's event); true when it is back in the log
     bool RestartQuest(Quest const* quest, ObjectGuid giver);
     bool TurnInQuest(Quest const* quest, ObjectGuid guid);
+    // A complete quest handed in at the giver beside the bot: room first (MakeRoomForHandIn), the reward by
+    // BestRewardIndex, the rows; true when rewarded
+    bool HandInQuest(Quest const* quest, ObjectGuid guid);
     bool OrganizeQuestLog();
 
 protected:
