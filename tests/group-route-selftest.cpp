@@ -574,6 +574,59 @@ void HelpOrder()
           "help order: a member held from quests lists none and helps");
 }
 
+// Groups and guilds WS17b (WS.48): the held stop. Two members at node 1 of a line, wolves 300 yd east at node 2 and
+// boars 900 yd east at node 4: the free plan begins at the wolves; held at the boars, whatever its word, it begins
+// there while their quest lists them; a node without work holds nothing, nor do boars whose quest is done; a group of
+// one never reads it
+void HeldStops()
+{
+    World world;
+    for (std::uint32_t id = 1; id <= 4; ++id)
+    {
+        world.Node(id, 300.0f * static_cast<float>(id - 1));
+        if (id > 1)
+            world.Link(id - 1, id);
+    }
+    world.Spawn(2, FIRST_CREATURE, 8);
+    world.Spawn(4, FIRST_CREATURE + 1, 8);
+    world.Npc(1, FIRST_NPC);
+    world.Quest(FIRST_QUEST, 2, {{FIRST_CREATURE, 6}}, FIRST_NPC, FIRST_NPC);
+    world.Quest(FIRST_QUEST + 1, 2, {{FIRST_CREATURE + 1, 6}}, FIRST_NPC, FIRST_NPC);
+    Check(world.Plant(), "held stop: the graph plants");
+    auto const pairOf = [&world](std::uint16_t boarsDone)
+    {
+        return std::vector<Bot>{MakeBot(world, 11, 10, 1, {Slot(FIRST_QUEST), Slot(FIRST_QUEST + 1, boarsDone)}),
+                                MakeBot(world, 12, 10, 1, {Slot(FIRST_QUEST), Slot(FIRST_QUEST + 1, boarsDone)})};
+    };
+    UnderWay const atBoars{QuestOrderWord::Field, 4};
+    auto const build = [&world](std::vector<Bot> const& bots, UnderWay const& held)
+    { return GroupRoute::Build(world.graph, *world.targets, MembersOf(world, bots), {}, nullptr, true, held); };
+    std::vector<Bot> const open = pairOf(0);
+    GroupRoute::Plan const free = build(open, {});
+    GroupRoute::Plan const held = build(open, atBoars);
+    GroupRoute::Plan const worded = build(open, {QuestOrderWord::HandIn, 4});
+    std::string why;
+    Check(!free.route.orders.empty() && free.route.orders.front().node == 2 && !held.route.orders.empty() &&
+              held.route.orders.front().node == 4 && !worded.route.orders.empty() &&
+              worded.route.orders.front().node == 4 && Covers(held, why),
+          "held stop: the free plan begins at the wolves, the held one at the boars, whatever word is held "
+          "(mutant: Build drops `held`): " +
+              OrdersText(free.route) + " / " + OrdersText(held.route) + " " + why);
+    GroupRoute::Plan const nowhere = build(open, {QuestOrderWord::Field, 3});
+    std::vector<Bot> const done = pairOf(6);
+    GroupRoute::Plan const doneFree = build(done, {});
+    GroupRoute::Plan const doneHeld = build(done, atBoars);
+    Check(SameRoute(nowhere.route, free.route) && SameRoute(doneHeld.route, doneFree.route) &&
+              !doneHeld.route.orders.empty() && doneHeld.route.orders.front().node == 2,
+          "held stop: a node without work, or boars whose quest is done, hold nothing: the free plan");
+    std::vector<Bot> const one = {open.front()};
+    GroupRoute::Plan const oneFree = build(one, {});
+    GroupRoute::Plan const oneHeld = build(one, atBoars);
+    Check(SameRoute(oneHeld.route, oneFree.route) && !oneHeld.route.orders.empty() &&
+              oneHeld.route.orders.front().node == 2,
+          "held stop: a group of one never reads it: " + OrdersText(oneHeld.route));
+}
+
 // Groups-guilds WS16b (WS.40, WS.42): the danger memory. A node's fight needs are listed only when the side holds
 // against its entry (EliteQuest::HoldsStrength): the bot alone, a party of one, or the group's party; the group joins
 // its members' entries, the strongest per node; a member's stop is marked party where it alone would not hold. An entry
@@ -1014,8 +1067,81 @@ Bot GenerateBot(Gen& gen, World const& world, std::uint64_t guid, std::uint32_t 
     return bot;
 }
 
+// Groups and guilds WS17b invariant 1: a group's held stop across its successive plans. The Hold takes each plan's
+// first stop (QuestGroupRules::Hold::Plan, as the board will); between builds a member walks or gains credits and the
+// clock runs. While a stop is held and a choice lists its node (the meter's listing), the plan begins there; the same
+// builds without the held input, the build of before, count those whose first stop moved off it. Its own generator, so
+// the worlds and the checks after it are the seed's of before
+struct HeldCounts
+{
+    std::size_t steps{0};   // builds with a stop held and its node listed
+    std::size_t moved{0};   // of them, a first stop elsewhere: a fault
+    std::size_t before{0};  // of them, a first stop elsewhere without the held input
+    std::size_t ends{0};    // stops over (StopOver)
+    std::string first;
+};
+
+constexpr std::size_t HELD_STEPS = 4;
+
+void HeldAcross(World const& world, std::vector<Bot> bots, GoalRoute::Depth const& depth, Gen& gen, std::size_t w,
+                HeldCounts& counts)
+{
+    QuestGroupRules::Tuning const tuning;
+    QuestGroupRules::Hold hold;
+    std::uint32_t nowMs = 1000;
+    int const nodes = static_cast<int>(world.nodes.size());
+    for (std::size_t s = 0; s < HELD_STEPS; ++s)
+    {
+        std::vector<GroupRoute::Member> const members = MembersOf(world, bots);
+        QuestGroupRules::Stop const stop = hold.Held();
+        NodeRoute::Meter meter;
+        std::vector<NodeRoute::ListedChoice> listed;
+        meter.choices = &listed;
+        GroupRoute::Plan const plan = GroupRoute::Build(world.graph, *world.targets, members, depth, &meter, true,
+                                                        UnderWay{stop.word, stop.node});
+        QuestOrder const* const first = plan.route.orders.empty() ? nullptr : &plan.route.orders.front();
+        if (stop.Held() && std::any_of(listed.begin(), listed.end(), [&stop](NodeRoute::ListedChoice const& choice)
+                                       { return choice.node == stop.node; }))
+        {
+            ++counts.steps;
+            if (!first || first->node != stop.node)
+            {
+                ++counts.moved;
+                if (counts.first.empty())
+                    counts.first = "world " + std::to_string(w) + " step " + std::to_string(s) + ": held " +
+                                   std::to_string(stop.node) + ", plan " + OrdersText(plan.route);
+            }
+            GroupRoute::Plan const plain = GroupRoute::Build(world.graph, *world.targets, members, depth);
+            counts.before += plain.route.orders.empty() || plain.route.orders.front().node != stop.node ? 1 : 0;
+        }
+        bool present = false;
+        for (GroupRoute::MemberShare const& share : plan.members)
+            present = present || (first && !share.route.help.empty() && !share.route.help.front());
+        counts.ends += hold.Plan(first, present, false, nowMs, tuning).ended != QuestGroupRules::StopEnd::None ? 1 : 0;
+        Bot& bot = bots[static_cast<std::size_t>(gen.Int(0, static_cast<int>(bots.size()) - 1))];
+        if (gen.Chance(0.5f))
+            bot.snapshot.position = world.PlaceOf(static_cast<std::uint32_t>(gen.Int(1, nodes)));
+        else if (!bot.snapshot.quests.empty())
+        {
+            QuestSlot& slot =
+                bot.snapshot
+                    .quests[static_cast<std::size_t>(gen.Int(0, static_cast<int>(bot.snapshot.quests.size()) - 1))];
+            QuestRecord const* quest = world.index.Find(slot.quest);
+            if (quest && !quest->objectives.empty())
+            {
+                std::size_t const at =
+                    static_cast<std::size_t>(gen.Int(0, static_cast<int>(quest->objectives.size()) - 1));
+                slot.counters[at] = static_cast<std::uint16_t>(
+                    std::min<std::uint32_t>(quest->objectives[at].count, slot.counters[at] + gen.Int(1, 3)));
+            }
+        }
+        nowMs += static_cast<std::uint32_t>(gen.Int(0, 60)) * 1000u;
+    }
+}
+
 void GeneratedWorlds(std::uint32_t seed)
 {
+    HeldCounts held;
     Gen gen{std::mt19937(seed)};
     std::size_t equal = 0;
     std::size_t covered = 0;
@@ -1081,7 +1207,9 @@ void GeneratedWorlds(std::uint32_t seed)
             bot.snapshot.traits.emplace();
         std::vector<Bot> const single = {bot};
         std::vector<GroupRoute::Member> const lone = MembersOf(world, single);
-        GroupRoute::Plan const one = GroupRoute::Build(world.graph, *world.targets, lone, depth);
+        // WS17b: with a held stop at its start, which a group of one never reads
+        GroupRoute::Plan const one =
+            GroupRoute::Build(world.graph, *world.targets, lone, depth, nullptr, true, {QuestOrderWord::Field, start});
         Goals::RoutePlan const own =
             GoalRoute::Build(world.graph, *world.targets, lone.front().search, single.front().snapshot,
                              single.front().context, single.front().situation, {}, nullptr, depth);
@@ -1109,6 +1237,8 @@ void GeneratedWorlds(std::uint32_t seed)
         covered += covers ? 1 : 0;
         if (!covers && firstCover.empty())
             firstCover = "world " + std::to_string(w) + ": " + why;
+        Gen moves{std::mt19937(seed + 7919u * static_cast<std::uint32_t>(w + 1))};
+        HeldAcross(world, bots, depth, moves, w, held);
         // Twins: a bot beside a copy of itself at its place, each at least at its own route's worth per minute
         Bot const twin = GenerateBot(gen, world, 3000 + w, start);
         std::vector<Bot> twins = {twin, twin};
@@ -1151,6 +1281,15 @@ void GeneratedWorlds(std::uint32_t seed)
                                  " of " + std::to_string(groups) + " groups" +
                                  (firstCover.empty() ? "" : "; first: " + firstCover));
     Check(routed > WORLDS / 2, "generated: most worlds give a route (" + std::to_string(routed) + ")");
+    std::printf("info: held stop: %zu builds held at a listed stop, %zu stops over, %zu begin elsewhere without it\n",
+                held.steps, held.ends, held.before);
+    Check(
+        held.moved == 0 && held.steps > WORLDS / 2 && held.before > 0,
+        "generated (WS17b invariant 1): between two ends of a stop every plan begins at it while a choice lists it, " +
+            std::to_string(held.steps - held.moved) + " of " + std::to_string(held.steps) +
+            " builds; without the "
+            "held input " +
+            std::to_string(held.before) + " began elsewhere" + (held.first.empty() ? "" : "; first: " + held.first));
     Check(twinRouted > WORLDS / 2 && twinShared >= twinAlone &&
               static_cast<float>(twinBelow) <= TWIN_BELOW_SHARE * static_cast<float>(twinRouted),
           "generated: twins each get at least their own route's worth per minute in " +
@@ -1269,6 +1408,7 @@ int main(int argc, char** argv)
     MergeRules();
     SharedKill();
     HelpOrder();
+    HeldStops();
     SlowestWalk();
     ShareTakes();
     EliteQuests();

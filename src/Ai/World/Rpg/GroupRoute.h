@@ -311,9 +311,12 @@ inline std::vector<MemberRoute> Project(QuestIndex const& index, std::span<Quest
 // listed only when the side holds against its danger entry (NodeRoute::Ask::dangerNodes; the party's summed strength
 // whether or not `eliteAllowed`), and each member's stop it alone would not hold is marked (MarkParty). A group of one
 // is the bot's own route: its ask, search (hearthstone and all), crowd, draw, far pick and far moves. The meter is the
-// caller's or one of its own
+// caller's or one of its own. WS17b (WS.48): `held`, the group's held stop (QuestGroupRules::Stop's word and node), is
+// the route's first stop while the members' needs and memories list its node (NodeRoute::Ask::held), a free choice
+// otherwise; node 0 is the build of before, and a group of one never reads it
 inline Plan Build(TravelGraph const& graph, NodeTargets const& targets, std::span<Member const> members,
-                  GoalRoute::Depth const& depth = {}, NodeRoute::Meter* meter = nullptr, bool eliteAllowed = true)
+                  GoalRoute::Depth const& depth = {}, NodeRoute::Meter* meter = nullptr, bool eliteAllowed = true,
+                  UnderWay const& held = {})
 {
     Plan result;
     std::size_t const count = members.size();
@@ -397,6 +400,7 @@ inline Plan Build(TravelGraph const& graph, NodeTargets const& targets, std::spa
         ask.crowd = parts.crowd;
         ask.services = services;
         ask.underWay = {};
+        ask.held = held;
         ask.farPlaces = sick ? 0 : depth.farPlaces;
         ask.safe = nullptr;
         ask.farPick = nullptr;
