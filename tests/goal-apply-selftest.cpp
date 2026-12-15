@@ -601,7 +601,7 @@ void RouteRules()
     {
         std::size_t blocked = 0;
         for (QuestOrderEnd const end : {QuestOrderEnd::Done, QuestOrderEnd::Arrived, QuestOrderEnd::Time,
-                                        QuestOrderEnd::Replaced, QuestOrderEnd::NoEnder})
+                                        QuestOrderEnd::Replaced, QuestOrderEnd::NoEnder, QuestOrderEnd::EnderAway})
         {
             BotGoals goals;
             TakePlan(goals, RouteOf({OrderAt(0, 0, Word::Field, {{1, 0, 3}})}), 1000);
@@ -1163,9 +1163,10 @@ void HeldAsk()
         NextOrder(goals, anyOpen, none);
         return goals;
     };
-    std::vector<QuestOrderEnd> const ends = {QuestOrderEnd::Done, QuestOrderEnd::Arrived,  QuestOrderEnd::Time,
-                                             QuestOrderEnd::Dry,  QuestOrderEnd::Replaced, QuestOrderEnd::NoEnder,
-                                             QuestOrderEnd::Bags, QuestOrderEnd::Danger,   QuestOrderEnd::Stall};
+    std::vector<QuestOrderEnd> const ends = {QuestOrderEnd::Done,     QuestOrderEnd::Arrived,  QuestOrderEnd::Time,
+                                             QuestOrderEnd::Dry,      QuestOrderEnd::Replaced, QuestOrderEnd::NoEnder,
+                                             QuestOrderEnd::Bags,     QuestOrderEnd::Danger,   QuestOrderEnd::Stall,
+                                             QuestOrderEnd::EnderAway};
     // The table's own word for an end the route goes on from (not the header's OwnEndGoesOn)
     auto const goesOn = [](QuestOrderEnd end, bool reached)
     {
@@ -1218,7 +1219,7 @@ void HeldAsk()
                     ++rows;
                 }
     }
-    Check(rows == 8 * 9 * 2 * 3 && wrong == 0,
+    Check(rows == 8 * 10 * 2 * 3 && wrong == 0,
           "held ask: an own end the route goes on from (done, arrived, replaced, its time at the place) asks no plan "
           "while the near route holds an order after it, and passes its moments; a failure, danger, the bags, no "
           "ender, the last order, a far goal, an ended run, another goal, a goal awaiting its plan and a done order "
@@ -1435,8 +1436,9 @@ void RouteSwitch()
     }
     {
         std::size_t quiet = 0;
-        for (QuestOrderEnd const end : {QuestOrderEnd::Done, QuestOrderEnd::Arrived, QuestOrderEnd::Time,
-                                        QuestOrderEnd::Replaced, QuestOrderEnd::NoEnder, QuestOrderEnd::Bags})
+        for (QuestOrderEnd const end :
+             {QuestOrderEnd::Done, QuestOrderEnd::Arrived, QuestOrderEnd::Time, QuestOrderEnd::Replaced,
+              QuestOrderEnd::NoEnder, QuestOrderEnd::Bags, QuestOrderEnd::EnderAway})
         {
             BotGoals goals = running({a, b});
             quiet += !EndRouteOrder(goals, a, end, LOG0, 2000, BLOCK_MS) && !goals.route.running && !goals.stalled &&
@@ -1455,7 +1457,7 @@ void RouteSwitch()
         bool const renewed = !EndRouteOrder(goals, a, QuestOrderEnd::Dry, LOG0, 4000, BLOCK_MS) && !goals.stallRow;
         TakePlan(goals, RouteOf({a, b}), 5000);
         bool const passedOver = sameAs(NextOrder(goals, anyOpen, RememberedNodes(goals, LOG0, 5000, BLOCK_MS)), b);
-        Check(quiet == 6 && blocked && row && node && given && renewed && passedOver,
+        Check(quiet == 7 && blocked && row && node && given && renewed && passedOver,
               "switch: only a dry end remembers the order's node, with one row (quest, timed_out/dry, the node); the "
               "node dry again within the block time gets no second row, and the route passes its field order over "
               "(mutant: EndOrder without the row)");

@@ -27,6 +27,7 @@
 #include "GoalModel.h"
 #include "InterludeInputs.h"
 #include "QuestAside.h"
+#include "QuestAway.h"
 #include "QuestFailRows.h"
 #include "QuestLogRules.h"
 #include "QuestOrderTypes.h"
@@ -860,6 +861,7 @@ struct BotGoals
     std::optional<StallRow> stallRow;  // EndRun's newest stall, until its row is written
     QuestFailRows::Sums questStalls;   // questing WQ38: per quest worked on orders, the time without a credit
     QuestAside::Book aside;            // questing-4 QU36: the quests set aside for the bot and their rounds
+    QuestAway::Book away;              // planner PT5: the quests whose ender was away, held out for its respawn
     // The game's answer about takes as last asked (questing WQ41a, Snapshot::takeable), the key of what it depends
     // on (PlannerService.cpp TakeKey) and when it was asked: the goals job's snapshot asks the game again when the key
     // changed or the answer is TAKE_ANSWER_MS old (WQ41b); key 0 asks at the next snapshot (AskTakesAgain)
@@ -1666,10 +1668,11 @@ inline bool AwaitsPlan(BotGoals const& goals) { return goals.route.awaits && !go
 
 // Planner PN24 (PN.32): an order's own end the route goes on from: done, arrived, replaced, or its time passed at the
 // place. A failure (FailOfEnd: dry, danger, the stall net, the time passed before the place) and a hand-in the bags
-// or the ender refused are not
+// or the ender refused are not; nor is one whose ender is away (PT5): the next plan leaves that hand-in out (the book)
 constexpr bool OwnEndGoesOn(QuestOrderEnd end, bool reached)
 {
-    return FailOfEnd(end, reached) == OrderFail::None && end != QuestOrderEnd::Bags && end != QuestOrderEnd::NoEnder;
+    return FailOfEnd(end, reached) == OrderFail::None && end != QuestOrderEnd::Bags && end != QuestOrderEnd::NoEnder &&
+           end != QuestOrderEnd::EnderAway;
 }
 
 // Planner PN7 (PN.32): whether the held plan's switch changes the goal at this status end: ReplanDecision's own, with

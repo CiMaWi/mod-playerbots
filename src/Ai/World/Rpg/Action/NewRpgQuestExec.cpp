@@ -25,7 +25,9 @@
 #include "Creature.h"
 #include "G3D/Vector2.h"
 #include "GameObject.h"
+#include "GameTime.h"
 #include "GoToRules.h"
+#include "GoalInterface.h"
 #include "GossipDef.h"
 #include "GridTerrainData.h"
 #include "Group.h"
@@ -55,6 +57,7 @@
 #include "PlayerbotTextMgr.h"
 #include "Playerbots.h"
 #include "PursuitRules.h"
+#include "QuestAway.h"
 #include "QuestDef.h"
 #include "QuestExecRules.h"
 #include "QuestFailRecord.h"
@@ -744,8 +747,11 @@ bool NewRpgDoQuestAction::DoOrder(NewRpgInfo::DoQuest& data)
         std::function<bool(uint32)> elsewhere = [](uint32) { return false; };
         if (*found == Planner::QuestOrderEnd::NoEnder)
             elsewhere = NewRpgInternal::OrderEnderElsewhere(bot, run.order);
+        // Planner PT5: nor is one whose ender is away (dead or despawned, a respawn pending): no row, held for the
+        // respawn
         Planner::QuestOrderEnd const end = Planner::QuestFieldExec::NameEnd(
-            run, *found, [this](uint32 questId) { return BagsRefuseHandIn(bot, questId); }, elsewhere);
+            run, *found, [this](uint32 questId) { return BagsRefuseHandIn(bot, questId); }, elsewhere,
+            [this](uint32 questId) { return NewRpgInternal::NoteEnderAway(botAI, questId); });
         // Awareness AS13 (AS.37): a quiet that ended with every candidate left (QuietEnd's danger) is awareness's
         // `no_target`, raised for this order (one event and one `Retreat danger` row per order); the order ends on it
         if (end == Planner::QuestOrderEnd::Danger)
@@ -1441,5 +1447,17 @@ bool NewRpgInternal::EndQuestAtStart(PlayerbotAI* botAI, Player* bot)
 
 std::vector<uint32> NewRpgInternal::GivenUpQuests(Player* bot)
 {
-    return Planner::QuestLog::Read(QuestFailRecord::RowsOf(bot->GetGUID().GetCounter())).givenUp;
+    std::vector<uint32> quests = Planner::QuestLog::Read(QuestFailRecord::RowsOf(bot->GetGUID().GetCounter())).givenUp;
+    PlayerbotAI* const botAI = GET_PLAYERBOT_AI(bot);
+    if (!botAI || !botAI->planner.goals)
+        return quests;
+    // Planner PT5: the quests held for an ender that is away, until its respawn time
+    std::vector<uint32> const held =
+        Planner::QuestAway::Held(botAI->planner.goals->away, GameTime::GetGameTime().count() * 1000ULL,
+                                 [bot](uint32 quest) { return bot->FindQuestSlot(quest) < MAX_QUEST_LOG_SIZE; });
+    if (held.empty())
+        return quests;
+    std::vector<uint32> merged;
+    std::set_union(quests.begin(), quests.end(), held.begin(), held.end(), std::back_inserter(merged));
+    return merged;
 }

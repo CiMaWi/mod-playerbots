@@ -736,6 +736,7 @@ struct Situation
     std::vector<std::uint32_t> knownClassQuestSpells;         // sorted: the table's spells the bot knows
     std::vector<std::uint32_t> givenUpQuests;                 // sorted: QuestLog::Record::givenUp (WU21a, WQ34)
     std::vector<std::uint32_t> setAsideQuests;                // sorted: the route's alone (QuestAside::Returns, QU36)
+    std::vector<std::uint32_t> awayQuests;                    // sorted: the route's alone (QuestAway::Held, PT5)
     std::vector<std::uint32_t> trainerTaught;                 // sorted: the table's spells the class trainer teaches
     std::vector<std::pair<std::uint32_t, float>> classBonus;  // PlanGoals fills: (quest, bonus in quests), sorted
     std::vector<ClassTrip> classTrips;                        // PlanGoals fills: one per bonus quest not in the log

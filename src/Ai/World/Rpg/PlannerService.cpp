@@ -2549,6 +2549,10 @@ GoalsInputs GoalsInputsOf(PlayerbotAI* botAI, Player* bot, uint32 stateVersion, 
                                                                   return std::nullopt;
                                                               return NewRpgInternal::QuestProgress(bot, quest);
                                                           });
+    // Planner PT5: the quests whose ender was away, held out of the route until its respawn time (game time, ms)
+    inputs.situation.awayQuests =
+        QuestAway::Held(goals.away, GameTime::GetGameTime().count() * 1000ULL,
+                        [bot](uint32 quest) { return bot->FindQuestSlot(quest) < MAX_QUEST_LOG_SIZE; });
     // The stop the bot is walking to (questing-3 QT37, QT.25): the running order, while its executor has not arrived
     // and is not working; within the tie's margin the route goes on with it
     GoalApply::OrderWalk walk;

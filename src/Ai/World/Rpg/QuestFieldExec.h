@@ -935,9 +935,10 @@ constexpr StatusEnd::Outcome OutcomeOf(QuestOrderEnd end)
             return StatusEnd::Outcome::Arrived;
         case QuestOrderEnd::Time:
         case QuestOrderEnd::Dry:
-        case QuestOrderEnd::Bags:    // WQ18b: the bags refused the hand-ins; no failure row either
-        case QuestOrderEnd::Danger:  // QS16a: not StatusEnd's Danger, which stalls the whole run (GoalInterface.h)
-        case QuestOrderEnd::Stall:   // questing-4 QU35: the stall net
+        case QuestOrderEnd::Bags:       // WQ18b: the bags refused the hand-ins; no failure row either
+        case QuestOrderEnd::Danger:     // QS16a: not StatusEnd's Danger, which stalls the whole run (GoalInterface.h)
+        case QuestOrderEnd::Stall:      // questing-4 QU35: the stall net
+        case QuestOrderEnd::EnderAway:  // planner PT5: the ender is away; no failure row, the quest is held
             return StatusEnd::Outcome::TimedOut;
         case QuestOrderEnd::Replaced:
             return StatusEnd::Outcome::Ordered;
@@ -1146,11 +1147,16 @@ bool NeedOpen(std::span<QuestOrderOpen const> open, QuestOrderNeed const& need, 
 // (NoEnderQuests) and the log upkeep keeps the ready quest (QuestLogRules' Abandon drops no ready quest). When every
 // expected hand-in still open is such a one, no_ender becomes `bags` (ends by the clock, no row: the bot comes back
 // with room); one its ender failed keeps no_ender, with a row for it alone
+// Planner PT5: a hand-in whose ender is away (away(quest): no living ender at its spawn, a respawn pending, and not the
+// third time in a row) did not fail either: its need closes and the quest is held out for the respawn. When every
+// quest the end would fail is such a one (or bags-refused) the end is `ender_away`, with no row; a mix leaves the
+// refused ones their no_ender
 // WQ18b part 4: no_ender is said at the ender. A hand-in whose ender stands elsewhere in the order's field
 // (elsewhere(quest): EnderElsewhere; the order looked at another NPC) did not fail either: its need closes, it gets no
 // row and the quest stays for the route's next order. With none left the look found nothing where the bot stands: dry
-template <typename BagsRefuse, typename Elsewhere>
-QuestOrderEnd NameEnd(QuestOrderRun& run, QuestOrderEnd end, BagsRefuse const& bagsRefuse, Elsewhere const& elsewhere)
+template <typename BagsRefuse, typename Elsewhere, typename Away>
+QuestOrderEnd NameEnd(QuestOrderRun& run, QuestOrderEnd end, BagsRefuse const& bagsRefuse, Elsewhere const& elsewhere,
+                      Away const& away)
 {
     if (end != QuestOrderEnd::NoEnder)
         return end;
@@ -1166,15 +1172,26 @@ QuestOrderEnd NameEnd(QuestOrderRun& run, QuestOrderEnd end, BagsRefuse const& b
     std::vector<std::uint32_t> const quests = NoEnderQuests(run);
     if (quests.empty())
         return QuestOrderEnd::Dry;
-    std::size_t refused = 0;
+    std::size_t gone = 0;
     for (std::uint32_t const quest : quests)
     {
-        if (!bagsRefuse(quest))
-            continue;
-        ++refused;
-        close(quest);
+        if (bagsRefuse(quest))
+            close(quest);
+        else if (away(quest))
+        {
+            ++gone;
+            close(quest);
+        }
     }
-    return refused > 0 && refused == quests.size() ? QuestOrderEnd::Bags : QuestOrderEnd::NoEnder;
+    if (!NoEnderQuests(run).empty())
+        return QuestOrderEnd::NoEnder;
+    return gone > 0 ? QuestOrderEnd::EnderAway : QuestOrderEnd::Bags;
+}
+
+template <typename BagsRefuse, typename Elsewhere>
+QuestOrderEnd NameEnd(QuestOrderRun& run, QuestOrderEnd end, BagsRefuse const& bagsRefuse, Elsewhere const& elsewhere)
+{
+    return NameEnd(run, end, bagsRefuse, elsewhere, [](std::uint32_t) { return false; });
 }
 
 template <typename BagsRefuse>
@@ -1193,7 +1210,8 @@ inline std::optional<QuestOrderEnd> OwnEnd(char const* word, StatusEnd::Outcome 
         return std::nullopt;
     for (QuestOrderEnd const own :
          {QuestOrderEnd::Done, QuestOrderEnd::Arrived, QuestOrderEnd::Time, QuestOrderEnd::Dry, QuestOrderEnd::Replaced,
-          QuestOrderEnd::NoEnder, QuestOrderEnd::Bags, QuestOrderEnd::Danger, QuestOrderEnd::Stall})
+          QuestOrderEnd::NoEnder, QuestOrderEnd::Bags, QuestOrderEnd::Danger, QuestOrderEnd::Stall,
+          QuestOrderEnd::EnderAway})
         if (std::string_view(word) == QuestOrderEndName(own) && OutcomeOf(own) == outcome)
             return own;
     return std::nullopt;
@@ -1429,15 +1447,15 @@ inline std::int64_t StallRowAmount(std::uint32_t minutes, std::uint64_t cell)
 // The QuestOrder row's source: the order's word and its end, "field:done"
 inline char const* RowSource(QuestOrderWord word, QuestOrderEnd end)
 {
-    static constexpr char const* SOURCES[3][9] = {
+    static constexpr char const* SOURCES[3][10] = {
         {"field:done", "field:arrived", "field:time", "field:dry", "field:replaced", "field:no_ender", "field:bags",
-         "field:danger", "field:stall_net"},
+         "field:danger", "field:stall_net", "field:ender_away"},
         {"hand_in:done", "hand_in:arrived", "hand_in:time", "hand_in:dry", "hand_in:replaced", "hand_in:no_ender",
-         "hand_in:bags", "hand_in:danger", "hand_in:stall_net"},
+         "hand_in:bags", "hand_in:danger", "hand_in:stall_net", "hand_in:ender_away"},
         {"way:done", "way:arrived", "way:time", "way:dry", "way:replaced", "way:no_ender", "way:bags", "way:danger",
-         "way:stall_net"}};
+         "way:stall_net", "way:ender_away"}};
     std::size_t const w = std::min<std::size_t>(static_cast<std::size_t>(word), 2);
-    std::size_t const e = std::min<std::size_t>(static_cast<std::size_t>(end), 8);
+    std::size_t const e = std::min<std::size_t>(static_cast<std::size_t>(end), 9);
     return SOURCES[w][e];
 }
 

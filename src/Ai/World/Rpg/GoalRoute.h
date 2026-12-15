@@ -221,8 +221,12 @@ inline Listing ListingOf(Snapshot const& bot, RouteContext const& context, Goals
     listing.pricing.party = EliteQuest::FightStrength(self);
     // Questing-4 QU36: the quests the planner set aside give no need either, for the route alone (the takes and the
     // class quests read givenUpQuests)
+    std::vector<std::uint32_t> notDone;
     std::set_union(situation.givenUpQuests.begin(), situation.givenUpQuests.end(), situation.setAsideQuests.begin(),
-                   situation.setAsideQuests.end(), std::back_inserter(listing.notWorked));
+                   situation.setAsideQuests.end(), std::back_inserter(notDone));
+    // Planner PT5: the quests whose ender was away, held out until its respawn (QuestAway::Held)
+    std::set_union(notDone.begin(), notDone.end(), situation.awayQuests.begin(), situation.awayQuests.end(),
+                   std::back_inserter(listing.notWorked));
     for (QuestSlot const& slot : bot.quests)
         if (slot.quest)
             listing.inLog.push_back(slot.quest);

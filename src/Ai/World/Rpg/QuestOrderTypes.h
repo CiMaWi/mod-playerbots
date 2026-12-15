@@ -90,7 +90,8 @@ enum class QuestOrderEnd : std::uint8_t
     NoEnder = 5,   // WQ19b: at the place the look time passed with an expected hand-in not handed in (its failure row)
     Bags = 6,      // WQ18b: as no_ender, but every such hand-in is one the bags refuse: no failure row, the quest stays
     Danger = 7,    // questing-2 QS16a: as dry, but each target the place showed since its quiet began, awareness left
-    Stall = 8      // questing-4 QU35: the stall net, no progress for STALL_MINUTES (dry there, unreached before it)
+    Stall = 8,     // questing-4 QU35: the stall net, no progress for STALL_MINUTES (dry there, unreached before it)
+    EnderAway = 9  // planner PT5: as no_ender, no living ender at its spawn (respawn pending): no row, held
 };
 
 // Questing-2 QS16a: awareness's judgement of a candidate target the bot would fight (Awareness::JudgeTarget, the
@@ -137,6 +138,8 @@ constexpr char const* QuestOrderEndName(QuestOrderEnd end)
             return "danger";
         case QuestOrderEnd::Stall:
             return "stall_net";
+        case QuestOrderEnd::EnderAway:
+            return "ender_away";
         default:
             return "done";
     }
