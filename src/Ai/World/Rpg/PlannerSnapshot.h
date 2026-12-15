@@ -237,6 +237,8 @@ struct Snapshot
     // The places the record of failed attempts refuses as the bot plans (Gather::RefusedPlaces): no stop of a gather
     // circuit is within them (Gather::DropRefused, professions WPC9)
     std::vector<WorldTravel::SightPoint> gatherRefused;
+    // A gather status here ended for danger within the planner's block time: no circuit (Gather::DangerStall, WPC27c)
+    bool gatherStalled{false};
 
     // The route search's own view of the bot as a trip asks it (planning WN1a, PlannerRouteCost.h): filled on the map
     // thread with the rest, transports on and the test constraints applied; its points and taxi mask are its own copy

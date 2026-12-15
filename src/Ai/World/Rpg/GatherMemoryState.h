@@ -92,28 +92,29 @@ struct Memory
                 return static_cast<std::uint32_t>(nowMs - entry.atMs) < entry.respawnMs;
         return false;
     }
-
-    // The spawn stays away from nowMs for forMs at least: a note of it that ends later is kept
-    void Hold(std::uint32_t spawn, std::uint32_t nowMs, std::uint32_t forMs)
-    {
-        for (Entry const& entry : ring)
-            if (spawn && entry.spawn == spawn && static_cast<std::uint32_t>(nowMs - entry.atMs) < entry.respawnMs &&
-                entry.respawnMs - static_cast<std::uint32_t>(nowMs - entry.atMs) >= forMs)
-                return;
-        Note(spawn, nowMs, forMs);
-    }
 };
 
-// A circuit given up for danger (professions WPC27c): every stop of it stays out of the bot's circuits for the
-// planner's block time, as the goal's stall keeps the goal out. That stall knows the goal by its first stop only
-// (GoalApply::GoalKey), so the next plan built the same circuit from another of its stops at once. The circuit's
-// stops fit the ring (CIRCUIT_STOPS below SIZE); its oldest notes give way
-template <class Stops>
-void HoldCircuit(Memory& memory, Stops const& stops, std::uint32_t nowMs, std::uint32_t blockMs)
+// A gather status given up for danger (professions WPC27c: a refused way, a way blocked at its third stop, the
+// leaving after a rise): no circuit of the zone it was in is planned for the planner's block time, whatever the bot
+// sees there. One entry, the latest such end's, that nothing else writes. The goal's stall knows a circuit by its
+// first stop only (GoalApply::GoalKey), so the next plan built it again from another stop; a hold of the refused
+// stops in the ring above was evicted by the next refused circuit's, in a field of more stops than the ring holds
+struct DangerStall
 {
-    for (auto const stop : stops)
-        memory.Hold(static_cast<std::uint32_t>(stop), nowMs, blockMs);
-}
+    std::uint32_t zone{0};
+    std::uint32_t atMs{0};
+
+    void Note(std::uint32_t zoneId, std::uint32_t nowMs)
+    {
+        zone = zoneId;
+        atMs = nowMs;
+    }
+
+    [[nodiscard]] bool Holds(std::uint32_t zoneId, std::uint32_t nowMs, std::uint32_t blockMs) const
+    {
+        return zone && zone == zoneId && static_cast<std::uint32_t>(nowMs - atMs) < blockMs;
+    }
+};
 }  // namespace Gather
 
 #endif

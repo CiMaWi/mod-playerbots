@@ -2324,52 +2324,105 @@ void PoolSearchChecks()
     Check(v.optionOff == 0, "the option's takes are the circuit's takes times its laps");
 }
 
-// WPC27c: a circuit given up for danger is not planned again from another of its stops within the block time. Thirty
-// herb points in a row, a bot at one end: the first circuit takes the nearest 24
-std::vector<std::uint32_t> CircuitAfterDanger(std::vector<Node> const& nodes, Gather::Memory const& memory,
-                                              std::uint32_t nowMs)
+// WPC27c: circuits given up for danger one after another, in a field larger than any bounded list of stops (60 herb
+// points in a row, the bot at one end). Every 7 s for 15 minutes the bot plans in its zone, takes elsewhere (a respawn
+// note each plan) and every circuit it gets is refused for danger
+enum class DangerRule : std::uint8_t
 {
+    ZoneStall,  // the rule: the zone plans no circuit for the block time (Gather::DangerStall)
+    RingHold    // control: every stop of the refused circuit held in the respawn ring (WPC27c's first repair)
+};
+
+struct RefusalTrace
+{
+    std::size_t refusals{0};
+    std::size_t repeats{0};  // plans within the block time that hold a stop of a circuit refused in it
+    bool back{false};        // a plan after the block time holds the first refused circuit's stops again
+    bool sightHeld{true};    // within it, every point seen up: still no stop of the last refused circuit
+    bool otherZone{true};    // within it, a plan in another zone gets its circuit
+};
+
+// The plan's order (GatherLive.cpp FillGatherSight, FillGatherCircuit): a stalled zone plans no circuit, before sight
+std::vector<std::uint32_t> PlanInZone(std::vector<Node> const& nodes, Gather::Memory const& memory,
+                                      Gather::DangerStall const& stall, std::uint32_t zone,
+                                      std::vector<std::uint32_t> const& up, std::uint32_t nowMs, std::uint32_t blockMs)
+{
+    if (stall.Holds(zone, nowMs, blockMs))
+        return {};
     std::vector<std::uint32_t> down;
     for (Gather::Memory::Entry const& entry : memory.ring)
         if (memory.Away(entry.spawn, nowMs))
             down.push_back(entry.spawn);
     std::sort(down.begin(), down.end());
     std::vector<Node> seen = nodes;
-    Gather::ApplySight(seen, {}, down);
+    Gather::ApplySight(seen, up, down);
     return Gather::BuildCircuit({0.0f, 0.0f, 0.0f}, seen, BotWith(100, 0, 0)).stops;
+}
+
+RefusalTrace RefusalLoop(DangerRule rule)
+{
+    std::uint32_t constexpr START = 1000000;
+    std::uint32_t constexpr BLOCK = 600000;
+    std::uint32_t constexpr STEP = 7000;
+    std::uint32_t constexpr END = START + BLOCK + 300000;
+    std::vector<Node> nodes;
+    std::vector<std::uint32_t> all;
+    for (std::uint32_t i = 0; i < 60; ++i)
+    {
+        nodes.push_back(NodeAt(400 + i, HERBALISM, 1, 30.0f + 30.0f * static_cast<float>(i), 0.0f, 600, 1.0f, 400));
+        all.push_back(400 + i);
+    }
+    auto const shares = [](std::vector<std::uint32_t> const& plan, std::vector<std::uint32_t> const& stops)
+    {
+        return std::any_of(plan.begin(), plan.end(), [&stops](std::uint32_t stop)
+                           { return std::find(stops.begin(), stops.end(), stop) != stops.end(); });
+    };
+    std::uint32_t constexpr ZONE = 17;
+    RefusalTrace trace;
+    Gather::Memory memory;
+    Gather::DangerStall stall;
+    std::vector<std::pair<std::uint32_t, std::vector<std::uint32_t>>> refused;
+    for (std::uint32_t now = START; now < END; now += STEP)
+    {
+        std::vector<std::uint32_t> const plan = PlanInZone(nodes, memory, stall, ZONE, {}, now, BLOCK);
+        for (auto const& [atMs, stops] : refused)
+            if (now - atMs < BLOCK && shares(plan, stops))
+                ++trace.repeats;
+        if (!refused.empty() && now - refused.front().first >= BLOCK && shares(plan, refused.front().second))
+            trace.back = true;
+        if (!refused.empty() && now - refused.back().first < BLOCK)
+        {
+            trace.sightHeld = trace.sightHeld &&
+                              !shares(PlanInZone(nodes, memory, stall, ZONE, all, now, BLOCK), refused.back().second);
+            trace.otherZone = trace.otherZone && !PlanInZone(nodes, memory, stall, ZONE + 1, {}, now, BLOCK).empty();
+        }
+        memory.Note(90000 + now / STEP, now, BLOCK);  // a take elsewhere: a respawn note
+        if (plan.empty())
+            continue;
+        refused.emplace_back(now, plan);
+        ++trace.refusals;
+        if (rule == DangerRule::ZoneStall)
+            stall.Note(ZONE, now);
+        else
+            for (std::uint32_t const stop : plan)
+                memory.Note(stop, now, BLOCK);
+    }
+    return trace;
 }
 
 void DangerCases()
 {
-    std::vector<Node> nodes;
-    for (std::uint32_t i = 0; i < 30; ++i)
-        nodes.push_back(NodeAt(400 + i, HERBALISM, 1, 30.0f + 30.0f * static_cast<float>(i), 0.0f, 600, 1.0f, 400));
-    std::vector<std::uint32_t> const refused =
-        Gather::BuildCircuit({0.0f, 0.0f, 0.0f}, nodes, BotWith(100, 0, 0)).stops;
-    Check(refused.size() > 1, "the danger case's circuit has several stops");
-    std::uint32_t constexpr NOW = 1000000;
-    std::uint32_t constexpr BLOCK = 600000;
-    auto const shared = [&refused](std::vector<std::uint32_t> const& stops)
-    {
-        return std::count_if(stops.begin(), stops.end(), [&refused](std::uint32_t stop)
-                             { return std::find(refused.begin(), refused.end(), stop) != refused.end(); });
-    };
-    Gather::Memory memory;
-    Gather::HoldCircuit(memory, refused, NOW, BLOCK);
-    Check(shared(CircuitAfterDanger(nodes, memory, NOW + 7000)) == 0 &&
-              shared(CircuitAfterDanger(nodes, memory, NOW + BLOCK - 1)) == 0,
-          "a circuit given up for danger: none of its stops in a circuit within the block time");
-    Check(shared(CircuitAfterDanger(nodes, memory, NOW + BLOCK)) > 0, "after the block time its stops come back");
-    // Control: the goal's stall alone keeps out the first stop only; the next plan takes the others again
-    Gather::Memory firstOnly;
-    Gather::HoldCircuit(firstOnly, std::vector<std::uint32_t>{refused.front()}, NOW, BLOCK);
-    Check(shared(CircuitAfterDanger(nodes, firstOnly, NOW + 7000)) > 0,
-          "control: the first stop kept out alone, the circuit is planned again from another of its stops");
-    // A stop taken with a longer respawn keeps its note
-    Gather::Memory taken;
-    taken.Note(refused.front(), NOW, 3 * BLOCK);
-    Gather::HoldCircuit(taken, refused, NOW, BLOCK);
-    Check(taken.Away(refused.front(), NOW + 2 * BLOCK), "a hold keeps a note that ends later");
+    RefusalTrace const stall = RefusalLoop(DangerRule::ZoneStall);
+    Check(stall.refusals > 1, "the refusal loop is planned more than once over 15 minutes");
+    Check(stall.repeats == 0,
+          "circuits refused one after another in a field of 60: no plan within the block time holds a stop of one");
+    Check(stall.back, "after the block time the refused circuit's stops come back");
+    Check(stall.sightHeld, "within the block time a refused circuit stays out with all its points seen up");
+    Check(stall.otherZone, "within the block time another zone's circuit is planned");
+    RefusalTrace const ring = RefusalLoop(DangerRule::RingHold);
+    Check(ring.repeats > 0,
+          "control: held in the respawn ring of 32, a refused circuit's stops come back within the "
+          "block time after the next refusal");
 }
 
 int main(int argc, char** argv)
