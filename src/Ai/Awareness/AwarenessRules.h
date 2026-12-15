@@ -2266,6 +2266,9 @@ struct FightInput
     float x = 0.0f;  // AS28: the bot's place, from which a caster's reach is measured
     float y = 0.0f;
     std::uint64_t target = 0;  // AT5a: the bot's target (its victim, else its selection), 0 none
+    // AT5a: the finishing wait this fight has had (KeptWait): the unit it began on (0: none) and the time since then
+    std::uint64_t waitTarget = 0;
+    std::uint32_t waitedMs = 0;
 };
 
 static_assert(FIGHT_UNITS_MAX <= 32, "FightAnswer::still holds one bit per chaser");
@@ -2815,6 +2818,9 @@ inline double SideLeaveEnd(FightAnswer const& judged, FlightForecast const& fore
 constexpr double LEAVE_MARGIN = 0.05;
 // AT5a: the bot's target is about to die at or below this health in % (about one more of the bot's blows)
 constexpr float FINISH_PCT = 10.0f;
+// AT5a: a finishing wait lasts at most this long (one swing of the slowest weapon, 3.8 s, and some); a target that
+// runs for help or stays out of reach holds a due leave no longer
+constexpr std::uint32_t FINISH_WAIT_MS = 5000;
 static_assert(LEAVE_MARGIN < RESERVE, "a left fight would be taken again at once");
 
 // The leave (AS11b, AT5a): judged, staying forecast to end at or below the margin, and the flight forecast to live
@@ -2836,15 +2842,40 @@ inline bool LeaveRefused(FightAnswer const& judged)
            !judged.finishing && judged.stayEnd <= LEAVE_MARGIN;
 }
 
-// AT5a (§3.4): the bot's target is one of the fight's units and about to die; a leave waits for its kill, where the
-// edge `fewer` judges the fight again with one chaser fewer
-inline bool Finishing(FightInput const& fight)
+// The fight's unit of this guid, null for none and for guid 0
+inline FightUnit const* UnitOf(FightInput const& fight, std::uint64_t guid)
 {
     std::size_t const count = std::min<std::size_t>(fight.count, FIGHT_UNITS_MAX);
-    for (std::size_t i = 0; fight.target && i < count; ++i)
-        if (fight.units[i].guid == fight.target)
-            return fight.units[i].healthPct <= FINISH_PCT;
-    return false;
+    for (std::size_t i = 0; guid && i < count; ++i)
+        if (fight.units[i].guid == guid)
+            return &fight.units[i];
+    return nullptr;
+}
+
+// AT5a (§3.4): the bot's target is one of the fight's units and about to die; a leave waits for its kill, where the
+// edge `fewer` judges the fight again with one chaser fewer. No wait outlives FINISH_WAIT_MS: while the unit it began
+// on is in the fight, its clock runs on whatever the target or its health does; once that unit is gone, the next wait
+// has its own
+inline bool Finishing(FightInput const& fight)
+{
+    FightUnit const* target = UnitOf(fight, fight.target);
+    if (!target || target->healthPct > FINISH_PCT)
+        return false;
+    return fight.waitedMs < FINISH_WAIT_MS || !UnitOf(fight, fight.waitTarget);
+}
+
+// The finishing wait kept after a judgement: the unit it began on and when
+struct FinishWait
+{
+    std::uint64_t target = 0;
+    std::uint32_t sinceMs = 0;
+};
+
+inline FinishWait KeptWait(FinishWait wait, FightInput const& fight, bool finishing, std::uint32_t nowMs)
+{
+    if (!UnitOf(fight, wait.target))
+        wait = finishing ? FinishWait{fight.target, nowMs} : FinishWait{};
+    return wait;
 }
 
 // AT5a: the bits of the answer's chasers (guids ascending) that could not act

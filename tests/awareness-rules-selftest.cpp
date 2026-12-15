@@ -14430,9 +14430,13 @@ bool LeaveReference(FightInput const& fight, FightAnswer const& answer)
            std::max(0.0, leaveEnd) > std::max(0.0, answer.stayEnd);
 }
 
-// The bot's target is one of the fight's units at or below FINISH_PCT
+// The bot's target is one of the fight's units at or below FINISH_PCT, and no wait on a unit still in the fight has
+// run for FINISH_WAIT_MS
 bool FinishingReference(FightInput const& fight)
 {
+    for (std::uint8_t i = 0; fight.waitTarget != 0 && i < fight.count; ++i)
+        if (fight.units[i].guid == fight.waitTarget && fight.waitedMs >= FINISH_WAIT_MS)
+            return false;
     for (std::uint8_t i = 0; i < fight.count; ++i)
         if (fight.target != 0 && fight.units[i].guid == fight.target)
             return fight.units[i].healthPct <= FINISH_PCT;
@@ -14451,6 +14455,10 @@ FightInput At5Fight(Generator& generator, std::uint64_t& guid)
     fight.target = pick == 0 ? 0 : pick == 1 ? guid++ : fight.units[t].guid;
     if (generator.Next() % 2)
         fight.units[t].healthPct = generator.Range(1.0f, 2.0f * FINISH_PCT);
+    // A wait kept from an earlier judgement: none, on a unit still in the fight, or on one gone
+    std::uint32_t const kept = generator.Next() % 4;
+    fight.waitTarget = kept < 2 ? 0 : kept == 2 ? fight.units[generator.Next() % fight.count].guid : guid++;
+    fight.waitedMs = generator.Next() % (2 * FINISH_WAIT_MS);
     return fight;
 }
 
@@ -14496,6 +14504,21 @@ void TestAt5aNamed()
     FightAnswer const after = JudgeFight(killed);
     Check(!after.finishing && (after.verdict == FightVerdict::Leave) == LeaveReference(killed, after),
           "AT5a named: at the kill the wait ends: the fight with one chaser fewer is left or stayed by the rule");
+    // The bound: the wait kept from the first judgement holds to FINISH_WAIT_MS, then the due leave is taken though
+    // the target lives, also after it healed and fell again or on another unit about to die
+    FinishWait const kept = KeptWait(FinishWait{}, fight, waits.finishing, 1000);
+    FightInput late = fight;
+    late.waitTarget = kept.target;
+    late.waitedMs = FINISH_WAIT_MS - 1;
+    bool const holds = JudgeFight(late).finishing;
+    late.waitedMs = FINISH_WAIT_MS;
+    FightInput switched = late;
+    switched.units[1].healthPct = 5.0f;
+    switched.target = 2;
+    Check(kept.target == 1 && kept.sinceMs == 1000 && holds && JudgeFight(late).verdict == FightVerdict::Leave &&
+              !JudgeFight(late).finishing && !JudgeFight(switched).finishing &&
+              KeptWait(kept, healthy, false, 9000).sinceMs == 1000 && !KeptWait(kept, killed, false, 9000).target,
+          "AT5a named: a wait ends after FINISH_WAIT_MS with the target alive; its clock stays while its unit fights");
     FightInput held = fight;
     held.units[1].acting = Acting::Held;
     Check(JudgeFight(held).still == 2u && JudgeFight(fight).still == 0u,
@@ -14542,6 +14565,8 @@ void TestAt5aLeave()
         std::size_t const t = generator.Next() % fight.count;
         fight.units[t].healthPct = generator.Range(1.0f, FINISH_PCT);
         fight.target = fight.units[t].guid;
+        if (generator.Next() % 2)
+            fight.waitTarget = 0;
         FightAnswer const answer = JudgeFight(fight);
         if (!answer.finishing)
             continue;
@@ -14570,6 +14595,52 @@ void TestAt5aLeave()
         "finish-wait: a leave waits only while the bot's target is one of the units at or below FINISH_PCT; judged "
         "again at that kill (one chaser fewer, no target about to die) it is taken or dropped",
         waits, bad, seed);
+
+    // A fight judged over and over, the bot's target and the units' health changing at will, a unit now and then gone:
+    // no wait is older than the bound, and a fight that loses no unit waits within one window of its first wait
+    bad = 0;
+    int sequences = 0;
+    int bounded = 0;
+    for (int attempt = 0; sequences < INVARIANT_CASES && attempt < 100 * INVARIANT_CASES; ++attempt)
+    {
+        // A fight that waits at its first judgement
+        FightInput fight = At5Fight(generator, guid);
+        std::size_t const first = generator.Next() % fight.count;
+        fight.units[first].healthPct = generator.Range(1.0f, FINISH_PCT);
+        fight.target = fight.units[first].guid;
+        fight.waitTarget = 0;
+        if (!JudgeFight(fight).finishing)
+            continue;
+        ++sequences;
+        std::uint32_t nowMs = generator.Next();
+        std::uint32_t const firstMs = nowMs;
+        FinishWait wait = KeptWait(FinishWait{}, fight, true, nowMs);
+        bool lostOne = false;
+        for (int step = 0; step < 30; ++step)
+        {
+            nowMs += generator.Next() % 1500;
+            if (fight.count > 1 && generator.Next() % 20 == 0)
+            {
+                --fight.count;
+                lostOne = true;
+            }
+            std::size_t const t = generator.Next() % fight.count;
+            fight.target = fight.units[t].guid;
+            fight.units[t].healthPct = generator.Range(1.0f, 1.5f * FINISH_PCT);
+            fight.waitTarget = wait.target;
+            fight.waitedMs = nowMs - wait.sinceMs;
+            FightAnswer const answer = JudgeFight(fight);
+            wait = KeptWait(wait, fight, answer.finishing, nowMs);
+            if (!answer.finishing)
+                continue;
+            bad += !wait.target || nowMs - wait.sinceMs >= FINISH_WAIT_MS;
+            bad += !lostOne && nowMs - firstMs >= FINISH_WAIT_MS;
+        }
+        bounded += !lostOne && nowMs - firstMs >= FINISH_WAIT_MS;
+    }
+    std::printf("AT5a wait-bound: %d fights judged past the bound with no unit lost, of %d\n", bounded, sequences);
+    ReportAt5("wait-bound: no finishing wait outlives FINISH_WAIT_MS, whatever the target and its health do",
+              bounded > INVARIANT_CASES / 50 ? sequences : 0, bad, seed);
 
     bad = 0;
     for (int i = 0; i < INVARIANT_CASES; ++i)

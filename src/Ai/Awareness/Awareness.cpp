@@ -2616,6 +2616,8 @@ AwarenessRules::FightInput FightInputOf(Player* bot, Store& store, AwarenessRule
     add(combat.GetPvPCombatRefs());
     Unit const* victim = bot->GetVictim();
     fight.target = victim ? victim->GetGUID().GetRawValue() : bot->GetTarget().GetRawValue();
+    fight.waitTarget = store.finishWait.target;
+    fight.waitedMs = getMSTime() - store.finishWait.sinceMs;
     return fight;
 }
 
@@ -2652,6 +2654,7 @@ void JudgeOpenFight(Player* bot, Store& store, AwarenessRules::FightWhy why)
         EventLog::Emit(bot, EventLog::EventType::Retreat, "refused", answer.chaserCount,
                        AwarenessRules::RetreatRefusedAmount(answer.leaveEnd, answer.stayEnd, answer.theirs, worth));
     store.fightAnswer = answer;
+    store.finishWait = AwarenessRules::KeptWait(store.finishWait, input, answer.finishing, getMSTime());
     store.fightJudgedPct = input.healthPct;
     if (changed)
     {
@@ -2742,6 +2745,7 @@ void OnFightOpen(PlayerbotAI* botAI)
     store.fightBeside = (group && group->GetMembersCount() > 1) || counts.group > 0 || counts.allies > 0;
     // AW57: the fight judgement at the open, from stay; AW17: a fight that opens during a flight is that flight's
     store.fightAnswer = AwarenessRules::FightAnswer{};
+    store.finishWait = AwarenessRules::FinishWait{};
     store.fightRefs = CombatRefs(bot);
     store.fled = store.fleeing;
     // TT25: a fight the bot did not choose has no decision row; the watch gets the fact the scene's word carries,

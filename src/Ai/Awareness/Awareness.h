@@ -208,6 +208,7 @@ struct Store
     // AW57 (§3.10 part 1): the fight judgement's last answer (stay at the open, before the first), the bot's health it
     // was judged at, and the combat references counted at the last tick (a join past the kept enemies raises it)
     AwarenessRules::FightAnswer fightAnswer;
+    AwarenessRules::FinishWait finishWait;  // AT5a: the fight's finishing wait, the bound's clock
     float fightJudgedPct = 100.0f;
     std::uint32_t fightRefs = 0;
     // AW17 (§3.10 parts 4, 5): the flight under way (its take to its end; the step runs while it holds, on the bot's
