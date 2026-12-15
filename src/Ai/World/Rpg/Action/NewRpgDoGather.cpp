@@ -605,10 +605,11 @@ void NewRpgDoGatherAction::ResolveStop(NewRpgInfo::DoGather& data, bool taken, b
     if (spawn)
         botAI->rpgInfo.gatherMemory.Note(spawn->spawnId, getMSTime(), spawn->respawnSecs * IN_MILLISECONDS);
     // A pool of one live node holds none until the taken node's respawn draws the next point (PoolMgr::UpdatePool at
-    // the respawn): its other points on the circuit are noted for that long too (professions WPC27b), so no lap walks
-    // to them. Only the circuit's: the memory holds about a lap's stops
-    if (taken && spawn && spawn->pool && spawn->poolLive == 1)
-        if (std::vector<ObjectGuid::LowType> const* members = sGatherNodeMgr.PoolMembers(spawn->pool))
+    // the respawn, through the mother pool when there is one): its other points on the circuit are noted for that long
+    // too (professions WPC27b), so no lap walks to them. The outermost pool of one node: a mother of one node over
+    // five spots, all five spots' points. Only the circuit's: the memory holds about a lap's stops
+    if (uint32 const pool = taken && spawn ? Gather::OneNodePool(spawn->pools) : 0)
+        if (std::vector<ObjectGuid::LowType> const* members = sGatherNodeMgr.PoolMembers(pool))
             for (ObjectGuid::LowType const member : *members)
                 if (member != spawn->spawnId &&
                     std::find(data.circuit.begin(), data.circuit.end(), member) != data.circuit.end())

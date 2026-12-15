@@ -38,7 +38,6 @@
 namespace Gather
 {
 // Tuning values [E]
-constexpr std::size_t POOL_DEPTH = 4;      // mother pools followed up from a node's own pool
 constexpr float PERCENT = 100.0f;          // a pool member's chance is in percent
 constexpr float CIRCUIT_YARDS = 1200.0f;   // a circuit's spawns lie this near its anchor (most respawn in 15 min)
 constexpr std::size_t CIRCUIT_STOPS = 24;  // stops of a circuit at most, nearest first
@@ -98,11 +97,13 @@ struct Yield
 };
 
 // Negative controls of the selftest; None in the server. PointsIndependent: every point of a pool counts its share
-// as if it were a node of its own (the rule before WPC27b)
+// as if it were a node of its own (the rule before WPC27b); OwnPoolOnly: only the spawn's own pool shares out its
+// live nodes, not the mother pools above it (WPC27b's first rule)
 enum class Fault : std::uint8_t
 {
     None,
-    PointsIndependent
+    PointsIndependent,
+    OwnPoolOnly
 };
 
 struct SkillValue
@@ -158,9 +159,8 @@ struct Node
     std::uint32_t required{0};
     Planner::QuestPlan::Point at;
     std::uint32_t respawnSecs{0};
-    float share{1.0f};          // PoolShare: how often the spawn point holds a node; a creature's: 1 unless seen dead
-    std::uint32_t pool{0};      // its own pool, 0: none; the points of one pool are alternatives (WPC27b)
-    std::uint32_t poolLive{0};  // the nodes that pool holds at once (its MaxLimit)
+    float share{1.0f};  // PoolShare: how often the spawn point holds a node; a creature's: 1 unless seen dead
+    PoolLinks pools{};  // its pool chain, own pool first; the points of one pool are alternatives (WPC27b)
     Materials::PlaceRisk risk;
     std::vector<Yield> yields;  // a node's per gathering, a creature's loot per kill
     StopKind kind{StopKind::Object};
@@ -699,43 +699,51 @@ struct Candidate
     double factor;       // its way's observed factor
 };
 
-// The points of one pool are alternatives (professions WPC27b): a lap finds at most the nodes the pool holds at once
-// (its MaxLimit), so the pool's live nodes are given out over its points in reach, a point seen holding one first,
-// then nearest first (candidates come nearest first), each point at most its share; a point left no take is no stop,
-// the others' worth and minutes scale with their take. The bot never reads which point is up: unseen points keep
-// their pool share while the pool has live nodes left. O(n log n)
-inline void ShareOutPools(std::vector<Candidate>& candidates, std::vector<Node> const& nodes)
+// The points of one pool are alternatives (professions WPC27b): a lap finds at most the nodes the pool holds at once,
+// so the pool's live nodes are given out over its points in reach, a point seen holding one first, then nearest first
+// (candidates come nearest first), each point at most its take so far; a point left no take is no stop, the others'
+// worth and minutes scale with their take. Level by level up the pool chains, the spawn's own pool first, then the
+// mother pools (a mother of one node over five spots of one node each: one node over the five, not one per spot). The
+// bot never reads which point is up: unseen points keep their pool share while the pool has live nodes left. O(n log
+// n) a level
+inline void ShareOutPools(std::vector<Candidate>& candidates, std::vector<Node> const& nodes, Fault fault)
 {
-    std::vector<std::size_t> pooled;
-    for (std::size_t i = 0; i < candidates.size(); ++i)
-        if (nodes[candidates[i].at].pool)
-            pooled.push_back(i);
-    if (pooled.empty())
-        return;
-    std::stable_sort(pooled.begin(), pooled.end(),
-                     [&](std::size_t a, std::size_t b)
-                     {
-                         std::uint32_t const poolA = nodes[candidates[a].at].pool;
-                         std::uint32_t const poolB = nodes[candidates[b].at].pool;
-                         return poolA != poolB ? poolA < poolB : candidates[a].take > candidates[b].take;
-                     });
-    std::uint32_t pool = 0;
-    double live = 0.0;
-    for (std::size_t const i : pooled)
+    std::size_t const levels = fault == Fault::OwnPoolOnly ? 1 : POOL_DEPTH;
+    for (std::size_t level = 0; level < levels; ++level)
     {
-        Node const& node = nodes[candidates[i].at];
-        if (node.pool != pool)
+        std::vector<std::size_t> pooled;
+        for (std::size_t i = 0; i < candidates.size(); ++i)
+            if (nodes[candidates[i].at].pools[level].id)
+                pooled.push_back(i);
+        if (pooled.empty())
+            break;  // a chain ends at its first id 0: no candidate has a level above
+        auto const poolOf = [&](std::size_t i) { return nodes[candidates[i].at].pools[level]; };
+        std::stable_sort(pooled.begin(), pooled.end(),
+                         [&](std::size_t a, std::size_t b)
+                         {
+                             std::uint32_t const poolA = poolOf(a).id;
+                             std::uint32_t const poolB = poolOf(b).id;
+                             return poolA != poolB ? poolA < poolB : candidates[a].take > candidates[b].take;
+                         });
+        for (std::size_t first = 0; first < pooled.size();)
         {
-            pool = node.pool;
-            live = static_cast<double>(node.poolLive);
+            std::uint32_t const pool = poolOf(pooled[first]).id;
+            std::size_t end = first;
+            std::uint32_t most = 0;  // the pool's live nodes: its points agree but for children of unequal limits
+            for (; end < pooled.size() && poolOf(pooled[end]).id == pool; ++end)
+                most = std::max(most, poolOf(pooled[end]).live);
+            double live = static_cast<double>(most);
+            for (; first < end; ++first)
+            {
+                Candidate& candidate = candidates[pooled[first]];
+                double const take = std::min(candidate.take, live);
+                live -= take;
+                double const part = candidate.take > 0.0 ? take / candidate.take : 0.0;
+                candidate.expected *= part;
+                candidate.stopMinutes *= part;
+                candidate.take = take;
+            }
         }
-        Candidate& candidate = candidates[i];
-        double const take = std::min(candidate.take, live);
-        live -= take;
-        double const part = candidate.take > 0.0 ? take / candidate.take : 0.0;
-        candidate.expected *= part;
-        candidate.stopMinutes *= part;
-        candidate.take = take;
     }
     std::erase_if(candidates, [](Candidate const& candidate) { return !(candidate.expected > 0.0); });
 }
@@ -761,7 +769,7 @@ inline Circuit Loop(Planner::QuestPlan::Point const& anchor, std::vector<Node> c
     { return a.yards != b.yards ? a.yards < b.yards : Key(nodes[a.at]) < Key(nodes[b.at]); };
     std::sort(candidates.begin(), candidates.end(), nearer);
     if (bot.fault != Fault::PointsIndependent)
-        ShareOutPools(candidates, nodes);
+        ShareOutPools(candidates, nodes, bot.fault);
     if (candidates.size() > CIRCUIT_STOPS)
         candidates.resize(CIRCUIT_STOPS);
 

@@ -2116,13 +2116,19 @@ void NightTable(std::string const& repo, bool everyPair)
     }
 }
 
-// WPC27b: the points of one pool are alternatives. The takes a circuit expects at a pool's points (pool 0: at all
-// its stops)
+// WPC27b: the points of one pool are alternatives. The takes a circuit expects at a pool's points, the pool at any
+// level of their chains (pool 0: at all its stops)
+bool InPool(Node const& node, std::uint32_t pool)
+{
+    return std::any_of(node.pools.begin(), node.pools.end(),
+                       [pool](Gather::PoolLink const& link) { return link.id && link.id == pool; });
+}
+
 double TakesOf(Circuit const& circuit, std::vector<Node> const& nodes, std::uint32_t pool)
 {
     double takes = 0.0;
     for (std::size_t i = 0; i < circuit.stops.size() && i < circuit.takes.size(); ++i)
-        if (Node const* node = FindNode(nodes, circuit.stops[i]); node && (!pool || node->pool == pool))
+        if (Node const* node = FindNode(nodes, circuit.stops[i]); node && (!pool || InPool(*node, pool)))
             takes += circuit.takes[i];
     return takes;
 }
@@ -2136,17 +2142,33 @@ std::vector<Node> PoolOfFive(std::uint32_t pool)
     for (std::uint32_t i = 0; i < 5; ++i)
     {
         Node node = NodeAt(200 + i, HERBALISM, 1, 20.0f + 8.0f * static_cast<float>(i), 10.0f, 600, 0.2f, 400);
-        node.pool = pool;
-        node.poolLive = 1;
+        node.pools[0] = {pool, 1};
         nodes.push_back(node);
     }
+    return nodes;
+}
+
+// A mother pool of one node over five spots, each spot a child pool of one node over two same-spot points (the world
+// DB's ore and herb groups: pool_pool over pools of one): a tenth each
+std::vector<Node> MotherOfFive(std::uint32_t mother)
+{
+    std::vector<Node> nodes;
+    for (std::uint32_t spot = 0; spot < 5; ++spot)
+        for (std::uint32_t i = 0; i < 2; ++i)
+        {
+            Node node =
+                NodeAt(300 + spot * 2 + i, MINING, 1, 20.0f + 40.0f * static_cast<float>(spot), 10.0f, 600, 0.1f, 400);
+            node.pools[0] = {mother + 1 + spot, 1};
+            node.pools[1] = {mother, 1};
+            nodes.push_back(node);
+        }
     return nodes;
 }
 
 void PoolCases()
 {
     Point const anchor{0.0f, 0.0f, 0.0f};
-    Gatherer const bot = BotWith(100, 0, 0);
+    Gatherer const bot = BotWith(100, 100, 0);
     std::vector<Node> const nodes = PoolOfFive(7);
     Circuit const blind = Gather::BuildCircuit(anchor, nodes, bot);
     Check(Close(TakesOf(blind, nodes, 7), 1.0), "five points of a pool of one node count as one expected node");
@@ -2162,18 +2184,47 @@ void PoolCases()
     control.fault = Gather::Fault::PointsIndependent;
     Check(TakesOf(Gather::BuildCircuit(anchor, seen, control), seen, 7) > 1.0 + 1e-3,
           "control: points counted on their own expect more than the pool's one node");
+
+    // Two levels: five spots of a mother pool of one node count as one expected node, blind and with one point seen up
+    std::vector<Node> const spots = MotherOfFive(70);
+    Check(Close(TakesOf(Gather::BuildCircuit(anchor, spots, bot), spots, 70), 1.0),
+          "five spots of a mother pool of one node count as one expected node");
+    std::vector<Node> spotSeen = spots;
+    Gather::ApplySight(spotSeen, {Gather::Key(spots[5])}, {});
+    Circuit const spotSighted = Gather::BuildCircuit(anchor, spotSeen, bot);
+    Check(Close(TakesOf(spotSighted, spotSeen, 70), 1.0) &&
+              spotSighted.stops == std::vector<std::uint32_t>{Gather::Key(spots[5])},
+          "a point of one spot seen holding the mother's node: one expected node, that point the only stop");
+    Gatherer ownOnly = bot;
+    ownOnly.fault = Gather::Fault::OwnPoolOnly;
+    Check(TakesOf(Gather::BuildCircuit(anchor, spotSeen, ownOnly), spotSeen, 70) > 1.0 + 1e-3,
+          "control: shared out at the own pool only, the other spots expect more than the mother's one node");
+
+    // The pool whose other points hold no node after a take: the outermost level of one node
+    Gather::PoolLinks chain{};
+    Check(Gather::OneNodePool(chain) == 0, "outside a pool: no pool of one node");
+    chain[0] = {11, 1};
+    Check(Gather::OneNodePool(chain) == 11, "a pool of one node: itself");
+    chain[1] = {12, 1};
+    Check(Gather::OneNodePool(chain) == 12, "a spot under a mother of one node: the mother");
+    chain[1] = {12, 3};
+    Check(Gather::OneNodePool(chain) == 11, "a spot under a mother of three nodes: the spot's own pool");
+    chain[0] = {11, 2};
+    Check(Gather::OneNodePool(chain) == 0, "a pool of two nodes: none");
 }
 
 struct PoolViolations
 {
-    int overLive = 0;   // a pool's stops expect more takes than it holds live nodes
+    int overLive = 0;   // a pool's stops (at any level) expect more takes than it holds live nodes
     int optionOff = 0;  // the option's takes differ from the circuit's
     int pooledStops = 0;
+    int motherStops = 0;  // stops under a mother pool
     int circuits = 0;
 };
 
-// Random fields with pools of 1 to 3 live nodes over 2 to 8 points beside unpooled nodes, a random part seen up or
-// empty: a lap never expects more takes at a pool than it holds live nodes
+// Random fields with pools of 1 to 3 live nodes over 2 to 8 points beside unpooled nodes, a part of them mother pools
+// over 2 to 8 spots of 1 to 3 same-spot points each (the spot a child pool of one node), a random part seen up or
+// empty: a lap never expects more takes at a pool, at any level, than it holds live nodes
 PoolViolations PoolSearch(Gather::Fault fault, std::uint32_t seed)
 {
     std::mt19937 rng(seed);
@@ -2189,25 +2240,41 @@ PoolViolations PoolSearch(Gather::Fault fault, std::uint32_t seed)
             BotWith(static_cast<std::uint32_t>(skillPick(rng)), static_cast<std::uint32_t>(skillPick(rng)), 0);
         bot.fault = fault;
         std::vector<Node> nodes = RandomField(rng, anchor);
-        std::vector<std::uint32_t> lives;
+        std::vector<std::pair<std::uint32_t, std::uint32_t>> lives;  // every pool of the field and its live nodes
         int const pools = 1 + static_cast<int>(unit(rng) * 4.0f);
+        std::uint32_t nextId = 5000;
         for (int p = 0; p < pools; ++p)
         {
+            std::uint32_t const pool = static_cast<std::uint32_t>(900 + p * 16);
             std::uint32_t const live = static_cast<std::uint32_t>(livePick(rng));
             int const points = pointsPick(rng);
+            bool const mother = unit(rng) < 0.5f;
             float const spread = 50.0f + unit(rng) * 550.0f;
             Point const center{anchor.x + (unit(rng) - 0.5f) * 1200.0f, anchor.y + (unit(rng) - 0.5f) * 1200.0f, 0.0f};
             std::uint16_t const skill = unit(rng) < 0.5f ? HERBALISM : MINING;
+            float const pointShare = std::min(1.0f, static_cast<float>(live) / static_cast<float>(points));
             for (int i = 0; i < points; ++i)
             {
-                Node node = NodeAt(static_cast<std::uint32_t>(5000 + p * 16 + i), skill, 1,
-                                   center.x + (unit(rng) - 0.5f) * spread, center.y + (unit(rng) - 0.5f) * spread, 600,
-                                   std::min(1.0f, static_cast<float>(live) / static_cast<float>(points)), 300);
-                node.pool = static_cast<std::uint32_t>(900 + p);
-                node.poolLive = live;
-                nodes.push_back(node);
+                float const x = center.x + (unit(rng) - 0.5f) * spread;
+                float const y = center.y + (unit(rng) - 0.5f) * spread;
+                int const sameSpot = mother ? livePick(rng) : 1;
+                std::uint32_t const child = pool + 1 + static_cast<std::uint32_t>(i);
+                for (int k = 0; k < sameSpot; ++k)
+                {
+                    Node node = NodeAt(nextId++, skill, 1, x, y, 600, pointShare / static_cast<float>(sameSpot), 300);
+                    if (mother)
+                    {
+                        node.pools[0] = {child, 1};
+                        node.pools[1] = {pool, live};
+                    }
+                    else
+                        node.pools[0] = {pool, live};
+                    nodes.push_back(node);
+                }
+                if (mother)
+                    lives.emplace_back(child, 1);
             }
-            lives.push_back(live);
+            lives.emplace_back(pool, live);
         }
         std::vector<std::uint32_t> up;
         std::vector<std::uint32_t> down;
@@ -2226,11 +2293,15 @@ PoolViolations PoolSearch(Gather::Fault fault, std::uint32_t seed)
         if (circuit.stops.empty())
             continue;
         ++v.circuits;
-        for (int p = 0; p < pools; ++p)
-            if (TakesOf(circuit, nodes, static_cast<std::uint32_t>(900 + p)) > lives[p] + 1e-4)
+        for (auto const& [pool, live] : lives)
+            if (TakesOf(circuit, nodes, pool) > live + 1e-4)
                 ++v.overLive;
         for (std::uint32_t const stop : circuit.stops)
-            v.pooledStops += FindNode(nodes, stop)->pool ? 1 : 0;
+        {
+            Node const* node = FindNode(nodes, stop);
+            v.pooledStops += node->pools[0].id ? 1 : 0;
+            v.motherStops += node->pools[1].id ? 1 : 0;
+        }
         Planner::Goals::GatherNode const option = Gather::CircuitOption(circuit, nodes, bot, 0);
         if (!Close(option.takes, TakesOf(circuit, nodes, 0) * option.laps))
             ++v.optionOff;
@@ -2242,12 +2313,63 @@ void PoolSearchChecks()
 {
     PoolViolations const v = PoolSearch(Gather::Fault::None, 20261215);
     PoolViolations const control = PoolSearch(Gather::Fault::PointsIndependent, 20261215);
-    std::cout << "pools: " << v.circuits << " circuits, " << v.pooledStops << " pooled stops; over live " << v.overLive
-              << " (control " << control.overLive << "), option off " << v.optionOff << "\n";
-    Check(v.pooledStops > 0, "the pool search plans pooled stops");
-    Check(v.overLive == 0, "a lap never expects more takes at a pool than it holds live nodes");
+    PoolViolations const ownOnly = PoolSearch(Gather::Fault::OwnPoolOnly, 20261215);
+    std::cout << "pools: " << v.circuits << " circuits, " << v.pooledStops << " pooled stops (" << v.motherStops
+              << " under a mother); over live " << v.overLive << " (control " << control.overLive << ", own pool only "
+              << ownOnly.overLive << "), option off " << v.optionOff << "\n";
+    Check(v.pooledStops > 0 && v.motherStops > 0, "the pool search plans pooled stops, under mother pools too");
+    Check(v.overLive == 0, "a lap never expects more takes at a pool, at any level, than it holds live nodes");
     Check(control.overLive > 0, "control: points counted on their own expect more than their pool holds");
+    Check(ownOnly.overLive > 0, "control: shared out at the own pool only, mother pools expect more than they hold");
     Check(v.optionOff == 0, "the option's takes are the circuit's takes times its laps");
+}
+
+// WPC27c: a circuit given up for danger is not planned again from another of its stops within the block time. Thirty
+// herb points in a row, a bot at one end: the first circuit takes the nearest 24
+std::vector<std::uint32_t> CircuitAfterDanger(std::vector<Node> const& nodes, Gather::Memory const& memory,
+                                              std::uint32_t nowMs)
+{
+    std::vector<std::uint32_t> down;
+    for (Gather::Memory::Entry const& entry : memory.ring)
+        if (memory.Away(entry.spawn, nowMs))
+            down.push_back(entry.spawn);
+    std::sort(down.begin(), down.end());
+    std::vector<Node> seen = nodes;
+    Gather::ApplySight(seen, {}, down);
+    return Gather::BuildCircuit({0.0f, 0.0f, 0.0f}, seen, BotWith(100, 0, 0)).stops;
+}
+
+void DangerCases()
+{
+    std::vector<Node> nodes;
+    for (std::uint32_t i = 0; i < 30; ++i)
+        nodes.push_back(NodeAt(400 + i, HERBALISM, 1, 30.0f + 30.0f * static_cast<float>(i), 0.0f, 600, 1.0f, 400));
+    std::vector<std::uint32_t> const refused =
+        Gather::BuildCircuit({0.0f, 0.0f, 0.0f}, nodes, BotWith(100, 0, 0)).stops;
+    Check(refused.size() > 1, "the danger case's circuit has several stops");
+    std::uint32_t constexpr NOW = 1000000;
+    std::uint32_t constexpr BLOCK = 600000;
+    auto const shared = [&refused](std::vector<std::uint32_t> const& stops)
+    {
+        return std::count_if(stops.begin(), stops.end(), [&refused](std::uint32_t stop)
+                             { return std::find(refused.begin(), refused.end(), stop) != refused.end(); });
+    };
+    Gather::Memory memory;
+    Gather::HoldCircuit(memory, refused, NOW, BLOCK);
+    Check(shared(CircuitAfterDanger(nodes, memory, NOW + 7000)) == 0 &&
+              shared(CircuitAfterDanger(nodes, memory, NOW + BLOCK - 1)) == 0,
+          "a circuit given up for danger: none of its stops in a circuit within the block time");
+    Check(shared(CircuitAfterDanger(nodes, memory, NOW + BLOCK)) > 0, "after the block time its stops come back");
+    // Control: the goal's stall alone keeps out the first stop only; the next plan takes the others again
+    Gather::Memory firstOnly;
+    Gather::HoldCircuit(firstOnly, std::vector<std::uint32_t>{refused.front()}, NOW, BLOCK);
+    Check(shared(CircuitAfterDanger(nodes, firstOnly, NOW + 7000)) > 0,
+          "control: the first stop kept out alone, the circuit is planned again from another of its stops");
+    // A stop taken with a longer respawn keeps its note
+    Gather::Memory taken;
+    taken.Note(refused.front(), NOW, 3 * BLOCK);
+    Gather::HoldCircuit(taken, refused, NOW, BLOCK);
+    Check(taken.Away(refused.front(), NOW + 2 * BLOCK), "a hold keeps a note that ends later");
 }
 
 int main(int argc, char** argv)
@@ -2277,6 +2399,7 @@ int main(int argc, char** argv)
     Search();
     PoolCases();
     PoolSearchChecks();
+    DangerCases();
     CreatureCases();
     CreatureSearch();
     RateCases();

@@ -132,8 +132,7 @@ std::vector<Gather::Node> NodesOf(std::vector<GatherNodeSpawn> const& spawns, ui
         node.at = {spawn.pos.GetPositionX(), spawn.pos.GetPositionY(), spawn.pos.GetPositionZ()};
         node.respawnSecs = spawn.respawnSecs;
         node.share = spawn.share;
-        node.pool = spawn.pool;
-        node.poolLive = spawn.poolLive;
+        node.pools = spawn.pools;
         node.risk = SpawnRisk(spawn, level);
         if (auto const yields = yieldsOf.find(spawn.entry); yields != yieldsOf.end())
             node.yields = yields->second;

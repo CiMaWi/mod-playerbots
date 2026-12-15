@@ -39,6 +39,7 @@
 #include "WorldLog.h"
 #include "WorldLogFormat.h"
 #include "WorldLogStatus.h"
+#include "WorldTravelConfig.h"
 
 static_assert(uint32(RPG_IDLE) == StatusEnd::STATUS_IDLE && uint32(RPG_GO_GRIND) == StatusEnd::STATUS_GO_GRIND &&
                   uint32(RPG_GO_CAMP) == StatusEnd::STATUS_GO_CAMP &&
@@ -235,6 +236,13 @@ void Change(PlayerbotAI* botAI, NewRpgInfo::RpgData next, Outcome outcome, Statu
         failure.spot = {bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()};
         botAI->GetTravel().NoteFailure("gather_no_walk", failure, 0);
     }
+    // A circuit given up for danger (a refused way, a way blocked at its third stop, the leaving after a rise): its
+    // stops stay out of the bot's circuits for the planner's block time (professions WPC27c), so the next plan does
+    // not build it again from another of its stops
+    if (auto const* gather = std::get_if<NewRpgInfo::DoGather>(&info.data);
+        gather && outcome == StatusEnd::Outcome::Danger)
+        Gather::HoldCircuit(info.gatherMemory, gather->circuit, getMSTime(),
+                            sPlayerbotAIConfig.WorldTravel.PlannerBlockMinutes * MINUTE * IN_MILLISECONDS);
     // A planned circuit's span enters the observed rate's tally (professions WPC13b)
     if (auto const* gather = std::get_if<NewRpgInfo::DoGather>(&info.data))
         Planner::NoteGatherSpan(gather->span, gather->spanStartMs);

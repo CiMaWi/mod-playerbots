@@ -21,6 +21,35 @@ constexpr std::uint32_t StopKey(bool creature, std::uint32_t spawn) { return cre
 
 constexpr bool IsCreatureStop(std::uint32_t key) { return (key & CREATURE_STOP) != 0; }
 
+constexpr std::size_t POOL_DEPTH = 4;  // mother pools followed up from a node's own pool [E]
+
+// One level of a spawn's pool chain (professions WPC27b): the pool (PoolMgr) and the nodes it holds at once, its
+// MaxLimit times the level's below (a mother pool spawns MaxLimit of its child pools)
+struct PoolLink
+{
+    std::uint32_t id{0};
+    std::uint32_t live{0};
+};
+
+// A spawn's pool chain, its own pool first, then the mother pools above it; an id 0 ends it (none: outside a pool).
+// The points of one pool, at any level, are alternatives: a mother pool of one node over five spots holds one node
+// at one of them
+using PoolLinks = std::array<PoolLink, POOL_DEPTH>;
+
+// The outermost pool of the chain that holds one node at once, 0: none. Until a node of it is taken and respawns
+// (PoolMgr::UpdatePool draws the next spot through the mother pool then), its other points hold none
+constexpr std::uint32_t OneNodePool(PoolLinks const& pools)
+{
+    std::uint32_t pool = 0;
+    for (PoolLink const& link : pools)
+    {
+        if (!link.id || link.live != 1)
+            break;
+        pool = link.id;
+    }
+    return pool;
+}
+
 // The bot's respawn memory (professions WR13d, PLAN 3.9): the spawn points it took or found empty lately and when, so
 // that neither a circuit's next lap nor the next circuit's plan sends it back before the spawn's respawn. It outlives
 // the gather status (NewRpgInfo::gatherMemory); a ring, so a full one overwrites its slots in turn. Plain data: the
@@ -63,7 +92,28 @@ struct Memory
                 return static_cast<std::uint32_t>(nowMs - entry.atMs) < entry.respawnMs;
         return false;
     }
+
+    // The spawn stays away from nowMs for forMs at least: a note of it that ends later is kept
+    void Hold(std::uint32_t spawn, std::uint32_t nowMs, std::uint32_t forMs)
+    {
+        for (Entry const& entry : ring)
+            if (spawn && entry.spawn == spawn && static_cast<std::uint32_t>(nowMs - entry.atMs) < entry.respawnMs &&
+                entry.respawnMs - static_cast<std::uint32_t>(nowMs - entry.atMs) >= forMs)
+                return;
+        Note(spawn, nowMs, forMs);
+    }
 };
+
+// A circuit given up for danger (professions WPC27c): every stop of it stays out of the bot's circuits for the
+// planner's block time, as the goal's stall keeps the goal out. That stall knows the goal by its first stop only
+// (GoalApply::GoalKey), so the next plan built the same circuit from another of its stops at once. The circuit's
+// stops fit the ring (CIRCUIT_STOPS below SIZE); its oldest notes give way
+template <class Stops>
+void HoldCircuit(Memory& memory, Stops const& stops, std::uint32_t nowMs, std::uint32_t blockMs)
+{
+    for (auto const stop : stops)
+        memory.Hold(static_cast<std::uint32_t>(stop), nowMs, blockMs);
+}
 }  // namespace Gather
 
 #endif

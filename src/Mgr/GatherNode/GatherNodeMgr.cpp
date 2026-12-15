@@ -278,10 +278,12 @@ void GatherNodeMgr::Load()
         node.respawnSecs = static_cast<uint32>(std::abs(goData.spawntimesecs));
         std::vector<Gather::PoolLevel> const chain = PoolChainOf(spawnId);
         node.share = Gather::PoolShare(chain);
-        if (!chain.empty())
+        // The chain's pool ids, own pool first, and the nodes each holds at once: its MaxLimit times the level's below
+        for (uint32 level = 0, pool = sPoolMgr->IsPartOfAPool<GameObject>(spawnId), live = 1;
+             level < chain.size() && pool; ++level, pool = sPoolMgr->IsPartOfAPool<Pool>(pool))
         {
-            node.pool = sPoolMgr->IsPartOfAPool<GameObject>(spawnId);
-            node.poolLive = chain.front().maxLimit;
+            live *= chain[level].maxLimit;
+            node.pools[level] = {pool, live};
         }
         pooled += chain.empty() ? 0 : 1;
         shares += node.share;
@@ -322,8 +324,9 @@ void GatherNodeMgr::Load()
             for (GatherNodeSpawn const& spawn : spawns)
             {
                 _bySpawn[spawn.spawnId] = &spawn;
-                if (spawn.pool)
-                    _poolMembers[spawn.pool].push_back(spawn.spawnId);
+                for (Gather::PoolLink const& link : spawn.pools)
+                    if (link.id)
+                        _poolMembers[link.id].push_back(spawn.spawnId);
             }
     LoadYields();
 
