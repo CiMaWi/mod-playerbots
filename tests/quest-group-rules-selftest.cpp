@@ -17,6 +17,12 @@
 // 7. walking or a counter that stays open asks no new plan; every change the plan reads asks one;
 // 8. every stop ends within its bound, a wait within WaitSeconds;
 // 9. a stop that is over is not the next stop held (a late plan that leads there takes nothing).
+// Groups and guilds WS17e, the party stop (PartyReady, PartyWaitOver), over generated party stops whose members arrive
+// at random seconds or never, before a danger entry, an elite target or both:
+// 10. a party stop begins no fight while the members at the spot do not hold together (PartyReady false), an away
+//     member's strength counting nothing;
+// 11. a member that never arrives holds the stop up no longer than WaitSeconds: then it is away, and the fight begins
+//     or the stop drops out.
 
 #include <algorithm>
 #include <cmath>
@@ -31,6 +37,7 @@
 #include "QuestGroupRules.h"
 
 using namespace Planner::QuestGroupRules;
+namespace EliteQuest = Planner::EliteQuest;
 using Planner::ObjectiveKind;
 using Planner::QuestIndex;
 using Planner::QuestObjective;
@@ -735,6 +742,211 @@ void HoldSearch()
 }
 }  // namespace
 
+// WS17e: a level-10 ordinary bot at the login prior and full health; a danger entry above one of them, below a pair
+EliteQuest::Fighter Fresh(std::uint32_t worth = 0) { return {worth, 100, 10}; }
+
+void PartyTable()
+{
+    Tuning const tuning;
+    std::vector<EliteQuest::Fighter> const one{Fresh()};
+    std::vector<EliteQuest::Fighter> const two{Fresh(), Fresh()};
+    Planner::DangerNode const above{3, EliteQuest::FightStrength(one).Ours() + 1, 10};
+    EliteQuest::Foe const eliteUp{12, static_cast<std::uint8_t>(AwarenessRules::Rank::Elite)};
+    EliteQuest::Foe const eliteFar{16, static_cast<std::uint8_t>(AwarenessRules::Rank::Elite)};
+    Check(PartyReady({}, {}) && PartyReady(one, {}), "party: no foe, ready");
+    Check(!PartyReady({}, {above, std::nullopt}) && !PartyReady({}, {std::nullopt, eliteUp}),
+          "party: nobody at the spot is never ready against a foe");
+    Check(!PartyReady(one, {above, std::nullopt}) && PartyReady(two, {above, std::nullopt}),
+          "party: a danger entry above one member waits for the second");
+    Check(!PartyReady(one, {std::nullopt, eliteUp}) && PartyReady(two, {std::nullopt, eliteUp}),
+          "party: an elite two levels up waits for the second");
+    Check(PartyReady(two, {above, eliteUp}) && !PartyReady(two, {above, eliteFar}),
+          "party: both foes: ready only when the members hold against both");
+    std::vector<EliteQuest::Fighter> hurt{Fresh(), Fresh()};
+    hurt[1].healthPct = 20;
+    Check(!PartyReady(hurt, {std::nullopt, eliteUp}), "party: a hurt member counts less: not ready");
+    std::uint32_t const waitMs = tuning.WaitSeconds * 1000u;
+    Check(!PartyWaitOver(0, waitMs * 3, tuning), "party: no wait begun is never over");
+    Check(!PartyWaitOver(5000, 5000 + waitMs - 1, tuning) && PartyWaitOver(5000, 5000 + waitMs, tuning),
+          "party: the wait is over after WaitSeconds");
+    std::uint32_t const late = 0xFFFFFFFFu - 1000u;
+    Check(!PartyWaitOver(late, late + waitMs - 1, tuning) && PartyWaitOver(late, late + waitMs, tuning),
+          "party: the wait counts across the clock's wrap");
+}
+
+enum class PartyMutant : std::uint8_t
+{
+    None,
+    AwayCounts,  // the strength of the members not at the spot counts
+    NoReady,     // a member begins its fight with nobody else there
+    NoWaitOver   // a missing member is waited for without end
+};
+
+struct PartyCounts
+{
+    std::size_t runs{0};
+    std::size_t begun{0};
+    std::size_t dropped{0};
+    std::size_t waited{0};    // a missing member set away by PartyWaitOver
+    std::size_t awayHeld{0};  // a wait or drop where the members away would have made the party hold
+    std::size_t unready{0};   // 10: a fight begun while those at the spot do not hold
+    std::size_t overWait{0};  // 11: a never-arriving member held the stop past WaitSeconds
+    std::string first;
+};
+
+// The harness's own rule: the members at the spot hold against each foe, straight from FightStrength
+bool OwnHolds(std::vector<EliteQuest::Fighter> const& atSpot, PartyFoe const& foe)
+{
+    EliteQuest::Party const party = EliteQuest::FightStrength(atSpot);
+    bool const danger = !foe.danger || EliteQuest::HoldsStrength(party, foe.danger->strength, foe.danger->level);
+    bool const elite = !foe.elite || EliteQuest::Holds(party, *foe.elite);
+    return danger && elite;
+}
+
+PartyCounts PartyRuns(PartyMutant mutant, std::size_t runs)
+{
+    Generator generate;
+    PartyCounts counts;
+    for (std::size_t run = 0; run < runs; ++run)
+    {
+        Tuning tuning;
+        tuning.WaitSeconds = generate.Number(5, 120);
+        std::uint32_t const base = run % 3 ? generate.Number(1, 1u << 30) : 0xFFFFFFFFu - generate.Number(0, 60000);
+        std::size_t const size = generate.Number(2, 4);
+        std::vector<EliteQuest::Fighter> fighters;
+        std::vector<int> arrival;
+        bool never = false;
+        for (std::size_t i = 0; i < size; ++i)
+        {
+            fighters.push_back({generate.Number(100, 400), static_cast<std::uint8_t>(generate.Number(50, 100)),
+                                static_cast<std::uint8_t>(generate.Number(9, 11))});
+            arrival.push_back(!i ? 0 : generate.Number(0, 3) ? static_cast<int>(generate.Number(0, 40)) : -1);
+            never = never || arrival.back() < 0;
+        }
+        EliteQuest::Party const all = EliteQuest::FightStrength(fighters);
+        PartyFoe foe;
+        std::uint32_t const kind = generate.Number(0, 2);
+        if (kind != 1)
+            foe.danger = Planner::DangerNode{
+                1, static_cast<std::uint32_t>(all.Ours() * (0.3 + 0.9 * generate.Number(0, 1000) / 1000.0)), all.level};
+        if (kind != 0)
+            foe.elite = EliteQuest::Foe{static_cast<std::uint8_t>(10 + generate.Number(0, 5)),
+                                        static_cast<std::uint8_t>(generate.Number(0, 1))};
+        ++counts.runs;
+        std::vector<bool> arrived(size, false);
+        std::vector<bool> away(size, false);
+        std::uint32_t waitSinceMs = 0;
+        int waitBegunS = -1;
+        int endS = -1;
+        int const lastS = static_cast<int>(tuning.WaitSeconds) + 120;
+        auto const note = [&counts, run](std::string const& what)
+        {
+            if (counts.first.empty())
+                counts.first = what + " (run " + std::to_string(run) + ")";
+        };
+        for (int second = 0; second <= lastS && endS < 0; ++second)
+        {
+            std::uint32_t const nowMs = base + static_cast<std::uint32_t>(second) * 1000u;
+            std::vector<EliteQuest::Fighter> atSpot;
+            std::vector<EliteQuest::Fighter> withAway;
+            bool missing = false;
+            for (std::size_t i = 0; i < size; ++i)
+            {
+                arrived[i] = arrived[i] || arrival[i] == second;
+                if (arrived[i] && !away[i])
+                    atSpot.push_back(fighters[i]);
+                else
+                    withAway.push_back(fighters[i]);
+                missing = missing || (!arrived[i] && !away[i]);
+            }
+            withAway.insert(withAway.end(), atSpot.begin(), atSpot.end());
+            bool const ready = mutant == PartyMutant::AwayCounts ? PartyReady(withAway, foe)
+                               : mutant == PartyMutant::NoReady  ? !atSpot.empty()
+                                                                 : PartyReady(atSpot, foe);
+            if (!atSpot.empty() && ready)
+            {
+                ++counts.begun;
+                endS = second;
+                if (!OwnHolds(atSpot, foe))
+                {
+                    ++counts.unready;
+                    note("a fight begun with " + std::to_string(atSpot.size()) + " of " + std::to_string(size) +
+                         " at the spot, who do not hold");
+                }
+                break;
+            }
+            if (missing && !waitSinceMs)
+            {
+                waitSinceMs = nowMs ? nowMs : 1;
+                waitBegunS = second;
+            }
+            if (missing && mutant != PartyMutant::NoWaitOver && PartyWaitOver(waitSinceMs, nowMs, tuning))
+            {
+                for (std::size_t i = 0; i < size; ++i)
+                    away[i] = away[i] || !arrived[i];
+                ++counts.waited;
+                waitSinceMs = 0;
+                missing = false;
+                atSpot.clear();
+                for (std::size_t i = 0; i < size; ++i)
+                    if (!away[i])
+                        atSpot.push_back(fighters[i]);
+                if (PartyReady(atSpot, foe))
+                {
+                    ++counts.begun;
+                    endS = second;
+                    counts.unready += OwnHolds(atSpot, foe) ? 0 : 1;
+                    break;
+                }
+            }
+            if (!missing)
+            {
+                ++counts.dropped;  // made anew for those there, the stop they cannot hold drops out
+                counts.awayHeld += OwnHolds(fighters, foe) ? 1 : 0;
+                endS = second;
+            }
+        }
+        if (never && (endS < 0 || endS - waitBegunS > static_cast<int>(tuning.WaitSeconds)))
+        {
+            ++counts.overWait;
+            note("a member that never arrives held the stop " +
+                 (endS < 0 ? std::string("to the end") : std::to_string(endS - waitBegunS) + " s") + ", WaitSeconds " +
+                 std::to_string(tuning.WaitSeconds));
+        }
+    }
+    return counts;
+}
+
+void PartyWalk()
+{
+    constexpr std::size_t RUNS = 4000;
+    PartyCounts const counts = PartyRuns(PartyMutant::None, RUNS);
+    std::printf("party: runs=%zu begun=%zu dropped=%zu waited=%zu away-would-hold=%zu\n", counts.runs, counts.begun,
+                counts.dropped, counts.waited, counts.awayHeld);
+    Check(counts.unready == 0, "party (WS17e 10): no fight begins while the members at the spot do not hold; " +
+                                   std::to_string(counts.unready) + " counterexamples " + counts.first);
+    Check(counts.overWait == 0,
+          "party (WS17e 11): a member that never arrives holds the stop no longer than "
+          "WaitSeconds; " +
+              std::to_string(counts.overWait) + " counterexamples " + counts.first);
+    Check(counts.begun > RUNS / 4 && counts.dropped > RUNS / 20 && counts.waited > RUNS / 20 && counts.awayHeld > 0,
+          "party: runs begin fights, drop stops, wait members out, and an away member's strength would have held");
+    struct Expect
+    {
+        PartyMutant mutant;
+        char const* name;
+        std::size_t PartyCounts::* caught;
+    };
+    for (Expect const& expect : {Expect{PartyMutant::AwayCounts, "away-counts", &PartyCounts::unready},
+                                 Expect{PartyMutant::NoReady, "no-ready", &PartyCounts::unready},
+                                 Expect{PartyMutant::NoWaitOver, "no-wait-over", &PartyCounts::overWait}})
+    {
+        PartyCounts const broken = PartyRuns(expect.mutant, RUNS / 4);
+        std::printf("party mutant %s: unready=%zu over-wait=%zu\n", expect.name, broken.unready, broken.overWait);
+        Check(broken.*expect.caught > 0, std::string("party: the mutant ") + expect.name + " is caught");
+    }
+}
+
 int main()
 {
     Table();
@@ -743,6 +955,8 @@ int main()
     KeyStable();
     KeySearch();
     HoldSearch();
+    PartyTable();
+    PartyWalk();
     std::printf("quest-group-rules: %d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

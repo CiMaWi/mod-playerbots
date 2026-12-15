@@ -11,9 +11,11 @@
 #include <cstddef>
 #include <cstdint>
 #include <map>
+#include <optional>
 #include <span>
 #include <utility>
 
+#include "EliteQuestRules.h"
 #include "GoalModel.h"
 #include "QuestOrderTypes.h"
 
@@ -333,6 +335,32 @@ inline StopEnd StopOver(Stop const& stop, StopFacts const& facts, std::uint32_t 
     if (nowMs - stop.begunMs >= stop.boundMs - stop.begunMs)
         return StopEnd::Bound;
     return StopEnd::None;
+}
+
+// Groups and guilds WS17e (plan 3.11 point 3, WS.50): what a party stop is worked against, for a member: its node's
+// danger entry and the elite target of an elite or group quest worked there (EliteQuest::FoeOf), either or both
+struct PartyFoe
+{
+    std::optional<DangerNode> danger;
+    std::optional<EliteQuest::Foe> elite;
+};
+
+// Whether the members at the spot (present, within helpYards of it; an away member is none of them) hold together
+// against the party stop's foes, so a member may begin a fight there; with none it waits (wait_party). No foe: ready
+inline bool PartyReady(std::span<EliteQuest::Fighter const> atSpot, PartyFoe const& foe)
+{
+    EliteQuest::Party const party = EliteQuest::FightStrength(atSpot);
+    if (foe.danger && !EliteQuest::HoldsStrength(party, foe.danger->strength, foe.danger->level))
+        return false;
+    return !foe.elite || EliteQuest::Holds(party, *foe.elite);
+}
+
+// Whether the wait for a member missing at a party stop, begun at `sinceMs` (getMSTime's; 0: no wait), lasted
+// WaitSeconds: the member then counts as away (Member::away, GroupRoute::Build), so the plan is made anew for those
+// there
+inline bool PartyWaitOver(std::uint32_t sinceMs, std::uint32_t nowMs, Tuning const& tuning)
+{
+    return sinceMs && nowMs - sinceMs >= std::min<std::uint32_t>(tuning.WaitSeconds, 86400) * 1000u;
 }
 
 // The hold of one group's stop, the board entry's (under its mutex; plain data, any thread). Each call answers what

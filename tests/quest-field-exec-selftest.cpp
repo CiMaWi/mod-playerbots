@@ -39,6 +39,7 @@
 #include <functional>
 #include <initializer_list>
 #include <map>
+#include <numbers>
 #include <optional>
 #include <random>
 #include <set>
@@ -4392,6 +4393,343 @@ void TripStall()
     }
 }
 
+// Groups-guilds WS17e (WS.49): the spot a quest group works a stop around (X::Spot, X::SpotAnswer, the code the board
+// entry and the look run), over generated stops: 2 to 4 members over 5 to 40 scattered creatures and objects, arrivals
+// at random rounds (some never), fights of 1 to 3 looks, deaths, absences and members that vanish without a release.
+// A round is one look of each member present (2 s); the look's pick is the nearest. By the harness's own rules:
+//  1. every candidate taken stands within helpYards of the spot;
+//  2. the spot moves only while no present member holds a target, so two members never move it in turn without a
+//     take between (a move is its mover's take);
+//  3. with candidates left and every member present, a take comes within candidates * 2 + members rounds;
+//  4. a member that never arrives, or vanishes, holds the spot up no longer than that and the lapse (SPOT_BUSY_MS).
+// Each mutant (a rule the harness takes out) must break one of them
+enum class SpotMutant : std::uint8_t
+{
+    None,
+    NoFilter,    // a take from every candidate, not only those at the spot
+    IgnoreIdle,  // the spot moves while a member fights there
+    NoMove,      // the spot never moves
+    NoRelease,   // a kill, death or absence releases no mark
+    NoLapse      // a mark never lapses
+};
+
+struct SpotCounts
+{
+    std::size_t runs{0};
+    std::size_t rounds{0};
+    std::size_t takes{0};
+    std::size_t moves{0};
+    std::size_t walks{0};
+    std::size_t absentRuns{0};
+    std::size_t farTakes{0};
+    std::size_t busyMoves{0};
+    std::size_t stalls{0};
+    std::size_t heldUp{0};
+    std::size_t maxStall{0};
+    std::size_t maxHeld{0};
+    std::string first;
+
+    std::size_t Faults() const { return farTakes + busyMoves + stalls + heldUp; }
+};
+
+struct SpotMember
+{
+    std::uint64_t guid{0};
+    int arrival{-1};  // the round it arrives; -1: never
+    float x{0.0f};
+    float y{0.0f};
+    bool arrived{false};
+    bool dead{false};
+    bool vanished{false};
+    int awayRounds{0};
+    std::uint64_t target{0};  // the candidate it holds; 0: none
+    int fightLeft{0};
+
+    bool Present() const { return arrived && !dead && !vanished && !awayRounds; }
+};
+
+SpotCounts SpotRuns(std::uint32_t seed, SpotMutant mutant, std::size_t runs)
+{
+    constexpr float HELP = 30.0f;  // AwarenessRules::STRENGTH.helpYards
+    constexpr std::uint32_t LOOK_MS = 2000;
+    constexpr int MAX_ROUNDS = 600;
+    constexpr std::size_t LAPSE_ROUNDS = X::SPOT_BUSY_MS / LOOK_MS + 1;
+    std::mt19937 random(seed);
+    auto const integer = [&random](int low, int high) { return std::uniform_int_distribution<int>(low, high)(random); };
+    auto const real = [&random](float low, float high)
+    { return std::uniform_real_distribution<float>(low, high)(random); };
+    auto const chance = [&real](float p) { return real(0.0f, 1.0f) < p; };
+    auto const inDisk = [&real](float radius, float& x, float& y)
+    {
+        float const angle = real(0.0f, 2.0f * std::numbers::pi_v<float>);
+        float const r = radius * std::sqrt(real(0.0f, 1.0f));
+        x = r * std::cos(angle);
+        y = r * std::sin(angle);
+    };
+    SpotCounts counts;
+    for (std::size_t run = 0; run < runs; ++run)
+    {
+        std::uint32_t const base = run % 3 == 0 ? 0xFFFFFFFFu - static_cast<std::uint32_t>(integer(0, 60000))
+                                                : static_cast<std::uint32_t>(integer(1, 1 << 30));
+        std::vector<X::Candidate> field;
+        for (int c = integer(5, 40); c > 0; --c)
+        {
+            X::Candidate candidate;
+            candidate.guid = field.size() + 1;
+            candidate.kind = chance(0.25f) ? FieldKind::Object : FieldKind::Creature;
+            inDisk(120.0f, candidate.x, candidate.y);
+            field.push_back(candidate);
+        }
+        std::vector<SpotMember> members(static_cast<std::size_t>(integer(2, 4)));
+        bool absent = false;
+        for (std::size_t i = 0; i < members.size(); ++i)
+        {
+            members[i].guid = 100 + i;
+            members[i].arrival = !i ? 0 : chance(0.15f) ? -1 : integer(0, 8);
+            inDisk(60.0f, members[i].x, members[i].y);
+            absent = absent || members[i].arrival < 0;
+        }
+        counts.absentRuns += absent ? 1 : 0;
+        ++counts.runs;
+        X::Spot spot;
+        std::size_t stall = 0;
+        std::size_t held = 0;
+        bool stalled = false;
+        bool heldUp = false;
+        auto const note = [&counts, seed, run](std::string const& what, int round)
+        {
+            if (counts.first.empty())
+                counts.first = what + " (seed " + std::to_string(seed) + " run " + std::to_string(run) + " round " +
+                               std::to_string(round) + ")";
+        };
+        auto const release = [&spot, mutant](SpotMember& member)
+        {
+            member.target = 0;
+            if (mutant != SpotMutant::NoRelease)
+                spot.Release(member.guid);
+        };
+        for (int round = 0; round < MAX_ROUNDS && !field.empty(); ++round)
+        {
+            ++counts.rounds;
+            std::uint32_t const nowMs = base + static_cast<std::uint32_t>(round) * LOOK_MS;
+            bool took = false;
+            std::vector<std::size_t> order(members.size());
+            for (std::size_t i = 0; i < order.size(); ++i)
+                order[i] = i;
+            std::shuffle(order.begin(), order.end(), random);
+            for (std::size_t const i : order)
+            {
+                SpotMember& member = members[i];
+                if (!member.arrived && member.arrival == round)
+                {
+                    member.arrived = true;
+                    spot.Arrive(1, member.x, member.y);
+                }
+                if (member.awayRounds)
+                {
+                    --member.awayRounds;
+                    continue;
+                }
+                if (!member.Present())
+                    continue;
+                if (member.target)
+                {
+                    if (--member.fightLeft > 0)
+                    {
+                        spot.Busy(member.guid, nowMs);
+                        continue;
+                    }
+                    std::uint64_t const killed = member.target;
+                    std::erase_if(field, [killed](X::Candidate const& candidate) { return candidate.guid == killed; });
+                    release(member);
+                    continue;
+                }
+                std::vector<X::Candidate> look;
+                for (X::Candidate const& candidate : field)
+                    if (std::none_of(members.begin(), members.end(),
+                                     [&candidate](SpotMember const& other) { return other.target == candidate.guid; }))
+                        look.push_back(candidate);
+                std::vector<X::Candidate> const all = look;
+                bool const idle =
+                    mutant == SpotMutant::IgnoreIdle ||
+                    (mutant == SpotMutant::NoLapse ? std::none_of(spot.busy.begin(), spot.busy.end(),
+                                                                  [](X::SpotMark const& mark) { return mark.guid; })
+                                                   : spot.Idle(nowMs));
+                X::SpotChoice const choice = X::SpotAnswer(look, spot, member.x, member.y, idle, HELP);
+                X::SpotWord word = choice.word;
+                if (word == X::SpotWord::Move && mutant == SpotMutant::NoMove)
+                    word = X::SpotWord::Stay;
+                if (word == X::SpotWord::Take && mutant == SpotMutant::NoFilter)
+                    look = all;
+                if (word == X::SpotWord::Walk)
+                {
+                    member.x = choice.x + real(-3.0f, 3.0f);
+                    member.y = choice.y + real(-3.0f, 3.0f);
+                    ++counts.walks;
+                    continue;
+                }
+                if (word == X::SpotWord::Stay || look.empty())
+                    continue;
+                X::Candidate const pick = *std::min_element(look.begin(), look.end(),
+                                                            [&member](X::Candidate const& a, X::Candidate const& b)
+                                                            {
+                                                                return std::hypot(a.x - member.x, a.y - member.y) <
+                                                                       std::hypot(b.x - member.x, b.y - member.y);
+                                                            });
+                if (word == X::SpotWord::Move)
+                {
+                    ++counts.moves;
+                    if (std::any_of(members.begin(), members.end(), [&member](SpotMember const& other)
+                                    { return &other != &member && other.Present() && other.target; }))
+                    {
+                        ++counts.busyMoves;
+                        note("the spot moved while a member held a target", round);
+                    }
+                    spot.MoveTo(pick.x, pick.y);
+                }
+                if (std::hypot(pick.x - spot.x, pick.y - spot.y) > HELP + 1e-3f)
+                {
+                    ++counts.farTakes;
+                    note("a take " + std::to_string(std::hypot(pick.x - spot.x, pick.y - spot.y)) + " yd from the spot",
+                         round);
+                }
+                member.target = pick.guid;
+                member.fightLeft = integer(1, 3);
+                member.x = pick.x;
+                member.y = pick.y;
+                spot.Busy(member.guid, nowMs);
+                ++counts.takes;
+                took = true;
+            }
+            for (SpotMember& member : members)
+            {
+                if (!member.Present())
+                    continue;
+                if (member.target && chance(0.01f))
+                {
+                    member.dead = true;
+                    release(member);
+                }
+                else if (chance(0.01f))
+                {
+                    member.awayRounds = integer(3, 10);
+                    release(member);
+                }
+                else if (member.target && chance(0.004f))
+                {
+                    member.vanished = true;  // gone without a release: its mark lapses
+                    member.target = 0;
+                }
+            }
+            if (field.empty())
+                break;
+            bool const allPresent =
+                std::all_of(members.begin(), members.end(), [](SpotMember const& m) { return m.Present(); });
+            bool const anyPresent =
+                std::any_of(members.begin(), members.end(), [](SpotMember const& m) { return m.Present(); });
+            stall = allPresent && !took ? stall + 1 : 0;
+            counts.maxStall = std::max(counts.maxStall, stall);
+            if (stall > field.size() * 2 + members.size() && !stalled)
+            {
+                stalled = true;
+                ++counts.stalls;
+                note("no take in " + std::to_string(stall) + " rounds with every member present", round);
+            }
+            held = anyPresent && !allPresent && !took ? held + 1 : 0;
+            counts.maxHeld = std::max(counts.maxHeld, held);
+            if (held > field.size() * 2 + members.size() + LAPSE_ROUNDS && !heldUp)
+            {
+                heldUp = true;
+                ++counts.heldUp;
+                note("no take in " + std::to_string(held) + " rounds with a member absent", round);
+            }
+        }
+    }
+    return counts;
+}
+
+void SpotWalk(std::uint32_t seed)
+{
+    constexpr std::size_t RUNS = 3000;
+    constexpr std::size_t MUTANT_RUNS = 600;
+    SpotCounts const counts = SpotRuns(seed, SpotMutant::None, RUNS);
+    std::printf(
+        "spot: seed=%u runs=%zu rounds=%zu takes=%zu moves=%zu walks=%zu with-absent=%zu max-stall=%zu "
+        "max-held=%zu\n",
+        seed, counts.runs, counts.rounds, counts.takes, counts.moves, counts.walks, counts.absentRuns, counts.maxStall,
+        counts.maxHeld);
+    Check(counts.farTakes == 0, "spot (WS17e 1): every take within helpYards of the spot; " +
+                                    std::to_string(counts.farTakes) + " counterexamples " + counts.first);
+    Check(counts.busyMoves == 0, "spot (WS17e 2): the spot moves only when idle; " + std::to_string(counts.busyMoves) +
+                                     " counterexamples " + counts.first);
+    Check(counts.stalls == 0,
+          "spot (WS17e 3): with every member present a take within candidates * 2 + members "
+          "rounds; " +
+              std::to_string(counts.stalls) + " counterexamples " + counts.first);
+    Check(counts.heldUp == 0, "spot (WS17e 4): an absent member holds the spot up no longer than the lapse; " +
+                                  std::to_string(counts.heldUp) + " counterexamples " + counts.first);
+    Check(counts.takes > RUNS * 5 && counts.moves > RUNS && counts.walks > 0 && counts.absentRuns > RUNS / 10,
+          "spot: the runs take, move the spot, walk and leave members absent");
+    struct Expect
+    {
+        SpotMutant mutant;
+        char const* name;
+        std::size_t SpotCounts::* caught;
+    };
+    for (Expect const& expect : {Expect{SpotMutant::NoFilter, "no-filter", &SpotCounts::farTakes},
+                                 Expect{SpotMutant::IgnoreIdle, "ignore-idle", &SpotCounts::busyMoves},
+                                 Expect{SpotMutant::NoMove, "no-move", &SpotCounts::stalls},
+                                 Expect{SpotMutant::NoRelease, "no-release", &SpotCounts::stalls},
+                                 Expect{SpotMutant::NoLapse, "no-lapse", &SpotCounts::heldUp}})
+    {
+        SpotCounts const broken = SpotRuns(seed, expect.mutant, MUTANT_RUNS);
+        std::printf("spot mutant %s: far=%zu busy-moves=%zu stalls=%zu held-up=%zu\n", expect.name, broken.farTakes,
+                    broken.busyMoves, broken.stalls, broken.heldUp);
+        Check(broken.*expect.caught > 0, std::string("spot: the mutant ") + expect.name + " is caught");
+    }
+    // Hand cases: the spot's state
+    X::Spot spot;
+    std::vector<X::Candidate> none;
+    Check(X::SpotAnswer(none, spot, 0.0f, 0.0f, true, 30.0f).word == X::SpotWord::Stay, "spot: unset, nothing: stay");
+    spot.Arrive(7, 10.0f, 0.0f);
+    spot.Arrive(7, 90.0f, 0.0f);
+    Check(spot.set && spot.node == 7 && spot.x == 10.0f, "spot: the first arrival sets it, a later one keeps it");
+    spot.Busy(101, 1000);
+    spot.Busy(102, 1000);
+    Check(!spot.Idle(1000 + X::SPOT_BUSY_MS - 1) && spot.Idle(1000 + X::SPOT_BUSY_MS),
+          "spot: a mark lapses SPOT_BUSY_MS after its last renewal");
+    spot.Release(101);
+    Check(!spot.Idle(2000), "spot: a release drops only its member's mark");
+    spot.Release(102);
+    Check(spot.Idle(2000), "spot: idle with every mark released");
+    spot.Busy(103, 0xFFFFFF00u);
+    Check(!spot.Idle(500), "spot: a mark lives across the clock's wrap");
+    spot.Arrive(8, 0.0f, 0.0f);
+    Check(spot.node == 8 && spot.x == 0.0f && spot.Idle(500), "spot: a spot of another stop gives way, marks and all");
+    auto const at = [](float x, float y)
+    {
+        X::Candidate candidate;
+        candidate.x = x;
+        candidate.y = y;
+        return candidate;
+    };
+    std::vector<X::Candidate> look{at(20.0f, 0.0f), at(100.0f, 0.0f)};
+    Check(X::SpotAnswer(look, spot, 200.0f, 0.0f, false, 30.0f).word == X::SpotWord::Take && look.size() == 1 &&
+              look.front().x == 20.0f,
+          "spot: a look keeps only what stands within helpYards of the spot, wherever the member stands");
+    look = {at(100.0f, 0.0f)};
+    X::SpotChoice const walk = X::SpotAnswer(look, spot, 200.0f, 0.0f, true, 30.0f);
+    Check(walk.word == X::SpotWord::Walk && walk.x == 0.0f && look.size() == 1,
+          "spot: none there and the member far: it walks to the spot");
+    Check(X::SpotAnswer(look, spot, 10.0f, 0.0f, true, 30.0f).word == X::SpotWord::Move,
+          "spot: none there, at the spot and idle: the spot moves");
+    Check(X::SpotAnswer(look, spot, 10.0f, 0.0f, false, 30.0f).word == X::SpotWord::Stay,
+          "spot: none there, at the spot and busy: stay");
+    look.clear();
+    Check(X::SpotAnswer(look, spot, 10.0f, 0.0f, true, 30.0f).word == X::SpotWord::Stay,
+          "spot: nothing left at all: stay");
+}
+
 int main(int argc, char** argv)
 {
     std::uint32_t seed = DEFAULT_SEED;
@@ -4430,6 +4768,7 @@ int main(int argc, char** argv)
     ArrivalAndAim();
     PickByWorth();
     SeenEmpty(seed);
+    SpotWalk(seed);
     ExploreTriggers();
     HelpOrders();
     TripYields();

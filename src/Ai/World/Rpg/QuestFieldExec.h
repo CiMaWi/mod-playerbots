@@ -8,6 +8,7 @@
 #define _PLAYERBOT_QUESTFIELDEXEC_H
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -1492,6 +1493,126 @@ inline bool KeepByMates(std::vector<Candidate>& candidates, std::span<Mate const
 inline bool StepsToMate(std::span<Mate const> mates, float x, float y, float reach)
 {
     return !mates.empty() && !NearMate(mates, x, y, reach);
+}
+
+// Groups-guilds WS17e (plan 3.11 point 2, WS.49): the one point a quest group works a stop around, the board entry's
+// (under its mutex; plain data). Unset until the first member arrives, cleared with the stop. A member marks it busy
+// while it holds a target, fights or loots there, renewing the mark each look; the spot moves only while no mark is
+// live (Idle). A mark lapses by Release (its member left the stop, died or went away) or SPOT_BUSY_MS after its last
+// renewal, so a member that vanishes holds the spot up no longer than that
+constexpr std::size_t SPOT_MARKS = 4;  // WS.3: a quest group is at most four
+constexpr std::uint32_t SPOT_BUSY_MS = 30000;
+
+struct SpotMark
+{
+    std::uint64_t guid{0};  // 0: free
+    std::uint32_t stampMs{0};
+};
+
+struct Spot
+{
+    bool set{false};
+    float x{0.0f};
+    float y{0.0f};
+    std::uint32_t node{0};
+    std::array<SpotMark, SPOT_MARKS> busy{};
+
+    // A member arrived at the stop at `stopNode`, standing at x, y: the first sets the spot there. A spot of another
+    // stop gives way (the board clears it with its stop; this keeps a stale one from leading)
+    void Arrive(std::uint32_t stopNode, float atX, float atY)
+    {
+        if (set && node == stopNode)
+            return;
+        *this = Spot{};
+        set = true;
+        node = stopNode;
+        x = atX;
+        y = atY;
+    }
+
+    // The member holds a target, fights or loots at the spot (getMSTime's clock); the oldest mark gives way when all
+    // are taken
+    void Busy(std::uint64_t guid, std::uint32_t nowMs)
+    {
+        if (!guid)
+            return;
+        SpotMark* slot = nullptr;
+        for (SpotMark& mark : busy)
+            if (mark.guid == guid)
+                slot = &mark;
+        for (SpotMark& mark : busy)
+            if (!slot && !mark.guid)
+                slot = &mark;
+        if (!slot)
+            slot = &*std::max_element(busy.begin(), busy.end(), [nowMs](SpotMark const& a, SpotMark const& b)
+                                      { return nowMs - a.stampMs < nowMs - b.stampMs; });
+        *slot = {guid, nowMs};
+    }
+
+    void Release(std::uint64_t guid)
+    {
+        for (SpotMark& mark : busy)
+            if (mark.guid == guid)
+                mark = {};
+    }
+
+    // No member's mark is live: the spot may move
+    bool Idle(std::uint32_t nowMs) const
+    {
+        return std::none_of(busy.begin(), busy.end(),
+                            [nowMs](SpotMark const& mark) { return mark.guid && nowMs - mark.stampMs < SPOT_BUSY_MS; });
+    }
+
+    void MoveTo(float toX, float toY)
+    {
+        set = true;
+        x = toX;
+        y = toY;
+    }
+
+    void Clear() { *this = Spot{}; }
+};
+
+enum class SpotWord : std::uint8_t
+{
+    Take,  // the look picks among the candidates within helpYards of the spot (the others are dropped)
+    Walk,  // none there, the member farther off: it walks to the spot (x, y)
+    Move,  // none there, the member at the spot and the spot idle: the look picks among all and the spot moves there
+    Stay   // none there and the spot busy, or no candidate at all: the member stands
+};
+
+inline char const* SpotText(SpotWord word)
+{
+    static char const* const WORDS[] = {"take", "walk", "move", "stay"};
+    return WORDS[static_cast<std::size_t>(word) < 4 ? static_cast<std::size_t>(word) : 3];
+}
+
+struct SpotChoice
+{
+    SpotWord word{SpotWord::Stay};
+    float x{0.0f};  // the spot, where Walk goes
+    float y{0.0f};
+};
+
+// WS17e (WS.49): the one owner of what a member's look at a quest group's stop takes. A creature or object counts only
+// within `helpYards` (awareness's) of the spot; with none there the member farther off walks to it, the member at it
+// moves the spot to the look's pick when the spot is idle (`idle`: Spot::Idle), and stands otherwise. An unset spot
+// (no member arrived) is set by the look's pick: Move. Givers and hand-ins ask no spot
+inline SpotChoice SpotAnswer(std::vector<Candidate>& candidates, Spot const& spot, float x, float y, bool idle,
+                             float helpYards)
+{
+    if (!spot.set)
+        return {candidates.empty() ? SpotWord::Stay : SpotWord::Move, x, y};
+    auto const within = [&spot, helpYards](Candidate const& candidate)
+    { return std::hypot(candidate.x - spot.x, candidate.y - spot.y) <= helpYards; };
+    if (std::any_of(candidates.begin(), candidates.end(), within))
+    {
+        std::erase_if(candidates, [&within](Candidate const& candidate) { return !within(candidate); });
+        return {SpotWord::Take, spot.x, spot.y};
+    }
+    if (std::hypot(x - spot.x, y - spot.y) > helpYards)
+        return {SpotWord::Walk, spot.x, spot.y};
+    return {idle && !candidates.empty() ? SpotWord::Move : SpotWord::Stay, spot.x, spot.y};
 }
 }  // namespace QuestFieldExec
 }  // namespace Planner
