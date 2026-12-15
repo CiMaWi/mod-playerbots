@@ -5523,6 +5523,71 @@ void FarPickOf()
           "far pick (QT.39): 1 asked gives the rule's best zone's place: " + farText(one));
 }
 
+// Planner-2 PT3: the far lane leaves the near route and its first step's choices as they are. Quest 83's giver at
+// node 2, its eight boars at node 3, 400 yd beyond; a bound of 2 minutes (840 yd). `beyond`: the giver 600 yd from the
+// bot, so the boars are beyond the bound (the far lane's first search has none); else 300 yd, and quest 95, given
+// only across the water (a far take), wants eight kills at node 3 too, which the near look ahead must not price
+void FarLaneNearLook()
+{
+    for (bool const beyond : {true, false})
+    {
+        Fixed f;
+        float const giverYards = beyond ? 600.0f : 300.0f;
+        f.p.Node(1, 0.0f, 0.0f);
+        f.p.Node(2, giverYards, 0.0f);
+        f.p.Node(3, giverYards + 400.0f, 0.0f);
+        f.p.Node(11, 300.0f, 0.0f, 0.0f, MAP_B);
+        f.p.Link(1, 2);
+        f.p.Link(2, 3);
+        f.p.Spawn(2, FieldKind::Creature, CLERK);
+        f.p.Spawns(3, BOAR, 8);
+        f.p.Spawns(3, ACROSS, 8);
+        f.p.Spawn(11, FieldKind::Creature, FAR_GIVER);
+        PlantFixed(f, "the far lane's near look");
+        QuestRecord boars = PullQuest(83, BOAR);
+        boars.givers = {0};
+        QuestRecord across = PullQuest(95, ACROSS);
+        across.givers = {1};
+        f.index = FixedIndex({boars, across});
+        f.index.places.push_back(PlaceAt(CLERK, MAP_A, giverYards, 0.0f));
+        f.index.places.push_back(PlaceAt(FAR_GIVER, MAP_B, 300.0f, 0.0f));
+        f.ask = RouteAsk(f.p.PlaceOf(1));
+        f.ask.pricing.level = 10;
+        f.ask.boundMinutes = 2.0f;
+        std::vector<Need> today;
+        if (std::optional<Need> take = TakeNeed(f.index, f.index.quests[0], 0, f.ask.pricing, MAP_A))
+            today.push_back(std::move(*take));
+        std::vector<Need> withFar = today;
+        std::vector<std::uint32_t> const farTakes = {95};
+        if (!beyond)
+            if (std::optional<Need> take = TakeNeed(f.index, f.index.quests[1], 0, f.ask.pricing))
+                withFar.push_back(std::move(*take));
+        auto const build =
+            [&f](std::vector<Need> const& needs, std::size_t farPlaces, std::span<std::uint32_t const> takes)
+        {
+            NodeRoute::Meter meter;
+            std::vector<NodeRoute::ListedChoice> listed;
+            meter.choices = &listed;
+            f.needs = needs;
+            NodeRoute::Ask ask = f.ask;
+            ask.farPlaces = farPlaces;
+            ask.farTakes = takes;
+            ask.meter = &meter;
+            std::string text = RouteText(FarRouteOf(f, ask)) + " | choices";
+            for (NodeRoute::ListedChoice const& one : listed)
+                text += " " + std::to_string(one.node) + " at " + std::to_string(one.value);
+            return text;
+        };
+        std::string const near = build(today, 0, {});
+        std::span<std::uint32_t const> const asked = beyond ? std::span<std::uint32_t const>{} : farTakes;
+        std::string const far = build(withFar, 2, asked);
+        std::string const what = beyond ? "its work beyond the bound" : "a far take's work at its work's node";
+        Check(far == near && withFar.size() == (beyond ? 1u : 2u),
+              "far (PT3): a take, " + what + ": the near route and its choices are those without the far lane: " + far +
+                  " / " + near);
+    }
+}
+
 // The far lane's takes (GoalRoute.h): quest 95 is given at node 11 across the water and the game lets the bot take
 // it. Without the lane the bot on map A is offered nothing; with it the far route takes the quest there, its take
 // counted in the meter. A sick bot gets no far route
@@ -5978,6 +6043,7 @@ int main(int argc, char** argv)
     FarPlaces();
     FarPickOf();
     GoalFarTakes();
+    FarLaneNearLook();
     GoalFarMoves();
     AtHandMounted();
     GoalRoutes(seed);

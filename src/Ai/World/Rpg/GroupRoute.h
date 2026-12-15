@@ -482,6 +482,13 @@ inline Plan Build(TravelGraph const& graph, NodeTargets const& targets, std::spa
     result.eliteListed.erase(std::unique(result.eliteListed.begin(), result.eliteListed.end()),
                              result.eliteListed.end());
 
+    std::vector<std::uint32_t> farTakes;  // PT3: the members' far lane's takes (NodeRoute::Ask::farTakes)
+    for (GoalRoute::Listing const& listing : listings)
+        farTakes.insert(farTakes.end(), listing.farTakes.begin(), listing.farTakes.end());
+    std::sort(farTakes.begin(), farTakes.end());
+    farTakes.erase(std::unique(farTakes.begin(), farTakes.end()), farTakes.end());
+    ask.farTakes = farTakes;
+
     NodeRoute::Search const search =
         alone ? members.front().search : Detail::GroupSearch(members, slowest, lead.position);
     NodeRoute::Plan plan = NodeRoute::Build(graph, targets, index, needs, ask, search);
