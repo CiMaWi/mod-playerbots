@@ -56,8 +56,6 @@ constexpr std::array<float, 11> FISH_CATCHES_PER_POINT = {1.0f, 2.0f,  3.0f,  4.
 constexpr float FISH_PERCENT = 100.0f;
 constexpr int PERCENT_TO_PER_MILLE = 10;
 
-// WPC28: until the worker fills a skill's reference (SessionRules.h, WPC29), a bot of a level counts as level x 5
-constexpr std::uint32_t UNFILLED_REFERENCE_PER_LEVEL = 5;
 constexpr std::uint32_t NEARNESS_SPAN = 75;  // [E] a milestone counts nothing one rank above the reference
 // [E] WPC31 (WPC.26: a starting value, read from the nights): the held units of an item the other held professions'
 // next stretches keep together, in stacks
@@ -258,7 +256,6 @@ struct SkillLevel
     std::uint16_t skill{0};
     std::uint32_t value{0};
     std::uint32_t max{0};
-    std::uint32_t reference{0};  // WPC.21: what the bot's situation asks (SessionRules.h); 0: not filled yet
 };
 
 // Creatures of a level in a zone that a skinner meets
@@ -330,6 +327,9 @@ struct PathBot
     std::unordered_map<std::uint32_t, Materials::PlaceRisk> risks;
     std::vector<std::uint32_t> zones;  // the zones it plays in; empty: every zone
     std::vector<SkillLevel> skills;
+    // WPC.21 (WPC29): each profession's reference, what the bot's own situation asks (SessionRules.h; the bridge fills
+    // it from the zones it plays in and its level's products), held or not; one without: nothing asks for it
+    std::vector<std::pair<std::uint16_t, std::uint32_t>> references;
     std::vector<std::uint32_t> knownRecipes;
     std::vector<std::uint32_t> toolsHeld;
     std::vector<std::uint32_t> categoriesHeld;  // totem categories its tools cover
@@ -363,6 +363,10 @@ struct PathWorld
     Market::View market;            // the typical prices (auction house WA7a); empty: only vendors buy and sell
     GatherRate::View gatherRates;   // minutes per take as bots get them (WPC13b); empty: the static rule
     OwnSales own{};                 // the bot's own listings (AH11g); empty: none standing, nothing unsold
+    // WPC29: the references' world (SkillPathBridge::FillReferences): a product item's level (0: none known) and the
+    // fishing skill a zone's waters ask (none: no fishing there); empty: no crafter's or fisher's reference
+    std::function<std::uint32_t(std::uint32_t)> itemLevel{};
+    std::function<std::optional<std::int32_t>(std::uint32_t)> fishSkill{};
 };
 
 // A missing tool an option gets before its cast, in full: bought (maker 0) or made by a recipe of the profession,
@@ -734,13 +738,17 @@ public:
     }
 
     // What the stretch from one skill to another brings, weighted by the nearness of its end
-    // The skill's reference: the filled one, level x 5 while unfilled (WPC29 fills it and removes the stand-in)
+    // The skill's reference (WPC.21, filled by the bridge); where nothing in the bot's situation asks for the skill,
+    // the skill it holds (0 when not held): the next rank fades
     [[nodiscard]] std::uint32_t ReferenceOf(std::uint16_t skill) const
     {
+        for (auto const& [id, reference] : _bot.references)
+            if (id == skill && reference)
+                return reference;
         for (SkillLevel const& level : _skills)
-            if (level.skill == skill && level.reference)
-                return level.reference;
-        return _bot.level * UNFILLED_REFERENCE_PER_LEVEL;
+            if (level.skill == skill)
+                return level.value;
+        return 0;
     }
 
     [[nodiscard]] Brings BringsOf(std::uint16_t skill, std::uint32_t from, std::uint32_t to) const

@@ -2718,8 +2718,9 @@ void Assumptions(std::ostream& file, Recipes::ServerRates const& server)
             "cap, and the chance is taken at each skill the climb passes through).\n"
          << "- A recipe item's skill is not in the dump: it is taken as its yellow less " << ITEM_RECIPE_YELLOW_GAP
          << " [E]; a trainer recipe is learnable at the trainer's skill.\n"
-         << "- Nearness: full to the profession's reference (level x " << UNFILLED_REFERENCE_PER_LEVEL
-         << " until WPC29 fills it), nothing " << NEARNESS_SPAN
+         << "- Nearness: full to the profession's reference (what the zones it plays in and its level's products ask, "
+            "else the skill it holds), nothing "
+         << NEARNESS_SPAN
          << " points above [E]; a use counts less the further its level lies in the look-ahead (SoonLevels).\n"
          << "- Income counts " << INCOME_CASTS << " casts of a product sold, access " << ACCESS_GATHERS
          << " nodes or skins of a newly usable kind [E]; at most " << MAX_STRETCHES << " stretches per profession.\n"

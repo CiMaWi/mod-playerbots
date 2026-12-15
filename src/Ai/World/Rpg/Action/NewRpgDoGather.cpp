@@ -236,6 +236,12 @@ bool NewRpgDoGatherAction::Execute(Event /*event*/)
         RpgStatus::End(botAI, StatusEnd::Outcome::Finished, {.word = earned});
         return true;
     }
+    // Profession coverage WPC29: a session ends at its time or once its lag closed, also mid-lap (O(1) without one)
+    if (char const* ended = Planner::SessionEnded(botAI))
+    {
+        RpgStatus::End(botAI, StatusEnd::Outcome::Finished, {.word = ended});
+        return true;
+    }
 
     // (Nearly) full bags: the loot pipeline refuses to store new items
     // above this fill level (see StoreLootAction), so every harvest would

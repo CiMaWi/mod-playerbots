@@ -228,6 +228,12 @@ void CheckHand()
               CraftReference({{25, 10}}, 20) == 0 && CraftReference({{3, 1}}, 3) == 1,
           "craft reference: the lowest orange of the products within five levels below the bot's, up to it");
     Check(Lag(75, 40) == 35 && Lag(40, 75) == 0 && Lag(0, 0) == 0, "lag: the reference less the skill, never below 0");
+    // WPC29: the counted form gives the same median as one entry per node, and the share above the skill
+    Check(AskedReference({}) == 0 && AskedReference({{75, 2}, {1, 2}}) == GatherReference({1, 1, 75, 75}) &&
+              AskedReference({{75, 2}, {1, 1}}) == GatherReference({1, 75, 75}) && AskedReference({{65, 0}}) == 0,
+          "asked reference: the lower median over the counted nodes; nothing counted, none");
+    Check(AboveShare({{1, 3}, {65, 1}}, 1) == 0.25f && AboveShare({}, 1) == 0.0f && AboveShare({{65, 2}}, 65) == 0.0f,
+          "above share: the counted nodes asking above the skill");
     // nearness takes the reference (SkillPathRules.h): a unit check lives in skill-path-selftest.cpp
 
     // the bounds

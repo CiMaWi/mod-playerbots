@@ -1229,6 +1229,10 @@ Compute GoalsCompute(Goals::Situation const& situation, UpkeepNeeds::NeedRates c
                         FillEarnCircuit(snapshot, path.get(), *gatherRates, pathData, filled);
                 // A fishing trip in the zone at the same prices (professions WR16b)
                 FillFishWaters(snapshot, path.get(), *gatherRates, filled);
+                // Profession coverage WPC29: at a checkpoint the held professions with their references
+                // (SkillPathBridge::FillReferences); the model adds the candidates from its own options
+                if (filled.sessionAsked && path)
+                    filled.session.skills = path->session;
             }
             // The route's build over the travel graph's node targets (questing-2 QS24c, QS.16), each step's search
             // this job's own from the bot's route snapshot, on this worker: PlanGoals calls it for every planner bot

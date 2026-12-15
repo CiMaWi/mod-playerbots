@@ -120,6 +120,13 @@ void StrengthCheckpoint(PlayerbotAI* botAI);
 // the goods are read. Between laps only the bound's clock, O(1); the goods are read once it has passed. Any other
 // goal: nullptr
 char const* EarnEnded(PlayerbotAI* botAI, bool lap);
+// Profession coverage WPC29, a test's `playerbots strength <bot> session`: a checkpoint's session choice is due, as
+// after a route order done (GoalApply::BotGoals::sessionDue), and the next plan is asked
+void SessionCheckpoint(PlayerbotAI* botAI);
+// Profession coverage WPC29, the gather and fishing executors on the bot's map thread: whether the session that holds
+// the slot passed its time or closed its lag (GoalApply::SessionEndOf); then it ends (its end row, a plan asked) and
+// the status word (session_time, session_closed) is returned, else nullptr. O(1): any other goal returns at once
+char const* SessionEnded(PlayerbotAI* botAI);
 // Strength SG8: an earning holds the slot and has no end yet (the gather executor waits where it would end a plain
 // circuit: full bags, no stop back). O(1)
 bool EarnRuns(PlayerbotAI* botAI);

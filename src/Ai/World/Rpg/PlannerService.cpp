@@ -1183,12 +1183,70 @@ void LogStrength(Player* bot, GoalApply::BotGoals const& goals)
                        static_cast<float>(choice.sum), alternatives);
 }
 
+// Profession coverage WPC29 (WPC.22): the session's rows, `profession` `session`. At a checkpoint's decision without
+// a session (a bot holding a profession): reason why none (SessionRules::ReasonWord), value the largest lag. At its
+// start: reason lag or due, value the lag, alternatives the skill, its reference, the minutes it may run (working time
+// and walk) and its kind (lap, fish or craft) with the walk's minutes; ref the skill line. At its end: reason the end
+// (GoalApply::SessionEndWord), value the skill points gained, alternatives the minutes it ran and the lag it was for;
+// ref the skill line
+constexpr char const* SESSION_WORD = "session";
+
+double SessionMinutes(GoalApply::SessionRun const& run)
+{
+    return static_cast<double>(getMSTimeDiff(run.startedMs, getMSTime())) /
+           static_cast<double>(MINUTE * IN_MILLISECONDS);
+}
+
+void LogSession(Player* bot, GoalApply::BotGoals const& goals)
+{
+    if (!goals.sessionDue || !goals.plan || !goals.plan->sessionAsked || !goals.plan->ranked.session ||
+        !WorldLog::Active())
+        return;
+    Goals::SessionPlan const& plan = *goals.plan->ranked.session;
+    if (plan.verdict.chosen || !plan.held)
+        return;
+    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Profession, SESSION_WORD,
+                       SessionRules::ReasonWord(plan.verdict.reason), static_cast<float>(plan.verdict.lag));
+}
+
+void LogSessionStart(Player* bot, GoalApply::SessionRun const& run, Goals::SessionPlan const& plan)
+{
+    if (!WorldLog::Active())
+        return;
+    WorldLogFormat::Alternatives alternatives;
+    alternatives.Add({"skill", static_cast<float>(run.startValue)});
+    alternatives.Add({"reference", static_cast<float>(run.reference)});
+    alternatives.Add({"minutes", static_cast<float>(run.minutes)});
+    alternatives.Add({SessionRules::KindWord(run.kind), static_cast<float>(plan.chosen.walkMinutes)});
+    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Profession, SESSION_WORD,
+                       SessionRules::ReasonWord(plan.verdict.reason), static_cast<float>(plan.verdict.lag),
+                       alternatives, run.skill);
+}
+
+void LogSessionEnd(PlayerbotAI* botAI, GoalApply::SessionRun const& run, GoalApply::SessionEnd end)
+{
+    if (!WorldLog::Active())
+        return;
+    Player* bot = botAI->GetBot();
+    uint32 const value = bot->GetSkillValue(run.skill);
+    WorldLogFormat::Alternatives alternatives;
+    alternatives.Add({"minutes", static_cast<float>(SessionMinutes(run))});
+    alternatives.Add({"lag", static_cast<float>(SessionRules::Lag(run.reference, run.startValue))});
+    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Profession, SESSION_WORD, GoalApply::SessionEndWord(end),
+                       value > run.startValue ? static_cast<float>(value - run.startValue) : 0.0f, alternatives,
+                       run.skill);
+}
+
 // A plan decides (a Take, a Replan, the idle step's full choice): its moments are spent, and the strength flag when
-// the plan made the checkpoint's choice; a plan asked before the checkpoint asks the next one, which makes it (SG7)
+// the plan made the checkpoint's choice; a plan asked before the checkpoint asks the next one, which makes it (SG7).
+// The session's flag the same way (WPC29), its no-session row written by the plan that decides
 void SpendPlanMoments(PlayerbotAI* botAI, GoalApply::BotGoals& goals)
 {
     GoalApply::SpendMoments(goals);
     if (GoalApply::SpendStrength(goals))
+        botAI->planner.AskPlan(ASK_SITUATION);
+    LogSession(botAI->GetBot(), goals);
+    if (GoalApply::SpendSession(goals))
         botAI->planner.AskPlan(ASK_SITUATION);
 }
 
@@ -1449,6 +1507,12 @@ GoalApply::StartResult StartOption(PlayerbotAI* botAI, Player* bot, GoalApply::B
     // Strength SG6: its end remembers the choice; SG8: the progress an earning starts from
     if (GoalApply::StartStrength(goals, option, now, std::move(aside)))
         goals.strengthRun->earn->startProgress = EarnProgress(botAI, *goals.strengthRun->earn);
+    // Profession coverage WPC29: the session under way goes on, ends (its end row) or a checkpoint's begins
+    GoalApply::SessionStart const session = GoalApply::StartSession(goals, option, now);
+    if (session.ended)
+        LogSessionEnd(botAI, *session.ended, session.end);
+    if (session.began && goals.sessionRun && goals.plan && goals.plan->ranked.session)
+        LogSessionStart(bot, *goals.sessionRun, *goals.plan->ranked.session);
     GoalApply::ArrivedAsNear(goals, option.target);  // questing-3 QT5a: a far goal started at its place
     if (goals.plan && variationSeed)
         LogGoal(bot, goals.plan->ranked, goals.plan->route, &option, *variationSeed);
@@ -2035,6 +2099,22 @@ void FillErrandSeen(PlayerbotAI* botAI, Player* bot, PlannerIndexes const& index
     situation.craft.minutes =
         recipe ? static_cast<float>(craft->casts * recipe->castMs) / static_cast<float>(MINUTE * IN_MILLISECONDS)
                : 0.0f;
+    // Profession coverage WPC29: the profession the queued craft raises and the points its casts are expected to give,
+    // a session's craft stop: a cast's chance falls in a straight line from 1 at its yellow to 0 at its grey [E], at
+    // most to the cap
+    if (recipe && recipe->skill)
+    {
+        uint32 const value = bot->GetSkillValue(recipe->skill);
+        uint32 const max = bot->GetMaxSkillValue(recipe->skill);
+        float const chance =
+            value < recipe->yellow ? 1.0f
+            : value >= recipe->grey || recipe->grey <= recipe->yellow
+                ? 0.0f
+                : static_cast<float>(recipe->grey - value) / static_cast<float>(recipe->grey - recipe->yellow);
+        situation.craft.skill = recipe->skill;
+        situation.craft.skillPoints =
+            std::min(static_cast<float>(craft->casts) * chance, static_cast<float>(max > value ? max - value : 0));
+    }
 }
 
 // Strength SG7 (PLAN 3.3 rule 3): the walk in minutes to the nearest auctioneer of the bot's side within the errand
@@ -2358,10 +2438,7 @@ struct AwayView
     uint8 away = 0;
 };
 
-bool AwayNow(Player* member)
-{
-    return !member->IsAlive() || QuestGroupBoard::InInterlude(member);
-}
+bool AwayNow(Player* member) { return !member->IsAlive() || QuestGroupBoard::InInterlude(member); }
 
 AwayView AwayViewOf(Player* bot, Group* group)
 {
@@ -2567,6 +2644,11 @@ GoalsInputs GoalsInputsOf(PlayerbotAI* botAI, Player* bot, uint32 stateVersion, 
     if (goals.strengthDue &&
         Strength::LevelOf(Strength::Part::Gear, inputs.snapshot.strength) == Strength::PartLevel::FarBehind)
         inputs.situation.strength.gearWayMinutes = AuctioneerWalkMinutes(botAI, bot);
+    // Profession coverage WPC29 (WPC.22): the checkpoint's own session flag, the quest orders since the last session
+    // and the session under way, which every plan keeps marked
+    inputs.situation.sessionAsked = goals.sessionDue;
+    inputs.situation.session.ordersSinceSession = GoalApply::OrdersSinceSession(goals);
+    inputs.situation.sessionGoal = GoalApply::SessionGoalOf(goals);
     inputs.situation.fieldOrderNode = GoalApply::FieldOrderNode(goals);
     inputs.rates = BotNeedRates(botAI, inputs.snapshot);
     inputs.pathInputs = PathInputsOf(botAI);
@@ -3024,6 +3106,12 @@ void OnStatusEnd(PlayerbotAI* botAI, StatusEnd::Outcome outcome, bool toIdle, ch
                                     note);
         LogStrengthEnd(botAI, *state.goals);       // strength SG7: a buy trip's end row
         GoalApply::NoteStrengthEnd(*state.goals);  // strength SG6: a strength goal's end, however it ends
+        // WPC29: the session's goal ended by its executor; the next plan, without its mark, goes on with the quests
+        if (std::optional<GoalApply::SessionRun> const ended = GoalApply::NoteSessionEnd(*state.goals))
+        {
+            LogSessionEnd(botAI, *ended, GoalApply::SessionEnd::LastStop);
+            SituationChanged(botAI);
+        }
     }
 }
 
@@ -3268,6 +3356,31 @@ void StrengthCheckpoint(PlayerbotAI* botAI)
 }
 
 bool EarnRuns(PlayerbotAI* botAI) { return RunningEarn(botAI) != nullptr; }
+
+void SessionCheckpoint(PlayerbotAI* botAI)
+{
+    GoalsOf(botAI, botAI->GetBot()).sessionDue = true;
+    SituationChanged(botAI);
+}
+
+char const* SessionEnded(PlayerbotAI* botAI)
+{
+    GoalApply::BotGoals* goals = botAI->planner.goals.get();
+    if (!goals || !goals->sessionRun)
+        return nullptr;
+    GoalApply::SessionRun const& run = *goals->sessionRun;
+    GoalApply::Active const& current = goals->slot.Query();
+    if (!current.Is() || current.kind != run.goal.kind || current.target != run.goal.target)
+        return nullptr;
+    GoalApply::SessionEnd const end =
+        GoalApply::SessionEndOf(run, SessionMinutes(run), botAI->GetBot()->GetSkillValue(run.skill));
+    if (end == GoalApply::SessionEnd::Running)
+        return nullptr;
+    std::optional<GoalApply::SessionRun> const ended = GoalApply::EndSession(*goals);
+    LogSessionEnd(botAI, *ended, end);
+    SituationChanged(botAI);
+    return end == GoalApply::SessionEnd::Closed ? "session_closed" : "session_time";
+}
 
 char const* EarnEnded(PlayerbotAI* botAI, bool lap)
 {
@@ -3745,6 +3858,11 @@ IdleStep OnIdle(PlayerbotAI* botAI, Player* bot, std::function<bool(uint32)> con
             NoteResumeNotStarted(bot, resumed, executor);
             LogStrengthEnd(botAI, goals);  // strength SG8: a strength goal that cannot go on ends here
             GoalApply::NoteStrengthEnd(goals);
+            if (std::optional<GoalApply::SessionRun> const ended = GoalApply::NoteSessionEnd(goals))  // WPC29
+            {
+                LogSessionEnd(botAI, *ended, GoalApply::SessionEnd::LastStop);
+                SituationChanged(botAI);
+            }
             if (goals.run.running)
                 GoalApply::EndRun(goals, LogNow(bot), XpNow(bot), now, BlockMs(), GainNow(bot));
             NoteStalled(bot, goals);

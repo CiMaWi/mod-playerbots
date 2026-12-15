@@ -12,6 +12,8 @@
 #include <map>
 #include <vector>
 
+#include "SessionRules.h"
+
 // The plain result of the skill path (professions plan WR10, PLAN 3.8): the stretches a bot weighed for its
 // professions, the one it takes, and what follows from it (recipes and ranks to buy, materials wanted, crafts for
 // the next stop). State only, so a bot's goals can hold it; the rules are in SkillPathRules.h. Every value is in
@@ -186,6 +188,9 @@ struct Path
     // their worth (value units: the uses' worth of the units they make) and the units of upkeep's food they make
     double useWorth{0.0};
     std::uint32_t foodUnits{0};
+    // Profession coverage WPC29: the held professions with their references, lags and dues (SkillPathBridge
+    // FillReferences), what a checkpoint's session reads (Situation::session)
+    std::vector<SessionRules::SkillState> session;
 };
 
 // The path's material of an item, or null: a binary search over the few materials (the item usage's lookup)

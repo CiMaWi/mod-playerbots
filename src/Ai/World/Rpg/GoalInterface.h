@@ -1299,7 +1299,9 @@ inline SessionStart StartSession(BotGoals& goals, Goals::Option const& option, s
         start.end = option.level >= Goals::NeedLevel::Pressing ? SessionEnd::Need : SessionEnd::Replaced;
         start.ended = EndSession(goals);
     }
-    if (!option.session || !goals.plan || !goals.plan->ranked.session || !goals.plan->ranked.session->verdict.chosen)
+    // A plan asked before the last session ended (no quest order done since) begins none: its mark is stale
+    if (!option.session || !goals.plan || !goals.plan->ranked.session || !goals.plan->ranked.session->verdict.chosen ||
+        !OrdersSinceSession(goals))
         return start;
     Goals::SessionPlan const& plan = *goals.plan->ranked.session;
     goals.sessionRun = SessionRun{{option.kind, option.target},

@@ -78,6 +78,47 @@ inline std::uint32_t GatherReference(std::vector<std::uint32_t> asked)
     return asked[(asked.size() - 1) / 2];
 }
 
+// The asked skill of a kind of node, skin or water and how many of them stand (the worker's fill, WPC29): the same
+// lower median as GatherReference over every node, without a vector of one entry per node
+struct Ask
+{
+    std::uint32_t asked{0};
+    std::uint32_t count{0};
+};
+
+inline std::uint32_t AskedReference(std::vector<Ask> asks)
+{
+    std::uint64_t total = 0;
+    for (Ask const& ask : asks)
+        total += ask.count;
+    if (!total)
+        return 0;
+    std::sort(asks.begin(), asks.end(), [](Ask const& a, Ask const& b) { return a.asked < b.asked; });
+    std::uint64_t const median = (total - 1) / 2;
+    std::uint64_t seen = 0;
+    for (Ask const& ask : asks)
+    {
+        seen += ask.count;
+        if (seen > median)
+            return ask.asked;
+    }
+    return asks.back().asked;
+}
+
+// The share of the nodes, skins or waters asking above the skill (SkillState::nodesAboveShare); 0 without any
+inline float AboveShare(std::vector<Ask> const& asks, std::uint32_t value)
+{
+    std::uint64_t total = 0;
+    std::uint64_t above = 0;
+    for (Ask const& ask : asks)
+    {
+        total += ask.count;
+        if (ask.asked > value)
+            above += ask.count;
+    }
+    return total ? static_cast<float>(static_cast<double>(above) / static_cast<double>(total)) : 0.0f;
+}
+
 // A product a recipe makes: its level and the skill at which the recipe is orange (the first point it yields)
 struct Product
 {

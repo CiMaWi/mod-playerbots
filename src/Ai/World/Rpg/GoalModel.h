@@ -646,6 +646,7 @@ struct SessionPlan
     SessionRules::Candidate chosen;  // the verdict's candidate; default when none was chosen
     std::uint32_t reference{0};
     std::uint32_t value{0};
+    std::size_t held{0};  // the held professions weighed (0: the bot holds none, its verdict writes no row)
 };
 
 // Strength (SG6, PLAN 3.3): what Strength::Choose reads. The job fills the parts and the prices from its needs list
@@ -1409,6 +1410,7 @@ private:
             goals.emplace_back(GoalKind::Errand, 0);
         }
         SessionPlan plan;
+        plan.held = in.skills.size();
         plan.verdict = SessionRules::Decide(in);
         if (plan.verdict.chosen)
         {
@@ -2750,6 +2752,7 @@ inline GoalPlan PlanGoals(Snapshot const& bot, RouteContext context, Situation s
     plan.trainersWanted = situation.training.due || situation.riding.due;
     plan.mountVendorsWanted = situation.riding.due;
     plan.strengthAsked = situation.strengthAsked;
+    plan.sessionAsked = situation.sessionAsked;  // WPC29
     plan.ownStopsSkipped = (plan.trainersWanted && situation.trainersSkipped) ||
                            (plan.mountVendorsWanted && situation.mountVendorsSkipped);
     plan.stockWanted = situation.stockWanted;

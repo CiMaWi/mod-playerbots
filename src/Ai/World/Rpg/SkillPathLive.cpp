@@ -26,6 +26,7 @@
 #include "ObjectMgr.h"
 #include "PerfMonitor.h"
 #include "PlannerBotState.h"
+#include "PlannerFishing.h"
 #include "PlannerIndexes.h"
 #include "PlannerRecipes.h"
 #include "PlannerService.h"
@@ -362,6 +363,28 @@ void RememberMade(PlayerbotAI* botAI, Player* bot, std::uint32_t spell)
         AuctionMemory::Made(bot->GetGUID().GetCounter(), recipe->product, copperEach, forSale);
 }
 
+// WPC29 (the references' world, SkillPathBridge::FillReferences): a product's level, the level it is worn or used
+// from, else its item level; the item store is read only after the server's start, as the path's prices read it
+static std::uint32_t ProductLevel(std::uint32_t item)
+{
+    ItemTemplate const* proto = sObjectMgr->GetItemTemplate(item);
+    return proto ? (proto->RequiredLevel ? proto->RequiredLevel : proto->ItemLevel) : 0;
+}
+
+// The fishing skill a zone's waters ask (skill_fishing_base_level), none where the zone has no pool spot
+static std::function<std::optional<std::int32_t>(std::uint32_t)> FishSkillOf(std::shared_ptr<Fish::Index const> index)
+{
+    if (!index)
+        return {};
+    return [index = std::move(index)](std::uint32_t zone) -> std::optional<std::int32_t>
+    {
+        Fish::Water const* water = index->Find(zone);
+        if (!water || water->spots.empty())
+            return std::nullopt;
+        return water->baseSkill;
+    };
+}
+
 std::shared_ptr<SkillPath::Path const> NeedsWithPath(Snapshot const& snapshot, UpkeepIndex const& upkeep,
                                                      UpkeepNeeds::NeedRates const& rates,
                                                      SkillPath::PathInputs const& inputs, PathData const& data,
@@ -400,7 +423,9 @@ std::shared_ptr<SkillPath::Path const> NeedsWithPath(Snapshot const& snapshot, U
                                      ToolSources(),
                                      std::move(market),
                                      data.gatherRates,
-                                     inputs.own};
+                                     inputs.own,
+                                     ProductLevel,
+                                     FishSkillOf(CurrentFishIndex())};
     SkillPathBridge::Computed computed =
         SkillPathBridge::Compute(snapshot, upkeep, rates, inputs, world, BracketsOf(data.indexes.get(), snapshot.team),
                                  CategoriesOf(snapshot.toolsHeld));
