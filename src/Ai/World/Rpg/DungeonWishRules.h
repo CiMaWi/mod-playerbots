@@ -97,6 +97,20 @@ inline bool EndsOn(Planner::QuestIndex const& index, Planner::QuestRecord const&
                        { return place < index.places.size() && index.places[place].mapId == mapId; });
 }
 
+// Dungeons WD27 (WD.33): a quest of the dungeon: it ends inside (EndsOn), or every worked objective lies on its map
+// (flagged DUNGEON_OBJECTIVES, Planner::ObjectivesMap) and it is handed in outside
+inline bool InsideQuest(Planner::QuestIndex const& index, Planner::QuestRecord const& quest, std::uint32_t mapId)
+{
+    return EndsOn(index, quest, mapId) ||
+           (quest.Has(Planner::QuestFlag::DUNGEON_OBJECTIVES) && Planner::ObjectivesMap(quest) == mapId);
+}
+
+// A quest of some dungeon (InsideQuest of its map)
+inline bool AnyDungeonQuest(Planner::QuestRecord const& quest)
+{
+    return quest.Has(Planner::QuestFlag::DUNGEON_ENDER) || quest.Has(Planner::QuestFlag::DUNGEON_OBJECTIVES);
+}
+
 // The dungeon quests the bot holds or can take (the snapshot's slots, then its takeable ones: the core's CanTakeQuest),
 // each once, at its reward's upgrade, that `keep` takes. No class bonus: the job's is not in the snapshot
 template <typename Keep>
@@ -121,13 +135,13 @@ inline std::vector<DungeonQuest> QuestsOf(Planner::QuestIndex const& index, Plan
     return quests;
 }
 
-// The bot's quests of one dungeon (EndsOn). The joiner's worth and the asker's option count these alike (dungeons
-// WD5e); not Take::May, which refuses dungeon quests to every lone bot (WD5a Unclear 6)
+// The bot's quests of one dungeon (InsideQuest, WD27). The joiner's worth and the asker's option count these alike
+// (dungeons WD5e); not Take::May, which refuses dungeon quests to every lone bot (WD5a Unclear 6)
 inline std::vector<DungeonQuest> QuestsOn(Planner::QuestIndex const& index, Planner::Snapshot const& bot,
                                           std::uint32_t mapId)
 {
     return QuestsOf(index, bot,
-                    [&index, mapId](Planner::QuestRecord const& quest) { return EndsOn(index, quest, mapId); });
+                    [&index, mapId](Planner::QuestRecord const& quest) { return InsideQuest(index, quest, mapId); });
 }
 
 // Dungeons WD26 (WD.32): a questing group's dungeon quests, of every dungeon: what its members hold or can take, each
@@ -142,22 +156,20 @@ struct PartyQuest
 inline void AddPartyQuests(Planner::QuestIndex const& index, Planner::Snapshot const& member,
                            std::vector<PartyQuest>& quests)
 {
-    auto const anyDungeon = [](Planner::QuestRecord const& quest)
-    { return quest.Has(Planner::QuestFlag::DUNGEON_ENDER); };
-    for (DungeonQuest const& held : QuestsOf(index, member, anyDungeon))
+    for (DungeonQuest const& held : QuestsOf(index, member, AnyDungeonQuest))
         if (std::none_of(quests.begin(), quests.end(),
                          [&held](PartyQuest const& listed) { return listed.quest == held.quest->id; }))
             quests.push_back({held.quest->id, held.upgradeTenths});
 }
 
-// The group's quests of one dungeon (EndsOn), as QuestsOn gives a bot's
+// The group's quests of one dungeon (InsideQuest), as QuestsOn gives a bot's
 inline std::vector<DungeonQuest> QuestsOn(Planner::QuestIndex const& index, std::span<PartyQuest const> party,
                                           std::uint32_t mapId)
 {
     std::vector<DungeonQuest> quests;
     for (PartyQuest const& listed : party)
         if (Planner::QuestRecord const* const record = index.Find(listed.quest);
-            record && EndsOn(index, *record, mapId))
+            record && InsideQuest(index, *record, mapId))
             quests.push_back({record, listed.upgradeTenths, 0.0f});
     return quests;
 }
@@ -358,13 +370,87 @@ inline std::string Needs(std::uint8_t askerRoles, Dungeon const& dungeon)
 // The party's set-out from its meeting place (dungeons WD5f, WD.26). At Ready it waits at its provisions place until
 // every online bot member it counts is provisioned (Provisions::Provisioned), at most the provisions wait (seconds,
 // Playerbots.Assembly.DungeonProvisionsWaitSeconds); without a provisions place it sets out at once. With no member
-// counted only the wait's end sets it out. Nobody is given food: members fill up by the `provision vendor` trigger
+// counted only the wait's end sets it out. Nobody is given food: members fill up by the `provision vendor` trigger.
+// Dungeons WD27 (WD.33): members with dungeon quests still to take (pendingTakes) hold it as well, with or without a
+// provisions place, within the same wait
 inline bool SetsOut(bool provisionsPlace, std::uint32_t members, std::uint32_t provisioned, std::uint32_t waited,
-                    std::uint32_t wait)
+                    std::uint32_t wait, std::uint32_t pendingTakes = 0)
 {
-    if (!provisionsPlace || waited >= wait)
+    if (waited >= wait)
+        return true;
+    if (pendingTakes)
+        return false;
+    if (!provisionsPlace)
         return true;
     return members && provisioned >= members;
+}
+
+// Dungeons WD27 (WD.33): one of the dungeon's quests as the member's take check sees it. canTake is the game's answer
+// on the bot's thread (Player::CanTakeQuest and CanAddQuest: level, class, race, chain, status, a free log slot)
+struct TakeCandidate
+{
+    std::uint32_t quest = 0;
+    bool canTake = false;
+    bool givenUp = false;  // on the bot's given-up list (Planner::QuestLog's record)
+};
+
+// Where the member stands for its takes: its side (0 Alliance, 1 Horde), the grey level of its level (a quest at or
+// below it is worth nothing), the party's meeting place and the bound around it in yards
+struct TakeFacts
+{
+    std::uint8_t team = 0;
+    std::int32_t greyLevel = 0;
+    std::uint32_t mapId = 0;
+    float x = 0.0f;
+    float y = 0.0f;
+    float bound = 0.0f;
+};
+
+// A quest to take: its nearest usable giver's place (an index into QuestIndex::places) and the giver's yards from the
+// meeting place (2D)
+struct Take
+{
+    std::uint32_t quest = 0;
+    std::uint32_t giver = 0;
+    float yards = 0.0f;
+};
+
+// The member's take list (WD.33): of the candidates, the quests the game lets it take, not grey, not given up, not
+// repeatable (daily, weekly, repeatable or seasonal) and not listed impossible, whose nearest giver on the meeting
+// place's map that its side can use stands within the bound; nearest giver first, then by quest id. Not Take::May,
+// which refuses group and instance quests to a lone bot; the planner's take never reads this list
+inline std::vector<Take> TakeList(Planner::QuestIndex const& index, std::span<TakeCandidate const> candidates,
+                                  TakeFacts const& facts)
+{
+    constexpr std::uint16_t REPEATS = Planner::QuestFlag::DAILY | Planner::QuestFlag::WEEKLY |
+                                      Planner::QuestFlag::REPEATABLE | Planner::QuestFlag::SEASONAL;
+    std::vector<Take> takes;
+    if (!(facts.bound >= 0.0f))
+        return takes;
+    for (TakeCandidate const& candidate : candidates)
+    {
+        Planner::QuestRecord const* const record = index.Find(candidate.quest);
+        if (!record || !candidate.canTake || candidate.givenUp || (record->flags & REPEATS) ||
+            !record->impossible.empty() || (record->level > 0 && record->level <= facts.greyLevel))
+            continue;
+        std::optional<Take> nearest;
+        for (std::uint32_t const giver : record->givers)
+        {
+            if (giver >= index.places.size())
+                continue;
+            Planner::QuestPlace const& place = index.places[giver];
+            if (place.mapId != facts.mapId || !Planner::EnderUsable(place, facts.team))
+                continue;
+            float const yards = std::hypot(place.x - facts.x, place.y - facts.y);
+            if (yards <= facts.bound && (!nearest || yards < nearest->yards))
+                nearest = Take{record->id, giver, yards};
+        }
+        if (nearest)
+            takes.push_back(*nearest);
+    }
+    std::stable_sort(takes.begin(), takes.end(), [](Take const& a, Take const& b)
+                     { return a.yards < b.yards || (a.yards == b.yards && a.quest < b.quest); });
+    return takes;
 }
 }  // namespace DungeonWish
 

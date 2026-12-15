@@ -238,6 +238,9 @@ struct Entry
     float insideZ = 0.0f;
     std::array<Provisions, TEAMS> provisions{};
     std::array<Gathering, TEAMS> gathering{};
+    // Dungeons WD27 (WD.33): its quests (DungeonWish::InsideQuest of mapId), ascending ids, from the planner's quest
+    // index once it is built
+    std::vector<std::uint32_t> quests;
 
     Reach ReachOf(Team team) const
     {

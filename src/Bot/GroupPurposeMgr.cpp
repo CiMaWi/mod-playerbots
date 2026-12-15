@@ -19,6 +19,7 @@
 #include "DBCStores.h"
 #include "DungeonAsk.h"
 #include "DungeonCatalog.h"
+#include "DungeonQuests.h"
 #include "DungeonRunMgr.h"
 #include "DungeonVisits.h"
 #include "DungeonWishRules.h"
@@ -692,6 +693,7 @@ bool GroupPurposeMgr::EndPurpose(uint32 asker, EndReason reason, uint8 step, boo
         return false;
     _heldEnds.erase(asker);
     _setOutWaits.erase(asker);
+    DungeonQuests::Forget(asker);
     _entries.erase(asker);
     _finderJoins.erase(asker);
     // The purpose's dungeon run goes with it, and its saved row (WD9c)
@@ -752,7 +754,10 @@ void GroupPurposeMgr::EndHeldRuns(uint32 now)
 // every online bot member is provisioned (Provisions::Provisioned, read between map updates), at the latest after the
 // provisions wait, at once without a provisions place or at a finder row (DungeonWish::SetsOut; dungeons WD6c: such a
 // party meets in a capital): the step SET_OUT_STEP, saved and published, and a `setout` row on every online bot member
-// (members provisioned, seconds waited). Walks the waiting purposes only; skipped while the catalogue's provisions
+// (members provisioned, seconds waited). Dungeons WD27 (WD.33): within the same wait it also waits for the members'
+// takes of the dungeon's quests (DungeonQuests::Pending, a member's own list made on its thread), has a member that
+// holds a shareable one share it with those that lack it (DungeonQuests::Share), and at the set-out writes each
+// member's `quests` and `quests_held` rows. Walks the waiting purposes only; skipped while the catalogue's provisions
 // places are not resolved, and for a party with no bot member online (its faction is not known)
 void GroupPurposeMgr::SetOutParties(uint32 now)
 {
@@ -782,7 +787,10 @@ void GroupPurposeMgr::SetOutParties(uint32 now)
         bool const place = entry && !finder && entry->provisions[static_cast<size_t>(team)].found;
         uint32 const since = _setOutWaits.try_emplace(asker, now).first->second;
         uint32 const waited = now > since ? now - since : 0;
-        if (!DungeonWish::SetsOut(place, static_cast<uint32>(members.size()), provisioned, waited, wait))
+        if (entry)
+            DungeonQuests::Share(members, asker, *entry);
+        uint32 const pending = entry ? DungeonQuests::Pending(members, asker) : 0;
+        if (!DungeonWish::SetsOut(place, static_cast<uint32>(members.size()), provisioned, waited, wait, pending))
             continue;
 
         _book.SetOut(asker);
@@ -792,16 +800,21 @@ void GroupPurposeMgr::SetOutParties(uint32 now)
         uint32 const map = entry ? entry->mapId : 0;
         for (Player* member : members)
             EventLog::DungeonRun(member, map, "setout", provisioned, waited);
+        if (entry)
+            DungeonQuests::NoteSetOut(members, asker, *entry);
         char const* why = "wait over";
         if (finder)
             why = "finder";
+        else if (pending)
+            why = "wait over, takes pending";
         else if (!place)
             why = "no provisions place";
         else if (provisioned >= members.size())
             why = "all provisioned";
         LOG_INFO("playerbots",
-                 "Group purpose: the dungeon party of {} (group {}) sets out, {} of {} provisioned, {} s waited ({})",
-                 NameOf(asker), purpose->group, provisioned, members.size(), waited, why);
+                 "Group purpose: the dungeon party of {} (group {}) sets out, {} of {} provisioned, {} takes pending, "
+                 "{} s waited ({})",
+                 NameOf(asker), purpose->group, provisioned, members.size(), pending, waited, why);
     }
 }
 
@@ -1112,6 +1125,7 @@ bool GroupPurposeMgr::QuestOn(uint32 asker, EndReason reason, uint8 step)
         // What the end of a dungeon purpose drops (EndPurpose), its run's saved row too (WD9c)
         _heldEnds.erase(asker);
         _setOutWaits.erase(asker);
+        DungeonQuests::Forget(asker);
         _entries.erase(asker);
         _finderJoins.erase(asker);
         DungeonRunMgr::Instance().NotePurposeEnded(asker);
