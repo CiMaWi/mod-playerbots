@@ -736,6 +736,7 @@ struct Situation
     std::vector<std::uint32_t> knownClassQuestSpells;         // sorted: the table's spells the bot knows
     std::vector<std::uint32_t> givenUpQuests;                 // sorted: QuestLog::Record::givenUp (WU21a, WQ34)
     std::vector<std::uint32_t> setAsideQuests;                // sorted: the route's alone (QuestAside::Returns, QU36)
+    std::vector<std::uint32_t> awayQuests;                    // sorted: the route's alone (QuestAway::Held, PT5)
     std::vector<std::uint32_t> trainerTaught;                 // sorted: the table's spells the class trainer teaches
     std::vector<std::pair<std::uint32_t, float>> classBonus;  // PlanGoals fills: (quest, bonus in quests), sorted
     std::vector<ClassTrip> classTrips;                        // PlanGoals fills: one per bonus quest not in the log
@@ -1042,6 +1043,10 @@ struct RoutePlan
     // Only a test's depth asks for them (GoalRoute::Depth::farPlaces)
     std::vector<RoutePlan> farRoutes;
     FarMove move;  // a far route's (QT3a); the near route's stays empty
+    // Planner-2 PT4 (PT.1): on the far route the move's rate picks only (NodeRoute::Plan): the hand-in stops before
+    // its trip in walk order, and the ready quests priced for them, those taken first, then those left
+    std::vector<QuestOrder> handInStops;
+    std::vector<FarHandIn> handIns;
     // Groups and guilds WS3a: the elite and group quests the route's party lacks the strength for (EliteOffer)
     std::vector<EliteOffer> eliteOffers;
     RouteParty party;  // dungeons WD26: a group's plan's members

@@ -893,6 +893,68 @@ inline void OrderlinessScenarios(std::vector<Check>& checks)
         "weights 1.5 / 0.5");
 }
 
+// A deposit is priced by kept stacks (a stack of 20 is one slot) and after the trip's sale (PT6)
+inline std::string DepositPrices(ErrandSnapshot const& bot, float bankYards)
+{
+    float worth = 0.0f;
+    for (ErrandOffer const& offer : CollectOffers(bot, TripProviders()))
+        if (offer.Kind == ErrandKind::BankDeposit)
+            worth = offer.WorthCopper;
+    float const walk = bankYards / RUN_YARDS_PER_SECOND / 60.0f;
+    return " deposit worth " + std::to_string(static_cast<int>(worth)) + " c, round trip " +
+           std::to_string(static_cast<int>(RoundTripCost(bot.Rates, walk))) + " c, detour " +
+           std::to_string(static_cast<int>(DetourCost(bot.Rates, walk, true))) + " c";
+}
+
+inline void DepositByStacks(std::vector<Check>& checks)
+{
+    std::vector<BankMail::KeptEntry> kept(3);
+    kept[0].count = 20;
+    kept[0].dueLevel = 20;
+    kept[1].count = 5;
+    kept[1].dueLevel = 20;
+    kept[1].blocked = true;
+    kept[2].count = 9;
+    kept[2].dueLevel = 5;
+    uint32_t const stacks = BankMail::DepositStacks(kept, 10);
+    Add(checks, "deposit: a stack of 20 is one slot (a blocked and a not yet due stack are none)", stacks == 1,
+        "stacks " + std::to_string(stacks));
+
+    float const FAR_BANK = 1500.0f;
+    ErrandSnapshot full = GovernedBot(0, 8);
+    full.BankDepositSlots = 3;
+    WithServices(full, {{HUB_VENDOR, At(150.0f, 0.0f), SERVICE_VENDOR}},
+                 {{BANKER_ID, At(FAR_BANK, 0.0f), SERVICE_BANKER}});
+    TripPlan const fullPlan = Plan(full, Request(full), TripProviders());
+    Add(checks, "deposit: a full bot with a sale near by and a bank far off sells and opens no bank stop",
+        PlanHasKind(fullPlan, ErrandKind::Sell) && !PlanHasKind(fullPlan, ErrandKind::BankDeposit),
+        Describe(fullPlan) + DepositPrices(full, FAR_BANK));
+
+    ErrandSnapshot nothing = GovernedBot(0, 0);
+    nothing.BankDepositSlots = 12;
+    WithServices(nothing, {}, {{BANKER_ID, At(FAR_BANK, 0.0f), SERVICE_BANKER}});
+    TripPlan const nothingPlan = Plan(nothing, Request(nothing), TripProviders());
+    bool opened = false;
+    for (TripStop const& stop : nothingPlan.Stops)
+        opened = opened || (!stop.OnRoute && HasErrand(stop, ErrandKind::BankDeposit));
+    Add(checks, "deposit: nothing to sell and many kept stacks still opens a bank stop", opened,
+        Describe(nothingPlan) + DepositPrices(nothing, FAR_BANK));
+
+    ErrandSnapshot beside = GovernedBot(0, 8);
+    beside.BankDepositSlots = 3;
+    WithServices(beside, {{HUB_VENDOR, At(380.0f, 0.0f), SERVICE_VENDOR}},
+                 {{BANKER_ID, At(400.0f, 0.0f), SERVICE_BANKER}});
+    TripStop city;
+    city.Place = beside.Stops[0].Place;
+    city.Services = beside.Stops[0].Services;
+    city.Id = HUB_VENDOR;
+    TripPlan const besidePlan = Plan(beside, Request(beside, {city}), TripProviders());
+    Add(checks, "deposit: a bank beside the stop a full bot makes anyway still takes the deposit",
+        besidePlan.Stops.size() == 1 && besidePlan.Stops[0].OnRoute &&
+            HasErrand(besidePlan.Stops[0], ErrandKind::BankDeposit) && besidePlan.Refused.empty(),
+        Describe(besidePlan));
+}
+
 // A due upgrade earns a trip to a banker when it beats the trip; a deposit joins a city stop and earns none
 inline void BankScenarios(std::vector<Check>& checks)
 {
@@ -2589,6 +2651,7 @@ inline std::vector<Check> SyntheticChecks(uint64_t seed = DEFAULT_SEED)
     MailScenarios(checks);
     OrderlinessScenarios(checks);
     BankScenarios(checks);
+    DepositByStacks(checks);
     OrderScenario(checks);
     AuctionScenarios(checks);
     InvariantSearch(checks, seed, SEARCH_ITERATIONS);

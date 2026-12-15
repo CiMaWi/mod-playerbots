@@ -2279,7 +2279,8 @@ void PlayerbotAI::DoNextAction(bool min)
             if (!bot->isMoving() && distance < 10.0f)
                 bot->SetStandState(UNIT_STAND_STATE_SIT);
         }
-        else if (nextAICheckDelay < 1000)
+        // PT8: as below, a master's calm tick does not stand a bot whose meal runs
+        else if (nextAICheckDelay < 1000 && !RestToFullAction::CastKeepsMeal(bot))
             bot->SetStandState(UNIT_STAND_STATE_STAND);
     }
     else if (bot->m_movementInfo.HasMovementFlag(MOVEMENTFLAG_WALKING))
@@ -4114,6 +4115,11 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
     // bot->ClearUnitState(UNIT_STATE_CHASE);
     // bot->ClearUnitState(UNIT_STATE_FOLLOW);
 
+    // PT8: a meal-seated bot is not stood up for a cast that can wait: it fails without a stand or a delay, and the
+    // rest keeps the tick (RestToFullAction::CastKeepsMeal; an urgent heal of another stands it)
+    if (bot->IsSitState() && RestToFullAction::CastKeepsMeal(bot, spellInfo, target))
+        return false;
+
     bool failWithDelay = false;
     if (!bot->IsStandState())
     {
@@ -4458,6 +4464,10 @@ bool PlayerbotAI::CastSpell(uint32 spellId, float x, float y, float z, Item* ite
 
     // bot->ClearUnitState(UNIT_STATE_CHASE);
     // bot->ClearUnitState(UNIT_STATE_FOLLOW);
+
+    // PT8: as in the unit overload; a ground cast heals no one in particular
+    if (bot->IsSitState() && RestToFullAction::CastKeepsMeal(bot, spellInfo))
+        return false;
 
     bool failWithDelay = false;
     if (!bot->IsStandState())

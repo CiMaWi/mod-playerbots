@@ -90,7 +90,8 @@ enum class QuestOrderEnd : std::uint8_t
     NoEnder = 5,   // WQ19b: at the place the look time passed with an expected hand-in not handed in (its failure row)
     Bags = 6,      // WQ18b: as no_ender, but every such hand-in is one the bags refuse: no failure row, the quest stays
     Danger = 7,    // questing-2 QS16a: as dry, but each target the place showed since its quiet began, awareness left
-    Stall = 8      // questing-4 QU35: the stall net, no progress for STALL_MINUTES (dry there, unreached before it)
+    Stall = 8,     // questing-4 QU35: the stall net, no progress for STALL_MINUTES (dry there, unreached before it)
+    EnderAway = 9  // planner PT5: as no_ender, no living ender at its spawn (respawn pending): no row, held
 };
 
 // Questing-2 QS16a: awareness's judgement of a candidate target the bot would fight (Awareness::JudgeTarget, the
@@ -137,6 +138,8 @@ constexpr char const* QuestOrderEndName(QuestOrderEnd end)
             return "danger";
         case QuestOrderEnd::Stall:
             return "stall_net";
+        case QuestOrderEnd::EnderAway:
+            return "ender_away";
         default:
             return "done";
     }
@@ -181,6 +184,21 @@ struct QuestOrder
     // (GroupRoute::MemberRoute::party). Every stop of the group is worked around its one spot (WS17f, WS.49:
     // QuestFieldExec::SpotAnswer); at a party stop a fight waits for the members there (WS.50)
     bool party{false};
+};
+
+// Planner-2 PT4 (PT.1): a ready quest's hand-in as a far move prices it before its trip (NodeRoute::Detail::
+// FarHandIns): taken, a stop before the trip, or left in the log because it costs more than it pays. Its worth, the
+// minutes its stop adds to the move (the walk there and on to the far place less the walk straight there, plus the
+// visit) and the ender's node; `unpriced`: the bound on the searches left its ender unsearched, so the minutes are
+// only the least the stop could add
+struct FarHandIn
+{
+    std::uint32_t quest{0};
+    std::uint32_t node{0};
+    float worth{0.0f};
+    float minutes{0.0f};
+    bool taken{false};
+    bool unpriced{false};
 };
 
 // Whether a refreshed route's order is the running one: the same word and the same place, which is the node when

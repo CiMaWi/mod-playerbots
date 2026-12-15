@@ -806,7 +806,11 @@ bool NewRpgTravelAction::Execute(Event /*event*/)
             return true;
         StatusEnd::TripGiver const giver = StatusEnd::FollowerGiver(held, GiverApproachByTrip());
         if (giver == StatusEnd::TripGiver::Skip)
+        {
             SkipApproachedGiver();
+            if (data->giversSkipped < std::numeric_limits<uint16>::max())
+                ++data->giversSkipped;
+        }
         aside = giver == StatusEnd::TripGiver::Aside;
     }
     data->aside = aside;

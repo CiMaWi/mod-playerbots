@@ -14,6 +14,7 @@
 #include "CcTacticStrategy.h"
 #include "Chat.h"
 #include "Event.h"
+#include "FoodActions.h"
 #include "GenericBuffUtils.h"
 #include "Group.h"
 #include "ItemTemplate.h"
@@ -24,6 +25,7 @@
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
 #include "ServerFacade.h"
+#include "SpellMgr.h"
 #include "WorldPacket.h"
 
 using ai::buff::BuffBelowRefreshTarget;
@@ -62,6 +64,15 @@ bool CastSpellAction::isUseful()
     Unit* spellTarget = GetTarget();
     if (!spellTarget || !spellTarget->IsInWorld() || spellTarget->GetMapId() != bot->GetMapId())
         return false;
+
+    // PT8: a meal-seated bot's cast that can wait is not useful, so the engine goes on to the rest, which keeps it
+    // seated (PlayerbotAI::CastSpell refuses the same for the actions that do not ask this)
+    if (bot->IsSitState())
+    {
+        SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(AI_VALUE2(uint32, "spell id", spell));
+        if (RestToFullAction::CastKeepsMeal(bot, spellInfo, spellTarget))
+            return false;
+    }
 
     // float combatReach = bot->GetCombatReach() + target->GetCombatReach();
     // if (!PlayerbotAI::IsRanged(bot))

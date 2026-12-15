@@ -602,7 +602,7 @@ void RouteRules()
     {
         std::size_t blocked = 0;
         for (QuestOrderEnd const end : {QuestOrderEnd::Done, QuestOrderEnd::Arrived, QuestOrderEnd::Time,
-                                        QuestOrderEnd::Replaced, QuestOrderEnd::NoEnder})
+                                        QuestOrderEnd::Replaced, QuestOrderEnd::NoEnder, QuestOrderEnd::EnderAway})
         {
             BotGoals goals;
             TakePlan(goals, RouteOf({OrderAt(0, 0, Word::Field, {{1, 0, 3}})}), 1000);
@@ -1164,9 +1164,10 @@ void HeldAsk()
         NextOrder(goals, anyOpen, none);
         return goals;
     };
-    std::vector<QuestOrderEnd> const ends = {QuestOrderEnd::Done, QuestOrderEnd::Arrived,  QuestOrderEnd::Time,
-                                             QuestOrderEnd::Dry,  QuestOrderEnd::Replaced, QuestOrderEnd::NoEnder,
-                                             QuestOrderEnd::Bags, QuestOrderEnd::Danger,   QuestOrderEnd::Stall};
+    std::vector<QuestOrderEnd> const ends = {QuestOrderEnd::Done,     QuestOrderEnd::Arrived,  QuestOrderEnd::Time,
+                                             QuestOrderEnd::Dry,      QuestOrderEnd::Replaced, QuestOrderEnd::NoEnder,
+                                             QuestOrderEnd::Bags,     QuestOrderEnd::Danger,   QuestOrderEnd::Stall,
+                                             QuestOrderEnd::EnderAway};
     // The table's own word for an end the route goes on from (not the header's OwnEndGoesOn)
     auto const goesOn = [](QuestOrderEnd end, bool reached)
     {
@@ -1219,7 +1220,7 @@ void HeldAsk()
                     ++rows;
                 }
     }
-    Check(rows == 8 * 9 * 2 * 3 && wrong == 0,
+    Check(rows == 8 * 10 * 2 * 3 && wrong == 0,
           "held ask: an own end the route goes on from (done, arrived, replaced, its time at the place) asks no plan "
           "while the near route holds an order after it, and passes its moments; a failure, danger, the bags, no "
           "ender, the last order, a far goal, an ended run, another goal, a goal awaiting its plan and a done order "
@@ -1436,8 +1437,9 @@ void RouteSwitch()
     }
     {
         std::size_t quiet = 0;
-        for (QuestOrderEnd const end : {QuestOrderEnd::Done, QuestOrderEnd::Arrived, QuestOrderEnd::Time,
-                                        QuestOrderEnd::Replaced, QuestOrderEnd::NoEnder, QuestOrderEnd::Bags})
+        for (QuestOrderEnd const end :
+             {QuestOrderEnd::Done, QuestOrderEnd::Arrived, QuestOrderEnd::Time, QuestOrderEnd::Replaced,
+              QuestOrderEnd::NoEnder, QuestOrderEnd::Bags, QuestOrderEnd::EnderAway})
         {
             BotGoals goals = running({a, b});
             quiet += !EndRouteOrder(goals, a, end, LOG0, 2000, BLOCK_MS) && !goals.route.running && !goals.stalled &&
@@ -1456,7 +1458,7 @@ void RouteSwitch()
         bool const renewed = !EndRouteOrder(goals, a, QuestOrderEnd::Dry, LOG0, 4000, BLOCK_MS) && !goals.stallRow;
         TakePlan(goals, RouteOf({a, b}), 5000);
         bool const passedOver = sameAs(NextOrder(goals, anyOpen, RememberedNodes(goals, LOG0, 5000, BLOCK_MS)), b);
-        Check(quiet == 6 && blocked && row && node && given && renewed && passedOver,
+        Check(quiet == 7 && blocked && row && node && given && renewed && passedOver,
               "switch: only a dry end remembers the order's node, with one row (quest, timed_out/dry, the node); the "
               "node dry again within the block time gets no second row, and the route passes its field order over "
               "(mutant: EndOrder without the row)");
@@ -1713,6 +1715,52 @@ void RouteSwitch()
               "started nothing (an interlude or a goal writes its own) and the slot runs the route goal, not an "
               "interlude in front of it; once per replacement (mutant: the row by the replacement alone, the rule "
               "before QT13)");
+
+        // Planner-2 PT9: the route's row is written where the new route's first order starts, not at the take. The
+        // plan's take sets the flag (TakeGoals, the rule RouteRowDue), a start writes at most one row (TakeRouteRow);
+        // `rows` counts the rows written: one per option's own start (StartOption) and per TakeRouteRow
+        auto const takenPlan = [&]()
+        {
+            auto [goals, was] = replacedBy({});
+            goals.run.running = true;
+            if (RouteRowDue(OrderReplaced(goals), was, goals.slot.Changes(), goals.slot))
+                goals.route.rowDue = true;
+            return goals;
+        };
+        std::size_t rows = 0;
+        BotGoals ends = takenPlan();  // the order ends replaced and the route goal ends in the same update
+        bool const flagged = ends.route.rowDue;
+        EndRun(ends, 5);
+        BeginRun(ends, 99, 5);  // the idle step starts the plan's next option: its own row
+        ends.slot.Set(GoalOf(Goals::GoalKind::Gather, 7, Source::Planner));
+        ++rows;
+        rows += TakeRouteRow(ends) ? 1 : 0;
+        BotGoals ended = takenPlan();  // the goal ends and another holds the slot, nothing reset the flag
+        EndRun(ended, 5);
+        ended.slot.Set(GoalOf(Goals::GoalKind::Gather, 7, Source::Planner));
+        rows += TakeRouteRow(ended) ? 1 : 0;
+        bool const endedOnce = rows == 1 && flagged;
+        BotGoals goesOn = takenPlan();  // the route goal goes on: its new first order starts
+        bool const startsNext = sameAs(NextOrder(goesOn, anyOpen, none), c);
+        std::size_t routeRows = 0;
+        routeRows += TakeRouteRow(goesOn) ? 1 : 0;
+        routeRows += TakeRouteRow(goesOn) ? 1 : 0;  // a second start writes none
+        // an interlude holds the slot when the first order starts
+        BotGoals interlude = takenPlan();
+        interlude.slot.Set(GoalOf(Goals::GoalKind::SickWait, 0, Source::Planner));
+        bool const interludeNone = !TakeRouteRow(interlude) && !interlude.route.rowDue;
+        BotGoals keptRow = running({a, b});  // a kept order: no flag, no row
+        keptRow.slot.Set(routeGoal);
+        keptRow.run.running = true;
+        TakePlan(keptRow, RouteOf({a, c}), 2000);
+        BotGoals laterPlan = takenPlan();  // a laterPlan plan before the order starts: that plan's take decides
+        TakePlan(laterPlan, RouteOf({a, c}), 3000);
+        Check(endedOnce && startsNext && routeRows == 1 && interludeNone && !TakeRouteRow(keptRow) &&
+                  !laterPlan.route.rowDue && !TakeRouteRow(laterPlan),
+              "one goal row (PT9): a replaced order whose route goal ends in the same update gives one row, the "
+              "started option's; one that goes on gives the route's row once, at its first order's start; an "
+              "interlude, a kept order or a laterPlan plan writes none (mutant: the row written at the take, the rule "
+              "before PT9, or a flag that outlives its goal)");
 
         BotGoals keptSame = running({a, b});
         TakePlan(keptSame, RouteOf({a, c}), 2000);
@@ -2592,6 +2640,101 @@ void FarRoute()
     }
 }
 
+// Planner-2 PT4 (PT.1): a far goal's hand-in stops before its trip (NextFar): each a stop, the running order while the
+// far order stays, in order, then the trip, then the arrival's order; the far goal (its slot, its order, its stops)
+// survives a stop's end, a failed stop, a newer plan, a remembered stop and a stop whose start was refused; a stop the
+// bot was taken from is given again at most FAR_TRIPS times, so the stops end; the trip's count is the trip's alone
+void FarStops()
+{
+    constexpr std::uint32_t BLOCK_MS = 10 * 60 * 1000;
+    constexpr std::uint64_t LOG0 = 11;
+    constexpr std::uint32_t NOW = 5000;
+    using Word = QuestOrderWord;
+    NodeMemory const none;
+    QuestOrder const a = OrderAt(0, 0, Word::Field, {{1, 0, 3}});
+    QuestOrder const s1 = OrderAt(2, 0, Word::HandIn, {{4, ORDER_HAND_IN, 1}});
+    QuestOrder const s2 = OrderAt(6, 1, Word::HandIn, {{5, ORDER_HAND_IN, 1}});
+    QuestOrder const f = OrderAt(3, 3, Word::Field, {{7, 0, 2}}, 1);  // the far stop, another map
+    auto const farPlan = [&](std::vector<QuestOrder> stops)
+    {
+        auto plan = std::make_shared<Goals::GoalPlan>();
+        plan->route.orders = {a};
+        plan->route.farRoutes.resize(1);
+        plan->route.farRoutes[0].orders = {f};
+        plan->route.farRoutes[0].handInStops = std::move(stops);
+        return std::shared_ptr<Goals::GoalPlan const>(std::move(plan));
+    };
+    bool there = false;
+    auto const arrived = [&there](QuestOrder const&) { return there; };
+    auto const step = [&](BotGoals& goals, NodeMemory const& memory)
+    { return NextFar(goals, f.node, memory, arrived, LOG0, NOW, BLOCK_MS); };
+    auto const is = [](RouteNext const& next, RouteStep kind, QuestOrder const& order)
+    { return next.step == kind && next.order && SameOrder(*next.order, order); };
+    Active farGoal = GoalOf(Goals::GoalKind::Quest, f.node, Source::Planner);
+    farGoal.targetType = Goals::TargetType::Route;
+    farGoal.reason = Goals::ROUTE_FAR_REASON;
+    auto const start = [&](std::vector<QuestOrder> stops)
+    {
+        BotGoals goals;
+        TakePlan(goals, farPlan(std::move(stops)), 1000);
+        goals.slot.Set(farGoal);
+        goals.run.key = GoalKey(farGoal, Executor::Route);
+        goals.run.running = true;
+        there = false;
+        return goals;
+    };
+    auto const farHeld = [&f](BotGoals const& goals)
+    {
+        return goals.route.farOrder && SameOrder(*goals.route.farOrder, f) && goals.slot.Query().target == f.node &&
+               IsFarRoute(goals.slot.Query());
+    };
+    {
+        BotGoals goals = start({s1, s2});
+        bool const first = is(step(goals, none), RouteStep::Stop, s1) && goals.route.running &&
+                           SameOrder(*goals.route.running, s1) && farHeld(goals) && goals.route.farTrips == 0;
+        bool const ends = EndRouteOrder(goals, s1, QuestOrderEnd::Done, LOG0, NOW, BLOCK_MS) || !goals.route.running;
+        TakePlan(goals, farPlan({}), 2000);  // the plan the stop's end asked for, without stops: the queue stays
+        bool const kept = farHeld(goals) && goals.route.farStops.size() == 2 && goals.route.farStop == 1;
+        bool const second = is(step(goals, none), RouteStep::Stop, s2) && farHeld(goals);
+        FailRouteOrder(goals, s2, StatusEnd::Outcome::Abandoned, "no_walk", LOG0, NOW, BLOCK_MS);
+        bool const trip = is(step(goals, none), RouteStep::Trip, f) && goals.route.farTrips == 1 &&
+                          !goals.route.running && farHeld(goals);
+        there = true;
+        bool const order = is(step(goals, none), RouteStep::Order, f) && goals.route.awaits;
+        Check(first && ends && kept && second && trip && order,
+              "far stops (PT4): the far goal gives its hand-in stops in order as its running order, then the trip "
+              "(counted alone), then the arrival's order; it survives a stop's end, a failed stop and a newer plan "
+              "without stops (mutant: a failed stop blocks the trip)");
+    }
+    {
+        BotGoals goals = start({s1, s2});
+        std::size_t given = 0;
+        RouteNext next = step(goals, none);
+        for (std::size_t round = 0; round < 3 * FAR_TRIPS && is(next, RouteStep::Stop, s1); ++round)
+        {
+            ++given;  // the bot taken from it (an interlude): its executor ended nothing
+            next = step(goals, none);
+        }
+        bool const again = given == FAR_TRIPS && is(next, RouteStep::Stop, s2) && farHeld(goals);
+        goals.route.running.reset();  // s2's start refused (StartFar): passed over
+        bool const refused = is(step(goals, none), RouteStep::Trip, f) && goals.route.farTrips == 1;
+        Check(again && refused,
+              "far stops (PT4): a stop the bot was taken from is given again, at most FAR_TRIPS times, then the next; "
+              "one whose start was refused is passed over for the trip: the stops end (mutant: given again forever)");
+    }
+    {
+        BotGoals goals = start({s1, s2});
+        NodeMemory shut;
+        shut.shut = {s1.node};
+        bool const skipped = is(step(goals, shut), RouteStep::Stop, s2);
+        BotGoals plain = start({});
+        bool const straight = is(step(plain, none), RouteStep::Trip, f) && !plain.route.running;
+        Check(skipped && straight,
+              "far stops (PT4): a remembered stop is passed over; without stops the far goal's trip comes first, as "
+              "before");
+    }
+}
+
 // Questing-4 QU35: with no clock that ranks a goal again, every kind ends by itself (its own end ends the goal, and the
 // idle step's full choice follows), and the stall net watches the kinds without a hard end of their own while the
 // status that carries them out runs. One row a kind, its end driven where its rule is pure here; the trips', the
@@ -2809,6 +2952,7 @@ int main()
     ShareRefresh();
     OrderToItsEnd();
     FarRoute();
+    FarStops();
     SeenEmpty();
     DangerMemory();
     DangerEntries();

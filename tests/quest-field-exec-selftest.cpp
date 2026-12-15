@@ -520,7 +520,7 @@ struct Invariants
     Invariant wayEnd{"a way ends arrived once arrived with no work found, time only when never so, else replaced"};
     std::size_t withExpected{0};
     std::size_t withHandIns{0};
-    std::size_t ends[8]{};  // by QuestOrderEnd
+    std::size_t ends[10]{};  // by QuestOrderEnd
 };
 
 StatusEnd::Outcome ExpectedOutcome(QuestOrderEnd end)
@@ -532,6 +532,7 @@ StatusEnd::Outcome ExpectedOutcome(QuestOrderEnd end)
         case QuestOrderEnd::Arrived:
             return StatusEnd::Outcome::Arrived;
         case QuestOrderEnd::Bags:
+        case QuestOrderEnd::EnderAway:
         case QuestOrderEnd::Time:
         case QuestOrderEnd::Dry:
         case QuestOrderEnd::Danger:
@@ -2350,14 +2351,38 @@ void SwitchRules()
                         X::NoEnderQuests(run).size() == 3;
         }
         Check(kept && passedOn == 6, "bags: no refusal keeps no_ender with its rows; any other end is named as found");
+        // PT5: a hand-in whose ender is away closes its need with no row; every quest away is ender_away, a mix leaves
+        // the refused ones their no_ender (mutant: the away test not asked)
+        auto const never = [](std::uint32_t) { return false; };
+        QuestOrderRun allAway = handIns();
+        QuestOrderEnd const awayEnd =
+            X::NameEnd(allAway, QuestOrderEnd::NoEnder, never, never, [](std::uint32_t) { return true; });
+        Check(awayEnd == QuestOrderEnd::EnderAway && X::NoEnderQuests(allAway).empty() &&
+                  allAway.open.back().left == 4 && X::OutcomeOf(awayEnd) == StatusEnd::Outcome::TimedOut &&
+                  !Pursuit::WritesFailure(true, X::OutcomeOf(awayEnd), QuestOrderEndName(awayEnd)) &&
+                  !X::GivesUpTakes(awayEnd) && std::string(QuestOrderEndName(awayEnd)) == "ender_away" &&
+                  std::string(X::RowSource(QuestOrderWord::HandIn, awayEnd)) == "hand_in:ender_away",
+              "ender away: every hand-in left is one whose ender is away: the end is ender_away, no row, no give-up");
+        QuestOrderRun mixedAway = handIns();
+        QuestOrderEnd const mixedAwayEnd = X::NameEnd(mixedAway, QuestOrderEnd::NoEnder, never, never,
+                                                      [](std::uint32_t quest) { return quest != 61; });
+        Check(mixedAwayEnd == QuestOrderEnd::NoEnder && X::NoEnderQuests(mixedAway) == std::vector<std::uint32_t>{61},
+              "ender away: with a refused ender among them the end stays no_ender, and only the refused one's quest "
+              "gets a row");
+        QuestOrderRun bagsAndAway = handIns();
+        QuestOrderEnd const bagsAwayEnd = X::NameEnd(
+            bagsAndAway, QuestOrderEnd::NoEnder, [](std::uint32_t quest) { return quest == 60; }, never,
+            [](std::uint32_t quest) { return quest != 60; });
+        Check(bagsAwayEnd == QuestOrderEnd::EnderAway && X::NoEnderQuests(bagsAndAway).empty(),
+              "ender away: bags-refused and away hand-ins together end ender_away with no row");
     }
     {
         std::size_t own = 0;
-        for (QuestOrderEnd const end :
-             {QuestOrderEnd::Done, QuestOrderEnd::Arrived, QuestOrderEnd::Time, QuestOrderEnd::Dry,
-              QuestOrderEnd::Replaced, QuestOrderEnd::NoEnder, QuestOrderEnd::Bags, QuestOrderEnd::Danger})
+        for (QuestOrderEnd const end : {QuestOrderEnd::Done, QuestOrderEnd::Arrived, QuestOrderEnd::Time,
+                                        QuestOrderEnd::Dry, QuestOrderEnd::Replaced, QuestOrderEnd::NoEnder,
+                                        QuestOrderEnd::Bags, QuestOrderEnd::Danger, QuestOrderEnd::EnderAway})
             own += X::OwnEnd(QuestOrderEndName(end), X::OutcomeOf(end)) == end;
-        Check(own == 8 && !X::OwnEnd(nullptr, StatusEnd::Outcome::Ordered) &&
+        Check(own == 9 && !X::OwnEnd(nullptr, StatusEnd::Outcome::Ordered) &&
                   !X::OwnEnd("order", StatusEnd::Outcome::Ordered) &&
                   !X::OwnEnd("dry", StatusEnd::Outcome::Interrupted) &&
                   !X::OwnEnd("replaced", StatusEnd::Outcome::Interrupted) &&
@@ -2819,14 +2844,14 @@ void RefusedTakeCases()
     {
         QuestOrderRun const open = runOf(orderOf(QuestOrderWord::HandIn, {{QUEST_A, TAKE, 1}}), {});
         std::size_t none = 0;
-        for (QuestOrderEnd const end :
-             {QuestOrderEnd::Done, QuestOrderEnd::Arrived, QuestOrderEnd::Replaced, QuestOrderEnd::Bags})
+        for (QuestOrderEnd const end : {QuestOrderEnd::Done, QuestOrderEnd::Arrived, QuestOrderEnd::Replaced,
+                                        QuestOrderEnd::Bags, QuestOrderEnd::EnderAway})
             none += rows(open, end).empty() && !X::GivesUpTakes(end);
         QuestOrderRun walking = open;
         walking.arrivedAt = 0;
         bool const beforeArrival = rows(walking, QuestOrderEnd::Time).empty();
         bool const timeAtGiver = rows(open, QuestOrderEnd::Time) == Quests{QUEST_A};
-        Check(none == 4 && beforeArrival && timeAtGiver,
+        Check(none == 5 && beforeArrival && timeAtGiver,
               "refused take: done, arrived, replaced and bags write no row; time writes one at the giver after the "
               "arrival and none on the way (mutant: every end gives up its takes)");
 

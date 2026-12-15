@@ -197,6 +197,16 @@ constexpr bool MealHolds(bool needHealth, bool needMana, bool eating, bool drink
     return (needHealth && eating) || (needMana && drinking);
 }
 
+// PT8: a seated bot whose meal runs (MealHolds) and that is out of combat keeps its seat: a cast that can wait (a
+// buff, a self-heal, Life Tap, a conjure) is not started, since the engine stands any cast's caster and the rest sat it
+// with a new piece at once (PT7b: the bar never fills). Only a heal of another unit below `criticalPct` health stands
+// it. The master's calm tick asks the same with no heal: it stands every bot but one whose meal runs
+constexpr bool CastKeepsMeal(bool seated, bool mealRuns, bool inCombat, bool healsOther, float targetHealthPct,
+                             float criticalPct)
+{
+    return seated && mealRuns && !inCombat && !(healsOther && targetHealthPct < criticalPct);
+}
+
 // AT8 (awareness-3): the rest's tick. A bot that needs a meal starts no piece while it moves (the piece would break),
 // while the steering layer has it, while a loot waits (looting comes first) or while the core still flags it in combat
 // (no food then). It holds the tick meanwhile, so nothing below the rest takes it away. A bot that is full, or has

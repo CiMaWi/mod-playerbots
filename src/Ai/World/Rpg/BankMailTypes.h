@@ -241,6 +241,16 @@ struct CarriedKeeps
     uint32_t auctionGain = 0;      // the auction stock among them: listing's worth above the vendor's payout (WA3b)
 };
 
+// The bag slots a deposit frees: one per kept stack that stays in the bags for a later level (a stack's units are not
+// slots). A due stack stays (auction stock, WA7b), so does one the core will not bank
+inline uint32_t DepositStacks(std::vector<KeptEntry> const& items, uint32_t level)
+{
+    uint32_t stacks = 0;
+    for (KeptEntry const& item : items)
+        stacks += item.dueLevel > level && !item.blocked ? 1 : 0;
+    return stacks;
+}
+
 enum class VisitKind : uint8_t
 {
     Mail,

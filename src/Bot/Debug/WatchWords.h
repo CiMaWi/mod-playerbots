@@ -459,6 +459,7 @@ constexpr Line TABLE[] = {
     {Kind::QuestExec, ORDER_END, "dry", "Leaving {place|this place}: nothing more to find"},
     {Kind::QuestExec, ORDER_END, "replaced", "Leaving {place|this place}: new plans"},
     {Kind::QuestExec, ORDER_END, "no_ender", "Leaving {place|this place}: could not hand the quest in"},
+    {Kind::QuestExec, ORDER_END, "ender_away", "Leaving {place|this place}: the one I came to see is not here"},
     {Kind::QuestExec, ORDER_END, "bags", "Leaving {place|this place}: no bag space for the hand-in"},
     {Kind::QuestExec, ORDER_END, "danger", "Leaving {place|this place}: too dangerous"},
     {Kind::QuestExec, ORDER_END, "stall_net", "Leaving {place|this place}: no progress here"},

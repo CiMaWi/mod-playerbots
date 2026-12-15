@@ -195,16 +195,13 @@ constexpr FirstActor WhoActsFirst(bool held, std::uint32_t holder, std::uint32_t
     return held && holder == status ? FirstActor::Follower : FirstActor::Holder;
 }
 
-// QT38 (QS.6: a bot takes every quest it comes across): the follower of a held trip runs its holder's giver search on
-// the way, for a holder whose own executor runs it off a trip (questing's statuses: the trips of errands, gathering,
-// fishing, outdoor PvP and travel's own status belong to other plans and keep going), and only on foot on a walk: a
-// flight, a vessel's leg (its approach to the dock too) and a route still asked for keep going; a fight never reaches
-// the follower. The search's own bounds hold (its reach, its give-up and its skip), so the detour has no second rule
-constexpr bool HolderTakesGivers(std::uint32_t holder)
-{
-    return holder == STATUS_GO_GRIND || holder == STATUS_GO_CAMP || holder == STATUS_WANDER_RANDOM ||
-           holder == STATUS_WANDER_NPC || holder == STATUS_DO_QUEST || holder == STATUS_TRAVEL_FLIGHT;
-}
+// QT38, PT.2 (QS.6: a bot takes every quest it comes across): the follower of a held trip runs the giver search on the
+// way, whatever the trip is for: every status's trip but outdoor PvP's (a fight that is not to be turned aside) and
+// a group follow trip (FOLLOW_HOLDER, past the last status: cohesion, not errands). It does so only on foot on a walk:
+// a flight, a vessel's leg (its approach to the dock too) and a route still asked for keep going; a fight never
+// reaches the follower. The search's own bounds hold (its reach, its give-up and its skip), so the detour has no
+// second rule
+constexpr bool HolderTakesGivers(std::uint32_t holder) { return holder < STATUS_COUNT && holder != STATUS_OUTDOOR_PVP; }
 
 constexpr bool FollowerTakesGivers(std::uint32_t holder, bool onFoot, bool walking)
 {

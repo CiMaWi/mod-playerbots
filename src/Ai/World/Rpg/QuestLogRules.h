@@ -75,7 +75,8 @@ struct Record
 };
 
 // Given up: GIVE_UP_LIMIT give-ups of any cause (a refused take too, WQ.44 item 2; a failed hand-in too, questing-4
-// QU18: an ender away for a while costs one order, not the quest)
+// QU18; an ender that is away (dead, respawn pending) writes no row at all: planner PT5 ends the order `ender_away`
+// and QuestAway holds the hand-in out of the route until the respawn)
 inline Record Read(std::vector<std::pair<std::uint32_t, QuestFail::Row>> const& rows)
 {
     Record record;

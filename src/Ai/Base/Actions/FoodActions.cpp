@@ -9,10 +9,12 @@
 #include "Event.h"
 #include "EventLog.h"
 #include "GroupProvisions.h"
+#include "ItemBuffRules.h"
 #include "NewRpgAction.h"
 #include "Playerbots.h"
 #include "SpellAuraEffects.h"
 #include "SpellAuras.h"
+#include "SpellInfo.h"
 #include "Steering.h"
 #include "Upkeep.h"
 #include "UpkeepRules.h"
@@ -210,6 +212,18 @@ bool RestToFullAction::MealRuns(Player* bot)
                              Drinking(bot));
 }
 
+bool RestToFullAction::CastKeepsMeal(Player* bot, SpellInfo const* spellInfo, Unit* target)
+{
+    if (!bot->IsSitState())
+        return false;
+
+    bool const healsOther = spellInfo && target && target != bot &&
+                            (spellInfo->HasEffect(SPELL_EFFECT_HEAL) || spellInfo->HasAura(SPELL_AURA_PERIODIC_HEAL));
+    return Upkeep::CastKeepsMeal(true, MealRuns(bot), bot->IsInCombat(), healsOther,
+                                 healsOther ? target->GetHealthPct() : 100.0f,
+                                 static_cast<float>(sPlayerbotAIConfig.CriticalHealth));
+}
+
 bool RestToFullAction::Execute(Event event)
 {
     bool const needHealth = !bot->IsFullHealth();
@@ -241,11 +255,14 @@ void RestToFullAction::NoteCut(PlayerbotAI* botAI, Player* bot, AuraApplication 
     if (mode == AURA_REMOVE_BY_EXPIRE || mode == AURA_REMOVE_BY_DEATH ||
         !(spell->AuraInterruptFlags & AURA_INTERRUPT_FLAG_NOT_SEATED))
         return;
-    if (!spell->HasAura(SPELL_AURA_MOD_REGEN) && !spell->HasAura(SPELL_AURA_OBS_MOD_HEALTH) &&
-        !spell->HasAura(SPELL_AURA_MOD_POWER_REGEN) && !spell->HasAura(SPELL_AURA_OBS_MOD_POWER))
+    bool const restoresHealth = spell->HasAura(SPELL_AURA_MOD_REGEN) || spell->HasAura(SPELL_AURA_OBS_MOD_HEALTH);
+    bool const restoresMana = spell->HasAura(SPELL_AURA_MOD_POWER_REGEN) || spell->HasAura(SPELL_AURA_OBS_MOD_POWER);
+    if (!restoresHealth && !restoresMana)
         return;
-    // a meal that did its job is no break
-    if (bot->IsFullHealth() && (!bot->GetMaxPower(POWER_MANA) || IsFullMana(bot)))
+    // a meal that did its job is no break: what this aura restores is full, as the full-bar rule stands it (PT8: a
+    // food's end at full health is no cut while the mana is short, a drink's at full mana while the health is)
+    if (ItemUse::MealStandsUp(restoresHealth, bot->IsFullHealth(), restoresMana,
+                              !bot->GetMaxPower(POWER_MANA) || IsFullMana(bot), false))
         return;
 
     Engine* const engine = botAI->GetCurrentEngine();
