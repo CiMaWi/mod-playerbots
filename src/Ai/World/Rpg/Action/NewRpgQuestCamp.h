@@ -7,6 +7,7 @@
 #ifndef PLAYERBOTS_NEWRPGQUESTCAMP_H
 #define PLAYERBOTS_NEWRPGQUESTCAMP_H
 
+#include <optional>
 #include <vector>
 
 #include "Common.h"
@@ -25,7 +26,14 @@ inline constexpr uint32 QUEST_SCAN_MS = Planner::QuestFieldExec::SCAN_MS;  // a 
 inline constexpr float QUEST_SCAN_YARDS = 150.0f;                          // and at most this far (and within sight)
 
 void CampTrigger(PlayerbotAI* botAI, Player* bot, Creature* creature, QuestGroupBoard::Trigger cause, uint32& lookMs);
-std::vector<Planner::QuestFieldExec::Mate> PartyMates(Player* bot, Planner::QuestOrder const& order, float range);
+// Groups-guilds WS17f (WS.49): a look of an arrived order at its group's held stop asks the group's spot
+// (QuestGroupBoard::ReadSpot) and keeps its candidates to it (QuestFieldExec::SpotAnswer); none: no group stop, the
+// look works as any other. The member that set the spot writes it (`QuestGroup spot`, `quest_exec spot`)
+std::optional<Planner::QuestFieldExec::SpotChoice> AskSpot(Player* bot, Planner::QuestOrderRun const& run,
+                                                           std::vector<Planner::QuestFieldExec::Candidate>& candidates,
+                                                           uint32 questId);
+// The spot moved to a take of the member's (SpotWord::Move): the board's move and its rows
+void MoveSpot(Player* bot, Planner::QuestOrderRun const& run, float x, float y, uint32 questId);
 }  // namespace NewRpgInternal
 
 #endif

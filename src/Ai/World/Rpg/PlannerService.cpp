@@ -3119,6 +3119,9 @@ void OnOrderEnd(PlayerbotAI* botAI, QuestOrder const& order, QuestOrderEnd end, 
     if (!state.goals || !bot)
         return;
     GoalApply::BotGoals& goals = *state.goals;
+    // Groups and guilds WS17f (WS.49): a member whose order ended left its stop: its busy mark on the spot lapses
+    if (bot->GetGroup())
+        QuestGroupBoard::Instance().NoteSpotRelease(bot->GetGUID().GetRawValue());
     bool const route = GoalApply::IsRouteOrder(goals, order);
     uint64 const log = LogNow(bot);
     uint32 const now = getMSTime();
@@ -3149,6 +3152,8 @@ void OnOrderFailed(PlayerbotAI* botAI, QuestOrder const& order, StatusEnd::Outco
         return;
     GoalApply::BotGoals& goals = *state.goals;
     GoalApply::NoteOrderLeft(goals, order, outcome, SpotOf(bot));  // a take-over: where the bot left its order
+    if (bot->GetGroup())
+        QuestGroupBoard::Instance().NoteSpotRelease(bot->GetGUID().GetRawValue());  // WS17f: as OnOrderEnd
     if (!GoalApply::FailsOrder(outcome))
         return;
     bool const route = GoalApply::IsRouteOrder(goals, order);

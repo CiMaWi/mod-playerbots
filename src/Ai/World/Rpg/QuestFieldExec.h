@@ -1442,59 +1442,6 @@ inline char const* RowSource(QuestOrderWord word, QuestOrderEnd end)
     return SOURCES[w][e];
 }
 
-// Groups-guilds WS16d-3 (WS.42): a member works a party stop (QuestOrder::party) together. Its mates are the other
-// members present (in its group now, on its map, alive, within the look's range), where they stand (PartyMate). With
-// none present the stop is worked as any other
-using Mate = PartyMate;
-
-struct NearestOf
-{
-    std::size_t index{0};
-    float yards{0.0f};  // planar
-};
-
-inline std::optional<NearestOf> NearestMate(std::span<Mate const> mates, float x, float y)
-{
-    std::optional<NearestOf> nearest;
-    for (std::size_t i = 0; i < mates.size(); ++i)
-    {
-        float const yards = std::hypot(mates[i].x - x, mates[i].y - y);
-        if (!nearest || yards < nearest->yards)
-            nearest = NearestOf{i, yards};
-    }
-    return nearest;
-}
-
-inline bool NearMate(std::span<Mate const> mates, float x, float y, float reach)
-{
-    std::optional<NearestOf> const nearest = NearestMate(mates, x, y);
-    return nearest && nearest->yards <= reach;
-}
-
-// The look's creatures a member at a party stop may take: those within `reach` (awareness's helpYards) of a mate. One
-// that stands with a mate and finds none near either keeps them all, so the pair moves on together (its mate, then
-// apart, follows by StepsToMate). Objects are no fight and stay. Returns whether the rule applies to this look (the
-// seek of the picked kind then asks NearMate too); false with no mate
-inline bool KeepByMates(std::vector<Candidate>& candidates, std::span<Mate const> mates, float x, float y, float reach)
-{
-    if (mates.empty())
-        return false;
-    auto const apart = [mates, reach](Candidate const& candidate)
-    { return candidate.kind == FieldKind::Creature && !NearMate(mates, candidate.x, candidate.y, reach); };
-    bool const nearOne = std::any_of(candidates.begin(), candidates.end(), [&apart](Candidate const& candidate)
-                                     { return candidate.kind == FieldKind::Creature && !apart(candidate); });
-    if (!nearOne && NearMate(mates, x, y, reach))
-        return false;
-    std::erase_if(candidates, apart);
-    return true;
-}
-
-// Whether a member at a party stop walks to its nearest mate: it stands apart from every one present
-inline bool StepsToMate(std::span<Mate const> mates, float x, float y, float reach)
-{
-    return !mates.empty() && !NearMate(mates, x, y, reach);
-}
-
 // Groups-guilds WS17e (plan 3.11 point 2, WS.49): the one point a quest group works a stop around, the board entry's
 // (under its mutex; plain data). Unset until the first member arrives, cleared with the stop. A member marks it busy
 // while it holds a target, fights or loots there, renewing the mark each look; the spot moves only while no mark is

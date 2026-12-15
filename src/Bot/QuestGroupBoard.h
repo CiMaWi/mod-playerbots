@@ -127,6 +127,31 @@ public:
     // at `node` ended without success (dry, time, danger, a stall); at the group's held stop that ends the stop
     // (`failed`), and the plan is old
     void NoteOrderFailed(uint64 member, uint32 node);
+    // Groups-guilds WS17f (WS.49): the one spot the group works its held stop around (QuestFieldExec::Spot on the
+    // board entry, under its mutex; cleared with the stop and a new roster). `on`: the member is present and its
+    // order's node is the group's held stop, so its look asks QuestFieldExec::SpotAnswer; `set`: this read set the
+    // spot (the member arrived first) or replaced another stop's; `idle`: no member's busy mark is live (Spot::Idle)
+    struct SpotView
+    {
+        bool on = false;
+        bool set = false;
+        bool idle = false;
+        float x = 0.0f;
+        float y = 0.0f;
+    };
+    // The member's map thread, a look of its order arrived at `node`, standing at x, y (one atomic load while no group
+    // has a board entry; O(1) under the mutex): the first arrival sets the spot; the look holds no target, so the
+    // member's own busy mark lapses (Spot::Release) before Idle is read
+    SpotView ReadSpot(uint64 member, uint32 node, float x, float y);
+    // The member's map thread: its look took a target with the spot idle (SpotWord::Move); the spot moves to x, y and
+    // the member marks it busy. False: the spot is no longer the group's at `node`
+    bool MoveSpot(uint64 member, uint32 node, float x, float y);
+    // The member's map thread: it holds a target at the spot of the held stop at `node` (renewed while it does, at
+    // most every few seconds by the caller; a fight or loot keeps the mark SPOT_BUSY_MS after the last renewal)
+    void NoteSpotBusy(uint64 member, uint32 node);
+    // The member's map thread: its order ended, it left the stop; its busy mark lapses (an away member's lapses on the
+    // write that marks it away, a dead one is away)
+    void NoteSpotRelease(uint64 member);
     // WS17c, the member's map thread: whether the member's newest job read a share of its group's plan (the plan the
     // pool answers is that job's): its route is then the group's (GoalApply::OrderAtPlan::share)
     bool ReadShare(uint64 member) const;

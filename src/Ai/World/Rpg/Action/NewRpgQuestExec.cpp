@@ -80,7 +80,6 @@
 #include "WorldSession.h"
 
 using NewRpgInternal::CampTrigger;
-using NewRpgInternal::PartyMates;
 using NewRpgInternal::QUEST_SCAN_YARDS;
 
 namespace
@@ -99,6 +98,9 @@ constexpr uint8 TRACED_ATTACK = 1;
 constexpr uint8 TRACED_WALK = 2;
 // Questing-2 QS28: the attack calls per hold that write a row (the night check counts calls per kill)
 constexpr uint8 ATTACK_ROWS = 10;
+// Groups-guilds WS17f: a member busy at its group's spot renews its mark this often (QuestFieldExec::SPOT_BUSY_MS)
+constexpr uint32 SPOT_RENEW_MS = 5000;
+using Planner::QuestFieldExec::SpotWord;
 
 // A quest_exec decision row (world-log.md): ref is the quest
 void Trace(Player* bot, std::string_view choice, std::string_view reason, float value, uint32 questId,
@@ -763,6 +765,13 @@ bool NewRpgDoQuestAction::DoOrder(NewRpgInfo::DoQuest& data)
     {
         partRow("quest exec engage");
         NewRpgHelpers::StandFromOrderWait(botAI, "target");
+        // Groups-guilds WS17f (WS.49): a target taken at the group's spot keeps the member's busy mark (the spot does
+        // not move while one is busy there), renewed every SPOT_RENEW_MS
+        if (spotBusyMs && getMSTimeDiff(spotBusyMs, now) >= SPOT_RENEW_MS)
+        {
+            spotBusyMs = std::max<uint32>(now, 1);
+            QuestGroupBoard::Instance().NoteSpotBusy(bot->GetGUID().GetRawValue(), run.order.node);
+        }
         ObjectGuid const target = data.targetGuid;
         bool const engaged = EngageHeld(data);
         // PN48 fix (QuestFieldExec::YieldOf): a held target whose approach waits on a trip lets the trip step; the
@@ -794,8 +803,9 @@ bool NewRpgDoQuestAction::DoOrder(NewRpgInfo::DoQuest& data)
     // or walk): the trip is the walk, and its follower steps on (QuestFieldExec::YieldOf)
     if (botAI->GetTravel().Trip())
         return false;
-    // Groups-guilds WS16d-3 (WS.42): at a party stop a member apart from every present mate walks to the nearest
-    if (StepToMate(data))
+    // Groups-guilds WS17f (WS.49): at its group's held stop a member walks to the group's spot, or stands there while
+    // another is busy with nothing in reach of it (its last look's answer)
+    if (StepToSpot(data))
         return true;
     // Awareness AW54d (DP.23): a look that left a creature and holds none waits aside or ends the order (awareness's
     // NewRpgQuestWait.cpp); else nothing was left. AS33 (AS32 fault 1b): asked before the trigger's walk, since an
@@ -903,13 +913,26 @@ bool NewRpgDoQuestAction::LookOrder(NewRpgInfo::DoQuest& data)
                 !Planner::QuestExec::Remembered(data.sightLeft, go->GetGUID()) && !SkipListed(data, go))
                 add(go->GetEntry(), true, 0, go->GetSpawnId(), go->GetPositionX(), go->GetPositionY());
     }
-    // Groups-guilds WS16d-3 (WS.42): at a party stop only the creatures within helpYards of a present mate
-    // (KeepByMates); the seek of the picked kind asks the same (partyMates, for this look's picks only)
-    std::vector<Planner::QuestFieldExec::Mate> mates = PartyMates(bot, run.order, range);
-    if (!Planner::QuestFieldExec::KeepByMates(candidates, mates, bot->GetPositionX(), bot->GetPositionY(),
-                                              AwarenessRules::STRENGTH.helpYards))
-        mates.clear();
-    partyMates = std::move(mates);
+    // Groups-guilds WS17f (WS.49): at the group's held stop, arrived, the look keeps to the group's spot
+    // (QuestFieldExec::SpotAnswer): Take, only the candidates within helpYards of it (the seek of the picked kind asks
+    // the same, spotWord for this look's picks); Move, any, and the spot goes to the take; Walk and Stay take none
+    // (StepToSpot). Targets seen but kept from are a find: a member waiting on the others' fight is not dry
+    bool const seen = !candidates.empty();
+    spotBusyMs = 0;  // the look holds no target: ReadSpot let its mark lapse
+    std::optional<Planner::QuestFieldExec::SpotChoice> const spot =
+        NewRpgInternal::AskSpot(bot, run, candidates, data.questId);
+    spotWord = spot ? static_cast<uint8>(1 + static_cast<uint8>(spot->word)) : 0;
+    spotNode = run.order.node;
+    spotX = spot ? spot->x : 0.0f;
+    spotY = spot ? spot->y : 0.0f;
+    if (spot && (spot->word == SpotWord::Walk || spot->word == SpotWord::Stay))
+    {
+        if (seen)
+            data.order->lastFound = Planner::QuestFieldExec::Stamp(getMSTime());
+        else if (spot->word == SpotWord::Stay)
+            spotWord = 0;  // nothing in sight at the spot: the order's own empty look and walk
+        return false;
+    }
     scanRow.reset();
     PerfMonitorScope const pickRow(
         PerfMonitor::IsEnabled() ? sPerfMonitor.acquire(PERF_MON_TOTAL, "quest exec look pick") : nullptr);
@@ -931,15 +954,23 @@ bool NewRpgDoQuestAction::LookOrder(NewRpgInfo::DoQuest& data)
     {
         uint32 const need = candidates[*at].need;
         uint32 const entry = candidates[*at].entry;
+        float const atX = candidates[*at].x;
+        float const atY = candidates[*at].y;
         if (PickNeed(data, need) && SeekHeld(data, entry))
         {
-            partyMates.clear();
+            // WS17f: the take at the spot marks the member busy there; a Move takes the spot along
+            if (spot && spot->word == SpotWord::Move)
+                NewRpgInternal::MoveSpot(bot, run, atX, atY, data.questId);
+            else if (spot)
+                QuestGroupBoard::Instance().NoteSpotBusy(bot->GetGUID().GetRawValue(), run.order.node);
+            spotBusyMs = spot ? std::max<uint32>(getMSTime(), 1) : 0;
+            spotWord = 0;
             return true;
         }
         std::erase_if(candidates, [need, entry](Candidate const& candidate)
                       { return candidate.need == need && candidate.entry == entry; });
     }
-    partyMates.clear();
+    spotWord = 0;
     return false;
 }
 
@@ -1018,14 +1049,13 @@ bool NewRpgDoQuestAction::SeekTarget(NewRpgInfo::DoQuest& data, float maxYards, 
     // ones nearer than it, at most PICK_CANDIDATES, one class and no wait. When the pick takes none, Judge on each
     // keeps the left rows and the order's judgements, and the unasked one is taken
     std::shared_ptr<Planner::NodeTargets const> const nodes = data.order ? Planner::Nodes() : nullptr;  // QS25a: once
-    // Groups-guilds WS16d-3: a party stop's look asks for a creature within helpYards of a mate (LookOrder's
-    // partyMates)
-    auto const valid = [this, &data, &nodes](Creature* creature)
+    // Groups-guilds WS17f (WS.49): a look kept to the group's spot (LookOrder's Take) seeks within helpYards of it
+    bool const atSpot = spotWord == 1 + static_cast<uint8>(Planner::QuestFieldExec::SpotWord::Take);
+    auto const valid = [this, &data, &nodes, atSpot](Creature* creature)
     {
         return ValidTarget(data, creature, nodes.get()) &&
-               (partyMates.empty() ||
-                Planner::QuestFieldExec::NearMate(partyMates, creature->GetPositionX(), creature->GetPositionY(),
-                                                  AwarenessRules::STRENGTH.helpYards));
+               (!atSpot || std::hypot(creature->GetPositionX() - spotX, creature->GetPositionY() - spotY) <=
+                               AwarenessRules::STRENGTH.helpYards);
     };
     std::vector<Creature*> asked;
     Creature* unasked = nullptr;

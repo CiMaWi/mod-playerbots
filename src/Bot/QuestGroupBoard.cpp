@@ -48,6 +48,7 @@
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
+#include "QuestFieldExec.h"
 #include "QuestGroupConfig.h"
 #include "QuestGroupKey.h"
 #include "QuestGroupRules.h"
@@ -109,10 +110,11 @@ uint32 FirstNode(Planner::Goals::RoutePlan const* route)
 // far routes are unpriced), the stop a moved plan left shut (WS13b; WS17c: the stop the group's hold left, and the
 // held stop as the route's first while the members' needs list it, `held`). WS13c, `alone`: one member's own route as
 // the one rule counts it, its snapshot an ungrouped bot's (no elite or instance quest listed by a group's size) and its
-// far lane its own (GroupRoute: a group of one is the bot's own route)
+// far lane its own (GroupRoute: a group of one is the bot's own route). WS17f (WS.50): `away` (bit i: asked[i]), the
+// members away when the job was asked: they add nothing to the side and keep their needs and share
 Planner::GroupRoute::Plan BuildMembers(Planner::QuestJobData const& data, Planner::RouteCostInputs const& route,
                                        std::vector<Inputs> const& asked, uint32 leftNode, Planner::UnderWay const& held,
-                                       bool alone)
+                                       bool alone, uint8 away = 0)
 {
     TravelGraph const& graph = TravelGraph::Instance();
     size_t const count = asked.size();
@@ -142,7 +144,8 @@ Planner::GroupRoute::Plan BuildMembers(Planner::QuestJobData const& data, Planne
     }
     for (size_t i = 0; i < count; ++i)
         members.push_back({&snapshots[i], &contexts[i], &situations[i],
-                           Planner::GroupRoute::MemberSearch(graph, snapshots[i].route, route, count)});
+                           Planner::GroupRoute::MemberSearch(graph, snapshots[i].route, route, count),
+                           i < 8 && ((away >> i) & 1)});
     return Planner::GroupRoute::Build(graph, *data.nodes, members, {}, nullptr, true, held);
 }
 
@@ -481,6 +484,9 @@ struct QuestGroupBoard::State
         uint8 endCode = 0;
         uint32 gaveWay = 0;  // the plans that moved the held stop off the front with own work there (never reset)
         uint32 endMs = 0;    // when the last stop ended (getMSTime, never 0)
+        // WS17f (WS.49): the point the group works its held stop around, set by the first member to arrive, moved
+        // only while idle; cleared with the stop (EndStop) and a new roster
+        Planner::QuestFieldExec::Spot spot;
     };
 
     // WS17c: the hold's answer. A stop over is written as `stop_over` by every present member at its next take (a
@@ -491,6 +497,7 @@ struct QuestGroupBoard::State
     {
         if (change.ended == Planner::QuestGroupRules::StopEnd::None)
             return;
+        entry.spot.Clear();
         ++entry.stopEnds;
         entry.endMs = std::max<uint32>(getMSTime(), 1);
         entry.endNode = change.endedNode;
@@ -512,6 +519,9 @@ struct QuestGroupBoard::State
                 }
             }
     }
+
+    // WS17f: the member's entry and own state (`own`), under `mutex`; null: none
+    Entry* EntryOf(uint64 member, Member** own);
 
     std::mutex mutex;
     std::unordered_map<uint32, Entry> groups;
@@ -590,6 +600,7 @@ QuestGroupBoard::Share QuestGroupBoard::Write(uint32 group, uint64 member, std::
             entry.away = 0;
             entry.moving = false;
             entry.hold.Reset();
+            entry.spot.Clear();
             for (auto& [guid, mate] : entry.members)
                 mate.away = false;
         }
@@ -611,7 +622,10 @@ QuestGroupBoard::Share QuestGroupBoard::Write(uint32 group, uint64 member, std::
                 State::Member& mate = entry.members[roster[i]];
                 bool const gone = (newAway >> i) & 1;
                 if (gone && !mate.away)
+                {
                     mate.awaySince = now;
+                    entry.spot.Release(roster[i]);  // WS17f: an away member's busy mark lapses
+                }
                 if (!gone)
                 {
                     mate.awaySince = 0;
@@ -742,7 +756,7 @@ QuestGroupBoard::Share QuestGroupBoard::Write(uint32 group, uint64 member, std::
                     size_t const count = asked.size();
                     // WS17c: the stop the hold left stays behind the group until the next one is over, and the held
                     // stop leads the route while the members' needs list it
-                    Planner::GroupRoute::Plan plan = BuildMembers(data, route, asked, leftNode, held, false);
+                    Planner::GroupRoute::Plan plan = BuildMembers(data, route, asked, leftNode, held, false, jobAway);
                     if (plan.members.size() == count)
                     {
                         published = std::make_shared<Published>();
@@ -1070,6 +1084,81 @@ void QuestGroupBoard::NoteOrderFailed(uint64 member, uint32 node)
     if (own == entry.members.end() || own->second.away)
         return;  // an away member's end is not the group's
     State::EndStop(entry, entry.hold.Failed(node, std::max<uint32>(getMSTime(), 1), QuestGroupConfigStorage()), true);
+}
+
+// WS17f: the member's board entry and its own state, under the mutex; null when it has none
+QuestGroupBoard::State::Entry* QuestGroupBoard::State::EntryOf(uint64 member, Member** own)
+{
+    auto const group = memberGroup.find(member);
+    if (group == memberGroup.end())
+        return nullptr;
+    auto const found = groups.find(group->second);
+    if (found == groups.end())
+        return nullptr;
+    auto const mate = found->second.members.find(member);
+    if (mate == found->second.members.end())
+        return nullptr;
+    *own = &mate->second;
+    return &found->second;
+}
+
+QuestGroupBoard::SpotView QuestGroupBoard::ReadSpot(uint64 member, uint32 node, float x, float y)
+{
+    SpotView view;
+    if (!_members.load(std::memory_order_relaxed) || !node)
+        return view;
+    std::lock_guard<std::mutex> lock(_state->mutex);
+    State::Member* own = nullptr;
+    State::Entry* const entry = _state->EntryOf(member, &own);
+    if (!entry || own->away || entry->hold.Held().node != node)
+        return view;
+    Planner::QuestFieldExec::Spot& spot = entry->spot;
+    if (!spot.set || spot.node != node)
+    {
+        spot.Arrive(node, x, y);
+        view.set = true;
+    }
+    spot.Release(member);
+    view.on = true;
+    view.idle = spot.Idle(getMSTime());
+    view.x = spot.x;
+    view.y = spot.y;
+    return view;
+}
+
+bool QuestGroupBoard::MoveSpot(uint64 member, uint32 node, float x, float y)
+{
+    if (!_members.load(std::memory_order_relaxed) || !node)
+        return false;
+    std::lock_guard<std::mutex> lock(_state->mutex);
+    State::Member* own = nullptr;
+    State::Entry* const entry = _state->EntryOf(member, &own);
+    if (!entry || own->away || entry->hold.Held().node != node || entry->spot.node != node)
+        return false;
+    entry->spot.MoveTo(x, y);
+    entry->spot.Busy(member, getMSTime());
+    return true;
+}
+
+void QuestGroupBoard::NoteSpotBusy(uint64 member, uint32 node)
+{
+    if (!_members.load(std::memory_order_relaxed) || !node)
+        return;
+    std::lock_guard<std::mutex> lock(_state->mutex);
+    State::Member* own = nullptr;
+    State::Entry* const entry = _state->EntryOf(member, &own);
+    if (entry && !own->away && entry->spot.set && entry->spot.node == node)
+        entry->spot.Busy(member, getMSTime());
+}
+
+void QuestGroupBoard::NoteSpotRelease(uint64 member)
+{
+    if (!_members.load(std::memory_order_relaxed))
+        return;
+    std::lock_guard<std::mutex> lock(_state->mutex);
+    State::Member* own = nullptr;
+    if (State::Entry* const entry = _state->EntryOf(member, &own))
+        entry->spot.Release(member);
 }
 
 bool QuestGroupBoard::ReadShare(uint64 member) const
