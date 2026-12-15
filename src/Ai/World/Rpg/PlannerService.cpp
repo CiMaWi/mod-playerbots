@@ -2478,7 +2478,9 @@ void SubmitGoals(PlayerbotAI* botAI, Player* bot, Planner::BotState& state, uint
     // Groups and guilds WS13a (WS.26, WS.34): a questing member's inputs go to its group's board, which asks the
     // group's job when its plan is older; the job plans with the member's share of the group's plan as its route,
     // which the compute holds (Situation::route is not owned)
-    std::shared_ptr<Goals::RoutePlan const> const share = QuestShare(bot, inputs, goals.checkpoint);
+    // (a test's `noleave` row: its breaks ask no review, so it never leaves by the one rule)
+    std::shared_ptr<Goals::RoutePlan const> const share =
+        QuestShare(bot, inputs, goals.checkpoint && !TestConstraints::KeepsQuestGroup(botAI->testConstraints));
     // Groups and guilds WS13c, trigger 2 (WS.34): at the bot's moment, a friend online in its zone within the level gap
     // is asked about
     QuestGroupBoard::Instance().AtMoment(bot, inputs);
@@ -3120,8 +3122,10 @@ void OnOrderEnd(PlayerbotAI* botAI, QuestOrder const& order, QuestOrderEnd end, 
     if (GoalApply::EndRouteOrder(goals, order, end, log, now, BlockMs(), reached))
         NoteStalled(bot, goals);  // the remembered node's row
     // Groups and guilds WS17c (WS.48): a questing member's route order that ended without success (dry, time, danger,
-    // unreached, a stall) at its group's held stop ends that stop (`failed`)
-    if (route && (state.purposeBits & STATE_PURPOSE_KIND_BIT) &&
+    // unreached, a stall) at its group's held stop ends that stop (`failed`). A help order (no own need of the bot's
+    // there) ends by its stay or its quiet, never done: its end is no failure of the stop, whose work is the members'
+    // own (`done` once none is left)
+    if (route && (state.purposeBits & STATE_PURPOSE_KIND_BIT) && !QuestFieldExec::HelpOnly(order) &&
         (end == QuestOrderEnd::Time || end == QuestOrderEnd::Dry || end == QuestOrderEnd::Danger ||
          end == QuestOrderEnd::Stall))
         QuestGroupBoard::Instance().NoteOrderFailed(bot->GetGUID().GetRawValue(), order.node);
@@ -3148,8 +3152,9 @@ void OnOrderFailed(PlayerbotAI* botAI, QuestOrder const& order, StatusEnd::Outco
     uint64 const log = LogNow(bot);
     uint32 const now = getMSTime();
     if (GoalApply::FailRouteOrder(goals, order, outcome, note, log, now, BlockMs()))
-        NoteStalled(bot, goals);                                // the remembered node's row
-    if (route && (state.purposeBits & STATE_PURPOSE_KIND_BIT))  // WS17c: as an order's own failed end
+        NoteStalled(bot, goals);  // the remembered node's row
+    // WS17c: as an order's own failed end; a help order's fails no stop (OnOrderEnd)
+    if (route && (state.purposeBits & STATE_PURPOSE_KIND_BIT) && !QuestFieldExec::HelpOnly(order))
         QuestGroupBoard::Instance().NoteOrderFailed(bot->GetGUID().GetRawValue(), order.node);
     if (route && GoalApply::EndInPlace(goals, SpotOf(bot), log, now, BlockMs()))
         NoteStalled(bot, goals);  // the route goal's row

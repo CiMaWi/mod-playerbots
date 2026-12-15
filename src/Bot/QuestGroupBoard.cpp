@@ -386,6 +386,9 @@ struct QuestGroupBoard::Published
     uint32 stopEnds = 0;
     uint32 lastEndNode = 0;
     uint8 lastEndCode = 0;
+    // WS17c (a test fact, `qgroup check gaveway`): the stop held when its job was asked, when the plan's first stop is
+    // another while a member's own orders still lead there later (GroupRoute::Build keeps a listed held stop first)
+    uint32 gaveWay = 0;
     // WS13c: the members whose break its job reviewed (bit i: roster[i]), each one's figures as the one rule counts
     // them (shared, alone, margin) in roster order, and the one of them that leaves by the rule (-1: none)
     uint32 reviewed = 0;
@@ -404,6 +407,7 @@ struct QuestGroupBoard::State
         uint32 asked = 0;         // the version of the share its newest job read (0: none)
         uint32 held = 0;          // the version of the share in the plan it took last
         uint32 heldNode = 0;      // that plan's first stop
+        uint32 heldMs = 0;        // when it took it (getMSTime, never 0; `qgroup check stop=mine`)
         bool shareAsked = false;  // ShareWaiting asked its plan for a newer share; the next Write clears it
         // WS13b: away by the board's view, since when (getMSTime, 0: present; WS13c's leave reads it), and whether a
         // wait for it ended (the plan moved on): left out of the jobs until it is back
@@ -471,6 +475,8 @@ struct QuestGroupBoard::State
         uint32 stopEnds = 0;
         uint32 endNode = 0;
         uint8 endCode = 0;
+        uint32 gaveWay = 0;  // the plans that moved the held stop off the front with own work there (never reset)
+        uint32 endMs = 0;    // when the last stop ended (getMSTime, never 0)
     };
 
     // WS17c: the hold's answer. A stop over is written as `stop_over` by every present member at its next take (a
@@ -482,6 +488,7 @@ struct QuestGroupBoard::State
         if (change.ended == Planner::QuestGroupRules::StopEnd::None)
             return;
         ++entry.stopEnds;
+        entry.endMs = std::max<uint32>(getMSTime(), 1);
         entry.endNode = change.endedNode;
         entry.endCode = static_cast<uint8>(change.ended);
         if (replan)
@@ -754,6 +761,12 @@ QuestGroupBoard::Share QuestGroupBoard::Write(uint32 group, uint64 member, std::
                         }
                         published->presentWork = presentWork;
                         published->awayWork = awayWork != 0;
+                        if (held.node && FirstNode(&plan.route) != held.node)
+                            for (Planner::GroupRoute::MemberShare const& member : plan.members)
+                                for (size_t o = 0; o < member.route.orders.size(); ++o)
+                                    if (member.route.orders[o].node == held.node && o < member.route.help.size() &&
+                                        !member.route.help[o])
+                                        published->gaveWay = held.node;
                         published->tuning = tuning;
                         if (!presentWork && awayWork && !moving)
                         {
@@ -846,9 +859,14 @@ void QuestGroupBoard::Publish(uint32 group, uint64 job, uint64 token, bool movin
     Planner::QuestOrder const* first =
         published->route && !published->route->orders.empty() ? &published->route->orders.front() : nullptr;
     uint32 const waitBefore = entry.hold.WaitFromMs();
-    Planner::QuestGroupRules::Hold::Change const change = entry.hold.Plan(
-        first, published->presentWork, published->awayWork, std::max<uint32>(getMSTime(), 1), published->tuning);
+    if (published->gaveWay && published->gaveWay == entry.hold.Held().node)
+        ++entry.gaveWay;
+    Planner::QuestGroupRules::Hold::Change const change =
+        entry.hold.Plan(first, published->presentWork, published->awayWork, std::max<uint32>(getMSTime(), 1),
+                        published->tuning, !moving);
     State::EndStop(entry, change, !change.taken);
+    if (change.reopened)
+        ++entry.inputSeq;  // the stop left is open again: the next plan may lead there
     if (moving)
     {
         // The wait ended (the hold's `waited`): this plan left the members waited for out
@@ -998,6 +1016,7 @@ QuestGroupBoard::Took QuestGroupBoard::Taken(uint64 member, uint32 firstNode)
     bool const newer = state.asked > state.held && state.shared;
     state.held = state.asked;
     state.heldNode = firstNode;
+    state.heldMs = std::max<uint32>(getMSTime(), 1);
     if (newer)
     {
         took.version = state.held;
@@ -1670,7 +1689,7 @@ bool QuestGroupBoard::HandleCheckCommand(ChatHandler* handler, char const* args)
     {
         handler->SendErrorMessage(
             "QGROUP check: usage check <bot> [members=N] [version=V] [held=yes|no] [shared=yes|no] [loot=free|other] "
-            "[stop=N|mine]");
+            "[stop=N|mine] [gaveway=N]");
         return false;
     }
     std::string const name(words.front());
@@ -1775,16 +1794,30 @@ bool QuestGroupBoard::HandleCheckCommand(ChatHandler* handler, char const* args)
                 gap(Acore::StringFormat("shared {} ({} of {} hold version {})", shared ? "yes" : "no", holding, members,
                                         version));
         }
-        // WS17c: the group's held stop is node N, or (mine) the one the member's last plan taken begins at
+        // WS17c: the group's held stop is node N, or (mine) the one the member's last plan taken begins at. The check
+        // reads the board when the runner gets to the row (about 2 s late): a member whose stop ended after its last
+        // take (present or away), and that has not taken the next share yet, still holds the stop just over
         else if (key == "stop" && !value.empty())
         {
             uint32 const stop = entry ? entry->hold.Held().node : 0;
             uint32 mine = 0;
+            bool between = false;
             if (entry)
                 if (auto const it = entry->members.find(self); it != entry->members.end())
+                {
                     mine = it->second.heldNode;
-            if (value == "mine" ? !stop || stop != mine : std::to_string(stop) != value)
+                    between = mine && mine == entry->endNode && it->second.heldMs &&
+                              entry->endMs - it->second.heldMs < 0x80000000u;  // the end came after its take
+                }
+            if (value == "mine" ? (!stop || stop != mine) && !between : std::to_string(stop) != value)
                 gap(Acore::StringFormat("stop {} (its own {})", stop, mine));
+        }
+        // WS17c fix round: no plan moved the held stop off the front while a member's own orders still led there
+        else if (key == "gaveway")
+        {
+            uint32 const gave = entry ? entry->gaveWay : 0;
+            if (std::to_string(gave) != value)
+                gap(Acore::StringFormat("gaveway {} not {}", gave, value));
         }
         else if (key == "loot" && (value == "free" || value == "other"))
         {

@@ -340,12 +340,24 @@ void HeldStop()
     Check(hold.Tick(137000 + 119999, tuning).ended == StopEnd::None &&
               hold.Tick(137000 + 120000, tuning).ended == StopEnd::Bound,
           "a stop of no planned minutes ends at WaitSeconds");
-    Check(!hold.Plan(nullptr, true, false, 400000, tuning).taken && !hold.Plan(&c, true, false, 400000, tuning).taken,
-          "no orders take nothing, nor the stop just left");
+    Check(!hold.Plan(&c, true, false, 400000, tuning).taken && hold.Left() == 13, "the stop just left takes nothing");
+    change = hold.Plan(nullptr, true, false, 400000, tuning);
+    Check(!change.taken && change.reopened && !hold.Left(),
+          "an empty plan takes nothing and opens the stop left again (the group's work may lie only there)");
+    Check(!hold.Plan(nullptr, true, false, 400000, tuning).reopened, "and reopens nothing twice");
     QuestOrder const none = Order(0, 1.0f, 1.0f);
     Check(!hold.Plan(&none, true, false, 400000, tuning).taken, "an order at no node takes nothing");
     change = hold.Plan(&b, false, false, 401000, tuning);
     Check(change.taken && hold.Tick(401000, tuning).ended == StopEnd::Done, "a stop nobody works ends at once");
+    change = hold.Plan(nullptr, false, false, 402000, tuning, false);
+    Check(!change.reopened && hold.Left() == 12, "a plan that left away members out (after a wait) reopens nothing");
+    change = hold.Plan(nullptr, false, false, 402000, tuning);
+    Check(change.reopened && !hold.Left(), "the left stop opens again on an empty plan");
+    change = hold.Plan(&b, true, false, 403000, tuning);
+    Check(change.taken && hold.Held().node == 12, "and the next plan may hold it again");
+    change = hold.Plan(nullptr, true, false, 404000, tuning);
+    Check(change.ended == StopEnd::Done && !change.reopened && hold.Left() == 12,
+          "an empty plan that ends the held stop keeps it shut (its plan was built with that stop held)");
     hold.Reset();
     Check(!hold.Held().Held() && !hold.Left(), "a new roster holds nothing and leaves nothing shut");
 }
@@ -673,6 +685,10 @@ void HoldSearch()
                 waitBegun.reset();
                 wrapped += (begun >> 32) != (clock >> 32);
             }
+            // An empty plan reopens the stop left: only with nothing held, no end in the same change and nothing left
+            broken[2] += change.reopened && (hold.Left() || hold.Held().Held() || change.ended != StopEnd::None);
+            if (change.reopened)
+                lastEnded = 0;
             if (change.taken)
             {
                 // 9: a stop that is over is not the next stop held

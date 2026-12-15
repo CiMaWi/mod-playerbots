@@ -157,6 +157,9 @@ constexpr std::uint32_t SLOW_SPELL = 1715;
 // groups and guilds WS13c (WS.31): a case bot forms and joins a questing group by itself only under it; a bot with any
 // other constraint and without it neither asks nor is asked (QuestGroupBoard's forming; bit 53: 46 is another branch's)
 constexpr Set QGROUPS = Set{1} << 53;
+// groups and guilds WS17c: a questing member's breaks ask the one rule no review (PlannerService SubmitGoals), so it
+// never leaves its group by that rule; its activity and interlude leaves stay (bit 55: 54 is another branch's)
+constexpr Set NOLEAVE = Set{1} << 55;
 constexpr std::uint32_t SLOW_PLAN_MS = 40 * 1000;
 constexpr Set FLY_FAILS = FLYFAIL | FLYABORT;
 
@@ -271,6 +274,9 @@ constexpr Row ROWS[] = {
     {"qgroups", Kind::Other, QGROUPS,
      "questing group forming (QuestGroupBoard Ask): a bot with other rows, and every bot while "
      "Playerbots.QuestGroup.FreeForming is off, forms and joins a questing group only under it; nothing to apply"},
+    {"noleave", Kind::Other, NOLEAVE,
+     "questing member's break (PlannerService SubmitGoals): asks no review, so the bot never leaves its group by the "
+     "one rule; nothing to apply"},
 };
 
 constexpr Set BitsOf(Kind kind)
@@ -522,6 +528,8 @@ inline bool Redirects(Set set) { return (set & REDIRECT) != 0; }
 inline bool FormsQuestGroups(Set set, bool freeForming) { return (freeForming && set == 0) || (set & QGROUPS) != 0; }
 // steer, read by the steering layer's test source when it takes a post and renews its entries (nothing to apply)
 inline bool Steers(Set set) { return (set & STEER) != 0; }
+// noleave, read where a questing member's break asks the one rule's review (nothing to apply)
+inline bool KeepsQuestGroup(Set set) { return (set & NOLEAVE) != 0; }
 // asplayer, read by the follow rules (LegReadableAI, FillFollowers): the bot is followed as a player (nothing to
 // apply)
 inline bool FollowedAsPlayer(Set set) { return (set & ASPLAYER) != 0; }

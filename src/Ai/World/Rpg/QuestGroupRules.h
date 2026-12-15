@@ -347,6 +347,9 @@ public:
         StopEnd ended{StopEnd::None};
         std::uint32_t endedNode{0};
         bool taken{false};  // a new stop is held: Held()
+        // An empty plan (no first order, or one at no node) while nothing is held opened the stop left again: the
+        // group's remaining work may lie there, so the board asks the next plan with nothing shut
+        bool reopened{false};
     };
 
     Stop const& Held() const { return _stop; }
@@ -356,8 +359,12 @@ public:
 
     // A published plan, its first order (null: none) and that order's stop's facts. At the held stop it renews them
     // and starts or ends the wait; elsewhere nobody's needs list the held stop any more. A plan whose first stop is the
-    // one left (a job asked before that stop was over) takes nothing; any other first stop is taken when none is held
-    Change Plan(QuestOrder const* first, bool presentWork, bool awayWork, std::uint32_t nowMs, Tuning const& tuning)
+    // one left (a job asked before that stop was over) takes nothing; any other first stop is taken when none is held.
+    // An empty plan built while the stop left was shut reopens it (it holds nothing next, so nothing else would);
+    // not one that left away members out (`mayReopen` false: the plan after a wait, whose emptiness says nothing of
+    // their work; reopening would wait for them again at once)
+    Change Plan(QuestOrder const* first, bool presentWork, bool awayWork, std::uint32_t nowMs, Tuning const& tuning,
+                bool mayReopen = true)
     {
         Change change;
         if (_stop.Held())
@@ -367,6 +374,12 @@ public:
             change = Check(nowMs, tuning);
             if (_stop.Held())
                 return change;
+        }
+        if ((!first || !first->node) && _left && mayReopen && change.ended == StopEnd::None)
+        {
+            _left = 0;
+            change.reopened = true;
+            return change;
         }
         if (first && first->node && first->node != _left)
         {

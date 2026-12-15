@@ -463,6 +463,12 @@ bool RowWorks(Row const& row)
                FormsQuestGroups(NOFIGHT | QGROUPS, false) && !FormsQuestGroups(NOFIGHT | NODAMAGE, true) &&
                !FormsQuestGroups(HOLD, true) && !FormsQuestGroups(STATES & ~QGROUPS, true) && (QGROUPS & HOLD) == 0 &&
                !EndsStatus(0, QGROUPS);
+    // Only noleave keeps a questing member from the one rule's review (groups and guilds WS17c): nothing on the bot
+    // changes, the hold never sets it, it ends no status
+    if (name == "noleave")
+        return untouched && KeepsQuestGroup(NOLEAVE) && KeepsQuestGroup(HOLD | NOLEAVE) && !KeepsQuestGroup(0) &&
+               !KeepsQuestGroup(STATES & ~NOLEAVE) && !KeepsQuestGroup(HOLD) && (NOLEAVE & HOLD) == 0 &&
+               !EndsStatus(0, NOLEAVE);
     // Only quickorder quickens the bot's field orders (questing-4 QU55): nothing on the bot changes, the hold never
     // sets it, it ends no status
     if (name == "quickorder")
@@ -581,7 +587,7 @@ void TestTable()
               "shortgiveup, walkflush, casttrace, anypath, shortavoid, agedeath, passive, nofactory, "
               "freewalk, often, noprofession, ghoststall, slowplan, noauction, joins, nomeet, leavehold, nogrind, "
               "holder, bidleast, bidworth, bidend, flipper, noretreat, asplayer, redirect, nodraw, quickorder, "
-              "clientlog, steer, slow, qgroups",
+              "clientlog, steer, slow, qgroups, noleave",
           "names: every row for refusals");
     Check(
         Parse("flyfail").set == FLYFAIL && Format(FLYFAIL | NOFIGHT) == "nofight,flyfail" && (FLY_FAILS & CHOICES) == 0,
