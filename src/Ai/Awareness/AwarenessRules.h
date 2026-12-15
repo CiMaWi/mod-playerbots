@@ -26,6 +26,11 @@ constexpr std::size_t PICTURE_SIZE = 32;
 constexpr std::uint32_t FRESH_IN_FIGHT_MS = 1000;
 constexpr std::uint32_t FRESH_OUTSIDE_MS = 3000;
 
+// AT.5: a creature that cannot fly starts no fight past a height difference of 3 yd plus its combat distance, measured
+// between the two bodies' edges (WorldObject::GetDistanceZ), so a unit's band holds both sizes too; a flyer's band
+// and the default take every height
+constexpr float NO_BAND_YARDS = 1.0e9f;
+
 // A unit's link to a unit that is not in the array (fightsIndex)
 constexpr std::int16_t NOT_IN_PICTURE = -1;
 // A unit's link to the bot itself, which is not in the array: it is Picture::self
@@ -339,6 +344,12 @@ struct Seen
     Motion motion = Motion::Standing;  // its kind of movement at the fill (AW32b)
     // AW53: a creature that wanders about its home, how far (the engine's wander distance); 0 for every other unit
     float wanderYards = 0.0f;
+    // AT1a (AT.5), read by the join on the approach: the height band the engine allows it against this bot; whether
+    // the end of the approach being judged (the target's place) sees it, the bot's own place being inSight; a
+    // wanderer's pace in yd/s, 0 when unknown. The defaults take every height and sight and the whole wander disc
+    float bandYards = NO_BAND_YARDS;
+    bool endSees = true;
+    float wanderSpeed = 0.0f;
     // Groups-guilds WS16c (WS.43): a member of the bot's group, its learned worth in hundredths as the fill reads it
     // (Awareness::WorthHundredths); 0 for every other unit and for a member whose worth is not known (MemberWorth)
     std::uint32_t worthHundredths = 0;
@@ -361,6 +372,7 @@ struct Self
     float healthPct = 100.0f;
     float powerPct = 100.0f;
     float avgItemLevel = 0.0f;  // of what it wears
+    float speed = 0.0f;         // AT1a: the speed it approaches a target at, yd/s; 0 when unknown
     std::uint64_t fightsGuid = 0;
     std::int16_t fightsIndex = NOT_IN_PICTURE;
     double worth = WORTH_START;  // AW53: its strength at full health, learned from its own fights (WorthOf)
@@ -572,6 +584,8 @@ struct UnitList
 {
     std::array<std::int16_t, PICTURE_SIZE> refs{};
     std::uint8_t size = 0;
+    // AT6a: of a list of joiners, the units the target's formation brings (UnitBit of the slot; JoinFormation)
+    std::uint32_t formation = 0;
 };
 
 // The two sides of the fight around a unit; the unit itself is in neither list
@@ -950,12 +964,21 @@ constexpr double CARE_RESERVE = 0.5;
 
 // A unit's strength by its health as a share of 1: its base, times levelStep for every level it stands above the bot
 // (divided for every one below), times the share (held within 0 and 1) to healthExponent; rounded once
-inline std::uint32_t StrengthByShare(double base, int levelDiff, double share)
+inline double StrengthFull(double base, int levelDiff)
 {
     int const span = STRENGTH.levelSpan;
-    double const value = 1000.0 * base * std::pow(STRENGTH.levelStep, std::clamp(levelDiff, -span, span)) *
-                         std::pow(std::clamp(share, 0.0, 1.0), STRENGTH.healthExponent);
-    return static_cast<std::uint32_t>(std::lround(value));
+    return 1000.0 * base * std::pow(STRENGTH.levelStep, std::clamp(levelDiff, -span, span));
+}
+
+// The same before the rounding; the price (AT4a) reads it, so one unit prices exactly as its strength
+inline double StrengthValue(double full, double share)
+{
+    return full * std::pow(std::clamp(share, 0.0, 1.0), STRENGTH.healthExponent);
+}
+
+inline std::uint32_t StrengthByShare(double base, int levelDiff, double share)
+{
+    return static_cast<std::uint32_t>(std::lround(StrengthValue(StrengthFull(base, levelDiff), share)));
 }
 
 // A unit's strength: the same by its health in percent
@@ -1062,7 +1085,7 @@ struct FightLesson
     bool beside = false;         // a group of more than one, or a group member or an ally in the scene
     std::uint8_t enemies = 0;    // the fight's enemies
     bool creaturesOnly = true;   // every enemy a creature (no player, no pet)
-    std::uint32_t strength = 0;  // F: the enemies' strengths by the table as each entered, summed (thousandths)
+    std::uint32_t strength = 0;  // F: the enemies' price (Price) as each entered (thousandths)
 };
 
 // What the worth learns from (§3.9 part 1): a fight closed alive or died, begun at 90 % health or more, with nobody
@@ -1141,6 +1164,180 @@ inline std::uint32_t StrengthOf(Picture const& picture, UnitList const& list)
     for (std::uint8_t i = 0; i < list.size; ++i)
         sum += StrengthAt(picture, list.refs[i]);
     return sum;
+}
+
+// AT4a (§3.3, AT.6): whether an enemy can act. One that flees (the engine's fleeing state, or its generators for
+// fear, timed flight and running for help) or that a control effect holds costs nothing while that lasts
+enum class Acting : std::uint8_t
+{
+    Acts,
+    Flees,
+    Held
+};
+
+constexpr char const* Word(Acting acting)
+{
+    switch (acting)
+    {
+        case Acting::Acts:
+            return "acts";
+        case Acting::Flees:
+            return "flees";
+        case Acting::Held:
+            return "held";
+        default:
+            return "?";
+    }
+}
+
+// AT5a: the engine's signs that an enemy cannot act (Awareness::StatesOf), one bit each: the fleeing unit state and
+// the generators of fear, timed flight and running for help; a stun or confusion (state or aura), a fear aura, and a
+// melee creature rooted out of the bot's reach
+enum class EnemyState : std::uint8_t
+{
+    Fleeing,
+    FearMotion,
+    TimedFlight,
+    SeeksHelp,
+    Stunned,
+    Confused,
+    Feared,
+    RootedAway,
+    Count
+};
+
+constexpr std::uint16_t StateBit(EnemyState state)
+{
+    return static_cast<std::uint16_t>(1u << static_cast<unsigned>(state));
+}
+
+constexpr char const* Word(EnemyState state)
+{
+    switch (state)
+    {
+        case EnemyState::Fleeing:
+            return "fleeing";
+        case EnemyState::FearMotion:
+            return "fear-motion";
+        case EnemyState::TimedFlight:
+            return "timed-flight";
+        case EnemyState::SeeksHelp:
+            return "seeks-help";
+        case EnemyState::Stunned:
+            return "stunned";
+        case EnemyState::Confused:
+            return "confused";
+        case EnemyState::Feared:
+            return "feared";
+        case EnemyState::RootedAway:
+            return "rooted-away";
+        default:
+            return "?";
+    }
+}
+
+// A control effect holds the enemy before it counts as fleeing (a feared one runs by the fear's generator too)
+constexpr Acting ActingOf(std::uint16_t states)
+{
+    std::uint16_t const held = StateBit(EnemyState::Stunned) | StateBit(EnemyState::Confused) |
+                               StateBit(EnemyState::Feared) | StateBit(EnemyState::RootedAway);
+    if (states & held)
+        return Acting::Held;
+    return states ? Acting::Flees : Acting::Acts;
+}
+
+// A unit as the fight's price reads it: its strength at full health and at its health (unrounded), whether it acts
+struct PricedUnit
+{
+    double full = 0.0;
+    double strength = 0.0;
+    bool acts = true;
+};
+
+inline PricedUnit PricedOf(double base, int levelDiff, float healthPct, bool acts = true)
+{
+    double const full = StrengthFull(base, levelDiff);
+    return {full, StrengthValue(full, std::clamp(static_cast<double>(healthPct), 0.0, 100.0) / 100.0), acts};
+}
+
+inline PricedUnit PricedOf(Seen const& unit)
+{
+    return unit.busy == Busy::Dead ? PricedUnit{} : PricedOf(BaseOf(unit), unit.levelDiff, unit.healthPct);
+}
+
+// The fight's price squared (thousandths squared), W^2 times the health it costs. Each acting enemy costs its strength
+// for as long as it lives, killed one after another in the order by health share, lowest first: of all orders the one
+// that costs least, so neither the input's order nor a rise of one enemy's health can lower it. The bot itself kills
+// the lowest absolute health first (DpsTargetValue), the same order for enemies of equal maximum health. An enemy that
+// cannot act comes after them, for its own kill alone; when it acts again the fight is judged again
+inline double PriceSquared(PricedUnit const* units, std::size_t count)
+{
+    std::array<PricedUnit, PICTURE_SIZE> sorted{};
+    count = std::min(count, sorted.size());
+    std::copy(units, units + count, sorted.begin());
+    // Its kill's length is full x share, and share orders as strength / full; the full order makes ties exact
+    auto const ratio = [](PricedUnit const& unit) { return unit.full > 0.0 ? unit.strength / unit.full : 0.0; };
+    std::sort(sorted.begin(), sorted.begin() + count,
+              [&ratio](PricedUnit const& a, PricedUnit const& b)
+              {
+                  if (a.acts != b.acts)
+                      return a.acts;
+                  if (ratio(a) != ratio(b))
+                      return ratio(a) < ratio(b);
+                  return a.full != b.full ? a.full < b.full : a.strength < b.strength;
+              });
+    double squared = 0.0;
+    double killed = 0.0;  // the acting enemies' kills so far, each full x share (thousandths)
+    for (std::size_t i = 0; i < count; ++i)
+    {
+        PricedUnit const& unit = sorted[i];
+        if (unit.full <= 0.0 || unit.strength <= 0.0)
+            continue;
+        if (!unit.acts)
+        {
+            squared += unit.strength * unit.strength;
+            continue;
+        }
+        killed += unit.strength * unit.strength / unit.full;
+        squared += unit.full * killed;
+    }
+    return squared;
+}
+
+// The price as a strength (thousandths), comparable with `ours` (Takes) and written in rows as `theirs`; W cancels,
+// so it needs no worth of the side it prices. One enemy prices exactly as its Strength, so a single fight's lesson
+// and verdict stand as before
+inline std::uint32_t Price(PricedUnit const* units, std::size_t count)
+{
+    std::size_t priced = 0;
+    std::size_t last = 0;
+    for (std::size_t i = 0; i < count; ++i)
+    {
+        if (units[i].full > 0.0 && units[i].strength > 0.0)
+        {
+            ++priced;
+            last = i;
+        }
+    }
+    if (priced == 1)
+        return static_cast<std::uint32_t>(std::lround(units[last].strength));
+    return static_cast<std::uint32_t>(std::lround(std::sqrt(PriceSquared(units, count))));
+}
+
+// A side's price on the picture (`target`): the picture knows no unit's state, so every unit acts
+inline std::uint32_t PriceOf(Picture const& picture, UnitList const& list)
+{
+    std::array<PricedUnit, PICTURE_SIZE> units{};
+    std::size_t count = 0;
+    for (std::uint8_t i = 0; i < list.size && count < units.size(); ++i)
+    {
+        std::int16_t const ref = list.refs[i];
+        if (ref == THE_BOT)
+            units[count++] = PricedOf(picture.self.worth, 0, SidePct(picture.self));
+        else if (ref >= 0 && ref < picture.count)
+            units[count++] = PricedOf(picture.units[ref]);
+    }
+    return Price(units.data(), count);
 }
 
 // It stands by this place (§3.8 `target` step 3 and the point's support): a living ally of a kind standsBy names
@@ -1380,6 +1577,44 @@ constexpr char const* Word(TargetReason reason)
     }
 }
 
+// AT2a: why a unit joins the fight `target` judges: the engine's call at the pull, or the clause of the approach that
+// matched it (ApproachClause; a creature on a path has no clause of its own, AW.44: its route ahead is its ground).
+// AT6a: Formation, the target's formation brings it (JoinFormation)
+enum class JoinClause : std::uint8_t
+{
+    None,
+    Call,
+    Reach,
+    Wander,
+    Formation
+};
+
+constexpr char const* Word(JoinClause clause)
+{
+    switch (clause)
+    {
+        case JoinClause::Call:
+            return "call";
+        case JoinClause::Formation:
+            return "formation";
+        case JoinClause::Reach:
+            return "reach";
+        case JoinClause::Wander:
+            return "wander";
+        default:
+            return "none";
+    }
+}
+
+// AT2a: the joiners a left target's row names; more are only counted
+constexpr std::size_t JOINERS_NAMED = 3;
+
+struct Joiner
+{
+    std::uint32_t entry = 0;  // a player's is 0
+    JoinClause clause = JoinClause::None;
+};
+
 // The fight as it would stand; strengths in thousandths
 struct TargetAnswer
 {
@@ -1388,6 +1623,8 @@ struct TargetAnswer
     std::uint32_t ours = 0;
     std::uint32_t weight = 0;  // the fight's strength: `theirs` of that picture
     UnitList joins;            // the units given the bot in step 2, slots of the picture asked
+    std::uint8_t others = 0;   // AT2a: the enemies beside the target, the joiners and those already fighting
+    std::array<Joiner, JOINERS_NAMED> named{};  // AT2a: the first of `joins`
 };
 
 constexpr char const* Word(TargetAnswer const& answer) { return answer.take ? "take" : "leave"; }
@@ -1412,6 +1649,7 @@ struct Approach
     float toX = 0.0f;
     float toY = 0.0f;
     float toZ = 0.0f;
+    float seconds = 0.0f;  // AT1a: how long the approach takes; 0 when unknown
 };
 
 // The planar distance between the segments a-b and c-d (either may be one point): 0 where they cross, else the least
@@ -1436,25 +1674,42 @@ constexpr int APPROACH_STEPS = 40;
 // Whether a ground piece reaches the approach: the planar segment a-b (a creature's route ahead, or one point) at the
 // height `z`, widened on the map by `radius`, comes within `reach` plus POINT_MARGIN_YARDS of a point of the approach,
 // straight in three dimensions. That distance is a point's distance to a flat set, convex along the approach, so a
-// golden-section search finds its least; a piece farther on the map than that is not searched
+// golden-section search finds its least; a piece farther on the map than that is not searched.
+// AT1a: only a point of the approach within `band` of `z` in height counts. The approach's height is linear, so those
+// points are one stretch of it, and the search runs over that stretch alone; with no such point nothing reaches
 inline bool PieceReaches(Approach const& approach, float ax, float ay, float bx, float by, float z, float radius,
-                         float reach)
+                         float reach, float band)
 {
     float const limit = reach + POINT_MARGIN_YARDS;
     float const planar = SegmentsDistance(ax, ay, bx, by, approach.fromX, approach.fromY, approach.toX, approach.toY);
     if (planar - radius > limit + 0.01f)
         return false;
+    double low = 0.0;
+    double high = 1.0;
+    double const rise = double(approach.toZ) - approach.fromZ;
+    double const bottom = double(z) - band - approach.fromZ;
+    double const top = double(z) + band - approach.fromZ;
+    if (rise == 0.0)
+    {
+        if (bottom > 0.0 || top < 0.0)
+            return false;
+    }
+    else
+    {
+        low = std::max(low, std::min(bottom / rise, top / rise));
+        high = std::min(high, std::max(bottom / rise, top / rise));
+        if (low > high)
+            return false;
+    }
     auto over = [&](double t)
     {
         float const x = static_cast<float>(approach.fromX + t * (double(approach.toX) - approach.fromX));
         float const y = static_cast<float>(approach.fromY + t * (double(approach.toY) - approach.fromY));
-        double const height = approach.fromZ + t * (double(approach.toZ) - approach.fromZ);
+        double const height = approach.fromZ + t * rise;
         double const flat = std::max(0.0f, SegmentDistance(ax, ay, bx, by, x, y) - radius);
         return std::hypot(flat, double(z) - height) - limit;
     };
     constexpr double GOLDEN = 0.6180339887498949;
-    double low = 0.0;
-    double high = 1.0;
     double c = high - GOLDEN * (high - low);
     double d = low + GOLDEN * (high - low);
     double overC = over(c);
@@ -1481,49 +1736,170 @@ inline bool PieceReaches(Approach const& approach, float ax, float ay, float bx,
     return std::min(overC, overD) <= 0.0;
 }
 
-// The unit's ground at the approach's ends, as §3.8's join by reach measured it (GroundDistance, its estimate's disc)
+// The unit's ground at the approach's end, as §3.8's join by reach measured it (GroundDistance, its estimate's disc),
+// within its height band (AT1a)
 inline bool ReachesEnd(Seen const& unit, float x, float y, float z)
 {
     float const planar = std::max(0.0f, GroundDistance(unit, x, y) - unit.estimateRadius);
     float const groundZ = unit.busy == Busy::Evading ? unit.homeZ : unit.z;
-    return std::hypot(planar, groundZ - z) - unit.reachYards <= POINT_MARGIN_YARDS;
+    return std::fabs(groundZ - z) <= unit.bandYards &&
+           std::hypot(planar, groundZ - z) - unit.reachYards <= POINT_MARGIN_YARDS;
 }
 
-// `target` step 2 by place (§3.9 part 3): a unit that counts for a point (§3.2) joins when
+// AT1a: whether a wanderer can be near the approach by its end: the disc about its place that its pace covers in the
+// approach's time (its estimate's disc added) comes within its reach plus POINT_MARGIN_YARDS of the approach on the
+// map. An unknown pace or time: it can, from anywhere in its wander disc
+inline bool WanderArrives(Seen const& unit, Approach const& approach)
+{
+    if (unit.wanderSpeed <= 0.0f || approach.seconds <= 0.0f)
+        return true;
+    float const radius = unit.estimateRadius + unit.wanderSpeed * approach.seconds;
+    return SegmentDistance(approach.fromX, approach.fromY, approach.toX, approach.toY, unit.x, unit.y) - radius <=
+           unit.reachYards + POINT_MARGIN_YARDS;
+}
+
+// `target` step 2 by place (§3.9 part 3): a unit that counts for a point (§3.2) and that the bot's place or the
+// approach's end sees (AT1a: inSight, endSees) joins when
 // - reach: from its ground as §3.2 gives it (an evading creature's home at its home's height, a creature on a path
 //   along its route ahead, else its place; the planar part against its estimate's disc) its reach plus
-//   POINT_MARGIN_YARDS covers a point of the approach, its ends included;
-// - wander: it wanders (wanderYards above 0) and its wander disc about its home, at its home's height, grown by its
-//   reach plus the margin, meets the approach.
-// A creature on a path has no clause of its own (AW.44): its stored route ahead is its ground. No speed enters
-inline bool JoinsOnApproach(Seen const& unit, Approach const& approach)
+//   POINT_MARGIN_YARDS covers a point of the approach within its height band of that ground (bandYards), the end
+//   included; the bot's own place is no end of its own (AT1a), only the approach's first point;
+// - wander: it wanders (wanderYards above 0), its wander disc about its home, at its home's height, grown by its reach
+//   plus the margin, meets the approach within its band, and with its pace known it can get there in time
+//   (WanderArrives; the two discs are tested apart, which counts the wanderer wherever it can be and maybe more).
+// A creature on a path has no clause of its own (AW.44): its stored route ahead is its ground. Speed enters only the
+// wander's pace. AT1b: `endSees` stands for the unit's own, the end's sight being the judged target's. AT2a: the clause
+// that matched first, None when it does not join
+inline JoinClause ApproachClause(Seen const& unit, Approach const& approach, bool endSees)
 {
-    if (!CountsForPoint(unit))
-        return false;
-    if (ReachesEnd(unit, approach.fromX, approach.fromY, approach.fromZ) ||
-        ReachesEnd(unit, approach.toX, approach.toY, approach.toZ))
-        return true;
-    if (unit.wanderYards > 0.0f && PieceReaches(approach, unit.homeX, unit.homeY, unit.homeX, unit.homeY, unit.homeZ,
-                                                unit.wanderYards, unit.reachYards))
-        return true;
-    float const radius = unit.estimateRadius;
+    if (!CountsForPoint(unit) || (!unit.inSight && !endSees))
+        return JoinClause::None;
+    if (ReachesEnd(unit, approach.toX, approach.toY, approach.toZ))
+        return JoinClause::Reach;
+    float const band = unit.bandYards;
     float const reach = unit.reachYards;
+    if (unit.wanderYards > 0.0f &&
+        PieceReaches(approach, unit.homeX, unit.homeY, unit.homeX, unit.homeY, unit.homeZ, unit.wanderYards, reach,
+                     band) &&
+        WanderArrives(unit, approach))
+        return JoinClause::Wander;
+    float const radius = unit.estimateRadius;
+    auto const reached = [](bool met) { return met ? JoinClause::Reach : JoinClause::None; };
     if (unit.busy == Busy::Evading)
-        return PieceReaches(approach, unit.homeX, unit.homeY, unit.homeX, unit.homeY, unit.homeZ, radius, reach);
+        return reached(
+            PieceReaches(approach, unit.homeX, unit.homeY, unit.homeX, unit.homeY, unit.homeZ, radius, reach, band));
     if (unit.busy == Busy::OnPath && unit.aheadCount > 0)
     {
-        if (PieceReaches(approach, unit.x, unit.y, unit.aheadX[0], unit.aheadY[0], unit.z, radius, reach))
-            return true;
+        if (PieceReaches(approach, unit.x, unit.y, unit.aheadX[0], unit.aheadY[0], unit.z, radius, reach, band))
+            return JoinClause::Reach;
         for (std::size_t i = 1; i < unit.aheadCount && i < PATH_AHEAD_POINTS; ++i)
             if (PieceReaches(approach, unit.aheadX[i - 1], unit.aheadY[i - 1], unit.aheadX[i], unit.aheadY[i], unit.z,
-                             radius, reach))
-                return true;
-        return false;
+                             radius, reach, band))
+                return JoinClause::Reach;
+        return JoinClause::None;
     }
     if (unit.busy == Busy::OnPath && (unit.moveX != 0.0f || unit.moveY != 0.0f))
-        return PieceReaches(approach, unit.x, unit.y, unit.x + unit.moveX * PATH_AHEAD_SECONDS,
-                            unit.y + unit.moveY * PATH_AHEAD_SECONDS, unit.z, radius, reach);
-    return PieceReaches(approach, unit.x, unit.y, unit.x, unit.y, unit.z, radius, reach);
+        return reached(PieceReaches(approach, unit.x, unit.y, unit.x + unit.moveX * PATH_AHEAD_SECONDS,
+                                    unit.y + unit.moveY * PATH_AHEAD_SECONDS, unit.z, radius, reach, band));
+    return reached(PieceReaches(approach, unit.x, unit.y, unit.x, unit.y, unit.z, radius, reach, band));
+}
+
+inline bool JoinsOnApproach(Seen const& unit, Approach const& approach, bool endSees)
+{
+    return ApproachClause(unit, approach, endSees) != JoinClause::None;
+}
+
+inline bool JoinsOnApproach(Seen const& unit, Approach const& approach)
+{
+    return JoinsOnApproach(unit, approach, unit.endSees);
+}
+
+// The approach `target` judges: from `self` (THE_BOT or a slot) to the target's place; its time from the bot's speed
+// (AT1a), a slot's not known
+inline Approach ApproachOf(Picture const& picture, std::int16_t self, std::int16_t target)
+{
+    bool const bot = self == THE_BOT;
+    Seen const& aim = picture.units[target];
+    float const selfX = bot ? picture.self.x : picture.units[self].x;
+    float const selfY = bot ? picture.self.y : picture.units[self].y;
+    float const selfZ = bot ? picture.self.z : picture.units[self].z;
+    Approach approach{selfX, selfY, selfZ, aim.x, aim.y, aim.z};
+    if (bot && picture.self.speed > 0.0f)
+        approach.seconds = std::sqrt((aim.x - selfX) * (aim.x - selfX) + (aim.y - selfY) * (aim.y - selfY) +
+                                     (aim.z - selfZ) * (aim.z - selfZ)) /
+                           picture.self.speed;
+    return approach;
+}
+
+// AT1b: a picture's units as bits, for the end's sight of one judgement (AsTaken's `endBlind`)
+static_assert(PICTURE_SIZE <= 32, "a unit's bit must fit in 32 bits");
+constexpr std::uint32_t UnitBit(std::size_t slot) { return std::uint32_t(1) << slot; }
+
+// AT6a (AT.9): the engine's formation rule, two bits of the formation row's groupAI (core CreatureGroups.h,
+// GroupAIFlags)
+constexpr std::uint16_t FORMATION_MEMBERS_ASSIST_LEADER = 0x001;
+constexpr std::uint16_t FORMATION_LEADER_ASSISTS_MEMBERS = 0x002;
+
+// Whether the target's formation enters the target's fight (core CreatureGroup::MemberEngagingTarget): the leader
+// engaged calls the members under MEMBER_ASSIST_LEADER, another member engaged calls the rest and the leader under
+// LEADER_ASSIST_MEMBER. `groupAI` is the engaged unit's own formation row's
+constexpr bool FormationCalls(std::uint16_t groupAI, bool targetLeads)
+{
+    return (groupAI & (targetLeads ? FORMATION_MEMBERS_ASSIST_LEADER : FORMATION_LEADER_ASSISTS_MEMBERS)) != 0;
+}
+
+// AT6a: `joins` (the engine's call at the target's place) with the target's formation. `members` are the slots of
+// the target's formation members the engine lets attack the bot (the caller asks it; a member outside the picture
+// cannot be counted). When the formation calls, each of them that lives and fights nobody (the engine: no victim)
+// joins, whatever its side, place and sight: added once and marked in `joins.formation`; one the place already named
+// is only marked. Otherwise `joins` stays as it is
+inline void JoinFormation(Picture const& picture, std::int16_t target, UnitList& joins, UnitList const& members,
+                          std::uint16_t groupAI, bool targetLeads)
+{
+    if (!FormationCalls(groupAI, targetLeads))
+        return;
+    for (std::uint8_t i = 0; i < members.size; ++i)
+    {
+        std::int16_t const ref = members.refs[i];
+        if (ref < 0 || ref >= picture.count || ref == target)
+            continue;
+        Seen const& unit = picture.units[ref];
+        std::uint32_t const bit = UnitBit(static_cast<std::size_t>(ref));
+        if (unit.busy == Busy::Dead || Fights(unit) || (joins.formation & bit))
+            continue;
+        joins.formation |= bit;
+        bool named = false;
+        for (std::uint8_t k = 0; k < joins.size; ++k)
+            named = named || joins.refs[k] == ref;
+        if (!named && joins.size < PICTURE_SIZE)
+            joins.refs[joins.size++] = ref;
+    }
+}
+
+// AT1b (AT.5): the units whose join on the bot's approach to `target` hangs on whether the approach's end sees them:
+// the bot does not see them, and they join when the end does (JoinsOnApproach). Of these alone the caller asks the
+// engine (Awareness::EndBlindIn); for every other unit the end's sight changes no join. None for a target that is no
+// creature (no approach is read) and none `joins` already brings
+inline std::uint32_t EndRaysWanted(Picture const& picture, std::int16_t target, UnitList const& joins)
+{
+    if (target < 0 || target >= picture.count || picture.units[target].type != UnitType::Creature)
+        return 0;
+    std::uint32_t named = 0;
+    for (std::uint8_t i = 0; i < joins.size; ++i)
+        if (joins.refs[i] >= 0 && joins.refs[i] < picture.count)
+            named |= UnitBit(static_cast<std::size_t>(joins.refs[i]));
+    Approach const approach = ApproachOf(picture, THE_BOT, target);
+    std::uint32_t wanted = 0;
+    for (std::size_t i = 0; i < picture.count; ++i)
+    {
+        Seen const& unit = picture.units[i];
+        if (static_cast<std::int16_t>(i) == target || (named & UnitBit(i)) || unit.inSight || !unit.endSees ||
+            unit.busy == Busy::Dead || Fights(unit))
+            continue;
+        if (JoinsOnApproach(unit, approach, true))
+            wanted |= UnitBit(i);
+    }
+    return wanted;
 }
 
 // `target` steps 1 to 3 (§3.8, step 2 as §3.9 part 3 has it): the picture as it would be if `self` (THE_BOT or a slot)
@@ -1534,8 +1910,11 @@ inline bool JoinsOnApproach(Seen const& unit, Approach const& approach)
 //    is given `self`, once however often it is named: the units of `joins` (the engine's call at the pull,
 //    Awareness::JoinersOf) and every unit that joins on the approach from `self` to the target (JoinsOnApproach).
 // 3. Each ally that stands by `self` (StandsBy) and fights nobody is given the target
+// AT1b: the units of `endBlind` (UnitBit) are not seen from the approach's end (EndRaysWanted, Awareness::EndBlindIn).
+// AT2a: `clauses`, when given, gets each unit of `joined` its clause at the same index; AT6a: a unit of `joins` marked
+// in `joins.formation` joins as Formation, the others of `joins` as Call
 inline Picture AsTaken(Picture const& picture, std::int16_t self, std::int16_t target, UnitList const& joins,
-                       UnitList& joined)
+                       UnitList& joined, std::uint32_t endBlind = 0, JoinClause* clauses = nullptr)
 {
     Picture taken = picture;
     bool const bot = self == THE_BOT;
@@ -1543,7 +1922,6 @@ inline Picture AsTaken(Picture const& picture, std::int16_t self, std::int16_t t
     std::uint64_t const selfGuid = bot ? picture.self.guid : picture.units[self].guid;
     float const selfX = bot ? picture.self.x : picture.units[self].x;
     float const selfY = bot ? picture.self.y : picture.units[self].y;
-    float const selfZ = bot ? picture.self.z : picture.units[self].z;
     auto setFight = [&taken](std::size_t slot, std::uint64_t guid, std::int16_t ref)
     {
         taken.units[slot].busy = Busy::Fighting;
@@ -1566,22 +1944,35 @@ inline Picture AsTaken(Picture const& picture, std::int16_t self, std::int16_t t
         setFight(static_cast<std::size_t>(target), selfGuid, self);
     if (aim.type == UnitType::Creature)
     {
-        auto join = [&](std::size_t slot)
+        auto join = [&](std::size_t slot, JoinClause clause)
         {
             Seen const& unit = picture.units[slot];
             if (given[slot] || unit.busy == Busy::Dead || Fights(unit))
                 return;
             given[slot] = true;
             setFight(slot, selfGuid, self);
+            if (clauses)
+                clauses[joined.size] = clause;
+            if (clause == JoinClause::Formation)
+                joined.formation |= UnitBit(slot);
             joined.refs[joined.size++] = static_cast<std::int16_t>(slot);
         };
         for (std::uint8_t i = 0; i < joins.size; ++i)
             if (joins.refs[i] >= 0 && joins.refs[i] < picture.count)
-                join(static_cast<std::size_t>(joins.refs[i]));
-        Approach const approach{selfX, selfY, selfZ, aim.x, aim.y, aim.z};
+            {
+                std::size_t const slot = static_cast<std::size_t>(joins.refs[i]);
+                join(slot, (joins.formation & UnitBit(slot)) ? JoinClause::Formation : JoinClause::Call);
+            }
+        Approach const approach = ApproachOf(picture, self, target);
         for (std::size_t i = 0; i < picture.count; ++i)
-            if (!given[i] && !Fights(picture.units[i]) && JoinsOnApproach(picture.units[i], approach))
-                join(i);
+        {
+            if (given[i] || Fights(picture.units[i]))
+                continue;
+            JoinClause const clause =
+                ApproachClause(picture.units[i], approach, picture.units[i].endSees && !(endBlind & UnitBit(i)));
+            if (clause != JoinClause::None)
+                join(i, clause);
+        }
     }
     for (std::size_t i = 0; i < picture.count; ++i)
     {
@@ -1620,9 +2011,9 @@ constexpr bool Takes(std::uint32_t ours, std::uint32_t weight) { return ours >= 
 // `weight`. `careful` (the stretch after a death, set by the caller) keeps CARE_RESERVE instead and takes only a fight
 // with the target alone: one enemy on the picture as it would be. `reason` is Strong when the target's own strength is
 // above `ours`, else Many; Unknown (leave) when the target is not a living unit of the picture other than `self`.
-// `joins` are slots of this picture
+// `joins` are slots of this picture; `endBlind` the units the approach's end does not see (AsTaken)
 inline TargetAnswer JudgeTarget(Picture const& picture, std::int16_t self, std::int16_t target, UnitList const& joins,
-                                bool careful = false)
+                                bool careful = false, std::uint32_t endBlind = 0)
 {
     TargetAnswer answer;
     bool const selfLiving =
@@ -1630,11 +2021,15 @@ inline TargetAnswer JudgeTarget(Picture const& picture, std::int16_t self, std::
     if (!selfLiving || target < 0 || target >= picture.count || target == self ||
         picture.units[target].busy == Busy::Dead)
         return answer;
-    Picture const taken = AsTaken(picture, self, target, joins, answer.joins);
+    std::array<JoinClause, PICTURE_SIZE> clauses{};
+    Picture const taken = AsTaken(picture, self, target, joins, answer.joins, endBlind, clauses.data());
+    for (std::size_t i = 0; i < answer.joins.size && i < JOINERS_NAMED; ++i)
+        answer.named[i] = {picture.units[answer.joins.refs[i]].entry, clauses[i]};
     Sides const sides = SidesAround(taken, self);
     bool const alone = sides.against.size == 1 && sides.against.refs[0] == target;
+    answer.others = static_cast<std::uint8_t>(sides.against.size > 0 ? sides.against.size - 1 : 0);
     answer.ours = StrengthKeptAt(taken, self, careful ? CARE_RESERVE : RESERVE) + StrengthOf(taken, sides.beside);
-    answer.weight = StrengthOf(taken, sides.against);
+    answer.weight = PriceOf(taken, sides.against);
     answer.take = Takes(answer.ours, answer.weight) && (!careful || alone);
     if (!answer.take)
         answer.reason = StrengthAt(picture, target) > answer.ours ? TargetReason::Strong : TargetReason::Many;
@@ -1820,13 +2215,15 @@ enum class FightVerdict : std::uint8_t
     Count
 };
 
-// The moment that asked: the fight's open, a join, a fall of health, a drop of the units fighting the bot (AW17)
+// The moment that asked: the fight's open, a join, a fall of health, a drop of the units fighting the bot (AW17), an
+// enemy that could not act at the last judgement acts again (AT5a)
 enum class FightWhy : std::uint8_t
 {
     Open,
     Joined,
     Hurt,
     Fewer,
+    Acts,
     Count
 };
 
@@ -1866,6 +2263,8 @@ constexpr char const* Word(FightWhy why)
             return "hurt";
         case FightWhy::Fewer:
             return "fewer";
+        case FightWhy::Acts:
+            return "acts";
         default:
             return "?";
     }
@@ -1916,9 +2315,16 @@ struct FightUnit
     bool casts = false;
     float reachYards = 0.0f;
     float pace = 0.0f;
+    Acting acting = Acting::Acts;  // AT4a: one that cannot act is priced for its own kill alone
 };
 
 constexpr std::size_t FIGHT_UNITS_MAX = PICTURE_SIZE;
+
+inline PricedUnit PricedOf(FightUnit const& unit)
+{
+    double const base = STRENGTH.rank[std::min(static_cast<std::size_t>(unit.rank), STRENGTH.rank.size() - 1)];
+    return PricedOf(base, unit.levelDiff, unit.healthPct, unit.acting == Acting::Acts);
+}
 
 struct FightInput
 {
@@ -1942,7 +2348,13 @@ struct FightInput
     std::uint32_t slowMs = 0;
     float x = 0.0f;  // AS28: the bot's place, from which a caster's reach is measured
     float y = 0.0f;
+    std::uint64_t target = 0;  // AT5a: the bot's target (its victim, else its selection), 0 none
+    // AT5a: the finishing wait this fight has had (KeptWait): the unit it began on (0: none) and the time since then
+    std::uint64_t waitTarget = 0;
+    std::uint32_t waitedMs = 0;
 };
+
+static_assert(FIGHT_UNITS_MAX <= 32, "FightAnswer::still holds one bit per chaser");
 
 struct FightAnswer
 {
@@ -1953,12 +2365,14 @@ struct FightAnswer
     double leaveEnd = 0.0;           // and at the end of a flight, h - ownShare x C
     double ownShare = 1.0;           // AS.59: the bot's maximum health over the side's (1 with no pet)
     double petPart = 0.0;            // and the pet's health as a share of the side's (0 with no pet)
-    std::uint32_t theirs = 0;        // the units' strength by the table, thousandths
+    std::uint32_t theirs = 0;        // the units' price (PriceOf), thousandths
     std::uint32_t ours = 0;          // the bot's worth at its side's health less RESERVE, thousandths
     double cost = 0.0;               // C, the forecast's loss until the chasers' resets as a share of health
     std::uint32_t timerSeconds = 0;  // T, the highest leash timer among the chasers
     std::array<std::uint64_t, FIGHT_UNITS_MAX> chasers{};  // the units' guids, ascending
     std::uint8_t chaserCount = 0;
+    bool finishing = false;   // AT5a: a leave that waits for the kill of the bot's target (the verdict is stay)
+    std::uint32_t still = 0;  // AT5a: the chasers (bit i: chasers[i]) that could not act, watched for the edge `acts`
 
     bool operator==(FightAnswer const&) const = default;
 };
@@ -2482,20 +2896,82 @@ inline double SideLeaveEnd(FightAnswer const& judged, FlightForecast const& fore
     return std::min(forecast.healthEnd, judged.ownShare * forecast.healthEnd + judged.petPart);
 }
 
+// AT5a (§3.4, AT.2): staying is lost when it is forecast to end at or below this share of the side's health (a tuning
+// value read on the nights). It lies below RESERVE, so a fight left is never one the flight's turn takes again
+constexpr double LEAVE_MARGIN = 0.05;
+// AT5a: the bot's target is about to die at or below this health in % (about one more of the bot's blows)
+constexpr float FINISH_PCT = 10.0f;
+// AT5a: a finishing wait lasts at most this long (one swing of the slowest weapon, 3.8 s, and some); a target that
+// runs for help or stays out of reach holds a due leave no longer
+constexpr std::uint32_t FINISH_WAIT_MS = 5000;
+static_assert(LEAVE_MARGIN < RESERVE, "a left fight would be taken again at once");
+
+// The leave (AS11b, AT5a): judged, staying forecast to end at or below the margin, and the flight forecast to live
+// through the resets and to keep more than staying. AT5a dropped rule (a) (the reserve not kept)
 inline bool TakesFlight(FightAnswer const& judged, FlightForecast const& forecast)
 {
-    if (judged.scope != FightScope::Judged || judged.chaserCount == 0 || Takes(judged.ours, judged.theirs))
+    if (judged.scope != FightScope::Judged || judged.chaserCount == 0 || judged.stayEnd > LEAVE_MARGIN)
         return false;
     return forecast.lives && std::max(0.0, SideLeaveEnd(judged, forecast)) > std::max(0.0, judged.stayEnd);
 }
 
-// A leave the forecast refused (AS11b): the answer is stay, but rule (a) holds (the units would not be taken at this
-// health); so the bot would have left, had the flight lived through the resets and kept more than staying. TakeFlight
-// turns a Leave answer to stay too, so the same state marks its refusal: a row is written when this turns true
+// A leave the forecast refused (AS11b): the answer is stay, but staying ends at or below the margin and no finishing
+// wait holds it; so the bot would have left, had the flight lived through the resets and kept more than staying.
+// TakeFlight turns a Leave answer to stay too, so the same state marks its refusal: a row is written when this turns
+// true
 inline bool LeaveRefused(FightAnswer const& judged)
 {
     return judged.verdict == FightVerdict::Stay && judged.scope == FightScope::Judged && judged.chaserCount > 0 &&
-           !Takes(judged.ours, judged.theirs);
+           !judged.finishing && judged.stayEnd <= LEAVE_MARGIN;
+}
+
+// The fight's unit of this guid, null for none and for guid 0
+inline FightUnit const* UnitOf(FightInput const& fight, std::uint64_t guid)
+{
+    std::size_t const count = std::min<std::size_t>(fight.count, FIGHT_UNITS_MAX);
+    for (std::size_t i = 0; guid && i < count; ++i)
+        if (fight.units[i].guid == guid)
+            return &fight.units[i];
+    return nullptr;
+}
+
+// AT5a (§3.4): the bot's target is one of the fight's units and about to die; a leave waits for its kill, where the
+// edge `fewer` judges the fight again with one chaser fewer. No wait outlives FINISH_WAIT_MS: while the unit it began
+// on is in the fight, its clock runs on whatever the target or its health does; once that unit is gone, the next wait
+// has its own
+inline bool Finishing(FightInput const& fight)
+{
+    FightUnit const* target = UnitOf(fight, fight.target);
+    if (!target || target->healthPct > FINISH_PCT)
+        return false;
+    return fight.waitedMs < FINISH_WAIT_MS || !UnitOf(fight, fight.waitTarget);
+}
+
+// The finishing wait kept after a judgement: the unit it began on and when
+struct FinishWait
+{
+    std::uint64_t target = 0;
+    std::uint32_t sinceMs = 0;
+};
+
+inline FinishWait KeptWait(FinishWait wait, FightInput const& fight, bool finishing, std::uint32_t nowMs)
+{
+    if (!UnitOf(fight, wait.target))
+        wait = finishing ? FinishWait{fight.target, nowMs} : FinishWait{};
+    return wait;
+}
+
+// AT5a: the bits of the answer's chasers (guids ascending) that could not act
+inline std::uint32_t StillOf(FightInput const& fight, FightAnswer const& answer)
+{
+    std::uint32_t still = 0;
+    std::size_t const count = std::min<std::size_t>(fight.count, FIGHT_UNITS_MAX);
+    auto const end = answer.chasers.begin() + answer.chaserCount;
+    for (std::size_t i = 0; i < count; ++i)
+        if (fight.units[i].acting != Acting::Acts)
+            still |=
+                1u << (std::lower_bound(answer.chasers.begin(), end, fight.units[i].guid) - answer.chasers.begin());
+    return still;
 }
 
 // The judgement's chasers (AS11b): each unit at its place and home, just struck (the bot fights it), its leash timer at
@@ -2546,6 +3022,16 @@ inline FlightSelf JudgedSelf(FightInput const& fight)
 // through the resets and keeps more health than staying, an end at or below 0 being death. The scope's cases answer
 // stay first; so does a fight with no unit. AS.59: both ends, the health and `ours` are the side's (SidePct), staying
 // ending at side - S and leaving at side - ownShare x C (SideLeaveEnd); the forecast stays in the bot's own health
+// The fight's units by their price (§3.3), each in its state
+inline std::uint32_t PriceOf(FightInput const& fight)
+{
+    std::array<PricedUnit, FIGHT_UNITS_MAX> units{};
+    std::size_t const count = std::min<std::size_t>(fight.count, FIGHT_UNITS_MAX);
+    for (std::size_t i = 0; i < count; ++i)
+        units[i] = PricedOf(fight.units[i]);
+    return Price(units.data(), count);
+}
+
 inline FightAnswer JudgeFight(FightInput const& fight)
 {
     FightAnswer answer;
@@ -2556,14 +3042,7 @@ inline FightAnswer JudgeFight(FightInput const& fight)
     double const petShare = std::clamp(static_cast<double>(fight.petShare), 0.0, 1.0);
     answer.ownShare = 1.0 - petShare;
     answer.petPart = petShare * std::clamp(static_cast<double>(fight.petPct), 0.0, 100.0) / 100.0;
-    std::size_t const count = std::min<std::size_t>(fight.count, FIGHT_UNITS_MAX);
-    // Whole thousandths, so no sum depends on the units' order
-    for (std::size_t i = 0; i < count; ++i)
-    {
-        FightUnit const& unit = fight.units[i];
-        double const base = STRENGTH.rank[std::min(static_cast<std::size_t>(unit.rank), STRENGTH.rank.size() - 1)];
-        answer.theirs += Strength(base, unit.levelDiff, unit.healthPct);
-    }
+    answer.theirs = PriceOf(fight);
     answer.timerSeconds = FlightTimerSeconds(fight);
     answer.chaserCount = ChasersOf(fight, answer.chasers);
     double const stay = (answer.theirs / 1000.0 / worth) * (answer.theirs / 1000.0 / worth);
@@ -2580,8 +3059,12 @@ inline FightAnswer JudgeFight(FightInput const& fight)
         answer.scope = FightScope::Instance;
     else if (fight.fled)
         answer.scope = FightScope::Fled;
+    answer.still = StillOf(fight, answer);
     if (TakesFlight(answer, forecast))
-        answer.verdict = FightVerdict::Leave;
+    {
+        answer.finishing = Finishing(fight);
+        answer.verdict = answer.finishing ? FightVerdict::Stay : FightVerdict::Leave;
+    }
     return answer;
 }
 
@@ -2649,9 +3132,10 @@ enum class FlightOutcome : std::uint8_t
     On,
     Reset,  // no creature fights the bot any more
     Died,
-    Caught,  // the forecast says the bot does not live through the resets, or the ground leaves it no way (AS.39): it
-             // turns and the fight is judged again
-    Bound,   // the take's forecast to the last reset and one leash timer more have passed (AS29): it turns as at caught
+    Ground,  // the ground leaves the fleeing bot no step (AS.39: no way, or no ground under it): it turns and the
+             // fight is judged again. AT.7: a forecast after the take ends nothing (builds before AT6b wrote
+             // `caught`, for a forecast that turned too)
+    Bound,   // the take's forecast to the last reset and one leash timer more have passed (AS29): it turns as at ground
     Turned,  // AS29b (AS.46): the fight judged again would be taken (JudgeTurn): the bot fights what follows it
     Count
 };
@@ -2666,8 +3150,8 @@ constexpr char const* Word(FlightOutcome outcome)
             return "reset";
         case FlightOutcome::Died:
             return "died";
-        case FlightOutcome::Caught:
-            return "caught";
+        case FlightOutcome::Ground:
+            return "ground";
         case FlightOutcome::Bound:
             return "bound";
         case FlightOutcome::Turned:
@@ -2685,7 +3169,7 @@ struct FlightNow
 {
     bool dead = false;
     std::uint8_t fighting = 0;  // creatures that fight the bot now; a joiner is a chaser under the same bound
-    bool lives = false;         // the forecast's
+    bool noGround = false;      // the layer's last step found no way on the ground, or no ground under the bot (AS.39)
     std::uint32_t takeMs = 0;
     std::uint32_t boundMs = 0;  // FlightBoundOf at the take
     std::uint32_t nowMs = 0;
@@ -2705,19 +3189,22 @@ inline std::uint32_t FlightBoundOf(FlightChasers const& chasers, std::uint32_t l
     return (lastResetMs == FLIGHT_NEVER_MS ? timerMs : lastResetMs) + timerMs;
 }
 
+// AT.7: the forecast is the take's gate and nothing else. A taken flight ends by a death, a reset, a turn, the ground
+// or its bound; a forecast that fails after the take (a creature that joins from far behind, a blow) ends nothing, and
+// the bound ends every flight a creature keeps fighting
 constexpr FlightOutcome FlightNext(FlightNow const& now)
 {
     if (now.dead)
         return FlightOutcome::Died;
-    // Nobody fights it: on for one quiet second, whatever the forecast or the ground say, then reset
+    // Nobody fights it: on for one quiet second, whatever the ground says, then reset
     if (now.fighting == 0)
         return now.nowMs - now.foughtMs >= FLIGHT_QUIET_MS ? FlightOutcome::Reset : FlightOutcome::On;
-    // AS29b: a fight the bot would take ends the flight before a forecast that turned against it (both fight; the
-    // word says why)
+    // AS29b: a fight the bot would take ends the flight before ground that leaves no step (both fight; the word says
+    // why)
     if (now.turns)
         return FlightOutcome::Turned;
-    if (!now.lives)
-        return FlightOutcome::Caught;
+    if (now.noGround)
+        return FlightOutcome::Ground;
     if (now.nowMs - now.takeMs >= now.boundMs)
         return FlightOutcome::Bound;
     return FlightOutcome::On;
@@ -2738,7 +3225,7 @@ constexpr bool TurnAsked(bool chasersChanged, std::uint32_t askedMs, std::uint32
 // the fight. Never for a flight of the engine rule's leave (`unfightable`: it fled from creatures the bot cannot fight,
 // and a turn would loop with the engine's retry), on an aim that is not a living unit fighting the bot, or while the
 // picture holds fewer units against the bot than `fighting`, the chasers that fight it now (one the picture misses
-// would weigh nothing). A turned fight takes no second flight (MayTakeFlight): it is judged as after `caught`
+// would weigh nothing). A turned fight takes no second flight (MayTakeFlight): it is judged as after `ground`
 inline TargetAnswer JudgeTurn(Picture const& picture, std::int16_t aim, UnitList const& joins, std::uint8_t fighting,
                               bool careful, bool unfightable)
 {
@@ -2752,8 +3239,8 @@ inline TargetAnswer JudgeTurn(Picture const& picture, std::int16_t aim, UnitList
 }
 
 // The take's guard (AS.27, S3): one flight per fight; only the engine rule's leave (unfightable) is taken in a fight
-// that had one
-constexpr bool MayTakeFlight(bool fled, bool unfightable) { return !fled || unfightable; }
+// that had one. None while a spell's movement carries the bot (AT.8): the next tick judges it landed
+constexpr bool MayTakeFlight(bool fled, bool unfightable, bool carried) { return !carried && (!fled || unfightable); }
 
 // What the moments of active fleeing read (§3.10 part 5)
 struct FleeFacts
@@ -2795,6 +3282,18 @@ constexpr std::int64_t RetreatLostPct(std::uint32_t startHealth, std::uint32_t l
         return 0;
     return static_cast<std::int64_t>((static_cast<std::uint64_t>(startHealth - lowestHealth) * 100 + maxHealth / 2) /
                                      maxHealth);
+}
+
+// AT5b: the `Retreat refused` row's amount, one int64: the forecast's health at the end of leaving, then of staying
+// (whole % of the maximum, signed, each offset by 32768, 16 bits each), the units' price (thousandths, 16 bits) and the
+// bot's worth (hundredths, 12 bits)
+inline std::int64_t RetreatRefusedAmount(double leaveEnd, double stayEnd, std::uint32_t theirs, double worth)
+{
+    auto const pct = [](double share)
+    { return static_cast<std::int64_t>(std::lround(std::clamp(share * 100.0, -32768.0, 32767.0))) + 32768; };
+    std::int64_t const price = std::min<std::uint32_t>(theirs, 0xFFFF);
+    std::int64_t const hundredths = std::lround(std::clamp(worth * 100.0, 0.0, 4095.0));
+    return pct(leaveEnd) | (pct(stayEnd) << 16) | (price << 32) | (hundredths << 48);
 }
 
 // AS27b (F1 settled 2): the `Retreat moves` row written with every end. Its id: the turns of more than 90 degrees | the
@@ -3709,7 +4208,7 @@ constexpr bool Recovering(RecoverFacts const& facts) { return facts.sick || fact
 constexpr bool KeepsOnFoot(RecoverFacts const& facts) { return !facts.sick && facts.resting; }
 
 // AS15 (AS.30, AS.56 to AS.58; INTERFACE.md §19.5): the one recovery after every flight end the bot survives and after
-// a rise. A `reset` begins it at the end. `caught`, `bound` and `turned` leave a fight running: they mark it due, and
+// a rise. A `reset` begins it at the end. `ground`, `bound` and `turned` leave a fight running: they mark it due, and
 // it begins when the core's combat flag falls with the bot alive (death drops the mark, a later end replaces it). A
 // rise begins it at once. It ends rested (needs and errands' full, Upkeep::RestFull), at the net counted from its
 // begin, when a fight begins, or at death, so it never waits without end. A fight begins when the flag rises after it
@@ -3723,7 +4222,7 @@ enum class RecoverFrom : std::uint8_t
 {
     None,
     Reset,
-    Caught,
+    Ground,
     Bound,
     Turned,
     Rise
@@ -3741,7 +4240,7 @@ enum class RecoverEnd : std::uint8_t
 struct Recovery
 {
     RecoverFrom from = RecoverFrom::None;
-    bool due = false;       // marked at caught, bound or turned: it begins when the combat flag falls
+    bool due = false;       // marked at ground, bound or turned: it begins when the combat flag falls
     bool on = false;        // begun and not ended
     bool flagFell = false;  // the combat flag was down since the begin: the reset's gap is over
     bool stretch = false;   // the end opened the careful stretch (AfterFlight): its clock moves to recovery's end
@@ -3777,8 +4276,8 @@ constexpr char const* RecoverWord(RecoverFrom from)
     {
         case RecoverFrom::Reset:
             return "reset";
-        case RecoverFrom::Caught:
-            return "caught";
+        case RecoverFrom::Ground:
+            return "ground";
         case RecoverFrom::Bound:
             return "bound";
         case RecoverFrom::Turned:
@@ -3807,7 +4306,7 @@ constexpr char const* RecoverWord(RecoverEnd end)
     }
 }
 
-// A flight's end (AS.58): reset begins the recovery now, caught, bound and turned mark it due, a death drops it.
+// A flight's end (AS.58): reset begins the recovery now, ground, bound and turned mark it due, a death drops it.
 // `opensStretch`: this end opened the careful stretch (AfterFlight)
 inline void RecoveryAtEnd(Recovery& recovery, FlightOutcome end, bool opensStretch, std::uint32_t nowMs)
 {
@@ -3821,8 +4320,8 @@ inline void RecoveryAtEnd(Recovery& recovery, FlightOutcome end, bool opensStret
             recovery.on = true;
             recovery.beginMs = nowMs;
             break;
-        case FlightOutcome::Caught:
-            recovery.from = RecoverFrom::Caught;
+        case FlightOutcome::Ground:
+            recovery.from = RecoverFrom::Ground;
             recovery.due = true;
             break;
         case FlightOutcome::Bound:
@@ -4266,7 +4765,7 @@ struct FlightSeen
 
 // AS13 (AS.29): a flight's end. A take outside the stretch begins a new one's count (its danger forgotten); a take
 // inside raises `fled_twice` once (RaisesDanger), kept at the bot's place at the end. Every end the bot survives
-// (reset, caught, bound) where the layer found ground opens the stretch at the take's place from now; a death opens
+// (reset, ground, bound) where the layer found ground opens the stretch at the take's place from now; a death opens
 // none. A turned flight (AS29b, AS.46) is no failed flight: it opens none, and the danger its take raised stays as
 // built. Returns the danger raised now, else none
 inline DangerCause AfterFlight(FlightStretch& stretch, FlightSeen const& flight)
@@ -4284,7 +4783,7 @@ inline DangerCause AfterFlight(FlightStretch& stretch, FlightSeen const& flight)
         stretch.dangerX = flight.end.x;
         stretch.dangerY = flight.end.y;
     }
-    bool const survived = flight.outcome == FlightOutcome::Reset || flight.outcome == FlightOutcome::Caught ||
+    bool const survived = flight.outcome == FlightOutcome::Reset || flight.outcome == FlightOutcome::Ground ||
                           flight.outcome == FlightOutcome::Bound;
     if (survived && !flight.noGround)
     {
@@ -4345,13 +4844,14 @@ constexpr float WAIT_AWAY_YARDS = 40.0f;
 constexpr float WAIT_ARRIVED_YARDS = 2.0f;  // within this of the wait's point the bot stands and waits
 static_assert(RISE_YARDS < WAIT_AWAY_YARDS, "a walk to the wait's clear point must never clear the wait's clock");
 
-// A candidate: a slot of the picture, the caller's class for it (0 best) and the units the engine's call at the pull
-// would bring (Awareness::JoinersOf)
+// A candidate: a slot of the picture, the caller's class for it (0 best), the units the engine's call at the pull
+// would bring (Awareness::JoinersOf) and those its place does not see (AT1b, AsTaken's `endBlind`)
 struct PickCandidate
 {
     std::int16_t slot = -1;
     std::uint8_t tier = 0;
     UnitList joins;
+    std::uint32_t endBlind = 0;
 };
 
 enum class PickAct : std::uint8_t
@@ -4645,7 +5145,7 @@ PickAnswer PickTarget(Picture const& picture, PickCandidate const* candidates, s
     for (std::size_t i = 0; i < count; ++i)
     {
         TargetAnswer const& judged = answer.answers[i] =
-            JudgeTarget(picture, THE_BOT, candidates[i].slot, candidates[i].joins, careful);
+            JudgeTarget(picture, THE_BOT, candidates[i].slot, candidates[i].joins, careful, candidates[i].endBlind);
         ++answer.judged;
         if (!judged.take)
             continue;

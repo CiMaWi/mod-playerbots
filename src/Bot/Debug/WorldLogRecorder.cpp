@@ -10,6 +10,7 @@
 
 #include "Action.h"
 #include "BotTravel.h"
+#include "BotWatch.h"
 #include "Chat.h"
 #include "LastMovementValue.h"
 #include "MotionMaster.h"
@@ -22,6 +23,7 @@
 #include "Playerbots.h"
 #include "ReactionEngine.h"
 #include "RouteRules.h"
+#include "Scene.h"
 #include "Spell.h"
 #include "SpellInfo.h"
 #include "StringFormat.h"
@@ -380,10 +382,17 @@ bool WorldLog::HandleMarkCommand(ChatHandler* handler, char const* args)
     if (pmo)
         pmo->finish();
 
+    // The scene of the bot the marker watches (awareness-3 AT3a), named by the mark's text
+    Player* const watched = BotWatch::WatchedBotOf(marker);
+    std::string scene = watched ? Acore::StringFormat("; scene {}: {}", watched->GetName(), Scene::Write(watched, text))
+                                : std::string();
+    // The marker's own recording (AT3b): a piece named by the mark, the recording goes on
+    scene += Scene::MarkPiece(marker, text);
+
     handler->PSendSysMessage(
-        "WORLDLOG mark t={}: a case requested for {} bots within {} yd (each at its next position push){}", t, bots,
+        "WORLDLOG mark t={}: a case requested for {} bots within {} yd (each at its next position push){}{}", t, bots,
         static_cast<uint32>(WorldLogFormat::MARK_YARDS),
-        queued ? "" : "; the mark row was not queued (writer stopping)");
+        queued ? "" : "; the mark row was not queued (writer stopping)", scene);
     return true;
 }
 

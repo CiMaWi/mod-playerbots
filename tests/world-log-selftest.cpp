@@ -198,10 +198,37 @@ void WriteSample(std::string const& dir)
         << WorldLogFormat::StreamHeader(Stream::Recorder) << '\n'
         << caseRows;
 }
+// Awareness AT2a: a row holds five alternatives, the fourth and fifth in columns after `ref`; Offer still keeps three
+void CheckDecisionAlternatives()
+{
+    WorldLogFormat::DecisionRow row;
+    row.t = 1;
+    row.bot = 2;
+    row.kind = WorldLogFormat::DecisionKind::Target;
+    row.choice = "left";
+    row.reason = "many";
+    row.value = 3.0f;
+    row.alternatives = {{"ours", 1.0f}, {"others", 4.0f}, {"call", 11.0f}, {"reach", 12.0f}, {"wander", 13.0f}};
+    row.ref = 10;
+    std::string const text = WorldLogFormat::FormatDecisionRow(row);
+    Report(row.alternatives.Count() == WorldLogFormat::DECISION_ALTERNATIVES &&
+               text.find(",ours,1.00,others,4.00,call,11.00,10,reach,12.00,wander,13.00\n") != std::string::npos,
+           "decision row: three alternatives, ref, then two more");
+    row.alternatives = {{"ours", 1.0f}};
+    Report(WorldLogFormat::FormatDecisionRow(row).find(",ours,1.00,,,,,10,,,,\n") != std::string::npos,
+           "decision row: missing alternatives leave their fields empty");
+    WorldLogFormat::Alternatives offered;
+    for (float value : {1.0f, 5.0f, 2.0f, 4.0f, 3.0f})
+        offered.Offer({"w", value}, false);
+    Report(
+        offered.Count() == WorldLogFormat::OFFERED_ALTERNATIVES && offered[0].value == 5.0f && offered[2].value == 3.0f,
+        "offer keeps the three best");
+}
 }  // namespace
 
 int main(int argc, char** argv)
 {
+    CheckDecisionAlternatives();
     CheckShared();
     CheckRowClock();
     CheckConcurrentAdmit();

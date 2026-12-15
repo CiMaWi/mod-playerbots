@@ -40,6 +40,13 @@ constexpr float INTERVAL_SECONDS = HORIZON_SECONDS / INTERVALS;
 constexpr float STEP_SECONDS = 0.2f;
 constexpr float ORDER_SECONDS = 0.5f;  // the order's stretch: 3.5 yd on foot
 constexpr float AGGRO_MARGIN_YARDS = 3.0f;
+// AT.5: a creature that cannot fly starts no fight past a height difference of 3 yd plus its combat distance, measured
+// between the two bodies' edges (WorldObject::GetDistanceZ), so a unit's band holds both sizes too; a flyer's band
+// and the default take every height
+constexpr float NO_BAND_YARDS = 1.0e9f;
+constexpr float SIGHT_LAPSE_SECONDS = 1.0f;   // a default keep-out lapses for sight only after this long out of sight
+constexpr float WAY_SIGHT_MOVE_YARDS = 1.0f;  // AT2a3: a way point nearer the bot's place than this is its place
+constexpr std::uint32_t SIGHT_RECHECK_MS = 500;  // AT1b: the engine's sight of a unit answers the near fill this long
 constexpr float RANK_TOLERANCE_YARDS = 0.25f;
 constexpr float HOLD_YARDS = 1.0f;    // §6.5: how much worse the held last direction may be at a rank broken anyway
 constexpr float KEPT_YARDS = 0.001f;  // a break this small is float noise: the entry is kept
@@ -93,7 +100,15 @@ enum class Mutant : std::uint8_t
     WalkRoundBlind,
     WalkAnyEndFinal,
     WalkDryByLength,
-    RecoverCircle
+    RecoverCircle,
+    ThreatAnyHeight,
+    ThreatSightAtOnce,
+    ThreatIgnoresSight,
+    ThreatBandsFighter,
+    SightAskedNearOnly,
+    SightNeverSeenGraced,
+    ThreatBandHere,
+    SightAtPlaceAlone
 };
 
 inline Mutant mutant = Mutant::None;
@@ -169,11 +184,85 @@ struct Unit
     float homeX = 0.0f;  // where it runs home to: a patrol's reset point, else its home position (§4)
     float homeY = 0.0f;
     float facing = 0.0f;
+    // AT1a (AT.5): the height difference between the bot and its keep-out's anchor (its place, its home while it runs
+    // home or fights someone else), never negative, the smallest over the bot's place and its way within the
+    // keep-out's radius (HeightToWay, AT2a3); the band the engine allows it, the bot's sight of it now, and how long it
+    // has been out of that sight. The defaults take every height and sight
+    float heightToBot = 0.0f;
+    float bandYards = NO_BAND_YARDS;
+    bool inSight = true;
+    float unseenSeconds = 0.0f;
 #ifdef STEERING_RULES_MUTANTS
     float lastX = 0.0f;
     float lastY = 0.0f;
 #endif
 };
+
+// A creature that targets or fights the bot: the fight has begun, and the fight's rules own it (AS.32)
+inline bool Fights(Unit const& unit) { return unit.targetsBot || unit.state == UnitState::FightsBot; }
+
+// AT.5: whether the engine could let a creature start on the bot from where its keep-out stands: inside its height
+// band, and in sight or out of it for less than SIGHT_LAPSE_SECONDS, so a keep-out does not flicker at a corner. Its
+// range is the keep-out's own disc
+inline bool InBandAndSight(Unit const& unit)
+{
+#ifdef STEERING_RULES_MUTANTS
+    bool const band = mutant == Mutant::ThreatAnyHeight || unit.heightToBot <= unit.bandYards;
+    if (mutant == Mutant::ThreatIgnoresSight)
+        return band;
+    if (mutant == Mutant::ThreatSightAtOnce)
+        return band && unit.inSight;
+    return band && (unit.inSight || unit.unseenSeconds < SIGHT_LAPSE_SECONDS);
+#else
+    return unit.heightToBot <= unit.bandYards && (unit.inSight || unit.unseenSeconds < SIGHT_LAPSE_SECONDS);
+#endif
+}
+
+// AT2a3 (AT.5): the engine tests a creature's band when its range passes, at the height the bot has then. So the
+// height a keep-out is measured by is the smallest difference between its anchor's height and the bot's, at the bot's
+// place (way[0]) and along its way where the way runs within `radius` of the anchor, the way's height linear between
+// its points: a creature up the slope the bot walks is in its band before the bot leaves the dip below it
+inline float HeightToWay(Point anchor, float anchorZ, float radius, Point const* way, float const* wayZ,
+                         std::size_t count)
+{
+    if (!count)
+        return 0.0f;
+    float best = std::fabs(anchorZ - wayZ[0]);
+#ifdef STEERING_RULES_MUTANTS
+    if (mutant == Mutant::ThreatBandHere)
+        return best;
+#endif
+    for (std::size_t i = 1; i < count && best > 0.0f; ++i)
+    {
+        // The piece's share within the radius: |from + t along| <= radius for t in [enter, leave] of [0, 1]
+        Point const along = Sub(way[i], way[i - 1]);
+        Point const from = Sub(way[i - 1], anchor);
+        float const a = Dot(along, along);
+        float const b = Dot(from, along);
+        float const c = Dot(from, from) - radius * radius;
+        float enter = 0.0f;
+        float leave = 1.0f;
+        if (a > 0.0f)
+        {
+            float const discriminant = b * b - a * c;
+            if (discriminant < 0.0f)
+                continue;
+            float const root = std::sqrt(discriminant);
+            enter = std::max(0.0f, (-b - root) / a);
+            leave = std::min(1.0f, (-b + root) / a);
+            if (enter > leave)
+                continue;
+        }
+        else if (c > 0.0f)
+            continue;
+        float const z0 = wayZ[i - 1] + enter * (wayZ[i] - wayZ[i - 1]);
+        float const z1 = wayZ[i - 1] + leave * (wayZ[i] - wayZ[i - 1]);
+        float const low = std::min(z0, z1);
+        float const high = std::max(z0, z1);
+        best = std::min(best, anchorZ < low ? low - anchorZ : anchorZ > high ? anchorZ - high : 0.0f);
+    }
+    return best;
+}
 
 enum class Anchor : std::uint8_t
 {
@@ -313,13 +402,13 @@ inline float AllowedSpeed(SpeedOf const& in)
     return in.walkFlag ? std::min(in.walk, in.top) : in.top;
 }
 
-// The layer's own keep-outs (§4): for every enemy with an aggro reach that does not target the bot, farther than the
-// reach plus the margin, plus the distance the bot's pet follows at while it has one out (AS.24: a creature that
-// takes the pet takes the bot into the fight), at its place while free and at its home while it runs home or fights
-// someone else. A source overrides it for a unit it names: DefaultRank gives it that rank (the highest of several),
-// DefaultDrop drops it unless another source re-ranks it. For a fleeing bot (AS.41): the reach without the margin, the
-// pet's distance kept, measured over the move's first second; a creature marked as casting counts as entered to its
-// centre.
+// The layer's own keep-outs (§4): for every enemy with an aggro reach that does not target the bot and that the engine
+// could let start on it (InBandAndSight, AT.5), farther than the reach plus the margin, plus the distance the bot's
+// pet follows at while it has one out (AS.24: a creature that takes the pet takes the bot into the fight), at its
+// place while free and at its home while it runs home or fights someone else. A source overrides it for a unit it
+// names: DefaultRank gives it that rank (the highest of several), DefaultDrop drops it unless another source re-ranks
+// it. For a fleeing bot (AS.41): the reach without the margin, the pet's distance kept, measured over the move's first
+// second; a creature marked as casting counts as entered to its centre.
 inline std::size_t AddDefaults(Unit const* units, std::size_t unitCount, Entry const* list, std::size_t listCount,
                                std::uint8_t defaultRank, float petYards, bool flees, Entry* out, std::size_t outMax)
 {
@@ -330,8 +419,7 @@ inline std::size_t AddDefaults(Unit const* units, std::size_t unitCount, Entry c
     for (std::size_t u = 0; u < unitCount && added < outMax; ++u)
     {
         Unit const& unit = units[u];
-        if (unit.side != Side::Enemy || unit.aggroReach <= 0.0f || unit.targetsBot ||
-            unit.state == UnitState::FightsBot)
+        if (unit.side != Side::Enemy || unit.aggroReach <= 0.0f || Fights(unit) || !InBandAndSight(unit))
             continue;
         bool dropped = false;
         bool reranked = false;
@@ -384,6 +472,9 @@ struct Bot
     float facing = 0.0f;
     float speed = 0.0f;  // its allowed speed now: a bot runs or stands
     bool canMove = true;
+    // A spell's movement carries it (the engine's controlled slot: a charge, jump, knockback, fear; AT.8): no order and
+    // no stop until it lands
+    bool carried = false;
     float petYards = 0.0f;  // the distance its pet follows it at, the pet's reach included; 0 without a pet out
 };
 
@@ -492,7 +583,7 @@ inline void Prepare(Input const& in, Prepared& p)
     p.entryCount =
         p.listCount + AddDefaults(p.units, p.unitCount, p.entries.data(), p.listCount, in.defaultRank, in.bot.petYards,
                                   p.flees, p.entries.data() + p.listCount, ENTRIES_MAX - p.listCount);
-    p.canMove = in.bot.canMove && in.bot.speed > 0.0f;
+    p.canMove = in.bot.canMove && !in.bot.carried && in.bot.speed > 0.0f;
     p.yards = in.bot.speed * ORDER_SECONDS;
     std::array<std::uint8_t, RANKS_MAX> counts{};
     for (std::size_t e = 0; e < p.entryCount; ++e)
@@ -759,7 +850,8 @@ enum class State : std::uint8_t
     NoProgress,
     CannotMove,
     NoGround,
-    NoWay  // a fleeing bot, free to move, whose ground refused every direction: no move (AS.39; the flight is caught)
+    NoWay,   // a fleeing bot, free to move, whose ground refused every direction: no move (AS.39; the flight is caught)
+    Carried  // a spell's movement carries the bot (AT.8): no move; before every other state
 };
 
 enum class EntryState : std::uint8_t
@@ -1233,7 +1325,9 @@ Output Decide(Input const& in, GroundTest&& ground)
     report.stuckMs = m.broken ? now - m.improvedAtMs : 0;
     report.noProgress = m.broken && report.stuckMs >= NO_PROGRESS_MS;
     report.quietMs = now - m.pushedAtMs;
-    if (!p.canMove)
+    if (in.bot.carried)
+        report.state = State::Carried;
+    else if (!p.canMove)
         report.state = State::CannotMove;
     else if (noGround)
         report.state = State::NoGround;
@@ -1454,14 +1548,17 @@ struct AttentionList
     std::array<std::uint64_t, UNITS_MAX> id{};
 };
 
-// A creature that would attack: an enemy with an aggro reach against this bot (a player or a neutral creature has none)
+// A creature that would attack: an enemy with an aggro reach against this bot (a player or a neutral creature has
+// none) that fights it, or that the engine could let start on it (InBandAndSight, AT.5)
 inline bool WouldAttack(Unit const& unit)
 {
 #ifdef STEERING_RULES_MUTANTS
     if (mutant == Mutant::AttentionAnySide)
         return true;
+    if (mutant == Mutant::ThreatBandsFighter)
+        return unit.side == Side::Enemy && unit.aggroReach > 0.0f && InBandAndSight(unit);
 #endif
-    return unit.side == Side::Enemy && unit.aggroReach > 0.0f;
+    return unit.side == Side::Enemy && unit.aggroReach > 0.0f && (Fights(unit) || InBandAndSight(unit));
 }
 
 // The default keep-out's disc (AS.31): at a creature's place while it is free or fights the bot, at its home while it
@@ -1536,6 +1633,148 @@ inline bool AnyRecoveryNear(Watcher const& bot, Unit const* units, std::size_t u
     return false;
 }
 
+// AT1b (AT.5): whether the bot's sight of a unit enters its rules: an enemy that would attack, does not fight the bot
+// and keeps out at its own place within its band. A keep-out at a home takes every sight: the creature will stand
+// there, not where it is seen from now
+inline bool SightMatters(Unit const& unit)
+{
+    return unit.side == Side::Enemy && unit.aggroReach > 0.0f && !Fights(unit) && !KeepOutAtHome(unit) &&
+           unit.heightToBot <= unit.bandYards;
+}
+
+// AT1b: whether that sight decides the step: the unit has attention or is near when in sight (HasAttention,
+// RecoveryNear), so the near fill asks the engine for it. Otherwise the sight changes neither, and the unit keeps
+// what the bot last knew of it
+inline bool SightDecides(Watcher const& bot, Unit unit)
+{
+    if (!SightMatters(unit))
+        return false;
+    unit.inSight = true;
+    unit.unseenSeconds = 0.0f;
+#ifdef STEERING_RULES_MUTANTS
+    if (mutant == Mutant::SightAskedNearOnly)
+    {
+        Point const from = Sub(KeepOutAnchor(unit), Point{bot.x, bot.y});
+        return Dot(from, from) <= ATTENTION_YARDS * ATTENTION_YARDS;
+    }
+#endif
+    return HasAttention(bot, unit) || RecoveryNear(bot, unit);
+}
+
+// AT1b: the near fill's memory of one unit's sight, kept by its id across reads (the near picture is rebuilt at each):
+// the last answer (the awareness picture's or the engine's) and when it was taken, and when the bot last saw the unit
+struct SightMemo
+{
+    std::uint64_t id = 0;
+    bool known = false;
+    bool sight = true;
+    bool seenEver = false;
+    std::uint32_t checkedMs = 0;
+    std::uint32_t seenMs = 0;
+    // AT2a3: the engine's sight of the point of the bot's way nearest to the unit, asked while the bot's place is out
+    // of the unit's sight (WaySightPoint)
+    bool wayKnown = false;
+    bool waySight = false;
+    std::uint32_t wayCheckedMs = 0;
+};
+
+// An answer taken at `atMs` (a millisecond clock that may wrap), unless the memory holds a later one
+inline void TakeSight(SightMemo& memo, bool sight, std::uint32_t atMs)
+{
+    if (memo.known && static_cast<std::int32_t>(atMs - memo.checkedMs) < 0)
+        return;
+    memo.known = true;
+    memo.sight = sight;
+    memo.checkedMs = atMs;
+    if (sight && (!memo.seenEver || static_cast<std::int32_t>(atMs - memo.seenMs) > 0))
+    {
+        memo.seenEver = true;
+        memo.seenMs = atMs;
+    }
+}
+
+// Whether the engine is asked again for a unit whose sight decides: no answer yet, or one SIGHT_RECHECK_MS old
+inline bool SightStale(SightMemo const& memo, std::uint32_t nowMs)
+{
+    return !memo.known || nowMs - memo.checkedMs >= SIGHT_RECHECK_MS;
+}
+
+// AT2a3 (AT.5): the engine asks its sight when the creature's range passes, from where the bot is then, as it does
+// its band (HeightToWay). So a unit out of the bot's sight where the bot stands is asked again from the point of the
+// bot's way nearest to the unit's anchor, where the way runs within `radius` of it: a creature behind a tree or a
+// rise that the way leads up to is in sight before the bot is inside its reach. False when the nearest point is the
+// bot's place (way[0]) or no piece of the way comes within the radius
+inline bool WaySightPoint(Point anchor, float radius, Point const* way, float const* wayZ, std::size_t count, Point& at,
+                          float& atZ)
+{
+    float best = radius * radius;
+    bool found = false;
+    for (std::size_t i = 1; i < count; ++i)
+    {
+        Point const along = Sub(way[i], way[i - 1]);
+        float const length = Dot(along, along);
+        float const t = length > 0.0f ? std::clamp(Dot(Sub(anchor, way[i - 1]), along) / length, 0.0f, 1.0f) : 0.0f;
+        Point const point{way[i - 1].x + t * along.x, way[i - 1].y + t * along.y};
+        Point const off = Sub(point, anchor);
+        float const distance = Dot(off, off);
+        if (distance > best)
+            continue;
+        best = distance;
+        at = point;
+        atZ = wayZ[i - 1] + t * (wayZ[i] - wayZ[i - 1]);
+        found = true;
+    }
+    if (!found)
+        return false;
+    Point const fromPlace = Sub(at, way[0]);
+    return Dot(fromPlace, fromPlace) > WAY_SIGHT_MOVE_YARDS * WAY_SIGHT_MOVE_YARDS;
+}
+
+// Whether the way's sight is asked again: no answer yet, or one SIGHT_RECHECK_MS old
+inline bool WaySightStale(SightMemo const& memo, std::uint32_t nowMs)
+{
+    return !memo.wayKnown || nowMs - memo.wayCheckedMs >= SIGHT_RECHECK_MS;
+}
+
+// The way's answer at `atMs`; a unit in sight of the bot's way counts as seen then, so it lapses as one lost from sight
+// when the way turns away from it
+inline void TakeWaySight(SightMemo& memo, bool sight, std::uint32_t atMs)
+{
+#ifdef STEERING_RULES_MUTANTS
+    if (mutant == Mutant::SightAtPlaceAlone)
+        return;
+#endif
+    memo.wayKnown = true;
+    memo.waySight = sight;
+    memo.wayCheckedMs = atMs;
+    if (sight && (!memo.seenEver || static_cast<std::int32_t>(atMs - memo.seenMs) > 0))
+    {
+        memo.seenEver = true;
+        memo.seenMs = atMs;
+    }
+}
+
+// The unit's sight from its memory: an unknown sight is in sight (the unit counts, as before AT1b), as is one in sight
+// of the bot's way (AT2a3); one out of sight has been for as long as since the bot last saw it, and one never seen has
+// been past the lapse
+inline void SightInto(SightMemo const& memo, std::uint32_t nowMs, Unit& unit)
+{
+    unit.inSight = !memo.known || memo.sight || (memo.wayKnown && memo.waySight);
+    if (unit.inSight)
+    {
+        unit.unseenSeconds = 0.0f;
+        return;
+    }
+#ifdef STEERING_RULES_MUTANTS
+    if (mutant == Mutant::SightNeverSeenGraced && !memo.seenEver)
+    {
+        unit.unseenSeconds = static_cast<float>(nowMs - memo.checkedMs) / 1000.0f;
+        return;
+    }
+#endif
+    unit.unseenSeconds = memo.seenEver ? static_cast<float>(nowMs - memo.seenMs) / 1000.0f : SIGHT_LAPSE_SECONDS;
+}
+
 inline AttentionList Attend(Watcher const& bot, Unit const* units, std::size_t unitCount)
 {
     AttentionList list;
@@ -1581,6 +1820,15 @@ struct Way
     std::size_t count = 0;
     bool fresh = false;  // its spline has run no longer than FRESH_WAY_MS: the walk ordered it from here
     bool cut = false;    // cut at WAY_YARDS or at WAY_POINTS: its end is no order's
+};
+
+// AT2a3: a way with its heights, the bot's place first: where the bot will stand when a creature's range passes, the
+// band's measure (HeightToWay)
+struct WayHeights
+{
+    std::array<Point, WAY_POINTS> points{};
+    std::array<float, WAY_POINTS> z{};
+    std::size_t count = 0;
 };
 
 // A way is fresh while its spline has run (the core's MoveSpline::timePassed) no longer than two watch intervals: an
@@ -1696,9 +1944,6 @@ inline bool KeepOutOf(Unit const& unit, float petYards, Point& centre, float& ra
     radius = made.range;
     return true;
 }
-
-// A creature that targets or fights the bot: the fight has begun, and the fight's rules own it (AS.32)
-inline bool Fights(Unit const& unit) { return unit.targetsBot || unit.state == UnitState::FightsBot; }
 
 // "On the way" (AS18a): its keep-out touches the way, or it moves onto it within ATTENTION_SECONDS, straight on
 inline bool OnWay(Unit const& unit, float petYards, Way const& way)
@@ -1991,6 +2236,40 @@ inline char const* WordOf(WalkWhy why)
     constexpr std::array<char const*, 9> WORDS{"off_way", "fights",     "wanted",    "round",  "takes",
                                                "moves",   "waited_out", "stays_put", "run_dry"};
     return WORDS[static_cast<std::size_t>(why)];
+}
+
+// AT2a: the walk's refused attacks already written (`walk refused <word>`): a row once per creature and word and
+// REFUSED_ROW_MS. The walk asks again at every look, and a few creatures and words can be refused in turn
+constexpr std::uint32_t REFUSED_ROW_MS = 60000;
+constexpr std::size_t REFUSED_ROWS = 8;
+
+struct RefusedRow
+{
+    std::uint64_t id = 0;
+    std::string_view word;  // a literal
+    std::uint32_t atMs = 0;
+};
+
+struct RefusedRows
+{
+    std::array<RefusedRow, REFUSED_ROWS> rows{};
+    std::size_t next = 0;  // the oldest, overwritten by the next new pair
+};
+
+// Whether the row of this creature and word is due, and notes it written at nowMs (a millisecond clock that may wrap)
+inline bool TakeRefusedRow(RefusedRows& memo, std::uint64_t id, std::string_view word, std::uint32_t nowMs)
+{
+    for (RefusedRow& row : memo.rows)
+        if (row.id == id && row.word == word)
+        {
+            if (nowMs - row.atMs < REFUSED_ROW_MS)
+                return false;
+            row.atMs = nowMs;
+            return true;
+        }
+    memo.rows[memo.next] = {id, word, nowMs};
+    memo.next = (memo.next + 1) % REFUSED_ROWS;
+    return true;
 }
 
 struct WalkChoice

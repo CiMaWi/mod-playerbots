@@ -772,7 +772,7 @@ bool RecoverAction::Execute(Event event)
         bot->StopMoving();
     }
     // Needs and errands' meals (AS.57: RestToFullAction's step, a drink before food), then it sits
-    RestToFullAction::Meal(botAI, bot, event);
+    RestToFullAction::Meal(botAI, bot, event, ItemUse::Caller::Recover);
     if (bot->getStandState() == UNIT_STAND_STATE_STAND)
         bot->SetStandState(UNIT_STAND_STATE_SIT);
     return hold;

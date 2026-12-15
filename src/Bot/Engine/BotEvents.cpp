@@ -7,6 +7,7 @@
 #include "BotEvents.h"
 
 #include "Creature.h"
+#include "FoodActions.h"
 #include "Group.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
@@ -102,7 +103,10 @@ public:
             return;
         if (unit->IsPlayer())
             if (PlayerbotAI* const botAI = BotOf(unit))
+            {
                 botAI->Notify(BotEvents::AuraOff);
+                RestToFullAction::NoteCut(botAI, unit->ToPlayer(), aurApp, mode);
+            }
 
         // An aura a player had put on another unit: its caster on this map hears of its end
         Aura const* const aura = aurApp->GetBase();

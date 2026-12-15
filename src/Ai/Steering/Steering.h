@@ -10,6 +10,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <string>
 #include <string_view>
 
 #include "SteeringRanks.h"
@@ -18,6 +19,7 @@
 class ChatHandler;
 class Player;
 class PlayerbotAI;
+class Unit;
 
 // The steering layer's game side (awareness-2 AS5b; INTERFACE.md §3, §5, §7, §10, §13). Sources add ranked entries
 // with a lapse on the bot's map thread; while any source has entries, the layer steps on its own clock from the early
@@ -49,6 +51,9 @@ struct Store
     SteeringRules::Memory memory;
     std::array<SteeringRules::Unit, SteeringRules::UNITS_MAX> units{};
     std::size_t unitCount = 0;
+    // AT1b: what the near fill knows of the sight of each unit of `units`, in their order (SteeringRules::SightMemo)
+    std::array<SteeringRules::SightMemo, SteeringRules::UNITS_MAX> sight{};
+    std::size_t sightCount = 0;
     SteeringRules::Output last;  // the last step's decision and report; Read returns its report
     bool stepped = false;
     std::uint32_t nextStepMs = 0;
@@ -66,6 +71,7 @@ struct Store
     std::uint32_t steps = 0;
     std::uint32_t orders = 0;
     std::uint32_t stops = 0;
+    std::uint32_t carried = 0;  // steps a spell's movement carried the bot: no order and no stop given (AT.8)
     std::uint32_t groundTests = 0;
     std::uint32_t refusedLaunches = 0;
     std::uint32_t refusedRaw = 0;   // raw movement orders of the bot's AI the layer held back (Refuses)
@@ -110,6 +116,7 @@ struct Store
     // WAY_YARDS), when the detour began, the creatures the choice met at its last look, and the counters: choices,
     // detours, handbacks by cause (the way clear, run dry, a fight, the net), orders again
     SteeringRules::Way kept;
+    SteeringRules::WayHeights keptHeights;  // AT2a3: the kept spline's points with their heights, the band's measure
     std::uint32_t walkBeginMs = 0;
     std::array<WalkSeen, SteeringRules::UNITS_MAX> walkSeen{};
     std::size_t walkSeenCount = 0;
@@ -125,6 +132,7 @@ struct Store
     std::uint32_t blockedMs = 0;
     std::uint64_t walkPicked = 0;
     std::uint64_t walkAttack = 0;
+    SteeringRules::RefusedRows walkRefused;  // AT2a: the refused attacks' rows written
     std::uint32_t walkAttacks = 0;
     std::uint32_t walkWaits = 0;
     std::uint32_t walkBlocked = 0;
@@ -147,6 +155,11 @@ void Clear(PlayerbotAI* botAI, Source source);
 SteeringRules::Report const* Read(PlayerbotAI const* botAI);
 // Whether any source has entries
 bool Active(PlayerbotAI const* botAI);
+// The words of the sources with entries, each once; empty when not Active (`watch why`)
+std::string Sources(PlayerbotAI const* botAI);
+// The last step's state word (the `Steer` rows' `state <word>`) while a source has entries; nullptr otherwise (the
+// scene's frames, awareness-3 AT3a)
+char const* LayerState(PlayerbotAI const* botAI);
 // The creatures with the bot's attention at the watch's last step (AS16, AS.31; SteeringRules::HasAttention); nullptr
 // while the watch is not armed or a source has entries. A creature newly in it woke the AI (BotEvents::Steer)
 SteeringRules::AttentionList const* Attention(PlayerbotAI const* botAI);
@@ -160,6 +173,9 @@ std::uint64_t AttackOnWay(PlayerbotAI const* botAI);
 // to the walk that asks first, and the hold that kept the bot ends. A trip fails its leg, the quest executor ends its
 // order `danger`, the gather walk its status with the danger outcome
 bool TakeBlocked(PlayerbotAI* botAI);
+// Awareness AT2a: the walk's attack found its creature refused (`decision walk refused <word>`, once per creature, word
+// and minute); `why` is a literal
+void NoteRefusedAttack(PlayerbotAI* botAI, Unit const* target, char const* why);
 
 // A raw order of the bot's AI: a move or a stop changes its motion; a turn in place launches a spline of its own,
 // which ends a move under way, so it counts as an order only while the bot moves
@@ -175,6 +191,9 @@ enum class Raw : std::uint8_t
 bool Refuses(PlayerbotAI* botAI, Raw raw = Raw::Move);
 // The same where only the player is at hand; a player no bot AI drives is never refused
 bool Refuses(Player* bot, Raw raw = Raw::Move);
+// A spell's movement carries the bot (AT.8): the engine's controlled slot is busy (a charge, an intercept, a leap, a
+// jump, a knockback, a fear, a distract). The layer gives no order and no stop then, and no flight is taken
+bool Carried(Player* bot);
 
 // A recovery began (AS15, AS.56, INTERFACE.md §19.5; Awareness's store holds it): the watch arms with no move, and
 // when a creature's default keep-out covers the bot now or within the horizon (SteeringRules::AnyRecoveryNear) the
