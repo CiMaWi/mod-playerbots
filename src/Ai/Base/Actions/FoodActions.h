@@ -12,6 +12,8 @@
 #include "UseItemAction.h"
 
 class AuraApplication;
+class SpellInfo;
+class Unit;
 
 class PlayerbotAI;
 
@@ -71,6 +73,11 @@ public:
 
     // AT8 (awareness-3): a food or drink aura runs and its pool is still short, so the bot is to stay seated
     static bool MealRuns(Player* bot);
+
+    // PT8: a meal-seated bot out of combat starts no cast that can wait (Upkeep::CastKeepsMeal): the cast's usefulness
+    // and PlayerbotAI::CastSpell ask it before the stand, the master's calm tick with no spell. A heal (direct or over
+    // time) of another unit below Playerbots.CriticalHealth still stands the bot
+    static bool CastKeepsMeal(Player* bot, SpellInfo const* spellInfo = nullptr, Unit* target = nullptr);
 
     // AT8 (awareness-3): one `upkeep meal_cut` row when a meal's aura goes before its end with a pool still to fill
     static void NoteCut(PlayerbotAI* botAI, Player* bot, AuraApplication const* aurApp, AuraRemoveMode mode);
