@@ -164,6 +164,7 @@ struct ItemFact
     std::uint32_t requiredLevel{0};
     std::uint32_t allowableClass{0};
     std::uint64_t stats{0};  // its stat profile: bit n set when the item carries a stat of type n (ItemModType, < 64)
+    std::uint32_t stack{0};  // units per bag slot (WPC31: the other professions' bound); 0: not known
 };
 
 // A vendor price of a reagent or tool item (WR9b): the item's gold price per buy stack and how many vendors list it

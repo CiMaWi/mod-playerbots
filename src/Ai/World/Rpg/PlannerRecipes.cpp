@@ -527,6 +527,7 @@ Recipes::Gather GatherRecipes()
             fact.itemLevel = proto->ItemLevel;
             fact.requiredLevel = proto->RequiredLevel;
             fact.allowableClass = static_cast<uint32>(proto->AllowableClass);
+            fact.stack = proto->GetMaxStackSize();
             for (uint32 stat = 0; stat < proto->StatsCount && stat < MAX_ITEM_PROTO_STATS; ++stat)
                 if (proto->ItemStat[stat].ItemStatValue != 0 && proto->ItemStat[stat].ItemStatType < 64)
                     fact.stats |= std::uint64_t{1} << proto->ItemStat[stat].ItemStatType;

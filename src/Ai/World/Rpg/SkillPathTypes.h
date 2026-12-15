@@ -152,6 +152,9 @@ struct Craft
     std::uint32_t source{0};      // a prospect or mill cast's item (spell: the processing spell); 0 = a recipe
     bool forSale{false};          // auction house WA7b: products the bot sells, from what nothing else claims
     std::uint64_t copperEach{0};  // a sale's materials' cost per product unit, the made lot's (AH11g); 0 otherwise
+    // WPC31: a cast of another held profession's next stretch (not the chosen one), from the units it keeps; it rides
+    // on a stop made for the others and adds no worth
+    bool other{false};
 };
 
 // The second main profession when it is due (WR11, PLAN 3.2, 3.3): the person's craft once a stretch of it from its
@@ -196,10 +199,11 @@ inline Material const* MaterialOf(Path const& path, std::uint32_t item)
 // The queue's net worth (WR14), value units: what its crafts for the bot's own use bring (WR15) plus the chosen
 // stretch's net worth by the share of its craft casts the queue's skill crafts make now (at most all of it; a
 // processing cast is no craft cast); 0 without a queue. A craft for sale adds nothing: it rides on a stop made for the
-// others (WA7b, the last claim)
+// others (WA7b, the last claim); nor does another profession's cast (WPC31)
 inline double QueueWorth(Path const& path)
 {
-    if (std::all_of(path.queue.begin(), path.queue.end(), [](Craft const& craft) { return craft.forSale; }))
+    if (std::all_of(path.queue.begin(), path.queue.end(),
+                    [](Craft const& craft) { return craft.forSale || craft.other; }))
         return 0.0;
     double const uses = path.useWorth > 0.0 ? path.useWorth : 0.0;
     if (path.chosen < 0 || path.chosen >= static_cast<int>(path.weighed.size()))
@@ -211,7 +215,7 @@ inline double QueueWorth(Path const& path)
             planned += step.casts;
     double queued = 0.0;
     for (Craft const& craft : path.queue)
-        if (!craft.source && craft.forSkill)
+        if (!craft.source && craft.forSkill && !craft.other)
             queued += craft.casts;
     if (!(taken.netWorth > 0.0) || !(planned > 0.0))
         return uses;

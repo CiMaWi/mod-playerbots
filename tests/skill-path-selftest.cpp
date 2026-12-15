@@ -80,7 +80,7 @@ constexpr std::uint16_t MINER = static_cast<std::uint16_t>(Skill::Mining);
 constexpr std::uint32_t SEED = 20261120;
 constexpr int SEARCH_WORLDS = 1200;
 constexpr int FAULT_WORLDS = 400;
-constexpr int INVARIANTS = 17;
+constexpr int INVARIANTS = 20;
 
 // ---- a world: the records of an index and the facts the path asks for ----
 struct World
@@ -1533,6 +1533,89 @@ void CheckProcessingClaims()
           "processing: a disenchant is never queued (the item rules' outlet drives it)");
 }
 
+// ---- WPC31: every held profession keeps its next materials ----
+constexpr std::uint32_t LINEN = 2589;
+constexpr std::uint32_t HEAVY_BANDAGE = 2581;
+constexpr std::uint32_t R_HEAVY_BANDAGE = 3276;
+constexpr std::uint32_t TIN = 2771;
+
+// The hand world with first aid's linen bandage
+World AidWorld()
+{
+    World world = HandWorld();
+    world.recipes.push_back(MakeRecipe(FIRST_AID, R_BANDAGE, BANDAGE, {{LINEN, 1}}, 30, 50, 3000));
+    // the next first aid recipe, taught at 40: the milestone of first aid's next stretch
+    world.recipes.push_back(MakeRecipe(FIRST_AID, R_HEAVY_BANDAGE, HEAVY_BANDAGE, {{LINEN, 2}}, 50, 80, 3000));
+    Trainer(world.recipes.back(), 40, 100);
+    for (Rung const& rung : Ladder(FIRST_AID, 9100))
+        world.rungs.push_back(rung);
+    for (std::uint32_t const id : {LINEN, BANDAGE, HEAVY_BANDAGE, TIN})
+        world.items.push_back(Fact(id));
+    world.items[world.items.size() - 4].stack = 20;  // linen's stack
+    // tin veins from 65: the milestone of mining's next stretch
+    world.nodes.push_back({SAFE_ZONE, MINER, 65, 1732, 40, 60.0f, TIN, 2.0});
+    world.vendors.push_back({LINEN, 10, 1, 1, 0});  // a stand-in for the cloth humanoids drop
+    world.sell[LINEN] = 1;
+    world.sell[BANDAGE] = 10;
+    world.sell[HEAVY_BANDAGE] = 40;
+    world.sell[TIN] = 60;
+    return world;
+}
+
+// A miner with first aid, ore and linen (wr-craft two-lines-A/H): the chosen stretch is mining's, and before WPC31 the
+// path's materials were that stretch's alone, so the linen was no material and the item rules sold it
+void CheckOtherLines()
+{
+    World const world = AidWorld();
+    RecipeIndex const index = world.Index();
+    PathBot bot = HandBot();
+    bot.rates.minuteValue = 1.0f;
+    bot.skills = {{MINER, 30, 75}, {FIRST_AID, 1, 75}};
+    bot.knownRecipes = {SMELT, R_BANDAGE};
+    bot.held = {{ORE, 10}, {LINEN, 40}};
+    Path const path = Weigh(bot, WorldOf(index, world));
+    std::cout << "a miner with first aid, 10 ore and 40 linen: " << Describe(path) << "\n";
+    std::cout << "  its materials:" << MaterialsOf(path) << "\n";
+    bool const mining = path.chosen != NONE && path.weighed[path.chosen].skill == MINER;
+    bool aidOpen = false;
+    for (Stretch const& stretch : path.weighed)
+        aidOpen = aidOpen || (stretch.skill == FIRST_AID && stretch.reason == Reason::Open);
+    Check(mining && aidOpen, "WPC31: the miner's chosen stretch is mining's and first aid's stretch is open");
+    Material const* linen = MaterialOf(path, LINEN);
+    Check(linen && linen->used > 0 && linen->wanted == 0 && linen->dueSkill == 0,
+          "WPC31: the held linen is a material of the path (first aid's next stretch), wanted by none");
+    std::size_t bandages = path.queue.size();
+    for (std::size_t i = 0; i < path.queue.size(); ++i)
+        if (path.queue[i].spell == R_BANDAGE)
+            bandages = i;
+    bool const behind = bandages < path.queue.size() && path.queue[bandages].other &&
+                        std::all_of(
+                            path.queue.begin(), path.queue.begin() + static_cast<std::ptrdiff_t>(bandages),
+                            [](Craft const& craft) { return !craft.other; });
+    Check(behind && QueuedCasts(path, R_BANDAGE, true) == linen->used,
+          "WPC31: the bandages are queued behind mining's crafts, one cast per kept linen");
+    Path alone = path;
+    alone.queue.erase(
+        std::remove_if(alone.queue.begin(), alone.queue.end(), [](Craft const& craft) { return craft.other; }),
+        alone.queue.end());
+    Check(Near(QueueWorth(path), QueueWorth(alone)), "WPC31: another profession's casts add no worth to the queue");
+    // the bound: two stacks; with a linen stack of 5, ten of the 40 are kept and the rest is stock (WPC33)
+    World small = world;
+    for (ItemFact& fact : small.items)
+        if (fact.id == LINEN)
+            fact.stack = 5;
+    RecipeIndex const smallIndex = small.Index();
+    Path const bounded = Weigh(bot, WorldOf(smallIndex, small));
+    Material const* boundedLinen = MaterialOf(bounded, LINEN);
+    Check(boundedLinen && boundedLinen->used == 2 * 5 && QueuedCasts(bounded, R_BANDAGE, true) == 2 * 5,
+          "WPC31: the other profession keeps two stacks of linen and casts those");
+    Material const* control = MaterialOf(Weigh(bot, WorldOf(smallIndex, small, Fault::BoundOff)), LINEN);
+    Check(control && control->used > 2 * 5, "WPC31: the negative control (bound off) keeps more than two stacks");
+    // a shared material goes to the chosen stretch first: first aid's linen is taken by a chosen tailoring stretch
+    std::cout << "  linen kept " << linen->used << ", with a stack of 5 " << (boundedLinen ? boundedLinen->used : 0)
+              << "\n";
+}
+
 struct Tally
 {
     std::array<long, INVARIANTS + 1> runs{};
@@ -1693,6 +1776,52 @@ Case RandomCase(std::mt19937& rng)
     for (std::uint32_t const smelt : {3001u, 3002u})
         if (pick(0, 1))
             bot.knownRecipes.push_back(smelt);
+    // stacks of one to four units, from the id (nothing drawn: the worlds stay those of the earlier invariants)
+    for (ItemFact& fact : world.items)
+        fact.stack = 1 + fact.id % 4;
+    return one;
+}
+
+// A case with a third line (WPC31): first aid with a known recipe and one a trainer teaches, from the case's base
+// materials and bars, some of the known one's reagents held; the bot holds three professions, so one or two stretches
+// are not the chosen one. Its own generator: the worlds of the plain search stay as they were
+Case WithOthers(Case one, std::mt19937& rng)
+{
+    auto pick = [&rng](int low, int high) { return std::uniform_int_distribution<int>(low, high)(rng); };
+    World& world = one.world;
+    std::vector<std::uint32_t> materials = one.bases;
+    materials.push_back(1101);
+    materials.push_back(1102);
+    for (int i = 0; i < 2; ++i)
+    {
+        std::uint32_t const spell = 5001 + i;
+        std::uint32_t const product = 2101 + i;
+        std::vector<ItemCount> reagents;
+        std::set<std::uint32_t> used;
+        for (int r = 0; r < pick(1, 2); ++r)
+        {
+            std::uint32_t const item = materials[pick(0, static_cast<int>(materials.size()) - 1)];
+            if (used.insert(item).second)
+                reagents.push_back({item, static_cast<std::uint32_t>(pick(1, 2))});
+        }
+        std::uint32_t const learn = i ? static_cast<std::uint32_t>(pick(20, 60)) : 1;
+        Recipe recipe = MakeRecipe(FIRST_AID, spell, product, reagents, learn + 30, learn + 60, 3000);
+        if (i)
+            Trainer(recipe, learn, 50 * pick(0, 4));
+        else
+            one.bot.knownRecipes.push_back(spell);
+        world.recipes.push_back(recipe);
+        ItemFact fact = Fact(product);
+        fact.stack = 1 + product % 4;
+        world.items.push_back(fact);
+        world.sell[product] = 5 * pick(2, 12);
+        if (!i)
+            for (ItemCount const& reagent : reagents)
+                one.bot.held.push_back({reagent.item, static_cast<std::uint32_t>(pick(1, 12))});
+    }
+    for (Rung const& rung : Ladder(FIRST_AID, 9200))
+        world.rungs.push_back(rung);
+    one.bot.skills.push_back({FIRST_AID, static_cast<std::uint32_t>(pick(1, 15)), 75});
     return one;
 }
 
@@ -1860,6 +1989,61 @@ void CheckCase(Case const& one, Fault fault, std::mt19937& rng, Tally& tally, in
                 tally.Add(7, reserved > held[item]);
         if (want(8) && path.chosen != NONE)
             tally.Add(8, claims.useCasts != weigher.Claim(Path{}).useCasts);
+    }
+
+    if (want(18) || want(19) || want(20))
+    {
+        // WPC31, the other held professions' keeps. 18: no unit is claimed twice (an item's units kept for use, taken
+        // by the queue's crafts and kept by the others are at most what is held). 19: the chosen stretch never loses a
+        // unit to another: the claims without the others give the same queue before the others' casts and the same
+        // wants, and each material's units from the bags for the uses and the chosen stretch, with the others' keeps,
+        // fit in what is held. 20: the others keep at most OTHER_KEPT_STACKS stacks of an item
+        Claims const full = weigher.Claim(path);
+        std::map<std::uint32_t, std::uint32_t> held;
+        for (ItemCount const& item : one.bot.held)
+            held[item.item] += item.count;
+        auto const units = [](std::map<std::uint32_t, std::uint32_t> const& map, std::uint32_t item) -> std::uint64_t
+        {
+            auto const found = map.find(item);
+            return found == map.end() ? 0 : found->second;
+        };
+        auto const others = [&full](std::uint32_t item) -> std::uint64_t
+        {
+            auto const found = full.keptForOthers.find(item);
+            return found == full.keptForOthers.end() ? 0 : found->second.units;
+        };
+        if (want(18) && !full.keptForOthers.empty())
+            for (auto const& [item, count] : held)
+                tally.Add(18, units(full.keptForUse, item) + units(full.reserved, item) + others(item) > count);
+        if (want(19) && path.chosen != NONE && !full.keptForOthers.empty())
+        {
+            Claims const plain = weigher.Claim(path, false);
+            std::vector<Craft> before;
+            for (Craft const& craft : full.queue)
+                if (!craft.other)
+                    before.push_back(craft);
+            bool wrong = before.size() != plain.queue.size();
+            for (std::size_t i = 0; !wrong && i < before.size(); ++i)
+                wrong = before[i].spell != plain.queue[i].spell || before[i].casts != plain.queue[i].casts ||
+                        before[i].forSkill != plain.queue[i].forSkill || before[i].source != plain.queue[i].source;
+            std::vector<Material> without;
+            std::vector<Want> const wantsWith = weigher.Wants(path, full);
+            std::vector<Want> const wantsWithout = weigher.Wants(path, plain, &without);
+            wrong = wrong || wantsWith.size() != wantsWithout.size();
+            for (std::size_t i = 0; !wrong && i < wantsWith.size(); ++i)
+                wrong = wantsWith[i].item != wantsWithout[i].item || wantsWith[i].count != wantsWithout[i].count;
+            for (Material const& material : without)
+                wrong = wrong || static_cast<std::uint64_t>(material.used - material.wanted) +
+                                         units(plain.keptForUse, material.item) + others(material.item) >
+                                     units(held, material.item);
+            tally.Add(19, wrong);
+        }
+        if (want(20))
+            for (auto const& [item, kept] : full.keptForOthers)
+            {
+                ItemFact const* fact = index.Item(item);
+                tally.Add(20, kept.units > OTHER_KEPT_STACKS * std::max<std::uint32_t>(fact ? fact->stack : 0, 1));
+            }
     }
 
     if (want(15) || want(16) || want(17))
@@ -2046,13 +2230,17 @@ char const* const INVARIANT_NAMES[INVARIANTS + 1] = {
     "15 a craft for sale takes only units held beyond the path's use and the other crafts (WA7b)",
     "16 a use or skill craft is never starved by a craft for sale (WA7b)",
     "17 a craft for sale's proceeds beat its inputs at their cost (WA7b)",
+    "18 no unit is claimed twice by the uses, the queue's crafts and the other professions (WPC31)",
+    "19 the chosen stretch never loses a unit to another profession (WPC31)",
+    "20 the other professions keep at most two stacks of an item (WPC31)",
 };
 
 Fault const FAULTS[INVARIANTS + 1] = {
     Fault::None,        Fault::TakeNonPositive, Fault::DearerCheaper,   Fault::PoorInverted, Fault::AllowGrey,
     Fault::BlockedFree, Fault::FirstFound,      Fault::ReserveUncapped, Fault::SkillFirst,   Fault::IgnoreLock,
     Fault::OrderTie,    Fault::NoExpand,        Fault::ToolFree,        Fault::WantsOnly,    Fault::RatesInverted,
-    Fault::SaleFirst,   Fault::SaleFirst,       Fault::SaleAtLoss};
+    Fault::SaleFirst,   Fault::SaleFirst,       Fault::SaleAtLoss,      Fault::ClaimTwice,   Fault::OtherFirst,
+    Fault::BoundOff};
 
 void Search(std::ostream& file)
 {
@@ -2060,17 +2248,27 @@ void Search(std::ostream& file)
     Tally tally;
     for (int i = 0; i < SEARCH_WORLDS; ++i)
         CheckCase(RandomCase(rng), Fault::None, rng, tally, 0);
+    // WPC31: as many worlds again with a third line (first aid), each on its own generator
+    std::mt19937 othersRng(SEED + 31);
+    for (int i = 0; i < SEARCH_WORLDS; ++i)
+        CheckCase(WithOthers(RandomCase(othersRng), othersRng), Fault::None, othersRng, tally, 0);
     // the same worlds at our rates (WR29): every invariant but the fourteenth, which compares the two
     std::mt19937 oursRng(SEED);
     Tally ours;
     for (int i = 0; i < SEARCH_WORLDS; ++i)
         CheckCase(AtRates(RandomCase(oursRng), EconomyCases::Ours()), Fault::None, oursRng, ours, 0);
+    std::mt19937 oursOthersRng(SEED + 31);
+    for (int i = 0; i < SEARCH_WORLDS; ++i)
+        CheckCase(AtRates(WithOthers(RandomCase(oursOthersRng), oursOthersRng), EconomyCases::Ours()), Fault::None,
+                  oursOthersRng, ours, 0);
     Tally controls;
     for (int invariant = 1; invariant <= INVARIANTS; ++invariant)
     {
         std::mt19937 faultRng(SEED + invariant);
+        bool const others = invariant >= 18;  // WPC31's controls on worlds with a third line
         for (int i = 0; i < FAULT_WORLDS; ++i)
-            CheckCase(RandomCase(faultRng), FAULTS[invariant], faultRng, controls, invariant);
+            CheckCase(others ? WithOthers(RandomCase(faultRng), faultRng) : RandomCase(faultRng), FAULTS[invariant],
+                      faultRng, controls, invariant);
     }
 
     file << "## 3. The search\n\nSeed " << SEED << ", " << SEARCH_WORLDS << " random worlds (3-6 base materials "
@@ -2576,6 +2774,7 @@ int main(int argc, char** argv)
     CheckSaleClaim();
     CheckFirstLot();
     CheckKeptReagent();
+    CheckOtherLines();
     std::ostringstream search;
     Search(search);
     std::ostringstream fixture;
