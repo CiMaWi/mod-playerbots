@@ -93,7 +93,8 @@ enum class Fault : std::uint8_t
     SaleAtLoss,       // 18: crafts for sale whatever the inputs cost, when the market buys the products at all
     ClaimTwice,       // 19: lets the other professions keep units the uses and the queue's crafts claimed (WPC31)
     OtherFirst,       // 20: lets the other professions keep units before the chosen stretch claims its own (WPC31)
-    BoundOff          // 21: lets the other professions keep every unit their stretches use, past the bound (WPC31)
+    BoundOff,         // 21: lets the other professions keep every unit their stretches use, past the bound (WPC31)
+    UnpricedFirstLot  // 22: a climb sells a product no vendor pays for and nobody lists for nothing (before WPC35b)
 };
 
 inline char const* FaultWord(Fault fault)
@@ -142,6 +143,8 @@ inline char const* FaultWord(Fault fault)
             return "other_first";
         case Fault::BoundOff:
             return "bound_off";
+        case Fault::UnpricedFirstLot:
+            return "unpriced_first_lot";
         default:
             return "none";
     }
@@ -1639,7 +1642,11 @@ private:
     // what it fetches itself when more (WA7b)
     [[nodiscard]] double InputCopper(Materials::Pricer const& pricer, std::uint32_t item) const
     {
-        Materials::Cost const unit = pricer.UnitCost(item);
+        return InputCopper(pricer.UnitCost(item), item);
+    }
+
+    [[nodiscard]] double InputCopper(Materials::Cost const& unit, std::uint32_t item) const
+    {
         double const cost =
             unit.Blocked() || !(_rates.exchange > 0.0f) ? 0.0 : unit.value / static_cast<double>(_rates.exchange);
         return std::max(cost, Sell(item));
@@ -1885,9 +1892,17 @@ private:
                 if (!GetTool(0, category, recipe.skill, at, acquired, cost, TOOL_DEPTH, option.tools))
                     return false;
         }
+        double sold = recipe.product ? Sell(recipe.product) * std::max<std::uint32_t>(recipe.productCount, 1) : 0;
+        // A product no vendor pays for and nobody lists (a vellum, an enchant's scroll) sells as its crafter's first
+        // lot (SaleProceeds, AH11g), as IncomeWorth counts it: at nothing, a cold market's scroll is dearer than the
+        // gear enchant by its vellum, no enchanter climbs by it, and no scroll is ever listed (WPC35b)
+        bool const firstLot = recipe.product && !(sold > 0.0) && !_world.market.Empty() &&
+                              !_world.market.Typical(recipe.product).unitPrice &&
+                              _world.fault != Fault::UnpricedFirstLot;
         double materials = 0.0;
         double minutes = 0.0;
         double copper = 0.0;
+        double inputs = 0.0;  // the first lot's materials, copper at the neutral exchange (InputCopper)
         for (Recipes::ItemCount const& reagent : recipe.reagents)
         {
             Materials::Cost const& unit = cost(reagent.item);
@@ -1900,11 +1915,14 @@ private:
             materials += unit.value * reagent.count;
             minutes += unit.minutes * reagent.count;
             copper += unit.copperPaid * reagent.count;
+            if (firstLot)
+                inputs += InputCopper(unit, reagent.item) * reagent.count;
         }
         if (_world.fault == Fault::DearerCheaper)
             materials = -materials;
+        if (firstLot)
+            sold = SaleProceeds(recipe, inputs);
         double const cast = Materials::CastMinutes(static_cast<float>(recipe.castMs));
-        double const sold = recipe.product ? Sell(recipe.product) * std::max<std::uint32_t>(recipe.productCount, 1) : 0;
         double const perSkillUp = static_cast<double>(PER_MILLE) / chance;
         option.kind = StepKind::Craft;
         option.id = recipe.spell;

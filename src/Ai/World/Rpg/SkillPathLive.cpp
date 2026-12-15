@@ -12,6 +12,7 @@
 
 #include "AuctionIndex.h"
 #include "AuctionReference.h"
+#include "AuctionRules.h"
 #include "AuctionSeller.h"
 #include "AuctionVisit.h"
 #include "BotProfessionMgr.h"
@@ -199,10 +200,13 @@ Market::View MarketView()
                 ItemTemplate const* proto = sObjectMgr->GetItemTemplate(item);
                 return proto ? proto->GetMaxStackSize() : 1u;
             },
-            [](std::uint32_t item)
+            // never listed: white gear, or a good no vendor pays for that the reference table does not value
+            // (MayBeStock's `valued`), so a first lot is never counted for what no bot posts (WPC35b)
+            [reference = AuctionReference::Current()](std::uint32_t item)
             {
                 ItemTemplate const* proto = sObjectMgr->GetItemTemplate(item);
-                return proto && AuctionRules::IsWhiteGear(proto->Class, proto->Quality, proto->InventoryType);
+                return proto && (AuctionRules::IsWhiteGear(proto->Class, proto->Quality, proto->InventoryType) ||
+                                 (!proto->SellPrice && !(reference && reference->Values(item))));
             }};
 }
 

@@ -30,6 +30,7 @@
 #include <set>
 #include <sstream>
 #include <string>
+#include <tuple>
 #include <vector>
 
 #include "ItemWorthRules.h"
@@ -1262,6 +1263,101 @@ void CheckScrollClaims()
     for (Purchase const& need : learning.needs)
         learnsKey = learnsKey || Recipes::IsScrollKey(need.spell);
     Check(learnsSpell && !learnsKey, "scroll: the scroll's recipe is learned as its spell, never by its key");
+}
+
+// WPC35b: a product no vendor pays for and nobody lists sells in a climb as its crafter's first lot (AH11g), as
+// IncomeWorth counts it. An enchanter at 1 with dust held, vellum at auction only and no scroll listed: the scroll's
+// skill-up is cheaper than the gear enchant's, the climb takes it and keeps vellum as a material. Controls: the rule
+// before (the scroll sold for nothing) leaves it dearer by a vellum and no climb makes a scroll; a scroll the market
+// never lists (the view's vendorOnly: no vendor price and no reference value) gets no first lot either
+void CheckScrollFirstLot()
+{
+    constexpr std::uint16_t ENCH = static_cast<std::uint16_t>(Skill::Enchanting);
+    constexpr std::uint32_t DUST = 10940;
+    constexpr std::uint32_t VELLUM = 38682;
+    constexpr std::uint32_t SCROLL = 38679;
+    constexpr std::uint32_t ROD = 6218;
+    constexpr std::uint32_t R_ENCHANT = 7418;
+    constexpr std::uint32_t R_ROD = 7421;
+    World world;
+    Recipe enchant = MakeRecipe(ENCH, R_ENCHANT, 0, {{DUST, 1}}, 30, 70, 3000);
+    enchant.effect = Recipes::Effect::Enchant;
+    enchant.productCount = 0;
+    enchant.scroll = SCROLL;
+    enchant.vellumClass = Recipes::VELLUM_ARMOR;
+    Recipe rod = MakeRecipe(ENCH, R_ROD, ROD, {{DUST, 1}}, 60, 90, 3000);
+    rod.minRank = 50;
+    Trainer(rod, 50, 100);
+    world.recipes = {enchant, rod};
+    world.rungs = Ladder(ENCH, 7411);
+    for (std::uint32_t const id : {DUST, SCROLL, ROD})
+        world.items.push_back(Fact(id));
+    ItemFact vellum = Fact(VELLUM);
+    vellum.itemClass = Recipes::ITEM_CLASS_TRADE_GOODS;
+    vellum.subClass = Recipes::VELLUM_ARMOR;
+    vellum.itemLevel = 1;
+    world.items.push_back(vellum);
+    // dust at 2 silver, vellum at 40 copper: a scroll's inputs above the 1 silver minimum deposit, so its first lot
+    // lists (a scroll of 60 copper does not: its floor lies above its ask). No vendor sells vellum (npc_vendor)
+    world.vendors = {{DUST, 200, 1, 1, 0}};
+    world.sell[ROD] = 500;
+    RecipeIndex const index = world.Index();
+
+    auto snapshot = std::make_shared<AuctionIndex::Snapshot>();
+    AuctionIndex::TypicalPrice& typical = snapshot->items[VELLUM].typical;  // the scribes' lots stood (wpc-scroll)
+    typical.unitPrice = 40;
+    typical.sample = 10;
+    typical.weight = 10.0;
+    snapshot->items[VELLUM].record = {10.0, 24.0};
+    PathBot bot = HandBot();
+    bot.skills = {{ENCH, 1, 75}};
+    bot.knownRecipes = {R_ENCHANT};
+    bot.held = {{DUST, 20}};
+    bot.climbs = {ENCH};  // a profession session's climb (WPC29f): the cheapest skill-ups, whatever the stretch brings
+    auto const run = [&](Fault fault, bool listed)
+    {
+        PathWorld paths = WorldOf(index, world, fault);
+        paths.market = Market::View{snapshot, {}, LiveAuctionConfig(), {}};
+        paths.own.drawId = 1;  // the crafter's mark-up draw
+        if (!listed)
+            paths.market.vendorOnly = [](std::uint32_t item) { return item == SCROLL; };
+        Weigher const weigher(bot, paths);
+        std::vector<Option> const options = weigher.Options(ENCH, 1);
+        double gear = 0.0;
+        double scroll = 0.0;
+        bool both = false;
+        for (Option const& option : options)
+            if (option.id == R_ENCHANT)
+                gear = option.value;
+            else if (option.id == Recipes::ScrollKey(R_ENCHANT))
+            {
+                scroll = option.value;
+                both = true;
+            }
+        Path const path = Weigh(bot, paths);
+        bool scrollStep = false;
+        if (path.chosen != NONE)
+            for (PathStep const& step : path.weighed[path.chosen].steps)
+                scrollStep = scrollStep || (step.kind == StepKind::Craft && step.id == Recipes::ScrollKey(R_ENCHANT));
+        std::cout << "scroll first lot (WPC35b, " << FaultWord(fault) << (listed ? "" : ", never listed") << "): gear "
+                  << gear << ", scroll " << scroll << "; "
+                  << (path.chosen == NONE ? std::string("none chosen (") + ReasonWord(path.reason) + ")"
+                                          : "chosen " + std::to_string(path.weighed[path.chosen].from) + "->" +
+                                                std::to_string(path.weighed[path.chosen].to))
+                  << (scrollStep ? ", scroll step" : "") << (MaterialOf(path, VELLUM) ? ", vellum kept" : "")
+                  << "; queue " << QueueText(path.queue) << "\n";
+        return std::make_tuple(both && scroll < gear, path.chosen != NONE && scrollStep && MaterialOf(path, VELLUM));
+    };
+    auto const [cheaper, climbs] = run(Fault::None, true);
+    Check(cheaper && climbs,
+          "scroll first lot: the scroll's skill-up is cheaper than the gear enchant's, the climb "
+          "makes scrolls and keeps vellum as a material");
+    auto const [oldCheaper, oldClimbs] = run(Fault::UnpricedFirstLot, true);
+    Check(!oldCheaper && !oldClimbs,
+          "control unpriced_first_lot: a scroll sold for nothing is dearer by a vellum, no climb makes one (caught)");
+    auto const [unlistedCheaper, unlistedClimbs] = run(Fault::None, false);
+    Check(!unlistedCheaper && !unlistedClimbs,
+          "control never_listed: a scroll the market never lists gets no first lot, no climb makes one (caught)");
 }
 
 // WA7b (PLAN 3.7, professions WR.6): a craft for sale is the last claim. Five bars held; the bracers are a use (two
@@ -3038,6 +3134,7 @@ int main(int argc, char** argv)
     CheckOtherLines();
     CheckSharedOthers();
     CheckScrollClaims();
+    CheckScrollFirstLot();
     std::ostringstream search;
     Search(search);
     std::ostringstream fixture;

@@ -786,9 +786,12 @@ void SecondChoices(UpkeepIndex const& index, Recipes::RecipeIndex const& recipes
     Check(!LearnsOf(waits.needs, Skill::Enchanting), "a craft that waits is no learn need");
 
     // where nothing sells (no vendor, a market without a sale), no gatherer brings anything either: the craft waits,
-    // nothing replaces it
-    SkillPathBridge::Computed const unsold = PathOf(PathSnapshot(index, enchanter, poor), index, enchanter, recipes,
-                                                    false, MarketOf(recipes, GatheredBy(recipes), true));
+    // nothing replaces it. The market lists nothing either (vendorOnly): a product nobody listed would otherwise sell
+    // its first lot in the climb (WPC35b), and that is not a market where nothing sells
+    Market::View nothingSells = MarketOf(recipes, GatheredBy(recipes), true);
+    nothingSells.vendorOnly = [](std::uint32_t) { return true; };
+    SkillPathBridge::Computed const unsold =
+        PathOf(PathSnapshot(index, enchanter, poor), index, enchanter, recipes, false, std::move(nothingSells));
     std::cout << "  " << enchanter.name << ", " << Money(poor) << ", nothing sold: " << SecondText(unsold.path.second)
               << "\n";
     Check(unsold.path.second.craft && !unsold.path.second.take, "where nothing sells no gatherer replaces the craft");
