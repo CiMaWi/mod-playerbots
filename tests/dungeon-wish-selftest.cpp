@@ -848,6 +848,27 @@ void InsideQuests()
     Check(listed == std::vector<std::uint32_t>{1, 2, 6}, "a questing group's dungeon quests include those done inside");
     Check(QuestsOn(index, std::span<PartyQuest const>(party), DUNGEON).size() == 3,
           "the group's quests of the dungeon count the same three");
+
+    // Held quests: an incomplete one counts as before; a complete one only where it ends inside
+    Planner::Snapshot holder;
+    for (std::uint32_t const id : {1u, 2u, 6u})
+        holder.quests.push_back({id, 0, {}, {}});
+    auto const countOn = [&](Planner::Snapshot const& member)
+    {
+        std::vector<std::uint32_t> ids;
+        for (DungeonQuest const& held : QuestsOn(index, member, DUNGEON))
+            ids.push_back(held.quest->id);
+        std::sort(ids.begin(), ids.end());
+        return ids;
+    };
+    Check(countOn(holder) == std::vector<std::uint32_t>{1, 2, 6}, "incomplete held quests count, as before");
+    for (Planner::QuestSlot& slot : holder.quests)
+        slot.state = Planner::QuestPlan::SLOT_COMPLETE;
+    Check(countOn(holder) == std::vector<std::uint32_t>{1},
+          "complete held quests count only where they end inside (done inside, handed in outside: no reason)");
+    party.clear();
+    AddPartyQuests(index, holder, party);
+    Check(party.size() == 1 && party[0].quest == 1, "a group's list keeps a complete quest only by its inside ender");
 }
 
 // Invariant 8: the take list (TakeList), table cases and a property search

@@ -20,6 +20,7 @@
 #include "AssemblyRules.h"
 #include "PlannerSnapshot.h"
 #include "QuestIndex.h"
+#include "QuestPlanTypes.h"
 #include "QuestTakeRules.h"
 #include "StrengthRules.h"
 
@@ -129,7 +130,17 @@ inline std::vector<DungeonQuest> QuestsOf(Planner::QuestIndex const& index, Plan
         quests.push_back({record, Planner::Take::UpgradeOf(bot.upgrades, id), 0.0f});
     };
     for (Planner::QuestSlot const& slot : bot.quests)
+    {
+        // A complete quest is a reason for the dungeon only where it is handed in (its ender lies inside): one done
+        // inside and held to be handed in outside is no reason to go again
+        if (slot.state & Planner::QuestPlan::SLOT_COMPLETE)
+        {
+            Planner::QuestRecord const* const record = index.Find(slot.quest);
+            if (!record || !record->Has(Planner::QuestFlag::DUNGEON_ENDER))
+                continue;
+        }
         consider(slot.quest);
+    }
     for (std::uint32_t const id : bot.takeable)
         consider(id);
     return quests;
