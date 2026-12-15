@@ -199,6 +199,13 @@ struct Table
         return it != rows.end() && it->id == id ? &*it : nullptr;
     }
 
+    // The table values the item: a row with a reference value (MayBeStock's `valued`)
+    [[nodiscard]] bool Values(std::uint32_t id) const
+    {
+        ItemReference const* const row = Find(id);
+        return row && row->copper > 0;
+    }
+
     [[nodiscard]] ItemInput const* Input(std::uint32_t id) const
     {
         auto const it = std::lower_bound(inputs.begin(), inputs.end(), id,

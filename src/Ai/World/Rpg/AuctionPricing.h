@@ -612,12 +612,16 @@ constexpr bool IsWhiteGear(std::uint32_t itemClass, std::uint32_t quality, std::
            inventoryType != INVENTORY_SHIRT && inventoryType != INVENTORY_TABARD;
 }
 
-// May an item of this template be auction stock: a vendor pays for it, it is common or better, not bound on pickup and
-// not white gear. Whether this instance is soulbound, and what else a reader excludes, stays with the reader
+// May an item of this template be auction stock: a vendor pays for it or the reference table values it (`valued`,
+// Table::Values: a made good no vendor pays for, such as a vellum; profession coverage WPC32), it is common or better,
+// not bound on pickup and not white gear. Consumables are stock like any other good: the bot's own use claims its units
+// first. The table leaves conjured, quest, account-bound and timed templates out, and no conjured template has a sell
+// price, so a conjured item never is stock. Whether this instance is soulbound, and what else a reader excludes, stays
+// with the reader
 constexpr bool MayBeStock(std::uint32_t itemClass, std::uint32_t quality, std::uint32_t inventoryType,
-                          std::uint32_t sellPrice, std::uint32_t bonding)
+                          std::uint32_t sellPrice, std::uint32_t bonding, bool valued)
 {
-    return sellPrice > 0 && quality >= QUALITY_NORMAL && bonding != BONDING_ON_PICKUP &&
+    return (sellPrice > 0 || valued) && quality >= QUALITY_NORMAL && bonding != BONDING_ON_PICKUP &&
            !IsWhiteGear(itemClass, quality, inventoryType);
 }
 

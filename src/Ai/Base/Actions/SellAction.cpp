@@ -24,7 +24,12 @@
 
 namespace
 {
-bool MarkedForSale(ItemUsage usage) { return usage == ITEM_USAGE_VENDOR || usage == ITEM_USAGE_AH; }
+// A vendor buys what the item usage sells, at a vendor or the auction house, when it pays for it: an item no vendor
+// pays for may still be auction stock (AuctionRules::MayBeStock, profession coverage WPC32)
+bool MarkedForSale(ItemUsage usage, ItemTemplate const* proto)
+{
+    return proto->SellPrice > 0 && (usage == ITEM_USAGE_VENDOR || usage == ITEM_USAGE_AH);
+}
 
 class CarriedItemsVisitor : public IterateItemsVisitor
 {
@@ -107,7 +112,7 @@ public:
     bool Visit(Item* item) override
     {
         ItemUsage usage = context->GetValue<ItemUsage>("item usage", item->GetEntry())->Get();
-        if (!MarkedForSale(usage))
+        if (!MarkedForSale(usage, item->GetTemplate()))
             return true;
 
         return SellItemsVisitor::Visit(item);
@@ -238,7 +243,7 @@ VendorSale SellAction::ReadSale()
     for (Item* item : carried.items)
     {
         ItemTemplate const* proto = item->GetTemplate();
-        if (!MarkedForSale(context->GetValue<ItemUsage>("item usage", proto->ItemId)->Get()))
+        if (!MarkedForSale(context->GetValue<ItemUsage>("item usage", proto->ItemId)->Get(), proto))
             continue;
 
         auto [walk, first] = walks.try_emplace(proto->ItemId);

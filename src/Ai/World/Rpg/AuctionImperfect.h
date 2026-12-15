@@ -916,7 +916,8 @@ inline ResaleKindSet ResaleKinds(std::uint64_t bot)
     return known;
 }
 
-// An item as the flipper's view reads it: its template and where its typical price comes from
+// An item as the flipper's view reads it: its template, where its typical price comes from and whether the reference
+// table values it (MayBeStock's `valued`)
 struct ResaleItem
 {
     std::uint32_t itemClass{0};
@@ -926,6 +927,7 @@ struct ResaleItem
     std::uint32_t sellPrice{0};
     std::uint32_t bonding{0};
     AuctionIndex::PriceBasis basis{AuctionIndex::PriceBasis::None};
+    bool valued{false};
 };
 
 // What a flipper looks at in the house: an item of a kind it knows that may be stock, whose typical price comes from
@@ -934,7 +936,7 @@ struct ResaleItem
 inline bool InResaleView(ResaleKindSet const& kinds, ResaleItem const& item, bool ownLine, bool ordered)
 {
     if (ownLine || item.basis != AuctionIndex::PriceBasis::Sales ||
-        !MayBeStock(item.itemClass, item.quality, item.inventoryType, item.sellPrice, item.bonding))
+        !MayBeStock(item.itemClass, item.quality, item.inventoryType, item.sellPrice, item.bonding, item.valued))
         return false;
     return ordered || std::find(kinds.begin(), kinds.end(), ResaleKind{item.itemClass, item.subClass}) != kinds.end();
 }

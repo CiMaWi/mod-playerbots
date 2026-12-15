@@ -164,13 +164,13 @@ WornSlots SlotsFor(Player const* bot, ItemTemplate const* proto, uint32 level)
     }
 }
 
-// Auction house WA3a: what the item usage may sell at the auction house (AuctionRules::MayBeStock, the soulbound test
-// apart), demand's consumables apart: the bag items auction stock (AuctionStock) may hold
-bool MaybeAuctionStock(ItemTemplate const* proto)
+// Auction house WA3a: what the item usage may sell at the auction house (AuctionRules::MayBeStock with the reference
+// table's value, the soulbound test apart): the bag items auction stock (AuctionStock) may hold. A consumable is stock
+// too (profession coverage WPC32): demand's keeps claim the bot's own units first (FillStock)
+bool MaybeAuctionStock(ItemTemplate const* proto, AuctionRules::Table const& reference)
 {
     return AuctionRules::MayBeStock(proto->Class, proto->Quality, proto->InventoryType, proto->SellPrice,
-                                    proto->Bonding) &&
-           proto->Class != ITEM_CLASS_CONSUMABLE;
+                                    proto->Bonding, reference.Values(proto->ItemId));
 }
 
 // V for units of the item (WA.17), read as HandleSellItemOpcode reads it. A worn item the core finds no cost row for
@@ -428,7 +428,7 @@ private:
     void ReadAuction(Item const* item, ItemTemplate const* proto, KeepItemIn& keep, bool inBank) const
     {
         uint32 const units = StockUnits(keep);
-        if (!_reference || !units || !MaybeAuctionStock(proto) || item->IsSoulBound() ||
+        if (!_reference || !units || !MaybeAuctionStock(proto, *_reference) || item->IsSoulBound() ||
             AuctionMemory::UnsoldToVendor(_botAI, item))
             return;
         keep.stockCandidate = true;
@@ -628,9 +628,10 @@ void ReadBankSpace(PlayerbotAI* botAI, Player const* bot, BankIn& in)
 // What the bank rule may keep and the bot cannot use yet: gear the bot may wear only above its level
 // (GearForLaterLevel), a recipe item (RecipeForLater), a material of the bot's skill path (PathMaterial) and, while the
 // reference table is built, what may be auction stock (AuctionStock); the bag items that can be kept and not due
-bool MaybeKeptForLater(ItemTemplate const* proto, uint8 level, SkillPath::Path const* path, bool auctions)
+bool MaybeKeptForLater(ItemTemplate const* proto, uint8 level, SkillPath::Path const* path,
+                       AuctionRules::Table const* reference)
 {
-    if (auctions && MaybeAuctionStock(proto))
+    if (reference && MaybeAuctionStock(proto, *reference))
         return true;
     if (proto->Class == ITEM_CLASS_WEAPON || proto->Class == ITEM_CLASS_ARMOR)
         return proto->RequiredLevel > level;
@@ -733,27 +734,37 @@ void RefreshCarriedKeeps(PlayerbotAI* botAI)
     std::optional<ItemReader> reader;  // most bags hold no gear above the bot's level
     uint8 const level = in.bot.level;
     SkillPath::Path const* const path = Planner::KeptPath(botAI);
-    bool const auctions = AuctionReference::Current() != nullptr;
+    std::shared_ptr<AuctionRules::Table const> const reference = AuctionReference::Current();
     bool surplus = false;
     ForEachBagItem(bot,
-                   [&in, &reader, &surplus, botAI, bot, level, path, auctions](Item const* item, uint8 bag, uint8 slot)
+                   [&in, &reader, &surplus, botAI, bot, level, path, table = reference.get()](Item const* item,
+                                                                                              uint8 bag, uint8 slot)
                    {
                        ItemTemplate const* proto = item->GetTemplate();
                        if (proto->Class == ITEM_CLASS_CONSUMABLE)
                        {
-                           surplus = surplus ||
-                                     ItemUse::DemandVerdictOf(botAI, proto->ItemId) == ItemUse::DemandVerdict::Surplus;
+                           // Beyond demand's stock, or not demand's to keep at all while it may be auction stock
+                           // (WPC32)
+                           if (!surplus)
+                           {
+                               ItemUse::DemandVerdict const verdict = ItemUse::DemandVerdictOf(botAI, proto->ItemId);
+                               surplus = verdict == ItemUse::DemandVerdict::Surplus ||
+                                         ((verdict == ItemUse::DemandVerdict::None ||
+                                           verdict == ItemUse::DemandVerdict::Unusable) &&
+                                          table && MaybeAuctionStock(proto, *table));
+                           }
                            return;
                        }
-                       if (!MaybeKeptForLater(proto, level, path, auctions))
+                       if (!MaybeKeptForLater(proto, level, path, table))
                            return;
                        if (!reader)
                            reader.emplace(botAI);
                        in.bags.push_back(reader->Read(item, bag, slot));
                        in.bags.back().item.depositBlock = DepositBlockOf(bot, bag, slot);
                    });
-    // A surplus use item may be stock for later (item use WI9b): every consumable of the bags and the bank takes
-    // part, since a slot's share is counted over all of them as at the bank
+    // A surplus use item may be stock for later (item use WI9b), as may a consumable demand does not keep (WPC32):
+    // every consumable of the bags and the bank takes part, since a slot's share is counted over all of them as at the
+    // bank, and demand's keeps claim their units first
     if (surplus)
     {
         if (!reader)

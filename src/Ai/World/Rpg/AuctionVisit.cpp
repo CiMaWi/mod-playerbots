@@ -1183,8 +1183,9 @@ void BuildResaleLines(PlayerbotAI* botAI, AuctionIndex::Snapshot const& index, u
         auto const sameItem = [item](AuctionRules::BuyLine const& line) { return line.item == item; };
         bool const ownLine = std::any_of(lines.begin(), lines.end(), sameItem) ||
                              std::any_of(visit.gearLines.begin(), visit.gearLines.end(), sameItem);
-        AuctionRules::ResaleItem const view{proto->Class,     proto->SubClass, proto->Quality,     proto->InventoryType,
-                                            proto->SellPrice, proto->Bonding,  entry.typical.basis};
+        AuctionRules::ResaleItem const view{
+            proto->Class,     proto->SubClass, proto->Quality,      proto->InventoryType,
+            proto->SellPrice, proto->Bonding,  entry.typical.basis, at.reference && at.reference->Values(item)};
         if (!AuctionRules::InResaleView(kinds, view, ownLine, ordered))
             continue;
         for (AuctionIndex::OfferLine const& offer : entry.offers.cheapest)

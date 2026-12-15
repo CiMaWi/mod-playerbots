@@ -2335,7 +2335,8 @@ inline void CheckWhiteGear(Checker& checker)
         return asStock;
     };
     for (Kind const& kind : kinds)
-        run(kind.name, AuctionRules::MayBeStock(kind.itemClass, kind.quality, kind.inventoryType, LINEN_PAYOUT, 0),
+        run(kind.name,
+            AuctionRules::MayBeStock(kind.itemClass, kind.quality, kind.inventoryType, LINEN_PAYOUT, 0, false),
             kind.stock);
     BankIn blind = MakeIn(20, {}, {SaleLot(1, LINEN, 1, 1, LINEN_PAYOUT)}, 10, 10);
     blind.bot.auctionNext = true;

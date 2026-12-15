@@ -1288,14 +1288,16 @@ void CheckWhiteGear()
         view.fees = FACTION_FEES;
         view.vendorOnly = [white](std::uint32_t) { return white; };
         double const sale = view.SaleOf(LINEN, 260.0);
-        Check(MayBeStock(kind.itemClass, kind.quality, kind.inventoryType, 47, 0) == kind.stock &&
+        Check(MayBeStock(kind.itemClass, kind.quality, kind.inventoryType, 47, 0, false) == kind.stock &&
                   (kind.stock ? sale > 260.0 : sale == 260.0 && view.ProceedsOf(LINEN, 260) == 0.0),
               std::string("white gear: ") + kind.name +
                   (kind.stock ? " is stock and fetches its listing's proceeds" : " is the vendor's alone"));
     }
-    Check(!MayBeStock(ITEM_CLASS_WEAPON, 0, 17, 47, 0) && !MayBeStock(ITEM_CLASS_WEAPON, 2, 17, 0, 0) &&
-              !MayBeStock(ITEM_CLASS_WEAPON, 2, 17, 47, BONDING_ON_PICKUP),
-          "white gear: control: a poor item, one no vendor pays for and one bound on pickup are no stock as before");
+    Check(!MayBeStock(ITEM_CLASS_WEAPON, 0, 17, 47, 0, false) && !MayBeStock(ITEM_CLASS_WEAPON, 2, 17, 0, 0, false) &&
+              !MayBeStock(ITEM_CLASS_WEAPON, 2, 17, 47, BONDING_ON_PICKUP, false) &&
+              !MayBeStock(ITEM_CLASS_WEAPON, 1, 17, 0, 0, true),
+          "white gear: control: a poor item, one no vendor pays for and the table does not value and one bound on "
+          "pickup are no stock as before; white gear the table values neither");
 }
 
 bool Equal(AskResult const& a, AskResult const& b)
@@ -3105,6 +3107,63 @@ void RowsDump(Table const& table)
     std::cout << "<!-- /rows -->\n";
 }
 
+// Profession coverage WPC32: crafted goods may be listed. On the real table: a consumable a vendor pays for (Linen
+// Bandage) is stock; a made good no vendor pays for (Armor Vellum) is stock because the table values it, and its lot
+// lists above a floor of more than 0 (the deposit's minimum, nothing from the vendor); a conjured item (Conjured Bread)
+// never is, since the table leaves it out. Negative controls: a reader blind to the table refuses the vellum, and one
+// that takes any template the table read as valued lists the bread (both caught). Printed: how many vellums and enchant
+// scrolls the table values (profession coverage WPC34-36 rely on them)
+void CraftedGoods(Table const& table)
+{
+    constexpr std::uint32_t LINEN_BANDAGE = 1251;
+    constexpr std::uint32_t ARMOR_VELLUM = 38682;
+    constexpr std::uint32_t CONJURED_BREAD = 1113;
+    auto const stock = [&table](std::uint32_t id, bool valued)
+    {
+        ItemInput const* item = table.Input(id);
+        return item &&
+               MayBeStock(item->classId, item->quality, item->inventoryType, item->sellPrice, item->bonding, valued);
+    };
+    ItemInput const* const vellum = table.Input(ARMOR_VELLUM);
+    ItemInput const* const bread = table.Input(CONJURED_BREAD);
+    Check(stock(LINEN_BANDAGE, table.Values(LINEN_BANDAGE)),
+          "WPC32: a bandage (a consumable a vendor pays for) is stock");
+    Check(vellum && vellum->sellPrice == 0 && table.Values(ARMOR_VELLUM) && stock(ARMOR_VELLUM, true),
+          "WPC32: a vellum no vendor pays for is stock: the table values it");
+    Check(bread && (bread->flags & FLAG_CONJURED) && !table.Values(CONJURED_BREAD) &&
+              !stock(CONJURED_BREAD, table.Values(CONJURED_BREAD)),
+          "WPC32: a conjured item is never stock: the table leaves it out");
+    Check(!stock(ARMOR_VELLUM, false), "WPC32: control: a reader blind to the table refuses the vellum (caught)");
+    Check(stock(CONJURED_BREAD, table.Input(CONJURED_BREAD) != nullptr),
+          "WPC32: control: a reader that takes any template as valued lists the conjured bread (caught)");
+    if (ItemReference const* row = table.Find(ARMOR_VELLUM))
+    {
+        AskInput in = Lot(1, 0);
+        in.reference = row->copper;
+        AskResult const ask = Ask(in, AuctionConfig{});
+        Check(in.vendorPayout == 0 && ask.kind == AskResult::Kind::List && ask.floor > 0 && ask.floor != NEVER_LISTS &&
+                  ask.ask >= ask.floor,
+              "WPC32: a vellum's lot (sell price 0, reference " + std::to_string(row->copper) + " c) lists at " +
+                  std::to_string(ask.ask) + " c above a floor of " + std::to_string(ask.floor) + " c");
+    }
+    std::uint32_t vellums = 0;
+    std::uint32_t vellumsValued = 0;
+    std::uint32_t scrolls = 0;
+    std::uint32_t scrollsValued = 0;
+    for (ItemInput const& item : table.inputs)
+    {
+        bool const isVellum = item.classId == 7 && item.name.find("Vellum") != std::string::npos;
+        bool const isScroll = item.name.rfind("Scroll of Enchant ", 0) == 0;
+        vellums += isVellum;
+        scrolls += isScroll;
+        bool const listed = stock(item.id, table.Values(item.id));
+        vellumsValued += isVellum && listed;
+        scrollsValued += isScroll && listed;
+    }
+    std::cout << "WPC32: the table values " << vellumsValued << " of " << vellums << " vellums and " << scrollsValued
+              << " of " << scrolls << " enchant scrolls as stock\n";
+}
+
 void Tables(std::string const& root, bool rowsDump)
 {
     std::string const recipeText = ReadFile(root + "/tests/fixtures/recipe-index-dump.txt");
@@ -3170,6 +3229,7 @@ void Tables(std::string const& root, bool rowsDump)
     }
     std::cout << "<!-- /table -->\n";
     Decisions(table);
+    CraftedGoods(table);
     NodeGoods(table, index);
     GatheredMade(table, index);
     EconomyCases(table, index);
@@ -5538,12 +5598,18 @@ void CheckFlipperRules()
     ResaleItem const whiteGear{ITEM_CLASS_ARMOR, 1, QUALITY_NORMAL, 5, 10, 0, AuctionIndex::PriceBasis::Sales};
     ResaleItem bound = cloth;
     bound.bonding = BONDING_ON_PICKUP;
+    ResaleItem made = cloth;  // a made good no vendor pays for (WPC32)
+    made.sellPrice = 0;
+    ResaleItem unvalued = made;
+    made.valued = true;
     BuyerShown(InResaleView(known, cloth, false, false) && !InResaleView(known, offered, false, false) &&
                    !InResaleView(known, cloth, true, false) && !InResaleView(known, potion, false, false) &&
                    InResaleView(known, potion, false, true) && !InResaleView(known, whiteGear, false, true) &&
-                   !InResaleView(known, bound, false, false),
-               "flipper: in view a known kind with a sales price; not an offers price, an own line, an unknown kind "
-               "(unless ordered), white gear (even ordered), a bound item");
+                   !InResaleView(known, bound, false, false) && InResaleView(known, made, false, false) &&
+                   !InResaleView(known, unvalued, false, false),
+               "flipper: in view a known kind with a sales price, a made good the table values though no vendor pays "
+               "for it; not an offers price, an own line, an unknown kind (unless ordered), white gear (even ordered), "
+               "a bound item, one no vendor pays for and the table does not value");
 
     AuctionConfig config;
     constexpr std::uint32_t UNITS = 5;
