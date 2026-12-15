@@ -439,6 +439,9 @@ struct CraftQueue
     // session's craft stop (GoalBuilder::ChooseSession); 0: none
     std::uint16_t skill{0};
     float skillPoints{0.0f};
+    // WPC.26: the queued craft needs no station, done where the bot stands (walk 0): a session's craft only, the errand
+    // trip of its own the queue's worth opens is for a station's
+    bool here{false};
 };
 
 // NR14 (NR.14): a stop upkeep's need rules make worth a trip of its own once the gold pays it (UpkeepNeedRules.h
@@ -1971,7 +1974,7 @@ private:
         // chosen craft errand whose stop the errand plan then refused as detour_not_worth)
         WorldTravel::SlotRates const rates = Rates();
         CraftQueue const& queue = _situation.craft;
-        bool const craft = queue.worth > 0.0f && queue.walkMinutes >= 0.0f &&
+        bool const craft = !queue.here && queue.worth > 0.0f && queue.walkMinutes >= 0.0f &&
                            queue.walkMinutes <= WorldTravel::ERRAND_MAX_WALK_MINUTES && _model.need.exchange > 0.0f &&
                            queue.worth / _model.need.exchange > WorldTravel::RoundTripCost(rates, queue.walkMinutes) &&
                            (!sick || queue.safe);

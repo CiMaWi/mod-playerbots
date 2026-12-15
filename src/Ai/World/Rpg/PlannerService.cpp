@@ -2080,22 +2080,38 @@ void FillErrandSeen(PlayerbotAI* botAI, Player* bot, PlannerIndexes const& index
         sPlayerbotAIConfig.WorldTravel.SlotBands[WorldTravel::LevelBand(bot->GetLevel())]);
 
     // The craft queue (professions WR14b): the kept path's first doable queued craft at a station and the nearest
-    // station of its focus within the errand walk; a craft without a station brings the model nothing (it joins a trip
-    // made anyway)
+    // station of its focus within the errand walk. A craft without a station brings the errand trip nothing (it joins
+    // a trip made anyway); with none at a station queued it is a session's craft, done where the bot stands (WPC.26)
     float worthCopper = 0.0f;
-    std::optional<BankMail::CraftOrder> const craft = BankMail::QueuedStationCraft(botAI, worthCopper);
+    std::optional<BankMail::CraftOrder> craft = BankMail::QueuedStationCraft(botAI, worthCopper);
+    bool const here = !craft;
+    if (here)
+    {
+        std::size_t at = 0;
+        craft = BankMail::QueuedCraft(botAI, 0, at, worthCopper);
+    }
     if (!craft || !goals || !goals->path)
         return;
-    auto const station = [&](Service const& spot)
-    { return spot.focus == craft->focus && FarTaste::HomeService(spot.zoneId, bot->getRace(), bot->GetLevel()); };
-    std::vector<Nearby> const stations = indexes.NearestWhere(ServiceKind::Station, mapId, x, y, z, 1, station, reach);
-    if (stations.empty())
-        return;
+    if (here)
+    {
+        situation.craft.here = true;
+        situation.craft.walkMinutes = 0.0f;
+        situation.craft.safe = true;
+    }
+    else
+    {
+        auto const station = [&](Service const& spot)
+        { return spot.focus == craft->focus && FarTaste::HomeService(spot.zoneId, bot->getRace(), bot->GetLevel()); };
+        std::vector<Nearby> const stations =
+            indexes.NearestWhere(ServiceKind::Station, mapId, x, y, z, 1, station, reach);
+        if (stations.empty())
+            return;
+        situation.craft.walkMinutes = WorldTravel::WalkMinutes(stations.front().distance, runSpeed);
+        situation.craft.safe = sick && SafeWalk(bot, indexes, *sick, indexes.services[stations.front().index]);
+    }
     std::shared_ptr<Recipes::RecipeIndex const> const recipes = CurrentRecipeIndex();
     Recipes::Recipe const* recipe = recipes ? recipes->RecipeOf(craft->spell) : nullptr;
     situation.craft.worth = static_cast<float>(SkillPath::QueueWorth(*goals->path));
-    situation.craft.walkMinutes = WorldTravel::WalkMinutes(stations.front().distance, runSpeed);
-    situation.craft.safe = sick && SafeWalk(bot, indexes, *sick, indexes.services[stations.front().index]);
     situation.craft.minutes =
         recipe ? static_cast<float>(craft->casts * recipe->castMs) / static_cast<float>(MINUTE * IN_MILLISECONDS)
                : 0.0f;

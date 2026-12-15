@@ -2263,6 +2263,27 @@ inline void CraftTrips(std::vector<Check>& checks)
     Add(checks, "craft: a cook that lights its own fire cooks at the route's stop without a fire", litJoins,
         Describe(lit));
 
+    // WPC.26: a craft without a station the planner ordered (a session's) opens a stop of its own where the bot
+    // stands, no walk; unordered it opens none (the control above); an ordered station craft still walks to its station
+    ErrandSnapshot session = plain;
+    session.Craft.Here = true;
+    session.Craft.Place = Request(session).Start;
+    TripPlan const here = Plan(session, Request(session), TripProviders());
+    bool const inPlace = here.Stops.size() == 1 && Yards(here.Stops[0].Place, Request(session).Start) < 1.0f &&
+                         here.Stops[0].DetourMinutes < 0.01f && HasErrand(here.Stops[0], ErrandKind::Craft) &&
+                         here.Refused.empty();
+    ErrandSnapshot orderedStation = bot;
+    orderedStation.Craft = {CRAFT_SPELL, CRAFT_FOCUS, 50000.0f};
+    orderedStation.Craft.Here = true;
+    orderedStation.Craft.Place = Request(orderedStation).Start;
+    TripPlan const walks = Plan(orderedStation, Request(orderedStation), TripProviders());
+    bool const toStation = walks.Stops.size() == 1 && walks.Stops[0].Id == STATION &&
+                           HasErrand(walks.Stops[0], ErrandKind::Craft) && walks.Refused.empty();
+    Add(checks,
+        "craft (WPC.26): an ordered craft without a station is done where the bot stands (no walk); an ordered station "
+        "craft still walks to the station",
+        inPlace && toStation, Describe(here) + "; " + Describe(walks));
+
     ErrandSnapshot banked = GovernedBot(10, 0);
     banked.Craft = {CRAFT_SPELL, CRAFT_FOCUS, 50000.0f};
     banked.BankDepositSlots = 4;

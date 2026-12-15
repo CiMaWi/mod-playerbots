@@ -4404,12 +4404,94 @@ inline void Session(std::vector<Check>& checks)
         said(draw) + ", " + said(noDraw));
 }
 
+// WPC29 (WPC.26): a session's craft needs no station. A tailor, leatherworker, alchemist and first aider with a queued
+// craft without a station (CraftQueue::here, walk 0) get the craft session, its errand marked and costing no walk; the
+// same queue as the fill left it before WPC.26 (no station: nothing filled) says nothing_possible (negative control);
+// a smith's station craft still walks to the station; outside a session the craft without a station opens no trip
+inline Ranked CraftSessionRanked(std::uint16_t skill, CraftQueue const& queue, bool asked)
+{
+    Snapshot bot = Bot(15, FLUSH);
+    bot.skills = {{skill, 1, 75}};
+    Situation situation = Base(15);
+    situation.craft = queue;
+    situation.craft.skill = queue.worth > 0.0f ? skill : 0;
+    situation.sessionAsked = asked;
+    situation.session.ordersSinceSession = 5;
+    SessionRules::SkillState state;
+    state.skill = skill;
+    state.value = 1;
+    state.max = 75;
+    state.reference = 65;
+    state.crafter = true;
+    situation.session.skills = {state};
+    return Rank(bot, situation);
+}
+
+inline void SessionCraft(std::vector<Check>& checks)
+{
+    auto const craftOption = [](Ranked const& ranked) -> Option const*
+    {
+        for (Option const& option : ranked.options)
+            if (option.kind == GoalKind::Errand && option.reason == "craft")
+                return &option;
+        return nullptr;
+    };
+    auto const word = [](Ranked const& ranked)
+    { return std::string(ranked.session ? SessionRules::ReasonWord(ranked.session->verdict.reason) : "none"); };
+    constexpr std::uint16_t TAILORING = 197;
+    constexpr std::uint16_t LEATHERWORKING = 165;
+    constexpr std::uint16_t ALCHEMY = 171;
+    constexpr std::uint16_t FIRST_AID = 129;
+    constexpr std::uint16_t BLACKSMITHING = 164;
+    CraftQueue here;
+    here.worth = 1000000.0f;
+    here.walkMinutes = 0.0f;
+    here.minutes = 2.0f;
+    here.safe = true;
+    here.skillPoints = 10.0f;
+    here.here = true;
+    bool all = true;
+    std::string text;
+    for (std::uint16_t const skill : {TAILORING, LEATHERWORKING, ALCHEMY, FIRST_AID})
+    {
+        Ranked const ranked = CraftSessionRanked(skill, here, true);
+        Option const* const option = craftOption(ranked);
+        bool const ok = ranked.session && ranked.session->verdict.chosen &&
+                        ranked.session->chosen.kind == SessionRules::SessionKind::Craft &&
+                        ranked.session->chosen.skill == skill && ranked.session->chosen.walkMinutes == 0.0f && option &&
+                        option->session && option->minutes == VISIT_MINUTES + here.minutes;
+        all = all && ok;
+        text += std::to_string(skill) + " " + word(ranked) + (option && option->session ? "+craft" : "") + "; ";
+    }
+    // The fill before WPC.26: a craft without a station left the queue empty
+    Ranked const before = CraftSessionRanked(TAILORING, CraftQueue{}, true);
+    CraftQueue station = here;
+    station.here = false;
+    station.walkMinutes = 3.0f;
+    Ranked const smith = CraftSessionRanked(BLACKSMITHING, station, true);
+    Ranked const unasked = CraftSessionRanked(TAILORING, here, false);
+    Ranked const stationUnasked = CraftSessionRanked(BLACKSMITHING, station, false);
+    Add(checks,
+        "session craft (WPC.26): a tailor, leatherworker, alchemist and first aider with a craft without a station get "
+        "the craft session where they stand (walk 0, the craft errand marked); without the queue nothing_possible "
+        "(negative control); a smith's station craft walks 3 min; outside a session only the station craft opens a "
+        "trip",
+        all && before.session && before.session->verdict.reason == SessionRules::Reason::NothingPossible &&
+            !craftOption(before) && smith.session && smith.session->verdict.chosen &&
+            smith.session->chosen.walkMinutes == 3.0f && craftOption(smith) && craftOption(smith)->session &&
+            !craftOption(unasked) && craftOption(stationUnasked) && !craftOption(stationUnasked)->session,
+        text + "before " + word(before) + ", smith " + word(smith) + ", unasked " +
+            (craftOption(unasked) ? "craft" : "none") + ", station unasked " +
+            (craftOption(stationUnasked) ? "craft" : "none"));
+}
+
 inline std::vector<Check> SyntheticChecks()
 {
     std::vector<Check> checks;
     KindOrder(checks);
     Variation(checks);
     Session(checks);
+    SessionCraft(checks);
     Broke(checks);
     FirstZone(checks);
     Errands(checks);
