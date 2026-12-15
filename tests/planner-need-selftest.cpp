@@ -39,6 +39,7 @@
 #include <vector>
 
 #include "AuctionBuyList.h"
+#include "AuctionRules.h"
 #include "BankMailTypes.h"
 #include "GoalModel.h"
 #include "GoalModelHarness.h"
@@ -669,6 +670,8 @@ std::size_t LearnsOf(NeedList const& list, Skill skill)
         { return need.step == ProfessionStep::Learn && need.skill == static_cast<std::uint16_t>(skill); }));
 }
 
+std::string SkillWord(std::uint16_t skill);
+
 std::string SecondText(SkillPath::SecondChoice const& second)
 {
     std::ostringstream out;
@@ -1041,6 +1044,7 @@ void MarketPaths(UpkeepIndex const& index, Recipes::RecipeIndex const& recipes)
     std::size_t compared = 0;
     std::size_t differ = 0;
     std::size_t controlDiffer = 0;
+    std::size_t unsoldDiffer = 0;
     std::size_t changed = 0;
     // The path's buy lines (WA7b): exactly the wanted materials the auction sells cheapest with another way, each at
     // the other way's cost, not below the auction's; none without a market
@@ -1087,10 +1091,12 @@ void MarketPaths(UpkeepIndex const& index, Recipes::RecipeIndex const& recipes)
             Snapshot const bot = PathSnapshot(index, sample, money);
             SkillPathBridge::Computed const plain = PathOf(bot, index, sample, recipes);
             std::string const serial = Serial(plain);
-            bool const same = serial == Serial(PathOf(bot, index, sample, recipes, true, emptySnapshot)) &&
-                              serial == Serial(PathOf(bot, index, sample, recipes, true, unsold));
+            // WPC32-3: a market whose items never sold is a market still: its products are weighed at their first
+            // lots (AH11g), as the crafts for sale list them, so only the empty one must give the vendor-only path
+            bool const same = serial == Serial(PathOf(bot, index, sample, recipes, true, emptySnapshot));
             ++compared;
             differ += same ? 0 : 1;
+            unsoldDiffer += serial == Serial(PathOf(bot, index, sample, recipes, true, unsold)) ? 0 : 1;
             plainLines += linesOf(plain.path);
             plainSales += SaleCrafts(plain.path);
             std::string const control =
@@ -1116,6 +1122,7 @@ void MarketPaths(UpkeepIndex const& index, Recipes::RecipeIndex const& recipes)
                       << SaleWords(all.path) << "; a sixth of the price " << SaleWords(bargain.path) << "\n";
         }
     std::cout << "  empty-market equality: " << compared << " bots compared, " << differ
+              << " differ; a market that sold nothing (first lots): " << unsoldDiffer
               << " differ; control any_market: " << controlDiffer << " differ; " << changed
               << " printed bots change with a market\n";
     Check(compared > 0 && differ == 0, "an empty market gives every sample the vendor-only path and needs");
@@ -1129,6 +1136,104 @@ void MarketPaths(UpkeepIndex const& index, Recipes::RecipeIndex const& recipes)
     std::cout << "  crafts for sale (WA7b): " << plainSales << " without a market, " << marketSales
               << " in the printed bots' markets\n";
     Check(plainSales == 0, "no craft for sale without a market");
+}
+
+// A market priced by the reference table (auction house WA2a, AH14a, the real fixtures): every valued item at its
+// reference value, sold steadily as MarketOf's. Empty when a fixture is missing
+Market::View ReferenceMarket(Recipes::RecipeIndex const& recipes, std::string const& root)
+{
+    std::ifstream in(root + "/tests/fixtures/auction-reference-inputs.txt", std::ios::binary);
+    std::string const text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    std::vector<AuctionRules::ItemInput> inputs;
+    std::string core;
+    std::string error;
+    if (!AuctionRules::ParseInputs(text, inputs, core, error))
+        return {};
+    AuctionRules::Table const table = AuctionRules::Build(inputs, recipes);
+    auto snapshot = std::make_shared<AuctionIndex::Snapshot>();
+    for (AuctionRules::ItemReference const& row : table.rows)
+    {
+        if (!row.copper)
+            continue;
+        AuctionIndex::TypicalPrice& typical = snapshot->items[row.id].typical;
+        typical.unitPrice = row.copper;
+        typical.sample = 10;
+        typical.weight = 10.0;
+    }
+    return {snapshot, {}, {}, [](std::uint32_t) { return Market::MAX_LOT; }};
+}
+
+// WPC32-3: the learn worth (the craft's best net worth from its first point, SecondChoice::craftWorth) of every craft
+// at levels 5, 10 and 20, beside its gatherer at level x 5, for a bot w6 shows (reserve + 500 c: its learn and skip
+// rows' median gold above the reserve) and one at 4 gold; no market, every item priced (MarketOf) and the reference
+// table's market. A pure print
+void LearnWorths(UpkeepIndex const& index, Recipes::RecipeIndex const& recipes, std::string const& root)
+{
+    struct CraftPair
+    {
+        Skill gatherer;
+        Skill craft;
+    };
+    constexpr std::uint32_t ABOVE_RESERVE = 500;
+    Market::View const everything = MarketOf(recipes, [](std::uint32_t) { return true; });
+    Market::View const reference = ReferenceMarket(recipes, root);
+    Market::View const gathered = MarketOf(recipes, GatheredBy(recipes));
+    Check(!reference.Empty(), "the reference market: the fixtures parse");
+    for (CraftPair const& pair :
+         {CraftPair{Skill::Herbalism, Skill::Alchemy}, CraftPair{Skill::Mining, Skill::Blacksmithing},
+          CraftPair{Skill::Mining, Skill::Engineering}, CraftPair{Skill::Skinning, Skill::Leatherworking},
+          CraftPair{Skill::Skinning, Skill::Tailoring}, CraftPair{Skill::Herbalism, Skill::Inscription},
+          CraftPair{Skill::Mining, Skill::Jewelcrafting}})
+        for (std::uint8_t const level : {5, 10, 20})
+        {
+            PathSample const sample{"learn worth",
+                                    level,
+                                    CLASS_ROGUE_ID,
+                                    pair.gatherer,
+                                    static_cast<std::uint16_t>(level * 5),
+                                    pair.craft,
+                                    0,
+                                    {},
+                                    {},
+                                    {}};
+            Snapshot poor = PathSnapshot(index, sample, 0);
+            poor.money = SkillPathBridge::ReserveBeforeProfession(
+                             UpkeepNeeds::ComputeNeeds(poor, index, SkillPathBridge::WithoutPath(Rates(level)))) +
+                         ABOVE_RESERVE;
+            Snapshot const rich = PathSnapshot(index, sample, PATH_MONEY[4]);
+            std::ostringstream line;
+            line << "  learn worth, level " << static_cast<int>(level) << ", "
+                 << SkillWord(static_cast<std::uint16_t>(sample.second)) << " (with "
+                 << SkillWord(static_cast<std::uint16_t>(sample.first)) << " " << sample.firstValue << ")";
+            for (Snapshot const* bot : {static_cast<Snapshot const*>(&poor), &rich})
+                for (Market::View const* market :
+                     {static_cast<Market::View const*>(nullptr), &gathered, &everything, &reference})
+                {
+                    SkillPath::SecondChoice const second =
+                        market ? PathOf(*bot, index, sample, recipes, true, *market).path.second
+                               : PathOf(*bot, index, sample, recipes).path.second;
+                    line << " | " << (bot == &poor ? "poor " : "4 gold ")
+                         << (!market                 ? "no market"
+                             : market == &gathered   ? "gathered"
+                             : market == &everything ? "priced"
+                                                     : "reference")
+                         << " " << std::lround(second.craftWorth) << " " << SkillPath::ReasonWord(second.reason);
+                }
+            std::cout << line.str() << "\n";
+            // WPC32-3: a product nobody has listed yet is weighed as the sale side lists it, its first lot (AH11g);
+            // w6's young market priced the herbs but no potion, and alchemy's learn worth was 0. Control: without a
+            // market only vendors buy, and no first lot is counted
+            if (pair.craft == Skill::Alchemy && level <= 10)
+            {
+                SkillPath::SecondChoice const young = PathOf(poor, index, sample, recipes, true, gathered).path.second;
+                SkillPath::SecondChoice const bare = PathOf(poor, index, sample, recipes).path.second;
+                Check(young.craftWorth > 0.0 && young.take == young.craft,
+                      "alchemy at level " + std::to_string(level) +
+                          ", herbs priced and no potion: its products' first lots give it a learn worth");
+                Check(!(bare.craftWorth > 0.0),
+                      "alchemy at level " + std::to_string(level) + " without a market: no first lot, no learn worth");
+            }
+        }
 }
 
 void PathLive(UpkeepIndex const& index, std::string const& root)
@@ -1233,6 +1338,7 @@ void PathLive(UpkeepIndex const& index, std::string const& root)
 
     SecondChoices(index, recipes);
     ReviewProbes(index, recipes);
+    LearnWorths(index, recipes, root);
     MarketPaths(index, recipes);
 
     // the cost per plan: the whole compute (needs, path, needs) for each profession at two skills

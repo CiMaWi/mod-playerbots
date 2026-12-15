@@ -1683,22 +1683,32 @@ private:
         return worth;
     }
 
-    // What selling a few casts of a product would bring over its materials and casts, at the bot's copper weight
+    // What selling a few casts of a product would bring over its materials and casts, at the bot's copper weight. A
+    // product the market holds no typical price for fetches what the crafts for sale expect of it, its first lot
+    // (SaleProceeds, AH11g), where that beats the vendor (WPC32-3: a young market priced the herbs and no potion, and
+    // alchemy's products fetched the vendor's price alone, so no herbalist learned it and no potion was ever listed)
     [[nodiscard]] double IncomeWorth(Recipes::Recipe const& recipe, std::uint32_t at) const
     {
-        double const sold = recipe.product ? Sell(recipe.product) * std::max<std::uint32_t>(recipe.productCount, 1) : 0;
-        if (!(sold > 0.0))
+        if (!recipe.product)
+            return 0.0;
+        double sold = Sell(recipe.product) * std::max<std::uint32_t>(recipe.productCount, 1);
+        bool const firstLot = !_world.market.Empty() && !_world.market.Typical(recipe.product).unitPrice;
+        if (!(sold > 0.0) && !firstLot)
             return 0.0;
         Materials::Bot const materials = MaterialBot(recipe.skill, at);
         Materials::Pricer const pricer(_world.index, materials);
         double cost = Materials::CastMinutes(static_cast<float>(recipe.castMs)) * _rates.minuteValue;
+        double inputs = 0.0;
         for (Recipes::ItemCount const& reagent : recipe.reagents)
         {
             Materials::Cost const unit = pricer.UnitCost(reagent.item);
             if (unit.Blocked())
                 return 0.0;
             cost += unit.value * reagent.count;
+            inputs += InputCopper(pricer, reagent.item) * reagent.count;
         }
+        if (firstLot)
+            sold = std::max(sold, SaleProceeds(recipe, inputs));
         return std::max(0.0, sold * _rates.factor - cost) * INCOME_CASTS;
     }
 

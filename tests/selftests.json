@@ -749,7 +749,8 @@
                 "{repo}"
             ],
             "needs": [
-                "{repo}/tests/fixtures/recipe-index-dump.txt"
+                "{repo}/tests/fixtures/recipe-index-dump.txt",
+                "{repo}/tests/fixtures/auction-reference-inputs.txt"
             ],
             "success": "\\d+ passed, 0 failed"
         },
