@@ -37,8 +37,9 @@
 //   KeepAnswer DecideKeep(KeepItemIn const& item, KeepBotIn const& bot);   // the providers and the rule
 //   BankPlan PlanBankVisit(BankIn const& in, std::vector<uint32_t> const& refused = {});
 //                                                    // withdraw steps, then deposit steps; refused items stay put
-//   std::vector<KeptEntry> KeptInBank(BankIn const& in);                  // the bank items kept now
+//   std::vector<KeptEntry> KeptInBank(BankIn const& in, providers);       // the bank items kept now
 //   uint32_t BankedStockGain(BankIn const& in);                           // the banked sale stock's gain (NR12b)
+//   KnownBank ReadKnownBank(in, entries, laterBySlot, market);            // the stored knowledge, judged as a visit
 //   void AssignStock(entries, laterBySlot, bags, bank);                   // demand's use stock per stack (WI9b)
 //   void ClaimPathUnits(bags, bank, tried = {});                          // the path's units once per entry (NR19)
 //   void JudgeStock(bags, bank, market);                                  // sale stock per entry (NR12a)
@@ -309,6 +310,10 @@ inline KeepAnswer AuctionStock(KeepItemIn const& item, KeepBotIn const& bot)
 
 // Every provider, asked in this order
 inline constexpr KeepProvider KEEP_PROVIDERS[] = {GearForLaterLevel, StockForLater, ProfessionMaterials, AuctionStock};
+
+// The providers of the stored bank knowledge (BankKnowledge::kept, ReadKnownBank): demand's use stock stays out, as it
+// never starts a bank trip of its own (item use WI9b-3); a visit and `bank status` ask every provider
+inline constexpr KeepProvider KNOWN_PROVIDERS[] = {GearForLaterLevel, ProfessionMaterials, AuctionStock};
 
 // The rule (WB.2): kept when its later worth exceeds what it fetches now; an equal worth is not kept
 inline bool Keeps(KeepAnswer const& answer, uint32_t sellNow)
@@ -855,7 +860,9 @@ inline uint32_t ShareOfWorth(uint32_t worth, uint32_t payout, uint32_t units, ui
 // failed auctions (0: not worth listing; 1 step is NR.8's margin, thinMargin); market.Usage(first): the item usage's
 // StockUsage, the dearest read, asked only for a lot that pays (a smaller lot is taken to pay no better); a skill
 // path's material asks none (WA7b), nor does a consumable demand keeps (WPC32): the item usage keeps such an entry
-// whatever its units, while demand claims its units by stack (AssignStock, before this), so the stacks beyond are stock
+// whatever its units, while demand claims its units by stack (AssignStock, before this), so the stacks beyond are
+// stock. market.StockRuleKeeps(first): the stock rule (upkeep WU28: ammo, reagents, pet food) keeps the entry, which
+// the item usage asks before demand; then the item usage answers for demand's entry too
 template <typename Market>
 inline void JudgeStock(std::vector<BankItemIn>& bags, std::vector<BankItemIn>& bank, Market& market)
 {
@@ -901,7 +908,8 @@ inline void JudgeStock(std::vector<BankItemIn>& bags, std::vector<BankItemIn>& b
         uint32_t worth = market.Worth(first, units, payout, 0);
         StockUsage answer;
         if (worth > payout)
-            answer = material || demandKeeps ? StockUsage{true, 0, 0} : market.Usage(first);
+            answer = material || (demandKeeps && !market.StockRuleKeeps(first)) ? StockUsage{true, 0, 0}
+                                                                                : market.Usage(first);
         if (answer.auctionable && answer.countKeep)
         {
             uint64_t kept = 0;
@@ -995,13 +1003,13 @@ inline void AssignStock(std::span<StockEntry const> entries, std::span<uint32_t 
 }
 
 // The bank items the rule keeps now, by later worth (a released item is not kept)
-inline std::vector<KeptEntry> KeptInBank(BankIn const& in)
+inline std::vector<KeptEntry> KeptInBank(BankIn const& in, std::span<KeepProvider const> providers = KEEP_PROVIDERS)
 {
     using namespace BankRulesDetail;
     std::vector<Decided> kept;
     for (BankItemIn const& item : in.bank)
     {
-        KeepAnswer const answer = DecideKeep(item.item, in.bot);
+        KeepAnswer const answer = DecideKeep(item.item, in.bot, providers);
         if (answer.keeps)
             kept.push_back({&item, answer});
     }
@@ -1028,6 +1036,37 @@ inline uint32_t BankedStockGain(BankIn const& in)
             gain += item.item.auctionWorth - item.item.vendorPayout;
     }
     return static_cast<uint32_t>(std::min<uint64_t>(gain, std::numeric_limits<uint32_t>::max()));
+}
+
+// What the bot knows of its bank (BankKnowledge, rebuilt at login and at a bank visit's end): the kept items without
+// demand's use stock (KNOWN_PROVIDERS), the banked sale stock's gain (BankedStockGain) and its auction stock stacks
+struct KnownBank
+{
+    std::vector<KeptEntry> kept;
+    uint32_t stockGain = 0;
+    uint16_t stockLots = 0;
+};
+
+// The knowledge read, judged as the visit judges (BuildBankIn): demand's use stock is marked first (AssignStock, from
+// demand's entries and its later units per slot, FillStock's input), then the sale lots (JudgeStock), so a stack the
+// visit banked as auction stock beyond demand's stacks counts in the gain and an auction stop fetches it (WPC32)
+template <typename Market>
+inline KnownBank ReadKnownBank(BankIn& in, std::span<StockEntry const> entries, std::span<uint32_t const> laterBySlot,
+                               Market& market)
+{
+    AssignStock(entries, laterBySlot, in.bags, in.bank);
+    JudgeStock(in.bags, in.bank, market);
+    KnownBank known;
+    known.kept = KeptInBank(in, KNOWN_PROVIDERS);
+    known.stockGain = BankedStockGain(in);
+    known.stockLots = static_cast<uint16_t>(
+        std::count_if(in.bank.begin(), in.bank.end(),
+                      [&in](BankItemIn const& item)
+                      {
+                          KeepAnswer const answer = DecideKeep(item.item, in.bot);
+                          return answer.keeps && std::string_view(answer.provider) == AUCTION_STOCK_PROVIDER;
+                      }));
+    return known;
 }
 
 // Kept and not due yet: a due item is gear the bot may wear now, which the item usage labels as an upgrade first.

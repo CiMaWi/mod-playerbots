@@ -1872,6 +1872,8 @@ struct CaseMarket
     // The item usage keeps the entry whatever its units: a consumable demand uses or keeps is ITEM_USAGE_USE or KEEP
     // (ItemUsageValue, demand's verdict before the AH label), an answer per entry and not per stack
     bool keepsEntry = false;
+    // The stock rule (upkeep WU28: ammo, reagents, pet food) keeps the entry, which the item usage asks before demand
+    bool stockRuleKeeps = false;
 
     uint32_t expiredSteps = 0;  // the seller's failed auctions of the entry
     uint32_t stepDrop = 0;      // what a failed auction takes off a unit's worth
@@ -1881,6 +1883,8 @@ struct CaseMarket
         uint32_t const drop = (expiredSteps + steps) * stepDrop;
         return units >= minUnits && worthEach > drop ? units * (worthEach - drop) : 0;
     }
+
+    bool StockRuleKeeps(KeepItemIn const& /*first*/) const { return stockRuleKeeps; }
 
     StockUsage Usage(KeepItemIn const& first) const
     {
@@ -2399,6 +2403,65 @@ inline void CheckDemandSurplusStock(Checker& checker)
     CarriedKeeps const ownKeeps = KeptInBags(own);
     checker.Check(!ListsStack(ownKeeps, 1) && !ListsStack(ownKeeps, 2) && !ListsStack(ownKeeps, 3),
                   "WPC32: control: an entry the item usage keeps without demand's marks is not listed");
+
+    // The stock rule keeps the entry too (a hunter's meat is food and pet food): the item usage asks it before demand,
+    // so demand's marks open no stack to a listing; the control is the first case, the same stacks without the rule
+    CaseMarket petFood = market;
+    petFood.stockRuleKeeps = true;
+    BankIn const fed = ReadLots(StockIn(20, {stack(1), stack(2), stack(3)}, {}, keepEight, 8), petFood);
+    checker.Check(!fed.bags[2].item.auctionable && !ListsStack(KeptInBags(fed), 3) && ListsStack(keeps, 3),
+                  "WPC32: the third stack of an entry the stock rule keeps is no auction stock and not listed "
+                  "(control: without the rule it is)");
+}
+
+// WPC32 review: the bank knowledge (login, a bank visit's end) judges as the visit does. The visit deposits demand's
+// stack for later and the third stack as auction stock; the knowledge then counts the third in the banked gain, so an
+// auction stop fetches it, and leaves demand's banked stacks out (item use WI9b-3: use stock starts no bank trip).
+// Controls: a read without demand's marks (the reader before this) counts no gain; every provider makes a carried
+// bank stack due, a trip of its own
+inline void CheckDemandStockKnown(Checker& checker)
+{
+    CaseMarket market;
+    market.worthEach = POTION_SELL + 9;
+    market.keepsEntry = true;
+    auto const stack = [](uint32_t guid) { return SaleLot(guid, POTION, 20, STACK_20, POTION_SELL); };
+    std::vector<StockEntry> const keepEight = {{POTION, POTION_WORTH, 8, 0}};
+    std::vector<uint32_t> const later = {8};
+    uint32_t const gain = 20 * (market.worthEach - POTION_SELL);
+
+    BankPlan const visit =
+        PlanBankVisit(ReadLots(StockIn(20, {stack(1), stack(2), stack(3)}, {}, keepEight, 8), market));
+    checker.Show("WPC32: three stacks, demand keeps 8 and a stack for later, at a banker", visit);
+    BankVerdict const* third = VerdictOfGuid(visit, 3);
+    checker.Check(GuidIs(visit, 2, BankChoice::Deposit, BankReason::KeptStock) && third &&
+                      third->choice == BankChoice::Deposit && VerdictOfGuid(visit, 1) &&
+                      VerdictOfGuid(visit, 1)->choice == BankChoice::Keep,
+                  "WPC32: the visit keeps demand's carried stack and deposits the stack for later and the third");
+
+    BankIn after = MakeIn(20, {stack(1)}, {stack(2), stack(3)}, 4, 20);
+    market.in = &after;
+    KnownBank const known = ReadKnownBank(after, keepEight, later, market);
+    checker.Note("  WPC32 known: gain " + std::to_string(known.stockGain) + ", lots " +
+                 std::to_string(known.stockLots) + ", kept " + std::to_string(known.kept.size()));
+    checker.Check(known.stockGain == gain && known.stockLots == 1,
+                  "WPC32: the knowledge counts the banked third stack's gain, so an auction stop fetches it");
+    checker.Check(known.kept.size() == 1 && known.kept[0].count == 20 &&
+                      std::string_view(known.kept[0].provider) == AUCTION_STOCK_PROVIDER &&
+                      DueAt(known.kept, 20).count == 0,
+                  "WPC32: the knowledge keeps the auction stock alone, due at no level");
+
+    BankIn blind = MakeIn(20, {stack(1)}, {stack(2), stack(3)}, 4, 20);
+    market.in = &blind;
+    checker.Check(ReadKnownBank(blind, {}, {}, market).stockGain == 0,
+                  "WPC32: control: a knowledge read without demand's marks counts no gain (caught)");
+
+    BankIn banked = MakeIn(20, {}, {stack(1), stack(2), stack(3)}, 0, 20);
+    market.in = &banked;
+    KnownBank const full = ReadKnownBank(banked, keepEight, later, market);
+    checker.Check(
+        full.stockGain == gain && DueAt(full.kept, 20).count == 0 && DueAt(KeptInBank(banked), 20).count == 20,
+        "WPC32: demand's carried stack in the bank starts no trip from the knowledge; control: every "
+        "provider makes it due (caught)");
 }
 }  // namespace BankSelftestDetail
 
@@ -2445,6 +2508,7 @@ inline BankSelftestDetail::Result RunBankRulesSelftest(std::vector<std::string>&
     CheckHolderKeeps(checker);
     CheckWhiteGear(checker);
     CheckDemandSurplusStock(checker);
+    CheckDemandStockKnown(checker);
     lines.push_back("BANK selftest: " + std::to_string(result.checks) + " checks, " + std::to_string(result.failed) +
                     " failed" + (result.failed ? "" : " (PASS)"));
     return result;

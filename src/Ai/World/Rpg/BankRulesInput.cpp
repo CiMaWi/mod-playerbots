@@ -27,6 +27,7 @@
 #include "ItemWorthRules.h"
 #include "MailRulesInput.h"
 #include "PerfMonitor.h"
+#include "PlannerService.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
@@ -363,6 +364,17 @@ public:
         return answer;
     }
 
+    // The stock rule keeps the entry (upkeep WU28: ammo, reagents, pet food; Planner::StockFor, one bag walk): the item
+    // usage asks it before demand, so JudgeStock asks the item usage for demand's entry then (WPC32)
+    bool StockRuleKeeps(KeepItemIn const& first) const
+    {
+        ItemTemplate const* proto = sObjectMgr->GetItemTemplate(first.entry);
+        if (!proto || proto->Class != ITEM_CLASS_CONSUMABLE || IsRealPlayer(_botAI->GetMaster()))
+            return false;
+        Planner::StockDecision const stock = Planner::StockFor(_botAI->GetBot(), _botAI, proto);
+        return stock.decided && stock.kept;
+    }
+
 private:
     // NR19: the units of a material's stack the path keeps, claimed over every stack of the path's materials in the
     // bags and the bank (ClaimPathUnits), whichever of them this reader reads; once per reader, at its first material
@@ -532,17 +544,24 @@ void ReadBankStock(Player const* bot, ItemReader& reader, std::vector<BankItemIn
                     });
 }
 
-// Demand's use stock on the stacks (item use WI9b, AssignStock): a fresh demand over the bags and the bank, for a
-// persistent bot not granted its consumables (WI.9). An entry's carried units are demand's kept units; only an entry
-// with carried units (one the bot still uses) has stock for later, bounded per slot by BANK_STOCK_SHARE wanted stocks
-void FillStock(PlayerbotAI* botAI, std::vector<BankItemIn>& bags, std::vector<BankItemIn>& bank)
+// Demand's use stock (item use WI9b, AssignStock's input): a fresh demand over the bags and the bank, for a persistent
+// bot not granted its consumables (WI.9). An entry's carried units are demand's kept units; only an entry with carried
+// units (one the bot still uses) has stock for later, bounded per slot by BANK_STOCK_SHARE wanted stocks
+struct DemandStock
 {
+    std::vector<StockEntry> entries;
+    std::array<uint32_t, ItemUse::DEMAND_SLOT_COUNT> later{};
+};
+
+DemandStock ReadDemandStock(PlayerbotAI* botAI)
+{
+    DemandStock stock;
     Player* bot = botAI->GetBot();
     if (!ItemUse::DemandAnswers(botAI) || Upkeep::Granted(bot, UpkeepKind::Consumable))
-        return;
+        return stock;
 
     ItemUse::DemandAnswer const answer = ItemUse::BuildDemand(botAI, bot, true).answer;
-    std::vector<StockEntry> entries;
+    std::vector<StockEntry>& entries = stock.entries;
     for (ItemUse::DemandKeep const& keep : answer.keeps)
     {
         if (keep.verdict == ItemUse::DemandVerdict::Unusable || keep.verdict == ItemUse::DemandVerdict::None ||
@@ -565,13 +584,19 @@ void FillStock(PlayerbotAI* botAI, std::vector<BankItemIn>& bags, std::vector<Ba
         }
     }
     if (entries.empty())
-        return;
+        return stock;
 
-    std::array<uint32_t, ItemUse::DEMAND_SLOT_COUNT> later{};
-    for (size_t s = 0; s < later.size(); ++s)
-        later[s] = static_cast<uint32_t>(
+    for (size_t s = 0; s < stock.later.size(); ++s)
+        stock.later[s] = static_cast<uint32_t>(
             std::min(std::ceil(answer.lines[s].wantedStock * static_cast<double>(BANK_STOCK_SHARE)), 1000000.0));
-    AssignStock(entries, later, bags, bank);
+    return stock;
+}
+
+// Demand's use stock on the stacks of the bags and the bank (AssignStock)
+void FillStock(PlayerbotAI* botAI, std::vector<BankItemIn>& bags, std::vector<BankItemIn>& bank)
+{
+    DemandStock const stock = ReadDemandStock(botAI);
+    AssignStock(stock.entries, stock.later, bags, bank);
 }
 
 // The bags' stacks of the entries the bank holds as possible sale stock, so the bank's lots are judged whole
@@ -704,20 +729,17 @@ void RefreshBankKnowledge(PlayerbotAI* botAI)
     ItemReader reader(botAI);
     ReadBank(bot, reader, in);
     ReadBagStock(bot, reader, in.bank, in.bags);
-    JudgeStock(in.bags, in.bank, reader);
+    // Judged as the visit judges (BuildBankIn): demand's use stock first, so the auction stock the visit banked beyond
+    // demand's stacks counts (WPC32); demand's own stacks stay out of the knowledge (KNOWN_PROVIDERS, WI9b-3)
+    DemandStock const stock = ReadDemandStock(botAI);
+    KnownBank const read = ReadKnownBank(in, stock.entries, stock.later, reader);
 
     BankKnowledge& known = botAI->bankMail.bank;
     known.kept.clear();
-    for (KeptEntry const& entry : KeptInBank(in))
+    for (KeptEntry const& entry : read.kept)
         known.kept.push_back({entry.entry, entry.count, entry.laterWorth, entry.dueLevel});
-    known.stockGain = BankedStockGain(in);
-    known.stockLots = static_cast<uint16>(std::count_if(in.bank.begin(), in.bank.end(),
-                                                        [&in](BankItemIn const& item)
-                                                        {
-                                                            KeepAnswer const answer = DecideKeep(item.item, in.bot);
-                                                            return answer.keeps && std::string_view(answer.provider) ==
-                                                                                       AUCTION_STOCK_PROVIDER;
-                                                        }));
+    known.stockGain = read.stockGain;
+    known.stockLots = read.stockLots;
     known.freeSlots = static_cast<uint16>(in.bankSpace.freeSlots);
     known.slots = static_cast<uint16>(in.bankSlots);
     RefreshCarriedKeeps(botAI);
