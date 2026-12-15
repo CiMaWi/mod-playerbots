@@ -671,60 +671,73 @@ bool NewRpgBaseAction::InteractWithNpcOrGameObjectForQuest(ObjectGuid guid)
     //     bot->GetSession()->HandleGossipHelloOpcode(packet);
     // }
 
-    bot->PrepareQuestMenu(guid);
-    QuestMenu const& menu = bot->PlayerTalkClass->GetQuestMenu();
-    if (menu.Empty())
-        return true;
-
     // A bot the log's rule covers takes what the one accept allows (questing WQ34). A planned take it refuses stays
     // open, and the order's end at this giver gives it up (QuestGiveUp::OrderEnded, WQ18c)
     bool const onOrder = NewRpgHelpers::OnOrder(botAI);
     bool const byRule = NewRpgHelpers::KeepsLogRule(botAI);
     NewRpgHelpers::LogAccept take(bot);
-    for (uint8 idx = 0; idx < menu.GetMenuItemCount(); idx++)
+    // One talk takes and hands in everything the giver has for the bot. A reward rebuilds the quest menu, so each pass
+    // works through a copy of the menu's quest ids and reads a quest's status at its turn; a pass that rewarded
+    // something builds the menu again (a reward may offer a follow-up) and the talk stops at the first pass that
+    // rewards nothing. Each rewarding pass hands in a quest of the log, so the passes are bounded
+    for (;;)
     {
-        QuestMenuItem const& item = menu.GetItem(idx);
-        Quest const* quest = sObjectMgr->GetQuestTemplate(item.QuestId);
-        if (!quest)
-            continue;
+        bot->PrepareQuestMenu(guid);
+        QuestMenu const& menu = bot->PlayerTalkClass->GetQuestMenu();
+        if (menu.Empty())
+            break;
+        std::vector<uint32> questIds;
+        questIds.reserve(menu.GetMenuItemCount());
+        for (uint8 idx = 0; idx < menu.GetMenuItemCount(); idx++)
+            questIds.push_back(menu.GetItem(idx).QuestId);
 
-        QuestStatus const& status = bot->GetQuestStatus(item.QuestId);
-        bool accept = false;
-        if (status == QUEST_STATUS_NONE && TestConstraints::QuestChoicesAllowed(botAI->testConstraints))
+        bool rewarded = false;
+        for (uint32 const questId : questIds)
         {
-            if (!byRule)
-                accept = NewRpgHelpers::FreeBotTakes(bot, quest);
-            else  // the accept asks the core's CanTakeQuest (WQ41); CanAddQuest has the last word
-                accept = take.Allows(quest) && bot->CanAddQuest(quest, false);
+            Quest const* quest = sObjectMgr->GetQuestTemplate(questId);
+            if (!quest)
+                continue;
+
+            QuestStatus const status = bot->GetQuestStatus(questId);
+            bool accept = false;
+            if (status == QUEST_STATUS_NONE && TestConstraints::QuestChoicesAllowed(botAI->testConstraints))
+            {
+                if (!byRule)
+                    accept = NewRpgHelpers::FreeBotTakes(bot, quest);
+                else  // the accept asks the core's CanTakeQuest (WQ41); CanAddQuest has the last word
+                    accept = take.Allows(quest) && bot->CanAddQuest(quest, false);
+            }
+            if (accept)
+            {
+                AcceptQuest(quest, guid);
+                Planner::NoteBusiness(botAI);
+                if (onOrder)
+                    Planner::NotePickup(botAI, true, true);
+                if (botAI->GetMaster())
+                    botAI->TellMasterNoFacing(PlayerbotTextMgr::instance().GetBotTextOrDefault(
+                        "new_rpg_quest_accepted", "Quest accepted %quest",
+                        {{"%quest", ChatHelper::FormatQuest(quest)}}));
+                BroadcastHelper::BroadcastQuestAccepted(botAI, bot, quest);
+                botAI->RecordQuestAccepted(quest->GetQuestId());
+                LOG_DEBUG("playerbots", "[New RPG] {} accept quest {}", bot->GetName(), quest->GetQuestId());
+            }
+            else if (status == QUEST_STATUS_COMPLETE && MakeRoomForHandIn(quest))
+            {
+                TurnInQuest(quest, guid);
+                Planner::NoteBusiness(botAI);
+                if (botAI->GetMaster())
+                    botAI->TellMasterNoFacing(PlayerbotTextMgr::instance().GetBotTextOrDefault(
+                        "new_rpg_quest_rewarded", "Quest rewarded %quest",
+                        {{"%quest", ChatHelper::FormatQuest(quest)}}));
+                BroadcastHelper::BroadcastQuestTurnedIn(botAI, bot, quest);
+                botAI->RecordQuestRewarded(quest->GetQuestId());
+                LOG_DEBUG("playerbots", "[New RPG] {} turned in quest {}", bot->GetName(), quest->GetQuestId());
+                if (bot->GetQuestStatus(questId) != QUEST_STATUS_COMPLETE)
+                    rewarded = true;
+            }
         }
-        if (accept)
-        {
-            AcceptQuest(quest, guid);
-            Planner::NoteBusiness(botAI);
-            if (onOrder)
-                Planner::NotePickup(botAI, true, true);
-            if (botAI->GetMaster())
-                botAI->TellMasterNoFacing(PlayerbotTextMgr::instance().GetBotTextOrDefault(
-                    "new_rpg_quest_accepted",
-                    "Quest accepted %quest",
-                    {{"%quest", ChatHelper::FormatQuest(quest)}}));
-            BroadcastHelper::BroadcastQuestAccepted(botAI, bot, quest);
-            botAI->RecordQuestAccepted(quest->GetQuestId());
-            LOG_DEBUG("playerbots", "[New RPG] {} accept quest {}", bot->GetName(), quest->GetQuestId());
-        }
-        if (status == QUEST_STATUS_COMPLETE && MakeRoomForHandIn(quest))
-        {
-            TurnInQuest(quest, guid);
-            Planner::NoteBusiness(botAI);
-            if (botAI->GetMaster())
-                botAI->TellMasterNoFacing(PlayerbotTextMgr::instance().GetBotTextOrDefault(
-                    "new_rpg_quest_rewarded",
-                    "Quest rewarded %quest",
-                    {{"%quest", ChatHelper::FormatQuest(quest)}}));
-            BroadcastHelper::BroadcastQuestTurnedIn(botAI, bot, quest);
-            botAI->RecordQuestRewarded(quest->GetQuestId());
-            LOG_DEBUG("playerbots", "[New RPG] {} turned in quest {}", bot->GetName(), quest->GetQuestId());
-        }
+        if (!rewarded)
+            break;
     }
     return true;
 }
