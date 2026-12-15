@@ -844,6 +844,13 @@
             "success": "SKILL path selftest: \\d+ checks, 0 failed \\(PASS\\)"
         },
         {
+            "file": "session-rules-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Rpg"
+            ],
+            "success": "SESSION rules selftest: \\d+ checks, 0 failed \\(PASS\\)"
+        },
+        {
             "file": "quest-fields-selftest.cpp",
             "includes": [
                 "src/Ai/World/Rpg",

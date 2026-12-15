@@ -537,8 +537,9 @@ void CheckChances()
           "fishing: one catch per point to 115, two to 135, three (33 %) to 160");
     Check(SkinRequirement(5) == 0 && SkinRequirement(15) == 50 && SkinRequirement(30) == 150,
           "skinning asks 0 below level 10, (level - 10) x 10 below 20, level x 5 above");
-    Check(Near(Nearness(50, 10), 1.0) && Near(Nearness(125, 10), 0.0) && Near(Nearness(87, 10), 1.0 - 37.0 / 75.0),
-          "nearness: full to level x 5, nothing one rank (75) above it");
+    Check(Near(Nearness(50, 50), 1.0) && Near(Nearness(125, 50), 0.0) && Near(Nearness(87, 50), 1.0 - 37.0 / 75.0) &&
+              Near(Nearness(60, 20), 1.0 - 40.0 / 75.0) && Near(Nearness(60, 80), 1.0),
+          "nearness: full to the reference, nothing one rank (75) above it, wherever the reference stands (WPC.21)");
     Check(Near(UseWeight(10, 10), 1.0) && UseWeight(10 + ProfessionRules::SoonLevels(10) + 1, 10) == 0.0 &&
               UseWeight(12, 10) < 1.0 && UseWeight(12, 10) > 0.0,
           "a use counts less the further its level lies within the look-ahead");
@@ -2717,7 +2718,8 @@ void Assumptions(std::ostream& file, Recipes::ServerRates const& server)
             "cap, and the chance is taken at each skill the climb passes through).\n"
          << "- A recipe item's skill is not in the dump: it is taken as its yellow less " << ITEM_RECIPE_YELLOW_GAP
          << " [E]; a trainer recipe is learnable at the trainer's skill.\n"
-         << "- Nearness: full to level x " << EXPECTED_SKILL_PER_LEVEL << ", nothing " << NEARNESS_SPAN
+         << "- Nearness: full to the profession's reference (level x " << UNFILLED_REFERENCE_PER_LEVEL
+         << " until WPC29 fills it), nothing " << NEARNESS_SPAN
          << " points above [E]; a use counts less the further its level lies in the look-ahead (SoonLevels).\n"
          << "- Income counts " << INCOME_CASTS << " casts of a product sold, access " << ACCESS_GATHERS
          << " nodes or skins of a newly usable kind [E]; at most " << MAX_STRETCHES << " stretches per profession.\n"

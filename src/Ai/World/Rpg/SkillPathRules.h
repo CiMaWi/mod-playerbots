@@ -56,8 +56,9 @@ constexpr std::array<float, 11> FISH_CATCHES_PER_POINT = {1.0f, 2.0f,  3.0f,  4.
 constexpr float FISH_PERCENT = 100.0f;
 constexpr int PERCENT_TO_PER_MILLE = 10;
 
-constexpr std::uint32_t EXPECTED_SKILL_PER_LEVEL = 5;  // what a bot of a level usually has (WR.5)
-constexpr std::uint32_t NEARNESS_SPAN = 75;            // [E] a milestone counts nothing one rank above level x 5
+// WPC28: until the worker fills a skill's reference (SessionRules.h, WPC29), a bot of a level counts as level x 5
+constexpr std::uint32_t UNFILLED_REFERENCE_PER_LEVEL = 5;
+constexpr std::uint32_t NEARNESS_SPAN = 75;  // [E] a milestone counts nothing one rank above the reference
 // [E] WPC31 (WPC.26: a starting value, read from the nights): the held units of an item the other held professions'
 // next stretches keep together, in stacks
 constexpr std::uint32_t OTHER_KEPT_STACKS = 2;
@@ -231,13 +232,13 @@ inline int FishChancePerMille(std::uint32_t skill)
 // The skinning skill a creature of a level asks for (the material rules' since WR20a: a skin's drop source asks it)
 using Materials::SkinRequirement;
 
-// A milestone's weight: full up to what a bot of this level usually has (level x 5), nothing one rank above it
-inline double Nearness(std::uint32_t target, std::uint32_t level)
+// A milestone's weight (WPC.21): full up to the profession's reference (SessionRules.h: what the bot's own situation
+// asks), nothing one rank above it
+inline double Nearness(std::uint32_t target, std::uint32_t reference)
 {
-    double const expected = static_cast<double>(level) * EXPECTED_SKILL_PER_LEVEL;
-    if (target <= expected)
+    if (target <= reference)
         return 1.0;
-    double const over = target - expected;
+    double const over = static_cast<double>(target) - reference;
     return over >= NEARNESS_SPAN ? 0.0 : 1.0 - over / NEARNESS_SPAN;
 }
 
@@ -257,6 +258,7 @@ struct SkillLevel
     std::uint16_t skill{0};
     std::uint32_t value{0};
     std::uint32_t max{0};
+    std::uint32_t reference{0};  // WPC.21: what the bot's situation asks (SessionRules.h); 0: not filled yet
 };
 
 // Creatures of a level in a zone that a skinner meets
@@ -732,6 +734,15 @@ public:
     }
 
     // What the stretch from one skill to another brings, weighted by the nearness of its end
+    // The skill's reference: the filled one, level x 5 while unfilled (WPC29 fills it and removes the stand-in)
+    [[nodiscard]] std::uint32_t ReferenceOf(std::uint16_t skill) const
+    {
+        for (SkillLevel const& level : _skills)
+            if (level.skill == skill && level.reference)
+                return level.reference;
+        return _bot.level * UNFILLED_REFERENCE_PER_LEVEL;
+    }
+
     [[nodiscard]] Brings BringsOf(std::uint16_t skill, std::uint32_t from, std::uint32_t to) const
     {
         Brings brings;
@@ -772,7 +783,7 @@ public:
         for (auto const* counted : {&kinds, &levels})
             for (auto const& [id, copper] : *counted)
                 brings.access += copper * _rates.factor * ACCESS_GATHERS;
-        double const nearWeight = Nearness(to, _bot.level);
+        double const nearWeight = Nearness(to, ReferenceOf(skill));
         brings.useSoon *= nearWeight;
         brings.recipesHeld *= nearWeight;
         brings.access *= nearWeight;
@@ -836,7 +847,7 @@ public:
                 Stretch stretch = Climb(level.skill, level.value, to);
                 stretch.milestone = kind;
                 stretch.milestoneId = id;
-                stretch.nearness = Nearness(to, _bot.level);
+                stretch.nearness = Nearness(to, ReferenceOf(level.skill));
                 stretch.brings = BringsOf(level.skill, level.value, to);
                 // a blocked climb's cost stops where it stops: it has no net worth
                 if (stretch.reason == Reason::Open)
