@@ -395,6 +395,109 @@ void NeedsText()
     }
 }
 
+// Dungeons WD26 (WD.32, WD.3): a questing group's request seeks exactly the roles its members leave open, PARTY_SIZE
+// less the members, each in the band; a lone asker's is the party of one; a group whose roles leave no seat asks none
+void PartyNeeds()
+{
+    using AssemblyRules::Role;
+    using AssemblyRules::RoleBit;
+    std::uint8_t const tank = RoleBit(Role::Tank);
+    std::uint8_t const healer = RoleBit(Role::Healer);
+    std::uint8_t const damage = RoleBit(Role::Damage);
+    auto const words = [](std::optional<AssemblyRules::Request> const& request)
+    {
+        if (!request)
+            return std::string("none");
+        return AssemblyRules::FormatNeeds(*request);
+    };
+    struct Case
+    {
+        std::vector<std::uint8_t> members;
+        char const* needs;
+        char const* name;
+    };
+    std::vector<Case> const cases = {
+        {{tank, damage, damage}, "12345 h15-21,d15-21", "a tank and two damage dealers: a healer and a damage dealer"},
+        {{damage, healer}, "12345 t15-21,d15-21,d15-21", "a damage dealer and a healer: a tank and two damage dealers"},
+        {{tank, tank, healer}, "12345 d15-21,d15-21", "a second tank deals damage: two damage dealers"},
+        {{healer, healer, healer, damage}, "12345 t15-21", "surplus healers deal damage: the tank"},
+        {{static_cast<std::uint8_t>(tank | healer), healer},
+         "12345 d15-21,d15-21,d15-21",
+         "a tank and healer spec tanks"},
+        {{damage, damage, damage, damage}, "none", "four damage dealers leave no seat"},
+        {{tank, healer, damage, damage, damage}, "none", "a full party asks for nothing"},
+        {{}, "12345 t15-21,h15-21,d15-21,d15-21,d15-21", "no member: the whole party"},
+    };
+    for (Case const& entry : cases)
+    {
+        std::string const needs = words(PartyRequestOf(entry.members, 15, 21));
+        Check(needs == entry.needs, std::string(entry.name) + ": " + needs);
+    }
+
+    // The lone asker's request is the party of one
+    Dungeon const dungeon = BaseDungeon();
+    for (std::uint8_t const roles : {tank, healer, damage, std::uint8_t{0}})
+    {
+        std::array<std::uint8_t, 1> const one = {roles};
+        AssemblyRules::Request const lone = RequestOf(roles, dungeon);
+        Check(words(PartyRequestOf(one, dungeon.minLevel, dungeon.maxLevel)) == AssemblyRules::FormatNeeds(lone),
+              "a lone asker's request is its party of one");
+    }
+
+    // Every party of one to five members: no request, or exactly PARTY_SIZE less the members in the band
+    std::uint32_t parties = 0;
+    std::uint32_t wrong = 0;
+    std::array<std::uint8_t, 4> const kinds = {tank, healer, damage, static_cast<std::uint8_t>(tank | healer)};
+    for (std::size_t count = 1; count <= PARTY_SIZE; ++count)
+    {
+        std::size_t combos = 1;
+        for (std::size_t i = 0; i < count; ++i)
+            combos *= kinds.size();
+        for (std::size_t code = 0; code < combos; ++code)
+        {
+            std::vector<std::uint8_t> members;
+            for (std::size_t i = 0, rest = code; i < count; ++i, rest /= kinds.size())
+                members.push_back(kinds[rest % kinds.size()]);
+            std::optional<AssemblyRules::Request> const request = PartyRequestOf(members, 15, 21);
+            ++parties;
+            if (!request)
+                continue;
+            std::array<std::uint32_t, 4> filled = {};
+            for (std::uint8_t const roles : members)
+                ++filled[static_cast<std::size_t>(AskerRole(roles))];
+            bool ok = request->slots.size() == PARTY_SIZE - count;
+            for (AssemblyRules::Slot const& slot : request->slots)
+            {
+                ok = ok && slot.minLevel == 15 && slot.maxLevel == 21 && !slot.member;
+                ++filled[static_cast<std::size_t>(slot.role)];
+            }
+            // A slot is never a role a member fills already beyond its seats: a tank and a healer at most once each
+            std::uint32_t const tanks = filled[static_cast<std::size_t>(Role::Tank)];
+            std::uint32_t const healers = filled[static_cast<std::size_t>(Role::Healer)];
+            bool const seated = std::none_of(request->slots.begin(), request->slots.end(),
+                                             [&](AssemblyRules::Slot const& slot)
+                                             {
+                                                 return (slot.role == Role::Tank && tanks > PARTY_TANKS) ||
+                                                        (slot.role == Role::Healer && healers > PARTY_HEALERS);
+                                             });
+            if (!ok || !seated)
+                ++wrong;
+        }
+    }
+    Check(parties > 0 && wrong == 0,
+          "every party's slots are PARTY_SIZE less its members, in the band, no second tank or healer sought (" +
+              std::to_string(wrong) + " of " + std::to_string(parties) + " wrong)");
+
+    // The band: every member inside, as the job and assembly check it
+    Dungeon band = BaseDungeon();
+    Check(InBand(band, band.minLevel) && InBand(band, band.maxLevel) &&
+              !InBand(band, static_cast<std::uint8_t>(band.minLevel - 1)) &&
+              !InBand(band, static_cast<std::uint8_t>(band.maxLevel + 1)),
+          "the band holds its ends and nothing outside");
+    band.minLevel = 0;
+    Check(!InBand(band, 18), "no band: nobody is in it");
+}
+
 // ---- The search ----
 
 std::string Hex(std::uint64_t value)
@@ -672,6 +775,7 @@ int main(int argc, char** argv)
     Joiners();
     Memory();
     NeedsText();
+    PartyNeeds();
     SetOutCases();
     Search(seed);
 

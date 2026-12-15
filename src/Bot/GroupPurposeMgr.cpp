@@ -40,6 +40,7 @@
 #include "Playerbots.h"
 #include "PlayerbotsDatabase.h"
 #include "QuestGroupBoard.h"
+#include "QuestGroupRules.h"
 #include "RandomPlayerbotMgr.h"
 #include "SharedDefines.h"
 #include "ThreadCheck.h"
@@ -94,6 +95,18 @@ void LootFreeForAll(Group* group)
     group->SetLootMethod(FREE_FOR_ALL);
     group->SendUpdate();
 }
+
+// Dungeons WD26: a questing group's dungeon loots as a party assembly made does (the core's group loot at a group's
+// creation), so its run rolls for its drops as any party's; back to questing it loots free for all again (QuestOn)
+void LootAsParty(Group* group)
+{
+    group->SetLootMethod(GROUP_LOOT);
+    group->SendUpdate();
+}
+
+// Dungeons WD26: the `GroupLeave` cause of a recruit that leaves a questing group back from a dungeon above the
+// questing rule's four members
+constexpr char const* QUESTING_FULL_WORD = "full";
 
 // The first word and the rest of a console line
 std::pair<std::string, std::string_view> SplitName(char const* args)
@@ -189,6 +202,7 @@ void GroupPurposeMgr::Load()
             purpose.deadline = fields[9].Get<uint32>();
             purpose.needs = fields[10].Get<std::string>();
             purpose.step = fields[11].Get<uint8>();
+            purpose.origin = static_cast<Kind>(fields[12].Get<uint8>());
             Book::Result const admitted = _book.Admit(purpose);
             if (admitted == Book::Result::Ok)
                 continue;
@@ -378,6 +392,9 @@ bool GroupPurposeMgr::Reopen(uint32 asker, SetOrder const& order)
         return false;
 
     Purpose const purpose = *_book.ByAsker(asker);
+    if (purpose.kind == Kind::Dungeon)
+        if (Group* group = sGroupMgr->GetGroupByGUID(purpose.group))
+            LootAsParty(group);
     Save(purpose);
     Publish();
     Emit(purpose, StateWord(State::Assembling).data(), SecondsLeft(purpose, now));
@@ -622,6 +639,7 @@ void GroupPurposeMgr::Save(Purpose const& purpose) const
     stmt->SetData(9, purpose.deadline);
     stmt->SetData(10, purpose.needs);
     stmt->SetData(11, purpose.step);
+    stmt->SetData(12, static_cast<uint8>(purpose.origin));
     PlayerbotsDatabase.Execute(stmt);
 }
 
@@ -691,9 +709,9 @@ bool GroupPurposeMgr::EndPurpose(uint32 asker, EndReason reason, uint8 step, boo
     // Before the release, which removes the members: a purpose finished together counts for every bot pair (WS11a)
     if (reason == EndReason::Done && ended->group)
         FriendMgr::Instance().AddGoal(ended->group);
-    // A questing group's board entry goes with its purpose (WS13a), also one an elite request held (WS3b): a job out
-    // publishes to none
-    if (QuestingParty(ended->kind) && ended->group)
+    // A questing group's board entry goes with its purpose (WS13a), also one an elite request or a dungeon held (WS3b,
+    // WD26): a job out publishes to none
+    if (QuestingParty(ReturnsAs(*ended)) && ended->group)
         QuestGroupBoard::Instance().Forget(ended->group, static_cast<uint32>(EndCode(reason, ended->step)));
     if (release)
         Release(ended->group);
@@ -1078,22 +1096,79 @@ bool GroupPurposeMgr::QuestOn(uint32 asker, EndReason reason, uint8 step)
 {
     Purpose const* held = _book.ByAsker(asker);
     Group* group = held && held->group && reason != EndReason::None ? sGroupMgr->GetGroupByGUID(held->group) : nullptr;
-    if (!group || group->GetMembersCount() < 2 || !_book.Return(asker))
+    if (!group || group->GetMembersCount() < 2)
+        return false;
+    // Dungeons WD26: a dungeon's party goes back to questing only once no bot member stands in a dungeon (a run's end
+    // is held until then); at the deadline or the hold's bound with one inside it ends as any party's, whose release
+    // takes it out
+    Kind const was = held->kind;
+    bool const dungeon = TakesRunEnd(was);
+    if ((dungeon && AnyBotInDungeon(held->group)) || !_book.Return(asker))
         return false;
 
     Purpose const purpose = *_book.ByAsker(asker);
+    if (dungeon)
+    {
+        // What the end of a dungeon purpose drops (EndPurpose), its run's saved row too (WD9c)
+        _heldEnds.erase(asker);
+        _setOutWaits.erase(asker);
+        _entries.erase(asker);
+        _finderJoins.erase(asker);
+        DungeonRunMgr::Instance().NotePurposeEnded(asker);
+    }
     Save(purpose);
     Publish();
     Emit(purpose, StateWord(State::Ready).data(), 0);
     LootFreeForAll(group);
-    LOG_INFO("playerbots", "Group purpose: the elite request of {} ended {}, group {} quests on", NameOf(asker),
-             EndWord(reason), purpose.group);
+    LOG_INFO("playerbots", "Group purpose: the {} request of {} ended {}, group {} quests on", KindWord(was),
+             NameOf(asker), EndWord(reason), purpose.group);
     // The request ends with the reason (a failed one remembered), as at any purpose end
     AssemblyMgr::Instance().OnPurposeEnded(asker, reason, step);
+    // A purpose finished together counts for every bot pair (WS11a), before members leave
+    if (reason == EndReason::Done)
+        FriendMgr::Instance().AddGoal(purpose.group);
+    // The recruits leave by the questing rule's size (WD.32)
+    if (dungeon)
+        TrimToQuesting(purpose.group, asker);
     // An asker that left the group (its leave cancelled the request) passes the purpose on, as a questing one does
     if (!group->IsMember(PlayerGuid(asker)))
         Reseat(purpose.group, asker);
     return true;
+}
+
+void GroupPurposeMgr::TrimToQuesting(uint32 groupId, uint32 asker)
+{
+    Group* group = sGroupMgr->GetGroupByGUID(groupId);
+    if (!group)
+        return;
+
+    // The group's member order is the order they joined in a server run; after a restart the core's load order
+    std::vector<ObjectGuid> guids;
+    std::vector<bool> removable;
+    for (Group::MemberSlot const& slot : group->GetMemberSlots())
+    {
+        guids.push_back(slot.guid);
+        Player* member = ObjectAccessor::FindConnectedPlayer(slot.guid);
+        bool const bot =
+            member ? IsBot(member)
+                   : sPlayerbotAIConfig.IsInRandomAccountList(sCharacterCache->GetCharacterAccountIdByGuid(slot.guid));
+        removable.push_back(bot && slot.guid.GetCounter() != asker);
+    }
+    for (size_t const i : GroupPurposeRules::QuestingLeavers(removable, Planner::QuestGroupRules::MAX_MEMBERS))
+    {
+        Group* still = sGroupMgr->GetGroupByGUID(groupId);
+        if (!still || !still->IsMember(guids[i]))
+            continue;
+        if (Player* member = ObjectAccessor::FindConnectedPlayer(guids[i]))
+        {
+            GET_PLAYERBOT_AI(member)->LeaveOrDisbandGroup(QUESTING_FULL_WORD);
+            continue;
+        }
+        // A logged-out bot has no session to leave by: the core removes it, as at a release
+        EventLog::EmitAt(guids[i].GetCounter(), WorldLogFormat::Place{}, EventLog::EventType::GroupLeave,
+                         QUESTING_FULL_WORD, groupId);
+        still->RemoveMember(guids[i]);
+    }
 }
 
 void GroupPurposeMgr::Reseat(uint32 groupId, uint32 asker)

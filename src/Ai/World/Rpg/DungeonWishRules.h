@@ -34,7 +34,8 @@
 //   only through strength's remedy. No experience, no copper, no figure that compares with another place (WD.25).
 // - The joiner's worth counts its reasons: its own dungeon quests, gear at least behind (Strength::LevelOf), a first
 //   visit, a friend or guild member as asker (WD.2's helping friends). It only orders offers among themselves.
-// - The request's needs: a tank, a healer and three damage dealers in the dungeon's band, less the asker's own role.
+// - The request's needs: a tank, a healer and three damage dealers in the dungeon's band, less the asker's own role;
+//   a questing group's (dungeons WD26), less every member's.
 namespace DungeonWish
 {
 // Plain defaults, all above 0, until a later step wires them to the config
@@ -54,6 +55,7 @@ constexpr float FINDER_TRAVEL_MINUTES = 0.0f;
 constexpr std::uint8_t PARTY_TANKS = 1;
 constexpr std::uint8_t PARTY_HEALERS = 1;
 constexpr std::uint8_t PARTY_DAMAGE = 3;
+constexpr std::uint8_t PARTY_SIZE = PARTY_TANKS + PARTY_HEALERS + PARTY_DAMAGE;
 
 // The facts of one dungeon for one bot's faction
 struct Dungeon
@@ -87,23 +89,25 @@ struct Bot
     std::span<DungeonQuest const> quests;
 };
 
+// A dungeon quest (flagged DUNGEON_ENDER) with an ender on the dungeon's map
+inline bool EndsOn(Planner::QuestIndex const& index, Planner::QuestRecord const& quest, std::uint32_t mapId)
+{
+    return quest.Has(Planner::QuestFlag::DUNGEON_ENDER) &&
+           std::any_of(quest.enders.begin(), quest.enders.end(), [&index, mapId](std::uint32_t place)
+                       { return place < index.places.size() && index.places[place].mapId == mapId; });
+}
+
 // The dungeon quests the bot holds or can take (the snapshot's slots, then its takeable ones: the core's CanTakeQuest),
-// each once: a quest flagged DUNGEON_ENDER with an ender on the dungeon's map, at its reward's upgrade. No class bonus:
-// the job's is not in the snapshot. The joiner's worth and the asker's option count these alike (dungeons WD5e); not
-// Take::May, which refuses dungeon quests to every lone bot (WD5a Unclear 6)
-inline std::vector<DungeonQuest> QuestsOn(Planner::QuestIndex const& index, Planner::Snapshot const& bot,
-                                          std::uint32_t mapId)
+// each once, at its reward's upgrade, that `keep` takes. No class bonus: the job's is not in the snapshot
+template <typename Keep>
+inline std::vector<DungeonQuest> QuestsOf(Planner::QuestIndex const& index, Planner::Snapshot const& bot,
+                                          Keep const& keep)
 {
     std::vector<DungeonQuest> quests;
-    auto const endsOn = [&index, mapId](Planner::QuestRecord const& quest)
-    {
-        return std::any_of(quest.enders.begin(), quest.enders.end(), [&index, mapId](std::uint32_t place)
-                           { return place < index.places.size() && index.places[place].mapId == mapId; });
-    };
     auto const consider = [&](std::uint32_t id)
     {
         Planner::QuestRecord const* const record = index.Find(id);
-        if (!record || !record->Has(Planner::QuestFlag::DUNGEON_ENDER) || !endsOn(*record))
+        if (!record || !keep(*record))
             return;
         if (std::any_of(quests.begin(), quests.end(),
                         [record](DungeonQuest const& held) { return held.quest == record; }))
@@ -114,6 +118,47 @@ inline std::vector<DungeonQuest> QuestsOn(Planner::QuestIndex const& index, Plan
         consider(slot.quest);
     for (std::uint32_t const id : bot.takeable)
         consider(id);
+    return quests;
+}
+
+// The bot's quests of one dungeon (EndsOn). The joiner's worth and the asker's option count these alike (dungeons
+// WD5e); not Take::May, which refuses dungeon quests to every lone bot (WD5a Unclear 6)
+inline std::vector<DungeonQuest> QuestsOn(Planner::QuestIndex const& index, Planner::Snapshot const& bot,
+                                          std::uint32_t mapId)
+{
+    return QuestsOf(index, bot,
+                    [&index, mapId](Planner::QuestRecord const& quest) { return EndsOn(index, quest, mapId); });
+}
+
+// Dungeons WD26 (WD.32): a questing group's dungeon quests, of every dungeon: what its members hold or can take, each
+// quest once at the first holder's upgrade. Ids, not records: the group's plan carries them to its asker's job, which
+// reads its own index
+struct PartyQuest
+{
+    std::uint32_t quest = 0;
+    std::uint32_t upgradeTenths = 0;
+};
+
+inline void AddPartyQuests(Planner::QuestIndex const& index, Planner::Snapshot const& member,
+                           std::vector<PartyQuest>& quests)
+{
+    auto const anyDungeon = [](Planner::QuestRecord const& quest)
+    { return quest.Has(Planner::QuestFlag::DUNGEON_ENDER); };
+    for (DungeonQuest const& held : QuestsOf(index, member, anyDungeon))
+        if (std::none_of(quests.begin(), quests.end(),
+                         [&held](PartyQuest const& listed) { return listed.quest == held.quest->id; }))
+            quests.push_back({held.quest->id, held.upgradeTenths});
+}
+
+// The group's quests of one dungeon (EndsOn), as QuestsOn gives a bot's
+inline std::vector<DungeonQuest> QuestsOn(Planner::QuestIndex const& index, std::span<PartyQuest const> party,
+                                          std::uint32_t mapId)
+{
+    std::vector<DungeonQuest> quests;
+    for (PartyQuest const& listed : party)
+        if (Planner::QuestRecord const* const record = index.Find(listed.quest);
+            record && EndsOn(index, *record, mapId))
+            quests.push_back({record, listed.upgradeTenths, 0.0f});
     return quests;
 }
 
@@ -149,10 +194,16 @@ inline std::optional<float> Minutes(Dungeon const& dungeon, Tuning const& tuning
     return minutes;
 }
 
+// The level lies in the dungeon's designed band
+inline bool InBand(Dungeon const& dungeon, std::uint8_t level)
+{
+    return dungeon.minLevel && dungeon.minLevel <= dungeon.maxLevel && level >= dungeon.minLevel &&
+           level <= dungeon.maxLevel;
+}
+
 inline Refusal Check(Dungeon const& dungeon, std::uint8_t level, bool lockedOut, Tuning const& tuning)
 {
-    if (!dungeon.minLevel || dungeon.minLevel > dungeon.maxLevel || level < dungeon.minLevel ||
-        level > dungeon.maxLevel)
+    if (!InBand(dungeon, level))
         return Refusal::Band;
     if (!dungeon.tierOpen)
         return Refusal::Tier;
@@ -257,30 +308,46 @@ inline AssemblyRules::Role AskerRole(std::uint8_t roles)
     return Role::Damage;
 }
 
-// The request's open slots: the party in the dungeon's band, less the asker's role; every step from friends to city
-inline AssemblyRules::Request RequestOf(std::uint8_t askerRoles, Dungeon const& dungeon)
+// Dungeons WD26 (WD.3): the open slots of a party whose members are there, in the band, every step from friends to
+// city. Each member sits in its role's seat (AskerRole of its roles); one whose seat is taken (a second tank or healer)
+// deals damage. The free seats are the slots, tank, healer, damage: PARTY_SIZE less the members. None when a member
+// finds no seat (more than PARTY_SIZE members, or too many for the damage seats) or no slot is left
+inline std::optional<AssemblyRules::Request> PartyRequestOf(std::span<std::uint8_t const> memberRoles,
+                                                            std::uint8_t minLevel, std::uint8_t maxLevel)
 {
     using AssemblyRules::Role;
+    std::array<std::uint8_t, 3> seats = {PARTY_TANKS, PARTY_HEALERS, PARTY_DAMAGE};
+    auto const seatOf = [](Role role) -> std::size_t { return role == Role::Tank ? 0 : role == Role::Healer ? 1 : 2; };
+    for (std::uint8_t const roles : memberRoles)
+    {
+        std::uint8_t& own = seats[seatOf(AskerRole(roles))];
+        std::uint8_t& seat = own ? own : seats[seatOf(Role::Damage)];
+        if (!seat)
+            return std::nullopt;
+        --seat;
+    }
+
     AssemblyRules::Request request;
     request.steps = AssemblyRules::STEP_MASK;
-    Role const own = AskerRole(askerRoles);
-    auto const add = [&](Role role, std::uint8_t count)
-    {
-        if (role == own)
-            --count;
-        for (std::uint8_t i = 0; i < count; ++i)
+    for (Role const role : {Role::Tank, Role::Healer, Role::Damage})
+        for (std::uint8_t i = 0; i < seats[seatOf(role)]; ++i)
         {
             AssemblyRules::Slot slot;
             slot.role = role;
-            slot.minLevel = dungeon.minLevel;
-            slot.maxLevel = dungeon.maxLevel;
+            slot.minLevel = minLevel;
+            slot.maxLevel = maxLevel;
             request.slots.push_back(slot);
         }
-    };
-    add(Role::Tank, PARTY_TANKS);
-    add(Role::Healer, PARTY_HEALERS);
-    add(Role::Damage, PARTY_DAMAGE);
+    if (request.slots.empty())
+        return std::nullopt;
     return request;
+}
+
+// The request's open slots: the party in the dungeon's band, less the asker's role; every step from friends to city
+inline AssemblyRules::Request RequestOf(std::uint8_t askerRoles, Dungeon const& dungeon)
+{
+    std::array<std::uint8_t, 1> const asker = {askerRoles};
+    return *PartyRequestOf(asker, dungeon.minLevel, dungeon.maxLevel);
 }
 
 inline std::string Needs(std::uint8_t askerRoles, Dungeon const& dungeon)
