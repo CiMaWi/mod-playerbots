@@ -472,6 +472,8 @@ inline Goals::RoutePlan RoutePlanOf(NodeRoute::Plan& plan)
         farRoute.minutes = farPlan.minutes;
         farRoute.walkCalls = farPlan.searches;
         farRoute.cutShort = farPlan.failure != TravelRoute::Failure::None;
+        farRoute.handInStops = std::move(farPlan.handInStops);
+        farRoute.handIns = std::move(farPlan.handIns);
     }
     return result;
 }
@@ -512,6 +514,37 @@ inline Goals::RoutePlan Build(TravelGraph const& graph, NodeTargets const& targe
     NodeRoute::Ask ask = AskOf(bot, context, situation, depth, listing, parts, meter);
     ListNeeds(listing, index, bot, situation, bot.groupSize, ask.mapId, ask.x, ask.y, ask.farPlaces, *meter);
     ask.farTakes = listing.farTakes;
+    // Planner-2 PT4 (PT.1): the far move the goal model picks (Goals::BestFarRoute over the moves PriceMoves prices),
+    // whose route takes the hand-ins that pay before its trip (NodeRoute::Detail::FarHandIns). The moves priced here
+    // are the plan's, so no move is priced twice
+    std::vector<Goals::FarMove> pricedMoves;
+    bool movesPriced = false;
+    NodeRoute::FarRater const farRate =
+        [&](std::span<NodeRoute::Plan const> farPlans) -> std::optional<NodeRoute::FarRate>
+    {
+        Goals::RoutePlan moves;
+        moves.farRoutes.resize(farPlans.size());
+        for (std::size_t i = 0; i < farPlans.size(); ++i)
+        {
+            Goals::RoutePlan& route = moves.farRoutes[i];
+            if (!farPlans[i].stops.empty())
+                route.orders.push_back(farPlans[i].stops.front().order);
+            route.worth = farPlans[i].worth;
+            route.minutes = farPlans[i].minutes;
+        }
+        PriceMoves(moves.farRoutes, graph, targets, index, FactsOf(bot, situation, listing), listing.pricing,
+                   listing.needs, depth, bot.zone);
+        pricedMoves.clear();
+        for (Goals::RoutePlan const& route : moves.farRoutes)
+            pricedMoves.push_back(route.move);
+        movesPriced = true;
+        Goals::RoutePlan const* const best = Goals::BestFarRoute(moves, bot.race, bot.level);
+        if (!best)
+            return std::nullopt;
+        return NodeRoute::FarRate{static_cast<std::size_t>(best - moves.farRoutes.data()), best->move.perMinute};
+    };
+    if (ask.farPlaces && depth.zones)
+        ask.farRate = &farRate;
     std::uint64_t needsMicros = 0;
     if (begun)
         needsMicros = static_cast<std::uint64_t>(std::max<long long>(
@@ -526,8 +559,12 @@ inline Goals::RoutePlan Build(TravelGraph const& graph, NodeTargets const& targe
     std::optional<Meter::Clock::time_point> pricingMoves;
     if (timer && ask.farPlaces)
         pricingMoves = Meter::Clock::now();
-    PriceMoves(result.farRoutes, graph, targets, index, FactsOf(bot, situation, listing), listing.pricing,
-               listing.needs, depth, bot.zone);
+    if (movesPriced && pricedMoves.size() == result.farRoutes.size())
+        for (std::size_t i = 0; i < pricedMoves.size(); ++i)
+            result.farRoutes[i].move = pricedMoves[i];
+    else
+        PriceMoves(result.farRoutes, graph, targets, index, FactsOf(bot, situation, listing), listing.pricing,
+                   listing.needs, depth, bot.zone);
     if (pricingMoves)
         meter->farNanos += static_cast<std::uint64_t>(std::max<long long>(
             std::chrono::duration_cast<std::chrono::nanoseconds>(Meter::Clock::now() - *pricingMoves).count(), 0));

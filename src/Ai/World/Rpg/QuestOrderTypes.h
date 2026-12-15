@@ -185,6 +185,21 @@ struct QuestOrder
     bool party{false};
 };
 
+// Planner-2 PT4 (PT.1): a ready quest's hand-in as a far move prices it before its trip (NodeRoute::Detail::
+// FarHandIns): taken, a stop before the trip, or left in the log because it costs more than it pays. Its worth, the
+// minutes its stop adds to the move (the walk there and on to the far place less the walk straight there, plus the
+// visit) and the ender's node; `unpriced`: the bound on the searches left its ender unsearched, so the minutes are
+// only the least the stop could add
+struct FarHandIn
+{
+    std::uint32_t quest{0};
+    std::uint32_t node{0};
+    float worth{0.0f};
+    float minutes{0.0f};
+    bool taken{false};
+    bool unpriced{false};
+};
+
 // Groups-guilds WS16d-3: another member present at a party stop, where it stands (QuestFieldExec::KeepByMates)
 struct PartyMate
 {

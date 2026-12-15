@@ -483,6 +483,12 @@ struct RouteGoal
     // Questing-3 QT3b: a far goal's order (NextFar), taken from the plan at its first start; set: the goal is far
     std::optional<QuestOrder> farOrder;
     std::uint8_t farTrips{0};  // the trips to it given
+    // Planner-2 PT4 (PT.1): the far route's hand-ins that pay, stops before its trip (NextFar), copied with farOrder;
+    // `farStop`: the next to give; `stopGiven`: how often the running stop was given (again only after the bot was
+    // taken from it, at most FAR_TRIPS times)
+    std::vector<QuestOrder> farStops;
+    std::size_t farStop{0};
+    std::uint8_t stopGiven{0};
     // Questing-3 QT5a: the far goal arrived and is the near route's (ArrivedAsNear); the order given at arrival is its
     // running order and the plan the arrival asked for is not taken yet, so the held route, the zone left's, gives
     // nothing (NextOrder). The next plan taken clears it (RefreshRoute)
@@ -503,7 +509,8 @@ enum class RouteStep : std::uint8_t
 {
     Done,   // no order left: the goal ends
     Order,  // DO_QUEST with this order
-    Trip    // questing-3 QT3b: a far order's trip to its place (TripTo)
+    Trip,   // questing-3 QT3b: a far order's trip to its place (TripTo)
+    Stop    // planner-2 PT4: a far goal's hand-in before its trip (DO_QUEST with this order; not the arrival)
 };
 
 struct RouteNext
@@ -1764,14 +1771,14 @@ inline void ArrivedAsNear(BotGoals& goals, std::uint32_t node)
     goals.run.key = GoalKey(goals.slot.Query(), Executor::Route);
 }
 
-// The plan's far route whose far stop is at this node: its first order. None: no such route
-inline QuestOrder const* FarOrderOf(Goals::GoalPlan const* plan, std::uint32_t node)
+// The plan's far route whose far stop (its first order) is at this node. None: no such route
+inline Goals::RoutePlan const* FarRouteOf(Goals::GoalPlan const* plan, std::uint32_t node)
 {
     if (!plan || !node)
         return nullptr;
     for (Goals::RoutePlan const& route : plan->route.farRoutes)
         if (!route.orders.empty() && route.orders.front().node == node)
-            return &route.orders.front();
+            return &route;
     return nullptr;
 }
 
@@ -1783,7 +1790,13 @@ inline QuestOrder const* FarOrderOf(Goals::GoalPlan const* plan, std::uint32_t n
 // reached (the memory read above), so no route offers it for the block time and the goal cannot loop. There: the
 // order, the running order of the goal (EndRouteOrder); never one of another map. The goal is then the near route's
 // (questing-3 QT5a, ArrivedAsNear): its next orders come from the plan the arrival asked for (the far route's later
-// stops are not kept), and StartRoute no longer calls this
+// stops are not kept), and StartRoute no longer calls this.
+// Planner-2 PT4 (PT.1): before the trip, the far route's hand-ins that pay (its handInStops, copied at the first
+// start), each a stop: the running order while farOrder stays set, so its executor's end (EndRouteOrder,
+// FailRouteOrder) clears it and the far goal goes on. A stop that ended, failed, could not start (the caller resets
+// `running`) or is remembered is passed over and never blocks the trip; one the bot was taken from (its executor did
+// not end it: an interlude) is given again, at most FAR_TRIPS times in all. A later plan does not change the stops
+// (RefreshRoute); the trip's count is the trip's alone
 inline RouteNext NextFar(BotGoals& goals, std::uint32_t node, NodeMemory const& memory,
                          std::function<bool(QuestOrder const&)> const& arrived, std::uint64_t log, std::uint32_t nowMs,
                          std::uint32_t blockMs)
@@ -1791,11 +1804,12 @@ inline RouteNext NextFar(BotGoals& goals, std::uint32_t node, NodeMemory const& 
     RouteGoal& goal = goals.route;
     if (!goal.farOrder)
     {
-        QuestOrder const* const order = FarOrderOf(goals.plan.get(), node);
-        if (!order || Remembered(memory, *order))
+        Goals::RoutePlan const* const route = FarRouteOf(goals.plan.get(), node);
+        if (!route || Remembered(memory, route->orders.front()))
             return {};
         goal = {};
-        goal.farOrder = *order;
+        goal.farOrder = route->orders.front();
+        goal.farStops = route->handInStops;
     }
     QuestOrder const& order = *goal.farOrder;
     if (arrived(order))
@@ -1803,10 +1817,27 @@ inline RouteNext NextFar(BotGoals& goals, std::uint32_t node, NodeMemory const& 
         goal.running = order;
         goal.farOrder.reset();
         goal.farTrips = 0;
+        goal.farStops.clear();
         goal.replaced = false;
         goal.awaits = true;
         ArrivedAsNear(goals, node);
         return {RouteStep::Order, &*goal.running};
+    }
+    if (goal.running && goal.stopGiven < FAR_TRIPS)
+    {
+        ++goal.stopGiven;
+        return {RouteStep::Stop, &*goal.running};
+    }
+    goal.running.reset();
+    while (goal.farStop < goal.farStops.size())
+    {
+        QuestOrder const& stop = goal.farStops[goal.farStop++];
+        if (Remembered(memory, stop))
+            continue;
+        goal.running = stop;
+        goal.stopGiven = 1;
+        goal.replaced = false;
+        return {RouteStep::Stop, &*goal.running};
     }
     if (goal.farTrips > 0 && (!goals.run.outside || goal.farTrips >= FAR_TRIPS))
     {

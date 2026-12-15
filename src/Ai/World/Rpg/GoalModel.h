@@ -1025,6 +1025,10 @@ struct RoutePlan
     // Only a test's depth asks for them (GoalRoute::Depth::farPlaces)
     std::vector<RoutePlan> farRoutes;
     FarMove move;  // a far route's (QT3a); the near route's stays empty
+    // Planner-2 PT4 (PT.1): on the far route the move's rate picks only (NodeRoute::Plan): the hand-in stops before
+    // its trip in walk order, and the ready quests priced for them, those taken first, then those left
+    std::vector<QuestOrder> handInStops;
+    std::vector<FarHandIn> handIns;
     // Groups and guilds WS3a: the elite and group quests the route's party lacks the strength for (EliteOffer)
     std::vector<EliteOffer> eliteOffers;
 };

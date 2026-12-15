@@ -2593,6 +2593,101 @@ void FarRoute()
     }
 }
 
+// Planner-2 PT4 (PT.1): a far goal's hand-in stops before its trip (NextFar): each a stop, the running order while the
+// far order stays, in order, then the trip, then the arrival's order; the far goal (its slot, its order, its stops)
+// survives a stop's end, a failed stop, a newer plan, a remembered stop and a stop whose start was refused; a stop the
+// bot was taken from is given again at most FAR_TRIPS times, so the stops end; the trip's count is the trip's alone
+void FarStops()
+{
+    constexpr std::uint32_t BLOCK_MS = 10 * 60 * 1000;
+    constexpr std::uint64_t LOG0 = 11;
+    constexpr std::uint32_t NOW = 5000;
+    using Word = QuestOrderWord;
+    NodeMemory const none;
+    QuestOrder const a = OrderAt(0, 0, Word::Field, {{1, 0, 3}});
+    QuestOrder const s1 = OrderAt(2, 0, Word::HandIn, {{4, ORDER_HAND_IN, 1}});
+    QuestOrder const s2 = OrderAt(6, 1, Word::HandIn, {{5, ORDER_HAND_IN, 1}});
+    QuestOrder const f = OrderAt(3, 3, Word::Field, {{7, 0, 2}}, 1);  // the far stop, another map
+    auto const farPlan = [&](std::vector<QuestOrder> stops)
+    {
+        auto plan = std::make_shared<Goals::GoalPlan>();
+        plan->route.orders = {a};
+        plan->route.farRoutes.resize(1);
+        plan->route.farRoutes[0].orders = {f};
+        plan->route.farRoutes[0].handInStops = std::move(stops);
+        return std::shared_ptr<Goals::GoalPlan const>(std::move(plan));
+    };
+    bool there = false;
+    auto const arrived = [&there](QuestOrder const&) { return there; };
+    auto const step = [&](BotGoals& goals, NodeMemory const& memory)
+    { return NextFar(goals, f.node, memory, arrived, LOG0, NOW, BLOCK_MS); };
+    auto const is = [](RouteNext const& next, RouteStep kind, QuestOrder const& order)
+    { return next.step == kind && next.order && SameOrder(*next.order, order); };
+    Active farGoal = GoalOf(Goals::GoalKind::Quest, f.node, Source::Planner);
+    farGoal.targetType = Goals::TargetType::Route;
+    farGoal.reason = Goals::ROUTE_FAR_REASON;
+    auto const start = [&](std::vector<QuestOrder> stops)
+    {
+        BotGoals goals;
+        TakePlan(goals, farPlan(std::move(stops)), 1000);
+        goals.slot.Set(farGoal);
+        goals.run.key = GoalKey(farGoal, Executor::Route);
+        goals.run.running = true;
+        there = false;
+        return goals;
+    };
+    auto const farHeld = [&f](BotGoals const& goals)
+    {
+        return goals.route.farOrder && SameOrder(*goals.route.farOrder, f) && goals.slot.Query().target == f.node &&
+               IsFarRoute(goals.slot.Query());
+    };
+    {
+        BotGoals goals = start({s1, s2});
+        bool const first = is(step(goals, none), RouteStep::Stop, s1) && goals.route.running &&
+                           SameOrder(*goals.route.running, s1) && farHeld(goals) && goals.route.farTrips == 0;
+        bool const ends = EndRouteOrder(goals, s1, QuestOrderEnd::Done, LOG0, NOW, BLOCK_MS) || !goals.route.running;
+        TakePlan(goals, farPlan({}), 2000);  // the plan the stop's end asked for, without stops: the queue stays
+        bool const kept = farHeld(goals) && goals.route.farStops.size() == 2 && goals.route.farStop == 1;
+        bool const second = is(step(goals, none), RouteStep::Stop, s2) && farHeld(goals);
+        FailRouteOrder(goals, s2, StatusEnd::Outcome::Abandoned, "no_walk", LOG0, NOW, BLOCK_MS);
+        bool const trip = is(step(goals, none), RouteStep::Trip, f) && goals.route.farTrips == 1 &&
+                          !goals.route.running && farHeld(goals);
+        there = true;
+        bool const order = is(step(goals, none), RouteStep::Order, f) && goals.route.awaits;
+        Check(first && ends && kept && second && trip && order,
+              "far stops (PT4): the far goal gives its hand-in stops in order as its running order, then the trip "
+              "(counted alone), then the arrival's order; it survives a stop's end, a failed stop and a newer plan "
+              "without stops (mutant: a failed stop blocks the trip)");
+    }
+    {
+        BotGoals goals = start({s1, s2});
+        std::size_t given = 0;
+        RouteNext next = step(goals, none);
+        for (std::size_t round = 0; round < 3 * FAR_TRIPS && is(next, RouteStep::Stop, s1); ++round)
+        {
+            ++given;  // the bot taken from it (an interlude): its executor ended nothing
+            next = step(goals, none);
+        }
+        bool const again = given == FAR_TRIPS && is(next, RouteStep::Stop, s2) && farHeld(goals);
+        goals.route.running.reset();  // s2's start refused (StartFar): passed over
+        bool const refused = is(step(goals, none), RouteStep::Trip, f) && goals.route.farTrips == 1;
+        Check(again && refused,
+              "far stops (PT4): a stop the bot was taken from is given again, at most FAR_TRIPS times, then the next; "
+              "one whose start was refused is passed over for the trip: the stops end (mutant: given again forever)");
+    }
+    {
+        BotGoals goals = start({s1, s2});
+        NodeMemory shut;
+        shut.shut = {s1.node};
+        bool const skipped = is(step(goals, shut), RouteStep::Stop, s2);
+        BotGoals plain = start({});
+        bool const straight = is(step(plain, none), RouteStep::Trip, f) && !plain.route.running;
+        Check(skipped && straight,
+              "far stops (PT4): a remembered stop is passed over; without stops the far goal's trip comes first, as "
+              "before");
+    }
+}
+
 // Questing-4 QU35: with no clock that ranks a goal again, every kind ends by itself (its own end ends the goal, and the
 // idle step's full choice follows), and the stall net watches the kinds without a hard end of their own while the
 // status that carries them out runs. One row a kind, its end driven where its rule is pure here; the trips', the
@@ -2695,6 +2790,7 @@ int main()
     HeldAsk();
     OrderToItsEnd();
     FarRoute();
+    FarStops();
     SeenEmpty();
     DangerMemory();
     DangerEntries();
