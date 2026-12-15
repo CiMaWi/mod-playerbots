@@ -1352,11 +1352,10 @@ void ProfessionNeeds()
     TrainerSpell smithRecipe = Spell(SMITH_RECIPE, 300, 5);
     smithRecipe.reqSkillLine = 164;  // blacksmithing: the row asks skill 75 of its learner (WPC27)
     smithRecipe.reqSkillRank = 75;
-    input.trainers.push_back(
-        {TRAINER_SMITH,
-         TrainerKind::Tradeskill,
-         0,
-         {Spell(SMITH_APPRENTICE, 5 * GOLD, 5), Spell(SMITH_JOURNEYMAN, 500, 10), smithRecipe}});
+    input.trainers.push_back({TRAINER_SMITH,
+                              TrainerKind::Tradeskill,
+                              0,
+                              {Spell(SMITH_APPRENTICE, 5 * GOLD, 5), Spell(SMITH_JOURNEYMAN, 500, 10), smithRecipe}});
     TrainerSpell cookingSold = Spell(COOKING_SOLD, 100, 0);
     cookingSold.teaches[0] = COOKING_APPRENTICE;
     input.trainers.push_back({TRAINER_COOK, TrainerKind::Tradeskill, 0, {cookingSold}});
