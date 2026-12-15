@@ -11,6 +11,8 @@
 #include <optional>
 #include <vector>
 
+#include "ObjectGuid.h"
+
 class Player;
 class PlayerbotAI;
 
@@ -63,6 +65,22 @@ void Share(std::vector<Player*> const& members, std::uint32_t asker, DungeonCata
 void NoteSetOut(std::vector<Player*> const& members, std::uint32_t asker, DungeonCatalog::Entry const& entry);
 // World thread: the purpose ended
 void Forget(std::uint32_t asker);
+
+// Dungeons WD28 (WD.33): an ender inside the dungeon of a quest the bot holds complete
+struct InsideEnder
+{
+    std::uint32_t quest = 0;
+    ObjectGuid ender;
+    bool alive = false;  // a living creature, a spawned object
+    float x = 0.0f;
+    float y = 0.0f;
+    float z = 0.0f;
+};
+
+// Bot thread, inside a dungeon: per quest in the log that is complete, every ender spawn the quest index places on
+// the bot's map and its side may use (EnderUsable), found on the map by its spawn id; none outside a dungeon or before
+// the index is built. The quest log and a lookup per ender place: called once per point of a run, never per tick
+std::vector<InsideEnder> EndersInside(Player* bot);
 }  // namespace DungeonQuests
 
 #endif

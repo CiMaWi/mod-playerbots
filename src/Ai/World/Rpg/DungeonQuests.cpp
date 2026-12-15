@@ -13,10 +13,13 @@
 #include <unordered_map>
 
 #include "AssemblyConfig.h"
+#include "Creature.h"
 #include "DungeonCatalog.h"
 #include "DungeonWishRules.h"
 #include "EventLog.h"
 #include "Formulas.h"
+#include "GameObject.h"
+#include "Map.h"
 #include "ObjectMgr.h"
 #include "PlannerService.h"
 #include "Player.h"
@@ -24,6 +27,7 @@
 #include "PlayerbotAIConfig.h"
 #include "QuestDef.h"
 #include "QuestFailRecord.h"
+#include "QuestIndex.h"
 #include "QuestGroupBoard.h"
 #include "QuestLogRules.h"
 #include "TestConstraints.h"
@@ -259,5 +263,54 @@ void Forget(std::uint32_t asker)
         std::erase_if(_members, [asker](auto const& member) { return member.second.asker == asker; });
     }
     _shared.erase(asker);
+}
+
+std::vector<InsideEnder> EndersInside(Player* bot)
+{
+    std::vector<InsideEnder> enders;
+    Map* const map = bot->GetMap();
+    std::shared_ptr<Planner::QuestIndex const> const index = Planner::QuestsReady() ? Planner::Quests() : nullptr;
+    if (!map || !map->IsDungeon() || !index)
+        return enders;
+    std::uint8_t const team = static_cast<std::uint8_t>(bot->GetTeamId());
+    for (std::uint16_t slot = 0; slot < bot->GetQuestLogSize(); ++slot)
+    {
+        std::uint32_t const quest = bot->GetQuestSlotQuestId(slot);
+        Planner::QuestRecord const* const record = quest ? index->Find(quest) : nullptr;
+        if (!record || bot->GetQuestStatus(quest) != QUEST_STATUS_COMPLETE)
+            continue;
+        for (std::uint32_t const place : record->enders)
+        {
+            if (place >= index->places.size())
+                continue;
+            Planner::QuestPlace const& at = index->places[place];
+            if (at.mapId != map->GetId() || !at.spawn || !Planner::EnderUsable(at, team))
+                continue;
+            WorldObject* found = nullptr;
+            bool alive = false;
+            if (at.isObject)
+            {
+                auto const spawns = map->GetGameObjectBySpawnIdStore().equal_range(at.spawn);
+                for (auto it = spawns.first; it != spawns.second && !alive; ++it)
+                {
+                    found = it->second;
+                    alive = it->second->isSpawned();
+                }
+            }
+            else
+            {
+                auto const spawns = map->GetCreatureBySpawnIdStore().equal_range(at.spawn);
+                for (auto it = spawns.first; it != spawns.second && !alive; ++it)
+                {
+                    found = it->second;
+                    alive = it->second->IsAlive();
+                }
+            }
+            if (found)
+                enders.push_back({quest, found->GetGUID(), alive, found->GetPositionX(), found->GetPositionY(),
+                                  found->GetPositionZ()});
+        }
+    }
+    return enders;
 }
 }  // namespace DungeonQuests
