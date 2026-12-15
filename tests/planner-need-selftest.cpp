@@ -1248,6 +1248,99 @@ void LearnWorths(UpkeepIndex const& index, Recipes::RecipeIndex const& recipes, 
         }
 }
 
+// WPC29d: a crafter's reference (SkillPathBridge::FillReferences) on the dumped index with the products' real levels
+// (tests/fixtures/product-levels.tsv: item_template's RequiredLevel, else ItemLevel, as SkillPathLive's ProductLevel):
+// a tailor, blacksmith, cook or first aider at skill 1 whose products of its level exist lags them. The index's
+// minRank is 1 for nearly every crafting ability: read as the orange, it put every crafter at its reference
+void CraftReferencesLive(Recipes::RecipeIndex const& recipes, std::string const& root)
+{
+    std::cout << "Scenario: a crafter's reference on the dumped index and the products' levels (WPC29d)\n";
+    std::map<std::uint32_t, std::uint32_t> levels;
+    std::ifstream in(root + "/tests/fixtures/product-levels.tsv", std::ios::binary);
+    std::string line;
+    while (std::getline(in, line))
+    {
+        if (line.empty() || line[0] == '#')
+            continue;
+        std::istringstream row(line);
+        std::uint32_t entry = 0;
+        std::uint32_t required = 0;
+        std::uint32_t itemLevel = 0;
+        if (row >> entry >> required >> itemLevel)
+            levels[entry] = required ? required : itemLevel;
+    }
+    Check(levels.size() > 3000, "the product levels fixture reads (" + std::to_string(levels.size()) + " items)");
+    auto const productLevel = [&levels](std::uint32_t item) -> std::uint32_t
+    {
+        auto const found = levels.find(item);
+        return found != levels.end() ? found->second : 0;
+    };
+    SkillPath::PathWorld const world{recipes, {}, {}, {}, {}, SkillPath::Fault::None, {}, {}, {}, {}, productLevel, {}};
+    SkillPath::PathWorld const blind{recipes, {}, {}, {}, {}, SkillPath::Fault::None, {}, {}, {}, {}, {}, {}};
+    auto const stateOf =
+        [](SkillPath::PathWorld const& paths, std::uint16_t skill, std::uint32_t level, std::uint32_t value)
+    {
+        SkillPath::PathBot bot;
+        bot.level = level;
+        bot.skills = {{skill, value, 75}};
+        for (SessionRules::SkillState const& state : SkillPathBridge::FillReferences(bot, paths, 12))
+            if (state.skill == skill)
+                return state;
+        return SessionRules::SkillState{};
+    };
+    auto const verdictOf = [](SessionRules::SkillState const& state)
+    {
+        SessionRules::SessionInput input;
+        input.ordersSinceSession = 9;
+        input.skills = {state};
+        return SessionRules::Decide(input).reason;
+    };
+    using ProfessionRules::Skill;
+    struct Case
+    {
+        Skill skill;
+        std::uint32_t level;
+    };
+    for (Case const& c : {Case{Skill::Tailoring, 20}, Case{Skill::Tailoring, 40}, Case{Skill::Blacksmithing, 20},
+                          Case{Skill::Blacksmithing, 40}, Case{Skill::Cooking, 20}, Case{Skill::Cooking, 40},
+                          Case{Skill::FirstAid, 20}})
+    {
+        auto const skill = static_cast<std::uint16_t>(c.skill);
+        SessionRules::SkillState const state = stateOf(world, skill, c.level, 1);
+        std::string const what = "skill line " + std::to_string(skill) + " at level " + std::to_string(c.level);
+        std::cout << "  " << what << ", skill 1: reference " << state.reference << ", lag "
+                  << SessionRules::Lag(state.reference, state.value) << "\n";
+        Check(state.reference > SessionRules::MIN_LAG && SessionRules::Lags(state),
+              what + ": products of its level make a reference above skill 1, and the crafter lags");
+        // control: the same bot at its reference lags no more
+        SessionRules::SkillState const at = stateOf(world, skill, c.level, state.reference);
+        Check(at.reference == state.reference && !SessionRules::Lags(at) &&
+                  verdictOf(at) == SessionRules::Reason::AtReference,
+              what + ": control: at the reference, no lag, at_reference");
+    }
+    // a first aider at 40 has no bandage of its level (bandages are not leveled items in this band): no reference,
+    // said as no_reference, not at_reference; so is any crafter in a world that knows no product level
+    SessionRules::SkillState const bandages = stateOf(world, static_cast<std::uint16_t>(Skill::FirstAid), 40, 1);
+    Check(!bandages.reference && verdictOf(bandages) == SessionRules::Reason::NoReference &&
+              std::string(SessionRules::ReasonWord(SessionRules::Reason::NoReference)) == "no_reference",
+          "first aid at level 40: no product of its level, no reference, said as no_reference");
+    SessionRules::SkillState const unknown = stateOf(blind, static_cast<std::uint16_t>(Skill::Tailoring), 20, 1);
+    Check(!unknown.reference && verdictOf(unknown) == SessionRules::Reason::NoReference,
+          "a world without product levels: no reference, no_reference (no silent at_reference)");
+    // the fault's evidence: the index's minimum rank of the tailor's products is 1 almost everywhere
+    std::size_t craftRecipes = 0;
+    std::size_t rankOne = 0;
+    for (Recipes::Recipe const& recipe : recipes.Recipes())
+        if (recipe.product && recipe.skill == static_cast<std::uint16_t>(Skill::Tailoring))
+        {
+            ++craftRecipes;
+            rankOne += recipe.minRank <= 1;
+        }
+    Check(craftRecipes && rankOne * 10 > craftRecipes * 9,
+          "the dumped index: the minimum rank is 1 for over 90 % of the tailor's recipes (" + std::to_string(rankOne) +
+              " of " + std::to_string(craftRecipes) + "): the orange comes from the learn");
+}
+
 void PathLive(UpkeepIndex const& index, std::string const& root)
 {
     std::cout << "Scenario: the skill path live (WR11) on the dumped recipe index\n";
@@ -1256,6 +1349,7 @@ void PathLive(UpkeepIndex const& index, std::string const& root)
     Recipes::RecipeIndex recipes;
     std::string error;
     Check(Recipes::RecipeIndex::Parse(text, recipes, error), "the dumped recipe index parses " + error);
+    CraftReferencesLive(recipes, root);
 
     // zones: the bracket stands for the danger until WR13b; Outland and Northrend wait for their levels
     Check(SkillPathBridge::Plays({12, 1, 10, 0, true}, 8) && !SkillPathBridge::Plays({40, 18, 30, 0, true}, 8) &&

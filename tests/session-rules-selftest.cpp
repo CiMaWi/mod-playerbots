@@ -398,6 +398,9 @@ std::vector<BotCase> Cases()
     add("L30 first aider at 92, bandages ask 150",
         Bot(30, 0, false, 5, {Crafter(FIRST_AID, 92, 150, 30, {{25, 150}, {18, 80}}, 4)},
             {Craft(FIRST_AID, 15, 1, 10)}));
+    add("L40 first aider at 1, no bandage of its level (WPC29d: said, not at_reference)",
+        Bot(40, 0, false, 5, {Crafter(FIRST_AID, 1, 75, 40, {{25, 150}, {18, 80}}, 15)},
+            {Craft(FIRST_AID, 15, 1, 10)}));
     add("L30 alchemist 140/150, products ask 150",
         Bot(30, 0, false, 5, {Crafter(ALCHEMY, 140, 150, 30, {{28, 150}, {20, 100}}, 3)}, {Craft(ALCHEMY, 15, 1, 4)}));
     add("L30 smith 150/150 (cap), products ask 175",

@@ -319,7 +319,12 @@ void PassCases()
           "judge: a node among creatures far above is too dangerous");
     Node high = NodeAt(12, MINING, 200, 0.0f, 0.0f, 300, 1.0f, 50);
     Gather::Verdict const above = Gather::JudgeNode({high, 4.0f}, BotWith(1, 1, 1));
-    Check(!above.take && above.cause == PassCause::None, "judge: a node above the skill is no pass");
+    Check(!above.take && above.cause == PassCause::AboveSkill && !PassedByRule(above.cause),
+          "judge: a node above the skill is no pass, counted above the skill");
+    Gatherer herbalist = BotWith(1, 1, 1);
+    herbalist.skills = {{HERBALISM, 1, 300}};
+    Check(Gather::JudgeNode({high, 4.0f}, herbalist).cause == PassCause::None,
+          "judge: control: a node of a skill the bot lacks has no cause");
     Check(Gather::JudgeNode({poor, 4.0f}, BotWith(1, 1, 1)).take, "judge: an orange node pays for its skill point");
     for (float const detour : {0.0f, 50.0f, 400.0f, 3000.0f})
     {
@@ -333,8 +338,14 @@ void PassCases()
     hide.yields = {{2318, 1.5, 0, 15, 0}};
     Check(Gather::JudgeHide(hide, maxed, false, 4).take, "judge: a hide that sells is skinned");
     Gather::Verdict const fight = Gather::JudgeHide(hide, maxed, true, 4);
-    Check(!fight.take && fight.cause == PassCause::None, "judge: no hide in a fight, and no pass (judged after)");
-    Check(Gather::JudgeHide(hide, maxed, false, 0).cause == PassCause::None, "judge: no room is no pass");
+    Check(!fight.take && fight.cause == PassCause::Fight, "judge: no hide in a fight, and no pass (judged after)");
+    Check(Gather::JudgeHide(hide, maxed, false, 0).cause == PassCause::NoRoom, "judge: no room is no pass");
+    Hide tough = hide;
+    tough.creatureLevel = 60;
+    Check(Gather::JudgeHide(tough, BotWith(1, 1, 1), false, 4).cause == PassCause::AboveSkill,
+          "judge: a hide above the skill is no pass, counted above the skill");
+    Check(Gather::JudgeHide(hide, herbalist, true, 4).cause == PassCause::None,
+          "judge: control: a bot without skinning has no cause, in a fight too");
     hide.yields[0].vendorCopper = 0;
     Check(Gather::JudgeHide(hide, maxed, false, 4).cause == PassCause::NotWorthIt,
           "judge: a worthless hide is not worth it");
@@ -342,13 +353,7 @@ void PassCases()
     Check(Gather::JudgeHide(hide, maxed, false, 4).cause == PassCause::TooDangerous,
           "judge: a hide among creatures far above is too dangerous");
 
-    auto const total = [](std::array<std::uint32_t, Gather::PASS_CAUSES> const& passes)
-    {
-        std::uint32_t sum = 0;
-        for (std::uint32_t const count : passes)
-            sum += count;
-        return sum;
-    };
+    auto const total = [](Gather::PassTally const& tally) { return tally.Passed(); };
     Gather::Verdict const pass{false, PassCause::NotWorthIt, -1.0};
     Gather::Verdict const pays{true, PassCause::None, 3.0};
     Gather::Passes passes;
@@ -362,10 +367,10 @@ void PassCases()
     Check(taken && taken->net == 3.0 && taken->detourYards == 12.0f, "ring: the take reads its last judgment");
     Check(!passes.Take(3) && !passes.Take(1) && !passes.Take(99), "ring: a take once, only of a target let through");
     passes.Judge(3, pass, 40.0f);
-    std::array<std::uint32_t, Gather::PASS_CAUSES> const first = passes.Flush();
-    Check(total(first) == 2 && first[static_cast<std::size_t>(PassCause::NotWorthIt)] == 1 &&
-              first[static_cast<std::size_t>(PassCause::TooDangerous)] == 1,
+    Gather::PassTally const first = passes.Flush();
+    Check(total(first) == 2 && first.Of(PassCause::NotWorthIt) == 1 && first.Of(PassCause::TooDangerous) == 1,
           "ring: a pass judged often counts once, by its last cause; a take is no pass");
+    Check(first.taken == 1 && first.WithinReach() == 3, "ring: within reach, the take counted as taken (WPC29d)");
     Check(total(passes.Flush()) == 0, "ring: a flush starts anew");
     for (std::uint64_t target = 1; target <= Gather::PASS_RING + 5; ++target)
         passes.Judge(target, pass, 10.0f);
@@ -374,7 +379,23 @@ void PassCases()
     Gather::Passes none;
     none.Judge(7, pays, 5.0f);
     none.Judge(8, {}, 5.0f);
-    Check(total(none.Flush()) == 0, "ring: what is let through or no pass counts nothing");
+    Gather::PassTally const lets = none.Flush();
+    Check(total(lets) == 0, "ring: what is let through or no pass counts no pass");
+    Check(lets.Of(PassCause::None) == 1 && lets.WithinReach() == 1,
+          "ring: let through and never taken counts untaken; a target not the bot's counts nothing (WPC29d)");
+    Gather::Passes causes;
+    causes.Judge(9, {false, PassCause::Fight, 0.0}, 0.0f);
+    causes.Judge(9, pass, 0.0f);
+    causes.Judge(10, {false, PassCause::Fight, 0.0}, 0.0f);
+    causes.Judge(11, {false, PassCause::NoRoom, 0.0}, 0.0f);
+    causes.Judge(12, {false, PassCause::AboveSkill, 0.0}, 0.0f);
+    Check(!causes.Take(10) && !causes.Take(12), "ring: no take of a target held back by a fight or its skill");
+    Gather::PassTally const byCause = causes.Flush();
+    Check(byCause.Of(PassCause::NotWorthIt) == 1 && byCause.Of(PassCause::Fight) == 1 &&
+              byCause.Of(PassCause::NoRoom) == 1 && byCause.Of(PassCause::AboveSkill) == 1 && total(byCause) == 1 &&
+              byCause.WithinReach() == 4,
+          "ring: a corpse judged after its fight counts by its last cause; fight, no room and above the skill count "
+          "once each, no pass by the rule (WPC29d)");
 }
 
 void Search()

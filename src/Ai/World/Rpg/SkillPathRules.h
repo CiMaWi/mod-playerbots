@@ -369,6 +369,30 @@ struct PathWorld
     std::function<std::optional<std::int32_t>(std::uint32_t)> fishSkill{};
 };
 
+// A recipe item's skill: the skill its recipe is learned at, its yellow less ITEM_RECIPE_YELLOW_GAP (LearnOf)
+inline std::uint32_t ItemRecipeSkill(Recipes::Recipe const& recipe)
+{
+    std::uint32_t const base = std::max<std::uint32_t>(recipe.minRank, 1);
+    return std::max(base, recipe.yellow > ITEM_RECIPE_YELLOW_GAP ? recipe.yellow - ITEM_RECIPE_YELLOW_GAP : 1u);
+}
+
+// WPC29d: the skill a recipe is first learned and made at by anyone, its orange (LearnOf's ranks without the bot):
+// learned with the skill, its minimum rank; else the lowest of its trainer's rank and its recipe items' skill. None:
+// no trainer and no item teaches it. The index's minRank is 1 for nearly every crafting ability, no orange on its own
+inline std::optional<std::uint32_t> FirstSkill(Recipes::Recipe const& recipe)
+{
+    std::uint32_t const base = std::max<std::uint32_t>(recipe.minRank, 1);
+    if (recipe.acquire == Recipes::ACQUIRE_ON_SKILL_LEARN ||
+        (recipe.acquire == Recipes::ACQUIRE_ON_SKILL_VALUE && !recipe.trainers && recipe.items.empty()))
+        return base;
+    std::optional<std::uint32_t> first;
+    if (recipe.trainers)
+        first = std::max(base, recipe.trainerRank);
+    if (!recipe.items.empty())
+        first = first ? std::min(*first, ItemRecipeSkill(recipe)) : ItemRecipeSkill(recipe);
+    return first;
+}
+
 // A missing tool an option gets before its cast, in full: bought (maker 0) or made by a recipe of the profession,
 // learned first when learn is set
 struct ToolGet
@@ -565,8 +589,7 @@ public:
         };
         if (Trains(recipe))
             offer(std::max(base, recipe.trainerRank), recipe.trainerCopper);
-        std::uint32_t const itemSkill =
-            std::max(base, recipe.yellow > ITEM_RECIPE_YELLOW_GAP ? recipe.yellow - ITEM_RECIPE_YELLOW_GAP : 1u);
+        std::uint32_t const itemSkill = ItemRecipeSkill(recipe);
         for (Recipes::RecipeSource const& source : recipe.items)
         {
             if (_recipeItems.count(source.item))

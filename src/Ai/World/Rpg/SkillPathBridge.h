@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <iterator>
 #include <map>
+#include <optional>
 #include <vector>
 
 #include "GoalModel.h"
@@ -373,7 +374,11 @@ inline std::vector<SessionRules::SkillState> FillReferences(SkillPath::PathBot& 
             std::uint32_t const level = world.itemLevel(recipe.product);
             if (!level)
                 continue;
-            products[recipe.skill].push_back({level, recipe.minRank});
+            // its orange: the skill it is first learned at (WPC29d: the index's minRank is 1 for nearly every recipe)
+            std::optional<std::uint32_t> const orange = SkillPath::FirstSkill(recipe);
+            if (!orange)
+                continue;
+            products[recipe.skill].push_back({level, *orange});
             auto const held =
                 std::find_if(bot.skills.begin(), bot.skills.end(),
                              [&recipe](SkillPath::SkillLevel const& s) { return s.skill == recipe.skill; });

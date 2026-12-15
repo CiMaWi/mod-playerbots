@@ -50,13 +50,14 @@ enum class Reason : std::uint8_t
     BagsFull,         // the sale comes first
     NoPoint,          // a session is possible, none could gain a point
     NothingPossible,  // no lap, trip or stop is possible now
+    NoReference,      // none lags, and a held profession has no reference: nothing of its level asks for it (WPC29d)
     Count
 };
 
 constexpr char const* ReasonWord(Reason reason)
 {
-    constexpr char const* WORDS[] = {"lag",  "due",       "at_reference", "orders_between",
-                                     "sick", "bags_full", "no_point",     "nothing_possible"};
+    constexpr char const* WORDS[] = {"lag",       "due",      "at_reference",     "orders_between", "sick",
+                                     "bags_full", "no_point", "nothing_possible", "no_reference"};
     return static_cast<std::size_t>(reason) < sizeof(WORDS) / sizeof(WORDS[0]) ? WORDS[static_cast<std::size_t>(reason)]
                                                                                : "";
 }
@@ -284,7 +285,12 @@ inline SessionVerdict Decide(SessionInput const& in)
         verdict.chosen = true;
         return verdict;
     }
-    verdict.reason = !anyLagging ? Reason::AtReference : anyPossible ? Reason::NoPoint : Reason::NothingPossible;
+    // A held profession without a reference is said so: its skill would stand for one and hide the gap (WPC29d)
+    bool const unreferenced =
+        std::any_of(in.skills.begin(), in.skills.end(), [](SkillState const& skill) { return !skill.reference; });
+    verdict.reason = anyLagging     ? (anyPossible ? Reason::NoPoint : Reason::NothingPossible)
+                     : unreferenced ? Reason::NoReference
+                                    : Reason::AtReference;
     return verdict;
 }
 }  // namespace SessionRules

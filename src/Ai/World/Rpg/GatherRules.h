@@ -450,16 +450,26 @@ inline std::size_t PassBy(std::vector<Seen> const& seen, Gatherer const& bot)
     return best;
 }
 
-// Why a target in sight is passed (WR13c); counted by cause once per status
+// Why a target in sight is passed (WR13c) or not taken (WPC29d, WPC.26's counts); counted by cause once per status
 enum class PassCause : std::uint8_t
 {
-    None,  // taken, or not the bot's to take (no skill or above it, no room, a fight): no pass
+    None,  // let through (taken or not), or not the bot's: it lacks the skill
     NotWorthIt,
     DetourTooLong,
     TooDangerous,
+    // not the bot's to take now, no pass by the rule (WPC29d)
+    Fight,
+    NoRoom,
+    AboveSkill,
     Count
 };
 constexpr std::size_t PASS_CAUSES = static_cast<std::size_t>(PassCause::Count);
+
+// A pass by the rule (WR.14): the causes the status's skip row counts
+constexpr bool PassedByRule(PassCause cause)
+{
+    return cause == PassCause::NotWorthIt || cause == PassCause::DetourTooLong || cause == PassCause::TooDangerous;
+}
 constexpr std::size_t PASS_RING = 16;  // the targets a bot keeps judged in a status
 
 struct Verdict
@@ -470,11 +480,15 @@ struct Verdict
 };
 
 // A node in sight (WR.14): taken when its net pays (Net); else passed as too dangerous (a refused place), not worth it
-// (it does not pay even at the bot's feet) or a detour too long; a node the bot cannot gather is no pass
+// (it does not pay even at the bot's feet) or a detour too long; a node the bot cannot gather is no pass: above its
+// skill, or none when it lacks the skill
 inline Verdict JudgeNode(Seen const& seen, Gatherer const& bot)
 {
     if (!Usable(seen.node, bot))
-        return {};
+    {
+        SkillValue const* held = seen.node.kind != StopKind::Creature ? bot.Find(seen.node.skill) : nullptr;
+        return {false, held && held->value ? PassCause::AboveSkill : PassCause::None, 0.0};
+    }
     double const minuteCost = Materials::MinuteCost(seen.node.risk, bot.rates);
     if (minuteCost < 0.0)
         return {false, PassCause::TooDangerous, REFUSED};
@@ -486,13 +500,16 @@ inline Verdict JudgeNode(Seen const& seen, Gatherer const& bot)
 }
 
 // A skinnable corpse (WR.14): skinned when the hide pays (SkinPays); in a fight, without room or above the skill it is
-// no pass (judged again after the fight); at a refused place it is too dangerous, else the hide is not worth it
+// no pass (judged again after the fight; its cause says which); at a refused place it is too dangerous, else the
+// hide is not worth it. A bot without skinning has no cause
 inline Verdict JudgeHide(Hide const& hide, Gatherer const& bot, bool inCombat, std::uint32_t freeSlots)
 {
     SkillValue const* skill = bot.Find(SKINNING);
     std::uint32_t const required = SkillPath::SkinRequirement(hide.creatureLevel);
-    if (inCombat || !freeSlots || !skill || skill->value < required)
+    if (!skill || !skill->value)
         return {};
+    if (inCombat || !freeSlots || skill->value < required)
+        return {false, inCombat ? PassCause::Fight : !freeSlots ? PassCause::NoRoom : PassCause::AboveSkill, 0.0};
     double const minuteCost = Materials::MinuteCost(hide.risk, bot.rates);
     if (minuteCost < 0.0)
         return {false, PassCause::TooDangerous, REFUSED};
@@ -602,15 +619,44 @@ struct PassEntry
     bool taken{false};
     double net{0.0};
     float detourYards{0.0f};
+    bool admitted{false};  // the last judgement let it through
+};
+
+// A status's targets within reach (WPC29d): the taken ones, the rest by their last cause; causes[None] the ones let
+// through and never taken
+struct PassTally
+{
+    std::array<std::uint32_t, PASS_CAUSES> causes{};
+    std::uint32_t taken{0};
+
+    [[nodiscard]] std::uint32_t Passed() const
+    {
+        std::uint32_t passed = 0;
+        for (std::size_t cause = 0; cause < PASS_CAUSES; ++cause)
+            if (PassedByRule(static_cast<PassCause>(cause)))
+                passed += causes[cause];
+        return passed;
+    }
+
+    [[nodiscard]] std::uint32_t WithinReach() const
+    {
+        std::uint32_t reach = taken;
+        for (std::uint32_t const count : causes)
+            reach += count;
+        return reach;
+    }
+
+    [[nodiscard]] std::uint32_t Of(PassCause cause) const { return causes[static_cast<std::size_t>(cause)]; }
 };
 
 // The targets judged in a status (WR13c): each is judged again at every look (a node ahead comes nearer) and counted
-// once, by its last cause, when it leaves the ring or the status ends untaken; a take clears its pass
+// once, by its last cause, when it leaves the ring or the status ends untaken; a take clears its pass. A target that
+// is not the bot's (no cause, not let through) counts nothing
 struct Passes
 {
     std::array<PassEntry, PASS_RING> ring{};
     std::size_t next{0};
-    std::array<std::uint32_t, PASS_CAUSES> counted{};
+    PassTally counted{};
 
     PassEntry const& Judge(std::uint64_t target, Verdict const& verdict, float detourYards)
     {
@@ -622,13 +668,14 @@ struct Passes
                     entry.cause = verdict.cause;
                     entry.net = verdict.net;
                     entry.detourYards = detourYards;
+                    entry.admitted = verdict.take;
                 }
                 return entry;
             }
         PassEntry& slot = ring[next];
         next = (next + 1) % PASS_RING;
         Count(slot);
-        slot = {target, verdict.cause, false, verdict.net, detourYards};
+        slot = {target, verdict.cause, false, verdict.net, detourYards, verdict.take};
         return slot;
     }
 
@@ -637,7 +684,7 @@ struct Passes
     PassEntry const* Take(std::uint64_t target)
     {
         for (PassEntry& entry : ring)
-            if (entry.target == target && !entry.taken && entry.cause == PassCause::None)
+            if (entry.target == target && !entry.taken && entry.admitted)
             {
                 entry.taken = true;
                 return &entry;
@@ -645,20 +692,24 @@ struct Passes
         return nullptr;
     }
 
-    // The status's passes by cause; the ring and the counts start anew
-    std::array<std::uint32_t, PASS_CAUSES> Flush()
+    // The status's targets by cause; the ring and the counts start anew
+    PassTally Flush()
     {
         for (PassEntry const& entry : ring)
             Count(entry);
-        std::array<std::uint32_t, PASS_CAUSES> const passes = counted;
+        PassTally const tally = counted;
         *this = Passes{};
-        return passes;
+        return tally;
     }
 
     void Count(PassEntry const& entry)
     {
-        if (entry.target && !entry.taken && entry.cause != PassCause::None)
-            ++counted[static_cast<std::size_t>(entry.cause)];
+        if (!entry.target)
+            return;
+        if (entry.taken)
+            ++counted.taken;
+        else if (entry.admitted || entry.cause != PassCause::None)
+            ++counted.causes[static_cast<std::size_t>(entry.cause)];
     }
 };
 

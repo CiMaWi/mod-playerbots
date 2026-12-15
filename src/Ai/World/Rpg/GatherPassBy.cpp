@@ -152,9 +152,20 @@ bool Admit(PlayerbotAI* botAI, ObjectGuid guid, float& reach)
             return true;
         // A node's skill comes with its lock requirement, which IsLootPossible reads (the stack's own check)
         LootObject loot(bot, guid);
-        if (loot.IsEmpty() || !loot.IsLootPossible(bot) ||
-            (loot.skillId != SKILL_HERBALISM && loot.skillId != SKILL_MINING))
+        if (loot.IsEmpty() || (loot.skillId != SKILL_HERBALISM && loot.skillId != SKILL_MINING))
             return true;
+        if (!loot.IsLootPossible(bot))
+        {
+            // WPC29d: a node of a held gathering skill the stack leaves is counted: above the skill, or no room (the
+            // stack's gathering bag limit, IsLootPossible)
+            uint16 const held = bot->GetSkillValue(loot.skillId);
+            constexpr uint8 GATHER_BAG_USE = 80;  // LootObject::IsLootPossible's
+            if (held && held < loot.reqSkillValue)
+                goals->passes.Judge(guid.GetRawValue(), {false, Gather::PassCause::AboveSkill, 0.0}, 0.0f);
+            else if (held && botAI->GetAiObjectContext()->GetValue<uint8>("bag space")->Get() > GATHER_BAG_USE)
+                goals->passes.Judge(guid.GetRawValue(), {false, Gather::PassCause::NoRoom, 0.0}, 0.0f);
+            return true;
+        }
         // A planned circuit's stop is the circuit's (WR13b)
         if (auto const* gather = std::get_if<NewRpgInfo::DoGather>(&botAI->rpgInfo.data);
             gather && gather->nodeSpawnId && go->GetSpawnId() == gather->nodeSpawnId)
@@ -240,21 +251,29 @@ void NoteStatusEnd(PlayerbotAI* botAI, std::uint32_t oldStatus)
 {
     if (!botAI->KeepsPossessions() || !botAI->planner.goals)
         return;
-    std::array<std::uint32_t, Gather::PASS_CAUSES> const passes = botAI->planner.goals->passes.Flush();
-    uint32 total = 0;
-    for (std::uint32_t const count : passes)
-        total += count;
-    if (!total)
+    Gather::PassTally const tally = botAI->planner.goals->passes.Flush();
+    uint32 const reach = tally.WithinReach();
+    if (!reach)
         return;
     using namespace Professions;
-    auto const of = [&passes](Gather::PassCause cause)
-    { return static_cast<float>(passes[static_cast<std::size_t>(cause)]); };
+    auto const of = [&tally](Gather::PassCause cause) { return static_cast<float>(tally.Of(cause)); };
     // The status's passes (WR13c): their number, by cause; ref the ended status
+    if (uint32 const passed = tally.Passed())
+        WorldLog::Decision(botAI->GetBot(), WorldLogFormat::DecisionKind::Profession, ChoiceWord(Choice::Skip),
+                           ReasonWord(Reason::OnTheWay), static_cast<float>(passed),
+                           {{ReasonWord(Reason::DetourTooLong), of(Gather::PassCause::DetourTooLong)},
+                            {ReasonWord(Reason::TooDangerous), of(Gather::PassCause::TooDangerous)},
+                            {ReasonWord(Reason::NotWorthIt), of(Gather::PassCause::NotWorthIt)}},
+                           oldStatus);
+    // WPC29d (WPC.26's counts): the nodes and hides judged within reach in the status, taken or not, by cause; the
+    // passes by the rule are the rest (the row above); untaken: let through, never taken. Ref the ended status
     WorldLog::Decision(botAI->GetBot(), WorldLogFormat::DecisionKind::Profession, ChoiceWord(Choice::Skip),
-                       ReasonWord(Reason::OnTheWay), static_cast<float>(total),
-                       {{ReasonWord(Reason::DetourTooLong), of(Gather::PassCause::DetourTooLong)},
-                        {ReasonWord(Reason::TooDangerous), of(Gather::PassCause::TooDangerous)},
-                        {ReasonWord(Reason::NotWorthIt), of(Gather::PassCause::NotWorthIt)}},
+                       ReasonWord(Reason::WithinReach), static_cast<float>(reach),
+                       {{"taken", static_cast<float>(tally.taken)},
+                        {"fight", of(Gather::PassCause::Fight)},
+                        {"no_room", of(Gather::PassCause::NoRoom)},
+                        {"above_skill", of(Gather::PassCause::AboveSkill)},
+                        {"untaken", of(Gather::PassCause::None)}},
                        oldStatus);
 }
 }  // namespace GatherPassBy
