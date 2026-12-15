@@ -36,7 +36,7 @@ std::optional<Planner::QuestFieldExec::SpotChoice> AskSpot(Player* bot, Planner:
                                                            std::vector<Planner::QuestFieldExec::Candidate>& candidates,
                                                            uint32 questId);
 // The spot moved to a take of the member's (SpotWord::Move): the board's move and its rows
-void MoveSpot(Player* bot, Planner::QuestOrderRun const& run, float x, float y, uint32 questId);
+void MoveSpot(Player* bot, Planner::QuestOrderRun const& run, float x, float y, float z, uint32 questId);
 }  // namespace NewRpgInternal
 
 #endif

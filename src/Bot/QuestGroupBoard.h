@@ -139,16 +139,17 @@ public:
         bool waiting = false;  // WS17f (WS.50): the member's party wait runs (NotePartyWait began it)
         float x = 0.0f;
         float y = 0.0f;
+        float z = 0.0f;  // round 10: the spot's own height, its setter's or its mover's
     };
     // The member's map thread, a look of its order at `node`, arrived or on its way (one atomic load while no group
     // has a board entry; O(1) under the mutex). `found`: the look sees a target of the stop; the first such look sets
     // the spot at the member's aim x, y (WS17f round 6: members working a spread stop take on their way and may never
-    // arrive). The look holds no target, so the member's own busy mark lapses (Spot::Release) before Idle is read. A
-    // member a party wait marked away counts again once it stands (atX, atY) within helpYards of the spot
-    SpotView ReadSpot(uint64 member, uint32 node, float x, float y, float atX, float atY, bool found);
+    // arrive), at height z. The look holds no target, so the member's own busy mark lapses (Spot::Release) before Idle
+    // is read. A member a party wait marked away counts again once it stands (atX, atY) within helpYards of the spot
+    SpotView ReadSpot(uint64 member, uint32 node, float x, float y, float z, float atX, float atY, bool found);
     // The member's map thread: its look took a target with the spot idle (SpotWord::Move); the spot moves to x, y and
     // the member marks it busy. False: the spot is no longer the group's at `node`
-    bool MoveSpot(uint64 member, uint32 node, float x, float y);
+    bool MoveSpot(uint64 member, uint32 node, float x, float y, float z);
     // The member's map thread: it holds a target at the spot of the held stop at `node` (renewed while it does, at
     // most every few seconds by the caller; a fight or loot keeps the mark SPOT_BUSY_MS after the last renewal)
     void NoteSpotBusy(uint64 member, uint32 node);

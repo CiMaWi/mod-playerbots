@@ -1121,8 +1121,8 @@ QuestGroupBoard::State::Entry* QuestGroupBoard::State::EntryOf(uint64 member, Me
     return &found->second;
 }
 
-QuestGroupBoard::SpotView QuestGroupBoard::ReadSpot(uint64 member, uint32 node, float x, float y, float atX, float atY,
-                                                    bool found)
+QuestGroupBoard::SpotView QuestGroupBoard::ReadSpot(uint64 member, uint32 node, float x, float y, float z, float atX,
+                                                    float atY, bool found)
 {
     SpotView view;
     if (!_members.load(std::memory_order_relaxed) || !node)
@@ -1137,7 +1137,7 @@ QuestGroupBoard::SpotView QuestGroupBoard::ReadSpot(uint64 member, uint32 node, 
     {
         if (!found)
             return view;  // nothing in sight yet: the order's own look and walk
-        spot.Arrive(node, x, y);
+        spot.Arrive(node, x, y, z);
         view.set = true;
     }
     spot.Release(member);
@@ -1152,10 +1152,11 @@ QuestGroupBoard::SpotView QuestGroupBoard::ReadSpot(uint64 member, uint32 node, 
     view.waiting = own->partyWaitMs != 0;
     view.x = spot.x;
     view.y = spot.y;
+    view.z = spot.z;
     return view;
 }
 
-bool QuestGroupBoard::MoveSpot(uint64 member, uint32 node, float x, float y)
+bool QuestGroupBoard::MoveSpot(uint64 member, uint32 node, float x, float y, float z)
 {
     if (!_members.load(std::memory_order_relaxed) || !node)
         return false;
@@ -1164,7 +1165,7 @@ bool QuestGroupBoard::MoveSpot(uint64 member, uint32 node, float x, float y)
     State::Entry* const entry = _state->EntryOf(member, &own);
     if (!entry || own->away || entry->hold.Held().node != node || entry->spot.node != node)
         return false;
-    entry->spot.MoveTo(x, y);
+    entry->spot.MoveTo(x, y, z);
     entry->spot.Busy(member, getMSTime());
     return true;
 }

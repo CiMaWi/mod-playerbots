@@ -964,7 +964,12 @@ bool NewRpgDoQuestAction::LookOrder(NewRpgInfo::DoQuest& data)
             // spot the held target's switch keeps to, SeekTarget)
             if (spot && spot->word == SpotWord::Move)
             {
-                NewRpgInternal::MoveSpot(bot, run, atX, atY, data.questId);
+                // round 10: the spot keeps the held target's height (SeekHeld's targetPos), else the mover's ground
+                bool const atTarget = !data.targetGuid.IsEmpty() && data.targetPos.GetExactDist2d(atX, atY) < 1.0f;
+                float const ground = bot->GetMapHeight(atX, atY, bot->GetPositionZ());
+                float const atZ =
+                    atTarget ? data.targetPos.GetPositionZ() : (ground > INVALID_HEIGHT ? ground : bot->GetPositionZ());
+                NewRpgInternal::MoveSpot(bot, run, atX, atY, atZ, data.questId);
                 spotX = atX;
                 spotY = atY;
             }

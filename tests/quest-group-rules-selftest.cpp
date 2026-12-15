@@ -953,19 +953,36 @@ PartyCounts PartyRuns(PartyMutant mutant, std::size_t runs)
 }
 
 // WS17f round 8: the first spot's aim: a group stop's spot at the member's drawn wait place (else where it stands), a
-// party stop's where the member stands, out of the foe's reach (mutant: the drawn place at a party stop too)
+// party stop's where the member stands, out of the foe's reach (mutant: the drawn place at a party stop too). Round 10:
+// the aim's height goes with its point (the drawn place's, else the member's own)
 void SpotAims()
 {
     using Planner::QuestGroupRules::FirstSpotAim;
-    auto const at = [](Planner::QuestGroupRules::SpotAim const aim, float x, float y)
-    { return aim.x == x && aim.y == y; };
-    bool const group = at(FirstSpotAim(false, true, 1.0f, 2.0f, 70.0f, 80.0f), 1.0f, 2.0f) &&
-                       at(FirstSpotAim(false, false, 1.0f, 2.0f, 70.0f, 80.0f), 70.0f, 80.0f);
-    bool const party = at(FirstSpotAim(true, true, 1.0f, 2.0f, 70.0f, 80.0f), 70.0f, 80.0f) &&
-                       at(FirstSpotAim(true, false, 1.0f, 2.0f, 70.0f, 80.0f), 70.0f, 80.0f);
+    auto const at = [](Planner::QuestGroupRules::SpotAim const aim, float x, float y, float z)
+    { return aim.x == x && aim.y == y && aim.z == z; };
+    bool const group = at(FirstSpotAim(false, true, 1.0f, 2.0f, 3.0f, 70.0f, 80.0f, 40.0f), 1.0f, 2.0f, 3.0f) &&
+                       at(FirstSpotAim(false, false, 1.0f, 2.0f, 3.0f, 70.0f, 80.0f, 40.0f), 70.0f, 80.0f, 40.0f);
+    bool const party = at(FirstSpotAim(true, true, 1.0f, 2.0f, 3.0f, 70.0f, 80.0f, 40.0f), 70.0f, 80.0f, 40.0f) &&
+                       at(FirstSpotAim(true, false, 1.0f, 2.0f, 3.0f, 70.0f, 80.0f, 40.0f), 70.0f, 80.0f, 40.0f);
     Check(group && party,
           "spot aim (WS17f round 8): a group stop's first spot at the drawn wait place, else where the "
-          "member stands; a party stop's where the member stands, never beside the foe's spawn");
+          "member stands; a party stop's where the member stands, never beside the foe's spawn; the height with it");
+}
+
+// WS17f round 10: a party stop's step for a take. A ready party (the members within helpYards of the member) takes
+// wherever it stands; a member not with one walks to the spot, and waits only there (run 9's fault: a ready member
+// away from the spot walked to it alone)
+void PartySteps()
+{
+    using Planner::QuestGroupRules::PartyStep;
+    using Planner::QuestGroupRules::PartyStepOf;
+    Check(PartyStepOf(true, true) == PartyStep::Take && PartyStepOf(true, false) == PartyStep::Take,
+          "party step (round 10): a ready party takes, at the spot or away from it (the foe is its own target)");
+    Check(PartyStepOf(false, false) == PartyStep::Walk,
+          "party step (round 10): a member not with a ready party and away from the spot walks to it, no wait yet");
+    Check(PartyStepOf(false, true) == PartyStep::Wait,
+          "party step (round 10): a member not with a ready party at the spot waits there");
+    std::printf("party steps: ready+at=take ready+away=take alone+away=walk alone+at=wait\n");
 }
 
 void PartyWalk()
@@ -1107,6 +1124,7 @@ int main()
     HoldSearch();
     PartyTable();
     SpotAims();
+    PartySteps();
     PartyWalk();
     std::printf("quest-group-rules: %d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;

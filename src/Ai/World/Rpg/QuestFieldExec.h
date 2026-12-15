@@ -1461,12 +1461,13 @@ struct Spot
     bool set{false};
     float x{0.0f};
     float y{0.0f};
+    float z{0.0f};  // round 10: the height of the point a member stood at or took at, which every member walks to
     std::uint32_t node{0};
     std::array<SpotMark, SPOT_MARKS> busy{};
 
     // A member arrived at the stop at `stopNode`, standing at x, y: the first sets the spot there. A spot of another
     // stop gives way (the board clears it with its stop; this keeps a stale one from leading)
-    void Arrive(std::uint32_t stopNode, float atX, float atY)
+    void Arrive(std::uint32_t stopNode, float atX, float atY, float atZ)
     {
         if (set && node == stopNode)
             return;
@@ -1475,6 +1476,7 @@ struct Spot
         node = stopNode;
         x = atX;
         y = atY;
+        z = atZ;
     }
 
     // The member holds a target, fights or loots at the spot (getMSTime's clock); the oldest mark gives way when all
@@ -1510,11 +1512,12 @@ struct Spot
                             [nowMs](SpotMark const& mark) { return mark.guid && nowMs - mark.stampMs < SPOT_BUSY_MS; });
     }
 
-    void MoveTo(float toX, float toY)
+    void MoveTo(float toX, float toY, float toZ)
     {
         set = true;
         x = toX;
         y = toY;
+        z = toZ;
     }
 
     void Clear() { *this = Spot{}; }

@@ -4561,7 +4561,7 @@ SpotCounts SpotRuns(std::uint32_t seed, SpotMutant mutant, std::size_t runs)
                 std::vector<X::Candidate> const all = look;
                 bool const onWay = mutant == SpotMutant::OwnWay && std::hypot(member.x, member.y) > 60.0f;
                 if (!spot.set && !look.empty() && !onWay)
-                    spot.Arrive(1, member.x, member.y);
+                    spot.Arrive(1, member.x, member.y, 0.0f);
                 bool const idle =
                     mutant == SpotMutant::IgnoreIdle ||
                     (mutant == SpotMutant::NoLapse ? std::none_of(spot.busy.begin(), spot.busy.end(),
@@ -4599,7 +4599,7 @@ SpotCounts SpotRuns(std::uint32_t seed, SpotMutant mutant, std::size_t runs)
                         ++counts.busyMoves;
                         note("the spot moved while a member held a target", round);
                     }
-                    spot.MoveTo(pick.x, pick.y);
+                    spot.MoveTo(pick.x, pick.y, 0.0f);
                 }
                 if (std::hypot(pick.x - spot.x, pick.y - spot.y) > HELP + 1e-3f)
                 {
@@ -4727,8 +4727,8 @@ void SpotWalk(std::uint32_t seed)
     X::Spot spot;
     std::vector<X::Candidate> none;
     Check(X::SpotAnswer(none, spot, 0.0f, 0.0f, true, 30.0f).word == X::SpotWord::Stay, "spot: unset, nothing: stay");
-    spot.Arrive(7, 10.0f, 0.0f);
-    spot.Arrive(7, 90.0f, 0.0f);
+    spot.Arrive(7, 10.0f, 0.0f, 0.0f);
+    spot.Arrive(7, 90.0f, 0.0f, 0.0f);
     Check(spot.set && spot.node == 7 && spot.x == 10.0f, "spot: the first arrival sets it, a later one keeps it");
     spot.Busy(101, 1000);
     spot.Busy(102, 1000);
@@ -4740,7 +4740,7 @@ void SpotWalk(std::uint32_t seed)
     Check(spot.Idle(2000), "spot: idle with every mark released");
     spot.Busy(103, 0xFFFFFF00u);
     Check(!spot.Idle(500), "spot: a mark lives across the clock's wrap");
-    spot.Arrive(8, 0.0f, 0.0f);
+    spot.Arrive(8, 0.0f, 0.0f, 0.0f);
     Check(spot.node == 8 && spot.x == 0.0f && spot.Idle(500), "spot: a spot of another stop gives way, marks and all");
     auto const at = [](float x, float y)
     {

@@ -375,15 +375,36 @@ inline bool PartyReady(std::span<EliteQuest::Fighter const> atSpot, PartyFoe con
 // have one aim; at a party stop where the member stands: the drawn place lies beside the spawn of a foe one member
 // alone does not hold, and the party gathers out of its reach (run 8: both leads' walks to it ended in the elite's
 // danger, and no party wait began)
+// Round 10: the aim carries its height, the drawn place's or the member's own, and the spot keeps it: every member
+// walks to that point (run 9: another member's height guess put a spot 10 yd under the ground, and the walk was
+// refused)
 struct SpotAim
 {
     float x;
     float y;
+    float z;
 };
 
-inline SpotAim FirstSpotAim(bool party, bool drawn, float waitX, float waitY, float x, float y)
+inline SpotAim FirstSpotAim(bool party, bool drawn, float waitX, float waitY, float waitZ, float x, float y, float z)
 {
-    return party || !drawn ? SpotAim{x, y} : SpotAim{waitX, waitY};
+    return party || !drawn ? SpotAim{x, y, z} : SpotAim{waitX, waitY, waitZ};
+}
+
+// WS17f round 10 (WS.50): a party stop's step for a take. Who holds together are the members within helpYards of the
+// member itself, as awareness counts the helpers of a fight. A ready party takes where it stands, so the foe becomes
+// each member's own target and the walk to it a walk to a target, not one past a danger (run 9: the lead's take moved
+// the spot onto the elite, and the partner's walk to the spot alone was refused as a danger); a member that is not
+// with a ready party walks to the spot, and at the spot it waits (its wait clock and row)
+enum class PartyStep : std::uint8_t
+{
+    Take,
+    Walk,
+    Wait
+};
+
+inline PartyStep PartyStepOf(bool ready, bool atSpot)
+{
+    return ready ? PartyStep::Take : (atSpot ? PartyStep::Wait : PartyStep::Walk);
 }
 
 // Whether the wait for a member missing at a party stop, begun at `sinceMs` (getMSTime's; 0: no wait), lasted
