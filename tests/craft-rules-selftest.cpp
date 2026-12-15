@@ -14,12 +14,14 @@
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <optional>
 #include <random>
 #include <sstream>
 #include <string>
 #include <vector>
 
 #include "CraftRules.h"
+#include "EnchantRules.h"
 #include "RecipeIndex.h"
 
 using namespace CraftRules;
@@ -399,6 +401,93 @@ void CheckFailedRecord()
               !RecordOf(records, BRACERS_SPELL, 0) && RecordOf(records, 100 + FAILED_CRAFTS_KEPT, 0),
           "record: a bot keeps the newest " + std::to_string(FAILED_CRAFTS_KEPT));
 }
+// WPC34: the worn piece an enchant recipe goes on (EnchantRules.h). Controls: a naive pick (the first fitting piece)
+// takes the piece the rule keeps, so each keep below is the rule's and not the fixture's
+void CheckEnchantTarget()
+{
+    using EnchantRules::Enchant;
+    using EnchantRules::Piece;
+    using EnchantRules::PieceFor;
+    // Enchant Bracer - Minor Health (spell 7418): enchant 41, +5 health, scored 0.3 on the bracers below
+    Enchant const minorHealth{41, 1, false};
+    float const minorScore = 0.30f;
+    auto const naive = [](std::vector<Piece> const& worn) -> std::optional<std::size_t>
+    {
+        for (std::size_t i = 0; i < worn.size(); ++i)
+            if (worn[i].fits)
+                return i;
+        return std::nullopt;
+    };
+    Piece const head{0, false, 20, 0, 0.0f, 0.0f};
+    Piece const bare{9, true, 15, 0, 0.0f, minorScore};
+    std::vector<Piece> worn = {head, bare};
+    Check(PieceFor(worn, minorHealth) == std::optional<std::size_t>(1),
+          "enchant: a fitting piece without one takes it");
+    Piece bareUseless = bare;
+    bareUseless.score = 0.0f;
+    worn = {head, bareUseless};
+    Check(PieceFor(worn, minorHealth) == std::optional<std::size_t>(1),
+          "enchant: a piece without one takes even an enchant of no worth (nothing is lost, the skill point is won)");
+
+    Piece better = bare;
+    better.present = 852;  // +5 stamina
+    better.presentScore = 4.5f;
+    worn = {head, better};
+    Check(!PieceFor(worn, minorHealth) && naive(worn) == std::optional<std::size_t>(1),
+          "enchant: a better present enchant is kept (control: the naive pick overwrites it)");
+
+    Piece same = bare;
+    same.present = minorHealth.id;
+    same.presentScore = minorScore;
+    worn = {head, same};
+    Check(!PieceFor(worn, minorHealth) && naive(worn), "enchant: the same enchant is not cast again");
+    same.presentScore = 0.0f;
+    worn = {head, same};
+    Check(!PieceFor(worn, minorHealth), "enchant: the same enchant is not cast again whatever its scores");
+
+    Piece equal = bare;
+    equal.present = 999;
+    equal.presentScore = minorScore;
+    worn = {head, equal};
+    Check(!PieceFor(worn, minorHealth) && naive(worn), "enchant: an enchant of equal worth is kept");
+
+    Piece worse = bare;
+    worse.present = 66;  // +1 stamina, scored below for this check
+    worse.presentScore = 0.1f;
+    worn = {head, worse};
+    Check(PieceFor(worn, minorHealth) == std::optional<std::size_t>(1), "enchant: a worse present enchant is replaced");
+
+    worn = {head};
+    Check(!PieceFor(worn, minorHealth) && !naive(worn), "enchant: no fitting piece offers nothing");
+    worn = {};
+    Check(!PieceFor(worn, minorHealth), "enchant: no worn piece offers nothing");
+
+    Enchant const highTier{1886, 35, false};
+    Piece low = bare;
+    low.level = 20;
+    worn = {head, low};
+    Check(!PieceFor(worn, highTier) && naive(worn),
+          "enchant: a piece below the spell's level is not chosen (the core refuses it: no loop)");
+    Enchant anyLevel = highTier;
+    anyLevel.anyLevel = true;
+    Check(PieceFor(worn, anyLevel) == std::optional<std::size_t>(1), "enchant: a spell for any level takes it");
+
+    Enchant none = minorHealth;
+    none.id = 0;
+    worn = {head, bare};
+    Check(!PieceFor(worn, none), "enchant: a spell without a permanent enchant has no piece");
+
+    Piece worst = worse;
+    worst.slot = 10;
+    worst.presentScore = 0.05f;
+    Piece bare2 = bare;
+    bare2.slot = 11;
+    worn = {worse, worst, bare2};
+    Check(PieceFor(worn, minorHealth) == std::optional<std::size_t>(2), "enchant: a piece without one goes first");
+    worn = {worse, worst, better};
+    Check(PieceFor(worn, minorHealth) == std::optional<std::size_t>(1),
+          "enchant: of worse ones, the one it gains most on");
+}
 }  // namespace
 
 int main(int argc, char** argv)
@@ -407,6 +496,7 @@ int main(int argc, char** argv)
     CheckCounts();
     CheckOrder();
     CheckFailedRecord();
+    CheckEnchantTarget();
     Search(argc > 1 ? argv[1] : ".");
     std::cout << "CRAFT rules selftest: " << passed + failed << " checks, " << failed << " failed ("
               << (failed ? "FAIL" : "PASS") << ")\n";

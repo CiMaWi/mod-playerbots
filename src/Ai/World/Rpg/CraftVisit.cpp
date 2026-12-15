@@ -16,6 +16,7 @@
 #include "CheckMountStateAction.h"
 #include "CraftRecord.h"
 #include "CraftRules.h"
+#include "EnchantRules.h"
 #include "EventLog.h"
 #include "GameObject.h"
 #include "GoalInterface.h"
@@ -44,6 +45,7 @@
 #include "SkillPathTypes.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
+#include "StatsWeightCalculator.h"
 #include "Timer.h"
 #include "WorldLog.h"
 #include "WorldLogFormat.h"
@@ -143,6 +145,62 @@ Item* StackOf(Player* bot, uint32 entry, uint32 minCount)
 }
 
 Recipes::Recipe const* RecipeOf(Recipes::RecipeIndex const& index, uint32 spell) { return index.RecipeOf(spell); }
+
+// WPC34: the permanent enchant a recipe spell puts on (its SPELL_EFFECT_ENCHANT_ITEM), 0 for none (a processing
+// spell, a temporary enchant)
+uint32 PermanentEnchantOf(uint32 spell)
+{
+    SpellInfo const* info = sSpellMgr->GetSpellInfo(spell);
+    if (!info)
+        return 0;
+    for (SpellEffectInfo const& effect : info->Effects)
+        if (effect.Effect == SPELL_EFFECT_ENCHANT_ITEM && effect.MiscValue > 0)
+            return static_cast<uint32>(effect.MiscValue);
+    return 0;
+}
+
+// WPC34: the worn piece of the bot's own an enchant recipe goes on (EnchantRules::PieceFor); null when none takes
+// it. The present enchant and the new one are scored by gear's score for the bot (the equip compare's setup, R2)
+// only where a fitting piece holds another enchant; a piece without one needs no score
+Item* EnchantTarget(Player* bot, uint32 spell)
+{
+    uint32 const enchantId = PermanentEnchantOf(spell);
+    SpellInfo const* info = enchantId ? sSpellMgr->GetSpellInfo(spell) : nullptr;
+    if (!info)
+        return nullptr;
+    EnchantRules::Enchant const enchant{enchantId, info->BaseLevel,
+                                        info->HasAttribute(SPELL_ATTR2_ALLOW_LOW_LEVEL_BUFF)};
+    std::unique_ptr<StatsWeightCalculator> calculator;
+    std::vector<EnchantRules::Piece> worn;
+    std::vector<Item*> items;
+    for (uint8 slot = EQUIPMENT_SLOT_START; slot < EQUIPMENT_SLOT_END; ++slot)
+    {
+        Item* item = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot);
+        if (!item || !item->IsFitToSpellRequirements(info))
+            continue;
+        ItemTemplate const* proto = item->GetTemplate();
+        EnchantRules::Piece piece;
+        piece.slot = slot;
+        piece.fits = true;
+        piece.level = proto->RequiredLevel ? proto->RequiredLevel : proto->ItemLevel;
+        piece.present = item->GetEnchantmentId(PERM_ENCHANTMENT_SLOT);
+        if (piece.present && piece.present != enchantId)
+        {
+            if (!calculator)
+            {
+                calculator = std::make_unique<StatsWeightCalculator>(bot);
+                calculator->SetUpForEquipCompare();
+            }
+            bool const ranged = proto->IsRangedWeapon();
+            piece.presentScore = calculator->CalculateEnchant(piece.present, proto->Delay, ranged);
+            piece.score = calculator->CalculateEnchant(enchantId, proto->Delay, ranged);
+        }
+        worn.push_back(piece);
+        items.push_back(item);
+    }
+    std::optional<std::size_t> const chosen = EnchantRules::PieceFor(worn, enchant);
+    return chosen ? items[*chosen] : nullptr;
+}
 
 // The queue positions a craft errand's stop looks at (one craft visit each at most)
 constexpr std::size_t CRAFT_STOP_QUEUE = 8;
@@ -259,15 +317,19 @@ void WriteCraftRow(PlayerbotAI* botAI, Player* bot, CraftVisitData const& visit,
         std::shared_ptr<Recipes::RecipeIndex const> const known = Planner::CurrentRecipeIndex();
         return !ProcessOfSpell(visit.spell) && (!known || !RecipeOf(*known, visit.spell));
     };
+    // WPC34: an enchant recipe's permanent enchant; a done end of one with nothing cast found no worn piece it was
+    // worth going on
+    uint32 const enchant = visit.source ? 0 : PermanentEnchantOf(visit.spell);
     // a craft for sale (WA7b) is told by its spell in the queue
     Reason const reason = visit.made ? (path && SkillPath::ForSale(*path, visit.spell) ? Reason::Sale : Reason::UseSoon)
                           : end == VisitEnd::NoMaterials ? Reason::NoSource
                           : end == VisitEnd::NoStation || end == VisitEnd::NoSpot || end == VisitEnd::Unreached
                               ? Reason::NoStation
-                          : end != VisitEnd::Done ? Reason::Locked
-                          : visit.lastResult >= 0 ? Reason::NotReady
-                          : indexLacks()          ? Reason::NoRecipe
-                                                  : Reason::Locked;
+                          : end != VisitEnd::Done     ? Reason::Locked
+                          : visit.lastResult >= 0     ? Reason::NotReady
+                          : enchant && !visit.refused ? Reason::NotWorthIt
+                          : indexLacks()              ? Reason::NoRecipe
+                                                      : Reason::Locked;
     bool const lacked = !visit.made && end == VisitEnd::NoMaterials;
     std::shared_ptr<Recipes::RecipeIndex const> const index =
         visit.made || lacked ? Planner::CurrentRecipeIndex() : nullptr;
@@ -297,13 +359,15 @@ void WriteCraftRow(PlayerbotAI* botAI, Player* bot, CraftVisitData const& visit,
         if (lacked)
             missing = LackedReagent(bot, *recipe);
     }
+    WorldLogFormat::Alternatives alternatives{
+        {"reagents", static_cast<float>(reagents)},
+        {"made", static_cast<float>(visit.made)},
+        {lacked ? "missing" : "source", static_cast<float>(lacked ? missing : visit.source)}};
+    if (enchant)
+        alternatives.Add({"enchant", static_cast<float>(enchant)});
     WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Profession,
                        Professions::ChoiceWord(visit.made ? Choice::Craft : Choice::Skip),
-                       Professions::ReasonWord(reason), static_cast<float>(products),
-                       {{"reagents", static_cast<float>(reagents)},
-                        {"made", static_cast<float>(visit.made)},
-                        {lacked ? "missing" : "source", static_cast<float>(lacked ? missing : visit.source)}},
-                       visit.spell);
+                       Professions::ReasonWord(reason), static_cast<float>(products), alternatives, visit.spell);
 }
 
 uint32 StepBoundMs(uint32 spell)
@@ -344,6 +408,17 @@ std::optional<VisitEnd> CheckCast(Player* bot, CraftVisitData& visit, Item*& tar
         CraftRules::RecipeView const view = ViewOf(*recipe);
         if (std::optional<VisitEnd> const end = EndOfVerdict(CraftRules::Check(view, BagsOf(bot, view, true))))
             return end;
+        // WPC34: an enchant goes on a worn piece of the bot's own; with none that takes it nothing is cast
+        if (recipe->effect == Recipes::Effect::Enchant)
+        {
+            target = EnchantTarget(bot, visit.spell);
+            if (!target)
+                return VisitEnd::Done;
+            LOG_DEBUG("playerbots",
+                      "[Professions] {} craft visit enchants its worn item {} (slot {}): enchant {} over {}",
+                      bot->GetName(), target->GetEntry(), static_cast<uint32>(target->GetSlot()),
+                      PermanentEnchantOf(visit.spell), target->GetEnchantmentId(PERM_ENCHANTMENT_SLOT));
+        }
         visit.productBefore = recipe->product ? bot->GetItemCount(recipe->product, false) : 0;
         visit.sourceBefore = recipe->reagents.empty() ? 0 : bot->GetItemCount(recipe->reagents.front().item, false);
     }
@@ -686,13 +761,16 @@ std::optional<CraftOrder> QueuedCraft(PlayerbotAI* botAI, std::size_t from, std:
             return CraftOrder{craft.spell, craft.source, 0, std::min(casts, stacks)};
         }
         Recipes::Recipe const* recipe = index->RecipeOf(craft.spell);
-        // An enchant needs the item it goes on: the visit casts none yet
-        if (!recipe || recipe->effect == Recipes::Effect::Enchant || !bot->HasSpell(craft.spell))
+        if (!recipe || !bot->HasSpell(craft.spell))
             continue;
         for (Recipes::ItemCount const& reagent : recipe->reagents)
             if (reagent.count)
                 casts = std::min(casts, bot->GetItemCount(reagent.item, false) / reagent.count);
         if (!casts || RecordRefuses(botAI, bot, craft.spell, 0, recipe))
+            continue;
+        // WPC34: an enchant goes on a worn piece of the bot's own that takes it (the bags first: the worn read and
+        // its scores come last); with none it is not offered (WPC35 gives it a vellum)
+        if (recipe->effect == Recipes::Effect::Enchant && !EnchantTarget(bot, craft.spell))
             continue;
         at = i;
         return CraftOrder{craft.spell, 0, recipe->focus, casts};
