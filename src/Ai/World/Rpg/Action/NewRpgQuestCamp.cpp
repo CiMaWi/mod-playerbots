@@ -19,14 +19,17 @@
 
 #include "Awareness.h"
 #include "AwarenessRules.h"
+#include "BotTravel.h"
 #include "Creature.h"
 #include "DungeonAsk.h"
 #include "EliteQuestRules.h"
 #include "EventLog.h"
 #include "GoalInterface.h"
 #include "Group.h"
+#include "HeldTrip.h"
 #include "NewRpgAction.h"
 #include "NewRpgInfo.h"
+#include "NewRpgStatusEnd.h"
 #include "ObjectAccessor.h"
 #include "PlannerBotState.h"
 #include "PlannerService.h"
@@ -37,6 +40,7 @@
 #include "QuestGroupConfig.h"
 #include "QuestGroupRules.h"
 #include "QuestTakeRules.h"
+#include "Steering.h"
 #include "Timer.h"
 #include "WorldLog.h"
 #include "WorldLogFormat.h"
@@ -270,13 +274,39 @@ bool NewRpgDoQuestAction::StepToSpot(NewRpgInfo::DoQuest& data)
     Planner::QuestOrderRun const& run = *data.order;
     if (!spotWord || spotNode != run.order.node)
         return false;
-    auto const word = static_cast<Planner::QuestFieldExec::SpotWord>(spotWord - 1);
-    // Another member is busy at the spot and nothing is in reach of it: the member stands until its next look
-    if (word == Planner::QuestFieldExec::SpotWord::Stay)
-        return true;
-    if (word != Planner::QuestFieldExec::SpotWord::Walk)
+    using Planner::QuestFieldExec::SpotWord;
+    auto const word = static_cast<SpotWord>(spotWord - 1);
+    if (word != SpotWord::Stay && word != SpotWord::Walk)
         return false;
     float const reach = AwarenessRules::STRENGTH.helpYards / 2.0f;
+    // WS17f round 9 (SpotEndsTrip): the answer holds the member, so the order's own trip to elsewhere ends here; its
+    // end is read at once, so no later walk of the order takes it for its own
+    BotTravel& travel = botAI->GetTravel();
+    HeldTrip const* const trip = travel.Trip();
+    bool const tripHeld = trip && travel.TripHolder() == static_cast<uint32>(botAI->rpgInfo.GetStatus());
+    bool const tripEnds = Planner::QuestFieldExec::SpotEndsTrip(
+        word, tripHeld, tripHeld ? trip->dest.GetExactDist2d(spotX, spotY) : 0.0f, reach);
+    if (tripEnds)
+    {
+        // an interrupted trip's row names who dropped it (AbortTrip): `trip abort spot`, Travel abort:interrupted
+        RpgStatus::TripEnded(botAI, StatusEnd::Outcome::Interrupted,
+                             {.word = "spot", .text = "the group's spot holds the member"});
+        RpgStatus::TakeTripEnd(botAI);
+    }
+    // Another member is busy at the spot and nothing is in reach of it, or the party is not there yet: the member
+    // stands until its next look; a walk of the order under way stops (its local piece would carry it on)
+    if (word == SpotWord::Stay)
+    {
+        if (tripEnds || data.walkDest != WorldPosition())
+        {
+            ResetWalk(data);
+            if (bot->isMoving() && !Steering::Refuses(botAI))
+                bot->StopMoving();
+        }
+        return true;
+    }
+    if (tripEnds)
+        ResetWalk(data);
     if (bot->GetExactDist2d(spotX, spotY) <= reach)
     {
         spotWord = 0;  // there: the next look answers anew

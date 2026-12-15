@@ -1555,6 +1555,15 @@ inline SpotChoice SpotAnswer(std::vector<Candidate>& candidates, Spot const& spo
         return {SpotWord::Walk, spot.x, spot.y};
     return {idle && !candidates.empty() ? SpotWord::Move : SpotWord::Stay, spot.x, spot.y};
 }
+
+// WS17f round 9: a spot answer that holds the member (Stay at the spot, or Walk to it) ends the order's own trip
+// (`tripHeld`: the member's status holds one) unless it is a Walk whose trip already ends within `reach` of the spot
+// (`tripToSpotYards`). The trip's follower steps it between looks, so a trip left running carries the member past the
+// spot (run 8: a lead's party wait at the spot while its order's trip walked it on to the elite)
+inline bool SpotEndsTrip(SpotWord word, bool tripHeld, float tripToSpotYards, float reach)
+{
+    return tripHeld && (word == SpotWord::Stay || (word == SpotWord::Walk && tripToSpotYards > reach));
+}
 }  // namespace QuestFieldExec
 }  // namespace Planner
 

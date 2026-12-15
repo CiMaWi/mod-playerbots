@@ -799,14 +799,15 @@ bool NewRpgDoQuestAction::DoOrder(NewRpgInfo::DoQuest& data)
             return true;
         }
     }
+    // Groups-guilds WS17f (WS.49): at its group's held stop a member walks to the group's spot, or stands there while
+    // another is busy with nothing in reach of it or its party is not there yet (its last look's answer). Before the
+    // trip's turn: the answer ends the order's own trip to elsewhere (round 9, QuestFieldExec::SpotEndsTrip)
+    if (StepToSpot(data))
+        return true;
     // Planner PN48 (PN.56): on the order's trip a look that holds nothing ends the pass (no wait, trigger, empty look
     // or walk): the trip is the walk, and its follower steps on (QuestFieldExec::YieldOf)
     if (botAI->GetTravel().Trip())
         return false;
-    // Groups-guilds WS17f (WS.49): at its group's held stop a member walks to the group's spot, or stands there while
-    // another is busy with nothing in reach of it (its last look's answer)
-    if (StepToSpot(data))
-        return true;
     // Awareness AW54d (DP.23): a look that left a creature and holds none waits aside or ends the order (awareness's
     // NewRpgQuestWait.cpp); else nothing was left. AS33 (AS32 fault 1b): asked before the trigger's walk, since an
     // open wait holds every step to the aim, a trigger's too; a node whose look left a creature is not reported empty
@@ -1110,12 +1111,17 @@ bool NewRpgDoQuestAction::SeekTarget(NewRpgInfo::DoQuest& data, float maxYards, 
     bool const seen = bot->IsWithinLOSInMap(target);
     LOG_DEBUG("playerbots", "[New RPG] {} holds quest target {} ({} yd) for quest {} objective {}", bot->GetName(),
               data.targetGuid.ToString(), targetYards, data.questId, data.objectiveIdx);
-    // Groups-guilds WS17f: the target's x, y (alternatives 3, 4), so a hold reads against its group's spot row
+    // Groups-guilds WS17f: the target's x, y (alternatives 3, 4), so a hold reads against its group's spot row; round
+    // 9: `spot` (alternative 5) what kept the seek, 1 the group's spot (a Take, or the switch of a spot take), 2 none
+    // with the spot to follow the take (Move), 0 none (no spot: not a group's held stop, or no look)
+    uint8 const kept =
+        atSpot ? 1 : (spotWord == 1 + static_cast<uint8>(Planner::QuestFieldExec::SpotWord::Move) ? 2 : 0);
     Trace(bot, "hold", seen ? "los" : "no_los", targetYards, data.questId,
           {{"entry", static_cast<float>(target->GetEntry())},
            {"candidates", static_cast<float>(candidates)},
            {"x", target->GetPositionX()},
-           {"y", target->GetPositionY()}});
+           {"y", target->GetPositionY()},
+           {"spot", static_cast<float>(kept)}});
     return true;
 }
 

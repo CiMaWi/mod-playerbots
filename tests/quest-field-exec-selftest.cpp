@@ -4661,6 +4661,26 @@ SpotCounts SpotRuns(std::uint32_t seed, SpotMutant mutant, std::size_t runs)
     return counts;
 }
 
+// WS17f round 9 (SpotEndsTrip): a spot answer that holds the member ends the order's own trip unless it is a Walk to
+// the spot already (run 8: the party lead's Stay left its trip running, and the follower walked it on to the elite)
+void SpotTrips()
+{
+    using X::SpotWord;
+    constexpr float REACH = 15.0f;
+    Check(X::SpotEndsTrip(SpotWord::Stay, true, 0.0f, REACH) && X::SpotEndsTrip(SpotWord::Stay, true, 80.0f, REACH),
+          "spot trip: a Stay ends the held trip wherever it goes (mutant: the Stay left to the trip, run 8)");
+    Check(
+        X::SpotEndsTrip(SpotWord::Walk, true, REACH + 0.1f, REACH) &&
+            !X::SpotEndsTrip(SpotWord::Walk, true, REACH, REACH) && !X::SpotEndsTrip(SpotWord::Walk, true, 0.0f, REACH),
+        "spot trip: a Walk ends a trip to elsewhere and keeps one to the spot (mutant: every walk's trip begun anew)");
+    bool none = true;
+    for (SpotWord const word : {SpotWord::Take, SpotWord::Move, SpotWord::Walk, SpotWord::Stay})
+        for (float const yards : {0.0f, 80.0f})
+            none = none && !X::SpotEndsTrip(word, false, yards, REACH) &&
+                   (word == SpotWord::Walk || word == SpotWord::Stay || !X::SpotEndsTrip(word, true, yards, REACH));
+    Check(none, "spot trip: no trip held ends nothing, and a Take or Move keeps the trip (the engage owns the walk)");
+}
+
 void SpotWalk(std::uint32_t seed)
 {
     constexpr std::size_t RUNS = 3000;
@@ -4784,6 +4804,7 @@ int main(int argc, char** argv)
     PickByWorth();
     SeenEmpty(seed);
     SpotWalk(seed);
+    SpotTrips();
     ExploreTriggers();
     HelpOrders();
     TripYields();
