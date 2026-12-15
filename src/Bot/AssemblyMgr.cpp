@@ -9,13 +9,17 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <optional>
+#include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 #include "AssemblyConfig.h"
 #include "CharacterCache.h"
 #include "Chat.h"
 #include "DungeonAsk.h"
+#include "DungeonWishRules.h"
 #include "EventLog.h"
 #include "FriendMgr.h"
 #include "FriendsConfig.h"
@@ -83,6 +87,32 @@ char const* RefusalWord(int64 code)
 }
 
 // The live purposes of kind dungeon (assembling, gathering or on their run), whoever set them. World thread
+// Dungeons WD26 (WD.32, WD.3): a questing group's dungeon request seeks the roles its members do not fill
+// (DungeonWish::PartyRequestOf), in the band the asker's needs name, with every member online and in that band. On the
+// world thread, which may read every member. Empty when the slots are set, else why not
+std::string PartySlots(Group const& group, Request& request)
+{
+    if (request.slots.empty())
+        return "the asker's needs name no slot";
+    uint8 const minLevel = request.slots.front().minLevel;
+    uint8 const maxLevel = request.slots.front().maxLevel;
+    std::vector<uint8> roles;
+    for (Group::MemberSlot const& slot : group.GetMemberSlots())
+    {
+        Player* member = ObjectAccessor::FindConnectedPlayer(slot.guid);
+        if (!member)
+            return "a member of the group is offline";
+        if (member->GetLevel() < minLevel || member->GetLevel() > maxLevel)
+            return "a member of the group is outside the dungeon's band";
+        roles.push_back(DungeonAsk::SpecRoles(member));
+    }
+    std::optional<Request> party = DungeonWish::PartyRequestOf(roles, minLevel, maxLevel);
+    if (!party)
+        return "the members' roles leave no seat in a party";
+    request.slots = std::move(party->slots);
+    return "";
+}
+
 uint32 LiveDungeonPurposes()
 {
     uint32 live = 0;
@@ -315,6 +345,10 @@ std::string AssemblyMgr::Want(Player* asker, WantOrder const& order, int64* refu
         if (!questing || questing->state != State::Ready || !GroupPurposeRules::ReopensAs(questing->kind, order.kind) ||
             !ObjectAccessor::FindConnectedPlayer(PlayerGuid(questing->asker)))
             return refuse(REFUSED_GROUPED, "the bot is in a group: a request starts alone or from a questing group");
+        // Dungeons WD26: the asker's needs are its own lone party's; the group's are the roles its members leave open
+        if (order.kind == Kind::Dungeon)
+            if (std::string const wrong = PartySlots(*group, request); !wrong.empty())
+                return refuse(REFUSED_INVALID, wrong);
         if (group->isRaidGroup() || group->GetMembersCount() + request.slots.size() > MAXGROUPSIZE)
             return refuse(REFUSED_INVALID, "the group has no room for the slots");
         request.asker = questing->asker;

@@ -13,12 +13,17 @@
 #include "AssemblyMgr.h"
 #include "AssemblyRules.h"
 #include "DungeonCatalog.h"
+#include "DungeonQuests.h"
 #include "GameTime.h"
+#include "GossipDef.h"
 #include "Group.h"
 #include "GroupProvisions.h"
 #include "GroupPurposeMgr.h"
 #include "NewRpgInfo.h"
 #include "NewRpgStatusEnd.h"
+#include "ObjectAccessor.h"
+#include "ObjectMgr.h"
+#include "PlannerService.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "TestConstraints.h"
@@ -125,7 +130,8 @@ bool NewRpgDoJoinAction::Execute(Event /*event*/)
             return true;
         }
         if (held)
-            return Hold(purpose->map, purpose->x, purpose->y, purpose->z);
+            return Hold(purpose->map, purpose->x, purpose->y, purpose->z, purpose->asker,
+                        purpose->kind == GroupPurposeRules::Kind::Dungeon ? purpose->target : 0);
         if (asker && purpose->state == GroupPurposeRules::State::Assembling &&
             purpose->step == static_cast<uint8>(AssemblyRules::Step::City))
         {
@@ -176,7 +182,7 @@ bool NewRpgDoJoinAction::Gather(NewRpgInfo::DoJoin const& data, uint32 map, floa
     return true;
 }
 
-bool NewRpgDoJoinAction::Hold(uint32 map, float x, float y, float z)
+bool NewRpgDoJoinAction::Hold(uint32 map, float x, float y, float z, uint32 asker, uint32 dungeon)
 {
     // A member short of food or water walks on into the vendor's reach (the meeting radius is wider than the reach of
     // an interaction), where the `provision vendor` trigger buys; a provisioned one stands within the meeting radius.
@@ -188,7 +194,84 @@ bool NewRpgDoJoinAction::Hold(uint32 map, float x, float y, float z)
         GoTo(place, VENDOR_REACH_YARDS);
         return true;
     }
+    if (TakeQuests(map, x, y, asker, dungeon))
+        return true;
     return Stand(map, x, y, z);
+}
+
+bool NewRpgDoJoinAction::TakeQuests(uint32 map, float x, float y, uint32 asker, uint32 dungeon)
+{
+    // The list is made once per purpose (DungeonQuests::Next): without a catalogue dungeon or its quests it is empty,
+    // so the world thread does not wait for it. A giver not found at its spawn, a failed walk or approach drops the
+    // giver's quests for this purpose, so the set-out is never held past the wait
+    std::shared_ptr<DungeonCatalog::Catalogue const> const catalogue = dungeon ? DungeonCatalog::Current() : nullptr;
+    DungeonCatalog::Entry const* entry = catalogue && catalogue->questsResolved ? catalogue->Find(dungeon) : nullptr;
+    std::optional<DungeonQuests::Visit> const visit = DungeonQuests::Next(bot, botAI, asker, entry, map, x, y);
+    if (!visit)
+        return false;
+
+    WorldObject* giver = nullptr;
+    if (bot->GetMapId() == visit->mapId && bot->GetDistance2d(visit->x, visit->y) <= GIVER_SEARCH_YARDS)
+    {
+        if (visit->isObject)
+            giver = bot->FindNearestGameObject(visit->entry, GIVER_SEARCH_YARDS);
+        else
+            giver = bot->FindNearestCreature(visit->entry, GIVER_SEARCH_YARDS);
+    }
+    if (!giver)
+    {
+        ::GoTo::Answer const walked =
+            GoTo(WorldPosition(visit->mapId, visit->x, visit->y, visit->z), GIVER_PLACE_REACH_YARDS);
+        if (walked != ::GoTo::Answer::Going)
+            DungeonQuests::DropGiver(bot, asker, visit->giver,
+                                     walked == ::GoTo::Answer::There ? "no_giver" : "unreachable", visit->yards);
+        return true;
+    }
+    ::GoTo::Answer const approached = Approach(giver->GetGUID());
+    if (approached == ::GoTo::Answer::Going)
+        return true;
+    if (approached == ::GoTo::Answer::Failed)
+    {
+        DungeonQuests::DropGiver(bot, asker, visit->giver, "unreachable", visit->yards);
+        return true;
+    }
+    TakeAt(giver->GetGUID(), asker, visit->giver, visit->quests, visit->yards);
+    return true;
+}
+
+void NewRpgDoJoinAction::TakeAt(ObjectGuid guid, uint32 asker, uint32 giver, std::vector<uint32> const& quests,
+                                float yards)
+{
+    // As InteractWithNpcOrGameObjectForQuest, limited to the listed quests: the giver's quest menu, the game's take
+    // check and its accept
+    WorldObject* object = ObjectAccessor::GetWorldObject(*bot, guid);
+    if (!object || !bot->CanInteractWithQuestGiver(object))
+    {
+        DungeonQuests::DropGiver(bot, asker, giver, "unreachable", yards);
+        return;
+    }
+    bot->PrepareQuestMenu(guid);
+    QuestMenu const& menu = bot->PlayerTalkClass->GetQuestMenu();
+    for (uint32 const id : quests)
+    {
+        bool offered = false;
+        for (uint8 idx = 0; idx < menu.GetMenuItemCount(); ++idx)
+            offered = offered || menu.GetItem(idx).QuestId == id;
+        Quest const* quest = sObjectMgr->GetQuestTemplate(id);
+        bool taken = false;
+        if (offered && quest && bot->GetQuestStatus(id) == QUEST_STATUS_NONE && bot->CanTakeQuest(quest, false) &&
+            bot->CanAddQuest(quest, false))
+        {
+            AcceptQuest(quest, guid);
+            taken = bot->GetQuestStatus(id) != QUEST_STATUS_NONE;
+        }
+        if (taken)
+        {
+            Planner::NoteBusiness(botAI);
+            botAI->RecordQuestAccepted(id);
+        }
+        DungeonQuests::Done(bot, asker, id, taken ? "taken" : (offered ? "refused" : "not_offered"), yards);
+    }
 }
 
 bool NewRpgDoJoinAction::Stand(uint32 map, float x, float y, float z)

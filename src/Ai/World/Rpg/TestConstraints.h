@@ -157,6 +157,9 @@ constexpr std::uint32_t SLOW_SPELL = 1715;
 // groups and guilds WS13c (WS.31): a case bot forms and joins a questing group by itself only under it; a bot with any
 // other constraint and without it neither asks nor is asked (QuestGroupBoard's forming; bit 53: 46 is another branch's)
 constexpr Set QGROUPS = Set{1} << 53;
+// a bot held by noquest still computes and takes its dungeon's quests (dungeons WD27-ii; bit 54): the dungeon take list
+// is the one quest choice it passes, every other quest choice stays held
+constexpr Set TAKEQUEST = Set{1} << 54;
 // groups and guilds WS17c: a questing member's breaks ask the one rule no review (PlannerService SubmitGoals), so it
 // never leaves its group by that rule; its activity and interlude leaves stay (bit 55: 54 is another branch's)
 constexpr Set NOLEAVE = Set{1} << 55;
@@ -274,6 +277,9 @@ constexpr Row ROWS[] = {
     {"qgroups", Kind::Other, QGROUPS,
      "questing group forming (QuestGroupBoard Ask): a bot with other rows, and every bot while "
      "Playerbots.QuestGroup.FreeForming is off, forms and joins a questing group only under it; nothing to apply"},
+    {"takequest", Kind::Other, TAKEQUEST,
+     "dungeon take list (DungeonQuests.cpp ListOf): computed and acted on although noquest holds the bot; nothing to "
+     "apply"},
     {"noleave", Kind::Other, NOLEAVE,
      "questing member's break (PlannerService SubmitGoals): asks no review, so the bot never leaves its group by the "
      "one rule; nothing to apply"},
@@ -384,6 +390,9 @@ inline bool LeaveJudged(Set set) { return !(set & LEAVEHOLD); }
 inline bool Retreats(Set set) { return !(set & NORETREAT); }
 // the rpg quest pick accepts and the quest log upkeep drops only while this holds (a turn-in stays allowed)
 inline bool QuestChoicesAllowed(Set set) { return !(set & NOQUEST); }
+// the dungeon's take list (DungeonQuests.cpp ListOf) is computed while the bot may take a quest, or under takequest
+// whatever noquest holds (nothing else passes: every other quest choice reads QuestChoicesAllowed)
+inline bool DungeonTakeAllowed(Set set) { return QuestChoicesAllowed(set) || (set & TAKEQUEST) != 0; }
 // the giver search (NewRpgHelpers::FindQuestGiver) walks to a giver with a turn-in, or with a quest to accept only
 // while the bot may accept one: otherwise it stands at a giver it will take nothing from
 inline bool GiverSought(bool canReward, bool canAccept, Set set)

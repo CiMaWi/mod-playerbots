@@ -260,7 +260,10 @@ struct SharedFrom
 // second (a share waits for a place, not for a moment of the planner)
 constexpr float SHARE_YARDS = 30.0f;
 constexpr uint32 SHARE_CHECK_MS = IN_MILLISECONDS;
+}  // namespace
 
+namespace QuestShare
+{
 // Why a member of the sharer's group on its map does not take a shared quest: the core's push checks in their order
 // (WorldSession::HandlePushQuestToParty, whose answers go to the sharer's client), the game's take check split by the
 // part that fails; null when the push offers it to the member. A bot no client plays has no log limit (the fork's
@@ -341,7 +344,7 @@ std::vector<uint64> GiveShare(Player* holder, uint32 questId, uint64 named)
              members.size());
     return reached;
 }
-}  // namespace
+}  // namespace QuestShare
 
 // WS13c: an evaluation job's answer for the world thread: the newcomer, the side it would join (a lone bot or a group
 // with the roster the job read), the one rule's answer and the newcomer's figures
@@ -1676,7 +1679,7 @@ void QuestGroupBoard::GiveShares(uint32 now)
         }
         if (!holder->IsWithinDistInMap(recipient, SHARE_YARDS))
             continue;
-        for (uint64 member : GiveShare(holder, share.quest, share.recipient))
+        for (uint64 member : QuestShare::GiveShare(holder, share.quest, share.recipient))
             settled.emplace_back(member, share.quest);
         settled.emplace_back(share.recipient, share.quest);
     }

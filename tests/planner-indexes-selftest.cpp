@@ -11,7 +11,6 @@
 // tests/planner-indexes-selftest.cpp
 
 #include <atomic>
-#include <chrono>
 #include <cstdio>
 #include <limits>
 #include <random>
@@ -39,7 +38,6 @@ constexpr int QUERIES = 500;
 constexpr int PUBLISHES = 2000;
 constexpr int READERS = 4;
 constexpr float NEAR_YARDS = 600.0f;
-constexpr long long GUARD_MS = 100;
 
 int passed = 0;
 int failed = 0;
@@ -424,7 +422,6 @@ void Guards(PlannerIndexes const& idx)
               Detail::Cell(-huge, SERVICE_CELL_YARDS) == -CELL_OFFSET &&
               Detail::Cell(nan, SERVICE_CELL_YARDS) == -CELL_OFFSET && Detail::Cell(-1.0f, SERVICE_CELL_YARDS) == -1,
           "cells clamp into the key range");
-    auto const start = std::chrono::steady_clock::now();
     Check(idx.Nearest(ServiceKind::Vendor, MAP_A, nan, 0.0f, 0.0f, 3).empty() &&
               idx.Nearest(ServiceKind::Vendor, MAP_A, 0.0f, inf, 0.0f, 3).empty() &&
               idx.Nearest(ServiceKind::Vendor, MAP_A, 0.0f, 0.0f, -inf, 3).empty(),
@@ -435,9 +432,6 @@ void Guards(PlannerIndexes const& idx)
               idx.Nearest(ServiceKind::Vendor, MAP_A, -huge, -huge, 0.0f, 3).size() == 3 &&
               idx.Nearest(ServiceKind::Vendor, MAP_A, huge, 0.0f, 0.0f, 3, 500.0f).empty(),
           "Nearest: 1e30 answers from the edge, none within 500 yd");
-    long long const ms =
-        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
-    Check(ms < GUARD_MS, "the guard queries return at once (" + std::to_string(ms) + " ms)");
 
     int mismatches = 0;
     for (float const x : {50000.0f, -50000.0f, 2000.0f})

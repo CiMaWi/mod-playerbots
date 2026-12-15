@@ -13,6 +13,7 @@
 #include <string>
 #include <string_view>
 #include <tuple>
+#include <unordered_map>
 #include <unordered_set>
 
 #include "Awareness.h"
@@ -38,6 +39,7 @@ namespace
 Planner::SharedSlot<Catalogue> _slot;
 bool _resolvePending = false;  // world thread only
 bool _gatherPending = false;   // world thread only
+bool _questsPending = false;   // world thread only
 // The travel nodes read around an entrance for its gathering place (more than lie within the bound in every city)
 constexpr std::size_t GATHERING_NODES = 256;
 constexpr std::array<char const*, 3> GROUND_WORDS = {"quiet", "passable", "deadly"};
@@ -206,6 +208,48 @@ void ResolveGathering()
     _slot.Publish(std::move(next));
 }
 
+// The dungeons' quests (WD27, WD.33): one pass over the quest index, each dungeon quest to the entries of the maps it
+// ends on or whose objectives lie on (DungeonWish::InsideQuest); the wings of one map list the same quests
+void ResolveQuests()
+{
+    std::shared_ptr<Catalogue const> const current = _slot.Current();
+    std::shared_ptr<Planner::QuestIndex const> const index = Planner::Quests();
+    if (!current || !index)
+    {
+        LOG_ERROR("playerbots",
+                  "Dungeon catalogue: the dungeons' quests stay unresolved (no catalogue or quest index)");
+        return;
+    }
+
+    auto next = std::make_shared<Catalogue>(*current);
+    std::unordered_map<std::uint32_t, std::vector<Entry*>> byMap;
+    for (Entry& entry : next->entries)
+    {
+        entry.quests.clear();
+        byMap[entry.mapId].push_back(&entry);
+    }
+    std::size_t listed = 0;
+    std::size_t withQuests = 0;
+    for (Planner::QuestRecord const& quest : index->quests)
+    {
+        if (!DungeonWish::AnyDungeonQuest(quest))
+            continue;
+        for (auto const& [mapId, entries] : byMap)
+            if (DungeonWish::InsideQuest(*index, quest, mapId))
+                for (Entry* entry : entries)
+                    entry->quests.push_back(quest.id);
+    }
+    for (Entry const& entry : next->entries)
+    {
+        listed += entry.quests.size();
+        withQuests += entry.quests.empty() ? 0 : 1;
+    }
+    next->questsResolved = true;
+    LOG_INFO("playerbots", "Dungeon catalogue: {} quests listed for {} of {} dungeons", listed, withQuests,
+             next->entries.size());
+    _slot.Publish(std::move(next));
+}
+
 void TryProvisions()
 {
     if (Planner::IndexesFailed())
@@ -295,6 +339,7 @@ void Load()
     _slot.Publish(std::move(catalogue));
     _resolvePending = true;
     _gatherPending = true;
+    _questsPending = true;
 }
 
 void TryResolve()
@@ -307,6 +352,12 @@ void TryResolve()
         PLAYERBOT_CHECK_WORLD_THREAD("DungeonCatalog::TryResolve gathering");
         _gatherPending = false;
         ResolveGathering();
+    }
+    if (_questsPending && Planner::QuestsReady())
+    {
+        PLAYERBOT_CHECK_WORLD_THREAD("DungeonCatalog::TryResolve quests");
+        _questsPending = false;
+        ResolveQuests();
     }
 }
 
@@ -370,14 +421,23 @@ bool HandleCatalogueCommand(ChatHandler* handler, char const* args)
         ++shown;
         handler->PSendSysMessage(
             "DUNGEON {} {} '{}' map {} band {}-{} offered {} trigger {} at {} {:.1f} {:.1f} {:.1f} run {:.0f}min "
-            "wipes {:.2f} reach a {} h {} {} {} {} {}",
+            "wipes {:.2f} reach a {} h {} {} {} {} {} quests {}",
             entry.row.id, entry.row.wing.empty() ? "-" : entry.row.wing, entry.name, entry.mapId, entry.minLevel,
             entry.maxLevel, entry.row.offered ? "yes" : "no", entry.row.trigger, entry.outsideMapId, entry.x, entry.y,
             entry.z, entry.row.runMinutes, entry.row.wipeRate,
             REACH_WORDS[static_cast<std::size_t>(entry.ReachOf(Team::Alliance))],
             REACH_WORDS[static_cast<std::size_t>(entry.ReachOf(Team::Horde))],
             ProvisionsText(*catalogue, entry, Team::Alliance), ProvisionsText(*catalogue, entry, Team::Horde),
-            GatheringText(*catalogue, entry, Team::Alliance), GatheringText(*catalogue, entry, Team::Horde));
+            GatheringText(*catalogue, entry, Team::Alliance), GatheringText(*catalogue, entry, Team::Horde),
+            catalogue->questsResolved ? std::to_string(entry.quests.size()) : std::string("pending"));
+        // WD27: the dungeon's quests by id when one dungeon is asked for
+        if (byId && !entry.quests.empty())
+        {
+            std::string ids;
+            for (std::uint32_t const quest : entry.quests)
+                ids += Acore::StringFormat("{}{}", ids.empty() ? "" : " ", quest);
+            handler->PSendSysMessage("DUNGEON {} quests: {}", entry.row.id, ids);
+        }
     }
     if (!filter.empty() && !shown)
         handler->PSendSysMessage("DUNGEON catalogue: no dungeon {}", filter);

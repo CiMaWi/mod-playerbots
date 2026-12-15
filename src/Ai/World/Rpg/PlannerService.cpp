@@ -42,6 +42,7 @@
 #include "DungeonAsk.h"
 #include "DungeonCatalog.h"
 #include "DungeonVisits.h"
+#include "DungeonWishRules.h"
 #include "EventLog.h"
 #include "FarTaste.h"
 #include "Formulas.h"
@@ -330,16 +331,23 @@ std::vector<Goals::JoinOffer> OffersOf(Planner::BotState const& state, Player* b
     return offers;
 }
 
-// Dungeons WD5e (plan section 3.4): the dungeons a bot alone, alive and without a purpose may ask a party for: the
-// catalogue's offered entries in its level band, with its faction's facts, the tier by the core's disables (as OffersOf
-// reads it), its meeting place and whether it is a first visit. The job fills the quests and the walks
-// (Goals::FillDungeons). O(catalogue) per snapshot
+// Dungeons WD5e (plan section 3.4): the dungeons a bot alone, alive and without a purpose, or a questing group's asker
+// at Ready (WD26), may ask a party for: the catalogue's offered entries in its level band, with its faction's facts,
+// the tier by the core's disables (as OffersOf reads it), its meeting place and whether it is a first visit. The job
+// fills the quests and the walks and checks the members' band (Goals::FillDungeons, DungeonPartyOf). O(catalogue) per
+// snapshot
 std::vector<Goals::DungeonCandidate> DungeonsOf(Player* bot)
 {
     std::vector<Goals::DungeonCandidate> candidates;
-    // Assembly takes requests of lone random bots only (AssemblyMgr::Want)
-    if (bot->GetGroup() || !bot->IsAlive() || GroupPurposeMgr::Instance().PurposeOf(bot) ||
-        !sRandomPlayerbotMgr.IsRandomBot(bot))
+    // Assembly takes requests of lone random bots and of a questing group's asker through its Ready purpose, which
+    // reopens as the request (AssemblyMgr::Want)
+    Group const* const group = bot->GetGroup();
+    std::optional<GroupPurposeMgr::ViewEntry> const purpose = GroupPurposeMgr::Instance().PurposeOf(bot);
+    bool const groupAsker = group && purpose && purpose->kind == GroupPurposeRules::Kind::Questing &&
+                            purpose->state == GroupPurposeRules::State::Ready &&
+                            purpose->asker == bot->GetGUID().GetCounter() && !group->isRaidGroup() &&
+                            group->GetMembersCount() < DungeonWish::PARTY_SIZE;
+    if (((group || purpose) && !groupAsker) || !bot->IsAlive() || !sRandomPlayerbotMgr.IsRandomBot(bot))
         return candidates;
     std::shared_ptr<DungeonCatalog::Catalogue const> const catalogue = DungeonCatalog::Current();
     if (!catalogue)
