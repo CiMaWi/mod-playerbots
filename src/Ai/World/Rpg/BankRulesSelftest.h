@@ -876,6 +876,14 @@ inline void CheckStock(Checker& checker)
                   "gear still goes to the gear provider, kept_for_level");
     BankIn none = MakeIn(80, {Potion(51, 20)}, {}, 4, 20);
     checker.Check(PlanBankVisit(none).verdicts.empty(), "a potion demand does not list is no stock");
+
+    // WPC32: demand's keep is claimed per whole stack. A want of 5 over two stacks of 20 keeps one stack and leaves the
+    // other unclaimed: the auction visit lists it (ListsStack), the kept one never
+    BankIn const wantFive = StockIn(80, {Potion(61, 20), Potion(62, 20)}, {}, {{POTION, POTION_WORTH, 5, 0}}, 0);
+    checker.Check(wantFive.bags.size() == 2 &&
+                      wantFive.bags[0].item.stockCarried != wantFive.bags[1].item.stockCarried &&
+                      !wantFive.bags[0].item.stockLater && !wantFive.bags[1].item.stockLater,
+                  "a want of 5 over two stacks of 20: one stack is demand's, the other is claimed by no keep");
 }
 
 // NE7 (needs-and-errands), the night lab5-20261122-030123: all 28 deposit_withdrawn_again rows were stacks of an entry
