@@ -11057,6 +11057,19 @@ void TestAw17Rows()
               RetreatLostPct(500, 600, 1000) == 0 && RetreatLostPct(100, 0, 0) == 0 &&
               RetreatLostPct(1000, 994, 1000) == 1,
           "AW17 rows: the health lost in whole % of the maximum, none for a rise or without a maximum");
+    // AT5b: the refused row's amount gives its four parts back, negative ends and caps too
+    auto const refused = [](double leave, double stay, std::uint32_t theirs, double worth, int leavePct, int stayPct,
+                            std::uint32_t price, std::uint32_t hundredths)
+    {
+        std::int64_t const amount = RetreatRefusedAmount(leave, stay, theirs, worth);
+        return static_cast<int>(amount & 0xFFFF) - 32768 == leavePct &&
+               static_cast<int>((amount >> 16) & 0xFFFF) - 32768 == stayPct &&
+               static_cast<std::uint32_t>((amount >> 32) & 0xFFFF) == price &&
+               static_cast<std::uint32_t>(amount >> 48) == hundredths && amount >= 0;
+    };
+    Check(refused(0.184, -0.25, 1732, 2.0, 18, -25, 1732, 200) && refused(-4.2, 1.0, 0, 2.9, -420, 100, 0, 290) &&
+              refused(1e9, -1e9, 100000, 99.0, 32767, -32768, 65535, 4095),
+          "AT5b: the Retreat refused amount");
 }
 
 // Named cases (§3.10 part 1): one creature of the warrior's level at W 2.0 costs 25 % to kill and 8.5 % to flee

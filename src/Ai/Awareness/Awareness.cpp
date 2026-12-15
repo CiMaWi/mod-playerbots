@@ -2636,7 +2636,8 @@ bool ActsAgain(Player* bot, Store const& store)
 
 // Asks the fight judgement and keeps its answer; a `decision fight` row when the verdict changed (the open's start
 // value is stay): choice the verdict, reason the moment (open, joined, hurt) or, for a stay the scope answered, the
-// scope's word, value the units' strength, alternatives the two ends and ours, ref the units judged
+// scope's word, value the units' strength, alternatives the two ends and the bot's worth (ours follows from the three),
+// ref the units judged
 void JudgeOpenFight(Player* bot, Store& store, AwarenessRules::FightWhy why)
 {
     PerfMonitorOperation* pmo =
@@ -2645,10 +2646,11 @@ void JudgeOpenFight(Player* bot, Store& store, AwarenessRules::FightWhy why)
     AwarenessRules::FightAnswer const answer = AwarenessRules::JudgeFight(input);
     // AT5a: a finishing wait begun or ended writes its row too (stay `finishing`; at the kill leave, or stay dropped)
     bool const changed = answer.verdict != store.fightAnswer.verdict || answer.finishing != store.fightAnswer.finishing;
+    double const worth = AwarenessRules::WorthOf(store.worth);
     // The leave the forecast refused (once, when the state turns true; a refused take already wrote its row)
     if (AwarenessRules::LeaveRefused(answer) && !AwarenessRules::LeaveRefused(store.fightAnswer))
         EventLog::Emit(bot, EventLog::EventType::Retreat, "refused", answer.chaserCount,
-                       static_cast<int64>(std::lround(answer.leaveEnd * 100.0)));
+                       AwarenessRules::RetreatRefusedAmount(answer.leaveEnd, answer.stayEnd, answer.theirs, worth));
     store.fightAnswer = answer;
     store.fightJudgedPct = input.healthPct;
     if (changed)
@@ -2660,7 +2662,7 @@ void JudgeOpenFight(Player* bot, Store& store, AwarenessRules::FightWhy why)
                            static_cast<float>(Figure(answer.theirs)),
                            {{"stay", static_cast<float>(answer.stayEnd)},
                             {"leave", static_cast<float>(answer.leaveEnd)},
-                            {"ours", static_cast<float>(Figure(answer.ours))}},
+                            {"worth", static_cast<float>(worth)}},
                            answer.chaserCount);
     }
     if (pmo)
@@ -3390,14 +3392,16 @@ void EndFlight(PlayerbotAI* botAI, Player* bot, Store& store, AwarenessRules::Fl
         EventLog::Emit(bot, EventLog::EventType::Retreat, "danger", static_cast<uint32>(danger),
                        static_cast<int64>(getMSTimeDiff(stretchMs, store.flight.takeMs) / 1000));
     float const flightSeconds = static_cast<float>(getMSTimeDiff(store.flight.takeMs, getMSTime()) / 1000);
+    float const worth = static_cast<float>(AwarenessRules::WorthOf(store.worth));
     if (end == AwarenessRules::FlightOutcome::Turned)
         WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Fight, AwarenessRules::Word(end), "flight", flightSeconds,
                            {{"ours", static_cast<float>(Figure(store.flightTurn.ours))},
-                            {"weight", static_cast<float>(Figure(store.flightTurn.weight))}},
+                            {"weight", static_cast<float>(Figure(store.flightTurn.weight))},
+                            {"worth", worth}},
                            store.flightChasers.count);
     else
         WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Fight, AwarenessRules::Word(end), "flight", flightSeconds,
-                           {}, store.flightChasers.count);
+                           {{"worth", worth}}, store.flightChasers.count);
     if ((end == AwarenessRules::FlightOutcome::Caught || end == AwarenessRules::FlightOutcome::Bound ||
          end == AwarenessRules::FlightOutcome::Turned) &&
         bot->IsAlive())
@@ -3474,8 +3478,10 @@ bool TakeFlight(PlayerbotAI* botAI, FlightCause cause)
     if (cause != FlightCause::Unfightable && !AwarenessRules::TakesFlight(store->fightAnswer, forecast))
     {
         store->fightAnswer.verdict = AwarenessRules::FightVerdict::Stay;
-        EventLog::Emit(bot, EventLog::EventType::Retreat, "refused", forecast.chasing,
-                       static_cast<int64>(std::lround(forecast.healthEnd * 100.0)));
+        EventLog::Emit(
+            bot, EventLog::EventType::Retreat, "refused", forecast.chasing,
+            AwarenessRules::RetreatRefusedAmount(forecast.healthEnd, store->fightAnswer.stayEnd,
+                                                 store->fightAnswer.theirs, AwarenessRules::WorthOf(store->worth)));
         if (pmo)
             pmo->finish();
         return false;

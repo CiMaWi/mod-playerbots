@@ -3166,6 +3166,18 @@ constexpr std::int64_t RetreatLostPct(std::uint32_t startHealth, std::uint32_t l
                                      maxHealth);
 }
 
+// AT5b: the `Retreat refused` row's amount, one int64: the forecast's health at the end of leaving, then of staying
+// (whole % of the maximum, signed, each offset by 32768, 16 bits each), the units' price (thousandths, 16 bits) and the
+// bot's worth (hundredths, 12 bits)
+inline std::int64_t RetreatRefusedAmount(double leaveEnd, double stayEnd, std::uint32_t theirs, double worth)
+{
+    auto const pct = [](double share)
+    { return static_cast<std::int64_t>(std::lround(std::clamp(share * 100.0, -32768.0, 32767.0))) + 32768; };
+    std::int64_t const price = std::min<std::uint32_t>(theirs, 0xFFFF);
+    std::int64_t const hundredths = std::lround(std::clamp(worth * 100.0, 0.0, 4095.0));
+    return pct(leaveEnd) | (pct(stayEnd) << 16) | (price << 32) | (hundredths << 48);
+}
+
 // AS27b (F1 settled 2): the `Retreat moves` row written with every end. Its id: the turns of more than 90 degrees | the
 // creatures pulled << 16, each at most 65535
 constexpr std::uint32_t RetreatMovesId(std::uint32_t turns, std::uint32_t pulled)
