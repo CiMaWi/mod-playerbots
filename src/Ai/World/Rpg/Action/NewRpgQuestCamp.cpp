@@ -137,7 +137,8 @@ void NoteSpot(Player* bot, uint32 node, bool moved, float x, float y, uint32 que
 }
 
 // Groups-guilds WS17f (WS.50): at a party stop a member begins no fight until the members with it (present, within
-// helpYards of the member itself, as awareness counts a fight's helpers; the member always) hold together against the
+// helpYards of the member itself, as awareness counts a fight's helpers, or of a busy spot, QuestGroupRules::
+// WithParty; the member always) hold together against the
 // stop's foes (QuestGroupRules::PartyReady): the node's danger entry in the member's memory and the strongest target of
 // an elite or group quest it works there (a foe it knows: none, no wait). The step is QuestGroupRules::PartyStepOf
 // (round 10): a ready party takes, a member not with one walks to the spot (`there` false) or waits there, and says
@@ -145,7 +146,7 @@ void NoteSpot(Player* bot, uint32 node, bool moved, float x, float y, uint32 que
 // and the board marked the missing away; value the members missing, alternatives those with it, the node and the
 // spot's x, y). The member's map thread: the group's members on its map are read there
 Planner::QuestGroupRules::PartyStep PartyStepAt(Player* bot, Planner::QuestOrderRun const& run, float spotX,
-                                                float spotY, bool waiting, bool there, uint32 questId)
+                                                float spotY, bool waiting, bool there, bool spotBusy, uint32 questId)
 {
     using Planner::QuestGroupRules::PartyStep;
     PlayerbotAI* const botAI = GET_PLAYERBOT_AI(bot);
@@ -161,7 +162,8 @@ Planner::QuestGroupRules::PartyStep PartyStepAt(Player* bot, Planner::QuestOrder
         if (!member || (member != bot && (!member->IsInWorld() || member->GetMap() != bot->GetMap() ||
                                           !member->IsAlive() || QuestGroupBoard::InInterlude(member))))
             continue;  // on another map, dead or in an interlude: away by the members' views, not missing here
-        if (member != bot && member->GetExactDist2d(bot) > help)
+        if (member != bot && !Planner::QuestGroupRules::WithParty(member->GetExactDist2d(bot),
+                                                                  member->GetExactDist2d(spotX, spotY), spotBusy, help))
         {
             missing.push_back(member->GetGUID().GetRawValue());
             continue;
@@ -254,7 +256,7 @@ std::optional<Planner::QuestFieldExec::SpotChoice> AskSpot(Player* bot, Planner:
     {
         bool const there = bot->GetExactDist2d(view.x, view.y) <= help;
         Planner::QuestGroupRules::PartyStep const step =
-            PartyStepAt(bot, run, view.x, view.y, view.waiting, there, questId);
+            PartyStepAt(bot, run, view.x, view.y, view.waiting, there, !view.idle, questId);
         if (step != Planner::QuestGroupRules::PartyStep::Take)
         {
             choice.word = step == Planner::QuestGroupRules::PartyStep::Wait ? SpotWord::Stay : SpotWord::Walk;

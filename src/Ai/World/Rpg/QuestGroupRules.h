@@ -407,6 +407,16 @@ inline PartyStep PartyStepOf(bool ready, bool atSpot)
     return ready ? PartyStep::Take : (atSpot ? PartyStep::Wait : PartyStep::Walk);
 }
 
+// WS17f review 2 (WS.50): whether another member holds together with the member at a party stop. Within helpYards
+// of the member itself, or of the spot while a member is busy there: a party that already took there is followed,
+// and its foe becomes the member's own target (run 10: a look after the mover had left took the walk to the moved
+// spot alone, and steering refused it). An idle spot does not count those at it from afar, so a member arriving at a
+// waiting party walks to the spot first
+inline bool WithParty(float toMemberYards, float toSpotYards, bool spotBusy, float helpYards)
+{
+    return toMemberYards <= helpYards || (spotBusy && toSpotYards <= helpYards);
+}
+
 // Whether the wait for a member missing at a party stop, begun at `sinceMs` (getMSTime's; 0: no wait), lasted
 // WaitSeconds: the member then counts as away (Member::away, GroupRoute::Build), so the plan is made anew for those
 // there

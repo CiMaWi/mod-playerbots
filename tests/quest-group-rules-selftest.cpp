@@ -983,6 +983,22 @@ void PartySteps()
     Check(PartyStepOf(false, true) == PartyStep::Wait,
           "party step (round 10): a member not with a ready party at the spot waits there");
     std::printf("party steps: ready+at=take ready+away=take alone+away=walk alone+at=wait\n");
+    // Review 2 (run 10's race): the partner took the elite and moved the spot onto it, 55 yd off; the member's next
+    // look came after the partner had left its helpYards. A busy spot counts the partner there, an idle one does not
+    using Planner::QuestGroupRules::WithParty;
+    float const help = 30.0f;
+    Check(WithParty(3.0f, 60.0f, false, help) && WithParty(3.0f, 60.0f, true, help),
+          "with party (review 2): a member beside the member counts, the spot busy or not");
+    Check(WithParty(55.0f, 4.0f, true, help),
+          "with party (review 2): a partner at a busy spot counts from afar (the member follows, no lone walk)");
+    Check(!WithParty(55.0f, 4.0f, false, help),
+          "with party (review 2): a partner waiting at an idle spot does not count from afar (the member walks first)");
+    Check(!WithParty(45.0f, 35.0f, true, help) && !WithParty(31.0f, 31.0f, false, help),
+          "with party (review 2): a member near neither the member nor the spot is missing");
+    bool const race = PartyStepOf(WithParty(55.0f, 4.0f, true, help), false) == PartyStep::Take &&
+                      PartyStepOf(WithParty(55.0f, 4.0f, false, help), false) == PartyStep::Walk;
+    Check(race, "with party (review 2): run 10's late look takes with the partner at the busy spot, else walks");
+    std::printf("with party: beside=yes busy-spot=yes idle-spot-afar=no neither=no\n");
 }
 
 void PartyWalk()
