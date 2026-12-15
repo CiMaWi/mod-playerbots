@@ -2185,9 +2185,8 @@ Built ColdStartPreset(std::string const& repo, std::uint32_t seed)
         // standing price (AH8) adds the paths that take the auction as their source: more buys after
         Check(beforePaths->linesSeen && PathPlaced(locked) && lockedSales && PathPlaced(result) > PathPlaced(locked),
               "cold start before: own-cost path lines buy the lots under their costs, fewer than after (" +
-                  std::to_string(beforePaths->linesSeen) + " lines, " + std::to_string(PathPlaced(locked)) +
-                  " buys, " + std::to_string(lockedSales) + " sales; after " + std::to_string(PathPlaced(result)) +
-                  " buys)");
+                  std::to_string(beforePaths->linesSeen) + " lines, " + std::to_string(PathPlaced(locked)) + " buys, " +
+                  std::to_string(lockedSales) + " sales; after " + std::to_string(PathPlaced(result)) + " buys)");
         // After (AH.18): the rule guarantees path buys where an item stands priced and a path asks the auction for
         // it; each kind's sales to the bands 1 to 3 are printed, not required (they depend on the reference values
         // and the paths' own sources, which the fixture assumes)
