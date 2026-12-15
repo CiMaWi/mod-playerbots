@@ -1869,6 +1869,9 @@ struct CaseMarket
     uint32_t minUnits = 1;
     uint32_t countKeep = 0;
     bool bagsOnly = false;
+    // The item usage keeps the entry whatever its units: a consumable demand uses or keeps is ITEM_USAGE_USE or KEEP
+    // (ItemUsageValue, demand's verdict before the AH label), an answer per entry and not per stack
+    bool keepsEntry = false;
 
     uint32_t expiredSteps = 0;  // the seller's failed auctions of the entry
     uint32_t stepDrop = 0;      // what a failed auction takes off a unit's worth
@@ -1890,6 +1893,11 @@ struct CaseMarket
                 if (item.item.entry == first.entry)
                     units += item.item.count;
         StockUsage answer;
+        if (keepsEntry)
+        {
+            answer.usage = USAGE_KEEP;
+            return answer;
+        }
         answer.auctionable = !countKeep || units > countKeep;
         answer.usage = answer.auctionable ? USAGE_AH : USAGE_KEEP;
         answer.countKeep = bagsOnly ? 0 : countKeep;
@@ -2351,6 +2359,47 @@ inline void CheckWhiteGear(Checker& checker)
     checker.Check(GuidIs(PlanBankVisit(ReadLots(blind, market)), 1, BankChoice::Withdraw, BankReason::ForAuction),
                   "AH24: control: a reader blind to white gear fetches it for the auction (caught)");
 }
+
+// WPC32, a First Aid bot's bandages (wa-sell bandage-A/H): three stacks of 20 of a consumable demand keeps, 8 units
+// carried and one stack for later (AssignStock, as RefreshCarriedKeeps marks them before JudgeStock). The item usage
+// keeps the entry (keepsEntry), so the stacks demand claims stay its own and the third is auction stock: listed at the
+// visit, never left to a vendor
+inline void CheckDemandSurplusStock(Checker& checker)
+{
+    CaseMarket market;
+    market.worthEach = POTION_SELL + 9;
+    market.keepsEntry = true;
+    auto const stack = [](uint32_t guid) { return SaleLot(guid, POTION, 20, STACK_20, POTION_SELL); };
+    std::vector<StockEntry> const keepEight = {{POTION, POTION_WORTH, 8, 0}};
+    BankIn const read = ReadLots(StockIn(20, {stack(1), stack(2), stack(3)}, {}, keepEight, 8), market);
+    for (BankItemIn const& item : read.bags)
+        checker.Note("  WPC32 stack " + std::to_string(item.item.itemGuid) + ": stockCandidate=" +
+                     std::to_string(item.item.stockCandidate) + " carried=" + std::to_string(item.item.stockCarried) +
+                     " later=" + std::to_string(item.item.stockLater) + " auctionable=" +
+                     std::to_string(item.item.auctionable) + " countUsed=" + std::to_string(item.item.countUsed) +
+                     " stockUnits=" + std::to_string(StockUnits(item.item)) +
+                     " auctionWorth=" + std::to_string(item.item.auctionWorth) +
+                     " vendorPayout=" + std::to_string(item.item.vendorPayout));
+    CarriedKeeps const keeps = KeptInBags(read);
+    KeepItemIn const& carried = read.bags[0].item;
+    KeepItemIn const& later = read.bags[1].item;
+    KeepItemIn const& surplus = read.bags[2].item;
+    checker.Check(carried.stockCarried && later.stockLater && !surplus.stockCarried && !surplus.stockLater,
+                  "WPC32: demand carries the first stack and stocks the second for later, the third is neither");
+    checker.Check(surplus.auctionable && surplus.auctionWorth == 20 * market.worthEach &&
+                      surplus.auctionWorth > surplus.vendorPayout,
+                  "WPC32: the third stack is auction stock, worth its 20 units listed alone (above the vendor)");
+    checker.Check(!carried.auctionable && !later.auctionable && !carried.auctionWorth && !later.auctionWorth,
+                  "WPC32: demand's stacks hold no stock units and share no lot worth");
+    checker.Check(ListsStack(keeps, 3) && !ListsStack(keeps, 1) && !ListsStack(keeps, 2),
+                  "WPC32: the auction visit lists the third stack, never demand's");
+
+    // Control: the item usage keeps the entry for a reason of its own (demand marks no stack): nothing is listed
+    BankIn const own = ReadLots(MakeIn(20, {stack(1), stack(2), stack(3)}, {}, 4, 20), market);
+    CarriedKeeps const ownKeeps = KeptInBags(own);
+    checker.Check(!ListsStack(ownKeeps, 1) && !ListsStack(ownKeeps, 2) && !ListsStack(ownKeeps, 3),
+                  "WPC32: control: an entry the item usage keeps without demand's marks is not listed");
+}
 }  // namespace BankSelftestDetail
 
 // Runs every scenario; returns the checks run and failed
@@ -2395,6 +2444,7 @@ inline BankSelftestDetail::Result RunBankRulesSelftest(std::vector<std::string>&
     CheckForAuction(checker);
     CheckHolderKeeps(checker);
     CheckWhiteGear(checker);
+    CheckDemandSurplusStock(checker);
     lines.push_back("BANK selftest: " + std::to_string(result.checks) + " checks, " + std::to_string(result.failed) +
                     " failed" + (result.failed ? "" : " (PASS)"));
     return result;

@@ -509,7 +509,7 @@ void ReadBankConsumables(Player const* bot, ItemReader& reader, std::vector<Bank
 }
 
 // The bank's stacks of the entries the bags hold as possible auction stock, so each lot is judged as at the bank
-// (needs and errands NR12a, JudgeStock)
+// (needs and errands NR12a, JudgeStock); a stack the bank list holds already (demand's read, FillStock) keeps its marks
 void ReadBankStock(Player const* bot, ItemReader& reader, std::vector<BankItemIn> const& bags,
                    std::vector<BankItemIn>& bank)
 {
@@ -523,7 +523,11 @@ void ReadBankStock(Player const* bot, ItemReader& reader, std::vector<BankItemIn
     ForEachBankSlot(bot,
                     [&bank, &reader, &entries](Item const* item, uint8 bag, uint8 slot, bool /*plain*/)
                     {
-                        if (item && std::find(entries.begin(), entries.end(), item->GetEntry()) != entries.end())
+                        if (!item || std::find(entries.begin(), entries.end(), item->GetEntry()) == entries.end())
+                            return;
+                        uint32 const guid = item->GetGUID().GetCounter();
+                        if (std::none_of(bank.begin(), bank.end(),
+                                         [guid](BankItemIn const& read) { return read.item.itemGuid == guid; }))
                             bank.push_back(reader.Read(item, bag, slot));
                     });
 }
@@ -680,8 +684,9 @@ BankIn BuildBankIn(PlayerbotAI* botAI)
     in.bagSpace = BuildBagSpace(bot);
     ReadBank(bot, reader, in);
     ReadBankSpace(botAI, bot, in);
-    JudgeStock(in.bags, in.bank, reader);
+    // Demand's use stock first: its stacks are no sale stock (StockUnits), the ones beyond are (WPC32)
     FillStock(botAI, in.bags, in.bank);
+    JudgeStock(in.bags, in.bank, reader);
     return in;
 }
 
@@ -718,6 +723,23 @@ void RefreshBankKnowledge(PlayerbotAI* botAI)
     RefreshCarriedKeeps(botAI);
 }
 
+// A consumable demand keeps (Use or Keep) of which the bags hold more than its kept units: the rest is stock a stack
+// at a time (WPC32; demand's own marks stay on the stacks its units fill)
+static bool HeldBeyondKeep(PlayerbotAI* botAI, uint32 entry, ItemUse::DemandVerdict verdict)
+{
+    if (verdict != ItemUse::DemandVerdict::Use && verdict != ItemUse::DemandVerdict::Keep)
+        return false;
+    uint32 kept = 0;
+    uint32 held = 0;
+    for (ItemUse::DemandKeep const& keep : ItemUse::DemandOf(botAI, entry).keeps)
+        if (keep.entry == entry)
+        {
+            kept += keep.keepUnits;
+            held = std::max(held, keep.held);
+        }
+    return held > kept;
+}
+
 void RefreshCarriedKeeps(PlayerbotAI* botAI)
 {
     Player* bot = botAI ? botAI->GetBot() : nullptr;
@@ -750,7 +772,8 @@ void RefreshCarriedKeeps(PlayerbotAI* botAI)
                                ItemUse::DemandVerdict const verdict = ItemUse::DemandVerdictOf(botAI, proto->ItemId);
                                surplus = verdict == ItemUse::DemandVerdict::Surplus ||
                                          ((verdict == ItemUse::DemandVerdict::None ||
-                                           verdict == ItemUse::DemandVerdict::Unusable) &&
+                                           verdict == ItemUse::DemandVerdict::Unusable ||
+                                           HeldBeyondKeep(botAI, proto->ItemId, verdict)) &&
                                           table && MaybeAuctionStock(proto, *table));
                            }
                            return;
@@ -764,7 +787,8 @@ void RefreshCarriedKeeps(PlayerbotAI* botAI)
                    });
     // A surplus use item may be stock for later (item use WI9b), as may a consumable demand does not keep (WPC32):
     // every consumable of the bags and the bank takes part, since a slot's share is counted over all of them as at the
-    // bank, and demand's keeps claim their units first
+    // bank, and demand's keeps claim their units first: the bank's stacks keep demand's marks for the lots below
+    std::vector<BankItemIn> bank;
     if (surplus)
     {
         if (!reader)
@@ -775,15 +799,21 @@ void RefreshCarriedKeeps(PlayerbotAI* botAI)
                            if (item->GetTemplate()->Class == ITEM_CLASS_CONSUMABLE)
                                in.bags.push_back(reader->Read(item, bag, slot));
                        });
-        std::vector<BankItemIn> bank;
         ReadBankConsumables(bot, *reader, bank);
         FillStock(botAI, in.bags, bank);
+        // The lots below take the bank's stacks of the bags' stock entries alone (ReadBankStock)
+        std::erase_if(bank,
+                      [&in](BankItemIn const& banked)
+                      {
+                          return std::none_of(
+                              in.bags.begin(), in.bags.end(), [&banked](BankItemIn const& carried)
+                              { return carried.item.stockCandidate && carried.item.entry == banked.item.entry; });
+                      });
     }
     if (reader)
     {
         PerfMonitorScope scope(PerfMonitor::IsEnabled() ? sPerfMonitor.acquire(PERF_MON_TOTAL, "bank keeps stock read")
                                                         : nullptr);
-        std::vector<BankItemIn> bank;
         ReadBankStock(bot, *reader, in.bags, bank);
         JudgeStock(in.bags, bank, *reader);
     }

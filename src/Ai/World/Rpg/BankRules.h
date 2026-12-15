@@ -274,10 +274,11 @@ inline KeepAnswer ProfessionMaterials(KeepItemIn const& item, KeepBotIn const& b
 // The units of a stack auction stock may take: those beyond the units the bot's skill path uses of its entry, none
 // when the stack holds no more (auction house WA7b, PLAN 3.7; the visit lists those units, not the stack). The stacks
 // of an entry claim the path's units once between them (ClaimPathUnits), so after a listing the bags hold at least what
-// the path uses (WA3-4 review B1)
+// the path uses (WA3-4 review B1). A stack demand claims as use stock, carried or for later (AssignStock), holds none
+// either: demand keeps its units first (profession coverage WPC32)
 inline uint32_t StockUnits(KeepItemIn const& item)
 {
-    if (item.countUsed)
+    if (item.countUsed || item.stockCarried || item.stockLater)
         return 0;
     uint32_t const count = std::max<uint32_t>(item.count, 1);
     return count > item.materialUsed ? count - item.materialUsed : 0;
@@ -853,7 +854,8 @@ inline uint32_t ShareOfWorth(uint32_t worth, uint32_t payout, uint32_t units, ui
 // they share (ShareOfWorth). market.Worth(first, units, payout, steps): the lot's listing worth after `steps` more
 // failed auctions (0: not worth listing; 1 step is NR.8's margin, thinMargin); market.Usage(first): the item usage's
 // StockUsage, the dearest read, asked only for a lot that pays (a smaller lot is taken to pay no better); a skill
-// path's material asks none (WA7b)
+// path's material asks none (WA7b), nor does a consumable demand keeps (WPC32): the item usage keeps such an entry
+// whatever its units, while demand claims its units by stack (AssignStock, before this), so the stacks beyond are stock
 template <typename Market>
 inline void JudgeStock(std::vector<BankItemIn>& bags, std::vector<BankItemIn>& bank, Market& market)
 {
@@ -894,10 +896,12 @@ inline void JudgeStock(std::vector<BankItemIn>& bags, std::vector<BankItemIn>& b
                                       ->item->item;
         bool const material = std::any_of(stacks.begin(), stacks.end(),
                                           [](EntryStack const& stack) { return stack.item->item.materialUsed > 0; });
+        bool const demandKeeps = std::any_of(stacks.begin(), stacks.end(),
+                                             [](EntryStack const& stack) { return stack.item->item.stockKept; });
         uint32_t worth = market.Worth(first, units, payout, 0);
         StockUsage answer;
         if (worth > payout)
-            answer = material ? StockUsage{true, 0, 0} : market.Usage(first);
+            answer = material || demandKeeps ? StockUsage{true, 0, 0} : market.Usage(first);
         if (answer.auctionable && answer.countKeep)
         {
             uint64_t kept = 0;
