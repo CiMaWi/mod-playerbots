@@ -196,7 +196,9 @@ struct Record
 };
 static_assert(std::is_trivially_copyable_v<Record>, "a record is copied freely between threads");
 
-// Who asks. Words: fight buff upkeep quest script pvp errand chat ability test
+// Who asks. Words: fight buff upkeep quest script pvp errand chat ability test rest recover tactic. Awareness AT2a:
+// rest is the rest to full's meal, recover the meal of a risen bot's recovery, tactic a drink tactic's drink; upkeep is
+// the rest, the bot's own eating and drinking among it
 enum class Caller : std::uint8_t
 {
     Fight,
@@ -209,11 +211,15 @@ enum class Caller : std::uint8_t
     Chat,
     Ability,
     Test,
+    Rest,
+    Recover,
+    Tactic,
     Count
 };
 
 constexpr std::array<std::string_view, static_cast<std::size_t>(Caller::Count)> CALLER_WORDS = {
-    "fight", "buff", "upkeep", "quest", "script", "pvp", "errand", "chat", "ability", "test"};
+    "fight", "buff",    "upkeep", "quest", "script",  "pvp",   "errand",
+    "chat",  "ability", "test",   "rest",  "recover", "tactic"};
 
 constexpr std::string_view CallerWord(Caller caller)
 {

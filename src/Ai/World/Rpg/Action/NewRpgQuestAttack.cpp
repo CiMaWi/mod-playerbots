@@ -61,6 +61,7 @@ bool NewRpgAttackQuestTargetAction::Execute(Event /*event*/)
     if (Steering::AttackOnWay(botAI))
         if (char const* why = refusal(); *why)
         {
+            Steering::NoteRefusedAttack(botAI, target, why);
             LOG_DEBUG("playerbots", "[New RPG] {} attack quest target {} ({}): refused {}", bot->GetName(),
                       target->GetName(), target->GetGUID().ToString(), why);
             return false;

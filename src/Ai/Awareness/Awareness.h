@@ -190,11 +190,11 @@ struct Store
     AwarenessRules::SelfRiseAct selfRiseAct = AwarenessRules::SelfRiseAct::Wait;
     // AW54 (§3.9): the learned worth's sums, from the prior at each login (AW.40: a new store, no table)
     AwarenessRules::Worth worth;
-    // The open fight as the worth reads it (OnFightOpen to OnFightClose): the enemies' strengths as each entered
-    // (thousandths), whether all were creatures, whether anyone stood beside the bot, its health at the start and the
-    // lowest an update saw
+    // The open fight as the worth reads it (OnFightOpen to OnFightClose): the enemies as each entered, priced at the
+    // close (AT4a; the same index as fightEnemies), whether all were creatures, whether anyone stood beside the bot,
+    // its health at the start and the lowest an update saw
     bool fightOpen = false;
-    std::uint32_t fightStrength = 0;
+    std::array<AwarenessRules::PricedUnit, FIGHT_ENEMIES_KEPT> fightPriced{};
     bool fightCreaturesOnly = true;
     bool fightBeside = false;
     // AS.59: the side's health (the bot and the fight's pet) at the start and its lowest; the fight's pet, fixed at the
@@ -208,6 +208,7 @@ struct Store
     // AW57 (§3.10 part 1): the fight judgement's last answer (stay at the open, before the first), the bot's health it
     // was judged at, and the combat references counted at the last tick (a join past the kept enemies raises it)
     AwarenessRules::FightAnswer fightAnswer;
+    AwarenessRules::FinishWait finishWait;  // AT5a: the fight's finishing wait, the bound's clock
     float fightJudgedPct = 100.0f;
     std::uint32_t fightRefs = 0;
     // AW17 (§3.10 parts 4, 5): the flight under way (its take to its end; the step runs while it holds, on the bot's
@@ -231,7 +232,7 @@ struct Store
     // LT1b: the way the bot came (KeepTrail); AS11b: the flight's direction
     AwarenessRules::Trail trail;
     // AS11b (INTERFACE.md §19.2): the flight on the steering layer: its chasers (read again at each step), the trail as
-    // kept at the take and the step on it, the target to give back at `caught`, the last renewal of the entries, and
+    // kept at the take and the step on it, the target to give back at `ground`, the last renewal of the entries, and
     // the watch of AS.26 (steps the layer was pressed; of them, steps the bot still gained on the nearest home)
     AwarenessRules::FlightChasers flightChasers;
     AwarenessRules::Trail flightTrail;
@@ -302,9 +303,17 @@ struct Store
 // What is around the bot now, both sides; rebuilt first when it is older than its age (AwarenessRules::IsFresh)
 AwarenessRules::Picture const& Look(PlayerbotAI* botAI);
 
+// The scene's picture (awareness-3 AT3a, PLAN §3.6): a fresh fill of what is around `subject` into `into` (its
+// picture), through the same visit, reach, band and sight as Look, but never the subject's own store, its age or its
+// counters, so a watched bot knows nothing more than an unwatched one. botAI may be null (a player, AT3b): the self's
+// item level and worth keep their defaults. On the subject's map thread; an empty picture outside the world
+void Snapshot(PlayerbotAI* botAI, Player* subject, Store& into);
+
 // Who would join if the bot attacked this creature of its picture: the neighbours the engine would call when the
 // target enters the fight (AwarenessRules::WouldAssistByPlace, then the engine's CanAssistTo and the target's line
-// of sight to each). Slots of the picture; empty when the target is not a creature in it. No grid visit
+// of sight to each), and AT6a the members of the target's formation its rule calls, whatever their side and place
+// (AwarenessRules::JoinFormation; marked in `formation`). Slots of the picture; empty when the target is not a
+// creature in it. No grid visit
 AwarenessRules::UnitList JoinersOf(PlayerbotAI* botAI, std::uint64_t targetGuid);
 
 // Who reaches this point of the bot's map (AwarenessRules::JudgePoint, INTERFACE.md §3.2) on a picture at most
@@ -598,9 +607,9 @@ bool TakeFlight(PlayerbotAI* botAI, FlightCause cause = FlightCause::Lost);
 void KeepTrail(PlayerbotAI* botAI);
 // AW17, AS11b, the flight's step, at the update of a fleeing bot every FLIGHT_TICK_MS (AS27b; before the reaction, the
 // AI's delays and its engine), a dead one too: the chasers
-// read again and the forecast asked (AwarenessRules::FlightNext: died, reset, caught, bound), else the entries renewed
-// on a change or before they lapse; the flight orders no move of its own. An end clears the source, writes its
-// `Retreat` row and gives the held stances back; `caught` gives the target back. O(the bot's combat references)
+// read again and the forecast asked (AwarenessRules::FlightNext: died, reset, turned, ground, bound), else the entries
+// renewed on a change or before they lapse; the flight orders no move of its own. An end clears the source, writes its
+// `Retreat` row and gives the held stances back; `ground` gives the target back. O(the bot's combat references)
 void OnFlightTick(PlayerbotAI* botAI);
 
 // AS31: the engine's spell hook (the caster's map thread): a fleeing bot's own cast, an item by its spell, is noted

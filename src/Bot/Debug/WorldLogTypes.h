@@ -116,7 +116,10 @@ constexpr std::array<std::string_view, DECISION_KIND_COUNT> DECISION_KIND_WORDS 
 // clang-format on
 static_assert(static_cast<size_t>(DecisionKind::Take) + 1 == DECISION_KIND_COUNT, "a word for every decision kind");
 
-constexpr size_t DECISION_ALTERNATIVES = 3;
+// The alternatives a row holds (the last two came with awareness AT2a, their columns after `ref`); Offer keeps the
+// best OFFERED_ALTERNATIVES
+constexpr size_t DECISION_ALTERNATIVES = 5;
+constexpr size_t OFFERED_ALTERNATIVES = 3;
 
 // One option the decision weighed: its word (a literal or a view that outlives the Decision call) and its value
 struct Alternative
@@ -125,8 +128,9 @@ struct Alternative
     float value = 0.0f;
 };
 
-// Up to three alternatives in a fixed array, no allocation. Add appends while there is room; Offer keeps the three
-// best seen so far, best first (the highest values, or the lowest when lowestFirst); ties keep their order.
+// Up to DECISION_ALTERNATIVES alternatives in a fixed array, no allocation. Add appends while there is room; Offer
+// keeps the three best seen so far, best first (the highest values, or the lowest when lowestFirst); ties keep their
+// order.
 class Alternatives
 {
 public:
@@ -148,13 +152,13 @@ public:
         size_t at = _count;
         while (at > 0 && Better(alternative.value, _items[at - 1].value, lowestFirst))
             --at;
-        if (at >= DECISION_ALTERNATIVES)
+        if (at >= OFFERED_ALTERNATIVES)
             return;
 
-        for (size_t i = std::min(_count, DECISION_ALTERNATIVES - 1); i > at; --i)
+        for (size_t i = std::min(_count, OFFERED_ALTERNATIVES - 1); i > at; --i)
             _items[i] = _items[i - 1];
         _items[at] = alternative;
-        _count = std::min(_count + 1, DECISION_ALTERNATIVES);
+        _count = std::min(_count + 1, OFFERED_ALTERNATIVES);
     }
 
     size_t Count() const { return _count; }

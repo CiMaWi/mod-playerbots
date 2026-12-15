@@ -80,6 +80,7 @@
 #include "QuestGroupBoard.h"
 #include "PvpTestUtil.h"
 #include "RandomPlayerbotMgr.h"
+#include "Scene.h"
 #include "ScriptMgr.h"
 #include "ServerScript.h"
 #include "SessionScript.h"
@@ -457,6 +458,9 @@ public:
             NaturalTrace::OnLogout(player);
         if (CombatRecord::Any())
             CombatRecord::OnLogout(player);
+        // A player's scene recording is written and ends (awareness-3 AT3b)
+        if (Scene::AnyPlayer())
+            Scene::OnLogout(player);
 
         // G0j-b: a lab copy logged out by another path than LogoutPlayerBot, before the logout's save
         LabCopyMgr::Instance().OnLogout(player);
@@ -551,10 +555,14 @@ public:
         {
             botAI->UpdateAI(diff);
         }
-        // G0e: a traced real player (or the headless test player) is sampled after its update
-        else if (NaturalTrace::Any())
+        else
         {
-            NaturalTrace::Sample(player);
+            // G0e: a traced real player (or the headless test player) is sampled after its update
+            if (NaturalTrace::Any())
+                NaturalTrace::Sample(player);
+            // A recording player's scene frame (awareness-3 AT3b): one relaxed load while no player records
+            if (Scene::AnyPlayer())
+                Scene::SamplePlayer(player);
         }
 
         if (PlayerbotMgr* playerbotMgr = GET_PLAYERBOT_MGR(player))
@@ -928,6 +936,9 @@ public:
             TimeHookCall("WorldHook TestPlayer", [diff] { TestPlayerMgr::Instance().Update(diff); });
             // The watch (questing WQ53); returns at once while no bot is watched
             TimeHookCall("WorldHook BotWatch", [diff] { BotWatch::Update(diff); });
+            // A player's scene recording that reached thirty minutes is written (awareness-3 AT3b)
+            if (Scene::AnyPlayer())
+                Scene::UpdatePlayers();
             // The world log's state pass and writer start; returns at once when the world log is off
             TimeHookCall("WorldHook WorldLog", [diff] { WorldLogWriter::Instance().Update(diff); });
             // Bots and players per area for the planner; a timer add between refreshes

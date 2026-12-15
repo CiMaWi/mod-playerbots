@@ -197,6 +197,21 @@ constexpr bool MealHolds(bool needHealth, bool needMana, bool eating, bool drink
     return (needHealth && eating) || (needMana && drinking);
 }
 
+// AT8 (awareness-3): the rest's tick. A bot that needs a meal starts no piece while it moves (the piece would break),
+// while the steering layer has it, while a loot waits (looting comes first) or while the core still flags it in combat
+// (no food then). It holds the tick meanwhile, so nothing below the rest takes it away. A bot that is full, or has
+// nothing to eat or drink, holds nothing
+enum class RestStep : uint8_t
+{
+    Meal,
+    Hold,
+};
+
+constexpr RestStep RestStepOf(bool needMeal, bool moving, bool layer, bool loot, bool combat)
+{
+    return needMeal && (moving || layer || loot || combat) ? RestStep::Hold : RestStep::Meal;
+}
+
 // The RPG statuses the errand trigger may interrupt (WT3b): those without a goal of their own, never questing
 // (planning 3.19 (3.6): a planner bot's planner weighs a due need against its quest; a questing bot the planner does
 // not lead destroys by worth instead, ItemWorthRules.h LootWaitsForTrip). A sick bot starts one only once recover has

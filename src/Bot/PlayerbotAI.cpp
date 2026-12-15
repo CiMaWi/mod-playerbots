@@ -51,6 +51,7 @@
 #include "EventLog.h"
 #include "EventProcessor.h"
 #include "ExternalEventHelper.h"
+#include "FoodActions.h"
 #include "FightEnthusiasm.h"
 #include "FleeRules.h"
 #include "FocusState.h"
@@ -108,6 +109,7 @@
 #include "RandomPlayerbotMgr.h"
 #include "ReactionEngine.h"
 #include "SayAction.h"
+#include "Scene.h"
 #include "ScriptMgr.h"
 #include "ServerFacade.h"
 #include "SharedDefines.h"
@@ -439,6 +441,9 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
     // so a fight that rises and falls between two AI ticks still ends it
     if (awareness && (awareness->fleeing || AwarenessRules::RecoveryLive(awareness->recovery)))
         Awareness::OnFlightTick(this);
+    // The scene's frame of a watched bot (Scene.h, awareness-3 AT3a): one relaxed load while no bot is watched
+    if (Scene::Any())
+        Scene::Sample(this, bot);
     // The work mask's first load (CS5 design 6.2): zero skips the order, the constraints and the visit watch; each
     // step re-tests its bit on a fresh load (an applied order can start constraints, a visit or an aboard placement)
     uint32 const early = GetWork();
@@ -2279,7 +2284,9 @@ void PlayerbotAI::DoNextAction(bool min)
     }
     else if (bot->m_movementInfo.HasMovementFlag(MOVEMENTFLAG_WALKING))
         bot->m_movementInfo.RemoveMovementFlag(MOVEMENTFLAG_WALKING);
-    else if ((nextAICheckDelay < 1000) && bot->IsSitState() && !NewRpgHelpers::SitsInOrderWait(this))
+    else if ((nextAICheckDelay < 1000) && bot->IsSitState() && !NewRpgHelpers::SitsInOrderWait(this) &&
+             // an eating bot stays seated through a tick that does something short (AT8)
+             !RestToFullAction::MealRuns(bot))
         bot->SetStandState(UNIT_STAND_STATE_STAND);
 
     bool hasMountAura = bot->HasAuraType(SPELL_AURA_MOD_INCREASE_MOUNTED_SPEED) ||
