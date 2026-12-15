@@ -125,9 +125,13 @@ void Table()
                                 GoalKind::TravelElsewhere, GoalKind::Fish, GoalKind::Join})
         Check(Classify(kind, false, false) == Use::Activity, "an activity kind");
 
-    Check(!MovesOn(true, false, 0, tuning), "a stop with work is kept");
-    Check(!MovesOn(true, true, tuning.WaitSeconds, tuning), "work outlasts the wait");
-    Check(MovesOn(false, false, 0, tuning), "a stop without work is left at once");
+    // WS17c: the group moves on from its stop by StopOver (WS13b's MovesOn folded in)
+    Stop const unbound{QuestOrderWord::Field, 1, 0, 0xffffffffu};
+    Check(StopOver(unbound, {true, false, false, 0}, 0, tuning) == StopEnd::None, "a stop with work is kept");
+    Check(StopOver(unbound, {true, true, false, tuning.WaitSeconds}, 0, tuning) == StopEnd::None,
+          "work outlasts the wait");
+    Check(StopOver(unbound, {false, false, false, 0}, 0, tuning) == StopEnd::Done,
+          "a stop without work is left at once");
 
     PairMemory memory;
     Check(memory.MayAsk(1, 2, 100, tuning), "a new pair is asked");
@@ -237,8 +241,10 @@ void Search()
         broken[4] += Stays(one, strict) != (one.shared.Rate() >= one.alone.Rate());
 
         std::uint32_t const waited = generate.Number(0, 200000);
-        broken[5] += waited >= tuning.WaitSeconds && !MovesOn(false, true, waited, tuning);
-        broken[5] += waited < tuning.WaitSeconds && MovesOn(false, true, waited, tuning);
+        StopEnd const waitEnd =
+            StopOver({QuestOrderWord::Field, 1, 0, 0xffffffffu}, {false, true, false, waited}, 0, tuning);
+        broken[5] += waited >= tuning.WaitSeconds && waitEnd != StopEnd::Waited;
+        broken[5] += waited < tuning.WaitSeconds && waitEnd != StopEnd::None;
         Moment const moment = static_cast<Moment>(generate.Number(0, 3));
         Verdict const interlude = Review(one, Use::Interlude, waited, moment, tuning);
         broken[5] += waited >= tuning.AwaySeconds && interlude != Verdict::Away;
@@ -687,13 +693,15 @@ void HoldSearch()
                 // A wait begun at the clock's 0 is stamped 1: one millisecond late at most
                 broken[4] += waitBegun && clock - *waitBegun > tuning.WaitSeconds * 1000ull;
             }
-            // StopOver's done and waited are MovesOn's moving on, until WS17c folds that one in
+            // StopOver's done and waited are WS13b's moving on: nobody present has work there, and nobody away has
+            // any or the wait lasted WaitSeconds
             bool const work = generate.Number(0, 1) != 0;
             bool const away = generate.Number(0, 1) != 0;
             std::uint32_t const waited = generate.Number(0, 1200);
             StopEnd const over =
                 StopOver({QuestOrderWord::Field, 1, 0, 0xffffffffu}, {work, away, false, waited}, 0, tuning);
-            broken[5] += (over == StopEnd::Done || over == StopEnd::Waited) != MovesOn(work, away, waited, tuning);
+            broken[5] += (over == StopEnd::Done || over == StopEnd::Waited) !=
+                         (!work && (!away || waited >= tuning.WaitSeconds));
         }
     }
 
@@ -702,7 +710,7 @@ void HoldSearch()
     Check(!broken[2], "a stop that is over is not the next stop held");
     Check(!broken[3], "a stop is held until it is over");
     Check(!broken[4], "no held stop outlives its bound, no wait its WaitSeconds");
-    Check(!broken[5], "done and waited are MovesOn's moving on");
+    Check(!broken[5], "done and waited are the moving on of WS13b's wait");
     Check(ends[1] && ends[2] && ends[3] && ends[4] && refused && wrapped,
           "the search ends stops by every reason, refuses late plans and crosses the clock's wrap");
     std::printf(

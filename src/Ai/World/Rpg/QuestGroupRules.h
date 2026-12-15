@@ -255,14 +255,6 @@ inline Verdict Review(Member const& member, Use use, std::uint32_t interludeSeco
     return moment == Moment::Between || Stays(member, tuning) ? Verdict::Stay : Verdict::Rate;
 }
 
-// Whether the group moves to its next stop (plan 3.9 point 4): nobody present has work at this one, and no member in
-// an interlude is waited for any longer. WS17b: StopOver's done and waited say the same (the selftest checks it); WS17c
-// moves its one caller, the board's wait, into the Hold, and then it goes
-inline bool MovesOn(bool anyHasWork, bool anyInInterlude, std::uint32_t waitedSeconds, Tuning const& tuning)
-{
-    return !anyHasWork && (!anyInInterlude || waitedSeconds >= tuning.WaitSeconds);
-}
-
 // Groups and guilds WS17b (plan 3.11 points 1 and 5; decisions WS.46, WS.48, WS.52): the group's one held stop. The
 // board's entry holds it from the plan that first leads there until StopOver says it is over, and GroupRoute::Build
 // takes it as the route's first stop while the members' needs and memories still list it. The stop is its node: a

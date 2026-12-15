@@ -1687,6 +1687,15 @@ void TakeGoals(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Resu
     at.died = std::exchange(botAI->planner.died, false);
     at.stalled = std::exchange(botAI->planner.stalled, false);
     goals.stall = goals.stall || at.stalled;
+    // Groups and guilds WS17c (WS.48): a questing group's share replaces a running order at another stop at once, or
+    // at the end of the target the executor holds for it (RefreshRoute; TargetEnded in the planner's tick); an order
+    // at the share's first stop goes on. A help order is no exception any more: it too finishes its target first
+    at.share = (botAI->planner.purposeBits & STATE_PURPOSE_KIND_BIT) &&
+               QuestGroupBoard::Instance().ReadShare(bot->GetGUID().GetRawValue());
+    if (at.share && goals.route.running)
+        if (NewRpgInfo::DoQuest const* doing = std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data))
+            at.targetInHand =
+                doing->order && !doing->targetGuid.IsEmpty() && SameOrder(doing->order->order, *goals.route.running);
     GoalApply::TakePlan(goals, answer->plan, result.takenMs, at);
     goals.planVersion = result.stateVersion;
     // NQ32: the repair's level, the needs list's wanted stock and training rise at the plan that first finds them: the
@@ -1705,16 +1714,6 @@ void TakeGoals(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Resu
     // A route goal's running order (questing WQ18b): its executor learns whether the new route replaces it
     // (RefreshRoute). If so, its next tick ends the order as replaced and the new route's first order follows; the
     // goal's row is written again for the new route, once, after the switch (part 3; questing-3 QT13)
-    // Groups-guilds WS13b: a running order of help alone (another member's needs) that the new plan does not begin
-    // with is replaced, not held to its stay's end: it serves no quest of the bot's own, so the group's newer share
-    // (its stop moved, its member's credits came) is followed at once
-    if (goals.route.running && goals.route.held && !goals.route.farOrder &&
-        QuestFieldExec::HelpOnly(*goals.route.running))
-    {
-        goals.route.replaced = true;
-        goals.route.held = false;
-        goals.route.heldAt = 0;
-    }
     bool const replaced = GoalApply::OrderReplaced(goals);
     std::uint32_t const changesAtPlan = goals.slot.Changes();
     if (goals.route.running)
@@ -2358,10 +2357,7 @@ struct AwayView
     uint8 away = 0;
 };
 
-bool AwayNow(Player* member)
-{
-    return !member->IsAlive() || QuestGroupBoard::InInterlude(member);
-}
+bool AwayNow(Player* member) { return !member->IsAlive() || QuestGroupBoard::InInterlude(member); }
 
 AwayView AwayViewOf(Player* bot, Group* group)
 {
@@ -2417,6 +2413,10 @@ void NoteShareTaken(Player* bot, GoalApply::BotGoals const& goals)
     if (!took.version)
         return;
     // WS13b: the first plan of a wait (id its stop, amount the members waited for) and the plan that moved on
+    // WS17c: the group's held stop over since its last take (id the stop, amount StopEnd's code)
+    if (took.stopOverCode)
+        EventLog::Emit(bot, EventLog::EventType::QuestGroup, "stop_over", took.stopOverNode,
+                       static_cast<int64>(took.stopOverCode));
     if (took.wait)
         EventLog::Emit(bot, EventLog::EventType::QuestGroup, "wait", took.waitNode, static_cast<int64>(took.wait));
     EventLog::Emit(bot, EventLog::EventType::QuestGroup, "stop", took.node, static_cast<int64>(took.version));
@@ -3119,6 +3119,12 @@ void OnOrderEnd(PlayerbotAI* botAI, QuestOrder const& order, QuestOrderEnd end, 
     uint32 const now = getMSTime();
     if (GoalApply::EndRouteOrder(goals, order, end, log, now, BlockMs(), reached))
         NoteStalled(bot, goals);  // the remembered node's row
+    // Groups and guilds WS17c (WS.48): a questing member's route order that ended without success (dry, time, danger,
+    // unreached, a stall) at its group's held stop ends that stop (`failed`)
+    if (route && (state.purposeBits & STATE_PURPOSE_KIND_BIT) &&
+        (end == QuestOrderEnd::Time || end == QuestOrderEnd::Dry || end == QuestOrderEnd::Danger ||
+         end == QuestOrderEnd::Stall))
+        QuestGroupBoard::Instance().NoteOrderFailed(bot->GetGUID().GetRawValue(), order.node);
     if (route && GoalApply::EndInPlace(goals, SpotOf(bot), log, now, BlockMs()))
         NoteStalled(bot, goals);  // the route goal's row
     // Questing-4 QU36: a field quest the stall net ended ASIDE_STALLS orders of in one round is set aside
@@ -3142,7 +3148,9 @@ void OnOrderFailed(PlayerbotAI* botAI, QuestOrder const& order, StatusEnd::Outco
     uint64 const log = LogNow(bot);
     uint32 const now = getMSTime();
     if (GoalApply::FailRouteOrder(goals, order, outcome, note, log, now, BlockMs()))
-        NoteStalled(bot, goals);  // the remembered node's row
+        NoteStalled(bot, goals);                                // the remembered node's row
+    if (route && (state.purposeBits & STATE_PURPOSE_KIND_BIT))  // WS17c: as an order's own failed end
+        QuestGroupBoard::Instance().NoteOrderFailed(bot->GetGUID().GetRawValue(), order.node);
     if (route && GoalApply::EndInPlace(goals, SpotOf(bot), log, now, BlockMs()))
         NoteStalled(bot, goals);  // the route goal's row
 }
@@ -3591,6 +3599,14 @@ void PlannerHook(PlayerbotAI* botAI, Player* bot, std::function<bool(uint32)> co
             if (QuestGroupLeave(botAI, bot, group, state.goals.get()))
                 return;
         }
+    // Groups and guilds WS17c (WS.48): a running order a share replaces once the executor's target ends
+    // (GoalApply::RefreshRoute's toTargetEnd) is replaced when the executor holds no target any more
+    if (state.goals && state.goals->route.toTargetEnd)
+    {
+        NewRpgInfo::DoQuest const* doing = std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data);
+        if ((!doing || doing->targetGuid.IsEmpty()) && GoalApply::TargetEnded(state.goals->route))
+            NewRpgInternal::MarkOrderReplaced(botAI, *state.goals->route.running, true);
+    }
 
     uint32 const now = getMSTime();
     if (state.goals)
