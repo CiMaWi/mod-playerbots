@@ -19,6 +19,7 @@
 #include "BotKind.h"
 #include "BotTraitMgr.h"
 #include "Chat.h"
+#include "DungeonAsk.h"
 #include "Event.h"
 #include "EventLog.h"
 #include "FriendMgr.h"
@@ -161,6 +162,8 @@ std::vector<Planner::QuestGroupRules::Member> SocialOf(std::vector<uint64> const
     {
         uint32 const counter = ObjectGuid(everyone[i]).GetCounter();
         members[i].level = i < levels.size() ? levels[i] : 0;
+        if (Player* player = ObjectAccessor::FindConnectedPlayer(ObjectGuid(everyone[i])))
+            members[i].seat = DungeonAsk::SeatOf(player);
         for (auto const& [partner, score] : view->Of(counter))
             for (size_t j = 0; j < everyone.size(); ++j)
                 if (j != i && ObjectGuid(everyone[j]).GetCounter() == partner)
@@ -350,6 +353,7 @@ struct QuestGroupBoard::FormAnswer
     Figures shared;
     Figures alone;
     float step = 0.0f;  // the join step the newcomer's gain had to pass, a share of its own rate
+    int fit = 0;        // WS17d: the newcomer's fit points with the group, which moved that bar (SeatFit.h)
     Inputs lone;        // the newcomer's own inputs, kept for an ask again
     uint8 tries = 0;    // asks again before this one
     uint32 againUntil = 0;
@@ -1348,6 +1352,8 @@ bool QuestGroupBoard::Ask(Player* asker, Player* candidate, Trigger trigger, Pla
     answer.roster = group ? roster : std::vector<uint64>{};
     answer.trigger = trigger;
     answer.step = static_cast<float>(tuning.JoinStepPercent) / 100.0f * static_cast<float>(roster.size());
+    answer.fit = Planner::QuestGroupRules::FitOf(
+        members.back(), std::span<Planner::QuestGroupRules::Member const>(members.data(), members.size() - 1), tuning);
     answer.lone = inputs.back();
     answer.tries = again ? static_cast<uint8>(again->tries + 1) : 0;
 
@@ -1528,7 +1534,8 @@ void QuestGroupBoard::Apply(FormAnswer const& answer)
         return count(&State::dropped);
     float const alone = answer.alone.Rate();
     float const shared = answer.shared.Rate();
-    WorldLogFormat::Alternatives const figures{{"alone", alone}, {"shared", shared}, {"step", answer.step}};
+    WorldLogFormat::Alternatives const figures{
+        {"alone", alone}, {"shared", shared}, {"step", answer.step}, {"fit", static_cast<float>(answer.fit)}};
     float const value = alone > 0.0f ? shared / alone : 0.0f;
     uint32 const ref = answer.group ? answer.group : ObjectGuid(answer.other).GetCounter();
     if (!answer.built || answer.answer != Answer::Join)

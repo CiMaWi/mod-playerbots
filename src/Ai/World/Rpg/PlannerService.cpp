@@ -384,6 +384,9 @@ void SendAnswer(PlayerbotAI* botAI, Player* bot, uint32 asker, uint32 serial, bo
     answer.level = static_cast<uint8>(bot->GetLevel());
     answer.way = way;
     answer.roles = SpecRoles(bot);
+    Planner::QuestGroupRules::Seat const seat = DungeonAsk::SeatOf(bot);
+    answer.spec = seat.spec;
+    answer.heals = seat.heals;
     AssemblyMgr::Instance().PushAnswer(asker, answer);
     WorldLogFormat::Alternatives alternatives;
     if (plan && plan->kind == static_cast<uint8>(GroupPurposeRules::Kind::Dungeon))

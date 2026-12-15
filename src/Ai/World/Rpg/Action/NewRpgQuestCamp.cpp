@@ -15,10 +15,12 @@
 #include <optional>
 #include <string_view>
 #include <variant>
+#include <vector>
 
 #include "Awareness.h"
 #include "AwarenessRules.h"
 #include "Creature.h"
+#include "DungeonAsk.h"
 #include "Group.h"
 #include "NewRpgAction.h"
 #include "NewRpgInfo.h"
@@ -71,8 +73,9 @@ namespace NewRpgInternal
 {
 // Groups and guilds WS16d-2, the camp trigger (WS.41, in place of WS13c's trigger 1): the bot on a field order passes
 // over `creature`, tapped by another (cause Tap) or left by awareness's judgement (cause Left), and a bot on its map
-// within CampYards of the creature works an order that seeks its kind too: the tapper first, else the nearest of the
-// players the bot sees (its "nearest friendly players", a look the AI keeps anyway). One search a look at most
+// within CampYards of the creature works an order that seeks its kind too: the best fit with the bot's party (WS17d),
+// then the nearest, of the tapper and the players the bot sees (its "nearest friendly players", a look the AI keeps
+// anyway). One search a look at most
 // (`lookMs`, the scan's QUEST_SCAN_MS), so a pack judged creature by creature asks once; the board's Ask holds the
 // free test, the interlude refusal and the pair limit
 void CampTrigger(PlayerbotAI* botAI, Player* bot, Creature* creature, QuestGroupBoard::Trigger cause, uint32& lookMs)
@@ -88,25 +91,31 @@ void CampTrigger(PlayerbotAI* botAI, Player* bot, Creature* creature, QuestGroup
         return other && other != bot && other->IsInWorld() && other->GetMap() == bot->GetMap() &&
                other->GetDistance(creature) <= reach && SeeksKind(other, entry);
     };
-    Player* partner = creature->GetLootRecipient();
-    if (!fits(partner))
+    // WS17d (WS.51): the best fit with the bot's party among those in reach, then the nearest, then the lower guid; the
+    // tapper has no first place. Each candidate's seat is a Player read, O(the bots in reach)
+    namespace Rules = Planner::QuestGroupRules;
+    std::vector<Rules::Seat> mine{DungeonAsk::SeatOf(bot)};
+    if (Group* group = bot->GetGroup())
+        for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+            if (Player* member = ref->GetSource(); member && member != bot)
+                mine.push_back(DungeonAsk::SeatOf(member));
+    Player* partner = nullptr;
+    Rules::Partner best;
+    auto const consider = [&](Player* other)
     {
-        partner = nullptr;
-        float nearest = reach;
-        for (ObjectGuid const& guid :
-             botAI->GetAiObjectContext()->GetValue<GuidVector>("nearest friendly players")->Get())
+        if (!fits(other))
+            return;
+        Rules::Partner const candidate{Rules::Fit(DungeonAsk::SeatOf(other), mine, QuestGroupConfigStorage()),
+                                       other->GetDistance(creature), other->GetGUID().GetRawValue()};
+        if (!partner || Rules::BetterPartner(candidate, best))
         {
-            Player* other = ObjectAccessor::GetPlayer(*bot, guid);
-            if (!fits(other))
-                continue;
-            float const yards = other->GetDistance(creature);
-            if (yards <= nearest)
-            {
-                nearest = yards;
-                partner = other;
-            }
+            partner = other;
+            best = candidate;
         }
-    }
+    };
+    consider(creature->GetLootRecipient());
+    for (ObjectGuid const& guid : botAI->GetAiObjectContext()->GetValue<GuidVector>("nearest friendly players")->Get())
+        consider(ObjectAccessor::GetPlayer(*bot, guid));
     if (partner)
         QuestGroupBoard::Instance().NoteCamp(bot, partner, cause);
 }

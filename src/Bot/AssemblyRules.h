@@ -24,6 +24,7 @@
 
 #include "GroupPurposeRules.h"
 #include "PlannerIndexes.h"
+#include "SeatFit.h"
 
 // A bot recruits members for a purpose (groups and guilds WS12a, plan section 3.5). Game-free rules over plain data,
 // for the world thread's assembly manager (WS12b), which passes the time in; assembly-rules-selftest.cpp compiles it.
@@ -115,9 +116,10 @@ struct Tuning
     // Per step (index Step): how long it waits for answers. City's starts when the asker stands in the capital; its
     // walk there is bounded by the request's deadline
     std::array<uint32_t, LAST_STEP + 1> stepSeconds = {0, 20, 20, 15, 20, 600};
-    uint32_t friendScore = 60;      // FriendRules' threshold
-    float yellRange = 300.0f;       // the core's ListenRange.Yell
-    uint32_t memorySeconds = 1800;  // a failed request is not asked again for so long
+    uint32_t friendScore = 60;                // FriendRules' threshold
+    float yellRange = 300.0f;                 // the core's ListenRange.Yell
+    uint32_t memorySeconds = 1800;            // a failed request is not asked again for so long
+    Planner::QuestGroupRules::FitTuning fit;  // WS17d: the seating's fit points (Playerbots.QuestGroup.Fit*)
 };
 
 struct Slot
@@ -128,6 +130,9 @@ struct Slot
     uint32_t member = 0;      // 0: open
     uint8_t memberClass = 0;  // as the member gave them in its take; 0 after a reload
     uint8_t memberLevel = 0;
+    uint8_t memberSpec = 0;  // the main talent tab plus one, with its class: the fit's seat; 0 after a reload
+    bool memberHeals = false;
+    int memberFit = 0;     // its fit points when it was seated, for the row
     bool arrived = false;  // at the meeting place
 };
 
@@ -148,6 +153,8 @@ struct Answer
     uint8_t level = 0;
     float way = 0.0f;   // the caller's measure of its way to the meeting place: shorter is better
     uint8_t roles = 0;  // the roles its spec fills (RoleBit): a take fills only a slot of one of them
+    uint8_t spec = 0;   // WS17d: its main talent tab plus one (0: unknown) and whether it heals: the fit's seat
+    bool heals = false;
 };
 
 struct Offered
@@ -159,6 +166,8 @@ struct Offered
     uint8_t level = 0;
     float way = 0.0f;
     uint8_t roles = 0;
+    uint8_t spec = 0;
+    bool heals = false;
 };
 
 struct Request
@@ -185,6 +194,9 @@ struct Request
     // its work in minutes; not saved, so 0 after a restart (then only a test's joins takes)
     float worth = 0.0f;
     float workMinutes = 0.0f;
+    // WS17d: who is in the party before the slots (the asker and its group), for the fit; not saved, so empty after a
+    // restart (then the seated members only)
+    std::vector<Planner::QuestGroupRules::Seat> party;
 };
 
 inline std::string_view RoleWord(Role role)
@@ -547,6 +559,8 @@ inline Heard Receive(Request& request, Answer const& answer, uint32_t now)
     offered.level = answer.level;
     offered.way = std::isnan(answer.way) ? std::numeric_limits<float>::max() : answer.way;
     offered.roles = answer.roles;
+    offered.spec = answer.spec;
+    offered.heals = answer.heals;
     return Heard::Counted;
 }
 
@@ -558,11 +572,24 @@ struct Taker
     uint8_t classId = 0;
     uint8_t level = 0;
     uint8_t roles = 0;
+    uint8_t spec = 0;
+    bool heals = false;
+    int fit = 0;  // the points against the party as it stands (MatchTakers sets it before each seat)
 };
 
-// Friendship first, then the shorter way, then the lower guid
+inline Planner::QuestGroupRules::Seat SeatOfTaker(Taker const& taker)
+{
+    return {taker.classId, taker.spec, taker.heals};
+}
+
+// A friend (friendship above 0) before a stranger, then the better fit (WS.51), then the closer friend, then the
+// shorter way, then the lower guid: a total order, so the same takers in any order seat the same party
 inline bool Before(Taker const& a, Taker const& b)
 {
+    if ((a.friendship > 0) != (b.friendship > 0))
+        return a.friendship > 0;
+    if (a.fit != b.fit)
+        return a.fit > b.fit;
     if (a.friendship != b.friendship)
         return a.friendship > b.friendship;
     if (a.way != b.way)
@@ -570,15 +597,17 @@ inline bool Before(Taker const& a, Taker const& b)
     return a.guid < b.guid;
 }
 
-// The step's takes that fit an open slot by their spec's roles and level, best first
+// The step's takes that fit an open slot by their spec's roles and level, in the lower guid's order (the order the
+// seating ranks them in is MatchTakers', by the party)
 inline std::vector<Taker> TakersOf(Request const& request)
 {
     std::vector<Taker> takers;
     for (auto const& [guid, offered] : request.offered)
         if (offered.answered && offered.take && OpenSlotTakes(request, offered.roles, offered.level))
-            takers.push_back({guid, offered.friendship, offered.way, offered.classId, offered.level, offered.roles});
+            takers.push_back({guid, offered.friendship, offered.way, offered.classId, offered.level, offered.roles,
+                              offered.spec, offered.heals, 0});
 
-    std::sort(takers.begin(), takers.end(), Before);
+    std::sort(takers.begin(), takers.end(), [](Taker const& a, Taker const& b) { return a.guid < b.guid; });
     return takers;
 }
 
@@ -601,20 +630,70 @@ inline bool Augment(std::vector<Slot> const& slots, std::vector<Taker> const& ta
     return false;
 }
 
-// The open slots' takers, per slot an index into takers or -1. Each taker in turn is placed when the ones placed
-// before it and it can all be seated (a placed one may change slots), so a bot that fits several roles never strands
-// a role only a later taker can fill, and no better taker is left out for a worse one
-inline std::vector<int> MatchTakers(std::vector<Slot> const& slots, std::vector<Taker> const& takers)
+// The party as it stands: the asker's party, then the members seated in earlier steps (a seat after a reload has no
+// class and counts for nothing)
+inline std::vector<Planner::QuestGroupRules::Seat> PartyOf(Request const& request)
 {
+    std::vector<Planner::QuestGroupRules::Seat> party = request.party;
+    for (Slot const& slot : request.slots)
+        if (slot.member && slot.memberClass)
+            party.push_back({slot.memberClass, slot.memberSpec, slot.memberHeals});
+    return party;
+}
+
+// The open slots' takers, per slot an index into takers or -1; `fitAt` (when given) gets, per taker, its fit at its
+// seat. Seat by seat: the takers are ranked by Before against the party so far (the fit read again after each seat),
+// and the first that can be placed, with the ones placed before it all seated (a placed one may change slots), takes
+// the next seat. So a bot that fits several roles never strands a role only a later taker can fill, no better taker is
+// left out for a worse one, and the role slots decide first: a taker that fills no open slot is never ranked
+inline std::vector<int> MatchTakers(Request const& request, std::vector<Taker> const& takers,
+                                    Planner::QuestGroupRules::FitTuning const& fit, std::vector<int>* fitAt = nullptr)
+{
+    std::vector<Slot> const& slots = request.slots;
     std::vector<int> owner(slots.size(), -1);
     size_t const open =
         static_cast<size_t>(std::count_if(slots.begin(), slots.end(), [](Slot const& slot) { return !slot.member; }));
+    std::vector<Planner::QuestGroupRules::Seat> party = PartyOf(request);
+    std::vector<bool> tried(takers.size(), false);
+    if (fitAt)
+        fitAt->assign(takers.size(), 0);
     size_t placed = 0;
-    for (size_t taker = 0; taker < takers.size() && placed < open; ++taker)
+    while (placed < open)
     {
-        std::vector<bool> visited(slots.size(), false);
-        if (Augment(slots, takers, taker, owner, visited))
+        std::vector<Taker> ranked;
+        std::vector<size_t> index;
+        for (size_t taker = 0; taker < takers.size(); ++taker)
+            if (!tried[taker])
+            {
+                ranked.push_back(takers[taker]);
+                ranked.back().fit = Planner::QuestGroupRules::Fit(SeatOfTaker(takers[taker]), party, fit);
+                index.push_back(taker);
+            }
+        if (ranked.empty())
+            break;
+
+        std::vector<size_t> order(ranked.size());
+        for (size_t i = 0; i < order.size(); ++i)
+            order[i] = i;
+        std::sort(order.begin(), order.end(), [&ranked](size_t a, size_t b) { return Before(ranked[a], ranked[b]); });
+        bool seated = false;
+        for (size_t at : order)
+        {
+            size_t const taker = index[at];
+            tried[taker] = true;
+            std::vector<bool> visited(slots.size(), false);
+            if (!Augment(slots, takers, taker, owner, visited))
+                continue;
+
             ++placed;
+            party.push_back(SeatOfTaker(takers[taker]));
+            if (fitAt)
+                (*fitAt)[taker] = ranked[at].fit;
+            seated = true;
+            break;
+        }
+        if (!seated)
+            break;
     }
 
     return owner;
@@ -638,7 +717,8 @@ inline bool StepOver(Request const& request, uint32_t now)
     if (takers.size() < open)
         return false;
 
-    std::vector<int> const owner = MatchTakers(request.slots, takers);
+    // How many are seated does not depend on the order they are ranked in (every taker is tried once), so no fit points
+    std::vector<int> const owner = MatchTakers(request, takers, {});
     return static_cast<size_t>(std::count_if(owner.begin(), owner.end(), [](int index) { return index >= 0; })) == open;
 }
 
@@ -708,7 +788,8 @@ inline Change Advance(Request& request, uint32_t now, Tuning const& tuning)
         return change;
 
     std::vector<Taker> const takers = TakersOf(request);
-    std::vector<int> const owner = MatchTakers(request.slots, takers);
+    std::vector<int> fitAt;
+    std::vector<int> const owner = MatchTakers(request, takers, tuning.fit, &fitAt);
     std::vector<bool> placed(takers.size(), false);
     for (size_t index = 0; index < owner.size(); ++index)
     {
@@ -720,6 +801,9 @@ inline Change Advance(Request& request, uint32_t now, Tuning const& tuning)
         slot.member = taker.guid;
         slot.memberClass = taker.classId;
         slot.memberLevel = taker.level;
+        slot.memberSpec = taker.spec;
+        slot.memberHeals = taker.heals;
+        slot.memberFit = fitAt[static_cast<size_t>(owner[index])];
         slot.arrived = false;
         placed[static_cast<size_t>(owner[index])] = true;
     }
@@ -810,6 +894,9 @@ inline bool Lose(Request& request, uint32_t guid, uint32_t now, Tuning const& tu
     slot->member = 0;
     slot->memberClass = 0;
     slot->memberLevel = 0;
+    slot->memberSpec = 0;
+    slot->memberHeals = false;
+    slot->memberFit = 0;
     slot->arrived = false;
     request.lost.push_back(guid);
     if (now >= request.deadline)

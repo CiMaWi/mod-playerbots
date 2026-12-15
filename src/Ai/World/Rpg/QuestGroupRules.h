@@ -8,6 +8,7 @@
 #define _PLAYERBOT_QUESTGROUPRULES_H
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <map>
@@ -18,6 +19,7 @@
 #include "EliteQuestRules.h"
 #include "GoalModel.h"
 #include "QuestOrderTypes.h"
+#include "SeatFit.h"
 
 // Groups-guilds WS2b (plan 3.9 points 3, 4 and 6; decisions WS.3, WS.28, WS.33, WS.34, WS.36): the one rule that
 // decides who joins, stays in and leaves a quest group, when the group moves on and whom a bot asks again. Pure: no
@@ -29,7 +31,7 @@ namespace QuestGroupRules
 constexpr std::size_t MAX_MEMBERS = 4;  // WS.3: a quest group is at most four
 
 // Playerbots.QuestGroup.* (Bot/QuestGroupConfig.h); the defaults are first values, read from the nights
-struct Tuning
+struct Tuning : FitTuning
 {
     // 0..50: how far below its own route's rate a member's shared rate may be, and how far that widens for a close
     // friend who is also the most sociable
@@ -62,6 +64,7 @@ struct Member
     std::uint8_t level{0};
     std::uint32_t friendScore{0};  // the best with another member of this group
     float sociability{0.0f};       // TraitRules::Unit of Sociability, -1..1
+    Seat seat;                     // WS17d: its class and spec, for the fit
 };
 
 // What a member's chosen goal is to its group (WS.36): the quest goal stays in its order, an interlude keeps the
@@ -212,6 +215,16 @@ inline int Leaver(std::span<Member const> members, std::uint32_t reviewed, Tunin
     return leaver;
 }
 
+// WS17d (WS.51): the newcomer's fit with the group of `members`, in points (SeatFit.h)
+inline int FitOf(Member const& newcomer, std::span<Member const> members, Tuning const& tuning)
+{
+    std::array<Seat, MAX_MEMBERS> seats;
+    std::size_t const count = std::min(members.size(), seats.size());
+    for (std::size_t i = 0; i < count; ++i)
+        seats[i] = members[i].seat;
+    return Fit(newcomer.seat, std::span<Seat const>(seats.data(), count), tuning);
+}
+
 // Whether `newcomer` joins the group of `members` (a lone bot asked is a group of one). The figures and friendships
 // are those of the group with the newcomer in
 inline Answer Join(Member const& newcomer, bool grouped, std::span<Member const> members, Tuning const& tuning)
@@ -232,8 +245,10 @@ inline Answer Join(Member const& newcomer, bool grouped, std::span<Member const>
     }
 
     // Each member already in makes the next join harder (WS.2). Strictly more, so two empty routes form no group
+    // The fit moves the bar by its points, never past the stay margin, so the newcomer passes its own stay test (WS.51)
     float const step = static_cast<float>(tuning.JoinStepPercent) / 100.0f * static_cast<float>(members.size());
-    if (!(newcomer.shared.Rate() > newcomer.alone.Rate() * (1.0f + step)))
+    float const fit = FitShare(FitOf(newcomer, members, tuning), tuning.StayMarginPercent);
+    if (!(newcomer.shared.Rate() > newcomer.alone.Rate() * (1.0f + step - fit)))
         return Answer::Gain;
 
     for (Member const& member : members)

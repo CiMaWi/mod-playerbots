@@ -11,6 +11,7 @@
 
 #include "Define.h"
 #include "DungeonCatalogRules.h"
+#include "SeatFit.h"
 
 class ChatHandler;
 class Player;
@@ -38,6 +39,9 @@ struct Figures
 
 // The roles the bot's spec fills, one bit (AssemblyRules::RoleBit): an asker's own slot, a candidate's take
 uint8 SpecRoles(Player* bot);
+// WS17d: the bot's seat for the fit (SeatFit.h): its class, its main talent tab plus one, whether its spec heals. A map
+// thread or the world thread (a Player read)
+Planner::QuestGroupRules::Seat SeatOf(Player* bot);
 // Any thread (the travel manager's startup caches): the meeting place of the bot's party for the catalogue entry,
 // DungeonCatalog::MeetingOf with the capitals of the bot's faction (a finder row, dungeons WD6c) and the bot's place
 DungeonCatalog::Meeting MeetingFor(Player* bot, DungeonCatalog::Entry const& entry);

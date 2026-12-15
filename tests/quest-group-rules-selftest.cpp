@@ -70,7 +70,7 @@ void Check(bool ok, std::string const& what)
 
 Member At(float shared, float alone, std::uint8_t level = 20, std::uint32_t friendScore = 0, float sociability = 0.0f)
 {
-    return Member{{shared, 1.0f}, {alone, 1.0f}, level, friendScore, sociability};
+    return Member{{shared, 1.0f}, {alone, 1.0f}, level, friendScore, sociability, {}};
 }
 
 void Table()
@@ -161,6 +161,22 @@ void Table()
 struct Generator
 {
     std::mt19937 random{SEED};
+    std::mt19937 seatRandom{SEED + 31};  // its own stream: the seats leave the other draws as they were
+
+    // A class, a talent tab (plus one; now and then unknown) and a healing spec (priest 5, paladin 2, shaman 7, druid
+    // 11)
+    Seat AnySeat()
+    {
+        constexpr std::uint8_t CLASSES[10] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 11};
+        auto const draw = [this](std::uint32_t low, std::uint32_t high)
+        { return std::uniform_int_distribution<std::uint32_t>(low, high)(seatRandom); };
+        Seat seat;
+        seat.classId = CLASSES[draw(0, 9)];
+        seat.spec = static_cast<std::uint8_t>(draw(0, 9) ? draw(1, 3) : 0);
+        seat.heals =
+            (seat.classId == 2 || seat.classId == 5 || seat.classId == 7 || seat.classId == 11) && draw(0, 2) == 0;
+        return seat;
+    }
 
     std::uint32_t Number(std::uint32_t low, std::uint32_t high)
     {
@@ -181,8 +197,13 @@ struct Generator
     {
         Figures const alone = Route();
         Figures const shared = Number(0, 7) ? Route() : alone;
-        return {shared, alone, static_cast<std::uint8_t>(Number(18, 28)), Number(0, tuning.CloseFriendScore * 2),
-                static_cast<float>(Number(0, 200)) / 100.0f - 1.0f};
+        Member member{shared,
+                      alone,
+                      static_cast<std::uint8_t>(Number(18, 28)),
+                      Number(0, tuning.CloseFriendScore * 2),
+                      static_cast<float>(Number(0, 200)) / 100.0f - 1.0f,
+                      AnySeat()};
+        return member;
     }
 
     // Within the config family's bounds
@@ -196,6 +217,9 @@ struct Generator
         tuning.CloseFriendScore = Number(1, 2000);
         tuning.WaitSeconds = Number(1, 3600);
         tuning.AwaySeconds = Number(1, 86400);
+        tuning.FitHealer = Number(0, 50);
+        tuning.FitNewClass = Number(0, 50);
+        tuning.FitSameSpec = Number(0, 50);
         return tuning;
     }
 };
@@ -205,7 +229,8 @@ void Search()
     Generator generate;
     std::size_t joins = 0;
     std::size_t full = 0;
-    std::size_t broken[7]{};
+    std::size_t broken[8]{};
+    std::size_t fitted = 0;
     for (int run = 0; run < SEARCHES; ++run)
     {
         Tuning const tuning = run % 2 ? generate.Any() : Tuning{};
@@ -225,6 +250,11 @@ void Search()
                 continue;
 
             ++joins;
+            // WS17d: the newcomer passes its own stay test on the joining figures, whatever the fit; the answer does
+            // not depend on the order the members are listed in
+            std::vector<Member> const reversed(with.rbegin(), with.rend());
+            broken[7] += !Stays(newcomer, tuning) || Join(newcomer, false, reversed, tuning) != Answer::Join;
+            fitted += FitOf(newcomer, with, tuning) != 0;
             group = with;
             group.push_back(newcomer);
             full += group.size() == MAX_MEMBERS;
@@ -266,6 +296,8 @@ void Search()
     Check(!broken[4], "with margin 0 the rule is alone or not");
     Check(!broken[5], "every wait ends by its bound");
     Check(!broken[6], "an interlude never leaves, an activity always does");
+    Check(!broken[7], "a joiner passes its own stay test on the joining figures, in any member order (WS17d)");
+    Check(fitted > joins / 4, "the search joins on a fit too");
     std::printf("search: seed %u, %d runs, %zu joins, %zu full groups\n", SEED, SEARCHES, joins, full);
 }
 
@@ -947,9 +979,101 @@ void PartyWalk()
     }
 }
 
+// Groups and guilds WS17d (WS.47, WS.51): the fit of a newcomer, and what it moves in the join. Prints the picks
+void FitTable()
+{
+    Tuning const tuning;
+    constexpr std::uint8_t WARRIOR = 1, PALADIN = 2, PRIEST = 5, MAGE = 8, DRUID = 11;
+    Seat const arms{WARRIOR, 1, false}, fury{WARRIOR, 2, false}, prot{WARRIOR, 3, false};
+    Seat const holy{PRIEST, 2, true}, shadow{PRIEST, 3, false}, mage{MAGE, 1, false}, resto{DRUID, 3, true};
+    Seat const retribution{PALADIN, 3, false}, holyPaladin{PALADIN, 1, true};
+    auto const fit = [&tuning](Seat const& newcomer, std::vector<Seat> const& group)
+    { return Fit(newcomer, group, tuning); };
+
+    // A lone arms warrior asks: a priest, a second warrior and a mage
+    std::vector<Seat> const lone{arms};
+    Check(fit(holy, lone) == 10, "a healing spec while the group has none: +10");
+    Check(fit(mage, lone) == 5, "a class not in the group: +5");
+    Check(fit(arms, lone) == -5, "the same class and spec: -5");
+    Check(fit(prot, lone) == 0 && fit(fury, lone) == 0, "a class present in another spec: 0");
+    Check(fit(shadow, lone) == 5, "a priest without healing is a new class: +5, no healing bonus");
+    Check(fit(holyPaladin, lone) == 10, "a healer has no second bonus for its class");
+    {
+        struct Pick
+        {
+            char const* name;
+            Seat seat;
+            int points;
+        };
+        std::vector<Pick> picks{
+            {"priest", holy, fit(holy, lone)}, {"warrior", arms, fit(arms, lone)}, {"mage", mage, fit(mage, lone)}};
+        std::stable_sort(picks.begin(), picks.end(), [](Pick const& a, Pick const& b) { return a.points > b.points; });
+        std::printf("fit: asked by warrior:");
+        for (Pick const& pick : picks)
+            std::printf(" %s=%+d", pick.name, pick.points);
+        std::printf(" -> picks %s, %s, %s\n", picks[0].name, picks[1].name, picks[2].name);
+        Check(std::string(picks[0].name) == "priest" && std::string(picks[1].name) == "mage" &&
+                  std::string(picks[2].name) == "warrior",
+              "a priest, then the mage, then the second warrior");
+    }
+
+    // A group with a healer: another healer of a new class is a new class, of the same class and spec it is the same
+    std::vector<Seat> const healed{arms, holy};
+    Check(fit(resto, healed) == 5, "two healers: the second is a class not in the group, +5, not +10");
+    Check(fit(holy, healed) == -5 && fit(shadow, healed) == 0, "a second holy priest -5; a shadow priest 0");
+    Check(fit(retribution, healed) == 5, "a paladin of a class not in the group +5");
+
+    // A full set of one class
+    std::vector<Seat> const warriors{arms, arms, prot};
+    Check(
+        fit(arms, warriors) == -5 && fit(fury, warriors) == 0 && fit(mage, warriors) == 5 && fit(holy, warriors) == 10,
+        "a full set of one class: only another class fills the gap");
+    std::printf("fit: three warriors: arms=%+d fury=%+d mage=%+d priest=%+d\n", fit(arms, warriors),
+                fit(fury, warriors), fit(mage, warriors), fit(holy, warriors));
+
+    // An unknown spec counts as the class only; an unknown class counts for nothing
+    Seat const unknownSpec{WARRIOR, 0, false};
+    Check(fit(unknownSpec, lone) == 0 && fit(arms, std::vector<Seat>{unknownSpec}) == 0,
+          "an unknown spec of a class present is 0");
+    Check(fit(Seat{}, lone) == 0 && fit(mage, {}) == 5, "an unknown class is 0; the first of a group is a new class");
+
+    // The bound: the bonus never exceeds the stay margin
+    Check(FitShare(10, 10) == 0.10f && FitShare(10, 4) == 0.04f && FitShare(-5, 3) == -0.03f &&
+              FitShare(-5, 10) == -0.05f && FitShare(50, 0) == 0.0f,
+          "the fit moves the bar by its points, never past the stay margin");
+
+    // The join: shared 9.6 against alone 10 is a loss of 4 % the newcomer would stay with, a gain of nothing
+    std::vector<Member> group{At(10.0f, 10.0f)};
+    group[0].seat = arms;
+    auto const asked = [&](Seat const& seat, float shared)
+    {
+        Member newcomer = At(shared, 10.0f);
+        newcomer.seat = seat;
+        return Join(newcomer, false, group, tuning);
+    };
+    Check(asked(holy, 9.6f) == Answer::Join, "a healer joins a warrior for a little less than its own rate");
+    Check(asked(mage, 9.6f) == Answer::Gain && asked(mage, 10.1f) == Answer::Join,
+          "a mage asks no more gain than the step less five points");
+    Check(asked(arms, 10.6f) == Answer::Gain && asked(arms, 11.1f) == Answer::Join,
+          "a second arms warrior asks the step and five points more");
+    Check(asked(prot, 10.6f) == Answer::Join, "another spec of the class asks the step only");
+    std::printf("fit: joins at shared 10.04 of 10.0 (step 5%%): priest=%s mage=%s warrior=%s\n",
+                Word(asked(holy, 10.04f)), Word(asked(mage, 10.04f)), Word(asked(arms, 10.04f)));
+    Tuning wide = tuning;
+    wide.FitHealer = 50;
+    wide.StayMarginPercent = 10;
+    Member priest = At(9.6f, 10.0f);
+    priest.seat = holy;
+    Check(Join(priest, false, group, wide) == Answer::Join && Stays(priest, wide),
+          "even a fit of fifty points moves the bar only by the stay margin");
+    priest.shared = {9.4f, 1.0f};
+    Check(Join(priest, false, group, wide) == Answer::Gain, "and a figure below that bar does not join");
+}
+
 int main()
 {
     Table();
+    FitTable();
     Search();
     HeldStop();
     KeyStable();

@@ -15,6 +15,7 @@
 #include "AssemblyConfig.h"
 #include "CharacterCache.h"
 #include "Chat.h"
+#include "DungeonAsk.h"
 #include "EventLog.h"
 #include "FriendMgr.h"
 #include "FriendsConfig.h"
@@ -32,6 +33,7 @@
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
+#include "QuestGroupConfig.h"
 #include "RandomPlayerbotMgr.h"
 #include "ThreadCheck.h"
 #include "TravelMgr.h"
@@ -184,6 +186,10 @@ Tuning AssemblyMgr::TuningNow()
     tuning.friendScore = sPlayerbotAIConfig.Friends.FriendScore;
     tuning.yellRange = sWorld->getFloatConfig(CONFIG_LISTEN_RANGE_YELL);
     tuning.memorySeconds = config.MemorySeconds;
+    QuestGroupConfig const& groups = QuestGroupConfigStorage();
+    tuning.fit.FitHealer = groups.FitHealer;
+    tuning.fit.FitNewClass = groups.FitNewClass;
+    tuning.fit.FitSameSpec = groups.FitSameSpec;
     return tuning;
 }
 
@@ -314,6 +320,12 @@ std::string AssemblyMgr::Want(Player* asker, WantOrder const& order, int64* refu
         request.asker = questing->asker;
         reopens = true;
     }
+    // WS17d: the party the slots join, for the fit: the asker and, when it reopens, its group
+    request.party.push_back(DungeonAsk::SeatOf(asker));
+    if (Group* group = asker->GetGroup())
+        for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+            if (Player* member = ref->GetSource(); member && member != asker)
+                request.party.push_back(DungeonAsk::SeatOf(member));
     switch (Begin(request, _memory, now, tuning))
     {
         case Start::Ok:
@@ -719,6 +731,15 @@ void AssemblyMgr::Join(uint32 askerGuid, std::vector<uint32> const& taken, uint3
         {
             joined.push_back(bot);
             ++_joins;
+            // WS17d: the fit it was seated with, as an alternative of the row (WS.51)
+            auto const seat = std::find_if(request->slots.begin(), request->slots.end(),
+                                           [guid](Slot const& slot) { return slot.member == guid; });
+            if (seat != request->slots.end())
+            {
+                WorldLogFormat::Alternatives const fit{{"fit", static_cast<float>(seat->memberFit)}};
+                WorldLog::Decision(askerGuid, WorldLogFormat::DecisionKind::Assemble, "seat", KindWord(request->kind),
+                                   static_cast<float>(seat->memberFit), fit, guid);
+            }
             LOG_INFO("playerbots", "Assembly: {} joined the group of {} ({})", bot->GetName(), NameOf(askerGuid),
                      group->GetGUID().GetCounter());
             continue;
