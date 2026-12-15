@@ -233,26 +233,28 @@ int main()
     counts.Check(StatusEnd::NoTripMs(1000, 900, 200) == 0, "errand clock: never below zero", "");
     counts.Check(StatusEnd::NoTripMs(0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu) == 0, "errand clock: no overflow", "");
 
-    // QT38 (QS.6): a held trip's follower takes the givers it passes for the statuses whose executors search for them
-    // off a trip, on foot on a walk; the other plans' statuses and a ride, a flight or a dock's approach keep going
+    // QT38, PT.2 (QS.6): a held trip's follower takes the givers it passes on foot on a walk, whatever the trip is for;
+    // only outdoor PvP's trip, a group follow trip (past the last status), a ride, a flight or a dock's approach keep
+    // going. Every status is asked on all three gates
     int takers = 0;
     for (std::uint32_t st = 0; st < StatusEnd::STATUS_COUNT; ++st)
-        takers += StatusEnd::FollowerTakesGivers(st, true, true) ? 1 : 0;
-    std::snprintf(detail, sizeof(detail), "%d statuses", takers);
-    counts.Check(takers == 6, "trip givers: the six searching statuses", detail);
-    counts.Check(StatusEnd::FollowerTakesGivers(StatusEnd::STATUS_DO_QUEST, true, true), "trip givers: an order's trip",
-                 "do quest on foot on a walk: the giver is visited (mutant: the hand-in trip passes it)");
-    counts.Check(!StatusEnd::FollowerTakesGivers(StatusEnd::STATUS_DO_QUEST, false, true), "trip givers: aboard",
-                 "a ride, a flight or a route still asked for keeps going");
-    counts.Check(!StatusEnd::FollowerTakesGivers(StatusEnd::STATUS_GO_GRIND, true, false), "trip givers: a dock",
-                 "a leg that is no walk (a vessel's approach) keeps going");
-    for (std::uint32_t st :
-         {StatusEnd::STATUS_TRAVEL, StatusEnd::STATUS_ERRANDS, StatusEnd::STATUS_DO_GATHER, StatusEnd::STATUS_DO_FISH,
-          StatusEnd::STATUS_OUTDOOR_PVP, StatusEnd::STATUS_IDLE, StatusEnd::STATUS_REST})
     {
-        std::snprintf(detail, sizeof(detail), "status %u keeps its trip going", st);
-        counts.Check(!StatusEnd::FollowerTakesGivers(st, true, true), "trip givers: other plans' statuses", detail);
+        bool const expected = st != StatusEnd::STATUS_OUTDOOR_PVP;
+        takers += StatusEnd::FollowerTakesGivers(st, true, true) ? 1 : 0;
+        std::snprintf(detail, sizeof(detail), "status %s (mutant: a list of holders that leaves it out)",
+                      STATUS_NAMES[st]);
+        counts.Check(StatusEnd::FollowerTakesGivers(st, true, true) == expected, "trip givers: on foot on a walk",
+                     detail);
+        counts.Check(!StatusEnd::FollowerTakesGivers(st, false, true), "trip givers: aboard",
+                     "a ride, a flight or a route still asked for keeps going");
+        counts.Check(!StatusEnd::FollowerTakesGivers(st, true, false), "trip givers: a dock",
+                     "a leg that is no walk (a vessel's approach) keeps going");
     }
+    std::snprintf(detail, sizeof(detail), "%d statuses", takers);
+    counts.Check(takers == static_cast<int>(StatusEnd::STATUS_COUNT) - 1, "trip givers: every status but outdoor PvP",
+                 detail);
+    counts.Check(!StatusEnd::FollowerTakesGivers(StatusEnd::STATUS_COUNT, true, true), "trip givers: group follow",
+                 "a follow trip (FOLLOW_HOLDER, past the last status) keeps cohesion, no errands");
     // QT38 review: a giver whose stand is reached only by a trip of its own is skipped and the held trip steps on the
     // same tick; only an approach or a take that holds the bot turns the trip aside (its clocks pause)
     counts.Check(StatusEnd::FollowerGiver(false, false) == StatusEnd::TripGiver::Step, "trip givers: none in reach",
