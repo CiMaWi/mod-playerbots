@@ -1149,6 +1149,121 @@ std::string QueueText(std::vector<Craft> const& queue)
     return out.tellp() ? out.str() : "none";
 }
 
+// WPC35: an enchant spell that names a scroll gives two recipes, keyed apart: the gear enchant (its dust, nothing
+// made) and the scroll's (the dust and one vellum, the scroll made). (a) both are options of a skill-up, the scroll's
+// dearer by one vellum a cast. (b) the spell and its scroll never claim the same dust twice: three dust and one vellum
+// held, the queue's casts of both take at most what the bags hold. Control: each row claiming from all that is held
+// takes more dust than the bags hold. (c) the scroll's recipe is learned as its spell: no purchase names a scroll key
+void CheckScrollClaims()
+{
+    constexpr std::uint16_t ENCH = static_cast<std::uint16_t>(Skill::Enchanting);
+    constexpr std::uint32_t DUST = 10940;
+    constexpr std::uint32_t VELLUM = 38682;
+    constexpr std::uint32_t SCROLL = 38679;
+    constexpr std::uint32_t ROD = 6218;
+    constexpr std::uint32_t R_ENCHANT = 7418;
+    constexpr std::uint32_t R_ROD = 7421;
+    World world;
+    Recipe enchant = MakeRecipe(ENCH, R_ENCHANT, 0, {{DUST, 1}}, 30, 70, 3000);
+    enchant.effect = Recipes::Effect::Enchant;
+    enchant.productCount = 0;
+    enchant.scroll = SCROLL;
+    enchant.vellumClass = Recipes::VELLUM_ARMOR;
+    Recipe rod = MakeRecipe(ENCH, R_ROD, ROD, {{DUST, 1}}, 60, 90, 3000);  // a milestone above: a stretch to climb
+    rod.minRank = 50;
+    Trainer(rod, 50, 100);
+    world.recipes = {enchant, rod};
+    world.rungs = Ladder(ENCH, 7411);
+    for (std::uint32_t const id : {DUST, SCROLL, ROD})
+        world.items.push_back(Fact(id));
+    ItemFact vellum = Fact(VELLUM);
+    vellum.itemClass = Recipes::ITEM_CLASS_TRADE_GOODS;
+    vellum.subClass = Recipes::VELLUM_ARMOR;
+    vellum.itemLevel = 1;
+    world.items.push_back(vellum);
+    world.vendors = {{DUST, 20, 1, 1, 0}, {VELLUM, 30, 1, 1, 0}};
+    world.sell[ROD] = 500;
+    RecipeIndex const index = world.Index();
+    Recipe const* gear = index.RecipeOf(R_ENCHANT);
+    Recipe const* scroll = index.ScrollOf(R_ENCHANT);
+    Check(gear && gear->effect == Recipes::Effect::Enchant && !gear->product && scroll &&
+              scroll->effect == Recipes::Effect::Make && scroll->product == SCROLL && scroll->reagents.size() == 2 &&
+              scroll->reagents[1].item == VELLUM && scroll->vellum == VELLUM && index.MadeBy(SCROLL).size() == 1,
+          "scroll: the enchant row stays the gear enchant; the scroll's row, keyed apart, takes the dust and a vellum");
+
+    PathBot bot = HandBot();
+    bot.skills = {{ENCH, 1, 75}};
+    bot.knownRecipes = {R_ENCHANT};
+    bot.held = {{DUST, 3}, {VELLUM, 1}};
+    PathWorld const plain = WorldOf(index, world);
+    Weigher const weigher(bot, plain);
+    std::vector<Option> const options = weigher.Options(ENCH, 1);
+    auto const optionOf = [&options](std::uint32_t id)
+    {
+        auto const found = std::find_if(options.begin(), options.end(), [id](Option const& o) { return o.id == id; });
+        return found == options.end() ? nullptr : &*found;
+    };
+    Option const* gearOption = optionOf(R_ENCHANT);
+    Option const* scrollOption = optionOf(Recipes::ScrollKey(R_ENCHANT));
+    double const vellumValue = Materials::Pricer(index, weigher.MaterialBot(ENCH, 1)).UnitCost(VELLUM).value;
+    Check(gearOption && scrollOption && vellumValue > 0.0 &&
+              Near(scrollOption->materials - gearOption->materials, vellumValue * gearOption->Casts()),
+          "scroll: a skill-up by the scroll costs the gear enchant's dust and one vellum a cast more");
+
+    auto snapshot = std::make_shared<AuctionIndex::Snapshot>();
+    AuctionIndex::TypicalPrice& typical = snapshot->items[SCROLL].typical;
+    typical.unitPrice = 5000;
+    typical.sample = 10;
+    typical.weight = 10.0;
+    snapshot->items[SCROLL].record = {10.0, 24.0};
+    PathWorld sells = WorldOf(index, world);
+    sells.market = Market::View{snapshot, {}, {}, {}};
+    Path const path = Weigh(bot, sells);
+    std::map<std::uint32_t, std::uint64_t> taken;
+    bool scrollCast = false;
+    for (Craft const& craft : path.queue)
+        if (Recipe const* recipe = craft.source ? nullptr : index.RecipeOf(craft.spell))
+        {
+            scrollCast = scrollCast || craft.spell == Recipes::ScrollKey(R_ENCHANT);
+            for (ItemCount const& reagent : recipe->reagents)
+                taken[reagent.item] += static_cast<std::uint64_t>(craft.casts) * reagent.count;
+        }
+    std::uint64_t naive = 0;  // each row on its own, from all that is held
+    for (Recipe const* row : {gear, scroll})
+    {
+        std::uint64_t casts = std::numeric_limits<std::uint64_t>::max();
+        for (ItemCount const& reagent : row->reagents)
+            for (ItemCount const& held : bot.held)
+                if (held.item == reagent.item)
+                    casts = std::min<std::uint64_t>(casts, held.count / reagent.count);
+        naive += casts;
+    }
+    std::cout << "scroll claims (WPC35): " << QueueText(path.queue) << "; dust " << taken[DUST] << " of 3, vellum "
+              << taken[VELLUM] << " of 1; control: each row alone " << naive << " dust\n";
+    Check(scrollCast && taken[DUST] <= 3 && taken[VELLUM] <= 1,
+          "scroll: the queue makes a scroll, and its casts of both rows take no more dust or vellum than held");
+    Check(naive > 3, "control each_row_alone: both rows claiming from all held take more dust than held (caught)");
+
+    PathBot learner = bot;
+    learner.knownRecipes.clear();
+    World taught = world;
+    Trainer(taught.recipes[0], 1, 100);
+    RecipeIndex const taughtIndex = taught.Index();
+    Path const learning = Weigh(learner, WorldOf(taughtIndex, taught));
+    bool learnsSpell = false;
+    bool learnsKey = false;
+    for (Stretch const& stretch : learning.weighed)
+        for (PathStep const& step : stretch.steps)
+            if (step.kind == StepKind::Learn)
+            {
+                learnsSpell = learnsSpell || step.id == R_ENCHANT;
+                learnsKey = learnsKey || Recipes::IsScrollKey(step.id);
+            }
+    for (Purchase const& need : learning.needs)
+        learnsKey = learnsKey || Recipes::IsScrollKey(need.spell);
+    Check(learnsSpell && !learnsKey, "scroll: the scroll's recipe is learned as its spell, never by its key");
+}
+
 // WA7b (PLAN 3.7, professions WR.6): a craft for sale is the last claim. Five bars held; the bracers are a use (two
 // bars), the chain sells at the auction: the chain takes the three bars the use leaves. None where the bars fetch more
 // than the chains, none without a market. Controls: the sale claiming first takes the use's bars; the sale at a loss
@@ -2922,6 +3037,7 @@ int main(int argc, char** argv)
     CheckKeptReagent();
     CheckOtherLines();
     CheckSharedOthers();
+    CheckScrollClaims();
     std::ostringstream search;
     Search(search);
     std::ostringstream fixture;

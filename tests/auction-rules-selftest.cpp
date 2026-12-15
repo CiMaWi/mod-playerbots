@@ -1255,6 +1255,50 @@ void CheckStandingProceeds()
     Check(sold > 260.0, "standing proceeds: control: the same price with sales is worth listing (caught)");
 }
 
+// WPC35: a scroll has a reference value from its recipe (its dust and its vellum) and so may be stock though no vendor
+// pays for it; no scroll sells to a vendor (its sell price stays 0). Control: without the derived recipe (the enchant
+// names no scroll) the scroll is no recipe's product and its value is not the made one
+void CheckScrollReference()
+{
+    constexpr std::uint16_t ENCH = static_cast<std::uint16_t>(Skill::Enchanting);
+    constexpr std::uint32_t DUST = 10940;
+    constexpr std::uint32_t VELLUM = 38682;
+    constexpr std::uint32_t SCROLL = 38679;
+    Recipe enchant;
+    enchant.skill = ENCH;
+    enchant.spell = 7418;
+    enchant.minRank = 1;
+    enchant.effect = Recipes::Effect::Enchant;
+    enchant.reagents = {{DUST, 1}};
+    enchant.scroll = SCROLL;
+    enchant.vellumClass = Recipes::VELLUM_ARMOR;
+    Recipes::ItemFact vellumFact;
+    vellumFact.id = VELLUM;
+    vellumFact.itemClass = Recipes::ITEM_CLASS_TRADE_GOODS;
+    vellumFact.subClass = Recipes::VELLUM_ARMOR;
+    vellumFact.itemLevel = 1;
+    std::vector<ItemInput> inputs = {Item(DUST, 1, 10, 200, 50, 1, true), Item(VELLUM, 1, 1, 300, 0, 1, true),
+                                     Item(SCROLL, 1, 1, 0, 0)};
+    inputs.back().classId = 0;
+    inputs.back().subClass = 6;
+    RecipeIndex const index = RecipeIndex::FromRecords({enchant}, {}, {}, {vellumFact}, {}, {});
+    Table const table = Build(inputs, index);
+    ItemReference const* row = table.Find(SCROLL);
+    double const made = MadeValue(200.0 + 300.0, 1);
+    bool const valued = table.Values(SCROLL);
+    Check(row && row->basis == Basis::Made && std::abs(static_cast<double>(row->copper) - made) <= 1.0 && valued &&
+              (row->sources & SOURCE_RECIPE),
+          "scroll: valued by its recipe at its dust and vellum with the mark-up");
+    Check(MayBeStock(0, 1, 0, 0, 0, valued) && !MayBeStock(0, 1, 0, 0, 0, false),
+          "scroll: stock through its reference value alone (sell price 0)");
+    Recipe plain = enchant;
+    plain.scroll = 0;
+    RecipeIndex const without = RecipeIndex::FromRecords({plain}, {}, {}, {vellumFact}, {}, {});
+    ItemReference const* bare = Build(inputs, without).Find(SCROLL);
+    Check(!bare || bare->basis != Basis::Made,
+          "control no_scroll_row: without the derived recipe no made value (caught)");
+}
+
 // AH24 (AH.29): a common weapon or armour piece is never auction stock and has no auction proceeds; shirts, tabards,
 // common trade goods and bags, and green gear are judged as before
 void CheckWhiteGear()
@@ -6069,6 +6113,7 @@ int main(int argc, char** argv)
     CheckStockWorth();
     CheckStandingProceeds();
     CheckWhiteGear();
+    CheckScrollReference();
     CheckMemory();
     CheckPricingHand();
     CheckRateCases();

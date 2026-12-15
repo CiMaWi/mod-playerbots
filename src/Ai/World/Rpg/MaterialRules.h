@@ -201,7 +201,8 @@ struct Bot
         return found == skills.end() ? 0u : found->second;
     }
 
-    [[nodiscard]] bool Knows(std::uint32_t spell) const { return known && known->count(spell); }
+    // a derived scroll recipe (WPC35) is known with its enchant spell
+    [[nodiscard]] bool Knows(std::uint32_t spell) const { return known && known->count(Recipes::CastSpell(spell)); }
 
     [[nodiscard]] PlaceRisk const& RiskOf(std::uint32_t zone) const
     {

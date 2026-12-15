@@ -493,6 +493,10 @@ public:
         if (_world.fault == Fault::PoorInverted && _rates.factor > 0.0f)
             _rates.factor = _rates.exchange * _rates.exchange / _rates.factor;
         _known.insert(bot.knownRecipes.begin(), bot.knownRecipes.end());
+        // WPC35: a known enchant spell knows its scroll's recipe too (keyed apart, Recipes::ScrollKey)
+        for (std::uint32_t const spell : bot.knownRecipes)
+            if (_world.index.ScrollOf(spell))
+                _known.insert(Recipes::ScrollKey(spell));
         _recipeItems.insert(bot.recipeItems.begin(), bot.recipeItems.end());
         _tools.insert(bot.toolsHeld.begin(), bot.toolsHeld.end());
         _categories.insert(bot.categoriesHeld.begin(), bot.categoriesHeld.end());
@@ -572,7 +576,7 @@ public:
         }
         if (recipe.classMask && !(recipe.classMask & ProfessionRules::ClassBit(_bot.cls)))
             return learning;
-        if (!MayLearn(recipe.spell))
+        if (!MayLearn(Recipes::CastSpell(recipe.spell)))
             return learning;
         std::uint32_t const base = std::max<std::uint32_t>(recipe.minRank, 1);
         if (recipe.acquire == Recipes::ACQUIRE_ON_SKILL_LEARN ||
@@ -1141,7 +1145,7 @@ public:
         {
             Materials::Cost const unit = pricer.UnitCost(item);
             if (Recipes::Recipe const* recipe = unit.kind == Materials::Kind::Made ? MakerOf(item, unit.via) : nullptr;
-                recipe && (_known.count(recipe->spell) || learning.count(recipe->spell)))
+                recipe && (_known.count(recipe->spell) || learning.count(Recipes::CastSpell(recipe->spell))))
             {
                 std::uint64_t const each = std::max<std::uint32_t>(recipe->productCount, 1);
                 std::uint64_t const casts = (quantity + each - 1) / each;
@@ -1912,7 +1916,7 @@ private:
         option.minutes = (minutes + cast) * perSkillUp;
         if (learning.step)
         {
-            option.learn = recipe.spell;
+            option.learn = Recipes::CastSpell(recipe.spell);  // a scroll's recipe is learned as its spell (WPC35)
             option.fee = learning.fee;
             // the price spread over the points the recipe serves, from where it is learned to grey: a skill-up's
             // points carry their shares

@@ -159,6 +159,83 @@ Bot HandBot()
     return bot;
 }
 
+// WPC35: a scroll costs its dust and its vellum. The enchant spell's derived recipe (keyed apart) makes the scroll from
+// the spell's reagents and one vellum of the tier the spell takes; a bot that knows the spell knows the scroll's
+// recipe below its rank. Controls: the gear enchant row makes nothing, and a bot below the rank that does not know the
+// spell gets no made scroll
+void CheckScroll()
+{
+    constexpr std::uint16_t ENCH = static_cast<std::uint16_t>(Skill::Enchanting);
+    constexpr std::uint32_t DUST = 10940;
+    constexpr std::uint32_t VELLUM = 38682;
+    constexpr std::uint32_t VELLUM_II = 37602;
+    constexpr std::uint32_t SCROLL = 38679;
+    constexpr std::uint32_t SCROLL_35 = 38900;
+    constexpr std::uint32_t ENCHANT = 7418;
+    constexpr std::uint32_t ENCHANT_35 = 13646;
+    Recipe low;
+    low.skill = ENCH;
+    low.spell = ENCHANT;
+    low.minRank = 1;
+    low.yellow = 30;
+    low.grey = 70;
+    low.effect = Recipes::Effect::Enchant;
+    low.castMs = 3000;
+    low.reagents = {{DUST, 1}};
+    low.scroll = SCROLL;
+    low.vellumClass = Recipes::VELLUM_ARMOR;
+    Recipe high = low;
+    high.spell = ENCHANT_35;
+    high.minRank = 50;
+    high.scroll = SCROLL_35;
+    high.vellumLevel = 35;
+    auto const fact = [](std::uint32_t id, std::uint32_t itemClass, std::uint32_t subClass, std::uint32_t level)
+    {
+        ItemFact item;
+        item.id = id;
+        item.known = true;
+        item.itemClass = itemClass;
+        item.subClass = subClass;
+        item.itemLevel = level;
+        return item;
+    };
+    std::vector<ItemFact> items = {fact(DUST, 7, 12, 10), fact(SCROLL, 0, 6, 1), fact(SCROLL_35, 0, 6, 40),
+                                   fact(VELLUM, Recipes::ITEM_CLASS_TRADE_GOODS, Recipes::VELLUM_ARMOR, 1),
+                                   fact(VELLUM_II, Recipes::ITEM_CLASS_TRADE_GOODS, Recipes::VELLUM_ARMOR, 40)};
+    std::vector<VendorRow> vendors = {{DUST, 20, 1, 1, 0}, {VELLUM, 30, 1, 1, 0}, {VELLUM_II, 300, 1, 1, 0}};
+    RecipeIndex const index = RecipeIndex::FromRecords({low, high}, {}, {}, items, vendors, {});
+    Bot bot = HandBot();
+    bot.skills[ENCH] = 100;
+    Pricer const pricer(index, bot);
+    double const dust = pricer.UnitCost(DUST).value;
+    double const cast = CastMinutes(3000.0f) * bot.rates.minuteValue;
+    Cost const scroll = pricer.UnitCost(SCROLL);
+    Check(scroll.kind == Kind::Made && scroll.via == Recipes::ScrollKey(ENCHANT) &&
+              Near(scroll.value, dust + pricer.UnitCost(VELLUM).value + cast),
+          "scroll: made from its dust and one tier-I vellum, its cast's time added");
+    Check(Near(pricer.UnitCost(SCROLL_35).value, dust + pricer.UnitCost(VELLUM_II).value + cast),
+          "scroll: a level-35 enchant's scroll takes the tier-II vellum");
+    Expansion const two = pricer.Expand(SCROLL, 2);
+    auto const units = [&two](std::uint32_t item)
+    {
+        std::uint64_t n = 0;
+        for (Line const& line : two.lines)
+            n += line.item == item ? line.quantity : 0;
+        return n;
+    };
+    Check(units(DUST) == 2 && units(VELLUM) == 2, "scroll: two scrolls expand to two dust and two vellums");
+    Check(index.MadeBy(SCROLL).size() == 1 && index.RecipeOf(ENCHANT)->product == 0,
+          "control gear_enchant: the enchant row itself makes nothing; only the scroll's row makes the scroll");
+    Bot below = bot;
+    below.skills[ENCH] = 10;
+    Check(Pricer(index, below).UnitCost(SCROLL_35).Blocked(),
+          "control below_rank: a bot below the enchant's rank that does not know it makes no scroll (caught)");
+    std::set<std::uint32_t> const known = {ENCHANT_35};
+    below.known = &known;
+    Check(Pricer(index, below).UnitCost(SCROLL_35).kind == Kind::Made,
+          "scroll: a bot that knows the enchant spell knows its scroll's recipe below the rank");
+}
+
 void CheckHand()
 {
     RecipeIndex const index = HandIndex();
@@ -1224,6 +1301,7 @@ int main(int argc, char** argv)
     CheckDrops();
     CheckAuction();
     CheckProceeds();
+    CheckScroll();
     Search();
     MarketSearch();
     Tables(argc > 1 ? argv[1] : ".");

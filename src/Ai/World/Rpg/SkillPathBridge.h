@@ -450,7 +450,8 @@ inline Planner::Goals::CraftQueue SessionCraftOf(SkillPath::Path const& path, Re
     {
         Recipes::Recipe const* recipe = craft.source ? nullptr : index.RecipeOf(craft.spell);
         if (!recipe || recipe->focus || recipe->effect == Recipes::Effect::Enchant || !recipe->skill ||
-            !std::binary_search(snapshot.knownRecipes.begin(), snapshot.knownRecipes.end(), craft.spell))
+            !std::binary_search(snapshot.knownRecipes.begin(), snapshot.knownRecipes.end(),
+                                Recipes::CastSpell(craft.spell)))
             continue;
         std::uint32_t casts = std::max<std::uint32_t>(craft.casts, 1);
         for (Recipes::ItemCount const& reagent : recipe->reagents)
