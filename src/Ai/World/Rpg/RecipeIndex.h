@@ -35,6 +35,16 @@
 // back (WA's recipe graph, "what an item is made from", reads this index: family rule 17).
 namespace Recipes
 {
+// The units a create-item effect yields on average: the core's CalcValue (SpellInfo.cpp) adds nothing for no die, 1 for
+// a die of 1, else a roll of 1..dieSides (or dieSides..1) to the base points. The recipe row reads the mean rounded to
+// whole units, so one roll of the die never decides what a recipe is worth (WPC27); at least 1
+inline std::uint32_t MeanYield(std::int32_t basePoints, std::int32_t dieSides)
+{
+    double const roll = dieSides == 0 ? 0.0 : dieSides == 1 ? 1.0 : (1.0 + dieSides) / 2.0;
+    double const mean = static_cast<double>(basePoints) + roll;
+    return mean < 1.0 ? 1u : static_cast<std::uint32_t>(std::floor(mean + 0.5));
+}
+
 // What the first useful effect of a profession spell does
 enum class Effect : std::uint8_t
 {

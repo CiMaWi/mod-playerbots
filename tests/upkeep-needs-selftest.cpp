@@ -1349,11 +1349,14 @@ void ProfessionNeeds()
                               TrainerKind::Tradeskill,
                               0,
                               {Spell(MINING_APPRENTICE, 10, 5), Spell(MINING_JOURNEYMAN, 100, 10)}});
+    TrainerSpell smithRecipe = Spell(SMITH_RECIPE, 300, 5);
+    smithRecipe.reqSkillLine = 164;  // blacksmithing: the row asks skill 75 of its learner (WPC27)
+    smithRecipe.reqSkillRank = 75;
     input.trainers.push_back(
         {TRAINER_SMITH,
          TrainerKind::Tradeskill,
          0,
-         {Spell(SMITH_APPRENTICE, 5 * GOLD, 5), Spell(SMITH_JOURNEYMAN, 500, 10), Spell(SMITH_RECIPE, 300, 5)}});
+         {Spell(SMITH_APPRENTICE, 5 * GOLD, 5), Spell(SMITH_JOURNEYMAN, 500, 10), smithRecipe}});
     TrainerSpell cookingSold = Spell(COOKING_SOLD, 100, 0);
     cookingSold.teaches[0] = COOKING_APPRENTICE;
     input.trainers.push_back({TRAINER_COOK, TrainerKind::Tradeskill, 0, {cookingSold}});
@@ -1624,6 +1627,18 @@ void ProfessionNeeds()
     Check(firstRecipe < pathList.needs.size() && recipesLast && Find(pathList, NeedOrder::Profession) &&
               NeedOrder::Profession > NeedOrder::Training && NeedOrder::Profession > NeedOrder::Riding,
           "the path's recipes are the last needs, after every learn, rank and tool (WR4a's order)");
+    // The trainer's row asks skill 75: a bot holding the line below it has no due recipe need (WPC27)
+    Snapshot low = crafter;
+    for (Planner::Skill& entry : low.skills)
+        if (entry.id == SMITHING)
+            entry.value = 70;
+    Need const* lowRecipe = nullptr;
+    for (Need const& candidate : ComputeNeeds(low, index, past).needs)
+        if (candidate.step == ProfessionStep::Recipe && candidate.item == SMITH_RECIPE)
+            lowRecipe = &candidate;
+    Check(lowRecipe && lowRecipe->trainer == TRAINER_SMITH && !lowRecipe->due && !ProfessionErrandDue(*lowRecipe) &&
+              index.TradeskillRank(SMITH_RECIPE) == 75 && index.TradeskillRank(1) == 0,
+          "a path recipe whose trainer row asks more skill than the bot holds is not due (WPC27)");
     Snapshot knows = crafter;
     knows.knownRecipes = {SMITH_RECIPE};
     NeedList const knownList = ComputeNeeds(knows, index, past);

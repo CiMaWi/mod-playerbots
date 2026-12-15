@@ -1146,6 +1146,14 @@ void PathLive(UpkeepIndex const& index, std::string const& root)
               SkillPathBridge::Plays({3483, 58, 63, 530, true}, 60) &&
               !SkillPathBridge::Plays({14, 1, 10, 1, false}, 8),
           "a bot plays in open zones whose bracket starts at most 5 levels above it, on a continent it reaches");
+    Check(SkillPathBridge::Plays({3430, 1, 10, 530, true}, 12) &&
+              SkillPathBridge::Plays({3433, 10, 20, 530, true}, 12) &&
+              SkillPathBridge::Plays({3524, 1, 10, 530, true}, 12) &&
+              SkillPathBridge::Plays({3525, 10, 20, 530, true}, 12) &&
+              !SkillPathBridge::Plays({3483, 58, 63, 530, true}, 12) &&
+              !SkillPathBridge::Plays({3483, 1, 70, 530, true}, 12) &&
+              SkillPathBridge::Plays({3483, 58, 63, 530, true}, 58),
+          "Eversong, Ghostlands, Azuremyst and Bloodmyst play by their own levels, Outland proper from 58 (WPC27)");
     Check(SkillPathBridge::BracketRisk({40, 10, 20, 0, true}, 8).levelsAbove == 2.0f &&
               SkillPathBridge::BracketRisk({12, 1, 10, 0, true}, 8).levelsAbove == 0.0f,
           "a zone's risk is the levels its bracket starts above the bot");

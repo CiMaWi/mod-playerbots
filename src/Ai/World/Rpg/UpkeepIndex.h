@@ -508,6 +508,23 @@ public:
         return it != tradeskillTaught.end() && it->first == spellId ? it->second : 0;
     }
 
+    // The skill rank the lowest tradeskill trainer's row for this spell asks of the learner (its ReqSkillRank), 0 when
+    // no tradeskill trainer lists the spell or the row asks none
+    std::uint32_t TradeskillRank(std::uint32_t spellId) const
+    {
+        std::uint32_t const key = TradeskillTrainer(spellId);
+        if (!key)
+            return 0;
+        auto const trainer =
+            std::lower_bound(trainers.begin(), trainers.end(), key,
+                             [](UpkeepTrainer const& entry, std::uint32_t id) { return entry.key < id; });
+        if (trainer == trainers.end() || trainer->key != key || trainer->list >= lists.size())
+            return 0;
+        TrainerList const& list = lists[trainer->list];
+        std::size_t const position = list.Find(spellId);
+        return position != TrainerList::NOT_FOUND ? list.spells[position].reqSkillRank : 0;
+    }
+
     // A trainer key that teaches a weapon skill: a weapon master, not a profession trainer
     bool WeaponMaster(std::uint32_t key) const
     {

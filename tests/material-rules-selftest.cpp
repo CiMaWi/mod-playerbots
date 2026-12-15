@@ -1208,8 +1208,17 @@ void Tables(std::string const& root)
 }
 }  // namespace
 
+void CheckYield()
+{
+    Check(Recipes::MeanYield(0, 3) == 2 && Recipes::MeanYield(1, 3) == 3 && Recipes::MeanYield(0, 0) == 1 &&
+              Recipes::MeanYield(1, 0) == 1 && Recipes::MeanYield(0, 1) == 1 && Recipes::MeanYield(2, 1) == 3 &&
+              Recipes::MeanYield(-5, 0) == 1 && Recipes::MeanYield(5, -3) == 4 && Recipes::MeanYield(0, 2) == 2,
+          "a create-item effect's yield is the mean of its die, not one roll (WPC27)");
+}
+
 int main(int argc, char** argv)
 {
+    CheckYield();
     CheckHand();
     CheckDisenchant();
     CheckDrops();

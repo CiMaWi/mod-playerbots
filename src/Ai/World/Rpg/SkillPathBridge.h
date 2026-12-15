@@ -8,6 +8,7 @@
 #define _PLAYERBOT_SKILLPATHBRIDGE_H
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -42,6 +43,9 @@ constexpr std::uint32_t ZONE_LEVELS_ABOVE = 5;  // [E] a zone whose bracket star
 constexpr std::uint32_t MAP_OUTLAND = 530;
 constexpr std::uint32_t MAP_NORTHREND = 571;
 constexpr std::uint32_t OUTLAND_LEVEL = 58;  // the Dark Portal's level
+// The starting zones on map 530 (Eversong Woods, Ghostlands, Azuremyst Isle, Bloodmyst Isle): they play by their own
+// brackets, not by the Dark Portal's level
+constexpr std::array<std::uint32_t, 4> BLOOD_AND_DRAENEI_ZONES = {3430, 3433, 3524, 3525};
 constexpr std::uint32_t NORTHREND_LEVEL = 68;
 
 // Whether a bot of this level plays in the zone: a known bracket that starts at most ZONE_LEVELS_ABOVE above it, on
@@ -50,7 +54,8 @@ inline bool Plays(ZoneBracket const& zone, std::uint32_t level)
 {
     if (!zone.open || !zone.high || zone.low > level + ZONE_LEVELS_ABOVE)
         return false;
-    if (zone.map == MAP_OUTLAND)
+    if (zone.map == MAP_OUTLAND && std::find(BLOOD_AND_DRAENEI_ZONES.begin(), BLOOD_AND_DRAENEI_ZONES.end(),
+                                             zone.zone) == BLOOD_AND_DRAENEI_ZONES.end())
         return level >= OUTLAND_LEVEL;
     if (zone.map == MAP_NORTHREND)
         return level >= NORTHREND_LEVEL;

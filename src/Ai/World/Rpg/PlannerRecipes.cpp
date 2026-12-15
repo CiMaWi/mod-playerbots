@@ -258,7 +258,7 @@ Recipes::Gather GatherRecipes()
                 case SPELL_EFFECT_CREATE_ITEM_2:
                     row.effect = Recipes::Effect::Make;
                     row.product = effect.ItemType;
-                    row.productCount = static_cast<uint32>(std::max<int32>(effect.CalcValue(), 1));
+                    row.productCount = Recipes::MeanYield(effect.BasePoints, effect.DieSides);
                     if (row.product)
                         items.insert(row.product);
                     break;
