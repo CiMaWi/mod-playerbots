@@ -1616,6 +1616,41 @@ void CheckOtherLines()
               << "\n";
 }
 
+// Two other professions share a held material (WPC31 review): a miner with first aid and tailoring whose stretches
+// both use linen keeps the held linen once between them, not once for each (invariant 18's per-profession netting; the
+// random worlds seldom give two unchosen stretches one material below the bound)
+void CheckSharedOthers()
+{
+    constexpr std::uint16_t TAILOR = static_cast<std::uint16_t>(Skill::Tailoring);
+    constexpr std::uint32_t R_BOLT = 9401;
+    constexpr std::uint32_t BOLT = 9411;
+    constexpr std::uint32_t R_SHIRT = 9402;
+    constexpr std::uint32_t SHIRT = 9412;
+    World world = AidWorld();
+    world.recipes.push_back(MakeRecipe(TAILOR, R_BOLT, BOLT, {{LINEN, 1}}, 30, 50, 3000));
+    world.recipes.push_back(MakeRecipe(TAILOR, R_SHIRT, SHIRT, {{LINEN, 2}}, 50, 80, 3000));
+    Trainer(world.recipes.back(), 40, 100);
+    for (Rung const& rung : Ladder(TAILOR, 9300))
+        world.rungs.push_back(rung);
+    for (std::uint32_t const id : {BOLT, SHIRT})
+        world.items.push_back(Fact(id));
+    world.sell[BOLT] = 10;
+    world.sell[SHIRT] = 40;
+    RecipeIndex const index = world.Index();
+    PathBot bot = HandBot();
+    bot.rates.minuteValue = 1.0f;
+    bot.skills = {{MINER, 30, 75}, {FIRST_AID, 1, 75}, {TAILOR, 1, 75}};
+    bot.knownRecipes = {SMELT, R_BANDAGE, R_BOLT};
+    bot.held = {{ORE, 10}, {LINEN, 6}};
+    Path const path = Weigh(bot, WorldOf(index, world));
+    std::cout << "a miner with first aid and tailoring, 10 ore and 6 linen: " << Describe(path) << "\n";
+    bool const mining = path.chosen != NONE && path.weighed[path.chosen].skill == MINER;
+    Material const* linen = MaterialOf(path, LINEN);
+    std::uint32_t const casts = QueuedCasts(path, R_BANDAGE, true) + QueuedCasts(path, R_BOLT, true);
+    Check(mining && linen && linen->used == 6 && casts == 6,
+          "WPC31: two other professions keep the six held linen once between them and cast six");
+}
+
 struct Tally
 {
     std::array<long, INVARIANTS + 1> runs{};
@@ -2775,6 +2810,7 @@ int main(int argc, char** argv)
     CheckFirstLot();
     CheckKeptReagent();
     CheckOtherLines();
+    CheckSharedOthers();
     std::ostringstream search;
     Search(search);
     std::ostringstream fixture;
