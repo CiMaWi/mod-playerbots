@@ -14366,7 +14366,8 @@ void TestAt4bReplay(char const* file)
             ++noLeaveRow;
             continue;
         }
-        std::string const& how = cells[col[8]];
+        // A build with awareness-3 AT6b writes the ground's end `ground`, earlier builds `caught`
+        std::string const how = cells[col[8]] == "ground" ? std::string("caught") : cells[col[8]];
         std::size_t const end = how == "turned"   ? (lost ? 1 : 0)
                                 : how == "caught" ? 2
                                 : how == "bound"  ? 3

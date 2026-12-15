@@ -301,7 +301,7 @@ int main()
     // AS29 (AS.42): the flight speaks its end; the take's own stay row (scope fled) says nothing
     Says(Kind::Fight, "stay", "fled", none, "");
     Says(Kind::Fight, "reset", "flight", none, "Got away");
-    Says(Kind::Fight, "caught", "flight", none, "Turning to fight");
+    Says(Kind::Fight, "ground", "flight", none, "Turning to fight");
     Says(Kind::Fight, "bound", "flight", none, "Turning to fight");
     Says(Kind::Fight, "turned", "flight", none, "Turning to fight: the odds are better");
     Says(Kind::Fight, "died", "flight", none, "Died running away");

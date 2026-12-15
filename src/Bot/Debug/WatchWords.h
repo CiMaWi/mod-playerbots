@@ -343,7 +343,7 @@ constexpr Line TABLE[] = {
     {Kind::Fight, DANGER, "", "Too dangerous in {place|this place}{:why}", Why::Danger},
     // The flight's end (awareness AS29)
     {Kind::Fight, "reset", "", "Got away"},
-    {Kind::Fight, "caught", "", "Turning to fight"},
+    {Kind::Fight, "ground", "", "Turning to fight"},
     {Kind::Fight, "bound", "", "Turning to fight"},
     {Kind::Fight, "turned", "", "Turning to fight: the odds are better"},
     {Kind::Fight, "died", "flight", "Died running away"},
