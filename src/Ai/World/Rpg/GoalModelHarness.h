@@ -4167,11 +4167,249 @@ inline void Variation(std::vector<Check>& checks)
         text + "; mean taste " + std::to_string(meanTaste));
 }
 
+// Profession coverage WPC29 (WPC.22): the session. (a) its tier lies between strength and the quest goal; (b) a
+// checkpoint with a session due switches to it, reason session; (c) an order running defers it as any higher tier,
+// never a break-off; (d) a due or pressing need goes first and ends a session under way; (e) the session ends at its
+// time, its closed lag or its last stop, and the next quest order follows; (f) below the orders between there is no
+// session and the variation draw stays. Every invariant beside a control the change it guards would flip
+inline SessionRules::SkillState LaggingHerbs(std::uint32_t value, std::uint32_t reference)
+{
+    SessionRules::SkillState state;
+    state.skill = HERBALISM;
+    state.value = value;
+    state.max = 75;
+    state.reference = reference;
+    state.nodesAboveShare = 0.8f;
+    return state;
+}
+
+inline Ranked SessionRanked(std::uint32_t value, std::uint32_t reference, std::uint32_t ordersSince, bool asked)
+{
+    Snapshot bot = Bot(15, FLUSH);
+    bot.skills = {{HERBALISM, static_cast<std::uint16_t>(value), 75}};
+    Situation situation = Base(15);
+    GatherNode node;
+    node.id = 81;
+    node.skill = HERBALISM;
+    node.required = 1;
+    node.walkMinutes = 0.5f;
+    node.copperWorth = 60.0f;
+    node.skillPoints = 5.0f;
+    situation.nodes = {node};
+    situation.sessionAsked = asked;
+    situation.session.ordersSinceSession = ordersSince;
+    situation.session.skills = {LaggingHerbs(value, reference)};
+    return Rank(bot, situation);
+}
+
+inline void Session(std::vector<Check>& checks)
+{
+    auto const said = [](Replan const& replan)
+    {
+        return std::string(ReplanWord(replan.verdict)) + " " + replan.reason +
+               (replan.chosen ? " " + std::to_string(replan.chosen->target) : std::string());
+    };
+    auto const sessionOf = [](Ranked const& ranked) -> Option const*
+    {
+        for (Option const& option : ranked.options)
+            if (option.session)
+                return &option;
+        return nullptr;
+    };
+
+    auto const sessionWord = [&sessionOf](Ranked const& ranked)
+    {
+        return std::string(ranked.session ? SessionRules::ReasonWord(ranked.session->verdict.reason) : "none") +
+               (sessionOf(ranked) ? "+marked" : "");
+    };
+
+    // (a) The order of kinds: class quest, strength, session, quest goal, interest; the same gather unmarked ranks
+    // among the kinds without quest work (control)
+    Option classTrip = Made(GoalKind::Quest, 7, 1.0f);
+    classTrip.targetType = TargetType::Camp;
+    Option earning = Made(GoalKind::Money, 8, 0.5f);
+    earning.strength = true;
+    Option quest = Made(GoalKind::Quest, 0, 100.0f);
+    quest.targetType = TargetType::Route;
+    quest.reason = ROUTE_REASON;
+    Option lap = Made(GoalKind::Gather, 82, 0.1f);
+    lap.profession = true;
+    lap.session = true;
+    Option plain = lap;
+    plain.session = false;
+    Option grind = Made(GoalKind::Grind, 9, 200.0f);
+    Ranked const ordered = Fresh({grind, quest, lap, earning, classTrip});
+    std::vector<Tier> tiers;
+    for (Option const& option : ordered.options)
+        tiers.push_back(TierOf(option));
+    Option pressing = Made(GoalKind::Errand, 4, 0.1f);
+    pressing.level = NeedLevel::Pressing;
+    pressing.session = true;  // a session never lowers an option above its tier
+    Add(checks,
+        "session (a): a session option ranks after strength and before the quest goal; unmarked the same lap ranks "
+        "after the quest goal (control); a marked option above the tier keeps its place",
+        tiers == std::vector<Tier>{Tier::ClassQuest, Tier::Strength, Tier::Session, Tier::Quest, Tier::Interest} &&
+            std::string(TierWord(Tier::Session)) == "session" && TierOf(plain) == Tier::Interest &&
+            TierOf(pressing) == Tier::Due,
+        Summary(ordered));
+
+    // The builder: at a checkpoint a lagging herbalist's lap is the session; at its reference, before the orders
+    // between or away from a checkpoint, none (controls)
+    Ranked const due = SessionRanked(1, 65, 5, true);
+    Ranked const level = SessionRanked(65, 65, 5, true);
+    Ranked const early = SessionRanked(1, 65, 0, true);
+    Ranked const away = SessionRanked(1, 65, 5, false);
+    Option const* const marked = sessionOf(due);
+    Add(checks,
+        "session: the checkpoint's plan marks the lagging profession's lap (reason due, its skill, reference and the "
+        "working time bounded); no session at the reference, before the orders between, or away from a checkpoint",
+        marked && marked->kind == GoalKind::Gather && marked->target == 81 && TierOf(*marked) == Tier::Session &&
+            due.session && due.session->verdict.chosen && due.session->verdict.reason == SessionRules::Reason::Due &&
+            due.session->reference == 65 && due.session->value == 1 &&
+            due.session->verdict.minutes <= SessionRules::SESSION_MINUTES && !sessionOf(level) && level.session &&
+            level.session->verdict.reason == SessionRules::Reason::AtReference && !sessionOf(early) && early.session &&
+            early.session->verdict.reason == SessionRules::Reason::OrdersBetween && !sessionOf(away) && !away.session,
+        Summary(due) + " / " + Summary(level) + " / " + Summary(early) + " / " + Summary(away) + " | " +
+            sessionWord(due) + " " + sessionWord(level) + " " + sessionWord(early));
+
+    // (b) A checkpoint of the quest goal switches to the session, reason session; the same lap unmarked stays below
+    // the quest goal (control)
+    Ranked sessionPlan = Fresh({quest, lap});
+    Ranked plainPlan = Fresh({quest, plain});
+    ReplanInput in;
+    in.current = {GoalKind::Quest, 0, 100.0f, false, false, TargetType::Route};
+    in.delta.checkpoint = true;
+    in.botKey = 7;
+    in.ordersDone = 3;
+    in.fresh = &sessionPlan;
+    Replan const taken = ReplanDecision(in);
+    in.fresh = &plainPlan;
+    Replan const unmarked = ReplanDecision(in);
+    Add(checks,
+        "session (b): a checkpoint switches to the session with reason session; unmarked the lap stays below (control)",
+        taken.verdict == ReplanVerdict::Switch && taken.reason == SESSION_REASON && taken.chosen &&
+            taken.chosen->target == 82 && unmarked.verdict == ReplanVerdict::Stay,
+        said(taken) + ", " + said(unmarked));
+
+    // (c) An order under way: the session waits for its end (deferred, order_first), exactly as a class quest of a
+    // higher tier does (control); without the order the same moment switches (control)
+    in.fresh = &sessionPlan;
+    in.delta = {};
+    in.delta.situation = true;
+    in.orderRuns = true;
+    Replan const running = ReplanDecision(in);
+    Ranked classPlan = Fresh({quest, classTrip});
+    in.fresh = &classPlan;
+    Replan const classRunning = ReplanDecision(in);
+    in.fresh = &sessionPlan;
+    in.orderRuns = false;
+    Replan const free = ReplanDecision(in);
+    Add(checks,
+        "session (c): an order under way is never broken off by a session: deferred to its end as a class quest is; "
+        "with no order under way the same moment switches (control)",
+        running.verdict == ReplanVerdict::Stay && running.deferred && running.reason == "order_first" &&
+            classRunning.verdict == ReplanVerdict::Stay && classRunning.deferred &&
+            free.verdict == ReplanVerdict::Switch && free.chosen && free.chosen->target == 82,
+        said(running) + ", " + said(classRunning) + ", " + said(free));
+
+    // (d) A pressing need goes first at the checkpoint (the session waits for the next plan); without it the session
+    // is taken (control). Over a session under way a pressing need ends it as `need`, a wanted errand keeps it
+    Option need = Made(GoalKind::Errand, 4, 1.0f, 10.0f);
+    need.level = NeedLevel::Pressing;
+    need.reason = "repair";
+    Ranked needPlan = Fresh({need, quest, lap});
+    in.delta = {};
+    in.delta.checkpoint = true;
+    in.fresh = &needPlan;
+    Replan const needFirst = ReplanDecision(in);
+    in.fresh = &sessionPlan;
+    Replan const noNeed = ReplanDecision(in);
+
+    auto plan = std::make_shared<GoalPlan>();
+    plan->sessionAsked = true;
+    SessionPlan chosen;
+    chosen.verdict.chosen = true;
+    chosen.verdict.candidate = 0;
+    chosen.verdict.minutes = SessionRules::SESSION_MINUTES;
+    chosen.chosen = {SessionRules::SessionKind::Lap, HERBALISM, 15.0, 2.0, 5.0, true};
+    chosen.reference = 65;
+    chosen.value = 1;
+    plan->ranked.session = chosen;
+    auto const runner = [&plan]()
+    {
+        GoalApply::BotGoals goals;
+        goals.plan = plan;
+        goals.ordersDone = 3;
+        return goals;
+    };
+    GoalApply::BotGoals byNeed = runner();
+    GoalApply::SessionStart const begun = GoalApply::StartSession(byNeed, lap, 1000);
+    Option wanted = Made(GoalKind::Errand, 5, 1.0f, 5.0f);
+    wanted.level = NeedLevel::Wanted;
+    GoalApply::SessionStart const kept = GoalApply::StartSession(byNeed, wanted, 2000);
+    bool const keptRun = byNeed.sessionRun.has_value();
+    GoalApply::SessionStart const ended = GoalApply::StartSession(byNeed, need, 3000);
+    Add(checks,
+        "session (d): a pressing need goes first at the checkpoint, without it the session (control); over a session "
+        "under way a wanted errand keeps it, a pressing need ends it as need",
+        needFirst.chosen && needFirst.chosen->kind == GoalKind::Errand && noNeed.chosen && noNeed.chosen->session &&
+            begun.began && !kept.ended && keptRun && ended.ended && ended.end == GoalApply::SessionEnd::Need &&
+            !byNeed.sessionRun && byNeed.sessionOrders == 3u,
+        said(needFirst) + ", " + said(noNeed) + ", end " + GoalApply::SessionEndWord(ended.end));
+
+    // (e) The bounds: running before its time, ended at its time (the working time and the walk) or when the lag
+    // closed; its goal's last stop ends it, the orders between count from there, and the next plan without the mark
+    // takes the quest goal, while with the mark (a session under way) the lap stays first (control)
+    GoalApply::BotGoals timed = runner();
+    GoalApply::StartSession(timed, lap, 1000);
+    GoalApply::SessionRun const run = *timed.sessionRun;
+    bool const bounds = GoalApply::SessionEndOf(run, 16.9, 1) == GoalApply::SessionEnd::Running &&
+                        GoalApply::SessionEndOf(run, 17.0, 1) == GoalApply::SessionEnd::Time &&
+                        GoalApply::SessionEndOf(run, 3.0, 65) == GoalApply::SessionEnd::Closed;
+    timed.slot.Set(GoalApply::FromOption(lap, GoalApply::Source::Planner, 1000));
+    std::optional<GoalApply::SessionRun> const lastStop = GoalApply::NoteSessionEnd(timed);
+    std::uint32_t const since = GoalApply::OrdersSinceSession(timed);
+    Ranked afterPlan = Fresh({quest, plain});
+    in.current = {GoalKind::Gather, 82, 0.1f, true, false};
+    in.fresh = &afterPlan;
+    Replan const after = ReplanDecision(in);
+    in.fresh = &sessionPlan;
+    Replan const stillOn = ReplanDecision(in);
+    Add(checks,
+        "session (e): it runs to its time or its closed lag, its last stop ends it, the orders between count from "
+        "there and the next quest order follows; with the session still marked the lap stays first (control)",
+        bounds && lastStop && !timed.sessionRun && since == 0 && after.verdict == ReplanVerdict::Switch &&
+            after.chosen && after.chosen->kind == GoalKind::Quest && stillOn.chosen && stillOn.chosen->session &&
+            GoalApply::OrdersSinceSession(runner()) == SessionRules::ORDERS_BETWEEN_MAX,
+        said(after) + ", " + said(stillOn) + ", since " + std::to_string(since));
+
+    // (f) Below the orders between: no session, and the variation draw stays for that bot; with a session chosen the
+    // draw is not made (control: the same sure draw)
+    Ranked earlyPlan = Fresh({quest, plain});
+    earlyPlan.variation = plain;
+    earlyPlan.variationChance = 1.0f;
+    Ranked drawnPlan = Fresh({quest, lap});
+    drawnPlan.variation = lap;
+    drawnPlan.variationChance = 1.0f;
+    in.current = {GoalKind::Quest, 0, 100.0f, false, false, TargetType::Route};
+    in.fresh = &earlyPlan;
+    Replan const draw = ReplanDecision(in);
+    in.fresh = &drawnPlan;
+    Replan const noDraw = ReplanDecision(in);
+    Add(checks,
+        "session (f): below the orders between the plan holds no session and the checkpoint's variation draw stays; a "
+        "session chosen takes the checkpoint without the draw (control)",
+        !sessionOf(early) && draw.verdict == ReplanVerdict::Switch && draw.reason == VARIATION_REASON &&
+            draw.variationSeed && noDraw.reason == SESSION_REASON && !noDraw.variationSeed,
+        said(draw) + ", " + said(noDraw));
+}
+
 inline std::vector<Check> SyntheticChecks()
 {
     std::vector<Check> checks;
     KindOrder(checks);
     Variation(checks);
+    Session(checks);
     Broke(checks);
     FirstZone(checks);
     Errands(checks);

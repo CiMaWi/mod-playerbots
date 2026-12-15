@@ -783,6 +783,59 @@ struct StrengthRun
     std::optional<EarnRun> earn;
 };
 
+// Profession coverage WPC29 (WPC.22): how a session ended. Its time (the verdict's working time and its walk), the
+// lag closed (the skill reached the reference), its goal's last stop (the executor ended it), a due or pressing need
+// that took over, or another goal that replaced it
+enum class SessionEnd : std::uint8_t
+{
+    Running,
+    Time,
+    Closed,
+    LastStop,
+    Need,
+    Replaced
+};
+
+constexpr char const* SessionEndWord(SessionEnd end)
+{
+    switch (end)
+    {
+        case SessionEnd::Time:
+            return "time";
+        case SessionEnd::Closed:
+            return "closed";
+        case SessionEnd::LastStop:
+            return "last_stop";
+        case SessionEnd::Need:
+            return "need";
+        case SessionEnd::Replaced:
+            return "replaced";
+        default:
+            return "running";
+    }
+}
+
+// The session under way: its goal (every plan marks it as the session option, Situation::sessionGoal), the kind and
+// skill the checkpoint chose, its start, its bound in minutes and the reference and skill at its start
+struct SessionRun
+{
+    Goals::SessionGoal goal;
+    SessionRules::SessionKind kind{SessionRules::SessionKind::Lap};
+    std::uint16_t skill{0};
+    std::uint32_t startedMs{0};
+    double minutes{0.0};
+    std::uint32_t reference{0};
+    std::uint32_t startValue{0};
+};
+
+// The session's end by its own bounds while it runs: the lag closed first, then its time
+inline SessionEnd SessionEndOf(SessionRun const& run, double minutes, std::uint32_t value)
+{
+    if (run.reference && value >= run.reference)
+        return SessionEnd::Closed;
+    return minutes >= run.minutes ? SessionEnd::Time : SessionEnd::Running;
+}
+
 // A bot's planner side on its map thread (Planner::BotState::goals). A reset of the AI starts it anew
 struct BotGoals
 {
@@ -826,6 +879,13 @@ struct BotGoals
     // it is set carries the choice (GoalPlan::strengthAsked) and deciding that plan spends it (SpendStrength). The
     // moments cannot carry it: SpendMoments clears checkpoint also for a plan asked before it, which made no choice
     bool strengthDue{false};
+    // Profession coverage WPC29 (WPC.22): a checkpoint whose session no decided plan has chosen yet (set beside
+    // strengthDue, spent by SpendSession), the quest orders done when the last session ended (none: never had one,
+    // OrdersSinceSession), and the session under way (StartSession, EndSession). Memory only: a logout or a restart
+    // starts them anew
+    bool sessionDue{false};
+    std::optional<std::uint32_t> sessionOrders;
+    std::optional<SessionRun> sessionRun;
     // Planner PN24 (PN.32): the route order's own end that the status end after it reads (EndRouteOrder, spent by
     // StatusEndAsks), the own end whose ask that status end held for the idle step (OwesAsk, PlannerService OnIdle),
     // and whether the last status end that asked was an own end the route could go on from (the spare count's guard)
@@ -1174,6 +1234,94 @@ inline bool SpendStrength(BotGoals& goals)
     }
 
     return true;
+}
+
+// Profession coverage WPC29: a plan decides (beside SpendStrength). One asked with the session flag set made the
+// checkpoint's choice and spends the flag; one asked before it leaves the flag, and true says the next plan must be
+// asked, which makes the choice
+inline bool SpendSession(BotGoals& goals)
+{
+    if (!goals.sessionDue)
+        return false;
+    if (goals.plan && goals.plan->sessionAsked)
+    {
+        goals.sessionDue = false;
+        return false;
+    }
+    return true;
+}
+
+// The quest orders done since the last session ended; a bot that never had one counts as many (the bound's most)
+inline std::uint32_t OrdersSinceSession(BotGoals const& goals)
+{
+    if (!goals.sessionOrders)
+        return SessionRules::ORDERS_BETWEEN_MAX;
+    return goals.ordersDone >= *goals.sessionOrders ? goals.ordersDone - *goals.sessionOrders : 0;
+}
+
+// The session's goal for the next plan (Situation::sessionGoal); none without one under way
+inline std::optional<Goals::SessionGoal> SessionGoalOf(BotGoals const& goals)
+{
+    if (!goals.sessionRun)
+        return std::nullopt;
+    return goals.sessionRun->goal;
+}
+
+// The session ends, however it ends: the orders between count from here. The run, for its end row
+inline std::optional<SessionRun> EndSession(BotGoals& goals)
+{
+    if (!goals.sessionRun)
+        return std::nullopt;
+    goals.sessionOrders = goals.ordersDone;
+    return std::exchange(goals.sessionRun, std::nullopt);
+}
+
+// A plan's option starts as the goal at startedMs. The session's own goal again (after an interlude) keeps it, and
+// so does an interlude below pressing: the session goes on after it. Any other start ends it, a due or pressing need
+// as `need`. The option the checkpoint's session marked begins one. The run that ended, for its end row
+struct SessionStart
+{
+    std::optional<SessionRun> ended;
+    SessionEnd end{SessionEnd::Running};
+    bool began{false};
+};
+
+inline SessionStart StartSession(BotGoals& goals, Goals::Option const& option, std::uint32_t startedMs)
+{
+    SessionStart start;
+    if (goals.sessionRun)
+    {
+        Goals::SessionGoal const& goal = goals.sessionRun->goal;
+        if (goal.kind == option.kind && goal.target == option.target)
+            return start;
+        if (Goals::IsInterlude(option.kind) && option.level < Goals::NeedLevel::Pressing)
+            return start;
+        start.end = option.level >= Goals::NeedLevel::Pressing ? SessionEnd::Need : SessionEnd::Replaced;
+        start.ended = EndSession(goals);
+    }
+    if (!option.session || !goals.plan || !goals.plan->ranked.session || !goals.plan->ranked.session->verdict.chosen)
+        return start;
+    Goals::SessionPlan const& plan = *goals.plan->ranked.session;
+    goals.sessionRun = SessionRun{{option.kind, option.target},
+                                  plan.chosen.kind,
+                                  plan.chosen.skill,
+                                  startedMs,
+                                  plan.verdict.minutes + plan.chosen.walkMinutes,
+                                  plan.reference,
+                                  plan.value};
+    start.began = true;
+    return start;
+}
+
+// A status ended (Planner::OnStatusEnd): the session's goal ended by its executor (its last stop) when it holds the
+// slot. The run, for its end row
+inline std::optional<SessionRun> NoteSessionEnd(BotGoals& goals)
+{
+    Active const& current = goals.slot.Query();
+    if (!goals.sessionRun || !current.Is() || current.kind != goals.sessionRun->goal.kind ||
+        current.target != goals.sessionRun->goal.target)
+        return std::nullopt;
+    return EndSession(goals);
 }
 
 // NeedShort (upkeep §3.14): a taken plan's shortfall opens a window when there was none and closes it when it is back
@@ -1563,6 +1711,7 @@ inline bool EndRouteOrder(BotGoals& goals, QuestOrder const& ended, QuestOrderEn
         goals.orderEnded = goals.orderEnded || std::exchange(goals.route.switchWaits, false);
     goals.checkpoint = goals.checkpoint || end == QuestOrderEnd::Done;    // questing-4 QU35: the activity's checkpoint
     goals.strengthDue = goals.strengthDue || end == QuestOrderEnd::Done;  // strength SG7: its choice is due
+    goals.sessionDue = goals.sessionDue || end == QuestOrderEnd::Done;    // WPC29: the session's choice is due
     if (end == QuestOrderEnd::Done)  // questing-4 QU37c: a quest order between two variations
     {
         ++goals.ordersDone;
