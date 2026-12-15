@@ -3130,8 +3130,8 @@ void CraftedGoods(Table const& table)
           "WPC32: a bandage (a consumable a vendor pays for) is stock");
     Check(vellum && vellum->sellPrice == 0 && table.Values(ARMOR_VELLUM) && stock(ARMOR_VELLUM, true),
           "WPC32: a vellum no vendor pays for is stock: the table values it");
-    Check(bread && (bread->flags & FLAG_CONJURED) && !table.Values(CONJURED_BREAD) &&
-              !stock(CONJURED_BREAD, table.Values(CONJURED_BREAD)),
+    Check(bread && (bread->flags & FLAG_CONJURED) && LeftOutOf(*bread) == LeftOut::Conjured &&
+              !table.Values(CONJURED_BREAD) && !stock(CONJURED_BREAD, table.Values(CONJURED_BREAD)),
           "WPC32: a conjured item is never stock: the table leaves it out");
     Check(!stock(ARMOR_VELLUM, false), "WPC32: control: a reader blind to the table refuses the vellum (caught)");
     Check(stock(CONJURED_BREAD, table.Input(CONJURED_BREAD) != nullptr),
