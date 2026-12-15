@@ -70,7 +70,7 @@ struct Unit
     float x = 0.0f;
     float y = 0.0f;
     float z = 0.0f;
-    Point home;
+    Point homePoint;     // JSON key "home": the unit's spawn point
     float reach = 0.0f;  // aggro reach against the subject, 0 for none
     float band = NO_BAND;
     bool sight = true;
@@ -364,7 +364,7 @@ inline void AppendUnit(std::string& out, Unit const& unit, float selfZ)
     out.append(",\"z\":");
     AppendNumber(out, unit.z, 2);
     out.append(",\"home\":");
-    AppendPoint(out, unit.home);
+    AppendPoint(out, unit.homePoint);
     out.append(",\"reach\":");
     AppendNumber(out, unit.reach, 2);
     out.append(",\"band\":");

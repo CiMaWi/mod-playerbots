@@ -235,7 +235,7 @@ void FillUnits(Steering::Store const* steer, AwarenessRules::Picture const& pict
         unit.x = seen.x;
         unit.y = seen.y;
         unit.z = seen.z;
-        unit.home = {seen.homeX, seen.homeY, seen.homeZ};
+        unit.homePoint = {seen.homeX, seen.homeY, seen.homeZ};
         unit.reach = seen.reachYards;
         unit.band = seen.bandYards;
         unit.sight = seen.inSight;

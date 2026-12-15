@@ -153,7 +153,7 @@ SceneFormat::Frame SampleFrame(std::uint64_t t, float x)
     wolf.x = x + 10.0f;
     wolf.y = -820.0f;
     wolf.z = 168.0f;
-    wolf.home = {x + 12.0f, -821.0f, 168.2f};
+    wolf.homePoint = {x + 12.0f, -821.0f, 168.2f};
     wolf.reach = 14.5f;
     wolf.band = 4.5f;
     wolf.motion = "wandering";
