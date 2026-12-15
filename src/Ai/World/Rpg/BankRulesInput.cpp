@@ -16,12 +16,14 @@
 #include "AuctionPricing.h"
 #include "AuctionReference.h"
 #include "AuctionRules.h"
+#include "AuctionSeller.h"
 #include "AuctionVisit.h"
 #include "BankMailConfig.h"
 #include "BankMailState.h"
 #include "BotKind.h"
 #include "BudgetValues.h"
 #include "DBCStores.h"
+#include "GameTime.h"
 #include "ItemDemand.h"
 #include "ItemUsageValue.h"
 #include "ItemWorthRules.h"
@@ -362,6 +364,22 @@ public:
             ItemUsageValue(_botAI).KeepsByCount(proto, _path))
             answer.countKeep = ItemUsageValue::KEPT_STACKS * std::max<uint32>(proto->GetMaxStackSize(), 1);
         return answer;
+    }
+
+    // WPC33: a material some recipe uses rides to the auctioneer until the bot's first unsold step of it (a hold or an
+    // expiry, the visit's memory with the way back) or bag pressure ("should sell": the bags need their slots). Asked
+    // only for a lot that does not pay; never for a bot with a real master
+    bool Rides(KeepItemIn const& first) const
+    {
+        if (!_reference || !_reference->RecipeInput(first.entry) || IsRealPlayer(_botAI->GetMaster()))
+            return false;
+        Player const* bot = _botAI->GetBot();
+        auto const config = AuctionRules::AtClock(sPlayerbotAIConfig.Auction, _fees);
+        AuctionMemory::ItemMemory const memory = AuctionMemory::Of(bot->GetGUID().GetCounter(), first.entry);
+        std::int64_t const now = static_cast<std::int64_t>(GameTime::GetGameTime().count());
+        uint32 const steps = AuctionRules::StepsOf(memory, now, AuctionSeller::DrawIdOf(bot), config.Imperfect).all;
+        bool const pressed = _botAI->GetAiObjectContext()->GetValue<bool>("should sell")->Get();
+        return RidesToAuction(true, steps, pressed);
     }
 
     // The stock rule keeps the entry (upkeep WU28: ammo, reagents, pet food; Planner::StockFor, one bag walk): the item

@@ -5368,6 +5368,109 @@ void ProbeUnsoldStock()
           "probe (a): with no bank room every reaction but the bank's is drawn");
 }
 
+// WPC33's second trace (profession coverage WPC.28): what JudgeStock decides for a bot that loots linen it has no use
+// for, at the live rule and the 1/6 clock: its lot is stock (carried to an auctioneer) where AwayWorth
+// (StockWorthWithin, the seller's terms at its belief, no shelf) beats the vendor's payout, else any vendor sells it.
+// Linen sells to a vendor for 13 c; w6's market: lots posted at about 14 c a unit, sold 159 of 222, and the visit
+// read a shelf of lots a few copper over the vendor's price. Printed per unit price (the typical price; the dearer
+// rows stand for a crafter's demand price, WPC15's ceilings, lifting what lots sell for) and per sale rate (lots per
+// listed hour): the share of 200 sellers that keep a stack of 20 and three stacks as stock, and at the visit the share
+// that lists a stack on an empty shelf and behind 5 lots at the typical price
+void ProbeLinenStock()
+{
+    Fees clock = FACTION_FEES;
+    clock.rates.time = 1.0f / 6.0f;
+    clock.rates.deposit = 1.0f / 6.0f;
+    AuctionConfig const live = AtClock(LiveAuctionConfig(), clock);
+    constexpr std::uint32_t ITEM = 2589;  // Linen Cloth
+    constexpr std::uint32_t SELL_PRICE = 13;
+    constexpr std::int64_t NOW = 1796840915;
+    constexpr std::uint64_t BOTS = 200;
+    constexpr std::uint8_t HOUSE = 2;
+    auto const facts = [](std::uint64_t bot)
+    {
+        AuctionRules::SellerFacts drawn;
+        drawn.drawId = 3000 + bot;
+        drawn.greed = static_cast<double>((bot * 17) % 21) / 10.0 - 1.0;
+        drawn.patience = static_cast<double>((bot * 37) % 21) / 10.0 - 1.0;
+        drawn.thrift = static_cast<double>((bot * 53) % 21) / 10.0 - 1.0;
+        drawn.thoroughness = static_cast<double>((bot * 71) % 21) / 10.0 - 1.0;
+        drawn.weight = {1.0f, bot % 3 == 0 ? 0.1f : bot % 3 == 1 ? 1.0f : 4.0f};
+        return drawn;
+    };
+    std::uint32_t keptAtW6 = 0;
+    std::uint32_t keptAtDemand = 0;
+    std::cout << "probe linen (WPC33 trace 2): unit c | sales/h | stock x20 | stock x60 | worth/payout x20 (median) | "
+                 "visit lists x20: empty shelf, behind 5\n";
+    for (double const rate : {0.0, 0.1, 0.35, 1.0, 3.0})
+        for (std::uint32_t const price : {13u, 14u, 15u, 16u, 18u, 20u, 25u, 30u})
+        {
+            AuctionIndex::Evidence evidence;
+            evidence.typical.unitPrice = price;
+            evidence.typical.sample = 20;
+            evidence.recent = evidence.typical;
+            evidence.item = rate > 0.0 ? ItemAtRate(rate, live) : AuctionIndex::Record{};
+            evidence.kind = evidence.item;
+            AuctionIndex::CurrentOffers behind;
+            for (std::uint32_t lot = 0; lot < 5; ++lot)
+            {
+                AuctionFacts line;
+                line.id = 900 + lot;
+                line.item = ITEM;
+                line.count = 20;
+                line.startBid = price * 20;
+                line.buyout = price * 20;
+                line.endTime = NOW + 3600;
+                line.houseId = HOUSE;
+                behind.cheapest.push_back(line);
+            }
+            behind.auctions = 5;
+            behind.units = 100;
+            behind.cheapestUnitBuyout = price;
+            AuctionIndex::CurrentOffers const empty;
+            std::uint32_t stock20 = 0;
+            std::uint32_t stock60 = 0;
+            std::uint32_t listsEmpty = 0;
+            std::uint32_t listsBehind = 0;
+            std::vector<std::uint32_t> worths;
+            for (std::uint64_t bot = 1; bot <= BOTS; ++bot)
+            {
+                AuctionRules::SellerFacts const seller = facts(bot);
+                Seller const drawn = AuctionRules::SellerOf(seller, evidence, ITEM, NOW);
+                auto const lotOf = [&](std::uint32_t units)
+                {
+                    AskInput in = Lot(units, SELL_PRICE, clock);
+                    in.houseId = HOUSE;
+                    in.typical = AuctionRules::ExpectedOf(seller.drawId, evidence, live);
+                    in.itemRecord = evidence.item;
+                    in.beliefFactor = AuctionRules::SellerDraw(seller.drawId, seller.greed, NOW, ITEM, in, live);
+                    return in;
+                };
+                AskInput const stack = lotOf(20);
+                std::uint32_t const worth = StockWorthWithin(stack, drawn, 0, live);
+                worths.push_back(worth);
+                stock20 += worth > stack.vendorPayout ? 1 : 0;
+                AskInput const three = lotOf(60);
+                stock60 += StockWorthWithin(three, drawn, 0, live) > three.vendorPayout ? 1 : 0;
+                AskInput atEmpty = stack;
+                atEmpty.shelf = &empty;
+                listsEmpty += SellerAsk(atEmpty, drawn, live).kind == AskResult::Kind::List ? 1 : 0;
+                AskInput atBehind = stack;
+                atBehind.shelf = &behind;
+                listsBehind += SellerAsk(atBehind, drawn, live).kind == AskResult::Kind::List ? 1 : 0;
+            }
+            std::sort(worths.begin(), worths.end());
+            if (rate == 0.35 && price == 14)
+                keptAtW6 = stock20;
+            if (rate == 1.0 && price == 20)
+                keptAtDemand = stock20;
+            std::cout << "  " << price << " | " << rate << " | " << stock20 << " | " << stock60 << " | "
+                      << worths[worths.size() / 2] << "/" << 20 * SELL_PRICE << " | " << listsEmpty << ", "
+                      << listsBehind << '\n';
+        }
+    Check(keptAtDemand >= keptAtW6, "probe linen: a demand price keeps at least the share w6's price level keeps");
+}
+
 // AH.35 (b): a use line pays at most its worth, at a flush bot's share as at the reserve's; a poor bot's share lowers
 // it; a bag, gear and a path line keep the bot's share, so a flush bot's bag line pays over the worth (the control)
 void CheckWorthShare()
@@ -5984,6 +6087,7 @@ int main(int argc, char** argv)
     CheckSellerStock();
     CheckStockSeam();
     ProbeUnsoldStock();
+    ProbeLinenStock();
     CheckWorthShare();
     CheckMadeLot();
     CheckBuyer();

@@ -292,6 +292,21 @@ inline uint32_t StockUnits(KeepItemIn const& item)
 // worth for the path's units and adds the listing's worth of the units beyond: it stays where the path wants it
 inline constexpr char const* AUCTION_STOCK_PROVIDER = "auction_stock";
 
+// Profession coverage WPC33 (WPC.23, WPC.28): a material some recipe uses (the reference table's recipe inputs, any
+// bot's craft) rides to the auctioneer although its lot's away worth does not beat a vendor's payout: it is stock until
+// the bot's first unsold step of the entry (a hold or an expiry) or bag pressure (the bags need their slots), and a
+// vendor takes it after. At the shelf the visit's price rule decides whether it lists
+inline bool RidesToAuction(bool recipeInput, uint32_t unsoldSteps, bool bagsPressed)
+{
+    return recipeInput && !unsoldSteps && !bagsPressed;
+}
+
+// A riding lot's worth: its payout and a copper, so it is stock (AuctionStock) and keeps the auction offer alive
+inline uint32_t RidingWorth(uint32_t payout)
+{
+    return payout == std::numeric_limits<uint32_t>::max() ? payout : payout + 1;
+}
+
 inline KeepAnswer AuctionStock(KeepItemIn const& item, KeepBotIn const& bot)
 {
     if (!item.auctionable || !StockUnits(item) || item.auctionWorth <= item.vendorPayout)
@@ -862,7 +877,8 @@ inline uint32_t ShareOfWorth(uint32_t worth, uint32_t payout, uint32_t units, ui
 // path's material asks none (WA7b), nor does a consumable demand keeps (WPC32): the item usage keeps such an entry
 // whatever its units, while demand claims its units by stack (AssignStock, before this), so the stacks beyond are
 // stock. market.StockRuleKeeps(first): the stock rule (upkeep WU28: ammo, reagents, pet food) keeps the entry, which
-// the item usage asks before demand; then the item usage answers for demand's entry too
+// the item usage asks before demand; then the item usage answers for demand's entry too. market.Rides(first): the lot
+// rides to the auctioneer at RidingWorth where its worth does not pay (RidesToAuction, WPC33)
 template <typename Market>
 inline void JudgeStock(std::vector<BankItemIn>& bags, std::vector<BankItemIn>& bank, Market& market)
 {
@@ -906,6 +922,9 @@ inline void JudgeStock(std::vector<BankItemIn>& bags, std::vector<BankItemIn>& b
         bool const demandKeeps = std::any_of(stacks.begin(), stacks.end(),
                                              [](EntryStack const& stack) { return stack.item->item.stockKept; });
         uint32_t worth = market.Worth(first, units, payout, 0);
+        bool const rides = worth <= payout && market.Rides(first);
+        if (rides)
+            worth = RidingWorth(payout);
         StockUsage answer;
         if (worth > payout)
             answer = material || (demandKeeps && !market.StockRuleKeeps(first)) ? StockUsage{true, 0, 0}
@@ -922,6 +941,8 @@ inline void JudgeStock(std::vector<BankItemIn>& bags, std::vector<BankItemIn>& b
             }
             std::tie(units, payout) = lot();
             worth = units ? market.Worth(first, units, payout, 0) : 0;
+            if (rides && units && worth <= payout)
+                worth = RidingWorth(payout);
         }
         bool const thin = answer.auctionable && worth > payout && market.Worth(first, units, payout, 1) <= payout;
         for (EntryStack const& stack : stacks)

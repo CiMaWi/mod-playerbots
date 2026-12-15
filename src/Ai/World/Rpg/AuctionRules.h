@@ -185,8 +185,9 @@ struct Counts
 // The published table: immutable once built
 struct Table
 {
-    std::vector<ItemReference> rows;  // id order
-    std::vector<ItemInput> inputs;    // every template read, id order: the dump's source
+    std::vector<ItemReference> rows;          // id order
+    std::vector<ItemInput> inputs;            // every template read, id order: the dump's source
+    std::vector<std::uint32_t> recipeInputs;  // the items some recipe uses as a reagent, id order (WPC33)
     Counts counts;
     std::string coreRevision;
     std::uint64_t sequence{0};
@@ -204,6 +205,12 @@ struct Table
     {
         ItemReference const* const row = Find(id);
         return row && row->copper > 0;
+    }
+
+    // Some recipe of any profession uses the item as a reagent (profession coverage WPC33)
+    [[nodiscard]] bool RecipeInput(std::uint32_t id) const
+    {
+        return std::binary_search(recipeInputs.begin(), recipeInputs.end(), id);
     }
 
     [[nodiscard]] ItemInput const* Input(std::uint32_t id) const
@@ -588,6 +595,12 @@ inline Table Build(std::vector<ItemInput> inputs, Recipes::RecipeIndex const& in
         }
     }
     table.inputs = std::move(inputs);
+    for (Recipes::Recipe const& recipe : index.Recipes())
+        for (Recipes::ItemCount const& reagent : recipe.reagents)
+            table.recipeInputs.push_back(reagent.item);
+    std::sort(table.recipeInputs.begin(), table.recipeInputs.end());
+    table.recipeInputs.erase(std::unique(table.recipeInputs.begin(), table.recipeInputs.end()),
+                             table.recipeInputs.end());
     return table;
 }
 
