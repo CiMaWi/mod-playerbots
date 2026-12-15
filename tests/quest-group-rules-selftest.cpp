@@ -12,15 +12,32 @@
 // 4. with margin 0 and one member the rule is "alone or not";
 // 5. every wait ends by its bound;
 // 6. an interlude never leaves, an activity always does.
+// Groups and guilds WS17b, the held stop (QuestGroupRules::Hold) and the inputs key (QuestGroupKey.h), the plan's
+// invariants 5, 2 and 3:
+// 7. walking or a counter that stays open asks no new plan; every change the plan reads asks one;
+// 8. every stop ends within its bound, a wait within WaitSeconds;
+// 9. a stop that is over is not the next stop held (a late plan that leads there takes nothing).
 
+#include <algorithm>
+#include <cmath>
 #include <cstdio>
+#include <functional>
+#include <optional>
 #include <random>
 #include <string>
 #include <vector>
 
+#include "QuestGroupKey.h"
 #include "QuestGroupRules.h"
 
 using namespace Planner::QuestGroupRules;
+using Planner::ObjectiveKind;
+using Planner::QuestIndex;
+using Planner::QuestObjective;
+using Planner::QuestOrder;
+using Planner::QuestOrderWord;
+using Planner::QuestRecord;
+using Planner::QuestSlot;
 using Planner::Goals::GoalKind;
 
 namespace
@@ -238,12 +255,470 @@ void Search()
     Check(!broken[6], "an interlude never leaves, an activity always does");
     std::printf("search: seed %u, %d runs, %zu joins, %zu full groups\n", SEED, SEARCHES, joins, full);
 }
+
+// Groups and guilds WS17b: the held stop and the inputs key
+constexpr int HOLD_EVENTS = 60;
+constexpr std::uint32_t NODES = 5;
+
+QuestOrder Order(std::uint32_t node, float walk, float stay)
+{
+    QuestOrder order;
+    order.node = node;
+    order.walkMinutes = walk;
+    order.minutes = stay;
+    return order;
+}
+
+void HeldStop()
+{
+    Tuning const tuning;  // WaitSeconds 120
+    Stop const stop{QuestOrderWord::Field, 7, 1000, 1000 + 600000};
+    Check(StopOver(stop, {true, false, false, 0}, 1000, tuning) == StopEnd::None, "a stop with present work is held");
+    Check(StopOver(stop, {false, false, false, 0}, 1000, tuning) == StopEnd::Done,
+          "no own work there, present or away: done");
+    Check(StopOver(stop, {true, false, true, 0}, 1000, tuning) == StopEnd::Failed,
+          "a failed order there ends it with work left");
+    Check(StopOver(stop, {false, true, false, 119}, 1000, tuning) == StopEnd::None, "an away member's work is waited");
+    Check(StopOver(stop, {false, true, false, 120}, 1000, tuning) == StopEnd::Waited, "for WaitSeconds");
+    Check(StopOver(stop, {true, true, false, 500}, 1000, tuning) == StopEnd::None, "present work makes no wait");
+    Check(StopOver(stop, {true, false, false, 0}, 600999, tuning) == StopEnd::None, "a stop within its bound is held");
+    Check(StopOver(stop, {true, false, false, 0}, 601000, tuning) == StopEnd::Bound, "its bound ends it");
+    Check(StopOver(Stop{}, {false, false, true, 999}, 0, tuning) == StopEnd::None, "nothing held is never over");
+    Stop const wrapped{QuestOrderWord::Field, 7, 0xffffff00u, 0xffffff00u + 600000u};
+    Check(StopOver(wrapped, {true, false, false, 0}, 0xffffff00u + 1000u, tuning) == StopEnd::None &&
+              StopOver(wrapped, {true, false, false, 0}, 0xffffff00u + 600000u, tuning) == StopEnd::Bound,
+          "the clock's wrap ends nothing early, nor late");
+    Check(static_cast<int>(StopEnd::Done) == 1 && static_cast<int>(StopEnd::Failed) == 2 &&
+              static_cast<int>(StopEnd::Waited) == 3 && static_cast<int>(StopEnd::Bound) == 4,
+          "the row's codes are 1 to 4");
+    Check(std::string(Word(StopEnd::Done)) == "done" && std::string(Word(StopEnd::Failed)) == "failed" &&
+              std::string(Word(StopEnd::Waited)) == "waited" && std::string(Word(StopEnd::Bound)) == "bound",
+          "the reasons' words");
+    Check(BoundMs(3.0f, 5.0f, tuning) == 960000, "the bound is twice the planned walk and stay");
+    Check(BoundMs(0.0f, 0.0f, tuning) == 120000 && BoundMs(-1.0f, std::nanf(""), tuning) == 120000,
+          "an order planned at no minutes is held WaitSeconds");
+    Check(BoundMs(1e9f, 0.0f, tuning) == 86400000, "and none longer than a day");
+
+    Hold hold;
+    QuestOrder const a = Order(11, 2.0f, 3.0f);
+    QuestOrder const b = Order(12, 1.0f, 1.0f);
+    QuestOrder const c = Order(13, 0.0f, 0.0f);
+    Hold::Change change = hold.Plan(&a, true, false, 1000, tuning);
+    Check(change.taken && hold.Held().node == 11 && hold.Held().boundMs == 601000,
+          "the first plan's first stop is held, bound by its order");
+    change = hold.Plan(&a, false, true, 3000, tuning);
+    Check(!change.taken && change.ended == StopEnd::None && hold.WaitFromMs() == 3000,
+          "only away members with work there: the wait begins");
+    change = hold.Tick(122999, tuning);
+    Check(change.ended == StopEnd::None, "the wait runs WaitSeconds");
+    change = hold.Tick(123000, tuning);
+    Check(change.ended == StopEnd::Waited && change.endedNode == 11 && !hold.Held().Held() && hold.Left() == 11,
+          "then the stop is over and left");
+    change = hold.Plan(&a, true, false, 130000, tuning);
+    Check(!change.taken && !hold.Held().Held(), "a plan asked before the stop was over takes nothing");
+    change = hold.Plan(&b, true, false, 131000, tuning);
+    Check(change.taken && hold.Held().node == 12 && hold.Held().boundMs == 131000 + 240000, "the next stop is held");
+    change = hold.Plan(&b, false, true, 132000, tuning);
+    change = hold.Plan(&b, true, true, 133000, tuning);
+    Check(change.ended == StopEnd::None && !hold.WaitFromMs(), "present work again ends the wait, not the stop");
+    change = hold.Failed(11, 134000, tuning);
+    Check(change.ended == StopEnd::None && hold.Held().node == 12, "an order failed elsewhere ends nothing");
+    change = hold.Failed(12, 135000, tuning);
+    Check(change.ended == StopEnd::Failed && hold.Left() == 12, "an order failed at the stop ends it");
+    change = hold.Plan(&a, true, false, 136000, tuning);
+    Check(change.taken && hold.Held().node == 11, "the stop left before opens again once the next is over");
+    change = hold.Plan(&c, true, false, 137000, tuning);
+    Check(change.ended == StopEnd::Done && change.endedNode == 11 && change.taken && hold.Held().node == 13 &&
+              hold.Left() == 11,
+          "a plan that leads elsewhere ends the stop as done and holds its own first stop");
+    Check(hold.Tick(137000 + 119999, tuning).ended == StopEnd::None &&
+              hold.Tick(137000 + 120000, tuning).ended == StopEnd::Bound,
+          "a stop of no planned minutes ends at WaitSeconds");
+    Check(!hold.Plan(nullptr, true, false, 400000, tuning).taken && !hold.Plan(&c, true, false, 400000, tuning).taken,
+          "no orders take nothing, nor the stop just left");
+    QuestOrder const none = Order(0, 1.0f, 1.0f);
+    Check(!hold.Plan(&none, true, false, 400000, tuning).taken, "an order at no node takes nothing");
+    change = hold.Plan(&b, false, false, 401000, tuning);
+    Check(change.taken && hold.Tick(401000, tuning).ended == StopEnd::Done, "a stop nobody works ends at once");
+    hold.Reset();
+    Check(!hold.Held().Held() && !hold.Left(), "a new roster holds nothing and leaves nothing shut");
+}
+
+QuestRecord Record(std::uint32_t id, std::uint32_t kills, std::uint32_t items)
+{
+    QuestRecord quest;
+    quest.id = id;
+    QuestObjective kill;
+    kill.kind = ObjectiveKind::Kill;
+    kill.count = kills;
+    kill.poiIndex = 0;
+    QuestObjective item;
+    item.kind = ObjectiveKind::Item;
+    item.count = items;
+    item.poiIndex = Planner::POI_FIRST_ITEM;
+    quest.objectives = {kill, item};
+    return quest;
+}
+
+struct Inputs
+{
+    Planner::Snapshot snapshot;
+    Planner::Goals::Situation situation;
+};
+
+// A member with quests 100 (5 kills, 3 items), 200 (2 kills, 1 item) and 300 (not in the index)
+Inputs KeyMember()
+{
+    Inputs inputs;
+    inputs.snapshot.level = 20;
+    inputs.snapshot.position = {0, -9000.0f, 400.0f, 50.0f};
+    inputs.snapshot.zone = 12;
+    inputs.snapshot.quests.resize(3);
+    inputs.snapshot.quests[0].quest = 100;
+    inputs.snapshot.quests[0].counters[0] = 1;
+    inputs.snapshot.quests[1].quest = 200;
+    inputs.snapshot.quests[2].quest = 300;
+    inputs.situation.givenUpQuests = {400};
+    inputs.situation.remembered.dry = {5};
+    return inputs;
+}
+
+std::uint64_t KeyOf(Inputs const& inputs, QuestIndex const* index)
+{
+    return Planner::QuestGroupKey::InputsKey(inputs.snapshot, inputs.situation, index);
+}
+
+QuestSlot* SlotOf(Inputs& inputs, std::uint32_t quest)
+{
+    for (QuestSlot& slot : inputs.snapshot.quests)
+        if (slot.quest == quest)
+            return &slot;
+    return nullptr;
+}
+
+// A change of a member's inputs; apply answers whether it changed anything
+struct Edit
+{
+    std::function<bool(Inputs&)> apply;
+    std::string what;
+};
+
+std::vector<Edit> Walks()
+{
+    // Credits that leave the objective open: a kill below 4 of 5, an item below 2 of 3
+    return {
+        {[](Inputs& in) { return (in.snapshot.position.x += 450.0f) != 0.0f; }, "a walk"},
+        {[](Inputs& in) { return (in.snapshot.position.y -= 1200.0f) != 0.0f; }, "a long walk"},
+        {[](Inputs& in) { return ++in.snapshot.area != 0; }, "a new subzone"},
+        {[](Inputs& in)
+         {
+             QuestSlot* const slot = SlotOf(in, 100);
+             return slot && slot->counters[0] < 4 && ++slot->counters[0];
+         },
+         "a kill short of the count"},
+        {[](Inputs& in)
+         {
+             QuestSlot* const slot = SlotOf(in, 100);
+             return slot && slot->items[0] < 2 && ++slot->items[0];
+         },
+         "an item short of the count"},
+        {[](Inputs& in)
+         {
+             QuestSlot* const slot = SlotOf(in, 300);
+             return slot && ++slot->counters[1];
+         },
+         "a counter of a quest the index lacks"},
+        {[](Inputs& in) { return ++in.situation.fieldOrderNode != 0; }, "the running order's node"},
+        {[](Inputs& in)
+         {
+             in.situation.underWay = {QuestOrderWord::Field, in.situation.underWay.node + 1};
+             return true;
+         },
+         "the stop under way"},
+        {[](Inputs& in) { return (in.snapshot.takenMs += 5000) != 0; }, "the snapshot's time"},
+    };
+}
+
+// Each only adds to what it changes, so no two undo each other
+std::vector<Edit> Marks()
+{
+    return {
+        {[](Inputs& in) { return ++in.snapshot.level != 0; }, "a level"},
+        {[](Inputs& in) { return ++in.snapshot.position.map != 0; }, "a map"},
+        {[](Inputs& in) { return ++in.snapshot.zone != 0; }, "a zone"},
+        {[](Inputs& in)
+         {
+             QuestSlot* const slot = SlotOf(in, 100);
+             return slot && slot->counters[0] < 5 && (slot->counters[0] = 5);
+         },
+         "a kill objective done"},
+        {[](Inputs& in)
+         {
+             QuestSlot* const slot = SlotOf(in, 100);
+             return slot && slot->items[0] < 3 && (slot->items[0] = 3);
+         },
+         "an item objective done"},
+        {[](Inputs& in)
+         {
+             QuestSlot* const slot = SlotOf(in, 200);
+             return slot && !slot->state && (slot->state = Planner::QuestPlan::SLOT_COMPLETE);
+         },
+         "a quest complete"},
+        {[](Inputs& in)
+         {
+             QuestSlot* const slot = SlotOf(in, 300);
+             return slot && !slot->state && (slot->state = 2);
+         },
+         "the state of a quest the index lacks"},
+        {[](Inputs& in)
+         { return std::erase_if(in.snapshot.quests, [](QuestSlot const& s) { return s.quest == 300; }); },
+         "a quest gone"},
+        {[](Inputs& in)
+         {
+             in.snapshot.quests.push_back({500});
+             return true;
+         },
+         "a quest taken"},
+        {[](Inputs& in)
+         {
+             in.situation.givenUpQuests.push_back(401);
+             return true;
+         },
+         "a quest given up"},
+        {[](Inputs& in)
+         {
+             in.situation.setAsideQuests.push_back(402);
+             return true;
+         },
+         "a quest set aside"},
+        {[](Inputs& in)
+         {
+             in.situation.remembered.dry.push_back(6);
+             return true;
+         },
+         "a dry node"},
+        {[](Inputs& in)
+         {
+             in.situation.remembered.shut.push_back(7);
+             return true;
+         },
+         "a shut node"},
+        {[](Inputs& in)
+         {
+             in.situation.remembered.emptied.push_back({8, 30.0f});
+             return true;
+         },
+         "an emptied node"},
+        {[](Inputs& in)
+         {
+             in.situation.remembered.danger.push_back({9, 100, 22});
+             return true;
+         },
+         "a danger entry"},
+        {[](Inputs& in)
+         {
+             bool const was = static_cast<bool>(in.situation.sickSafePlace);
+             in.situation.sickSafePlace = [](std::uint32_t, float, float, std::uint32_t, std::uint32_t)
+             { return true; };
+             return !was;
+         },
+         "sickness"},
+    };
+}
+
+void KeyStable()
+{
+    QuestIndex index;
+    index.quests = {Record(100, 5, 3), Record(200, 2, 1)};
+    Inputs const base = KeyMember();
+    std::uint64_t const key = KeyOf(base, &index);
+    Check(key == KeyOf(base, &index), "the key is a function of the inputs");
+    for (Edit const& walk : Walks())
+    {
+        Inputs moved = base;
+        walk.apply(moved);
+        Check(KeyOf(moved, &index) == key, "no new plan for " + walk.what);
+    }
+    for (Edit const& mark : Marks())
+    {
+        Inputs marked = base;
+        Check(mark.apply(marked) && KeyOf(marked, &index) != key, "a new plan for " + mark.what);
+    }
+    Inputs credited = base;
+    credited.snapshot.quests[0].counters[0] = 5;
+    Inputs finished = credited;
+    finished.snapshot.quests[0].counters[0] = 7;
+    Check(KeyOf(credited, &index) == KeyOf(finished, &index), "credits past a done objective ask nothing");
+    Check(KeyOf(credited, nullptr) == KeyOf(base, nullptr), "without the index a quest counts by its state alone");
+    Check(KeyOf(base, &index) != KeyOf(base, nullptr), "the index's view is part of the key");
+}
+
+// Invariant 7: every change of a member that is walking or a credit short of its objective leaves the key, every
+// change the plan reads changes it, over generated members, in any order and any number at once
+void KeySearch()
+{
+    QuestIndex index;
+    index.quests = {Record(100, 5, 3), Record(200, 2, 1)};
+    std::mt19937 random{SEED + 7};
+    auto const number = [&random](std::uint32_t low, std::uint32_t high)
+    { return std::uniform_int_distribution<std::uint32_t>(low, high)(random); };
+    std::vector<Edit> const walks = Walks();
+    std::vector<Edit> const marks = Marks();
+    std::size_t broken = 0;
+    std::size_t marked = 0;
+    for (int run = 0; run < SEARCHES; ++run)
+    {
+        Inputs inputs = KeyMember();
+        inputs.snapshot.level = static_cast<std::uint8_t>(number(1, 79));
+        inputs.snapshot.quests[0].counters[0] = static_cast<std::uint16_t>(number(0, 2));
+        Inputs const before = inputs;
+        std::uint32_t const steps = number(1, 6);
+        bool mark = false;
+        for (std::uint32_t step = 0; step < steps; ++step)
+        {
+            if (number(0, 3))
+                walks[number(0, static_cast<std::uint32_t>(walks.size()) - 1)].apply(inputs);
+            else
+                mark |= marks[number(0, static_cast<std::uint32_t>(marks.size()) - 1)].apply(inputs);
+        }
+        marked += mark;
+        broken += (KeyOf(inputs, &index) != KeyOf(before, &index)) != mark;
+    }
+    Check(!broken, "walks and open counters keep the key, what the plan reads changes it");
+    Check(marked > SEARCHES / 4 && marked < SEARCHES, "the key search mixes both");
+    std::printf("key search: %d runs, %zu marked, %zu broken\n", SEARCHES, marked, broken);
+}
+
+// Invariants 8 and 9 over generated groups' events: plans that lead to the held stop or elsewhere (and late plans of a
+// stop already over), present and away work, failed orders, ticks, new rosters, at times across the clock's wrap. The
+// harness keeps its own 64-bit time
+void HoldSearch()
+{
+    Generator generate;
+    std::size_t ends[5]{};
+    std::size_t broken[6]{};
+    std::size_t refused = 0;
+    std::size_t wrapped = 0;
+    for (int run = 0; run < SEARCHES; ++run)
+    {
+        Tuning tuning = run % 2 ? generate.Any() : Tuning{};
+        tuning.WaitSeconds = std::min<std::uint32_t>(tuning.WaitSeconds, 600);
+        std::uint64_t clock = run % 3 ? generate.Number(0, 1000000) : 0xffffffffull - generate.Number(0, 4000000);
+        Hold hold;
+        std::uint64_t begun = 0;
+        std::uint64_t span = 0;
+        std::optional<std::uint64_t> waitBegun;
+        std::uint32_t lastEnded = 0;
+        bool lastHere = false;
+        bool lastPresent = false;
+        bool lastAway = false;
+        for (int event = 0; event < HOLD_EVENTS; ++event)
+        {
+            std::uint32_t const step = generate.Number(0, 9);
+            clock += step < 6 ? generate.Number(0, 30000) : step < 9 ? generate.Number(0, 400000) : 3600000;
+            std::uint32_t const now = static_cast<std::uint32_t>(clock);
+            std::uint32_t const held = hold.Held().node;
+            std::uint32_t const kind = generate.Number(0, 19);
+            Hold::Change change;
+            bool planned = false;
+            bool failedHere = false;
+            if (kind < 10)
+            {
+                std::uint32_t const pick = generate.Number(0, NODES + 2);
+                // A late plan: the stop just over leads it, as a job asked before the end
+                std::uint32_t const node = pick == NODES + 1 ? lastEnded : pick == NODES + 2 ? held : pick;
+                QuestOrder const order = Order(node, static_cast<float>(generate.Number(0, 40)) / 2.0f,
+                                               static_cast<float>(generate.Number(0, 40)) / 2.0f);
+                bool const none = !generate.Number(0, 15);
+                lastPresent = generate.Number(0, 2) != 0;
+                lastAway = generate.Number(0, 1) != 0;
+                lastHere = !none && held && node == held;
+                refused += !none && node && node == hold.Left() && !held;
+                change = hold.Plan(none ? nullptr : &order, lastPresent, lastAway, now, tuning);
+                planned = true;
+            }
+            else if (kind < 13)
+            {
+                std::uint32_t const node = generate.Number(0, 1) ? held : generate.Number(1, NODES);
+                failedHere = held && node == held;
+                change = hold.Failed(node, now, tuning);
+            }
+            else if (kind < 19)
+                change = hold.Tick(now, tuning);
+            else
+            {
+                hold.Reset();
+                lastEnded = 0;
+                continue;
+            }
+
+            if (change.ended != StopEnd::None)
+            {
+                ++ends[static_cast<int>(change.ended)];
+                std::uint64_t const elapsed = clock - begun;
+                // 8: every stop ends within its bound, and no reason before its time
+                broken[0] += change.ended == StopEnd::Bound && elapsed < span;
+                broken[0] += change.ended == StopEnd::Waited &&
+                             (!waitBegun || clock - *waitBegun < tuning.WaitSeconds * 1000ull);
+                broken[1] += change.ended == StopEnd::Failed && !failedHere;
+                broken[1] += change.ended == StopEnd::Done && planned && lastHere && (lastPresent || lastAway);
+                broken[1] += change.endedNode != held;
+                lastEnded = change.endedNode;
+                waitBegun.reset();
+                wrapped += (begun >> 32) != (clock >> 32);
+            }
+            if (change.taken)
+            {
+                // 9: a stop that is over is not the next stop held
+                broken[2] += !hold.Held().node || hold.Held().node == lastEnded || hold.Held().node == change.endedNode;
+                begun = clock;
+                span = hold.Held().boundMs - hold.Held().begunMs;
+                waitBegun.reset();
+            }
+            broken[3] += !change.taken && hold.Held().node != (change.ended != StopEnd::None ? 0 : held);
+            if (hold.Held().Held())
+            {
+                // 8: held now means within its bound, and a wait within WaitSeconds
+                broken[4] += clock - begun >= span;
+                if (hold.WaitFromMs() && !waitBegun)
+                    waitBegun = clock;
+                if (!hold.WaitFromMs())
+                    waitBegun.reset();
+                // A wait begun at the clock's 0 is stamped 1: one millisecond late at most
+                broken[4] += waitBegun && clock - *waitBegun > tuning.WaitSeconds * 1000ull;
+            }
+            // StopOver's done and waited are MovesOn's moving on, until WS17c folds that one in
+            bool const work = generate.Number(0, 1) != 0;
+            bool const away = generate.Number(0, 1) != 0;
+            std::uint32_t const waited = generate.Number(0, 1200);
+            StopEnd const over =
+                StopOver({QuestOrderWord::Field, 1, 0, 0xffffffffu}, {work, away, false, waited}, 0, tuning);
+            broken[5] += (over == StopEnd::Done || over == StopEnd::Waited) != MovesOn(work, away, waited, tuning);
+        }
+    }
+
+    Check(!broken[0], "every stop ends within its bound, a wait within WaitSeconds, no reason early");
+    Check(!broken[1], "each end has its cause: a failed order there, nobody's work there, the held stop");
+    Check(!broken[2], "a stop that is over is not the next stop held");
+    Check(!broken[3], "a stop is held until it is over");
+    Check(!broken[4], "no held stop outlives its bound, no wait its WaitSeconds");
+    Check(!broken[5], "done and waited are MovesOn's moving on");
+    Check(ends[1] && ends[2] && ends[3] && ends[4] && refused && wrapped,
+          "the search ends stops by every reason, refuses late plans and crosses the clock's wrap");
+    std::printf(
+        "hold search: %d runs, ends done %zu failed %zu waited %zu bound %zu, late plans refused %zu, wraps %zu\n",
+        SEARCHES, ends[1], ends[2], ends[3], ends[4], refused, wrapped);
+}
 }  // namespace
 
 int main()
 {
     Table();
     Search();
+    HeldStop();
+    KeyStable();
+    KeySearch();
+    HoldSearch();
     std::printf("quest-group-rules: %d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

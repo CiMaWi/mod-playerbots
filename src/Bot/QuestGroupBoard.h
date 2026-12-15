@@ -76,9 +76,10 @@ public:
     };
 
     // The member's map thread, as its goals job goes out (WS.34): keeps copies of its inputs as its newest; at its own
-    // moment they mark the shared plan old when what the plan reads of them changed since they last did (its level,
-    // place by a 100 yd cell, quest log and counts, given-up and set-aside quests, node memory, field order,
-    // sickness); a job that fetches a new share (ShareWaiting's) marks nothing old. The roster is the group's online
+    // moment they mark the shared plan old when what the plan reads of them changed since they last did
+    // (QuestGroupKey::InputsKey: its level, map and zone, each quest's state and objectives open or done, given-up and
+    // set-aside quests, node memory, sickness; not its place, an open counter or its running order's node); a job that
+    // fetches a new share (ShareWaiting's) marks nothing old. The roster is the group's online
     // members (sorted guids); a change resets the entry, so a job out for the old one publishes nothing. Asks the
     // group's job when every member of the roster has written, the plan is older than the newest inputs and no job is
     // out. Answers the member's share of the published plan.

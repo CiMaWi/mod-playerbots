@@ -15,6 +15,7 @@
 #include <utility>
 
 #include "GoalModel.h"
+#include "QuestOrderTypes.h"
 
 // Groups-guilds WS2b (plan 3.9 points 3, 4 and 6; decisions WS.3, WS.28, WS.33, WS.34, WS.36): the one rule that
 // decides who joins, stays in and leaves a quest group, when the group moves on and whom a bot asks again. Pure: no
@@ -255,11 +256,183 @@ inline Verdict Review(Member const& member, Use use, std::uint32_t interludeSeco
 }
 
 // Whether the group moves to its next stop (plan 3.9 point 4): nobody present has work at this one, and no member in
-// an interlude is waited for any longer
+// an interlude is waited for any longer. WS17b: StopOver's done and waited say the same (the selftest checks it); WS17c
+// moves its one caller, the board's wait, into the Hold, and then it goes
 inline bool MovesOn(bool anyHasWork, bool anyInInterlude, std::uint32_t waitedSeconds, Tuning const& tuning)
 {
     return !anyHasWork && (!anyInInterlude || waitedSeconds >= tuning.WaitSeconds);
 }
+
+// Groups and guilds WS17b (plan 3.11 points 1 and 5; decisions WS.46, WS.48, WS.52): the group's one held stop. The
+// board's entry holds it from the plan that first leads there until StopOver says it is over, and GroupRoute::Build
+// takes it as the route's first stop while the members' needs and memories still list it. The stop is its node: a
+// plan whose first order is at that node, whatever its word, is at the stop. Times are getMSTime's; only differences
+// are compared, so the clock's wrap ends nothing early
+struct Stop
+{
+    QuestOrderWord word{QuestOrderWord::Field};
+    std::uint32_t node{0};  // 0: none held
+    std::uint32_t begunMs{0};
+    std::uint32_t boundMs{0};  // begunMs and BoundMs of the order that took it
+
+    bool Held() const { return node != 0; }
+};
+
+// Why a held stop is over; the code is the `QuestGroup stop_over` row's amount (None: not over)
+enum class StopEnd : std::uint8_t
+{
+    None = 0,
+    Done = 1,    // no present member has own work there, nor an away one
+    Failed = 2,  // a present member's order there ended without success: dry, time, danger, unreached
+    Waited = 3,  // the wait for the away members with work there lasted WaitSeconds
+    Bound = 4    // its bound passed
+};
+
+inline char const* Word(StopEnd end)
+{
+    switch (end)
+    {
+        case StopEnd::Done:
+            return "done";
+        case StopEnd::Failed:
+            return "failed";
+        case StopEnd::Waited:
+            return "waited";
+        case StopEnd::Bound:
+            return "bound";
+        default:
+            return "none";
+    }
+}
+
+// What the group knows of its held stop: from the newest plan (whether a present member, and an away one, has own
+// work there; a plan that does not lead there says neither), a present member's order there that ended without
+// success, and how long the wait for the away members has lasted
+struct StopFacts
+{
+    bool presentWork{false};
+    bool awayWork{false};
+    bool failed{false};
+    std::uint32_t waitedSeconds{0};
+};
+
+// The longest a stop is held: twice the planned walk and stay of the order that took it, at least WaitSeconds (so an
+// order planned at no minutes still ends) and at most a day
+inline std::uint32_t BoundMs(float walkMinutes, float stayMinutes, Tuning const& tuning)
+{
+    constexpr double MOST_MS = 86400000.0;
+    double const planned = (walkMinutes > 0.0f ? walkMinutes : 0.0f) + (stayMinutes > 0.0f ? stayMinutes : 0.0f);
+    double const ms = std::min(2.0 * planned * 60000.0, MOST_MS);
+    std::uint32_t const least = std::min<std::uint32_t>(tuning.WaitSeconds, 86400) * 1000u;
+    return std::max(static_cast<std::uint32_t>(ms), least);
+}
+
+// Whether the held stop is over, and why; the first reason in this order: failed, done, waited, bound
+inline StopEnd StopOver(Stop const& stop, StopFacts const& facts, std::uint32_t nowMs, Tuning const& tuning)
+{
+    if (!stop.Held())
+        return StopEnd::None;
+    if (facts.failed)
+        return StopEnd::Failed;
+    if (!facts.presentWork && !facts.awayWork)
+        return StopEnd::Done;
+    if (!facts.presentWork && facts.waitedSeconds >= tuning.WaitSeconds)
+        return StopEnd::Waited;
+    if (nowMs - stop.begunMs >= stop.boundMs - stop.begunMs)
+        return StopEnd::Bound;
+    return StopEnd::None;
+}
+
+// The hold of one group's stop, the board entry's (under its mutex; plain data, any thread). Each call answers what
+// changed: the stop that ended and why, and whether a new one is held; the board writes the rows and marks the plan
+// old on an end. A stop over stays shut for the group (Left, in every member's memory for its jobs) until the next one
+// is over, so the plan does not lead back to it. tests/quest-group-rules-selftest.cpp drives this machine
+class Hold
+{
+public:
+    struct Change
+    {
+        StopEnd ended{StopEnd::None};
+        std::uint32_t endedNode{0};
+        bool taken{false};  // a new stop is held: Held()
+    };
+
+    Stop const& Held() const { return _stop; }
+    std::uint32_t Left() const { return _left; }
+    std::uint32_t WaitFromMs() const { return _waitFromMs; }  // the wait for away members began; 0: none
+    StopFacts const& Facts() const { return _facts; }
+
+    // A published plan, its first order (null: none) and that order's stop's facts. At the held stop it renews them
+    // and starts or ends the wait; elsewhere nobody's needs list the held stop any more. A plan whose first stop is the
+    // one left (a job asked before that stop was over) takes nothing; any other first stop is taken when none is held
+    Change Plan(QuestOrder const* first, bool presentWork, bool awayWork, std::uint32_t nowMs, Tuning const& tuning)
+    {
+        Change change;
+        if (_stop.Held())
+        {
+            bool const here = first && first->node == _stop.node;
+            Renew(here && presentWork, here && awayWork, nowMs);
+            change = Check(nowMs, tuning);
+            if (_stop.Held())
+                return change;
+        }
+        if (first && first->node && first->node != _left)
+        {
+            _stop = {first->word, first->node, nowMs, nowMs + BoundMs(first->walkMinutes, first->minutes, tuning)};
+            _facts = {};
+            _waitFromMs = 0;
+            Renew(presentWork, awayWork, nowMs);
+            change.taken = true;
+        }
+        return change;
+    }
+
+    // Each planner tick of a member (O(1)): the wait and the bound
+    Change Tick(std::uint32_t nowMs, Tuning const& tuning) { return Check(nowMs, tuning); }
+
+    // A present member's order at `node` ended without success (an order elsewhere ends nothing; the bound still holds)
+    Change Failed(std::uint32_t node, std::uint32_t nowMs, Tuning const& tuning)
+    {
+        if (_stop.Held() && node == _stop.node)
+            _facts.failed = true;
+        return Check(nowMs, tuning);
+    }
+
+    // A new roster: nothing held, nothing left
+    void Reset() { *this = Hold{}; }
+
+private:
+    void Renew(bool presentWork, bool awayWork, std::uint32_t nowMs)
+    {
+        _facts.presentWork = presentWork;
+        _facts.awayWork = awayWork;
+        if (presentWork || !awayWork)
+            _waitFromMs = 0;
+        else if (!_waitFromMs)
+            _waitFromMs = nowMs ? nowMs : 1;
+    }
+
+    Change Check(std::uint32_t nowMs, Tuning const& tuning)
+    {
+        StopFacts facts = _facts;
+        facts.waitedSeconds = _waitFromMs ? (nowMs - _waitFromMs) / 1000u : 0;
+        Change change;
+        change.ended = StopOver(_stop, facts, nowMs, tuning);
+        if (change.ended == StopEnd::None)
+            return change;
+        change.endedNode = _stop.node;
+        _left = _stop.node;
+        _stop = {};
+        _facts = {};
+        _waitFromMs = 0;
+        return change;
+    }
+
+    Stop _stop;
+    StopFacts _facts;
+    std::uint32_t _waitFromMs{0};
+    std::uint32_t _left{0};
+};
 
 // A pair of bots is asked at most once per AskSeconds, whoever asks (plan 3.9 point 6). Its owner's thread only
 class PairMemory

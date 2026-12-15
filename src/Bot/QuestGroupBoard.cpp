@@ -48,6 +48,7 @@
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
 #include "QuestGroupConfig.h"
+#include "QuestGroupKey.h"
 #include "QuestGroupRules.h"
 #include "QuestPackets.h"
 #include "RandomPlayerbotMgr.h"
@@ -101,72 +102,6 @@ std::string NameOfGuid(uint64 guid)
 uint32 FirstNode(Planner::Goals::RoutePlan const* route)
 {
     return route && !route->orders.empty() ? route->orders.front().node : 0;
-}
-
-constexpr float KEY_CELL_YARDS = 100.0f;
-
-// What the shared plan reads of a member's inputs (GroupRoute::Build: its listing, ask and first walk), as one key: an
-// own moment whose key is the one last counted leaves the group's plan current (run 1 of WS13a-2: idle members' moments
-// asked a new plan each, a group of four went through four versions in 20 s without a credit or a step)
-uint64 InputsKey(Planner::Snapshot const& snapshot, Planner::Goals::Situation const& situation)
-{
-    uint64 key = 1469598103934665603ull;
-    auto const mix = [&key](uint64 value) { key = (key ^ value) * 1099511628211ull; };
-    mix(snapshot.level);
-    mix(snapshot.position.map);
-    mix(snapshot.zone);
-    mix(static_cast<uint64>(static_cast<int64>(std::floor(snapshot.position.x / KEY_CELL_YARDS))));
-    mix(static_cast<uint64>(static_cast<int64>(std::floor(snapshot.position.y / KEY_CELL_YARDS))));
-    for (Planner::QuestSlot const& slot : snapshot.quests)
-    {
-        mix(slot.quest);
-        mix(slot.state);
-        for (uint16 const counter : slot.counters)
-            mix(counter);
-        for (uint16 const item : slot.items)
-            mix(item);
-    }
-    mix(snapshot.quests.size());
-    for (uint32 const quest : situation.givenUpQuests)
-        mix(quest);
-    mix(situation.givenUpQuests.size());
-    for (uint32 const quest : situation.setAsideQuests)
-        mix(quest);
-    mix(situation.setAsideQuests.size());
-    for (uint32 const node : situation.remembered.dry)
-        mix(node);
-    for (uint32 const node : situation.remembered.shut)
-        mix(node);
-    mix(situation.remembered.dry.size());
-    mix(situation.remembered.shut.size());
-    mix(situation.remembered.emptied.size());
-    // Groups-guilds WS16d-3: a member's new danger entry marks the plan old, so the group's next plan weighs it (the
-    // stop the member alone does not hold becomes a party stop)
-    for (Planner::DangerNode const& entry : situation.remembered.danger)
-    {
-        mix(entry.node);
-        mix(entry.strength);
-        mix(entry.level);
-    }
-    mix(situation.remembered.danger.size());
-    mix(situation.fieldOrderNode);
-    mix(situation.sickSafePlace ? 1 : 0);
-    return key;
-}
-
-// The danger entries' part of a member's inputs alone (Write: a new entry marks the plan old on a fetch too)
-uint64 DangerKey(Planner::Goals::Situation const& situation)
-{
-    uint64 key = 1469598103934665603ull;
-    auto const mix = [&key](uint64 value) { key = (key ^ value) * 1099511628211ull; };
-    for (Planner::DangerNode const& entry : situation.remembered.danger)
-    {
-        mix(entry.node);
-        mix(entry.strength);
-        mix(entry.level);
-    }
-    mix(situation.remembered.danger.size());
-    return key;
 }
 
 // GroupRoute::Build over copies of the members' inputs as a group's job takes them (WS13a-2): no far lane (a group's
@@ -559,7 +494,10 @@ QuestGroupBoard::Share QuestGroupBoard::Write(uint32 group, uint64 member, std::
         return share;
     Inputs inputs{std::make_shared<Planner::Snapshot const>(snapshot),
                   std::make_shared<Planner::Goals::Situation const>(situation)};
-    uint64 const key = InputsKey(snapshot, situation);
+    // Groups and guilds WS17b: what the shared plan reads of the member, without its place, an open counter or its
+    // running order's node (QuestGroupKey); the objectives' counts come from the published quest index
+    std::shared_ptr<Planner::QuestIndex const> const quests = Planner::QuestsReady() ? Planner::Quests() : nullptr;
+    uint64 const key = Planner::QuestGroupKey::InputsKey(snapshot, situation, quests.get());
 
     std::vector<Inputs> asked;  // the job's inputs in roster order, when one goes out
     std::vector<uint64> jobRoster;
@@ -638,7 +576,7 @@ QuestGroupBoard::Share QuestGroupBoard::Write(uint32 group, uint64 member, std::
         // just after the write that asked the plan comes with the fetch of that plan, and the stop it makes a party
         // stop stayed unmarked until the member's next own moment, the order's end (WSL3c review, WS16d-3 run 6). An
         // entry changes only at a judgement, a clear or a lapse, so this asks no plan without end
-        uint64 const dangerKey = DangerKey(situation);
+        uint64 const dangerKey = Planner::QuestGroupKey::DangerKey(situation);
         bool const dangerNew = own.inputs.snapshot && own.dangerKey != dangerKey;
         if (!own.inputs.snapshot || (!keep && (dangerNew || (!fetch && own.key != key))))
         {
