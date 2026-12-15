@@ -14,6 +14,7 @@
 
 #include "AuctionLineTypes.h"
 #include "BankMailTypes.h"
+#include "CraftRules.h"
 #include "Define.h"
 #include "ObjectGuid.h"
 #include "VisitState.h"
@@ -216,6 +217,9 @@ struct BotBankMail
     CraftVisitData craftData;
     AuctionVisitData auctionData;
     StrengthTrip strengthTrip;
+    // Planner PN9: the crafts whose last visit made nothing for the station's or the core's own answer, each with the
+    // state it ended at; the craft queue skips them until that state changes (CraftVisit.cpp, QueuedCraft)
+    std::vector<CraftRules::FailedCraft> failedCrafts;
 };
 
 // A visit of any kind runs: the one test the AI update makes while none does

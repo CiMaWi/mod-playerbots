@@ -149,17 +149,23 @@ struct OfferAsk
     std::span<std::uint32_t const> dryNodes;    // sorted: nodes that list only hand-ins and takes (VisitAlone)
     std::span<EmptiedNode const> emptiedNodes;  // sorted by node: each offers what has respawned when the bot arrives
     std::span<NodeCrowd const> crowdNodes;      // sorted by node: each shares its field with these bots (CrowdShare)
-    Meter* meter{nullptr};                      // null: nothing is counted and no clock is read
-    QuestFields::RoughFigures rough{};          // questing-3 QT33: the bench's test inputs (Pricing::rough)
+    // Groups-guilds WS16b (WS.40): sorted by node: a node's fight work is listed only when `side` holds against its
+    // entry (Unheld); `side` the bot alone or the group's party
+    std::span<DangerNode const> dangerNodes;
+    EliteQuest::Party side{};
+    Meter* meter{nullptr};              // null: nothing is counted and no clock is read
+    QuestFields::RoughFigures rough{};  // questing-3 QT33: the bench's test inputs (Pricing::rough)
     // Questing-3 QT2 (QT.32): a need is listed at its nodes on every map, not only on the route's (the far lane)
     bool everyMap{false};
 };
 
 // Questing-4 QU23a (QU.37, PLAN 3.7 rule 5): the bot's share of a field's supply by the other bots ordered to its
-// node per spawn of the kinds the stop needs there, from QU40's credits per bot minute: 1 up to a quarter bot per
-// spawn, 0.6 at a half, 0.5 at one, 0.45 from two, linear between. No bots or no spawns: the whole supply
-constexpr std::array<std::pair<float, float>, 4> CROWD_SHARE = {
-    {{0.25f, 1.0f}, {0.5f, 0.6f}, {1.0f, 0.5f}, {2.0f, 0.45f}}};
+// node per spawn of the kinds the stop needs there: 1 up to a quarter bot per spawn, 0.6 at a half and 0.5 at one
+// (QU40's credits per bot minute), 0.17 at one and a half and 0.12 from two, linear between. The last two are the
+// night of 2026-12-12 at levels 6-10: credits per order hour at 1-2 and at 2 or more other bots per spawn over those
+// under 0.5. No bots or no spawns: the whole supply
+constexpr std::array<std::pair<float, float>, 5> CROWD_SHARE = {
+    {{0.25f, 1.0f}, {0.5f, 0.6f}, {1.0f, 0.5f}, {1.5f, 0.17f}, {2.0f, 0.12f}}};
 
 inline float CrowdShare(std::uint32_t bots, std::uint32_t spawns)
 {
@@ -180,6 +186,24 @@ inline float CrowdShare(std::uint32_t bots, std::uint32_t spawns)
 
 // A need a node the bot's memory holds dry still lists (questing-3 QT25, QT.11): a hand-in or a take, not field work
 inline bool VisitAlone(NeedKind kind) { return kind == NeedKind::HandIn || kind == NeedKind::Take; }
+
+// Groups-guilds WS16b (WS.40): a need that is a fight with the node's creatures: a kill or an item from their corpses
+inline bool FightWork(NeedKind kind) { return kind == NeedKind::Kill || kind == NeedKind::Loot; }
+
+// The danger entry of `node` in `danger` (sorted by node); null: none
+inline DangerNode const* DangerOf(std::span<DangerNode const> danger, std::uint32_t node)
+{
+    auto const it = std::lower_bound(danger.begin(), danger.end(), node,
+                                     [](DangerNode const& entry, std::uint32_t id) { return entry.node < id; });
+    return it != danger.end() && it->node == node ? &*it : nullptr;
+}
+
+// WS16b (WS.40): whether `side` lacks the strength for the danger entry of `node`; no entry: it does not
+inline bool Unheld(std::span<DangerNode const> danger, EliteQuest::Party const& side, std::uint32_t node)
+{
+    DangerNode const* const entry = DangerOf(danger, node);
+    return entry && !EliteQuest::HoldsStrength(side, entry->strength, entry->level);
+}
 
 struct NeedCredits
 {
@@ -297,6 +321,44 @@ inline std::optional<NodePoint> NearestNeedNode(NodeTargets const& targets, Trav
         }
     }
     return best;
+}
+
+// Planner PN34 (PN.50): the nodes of the needs a look from (x, y) covers: on the map, within the reach and passed by
+// `visible(x, y, z)`, each once, nearest first (the lower id at a tie). `visible` is asked only within the reach
+template <typename Visible>
+inline std::vector<std::uint32_t> NeedNodesInSight(NodeTargets const& targets, TravelGraph const& graph,
+                                                   std::span<Need const> needs, std::uint32_t mapId, float x, float y,
+                                                   float reachYards, Visible const& visible)
+{
+    std::vector<std::uint32_t> ids;
+    for (Need const& need : needs)
+    {
+        if (!need.left)
+            continue;
+        std::vector<std::uint32_t> const nodes = NodesOfNeed(targets, need).nodes;
+        ids.insert(ids.end(), nodes.begin(), nodes.end());
+    }
+    std::sort(ids.begin(), ids.end());
+    ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
+
+    std::vector<std::pair<float, std::uint32_t>> seen;  // squared yards, node id
+    for (std::uint32_t const id : ids)
+    {
+        std::uint32_t const index = graph.IndexOfId(id);
+        if (index == TravelGraph::NO_NODE)
+            continue;
+        TravelGraphNode const& at = graph.GetNode(index);
+        float const dx = at.x - x;
+        float const dy = at.y - y;
+        float const squared = dx * dx + dy * dy;
+        if (at.mapId == mapId && squared <= reachYards * reachYards && visible(at.x, at.y, at.z))
+            seen.emplace_back(squared, id);
+    }
+    std::sort(seen.begin(), seen.end());
+    std::vector<std::uint32_t> nearest;
+    for (auto const& [squared, id] : seen)
+        nearest.push_back(id);
+    return nearest;
 }
 
 // Whether the need is worked at its own seconds, not through its sources' kills and uses: a visit (a hand-in, a take,
@@ -622,7 +684,7 @@ public:
 
     // Lists the needs not listed yet: each open need that is not wide adds itself to its nodes on the route's map (on
     // every map for the far lane: OfferAsk::everyMap), but field work not to a node the bot's memory holds dry
-    // (VisitAlone)
+    // (VisitAlone), and a fight not to a node whose danger entry the side does not hold (WS16b, Unheld)
     void List(std::span<Need const> needs)
     {
         for (std::uint32_t i = static_cast<std::uint32_t>(_needs.size()); i < needs.size(); ++i)
@@ -641,7 +703,9 @@ public:
                     std::uint32_t const index = _graph->IndexOfId(id);
                     if (index == TravelGraph::NO_NODE ||
                         (!_ask.everyMap && _graph->GetNode(index).mapId != _ask.mapId) ||
-                        (!VisitAlone(need.kind) && std::binary_search(_ask.dryNodes.begin(), _ask.dryNodes.end(), id)))
+                        (!VisitAlone(need.kind) &&
+                         std::binary_search(_ask.dryNodes.begin(), _ask.dryNodes.end(), id)) ||
+                        (FightWork(need.kind) && Unheld(_ask.dangerNodes, _ask.side, id)))
                         continue;
                     std::uint32_t const slot = SlotOf(id, index);
                     _nodes[slot].needs.push_back({i, WorkedAlone(need, found.atPlaces)});

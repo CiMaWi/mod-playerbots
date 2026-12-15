@@ -72,6 +72,34 @@ inline SpaceClass ClassifyForSpace(ItemFacts const& facts)
     return facts.Used ? SpaceClass::Use : SpaceClass::Sell;
 }
 
+// The kept stock (planner PN49, PN.53): what a full bag gives up last. The hearthstone stays whole; usable ammunition
+// up to what upkeep's stock rule keeps of it (UpkeepNeeds::KeepOf), food and water up to what item use's demand keeps
+// (its wanted stock, at least the grouped amount: DemandKeep's keepUnits). Every destroy for space passes kept units
+// over; the units beyond them, and ammunition the bot does not shoot, are ordinary items
+struct KeptStockFacts
+{
+    bool Hearthstone = false;
+    bool UsableAmmo = false;  // ammunition the stock rule decides (it keeps none the ranged weapon does not shoot)
+    bool Provision = false;   // food or water demand keeps
+};
+
+inline uint32_t KeptUnits(KeptStockFacts const& facts, uint32_t stockKeep, uint32_t held)
+{
+    if (facts.Hearthstone)
+        return held;
+
+    return facts.UsableAmmo || facts.Provision ? std::min(stockKeep, held) : 0;
+}
+
+// One item's stacks in the bags' order: a stack the kept units not yet met reach into stays whole (true), the later
+// stacks may go; keptLeft falls by the stack
+inline bool TakeKeptStack(uint32_t& keptLeft, uint32_t stack)
+{
+    bool const kept = keptLeft > 0;
+    keptLeft -= std::min(keptLeft, stack);
+    return kept;
+}
+
 // sellMultiplier: what a vendor pays this bot per copper of the item's sell price; laterWorthEach: one Kept item's
 // later worth; useWorthEach: one Use item's worth to this bot (item use WI9a, demand's worth per unit), 0: the buy
 // price or the sell price times BUY_PER_SELL_PRICE; outletWorthEach: what one Sell item's outlet other than the vendor

@@ -154,8 +154,9 @@ GuidVector PossibleNewRpgTargetsValue::Calculate()
 
 void PossibleNewRpgTargetsValue::FindUnits(std::list<Unit*>& targets)
 {
+    // Planner PN46: creatures only, the same answer (AcceptUnit takes NPC flags alone) without a crowd's players
     Acore::AnyUnitInObjectRangeCheck u_check(bot, range);
-    Acore::UnitListSearcher<Acore::AnyUnitInObjectRangeCheck> searcher(bot, targets, u_check);
+    Acore::CreatureListSearcher<Acore::AnyUnitInObjectRangeCheck> searcher(bot, targets, u_check);
     Cell::VisitObjects(bot, searcher, range);
 }
 

@@ -89,6 +89,7 @@ private:
     Player* _bot;
     bool _built{false};
     std::int32_t _grayLevel{0};
+    std::uint32_t _yellowTakes{0};
     std::vector<std::uint32_t> _givenUp;
     std::shared_ptr<Planner::QuestIndex const> _index;  // null while it builds
 };

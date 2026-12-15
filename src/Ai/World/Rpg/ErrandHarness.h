@@ -166,45 +166,6 @@ inline void BagOnTheWay(std::vector<Check>& checks)
     Add(checks, "on the way: a bag at a vendor on the route joins it at no detour", joined, Describe(plan));
 }
 
-// NQ19: a hand-in is done only where the trip stops anyway (within STOP_JOIN_YARDS of its ender). It opens no stop and
-// writes no refusal row: the route owns the rest
-inline void HandInOnTheWay(std::vector<Check>& checks)
-{
-    ErrandSnapshot bot = Bot(0, 12);
-    bot.Stops = {{PLAIN_VENDOR, At(300.0f, 0.0f), SERVICE_VENDOR}};
-    auto const handIn = [](ErrandSnapshot snapshot, float yards)
-    {
-        snapshot.Completed = {{HUB_QUEST, ENDER, false, At(300.0f, yards)}};
-        return Plan(snapshot, Request(snapshot));
-    };
-    TripPlan const near = handIn(bot, 30.0f);
-    Add(checks, "hand-in: an ender 30 yd from the vendor stop joins it",
-        near.Stops.size() == 1 && HasErrand(near.Stops[0], ErrandKind::TurnIn) && near.Refused.empty(), Describe(near));
-    TripPlan const far = handIn(bot, 100.0f);
-    Add(checks, "hand-in: an ender 100 yd from the vendor stop opens none and is not refused",
-        far.Stops.size() == 1 && far.Stops[0].Id == PLAIN_VENDOR && !HasErrand(far.Stops[0], ErrandKind::TurnIn) &&
-            far.Refused.empty(),
-        Describe(far));
-    ErrandSnapshot idle = bot;
-    idle.FreeSlots = 10;
-    idle.SellableSlots = 0;
-    TripPlan const none = handIn(idle, 100.0f);
-    Add(checks, "hand-in: with no other stop there is no trip", none.Stops.empty() && none.Refused.empty(),
-        Describe(none));
-
-    // A craft without a station is done wherever the trip stops: the ender's place is no stop for it either
-    ErrandOffer craft;
-    craft.Kind = ErrandKind::Craft;
-    craft.WorthCopper = 50000.0f;
-    ErrandSnapshot quest = idle;
-    quest.Completed = {{HUB_QUEST, ENDER, false, At(300.0f, 0.0f)}};
-    std::vector<ErrandOffer> offers = CollectOffers(quest, TravelProviders());
-    offers.push_back(craft);
-    TripPlan const crafted = PlanTrip(Request(quest), {}, offers);
-    Add(checks, "hand-in: a craft without a station opens no stop at an ender", crafted.Stops.empty(),
-        Describe(crafted));
-}
-
 // A flight node far off the route: refused when worth less than its detour (the route stays as it was), taken before
 // the destination when worth more
 inline void DetourWorth(std::vector<Check>& checks)
@@ -1347,6 +1308,96 @@ inline void AuctionScenarios(std::vector<Check>& checks)
         "");
 }
 
+// PN5: a trip takes a ready hand-in on its way: at a stop it makes anyway (within STOP_JOIN_YARDS of its ender) or as
+// its own stop within HAND_IN_DETOUR_MINUTES off its legs (420 yd at 7 yd/s). One farther stays the route's, without a
+// refusal, named as passed within twice the bound. It never makes a trip of its own
+inline void HandInOnTheWay(std::vector<Check>& checks)
+{
+    ErrandSnapshot bot = Bot(0, 12);
+    bot.Stops = {{PLAIN_VENDOR, At(300.0f, 0.0f), SERVICE_VENDOR}};
+    auto const handIn = [](ErrandSnapshot snapshot, float x, float y)
+    {
+        snapshot.Completed = {{HUB_QUEST, ENDER, false, At(x, y)}};
+        return Plan(snapshot, Request(snapshot));
+    };
+    TripPlan const near = handIn(bot, 300.0f, 30.0f);
+    Add(checks, "hand-in: an ender 30 yd from the vendor stop joins it",
+        near.Stops.size() == 1 && HasErrand(near.Stops[0], ErrandKind::TurnIn) && near.Refused.empty() &&
+            near.Passed.empty(),
+        Describe(near));
+    TripPlan const onWay = handIn(bot, 150.0f, 50.0f);
+    Add(checks, "hand-in: an ender on the way is its own stop before the vendor",
+        onWay.Stops.size() == 2 && HasErrand(onWay.Stops[0], ErrandKind::TurnIn) && onWay.Stops[1].Id == PLAIN_VENDOR &&
+            !onWay.Stops[0].OpensTrip && onWay.Refused.empty() && onWay.Passed.empty(),
+        Describe(onWay));
+    TripPlan const passed = handIn(bot, 300.0f, 600.0f);
+    Add(checks, "hand-in: an ender 600 yd off the way is no stop and is named as passed",
+        passed.Stops.size() == 1 && !HasErrand(passed.Stops[0], ErrandKind::TurnIn) && passed.Refused.empty() &&
+            passed.Passed.size() == 1 && passed.Passed[0].Offer.Id == HUB_QUEST &&
+            passed.Passed[0].DetourMinutes > HAND_IN_DETOUR_MINUTES,
+        Describe(passed));
+    TripPlan const far = handIn(bot, 150.0f, 1000.0f);
+    Add(checks, "hand-in: an ender 1000 yd off the way is neither a stop nor passed",
+        far.Stops.size() == 1 && !HasErrand(far.Stops[0], ErrandKind::TurnIn) && far.Refused.empty() &&
+            far.Passed.empty(),
+        Describe(far));
+    ErrandSnapshot idle = bot;
+    idle.FreeSlots = 10;
+    idle.SellableSlots = 0;
+    TripPlan const none = handIn(idle, 150.0f, 0.0f);
+    Add(checks, "hand-in: with no other stop there is no trip",
+        none.Stops.empty() && none.Refused.empty() && none.Passed.empty(), Describe(none));
+
+    // With an order the detour is measured on the trip as walked: the ordered vendor first, its stop the start's to add
+    auto const orderedHandIn = [](ErrandSnapshot snapshot, float x, float y)
+    {
+        snapshot.Completed = {{HUB_QUEST, ENDER, false, At(x, y)}};
+        TripRequest request = Request(snapshot);
+        request.OrderedEntry = PLAIN_VENDOR;
+        request.OrderedPlace = At(300.0f, 0.0f);
+        return Plan(snapshot, request);
+    };
+    TripPlan const ordered = orderedHandIn(bot, 150.0f, 50.0f);
+    Add(checks, "hand-in: with an ordered vendor an ender on the way stays ahead of it",
+        ordered.Stops.size() == 2 && HasErrand(ordered.Stops[0], ErrandKind::TurnIn) &&
+            ordered.Stops[1].Id == PLAIN_VENDOR && ordered.BeforeOrdered == 1,
+        Describe(ordered));
+    TripPlan const onlyOrdered = orderedHandIn(idle, 150.0f, 50.0f);
+    Add(checks, "hand-in: a trip whose only stop is the ordered one takes the ender on the way",
+        onlyOrdered.Stops.size() == 1 && HasErrand(onlyOrdered.Stops[0], ErrandKind::TurnIn) &&
+            onlyOrdered.BeforeOrdered == 1 && onlyOrdered.Passed.empty(),
+        Describe(onlyOrdered));
+    TripPlan const orderedPast = orderedHandIn(idle, 300.0f, 600.0f);
+    Add(checks, "hand-in: a trip whose only stop is the ordered one names the passed ender",
+        orderedPast.Stops.empty() && orderedPast.Passed.size() == 1 && orderedPast.BeforeOrdered == 0,
+        Describe(orderedPast));
+
+    // The withdrawal and the listing keep their order around a hand-in's stop between them
+    ErrandSnapshot banked = GovernedBot(10, 0);
+    banked.BankStockWorth = 5000;
+    WithServices(
+        banked, {},
+        {{BANKER_ID, At(100.0f, 0.0f), SERVICE_BANKER}, {AUCTIONEER_ID, At(400.0f, 0.0f), SERVICE_AUCTIONEER}});
+    banked.Completed = {{HUB_QUEST, ENDER, false, At(250.0f, 20.0f)}};
+    TripPlan const pair = Plan(banked, Request(banked), TripProviders());
+    Add(checks, "hand-in: between a bank stop and its auction stop the auction stays ahead of the bank",
+        pair.Stops.size() == 3 && HasErrand(pair.Stops[0], ErrandKind::BankWithdraw) &&
+            HasErrand(pair.Stops[1], ErrandKind::TurnIn) && HasErrand(pair.Stops[2], ErrandKind::Auction),
+        Describe(pair));
+
+    // A craft without a station is done wherever the trip stops: the ender's place is no stop for it either
+    ErrandOffer craft;
+    craft.Kind = ErrandKind::Craft;
+    craft.WorthCopper = 50000.0f;
+    ErrandSnapshot quest = idle;
+    quest.Completed = {{HUB_QUEST, ENDER, false, At(300.0f, 0.0f)}};
+    std::vector<ErrandOffer> offers = CollectOffers(quest, TravelProviders());
+    offers.push_back(craft);
+    TripPlan const crafted = PlanTrip(Request(quest), {}, offers);
+    Add(checks, "hand-in: a craft without a station opens no stop at an ender", crafted.Stops.empty(),
+        Describe(crafted));
+}
+
 // ---- The invariant search (WB8) ----
 
 // A small deterministic generator (xorshift64*): the seed is printed, the failing case is replayable
@@ -1468,7 +1519,8 @@ inline std::string Replay(uint64_t seed, uint32_t iteration, TripPlan const& pla
 //  3. at a shared stop: banker withdrawal before the sale, the sale before the mailbox
 //  4. every provider's worth is finite and not negative
 //  5. a craft is done only at a stop with its station, a craft without one only at a stop the trip makes anyway
-//  6. a hand-in changes no stop and is never refused (NQ19)
+//  6. hand-ins add only stops of hand-ins within HAND_IN_DETOUR_MINUTES: every other stop and refusal is as without
+//     them, and none is refused (PN5)
 inline void InvariantSearch(std::vector<Check>& checks, uint64_t seed, uint32_t iterations)
 {
     Rng rng(seed);
@@ -1479,6 +1531,7 @@ inline void InvariantSearch(std::vector<Check>& checks, uint64_t seed, uint32_t 
     std::string craft;
     std::string handIn;
     uint32_t handIns = 0;
+    uint32_t handInStops = 0;
     uint32_t crafts = 0;
     uint32_t mailJoined = 0;
     uint32_t detoured = 0;
@@ -1511,11 +1564,27 @@ inline void InvariantSearch(std::vector<Check>& checks, uint64_t seed, uint32_t 
         ErrandSnapshot noQuest = all;
         noQuest.Completed.clear();
         TripPlan const bare = Plan(noQuest, request, TripProviders());
-        bool same = bare.Stops.size() == plan.Stops.size();
-        for (std::size_t s = 0; same && s < plan.Stops.size(); ++s)
-            same = bare.Stops[s].Id == plan.Stops[s].Id && Yards(bare.Stops[s].Place, plan.Stops[s].Place) == 0.0f;
-        for (Refusal const& refusal : plan.Refused)
-            same = same && refusal.Offer.Kind != ErrandKind::TurnIn;
+        bool same = bare.Refused.size() == plan.Refused.size();
+        std::size_t kept = 0;
+        for (TripStop const& stop : plan.Stops)
+        {
+            bool const handInsOnly =
+                !stop.OnRoute && std::all_of(stop.Errands.begin(), stop.Errands.end(), [](ErrandOffer const& errand)
+                                             { return errand.Kind == ErrandKind::TurnIn; });
+            if (handInsOnly)
+            {
+                ++handInStops;
+                same = same && stop.DetourMinutes <= HAND_IN_DETOUR_MINUTES;
+                continue;
+            }
+            same = same && kept < bare.Stops.size() && bare.Stops[kept].Id == stop.Id &&
+                   Yards(bare.Stops[kept].Place, stop.Place) == 0.0f;
+            ++kept;
+        }
+        same = same && kept == bare.Stops.size();
+        for (std::size_t r = 0; same && r < plan.Refused.size(); ++r)
+            same = plan.Refused[r].Offer.Kind != ErrandKind::TurnIn &&
+                   plan.Refused[r].Offer.Kind == bare.Refused[r].Offer.Kind;
         handIns += PlanHasKind(plan, ErrandKind::TurnIn) ? 1 : 0;
         if (!same && handIn.empty())
             handIn = Replay(seed, i, plan);
@@ -1554,8 +1623,10 @@ inline void InvariantSearch(std::vector<Check>& checks, uint64_t seed, uint32_t 
     Add(checks, "search: every provider's worth is finite and not negative", worth.empty(), stats + "; " + worth);
     Add(checks, "search: a craft only at its station, one without a station only at a stop made anyway",
         craft.empty() && crafts > 0, stats + ", " + std::to_string(crafts) + " crafts on stops; " + craft);
-    Add(checks, "search: a hand-in changes no stop and is never refused", handIn.empty() && handIns > 0,
-        stats + ", " + std::to_string(handIns) + " plans with a hand-in; " + handIn);
+    Add(checks, "search: hand-ins add only their own stops within the bound and are never refused",
+        handIn.empty() && handIns > 0 && handInStops > 0,
+        stats + ", " + std::to_string(handIns) + " plans with a hand-in, " + std::to_string(handInStops) +
+            " stops of hand-ins; " + handIn);
 }
 
 // The repair need's level is WU5's and NQ29's (UpkeepNeeds::RepairLevel): pressing below 30 % while the gold pays an
@@ -1779,6 +1850,12 @@ inline void OrderedTrainerTrip(std::vector<Check>& checks)
     bool const none = !put(refused, FAR, static_cast<Stop const*>(nullptr)) && refused.size() == 1;
     Add(checks, "train: an ordered trainer with no placeable spawn adds no stop", none,
         "stops " + std::to_string(refused.size()));
+    // PN5: a hand-in's stop on the way stays ahead of the ordered trainer
+    std::vector<Stop> handIn = {{0, 100.0f}, {BESIDE, 1500.0f}};
+    bool const behind = PutOrderedTrainerFirst(handIn, FAR, &far, bare, 1) && handIn.size() == 2 &&
+                        !handIn[0].trainerEntry && handIn[1].trainerEntry == FAR;
+    Add(checks, "train: the ordered trainer comes behind the hand-in on the way", behind,
+        "stops " + std::to_string(handIn.size()));
 }
 
 // Training not due with the trainer off the route: the detour is refused, the route stays

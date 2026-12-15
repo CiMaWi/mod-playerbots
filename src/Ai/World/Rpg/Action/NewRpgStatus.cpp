@@ -46,6 +46,7 @@
 #include "RpgNavMeshSnap.h"
 #include "Steering.h"
 #include "TestConstraints.h"
+#include "TestProbe.h"
 #include "Timer.h"
 #include "TravelMgr.h"
 #include "Upkeep.h"
@@ -102,6 +103,17 @@ void KeepPresentOffered(Player* bot, FailedAttempts::Record const& record, GuidV
     };
     FailedAttempts::KeepPresentOffered(record, guids, SightOf(*bot), getMSTime(), placeOf);
 }
+
+// Planner PN54 (diagnosis, a released bot that picks no status): a test bot's idle pass, where it ended (exit), what
+// the plan answered (held, started, wait, fallback, or scope: the bot is outside the planner's scope), the answer's
+// reason, and whether a job is out or due (TestProbe::Idle writes it on a change or every 30 s)
+void ProbeIdle(PlayerbotAI* botAI, char const* exit, char const* answer, char const* reason)
+{
+    Planner::BotState const& state = botAI->planner;
+    TestProbe::Idle(botAI,
+                    Acore::StringFormat("{} plan {} reason {} job {} due {}", exit, answer, reason ? reason : "-",
+                                        state.pending ? 1 : 0, state.snapshotDue ? 1 : 0));
+}
 }  // namespace
 
 bool NewRpgStatusUpdateAction::Execute(Event /*event*/)
@@ -115,9 +127,15 @@ bool NewRpgStatusUpdateAction::Execute(Event /*event*/)
         return !QuestFail::IsGivenUp(*givenUp, questId) && HasQuestPlace(questId);
     };
     Planner::PlannerHook(botAI, bot, workable);
+    // Planner PN54: an idle test bot's pass is traced to its exit (ProbeIdle); one compare for any other bot
+    bool const probeIdle = TestProbe::On(botAI->testConstraints) && info.GetStatus() == RPG_IDLE;
     // GM orders were taken before the engine ran (TravelOrders::TakeAndApply in PlayerbotAI::UpdateAI)
     if (NewRpgTravelAction::ConsumeScheduledWork(botAI))
+    {
+        if (probeIdle)
+            ProbeIdle(botAI, "scheduled", "-", nullptr);
         return true;
+    }
     NewRpgStatus status = info.GetStatus();
     // Resurrection sickness (upkeep §3.5): a sick bot rests until the sickness ends. Any other status ends, an errand
     // and a trip as given up (errand_sick, abort:sick); a flight in the air lands first. The status pick, the errand
@@ -136,7 +154,11 @@ bool NewRpgStatusUpdateAction::Execute(Event /*event*/)
     }
     // A bot aboard a vessel with no trip gets off at its next stop (PA39b): the status waits while it does
     if (NewRpgInternal::VesselLeaveStep(botAI, bot))
+    {
+        if (probeIdle)
+            ProbeIdle(botAI, "vessel", "-", nullptr);
         return true;
+    }
     // Awareness AS18c (AS.33, INTERFACE.md §19.7): the walk found no way round a creature (Steering::TakeBlocked) and
     // no walk of its own takes it: a trip takes it in its leg, a quest status and the gather walk in their actions.
     // Every other status's walk (an errand's or a visit's walk, a grind's approach, a camp, a wander) ends the status
@@ -155,25 +177,49 @@ bool NewRpgStatusUpdateAction::Execute(Event /*event*/)
             // A test's hold (TestConstraints): a held choice is not made; an order was taken all the same
             TestConstraints::IdleGate const gate = TestConstraints::GateOf(botAI->testConstraints);
             if (!gate.planner && !gate.status)
+            {
+                if (probeIdle)
+                    ProbeIdle(botAI, "held", "held", nullptr);
                 return false;
+            }
             // A bot in the air or off its floor gets to ground before it picks (pathing PA31)
             if (GetToGround(Ground::Origin::Pick))
+            {
+                if (probeIdle)
+                    ProbeIdle(botAI, "ground", "-", nullptr);
                 return true;
+            }
             // A planner bot's goal (WT16) or its counted fallback; the weighted pick for a bot whose planner a test
             // holds or that keeps no possessions. A sick bot's plan ranks Rest first (upkeep §3.5, WU16); the weighted
             // pick lets it only rest
             Planner::IdleStep step;
             if (gate.planner)
                 step = Planner::OnIdle(botAI, bot, workable);
+            char const* const answer = !gate.planner   ? "held"
+                                       : step.started  ? "started"
+                                       : step.wait     ? "wait"
+                                       : step.fallback ? "fallback"
+                                                       : "scope";
             if (step.started)
+            {
+                if (probeIdle)
+                    ProbeIdle(botAI, "started", answer, step.reason);
                 return true;
+            }
             if (step.wait || !gate.status)
+            {
+                if (probeIdle)
+                    ProbeIdle(botAI, step.wait ? "wait" : "status_held", answer, step.reason);
                 return false;
+            }
             // A bot with a live group purpose (groups and guilds WS12d) only rests while it waits for its party; a
             // questing group's member plays as a bot alone (WS13a)
             std::optional<GroupPurposeMgr::ViewEntry> const purpose = GroupPurposeMgr::Instance().PurposeOf(bot);
             step.purpose = purpose && !GroupPurposeRules::MembersPlayFree(purpose->kind);
-            return RandomChangeStatus(Planner::IdleStatuses(step), step.reason, step.note);
+            bool const picked = RandomChangeStatus(Planner::IdleStatuses(step), step.reason, step.note);
+            if (probeIdle)
+                ProbeIdle(botAI, picked ? "picked" : "pick_none", answer, step.reason);
+            return picked;
         }
 
         case RPG_GO_GRIND:

@@ -106,6 +106,15 @@ std::string_view CauseOf(WorldObject const* object)
     return CAUSES[it->second.cause];
 }
 
+std::string_view CauseOfSpawn(uint8 kind, uint32 spawnId)
+{
+    Table const* const table = published.load(std::memory_order_acquire);
+    if (!table)
+        return {};
+    auto const it = table->find(KeyOf(kind, spawnId));
+    return it == table->end() ? std::string_view{} : CAUSES[it->second.cause];
+}
+
 float YardsFromSpawn(WorldObject const* object)
 {
     Creature const* const creature = object ? object->ToCreature() : nullptr;
