@@ -7,7 +7,11 @@
 #ifndef PLAYERBOTS_FOODACTIONS_H
 #define PLAYERBOTS_FOODACTIONS_H
 
+#include "Define.h"
+#include "SpellAuraDefines.h"
 #include "UseItemAction.h"
+
+class AuraApplication;
 
 class PlayerbotAI;
 
@@ -64,6 +68,12 @@ public:
     // is short and none runs, else food when health is short and none runs; true while a meal started or runs. AT2a:
     // `caller` is who eats (Rest or Recover), the word of the uses' rows
     static bool Meal(PlayerbotAI* botAI, Player* bot, Event event, ItemUse::Caller caller);
+
+    // AT8 (awareness-3): a food or drink aura runs and its pool is still short, so the bot is to stay seated
+    static bool MealRuns(Player* bot);
+
+    // AT8 (awareness-3): one `upkeep meal_cut` row when a meal's aura goes before its end with a pool still to fill
+    static void NoteCut(PlayerbotAI* botAI, Player* bot, AuraApplication const* aurApp, AuraRemoveMode mode);
 };
 
 #endif

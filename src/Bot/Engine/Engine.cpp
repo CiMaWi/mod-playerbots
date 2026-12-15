@@ -373,6 +373,7 @@ bool Engine::DoNextAction(Unit* /*unit*/, uint32 /*depth*/, bool minimal)
                 // An action that casts nothing leaves no stale prepare result for the no-power test below
                 if (castRead)
                     botAI->ClearPrepareResult();
+                lastTried = action->getName();
                 actionExecuted = ListenAndExecute(action, event);
                 if (pmo)
                     pmo->finish();

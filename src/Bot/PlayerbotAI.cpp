@@ -51,6 +51,7 @@
 #include "EventLog.h"
 #include "EventProcessor.h"
 #include "ExternalEventHelper.h"
+#include "FoodActions.h"
 #include "FightEnthusiasm.h"
 #include "FleeRules.h"
 #include "FocusState.h"
@@ -2283,7 +2284,9 @@ void PlayerbotAI::DoNextAction(bool min)
     }
     else if (bot->m_movementInfo.HasMovementFlag(MOVEMENTFLAG_WALKING))
         bot->m_movementInfo.RemoveMovementFlag(MOVEMENTFLAG_WALKING);
-    else if ((nextAICheckDelay < 1000) && bot->IsSitState() && !NewRpgHelpers::SitsInOrderWait(this))
+    else if ((nextAICheckDelay < 1000) && bot->IsSitState() && !NewRpgHelpers::SitsInOrderWait(this) &&
+             // an eating bot stays seated through a tick that does something short (AT8)
+             !RestToFullAction::MealRuns(bot))
         bot->SetStandState(UNIT_STAND_STATE_STAND);
 
     bool hasMountAura = bot->HasAuraType(SPELL_AURA_MOD_INCREASE_MOUNTED_SPEED) ||

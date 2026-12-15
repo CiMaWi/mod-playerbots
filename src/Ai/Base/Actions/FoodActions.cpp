@@ -5,12 +5,14 @@
  */
 
 #include "FoodActions.h"
+#include "Engine.h"
 #include "Event.h"
 #include "EventLog.h"
 #include "GroupProvisions.h"
 #include "NewRpgAction.h"
 #include "Playerbots.h"
 #include "SpellAuraEffects.h"
+#include "SpellAuras.h"
 #include "Steering.h"
 #include "Upkeep.h"
 #include "UpkeepRules.h"
@@ -202,18 +204,61 @@ bool RestToFullAction::Meal(PlayerbotAI* botAI, Player* bot, Event event, ItemUs
     return started || Upkeep::MealHolds(needHealth, needMana, eating, drinking);
 }
 
+bool RestToFullAction::MealRuns(Player* bot)
+{
+    return Upkeep::MealHolds(!bot->IsFullHealth(), bot->GetMaxPower(POWER_MANA) && !IsFullMana(bot), Eating(bot),
+                             Drinking(bot));
+}
+
 bool RestToFullAction::Execute(Event event)
 {
-    if (!Meal(botAI, bot, event, ItemUse::Caller::Rest))
+    bool const needHealth = !bot->IsFullHealth();
+    bool const needMana = bot->GetMaxPower(POWER_MANA) && !IsFullMana(bot);
+    // a meal is needed only when one runs or the bot has a piece for it: with nothing to eat or drink the rest gives
+    // the tick up as before, so a walk goes on
+    bool const needMeal = (needHealth && (Eating(bot) || AI_VALUE2(uint32, "item count", "food") > 0)) ||
+                          (needMana && (Drinking(bot) || AI_VALUE2(uint32, "item count", "drink") > 0)) ||
+                          ((needHealth || needMana) && Upkeep::FoodCheat(botAI));
+    // recover's meal has none of these holds: its stay is itself a layer entry
+    if (Upkeep::RestStepOf(needMeal, bot->isMoving(), Steering::Active(botAI), AI_VALUE(bool, "has available loot"),
+                           bot->IsInCombat()) != Upkeep::RestStep::Hold &&
+        !Meal(botAI, bot, event, ItemUse::Caller::Rest))
         return false;
 
     SetDuration(REST_STEP_MS);
     return true;
 }
 
-bool RestToFullAction::isPossible()
+// The combat flag is no refusal: it lingers after a kill, and the rest holds its tick through it (RestStepOf)
+bool RestToFullAction::isPossible() { return !bot->IsMounted() && !IsDisallowedFoodState(botAI, bot); }
+
+void RestToFullAction::NoteCut(PlayerbotAI* botAI, Player* bot, AuraApplication const* aurApp, AuraRemoveMode mode)
 {
-    return !bot->IsInCombat() && !bot->IsMounted() && !IsDisallowedFoodState(botAI, bot);
+    // a logout takes every aura with it
+    if (!bot->IsInWorld() || bot->GetSession()->PlayerLogout())
+        return;
+    SpellInfo const* spell = aurApp->GetBase()->GetSpellInfo();
+    if (mode == AURA_REMOVE_BY_EXPIRE || mode == AURA_REMOVE_BY_DEATH ||
+        !(spell->AuraInterruptFlags & AURA_INTERRUPT_FLAG_NOT_SEATED))
+        return;
+    if (!spell->HasAura(SPELL_AURA_MOD_REGEN) && !spell->HasAura(SPELL_AURA_OBS_MOD_HEALTH) &&
+        !spell->HasAura(SPELL_AURA_MOD_POWER_REGEN) && !spell->HasAura(SPELL_AURA_OBS_MOD_POWER))
+        return;
+    // a meal that did its job is no break
+    if (bot->IsFullHealth() && (!bot->GetMaxPower(POWER_MANA) || IsFullMana(bot)))
+        return;
+
+    Engine* const engine = botAI->GetCurrentEngine();
+    std::string const action = engine && !engine->GetLastTried().empty() ? engine->GetLastTried() : "-";
+    char const* const word = mode == AURA_REMOVE_BY_CANCEL        ? "cancel"
+                             : mode == AURA_REMOVE_BY_ENEMY_SPELL ? "dispel"
+                                                                  : "default";
+    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Upkeep, "meal_cut", word, bot->GetHealthPct(),
+                       {{bot->IsSitState() ? "sit" : "stand", static_cast<float>(bot->getStandState())},
+                        {"moving", bot->isMoving() ? 1.0f : 0.0f},
+                        {"layer", Steering::Active(botAI) ? 1.0f : 0.0f},
+                        {"motion", static_cast<float>(bot->GetMotionMaster()->GetCurrentMovementGeneratorType())},
+                        {action, 0.0f}});
 }
 
 bool EatAction::Execute(Event event)

@@ -689,6 +689,9 @@ void Order(Player* bot, Store& store, SteeringRules::Decision const& decision)
     MotionMaster* motion = bot->GetMotionMaster();
     if (motion->GetCurrentMovementGeneratorType() != IDLE_MOTION_TYPE)
         motion->Clear();
+    // a seated bot stands before it is moved (AT8)
+    if (bot->IsSitState())
+        bot->SetStandState(UNIT_STAND_STATE_STAND);
     Movement::MoveSplineInit init(bot);
     init.MoveTo(decision.endX, decision.endY, decision.endZ, false, false);
     if (!init.Launch())

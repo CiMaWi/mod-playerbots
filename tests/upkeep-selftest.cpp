@@ -224,6 +224,16 @@ void CheckSickRests()
                   !Upkeep::MealHolds(false, true, true, false) && !Upkeep::MealHolds(true, true, false, false) &&
                   !Upkeep::MealHolds(false, false, true, true),
               "rest to full: it sits while a meal of a pool it still fills runs, never without one");
+        // AT8: the rest holds, never gives up, in every state that may not start a piece while a meal is needed
+        bool gates = true;
+        for (int bits = 0; bits < 32; ++bits)
+        {
+            bool const need = bits & 1;
+            bool const blocked = bits >> 1;
+            gates = gates && Upkeep::RestStepOf(need, bits & 2, bits & 4, bits & 8, bits & 16) ==
+                                 (need && blocked ? Upkeep::RestStep::Hold : Upkeep::RestStep::Meal);
+        }
+        Check(gates, "rest to full: no new piece while moving, under the layer, before a loot or in the combat flag");
         // Every rest ends: a sweep of start states, pieces in the bags and a meal's gain; a meal runs for 3 steps
         bool allEnd = true;
         for (float const start : {5.0f, 40.0f, 44.0f})
