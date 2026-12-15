@@ -1849,8 +1849,9 @@ void GatherRateSearch()
     Book book;
     book.Observe({1, Way::Mining, 30 * 60000, 3, 3});
     GatherRate::Tally const tally = book.tallies.begin()->second;
-    Check(Near(GatherRate::EstimateOf(tally, 1.0).minutes, (10.0 + 30.0) / 13.0) &&
-              !GatherRate::EstimateOf(tally, 1.0).observed &&
+    Check(Near(GatherRate::EstimateOf(tally, 1.0).minutes,
+               (GatherRate::PRIOR_TAKES + 30.0) / (GatherRate::PRIOR_TAKES + 3.0)) &&
+              !GatherRate::EstimateOf({30.0, GatherRate::PRIOR_TAKES - 1.0}, 1.0).observed &&
               GatherRate::EstimateOf({50.0, GatherRate::PRIOR_TAKES}, 1.0).observed,
           "the estimate: (prior x weight + minutes) / (weight + takes), observed from PRIOR_TAKES takes");
     book.Fade(GatherRate::FADE_HALF_LIFE_MINUTES);
@@ -1989,6 +1990,9 @@ double Median(std::vector<double> values)
     return values.size() % 2 ? values[middle] : (values[middle - 1] + values[middle]) / 2.0;
 }
 
+constexpr double NIGHT_PAIR_TAKES = 20.0;  // estimate_pairs_off judges the pairs of at least this many takes
+constexpr double NIGHT_PAIR_OFF = 2.0;     // and counts those off by more than this factor
+
 // The night's part 4 rows through the rule: each hour's spans observed, an hour's fade between; the prior of a zone
 // and way is the planned minutes per take its rows carried
 void NightTable(std::string const& repo, bool everyPair)
@@ -2025,49 +2029,78 @@ void NightTable(std::string const& repo, bool everyPair)
     std::array<int, 3> const hours = {1, 3, 6};
     std::map<std::uint64_t, std::array<GatherRate::Estimate, 3>> table;
     int outside = 0;
-    for (std::size_t at = 0; at < hours.size(); ++at)
+    // WPC27b-2: per hour mark, the pairs of at least NIGHT_PAIR_TAKES takes in the night whose estimate is off the
+    // night's own minutes per take by more than NIGHT_PAIR_OFF (estimate_pairs_off's judgement), and the pairs read
+    // observed; at the weight and at the old one (the HeavyPrior control)
+    std::array<GatherRate::Fault, 2> const faults = {GatherRate::Fault::None, GatherRate::Fault::HeavyPrior};
+    std::array<std::array<int, 3>, 2> off{};
+    std::array<std::array<int, 3>, 2> observedAll{};
+    for (std::size_t f = 0; f < faults.size(); ++f)
     {
-        Book book;
-        for (int hour = 0; hour < hours[at]; ++hour)
+        for (std::size_t at = 0; at < hours.size(); ++at)
         {
-            if (hour)
-                book.Fade(MINUTES_PER_HOUR);
-            for (NightRow const& row : rows)
-                if (row.hour == hour)
-                    book.Observe({row.zone, row.way,
-                                  static_cast<std::uint32_t>(std::lround(row.minutes * GatherRate::MS_PER_MINUTE)),
-                                  static_cast<std::uint32_t>(row.takes), 1});
-        }
-        GatherRate::View const view{book.Publish()};
-        std::array<std::vector<double>, 3> ratio;
-        std::array<int, 3> pairs{};
-        std::array<int, 3> observedPairs{};
-        for (auto const& [key, sums] : planned)
-        {
-            if (!(sums.second > 0.0) || !(sums.first > 0.0))
-                continue;
-            std::uint32_t const zone = static_cast<std::uint32_t>(key >> 8);
-            Way const way = static_cast<Way>(key & 0xFF);
-            double const prior = sums.first / sums.second;
-            GatherRate::Estimate const estimate = view.Of(zone, way, prior);
-            table[key][at] = estimate;
-            std::size_t const w = static_cast<std::size_t>(way);
-            ++pairs[w];
-            observedPairs[w] += estimate.observed ? 1 : 0;
-            ratio[w].push_back(estimate.minutes / prior);
-            if (GatherRate::Tally const* tally = view.snapshot->Find(zone, way); tally && tally->takes > 0.0)
+            Book book;
+            book.fault = faults[f];
+            for (int hour = 0; hour < hours[at]; ++hour)
             {
-                double const rate = tally->minutes / tally->takes;
-                outside +=
-                    estimate.minutes < std::min(prior, rate) - 1e-9 || estimate.minutes > std::max(prior, rate) + 1e-9
-                        ? 1
-                        : 0;
+                if (hour)
+                    book.Fade(MINUTES_PER_HOUR);
+                for (NightRow const& row : rows)
+                    if (row.hour == hour)
+                        book.Observe({row.zone, row.way,
+                                      static_cast<std::uint32_t>(std::lround(row.minutes * GatherRate::MS_PER_MINUTE)),
+                                      static_cast<std::uint32_t>(row.takes), 1});
             }
+            GatherRate::View const view{book.Publish()};
+            std::array<std::vector<double>, 3> ratio;
+            std::array<int, 3> pairs{};
+            std::array<int, 3> observedPairs{};
+            for (auto const& [key, sums] : planned)
+            {
+                if (!(sums.second > 0.0) || !(sums.first > 0.0))
+                    continue;
+                std::uint32_t const zone = static_cast<std::uint32_t>(key >> 8);
+                Way const way = static_cast<Way>(key & 0xFF);
+                double const prior = sums.first / sums.second;
+                GatherRate::Estimate const estimate = view.Of(zone, way, prior);
+                observedAll[f][at] += estimate.observed ? 1 : 0;
+                if (auto const& [nightMinutes, nightTakes] = night[key];
+                    nightTakes >= NIGHT_PAIR_TAKES && nightMinutes > 0.0)
+                {
+                    double const share = estimate.minutes / (nightMinutes / nightTakes);
+                    off[f][at] += share > NIGHT_PAIR_OFF || share < 1.0 / NIGHT_PAIR_OFF ? 1 : 0;
+                }
+                if (faults[f] != GatherRate::Fault::None)
+                    continue;
+                table[key][at] = estimate;
+                std::size_t const w = static_cast<std::size_t>(way);
+                ++pairs[w];
+                observedPairs[w] += estimate.observed ? 1 : 0;
+                ratio[w].push_back(estimate.minutes / prior);
+                if (GatherRate::Tally const* tally = view.snapshot->Find(zone, way); tally && tally->takes > 0.0)
+                {
+                    double const rate = tally->minutes / tally->takes;
+                    outside += estimate.minutes < std::min(prior, rate) - 1e-9 ||
+                                       estimate.minutes > std::max(prior, rate) + 1e-9
+                                   ? 1
+                                   : 0;
+                }
+            }
+            for (std::size_t w = 0; w < 3 && faults[f] == GatherRate::Fault::None; ++w)
+                std::cout << "night after " << hours[at] << " h, " << names[w] << ": " << pairs[w] << " pairs, "
+                          << observedPairs[w] << " observed, estimate/prior median " << Fixed(Median(ratio[w]), 2)
+                          << '\n';
         }
-        for (std::size_t w = 0; w < 3; ++w)
-            std::cout << "night after " << hours[at] << " h, " << names[w] << ": " << pairs[w] << " pairs, "
-                      << observedPairs[w] << " observed, estimate/prior median " << Fixed(Median(ratio[w]), 2) << '\n';
     }
+    for (std::size_t f = 0; f < faults.size(); ++f)
+        std::cout << "night pairs off the night's rate by more than " << NIGHT_PAIR_OFF << "x (of " << NIGHT_PAIR_TAKES
+                  << "+ takes) after 1 h, 3 h, 6 h at weight "
+                  << (f ? GatherRate::HEAVY_PRIOR_TAKES : GatherRate::PRIOR_TAKES) << ": " << off[f][0] << ", "
+                  << off[f][1] << ", " << off[f][2] << "; observed pairs " << observedAll[f][0] << ", "
+                  << observedAll[f][1] << ", " << observedAll[f][2] << '\n';
+    Check(off[0][0] < off[1][0] && observedAll[0][0] > observedAll[1][0],
+          "the prior gives way sooner: after 1 h fewer pairs off the night's rate and more read observed than at the "
+          "old weight (control)");
     Check(outside == 0, "the night's estimates stay between prior and observed: " + std::to_string(outside));
     if (!everyPair)
         return;

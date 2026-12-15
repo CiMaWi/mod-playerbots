@@ -26,7 +26,10 @@
 namespace GatherRate
 {
 // Tuning values [E]
-constexpr double PRIOR_TAKES = 10.0;              // the static prior's weight in takes, and the observed threshold
+// The static prior's weight in takes, and the observed threshold: about one span's takes (N5: herbalism 2.4, mining
+// 1.1, creatures 5.8 takes a span), so the zone's own spans replace the prior after one to three of them (WPC27b-2)
+constexpr double PRIOR_TAKES = 3.0;
+constexpr double HEAVY_PRIOR_TAKES = 10.0;        // the weight before WPC27b-2 (the HeavyPrior control)
 constexpr double FADE_HALF_LIFE_MINUTES = 120.0;  // an observation's weight halves in this time
 constexpr double FORGOTTEN = 0.05;                // a tally faded below this in minutes and takes is dropped
 constexpr std::uint32_t CUT_MS = 60000;           // a span this short with no stop resolved was cut at once
@@ -45,7 +48,8 @@ enum class Fault : std::uint8_t
     ZoneIgnored,      // one tally per way for every zone
     CutCounted,       // a span cut at once is observed
     TakelessSkipped,  // a span without a take is not observed
-    NoFade            // observations never fade
+    NoFade,           // observations never fade
+    HeavyPrior        // the prior weighs HEAVY_PRIOR_TAKES, the weight before WPC27b-2
 };
 
 // A circuit's way by its stops (part 4's rule, hub tools/lib/wlog-professions.js measureCtes): creatures when every
@@ -92,8 +96,9 @@ inline Estimate EstimateOf(Tally const& tally, double prior, Fault fault = Fault
 {
     if (!(prior > 0.0))
         return {prior, false};
+    double const weight = fault == Fault::HeavyPrior ? HEAVY_PRIOR_TAKES : PRIOR_TAKES;
     double const takes = fault == Fault::TakesLeftOut ? 0.0 : tally.takes;
-    return {(prior * PRIOR_TAKES + tally.minutes) / (PRIOR_TAKES + takes), tally.takes >= PRIOR_TAKES};
+    return {(prior * weight + tally.minutes) / (weight + takes), tally.takes >= weight};
 }
 
 using Tallies = std::unordered_map<std::uint64_t, Tally>;
