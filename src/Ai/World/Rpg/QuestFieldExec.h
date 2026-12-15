@@ -1528,12 +1528,6 @@ enum class SpotWord : std::uint8_t
     Stay   // none there and the spot busy, or no candidate at all: the member stands
 };
 
-inline char const* SpotText(SpotWord word)
-{
-    static char const* const WORDS[] = {"take", "walk", "move", "stay"};
-    return WORDS[static_cast<std::size_t>(word) < 4 ? static_cast<std::size_t>(word) : 3];
-}
-
 struct SpotChoice
 {
     SpotWord word{SpotWord::Stay};

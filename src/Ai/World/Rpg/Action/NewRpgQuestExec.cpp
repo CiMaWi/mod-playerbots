@@ -1102,8 +1102,12 @@ bool NewRpgDoQuestAction::SeekTarget(NewRpgInfo::DoQuest& data, float maxYards, 
     bool const seen = bot->IsWithinLOSInMap(target);
     LOG_DEBUG("playerbots", "[New RPG] {} holds quest target {} ({} yd) for quest {} objective {}", bot->GetName(),
               data.targetGuid.ToString(), targetYards, data.questId, data.objectiveIdx);
+    // Groups-guilds WS17f: the target's x, y (alternatives 3, 4), so a hold reads against its group's spot row
     Trace(bot, "hold", seen ? "los" : "no_los", targetYards, data.questId,
-          {{"entry", static_cast<float>(target->GetEntry())}, {"candidates", static_cast<float>(candidates)}});
+          {{"entry", static_cast<float>(target->GetEntry())},
+           {"candidates", static_cast<float>(candidates)},
+           {"x", target->GetPositionX()},
+           {"y", target->GetPositionY()}});
     return true;
 }
 

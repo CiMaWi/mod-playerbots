@@ -100,7 +100,7 @@ void CampTrigger(PlayerbotAI* botAI, Player* bot, Creature* creature, QuestGroup
     if (Group* group = bot->GetGroup())
         for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
             if (Player* member = ref->GetSource(); member && member != bot)
-                mine.push_back(DungeonAsk::SeatOf(member));
+                mine.push_back(DungeonAsk::SeatSeenBy(member, bot));  // a member on another map: its class
     Player* partner = nullptr;
     Rules::Partner best;
     auto const consider = [&](Player* other)
@@ -135,7 +135,8 @@ void NoteSpot(Player* bot, uint32 node, bool moved, float x, float y, uint32 que
 // Groups-guilds WS17f (WS.50): at a party stop a member begins no fight until the members at the spot (present,
 // within helpYards of it; the member itself always) hold together against the stop's foes (QuestGroupRules::
 // PartyReady): the node's danger entry in the member's memory and the strongest target of an elite or group quest it
-// works there. True: it waits, and says so once a wait (`quest_exec wait_party`, reason `wait` when its clock starts,
+// works there (a foe it knows: none, no wait). True: it waits, and says so once a wait (`quest_exec wait_party`,
+// reason `wait` when its clock starts,
 // `away` when the wait lasted WaitSeconds and the board marked the missing away; value the members missing,
 // alternatives those at the spot, the node and the spot's x, y). The member's map thread: the group's members on its
 // map are read there
@@ -185,9 +186,9 @@ bool PartyWaits(Player* bot, Planner::QuestOrderRun const& run, float spotX, flo
         }
     uint64 const guid = bot->GetGUID().GetRawValue();
     // A party stop whose foe the member's own memory does not name (the group's plan joined another member's danger
-    // entry, GroupRoute's JoinMemory): its mark says the member alone does not hold there, so one more must be there
-    bool const known = foe.danger || foe.elite;
-    if (known ? Planner::QuestGroupRules::PartyReady(atSpot, foe) : atSpot.size() >= 2)
+    // entry, GroupRoute's JoinMemory) has nothing to weigh those at the spot against: no wait, the member's judgement
+    // of each target (awareness, which counts the helpers near) decides its fights as at any stop
+    if (!(foe.danger || foe.elite) || Planner::QuestGroupRules::PartyReady(atSpot, foe))
     {
         if (waiting)
             QuestGroupBoard::Instance().NotePartyReady(guid);

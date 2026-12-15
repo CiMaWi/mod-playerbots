@@ -73,6 +73,13 @@ Planner::QuestGroupRules::Seat SeatOf(Player* bot)
             PlayerbotAI::IsHeal(bot, true)};
 }
 
+Planner::QuestGroupRules::Seat SeatSeenBy(Player* bot, Player const* reader)
+{
+    if (!reader || (bot->IsInWorld() && bot->GetMap() == reader->GetMap()))
+        return SeatOf(bot);
+    return {static_cast<uint8>(bot->getClass()), 0, false};
+}
+
 DungeonCatalog::Meeting MeetingFor(Player* bot, DungeonCatalog::Entry const& entry)
 {
     DungeonCatalog::Team const team =

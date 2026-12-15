@@ -42,6 +42,10 @@ uint8 SpecRoles(Player* bot);
 // WS17d: the bot's seat for the fit (SeatFit.h): its class, its main talent tab plus one, whether its spec heals. A map
 // thread or the world thread (a Player read)
 Planner::QuestGroupRules::Seat SeatOf(Player* bot);
+// Groups-guilds WS17f review: the bot's seat as `reader`'s thread may read it: whole on the reader's map (its map
+// thread updates the bot, so the talents are its own to read) or with no reader (the world thread); else the class
+// alone (fixed at creation), as a seat after a reload: the talents of a player on another map are that map thread's
+Planner::QuestGroupRules::Seat SeatSeenBy(Player* bot, Player const* reader);
 // Any thread (the travel manager's startup caches): the meeting place of the bot's party for the catalogue entry,
 // DungeonCatalog::MeetingOf with the capitals of the bot's faction (a finder row, dungeons WD6c) and the bot's place
 DungeonCatalog::Meeting MeetingFor(Player* bot, DungeonCatalog::Entry const& entry);

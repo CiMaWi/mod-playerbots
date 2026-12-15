@@ -155,9 +155,10 @@ using Planner::QuestGroupRules::Figures;
 Figures FiguresOf(Planner::GroupRoute::MemberRoute const& route) { return {route.worth, route.minutes}; }
 
 // Each of the bots as a member of a group of them, without figures: its level, its best friendship with another of
-// them and its sociability. A map thread (the friend view, the traits)
+// them, its sociability and its seat as `reader` sees it (DungeonAsk::SeatSeenBy). A map thread (the friend view, the
+// traits): `reader` is the bot whose thread it is, null on the world thread
 std::vector<Planner::QuestGroupRules::Member> SocialOf(std::vector<uint64> const& everyone,
-                                                       std::vector<uint8> const& levels)
+                                                       std::vector<uint8> const& levels, Player const* reader)
 {
     std::vector<Planner::QuestGroupRules::Member> members(everyone.size());
     std::shared_ptr<FriendRules::FriendView const> const view = Friends::View();
@@ -166,7 +167,7 @@ std::vector<Planner::QuestGroupRules::Member> SocialOf(std::vector<uint64> const
         uint32 const counter = ObjectGuid(everyone[i]).GetCounter();
         members[i].level = i < levels.size() ? levels[i] : 0;
         if (Player* player = ObjectAccessor::FindConnectedPlayer(ObjectGuid(everyone[i])))
-            members[i].seat = DungeonAsk::SeatOf(player);
+            members[i].seat = DungeonAsk::SeatSeenBy(player, reader);
         for (auto const& [partner, score] : view->Of(counter))
             for (size_t j = 0; j < everyone.size(); ++j)
                 if (j != i && ObjectGuid(everyone[j]).GetCounter() == partner)
@@ -758,7 +759,7 @@ QuestGroupBoard::Share QuestGroupBoard::Write(uint32 group, uint64 member, std::
     std::vector<Planner::QuestGroupRules::Member> social;
     Planner::QuestGroupRules::Tuning const tuning = QuestGroupConfigStorage();
     if (jobReviewed)
-        social = SocialOf(jobRoster, jobLevels);
+        social = SocialOf(jobRoster, jobLevels, ObjectAccessor::FindConnectedPlayer(ObjectGuid(member)));
     bool const posted = Planner::Pool().Post(
         [this, group, job, token, inputSeq, moving, leftNode, held, jobAway, jobReviewed, tuning,
          jobRoster = std::move(jobRoster), asked = std::move(asked), social = std::move(social), data = std::move(data),
@@ -1182,7 +1183,10 @@ void QuestGroupBoard::NoteSpotRelease(uint64 member)
     std::lock_guard<std::mutex> lock(_state->mutex);
     State::Member* own = nullptr;
     if (State::Entry* const entry = _state->EntryOf(member, &own))
+    {
         entry->spot.Release(member);
+        own->partyWaitMs = 0;  // a wait belongs to the order that stood at the stop: one back later waits anew
+    }
 }
 
 QuestGroupBoard::PartyWait QuestGroupBoard::NotePartyWait(uint64 member, uint32 node,
@@ -1205,7 +1209,6 @@ QuestGroupBoard::PartyWait QuestGroupBoard::NotePartyWait(uint64 member, uint32 
     }
     if (!Planner::QuestGroupRules::PartyWaitOver(own->partyWaitMs, now, QuestGroupConfigStorage()))
         return wait;
-    own->partyWaitMs = 0;  // one mark a wait: a member still short waits anew under the plan made for those there
     for (uint64 guid : missing)
     {
         auto const mate = entry->members.find(guid);
@@ -1215,8 +1218,14 @@ QuestGroupBoard::PartyWait QuestGroupBoard::NotePartyWait(uint64 member, uint32 
         entry->spot.Release(guid);
         wait.over = true;
     }
+    // One mark a wait: a member still short waits anew under the plan made for those there. With nobody left to mark
+    // (none missing, or all marked) the clock stays over, so no new wait begins and no row repeats: the member stands
+    // until those at the spot hold, the plan drops the stop or the hold's bound ends it
     if (wait.over)
+    {
+        own->partyWaitMs = 0;
         ++entry->inputSeq;
+    }
     return wait;
 }
 
@@ -1500,7 +1509,7 @@ bool QuestGroupBoard::Ask(Player* asker, Player* candidate, Trigger trigger, Pla
     std::vector<uint64> everyone = roster;
     everyone.push_back(self);
     levels.push_back(level);
-    std::vector<Planner::QuestGroupRules::Member> members = SocialOf(everyone, levels);
+    std::vector<Planner::QuestGroupRules::Member> members = SocialOf(everyone, levels, asker);
 
     FormAnswer answer;
     answer.asker = asker->GetGUID().GetRawValue();
