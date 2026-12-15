@@ -1184,7 +1184,8 @@ void LogStrength(Player* bot, GoalApply::BotGoals const& goals)
 }
 
 // Profession coverage WPC29 (WPC.22): the session's rows, `profession` `session`. At a checkpoint's decision without
-// a session (a bot holding a profession): reason why none (SessionRules::ReasonWord), value the largest lag. At its
+// a session (a bot holding a profession): reason why none (SessionRules::ReasonWord), value the largest lag,
+// alternatives that line's skill and reference, ref its skill line (WPC29f). At its
 // start: reason lag or due, value the lag, alternatives the skill, its reference, the minutes it may run (working time
 // and walk) and its kind (lap, fish or craft) with the walk's minutes; ref the skill line. At its end: reason the end
 // (GoalApply::SessionEndWord), value the skill points gained, alternatives the minutes it ran and the lag it was for;
@@ -1205,8 +1206,23 @@ void LogSession(Player* bot, GoalApply::BotGoals const& goals)
     Goals::SessionPlan const& plan = *goals.plan->ranked.session;
     if (plan.verdict.chosen || !plan.held)
         return;
+    // WPC29f: the row's line is the held profession with the largest lag (the first held at none), with its skill and
+    // reference from the plan's path, so a report reads a reference for every holder
+    SessionRules::SkillState const* about = nullptr;
+    if (goals.path)
+        for (SessionRules::SkillState const& state : goals.path->session)
+            if (!about ||
+                SessionRules::Lag(state.reference, state.value) > SessionRules::Lag(about->reference, about->value))
+                about = &state;
+    WorldLogFormat::Alternatives alternatives;
+    if (about)
+    {
+        alternatives.Add({"skill", static_cast<float>(about->value)});
+        alternatives.Add({"reference", static_cast<float>(about->reference)});
+    }
     WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Profession, SESSION_WORD,
-                       SessionRules::ReasonWord(plan.verdict.reason), static_cast<float>(plan.verdict.lag));
+                       SessionRules::ReasonWord(plan.verdict.reason), static_cast<float>(plan.verdict.lag),
+                       alternatives, about ? about->skill : 0);
 }
 
 void LogSessionStart(Player* bot, GoalApply::SessionRun const& run, Goals::SessionPlan const& plan)
@@ -2120,16 +2136,10 @@ void FillErrandSeen(PlayerbotAI* botAI, Player* bot, PlannerIndexes const& index
     // most to the cap
     if (recipe && recipe->skill)
     {
-        uint32 const value = bot->GetSkillValue(recipe->skill);
-        uint32 const max = bot->GetMaxSkillValue(recipe->skill);
-        float const chance =
-            value < recipe->yellow ? 1.0f
-            : value >= recipe->grey || recipe->grey <= recipe->yellow
-                ? 0.0f
-                : static_cast<float>(recipe->grey - value) / static_cast<float>(recipe->grey - recipe->yellow);
         situation.craft.skill = recipe->skill;
         situation.craft.skillPoints =
-            std::min(static_cast<float>(craft->casts) * chance, static_cast<float>(max > value ? max - value : 0));
+            SessionRules::CraftPoints(bot->GetSkillValue(recipe->skill), bot->GetMaxSkillValue(recipe->skill),
+                                      recipe->yellow, recipe->grey, craft->casts);
     }
 }
 

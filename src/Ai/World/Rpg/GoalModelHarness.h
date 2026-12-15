@@ -4382,6 +4382,17 @@ inline void Session(std::vector<Check>& checks)
             after.chosen && after.chosen->kind == GoalKind::Quest && stillOn.chosen && stillOn.chosen->session &&
             GoalApply::OrdersSinceSession(runner()) == SessionRules::ORDERS_BETWEEN_MAX,
         said(after) + ", " + said(stillOn) + ", since " + std::to_string(since));
+    // No session at once after one: the plan that chose the ended session is stale (no quest order done since), and
+    // its marked lap begins none; one quest order later the same mark begins one (control)
+    GoalApply::SessionStart const stale = GoalApply::StartSession(timed, lap, 2000);
+    bool const staleRun = timed.sessionRun.has_value();
+    ++timed.ordersDone;
+    GoalApply::SessionStart const later = GoalApply::StartSession(timed, lap, 3000);
+    Add(checks,
+        "session (e): a session that ended does not begin again from the stale plan's mark; after a quest order it "
+        "does (control)",
+        !stale.began && !staleRun && later.began && timed.sessionRun.has_value(),
+        std::string(stale.began ? "stale began" : "stale none") + ", " + (later.began ? "later began" : "later none"));
 
     // (f) Below the orders between: no session, and the variation draw stays for that bot; with a session chosen the
     // draw is not made (control: the same sure draw)

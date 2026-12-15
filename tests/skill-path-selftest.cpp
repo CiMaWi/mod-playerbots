@@ -36,6 +36,8 @@
 #include "MaterialRules.h"
 #include "ProfessionRules.h"
 #include "RecipeIndex.h"
+#include "SessionRules.h"
+#include "SkillPathBridge.h"
 #include "SkillPathRules.h"
 #include "SkillPathTypes.h"
 #include "economy-cases.h"
@@ -2742,6 +2744,96 @@ void Assumptions(std::ostream& file, Recipes::ServerRates const& server)
          << FLUSH_COPPER_PER_LEVEL << " c per level; dangerous zones 3 levels above with 30 % elites.\n\n";
 }
 
+// WPC29f: a crafter far behind its reference (skill 1 at level 20 and 40) on the dumped recipes. Its low recipes bring
+// nothing at its level, so the path weighs no stretch worth it and the session has no craft stop: nothing_possible
+// (control, WPC29e live). With the session due the path climbs it (anypath's rule for that profession alone): a queue
+// from the materials it carries, a craft stop where it stands, and the session chosen. A poor bot's chosen climb is one
+// it can pay (the path's gold rule); the craft stop casts only what the bags hold
+void CheckSessionClimb(RecipeIndex const& index, World const& facts)
+{
+    PathWorld world = WorldOf(index, facts);
+    world.itemLevel = [&index](std::uint32_t item)
+    {
+        ItemFact const* fact = index.Item(item);
+        return fact ? fact->requiredLevel : 0u;
+    };
+    for (Skill const which : {Skill::Tailoring, Skill::Leatherworking, Skill::Alchemy})
+        for (std::uint32_t const level : {20u, 40u})
+            for (std::uint64_t const money : {std::uint64_t{0}, std::uint64_t{2000} * level})
+            {
+                std::uint16_t const skill = Id(which);
+                PathBot bot;
+                bot.level = level;
+                bot.cls = ProfessionRules::MAGE;
+                bot.money = money;
+                bot.rates = RatesOf(level, Planner::Goals::NEED_AT_RESERVE);
+                bot.skills = {{skill, 1, 75}};
+                Planner::Snapshot snapshot;
+                snapshot.level = level;
+                snapshot.skills = {{skill, 1, 75}};
+                std::map<std::uint32_t, std::uint32_t> bags;
+                for (Recipe const& recipe : index.Recipes())
+                    if (recipe.skill == skill && recipe.minRank <= 1 &&
+                        (recipe.acquire == Recipes::ACQUIRE_ON_SKILL_LEARN ||
+                         (recipe.acquire == Recipes::ACQUIRE_ON_SKILL_VALUE && !recipe.trainers &&
+                          recipe.items.empty())))
+                    {
+                        snapshot.knownRecipes.push_back(recipe.spell);
+                        for (ItemCount const& reagent : recipe.reagents)
+                            bags[reagent.item] = std::max(bags[reagent.item], reagent.count * 10);
+                    }
+                std::sort(snapshot.knownRecipes.begin(), snapshot.knownRecipes.end());
+                bot.knownRecipes = snapshot.knownRecipes;
+                for (auto const& [item, count] : bags)
+                {
+                    bot.held.push_back({item, count});
+                    snapshot.materials.push_back({item, count, 0});
+                }
+                std::vector<SessionRules::SkillState> const states = SkillPathBridge::FillReferences(bot, world, 0);
+                auto const decide = [&](bool due, Path& path, Planner::Goals::CraftQueue& queue)
+                {
+                    SkillPath::PathInputs inputs;
+                    inputs.sessionClimb = due;
+                    PathBot climber = bot;
+                    climber.climbs = SkillPathBridge::SessionClimbs(states, inputs);
+                    path = Weigh(climber, world);
+                    queue = SkillPathBridge::SessionCraftOf(path, index, snapshot);
+                    SessionRules::SessionInput in;
+                    in.level = level;
+                    in.ordersSinceSession = 9;
+                    in.skills = states;
+                    if (queue.skill && queue.worth > 0.0f)
+                        in.candidates.push_back({SessionRules::SessionKind::Craft, queue.skill, queue.minutes,
+                                                 queue.walkMinutes, queue.skillPoints, true});
+                    return SessionRules::Decide(in);
+                };
+                Path before;
+                Path after;
+                Planner::Goals::CraftQueue none;
+                Planner::Goals::CraftQueue queue;
+                SessionRules::SessionVerdict const control = decide(false, before, none);
+                SessionRules::SessionVerdict const verdict = decide(true, after, queue);
+                std::uint32_t const reference = states.empty() ? 0 : states.front().reference;
+                std::string const name = std::string(which == Skill::Tailoring        ? "tailor"
+                                                     : which == Skill::Leatherworking ? "leatherworker"
+                                                                                      : "alchemist") +
+                                         " at 1, level " + std::to_string(level) + ", " + std::to_string(money) + " c";
+                std::cout << "  WPC29f: " << name << ": reference " << reference << ", without the climb "
+                          << SessionRules::ReasonWord(control.reason) << " (" << ReasonWord(before.reason)
+                          << "), with it " << SessionRules::ReasonWord(verdict.reason) << " ("
+                          << ReasonWord(after.reason) << ", queue " << after.queue.size() << ", craft " << queue.minutes
+                          << " min for " << queue.skillPoints << " points)\n";
+                Check(reference > 1 && control.reason == SessionRules::Reason::NothingPossible && !none.skill,
+                      "WPC29f control: " + name + " lags and gets no craft stop without the session's climb");
+                // a poor bot whose climb buys what it does not carry (an alchemist's vials) is refused it: gold_short
+                bool const session = verdict.chosen && queue.skill == skill && queue.here && queue.skillPoints > 0.0f;
+                Check(session || (!money && after.reason == Reason::GoldShort),
+                      "WPC29f: " + name + " gets a craft session where it stands with the session's climb");
+                Check(after.chosen == NONE || after.weighed[after.chosen].copper <= static_cast<double>(money),
+                      "WPC29f: " + name + "'s chosen climb is one it can pay");
+            }
+}
+
 // The fixture's decisions and paths; at the given rates when set (their skill-gain step and chances: the yields stay
 // those the fixture was dumped at)
 Recipes::ServerRates Fixture(std::string const& root, std::ostream& file, Recipes::ServerRates const* rates)
@@ -2765,6 +2857,7 @@ Recipes::ServerRates Fixture(std::string const& root, std::ostream& file, Recipe
     facts.waters.push_back({0, FISH_CAST_MINUTES});
 
     Decisions(file, index, facts);
+    CheckSessionClimb(index, facts);
 
     World pathFacts = facts;
     pathFacts.sell.clear();

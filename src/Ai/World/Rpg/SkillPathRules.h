@@ -340,6 +340,10 @@ struct PathBot
     // a test's fixture (constraint anypath): every learnable recipe is a milestone and an open stretch is worth one
     // minute per point it climbs, so the fastest climb is taken whatever it brings
     bool anyStretch{false};
+    // WPC29f: the professions a profession session climbs (SkillPathBridge::SessionClimbs), anypath's rule for them
+    // alone: a crafter far behind its reference has low recipes that bring nothing at its level, and the climb is what
+    // makes its later products (WPC.21: its worth is the profession's whole later use). Empty outside a session
+    std::vector<std::uint16_t> climbs;
 };
 
 // A tool the recipes ask for (WR.12, PLAN 3.4): the item, the totem category it covers (0: asked for as the item), and
@@ -760,6 +764,12 @@ public:
         return stretch;
     }
 
+    // anypath's rule for this skill: a test's fixture, or a profession session's climb (WPC29f, PathBot::climbs)
+    [[nodiscard]] bool Climbs(std::uint16_t skill) const
+    {
+        return _bot.anyStretch || std::find(_bot.climbs.begin(), _bot.climbs.end(), skill) != _bot.climbs.end();
+    }
+
     // What the stretch from one skill to another brings, weighted by the nearness of its end
     // The skill's reference (WPC.21, filled by the bridge); where nothing in the bot's situation asks for the skill,
     // the skill it holds (0 when not held): the next rank fades
@@ -844,7 +854,7 @@ public:
                     continue;
                 if (HeldRecipe(recipe))
                     offer(learning.skill, Milestone::HeldRecipe, recipe.spell);
-                else if (_bot.anyStretch || UseWorth(recipe) > 0.0 || IncomeWorth(recipe, learning.skill) > 0.0)
+                else if (Climbs(skill) || UseWorth(recipe) > 0.0 || IncomeWorth(recipe, learning.skill) > 0.0)
                     offer(learning.skill, Milestone::Recipe, recipe.spell);
             }
         if (auto const found = _nodesOf.find(skill); found != _nodesOf.end())
@@ -883,9 +893,9 @@ public:
                 // a blocked climb's cost stops where it stops: it has no net worth
                 if (stretch.reason == Reason::Open)
                 {
-                    stretch.netWorth = _bot.anyStretch ? static_cast<double>(stretch.to - stretch.from) *
-                                                             std::max(static_cast<double>(_rates.minuteValue), 1.0)
-                                                       : stretch.brings.Total() - stretch.cost.Total();
+                    stretch.netWorth = Climbs(level.skill) ? static_cast<double>(stretch.to - stretch.from) *
+                                                                 std::max(static_cast<double>(_rates.minuteValue), 1.0)
+                                                           : stretch.brings.Total() - stretch.cost.Total();
                     stretch.perMinute = stretch.netWorth / std::max(stretch.minutes, MIN_MINUTES);
                 }
                 if (stretch.reason == Reason::Open && stretch.copper > static_cast<double>(_bot.money))

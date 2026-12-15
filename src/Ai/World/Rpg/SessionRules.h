@@ -139,6 +139,18 @@ inline std::uint32_t CraftReference(std::vector<Product> const& products, std::u
     return best;
 }
 
+// The skill points a craft stop's casts are expected to give (a session's craft candidate): a cast's chance falls in a
+// straight line from 1 at its yellow to 0 at its grey [E], at most to the cap
+inline float CraftPoints(std::uint32_t value, std::uint32_t max, std::uint32_t yellow, std::uint32_t grey,
+                         std::uint32_t casts)
+{
+    float const chance = value < yellow ? 1.0f
+                         : value >= grey || grey <= yellow
+                             ? 0.0f
+                             : static_cast<float>(grey - value) / static_cast<float>(grey - yellow);
+    return std::min(static_cast<float>(casts) * chance, static_cast<float>(max > value ? max - value : 0));
+}
+
 // The lag: the reference less the skill, never below 0
 constexpr std::uint32_t Lag(std::uint32_t reference, std::uint32_t value)
 {
