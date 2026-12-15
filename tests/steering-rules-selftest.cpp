@@ -62,7 +62,7 @@ constexpr std::uint32_t RENEW_LAPSE_MS = 1500;
 constexpr std::uint8_t SOURCE_WALK = 0;
 constexpr std::uint8_t SOURCE_CAST = 1;
 constexpr float CLEARANCE_YARDS = 0.5f;
-constexpr int INVARIANTS = 38;
+constexpr int INVARIANTS = 39;
 constexpr int LIVE_INVARIANT = 12;  // §12's one movement: checked live (AS5d), not here
 constexpr float EPS = 1e-3f;
 // A fleeing bot (AS27a)
@@ -90,6 +90,8 @@ constexpr int WALK_MUTANT_WORLDS = 400;
 constexpr float WALK_EPS = 0.05f;             // the truth's margin: a case nearer a boundary than this is not judged
 constexpr float CLOSE_EPS = 1e-3f;            // float noise in "closes on the point"
 constexpr std::uint32_t WALK_LOOK_MS = 2500;  // invariant 26: the looks while the facts hold
+// Invariant 39 (AT7, AT.8): each search and flee world played again with a carry of a few steps in its first half
+constexpr int CARRIED_WORLDS = 400;
 
 std::uint8_t RankOf(Rank rank) { return Steering::RankValue(rank); }
 
@@ -152,7 +154,8 @@ constexpr std::array<char const*, INVARIANTS + 1> OWN_CASE{"",
                                                            "threat-sight",
                                                            "threat-floor",
                                                            "threat-order",
-                                                           "sight-memory"};
+                                                           "sight-memory",
+                                                           "carried"};
 
 struct Tally
 {
@@ -169,6 +172,7 @@ Tally tally;
 char const* currentCase = "";
 std::uint32_t currentSeed = 0;
 int currentStep = -1;
+bool carriedStep = false;  // invariant 39: a spell's movement carries the bot in this step (AT.8)
 int counterexamples = 0;
 // Invariant 18 (b): a fleeing bot's turns of more than 90 degrees between two steps by their first cause, by the rule's
 // own measures, and those of them that came back within 90 degrees of the held direction inside RETURN_STEPS steps.
@@ -339,6 +343,8 @@ struct Script
     int emptyAt = -1;
     int stunFrom = -1;
     int stunTo = -1;
+    int carriedFrom = -1;  // AT7: a spell's movement carries the bot in these steps
+    int carriedTo = -1;
 };
 
 // The fake ground (AS5a's call): no floor in a void, unknown in a sector, else the floor up to a wall
@@ -870,7 +876,8 @@ void CheckFlee(Output const& out, Run& run)
         }
     }
     if (!p.canMove)
-        Check(13, d.move == Move::None && state == State::CannotMove, "a fleeing bot that cannot move got an order");
+        Check(13, d.move == Move::None && state == (carriedStep ? State::Carried : State::CannotMove),
+              "a fleeing bot that cannot move got an order");
     else if (state != State::NoGround)
         Check(13, d.move == Move::Go || (d.move == Move::None && state == State::NoWay && refusedNow == all),
               "a fleeing bot that can move stood");
@@ -1073,6 +1080,7 @@ void MoveBodies(World& world)
 // One step: the rule's decision, every invariant checked on it, then the world played forward
 Output PlayStep(World& world, Run& run, bool isStatic)
 {
+    carriedStep = world.bot.carried;
     Lapse(run.list, run.now);
     bool ended = false;
     for (std::size_t e = 0; e < run.list.count; ++e)
@@ -1156,37 +1164,42 @@ Output PlayStep(World& world, Run& run, bool isStatic)
         run.previous[0] != -2 && Apart(run.previous[0], run.previous[1]) && !Apart(run.previous[0], value);
     bool const forced = alternates && ((IsDirection(run.previous[1]) && (refusedNow & (1u << run.previous[1]))) ||
                                        (IsDirection(value) && (run.previousRefused & (1u << value))));
-    // The layer's wobble row (AS5c) asks the header's test in every world: the same A, B, A, the same return forced
-    Check(4,
-          Wobbles(AsMove(run.previous[0]), AsMove(run.previous[1]), AsMove(value), run.previousRefused, refusedNow) ==
-              (alternates && !forced),
-          "the wobble row's test differs from invariant 4's");
-    if (isStatic)
+    // AT.8: a carried step is no move of the layer; the history stays as it was before it
+    if (!carriedStep)
     {
-        bool const sidestep =
-            alternates && !forced && ((IsDirection(run.previous[1]) && lastForcedOff) || run.previousForcedOff);
-        bool const inside = alternates && !forced && !sidestep && insideNow && run.previousInside && !run.insideWobbled;
-        if (forced || sidestep || inside)
+        // The layer's wobble row (AS5c) asks the header's test in every world: the same A, B, A, the same return forced
+        Check(4,
+              Wobbles(AsMove(run.previous[0]), AsMove(run.previous[1]), AsMove(value), run.previousRefused,
+                      refusedNow) == (alternates && !forced),
+              "the wobble row's test differs from invariant 4's");
+        if (isStatic)
         {
-            std::size_t const kind = forced ? 0 : sidestep ? 1 : 2;
-            ++exempted[kind];
-            worldExempted[kind] = true;
-            run.insideWobbled = run.insideWobbled || inside;
+            bool const sidestep =
+                alternates && !forced && ((IsDirection(run.previous[1]) && lastForcedOff) || run.previousForcedOff);
+            bool const inside =
+                alternates && !forced && !sidestep && insideNow && run.previousInside && !run.insideWobbled;
+            if (forced || sidestep || inside)
+            {
+                std::size_t const kind = forced ? 0 : sidestep ? 1 : 2;
+                ++exempted[kind];
+                worldExempted[kind] = true;
+                run.insideWobbled = run.insideWobbled || inside;
+            }
+            if (alternates && Traced())
+                std::printf("   invariant 4: %d -> %d -> %d, %s\n", run.previous[0], run.previous[1], value,
+                            forced     ? "exempt: the ground forced the return"
+                            : sidestep ? "exempt: a sidestep forced by a rank that can be kept"
+                            : inside   ? "exempt: the one wobble getting out of something every option breaks"
+                                       : "FAILS");
+            Check(4, !alternates || forced || sidestep || inside,
+                  "the direction alternates in a world that does not change");
         }
-        if (alternates && Traced())
-            std::printf("   invariant 4: %d -> %d -> %d, %s\n", run.previous[0], run.previous[1], value,
-                        forced     ? "exempt: the ground forced the return"
-                        : sidestep ? "exempt: a sidestep forced by a rank that can be kept"
-                        : inside   ? "exempt: the one wobble getting out of something every option breaks"
-                                   : "FAILS");
-        Check(4, !alternates || forced || sidestep || inside,
-              "the direction alternates in a world that does not change");
+        run.previous[0] = run.previous[1];
+        run.previous[1] = value;
+        run.previousRefused = refusedNow;
+        run.previousForcedOff = lastForcedOff;
+        run.previousInside = insideNow;
     }
-    run.previous[0] = run.previous[1];
-    run.previous[1] = value;
-    run.previousRefused = refusedNow;
-    run.previousForcedOff = lastForcedOff;
-    run.previousInside = insideNow;
     // 5, 6
     CheckPrediction(out);
     // 7
@@ -1205,6 +1218,10 @@ Output PlayStep(World& world, Run& run, bool isStatic)
           "a step allocated, or tested more ground than it ordered on");
     // 11
     Check(11, SameOutput(out, twin) && again.calls == log.calls, "the same inputs gave another decision");
+    // 39 (AT.8): while a spell's movement carries the bot, no order and no stop for any decision, no ground tested
+    if (carriedStep && run.list.count)
+        Check(39, d.move == Move::None && out.report.state == State::Carried && log.calls == 0,
+              "a carried bot got an order or a stop");
 
     run.memory = out.memory;
     if (d.move == Move::Go)
@@ -1267,6 +1284,7 @@ Run Play(World& world, Script& script, int steps, Each&& each)
             Check(7, !Active(run.list), "a death left entries in the list");
         }
         world.bot.canMove = !(step >= script.stunFrom && step < script.stunTo);
+        world.bot.carried = step >= script.carriedFrom && step < script.carriedTo;
         if (world.voidOn && step == world.voidEnds)
             world.voidOn = false;
         Output const out = PlayStep(world, run, world.isStatic);
@@ -3551,6 +3569,49 @@ bool WalkRankHolds()
            RankOf(Rank::Walk) > Steering::RankValue(Steering::WAKE_RANK);
 }
 
+// AT7 (AT.8): a spell's movement carries the bot: no order and no stop while it lasts, the entries keep their lapses
+// and the first step after the landing orders; an entry that lapses while the bot is carried is gone
+void CaseCarried()
+{
+    currentCase = "carried";
+    {
+        World world = OpenWorld({0.0f, 0.0f});
+        Script script;
+        SetPlace(world, script, {40.0f, 0.0f});
+        script.carriedFrom = 2;
+        script.carriedTo = 5;
+        std::array<Move, 7> moves{};
+        std::array<State, 7> states{};
+        Play(world, script, 7,
+             [&](int step, Output const& out, Run const&)
+             {
+                 moves[step] = out.decision.move;
+                 states[step] = out.report.state;
+             });
+        Check(39,
+              moves[1] == Move::Go && moves[2] == Move::None && moves[4] == Move::None && states[3] == State::Carried &&
+                  moves[5] == Move::Go && states[5] != State::Carried,
+              "carried: a trip held while carried, ordered at the first step after the landing");
+    }
+    {
+        World world = OpenWorld({0.0f, 0.0f});
+        Script script;
+        SetPlace(world, script, {40.0f, 0.0f});
+        script.stopRenewAt = 1;
+        script.carriedFrom = 1;
+        script.carriedTo = 30;
+        int lastActive = -1;
+        Play(world, script, 30,
+             [&](int step, Output const&, Run const& run)
+             {
+                 if (Active(run.list))
+                     lastActive = step;
+             });
+        Check(39, lastActive >= 0 && lastActive < static_cast<int>(RENEW_LAPSE_MS / STEP_MS) + 1,
+              "carried: an entry that lapses while the bot is carried ends");
+    }
+}
+
 void HandMade()
 {
     currentSeed = 0;
@@ -4685,6 +4746,71 @@ void TestRefusedRows()
     std::printf("FAIL the walk's refused rows\n");
 }
 
+// Invariant 39 over generated worlds: each world played as built and again with a carry; at every step the lists
+// agree (the same entries, the same lapses), and the first step after the landing is no carried one and orders
+// unless the world itself refuses a move
+void SearchCarried(int worlds)
+{
+    long carriedSteps = 0;
+    long landedOrders = 0;
+    for (int flee = 0; flee < 2; ++flee)
+        for (int i = 0; i < worlds; ++i)
+        {
+            std::uint32_t const seed = (flee ? FLEE_SEED : SEED) + static_cast<std::uint32_t>(i) * 7919u;
+            int const steps = flee ? FLEE_STEPS : WORLD_STEPS;
+            int const from = 3 + static_cast<int>(seed % static_cast<std::uint32_t>(steps / 2));
+            int const to = from + 1 + static_cast<int>((seed / 16u) % 6u);
+            auto make = [&](World& world, Script& script)
+            {
+                if (flee)
+                    MakeFleeWorld(world, script);
+                else
+                    MakeWorld(world, script);
+            };
+            std::vector<std::vector<std::uint32_t>> plain(static_cast<std::size_t>(steps));
+            {
+                currentSeed = seed;
+                currentCase = flee ? "flee-search" : "search";
+                World world(seed);
+                Script script;
+                make(world, script);
+                Play(world, script, steps,
+                     [&](int step, Output const&, Run const& run)
+                     {
+                         for (std::size_t e = 0; e < run.list.count; ++e)
+                             plain[static_cast<std::size_t>(step)].push_back(run.list.entries[e].endsAtMs);
+                     });
+            }
+            currentCase = "carried-search";
+            World world(seed);
+            Script script;
+            make(world, script);
+            script.carriedFrom = from;
+            script.carriedTo = to;
+            Play(world, script, steps,
+                 [&](int step, Output const& out, Run const& run)
+                 {
+                     std::vector<std::uint32_t> lapses;
+                     for (std::size_t e = 0; e < run.list.count; ++e)
+                         lapses.push_back(run.list.entries[e].endsAtMs);
+                     Check(39, lapses == plain[static_cast<std::size_t>(step)],
+                           "a carry changed the entries or their lapses");
+                     carriedSteps += step >= from && step < to ? 1 : 0;
+                     if (step != to || !run.list.count)
+                         return;
+                     State const state = out.report.state;
+                     bool const refused =
+                         state == State::CannotMove || state == State::NoGround || state == State::NoWay;
+                     landedOrders += out.decision.move != Move::None ? 1 : 0;
+                     Check(39, state != State::Carried && (out.decision.move != Move::None || refused),
+                           "the first step after the landing gave no order");
+                 });
+        }
+    currentSeed = 0;
+    std::printf("carried: %d worlds a kind, %ld carried steps, %ld orders at the first step after the landing\n",
+                worlds, carriedSteps, landedOrders);
+}
+
 int main(int argc, char** argv)
 {
     if (argc == 3 && std::strcmp(argv[1], "trace") == 0)
@@ -4746,6 +4872,8 @@ int main(int argc, char** argv)
     SearchWalk(WALK_WORLDS, true);
     ThreatCases();
     SearchThreat(THREAT_WORLDS, true);
+    CaseCarried();
+    SearchCarried(CARRIED_WORLDS);
     std::printf("search: %d worlds of %d steps from seed %u\n", SEARCH_WORLDS, WORLD_STEPS, SEED);
     std::printf(
         "invariant 4 exempted (all cases; search worlds): %ld returns the ground forced (%ld worlds), %ld "

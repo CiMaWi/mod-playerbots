@@ -71,6 +71,7 @@ struct Store
     std::uint32_t steps = 0;
     std::uint32_t orders = 0;
     std::uint32_t stops = 0;
+    std::uint32_t carried = 0;  // steps a spell's movement carried the bot: no order and no stop given (AT.8)
     std::uint32_t groundTests = 0;
     std::uint32_t refusedLaunches = 0;
     std::uint32_t refusedRaw = 0;   // raw movement orders of the bot's AI the layer held back (Refuses)
@@ -190,6 +191,9 @@ enum class Raw : std::uint8_t
 bool Refuses(PlayerbotAI* botAI, Raw raw = Raw::Move);
 // The same where only the player is at hand; a player no bot AI drives is never refused
 bool Refuses(Player* bot, Raw raw = Raw::Move);
+// A spell's movement carries the bot (AT.8): the engine's controlled slot is busy (a charge, an intercept, a leap, a
+// jump, a knockback, a fear, a distract). The layer gives no order and no stop then, and no flight is taken
+bool Carried(Player* bot);
 
 // A recovery began (AS15, AS.56, INTERFACE.md §19.5; Awareness's store holds it): the watch arms with no move, and
 // when a creature's default keep-out covers the bot now or within the horizon (SteeringRules::AnyRecoveryNear) the

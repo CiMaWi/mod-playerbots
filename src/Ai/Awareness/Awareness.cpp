@@ -3481,8 +3481,8 @@ bool TakeFlight(PlayerbotAI* botAI, FlightCause cause)
     Player* bot = botAI ? botAI->GetBot() : nullptr;
     Store* store = botAI ? botAI->awareness.get() : nullptr;
     if (!bot || !store || !store->fightOpen || store->fleeing ||
-        !AwarenessRules::MayTakeFlight(store->fled, cause == FlightCause::Unfightable) || !bot->IsInWorld() ||
-        !bot->IsAlive())
+        !AwarenessRules::MayTakeFlight(store->fled, cause == FlightCause::Unfightable, Steering::Carried(bot)) ||
+        !bot->IsInWorld() || !bot->IsAlive())
         return false;
     // AS27b (AS.39): the engine rule's leave asks again while the bot is unfightable; a flight of this fight that found
     // no ground under the bot is not taken again from the same spot (it would end `ground` at once, its stop costing

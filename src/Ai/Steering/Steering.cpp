@@ -84,6 +84,7 @@ std::atomic<std::uint64_t> watchMsAll{0};
 std::atomic<std::uint64_t> watchWakesAll{0};
 std::atomic<std::uint64_t> sightPictureAll{0};  // AT1b: the near fill's sights read from the awareness picture
 std::atomic<std::uint64_t> sightRaysAll{0};     // and asked of the engine
+std::atomic<std::uint64_t> carriedAll{0};       // AT7: steps a spell's movement carried the bot (no order, no stop)
 
 // The rows (§13), named once: the active layer's four; the watch's read and rule, and its whole step by the units seen
 enum RowOf : std::uint8_t
@@ -98,6 +99,7 @@ enum RowOf : std::uint8_t
     ROW_WATCH_FEW,    // 1 to 8
     ROW_WATCH_MANY,   // 9 to 32
     ROW_WALK_CHOICE,  // the walk's choice at a watch step with attention, its judgements and probe (AS18b)
+    ROW_CARRIED,      // a step a spell's movement carried the bot: its count is the orders held (AT7)
     ROWS
 };
 
@@ -113,7 +115,8 @@ PerformanceData* Row(RowOf which)
         sPerfMonitor.acquire(PERF_MON_VALUE, "steering watch step 0 units"),
         sPerfMonitor.acquire(PERF_MON_VALUE, "steering watch step 1-8 units"),
         sPerfMonitor.acquire(PERF_MON_VALUE, "steering watch step 9-32 units"),
-        sPerfMonitor.acquire(PERF_MON_VALUE, "steering walk choice")};
+        sPerfMonitor.acquire(PERF_MON_VALUE, "steering walk choice"),
+        sPerfMonitor.acquire(PERF_MON_VALUE, "steering carried")};
     if (!PerfMonitor::IsEnabled())
         return nullptr;
     return rows[which];
@@ -232,6 +235,8 @@ char const* StateWord(SteeringRules::State state)
             return "noground";
         case SteeringRules::State::NoWay:
             return "noway";
+        case SteeringRules::State::Carried:
+            return "carried";
     }
     return "other";
 }
@@ -714,7 +719,7 @@ void Disarm(Store& store)
 
 void End(PlayerbotAI* botAI, Player* bot, Store& store, EndWhy why)
 {
-    if ((why == EndWhy::Cleared || why == EndWhy::Lapsed) && OwnOrderRuns(bot, store))
+    if ((why == EndWhy::Cleared || why == EndWhy::Lapsed) && OwnOrderRuns(bot, store) && !Carried(bot))
     {
         bot->StopMoving();
         ++store.stops;
@@ -760,6 +765,7 @@ SteeringRules::Bot BotOf(Player* bot)
     me.y = bot->GetPositionY();
     me.facing = bot->GetOrientation();
     me.canMove = CanMove(bot) && !bot->IsInFlight() && !bot->GetVehicle();
+    me.carried = Carried(bot);
     me.speed = me.canMove ? AllowedSpeed(bot, false) : 0.0f;
     me.petYards = PetYards(bot);
     return me;
@@ -1101,8 +1107,12 @@ bool ActWalk(PlayerbotAI* botAI, Player* bot, Store& store, SteeringRules::WalkO
             AttackWalk(botAI, bot, store, out);
             break;
         case WalkAnswer::Again:
-            bot->StopMoving();
-            ++store.stops;
+            // AT.8: no stop while a spell's movement carries the bot; the walk orders afresh once it landed
+            if (!Carried(bot))
+            {
+                bot->StopMoving();
+                ++store.stops;
+            }
             ++store.walkAgain;
             botAI->GetAiObjectContext()->GetValue<LastMovement&>("last movement")->Get().clear();
             WakeAI(botAI, store);
@@ -1321,6 +1331,13 @@ void Step(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now)
     store.memory = store.last.memory;
     store.groundTests += store.last.groundTests;
     groundAll.fetch_add(store.last.groundTests, std::memory_order_relaxed);
+    // AT.8: a carried bot's decision is no move (SteeringRules::State::Carried), so Order gives no order and no stop
+    if (store.last.report.state == SteeringRules::State::Carried)
+    {
+        PerfMonitorScope const scope(Row(ROW_CARRIED));
+        ++store.carried;
+        carriedAll.fetch_add(1, std::memory_order_relaxed);
+    }
     Order(bot, store, store.last.decision);
     // The wake (§9): a change of the state, or a rank at or above the mark that breaks where none that high was broken
     std::uint8_t const brokenHigh = HighestBroken(store.last);
@@ -1329,7 +1346,10 @@ void Step(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now)
     store.brokenHigh = brokenHigh;
     if (store.last.report.state != before)
         StateRow(bot, store, now);
-    // The wobble (AS.23): the moves went A, B, then back to A, and the ground did not force it
+    // The wobble (AS.23): the moves went A, B, then back to A, and the ground did not force it. A carried step is no
+    // move of the layer (AT.8): the moves stay as they were before it
+    if (store.last.report.state == SteeringRules::State::Carried)
+        return;
     std::uint8_t const move = SteeringRules::MoveOf(store.last.decision);
     if (SteeringRules::Wobbles(store.moveA, store.moveB, move, store.refusedBefore, store.refusedNow))
         WobbleRow(bot, store, move, now);
@@ -1562,6 +1582,8 @@ char const* StateName(SteeringRules::State state)
             return "no ground";
         case SteeringRules::State::NoWay:
             return "no way";
+        case SteeringRules::State::Carried:
+            return "carried";
     }
     return "?";
 }
@@ -1631,9 +1653,9 @@ std::vector<std::string> PrintLines(PlayerbotAI* botAI, Player* bot, std::string
 {
     std::vector<std::string> lines;
     std::string const name = tag.empty() ? bot->GetName() : bot->GetName() + " " + std::string(tag);
-    std::string const all =
-        Acore::StringFormat("server: steps {} orders {} ground tests {} raw orders denied {}", stepsAll.load(),
-                            ordersAll.load(), groundAll.load(), refusedRawAll.load());
+    std::string const all = Acore::StringFormat(
+        "server: steps {} orders {} ground tests {} raw orders denied {} carried {}", stepsAll.load(), ordersAll.load(),
+        groundAll.load(), refusedRawAll.load(), carriedAll.load());
     Store const* store = botAI->steering.get();
     if (!store)
     {
@@ -1647,12 +1669,13 @@ std::vector<std::string> PrintLines(PlayerbotAI* botAI, Player* bot, std::string
                                                                      : "none";
     lines.push_back(Acore::StringFormat(
         "[AW] {} steer: active {} state {} at {:.1f} {:.1f} moving {} list {} units {} decision {} {:.0f} deg "
-        "{:.1f} yd quiet {} ms stuck {} ms; steps {} orders {} stops {} ground tests {} launches lost {} walked {:.1f} "
+        "{:.1f} yd quiet {} ms stuck {} ms; steps {} orders {} stops {} carried {} ground tests {} launches lost {} "
+        "walked {:.1f} "
         "yd moving {} ms raw held {} wakes {} woken checks {} wobbles {} rows {}; {}",
         name, SteeringRules::Active(store->list) ? "true" : "false", StateName(last.report.state), bot->GetPositionX(),
         bot->GetPositionY(), bot->movespline->Finalized() ? "no" : "yes", store->list.count, store->unitCount, move,
         decision.angle / DEGREE, decision.yards, last.report.quietMs, last.report.stuckMs, store->steps, store->orders,
-        store->stops, store->groundTests, store->refusedLaunches, store->walkedYards, store->movingMs,
+        store->stops, store->carried, store->groundTests, store->refusedLaunches, store->walkedYards, store->movingMs,
         store->refusedRaw, store->wakes, store->wokenChecks, store->wobbles, store->wobbleRows, all));
     // The directions the last step's ground fell short on (degrees:yards reached; not "refused": scenario.js reads
     // that word in a reply as a failed command) and the pet the default keep-outs make room for
@@ -1868,6 +1891,8 @@ bool Refuses(PlayerbotAI* botAI, Raw raw)
 }
 
 bool Refuses(Player* bot, Raw raw) { return bot && Refuses(GET_PLAYERBOT_AI(bot), raw); }
+
+bool Carried(Player* bot) { return bot->GetMotionMaster()->GetMotionSlot(MOTION_SLOT_CONTROLLED) != nullptr; }
 
 void Update(PlayerbotAI* botAI, Player* bot)
 {

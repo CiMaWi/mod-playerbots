@@ -13651,9 +13651,11 @@ void TestAs29bNamed()
     Check(TurnAsked(true, 5000, 5001) && !TurnAsked(false, 5000, 5000 + FLIGHT_TURN_ASK_MS - 1) &&
               TurnAsked(false, 5000, 5000 + FLIGHT_TURN_ASK_MS) && FLIGHT_TURN_ASK_MS == 1000,
           "turn: asked on a change of the chasers, else once a second");
-    Check(MayTakeFlight(false, false) && !MayTakeFlight(true, false) && MayTakeFlight(true, true) &&
-              MayTakeFlight(false, true),
+    Check(MayTakeFlight(false, false, false) && !MayTakeFlight(true, false, false) &&
+              MayTakeFlight(true, true, false) && MayTakeFlight(false, true, false),
           "turn: one flight per fight; only the engine rule's leave is taken in a fight that had one");
+    Check(!MayTakeFlight(false, false, true) && !MayTakeFlight(false, true, true) && !MayTakeFlight(true, true, true),
+          "carried (AT.8): no flight is taken while a spell's movement carries the bot, whatever the cause");
     // The end: turned before ground that leaves no step, after a death and the quiet second
     FlightNow on{false, 1, false, 1000, 30000, 2000, 2000};
     FlightNow turns = on;
@@ -13855,7 +13857,7 @@ void TestAs29bGenerated()
         leftFled += JudgeFight(fled).verdict == FightVerdict::Leave ? 1 : 0;
         leftFresh += JudgeFight(fight).verdict == FightVerdict::Leave ? 1 : 0;
     }
-    Check(!leftFled && leftFresh > 50 && !MayTakeFlight(true, false) && MayTakeFlight(true, true),
+    Check(!leftFled && leftFresh > 50 && !MayTakeFlight(true, false, false) && MayTakeFlight(true, true, false),
           "turn: 1000 generated fights after a turn answer stay (the same unfled leave in many); the take's guard "
           "lets only the engine rule's leave through");
     // Every flight still ends: a step that turns ends it at once, and none goes past its bound and the quiet second

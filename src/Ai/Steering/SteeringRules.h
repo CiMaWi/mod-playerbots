@@ -472,6 +472,9 @@ struct Bot
     float facing = 0.0f;
     float speed = 0.0f;  // its allowed speed now: a bot runs or stands
     bool canMove = true;
+    // A spell's movement carries it (the engine's controlled slot: a charge, jump, knockback, fear; AT.8): no order and
+    // no stop until it lands
+    bool carried = false;
     float petYards = 0.0f;  // the distance its pet follows it at, the pet's reach included; 0 without a pet out
 };
 
@@ -580,7 +583,7 @@ inline void Prepare(Input const& in, Prepared& p)
     p.entryCount =
         p.listCount + AddDefaults(p.units, p.unitCount, p.entries.data(), p.listCount, in.defaultRank, in.bot.petYards,
                                   p.flees, p.entries.data() + p.listCount, ENTRIES_MAX - p.listCount);
-    p.canMove = in.bot.canMove && in.bot.speed > 0.0f;
+    p.canMove = in.bot.canMove && !in.bot.carried && in.bot.speed > 0.0f;
     p.yards = in.bot.speed * ORDER_SECONDS;
     std::array<std::uint8_t, RANKS_MAX> counts{};
     for (std::size_t e = 0; e < p.entryCount; ++e)
@@ -847,7 +850,8 @@ enum class State : std::uint8_t
     NoProgress,
     CannotMove,
     NoGround,
-    NoWay  // a fleeing bot, free to move, whose ground refused every direction: no move (AS.39; the flight is caught)
+    NoWay,   // a fleeing bot, free to move, whose ground refused every direction: no move (AS.39; the flight is caught)
+    Carried  // a spell's movement carries the bot (AT.8): no move; before every other state
 };
 
 enum class EntryState : std::uint8_t
@@ -1321,7 +1325,9 @@ Output Decide(Input const& in, GroundTest&& ground)
     report.stuckMs = m.broken ? now - m.improvedAtMs : 0;
     report.noProgress = m.broken && report.stuckMs >= NO_PROGRESS_MS;
     report.quietMs = now - m.pushedAtMs;
-    if (!p.canMove)
+    if (in.bot.carried)
+        report.state = State::Carried;
+    else if (!p.canMove)
         report.state = State::CannotMove;
     else if (noGround)
         report.state = State::NoGround;

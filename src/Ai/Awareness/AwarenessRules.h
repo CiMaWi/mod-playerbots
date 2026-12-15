@@ -3209,8 +3209,8 @@ inline TargetAnswer JudgeTurn(Picture const& picture, std::int16_t aim, UnitList
 }
 
 // The take's guard (AS.27, S3): one flight per fight; only the engine rule's leave (unfightable) is taken in a fight
-// that had one
-constexpr bool MayTakeFlight(bool fled, bool unfightable) { return !fled || unfightable; }
+// that had one. None while a spell's movement carries the bot (AT.8): the next tick judges it landed
+constexpr bool MayTakeFlight(bool fled, bool unfightable, bool carried) { return !carried && (!fled || unfightable); }
 
 // What the moments of active fleeing read (§3.10 part 5)
 struct FleeFacts
