@@ -1715,6 +1715,52 @@ void RouteSwitch()
               "interlude in front of it; once per replacement (mutant: the row by the replacement alone, the rule "
               "before QT13)");
 
+        // Planner-2 PT9: the route's row is written where the new route's first order starts, not at the take. The
+        // plan's take sets the flag (TakeGoals, the rule RouteRowDue), a start writes at most one row (TakeRouteRow);
+        // `rows` counts the rows written: one per option's own start (StartOption) and per TakeRouteRow
+        auto const takenPlan = [&]()
+        {
+            auto [goals, was] = replacedBy({});
+            goals.run.running = true;
+            if (RouteRowDue(OrderReplaced(goals), was, goals.slot.Changes(), goals.slot))
+                goals.route.rowDue = true;
+            return goals;
+        };
+        std::size_t rows = 0;
+        BotGoals ends = takenPlan();  // the order ends replaced and the route goal ends in the same update
+        bool const flagged = ends.route.rowDue;
+        EndRun(ends, 5);
+        BeginRun(ends, 99, 5);  // the idle step starts the plan's next option: its own row
+        ends.slot.Set(GoalOf(Goals::GoalKind::Gather, 7, Source::Planner));
+        ++rows;
+        rows += TakeRouteRow(ends) ? 1 : 0;
+        BotGoals ended = takenPlan();  // the goal ends and another holds the slot, nothing reset the flag
+        EndRun(ended, 5);
+        ended.slot.Set(GoalOf(Goals::GoalKind::Gather, 7, Source::Planner));
+        rows += TakeRouteRow(ended) ? 1 : 0;
+        bool const endedOnce = rows == 1 && flagged;
+        BotGoals goesOn = takenPlan();  // the route goal goes on: its new first order starts
+        bool const startsNext = sameAs(NextOrder(goesOn, anyOpen, none), c);
+        std::size_t routeRows = 0;
+        routeRows += TakeRouteRow(goesOn) ? 1 : 0;
+        routeRows += TakeRouteRow(goesOn) ? 1 : 0;  // a second start writes none
+        // an interlude holds the slot when the first order starts
+        BotGoals interlude = takenPlan();
+        interlude.slot.Set(GoalOf(Goals::GoalKind::SickWait, 0, Source::Planner));
+        bool const interludeNone = !TakeRouteRow(interlude) && !interlude.route.rowDue;
+        BotGoals keptRow = running({a, b});  // a kept order: no flag, no row
+        keptRow.slot.Set(routeGoal);
+        keptRow.run.running = true;
+        TakePlan(keptRow, RouteOf({a, c}), 2000);
+        BotGoals laterPlan = takenPlan();  // a laterPlan plan before the order starts: that plan's take decides
+        TakePlan(laterPlan, RouteOf({a, c}), 3000);
+        Check(endedOnce && startsNext && routeRows == 1 && interludeNone && !TakeRouteRow(keptRow) &&
+                  !laterPlan.route.rowDue && !TakeRouteRow(laterPlan),
+              "one goal row (PT9): a replaced order whose route goal ends in the same update gives one row, the "
+              "started option's; one that goes on gives the route's row once, at its first order's start; an "
+              "interlude, a kept order or a laterPlan plan writes none (mutant: the row written at the take, the rule "
+              "before PT9, or a flag that outlives its goal)");
+
         BotGoals keptSame = running({a, b});
         TakePlan(keptSame, RouteOf({a, c}), 2000);
         BotGoals keptBehind = running({a, b});

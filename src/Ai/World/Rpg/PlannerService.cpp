@@ -801,6 +801,8 @@ GoalApply::Reach ReachOf(Player* bot, GoalApply::Active const& goal, QuestTests 
 bool StartFar(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, uint32 node, NodeMemory const& memory,
               uint64 log, uint32 now, char const* word);
 
+void WriteRouteRow(Player* bot, GoalApply::BotGoals& goals);
+
 bool StartRoute(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, uint32 target,
                 char const* word = WorldLog::STATUS_REASON_OTHER)
 {
@@ -820,6 +822,7 @@ bool StartRoute(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, uin
     if (NewRpgInternal::StartRouteOrder(botAI, bot, *next.order, word))
     {
         GoalApply::NoteRouteStart(goals, SpotOf(bot), log);
+        WriteRouteRow(bot, goals);
         Planner::BotState const& state = botAI->planner;
         GoalApply::NoteOrderBegun(goals.route, before && SameOrder(*before, *next.order),
                                   state.snapshotDue || state.pending, moved);
@@ -853,6 +856,7 @@ bool StartFar(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, uint3
         if (next.order->mapId == bot->GetMapId() && NewRpgInternal::StartRouteOrder(botAI, bot, *next.order, word))
         {
             GoalApply::NoteRouteStart(goals, SpotOf(bot), log);
+            WriteRouteRow(bot, goals);
             return true;
         }
         goals.route.running.reset();
@@ -867,6 +871,7 @@ bool StartFar(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, uint3
             return false;
         }
         RpgStatus::Start(botAI, RpgStatus::TripTo(PositionOf(place)), word);
+        WriteRouteRow(bot, goals);
         return true;
     }
     if (next.step != GoalApply::RouteStep::Order)
@@ -877,6 +882,7 @@ bool StartFar(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, uint3
         return false;
     }
     GoalApply::NoteRouteStart(goals, SpotOf(bot), log);
+    WriteRouteRow(bot, goals);
     // Questing-3 QT3c: a move that reached its place (the night checks count the moves that did not)
     WorldLog::Decision(bot, WorldLogFormat::DecisionKind::QuestField, "move", "arrived",
                        static_cast<float>(goals.route.farTrips), {}, node);
@@ -1319,8 +1325,9 @@ void LogStrengthEnd(PlayerbotAI* botAI, GoalApply::BotGoals const& goals, bool b
 }
 
 // The route goal's row again, for the route a new plan gave the running goal (questing WQ18b part 3), so the log shows
-// which goal the bot follows after a pickup's plan: written once the plan's switch is done, only where the route goal
-// still holds the slot (questing-3 QT13, GoalApply::RouteRowDue). A plan that keeps the running order writes no goal
+// which goal the bot follows after a pickup's plan: due once the plan's switch is done, only where the route goal
+// still holds the slot (questing-3 QT13, GoalApply::RouteRowDue), written when the new route's first order starts
+// (planner-2 PT9, WriteRouteRow), so it names a goal the bot holds. A plan that keeps the running order writes no goal
 // row (its `quest_field kept_*` row says so, MarkOrderKept): the goal's last row still names what the bot does. The
 // option is the held goal's, near or far (questing-3 QT3b, GoalApply::RouteOptionOf)
 void LogRouteGoal(Player* bot, Goals::GoalPlan const& plan, uint32 target)
@@ -1329,6 +1336,14 @@ void LogRouteGoal(Player* bot, Goals::GoalPlan const& plan, uint32 target)
     std::size_t const index = GoalApply::RouteOptionOf(ranked, target);
     if (index < ranked.options.size())
         LogGoal(bot, GoalApply::ChosenFirst(ranked, index), plan.route);
+}
+
+// Planner-2 PT9: the route's goal row, where the new route's first order or step starts (StartRoute, StartFar): once,
+// from the plan the bot holds now (a later plan took the flag with its route)
+void WriteRouteRow(Player* bot, GoalApply::BotGoals& goals)
+{
+    if (GoalApply::TakeRouteRow(goals) && goals.plan)
+        LogRouteGoal(bot, *goals.plan, goals.slot.Query().target);
 }
 
 // The quest places a plan left out because awareness calls their ground deadly for the bot (questing-2 QS16b): one
@@ -1834,7 +1849,7 @@ void TakeGoals(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Resu
     }
     ConsiderSwitch(botAI, bot, goals, now, TestsOf(bot, workable), replaced && !wasReplaced);
     if (GoalApply::RouteRowDue(replaced, wasReplaced, changesAtPlan, goals.slot))
-        LogRouteGoal(bot, *answer->plan, goals.slot.Query().target);
+        goals.route.rowDue = true;  // planner-2 PT9: written when the new route's first order starts (WriteRouteRow)
     // Assembly's offers (groups and guilds WS12c): a take started its Join goal above; every other offer the plan
     // answered is declined now (DeclineOffers). A bot in a status the plan does not break answers so too: late is
     // declined. An idle bot's unused plan is applied by the idle step next (ApplyPlan), which takes or declines its

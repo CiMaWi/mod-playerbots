@@ -480,6 +480,9 @@ struct RouteGoal
     std::optional<QuestOrder> running;  // the order the executor runs
     std::size_t next{0};                // into the held route's orders: those before it lie behind the bot
     bool replaced{false};               // the newest route ends the running order as replaced (RefreshRoute)
+    // Planner-2 PT9: the plan that replaced the running order left the route goal in the slot, so its goal row is due;
+    // it waits for the new route's first order (TakeRouteRow). A route built again or a goal's start drops it
+    bool rowDue{false};
     // Questing-3 QT3b: a far goal's order (NextFar), taken from the plan at its first start; set: the goal is far
     std::optional<QuestOrder> farOrder;
     std::uint8_t farTrips{0};  // the trips to it given
@@ -953,6 +956,8 @@ inline bool QuestInRoute(Goals::RoutePlan const* route, QuestOrder const& order)
 inline void RefreshRoute(RouteGoal& goal, Goals::RoutePlan const* fresh, OrderAtPlan const& at = {})
 {
     bool const provisional = std::exchange(goal.provisional, false);
+    // planner-2 PT9: the earlier plan's row; TakeGoals sets it again after this plan's switch
+    goal.rowDue = false;
     if (goal.farOrder)  // questing-3 QT3b: a far goal's order is no near route's; the plan's switch decides on it
     {
         goal.replaced = false;
@@ -1909,6 +1914,18 @@ inline std::size_t RouteOptionOf(Goals::Ranked const& ranked, std::uint32_t targ
 inline bool RouteRowDue(bool replaced, bool wasReplaced, std::uint32_t changesAtPlan, Slot const& slot)
 {
     return replaced && !wasReplaced && slot.Changes() == changesAtPlan && RunsRoute(slot.Query());
+}
+
+// Planner-2 PT9: the route goal's row, due by RouteRowDue at the plan's take, is written when the new route's first
+// order (or the far goal's first step) starts, not at the take: the replaced order and often the route goal end in
+// the same update and the idle step starts the plan's next option with a row of its own, so a row at the take named
+// a goal held for 0 ms. True once, while the route goal still runs; a flag found with another goal running is dropped
+inline bool TakeRouteRow(BotGoals& goals)
+{
+    if (!goals.route.rowDue)
+        return false;
+    goals.route.rowDue = false;
+    return goals.run.running && RunsRoute(goals.slot.Query());
 }
 
 // A goal (no interlude) starts: its run and its route progress start anew
