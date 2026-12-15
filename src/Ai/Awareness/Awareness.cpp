@@ -3222,7 +3222,7 @@ void SetFlightEntries(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32
 // AS27b: the layer's last step, when it is the flight's (it states that the bot flees). The fresh creatures its step
 // enters become pulls, each once, with its head start from where the step passes it (AS.41: its run pace against the
 // bot's); the nearest pass is kept for the `moves` row. True when the ground left the fleeing bot no way (AS.39): the
-// flight ends `caught` in this tick; so does one on no ground (no polygon under it: no step the layer can order). A bot
+// flight ends `ground` in this tick; so does one on no ground (no polygon under it: no step the layer can order). A bot
 // that cannot move reports CannotMove, never either
 bool ReadFlightStep(Player* bot, Store& store, SteeringRules::Report const* report, std::uint32_t nowMs)
 {
@@ -3362,20 +3362,20 @@ void RecoveryTick(PlayerbotAI* botAI, Player* bot, Store& store)
 // yards walked | seconds << 16, amount the health lost in % of the maximum, all of it at a death), AS.26's watch row
 // `pressed` for a flight the layer was pressed in, the held stances back, the moments cleared, the end as a
 // `decision fight` row (choice the end's word, reason flight, value the seconds since the take, ref the chasers left).
-// `caught` and `bound` (AS29): the bot turns, its target back (else the nearest chaser that fights it), and the fight
+// `ground` and `bound` (AS29): the bot turns, its target back (else the nearest chaser that fights it), and the fight
 // is judged again with the chasers left (one flight per fight: scope Fled, stay). The fight's answer stays `stay`
 // until it closes; no engine changes. `turned` (AS29b, AS.46) does the same with the turn's aim as the target; its
 // decision row's alternatives are the turn's ours and weight, and it opens no careful stretch (AfterFlight)
 void EndFlight(PlayerbotAI* botAI, Player* bot, Store& store, AwarenessRules::FlightOutcome end)
 {
-    // AS15 (AS.58): a reset begins the recovery, caught, bound and turned mark it due (it begins at the combat flag's
+    // AS15 (AS.58): a reset begins the recovery, ground, bound and turned mark it due (it begins at the combat flag's
     // fall), a death drops it. A reset's stay is set before the flight's entries go (Steering::Recover, when a
     // creature is near), so the layer does not hand the bot back and wake it in between. Its row follows the end's
     bool recoveryBegun = false;
     if (RecoversHere(botAI, bot))
     {
         bool const opensStretch =
-            (end == AwarenessRules::FlightOutcome::Reset || end == AwarenessRules::FlightOutcome::Caught ||
+            (end == AwarenessRules::FlightOutcome::Reset || end == AwarenessRules::FlightOutcome::Ground ||
              end == AwarenessRules::FlightOutcome::Bound) &&
             !store.flightNoGround;
         AwarenessRules::RecoveryAtEnd(store.recovery, end, opensStretch, getMSTime());
@@ -3429,7 +3429,7 @@ void EndFlight(PlayerbotAI* botAI, Player* bot, Store& store, AwarenessRules::Fl
     else
         WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Fight, AwarenessRules::Word(end), "flight", flightSeconds,
                            {{"worth", worth}}, store.flightChasers.count);
-    if ((end == AwarenessRules::FlightOutcome::Caught || end == AwarenessRules::FlightOutcome::Bound ||
+    if ((end == AwarenessRules::FlightOutcome::Ground || end == AwarenessRules::FlightOutcome::Bound ||
          end == AwarenessRules::FlightOutcome::Turned) &&
         bot->IsAlive())
     {
@@ -3485,7 +3485,7 @@ bool TakeFlight(PlayerbotAI* botAI, FlightCause cause)
         !bot->IsAlive())
         return false;
     // AS27b (AS.39): the engine rule's leave asks again while the bot is unfightable; a flight of this fight that found
-    // no ground under the bot is not taken again from the same spot (it would end `caught` at once, its stop costing
+    // no ground under the bot is not taken again from the same spot (it would end `ground` at once, its stop costing
     // the bot its fight each time)
     if (store->fled && store->flightNoGround &&
         std::hypot(bot->GetPositionX() - store->takeX, bot->GetPositionY() - store->takeY) < FLIGHT_SAME_SPOT_YARDS)
@@ -3577,9 +3577,10 @@ bool TakeFlight(PlayerbotAI* botAI, FlightCause cause)
     // The fight is marked fled: judged once more it answers stay (scope Fled), so the trigger reads only the answer
     JudgeOpenFight(bot, *store, store->fightAnswer.why);
     store->moments = AwarenessRules::MomentsOf(AwarenessRules::FleeFacts{true, inReach, HeldNow(bot)});
-    // AS.39, AS.41: no way on the ground, or the pulls of the first step's way, and the flight ends caught at once
-    if (noWay || !pulled.lives)
-        EndFlight(botAI, bot, *store, AwarenessRules::FlightOutcome::Caught);
+    // AS.39: no way on the ground, and the flight ends `ground` at once. AT.7: the forecast with the first step's pulls
+    // ends nothing (the take's gate was TakesFlight's); it gives the take row and the bound
+    if (noWay)
+        EndFlight(botAI, bot, *store, AwarenessRules::FlightOutcome::Ground);
     if (pmo)
         pmo->finish();
     return true;
@@ -3634,7 +3635,8 @@ void OnFlightTick(PlayerbotAI* botAI)
     // AS27b: its pulls and whether the ground left no way
     SteeringRules::Report const* report = Steering::Read(botAI);
     bool const noWay = ReadFlightStep(bot, *store, report, nowMs);
-    // AS11b: the chasers read again and the forecast asked; the step of AS11a (FlightNext) ends the flight or goes on
+    // AS11b: the chasers read again and the forecast asked who still fights the bot (AT.7: its verdict ends nothing);
+    // the step of AS11a (FlightNext) ends the flight or goes on
     AwarenessRules::FlightNow now;
     now.dead = !bot->IsAlive();
     now.takeMs = store->flight.takeMs;
@@ -3653,7 +3655,7 @@ void OnFlightTick(PlayerbotAI* botAI)
         AimAtChaser(botAI, bot, nearest);
         AwarenessRules::FlightForecast const forecast = FlightForecastNow(bot, *store, nowMs);
         now.fighting = forecast.chasing;
-        now.lives = forecast.lives && !noWay;
+        now.noGround = noWay;
         if (now.fighting)
             store->flightFoughtMs = nowMs;
         now.foughtMs = store->flightFoughtMs;

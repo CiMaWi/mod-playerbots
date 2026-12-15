@@ -12128,29 +12128,30 @@ void TestAs11aNamed()
           "flight: a leave is refused when the answer is stay while staying ends at or below the margin, not while it "
           "waits for a kill");
     // The ends
-    FlightNow now{false, 1, true, 1000, 30000, 2000};
+    FlightNow now{false, 1, false, 1000, 30000, 2000};
     FlightNow dead = now;
     dead.dead = true;
     dead.fighting = 0;
     FlightNow reset = now;
     reset.fighting = 0;
-    FlightNow caughtNow = now;
-    caughtNow.lives = false;
+    FlightNow groundNow = now;
+    groundNow.noGround = true;
     FlightNow bound = now;
     bound.nowMs = 31000;
     reset.foughtMs = now.nowMs - FLIGHT_QUIET_MS;
     Check(FlightNext(now) == FlightOutcome::On && FlightNext(dead) == FlightOutcome::Died &&
-              FlightNext(reset) == FlightOutcome::Reset && FlightNext(caughtNow) == FlightOutcome::Caught &&
-              FlightNext(bound) == FlightOutcome::Bound && AllWordsDistinct<FlightOutcome>(),
-          "flight: the ends died, reset, caught and bound, else on");
-    // AS29 (AS.42): a reset takes one quiet second; within it the flight goes on, never caught by a lost way, and a
+              FlightNext(reset) == FlightOutcome::Reset && FlightNext(groundNow) == FlightOutcome::Ground &&
+              FlightNext(bound) == FlightOutcome::Bound && !std::strcmp(Word(FlightOutcome::Ground), "ground") &&
+              AllWordsDistinct<FlightOutcome>(),
+          "flight: the ends died, reset, ground and bound, else on");
+    // AS29 (AS.42): a reset takes one quiet second; within it the flight goes on, never ended by a lost way, and a
     // creature fighting again is judged as any other
     FlightNow quiet = now;
     quiet.fighting = 0;
     quiet.nowMs = 40000;
     quiet.foughtMs = quiet.nowMs - FLIGHT_QUIET_MS + 1;
     FlightNow noWay = quiet;
-    noWay.lives = false;
+    noWay.noGround = true;
     FlightNow past = quiet;
     past.boundMs = 1000;
     FlightNow again = noWay;
@@ -12158,9 +12159,9 @@ void TestAs11aNamed()
     FlightNow over = noWay;
     over.foughtMs = over.nowMs - FLIGHT_QUIET_MS;
     Check(FlightNext(quiet) == FlightOutcome::On && FlightNext(noWay) == FlightOutcome::On &&
-              FlightNext(past) == FlightOutcome::On && FlightNext(again) == FlightOutcome::Caught &&
+              FlightNext(past) == FlightOutcome::On && FlightNext(again) == FlightOutcome::Ground &&
               FlightNext(over) == FlightOutcome::Reset,
-          "flight: a reset takes one second without a fighting creature, and that second is never caught");
+          "flight: a reset takes one second without a fighting creature, and that second never ends at the ground");
     FlightChasers three =
         FlightChasersOf({FlightChaserAt(1, 0.0f, 0.0f, 11, 0, 0.0), FlightChaserAt(2, 0.0f, 0.0f, 15, 0, 0.0),
                          FlightChaserAt(3, 0.0f, 0.0f, 20, 0, 0.0)});
@@ -13057,7 +13058,7 @@ void TestAs13Named()
     Check(first.raised == DangerCause::None && stretch.open && stretch.startMs == 10000 && stretch.x == 0.0f &&
               DangerAt(stretch, As13At(11, 30.0f)) == DangerCause::None,
           "danger: the first flight raises none; its reset opens the stretch at the take's place from its end");
-    As13Flight second{As13At(60, 10.0f), As13At(80, 50.0f), FlightOutcome::Caught};
+    As13Flight second{As13At(60, 10.0f), As13At(80, 50.0f), FlightOutcome::Ground};
     second = As13Run(stretch, second);
     Check(second.raised == DangerCause::FledTwice && DangerAt(stretch, As13At(81, 50.0f)) == DangerCause::FledTwice &&
               DangerAt(stretch, As13At(81, 50.0f, 0.0f, 1)) == DangerCause::None &&
@@ -13219,11 +13220,11 @@ void TestAs15Begin()
     RecoveryAtEnd(reset, FlightOutcome::Reset, true, 1000);
     Check(reset.on && !reset.due && reset.beginMs == 1000 && reset.from == RecoverFrom::Reset,
           "recovery: a reset begins it at the end");
-    for (FlightOutcome const end : {FlightOutcome::Caught, FlightOutcome::Bound, FlightOutcome::Turned})
+    for (FlightOutcome const end : {FlightOutcome::Ground, FlightOutcome::Bound, FlightOutcome::Turned})
     {
         Recovery due;
         RecoveryAtEnd(due, end, end != FlightOutcome::Turned, 1000);
-        Check(due.due && !due.on, "recovery: caught, bound and turned mark it due, not begun");
+        Check(due.due && !due.on, "recovery: ground, bound and turned mark it due, not begun");
         RecoverStepOut const fighting = As15Step(due, 4000, true, true);
         Check(!fighting.begun && fighting.end == RecoverEnd::None && due.due,
               "recovery: a due recovery waits through the fight the end left running");
@@ -13234,12 +13235,12 @@ void TestAs15Begin()
               "recovery: the net counts from the flag's fall, not from the end");
     }
     Recovery died;
-    RecoveryAtEnd(died, FlightOutcome::Caught, true, 1000);
+    RecoveryAtEnd(died, FlightOutcome::Ground, true, 1000);
     RecoverStepOut const dead = As15Step(died, 2000, true, true, false, true);
     Check(!RecoveryLive(died) && dead.end == RecoverEnd::None && !dead.begun,
           "recovery: a due recovery dies with the bot without a row (the rise brings its own)");
     Recovery replaced;
-    RecoveryAtEnd(replaced, FlightOutcome::Caught, true, 1000);
+    RecoveryAtEnd(replaced, FlightOutcome::Ground, true, 1000);
     RecoveryAtEnd(replaced, FlightOutcome::Reset, false, 5000);
     Check(replaced.on && replaced.beginMs == 5000 && replaced.from == RecoverFrom::Reset && !replaced.stretch,
           "recovery: a later flight's end replaces a due one");
@@ -13344,7 +13345,7 @@ int As15Generated(bool show)
         Recovery recovery;
         std::uint32_t now = sequence % 7 == 0 ? 0xFFFF0000u + next() % 0x8000u : 1000 + next() % 100000;
         std::uint32_t const net = 5000 + next() % (RECOVER_NET_SECONDS * 1000);
-        constexpr std::array<FlightOutcome, 4> ENDS{FlightOutcome::Reset, FlightOutcome::Caught, FlightOutcome::Bound,
+        constexpr std::array<FlightOutcome, 4> ENDS{FlightOutcome::Reset, FlightOutcome::Ground, FlightOutcome::Bound,
                                                     FlightOutcome::Turned};
         if (next() % 5 == 0)
             RecoveryAtRise(recovery, now);
@@ -13502,7 +13503,7 @@ void TestAs13OrderNamed()
     // spends it, the next order does not end on it; other readers still see it (DangerAt)
     FlightStretch raisedStretch;
     As13Run(raisedStretch, As13Flight{As13At(100, 0.0f), As13At(110, 30.0f), FlightOutcome::Reset});
-    As13Run(raisedStretch, As13Flight{As13At(120, 10.0f), As13At(130, 40.0f), FlightOutcome::Caught});
+    As13Run(raisedStretch, As13Flight{As13At(120, 10.0f), As13At(130, 40.0f), FlightOutcome::Ground});
     StretchAt const atRaise = As13At(130, 40.0f);
     bool const endsFirst = DangerEndsOrder(OrderDangerAt(raisedStretch, atRaise), 0, 60000, false);
     OrderDanger previous;
@@ -13517,7 +13518,7 @@ void TestAs13OrderNamed()
           "next order's own wait_out is its event, rowed");
     // A later flight's new raise in a new stretch is a new event again
     As13Run(raisedStretch, As13Flight{As13At(400, 500.0f), As13At(410, 530.0f), FlightOutcome::Reset});
-    As13Run(raisedStretch, As13Flight{As13At(420, 510.0f), As13At(430, 540.0f), FlightOutcome::Caught});
+    As13Run(raisedStretch, As13Flight{As13At(420, 510.0f), As13At(430, 540.0f), FlightOutcome::Ground});
     Check(!raisedStretch.dangerSpent && OrderDangerAt(raisedStretch, As13At(430, 540.0f)) == DangerCause::FledTwice,
           "order danger: a new fled_twice is unspent: it ends the order it is raised in");
 }
@@ -13653,12 +13654,12 @@ void TestAs29bNamed()
     Check(MayTakeFlight(false, false) && !MayTakeFlight(true, false) && MayTakeFlight(true, true) &&
               MayTakeFlight(false, true),
           "turn: one flight per fight; only the engine rule's leave is taken in a fight that had one");
-    // The end: turned before a forecast that turned, after a death and the quiet second
-    FlightNow on{false, 1, true, 1000, 30000, 2000, 2000};
+    // The end: turned before ground that leaves no step, after a death and the quiet second
+    FlightNow on{false, 1, false, 1000, 30000, 2000, 2000};
     FlightNow turns = on;
     turns.turns = true;
-    FlightNow caughtTurns = turns;
-    caughtTurns.lives = false;
+    FlightNow groundTurns = turns;
+    groundTurns.noGround = true;
     FlightNow boundTurns = turns;
     boundTurns.nowMs = 31000;
     FlightNow deadTurns = turns;
@@ -13667,7 +13668,7 @@ void TestAs29bNamed()
     quietTurns.fighting = 0;
     FlightNow resetTurns = quietTurns;
     resetTurns.foughtMs = resetTurns.nowMs - FLIGHT_QUIET_MS;
-    Check(FlightNext(turns) == FlightOutcome::Turned && FlightNext(caughtTurns) == FlightOutcome::Turned &&
+    Check(FlightNext(turns) == FlightOutcome::Turned && FlightNext(groundTurns) == FlightOutcome::Turned &&
               FlightNext(boundTurns) == FlightOutcome::Turned && FlightNext(deadTurns) == FlightOutcome::Died &&
               FlightNext(quietTurns) == FlightOutcome::On && FlightNext(resetTurns) == FlightOutcome::Reset &&
               !std::strcmp(Word(FlightOutcome::Turned), "turned") && AllWordsDistinct<FlightOutcome>(),
@@ -13877,7 +13878,7 @@ void TestAs29bGenerated()
                 fighting = static_cast<std::uint8_t>(steps.Next() % 4);
             now.nowMs = now.takeMs + t;
             now.fighting = fighting;
-            now.lives = steps.Next() % 10 != 0;
+            now.noGround = steps.Next() % 10 == 0;
             now.dead = steps.Next() % 400 == 0;
             now.turns = steps.Next() % 30 == 0;
             if (now.fighting)
@@ -14820,8 +14821,8 @@ void TestAt6aNamed()
     TargetAnswer const with = JudgeTarget(near, THE_BOT, leader, formation);
     std::printf("AT6a named: alone %s %.2f against %.2f; with the formation %s %s %.2f, joins %u (%s %u, %s %u)\n",
                 alone.take ? "take" : "leave", alone.weight / 1000.0, alone.ours / 1000.0, with.take ? "take" : "leave",
-                Word(with.reason), with.weight / 1000.0, static_cast<unsigned>(with.joins.size), Word(with.named[0].clause),
-                with.named[0].entry, Word(with.named[1].clause), with.named[1].entry);
+                Word(with.reason), with.weight / 1000.0, static_cast<unsigned>(with.joins.size),
+                Word(with.named[0].clause), with.named[0].entry, Word(with.named[1].clause), with.named[1].entry);
     Check(CallOf(near, leader).size == 0 && alone.take && !with.take && with.reason == TargetReason::Many &&
               with.joins.size == 2 && with.named[0].clause == JoinClause::Formation &&
               with.named[1].clause == JoinClause::Formation && with.named[0].entry == 390 &&
@@ -14924,6 +14925,103 @@ void TestAt6aGenerated()
     Check(bad == 0 && called > INVARIANT_CASES / 10, "AT6a invariant: the formation joins with the target");
 }
 
+// AT6b (AT.7): the forecast is the take's gate and nothing else. Generated flights step by step at the tick's 250 ms,
+// each step with a forecast's verdict drawn beside the chasers, the ground, a turn and a death; the rule under test
+// gets the step and that verdict (the shipped one never reads it)
+using At6bRule = FlightOutcome (*)(FlightNow const&, bool lives);
+
+FlightOutcome At6bShipped(FlightNow const& now, bool) { return FlightNext(now); }
+
+// The rule before AT6b: a forecast that failed after the take ended the flight (its word was `caught`)
+FlightOutcome At6bForecastEnds(FlightNow const& now, bool lives)
+{
+    if (!now.dead && now.fighting && !now.turns && !lives)
+        return FlightOutcome::Ground;
+    return FlightNext(now);
+}
+
+struct At6bBroken
+{
+    int forecast = 0;    // a step whose end the forecast's verdict alone changes
+    int plain = 0;       // a step that only a forecast could end (before the bound, no death, turn or ground) ended
+    int ground = 0;      // an end at the ground where the ground allows a step, no creature fights, or the bot died
+    int order = 0;       // a death not first, a turn not exactly at a turn of a fight, the bound's step not bound
+    int unended = 0;     // a flight on past its bound and the quiet second
+    int failedOn = 0;    // steps whose forecast failed and the flight went on (the cases' power)
+    int failedNext = 0;  // of them, the next step went on too
+};
+
+At6bBroken At6bRun(At6bRule rule, std::uint32_t seed, int flights)
+{
+    At6bBroken broken;
+    Generator steps;
+    steps.state = seed;
+    for (int i = 0; i < flights; ++i)
+    {
+        FlightNow now;
+        now.takeMs = steps.Next();
+        now.boundMs = 5000 + steps.Next() % 60000;
+        now.foughtMs = now.takeMs;
+        std::uint8_t fighting = static_cast<std::uint8_t>(1 + steps.Next() % 3);
+        bool failedBefore = false;
+        bool ended = false;
+        for (std::uint32_t t = 0; t <= now.boundMs + FLIGHT_QUIET_MS + 250; t += 250)
+        {
+            if (steps.Next() % 8 == 0)
+                fighting = static_cast<std::uint8_t>(steps.Next() % 4);
+            now.nowMs = now.takeMs + t;
+            now.fighting = fighting;
+            now.noGround = steps.Next() % 40 == 0;
+            now.dead = steps.Next() % 400 == 0;
+            now.turns = steps.Next() % 60 == 0;
+            if (now.fighting)
+                now.foughtMs = now.nowMs;
+            bool const lives = steps.Next() % 4 != 0;
+            FlightOutcome const outcome = rule(now, lives);
+            broken.forecast += rule(now, !lives) != outcome;
+            bool const pastBound = now.nowMs - now.takeMs >= now.boundMs;
+            bool const quiet = !now.fighting && now.nowMs - now.foughtMs < FLIGHT_QUIET_MS;
+            bool const plain = !now.dead && !now.turns && !now.noGround && !pastBound && (now.fighting || quiet);
+            broken.plain += plain && outcome != FlightOutcome::On;
+            broken.ground += outcome == FlightOutcome::Ground && (!now.noGround || !now.fighting || now.dead);
+            broken.order += (now.dead && outcome != FlightOutcome::Died) ||
+                            (!now.dead && now.fighting && now.turns) != (outcome == FlightOutcome::Turned) ||
+                            (now.fighting && pastBound && !now.dead && !now.turns && !now.noGround &&
+                             outcome != FlightOutcome::Bound);
+            if (outcome != FlightOutcome::On)
+            {
+                ended = true;
+                break;
+            }
+            broken.failedNext += failedBefore && plain;
+            failedBefore = !lives && plain;
+            broken.failedOn += failedBefore;
+        }
+        broken.unended += ended ? 0 : 1;
+    }
+    return broken;
+}
+
+void TestAt6bGenerated()
+{
+    constexpr std::uint32_t seed = SEED + 6002;
+    constexpr int flights = 1000;
+    At6bBroken const shipped = At6bRun(&At6bShipped, seed, flights);
+    At6bBroken const before = At6bRun(&At6bForecastEnds, seed, flights);
+    std::printf(
+        "AT6b invariant flight ends: %d flights, %d failed forecasts gone on (%d of them on at the next step); "
+        "counterexamples: forecast %d, plain step %d, ground %d, order %d, unended %d (seed %u)\n",
+        flights, shipped.failedOn, shipped.failedNext, shipped.forecast, shipped.plain, shipped.ground, shipped.order,
+        shipped.unended, seed);
+    std::printf("AT6b mutant forecast ends: forecast %d, plain step %d counterexamples\n", before.forecast,
+                before.plain);
+    Check(!shipped.forecast && !shipped.plain && !shipped.ground && !shipped.order && !shipped.unended &&
+              shipped.failedOn > 1000 && shipped.failedNext > 500,
+          "AT6b invariant: a taken flight ends by death, reset, turn, ground or bound; a failed forecast ends none, "
+          "and every flight ends by its bound and the quiet second");
+    Check(before.forecast > 0 && before.plain > 0, "AT6b mutant: the forecast's end after the take fails its cases");
+}
+
 int main(int argc, char** argv)
 {
     TestValues();
@@ -15007,6 +15105,7 @@ int main(int argc, char** argv)
     TestAt5aReplay(argc > 4 ? argv[4] : "tests/data/aw-fights-multi.tsv");
     TestAt6aNamed();
     TestAt6aGenerated();
+    TestAt6bGenerated();
     TestAs11aNamed();
     TestAs27bNamed();
     TestAs11aGenerated();

@@ -232,7 +232,7 @@ struct Store
     // LT1b: the way the bot came (KeepTrail); AS11b: the flight's direction
     AwarenessRules::Trail trail;
     // AS11b (INTERFACE.md §19.2): the flight on the steering layer: its chasers (read again at each step), the trail as
-    // kept at the take and the step on it, the target to give back at `caught`, the last renewal of the entries, and
+    // kept at the take and the step on it, the target to give back at `ground`, the last renewal of the entries, and
     // the watch of AS.26 (steps the layer was pressed; of them, steps the bot still gained on the nearest home)
     AwarenessRules::FlightChasers flightChasers;
     AwarenessRules::Trail flightTrail;
@@ -607,9 +607,9 @@ bool TakeFlight(PlayerbotAI* botAI, FlightCause cause = FlightCause::Lost);
 void KeepTrail(PlayerbotAI* botAI);
 // AW17, AS11b, the flight's step, at the update of a fleeing bot every FLIGHT_TICK_MS (AS27b; before the reaction, the
 // AI's delays and its engine), a dead one too: the chasers
-// read again and the forecast asked (AwarenessRules::FlightNext: died, reset, caught, bound), else the entries renewed
-// on a change or before they lapse; the flight orders no move of its own. An end clears the source, writes its
-// `Retreat` row and gives the held stances back; `caught` gives the target back. O(the bot's combat references)
+// read again and the forecast asked (AwarenessRules::FlightNext: died, reset, turned, ground, bound), else the entries
+// renewed on a change or before they lapse; the flight orders no move of its own. An end clears the source, writes its
+// `Retreat` row and gives the held stances back; `ground` gives the target back. O(the bot's combat references)
 void OnFlightTick(PlayerbotAI* botAI);
 
 // AS31: the engine's spell hook (the caster's map thread): a fleeing bot's own cast, an item by its spell, is noted

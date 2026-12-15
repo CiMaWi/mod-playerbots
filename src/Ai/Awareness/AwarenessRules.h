@@ -3102,9 +3102,10 @@ enum class FlightOutcome : std::uint8_t
     On,
     Reset,  // no creature fights the bot any more
     Died,
-    Caught,  // the forecast says the bot does not live through the resets, or the ground leaves it no way (AS.39): it
-             // turns and the fight is judged again
-    Bound,   // the take's forecast to the last reset and one leash timer more have passed (AS29): it turns as at caught
+    Ground,  // the ground leaves the fleeing bot no step (AS.39: no way, or no ground under it): it turns and the
+             // fight is judged again. AT.7: a forecast after the take ends nothing (builds before AT6b wrote
+             // `caught`, for a forecast that turned too)
+    Bound,   // the take's forecast to the last reset and one leash timer more have passed (AS29): it turns as at ground
     Turned,  // AS29b (AS.46): the fight judged again would be taken (JudgeTurn): the bot fights what follows it
     Count
 };
@@ -3119,8 +3120,8 @@ constexpr char const* Word(FlightOutcome outcome)
             return "reset";
         case FlightOutcome::Died:
             return "died";
-        case FlightOutcome::Caught:
-            return "caught";
+        case FlightOutcome::Ground:
+            return "ground";
         case FlightOutcome::Bound:
             return "bound";
         case FlightOutcome::Turned:
@@ -3138,7 +3139,7 @@ struct FlightNow
 {
     bool dead = false;
     std::uint8_t fighting = 0;  // creatures that fight the bot now; a joiner is a chaser under the same bound
-    bool lives = false;         // the forecast's
+    bool noGround = false;      // the layer's last step found no way on the ground, or no ground under the bot (AS.39)
     std::uint32_t takeMs = 0;
     std::uint32_t boundMs = 0;  // FlightBoundOf at the take
     std::uint32_t nowMs = 0;
@@ -3158,19 +3159,22 @@ inline std::uint32_t FlightBoundOf(FlightChasers const& chasers, std::uint32_t l
     return (lastResetMs == FLIGHT_NEVER_MS ? timerMs : lastResetMs) + timerMs;
 }
 
+// AT.7: the forecast is the take's gate and nothing else. A taken flight ends by a death, a reset, a turn, the ground
+// or its bound; a forecast that fails after the take (a creature that joins from far behind, a blow) ends nothing, and
+// the bound ends every flight a creature keeps fighting
 constexpr FlightOutcome FlightNext(FlightNow const& now)
 {
     if (now.dead)
         return FlightOutcome::Died;
-    // Nobody fights it: on for one quiet second, whatever the forecast or the ground say, then reset
+    // Nobody fights it: on for one quiet second, whatever the ground says, then reset
     if (now.fighting == 0)
         return now.nowMs - now.foughtMs >= FLIGHT_QUIET_MS ? FlightOutcome::Reset : FlightOutcome::On;
-    // AS29b: a fight the bot would take ends the flight before a forecast that turned against it (both fight; the
-    // word says why)
+    // AS29b: a fight the bot would take ends the flight before ground that leaves no step (both fight; the word says
+    // why)
     if (now.turns)
         return FlightOutcome::Turned;
-    if (!now.lives)
-        return FlightOutcome::Caught;
+    if (now.noGround)
+        return FlightOutcome::Ground;
     if (now.nowMs - now.takeMs >= now.boundMs)
         return FlightOutcome::Bound;
     return FlightOutcome::On;
@@ -3191,7 +3195,7 @@ constexpr bool TurnAsked(bool chasersChanged, std::uint32_t askedMs, std::uint32
 // the fight. Never for a flight of the engine rule's leave (`unfightable`: it fled from creatures the bot cannot fight,
 // and a turn would loop with the engine's retry), on an aim that is not a living unit fighting the bot, or while the
 // picture holds fewer units against the bot than `fighting`, the chasers that fight it now (one the picture misses
-// would weigh nothing). A turned fight takes no second flight (MayTakeFlight): it is judged as after `caught`
+// would weigh nothing). A turned fight takes no second flight (MayTakeFlight): it is judged as after `ground`
 inline TargetAnswer JudgeTurn(Picture const& picture, std::int16_t aim, UnitList const& joins, std::uint8_t fighting,
                               bool careful, bool unfightable)
 {
@@ -4174,7 +4178,7 @@ constexpr bool Recovering(RecoverFacts const& facts) { return facts.sick || fact
 constexpr bool KeepsOnFoot(RecoverFacts const& facts) { return !facts.sick && facts.resting; }
 
 // AS15 (AS.30, AS.56 to AS.58; INTERFACE.md §19.5): the one recovery after every flight end the bot survives and after
-// a rise. A `reset` begins it at the end. `caught`, `bound` and `turned` leave a fight running: they mark it due, and
+// a rise. A `reset` begins it at the end. `ground`, `bound` and `turned` leave a fight running: they mark it due, and
 // it begins when the core's combat flag falls with the bot alive (death drops the mark, a later end replaces it). A
 // rise begins it at once. It ends rested (needs and errands' full, Upkeep::RestFull), at the net counted from its
 // begin, when a fight begins, or at death, so it never waits without end. A fight begins when the flag rises after it
@@ -4188,7 +4192,7 @@ enum class RecoverFrom : std::uint8_t
 {
     None,
     Reset,
-    Caught,
+    Ground,
     Bound,
     Turned,
     Rise
@@ -4206,7 +4210,7 @@ enum class RecoverEnd : std::uint8_t
 struct Recovery
 {
     RecoverFrom from = RecoverFrom::None;
-    bool due = false;       // marked at caught, bound or turned: it begins when the combat flag falls
+    bool due = false;       // marked at ground, bound or turned: it begins when the combat flag falls
     bool on = false;        // begun and not ended
     bool flagFell = false;  // the combat flag was down since the begin: the reset's gap is over
     bool stretch = false;   // the end opened the careful stretch (AfterFlight): its clock moves to recovery's end
@@ -4242,8 +4246,8 @@ constexpr char const* RecoverWord(RecoverFrom from)
     {
         case RecoverFrom::Reset:
             return "reset";
-        case RecoverFrom::Caught:
-            return "caught";
+        case RecoverFrom::Ground:
+            return "ground";
         case RecoverFrom::Bound:
             return "bound";
         case RecoverFrom::Turned:
@@ -4272,7 +4276,7 @@ constexpr char const* RecoverWord(RecoverEnd end)
     }
 }
 
-// A flight's end (AS.58): reset begins the recovery now, caught, bound and turned mark it due, a death drops it.
+// A flight's end (AS.58): reset begins the recovery now, ground, bound and turned mark it due, a death drops it.
 // `opensStretch`: this end opened the careful stretch (AfterFlight)
 inline void RecoveryAtEnd(Recovery& recovery, FlightOutcome end, bool opensStretch, std::uint32_t nowMs)
 {
@@ -4286,8 +4290,8 @@ inline void RecoveryAtEnd(Recovery& recovery, FlightOutcome end, bool opensStret
             recovery.on = true;
             recovery.beginMs = nowMs;
             break;
-        case FlightOutcome::Caught:
-            recovery.from = RecoverFrom::Caught;
+        case FlightOutcome::Ground:
+            recovery.from = RecoverFrom::Ground;
             recovery.due = true;
             break;
         case FlightOutcome::Bound:
@@ -4731,7 +4735,7 @@ struct FlightSeen
 
 // AS13 (AS.29): a flight's end. A take outside the stretch begins a new one's count (its danger forgotten); a take
 // inside raises `fled_twice` once (RaisesDanger), kept at the bot's place at the end. Every end the bot survives
-// (reset, caught, bound) where the layer found ground opens the stretch at the take's place from now; a death opens
+// (reset, ground, bound) where the layer found ground opens the stretch at the take's place from now; a death opens
 // none. A turned flight (AS29b, AS.46) is no failed flight: it opens none, and the danger its take raised stays as
 // built. Returns the danger raised now, else none
 inline DangerCause AfterFlight(FlightStretch& stretch, FlightSeen const& flight)
@@ -4749,7 +4753,7 @@ inline DangerCause AfterFlight(FlightStretch& stretch, FlightSeen const& flight)
         stretch.dangerX = flight.end.x;
         stretch.dangerY = flight.end.y;
     }
-    bool const survived = flight.outcome == FlightOutcome::Reset || flight.outcome == FlightOutcome::Caught ||
+    bool const survived = flight.outcome == FlightOutcome::Reset || flight.outcome == FlightOutcome::Ground ||
                           flight.outcome == FlightOutcome::Bound;
     if (survived && !flight.noGround)
     {
