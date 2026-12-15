@@ -11,6 +11,7 @@
 #include <utility>
 #include <vector>
 
+#include "AiFactory.h"
 #include "AssemblyConfig.h"
 #include "AssemblyMgr.h"
 #include "AssemblyRules.h"
@@ -64,6 +65,19 @@ uint8 SpecRoles(Player* bot)
     if (PlayerbotAI::IsHeal(bot, true))
         return AssemblyRules::RoleBit(AssemblyRules::Role::Healer);
     return AssemblyRules::RoleBit(AssemblyRules::Role::Damage);
+}
+
+Planner::QuestGroupRules::Seat SeatOf(Player* bot)
+{
+    return {static_cast<uint8>(bot->getClass()), static_cast<uint8>(AiFactory::GetPlayerSpecTab(bot) + 1),
+            PlayerbotAI::IsHeal(bot, true)};
+}
+
+Planner::QuestGroupRules::Seat SeatSeenBy(Player* bot, Player const* reader)
+{
+    if (!reader || (bot->IsInWorld() && bot->GetMap() == reader->GetMap()))
+        return SeatOf(bot);
+    return {static_cast<uint8>(bot->getClass()), 0, false};
 }
 
 DungeonCatalog::Meeting MeetingFor(Player* bot, DungeonCatalog::Entry const& entry)

@@ -46,13 +46,15 @@ constexpr std::size_t MAX_MEMBERS = EliteQuest::MAX_PARTY;  // WS.3: a quest gro
 static_assert(MAX_MEMBERS <= QuestFields::MEMBER_BITS);
 
 // A member as the plan reads it: its snapshot, its route context (prices, the quest index, the crowd), its situation
-// and its walk's search (MemberSearch); they outlive the build
+// and its walk's search (MemberSearch); they outlive the build. WS17e (WS.50): `away`, a member away during a wait,
+// adds nothing to the side's strength and keeps its needs and its share
 struct Member
 {
     Snapshot const* bot{nullptr};
     RouteContext const* context{nullptr};
     Goals::Situation const* situation{nullptr};
     NodeRoute::Search search;
+    bool away{false};
 };
 
 // A member's search in a group of `members`: NodeSearch over its route snapshot, without its hearthstone in a group of
@@ -110,6 +112,7 @@ struct Plan
     // WS3a: the elite and group quests listed (needs and takes, not hand-ins), sorted; the route's eliteOffers are the
     // members', one per quest
     std::vector<std::uint32_t> eliteListed;
+    EliteQuest::Party side;  // WS17e (WS.50): the strength the plan was made for, the members not away
 };
 
 namespace Detail
@@ -216,9 +219,19 @@ inline bool IsKill(QuestIndex const& index, QuestOrderNeed const& need, std::uin
     return KindAt(index, need, team) == QuestFields::NeedKind::Kill;
 }
 
+// WS17e (WS.50): whether the need is a fight of an elite or group quest (Take::GROUP_FLAGS) whose target the member
+// `alone` does not hold; a quest no party may list (EliteQuest::NEVER_FLAGS) is no party stop
+inline bool EliteUnheld(QuestIndex const& index, QuestOrderNeed const& need, EliteQuest::Party const& alone)
+{
+    QuestRecord const* quest = index.Find(need.quest);
+    return quest && (quest->flags & Take::GROUP_FLAGS) && !(quest->flags & EliteQuest::NEVER_FLAGS) &&
+           !EliteQuest::Holds(alone, EliteQuest::FoeOf(*quest));
+}
+
 // Groups-guilds WS16b (WS.42): marks each member's stops whose fight needs the plan lists only for the party
 // (MemberRoute::party): a stop with a fight need (NodeRoute::FightWork) at a node of `danger` whose entry the member
-// `alone`, a party of one, does not hold against. The route listed it, so the party holds
+// `alone`, a party of one, does not hold against; WS17e (WS.50): or a fight need of an elite or group quest whose
+// target it alone does not hold (EliteUnheld). The route listed it, so the party holds
 inline void MarkParty(QuestIndex const& index, std::span<QuestOrder const> orders, std::span<DangerNode const> danger,
                       std::span<EliteQuest::Party const> alone, std::uint8_t team, std::vector<MemberRoute>& routes)
 {
@@ -226,12 +239,15 @@ inline void MarkParty(QuestIndex const& index, std::span<QuestOrder const> order
     {
         std::vector<bool>& party = routes[m].party;
         party.assign(orders.size(), false);
-        for (std::size_t s = 0; s < orders.size() && !danger.empty(); ++s)
+        for (std::size_t s = 0; s < orders.size(); ++s)
         {
-            party[s] = orders[s].node && NodeRoute::Unheld(danger, alone[m], orders[s].node) &&
-                       std::any_of(orders[s].expected.begin(), orders[s].expected.end(),
-                                   [&index, team](QuestOrderNeed const& need)
-                                   { return NodeRoute::FightWork(KindAt(index, need, team)); });
+            bool const unheld = orders[s].node && NodeRoute::Unheld(danger, alone[m], orders[s].node);
+            party[s] = std::any_of(orders[s].expected.begin(), orders[s].expected.end(),
+                                   [&](QuestOrderNeed const& need)
+                                   {
+                                       return NodeRoute::FightWork(KindAt(index, need, team)) &&
+                                              (unheld || EliteUnheld(index, need, alone[m]));
+                                   });
             // WS16d-3: the member's own order carries the mark to its executor (QuestOrder::party)
             if (s < routes[m].orders.size())
                 routes[m].orders[s].party = party[s];
@@ -311,9 +327,13 @@ inline std::vector<MemberRoute> Project(QuestIndex const& index, std::span<Quest
 // listed only when the side holds against its danger entry (NodeRoute::Ask::dangerNodes; the party's summed strength
 // whether or not `eliteAllowed`), and each member's stop it alone would not hold is marked (MarkParty). A group of one
 // is the bot's own route: its ask, search (hearthstone and all), crowd, draw, far pick and far moves. The meter is the
-// caller's or one of its own
+// caller's or one of its own. WS17b (WS.48): `held`, the group's held stop (QuestGroupRules::Stop's word and node), is
+// the route's first stop while the members' needs and memories list its node (NodeRoute::Ask::held), a free choice
+// otherwise; node 0 is the build of before, and a group of one never reads it. WS17e (WS.50): a member away
+// (Member::away) adds nothing to the side (Plan::side) and keeps its needs and share
 inline Plan Build(TravelGraph const& graph, NodeTargets const& targets, std::span<Member const> members,
-                  GoalRoute::Depth const& depth = {}, NodeRoute::Meter* meter = nullptr, bool eliteAllowed = true)
+                  GoalRoute::Depth const& depth = {}, NodeRoute::Meter* meter = nullptr, bool eliteAllowed = true,
+                  UnderWay const& held = {})
 {
     Plan result;
     std::size_t const count = members.size();
@@ -352,19 +372,22 @@ inline Plan Build(TravelGraph const& graph, NodeTargets const& targets, std::spa
     listings.reserve(count);
     for (Member const& member : members)
         listings.push_back(GoalRoute::ListingOf(*member.bot, *member.context, *member.situation, depth));
-    // WS16b: each member alone, a party of one (ListingOf), and the side, the bot alone or the party
+    // WS16b: each member alone, a party of one (ListingOf), and the side, the bot alone or the party; WS17e
+    // (WS.50): the party of the members not away
     std::vector<EliteQuest::Party> soloParties;
     std::vector<EliteQuest::Fighter> fighters;
     for (Member const& member : members)
     {
         std::array<EliteQuest::Fighter, 1> const self{GoalRoute::FighterOf(*member.bot)};
-        fighters.push_back(self.front());
+        if (!member.away)
+            fighters.push_back(self.front());
         soloParties.push_back(EliteQuest::FightStrength(self));
     }
     EliteQuest::Party const side = alone ? listings.front().pricing.party : EliteQuest::FightStrength(fighters);
     if (!alone)
         for (GoalRoute::Listing& listing : listings)
             listing.pricing.party = eliteAllowed ? side : EliteQuest::Party{};
+    result.side = side;
     GoalRoute::AskParts parts;
     NodeRoute::Ask ask = GoalRoute::AskOf(lead, *members[slowest].context, *members[slowest].situation, depth,
                                           listings[slowest], parts, meter);
@@ -397,6 +420,7 @@ inline Plan Build(TravelGraph const& graph, NodeTargets const& targets, std::spa
         ask.crowd = parts.crowd;
         ask.services = services;
         ask.underWay = {};
+        ask.held = held;
         ask.farPlaces = sick ? 0 : depth.farPlaces;
         ask.safe = nullptr;
         ask.farPick = nullptr;

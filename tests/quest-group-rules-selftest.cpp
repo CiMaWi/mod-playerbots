@@ -12,15 +12,39 @@
 // 4. with margin 0 and one member the rule is "alone or not";
 // 5. every wait ends by its bound;
 // 6. an interlude never leaves, an activity always does.
+// Groups and guilds WS17b, the held stop (QuestGroupRules::Hold) and the inputs key (QuestGroupKey.h), the plan's
+// invariants 5, 2 and 3:
+// 7. walking or a counter that stays open asks no new plan; every change the plan reads asks one;
+// 8. every stop ends within its bound, a wait within WaitSeconds;
+// 9. a stop that is over is not the next stop held (a late plan that leads there takes nothing).
+// Groups and guilds WS17e, the party stop (PartyReady, PartyWaitOver), over generated party stops whose members arrive
+// at random seconds or never, before a danger entry, an elite target or both:
+// 10. a party stop begins no fight while the members at the spot do not hold together (PartyReady false), an away
+//     member's strength counting nothing;
+// 11. a member that never arrives holds the stop up no longer than WaitSeconds: then it is away, and the fight begins
+//     or the stop drops out.
 
+#include <algorithm>
+#include <cmath>
 #include <cstdio>
+#include <functional>
+#include <optional>
 #include <random>
 #include <string>
 #include <vector>
 
+#include "QuestGroupKey.h"
 #include "QuestGroupRules.h"
 
 using namespace Planner::QuestGroupRules;
+namespace EliteQuest = Planner::EliteQuest;
+using Planner::ObjectiveKind;
+using Planner::QuestIndex;
+using Planner::QuestObjective;
+using Planner::QuestOrder;
+using Planner::QuestOrderWord;
+using Planner::QuestRecord;
+using Planner::QuestSlot;
 using Planner::Goals::GoalKind;
 
 namespace
@@ -46,7 +70,7 @@ void Check(bool ok, std::string const& what)
 
 Member At(float shared, float alone, std::uint8_t level = 20, std::uint32_t friendScore = 0, float sociability = 0.0f)
 {
-    return Member{{shared, 1.0f}, {alone, 1.0f}, level, friendScore, sociability};
+    return Member{{shared, 1.0f}, {alone, 1.0f}, level, friendScore, sociability, {}};
 }
 
 void Table()
@@ -109,9 +133,13 @@ void Table()
                                 GoalKind::TravelElsewhere, GoalKind::Fish, GoalKind::Join})
         Check(Classify(kind, false, false) == Use::Activity, "an activity kind");
 
-    Check(!MovesOn(true, false, 0, tuning), "a stop with work is kept");
-    Check(!MovesOn(true, true, tuning.WaitSeconds, tuning), "work outlasts the wait");
-    Check(MovesOn(false, false, 0, tuning), "a stop without work is left at once");
+    // WS17c: the group moves on from its stop by StopOver (WS13b's MovesOn folded in)
+    Stop const unbound{QuestOrderWord::Field, 1, 0, 0xffffffffu};
+    Check(StopOver(unbound, {true, false, false, 0}, 0, tuning) == StopEnd::None, "a stop with work is kept");
+    Check(StopOver(unbound, {true, true, false, tuning.WaitSeconds}, 0, tuning) == StopEnd::None,
+          "work outlasts the wait");
+    Check(StopOver(unbound, {false, false, false, 0}, 0, tuning) == StopEnd::Done,
+          "a stop without work is left at once");
 
     PairMemory memory;
     Check(memory.MayAsk(1, 2, 100, tuning), "a new pair is asked");
@@ -134,6 +162,22 @@ void Table()
 struct Generator
 {
     std::mt19937 random{SEED};
+    std::mt19937 seatRandom{SEED + 31};  // its own stream: the seats leave the other draws as they were
+
+    // A class, a talent tab (plus one; now and then unknown) and a healing spec (priest 5, paladin 2, shaman 7, druid
+    // 11)
+    Seat AnySeat()
+    {
+        constexpr std::uint8_t CLASSES[10] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 11};
+        auto const draw = [this](std::uint32_t low, std::uint32_t high)
+        { return std::uniform_int_distribution<std::uint32_t>(low, high)(seatRandom); };
+        Seat seat;
+        seat.classId = CLASSES[draw(0, 9)];
+        seat.spec = static_cast<std::uint8_t>(draw(0, 9) ? draw(1, 3) : 0);
+        seat.heals =
+            (seat.classId == 2 || seat.classId == 5 || seat.classId == 7 || seat.classId == 11) && draw(0, 2) == 0;
+        return seat;
+    }
 
     std::uint32_t Number(std::uint32_t low, std::uint32_t high)
     {
@@ -154,8 +198,13 @@ struct Generator
     {
         Figures const alone = Route();
         Figures const shared = Number(0, 7) ? Route() : alone;
-        return {shared, alone, static_cast<std::uint8_t>(Number(18, 28)), Number(0, tuning.CloseFriendScore * 2),
-                static_cast<float>(Number(0, 200)) / 100.0f - 1.0f};
+        Member member{shared,
+                      alone,
+                      static_cast<std::uint8_t>(Number(18, 28)),
+                      Number(0, tuning.CloseFriendScore * 2),
+                      static_cast<float>(Number(0, 200)) / 100.0f - 1.0f,
+                      AnySeat()};
+        return member;
     }
 
     // Within the config family's bounds
@@ -169,6 +218,9 @@ struct Generator
         tuning.CloseFriendScore = Number(1, 2000);
         tuning.WaitSeconds = Number(1, 3600);
         tuning.AwaySeconds = Number(1, 86400);
+        tuning.FitHealer = Number(0, 50);
+        tuning.FitNewClass = Number(0, 50);
+        tuning.FitSameSpec = Number(0, 50);
         return tuning;
     }
 };
@@ -178,7 +230,8 @@ void Search()
     Generator generate;
     std::size_t joins = 0;
     std::size_t full = 0;
-    std::size_t broken[7]{};
+    std::size_t broken[8]{};
+    std::size_t fitted = 0;
     for (int run = 0; run < SEARCHES; ++run)
     {
         Tuning const tuning = run % 2 ? generate.Any() : Tuning{};
@@ -198,6 +251,11 @@ void Search()
                 continue;
 
             ++joins;
+            // WS17d: the newcomer passes its own stay test on the joining figures, whatever the fit; the answer does
+            // not depend on the order the members are listed in
+            std::vector<Member> const reversed(with.rbegin(), with.rend());
+            broken[7] += !Stays(newcomer, tuning) || Join(newcomer, false, reversed, tuning) != Answer::Join;
+            fitted += FitOf(newcomer, with, tuning) != 0;
             group = with;
             group.push_back(newcomer);
             full += group.size() == MAX_MEMBERS;
@@ -221,8 +279,10 @@ void Search()
         broken[4] += Stays(one, strict) != (one.shared.Rate() >= one.alone.Rate());
 
         std::uint32_t const waited = generate.Number(0, 200000);
-        broken[5] += waited >= tuning.WaitSeconds && !MovesOn(false, true, waited, tuning);
-        broken[5] += waited < tuning.WaitSeconds && MovesOn(false, true, waited, tuning);
+        StopEnd const waitEnd =
+            StopOver({QuestOrderWord::Field, 1, 0, 0xffffffffu}, {false, true, false, waited}, 0, tuning);
+        broken[5] += waited >= tuning.WaitSeconds && waitEnd != StopEnd::Waited;
+        broken[5] += waited < tuning.WaitSeconds && waitEnd != StopEnd::None;
         Moment const moment = static_cast<Moment>(generate.Number(0, 3));
         Verdict const interlude = Review(one, Use::Interlude, waited, moment, tuning);
         broken[5] += waited >= tuning.AwaySeconds && interlude != Verdict::Away;
@@ -237,14 +297,852 @@ void Search()
     Check(!broken[4], "with margin 0 the rule is alone or not");
     Check(!broken[5], "every wait ends by its bound");
     Check(!broken[6], "an interlude never leaves, an activity always does");
+    Check(!broken[7], "a joiner passes its own stay test on the joining figures, in any member order (WS17d)");
+    Check(fitted > joins / 4, "the search joins on a fit too");
     std::printf("search: seed %u, %d runs, %zu joins, %zu full groups\n", SEED, SEARCHES, joins, full);
 }
+
+// Groups and guilds WS17b: the held stop and the inputs key
+constexpr int HOLD_EVENTS = 60;
+constexpr std::uint32_t NODES = 5;
+
+QuestOrder Order(std::uint32_t node, float walk, float stay)
+{
+    QuestOrder order;
+    order.node = node;
+    order.walkMinutes = walk;
+    order.minutes = stay;
+    return order;
+}
+
+void HeldStop()
+{
+    Tuning const tuning;  // WaitSeconds 120
+    Stop const stop{QuestOrderWord::Field, 7, 1000, 1000 + 600000};
+    Check(StopOver(stop, {true, false, false, 0}, 1000, tuning) == StopEnd::None, "a stop with present work is held");
+    Check(StopOver(stop, {false, false, false, 0}, 1000, tuning) == StopEnd::Done,
+          "no own work there, present or away: done");
+    Check(StopOver(stop, {true, false, true, 0}, 1000, tuning) == StopEnd::Failed,
+          "a failed order there ends it with work left");
+    Check(StopOver(stop, {false, true, false, 119}, 1000, tuning) == StopEnd::None, "an away member's work is waited");
+    Check(StopOver(stop, {false, true, false, 120}, 1000, tuning) == StopEnd::Waited, "for WaitSeconds");
+    Check(StopOver(stop, {true, true, false, 500}, 1000, tuning) == StopEnd::None, "present work makes no wait");
+    Check(StopOver(stop, {true, false, false, 0}, 600999, tuning) == StopEnd::None, "a stop within its bound is held");
+    Check(StopOver(stop, {true, false, false, 0}, 601000, tuning) == StopEnd::Bound, "its bound ends it");
+    Check(StopOver(Stop{}, {false, false, true, 999}, 0, tuning) == StopEnd::None, "nothing held is never over");
+    Stop const wrapped{QuestOrderWord::Field, 7, 0xffffff00u, 0xffffff00u + 600000u};
+    Check(StopOver(wrapped, {true, false, false, 0}, 0xffffff00u + 1000u, tuning) == StopEnd::None &&
+              StopOver(wrapped, {true, false, false, 0}, 0xffffff00u + 600000u, tuning) == StopEnd::Bound,
+          "the clock's wrap ends nothing early, nor late");
+    Check(static_cast<int>(StopEnd::Done) == 1 && static_cast<int>(StopEnd::Failed) == 2 &&
+              static_cast<int>(StopEnd::Waited) == 3 && static_cast<int>(StopEnd::Bound) == 4,
+          "the row's codes are 1 to 4");
+    Check(std::string(Word(StopEnd::Done)) == "done" && std::string(Word(StopEnd::Failed)) == "failed" &&
+              std::string(Word(StopEnd::Waited)) == "waited" && std::string(Word(StopEnd::Bound)) == "bound",
+          "the reasons' words");
+    Check(BoundMs(3.0f, 5.0f, tuning) == 960000, "the bound is twice the planned walk and stay");
+    Check(BoundMs(0.0f, 0.0f, tuning) == 120000 && BoundMs(-1.0f, std::nanf(""), tuning) == 120000,
+          "an order planned at no minutes is held WaitSeconds");
+    Check(BoundMs(1e9f, 0.0f, tuning) == 86400000, "and none longer than a day");
+
+    Hold hold;
+    QuestOrder const a = Order(11, 2.0f, 3.0f);
+    QuestOrder const b = Order(12, 1.0f, 1.0f);
+    QuestOrder const c = Order(13, 0.0f, 0.0f);
+    Hold::Change change = hold.Plan(&a, true, false, 1000, tuning);
+    Check(change.taken && hold.Held().node == 11 && hold.Held().boundMs == 601000,
+          "the first plan's first stop is held, bound by its order");
+    change = hold.Plan(&a, false, true, 3000, tuning);
+    Check(!change.taken && change.ended == StopEnd::None && hold.WaitFromMs() == 3000,
+          "only away members with work there: the wait begins");
+    change = hold.Tick(122999, tuning);
+    Check(change.ended == StopEnd::None, "the wait runs WaitSeconds");
+    change = hold.Tick(123000, tuning);
+    Check(change.ended == StopEnd::Waited && change.endedNode == 11 && !hold.Held().Held() && hold.Left() == 11,
+          "then the stop is over and left");
+    change = hold.Plan(&a, true, false, 130000, tuning);
+    Check(!change.taken && !hold.Held().Held(), "a plan asked before the stop was over takes nothing");
+    change = hold.Plan(&b, true, false, 131000, tuning);
+    Check(change.taken && hold.Held().node == 12 && hold.Held().boundMs == 131000 + 240000, "the next stop is held");
+    change = hold.Plan(&b, false, true, 132000, tuning);
+    change = hold.Plan(&b, true, true, 133000, tuning);
+    Check(change.ended == StopEnd::None && !hold.WaitFromMs(), "present work again ends the wait, not the stop");
+    change = hold.Failed(11, 134000, tuning);
+    Check(change.ended == StopEnd::None && hold.Held().node == 12, "an order failed elsewhere ends nothing");
+    change = hold.Failed(12, 135000, tuning);
+    Check(change.ended == StopEnd::Failed && hold.Left() == 12, "an order failed at the stop ends it");
+    change = hold.Plan(&a, true, false, 136000, tuning);
+    Check(change.taken && hold.Held().node == 11, "the stop left before opens again once the next is over");
+    change = hold.Plan(&c, true, false, 137000, tuning);
+    Check(change.ended == StopEnd::Done && change.endedNode == 11 && change.taken && hold.Held().node == 13 &&
+              hold.Left() == 11,
+          "a plan that leads elsewhere ends the stop as done and holds its own first stop");
+    Check(hold.Tick(137000 + 119999, tuning).ended == StopEnd::None &&
+              hold.Tick(137000 + 120000, tuning).ended == StopEnd::Bound,
+          "a stop of no planned minutes ends at WaitSeconds");
+    Check(!hold.Plan(&c, true, false, 400000, tuning).taken && hold.Left() == 13, "the stop just left takes nothing");
+    change = hold.Plan(nullptr, true, false, 400000, tuning);
+    Check(!change.taken && change.reopened && !hold.Left(),
+          "an empty plan takes nothing and opens the stop left again (the group's work may lie only there)");
+    Check(!hold.Plan(nullptr, true, false, 400000, tuning).reopened, "and reopens nothing twice");
+    QuestOrder const none = Order(0, 1.0f, 1.0f);
+    Check(!hold.Plan(&none, true, false, 400000, tuning).taken, "an order at no node takes nothing");
+    change = hold.Plan(&b, false, false, 401000, tuning);
+    Check(change.taken && hold.Tick(401000, tuning).ended == StopEnd::Done, "a stop nobody works ends at once");
+    change = hold.Plan(nullptr, false, false, 402000, tuning, false);
+    Check(!change.reopened && hold.Left() == 12, "a plan that left away members out (after a wait) reopens nothing");
+    change = hold.Plan(nullptr, false, false, 402000, tuning);
+    Check(change.reopened && !hold.Left(), "the left stop opens again on an empty plan");
+    change = hold.Plan(&b, true, false, 403000, tuning);
+    Check(change.taken && hold.Held().node == 12, "and the next plan may hold it again");
+    change = hold.Plan(nullptr, true, false, 404000, tuning);
+    Check(change.ended == StopEnd::Done && !change.reopened && hold.Left() == 12,
+          "an empty plan that ends the held stop keeps it shut (its plan was built with that stop held)");
+    hold.Reset();
+    Check(!hold.Held().Held() && !hold.Left(), "a new roster holds nothing and leaves nothing shut");
+}
+
+QuestRecord Record(std::uint32_t id, std::uint32_t kills, std::uint32_t items)
+{
+    QuestRecord quest;
+    quest.id = id;
+    QuestObjective kill;
+    kill.kind = ObjectiveKind::Kill;
+    kill.count = kills;
+    kill.poiIndex = 0;
+    QuestObjective item;
+    item.kind = ObjectiveKind::Item;
+    item.count = items;
+    item.poiIndex = Planner::POI_FIRST_ITEM;
+    quest.objectives = {kill, item};
+    return quest;
+}
+
+struct Inputs
+{
+    Planner::Snapshot snapshot;
+    Planner::Goals::Situation situation;
+};
+
+// A member with quests 100 (5 kills, 3 items), 200 (2 kills, 1 item) and 300 (not in the index)
+Inputs KeyMember()
+{
+    Inputs inputs;
+    inputs.snapshot.level = 20;
+    inputs.snapshot.position = {0, -9000.0f, 400.0f, 50.0f};
+    inputs.snapshot.zone = 12;
+    inputs.snapshot.quests.resize(3);
+    inputs.snapshot.quests[0].quest = 100;
+    inputs.snapshot.quests[0].counters[0] = 1;
+    inputs.snapshot.quests[1].quest = 200;
+    inputs.snapshot.quests[2].quest = 300;
+    inputs.situation.givenUpQuests = {400};
+    inputs.situation.remembered.dry = {5};
+    return inputs;
+}
+
+std::uint64_t KeyOf(Inputs const& inputs, QuestIndex const* index)
+{
+    return Planner::QuestGroupKey::InputsKey(inputs.snapshot, inputs.situation, index);
+}
+
+QuestSlot* SlotOf(Inputs& inputs, std::uint32_t quest)
+{
+    for (QuestSlot& slot : inputs.snapshot.quests)
+        if (slot.quest == quest)
+            return &slot;
+    return nullptr;
+}
+
+// A change of a member's inputs; apply answers whether it changed anything
+struct Edit
+{
+    std::function<bool(Inputs&)> apply;
+    std::string what;
+};
+
+std::vector<Edit> Walks()
+{
+    // Credits that leave the objective open: a kill below 4 of 5, an item below 2 of 3
+    return {
+        {[](Inputs& in) { return (in.snapshot.position.x += 450.0f) != 0.0f; }, "a walk"},
+        {[](Inputs& in) { return (in.snapshot.position.y -= 1200.0f) != 0.0f; }, "a long walk"},
+        {[](Inputs& in) { return ++in.snapshot.area != 0; }, "a new subzone"},
+        {[](Inputs& in)
+         {
+             QuestSlot* const slot = SlotOf(in, 100);
+             return slot && slot->counters[0] < 4 && ++slot->counters[0];
+         },
+         "a kill short of the count"},
+        {[](Inputs& in)
+         {
+             QuestSlot* const slot = SlotOf(in, 100);
+             return slot && slot->items[0] < 2 && ++slot->items[0];
+         },
+         "an item short of the count"},
+        {[](Inputs& in)
+         {
+             QuestSlot* const slot = SlotOf(in, 300);
+             return slot && ++slot->counters[1];
+         },
+         "a counter of a quest the index lacks"},
+        {[](Inputs& in) { return ++in.situation.fieldOrderNode != 0; }, "the running order's node"},
+        {[](Inputs& in)
+         {
+             in.situation.underWay = {QuestOrderWord::Field, in.situation.underWay.node + 1};
+             return true;
+         },
+         "the stop under way"},
+        {[](Inputs& in) { return (in.snapshot.takenMs += 5000) != 0; }, "the snapshot's time"},
+    };
+}
+
+// Each only adds to what it changes, so no two undo each other
+std::vector<Edit> Marks()
+{
+    return {
+        {[](Inputs& in) { return ++in.snapshot.level != 0; }, "a level"},
+        {[](Inputs& in) { return ++in.snapshot.position.map != 0; }, "a map"},
+        {[](Inputs& in) { return ++in.snapshot.zone != 0; }, "a zone"},
+        {[](Inputs& in)
+         {
+             QuestSlot* const slot = SlotOf(in, 100);
+             return slot && slot->counters[0] < 5 && (slot->counters[0] = 5);
+         },
+         "a kill objective done"},
+        {[](Inputs& in)
+         {
+             QuestSlot* const slot = SlotOf(in, 100);
+             return slot && slot->items[0] < 3 && (slot->items[0] = 3);
+         },
+         "an item objective done"},
+        {[](Inputs& in)
+         {
+             QuestSlot* const slot = SlotOf(in, 200);
+             return slot && !slot->state && (slot->state = Planner::QuestPlan::SLOT_COMPLETE);
+         },
+         "a quest complete"},
+        {[](Inputs& in)
+         {
+             QuestSlot* const slot = SlotOf(in, 300);
+             return slot && !slot->state && (slot->state = 2);
+         },
+         "the state of a quest the index lacks"},
+        {[](Inputs& in)
+         { return std::erase_if(in.snapshot.quests, [](QuestSlot const& s) { return s.quest == 300; }); },
+         "a quest gone"},
+        {[](Inputs& in)
+         {
+             in.snapshot.quests.push_back({500});
+             return true;
+         },
+         "a quest taken"},
+        {[](Inputs& in)
+         {
+             in.situation.givenUpQuests.push_back(401);
+             return true;
+         },
+         "a quest given up"},
+        {[](Inputs& in)
+         {
+             in.situation.setAsideQuests.push_back(402);
+             return true;
+         },
+         "a quest set aside"},
+        {[](Inputs& in)
+         {
+             in.situation.remembered.dry.push_back(6);
+             return true;
+         },
+         "a dry node"},
+        {[](Inputs& in)
+         {
+             in.situation.remembered.shut.push_back(7);
+             return true;
+         },
+         "a shut node"},
+        {[](Inputs& in)
+         {
+             in.situation.remembered.emptied.push_back({8, 30.0f});
+             return true;
+         },
+         "an emptied node"},
+        {[](Inputs& in)
+         {
+             in.situation.remembered.danger.push_back({9, 100, 22});
+             return true;
+         },
+         "a danger entry"},
+        {[](Inputs& in)
+         {
+             bool const was = static_cast<bool>(in.situation.sickSafePlace);
+             in.situation.sickSafePlace = [](std::uint32_t, float, float, std::uint32_t, std::uint32_t)
+             { return true; };
+             return !was;
+         },
+         "sickness"},
+    };
+}
+
+void KeyStable()
+{
+    QuestIndex index;
+    index.quests = {Record(100, 5, 3), Record(200, 2, 1)};
+    Inputs const base = KeyMember();
+    std::uint64_t const key = KeyOf(base, &index);
+    Check(key == KeyOf(base, &index), "the key is a function of the inputs");
+    for (Edit const& walk : Walks())
+    {
+        Inputs moved = base;
+        walk.apply(moved);
+        Check(KeyOf(moved, &index) == key, "no new plan for " + walk.what);
+    }
+    for (Edit const& mark : Marks())
+    {
+        Inputs marked = base;
+        Check(mark.apply(marked) && KeyOf(marked, &index) != key, "a new plan for " + mark.what);
+    }
+    Inputs credited = base;
+    credited.snapshot.quests[0].counters[0] = 5;
+    Inputs finished = credited;
+    finished.snapshot.quests[0].counters[0] = 7;
+    Check(KeyOf(credited, &index) == KeyOf(finished, &index), "credits past a done objective ask nothing");
+    Check(KeyOf(credited, nullptr) == KeyOf(base, nullptr), "without the index a quest counts by its state alone");
+    Check(KeyOf(base, &index) != KeyOf(base, nullptr), "the index's view is part of the key");
+}
+
+// Invariant 7: every change of a member that is walking or a credit short of its objective leaves the key, every
+// change the plan reads changes it, over generated members, in any order and any number at once
+void KeySearch()
+{
+    QuestIndex index;
+    index.quests = {Record(100, 5, 3), Record(200, 2, 1)};
+    std::mt19937 random{SEED + 7};
+    auto const number = [&random](std::uint32_t low, std::uint32_t high)
+    { return std::uniform_int_distribution<std::uint32_t>(low, high)(random); };
+    std::vector<Edit> const walks = Walks();
+    std::vector<Edit> const marks = Marks();
+    std::size_t broken = 0;
+    std::size_t marked = 0;
+    for (int run = 0; run < SEARCHES; ++run)
+    {
+        Inputs inputs = KeyMember();
+        inputs.snapshot.level = static_cast<std::uint8_t>(number(1, 79));
+        inputs.snapshot.quests[0].counters[0] = static_cast<std::uint16_t>(number(0, 2));
+        Inputs const before = inputs;
+        std::uint32_t const steps = number(1, 6);
+        bool mark = false;
+        for (std::uint32_t step = 0; step < steps; ++step)
+        {
+            if (number(0, 3))
+                walks[number(0, static_cast<std::uint32_t>(walks.size()) - 1)].apply(inputs);
+            else
+                mark |= marks[number(0, static_cast<std::uint32_t>(marks.size()) - 1)].apply(inputs);
+        }
+        marked += mark;
+        broken += (KeyOf(inputs, &index) != KeyOf(before, &index)) != mark;
+    }
+    Check(!broken, "walks and open counters keep the key, what the plan reads changes it");
+    Check(marked > SEARCHES / 4 && marked < SEARCHES, "the key search mixes both");
+    std::printf("key search: %d runs, %zu marked, %zu broken\n", SEARCHES, marked, broken);
+}
+
+// Invariants 8 and 9 over generated groups' events: plans that lead to the held stop or elsewhere (and late plans of a
+// stop already over), present and away work, failed orders, ticks, new rosters, at times across the clock's wrap. The
+// harness keeps its own 64-bit time
+void HoldSearch()
+{
+    Generator generate;
+    std::size_t ends[5]{};
+    std::size_t broken[6]{};
+    std::size_t refused = 0;
+    std::size_t wrapped = 0;
+    for (int run = 0; run < SEARCHES; ++run)
+    {
+        Tuning tuning = run % 2 ? generate.Any() : Tuning{};
+        tuning.WaitSeconds = std::min<std::uint32_t>(tuning.WaitSeconds, 600);
+        std::uint64_t clock = run % 3 ? generate.Number(0, 1000000) : 0xffffffffull - generate.Number(0, 4000000);
+        Hold hold;
+        std::uint64_t begun = 0;
+        std::uint64_t span = 0;
+        std::optional<std::uint64_t> waitBegun;
+        std::uint32_t lastEnded = 0;
+        bool lastHere = false;
+        bool lastPresent = false;
+        bool lastAway = false;
+        for (int event = 0; event < HOLD_EVENTS; ++event)
+        {
+            std::uint32_t const step = generate.Number(0, 9);
+            clock += step < 6 ? generate.Number(0, 30000) : step < 9 ? generate.Number(0, 400000) : 3600000;
+            std::uint32_t const now = static_cast<std::uint32_t>(clock);
+            std::uint32_t const held = hold.Held().node;
+            std::uint32_t const kind = generate.Number(0, 19);
+            Hold::Change change;
+            bool planned = false;
+            bool failedHere = false;
+            if (kind < 10)
+            {
+                std::uint32_t const pick = generate.Number(0, NODES + 2);
+                // A late plan: the stop just over leads it, as a job asked before the end
+                std::uint32_t const node = pick == NODES + 1 ? lastEnded : pick == NODES + 2 ? held : pick;
+                QuestOrder const order = Order(node, static_cast<float>(generate.Number(0, 40)) / 2.0f,
+                                               static_cast<float>(generate.Number(0, 40)) / 2.0f);
+                bool const none = !generate.Number(0, 15);
+                lastPresent = generate.Number(0, 2) != 0;
+                lastAway = generate.Number(0, 1) != 0;
+                lastHere = !none && held && node == held;
+                refused += !none && node && node == hold.Left() && !held;
+                change = hold.Plan(none ? nullptr : &order, lastPresent, lastAway, now, tuning);
+                planned = true;
+            }
+            else if (kind < 13)
+            {
+                std::uint32_t const node = generate.Number(0, 1) ? held : generate.Number(1, NODES);
+                failedHere = held && node == held;
+                change = hold.Failed(node, now, tuning);
+            }
+            else if (kind < 19)
+                change = hold.Tick(now, tuning);
+            else
+            {
+                hold.Reset();
+                lastEnded = 0;
+                continue;
+            }
+
+            if (change.ended != StopEnd::None)
+            {
+                ++ends[static_cast<int>(change.ended)];
+                std::uint64_t const elapsed = clock - begun;
+                // 8: every stop ends within its bound, and no reason before its time
+                broken[0] += change.ended == StopEnd::Bound && elapsed < span;
+                broken[0] += change.ended == StopEnd::Waited &&
+                             (!waitBegun || clock - *waitBegun < tuning.WaitSeconds * 1000ull);
+                broken[1] += change.ended == StopEnd::Failed && !failedHere;
+                broken[1] += change.ended == StopEnd::Done && planned && lastHere && (lastPresent || lastAway);
+                broken[1] += change.endedNode != held;
+                lastEnded = change.endedNode;
+                waitBegun.reset();
+                wrapped += (begun >> 32) != (clock >> 32);
+            }
+            // An empty plan reopens the stop left: only with nothing held, no end in the same change and nothing left
+            broken[2] += change.reopened && (hold.Left() || hold.Held().Held() || change.ended != StopEnd::None);
+            if (change.reopened)
+                lastEnded = 0;
+            if (change.taken)
+            {
+                // 9: a stop that is over is not the next stop held
+                broken[2] += !hold.Held().node || hold.Held().node == lastEnded || hold.Held().node == change.endedNode;
+                begun = clock;
+                span = hold.Held().boundMs - hold.Held().begunMs;
+                waitBegun.reset();
+            }
+            broken[3] += !change.taken && hold.Held().node != (change.ended != StopEnd::None ? 0 : held);
+            if (hold.Held().Held())
+            {
+                // 8: held now means within its bound, and a wait within WaitSeconds
+                broken[4] += clock - begun >= span;
+                if (hold.WaitFromMs() && !waitBegun)
+                    waitBegun = clock;
+                if (!hold.WaitFromMs())
+                    waitBegun.reset();
+                // A wait begun at the clock's 0 is stamped 1: one millisecond late at most
+                broken[4] += waitBegun && clock - *waitBegun > tuning.WaitSeconds * 1000ull;
+            }
+            // StopOver's done and waited are WS13b's moving on: nobody present has work there, and nobody away has
+            // any or the wait lasted WaitSeconds
+            bool const work = generate.Number(0, 1) != 0;
+            bool const away = generate.Number(0, 1) != 0;
+            std::uint32_t const waited = generate.Number(0, 1200);
+            StopEnd const over =
+                StopOver({QuestOrderWord::Field, 1, 0, 0xffffffffu}, {work, away, false, waited}, 0, tuning);
+            broken[5] += (over == StopEnd::Done || over == StopEnd::Waited) !=
+                         (!work && (!away || waited >= tuning.WaitSeconds));
+        }
+    }
+
+    Check(!broken[0], "every stop ends within its bound, a wait within WaitSeconds, no reason early");
+    Check(!broken[1], "each end has its cause: a failed order there, nobody's work there, the held stop");
+    Check(!broken[2], "a stop that is over is not the next stop held");
+    Check(!broken[3], "a stop is held until it is over");
+    Check(!broken[4], "no held stop outlives its bound, no wait its WaitSeconds");
+    Check(!broken[5], "done and waited are the moving on of WS13b's wait");
+    Check(ends[1] && ends[2] && ends[3] && ends[4] && refused && wrapped,
+          "the search ends stops by every reason, refuses late plans and crosses the clock's wrap");
+    std::printf(
+        "hold search: %d runs, ends done %zu failed %zu waited %zu bound %zu, late plans refused %zu, wraps %zu\n",
+        SEARCHES, ends[1], ends[2], ends[3], ends[4], refused, wrapped);
+}
 }  // namespace
+
+// WS17e: a level-10 ordinary bot at the login prior and full health; a danger entry above one of them, below a pair
+EliteQuest::Fighter Fresh(std::uint32_t worth = 0) { return {worth, 100, 10}; }
+
+void PartyTable()
+{
+    Tuning const tuning;
+    std::vector<EliteQuest::Fighter> const one{Fresh()};
+    std::vector<EliteQuest::Fighter> const two{Fresh(), Fresh()};
+    Planner::DangerNode const above{3, EliteQuest::FightStrength(one).Ours() + 1, 10};
+    EliteQuest::Foe const eliteUp{12, static_cast<std::uint8_t>(AwarenessRules::Rank::Elite)};
+    EliteQuest::Foe const eliteFar{16, static_cast<std::uint8_t>(AwarenessRules::Rank::Elite)};
+    Check(PartyReady({}, {}) && PartyReady(one, {}), "party: no foe, ready");
+    Check(!PartyReady({}, {above, std::nullopt}) && !PartyReady({}, {std::nullopt, eliteUp}),
+          "party: nobody at the spot is never ready against a foe");
+    Check(!PartyReady(one, {above, std::nullopt}) && PartyReady(two, {above, std::nullopt}),
+          "party: a danger entry above one member waits for the second");
+    Check(!PartyReady(one, {std::nullopt, eliteUp}) && PartyReady(two, {std::nullopt, eliteUp}),
+          "party: an elite two levels up waits for the second");
+    Check(PartyReady(two, {above, eliteUp}) && !PartyReady(two, {above, eliteFar}),
+          "party: both foes: ready only when the members hold against both");
+    std::vector<EliteQuest::Fighter> hurt{Fresh(), Fresh()};
+    hurt[1].healthPct = 20;
+    Check(!PartyReady(hurt, {std::nullopt, eliteUp}), "party: a hurt member counts less: not ready");
+    std::uint32_t const waitMs = tuning.WaitSeconds * 1000u;
+    Check(!PartyWaitOver(0, waitMs * 3, tuning), "party: no wait begun is never over");
+    Check(!PartyWaitOver(5000, 5000 + waitMs - 1, tuning) && PartyWaitOver(5000, 5000 + waitMs, tuning),
+          "party: the wait is over after WaitSeconds");
+    std::uint32_t const late = 0xFFFFFFFFu - 1000u;
+    Check(!PartyWaitOver(late, late + waitMs - 1, tuning) && PartyWaitOver(late, late + waitMs, tuning),
+          "party: the wait counts across the clock's wrap");
+}
+
+enum class PartyMutant : std::uint8_t
+{
+    None,
+    AwayCounts,  // the strength of the members not at the spot counts
+    NoReady,     // a member begins its fight with nobody else there
+    NoWaitOver   // a missing member is waited for without end
+};
+
+struct PartyCounts
+{
+    std::size_t runs{0};
+    std::size_t begun{0};
+    std::size_t dropped{0};
+    std::size_t waited{0};    // a missing member set away by PartyWaitOver
+    std::size_t awayHeld{0};  // a wait or drop where the members away would have made the party hold
+    std::size_t unready{0};   // 10: a fight begun while those at the spot do not hold
+    std::size_t overWait{0};  // 11: a never-arriving member held the stop past WaitSeconds
+    std::string first;
+};
+
+// The harness's own rule: the members at the spot hold against each foe, straight from FightStrength
+bool OwnHolds(std::vector<EliteQuest::Fighter> const& atSpot, PartyFoe const& foe)
+{
+    EliteQuest::Party const party = EliteQuest::FightStrength(atSpot);
+    bool const danger = !foe.danger || EliteQuest::HoldsStrength(party, foe.danger->strength, foe.danger->level);
+    bool const elite = !foe.elite || EliteQuest::Holds(party, *foe.elite);
+    return danger && elite;
+}
+
+PartyCounts PartyRuns(PartyMutant mutant, std::size_t runs)
+{
+    Generator generate;
+    PartyCounts counts;
+    for (std::size_t run = 0; run < runs; ++run)
+    {
+        Tuning tuning;
+        tuning.WaitSeconds = generate.Number(5, 120);
+        std::uint32_t const base = run % 3 ? generate.Number(1, 1u << 30) : 0xFFFFFFFFu - generate.Number(0, 60000);
+        std::size_t const size = generate.Number(2, 4);
+        std::vector<EliteQuest::Fighter> fighters;
+        std::vector<int> arrival;
+        bool never = false;
+        for (std::size_t i = 0; i < size; ++i)
+        {
+            fighters.push_back({generate.Number(100, 400), static_cast<std::uint8_t>(generate.Number(50, 100)),
+                                static_cast<std::uint8_t>(generate.Number(9, 11))});
+            arrival.push_back(!i ? 0 : generate.Number(0, 3) ? static_cast<int>(generate.Number(0, 40)) : -1);
+            never = never || arrival.back() < 0;
+        }
+        EliteQuest::Party const all = EliteQuest::FightStrength(fighters);
+        PartyFoe foe;
+        std::uint32_t const kind = generate.Number(0, 2);
+        if (kind != 1)
+            foe.danger = Planner::DangerNode{
+                1, static_cast<std::uint32_t>(all.Ours() * (0.3 + 0.9 * generate.Number(0, 1000) / 1000.0)), all.level};
+        if (kind != 0)
+            foe.elite = EliteQuest::Foe{static_cast<std::uint8_t>(10 + generate.Number(0, 5)),
+                                        static_cast<std::uint8_t>(generate.Number(0, 1))};
+        ++counts.runs;
+        std::vector<bool> arrived(size, false);
+        std::vector<bool> away(size, false);
+        std::uint32_t waitSinceMs = 0;
+        int waitBegunS = -1;
+        int endS = -1;
+        int const lastS = static_cast<int>(tuning.WaitSeconds) + 120;
+        auto const note = [&counts, run](std::string const& what)
+        {
+            if (counts.first.empty())
+                counts.first = what + " (run " + std::to_string(run) + ")";
+        };
+        for (int second = 0; second <= lastS && endS < 0; ++second)
+        {
+            std::uint32_t const nowMs = base + static_cast<std::uint32_t>(second) * 1000u;
+            std::vector<EliteQuest::Fighter> atSpot;
+            std::vector<EliteQuest::Fighter> withAway;
+            bool missing = false;
+            for (std::size_t i = 0; i < size; ++i)
+            {
+                arrived[i] = arrived[i] || arrival[i] == second;
+                // WS17f round 6: a member a wait marked away counts again once it stands at the spot (ReadSpot)
+                if (arrival[i] == second)
+                    away[i] = false;
+                if (arrived[i] && !away[i])
+                    atSpot.push_back(fighters[i]);
+                else
+                    withAway.push_back(fighters[i]);
+                missing = missing || (!arrived[i] && !away[i]);
+            }
+            withAway.insert(withAway.end(), atSpot.begin(), atSpot.end());
+            bool const ready = mutant == PartyMutant::AwayCounts ? PartyReady(withAway, foe)
+                               : mutant == PartyMutant::NoReady  ? !atSpot.empty()
+                                                                 : PartyReady(atSpot, foe);
+            if (!atSpot.empty() && ready)
+            {
+                ++counts.begun;
+                endS = second;
+                if (!OwnHolds(atSpot, foe))
+                {
+                    ++counts.unready;
+                    note("a fight begun with " + std::to_string(atSpot.size()) + " of " + std::to_string(size) +
+                         " at the spot, who do not hold");
+                }
+                break;
+            }
+            if (missing && !waitSinceMs)
+            {
+                waitSinceMs = nowMs ? nowMs : 1;
+                waitBegunS = second;
+            }
+            if (missing && mutant != PartyMutant::NoWaitOver && PartyWaitOver(waitSinceMs, nowMs, tuning))
+            {
+                for (std::size_t i = 0; i < size; ++i)
+                    away[i] = away[i] || !arrived[i];
+                ++counts.waited;
+                waitSinceMs = 0;
+                missing = false;
+                atSpot.clear();
+                for (std::size_t i = 0; i < size; ++i)
+                    if (!away[i])
+                        atSpot.push_back(fighters[i]);
+                if (PartyReady(atSpot, foe))
+                {
+                    ++counts.begun;
+                    endS = second;
+                    counts.unready += OwnHolds(atSpot, foe) ? 0 : 1;
+                    break;
+                }
+            }
+            if (!missing)
+            {
+                ++counts.dropped;  // made anew for those there, the stop they cannot hold drops out
+                counts.awayHeld += OwnHolds(fighters, foe) ? 1 : 0;
+                endS = second;
+            }
+        }
+        if (never && (endS < 0 || endS - waitBegunS > static_cast<int>(tuning.WaitSeconds)))
+        {
+            ++counts.overWait;
+            note("a member that never arrives held the stop " +
+                 (endS < 0 ? std::string("to the end") : std::to_string(endS - waitBegunS) + " s") + ", WaitSeconds " +
+                 std::to_string(tuning.WaitSeconds));
+        }
+    }
+    return counts;
+}
+
+// WS17f round 8: the first spot's aim: a group stop's spot at the member's drawn wait place (else where it stands), a
+// party stop's where the member stands, out of the foe's reach (mutant: the drawn place at a party stop too). Round 10:
+// the aim's height goes with its point (the drawn place's, else the member's own)
+void SpotAims()
+{
+    using Planner::QuestGroupRules::FirstSpotAim;
+    auto const at = [](Planner::QuestGroupRules::SpotAim const aim, float x, float y, float z)
+    { return aim.x == x && aim.y == y && aim.z == z; };
+    bool const group = at(FirstSpotAim(false, true, 1.0f, 2.0f, 3.0f, 70.0f, 80.0f, 40.0f), 1.0f, 2.0f, 3.0f) &&
+                       at(FirstSpotAim(false, false, 1.0f, 2.0f, 3.0f, 70.0f, 80.0f, 40.0f), 70.0f, 80.0f, 40.0f);
+    bool const party = at(FirstSpotAim(true, true, 1.0f, 2.0f, 3.0f, 70.0f, 80.0f, 40.0f), 70.0f, 80.0f, 40.0f) &&
+                       at(FirstSpotAim(true, false, 1.0f, 2.0f, 3.0f, 70.0f, 80.0f, 40.0f), 70.0f, 80.0f, 40.0f);
+    Check(group && party,
+          "spot aim (WS17f round 8): a group stop's first spot at the drawn wait place, else where the "
+          "member stands; a party stop's where the member stands, never beside the foe's spawn; the height with it");
+}
+
+// WS17f round 10: a party stop's step for a take. A ready party (the members within helpYards of the member) takes
+// wherever it stands; a member not with one walks to the spot, and waits only there (run 9's fault: a ready member
+// away from the spot walked to it alone)
+void PartySteps()
+{
+    using Planner::QuestGroupRules::PartyStep;
+    using Planner::QuestGroupRules::PartyStepOf;
+    Check(PartyStepOf(true, true) == PartyStep::Take && PartyStepOf(true, false) == PartyStep::Take,
+          "party step (round 10): a ready party takes, at the spot or away from it (the foe is its own target)");
+    Check(PartyStepOf(false, false) == PartyStep::Walk,
+          "party step (round 10): a member not with a ready party and away from the spot walks to it, no wait yet");
+    Check(PartyStepOf(false, true) == PartyStep::Wait,
+          "party step (round 10): a member not with a ready party at the spot waits there");
+    std::printf("party steps: ready+at=take ready+away=take alone+away=walk alone+at=wait\n");
+    // Review 2 (run 10's race): the partner took the elite and moved the spot onto it, 55 yd off; the member's next
+    // look came after the partner had left its helpYards. A busy spot counts the partner there, an idle one does not
+    using Planner::QuestGroupRules::WithParty;
+    float const help = 30.0f;
+    Check(WithParty(3.0f, 60.0f, false, help) && WithParty(3.0f, 60.0f, true, help),
+          "with party (review 2): a member beside the member counts, the spot busy or not");
+    Check(WithParty(55.0f, 4.0f, true, help),
+          "with party (review 2): a partner at a busy spot counts from afar (the member follows, no lone walk)");
+    Check(!WithParty(55.0f, 4.0f, false, help),
+          "with party (review 2): a partner waiting at an idle spot does not count from afar (the member walks first)");
+    Check(!WithParty(45.0f, 35.0f, true, help) && !WithParty(31.0f, 31.0f, false, help),
+          "with party (review 2): a member near neither the member nor the spot is missing");
+    bool const race = PartyStepOf(WithParty(55.0f, 4.0f, true, help), false) == PartyStep::Take &&
+                      PartyStepOf(WithParty(55.0f, 4.0f, false, help), false) == PartyStep::Walk;
+    Check(race, "with party (review 2): run 10's late look takes with the partner at the busy spot, else walks");
+    std::printf("with party: beside=yes busy-spot=yes idle-spot-afar=no neither=no\n");
+}
+
+void PartyWalk()
+{
+    constexpr std::size_t RUNS = 4000;
+    PartyCounts const counts = PartyRuns(PartyMutant::None, RUNS);
+    std::printf("party: runs=%zu begun=%zu dropped=%zu waited=%zu away-would-hold=%zu\n", counts.runs, counts.begun,
+                counts.dropped, counts.waited, counts.awayHeld);
+    Check(counts.unready == 0, "party (WS17e 10): no fight begins while the members at the spot do not hold; " +
+                                   std::to_string(counts.unready) + " counterexamples " + counts.first);
+    Check(counts.overWait == 0,
+          "party (WS17e 11): a member that never arrives holds the stop no longer than "
+          "WaitSeconds; " +
+              std::to_string(counts.overWait) + " counterexamples " + counts.first);
+    Check(counts.begun > RUNS / 4 && counts.dropped > RUNS / 20 && counts.waited > RUNS / 20 && counts.awayHeld > 0,
+          "party: runs begin fights, drop stops, wait members out, and an away member's strength would have held");
+    struct Expect
+    {
+        PartyMutant mutant;
+        char const* name;
+        std::size_t PartyCounts::* caught;
+    };
+    for (Expect const& expect : {Expect{PartyMutant::AwayCounts, "away-counts", &PartyCounts::unready},
+                                 Expect{PartyMutant::NoReady, "no-ready", &PartyCounts::unready},
+                                 Expect{PartyMutant::NoWaitOver, "no-wait-over", &PartyCounts::overWait}})
+    {
+        PartyCounts const broken = PartyRuns(expect.mutant, RUNS / 4);
+        std::printf("party mutant %s: unready=%zu over-wait=%zu\n", expect.name, broken.unready, broken.overWait);
+        Check(broken.*expect.caught > 0, std::string("party: the mutant ") + expect.name + " is caught");
+    }
+}
+
+// Groups and guilds WS17d (WS.47, WS.51): the fit of a newcomer, and what it moves in the join. Prints the picks
+void FitTable()
+{
+    Tuning const tuning;
+    constexpr std::uint8_t WARRIOR = 1, PALADIN = 2, PRIEST = 5, MAGE = 8, DRUID = 11;
+    Seat const arms{WARRIOR, 1, false}, fury{WARRIOR, 2, false}, prot{WARRIOR, 3, false};
+    Seat const holy{PRIEST, 2, true}, shadow{PRIEST, 3, false}, mage{MAGE, 1, false}, resto{DRUID, 3, true};
+    Seat const retribution{PALADIN, 3, false}, holyPaladin{PALADIN, 1, true};
+    auto const fit = [&tuning](Seat const& newcomer, std::vector<Seat> const& group)
+    { return Fit(newcomer, group, tuning); };
+
+    // A lone arms warrior asks: a priest, a second warrior and a mage
+    std::vector<Seat> const lone{arms};
+    Check(fit(holy, lone) == 10, "a healing spec while the group has none: +10");
+    Check(fit(mage, lone) == 5, "a class not in the group: +5");
+    Check(fit(arms, lone) == -5, "the same class and spec: -5");
+    Check(fit(prot, lone) == 0 && fit(fury, lone) == 0, "a class present in another spec: 0");
+    Check(fit(shadow, lone) == 5, "a priest without healing is a new class: +5, no healing bonus");
+    Check(fit(holyPaladin, lone) == 10, "a healer has no second bonus for its class");
+    {
+        struct Pick
+        {
+            char const* name;
+            Seat seat;
+            int points;
+        };
+        std::vector<Pick> picks{
+            {"priest", holy, fit(holy, lone)}, {"warrior", arms, fit(arms, lone)}, {"mage", mage, fit(mage, lone)}};
+        std::stable_sort(picks.begin(), picks.end(), [](Pick const& a, Pick const& b) { return a.points > b.points; });
+        std::printf("fit: asked by warrior:");
+        for (Pick const& pick : picks)
+            std::printf(" %s=%+d", pick.name, pick.points);
+        std::printf(" -> picks %s, %s, %s\n", picks[0].name, picks[1].name, picks[2].name);
+        Check(std::string(picks[0].name) == "priest" && std::string(picks[1].name) == "mage" &&
+                  std::string(picks[2].name) == "warrior",
+              "a priest, then the mage, then the second warrior");
+    }
+
+    // A group with a healer: another healer of a new class is a new class, of the same class and spec it is the same
+    std::vector<Seat> const healed{arms, holy};
+    Check(fit(resto, healed) == 5, "two healers: the second is a class not in the group, +5, not +10");
+    Check(fit(holy, healed) == -5 && fit(shadow, healed) == 0, "a second holy priest -5; a shadow priest 0");
+    Check(fit(retribution, healed) == 5, "a paladin of a class not in the group +5");
+
+    // A full set of one class
+    std::vector<Seat> const warriors{arms, arms, prot};
+    Check(
+        fit(arms, warriors) == -5 && fit(fury, warriors) == 0 && fit(mage, warriors) == 5 && fit(holy, warriors) == 10,
+        "a full set of one class: only another class fills the gap");
+    std::printf("fit: three warriors: arms=%+d fury=%+d mage=%+d priest=%+d\n", fit(arms, warriors),
+                fit(fury, warriors), fit(mage, warriors), fit(holy, warriors));
+
+    // An unknown spec counts as the class only; an unknown class counts for nothing
+    Seat const unknownSpec{WARRIOR, 0, false};
+    Check(fit(unknownSpec, lone) == 0 && fit(arms, std::vector<Seat>{unknownSpec}) == 0,
+          "an unknown spec of a class present is 0");
+    Check(fit(Seat{}, lone) == 0 && fit(mage, {}) == 5, "an unknown class is 0; the first of a group is a new class");
+
+    // The bound: the bonus never exceeds the stay margin
+    Check(FitShare(10, 10) == 0.10f && FitShare(10, 4) == 0.04f && FitShare(-5, 3) == -0.03f &&
+              FitShare(-5, 10) == -0.05f && FitShare(50, 0) == 0.0f,
+          "the fit moves the bar by its points, never past the stay margin");
+
+    // The join: shared 9.6 against alone 10 is a loss of 4 % the newcomer would stay with, a gain of nothing
+    std::vector<Member> group{At(10.0f, 10.0f)};
+    group[0].seat = arms;
+    auto const asked = [&](Seat const& seat, float shared)
+    {
+        Member newcomer = At(shared, 10.0f);
+        newcomer.seat = seat;
+        return Join(newcomer, false, group, tuning);
+    };
+    Check(asked(holy, 9.6f) == Answer::Join, "a healer joins a warrior for a little less than its own rate");
+    Check(asked(mage, 9.6f) == Answer::Gain && asked(mage, 10.1f) == Answer::Join,
+          "a mage asks no more gain than the step less five points");
+    Check(asked(arms, 10.6f) == Answer::Gain && asked(arms, 11.1f) == Answer::Join,
+          "a second arms warrior asks the step and five points more");
+    Check(asked(prot, 10.6f) == Answer::Join, "another spec of the class asks the step only");
+    // The fit eases the newcomer's gain, never the asked member's own stay test (lab11 WS17f run 1, friend-lead: equal
+    // rates, the newcomer passed its gain by the fit and the asked lone bot fell below its own margin: refused, member)
+    group[0] = At(5.0f, 10.0f);
+    group[0].seat = arms;
+    Check(asked(holy, 10.0f) == Answer::Member, "a member below its margin refuses a newcomer whatever its fit");
+    group[0] = At(10.0f, 10.0f);
+    group[0].seat = arms;
+    std::printf("fit: joins at shared 10.04 of 10.0 (step 5%%): priest=%s mage=%s warrior=%s\n",
+                Word(asked(holy, 10.04f)), Word(asked(mage, 10.04f)), Word(asked(arms, 10.04f)));
+    Tuning wide = tuning;
+    wide.FitHealer = 50;
+    wide.StayMarginPercent = 10;
+    Member priest = At(9.6f, 10.0f);
+    priest.seat = holy;
+    Check(Join(priest, false, group, wide) == Answer::Join && Stays(priest, wide),
+          "even a fit of fifty points moves the bar only by the stay margin");
+    priest.shared = {9.4f, 1.0f};
+    Check(Join(priest, false, group, wide) == Answer::Gain, "and a figure below that bar does not join");
+}
 
 int main()
 {
     Table();
+    FitTable();
     Search();
+    HeldStop();
+    KeyStable();
+    KeySearch();
+    HoldSearch();
+    PartyTable();
+    SpotAims();
+    PartySteps();
+    PartyWalk();
     std::printf("quest-group-rules: %d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

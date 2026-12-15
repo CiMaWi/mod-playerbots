@@ -491,6 +491,7 @@ struct RouteGoal
     // over after its end
     bool held{false};
     std::size_t heldAt{0};
+    bool toTargetEnd{false};  // groups-guilds WS17b: held only until the executor's target ends (TargetEnded)
     bool provisional{false};  // P2: it began while a plan was asked, which keeps or replaces it (NoteOrderBegun)
     bool switchWaits{false};  // a switch waits for the running order's end (NoteReplan)
     // Questing-4 QU35 (review note 1): where the bot was taken from the running order (NoteOrderLeft); the order given
@@ -914,6 +915,12 @@ struct OrderAtPlan
     // between waiting there (KeptMinutes) and another stop
     bool emptied{false};
     bool stalled{false};  // the stall net (QU35)
+    // Groups-guilds WS17b (WS.48): the plan is a questing group's share, and the executor holds a target of the running
+    // order (a creature it fights, an object it opens). A share's route replaces a running order at another node than
+    // its first at once, or at that target's end (TargetEnded). A lone bot's plan sets neither: its rule is the one
+    // before
+    bool share{false};
+    bool targetInHand{false};
 
     bool Breaks() const { return died || emptied || stalled; }
 };
@@ -940,10 +947,13 @@ inline bool QuestInRoute(Goals::RoutePlan const* route, QuestOrder const& order)
 // order's own end (questing-4 QU34, QU.20), and then its first order follows (NextOrder). It replaces the running order
 // (the executor ends it by that word) only at a breaking moment (OrderAtPlan), when the order no longer serves any
 // quest of the new route, or when the order began while this plan was asked (P2: it is this plan's to keep or
-// replace). Each plan taken judges anew
+// replace). Each plan taken judges anew. Groups-guilds WS17b (WS.48): a questing group's share (at.share) replaces an
+// order at another node than its first stop unless the executor holds a target, and then at that target's end; an
+// order at the share's first node goes on
 inline void RefreshRoute(RouteGoal& goal, Goals::RoutePlan const* fresh, OrderAtPlan const& at = {})
 {
     bool const provisional = std::exchange(goal.provisional, false);
+    goal.toTargetEnd = false;
     if (goal.farOrder)  // questing-3 QT3b: a far goal's order is no near route's; the plan's switch decides on it
     {
         goal.replaced = false;
@@ -958,14 +968,31 @@ inline void RefreshRoute(RouteGoal& goal, Goals::RoutePlan const* fresh, OrderAt
         goal.running->party = fresh->orders.front().party;  // groups-guilds WS16d-3: the executor's copy follows too
     }
     goal.next = same ? 1 : 0;
+    bool const elsewhere = at.share && goal.running && fresh && !fresh->orders.empty() && !same &&
+                           !(goal.running->node && goal.running->node == fresh->orders.front().node);
     goal.replaced =
-        goal.running.has_value() && !same && (at.Breaks() || provisional || !QuestInRoute(fresh, *goal.running));
+        goal.running.has_value() && !same &&
+        (at.Breaks() || provisional || !QuestInRoute(fresh, *goal.running) || (elsewhere && !at.targetInHand));
     goal.held = goal.running.has_value() && !same && !goal.replaced;
+    goal.toTargetEnd = goal.held && elsewhere;
     goal.heldAt = 0;
     if (goal.held)
         for (std::size_t index = 0; index < fresh->orders.size() && !goal.heldAt; ++index)
             if (SameOrder(fresh->orders[index], *goal.running))
                 goal.heldAt = index + 1;
+}
+
+// Groups-guilds WS17b (WS.48): the executor's target of a share's order held to that target's end (RefreshRoute) has
+// ended: the order is replaced now, as a take without a target in hand would have done. True: it was
+inline bool TargetEnded(RouteGoal& goal)
+{
+    bool const ends = std::exchange(goal.toTargetEnd, false) && goal.held && goal.running.has_value();
+    if (!ends)
+        return false;
+    goal.replaced = true;
+    goal.held = false;
+    goal.heldAt = 0;
+    return true;
 }
 
 // A checked plan replaces the old one. Its route replaces the held one

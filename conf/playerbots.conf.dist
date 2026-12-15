@@ -1696,6 +1696,11 @@ Playerbots.Dungeon.RestoreWaitSeconds = 300
 # missing members, its minutes the quest's work plus EliteFillSeconds, the expected wait for them (WS3a).
 # Percents 0..50 (JoinStepPercent 1..50), LevelGap 0..10, CloseFriendScore 1..1000000, WaitSeconds 1..3600,
 # AwaySeconds 1..86400, AskSeconds 1..604800, EliteFillSeconds 1..3600.
+# The fit (WS17d): a newcomer's points by the class and spec it adds. FitHealer: a healing spec while the group has no
+# healer; FitNewClass: a class not in the group; FitSameSpec: the points taken off for the same class and spec (a class
+# present in another spec is 0). The join asks that much less gain of the newcomer (that much more, with the minus),
+# never beyond StayMarginPercent; the camp trigger asks the best fit in reach; assembly seats friends first, then the
+# best fit. 0..50 each.
 # FreeForming: free bots form and join quest groups by themselves. 0 is for test runs (only a bot under the test
 # constraint qgroups does); the console command and dungeon group assembly are not affected.
 # CampYards: a bot that passes over a quest target, tapped by another or left as too strong for it alone, asks whether
@@ -1710,6 +1715,9 @@ Playerbots.QuestGroup.WaitSeconds = 120
 Playerbots.QuestGroup.AwaySeconds = 900
 Playerbots.QuestGroup.AskSeconds = 1800
 Playerbots.QuestGroup.EliteFillSeconds = 300
+Playerbots.QuestGroup.FitHealer = 10
+Playerbots.QuestGroup.FitNewClass = 5
+Playerbots.QuestGroup.FitSameSpec = 5
 Playerbots.QuestGroup.FreeForming = 1
 Playerbots.QuestGroup.CampYards = 40
 

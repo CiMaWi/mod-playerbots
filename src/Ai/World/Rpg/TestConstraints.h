@@ -160,6 +160,9 @@ constexpr Set QGROUPS = Set{1} << 53;
 // a bot held by noquest still computes and takes its dungeon's quests (dungeons WD27-ii; bit 54): the dungeon take list
 // is the one quest choice it passes, every other quest choice stays held
 constexpr Set TAKEQUEST = Set{1} << 54;
+// groups and guilds WS17c: a questing member's breaks ask the one rule no review (PlannerService SubmitGoals), so it
+// never leaves its group by that rule; its activity and interlude leaves stay (bit 55: 54 is another branch's)
+constexpr Set NOLEAVE = Set{1} << 55;
 constexpr std::uint32_t SLOW_PLAN_MS = 40 * 1000;
 constexpr Set FLY_FAILS = FLYFAIL | FLYABORT;
 
@@ -277,6 +280,9 @@ constexpr Row ROWS[] = {
     {"takequest", Kind::Other, TAKEQUEST,
      "dungeon take list (DungeonQuests.cpp ListOf): computed and acted on although noquest holds the bot; nothing to "
      "apply"},
+    {"noleave", Kind::Other, NOLEAVE,
+     "questing member's break (PlannerService SubmitGoals): asks no review, so the bot never leaves its group by the "
+     "one rule; nothing to apply"},
 };
 
 constexpr Set BitsOf(Kind kind)
@@ -531,6 +537,8 @@ inline bool Redirects(Set set) { return (set & REDIRECT) != 0; }
 inline bool FormsQuestGroups(Set set, bool freeForming) { return (freeForming && set == 0) || (set & QGROUPS) != 0; }
 // steer, read by the steering layer's test source when it takes a post and renews its entries (nothing to apply)
 inline bool Steers(Set set) { return (set & STEER) != 0; }
+// noleave, read where a questing member's break asks the one rule's review (nothing to apply)
+inline bool KeepsQuestGroup(Set set) { return (set & NOLEAVE) != 0; }
 // asplayer, read by the follow rules (LegReadableAI, FillFollowers): the bot is followed as a player (nothing to
 // apply)
 inline bool FollowedAsPlayer(Set set) { return (set & ASPLAYER) != 0; }

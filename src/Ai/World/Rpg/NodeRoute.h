@@ -120,6 +120,9 @@ struct Ask
     // The stop under way (questing-3 QT36b; QT37: the planner job's, GoalRoute::Build), put after work at hand in the
     // tie's order (TieKey); node 0: none
     UnderWay underWay{};
+    // Groups-guilds WS17b (WS.48): the group's held stop (QuestGroupRules::Stop, GroupRoute::Build): while a choice
+    // lists its node it is the first stop, before work at hand and the tie (HeldChoice); node 0: none, every lone route
+    UnderWay held{};
     // Questing-3 QT2 (QT.31, QT.32): a test input, as firstStops is: the far places Build gives a route of their own
     // beside the near route; 0: none, the build of today (no wide search, the needs listed on the route's map only)
     std::size_t farPlaces{0};
@@ -387,6 +390,26 @@ inline bool IsUnderWay(Choice const& choice, Ask const& ask)
     return word == ask.underWay.word;
 }
 
+// Groups-guilds WS17b (WS.48): the choice that holds the group's stop: of those at its node the best by value, one of
+// its word first. Null when none is held or no choice lists the node (its work done, its node dry, shut or unreached)
+inline Choice const* HeldChoice(std::span<Choice const> choices, Ask const& ask)
+{
+    if (!ask.held.node)
+        return nullptr;
+    Choice const* atNode = nullptr;
+    for (Choice const& choice : choices)
+    {
+        if (choice.candidate.node != ask.held.node)
+            continue;
+        QuestOrderWord const word = choice.candidate.offer->visitOnly ? QuestOrderWord::HandIn : QuestOrderWord::Field;
+        if (word == ask.held.word)
+            return &choice;
+        if (!atNode)
+            atNode = &choice;
+    }
+    return atNode;
+}
+
 // Planner PN3: where the order of a visit stop can end: the NPCs it visits, per need the usable place nearest the
 // node's point. Empty when a need has none
 inline std::vector<WorldTravel::ErrandPlace> VisitPlaces(Choice const& choice, std::span<Need const> needs,
@@ -632,9 +655,11 @@ inline std::vector<ListedChoice> ListChoices(std::span<Choice const> choices, Ch
         listed.push_back(ListedOf(choices[i], needs, index, ask, &choices[i] == &taken, opening));
     if (static_cast<std::size_t>(&taken - choices.data()) >= shown)
         listed.push_back(ListedOf(taken, needs, index, ask, true, opening));
-    // Questing-3 QT36b: and the stop under way, so the prototype's print reads its value
+    // Questing-3 QT36b: and the stop under way, so the prototype's print reads its value; groups-guilds WS17b: and the
+    // choices at the group's held stop
     for (std::size_t i = shown; i < choices.size(); ++i)
-        if (&choices[i] != &taken && IsUnderWay(choices[i], ask))
+        if (&choices[i] != &taken &&
+            (IsUnderWay(choices[i], ask) || (ask.held.node && choices[i].candidate.node == ask.held.node)))
             listed.push_back(ListedOf(choices[i], needs, index, ask, false, opening));
     return listed;
 }
@@ -1160,15 +1185,18 @@ inline Plan Build(TravelGraph const& graph, NodeTargets const& targets, QuestInd
         }
         if (!choices.empty())
         {
-            Choice const* const atHand = AtHand(choices, base.log.needs, ask);
-            std::size_t const firsts = atHand ? 1 : std::min(choices.size(), std::max<std::size_t>(ask.firstStops, 1));
+            // Groups-guilds WS17b: the group's held stop, then work at hand, is the first stop with no comparison
+            Choice const* const held = HeldChoice(choices, ask);
+            Choice const* const atHand = held ? nullptr : AtHand(choices, base.log.needs, ask);
+            Choice const* const fixed = held ? held : atHand;
+            std::size_t const firsts = fixed ? 1 : std::min(choices.size(), std::max<std::size_t>(ask.firstStops, 1));
             // The last first stop of the value order, to tell a first stop the tie brought in
             Choice const lastByValue = choices[firsts - 1];
-            if (!atHand)
+            if (!fixed)
                 Tie(choices, base.log.needs, index, ask);
-            Choice const* first = atHand ? atHand : &choices.front();
+            Choice const* first = fixed ? fixed : &choices.front();
             // Questing-4 QU48 (QU.36): the draw's second pick, after the first stop is settled (DrawPick)
-            if (firsts == 1)
+            if (firsts == 1 && !held)
             {
                 std::size_t const drawn = DrawPick(choices, *first, base.log.needs, index, ask);
                 if (drawn < choices.size())
@@ -1272,7 +1300,7 @@ inline Plan Build(TravelGraph const& graph, NodeTargets const& targets, QuestInd
             }
             // A first stop the value order would not have built from: the tie's order put it before the best choice
             // by value that the cut left out (an equal key keeps the value order)
-            if (tie == TieWord::None && !atHand && ValueBefore(lastByValue, *first))
+            if (tie == TieWord::None && !fixed && ValueBefore(lastByValue, *first))
             {
                 Choice const* displaced = nullptr;
                 for (std::size_t i = firsts; i < choices.size(); ++i)

@@ -178,16 +178,9 @@ struct QuestOrder
     std::uint32_t crowdBots{0};
     std::uint32_t spawns{0};
     // Groups-guilds WS16d-3 (WS.42): a group member's stop whose fight needs the shared plan lists only for the party
-    // (GroupRoute::MemberRoute::party): the member works it together (QuestFieldExec::KeepByMates, StepsToMate)
+    // (GroupRoute::MemberRoute::party). Every stop of the group is worked around its one spot (WS17f, WS.49:
+    // QuestFieldExec::SpotAnswer); at a party stop a fight waits for the members there (WS.50)
     bool party{false};
-};
-
-// Groups-guilds WS16d-3: another member present at a party stop, where it stands (QuestFieldExec::KeepByMates)
-struct PartyMate
-{
-    float x{0.0f};
-    float y{0.0f};
-    float z{0.0f};
 };
 
 // Whether a refreshed route's order is the running one: the same word and the same place, which is the node when

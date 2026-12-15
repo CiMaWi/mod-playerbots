@@ -66,7 +66,9 @@ public:
     // A member's take of the plan its newest job made: the version it holds now and its first stop's node; version 0
     // when the plan was made from no newer share than the one it held. `wait`: the plan is the first of a wait (WS13b:
     // nobody present has work at its first stop, `waitNode`, while away members do), the members waited for; `moved`:
-    // the plan that ended a wait by leaving the members waited for out
+    // the plan that ended a wait by leaving the members waited for out. WS17c: `stopOverNode`, the group's held stop
+    // that ended since the member's last take (QuestGroupRules::Hold), and why (`stopOverCode`, StopEnd's code; 0:
+    // none)
     struct Took
     {
         uint32 version = 0;
@@ -74,12 +76,15 @@ public:
         uint32 wait = 0;
         uint32 waitNode = 0;
         bool moved = false;
+        uint32 stopOverNode = 0;
+        uint8 stopOverCode = 0;
     };
 
     // The member's map thread, as its goals job goes out (WS.34): keeps copies of its inputs as its newest; at its own
-    // moment they mark the shared plan old when what the plan reads of them changed since they last did (its level,
-    // place by a 100 yd cell, quest log and counts, given-up and set-aside quests, node memory, field order,
-    // sickness); a job that fetches a new share (ShareWaiting's) marks nothing old. The roster is the group's online
+    // moment they mark the shared plan old when what the plan reads of them changed since they last did
+    // (QuestGroupKey::InputsKey: its level, map and zone, each quest's state and objectives open or done, given-up and
+    // set-aside quests, node memory, sickness; not its place, an open counter or its running order's node); a job that
+    // fetches a new share (ShareWaiting's) marks nothing old. The roster is the group's online
     // members (sorted guids); a change resets the entry, so a job out for the old one publishes nothing. Asks the
     // group's job when every member of the roster has written, the plan is older than the newest inputs and no job is
     // out. Answers the member's share of the published plan.
@@ -89,11 +94,12 @@ public:
     // away member's own write keeps the inputs it had (its needs hold the stop it left), and one that never wrote is
     // left out of the job. A job whose present members have no work at the first stop while away members do marks its
     // plan a wait (present members help there); once the wait has lasted WaitSeconds the next job leaves those away
-    // members out (the plan moved on) and, until the group's first stop changes again, the stop left counts as shut in
-    // every member's memory, so a member coming back follows the group to its current stop.
-    // WS13c: `atBreak`, the member's natural break (the planner's checkpoint: a route order done; the shared route
-    // ends with one too) not yet planned: its first write marks the plan old and asks the member's review, which the
-    // next job makes (the one rule on its shared and its own figures, QuestGroupRules)
+    // members out (the plan moved on) and, until the group's next stop is over (WS17c: QuestGroupRules::Hold), the stop
+    // left counts as shut in every member's memory, so a member coming back follows the group to its current stop.
+    // WS17c: the group holds its stop (the route's first while the members' needs list it) until StopOver says it is
+    // over. WS13c: `atBreak`, the member's natural break (the planner's checkpoint: a route order done; the shared
+    // route ends with one too) not yet planned: its first write marks the plan old and asks the member's review, which
+    // the next job makes (the one rule on its shared and its own figures, QuestGroupRules)
     Share Write(uint32 group, uint64 member, std::vector<uint64> roster, uint8 known, uint8 away, bool atBreak,
                 Planner::Snapshot const& snapshot, Planner::Goals::Situation const& situation);
     // Why a member leaves its group (WS.36), or that the one rule kept it at a break; `word` null and `reviewed` false:
@@ -115,8 +121,59 @@ public:
     // Any thread, each planner tick of a questing member (one atomic load while no group has a board entry): true once
     // per version when its group published a newer plan than the one its last job read; true too while the member's
     // view of who is away (`known`, `away`, by the board's roster) differs from the board's, and once when the group's
-    // wait has lasted WaitSeconds (the bound: every wait ends)
+    // held stop is over by its clocks (WS17c, QuestGroupRules::Hold::Tick: the wait for away members lasted
+    // WaitSeconds, or the stop's bound passed): the plan is old and the next one leads elsewhere
     bool ShareWaiting(uint64 member, uint8 known, uint8 away);
+    // WS17c, the member's map thread (one atomic load while no group has a board entry): a present member's route order
+    // at `node` ended without success (dry, time, danger, a stall); at the group's held stop that ends the stop
+    // (`failed`), and the plan is old
+    void NoteOrderFailed(uint64 member, uint32 node);
+    // Groups-guilds WS17f (WS.49): the one spot the group works its held stop around (QuestFieldExec::Spot on the
+    // board entry, under its mutex; cleared with the stop and a new roster). `on`: the member is present and its
+    // order's node is the group's held stop, so its look asks QuestFieldExec::SpotAnswer; `set`: this read set the
+    // spot (the member arrived first) or replaced another stop's; `idle`: no member's busy mark is live (Spot::Idle)
+    struct SpotView
+    {
+        bool on = false;
+        bool set = false;
+        bool idle = false;
+        bool waiting = false;  // WS17f (WS.50): the member's party wait runs (NotePartyWait began it)
+        float x = 0.0f;
+        float y = 0.0f;
+        float z = 0.0f;  // round 10: the spot's own height, its setter's or its mover's
+    };
+    // The member's map thread, a look of its order at `node`, arrived or on its way (one atomic load while no group
+    // has a board entry; O(1) under the mutex). `found`: the look sees a target of the stop; the first such look sets
+    // the spot at the member's aim x, y (WS17f round 6: members working a spread stop take on their way and may never
+    // arrive), at height z. The look holds no target, so the member's own busy mark lapses (Spot::Release) before Idle
+    // is read. A member a party wait marked away counts again once it stands (atX, atY) within helpYards of the spot
+    SpotView ReadSpot(uint64 member, uint32 node, float x, float y, float z, float atX, float atY, bool found);
+    // The member's map thread: its look took a target with the spot idle (SpotWord::Move); the spot moves to x, y and
+    // the member marks it busy. False: the spot is no longer the group's at `node`
+    bool MoveSpot(uint64 member, uint32 node, float x, float y, float z);
+    // The member's map thread: it holds a target at the spot of the held stop at `node` (renewed while it does, at
+    // most every few seconds by the caller; a fight or loot keeps the mark SPOT_BUSY_MS after the last renewal)
+    void NoteSpotBusy(uint64 member, uint32 node);
+    // The member's map thread: its order ended, it left the stop; its busy mark lapses (an away member's lapses on the
+    // write that marks it away, a dead one is away)
+    void NoteSpotRelease(uint64 member);
+    // Groups-guilds WS17f (WS.50): the member's map thread, a look at a party stop whose members at the spot do not
+    // hold together (QuestGroupRules::PartyReady false; O(1) under the mutex). The first such look starts the member's
+    // wait clock (`begun`); a look after it lasted WaitSeconds (QuestGroupRules::PartyWaitOver) marks the members
+    // missing at the spot (`missing`, guids) away on the board (`over`): the plan is old, and the next one is made for
+    // those there (GroupRoute::Member::away). A member so marked counts again when its look reaches the spot (ReadSpot)
+    // or the stop ends
+    struct PartyWait
+    {
+        bool begun = false;
+        bool over = false;
+    };
+    PartyWait NotePartyWait(uint64 member, uint32 node, std::vector<uint64> const& missing);
+    // The member's map thread: the members at the spot hold together; its wait clock stops
+    void NotePartyReady(uint64 member);
+    // WS17c, the member's map thread: whether the member's newest job read a share of its group's plan (the plan the
+    // pool answers is that job's): its route is then the group's (GoalApply::OrderAtPlan::share)
+    bool ReadShare(uint64 member) const;
     // The member's map thread, the plan of its newest job taken (the pool answers only the newest job)
     Took Taken(uint64 member, uint32 firstNode);
     // World thread: the group's questing purpose ended; its entry goes, and a job out finds none to publish to. WS13c:

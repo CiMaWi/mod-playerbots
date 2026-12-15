@@ -1950,7 +1950,8 @@ struct Groups
                                     0,
                                     group[m]->bot.traits
                                         ? TraitRules::Unit(*group[m]->bot.traits, TraitRules::Trait::Sociability)
-                                        : 0.0f});
+                                        : 0.0f,
+                                    {}});
             }
             Verdicts(verdicts);
             std::snprintf(text, sizeof(text),

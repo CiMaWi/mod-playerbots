@@ -2727,6 +2727,67 @@ void TieKeys()
               TieText(plain) + " / " + TieText(keptOn));
 }
 
+// Groups-guilds WS17b (WS.48): the group's held stop is the first stop while a choice lists its node, with no tie:
+// before work at hand (the wolves 100 yd off), before the larger figure beyond the margin, whatever word is held, and
+// of the whole routes too. A node no choice lists (the start without work, a dry node) holds nothing: the route of
+// before
+void HeldFirst()
+{
+    struct Case
+    {
+        char const* what;
+        float near2;
+        float far3;
+        float ratio;
+        bool whole;
+        UnderWay held;
+        std::uint32_t first;  // 0: the route without the held stop
+        bool dry;
+    };
+    float const within = 1.1f;
+    float const beyond = 1.0f / (1.0f - NodeRoute::TIE_MARGIN) + 0.1f;
+    std::vector<std::uint32_t> const wolvesDry{2};
+    for (Case const& c : {
+             Case{"before work at hand", 100.0f, 400.0f, within, false, {QuestOrderWord::Field, 3}, 3, false},
+             Case{"before the larger figure", 400.0f, 300.0f, beyond, false, {QuestOrderWord::Field, 2}, 2, false},
+             Case{"a hand-in held at a field node",
+                  100.0f,
+                  400.0f,
+                  within,
+                  false,
+                  {QuestOrderWord::HandIn, 3},
+                  3,
+                  false},
+             Case{"of the whole routes", 100.0f, 400.0f, 1.2f, true, {QuestOrderWord::Field, 3}, 3, false},
+             Case{"at the start without work", 100.0f, 400.0f, within, false, {QuestOrderWord::Field, 1}, 0, false},
+             Case{"at a dry node", 400.0f, 300.0f, beyond, false, {QuestOrderWord::Field, 2}, 0, true},
+         })
+    {
+        Fixed f;
+        TieWorld(f, c.near2, c.far3, false, c.ratio, c.whole);
+        if (c.dry)
+            f.ask.dryNodes = wolvesDry;
+        NodeRoute::Plan const plain = RouteOf(f);
+        f.ask.held = c.held;
+        NodeRoute::Meter meter;
+        std::vector<NodeRoute::ListedChoice> listed;
+        meter.choices = &listed;
+        f.ask.meter = &meter;
+        NodeRoute::Plan const plan = RouteOf(f);
+        std::string const what = std::string("route: the held stop, ") + c.what + ": ";
+        if (c.first)
+            Check(!plan.stops.empty() && plan.stops.front().order.node == c.first &&
+                      plan.tie == NodeRoute::TieWord::None &&
+                      std::any_of(listed.begin(), listed.end(), [&c](NodeRoute::ListedChoice const& choice)
+                                  { return choice.node == c.first && choice.taken; }),
+                  what + "the first stop is node " + std::to_string(c.first) +
+                      " (mutant: HeldChoice after AtHand): " + TieText(plain) + " / " + TieText(plan));
+        else
+            Check(RouteText(plan) == RouteText(plain) && plan.tie == plain.tie,
+                  what + "the route of before: " + TieText(plain) + " / " + TieText(plan));
+    }
+}
+
 // Questing-4 QU50 (QU.38): of two equal hand-ins, the clerk 300 yd west and the ender 350 yd east, the shorter walk
 // is the first stop; with a vendor beside the ender's node that one is, by the word of the need
 void ServiceHandIns()
@@ -5956,6 +6017,7 @@ int main(int argc, char** argv)
     MemberTakenOnce();
     TieByNode();
     TieKeys();
+    HeldFirst();
     ServiceHandIns();
     FailedSearch();
     PricedByWork();
