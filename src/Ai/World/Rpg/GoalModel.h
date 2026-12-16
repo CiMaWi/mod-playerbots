@@ -31,6 +31,7 @@
 #include "QuestFields.h"
 #include "QuestOrderTypes.h"
 #include "QuestPlanTypes.h"
+#include "SessionRules.h"
 #include "StrengthRules.h"
 #include "TraitRules.h"
 #include "UpkeepNeedRules.h"
@@ -434,6 +435,13 @@ struct CraftQueue
     float walkMinutes{-1.0f};  // to the station; < 0: none within the errand walk
     float minutes{0.0f};       // the visit's casts
     bool safe{false};          // NR3, a sick bot's only: the station lies in the bot's safe area (Vendor::safe)
+    // Profession coverage WPC29: the profession its casts raise and the skill points they are expected to give, a
+    // session's craft stop (GoalBuilder::ChooseSession); 0: none
+    std::uint16_t skill{0};
+    float skillPoints{0.0f};
+    // WPC.26: the queued craft needs no station, done where the bot stands (walk 0): a session's craft only, the errand
+    // trip of its own the queue's worth opens is for a station's
+    bool here{false};
 };
 
 // NR14 (NR.14): a stop upkeep's need rules make worth a trip of its own once the gold pays it (UpkeepNeedRules.h
@@ -625,6 +633,25 @@ inline float EliteJoinOffer(JoinOffer const& offer, Snapshot const& bot, OfferRe
     return EliteJoinWorth(offer, bot);
 }
 
+// Profession coverage WPC29: the goal of the session under way (GoalApply::SessionRun), which every plan marks as the
+// session option while it runs
+struct SessionGoal
+{
+    GoalKind kind{GoalKind::None};
+    std::uint32_t target{0};
+};
+
+// Profession coverage WPC29 (WPC.22): a checkpoint's session: the verdict (SessionRules::Decide), its candidate and
+// the chosen skill's reference and value, for the session's rows and its run (GoalApply::StartSession)
+struct SessionPlan
+{
+    SessionRules::SessionVerdict verdict;
+    SessionRules::Candidate chosen;  // the verdict's candidate; default when none was chosen
+    std::uint32_t reference{0};
+    std::uint32_t value{0};
+    std::size_t held{0};  // the held professions weighed (0: the bot holds none, its verdict writes no row)
+};
+
 // Strength (SG6, PLAN 3.3): what Strength::Choose reads. The job fills the parts and the prices from its needs list
 // (StrengthRead.h CompleteParts, MoneyOf; read unset while it has none: training and riding would read fine), the map
 // thread copies the bot's memory in (GoalApply::BotGoals::strength) and, with gear far behind, the walk to the nearest
@@ -756,6 +783,14 @@ struct Situation
     // (GoalApply::BotGoals::strengthDue); strength is chosen only then
     bool strengthAsked{false};
     StrengthInputs strength;
+    // Profession coverage WPC29 (WPC.22): the plan is asked at a checkpoint whose session no plan has chosen yet
+    // (GoalApply::BotGoals::sessionDue); a session is chosen only then (GoalBuilder::ChooseSession). The map thread
+    // and the job fill the orders since the last session and the held professions with their references; the
+    // builder adds the level, the drive, the interest, sickness, the bags and the candidates from its own options
+    bool sessionAsked{false};
+    SessionRules::SessionInput session;
+    // The session under way (GoalApply::SessionRun): its goal stays the session option in every plan until it ends
+    std::optional<SessionGoal> sessionGoal;
     // Strength SG8 (PLAN 3.6): the circuit an earning Choose named walks (Strength::EarnCircuit), kept apart from the
     // profession's gather option in nodes; none when no earning was chosen or no circuit fetches copper
     std::optional<GatherNode> earn;
@@ -880,6 +915,9 @@ struct Option : Goal
     // Strength (SG6): the option is the remedy Strength::Choose named at this checkpoint (Ranked::strength). The needs'
     // own trainer or riding trip keeps its due place; a buy trip (SG7) or an earning (SG8) ranks as Tier::Strength
     bool strength{false};
+    // Profession coverage WPC29 (WPC.22): the profession session the checkpoint chose (Ranked::session), or the one
+    // under way (Situation::sessionGoal): it ranks as Tier::Session, above the quest goal
+    bool session{false};
     std::vector<std::string> traitNotes;
 };
 
@@ -971,6 +1009,7 @@ struct Ranked
     std::optional<Option> variation;
     float variationChance{0.0f};
     std::optional<StrengthPlan> strength;  // asked at a checkpoint with the parts read (GoalBuilder::ChooseStrength)
+    std::optional<SessionPlan> session;    // WPC29: asked at a checkpoint, chosen or why none (ChooseSession)
 };
 
 struct RiskInput
@@ -1111,13 +1150,14 @@ enum class Tier : std::uint8_t
     Need,        // a need its own rule offers, in a fixed order: rest, errand, bag, hearth
     ClassQuest,  // the near route that takes a class quest, a lone trip to a class quest's giver (QT.36)
     Strength,    // the remedy Strength::Choose names at a checkpoint (strength SG.5, QU.25): Option::strength
+    Session,     // a profession session a checkpoint chose, ahead of the next quest order (WPC.22): Option::session
     Quest,       // the quest goal: the near and the far route, a move to another zone, travel elsewhere, a dungeon
     Interest,    // no quest work: the kind the bot's own interest names first, then gather, fish, money, grind
     Fallback,    // the sickness rest while another option passed the sick gate (NR.4)
     Count
 };
 constexpr std::array<char const*, static_cast<std::size_t>(Tier::Count)> TIER_WORDS = {
-    "forced", "due", "offer", "need", "class_quest", "strength", "quest", "interest", "fallback"};
+    "forced", "due", "offer", "need", "class_quest", "strength", "session", "quest", "interest", "fallback"};
 
 inline char const* TierWord(Tier tier)
 {
@@ -1177,6 +1217,9 @@ inline KindPlace KindPlaceOf(Option const& option)
     if (option.strength)
         return {Tier::Strength, 0};
     KindPlace place = option.kind < GoalKind::Count ? KIND_PLACES[static_cast<std::size_t>(option.kind)] : KindPlace{};
+    // WPC29: a session lifts its option (a lap, a fishing trip, a craft stop) to its tier; one already above stays
+    if (option.session && Tier::Session < place.tier)
+        return {Tier::Session, 0};
     if (place.tier == Tier::Interest && !option.ownInterest)
         place.inner += INTEREST_KINDS;
     return place;
@@ -1208,6 +1251,8 @@ inline bool RankBefore(Option const& a, Option const& b)
 // Fishing interest. The draw's seed is the bot's guid and its count of quest orders done folded to 32 bits: the goal
 // row's ref, so the draw replays from the row (VariationDrawn)
 constexpr char const* VARIATION_REASON = "variation";
+// Profession coverage WPC29 (WPC.22): the switch to a session at a checkpoint (ReplanDecision)
+constexpr char const* SESSION_REASON = "session";
 constexpr float VARIATION_CHANCE = 0.3f;  // at a taste of 1; a bot of the mean taste: about one in seven checkpoints
 constexpr float VARIATION_TASTE_MEAN = 0.5f;
 constexpr float VARIATION_TASTE_SPREAD = 0.25f;
@@ -1324,6 +1369,7 @@ public:
         AddErrand();
         AddStrengthBuy();
         AddStrengthEarn();
+        ChooseSession();
         AddBagOffers();
         AddHearth();
         AddClassQuests();
@@ -1362,6 +1408,89 @@ private:
             return false;
         Strength::Remedy const remedy = _ranked.strength->choice.remedy;
         return (own == 0 && remedy == Strength::Remedy::Train) || (own == 1 && remedy == Strength::Remedy::Ride);
+    }
+
+    // Profession coverage WPC29 (WPC.22): at a checkpoint the session ahead of the next quest order
+    // (SessionRules::Decide) over the laps and fishing trips the plan offers and the craft queue's stop; the chosen
+    // option is marked and ranks as Tier::Session. A craft stop the errand rules would not make for its worth alone
+    // gets an errand of its own. The session under way keeps its goal marked in every plan until it ends
+    void ChooseSession()
+    {
+        if (_situation.sessionGoal)
+            for (Option& option : _options)
+                if (option.kind == _situation.sessionGoal->kind && option.target == _situation.sessionGoal->target)
+                    option.session = true;
+        if (!_situation.sessionAsked)
+            return;
+        SessionRules::SessionInput in = _situation.session;
+        in.level = _bot.level;
+        in.drive = W().drive;
+        in.sick = Sick();
+        in.bagsFull = BagsLevelOf(_bot, W()) >= NeedLevel::Pressing;
+        in.interested = ProfessionInterest();
+        in.candidates.clear();
+        std::vector<std::pair<GoalKind, std::uint32_t>> goals;
+        for (SessionCandidate const& candidate : _sessionCandidates)
+        {
+            SessionRules::Candidate offered = candidate.candidate;
+            offered.possible =
+                std::any_of(_options.begin(), _options.end(), [&candidate](Option const& option)
+                            { return option.kind == candidate.kind && option.target == candidate.target; });
+            in.candidates.push_back(offered);
+            goals.emplace_back(candidate.kind, candidate.target);
+        }
+        CraftQueue const& queue = _situation.craft;
+        if (queue.skill && queue.worth > 0.0f && queue.walkMinutes >= 0.0f)
+        {
+            bool const possible = queue.walkMinutes <= WorldTravel::ERRAND_MAX_WALK_MINUTES && (!Sick() || queue.safe);
+            in.candidates.push_back({SessionRules::SessionKind::Craft, queue.skill, queue.minutes, queue.walkMinutes,
+                                     queue.skillPoints, possible});
+            goals.emplace_back(GoalKind::Errand, 0);
+        }
+        SessionPlan plan;
+        plan.held = in.skills.size();
+        plan.verdict = SessionRules::Decide(in);
+        if (plan.verdict.chosen)
+        {
+            std::size_t const index = static_cast<std::size_t>(plan.verdict.candidate);
+            plan.chosen = in.candidates[index];
+            for (SessionRules::SkillState const& skill : in.skills)
+                if (skill.skill == plan.chosen.skill)
+                {
+                    plan.reference = skill.reference;
+                    plan.value = skill.value;
+                }
+            MarkSession(goals[index], plan.chosen);
+        }
+        _ranked.session = plan;
+    }
+
+    void MarkSession(std::pair<GoalKind, std::uint32_t> const& goal, SessionRules::Candidate const& chosen)
+    {
+        if (goal.first == GoalKind::Errand)
+        {
+            for (Option& option : _options)
+                if (option.kind == GoalKind::Errand && option.reason == "craft")
+                {
+                    option.session = true;
+                    return;
+                }
+            // The craft stop as an errand of its own: the session's points are its worth (the errand entry plans the
+            // station stop)
+            Option option;
+            option.kind = GoalKind::Errand;
+            option.reason = "craft";
+            option.session = true;
+            option.minutes = chosen.walkMinutes + VISIT_MINUTES + chosen.minutes;
+            option.expected = std::max(_situation.craft.worth, 0.0f);
+            option.peaceful = true;
+            option.safeStops = true;
+            Add(std::move(option), {});
+            return;
+        }
+        for (Option& option : _options)
+            if (option.kind == goal.first && option.target == goal.second)
+                option.session = true;
     }
 
     void Apply(Option& option, float factor, float unit, char const* high, char const* low) const
@@ -1715,6 +1844,21 @@ private:
 
     bool OwnsFish() const { return FindSkill(FISHING_SKILL) || FishingInterest(); }
 
+    // WPC29: the bot's interests name a profession's work (fishing, cooking, crafting): it takes sessions more often
+    bool ProfessionInterest() const
+    {
+        if (!_bot.traits)
+            return false;
+        auto const& interests = _bot.traits->Interests;
+        return std::any_of(interests.begin(), interests.end(),
+                           [](std::uint8_t interest)
+                           {
+                               return interest == static_cast<std::uint8_t>(TraitRules::Interest::Fishing) + 1 ||
+                                      interest == static_cast<std::uint8_t>(TraitRules::Interest::Cooking) + 1 ||
+                                      interest == static_cast<std::uint8_t>(TraitRules::Interest::Crafting) + 1;
+                           });
+    }
+
     void AddNodes()
     {
         bool const own = !_situation.nodes.empty() && OwnsGather();
@@ -1757,6 +1901,11 @@ private:
             option.ownInterest = own;
             option.profession = skill && std::find(GATHERING_SKILLS.begin(), GATHERING_SKILLS.end(), node.skill) !=
                                              GATHERING_SKILLS.end();
+            if (option.profession)  // WPC29: a lap a session may take
+                _sessionCandidates.push_back({{SessionRules::SessionKind::Lap, node.skill, node.gatherMinutes,
+                                               node.walkMinutes, skillUp ? node.skillPoints : 0.0f, true},
+                                              GoalKind::Gather,
+                                              node.id});
             Apply(option, Factor(W().greed, GREED_GATHER_SPAN), W().greed, "greedy", "content");
             ApplyCuriosity(option, node.explored);
             Add(std::move(option), {node.levelsAbove, node.eliteShare, 0.0f, 0.0f});
@@ -1776,6 +1925,11 @@ private:
             option.ownInterest = own;
             option.profession = fisher;
             option.target = water.id;
+            if (fisher)  // WPC29: a fishing trip a session may take
+                _sessionCandidates.push_back({{SessionRules::SessionKind::Fish, FISHING_SKILL, water.gatherMinutes,
+                                               water.walkMinutes, water.skillPoints, true},
+                                              GoalKind::Fish,
+                                              water.id});
             option.place = water.place;
             option.minutes = water.walkMinutes + water.gatherMinutes;
             option.takes = water.takes;
@@ -1861,7 +2015,7 @@ private:
         // chosen craft errand whose stop the errand plan then refused as detour_not_worth)
         WorldTravel::SlotRates const rates = Rates();
         CraftQueue const& queue = _situation.craft;
-        bool const craft = queue.worth > 0.0f && queue.walkMinutes >= 0.0f &&
+        bool const craft = !queue.here && queue.worth > 0.0f && queue.walkMinutes >= 0.0f &&
                            queue.walkMinutes <= WorldTravel::ERRAND_MAX_WALK_MINUTES && _model.need.exchange > 0.0f &&
                            queue.worth / _model.need.exchange > WorldTravel::RoundTripCost(rates, queue.walkMinutes) &&
                            (!sick || queue.safe);
@@ -2326,6 +2480,14 @@ private:
     Ranked _ranked;
     std::vector<Option> _options;
     bool _routed{false};  // the route's option is kept (AddRoute)
+    // WPC29: the laps and fishing trips the profession options offer, for ChooseSession
+    struct SessionCandidate
+    {
+        SessionRules::Candidate candidate;
+        GoalKind kind{GoalKind::None};
+        std::uint32_t target{0};
+    };
+    std::vector<SessionCandidate> _sessionCandidates;
 };
 
 // The ranked options for the bot. Pure and deterministic: the same input gives the same list, in any input order
@@ -2364,6 +2526,9 @@ struct GoalPlan
     // Strength SG7: asked at a checkpoint whose choice no plan had made (Situation::strengthAsked), even when the parts
     // could not be read; deciding it spends the checkpoint's strength flag (GoalApply::SpendStrength)
     bool strengthAsked{false};
+    // Profession coverage WPC29: asked at a checkpoint whose session no plan had chosen (Situation::sessionAsked);
+    // deciding it spends the checkpoint's session flag (GoalApply::SpendSession)
+    bool sessionAsked{false};
 };
 
 // The way to a class quest's giver (upkeep WU39): Yes with the trip to the nearest indexed giver in a camp the travel
@@ -2637,6 +2802,7 @@ inline GoalPlan PlanGoals(Snapshot const& bot, RouteContext context, Situation s
     plan.trainersWanted = situation.training.due || situation.riding.due;
     plan.mountVendorsWanted = situation.riding.due;
     plan.strengthAsked = situation.strengthAsked;
+    plan.sessionAsked = situation.sessionAsked;  // WPC29
     plan.ownStopsSkipped = (plan.trainersWanted && situation.trainersSkipped) ||
                            (plan.mountVendorsWanted && situation.mountVendorsSkipped);
     plan.stockWanted = situation.stockWanted;
@@ -2875,7 +3041,9 @@ inline Replan ReplanDecision(ReplanInput const& in)
     auto const switchTo = [&](Option const& option)
     {
         replan.verdict = ReplanVerdict::Switch;
-        if (in.delta.group)
+        if (option.session)  // WPC29: a session at a checkpoint (no order runs there)
+            replan.reason = SESSION_REASON;
+        else if (in.delta.group)
             replan.reason = "opportunity_group";
         else if (in.delta.giver || current.travelling)
             replan.reason = "opportunity_better";

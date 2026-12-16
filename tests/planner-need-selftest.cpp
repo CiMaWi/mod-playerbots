@@ -39,6 +39,7 @@
 #include <vector>
 
 #include "AuctionBuyList.h"
+#include "AuctionRules.h"
 #include "BankMailTypes.h"
 #include "GoalModel.h"
 #include "GoalModelHarness.h"
@@ -669,6 +670,8 @@ std::size_t LearnsOf(NeedList const& list, Skill skill)
         { return need.step == ProfessionStep::Learn && need.skill == static_cast<std::uint16_t>(skill); }));
 }
 
+std::string SkillWord(std::uint16_t skill);
+
 std::string SecondText(SkillPath::SecondChoice const& second)
 {
     std::ostringstream out;
@@ -783,9 +786,12 @@ void SecondChoices(UpkeepIndex const& index, Recipes::RecipeIndex const& recipes
     Check(!LearnsOf(waits.needs, Skill::Enchanting), "a craft that waits is no learn need");
 
     // where nothing sells (no vendor, a market without a sale), no gatherer brings anything either: the craft waits,
-    // nothing replaces it
-    SkillPathBridge::Computed const unsold = PathOf(PathSnapshot(index, enchanter, poor), index, enchanter, recipes,
-                                                    false, MarketOf(recipes, GatheredBy(recipes), true));
+    // nothing replaces it. The market lists nothing either (vendorOnly): a product nobody listed would otherwise sell
+    // its first lot in the climb (WPC35b), and that is not a market where nothing sells
+    Market::View nothingSells = MarketOf(recipes, GatheredBy(recipes), true);
+    nothingSells.vendorOnly = [](std::uint32_t) { return true; };
+    SkillPathBridge::Computed const unsold =
+        PathOf(PathSnapshot(index, enchanter, poor), index, enchanter, recipes, false, std::move(nothingSells));
     std::cout << "  " << enchanter.name << ", " << Money(poor) << ", nothing sold: " << SecondText(unsold.path.second)
               << "\n";
     Check(unsold.path.second.craft && !unsold.path.second.take, "where nothing sells no gatherer replaces the craft");
@@ -1041,14 +1047,19 @@ void MarketPaths(UpkeepIndex const& index, Recipes::RecipeIndex const& recipes)
     std::size_t compared = 0;
     std::size_t differ = 0;
     std::size_t controlDiffer = 0;
+    std::size_t unsoldDiffer = 0;
     std::size_t changed = 0;
-    // The path's buy lines (WA7b): exactly the wanted materials the auction sells cheapest with another way, each at
-    // the other way's cost, not below the auction's; none without a market
+    // The path's buy lines (WA7b, WPC15): exactly the wanted materials, each at most what getting it otherwise costs
+    // (the other way's cost where the auction sells it cheapest, not below the auction's; the planned source's own cost
+    // for any other); without a market none is the auction's
     std::uint8_t const auctionKind = static_cast<std::uint8_t>(Materials::Kind::Auction);
     std::size_t plainLines = 0;
     std::size_t marketLines = 0;
     std::size_t lineViolations = 0;
     std::size_t controlCaught = 0;
+    std::size_t auctionLines = 0;
+    std::size_t plainAuctionLines = 0;
+    std::size_t marketAuctionLines = 0;
     std::size_t plainSales = 0;  // crafts for sale (WA7b): none without a market
     std::size_t marketSales = 0;
     auto const linesOf = [&](SkillPath::Path const& path)
@@ -1063,7 +1074,7 @@ void MarketPaths(UpkeepIndex const& index, Recipes::RecipeIndex const& recipes)
         for (SkillPath::Material const& material : path.materials)
         {
             lineViolations += material.source != auctionKind && material.otherCopperEach != 0;
-            if (!material.wanted || material.source != auctionKind)
+            if (!material.wanted || !material.copperEach)
                 continue;
             ++expected;
             auto const line = std::find_if(lines.begin(), lines.end(), [&material](AuctionRules::BuyLine const& l)
@@ -1073,6 +1084,9 @@ void MarketPaths(UpkeepIndex const& index, Recipes::RecipeIndex const& recipes)
             lineViolations += line == lines.end() || line->units != material.wanted ||
                               AuctionRules::CeilingOf(*line) != ceiling ||
                               (material.otherCopperEach && material.otherCopperEach < material.copperEach);
+            if (material.source != auctionKind)
+                continue;
+            ++auctionLines;
             // control: a ceiling at the auction's own cost is never above that cost
             controlCaught +=
                 AuctionRules::CeilingOf(AuctionRules::PathLine(material.item, material.wanted, material.copperEach, 0,
@@ -1087,11 +1101,15 @@ void MarketPaths(UpkeepIndex const& index, Recipes::RecipeIndex const& recipes)
             Snapshot const bot = PathSnapshot(index, sample, money);
             SkillPathBridge::Computed const plain = PathOf(bot, index, sample, recipes);
             std::string const serial = Serial(plain);
-            bool const same = serial == Serial(PathOf(bot, index, sample, recipes, true, emptySnapshot)) &&
-                              serial == Serial(PathOf(bot, index, sample, recipes, true, unsold));
+            // WPC32-3: a market whose items never sold is a market still: its products are weighed at their first
+            // lots (AH11g), as the crafts for sale list them, so only the empty one must give the vendor-only path
+            bool const same = serial == Serial(PathOf(bot, index, sample, recipes, true, emptySnapshot));
             ++compared;
             differ += same ? 0 : 1;
+            unsoldDiffer += serial == Serial(PathOf(bot, index, sample, recipes, true, unsold)) ? 0 : 1;
+            std::size_t const auctionBefore = auctionLines;
             plainLines += linesOf(plain.path);
+            plainAuctionLines += auctionLines - auctionBefore;
             plainSales += SaleCrafts(plain.path);
             std::string const control =
                 Serial(PathOf(bot, index, sample, recipes, true, unsold, SkillPath::Fault::AnyMarket));
@@ -1102,8 +1120,10 @@ void MarketPaths(UpkeepIndex const& index, Recipes::RecipeIndex const& recipes)
             SkillPathBridge::Computed const all = PathOf(bot, index, sample, recipes, true, everything);
             changed += Serial(sold) != serial || Serial(all) != serial ? 1 : 0;
             SkillPathBridge::Computed const bargain = PathOf(bot, index, sample, recipes, true, cheap);
+            std::size_t const auctionMarket = auctionLines;
             std::size_t const bargainLines = linesOf(bargain.path);
             marketLines += linesOf(sold.path) + linesOf(all.path) + bargainLines;
+            marketAuctionLines += auctionLines - auctionMarket;
             marketSales += SaleCrafts(sold.path) + SaleCrafts(all.path) + SaleCrafts(bargain.path);
             std::cout << "  " << sample.name << ", " << Money(money) << "\n"
                       << "    no market:                  " << PathWords(plain.path) << "\n"
@@ -1116,19 +1136,212 @@ void MarketPaths(UpkeepIndex const& index, Recipes::RecipeIndex const& recipes)
                       << SaleWords(all.path) << "; a sixth of the price " << SaleWords(bargain.path) << "\n";
         }
     std::cout << "  empty-market equality: " << compared << " bots compared, " << differ
+              << " differ; a market that sold nothing (first lots): " << unsoldDiffer
               << " differ; control any_market: " << controlDiffer << " differ; " << changed
               << " printed bots change with a market\n";
     Check(compared > 0 && differ == 0, "an empty market gives every sample the vendor-only path and needs");
     Check(controlDiffer > 0, "control any_market: a market without prices changes a decision");
-    std::cout << "  path buy lines (WA7b): " << plainLines << " without a market, " << marketLines
-              << " with one; violations " << lineViolations << "; control auction-cost ceilings: " << controlCaught
-              << '\n';
-    Check(plainLines == 0 && marketLines > 0 && lineViolations == 0,
-          "a path line exactly where the auction sells a wanted material cheapest, at the other way's cost");
-    Check(controlCaught == marketLines, "control: a ceiling at the auction's own cost bounds nothing (caught)");
+    std::cout << "  path buy lines (WA7b, WPC15): " << plainLines << " without a market (" << plainAuctionLines
+              << " the auction's), " << marketLines << " with one (" << marketAuctionLines << " the auction's); "
+              << "violations " << lineViolations << "; control auction-cost ceilings: " << controlCaught << '\n';
+    Check(plainLines > 0 && plainAuctionLines == 0 && marketAuctionLines > 0 && lineViolations == 0,
+          "a path line for each wanted material, at most what getting it otherwise costs; the auction's only with a "
+          "market");
+    Check(controlCaught == auctionLines, "control: a ceiling at the auction's own cost bounds nothing (caught)");
     std::cout << "  crafts for sale (WA7b): " << plainSales << " without a market, " << marketSales
               << " in the printed bots' markets\n";
     Check(plainSales == 0, "no craft for sale without a market");
+}
+
+// A market priced by the reference table (auction house WA2a, AH14a, the real fixtures): every valued item at its
+// reference value, sold steadily as MarketOf's. Empty when a fixture is missing
+Market::View ReferenceMarket(Recipes::RecipeIndex const& recipes, std::string const& root)
+{
+    std::ifstream in(root + "/tests/fixtures/auction-reference-inputs.txt", std::ios::binary);
+    std::string const text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    std::vector<AuctionRules::ItemInput> inputs;
+    std::string core;
+    std::string error;
+    if (!AuctionRules::ParseInputs(text, inputs, core, error))
+        return {};
+    AuctionRules::Table const table = AuctionRules::Build(inputs, recipes);
+    auto snapshot = std::make_shared<AuctionIndex::Snapshot>();
+    for (AuctionRules::ItemReference const& row : table.rows)
+    {
+        if (!row.copper)
+            continue;
+        AuctionIndex::TypicalPrice& typical = snapshot->items[row.id].typical;
+        typical.unitPrice = row.copper;
+        typical.sample = 10;
+        typical.weight = 10.0;
+    }
+    return {snapshot, {}, {}, [](std::uint32_t) { return Market::MAX_LOT; }};
+}
+
+// WPC32-3: the learn worth (the craft's best net worth from its first point, SecondChoice::craftWorth) of every craft
+// at levels 5, 10 and 20, beside its gatherer at level x 5, for a bot w6 shows (reserve + 500 c: its learn and skip
+// rows' median gold above the reserve) and one at 4 gold; no market, every item priced (MarketOf) and the reference
+// table's market. A pure print
+void LearnWorths(UpkeepIndex const& index, Recipes::RecipeIndex const& recipes, std::string const& root)
+{
+    struct CraftPair
+    {
+        Skill gatherer;
+        Skill craft;
+    };
+    constexpr std::uint32_t ABOVE_RESERVE = 500;
+    Market::View const everything = MarketOf(recipes, [](std::uint32_t) { return true; });
+    Market::View const reference = ReferenceMarket(recipes, root);
+    Market::View const gathered = MarketOf(recipes, GatheredBy(recipes));
+    Check(!reference.Empty(), "the reference market: the fixtures parse");
+    for (CraftPair const& pair :
+         {CraftPair{Skill::Herbalism, Skill::Alchemy}, CraftPair{Skill::Mining, Skill::Blacksmithing},
+          CraftPair{Skill::Mining, Skill::Engineering}, CraftPair{Skill::Skinning, Skill::Leatherworking},
+          CraftPair{Skill::Skinning, Skill::Tailoring}, CraftPair{Skill::Herbalism, Skill::Inscription},
+          CraftPair{Skill::Mining, Skill::Jewelcrafting}})
+        for (std::uint8_t const level : {5, 10, 20})
+        {
+            PathSample const sample{"learn worth",
+                                    level,
+                                    CLASS_ROGUE_ID,
+                                    pair.gatherer,
+                                    static_cast<std::uint16_t>(level * 5),
+                                    pair.craft,
+                                    0,
+                                    {},
+                                    {},
+                                    {}};
+            Snapshot poor = PathSnapshot(index, sample, 0);
+            poor.money = SkillPathBridge::ReserveBeforeProfession(
+                             UpkeepNeeds::ComputeNeeds(poor, index, SkillPathBridge::WithoutPath(Rates(level)))) +
+                         ABOVE_RESERVE;
+            Snapshot const rich = PathSnapshot(index, sample, PATH_MONEY[4]);
+            std::ostringstream line;
+            line << "  learn worth, level " << static_cast<int>(level) << ", "
+                 << SkillWord(static_cast<std::uint16_t>(sample.second)) << " (with "
+                 << SkillWord(static_cast<std::uint16_t>(sample.first)) << " " << sample.firstValue << ")";
+            for (Snapshot const* bot : {static_cast<Snapshot const*>(&poor), &rich})
+                for (Market::View const* market :
+                     {static_cast<Market::View const*>(nullptr), &gathered, &everything, &reference})
+                {
+                    SkillPath::SecondChoice const second =
+                        market ? PathOf(*bot, index, sample, recipes, true, *market).path.second
+                               : PathOf(*bot, index, sample, recipes).path.second;
+                    line << " | " << (bot == &poor ? "poor " : "4 gold ")
+                         << (!market                 ? "no market"
+                             : market == &gathered   ? "gathered"
+                             : market == &everything ? "priced"
+                                                     : "reference")
+                         << " " << std::lround(second.craftWorth) << " " << SkillPath::ReasonWord(second.reason);
+                }
+            std::cout << line.str() << "\n";
+            // WPC32-3: a product nobody has listed yet is weighed as the sale side lists it, its first lot (AH11g);
+            // w6's young market priced the herbs but no potion, and alchemy's learn worth was 0. Control: without a
+            // market only vendors buy, and no first lot is counted
+            if (pair.craft == Skill::Alchemy && level <= 10)
+            {
+                SkillPath::SecondChoice const young = PathOf(poor, index, sample, recipes, true, gathered).path.second;
+                SkillPath::SecondChoice const bare = PathOf(poor, index, sample, recipes).path.second;
+                Check(young.craftWorth > 0.0 && young.take == young.craft,
+                      "alchemy at level " + std::to_string(level) +
+                          ", herbs priced and no potion: its products' first lots give it a learn worth");
+                Check(!(bare.craftWorth > 0.0),
+                      "alchemy at level " + std::to_string(level) + " without a market: no first lot, no learn worth");
+            }
+        }
+}
+
+// WPC29d: a crafter's reference (SkillPathBridge::FillReferences) on the dumped index with the products' real levels
+// (tests/fixtures/product-levels.tsv: item_template's RequiredLevel, else ItemLevel, as SkillPathLive's ProductLevel):
+// a tailor, blacksmith, cook or first aider at skill 1 whose products of its level exist lags them. The index's
+// minRank is 1 for nearly every crafting ability: read as the orange, it put every crafter at its reference
+void CraftReferencesLive(Recipes::RecipeIndex const& recipes, std::string const& root)
+{
+    std::cout << "Scenario: a crafter's reference on the dumped index and the products' levels (WPC29d)\n";
+    std::map<std::uint32_t, std::uint32_t> levels;
+    std::ifstream in(root + "/tests/fixtures/product-levels.tsv", std::ios::binary);
+    std::string line;
+    while (std::getline(in, line))
+    {
+        if (line.empty() || line[0] == '#')
+            continue;
+        std::istringstream row(line);
+        std::uint32_t entry = 0;
+        std::uint32_t required = 0;
+        std::uint32_t itemLevel = 0;
+        if (row >> entry >> required >> itemLevel)
+            levels[entry] = required ? required : itemLevel;
+    }
+    Check(levels.size() > 3000, "the product levels fixture reads (" + std::to_string(levels.size()) + " items)");
+    auto const productLevel = [&levels](std::uint32_t item) -> std::uint32_t
+    {
+        auto const found = levels.find(item);
+        return found != levels.end() ? found->second : 0;
+    };
+    SkillPath::PathWorld const world{recipes, {}, {}, {}, {}, SkillPath::Fault::None, {}, {}, {}, {}, productLevel, {}};
+    SkillPath::PathWorld const blind{recipes, {}, {}, {}, {}, SkillPath::Fault::None, {}, {}, {}, {}, {}, {}};
+    auto const stateOf =
+        [](SkillPath::PathWorld const& paths, std::uint16_t skill, std::uint32_t level, std::uint32_t value)
+    {
+        SkillPath::PathBot bot;
+        bot.level = level;
+        bot.skills = {{skill, value, 75}};
+        for (SessionRules::SkillState const& state : SkillPathBridge::FillReferences(bot, paths, 12))
+            if (state.skill == skill)
+                return state;
+        return SessionRules::SkillState{};
+    };
+    auto const verdictOf = [](SessionRules::SkillState const& state)
+    {
+        SessionRules::SessionInput input;
+        input.ordersSinceSession = 9;
+        input.skills = {state};
+        return SessionRules::Decide(input).reason;
+    };
+    using ProfessionRules::Skill;
+    struct Case
+    {
+        Skill skill;
+        std::uint32_t level;
+    };
+    for (Case const& c : {Case{Skill::Tailoring, 20}, Case{Skill::Tailoring, 40}, Case{Skill::Blacksmithing, 20},
+                          Case{Skill::Blacksmithing, 40}, Case{Skill::Cooking, 20}, Case{Skill::Cooking, 40},
+                          Case{Skill::FirstAid, 20}})
+    {
+        auto const skill = static_cast<std::uint16_t>(c.skill);
+        SessionRules::SkillState const state = stateOf(world, skill, c.level, 1);
+        std::string const what = "skill line " + std::to_string(skill) + " at level " + std::to_string(c.level);
+        std::cout << "  " << what << ", skill 1: reference " << state.reference << ", lag "
+                  << SessionRules::Lag(state.reference, state.value) << "\n";
+        Check(state.reference > SessionRules::MIN_LAG && SessionRules::Lags(state),
+              what + ": products of its level make a reference above skill 1, and the crafter lags");
+        // control: the same bot at its reference lags no more
+        SessionRules::SkillState const at = stateOf(world, skill, c.level, state.reference);
+        Check(at.reference == state.reference && !SessionRules::Lags(at) &&
+                  verdictOf(at) == SessionRules::Reason::AtReference,
+              what + ": control: at the reference, no lag, at_reference");
+    }
+    // a first aider at 40 has no bandage of its level (bandages are not leveled items in this band): no reference,
+    // said as no_reference, not at_reference; so is any crafter in a world that knows no product level
+    SessionRules::SkillState const bandages = stateOf(world, static_cast<std::uint16_t>(Skill::FirstAid), 40, 1);
+    Check(!bandages.reference && verdictOf(bandages) == SessionRules::Reason::NoReference &&
+              std::string(SessionRules::ReasonWord(SessionRules::Reason::NoReference)) == "no_reference",
+          "first aid at level 40: no product of its level, no reference, said as no_reference");
+    SessionRules::SkillState const unknown = stateOf(blind, static_cast<std::uint16_t>(Skill::Tailoring), 20, 1);
+    Check(!unknown.reference && verdictOf(unknown) == SessionRules::Reason::NoReference,
+          "a world without product levels: no reference, no_reference (no silent at_reference)");
+    // the fault's evidence: the index's minimum rank of the tailor's products is 1 almost everywhere
+    std::size_t craftRecipes = 0;
+    std::size_t rankOne = 0;
+    for (Recipes::Recipe const& recipe : recipes.Recipes())
+        if (recipe.product && recipe.skill == static_cast<std::uint16_t>(Skill::Tailoring))
+        {
+            ++craftRecipes;
+            rankOne += recipe.minRank <= 1;
+        }
+    Check(craftRecipes && rankOne * 10 > craftRecipes * 9,
+          "the dumped index: the minimum rank is 1 for over 90 % of the tailor's recipes (" + std::to_string(rankOne) +
+              " of " + std::to_string(craftRecipes) + "): the orange comes from the learn");
 }
 
 void PathLive(UpkeepIndex const& index, std::string const& root)
@@ -1139,6 +1352,7 @@ void PathLive(UpkeepIndex const& index, std::string const& root)
     Recipes::RecipeIndex recipes;
     std::string error;
     Check(Recipes::RecipeIndex::Parse(text, recipes, error), "the dumped recipe index parses " + error);
+    CraftReferencesLive(recipes, root);
 
     // zones: the bracket stands for the danger until WR13b; Outland and Northrend wait for their levels
     Check(SkillPathBridge::Plays({12, 1, 10, 0, true}, 8) && !SkillPathBridge::Plays({40, 18, 30, 0, true}, 8) &&
@@ -1146,6 +1360,14 @@ void PathLive(UpkeepIndex const& index, std::string const& root)
               SkillPathBridge::Plays({3483, 58, 63, 530, true}, 60) &&
               !SkillPathBridge::Plays({14, 1, 10, 1, false}, 8),
           "a bot plays in open zones whose bracket starts at most 5 levels above it, on a continent it reaches");
+    Check(SkillPathBridge::Plays({3430, 1, 10, 530, true}, 12) &&
+              SkillPathBridge::Plays({3433, 10, 20, 530, true}, 12) &&
+              SkillPathBridge::Plays({3524, 1, 10, 530, true}, 12) &&
+              SkillPathBridge::Plays({3525, 10, 20, 530, true}, 12) &&
+              !SkillPathBridge::Plays({3483, 58, 63, 530, true}, 12) &&
+              !SkillPathBridge::Plays({3483, 1, 70, 530, true}, 12) &&
+              SkillPathBridge::Plays({3483, 58, 63, 530, true}, 58),
+          "Eversong, Ghostlands, Azuremyst and Bloodmyst play by their own levels, Outland proper from 58 (WPC27)");
     Check(SkillPathBridge::BracketRisk({40, 10, 20, 0, true}, 8).levelsAbove == 2.0f &&
               SkillPathBridge::BracketRisk({12, 1, 10, 0, true}, 8).levelsAbove == 0.0f,
           "a zone's risk is the levels its bracket starts above the bot");
@@ -1225,6 +1447,7 @@ void PathLive(UpkeepIndex const& index, std::string const& root)
 
     SecondChoices(index, recipes);
     ReviewProbes(index, recipes);
+    LearnWorths(index, recipes, root);
     MarketPaths(index, recipes);
 
     // the cost per plan: the whole compute (needs, path, needs) for each profession at two skills

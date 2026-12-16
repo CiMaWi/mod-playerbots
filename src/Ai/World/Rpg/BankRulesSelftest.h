@@ -876,6 +876,14 @@ inline void CheckStock(Checker& checker)
                   "gear still goes to the gear provider, kept_for_level");
     BankIn none = MakeIn(80, {Potion(51, 20)}, {}, 4, 20);
     checker.Check(PlanBankVisit(none).verdicts.empty(), "a potion demand does not list is no stock");
+
+    // WPC32: demand's keep is claimed per whole stack. A want of 5 over two stacks of 20 keeps one stack and leaves the
+    // other unclaimed: the auction visit lists it (ListsStack), the kept one never
+    BankIn const wantFive = StockIn(80, {Potion(61, 20), Potion(62, 20)}, {}, {{POTION, POTION_WORTH, 5, 0}}, 0);
+    checker.Check(wantFive.bags.size() == 2 &&
+                      wantFive.bags[0].item.stockCarried != wantFive.bags[1].item.stockCarried &&
+                      !wantFive.bags[0].item.stockLater && !wantFive.bags[1].item.stockLater,
+                  "a want of 5 over two stacks of 20: one stack is demand's, the other is claimed by no keep");
 }
 
 // NE7 (needs-and-errands), the night lab5-20261122-030123: all 28 deposit_withdrawn_again rows were stacks of an entry
@@ -1861,6 +1869,11 @@ struct CaseMarket
     uint32_t minUnits = 1;
     uint32_t countKeep = 0;
     bool bagsOnly = false;
+    // The item usage keeps the entry whatever its units: a consumable demand uses or keeps is ITEM_USAGE_USE or KEEP
+    // (ItemUsageValue, demand's verdict before the AH label), an answer per entry and not per stack
+    bool keepsEntry = false;
+    // The stock rule (upkeep WU28: ammo, reagents, pet food) keeps the entry, which the item usage asks before demand
+    bool stockRuleKeeps = false;
 
     uint32_t expiredSteps = 0;  // the seller's failed auctions of the entry
     uint32_t stepDrop = 0;      // what a failed auction takes off a unit's worth
@@ -1869,6 +1882,19 @@ struct CaseMarket
     {
         uint32_t const drop = (expiredSteps + steps) * stepDrop;
         return units >= minUnits && worthEach > drop ? units * (worthEach - drop) : 0;
+    }
+
+    bool StockRuleKeeps(KeepItemIn const& /*first*/) const { return stockRuleKeeps; }
+
+    // WPC33: the entry is some recipe's input; bags pressed: the bags need their slots; before: the judgement before
+    // WPC33, where no lot rides
+    bool recipeInput = false;
+    bool bagsPressed = false;
+    bool before = false;
+
+    bool Rides(KeepItemIn const& /*first*/) const
+    {
+        return !before && RidesToAuction(recipeInput, expiredSteps, bagsPressed);
     }
 
     StockUsage Usage(KeepItemIn const& first) const
@@ -1882,6 +1908,11 @@ struct CaseMarket
                 if (item.item.entry == first.entry)
                     units += item.item.count;
         StockUsage answer;
+        if (keepsEntry)
+        {
+            answer.usage = USAGE_KEEP;
+            return answer;
+        }
         answer.auctionable = !countKeep || units > countKeep;
         answer.usage = answer.auctionable ? USAGE_AH : USAGE_KEEP;
         answer.countKeep = bagsOnly ? 0 : countKeep;
@@ -2335,12 +2366,173 @@ inline void CheckWhiteGear(Checker& checker)
         return asStock;
     };
     for (Kind const& kind : kinds)
-        run(kind.name, AuctionRules::MayBeStock(kind.itemClass, kind.quality, kind.inventoryType, LINEN_PAYOUT, 0),
+        run(kind.name,
+            AuctionRules::MayBeStock(kind.itemClass, kind.quality, kind.inventoryType, LINEN_PAYOUT, 0, false),
             kind.stock);
     BankIn blind = MakeIn(20, {}, {SaleLot(1, LINEN, 1, 1, LINEN_PAYOUT)}, 10, 10);
     blind.bot.auctionNext = true;
     checker.Check(GuidIs(PlanBankVisit(ReadLots(blind, market)), 1, BankChoice::Withdraw, BankReason::ForAuction),
                   "AH24: control: a reader blind to white gear fetches it for the auction (caught)");
+}
+
+// WPC32, a First Aid bot's bandages (wa-sell bandage-A/H): three stacks of 20 of a consumable demand keeps, 8 units
+// carried and one stack for later (AssignStock, as RefreshCarriedKeeps marks them before JudgeStock). The item usage
+// keeps the entry (keepsEntry), so the stacks demand claims stay its own and the third is auction stock: listed at the
+// visit, never left to a vendor
+inline void CheckDemandSurplusStock(Checker& checker)
+{
+    CaseMarket market;
+    market.worthEach = POTION_SELL + 9;
+    market.keepsEntry = true;
+    auto const stack = [](uint32_t guid) { return SaleLot(guid, POTION, 20, STACK_20, POTION_SELL); };
+    std::vector<StockEntry> const keepEight = {{POTION, POTION_WORTH, 8, 0}};
+    BankIn const read = ReadLots(StockIn(20, {stack(1), stack(2), stack(3)}, {}, keepEight, 8), market);
+    for (BankItemIn const& item : read.bags)
+        checker.Note("  WPC32 stack " + std::to_string(item.item.itemGuid) + ": stockCandidate=" +
+                     std::to_string(item.item.stockCandidate) + " carried=" + std::to_string(item.item.stockCarried) +
+                     " later=" + std::to_string(item.item.stockLater) + " auctionable=" +
+                     std::to_string(item.item.auctionable) + " countUsed=" + std::to_string(item.item.countUsed) +
+                     " stockUnits=" + std::to_string(StockUnits(item.item)) +
+                     " auctionWorth=" + std::to_string(item.item.auctionWorth) +
+                     " vendorPayout=" + std::to_string(item.item.vendorPayout));
+    CarriedKeeps const keeps = KeptInBags(read);
+    KeepItemIn const& carried = read.bags[0].item;
+    KeepItemIn const& later = read.bags[1].item;
+    KeepItemIn const& surplus = read.bags[2].item;
+    checker.Check(carried.stockCarried && later.stockLater && !surplus.stockCarried && !surplus.stockLater,
+                  "WPC32: demand carries the first stack and stocks the second for later, the third is neither");
+    checker.Check(surplus.auctionable && surplus.auctionWorth == 20 * market.worthEach &&
+                      surplus.auctionWorth > surplus.vendorPayout,
+                  "WPC32: the third stack is auction stock, worth its 20 units listed alone (above the vendor)");
+    checker.Check(!carried.auctionable && !later.auctionable && !carried.auctionWorth && !later.auctionWorth,
+                  "WPC32: demand's stacks hold no stock units and share no lot worth");
+    checker.Check(ListsStack(keeps, 3) && !ListsStack(keeps, 1) && !ListsStack(keeps, 2),
+                  "WPC32: the auction visit lists the third stack, never demand's");
+
+    // Control: the item usage keeps the entry for a reason of its own (demand marks no stack): nothing is listed
+    BankIn const own = ReadLots(MakeIn(20, {stack(1), stack(2), stack(3)}, {}, 4, 20), market);
+    CarriedKeeps const ownKeeps = KeptInBags(own);
+    checker.Check(!ListsStack(ownKeeps, 1) && !ListsStack(ownKeeps, 2) && !ListsStack(ownKeeps, 3),
+                  "WPC32: control: an entry the item usage keeps without demand's marks is not listed");
+
+    // The stock rule keeps the entry too (a hunter's meat is food and pet food): the item usage asks it before demand,
+    // so demand's marks open no stack to a listing; the control is the first case, the same stacks without the rule
+    CaseMarket petFood = market;
+    petFood.stockRuleKeeps = true;
+    BankIn const fed = ReadLots(StockIn(20, {stack(1), stack(2), stack(3)}, {}, keepEight, 8), petFood);
+    checker.Check(!fed.bags[2].item.auctionable && !ListsStack(KeptInBags(fed), 3) && ListsStack(keeps, 3),
+                  "WPC32: the third stack of an entry the stock rule keeps is no auction stock and not listed "
+                  "(control: without the rule it is)");
+}
+
+// WPC32 review: the bank knowledge (login, a bank visit's end) judges as the visit does. The visit deposits demand's
+// stack for later and the third stack as auction stock; the knowledge then counts the third in the banked gain, so an
+// auction stop fetches it, and leaves demand's banked stacks out (item use WI9b-3: use stock starts no bank trip).
+// Controls: a read without demand's marks (the reader before this) counts no gain; every provider makes a carried
+// bank stack due, a trip of its own
+inline void CheckDemandStockKnown(Checker& checker)
+{
+    CaseMarket market;
+    market.worthEach = POTION_SELL + 9;
+    market.keepsEntry = true;
+    auto const stack = [](uint32_t guid) { return SaleLot(guid, POTION, 20, STACK_20, POTION_SELL); };
+    std::vector<StockEntry> const keepEight = {{POTION, POTION_WORTH, 8, 0}};
+    std::vector<uint32_t> const later = {8};
+    uint32_t const gain = 20 * (market.worthEach - POTION_SELL);
+
+    BankPlan const visit =
+        PlanBankVisit(ReadLots(StockIn(20, {stack(1), stack(2), stack(3)}, {}, keepEight, 8), market));
+    checker.Show("WPC32: three stacks, demand keeps 8 and a stack for later, at a banker", visit);
+    BankVerdict const* third = VerdictOfGuid(visit, 3);
+    checker.Check(GuidIs(visit, 2, BankChoice::Deposit, BankReason::KeptStock) && third &&
+                      third->choice == BankChoice::Deposit && VerdictOfGuid(visit, 1) &&
+                      VerdictOfGuid(visit, 1)->choice == BankChoice::Keep,
+                  "WPC32: the visit keeps demand's carried stack and deposits the stack for later and the third");
+
+    BankIn after = MakeIn(20, {stack(1)}, {stack(2), stack(3)}, 4, 20);
+    market.in = &after;
+    KnownBank const known = ReadKnownBank(after, keepEight, later, market);
+    checker.Note("  WPC32 known: gain " + std::to_string(known.stockGain) + ", lots " +
+                 std::to_string(known.stockLots) + ", kept " + std::to_string(known.kept.size()));
+    checker.Check(known.stockGain == gain && known.stockLots == 1,
+                  "WPC32: the knowledge counts the banked third stack's gain, so an auction stop fetches it");
+    checker.Check(known.kept.size() == 1 && known.kept[0].count == 20 &&
+                      std::string_view(known.kept[0].provider) == AUCTION_STOCK_PROVIDER &&
+                      DueAt(known.kept, 20).count == 0,
+                  "WPC32: the knowledge keeps the auction stock alone, due at no level");
+
+    BankIn blind = MakeIn(20, {stack(1)}, {stack(2), stack(3)}, 4, 20);
+    market.in = &blind;
+    checker.Check(ReadKnownBank(blind, {}, {}, market).stockGain == 0,
+                  "WPC32: control: a knowledge read without demand's marks counts no gain (caught)");
+
+    BankIn banked = MakeIn(20, {}, {stack(1), stack(2), stack(3)}, 0, 20);
+    market.in = &banked;
+    KnownBank const full = ReadKnownBank(banked, keepEight, later, market);
+    checker.Check(
+        full.stockGain == gain && DueAt(full.kept, 20).count == 0 && DueAt(KeptInBank(banked), 20).count == 20,
+        "WPC32: demand's carried stack in the bank starts no trip from the knowledge; control: every "
+        "provider makes it due (caught)");
+}
+
+// WPC33 (WPC.23, WPC.28), wa-sell cloth-A/H: a bot without a use for linen carries three stacks whose lot's away worth
+// is its payout (w6's price level, auction-rules' probe linen). As some recipe's input the lot rides to the
+// auctioneer: every stack is stock, kept from a vendor (AuctionStock keeps: usage BANK) and listed at an auction stop
+// while carried. Controls: after one unsold step (a hold), under bag pressure and for a material no recipe uses the lot
+// is no stock, and a vendor takes it; a lot that pays keeps its own worth. Negative control: the judgement before
+// WPC33 sends the lot to a vendor
+inline void CheckRecipeMaterialRides(Checker& checker)
+{
+    BankIn const start = MakeIn(
+        20,
+        {SaleLot(1, LINEN, STACK_20, STACK_20, LINEN_PAYOUT), SaleLot(2, LINEN, STACK_20, STACK_20, LINEN_PAYOUT),
+         SaleLot(3, LINEN, STACK_20, STACK_20, LINEN_PAYOUT)},
+        {}, 10, 10);
+    CaseMarket market;
+    market.worthEach = LINEN_PAYOUT;
+    market.recipeInput = true;
+    auto const stock = [](BankIn const& read)
+    {
+        CarriedKeeps const carried = KeptInBags(read);
+        uint32_t listed = 0;
+        for (BankItemIn const& item : read.bags)
+            if (item.item.auctionable && item.item.auctionWorth > item.item.vendorPayout &&
+                AuctionStock(item.item, read.bot).keeps && ListsStack(carried, item.item.itemGuid))
+                ++listed;
+        return listed;
+    };
+    auto const sold = [](BankIn const& read)
+    {
+        uint32_t vendored = 0;
+        for (BankItemIn const& item : read.bags)
+            if (!item.item.auctionable && !AuctionStock(item.item, read.bot).keeps)
+                ++vendored;
+        return vendored;
+    };
+    auto const with = [&](auto change)
+    {
+        CaseMarket changed = market;
+        change(changed);
+        return ReadLots(start, changed);
+    };
+    BankIn const rides = ReadLots(start, market);
+    BankIn const held = with([](CaseMarket& m) { m.expiredSteps = 1; });
+    BankIn const pressed = with([](CaseMarket& m) { m.bagsPressed = true; });
+    BankIn const unused = with([](CaseMarket& m) { m.recipeInput = false; });
+    BankIn const pays = with([](CaseMarket& m) { m.worthEach = LINEN_PAYOUT + 5; });
+    BankIn const before = with([](CaseMarket& m) { m.before = true; });
+    checker.Note("  WPC33 three stacks of linen at their payout: stock " + std::to_string(stock(rides)) +
+                 ", after a hold sold " + std::to_string(sold(held)) + ", bags pressed sold " +
+                 std::to_string(sold(pressed)) + ", no recipe sold " + std::to_string(sold(unused)) +
+                 ", before WPC33 sold " + std::to_string(sold(before)));
+    checker.Check(stock(rides) == 3,
+                  "WPC33: a recipe's material whose lot does not pay rides to the auctioneer: every "
+                  "stack stock, kept from a vendor and listed at an auction stop");
+    checker.Check(sold(held) == 3 && sold(pressed) == 3 && sold(unused) == 3,
+                  "WPC33: after a hold, under bag pressure and for a material no recipe uses the lot goes to a vendor");
+    checker.Check(stock(pays) == 3 && pays.bags[0].item.auctionWorth == LINEN_PAYOUT * STACK_20 + 5 * STACK_20,
+                  "WPC33: a lot that pays keeps its own worth");
+    checker.Check(sold(before) == 3, "WPC33: control: the judgement before WPC33 sends the lot to a vendor (caught)");
 }
 }  // namespace BankSelftestDetail
 
@@ -2386,6 +2578,9 @@ inline BankSelftestDetail::Result RunBankRulesSelftest(std::vector<std::string>&
     CheckForAuction(checker);
     CheckHolderKeeps(checker);
     CheckWhiteGear(checker);
+    CheckDemandSurplusStock(checker);
+    CheckRecipeMaterialRides(checker);
+    CheckDemandStockKnown(checker);
     lines.push_back("BANK selftest: " + std::to_string(result.checks) + " checks, " + std::to_string(result.failed) +
                     " failed" + (result.failed ? "" : " (PASS)"));
     return result;

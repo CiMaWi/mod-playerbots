@@ -35,7 +35,8 @@ constexpr std::uint16_t FISHING = 356;  // SKILL_FISHING
 constexpr int NO_MISS_ABOVE_ZONE = 95;  // the core: a sure catch at the zone's base skill + this
 constexpr float POOL_YARDS = 20.0f;     // a pool makes the catch sure this near the bobber
 constexpr double FAIR_CHANCE = 0.15;    // the least catch chance a bot accepts at open water (Solfood's 15 %)
-constexpr float CAST_MINUTES = 0.5f;    // one cast: walk-free wait for a bite, the click, the loot (a guess; WR25a)
+// One cast: the wait for a bite, the click, the loot. Measured 9 to 10 s a cast (WPC27b); the upper end, with the loot
+constexpr float CAST_MINUTES = 10.0f / 60.0f;
 constexpr float TRIP_MINUTES = Planner::Goals::GRIND_MINUTES;  // a trip is planned like a grind spot
 constexpr double BAG_FULL_SHARE = 0.8;                         // a trip ends with the bags this full (Solfood's 80 %)
 constexpr double BARREN_MISS_ODDS = 0.01;  // a run of casts without a catch that luck gives this rarely ends the trip

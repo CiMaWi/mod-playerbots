@@ -49,6 +49,9 @@ void Check(bool ok, std::string const& what)
 
 bool Near(double a, double b) { return std::abs(a - b) <= 1e-9 * std::max(1.0, std::abs(b)); }
 
+// A float field or a float constant's quotient (CAST_MINUTES is 10 s, no exact float): float precision
+bool NearFloat(double a, double b) { return std::abs(a - b) <= 1e-6 * std::max(1.0, std::abs(b)); }
+
 Fisher BotWith(std::uint32_t skill)
 {
     Fisher bot;
@@ -241,10 +244,11 @@ void HandCases()
     twoEach.openYields = {{500, 2.0, 0, 5000, 0}};
     Planner::Goals::GatherNode const tripOption = Fish::TripOption(twoEach, fair, quiet, false, Fish::Spot{}, 1.0f);
     Fish::TripPlan const plan = Fish::PlanTrip(easy, fair, false);
-    Check(tripOption.id && Near(tripOption.takes, plan.catches) && Near(tripOption.units, 2.0 * plan.catches) &&
-              Near(tripOption.gatherMinutes, plan.minutes) && tripOption.fightMinutes == 0.0f,
+    Check(tripOption.id && NearFloat(tripOption.takes, plan.catches) &&
+              NearFloat(tripOption.units, 2.0 * plan.catches) && Near(tripOption.gatherMinutes, plan.minutes) &&
+              tripOption.fightMinutes == 0.0f,
           "estimate: the trip's option carries the plan's catches, minutes and units");
-    Check(Near(plan.casts, Fish::TRIP_MINUTES / Fish::CAST_MINUTES) &&
+    Check(NearFloat(plan.casts, Fish::TRIP_MINUTES / Fish::CAST_MINUTES) &&
               Near(plan.catches, plan.casts * Fish::ChanceAt(easy, fair, false)),
           "a trip's casts and expected catches");
 

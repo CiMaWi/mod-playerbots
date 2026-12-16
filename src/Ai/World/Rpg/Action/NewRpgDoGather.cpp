@@ -236,6 +236,12 @@ bool NewRpgDoGatherAction::Execute(Event /*event*/)
         RpgStatus::End(botAI, StatusEnd::Outcome::Finished, {.word = earned});
         return true;
     }
+    // Profession coverage WPC29: a session ends at its time or once its lag closed, also mid-lap (O(1) without one)
+    if (char const* ended = Planner::SessionEnded(botAI))
+    {
+        RpgStatus::End(botAI, StatusEnd::Outcome::Finished, {.word = ended});
+        return true;
+    }
 
     // (Nearly) full bags: the loot pipeline refuses to store new items
     // above this fill level (see StoreLootAction), so every harvest would
@@ -604,6 +610,16 @@ void NewRpgDoGatherAction::ResolveStop(NewRpgInfo::DoGather& data, bool taken, b
     // The respawn memory: taken, found empty or written off, the bot comes back after the respawn at the earliest
     if (spawn)
         botAI->rpgInfo.gatherMemory.Note(spawn->spawnId, getMSTime(), spawn->respawnSecs * IN_MILLISECONDS);
+    // A pool of one live node holds none until the taken node's respawn draws the next point (PoolMgr::UpdatePool at
+    // the respawn, through the mother pool when there is one): its other points on the circuit are noted for that long
+    // too (professions WPC27b), so no lap walks to them. The outermost pool of one node: a mother of one node over
+    // five spots, all five spots' points. Only the circuit's: the memory holds about a lap's stops
+    if (uint32 const pool = taken && spawn ? Gather::OneNodePool(spawn->pools) : 0)
+        if (std::vector<ObjectGuid::LowType> const* members = sGatherNodeMgr.PoolMembers(pool))
+            for (ObjectGuid::LowType const member : *members)
+                if (member != spawn->spawnId &&
+                    std::find(data.circuit.begin(), data.circuit.end(), member) != data.circuit.end())
+                    botAI->rpgInfo.gatherMemory.Note(member, getMSTime(), spawn->respawnSecs * IN_MILLISECONDS);
     if (planned)
         ++data.next;
     // Off a circuit every node is taken once; on it only a written-off one stays out

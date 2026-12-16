@@ -37,8 +37,9 @@
 //   KeepAnswer DecideKeep(KeepItemIn const& item, KeepBotIn const& bot);   // the providers and the rule
 //   BankPlan PlanBankVisit(BankIn const& in, std::vector<uint32_t> const& refused = {});
 //                                                    // withdraw steps, then deposit steps; refused items stay put
-//   std::vector<KeptEntry> KeptInBank(BankIn const& in);                  // the bank items kept now
+//   std::vector<KeptEntry> KeptInBank(BankIn const& in, providers);       // the bank items kept now
 //   uint32_t BankedStockGain(BankIn const& in);                           // the banked sale stock's gain (NR12b)
+//   KnownBank ReadKnownBank(in, entries, laterBySlot, market);            // the stored knowledge, judged as a visit
 //   void AssignStock(entries, laterBySlot, bags, bank);                   // demand's use stock per stack (WI9b)
 //   void ClaimPathUnits(bags, bank, tried = {});                          // the path's units once per entry (NR19)
 //   void JudgeStock(bags, bank, market);                                  // sale stock per entry (NR12a)
@@ -274,10 +275,11 @@ inline KeepAnswer ProfessionMaterials(KeepItemIn const& item, KeepBotIn const& b
 // The units of a stack auction stock may take: those beyond the units the bot's skill path uses of its entry, none
 // when the stack holds no more (auction house WA7b, PLAN 3.7; the visit lists those units, not the stack). The stacks
 // of an entry claim the path's units once between them (ClaimPathUnits), so after a listing the bags hold at least what
-// the path uses (WA3-4 review B1)
+// the path uses (WA3-4 review B1). A stack demand claims as use stock, carried or for later (AssignStock), holds none
+// either: demand keeps its units first (profession coverage WPC32)
 inline uint32_t StockUnits(KeepItemIn const& item)
 {
-    if (item.countUsed)
+    if (item.countUsed || item.stockCarried || item.stockLater)
         return 0;
     uint32_t const count = std::max<uint32_t>(item.count, 1);
     return count > item.materialUsed ? count - item.materialUsed : 0;
@@ -289,6 +291,21 @@ inline uint32_t StockUnits(KeepItemIn const& item)
 // never fetched by a trip of its own. A stack of a path's material beyond its use (WA7b) keeps the path's due and
 // worth for the path's units and adds the listing's worth of the units beyond: it stays where the path wants it
 inline constexpr char const* AUCTION_STOCK_PROVIDER = "auction_stock";
+
+// Profession coverage WPC33 (WPC.23, WPC.28): a material some recipe uses (the reference table's recipe inputs, any
+// bot's craft) rides to the auctioneer although its lot's away worth does not beat a vendor's payout: it is stock until
+// the bot's first unsold step of the entry (a hold or an expiry) or bag pressure (the bags need their slots), and a
+// vendor takes it after. At the shelf the visit's price rule decides whether it lists
+inline bool RidesToAuction(bool recipeInput, uint32_t unsoldSteps, bool bagsPressed)
+{
+    return recipeInput && !unsoldSteps && !bagsPressed;
+}
+
+// A riding lot's worth: its payout and a copper, so it is stock (AuctionStock) and keeps the auction offer alive
+inline uint32_t RidingWorth(uint32_t payout)
+{
+    return payout == std::numeric_limits<uint32_t>::max() ? payout : payout + 1;
+}
 
 inline KeepAnswer AuctionStock(KeepItemIn const& item, KeepBotIn const& bot)
 {
@@ -308,6 +325,10 @@ inline KeepAnswer AuctionStock(KeepItemIn const& item, KeepBotIn const& bot)
 
 // Every provider, asked in this order
 inline constexpr KeepProvider KEEP_PROVIDERS[] = {GearForLaterLevel, StockForLater, ProfessionMaterials, AuctionStock};
+
+// The providers of the stored bank knowledge (BankKnowledge::kept, ReadKnownBank): demand's use stock stays out, as it
+// never starts a bank trip of its own (item use WI9b-3); a visit and `bank status` ask every provider
+inline constexpr KeepProvider KNOWN_PROVIDERS[] = {GearForLaterLevel, ProfessionMaterials, AuctionStock};
 
 // The rule (WB.2): kept when its later worth exceeds what it fetches now; an equal worth is not kept
 inline bool Keeps(KeepAnswer const& answer, uint32_t sellNow)
@@ -853,7 +874,11 @@ inline uint32_t ShareOfWorth(uint32_t worth, uint32_t payout, uint32_t units, ui
 // they share (ShareOfWorth). market.Worth(first, units, payout, steps): the lot's listing worth after `steps` more
 // failed auctions (0: not worth listing; 1 step is NR.8's margin, thinMargin); market.Usage(first): the item usage's
 // StockUsage, the dearest read, asked only for a lot that pays (a smaller lot is taken to pay no better); a skill
-// path's material asks none (WA7b)
+// path's material asks none (WA7b), nor does a consumable demand keeps (WPC32): the item usage keeps such an entry
+// whatever its units, while demand claims its units by stack (AssignStock, before this), so the stacks beyond are
+// stock. market.StockRuleKeeps(first): the stock rule (upkeep WU28: ammo, reagents, pet food) keeps the entry, which
+// the item usage asks before demand; then the item usage answers for demand's entry too. market.Rides(first): the lot
+// rides to the auctioneer at RidingWorth where its worth does not pay (RidesToAuction, WPC33)
 template <typename Market>
 inline void JudgeStock(std::vector<BankItemIn>& bags, std::vector<BankItemIn>& bank, Market& market)
 {
@@ -894,10 +919,16 @@ inline void JudgeStock(std::vector<BankItemIn>& bags, std::vector<BankItemIn>& b
                                       ->item->item;
         bool const material = std::any_of(stacks.begin(), stacks.end(),
                                           [](EntryStack const& stack) { return stack.item->item.materialUsed > 0; });
+        bool const demandKeeps = std::any_of(stacks.begin(), stacks.end(),
+                                             [](EntryStack const& stack) { return stack.item->item.stockKept; });
         uint32_t worth = market.Worth(first, units, payout, 0);
+        bool const rides = worth <= payout && market.Rides(first);
+        if (rides)
+            worth = RidingWorth(payout);
         StockUsage answer;
         if (worth > payout)
-            answer = material ? StockUsage{true, 0, 0} : market.Usage(first);
+            answer = material || (demandKeeps && !market.StockRuleKeeps(first)) ? StockUsage{true, 0, 0}
+                                                                                : market.Usage(first);
         if (answer.auctionable && answer.countKeep)
         {
             uint64_t kept = 0;
@@ -910,6 +941,8 @@ inline void JudgeStock(std::vector<BankItemIn>& bags, std::vector<BankItemIn>& b
             }
             std::tie(units, payout) = lot();
             worth = units ? market.Worth(first, units, payout, 0) : 0;
+            if (rides && units && worth <= payout)
+                worth = RidingWorth(payout);
         }
         bool const thin = answer.auctionable && worth > payout && market.Worth(first, units, payout, 1) <= payout;
         for (EntryStack const& stack : stacks)
@@ -991,13 +1024,13 @@ inline void AssignStock(std::span<StockEntry const> entries, std::span<uint32_t 
 }
 
 // The bank items the rule keeps now, by later worth (a released item is not kept)
-inline std::vector<KeptEntry> KeptInBank(BankIn const& in)
+inline std::vector<KeptEntry> KeptInBank(BankIn const& in, std::span<KeepProvider const> providers = KEEP_PROVIDERS)
 {
     using namespace BankRulesDetail;
     std::vector<Decided> kept;
     for (BankItemIn const& item : in.bank)
     {
-        KeepAnswer const answer = DecideKeep(item.item, in.bot);
+        KeepAnswer const answer = DecideKeep(item.item, in.bot, providers);
         if (answer.keeps)
             kept.push_back({&item, answer});
     }
@@ -1024,6 +1057,37 @@ inline uint32_t BankedStockGain(BankIn const& in)
             gain += item.item.auctionWorth - item.item.vendorPayout;
     }
     return static_cast<uint32_t>(std::min<uint64_t>(gain, std::numeric_limits<uint32_t>::max()));
+}
+
+// What the bot knows of its bank (BankKnowledge, rebuilt at login and at a bank visit's end): the kept items without
+// demand's use stock (KNOWN_PROVIDERS), the banked sale stock's gain (BankedStockGain) and its auction stock stacks
+struct KnownBank
+{
+    std::vector<KeptEntry> kept;
+    uint32_t stockGain = 0;
+    uint16_t stockLots = 0;
+};
+
+// The knowledge read, judged as the visit judges (BuildBankIn): demand's use stock is marked first (AssignStock, from
+// demand's entries and its later units per slot, FillStock's input), then the sale lots (JudgeStock), so a stack the
+// visit banked as auction stock beyond demand's stacks counts in the gain and an auction stop fetches it (WPC32)
+template <typename Market>
+inline KnownBank ReadKnownBank(BankIn& in, std::span<StockEntry const> entries, std::span<uint32_t const> laterBySlot,
+                               Market& market)
+{
+    AssignStock(entries, laterBySlot, in.bags, in.bank);
+    JudgeStock(in.bags, in.bank, market);
+    KnownBank known;
+    known.kept = KeptInBank(in, KNOWN_PROVIDERS);
+    known.stockGain = BankedStockGain(in);
+    known.stockLots = static_cast<uint16_t>(
+        std::count_if(in.bank.begin(), in.bank.end(),
+                      [&in](BankItemIn const& item)
+                      {
+                          KeepAnswer const answer = DecideKeep(item.item, in.bot);
+                          return answer.keeps && std::string_view(answer.provider) == AUCTION_STOCK_PROVIDER;
+                      }));
+    return known;
 }
 
 // Kept and not due yet: a due item is gear the bot may wear now, which the item usage labels as an upgrade first.

@@ -319,7 +319,12 @@ void PassCases()
           "judge: a node among creatures far above is too dangerous");
     Node high = NodeAt(12, MINING, 200, 0.0f, 0.0f, 300, 1.0f, 50);
     Gather::Verdict const above = Gather::JudgeNode({high, 4.0f}, BotWith(1, 1, 1));
-    Check(!above.take && above.cause == PassCause::None, "judge: a node above the skill is no pass");
+    Check(!above.take && above.cause == PassCause::AboveSkill && !PassedByRule(above.cause),
+          "judge: a node above the skill is no pass, counted above the skill");
+    Gatherer herbalist = BotWith(1, 1, 1);
+    herbalist.skills = {{HERBALISM, 1, 300}};
+    Check(Gather::JudgeNode({high, 4.0f}, herbalist).cause == PassCause::None,
+          "judge: control: a node of a skill the bot lacks has no cause");
     Check(Gather::JudgeNode({poor, 4.0f}, BotWith(1, 1, 1)).take, "judge: an orange node pays for its skill point");
     for (float const detour : {0.0f, 50.0f, 400.0f, 3000.0f})
     {
@@ -333,8 +338,14 @@ void PassCases()
     hide.yields = {{2318, 1.5, 0, 15, 0}};
     Check(Gather::JudgeHide(hide, maxed, false, 4).take, "judge: a hide that sells is skinned");
     Gather::Verdict const fight = Gather::JudgeHide(hide, maxed, true, 4);
-    Check(!fight.take && fight.cause == PassCause::None, "judge: no hide in a fight, and no pass (judged after)");
-    Check(Gather::JudgeHide(hide, maxed, false, 0).cause == PassCause::None, "judge: no room is no pass");
+    Check(!fight.take && fight.cause == PassCause::Fight, "judge: no hide in a fight, and no pass (judged after)");
+    Check(Gather::JudgeHide(hide, maxed, false, 0).cause == PassCause::NoRoom, "judge: no room is no pass");
+    Hide tough = hide;
+    tough.creatureLevel = 60;
+    Check(Gather::JudgeHide(tough, BotWith(1, 1, 1), false, 4).cause == PassCause::AboveSkill,
+          "judge: a hide above the skill is no pass, counted above the skill");
+    Check(Gather::JudgeHide(hide, herbalist, true, 4).cause == PassCause::None,
+          "judge: control: a bot without skinning has no cause, in a fight too");
     hide.yields[0].vendorCopper = 0;
     Check(Gather::JudgeHide(hide, maxed, false, 4).cause == PassCause::NotWorthIt,
           "judge: a worthless hide is not worth it");
@@ -342,13 +353,7 @@ void PassCases()
     Check(Gather::JudgeHide(hide, maxed, false, 4).cause == PassCause::TooDangerous,
           "judge: a hide among creatures far above is too dangerous");
 
-    auto const total = [](std::array<std::uint32_t, Gather::PASS_CAUSES> const& passes)
-    {
-        std::uint32_t sum = 0;
-        for (std::uint32_t const count : passes)
-            sum += count;
-        return sum;
-    };
+    auto const total = [](Gather::PassTally const& tally) { return tally.Passed(); };
     Gather::Verdict const pass{false, PassCause::NotWorthIt, -1.0};
     Gather::Verdict const pays{true, PassCause::None, 3.0};
     Gather::Passes passes;
@@ -362,10 +367,10 @@ void PassCases()
     Check(taken && taken->net == 3.0 && taken->detourYards == 12.0f, "ring: the take reads its last judgment");
     Check(!passes.Take(3) && !passes.Take(1) && !passes.Take(99), "ring: a take once, only of a target let through");
     passes.Judge(3, pass, 40.0f);
-    std::array<std::uint32_t, Gather::PASS_CAUSES> const first = passes.Flush();
-    Check(total(first) == 2 && first[static_cast<std::size_t>(PassCause::NotWorthIt)] == 1 &&
-              first[static_cast<std::size_t>(PassCause::TooDangerous)] == 1,
+    Gather::PassTally const first = passes.Flush();
+    Check(total(first) == 2 && first.Of(PassCause::NotWorthIt) == 1 && first.Of(PassCause::TooDangerous) == 1,
           "ring: a pass judged often counts once, by its last cause; a take is no pass");
+    Check(first.taken == 1 && first.WithinReach() == 3, "ring: within reach, the take counted as taken (WPC29d)");
     Check(total(passes.Flush()) == 0, "ring: a flush starts anew");
     for (std::uint64_t target = 1; target <= Gather::PASS_RING + 5; ++target)
         passes.Judge(target, pass, 10.0f);
@@ -374,7 +379,23 @@ void PassCases()
     Gather::Passes none;
     none.Judge(7, pays, 5.0f);
     none.Judge(8, {}, 5.0f);
-    Check(total(none.Flush()) == 0, "ring: what is let through or no pass counts nothing");
+    Gather::PassTally const lets = none.Flush();
+    Check(total(lets) == 0, "ring: what is let through or no pass counts no pass");
+    Check(lets.Of(PassCause::None) == 1 && lets.WithinReach() == 1,
+          "ring: let through and never taken counts untaken; a target not the bot's counts nothing (WPC29d)");
+    Gather::Passes causes;
+    causes.Judge(9, {false, PassCause::Fight, 0.0}, 0.0f);
+    causes.Judge(9, pass, 0.0f);
+    causes.Judge(10, {false, PassCause::Fight, 0.0}, 0.0f);
+    causes.Judge(11, {false, PassCause::NoRoom, 0.0}, 0.0f);
+    causes.Judge(12, {false, PassCause::AboveSkill, 0.0}, 0.0f);
+    Check(!causes.Take(10) && !causes.Take(12), "ring: no take of a target held back by a fight or its skill");
+    Gather::PassTally const byCause = causes.Flush();
+    Check(byCause.Of(PassCause::NotWorthIt) == 1 && byCause.Of(PassCause::Fight) == 1 &&
+              byCause.Of(PassCause::NoRoom) == 1 && byCause.Of(PassCause::AboveSkill) == 1 && total(byCause) == 1 &&
+              byCause.WithinReach() == 4,
+          "ring: a corpse judged after its fight counts by its last cause; fight, no room and above the skill count "
+          "once each, no pass by the rule (WPC29d)");
 }
 
 void Search()
@@ -1849,8 +1870,9 @@ void GatherRateSearch()
     Book book;
     book.Observe({1, Way::Mining, 30 * 60000, 3, 3});
     GatherRate::Tally const tally = book.tallies.begin()->second;
-    Check(Near(GatherRate::EstimateOf(tally, 1.0).minutes, (10.0 + 30.0) / 13.0) &&
-              !GatherRate::EstimateOf(tally, 1.0).observed &&
+    Check(Near(GatherRate::EstimateOf(tally, 1.0).minutes,
+               (GatherRate::PRIOR_TAKES + 30.0) / (GatherRate::PRIOR_TAKES + 3.0)) &&
+              !GatherRate::EstimateOf({30.0, GatherRate::PRIOR_TAKES - 1.0}, 1.0).observed &&
               GatherRate::EstimateOf({50.0, GatherRate::PRIOR_TAKES}, 1.0).observed,
           "the estimate: (prior x weight + minutes) / (weight + takes), observed from PRIOR_TAKES takes");
     book.Fade(GatherRate::FADE_HALF_LIFE_MINUTES);
@@ -1989,6 +2011,9 @@ double Median(std::vector<double> values)
     return values.size() % 2 ? values[middle] : (values[middle - 1] + values[middle]) / 2.0;
 }
 
+constexpr double NIGHT_PAIR_TAKES = 20.0;  // estimate_pairs_off judges the pairs of at least this many takes
+constexpr double NIGHT_PAIR_OFF = 2.0;     // and counts those off by more than this factor
+
 // The night's part 4 rows through the rule: each hour's spans observed, an hour's fade between; the prior of a zone
 // and way is the planned minutes per take its rows carried
 void NightTable(std::string const& repo, bool everyPair)
@@ -2025,49 +2050,78 @@ void NightTable(std::string const& repo, bool everyPair)
     std::array<int, 3> const hours = {1, 3, 6};
     std::map<std::uint64_t, std::array<GatherRate::Estimate, 3>> table;
     int outside = 0;
-    for (std::size_t at = 0; at < hours.size(); ++at)
+    // WPC27b-2: per hour mark, the pairs of at least NIGHT_PAIR_TAKES takes in the night whose estimate is off the
+    // night's own minutes per take by more than NIGHT_PAIR_OFF (estimate_pairs_off's judgement), and the pairs read
+    // observed; at the weight and at the old one (the HeavyPrior control)
+    std::array<GatherRate::Fault, 2> const faults = {GatherRate::Fault::None, GatherRate::Fault::HeavyPrior};
+    std::array<std::array<int, 3>, 2> off{};
+    std::array<std::array<int, 3>, 2> observedAll{};
+    for (std::size_t f = 0; f < faults.size(); ++f)
     {
-        Book book;
-        for (int hour = 0; hour < hours[at]; ++hour)
+        for (std::size_t at = 0; at < hours.size(); ++at)
         {
-            if (hour)
-                book.Fade(MINUTES_PER_HOUR);
-            for (NightRow const& row : rows)
-                if (row.hour == hour)
-                    book.Observe({row.zone, row.way,
-                                  static_cast<std::uint32_t>(std::lround(row.minutes * GatherRate::MS_PER_MINUTE)),
-                                  static_cast<std::uint32_t>(row.takes), 1});
-        }
-        GatherRate::View const view{book.Publish()};
-        std::array<std::vector<double>, 3> ratio;
-        std::array<int, 3> pairs{};
-        std::array<int, 3> observedPairs{};
-        for (auto const& [key, sums] : planned)
-        {
-            if (!(sums.second > 0.0) || !(sums.first > 0.0))
-                continue;
-            std::uint32_t const zone = static_cast<std::uint32_t>(key >> 8);
-            Way const way = static_cast<Way>(key & 0xFF);
-            double const prior = sums.first / sums.second;
-            GatherRate::Estimate const estimate = view.Of(zone, way, prior);
-            table[key][at] = estimate;
-            std::size_t const w = static_cast<std::size_t>(way);
-            ++pairs[w];
-            observedPairs[w] += estimate.observed ? 1 : 0;
-            ratio[w].push_back(estimate.minutes / prior);
-            if (GatherRate::Tally const* tally = view.snapshot->Find(zone, way); tally && tally->takes > 0.0)
+            Book book;
+            book.fault = faults[f];
+            for (int hour = 0; hour < hours[at]; ++hour)
             {
-                double const rate = tally->minutes / tally->takes;
-                outside +=
-                    estimate.minutes < std::min(prior, rate) - 1e-9 || estimate.minutes > std::max(prior, rate) + 1e-9
-                        ? 1
-                        : 0;
+                if (hour)
+                    book.Fade(MINUTES_PER_HOUR);
+                for (NightRow const& row : rows)
+                    if (row.hour == hour)
+                        book.Observe({row.zone, row.way,
+                                      static_cast<std::uint32_t>(std::lround(row.minutes * GatherRate::MS_PER_MINUTE)),
+                                      static_cast<std::uint32_t>(row.takes), 1});
             }
+            GatherRate::View const view{book.Publish()};
+            std::array<std::vector<double>, 3> ratio;
+            std::array<int, 3> pairs{};
+            std::array<int, 3> observedPairs{};
+            for (auto const& [key, sums] : planned)
+            {
+                if (!(sums.second > 0.0) || !(sums.first > 0.0))
+                    continue;
+                std::uint32_t const zone = static_cast<std::uint32_t>(key >> 8);
+                Way const way = static_cast<Way>(key & 0xFF);
+                double const prior = sums.first / sums.second;
+                GatherRate::Estimate const estimate = view.Of(zone, way, prior);
+                observedAll[f][at] += estimate.observed ? 1 : 0;
+                if (auto const& [nightMinutes, nightTakes] = night[key];
+                    nightTakes >= NIGHT_PAIR_TAKES && nightMinutes > 0.0)
+                {
+                    double const share = estimate.minutes / (nightMinutes / nightTakes);
+                    off[f][at] += share > NIGHT_PAIR_OFF || share < 1.0 / NIGHT_PAIR_OFF ? 1 : 0;
+                }
+                if (faults[f] != GatherRate::Fault::None)
+                    continue;
+                table[key][at] = estimate;
+                std::size_t const w = static_cast<std::size_t>(way);
+                ++pairs[w];
+                observedPairs[w] += estimate.observed ? 1 : 0;
+                ratio[w].push_back(estimate.minutes / prior);
+                if (GatherRate::Tally const* tally = view.snapshot->Find(zone, way); tally && tally->takes > 0.0)
+                {
+                    double const rate = tally->minutes / tally->takes;
+                    outside += estimate.minutes < std::min(prior, rate) - 1e-9 ||
+                                       estimate.minutes > std::max(prior, rate) + 1e-9
+                                   ? 1
+                                   : 0;
+                }
+            }
+            for (std::size_t w = 0; w < 3 && faults[f] == GatherRate::Fault::None; ++w)
+                std::cout << "night after " << hours[at] << " h, " << names[w] << ": " << pairs[w] << " pairs, "
+                          << observedPairs[w] << " observed, estimate/prior median " << Fixed(Median(ratio[w]), 2)
+                          << '\n';
         }
-        for (std::size_t w = 0; w < 3; ++w)
-            std::cout << "night after " << hours[at] << " h, " << names[w] << ": " << pairs[w] << " pairs, "
-                      << observedPairs[w] << " observed, estimate/prior median " << Fixed(Median(ratio[w]), 2) << '\n';
     }
+    for (std::size_t f = 0; f < faults.size(); ++f)
+        std::cout << "night pairs off the night's rate by more than " << NIGHT_PAIR_OFF << "x (of " << NIGHT_PAIR_TAKES
+                  << "+ takes) after 1 h, 3 h, 6 h at weight "
+                  << (f ? GatherRate::HEAVY_PRIOR_TAKES : GatherRate::PRIOR_TAKES) << ": " << off[f][0] << ", "
+                  << off[f][1] << ", " << off[f][2] << "; observed pairs " << observedAll[f][0] << ", "
+                  << observedAll[f][1] << ", " << observedAll[f][2] << '\n';
+    Check(off[0][0] < off[1][0] && observedAll[0][0] > observedAll[1][0],
+          "the prior gives way sooner: after 1 h fewer pairs off the night's rate and more read observed than at the "
+          "old weight (control)");
     Check(outside == 0, "the night's estimates stay between prior and observed: " + std::to_string(outside));
     if (!everyPair)
         return;
@@ -2081,6 +2135,315 @@ void NightTable(std::string const& repo, bool everyPair)
         auto const& [minutes, takes] = night[key];
         std::cout << " | " << (takes > 0.0 ? Fixed(minutes / takes, 2) : std::string("-")) << ' ' << takes << '\n';
     }
+}
+
+// WPC27b: the points of one pool are alternatives. The takes a circuit expects at a pool's points, the pool at any
+// level of their chains (pool 0: at all its stops)
+bool InPool(Node const& node, std::uint32_t pool)
+{
+    return std::any_of(node.pools.begin(), node.pools.end(),
+                       [pool](Gather::PoolLink const& link) { return link.id && link.id == pool; });
+}
+
+double TakesOf(Circuit const& circuit, std::vector<Node> const& nodes, std::uint32_t pool)
+{
+    double takes = 0.0;
+    for (std::size_t i = 0; i < circuit.stops.size() && i < circuit.takes.size(); ++i)
+        if (Node const* node = FindNode(nodes, circuit.stops[i]); node && (!pool || InPool(*node, pool)))
+            takes += circuit.takes[i];
+    return takes;
+}
+
+bool Close(double a, double b) { return std::abs(a - b) <= 1e-3 * std::max(1.0, std::abs(b)); }
+
+// Five points of a pool that holds one node (the core's equal roll: a fifth each), near the anchor and worth a stop
+std::vector<Node> PoolOfFive(std::uint32_t pool)
+{
+    std::vector<Node> nodes;
+    for (std::uint32_t i = 0; i < 5; ++i)
+    {
+        Node node = NodeAt(200 + i, HERBALISM, 1, 20.0f + 8.0f * static_cast<float>(i), 10.0f, 600, 0.2f, 400);
+        node.pools[0] = {pool, 1};
+        nodes.push_back(node);
+    }
+    return nodes;
+}
+
+// A mother pool of one node over five spots, each spot a child pool of one node over two same-spot points (the world
+// DB's ore and herb groups: pool_pool over pools of one): a tenth each
+std::vector<Node> MotherOfFive(std::uint32_t mother)
+{
+    std::vector<Node> nodes;
+    for (std::uint32_t spot = 0; spot < 5; ++spot)
+        for (std::uint32_t i = 0; i < 2; ++i)
+        {
+            Node node =
+                NodeAt(300 + spot * 2 + i, MINING, 1, 20.0f + 40.0f * static_cast<float>(spot), 10.0f, 600, 0.1f, 400);
+            node.pools[0] = {mother + 1 + spot, 1};
+            node.pools[1] = {mother, 1};
+            nodes.push_back(node);
+        }
+    return nodes;
+}
+
+void PoolCases()
+{
+    Point const anchor{0.0f, 0.0f, 0.0f};
+    Gatherer const bot = BotWith(100, 100, 0);
+    std::vector<Node> const nodes = PoolOfFive(7);
+    Circuit const blind = Gather::BuildCircuit(anchor, nodes, bot);
+    Check(Close(TakesOf(blind, nodes, 7), 1.0), "five points of a pool of one node count as one expected node");
+    std::vector<Node> seen = nodes;
+    Gather::ApplySight(seen, {Gather::Key(nodes[3])}, {});
+    Circuit const sighted = Gather::BuildCircuit(anchor, seen, bot);
+    Check(Close(TakesOf(sighted, seen, 7), 1.0) && sighted.stops == std::vector<std::uint32_t>{Gather::Key(nodes[3])},
+          "one of the five seen holding the node: one expected node, that point the pool's only stop");
+    Planner::Goals::GatherNode const option = Gather::CircuitOption(sighted, seen, bot, 0);
+    Check(Close(option.takes, TakesOf(sighted, seen, 0) * option.laps), "the option's takes are the circuit's");
+    // Control: every point counted on its own expects the seen node and four fifths more
+    Gatherer control = bot;
+    control.fault = Gather::Fault::PointsIndependent;
+    Check(TakesOf(Gather::BuildCircuit(anchor, seen, control), seen, 7) > 1.0 + 1e-3,
+          "control: points counted on their own expect more than the pool's one node");
+
+    // Two levels: five spots of a mother pool of one node count as one expected node, blind and with one point seen up
+    std::vector<Node> const spots = MotherOfFive(70);
+    Check(Close(TakesOf(Gather::BuildCircuit(anchor, spots, bot), spots, 70), 1.0),
+          "five spots of a mother pool of one node count as one expected node");
+    std::vector<Node> spotSeen = spots;
+    Gather::ApplySight(spotSeen, {Gather::Key(spots[5])}, {});
+    Circuit const spotSighted = Gather::BuildCircuit(anchor, spotSeen, bot);
+    Check(Close(TakesOf(spotSighted, spotSeen, 70), 1.0) &&
+              spotSighted.stops == std::vector<std::uint32_t>{Gather::Key(spots[5])},
+          "a point of one spot seen holding the mother's node: one expected node, that point the only stop");
+    Gatherer ownOnly = bot;
+    ownOnly.fault = Gather::Fault::OwnPoolOnly;
+    Check(TakesOf(Gather::BuildCircuit(anchor, spotSeen, ownOnly), spotSeen, 70) > 1.0 + 1e-3,
+          "control: shared out at the own pool only, the other spots expect more than the mother's one node");
+
+    // The pool whose other points hold no node after a take: the outermost level of one node
+    Gather::PoolLinks chain{};
+    Check(Gather::OneNodePool(chain) == 0, "outside a pool: no pool of one node");
+    chain[0] = {11, 1};
+    Check(Gather::OneNodePool(chain) == 11, "a pool of one node: itself");
+    chain[1] = {12, 1};
+    Check(Gather::OneNodePool(chain) == 12, "a spot under a mother of one node: the mother");
+    chain[1] = {12, 3};
+    Check(Gather::OneNodePool(chain) == 11, "a spot under a mother of three nodes: the spot's own pool");
+    chain[0] = {11, 2};
+    Check(Gather::OneNodePool(chain) == 0, "a pool of two nodes: none");
+}
+
+struct PoolViolations
+{
+    int overLive = 0;   // a pool's stops (at any level) expect more takes than it holds live nodes
+    int optionOff = 0;  // the option's takes differ from the circuit's
+    int pooledStops = 0;
+    int motherStops = 0;  // stops under a mother pool
+    int circuits = 0;
+};
+
+// Random fields with pools of 1 to 3 live nodes over 2 to 8 points beside unpooled nodes, a part of them mother pools
+// over 2 to 8 spots of 1 to 3 same-spot points each (the spot a child pool of one node), a random part seen up or
+// empty: a lap never expects more takes at a pool, at any level, than it holds live nodes
+PoolViolations PoolSearch(Gather::Fault fault, std::uint32_t seed)
+{
+    std::mt19937 rng(seed);
+    std::uniform_real_distribution<float> unit(0.0f, 1.0f);
+    std::uniform_int_distribution<int> skillPick(1, 300);
+    std::uniform_int_distribution<int> livePick(1, 3);
+    std::uniform_int_distribution<int> pointsPick(2, 8);
+    PoolViolations v;
+    for (int world = 0; world < WORLDS; ++world)
+    {
+        Point const anchor{unit(rng) * 500.0f, unit(rng) * 500.0f, 0.0f};
+        Gatherer bot =
+            BotWith(static_cast<std::uint32_t>(skillPick(rng)), static_cast<std::uint32_t>(skillPick(rng)), 0);
+        bot.fault = fault;
+        std::vector<Node> nodes = RandomField(rng, anchor);
+        std::vector<std::pair<std::uint32_t, std::uint32_t>> lives;  // every pool of the field and its live nodes
+        int const pools = 1 + static_cast<int>(unit(rng) * 4.0f);
+        std::uint32_t nextId = 5000;
+        for (int p = 0; p < pools; ++p)
+        {
+            std::uint32_t const pool = static_cast<std::uint32_t>(900 + p * 16);
+            std::uint32_t const live = static_cast<std::uint32_t>(livePick(rng));
+            int const points = pointsPick(rng);
+            bool const mother = unit(rng) < 0.5f;
+            float const spread = 50.0f + unit(rng) * 550.0f;
+            Point const center{anchor.x + (unit(rng) - 0.5f) * 1200.0f, anchor.y + (unit(rng) - 0.5f) * 1200.0f, 0.0f};
+            std::uint16_t const skill = unit(rng) < 0.5f ? HERBALISM : MINING;
+            float const pointShare = std::min(1.0f, static_cast<float>(live) / static_cast<float>(points));
+            for (int i = 0; i < points; ++i)
+            {
+                float const x = center.x + (unit(rng) - 0.5f) * spread;
+                float const y = center.y + (unit(rng) - 0.5f) * spread;
+                int const sameSpot = mother ? livePick(rng) : 1;
+                std::uint32_t const child = pool + 1 + static_cast<std::uint32_t>(i);
+                for (int k = 0; k < sameSpot; ++k)
+                {
+                    Node node = NodeAt(nextId++, skill, 1, x, y, 600, pointShare / static_cast<float>(sameSpot), 300);
+                    if (mother)
+                    {
+                        node.pools[0] = {child, 1};
+                        node.pools[1] = {pool, live};
+                    }
+                    else
+                        node.pools[0] = {pool, live};
+                    nodes.push_back(node);
+                }
+                if (mother)
+                    lives.emplace_back(child, 1);
+            }
+            lives.emplace_back(pool, live);
+        }
+        std::vector<std::uint32_t> up;
+        std::vector<std::uint32_t> down;
+        for (Node const& node : nodes)
+        {
+            float const roll = unit(rng);
+            if (roll < 0.2f)
+                up.push_back(Gather::Key(node));
+            else if (roll < 0.4f)
+                down.push_back(Gather::Key(node));
+        }
+        std::sort(up.begin(), up.end());
+        std::sort(down.begin(), down.end());
+        Gather::ApplySight(nodes, up, down);
+        Circuit const circuit = Gather::BuildCircuit(anchor, nodes, bot);
+        if (circuit.stops.empty())
+            continue;
+        ++v.circuits;
+        for (auto const& [pool, live] : lives)
+            if (TakesOf(circuit, nodes, pool) > live + 1e-4)
+                ++v.overLive;
+        for (std::uint32_t const stop : circuit.stops)
+        {
+            Node const* node = FindNode(nodes, stop);
+            v.pooledStops += node->pools[0].id ? 1 : 0;
+            v.motherStops += node->pools[1].id ? 1 : 0;
+        }
+        Planner::Goals::GatherNode const option = Gather::CircuitOption(circuit, nodes, bot, 0);
+        if (!Close(option.takes, TakesOf(circuit, nodes, 0) * option.laps))
+            ++v.optionOff;
+    }
+    return v;
+}
+
+void PoolSearchChecks()
+{
+    PoolViolations const v = PoolSearch(Gather::Fault::None, 20261215);
+    PoolViolations const control = PoolSearch(Gather::Fault::PointsIndependent, 20261215);
+    PoolViolations const ownOnly = PoolSearch(Gather::Fault::OwnPoolOnly, 20261215);
+    std::cout << "pools: " << v.circuits << " circuits, " << v.pooledStops << " pooled stops (" << v.motherStops
+              << " under a mother); over live " << v.overLive << " (control " << control.overLive << ", own pool only "
+              << ownOnly.overLive << "), option off " << v.optionOff << "\n";
+    Check(v.pooledStops > 0 && v.motherStops > 0, "the pool search plans pooled stops, under mother pools too");
+    Check(v.overLive == 0, "a lap never expects more takes at a pool, at any level, than it holds live nodes");
+    Check(control.overLive > 0, "control: points counted on their own expect more than their pool holds");
+    Check(ownOnly.overLive > 0, "control: shared out at the own pool only, mother pools expect more than they hold");
+    Check(v.optionOff == 0, "the option's takes are the circuit's takes times its laps");
+}
+
+// WPC27c: circuits given up for danger one after another, in a field larger than any bounded list of stops (60 herb
+// points in a row, the bot at one end). Every 7 s for 15 minutes the bot plans in its zone, takes elsewhere (a respawn
+// note each plan) and every circuit it gets is refused for danger
+enum class DangerRule : std::uint8_t
+{
+    ZoneStall,  // the rule: the zone plans no circuit for the block time (Gather::DangerStall)
+    RingHold    // control: every stop of the refused circuit held in the respawn ring (WPC27c's first repair)
+};
+
+struct RefusalTrace
+{
+    std::size_t refusals{0};
+    std::size_t repeats{0};  // plans within the block time that hold a stop of a circuit refused in it
+    bool back{false};        // a plan after the block time holds the first refused circuit's stops again
+    bool sightHeld{true};    // within it, every point seen up: still no stop of the last refused circuit
+    bool otherZone{true};    // within it, a plan in another zone gets its circuit
+};
+
+// The plan's order (GatherLive.cpp FillGatherSight, FillGatherCircuit): a stalled zone plans no circuit, before sight
+std::vector<std::uint32_t> PlanInZone(std::vector<Node> const& nodes, Gather::Memory const& memory,
+                                      Gather::DangerStall const& stall, std::uint32_t zone,
+                                      std::vector<std::uint32_t> const& up, std::uint32_t nowMs, std::uint32_t blockMs)
+{
+    if (stall.Holds(zone, nowMs, blockMs))
+        return {};
+    std::vector<std::uint32_t> down;
+    for (Gather::Memory::Entry const& entry : memory.ring)
+        if (memory.Away(entry.spawn, nowMs))
+            down.push_back(entry.spawn);
+    std::sort(down.begin(), down.end());
+    std::vector<Node> seen = nodes;
+    Gather::ApplySight(seen, up, down);
+    return Gather::BuildCircuit({0.0f, 0.0f, 0.0f}, seen, BotWith(100, 0, 0)).stops;
+}
+
+RefusalTrace RefusalLoop(DangerRule rule)
+{
+    std::uint32_t constexpr START = 1000000;
+    std::uint32_t constexpr BLOCK = 600000;
+    std::uint32_t constexpr STEP = 7000;
+    std::uint32_t constexpr END = START + BLOCK + 300000;
+    std::vector<Node> nodes;
+    std::vector<std::uint32_t> all;
+    for (std::uint32_t i = 0; i < 60; ++i)
+    {
+        nodes.push_back(NodeAt(400 + i, HERBALISM, 1, 30.0f + 30.0f * static_cast<float>(i), 0.0f, 600, 1.0f, 400));
+        all.push_back(400 + i);
+    }
+    auto const shares = [](std::vector<std::uint32_t> const& plan, std::vector<std::uint32_t> const& stops)
+    {
+        return std::any_of(plan.begin(), plan.end(), [&stops](std::uint32_t stop)
+                           { return std::find(stops.begin(), stops.end(), stop) != stops.end(); });
+    };
+    std::uint32_t constexpr ZONE = 17;
+    RefusalTrace trace;
+    Gather::Memory memory;
+    Gather::DangerStall stall;
+    std::vector<std::pair<std::uint32_t, std::vector<std::uint32_t>>> refused;
+    for (std::uint32_t now = START; now < END; now += STEP)
+    {
+        std::vector<std::uint32_t> const plan = PlanInZone(nodes, memory, stall, ZONE, {}, now, BLOCK);
+        for (auto const& [atMs, stops] : refused)
+            if (now - atMs < BLOCK && shares(plan, stops))
+                ++trace.repeats;
+        if (!refused.empty() && now - refused.front().first >= BLOCK && shares(plan, refused.front().second))
+            trace.back = true;
+        if (!refused.empty() && now - refused.back().first < BLOCK)
+        {
+            trace.sightHeld = trace.sightHeld &&
+                              !shares(PlanInZone(nodes, memory, stall, ZONE, all, now, BLOCK), refused.back().second);
+            trace.otherZone = trace.otherZone && !PlanInZone(nodes, memory, stall, ZONE + 1, {}, now, BLOCK).empty();
+        }
+        memory.Note(90000 + now / STEP, now, BLOCK);  // a take elsewhere: a respawn note
+        if (plan.empty())
+            continue;
+        refused.emplace_back(now, plan);
+        ++trace.refusals;
+        if (rule == DangerRule::ZoneStall)
+            stall.Note(ZONE, now);
+        else
+            for (std::uint32_t const stop : plan)
+                memory.Note(stop, now, BLOCK);
+    }
+    return trace;
+}
+
+void DangerCases()
+{
+    RefusalTrace const stall = RefusalLoop(DangerRule::ZoneStall);
+    Check(stall.refusals > 1, "the refusal loop is planned more than once over 15 minutes");
+    Check(stall.repeats == 0,
+          "circuits refused one after another in a field of 60: no plan within the block time holds a stop of one");
+    Check(stall.back, "after the block time the refused circuit's stops come back");
+    Check(stall.sightHeld, "within the block time a refused circuit stays out with all its points seen up");
+    Check(stall.otherZone, "within the block time another zone's circuit is planned");
+    RefusalTrace const ring = RefusalLoop(DangerRule::RingHold);
+    Check(ring.repeats > 0,
+          "control: held in the respawn ring of 32, a refused circuit's stops come back within the "
+          "block time after the next refusal");
 }
 
 int main(int argc, char** argv)
@@ -2108,6 +2471,9 @@ int main(int argc, char** argv)
     UnarmedCases();
     WalkCases();
     Search();
+    PoolCases();
+    PoolSearchChecks();
+    DangerCases();
     CreatureCases();
     CreatureSearch();
     RateCases();

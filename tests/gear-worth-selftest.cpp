@@ -13,13 +13,17 @@
 // case: its 15 cases price owned items, repairs, enchants, restocks and trades, none what an upgrade is worth.
 // Then the ladder (markdown): per level band and gain, the worth at the configured earn rate and at the night's
 // income beside the night's asks (lab5-20261125-175728, buyout medians and lower quartiles), the ceiling for the
-// band's median bot, and the exit's gate verdict. Usage: gear-worth-selftest. Exit code 1 on a failed check.
+// band's median bot, and the exit's gate verdict. Scrolls (profession coverage WPC36, ScrollWorthRules.h): never
+// over an equal or better enchant, never above the worth at the bot's share, a fresher piece and a bot nearer the cap
+// pay more, a replaced piece gives way to another fitting one or the market; then the scroll worths by level and slot.
+// Usage: gear-worth-selftest. Exit code 1 on a failed check.
 #include <array>
 #include <cmath>
 #include <cstdint>
 #include <iomanip>
 #include <iostream>
 #include <limits>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -27,6 +31,7 @@
 #include "GearWorthRules.h"
 #include "GoalModel.h"
 #include "PlannerSnapshot.h"
+#include "ScrollWorthRules.h"
 
 using GearWorth::WorthInput;
 
@@ -743,6 +748,229 @@ void CheckNoOfferSlot()
     Check(NoOfferSlot(full, 0x7FFFFu) == NO_SLOT, "no_offer: none fillable");
 }
 
+// ---- scrolls (profession coverage WPC36, ScrollWorthRules.h) ----
+
+namespace
+{
+constexpr std::uint8_t SLOT_CHEST = 4;
+constexpr std::uint8_t SLOT_WRISTS = 8;
+constexpr std::uint8_t SLOT_MAIN_HAND = 15;
+// The table's gear score model [E]: everything worn scores as stat points, 14 pieces of the bot's level at 0.45 stat
+// points per item level (a classic green's budget), and an enchant scores its stat points. Live bots read gear's
+// StatsWeightCalculator scores instead; the model only places the printed worths
+constexpr float WORN_PIECES = 14.0f;
+constexpr float STAT_PER_ITEM_LEVEL = 0.45f;
+constexpr std::uint32_t FRESH_AHEAD = 2;     // a piece just put on: item level 2 above the bot (gear NOTES Facts)
+constexpr std::uint32_t OLD_BEHIND = 2;      // a piece about to be outgrown: 2 below the bot
+constexpr std::uint32_t SCROLL_ASK = 300;    // copper: the lab's scroll asks after WPC35d (245 to 300)
+constexpr std::uint32_t ENCHANT_ID = 41;     // Minor Health, as a stand-in id
+constexpr std::uint32_t OTHER_ENCHANT = 66;  // another enchant on the piece
+
+ScrollWorth::Bot ScrollBot(std::uint32_t level)
+{
+    ScrollWorth::Bot bot;
+    bot.summedScore = WORN_PIECES * STAT_PER_ITEM_LEVEL * static_cast<float>(level);
+    bot.level = level;
+    bot.earnCopperPerMinute = ConfigEarn(level);
+    bot.hoursPerLevel = GearWorth::HoursPerLevel(level);
+    return bot;
+}
+
+ScrollWorth::Piece ScrollPiece(std::uint8_t slot, std::uint32_t itemLevel, float score, std::uint32_t present = 0,
+                               float presentScore = 0.0f)
+{
+    ScrollWorth::Piece piece;
+    piece.piece.slot = slot;
+    piece.piece.fits = true;
+    piece.piece.level = itemLevel;
+    piece.piece.present = present;
+    piece.piece.presentScore = presentScore;
+    piece.piece.score = score;
+    piece.itemLevel = itemLevel;
+    return piece;
+}
+
+void CheckScroll()
+{
+    using ScrollWorth::WorthOn;
+    EnchantRules::Enchant const enchant{ENCHANT_ID, 0, false};
+    ScrollWorth::Bot const bot = ScrollBot(30);
+    ScrollWorth::Piece const bare = ScrollPiece(SLOT_WRISTS, 32, 5.0f);
+    std::uint32_t const fresh = WorthOn(bare, enchant, bot);
+    Check(fresh > 0, "scroll: an enchant on a bare piece worn for a while has a worth");
+
+    // Never over a better enchant, an equal one or the same one
+    ScrollWorth::Piece const better = ScrollPiece(SLOT_WRISTS, 32, 5.0f, OTHER_ENCHANT, 6.0f);
+    Check(WorthOn(better, enchant, bot) == 0, "scroll: over a better enchant, 0");
+    Check(WorthOn(ScrollPiece(SLOT_WRISTS, 32, 5.0f, OTHER_ENCHANT, 5.0f), enchant, bot) == 0,
+          "scroll: over an equal enchant, 0");
+    Check(WorthOn(ScrollPiece(SLOT_WRISTS, 32, 5.0f, ENCHANT_ID, 0.0f), enchant, bot) == 0,
+          "scroll: over the same enchant, 0");
+    // Negative control: gear's rule alone, reading the enchanted piece as bare, pays for the worse enchant
+    GearWorth::WorthInput naive = ScrollWorth::InputOf(better, bot);
+    naive.wornScore = 0.0f;
+    Check(GearWorth::Worth(naive) > 0, "control: without the present enchant the worse enchant has a worth");
+    std::uint32_t const weaker = WorthOn(ScrollPiece(SLOT_WRISTS, 32, 5.0f, OTHER_ENCHANT, 2.0f), enchant, bot);
+    Check(weaker > 0 && weaker < fresh, "scroll: over a weaker enchant, only the difference");
+
+    // The piece's horizon: outgrown pays nothing below the cap, a fresher piece more
+    Check(WorthOn(ScrollPiece(SLOT_WRISTS, 27, 5.0f), enchant, bot) == 0, "scroll: an outgrown piece, 0");
+    Check(WorthOn(ScrollPiece(SLOT_WRISTS, 29, 5.0f), enchant, bot) < fresh, "scroll: an older piece pays less");
+    Check(WorthOn(ScrollPiece(SLOT_WRISTS, 27, 5.0f), enchant, ScrollBot(80)) > 0,
+          "scroll: at the cap even an old piece is worn the cap's horizon");
+
+    // The enchant rule's gates
+    Check(WorthOn(bare, {ENCHANT_ID, 35, false}, bot) == 0, "scroll: a piece below the spell's level, 0");
+    Check(WorthOn(bare, {ENCHANT_ID, 35, true}, bot) == fresh, "scroll: any level, the same worth");
+    ScrollWorth::Piece unfit = bare;
+    unfit.piece.fits = false;
+    Check(WorthOn(unfit, enchant, bot) == 0, "scroll: a piece the spell does not fit, 0");
+    Check(WorthOn(ScrollPiece(SLOT_WRISTS, 32, 0.0f), enchant, bot) == 0, "scroll: a score of 0, 0");
+    Check(WorthOn(ScrollPiece(SLOT_WRISTS, 32, -3.0f), enchant, bot) == 0, "scroll: a negative score, 0");
+    Check(WorthOn(ScrollPiece(SLOT_WRISTS, 32, NOT_A_NUMBER), enchant, bot) == 0, "scroll: a score not a number, 0");
+    Check(WorthOn(ScrollPiece(SLOT_WRISTS, 32, INFINITE), enchant, bot) == 0, "scroll: an infinite score, 0");
+
+    // A bot near the cap pays more than a levelling bot for the same share of its gear
+    std::uint32_t previous = 0;
+    std::uint32_t falls = 0;
+    for (LadderBand const& band : LADDER_BANDS)
+    {
+        ScrollWorth::Bot const at = ScrollBot(band.level);
+        std::uint32_t const worth =
+            WorthOn(ScrollPiece(SLOT_CHEST, band.level + FRESH_AHEAD, 0.02f * at.summedScore), enchant, at);
+        falls += worth < previous ? 1 : 0;
+        previous = worth;
+    }
+    std::uint32_t const levelling =
+        WorthOn(ScrollPiece(SLOT_CHEST, 15 + FRESH_AHEAD, 0.02f * ScrollBot(15).summedScore), enchant, ScrollBot(15));
+    Check(falls == 0 && previous > levelling, "scroll: the worth of a 2 % gain rises with the band to the cap");
+
+    // The piece: the one worth most; another fitting piece when the first was replaced; none back to the market
+    std::vector<ScrollWorth::Piece> hands = {ScrollPiece(SLOT_MAIN_HAND, 29, 5.0f),
+                                             ScrollPiece(SLOT_MAIN_HAND + 1, 32, 5.0f)};
+    ScrollWorth::Target const both = ScrollWorth::Best(hands, enchant, bot);
+    Check(both.piece == 1 && both.worth == WorthOn(hands[1], enchant, bot), "scroll: the fresher of two pieces");
+    std::optional<std::size_t> const first = EnchantRules::PieceFor({hands[0].piece, hands[1].piece}, enchant);
+    Check(first && *first == 0, "control: the cast's rule takes the first bare piece, the older one");
+    hands[1] = ScrollPiece(SLOT_MAIN_HAND + 1, 33, 5.0f, OTHER_ENCHANT, 7.0f);
+    Check(ScrollWorth::Best(hands, enchant, bot).piece == 0, "scroll: its piece replaced, another fitting piece");
+    hands[0] = ScrollPiece(SLOT_MAIN_HAND, 33, 5.0f, OTHER_ENCHANT, 8.0f);
+    ScrollWorth::Target const none = ScrollWorth::Best(hands, enchant, bot);
+    Check(none.piece == ScrollWorth::NO_PIECE && none.worth == 0, "scroll: no piece takes it, worth 0");
+    Check(ScrollWorth::Best({}, enchant, bot).piece == ScrollWorth::NO_PIECE, "scroll: nothing worn, no piece");
+
+    // Never above its worth in the bot's own value: the ceiling at the bot's share is the worth, and a dearer lot is
+    // never picked
+    std::uint64_t over = 0;
+    for (AuctionRules::CopperWeight const weight :
+         {AuctionRules::CopperWeight{0.0f, 0.0f}, AuctionRules::CopperWeight{2.0f, 2.0f},
+          AuctionRules::CopperWeight{2.0f, 0.2f}, AuctionRules::CopperWeight{2.0f, 6.0f}})
+        for (std::uint32_t const worth : {1u, 99u, 300u, 12345u, 999999u})
+        {
+            double const valued = static_cast<double>(GearWorth::CeilingOf(worth, 0, weight)) *
+                                  static_cast<double>(AuctionRules::PriceShare(weight));
+            over += valued > static_cast<double>(worth) + 1.0 ? 1 : 0;
+        }
+    Check(over == 0, "scroll: the ceiling at the bot's share never above the worth");
+
+    AuctionRules::CopperWeight const reserve{2.0f, 2.0f};
+    std::vector<GearWorth::Offer> const offers = {ScrollWorth::OfferOf(1, SLOT_WRISTS, 1000, 400, reserve),
+                                                  ScrollWorth::OfferOf(2, SLOT_CHEST, 9000, 9100, reserve),
+                                                  ScrollWorth::OfferOf(3, SLOT_CHEST, 2000, 1000, reserve)};
+    Check(ScrollWorth::Pick(offers, 100000) == 2, "scroll pick: the most worth above its price");
+    Check(ScrollWorth::Pick(offers, 900) == 0, "scroll pick: within the spendable gold");
+    Check(ScrollWorth::Pick(offers, 300) == GearWorth::NO_OFFER, "scroll pick: none affordable");
+    Check(ScrollWorth::Pick({offers[1]}, 100000) == GearWorth::NO_OFFER, "scroll pick: never above its ceiling");
+
+    // The visit's line (WPC36b): Pick's offer; without one the offer of the most worth, whose line the buy step skips
+    // with its reason (the ceiling, the gold) and so writes the row a scroll worth something leaves; never one
+    // without offers
+    Check(ScrollWorth::Choose(offers, 100000) == 2, "scroll line: the pick when there is one");
+    Check(ScrollWorth::Choose(offers, 300) == 1, "scroll line: none affordable, the offer of the most worth");
+    Check(ScrollWorth::Choose({offers[1]}, 100000) == 0, "scroll line: over its ceiling, still the line to skip");
+    Check(ScrollWorth::Pick({offers[1]}, 100000) == GearWorth::NO_OFFER,
+          "control: Pick alone leaves an over-ceiling scroll without a line, so without a row");
+    Check(ScrollWorth::Choose({}, 100000) == GearWorth::NO_OFFER, "scroll line: no offers, no line");
+    Check(AuctionRules::CeilingOf(GearWorth::GearLine(2, 9000, 0, reserve)) == offers[1].ceiling,
+          "scroll line: the line's ceiling is the offer's, so the buy step refuses what Pick refused");
+
+    // Put on or kept: against what the market pays
+    Check(!ScrollWorth::Applies(0, 0, reserve), "apply: no worth, kept");
+    Check(ScrollWorth::Applies(10, 0, reserve), "apply: no market price, any worth");
+    Check(ScrollWorth::Applies(300, 300, reserve), "apply: worth the market price");
+    Check(!ScrollWorth::Applies(299, 300, reserve), "apply: worth less than it sells for, kept as stock");
+}
+
+// The printed worths by level and slot: one modelled bot a row
+struct ScrollRow
+{
+    std::uint32_t level;
+    char const* slot;
+    std::uint8_t slotId;
+    char const* enchant;
+    float points;
+    bool fresh;  // the piece 2 item levels above the bot, else 2 below
+};
+
+constexpr std::array<ScrollRow, 24> SCROLL_ROWS = {{
+    {15, "wrists", SLOT_WRISTS, "Minor Stamina +1", 1.0f, true},
+    {15, "wrists", SLOT_WRISTS, "Minor Stamina +1", 1.0f, false},
+    {15, "chest", SLOT_CHEST, "Minor Stats +1 x5", 5.0f, true},
+    {15, "two-hand", SLOT_MAIN_HAND, "Lesser Intellect +3", 3.0f, true},
+    {25, "wrists", SLOT_WRISTS, "Lesser Stamina +3", 3.0f, true},
+    {25, "wrists", SLOT_WRISTS, "Lesser Stamina +3", 3.0f, false},
+    {25, "chest", SLOT_CHEST, "Lesser Stats +2 x5", 10.0f, true},
+    {25, "two-hand", SLOT_MAIN_HAND, "Lesser Spirit +5", 5.0f, true},
+    {35, "wrists", SLOT_WRISTS, "Stamina +5", 5.0f, true},
+    {35, "wrists", SLOT_WRISTS, "Stamina +5", 5.0f, false},
+    {35, "chest", SLOT_CHEST, "Stats +3 x5", 15.0f, true},
+    {35, "two-hand", SLOT_MAIN_HAND, "Intellect +9", 9.0f, true},
+    {45, "wrists", SLOT_WRISTS, "Greater Strength +7", 7.0f, true},
+    {45, "wrists", SLOT_WRISTS, "Greater Strength +7", 7.0f, false},
+    {45, "chest", SLOT_CHEST, "Stats +3 x5", 15.0f, true},
+    {45, "two-hand", SLOT_MAIN_HAND, "Greater Impact (15 points)", 15.0f, true},
+    {55, "wrists", SLOT_WRISTS, "Superior Strength +9", 9.0f, true},
+    {55, "wrists", SLOT_WRISTS, "Superior Strength +9", 9.0f, false},
+    {55, "chest", SLOT_CHEST, "Greater Stats +4 x5", 20.0f, true},
+    {55, "two-hand", SLOT_MAIN_HAND, "Agility +25", 25.0f, true},
+    {60, "chest", SLOT_CHEST, "Greater Stats +4 x5", 20.0f, true},
+    {65, "chest", SLOT_CHEST, "Greater Stats +4 x5", 20.0f, true},
+    {75, "chest", SLOT_CHEST, "Greater Stats +4 x5", 20.0f, true},
+    {80, "chest", SLOT_CHEST, "Greater Stats +4 x5", 20.0f, true},
+}};
+
+void PrintScrollTable()
+{
+    std::cout << "\n## Scroll worths by level and slot (WPC36)\n\n";
+    std::cout << "worth = gear's worth of the enchant's score on the piece: gain = points / (summed + points), hours "
+                 "worn = the piece's (item level + "
+              << GearWorth::OUTGROWN_LEVELS
+              << " - level) x hours per level, at most the cap's horizon. Model [E]: summed = " << WORN_PIECES
+              << " pieces x " << STAT_PER_ITEM_LEVEL
+              << " stat points per item level at the bot's level, an enchant its stat points (live bots: gear's "
+                 "scores). Fresh piece: item level "
+              << FRESH_AHEAD << " above the bot; old: " << OLD_BEHIND
+              << " below. Config e; ceiling for the band's median bot (GearWorth::CeilingOf). Copper. Buys: the "
+                 "ceiling reaches the lab's "
+              << SCROLL_ASK << " c scroll ask.\n\n";
+    std::cout << "| level | slot | enchant | piece ilvl | gain % | hours worn | worth c | ceiling c | buys at "
+              << SCROLL_ASK << " c |\n|---|---|---|---|---|---|---|---|---|\n";
+    for (ScrollRow const& row : SCROLL_ROWS)
+    {
+        ScrollWorth::Bot const bot = ScrollBot(row.level);
+        std::uint32_t const itemLevel = row.fresh ? row.level + FRESH_AHEAD : row.level - OLD_BEHIND;
+        ScrollWorth::Piece const piece = ScrollPiece(row.slotId, itemLevel, row.points);
+        GearWorth::WorthInput const in = ScrollWorth::InputOf(piece, bot);
+        std::uint32_t const worth = ScrollWorth::WorthOn(piece, {ENCHANT_ID, 0, false}, bot);
+        std::uint32_t const ceiling = GearWorth::CeilingOf(worth, 0, MedianWeight(row.level));
+        std::cout << "| " << row.level << " | " << row.slot << " | " << row.enchant << " | " << itemLevel << " | "
+                  << std::fixed << std::setprecision(2) << GearWorth::Gain(in) * 100.0 << " | " << std::setprecision(1)
+                  << GearWorth::HoursWorn(in) << " | " << worth << " | " << ceiling << " | "
+                  << (ceiling >= SCROLL_ASK ? "yes" : "no") << " |\n";
+    }
+}
+}  // namespace
+
 int main()
 {
     CheckZero();
@@ -755,7 +983,9 @@ int main()
     CheckChoice();
     CheckPick();
     CheckNoOfferSlot();
+    CheckScroll();
     PrintLadder();
+    PrintScrollTable();
 
     std::cout << "\ngear-worth: " << passed << " passed, " << failed << " failed\n";
     return failed ? 1 : 0;

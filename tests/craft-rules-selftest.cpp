@@ -14,12 +14,14 @@
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <optional>
 #include <random>
 #include <sstream>
 #include <string>
 #include <vector>
 
 #include "CraftRules.h"
+#include "EnchantRules.h"
 #include "RecipeIndex.h"
 
 using namespace CraftRules;
@@ -399,6 +401,172 @@ void CheckFailedRecord()
               !RecordOf(records, BRACERS_SPELL, 0) && RecordOf(records, 100 + FAILED_CRAFTS_KEPT, 0),
           "record: a bot keeps the newest " + std::to_string(FAILED_CRAFTS_KEPT));
 }
+// WPC34: the worn piece an enchant recipe goes on (EnchantRules.h). Controls: a naive pick (the first fitting piece)
+// takes the piece the rule keeps, so each keep below is the rule's and not the fixture's
+void CheckEnchantTarget()
+{
+    using EnchantRules::Enchant;
+    using EnchantRules::Piece;
+    using EnchantRules::PieceFor;
+    // Enchant Bracer - Minor Health (spell 7418): enchant 41, +5 health, scored 0.3 on the bracers below
+    Enchant const minorHealth{41, 1, false};
+    float const minorScore = 0.30f;
+    auto const naive = [](std::vector<Piece> const& worn) -> std::optional<std::size_t>
+    {
+        for (std::size_t i = 0; i < worn.size(); ++i)
+            if (worn[i].fits)
+                return i;
+        return std::nullopt;
+    };
+    Piece const head{0, false, 20, 0, 0.0f, 0.0f};
+    Piece const bare{9, true, 15, 0, 0.0f, minorScore};
+    std::vector<Piece> worn = {head, bare};
+    Check(PieceFor(worn, minorHealth) == std::optional<std::size_t>(1),
+          "enchant: a fitting piece without one takes it");
+    Piece bareUseless = bare;
+    bareUseless.score = 0.0f;
+    worn = {head, bareUseless};
+    Check(PieceFor(worn, minorHealth) == std::optional<std::size_t>(1),
+          "enchant: a piece without one takes even an enchant of no worth (nothing is lost, the skill point is won)");
+
+    Piece better = bare;
+    better.present = 852;  // +5 stamina
+    better.presentScore = 4.5f;
+    worn = {head, better};
+    Check(!PieceFor(worn, minorHealth) && naive(worn) == std::optional<std::size_t>(1),
+          "enchant: a better present enchant is kept (control: the naive pick overwrites it)");
+
+    Piece same = bare;
+    same.present = minorHealth.id;
+    same.presentScore = minorScore;
+    worn = {head, same};
+    Check(!PieceFor(worn, minorHealth) && naive(worn), "enchant: the same enchant is not cast again");
+    same.presentScore = 0.0f;
+    worn = {head, same};
+    Check(!PieceFor(worn, minorHealth), "enchant: the same enchant is not cast again whatever its scores");
+
+    Piece equal = bare;
+    equal.present = 999;
+    equal.presentScore = minorScore;
+    worn = {head, equal};
+    Check(!PieceFor(worn, minorHealth) && naive(worn), "enchant: an enchant of equal worth is kept");
+
+    Piece worse = bare;
+    worse.present = 66;  // +1 stamina, scored below for this check
+    worse.presentScore = 0.1f;
+    worn = {head, worse};
+    Check(PieceFor(worn, minorHealth) == std::optional<std::size_t>(1), "enchant: a worse present enchant is replaced");
+
+    worn = {head};
+    Check(!PieceFor(worn, minorHealth) && !naive(worn), "enchant: no fitting piece offers nothing");
+    worn = {};
+    Check(!PieceFor(worn, minorHealth), "enchant: no worn piece offers nothing");
+
+    Enchant const highTier{1886, 35, false};
+    Piece low = bare;
+    low.level = 20;
+    worn = {head, low};
+    Check(!PieceFor(worn, highTier) && naive(worn),
+          "enchant: a piece below the spell's level is not chosen (the core refuses it: no loop)");
+    Enchant anyLevel = highTier;
+    anyLevel.anyLevel = true;
+    Check(PieceFor(worn, anyLevel) == std::optional<std::size_t>(1), "enchant: a spell for any level takes it");
+
+    Enchant none = minorHealth;
+    none.id = 0;
+    worn = {head, bare};
+    Check(!PieceFor(worn, none), "enchant: a spell without a permanent enchant has no piece");
+
+    Piece worst = worse;
+    worst.slot = 10;
+    worst.presentScore = 0.05f;
+    Piece bare2 = bare;
+    bare2.slot = 11;
+    worn = {worse, worst, bare2};
+    Check(PieceFor(worn, minorHealth) == std::optional<std::size_t>(2), "enchant: a piece without one goes first");
+    worn = {worse, worst, better};
+    Check(PieceFor(worn, minorHealth) == std::optional<std::size_t>(1),
+          "enchant: of worse ones, the one it gains most on");
+}
+
+// WPC35b: the visit casts a scroll's recipe as any recipe the craft rules check: the vellum is a reagent (also the
+// cast's target), so a cast needs one, the vellum leaves with the dust before the scroll comes, and the vellum bounds
+// the casts. Control: the gear enchant row of the same spell (no vellum among its reagents) is castable without one
+RecipeView ViewOfRecipe(Recipes::Recipe const& recipe)
+{
+    RecipeView view;
+    view.spell = recipe.spell;
+    view.product = recipe.product;
+    view.productCount = recipe.productCount;
+    view.focus = recipe.focus;
+    for (Recipes::ItemCount const& reagent : recipe.reagents)
+        view.reagents.push_back({reagent.item, reagent.count});
+    view.tools = recipe.tools;
+    view.toolCategories = recipe.toolCategories;
+    return view;
+}
+
+void CheckScrollCast()
+{
+    constexpr std::uint32_t MINOR_HEALTH = 7418;
+    constexpr std::uint32_t STRANGE_DUST = 10940;
+    constexpr std::uint32_t ARMOR_VELLUM = 38682;
+    constexpr std::uint32_t SCROLL = 38679;
+    constexpr std::uint32_t ROD_CATEGORY = 6;
+    constexpr std::uint32_t STACK = 20;
+    Recipes::Recipe gear;
+    gear.skill = 333;
+    gear.spell = MINOR_HEALTH;
+    gear.effect = Recipes::Effect::Enchant;
+    gear.reagents = {{STRANGE_DUST, 1}};
+    gear.toolCategories = {ROD_CATEGORY};
+    gear.scroll = SCROLL;
+    gear.vellumClass = Recipes::VELLUM_ARMOR;
+    Recipes::ItemFact vellum;
+    vellum.id = ARMOR_VELLUM;
+    vellum.known = true;
+    vellum.itemClass = 7;
+    vellum.subClass = Recipes::VELLUM_ARMOR;
+    vellum.itemLevel = 1;
+    std::vector<Recipes::Recipe> const derived = Recipes::DerivedScrolls({gear}, {vellum});
+    Check(derived.size() == 1, "scroll cast: the enchant derives one scroll row");
+    if (derived.size() != 1)
+        return;
+    Recipes::Recipe const& row = derived.front();
+    Check(
+        Recipes::IsScrollKey(row.spell) && Recipes::CastSpell(row.spell) == MINOR_HEALTH && row.vellum == ARMOR_VELLUM,
+        "scroll cast: the row casts the enchant spell on its vellum");
+    RecipeView const scroll = ViewOfRecipe(row);
+    RecipeView const plain = ViewOfRecipe(gear);
+    Check(!row.reagents.empty() && row.reagents.front().item == STRANGE_DUST,
+          "scroll cast: the first reagent (the visit's source count) is the dust, not the vellum target");
+
+    BagState bags;
+    bags.capacity = BAG_SLOTS;
+    bags.maxStack[STRANGE_DUST] = STACK;
+    bags.maxStack[ARMOR_VELLUM] = STACK;
+    bags.maxStack[SCROLL] = STACK;
+    bags.items[STRANGE_DUST] = 3;
+    bags.categoriesHeld = {ROD_CATEGORY};
+    Check(Check(scroll, bags) == Verdict::NoMaterials, "scroll cast: no vellum, no cast");
+    Check(Check(plain, bags) == Verdict::Castable,
+          "scroll cast control: the gear row of the spell is castable without a vellum");
+
+    bags.items[ARMOR_VELLUM] = 2;
+    Check(Check(scroll, bags) == Verdict::Castable, "scroll cast: dust, a vellum and the rod");
+    Check(CastsAllowed(scroll, bags) == 2 && CastsAllowed(plain, bags) == 3,
+          "scroll cast: the vellum bounds the casts (control: the gear row counts the dust alone)");
+
+    BagState full = bags;
+    full.items[ARMOR_VELLUM] = 1;
+    full.capacity = full.SlotsUsed();
+    Check(Check(scroll, full) == Verdict::Castable, "scroll cast: the last vellum frees its slot for the scroll");
+    full.items[ARMOR_VELLUM] = 2;
+    full.capacity = full.SlotsUsed();
+    Check(Check(scroll, full) == Verdict::BagsFull, "scroll cast: no slot for the scroll while vellum and dust stay");
+    bags.categoriesHeld.clear();
+    Check(Check(scroll, bags) == Verdict::NoTool, "scroll cast: the rod is needed as for the gear row");
+}
 }  // namespace
 
 int main(int argc, char** argv)
@@ -407,6 +575,8 @@ int main(int argc, char** argv)
     CheckCounts();
     CheckOrder();
     CheckFailedRecord();
+    CheckEnchantTarget();
+    CheckScrollCast();
     Search(argc > 1 ? argv[1] : ".");
     std::cout << "CRAFT rules selftest: " << passed + failed << " checks, " << failed << " failed ("
               << (failed ? "FAIL" : "PASS") << ")\n";

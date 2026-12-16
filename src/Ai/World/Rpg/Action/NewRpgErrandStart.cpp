@@ -657,7 +657,8 @@ bool NewRpgInternal::StartErrand(PlayerbotAI* botAI, ErrandOrder const& order)
                         snapshot.Stops);
     AddCompletedQuests(bot, snapshot.Completed);
     AddBankMail(botAI, bot, reachYards, snapshot, order.strengthGear);
-    AddCraft(botAI, bot, *indexes, reachYards, snapshot);
+    // The planner's craft order (GoalModel reason craft: a session's without a station, WPC.26)
+    AddCraft(botAI, bot, *indexes, reachYards, order.reason && std::string_view(order.reason) == "craft", snapshot);
 
     // No stop the bot makes anyway yet (WT16's goals bring the route): every stop is a detour that must pay
     WorldTravel::TripRequest request;

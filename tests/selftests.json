@@ -749,7 +749,8 @@
                 "{repo}"
             ],
             "needs": [
-                "{repo}/tests/fixtures/recipe-index-dump.txt"
+                "{repo}/tests/fixtures/recipe-index-dump.txt",
+                "{repo}/tests/fixtures/auction-reference-inputs.txt"
             ],
             "success": "\\d+ passed, 0 failed"
         },
@@ -841,6 +842,13 @@
                 "{repo}/tests/fixtures/recipe-index-dump.txt"
             ],
             "success": "SKILL path selftest: \\d+ checks, 0 failed \\(PASS\\)"
+        },
+        {
+            "file": "session-rules-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Rpg"
+            ],
+            "success": "SESSION rules selftest: \\d+ checks, 0 failed \\(PASS\\)"
         },
         {
             "file": "quest-fields-selftest.cpp",

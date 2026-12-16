@@ -1241,7 +1241,11 @@ void AddProfessions(NeedList& list, UpkeepIndex const& index, Snapshot const& sn
         need.item = sold ? sold : purchase.spell;
         need.trainer = sold ? index.TradeskillTrainer(sold) : 0;
         need.copper = purchase.copper;
-        need.due = need.trainer != 0;
+        // Due only once the bot's skill meets the trainer row's ReqSkillRank, as a class spell's gate asks
+        // (RequirementsMet). The path lists a recipe from the skill at which it pays for it (LearnOf offers
+        // max(stretch start, recipe.trainerRank)) while the bot still holds the line below that rank, so the trainer
+        // would refuse and the visit taught nothing (w6 lab29: 4,761 empty visits, WPC27)
+        need.due = need.trainer != 0 && SkillValue(snapshot, purchase.skill) >= index.TradeskillRank(sold);
         need.without = "the skill path waits for the recipe";
         push(need);
     }

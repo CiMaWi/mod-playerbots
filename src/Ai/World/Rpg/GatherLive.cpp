@@ -40,6 +40,7 @@
 #include "ThreadCheck.h"
 #include "Timer.h"
 #include "WorldSession.h"
+#include "WorldTravelConfig.h"
 
 namespace Planner
 {
@@ -132,6 +133,7 @@ std::vector<Gather::Node> NodesOf(std::vector<GatherNodeSpawn> const& spawns, ui
         node.at = {spawn.pos.GetPositionX(), spawn.pos.GetPositionY(), spawn.pos.GetPositionZ()};
         node.respawnSecs = spawn.respawnSecs;
         node.share = spawn.share;
+        node.pools = spawn.pools;
         node.risk = SpawnRisk(spawn, level);
         if (auto const yields = yieldsOf.find(spawn.entry); yields != yieldsOf.end())
             node.yields = yields->second;
@@ -437,7 +439,8 @@ void FillGatherCircuit(Snapshot const& snapshot, SkillPath::Path const* path, Ma
     situation.gatherRefusedLevels = creatures.refusedLevels;
     nodes.insert(nodes.end(), std::make_move_iterator(creatures.stops.begin()),
                  std::make_move_iterator(creatures.stops.end()));
-    if (nodes.empty())
+    // No circuit in a zone whose gathering ended for danger within the block time (WPC27c); refusals are still named
+    if (nodes.empty() || snapshot.gatherStalled)
         return;
     // Above the status's bag limit the circuit would end at once: none is planned and the refusal is named (WPC9)
     if (std::uint32_t const used = Gather::BagUsedPercent(snapshot.bagSlots, snapshot.bagFree);
@@ -460,7 +463,7 @@ void FillGatherCircuit(Snapshot const& snapshot, SkillPath::Path const* path, Ma
 void FillEarnCircuit(Snapshot const& snapshot, SkillPath::Path const* path, Materials::Rates const& rates,
                      PathData const& data, Goals::Situation& situation)
 {
-    if (!data.recipes)
+    if (!data.recipes || snapshot.gatherStalled)
         return;
     Gather::Gatherer const gatherer = GathererOf(snapshot, rates, data, true);
     std::vector<Gather::Node> nodes;
@@ -497,6 +500,8 @@ void FillGatherSight(Player* bot, Snapshot& snapshot)
         return;
     uint32 const now = getMSTime();
     snapshot.gatherRefused = Gather::RefusedPlaces(botAI->GetTravel().Failures(), now);
+    snapshot.gatherStalled = botAI->rpgInfo.gatherStall.Holds(
+        snapshot.zone, now, sPlayerbotAIConfig.WorldTravel.PlannerBlockMinutes * MINUTE * IN_MILLISECONDS);
     for (Gather::Memory::Entry const& entry : botAI->rpgInfo.gatherMemory.ring)
         if (botAI->rpgInfo.gatherMemory.Away(entry.spawn, now))
             snapshot.gatherDown.push_back(entry.spawn);

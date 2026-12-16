@@ -622,20 +622,22 @@ public:
     // A bot's lag behind its level (strength SG3, StrengthRules.h): each part's lag and level, then each counted slot's
     // item level, lag and weight, and the typical upgrade's price the buy trip reads (SG7). It reads only. SG7, a
     // test's `checkpoint`: a checkpoint's strength choice is due and a plan is asked (Planner::StrengthCheckpoint); it
-    // forces a planner moment, so game masters only. SG8, a test's `age <minutes>`: the earning under way started that
+    // forces a planner moment, so game masters only (WPC29: `session`, the same for the session's choice only). SG8, a
+    // test's `age <minutes>`: the earning under way started that
     // much earlier, so its bound passes without the wait (Planner::StrengthAge); game masters only
     static bool HandleStrengthCommand(ChatHandler* handler, PlayerIdentifier target, Optional<std::string_view> word,
                                       Optional<uint32> minutes)
     {
         bool const age = word && *word == "age";
-        if ((word && *word != "checkpoint" && !age) || (age && !minutes))
+        bool const session = word && *word == "session";
+        if ((word && *word != "checkpoint" && !age && !session) || (age && !minutes))
         {
-            handler->SendErrorMessage("usage: playerbots strength <bot> [checkpoint | age <minutes>]");
+            handler->SendErrorMessage("usage: playerbots strength <bot> [checkpoint | session | age <minutes>]");
             return false;
         }
         if (word && handler->GetSession() && handler->GetSession()->GetSecurity() < SEC_GAMEMASTER)
         {
-            handler->SendErrorMessage("playerbots strength <bot> checkpoint or age: game masters only");
+            handler->SendErrorMessage("playerbots strength <bot> checkpoint, session or age: game masters only");
             return false;
         }
         static constexpr std::array<char const*, Strength::EQUIPMENT_SLOTS> SLOT_NAMES = {
@@ -655,6 +657,12 @@ public:
                 return false;
             }
             handler->PSendSysMessage("{}: the earning started {} minutes earlier", target.GetName(), *minutes);
+            return true;
+        }
+        if (session)  // profession coverage WPC29: a checkpoint's session choice only
+        {
+            Planner::SessionCheckpoint(botAI);
+            handler->PSendSysMessage("{}: session checkpoint set, a plan asked", target.GetName());
             return true;
         }
         if (word)

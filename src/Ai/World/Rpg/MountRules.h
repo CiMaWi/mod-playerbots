@@ -34,7 +34,8 @@ enum class How : std::uint8_t
     Taxi,       // at the flight master, before the flight
     Fly,        // a fly leg's takeoff: off the ground mount, then the flyer
     Hearth,     // a hearth leg's cast (UseHearthStone::Execute): the stone is not cast mounted
-    Portal      // a static portal's use (UseStaticPortal): an object not usable mounted (PA167)
+    Portal,     // a static portal's use (UseStaticPortal): an object not usable mounted (PA167)
+    Item        // a queued buff item's use (UseBuffsStrategy): the core casts no item mounted (WPC36b)
 };
 
 struct Facts
@@ -108,6 +109,8 @@ inline char const* HowWord(How how)
             return "hearth";
         case How::Portal:
             return "portal";
+        case How::Item:
+            return "item";
         default:
             return "plain";
     }

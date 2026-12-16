@@ -56,13 +56,15 @@ constexpr std::array<float, 11> FISH_CATCHES_PER_POINT = {1.0f, 2.0f,  3.0f,  4.
 constexpr float FISH_PERCENT = 100.0f;
 constexpr int PERCENT_TO_PER_MILLE = 10;
 
-constexpr std::uint32_t EXPECTED_SKILL_PER_LEVEL = 5;  // what a bot of a level usually has (WR.5)
-constexpr std::uint32_t NEARNESS_SPAN = 75;            // [E] a milestone counts nothing one rank above level x 5
-constexpr std::uint32_t ITEM_RECIPE_YELLOW_GAP = 25;   // [E] a recipe item's skill: its yellow less this
-constexpr double INCOME_CASTS = 5.0;                   // [E] casts of a product sold that income counts
-constexpr double ACCESS_GATHERS = 10.0;                // [E] nodes or skins of a newly usable kind that access counts
-constexpr std::size_t MAX_STRETCHES = 8;               // stretches weighed per profession
-constexpr std::uint32_t MAX_POINTS = 450;              // points of one climb
+constexpr std::uint32_t NEARNESS_SPAN = 75;  // [E] a milestone counts nothing one rank above the reference
+// [E] WPC31 (WPC.26: a starting value, read from the nights): the held units of an item the other held professions'
+// next stretches keep together, in stacks
+constexpr std::uint32_t OTHER_KEPT_STACKS = 2;
+constexpr std::uint32_t ITEM_RECIPE_YELLOW_GAP = 25;  // [E] a recipe item's skill: its yellow less this
+constexpr double INCOME_CASTS = 5.0;                  // [E] casts of a product sold that income counts
+constexpr double ACCESS_GATHERS = 10.0;               // [E] nodes or skins of a newly usable kind that access counts
+constexpr std::size_t MAX_STRETCHES = 8;              // stretches weighed per profession
+constexpr std::uint32_t MAX_POINTS = 450;             // points of one climb
 constexpr double MIN_MINUTES = Materials::CAST_FLOOR_MS / Planner::Goals::MINUTE_MS;
 constexpr std::uint32_t TOOL_DEPTH = 1;  // a made tool's own tools may be bought, not made in turn
 
@@ -88,7 +90,11 @@ enum class Fault : std::uint8_t
     RatesInverted,    // 15: a skill-up of the server's step gives one point at the step's cost (WR.28)
     AnyMarket,        // 16: weighs a second gatherer for any market view, whether it prices the gatherer's yields
     SaleFirst,        // 17: lets the crafts for sale claim the bags before the uses and the skill crafts (WA7b)
-    SaleAtLoss        // 18: crafts for sale whatever the inputs cost, when the market buys the products at all
+    SaleAtLoss,       // 18: crafts for sale whatever the inputs cost, when the market buys the products at all
+    ClaimTwice,       // 19: lets the other professions keep units the uses and the queue's crafts claimed (WPC31)
+    OtherFirst,       // 20: lets the other professions keep units before the chosen stretch claims its own (WPC31)
+    BoundOff,         // 21: lets the other professions keep every unit their stretches use, past the bound (WPC31)
+    UnpricedFirstLot  // 22: a climb sells a product no vendor pays for and nobody lists for nothing (before WPC35b)
 };
 
 inline char const* FaultWord(Fault fault)
@@ -131,6 +137,14 @@ inline char const* FaultWord(Fault fault)
             return "sale_first";
         case Fault::SaleAtLoss:
             return "sale_at_loss";
+        case Fault::ClaimTwice:
+            return "claim_twice";
+        case Fault::OtherFirst:
+            return "other_first";
+        case Fault::BoundOff:
+            return "bound_off";
+        case Fault::UnpricedFirstLot:
+            return "unpriced_first_lot";
         default:
             return "none";
     }
@@ -219,13 +233,13 @@ inline int FishChancePerMille(std::uint32_t skill)
 // The skinning skill a creature of a level asks for (the material rules' since WR20a: a skin's drop source asks it)
 using Materials::SkinRequirement;
 
-// A milestone's weight: full up to what a bot of this level usually has (level x 5), nothing one rank above it
-inline double Nearness(std::uint32_t target, std::uint32_t level)
+// A milestone's weight (WPC.21): full up to the profession's reference (SessionRules.h: what the bot's own situation
+// asks), nothing one rank above it
+inline double Nearness(std::uint32_t target, std::uint32_t reference)
 {
-    double const expected = static_cast<double>(level) * EXPECTED_SKILL_PER_LEVEL;
-    if (target <= expected)
+    if (target <= reference)
         return 1.0;
-    double const over = target - expected;
+    double const over = static_cast<double>(target) - reference;
     return over >= NEARNESS_SPAN ? 0.0 : 1.0 - over / NEARNESS_SPAN;
 }
 
@@ -316,6 +330,9 @@ struct PathBot
     std::unordered_map<std::uint32_t, Materials::PlaceRisk> risks;
     std::vector<std::uint32_t> zones;  // the zones it plays in; empty: every zone
     std::vector<SkillLevel> skills;
+    // WPC.21 (WPC29): each profession's reference, what the bot's own situation asks (SessionRules.h; the bridge fills
+    // it from the zones it plays in and its level's products), held or not; one without: nothing asks for it
+    std::vector<std::pair<std::uint16_t, std::uint32_t>> references;
     std::vector<std::uint32_t> knownRecipes;
     std::vector<std::uint32_t> toolsHeld;
     std::vector<std::uint32_t> categoriesHeld;  // totem categories its tools cover
@@ -326,6 +343,10 @@ struct PathBot
     // a test's fixture (constraint anypath): every learnable recipe is a milestone and an open stretch is worth one
     // minute per point it climbs, so the fastest climb is taken whatever it brings
     bool anyStretch{false};
+    // WPC29f: the professions a profession session climbs (SkillPathBridge::SessionClimbs), anypath's rule for them
+    // alone: a crafter far behind its reference has low recipes that bring nothing at its level, and the climb is what
+    // makes its later products (WPC.21: its worth is the profession's whole later use). Empty outside a session
+    std::vector<std::uint16_t> climbs;
 };
 
 // A tool the recipes ask for (WR.12, PLAN 3.4): the item, the totem category it covers (0: asked for as the item), and
@@ -349,7 +370,35 @@ struct PathWorld
     Market::View market;            // the typical prices (auction house WA7a); empty: only vendors buy and sell
     GatherRate::View gatherRates;   // minutes per take as bots get them (WPC13b); empty: the static rule
     OwnSales own{};                 // the bot's own listings (AH11g); empty: none standing, nothing unsold
+    // WPC29: the references' world (SkillPathBridge::FillReferences): a product item's level (0: none known) and the
+    // fishing skill a zone's waters ask (none: no fishing there); empty: no crafter's or fisher's reference
+    std::function<std::uint32_t(std::uint32_t)> itemLevel{};
+    std::function<std::optional<std::int32_t>(std::uint32_t)> fishSkill{};
 };
+
+// A recipe item's skill: the skill its recipe is learned at, its yellow less ITEM_RECIPE_YELLOW_GAP (LearnOf)
+inline std::uint32_t ItemRecipeSkill(Recipes::Recipe const& recipe)
+{
+    std::uint32_t const base = std::max<std::uint32_t>(recipe.minRank, 1);
+    return std::max(base, recipe.yellow > ITEM_RECIPE_YELLOW_GAP ? recipe.yellow - ITEM_RECIPE_YELLOW_GAP : 1u);
+}
+
+// WPC29d: the skill a recipe is first learned and made at by anyone, its orange (LearnOf's ranks without the bot):
+// learned with the skill, its minimum rank; else the lowest of its trainer's rank and its recipe items' skill. None:
+// no trainer and no item teaches it. The index's minRank is 1 for nearly every crafting ability, no orange on its own
+inline std::optional<std::uint32_t> FirstSkill(Recipes::Recipe const& recipe)
+{
+    std::uint32_t const base = std::max<std::uint32_t>(recipe.minRank, 1);
+    if (recipe.acquire == Recipes::ACQUIRE_ON_SKILL_LEARN ||
+        (recipe.acquire == Recipes::ACQUIRE_ON_SKILL_VALUE && !recipe.trainers && recipe.items.empty()))
+        return base;
+    std::optional<std::uint32_t> first;
+    if (recipe.trainers)
+        first = std::max(base, recipe.trainerRank);
+    if (!recipe.items.empty())
+        first = first ? std::min(*first, ItemRecipeSkill(recipe)) : ItemRecipeSkill(recipe);
+    return first;
+}
 
 // A missing tool an option gets before its cast, in full: bought (maker 0) or made by a recipe of the profession,
 // learned first when learn is set
@@ -420,6 +469,14 @@ struct Claims
     // held units a consumable want keeps for direct use, up to its stock (auction item 10): no craft takes them, and
     // they are no path material (item use keeps them)
     std::map<std::uint32_t, std::uint32_t> keptForUse;
+    // WPC31: held units each other held profession's next stretch keeps, after the uses and the chosen stretch, at most
+    // OTHER_KEPT_STACKS stacks of an item over all of them; they are path materials of that profession's skill
+    struct Kept
+    {
+        std::uint16_t skill{0};
+        std::uint32_t units{0};
+    };
+    std::map<std::uint32_t, Kept> keptForOthers;
 };
 
 // Where the weigher's netting records the path's materials (WR12): the map, the stretch's skill and the skill they are
@@ -439,6 +496,10 @@ public:
         if (_world.fault == Fault::PoorInverted && _rates.factor > 0.0f)
             _rates.factor = _rates.exchange * _rates.exchange / _rates.factor;
         _known.insert(bot.knownRecipes.begin(), bot.knownRecipes.end());
+        // WPC35: a known enchant spell knows its scroll's recipe too (keyed apart, Recipes::ScrollKey)
+        for (std::uint32_t const spell : bot.knownRecipes)
+            if (_world.index.ScrollOf(spell))
+                _known.insert(Recipes::ScrollKey(spell));
         _recipeItems.insert(bot.recipeItems.begin(), bot.recipeItems.end());
         _tools.insert(bot.toolsHeld.begin(), bot.toolsHeld.end());
         _categories.insert(bot.categoriesHeld.begin(), bot.categoriesHeld.end());
@@ -504,6 +565,7 @@ public:
         materials.level = _bot.level;
         materials.side = _bot.side;
         materials.auctionCopper = _world.market.BuyCopperOf();
+        materials.greenCopper = _world.market.GreenCopperOf();
         materials.gatherRates = _world.gatherRates;
         return materials;
     }
@@ -518,7 +580,7 @@ public:
         }
         if (recipe.classMask && !(recipe.classMask & ProfessionRules::ClassBit(_bot.cls)))
             return learning;
-        if (!MayLearn(recipe.spell))
+        if (!MayLearn(Recipes::CastSpell(recipe.spell)))
             return learning;
         std::uint32_t const base = std::max<std::uint32_t>(recipe.minRank, 1);
         if (recipe.acquire == Recipes::ACQUIRE_ON_SKILL_LEARN ||
@@ -539,8 +601,7 @@ public:
         };
         if (Trains(recipe))
             offer(std::max(base, recipe.trainerRank), recipe.trainerCopper);
-        std::uint32_t const itemSkill =
-            std::max(base, recipe.yellow > ITEM_RECIPE_YELLOW_GAP ? recipe.yellow - ITEM_RECIPE_YELLOW_GAP : 1u);
+        std::uint32_t const itemSkill = ItemRecipeSkill(recipe);
         for (Recipes::RecipeSource const& source : recipe.items)
         {
             if (_recipeItems.count(source.item))
@@ -711,7 +772,26 @@ public:
         return stretch;
     }
 
+    // anypath's rule for this skill: a test's fixture, or a profession session's climb (WPC29f, PathBot::climbs)
+    [[nodiscard]] bool Climbs(std::uint16_t skill) const
+    {
+        return _bot.anyStretch || std::find(_bot.climbs.begin(), _bot.climbs.end(), skill) != _bot.climbs.end();
+    }
+
     // What the stretch from one skill to another brings, weighted by the nearness of its end
+    // The skill's reference (WPC.21, filled by the bridge); where nothing in the bot's situation asks for the skill,
+    // the skill it holds (0 when not held): the next rank fades
+    [[nodiscard]] std::uint32_t ReferenceOf(std::uint16_t skill) const
+    {
+        for (auto const& [id, reference] : _bot.references)
+            if (id == skill && reference)
+                return reference;
+        for (SkillLevel const& level : _skills)
+            if (level.skill == skill)
+                return level.value;
+        return 0;
+    }
+
     [[nodiscard]] Brings BringsOf(std::uint16_t skill, std::uint32_t from, std::uint32_t to) const
     {
         Brings brings;
@@ -752,7 +832,7 @@ public:
         for (auto const* counted : {&kinds, &levels})
             for (auto const& [id, copper] : *counted)
                 brings.access += copper * _rates.factor * ACCESS_GATHERS;
-        double const nearWeight = Nearness(to, _bot.level);
+        double const nearWeight = Nearness(to, ReferenceOf(skill));
         brings.useSoon *= nearWeight;
         brings.recipesHeld *= nearWeight;
         brings.access *= nearWeight;
@@ -782,7 +862,7 @@ public:
                     continue;
                 if (HeldRecipe(recipe))
                     offer(learning.skill, Milestone::HeldRecipe, recipe.spell);
-                else if (_bot.anyStretch || UseWorth(recipe) > 0.0 || IncomeWorth(recipe, learning.skill) > 0.0)
+                else if (Climbs(skill) || UseWorth(recipe) > 0.0 || IncomeWorth(recipe, learning.skill) > 0.0)
                     offer(learning.skill, Milestone::Recipe, recipe.spell);
             }
         if (auto const found = _nodesOf.find(skill); found != _nodesOf.end())
@@ -816,14 +896,14 @@ public:
                 Stretch stretch = Climb(level.skill, level.value, to);
                 stretch.milestone = kind;
                 stretch.milestoneId = id;
-                stretch.nearness = Nearness(to, _bot.level);
+                stretch.nearness = Nearness(to, ReferenceOf(level.skill));
                 stretch.brings = BringsOf(level.skill, level.value, to);
                 // a blocked climb's cost stops where it stops: it has no net worth
                 if (stretch.reason == Reason::Open)
                 {
-                    stretch.netWorth = _bot.anyStretch ? static_cast<double>(stretch.to - stretch.from) *
-                                                             std::max(static_cast<double>(_rates.minuteValue), 1.0)
-                                                       : stretch.brings.Total() - stretch.cost.Total();
+                    stretch.netWorth = Climbs(level.skill) ? static_cast<double>(stretch.to - stretch.from) *
+                                                                 std::max(static_cast<double>(_rates.minuteValue), 1.0)
+                                                           : stretch.brings.Total() - stretch.cost.Total();
                     stretch.perMinute = stretch.netWorth / std::max(stretch.minutes, MIN_MINUTES);
                 }
                 if (stretch.reason == Reason::Open && stretch.copper > static_cast<double>(_bot.money))
@@ -920,29 +1000,7 @@ public:
             std::set<std::uint32_t> learning;
             std::map<std::uint32_t, std::uint64_t> totals;
             std::map<std::uint32_t, std::uint32_t> firstSkill;  // the skill of the first step that uses an item
-            auto const first = [&firstSkill](std::uint32_t item, std::uint32_t skill)
-            {
-                auto const [at, added] = firstSkill.emplace(item, skill);
-                if (!added)
-                    at->second = std::min(at->second, skill);
-            };
-            for (PathStep const& step : taken.steps)
-            {
-                if (step.kind == StepKind::Learn)
-                    learning.insert(step.id);
-                if (step.kind == StepKind::Tool && step.casts > 0.0)
-                {
-                    totals[step.id] += 1;
-                    first(step.id, step.from);
-                }
-                if (Recipes::Recipe const* recipe =
-                        step.kind == StepKind::Craft ? RecipeOf(taken.skill, step.id) : nullptr)
-                    for (Recipes::ItemCount const& reagent : recipe->reagents)
-                    {
-                        totals[reagent.item] += static_cast<std::uint64_t>(std::ceil(step.casts)) * reagent.count;
-                        first(reagent.item, step.from);
-                    }
-            }
+            StretchTotals(taken, learning, totals, firstSkill);
             Materials::Bot const bot = MaterialBot(taken.skill, taken.from);
             Materials::Pricer const pricer(_world.index, bot);
             std::map<std::uint32_t, std::uint32_t> left = claims.afterUses;
@@ -956,6 +1014,9 @@ public:
             for (auto const& [item, count] : wanted)
                 wants.push_back({item, static_cast<std::uint32_t>(std::min<std::uint64_t>(count, UINT32_MAX)),
                                  pricer.UnitCost(item).value});
+            // WPC31: what the other held professions keep, due now (no want: they keep held units only)
+            for (auto const& [item, kept] : claims.keptForOthers)
+                Record(used, item, kept.units, 0, kept.skill, 0);
             // A material the auction sells cheapest is priced again without the auction (WA7b: its buy line's
             // ceiling); without a market none is, and no second pricer is made
             Materials::Bot alone;
@@ -964,6 +1025,8 @@ public:
             {
                 Materials::Cost const unit = pricer.UnitCost(item);
                 material.copperEach = CopperOf(unit.value);
+                material.paidCopperEach = static_cast<std::uint32_t>(
+                    std::min(std::ceil(std::max(unit.copperPaid, 0.0)), static_cast<double>(UINT32_MAX)));
                 material.source = static_cast<std::uint8_t>(unit.kind);
                 material.via = unit.via;
                 if (unit.kind != Materials::Kind::Auction)
@@ -982,6 +1045,62 @@ public:
             for (auto const& [item, material] : used)
                 materials->push_back(material);
         return wants;
+    }
+
+    // A stretch's reagent units over its steps (a made tool counts one), the recipes it learns and the skill of the
+    // first step that uses each item
+    void StretchTotals(Stretch const& taken, std::set<std::uint32_t>& learning,
+                       std::map<std::uint32_t, std::uint64_t>& totals,
+                       std::map<std::uint32_t, std::uint32_t>& firstSkill) const
+    {
+        auto const first = [&firstSkill](std::uint32_t item, std::uint32_t skill)
+        {
+            auto const [at, added] = firstSkill.emplace(item, skill);
+            if (!added)
+                at->second = std::min(at->second, skill);
+        };
+        for (PathStep const& step : taken.steps)
+        {
+            if (step.kind == StepKind::Learn)
+                learning.insert(step.id);
+            if (step.kind == StepKind::Tool && step.casts > 0.0)
+            {
+                totals[step.id] += 1;
+                first(step.id, step.from);
+            }
+            if (Recipes::Recipe const* recipe = step.kind == StepKind::Craft ? RecipeOf(taken.skill, step.id) : nullptr)
+                for (Recipes::ItemCount const& reagent : recipe->reagents)
+                {
+                    totals[reagent.item] += static_cast<std::uint64_t>(std::ceil(step.casts)) * reagent.count;
+                    first(reagent.item, step.from);
+                }
+        }
+    }
+
+    // The held units left once the chosen stretch has netted its whole stretch from them, as Wants nets (WPC31: a
+    // shared material goes to the chosen stretch first, beyond the casts the bags allow now)
+    [[nodiscard]] std::map<std::uint32_t, std::uint32_t> AfterChosen(Path const& path,
+                                                                     std::map<std::uint32_t, std::uint32_t> left) const
+    {
+        Stretch const& taken = path.weighed[path.chosen];
+        std::set<std::uint32_t> learning;
+        std::map<std::uint32_t, std::uint64_t> totals;
+        std::map<std::uint32_t, std::uint32_t> firstSkill;
+        StretchTotals(taken, learning, totals, firstSkill);
+        Materials::Bot const bot = MaterialBot(taken.skill, taken.from);
+        Materials::Pricer const pricer(_world.index, bot);
+        std::map<std::uint32_t, std::uint64_t> wanted;
+        for (auto const& [item, total] : totals)
+            Net(pricer, item, total, Materials::MAX_DEPTH, learning, left, wanted);
+        return left;
+    }
+
+    // The units of an item the other professions keep at most (WPC31): OTHER_KEPT_STACKS stacks, an unknown stack
+    // taken as one unit
+    [[nodiscard]] std::uint32_t OthersBound(std::uint32_t item) const
+    {
+        Recipes::ItemFact const* fact = _world.index.Item(item);
+        return OTHER_KEPT_STACKS * std::max<std::uint32_t>(fact ? fact->stack : 0, 1);
     }
 
     static std::uint16_t ClampSkill(std::uint32_t skill)
@@ -1032,7 +1151,7 @@ public:
         {
             Materials::Cost const unit = pricer.UnitCost(item);
             if (Recipes::Recipe const* recipe = unit.kind == Materials::Kind::Made ? MakerOf(item, unit.via) : nullptr;
-                recipe && (_known.count(recipe->spell) || learning.count(recipe->spell)))
+                recipe && (_known.count(recipe->spell) || learning.count(Recipes::CastSpell(recipe->spell))))
             {
                 std::uint64_t const each = std::max<std::uint32_t>(recipe->productCount, 1);
                 std::uint64_t const casts = (quantity + each - 1) / each;
@@ -1073,8 +1192,9 @@ public:
     }
 
     // The claims of the next stop on the bags: what the bot uses (consumables to their wanted stock, then upgrades),
-    // the intermediates for those, then the chosen stretch's skill crafts from what is left
-    [[nodiscard]] Claims Claim(Path const& path) const
+    // the intermediates for those, then the chosen stretch's skill crafts from what is left, then (WPC31, others) what
+    // each other held profession's next stretch keeps of what is left and the casts its known recipes make of it
+    [[nodiscard]] Claims Claim(Path const& path, bool others = true) const
     {
         Claims claims;
         std::map<std::uint32_t, std::uint32_t> left = _held;
@@ -1243,6 +1363,98 @@ public:
                     cast(*recipe, static_cast<std::uint32_t>(std::ceil(step.casts)), true);
             }
         };
+        // WPC31: each other held profession's best open stretch (the most per minute) keeps, from the units the uses,
+        // the queue's crafts and the chosen stretch's whole netting leave, what its known recipes use over it, at
+        // most OTHER_KEPT_STACKS stacks of an item over all of them; the most per minute first, then by skill. Its
+        // casts of those units queue after the skill crafts: they ride on a stop made for the others (QueueWorth)
+        auto const keepForOthers = [&]()
+        {
+            std::uint16_t const chosenSkill =
+                path.chosen == NONE || path.chosen >= static_cast<int>(path.weighed.size())
+                    ? 0
+                    : path.weighed[path.chosen].skill;
+            std::map<std::uint16_t, Stretch const*> best;
+            for (Stretch const& stretch : path.weighed)
+                if (stretch.reason == Reason::Open && stretch.skill != chosenSkill)
+                {
+                    Stretch const*& at = best[stretch.skill];
+                    if (!at || stretch.perMinute > at->perMinute)
+                        at = &stretch;
+                }
+            std::vector<Stretch const*> order;
+            for (auto const& [line, stretch] : best)
+                order.push_back(stretch);
+            std::stable_sort(order.begin(), order.end(),
+                             [](Stretch const* a, Stretch const* b) { return a->perMinute > b->perMinute; });
+            std::map<std::uint32_t, std::uint32_t> free = _world.fault == Fault::ClaimTwice ? _held : left;
+            bool netted = false;
+            for (Stretch const* stretch : order)
+            {
+                std::map<std::uint32_t, std::uint64_t> need;  // direct reagents of the known recipes' casts
+                for (PathStep const& step : stretch->steps)
+                    if (Recipes::Recipe const* recipe = step.kind == StepKind::Craft && _known.count(step.id)
+                                                            ? RecipeOf(stretch->skill, step.id)
+                                                            : nullptr)
+                        for (Recipes::ItemCount const& reagent : recipe->reagents)
+                            need[reagent.item] += static_cast<std::uint64_t>(std::ceil(step.casts)) * reagent.count;
+                // the chosen stretch's netting only once some other stretch needs a held unit
+                if (!netted && chosenSkill && _world.fault != Fault::OtherFirst && _world.fault != Fault::ClaimTwice &&
+                    std::any_of(need.begin(), need.end(),
+                                [&free](auto const& entry) { return free.count(entry.first) && free.at(entry.first); }))
+                {
+                    netted = true;
+                    std::map<std::uint32_t, std::uint32_t> const after = AfterChosen(path, claims.afterUses);
+                    for (auto& [item, units] : free)
+                        if (auto const found = after.find(item); found != after.end())
+                            units = std::min(units, found->second);
+                }
+                std::map<std::uint32_t, std::uint32_t> kept;
+                for (auto const& [item, units] : need)
+                {
+                    auto const found = free.find(item);
+                    if (found == free.end() || !found->second)
+                        continue;
+                    Claims::Kept& other = claims.keptForOthers[item];
+                    std::uint32_t const bound = OthersBound(item);
+                    std::uint32_t const room = _world.fault == Fault::BoundOff ? UINT32_MAX
+                                               : other.units < bound           ? bound - other.units
+                                                                               : 0;
+                    std::uint32_t const take =
+                        static_cast<std::uint32_t>(std::min<std::uint64_t>({found->second, units, room}));
+                    if (!take)
+                    {
+                        if (!other.units)
+                            claims.keptForOthers.erase(item);
+                        continue;
+                    }
+                    if (_world.fault != Fault::ClaimTwice)
+                        found->second -= take;
+                    if (!other.units)
+                        other.skill = stretch->skill;
+                    other.units += take;
+                    kept[item] = take;
+                }
+                for (PathStep const& step : stretch->steps)
+                {
+                    Recipes::Recipe const* recipe = step.kind == StepKind::Craft && _known.count(step.id)
+                                                        ? RecipeOf(stretch->skill, step.id)
+                                                        : nullptr;
+                    if (!recipe)
+                        continue;
+                    std::uint32_t casts = static_cast<std::uint32_t>(std::ceil(step.casts));
+                    for (Recipes::ItemCount const& reagent : recipe->reagents)
+                        if (reagent.count)
+                            casts = std::min(casts, kept[reagent.item] / reagent.count);
+                    if (!casts)
+                        continue;
+                    for (Recipes::ItemCount const& reagent : recipe->reagents)
+                        kept[reagent.item] -= reagent.count * casts;
+                    Craft craft{recipe->spell, casts, true};
+                    craft.other = true;
+                    claims.queue.push_back(craft);
+                }
+            }
+        };
         if (_world.fault == Fault::SaleFirst)
             for (Craft const& craft : SaleCrafts(path, left))
                 claims.queue.push_back(craft);
@@ -1256,8 +1468,12 @@ public:
         {
             uses();
             claims.afterUses = left;
+            if (others && _world.fault == Fault::OtherFirst)
+                keepForOthers();
             skill();
         }
+        if (others && _world.fault != Fault::OtherFirst)
+            keepForOthers();
         return claims;
     }
 
@@ -1429,7 +1645,11 @@ private:
     // what it fetches itself when more (WA7b)
     [[nodiscard]] double InputCopper(Materials::Pricer const& pricer, std::uint32_t item) const
     {
-        Materials::Cost const unit = pricer.UnitCost(item);
+        return InputCopper(pricer.UnitCost(item), item);
+    }
+
+    [[nodiscard]] double InputCopper(Materials::Cost const& unit, std::uint32_t item) const
+    {
         double const cost =
             unit.Blocked() || !(_rates.exchange > 0.0f) ? 0.0 : unit.value / static_cast<double>(_rates.exchange);
         return std::max(cost, Sell(item));
@@ -1529,22 +1749,32 @@ private:
         return worth;
     }
 
-    // What selling a few casts of a product would bring over its materials and casts, at the bot's copper weight
+    // What selling a few casts of a product would bring over its materials and casts, at the bot's copper weight. A
+    // product the market holds no typical price for fetches what the crafts for sale expect of it, its first lot
+    // (SaleProceeds, AH11g), where that beats the vendor (WPC32-3: a young market priced the herbs and no potion, and
+    // alchemy's products fetched the vendor's price alone, so no herbalist learned it and no potion was ever listed)
     [[nodiscard]] double IncomeWorth(Recipes::Recipe const& recipe, std::uint32_t at) const
     {
-        double const sold = recipe.product ? Sell(recipe.product) * std::max<std::uint32_t>(recipe.productCount, 1) : 0;
-        if (!(sold > 0.0))
+        if (!recipe.product)
+            return 0.0;
+        double sold = Sell(recipe.product) * std::max<std::uint32_t>(recipe.productCount, 1);
+        bool const firstLot = !_world.market.Empty() && !_world.market.Typical(recipe.product).unitPrice;
+        if (!(sold > 0.0) && !firstLot)
             return 0.0;
         Materials::Bot const materials = MaterialBot(recipe.skill, at);
         Materials::Pricer const pricer(_world.index, materials);
         double cost = Materials::CastMinutes(static_cast<float>(recipe.castMs)) * _rates.minuteValue;
+        double inputs = 0.0;
         for (Recipes::ItemCount const& reagent : recipe.reagents)
         {
             Materials::Cost const unit = pricer.UnitCost(reagent.item);
             if (unit.Blocked())
                 return 0.0;
             cost += unit.value * reagent.count;
+            inputs += InputCopper(pricer, reagent.item) * reagent.count;
         }
+        if (firstLot)
+            sold = std::max(sold, SaleProceeds(recipe, inputs));
         return std::max(0.0, sold * _rates.factor - cost) * INCOME_CASTS;
     }
 
@@ -1665,9 +1895,17 @@ private:
                 if (!GetTool(0, category, recipe.skill, at, acquired, cost, TOOL_DEPTH, option.tools))
                     return false;
         }
+        double sold = recipe.product ? Sell(recipe.product) * std::max<std::uint32_t>(recipe.productCount, 1) : 0;
+        // A product no vendor pays for and nobody lists (a vellum, an enchant's scroll) sells as its crafter's first
+        // lot (SaleProceeds, AH11g), as IncomeWorth counts it: at nothing, a cold market's scroll is dearer than the
+        // gear enchant by its vellum, no enchanter climbs by it, and no scroll is ever listed (WPC35b)
+        bool const firstLot = recipe.product && !(sold > 0.0) && !_world.market.Empty() &&
+                              !_world.market.Typical(recipe.product).unitPrice &&
+                              _world.fault != Fault::UnpricedFirstLot;
         double materials = 0.0;
         double minutes = 0.0;
         double copper = 0.0;
+        double inputs = 0.0;  // the first lot's materials, copper at the neutral exchange (InputCopper)
         for (Recipes::ItemCount const& reagent : recipe.reagents)
         {
             Materials::Cost const& unit = cost(reagent.item);
@@ -1680,11 +1918,14 @@ private:
             materials += unit.value * reagent.count;
             minutes += unit.minutes * reagent.count;
             copper += unit.copperPaid * reagent.count;
+            if (firstLot)
+                inputs += InputCopper(unit, reagent.item) * reagent.count;
         }
         if (_world.fault == Fault::DearerCheaper)
             materials = -materials;
+        if (firstLot)
+            sold = SaleProceeds(recipe, inputs);
         double const cast = Materials::CastMinutes(static_cast<float>(recipe.castMs));
-        double const sold = recipe.product ? Sell(recipe.product) * std::max<std::uint32_t>(recipe.productCount, 1) : 0;
         double const perSkillUp = static_cast<double>(PER_MILLE) / chance;
         option.kind = StepKind::Craft;
         option.id = recipe.spell;
@@ -1696,7 +1937,7 @@ private:
         option.minutes = (minutes + cast) * perSkillUp;
         if (learning.step)
         {
-            option.learn = recipe.spell;
+            option.learn = Recipes::CastSpell(recipe.spell);  // a scroll's recipe is learned as its spell (WPC35)
             option.fee = learning.fee;
             // the price spread over the points the recipe serves, from where it is learned to grey: a skill-up's
             // points carry their shares

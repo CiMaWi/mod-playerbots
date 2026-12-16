@@ -13,6 +13,9 @@
 
 #include "AiFactory.h"
 #include "AuctionPricing.h"
+#include "AuctionReference.h"
+#include "AuctionRules.h"
+#include "BankMailState.h"
 #include "BankRulesInput.h"
 #include "ChatHelper.h"
 #include "GuildTaskMgr.h"
@@ -161,6 +164,12 @@ ItemUsage ItemUsageValue::Calculate()
     if (IsStartQuestItemUsefulFor(bot, proto))
         return ITEM_USAGE_QUEST;
 
+    // Profession coverage WPC18: a green bought at auction to disenchant for the skill path goes to the outlet whatever
+    // a vendor pays for it and whether it would fit a slot: it was bought for its materials
+    if (botAI->KeepsPossessions() && BankMail::BoughtToDisenchant(botAI->bankMail, itemId) &&
+        bot->GetSkillValue(SKILL_ENCHANTING) >= proto->RequiredDisenchantSkill)
+        return ITEM_USAGE_DISENCHANT;
+
     ItemUsage equip = QueryItemUsageForEquip(proto, randomPropertyId);
     if (equip != ITEM_USAGE_NONE)
         return equip;
@@ -259,15 +268,20 @@ ItemUsage ItemUsageValue::Calculate()
         }
     }
 
-    // Need to add something like free bagspace or item value.
-    if (proto->SellPrice > 0)
+    // What is left is sold: at the auction house when it may be stock, else to a vendor that pays for it. An item no
+    // vendor pays for may still be stock when the reference table values it (a made good such as a vellum, profession
+    // coverage WPC32); the table is read only for those
+    bool valued = false;
+    if (!proto->SellPrice && !isSoulbound)
     {
-        if (!isSoulbound && AuctionRules::MayBeStock(proto->Class, proto->Quality, proto->InventoryType,
-                                                     proto->SellPrice, proto->Bonding))
-            return ITEM_USAGE_AH;
-        else
-            return ITEM_USAGE_VENDOR;
+        std::shared_ptr<AuctionRules::Table const> const reference = AuctionReference::Current();
+        valued = reference && reference->Values(proto->ItemId);
     }
+    if (!isSoulbound && AuctionRules::MayBeStock(proto->Class, proto->Quality, proto->InventoryType, proto->SellPrice,
+                                                 proto->Bonding, valued))
+        return ITEM_USAGE_AH;
+    if (proto->SellPrice > 0)
+        return ITEM_USAGE_VENDOR;
 
     return ITEM_USAGE_NONE;
 }
