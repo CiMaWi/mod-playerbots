@@ -708,6 +708,10 @@ struct Situation
     // stops and AddErrand takes at hand (NQ32): the map thread's (Planner FillErrandSeen, FillOwnStopsSeen) from the
     // live bags and repair and the last plan's stock and training (GoalPlan::stockWanted, trainingWanted)
     std::vector<WorldTravel::WantedService> wantedServices;
+    // Groups-guilds WS18f (WS.65): a questing group's member's places that serve it, one entry per service and place (a
+    // vendor's sale, a repairer, a vendor of its stock, its class or riding trainer), which the group's plan picks its
+    // service stop from (GroupRoute::ServiceStopOf); the map thread's (WS18g). Empty: no service stop for it
+    std::vector<WorldTravel::WantedService> servicePlaces;
     // NQ32: the needs list's wanted stock kinds the gold pays (UpkeepNeeds::PayableKinds) and wanted training
     // (TrainingLevel wanted), NeedBridge's; the vendors and trainers at hand serve them
     StockMask stockWanted{0};
@@ -1305,6 +1309,58 @@ inline NeedLevel BagsLevelOf(Snapshot const& bot, Weights const& weights)
 {
     return bot.bagSlots ? WorldTravel::BagsLevel(BagsUsedPercent(bot), ErrandPressurePercent(weights))
                         : NeedLevel::None;
+}
+
+// The bags' level an errand answers (AddErrand): strength SG8, a running earning waits at full bags
+// (Bags::earningHeld), so they press there whatever the bot's orderliness
+inline NeedLevel ErrandBagsLevel(Snapshot const& bot, Bags const& bags, Weights const& weights)
+{
+    return std::max(BagsLevelOf(bot, weights),
+                    bags.earningHeld && bot.bagSlots ? NeedLevel::Pressing : NeedLevel::None);
+}
+
+// Groups-guilds WS18f (WS.65): a questing group's member's errands, one bit per WorldTravel::ErrandKind (ErrandBit).
+// `due`: what makes a trip of its own by the levels AddErrand reads: bags pressing with something to sell, a repair
+// pressing, a due class or riding trainer (OwnStop::due); the pet fights and the craft station is no vendor's, neither
+// is a group's service. `wanted`: what rides on a stop made anyway (NQ32): bags or a repair at wanted, the stock,
+// wanted training
+struct GroupErrands
+{
+    std::uint16_t due{0};
+    std::uint16_t wanted{0};
+};
+
+constexpr std::uint16_t ErrandBit(WorldTravel::ErrandKind kind)
+{
+    return static_cast<std::uint16_t>(1u << static_cast<unsigned>(kind));
+}
+
+inline GroupErrands GroupErrandsOf(Snapshot const& bot, Situation const& situation)
+{
+    using WorldTravel::ErrandKind;
+    GroupErrands errands;
+    NeedLevel const bags = ErrandBagsLevel(bot, situation.bags, FromTraits(bot));
+    NeedLevel const repair =
+        UpkeepNeeds::RepairLevel(bot.brokenItems, bot.lowestDurabilityPercent, bot.repairCheapest, bot.money);
+    bool const sellable = situation.bags.sellableSlots != 0;
+    if (sellable && bags >= NeedLevel::Pressing)
+        errands.due |= ErrandBit(ErrandKind::Sell);
+    if (repair >= NeedLevel::Pressing)
+        errands.due |= ErrandBit(ErrandKind::Repair);
+    if (situation.training.due)
+        errands.due |= ErrandBit(ErrandKind::Train);
+    if (situation.riding.due)
+        errands.due |= ErrandBit(ErrandKind::Ride);
+    if (sellable && bags >= NeedLevel::Wanted)
+        errands.wanted |= ErrandBit(ErrandKind::Sell);
+    if (repair >= NeedLevel::Wanted)
+        errands.wanted |= ErrandBit(ErrandKind::Repair);
+    if (situation.stockWanted)
+        errands.wanted |= ErrandBit(ErrandKind::Shop);
+    if (situation.trainingWanted)
+        errands.wanted |= ErrandBit(ErrandKind::Train);
+    errands.wanted &= static_cast<std::uint16_t>(~errands.due);
+    return errands;
 }
 
 // NR3 (NR.4, NQ.6): what the hearthstone gives a sick bot with no errand in reach, and the word of the row sick_area:
@@ -2019,10 +2075,7 @@ private:
                            queue.walkMinutes <= WorldTravel::ERRAND_MAX_WALK_MINUTES && _model.need.exchange > 0.0f &&
                            queue.worth / _model.need.exchange > WorldTravel::RoundTripCost(rates, queue.walkMinutes) &&
                            (!sick || queue.safe);
-        // Strength SG8: a running earning waits at full bags (Bags::earningHeld), so they press there whatever
-        // the bot's orderliness
-        NeedLevel const bagsLevel =
-            std::max(BagsLevelOf(_bot, W()), bags.earningHeld && _bot.bagSlots ? NeedLevel::Pressing : NeedLevel::None);
+        NeedLevel const bagsLevel = ErrandBagsLevel(_bot, bags, W());
         // The level a sick bot's stone errand answers (AddSickHearthErrand): bags with nothing to sell ask no trip
         NeedLevel const sickLevel = std::max(repairLevel, bags.sellableSlots ? bagsLevel : NeedLevel::None);
         // NR14 (NR.14): the stops of their own upkeep makes due, in the needs' fixed order (training, riding, the pet);

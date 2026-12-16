@@ -676,6 +676,206 @@ void HeldStops()
           "held stop: a group of one never reads it: " + OrdersText(oneHeld.route));
 }
 
+// --- Groups-guilds WS18f (WS.55, WS.65, WS.66): the service stop and the far stop of the group's one plan
+
+constexpr std::uint32_t VENDOR = 3001;
+constexpr std::uint16_t SELL = Goals::ErrandBit(WorldTravel::ErrandKind::Sell);
+constexpr std::uint16_t REPAIR = Goals::ErrandBit(WorldTravel::ErrandKind::Repair);
+constexpr std::uint16_t SHOP = Goals::ErrandBit(WorldTravel::ErrandKind::Shop);
+
+WorldTravel::WantedService ServiceAt(WorldTravel::ErrandKind kind, std::uint32_t entry, Place const& at)
+{
+    WorldTravel::WantedService service;
+    service.Kind = kind;
+    service.Entry = entry;
+    service.Place = {at.map, at.x, at.y, at.z};
+    return service;
+}
+
+void FullBags(Bot& bot)
+{
+    bot.snapshot.bagSlots = 16;
+    bot.snapshot.bagFree = 0;
+    bot.situation.bags.sellableSlots = 6;
+}
+
+void Broken(Bot& bot)
+{
+    bot.snapshot.brokenItems = 3;
+    bot.snapshot.lowestDurabilityPercent = 0;
+    bot.snapshot.repairCheapest = 500;
+    bot.snapshot.money = 1000000;
+}
+
+// Every member's figure (QuestGroupRules reads worth, minutes, idle) is the other plan's
+bool SameFigures(GroupRoute::Plan const& a, GroupRoute::Plan const& b)
+{
+    if (a.members.size() != b.members.size())
+        return false;
+    for (std::size_t m = 0; m < a.members.size(); ++m)
+    {
+        GroupRoute::MemberRoute const& x = a.members[m].route;
+        GroupRoute::MemberRoute const& y = b.members[m].route;
+        if (x.worth != y.worth || x.minutes != y.minutes || x.idle != y.idle)
+            return false;
+    }
+    return true;
+}
+
+// The plan's orders after its service stop are the plan's without one
+bool ServiceFirst(GroupRoute::Plan const& plan, GroupRoute::Plan const& bare)
+{
+    std::vector<QuestOrder> const& orders = plan.route.orders;
+    if (orders.empty() || orders.front().stop != QuestStopKind::Service || orders.front().node ||
+        orders.front().word != QuestOrderWord::Way ||
+        std::any_of(orders.begin() + 1, orders.end(),
+                    [](QuestOrder const& order) { return order.stop == QuestStopKind::Service; }))
+        return false;
+    return SameOrders(std::vector<QuestOrder>(orders.begin() + 1, orders.end()), bare.route.orders);
+}
+
+// Three members with wolves to kill at node 2: member 0's bags press, member 1's repair presses, member 2 has nothing
+// due. Vendor 3001 at node 3 sells and repairs, vendor 3002 beside the start only sells. The stop is the one place that
+// serves both due errands, first, a way with no node; each member's errands there are its own, the third waits; every
+// member's figure is the plan's without it. A wanted need rides on it and lists none; a group of one never has one
+void ServiceStops()
+{
+    World world;
+    world.Node(1, 0.0f);
+    world.Node(2, 300.0f);
+    world.Node(3, 600.0f);
+    world.Link(1, 2);
+    world.Link(2, 3);
+    world.Spawn(2, FIRST_CREATURE, 8);
+    world.Npc(3, FIRST_NPC);
+    world.Quest(FIRST_QUEST, 2, {{FIRST_CREATURE, 6}}, FIRST_NPC, FIRST_NPC);
+    Check(world.Plant(), "service stop: the graph plants");
+    using WorldTravel::ErrandKind;
+    Place const town = world.PlaceOf(3);
+    Place const stall{MAP, 20.0f, 0.0f, 0.0f};
+    std::vector<WorldTravel::WantedService> const both = {
+        ServiceAt(ErrandKind::Sell, VENDOR, town), ServiceAt(ErrandKind::Repair, VENDOR, town),
+        ServiceAt(ErrandKind::Shop, VENDOR, town), ServiceAt(ErrandKind::Sell, VENDOR + 1, stall)};
+    std::vector<Bot> calm;
+    for (std::uint64_t guid = 11; guid <= 13; ++guid)
+        calm.push_back(MakeBot(world, guid, 10, 1, {Slot(FIRST_QUEST)}));
+    std::vector<Bot> bots = calm;
+    FullBags(bots[0]);
+    Broken(bots[1]);
+    std::vector<Bot> placed = bots;
+    for (Bot& bot : placed)
+        bot.situation.servicePlaces = both;
+    Check(Goals::GroupErrandsOf(placed[0].snapshot, placed[0].situation).due == SELL &&
+              Goals::GroupErrandsOf(placed[1].snapshot, placed[1].situation).due == REPAIR &&
+              Goals::GroupErrandsOf(placed[2].snapshot, placed[2].situation).due == 0,
+          "service stop: the fixture's bags press for member 0, the repair for member 1, nothing for member 2");
+    auto const build = [&world](std::vector<Bot> const& group)
+    { return GroupRoute::Build(world.graph, *world.targets, MembersOf(world, group)); };
+    GroupRoute::Plan const bare = build(bots);
+    GroupRoute::Plan const plan = build(placed);
+    std::string why;
+    bool const listed = ServiceFirst(plan, bare);
+    QuestOrder const* const stop = listed ? &plan.route.orders.front() : nullptr;
+    Check(listed && stop->x == town.x && stop->services == (SELL | REPAIR) &&
+              Near(plan.route.minutes, bare.route.minutes + stop->walkMinutes + Goals::VISIT_MINUTES) &&
+              Covers(plan, why),
+          "service stop: the place serving both due errands is the first stop, a way before the plan's of before "
+          "(mutant: the stall nearer the start): " +
+              OrdersText(plan.route) + " " + why);
+    Check(listed && plan.members[0].route.orders.front().services == SELL &&
+              plan.members[1].route.orders.front().services == REPAIR &&
+              plan.members[2].route.orders.front().services == 0 && !plan.members[0].route.help.front() &&
+              !plan.members[1].route.help.front() && plan.members[2].route.help.front(),
+          "service stop: each member's errands are its own there, the member with none waits");
+    Check(SameFigures(plan, bare), "service stop: no member's figure moves (WS.57: help is no lost time)");
+    // Member 0 knows only the stall: it serves member 0's sale; the repair waits for a later plan
+    std::vector<Bot> stallOnly = bots;
+    stallOnly[0].situation.servicePlaces = {both.back()};
+    GroupRoute::Plan const atStall = build(stallOnly);
+    Check(ServiceFirst(atStall, bare) && atStall.route.orders.front().x == stall.x &&
+              atStall.members[0].route.orders.front().services == SELL &&
+              atStall.members[1].route.orders.front().services == 0 && SameFigures(atStall, bare),
+          "service stop: a place serves only the members whose own places hold it: " + OrdersText(atStall.route));
+    // A wanted stock rides on the stop made anyway, and alone lists none
+    std::vector<Bot> riding = placed;
+    riding[2].situation.stockWanted = 1;
+    GroupRoute::Plan const ride = build(riding);
+    std::vector<Bot> wantedOnly = calm;
+    for (Bot& bot : wantedOnly)
+        bot.situation.servicePlaces = both;
+    wantedOnly[2].situation.stockWanted = 1;
+    GroupRoute::Plan const calmPlan = build(calm);
+    Check(ServiceFirst(ride, bare) && ride.members[2].route.orders.front().services == SHOP &&
+              SameRoute(build(wantedOnly).route, calmPlan.route),
+          "service stop: a wanted need rides on a stop, never lists one");
+    std::vector<Bot> const one = {placed[0]};
+    std::vector<Bot> const oneBare = {bots[0]};
+    Check(SameRoute(build(one).route, build(oneBare).route),
+          "service stop: a group of one is the bot's own route, its errands its own planner's");
+}
+
+// The far stop: the members at node 1 hold a quest whose wolves are far east (node 2, beyond each step's bound), its
+// giver there; nothing near. With the far lane the area is spent and the best move is the plan's route, its first
+// order the far stop at the slow member's walk from the start (as its own far lane prices it); no far route stays
+// beside it. A quest worked near (node 3) keeps the group there; a group of one keeps its own far routes
+void FarStop()
+{
+    World world;
+    world.Node(1, 0.0f);
+    world.Node(3, 150.0f);
+    world.Node(2, 12000.0f);
+    world.Link(1, 3);
+    world.Link(3, 2);
+    world.Spawn(2, FIRST_CREATURE, 8);
+    world.Spawn(3, FIRST_CREATURE + 1, 8);
+    world.Npc(2, FIRST_NPC);
+    world.Quest(FIRST_QUEST, 2, {{FIRST_CREATURE, 4}}, FIRST_NPC, FIRST_NPC);
+    world.Quest(FIRST_QUEST + 1, 2, {{FIRST_CREATURE + 1, 4}}, FIRST_NPC, FIRST_NPC);
+    Check(world.Plant(), "far stop: the graph plants");
+    GoalRoute::Depth depth;
+    depth.farPlaces = 2;
+    depth.zones = &*world.zones;
+    depth.taste = &FarTaste::FIRST_NUMBERS;
+    auto const pair = [&world](std::vector<QuestSlot> const& log)
+    {
+        std::vector<Bot> bots = {MakeBot(world, 11, 10, 1, log), MakeBot(world, 12, 10, 1, log, RUN_SPEED / 2.0f)};
+        for (Bot& bot : bots)
+            bot.snapshot.zone = ZONE_WEST;
+        return bots;
+    };
+    std::vector<Bot> const spent = pair({Slot(FIRST_QUEST)});
+    std::vector<GroupRoute::Member> const members = MembersOf(world, spent);
+    GroupRoute::Plan const plan = GroupRoute::Build(world.graph, *world.targets, members, depth);
+    GroupRoute::Plan const today = GroupRoute::Build(world.graph, *world.targets, members);
+    Goals::RoutePlan const slow = GoalRoute::Build(world.graph, *world.targets, members[1].search, spent[1].snapshot,
+                                                   spent[1].context, spent[1].situation, {}, nullptr, depth);
+    auto const slowFar = std::find_if(slow.farRoutes.begin(), slow.farRoutes.end(), [](Goals::RoutePlan const& route)
+                                      { return !route.orders.empty() && route.orders.front().node == 2; });
+    std::string why;
+    bool const far = !plan.route.orders.empty() && plan.route.orders.front().stop == QuestStopKind::Far &&
+                     plan.route.orders.front().node == 2;
+    Check(far && plan.route.farRoutes.empty() && plan.route.move.perMinute > 0.0f && Covers(plan, why) &&
+              std::all_of(plan.members.begin(), plan.members.end(),
+                          [](GroupRoute::MemberShare const& share) { return share.farShares.empty(); }),
+          "far stop: the spent area's plan is the best move, its first order the far stop, no far route beside it: " +
+              OrdersText(plan.route) + " " + why);
+    Check(far && slowFar != slow.farRoutes.end() &&
+              Near(plan.route.orders.front().walkMinutes, slowFar->orders.front().walkMinutes),
+          "far stop: its walk is the slow member's from the group's start, as its own far lane prices it");
+    Check(today.route.orders.empty() && today.route.farRoutes.empty(),
+          "far stop: without the far lane (the board's depth today) the spent group has no route");
+    std::vector<Bot> const working = pair({Slot(FIRST_QUEST), Slot(FIRST_QUEST + 1)});
+    GroupRoute::Plan const near = GroupRoute::Build(world.graph, *world.targets, MembersOf(world, working), depth);
+    Check(!near.route.orders.empty() && near.route.orders.front().node == 3 && near.route.farRoutes.empty() &&
+              std::none_of(near.route.orders.begin(), near.route.orders.end(),
+                           [](QuestOrder const& order) { return order.stop != QuestStopKind::Quest; }),
+          "far stop: work near keeps the group in its area: " + OrdersText(near.route));
+    std::vector<Bot> const single = {spent[1]};
+    GroupRoute::Plan const one = GroupRoute::Build(world.graph, *world.targets, MembersOf(world, single), depth);
+    Check(SameRoute(one.route, slow) && !one.route.farRoutes.empty(),
+          "far stop: a group of one keeps its own far routes, its own planner's choice");
+}
+
 // Groups-guilds WS16b (WS.40, WS.42): the danger memory. A node's fight needs are listed only when the side holds
 // against its entry (EliteQuest::HoldsStrength): the bot alone, a party of one, or the group's party; the group joins
 // its members' entries, the strongest per node; a member's stop is marked party where it alone would not hold. An entry
@@ -1331,6 +1531,11 @@ void HelpFree(GroupRoute::Plan const& plan, HelpCounts& counts)
         for (std::size_t s = 0; s < plan.members[m].route.help.size() && s < workers.size(); ++s)
             if (!plan.members[m].route.help[s])
                 workers[s] |= static_cast<std::uint8_t>(1u << m);
+    // WS18f: a service stop counts in no figure
+    float service = 0.0f;
+    for (QuestOrder const& order : plan.route.orders)
+        if (order.stop == QuestStopKind::Service)
+            service += order.walkMinutes + order.minutes;
     for (std::size_t m = 0; m < plan.members.size(); ++m)
     {
         GroupRoute::MemberRoute const& route = plan.members[m].route;
@@ -1340,6 +1545,8 @@ void HelpFree(GroupRoute::Plan const& plan, HelpCounts& counts)
         for (std::size_t s = 0; s < workers.size(); ++s)
         {
             QuestOrder const& order = plan.route.orders[s];
+            if (order.stop == QuestStopKind::Service)
+                continue;
             bool const helps = workers[s] && !(workers[s] & (1u << m));
             (helps ? helped : own) += order.walkMinutes + order.pricedMinutes;
             mine = mine || (workers[s] & (1u << m));
@@ -1347,7 +1554,7 @@ void HelpFree(GroupRoute::Plan const& plan, HelpCounts& counts)
         ++counts.members;
         counts.helped += helped > 0.0f ? 1 : 0;
         counts.idle += route.idle ? 1 : 0;
-        float const whole = plan.route.minutes;
+        float const whole = plan.route.minutes - service;
         bool const ok =
             route.idle == !mine && route.minutes <= whole + 1e-3f &&
             std::fabs(route.minutes - (helped > 0.0f ? std::max(whole - helped, 0.0f) : whole)) <= 1e-3f &&
@@ -1363,8 +1570,122 @@ void HelpFree(GroupRoute::Plan const& plan, HelpCounts& counts)
     }
 }
 
+// Groups-guilds WS18f invariant: the service stop of generated groups. Each member's bags or repair may press, its
+// trainer be due, its stock be wanted, and it knows up to three of four vendors' services at random nodes. Against a
+// count made here from the inputs alone: a stop is listed iff a known place serves a member's due errand; it is the
+// first and only one and serves as many due errands as the best place does; a member's errands there are its due and
+// wanted ones the place serves it, every due one among them; the plan without the places is the rest of the route and
+// every member's figure is that plan's. Its own generator, so the worlds and the checks after it are the seed's of
+// before
+struct ServiceCounts
+{
+    std::size_t groups{0};
+    std::size_t due{0};     // groups with a member's errand due
+    std::size_t listed{0};  // groups with a service stop
+    std::size_t off{0};
+    std::string first;
+};
+
+void ServiceAcross(World const& world, std::vector<Bot> bots, Gen& gen, std::size_t w, ServiceCounts& counts)
+{
+    using WorldTravel::ErrandKind;
+    constexpr std::array<ErrandKind, 5> KINDS = {ErrandKind::Sell, ErrandKind::Repair, ErrandKind::Shop,
+                                                 ErrandKind::Train, ErrandKind::Ride};
+    std::uint32_t const nodes = static_cast<std::uint32_t>(world.nodes.size());
+    std::array<Place, 4> vendors;
+    for (Place& place : vendors)
+        place = world.PlaceOf(static_cast<std::uint32_t>(gen.Int(1, static_cast<int>(nodes))));
+    std::vector<Bot> bare = bots;
+    for (std::size_t m = 0; m < bots.size(); ++m)
+    {
+        Bot& bot = bots[m];
+        if (gen.Chance(0.3f))
+            FullBags(bot);
+        if (gen.Chance(0.3f))
+            Broken(bot);
+        bot.situation.training.due = gen.Chance(0.15f);
+        bot.situation.stockWanted = gen.Chance(0.2f) ? 1 : 0;
+        for (int k = gen.Int(0, 3); k > 0; --k)
+        {
+            std::size_t const v = static_cast<std::size_t>(gen.Int(0, static_cast<int>(vendors.size()) - 1));
+            bot.situation.servicePlaces.push_back(
+                ServiceAt(KINDS[static_cast<std::size_t>(gen.Int(0, static_cast<int>(KINDS.size()) - 1))],
+                          VENDOR + static_cast<std::uint32_t>(v), vendors[v]));
+        }
+        bare[m] = bot;
+        bare[m].situation.servicePlaces.clear();
+    }
+    // The count from the inputs: per known place (entry and point), the due errands it serves
+    std::vector<Goals::GroupErrands> errands;
+    for (Bot const& bot : bots)
+        errands.push_back(Goals::GroupErrandsOf(bot.snapshot, bot.situation));
+    auto const servedTo = [&bots](std::size_t m, WorldTravel::WantedService const& at)
+    {
+        std::uint16_t served = 0;
+        for (WorldTravel::WantedService const& known : bots[m].situation.servicePlaces)
+            if (known.Entry == at.Entry && known.Place.X == at.Place.X && known.Place.Y == at.Place.Y)
+                served |= Goals::ErrandBit(known.Kind);
+        return served;
+    };
+    auto const coverOf = [&](WorldTravel::WantedService const& at)
+    {
+        std::uint32_t covered = 0;
+        for (std::size_t m = 0; m < bots.size(); ++m)
+            covered +=
+                static_cast<std::uint32_t>(std::popcount(static_cast<unsigned>(servedTo(m, at) & errands[m].due)));
+        return covered;
+    };
+    std::uint32_t best = 0;
+    for (Bot const& bot : bots)
+        for (WorldTravel::WantedService const& known : bot.situation.servicePlaces)
+            best = std::max(best, coverOf(known));
+    bool const anyDue =
+        std::any_of(errands.begin(), errands.end(), [](Goals::GroupErrands const& member) { return member.due != 0; });
+    GroupRoute::Plan const plan = GroupRoute::Build(world.graph, *world.targets, MembersOf(world, bots));
+    GroupRoute::Plan const without = GroupRoute::Build(world.graph, *world.targets, MembersOf(world, bare));
+    ++counts.groups;
+    counts.due += anyDue ? 1 : 0;
+    bool const listed = !plan.route.orders.empty() && plan.route.orders.front().stop == QuestStopKind::Service;
+    counts.listed += listed ? 1 : 0;
+    std::string why;
+    bool ok = listed == (best > 0) && SameFigures(plan, without) && Covers(plan, why);
+    if (ok && listed)
+    {
+        QuestOrder const& stop = plan.route.orders.front();
+        WorldTravel::WantedService at;
+        for (Bot const& bot : bots)
+            for (WorldTravel::WantedService const& known : bot.situation.servicePlaces)
+                if (known.Place.X == stop.x && known.Place.Y == stop.y && coverOf(known) == best &&
+                    (!at.Entry || known.Entry < at.Entry))
+                    at = known;  // the tie at one point: the lower entry
+        std::uint16_t joined = 0;
+        ok = ServiceFirst(plan, without) && at.Entry != 0;
+        for (std::size_t m = 0; ok && m < bots.size(); ++m)
+        {
+            std::uint16_t const mine = plan.members[m].route.orders.front().services;
+            std::uint16_t const served = servedTo(m, at);
+            joined |= mine;
+            ok = (mine & ~(errands[m].due | errands[m].wanted)) == 0 && (mine & ~served) == 0 &&
+                 (mine & errands[m].due) == (served & errands[m].due) &&
+                 plan.members[m].route.help.front() == (mine == 0);
+        }
+        ok = ok && joined == stop.services;
+        if (!ok)
+            why = "the stop at (" + std::to_string(stop.x) + ", " + std::to_string(stop.y) + ") serves " +
+                  std::to_string(best) + " due errands at best; " + OrdersText(plan.route);
+    }
+    if (ok)
+        return;
+    ++counts.off;
+    if (counts.first.empty())
+        counts.first = "world " + std::to_string(w) + ": listed " + std::to_string(listed) + ", best cover " +
+                       std::to_string(best) + "; " + why;
+}
+
 void GeneratedWorlds(std::uint32_t seed)
 {
+    ServiceCounts service;
+    std::size_t farKept = 0;  // WS18f: group plans with a far route beside their own
     HelpCounts help;
     AwayCounts away;
     HeldCounts held;
@@ -1471,6 +1792,9 @@ void GeneratedWorlds(std::uint32_t seed)
         HeldAcross(world, bots, depth, moves, w, held);
         Gen apart{std::mt19937(seed + 104729u * static_cast<std::uint32_t>(w + 1))};
         AwayAcross(world, bots, apart, w, away);
+        Gen errands{std::mt19937(seed + 15485863u * static_cast<std::uint32_t>(w + 1))};
+        ServiceAcross(world, bots, errands, w, service);
+        farKept += plan.route.farRoutes.empty() ? 0 : 1;
         // Twins: a bot beside a copy of itself at its place, each at least at its own route's worth per minute
         Bot const twin = GenerateBot(gen, world, 3000 + w, start);
         std::vector<Bot> twins = {twin, twin};
@@ -1518,6 +1842,14 @@ void GeneratedWorlds(std::uint32_t seed)
     Check(help.broken == 0 && help.helped > 0,
           "generated (WS18c): a help stop never lowers a member's figure, nor adds to its minutes; " +
               std::to_string(help.broken) + " off" + (help.first.empty() ? "" : "; first: " + help.first));
+    std::printf("info: service stop (WS18f): %zu groups, %zu with an errand due, %zu with a stop\n", service.groups,
+                service.due, service.listed);
+    Check(service.off == 0 && service.listed > 0 && service.listed < service.due,
+          "generated (WS18f): a service stop is listed iff a member's due errand has a place, serves the most due "
+          "errands one place can, each member's own, and moves no figure; " +
+              std::to_string(service.off) + " off" + (service.first.empty() ? "" : "; first: " + service.first));
+    Check(farKept == 0,
+          "generated (WS18f): a group's plan keeps no far route beside its own (" + std::to_string(farKept) + " do)");
     std::printf("info: held stop: %zu builds held at a listed stop, %zu stops over, %zu begin elsewhere without it\n",
                 held.steps, held.ends, held.before);
     Check(
@@ -1713,6 +2045,8 @@ int main(int argc, char** argv)
     SharedKill();
     HelpOrder();
     HeldStops();
+    ServiceStops();
+    FarStop();
     SlowestWalk();
     ShareTakes();
     EliteQuests();
