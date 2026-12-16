@@ -941,6 +941,20 @@ bool NewRpgDoQuestAction::LookOrder(NewRpgInfo::DoQuest& data)
                       { return candidate.need == need && candidate.entry == entry; });
     }
     spotWord = 0;
+    // Groups-guilds WS18e-b: a look at the group's held stop whose judgement left its targets asks the spot again. The
+    // left judgement at the place wrote the node's danger entry (Judge), which makes the stop a party stop for the
+    // member (QuestGroupRules::PartyStop): the party wait comes first, before awareness's wait aside ends the order
+    // `danger` (party-away-lead: the lead's own order took the stop before the group's plan marked it)
+    if (spot && AwarenessRules::LeftInLatestLook(run.arrivedAt, run.lastLeft, data.lastScan))
+        if (std::optional<Planner::QuestFieldExec::SpotChoice> const again =
+                NewRpgInternal::AskSpot(bot, *data.order, candidates, data.questId);
+            again && (again->word == SpotWord::Walk || again->word == SpotWord::Stay))
+        {
+            spotWord = static_cast<uint8>(1 + static_cast<uint8>(again->word));
+            spotX = again->x;
+            spotY = again->y;
+            data.order->lastFound = Planner::QuestFieldExec::Stamp(getMSTime());
+        }
     return false;
 }
 

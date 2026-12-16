@@ -237,9 +237,16 @@ std::optional<Planner::QuestFieldExec::SpotChoice> AskSpot(Player* bot, Planner:
         Planner::QuestFieldExec::SpotAnswer(candidates, spot, x, y, view.idle, help);
     // WS17f (WS.50): a take at a party stop waits for a party that holds together with the member (PartyStepAt): a
     // member not with one walks to the spot (its wait begins there), one there stands until the party holds (the look's
-    // candidates stay a find, so the stop is not dry)
+    // candidates stay a find, so the stop is not dry). WS18e-b: a party stop by the plan's mark or by the node's danger
+    // entry in the member's memory (QuestGroupRules::PartyStop)
     using Planner::QuestFieldExec::SpotWord;
-    if (run.order.party && (choice.word == SpotWord::Take || choice.word == SpotWord::Move))
+    if (choice.word != SpotWord::Take && choice.word != SpotWord::Move)
+        return choice;
+    bool dangerKnown = false;
+    if (PlayerbotAI* const botAI = GET_PLAYERBOT_AI(bot); botAI && botAI->planner.goals)
+        for (Planner::GoalApply::DangerSeen const& seen : botAI->planner.goals->danger)
+            dangerKnown = dangerKnown || seen.entry.node == run.order.node;
+    if (Planner::QuestGroupRules::PartyStop(run.order.party, dangerKnown))
     {
         bool const there = bot->GetExactDist2d(view.x, view.y) <= help;
         Planner::QuestGroupRules::PartyStep const step =

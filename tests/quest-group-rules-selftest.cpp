@@ -1103,6 +1103,12 @@ void PartySteps()
     bool const race = PartyStepOf(WithParty(55.0f, 4.0f, true, help), false) == PartyStep::Take &&
                       PartyStepOf(WithParty(55.0f, 4.0f, false, help), false) == PartyStep::Walk;
     Check(race, "with party (review 2): run 10's late look takes with the partner at the busy spot, else walks");
+    // WS18e-b (party-away-lead): a held stop the plan did not mark for the party is one once the member's memory holds
+    // its danger entry (its own look left the foe there), so its party wait comes before the judgement's end
+    using Planner::QuestGroupRules::PartyStop;
+    Check(PartyStop(true, false) && PartyStop(false, true) && PartyStop(true, true) && !PartyStop(false, false),
+          "party stop (WS18e-b): the plan's mark or a danger entry the member learned at the stop asks the party "
+          "step; neither, the member's own judgement decides as at any stop");
     // WS18e (WS.56): a member beside a mate's fight joins it; the foe of a mate beyond helpYards is not its fight
     using Planner::QuestGroupRules::AssistFoe;
     using Planner::QuestGroupRules::AssistPick;

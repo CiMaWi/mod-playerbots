@@ -446,6 +446,12 @@ inline PartyStep PartyStepOf(bool ready, bool atSpot)
     return ready ? PartyStep::Take : (atSpot ? PartyStep::Wait : PartyStep::Walk);
 }
 
+// WS18e-b (party-away-lead): whether a take at the group's held stop asks the party step. A stop the group's plan
+// marked for the party, or one whose danger entry the member's memory holds: its own look can learn that danger at the
+// stop after the plan (the member's own order took the stop before the group's plan marked it), and the party wait
+// then comes first; the member's judgement alone does not end the order `danger` while the party is still coming
+inline bool PartyStop(bool marked, bool dangerKnown) { return marked || dangerKnown; }
+
 // WS17f review 2 (WS.50): whether another member holds together with the member at a party stop. Within helpYards
 // of the member itself, or of the spot while a member is busy there: a party that already took there is followed,
 // and its foe becomes the member's own target (run 10: a look after the mover had left took the walk to the moved
