@@ -27,6 +27,7 @@ constexpr std::uint64_t DROP_MARK_MS = 300000;      // a dropped unit is refused
 constexpr std::uint32_t STUCK_CAST_MS = 1000;       // a cast preparing with no time left this long is interrupted
 constexpr std::uint32_t NONCOMBAT_GRACE_MS = 1500;  // a non-combat cast with this little left ends by itself
 constexpr std::uint32_t TAKE_RETRY_MS = 10000;      // a leave that started no walk is taken again after this
+constexpr std::uint64_t STALL_MS = 300000;          // the flag on this long with the engine out of combat: a stall row
 
 // Why a unit is not fought (CombatTarget::Refusal and the rule's own tests). Passing: the unit's own state an
 // effect sets and lifts; lasting: every other
@@ -38,6 +39,7 @@ enum class Refusal : std::uint8_t
     Immune,        // immune to all damage
     Untargetable,  // not selectable or not attackable by flag
     Unseen,        // not visible to the bot
+    Unreachable,   // its reach mark names its victim, the bot or a unit it owns (CF.101): the core ends it by its clock
     // lasting
     Unavailable,  // gone, dead or a ghost (IsUnavailableCombatTarget)
     NoAi,
@@ -60,7 +62,7 @@ enum class Refusal : std::uint8_t
 constexpr bool IsPassing(Refusal refusal)
 {
     return refusal == Refusal::Cc || refusal == Refusal::Immune || refusal == Refusal::Untargetable ||
-           refusal == Refusal::Unseen;
+           refusal == Refusal::Unseen || refusal == Refusal::Unreachable;
 }
 
 constexpr bool IsLasting(Refusal refusal) { return refusal != Refusal::None && !IsPassing(refusal); }
@@ -79,6 +81,8 @@ constexpr char const* Word(Refusal refusal)
             return "untargetable";
         case Refusal::Unseen:
             return "unseen";
+        case Refusal::Unreachable:
+            return "unreachable";
         case Refusal::Unavailable:
             return "unavailable";
         case Refusal::NoAi:
@@ -115,11 +119,14 @@ constexpr char const* Word(Refusal refusal)
 }
 
 // An attacker's whole judgement: the predicate first (so a unit both untargetable and invalid reads passing), then
-// the rule's own tests (a dropped unit is the predicate's: CombatTarget::PossibleRefusal reads the bot's DropMarks)
-constexpr Refusal Judge(Refusal predicate, bool validAttack, bool inLineOfSight, bool inSight)
+// the reach mark on its victim (CF.101), then the rule's own tests (a dropped unit is the predicate's:
+// CombatTarget::PossibleRefusal reads the bot's DropMarks)
+constexpr Refusal Judge(Refusal predicate, bool reachesVictim, bool validAttack, bool inLineOfSight, bool inSight)
 {
     if (predicate != Refusal::None)
         return predicate;
+    if (!reachesVictim)
+        return Refusal::Unreachable;
     if (!validAttack)
         return Refusal::InvalidAttack;
     if (!inLineOfSight)
@@ -238,8 +245,24 @@ struct Attacker
     float distance = 0.0f;
 };
 
-// What the rule sees at an ask. attackers: units on the bot's PvE references, alive, not evading, not a player's,
-// whose victim is the bot or a unit it owns
+// Step 6's unit (CF.101): the bot's victim; in combat without one, the engine's target if a creature (the core gives
+// the bot no victim on a creature whose reach mark is set, while the engine pursues it)
+enum class Measure : std::uint8_t
+{
+    None = 0,
+    Victim,
+    Target
+};
+
+constexpr Measure Measured(bool engineInCombat, bool victim, bool targetCreature)
+{
+    if (victim)
+        return Measure::Victim;
+    return engineInCombat && targetCreature ? Measure::Target : Measure::None;
+}
+
+// What the rule sees at an ask. attackers: units on the bot's PvE references, alive, not in their evade state, not a
+// player's, whose victim is the bot or a unit it owns
 struct Facts
 {
     std::vector<Attacker> attackers;
@@ -249,9 +272,9 @@ struct Facts
     bool instanced = false;  // a dungeon, raid, battleground or arena
     bool noRetreat = false;  // the bot does not leave: the leave writes its row only
     Cast cast;
-    bool victim = false;              // the bot has a victim
+    bool victim = false;              // the bot has a measured unit (Measured: its victim or the engine's target)
     bool victimCreature = false;      // a creature
-    std::uint32_t victimStillMs = 0;  // since the victim's pick or its health's last fall
+    std::uint32_t victimStillMs = 0;  // since the measured unit's pick or its health's last fall
 };
 
 // The bot's memory between asks; the rule alone writes it
@@ -266,6 +289,9 @@ struct Memory
     std::uint64_t stuckSinceMs = 0;
     Held lastHold = Held::None;  // the hold of the last held row
     bool heldFlag = false;       // the core's flag at the last held ask
+    bool stall = false;          // the flag on, the engine out of combat, unheld, open world, since stallSinceMs
+    std::uint64_t stallSinceMs = 0;
+    bool stallWritten = false;  // the stall row of this stretch
 };
 
 enum class Step : std::uint8_t
@@ -382,10 +408,14 @@ inline Decision Next(Facts const& facts, Memory& memory, std::uint64_t nowMs)
         return decision;
     }
 
-    // Step 2: a cast or channel running out of combat with a fightable attacker on the bot; a hold's channel stays
+    // Step 2: a cast or channel running out of combat with a fightable attacker on the bot; a hold's channel stays.
+    // One with NONCOMBAT_GRACE_MS or less left ends by itself: nothing until then (CF.101), so no enter waits behind
+    // it; an endless channel reads 0 left and is entered
     bool const fightable = AnyFightable(facts);
-    if (facts.cast.state != CastState::None && !facts.cast.hold && !facts.engineInCombat && fightable &&
-        facts.cast.msLeft > NONCOMBAT_GRACE_MS)
+    bool const ownCast = facts.cast.state != CastState::None && !facts.cast.hold && !facts.engineInCombat && fightable;
+    if (ownCast && facts.cast.msLeft > 0 && facts.cast.msLeft <= NONCOMBAT_GRACE_MS)
+        return decision;
+    if (ownCast && facts.cast.msLeft > NONCOMBAT_GRACE_MS)
     {
         decision.step = Step::NonCombatCast;
         decision.act = Act::Interrupt;
@@ -470,7 +500,7 @@ inline Decision Next(Facts const& facts, Memory& memory, std::uint64_t nowMs)
         return decision;
     }
 
-    // Step 6: a creature victim whose health has not fallen for VICTIM_MS (I3); the act marks it (I5)
+    // Step 6: a measured creature whose health has not fallen for VICTIM_MS (I3); the act marks it (I5)
     if (facts.victim && facts.victimCreature && facts.victimStillMs >= VICTIM_MS)
     {
         decision.step = Step::Drop;
@@ -480,6 +510,27 @@ inline Decision Next(Facts const& facts, Memory& memory, std::uint64_t nowMs)
         decision.valueMs = facts.victimStillMs;
     }
     return decision;
+}
+
+// The night trace (CF.101): true once per stretch in which the core's flag has been on STALL_MS with the engine out of
+// combat, nothing held and in the open world; a held or instanced ask restarts the stretch
+inline bool StallDue(Facts const& facts, Memory& memory, std::uint64_t nowMs)
+{
+    if (!facts.flag || facts.engineInCombat || facts.held != Held::None || facts.instanced)
+    {
+        memory.stall = false;
+        return false;
+    }
+    if (!memory.stall)
+    {
+        memory.stall = true;
+        memory.stallSinceMs = nowMs;
+        memory.stallWritten = false;
+    }
+    if (memory.stallWritten || nowMs - memory.stallSinceMs < STALL_MS)
+        return false;
+    memory.stallWritten = true;
+    return true;
 }
 }  // namespace EngineRules
 

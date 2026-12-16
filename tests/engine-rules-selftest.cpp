@@ -12,6 +12,7 @@
 #include <array>
 #include <cstdint>
 #include <iostream>
+#include <random>
 #include <string>
 #include <vector>
 
@@ -169,15 +170,52 @@ void ControlCases()
 
 void Cases()
 {
-    // Judge: the predicate first, then the rule's own tests
-    Check(Judge(Refusal::Untargetable, false, false, false) == Refusal::Untargetable, "judge: predicate first");
-    Check(Judge(Refusal::None, false, true, true) == Refusal::InvalidAttack, "judge: invalid attack");
-    Check(Judge(Refusal::None, true, false, true) == Refusal::LineOfSight, "judge: line of sight");
-    Check(Judge(Refusal::None, true, true, false) == Refusal::BeyondSight, "judge: beyond sight");
-    Check(Judge(Refusal::None, true, true, true) == Refusal::None, "judge: fightable");
+    // Judge: the predicate first, then the reach mark on the victim (CF.101), then the rule's own tests
+    Check(Judge(Refusal::Untargetable, false, false, false, false) == Refusal::Untargetable, "judge: predicate first");
+    Check(Judge(Refusal::Dropped, false, true, true, true) == Refusal::Dropped, "judge: predicate before the mark");
+    Check(Judge(Refusal::None, false, false, false, false) == Refusal::Unreachable, "judge: the mark before the tests");
+    Check(Judge(Refusal::None, true, false, true, true) == Refusal::InvalidAttack, "judge: invalid attack");
+    Check(Judge(Refusal::None, true, true, false, true) == Refusal::LineOfSight, "judge: line of sight");
+    Check(Judge(Refusal::None, true, true, true, false) == Refusal::BeyondSight, "judge: beyond sight");
+    Check(Judge(Refusal::None, true, true, true, true) == Refusal::None, "judge: fightable");
     Check(IsPassing(Refusal::Cc) && IsPassing(Refusal::Immune) && IsPassing(Refusal::Untargetable) &&
-              IsPassing(Refusal::Unseen),
+              IsPassing(Refusal::Unseen) && IsPassing(Refusal::Unreachable),
           "passing codes");
+    Check(std::string(Word(Refusal::Unreachable)) == "unreachable", "unreachable's word");
+
+    // Step 6's unit (CF.101): the victim, else in combat the engine's target if a creature
+    Check(Measured(true, true, true) == Measure::Victim && Measured(false, true, false) == Measure::Victim,
+          "measured: the victim first");
+    Check(Measured(true, false, true) == Measure::Target, "measured: in combat without a victim, the target");
+    Check(Measured(false, false, true) == Measure::None && Measured(true, false, false) == Measure::None,
+          "measured: out of combat or no creature target, none");
+
+    // The stall row (CF.101): once per stretch of STALL_MS with the flag on and the engine out of combat; a held,
+    // instanced or engaged ask restarts the stretch
+    {
+        Memory memory;
+        Facts facts;
+        facts.flag = true;
+        bool early = false;
+        for (std::uint64_t now = 0; now < STALL_MS; now += SEC)
+            early = StallDue(facts, memory, now) || early;
+        Check(!early, "stall: not before 5 min");
+        Check(StallDue(facts, memory, STALL_MS), "stall: at 5 min");
+        Check(!StallDue(facts, memory, 2 * STALL_MS), "stall: once per stretch");
+        for (int restart = 0; restart < 4; ++restart)
+        {
+            Facts other = facts;
+            other.held = restart == 0 ? Held::Leaving : Held::None;
+            other.instanced = restart == 1;
+            other.engineInCombat = restart == 2;
+            other.flag = restart != 3;
+            std::uint64_t const at = (3 + 2 * restart) * STALL_MS;
+            StallDue(other, memory, at);
+            bool const begins = !StallDue(facts, memory, at + SEC);
+            Check(begins && !StallDue(facts, memory, at + STALL_MS) && StallDue(facts, memory, at + SEC + STALL_MS),
+                  "stall: a new stretch from the first ask after restart " + std::to_string(restart));
+        }
+    }
     for (std::uint8_t code = static_cast<std::uint8_t>(Refusal::Unavailable);
          code < static_cast<std::uint8_t>(Refusal::Count); ++code)
         Check(IsLasting(static_cast<Refusal>(code)) && std::string(Word(static_cast<Refusal>(code))) != "?",
@@ -453,8 +491,18 @@ void Cases()
               "I7: a non-combat cast with more than 1.5 s left is interrupted");
         facts.cast.state = CastState::Running;
         Check(Next(facts, memory, SEC).step == Step::NonCombatCast, "I7: a channel too");
+        // I12 (CF.101): a shorter one ends by itself; nothing until then, the enter at the first ask after
         facts.cast.msLeft = NONCOMBAT_GRACE_MS;
-        Check(Next(facts, memory, 2 * SEC).act == Act::Enter, "I7: a shorter one ends by itself");
+        Decision const grace = Next(facts, memory, 2 * SEC);
+        Check(grace.step == Step::None && grace.act == Act::Nothing && !grace.row,
+              "I12: nothing under a non-combat cast with 1.5 s left");
+        facts.cast.msLeft = 1;
+        Check(Next(facts, memory, 2 * SEC + 500).act == Act::Nothing, "I12: nothing to its last ms");
+        facts.cast.state = CastState::None;
+        facts.cast.msLeft = 0;
+        Check(Next(facts, memory, 2 * SEC + 600).act == Act::Enter, "I12: the enter at the first ask after its end");
+        facts.cast.state = CastState::Running;
+        Check(Next(facts, memory, 2 * SEC + 700).act == Act::Enter, "I12: an endless channel (0 left) entered at once");
         facts.cast.msLeft = 5000;
         facts.engineInCombat = true;
         Check(Next(facts, memory, 3 * SEC).act == Act::Nothing, "I7: a cast in combat is the engine's");
@@ -469,6 +517,29 @@ void Cases()
         facts.cast.hold = false;
         facts.held = Held::Order;
         Check(Next(facts, memory, 6 * SEC).act == Act::Interrupt, "I8: step 2 acts while held");
+    }
+
+    // I10 (CF.101): an attacker whose reach mark names the bot: never entered, the wait row once, left at 60 s and
+    // not before, in or out of the engine (judged lasting, it would be left at 5 s)
+    for (int engine = 0; engine < 2; ++engine)
+    {
+        Memory memory;
+        Facts facts = Attacked({A(Refusal::Unreachable, 5.0f)});
+        facts.engineInCombat = engine != 0;
+        Decision const first = Next(facts, memory, 0);
+        Check(first.step == Step::NoneFightable && !first.leave && first.row && first.refusal == Refusal::Unreachable &&
+                  first.act == Act::Nothing,
+              "I10: an unreachable attacker is waited out, engine " + std::to_string(engine));
+        bool acted = false;
+        for (std::uint64_t now = SEC; now < PASSING_MS; now += SEC)
+        {
+            Decision const d = Next(facts, memory, now);
+            acted = acted || d.act != Act::Nothing || d.leave || d.row;
+        }
+        Check(!acted, "I10: neither entered nor left before 60 s, engine " + std::to_string(engine));
+        Decision const leave = Next(facts, memory, PASSING_MS);
+        Check(leave.leave && leave.act == Act::Leave && leave.refusal == Refusal::Unreachable,
+              "I10: left at 60 s, engine " + std::to_string(engine));
     }
 
     // noretreat: the leave's row only
@@ -550,7 +621,8 @@ constexpr std::uint64_t LONG_CHANNEL_MS = 8000;
 constexpr std::uint64_t HOLD_CHANNEL_LEFT_MS = 30000;
 constexpr std::uint64_t RUN_MS = 140000;  // past every bound and chain of bounds after the last change
 constexpr int MAX_ATTACKERS = 3;
-constexpr std::array<Refusal, 4> PASSING_CODES = {Refusal::Cc, Refusal::Immune, Refusal::Untargetable, Refusal::Unseen};
+constexpr std::array<Refusal, 5> PASSING_CODES = {Refusal::Unreachable, Refusal::Cc, Refusal::Immune,
+                                                  Refusal::Untargetable, Refusal::Unseen};
 constexpr std::array<Refusal, 3> LASTING_CODES = {Refusal::LineOfSight, Refusal::Tapped, Refusal::InvalidAttack};
 constexpr std::array<float, MAX_ATTACKERS> DISTANCES = {6.0f, 3.0f, 9.0f};
 
@@ -785,6 +857,14 @@ void Monitor(World const& w, Facts const& facts, Decision const& d, std::uint64_
         return;
     }
     Expect(watch, d.step != Step::NonCombatCast, "I7: a cast interrupted that was not to be");
+
+    // I12: one with 1.5 s or less left ends by itself: nothing until then, the enter at the first ask after (I1)
+    if (ownCast && !w.engine && fightable && facts.cast.msLeft > 0)
+    {
+        Expect(watch, d.step == Step::None && d.act == Act::Nothing && !d.row,
+               "I12: decided under a non-combat cast with 1.5 s or less left");
+        return;
+    }
 
     // I8: while held only steps 1 and 2 act; the row when a hold begins and at each combat edge under it
     if (w.held != Held::None)
@@ -1112,6 +1192,129 @@ void Search()
                  });
     std::cout << "search: " << stillRuns << " held-still runs, " << changeRuns << " one-step changes\n";
 }
+
+// I11 (CF.101): one attacker whose reach mark comes and goes in windows of 1 to 4 s (the chase's cast pauses clear
+// it), with or without the core's victim through a marked window, its health never falling. The measured unit follows
+// Measured; its still time as the ask keeps it (PlayerbotAIEngineRules.cpp: a new unit restarts it, none clears it).
+// Dropped within 30 s and a window of its pick, left within 5 s of the drop; each bound with the harness's lag of two
+// asks (the measure starts the ask after the pick, the act comes at an ask)
+constexpr std::uint64_t MAX_WINDOW_MS = 4000;
+
+std::string Alternate(std::vector<std::uint64_t> const& windows, bool startsMarked, bool victimBetween,
+                      std::uint64_t cadence)
+{
+    Memory memory;
+    bool marked = startsMarked;
+    std::size_t window = 0;
+    std::uint64_t windowEndMs = windows[0];
+    bool engine = false;
+    bool target = false;
+    bool victim = false;
+    bool dropped = false;
+    bool measuring = false;
+    bool picked = false;
+    std::uint64_t pickMs = 0;
+    std::uint64_t stillSinceMs = 0;
+    std::uint64_t dropMs = 0;
+    for (std::uint64_t now = 0; now <= 2 * PASSING_MS; now += cadence)
+    {
+        while (now >= windowEndMs)
+        {
+            marked = !marked;
+            windowEndMs += windows[++window % windows.size()];
+        }
+        // the core gives the bot its victim when the mark is off; it keeps it, or not, through a marked window
+        if (!marked && engine && target)
+            victim = true;
+        if (marked && !victimBetween)
+            victim = false;
+
+        Facts facts = Attacked({A(dropped ? Refusal::Dropped : marked ? Refusal::Unreachable : Refusal::None, 5.0f)});
+        facts.engineInCombat = engine;
+        if (Measured(engine, victim, target) == Measure::None)
+            measuring = false;
+        else if (!measuring)
+        {
+            measuring = true;
+            stillSinceMs = now;
+        }
+        facts.victim = measuring;
+        facts.victimCreature = measuring;
+        facts.victimStillMs = measuring ? static_cast<std::uint32_t>(now - stillSinceMs) : 0;
+
+        Decision const d = Next(facts, memory, now);
+        std::string const at = " at " + std::to_string(now) + " ms";
+        switch (d.act)
+        {
+            case Act::Enter:
+                if (marked || dropped)
+                    return "I10: entered a marked or dropped attacker" + at;
+                if (!picked)
+                {
+                    picked = true;
+                    pickMs = now;
+                }
+                engine = true;
+                target = true;
+                victim = true;
+                break;
+            case Act::Drop:
+                dropped = true;
+                dropMs = now;
+                target = false;
+                victim = false;
+                break;
+            case Act::Leave:
+                if (!dropped)
+                    return "left before the drop" + at;
+                if (now > dropMs + UNFIGHTABLE_MS + 2 * cadence)
+                    return "left " + std::to_string(now - dropMs) + " ms after the drop" + at;
+                return "";
+            default:
+                break;
+        }
+        if (picked && !dropped && now > pickMs + VICTIM_MS + MAX_WINDOW_MS + 2 * cadence)
+            return "not dropped " + std::to_string(now - pickMs) + " ms after its pick" + at;
+        if (dropped && now > dropMs + UNFIGHTABLE_MS + 2 * cadence)
+            return "not left " + std::to_string(now - dropMs) + " ms after the drop" + at;
+    }
+    return "no exit";
+}
+
+void Alternation()
+{
+    std::uint64_t runs = 0;
+    auto run =
+        [&](std::vector<std::uint64_t> const& windows, bool startsMarked, bool victimBetween, std::uint64_t cadence)
+    {
+        ++runs;
+        std::string const failure = Alternate(windows, startsMarked, victimBetween, cadence);
+        std::string windowText;
+        for (std::uint64_t w : windows)
+            windowText += std::to_string(w) + " ";
+        Check(failure.empty(), "I11: windows " + windowText + "marked first " + std::to_string(startsMarked) +
+                                   " victim between " + std::to_string(victimBetween) + " cadence " +
+                                   std::to_string(cadence) + ": " + failure);
+    };
+    std::array<std::uint64_t, 3> const cadences = {400, 700, 1000};
+    for (std::uint64_t marked = 1000; marked <= MAX_WINDOW_MS; marked += 1000)
+        for (std::uint64_t free = 1000; free <= MAX_WINDOW_MS; free += 1000)
+            for (int first = 0; first < 2; ++first)
+                for (int between = 0; between < 2; ++between)
+                    for (std::uint64_t cadence : cadences)
+                        run(first ? std::vector<std::uint64_t>{marked, free} : std::vector<std::uint64_t>{free, marked},
+                            first != 0, between != 0, cadence);
+    std::mt19937 rng(101);
+    std::uniform_int_distribution<std::uint64_t> length(1000, MAX_WINDOW_MS);
+    for (int i = 0; i < 300; ++i)
+    {
+        std::vector<std::uint64_t> windows(40);
+        for (std::uint64_t& w : windows)
+            w = length(rng);
+        run(windows, i % 2 != 0, (i / 2) % 2 != 0, cadences[i % cadences.size()]);
+    }
+    std::cout << "alternation: " << runs << " runs\n";
+}
 }  // namespace
 
 int main()
@@ -1119,6 +1322,7 @@ int main()
     Cases();
     ControlCases();
     Search();
+    Alternation();
     std::cout << "engine-rules selftest: " << (checks - failed) << "/" << checks << " checks passed\n";
     return failed ? 1 : 0;
 }

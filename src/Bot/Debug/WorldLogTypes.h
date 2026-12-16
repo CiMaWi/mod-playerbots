@@ -76,7 +76,8 @@ enum class DecisionKind : uint8_t
                       // the worth, ref the asker
     Fight,            // awareness (AW57): the fight judgement's verdict changed (stay, leave), with its two ends
     Engine,           // combat foundation (CF9e): the engine rule's step (EngineRules.h): stuck_cast, noncombat_cast,
-                      // held, enter, wait, leave; reason the hold or the refusal, ref the unit's entry
+                      // held, enter, wait, leave, drop; reason the hold or the refusal, ref the unit's entry; stall
+                      // (CF.101): the flag on 5 min out of combat, reason the nearest creature's victim, value yards
     PlanMoment,       // questing-4 (QU35): a plan job asked for, choice its moment (first, situation, stall, other,
                       // status_end), reason the kind of the goal held, value the seconds since the bot's previous job
     Strength,         // strength (SG6): the choice at a checkpoint, choice the remedy or none, reason holds or why
