@@ -34,6 +34,11 @@ namespace Planner
 class NodeTargets;  // NodeTargets.h
 }
 
+namespace Planner::QuestFieldExec
+{
+struct Candidate;  // QuestFieldExec.h
+}
+
 namespace TravelLegs
 {
 struct Decision;  // TravelLegRules.h
@@ -186,6 +191,8 @@ protected:
     bool TakeAssist(NewRpgInfo::DoQuest& data);
     Planner::TargetJudgement JudgeAssist(Creature* creature);
     bool AssistHolds(Creature* creature) const;
+    bool EndAssist(NewRpgInfo::DoQuest& data, Creature* creature);
+    void AskSpotAgain(NewRpgInfo::DoQuest& data, std::vector<Planner::QuestFieldExec::Candidate>& candidates);
     bool PickNeed(NewRpgInfo::DoQuest& data, uint32 need);
     // Questing-3 QT32 (QT.20): an arrived order's walk into the trigger of an open explore need (QuestFieldExec::
     // PickTrigger; look: the look is due, so a need is picked anew), and the close of the worked one whose trigger

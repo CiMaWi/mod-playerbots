@@ -50,7 +50,7 @@
 #include "WorldLog.h"
 #include "WorldLogFormat.h"
 
-using NewRpgInternal::AskInSight;
+using NewRpgInternal::AskBotsSeen;
 using NewRpgInternal::QUEST_SCAN_YARDS;
 
 namespace
@@ -102,15 +102,15 @@ namespace NewRpgInternal
 // Groups and guilds WS18d (WS.58, WS.63), the sight trigger at the executor's camp moments (WS16d-2's, kept as
 // moments): the lone bot on a field order passes over a target another tapped (cause Tap; the tapper a candidate, in
 // sight or not) or awareness left (cause Left) and asks the best fit of the players it sees within AskYards
-// (QuestGroupBoard::AskInSight). One look a QUEST_SCAN_MS at most (`lookMs`), so a pack judged creature by creature
+// (QuestGroupBoard::AskBotsSeen). One look a QUEST_SCAN_MS at most (`lookMs`), so a pack judged creature by creature
 // asks once
-void AskInSight(PlayerbotAI* botAI, Player* bot, Player* tapper, QuestGroupBoard::Trigger cause, uint32& lookMs)
+void AskBotsSeen(PlayerbotAI* botAI, Player* bot, Player* tapper, QuestGroupBoard::Trigger cause, uint32& lookMs)
 {
     uint32 const now = getMSTime();
     if ((lookMs && getMSTimeDiff(lookMs, now) < QUEST_SCAN_MS) || bot->GetGroup() || !QuestGroupBoard::MayForm(botAI))
         return;
     lookMs = now ? now : 1;
-    QuestGroupBoard::Instance().AskInSight(bot, cause, nullptr, tapper);
+    QuestGroupBoard::Instance().AskBotsSeen(bot, cause, nullptr, tapper);
 }
 
 // Groups-guilds WS17f (WS.49): `QuestGroup spot` (id the stop's node; amount 0 set, 1 moved) and `quest_exec spot`
@@ -365,7 +365,7 @@ Planner::TargetJudgement NewRpgDoQuestAction::Judge(NewRpgInfo::DoQuest& data, C
         }
         // Groups and guilds WS16d-2, WS18d: the sight trigger's cause left (WS.41), at every judgement (not only its
         // row), one look a QUEST_SCAN_MS
-        AskInSight(botAI, bot, nullptr, QuestGroupBoard::Trigger::Left, campLookMs);
+        AskBotsSeen(botAI, bot, nullptr, QuestGroupBoard::Trigger::Left, campLookMs);
     }
     NoteLeftRow(bot, leftRows, creature, answer);
     return Planner::TargetJudgement::Left;
@@ -396,6 +396,39 @@ bool NewRpgDoQuestAction::AssistHolds(Creature* creature) const
             if (Player* const member = ref->GetSource(); Present(bot, member) && threat.IsThreatenedBy(member))
                 return true;
     return false;
+}
+
+bool NewRpgDoQuestAction::EndAssist(NewRpgInfo::DoQuest& data, Creature* creature)
+{
+    // Groups-guilds WS18e: a mate's foe is held while it fights a present member or the bot (no order's validity: it
+    // is off the order); one no longer in such a fight, or tapped by another group, is let go, not passed over
+    if (SoughtTarget::Open(bot, creature) && AssistHolds(creature))
+        return false;
+    Trace(bot, "assist_end", "over", data.engagedMs / 1000.0f, data.questId,
+          {{"entry", static_cast<float>(creature->GetEntry())}});
+    ClearTarget(data);
+    return true;
+}
+
+void NewRpgDoQuestAction::AskSpotAgain(NewRpgInfo::DoQuest& data,
+                                       std::vector<Planner::QuestFieldExec::Candidate>& candidates)
+{
+    // Groups-guilds WS18e-b: a look at the group's held stop whose judgement left its targets asks the spot again. The
+    // left judgement at the place wrote the node's danger entry (Judge), which makes the stop a party stop for the
+    // member (QuestGroupRules::PartyStop): the party wait comes first, before awareness's wait aside ends the order
+    // `danger` (party-away-lead: the lead's own order took the stop before the group's plan marked it)
+    using Planner::QuestFieldExec::SpotWord;
+    Planner::QuestOrderRun& run = *data.order;
+    if (!AwarenessRules::LeftInLatestLook(run.arrivedAt, run.lastLeft, data.lastScan))
+        return;
+    std::optional<Planner::QuestFieldExec::SpotChoice> const again =
+        NewRpgInternal::AskSpot(bot, run, candidates, data.questId);
+    if (!again || (again->word != SpotWord::Walk && again->word != SpotWord::Stay))
+        return;
+    spotWord = static_cast<uint8>(1 + static_cast<uint8>(again->word));
+    spotX = again->x;
+    spotY = again->y;
+    run.lastFound = Planner::QuestFieldExec::Stamp(getMSTime());
 }
 
 bool NewRpgDoQuestAction::TakeAssist(NewRpgInfo::DoQuest& data)

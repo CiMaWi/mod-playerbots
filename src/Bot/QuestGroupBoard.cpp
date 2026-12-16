@@ -1408,7 +1408,7 @@ bool QuestGroupBoard::InInterlude(Player* bot)
                         Planner::QuestGroupRules::Use::Interlude;
 }
 
-bool QuestGroupBoard::AskInSight(Player* bot, Trigger cause, Planner::GoalsInputs const* inputs, Player* tapper)
+bool QuestGroupBoard::AskBotsSeen(Player* bot, Trigger cause, Planner::GoalsInputs const* inputs, Player* tapper)
 {
     // The cheap gates first: a free lone bot, alive, not in an interlude, questing; then the look
     PlayerbotAI* const botAI = GET_PLAYERBOT_AI(bot);
@@ -1538,7 +1538,7 @@ void QuestGroupBoard::AtMoment(Player* bot, Planner::GoalsInputs const& inputs)
         return false;
     };
     if (!askFriend())
-        AskInSight(bot, Trigger::Sight, &inputs);
+        AskBotsSeen(bot, Trigger::Sight, &inputs);
 }
 
 bool QuestGroupBoard::Ask(Player* asker, Player* candidate, Trigger trigger, Planner::GoalsInputs const* askerInputs,

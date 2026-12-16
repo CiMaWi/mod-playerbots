@@ -82,7 +82,7 @@
 #include "WorldPacket.h"
 #include "WorldSession.h"
 
-using NewRpgInternal::AskInSight;
+using NewRpgInternal::AskBotsSeen;
 using NewRpgInternal::QUEST_SCAN_YARDS;
 
 namespace
@@ -862,7 +862,7 @@ bool NewRpgDoQuestAction::LookOrder(NewRpgInfo::DoQuest& data)
         // Groups and guilds WS16d-2, WS18d: the sight trigger's cause tap (WS.41): the pass-over of a target another
         // tapped, its tapper a candidate
         if (passedOver)
-            AskInSight(botAI, bot, passedOver->GetLootRecipient(), QuestGroupBoard::Trigger::Tap, campLookMs);
+            AskBotsSeen(botAI, bot, passedOver->GetLootRecipient(), QuestGroupBoard::Trigger::Tap, campLookMs);
     }
     if (!objectEntries.empty())
     {
@@ -941,20 +941,8 @@ bool NewRpgDoQuestAction::LookOrder(NewRpgInfo::DoQuest& data)
                       { return candidate.need == need && candidate.entry == entry; });
     }
     spotWord = 0;
-    // Groups-guilds WS18e-b: a look at the group's held stop whose judgement left its targets asks the spot again. The
-    // left judgement at the place wrote the node's danger entry (Judge), which makes the stop a party stop for the
-    // member (QuestGroupRules::PartyStop): the party wait comes first, before awareness's wait aside ends the order
-    // `danger` (party-away-lead: the lead's own order took the stop before the group's plan marked it)
-    if (spot && AwarenessRules::LeftInLatestLook(run.arrivedAt, run.lastLeft, data.lastScan))
-        if (std::optional<Planner::QuestFieldExec::SpotChoice> const again =
-                NewRpgInternal::AskSpot(bot, *data.order, candidates, data.questId);
-            again && (again->word == SpotWord::Walk || again->word == SpotWord::Stay))
-        {
-            spotWord = static_cast<uint8>(1 + static_cast<uint8>(again->word));
-            spotX = again->x;
-            spotY = again->y;
-            data.order->lastFound = Planner::QuestFieldExec::Stamp(getMSTime());
-        }
+    if (spot)
+        AskSpotAgain(data, candidates);
     return false;
 }
 
@@ -1123,17 +1111,10 @@ bool NewRpgDoQuestAction::EngageTarget(NewRpgInfo::DoQuest& data)
         ClearTarget(data);  // killed (its corpse goes to the loot) or gone: the log says whether it counted
         return true;
     }
-    // Groups-guilds WS18e: a mate's foe is held while it fights a present member or the bot (no order's validity: it
-    // is off the order); one no longer in such a fight, or tapped by another group, is let go, not passed over
     if (data.assist)
     {
-        if (!SoughtTarget::Open(bot, creature) || !AssistHolds(creature))
-        {
-            Trace(bot, "assist_end", "over", data.engagedMs / 1000.0f, data.questId,
-                  {{"entry", static_cast<float>(creature->GetEntry())}});
-            ClearTarget(data);
+        if (EndAssist(data, creature))
             return true;
-        }
     }
     else if (!ValidTarget(data, creature, data.order ? Planner::Nodes().get() : nullptr))
     {

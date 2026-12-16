@@ -213,7 +213,7 @@ public:
     // within AskYards (then the nearest; the next when one may not be asked), and at a tap `tapper` too (it may be out
     // of sight). `inputs`: the bot's goals inputs when its goals job is going out (else built at the ask). The look is
     // the AI's own "nearest friendly players", after the cheap gates. True: asked
-    bool AskInSight(Player* bot, Trigger cause, Planner::GoalsInputs const* inputs, Player* tapper = nullptr);
+    bool AskBotsSeen(Player* bot, Trigger cause, Planner::GoalsInputs const* inputs, Player* tapper = nullptr);
     // The bot's map thread, a new `left` judgement of the bot (WS.63): the refusals of the bot, and of its questing
     // group, are forgotten, so those pairs may be asked again at once
     void ClearAsked(Player* bot);
