@@ -798,8 +798,8 @@ bool NewRpgDoQuestAction::DoOrder(NewRpgInfo::DoQuest& data)
     if (data.walkDest != WorldPosition())
         ResetWalk(data);
     // Planner-3 PV7 (PV.2): a bot waiting here for its target's respawn asks another waiting for it to group, so the
-    // one kill credits both (the camp trigger's cause spawn; the O(1) test first, the search a look at most)
-    if (Planner::QuestFieldExec::AwaitsRespawn(run))
+    // one kill credits both (the camp trigger's cause spawn), only at a look: its campLookMs is the Tap ask's too
+    if (look && Planner::QuestFieldExec::AwaitsRespawn(run))
         NewRpgInternal::SpawnTrigger(botAI, bot, run, campLookMs);
     // WS17f: a member at its group's spot stays there; the spot moves with the group's takes (MoveSpot)
     if (run.waitSpot != NewRpgInternal::GROUP_SPOT_PLACE && Planner::QuestFieldExec::MovesOn(run, now))
