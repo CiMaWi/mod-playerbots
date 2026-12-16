@@ -637,6 +637,28 @@ inline Pause Pursue(std::uint32_t& engagedMs, bool& ticking, bool inCombat, std:
 
 inline bool PursuitOver(std::uint32_t engagedMs) { return engagedMs >= PURSUIT_MS; }
 
+// Planner-3 PV4: a kill or loot candidate's class for the pick, 0 best (AwarenessRules::PickCandidate::tier): in sight
+// and within `bandYards` of the bot's height, else 1. One the picture does not hold has no known sight and counts as
+// seen; its height is the creature's own
+inline std::uint8_t TargetTier(bool known, bool inSight, float dz, float bandYards)
+{
+    return std::fabs(dz) <= bandYards && (!known || inSight) ? 0 : 1;
+}
+
+// The pick's candidates, at most `cap`: the best class first, each class in the order given (nearest first), so a
+// reachable target beyond `cap` nearer ones out of reach is still offered
+template <typename T, typename TierOf>
+void OrderCandidates(std::vector<T>& items, std::size_t cap, TierOf&& tierOf)
+{
+    std::stable_sort(items.begin(), items.end(), [&tierOf](T const& a, T const& b) { return tierOf(a) < tierOf(b); });
+    if (items.size() > cap)
+        items.resize(cap);
+}
+
+// A held kill or loot target the bot has come within `reachYards` of and cannot see is passed over at once: the walk
+// has nothing left to gain and would stand until its stall clock
+inline bool BlindReached(float yards, float reachYards, bool inSight) { return yards <= reachYards && !inSight; }
+
 // One tick of a walk toward a held target or a place, `yards` from its end; `nearest` < 0 before its first tick.
 // A gain restarts its watch. A tick after a pause (travel carries the walk, or a fight moved the bot) first counts a
 // gain over `best`, the nearest any gain has reached, so pacing between two points is none; then the walk is measured

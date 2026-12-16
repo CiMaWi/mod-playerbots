@@ -203,6 +203,19 @@ protected:
     /* FOR MOVE FAR */
     const float pathFinderDis = 70.0f;
 
+    // What the approach walk is doing, for a caller's trace row (planner-3 PV4): read only
+    struct ApproachView
+    {
+        bool byTrip = false;
+        ObjectGuid object;
+        ObjectGuid awaited;
+    };
+    ApproachView ApproachState() const
+    {
+        return approachWalk ? ApproachView{approachWalk->byTrip, approachWalk->object, approachWalk->awaited}
+                            : ApproachView{};
+    }
+
 private:
     // GoTo's memory of this executor, fresh with each status: the rules' state, the local piece's progress (the one
     // observer's walk rule, TravelProgress::MaintainWalk) and its move stamp
