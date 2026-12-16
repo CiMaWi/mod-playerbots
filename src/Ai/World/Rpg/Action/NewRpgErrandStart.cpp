@@ -913,8 +913,11 @@ bool NewRpgInternal::StartErrand(PlayerbotAI* botAI, ErrandOrder const& order)
         UpkeepNeeds::RidingWhy const why = UpkeepNeeds::RidingReason(needs);
         UpkeepNeeds::RidingWhy const kept = UpkeepNeeds::RidingReason(visit->needs);
         WorldLogFormat::Alternatives numbers;
+        // A row holds five alternatives: where the word has four, gold gives way, so kept and replaced are written
         for (std::size_t i = 0; i < why.count; ++i)
-            numbers.Add({why.numbers[i].first, why.numbers[i].second});
+            if (why.count + 2 <= WorldLogFormat::DECISION_ALTERNATIVES ||
+                std::string_view(why.numbers[i].first) != "gold")
+                numbers.Add({why.numbers[i].first, why.numbers[i].second});
         numbers.Add({"kept", kept.need ? static_cast<float>(kept.need->funded) : 0.0f});
         numbers.Add({"replaced", replacesTrip ? 1.0f : 0.0f});
         WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Upkeep, "ride", why.word, static_cast<float>(why.price),
