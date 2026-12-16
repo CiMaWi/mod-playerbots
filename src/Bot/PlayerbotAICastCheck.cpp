@@ -446,7 +446,8 @@ bool PlayerbotAI::CanCastSpell(uint32 spellid, Unit* target, bool checkHasSpell,
         case SPELL_FAILED_OUT_OF_RANGE:
             // A reaction that breaks the own cast is cast the moment the cast stops and cannot walk into range first:
             // out of range it would break the cast for nothing, again on every tick (CF11 review)
-            if (!breakAsk)
+            // An auto-repeat shot starts out of range too and the core cancels it at its first update: no success (FP8)
+            if (!breakAsk && !spellInfo->IsAutoRepeatRangedSpell())
                 return true;
             castRefusal = CombatTally::CastRefusal::Range;
             return false;

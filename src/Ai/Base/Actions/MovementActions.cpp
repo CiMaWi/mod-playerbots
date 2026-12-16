@@ -608,12 +608,18 @@ bool MovementAction::MoveTo(uint32 mapId, float x, float y, float z, bool /*idle
     }
     else
     {
-        float modifiedZ;
+        float modifiedZ = z;
         uint32 pathType = 0;
-        Movement::PointsArray path = SearchForBestPath(x, y, z, modifiedZ, sPlayerbotAIConfig.MaxMovementSearchTime,
-                                                       normal_only, 8.0f, &pathType);
-        if (modifiedZ == INVALID_HEIGHT)
-            return false;
+        Movement::PointsArray path;
+        if (ownPath)
+            path = *ownPath;
+        else
+        {
+            path = SearchForBestPath(x, y, z, modifiedZ, sPlayerbotAIConfig.MaxMovementSearchTime, normal_only, 8.0f,
+                                     &pathType);
+            if (modifiedZ == INVALID_HEIGHT)
+                return false;
+        }
         float distance = bot->GetExactDist(x, y, modifiedZ);
         if (distance > 0.01f)
         {
@@ -842,8 +848,10 @@ bool MovementAction::ReachCombatTo(Unit* target, float distance)
 
     bool const skipWas = meshSkip;
     meshSkip = true;
+    ownPath = &path.GetPath();
     bool const moved = MoveTo(target->GetMapId(), endPos.x, endPos.y, endPos.z, false, false, false, false,
                               MovementPriority::MOVEMENT_COMBAT, true);
+    ownPath = nullptr;
     meshSkip = skipWas;
     if (moved)
         botAI->GetTravel().NoteMeshMove(meshKind == MeshMove::Kind::Other ? MeshMove::Kind::Follow : meshKind, meshType,

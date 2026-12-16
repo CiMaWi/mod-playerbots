@@ -100,6 +100,9 @@ private:
     // The kind a move counts as in MoveTo(Unit*) and MoveTo (WT71): MoveToLOS sets Combat around its own move
     MeshMove::Kind meshKind = MeshMove::Kind::Other;
     bool meshSkip = false;  // the caller counted this move itself: MoveTo does not count it again
+    // The path ReachCombatTo found and shortened, set around its own MoveTo: that move walks it to its end without a
+    // search of its own, whose height probe finds the lake floor under a target on water (FP8)
+    Movement::PointsArray const* ownPath = nullptr;
     bool wasMovementRestricted = false;
     void DoMovePoint(Unit* unit, float x, float y, float z, bool generatePath, bool backwards);
 };
