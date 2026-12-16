@@ -772,6 +772,15 @@ uint64 LogNow(Player* bot)
 
 GoalApply::BotSpot SpotOf(Player* bot) { return {bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY()}; }
 
+// Planner-3 PV3 (PV.1): whether a live entry of the failed attempts refuses a start where the bot stands (GoTo's step
+// 2 and a trip's first ask read the same); a bounded scan of the bot's record
+bool StartRefusedHere(PlayerbotAI* botAI, Player* bot)
+{
+    return ::FailedAttempts::RefusesStartAt(
+        botAI->GetTravel().Failures(), {bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()},
+        getMSTime());
+}
+
 // The level and XP as one number that grows with every XP gained (GoalApply::EndRun's grind and gather progress)
 uint64 XpNow(Player* bot) { return (static_cast<uint64>(bot->GetLevel()) << 32) | bot->GetUInt32Value(PLAYER_XP); }
 
@@ -1570,11 +1579,15 @@ GoalApply::StartResult StartOption(PlayerbotAI* botAI, Player* bot, GoalApply::B
     if (blocked)
         WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Upkeep, "not_yet", blocked,
                            static_cast<float>(goal.kind));
+    // Planner-3 PV3 (PV.1): the route cannot start while a live entry refuses a start where the bot stands (its
+    // order's walk would be refused at once, SpotEnd::Refused): no failure and no block, the next plan tries again
+    bool const startRefused = executor == GoalApply::Executor::Route && StartRefusedHere(botAI, bot);
     // Strength SG8 (PLAN 3.6): an interlude keeps the strength goal it interrupts (the needs' trip does not end an
     // earning): its run is set aside while the goal's status hands over and given back once the interlude holds
     std::optional<GoalApply::StrengthRun> aside = GoalApply::SetStrengthAside(goals, goal.kind);
     GoalApply::StartResult const result = GoalApply::StartActive(
-        goals, goal.kind, executor, {key, log, XpNow(bot), true, now, BlockMs(), GainNow(bot), blocked != nullptr},
+        goals, goal.kind, executor,
+        {key, log, XpNow(bot), true, now, BlockMs(), GainNow(bot), blocked != nullptr || startRefused},
         [&] { return StartGoal(botAI, bot, goals, goal, executor, tests, word); });
     if (result != GoalApply::StartResult::Started && aside)
         goals.strengthRun = std::move(aside);
@@ -3305,6 +3318,51 @@ void NoteAside(Player* bot, std::optional<QuestAside::Aside> const& aside)
     WorldLog::Decision(bot, WorldLogFormat::DecisionKind::QuestField, "set_aside", QuestAside::CauseName(aside->cause),
                        static_cast<float>(aside->count), {}, aside->quest);
 }
+
+// Planner-3 PV3 (PV.1): how the route's running order's end at the bot's spot is answered (GoalApply::SpotEnd), read
+// before its node's memory: a refused start and a same danger leave the node alone, and the same danger sets each
+// quest the order expects anything of aside (its node is remembered only when none was new: the bound of the answer)
+struct SpotAnswer
+{
+    GoalApply::SpotEnd end{GoalApply::SpotEnd::Counted};
+    bool remember{true};
+};
+
+SpotAnswer AnswerSpot(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, QuestOrder const& order,
+                      GoalApply::OrderFail cause, uint64 log)
+{
+    bool const refused = cause == GoalApply::OrderFail::Unreached && StartRefusedHere(botAI, bot);
+    GoalApply::SpotEnd const end = GoalApply::SpotEndOf(goals, cause, refused, SpotOf(bot), log);
+    bool newAside = false;
+    if (end == GoalApply::SpotEnd::SameDanger)
+        for (QuestOrderNeed const& need : order.expected)
+        {
+            std::optional<QuestAside::Aside> const aside = QuestAside::NoteDangerEnd(
+                goals.aside, need.quest, bot->GetLevel(), NewRpgInternal::QuestProgress(bot, need.quest));
+            NoteAside(bot, aside);
+            newAside = newAside || aside.has_value();
+        }
+    return {end, GoalApply::RemembersNode(end, newAside)};
+}
+
+// Planner-3 PV3: after the node's memory: an end that counts goes to the count of ends in place, a refused start and
+// a same danger end the route's run with its key free, and the same danger asks the plan without the quests it set
+// aside
+void EndAtSpot(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, GoalApply::SpotEnd end, uint64 log,
+               uint32 now)
+{
+    if (GoalApply::CountsInPlace(end))
+    {
+        if (GoalApply::EndInPlace(goals, SpotOf(bot), log, now, BlockMs()))
+            NoteStalled(bot, goals);  // the route goal's row
+        return;
+    }
+    if (!GoalApply::EndsRunHere(end))
+        return;
+    GoalApply::EndRunHere(goals);
+    if (end == GoalApply::SpotEnd::SameDanger)
+        botAI->planner.AskPlan(ASK_SITUATION);
+}
 }  // namespace
 
 void OnOrderEnd(PlayerbotAI* botAI, QuestOrder const& order, QuestOrderEnd end, bool reached)
@@ -3320,7 +3378,9 @@ void OnOrderEnd(PlayerbotAI* botAI, QuestOrder const& order, QuestOrderEnd end, 
     bool const route = GoalApply::IsRouteOrder(goals, order);
     uint64 const log = LogNow(bot);
     uint32 const now = getMSTime();
-    if (GoalApply::EndRouteOrder(goals, order, end, log, now, BlockMs(), reached))
+    SpotAnswer const spot =
+        route ? AnswerSpot(botAI, bot, goals, order, GoalApply::FailOfEnd(end, reached), log) : SpotAnswer{};
+    if (GoalApply::EndRouteOrder(goals, order, end, log, now, BlockMs(), reached, spot.remember))
         NoteStalled(bot, goals);  // the remembered node's row
     // Groups and guilds WS17c (WS.48): a questing member's route order that ended without success (dry, time, danger,
     // unreached, a stall) at its group's held stop ends that stop (`failed`). A help order (no own need of the bot's
@@ -3330,8 +3390,8 @@ void OnOrderEnd(PlayerbotAI* botAI, QuestOrder const& order, QuestOrderEnd end, 
         (end == QuestOrderEnd::Time || end == QuestOrderEnd::Dry || end == QuestOrderEnd::Danger ||
          end == QuestOrderEnd::Stall))
         QuestGroupBoard::Instance().NoteOrderFailed(bot->GetGUID().GetRawValue(), order.node);
-    if (route && GoalApply::EndInPlace(goals, SpotOf(bot), log, now, BlockMs()))
-        NoteStalled(bot, goals);  // the route goal's row
+    if (route)
+        EndAtSpot(botAI, bot, goals, spot.end, log, now);
     // Questing-4 QU36: a field quest the stall net ended ASIDE_STALLS orders of in one round is set aside
     if (route && end == QuestOrderEnd::Stall)
         for (uint32 const quest : FieldQuests(order))
@@ -3354,13 +3414,15 @@ void OnOrderFailed(PlayerbotAI* botAI, QuestOrder const& order, StatusEnd::Outco
     bool const route = GoalApply::IsRouteOrder(goals, order);
     uint64 const log = LogNow(bot);
     uint32 const now = getMSTime();
-    if (GoalApply::FailRouteOrder(goals, order, outcome, note, log, now, BlockMs()))
+    SpotAnswer const spot =
+        route ? AnswerSpot(botAI, bot, goals, order, GoalApply::FailOfOutcome(outcome), log) : SpotAnswer{};
+    if (GoalApply::FailRouteOrder(goals, order, outcome, note, log, now, BlockMs(), spot.remember))
         NoteStalled(bot, goals);  // the remembered node's row
     // WS17c: as an order's own failed end; a help order's fails no stop (OnOrderEnd)
     if (route && (state.purposeBits & STATE_PURPOSE_KIND_BIT) && !QuestFieldExec::HelpOnly(order))
         QuestGroupBoard::Instance().NoteOrderFailed(bot->GetGUID().GetRawValue(), order.node);
-    if (route && GoalApply::EndInPlace(goals, SpotOf(bot), log, now, BlockMs()))
-        NoteStalled(bot, goals);  // the route goal's row
+    if (route)
+        EndAtSpot(botAI, bot, goals, spot.end, log, now);
 }
 
 namespace
@@ -3900,7 +3962,11 @@ void PlannerHook(PlayerbotAI* botAI, Player* bot, std::function<bool(uint32)> co
 
     uint32 const sinceSnapshot = getMSTimeDiff(state.lastSnapshotMs, now);
     bool const first = !state.lastSnapshotMs;
-    bool const due = first || state.snapshotDue;  // questing-4 QU35: asked for at moments only (AskPlan), no clock
+    // Questing-4 QU35: a plan is asked for at moments (AskPlan), with one clock since planner-3 PV3 (PV.1): a bot in a
+    // fallback status asks every FALLBACK_ASK_MS, so its idling ends at the first plan with an option that can start
+    if (!first && state.goals && GoalApply::FallbackAskDue(state.goals->inFallback, sinceSnapshot))
+        state.AskPlan(ASK_OTHER);
+    bool const due = first || state.snapshotDue;
     if (GoalsDataReady())
     {
         if (!due || (!first && sinceSnapshot < GoalApply::MIN_SNAPSHOT_MS))

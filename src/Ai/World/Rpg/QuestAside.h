@@ -28,10 +28,16 @@ constexpr std::size_t MAX_QUESTS = 25;     // the quest log's slots: a round and
 enum class Cause : std::uint8_t
 {
     SeenEmpty,
-    StallNet
+    StallNet,
+    Danger  // planner-3 PV3 (PV.1): the same danger ended its order again (NoteDangerEnd)
 };
 
-inline std::string_view CauseName(Cause cause) { return cause == Cause::SeenEmpty ? "seen_empty" : "stall_net"; }
+inline std::string_view CauseName(Cause cause)
+{
+    if (cause == Cause::Danger)
+        return "danger";
+    return cause == Cause::SeenEmpty ? "seen_empty" : "stall_net";
+}
 
 // A quest's round: since its first note or its last credit
 struct Round
@@ -140,6 +146,16 @@ inline std::optional<Aside> NoteStallEnd(Book& book, std::uint32_t quest, std::u
     if (++round.stalls < ASIDE_STALLS)
         return std::nullopt;
     return Detail::SetAside(book, round, level, Cause::StallNet, round.stalls);
+}
+
+// Planner-3 PV3 (PV.1): a route order expecting anything of `quest` ended by danger where the danger end before it
+// was (GoalApply::SpotEnd::SameDanger): the bot gives the place up, and the quest is set aside at once (the user: a
+// place judged too dangerous is given up for another quest)
+inline std::optional<Aside> NoteDangerEnd(Book& book, std::uint32_t quest, std::uint8_t level, std::uint32_t progress)
+{
+    if (!quest || Detail::IsAside(book, quest))
+        return std::nullopt;
+    return Detail::SetAside(book, Detail::RoundOf(book, quest, progress), level, Cause::Danger, 1);
 }
 
 // The quests still set aside, sorted; progressOf(quest) gives the quest's progress, none when it left the log. A

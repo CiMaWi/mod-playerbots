@@ -5068,11 +5068,13 @@ int main()
               "the mark does not carry into the next run (blocked goal stays blocked, the next one gains and is "
               "free); a route's run never stalls, its order fails instead (FailsOrder)");
 
-        // Landing K beside questing WQ42 (EndInPlace): an order ended by danger is an end as any other for the route's
-        // count. A bot that gives up three orders in a row within IN_PLACE_YD of where the first began (it rose there
-        // each time, or three ways from one spot were refused) remembers three nodes with the outcome danger, and the
-        // third end fails the route's goal with questing's row abandoned/in_place; an end elsewhere counts anew. The
-        // calls in the order of RpgStatus::End: Planner::OnOrderFailed (the node, then the count), then OnStatusEnd
+        // Planner-3 PV3 (PV.1, replacing landing K's count of danger ends, WQ42): a danger end is no end in place.
+        // The first at a spot remembers its node; one within IN_PLACE_YD of the last at this log is the same danger,
+        // which sets each quest of its order aside (QuestAside::NoteDangerEnd), remembers no node while a quest was
+        // new, and ends the route's run with its key free (EndRunHere), so the next plan (without the quests set
+        // aside) takes the next quest. Invariant: N danger ends in a row at one spot give one node block, N - 1
+        // quests set aside, never the row abandoned/in_place, and leave the route startable. The calls in the order
+        // of Planner::OnOrderFailed: AnswerSpot (SpotEndOf, the set-aside), the node, then EndAtSpot
         constexpr std::uint32_t NOW = 2000;
         std::vector<QuestOrder> orders;
         for (std::int32_t cell = 0; cell < 8; ++cell)
@@ -5082,16 +5084,30 @@ int main()
             GoalKey(Typed(GoalKind::Quest, Goals::TargetType::Route, Goals::ROUTE_REASON, 0), Executor::Route);
         BotSpot const rise{0, 100.0f, 100.0f};
         BotSpot const elsewhere{0, 130.0f, 100.0f};
-        auto const onRoute = [&orders, hubRoute]()
+        // The next plan: the route of the orders whose quests are not set aside (Goals::Situation::setAsideQuests)
+        auto const plan = [&orders, hubRoute](BotGoals& goals)
+        {
+            std::vector<QuestOrder> left;
+            for (QuestOrder const& order : orders)
+                if (!QuestAside::Detail::IsAside(goals.aside, order.expected.front().quest))
+                    left.push_back(order);
+            TakePlan(goals, RouteOf(left), 1000);
+            BeginRun(goals, hubRoute, LOG);
+        };
+        auto const onRoute = [&plan]()
         {
             BotGoals goals;
             goals.slot.Set(GoalOf(GoalKind::Quest, 1, Source::Planner));
-            TakePlan(goals, RouteOf(orders), 1000);
-            BeginRun(goals, hubRoute, LOG);
+            plan(goals);
             return goals;
         };
-        auto const leaves = [](BotGoals& goals, BotSpot const& begun, BotSpot const& ended, std::vector<StallRow>& rows)
+        // One route order begun at `begun`, failed by `outcome` at `ended`; `refused`: a live entry refuses a start
+        // there. A run ended here is started again from the next plan, as the idle step would
+        auto const leaves = [&plan](BotGoals& goals, BotSpot const& begun, BotSpot const& ended, Outcome outcome,
+                                    bool refused, std::vector<StallRow>& rows)
         {
+            if (!goals.run.running)
+                plan(goals);
             NodeMemory const memory = RememberedNodes(goals, LOG, NOW, BLOCK);
             RouteNext const next = NextOrder(goals, [](QuestOrderNeed const&) { return true; }, memory);
             if (next.step != RouteStep::Order)
@@ -5099,38 +5115,77 @@ int main()
             QuestOrder const order = *next.order;
             NoteRouteStart(goals, begun, LOG);
             bool const route = IsRouteOrder(goals, order);
-            if (FailsOrder(Outcome::Danger) && FailRouteOrder(goals, order, Outcome::Danger, "danger", LOG, NOW, BLOCK))
+            SpotEnd const end = SpotEndOf(goals, FailOfOutcome(outcome), refused, ended, LOG);
+            bool newAside = false;
+            if (end == SpotEnd::SameDanger)
+                for (QuestOrderNeed const& need : order.expected)
+                    newAside = QuestAside::NoteDangerEnd(goals.aside, need.quest, 5, 0).has_value() || newAside;
+            if (FailRouteOrder(goals, order, outcome, StatusEnd::Word(outcome), LOG, NOW, BLOCK,
+                               RemembersNode(end, newAside)))
                 rows.push_back(*std::exchange(goals.stallRow, std::nullopt));
-            if (route && EndInPlace(goals, ended, LOG, NOW, BLOCK))
+            if (route && CountsInPlace(end) && EndInPlace(goals, ended, LOG, NOW, BLOCK))
                 rows.push_back(*std::exchange(goals.stallRow, std::nullopt));
-            NoteStatusEnd(goals, Outcome::Danger, false, "danger");
+            if (EndsRunHere(end))
+                EndRunHere(goals);
+            NoteStatusEnd(goals, outcome, false, StatusEnd::Word(outcome));
+        };
+        auto const inPlaceRow = [](std::vector<StallRow> const& rows)
+        {
+            return std::any_of(rows.begin(), rows.end(),
+                               [](StallRow const& row) { return std::string(row.note) == IN_PLACE_WORD; });
         };
         BotGoals looped = onRoute();
         std::vector<StallRow> rows;
-        leaves(looped, rise, rise, rows);
-        leaves(looped, rise, rise, rows);
-        bool const afterTwo = looped.run.running && looped.run.danger && rows.size() == 2 &&
-                              GoalApply::MayStart(looped, hubRoute, LOG, NOW, BLOCK);
-        leaves(looped, rise, rise, rows);
-        bool const failed = !looped.run.running && !GoalApply::MayStart(looped, hubRoute, LOG, NOW, BLOCK) &&
-                            rows.size() == 4 && rows[0].outcome == Outcome::Danger &&
-                            rows[1].outcome == Outcome::Danger && rows[2].outcome == Outcome::Danger &&
-                            std::string(rows[2].note) == "danger" && rows[3].outcome == Outcome::Abandoned &&
-                            std::string(rows[3].note) == IN_PLACE_WORD;
-        start(looped, GoalKind::Grind, NEXT);
-        bool const clean = looped.run.running && looped.run.key == NEXT && !looped.run.danger;
+        for (int end = 0; end < 5; ++end)
+            leaves(looped, rise, rise, Outcome::Danger, false, rows);
+        bool const sameDanger = rows.size() == 1 && rows[0].outcome == Outcome::Danger &&
+                                looped.aside.aside.size() == 4 && !inPlaceRow(rows) &&
+                                GoalApply::MayStart(looped, hubRoute, LOG, NOW, BLOCK) &&
+                                looped.aside.aside.back().cause == QuestAside::Cause::Danger;
         BotGoals moved = onRoute();
         std::vector<StallRow> movedRows;
-        leaves(moved, rise, rise, movedRows);
-        leaves(moved, rise, rise, movedRows);
-        leaves(moved, rise, elsewhere, movedRows);
-        bool const anew = moved.run.running && movedRows.size() == 3 && moved.inPlace.count == 0 &&
-                          GoalApply::MayStart(moved, hubRoute, LOG, NOW, BLOCK);
-        Check(afterTwo && failed && clean && anew,
-              "a route's orders ended by danger count as ends in place (WQ42): two leave the route going, the third "
-              "within 10 yd of where the first began fails its goal with the row abandoned/in_place after three node "
-              "rows danger, and the next run starts without the mark; a third end 30 yd away counts anew (mutants: "
-              "Danger out of FailsOrder, the mark kept by EndInPlace's end)");
+        leaves(moved, rise, rise, Outcome::Danger, false, movedRows);
+        leaves(moved, elsewhere, elsewhere, Outcome::Danger, false, movedRows);
+        bool const anew = moved.run.running && movedRows.size() == 2 && moved.aside.aside.empty();
+        Check(sameDanger && anew,
+              "PV3: five danger ends at one spot give one node block (the first) and set the next four orders' "
+              "quests aside (cause danger), with no abandoned/in_place row and the route still startable; a danger "
+              "end 30 yd away is a first one again (mutants: SpotEndOf without SameDanger, RemembersNode always)");
+
+        // Planner-3 PV3 (PV.1): a refused start is no end in place. Three route orders in a row whose start a live
+        // entry refuses where they began remember no node, count nothing and end the run with the route's key free
+        // (the route starts again once the refusal lapsed: StartOption's NotYet); the same three ends with no
+        // refusal there are the loop the count guards (abandoned/in_place), and a walk that failed far from where it
+        // began is no refused start
+        BotGoals refusedBot = onRoute();
+        std::vector<StallRow> refusedRows;
+        for (int end = 0; end < 3; ++end)
+            leaves(refusedBot, rise, rise, Outcome::Abandoned, true, refusedRows);
+        BotGoals ranBot = onRoute();
+        std::vector<StallRow> ranRows;
+        for (int end = 0; end < 3; ++end)
+            leaves(ranBot, rise, rise, Outcome::Abandoned, false, ranRows);
+        BotGoals far = onRoute();
+        far.spotEnds.begun = elsewhere;
+        bool const farCounted = SpotEndOf(far, OrderFail::Unreached, true, rise, LOG) == SpotEnd::Counted;
+        Check(refusedRows.empty() && !refusedBot.stalled &&
+                  GoalApply::MayStart(refusedBot, hubRoute, LOG, NOW, BLOCK) && ranRows.size() == 4 &&
+                  inPlaceRow(ranRows) && farCounted,
+              "PV3: three refused starts in a row block no node and not the route (the route is startable), three "
+              "failed walks that ran block three nodes and the route (abandoned/in_place), and a failed walk 30 yd "
+              "from its start is counted (mutant: SpotEndOf ignores refusedHere)");
+
+        // Planner-3 PV3 (PV.1): a fallback status asks a plan every FALLBACK_ASK_MS, and a blocked key that lapsed
+        // can start at the next one
+        BotGoals idle = onRoute();
+        BlockKey(idle, hubRoute, LOG, NOW, BLOCK);
+        NoteFallback(idle, Fallback::Stalled, NOW);
+        Check(!FallbackAskDue(false, 60000) && !FallbackAskDue(true, FALLBACK_ASK_MS - 1) &&
+                  FallbackAskDue(idle.inFallback, FALLBACK_ASK_MS) && FALLBACK_ASK_MS < FALLBACK_STATUS_MS &&
+                  !GoalApply::MayStart(idle, hubRoute, LOG, NOW + FALLBACK_ASK_MS, BLOCK) &&
+                  GoalApply::MayStart(idle, hubRoute, LOG, NOW + BLOCK + FALLBACK_ASK_MS, BLOCK),
+              "PV3: a bot in a fallback status asks a plan from FALLBACK_ASK_MS after its last job, well before the "
+              "status's bound, and its route starts at the first ask after the block lapsed (mutant: no ask)");
     }
 
     // WT63e: the planner's bag order buys once (WT63c review: an order bought at every stop) and alone
