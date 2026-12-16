@@ -49,8 +49,10 @@ struct HeldTrip
     uint16 giversSkipped{0};  // PT2: givers in reach the follower skipped (a far-round approach, a give-up)
     bool aside{false};        // QT38: the follower turned aside to a quest giver in reach; its clocks pause meanwhile
     // The follower's judged order (NewRpgTravelWalk.cpp, WT64g): where the last accepted order to walkTo was given,
-    // the orders in a row that moved nothing (TravelWalk::StillOrder), and a refusal MoveFarTo ends the leg with
+    // the orders in a row that moved nothing (TravelWalk::StillOrder), and a refusal MoveFarTo ends the leg with;
+    // walkOrderMs: when that order was given (getMSTime, 0: none), against the steering layer's last step (PV2)
     WorldPosition walkOrderAt;
+    uint32 walkOrderMs{0};
     uint8 walkStill{0};
     TravelLegs::FailReason walkRefused{TravelLegs::FailReason::None};
     std::optional<TravelLifecycle::PassengerMotion> passengerMotion;

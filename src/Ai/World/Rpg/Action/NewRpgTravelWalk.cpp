@@ -238,6 +238,7 @@ bool NewRpgTravelAction::MoveFarToImpl(HeldTrip& travel, WorldPosition dest)
     {
         travel.walkTo = dest;
         travel.walkOrderAt = WorldPosition();
+        travel.walkOrderMs = 0;
         travel.walkStill = 0;
     }
 
@@ -349,7 +350,10 @@ bool NewRpgTravelAction::MoveFarToImpl(HeldTrip& travel, WorldPosition dest)
     float const moved = travel.walkOrderAt == WorldPosition() ? std::numeric_limits<float>::max()
                                                               : bot->GetExactDist(travel.walkOrderAt);
     std::uint8_t const strikesBefore = travel.walkStill;
-    bool const still = carried && TravelWalk::StillOrder(travel.walkStill, !newDest, moved, yards);
+    // A steering step since the last order (a hold, a way round) voids its comparison: the layer held or moved the
+    // bot, and the hold ends in the layer's decision, never in a refused walk (planner-3 PV2, PV.1)
+    bool const stepped = TravelWalk::SteppedSince(Steering::LastStepOf(botAI).atMs, travel.walkOrderMs);
+    bool const still = carried && TravelWalk::StillOrder(travel.walkStill, !newDest, moved, yards, stepped);
     if (!carried || still || travel.walkStill > strikesBefore)
         StillOrderRow(bot, botAI, travel, carried, moved, yards);
     if (!carried || still)
@@ -385,5 +389,6 @@ bool NewRpgTravelAction::MoveFarToImpl(HeldTrip& travel, WorldPosition dest)
                   bot->movespline->Initialized() ? bot->movespline->MaxPathIdx() + 1 : 0,
                   static_cast<int>(bot->GetMotionMaster()->GetCurrentMovementGeneratorType()), OrderWord(travel.trip));
     travel.walkOrderAt = WorldPosition(bot);
+    travel.walkOrderMs = getMSTime();
     return true;
 }
