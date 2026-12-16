@@ -375,6 +375,8 @@ bool NewRpgInternal::StartErrand(PlayerbotAI* botAI, ErrandOrder const& order)
     // vendors that cover them (the immutable index; one snapshot on the bot's map thread)
     std::shared_ptr<Planner::UpkeepIndex const> const index =
         Planner::UpkeepIndexReady() ? Planner::CurrentUpkeepIndex() : nullptr;
+    // A start inside a running errand trip reads that trip's kept list (its plan's funding): the riding row says so
+    bool const replacesTrip = std::holds_alternative<NewRpgInfo::Errands>(botAI->rpgInfo.data);
     std::shared_ptr<UpkeepNeeds::VisitNeeds const> const visit = index ? ErrandNeeds(botAI, index) : nullptr;
     UpkeepNeeds::NeedList needs;
     std::unordered_map<uint32, Planner::StockMask> cover;
@@ -903,6 +905,21 @@ bool NewRpgInternal::StartErrand(PlayerbotAI* botAI, ErrandOrder const& order)
                                : order.reason                                   ? order.reason
                                                                                 : "worth_it";
     WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Errand, tripWord, reason, tripMinutes * MINUTE, weighed);
+    // The trip start's riding row (PV10), for a bot whose lowest missing rank it may learn: the reason of the start's
+    // funded list, ref the rank's spell; kept: what the list the trip keeps for a first stop in reach funds the riding
+    // need; replaced: the start came inside a running errand trip
+    if (WorldLog::Active() && visit && !needs.ranks.empty() && needs.ranks.front().eligible)
+    {
+        UpkeepNeeds::RidingWhy const why = UpkeepNeeds::RidingReason(needs);
+        UpkeepNeeds::RidingWhy const kept = UpkeepNeeds::RidingReason(visit->needs);
+        WorldLogFormat::Alternatives numbers;
+        for (std::size_t i = 0; i < why.count; ++i)
+            numbers.Add({why.numbers[i].first, why.numbers[i].second});
+        numbers.Add({"kept", kept.need ? static_cast<float>(kept.need->funded) : 0.0f});
+        numbers.Add({"replaced", replacesTrip ? 1.0f : 0.0f});
+        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Upkeep, "ride", why.word, static_cast<float>(why.price),
+                           numbers, why.rank ? why.rank->rank.spellId : 0);
+    }
     // The bank and mail errands it takes, then the errands it leaves out: those at a place the record refuses
     // (place_refused), the detour rule's refusals (detour_not_worth, too_far, no_stop)
     if (WorldLog::Active())
