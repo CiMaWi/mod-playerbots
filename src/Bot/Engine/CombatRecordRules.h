@@ -21,6 +21,23 @@ namespace CombatRecordRules
 constexpr std::uint32_t KEY_EXACT_MAX = 16777216;
 constexpr float KeyNumber(std::uint32_t key) { return key > KEY_EXACT_MAX ? 0.0f : static_cast<float>(key); }
 
+// The core's numbers CanStop reads (static_assert in CombatRecord.cpp): SPELL_INTERRUPT_FLAG_INTERRUPT,
+// CHANNEL_INTERRUPT_FLAG_INTERRUPT, SPELL_PREVENTION_TYPE_SILENCE
+constexpr std::uint32_t CAST_FLAG_INTERRUPT = 0x08;
+constexpr std::uint32_t CHANNEL_FLAG_INTERRUPT = 0x08;
+constexpr std::uint32_t PREVENTION_SILENCE = 1;
+
+// Whether an interrupt can stop a cast, as the core's interrupt effect asks (SpellEffects.cpp, EffectInterruptCast):
+// a cast by its own interrupt flag, a channel by the separate channel flag; prevented by silence; the caster not
+// immune to the interrupt mechanic (CFD1, MEASURES §6.1)
+constexpr bool CanStop(bool channel, std::uint32_t interruptFlags, std::uint32_t channelInterruptFlags,
+                       std::uint32_t preventionType, bool immune)
+{
+    bool const flag =
+        channel ? (channelInterruptFlags & CHANNEL_FLAG_INTERRUPT) != 0 : (interruptFlags & CAST_FLAG_INTERRUPT) != 0;
+    return flag && preventionType == PREVENTION_SILENCE && !immune;
+}
+
 // combat_heal's over: the amount before the heal minus what landed (a heal absorb's share included)
 constexpr std::uint32_t Overheal(std::uint32_t before, std::uint32_t landed)
 {

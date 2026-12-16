@@ -238,6 +238,10 @@ void OnEnter(Player* player, Unit* enemy)
     uint32 const now = getMSTime();
     bool const opens = !botAI->fightTally.IsOpen();
     botAI->fightTally.Open(now, group ? group->GetMembersCount() : 1, ReadingOf(player), PlayerbotAI::IsRanged(player));
+    // FightActs (CFD1): a big cooldown known and ready, read once at the open; the first enemy's rank
+    if (opens && CombatRecord::BigCooldownReady(player))
+        botAI->fightTally.NoteBigReady();
+    botAI->fightTally.NoteRank(CombatRecord::RankOf(enemy));
     if (botAI->combatRecord)
         botAI->combatRecord->NewFight();
     // casttrace: the state at the pull, and the sample clock starts; a fight that opens outside the combat engine
@@ -299,6 +303,8 @@ void Write(Player* player, Summary const& fight, char const* outcome)
         MoreId(player->GetLevel(), player->getClass(), AiFactory::GetPlayerSpecTab(player), power,
                fight.lowestHealthPct, Percent(player->GetPower(power), player->GetMaxPower(power)), !fight.ticked);
     EventLog::Emit(player, EventLog::EventType::FightMore, outcome, more, static_cast<int64>(MoreAmount(fight)));
+    EventLog::Emit(player, EventLog::EventType::FightActs, outcome, ActsId(fight),
+                   static_cast<int64>(ActsAmount(fight)));
 }
 
 bool IsCast(Action* action) { return dynamic_cast<CastSpellAction*>(action) != nullptr; }

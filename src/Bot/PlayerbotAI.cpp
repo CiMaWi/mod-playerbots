@@ -4300,6 +4300,10 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
         target != bot && InterruptFollows(sPlayerbotAIConfig.TacticInterrupt) && TacticEnabledHere(TacticId::Interrupt);
     if (counting || followsKick)
         interruptHit = ReadInterruptHit(bot, spellInfo, target);
+    // FightActs (CFD1): an interrupt pressed in the open fight, vain when its target has no cast it can stop (read
+    // before the cast, which stops it)
+    bool const tallyInterrupt = fightTally.IsOpen() && spellInfo->HasEffect(SPELL_EFFECT_INTERRUPT_CAST);
+    bool const interruptVain = tallyInterrupt && !CombatRecord::CastStoppable(target);
 
     if (counting)
     {
@@ -4407,6 +4411,11 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
     }
 
     forceRebuff.NoteCast(spellInfo);
+
+    if (tallyInterrupt)
+        fightTally.NoteInterrupt(interruptVain);
+    if (fightTally.IsOpen() && CombatRecord::BigCooldown(spellInfo))
+        fightTally.NoteBigCooldown();
 
     tactics->AfterCast(spellId, spellInfo, spell, target,
                        {.oldSel = oldSel,
@@ -4541,6 +4550,10 @@ bool PlayerbotAI::CastSpell(uint32 spellId, float x, float y, float z, Item* ite
     SpellCastResult result = spell->prepare(&targets);
     if (result != SPELL_CAST_OK)
         return false;
+
+    // FightActs (CFD1): a big cooldown used in the open fight
+    if (fightTally.IsOpen() && CombatRecord::BigCooldown(spellInfo))
+        fightTally.NoteBigCooldown();
 
     // WaitForSpellCast(spell);
     aiObjectContext->GetValue<LastSpellCast&>("last spell cast")->Get().Set(spellId, bot->GetGUID(), time(nullptr));

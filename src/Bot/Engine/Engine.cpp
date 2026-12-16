@@ -548,6 +548,9 @@ bool Engine::DoNextAction(Unit* /*unit*/, uint32 /*depth*/, bool minimal)
                 reading.healthPct = static_cast<uint32>(bot->GetHealthPct());
                 reading.powerPct = CombatTally::Percent(power, maxPower);
                 reading.atCap = CombatTally::AtCap(powerKind, power, maxPower);
+                // FightActs (CFD1): the idle time swinging, the highest rank of the victims
+                reading.swinging = swinging;
+                reading.rank = CombatRecord::RankOf(bot->GetVictim());
                 // the 50-minute split is the bot's update's (CombatTally::OnUpdate, CF.32)
                 botAI->fightTally.Tick(now, share, enemies, executedCast, reading);
             }

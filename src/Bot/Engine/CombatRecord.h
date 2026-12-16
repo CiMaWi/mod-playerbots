@@ -119,6 +119,19 @@ Known KnownOf(Player* bot, SpellInfo const* info);
 // A unit's power as a player reads it (CombatKinds::Points of its own power kind)
 std::uint32_t PowerOf(Unit const* unit);
 
+// The game's answer whether an interrupt can stop the caster's cast of the spell (CombatRecordRules::CanStop; a
+// channelled spell by its channel flag)
+bool CanStop(Unit const* caster, SpellInfo const* info);
+// The unit casts (in its cast time) or channels now a spell an interrupt can stop
+bool CastStoppable(Unit const* unit);
+// A big cooldown (CFD1, CombatTally::BigByRecovery) a fight can use: not passive, not barred from combat, not a trade
+// skill, an item's creation or a teleport
+bool BigCooldown(SpellInfo const* info);
+// The bot knows a big cooldown that is ready: a walk over its spells, once at a fight's open
+bool BigCooldownReady(Player* bot);
+// A unit's rank as awareness reads it (AwarenessRules::Rank's value); a player or no unit is Normal (0)
+std::uint32_t RankOf(Unit const* unit);
+
 // The bot stops its own cast (CF11, I-C6): its stopped row has by_self 1 and the reason (CastBreakRules.h). Every stop
 // the code names goes through here; any other stop of its own cast inside its own update (OwnUpdate) is `other`. A
 // spell in flight is never stopped

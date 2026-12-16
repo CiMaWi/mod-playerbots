@@ -12,8 +12,11 @@
 #include <utility>
 
 #include "AllSpellScript.h"
+#include "Awareness.h"
 #include "CastBreakRules.h"
+#include "CombatTally.h"
 #include "CombatTrace.h"
+#include "Creature.h"
 #include "EventWanted.h"
 #include "Item.h"
 #include "ObjectAccessor.h"
@@ -28,6 +31,7 @@
 #include "SpellAuraDefines.h"
 #include "SpellAuras.h"
 #include "SpellInfo.h"
+#include "SpellMgr.h"
 #include "Timer.h"
 #include "UnitScript.h"
 #include "WorldLog.h"
@@ -108,6 +112,9 @@ static_assert(CombatKinds::SHARE_WORDS.size() == CombatTally::SHARE_COUNT + 1 &&
               static_cast<std::size_t>(CombatTally::Share::Idle) == 0 &&
               static_cast<std::size_t>(CombatTally::Share::Acting) == 4);
 static_assert(MAX_RUNES == 6);
+static_assert(CombatRecordRules::CAST_FLAG_INTERRUPT == SPELL_INTERRUPT_FLAG_INTERRUPT &&
+              CombatRecordRules::CHANNEL_FLAG_INTERRUPT == CHANNEL_INTERRUPT_FLAG_INTERRUPT &&
+              CombatRecordRules::PREVENTION_SILENCE == SPELL_PREVENTION_TYPE_SILENCE);
 
 namespace
 {
@@ -156,6 +163,8 @@ constexpr std::string_view CHOICE_OFF = "off";
 constexpr std::string_view CHOICE_START = "start";
 constexpr std::string_view CHOICE_DONE = "done";
 constexpr std::string_view CHOICE_STOPPED = "stopped";
+// a channel without a cast time: its start (CFD1; the core's cast time of such a channel is 0, so it has no start row)
+constexpr std::string_view CHOICE_CHANNEL = "channel";
 
 struct Found
 {
@@ -219,23 +228,20 @@ void EffectRow(uint32 bot, std::string_view choice, std::string_view reason, flo
     WorldLog::Decision(bot, DecisionKind::CombatEffect, choice, reason, value, alternatives, info->Id);
 }
 
-// The game's answer whether an interrupt can stop this cast
-bool CanStop(Unit const* caster, SpellInfo const* info)
-{
-    return (info->InterruptFlags & SPELL_INTERRUPT_FLAG_INTERRUPT) &&
-           info->PreventionType == SPELL_PREVENTION_TYPE_SILENCE &&
-           !caster->m_spellImmune[IMMUNITY_MECHANIC].count(MECHANIC_INTERRUPT);
-}
-
 // One row per cast: the caster's (a traced bot, its pet), else the traced bot (or its pet's owner) a hostile caster
 // aims at or attacks
 void CastRow(Spell* spell, Unit* caster, SpellInfo const* info, std::string_view choice, CastBreak::Reason why)
 {
     if (!spell || !caster || !info || spell->IsTriggered())
         return;
-    // OnSpellPrepare comes after an instant's cast: only a cast with a cast time has a start
+    // OnSpellPrepare comes after an instant's cast: only a cast with a cast time has a start; a channel without one
+    // writes its channel row instead, its value the channel's duration (CFD1: an enemy channel shows with its can_stop)
     if (choice == CHOICE_START && spell->GetCastTime() <= 0)
-        return;
+    {
+        if (!info->IsChanneled())
+            return;
+        choice = CHOICE_CHANNEL;
+    }
 
     // the target by its guid: the stored pointer can dangle when the target left the map before a cancel (a caster's
     // death interrupts a cast whose target is gone)
@@ -261,16 +267,57 @@ void CastRow(Spell* spell, Unit* caster, SpellInfo const* info, std::string_view
 
     WorldLogFormat::Alternatives alternatives;
     alternatives.Add({"unit", KeyNumber(KeyOf(caster))});
-    alternatives.Add({"can_stop", CanStop(caster, info) ? 1.0f : 0.0f});
+    alternatives.Add({"can_stop", CombatRecord::CanStop(caster, info) ? 1.0f : 0.0f});
     // a combat row keeps to three alternatives: a stop's reason code is its value
     if (choice == CHOICE_STOPPED)
         alternatives.Add({"by_self", why != CastBreak::Reason::None ? 1.0f : 0.0f});
     else
         alternatives.Add({"target", KeyNumber(KeyOf(target))});
     float const value = choice == CHOICE_START     ? CombatRecordRules::Seconds(spell->GetCastTime())
+                        : choice == CHOICE_CHANNEL ? CombatRecordRules::Seconds(info->GetDuration())
                         : choice == CHOICE_STOPPED ? static_cast<float>(why)
                                                    : 0.0f;
     WorldLog::Decision(found.state->key, DecisionKind::CombatCast, choice, reason, value, alternatives, info->Id);
+}
+
+// FightActs (CFD1): the open fight of a player bot. The always-on hooks' path, after their cheapest tests; the hook
+// runs on the map thread of the unit it names, which is the bot's own
+CombatTally::Fight* OpenFightOf(Unit* unit)
+{
+    if (!unit || !unit->IsPlayer())
+        return nullptr;
+    PlayerbotAI* const botAI = GET_PLAYERBOT_AI(unit->ToPlayer());
+    return botAI && botAI->fightTally.IsOpen() ? &botAI->fightTally : nullptr;
+}
+
+// FightActs: a bot's area spell hit an enemy under a crowd control that damage breaks (the hook comes before the
+// damage, so the control is still on)
+void AreaOnControlled(Unit* attacker, Unit* target, SpellInfo const* info)
+{
+    if (!attacker || !target || !info || !attacker->IsPlayer() || !info->IsAffectingArea())
+        return;
+    if (!target->HasBreakableByDamageCrowdControlAura() || !attacker->IsHostileTo(target))
+        return;
+    if (CombatTally::Fight* const fight = OpenFightOf(attacker))
+        fight->NoteAreaOnControlled();
+}
+
+// FightActs: the core cut a bot's own cast for its own move: a cast in its cast time by Spell::update's movement test
+// (a cancel by itself), a channel by its move flag (Unit::RemoveAurasWithInterruptFlags, not by itself). Not a stop
+// the code names (CastBreak), and not while the bot is controlled or falling: a fear or a knockback moves it too
+void OwnMoveCut(Spell* spell, Unit* caster, SpellInfo const* info, bool bySelf)
+{
+    if (!spell || !caster || !info || !caster->IsPlayer() || spell->IsTriggered())
+        return;
+    bool const cut = info->IsChanneled() ? !bySelf && spell->getState() == SPELL_STATE_CASTING &&
+                                               (info->ChannelInterruptFlags & AURA_INTERRUPT_FLAG_MOVE)
+                                         : bySelf && spell->getState() == SPELL_STATE_PREPARING &&
+                                               (info->InterruptFlags & SPELL_INTERRUPT_FLAG_MOVEMENT);
+    if (!cut || caster == stopping || !caster->isMoving() || caster->HasUnitState(UNIT_STATE_LOST_CONTROL) ||
+        caster->HasUnitMovementFlag(MOVEMENTFLAG_FALLING | MOVEMENTFLAG_FALLING_FAR))
+        return;
+    if (CombatTally::Fight* const fight = OpenFightOf(caster))
+        fight->NoteOwnMoveCut();
 }
 
 // A damage hook's amount before absorb and resist into the attacker's table (a traced bot or its pet)
@@ -299,18 +346,20 @@ public:
 
     void ModifyHealReceived(Unit* /*target*/, Unit* /*healer*/, uint32& heal, SpellInfo const* spellInfo) override
     {
-        if (!CombatRecord::Any())
-            return;
-        PerfMonitorScope scope(HookPerf());
+        // always stored: OnHeal's one Take serves the fight's overheal (FightActs) and the trace alike
         healSlot.Store(heal, spellInfo ? spellInfo->Id : 0);
     }
 
     void OnHeal(Unit* healer, Unit* receiver, uint32& gain) override
     {
+        CombatRecordRules::HealSlot const slot = healSlot.Take();
+        // FightActs (CFD1): the heals of a bot and of its pets and totems, as the trace's rows count them
+        if (healer && (gain || slot.amount) && (healer->IsPlayer() || healer->IsControlledByPlayer()))
+            if (CombatTally::Fight* const fight = OpenFightOf(healer->GetCharmerOrOwnerPlayerOrPlayerItself()))
+                fight->NoteHeal(gain, CombatRecordRules::Overheal(slot.amount, gain));
         if (!CombatRecord::Any())
             return;
         PerfMonitorScope scope(HookPerf());
-        CombatRecordRules::HealSlot const slot = healSlot.Take();
         Found const found = Find(healer);
         if (!found || !receiver)
             return;
@@ -363,6 +412,8 @@ public:
 
     void ModifySpellDamageTaken(Unit* target, Unit* attacker, int32& damage, SpellInfo const* spellInfo) override
     {
+        if (damage > 0)
+            AreaOnControlled(attacker, target, spellInfo);
         if (!CombatRecord::Any())
             return;
         PerfMonitorScope scope(HookPerf());
@@ -374,6 +425,8 @@ public:
     void ModifyPeriodicDamageAurasTick(Unit* target, Unit* attacker, uint32& damage,
                                        SpellInfo const* spellInfo) override
     {
+        if (damage)
+            AreaOnControlled(attacker, target, spellInfo);
         if (!CombatRecord::Any())
             return;
         PerfMonitorScope scope(HookPerf());
@@ -480,12 +533,13 @@ public:
 
     void OnSpellCastCancel(Spell* spell, Unit* caster, SpellInfo const* spellInfo, bool bySelf) override
     {
-        if (!CombatRecord::Any())
-            return;
         // an automatic attack (Auto Shot, a wand's Shoot) or an on-next-swing spell is no cast: its end is no stop
         // (Spell::cancel has cleared the spell's own autorepeat flag before this hook: ask the spell data)
         if ((spellInfo && spellInfo->IsAutoRepeatRangedSpell()) ||
             (spell && spell->GetCurrentContainer() == CURRENT_MELEE_SPELL))
+            return;
+        OwnMoveCut(spell, caster, spellInfo, bySelf);
+        if (!CombatRecord::Any())
             return;
         PerfMonitorScope scope(HookPerf());
         CastBreak::Reason const named = caster && caster == stopping ? stopWhy : CastBreak::Reason::None;
@@ -840,6 +894,59 @@ void StopOwnCasts(Player* bot, CastBreak::Reason why)
 OwnUpdate::OwnUpdate(Unit const* bot) : previous(std::exchange(ownUpdate, bot)) {}
 
 OwnUpdate::~OwnUpdate() { ownUpdate = previous; }
+
+bool CanStop(Unit const* caster, SpellInfo const* info)
+{
+    return CombatRecordRules::CanStop(info->IsChanneled(), info->InterruptFlags, info->ChannelInterruptFlags,
+                                      info->PreventionType,
+                                      caster->m_spellImmune[IMMUNITY_MECHANIC].count(MECHANIC_INTERRUPT) != 0);
+}
+
+bool CastStoppable(Unit const* unit)
+{
+    if (!unit)
+        return false;
+    for (CurrentSpellTypes const type : {CURRENT_GENERIC_SPELL, CURRENT_CHANNELED_SPELL})
+    {
+        Spell const* const spell = unit->GetCurrentSpell(type);
+        if (!spell)
+            continue;
+        // the interrupt effect stops a cast in its cast time or a running channel (SpellEffects.cpp)
+        bool const running = spell->getState() == SPELL_STATE_CASTING ||
+                             (spell->getState() == SPELL_STATE_PREPARING && spell->GetCastTime() > 0);
+        if (running && CanStop(unit, spell->GetSpellInfo()))
+            return true;
+    }
+    return false;
+}
+
+bool BigCooldown(SpellInfo const* info)
+{
+    if (!info || !CombatTally::BigByRecovery(info->RecoveryTime, info->CategoryRecoveryTime))
+        return false;
+    return !info->IsPassive() && info->CanBeUsedInCombat() && !info->HasAttribute(SPELL_ATTR0_IS_TRADESKILL) &&
+           !info->HasEffect(SPELL_EFFECT_TRADE_SKILL) && !info->HasEffect(SPELL_EFFECT_CREATE_ITEM) &&
+           !info->HasEffect(SPELL_EFFECT_CREATE_ITEM_2) && !info->HasEffect(SPELL_EFFECT_TELEPORT_UNITS);
+}
+
+bool BigCooldownReady(Player* bot)
+{
+    uint8 const spec = bot->GetActiveSpec();
+    for (auto const& [id, spell] : bot->GetSpellMap())
+    {
+        if (spell->State == PLAYERSPELL_REMOVED || !spell->Active || !spell->IsInSpec(spec))
+            continue;
+        if (BigCooldown(sSpellMgr->GetSpellInfo(id)) && !bot->HasSpellCooldown(id))
+            return true;
+    }
+    return false;
+}
+
+std::uint32_t RankOf(Unit const* unit)
+{
+    Creature const* const creature = unit ? unit->ToCreature() : nullptr;
+    return creature ? static_cast<std::uint32_t>(Awareness::RankOf(creature->GetCreatureTemplate())) : 0;
+}
 }  // namespace CombatRecord
 
 void AddSC_combat_record()
