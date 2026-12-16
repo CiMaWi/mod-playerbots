@@ -1819,6 +1819,12 @@ void RespawnWait()
           "respawn wait: a new emptiness forgets it, and without one an unpriced stay begins no wait");
     run.respawnMs = 10000;
     Check(X::BeginPaidWait(run, 52000, 0.0f), "respawn wait: an unpriced stay waits for a known respawn");
+    // planner-3 PV7: the camp trigger's cause spawn asks only while the bot awaits a known respawn
+    Check(X::AwaitsRespawn(run), "respawn wait: a reported node with a known respawn awaits it");
+    run.lastFound = 53000;
+    Check(!X::AwaitsRespawn(run), "respawn wait: a find ends the awaiting (mutant: respawnMs alone)");
+    X::ReportEmpty(run, 54000);
+    Check(!X::AwaitsRespawn(run), "respawn wait: a new emptiness awaits nothing until its respawn is read");
 }
 
 void QuickOrder()

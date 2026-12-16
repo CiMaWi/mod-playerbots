@@ -797,6 +797,10 @@ bool NewRpgDoQuestAction::DoOrder(NewRpgInfo::DoQuest& data)
     partRow("quest exec sit");
     if (data.walkDest != WorldPosition())
         ResetWalk(data);
+    // Planner-3 PV7 (PV.2): a bot waiting here for its target's respawn asks another waiting for it to group, so the
+    // one kill credits both (the camp trigger's cause spawn; the O(1) test first, the search a look at most)
+    if (Planner::QuestFieldExec::AwaitsRespawn(run))
+        NewRpgInternal::SpawnTrigger(botAI, bot, run, campLookMs);
     // WS17f: a member at its group's spot stays there; the spot moves with the group's takes (MoveSpot)
     if (run.waitSpot != NewRpgInternal::GROUP_SPOT_PLACE && Planner::QuestFieldExec::MovesOn(run, now))
     {
@@ -879,6 +883,12 @@ bool NewRpgDoQuestAction::LookOrder(NewRpgInfo::DoQuest& data)
     // the same, spotWord for this look's picks); Move, any, and the spot goes to the take; Walk and Stay take none
     // (StepToSpot). Targets seen but kept from are a find: a member waiting on the others' fight is not dry
     bool const seen = !candidates.empty();
+    // Planner-3 PV7 (PV6 review): a living target of a need's quest starts that quest's empty round anew
+    if (seen && botAI->planner.goals && !botAI->planner.goals->aside.rounds.empty())
+        for (std::size_t need = 0; need < run.open.size(); ++need)
+            if (std::any_of(candidates.begin(), candidates.end(),
+                            [need](Planner::QuestFieldExec::Candidate const& found) { return found.need == need; }))
+                Planner::QuestAside::NoteAlive(botAI->planner.goals->aside, run.open[need].quest);
     spotBusyMs = 0;  // the look holds no target: ReadSpot let its mark lapse
     std::optional<Planner::QuestFieldExec::SpotChoice> const spot =
         NewRpgInternal::AskSpot(bot, *data.order, candidates, data.questId);

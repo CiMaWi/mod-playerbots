@@ -181,6 +181,20 @@ std::optional<Aside> NoteEmptyNode(Book& book, std::uint32_t quest, std::uint32_
     return std::nullopt;
 }
 
+// Planner-3 PV7 (PV6 review): a look saw a living target of `quest`: the round's empty nodes and their clock start
+// anew (a kill without its drop leaves the progress, so a later empty node would otherwise find the old clock run out
+// and set the quest aside at once); a hold stays. O(the rounds)
+inline void NoteAlive(Book& book, std::uint32_t quest)
+{
+    for (Round& round : book.rounds)
+        if (round.quest == quest)
+        {
+            round.empty.clear();
+            round.allEmpty = false;
+            round.emptySince = 0;
+        }
+}
+
 // The quests held out for a respawn, sorted; a credit ends a hold (progressOf, as Returns)
 template <typename ProgressOf>
 std::vector<std::uint32_t> Held(Book const& book, std::uint64_t nowMs, ProgressOf const& progressOf)

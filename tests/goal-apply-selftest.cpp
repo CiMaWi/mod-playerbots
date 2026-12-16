@@ -1112,6 +1112,18 @@ void SetAside()
         NoteEmptyNode(credit, 6, 5, one, at(40000, 60000, true), 75000, 1000, 5, 0, a);
         Check(!NoteEmptyNode(credit, 6, 5, one, at(40000, 60000, true), 75000, 200000, 5, 1, a) && a.waitMs,
               "aside: a credit starts the round and its clock anew (mutant: the clock survives a credit)");
+        // PV7 (PV6 review): a kill without its drop between two empty looks keeps the progress; the living target
+        // seen then starts the empty round anew
+        Book alive;
+        NoteEmptyNode(alive, 6, 5, one, at(40000, 60000, true), 75000, 1000, 5, 0, a);
+        NoteAlive(alive, 6);
+        NoteAlive(alive, 7);
+        bool const fresh = !NoteEmptyNode(alive, 6, 5, one, at(40000, 60000, true), 75000, 121000, 5, 0, a) && a.waitMs;
+        std::optional<Aside> const later =
+            NoteEmptyNode(alive, 6, 5, one, at(40000, 60000, true), 75000, 241000, 5, 0, a);
+        Check(fresh && later && later->cause == Cause::SeenEmpty,
+              "aside: a living target seen between two empty looks starts the round's clock anew; two respawn times "
+              "after the new empty look it is set aside (mutant: only a credit resets, set aside at 121 s)");
         for (std::uint32_t const quest : {8483u, 9283u})
         {
             Book never;

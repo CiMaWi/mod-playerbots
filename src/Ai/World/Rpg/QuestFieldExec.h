@@ -846,6 +846,10 @@ inline bool BeginPaidWait(QuestOrderRun& run, std::uint32_t now, float pricedMin
 
 inline bool PaidWait(QuestOrderRun const& run) { return run.paidSince && EmptyHolds(run); }
 
+// Planner-3 PV7: the bot waits at its node, reported empty and nothing found since, for a known respawn (PV6's
+// respawnMs); the camp trigger's cause spawn asks only between two such bots. O(1)
+inline bool AwaitsRespawn(QuestOrderRun const& run) { return run.respawnMs && EmptyHolds(run); }
+
 // The end of a quiet that lasted its bound: no_ender while an expected hand-in is open (WQ19b), else danger when a
 // candidate was left by awareness since the quiet began (questing-2 QS16a: every target the place showed was one it
 // leaves; one taken is a find and starts the quiet again), else dry

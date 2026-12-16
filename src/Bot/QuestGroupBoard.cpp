@@ -228,6 +228,8 @@ char const* TriggerWord(QuestGroupBoard::Trigger trigger)
             return "friend";
         case QuestGroupBoard::Trigger::Left:
             return "left";
+        case QuestGroupBoard::Trigger::Spawn:
+            return "spawn";
         default:
             return "tap";
     }
