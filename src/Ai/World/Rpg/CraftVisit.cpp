@@ -868,14 +868,23 @@ std::optional<CraftOrder> DisenchantOrder(PlayerbotAI* botAI)
 void NoteDisenchant(PlayerbotAI* botAI, Player* bot, uint32 entry, uint32 count)
 {
     ItemTemplate const* proto = sObjectMgr->GetItemTemplate(entry);
-    if (!botAI || !bot || !proto || !botAI->KeepsPossessions() || !WorldLog::Active())
+    if (!botAI || !bot || !proto || !botAI->KeepsPossessions())
+        return;
+    // WPC18: a green bought to disenchant; the mark goes once the visit takes every unit the bags hold
+    bool const bought = BoughtToDisenchant(botAI->bankMail, entry);
+    if (bought && count >= bot->GetItemCount(entry, false))
+        std::erase(botAI->bankMail.disenchantBought, entry);
+    if (!WorldLog::Active())
         return;
     ItemUsageValue::DisenchantOutlet const outlet = ItemUsageValue::DisenchantOutletOf(botAI, proto);
     float const sellNow = static_cast<float>(proto->SellPrice);  // plain copper, as the outlet weighs it (WR14d)
-    WorldLog::Decision(
-        bot, WorldLogFormat::DecisionKind::Profession, Professions::ChoiceWord(Professions::Choice::Disenchant),
-        Professions::ReasonWord(outlet.usedByPath ? Professions::Reason::UseSoon : Professions::Reason::Income),
-        static_cast<float>(outlet.worthEach), {{"sell_now", sellNow}, {"count", static_cast<float>(count)}}, entry);
+    Professions::Reason const reason = bought              ? Professions::Reason::Bought
+                                       : outlet.usedByPath ? Professions::Reason::UseSoon
+                                                           : Professions::Reason::Income;
+    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Profession,
+                       Professions::ChoiceWord(Professions::Choice::Disenchant), Professions::ReasonWord(reason),
+                       static_cast<float>(outlet.worthEach),
+                       {{"sell_now", sellNow}, {"count", static_cast<float>(count)}}, entry);
 }
 
 uint32 ProcessSpellOf(std::string_view word)

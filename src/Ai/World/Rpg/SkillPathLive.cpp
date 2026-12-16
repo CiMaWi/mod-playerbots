@@ -8,6 +8,9 @@
 
 #include <algorithm>
 #include <chrono>
+#include <memory>
+#include <mutex>
+#include <unordered_map>
 #include <vector>
 
 #include "AuctionIndex.h"
@@ -188,6 +191,41 @@ void RecordMicros(char const* name, uint64 micros)
 {
     if (PerformanceData* row = sPerfMonitor.acquire(PERF_MON_TOTAL, name))
         row->Record(micros);
+}
+
+using GreenPriceMap = std::unordered_map<std::uint32_t, std::uint32_t>;
+
+// Profession coverage WPC18: per disenchant group, the lowest typical unit price of a green of the group that the
+// snapshot prices (an uncommon weapon or armour piece a player may trade: not bound on pickup), the bought green's
+// price in the material rules (Market::View::greens). One pass over the snapshot's items per published snapshot,
+// shared by every path computed on it; any thread (the item templates are read only)
+std::shared_ptr<GreenPriceMap const> GreenPrices(std::shared_ptr<AuctionIndex::Snapshot const> const& snapshot)
+{
+    static std::mutex lock;
+    static std::weak_ptr<AuctionIndex::Snapshot const> cachedFor;
+    static std::shared_ptr<GreenPriceMap const> cached;
+    if (!snapshot)
+        return nullptr;
+    std::lock_guard<std::mutex> guard(lock);
+    if (cached && cachedFor.lock() == snapshot)
+        return cached;
+    auto prices = std::make_shared<GreenPriceMap>();
+    for (auto const& [item, entry] : snapshot->items)
+    {
+        if (!entry.typical.unitPrice)
+            continue;
+        ItemTemplate const* proto = sObjectMgr->GetItemTemplate(item);
+        if (!proto || proto->Quality != ITEM_QUALITY_UNCOMMON || !proto->DisenchantID ||
+            (proto->Class != ITEM_CLASS_WEAPON && proto->Class != ITEM_CLASS_ARMOR) ||
+            proto->Bonding == BIND_WHEN_PICKED_UP)
+            continue;
+        auto const [at, added] = prices->try_emplace(proto->DisenchantID, entry.typical.unitPrice);
+        if (!added)
+            at->second = std::min(at->second, entry.typical.unitPrice);
+    }
+    cachedFor = snapshot;
+    cached = std::move(prices);
+    return cached;
 }
 }  // namespace
 
@@ -412,6 +450,7 @@ std::shared_ptr<SkillPath::Path const> NeedsWithPath(Snapshot const& snapshot, U
     // The creatures a skinner meets (WR20a), from the drop rows; read only for skinning: a skinner's stretches, or the
     // second gatherer a bot short of gold may take where the market buys skins (SkillPathBridge::MarketPays)
     Market::View market = MarketView();
+    market.greens = GreenPrices(market.snapshot);
     std::vector<SkillPath::Skinnable> skinnables;
     bool const skins =
         !market.Empty() ||

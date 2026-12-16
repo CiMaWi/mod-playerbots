@@ -29,6 +29,7 @@
 #include <iterator>
 #include <map>
 #include <memory>
+#include <optional>
 #include <random>
 #include <set>
 #include <span>
@@ -36,6 +37,7 @@
 #include <string>
 #include <vector>
 
+#include "GreenBuyRules.h"
 #include "MarketRules.h"
 #include "MaterialRules.h"
 #include "ProfessionRules.h"
@@ -766,6 +768,131 @@ void CheckDisenchant()
           "a disenchant's sale survives the dump");
 }
 
+// Profession coverage WPC18: a green bought at auction to disenchant, against the economy reference's disenchant case
+// (docs/economy-reference/cases/craft_processing.json, `craft_processing.disenchant`, read 2026-12-16): Brown Linen
+// Pants (4343, disenchant loot 1) give 4/5 x 3/2 = 6/5 dust and 3/10 essence at the stock rate, 12/5 and 3/5 at the
+// main configuration (two draws), and with dust quoted at 40 c and essence at 120 c the yields beat the 100 c vendor
+// sale by 68 c (configured). The quotes stand here for the yields' path line ceilings: to a stretch that lacks all of
+// them the green is worth 84 c at the stock rate and 168 c configured
+void CheckGreens()
+{
+    constexpr std::uint32_t DUST = 10940;
+    constexpr std::uint32_t ESSENCE = 10938;
+    constexpr std::uint32_t GROUP = 1;
+    constexpr std::uint32_t PANTS = 4343;
+    struct Outcome
+    {
+        int weight;
+        int dust;
+        int essence;
+    };
+    auto const mean = [](std::vector<Outcome> const& outcomes, double denominator, bool dust)
+    {
+        double units = 0.0;
+        for (Outcome const& outcome : outcomes)
+            units += outcome.weight * (dust ? outcome.dust : outcome.essence);
+        return units / denominator;
+    };
+    std::vector<Outcome> const stock = {{4, 1, 0}, {4, 2, 0}, {1, 0, 1}, {1, 0, 2}};
+    std::vector<Outcome> const configured = {{1, 0, 2},  {2, 0, 3}, {1, 0, 4}, {8, 1, 1},  {8, 1, 2},
+                                             {16, 2, 0}, {8, 2, 1}, {8, 2, 2}, {32, 3, 0}, {16, 4, 0}};
+    Check(Near(mean(stock, 10, true), 6.0 / 5) && Near(mean(stock, 10, false), 3.0 / 10) &&
+              Near(mean(configured, 100, true), 12.0 / 5) && Near(mean(configured, 100, false), 3.0 / 5),
+          "craft_processing.disenchant: 6/5 dust and 3/10 essence at the stock rate, 12/5 and 3/5 configured");
+
+    Process green;
+    green.kind = ProcessKind::Disenchant;
+    green.source = GROUP;
+    green.skill = Id(Skill::Enchanting);
+    green.rank = 1;
+    green.saleCopper = 100;
+    green.yields = {{DUST, mean(stock, 10, true)}, {ESSENCE, mean(stock, 10, false)}};
+    Process twice = green;
+    twice.yields = {{DUST, mean(configured, 100, true)}, {ESSENCE, mean(configured, 100, false)}};
+    GreenBuy::Lacking const all = {{DUST, {100.0, 40}}, {ESSENCE, {100.0, 120}}};
+    Check(
+        Near(GreenBuy::Worth(green, all), 84.0) && Near(GreenBuy::Worth(twice, all) - green.saleCopper, 68.0),
+        "craft_processing.disenchant: the pants are worth their yields at the lines' ceilings, 84 c at the stock rate, "
+        "68 c over the vendor's 100 c configured");
+
+    // The ceiling is never above the worth of what the stretch lacks; the control pays the whole expected yield
+    GreenBuy::Lacking const oneDust = {{DUST, {1.0, 40}}};
+    double whole = 0.0;
+    for (Recipes::Yield const& yield : twice.yields)
+        if (auto const found = oneDust.find(yield.item); found != oneDust.end())
+            whole += yield.expected * found->second.ceilingEach;
+    Check(Near(GreenBuy::Worth(twice, oneDust), 40.0) && whole > GreenBuy::Worth(twice, oneDust),
+          "a stretch that lacks one dust pays a green for one dust (control: the whole yield, 96 c, is more)");
+    Check(Near(GreenBuy::Worth(twice, {{ESSENCE, {0.0, 120}}}), 0.0) && Near(GreenBuy::Worth(twice, {}), 0.0),
+          "a yield the stretch does not lack adds nothing");
+    GreenBuy::Lacking pending = {{DUST, {2.0, 40}}, {ESSENCE, {1.0, 120}}};
+    GreenBuy::Expect(twice, 1, pending);
+    Check(Near(pending[DUST].units, 0.0) && Near(pending[ESSENCE].units, 0.4) &&
+              Near(GreenBuy::Worth(twice, pending), 0.4 * 120),
+          "a green held to disenchant: its expected yields come off what the stretch lacks");
+
+    // The visit's choice among this house's lots
+    std::vector<GreenBuy::Candidate> const lots = {{PANTS, 30, 40.0}, {6241, 10, 15.0}, {2958, 5, 0.0}};
+    std::optional<std::size_t> const best = GreenBuy::Choose(lots);
+    std::optional<std::size_t> const dear = GreenBuy::Choose({{PANTS, 90, 40.0}, {6241, 50, 15.0}});
+    std::optional<std::size_t> const tie = GreenBuy::Choose({{PANTS, 30, 40.0}, {6241, 20, 30.0}});
+    Check(best && *best == 0 && dear && *dear == 1 && tie && *tie == 1 && !GreenBuy::Choose({{2958, 5, 0.0}}),
+          "the line names the green most worth above its price (a dear one too: its skip shows the demand), the "
+          "cheaper on a tie, never one without worth");
+
+    // The pricer's bought green: the listed price, weighed by the need factor, and the cast over the item's yield
+    std::vector<ItemFact> items;
+    for (std::uint32_t const id : {DUST, ESSENCE})
+    {
+        ItemFact fact;
+        fact.id = id;
+        fact.known = true;
+        items.push_back(fact);
+    }
+    RecipeIndex const index = RecipeIndex::FromRecords({}, {}, {green}, items, {}, {});
+    Bot enchanter = HandBot();
+    enchanter.skills[Id(Skill::Enchanting)] = 1;
+    Bot const alone = enchanter;
+    double const cast = 3000.0 / 60000.0 * 100.0;
+    auto const listed = [](std::uint32_t price)
+    { return [price](std::uint32_t group) { return group == GROUP ? price : 0u; }; };
+    enchanter.greenCopper = listed(30);
+    Cost const dust = Pricer(index, enchanter).UnitCost(DUST);
+    Check(dust.kind == Kind::Processed && dust.via == GROUP && Near(dust.copperPaid, 30.0 / 1.2) &&
+              Near(dust.value, (30.0 + cast) / 1.2),
+          "a listed green: a dust costs its price and the cast over the dust one green gives");
+    Bot poor = enchanter;
+    poor.rates.factor = 1.5f;
+    Check(Near(Pricer(index, poor).UnitCost(DUST).value, (45.0 + cast) / 1.2),
+          "the green's price is weighed by the need factor, as any purchase");
+    Cost const own = Pricer(index, alone).UnitCost(DUST);
+    Check(own.kind == Kind::Processed && Near(own.copperPaid, 0.0) && Near(own.value, (100.0 + cast) / 1.5),
+          "without a market the bot's own gear stays the source");
+    Check(Near(Pricer(index, enchanter).UnitCost(ESSENCE).value, own.value),
+          "the whole green goes to each yield: a green for its essence alone is dearer than the own gear");
+    Bot dearGreen = enchanter;
+    dearGreen.greenCopper = listed(200);
+    Check(Near(Pricer(index, dearGreen).UnitCost(DUST).value, own.value), "a green dearer than the own gear is no way");
+    Bot otherGroup = enchanter;
+    otherGroup.greenCopper = [](std::uint32_t) { return 0u; };
+    Check(Near(Pricer(index, otherGroup).UnitCost(DUST).value, own.value), "no listed green of the group, no way");
+    Bot atSale = enchanter;
+    atSale.fault = Fault::GreenAtSale;
+    Check(!Near(Pricer(index, atSale).UnitCost(DUST).copperPaid, dust.copperPaid),
+          "control: priced at the vendor sale, the dust's copper is not the listed green's");
+    green.rank = 25;
+    RecipeIndex const high = RecipeIndex::FromRecords({}, {}, {green}, items, {}, {});
+    Bot anySkill = enchanter;
+    anySkill.fault = Fault::GreenAnySkill;
+    Check(Pricer(high, enchanter).UnitCost(DUST).Blocked() && !Pricer(high, anySkill).UnitCost(DUST).Blocked(),
+          "a green of a group above the skill is no way (control: offered, it is)");
+    Expansion const ten = Pricer(index, enchanter).Expand(DUST, 10);
+    Check(!ten.Blocked() && ten.lines.size() == 1 && ten.lines[0].quantity == 10,
+          "the expansion stops at a bought green's yield (the green is bought, not got)");
+    Market::View const none;
+    Check(!none.GreenCopperOf(), "no market, no green");
+}
+
 void Search()
 {
     std::mt19937 rng(SEED);
@@ -1298,6 +1425,7 @@ int main(int argc, char** argv)
     CheckYield();
     CheckHand();
     CheckDisenchant();
+    CheckGreens();
     CheckDrops();
     CheckAuction();
     CheckProceeds();

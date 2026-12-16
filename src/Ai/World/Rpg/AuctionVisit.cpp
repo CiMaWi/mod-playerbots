@@ -42,6 +42,7 @@
 #include "EventLog.h"
 #include "GameTime.h"
 #include "GearLines.h"
+#include "GreenBuyRules.h"
 #include "GridNotifiers.h"
 #include "GridNotifiersImpl.h"
 #include "Item.h"
@@ -54,6 +55,7 @@
 #include "Opcodes.h"
 #include "PerfMonitor.h"
 #include "PlannerIndexes.h"
+#include "PlannerRecipes.h"
 #include "PlannerService.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
@@ -891,6 +893,9 @@ VisitTurn AwaitPurchase(PlayerbotAI* botAI, Player* bot)
             trip.spent += paid;
         }
         visit.resaleTaken = visit.resaleTaken || visit.awaitResale;
+        // WPC18: the green line's purchase is marked to disenchant (BankMailState.h), a buyout and a bid alike
+        if (visit.awaitGreen)
+            MarkBoughtToDisenchant(botAI->bankMail, visit.awaitingEntry);
         if (buyout)
             ++visit.bought;
         else
@@ -1124,6 +1129,7 @@ bool DecideLine(PlayerbotAI* botAI, Player* bot, Creature const* auctioneer, uin
     visit.awaitBag = bag;
     visit.awaitGear = gear;
     visit.awaitResale = resale;
+    visit.awaitGreen = line.owner == AuctionRules::LineOwner::Path && visit.greenItem && line.item == visit.greenItem;
     visit.awaitAge = getMSTimeDiff(index.takenMs, getMSTime()) / IN_MILLISECONDS;
     visit.moneyBefore = bot->GetMoney();
     visit.stepTick = GameTick();
@@ -1169,6 +1175,84 @@ void BuildGearLines(PlayerbotAI* botAI, Player* bot, AuctionIndex::Snapshot cons
             EnchantPieces::ScrollLineAt(botAI, index, houseId, visit.only, spendable))
         visit.gearLines.push_back(*scroll);
     RecordStep("auction scroll line", scrollStarted);
+}
+
+// Profession coverage WPC18 (PLAN 3.9, DECISIONS WPC.27): an enchanter's green line, once per visit after the gear
+// lines, off the strength trip. What the stretch lacks is the buy list's path lines (units and ceilings, AH.19 and
+// WPC.27's one ceiling), less the expected yields of the greens the bot already holds to disenchant (bags, bank and
+// mail); each green of this house's lots whose group the bot's skill breaks down is worth those yields
+// (GreenBuy::Worth), and the line names the one most worth above its price (GreenBuy::Choose), a path line with that
+// worth as its ceiling for one unit. A green the bot would wear or keeps for a later level is not a candidate. Built
+// here, at the current offers (R1): one pass over the snapshot's items, as the scroll line's
+void BuildGreenLine(PlayerbotAI* botAI, Player* bot, AuctionIndex::Snapshot const& index, uint8 houseId,
+                    std::vector<AuctionRules::BuyLine> const& lines)
+{
+    AuctionVisitData& visit = botAI->bankMail.auctionData;
+    uint32 const skill = bot->GetSkillValue(SKILL_ENCHANTING);
+    std::shared_ptr<Recipes::RecipeIndex const> const recipes = Planner::CurrentRecipeIndex();
+    if (!botAI->KeepsPossessions() || !skill || !recipes ||
+        !bot->HasSpell(Recipes::ProcessSpell(Recipes::ProcessKind::Disenchant)))
+        return;
+    auto const started = std::chrono::steady_clock::now();
+    GreenBuy::Lacking lacking;
+    for (AuctionRules::BuyLine const& line : lines)
+        if (line.owner == AuctionRules::LineOwner::Path)
+            lacking[line.item] = {static_cast<double>(line.units), AuctionRules::CeilingOf(line)};
+    if (lacking.empty())
+        return;
+    for (uint32 const entry : botAI->bankMail.disenchantBought)
+    {
+        ItemTemplate const* proto = sObjectMgr->GetItemTemplate(entry);
+        Recipes::Process const* process = proto ? recipes->DisenchantOf(proto->DisenchantID) : nullptr;
+        if (process)
+            GreenBuy::Expect(*process,
+                             bot->GetItemCount(entry, true) + BankMail::UnitsOf(botAI->bankMail.mail.units, entry),
+                             lacking);
+    }
+
+    uint64 const ownGuid = bot->GetGUID().GetRawValue();
+    int64 const now = static_cast<int64>(GameTime::GetGameTime().count());
+    AiObjectContext* context = botAI->GetAiObjectContext();
+    std::vector<GreenBuy::Candidate> candidates;
+    for (auto const& [item, entry] : index.items)
+    {
+        if (!visit.only.empty() && std::find(visit.only.begin(), visit.only.end(), item) == visit.only.end())
+            continue;
+        ItemTemplate const* proto = sObjectMgr->GetItemTemplate(item);
+        if (!proto || proto->Quality != ITEM_QUALITY_UNCOMMON || !proto->DisenchantID ||
+            (proto->Class != ITEM_CLASS_WEAPON && proto->Class != ITEM_CLASS_ARMOR) ||
+            proto->Bonding == BIND_WHEN_PICKED_UP || skill < static_cast<uint32>(proto->RequiredDisenchantSkill))
+            continue;
+        Recipes::Process const* process = recipes->DisenchantOf(proto->DisenchantID);
+        if (!process || skill < process->rank)
+            continue;
+        double const worth = GreenBuy::Worth(*process, lacking);
+        if (!(worth > 0.0))
+            continue;
+        bool asked = false;  // the item rules are asked at the entry's first lot of this house
+        for (AuctionIndex::OfferLine const& lot : entry.offers.cheapest)
+        {
+            if (lot.houseId != houseId || lot.endTime < now || lot.bidder == ownGuid)
+                continue;
+            if (!asked)
+            {
+                asked = true;
+                ItemUsage const usage = context->GetValue<ItemUsage>("item usage", item)->Get();
+                if (usage == ITEM_USAGE_EQUIP || usage == ITEM_USAGE_REPLACE || usage == ITEM_USAGE_BANK ||
+                    usage == ITEM_USAGE_KEEP || usage == ITEM_USAGE_QUEST)
+                    break;
+            }
+            candidates.push_back({item, AuctionRules::RankPrice(lot), worth});
+        }
+    }
+    if (std::optional<std::size_t> const chosen = GreenBuy::Choose(candidates))
+    {
+        GreenBuy::Candidate const& green = candidates[*chosen];
+        visit.greenItem = green.item;
+        visit.gearLines.push_back(
+            AuctionRules::LineOf(AuctionRules::LineOwner::Path, green.item, 1, green.worth, -1.0, 1.0f, 0));
+    }
+    RecordStep("auction green line", started);
 }
 
 // A flipper's resale lines (AH22, PLAN 3.12), once per visit after the gear lines: for each item in its view
@@ -1253,7 +1337,11 @@ VisitTurn BuyNext(PlayerbotAI* botAI, Player* bot, Creature const* auctioneer, u
     }
 
     if (!visit.gearBuilt)
+    {
         BuildGearLines(botAI, bot, *index, houseId);
+        if (!botAI->bankMail.strengthTrip.on)
+            BuildGreenLine(botAI, bot, *index, houseId, lines);
+    }
     for (AuctionRules::BuyLine const& line : visit.gearLines)
         if (DecideLine(botAI, bot, auctioneer, houseId, *index, at, line))
             return VisitTurn{VisitNext::Await};

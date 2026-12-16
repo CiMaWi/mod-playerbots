@@ -15,6 +15,7 @@
 #include "AuctionPricing.h"
 #include "AuctionReference.h"
 #include "AuctionRules.h"
+#include "BankMailState.h"
 #include "BankRulesInput.h"
 #include "ChatHelper.h"
 #include "GuildTaskMgr.h"
@@ -162,6 +163,12 @@ ItemUsage ItemUsageValue::Calculate()
     // starting item on accept unless the quest also requires it, so they are never equipped.
     if (IsStartQuestItemUsefulFor(bot, proto))
         return ITEM_USAGE_QUEST;
+
+    // Profession coverage WPC18: a green bought at auction to disenchant for the skill path goes to the outlet whatever
+    // a vendor pays for it and whether it would fit a slot: it was bought for its materials
+    if (botAI->KeepsPossessions() && BankMail::BoughtToDisenchant(botAI->bankMail, itemId) &&
+        bot->GetSkillValue(SKILL_ENCHANTING) >= proto->RequiredDisenchantSkill)
+        return ITEM_USAGE_DISENCHANT;
 
     ItemUsage equip = QueryItemUsageForEquip(proto, randomPropertyId);
     if (equip != ITEM_USAGE_NONE)

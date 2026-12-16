@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <unordered_map>
 
 #include "AuctionConfig.h"
 #include "AuctionImperfect.h"
@@ -80,6 +81,9 @@ struct View
     AuctionConfig config;     // the poster's steps, limit and chances
     std::function<std::uint32_t(std::uint32_t)> lotOf;  // the units of an item listed at once (its stack); empty: 1
     std::function<bool(std::uint32_t)> vendorOnly{};    // an item never listed (AuctionRules::IsWhiteGear); empty: none
+    // Profession coverage WPC18: per disenchant group (an item's DisenchantID), the lowest typical unit price of a
+    // green of the group in the snapshot (SkillPathLive.cpp GreenPrices, once per snapshot); null: none
+    std::shared_ptr<std::unordered_map<std::uint32_t, std::uint32_t> const> greens{};
 
     [[nodiscard]] bool Empty() const { return !snapshot || snapshot->items.empty(); }
 
@@ -105,6 +109,19 @@ struct View
         {
             AuctionIndex::ItemEntry const* entry = prices->Find(item);
             return entry ? entry->typical.unitPrice : 0u;
+        };
+    }
+
+    // The material rules' bought green (Materials::Bot::greenCopper, WPC18): per disenchant group, the lowest typical
+    // price of its greens; 0 for a group without one; empty without a market
+    [[nodiscard]] std::function<std::uint32_t(std::uint32_t)> GreenCopperOf() const
+    {
+        if (Empty() || !greens || greens->empty())
+            return {};
+        return [prices = greens](std::uint32_t group)
+        {
+            auto const found = prices->find(group);
+            return found == prices->end() ? 0u : found->second;
         };
     }
 

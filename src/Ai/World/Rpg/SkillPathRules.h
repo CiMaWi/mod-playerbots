@@ -565,6 +565,7 @@ public:
         materials.level = _bot.level;
         materials.side = _bot.side;
         materials.auctionCopper = _world.market.BuyCopperOf();
+        materials.greenCopper = _world.market.GreenCopperOf();
         materials.gatherRates = _world.gatherRates;
         return materials;
     }

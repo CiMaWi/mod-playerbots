@@ -7,6 +7,7 @@
 #ifndef _PLAYERBOT_BANKMAILSTATE_H
 #define _PLAYERBOT_BANKMAILSTATE_H
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <string>
@@ -172,6 +173,9 @@ struct AuctionVisitData
     std::vector<AuctionRules::BuyLine> resaleLines;
     bool resaleBuilt{false};
     bool resaleTaken{false};
+    // Profession coverage WPC18: the green the visit's line names, to disenchant for its path (AuctionVisit.cpp
+    // BuildGreenLine, built once with the gear lines); 0 = none
+    uint32 greenItem{0};
     std::vector<uint64> decided;          // the lines decided on this visit (AuctionRules::DecidedKey)
     std::vector<uint32> refusedAuctions;  // auctions the core refused on this visit: no line chooses them again
     uint64 awaitKey{0};                   // the awaited line's DecidedKey: a refusal opens the line again
@@ -189,11 +193,12 @@ struct AuctionVisitData
     bool awaitBag{false};
     bool awaitGear{false};
     bool awaitResale{false};
-    uint32 awaitAge{0};  // seconds since the index publication its offer came from (AH19)
-    uint32 bidError{0};  // the core's AuctionError answer to it; 0 = none (PlayerbotAI::HandleBotOutgoingPacket)
-    uint32 bought{0};    // buyouts the core took
-    uint32 bids{0};      // bids the core took
-    uint32 spent{0};     // copper they cost
+    bool awaitGreen{false};  // the awaited purchase is the green line's: the green is marked to disenchant
+    uint32 awaitAge{0};      // seconds since the index publication its offer came from (AH19)
+    uint32 bidError{0};      // the core's AuctionError answer to it; 0 = none (PlayerbotAI::HandleBotOutgoingPacket)
+    uint32 bought{0};        // buyouts the core took
+    uint32 bids{0};          // bids the core took
+    uint32 spent{0};         // copper they cost
 };
 
 // Strength SG7 (PLAN 3.4): the buy trip the planner ordered (ErrandOrder::strengthGear), from its errand's start until
@@ -220,7 +225,29 @@ struct BotBankMail
     // Planner PN9: the crafts whose last visit made nothing for the station's or the core's own answer, each with the
     // state it ended at; the craft queue skips them until that state changes (CraftVisit.cpp, QueuedCraft)
     std::vector<CraftRules::FailedCraft> failedCrafts;
+    // Profession coverage WPC18: the entries of greens the bot bought at auction to disenchant for its skill path,
+    // oldest first; item use gives them to the disenchant outlet, never to a vendor, the auction or a slot, and a
+    // disenchant visit that takes every held unit of one drops it (CraftVisit.cpp NoteDisenchant). In memory only
+    std::vector<uint32> disenchantBought;
 };
+
+// WPC18: the greens bought to disenchant the bot remembers at most; the oldest is dropped
+constexpr std::size_t DISENCHANT_BOUGHT_MAX = 8;
+
+inline bool BoughtToDisenchant(BotBankMail const& state, uint32 entry)
+{
+    return std::find(state.disenchantBought.begin(), state.disenchantBought.end(), entry) !=
+           state.disenchantBought.end();
+}
+
+inline void MarkBoughtToDisenchant(BotBankMail& state, uint32 entry)
+{
+    if (BoughtToDisenchant(state, entry))
+        return;
+    if (state.disenchantBought.size() >= DISENCHANT_BOUGHT_MAX)
+        state.disenchantBought.erase(state.disenchantBought.begin());
+    state.disenchantBought.push_back(entry);
+}
 
 // A visit of any kind runs: the one test the AI update makes while none does
 inline bool VisitRuns(BotBankMail const& state) { return state.visit.phase != VisitPhase::None; }
