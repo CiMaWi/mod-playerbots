@@ -23,6 +23,7 @@ struct TickFacts
     bool silenced = false;      // silenced or pacified
     bool executed = false;      // an action ran
     bool executedMove = false;  // the action that ran is a move (and not a cast)
+    bool layerMoves = false;    // the bot's flight or the steering's Fight moves it: a move that ran (CF.103)
     bool casting = false;       // a cast or channel in progress (an auto shot does not count)
     bool globalCooldown = false;
     bool hasTarget = false;
@@ -36,7 +37,7 @@ struct TickFacts
 // Controlled and acting decide without the target: the one distance of a tick is read only when this is true
 constexpr bool NeedsReach(TickFacts const& f)
 {
-    if (f.dead || f.lostControl || (!f.executed && f.silenced))
+    if (f.dead || f.lostControl || (!f.executed && !f.layerMoves && f.silenced))
         return false;
     if (f.executed && !f.executedMove)
         return false;
@@ -46,12 +47,12 @@ constexpr bool NeedsReach(TickFacts const& f)
 // MEASURES §2.2, first match wins
 constexpr Share Classify(TickFacts const& f)
 {
-    if (f.dead || f.lostControl || (!f.executed && f.silenced))
+    if (f.dead || f.lostControl || (!f.executed && !f.layerMoves && f.silenced))
         return Share::Controlled;
     if ((f.executed && !f.executedMove) || f.casting || f.globalCooldown)
         return Share::Acting;
     bool const inReach = f.hasTarget && f.targetInReach;
-    if (f.executed)
+    if (f.executed || f.layerMoves)
         return inReach ? Share::Acting : Share::Reach;
     if (!inReach || f.sightFailed)
         return Share::Reach;

@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "Action.h"
+#include "Awareness.h"
 #include "BotTravel.h"
 #include "CombatNames.h"
 #include "CombatRecord.h"
@@ -27,6 +28,7 @@
 #include "Queue.h"
 #include "SpecTable.h"
 #include "StallLog.h"
+#include "Steering.h"
 #include "Strategy.h"
 #include "TestConstraints.h"
 #include "TestProbe.h"
@@ -511,6 +513,8 @@ bool Engine::DoNextAction(Unit* /*unit*/, uint32 /*depth*/, bool minimal)
             facts.silenced = bot->HasUnitFlag(UNIT_FLAG_SILENCED) || bot->HasUnitFlag(UNIT_FLAG_PACIFIED);
             facts.executed = actionExecuted;
             facts.executedMove = executedMove;
+            facts.layerMoves =
+                (Awareness::Fleeing(botAI) && !bot->movespline->Finalized()) || Steering::FightMoves(botAI);
             facts.casting = bot->IsNonMeleeSpellCast(false, false, true);
             facts.globalCooldown = botAI->forceRebuff.IsOnGlobalCooldown();
             facts.sightFailed = sightFailed;

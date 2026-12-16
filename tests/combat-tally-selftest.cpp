@@ -118,6 +118,31 @@ void TestShares()
     cast.executed = true;
     Check(Classify(cast) == Share::Acting, "a cast that ran is acting");
 
+    // CF.103: a tick on which the bot's flight or the layer's Fight moves it sorts as a move that ran
+    TickFacts layer = InReach();
+    layer.layerMoves = true;
+    Check(Classify(layer) == Share::Acting, "the layer's move with the target in reach is acting, never idle");
+    TickFacts layerGate = layer;
+    layerGate.gateUnmet = true;
+    Check(Classify(layerGate) == Share::Acting, "the layer's move with a gate unmet is acting, not waiting");
+    TickFacts layerFar = layer;
+    layerFar.targetInReach = false;
+    Check(Classify(layerFar) == Share::Reach, "the layer's move with the target beyond is out of reach");
+    TickFacts layerNone;
+    layerNone.layerMoves = true;
+    Check(Classify(layerNone) == Share::Reach, "the layer's move without a target is out of reach");
+    TickFacts layerSilenced = layer;
+    layerSilenced.silenced = true;
+    Check(Classify(layerSilenced) == Share::Acting, "a silenced bot the layer moves is acting in reach");
+    TickFacts layerStunned = layer;
+    layerStunned.lostControl = true;
+    Check(Classify(layerStunned) == Share::Controlled, "a stunned bot is controlled, also while the layer moves it");
+    TickFacts layerDead = layer;
+    layerDead.dead = true;
+    Check(Classify(layerDead) == Share::Controlled, "a dead bot is controlled, also while the layer moves it");
+    Check(NeedsReach(layer) && NeedsReach(layerSilenced) && !NeedsReach(layerStunned) && !NeedsReach(layerDead),
+          "a distance on a tick the layer moves, none while controlled");
+
     // The one distance: only where the rule needs it
     Check(!NeedsReach(cast) && !NeedsReach(casting) && !NeedsReach(stunned) && !NeedsReach(gcd),
           "no distance on a tick that cast, casts, is controlled or on the global cooldown");
