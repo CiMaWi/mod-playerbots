@@ -1103,6 +1103,22 @@ void PartySteps()
     bool const race = PartyStepOf(WithParty(55.0f, 4.0f, true, help), false) == PartyStep::Take &&
                       PartyStepOf(WithParty(55.0f, 4.0f, false, help), false) == PartyStep::Walk;
     Check(race, "with party (review 2): run 10's late look takes with the partner at the busy spot, else walks");
+    // WS18e (WS.56): a member beside a mate's fight joins it; the foe of a mate beyond helpYards is not its fight
+    using Planner::QuestGroupRules::AssistFoe;
+    using Planner::QuestGroupRules::AssistPick;
+    Check(!AssistPick(std::span<AssistFoe const>{}, help), "assist (WS18e): no mate in a fight, nothing to join");
+    std::vector<AssistFoe> foes{{31.0f, 5.0f}, {12.0f, 25.0f}, {30.0f, 18.0f}};
+    std::optional<std::size_t> const pick = AssistPick(foes, help);
+    Check(pick && *pick == 2,
+          "assist (WS18e): of the mates within helpYards (30 yd counts) the nearest foe, a nearer "
+          "foe of a mate beyond helpYards left");
+    foes[2].mateYards = 30.5f;
+    Check(AssistPick(foes, help) == std::optional<std::size_t>(1),
+          "assist (WS18e): with that mate beyond helpYards too, the foe of the one beside");
+    foes = {{40.0f, 3.0f}, {35.0f, 2.0f}};
+    Check(!AssistPick(foes, help), "assist (WS18e): every mate in a fight beyond helpYards, nothing to join");
+    foes = {{10.0f, 8.0f}, {20.0f, 8.0f}};
+    Check(AssistPick(foes, help) == std::optional<std::size_t>(0), "assist (WS18e): of equally near foes the first");
     std::printf("with party: beside=yes busy-spot=yes idle-spot-afar=no neither=no\n");
 }
 

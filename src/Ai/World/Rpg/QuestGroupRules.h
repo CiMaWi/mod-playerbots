@@ -456,6 +456,26 @@ inline bool WithParty(float toMemberYards, float toSpotYards, bool spotBusy, flo
     return toMemberYards <= helpYards || (spotBusy && toSpotYards <= helpYards);
 }
 
+// Groups-guilds WS18e (WS.56, WS.64; plan 3.12 point 4): a member beside a mate's fight joins it. A creature in a fight
+// with a present mate counts when that mate stands within helpYards of the member, as awareness counts the helpers of
+// a fight; of those the member takes the one nearest to itself (the first of equals)
+struct AssistFoe
+{
+    float mateYards{0.0f};  // the mate it fights, to the member
+    float foeYards{0.0f};   // the creature, to the member
+};
+
+inline bool BesideMate(float mateYards, float helpYards) { return mateYards <= helpYards; }
+
+inline std::optional<std::size_t> AssistPick(std::span<AssistFoe const> foes, float helpYards)
+{
+    std::optional<std::size_t> best;
+    for (std::size_t i = 0; i < foes.size(); ++i)
+        if (BesideMate(foes[i].mateYards, helpYards) && (!best || foes[i].foeYards < foes[*best].foeYards))
+            best = i;
+    return best;
+}
+
 // Whether the wait for a member missing at a party stop, begun at `sinceMs` (getMSTime's; 0: no wait), lasted
 // WaitSeconds: the member then counts as away (Member::away, GroupRoute::Build), so the plan is made anew for those
 // there
