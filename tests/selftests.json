@@ -220,6 +220,16 @@
             "success": "cast-break selftest: \\d+ passed, 0 failed"
         },
         {
+            "file": "leap-landing-selftest.cpp",
+            "includes": [
+                "src/Ai/Base/Util"
+            ],
+            "flags": [
+                "/O2"
+            ],
+            "success": "leap-landing selftest: (\\d+)/\\1 checks passed"
+        },
+        {
             "file": "engine-rules-selftest.cpp",
             "includes": [
                 "src/Bot/Engine"
