@@ -1797,6 +1797,30 @@ void FieldDry()
 
 // Questing-4 QU55: under the test constraint quickorder (run.quick) a field order's stay, its paid wait and its look
 // time are a QUICK_DIVISOR-th as long; a plain order's and a quick hand-in order's are not
+// planner-3 PV6 (PV.2): a wait for a known respawn lasts until it, over a shorter price and over the order's stay
+void RespawnWait()
+{
+    QuestOrderRun run;
+    run.order.word = QuestOrderWord::Field;
+    run.order.node = 5;
+    run.order.minutes = 0.5f;
+    run.startedAt = 1000;
+    run.arrivedAt = 1000;
+    run.pointAt = 1000;
+    X::ReportEmpty(run, 2000);
+    run.respawnMs = 43000;
+    Check(X::BeginPaidWait(run, 3000, 0.1f) && run.paidMs == 43000,
+          "respawn wait: lasts to the respawn though the plan priced less (mutant: the price alone)");
+    Check(!X::End(run, 45000, false).has_value(),
+          "respawn wait: outlasts the order's stay until the respawn (mutant: the stay ends it dry)");
+    Check(X::End(run, 46000, false) == QuestOrderEnd::Dry, "respawn wait: ends dry after the respawn without a find");
+    X::ReportEmpty(run, 50000);
+    Check(!run.respawnMs && !X::BeginPaidWait(run, 51000, 0.0f),
+          "respawn wait: a new emptiness forgets it, and without one an unpriced stay begins no wait");
+    run.respawnMs = 10000;
+    Check(X::BeginPaidWait(run, 52000, 0.0f), "respawn wait: an unpriced stay waits for a known respawn");
+}
+
 void QuickOrder()
 {
     QuestOrderRun run;
@@ -4873,6 +4897,7 @@ void SpotWalk(std::uint32_t seed)
 
 int main(int argc, char** argv)
 {
+    RespawnWait();
     std::uint32_t seed = DEFAULT_SEED;
     std::size_t show = NO_ORDER;
     if (argc > 1)

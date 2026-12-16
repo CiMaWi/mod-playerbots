@@ -828,6 +828,7 @@ inline void ReportEmpty(QuestOrderRun& run, std::uint32_t now)
     run.emptyAt = Stamp(now);
     run.paidSince = 0;
     run.paidMs = 0;
+    run.respawnMs = 0;
 }
 
 // QT30: the plan taken after the report begins with this very order (GoalApply::KeptMinutes), so the planner chose
@@ -836,10 +837,10 @@ inline void ReportEmpty(QuestOrderRun& run, std::uint32_t now)
 // the wait. An unpriced stay (0 minutes) begins none: the look time bounds it. True: the wait began now
 inline bool BeginPaidWait(QuestOrderRun& run, std::uint32_t now, float pricedMinutes)
 {
-    if (!EmptyHolds(run) || run.paidSince || !(pricedMinutes > 0.0f))
+    if (!EmptyHolds(run) || run.paidSince || (!(pricedMinutes > 0.0f) && !run.respawnMs))
         return false;
     run.paidSince = Stamp(now);
-    run.paidMs = QuickMs(run, MinutesMs(pricedMinutes));
+    run.paidMs = std::max(QuickMs(run, MinutesMs(std::max(pricedMinutes, 0.0f))), run.respawnMs);
     return true;
 }
 
@@ -893,7 +894,9 @@ inline std::optional<QuestOrderEnd> End(QuestOrderRun const& run, std::uint32_t 
     // restarts it, as a credit restarts the walk's bound); a field's stay is the planned one, from the arrival
     bool const atNpc = order.word == QuestOrderWord::HandIn;
     std::uint32_t const stayed = atNpc && run.lastCount ? std::min(atPlace, now - run.lastCount) : atPlace;
-    if (stayed >= QuickMs(run, MinutesMs(order.minutes)) + NpcSlackMs(order))
+    // planner-3 PV6: a wait for a known respawn outlasts the stay (bounded by its paidMs)
+    bool const awaits = run.respawnMs && PaidWait(run) && now - run.paidSince < run.paidMs;
+    if (!awaits && stayed >= QuickMs(run, MinutesMs(order.minutes)) + NpcSlackMs(order))
         return PaidWait(run) && !finding ? QuietEnd(run, now) : QuestOrderEnd::Time;
     if (finding)
         return std::nullopt;

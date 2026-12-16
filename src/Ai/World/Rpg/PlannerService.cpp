@@ -2747,10 +2747,17 @@ GoalsInputs GoalsInputsOf(PlayerbotAI* botAI, Player* bot, uint32 stateVersion, 
                                                                   return std::nullopt;
                                                               return NewRpgInternal::QuestProgress(bot, quest);
                                                           });
-    // Planner PT5: the quests whose ender was away, held out of the route until its respawn time (game time, ms)
-    inputs.situation.awayQuests =
+    // Planner PT5 and planner-3 PV6: the quests whose ender was away or whose targets are dead, held out of the route
+    // until the respawn time (game time, ms)
+    std::vector<uint32> const awayHeld =
         QuestAway::Held(goals.away, GameTime::GetGameTime().count() * 1000ULL,
                         [bot](uint32 quest) { return bot->FindQuestSlot(quest) < MAX_QUEST_LOG_SIZE; });
+    std::vector<uint32> const spawnHeld =
+        QuestAside::Held(goals.aside, GameTime::GetGameTime().count() * 1000ULL,
+                         [bot](uint32 quest) { return NewRpgInternal::QuestProgress(bot, quest); });
+    inputs.situation.awayQuests.clear();
+    std::set_union(awayHeld.begin(), awayHeld.end(), spawnHeld.begin(), spawnHeld.end(),
+                   std::back_inserter(inputs.situation.awayQuests));
     // The stop the bot is walking to (questing-3 QT37, QT.25): the running order, while its executor has not arrived
     // and is not working; within the tie's margin the route goes on with it
     GoalApply::OrderWalk walk;
@@ -3279,6 +3286,65 @@ std::vector<uint32> ListedNodes(Player* bot, uint32 questId)
     return listed;
 }
 
+// Planner-3 PV6 (PV.2): the soonest return of the spawns that give the open objectives of the quest at its listed
+// nodes; none when no such spawn has a respawn time. Read once a look saw every listed node empty
+std::optional<QuestAside::Respawn> ListedRespawn(Player* bot, uint32 questId, std::vector<uint32> const& listed)
+{
+    std::shared_ptr<QuestIndex const> const index = Quests();
+    std::shared_ptr<NodeTargets const> const targets = Nodes();
+    if (!index || !targets)
+        return std::nullopt;
+    std::vector<QuestSlot> slots;
+    FillSlots(bot, slots);
+    std::erase_if(slots, [questId](QuestSlot const& slot) { return slot.quest != questId; });
+    Group const* const group = bot->GetGroup();
+    uint32 const groupSize = group ? group->GetMembersCount() : 1;
+    uint8 const team = bot->GetTeamId() == TEAM_HORDE ? 1 : 0;
+    std::vector<QuestFields::NeedSource> sources;
+    for (QuestFields::Need const& need : QuestFields::Needs(*index, slots, team, QuestFields::Pricing{}, groupSize))
+        if (need.objective != QuestFields::HAND_IN && need.objective != QuestFields::TAKE)
+            sources.insert(sources.end(), need.sources.begin(), need.sources.end());
+    time_t const now = GameTime::GetGameTime().count();
+    std::optional<QuestAside::Respawn> best;
+    for (uint32 const node : listed)
+        for (NodeMember const& member : targets->MembersOf(node))
+        {
+            if (std::none_of(sources.begin(), sources.end(), [&member](QuestFields::NeedSource const& source)
+                             { return NodeKindOf(source.kind) == member.kind && source.entry == member.entry; }))
+                continue;
+            uint32 const spawn = static_cast<uint32>(member.key);
+            bool const isObject = member.kind == NodeTargetKind::Object;
+            uint32 full = 0;
+            uint32 mapId = 0;
+            if (isObject)
+            {
+                GameObjectData const* const data = sObjectMgr->GetGameObjectData(spawn);
+                if (!data || data->spawntimesecs <= 0)
+                    continue;
+                full = static_cast<uint32>(data->spawntimesecs);
+                mapId = data->mapid;
+            }
+            else
+            {
+                CreatureData const* const data = sObjectMgr->GetCreatureData(spawn);
+                if (!data || !data->spawntimesecs)
+                    continue;
+                full = data->spawntimesecs;
+                mapId = data->mapid;
+            }
+            time_t at = 0;
+            if (mapId == bot->GetMapId())
+                at = isObject ? bot->GetMap()->GetGORespawnTime(spawn) : bot->GetMap()->GetCreatureRespawnTime(spawn);
+            QuestAside::Respawn one;
+            one.dead = at > now;
+            one.pendingMs = (one.dead ? static_cast<uint64>(at - now) : full) * IN_MILLISECONDS;
+            one.fullMs = static_cast<uint64>(full) * IN_MILLISECONDS;
+            if (!best || one.pendingMs < best->pendingMs)
+                best = one;
+        }
+    return best;
+}
+
 // Planner PN34 (PN.50): the nodes of the order's field needs a look from where the bot stands covers, nearest first;
 // none while the indexes or the graph build. Read at a report, once per emptiness
 std::vector<uint32> NodesSeenByLook(Player* bot, QuestOrder const& order)
@@ -3506,8 +3572,9 @@ void QuestTurnedReady(PlayerbotAI* botAI)
     state.AskPlan(ASK_OTHER);
 }
 
-bool NodeSeenEmpty(PlayerbotAI* botAI, QuestOrder const& order)
+bool NodeSeenEmpty(PlayerbotAI* botAI, QuestOrderRun& run)
 {
+    QuestOrder const& order = run.order;
     Planner::BotState& state = botAI->planner;
     if (!state.goals || !GoalApply::IsRouteOrder(*state.goals, order))
         return false;
@@ -3515,13 +3582,29 @@ bool NodeSeenEmpty(PlayerbotAI* botAI, QuestOrder const& order)
     Player* const looking = botAI->GetBot();
     std::vector<uint32> const inSight = looking ? NodesSeenByLook(looking, order) : std::vector<uint32>{};
     GoalApply::NoteSeenEmpty(*state.goals, order.node, inSight, getMSTime());
-    // Questing-4 QU36: a field quest whose every listed node the bot saw empty in one round is set aside
+    // Questing-4 QU36, planner-3 PV6: a field quest whose every listed node the bot saw empty in one round waits for
+    // its target's respawn, is held to a farther one, or after two respawn times is set aside
     if (Player* const bot = botAI->GetBot())
         for (uint32 const quest : FieldQuests(order))
+        {
+            QuestAside::EmptyAnswer answer;
             NoteAside(bot,
                       QuestAside::NoteEmptyNode(
                           state.goals->aside, quest, order.node, [bot, quest]() { return ListedNodes(bot, quest); },
-                          bot->GetLevel(), NewRpgInternal::QuestProgress(bot, quest)));
+                          [bot, quest](std::vector<uint32> const& listed) { return ListedRespawn(bot, quest, listed); },
+                          QuestFieldExec::QuickMs(run, QuestFieldExec::MinutesMs(Route::STAY_MINUTES)),
+                          GameTime::GetGameTime().count() * 1000ULL, bot->GetLevel(),
+                          NewRpgInternal::QuestProgress(bot, quest), answer));
+            if (answer.waitMs)
+            {
+                uint32 const wait = static_cast<uint32>(answer.waitMs);
+                run.respawnMs = run.respawnMs ? std::min(run.respawnMs, wait) : wait;
+            }
+            if (WorldLog::Active() && (answer.waitMs || answer.holdMs))
+                WorldLog::Decision(bot, WorldLogFormat::DecisionKind::QuestField,
+                                   answer.waitMs ? "spawn_wait" : "spawn_hold", "field",
+                                   static_cast<float>(answer.waitMs + answer.holdMs) / IN_MILLISECONDS, {}, quest);
+        }
     ++state.stateVersion;  // a job out from before the look would price the node as full
     state.AskPlan(ASK_OTHER);
     state.emptied = true;
@@ -3905,7 +3988,19 @@ void PlannerHook(PlayerbotAI* botAI, Player* bot, std::function<bool(uint32)> co
 
     uint32 const now = getMSTime();
     if (state.goals)
+    {
         StepStallNet(botAI, bot, state, now);
+        // Planner-3 PV6: a hold for a respawn ended: its nodes are no longer known empty, and a plan is asked
+        std::vector<uint32> const back =
+            QuestAside::HoldsEnded(state.goals->aside, GameTime::GetGameTime().count() * 1000ULL);
+        if (!back.empty())
+        {
+            std::erase_if(state.goals->emptied, [&back](auto const& seen)
+                          { return std::find(back.begin(), back.end(), seen.node) != back.end(); });
+            ++state.stateVersion;
+            state.AskPlan(ASK_OTHER);
+        }
+    }
 
     if (state.pending)
     {

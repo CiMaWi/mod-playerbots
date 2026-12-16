@@ -336,6 +336,8 @@ constexpr Line TABLE[] = {
     {Kind::QuestField, "first_hand_in", "", "New quest route: first to hand in \"{quest}\"{:why}", Why::Tie},
     {Kind::QuestField, "first_take", "", "New quest route: first to take \"{quest}\"{:why}", Why::Tie},
     {Kind::QuestField, "first_field", "", "New quest route: first to work on \"{quest}\"{:why}", Why::Tie},
+    {Kind::QuestField, "spawn_wait", "", "Waiting here for \"{quest}\": it respawns in about {#value} s"},
+    {Kind::QuestField, "spawn_hold", "", "Doing other things: \"{quest}\" respawns in about {#value} s"},
     {Kind::QuestUse, "", "used", "Using {item|a quest item} on {who} for \"{quest}\""},
     {Kind::QuestUse, "", "used", "Using {item|a quest item} for \"{quest}\""},
     {Kind::Target, "grind", "value", "Attacking {who|a creature}: useful for a quest"},

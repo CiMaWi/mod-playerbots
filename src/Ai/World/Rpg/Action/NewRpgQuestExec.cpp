@@ -516,7 +516,7 @@ void NoteEmptyLook(PlayerbotAI* botAI, Player* bot, NewRpgInfo::DoQuest& data, f
         return;
     uint32 const quiet = Planner::QuestFieldExec::QuietMs(run, now);
     Planner::QuestFieldExec::ReportEmpty(run, now);
-    if (!Planner::NodeSeenEmpty(botAI, run.order))
+    if (!Planner::NodeSeenEmpty(botAI, run))
         return;
     WorldLog::Decision(bot, WorldLogFormat::DecisionKind::QuestField, "seen_empty",
                        Planner::QuestOrderWordName(run.order.word), static_cast<float>(run.order.node),
@@ -1532,10 +1532,16 @@ std::vector<uint32> NewRpgInternal::GivenUpQuests(Player* bot)
     PlayerbotAI* const botAI = GET_PLAYERBOT_AI(bot);
     if (!botAI || !botAI->planner.goals)
         return quests;
-    // Planner PT5: the quests held for an ender that is away, until its respawn time
-    std::vector<uint32> const held =
-        Planner::QuestAway::Held(botAI->planner.goals->away, GameTime::GetGameTime().count() * 1000ULL,
+    // Planner PT5 and planner-3 PV6: the quests held for an ender that is away or a target that is dead, until its
+    // respawn time
+    uint64 const nowMs = GameTime::GetGameTime().count() * 1000ULL;
+    std::vector<uint32> const away =
+        Planner::QuestAway::Held(botAI->planner.goals->away, nowMs,
                                  [bot](uint32 quest) { return bot->FindQuestSlot(quest) < MAX_QUEST_LOG_SIZE; });
+    std::vector<uint32> const spawn = Planner::QuestAside::Held(
+        botAI->planner.goals->aside, nowMs, [bot](uint32 quest) { return QuestProgress(bot, quest); });
+    std::vector<uint32> held;
+    std::set_union(away.begin(), away.end(), spawn.begin(), spawn.end(), std::back_inserter(held));
     if (held.empty())
         return quests;
     std::vector<uint32> merged;

@@ -1040,13 +1040,19 @@ void SetAside()
         return Quests{19018, 1157};
     };
     auto const none = []() { return Quests{}; };
+    // PV6: no respawn known, so a look that saw every node empty sets the quest aside at once
+    EmptyAnswer answer;
+    auto const noRespawn = [](Quests const&) -> std::optional<Respawn> { return std::nullopt; };
+    auto const note = [&](Book& book, std::uint32_t quest, std::uint32_t node, auto const& listedOf, std::uint8_t level,
+                          std::uint32_t progress)
+    { return NoteEmptyNode(book, quest, node, listedOf, noRespawn, 300000, 0, level, progress, answer); };
     auto const held = [](std::uint32_t at) { return [at](std::uint32_t) -> Progress { return at; }; };
     {
         // bot 41 at 8483 on lab26-20261210-173109: 1157 seen empty at 0 s, 19018 at 10.3 s, 1157 again at 20.3 s
         Book book;
-        std::optional<Aside> const first = NoteEmptyNode(book, 8483, 1157, listed8483, 9, 0);
-        std::optional<Aside> const second = NoteEmptyNode(book, 8483, 19018, listed8483, 9, 0);
-        std::optional<Aside> const third = NoteEmptyNode(book, 8483, 1157, listed8483, 9, 0);
+        std::optional<Aside> const first = note(book, 8483, 1157, listed8483, 9, 0);
+        std::optional<Aside> const second = note(book, 8483, 19018, listed8483, 9, 0);
+        std::optional<Aside> const third = note(book, 8483, 1157, listed8483, 9, 0);
         std::optional<Aside> const stall = NoteStallEnd(book, 8483, 9, 0);
         Quests const aside = Returns(book, 9, held(0));
         Check(!first && second && second->quest == 8483 && second->cause == Cause::SeenEmpty && second->count == 2 &&
@@ -1058,16 +1064,66 @@ void SetAside()
     {
         Book book;
         auto const two = []() { return Quests{1, 2}; };
-        bool const one = !NoteEmptyNode(book, 7, 1, two, 5, 0) && !NoteEmptyNode(book, 7, 1, two, 5, 0) &&
-                         !NoteEmptyNode(book, 7, 3, two, 5, 0);
+        bool const one = !note(book, 7, 1, two, 5, 0) && !note(book, 7, 1, two, 5, 0) && !note(book, 7, 3, two, 5, 0);
         Check(one && Returns(book, 5, held(0)).empty(),
               "aside: one listed node seen empty twice and an unlisted one: not set aside (mutant: one node is "
               "enough)");
-        std::optional<Aside> const credit = NoteEmptyNode(book, 7, 2, two, 5, 1);
-        std::optional<Aside> const after = NoteEmptyNode(book, 7, 1, two, 5, 1);
+        std::optional<Aside> const credit = note(book, 7, 2, two, 5, 1);
+        std::optional<Aside> const after = note(book, 7, 1, two, 5, 1);
         Check(!credit && after && after->progress == 1,
               "aside: a credit between the two looks starts the round anew: not set aside, until both nodes are seen "
               "empty after it (mutant: credits ignored)");
+    }
+    {
+        // planner-3 PV6 (PV.2): a named target's respawn decides; 8483 and 9283 name QU36's targets that never stand
+        auto const one = []() { return Quests{5}; };
+        auto const at = [](std::uint64_t pending, std::uint64_t full, bool dead)
+        {
+            return [=](Quests const&) -> std::optional<Respawn> { return Respawn{pending, full, dead}; };
+        };
+        Book book;
+        EmptyAnswer a;
+        bool const wait = !NoteEmptyNode(book, 6, 5, one, at(40000, 60000, true), 75000, 1000, 5, 0, a) &&
+                          a.waitMs == 43000 && !a.holdMs && Held(book, 1000, held(0)).empty();
+        Check(wait,
+              "aside: every node empty with a respawn within the cap waits for it, no set-aside and no hold "
+              "(mutant: the old immediate set-aside)");
+        Book far;
+        bool const hold = !NoteEmptyNode(far, 88, 5, one, at(150000, 180000, true), 75000, 1000, 5, 0, a) &&
+                          !a.waitMs && a.holdMs == 153000 && Held(far, 153999, held(0)) == Quests{88} &&
+                          Held(far, 153999, held(1)).empty() && Held(far, 154000, held(0)).empty();
+        Check(hold,
+              "aside: a respawn beyond the cap holds the quest to it plus 3 s; a credit ends the hold (mutant: "
+              "no hold)");
+        Check(
+            HoldsEnded(far, 153999).empty() && HoldsEnded(far, 154000) == Quests{5} && HoldsEnded(far, 200000).empty(),
+            "aside: a hold's end names its nodes once, so a plan is asked and the node is offered again");
+        Book twice;
+        std::optional<Aside> const first =
+            NoteEmptyNode(twice, 6, 5, one, at(40000, 60000, true), 75000, 1000, 5, 0, a);
+        std::optional<Aside> const early =
+            NoteEmptyNode(twice, 6, 5, one, at(40000, 60000, true), 75000, 120999, 5, 0, a);
+        std::optional<Aside> const late =
+            NoteEmptyNode(twice, 6, 5, one, at(40000, 60000, true), 75000, 121000, 5, 0, a);
+        Check(!first && !early && late && late->cause == Cause::SeenEmpty,
+              "aside: set aside only when two respawn times have passed since every node was empty (mutant: one "
+              "respawn time is enough)");
+        Book credit;
+        NoteEmptyNode(credit, 6, 5, one, at(40000, 60000, true), 75000, 1000, 5, 0, a);
+        Check(!NoteEmptyNode(credit, 6, 5, one, at(40000, 60000, true), 75000, 200000, 5, 1, a) && a.waitMs,
+              "aside: a credit starts the round and its clock anew (mutant: the clock survives a credit)");
+        for (std::uint32_t const quest : {8483u, 9283u})
+        {
+            Book never;
+            bool const held1 = !NoteEmptyNode(never, quest, 5, one, at(300000, 300000, false), 300000, 0, 9, 0, a) &&
+                               !a.waitMs && a.holdMs == 303000;
+            bool const held2 = !NoteEmptyNode(never, quest, 5, one, at(300000, 300000, false), 300000, 303000, 9, 0, a);
+            std::optional<Aside> const out =
+                NoteEmptyNode(never, quest, 5, one, at(300000, 300000, false), 300000, 606000, 9, 0, a);
+            Check(held1 && held2 && out && out->quest == quest,
+                  "aside: a target with a respawn time that never stands (8483, 9283) is held, never waited for, and "
+                  "set aside after two respawn times (mutant: a guessed respawn is waited for)");
+        }
     }
     {
         // the returns: a level, a credit, the quest's leaving
@@ -1084,7 +1140,7 @@ void SetAside()
         bool const lookAfter = !NoteStallEnd(level, 7, 10, 4);  // the round begins anew at the return
         Book credit = asideAt(7);
         Book left = asideAt(7);
-        NoteEmptyNode(left, 8, 1, []() { return Quests{1, 2}; }, 9, 0);
+        note(left, 8, 1, []() { return Quests{1, 2}; }, 9, 0);
         Quests const gone = Returns(left, 9, [](std::uint32_t) -> Progress { return std::nullopt; });
         Check(stays && atLevel && lookAfter && Returns(credit, 9, held(5)).empty() && gone.empty() &&
                   left.aside.empty() && left.rounds.empty(),
@@ -1107,7 +1163,7 @@ void SetAside()
         Book book;
         bool given = false;
         for (std::uint32_t node : {1u, 2u, 3u, 1u})
-            given = given || NoteEmptyNode(book, 7, node, none, 5, 0).has_value();
+            given = given || note(book, 7, node, none, 5, 0).has_value();
         Book many;
         for (std::uint32_t quest = 1; quest <= MAX_QUESTS + 5; ++quest)
             NoteStallEnd(many, quest, 5, 0);
