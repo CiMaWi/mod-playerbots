@@ -1686,21 +1686,24 @@ Playerbots.Assembly.DungeonQuestBoundYards = 250
 Playerbots.Dungeon.RestoreWaitSeconds = 300
 
 # Quest groups: who joins, stays and leaves (groups and guilds WS2b)
-# A member compares what it earns per minute on the group's shared route with what it would earn on its own. It stays
-# while the shared rate is at least its own less the margin: StayMarginPercent, widened towards MaxStayMarginPercent
-# by its friendship with a member (fully at CloseFriendScore) and by its sociability, each for half. A bot joins when
-# its gain is more than JoinStepPercent per member already in, every member still passes the stay test, at most four
-# are in and no member's level is more than LevelGap from its. A stop change waits WaitSeconds for a member on an
-# errand, waiting out a sickness or running back; a member away AwaySeconds leaves. A pair of bots is asked at most
+# A member compares what it earns per minute on the group's shared route with what it would earn on its own; its
+# minutes on the shared route are those of its own stops and the walks to them (helping costs it nothing), and a member
+# with no stop of its own there stays. It stays while the shared rate is at least its own less the margin:
+# StayMarginPercent, widened towards MaxStayMarginPercent by its friendship with a member (fully at CloseFriendScore)
+# and by its sociability, each for half, and in a pair by PairBonusPercent more. A bot joins when its shared rate is
+# above its own times the bar: a pair's lies PairBonusPercent below its own rate, a third member raises it by
+# JoinStepPercent, a fourth by FourthStepPercent more; every member still passes the stay test, at most four are in and
+# no member's level is more than LevelGap from its. A stop change waits WaitSeconds for a member on an errand, waiting
+# out a sickness or running back; a member away AwaySeconds leaves. A pair of bots is asked at most
 # once per AskSeconds. An elite or group quest the party lacks the fight strength for is offered as asking for the
 # missing members, its minutes the quest's work plus EliteFillSeconds, the expected wait for them (WS3a).
-# Percents 0..50 (JoinStepPercent 1..50), LevelGap 0..10, CloseFriendScore 1..1000000, WaitSeconds 1..3600,
-# AwaySeconds 1..86400, AskSeconds 1..604800, EliteFillSeconds 1..3600.
+# Percents 0..50 (PairBonusPercent, JoinStepPercent and FourthStepPercent 1..50), LevelGap 0..10, CloseFriendScore
+# 1..1000000, WaitSeconds 1..3600, AwaySeconds 1..86400, AskSeconds 1..604800, EliteFillSeconds 1..3600.
 # The fit (WS17d): a newcomer's points by the class and spec it adds. FitHealer: a healing spec while the group has no
 # healer; FitNewClass: a class not in the group; FitSameSpec: the points taken off for the same class and spec (a class
-# present in another spec is 0). The join asks that much less gain of the newcomer (that much more, with the minus),
-# never beyond StayMarginPercent; the camp trigger asks the best fit in reach; assembly seats friends first, then the
-# best fit. 0..50 each.
+# present in another spec is 0). The join's bar for a third or fourth member moves by that much (a pair's only down),
+# never beyond StayMarginPercent, nor below the stay test; the camp trigger asks the best fit in reach; assembly seats
+# friends first, then the best fit. 0..50 each.
 # FreeForming: free bots form and join quest groups by themselves. 0 is for test runs (only a bot under the test
 # constraint qgroups does); the console command and dungeon group assembly are not affected.
 # CampYards: a bot that passes over a quest target, tapped by another or left as too strong for it alone, asks whether
@@ -1709,6 +1712,8 @@ Playerbots.Dungeon.RestoreWaitSeconds = 300
 Playerbots.QuestGroup.StayMarginPercent = 10
 Playerbots.QuestGroup.MaxStayMarginPercent = 25
 Playerbots.QuestGroup.JoinStepPercent = 5
+Playerbots.QuestGroup.PairBonusPercent = 20
+Playerbots.QuestGroup.FourthStepPercent = 10
 Playerbots.QuestGroup.LevelGap = 4
 Playerbots.QuestGroup.CloseFriendScore = 200
 Playerbots.QuestGroup.WaitSeconds = 120

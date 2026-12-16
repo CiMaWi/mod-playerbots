@@ -1618,25 +1618,62 @@ enum class Overlap : std::uint8_t
 constexpr std::size_t OVERLAPS = static_cast<std::size_t>(Overlap::Count);
 constexpr std::array<char const*, OVERLAPS> OVERLAP_NAMES = {"none", "kills", "items", "both"};
 
-// One row of the join and stay tables: the one rule's verdicts on groups built, each member asked once as the
-// newcomer to the others
+// One row of the join and stay tables: the groups built, their members' figures, and the one rule's verdicts on them
+// at a tuning, each member asked once as the newcomer to the others (WS18c: read at several tunings for the sweep)
 struct Tally
 {
-    std::size_t groups{0};
-    std::size_t members{0};
-    std::size_t joins{0};
-    std::size_t formed{0};  // groups with at least one such join
-    std::size_t stays{0};
-    std::size_t whole{0};       // groups in which every member stays
+    std::vector<std::vector<QuestGroupRules::Member>> built;
     std::vector<float> ratios;  // shared over alone per member with a rate alone
+
+    struct Verdicts
+    {
+        std::size_t groups{0};
+        std::size_t members{0};
+        std::size_t joins{0};
+        std::size_t formed{0};  // groups with at least one such join
+        std::size_t stays{0};
+        std::size_t whole{0};  // groups in which every member stays
+    };
 
     static double Percent(std::size_t part, std::size_t of)
     {
         return of ? 100.0 * static_cast<double>(part) / static_cast<double>(of) : 0.0;
     }
 
-    std::string Text() const
+    Verdicts At(QuestGroupRules::Tuning const& tuning) const
     {
+        Verdicts verdicts;
+        for (std::vector<QuestGroupRules::Member> const& group : built)
+        {
+            std::size_t joined = 0;
+            std::size_t stay = 0;
+            for (std::size_t m = 0; m < group.size(); ++m)
+            {
+                std::vector<QuestGroupRules::Member> others = group;
+                others.erase(others.begin() + static_cast<std::ptrdiff_t>(m));
+                stay += QuestGroupRules::Stays(group[m], tuning, group.size()) ? 1 : 0;
+                joined +=
+                    QuestGroupRules::Join(group[m], false, others, tuning) == QuestGroupRules::Answer::Join ? 1 : 0;
+            }
+            ++verdicts.groups;
+            verdicts.members += group.size();
+            verdicts.joins += joined;
+            verdicts.formed += joined ? 1 : 0;
+            verdicts.stays += stay;
+            verdicts.whole += stay == group.size() ? 1 : 0;
+        }
+        return verdicts;
+    }
+
+    double JoinPercent(QuestGroupRules::Tuning const& tuning) const
+    {
+        Verdicts const verdicts = At(tuning);
+        return Percent(verdicts.joins, verdicts.members);
+    }
+
+    std::string Text(QuestGroupRules::Tuning const& tuning) const
+    {
+        auto const [groups, members, joins, formed, stays, whole] = At(tuning);
         std::vector<float> sorted = ratios;
         std::sort(sorted.begin(), sorted.end());
         auto const at = [&sorted](std::size_t quarter)
@@ -1843,17 +1880,16 @@ struct Groups
         return kills ? Overlap::Kills : items ? Overlap::Items : Overlap::None;
     }
 
-    // The one rule on a group built, into a row of the tables
+    // A group built, into a row of the tables
     static void Count(Tally& tally, std::vector<GroupMemberData const*> const& data, GroupRoute::Plan const& plan,
                       std::vector<float> const& aloneRates)
     {
-        QuestGroupRules::Tuning const tuning;
         std::vector<QuestGroupRules::Member> group;
         for (std::size_t m = 0; m < data.size(); ++m)
         {
             GroupRoute::MemberRoute const& route = plan.members[m].route;
             group.push_back(
-                {{route.worth, route.minutes},
+                {{route.worth, route.minutes, route.idle},
                  {aloneRates[m], 1.0f},
                  data[m]->bot.level,
                  0,
@@ -1862,21 +1898,7 @@ struct Groups
             if (aloneRates[m] > 0.0f)
                 tally.ratios.push_back(MemberRate(route) / aloneRates[m]);
         }
-        std::size_t joined = 0;
-        std::size_t stay = 0;
-        for (std::size_t m = 0; m < group.size(); ++m)
-        {
-            std::vector<QuestGroupRules::Member> others = group;
-            others.erase(others.begin() + static_cast<std::ptrdiff_t>(m));
-            stay += QuestGroupRules::Stays(group[m], tuning) ? 1 : 0;
-            joined += QuestGroupRules::Join(group[m], false, others, tuning) == QuestGroupRules::Answer::Join ? 1 : 0;
-        }
-        ++tally.groups;
-        tally.members += group.size();
-        tally.joins += joined;
-        tally.formed += joined ? 1 : 0;
-        tally.stays += stay;
-        tally.whole += stay == group.size() ? 1 : 0;
+        tally.built.push_back(std::move(group));
     }
 
     // WS18c: joins and stays by the pair's quest overlap, by a danger entry at a listed node and by group size
@@ -1968,21 +1990,75 @@ struct Groups
 
     void PrintTables() const
     {
+        QuestGroupRules::Tuning const tuning;
         std::printf(
-            "groups: join and stay tables (default tuning; joins: each member asked as the newcomer to the others, "
-            "%% of asks; form: groups with such a join)\n");
+            "groups: join and stay tables (default tuning: pair bonus %u %%, join step %u %%, fourth step %u %%; "
+            "joins: "
+            "each member asked as the newcomer to the others, %% of asks; form: groups with such a join)\n",
+            tuning.PairBonusPercent, tuning.JoinStepPercent, tuning.FourthStepPercent);
         for (std::size_t c = 0; c < OVERLAPS; ++c)
             std::printf("groups: pairs %-5s (%4zu found)  no danger added:  %s\n", OVERLAP_NAMES[c], pairsFound[c],
-                        pairsAll[c].Text().c_str());
+                        pairsAll[c].Text(tuning).c_str());
         for (std::size_t c = 0; c < OVERLAPS; ++c)
         {
             std::printf("groups: pairs %-5s with a kill stop, as is:       %s\n", OVERLAP_NAMES[c],
-                        pairsKill[c].Text().c_str());
+                        pairsKill[c].Text(tuning).c_str());
             std::printf("groups: pairs %-5s with a kill stop, danger there: %s; node worked by %zu\n", OVERLAP_NAMES[c],
-                        pairsDanger[c].Text().c_str(), dangerWorked[c]);
+                        pairsDanger[c].Text(tuning).c_str(), dangerWorked[c]);
         }
         for (std::size_t size = 2; size < sizes.size(); ++size)
-            std::printf("groups: size %zu: %s\n", size, sizes[size].Text().c_str());
+            std::printf("groups: size %zu: %s\n", size, sizes[size].Text(tuning).c_str());
+
+        // WS18c: the sweep of the pair bonus and the fourth step at the default join step. The pick: the least pair
+        // bonus at which every pair with overlap, and every pair with a danger entry at its kill stop, joins in most
+        // asks (over half); the fourth step is read off the sizes
+        std::printf(
+            "groups: sweep, join %% of asks: pairs none kills items both | danger there none kills items both "
+            "| size 2 3 4\n");
+        std::optional<std::uint32_t> pick;
+        for (std::uint32_t const bonus : {0u, 5u, 10u, 15u, 20u, 25u, 30u})
+            for (std::uint32_t const fourth : {5u, 10u, 20u})
+            {
+                QuestGroupRules::Tuning swept = tuning;
+                swept.PairBonusPercent = bonus;
+                swept.FourthStepPercent = fourth;
+                std::string line =
+                    "groups: sweep bonus " + std::to_string(bonus) + " fourth " + std::to_string(fourth) + ":";
+                bool most = true;
+                char cell[16];
+                for (std::size_t c = 0; c < OVERLAPS; ++c)
+                {
+                    double const joins = pairsAll[c].JoinPercent(swept);
+                    most = most && (c == static_cast<std::size_t>(Overlap::None) || joins > 50.0);
+                    std::snprintf(cell, sizeof(cell), " %5.1f", joins);
+                    line += cell;
+                }
+                line += " |";
+                for (std::size_t c = 0; c < OVERLAPS; ++c)
+                {
+                    double const joins = pairsDanger[c].JoinPercent(swept);
+                    most = most && (pairsDanger[c].built.empty() || joins > 50.0);
+                    std::snprintf(cell, sizeof(cell), " %5.1f", joins);
+                    line += cell;
+                }
+                line += " |";
+                for (std::size_t size = 2; size < sizes.size(); ++size)
+                {
+                    std::snprintf(cell, sizeof(cell), " %5.1f", sizes[size].JoinPercent(swept));
+                    line += cell;
+                }
+                std::printf("%s%s\n", line.c_str(), most ? " (overlap and danger join in most)" : "");
+                if (most && !pick)
+                    pick = bonus;
+            }
+        if (pick)
+            std::printf(
+                "groups: pick: PairBonusPercent %u, the least at which pairs with overlap or danger join in most "
+                "asks\n",
+                *pick);
+        else
+            std::printf(
+                "groups: pick: no pair bonus of the sweep makes pairs with overlap or danger join in most asks\n");
     }
 
     void Doubled(GroupRoute::Plan const& plan)
@@ -2169,7 +2245,7 @@ struct Groups
                               group[m]->routeRate, share.shares.size());
                 rows.push_back(text);
                 rows.push_back("    stops " + StopsText(share.route) + "; alone " + PlanColumns(alone));
-                verdicts.push_back({{share.route.worth, share.route.minutes},
+                verdicts.push_back({{share.route.worth, share.route.minutes, share.route.idle},
                                     {own, 1.0f},
                                     group[m]->bot.level,
                                     0,
@@ -2197,7 +2273,7 @@ struct Groups
         {
             std::vector<QuestGroupRules::Member> others = group;
             others.erase(others.begin() + static_cast<std::ptrdiff_t>(m));
-            bool const stays = QuestGroupRules::Stays(group[m], tuning);
+            bool const stays = QuestGroupRules::Stays(group[m], tuning, group.size());
             QuestGroupRules::Answer const answer = QuestGroupRules::Join(group[m], false, others, tuning);
             stay += stays ? 1 : 0;
             join += answer == QuestGroupRules::Answer::Join ? 1 : 0;

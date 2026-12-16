@@ -413,7 +413,8 @@ void MergeRules()
         Made(1, 0, NeedKind::Kill, 7, 5, 1.0f, 1),         Made(1, 1, NeedKind::Loot, 8, 3, 1.0f, 1),
         Made(1, 0, NeedKind::Kill, 7, 2, 0.5f, 2),         Made(1, 1, NeedKind::Loot, 8, 3, 0.5f, 2),
         Made(2, HAND_IN, NeedKind::HandIn, 9, 1, 2.0f, 1), Made(2, HAND_IN, NeedKind::HandIn, 9, 1, 1.0f, 2),
-        Made(3, TAKE, NeedKind::Take, 9, 1, 1.0f, 1),      Made(3, TAKE, NeedKind::Take, 10, 1, 1.0f, 2)};
+        Made(3, TAKE, NeedKind::Take, 9, 1, 1.0f, 1),      Made(3, TAKE, NeedKind::Take, 10, 1, 1.0f, 2),
+        Made(4, 0, NeedKind::Talk, 11, 2, 1.0f, 1),        Made(4, 0, NeedKind::Talk, 11, 2, 1.0f, 2)};
     MergeHolders(two);
     auto const find = [&two](std::uint32_t quest, std::uint32_t objective, std::uint8_t members)
     {
@@ -424,8 +425,12 @@ void MergeRules()
     Check(kill != two.end() && kill->left == 5 && Near(kill->worth, 1.5f) &&
               Near(kill->seconds, QuestPlan::KILL_SECONDS / 2.0f) && find(1, 0, 1) == two.end(),
           "merge: a kill both hold is one need, the largest count left, the summed worth, half the seconds");
-    Check(find(1, 1, 1) != two.end() && find(1, 1, 2) != two.end() && find(1, 1, 3) == two.end(),
-          "merge: an item stays each member's");
+    // WS18c (WS.62): an item both hold is worked side by side, a creature's item over shared kills; a talk is not
+    auto const item = find(1, 1, 3);
+    Check(item != two.end() && item->left == 3 && Near(item->seconds, QuestPlan::KILL_SECONDS / 2.0f) &&
+              find(1, 1, 1) == two.end() && find(1, 1, 2) == two.end(),
+          "merge: a creature's item both hold is one need, its seconds over its holders");
+    Check(find(4, 0, 1) != two.end() && find(4, 0, 2) != two.end(), "merge: a talk stays each member's");
     auto const handIn = find(2, HAND_IN, 3);
     Check(handIn != two.end() && Near(handIn->worthPerCredit, 3.0f) && handIn->seconds == QuestPlan::KILL_SECONDS,
           "merge: a hand-in of one quest is one need with the summed worth, done once");
@@ -437,18 +442,58 @@ void MergeRules()
     Check(kill != two.end() && Near(kill->worthPerCredit, PullPerCredit(1.5f, 0.1f, (member1 + member2) / 2.0f)),
           "merge: the shared kill's pull reads its holders' mean work left");
 
-    // The advance: an expected credit of member 2's item drains member 2's need only
+    // The advance: an expected credit of member 2's talk drains member 2's need only
     Route::Log log{two};
     QuestOrder order;
-    order.expected.push_back({1, 1, 2, 2});
+    order.expected.push_back({4, 0, 1, 2});
     QuestIndex const empty;
     Route::Advance(empty, Route::Ask{}, log, order);
     auto const mine = std::find_if(log.needs.begin(), log.needs.end(), [](Need const& need)
-                                   { return need.quest == 1 && need.objective == 1 && need.members == 2; });
+                                   { return need.quest == 4 && need.objective == 0 && need.members == 2; });
     auto const theirs = std::find_if(log.needs.begin(), log.needs.end(), [](Need const& need)
-                                     { return need.quest == 1 && need.objective == 1 && need.members == 1; });
-    Check(mine != log.needs.end() && theirs != log.needs.end() && mine->left == 1 && theirs->left == 3,
+                                     { return need.quest == 4 && need.objective == 0 && need.members == 1; });
+    Check(mine != log.needs.end() && theirs != log.needs.end() && mine->left == 1 && theirs->left == 2,
           "advance: a member's credits come off its own need, never another's");
+
+    // WS18c invariant: a merged side-by-side need costs no more than its slowest holder's own work and no less than
+    // any holder's share (its own, over the holders where they share the kills), whatever the counts and seconds
+    std::mt19937 random(18003u);
+    std::size_t broken = 0;
+    std::size_t tried = 0;
+    std::string first;
+    for (int run = 0; run < 2000; ++run)
+    {
+        NeedKind const kind = std::array{NeedKind::Kill, NeedKind::Loot, NeedKind::Chest,  NeedKind::Object,
+                                         NeedKind::Use,  NeedKind::Cast, NeedKind::Explore}[random() % 7];
+        std::size_t const holders = 2 + random() % 3;
+        std::vector<Need> side;
+        float slowest = 0.0f;
+        float share = 0.0f;
+        for (std::size_t h = 0; h < holders; ++h)
+        {
+            Need need = Made(5, 0, kind, 12, 1 + random() % 20, 1.0f, static_cast<std::uint8_t>(1u << h));
+            need.seconds = static_cast<float>(1 + random() % 60);
+            float const own = static_cast<float>(need.left) * need.seconds;
+            slowest = std::max(slowest, own);
+            share = std::max(share, own / (KillBound(kind) ? static_cast<float>(holders) : 1.0f));
+            side.push_back(need);
+        }
+        MergeHolders(side);
+        ++tried;
+        float const cost = side.size() == 1 ? static_cast<float>(side.front().left) * side.front().seconds : -1.0f;
+        if (side.size() == 1 && cost <= slowest * 1.0001f && cost >= share * 0.9999f)
+            continue;
+        ++broken;
+        if (first.empty())
+            first = "kind " + std::to_string(static_cast<int>(kind)) + ", " + std::to_string(holders) +
+                    " holders: cost " + std::to_string(cost) + " against slowest " + std::to_string(slowest) +
+                    " and share " + std::to_string(share);
+    }
+    Check(broken == 0,
+          "merge (WS18c): a merged need costs between the largest holder's share and the slowest "
+          "holder's own in " +
+              std::to_string(tried - broken) + " of " + std::to_string(tried) +
+              (first.empty() ? "" : "; first: " + first));
 }
 
 // --- The hand-built worlds
@@ -830,7 +875,8 @@ CampAnswer AskAtCamp(World const& world, std::vector<Bot> const& pair, std::uint
     {
         GroupRoute::Plan const own = Evaluate(world, {pair[i]}, true);
         members[i].level = pair[i].snapshot.level;
-        members[i].shared = {shared.members[i].route.worth, shared.members[i].route.minutes};
+        members[i].shared = {shared.members[i].route.worth, shared.members[i].route.minutes,
+                             shared.members[i].route.idle};
         if (own.members.size() == 1)
             members[i].alone = {own.members[0].route.worth, own.members[0].route.minutes};
         if (i + 1 == pair.size())
@@ -858,8 +904,9 @@ std::string FiguresText(CampAnswer const& ask)
 // Two bots whose only work of weight is a camp each holds a danger entry for (the entry the live bots of pack-camp
 // wrote at their judgement), and a light quest far off: the newcomer's own route leaves the camp, the pair's works it
 // as a party stop of both, and the answer is a join. The same pair with a quest ready to hand in beside its start (the
-// live fixture's quest 85, taken at a giver there): most of both figures is that hand-in, so the shared route gains
-// under one step and the newcomer is refused for gain
+// live fixture's quest 85, taken at a giver there): most of both figures is that hand-in, so the shared route earns a
+// little less than the newcomer's own; WS18c (WS.57): a pair's bar lies below alone, so it still joins, and a little
+// more of its own rate would refuse it for gain
 void CampAsk()
 {
     constexpr std::uint8_t LEVEL = 10;
@@ -909,8 +956,16 @@ void CampAsk()
 
     CampAnswer const handIn = AskAtCamp(world, {bot(11, true), bot(12, true)}, CAMP);
     std::printf("camp ask, ready hand-in: %s\n", FiguresText(handIn).c_str());
-    Check(handIn.answer == QuestGroupRules::Answer::Gain,
-          "camp ask: with a quest ready to hand in beside the start the newcomer is refused for gain (" +
+    QuestGroupRules::Tuning const tuning;
+    QuestGroupRules::Member richer = handIn.newcomer;
+    richer.alone.worth *= 1.0f / (1.0f - QuestGroupRules::Share(tuning.PairBonusPercent)) + 0.1f;
+    std::vector<QuestGroupRules::Member> asker(1);
+    asker[0].level = richer.level;
+    Check(handIn.answer == QuestGroupRules::Answer::Join &&
+              handIn.newcomer.shared.Rate() < handIn.newcomer.alone.Rate() &&
+              QuestGroupRules::Join(richer, false, asker, tuning) == QuestGroupRules::Answer::Gain,
+          "camp ask: with a quest ready to hand in beside the start the pair joins a little below alone, and a "
+          "newcomer earning more alone is refused for gain (" +
               FiguresText(handIn) + ")");
 }
 
@@ -1257,8 +1312,60 @@ void AwayAcross(World const& world, std::vector<Bot> bots, Gen& gen, std::size_t
                                     OrdersText(strong.route) + ")");
 }
 
+// Groups and guilds WS18c (WS.57): help is no lost time. Each member's figure on the plan equals its figure on the plan
+// without the stops where only others have work, read as each order's own walk and stay, and never lies below its
+// worth over the route's minutes; a member is idle exactly when no stop is its own
+struct HelpCounts
+{
+    std::size_t members{0};
+    std::size_t helped{0};
+    std::size_t idle{0};
+    std::size_t broken{0};
+    std::string first;
+};
+
+void HelpFree(GroupRoute::Plan const& plan, HelpCounts& counts)
+{
+    std::vector<std::uint8_t> workers(plan.route.orders.size(), 0);
+    for (std::size_t m = 0; m < plan.members.size(); ++m)
+        for (std::size_t s = 0; s < plan.members[m].route.help.size() && s < workers.size(); ++s)
+            if (!plan.members[m].route.help[s])
+                workers[s] |= static_cast<std::uint8_t>(1u << m);
+    for (std::size_t m = 0; m < plan.members.size(); ++m)
+    {
+        GroupRoute::MemberRoute const& route = plan.members[m].route;
+        float own = 0.0f;
+        float helped = 0.0f;
+        bool mine = false;
+        for (std::size_t s = 0; s < workers.size(); ++s)
+        {
+            QuestOrder const& order = plan.route.orders[s];
+            bool const helps = workers[s] && !(workers[s] & (1u << m));
+            (helps ? helped : own) += order.walkMinutes + order.pricedMinutes;
+            mine = mine || (workers[s] & (1u << m));
+        }
+        ++counts.members;
+        counts.helped += helped > 0.0f ? 1 : 0;
+        counts.idle += route.idle ? 1 : 0;
+        float const whole = plan.route.minutes;
+        bool const ok =
+            route.idle == !mine && route.minutes <= whole + 1e-3f &&
+            std::fabs(route.minutes - (helped > 0.0f ? std::max(whole - helped, 0.0f) : whole)) <= 1e-3f &&
+            std::fabs(route.minutes - std::min(own, whole)) <= 1e-3f * std::max(1.0f, whole) &&
+            (!(whole > 0.0f) || !(route.minutes > 0.0f) || route.worth / route.minutes >= route.worth / whole);
+        if (ok)
+            continue;
+        ++counts.broken;
+        if (counts.first.empty())
+            counts.first = "member " + std::to_string(m) + ": " + std::to_string(route.minutes) + " min of " +
+                           std::to_string(whole) + ", own stops " + std::to_string(own) + ", help " +
+                           std::to_string(helped) + (route.idle ? ", idle" : "") + "; " + OrdersText(plan.route);
+    }
+}
+
 void GeneratedWorlds(std::uint32_t seed)
 {
+    HelpCounts help;
     AwayCounts away;
     HeldCounts held;
     Gen gen{std::mt19937(seed)};
@@ -1333,8 +1440,11 @@ void GeneratedWorlds(std::uint32_t seed)
             GoalRoute::Build(world.graph, *world.targets, lone.front().search, single.front().snapshot,
                              single.front().context, single.front().situation, {}, nullptr, depth);
         routed += own.orders.empty() ? 0 : 1;
+        // WS18c: and its figure is the route's own, its minutes bit for bit
         bool const same = SameRoute(one.route, own) && one.members.size() == 1 &&
-                          one.members.front().route.orders.size() == own.orders.size() && one.mergedNeeds == 0;
+                          one.members.front().route.orders.size() == own.orders.size() && one.mergedNeeds == 0 &&
+                          one.members.front().route.minutes == own.minutes &&
+                          one.members.front().route.idle == own.orders.empty();
         equal += same ? 1 : 0;
         if (!same && firstEqual.empty())
             firstEqual = "world " + std::to_string(w) + ": " + std::to_string(one.route.orders.size()) + " stops, " +
@@ -1351,6 +1461,7 @@ void GeneratedWorlds(std::uint32_t seed)
         std::vector<GroupRoute::Member> const members = MembersOf(world, bots);
         GroupRoute::Plan const plan = GroupRoute::Build(world.graph, *world.targets, members, depth);
         ++groups;
+        HelpFree(plan, help);
         std::string why;
         bool const covers = Covers(plan, why) && plan.members.size() == size;
         covered += covers ? 1 : 0;
@@ -1402,6 +1513,11 @@ void GeneratedWorlds(std::uint32_t seed)
                                  " of " + std::to_string(groups) + " groups" +
                                  (firstCover.empty() ? "" : "; first: " + firstCover));
     Check(routed > WORLDS / 2, "generated: most worlds give a route (" + std::to_string(routed) + ")");
+    std::printf("info: help (WS18c): %zu members, %zu with a help stop, %zu with no stop of their own\n", help.members,
+                help.helped, help.idle);
+    Check(help.broken == 0 && help.helped > 0,
+          "generated (WS18c): a help stop never lowers a member's figure, nor adds to its minutes; " +
+              std::to_string(help.broken) + " off" + (help.first.empty() ? "" : "; first: " + help.first));
     std::printf("info: held stop: %zu builds held at a listed stop, %zu stops over, %zu begin elsewhere without it\n",
                 held.steps, held.ends, held.before);
     Check(

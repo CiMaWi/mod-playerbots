@@ -153,7 +153,7 @@ Planner::GroupRoute::Plan BuildMembers(Planner::QuestJobData const& data, Planne
 using Planner::QuestGroupRules::Answer;
 using Planner::QuestGroupRules::Figures;
 
-Figures FiguresOf(Planner::GroupRoute::MemberRoute const& route) { return {route.worth, route.minutes}; }
+Figures FiguresOf(Planner::GroupRoute::MemberRoute const& route) { return {route.worth, route.minutes, route.idle}; }
 
 // Each of the bots as a member of a group of them, without figures: its level, its best friendship with another of
 // them, its sociability and its seat as `reader` sees it (DungeonAsk::SeatSeenBy). A map thread (the friend view, the
@@ -360,7 +360,7 @@ struct QuestGroupBoard::FormAnswer
     Answer answer = Answer::Gain;
     Figures shared;
     Figures alone;
-    float step = 0.0f;  // the join step the newcomer's gain had to pass, a share of its own rate
+    float step = 0.0f;  // the bar the newcomer's gain had to pass less 1, a share of its own rate (JoinBar)
     int fit = 0;        // WS17d: the newcomer's fit points with the group, which moved that bar (SeatFit.h)
     Inputs lone;        // the newcomer's own inputs, kept for an ask again
     uint8 tries = 0;    // asks again before this one
@@ -847,7 +847,8 @@ QuestGroupBoard::Share QuestGroupBoard::Write(uint32 group, uint64 member, std::
                                     continue;
                                 published->figures[i].shared = FiguresOf(plan.members[i].route);
                                 published->figures[i].alone = FiguresOf(alone.members[0].route);
-                                published->margins[i] = Planner::QuestGroupRules::Margin(published->figures[i], tuning);
+                                published->margins[i] =
+                                    Planner::QuestGroupRules::Margin(published->figures[i], tuning, count);
                                 published->reviewed |= 1u << i;
                             }
                             published->leaver =
@@ -1026,7 +1027,8 @@ QuestGroupBoard::Leave QuestGroupBoard::Leaving(uint64 member, bool activity, ui
             if (published->leaver == static_cast<int>(i))
                 leave.word = Planner::QuestGroupRules::Word(Planner::QuestGroupRules::Verdict::Rate);
             // One that fails behind the leaver is reviewed again on the plan made without it
-            else if (Planner::QuestGroupRules::Shortfall(published->figures[i], tuning) > 0.0f)
+            else if (Planner::QuestGroupRules::Shortfall(published->figures[i], tuning, published->figures.size()) >
+                     0.0f)
                 return Leave{};
         }
         // A plan that could not review it (left out, its own build failed) ends the review: the next break asks again
@@ -1526,9 +1528,9 @@ bool QuestGroupBoard::Ask(Player* asker, Player* candidate, Trigger trigger, Pla
     answer.group = group ? group->GetGUID().GetCounter() : 0;
     answer.roster = group ? roster : std::vector<uint64>{};
     answer.trigger = trigger;
-    answer.step = static_cast<float>(tuning.JoinStepPercent) / 100.0f * static_cast<float>(roster.size());
-    answer.fit = Planner::QuestGroupRules::FitOf(
-        members.back(), std::span<Planner::QuestGroupRules::Member const>(members.data(), members.size() - 1), tuning);
+    std::span<Planner::QuestGroupRules::Member const> const asked(members.data(), members.size() - 1);
+    answer.step = Planner::QuestGroupRules::JoinBar(members.back(), asked, tuning) - 1.0f;
+    answer.fit = Planner::QuestGroupRules::FitOf(members.back(), asked, tuning);
     answer.lone = inputs.back();
     answer.tries = again ? static_cast<uint8>(again->tries + 1) : 0;
 
@@ -1569,7 +1571,7 @@ bool QuestGroupBoard::Ask(Player* asker, Player* candidate, Trigger trigger, Pla
                             answer.answer = Planner::QuestGroupRules::Join(newcomer, false, side, tuning);
                         }
                         for (size_t i = 0; answer.answer == Answer::Member && i + 1 < count; ++i)
-                            if (!Planner::QuestGroupRules::Stays(members[i], tuning))
+                            if (!Planner::QuestGroupRules::Stays(members[i], tuning, count))
                             {
                                 answer.memberShared = members[i].shared;
                                 answer.memberAlone = members[i].alone;

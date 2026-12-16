@@ -456,12 +456,13 @@ inline Offer Stay(std::uint32_t node, std::span<NodeSupply const> supply, std::s
         NodeSupply const& row = supply[hits[i].row];
         float const respawns = row.medianRespawn ? stay / static_cast<float>(row.medianRespawn) : 0.0f;
         // Groups-guilds WS2a (WS.35): a kill a group's members share (QuestFields::MergeHolders) takes its seconds
-        // over them; one member's, or the bot's own, its own seconds
+        // over them; one member's, or the bot's own, its own seconds. WS18c (WS.62): so does a creature's item they
+        // all hold, each rolling its own drop of each kill
         int sharers = 1;
         for (std::size_t k = i; k < j; ++k)
         {
             Need const& served = needs[listed[hits[k].at].need];
-            if (served.kind == NeedKind::Kill)
+            if (QuestFields::KillBound(served.kind))
                 sharers = std::max(sharers, std::popcount(served.members));
         }
         items.push_back({static_cast<std::uint32_t>(serves.size()), static_cast<std::uint32_t>(j - i),

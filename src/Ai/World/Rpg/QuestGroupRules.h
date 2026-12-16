@@ -37,7 +37,9 @@ struct Tuning : FitTuning
     // friend who is also the most sociable
     std::uint32_t StayMarginPercent = 10;
     std::uint32_t MaxStayMarginPercent = 25;
-    std::uint32_t JoinStepPercent = 5;     // 1..50: the newcomer's gain per member already in
+    std::uint32_t JoinStepPercent = 5;     // 1..50: what a third member raises the join's bar by (WS.57)
+    std::uint32_t PairBonusPercent = 20;   // 1..50: how far a pair's join bar and stay test lie below alone (WS.57)
+    std::uint32_t FourthStepPercent = 10;  // 1..50: what a fourth member raises the bar by beyond the join step
     std::uint32_t LevelGap = 4;            // 0..10
     std::uint32_t CloseFriendScore = 200;  // 1..1000000: a friendship score (FriendMgr::Knows) that widens fully
     std::uint32_t WaitSeconds = 120;       // 1..3600: a stop change waits this long for a member in an interlude
@@ -47,11 +49,13 @@ struct Tuning : FitTuning
 };
 
 // What a route earns over its minutes (MemberRoute's worth and minutes: the shared plan's and, from a group of one
-// built the same way, the member's own)
+// built the same way, the member's own). WS18c (WS.56): `idle`, a member with no stop of its own on the shared plan
+// has no figure there: it stays (Stays), falls short by nothing and does not join (Join)
 struct Figures
 {
     float worth{0.0f};
     float minutes{0.0f};
+    bool idle{false};
 
     float Rate() const { return minutes > 0.0f ? worth / minutes : 0.0f; }
 };
@@ -170,34 +174,45 @@ inline Use Classify(Goals::GoalKind kind, bool classQuest, bool runningBack, boo
     }
 }
 
-// The share of its own rate a member gives up for the group: the base, widened by friendship and sociability, each to
-// half the way to the most
-inline float Margin(Member const& member, Tuning const& tuning)
+inline float Share(std::uint32_t percent) { return static_cast<float>(percent) / 100.0f; }
+
+// Groups and guilds WS18c (WS.57): what a pair is given beyond a larger group, in its join bar and its stay test
+inline float PairBonus(std::size_t size, Tuning const& tuning)
 {
-    float const base = static_cast<float>(tuning.StayMarginPercent) / 100.0f;
-    float const most = static_cast<float>(std::max(tuning.StayMarginPercent, tuning.MaxStayMarginPercent)) / 100.0f;
+    return size == 2 ? Share(tuning.PairBonusPercent) : 0.0f;
+}
+
+// The share of its own rate a member of a group of `size` gives up for it: the base, widened by friendship and
+// sociability, each to half the way to the most; a pair's by the pair bonus more (WS18c, WS.57)
+inline float Margin(Member const& member, Tuning const& tuning, std::size_t size)
+{
+    float const base = Share(tuning.StayMarginPercent);
+    float const most = Share(std::max(tuning.StayMarginPercent, tuning.MaxStayMarginPercent));
     float const close = static_cast<float>(std::max<std::uint32_t>(tuning.CloseFriendScore, 1));
     float const friendly = std::min(static_cast<float>(member.friendScore) / close, 1.0f);
     float const sociable = std::clamp(member.sociability, 0.0f, 1.0f);
-    return base + (most - base) * (friendly + sociable) * 0.5f;
+    return base + (most - base) * (friendly + sociable) * 0.5f + PairBonus(size, tuning);
 }
 
-inline bool Stays(Member const& member, Tuning const& tuning)
+// Whether a member of a group of `size` stays by its rates; one with no figure (Figures::idle) stays (WS.56)
+inline bool Stays(Member const& member, Tuning const& tuning, std::size_t size)
 {
-    return member.shared.Rate() >= member.alone.Rate() * (1.0f - Margin(member, tuning));
+    return member.shared.idle || member.shared.Rate() >= member.alone.Rate() * (1.0f - Margin(member, tuning, size));
 }
 
 // How far a member falls short of its stay test, as a share of the rate it needs to stay: 0 while it stays
-inline float Shortfall(Member const& member, Tuning const& tuning)
+inline float Shortfall(Member const& member, Tuning const& tuning, std::size_t size)
 {
-    float const needed = member.alone.Rate() * (1.0f - Margin(member, tuning));
+    if (member.shared.idle)
+        return 0.0f;
+    float const needed = member.alone.Rate() * (1.0f - Margin(member, tuning, size));
     float const shared = member.shared.Rate();
     return needed > 0.0f && shared < needed ? 1.0f - shared / needed : 0.0f;
 }
 
-// Of the members reviewed at one shared plan (bit i of `reviewed`: members[i]), the one that leaves by the rule: the
-// one that falls shortest (WS.36, groups and guilds WS13c). The others that fail are reviewed again on the plan made
-// without it, which no longer holds its stops; -1: everyone reviewed stays
+// Of the members reviewed at one shared plan (bit i of `reviewed`: members[i], the group's whole roster), the one that
+// leaves by the rule: the one that falls shortest (WS.36, groups and guilds WS13c). The others that fail are reviewed
+// again on the plan made without it, which no longer holds its stops; -1: everyone reviewed stays
 inline int Leaver(std::span<Member const> members, std::uint32_t reviewed, Tuning const& tuning)
 {
     int leaver = -1;
@@ -206,7 +221,7 @@ inline int Leaver(std::span<Member const> members, std::uint32_t reviewed, Tunin
     {
         if (!((reviewed >> i) & 1u))
             continue;
-        float const shortfall = Shortfall(members[i], tuning);
+        float const shortfall = Shortfall(members[i], tuning, members.size());
         if (shortfall > worst)
         {
             worst = shortfall;
@@ -224,6 +239,32 @@ inline int FitOf(Member const& newcomer, std::span<Member const> members, Tuning
     for (std::size_t i = 0; i < count; ++i)
         seats[i] = members[i].seat;
     return Fit(newcomer.seat, std::span<Seat const>(seats.data(), count), tuning);
+}
+
+// Groups and guilds WS18c (WS.57): the bar of a group of `size` with the newcomer in, as a share of the newcomer's own
+// rate: a pair's lies the pair bonus below it, a third member raises it by the join step and a fourth by the fourth
+// step more, so that crowding and one strong target carry a group to four
+inline float Step(std::size_t size, Tuning const& tuning)
+{
+    float step = -Share(tuning.PairBonusPercent);
+    if (size >= 3)
+        step += Share(tuning.JoinStepPercent);
+    if (size >= 4)
+        step += Share(tuning.FourthStepPercent);
+    return step;
+}
+
+// The bar the newcomer's shared rate must pass, a share of its own: one plus the step, less the fit (WS.51) for a third
+// and a fourth seat and for a pair only a good fit, so the fit weighs the size and never whether a pair forms (WS.57).
+// The fit moves it at most by the stay margin, and it never falls below the stay test of the group's size, so nobody
+// joins on figures it would leave on
+inline float JoinBar(Member const& newcomer, std::span<Member const> members, Tuning const& tuning)
+{
+    std::size_t const size = members.size() + 1;
+    int const points = FitOf(newcomer, members, tuning);
+    float const fit = FitShare(size == 2 ? std::max(points, 0) : points, tuning.StayMarginPercent);
+    float const floor = 1.0f - Share(tuning.StayMarginPercent) - PairBonus(size, tuning);
+    return std::max(1.0f + Step(size, tuning) - fit, floor);
 }
 
 // Whether `newcomer` joins the group of `members` (a lone bot asked is a group of one). The figures and friendships
@@ -245,24 +286,21 @@ inline Answer Join(Member const& newcomer, bool grouped, std::span<Member const>
             return Answer::Gap;
     }
 
-    // Each member already in makes the next join harder (WS.2). Strictly more, so two empty routes form no group
-    // The fit moves the bar by its points, never past the stay margin, so the newcomer passes its own stay test (WS.51)
-    float const step = static_cast<float>(tuning.JoinStepPercent) / 100.0f * static_cast<float>(members.size());
-    float const fit = FitShare(FitOf(newcomer, members, tuning), tuning.StayMarginPercent);
-    if (!(newcomer.shared.Rate() > newcomer.alone.Rate() * (1.0f + step - fit)))
+    // Strictly more, so two empty routes form no group, nor does a newcomer with no stop of its own (WS18c)
+    if (newcomer.shared.idle || !(newcomer.shared.Rate() > newcomer.alone.Rate() * JoinBar(newcomer, members, tuning)))
         return Answer::Gain;
 
     for (Member const& member : members)
-        if (!Stays(member, tuning))
+        if (!Stays(member, tuning, members.size() + 1))
             return Answer::Member;
 
     return Answer::Join;
 }
 
-// A member's verdict at a moment. An activity leaves at once; an interlude keeps the member until AwaySeconds,
-// whatever its rates; the quest goal's rates are compared only at a join and a natural break
+// A member's verdict at a moment, in a group of `size`. An activity leaves at once; an interlude keeps the member until
+// AwaySeconds, whatever its rates; the quest goal's rates are compared only at a join and a natural break
 inline Verdict Review(Member const& member, Use use, std::uint32_t interludeSeconds, Moment moment,
-                      Tuning const& tuning)
+                      Tuning const& tuning, std::size_t size)
 {
     if (use == Use::Activity)
         return Verdict::Activity;
@@ -270,7 +308,7 @@ inline Verdict Review(Member const& member, Use use, std::uint32_t interludeSeco
     if (use == Use::Interlude)
         return interludeSeconds >= tuning.AwaySeconds ? Verdict::Away : Verdict::Stay;
 
-    return moment == Moment::Between || Stays(member, tuning) ? Verdict::Stay : Verdict::Rate;
+    return moment == Moment::Between || Stays(member, tuning, size) ? Verdict::Stay : Verdict::Rate;
 }
 
 // Groups and guilds WS17b (plan 3.11 points 1 and 5; decisions WS.46, WS.48, WS.52): the group's one held stop. The

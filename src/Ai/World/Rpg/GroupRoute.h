@@ -76,8 +76,10 @@ struct SharedQuest
 
 // A member's part of a route: per stop its order, with its own needs there and its credits by its own log, or, where
 // it has none, a help order (help[i]): the stop's place and stay, its kill objectives as what the member seeks, with
-// no credit. Its worth is what its own credits earn it by its own prices (Project), its minutes the route's: the group
-// walks and stays together. A group of one's is the bot's own route's, the figure a member's share is compared with.
+// no credit. Its worth is what its own credits earn it by its own prices (Project). Its minutes (WS18c, WS.57: help is
+// no lost time) are the route's less those of its help stops at which another member has work, their walks and stays;
+// `idle`: it has no stop of its own, so no figure (QuestGroupRules::Figures). A group of one's is the bot's own
+// route's, the figure a member's share is compared with.
 // WS16b (WS.42): party[i], the stop's fight needs are the plan's only for the party: worked together (MarkParty)
 struct MemberRoute
 {
@@ -87,6 +89,7 @@ struct MemberRoute
     std::vector<float> stops;  // its worth at each stop
     float worth{0.0f};
     float minutes{0.0f};
+    bool idle{false};
 };
 
 struct MemberShare
@@ -260,13 +263,15 @@ inline void MarkParty(QuestIndex const& index, std::span<QuestOrder const> order
 // earn it: each credit at the worth per credit its need had when it came into the log (the pull then, questing-4
 // QU39). The pull read anew after each stop ranks the route's choices; earnings counted by it would grow with the
 // stops a quest's work is split over, so a slower bot alone, finishing a quest over two stays, would earn more for the
-// same work than a group finishing it in one. Counted at entry, a quest's remaining work earns its worth once
+// same work than a group finishing it in one. Counted at entry, a quest's remaining work earns its worth once.
+// WS18c: a stop at which only other members have work costs the member nothing; a group of one keeps `minutes` as is
 inline std::vector<MemberRoute> Project(QuestIndex const& index, std::span<QuestOrder const> orders, float minutes,
                                         std::span<std::vector<QuestFields::Need> const> ownNeeds,
                                         std::span<Route::Ask const> ownAsks, std::uint8_t team)
 {
     std::size_t const count = ownNeeds.size();
     std::vector<MemberRoute> routes(count);
+    std::vector<std::uint8_t> workers(orders.size(), 0);  // per stop: the members with work of their own there
     for (std::size_t m = 0; m < count; ++m)
     {
         Route::Log log{ownNeeds[m]};
@@ -275,7 +280,6 @@ inline std::vector<MemberRoute> Project(QuestIndex const& index, std::span<Quest
         for (QuestFields::Need const& need : log.needs)
             earns.push_back(need.worthPerCredit);
         MemberRoute& route = routes[m];
-        route.minutes = minutes;
         for (std::size_t s = 0; s < orders.size(); ++s)
         {
             QuestOrder const& order = orders[s];
@@ -301,6 +305,8 @@ inline std::vector<MemberRoute> Project(QuestIndex const& index, std::span<Quest
                     earns.push_back(log.needs[n].worthPerCredit);
             }
             bool const help = mine.expected.empty();
+            if (!help)
+                workers[s] |= Bit(m);
             if (help)
                 for (QuestOrderNeed const& expected : order.expected)
                     if (IsKill(index, expected, team))
@@ -310,6 +316,20 @@ inline std::vector<MemberRoute> Project(QuestIndex const& index, std::span<Quest
             route.stops.push_back(worth);
             route.worth += worth;
         }
+    }
+    for (std::size_t m = 0; m < count; ++m)
+    {
+        MemberRoute& route = routes[m];
+        float helped = 0.0f;
+        bool own = false;
+        for (std::size_t s = 0; s < orders.size(); ++s)
+        {
+            own = own || (workers[s] & Bit(m));
+            if (workers[s] && !(workers[s] & Bit(m)))
+                helped += orders[s].walkMinutes + orders[s].pricedMinutes;
+        }
+        route.minutes = helped > 0.0f ? std::max(minutes - helped, 0.0f) : minutes;
+        route.idle = !own;
     }
     return routes;
 }
