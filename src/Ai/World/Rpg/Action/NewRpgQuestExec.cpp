@@ -1068,7 +1068,7 @@ bool NewRpgDoQuestAction::SeekTarget(NewRpgInfo::DoQuest& data, float maxYards, 
             for (Creature* creature : asked)
                 Judge(data, creature);
     }
-    if (!target)
+    if (!target && !(switching && unasked && tierOf(unasked) != 0))
         target = unasked;
     if (!target)
         return false;
@@ -1091,7 +1091,11 @@ bool NewRpgDoQuestAction::SeekTarget(NewRpgInfo::DoQuest& data, float maxYards, 
         Planner::QuestExec::Remember(data.passed, data.passedNext, data.targetGuid);
         ClearTarget(data);
         data.lastScan = getMSTime();
-        return false;
+        // It counts against the need as the walk's refused stand point would (WQ33). A lone quest's last refusal ends
+        // the status and data with it: the look is over, and the caller returns at once
+        bool const ends = !data.order && data.standRefusals + 1 == Planner::QuestFieldExec::STAND_REFUSALS;
+        StandRefusal(data);
+        return ends;
     }
     bool const seen = bot->IsWithinLOSInMap(target);
     LOG_DEBUG("playerbots", "[New RPG] {} holds quest target {} ({} yd) for quest {} objective {}", bot->GetName(),
