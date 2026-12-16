@@ -1695,8 +1695,9 @@ Playerbots.Dungeon.RestoreWaitSeconds = 300
 # JoinStepPercent, a fourth by FourthStepPercent more; every member still passes the stay test, at most four are in and
 # no member's level is more than LevelGap from its. A stop change waits WaitSeconds for a member on an errand, waiting
 # out a sickness or running back; a member away AwaySeconds leaves. A pair of bots whose answer was a refusal is not
-# asked again for AskSeconds (a new `left` judgement of either bot forgets it sooner). An elite or group quest the party lacks the fight strength for is offered as asking for the
-# missing members, its minutes the quest's work plus EliteFillSeconds, the expected wait for them (WS3a).
+# asked again for AskSeconds (a new `left` judgement of either bot forgets it sooner). An elite or group quest the
+# party lacks the fight strength for is offered as asking for the missing members, its minutes the quest's work plus
+# EliteFillSeconds, the expected wait for them (WS3a).
 # Percents 0..50 (PairBonusPercent, JoinStepPercent and FourthStepPercent 1..50), LevelGap 0..10, CloseFriendScore
 # 1..1000000, WaitSeconds 1..3600, AwaySeconds 1..86400, AskSeconds 1..604800, EliteFillSeconds 1..3600.
 # The fit (WS17d): a newcomer's points by the class and spec it adds. FitHealer: a healing spec while the group has no
