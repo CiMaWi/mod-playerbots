@@ -29,8 +29,11 @@ enum class Source : std::uint8_t
 // Highest first: a break of a row is never bought by a row below it
 enum class Rank : std::uint8_t
 {
-    TestKeepOut,     // Source::Test: out of a unit's reach, above its hold-still (as-steer hold-range, hold-still)
-    TestHoldStill,   // Source::Test: hold still, in the middle (as-steer hold-still)
+    TestKeepOut,    // Source::Test: out of a unit's reach, above its hold-still (as-steer hold-range, hold-still)
+    TestHoldStill,  // Source::Test: hold still, in the middle (as-steer hold-still)
+    // A fight's place (CF13b, PHASES-D-E.md FP5; FightPlaceRules.h). The two above the default wake the AI when broken:
+    FightDanger,     // out of each harmful area near the bot: above all but the tests, so no creature keeps it in fire
+    FightHold,       // stand while its own cast prepares or a channel runs: a fresh creature's reach breaks no cast
     DefaultKeepOut,  // the layer's own: farther than a creature's aggro reach plus the margin (INTERFACE.md §4)
     // The flight's rows (AS.26, §19.1), below the default so a flight pulls no fresh creature, and in AS.27's order:
     FlightHome,   // farther than 35 yd from each chaser's home: the reset is the goal, so it outranks the reach
@@ -39,9 +42,14 @@ enum class Rank : std::uint8_t
     // Source::Recover (AS15, AS.30): stay within about 2 yd of where the bot rested; below the default keep-out and
     // the flight's rows, so a creature that comes near moves the bot out of its reach and nothing pulls it back in
     Recover,
-    TestBand,   // Source::Test: a band to a unit (as-steer band); below the default, so it pulls no creature
-    TestPlace,  // Source::Test: a place to go, below the default keep-out so pass-wanderer takes no fight
-    Walk,       // Source::Walk: follow the way the bot was on; lowest, so it never buys a break above (AS.32)
+    // The fight's goals, below the default, the flight's rows and recovery, so a fight wakes no fresh creature:
+    FightReach,    // within the role's reach of the target (a healer's: the patient), also while in it (I-FP5)
+    FightKeepLow,  // keep-outs that together cover the reach region, re-ranked under it: the target stays reachable
+    FightPlace,    // behind the target, or the enemy turned from the group (tank): never bought by leaving the reach
+    FightBack,     // out of the enemy's reach while that gains: the lowest of the fight's, place and reach come first
+    TestBand,      // Source::Test: a band to a unit (as-steer band); below the default, so it pulls no creature
+    TestPlace,     // Source::Test: a place to go, below the default keep-out so pass-wanderer takes no fight
+    Walk,          // Source::Walk: follow the way the bot was on; lowest, so it never buys a break above (AS.32)
     Count
 };
 

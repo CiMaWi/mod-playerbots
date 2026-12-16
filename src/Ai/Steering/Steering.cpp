@@ -1599,8 +1599,20 @@ char const* RankName(std::uint8_t rank)
             return "TestKeepOut";
         case Rank::TestHoldStill:
             return "TestHoldStill";
+        case Rank::FightDanger:
+            return "FightDanger";
+        case Rank::FightHold:
+            return "FightHold";
         case Rank::DefaultKeepOut:
             return "DefaultKeepOut";
+        case Rank::FightReach:
+            return "FightReach";
+        case Rank::FightKeepLow:
+            return "FightKeepLow";
+        case Rank::FightPlace:
+            return "FightPlace";
+        case Rank::FightBack:
+            return "FightBack";
         case Rank::TestBand:
             return "TestBand";
         case Rank::TestPlace:

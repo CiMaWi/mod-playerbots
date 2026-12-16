@@ -29,7 +29,7 @@ namespace SteeringRules
 constexpr std::size_t UNITS_MAX = 32;                      // the near picture's units
 constexpr std::size_t LIST_MAX = 32;                       // the sources' entries
 constexpr std::size_t ENTRIES_MAX = LIST_MAX + UNITS_MAX;  // with one default per unit
-constexpr std::size_t RANKS_MAX = 16;
+constexpr std::size_t RANKS_MAX = 24;                      // CF13b (FP5): 16 ranks, room for awareness-3's rows
 constexpr std::size_t DIRECTIONS = 24;
 constexpr std::size_t CANDIDATES = DIRECTIONS + 1;
 constexpr std::size_t STANDING = DIRECTIONS;          // the candidate index of standing

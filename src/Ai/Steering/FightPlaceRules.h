@@ -1,0 +1,542 @@
+/*
+ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
+ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
+ * or (at your option) any later version.
+ */
+
+#ifndef _PLAYERBOT_FIGHTPLACERULES_H
+#define _PLAYERBOT_FIGHTPLACERULES_H
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <limits>
+
+#include "SteeringRanks.h"
+#include "SteeringRules.h"
+
+// Where a bot stands in a fight (combat foundation, PHASES-D-E.md §1, FP1 to FP6; step CF13b): the facts of one step
+// in, the steering layer's ranked entries out, or no order and why. A pure function of the facts, a small memory and
+// the time (FP1): nothing is stated, renewed or cleared by an action. Game-free, std only, fixed arrays, no allocation;
+// the layer's own step calls it at 5 Hz and puts the entries under its source (CF13c). Proven offline by
+// tests/fight-place-selftest.cpp against I-FP1 to I-FP6.
+//
+// Choices the design leaves open, stated for the review:
+// - The reach region is the disc of the role's reach around the reach's anchor. "Covers the reach region" is decided
+//   on REACH_SAMPLES points of it: its centre and three rings, the outer one at OUTER_RING of the reach. A sample
+//   outside every keep-out above the reach is a free part. A sample is a real point, so a free one is never wrong; a
+//   gap narrower than the rings' spacing is missed, which can only lift one keep-out more than needed, never leave the
+//   region closed. Whether the bot can walk to the free part is the path's (FP4), not this rule's.
+// - Decide measures a keep-out on the whole 3 s move, whatever the stop, so a free part with keep-outs behind it is
+//   one the layer would never walk into, and the bot would stand short of it. FightKeepLow therefore asks for a way
+//   Decide can take: standing in reach, or one of its directions whose horizon line comes nearer the target and meets
+//   no area that keeps the bot out. It lifts the fewest nearest keep-outs that free both a sample and such a way, and
+//   no more while one is free, so a bot goes round as far as it can and lifts more at the mouth of a pocket. A
+//   keep-out the bot already stands in counts on every way: lifting it keeps the reach rather than dodging a creature
+//   that came that close. Cost: (directions + samples) times (units + areas) distances, linear in each.
+//   The areas' cover stays the samples' (the design's words); an approach every line of which meets an area while
+//   the samples stay free is not lifted by this rule (no keep-out to lift).
+// - FightKeepLow's "nearest" is measured from the bot, as a keep-out's edge (the distance to its centre less its
+//   radius): the bot comes from its side, so the creature it would pass first is lifted first. Of the keep-outs that
+//   cover a sample, the shortest nearest-first run that frees one sample is lifted.
+// - A failed try of FightPlace: while the bot is not in its place, the place's direction from the target turns more
+//   than PLACE_TURN_RADIANS from where it was when the try began (the target turned, or the group moved round it).
+//   Being in the place ends the tries; PLACE_TRIES failed tries end the row for PLACE_REST_MS; a new target starts
+//   afresh. The place is the disc of half the reach that touches the target on its far side, so a bot in it is both
+//   in reach and on the place's side of the target.
+// - "Next to" a harmful area: its keep-out's edge within the bot's walk over the steering horizon, so no area a move
+//   could enter within the horizon is left out; of these the DANGER_ROWS_MAX nearest.
+// - CF.107 (the design named only the melee bot): one rule for every role. Where the areas near the bot cover the
+//   whole reach region, the bot stays in reach while it would live LIVE_SECONDS there (its health over the least area
+//   damage per second of any part of the region); the areas' rows then go to FightKeepLow, below the reach, so it
+//   stands in the least of them. Else they stay at FightDanger and it steps out.
+// - FightBack "gains" when the enemy is slower than the bot (held, slowed, or simply slower) or is after another unit:
+//   both read from the enemy's own unit in the near picture (its allowed speed and whether it targets the bot).
+// - FP2's permissions are this step's facts: a row is on while its permission is; the engine pass that keeps a
+//   permission on until the target changes or the fight ends is the caller's (CF13c).
+// - The entries are the rows first, then one per unit (a drop for a creature in the fight, a re-rank for a lifted
+//   keep-out), nearest first. What finds no room is counted in `lost`, the farthest first; I-FP2 holds only when
+//   nothing is lost (a near picture of UNITS_MAX creatures, all in the fight, can overflow LIST_MAX).
+namespace FightPlaceRules
+{
+using Steering::Rank;
+using SteeringRules::Anchor;
+using SteeringRules::Entry;
+using SteeringRules::Kind;
+using SteeringRules::Point;
+using SteeringRules::Unit;
+
+// Tuning values (FP3 to FP5)
+constexpr std::size_t AREAS_MAX = 8;             // the areas read of those handed in
+constexpr std::size_t DANGER_ROWS_MAX = 3;       // FP5: the nearest harmful areas
+constexpr float DANGER_MARGIN_YARDS = 1.5f;      // FP5: farther than an area's radius plus this from its centre
+constexpr float LIVE_SECONDS = 10.0f;            // FP5, CF.107: inside a region the areas cover, stay while living this
+constexpr std::uint32_t REFUSED_HOLD_MS = 500;   // FP5: the hold after a row refused only because the bot moved
+constexpr std::uint32_t ENDLESS_MOVE_MS = 5000;  // FP3: a foreign follow or chase that never ends has the bot this long
+constexpr std::uint32_t FOREIGN_STOP_MS = 1000;  // FP3: a foreign stop has it this long
+constexpr float FAR_YARDS = 40.0f;               // FP4: beyond this the approach is a path
+constexpr float PLACE_TURN_RADIANS = 1.5707963f;  // a try fails when the place turns more than this under it
+constexpr std::uint8_t PLACE_TRIES = 2;           // FP5: failed tries that end the place row ...
+constexpr std::uint32_t PLACE_REST_MS = 10000;    // ... for this long
+constexpr float PLACE_SLACK_YARDS = 0.25f;        // a bot this near its place's disc is in it
+constexpr float BACK_MARGIN_YARDS = 1.0f;         // FightBack: this much beyond the enemy's reach
+constexpr float OUTER_RING = 0.95f;               // the outer samples of the reach region, inside its edge
+constexpr std::array<std::size_t, 3> RING_SAMPLES{6, 12, 18};
+constexpr std::size_t REACH_SAMPLES = 1 + 6 + 12 + 18;
+constexpr std::uint32_t NEVER_MS = std::numeric_limits<std::uint32_t>::max();  // a "since" of what never happened
+constexpr float PI = 3.14159265f;
+
+enum class Role : std::uint8_t
+{
+    Melee,   // melee damage: its place is behind the target
+    Tank,    // its place turns the enemy away from the group
+    Ranged,  // keeps out of the enemy's reach while that gains
+    Healer   // its reach is to the patient; keeps out of the enemy's reach while that gains
+};
+
+// A harmful area on the ground (FP6). Which areas exist and how often they are searched is the caller's
+struct Area
+{
+    float x = 0.0f;
+    float y = 0.0f;
+    float radius = 0.0f;
+    float damagePerSecond = 0.0f;  // to this bot, standing in it
+};
+
+struct Facts
+{
+    std::uint32_t nowMs = 0;
+    // I-FP4: whether Fight has entries at all
+    bool inFight = false;
+    bool dead = false;
+    bool flees = false;        // the flight from a lost fight runs
+    bool stays = false;        // the bot was told to stay
+    bool cannotOrder = false;  // FP4: a vehicle, water or no mesh: the layer orders nothing here
+    // The bot
+    float x = 0.0f;
+    float y = 0.0f;
+    float speed = 0.0f;     // its allowed speed now
+    float health = 0.0f;    // hit points now
+    float petYards = 0.0f;  // as SteeringRules::Bot::petYards
+    Role role = Role::Melee;
+    // FightReach: its anchor, the target (a healer's: the patient), 0 for none; its yards, the role's or another a
+    // table names for a state (spec::OptionRole)
+    std::uint64_t targetId = 0;
+    float reach = 0.0f;
+    // FP4: the approach is a path when the target is out of sight, higher or lower than the reach allows, or the
+    // straight line to it has no floor (and beyond FAR_YARDS, measured here)
+    bool targetInSight = true;
+    bool heightOutOfReach = false;
+    bool straightHasNoFloor = false;
+    // The near picture as the layer's Decide gets it, and per unit whether it fights the bot or its group
+    Unit const* units = nullptr;
+    std::size_t unitCount = 0;
+    bool const* fightsUs = nullptr;
+    // FP6
+    Area const* areas = nullptr;
+    std::size_t areaCount = 0;
+    // FightHold: its own spell prepares with a cast time, or a channel that movement breaks runs (read from the spell);
+    // and how long ago a row was refused only because the bot moved
+    bool casting = false;
+    std::uint32_t sinceMoveRefusedMs = NEVER_MS;
+    // FightPlace: today's conditions for it (the caller's); a tank's: the direction from the target to its group
+    bool placeWanted = false;
+    float groupAngle = 0.0f;
+    // FightBack: the enemy whose reach the bot keeps out of (a ranged bot's target, a healer's attacker), 0 for none,
+    // and its strike reach against the bot
+    std::uint64_t enemyId = 0;
+    float enemyReach = 0.0f;
+    // FP2: the rows' permissions (a veto switches one off)
+    bool allowDanger = true;
+    bool allowReach = true;
+    bool allowPlace = true;
+    bool allowBack = true;
+    // FP3: another source of the layer holds entries (then everything is as today); a movement that is not the
+    // layer's own runs (OwnOrderRuns false), whether it ends by itself (a point; a follow or chase does not), how long
+    // it has run; how long ago a foreign stop came
+    bool otherSource = false;
+    bool foreignMoves = false;
+    bool foreignEnds = true;
+    std::uint32_t foreignMs = 0;
+    std::uint32_t sinceForeignStopMs = NEVER_MS;
+};
+
+// What the rule keeps between steps: FightPlace's tries on the target
+struct Memory
+{
+    std::uint64_t targetId = 0;
+    bool trying = false;
+    float tryAngle = 0.0f;
+    std::uint8_t failed = 0;
+    bool resting = false;
+    std::uint32_t restEndsMs = 0;
+};
+
+enum class Why : std::uint8_t
+{
+    Entries,      // the entries are Fight's order (there may be none)
+    Ended,        // no fight, dead, a flight or "stay": no entries (I-FP4)
+    CannotOrder,  // FP4: the layer orders nothing here
+    Path,         // FP4: the approach is a path; the movement action orders it
+    ForeignMove,  // FP3: a movement that is not the layer's has the bot
+    ForeignStop   // FP3: so has a foreign stop, for FOREIGN_STOP_MS
+};
+
+struct Result
+{
+    Why why = Why::Ended;
+    std::size_t count = 0;
+    std::size_t lost = 0;  // entries that found no room, the farthest units' first
+    bool inReach = false;
+    std::uint8_t dangerRows = 0;
+    bool covered = false;  // the areas cover the whole reach region
+    bool stays = false;    // ... and the bot would live LIVE_SECONDS there: their rows sit at FightKeepLow
+    float liveSeconds = 0.0f;
+    std::uint8_t lifted = 0;  // keep-outs re-ranked at FightKeepLow
+    Memory memory;
+};
+
+inline float AngleApart(float a, float b) { return std::fabs(std::remainder(a - b, SteeringRules::TWO_PI)); }
+
+inline Unit const* Find(Facts const& f, std::uint64_t id)
+{
+    for (std::size_t u = 0; id && f.units && u < f.unitCount; ++u)
+        if (f.units[u].id == id)
+            return &f.units[u];
+    return nullptr;
+}
+
+inline Entry Row(Kind kind, Rank rank, float range)
+{
+    Entry entry;
+    entry.kind = kind;
+    entry.range = range;
+    entry.rank = Steering::RankValue(rank);
+    return entry;
+}
+
+inline void Put(Result& r, Entry const& entry, Entry* out, std::size_t outMax)
+{
+    if (r.count < outMax)
+        out[r.count++] = entry;
+    else
+        ++r.lost;
+}
+
+// The reach region's samples around its anchor: the centre and the rings, the outer one at OUTER_RING of the reach
+inline void ReachSamples(Point at, float reach, std::array<Point, REACH_SAMPLES>& out)
+{
+    std::size_t n = 0;
+    out[n++] = at;
+    for (std::size_t ring = 0; ring < RING_SAMPLES.size(); ++ring)
+    {
+        float const radius =
+            reach * OUTER_RING * static_cast<float>(ring + 1) / static_cast<float>(RING_SAMPLES.size());
+        float const step = SteeringRules::TWO_PI / static_cast<float>(RING_SAMPLES[ring]);
+        for (std::size_t k = 0; k < RING_SAMPLES[ring]; ++k)
+        {
+            float const angle = step * (static_cast<float>(k) + 0.5f * static_cast<float>(ring % 2));
+            out[n++] = {at.x + radius * std::cos(angle), at.y + radius * std::sin(angle)};
+        }
+    }
+}
+
+// FightPlace's direction from the target: behind it for melee damage, away from the group for a tank
+inline float PlaceAngle(Facts const& f, Unit const& target)
+{
+    return (f.role == Role::Tank ? f.groupAngle : target.facing) + PI;
+}
+
+// FightPlace's tries (FP5): whether the row is on this step, the memory moved on
+inline bool PlaceOn(Facts const& f, Unit const& target, Memory& m)
+{
+    if (m.resting && !SteeringRules::Ended(m.restEndsMs, f.nowMs))
+        return false;
+    m.resting = false;
+    float const angle = PlaceAngle(f, target);
+    float const half = f.reach * 0.5f;
+    Point const centre{target.x + half * std::cos(angle), target.y + half * std::sin(angle)};
+    if (SteeringRules::Length(SteeringRules::Sub(Point{f.x, f.y}, centre)) <= half + PLACE_SLACK_YARDS)
+    {
+        m.trying = false;
+        m.failed = 0;
+        return true;
+    }
+    if (!m.trying || AngleApart(angle, m.tryAngle) <= PLACE_TURN_RADIANS)
+    {
+        m.tryAngle = m.trying ? m.tryAngle : angle;
+        m.trying = true;
+        return true;
+    }
+    m.tryAngle = angle;
+    if (++m.failed < PLACE_TRIES)
+        return true;
+    m.trying = false;
+    m.failed = 0;
+    m.resting = true;
+    m.restEndsMs = f.nowMs + PLACE_REST_MS;
+    return false;
+}
+
+// One step of Fight (FP1): its entries into `out`, or no order and why. `kept` is the memory the last step returned
+inline Result Entries(Facts const& f, Memory const& kept, Entry* out, std::size_t outMax)
+{
+    using SteeringRules::Length;
+    using SteeringRules::Sub;
+    Result r;
+    r.memory = kept;
+    Memory& m = r.memory;
+    if (!f.inFight || f.dead || f.flees || f.stays)
+    {
+        m = Memory{};
+        return r;
+    }
+    if (m.targetId != f.targetId)
+    {
+        m = Memory{};
+        m.targetId = f.targetId;
+    }
+    if (f.cannotOrder)
+    {
+        r.why = Why::CannotOrder;
+        return r;
+    }
+    Point const bot{f.x, f.y};
+    Unit const* const target = Find(f, f.targetId);
+    if (f.targetId)
+    {
+        // FP4: the far approach stays a path
+        float const yards = target ? Length(Sub(Point{target->x, target->y}, bot)) : 0.0f;
+        if (!target || yards > FAR_YARDS || !f.targetInSight || f.heightOutOfReach || f.straightHasNoFloor)
+        {
+            r.why = Why::Path;
+            return r;
+        }
+        r.inReach = yards <= f.reach;
+    }
+    // FP3: with Fight the only source, a movement that is not the layer's own has the bot until it ended
+    if (!f.otherSource && f.foreignMoves && (f.foreignEnds || f.foreignMs < ENDLESS_MOVE_MS))
+    {
+        r.why = Why::ForeignMove;
+        return r;
+    }
+    if (!f.otherSource && f.sinceForeignStopMs < FOREIGN_STOP_MS)
+    {
+        r.why = Why::ForeignStop;
+        return r;
+    }
+    r.why = Why::Entries;
+    bool const reachOn = target && f.allowReach;
+
+    // FightDanger: the DANGER_ROWS_MAX areas whose keep-out the bot stands in or could walk into over the horizon
+    std::array<std::size_t, DANGER_ROWS_MAX> danger{};
+    std::array<float, DANGER_ROWS_MAX> dangerEdge{};
+    std::size_t dangerCount = 0;
+    float const walk = f.speed * SteeringRules::HORIZON_SECONDS;
+    for (std::size_t a = 0; f.allowDanger && f.areas && a < std::min(f.areaCount, AREAS_MAX); ++a)
+    {
+        Area const& area = f.areas[a];
+        float const edge = Length(Sub(bot, Point{area.x, area.y})) - area.radius - DANGER_MARGIN_YARDS;
+        if (edge > walk || (dangerCount == DANGER_ROWS_MAX && edge >= dangerEdge[DANGER_ROWS_MAX - 1]))
+            continue;
+        std::size_t at = std::min(dangerCount, DANGER_ROWS_MAX - 1);
+        dangerCount = std::min(dangerCount + 1, DANGER_ROWS_MAX);
+        for (; at > 0 && dangerEdge[at - 1] > edge; --at)
+        {
+            danger[at] = danger[at - 1];
+            dangerEdge[at] = dangerEdge[at - 1];
+        }
+        danger[at] = a;
+        dangerEdge[at] = edge;
+    }
+
+    // The units with a layer default (KeepOutOf), nearest edge first: a creature in the fight is dropped, one not in
+    // it stays unless FightKeepLow lifts it
+    std::array<std::uint8_t, SteeringRules::UNITS_MAX> order{};
+    std::array<Point, SteeringRules::UNITS_MAX> centre{};
+    std::array<float, SteeringRules::UNITS_MAX> radius{};
+    std::array<float, SteeringRules::UNITS_MAX> edge{};
+    std::array<bool, SteeringRules::UNITS_MAX> ours{};
+    std::array<bool, SteeringRules::UNITS_MAX> covers{};  // covers a sample still to be freed
+    std::size_t keepOuts = 0;
+    for (std::size_t u = 0; f.units && u < std::min(f.unitCount, SteeringRules::UNITS_MAX); ++u)
+    {
+        Unit const& unit = f.units[u];
+        Point c;
+        float range = 0.0f;
+        if (!SteeringRules::KeepOutOf(unit, f.petYards, c, range))
+            continue;
+        float const e = Length(Sub(bot, c)) - range;
+        std::size_t at = keepOuts++;
+        for (; at > 0 && edge[at - 1] > e; --at)
+        {
+            order[at] = order[at - 1];
+            centre[at] = centre[at - 1];
+            radius[at] = radius[at - 1];
+            edge[at] = edge[at - 1];
+            ours[at] = ours[at - 1];
+        }
+        order[at] = static_cast<std::uint8_t>(u);
+        centre[at] = c;
+        radius[at] = range;
+        edge[at] = e;
+        ours[at] = (f.fightsUs && f.fightsUs[u]) || unit.id == f.targetId || unit.id == f.enemyId;
+    }
+
+    // The reach region: which samples the areas close, and the least damage a part of it takes
+    std::uint8_t dangerRank = Steering::RankValue(Rank::FightDanger);
+    std::size_t lift = 0;
+    if (reachOn)
+    {
+        std::array<Point, REACH_SAMPLES> samples;
+        ReachSamples(Point{target->x, target->y}, f.reach, samples);
+        std::array<bool, REACH_SAMPLES> closed{};
+        bool open = false;
+        float leastDamage = std::numeric_limits<float>::max();
+        for (std::size_t s = 0; s < REACH_SAMPLES; ++s)
+        {
+            float damage = 0.0f;
+            for (std::size_t d = 0; d < dangerCount; ++d)
+            {
+                Area const& area = f.areas[danger[d]];
+                float const yards = Length(Sub(samples[s], Point{area.x, area.y}));
+                closed[s] = closed[s] || yards < area.radius + DANGER_MARGIN_YARDS;
+                damage += yards < area.radius ? area.damagePerSecond : 0.0f;
+            }
+            open = open || !closed[s];
+            leastDamage = std::min(leastDamage, damage);
+        }
+        r.covered = dangerCount > 0 && !open;
+        if (r.covered)
+        {
+            r.liveSeconds = leastDamage > 0.0f ? f.health / leastDamage : std::numeric_limits<float>::max();
+            r.stays = r.liveSeconds >= LIVE_SECONDS;
+            if (r.stays)
+            {
+                dangerRank = Steering::RankValue(Rank::FightKeepLow);
+                closed.fill(false);
+            }
+        }
+        // FightKeepLow: the fewest nearest keep-outs that must go below the reach for a sample of the region to be free
+        // (the design's cover, I-FP2) and for one way towards it to be free. A way is what Decide can take: standing in
+        // reach, or a direction whose whole horizon line comes PROGRESS_YARDS nearer the target, through no area that
+        // keeps the bot out; a keep-out counts wherever the line meets it, since the layer measures a keep-out on the
+        // whole move, whatever the stop. Per sample or way the farthest keep-out it meets in nearest-first order; the
+        // least of these over the samples, and over the ways, is how many go; the larger of the two
+        std::size_t needSamples = 0;
+        std::size_t needWays = 0;
+        bool anySample = false;
+        bool anyWay = false;
+        auto const way = [&](Point from, Point to, std::size_t& need, bool& any)
+        {
+            std::size_t last = 0;
+            for (std::size_t k = 0; k < keepOuts; ++k)
+            {
+                if (ours[k] || SteeringRules::SegmentMin(Sub(from, centre[k]), Sub(to, centre[k])) >= radius[k])
+                    continue;
+                last = k + 1;
+                covers[k] = true;
+            }
+            need = any ? std::min(need, last) : last;
+            any = true;
+        };
+        Point const at{target->x, target->y};
+        float const yards = Length(Sub(at, bot));
+        for (std::size_t c = 0; c <= SteeringRules::DIRECTIONS; ++c)
+        {
+            bool const stand = c == SteeringRules::DIRECTIONS;
+            Point const end =
+                stand ? bot : SteeringRules::Add(bot, SteeringRules::Scale(SteeringRules::Direction(c), walk));
+            if (stand ? yards > f.reach
+                      : walk <= 0.0f || SteeringRules::SegmentMin(Sub(bot, at), Sub(end, at)) >
+                                            yards - SteeringRules::PROGRESS_YARDS)
+                continue;
+            bool through = false;
+            for (std::size_t d = 0; d < dangerCount && dangerRank == Steering::RankValue(Rank::FightDanger); ++d)
+            {
+                Area const& area = f.areas[danger[d]];
+                Point const centreOf{area.x, area.y};
+                float const keep = area.radius + DANGER_MARGIN_YARDS;
+                through = through || (Length(Sub(bot, centreOf)) >= keep &&
+                                      SteeringRules::SegmentMin(Sub(bot, centreOf), Sub(end, centreOf)) < keep);
+            }
+            if (!through)
+                way(bot, end, needWays, anyWay);
+        }
+        for (std::size_t s = 0; s < REACH_SAMPLES; ++s)
+            if (!closed[s])
+                way(samples[s], samples[s], needSamples, anySample);
+        lift = std::max(anySample ? needSamples : 0, anyWay ? needWays : 0);
+    }
+
+    // The rows, highest first, then one entry per unit, nearest first
+    for (std::size_t d = 0; d < dangerCount; ++d)
+    {
+        Area const& area = f.areas[danger[d]];
+        Entry entry = Row(Kind::FartherThan, Rank::FightDanger, area.radius + DANGER_MARGIN_YARDS);
+        entry.rank = dangerRank;
+        entry.x = area.x;
+        entry.y = area.y;
+        Put(r, entry, out, outMax);
+        ++r.dangerRows;
+    }
+    if (f.casting || (f.sinceMoveRefusedMs < REFUSED_HOLD_MS && r.inReach))
+    {
+        Entry entry = Row(Kind::Within, Rank::FightHold, 0.0f);
+        entry.x = f.x;
+        entry.y = f.y;
+        Put(r, entry, out, outMax);
+    }
+    if (reachOn)
+    {
+        Entry entry = Row(Kind::Within, Rank::FightReach, f.reach);
+        entry.anchor = Anchor::Unit;
+        entry.unitId = f.targetId;
+        Put(r, entry, out, outMax);
+    }
+    bool const placeRole = f.role == Role::Melee || f.role == Role::Tank;
+    if (target && placeRole && f.allowPlace && f.placeWanted && PlaceOn(f, *target, m))
+    {
+        float const half = f.reach * 0.5f;
+        Entry entry = Row(Kind::Within, Rank::FightPlace, half);
+        if (f.role == Role::Tank)
+        {
+            float const angle = PlaceAngle(f, *target);
+            entry.x = target->x + half * std::cos(angle);
+            entry.y = target->y + half * std::sin(angle);
+        }
+        else
+        {
+            entry.anchor = Anchor::Offset;
+            entry.unitId = f.targetId;
+            entry.x = -half;
+        }
+        Put(r, entry, out, outMax);
+    }
+    Unit const* const enemy = Find(f, f.enemyId);
+    if (target && enemy && !placeRole && f.allowBack && (enemy->allowedSpeed < f.speed || !enemy->targetsBot))
+    {
+        Entry entry = Row(Kind::FartherThan, Rank::FightBack, f.enemyReach + BACK_MARGIN_YARDS);
+        entry.anchor = Anchor::Unit;
+        entry.unitId = f.enemyId;
+        Put(r, entry, out, outMax);
+    }
+    for (std::size_t k = 0; k < keepOuts; ++k)
+    {
+        bool const low = !ours[k] && k < lift && covers[k];
+        if (!ours[k] && !low)
+            continue;
+        Entry entry =
+            Row(ours[k] ? Kind::DefaultDrop : Kind::DefaultRank, low ? Rank::FightKeepLow : Rank::FightReach, 0.0f);
+        entry.anchor = Anchor::Unit;
+        entry.unitId = f.units[order[k]].id;
+        Put(r, entry, out, outMax);
+        r.lifted = static_cast<std::uint8_t>(r.lifted + (low ? 1 : 0));
+    }
+    return r;
+}
+}  // namespace FightPlaceRules
+
+#endif
