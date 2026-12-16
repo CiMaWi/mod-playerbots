@@ -88,6 +88,25 @@ constexpr std::size_t REACH_SAMPLES = 1 + 6 + 12 + 18;
 constexpr std::uint32_t NEVER_MS = std::numeric_limits<std::uint32_t>::max();  // a "since" of what never happened
 constexpr float PI = 3.14159265f;
 
+#ifdef FIGHT_PLACE_RULES_MUTANTS
+constexpr float FIXED_STEP_YARDS = 5.0f;  // the mutant's step out of an area, whatever its size
+
+// The selftest's wrong rules (the design's table, one per invariant I-FP1 to I-FP6), switched at run time; none of it
+// exists outside the test's build
+enum class Mutant : std::uint8_t
+{
+    None,
+    RefusesForeign,     // I-FP1: gives its entries while a movement that is not the layer's has the bot
+    KeepOutsAlone,      // I-FP2: lifts a keep-out only when it alone closes the reach region
+    HoldBelowReach,     // I-FP3: the cast's hold ranked below the reach
+    RowOutlivesTarget,  // I-FP4: the reach row stays on the first target
+    ReachOutOnly,       // I-FP5: the reach row only while out of reach
+    FixedStep           // I-FP6: a fixed 5 yd step out of an area
+};
+
+inline Mutant mutant = Mutant::None;
+#endif
+
 enum class Role : std::uint8_t
 {
     Melee,   // melee damage: its place is behind the target
@@ -295,8 +314,15 @@ inline Result Entries(Facts const& f, Memory const& kept, Entry* out, std::size_
     }
     if (m.targetId != f.targetId)
     {
+#ifdef FIGHT_PLACE_RULES_MUTANTS
+        std::uint64_t const first = m.targetId;
+#endif
         m = Memory{};
         m.targetId = f.targetId;
+#ifdef FIGHT_PLACE_RULES_MUTANTS
+        if (mutant == Mutant::RowOutlivesTarget && first)
+            m.targetId = first;
+#endif
     }
     if (f.cannotOrder)
     {
@@ -317,12 +343,16 @@ inline Result Entries(Facts const& f, Memory const& kept, Entry* out, std::size_
         r.inReach = yards <= f.reach;
     }
     // FP3: with Fight the only source, a movement that is not the layer's own has the bot until it ended
-    if (!f.otherSource && f.foreignMoves && (f.foreignEnds || f.foreignMs < ENDLESS_MOVE_MS))
+    bool refuses = false;
+#ifdef FIGHT_PLACE_RULES_MUTANTS
+    refuses = mutant == Mutant::RefusesForeign;
+#endif
+    if (!refuses && !f.otherSource && f.foreignMoves && (f.foreignEnds || f.foreignMs < ENDLESS_MOVE_MS))
     {
         r.why = Why::ForeignMove;
         return r;
     }
-    if (!f.otherSource && f.sinceForeignStopMs < FOREIGN_STOP_MS)
+    if (!refuses && !f.otherSource && f.sinceForeignStopMs < FOREIGN_STOP_MS)
     {
         r.why = Why::ForeignStop;
         return r;
@@ -469,6 +499,19 @@ inline Result Entries(Facts const& f, Memory const& kept, Entry* out, std::size_
             if (!closed[s])
                 way(samples[s], samples[s], needSamples, anySample);
         lift = std::max(anySample ? needSamples : 0, anyWay ? needWays : 0);
+#ifdef FIGHT_PLACE_RULES_MUTANTS
+        if (mutant == Mutant::KeepOutsAlone)
+        {
+            for (std::size_t k = 0; k < keepOuts; ++k)
+            {
+                bool alone = !ours[k];
+                for (std::size_t s = 0; alone && s < REACH_SAMPLES; ++s)
+                    alone = closed[s] || Length(Sub(samples[s], centre[k])) < radius[k];
+                covers[k] = alone;
+            }
+            lift = keepOuts;
+        }
+#endif
     }
 
     // The rows, highest first, then one entry per unit, nearest first
@@ -476,6 +519,10 @@ inline Result Entries(Facts const& f, Memory const& kept, Entry* out, std::size_
     {
         Area const& area = f.areas[danger[d]];
         Entry entry = Row(Kind::FartherThan, Rank::FightDanger, area.radius + DANGER_MARGIN_YARDS);
+#ifdef FIGHT_PLACE_RULES_MUTANTS
+        if (mutant == Mutant::FixedStep)
+            entry.range = FIXED_STEP_YARDS;
+#endif
         entry.rank = dangerRank;
         entry.x = area.x;
         entry.y = area.y;
@@ -485,15 +532,25 @@ inline Result Entries(Facts const& f, Memory const& kept, Entry* out, std::size_
     if (f.casting || (f.sinceMoveRefusedMs < REFUSED_HOLD_MS && r.inReach))
     {
         Entry entry = Row(Kind::Within, Rank::FightHold, 0.0f);
+#ifdef FIGHT_PLACE_RULES_MUTANTS
+        if (mutant == Mutant::HoldBelowReach)
+            entry.rank = Steering::RankValue(Rank::FightKeepLow);
+#endif
         entry.x = f.x;
         entry.y = f.y;
         Put(r, entry, out, outMax);
     }
-    if (reachOn)
+    bool reachRow = reachOn;
+    std::uint64_t reachId = f.targetId;
+#ifdef FIGHT_PLACE_RULES_MUTANTS
+    reachRow = reachRow && !(mutant == Mutant::ReachOutOnly && r.inReach);
+    reachId = mutant == Mutant::RowOutlivesTarget ? m.targetId : reachId;
+#endif
+    if (reachRow)
     {
         Entry entry = Row(Kind::Within, Rank::FightReach, f.reach);
         entry.anchor = Anchor::Unit;
-        entry.unitId = f.targetId;
+        entry.unitId = reachId;
         Put(r, entry, out, outMax);
     }
     bool const placeRole = f.role == Role::Melee || f.role == Role::Tank;

@@ -11,7 +11,13 @@
 // case excepted), I-FP3 from a cast's start to its end the layer starts no move unless FightDanger or a test row
 // breaks, I-FP4 Fight's entries end with the target, the fight, death, a flight or "stay", I-FP5 in reach with nothing
 // broken the bot stands, I-FP6 a step out of an area ends outside it and in no other known one. Invariant 0 is a case's
-// own expectation. Then the time per call at the largest picture.
+// own expectation. Then generated fights (part b): seeded fights of every role, played forward in 0.2 s steps with
+// the target moving and turning, casts, harmful areas, free creatures, creatures fighting the group, foreign moves and
+// stops, target changes, flight, stay and walls, every invariant checked at each step it applies to, and a calm tail
+// that shows whether the bot reaches its target. Then one wrong rule per invariant (the design's table), each caught
+// by its invariant, and the time per call at the largest picture.
+
+#define FIGHT_PLACE_RULES_MUTANTS
 
 #include <algorithm>
 #include <array>
@@ -19,6 +25,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
 #include "FightPlaceRules.h"
@@ -40,10 +47,14 @@ struct Tally
     long failed = 0;
     std::array<long, INVARIANTS + 1> passedBy{};
     std::array<long, INVARIANTS + 1> failedBy{};
+    bool quiet = false;
+    int printed = 0;
 };
 
 Tally tally;
 char const* currentCase = "";
+std::uint32_t currentSeed = 0;
+int currentStep = -1;
 
 void Check(int invariant, bool pass, char const* what)
 {
@@ -55,7 +66,11 @@ void Check(int invariant, bool pass, char const* what)
     }
     ++tally.failed;
     ++tally.failedBy[invariant];
-    std::printf("FAIL %s%d: %s (case %s)\n", invariant ? "I-FP" : "invariant ", invariant, what, currentCase);
+    if (tally.quiet || tally.printed >= 30)
+        return;
+    ++tally.printed;
+    std::printf("FAIL %s%d: %s (case %s, seed %u, step %d)\n", invariant ? "I-FP" : "invariant ", invariant, what,
+                currentCase, currentSeed, currentStep);
 }
 
 // One fight: the facts with their own arrays, the rule's and the layer's memories
@@ -70,6 +85,9 @@ struct Fight
     FP::Memory memory;
     SR::Memory steer;
     float facing = 0.0f;
+    bool wall = false;  // a wall the ground stops at (generated fights)
+    SR::Point wallA{};
+    SR::Point wallB{};
 };
 
 SR::Unit Creature(std::uint64_t id, float x, float y, float aggro)
@@ -136,6 +154,35 @@ struct StepOut
     SR::Output out;
 };
 
+constexpr float WALL_GAP_YARDS = 0.3f;
+
+// The ground from the bot: a flat floor, which a wall stops WALL_GAP_YARDS short of it
+SR::GroundAnswer GroundOf(Fight const& w, float angle, float yards)
+{
+    SR::Point const from{w.f.x, w.f.y};
+    SR::Point const way{std::cos(angle), std::sin(angle)};
+    float reached = yards;
+    if (w.wall)
+    {
+        SR::Point const side = SR::Sub(w.wallB, w.wallA);
+        SR::Point const to = SR::Sub(w.wallA, from);
+        float const cross = way.x * side.y - way.y * side.x;
+        if (std::fabs(cross) > 1.0e-6f)
+        {
+            float const t = (to.x * side.y - to.y * side.x) / cross;
+            float const u = (to.x * way.y - to.y * way.x) / cross;
+            if (t >= 0.0f && u >= 0.0f && u <= 1.0f)
+                reached = std::min(reached, std::max(0.0f, t - WALL_GAP_YARDS));
+        }
+    }
+    SR::GroundAnswer answer;
+    answer.status = SR::Ground::Floor;
+    answer.reached = reached;
+    answer.endX = from.x + way.x * reached;
+    answer.endY = from.y + way.y * reached;
+    return answer;
+}
+
 // One step (0.2 s): the facts -> the rule's entries -> Decide -> the bot moves along the order; a unit that targets
 // the bot closes on it at its allowed speed
 void Step(Fight& w, StepOut& s, bool move = true)
@@ -163,18 +210,7 @@ void Step(Fight& w, StepOut& s, bool move = true)
         in.defaultRank = RankValue(Rank::DefaultKeepOut);
         in.memory = w.steer;
         in.nowMs = w.f.nowMs;
-        float const bx = w.f.x;
-        float const by = w.f.y;
-        s.out = SR::Decide(in,
-                           [bx, by](float angle, float yards)
-                           {
-                               SR::GroundAnswer answer;
-                               answer.status = SR::Ground::Floor;
-                               answer.reached = yards;
-                               answer.endX = bx + std::cos(angle) * yards;
-                               answer.endY = by + std::sin(angle) * yards;
-                               return answer;
-                           });
+        s.out = SR::Decide(in, [&w](float angle, float yards) { return GroundOf(w, angle, yards); });
         w.steer = s.out.memory;
         if (move && s.out.decision.move == SR::Move::Go)
         {
@@ -203,6 +239,14 @@ void Step(Fight& w, StepOut& s, bool move = true)
 }
 
 float Yards(Fight const& w, float x, float y) { return std::hypot(w.f.x - x, w.f.y - y); }
+
+SR::Unit const* UnitIn(Fight const& w, std::uint64_t id)
+{
+    for (std::size_t u = 0; id && u < w.unitCount; ++u)
+        if (w.units[u].id == id)
+            return &w.units[u];
+    return nullptr;
+}
 float ToUnit(Fight& w, std::uint64_t id) { return Yards(w, UnitOf(w, id).x, UnitOf(w, id).y); }
 
 int Find(StepOut const& s, Rank rank, SR::Kind kind)
@@ -222,40 +266,48 @@ int FindUnit(StepOut const& s, std::uint64_t id, SR::Kind kind)
 }
 
 // I-FP2's own measure, finer than the rule's samples: whether a point of the reach disc lies outside every keep-out
-// the entries leave above FightReach (FightDanger's rows, and each layer default not dropped or ranked below it)
-bool ReachOpen(Fight& w, StepOut const& s)
+// the entries leave above FightReach (FightDanger's rows, and each layer default not dropped or ranked below it). The
+// rule's own samples are real points of the disc and are tried first; then a grid of at most 80 by 80 points
+bool ReachOpen(Fight const& w, StepOut const& s)
 {
-    SR::Unit const& target = UnitOf(w, w.f.targetId);
-    float const reach = w.f.reach;
-    for (float gx = -reach; gx <= reach; gx += 0.25f)
-        for (float gy = -reach; gy <= reach; gy += 0.25f)
+    SR::Unit const* const target = UnitIn(w, w.f.targetId);
+    if (!target)
+        return true;
+    auto const open = [&w, &s](SR::Point at)
+    {
+        for (std::size_t i = 0; i < s.r.count; ++i)
         {
-            if (gx * gx + gy * gy > reach * reach)
-                continue;
-            SR::Point const at{target.x + gx, target.y + gy};
-            bool open = true;
-            for (std::size_t i = 0; open && i < s.r.count; ++i)
-            {
-                SR::Entry const& e = s.entries[i];
-                if (e.kind == SR::Kind::FartherThan && e.rank < RankValue(Rank::FightReach) &&
-                    e.anchor == SR::Anchor::Point)
-                    open = std::hypot(at.x - e.x, at.y - e.y) >= e.range;
-            }
-            for (std::size_t u = 0; open && u < w.unitCount; ++u)
-            {
-                SR::Point centre;
-                float radius = 0.0f;
-                if (!SR::KeepOutOf(w.units[u], w.f.petYards, centre, radius))
-                    continue;
-                int const drop = FindUnit(s, w.units[u].id, SR::Kind::DefaultDrop);
-                int const low = FindUnit(s, w.units[u].id, SR::Kind::DefaultRank);
-                if (drop >= 0 || (low >= 0 && s.entries[low].rank > RankValue(Rank::FightReach)))
-                    continue;
-                open = std::hypot(at.x - centre.x, at.y - centre.y) >= radius;
-            }
-            if (open)
-                return true;
+            SR::Entry const& e = s.entries[i];
+            if (e.kind == SR::Kind::FartherThan && e.rank < RankValue(Rank::FightReach) &&
+                e.anchor == SR::Anchor::Point && std::hypot(at.x - e.x, at.y - e.y) < e.range)
+                return false;
         }
+        for (std::size_t u = 0; u < w.unitCount; ++u)
+        {
+            SR::Point centre;
+            float radius = 0.0f;
+            if (!SR::KeepOutOf(w.units[u], w.f.petYards, centre, radius))
+                continue;
+            int const drop = FindUnit(s, w.units[u].id, SR::Kind::DefaultDrop);
+            int const low = FindUnit(s, w.units[u].id, SR::Kind::DefaultRank);
+            if (drop >= 0 || (low >= 0 && s.entries[low].rank > RankValue(Rank::FightReach)))
+                continue;
+            if (std::hypot(at.x - centre.x, at.y - centre.y) < radius)
+                return false;
+        }
+        return true;
+    };
+    float const reach = w.f.reach;
+    std::array<SR::Point, FP::REACH_SAMPLES> samples;
+    FP::ReachSamples(SR::Point{target->x, target->y}, reach, samples);
+    for (SR::Point const& at : samples)
+        if (open(at))
+            return true;
+    float const grid = std::max(0.25f, reach / 40.0f);
+    for (float gx = -reach; gx <= reach; gx += grid)
+        for (float gy = -reach; gy <= reach; gy += grid)
+            if (gx * gx + gy * gy <= reach * reach && open(SR::Point{target->x + gx, target->y + gy}))
+                return true;
     return false;
 }
 
@@ -638,6 +690,578 @@ void Full()
     Check(0, SR::Replace(list, 7, s.entries.data(), s.r.count, 0, 1000), "the entries fit the layer's list");
 }
 
+// Part b: generated fights. A small fixed-seed generator (xorshift32), as the steering selftest's: the same fights on
+// every run and every compiler
+struct Generator
+{
+    explicit Generator(std::uint32_t seed) : state(seed ? seed : 1u) {}
+
+    std::uint32_t state;
+
+    std::uint32_t Next()
+    {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        return state;
+    }
+
+    float Range(float low, float high) { return low + (high - low) * static_cast<float>(Next() % 10001) / 10000.0f; }
+    int Int(int low, int high) { return low + static_cast<int>(Next() % static_cast<std::uint32_t>(high - low + 1)); }
+    bool Chance(float share) { return Range(0.0f, 1.0f) < share; }
+};
+
+constexpr std::uint32_t SEED = 20261217;
+constexpr int FIGHTS = 400;
+constexpr int MUTANT_FIGHTS = 120;
+constexpr int FIGHT_STEPS = 110;
+constexpr int CALM_FROM = 50;  // the episodes start only before this step; then a calm tail with a standing target
+constexpr std::size_t PLANNED_AREAS = 3;
+constexpr float SLACK_YARDS = 0.1f;
+bool tracing = false;  // `fight-place-selftest trace <seed>`: one fight, step by step
+
+void Trace(Fight const& before, Fight const& after, StepOut const& s)
+{
+    FP::Facts const& f = before.f;
+    std::printf(
+        "step %3d bot (%6.2f, %6.2f) -> (%6.2f, %6.2f) target %llu why %d count %zu move %d angle %.2f covered %d "
+        "stays %d lifted %u%s%s%s%s\n",
+        currentStep, f.x, f.y, after.f.x, after.f.y, static_cast<unsigned long long>(f.targetId),
+        static_cast<int>(s.r.why), s.r.count, static_cast<int>(s.out.decision.move), s.out.decision.angle, s.r.covered,
+        s.r.stays, static_cast<unsigned>(s.r.lifted), f.casting ? " cast" : "", f.foreignMoves ? " foreign" : "",
+        f.allowDanger ? "" : " no-danger", f.otherSource ? " other" : "");
+    for (std::size_t a = 0; a < before.areaCount; ++a)
+        std::printf("    area %zu (%6.2f, %6.2f) r %.2f: bot %.2f -> %.2f\n", a, before.areas[a].x, before.areas[a].y,
+                    before.areas[a].radius, std::hypot(f.x - before.areas[a].x, f.y - before.areas[a].y),
+                    std::hypot(after.f.x - before.areas[a].x, after.f.y - before.areas[a].y));
+    for (std::size_t e = 0; e < s.out.prepared.entryCount; ++e)
+    {
+        SR::Entry const& entry = s.out.prepared.entries[e];
+        std::printf("    entry %zu kind %d rank %u unit %llu at (%.2f, %.2f) range %.2f state %d\n", e,
+                    static_cast<int>(entry.kind), static_cast<unsigned>(entry.rank),
+                    static_cast<unsigned long long>(entry.unitId), entry.x, entry.y, entry.range,
+                    static_cast<int>(s.out.report.entries[e].state));
+    }
+}
+
+// Whether the decided movement breaks an entry of this rank or a higher one, now or within the horizon
+bool Breaks(StepOut const& s, std::uint8_t rank)
+{
+    for (std::size_t e = 0; e < s.out.prepared.entryCount; ++e)
+    {
+        SR::EntryState const state = s.out.report.entries[e].state;
+        if (s.out.prepared.entries[e].rank <= rank &&
+            (state == SR::EntryState::Broken || state == SR::EntryState::BreaksIn))
+            return true;
+    }
+    return false;
+}
+
+// What the calm tails show: whether the bot reached its standing target. Informational, not I-FP2: whether the bot
+// can walk to a free part is the path's (FP4); the misses are sorted by what was near
+struct Calm
+{
+    long fights = 0;
+    long reached = 0;
+    long excused = 0;              // no order at the end (a path), or areas over the region the bot cannot bear
+    std::array<long, 3> missed{};  // with harmful ground near, with a wall, else
+    std::array<std::array<std::uint32_t, 4>, 3> seeds{};  // the first misses of each kind, for `trace`
+};
+
+// The episodes of one fight, in steps still to run
+struct Episodes
+{
+    int cast = 0;
+    int foreign = 0;
+    SR::Point foreignTo{};
+    int other = 0;
+    int ended = 0;
+    int endKind = 0;
+    int path = 0;
+    int pathKind = 0;
+    int cannot = 0;
+    std::array<int, 4> veto{};
+    float wanderSpeed = 0.0f;
+    float wander = 0.0f;
+    bool turns = false;
+};
+
+// Counts an episode down; true while it runs
+bool Runs(int& left)
+{
+    if (left <= 0)
+        return false;
+    --left;
+    return true;
+}
+
+// The invariants at one step: `before` is the fight the rule saw, `after` the fight once the bot and the units moved
+void CheckStep(Fight const& before, Fight const& after, StepOut const& s, std::array<int, FP::AREAS_MAX>& inside)
+{
+    FP::Facts const& f = before.f;
+    if (!f.inFight || f.dead || f.flees || f.stays)
+    {
+        Check(4, s.r.why == FP::Why::Ended && s.r.count == 0 && after.memory.targetId == 0,
+              "the fight's end, death, a flight and stay end every entry");
+        inside.fill(0);
+        return;
+    }
+    bool named = true;
+    for (std::size_t i = 0; i < s.r.count; ++i)
+    {
+        SR::Entry const& e = s.entries[i];
+        if ((e.kind == SR::Kind::Within || e.kind == SR::Kind::FartherThan) && e.anchor != SR::Anchor::Point)
+            named = named && e.unitId &&
+                    (e.unitId == f.targetId || (e.rank == RankValue(Rank::FightBack) && e.unitId == f.enemyId));
+    }
+    Check(4, named && after.memory.targetId == f.targetId, "every row names the target of this step");
+
+    SR::Unit const* const target = UnitIn(before, f.targetId);
+    float const toTarget = target ? std::hypot(target->x - f.x, target->y - f.y) : 0.0f;
+    bool const path = f.targetId && (!target || toTarget > FP::FAR_YARDS || !f.targetInSight || f.heightOutOfReach ||
+                                     f.straightHasNoFloor);
+    bool const foreign = !f.otherSource && ((f.foreignMoves && (f.foreignEnds || f.foreignMs < FP::ENDLESS_MOVE_MS)) ||
+                                            f.sinceForeignStopMs < FP::FOREIGN_STOP_MS);
+    if (f.cannotOrder || path || foreign)
+        Check(1, s.r.count == 0 && s.r.why != FP::Why::Entries,
+              "a movement not the layer's, the far approach or no order: Fight gives none");
+    else
+        Check(0, s.r.why == FP::Why::Entries, "with nothing foreign Fight gives its order");
+    if (s.r.why != FP::Why::Entries)
+    {
+        inside.fill(0);
+        return;
+    }
+
+    bool const reachOn = target && f.allowReach;
+    if (reachOn && s.r.lost == 0 && !(s.r.covered && !s.r.stays))
+        Check(2, ReachOpen(before, s), "the entries above FightReach leave a part of the reach region");
+
+    if (f.casting)
+        Check(3, s.out.decision.move != SR::Move::Go || Breaks(s, RankValue(Rank::FightDanger)),
+              "a cast's hold is broken only by FightDanger or a test row");
+
+    if (reachOn && toTarget <= f.reach)
+    {
+        bool row = false;
+        bool lower = false;
+        for (std::size_t i = 0; i < s.r.count; ++i)
+        {
+            row = row || (s.entries[i].rank == RankValue(Rank::FightReach) && s.entries[i].kind == SR::Kind::Within &&
+                          s.entries[i].unitId == f.targetId);
+            lower = lower || s.entries[i].rank > RankValue(Rank::FightReach);
+        }
+        Check(5, row, "in reach, the reach row is on");
+        if (!Breaks(s, RankValue(Rank::FightReach) - 1))
+        {
+            SR::Unit const* const moved = UnitIn(after, f.targetId);
+            bool const still = moved && moved->x == target->x && moved->y == target->y && !target->moving;
+            float const fromStart = Yards(after, target->x, target->y);
+            float const fromEnd = moved ? Yards(after, moved->x, moved->y) : fromStart;
+            Check(5, std::min(fromStart, fromEnd) <= f.reach + SLACK_YARDS,
+                  "in reach, nothing broken: it stays in reach");
+            if (still && !lower)
+                Check(5, s.out.decision.move != SR::Move::Go, "in reach, nothing broken, nothing below: it stands");
+        }
+    }
+
+    // I-FP6: a step from outside every area enters none; a bot in one does not stand there and is out within the time
+    // its radius takes (on its way out it may cross the sliver where two areas overlap: the step out ends in neither)
+    bool inNone = true;
+    for (std::size_t a = 0; a < before.areaCount; ++a)
+        inNone = inNone && std::hypot(f.x - before.areas[a].x, f.y - before.areas[a].y) >= before.areas[a].radius;
+    for (std::size_t a = 0; a < before.areaCount; ++a)
+    {
+        FP::Area const& area = before.areas[a];
+        bool const applies = f.allowDanger && !s.r.stays && before.areaCount <= FP::DANGER_ROWS_MAX;
+        bool const is = Yards(after, area.x, area.y) < area.radius;
+        if (!applies)
+        {
+            inside[a] = 0;
+            continue;
+        }
+        if (inNone)
+            Check(6, !is, "a step from outside every harmful area ends in none");
+        Check(6, !is || s.out.decision.move == SR::Move::Go, "a bot in a harmful area does not stand in it");
+        inside[a] = is ? inside[a] + 1 : 0;
+        int const bound =
+            static_cast<int>(std::ceil((area.radius + FP::DANGER_MARGIN_YARDS) / (f.speed * SR::STEP_SECONDS))) + 5;
+        Check(6, inside[a] <= bound, "a step out of a harmful area ends outside it");
+    }
+}
+
+// The episodes of one step before the calm tail
+void Events(Generator& g, Fight& w, Episodes& e, bool change, int fighters)
+{
+    FP::Facts& f = w.f;
+    if (e.cast == 0 && g.Chance(0.06f))
+        e.cast = g.Int(2, 12);
+    f.casting = Runs(e.cast);
+    if (!f.foreignMoves && g.Chance(0.03f))
+    {
+        f.foreignMoves = true;
+        f.foreignEnds = g.Chance(0.5f);
+        f.foreignMs = 0;
+        e.foreign = f.foreignEnds ? g.Int(2, 15) : g.Int(10, 40);
+        float const angle = g.Range(0.0f, SR::TWO_PI);
+        float const yards = g.Range(5.0f, 15.0f);
+        e.foreignTo = {f.x + std::cos(angle) * yards, f.y + std::sin(angle) * yards};
+    }
+    if (g.Chance(0.03f))
+        f.sinceForeignStopMs = 0;
+    if (e.other == 0 && g.Chance(0.02f))
+        e.other = g.Int(2, 10);
+    f.otherSource = Runs(e.other);
+    if (g.Chance(0.05f))
+        f.sinceMoveRefusedMs = 0;
+    if (e.ended == 0 && g.Chance(0.015f))
+    {
+        e.ended = g.Int(1, 5);
+        e.endKind = g.Int(0, 3);
+    }
+    bool const ended = Runs(e.ended);
+    f.inFight = !(ended && e.endKind == 0);
+    f.dead = ended && e.endKind == 1;
+    f.flees = ended && e.endKind == 2;
+    f.stays = ended && e.endKind == 3;
+    for (int& veto : e.veto)
+        if (veto == 0 && g.Chance(0.015f))
+            veto = g.Int(2, 10);
+    f.allowDanger = !Runs(e.veto[0]);
+    f.allowReach = !Runs(e.veto[1]);
+    f.allowPlace = !Runs(e.veto[2]);
+    f.allowBack = !Runs(e.veto[3]);
+    if (e.path == 0 && g.Chance(0.01f))
+    {
+        e.path = g.Int(1, 5);
+        e.pathKind = g.Int(0, 2);
+    }
+    bool const path = Runs(e.path);
+    f.targetInSight = !(path && e.pathKind == 0);
+    f.heightOutOfReach = path && e.pathKind == 1;
+    f.straightHasNoFloor = path && e.pathKind == 2;
+    if (e.cannot == 0 && g.Chance(0.005f))
+        e.cannot = g.Int(1, 3);
+    f.cannotOrder = Runs(e.cannot);
+    if (g.Chance(0.03f))
+        f.placeWanted = !f.placeWanted && f.role != FP::Role::Ranged && f.role != FP::Role::Healer;
+    if (SR::Unit const* const target = UnitIn(w, f.targetId); target && e.turns && g.Chance(0.25f))
+        UnitOf(w, f.targetId).facing += g.Range(-2.5f, 2.5f);
+    if (g.Chance(0.1f))
+        f.groupAngle += g.Range(-1.0f, 1.0f);
+    if (change)
+    {
+        f.targetId = f.role == FP::Role::Healer || fighters == 0 ? 0 : 2;
+        f.enemyId = f.role == FP::Role::Ranged ? f.targetId : f.enemyId;
+    }
+}
+
+// The calm tail: nothing foreign, every row allowed, a target that stands
+void Settle(Fight& w, Episodes& e)
+{
+    FP::Facts& f = w.f;
+    e = Episodes{};
+    f.casting = false;
+    f.foreignMoves = false;
+    f.sinceForeignStopMs = FP::NEVER_MS;
+    f.sinceMoveRefusedMs = FP::NEVER_MS;
+    f.otherSource = false;
+    f.inFight = true;
+    f.dead = false;
+    f.flees = false;
+    f.stays = false;
+    f.allowDanger = f.allowReach = f.allowPlace = f.allowBack = true;
+    f.targetInSight = true;
+    f.heightOutOfReach = false;
+    f.straightHasNoFloor = false;
+    f.cannotOrder = false;
+    f.targetId = f.targetId ? f.targetId : 1;
+    f.enemyId = f.role == FP::Role::Ranged ? f.targetId : f.enemyId;
+    SR::Unit& target = UnitOf(w, f.targetId);
+    target.targetsBot = false;
+    target.allowedSpeed = 0.0f;
+    target.moving = false;
+}
+
+// One generated fight, played forward; the calm tail's end counted
+void RunFight(std::uint32_t seed, Calm& calm)
+{
+    Generator g(seed);
+    currentSeed = seed;
+    currentCase = "generated";
+    currentStep = -1;
+    auto const role = static_cast<FP::Role>(g.Int(0, 3));
+    bool const melee = role == FP::Role::Melee || role == FP::Role::Tank;
+    bool const healer = role == FP::Role::Healer;
+    float const reach = melee ? (g.Chance(0.2f) ? 8.0f : 5.0f) : healer ? 40.0f : (g.Chance(0.3f) ? 20.0f : 30.0f);
+    bool const ring = melee && g.Chance(0.35f);
+    bool const covered = !ring && g.Chance(0.1f);
+    float const ringYards = reach + g.Range(1.5f, 3.0f);
+    float const ringRadius = ringYards + g.Range(0.5f, 2.0f);
+    float const startYards = g.Chance(0.05f) ? g.Range(41.0f, 50.0f)
+                             : ring          ? g.Range(ringYards + ringRadius + 1.0f, ringYards + ringRadius + 8.0f)
+                                             : g.Range(1.0f, std::min(38.0f, reach + 15.0f));
+    float const startAngle = g.Range(0.0f, SR::TWO_PI);
+    Fight w = Base(role, reach, std::cos(startAngle) * startYards, std::sin(startAngle) * startYards);
+    FP::Facts& f = w.f;
+    f.speed = g.Chance(0.2f) ? 4.5f : 7.0f;
+    f.health = g.Range(300.0f, 8000.0f);
+    f.placeWanted = melee && g.Chance(0.7f);
+    f.groupAngle = g.Range(0.0f, SR::TWO_PI);
+    f.enemyReach = 5.0f;
+    Episodes e;
+    {
+        SR::Unit& target = w.units[0];
+        target.facing = g.Range(0.0f, SR::TWO_PI);
+        if (healer)
+        {
+            target.side = SR::Side::Ally;
+            target.state = SR::UnitState::Free;
+            target.aggroReach = 0.0f;
+            w.fightsUs[0] = false;
+        }
+        float const speed = ring || covered || g.Chance(0.6f) ? 0.0f : g.Range(1.0f, 7.0f);
+        target.targetsBot = !healer && speed > 0.0f && g.Chance(0.5f);
+        target.allowedSpeed = speed;
+        e.wanderSpeed = target.targetsBot ? 0.0f : speed;
+        e.wander = g.Range(0.0f, SR::TWO_PI);
+        e.turns = g.Chance(0.4f);
+    }
+    int const fighters = g.Int(0, 3);
+    for (int k = 0; k < fighters; ++k)
+    {
+        float const angle = g.Range(0.0f, SR::TWO_PI);
+        float const yards = g.Range(3.0f, 15.0f);
+        SR::Unit unit =
+            Creature(2 + k, f.x + std::cos(angle) * yards, f.y + std::sin(angle) * yards, g.Range(5.0f, 10.0f));
+        if (g.Chance(0.6f))
+        {
+            unit.state = SR::UnitState::FightsBot;
+            unit.targetsBot = true;
+            unit.allowedSpeed = g.Range(2.0f, 7.0f);
+        }
+        else
+        {
+            unit.state = SR::UnitState::FightsOther;
+            unit.homeX = unit.x + g.Range(-5.0f, 5.0f);
+            unit.homeY = unit.y + g.Range(-5.0f, 5.0f);
+        }
+        Put(w, unit, true);
+    }
+    f.enemyId = role == FP::Role::Ranged ? 1 : healer && fighters ? 2 : 0;
+    int const free = g.Int(0, 5);
+    for (int k = 0; k < free; ++k)
+    {
+        float const angle = g.Range(0.0f, SR::TWO_PI);
+        float const yards = g.Range(4.0f, 25.0f);
+        Put(w, Creature(10 + k, std::cos(angle) * yards, std::sin(angle) * yards, g.Range(3.0f, 10.0f)), false);
+    }
+    if (ring)
+    {
+        int const count = g.Int(3, 5);
+        float const first = g.Range(0.0f, SR::TWO_PI);
+        for (int k = 0; k < count; ++k)
+        {
+            float const angle = first + SR::TWO_PI * static_cast<float>(k) / static_cast<float>(count);
+            SR::Unit const unit = Creature(20 + k, std::cos(angle) * ringYards, std::sin(angle) * ringYards,
+                                           ringRadius - SR::AGGRO_MARGIN_YARDS);
+            Put(w, unit, false);
+        }
+    }
+    std::size_t const planned = static_cast<std::size_t>(covered ? 1 + g.Int(0, 2) : g.Int(0, 3));
+    std::array<int, PLANNED_AREAS> spawnAt{};
+    std::array<int, PLANNED_AREAS> where{};
+    std::array<float, PLANNED_AREAS> radius{};
+    std::array<float, PLANNED_AREAS> damage{};
+    for (std::size_t a = 0; a < planned; ++a)
+    {
+        spawnAt[a] = g.Chance(0.4f) ? 0 : g.Int(1, CALM_FROM - 1);
+        where[a] = g.Int(0, 2);
+        radius[a] = g.Range(2.0f, 8.0f);
+        damage[a] = g.Range(20.0f, 400.0f);
+    }
+    if (covered)
+    {
+        spawnAt[0] = 0;
+        where[0] = 3;
+        radius[0] = reach + 2.0f;
+        damage[0] = f.health / g.Range(4.0f, 20.0f);
+    }
+    if (g.Chance(0.2f))
+    {
+        w.wall = true;
+        float const along = g.Range(0.3f, 0.7f);
+        float const angle = g.Range(0.0f, SR::TWO_PI);
+        float const half = g.Range(2.0f, 7.0f);
+        SR::Point const mid{f.x * along + g.Range(-3.0f, 3.0f), f.y * along + g.Range(-3.0f, 3.0f)};
+        w.wallA = {mid.x - std::cos(angle) * half, mid.y - std::sin(angle) * half};
+        w.wallB = {mid.x + std::cos(angle) * half, mid.y + std::sin(angle) * half};
+    }
+    int const change = g.Chance(0.3f) ? g.Int(10, CALM_FROM - 1) : -1;
+
+    StepOut s;
+    std::array<int, FP::AREAS_MAX> inside{};
+    for (int step = 0; step < FIGHT_STEPS; ++step)
+    {
+        currentStep = step;
+        if (step < CALM_FROM)
+            Events(g, w, e, step == change, fighters);
+        else if (step == CALM_FROM)
+            Settle(w, e);
+        for (std::size_t a = 0; a < planned; ++a)
+        {
+            if (spawnAt[a] != step)
+                continue;
+            SR::Unit const& target = UnitOf(w, f.targetId ? f.targetId : 1);
+            float const angle = g.Range(0.0f, SR::TWO_PI);
+            float const off = where[a] == 0   ? g.Range(0.0f, radius[a] * 0.8f)
+                              : where[a] == 1 ? g.Range(0.0f, reach + 3.0f)
+                                              : g.Range(0.0f, 15.0f);
+            SR::Point const at = where[a] == 0 ? SR::Point{f.x, f.y} : SR::Point{target.x, target.y};
+            float const shift = where[a] == 3 ? 0.0f : off;
+            PutArea(w, at.x + std::cos(angle) * shift, at.y + std::sin(angle) * shift, radius[a], damage[a]);
+        }
+        Fight const before = w;
+        Step(w, s);
+        if (f.foreignMoves)
+        {
+            if (s.r.why == FP::Why::Entries && s.out.decision.move != SR::Move::None)
+                f.foreignMoves = false;  // the layer's order replaced it
+            else
+            {
+                SR::Unit const* const target = UnitIn(w, f.targetId);
+                SR::Point const to = f.foreignEnds || !target ? e.foreignTo : SR::Point{target->x, target->y};
+                float const yards = std::hypot(to.x - f.x, to.y - f.y);
+                float const go = std::min(yards - (f.foreignEnds ? 0.0f : 2.0f), f.speed * SR::STEP_SECONDS);
+                float const angle = std::atan2(to.y - f.y, to.x - f.x);
+                if (go > 0.0f && GroundOf(w, angle, go).reached >= go)
+                {
+                    f.x += std::cos(angle) * go;
+                    f.y += std::sin(angle) * go;
+                }
+                f.foreignMs += 200;
+                f.foreignMoves = Runs(e.foreign);
+            }
+        }
+        if (e.wanderSpeed > 0.0f && step < CALM_FROM && f.targetId == 1)
+        {
+            SR::Unit& target = UnitOf(w, 1);
+            if (g.Chance(0.1f))
+                e.wander += g.Range(-1.0f, 1.0f);
+            target.x += std::cos(e.wander) * e.wanderSpeed * SR::STEP_SECONDS;
+            target.y += std::sin(e.wander) * e.wanderSpeed * SR::STEP_SECONDS;
+            target.moving = true;
+            target.moveAngle = e.wander;
+        }
+        if (tracing)
+            Trace(before, w, s);
+        CheckStep(before, w, s, inside);
+        f.sinceForeignStopMs = f.sinceForeignStopMs == FP::NEVER_MS ? FP::NEVER_MS : f.sinceForeignStopMs + 200;
+        f.sinceMoveRefusedMs = f.sinceMoveRefusedMs == FP::NEVER_MS ? FP::NEVER_MS : f.sinceMoveRefusedMs + 200;
+    }
+    ++calm.fights;
+    SR::Unit const* const target = UnitIn(w, f.targetId);
+    if (s.r.why != FP::Why::Entries || !target || (s.r.covered && !s.r.stays))
+        ++calm.excused;
+    else if (Yards(w, target->x, target->y) <= f.reach + SLACK_YARDS)
+        ++calm.reached;
+    else
+    {
+        int const kind = s.r.dangerRows ? 0 : w.wall ? 1 : 2;
+        if (calm.missed[kind] < static_cast<long>(calm.seeds[kind].size()))
+            calm.seeds[kind][calm.missed[kind]] = seed;
+        ++calm.missed[kind];
+    }
+}
+
+// Generated fights; the failing checks found
+long Search(int fights, bool report)
+{
+    long const before = tally.failed;
+    Calm calm;
+    for (int i = 0; i < fights; ++i)
+        RunFight(SEED + static_cast<std::uint32_t>(i) * 7919u, calm);
+    currentSeed = 0;
+    currentStep = -1;
+    long const found = tally.failed - before;
+    if (report)
+    {
+        std::printf("generated fights: %d of %d steps; counterexamples: %ld\n", fights, FIGHT_STEPS, found);
+        std::printf(
+            "calm tails: %ld of %ld reached, %ld excused (no order at the end, or areas over the region the bot "
+            "cannot bear)\n",
+            calm.reached, calm.fights, calm.excused);
+        char const* const kinds[] = {"near harmful ground", "by a wall", "else"};
+        for (std::size_t k = 0; k < calm.missed.size(); ++k)
+        {
+            std::printf("calm tails missed %s: %ld; seeds", kinds[k], calm.missed[k]);
+            for (long i = 0; i < std::min<long>(calm.missed[k], static_cast<long>(calm.seeds[k].size())); ++i)
+                std::printf(" %u", calm.seeds[k][i]);
+            std::printf("\n");
+        }
+    }
+    return found;
+}
+
+void HandMade()
+{
+    ForeignMoves();
+    KeepLow();
+    CastHolds();
+    Ends();
+    InReachStands();
+    Areas();
+    PlaceTries();
+    BackGains();
+    Full();
+}
+
+// The design's table: one wrong rule per invariant, each caught by its invariant in the hand cases or the fights
+struct MutantRow
+{
+    FP::Mutant mutant;
+    char const* rule;
+    int invariant;
+};
+
+constexpr std::array<MutantRow, 6> MUTANTS{{
+    {FP::Mutant::RefusesForeign, "refuses a movement that is not the layer's", 1},
+    {FP::Mutant::KeepOutsAlone, "tests each keep-out alone", 2},
+    {FP::Mutant::HoldBelowReach, "holds the cast below the reach", 3},
+    {FP::Mutant::RowOutlivesTarget, "keeps a row past its target", 4},
+    {FP::Mutant::ReachOutOnly, "knows the reach only while out of reach", 5},
+    {FP::Mutant::FixedStep, "steps a fixed 5 yd out of an area", 6},
+}};
+
+void Mutants()
+{
+    for (MutantRow const& row : MUTANTS)
+    {
+        Tally const kept = tally;
+        tally = Tally{};
+        tally.quiet = true;
+        FP::mutant = row.mutant;
+        HandMade();
+        long const hand = tally.failedBy[row.invariant];
+        Search(MUTANT_FIGHTS, false);
+        FP::mutant = FP::Mutant::None;
+        Tally const found = tally;
+        tally = kept;
+        currentCase = "mutants";
+        bool const caught = found.failedBy[row.invariant] > 0;
+        std::printf(
+            "mutant \"%s\": %s by I-FP%d (%ld failing checks: %ld hand-made, %ld generated; failing "
+            "invariants:",
+            row.rule, caught ? "caught" : "NOT caught", row.invariant, found.failedBy[row.invariant], hand,
+            found.failedBy[row.invariant] - hand);
+        for (int i = 0; i <= INVARIANTS; ++i)
+            if (found.failedBy[i])
+                std::printf(" %d", i);
+        std::printf(")\n");
+        Check(0, caught, "a wrong rule went uncaught");
+    }
+}
+
 void Timing()
 {
     currentCase = "timing";
@@ -668,23 +1292,26 @@ void Timing()
 }
 }  // namespace
 
-int main()
+int main(int argc, char** argv)
 {
+    if (argc > 2 && std::strcmp(argv[1], "trace") == 0)
+    {
+        tracing = true;
+        Calm calm;
+        RunFight(static_cast<std::uint32_t>(std::strtoul(argv[2], nullptr, 10)), calm);
+        return 0;
+    }
     Ranks();
-    ForeignMoves();
-    KeepLow();
-    CastHolds();
-    Ends();
-    InReachStands();
-    Areas();
-    PlaceTries();
-    BackGains();
-    Full();
+    HandMade();
+    Tally const hand = tally;
+    Search(FIGHTS, true);
+    Mutants();
     for (int i = 1; i <= INVARIANTS; ++i)
     {
-        std::printf("I-FP%d: %ld checks passed, %ld failed\n", i, tally.passedBy[i], tally.failedBy[i]);
+        std::printf("I-FP%d: %ld checks passed (%ld hand-made), %ld failed\n", i, tally.passedBy[i], hand.passedBy[i],
+                    tally.failedBy[i]);
         currentCase = "invariants";
-        Check(0, tally.passedBy[i] > 0, "an invariant has no passing case of its own");
+        Check(0, hand.passedBy[i] > 0, "an invariant has no passing case of its own");
     }
     Timing();
     std::printf("fight-place: %ld passed, %ld failed\n", tally.passed, tally.failed);

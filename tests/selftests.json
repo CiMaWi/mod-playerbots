@@ -1206,7 +1206,7 @@
             "flags": [
                 "/O2"
             ],
-            "success": "fight-place: \\d+ passed, 0 failed"
+            "success": "counterexamples: 0[\\s\\S]*fight-place: \\d+ passed, 0 failed"
         },
         {
             "file": "strength-selftest.cpp",
