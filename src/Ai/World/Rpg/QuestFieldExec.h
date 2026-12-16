@@ -556,6 +556,13 @@ constexpr TripYield YieldOf(std::uint32_t holder, bool ordered, bool onFoot, boo
     return lookDue ? TripYield::Look : TripYield::Step;
 }
 
+// Planner-3 PV5: what the held target keeps of the approach's memory (GoTo's approach walk). A trip first (its byTrip)
+// is the target's it was taken for: a held target that is not that one drops the memory, so its approach searches its
+// own region, and a trip it then takes is its own, which YieldOf's carried steps. Kept, the approach drove the let-go
+// target's trip unsearched while the follower held it aside (not carried): the bot stood to the walk stall, target
+// after target (w8 bot 51). Without a trip first nothing is kept wrongly: GoTo::RepickStand searches for another object
+constexpr bool KeepsApproach(bool byTrip, bool tripIsHeldTarget) { return !byTrip || tripIsHeldTarget; }
+
 // questing WQ33: a held target whose stand point or walk is refused (its pass-over `walk`: no stand point the mesh
 // carries, or a walk that gains nothing) counts against its need, not the target: the STAND_REFUSALS-th closes the
 // need, which no target is held for again, and that need's quest is given up with NO_STAND (one failure row). A lone

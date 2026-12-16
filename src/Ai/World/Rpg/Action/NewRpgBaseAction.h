@@ -215,6 +215,8 @@ protected:
         return approachWalk ? ApproachView{approachWalk->byTrip, approachWalk->object, approachWalk->awaited}
                             : ApproachView{};
     }
+    // Planner-3 PV5: the approach walk dropped, as SkipApproachedGiver does for a skipped giver
+    void DropApproach() { approachWalk.reset(); }
 
 private:
     // GoTo's memory of this executor, fresh with each status: the rules' state, the local piece's progress (the one

@@ -4343,6 +4343,86 @@ void TripYields()
     }
 }
 
+// Planner-3 PV5 (QuestFieldExec::KeepsApproach): the approach's memory of a trip first is its target's alone
+void TripOfTarget()
+{
+    using X::TripYield;
+    Check(X::KeepsApproach(false, false) && X::KeepsApproach(false, true),
+          "trip of target: a memory without a trip first is kept, whatever the target (mutant: every other target "
+          "drops the memory)");
+    Check(X::KeepsApproach(true, true),
+          "trip of target: the held target keeps its own trip first (mutant: every trip first dropped)");
+    Check(!X::KeepsApproach(true, false),
+          "trip of target: a trip first taken for another target is dropped (mutant: every memory kept)");
+    // The w8 sequence (bot 51), with YieldOf beside the rule: target 1's region needs a trip, at SWITCH the order holds
+    // target 2 instead (ClearTarget clears the carry, not the memory). The trip is held from the tick after the search
+    // that asked for it; while one is held the executor runs only on a yielded tick
+    for (bool const secondNeedsTrip : {false, true})
+    {
+        constexpr int SWITCH = 10;
+        bool byTrip = false;
+        int object = 0;
+        bool tripHeld = false;
+        bool carried = false;
+        int searches = 0;
+        int foreignDrives = 0;
+        int moved = -1;
+        int stepped = -1;
+        for (int tick = 0; tick < 60; ++tick)
+        {
+            int const held = tick < SWITCH ? 1 : 2;
+            if (tick == SWITCH)
+            {
+                carried = false;
+                stepped = -1;
+            }
+            if (tripHeld && X::YieldOf(StatusEnd::STATUS_DO_QUEST, true, true, true, tick % 2 == 0, true, carried) ==
+                                TripYield::Step)
+            {
+                if (stepped < 0)
+                    stepped = tick;
+                continue;
+            }
+            if (!X::KeepsApproach(byTrip, object == held))
+            {
+                byTrip = false;
+                object = 0;
+            }
+            if (byTrip)
+            {
+                foreignDrives += object != held ? 1 : 0;
+                tripHeld = true;
+            }
+            else if (object != held)
+            {
+                searches += held == 1 ? 1 : 0;
+                object = held;
+                byTrip = held == 1 || secondNeedsTrip;
+            }
+            if (!byTrip && held == 2 && moved < 0)
+                moved = tick;
+            carried = byTrip && object == held;
+        }
+        std::string const what = secondNeedsTrip ? "the next needs a trip" : "the next is local";
+        Check(searches == 1,
+              "trip of target: the first target's trip first is searched once and carried (mutant: the "
+              "own trip dropped and searched again every tick): " +
+                  what);
+        Check(foreignDrives == 0,
+              "trip of target: no tick drives the let-go target's trip (mutant: every memory kept, "
+              "the bot stands to the walk stall): " +
+                  what);
+        if (secondNeedsTrip)
+            Check(byTrip && object == 2 && stepped >= 0 && stepped <= SWITCH + 2,
+                  "trip of target: a next target that needs a trip takes its own and the trip steps (mutant: every "
+                  "memory kept)");
+        else
+            Check(moved >= SWITCH && moved < SWITCH + 2,
+                  "trip of target: a local next target moves within two ticks (mutant: every memory kept, no search "
+                  "for it)");
+    }
+}
+
 // Planner PN48 fix (QuestFailRows::Counts): the order's executor looks every SCAN_MS on a held trip, but the trip
 // adds at most GAP_MS to the stall sum; a turned-aside engage counts as ordered work
 void TripStall()
@@ -4833,6 +4913,7 @@ int main(int argc, char** argv)
     ExploreTriggers();
     HelpOrders();
     TripYields();
+    TripOfTarget();
     TripStall();
     std::printf("%d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
