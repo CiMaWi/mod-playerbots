@@ -160,6 +160,16 @@ std::string Sources(PlayerbotAI const* botAI);
 // The last step's state word (the `Steer` rows' `state <word>`) while a source has entries; nullptr otherwise (the
 // scene's frames, awareness-3 AT3a)
 char const* LayerState(PlayerbotAI const* botAI);
+// The layer's last step while any source had entries: its state word, when it came (getMSTime; 0 and nullptr for a
+// bot that never steered), the walk's hold then and when the walk's last detour began (0: none). Read-only, O(1)
+struct LastStep
+{
+    char const* state = nullptr;
+    std::uint32_t atMs = 0;
+    SteeringRules::WalkHold hold = SteeringRules::WalkHold::None;
+    std::uint32_t walkBeginMs = 0;
+};
+LastStep LastStepOf(PlayerbotAI const* botAI);
 // The creatures with the bot's attention at the watch's last step (AS16, AS.31; SteeringRules::HasAttention); nullptr
 // while the watch is not armed or a source has entries. A creature newly in it woke the AI (BotEvents::Steer)
 SteeringRules::AttentionList const* Attention(PlayerbotAI const* botAI);
