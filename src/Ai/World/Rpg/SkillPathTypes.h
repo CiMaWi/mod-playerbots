@@ -12,7 +12,7 @@
 #include <map>
 #include <vector>
 
-#include "SessionRules.h"
+#include "SessionTypes.h"
 
 // The plain result of the skill path (professions plan WR10, PLAN 3.8): the stretches a bot weighed for its
 // professions, the one it takes, and what follows from it (recipes and ranks to buy, materials wanted, crafts for

@@ -219,3 +219,21 @@ std::vector<EnchantPieces::ScrollUse> EnchantPieces::ScrollUsesOf(PlayerbotAI* b
         uses[best].verdict = ScrollVerdict::Use;
     return uses;
 }
+
+// WPC34: the worn piece of the bot's own an enchant recipe goes on (EnchantRules::PieceFor); null when none takes
+// it. The present enchant and the new one are scored by gear's score for the bot (the equip compare's setup, R2)
+// only where a fitting piece holds another enchant; a piece without one needs no score (EnchantPieces::Read)
+Item* EnchantPieces::EnchantTarget(Player* bot, uint32 spell)
+{
+    uint32 const enchantId = PermanentEnchantOf(spell);
+    SpellInfo const* info = enchantId ? sSpellMgr->GetSpellInfo(spell) : nullptr;
+    if (!info)
+        return nullptr;
+    EnchantPieces::Worn const worn = EnchantPieces::Read(bot, info, enchantId, nullptr);
+    std::vector<EnchantRules::Piece> pieces;
+    pieces.reserve(worn.pieces.size());
+    for (ScrollWorth::Piece const& piece : worn.pieces)
+        pieces.push_back(piece.piece);
+    std::optional<std::size_t> const chosen = EnchantRules::PieceFor(pieces, EnchantPieces::EnchantOf(info, enchantId));
+    return chosen ? worn.items[*chosen] : nullptr;
+}

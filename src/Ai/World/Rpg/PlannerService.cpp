@@ -93,6 +93,7 @@
 #include "RandomPlayerbotMgr.h"
 #include "ReputationMgr.h"
 #include "RouteService.h"
+#include "SessionRules.h"
 #include "SkillPathLive.h"
 #include "SpellAuras.h"
 #include "StartingHistoryRules.h"

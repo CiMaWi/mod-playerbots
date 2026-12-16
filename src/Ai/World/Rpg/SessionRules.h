@@ -19,6 +19,8 @@
 #include <cstdint>
 #include <vector>
 
+#include "SessionTypes.h"
+
 namespace SessionRules
 {
 // ---- [E] starting values, read from the nights (WPC.26); written down in the plan's NOTES Facts ----
@@ -158,17 +160,6 @@ constexpr std::uint32_t Lag(std::uint32_t reference, std::uint32_t value)
 }
 
 // ---- the session's inputs and verdict ----
-struct SkillState
-{
-    std::uint16_t skill{0};
-    std::uint32_t value{0};
-    std::uint32_t max{0};
-    std::uint32_t reference{0};        // 0: none known
-    float nodesAboveShare{0.0f};       // a gatherer's or fisher's: the share of the zone's nodes asking above the skill
-    bool crafter{false};               // a crafter's (or cook's, first aider's): productLevelGap is read
-    std::uint32_t productLevelGap{0};  // levels between the bot and its nearest product it can make; none: 99
-};
-
 struct Candidate
 {
     SessionKind kind{SessionKind::Lap};

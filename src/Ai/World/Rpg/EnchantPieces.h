@@ -108,6 +108,10 @@ struct ScrollUse
 
 // The held scrolls, one per entry: at most one is used at a time, so the next read sees the enchant it put on
 std::vector<ScrollUse> ScrollUsesOf(PlayerbotAI* botAI, std::vector<Item*> const& scrolls);
+
+// WPC34: the worn piece of the bot's own an enchant recipe goes on (EnchantRules::PieceFor); null when none takes
+// it (the craft visit's target, the craft stop's offer)
+Item* EnchantTarget(Player* bot, uint32 spell);
 }  // namespace EnchantPieces
 
 #endif

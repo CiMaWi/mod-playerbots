@@ -31,6 +31,9 @@ class PlayerbotAI;
 // The visit is stepped by the visit driver (Visit.h StepVisit) through `new rpg visit`.
 namespace BankMail
 {
+// The bot looks for the station once it is this close to the spawn (the spawn is the station's own position)
+constexpr float STATION_SEARCH_YARDS = 20.0f;
+
 // The nearest spawned station of a spell focus on the bot's map, from the planner's station index
 using StationSpot = VisitSpot;
 
