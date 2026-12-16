@@ -2769,9 +2769,10 @@ void OnFightOpen(PlayerbotAI* botAI)
 
     Picture const& picture = Look(botAI);
     AwarenessRules::SceneCounts const counts = AwarenessRules::CountScene(picture, firstGuid);
-    // worth.py's `helped`: a group of more than one, or a group member or an ally in the scene
+    // WS.61: a member far away does not fight beside the bot; in an instance the group still does (AW.50)
     Group const* group = bot->GetGroup();
-    store.fightBeside = (group && group->GetMembersCount() > 1) || counts.group > 0 || counts.allies > 0;
+    bool const instancedGroup = group && group->GetMembersCount() > 1 && bot->GetMap()->Instanceable();
+    store.fightBeside = AwarenessRules::FightBeside(counts, instancedGroup);
     // AW57: the fight judgement at the open, from stay; AW17: a fight that opens during a flight is that flight's
     store.fightAnswer = AwarenessRules::FightAnswer{};
     store.finishWait = AwarenessRules::FinishWait{};
