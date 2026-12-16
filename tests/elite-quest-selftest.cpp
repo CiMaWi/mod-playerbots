@@ -16,6 +16,9 @@
 //  - WS16c (WS.43), one party one number: awareness's picture of the party (the lowest member as the bot, the others
 //    its group members, all on one target) gives as the least of its members' `target` views FightStrength's own;
 //    a weak member counts less than the prior, a strong one more.
+//  - WS17e (WS.50), the party stop: a quest a pair may list (Allows) that each member alone may not; the level at which
+//    fresh bots (the login prior) are such a pair against an elite of level 11 (the live case's target), and the
+//    strength of the members present, an away member counting nothing.
 // Build (Git Bash, module root):
 //   clang-cl /std:c++20 /EHsc /W4 /WX /I src/Ai/World/Rpg /I src/Ai/Awareness tests/elite-quest-selftest.cpp
 
@@ -274,6 +277,60 @@ void OneNumber(std::uint32_t seed)
 }
 }  // namespace
 
+// WS17e: a party stop for an elite quest is one the pair holds and each alone does not. The live party-wait case's
+// target is an elite of level 11 (ws-questgroup.json's note: at level 7 a lone bot lacks two, a pair one); the table
+// lists, for fresh bots of levels 7 to 14, the members a party of them lacks, and names the lowest level at which a
+// pair holds and one alone does not
+void PartyStops()
+{
+    Foe const target{11, RankOf(Rank::Elite)};
+    Planner::QuestRecord quest;
+    quest.flags = Planner::QuestFlag::ELITE;
+    quest.foeLevel = target.level;
+    quest.foeRank = target.rank;
+    Party const sevenAlone = Of({{START, 100, 7}});
+    Check(MissingSlots(sevenAlone, target, CAP) == 2 &&
+              MissingSlots(Of({{START, 100, 7}, {START, 100, 7}}), target, CAP) == 1,
+          "party stops: at level 7 a lone bot lacks two against the level-11 elite, a pair one (the case's note)");
+    std::uint8_t pairLevel = 0;
+    std::string table;
+    for (std::uint8_t level = 7; level <= 14; ++level)
+    {
+        Party const one = Of({{START, 100, level}});
+        Party const two = Of({{START, 100, level}, {START, 100, level}});
+        table += " " + std::to_string(level) + ":" + std::to_string(MissingSlots(one, target, CAP)) + "/" +
+                 std::to_string(MissingSlots(two, target, CAP));
+        if (!pairLevel && !Allows(quest, one) && Allows(quest, two))
+            pairLevel = level;
+    }
+    std::printf("party stops: level-11 elite, members lacking alone/pair by level:%s; pair level %u\n", table.c_str(),
+                static_cast<unsigned>(pairLevel));
+    Check(pairLevel > 7,
+          "party stops: a level at which a pair of fresh bots holds the level-11 elite and one does not");
+    if (pairLevel)
+    {
+        Party const one = Of({{START, 100, pairLevel}});
+        Party const two = Of({{START, 100, pairLevel}, {START, 100, pairLevel}});
+        Check(!Allows(quest, one) && Allows(quest, two) && MissingSlots(one, target, CAP) == 1,
+              "party stops: at that level alone no, a pair yes, one member lacking");
+        quest.flags = Planner::QuestFlag::ELITE | Planner::QuestFlag::DUNGEON;
+        Check(!Allows(quest, two), "party stops: a dungeon quest is no party stop, whatever the strength");
+    }
+    // The strength of the members present: an away member adds nothing, so the pair present lacks what the three hold
+    std::vector<Fighter> const present{{START, 100, LEVEL}, {START, 100, LEVEL}};
+    std::vector<Fighter> all = present;
+    all.push_back({START * 3, 100, LEVEL});
+    Party const there = FightStrength(present);
+    Foe strong{LEVEL, RankOf(Rank::Elite)};
+    for (std::uint8_t up = 0; up < 12 && !(Holds(Of(all), strong) && !Holds(there, strong)); ++up)
+        strong.level = static_cast<std::uint8_t>(LEVEL + up);
+    Check(there.Ours() == LeastView(present) && there.Ours() < Of(all).Ours() && there.size == 2,
+          "party stops: the present pair's strength is its own least view, below the three's");
+    Check(
+        Holds(Of(all), strong) && !Holds(there, strong),
+        "party stops: a foe the three hold and the pair present does not (level " + std::to_string(strong.level) + ")");
+}
+
 int main(int argc, char** argv)
 {
     std::uint32_t seed = DEFAULT_SEED;
@@ -283,6 +340,7 @@ int main(int argc, char** argv)
     Quests();
     Random(seed);
     OneNumber(seed);
+    PartyStops();
     std::printf("elite-quest: %d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

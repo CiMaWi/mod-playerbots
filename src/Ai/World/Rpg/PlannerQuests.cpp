@@ -992,6 +992,14 @@ void StartQuestIndex()
             {
                 auto index = std::make_shared<QuestIndex>(QuestIndex::Build(std::move(*input)));
                 QuestExec::MarkRefusals(index->quests);  // WT36a: before the publish, so every reader sees it
+                // Dungeons WD27 (WD.33): a quest done inside a dungeon though handed in outside; the map store is
+                // read only after the server's start
+                MarkDungeonObjectives(index->quests,
+                                      [](std::uint32_t mapId)
+                                      {
+                                          MapEntry const* map = sMapStore.LookupEntry(mapId);
+                                          return map && map->IsDungeon();
+                                      });
                 // questing-4 QU5: a class quest version for its home's races
                 std::uint32_t const narrowed = ClassQuests::NarrowToHomes(*index);
                 // questing-4 QU6: the class quests a race has no version of outside another's start zone

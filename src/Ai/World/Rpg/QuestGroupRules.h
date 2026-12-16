@@ -8,13 +8,18 @@
 #define _PLAYERBOT_QUESTGROUPRULES_H
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <map>
+#include <optional>
 #include <span>
 #include <utility>
 
+#include "EliteQuestRules.h"
 #include "GoalModel.h"
+#include "QuestOrderTypes.h"
+#include "SeatFit.h"
 
 // Groups-guilds WS2b (plan 3.9 points 3, 4 and 6; decisions WS.3, WS.28, WS.33, WS.34, WS.36): the one rule that
 // decides who joins, stays in and leaves a quest group, when the group moves on and whom a bot asks again. Pure: no
@@ -26,7 +31,7 @@ namespace QuestGroupRules
 constexpr std::size_t MAX_MEMBERS = 4;  // WS.3: a quest group is at most four
 
 // Playerbots.QuestGroup.* (Bot/QuestGroupConfig.h); the defaults are first values, read from the nights
-struct Tuning
+struct Tuning : FitTuning
 {
     // 0..50: how far below its own route's rate a member's shared rate may be, and how far that widens for a close
     // friend who is also the most sociable
@@ -59,6 +64,7 @@ struct Member
     std::uint8_t level{0};
     std::uint32_t friendScore{0};  // the best with another member of this group
     float sociability{0.0f};       // TraitRules::Unit of Sociability, -1..1
+    Seat seat;                     // WS17d: its class and spec, for the fit
 };
 
 // What a member's chosen goal is to its group (WS.36): the quest goal stays in its order, an interlude keeps the
@@ -147,9 +153,10 @@ inline Use Classify(Goals::GoalKind kind, bool classQuest, bool runningBack, boo
             return Use::Quest;
         case Goals::GoalKind::Quest:
             return classQuest ? Use::Activity : Use::Quest;
-        // WS3b: the group's own elite request (only its purpose's asker plans one, AsksElite); assembly adds to the
-        // group, so asking leaves nothing
+        // WS3b: the group's own elite request (only its purpose's asker plans one, AsksElite), and dungeons WD26: its
+        // dungeon (only the asker, DungeonPartyOf); assembly adds to the group, so asking leaves nothing
         case Goals::GoalKind::EliteQuest:
+        case Goals::GoalKind::Dungeon:
             return Use::Quest;
         case Goals::GoalKind::Join:
             return ownPurpose ? Use::Quest : Use::Activity;
@@ -209,6 +216,16 @@ inline int Leaver(std::span<Member const> members, std::uint32_t reviewed, Tunin
     return leaver;
 }
 
+// WS17d (WS.51): the newcomer's fit with the group of `members`, in points (SeatFit.h)
+inline int FitOf(Member const& newcomer, std::span<Member const> members, Tuning const& tuning)
+{
+    std::array<Seat, MAX_MEMBERS> seats;
+    std::size_t const count = std::min(members.size(), seats.size());
+    for (std::size_t i = 0; i < count; ++i)
+        seats[i] = members[i].seat;
+    return Fit(newcomer.seat, std::span<Seat const>(seats.data(), count), tuning);
+}
+
 // Whether `newcomer` joins the group of `members` (a lone bot asked is a group of one). The figures and friendships
 // are those of the group with the newcomer in
 inline Answer Join(Member const& newcomer, bool grouped, std::span<Member const> members, Tuning const& tuning)
@@ -229,8 +246,10 @@ inline Answer Join(Member const& newcomer, bool grouped, std::span<Member const>
     }
 
     // Each member already in makes the next join harder (WS.2). Strictly more, so two empty routes form no group
+    // The fit moves the bar by its points, never past the stay margin, so the newcomer passes its own stay test (WS.51)
     float const step = static_cast<float>(tuning.JoinStepPercent) / 100.0f * static_cast<float>(members.size());
-    if (!(newcomer.shared.Rate() > newcomer.alone.Rate() * (1.0f + step)))
+    float const fit = FitShare(FitOf(newcomer, members, tuning), tuning.StayMarginPercent);
+    if (!(newcomer.shared.Rate() > newcomer.alone.Rate() * (1.0f + step - fit)))
         return Answer::Gain;
 
     for (Member const& member : members)
@@ -254,12 +273,262 @@ inline Verdict Review(Member const& member, Use use, std::uint32_t interludeSeco
     return moment == Moment::Between || Stays(member, tuning) ? Verdict::Stay : Verdict::Rate;
 }
 
-// Whether the group moves to its next stop (plan 3.9 point 4): nobody present has work at this one, and no member in
-// an interlude is waited for any longer
-inline bool MovesOn(bool anyHasWork, bool anyInInterlude, std::uint32_t waitedSeconds, Tuning const& tuning)
+// Groups and guilds WS17b (plan 3.11 points 1 and 5; decisions WS.46, WS.48, WS.52): the group's one held stop. The
+// board's entry holds it from the plan that first leads there until StopOver says it is over, and GroupRoute::Build
+// takes it as the route's first stop while the members' needs and memories still list it. The stop is its node: a
+// plan whose first order is at that node, whatever its word, is at the stop. Times are getMSTime's; only differences
+// are compared, so the clock's wrap ends nothing early
+struct Stop
 {
-    return !anyHasWork && (!anyInInterlude || waitedSeconds >= tuning.WaitSeconds);
+    QuestOrderWord word{QuestOrderWord::Field};
+    std::uint32_t node{0};  // 0: none held
+    std::uint32_t begunMs{0};
+    std::uint32_t boundMs{0};  // begunMs and BoundMs of the order that took it
+
+    bool Held() const { return node != 0; }
+};
+
+// Why a held stop is over; the code is the `QuestGroup stop_over` row's amount (None: not over)
+enum class StopEnd : std::uint8_t
+{
+    None = 0,
+    Done = 1,    // no present member has own work there, nor an away one
+    Failed = 2,  // a present member's order there ended without success: dry, time, danger, unreached
+    Waited = 3,  // the wait for the away members with work there lasted WaitSeconds
+    Bound = 4    // its bound passed
+};
+
+inline char const* Word(StopEnd end)
+{
+    switch (end)
+    {
+        case StopEnd::Done:
+            return "done";
+        case StopEnd::Failed:
+            return "failed";
+        case StopEnd::Waited:
+            return "waited";
+        case StopEnd::Bound:
+            return "bound";
+        default:
+            return "none";
+    }
 }
+
+// What the group knows of its held stop: from the newest plan (whether a present member, and an away one, has own
+// work there; a plan that does not lead there says neither), a present member's order there that ended without
+// success, and how long the wait for the away members has lasted
+struct StopFacts
+{
+    bool presentWork{false};
+    bool awayWork{false};
+    bool failed{false};
+    std::uint32_t waitedSeconds{0};
+};
+
+// The longest a stop is held: twice the planned walk and stay of the order that took it, at least WaitSeconds (so an
+// order planned at no minutes still ends) and at most a day
+inline std::uint32_t BoundMs(float walkMinutes, float stayMinutes, Tuning const& tuning)
+{
+    constexpr double MOST_MS = 86400000.0;
+    double const planned = (walkMinutes > 0.0f ? walkMinutes : 0.0f) + (stayMinutes > 0.0f ? stayMinutes : 0.0f);
+    double const ms = std::min(2.0 * planned * 60000.0, MOST_MS);
+    std::uint32_t const least = std::min<std::uint32_t>(tuning.WaitSeconds, 86400) * 1000u;
+    return std::max(static_cast<std::uint32_t>(ms), least);
+}
+
+// Whether the held stop is over, and why; the first reason in this order: failed, done, waited, bound
+inline StopEnd StopOver(Stop const& stop, StopFacts const& facts, std::uint32_t nowMs, Tuning const& tuning)
+{
+    if (!stop.Held())
+        return StopEnd::None;
+    if (facts.failed)
+        return StopEnd::Failed;
+    if (!facts.presentWork && !facts.awayWork)
+        return StopEnd::Done;
+    if (!facts.presentWork && facts.waitedSeconds >= tuning.WaitSeconds)
+        return StopEnd::Waited;
+    if (nowMs - stop.begunMs >= stop.boundMs - stop.begunMs)
+        return StopEnd::Bound;
+    return StopEnd::None;
+}
+
+// Groups and guilds WS17e (plan 3.11 point 3, WS.50): what a party stop is worked against, for a member: its node's
+// danger entry and the elite target of an elite or group quest worked there (EliteQuest::FoeOf), either or both
+struct PartyFoe
+{
+    std::optional<DangerNode> danger;
+    std::optional<EliteQuest::Foe> elite;
+};
+
+// Whether the members at the spot (present, within helpYards of it; an away member is none of them) hold together
+// against the party stop's foes, so a member may begin a fight there; with none it waits (wait_party). No foe: ready
+inline bool PartyReady(std::span<EliteQuest::Fighter const> atSpot, PartyFoe const& foe)
+{
+    EliteQuest::Party const party = EliteQuest::FightStrength(atSpot);
+    if (foe.danger && !EliteQuest::HoldsStrength(party, foe.danger->strength, foe.danger->level))
+        return false;
+    return !foe.elite || EliteQuest::Holds(party, *foe.elite);
+}
+
+// WS17f round 8: where the first look of a member at its group's held stop that sees a target sets the spot. At a group
+// stop the member's aim (its drawn wait place, else where it stands), so the order's own walk and the walk to the spot
+// have one aim; at a party stop where the member stands: the drawn place lies beside the spawn of a foe one member
+// alone does not hold, and the party gathers out of its reach (run 8: both leads' walks to it ended in the elite's
+// danger, and no party wait began)
+// Round 10: the aim carries its height, the drawn place's or the member's own, and the spot keeps it: every member
+// walks to that point (run 9: another member's height guess put a spot 10 yd under the ground, and the walk was
+// refused)
+struct SpotAim
+{
+    float x;
+    float y;
+    float z;
+};
+
+inline SpotAim FirstSpotAim(bool party, bool drawn, float waitX, float waitY, float waitZ, float x, float y, float z)
+{
+    return party || !drawn ? SpotAim{x, y, z} : SpotAim{waitX, waitY, waitZ};
+}
+
+// WS17f round 10 (WS.50): a party stop's step for a take. Who holds together are the members within helpYards of the
+// member itself, as awareness counts the helpers of a fight. A ready party takes where it stands, so the foe becomes
+// each member's own target and the walk to it a walk to a target, not one past a danger (run 9: the lead's take moved
+// the spot onto the elite, and the partner's walk to the spot alone was refused as a danger); a member that is not
+// with a ready party walks to the spot, and at the spot it waits (its wait clock and row)
+enum class PartyStep : std::uint8_t
+{
+    Take,
+    Walk,
+    Wait
+};
+
+inline PartyStep PartyStepOf(bool ready, bool atSpot)
+{
+    return ready ? PartyStep::Take : (atSpot ? PartyStep::Wait : PartyStep::Walk);
+}
+
+// WS17f review 2 (WS.50): whether another member holds together with the member at a party stop. Within helpYards
+// of the member itself, or of the spot while a member is busy there: a party that already took there is followed,
+// and its foe becomes the member's own target (run 10: a look after the mover had left took the walk to the moved
+// spot alone, and steering refused it). An idle spot does not count those at it from afar, so a member arriving at a
+// waiting party walks to the spot first
+inline bool WithParty(float toMemberYards, float toSpotYards, bool spotBusy, float helpYards)
+{
+    return toMemberYards <= helpYards || (spotBusy && toSpotYards <= helpYards);
+}
+
+// Whether the wait for a member missing at a party stop, begun at `sinceMs` (getMSTime's; 0: no wait), lasted
+// WaitSeconds: the member then counts as away (Member::away, GroupRoute::Build), so the plan is made anew for those
+// there
+inline bool PartyWaitOver(std::uint32_t sinceMs, std::uint32_t nowMs, Tuning const& tuning)
+{
+    return sinceMs && nowMs - sinceMs >= std::min<std::uint32_t>(tuning.WaitSeconds, 86400) * 1000u;
+}
+
+// The hold of one group's stop, the board entry's (under its mutex; plain data, any thread). Each call answers what
+// changed: the stop that ended and why, and whether a new one is held; the board writes the rows and marks the plan
+// old on an end. A stop over stays shut for the group (Left, in every member's memory for its jobs) until the next one
+// is over, so the plan does not lead back to it. tests/quest-group-rules-selftest.cpp drives this machine
+class Hold
+{
+public:
+    struct Change
+    {
+        StopEnd ended{StopEnd::None};
+        std::uint32_t endedNode{0};
+        bool taken{false};  // a new stop is held: Held()
+        // An empty plan (no first order, or one at no node) while nothing is held opened the stop left again: the
+        // group's remaining work may lie there, so the board asks the next plan with nothing shut
+        bool reopened{false};
+    };
+
+    Stop const& Held() const { return _stop; }
+    std::uint32_t Left() const { return _left; }
+    std::uint32_t WaitFromMs() const { return _waitFromMs; }  // the wait for away members began; 0: none
+    StopFacts const& Facts() const { return _facts; }
+
+    // A published plan, its first order (null: none) and that order's stop's facts. At the held stop it renews them
+    // and starts or ends the wait; elsewhere nobody's needs list the held stop any more. A plan whose first stop is the
+    // one left (a job asked before that stop was over) takes nothing; any other first stop is taken when none is held.
+    // An empty plan built while the stop left was shut reopens it (it holds nothing next, so nothing else would);
+    // not one that left away members out (`mayReopen` false: the plan after a wait, whose emptiness says nothing of
+    // their work; reopening would wait for them again at once)
+    Change Plan(QuestOrder const* first, bool presentWork, bool awayWork, std::uint32_t nowMs, Tuning const& tuning,
+                bool mayReopen = true)
+    {
+        Change change;
+        if (_stop.Held())
+        {
+            bool const here = first && first->node == _stop.node;
+            Renew(here && presentWork, here && awayWork, nowMs);
+            change = Check(nowMs, tuning);
+            if (_stop.Held())
+                return change;
+        }
+        if ((!first || !first->node) && _left && mayReopen && change.ended == StopEnd::None)
+        {
+            _left = 0;
+            change.reopened = true;
+            return change;
+        }
+        if (first && first->node && first->node != _left)
+        {
+            _stop = {first->word, first->node, nowMs, nowMs + BoundMs(first->walkMinutes, first->minutes, tuning)};
+            _facts = {};
+            _waitFromMs = 0;
+            Renew(presentWork, awayWork, nowMs);
+            change.taken = true;
+        }
+        return change;
+    }
+
+    // Each planner tick of a member (O(1)): the wait and the bound
+    Change Tick(std::uint32_t nowMs, Tuning const& tuning) { return Check(nowMs, tuning); }
+
+    // A present member's order at `node` ended without success (an order elsewhere ends nothing; the bound still holds)
+    Change Failed(std::uint32_t node, std::uint32_t nowMs, Tuning const& tuning)
+    {
+        if (_stop.Held() && node == _stop.node)
+            _facts.failed = true;
+        return Check(nowMs, tuning);
+    }
+
+    // A new roster: nothing held, nothing left
+    void Reset() { *this = Hold{}; }
+
+private:
+    void Renew(bool presentWork, bool awayWork, std::uint32_t nowMs)
+    {
+        _facts.presentWork = presentWork;
+        _facts.awayWork = awayWork;
+        if (presentWork || !awayWork)
+            _waitFromMs = 0;
+        else if (!_waitFromMs)
+            _waitFromMs = nowMs ? nowMs : 1;
+    }
+
+    Change Check(std::uint32_t nowMs, Tuning const& tuning)
+    {
+        StopFacts facts = _facts;
+        facts.waitedSeconds = _waitFromMs ? (nowMs - _waitFromMs) / 1000u : 0;
+        Change change;
+        change.ended = StopOver(_stop, facts, nowMs, tuning);
+        if (change.ended == StopEnd::None)
+            return change;
+        change.endedNode = _stop.node;
+        _left = _stop.node;
+        _stop = {};
+        _facts = {};
+        _waitFromMs = 0;
+        return change;
+    }
+
+    Stop _stop;
+    StopFacts _facts;
+    std::uint32_t _waitFromMs{0};
+    std::uint32_t _left{0};
+};
 
 // A pair of bots is asked at most once per AskSeconds, whoever asks (plan 3.9 point 6). Its owner's thread only
 class PairMemory

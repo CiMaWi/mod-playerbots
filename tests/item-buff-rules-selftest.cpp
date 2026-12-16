@@ -374,6 +374,43 @@ void MealCases()
     Check(!MealStandsUp(true, true, true, false, false), "meal: food and drink wait for the mana too");
     Check(MealStandsUp(true, true, true, true, false), "meal: the buff is there (the meal's time is over): it stands");
     Check(!MealStandsUp(false, true, false, true, false), "meal: a bot that sits without a meal is left alone");
+    // PT8: RestToFullAction::NoteCut judges each removed meal aura by the same rule (eats/drinks = what that aura
+    // restores): a food's end at full health is no cut while the mana is short, a drink's at full mana while the
+    // health is; a mana food (both) cut with the mana short is one
+    Check(MealStandsUp(true, true, false, false, false), "cut: a food aura ended at full health, mana short: done");
+    Check(MealStandsUp(false, false, true, true, false), "cut: a drink aura ended at full mana, health short: done");
+    Check(!MealStandsUp(false, true, true, false, false), "cut: a drink aura ended with the mana short: a cut");
+    Check(!MealStandsUp(true, false, false, true, false), "cut: a food aura ended with the health short: a cut");
+    Check(!MealStandsUp(true, true, true, false, false), "cut: a mana food's aura ended with the mana short: a cut");
+
+    // PT8: what `drink` takes (item, use spell category, restores mana; the world DB's item_template, 2026-12-16)
+    struct DrinkRow
+    {
+        std::uint32_t item;
+        std::uint32_t category;
+        bool restoresMana;
+        bool drink;
+    };
+    constexpr DrinkRow DRINK_ROWS[] = {
+        {422, SPELL_CATEGORY_FOOD, false, false},  // Dwarven Mild: plain food is no drink
+        {1205, SPELL_CATEGORY_DRINK, true, true},  // Melon Juice
+        {8079, SPELL_CATEGORY_DRINK, true, true},  // Conjured Crystal Water
+        {34062, SPELL_CATEGORY_FOOD, true, true},  // Conjured Mana Biscuit
+        {43518, SPELL_CATEGORY_FOOD, true, true},  // Conjured Mana Pie
+        {43523, SPELL_CATEGORY_FOOD, true, true},  // Conjured Mana Strudel
+        {0, 0, true, false},                       // another category (a potion's) is no drink
+    };
+    bool rowsHold = true;
+    for (DrinkRow const& row : DRINK_ROWS)
+    {
+        bool const takes = DrinkTakes(row.category, row.restoresMana, false);
+        if (takes != row.drink)
+            std::cout << "  drink row " << row.item << ": takes " << takes << ", expected " << row.drink << "\n";
+        rowsHold = rowsHold && takes == row.drink;
+    }
+    Check(rowsHold, "drink: a drink or a food that restores mana; plain food never");
+    Check(DrinkTakes(SPELL_CATEGORY_DRINK, true, true) && !DrinkTakes(SPELL_CATEGORY_FOOD, true, true),
+          "drink: a held drink comes first, the mana food only without one");
 }
 
 void GateCases()

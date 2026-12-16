@@ -1436,6 +1436,13 @@
                 "src/Bot/Debug"
             ],
             "success": "scene-format: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "spec-rules-selftest.cpp",
+            "includes": [
+                "src/Bot/Debug"
+            ],
+            "success": "spec-rules: \\d+ passed, 0 failed"
         }
     ]
 }

@@ -676,7 +676,9 @@ inline void ProvideBankWithdraw(ErrandSnapshot const& snapshot, std::vector<Erra
     }
 }
 
-// Kept items out of the bags: the slots they free are worth the same as a sale's until the next stop, unweighted
+// Kept items out of the bags: the slots they free are worth the same as a sale's until the next stop, unweighted.
+// BankDepositSlots counts kept stacks, one slot each. The trip's sale frees its slots first, so the deposit's slots
+// are priced as added past the free ones and the sellable ones
 inline void ProvideBankDeposit(ErrandSnapshot const& snapshot, std::vector<ErrandOffer>& offers)
 {
     if (!snapshot.Governed || !snapshot.BankDepositSlots)
@@ -685,8 +687,10 @@ inline void ProvideBankDeposit(ErrandSnapshot const& snapshot, std::vector<Erran
     ErrandOffer offer;
     offer.Kind = ErrandKind::BankDeposit;
     offer.Service = SERVICE_BANKER;
-    offer.WorthCopper =
-        SaleWorth(snapshot.Rates, snapshot.FreeSlots, snapshot.BankDepositSlots, snapshot.MinutesToNextStop);
+    uint32_t const afterSale = snapshot.FreeSlots > UINT32_MAX - snapshot.SellableSlots
+                                   ? UINT32_MAX
+                                   : snapshot.FreeSlots + snapshot.SellableSlots;
+    offer.WorthCopper = SaleWorth(snapshot.Rates, afterSale, snapshot.BankDepositSlots, snapshot.MinutesToNextStop);
     offers.push_back(offer);
 }
 

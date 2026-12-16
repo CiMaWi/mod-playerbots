@@ -160,6 +160,19 @@ void AbortTrip(PlayerbotAI* botAI, HeldTrip const& data, Outcome outcome, Status
                        {{"replans", static_cast<float>(data.trip.replans)}}, data.tripId);
 }
 
+// PT2 (the check givers_passed_per_100_trips): the givers in reach the follower skipped on this trip, one row at its
+// end, only where there were some; the reason is the holder's word, the value the count
+void NoteGiversPassed(PlayerbotAI* botAI, HeldTrip const& data)
+{
+    if (!data.giversSkipped)
+        return;
+    uint32 const holder = botAI->GetTravel().TripHolder();
+    char const* const word =
+        holder == RpgStatus::FOLLOW_HOLDER ? "follow" : WorldLog::NewRpgStatusWord(static_cast<int32>(holder));
+    WorldLog::Decision(botAI->GetBot(), WorldLogFormat::DecisionKind::Trip, "givers", word,
+                       static_cast<float>(data.giversSkipped), {}, data.tripId);
+}
+
 // A trip that ends with its bot in the air lands it, whatever ended it (pathing PA31, the cause of PA30's group A: a
 // trip given up during its fly leg by a status cut, a hold or a switch left the bot hovering, and every route it asked
 // for from there was refused). The trip ends as before; the bot comes down as a player would (Ground::Origin::TripEnd)
@@ -185,6 +198,7 @@ void Change(PlayerbotAI* botAI, NewRpgInfo::RpgData next, Outcome outcome, Statu
         !StatusEnd::TripEndsHolder(travel.TripHolder()) || StatusEnd::CleansUp(travel.TripHolder(), outcome);
     if (HeldTrip const* const trip = travel.Trip(); trip && tripRows)
     {
+        NoteGiversPassed(botAI, *trip);
         if (outcome == Outcome::Arrived)
             ArriveTrip(botAI->GetBot(), *trip);
         else

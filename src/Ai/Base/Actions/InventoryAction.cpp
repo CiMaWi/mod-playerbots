@@ -6,12 +6,34 @@
 
 #include "InventoryAction.h"
 #include "Event.h"
+#include "ItemBuffRules.h"
 #include "ItemCountValue.h"
 #include "ItemVisitors.h"
 #include "Playerbots.h"
+#include "SpellInfo.h"
+#include "SpellMgr.h"
 
 namespace
 {
+// PT8: the item's use spell gives mana (a drink's aura, as Drinking() reads it, or an energize): a conjured mana food
+bool RestoresMana(ItemTemplate const* proto)
+{
+    SpellInfo const* spellInfo = proto ? sSpellMgr->GetSpellInfo(proto->Spells[0].SpellId) : nullptr;
+    if (!spellInfo)
+        return false;
+
+    for (uint8 i = 0; i < MAX_SPELL_EFFECTS; ++i)
+    {
+        SpellEffectInfo const& effect = spellInfo->Effects[i];
+        bool const gives = effect.Effect == SPELL_EFFECT_ENERGIZE ||
+                           effect.ApplyAuraName == SPELL_AURA_MOD_POWER_REGEN ||
+                           effect.ApplyAuraName == SPELL_AURA_OBS_MOD_POWER;
+        if (gives && effect.MiscValue == POWER_MANA)
+            return true;
+    }
+    return false;
+}
+
 bool isReservedQualifier(std::string const& text)
 {
     static std::array<std::string_view, 15> const exactQualifiers = {
@@ -254,9 +276,11 @@ std::vector<Item*> InventoryAction::parseItems(std::string const text, IterateIt
 
         if (found.empty())
         {
-            FindFoodVisitor visitor(bot, 11);
+            FindFoodVisitor visitor(bot, ItemUse::SPELL_CATEGORY_FOOD);
             IterateItems(&visitor, ITERATE_ITEMS_IN_BAGS);
-            found.insert(visitor.GetResult().begin(), visitor.GetResult().end());
+            for (Item* item : visitor.GetResult())
+                if (ItemUse::DrinkTakes(ItemUse::SPELL_CATEGORY_FOOD, RestoresMana(item->GetTemplate()), false))
+                    found.insert(item);
         }
     }
 

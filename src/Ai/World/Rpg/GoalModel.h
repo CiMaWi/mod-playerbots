@@ -674,8 +674,8 @@ inline Strength::Choice ChoiceOf(StrengthInputs const& in)
 
 // The inputs the Snapshot lacks; the harness fills them, WT16 fills them live
 // Dungeons WD5e (plan section 3.4): a dungeon the bot may ask a party for, listed on the map thread for a bot alone,
-// alive and without a purpose: the catalogue's offered entries in its level band (Planner DungeonsOf). The job fills
-// its quests and its walk (FillDungeons)
+// alive and without a purpose, or a questing group's asker at Ready (WD26): the catalogue's offered entries in its
+// level band (Planner DungeonsOf). The job fills its quests and its walk (FillDungeons)
 struct DungeonCandidate
 {
     std::uint32_t id{0};  // the catalogue's id: the Dungeon goal's target
@@ -763,6 +763,7 @@ struct Situation
     std::vector<std::uint32_t> knownClassQuestSpells;         // sorted: the table's spells the bot knows
     std::vector<std::uint32_t> givenUpQuests;                 // sorted: QuestLog::Record::givenUp (WU21a, WQ34)
     std::vector<std::uint32_t> setAsideQuests;                // sorted: the route's alone (QuestAside::Returns, QU36)
+    std::vector<std::uint32_t> awayQuests;                    // sorted: the route's alone (QuestAway::Held, PT5)
     std::vector<std::uint32_t> trainerTaught;                 // sorted: the table's spells the class trainer teaches
     std::vector<std::pair<std::uint32_t, float>> classBonus;  // PlanGoals fills: (quest, bonus in quests), sorted
     std::vector<ClassTrip> classTrips;                        // PlanGoals fills: one per bonus quest not in the log
@@ -805,13 +806,21 @@ struct Situation
     std::vector<std::uint32_t> eliteAsked;
 };
 
-// Who may ask for an elite quest's missing members (groups and guilds WS3b): a lone bot without a purpose, or the asker
-// of a questing group's purpose at Ready (assembly adds to its group); never another member, so one group asks once
+// The member that asks for its questing group (WS3b, dungeons WD26): the asker of the group's purpose at Ready
+// (assembly adds to its group); never another member, so one group asks once
+inline bool AsksForGroup(Snapshot const& bot)
+{
+    return bot.purpose && bot.purposeKind == PURPOSE_KIND_QUESTING && bot.purposeAsked &&
+           bot.purposeState == PURPOSE_READY;
+}
+
+// Who may ask for an elite quest's missing members (groups and guilds WS3b): a lone bot without a purpose, or its
+// questing group's asker
 inline bool AsksElite(Snapshot const& bot)
 {
     if (!bot.purpose)
         return bot.groupSize == 0;
-    return bot.purposeKind == PURPOSE_KIND_QUESTING && bot.purposeAsked && bot.purposeState == PURPOSE_READY;
+    return AsksForGroup(bot);
 }
 
 // The candidate's own check of an offer (groups and guilds WS12c, plan section 3.6): nullptr when the bot may take it,
@@ -1034,6 +1043,16 @@ struct FarMove
     float perMinute{0.0f};
 };
 
+// Dungeons WD26 (WD.32): what a questing group's plan (GroupRoute::Build) tells its asker's dungeon option: the members
+// it planned, their level range and the dungeon quests any of them holds or can take. A bot's own route has none
+struct RouteParty
+{
+    std::uint8_t members{0};
+    std::uint8_t minLevel{0};
+    std::uint8_t maxLevel{0};
+    std::vector<DungeonWish::PartyQuest> dungeonQuests;
+};
+
 // The quest route (questing WQ18a): NodeRoute.h's plan as a plan of goals carries it, plain data (GoalRoute.h makes
 // the one from the other). Its orders in walk order; none: no route
 struct RoutePlan
@@ -1063,9 +1082,25 @@ struct RoutePlan
     // Only a test's depth asks for them (GoalRoute::Depth::farPlaces)
     std::vector<RoutePlan> farRoutes;
     FarMove move;  // a far route's (QT3a); the near route's stays empty
+    // Planner-2 PT4 (PT.1): on the far route the move's rate picks only (NodeRoute::Plan): the hand-in stops before
+    // its trip in walk order, and the ready quests priced for them, those taken first, then those left
+    std::vector<QuestOrder> handInStops;
+    std::vector<FarHandIn> handIns;
     // Groups and guilds WS3a: the elite and group quests the route's party lacks the strength for (EliteOffer)
     std::vector<EliteOffer> eliteOffers;
+    RouteParty party;  // dungeons WD26: a group's plan's members
 };
+
+// Dungeons WD26 (WD.32): the group a grouped bot asks a dungeon for: none unless it is its questing group's asker
+// (AsksForGroup), the situation's route is its group's plan with every member in it, and the party has room. A bot
+// alone asks for itself (nullptr too: the caller tells them apart by groupSize)
+inline RouteParty const* DungeonPartyOf(Snapshot const& bot, Situation const& situation)
+{
+    if (!bot.groupSize || !AsksForGroup(bot) || !situation.route || bot.groupSize >= DungeonWish::PARTY_SIZE ||
+        situation.route->party.members != bot.groupSize)
+        return nullptr;
+    return &situation.route->party;
+}
 
 // QS24d: the world log's word for the route of a plan whose build searched (decision `quest_field`, choice `route`),
 // the first that holds
@@ -1674,15 +1709,21 @@ private:
     // adding to them and never making one: DungeonWish::AskerOption, which also refuses a dungeon outside the band, a
     // closed tier, an unoffered one, a lockout, no way, and a request assembly's memory or the party cap blocks. Its
     // worth is in quests over the party's minutes, as the route's (RoutePlan::worth), so the two meet by their figure
-    // inside Tier::Quest; never converted by the band's rate. None for a grouped or dead bot; a live purpose and the
-    // sick gate drop it in Add (a dungeon fights: not peaceful), a test's noquest does not (no quest goal of its own)
+    // inside Tier::Quest; never converted by the band's rate. None for a dead bot; a live purpose and the sick gate
+    // drop it in Add (a dungeon fights: not peaceful), a test's noquest does not (no quest goal of its own). WD26: a
+    // grouped bot only as its questing group's asker, from its group's plan (DungeonPartyOf), the quests its members
+    // hold or can take (FillDungeons) and every member in the band
     void AddDungeons()
     {
-        if (_bot.groupSize || _situation.dead)
+        RouteParty const* const party = DungeonPartyOf(_bot, _situation);
+        if ((_bot.groupSize && !party) || _situation.dead)
             return;
         DungeonWish::Tuning const tuning;
         for (DungeonCandidate const& candidate : _situation.dungeons)
         {
+            if (party && (!DungeonWish::InBand(candidate.facts, party->minLevel) ||
+                          !DungeonWish::InBand(candidate.facts, party->maxLevel)))
+                continue;
             DungeonWish::Bot facts;
             facts.level = _bot.level;
             facts.lockedOut = false;  // a normal dungeon binds nobody beyond its run; heroic lockouts come with WD10
@@ -2662,10 +2703,16 @@ inline void FillOfferWays(Snapshot const& bot, RouteContext const& context, floa
 // the other candidates ask no search. A harness hands in candidates with both filled
 inline void FillDungeons(Snapshot const& bot, RouteContext const& context, float runSpeed, Situation& situation)
 {
+    // Dungeons WD26: a grouped asker's quests are its group's (its plan's); without that plan it asks nothing, so no
+    // walk is searched
+    RouteParty const* const party = DungeonPartyOf(bot, situation);
+    if (bot.groupSize && !party)
+        return;
     for (DungeonCandidate& candidate : situation.dungeons)
     {
         if (candidate.quests.empty() && context.quests)
-            candidate.quests = DungeonWish::QuestsOn(*context.quests, bot, candidate.facts.map);
+            candidate.quests = party ? DungeonWish::QuestsOn(*context.quests, party->dungeonQuests, candidate.facts.map)
+                                     : DungeonWish::QuestsOn(*context.quests, bot, candidate.facts.map);
         if (std::isnan(candidate.facts.walkMinutes) && !candidate.quests.empty() && !candidate.blocked)
             candidate.facts.walkMinutes = WayMinutes(bot, context, runSpeed, candidate.place);
     }

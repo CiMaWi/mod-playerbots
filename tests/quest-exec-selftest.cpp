@@ -32,6 +32,7 @@
 
 #include "GoToRules.h"
 #include "PursuitRules.h"
+#include "QuestAway.h"
 #include "QuestExecRules.h"
 
 using namespace Planner;
@@ -1419,8 +1420,116 @@ void Givers()
     Check(second && second->first == 4, "a nearer giver of the second list wins");
 }
 
+// PT5: the rule of an ender that is away. Away: no living ender and the quest open holds it out until the respawn time
+// passes (then it is offered again); an ender that stands and refuses is no_ender at once, no strike, never held; the
+// third away in a row is no_ender; a refusal ends the count, a hand-in (the quest leaving the log) clears it
+using AwayJudge =
+    std::function<QuestAway::Verdict(QuestAway::Book&, std::uint32_t, std::uint64_t, std::optional<std::uint64_t>)>;
+using AwayHeld = std::function<std::vector<std::uint32_t>(QuestAway::Book&, std::uint64_t,
+                                                          std::function<bool(std::uint32_t)> const&)>;
+struct AwayRules
+{
+    AwayJudge judge{[](QuestAway::Book& book, std::uint32_t quest, std::uint64_t now, std::optional<std::uint64_t> hold)
+                    { return QuestAway::Judge(book, quest, now, hold); }};
+    AwayHeld held{[](QuestAway::Book& book, std::uint64_t now, std::function<bool(std::uint32_t)> const& inLog)
+                  { return QuestAway::Held(book, now, inLog); }};
+};
+
+void EnderAway(AwayRules const& rules)
+{
+    using QuestAway::Verdict;
+    constexpr std::uint32_t QUEST = 39;
+    constexpr std::uint64_t HOLD = 50000;
+    auto const inLog = [](std::uint32_t) { return true; };
+    {
+        QuestAway::Book book;
+        Check(rules.judge(book, QUEST, 1000, HOLD) == Verdict::Away, "away: no living ender is Away");
+        Check(rules.held(book, 1000, inLog) == std::vector<std::uint32_t>{QUEST}, "away: the quest is held");
+        Check(rules.held(book, 50999, inLog) == std::vector<std::uint32_t>{QUEST}, "away: held until the respawn");
+        Check(rules.held(book, 51000, inLog).empty(), "away: offered again once the respawn time has passed");
+    }
+    {
+        QuestAway::Book book;
+        Check(rules.judge(book, QUEST, 1000, std::nullopt) == Verdict::NoEnder,
+              "refused: an ender that stands is no_ender");
+        Check(rules.held(book, 1000, inLog).empty(), "refused: never held");
+    }
+    {
+        QuestAway::Book book;
+        bool const first = rules.judge(book, QUEST, 0, HOLD) == Verdict::Away;
+        bool const second = rules.judge(book, QUEST, 60000, HOLD) == Verdict::Away;
+        bool const third = rules.judge(book, QUEST, 120000, HOLD) == Verdict::NoEnder;
+        Check(first && second && third, "three times away: the third is no_ender, the first two Away");
+        Check(rules.held(book, 120000, inLog).empty(), "three times away: nothing held after the give-up");
+        QuestAway::Book mixed;
+        rules.judge(mixed, QUEST, 0, HOLD);
+        rules.judge(mixed, QUEST, 60000, HOLD);
+        bool const refusal = rules.judge(mixed, QUEST, 120000, std::nullopt) == Verdict::NoEnder;
+        bool const fresh = rules.judge(mixed, QUEST, 180000, HOLD) == Verdict::Away &&
+                           rules.judge(mixed, QUEST, 240000, HOLD) == Verdict::Away;
+        Check(refusal && fresh, "away, away, refused: no_ender, and the count starts again");
+        QuestAway::Book handedIn;
+        rules.judge(handedIn, QUEST, 0, HOLD);
+        rules.judge(handedIn, QUEST, 60000, HOLD);
+        auto const left = [](std::uint32_t) { return false; };
+        rules.held(handedIn, 70000, left);  // the quest left the log: its entry goes
+        bool const again = rules.judge(handedIn, QUEST, 80000, HOLD) == Verdict::Away &&
+                           rules.judge(handedIn, QUEST, 140000, HOLD) == Verdict::Away;
+        Check(again, "a quest that left the log (a hand-in) restarts the count");
+    }
+    {
+        QuestAway::Book book;
+        rules.judge(book, QUEST, 0, HOLD);
+        rules.judge(book, 40, 0, HOLD);
+        Check(rules.held(book, 10, inLog) == std::vector<std::uint32_t>{39, 40}, "two quests held, sorted");
+        Check(rules.held(book, 10, [](std::uint32_t quest) { return quest == 40; }) == std::vector<std::uint32_t>{40},
+              "the held set is what the route reads: only quests in the log");
+        QuestAway::Book capped;
+        rules.judge(capped, QUEST, 0, 100 * 60 * 1000);
+        Check(rules.held(capped, 10 * 60 * 1000 - 1, inLog).size() == 1 &&
+                  rules.held(capped, 10 * 60 * 1000, inLog).empty(),
+              "a long respawn holds at most the cap");
+    }
+}
+
+void EnderAwayMutant(char const* name, AwayRules const& rules)
+{
+    Tally local;
+    local.print = false;
+    tally = &local;
+    EnderAway(rules);
+    tally = &total;
+    Check(local.failed > 0, std::string("mutant ") + name + " is caught");
+}
+
 int main()
 {
+    EnderAway(AwayRules{});
+    AwayRules noHold;
+    noHold.held = [](QuestAway::Book&, std::uint64_t, std::function<bool(std::uint32_t)> const&)
+    { return std::vector<std::uint32_t>{}; };
+    EnderAwayMutant("holds nothing", noHold);
+    AwayRules alwaysNoEnder;
+    alwaysNoEnder.judge = [](QuestAway::Book&, std::uint32_t, std::uint64_t, std::optional<std::uint64_t>)
+    { return QuestAway::Verdict::NoEnder; };
+    EnderAwayMutant("always no_ender", alwaysNoEnder);
+    AwayRules uncounted;
+    uncounted.judge =
+        [](QuestAway::Book& book, std::uint32_t quest, std::uint64_t now, std::optional<std::uint64_t> hold)
+    {
+        QuestAway::Verdict const verdict = QuestAway::Judge(book, quest, now, hold);
+        return verdict == QuestAway::Verdict::NoEnder && hold ? QuestAway::Verdict::Away : verdict;
+    };
+    EnderAwayMutant("never counts the third", uncounted);
+    AwayRules awayRefused;
+    awayRefused.judge =
+        [](QuestAway::Book& book, std::uint32_t quest, std::uint64_t now, std::optional<std::uint64_t> hold)
+    { return QuestAway::Judge(book, quest, now, hold ? hold : std::optional<std::uint64_t>(1000)); };
+    EnderAwayMutant("judges a refused ender away", awayRefused);
+    AwayRules keepsStrikes;
+    keepsStrikes.held = [](QuestAway::Book& book, std::uint64_t now, std::function<bool(std::uint32_t)> const&)
+    { return QuestAway::Held(book, now, [](std::uint32_t) { return true; }); };
+    EnderAwayMutant("keeps the strikes after a hand-in", keepsStrikes);
     SteeredWalk();
     UseChains();
     Rewards();

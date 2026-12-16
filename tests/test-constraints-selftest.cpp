@@ -463,6 +463,12 @@ bool RowWorks(Row const& row)
                FormsQuestGroups(NOFIGHT | QGROUPS, false) && !FormsQuestGroups(NOFIGHT | NODAMAGE, true) &&
                !FormsQuestGroups(HOLD, true) && !FormsQuestGroups(STATES & ~QGROUPS, true) && (QGROUPS & HOLD) == 0 &&
                !EndsStatus(0, QGROUPS);
+    // Only noleave keeps a questing member from the one rule's review (groups and guilds WS17c): nothing on the bot
+    // changes, the hold never sets it, it ends no status
+    if (name == "noleave")
+        return untouched && KeepsQuestGroup(NOLEAVE) && KeepsQuestGroup(HOLD | NOLEAVE) && !KeepsQuestGroup(0) &&
+               !KeepsQuestGroup(STATES & ~NOLEAVE) && !KeepsQuestGroup(HOLD) && (NOLEAVE & HOLD) == 0 &&
+               !EndsStatus(0, NOLEAVE);
     // Only quickorder quickens the bot's field orders (questing-4 QU55): nothing on the bot changes, the hold never
     // sets it, it ends no status
     if (name == "quickorder")
@@ -510,6 +516,11 @@ bool RowWorks(Row const& row)
                !MountsOnItsOwn(NOMOUNT) && !MountsOnItsOwn(HOLD | NOMOUNT) && MountsOnItsOwn(0) &&
                MountsOnItsOwn(HOLD | NOFIGHT | NODAMAGE | NODESTROY) && (NOMOUNT & HOLD) == 0 &&
                !EndsStatus(0, NOMOUNT);
+    // Only takequest lets the dungeon take list pass noquest (dungeons WD27-ii): nothing on the bot changes, the hold
+    // never sets it, it ends no status, every other quest choice stays held
+    if (name == "takequest")
+        return untouched && DungeonTakeAllowed(HOLD | TAKEQUEST) && !DungeonTakeAllowed(HOLD) &&
+               !QuestChoicesAllowed(HOLD | TAKEQUEST) && (TAKEQUEST & HOLD) == 0 && !EndsStatus(0, TAKEQUEST);
     return false;
 }
 
@@ -581,7 +592,7 @@ void TestTable()
               "shortgiveup, walkflush, casttrace, anypath, shortavoid, agedeath, passive, nofactory, "
               "freewalk, often, noprofession, ghoststall, slowplan, noauction, joins, nomeet, leavehold, nogrind, "
               "holder, bidleast, bidworth, bidend, flipper, noretreat, asplayer, redirect, nodraw, quickorder, "
-              "clientlog, steer, slow, qgroups",
+              "clientlog, steer, slow, qgroups, takequest, noleave",
           "names: every row for refusals");
     Check(
         Parse("flyfail").set == FLYFAIL && Format(FLYFAIL | NOFIGHT) == "nofight,flyfail" && (FLY_FAILS & CHOICES) == 0,
@@ -613,6 +624,13 @@ void TestTable()
     Check(StartItemQuestTaken(true, 0) && !StartItemQuestTaken(false, 0) && !StartItemQuestTaken(true, NOQUEST) &&
               !StartItemQuestTaken(true, HOLD) && StartItemQuestTaken(true, HOLD & ~NOQUEST),
           "noquest: a quest a bag item starts (the accept's source other) is not taken while the bot may accept none");
+    Check(DungeonTakeAllowed(0) && !DungeonTakeAllowed(NOQUEST) && !DungeonTakeAllowed(HOLD) &&
+              DungeonTakeAllowed(HOLD | TAKEQUEST) && DungeonTakeAllowed(NOQUEST | TAKEQUEST) &&
+              !QuestChoicesAllowed(HOLD | TAKEQUEST) && !StartItemQuestTaken(true, HOLD | TAKEQUEST) &&
+              !GiverSought(false, true, HOLD | TAKEQUEST) && (TAKEQUEST & HOLD) == 0 &&
+              Format(TAKEQUEST) == "takequest" && Parse("noquest,takequest").set == (NOQUEST | TAKEQUEST) &&
+              !EndsStatus(0, TAKEQUEST),
+          "takequest: only the dungeon take list passes noquest; every other quest choice stays held");
 }
 
 void TestHeldIdle()

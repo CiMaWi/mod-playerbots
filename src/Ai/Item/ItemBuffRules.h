@@ -115,6 +115,18 @@ inline bool MealStandsUp(bool eats, bool fullHealth, bool drinks, bool fullMana,
     return !buffMeal && (eats || drinks) && (!eats || fullHealth) && (!drinks || fullMana);
 }
 
+// PT8: what `drink` (and its item count) takes: a drink (the use spell's category 59) first; without one a food
+// (category 11) only if its spell restores mana (the conjured mana foods). Plain food sat a bot that needed only mana,
+// the full bar stood it again and the rest sat it with the next piece, its mana never filling (PT7b loop B)
+constexpr std::uint32_t SPELL_CATEGORY_FOOD = 11;
+constexpr std::uint32_t SPELL_CATEGORY_DRINK = 59;
+
+constexpr bool DrinkTakes(std::uint32_t spellCategory, bool restoresMana, bool drinkHeld)
+{
+    return spellCategory == SPELL_CATEGORY_DRINK ||
+           (!drinkHeld && spellCategory == SPELL_CATEGORY_FOOD && restoresMana);
+}
+
 // The stats a buff's auras raise, the index of the weights. Words: see BUFF_STAT_WORDS
 enum class BuffStat : std::uint8_t
 {
