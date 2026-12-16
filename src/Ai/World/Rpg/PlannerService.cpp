@@ -1470,6 +1470,10 @@ void LogDangerLeft(Player* bot, GoalApply::BotGoals& goals, Goals::GoalPlan cons
 // A plan whose first order is a hand-in, take or field stop other than the running one also writes `first_hand_in`,
 // `first_take` or `first_field` (planner PN4, PN.11): reason the tie's word, a need tie's `need_<errand kind>`; value
 // 0; alternatives the stop's quest and node; ref the tie. The watch says it (WatchWords.h)
+// Planner-3 PV8: a plan that compared routes for its first stop (NodeRoute::ComparedRoutes, the best first stops'
+// whole routes) writes one `compared` row per route after `route`: reason its first stop's word (QuestOrderWordName),
+// value its worth at the common time (the shortest route's minutes), alternatives its first node, minutes, worth and
+// next two nodes (0: none); ref 1 for the route taken
 // With the node targets final but not published (no dataset, refused, failed; the server log holds the cause) every
 // plan writes reason `no_nodes`: no route is built and no field order given
 constexpr std::size_t ROUTE_ROW_QUESTS = 2;
@@ -1521,6 +1525,15 @@ void LogRoute(Player* bot, GoalApply::RouteGoal const& held, Goals::GoalPlan con
         alternatives.Add({"quest", static_cast<float>(quest)});
     WorldLog::Decision(bot, WorldLogFormat::DecisionKind::QuestField, "route", Goals::RouteWord(route),
                        static_cast<float>(route.unreached.size()), alternatives, route.tie);
+    for (Goals::RouteCompared const& compared : route.compared)
+        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::QuestField, "compared", QuestOrderWordName(compared.word),
+                           compared.worthAtCommon,
+                           {{"node", static_cast<float>(compared.node)},
+                            {"minutes", compared.minutes},
+                            {"worth", compared.worth},
+                            {"next", static_cast<float>(compared.next)},
+                            {"next2", static_cast<float>(compared.next2)}},
+                           compared.taken ? 1 : 0);
     if (route.tieService)
         WorldLog::Decision(bot, WorldLogFormat::DecisionKind::QuestField, "tie_service",
                            WorldTravel::ErrandKindName(route.tieService->Kind), route.tieServiceYards,
