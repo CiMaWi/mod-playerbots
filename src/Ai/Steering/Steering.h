@@ -13,6 +13,7 @@
 #include <string>
 #include <string_view>
 
+#include "FightPlaceRules.h"
 #include "SteeringRanks.h"
 #include "SteeringRules.h"
 
@@ -141,6 +142,32 @@ struct Store
     float recoverX = 0.0f;
     float recoverY = 0.0f;
     std::uint32_t recoverSets = 0;
+    // The fight source (CF13c, PHASES-D-E.md FP1 to FP5; FightPlaceRules.h): armed from the fight's start to its end,
+    // its entries computed anew at every step. The rule's memory; the bot's role, read at the start; the rows switched
+    // on (FP2: a bit per FightRow; Danger from the start, the others until the selected target changes from
+    // fightLatchTarget) with the reach's anchor and yards an action latched; when a row was last refused only because
+    // the bot moved (FP5); FP3's clocks: since when a movement not the layer's has the bot, when the AI's last raw move
+    // went through; the anchor's sight as last asked; per unit of `units` whether it fights the bot or its group;
+    // counters: fights armed, steps that ran the rule
+    bool fightArmed = false;
+    FightPlaceRules::Memory fightMemory;
+    FightPlaceRules::Role fightRole = FightPlaceRules::Role::Melee;
+    std::uint8_t fightAllow = 0;
+    std::uint64_t fightLatchTarget = 0;
+    std::uint64_t fightAnchor = 0;
+    float fightReach = 0.0f;
+    bool fightRefused = false;
+    std::uint32_t fightRefusedMs = 0;
+    bool fightForeign = false;
+    std::uint32_t fightForeignMs = 0;
+    bool fightRaw = false;
+    std::uint32_t fightRawMs = 0;
+    std::uint64_t fightSightId = 0;
+    bool fightSight = true;
+    std::uint32_t fightSightMs = 0;
+    std::array<bool, SteeringRules::UNITS_MAX> fightsUs{};
+    std::uint32_t fightsArmed = 0;
+    std::uint32_t fightSteps = 0;
 };
 
 // Replaces the source's entries; each ends lapseMs from now (capped at LAPSE_CAP_MS); the next step comes at the next
@@ -200,6 +227,32 @@ bool Carried(Player* bot);
 // bot stands and the source Recover sets its stay. The layer renews the stay while a creature is near and the bot
 // still recovers, and withdraws it otherwise. Call it before a source's Clear that would empty the list (EndFlight)
 void Recover(PlayerbotAI* botAI);
+
+// The fight source (CF13c, PHASES-D-E.md FP1 to FP5): the rows an action switches on (FP2)
+enum class FightRow : std::uint8_t
+{
+    Danger,
+    Reach,
+    Place,
+    Back
+};
+// A fight began (PlayerbotAI::ChangeEngineOnCombat): while it lasts the layer steps and computes Fight's entries anew
+// at each step (FightPlaceRules::Entries), also while a cast runs and the AI sleeps. FightDanger is on from the start,
+// the other rows off until an action switches them on. Fight holds entries only while one of its rows is on: its
+// drops of the creatures in the fight alone steer nothing. With no entries the fight stays armed (no target, a path,
+// another order has the bot), so no begin or end row comes between
+void BeginFight(PlayerbotAI* botAI);
+// The fight ended (the engine left combat, or the bot died): Fight's entries go and its order under way stops at the
+// next step. A flight leaves the fight armed: Fight has no entries while it runs and takes over after it
+void EndFight(PlayerbotAI* botAI);
+// FP2: an action switches its row on, for the anchor (`anchorId`: the target, a healer's patient; 0 keeps the last)
+// within `reach` yd of its centre, or off (a veto). A row switched on stays on until the bot's selected target changes
+// or the fight ends
+void FightAllow(PlayerbotAI* botAI, FightRow row, bool on, std::uint64_t anchorId = 0, float reach = 0.0f);
+// FP5: a row was refused only because the bot moves; in its role's reach the bot stands for REFUSED_HOLD_MS
+void FightMoveRefused(PlayerbotAI* botAI);
+// CF.103: Fight's own order moves the bot now. O(list)
+bool FightMoves(PlayerbotAI* botAI);
 // The step, from the early block while BotWork::Steer is set; it never takes the update
 void Update(PlayerbotAI* botAI, Player* bot);
 // A teleport empties the list (PlayerbotAI::HandleTeleportAck: the world thread's loop, never while maps update)

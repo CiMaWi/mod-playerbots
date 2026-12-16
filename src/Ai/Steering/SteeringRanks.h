@@ -23,6 +23,7 @@ enum class Source : std::uint8_t
     Flight,   // the flight from a lost fight (AS11b, INTERFACE.md §19.2)
     Walk,     // the walk's way round a creature (AS18, INTERFACE.md §19.7)
     Recover,  // the recovery's stay while a creature is near (AS15, AS.56, INTERFACE.md §19.5)
+    Fight,    // a fight's place, computed at each of the layer's steps (CF13c, PHASES-D-E.md FP1; FightPlaceRules.h)
     Count
 };
 

@@ -2108,6 +2108,7 @@ void PlayerbotAI::ChangeEngine(BotState type)
                 break;
             case BOT_STATE_DEAD:
                 // LOG_DEBUG("playerbots",  "=== {} DEAD ===", bot->GetName().c_str());
+                Steering::EndFight(this);
                 break;
             default:
                 break;
@@ -2119,6 +2120,8 @@ void PlayerbotAI::ChangeEngineOnCombat()
 {
     // A fishing trip ends in a fight, its weapon back in hand (professions WR16b)
     NewRpgDoFishAction::OnCombat(this);
+    // The steering layer's fight source steps while the fight lasts (CF13c, PHASES-D-E.md FP1)
+    Steering::BeginFight(this);
 
     if (HasStrategy("wait for attack", BOT_STATE_COMBAT))
         aiObjectContext->GetValue<time_t>("combat start time")->Set(time(nullptr));
@@ -2132,6 +2135,7 @@ void PlayerbotAI::ChangeEngineOnCombat()
 
 void PlayerbotAI::ChangeEngineOnNonCombat()
 {
+    Steering::EndFight(this);
     if (HasStrategy("wait for attack", BOT_STATE_COMBAT))
         aiObjectContext->GetValue<time_t>("combat start time")->Set(0);
 
