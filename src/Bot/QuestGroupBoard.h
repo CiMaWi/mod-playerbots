@@ -277,4 +277,15 @@ char const* ShareRefusal(Player* member, Quest const* quest);
 std::vector<uint64> GiveShare(Player* holder, uint32 questId, uint64 named);
 }  // namespace QuestShare
 
+// Who joins a mate's fight (groups and guilds WS18e, WS.64): one owner per state of the bot
+namespace QuestGroupAssist
+{
+// The quest executor's look owns it (NewRpgDoQuestAction::TakeAssist, which awareness judges): a questing group's
+// member (its members play free) on a quest order, out of combat, in its non-combat engine, outside an instance. There
+// the stock pickers of a target (the dps assist and tank assist triggers, grind's attackers) leave it to the look; in
+// every other state (in combat, another status, another group, an instance or battleground) they keep it. O(1) reads,
+// the bot's map thread
+bool LookOwns(PlayerbotAI* botAI);
+}  // namespace QuestGroupAssist
+
 #endif

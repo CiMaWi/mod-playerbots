@@ -27,8 +27,6 @@
 #include "EventLog.h"
 #include "GoalInterface.h"
 #include "Group.h"
-#include "GroupPurposeMgr.h"
-#include "GroupPurposeRules.h"
 #include "HeldTrip.h"
 #include "NewRpgAction.h"
 #include "NewRpgInfo.h"
@@ -42,6 +40,7 @@
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
 #include "QuestExecRules.h"
+#include "QuestGroupBoard.h"
 #include "QuestGroupRules.h"
 #include "QuestTakeRules.h"
 #include "Steering.h"
@@ -394,14 +393,12 @@ bool NewRpgDoQuestAction::AssistHolds(Creature* creature) const
 
 bool NewRpgDoQuestAction::TakeAssist(NewRpgInfo::DoQuest& data)
 {
-    // The cheap gates first: a group, out of a fight (the combat engine answers what attacks the bot), a bot that
-    // starts fights (a test's nofight), and a questing group (the purpose whose members play free; any leader)
+    // The look owns a mate's fight where the stock pickers leave it (QuestGroupAssist::LookOwns: a questing group's
+    // member, any leader, on an order, out of a fight; the combat engine answers what attacks the bot), for a bot that
+    // starts fights (a test's nofight)
+    if (!TestConstraints::StartsFights(botAI->testConstraints) || !QuestGroupAssist::LookOwns(botAI))
+        return false;
     Group* const group = bot->GetGroup();
-    if (!group || bot->IsInCombat() || !TestConstraints::StartsFights(botAI->testConstraints))
-        return false;
-    std::optional<GroupPurposeMgr::ViewEntry> const purpose = GroupPurposeMgr::Instance().PurposeOf(bot);
-    if (!purpose || !GroupPurposeRules::MembersPlayFree(purpose->kind))
-        return false;
     // The present mates (WS.50, as the party wait counts them) within helpYards, at most a full group's: the creatures
     // in a fight with each (its threatened-by list, as AttackersValue reads a player's attackers) that the bot may
     // fight
