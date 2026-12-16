@@ -8,10 +8,12 @@
 
 #include <algorithm>
 #include <array>
+#include <utility>
 #include <variant>
 #include <vector>
 
 #include "Creature.h"
+#include "DBCStores.h"
 #include "GameObject.h"
 #include "GatherNodeMgr.h"
 #include "GatherRules.h"
@@ -136,6 +138,23 @@ bool CircuitCorpse(PlayerbotAI* botAI, Creature const* creature)
     return gather && gather->creatureEntry && creature->GetEntry() == gather->creatureEntry &&
            (gather->targetGuid.IsEmpty() || gather->targetGuid == creature->GetGUID());
 }
+// The gathering skill a node's lock asks and the skill it needs, {0, 0} without herbalism or mining. LootObject sets
+// its skill only as IsLootPossible finds a requirement the bot meets (QT41), so a node above the bot's skill or with
+// no room has none there
+std::pair<uint32, uint32> GatherLock(GameObject const* go)
+{
+    LockEntry const* lock = sLockStore.LookupEntry(go->GetGOInfo()->GetLockId());
+    if (!lock)
+        return {0, 0};
+    for (uint8 i = 0; i < MAX_LOCK_CASE; ++i)
+        if (lock->Type[i] == LOCK_KEY_SKILL && lock->Index[i])
+        {
+            uint32 const skill = SkillByLockType(LockType(lock->Index[i]));
+            if (skill == SKILL_HERBALISM || skill == SKILL_MINING)
+                return {skill, std::max(1u, lock->Skill[i])};
+        }
+    return {0, 0};
+}
 }  // namespace
 
 bool Admit(PlayerbotAI* botAI, ObjectGuid guid, float& reach)
@@ -150,22 +169,25 @@ bool Admit(PlayerbotAI* botAI, ObjectGuid guid, float& reach)
         GameObject* go = botAI->GetGameObject(guid);
         if (!go)
             return true;
-        // A node's skill comes with its lock requirement, which IsLootPossible reads (the stack's own check)
+        // A node's skill comes with its lock requirement, which IsLootPossible sets (the stack's own check)
         LootObject loot(bot, guid);
-        if (loot.IsEmpty() || (loot.skillId != SKILL_HERBALISM && loot.skillId != SKILL_MINING))
+        if (loot.IsEmpty())
             return true;
         if (!loot.IsLootPossible(bot))
         {
             // WPC29d: a node of a held gathering skill the stack leaves is counted: above the skill, or no room (the
             // stack's gathering bag limit, IsLootPossible)
-            uint16 const held = bot->GetSkillValue(loot.skillId);
+            auto const [skill, required] = GatherLock(go);
+            uint16 const held = skill ? bot->GetSkillValue(skill) : 0;
             constexpr uint8 GATHER_BAG_USE = 80;  // LootObject::IsLootPossible's
-            if (held && held < loot.reqSkillValue)
+            if (held && held < required)
                 goals->passes.Judge(guid.GetRawValue(), {false, Gather::PassCause::AboveSkill, 0.0}, 0.0f);
             else if (held && botAI->GetAiObjectContext()->GetValue<uint8>("bag space")->Get() > GATHER_BAG_USE)
                 goals->passes.Judge(guid.GetRawValue(), {false, Gather::PassCause::NoRoom, 0.0}, 0.0f);
             return true;
         }
+        if (loot.skillId != SKILL_HERBALISM && loot.skillId != SKILL_MINING)
+            return true;
         // A planned circuit's stop is the circuit's (WR13b)
         if (auto const* gather = std::get_if<NewRpgInfo::DoGather>(&botAI->rpgInfo.data);
             gather && gather->nodeSpawnId && go->GetSpawnId() == gather->nodeSpawnId)
