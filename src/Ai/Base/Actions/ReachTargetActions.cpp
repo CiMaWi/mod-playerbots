@@ -44,7 +44,13 @@ bool ReachTargetAction::Execute(Event /*event*/)
     if (!Steering::FightAllow(botAI, Steering::FightRow::Reach, true, anchor, FlatReach(bot, target, distance)))
         return ReachCombatTo(target, distance);
     if (Steering::FightWantsPath(botAI, anchor))
-        return ReachCombatTo(target, distance);
+    {
+        // CF13f: the path's move is Fight's own while it runs (FP3 counts it as no other code's order)
+        Steering::FightPathOrdering(botAI, true);
+        bool const moved = ReachCombatTo(target, distance);
+        Steering::FightPathOrdering(botAI, false, moved);
+        return moved;
+    }
     granted = true;
     return true;
 }
@@ -63,10 +69,8 @@ bool ReachTargetAction::isUseful()
         return false;
     }
     Unit* target = GetTarget();
-    // float dis = distance + CONTACT_DISTANCE;
-    return target &&
-           !bot->IsWithinCombatRange(target, distance);  // ServerFacade::instance().IsDistanceGreaterThan(AI_VALUE2(float,
-                                                         // "distance", GetTargetName()), distance);
+    // CF13f (FP4): out of range, or in range but out of sight (the layer's paced answer)
+    return target && (!bot->IsWithinCombatRange(target, distance) || !Steering::Sees(botAI, target));
 }
 
 std::string const ReachTargetAction::GetTargetName() { return "current target"; }

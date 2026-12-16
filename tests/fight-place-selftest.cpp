@@ -381,6 +381,31 @@ void ForeignMoves()
     w = base;
     w.f.cannotOrder = true;
     Check(1, why(w) == FP::Why::CannotOrder && s.r.count == 0, "where the layer cannot order, Fight orders nothing");
+    // CF13f: FP4's path is Fight's own order; another code's move or stop has the bot before it too
+    currentCase = "foreign-path";
+    w = base;
+    UnitOf(w, 1).x = 45.0f;
+    w.f.foreignMoves = true;
+    w.f.foreignMs = 200;
+    Check(1, why(w) == FP::Why::ForeignMove, "far away, a foreign move to a point has the bot, no path over it");
+    w = base;
+    w.f.targetInSight = false;
+    w.f.sinceForeignStopMs = 0;
+    Check(1, why(w) == FP::Why::ForeignStop, "behind a wall, a foreign stop has the bot, no path over it");
+    w = base;
+    w.f.heightOutOfReach = true;
+    w.f.foreignMoves = true;
+    w.f.foreignEnds = false;
+    w.f.foreignMs = FP::ENDLESS_MOVE_MS - 1;
+    Check(1, why(w) == FP::Why::ForeignMove, "above the bot, a foreign chase has it for 5 s");
+    w.f.foreignMs = FP::ENDLESS_MOVE_MS;
+    Check(1, why(w) == FP::Why::Path, "and the path follows it");
+    w = base;
+    w.f.cannotOrder = true;
+    w.f.foreignMoves = true;
+    Check(1, why(w) == FP::Why::ForeignMove, "where the layer cannot order, a foreign move has the bot too");
+    w.f.otherSource = true;
+    Check(1, why(w) == FP::Why::CannotOrder, "with another source active it is as today");
 }
 
 // I-FP2: three creatures not in the fight whose keep-outs close the target's reach region together, none alone; a
@@ -827,6 +852,9 @@ void CheckStep(Fight const& before, Fight const& after, StepOut const& s, std::a
               "a movement not the layer's, the far approach or no order: Fight gives none");
     else
         Check(0, s.r.why == FP::Why::Entries, "with nothing foreign Fight gives its order");
+    if (foreign)
+        Check(1, s.r.why == FP::Why::ForeignMove || s.r.why == FP::Why::ForeignStop,
+              "a movement not the layer's has the bot, before the far approach's path (CF13f)");
     if (s.r.why != FP::Why::Entries)
     {
         inside.fill(0);

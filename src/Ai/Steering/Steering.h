@@ -168,6 +168,24 @@ struct Store
     std::uint32_t fightSightMs = 0;
     FightPlaceRules::Why fightWhy = FightPlaceRules::Why::Ended;
     std::uint64_t fightWhyAnchor = 0;
+    // FP3/FP4 (CF13f): the path the action ordered for Fight, known by its end while it runs (`fightPathing`: the
+    // action orders it now, so its move stamps no foreign stop); the foreign move's generator when the step last
+    // looked (a chase after a point gets its own 5 s); the layer's stops then (an own move that ended short with no
+    // stop of the layer's was stopped by other code)
+    bool fightPath = false;
+    bool fightPathing = false;
+    float fightPathX = 0.0f;
+    float fightPathY = 0.0f;
+    std::uint8_t fightForeignType = 0;
+    std::uint32_t fightStopsSeen = 0;
+    // FP4 (CF13f): the reach triggers' and actions' sight of a unit, one ray per unit per SIGHT_RECHECK_MS (Sees)
+    struct Seen
+    {
+        std::uint64_t id = 0;
+        std::uint32_t ms = 0;
+        bool yes = true;
+    };
+    std::array<Seen, 2> seen{};
     std::array<bool, SteeringRules::UNITS_MAX> fightsUs{};
     std::uint32_t fightsArmed = 0;
     std::uint32_t fightSteps = 0;
@@ -255,6 +273,12 @@ bool FightAllow(PlayerbotAI* botAI, FightRow row, bool on, std::uint64_t anchorI
 // FP4: the last step with the reach row on for `anchorId` left the approach to the action's path (Why Path or
 // CannotOrder). False before such a step ran: the action waits one step
 bool FightWantsPath(PlayerbotAI* botAI, std::uint64_t anchorId);
+// FP4 (CF13f): the action orders that path now (`on`: its move stamps no foreign stop), or has ordered it (`moved`):
+// the move it started is Fight's own while it runs to its end, so the step does not count it as another code's (FP3)
+void FightPathOrdering(PlayerbotAI* botAI, bool on, bool moved = false);
+// FP4 (CF13f): the bot sees the unit, asked of the engine at most every SIGHT_RECHECK_MS for each of the last two
+// units asked (the reach triggers and actions: an enemy, a patient). True with no layer
+bool Sees(PlayerbotAI* botAI, Unit* unit);
 // FP2: the row is on (the engine asks the action that switched it on about a veto at each check)
 bool FightRowOn(PlayerbotAI* botAI, FightRow row);
 // FP5: a row was refused only because the bot moves; in its role's reach the bot stands for REFUSED_HOLD_MS

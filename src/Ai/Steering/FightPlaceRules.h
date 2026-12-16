@@ -324,6 +324,22 @@ inline Result Entries(Facts const& f, Memory const& kept, Entry* out, std::size_
             m.targetId = first;
 #endif
     }
+    // FP3: with Fight the only source, a movement that is not the layer's own has the bot until it ended; FP4's path
+    // is Fight's own order, so it waits too (CF13f)
+    bool refuses = false;
+#ifdef FIGHT_PLACE_RULES_MUTANTS
+    refuses = mutant == Mutant::RefusesForeign;
+#endif
+    if (!refuses && !f.otherSource && f.foreignMoves && (f.foreignEnds || f.foreignMs < ENDLESS_MOVE_MS))
+    {
+        r.why = Why::ForeignMove;
+        return r;
+    }
+    if (!refuses && !f.otherSource && f.sinceForeignStopMs < FOREIGN_STOP_MS)
+    {
+        r.why = Why::ForeignStop;
+        return r;
+    }
     if (f.cannotOrder)
     {
         r.why = Why::CannotOrder;
@@ -341,21 +357,6 @@ inline Result Entries(Facts const& f, Memory const& kept, Entry* out, std::size_
             return r;
         }
         r.inReach = yards <= f.reach;
-    }
-    // FP3: with Fight the only source, a movement that is not the layer's own has the bot until it ended
-    bool refuses = false;
-#ifdef FIGHT_PLACE_RULES_MUTANTS
-    refuses = mutant == Mutant::RefusesForeign;
-#endif
-    if (!refuses && !f.otherSource && f.foreignMoves && (f.foreignEnds || f.foreignMs < ENDLESS_MOVE_MS))
-    {
-        r.why = Why::ForeignMove;
-        return r;
-    }
-    if (!refuses && !f.otherSource && f.sinceForeignStopMs < FOREIGN_STOP_MS)
-    {
-        r.why = Why::ForeignStop;
-        return r;
     }
     r.why = Why::Entries;
     bool const reachOn = target && f.allowReach;

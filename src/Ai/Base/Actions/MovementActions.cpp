@@ -803,8 +803,10 @@ bool MovementAction::ReachCombatTo(Unit* target, float distance)
     float const reachX = tracked ? target->GetPositionX() : tx;
     float const reachY = tracked ? target->GetPositionY() : ty;
     float const reachZ = tracked ? target->GetPositionZ() : tz;
+    // CF13f (FP4): in reach but out of sight, the path goes to the first of its points that sees the target (melee
+    // range: to the target)
     if (bot->GetExactDist(reachX, reachY, reachZ) <= distance)
-        return false;
+        return !Steering::Sees(botAI, target) && MoveToLOS(target, !bot->IsWithinMeleeRange(target));
 
     PathGenerator path(bot);
     AskBoundedPath(path, botAI->GetTravel(), target->GetGUID(), Acore::CornerPath::Caller::FightApproach, tx, ty, tz);
