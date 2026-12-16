@@ -44,7 +44,7 @@ struct Tuning : FitTuning
     std::uint32_t CloseFriendScore = 200;  // 1..1000000: a friendship score (FriendMgr::Knows) that widens fully
     std::uint32_t WaitSeconds = 120;       // 1..3600: a stop change waits this long for a member in an interlude
     std::uint32_t AwaySeconds = 900;       // 1..86400: a member in an interlude this long leaves
-    std::uint32_t AskSeconds = 1800;       // 1..604800: a pair is asked at most once in this time
+    std::uint32_t AskSeconds = 600;        // 1..604800: a refused pair is not asked again in this time
     std::uint32_t EliteFillSeconds = 300;  // 1..3600: WS3a, the expected wait for the members an elite quest lacks
 };
 
@@ -568,47 +568,71 @@ private:
     std::uint32_t _left{0};
 };
 
-// A pair of bots is asked at most once per AskSeconds, whoever asks (plan 3.9 point 6). Its owner's thread only
+// Groups and guilds WS18d (WS.63): the pairs of bots asked, whoever asks (plan 3.12 point 3). A pair whose ask is in
+// flight is not asked again until its answer; a refusal stamps the pair for AskSeconds; a yes, joined or dropped, and
+// a job that never went out stamp nothing, so the pair may be asked again at once; a new `left` judgement of a bot
+// clears its stamps (Clear). Every wait ends: Prune forgets an ask in flight after FLIGHT_SECONDS. Its owner's thread
+// only
 class PairMemory
 {
 public:
+    // An ask whose answer never comes (a pool stopped) blocks its pair this long at most
+    static constexpr std::uint32_t FLIGHT_SECONDS = 120;
+
     bool MayAsk(std::uint64_t first, std::uint64_t second, std::uint32_t now, Tuning const& tuning) const
     {
-        auto const found = _asked.find(Key(first, second));
-        return found == _asked.end() || now - found->second >= tuning.AskSeconds;
+        auto const key = Key(first, second);
+        if (_flight.contains(key))
+            return false;
+        auto const found = _stamps.find(key);
+        return found == _stamps.end() || now - found->second >= tuning.AskSeconds;
     }
 
-    void Asked(std::uint64_t first, std::uint64_t second, std::uint32_t now) { _asked[Key(first, second)] = now; }
-
-    // Groups and guilds WS16d-2 (WS.41): the ask of the pair now, which it stamps; refused without a stamp while a side
-    // is in an interlude (an errand, the sick wait, the hearth), so that pair is asked again at its next moment and not
-    // only after AskSeconds
+    // The ask of the pair now, in flight until its answer; refused with nothing written while a side is in an
+    // interlude (an errand, the sick wait, the hearth: WS.41), so that pair is asked again at its next moment
     bool TakeAsk(std::uint64_t first, std::uint64_t second, std::uint32_t now, Tuning const& tuning, bool interlude)
     {
         if (interlude || !MayAsk(first, second, now, tuning))
             return false;
-        Asked(first, second, now);
+        _flight[Key(first, second)] = now;
         return true;
     }
 
-    // A yes that could not be applied was no answer: the pair may be asked again at once
-    void Forget(std::uint64_t first, std::uint64_t second) { _asked.erase(Key(first, second)); }
+    // The answer was a refusal: the pair is not asked again for AskSeconds
+    void Refused(std::uint64_t first, std::uint64_t second, std::uint32_t now)
+    {
+        auto const key = Key(first, second);
+        _flight.erase(key);
+        _stamps[key] = now;
+    }
 
-    // Forgets the pairs that may be asked again
+    // The ask ended without a refusal (a join, a yes that could not be applied, a job not posted): asked again at once
+    void Release(std::uint64_t first, std::uint64_t second) { _flight.erase(Key(first, second)); }
+
+    // A new `left` judgement of the bot (or group) `guid`: its refusals are forgotten; its asks in flight stay
+    void Clear(std::uint64_t guid)
+    {
+        std::erase_if(_stamps,
+                      [guid](auto const& entry) { return entry.first.first == guid || entry.first.second == guid; });
+    }
+
+    // Forgets the stamps that are over and the asks in flight longer than FLIGHT_SECONDS
     void Prune(std::uint32_t now, Tuning const& tuning)
     {
-        std::erase_if(_asked, [&](auto const& entry) { return now - entry.second >= tuning.AskSeconds; });
+        std::erase_if(_stamps, [&](auto const& entry) { return now - entry.second >= tuning.AskSeconds; });
+        std::erase_if(_flight, [now](auto const& entry) { return now - entry.second >= FLIGHT_SECONDS; });
     }
 
-    std::size_t Size() const { return _asked.size(); }
+    std::size_t Stamped() const { return _stamps.size(); }
+    std::size_t InFlight() const { return _flight.size(); }
 
 private:
-    static std::pair<std::uint64_t, std::uint64_t> Key(std::uint64_t first, std::uint64_t second)
-    {
-        return std::minmax(first, second);
-    }
+    using PairKey = std::pair<std::uint64_t, std::uint64_t>;
 
-    std::map<std::pair<std::uint64_t, std::uint64_t>, std::uint32_t> _asked;
+    static PairKey Key(std::uint64_t first, std::uint64_t second) { return std::minmax(first, second); }
+
+    std::map<PairKey, std::uint32_t> _stamps;  // refusals: the game second of the answer
+    std::map<PairKey, std::uint32_t> _flight;  // asks in flight: the game second of the ask
 };
 }  // namespace QuestGroupRules
 }  // namespace Planner

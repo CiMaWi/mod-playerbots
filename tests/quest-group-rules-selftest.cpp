@@ -184,22 +184,65 @@ void Table()
     Check(StopOver(unbound, {false, false, false, 0}, 0, tuning) == StopEnd::Done,
           "a stop without work is left at once");
 
+    // WS18d (WS.63): an ask in flight blocks its pair and stamps nothing; a refusal stamps it for AskSeconds; a yes
+    // or a job not posted releases it at once; a new `left` judgement clears a bot's (or group's) stamps
     PairMemory memory;
     Check(memory.MayAsk(1, 2, 100, tuning), "a new pair is asked");
-    memory.Asked(1, 2, 100);
-    Check(!memory.MayAsk(2, 1, 100 + tuning.AskSeconds - 1, tuning), "either way round, not again within AskSeconds");
+    Check(memory.TakeAsk(1, 2, 100, tuning, false), "the ask is taken");
+    Check(!memory.MayAsk(2, 1, 100, tuning) && !memory.TakeAsk(2, 1, 101, tuning, false),
+          "an ask in flight blocks the pair either way round");
+    Check(memory.Stamped() == 0 && memory.InFlight() == 1, "a fresh ask stamps nothing");
     Check(memory.MayAsk(1, 3, 101, tuning), "another pair is asked");
-    memory.Prune(100 + tuning.AskSeconds - 1, tuning);
-    Check(memory.Size() == 1, "a pair in its time is kept");
-    Check(memory.MayAsk(2, 1, 100 + tuning.AskSeconds, tuning), "asked again after AskSeconds");
-    memory.Prune(100 + tuning.AskSeconds, tuning);
-    Check(memory.Size() == 0, "and forgotten");
+    memory.Refused(2, 1, 110);
+    Check(memory.InFlight() == 0 && memory.Stamped() == 1, "the refusal ends the flight and stamps");
+    Check(!memory.MayAsk(1, 2, 110 + tuning.AskSeconds - 1, tuning), "a refusal blocks for AskSeconds");
+    Check(!memory.MayAsk(2, 1, 110 + tuning.AskSeconds - 1, tuning), "either way round");
+    memory.Prune(110 + tuning.AskSeconds - 1, tuning);
+    Check(memory.Stamped() == 1, "a stamp in its time is kept");
+    Check(memory.MayAsk(2, 1, 110 + tuning.AskSeconds, tuning), "asked again after AskSeconds");
+    memory.Prune(110 + tuning.AskSeconds, tuning);
+    Check(memory.Stamped() == 0, "and forgotten");
 
-    // WS16d-2 (WS.41): a side in an interlude is not asked, and that refusal spends no AskSeconds
+    Check(memory.TakeAsk(1, 2, 300, tuning, false), "asked again");
+    memory.Release(1, 2);
+    Check(memory.Stamped() == 0 && memory.InFlight() == 0 && memory.MayAsk(2, 1, 300, tuning),
+          "a release (a join, a dropped yes) allows the pair at once");
+
+    // The clear: a bot's refusals go, the others' stay; a group's guid clears the group's pairs
+    constexpr std::uint64_t GROUP = 0x1F10000000000007ull;
+    for (std::uint64_t const other : {2ull, 3ull, GROUP})
+    {
+        Check(memory.TakeAsk(1, other, 400, tuning, false), "asked before the clear");
+        memory.Refused(1, other, 401);
+    }
+    Check(memory.TakeAsk(8, 9, 400, tuning, false), "another pair asked");
+    memory.Refused(9, 8, 401);
+    Check(memory.TakeAsk(6, GROUP, 400, tuning, false), "a newcomer asks the group");
+    memory.Refused(6, GROUP, 401);
+    Check(memory.TakeAsk(1, 5, 402, tuning, false), "an ask in flight of the bot");
+    memory.Clear(1);
+    Check(memory.MayAsk(1, 2, 402, tuning) && memory.MayAsk(3, 1, 402, tuning) && memory.MayAsk(GROUP, 1, 402, tuning),
+          "Clear(a) frees a's pairs");
+    Check(!memory.MayAsk(8, 9, 402, tuning) && !memory.MayAsk(6, GROUP, 402, tuning), "and leaves the others'");
+    Check(!memory.MayAsk(1, 5, 402, tuning), "a clear leaves the asks in flight to their answers");
+    memory.Clear(GROUP);
+    Check(memory.MayAsk(6, GROUP, 402, tuning) && !memory.MayAsk(8, 9, 402, tuning), "Clear(group) frees the group's");
+
+    // Prune bounds both: a stamp by AskSeconds, an ask whose answer never came by FLIGHT_SECONDS
+    memory.Prune(402 + PairMemory::FLIGHT_SECONDS - 1, tuning);
+    Check(memory.InFlight() == 1, "an ask in flight is kept within its bound");
+    memory.Prune(402 + PairMemory::FLIGHT_SECONDS, tuning);
+    Check(memory.InFlight() == 0 && memory.MayAsk(5, 1, 402 + PairMemory::FLIGHT_SECONDS, tuning),
+          "an ask whose answer never came ends");
+    memory.Prune(401 + tuning.AskSeconds, tuning);
+    Check(memory.Stamped() == 0 && memory.InFlight() == 0, "every stamp ends");
+
+    // WS16d-2 (WS.41): a side in an interlude is not asked, and that refusal writes nothing
     Check(!memory.TakeAsk(4, 5, 200, tuning, true), "a side in an interlude is not asked");
-    Check(memory.Size() == 0 && memory.MayAsk(5, 4, 200, tuning), "the refusal stamps nothing");
+    Check(memory.Stamped() == 0 && memory.InFlight() == 0 && memory.MayAsk(5, 4, 200, tuning),
+          "the refusal writes nothing");
     Check(memory.TakeAsk(5, 4, 201, tuning, false), "asked at its next moment after the interlude");
-    Check(!memory.TakeAsk(4, 5, 202, tuning, false), "then held for AskSeconds as every ask");
+    Check(!memory.TakeAsk(4, 5, 202, tuning, false), "then held while in flight as every ask");
 }
 
 struct Generator

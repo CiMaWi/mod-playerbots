@@ -32,7 +32,7 @@ constexpr std::array<QuestGroupRow, 16> QuestGroupRows = {{
     {"FitNewClass", &QuestGroupConfig::FitNewClass, 0, 50, ConfigKind::TuningListed},
     {"FitSameSpec", &QuestGroupConfig::FitSameSpec, 0, 50, ConfigKind::TuningListed},
     {"FreeForming", &QuestGroupConfig::FreeForming, 0, 0, ConfigKind::Test},
-    {"CampYards", &QuestGroupConfig::CampYards, 5, 100, ConfigKind::TuningListed},
+    {"AskYards", &QuestGroupConfig::AskYards, 5, 100, ConfigKind::TuningListed},
 }};
 
 }  // namespace

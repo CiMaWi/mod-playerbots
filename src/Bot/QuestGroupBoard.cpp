@@ -14,6 +14,7 @@
 #include <span>
 #include <string_view>
 #include <unordered_map>
+#include <variant>
 
 #include "AcceptQuestAction.h"
 #include "AwarenessRules.h"
@@ -228,9 +229,28 @@ char const* TriggerWord(QuestGroupBoard::Trigger trigger)
             return "friend";
         case QuestGroupBoard::Trigger::Left:
             return "left";
+        case QuestGroupBoard::Trigger::Sight:
+            return "sight";
         default:
             return "tap";
     }
+}
+
+// Groups and guilds WS18d (WS.58): whether the bot quests, its running order a quest's; `logToo`: or a quest of its
+// log still open (the asker at its planner moment, whose last order may just have ended). The bot's map thread
+bool Questing(Player* bot, bool logToo)
+{
+    PlayerbotAI* ai = GET_PLAYERBOT_AI(bot);
+    auto const* doing = ai ? std::get_if<NewRpgInfo::DoQuest>(&ai->rpgInfo.data) : nullptr;
+    if (doing && doing->order)
+        return true;
+    if (!logToo)
+        return false;
+    for (uint8 slot = 0; slot < MAX_QUEST_LOG_SIZE; ++slot)
+        if (uint32 const quest = bot->GetQuestSlotQuestId(slot);
+            quest && bot->GetQuestStatus(quest) == QUEST_STATUS_INCOMPLETE)
+            return true;
+    return false;
 }
 
 // A join is a moment of every member's planner (WS.34): the moment `group` (reason opportunity_group) and a plan asked
@@ -1388,41 +1408,137 @@ bool QuestGroupBoard::InInterlude(Player* bot)
                         Planner::QuestGroupRules::Use::Interlude;
 }
 
-void QuestGroupBoard::NoteCamp(Player* bot, Player* partner, Trigger cause) { Ask(bot, partner, cause, nullptr); }
+bool QuestGroupBoard::AskInSight(Player* bot, Trigger cause, Planner::GoalsInputs const* inputs, Player* tapper)
+{
+    // The cheap gates first: a free lone bot, alive, not in an interlude, questing; then the look
+    PlayerbotAI* const botAI = GET_PLAYERBOT_AI(bot);
+    if (!botAI || !MayForm(botAI) || bot->GetGroup() || !bot->IsInWorld() || !bot->IsAlive() || InInterlude(bot) ||
+        !Questing(bot, true))
+        return false;
+    namespace Rules = Planner::QuestGroupRules;
+    QuestGroupConfig const& config = QuestGroupConfigStorage();
+    // The AI's look is the sight distance's: an AskYards above it reaches no farther
+    float const reach = static_cast<float>(config.AskYards);
+    uint32 const level = bot->GetLevel();
+    Rules::Seat const mine = DungeonAsk::SeatOf(bot);
+    struct Candidate
+    {
+        Rules::Partner rank;
+        Player* player;
+    };
+    std::vector<Candidate> candidates;
+    // A lone questing bot, or a member of a questing group with a free seat (the group seen through its nearest
+    // member), on the bot's map within reach and the level gap, free to quest. O(the players in sight)
+    auto const consider = [&](Player* other)
+    {
+        if (!other || other == bot || !other->IsInWorld() || other->GetMap() != bot->GetMap())
+            return;
+        float const yards = bot->GetDistance(other);
+        uint32 const otherLevel = other->GetLevel();
+        Group* group = nullptr;
+        if (yards > reach || (otherLevel > level ? otherLevel - level : level - otherLevel) > config.LevelGap ||
+            !FreeToQuest(other, group))
+            return;
+        int fit = 0;
+        if (group)
+        {
+            if (group->GetMembersCount() >= MAX_MEMBERS)
+                return;
+            std::vector<Rules::Seat> seats;
+            for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+                if (Player* member = ref->GetSource())
+                    seats.push_back(DungeonAsk::SeatSeenBy(member, bot));  // a member on another map: its class
+            fit = Rules::Fit(mine, seats, config);
+        }
+        else
+        {
+            if (!Questing(other, false))
+                return;
+            fit = Rules::Fit(DungeonAsk::SeatOf(other), std::span<Rules::Seat const>(&mine, 1), config);
+        }
+        uint64 const side = group ? group->GetGUID().GetRawValue() : other->GetGUID().GetRawValue();
+        Rules::Partner const rank{fit, yards, side};
+        auto const seen = std::find_if(candidates.begin(), candidates.end(),
+                                       [side](Candidate const& known) { return known.rank.guid == side; });
+        if (seen == candidates.end())
+            candidates.push_back({rank, other});
+        else if (yards < seen->rank.yards)
+            *seen = {rank, other};
+    };
+    // At a tap the tapper is a candidate, in sight or not
+    consider(tapper);
+    for (ObjectGuid const& guid : botAI->GetAiObjectContext()->GetValue<GuidVector>("nearest friendly players")->Get())
+        consider(ObjectAccessor::GetPlayer(*bot, guid));
+    if (candidates.empty())
+        return false;
+    // Only the pairs that may be asked now: one refused or asking neighbour does not keep the bot from the others
+    uint64 const self = bot->GetGUID().GetRawValue();
+    uint32 const now = static_cast<uint32>(GameTime::GetGameTime().count());
+    {
+        std::lock_guard<std::mutex> lock(_state->formMutex);
+        std::erase_if(candidates, [this, self, now, &config](Candidate const& candidate)
+                      { return !_state->pairs.MayAsk(self, candidate.rank.guid, now, config); });
+    }
+    // WS17d (WS.51), WS.63: the best fit, then the nearest, then the lower guid; the first that is asked
+    std::sort(candidates.begin(), candidates.end(),
+              [](Candidate const& a, Candidate const& b) { return Rules::BetterPartner(a.rank, b.rank); });
+    for (Candidate const& candidate : candidates)
+        if (Ask(bot, candidate.player, cause, inputs))
+            return true;
+    return false;
+}
+
+void QuestGroupBoard::ClearAsked(Player* bot)
+{
+    uint64 const self = bot->GetGUID().GetRawValue();
+    Group const* group = bot->GetGroup();
+    uint64 const groupGuid = group ? group->GetGUID().GetRawValue() : 0;
+    std::lock_guard<std::mutex> lock(_state->formMutex);
+    _state->pairs.Clear(self);
+    if (groupGuid)
+        _state->pairs.Clear(groupGuid);
+}
 
 void QuestGroupBoard::AtMoment(Player* bot, Planner::GoalsInputs const& inputs)
 {
     if (!MayForm(GET_PLAYERBOT_AI(bot)))
         return;
-    if (Group const* group = bot->GetGroup(); group && group->GetMembersCount() >= MAX_MEMBERS)
-        return;
-    std::shared_ptr<FriendRules::FriendView const> const view = Friends::View();
-    std::vector<std::pair<uint32, uint32>> const& pairs = view->Of(bot->GetGUID().GetCounter());
-    if (pairs.empty())
-        return;
-    std::shared_ptr<Planner::WhoSnapshot const> const who = Planner::Who();
-    if (!who)
-        return;
-    uint32 const friendScore = sPlayerbotAIConfig.Friends.FriendScore;
-    uint32 const levelGap = QuestGroupConfigStorage().LevelGap;
-    uint32 const level = bot->GetLevel();
-    for (auto const& [partner, score] : pairs)
+    // The friend trigger first, then the sight trigger when it asked nobody: one ask a moment
+    auto const askFriend = [this, bot, &inputs]()
     {
-        if (score < friendScore)
-            continue;
-        // Online in the bot's zone and instance within the level gap, by the crowding pass's who (up to one pass old;
-        // Ask reads the bots themselves)
-        Planner::WhoEntry const* entry = who->Find(partner);
-        if (!entry || entry->zoneId != bot->GetZoneId() || entry->mapId != bot->GetMapId() ||
-            entry->instanceId != bot->GetInstanceId())
-            continue;
-        uint32 const gap = entry->level > level ? entry->level - level : level - entry->level;
-        if (gap > levelGap)
-            continue;
-        Player* other = ObjectAccessor::GetPlayer(bot->GetMap(), ObjectGuid::Create<HighGuid::Player>(partner));
-        if (other && Ask(bot, other, Trigger::Friend, &inputs))
-            return;
-    }
+        if (Group const* group = bot->GetGroup(); group && group->GetMembersCount() >= MAX_MEMBERS)
+            return false;
+        std::shared_ptr<FriendRules::FriendView const> const view = Friends::View();
+        std::vector<std::pair<uint32, uint32>> const& pairs = view->Of(bot->GetGUID().GetCounter());
+        if (pairs.empty())
+            return false;
+        std::shared_ptr<Planner::WhoSnapshot const> const who = Planner::Who();
+        if (!who)
+            return false;
+        uint32 const friendScore = sPlayerbotAIConfig.Friends.FriendScore;
+        uint32 const levelGap = QuestGroupConfigStorage().LevelGap;
+        uint32 const level = bot->GetLevel();
+        for (auto const& [partner, score] : pairs)
+        {
+            if (score < friendScore)
+                continue;
+            // Online in the bot's zone and instance within the level gap, by the crowding pass's who (up to one pass
+            // old; Ask reads the bots themselves)
+            Planner::WhoEntry const* entry = who->Find(partner);
+            if (!entry || entry->zoneId != bot->GetZoneId() || entry->mapId != bot->GetMapId() ||
+                entry->instanceId != bot->GetInstanceId())
+                continue;
+            uint32 const gap = entry->level > level ? entry->level - level : level - entry->level;
+            if (gap > levelGap)
+                continue;
+            Player* other = ObjectAccessor::GetPlayer(bot->GetMap(), ObjectGuid::Create<HighGuid::Player>(partner));
+            if (other && Ask(bot, other, Trigger::Friend, &inputs))
+                return true;
+        }
+        return false;
+    };
+    if (!askFriend())
+        AskInSight(bot, Trigger::Sight, &inputs);
 }
 
 bool QuestGroupBoard::Ask(Player* asker, Player* candidate, Trigger trigger, Planner::GoalsInputs const* askerInputs,
@@ -1434,8 +1550,8 @@ bool QuestGroupBoard::Ask(Player* asker, Player* candidate, Trigger trigger, Pla
     Group* candidateGroup = nullptr;
     if (!FreeToQuest(asker, askerGroup) || !FreeToQuest(candidate, candidateGroup))
         return false;
-    // WS16d-2 (WS.41): a bot in an interlude neither asks nor is asked, a refusal that spends no AskSeconds, so the
-    // pair is asked again at its next moment (PairMemory::TakeAsk; a player going to sell does not join at the camp)
+    // WS16d-2 (WS.41): a bot in an interlude neither asks nor is asked, a refusal that writes nothing, so the pair is
+    // asked again at its next moment (PairMemory::TakeAsk; a player going to sell does not join at the camp)
     bool const interlude = InInterlude(asker) || InInterlude(candidate);
     // Two groups never merge, and a member's own group is no ask
     if (askerGroup && candidateGroup)
@@ -1481,6 +1597,11 @@ bool QuestGroupBoard::Ask(Player* asker, Player* candidate, Trigger trigger, Pla
             return false;
         ++_state->asks;
     }
+    // WS18d: the ask taken, on the asker with its cause, ref the other side (the lone bot or the group); an ask again
+    // is the dropped yes's own ask
+    if (!again)
+        WorldLog::Decision(asker, WorldLogFormat::DecisionKind::QGroup, "ask", TriggerWord(trigger), 0.0f, {},
+                           askerGroup ? newcomer->GetGUID().GetCounter() : ref);
     // A full group and the level gap are answered here, before any plan is built (QuestGroupRules::Join's order)
     if (!group)
         levels.push_back(static_cast<uint8>(other->GetLevel()));
@@ -1493,6 +1614,7 @@ bool QuestGroupBoard::Ask(Player* asker, Player* candidate, Trigger trigger, Pla
         WorldLog::Decision(newcomer, WorldLogFormat::DecisionKind::QGroup, "refused",
                            Planner::QuestGroupRules::Word(answer), 0.0f, {}, ref);
         std::lock_guard<std::mutex> lock(_state->formMutex);
+        _state->pairs.Refused(self, side, now);
         ++_state->refused;
         return true;
     }
@@ -1601,7 +1723,10 @@ bool QuestGroupBoard::Ask(Player* asker, Player* candidate, Trigger trigger, Pla
     if (posted)
         ++_state->jobs;
     else
+    {
         ++_state->dropped;
+        _state->pairs.Release(self, side);  // no answer comes: the pair may be asked again at once
+    }
     return true;
 }
 
@@ -1713,6 +1838,18 @@ void QuestGroupBoard::Apply(FormAnswer const& answer)
         std::lock_guard<std::mutex> lock(_state->formMutex);
         ++((*_state).*counter);
     };
+    // WS18d (WS.63): the ask's pair is settled once, as the answer comes: a refusal stamps it for AskSeconds; a yes,
+    // joined or dropped below (an ask again is a new pair's ask), lets it be asked again at once
+    bool const refusal = !answer.built || answer.answer != Answer::Join;
+    {
+        uint64 const side =
+            answer.group ? ObjectGuid::Create<HighGuid::Group>(answer.group).GetRawValue() : answer.other;
+        std::lock_guard<std::mutex> lock(_state->formMutex);
+        if (refusal)
+            _state->pairs.Refused(answer.newcomer, side, static_cast<uint32>(GameTime::GetGameTime().count()));
+        else
+            _state->pairs.Release(answer.newcomer, side);
+    }
     Player* newcomer = ObjectAccessor::FindConnectedPlayer(ObjectGuid(answer.newcomer));
     if (!newcomer)
         return count(&State::dropped);
@@ -1730,7 +1867,7 @@ void QuestGroupBoard::Apply(FormAnswer const& answer)
         figures.Add({"step", answer.step});
     float const value = alone > 0.0f ? shared / alone : 0.0f;
     uint32 const ref = answer.group ? answer.group : ObjectGuid(answer.other).GetCounter();
-    if (!answer.built || answer.answer != Answer::Join)
+    if (refusal)
     {
         WorldLog::Decision(newcomer, WorldLogFormat::DecisionKind::QGroup, "refused",
                            answer.built ? Planner::QuestGroupRules::Word(answer.answer) : "no_plan", value, figures,
@@ -1749,9 +1886,6 @@ void QuestGroupBoard::Apply(FormAnswer const& answer)
         ++_state->dropped;
         if (!member || answer.tries >= AGAIN_TRIES)
             return;
-        uint64 const side =
-            answer.group ? ObjectGuid::Create<HighGuid::Group>(answer.group).GetRawValue() : answer.other;
-        _state->pairs.Forget(answer.newcomer, side);
         FormAnswer retry = answer;
         retry.asker = answer.newcomer;
         retry.other = member->GetGUID().GetRawValue();
@@ -1872,9 +2006,9 @@ bool QuestGroupBoard::HandleListCommand(ChatHandler* handler, char const* /*args
     QuestGroupBoard& board = Instance();
     {
         std::lock_guard<std::mutex> lock(board._state->formMutex);
-        handler->PSendSysMessage("QGROUP forming: asks {} jobs {} joins {} declined {} dropped {} pairs {}",
+        handler->PSendSysMessage("QGROUP forming: asks {} jobs {} joins {} declined {} dropped {} pairs {} asking {}",
                                  board._state->asks, board._state->jobs, board._state->joins, board._state->refused,
-                                 board._state->dropped, board._state->pairs.Size());
+                                 board._state->dropped, board._state->pairs.Stamped(), board._state->pairs.InFlight());
     }
     handler->PSendSysMessage("QGROUP list: {} groups", count);
     return true;

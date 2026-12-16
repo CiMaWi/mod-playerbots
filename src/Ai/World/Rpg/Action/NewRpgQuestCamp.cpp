@@ -4,8 +4,9 @@
  * or (at your option) any later version.
  */
 
-// Camp groups in the quest executor (groups-guilds WS.40-WS.42): the camp trigger, a party stop's mates and the step
-// to them, and awareness's judgement of a target with the danger entry it writes. Split from NewRpgQuestExec.cpp
+// Camp groups in the quest executor (groups-guilds WS.40-WS.42): the sight trigger's camp moments, a party stop's
+// mates and the step to them, and awareness's judgement of a target with the danger entry it writes. Split from
+// NewRpgQuestExec.cpp
 
 #include "NewRpgQuestCamp.h"
 
@@ -21,7 +22,6 @@
 #include "AwarenessRules.h"
 #include "BotTravel.h"
 #include "Creature.h"
-#include "DungeonAsk.h"
 #include "EliteQuestRules.h"
 #include "EventLog.h"
 #include "GoalInterface.h"
@@ -37,7 +37,6 @@
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
-#include "QuestGroupConfig.h"
 #include "QuestGroupRules.h"
 #include "QuestTakeRules.h"
 #include "Steering.h"
@@ -45,7 +44,7 @@
 #include "WorldLog.h"
 #include "WorldLogFormat.h"
 
-using NewRpgInternal::CampTrigger;
+using NewRpgInternal::AskInSight;
 using NewRpgInternal::QUEST_SCAN_YARDS;
 
 namespace
@@ -59,71 +58,22 @@ void Trace(Player* bot, std::string_view choice, std::string_view reason, float 
     if (PlayerbotAI* const botAI = GET_PLAYERBOT_AI(bot))
         botAI->ChainOn();
 }
-
-// Groups and guilds WS13c: whether the other bot's running quest order seeks the creature kind (its published need:
-// the order's seeks, kills and drops alike). The other is on the bot's map, so its map thread is the bot's
-bool SeeksKind(Player* other, uint32 entry)
-{
-    PlayerbotAI* ai = GET_PLAYERBOT_AI(other);
-    auto const* doing = ai ? std::get_if<NewRpgInfo::DoQuest>(&ai->rpgInfo.data) : nullptr;
-    if (!doing || !doing->order)
-        return false;
-    for (Planner::QuestOrderSeek const& seek : doing->order->seeks)
-        if (!seek.object && seek.entry == entry)
-            return true;
-    return false;
-}
 }  // namespace
 
 namespace NewRpgInternal
 {
-// Groups and guilds WS16d-2, the camp trigger (WS.41, in place of WS13c's trigger 1): the bot on a field order passes
-// over `creature`, tapped by another (cause Tap) or left by awareness's judgement (cause Left), and a bot on its map
-// within CampYards of the creature works an order that seeks its kind too: the best fit with the bot's party (WS17d),
-// then the nearest, of the tapper and the players the bot sees (its "nearest friendly players", a look the AI keeps
-// anyway). One search a look at most
-// (`lookMs`, the scan's QUEST_SCAN_MS), so a pack judged creature by creature asks once; the board's Ask holds the
-// free test, the interlude refusal and the pair limit
-void CampTrigger(PlayerbotAI* botAI, Player* bot, Creature* creature, QuestGroupBoard::Trigger cause, uint32& lookMs)
+// Groups and guilds WS18d (WS.58, WS.63), the sight trigger at the executor's camp moments (WS16d-2's, kept as
+// moments): the lone bot on a field order passes over a target another tapped (cause Tap; the tapper a candidate, in
+// sight or not) or awareness left (cause Left) and asks the best fit of the players it sees within AskYards
+// (QuestGroupBoard::AskInSight). One look a QUEST_SCAN_MS at most (`lookMs`), so a pack judged creature by creature
+// asks once
+void AskInSight(PlayerbotAI* botAI, Player* bot, Player* tapper, QuestGroupBoard::Trigger cause, uint32& lookMs)
 {
     uint32 const now = getMSTime();
-    if ((lookMs && getMSTimeDiff(lookMs, now) < QUEST_SCAN_MS) || !QuestGroupBoard::MayForm(botAI))
+    if ((lookMs && getMSTimeDiff(lookMs, now) < QUEST_SCAN_MS) || bot->GetGroup() || !QuestGroupBoard::MayForm(botAI))
         return;
     lookMs = now ? now : 1;
-    float const reach = static_cast<float>(QuestGroupConfigStorage().CampYards);
-    uint32 const entry = creature->GetEntry();
-    auto const fits = [bot, creature, reach, entry](Player* other)
-    {
-        return other && other != bot && other->IsInWorld() && other->GetMap() == bot->GetMap() &&
-               other->GetDistance(creature) <= reach && SeeksKind(other, entry);
-    };
-    // WS17d (WS.51): the best fit with the bot's party among those in reach, then the nearest, then the lower guid; the
-    // tapper has no first place. Each candidate's seat is a Player read, O(the bots in reach)
-    namespace Rules = Planner::QuestGroupRules;
-    std::vector<Rules::Seat> mine{DungeonAsk::SeatOf(bot)};
-    if (Group* group = bot->GetGroup())
-        for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
-            if (Player* member = ref->GetSource(); member && member != bot)
-                mine.push_back(DungeonAsk::SeatSeenBy(member, bot));  // a member on another map: its class
-    Player* partner = nullptr;
-    Rules::Partner best;
-    auto const consider = [&](Player* other)
-    {
-        if (!fits(other))
-            return;
-        Rules::Partner const candidate{Rules::Fit(DungeonAsk::SeatOf(other), mine, QuestGroupConfigStorage()),
-                                       other->GetDistance(creature), other->GetGUID().GetRawValue()};
-        if (!partner || Rules::BetterPartner(candidate, best))
-        {
-            partner = other;
-            best = candidate;
-        }
-    };
-    consider(creature->GetLootRecipient());
-    for (ObjectGuid const& guid : botAI->GetAiObjectContext()->GetValue<GuidVector>("nearest friendly players")->Get())
-        consider(ObjectAccessor::GetPlayer(*bot, guid));
-    if (partner)
-        QuestGroupBoard::Instance().NoteCamp(bot, partner, cause);
+    QuestGroupBoard::Instance().AskInSight(bot, cause, nullptr, tapper);
 }
 
 // Groups-guilds WS17f (WS.49): `QuestGroup spot` (id the stop's node; amount 0 set, 1 moved) and `quest_exec spot`
@@ -363,10 +313,15 @@ Planner::TargetJudgement NewRpgDoQuestAction::Judge(NewRpgInfo::DoQuest& data, C
         Planner::QuestOrderRun& run = *data.order;
         if (run.order.word == Planner::QuestOrderWord::Field && run.arrivedAt &&
             Planner::QuestFieldExec::NoteLeft(run, answer.weight, bot->GetLevel()))
+        {
             Planner::NoteDangerJudged(botAI, data.order->order, data.order->left);
-        // Groups and guilds WS16d-2, the camp trigger's cause left (WS.41), at every judgement (not only its row): a
-        // partner within reach makes the camp a party's
-        CampTrigger(botAI, bot, creature, QuestGroupBoard::Trigger::Left, campLookMs);
+            // Groups and guilds WS18d (WS.63): a new `left` judgement (a new lowest fight left) forgets the bot's
+            // refusals, before the ask below: the camp the pair was refused at is no longer what it was
+            QuestGroupBoard::Instance().ClearAsked(bot);
+        }
+        // Groups and guilds WS16d-2, WS18d: the sight trigger's cause left (WS.41), at every judgement (not only its
+        // row), one look a QUEST_SCAN_MS
+        AskInSight(botAI, bot, nullptr, QuestGroupBoard::Trigger::Left, campLookMs);
     }
     std::time_t const now = std::time(nullptr);
     auto const last = leftRows.find(guid);

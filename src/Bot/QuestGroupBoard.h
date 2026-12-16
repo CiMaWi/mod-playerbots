@@ -181,21 +181,25 @@ public:
     void Forget(uint32 group, uint32 code);
 
     // Forming (groups and guilds WS13c, plan 3.9 point 6, WS.28, WS.34): free bots form questing groups by themselves.
-    // Two triggers ask the evaluation job. The camp trigger (WS16d-2, WS.41, in place of WS13c's tap trigger): a bot on
-    // a field order passes over a quest target, tapped by another (cause tap) or left by awareness's judgement (cause
-    // left), while a free bot within CampYards of the target works an order that seeks it too (the executor's look is
-    // the moment, one ask a look at most). The friend trigger: a friend online in the bot's zone within the level gap,
-    // seen at the bot's moments. The job (a planner worker) builds the shared plan with the newcomer and
-    // each side's own route and answers by the one rule (QuestGroupRules::Join); a yes joins on the world thread
+    // Two triggers ask the evaluation job. The sight trigger (WS18d, WS.58, WS.63, in place of WS16d-2's camp trigger):
+    // a lone questing bot looks at the friendly players it sees within AskYards and asks one lone questing bot or
+    // questing group with a free seat, within the level gap and free to quest, the best fit then the nearest, whatever
+    // either targets; its moments are the bot's planner moments (cause sight) and its executor's passing over a target
+    // another tapped (cause tap) or awareness left (cause left). The friend trigger: a friend online in the bot's zone
+    // within the level gap, seen at the bot's moments, asked before the sight look (one ask a moment). Every ask taken
+    // writes `decision:qgroup ask` with its cause. The job (a planner worker) builds the shared plan with the newcomer
+    // and each side's own route and answers by the one rule (QuestGroupRules::Join); a yes joins on the world thread
     // with no invitation, master or summon: a pair makes a group, a group takes a lone bot, two groups never merge. A
-    // pair is asked at most once per AskSeconds; a bot in an interlude (InInterlude) neither asks nor is asked, and
-    // that refusal spends no AskSeconds; a test's bot, and every bot while FreeForming is off, only under the
+    // pair's ask in flight blocks the pair until its answer, a refusal for AskSeconds, and a new `left` judgement of a
+    // bot clears its refusals (QuestGroupRules::PairMemory); a bot in an interlude (InInterlude) neither asks nor is
+    // asked, and that refusal writes nothing; a test's bot, and every bot while FreeForming is off, only under the
     // constraint qgroups (WS.31, WS.45)
     enum class Trigger : uint8
     {
         Tap,
         Friend,
-        Left
+        Left,
+        Sight
     };
     // The bot's map thread, O(1): whether the bot may ask or be asked at all (a bot that plays free: persistent or
     // random, no master; a test's bot, and every bot while FreeForming is off, only under qgroups); the triggers' first
@@ -205,11 +209,17 @@ public:
     // errand trip or with an interlude goal (QuestGroupRules::Classify: an errand, a bag, the sick wait, the hearth);
     // the dead and the ghost running back are not free (FreeToQuest). A questing group's member so is away (WS13b)
     static bool InInterlude(Player* bot);
-    // The bot's map thread, the camp trigger: the bot passed over a target with the cause given (Tap or Left), and
-    // `partner` within the help reach works an order that seeks it too
-    void NoteCamp(Player* bot, Player* partner, Trigger cause);
-    // The bot's map thread, as its goals job goes out, trigger 2: the first friend online in its zone within the level
-    // gap (Friends::View, Planner::Who) that may be asked is asked about, one a moment
+    // The bot's map thread, the sight trigger: a lone questing bot asks the best fit of the friendly players it sees
+    // within AskYards (then the nearest; the next when one may not be asked), and at a tap `tapper` too (it may be out
+    // of sight). `inputs`: the bot's goals inputs when its goals job is going out (else built at the ask). The look is
+    // the AI's own "nearest friendly players", after the cheap gates. True: asked
+    bool AskInSight(Player* bot, Trigger cause, Planner::GoalsInputs const* inputs, Player* tapper = nullptr);
+    // The bot's map thread, a new `left` judgement of the bot (WS.63): the refusals of the bot, and of its questing
+    // group, are forgotten, so those pairs may be asked again at once
+    void ClearAsked(Player* bot);
+    // The bot's map thread, as its goals job goes out: the friend trigger, the first friend online in its zone within
+    // the level gap (Friends::View, Planner::Who) that may be asked; when it asked nobody, the sight trigger. One ask
+    // a moment
     void AtMoment(Player* bot, Planner::GoalsInputs const& inputs);
     // World thread, each world tick: the evaluation jobs' answers. A yes that still holds joins and sets the planner's
     // moment `group` for every member; every answer writes `decision:qgroup` on the newcomer. WS13d: the quests the

@@ -82,7 +82,7 @@
 #include "WorldPacket.h"
 #include "WorldSession.h"
 
-using NewRpgInternal::CampTrigger;
+using NewRpgInternal::AskInSight;
 using NewRpgInternal::QUEST_SCAN_YARDS;
 
 namespace
@@ -851,9 +851,10 @@ bool NewRpgDoQuestAction::LookOrder(NewRpgInfo::DoQuest& data)
                 add(creature->GetEntry(), false, creature->GetGUID().GetRawValue(), creature->GetSpawnId(),
                     creature->GetPositionX(), creature->GetPositionY());
             }
-        // Groups and guilds WS16d-2, the camp trigger's cause tap (WS.41): the pass-over of a target another tapped
+        // Groups and guilds WS16d-2, WS18d: the sight trigger's cause tap (WS.41): the pass-over of a target another
+        // tapped, its tapper a candidate
         if (passedOver)
-            CampTrigger(botAI, bot, passedOver, QuestGroupBoard::Trigger::Tap, campLookMs);
+            AskInSight(botAI, bot, passedOver->GetLootRecipient(), QuestGroupBoard::Trigger::Tap, campLookMs);
     }
     if (!objectEntries.empty())
     {

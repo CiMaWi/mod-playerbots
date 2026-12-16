@@ -465,7 +465,7 @@ constexpr Line TABLE[] = {
     {Kind::QuestExec, ORDER_END, "danger", "Leaving {place|this place}: too dangerous"},
     {Kind::QuestExec, ORDER_END, "stall_net", "Leaving {place|this place}: no progress here"},
     {Kind::Trip, LEG_FAILED, "", "Gave up part of the way{:why}", Why::Leg},
-    // Questing groups (WS.44): a refused ask and a stay say nothing. join: the newcomer's two rates
+    // Questing groups (WS.44): an ask (WS18d), a refused ask and a stay say nothing. join: the newcomer's two rates
     {Kind::QGroup, "join", "", "Grouping with {members|others}: {shared} a minute together, {alone} alone"},
     {Kind::QGroup, "joined", "", "{who|Someone} joined the group"},
     {Kind::QGroup, "leave", "", "Leaving the group{:why}", Why::Leave},
