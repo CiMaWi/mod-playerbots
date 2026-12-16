@@ -18,6 +18,8 @@
 #include "AiObjectContext.h"
 #include "Bag.h"
 #include "BotTraitMgr.h"
+#include "CheckMountStateAction.h"
+#include "EnchantPieces.h"
 #include "Group.h"
 #include "Item.h"
 #include "ItemBotFacts.h"
@@ -28,6 +30,7 @@
 #include "ItemUseKinds.h"
 #include "ItemWorthRules.h"
 #include "Map.h"
+#include "MountRules.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
@@ -85,6 +88,8 @@ struct Holdings
     std::vector<std::uint32_t> auraGroups;
     std::vector<std::int32_t> auraAmounts;
     std::array<std::uint32_t, 2> coat{};  // WI8b: the temporary enchantment on the main and the off hand, 0: none
+    std::vector<Item*> scrolls;           // WPC36b: the enchant scrolls in the bags (EnchantPieces::ScrollSpellOf)
+    std::vector<std::uint32_t> worn;      // with a scroll held: the worn pieces' entries and permanent enchants
 };
 
 // The weapon slots a coating goes on, in order (the ranged slot's weapon is no melee weapon)
@@ -95,6 +100,8 @@ void AddItem(Player* bot, Item* item, ItemUseIndex const& index, Holdings& held)
     ItemTemplate const* proto = item ? item->GetTemplate() : nullptr;
     if (!proto || proto->Class != ITEM_CLASS_CONSUMABLE)
         return;
+    if (EnchantPieces::ScrollSpellOf(proto))
+        held.scrolls.push_back(item);
 
     for (ItemUse::Record const& record : index.OfItem(proto->ItemId))
     {
@@ -135,6 +142,14 @@ void ReadBags(Player* bot, Holdings& held)
         if (Bag* pack = bot->GetBagByPos(bag))
             for (std::uint32_t slot = 0; slot < pack->GetBagSize(); ++slot)
                 AddItem(bot, pack->GetItemByPos(static_cast<std::uint8_t>(slot)), index, held);
+    // a scroll's piece may change without the bags (a new piece worn, an enchant put on): the read sees it
+    if (!held.scrolls.empty())
+        for (std::uint8_t slot = EQUIPMENT_SLOT_START; slot < EQUIPMENT_SLOT_END; ++slot)
+            if (Item* piece = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot))
+            {
+                held.worn.push_back(piece->GetEntry());
+                held.worn.push_back(piece->GetEnchantmentId(PERM_ENCHANTMENT_SLOT));
+            }
 }
 
 // The spell groups (with their parents: the store expands groups of groups) of each positive aura on the bot that
@@ -190,6 +205,13 @@ std::uint64_t SignatureOf(Holdings const& held)
         Mix(hash, held.auraGroups[i]);
         Mix(hash, static_cast<std::uint32_t>(held.auraAmounts[i]));
     }
+    for (Item const* scroll : held.scrolls)
+    {
+        Mix(hash, scroll->GetEntry());
+        Mix(hash, scroll->GetCount());
+    }
+    for (std::uint32_t const value : held.worn)
+        Mix(hash, value);
     return hash;
 }
 
@@ -294,7 +316,16 @@ bool UseNext(Player* bot, ItemUse::BuffState& state, std::uint32_t nowMs)
 
         ItemUse::Request const request = weapon ? ItemUse::OnItem(item, weapon, ItemUse::Caller::Buff)
                                                 : ItemUse::OnSelf(item, ItemUse::Caller::Buff);
-        ItemUse::Cause const cause = ItemUse::Check(bot, request);
+        std::uint32_t engine = 0;
+        ItemUse::Cause cause = ItemUse::Check(bot, request, &engine);
+        // WPC36b: the core casts no item mounted; a player's client leaves a ground mount for the use (the hearth's
+        // rule, UseHearthStone), in the air that would be a fall. Asked again at once, before a trip mounts again
+        if (cause == ItemUse::Cause::Engine && engine == SPELL_FAILED_NOT_MOUNTED && !bot->IsFlying() &&
+            !bot->IsInFlight())
+        {
+            CheckMountStateAction::Dismount(bot, MountRules::How::Item);
+            cause = ItemUse::Check(bot, request, &engine);
+        }
         state.triedMs = nowMs;
         if (cause == ItemUse::Cause::None)
         {
@@ -309,6 +340,9 @@ bool UseNext(Player* bot, ItemUse::BuffState& state, std::uint32_t nowMs)
         }
         if (Retries(cause))
             return false;
+        // a refusal at Check writes no row: the debug log names the dropped use
+        LOG_DEBUG("playerbots", "[ItemBuff] {} queued use of item {} dropped at check: {}", bot->GetName(), next.entry,
+                  ItemUse::CauseWord(cause));
         state.queue.erase(state.queue.begin());
     }
     return false;
@@ -381,19 +415,27 @@ bool UseBuffItemsAction::Execute(Event /*event*/)
         return false;
 
     state.queue.clear();
-    if (held.list.empty())
+    // WPC36b: a held enchant scroll goes on the worn piece it is worth most on, one at a time
+    std::vector<EnchantPieces::ScrollUse> const scrolls = EnchantPieces::ScrollUsesOf(botAI, held.scrolls);
+    if (held.list.empty() && scrolls.empty())
         return false;
 
     ItemUse::BuffWeights weights{};
-    ItemUse::BuffBot const buffBot = BuffBotOf(botAI, bot, held, ahead, weights);
-    std::vector<ItemUse::BuffPick> const picks = ItemUse::PickBuffs(buffBot, held.list, held.records);
-
-    std::vector<HandPick> const coats = PickCoats(bot, buffBot, held);
+    std::vector<ItemUse::BuffPick> picks;
+    std::vector<HandPick> coats;
+    if (!held.list.empty())
+    {
+        ItemUse::BuffBot const buffBot = BuffBotOf(botAI, bot, held, ahead, weights);
+        picks = ItemUse::PickBuffs(buffBot, held.list, held.records);
+        coats = PickCoats(bot, buffBot, held);
+    }
 
     // A read that found the bags or auras changed (the bot's own uses among them) writes its rows only when it uses
     // something; a change of what is ahead (or the console's order) writes them always
     if (!changed && std::none_of(picks.begin(), picks.end(), [](ItemUse::BuffPick const& pick) { return pick.use; }) &&
-        std::none_of(coats.begin(), coats.end(), [](HandPick const& hand) { return hand.pick.use; }))
+        std::none_of(coats.begin(), coats.end(), [](HandPick const& hand) { return hand.pick.use; }) &&
+        std::none_of(scrolls.begin(), scrolls.end(), [](EnchantPieces::ScrollUse const& use)
+                     { return use.verdict == EnchantPieces::ScrollVerdict::Use; }))
         return false;
 
     ItemUse::BuffUse food;
@@ -419,6 +461,21 @@ bool UseBuffItemsAction::Execute(Event /*event*/)
                            ItemUse::BuffReasonWord(hand.pick.reason), hand.pick.score, {}, entry.item.entry);
         if (hand.pick.use)
             state.queue.push_back(ItemUse::BuffUse{entry.item.guid, entry.item.entry, hand.slot});
+    }
+    for (EnchantPieces::ScrollUse const& use : scrolls)
+    {
+        if (use.verdict == EnchantPieces::ScrollVerdict::Later)
+            continue;
+        bool const put = use.verdict == EnchantPieces::ScrollVerdict::Use;
+        std::string_view const reason = put                                                  ? "enchant"
+                                        : use.verdict == EnchantPieces::ScrollVerdict::Stock ? "stock"
+                                                                                             : "no_piece";
+        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::ItemBuff, put ? "use:scroll" : "skip:scroll", reason,
+                           static_cast<float>(use.worth), {{"slot", static_cast<float>(use.slot)}},
+                           use.scroll->GetEntry());
+        if (put)
+            state.queue.push_back(
+                ItemUse::BuffUse{use.scroll->GetGUID().GetRawValue(), use.scroll->GetEntry(), use.slot});
     }
     if (food.entry)
         state.queue.push_back(food);

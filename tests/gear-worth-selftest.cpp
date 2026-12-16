@@ -882,6 +882,18 @@ void CheckScroll()
     Check(ScrollWorth::Pick(offers, 300) == GearWorth::NO_OFFER, "scroll pick: none affordable");
     Check(ScrollWorth::Pick({offers[1]}, 100000) == GearWorth::NO_OFFER, "scroll pick: never above its ceiling");
 
+    // The visit's line (WPC36b): Pick's offer; without one the offer of the most worth, whose line the buy step skips
+    // with its reason (the ceiling, the gold) and so writes the row a scroll worth something leaves; never one
+    // without offers
+    Check(ScrollWorth::Choose(offers, 100000) == 2, "scroll line: the pick when there is one");
+    Check(ScrollWorth::Choose(offers, 300) == 1, "scroll line: none affordable, the offer of the most worth");
+    Check(ScrollWorth::Choose({offers[1]}, 100000) == 0, "scroll line: over its ceiling, still the line to skip");
+    Check(ScrollWorth::Pick({offers[1]}, 100000) == GearWorth::NO_OFFER,
+          "control: Pick alone leaves an over-ceiling scroll without a line, so without a row");
+    Check(ScrollWorth::Choose({}, 100000) == GearWorth::NO_OFFER, "scroll line: no offers, no line");
+    Check(AuctionRules::CeilingOf(GearWorth::GearLine(2, 9000, 0, reserve)) == offers[1].ceiling,
+          "scroll line: the line's ceiling is the offer's, so the buy step refuses what Pick refused");
+
     // Put on or kept: against what the market pays
     Check(!ScrollWorth::Applies(0, 0, reserve), "apply: no worth, kept");
     Check(ScrollWorth::Applies(10, 0, reserve), "apply: no market price, any worth");

@@ -115,6 +115,21 @@ inline std::size_t Pick(std::vector<GearWorth::Offer> const& offers, std::uint64
     return GearWorth::BestBuy(offers, 0, spendable);
 }
 
+// The visit's scroll line (WPC36b): the one Pick buys, else the offer of the most worth (the first of equals), whose
+// line the buy step then skips with the reason it fails on (over its ceiling, beyond the gold), so a scroll worth
+// something that is not bought writes its row; NO_OFFER only without offers
+inline std::size_t Choose(std::vector<GearWorth::Offer> const& offers, std::uint64_t spendable)
+{
+    std::size_t const picked = Pick(offers, spendable);
+    if (picked != GearWorth::NO_OFFER)
+        return picked;
+    std::size_t nearest = GearWorth::NO_OFFER;
+    for (std::size_t i = 0; i < offers.size(); ++i)
+        if (nearest == GearWorth::NO_OFFER || offers[i].worth > offers[nearest].worth)
+            nearest = i;
+    return nearest;
+}
+
 // Whether a held scroll is put on now rather than kept as stock: its worth to the bot, priced as a purchase, reaches
 // what the market pays for it (typicalCopper, 0 when nothing is known: then any worth). One rule for a bought and a
 // made scroll, so no purchase needs a mark: a made one goes on its maker only when wearing it beats selling it, and a

@@ -16,6 +16,7 @@
 #include "CheckMountStateAction.h"
 #include "CraftRecord.h"
 #include "CraftRules.h"
+#include "EnchantPieces.h"
 #include "EnchantRules.h"
 #include "EventLog.h"
 #include "GameObject.h"
@@ -45,7 +46,6 @@
 #include "SkillPathTypes.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
-#include "StatsWeightCalculator.h"
 #include "Timer.h"
 #include "WorldLog.h"
 #include "WorldLogFormat.h"
@@ -161,60 +161,24 @@ Item* SmallestStackOf(Player* bot, uint32 entry)
 
 Recipes::Recipe const* RecipeOf(Recipes::RecipeIndex const& index, uint32 spell) { return index.RecipeOf(spell); }
 
-// WPC34: the permanent enchant a recipe spell puts on (its SPELL_EFFECT_ENCHANT_ITEM), 0 for none (a processing
-// spell, a temporary enchant)
-uint32 PermanentEnchantOf(uint32 spell)
-{
-    SpellInfo const* info = sSpellMgr->GetSpellInfo(spell);
-    if (!info)
-        return 0;
-    for (SpellEffectInfo const& effect : info->Effects)
-        if (effect.Effect == SPELL_EFFECT_ENCHANT_ITEM && effect.MiscValue > 0)
-            return static_cast<uint32>(effect.MiscValue);
-    return 0;
-}
+using EnchantPieces::PermanentEnchantOf;
 
 // WPC34: the worn piece of the bot's own an enchant recipe goes on (EnchantRules::PieceFor); null when none takes
 // it. The present enchant and the new one are scored by gear's score for the bot (the equip compare's setup, R2)
-// only where a fitting piece holds another enchant; a piece without one needs no score
+// only where a fitting piece holds another enchant; a piece without one needs no score (EnchantPieces::Read)
 Item* EnchantTarget(Player* bot, uint32 spell)
 {
     uint32 const enchantId = PermanentEnchantOf(spell);
     SpellInfo const* info = enchantId ? sSpellMgr->GetSpellInfo(spell) : nullptr;
     if (!info)
         return nullptr;
-    EnchantRules::Enchant const enchant{enchantId, info->BaseLevel,
-                                        info->HasAttribute(SPELL_ATTR2_ALLOW_LOW_LEVEL_BUFF)};
-    std::unique_ptr<StatsWeightCalculator> calculator;
-    std::vector<EnchantRules::Piece> worn;
-    std::vector<Item*> items;
-    for (uint8 slot = EQUIPMENT_SLOT_START; slot < EQUIPMENT_SLOT_END; ++slot)
-    {
-        Item* item = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot);
-        if (!item || !item->IsFitToSpellRequirements(info))
-            continue;
-        ItemTemplate const* proto = item->GetTemplate();
-        EnchantRules::Piece piece;
-        piece.slot = slot;
-        piece.fits = true;
-        piece.level = proto->RequiredLevel ? proto->RequiredLevel : proto->ItemLevel;
-        piece.present = item->GetEnchantmentId(PERM_ENCHANTMENT_SLOT);
-        if (piece.present && piece.present != enchantId)
-        {
-            if (!calculator)
-            {
-                calculator = std::make_unique<StatsWeightCalculator>(bot);
-                calculator->SetUpForEquipCompare();
-            }
-            bool const ranged = proto->IsRangedWeapon();
-            piece.presentScore = calculator->CalculateEnchant(piece.present, proto->Delay, ranged);
-            piece.score = calculator->CalculateEnchant(enchantId, proto->Delay, ranged);
-        }
-        worn.push_back(piece);
-        items.push_back(item);
-    }
-    std::optional<std::size_t> const chosen = EnchantRules::PieceFor(worn, enchant);
-    return chosen ? items[*chosen] : nullptr;
+    EnchantPieces::Worn const worn = EnchantPieces::Read(bot, info, enchantId, nullptr);
+    std::vector<EnchantRules::Piece> pieces;
+    pieces.reserve(worn.pieces.size());
+    for (ScrollWorth::Piece const& piece : worn.pieces)
+        pieces.push_back(piece.piece);
+    std::optional<std::size_t> const chosen = EnchantRules::PieceFor(pieces, EnchantPieces::EnchantOf(info, enchantId));
+    return chosen ? worn.items[*chosen] : nullptr;
 }
 
 // The queue positions a craft errand's stop looks at (one craft visit each at most)
