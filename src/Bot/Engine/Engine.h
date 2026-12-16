@@ -131,6 +131,9 @@ protected:
     uint32 strategyTypeMask;
     bool hasTargetExclusions = false;
     uint32 buildCount = 0;
+    // FP2 (CF13c): the permission that last switched the fight source's reach row on; its multipliers are asked at
+    // every check while the row is on (the action lives in the AI's context)
+    Action* permitted = nullptr;
     NamedObjectFactoryList<ActionNode> actionNodeFactories;
 };
 

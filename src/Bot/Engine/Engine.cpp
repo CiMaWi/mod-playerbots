@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "Action.h"
+#include "AttackAction.h"
 #include "Awareness.h"
 #include "BotTravel.h"
 #include "CombatNames.h"
@@ -26,6 +27,7 @@
 #include "PerfMonitor.h"
 #include "Playerbots.h"
 #include "Queue.h"
+#include "ReachTargetActions.h"
 #include "SpecTable.h"
 #include "StallLog.h"
 #include "Steering.h"
@@ -300,6 +302,21 @@ bool Engine::DoNextAction(Unit* /*unit*/, uint32 /*depth*/, bool minimal)
     float idleRelevance = 0.0f;
     char const* followerFate = "not reached";
 
+    // FP2 (CF13c): a reach row a permission switched on stays on while that action's multipliers allow it; a veto
+    // (an encounter's, the skill layer's delay) switches it off at this check, as it would refuse the action itself
+    if (permitted && botAI->GetState() == BOT_STATE_COMBAT && this == botAI->GetCurrentEngine() &&
+        Steering::FightRowOn(botAI, Steering::FightRow::Reach))
+        for (Multiplier* multiplier : multipliers)
+            if (multiplier->GetValue(permitted) <= 0.0f)
+            {
+                LogAction("Multiplier %s switched the reach row of %s off", multiplier->getName().c_str(),
+                          permitted->getName().c_str());
+                Steering::FightAllow(botAI, Steering::FightRow::Reach, false);
+                break;
+            }
+    // FP2: a permission ran this pass; later movement actions are skipped (casts and attacks still run)
+    bool permissionRan = false;
+
     while (++iterations <= iterationsPerTick)
     {
         basket = queue.Peek();
@@ -324,6 +341,14 @@ bool Engine::DoNextAction(Unit* /*unit*/, uint32 /*depth*/, bool minimal)
             if (offTraced)
                 CombatTrace::OffEngineRejected(botAI, nullptr, actionNode->getName(),
                                                CombatTrace::RejectReason::Unknown, relevance);
+        }
+        else if (permissionRan && CombatTally::IsMove(action) && !dynamic_cast<AttackAction*>(action))
+        {
+            // FP2: the layer moves the bot after a permission; a follow or formation step lower in the list cannot win
+            LogAction("A:%s - SKIPPED (a permission ran)", action->getName().c_str());
+            if (rejects)
+                rejects->Add(botAI, action, action->getName(), CombatTrace::RejectReason::Vetoed, relevance,
+                             "fight permission", 0.0f);
         }
         else if (bool const follower = idleTrip && action->getName() == "new rpg travel";
                  ClearRefusal(botAI, castRead) && action->isUseful())
@@ -409,6 +434,15 @@ bool Engine::DoNextAction(Unit* /*unit*/, uint32 /*depth*/, bool minimal)
                     MultiplyAndPush(actionNode->getContinuers(), relevance, false, event, "cont");
                     lastRelevance = relevance;
                     delete actionNode;  // Safe memory management
+                    // FP2 (CF13c): a permission only switched its row on; the pass goes on, so a cast or an attack
+                    // can run this tick (the tally keeps the move unless one does)
+                    if (ReachTargetAction const* reach = dynamic_cast<ReachTargetAction const*>(action);
+                        reach && reach->Granted())
+                    {
+                        permissionRan = true;
+                        permitted = action;
+                        continue;
+                    }
                     break;
                 }
                 else
@@ -470,6 +504,7 @@ bool Engine::DoNextAction(Unit* /*unit*/, uint32 /*depth*/, bool minimal)
 
         delete actionNode;  // Always delete after processing the action node
     }
+    actionExecuted |= permissionRan;
 
     if (time(nullptr) - currentTime > 1)
     {

@@ -4281,6 +4281,9 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
         spellInfo->CalcCastTime(bot) > 0)
     {
         // bot->StopMoving();
+        // FP5 (CF13c): refused only because the bot moves; inside its role's reach the fight source holds it
+        // REFUSED_HOLD_MS so the next check casts, outside it the bot keeps walking (the rule decides)
+        Steering::FightMoveRefused(this);
         SetNextCheckDelay(sPlayerbotAIConfig.ReactDelay);
         delete spell;
         restoreFocusSelection();
@@ -4549,6 +4552,7 @@ bool PlayerbotAI::CastSpell(uint32 spellId, float x, float y, float z, Item* ite
         spellInfo->CalcCastTime(bot) > 0)
     {
         // bot->StopMoving();
+        Steering::FightMoveRefused(this);  // FP5 (CF13c), as the unit cast's wait
         SetNextCheckDelay(sPlayerbotAIConfig.ReactDelay);
         delete spell;
         return false;

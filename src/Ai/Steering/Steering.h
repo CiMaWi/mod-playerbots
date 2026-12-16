@@ -147,8 +147,9 @@ struct Store
     // on (FP2: a bit per FightRow; Danger from the start, the others until the selected target changes from
     // fightLatchTarget) with the reach's anchor and yards an action latched; when a row was last refused only because
     // the bot moved (FP5); FP3's clocks: since when a movement not the layer's has the bot, when the AI's last raw move
-    // went through; the anchor's sight as last asked; per unit of `units` whether it fights the bot or its group;
-    // counters: fights armed, steps that ran the rule
+    // went through; the anchor's sight as last asked; the last step's why for the anchor of an on reach row (FP4: the
+    // action orders the path; 0: no such step); per unit of `units` whether it fights the bot or its group; counters:
+    // fights armed, steps that ran the rule
     bool fightArmed = false;
     FightPlaceRules::Memory fightMemory;
     FightPlaceRules::Role fightRole = FightPlaceRules::Role::Melee;
@@ -165,6 +166,8 @@ struct Store
     std::uint64_t fightSightId = 0;
     bool fightSight = true;
     std::uint32_t fightSightMs = 0;
+    FightPlaceRules::Why fightWhy = FightPlaceRules::Why::Ended;
+    std::uint64_t fightWhyAnchor = 0;
     std::array<bool, SteeringRules::UNITS_MAX> fightsUs{};
     std::uint32_t fightsArmed = 0;
     std::uint32_t fightSteps = 0;
@@ -247,8 +250,13 @@ void BeginFight(PlayerbotAI* botAI);
 void EndFight(PlayerbotAI* botAI);
 // FP2: an action switches its row on, for the anchor (`anchorId`: the target, a healer's patient; 0 keeps the last)
 // within `reach` yd of its centre, or off (a veto). A row switched on stays on until the bot's selected target changes
-// or the fight ends
-void FightAllow(PlayerbotAI* botAI, FightRow row, bool on, std::uint64_t anchorId = 0, float reach = 0.0f);
+// or the fight ends. False when no fight is armed: the action moves as before
+bool FightAllow(PlayerbotAI* botAI, FightRow row, bool on, std::uint64_t anchorId = 0, float reach = 0.0f);
+// FP4: the last step with the reach row on for `anchorId` left the approach to the action's path (Why Path or
+// CannotOrder). False before such a step ran: the action waits one step
+bool FightWantsPath(PlayerbotAI* botAI, std::uint64_t anchorId);
+// FP2: the row is on (the engine asks the action that switched it on about a veto at each check)
+bool FightRowOn(PlayerbotAI* botAI, FightRow row);
 // FP5: a row was refused only because the bot moves; in its role's reach the bot stands for REFUSED_HOLD_MS
 void FightMoveRefused(PlayerbotAI* botAI);
 // CF.103: Fight's own order moves the bot now. O(list)

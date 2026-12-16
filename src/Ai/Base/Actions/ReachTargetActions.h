@@ -23,9 +23,15 @@ public:
     bool Execute(Event event) override;
     bool isUseful() override;
     std::string const GetTargetName() override;
+    // FP2 (CF13c): the last Execute only switched the fight source's reach row on; the layer moves the bot, and the
+    // engine's pass goes on to casts and attacks
+    bool Granted() const { return granted; }
 
 protected:
     float distance;
+    // A permission in a fight (reach melee, spell, party member to heal); the others move as before
+    bool permission = true;
+    bool granted = false;
 };
 
 class CastReachTargetSpellAction : public CastSpellAction

@@ -773,6 +773,7 @@ void ForgetFight(Store& store)
     store.fightForeign = false;
     store.fightRaw = false;
     store.fightSightId = 0;
+    store.fightWhyAnchor = 0;
 }
 
 void End(PlayerbotAI* botAI, Player* bot, Store& store, EndWhy why)
@@ -1432,6 +1433,7 @@ void KeepFight(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now,
         store.fightRefused && getMSTimeDiff(store.fightRefusedMs, now) < FightPlaceRules::REFUSED_HOLD_MS;
     if (!casting && !refused && !(store.fightAllow & FIGHT_LATCHED))
     {
+        store.fightWhyAnchor = 0;
         SteeringRules::Clear(store.list, fight);
         FightLeft(bot, store, held, FightPlaceRules::Why::Entries);
         return;
@@ -1498,6 +1500,8 @@ void KeepFight(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now,
         FightPlaceRules::Entries(f, store.fightMemory, entries.data(), entries.size());
     store.fightMemory = result.memory;
     ++store.fightSteps;
+    store.fightWhy = result.why;
+    store.fightWhyAnchor = f.allowReach ? f.targetId : 0;
     if (HasFightRow(entries.data(), result.count))
     {
         SteeringRules::Replace(store.list, fight, entries.data(), result.count, now, RENEW_LAPSE_MS);
@@ -2108,11 +2112,11 @@ void EndFight(PlayerbotAI* botAI)
     botAI->AddWork(BotWork::Steer);
 }
 
-void FightAllow(PlayerbotAI* botAI, FightRow row, bool on, std::uint64_t anchorId, float reach)
+bool FightAllow(PlayerbotAI* botAI, FightRow row, bool on, std::uint64_t anchorId, float reach)
 {
     Store* store = botAI->steering.get();
     if (!store || !store->fightArmed)
-        return;
+        return false;
     std::uint8_t const bit = FightBit(row);
     std::uint8_t const before = store->fightAllow;
     if (!on)
@@ -2134,9 +2138,23 @@ void FightAllow(PlayerbotAI* botAI, FightRow row, bool on, std::uint64_t anchorI
         store->fightAllow = static_cast<std::uint8_t>(store->fightAllow | bit);
     }
     if (store->fightAllow == before)
-        return;
+        return true;
     store->due = true;
     botAI->AddWork(BotWork::Steer);
+    return true;
+}
+
+bool FightWantsPath(PlayerbotAI* botAI, std::uint64_t anchorId)
+{
+    Store const* store = botAI->steering.get();
+    return store && store->fightArmed && anchorId && store->fightWhyAnchor == anchorId &&
+           (store->fightWhy == FightPlaceRules::Why::Path || store->fightWhy == FightPlaceRules::Why::CannotOrder);
+}
+
+bool FightRowOn(PlayerbotAI* botAI, FightRow row)
+{
+    Store const* store = botAI->steering.get();
+    return store && store->fightArmed && (store->fightAllow & FightBit(row));
 }
 
 void FightMoveRefused(PlayerbotAI* botAI)
