@@ -58,7 +58,9 @@
 // per minute shared and alone, the far route's place, the build time per member beside the single build's, and the
 // stays counted twice (one quest's kill objective in two needs of different members), and (WS3a) the elite and group
 // quests the party's fight strength lists and those it is offered with their missing members. It also checks that a
-// group of one is the bot's own route on every state
+// group of one is the bot's own route on every state. WS18c: it also prints the one rule's joins and stays on pairs by
+// the quests both hold (no shared objective, kills, items, both), on the same pairs with a danger entry at the shared
+// plan's first kill stop, and on groups by size
 
 #include <algorithm>
 #include <array>
@@ -1601,6 +1603,53 @@ constexpr std::size_t GROUP_LEVEL_GAP = 4;       // WS.3, WS.28: about the yello
 constexpr std::uint64_t TWIN_GUID = 1ull << 40;  // added to a state's guid for its twin
 constexpr float TWIN_TOLERANCE = 0.001f;         // a twin below its own rate by more is below
 constexpr std::size_t TWIN_ROWS = 6;             // the twins below alone printed with their routes
+constexpr std::size_t TABLE_PAIRS = 60;          // WS18c: pairs built per overlap class, spread over those found
+constexpr std::size_t TABLE_GROUPS = 150;        // WS18c: cycling groups of the size table
+
+// groups-guilds WS18c: what two bots' open objectives of the quests both hold have in common
+enum class Overlap : std::uint8_t
+{
+    None,
+    Kills,
+    Items,
+    Both,
+    Count
+};
+constexpr std::size_t OVERLAPS = static_cast<std::size_t>(Overlap::Count);
+constexpr std::array<char const*, OVERLAPS> OVERLAP_NAMES = {"none", "kills", "items", "both"};
+
+// One row of the join and stay tables: the one rule's verdicts on groups built, each member asked once as the
+// newcomer to the others
+struct Tally
+{
+    std::size_t groups{0};
+    std::size_t members{0};
+    std::size_t joins{0};
+    std::size_t formed{0};  // groups with at least one such join
+    std::size_t stays{0};
+    std::size_t whole{0};       // groups in which every member stays
+    std::vector<float> ratios;  // shared over alone per member with a rate alone
+
+    static double Percent(std::size_t part, std::size_t of)
+    {
+        return of ? 100.0 * static_cast<double>(part) / static_cast<double>(of) : 0.0;
+    }
+
+    std::string Text() const
+    {
+        std::vector<float> sorted = ratios;
+        std::sort(sorted.begin(), sorted.end());
+        auto const at = [&sorted](std::size_t quarter)
+        { return sorted.empty() ? 0.0 : static_cast<double>(sorted[(sorted.size() - 1) * quarter / 4]); };
+        char text[224];
+        std::snprintf(text, sizeof(text),
+                      "%3zu groups, joins %3zu/%3zu (%5.1f %%), form %5.1f %%, stay %5.1f %%, all stay %5.1f %%, "
+                      "shared/alone p25 %.2f p50 %.2f p75 %.2f",
+                      groups, joins, members, Percent(joins, members), Percent(formed, groups), Percent(stays, members),
+                      Percent(whole, groups), at(1), at(2), at(3));
+        return text;
+    }
+};
 
 struct GroupMemberData
 {
@@ -1653,6 +1702,13 @@ struct Groups
     std::vector<std::string> twinRows{};
     std::vector<std::string> rows{};
     std::vector<std::string> routes{};
+    // WS18c: the join and stay tables
+    std::array<std::size_t, OVERLAPS> pairsFound{};
+    std::array<Tally, OVERLAPS> pairsAll{};
+    std::array<Tally, OVERLAPS> pairsKill{};    // those whose shared plan has a kill stop, as they are
+    std::array<Tally, OVERLAPS> pairsDanger{};  // the same pairs with a danger entry at that stop's node
+    std::array<std::size_t, OVERLAPS> dangerWorked{};
+    std::array<Tally, GroupRoute::MAX_MEMBERS + 1> sizes{};
 
     std::uint32_t ZoneAt(std::uint32_t map, float x, float y, float z) const
     {
@@ -1712,8 +1768,8 @@ struct Groups
     }
 
     // Groups of one map, zone and side, by level: windows of 2, 3 and 4 distinct bots within the level gap
-    std::vector<std::vector<GroupMemberData const*>> Form(
-        std::vector<std::unique_ptr<GroupMemberData>> const& all) const
+    std::vector<std::vector<GroupMemberData const*>> Form(std::vector<std::unique_ptr<GroupMemberData>> const& all,
+                                                          std::size_t most) const
     {
         std::map<std::array<std::uint32_t, 3>, std::vector<GroupMemberData const*>> buckets;
         for (auto const& data : all)
@@ -1751,14 +1807,182 @@ struct Groups
             }
         }
         // spread over the buckets when there are more than asked for
-        if (groups.size() > limit)
+        if (groups.size() > most)
         {
             std::vector<std::vector<GroupMemberData const*>> spread;
-            for (std::size_t i = 0; i < limit; ++i)
-                spread.push_back(std::move(groups[i * groups.size() / limit]));
+            for (std::size_t i = 0; i < most; ++i)
+                spread.push_back(std::move(groups[i * groups.size() / most]));
             return spread;
         }
         return groups;
+    }
+
+    Overlap OverlapOf(GroupMemberData const& a, GroupMemberData const& b) const
+    {
+        auto const needs = [this](GroupMemberData const& one)
+        {
+            GoalRoute::Listing const listing = GoalRoute::ListingOf(one.bot, one.context, one.situation, depth);
+            return QuestFields::Needs(world.index, one.bot.quests, one.bot.team, listing.pricing,
+                                      GroupRoute::MAX_MEMBERS, listing.notWorked);
+        };
+        bool kills = false;
+        bool items = false;
+        std::vector<QuestFields::Need> const theirs = needs(b);
+        for (QuestFields::Need const& mine : needs(a))
+            for (QuestFields::Need const& other : theirs)
+            {
+                if (mine.quest != other.quest || mine.objective != other.objective || mine.kind != other.kind)
+                    continue;
+                if (mine.kind == QuestFields::NeedKind::Kill)
+                    kills = true;
+                else if (QuestFields::KilledOrUsed(mine.kind) || mine.kind == QuestFields::NeedKind::Explore)
+                    items = true;
+            }
+        if (kills && items)
+            return Overlap::Both;
+        return kills ? Overlap::Kills : items ? Overlap::Items : Overlap::None;
+    }
+
+    // The one rule on a group built, into a row of the tables
+    static void Count(Tally& tally, std::vector<GroupMemberData const*> const& data, GroupRoute::Plan const& plan,
+                      std::vector<float> const& aloneRates)
+    {
+        QuestGroupRules::Tuning const tuning;
+        std::vector<QuestGroupRules::Member> group;
+        for (std::size_t m = 0; m < data.size(); ++m)
+        {
+            GroupRoute::MemberRoute const& route = plan.members[m].route;
+            group.push_back(
+                {{route.worth, route.minutes},
+                 {aloneRates[m], 1.0f},
+                 data[m]->bot.level,
+                 0,
+                 data[m]->bot.traits ? TraitRules::Unit(*data[m]->bot.traits, TraitRules::Trait::Sociability) : 0.0f,
+                 {}});
+            if (aloneRates[m] > 0.0f)
+                tally.ratios.push_back(MemberRate(route) / aloneRates[m]);
+        }
+        std::size_t joined = 0;
+        std::size_t stay = 0;
+        for (std::size_t m = 0; m < group.size(); ++m)
+        {
+            std::vector<QuestGroupRules::Member> others = group;
+            others.erase(others.begin() + static_cast<std::ptrdiff_t>(m));
+            stay += QuestGroupRules::Stays(group[m], tuning) ? 1 : 0;
+            joined += QuestGroupRules::Join(group[m], false, others, tuning) == QuestGroupRules::Answer::Join ? 1 : 0;
+        }
+        ++tally.groups;
+        tally.members += group.size();
+        tally.joins += joined;
+        tally.formed += joined ? 1 : 0;
+        tally.stays += stay;
+        tally.whole += stay == group.size() ? 1 : 0;
+    }
+
+    // WS18c: joins and stays by the pair's quest overlap, by a danger entry at a listed node and by group size
+    void Tables(std::vector<std::unique_ptr<GroupMemberData>> const& all)
+    {
+        using Pair = std::array<GroupMemberData const*, 2>;
+        std::array<std::vector<Pair>, OVERLAPS> found;
+        for (std::size_t i = 0; i < all.size(); ++i)
+            for (std::size_t j = i + 1; j < all.size(); ++j)
+            {
+                GroupMemberData const& a = *all[i];
+                GroupMemberData const& b = *all[j];
+                std::size_t const gap =
+                    a.bot.level > b.bot.level ? a.bot.level - b.bot.level : b.bot.level - a.bot.level;
+                if (!a.zone || a.bot.position.map == NORTHREND_MAP || a.bot.position.map != b.bot.position.map ||
+                    a.zone != b.zone || a.bot.team != b.bot.team || a.bot.bot == b.bot.bot || gap > GROUP_LEVEL_GAP)
+                    continue;
+                found[static_cast<std::size_t>(OverlapOf(a, b))].push_back({&a, &b});
+            }
+        for (std::size_t c = 0; c < OVERLAPS; ++c)
+        {
+            pairsFound[c] = found[c].size();
+            std::size_t const take = std::min(found[c].size(), TABLE_PAIRS);
+            for (std::size_t n = 0; n < take; ++n)
+            {
+                Pair const& pair = found[c][n * found[c].size() / take];
+                std::vector<GroupMemberData const*> const data{pair[0], pair[1]};
+                GroupRoute::Plan const plan = Together(data, 1).first;
+                if (plan.members.size() != 2)
+                    continue;
+                std::vector<float> const rates{pair[0]->aloneRate, pair[1]->aloneRate};
+                Count(pairsAll[c], data, plan, rates);
+
+                auto const kill = std::find_if(
+                    plan.route.orders.begin(), plan.route.orders.end(),
+                    [this, &pair](QuestOrder const& order)
+                    {
+                        return order.node &&
+                               std::any_of(
+                                   order.expected.begin(), order.expected.end(),
+                                   [this, &pair](QuestOrderNeed const& need)
+                                   { return GroupRoute::Detail::IsKill(world.index, need, pair[0]->bot.team); });
+                    });
+                if (kill == plan.route.orders.end())
+                    continue;
+                // above what either bot holds alone, read at the lower level
+                std::uint32_t above = 0;
+                for (GroupMemberData const* one : data)
+                {
+                    std::array<EliteQuest::Fighter, 1> const self{GoalRoute::FighterOf(one->bot)};
+                    above = std::max(above, EliteQuest::FightStrength(self).Ours() + 1);
+                }
+                DangerNode const entry{kill->node, above, std::min(pair[0]->bot.level, pair[1]->bot.level)};
+                std::array<GroupMemberData, 2> warned{*pair[0], *pair[1]};
+                std::vector<float> warnedRates;
+                bool usable = true;
+                for (GroupMemberData& one : warned)
+                {
+                    std::vector<DangerNode>& danger = one.situation.remembered.danger;
+                    std::erase_if(danger, [&entry](DangerNode const& old) { return old.node == entry.node; });
+                    danger.push_back(entry);
+                    GroupRoute::Plan const lone = Together({&one}, 1).first;
+                    usable = usable && lone.members.size() == 1;
+                    warnedRates.push_back(lone.members.size() == 1 ? MemberRate(lone.members.front().route) : 0.0f);
+                }
+                std::vector<GroupMemberData const*> const warnedData{&warned[0], &warned[1]};
+                GroupRoute::Plan const together = Together(warnedData, 1).first;
+                if (!usable || together.members.size() != 2)
+                    continue;
+                Count(pairsKill[c], data, plan, rates);
+                Count(pairsDanger[c], warnedData, together, warnedRates);
+                dangerWorked[c] += std::any_of(together.route.orders.begin(), together.route.orders.end(),
+                                               [&entry](QuestOrder const& order) { return order.node == entry.node; })
+                                       ? 1
+                                       : 0;
+            }
+        }
+        for (std::vector<GroupMemberData const*> const& group : Form(all, TABLE_GROUPS))
+        {
+            GroupRoute::Plan const plan = Together(group, 1).first;
+            if (plan.members.size() != group.size())
+                continue;
+            std::vector<float> rates;
+            for (GroupMemberData const* one : group)
+                rates.push_back(one->aloneRate);
+            Count(sizes[group.size()], group, plan, rates);
+        }
+    }
+
+    void PrintTables() const
+    {
+        std::printf(
+            "groups: join and stay tables (default tuning; joins: each member asked as the newcomer to the others, "
+            "%% of asks; form: groups with such a join)\n");
+        for (std::size_t c = 0; c < OVERLAPS; ++c)
+            std::printf("groups: pairs %-5s (%4zu found)  no danger added:  %s\n", OVERLAP_NAMES[c], pairsFound[c],
+                        pairsAll[c].Text().c_str());
+        for (std::size_t c = 0; c < OVERLAPS; ++c)
+        {
+            std::printf("groups: pairs %-5s with a kill stop, as is:       %s\n", OVERLAP_NAMES[c],
+                        pairsKill[c].Text().c_str());
+            std::printf("groups: pairs %-5s with a kill stop, danger there: %s; node worked by %zu\n", OVERLAP_NAMES[c],
+                        pairsDanger[c].Text().c_str(), dangerWorked[c]);
+        }
+        for (std::size_t size = 2; size < sizes.size(); ++size)
+            std::printf("groups: size %zu: %s\n", size, sizes[size].Text().c_str());
     }
 
     void Doubled(GroupRoute::Plan const& plan)
@@ -1888,7 +2112,8 @@ struct Groups
             data->routeRate = RouteRate(alones.back());
         }
         Twins(states, all, alones);
-        for (std::vector<GroupMemberData const*> const& group : Form(all))
+        Tables(all);
+        for (std::vector<GroupMemberData const*> const& group : Form(all, limit))
         {
             auto const [plan, micros] = Together(group);
             if (plan.members.size() != group.size())
@@ -2024,6 +2249,7 @@ struct Groups
             twinAlone / std::max(1.0, 2.0 * twinStates));
         for (std::string const& line : twinRows)
             std::printf("%s\n", line.c_str());
+        PrintTables();
     }
 
     void Checks() const
