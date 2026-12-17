@@ -295,6 +295,18 @@ void BeginRow(Player* bot, Store const& store)
     EventLog::Emit(bot, EventLog::EventType::Steer, text.c_str(), static_cast<std::uint32_t>(store.list.count), 0);
 }
 
+// `place rest` when FightPlace's failed tries end the row for PLACE_REST_MS, `place again` when its tries begin anew
+// on the same target after it (FP5, CF13g); id the failed tries, amount the rest's ms; on changes only
+void PlaceRestRow(Player* bot, FightPlaceRules::Memory const& before, FightPlaceRules::Memory const& after)
+{
+    bool const rest = !before.resting && after.resting;
+    bool const again = before.resting && !after.resting && before.targetId == after.targetId;
+    if ((!rest && !again) || !EventLog::Wanted(EventLog::EventType::Steer))
+        return;
+    EventLog::Emit(bot, EventLog::EventType::Steer, rest ? "place rest" : "place again", FightPlaceRules::PLACE_TRIES,
+                   FightPlaceRules::PLACE_REST_MS);
+}
+
 // `state <word>`; id the entries
 void StateRow(Player* bot, Store const& store, std::uint32_t now)
 {
@@ -1625,6 +1637,7 @@ void KeepFight(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now,
     std::array<Entry, SteeringRules::LIST_MAX> entries{};
     FightPlaceRules::Result const result =
         FightPlaceRules::Entries(f, store.fightMemory, entries.data(), entries.size());
+    PlaceRestRow(bot, store.fightMemory, result.memory);
     store.fightMemory = result.memory;
     ++store.fightSteps;
     store.fightWhy = result.why;
