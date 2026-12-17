@@ -207,7 +207,8 @@ void PlayerbotAI::AskEngineRules()
     Unit* target =
         victim || !facts.engineInCombat ? nullptr : aiObjectContext->GetValue<Unit*>("current target")->Get();
     bool const targetCreature = target && target->IsCreature() && target->IsAlive();
-    if (EngineRules::Measured(facts.engineInCombat, victim, targetCreature) == EngineRules::Measure::Target)
+    EngineRules::Measure const measure = EngineRules::Measured(facts.engineInCombat, victim, targetCreature);
+    if (measure == EngineRules::Measure::Target)
         victim = target;
     if (!victim)
         engineVictim.Clear();
@@ -298,6 +299,22 @@ void PlayerbotAI::AskEngineRules()
                 break;
             case EngineRules::Step::Drop:
                 reason = "no_progress";
+                // which unit (CF.113): 1 the bot's victim, 2 the engine's target the core refuses, 3 one it does not
+                alternatives.Add({"measure", measure == EngineRules::Measure::Victim    ? 1.0f
+                                             : victim->ToCreature()->IsEvadingAttacks() ? 2.0f
+                                                                                        : 3.0f});
+                break;
+            case EngineRules::Step::NoneFightable:
+                // where the bot stands against the attacker it waits on or leaves (CF.113, CF13g's stall trace)
+                if (unit)
+                {
+                    alternatives.Add({"dist", facts.attackers[decision.unit].distance});
+                    alternatives.Add({"dz", bot->GetPositionZ() - unit->GetPositionZ()});
+                    alternatives.Add({"reach", unit->GetMeleeRange(bot)});
+                    alternatives.Add({"combat", facts.engineInCombat ? 1.0f : 0.0f});
+                    alternatives.Add(
+                        {"target", aiObjectContext->GetValue<Unit*>("current target")->Get() == unit ? 1.0f : 0.0f});
+                }
                 break;
             default:
                 break;
