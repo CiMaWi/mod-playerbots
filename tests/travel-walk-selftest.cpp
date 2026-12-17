@@ -304,6 +304,50 @@ int main()
               "mutant killed: an advance that keeps the strikes");
     }
 
+    // planner-3 PV2 (PV.1): a steering step since the last accepted order (a hold, a way round) voids the comparison
+    // and its strikes; without a step the rule is the one above, bit for bit
+    {
+        float const farOff = 40.0f;
+        check(!SteppedSince(0, 5000) && !SteppedSince(4999, 5000) && !SteppedSince(6000, 0),
+              "stepped: no step, a step before the order or no order is no step since the order");
+        check(SteppedSince(5000, 5000) && SteppedSince(6000, 5000) && SteppedSince(5u, 0xFFFFFFF0u),
+              "stepped: a step at or after the order counts, also across the clock's wrap");
+        bool same = true;
+        for (std::uint8_t before = 0; before <= NO_MOTION_STRIKES; ++before)
+            for (float const moved : {0.0f, PROGRESS_YARDS, 1.0e9f})
+                for (float const place : {1.0f, farOff})
+                    for (bool const samePlace : {false, true})
+                    {
+                        std::uint8_t a = before;
+                        std::uint8_t b = before;
+                        bool const unstepped = StillOrder(a, samePlace, moved, place, false);
+                        bool const plain = StillOrder(b, samePlace, moved, place);
+                        same = same && unstepped == plain && a == b;
+                    }
+        check(same, "stepped: without a step the rule is unchanged");
+        std::uint8_t held = NO_MOTION_STRIKES - 1;
+        check(!StillOrder(held, true, 0.0f, farOff, true) && held == 0,
+              "stepped: a still order after a steering step is no strike and clears the count");
+        // Step, still, step, still: the hold's order is void and the one after it the first strike, never a refusal
+        bool refused = false;
+        bool ignoredRefused = false;  // mutant: the order after a hold struck like any other
+        bool keptRefused = false;     // mutant: a hold that skips its strike but keeps the count (PV1's finding)
+        std::uint8_t cycle = 0;
+        std::uint8_t ignored = 0;
+        std::uint8_t kept = 0;
+        for (int order = 0; order < 6; ++order)
+        {
+            bool const stepped = order % 2 == 0;
+            refused = StillOrder(cycle, true, 0.0f, farOff, stepped) || refused;
+            ignoredRefused = StillOrder(ignored, true, 0.0f, farOff) || ignoredRefused;
+            if (!stepped && ++kept >= NO_MOTION_STRIKES)
+                keptRefused = true;
+        }
+        check(!refused, "stepped: step, still, step, still is never refused");
+        check(ignoredRefused != refused, "mutant killed: a still order after a hold struck");
+        check(keptRefused != refused, "mutant killed: the strikes kept across a hold");
+    }
+
     // The hop: a partial path whose last step is longer than a walking step is walked and counted, once per answer
     {
         LinkWalk walk;

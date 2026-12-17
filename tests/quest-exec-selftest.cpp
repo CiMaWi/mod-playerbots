@@ -32,6 +32,7 @@
 
 #include "GoToRules.h"
 #include "PursuitRules.h"
+#include "QuestAside.h"
 #include "QuestAway.h"
 #include "QuestExecRules.h"
 
@@ -700,6 +701,101 @@ void SteeredWalk()
         fired = WalkStalled(nearest, best, stalled, false, 1000, 100.0f) || fired;
     Check(!fired && WalkStalled(nearest, best, stalled, false, 1000, 100.0f),
           "after the detour the walk's clock goes on from its balance and still runs out");
+}
+
+// Planner-3 PV4: the pick's order and the pass-over of a target reached and not seen
+using TierFn = std::function<std::uint8_t(bool, bool, float, float)>;
+using BlindFn = std::function<bool(float, float, bool)>;
+bool TargetReachHolds(TierFn const& tier, bool ordered, BlindFn const& blind)
+{
+    struct Seen
+    {
+        int id;
+        bool known;
+        bool inSight;
+        float dz;
+    };
+    float const band = 5.0f;
+    auto const tierOf = [&tier, band](Seen const& seen) { return tier(seen.known, seen.inSight, seen.dz, band); };
+    // eight kobolds in the mine below nearer than the surface one, one behind a wall, one not in the picture
+    std::vector<Seen> items;
+    for (int i = 0; i < 8; ++i)
+        items.push_back(Seen{i, true, false, -25.0f});
+    items.push_back(Seen{100, true, false, 1.0f});
+    items.push_back(Seen{101, true, true, 2.0f});
+    items.push_back(Seen{102, false, false, -3.0f});
+    items.push_back(Seen{103, true, true, 9.0f});
+    if (ordered)
+        OrderCandidates(items, 8, tierOf);
+    else
+        items.resize(8);
+    bool holds = items.size() == 8 && items[0].id == 101 && items[1].id == 102;
+    // the rest keep the nearest-first order among themselves
+    holds = holds && items[2].id == 0 && items[3].id == 1;
+    // a bot with only targets below still has candidates
+    std::vector<Seen> below(3, Seen{1, true, false, -25.0f});
+    OrderCandidates(below, 8, tierOf);
+    holds = holds && below.size() == 3;
+    holds = holds && blind(4.0f, 5.0f, false) && !blind(4.0f, 5.0f, true) && !blind(12.0f, 5.0f, false);
+    return holds;
+}
+
+// Planner-3 PVL1 (pv-spawn-wait): a node is not seen empty while a live sought target the look passed over is in
+// reach, and a live spawn gives no respawn to wait or hold for (mutants: every pass-over ignored, a live spawn timed)
+using HeldFn =
+    std::function<bool(std::array<std::uint64_t, PASSED_TARGETS> const&, std::function<bool(std::uint64_t)> const&)>;
+using ReturnFn = std::function<std::optional<QuestAside::Respawn>(bool, std::int64_t, std::int64_t, std::uint64_t)>;
+
+bool SpawnWaitHolds(HeldFn const& held, ReturnFn const& spawnReturn)
+{
+    std::array<std::uint64_t, PASSED_TARGETS> passed{};
+    std::uint8_t next = 0;
+    auto const liveNear = [](std::uint64_t id) { return id == 7; };
+    bool holds = !held(passed, liveNear);  // nothing passed over: the look may report the node empty
+    Remember(passed, next, std::uint64_t{5});
+    holds = holds && !held(passed, liveNear);  // passed over, but dead, far or not sought
+    Remember(passed, next, std::uint64_t{7});
+    holds = holds && held(passed, liveNear);           // the live sought target in reach holds the node
+    holds = holds && !spawnReturn(true, 0, 1000, 60);  // alive: no return to wait for
+    std::optional<QuestAside::Respawn> const dead = spawnReturn(false, 1030, 1000, 60);
+    holds = holds && dead && dead->dead && dead->pendingMs == 30000 && dead->fullMs == 60000;
+    std::optional<QuestAside::Respawn> const unknown = spawnReturn(false, 0, 1000, 60);
+    holds = holds && unknown && !unknown->dead && unknown->pendingMs == 60000;
+    return holds;
+}
+
+void SpawnWait()
+{
+    HeldFn const held = [](auto const& passed, auto const& near) { return PassedHoldsNode(passed, near); };
+    ReturnFn const spawnReturn = QuestAside::SpawnReturn;
+    Check(SpawnWaitHolds(held, spawnReturn),
+          "a passed-over live target in reach holds its node and a live spawn gives no respawn");
+    Check(!SpawnWaitHolds([](auto const&, auto const&) { return false; }, spawnReturn),
+          "mutant the pass-over ignored (seen_empty beside a live target) is caught");
+    Check(!SpawnWaitHolds(held, [](bool, std::int64_t at, std::int64_t now, std::uint64_t full)
+                          { return QuestAside::SpawnReturn(false, at, now, full); }),
+          "mutant a live spawn timed by its respawn (spawn_hold beside a live target) is caught");
+}
+
+void TargetReach()
+{
+    TierFn const tier = TargetTier;
+    BlindFn const blind = BlindReached;
+    Check(TargetReachHolds(tier, true, blind),
+          "the pick takes targets in sight and in the height band first and a target reached unseen is passed over");
+    Check(!TargetReachHolds(tier, false, blind), "mutant nearest first without the order is caught");
+    Check(!TargetReachHolds([](bool, bool, float, float) { return std::uint8_t{0}; }, true, blind),
+          "mutant no classes is caught");
+    Check(!TargetReachHolds([](bool known, bool inSight, float, float band)
+                            { return TargetTier(known, inSight, 0.0f, band); }, true, blind),
+          "mutant no height band is caught");
+    Check(!TargetReachHolds([](bool, bool, float dz, float band) { return TargetTier(false, false, dz, band); }, true,
+                            blind),
+          "mutant no sight is caught");
+    Check(!TargetReachHolds(tier, true, [](float, float, bool) { return false; }),
+          "mutant no sight pass-over is caught");
+    Check(!TargetReachHolds(tier, true, [](float, float, bool inSight) { return !inSight; }),
+          "mutant sight pass-over at any range is caught");
 }
 
 // WT35h: the turn-in's enders. Nearest usable first, an unusable or tried one passed over, every one tried no_ender
@@ -1531,6 +1627,8 @@ int main()
     { return QuestAway::Held(book, now, [](std::uint32_t) { return true; }); };
     EnderAwayMutant("keeps the strikes after a hand-in", keepsStrikes);
     SteeredWalk();
+    TargetReach();
+    SpawnWait();
     UseChains();
     Rewards();
     Givers();

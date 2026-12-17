@@ -142,7 +142,7 @@ void QuestTurnedReady(PlayerbotAI* botAI);
 // after a completion, and the first plan taken after it decides at once (GoalApply::RefreshRoute): one that begins
 // with this order keeps it as a wait paid for (GoalApply::KeptMinutes), any other ends it replaced. Only for the
 // route's running order: false for any other (a test's order), which the look time bounds as before. O(1)
-bool NodeSeenEmpty(PlayerbotAI* botAI, QuestOrder const& order);
+bool NodeSeenEmpty(PlayerbotAI* botAI, QuestOrderRun& run);
 // Questing WQ31 (WQ.40): a bot on an order accepted a quest at a giver (accepted) or searched the givers in reach
 // (giverStillOffers: one still offers something). Once its round of pickups is due (QuestLog::PlanDue: no giver offers
 // more, or 30 s after the round's first accept) the situation changed. Nothing for a bot the planner does not own. O(1)

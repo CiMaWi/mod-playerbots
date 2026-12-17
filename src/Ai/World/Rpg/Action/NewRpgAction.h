@@ -84,11 +84,11 @@ public:
 
 protected:
     // static NewRpgStatusTransitionProb transitionMat;
-    const int32 statusWanderNpcDuration = 5 * MINUTE  * IN_MILLISECONDS ;
-    const int32 statusWanderRandomDuration = 5 * MINUTE  * IN_MILLISECONDS ;
-    const int32 statusRestDuration = 30 * IN_MILLISECONDS ;
-    const int32 statusDoQuestDuration = 30 * MINUTE  * IN_MILLISECONDS ;
-    const int32 statusOutDoorPvPDuration = HOUR * IN_MILLISECONDS ;
+    const int32 statusWanderNpcDuration = 5 * MINUTE * IN_MILLISECONDS;
+    const int32 statusWanderRandomDuration = 5 * MINUTE * IN_MILLISECONDS;
+    const int32 statusRestDuration = 30 * IN_MILLISECONDS;
+    const int32 statusDoQuestDuration = 30 * MINUTE * IN_MILLISECONDS;
+    const int32 statusOutDoorPvPDuration = HOUR * IN_MILLISECONDS;
     const int32 statusDoGatherDuration = 15 * MINUTE * IN_MILLISECONDS;
 };
 
@@ -133,8 +133,11 @@ protected:
     bool DoCompletedQuest(NewRpgInfo::DoQuest& data);
     // WT35a: the seek of a target among the objective's entries, its engagement, and the end of a hold. only (here and
     // in the other seeks): the kind an order's pick chose, sought alone when the entries list it (questing-2 QS25b)
-    bool SeekTarget(NewRpgInfo::DoQuest& data, float maxYards, uint32 only = 0);
+    // switching: a look for a nearer target than the held one takes only a target in sight and in the height band
+    // (planner-3 PV4)
+    bool SeekTarget(NewRpgInfo::DoQuest& data, float maxYards, uint32 only = 0, bool switching = false);
     bool EngageTarget(NewRpgInfo::DoQuest& data);
+    void TraceGoing(NewRpgInfo::DoQuest& data, bool there, float yards, uint32 entry);
     // nodes: Planner::Nodes() on an order, taken once per seek or tick by the caller (questing-2 QS25a)
     bool ValidTarget(NewRpgInfo::DoQuest& data, Creature* creature, Planner::NodeTargets const* nodes) const;
     // Planner PN42: whether a pick leaves a listed unreached spawn at its spawn point, which the approach would refuse

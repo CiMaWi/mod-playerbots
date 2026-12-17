@@ -1060,6 +1060,20 @@ struct RouteParty
     std::vector<DungeonWish::PartyQuest> dungeonQuests;
 };
 
+// Planner-3 PV8: a route compared for the first stop (NodeRoute::ComparedRoute), for the `compared` rows: its first
+// stop, the next two (node 0 for none), its worth at the common time, its whole worth and minutes
+struct RouteCompared
+{
+    std::uint32_t node{0};
+    std::uint32_t next{0};
+    std::uint32_t next2{0};
+    QuestOrderWord word{QuestOrderWord::Field};
+    float worthAtCommon{0.0f};
+    float worth{0.0f};
+    float minutes{0.0f};
+    bool taken{false};
+};
+
 // The quest route (questing WQ18a): NodeRoute.h's plan as a plan of goals carries it, plain data (GoalRoute.h makes
 // the one from the other). Its orders in walk order; none: no route
 struct RoutePlan
@@ -1084,6 +1098,7 @@ struct RoutePlan
     // NodeRoute::Plan::tieService and its yards: what a tie decided by a wanted need counted on
     std::optional<WorldTravel::WantedService> tieService;
     float tieServiceYards{0.0f};
+    std::vector<RouteCompared> compared;  // planner-3 PV8: the routes compared for the first stop, none without one
     // Questing-3 QT2 (QT.31, QT.32): the far places' routes (NodeRoute::Plan::farRoutes; no member is named `far`, an
     // empty macro of the Windows headers), best first; each one's first order is its far stop, whose walk is the trip.
     // Only a test's depth asks for them (GoalRoute::Depth::farPlaces)

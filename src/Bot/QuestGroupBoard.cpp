@@ -272,6 +272,8 @@ char const* TriggerWord(QuestGroupBoard::Trigger trigger)
             return "left";
         case QuestGroupBoard::Trigger::Sight:
             return "sight";
+        case QuestGroupBoard::Trigger::Spawn:
+            return "spawn";
         default:
             return "tap";
     }
@@ -1613,6 +1615,8 @@ bool QuestGroupBoard::AskBotsSeen(Player* bot, Trigger cause, Planner::GoalsInpu
             return true;
     return false;
 }
+
+void QuestGroupBoard::AskSpawnMate(Player* bot, Player* partner) { Ask(bot, partner, Trigger::Spawn, nullptr); }
 
 void QuestGroupBoard::ClearAsked(Player* bot)
 {

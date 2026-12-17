@@ -129,6 +129,47 @@ void AskBotsSeen(PlayerbotAI* botAI, Player* bot, Player* tapper, QuestGroupBoar
     QuestGroupBoard::Instance().AskBotsSeen(bot, cause, nullptr, tapper);
 }
 
+// Planner-3 PV7 (PV.2), the spawn trigger: the bot waits at its empty node for its target's respawn
+// (QuestFieldExec::AwaitsRespawn), and a bot within SPAWN_YARDS of it waits there too for a creature kind its order
+// seeks: the two would compete for the one spawn, as a party both are credited by its kill. Its own owner beside the
+// sight trigger (WS18d): the partner is the nearest such waiter, not the best fit in sight. One search a look at most
+// (`lookMs`, the scan's QUEST_SCAN_MS); the board's Ask holds the free test, the interlude refusal and the pair limit
+void SpawnTrigger(PlayerbotAI* botAI, Player* bot, Planner::QuestOrderRun const& run, uint32& lookMs)
+{
+    uint32 const now = getMSTime();
+    if ((lookMs && getMSTimeDiff(lookMs, now) < QUEST_SCAN_MS) || !QuestGroupBoard::MayForm(botAI))
+        return;
+    lookMs = now ? now : 1;
+    auto const waitsWith = [&run](Player* other)
+    {
+        PlayerbotAI* const ai = GET_PLAYERBOT_AI(other);
+        auto const* doing = ai ? std::get_if<NewRpgInfo::DoQuest>(&ai->rpgInfo.data) : nullptr;
+        if (!doing || !doing->order || !Planner::QuestFieldExec::AwaitsRespawn(*doing->order))
+            return false;
+        for (Planner::QuestOrderSeek const& theirs : doing->order->seeks)
+            for (Planner::QuestOrderSeek const& ours : run.seeks)
+                if (!theirs.object && !ours.object && theirs.entry == ours.entry)
+                    return true;
+        return false;
+    };
+    Player* partner = nullptr;
+    float nearest = SPAWN_YARDS;
+    for (ObjectGuid const& guid : botAI->GetAiObjectContext()->GetValue<GuidVector>("nearest friendly players")->Get())
+    {
+        Player* const other = ObjectAccessor::GetPlayer(*bot, guid);
+        if (!other || other == bot || !other->IsInWorld() || other->GetMap() != bot->GetMap())
+            continue;
+        float const yards = bot->GetDistance(other);
+        if (yards <= nearest && waitsWith(other))
+        {
+            partner = other;
+            nearest = yards;
+        }
+    }
+    if (partner)
+        QuestGroupBoard::Instance().AskSpawnMate(bot, partner);
+}
+
 // Groups-guilds WS17f (WS.49): `QuestGroup spot` (id the stop's node; amount 0 set, 1 moved) and `quest_exec spot`
 // (reason set or move, value the member's yards to the spot, alternatives the spot's x, y and node) by the member that
 // set or moved it, outside the board's lock

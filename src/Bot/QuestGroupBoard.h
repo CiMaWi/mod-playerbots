@@ -208,13 +208,16 @@ public:
     // pair's ask in flight blocks the pair until its answer, a refusal for AskSeconds, and a new `left` judgement of a
     // bot clears its refusals (QuestGroupRules::PairMemory); a bot in an interlude (InInterlude) neither asks nor is
     // asked, and that refusal writes nothing; a test's bot, and every bot while FreeForming is off, only under the
-    // constraint qgroups (WS.31, WS.45)
+    // constraint qgroups (WS.31, WS.45). Planner-3 PV7 (PV.2), its own owner beside the sight trigger: the spawn
+    // trigger, two free bots waiting at one empty node for the respawn of a creature kind both seek
+    // (NewRpgInternal::SpawnTrigger)
     enum class Trigger : uint8
     {
         Tap,
         Friend,
         Left,
-        Sight
+        Sight,
+        Spawn
     };
     // The bot's map thread, O(1): whether the bot may ask or be asked at all (a bot that plays free: persistent or
     // random, no master; a test's bot, and every bot while FreeForming is off, only under qgroups); the triggers' first
@@ -229,6 +232,9 @@ public:
     // of sight). `inputs`: the bot's goals inputs when its goals job is going out (else built at the ask). The look is
     // the AI's own "nearest friendly players", after the cheap gates. True: asked
     bool AskBotsSeen(Player* bot, Trigger cause, Planner::GoalsInputs const* inputs, Player* tapper = nullptr);
+    // The bot's map thread, the spawn trigger (planner-3 PV7): `partner` waits at the bot's empty node for the respawn
+    // of a kind both seek; the pair is asked (cause spawn)
+    void AskSpawnMate(Player* bot, Player* partner);
     // The bot's map thread, a new `left` judgement of the bot (WS.63): the refusals of the bot, and of its questing
     // group, are forgotten, so those pairs may be asked again at once
     void ClearAsked(Player* bot);
