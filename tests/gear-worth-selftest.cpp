@@ -615,6 +615,50 @@ void CheckRoll()
     Check(RollOf({true, 1, false}) == RollChoice::Need, "roll: the smallest worth is needed");
 }
 
+// An empty slot's piece is worn until a better one is likely (PV.3); a worn slot keeps the outgrown rule
+void CheckEmptySlot()
+{
+    using GearWorth::BestBuy;
+    using GearWorth::CeilingOf;
+    using GearWorth::NO_OFFER;
+    using GearWorth::Offer;
+    using GearWorth::Worth;
+
+    constexpr std::uint32_t PRICE = 300;
+    for (std::uint32_t const level : {5u, 10u, 15u})
+        for (std::uint32_t itemLevel = 5; itemLevel <= 10; ++itemLevel)
+        {
+            std::string const at = "level " + std::to_string(level) + " item level " + std::to_string(itemLevel);
+            WorthInput in = Base();
+            in.itemScore = 20.0f;
+            in.wornScore = 0.0f;
+            in.summedScore = 120.0f;
+            in.level = level;
+            in.itemLevel = itemLevel;
+            in.earnCopperPerMinute = 30.0f;
+            in.hoursPerLevel = GearWorth::HoursPerLevel(level);
+
+            WorthInput worn = in;
+            in.emptySlot = true;
+            std::uint32_t const worth = Worth(in);
+            std::vector<Offer> const offer = {
+                {1, 15, 1u << 15, worth, PRICE, CeilingOf(worth, PRICE, AuctionRules::CopperWeight{})}};
+            Check(BestBuy(offer, 0, PRICE) == 0, "empty: bought within the money, " + at);
+            Check(BestBuy(offer, 0, PRICE - 1) == NO_OFFER, "empty: not beyond the money, " + at);
+
+            bool const outgrown = itemLevel + 3 <= level;
+            Check((Worth(worn) == 0) == outgrown, "empty: a worn slot keeps today's answer, " + at);
+            Check(!outgrown || Worth(worn) == 0, "empty: a worn slot refuses an outgrown piece, " + at);
+            Check(worth >= Worth(worn), "empty: the floor never lowers a worth, " + at);
+
+            WorthInput fresh = in;
+            fresh.emptySlot = false;
+            fresh.itemLevel = level;
+            Check(!outgrown || worth == Worth(fresh),
+                  "empty: an outgrown piece counts as one at the bot's level, " + at);
+        }
+}
+
 void CheckChoice()
 {
     using GearWorth::BestBuy;
@@ -981,6 +1025,7 @@ int main()
     CheckRoute();
     CheckRoll();
     CheckChoice();
+    CheckEmptySlot();
     CheckPick();
     CheckNoOfferSlot();
     CheckScroll();
