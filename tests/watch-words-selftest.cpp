@@ -354,6 +354,11 @@ int main()
     Says(Kind::Share, "taken", "party", quest, "Taking the shared quest \"Gold Dust Exchange\"");
     Says(Kind::Share, "refused", "have", quest, "Not taking the shared quest \"Gold Dust Exchange\": already has it");
 
+    // The line the watch says as it starts on a grouped bot (WS.67): the others by name, one other, nobody
+    Check(WatchWords::GroupLine("Horto, Yurina and Bo") == "In a group with Horto, Yurina and Bo", "group line, three");
+    Check(WatchWords::GroupLine("Horto") == "In a group with Horto", "group line, one other");
+    Check(WatchWords::GroupLine("").empty(), "group line, alone says nothing");
+
     // A row that is not in the table says nothing
     Says(Kind::QuestExec, "hold", "object", all, "");
     Says(Kind::QuestExec, "pass_over", "gone", all, "");

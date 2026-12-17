@@ -18,9 +18,11 @@
 #include <variant>
 
 #include "AcceptQuestAction.h"
+#include "AiFactory.h"
 #include "AwarenessRules.h"
 #include "BotKind.h"
 #include "BotTraitMgr.h"
+#include "BotWatch.h"
 #include "Chat.h"
 #include "DungeonAsk.h"
 #include "Event.h"
@@ -2293,6 +2295,138 @@ bool QuestGroupBoard::HandleCheckCommand(ChatHandler* handler, char const* args)
                                   : Acore::StringFormat("FIXTURE check {}: gap, {}; {}", bot->GetName(), gaps, facts);
     LOG_INFO("playerbots", "{}", reply);
     handler->SendSysMessage(reply);
+    return true;
+}
+
+// Groups and guilds WS18i (WS.67): `group show [bot] [members=N]`, the bot's group for the watcher: group id and age
+// (since the board's first write of a member), leader, each member's level, class, spec, yards from the viewer's bot
+// and state, the purpose and its state, the held stop and its kind, the shared quests. The bot is the first word, else
+// the selected player, else the watched bot. With members=N it answers with one `FIXTURE check` row only (the
+// scenario runner reads that prefix)
+bool QuestGroupBoard::HandleShowCommand(ChatHandler* handler, char const* args)
+{
+    PLAYERBOT_CHECK_WORLD_THREAD("QuestGroupBoard::HandleShowCommand");
+    std::vector<std::string_view> const words = GroupPurposeRules::Words(args ? args : "");
+    Player* bot = nullptr;
+    size_t first = 0;
+    if (!words.empty() && words.front().find('=') == std::string_view::npos)
+    {
+        std::string const name(words.front());
+        bot = ObjectAccessor::FindPlayerByName(name);
+        first = 1;
+        if (!bot)
+        {
+            handler->SendErrorMessage("GROUP show: {} is not online", name);
+            return false;
+        }
+    }
+    else
+    {
+        bot = handler->getSelectedPlayer();
+        if (!bot)
+            bot = BotWatch::WatchedBotOf(handler->GetPlayer());
+        if (!bot)
+        {
+            handler->SendErrorMessage("GROUP show: usage show [bot] [members=N] (or select or watch a bot)");
+            return false;
+        }
+    }
+
+    Group const* group = bot->GetGroup();
+    if (!group)
+    {
+        handler->PSendSysMessage("GROUP show {}: not in a group", bot->GetName());
+        return true;
+    }
+    uint32 const id = group->GetGUID().GetCounter();
+    uint32 const now = getMSTime();
+
+    std::string const prefix = Acore::StringFormat("GROUP show {}:", bot->GetName());
+    uint32 members = 0;
+    std::vector<std::string> roster;
+    std::string stopText = "none";
+    std::string shares;
+    uint32 ageMs = 0;
+    {
+        QuestGroupBoard& board = Instance();
+        std::lock_guard<std::mutex> lock(board._state->mutex);
+        auto const found = board._state->groups.find(id);
+        State::Entry const* entry = found != board._state->groups.end() ? &found->second : nullptr;
+        if (entry)
+        {
+            for (auto const& [guid, mate] : entry->members)
+                if (mate.since && now - mate.since > ageMs)
+                    ageMs = now - mate.since;
+            if (entry->hold.Held().node)
+                stopText = Acore::StringFormat("{} kind {} held {} ms", entry->hold.Held().node,
+                                               entry->heldFar ? "far" : "quest",
+                                               entry->hold.Held().begunMs ? now - entry->hold.Held().begunMs : 0);
+            if (Published const* published = entry->published.get())
+                for (size_t i = 0; i < published->roster.size() && i < published->sharedFrom.size(); ++i)
+                    for (SharedFrom const& from : published->sharedFrom[i])
+                        shares +=
+                            Acore::StringFormat("{}{}<{}@{}", shares.empty() ? "" : ",",
+                                                NameOfGuid(published->roster[i]), from.quest, NameOfGuid(from.holder));
+        }
+        for (Group::MemberSlot const& slot : group->GetMemberSlots())
+        {
+            ++members;
+            Player* member = ObjectAccessor::FindConnectedPlayer(slot.guid);
+            if (!member)
+            {
+                roster.push_back(Acore::StringFormat("{} {} offline", prefix, slot.name));
+                continue;
+            }
+            bool const away = entry && entry->members.count(slot.guid.GetRawValue()) &&
+                              entry->members.at(slot.guid.GetRawValue()).away;
+            char const* state = !member->IsAlive()    ? "dead"
+                                : InInterlude(member) ? "errand"
+                                : away                ? "away"
+                                                      : "questing";
+            std::string const yards =
+                member->IsInMap(bot) ? std::to_string(static_cast<int32>(member->GetDistance(bot))) : std::string("-");
+            roster.push_back(Acore::StringFormat("{} {} level {} class {} spec {} yd {} state {}", prefix, slot.name,
+                                                 member->GetLevel(), member->getClass(),
+                                                 AiFactory::GetPlayerSpecName(member), yards, state));
+        }
+    }
+    std::string purposeText = "none";
+    if (GroupPurposeRules::Purpose const* purpose = GroupPurposeMgr::Instance().ByGroup(id))
+        purposeText = Acore::StringFormat("{} state {}", GroupPurposeRules::KindWord(purpose->kind),
+                                          GroupPurposeRules::StateWord(purpose->state));
+    std::string const age = ageMs ? Acore::StringFormat("{}s", ageMs / 1000) : std::string("-");
+    std::string const leader = NameOfGuid(group->GetLeaderGUID().GetRawValue());
+
+    // members=N answers as the board's check does: one verdict row, the facts in it
+    uint32 want = 0;
+    bool wanted = false;
+    for (size_t i = first; i < words.size(); ++i)
+    {
+        std::string_view const word = words[i];
+        if (word.rfind("members=", 0) != 0)
+        {
+            handler->SendErrorMessage("GROUP show: unknown {}", std::string(word));
+            return false;
+        }
+        wanted = true;
+        want = static_cast<uint32>(std::strtoul(std::string(word.substr(8)).c_str(), nullptr, 10));
+    }
+    std::string const facts =
+        Acore::StringFormat("group {} age {} leader {} members {} purpose {} stop {} shares {}", id, age, leader,
+                            members, purposeText, stopText, shares.empty() ? "-" : shares);
+    if (wanted)
+    {
+        std::string const reply = want == members
+                                      ? Acore::StringFormat("FIXTURE check {}: ok, {}", bot->GetName(), facts)
+                                      : Acore::StringFormat("FIXTURE check {}: gap, members {} not {}; {}",
+                                                            bot->GetName(), members, want, facts);
+        LOG_INFO("playerbots", "{}", reply);
+        handler->SendSysMessage(reply);
+        return true;
+    }
+    handler->PSendSysMessage("{} {}", prefix, facts);
+    for (std::string const& line : roster)
+        handler->SendSysMessage(line);
     return true;
 }
 

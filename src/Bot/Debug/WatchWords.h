@@ -475,6 +475,13 @@ constexpr Line TABLE[] = {
     {Kind::Share, "refused", "", "Not taking the shared quest \"{quest}\"{:why}", Why::Share},
 };
 
+// Groups and guilds WS18i (WS.67): the line the watch says when it starts on a grouped bot; `members` are the others,
+// "A, B and C" (empty: the bot is alone, nothing is said)
+inline std::string GroupLine(std::string_view members)
+{
+    return members.empty() ? std::string() : "In a group with " + std::string(members);
+}
+
 // The kinds the table holds; any thread (the map threads drop the other rows before they copy one)
 constexpr bool Listens(Kind kind)
 {

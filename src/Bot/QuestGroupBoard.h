@@ -246,6 +246,8 @@ public:
     static bool HandleFormCommand(ChatHandler* handler, char const* args);
     static bool HandleListCommand(ChatHandler* handler, char const* args);
     static bool HandleCheckCommand(ChatHandler* handler, char const* args);
+    // WS18i (WS.67): playerbots group show [bot] [members=N]; read only
+    static bool HandleShowCommand(ChatHandler* handler, char const* args);
 
 private:
     struct State;
