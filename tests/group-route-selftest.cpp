@@ -584,6 +584,48 @@ void SharedKill()
               std::to_string(handIns.size()) + " hand-ins)");
 }
 
+// Groups-guilds WS19e (WS.71): a stop is priced by its spawns against its holders. Holders work a kind side by side
+// only as far as its spawns at the node go, so three who need a lone spawn cost what one does, and a node with a spawn
+// for each is cheaper per credit; one holder, or the bot's own need, is priced as it was
+void SpawnsForAll()
+{
+    auto const stay = [](std::uint32_t spawns, std::uint8_t members, std::uint32_t left, std::uint32_t respawn)
+    {
+        NodeSupply row;
+        row.node = 5;
+        row.entry = FIRST_CREATURE;
+        row.spawns = spawns;
+        row.weight = static_cast<float>(spawns);
+        row.medianRespawn = respawn;
+        std::vector<NodeSupply> const supply{row};
+        std::vector<Need> const needs{Made(FIRST_QUEST, 0, NeedKind::Kill, FIRST_CREATURE, left, 1.0f, members)};
+        std::vector<NodeRoute::Detail::Working> const listed{{0, false}};
+        std::vector<NodeRoute::Detail::Hit> const hits{{0, 0, 1.0f}};
+        return NodeRoute::Detail::Stay(5, supply, needs, listed, hits, Route::STAY_MINUTES);
+    };
+    float const one = stay(1, 1, 1, 0).seconds;
+    Check(one > 0.0f && stay(1, 7, 1, 0).seconds == one,
+          "spawns for all: three holders of a lone spawn cost one kill's own seconds (" +
+              std::to_string(stay(1, 7, 1, 0).seconds) + " of " + std::to_string(one) + ")");
+    Check(Near(stay(3, 7, 3, 0).seconds, stay(3, 1, 3, 0).seconds / 3.0f) &&
+              Near(stay(2, 7, 2, 0).seconds, stay(2, 1, 2, 0).seconds / 2.0f) &&
+              Near(stay(5, 3, 5, 0).seconds, stay(5, 1, 5, 0).seconds / 2.0f),
+          "spawns for all: holders share the seconds up to the spawns there");
+    Check(stay(3, 7, 3, 0).seconds / 3.0f < stay(1, 7, 1, 0).seconds,
+          "spawns for all: a node with a spawn for each holder is cheaper per credit than a lone spawn");
+    bool same = true;
+    for (std::uint32_t spawns = 1; spawns <= 6; ++spawns)
+        for (std::uint32_t left = 1; left <= 8; ++left)
+            for (std::uint32_t respawn : {0u, 60u, 300u})
+            {
+                NodeRoute::Offer const own = stay(spawns, 0, left, respawn);
+                NodeRoute::Offer const holder = stay(spawns, 1, left, respawn);
+                same = same && own.seconds == holder.seconds && own.pricedMinutes == holder.pricedMinutes &&
+                       own.worth == holder.worth;
+            }
+    Check(same, "spawns for all: one holder is priced as the bot's own need");
+}
+
 // A third member holds no quest of the stop: its order there is a help order that seeks the wolves without credit
 void HelpOrder()
 {
@@ -2075,6 +2117,7 @@ int main(int argc, char** argv)
         seed = static_cast<std::uint32_t>(std::strtoul(argv[1], nullptr, 10));
     MergeRules();
     SharedKill();
+    SpawnsForAll();
     HelpOrder();
     HeldStops();
     ServiceStops();
