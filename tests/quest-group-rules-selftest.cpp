@@ -1279,9 +1279,6 @@ void FitTable()
     Check(Join(priest, false, group, wide) == Answer::Gain, "and a figure below that bar does not join");
 }
 
-// Groups and guilds WS18h (plan 3.12 point 5): the rest hold. A member holds while a mate in reach rests, at most
-// WaitSeconds a wait; the wait ends by the rest's end or by WaitSeconds and does not re-arm while the same rest goes
-// on; a rest after a pause begins a new wait. Every wait ends
 // WS19f (WS.74): the field order's sight look, at its 2 s scans, looks at once and then once a SightSeconds
 void SightLooks()
 {
@@ -1298,6 +1295,9 @@ void SightLooks()
     Check(looks == 5, "sight look: two minutes of 2 s scans look 5 times at 30 s, not 61");
 }
 
+// Groups and guilds WS18h (plan 3.12 point 5): the rest hold. A member holds while a mate in reach rests, at most
+// WaitSeconds a wait; the wait ends by the rest's end or by WaitSeconds and does not re-arm while the same rest goes
+// on; a rest after a pause begins a new wait. Every wait ends
 void RestHoldTable()
 {
     Tuning tuning;
