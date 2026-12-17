@@ -77,25 +77,25 @@ bool SeeksKind(Player* other, uint32 entry)
 
 namespace NewRpgInternal
 {
-// Groups and guilds WS16d-2, the camp trigger (WS.41, in place of WS13c's trigger 1): the bot on a field order passes
-// over `creature`, tapped by another (cause Tap) or left by awareness's judgement (cause Left), and a bot on its map
-// within CampYards of the creature works an order that seeks its kind too: the best fit with the bot's party (WS17d),
-// then the nearest, of the tapper and the players the bot sees (its "nearest friendly players", a look the AI keeps
-// anyway). One search a look at most
-// (`lookMs`, the scan's QUEST_SCAN_MS), so a pack judged creature by creature asks once; the board's Ask holds the
-// free test, the interlude refusal and the pair limit
-void CampTrigger(PlayerbotAI* botAI, Player* bot, Creature* creature, QuestGroupBoard::Trigger cause, uint32& lookMs)
+namespace
+{
+// The camp trigger's search: of `first` and the players the bot sees, the one on its map within CampYards of `at` that
+// `seeks` (the cause's test of the other's order), the best fit with the bot's party (WS17d), then the nearest, then
+// the lower guid; one search a look at most (`lookMs`, the scan's QUEST_SCAN_MS); the board's Ask holds the free
+// test, the interlude refusal and the pair limit
+template <typename Seeks>
+void CampAsk(PlayerbotAI* botAI, Player* bot, WorldObject const* at, Player* first, Seeks const& seeks,
+             QuestGroupBoard::Trigger cause, uint32& lookMs)
 {
     uint32 const now = getMSTime();
     if ((lookMs && getMSTimeDiff(lookMs, now) < QUEST_SCAN_MS) || !QuestGroupBoard::MayForm(botAI))
         return;
     lookMs = now ? now : 1;
     float const reach = static_cast<float>(QuestGroupConfigStorage().CampYards);
-    uint32 const entry = creature->GetEntry();
-    auto const fits = [bot, creature, reach, entry](Player* other)
+    auto const fits = [bot, at, reach, &seeks](Player* other)
     {
         return other && other != bot && other->IsInWorld() && other->GetMap() == bot->GetMap() &&
-               other->GetDistance(creature) <= reach && SeeksKind(other, entry);
+               other->GetDistance(at) <= reach && seeks(other);
     };
     // WS17d (WS.51): the best fit with the bot's party among those in reach, then the nearest, then the lower guid; the
     // tapper has no first place. Each candidate's seat is a Player read, O(the bots in reach)
@@ -112,18 +112,52 @@ void CampTrigger(PlayerbotAI* botAI, Player* bot, Creature* creature, QuestGroup
         if (!fits(other))
             return;
         Rules::Partner const candidate{Rules::Fit(DungeonAsk::SeatOf(other), mine, QuestGroupConfigStorage()),
-                                       other->GetDistance(creature), other->GetGUID().GetRawValue()};
+                                       other->GetDistance(at), other->GetGUID().GetRawValue()};
         if (!partner || Rules::BetterPartner(candidate, best))
         {
             partner = other;
             best = candidate;
         }
     };
-    consider(creature->GetLootRecipient());
+    consider(first);
     for (ObjectGuid const& guid : botAI->GetAiObjectContext()->GetValue<GuidVector>("nearest friendly players")->Get())
         consider(ObjectAccessor::GetPlayer(*bot, guid));
     if (partner)
         QuestGroupBoard::Instance().NoteCamp(bot, partner, cause);
+}
+}  // namespace
+
+// Groups and guilds WS16d-2, the camp trigger (WS.41, in place of WS13c's trigger 1): the bot on a field order passes
+// over `creature`, tapped by another (cause Tap) or left by awareness's judgement (cause Left), and a bot on its map
+// within CampYards of the creature works an order that seeks its kind too, of the tapper and the players the bot sees
+// (its "nearest friendly players", a look the AI keeps anyway); a pack judged creature by creature asks once
+void CampTrigger(PlayerbotAI* botAI, Player* bot, Creature* creature, QuestGroupBoard::Trigger cause, uint32& lookMs)
+{
+    uint32 const entry = creature->GetEntry();
+    CampAsk(
+        botAI, bot, creature, creature->GetLootRecipient(), [entry](Player* other) { return SeeksKind(other, entry); },
+        cause, lookMs);
+}
+
+// Planner-3 PV7 (PV.2, the camp trigger's cause spawn): the bot waits at its empty node for its target's respawn
+// (QuestFieldExec::AwaitsRespawn), and a bot within CampYards of it waits there too for a creature kind its order
+// seeks: the two would compete for the one spawn, as a party both are credited by its kill. The other's order is read
+// as SeeksKind reads it (the bot's map thread)
+void SpawnTrigger(PlayerbotAI* botAI, Player* bot, Planner::QuestOrderRun const& run, uint32& lookMs)
+{
+    auto const waitsWith = [&run](Player* other)
+    {
+        PlayerbotAI* const ai = GET_PLAYERBOT_AI(other);
+        auto const* doing = ai ? std::get_if<NewRpgInfo::DoQuest>(&ai->rpgInfo.data) : nullptr;
+        if (!doing || !doing->order || !Planner::QuestFieldExec::AwaitsRespawn(*doing->order))
+            return false;
+        for (Planner::QuestOrderSeek const& theirs : doing->order->seeks)
+            for (Planner::QuestOrderSeek const& ours : run.seeks)
+                if (!theirs.object && !ours.object && theirs.entry == ours.entry)
+                    return true;
+        return false;
+    };
+    CampAsk(botAI, bot, bot, nullptr, waitsWith, QuestGroupBoard::Trigger::Spawn, lookMs);
 }
 
 // Groups-guilds WS17f (WS.49): `QuestGroup spot` (id the stop's node; amount 0 set, 1 moved) and `quest_exec spot`

@@ -359,6 +359,9 @@ struct QuestOrderRun
     std::uint32_t emptyAt{0};
     std::uint32_t paidSince{0};
     std::uint32_t paidMs{0};
+    // Planner-3 PV6 (PV.2): the time until the empty node's target respawns, within the paid wait's cap (0: none); a
+    // wait begun for it lasts at least this long and outlasts the stay (QuestFieldExec::BeginPaidWait, End)
+    std::uint32_t respawnMs{0};
     // Questing-4 QU55: the test constraint quickorder at the order's start (QuestFieldExec::QuickMs)
     bool quick{false};
     // Planner PN44 (PN.50): the wait's place among the sought entries' spawns (QuestFieldExec::DrawPlace), drawn once

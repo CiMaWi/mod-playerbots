@@ -243,12 +243,16 @@ inline Verdict Judge(LinkWalk& walk, EngineAnswer const& answer)
 // last accepted order left it, NO_MOTION_STRIKES times in a row. No clock: the walk's 90 s stays the progress
 // observer's. movedYards: from where the last accepted order was given (none: a large value). A bot within
 // AT_PLACE_YARDS of the place has nothing to move, so it is no strike (WT64g-2: a transport leg's approach orders its
-// dock point every tick while the bot waits there for the car, 1 to 2 yd from it). True: refused
+// dock point every tick while the bot waits there for the car, 1 to 2 yd from it). steppedSince (planner-3 PV2,
+// PV.1): the steering layer stepped since the last accepted order (SteppedSince): it held or moved the bot, so the
+// order is no strike and the count starts again; a hold ends in the layer's decision, never in a refused walk.
+// True: refused
 constexpr std::uint8_t NO_MOTION_STRIKES = 2;
 constexpr float AT_PLACE_YARDS = 3.0f;  // WT.40: a tuning value
-inline bool StillOrder(std::uint8_t& strikes, bool samePlace, float movedYards, float placeYards)
+inline bool StillOrder(std::uint8_t& strikes, bool samePlace, float movedYards, float placeYards,
+                       bool steppedSince = false)
 {
-    if (!samePlace || movedYards >= PROGRESS_YARDS || placeYards <= AT_PLACE_YARDS)
+    if (steppedSince || !samePlace || movedYards >= PROGRESS_YARDS || placeYards <= AT_PLACE_YARDS)
     {
         strikes = 0;
         return false;
@@ -256,6 +260,13 @@ inline bool StillOrder(std::uint8_t& strikes, bool samePlace, float movedYards, 
     if (strikes < NO_MOTION_STRIKES)
         ++strikes;
     return strikes >= NO_MOTION_STRIKES;
+}
+
+// Whether the steering layer's last step (Steering::LastStepOf, getMSTime, 0: never) came at or after the last
+// accepted order (0: none) on the wrapping millisecond clock; a step in the order's own millisecond counts
+inline bool SteppedSince(std::uint32_t stepMs, std::uint32_t orderMs)
+{
+    return stepMs != 0 && orderMs != 0 && static_cast<std::int32_t>(stepMs - orderMs) >= 0;
 }
 
 // The walk_link row's reason

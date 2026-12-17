@@ -502,6 +502,9 @@ inline Goals::RoutePlan Build(TravelGraph const& graph, NodeTargets const& targe
     Meter own;
     if (!meter)
         meter = &own;
+    // Planner-3 PV8: the compared routes go into the result (the `compared` rows), and to a meter that asks for them
+    NodeRoute::ComparedRoutes compared;
+    NodeRoute::ComparedRoutes* const asked = std::exchange(meter->compared, &compared);
     std::array<std::uint64_t, Meter::PARTS> const nanosBefore = meter->nanos;
     std::uint64_t const farBefore = meter->farNanos;
     std::uint32_t const deadlyBefore = meter->deadlyNodes;
@@ -551,7 +554,15 @@ inline Goals::RoutePlan Build(TravelGraph const& graph, NodeTargets const& targe
             std::chrono::duration_cast<std::chrono::microseconds>(Meter::Clock::now() - *begun).count(), 0));
 
     NodeRoute::Plan plan = NodeRoute::Build(graph, targets, index, listing.needs, ask, search);
+    meter->compared = asked;
     result = RoutePlanOf(plan);
+    if (compared.routes.size() > 1)
+        for (NodeRoute::ComparedRoute const& route : compared.routes)
+            result.compared.push_back({route.node, route.nodes.size() > 1 ? route.nodes[1] : 0,
+                                       route.nodes.size() > 2 ? route.nodes[2] : 0, route.word, route.worthAtCommon,
+                                       route.worth, route.minutes, route.taken});
+    if (asked && !compared.routes.empty())
+        *asked = std::move(compared);
     result.safeVisits = listing.safeVisits;
     result.yellowTakes = listing.yellowTakes;
     result.eliteOffers = std::move(listing.eliteOffers);

@@ -171,11 +171,15 @@ std::optional<GearWorth::LiveInput> GearWorth::InputReader::Read(ItemTemplate co
     out.slots = choice.fills;
 
     float summed = std::max(itemScore, 0.0f);
+    out.worth.emptySlot = true;
     for (uint8 slot = EQUIPMENT_SLOT_START; slot < EQUIPMENT_SLOT_END; ++slot)
     {
         float const score = std::max(worn.score[slot], 0.0f);
         if (choice.leaves & SlotBit(slot))
+        {
             out.worth.wornScore += score;
+            out.worth.emptySlot = out.worth.emptySlot && !worn.proto[slot];
+        }
         else
             summed += score;
     }

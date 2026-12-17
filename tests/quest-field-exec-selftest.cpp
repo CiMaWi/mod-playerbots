@@ -1797,6 +1797,36 @@ void FieldDry()
 
 // Questing-4 QU55: under the test constraint quickorder (run.quick) a field order's stay, its paid wait and its look
 // time are a QUICK_DIVISOR-th as long; a plain order's and a quick hand-in order's are not
+// planner-3 PV6 (PV.2): a wait for a known respawn lasts until it, over a shorter price and over the order's stay
+void RespawnWait()
+{
+    QuestOrderRun run;
+    run.order.word = QuestOrderWord::Field;
+    run.order.node = 5;
+    run.order.minutes = 0.5f;
+    run.startedAt = 1000;
+    run.arrivedAt = 1000;
+    run.pointAt = 1000;
+    X::ReportEmpty(run, 2000);
+    run.respawnMs = 43000;
+    Check(X::BeginPaidWait(run, 3000, 0.1f) && run.paidMs == 43000,
+          "respawn wait: lasts to the respawn though the plan priced less (mutant: the price alone)");
+    Check(!X::End(run, 45000, false).has_value(),
+          "respawn wait: outlasts the order's stay until the respawn (mutant: the stay ends it dry)");
+    Check(X::End(run, 46000, false) == QuestOrderEnd::Dry, "respawn wait: ends dry after the respawn without a find");
+    X::ReportEmpty(run, 50000);
+    Check(!run.respawnMs && !X::BeginPaidWait(run, 51000, 0.0f),
+          "respawn wait: a new emptiness forgets it, and without one an unpriced stay begins no wait");
+    run.respawnMs = 10000;
+    Check(X::BeginPaidWait(run, 52000, 0.0f), "respawn wait: an unpriced stay waits for a known respawn");
+    // planner-3 PV7: the camp trigger's cause spawn asks only while the bot awaits a known respawn
+    Check(X::AwaitsRespawn(run), "respawn wait: a reported node with a known respawn awaits it");
+    run.lastFound = 53000;
+    Check(!X::AwaitsRespawn(run), "respawn wait: a find ends the awaiting (mutant: respawnMs alone)");
+    X::ReportEmpty(run, 54000);
+    Check(!X::AwaitsRespawn(run), "respawn wait: a new emptiness awaits nothing until its respawn is read");
+}
+
 void QuickOrder()
 {
     QuestOrderRun run;
@@ -4343,6 +4373,86 @@ void TripYields()
     }
 }
 
+// Planner-3 PV5 (QuestFieldExec::KeepsApproach): the approach's memory of a trip first is its target's alone
+void TripOfTarget()
+{
+    using X::TripYield;
+    Check(X::KeepsApproach(false, false) && X::KeepsApproach(false, true),
+          "trip of target: a memory without a trip first is kept, whatever the target (mutant: every other target "
+          "drops the memory)");
+    Check(X::KeepsApproach(true, true),
+          "trip of target: the held target keeps its own trip first (mutant: every trip first dropped)");
+    Check(!X::KeepsApproach(true, false),
+          "trip of target: a trip first taken for another target is dropped (mutant: every memory kept)");
+    // The w8 sequence (bot 51), with YieldOf beside the rule: target 1's region needs a trip, at SWITCH the order holds
+    // target 2 instead (ClearTarget clears the carry, not the memory). The trip is held from the tick after the search
+    // that asked for it; while one is held the executor runs only on a yielded tick
+    for (bool const secondNeedsTrip : {false, true})
+    {
+        constexpr int SWITCH = 10;
+        bool byTrip = false;
+        int object = 0;
+        bool tripHeld = false;
+        bool carried = false;
+        int searches = 0;
+        int foreignDrives = 0;
+        int moved = -1;
+        int stepped = -1;
+        for (int tick = 0; tick < 60; ++tick)
+        {
+            int const held = tick < SWITCH ? 1 : 2;
+            if (tick == SWITCH)
+            {
+                carried = false;
+                stepped = -1;
+            }
+            if (tripHeld && X::YieldOf(StatusEnd::STATUS_DO_QUEST, true, true, true, tick % 2 == 0, true, carried) ==
+                                TripYield::Step)
+            {
+                if (stepped < 0)
+                    stepped = tick;
+                continue;
+            }
+            if (!X::KeepsApproach(byTrip, object == held))
+            {
+                byTrip = false;
+                object = 0;
+            }
+            if (byTrip)
+            {
+                foreignDrives += object != held ? 1 : 0;
+                tripHeld = true;
+            }
+            else if (object != held)
+            {
+                searches += held == 1 ? 1 : 0;
+                object = held;
+                byTrip = held == 1 || secondNeedsTrip;
+            }
+            if (!byTrip && held == 2 && moved < 0)
+                moved = tick;
+            carried = byTrip && object == held;
+        }
+        std::string const what = secondNeedsTrip ? "the next needs a trip" : "the next is local";
+        Check(searches == 1,
+              "trip of target: the first target's trip first is searched once and carried (mutant: the "
+              "own trip dropped and searched again every tick): " +
+                  what);
+        Check(foreignDrives == 0,
+              "trip of target: no tick drives the let-go target's trip (mutant: every memory kept, "
+              "the bot stands to the walk stall): " +
+                  what);
+        if (secondNeedsTrip)
+            Check(byTrip && object == 2 && stepped >= 0 && stepped <= SWITCH + 2,
+                  "trip of target: a next target that needs a trip takes its own and the trip steps (mutant: every "
+                  "memory kept)");
+        else
+            Check(moved >= SWITCH && moved < SWITCH + 2,
+                  "trip of target: a local next target moves within two ticks (mutant: every memory kept, no search "
+                  "for it)");
+    }
+}
+
 // Planner PN48 fix (QuestFailRows::Counts): the order's executor looks every SCAN_MS on a held trip, but the trip
 // adds at most GAP_MS to the stall sum; a turned-aside engage counts as ordered work
 void TripStall()
@@ -4793,6 +4903,7 @@ void SpotWalk(std::uint32_t seed)
 
 int main(int argc, char** argv)
 {
+    RespawnWait();
     std::uint32_t seed = DEFAULT_SEED;
     std::size_t show = NO_ORDER;
     if (argc > 1)
@@ -4833,6 +4944,7 @@ int main(int argc, char** argv)
     ExploreTriggers();
     HelpOrders();
     TripYields();
+    TripOfTarget();
     TripStall();
     std::printf("%d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;

@@ -26,6 +26,8 @@ inline constexpr uint32 QUEST_SCAN_MS = Planner::QuestFieldExec::SCAN_MS;  // a 
 inline constexpr float QUEST_SCAN_YARDS = 150.0f;                          // and at most this far (and within sight)
 
 void CampTrigger(PlayerbotAI* botAI, Player* bot, Creature* creature, QuestGroupBoard::Trigger cause, uint32& lookMs);
+// Planner-3 PV7: the camp trigger's cause spawn, from a bot waiting at its empty node for a known respawn
+void SpawnTrigger(PlayerbotAI* botAI, Player* bot, Planner::QuestOrderRun const& run, uint32& lookMs);
 // Groups-guilds WS17f (WS.49): a look of an arrived order at its group's held stop asks the group's spot
 // (QuestGroupBoard::ReadSpot) and keeps its candidates to it (QuestFieldExec::SpotAnswer); none: no group stop, the
 // look works as any other. The member that set the spot writes it (`QuestGroup spot`, `quest_exec spot`)

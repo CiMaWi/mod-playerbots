@@ -190,12 +190,14 @@ public:
     // with no invitation, master or summon: a pair makes a group, a group takes a lone bot, two groups never merge. A
     // pair is asked at most once per AskSeconds; a bot in an interlude (InInterlude) neither asks nor is asked, and
     // that refusal spends no AskSeconds; a test's bot, and every bot while FreeForming is off, only under the
-    // constraint qgroups (WS.31, WS.45)
+    // constraint qgroups (WS.31, WS.45). Planner-3 PV7 (PV.2): the spawn trigger, two free bots waiting at one empty
+    // node for the respawn of a creature kind both seek (NewRpgInternal::SpawnTrigger)
     enum class Trigger : uint8
     {
         Tap,
         Friend,
-        Left
+        Left,
+        Spawn
     };
     // The bot's map thread, O(1): whether the bot may ask or be asked at all (a bot that plays free: persistent or
     // random, no master; a test's bot, and every bot while FreeForming is off, only under qgroups); the triggers' first
@@ -206,7 +208,7 @@ public:
     // the dead and the ghost running back are not free (FreeToQuest). A questing group's member so is away (WS13b)
     static bool InInterlude(Player* bot);
     // The bot's map thread, the camp trigger: the bot passed over a target with the cause given (Tap or Left), and
-    // `partner` within the help reach works an order that seeks it too
+    // `partner` within the help reach works an order that seeks it too; or (Spawn) both wait for its respawn
     void NoteCamp(Player* bot, Player* partner, Trigger cause);
     // The bot's map thread, as its goals job goes out, trigger 2: the first friend online in its zone within the level
     // gap (Friends::View, Planner::Who) that may be asked is asked about, one a moment
