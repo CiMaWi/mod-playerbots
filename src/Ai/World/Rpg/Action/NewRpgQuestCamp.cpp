@@ -170,14 +170,23 @@ void SpawnTrigger(PlayerbotAI* botAI, Player* bot, Planner::QuestOrderRun const&
         QuestGroupBoard::Instance().AskSpawnMate(bot, partner);
 }
 
-// Groups-guilds WS17f (WS.49): `QuestGroup spot` (id the stop's node; amount 0 set, 1 moved) and `quest_exec spot`
-// (reason set or move, value the member's yards to the spot, alternatives the spot's x, y and node) by the member that
-// set or moved it, outside the board's lock
-void NoteSpot(Player* bot, uint32 node, bool moved, float x, float y, uint32 questId)
+// Groups-guilds WS17f (WS.49): `QuestGroup spot` (id the stop's node; amount 0 set, 1 moved, WS19a 2 dead: moved on
+// from a node with nothing left to another node of the place) and `quest_exec spot` (reason set, move or dead, value
+// the member's yards to the spot, alternatives the spot's x, y and node: the stop's, for dead the place's node it went
+// to) by the member that set or moved it, outside the board's lock
+enum class SpotHow : uint8
 {
-    EventLog::Emit(bot, EventLog::EventType::QuestGroup, "spot", node, moved ? 1 : 0);
-    Trace(bot, "spot", moved ? "move" : "set", bot->GetExactDist2d(x, y), questId,
-          {{"x", x}, {"y", y}, {"node", static_cast<float>(node)}});
+    Set = 0,
+    Move = 1,
+    Dead = 2
+};
+
+void NoteSpot(Player* bot, uint32 node, SpotHow how, float x, float y, uint32 questId, uint32 to = 0)
+{
+    EventLog::Emit(bot, EventLog::EventType::QuestGroup, "spot", node, static_cast<uint8>(how));
+    char const* const reason = how == SpotHow::Dead ? "dead" : (how == SpotHow::Move ? "move" : "set");
+    Trace(bot, "spot", reason, bot->GetExactDist2d(x, y), questId,
+          {{"x", x}, {"y", y}, {"node", static_cast<float>(how == SpotHow::Dead ? to : node)}});
 }
 
 // Groups-guilds WS17f (WS.50): at a party stop a member begins no fight until the members with it (present, within
@@ -260,7 +269,7 @@ Planner::QuestGroupRules::PartyStep PartyStepAt(Player* bot, Planner::QuestOrder
 
 std::optional<Planner::QuestFieldExec::SpotChoice> AskSpot(Player* bot, Planner::QuestOrderRun& run,
                                                            std::vector<Planner::QuestFieldExec::Candidate>& candidates,
-                                                           uint32 questId)
+                                                           uint32 questId, bool moveOn)
 {
     if (!run.order.node || !bot->GetGroup())
         return std::nullopt;
@@ -279,11 +288,15 @@ std::optional<Planner::QuestFieldExec::SpotChoice> AskSpot(Player* bot, Planner:
         bot->GetGUID().GetRawValue(), run.order.node, aim.x, aim.y, aim.z, x, y, !candidates.empty());
     if (!view.on)
         return std::nullopt;
+    // WS19a (WS.71): the spot is the wait place, and moves on from a dead place, only for a field order at a node's
+    // point (HasPoint). A hand-in or take order with kills on its way keeps its own aim (WS19a run 3: the spot as a
+    // hand-in order's place held every member at the idle spot, never arrived, until the order's walk bound)
+    bool const atPoint = Planner::QuestFieldExec::HasPoint(run);
     // Round 10: the spot's own height (run 9: a height read from the member's own put it 10 yd under the ground)
-    if (run.waitSpot != GROUP_SPOT_PLACE || std::hypot(run.waitX - view.x, run.waitY - view.y) > 1.0f)
+    if (atPoint && (run.waitSpot != GROUP_SPOT_PLACE || std::hypot(run.waitX - view.x, run.waitY - view.y) > 1.0f))
         Planner::QuestFieldExec::TakePlace(run, GROUP_SPOT_PLACE, view.x, view.y, view.z);
     if (view.set)
-        NoteSpot(bot, run.order.node, false, view.x, view.y, questId);
+        NoteSpot(bot, run.order.node, SpotHow::Set, view.x, view.y, questId);
     Planner::QuestFieldExec::Spot spot;
     spot.set = true;
     spot.node = run.order.node;
@@ -292,11 +305,28 @@ std::optional<Planner::QuestFieldExec::SpotChoice> AskSpot(Player* bot, Planner:
     float const help = AwarenessRules::STRENGTH.helpYards;
     Planner::QuestFieldExec::SpotChoice choice =
         Planner::QuestFieldExec::SpotAnswer(candidates, spot, x, y, view.idle, help);
+    using Planner::QuestFieldExec::SpotWord;
+    // WS19a (WS.71): a look with nothing at all, the member at the group's idle spot: the spot moves on to the next
+    // node of the place, or the group waits (SpotAnswer over the place, on the board under its lock, so two members do
+    // not move it twice). The member reads its own place only for such a look (Planner::StopPlace)
+    if (moveOn && atPoint && choice.word == SpotWord::Stay && candidates.empty() && view.idle &&
+        std::hypot(x - view.x, y - view.y) <= help)
+    {
+        std::vector<Planner::QuestFieldExec::PlaceNode> place;
+        uint32 const leftUntil = Planner::StopPlace(bot, run, view.at, place);
+        Planner::QuestFieldExec::SpotChoice const on = QuestGroupBoard::Instance().MoveSpotOn(
+            bot->GetGUID().GetRawValue(), run.order.node, view.at, place, leftUntil, x, y);
+        if (on.word == SpotWord::Next)
+        {
+            Planner::QuestFieldExec::TakePlace(run, GROUP_SPOT_PLACE, on.x, on.y, on.z);
+            NoteSpot(bot, run.order.node, SpotHow::Dead, on.x, on.y, questId, on.node);
+        }
+        return on.word == SpotWord::Next || on.word == SpotWord::Wait ? on : choice;
+    }
     // WS17f (WS.50): a take at a party stop waits for a party that holds together with the member (PartyStepAt): a
     // member not with one walks to the spot (its wait begins there), one there stands until the party holds (the look's
     // candidates stay a find, so the stop is not dry). WS18e-b: a party stop by the plan's mark or by the node's danger
     // entry in the member's memory (QuestGroupRules::PartyStop)
-    using Planner::QuestFieldExec::SpotWord;
     if (choice.word != SpotWord::Take && choice.word != SpotWord::Move)
         return choice;
     bool dangerKnown = false;
@@ -348,7 +378,7 @@ std::optional<Planner::QuestFieldExec::SpotChoice> AskSpot(Player* bot, Planner:
 void MoveSpot(Player* bot, Planner::QuestOrderRun const& run, float x, float y, float z, uint32 questId)
 {
     if (QuestGroupBoard::Instance().MoveSpot(bot->GetGUID().GetRawValue(), run.order.node, x, y, z))
-        NoteSpot(bot, run.order.node, true, x, y, questId);
+        NoteSpot(bot, run.order.node, SpotHow::Move, x, y, questId);
 }
 }  // namespace NewRpgInternal
 
@@ -395,6 +425,10 @@ bool NewRpgDoQuestAction::StepToSpot(NewRpgInfo::DoQuest& data)
         spotWord = 0;  // there: the next look answers anew
         return false;
     }
+    // WS19a (WS.71): a member on its way to the group's spot is not quiet: the spot is where the group works, and a
+    // spot moved on to the place's next node may stand a longer walk off than the look time (WS19a run 2: the quick
+    // quiet ended the order dry on a 195 yd walk, and with it the group's stop). The quiet counts from the arrival
+    data.order->lastFound = Planner::QuestFieldExec::Stamp(getMSTime());
     // One aim per spot: the walk is begun once (one `to_spot` row), not anew each tick
     bool const walking = data.walkDest != WorldPosition() && !data.walkToTarget &&
                          std::hypot(data.walkDest.GetPositionX() - spotX, data.walkDest.GetPositionY() - spotY) <= 1.0f;

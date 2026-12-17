@@ -4879,6 +4879,19 @@ void SpotWalk(std::uint32_t seed)
                     broken.busyMoves, broken.stalls, broken.heldUp);
         Check(broken.*expect.caught > 0, std::string("spot: the mutant ") + expect.name + " is caught");
     }
+    // WS19a: the group's spot is the wait place (and moves on from a dead place) only for a field order at a node's
+    // point (AskSpot reads HasPoint): a hand-in order with kills on its way keeps its giver as its aim (run 3: the spot
+    // as its place held every member at the idle spot until the walk bound)
+    {
+        QuestOrderRun held;
+        held.order.node = 880;
+        held.order.word = QuestOrderWord::HandIn;
+        Check(!X::HasPoint(held), "spot: a hand-in order at a node keeps its own aim");
+        held.order.word = QuestOrderWord::Field;
+        Check(X::HasPoint(held), "spot: a field order at a node waits at the spot");
+        held.aimNpc = true;
+        Check(!X::HasPoint(held), "spot: a field order aimed at its creature keeps its own aim");
+    }
     // Hand cases: the spot's state
     X::Spot spot;
     std::vector<X::Candidate> none;

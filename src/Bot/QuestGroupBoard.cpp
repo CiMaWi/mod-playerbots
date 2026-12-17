@@ -500,6 +500,10 @@ struct QuestGroupBoard::State
         // WS18h: its rest wait at the stop `restNode` (QuestGroupRules::RestStepOf; a new stop starts clean)
         Planner::QuestGroupRules::RestWait restWait;
         uint32 restNode = 0;
+        // WS19a (WS.71): its place of the held stop at `placeNode` as its last empty look at the spot read it
+        // (MoveSpotOn); cleared with the stop and a new roster
+        std::vector<Planner::QuestFieldExec::PlaceNode> place;
+        uint32 placeNode = 0;
         // The plan its newest job read: whether it held a share of it, the group's counts of waits and moves then,
         // the last wait's stop and members waited for, and whether the member was away in it; the counts it wrote
         // its rows for (a member away in a wait, or waited for at a move, writes none for them)
@@ -588,6 +592,8 @@ struct QuestGroupBoard::State
         {
             mate.partyWaitMs = 0;
             mate.partyAway = false;
+            mate.place.clear();
+            mate.placeNode = 0;
         }
         ++entry.stopEnds;
         entry.endMs = std::max<uint32>(getMSTime(), 1);
@@ -699,6 +705,8 @@ QuestGroupBoard::Share QuestGroupBoard::Write(uint32 group, uint64 member, std::
                 mate.away = false;
                 mate.partyWaitMs = 0;
                 mate.partyAway = false;
+                mate.place.clear();
+                mate.placeNode = 0;
             }
         }
         _state->memberGroup[member] = group;
@@ -1302,6 +1310,7 @@ QuestGroupBoard::SpotView QuestGroupBoard::ReadSpot(uint64 member, uint32 node, 
     view.x = spot.x;
     view.y = spot.y;
     view.z = spot.z;
+    view.at = spot.at;
     return view;
 }
 
@@ -1317,6 +1326,41 @@ bool QuestGroupBoard::MoveSpot(uint64 member, uint32 node, float x, float y, flo
     entry->spot.MoveTo(x, y, z);
     entry->spot.Busy(member, getMSTime());
     return true;
+}
+
+Planner::QuestFieldExec::SpotChoice QuestGroupBoard::MoveSpotOn(
+    uint64 member, uint32 node, uint32 at, std::vector<Planner::QuestFieldExec::PlaceNode> const& place,
+    uint32 leftUntilMs, float atX, float atY)
+{
+    using Planner::QuestFieldExec::PlaceNode;
+    Planner::QuestFieldExec::SpotChoice choice;  // Stay
+    if (!_members.load(std::memory_order_relaxed) || !node)
+        return choice;
+    std::lock_guard<std::mutex> lock(_state->mutex);
+    State::Member* own = nullptr;
+    State::Entry* const entry = _state->EntryOf(member, &own);
+    if (!entry || own->away || entry->hold.Held().node != node)
+        return choice;
+    Planner::QuestFieldExec::Spot& spot = entry->spot;
+    if (!spot.set || spot.node != node || spot.at != at)
+        return choice;
+    own->place = place;
+    own->placeNode = node;
+    // The place: the nodes the present members published for this stop, each once
+    std::vector<PlaceNode> nodes;
+    for (auto const& [guid, mate] : entry->members)
+        if (!mate.away && !mate.partyAway && mate.placeNode == node)
+            for (PlaceNode const& one : mate.place)
+                if (std::none_of(nodes.begin(), nodes.end(),
+                                 [&one](PlaceNode const& known) { return known.node == one.node; }))
+                    nodes.push_back(one);
+    uint32 const now = getMSTime();
+    std::vector<Planner::QuestFieldExec::Candidate> none;
+    choice = Planner::QuestFieldExec::SpotAnswer(none, spot, atX, atY, spot.Idle(now),
+                                                 AwarenessRules::STRENGTH.helpYards, nodes, now);
+    if (choice.word == Planner::QuestFieldExec::SpotWord::Next)
+        spot.MoveOn({choice.node, choice.x, choice.y, choice.z, true}, leftUntilMs, now);
+    return choice;
 }
 
 void QuestGroupBoard::NoteSpotBusy(uint64 member, uint32 node)

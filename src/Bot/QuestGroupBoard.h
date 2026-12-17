@@ -28,6 +28,11 @@ namespace Goals
 struct RoutePlan;
 struct Situation;
 }  // namespace Goals
+namespace QuestFieldExec
+{
+struct PlaceNode;
+struct SpotChoice;
+}  // namespace QuestFieldExec
 }  // namespace Planner
 
 // Questing groups (groups and guilds WS13a, plan section 3.9): bots that quest together as one group with the purpose
@@ -145,6 +150,7 @@ public:
         float x = 0.0f;
         float y = 0.0f;
         float z = 0.0f;  // round 10: the spot's own height, its setter's or its mover's
+        uint32 at = 0;   // WS19a: the node of the stop's place the spot stands at (Spot::at)
     };
     // The member's map thread, a look of its order at `node`, arrived or on its way (one atomic load while no group
     // has a board entry; O(1) under the mutex). `found`: the look sees a target of the stop; the first such look sets
@@ -155,6 +161,15 @@ public:
     // The member's map thread: its look took a target with the spot idle (SpotWord::Move); the spot moves to x, y and
     // the member marks it busy. False: the spot is no longer the group's at `node`
     bool MoveSpot(uint64 member, uint32 node, float x, float y, float z);
+    // Groups-guilds WS19a (WS.71), the member's map thread: its look at the group's idle spot of the held stop at
+    // `node` found nothing, the spot standing at the place's node `at` as its ReadSpot saw it, the member at atX, atY.
+    // The member's place (Planner::StopPlace) stays on the board until the stop ends; the spot's answer over the
+    // present members' places (QuestFieldExec::SpotAnswer) moves the spot on (Next: `at` noted empty until
+    // `leftUntilMs`) or says Wait. Stay: the spot moved meanwhile or is no longer the group's. O(members x place) under
+    // the mutex
+    Planner::QuestFieldExec::SpotChoice MoveSpotOn(uint64 member, uint32 node, uint32 at,
+                                                   std::vector<Planner::QuestFieldExec::PlaceNode> const& place,
+                                                   uint32 leftUntilMs, float atX, float atY);
     // The member's map thread: it holds a target at the spot of the held stop at `node` (renewed while it does, at
     // most every few seconds by the caller; a fight or loot keeps the mark SPOT_BUSY_MS after the last renewal)
     void NoteSpotBusy(uint64 member, uint32 node);

@@ -67,6 +67,7 @@
 #include "NewRpgErrandInternal.h"
 #include "NewRpgInfo.h"
 #include "NewRpgInternal.h"
+#include "NewRpgQuestCamp.h"
 #include "NewRpgStatusEnd.h"
 #include "NewRpgTriggers.h"
 #include "NodeOffers.h"
@@ -3607,6 +3608,39 @@ void EndAtSpot(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Goal
         botAI->planner.AskPlan(ASK_SITUATION);
 }
 }  // namespace
+
+uint32 StopPlace(Player* bot, QuestOrderRun const& run, uint32 left, std::vector<QuestFieldExec::PlaceNode>& place)
+{
+    // A node of the place is one the group could reach within the stop; a farther one is the planner's to choose
+    constexpr float PLACE_YARDS = 200.0f;
+    constexpr std::uint64_t MAX_NOTE_MS = 60 * 60 * 1000;  // a note outlives no stop (getMSTime's clock wraps)
+    place.clear();
+    std::optional<std::uint64_t> backMs;
+    TravelGraph const& graph = TravelGraph::Instance();
+    if (graph.IsReady())
+        for (uint32 const quest : FieldQuests(run.order))
+        {
+            std::vector<uint32> const listed = ListedNodes(bot, quest);
+            for (uint32 const id : listed)
+            {
+                auto const known = [id](QuestFieldExec::PlaceNode const& one) { return one.node == id; };
+                uint32 const index = graph.IndexOfId(id);
+                if (index == TravelGraph::NO_NODE || std::any_of(place.begin(), place.end(), known))
+                    continue;
+                TravelGraphNode const& at = graph.GetNode(index);
+                if (at.mapId == bot->GetMapId() && std::hypot(at.x - run.order.x, at.y - run.order.y) <= PLACE_YARDS)
+                    place.push_back({id, at.x, at.y, at.z, true});
+            }
+            if (!left || std::find(listed.begin(), listed.end(), left) == listed.end())
+                continue;
+            if (std::optional<QuestAside::Respawn> const back = ListedRespawn(bot, quest, {left});
+                back && (!backMs || back->pendingMs < *backMs))
+                backMs = back->pendingMs;
+        }
+    std::uint64_t const noteMs =
+        backMs ? *backMs + QuestAside::RESPAWN_MARGIN_MS : QuestFieldExec::QuickMs(run, QuestFieldExec::LOOK_MS);
+    return getMSTime() + static_cast<uint32>(std::min(noteMs, MAX_NOTE_MS));
+}
 
 void OnOrderEnd(PlayerbotAI* botAI, QuestOrder const& order, QuestOrderEnd end, bool reached)
 {
