@@ -509,6 +509,16 @@ void NoteEmptyLook(PlayerbotAI* botAI, Player* bot, NewRpgInfo::DoQuest& data, f
     if (!Planner::QuestFieldExec::SeesEmpty(run, yards, now, bot->IsInCombat()) ||
         botAI->GetAiObjectContext()->GetValue<bool>("has available loot")->Get())
         return;
+    // Planner-3 PVL1: a live sought creature passed over within the look's reach holds the node
+    auto const heldNear = [bot, &run](ObjectGuid const& guid)
+    {
+        Creature const* const creature = guid.IsCreature() ? ObjectAccessor::GetCreature(*bot, guid) : nullptr;
+        return creature && creature->IsAlive() && bot->IsWithinDistInMap(creature, QUEST_SCAN_YARDS) &&
+               std::any_of(run.seeks.begin(), run.seeks.end(), [creature](Planner::QuestOrderSeek const& seek)
+                           { return !seek.object && seek.entry == creature->GetEntry(); });
+    };
+    if (Planner::QuestExec::PassedHoldsNode(data.passed, heldNear))
+        return;
     uint32 const quiet = Planner::QuestFieldExec::QuietMs(run, now);
     Planner::QuestFieldExec::ReportEmpty(run, now);
     if (!Planner::NodeSeenEmpty(botAI, run))

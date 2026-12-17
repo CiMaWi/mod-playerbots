@@ -37,6 +37,20 @@ struct Respawn
     bool dead{false};            // the map holds its respawn: pendingMs is known, not the data's guess
 };
 
+// Planner-3 PVL1 (pv-spawn-wait): what one listed spawn says of its return, or nothing while it is alive: a wait or a
+// hold is paid only for a dead spawn. `atS` is the map's respawn time (at or before `nowS`: none pending), `fullS` the
+// spawn's respawn time from its data
+inline std::optional<Respawn> SpawnReturn(bool alive, std::int64_t atS, std::int64_t nowS, std::uint64_t fullS)
+{
+    if (alive)
+        return std::nullopt;
+    Respawn one;
+    one.dead = atS > nowS;
+    one.pendingMs = (one.dead ? static_cast<std::uint64_t>(atS - nowS) : fullS) * 1000;
+    one.fullMs = fullS * 1000;
+    return one;
+}
+
 // How long the bot waits or the quest is held after a look that saw every listed node empty; one of them, or none
 struct EmptyAnswer
 {

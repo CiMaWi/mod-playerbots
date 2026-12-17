@@ -3299,6 +3299,19 @@ std::vector<uint32> ListedNodes(Player* bot, uint32 questId)
     return listed;
 }
 
+// Planner-3 PVL1: whether the spawn's creature (object) stands alive (spawned) on the map
+bool LiveCreature(Map* map, uint32 spawn)
+{
+    auto const range = map->GetCreatureBySpawnIdStore().equal_range(spawn);
+    return std::any_of(range.first, range.second, [](auto const& pair) { return pair.second->IsAlive(); });
+}
+
+bool SpawnedObject(Map* map, uint32 spawn)
+{
+    auto const range = map->GetGameObjectBySpawnIdStore().equal_range(spawn);
+    return std::any_of(range.first, range.second, [](auto const& pair) { return pair.second->isSpawned(); });
+}
+
 // Planner-3 PV6 (PV.2): the soonest return of the spawns that give the open objectives of the quest at its listed
 // nodes; none when no such spawn has a respawn time. Read once a look saw every listed node empty
 std::optional<QuestAside::Respawn> ListedRespawn(Player* bot, uint32 questId, std::vector<uint32> const& listed)
@@ -3346,13 +3359,15 @@ std::optional<QuestAside::Respawn> ListedRespawn(Player* bot, uint32 questId, st
                 mapId = data->mapid;
             }
             time_t at = 0;
+            bool alive = false;
             if (mapId == bot->GetMapId())
-                at = isObject ? bot->GetMap()->GetGORespawnTime(spawn) : bot->GetMap()->GetCreatureRespawnTime(spawn);
-            QuestAside::Respawn one;
-            one.dead = at > now;
-            one.pendingMs = (one.dead ? static_cast<uint64>(at - now) : full) * IN_MILLISECONDS;
-            one.fullMs = static_cast<uint64>(full) * IN_MILLISECONDS;
-            if (!best || one.pendingMs < best->pendingMs)
+            {
+                Map* const map = bot->GetMap();
+                at = isObject ? map->GetGORespawnTime(spawn) : map->GetCreatureRespawnTime(spawn);
+                alive = isObject ? SpawnedObject(map, spawn) : LiveCreature(map, spawn);
+            }
+            std::optional<QuestAside::Respawn> const one = QuestAside::SpawnReturn(alive, at, now, full);
+            if (one && (!best || one->pendingMs < best->pendingMs))
                 best = one;
         }
     return best;

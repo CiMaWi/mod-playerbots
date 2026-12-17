@@ -716,6 +716,14 @@ bool Remembered(std::array<Id, N> const& passed, Id const& id)
     return id != Id{} && std::find(passed.begin(), passed.end(), id) != passed.end();
 }
 
+// Planner-3 PVL1 (pv-spawn-wait): a look that passed over a live target the order seeks within the look's reach
+// (`heldNear`) found the node held, not empty: the pass-over is a reach problem (sight, height), not an absence
+template <typename Id, std::size_t N, typename HeldNear>
+bool PassedHoldsNode(std::array<Id, N> const& passed, HeldNear const& heldNear)
+{
+    return std::any_of(passed.begin(), passed.end(), [&heldNear](Id const& id) { return id != Id{} && heldNear(id); });
+}
+
 // Awareness AS13 (AS.38): after a survived flight the executor looks again. A pass-over of the moment (`moment`: the
 // creature invalid, still running home from the flight, or left by awareness at the bot's health after it) made within
 // a survived flight's time, wherever the bot stands (`afterFlight`: AwarenessRules::AfterSurvivedFlight, ASL1), is kept
