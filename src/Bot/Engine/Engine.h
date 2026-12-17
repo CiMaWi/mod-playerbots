@@ -12,6 +12,7 @@
 #include "Queue.h"
 #include "Strategy.h"
 #include "Trigger.h"
+#include <array>
 #include <map>
 
 class Action;
@@ -131,9 +132,9 @@ protected:
     uint32 strategyTypeMask;
     bool hasTargetExclusions = false;
     uint32 buildCount = 0;
-    // FP2 (CF13c): the permission that last switched the fight source's reach row on; its multipliers are asked at
-    // every check while the row is on (the action lives in the AI's context)
-    Action* permitted = nullptr;
+    // FP2 (CF13c, CF13g): per row of the fight source (Steering::FightRow), the permission that last switched it on;
+    // its multipliers are asked at every check while the row is on (the action lives in the AI's context)
+    std::array<Action*, 4> permitted{};
     NamedObjectFactoryList<ActionNode> actionNodeFactories;
 };
 

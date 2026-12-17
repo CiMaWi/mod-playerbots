@@ -663,6 +663,88 @@ void BackGains()
     }
 }
 
+// CF13g: the place and back facts from today's conditions (FP5), a veto switching a row off (FP2), and the rows an
+// action latched ending with the selected target, their anchor and reach with them (I-FP4)
+void PlaceBackFacts()
+{
+    currentCase = "place-back-facts";
+    using FP::Role;
+    Check(0, FP::PlaceWanted(Role::Melee, true, true, false, false),
+          "a melee bot goes behind a standing target in reach that is after somebody else");
+    Check(0,
+          !FP::PlaceWanted(Role::Melee, true, true, true, false) &&
+              !FP::PlaceWanted(Role::Melee, false, true, false, false) &&
+              !FP::PlaceWanted(Role::Melee, true, false, false, false),
+          "not behind a target after the bot, a moving one or one out of melee range");
+    Check(0, FP::PlaceWanted(Role::Tank, true, true, true, true), "a tank turns its target away from the group");
+    Check(
+        0,
+        !FP::PlaceWanted(Role::Tank, true, true, true, false) && !FP::PlaceWanted(Role::Tank, true, true, false, true),
+        "not with no group to turn it from, nor a target after somebody else");
+    Check(0,
+          !FP::PlaceWanted(Role::Ranged, true, true, false, true) &&
+              !FP::PlaceWanted(Role::Healer, true, true, false, true),
+          "no place for ranged bots and healers");
+
+    Fight w = Base(Role::Ranged, 30.0f, 4.0f, 0.0f);
+    Put(w, Creature(2, 12.0f, 0.0f, 10.0f), true);
+    Put(w, Creature(3, 8.0f, 0.0f, 10.0f), true);
+    Put(w, Creature(4, 6.0f, 0.0f, 10.0f), true);
+    UnitOf(w, 2).targetsBot = true;
+    UnitOf(w, 3).targetsBot = true;
+    w.f.units = w.units.data();
+    w.f.unitCount = w.unitCount;
+    w.f.fightsUs = w.fightsUs.data();
+    Check(0, FP::BackEnemy(w.f, 1) == 1, "a ranged bot keeps out of its target's reach");
+    w.f.role = Role::Healer;
+    Check(0, FP::BackEnemy(w.f, 1) == 3, "a healer out of its nearest attacker's");
+    UnitOf(w, 2).targetsBot = false;
+    UnitOf(w, 3).targetsBot = false;
+    Check(0, FP::BackEnemy(w.f, 1) == 1, "a healer no unit attacks keeps out of its target's");
+    w.f.role = Role::Melee;
+    Check(0, FP::BackEnemy(w.f, 1) == 0, "the place roles have no back");
+
+    StepOut s;
+    Fight place = Base(Role::Melee, 5.0f, 0.0f, 3.0f);
+    place.f.placeWanted = true;
+    Fight vetoed = place;
+    Step(place, s, false);
+    bool const placeOn = Find(s, Rank::FightPlace, SR::Kind::Within) >= 0;
+    vetoed.f.allowPlace = false;
+    Step(vetoed, s, false);
+    Check(0, placeOn && Find(s, Rank::FightPlace, SR::Kind::Within) < 0, "a veto switches the place row off");
+    Fight back = Base(Role::Ranged, 30.0f, 4.0f, 0.0f);
+    back.f.enemyId = 1;
+    back.f.enemyReach = 5.0f;
+    Fight backVetoed = back;
+    Step(back, s, false);
+    bool const backOn = Find(s, Rank::FightBack, SR::Kind::FartherThan) >= 0;
+    backVetoed.f.allowBack = false;
+    Step(backVetoed, s, false);
+    Check(0, backOn && Find(s, Rank::FightBack, SR::Kind::FartherThan) < 0, "a veto switches the back row off");
+
+    // Steering::FightRow's bits: reach, place, back
+    constexpr std::uint8_t REACH = 1u << 1;
+    constexpr std::uint8_t PLACE = 1u << 2;
+    constexpr std::uint8_t BACK = 1u << 3;
+    FP::Latch latch;
+    FP::Allow(latch, REACH, 1, 1, 5.5f);
+    FP::Allow(latch, PLACE, 1, 1, 0.0f);
+    FP::Allow(latch, BACK, 1, 0, 0.0f);
+    Check(4, latch.rows == (REACH | PLACE | BACK) && latch.anchor == 1 && latch.reach == 5.5f,
+          "the rows an action switches on keep the anchor and reach named for the target");
+    FP::Select(latch, 1);
+    Check(4, latch.rows == (REACH | PLACE | BACK), "the same selection keeps them");
+    FP::Select(latch, 2);
+    Check(4, latch.rows == 0 && latch.anchor == 0 && latch.reach == 0.0f && latch.target == 2,
+          "a new selection ends them, their anchor and reach with them");
+    FP::Allow(latch, BACK, 2, 0, 0.0f);
+    Check(4, latch.rows == BACK && latch.anchor == 0, "a row of the new target names no old anchor");
+    place.f.allowPlace = (latch.rows & PLACE) != 0;
+    Step(place, s, false);
+    Check(4, Find(s, Rank::FightPlace, SR::Kind::Within) < 0, "no place row outlives its target");
+}
+
 // The largest picture: UNITS_MAX creatures fighting the group, three areas, a cast, the place. The rows come first;
 // what finds no room is the farthest units' drops, counted
 Fight FullPicture()
@@ -1241,6 +1323,7 @@ void HandMade()
     Areas();
     PlaceTries();
     BackGains();
+    PlaceBackFacts();
     Full();
 }
 
@@ -1252,13 +1335,14 @@ struct MutantRow
     int invariant;
 };
 
-constexpr std::array<MutantRow, 6> MUTANTS{{
+constexpr std::array<MutantRow, 7> MUTANTS{{
     {FP::Mutant::RefusesForeign, "refuses a movement that is not the layer's", 1},
     {FP::Mutant::KeepOutsAlone, "tests each keep-out alone", 2},
     {FP::Mutant::HoldBelowReach, "holds the cast below the reach", 3},
     {FP::Mutant::RowOutlivesTarget, "keeps a row past its target", 4},
     {FP::Mutant::ReachOutOnly, "knows the reach only while out of reach", 5},
     {FP::Mutant::FixedStep, "steps a fixed 5 yd out of an area", 6},
+    {FP::Mutant::LatchOutlivesTarget, "keeps the place and back rows past their target", 4},
 }};
 
 void Mutants()

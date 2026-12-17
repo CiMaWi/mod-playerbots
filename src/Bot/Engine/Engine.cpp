@@ -24,10 +24,10 @@
 #include "EventLog.h"
 #include "GenericSpellActions.h"
 #include "MoveSpline.h"
+#include "MovementActions.h"
 #include "PerfMonitor.h"
 #include "Playerbots.h"
 #include "Queue.h"
-#include "ReachTargetActions.h"
 #include "SpecTable.h"
 #include "StallLog.h"
 #include "Steering.h"
@@ -302,18 +302,27 @@ bool Engine::DoNextAction(Unit* /*unit*/, uint32 /*depth*/, bool minimal)
     float idleRelevance = 0.0f;
     char const* followerFate = "not reached";
 
-    // FP2 (CF13c): a reach row a permission switched on stays on while that action's multipliers allow it; a veto
-    // (an encounter's, the skill layer's delay) switches it off at this check, as it would refuse the action itself
-    if (permitted && botAI->GetState() == BOT_STATE_COMBAT && this == botAI->GetCurrentEngine() &&
-        Steering::FightRowOn(botAI, Steering::FightRow::Reach))
-        for (Multiplier* multiplier : multipliers)
-            if (multiplier->GetValue(permitted) <= 0.0f)
-            {
-                LogAction("Multiplier %s switched the reach row of %s off", multiplier->getName().c_str(),
-                          permitted->getName().c_str());
-                Steering::FightAllow(botAI, Steering::FightRow::Reach, false);
-                break;
-            }
+    // FP2 (CF13c, CF13g): a row a permission switched on (reach, place, back) stays on while that action's multipliers
+    // allow it; a veto (an encounter's, the skill layer's delay) switches it off at this check, as it would refuse the
+    // action itself
+    if (botAI->GetState() == BOT_STATE_COMBAT && this == botAI->GetCurrentEngine())
+    {
+        static constexpr std::array<char const*, 4> rowNames{"danger", "reach", "place", "back"};
+        for (std::size_t row = 0; row < permitted.size(); ++row)
+        {
+            Steering::FightRow const fightRow = static_cast<Steering::FightRow>(row);
+            if (!permitted[row] || !Steering::FightRowOn(botAI, fightRow))
+                continue;
+            for (Multiplier* multiplier : multipliers)
+                if (multiplier->GetValue(permitted[row]) <= 0.0f)
+                {
+                    LogAction("Multiplier %s switched the %s row of %s off", multiplier->getName().c_str(),
+                              rowNames[row], permitted[row]->getName().c_str());
+                    Steering::FightAllow(botAI, fightRow, false);
+                    break;
+                }
+        }
+    }
     // FP2: a permission ran this pass; later movement actions are skipped (casts and attacks still run)
     bool permissionRan = false;
 
@@ -434,13 +443,13 @@ bool Engine::DoNextAction(Unit* /*unit*/, uint32 /*depth*/, bool minimal)
                     MultiplyAndPush(actionNode->getContinuers(), relevance, false, event, "cont");
                     lastRelevance = relevance;
                     delete actionNode;  // Safe memory management
-                    // FP2 (CF13c): a permission only switched its row on; the pass goes on, so a cast or an attack
-                    // can run this tick (the tally keeps the move unless one does)
-                    if (ReachTargetAction const* reach = dynamic_cast<ReachTargetAction const*>(action);
-                        reach && reach->Granted())
+                    // FP2 (CF13c, CF13g): a permission only switched its row on; the pass goes on, so a cast or an
+                    // attack can run this tick (the tally keeps the move unless one does)
+                    if (MovementAction const* move = dynamic_cast<MovementAction const*>(action);
+                        move && move->Granted())
                     {
                         permissionRan = true;
-                        permitted = action;
+                        permitted[static_cast<std::size_t>(move->GrantedRow())] = action;
                         continue;
                     }
                     break;

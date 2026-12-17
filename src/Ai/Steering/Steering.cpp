@@ -29,6 +29,7 @@
 #include "EventWanted.h"
 #include "GameTime.h"
 #include "GridNotifiers.h"
+#include "Group.h"
 #include "LastMovementValue.h"
 #include "Log.h"
 #include "Map.h"
@@ -37,6 +38,7 @@
 #include "MoveSplineInit.h"
 #include "MovementGenerator.h"
 #include "NewRpgInfo.h"
+#include "ObjectAccessor.h"
 #include "PathGenerator.h"
 #include "PerfMonitor.h"
 #include "Pet.h"
@@ -594,6 +596,66 @@ std::uint64_t FightAnchor(Player const* bot, Store const& store)
     if ((store.fightAllow & FIGHT_LATCHED) && store.fightAnchor)
         return store.fightAnchor;
     return bot->GetTarget().GetRawValue();
+}
+
+// FP2's latch (FightPlaceRules::Latch) as the store keeps it
+FightPlaceRules::Latch LatchOf(Store const& store)
+{
+    FightPlaceRules::Latch latch;
+    latch.rows = static_cast<std::uint8_t>(store.fightAllow & FIGHT_LATCHED);
+    latch.target = store.fightLatchTarget;
+    latch.anchor = store.fightAnchor;
+    latch.reach = store.fightReach;
+    return latch;
+}
+
+void SetLatch(Store& store, FightPlaceRules::Latch const& latch)
+{
+    store.fightAllow = static_cast<std::uint8_t>((store.fightAllow & ~FIGHT_LATCHED) | latch.rows);
+    store.fightLatchTarget = latch.target;
+    store.fightAnchor = latch.anchor;
+    store.fightReach = latch.reach;
+}
+
+// A tank's FightPlace fact (TankFaceAction's group angle): the direction from the target to the group's ranged
+// members in sight distance; false with none
+bool GroupAngle(Player* bot, Unit const* target, float& angle)
+{
+    Group* group = bot->GetGroup();
+    if (!group)
+        return false;
+    float sumX = 0.0f;
+    float sumY = 0.0f;
+    bool seen = false;
+    for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+    {
+        Player* member = ref->GetSource();
+        if (!member || member == bot || !member->IsAlive() || !bot->IsInMap(member) || member->IsCharmed() ||
+            !PlayerbotAI::IsRanged(member) || bot->GetDistance2d(member) > sPlayerbotAIConfig.SightDistance)
+            continue;
+        sumX += member->GetPositionX() - target->GetPositionX();
+        sumY += member->GetPositionY() - target->GetPositionY();
+        seen = true;
+    }
+    if (!seen)
+        return false;
+    angle = std::atan2(sumY, sumX);
+    return true;
+}
+
+// FightPlace's condition (FightPlaceRules::PlaceWanted) from the target itself, and a tank's group angle; asked only
+// while the place row is on
+bool PlaceWantedNow(Player* bot, FightPlaceRules::Role role, std::uint64_t targetId, float& groupAngle)
+{
+    Unit* target = targetId ? ObjectAccessor::GetUnit(*bot, ObjectGuid(targetId)) : nullptr;
+    if (!target)
+        return false;
+    bool const stands = !target->isMoving();
+    bool const inMelee = bot->IsWithinMeleeRange(target);
+    bool const afterBot = target->GetVictim() == bot;
+    bool const group =
+        role == FightPlaceRules::Role::Tank && stands && inMelee && afterBot && GroupAngle(bot, target, groupAngle);
+    return FightPlaceRules::PlaceWanted(role, stands, inMelee, afterBot, group);
 }
 
 // FightPlaceRules::Facts::fightsUs: the unit fights the bot or its group (its victim, or a fight with the bot)
@@ -1467,9 +1529,11 @@ void KeepFight(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now,
         store.cleared = !SteeringRules::Active(store.list);
         return;
     }
-    // FP2's latch: the rows an action switched on end with the selected target
-    if ((store.fightAllow & FIGHT_LATCHED) && bot->GetTarget().GetRawValue() != store.fightLatchTarget)
-        store.fightAllow = static_cast<std::uint8_t>(store.fightAllow & ~FIGHT_LATCHED);
+    // FP2's latch: the rows an action switched on end with the selected target, their anchor and reach with them
+    std::uint64_t const selected = bot->GetTarget().GetRawValue();
+    FightPlaceRules::Latch latch = LatchOf(store);
+    FightPlaceRules::Select(latch, selected);
+    SetLatch(store, latch);
     // FP3: a movement that is not the layer's own (a generator on the stack, or a spline the layer did not give;
     // Fight's path is its own while it runs), and since when it has the bot: a new generator starts its own clock
     // (CF13f: a chase given over a point move gets its 5 s)
@@ -1542,6 +1606,16 @@ void KeepFight(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now,
     f.allowReach = (store.fightAllow & FightBit(FightRow::Reach)) != 0;
     f.allowPlace = (store.fightAllow & FightBit(FightRow::Place)) != 0;
     f.allowBack = (store.fightAllow & FightBit(FightRow::Back)) != 0;
+    // FightPlace's and FightBack's facts, read only while their row is on: today's conditions of set behind and tank
+    // face; the enemy whose strike reach a ranged bot or a healer keeps out of
+    if (f.allowPlace)
+        f.placeWanted = PlaceWantedNow(bot, f.role, f.targetId, f.groupAngle);
+    if (std::uint64_t const enemyId = f.allowBack ? FightPlaceRules::BackEnemy(f, selected) : 0)
+        if (Unit* enemy = ObjectAccessor::GetUnit(*bot, ObjectGuid(enemyId)))
+        {
+            f.enemyId = enemyId;
+            f.enemyReach = enemy->GetMeleeRange(bot);
+        }
     f.otherSource = !SteeringRules::OnlySource(store.list, fight);
     f.foreignMoves = foreign;
     f.foreignEnds = generator != CHASE_MOTION_TYPE && generator != FOLLOW_MOTION_TYPE;
@@ -2176,19 +2250,17 @@ bool FightAllow(PlayerbotAI* botAI, FightRow row, bool on, std::uint64_t anchorI
         store->fightAllow = static_cast<std::uint8_t>(store->fightAllow & ~bit);
     else
     {
-        // A latched row belongs to the target selected when it went on: rows of another target go first
+        // A latched row belongs to the target selected when it went on: rows of another target go first, with
+        // their anchor and reach
         std::uint64_t const selected = botAI->GetBot()->GetTarget().GetRawValue();
         if (bit & FIGHT_LATCHED)
         {
-            if (selected != store->fightLatchTarget)
-                store->fightAllow = static_cast<std::uint8_t>(store->fightAllow & ~FIGHT_LATCHED);
-            store->fightLatchTarget = selected;
-            if (anchorId)
-                store->fightAnchor = anchorId;
-            if (reach > 0.0f)
-                store->fightReach = reach;
+            FightPlaceRules::Latch latch = LatchOf(*store);
+            FightPlaceRules::Allow(latch, bit, selected, anchorId, reach);
+            SetLatch(*store, latch);
         }
-        store->fightAllow = static_cast<std::uint8_t>(store->fightAllow | bit);
+        else
+            store->fightAllow = static_cast<std::uint8_t>(store->fightAllow | bit);
     }
     if (store->fightAllow == before)
         return true;

@@ -96,12 +96,13 @@ constexpr float FIXED_STEP_YARDS = 5.0f;  // the mutant's step out of an area, w
 enum class Mutant : std::uint8_t
 {
     None,
-    RefusesForeign,     // I-FP1: gives its entries while a movement that is not the layer's has the bot
-    KeepOutsAlone,      // I-FP2: lifts a keep-out only when it alone closes the reach region
-    HoldBelowReach,     // I-FP3: the cast's hold ranked below the reach
-    RowOutlivesTarget,  // I-FP4: the reach row stays on the first target
-    ReachOutOnly,       // I-FP5: the reach row only while out of reach
-    FixedStep           // I-FP6: a fixed 5 yd step out of an area
+    RefusesForeign,      // I-FP1: gives its entries while a movement that is not the layer's has the bot
+    KeepOutsAlone,       // I-FP2: lifts a keep-out only when it alone closes the reach region
+    HoldBelowReach,      // I-FP3: the cast's hold ranked below the reach
+    RowOutlivesTarget,   // I-FP4: the reach row stays on the first target
+    ReachOutOnly,        // I-FP5: the reach row only while out of reach
+    FixedStep,           // I-FP6: a fixed 5 yd step out of an area
+    LatchOutlivesTarget  // I-FP4: a new selection keeps the rows an action switched on (place, back)
 };
 
 inline Mutant mutant = Mutant::None;
@@ -297,6 +298,77 @@ inline bool PlaceOn(Facts const& f, Unit const& target, Memory& m)
     m.resting = true;
     m.restEndsMs = f.nowMs + PLACE_REST_MS;
     return false;
+}
+
+// FightPlace's condition (FP5: today's set behind and tank face, read from the target): it stands within the bot's
+// melee range; a melee bot's target is after somebody else, a tank's after the tank with a group to turn it from
+inline bool PlaceWanted(Role role, bool targetStands, bool inMelee, bool targetAfterBot, bool groupSeen)
+{
+    if (!targetStands || !inMelee)
+        return false;
+    if (role == Role::Tank)
+        return targetAfterBot && groupSeen;
+    return role == Role::Melee && !targetAfterBot;
+}
+
+// FightBack's enemy (FP5): a ranged bot's selected target; a healer's nearest attacker in the picture (a unit that
+// targets it), else its selected target; none for the place roles. The facts' position and picture are filled
+inline std::uint64_t BackEnemy(Facts const& f, std::uint64_t selected)
+{
+    if (f.role == Role::Ranged)
+        return selected;
+    if (f.role != Role::Healer)
+        return 0;
+    std::uint64_t enemy = selected;
+    float nearest = std::numeric_limits<float>::max();
+    for (std::size_t u = 0; u < f.unitCount; ++u)
+    {
+        Unit const& unit = f.units[u];
+        float const yards = SteeringRules::Length(SteeringRules::Sub(Point{unit.x, unit.y}, Point{f.x, f.y}));
+        if (unit.targetsBot && yards < nearest)
+        {
+            nearest = yards;
+            enemy = unit.id;
+        }
+    }
+    return enemy;
+}
+
+// FP2's latch (I-FP4): the rows an action switched on (reach, place, back) with the anchor and the reach it named,
+// all of the target selected when they went on
+struct Latch
+{
+    std::uint8_t rows = 0;     // the latched rows' bits
+    std::uint64_t target = 0;  // the target selected when they went on
+    std::uint64_t anchor = 0;  // the anchor an action named; 0: the selected target
+    float reach = 0.0f;        // the reach an action named; 0: the role's
+};
+
+// A new selection ends the latched rows, and their anchor and reach with them
+inline void Select(Latch& latch, std::uint64_t selected)
+{
+    if (latch.target == selected)
+        return;
+#ifdef FIGHT_PLACE_RULES_MUTANTS
+    if (mutant == Mutant::LatchOutlivesTarget)
+    {
+        latch.target = selected;
+        return;
+    }
+#endif
+    latch = Latch{};
+    latch.target = selected;
+}
+
+// An action switches a latched row on for the selected target, with its anchor and reach (0 keeps the last)
+inline void Allow(Latch& latch, std::uint8_t row, std::uint64_t selected, std::uint64_t anchor, float reach)
+{
+    Select(latch, selected);
+    latch.rows = static_cast<std::uint8_t>(latch.rows | row);
+    if (anchor)
+        latch.anchor = anchor;
+    if (reach > 0.0f)
+        latch.reach = reach;
 }
 
 // One step of Fight (FP1): its entries into `out`, or no order and why. `kept` is the memory the last step returned

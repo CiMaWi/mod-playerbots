@@ -1830,9 +1830,26 @@ void MovementAction::DoMovePoint(Unit* unit, float x, float y, float z, bool gen
     }
 }
 
+bool MovementAction::GrantFightRow(Steering::FightRow row, std::uint64_t anchorId)
+{
+    granted = false;
+    // Steering's cannot-order facts: on a vehicle or a transport, in flight or in water the layer orders nothing
+    if (!IsMovingAllowed() || bot->GetVehicle() || bot->GetTransport() || bot->IsInFlight() || bot->IsInWater() ||
+        !Steering::FightAllow(botAI, row, true, anchorId))
+        return false;
+    granted = true;
+    grantedRow = row;
+    return true;
+}
+
+// FP2 (CF13g): in a fight the back row keeps the bot out of the enemy's reach while that gains something
+// (FightPlaceRules: FightBack); outside one it runs as before
 bool FleeAction::Execute(Event /*event*/)
 {
-    if (!MoveAway(AI_VALUE(Unit*, "current target"), sPlayerbotAIConfig.FleeDistance, true))
+    granted = false;
+    Unit* target = AI_VALUE(Unit*, "current target");
+    if (!(target && GrantFightRow(Steering::FightRow::Back, 0)) &&
+        !MoveAway(target, sPlayerbotAIConfig.FleeDistance, true))
         return false;
 
     // G3a: fleeRuns (both arms of a counted match; the Kite tactic zeroes flee for a bot that knows it, DT.3)
@@ -1850,14 +1867,6 @@ bool FleeAction::isUseful()
         return false;
 
     return true;
-}
-
-bool FleeWithPetAction::Execute(Event /*event*/)
-{
-    if (bot->GetPet())
-        botAI->PetFollow();
-
-    return Flee(AI_VALUE(Unit*, "current target"));
 }
 
 bool AvoidAoeAction::isUseful()
@@ -2433,8 +2442,11 @@ Player* CombatFormationMoveAction::NearestGroupMember(float dis)
     return result;
 }
 
+// FP2 (CF13g): in a fight the place row turns the target away from the group (FightPlaceRules: FightPlace); outside
+// one, and where the layer orders nothing, the bot moves as before
 bool TankFaceAction::Execute(Event /*event*/)
 {
+    granted = false;
     Unit* target = AI_VALUE(Unit*, "current target");
     if (!target)
         return false;
@@ -2461,6 +2473,9 @@ bool TankFaceAction::Execute(Event /*event*/)
 
     if (fabs(deltaAngle) > tolerable)
         return false;
+
+    if (GrantFightRow(Steering::FightRow::Place, target->GetGUID().GetRawValue()))
+        return true;
 
     float goodAngle1 = Position::NormalizeOrientation(averageAngle + M_PI * 3 / 5);
     float goodAngle2 = Position::NormalizeOrientation(averageAngle - M_PI * 3 / 5);
@@ -2720,9 +2735,10 @@ bool SetFacingTargetAction::Execute(Event /*event*/)
 // 13e-polish: nor while the bot moves where the natural facing applies: its path sets the facing (the spline writes it
 // back at the next update), so the snap was only an instant 180 there and back (the 13e verification run's snap tags:
 // moving set facing); once the bot stands, the natural turn faces the target.
+// FP7 (CF13g): nor while the layer's own fight order moves the bot: its move sets the facing, as the path's does
 bool SetFacingTargetAction::isUseful()
 {
-    if (AI_VALUE2(bool, "facing", "current target") || NaturalDirectionTurnHolds(botAI))
+    if (AI_VALUE2(bool, "facing", "current target") || NaturalDirectionTurnHolds(botAI) || Steering::FightMoves(botAI))
         return false;
 
     return !bot->isMoving() || !NaturalFacingHere(botAI, getMSTime());
@@ -2738,8 +2754,11 @@ bool SetFacingTargetAction::isPossible()
     return true;
 }
 
+// FP2 (CF13g): in a fight the place row puts the bot behind the target (FightPlaceRules: FightPlace); outside one,
+// and where the layer orders nothing, the bot moves as before
 bool SetBehindTargetAction::Execute(Event /*event*/)
 {
+    granted = false;
     Unit* target = AI_VALUE(Unit*, "current target");
     if (!target)
         return false;
@@ -2758,6 +2777,9 @@ bool SetBehindTargetAction::Execute(Event /*event*/)
 
     if (fabs(deltaAngle) > tolerable)
         return false;
+
+    if (GrantFightRow(Steering::FightRow::Place, target->GetGUID().GetRawValue()))
+        return true;
 
     float goodAngle1 = Position::NormalizeOrientation(target->GetOrientation() + M_PI * 3 / 5);
     float goodAngle2 = Position::NormalizeOrientation(target->GetOrientation() - M_PI * 3 / 5);

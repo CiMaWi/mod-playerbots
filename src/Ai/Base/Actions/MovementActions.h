@@ -8,6 +8,7 @@
 #define PLAYERBOTS_MOVEMENTACTIONS_H
 
 #include <cmath>
+#include <cstdint>
 #include <limits>
 
 #include "Action.h"
@@ -24,6 +25,11 @@ class WorldObject;
 
 struct Position;
 
+namespace Steering
+{
+enum class FightRow : std::uint8_t;
+}
+
 #define ANGLE_45_DEG (static_cast<float>(M_PI) / 4.f)
 #define ANGLE_90_DEG M_PI_2
 #define ANGLE_120_DEG (2.f * static_cast<float>(M_PI) / 3.f)
@@ -33,7 +39,17 @@ class MovementAction : public Action
 public:
     MovementAction(PlayerbotAI* botAI, std::string const name);
 
+    // FP2: the last Execute only switched a row of the fight source on: the layer moves the bot, the engine asks this
+    // action's multipliers about the row while it stays on, and its pass goes on to casts and attacks
+    bool Granted() const { return granted; }
+    Steering::FightRow GrantedRow() const { return grantedRow; }
+
 protected:
+    // FP2: in a fight, switches the row on (anchor 0 keeps the reach's) instead of a move; false outside a fight and
+    // where the layer orders nothing (Steering's cannot-order facts), and the caller moves as before
+    bool GrantFightRow(Steering::FightRow row, std::uint64_t anchorId);
+    bool granted = false;
+    Steering::FightRow grantedRow{};
     bool JumpTo(uint32 mapId, float x, float y, float z, MovementPriority priority = MovementPriority::MOVEMENT_NORMAL);
     bool MoveNear(uint32 mapId, float x, float y, float z, float distance = sPlayerbotAIConfig.ContactDistance,
                   MovementPriority priority = MovementPriority::MOVEMENT_NORMAL);
@@ -116,14 +132,6 @@ public:
 
     bool Execute(Event event) override;
     bool isUseful() override;
-};
-
-class FleeWithPetAction : public MovementAction
-{
-public:
-    FleeWithPetAction(PlayerbotAI* botAI) : MovementAction(botAI, "flee with pet") {}
-
-    bool Execute(Event event) override;
 };
 
 class AvoidAoeAction : public MovementAction

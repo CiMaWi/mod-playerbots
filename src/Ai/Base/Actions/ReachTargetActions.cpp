@@ -52,6 +52,7 @@ bool ReachTargetAction::Execute(Event /*event*/)
         return moved;
     }
     granted = true;
+    grantedRow = Steering::FightRow::Reach;
     return true;
 }
 
@@ -102,7 +103,9 @@ std::string const ReachPartyMemberToHealAction::GetTargetName() { return "party 
 ReachPartyMemberToResurrectAction::ReachPartyMemberToResurrectAction(PlayerbotAI* botAI)
     : ReachTargetAction(botAI, "reach party member to resurrect", botAI->GetRange("spell"))
 {
-    permission = false;  // CF13c converts the fight's reach only
+    // A short point move to a body (a combat resurrection) stays raw: the fight's one latched anchor would leave the
+    // target for it, and FP3 lets such a move have the bot until it ends
+    permission = false;
 }
 
 std::string const ReachPartyMemberToResurrectAction::GetTargetName() { return "party member to resurrect"; }
