@@ -767,6 +767,10 @@ bool NewRpgDoQuestAction::DoOrder(NewRpgInfo::DoQuest& data)
             return true;
         }
     }
+    // Groups and guilds WS19f (WS.74): a lone bot's look that holds nothing also asks the players it sees, at most
+    // every SightSeconds (its planner has no moment while the order runs; NewRpgQuestCamp.cpp SightLook)
+    if (look)
+        NewRpgInternal::SightLook(botAI, bot, sightLookMs);
     // Groups-guilds WS17f (WS.49): at its group's held stop a member walks to the group's spot, or stands there while
     // another is busy with nothing in reach of it or its party is not there yet (its last look's answer). Before the
     // trip's turn: the answer ends the order's own trip to elsewhere (round 9, QuestFieldExec::SpotEndsTrip)

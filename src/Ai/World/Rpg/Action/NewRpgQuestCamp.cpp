@@ -33,6 +33,7 @@
 #include "NewRpgSoughtTarget.h"
 #include "NewRpgStatusEnd.h"
 #include "ObjectAccessor.h"
+#include "PerfMonitor.h"
 #include "PlannerBotState.h"
 #include "PlannerService.h"
 #include "Player.h"
@@ -41,6 +42,7 @@
 #include "Playerbots.h"
 #include "QuestExecRules.h"
 #include "QuestGroupBoard.h"
+#include "QuestGroupConfig.h"
 #include "QuestGroupRules.h"
 #include "QuestTakeRules.h"
 #include "Steering.h"
@@ -127,6 +129,27 @@ void AskBotsSeen(PlayerbotAI* botAI, Player* bot, Player* tapper, QuestGroupBoar
         return;
     lookMs = now ? now : 1;
     QuestGroupBoard::Instance().AskBotsSeen(bot, cause, nullptr, tapper);
+}
+
+// Groups and guilds WS19f (WS.74): a lone bot working a field order has no planner moment for minutes, so a group that
+// comes into sight meanwhile was never asked (lab31 w8). Its scan that holds nothing looks too, cause Sight, at most
+// every SightSeconds (QuestGroupRules::SightDue): the cheap gates and the stamp first, then the board's look (its
+// gates, the AI's "nearest friendly players", the ask that builds the bot's inputs only when it is taken). A look that
+// saw a player within AskYards and asked nobody writes `decision:qgroup unasked`, reason the gate that refused (once
+// a look; `pair` writes nothing: that pair's ask or refusal has its rows)
+void SightLook(PlayerbotAI* botAI, Player* bot, uint32& lookMs)
+{
+    uint32 const now = getMSTime();
+    if (bot->GetGroup() || !QuestGroupBoard::MayForm(botAI) ||
+        !Planner::QuestGroupRules::SightDue(lookMs, getMSTimeDiff(lookMs, now), QuestGroupConfigStorage().SightSeconds))
+        return;
+    lookMs = now ? now : 1;
+    PerfMonitorScope const row(PerfMonitor::IsEnabled() ? sPerfMonitor.acquire(PERF_MON_TOTAL, "planner qgroup sight")
+                                                        : nullptr);
+    std::string_view gate;
+    if (!QuestGroupBoard::Instance().AskBotsSeen(bot, QuestGroupBoard::Trigger::Sight, nullptr, nullptr, &gate) &&
+        !gate.empty() && gate != "reach" && gate != "pair")
+        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::QGroup, "unasked", gate, 0.0f, {}, 0);
 }
 
 // Planner-3 PV7 (PV.2), the spawn trigger: the bot waits at its empty node for its target's respawn

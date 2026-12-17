@@ -1282,6 +1282,22 @@ void FitTable()
 // Groups and guilds WS18h (plan 3.12 point 5): the rest hold. A member holds while a mate in reach rests, at most
 // WaitSeconds a wait; the wait ends by the rest's end or by WaitSeconds and does not re-arm while the same rest goes
 // on; a rest after a pause begins a new wait. Every wait ends
+// WS19f (WS.74): the field order's sight look, at its 2 s scans, looks at once and then once a SightSeconds
+void SightLooks()
+{
+    Check(SightDue(0, 0, 30), "sight look: the first scan looks");
+    Check(!SightDue(1000, 29999, 30) && SightDue(1000, 30000, 30), "sight look: again only after SightSeconds");
+    uint32_t last = 0;
+    int looks = 0;
+    for (uint32_t now = 1000; now <= 121000; now += 2000)
+        if (SightDue(last, last ? now - last : 0, 30))
+        {
+            last = now;
+            ++looks;
+        }
+    Check(looks == 5, "sight look: two minutes of 2 s scans look 5 times at 30 s, not 61");
+}
+
 void RestHoldTable()
 {
     Tuning tuning;
@@ -1358,6 +1374,7 @@ int main()
     PartySteps();
     PartyWalk();
     RestHoldTable();
+    SightLooks();
     std::printf("quest-group-rules: %d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

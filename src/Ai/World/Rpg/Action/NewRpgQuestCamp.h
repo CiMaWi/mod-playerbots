@@ -29,6 +29,9 @@ inline constexpr float QUEST_SCAN_YARDS = 150.0f;                          // an
 inline constexpr uint8 TRACED_ATTACK = 1;
 
 void AskBotsSeen(PlayerbotAI* botAI, Player* bot, Player* tapper, QuestGroupBoard::Trigger cause, uint32& lookMs);
+// Groups-guilds WS19f (WS.74): the sight trigger at a field order's scan that holds nothing, at most every
+// Playerbots.QuestGroup.SightSeconds (`lookMs`, its own stamp); PerfMonitor row `planner qgroup sight`
+void SightLook(PlayerbotAI* botAI, Player* bot, uint32& lookMs);
 // Planner-3 PV7: the spawn trigger, from a bot waiting at its empty node for a known respawn: the nearest bot within
 // SPAWN_YARDS that waits there for a kind its order seeks too is asked (cause spawn)
 inline constexpr float SPAWN_YARDS = 40.0f;

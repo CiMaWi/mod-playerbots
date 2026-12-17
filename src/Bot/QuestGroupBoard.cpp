@@ -1580,7 +1580,8 @@ bool QuestGroupBoard::InInterlude(Player* bot)
                         Planner::QuestGroupRules::Use::Interlude;
 }
 
-bool QuestGroupBoard::AskBotsSeen(Player* bot, Trigger cause, Planner::GoalsInputs const* inputs, Player* tapper)
+bool QuestGroupBoard::AskBotsSeen(Player* bot, Trigger cause, Planner::GoalsInputs const* inputs, Player* tapper,
+                                  std::string_view* gate)
 {
     // WS.70: a lone bot waiting at the node it saw empty (nothing found since) is the spawn trigger's
     // (AskSpawnMate), asker or asked: it learns the respawn there and asks by it, or moves on and is seen again
@@ -1610,6 +1611,16 @@ bool QuestGroupBoard::AskBotsSeen(Player* bot, Trigger cause, Planner::GoalsInpu
         Player* player;
     };
     std::vector<Candidate> candidates;
+    // WS19f (WS.74): the gate of the player seen that came farthest, by stage (0: nobody seen)
+    uint8 stage = 0;
+    auto const failed = [gate, &stage](uint8 at, std::string_view word)
+    {
+        if (gate && at > stage)
+        {
+            stage = at;
+            *gate = word;
+        }
+    };
     // A lone questing bot, or a member of a questing group with a free seat (the group seen through its nearest
     // member), on the bot's map within reach and the level gap, free to quest. O(the players in sight)
     auto const consider = [&](Player* other)
@@ -1619,14 +1630,17 @@ bool QuestGroupBoard::AskBotsSeen(Player* bot, Trigger cause, Planner::GoalsInpu
         float const yards = bot->GetDistance(other);
         uint32 const otherLevel = other->GetLevel();
         Group* group = nullptr;
-        if (yards > reach || (otherLevel > level ? otherLevel - level : level - otherLevel) > config.LevelGap ||
-            !FreeToQuest(other, group))
-            return;
+        if (yards > reach)
+            return failed(1, "reach");
+        if ((otherLevel > level ? otherLevel - level : level - otherLevel) > config.LevelGap)
+            return failed(2, "level");
+        if (!FreeToQuest(other, group))
+            return failed(3, "free");
         int fit = 0;
         if (group)
         {
             if (group->GetMembersCount() >= MAX_MEMBERS)
-                return;
+                return failed(4, "full");
             std::vector<Rules::Seat> seats;
             for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
                 if (Player* member = ref->GetSource())
@@ -1636,7 +1650,7 @@ bool QuestGroupBoard::AskBotsSeen(Player* bot, Trigger cause, Planner::GoalsInpu
         else
         {
             if (!Questing(other, false) || (sight && awaitsRespawn(other)))
-                return;
+                return failed(4, "lone");
             fit = Rules::Fit(DungeonAsk::SeatOf(other), std::span<Rules::Seat const>(&mine, 1), config);
         }
         uint64 const side = group ? group->GetGUID().GetRawValue() : other->GetGUID().GetRawValue();
@@ -1662,12 +1676,18 @@ bool QuestGroupBoard::AskBotsSeen(Player* bot, Trigger cause, Planner::GoalsInpu
         std::erase_if(candidates, [this, self, now, &config](Candidate const& candidate)
                       { return !_state->pairs.MayAsk(self, candidate.rank.guid, now, config); });
     }
+    if (candidates.empty())
+        failed(5, "pair");
     // WS17d (WS.51), WS.63: the best fit, then the nearest, then the lower guid; the first that is asked
     std::sort(candidates.begin(), candidates.end(),
               [](Candidate const& a, Candidate const& b) { return Rules::BetterPartner(a.rank, b.rank); });
     for (Candidate const& candidate : candidates)
-        if (Ask(bot, candidate.player, cause, inputs))
+    {
+        std::string_view refused;
+        if (Ask(bot, candidate.player, cause, inputs, nullptr, gate ? &refused : nullptr))
             return true;
+        failed(6, refused);  // the best candidate's refusal
+    }
     return false;
 }
 
@@ -1727,27 +1747,33 @@ void QuestGroupBoard::AtMoment(Player* bot, Planner::GoalsInputs const& inputs)
 }
 
 bool QuestGroupBoard::Ask(Player* asker, Player* candidate, Trigger trigger, Planner::GoalsInputs const* askerInputs,
-                          FormAnswer const* again)
+                          FormAnswer const* again, std::string_view* gate)
 {
-    if (!asker || !candidate || asker == candidate || asker->GetMap() != candidate->GetMap())
+    auto const refuse = [gate](std::string_view word)
+    {
+        if (gate)
+            *gate = word;
         return false;
+    };
+    if (!asker || !candidate || asker == candidate || asker->GetMap() != candidate->GetMap())
+        return refuse("free");
     Group* askerGroup = nullptr;
     Group* candidateGroup = nullptr;
     if (!FreeToQuest(asker, askerGroup) || !FreeToQuest(candidate, candidateGroup))
-        return false;
+        return refuse("free");
     // WS16d-2 (WS.41): a bot in an interlude neither asks nor is asked, a refusal that writes nothing, so the pair is
     // asked again at its next moment (PairMemory::TakeAsk; a player going to sell does not join at the camp)
     bool const interlude = InInterlude(asker) || InInterlude(candidate);
     // Two groups never merge, and a member's own group is no ask
     if (askerGroup && candidateGroup)
-        return false;
+        return refuse("groups");
     // The lone bot is the newcomer; of two lone bots the asker, the other being a group of one
     Player* const newcomer = askerGroup ? candidate : asker;
     Player* const other = askerGroup ? asker : candidate;
     Group* const group = askerGroup ? askerGroup : candidateGroup;
     // An ask again is about a group (a lone side's inputs are read on its map thread only)
     if (again && (!group || newcomer != asker))
-        return false;
+        return refuse("again");
     uint64 const self = newcomer->GetGUID().GetRawValue();
     uint64 const side = group ? group->GetGUID().GetRawValue() : other->GetGUID().GetRawValue();
     uint32 const ref = group ? group->GetGUID().GetCounter() : other->GetGUID().GetCounter();
@@ -1764,13 +1790,15 @@ bool QuestGroupBoard::Ask(Player* asker, Player* candidate, Trigger trigger, Pla
     {
         std::lock_guard<std::mutex> lock(_state->mutex);
         auto const found = _state->groups.find(group->GetGUID().GetCounter());
-        if (found == _state->groups.end() || found->second.roster != OnlineRoster(group))
-            return false;
+        if (found == _state->groups.end())
+            return refuse("board");
+        if (found->second.roster != OnlineRoster(group))
+            return refuse("roster");
         for (uint64 guid : found->second.roster)
         {
             auto const member = found->second.members.find(guid);
             if (member == found->second.members.end() || !member->second.inputs.snapshot)
-                return false;
+                return refuse("inputs");
             roster.push_back(guid);
             inputs.push_back(member->second.inputs);
             levels.push_back(static_cast<uint8>(member->second.inputs.snapshot->level));
@@ -1779,7 +1807,7 @@ bool QuestGroupBoard::Ask(Player* asker, Player* candidate, Trigger trigger, Pla
     {
         std::lock_guard<std::mutex> lock(_state->formMutex);
         if (!_state->pairs.TakeAsk(self, side, now, tuning, interlude))
-            return false;
+            return refuse(interlude ? "interlude" : "pair");
         ++_state->asks;
     }
     // WS18d: the ask taken, on the asker with its cause, ref the other side (the lone bot or the group); an ask again

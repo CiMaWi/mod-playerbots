@@ -10,6 +10,7 @@
 #include <atomic>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "Define.h"
@@ -245,8 +246,13 @@ public:
     // The bot's map thread, the sight trigger: a lone questing bot asks the best fit of the friendly players it sees
     // within AskYards (then the nearest; the next when one may not be asked), and at a tap `tapper` too (it may be out
     // of sight). `inputs`: the bot's goals inputs when its goals job is going out (else built at the ask). The look is
-    // the AI's own "nearest friendly players", after the cheap gates. True: asked
-    bool AskBotsSeen(Player* bot, Trigger cause, Planner::GoalsInputs const* inputs, Player* tapper = nullptr);
+    // the AI's own "nearest friendly players", after the cheap gates. True: asked. WS19f (WS.74): `gate`, when given,
+    // names why a look that saw another player asked nobody (empty: no player seen past the bot's own gates): the
+    // gate the player that came farthest failed: `reach`, `level`, `free`, `full`, `lone` (a lone player not in a
+    // quest order), `pair` (the pair may not be asked yet), then Ask's own (`free`, `groups`, `board`, `roster`,
+    // `inputs`, `interlude`)
+    bool AskBotsSeen(Player* bot, Trigger cause, Planner::GoalsInputs const* inputs, Player* tapper = nullptr,
+                     std::string_view* gate = nullptr);
     // The bot's map thread, the spawn trigger (planner-3 PV7): `partner` waits at the bot's empty node for the respawn
     // of a kind both seek; the pair is asked (cause spawn)
     void AskSpawnMate(Player* bot, Player* partner);
@@ -279,9 +285,9 @@ private:
     // are free, not two groups, and the pair may be asked; the full group and the level gap are answered at once.
     // `askerInputs`: the asker's goals inputs when its goals job is going out (else built here). `again`: the world
     // thread's ask again of a yes that dropped, with the newcomer's inputs of that ask (only about a group). True:
-    // asked
+    // asked; else `gate`, when given, names the refusal (AskBotsSeen's words)
     bool Ask(Player* asker, Player* candidate, Trigger trigger, Planner::GoalsInputs const* askerInputs,
-             FormAnswer const* again = nullptr);
+             FormAnswer const* again = nullptr, std::string_view* gate = nullptr);
     void Apply(FormAnswer const& answer);
 
     QuestGroupBoard();

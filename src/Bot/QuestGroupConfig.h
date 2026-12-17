@@ -19,6 +19,9 @@ struct QuestGroupConfig : Planner::QuestGroupRules::Tuning
     // Groups and guilds WS18d (WS.58): the sight trigger's reach, yards from the asking bot within which the friendly
     // players it sees are asked about (its look reaches no farther than the sight distance)
     uint32_t AskYards = 100;
+    // Groups and guilds WS19f (WS.74): a lone bot working a field order looks for players to ask at most this often,
+    // seconds (QuestGroupRules::SightDue), between its planner's moments
+    uint32_t SightSeconds = 30;
 };
 
 template <typename Struct>
