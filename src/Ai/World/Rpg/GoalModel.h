@@ -2826,11 +2826,14 @@ inline void FillDungeons(Snapshot const& bot, RouteContext const& context, float
 }
 
 // The decline's word of an offer whose Join the plan ranked but did not start (groups and guilds WS12c): busy when
-// the Join led the plan (the bot's status kept it, or its start was refused), else outranked (a goal worth more led)
-inline char const* UntakenWord(Ranked const& ranked, std::uint32_t asker)
+// the Join led the plan (target when the running order's target is in hand (WS19b), busy when the bot's status kept
+// it or its start was refused), else outranked (a goal worth more led)
+inline char const* UntakenWord(Ranked const& ranked, std::uint32_t asker, bool targetInHand = false)
 {
     Option const* const best = ranked.options.empty() ? nullptr : &ranked.options.front();
-    return best && best->kind == GoalKind::Join && best->target == asker ? "busy" : "outranked";
+    if (!best || best->kind != GoalKind::Join || best->target != asker)
+        return "outranked";
+    return targetInHand ? "target" : "busy";
 }
 
 // The asker's capital for the step city (WS12e): the nearest of its side's spots by the travel cost, else straight
@@ -2991,6 +2994,9 @@ struct ReplanInput
     // Planner PN7: the plan decided replaced the running order, which the bot still walks (not under way for the
     // switch, but no stop either)
     bool orderReplacedNow{false};
+    // Groups and guilds WS19b (WS.72): the executor holds a target of the running order (a creature it fights, loot,
+    // an object it uses): an offer's Join waits for the order's end
+    bool targetInHand{false};
     // Questing-4 QU37c: the variation's draw: the bot's guid counter, its quest orders done and whether a variation
     // was taken since the last one (GoalApply::BotGoals)
     std::uint32_t botKey{0};
@@ -3186,7 +3192,10 @@ inline Replan ReplanDecision(ReplanInput const& in)
     {
         Option const& next = options[best];
         bool const rides = next.kind == GoalKind::Errand && (in.orderRuns || in.orderReplacedNow) && !stops;
-        if (!orderRuns && !rides)
+        // Groups and guilds WS19b (WS.72): an offer's Join leading the rank replaces the running order as a route
+        // change does (GoalApply::NoteReplan), unless its target is in hand
+        bool const joins = next.kind == GoalKind::Join && !in.targetInHand;
+        if ((!orderRuns || joins) && !rides)
             return IsInterlude(next.kind) ? pickUp(next) : switchTo(next);
         replan.deferred = in.orderRuns;
         orderFirst = true;

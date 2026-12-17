@@ -2102,6 +2102,39 @@ void OrderToItsEnd()
         return replan;
     };
 
+    // Groups and guilds WS19b (WS.72): an offer's Join against the running order, ranked first and second
+    Goals::Option const join = option(Goals::GoalKind::Join, 42, 200.0f);
+    Goals::Ranked offered;
+    offered.ok = true;
+    offered.options = {join, route};
+    Goals::Ranked second = offered;
+    second.options = {errand, join, route};
+    auto const joined = [&](Goals::Ranked const& fresh, bool targetInHand, BotGoals& goals)
+    {
+        goals = walking(a);
+        Goals::ReplanInput in;
+        in.current = {Goals::GoalKind::Quest, 0, 100.0f, false, false, Goals::TargetType::Route};
+        in.fresh = &fresh;
+        in.delta.situation = true;
+        in.orderRuns = OrderUnderWay(goals);
+        in.targetInHand = targetInHand;
+        Goals::Replan const replan = Goals::ReplanDecision(in);
+        NoteReplan(goals, replan, replan.verdict != Goals::ReplanVerdict::Stay);
+        return replan;
+    };
+    BotGoals free;
+    Goals::Replan const takes = joined(offered, false, free);
+    BotGoals held;
+    Goals::Replan const holds = joined(offered, true, held);
+    BotGoals behind;
+    Goals::Replan const ranksSecond = joined(second, false, behind);
+    Check(takes.verdict == Goals::ReplanVerdict::Switch && takes.chosen && takes.chosen->target == 42 &&
+              OrderReplaced(free) && holds.verdict == Goals::ReplanVerdict::Stay && holds.deferred &&
+              !OrderReplaced(held) && held.route.switchWaits && ranksSecond.chosen &&
+              ranksSecond.chosen->kind == Goals::GoalKind::Errand,
+          "order: an offer's Join ranked first replaces the running order; with its target in hand it waits for the "
+          "order's end; ranked behind a due errand it is not taken (mutant: the Join always waits)");
+
     BotGoals goes = walking(a);
     bool const goesOn = !OrderReplaced(goes) && IsRouteOrder(goes, a);
     BotGoals broken = walking(a);

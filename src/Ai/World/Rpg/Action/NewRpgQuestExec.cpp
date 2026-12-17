@@ -767,6 +767,10 @@ bool NewRpgDoQuestAction::DoOrder(NewRpgInfo::DoQuest& data)
             return true;
         }
     }
+    // Groups and guilds WS19f (WS.74): a lone bot's look that holds nothing also asks the players it sees, at most
+    // every SightSeconds (its planner has no moment while the order runs; NewRpgQuestCamp.cpp SightLook)
+    if (look)
+        NewRpgInternal::SightLook(botAI, bot, sightLookMs);
     // Groups-guilds WS17f (WS.49): at its group's held stop a member walks to the group's spot, or stands there while
     // another is busy with nothing in reach of it or its party is not there yet (its last look's answer). Before the
     // trip's turn: the answer ends the order's own trip to elsewhere (round 9, QuestFieldExec::SpotEndsTrip)
@@ -810,11 +814,16 @@ bool NewRpgDoQuestAction::DoOrder(NewRpgInfo::DoQuest& data)
     // one kill credits both (the camp trigger's cause spawn), only at a look: its campLookMs is the Tap ask's too
     if (look && Planner::QuestFieldExec::AwaitsRespawn(run))
         NewRpgInternal::SpawnTrigger(botAI, bot, run, campLookMs);
-    // WS17f: a member at its group's spot stays there; the spot moves with the group's takes (MoveSpot)
-    if (run.waitSpot != NewRpgInternal::GROUP_SPOT_PLACE && Planner::QuestFieldExec::MovesOn(run, now))
+    // WS19a (WS.71): a member at its group's spot moves on as a lone bot does, but with the spot: its sit that lasted
+    // its length stands it up and its next look is due at once, which moves the spot on to the place's next node or
+    // waits (AskSpot); drawing a place of its own would be put back by that look
+    if (Planner::QuestFieldExec::MovesOn(run, now))
     {
         NewRpgHelpers::StandFromOrderWait(botAI, "move");
-        NewRpgInternal::DrawWaitPlace(bot, data, true);
+        if (run.waitSpot == NewRpgInternal::GROUP_SPOT_PLACE)
+            data.lastScan = 0;
+        else
+            NewRpgInternal::DrawWaitPlace(bot, data, true);
         return true;
     }
     NewRpgInternal::SitOut(bot, run, data.questId, yards);
@@ -906,16 +915,27 @@ bool NewRpgDoQuestAction::LookOrder(NewRpgInfo::DoQuest& data)
                 Planner::QuestAside::NoteAlive(botAI->planner.goals->aside, run.open[need].quest);
     spotBusyMs = 0;  // the look holds no target: ReadSpot let its mark lapse
     std::optional<Planner::QuestFieldExec::SpotChoice> const spot =
-        NewRpgInternal::AskSpot(bot, *data.order, candidates, data.questId);
+        NewRpgInternal::AskSpot(bot, *data.order, candidates, data.questId, true);
     spotWord = spot ? static_cast<uint8>(1 + static_cast<uint8>(spot->word)) : 0;
     spotNode = run.order.node;
     spotX = spot ? spot->x : 0.0f;
     spotY = spot ? spot->y : 0.0f;
-    if (spot && (spot->word == SpotWord::Walk || spot->word == SpotWord::Stay))
+    // WS19a (WS.71): the spot moved on to another node of the place: the member walks there (StepToSpot, as a Walk:
+    // SpotEndsTrip reads it so), and the move is a find, so the quiet of the node left neither ends the order dry nor
+    // begins a paid wait there while the spot is elsewhere
+    if (spot && spot->word == SpotWord::Next)
+    {
+        data.order->lastFound = Planner::QuestFieldExec::Stamp(getMSTime());
+        spotWord = static_cast<uint8>(1 + static_cast<uint8>(SpotWord::Walk));
+        return false;
+    }
+    // Wait (every node of the place noted empty) is a Stay with nothing in sight: the member's own empty report
+    // (NoteEmptyLook, Planner::NodeSeenEmpty) and QuestAside's wait, as a lone bot's
+    if (spot && (spot->word == SpotWord::Walk || spot->word == SpotWord::Stay || spot->word == SpotWord::Wait))
     {
         if (seen)
             data.order->lastFound = Planner::QuestFieldExec::Stamp(getMSTime());
-        else if (spot->word == SpotWord::Stay)
+        else if (spot->word != SpotWord::Walk)
             spotWord = 0;  // nothing in sight at the spot: the order's own empty look and walk
         return false;
     }

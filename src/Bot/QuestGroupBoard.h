@@ -10,6 +10,7 @@
 #include <atomic>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "Define.h"
@@ -28,6 +29,11 @@ namespace Goals
 struct RoutePlan;
 struct Situation;
 }  // namespace Goals
+namespace QuestFieldExec
+{
+struct PlaceNode;
+struct SpotChoice;
+}  // namespace QuestFieldExec
 }  // namespace Planner
 
 // Questing groups (groups and guilds WS13a, plan section 3.9): bots that quest together as one group with the purpose
@@ -145,6 +151,7 @@ public:
         float x = 0.0f;
         float y = 0.0f;
         float z = 0.0f;  // round 10: the spot's own height, its setter's or its mover's
+        uint32 at = 0;   // WS19a: the node of the stop's place the spot stands at (Spot::at)
     };
     // The member's map thread, a look of its order at `node`, arrived or on its way (one atomic load while no group
     // has a board entry; O(1) under the mutex). `found`: the look sees a target of the stop; the first such look sets
@@ -155,6 +162,15 @@ public:
     // The member's map thread: its look took a target with the spot idle (SpotWord::Move); the spot moves to x, y and
     // the member marks it busy. False: the spot is no longer the group's at `node`
     bool MoveSpot(uint64 member, uint32 node, float x, float y, float z);
+    // Groups-guilds WS19a (WS.71), the member's map thread: its look at the group's idle spot of the held stop at
+    // `node` found nothing, the spot standing at the place's node `at` as its ReadSpot saw it, the member at atX, atY.
+    // The member's place (Planner::StopPlace) stays on the board until the stop ends; the spot's answer over the
+    // present members' places (QuestFieldExec::SpotAnswer) moves the spot on (Next: `at` noted empty until
+    // `leftUntilMs`) or says Wait. Stay: the spot moved meanwhile or is no longer the group's. O(members x place) under
+    // the mutex
+    Planner::QuestFieldExec::SpotChoice MoveSpotOn(uint64 member, uint32 node, uint32 at,
+                                                   std::vector<Planner::QuestFieldExec::PlaceNode> const& place,
+                                                   uint32 leftUntilMs, float atX, float atY);
     // The member's map thread: it holds a target at the spot of the held stop at `node` (renewed while it does, at
     // most every few seconds by the caller; a fight or loot keeps the mark SPOT_BUSY_MS after the last renewal)
     void NoteSpotBusy(uint64 member, uint32 node);
@@ -230,8 +246,13 @@ public:
     // The bot's map thread, the sight trigger: a lone questing bot asks the best fit of the friendly players it sees
     // within AskYards (then the nearest; the next when one may not be asked), and at a tap `tapper` too (it may be out
     // of sight). `inputs`: the bot's goals inputs when its goals job is going out (else built at the ask). The look is
-    // the AI's own "nearest friendly players", after the cheap gates. True: asked
-    bool AskBotsSeen(Player* bot, Trigger cause, Planner::GoalsInputs const* inputs, Player* tapper = nullptr);
+    // the AI's own "nearest friendly players", after the cheap gates. True: asked. WS19f (WS.74): `gate`, when given,
+    // names why a look that saw another player asked nobody (empty: no player seen past the bot's own gates): the
+    // gate the player that came farthest failed: `reach`, `level`, `free`, `full`, `lone` (a lone player not in a
+    // quest order), `pair` (the pair may not be asked yet), then Ask's own (`free`, `groups`, `board`, `roster`,
+    // `inputs`, `interlude`)
+    bool AskBotsSeen(Player* bot, Trigger cause, Planner::GoalsInputs const* inputs, Player* tapper = nullptr,
+                     std::string_view* gate = nullptr);
     // The bot's map thread, the spawn trigger (planner-3 PV7): `partner` waits at the bot's empty node for the respawn
     // of a kind both seek; the pair is asked (cause spawn)
     void AskSpawnMate(Player* bot, Player* partner);
@@ -264,9 +285,9 @@ private:
     // are free, not two groups, and the pair may be asked; the full group and the level gap are answered at once.
     // `askerInputs`: the asker's goals inputs when its goals job is going out (else built here). `again`: the world
     // thread's ask again of a yes that dropped, with the newcomer's inputs of that ask (only about a group). True:
-    // asked
+    // asked; else `gate`, when given, names the refusal (AskBotsSeen's words)
     bool Ask(Player* asker, Player* candidate, Trigger trigger, Planner::GoalsInputs const* askerInputs,
-             FormAnswer const* again = nullptr);
+             FormAnswer const* again = nullptr, std::string_view* gate = nullptr);
     void Apply(FormAnswer const& answer);
 
     QuestGroupBoard();

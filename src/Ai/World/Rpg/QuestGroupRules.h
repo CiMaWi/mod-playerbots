@@ -174,6 +174,14 @@ inline Use Classify(Goals::GoalKind kind, bool classQuest, bool runningBack, boo
     }
 }
 
+// Groups-guilds WS19f (WS.74): a lone bot's field order looks for players to ask at its scan moments, at most every
+// `sightSeconds` (Playerbots.QuestGroup.SightSeconds), since its planner has no moment while the order runs: due when
+// it has not looked yet (`lastMs` 0) or `sinceMs` (from its last look, getMSTime) reached that length
+constexpr bool SightDue(std::uint32_t lastMs, std::uint32_t sinceMs, std::uint32_t sightSeconds)
+{
+    return !lastMs || sinceMs >= sightSeconds * 1000u;
+}
+
 inline float Share(std::uint32_t percent) { return static_cast<float>(percent) / 100.0f; }
 
 // Groups and guilds WS18c (WS.57): what a pair is given beyond a larger group, in its join bar and its stay test
