@@ -2608,6 +2608,7 @@ Goals::Situation SituationOf(PlayerbotAI* botAI, Player* bot, bool questing = fa
     situation.dead = !bot->IsAlive();
     situation.joinsForced = TestConstraints::JoinsForced(botAI->testConstraints);
     situation.noDraw = TestConstraints::DrawHeld(botAI->testConstraints);
+    situation.nearSpent = TestConstraints::NearSpent(botAI->testConstraints);
     if (!situation.offers.empty() || !situation.dungeons.empty())
         situation.specRoles = SpecRoles(bot);
     // Groups and guilds WS3b: the job copies the route's elite offers (Goals::CopyEliteOffers) but not the quests the

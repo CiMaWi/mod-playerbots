@@ -679,8 +679,11 @@ inline Plan Build(TravelGraph const& graph, NodeTargets const& targets, std::spa
                         { return !FarTaste::FarDestination(route.move.zone, member.bot->race, member.bot->level); });
                 });
         }
-        bool const spent = std::none_of(result.route.orders.begin(), result.route.orders.end(),
-                                        [](QuestOrder const& order) { return !order.expected.empty(); });
+        // WS18h-c: a member's test constraint nearspent reads the near route as spent (Situation::nearSpent)
+        bool const testSpent = std::any_of(members.begin(), members.end(), [](Member const& member)
+                                           { return member.situation && member.situation->nearSpent; });
+        bool const spent = testSpent || std::none_of(result.route.orders.begin(), result.route.orders.end(),
+                                                     [](QuestOrder const& order) { return !order.expected.empty(); });
         Goals::RoutePlan const* best = nullptr;
         if (heldFar && heldFar->node && !sick)
         {

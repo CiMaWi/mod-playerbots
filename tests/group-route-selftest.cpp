@@ -875,6 +875,13 @@ void FarStop()
               std::none_of(near.route.orders.begin(), near.route.orders.end(),
                            [](QuestOrder const& order) { return order.stop != QuestStopKind::Quest; }),
           "far stop: work near keeps the group in its area: " + OrdersText(near.route));
+    // WS18h-c: a member's test constraint nearspent (Situation::nearSpent) reads the near route as spent: the far stop
+    std::vector<Bot> testSpent = pair({Slot(FIRST_QUEST), Slot(FIRST_QUEST + 1)});
+    testSpent[1].situation.nearSpent = true;
+    GroupRoute::Plan const forced = GroupRoute::Build(world.graph, *world.targets, MembersOf(world, testSpent), depth);
+    Check(!forced.route.orders.empty() && forced.route.orders.front().stop == QuestStopKind::Far &&
+              forced.route.orders.front().node == 2,
+          "far stop: a member's nearspent takes the far stop though work is near: " + OrdersText(forced.route));
     // WS18h: the held far stop stays the plan's first stop while a member is short of it, though work near appeared
     // on the way (a plan asked from mid-way); one the far lane no longer offers is the held order itself
     if (far)
