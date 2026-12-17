@@ -62,7 +62,7 @@ constexpr std::uint32_t RENEW_LAPSE_MS = 1500;
 constexpr std::uint8_t SOURCE_WALK = 0;
 constexpr std::uint8_t SOURCE_CAST = 1;
 constexpr float CLEARANCE_YARDS = 0.5f;
-constexpr int INVARIANTS = 46;
+constexpr int INVARIANTS = 47;
 constexpr int LIVE_INVARIANT = 12;  // §12's one movement: checked live (AS5d), not here
 constexpr float EPS = 1e-3f;
 // A fleeing bot (AS27a)
@@ -173,7 +173,8 @@ constexpr std::array<char const*, INVARIANTS + 1> OWN_CASE{"",
                                                            "past-still",
                                                            "past-once",
                                                            "past-unchanged",
-                                                           "busy"};
+                                                           "busy",
+                                                           "past-aim"};
 
 struct Tally
 {
@@ -3915,6 +3916,7 @@ struct PastRun
     std::uint32_t endMs = 0;  // from the first look
     float price = 0.0f;
     std::uint32_t longestStandMs = 0;
+    bool stillMoving = false;  // AT61: spent through the still clause while the bot moved (it steered off its way)
 };
 
 struct PastLook
@@ -3922,6 +3924,7 @@ struct PastLook
     bool met = false;
     WalkAnswer answer = WalkAnswer::Nothing;
     PastWay past;
+    Point point;  // AT61: the walk's point ahead the way past was priced to
 };
 
 // The walk past one creature: the first look, then the detour step by step as the live walk runs it (KeepWalk on the
@@ -3983,7 +3986,7 @@ PastRun PlayPast(PastWorld const& w)
         PastLook seen;
         for (std::size_t i = 0; i < out.count; ++i)
             if (met[i].unit.id == 1)
-                seen = PastLook{true, out.each[i].answer, out.each[i].past};
+                seen = PastLook{true, out.each[i].answer, out.each[i].past, out.point};
         return seen;
     };
     auto const end = [&run, &now](bool fought)
@@ -4002,6 +4005,9 @@ PastRun PlayPast(PastWorld const& w)
     }
     run.rounded = true;
     run.price = first.past.seconds;
+    // AT61: the way past walked as priced, its side point first (PastAim)
+    WalkPast past{true, run.price, 0, Point{bot.x, bot.y}, first.past.side, first.point, 0};
+    bool movedLast = false;
     Memory memory;
     std::uint32_t stillMs = 0;
     std::uint32_t standMs = 0;
@@ -4011,8 +4017,9 @@ PastRun PlayPast(PastWorld const& w)
         now += STEP_MS;
         Way const rest = Rest(kept, Point{bot.x, bot.y});
         std::vector<Met> const met = metOf(rest, true);
+        past.stillMs = stillMs;
         WalkKeep const keep = KeepWalk(rest, w.units.data(), w.units.size(), met.data(), met.size(), bot.petYards,
-                                       false, now - start, WalkPast{true, run.price, stillMs});
+                                       false, now - start, past);
         if (keep == WalkKeep::Clear)
         {
             end(false);
@@ -4021,6 +4028,7 @@ PastRun PlayPast(PastWorld const& w)
         if (keep == WalkKeep::Spent)
         {
             run.spent = true;
+            run.stillMoving = stillMs >= WAY_PAST_STILL_MS && movedLast;
             end(true);
             break;
         }
@@ -4036,9 +4044,11 @@ PastRun PlayPast(PastWorld const& w)
             }
         }
         std::array<Entry, LIST_MAX> entries{};
+        Point const aim =
+            PastAim(past, Point{bot.x, bot.y},
+                    WalkPoint(rest, w.units.data(), w.units.size(), met.data(), met.size(), bot.petYards));
         std::size_t const count =
-            WalkEntries(WalkPoint(rest, w.units.data(), w.units.size(), met.data(), met.size(), bot.petYards),
-                        met.data(), met.size(), RankOf(Rank::Walk), entries.data(), entries.size());
+            WalkEntries(aim, met.data(), met.size(), RankOf(Rank::Walk), entries.data(), entries.size());
         for (std::size_t e = 0; e < count; ++e)
             entries[e].source = Steering::SourceValue(Steering::Source::Walk);
         Input in;
@@ -4064,6 +4074,7 @@ PastRun PlayPast(PastWorld const& w)
             bot.facing = out.decision.angle;
             z = moveOn.endZ;
         }
+        movedLast = moved;
         State const state = out.report.state;
         stillMs = !moved || state == State::Blocked || state == State::NoProgress ? stillMs + STEP_MS : 0;
         standMs = moved ? 0 : standMs + STEP_MS;
@@ -4088,6 +4099,10 @@ void CheckPastRun(PastRun const& run)
                                             PAST_LOOK_MS,
               "a detour round a creature the bot can take outlasts its price, the margin and 2 s");
     Check(43, run.longestStandMs <= PAST_STAND_MS, "the bot stands longer than 2 s past a creature it can take");
+    // Invariant 47 (AT61): the detour walks its way past as priced, so the bot that moves makes progress: a detour is
+    // never spent by the still clause while the bot moves
+    Check(47, !run.stillMoving,
+          "a detour round a creature the bot can take ends spent without progress while the bot moves");
 }
 
 // Invariants 40 to 44 over generated past worlds; in the recorded run the outcomes counted
@@ -4098,6 +4113,8 @@ void SearchPast(int worlds, bool record)
     long rounded = 0;
     long left = 0;
     long spent = 0;
+    long spentStill = 0;
+    long spentMoving = 0;
     long fought = 0;
     long failedWorlds = 0;
     std::uint32_t longest = 0;
@@ -4117,6 +4134,10 @@ void SearchPast(int worlds, bool record)
         rounded += run.rounded ? 1 : 0;
         left += run.rounded && run.left ? 1 : 0;
         spent += run.spent ? 1 : 0;
+        spentStill +=
+            run.spent && run.endMs < static_cast<std::uint32_t>((run.price + WAY_PAST_MARGIN_SECONDS) * 1000.0f) ? 1
+                                                                                                                 : 0;
+        spentMoving += run.stillMoving ? 1 : 0;
         fought += run.fought ? 1 : 0;
         longest = std::max(longest, run.longestStandMs);
         if (run.rounded)
@@ -4134,10 +4155,11 @@ void SearchPast(int worlds, bool record)
         return;
     std::printf(
         "past search: %d worlds from seed %u (open %ld, tunnel %ld, slope %ld, deck %ld, under a deck %ld): %ld with "
-        "attention, %ld gone round (%ld left behind, %ld spent), %ld fought; longest stand %u ms, longest detour "
-        "%.1f s over its price; %ld worlds failed\n",
-        worlds, PAST_SEED, kinds[0], kinds[1], kinds[2], kinds[3], kinds[4], attended, rounded, left, spent, fought,
-        longest, static_cast<double>(slowest), failedWorlds);
+        "attention, %ld gone round (%ld left behind, %ld spent: %ld before their time, %ld of them moving), %ld "
+        "fought; "
+        "longest stand %u ms, longest detour %.1f s over its price; %ld worlds failed\n",
+        worlds, PAST_SEED, kinds[0], kinds[1], kinds[2], kinds[3], kinds[4], attended, rounded, left, spent, spentStill,
+        spentMoving, fought, longest, static_cast<double>(slowest), failedWorlds);
 }
 
 // Invariants 40 to 46 by hand
@@ -4196,7 +4218,7 @@ void CasePast()
     auto const keepPast = [&](std::uint32_t steeredMs, std::uint32_t stillMs)
     {
         return KeepWalk(rest, open.units.data(), open.units.size(), open.met.data(), open.met.size(), 0.0f, false,
-                        steeredMs, WalkPast{true, 3.0f, stillMs});
+                        steeredMs, WalkPast{true, 3.0f, stillMs, Point{}, Point{}, Point{}, 0});
     };
     currentCase = "past-time";
     Check(42, keepPast(4400, 0) == WalkKeep::Renew && keepPast(4500, 0) == WalkKeep::Spent,
@@ -4209,6 +4231,26 @@ void CasePast()
           keepPast(0, WAY_PAST_STILL_MS - 1) == WalkKeep::Renew && keepPast(0, WAY_PAST_STILL_MS) == WalkKeep::Spent,
           "past-still: a detour does not end after a second without progress");
     CheckPastRun(PlayPast(HandPast({22.0f, -2.0f}, 8.0f)));
+
+    // Invariant 47 (AT61): the way past is walked as priced: the side point until the bot is near it or past it along
+    // the first piece, then the point it was priced to, then the walk's point ahead for the rest of the detour; a
+    // creature of wide reach close to the way is left behind, never spent while the bot moves
+    currentCase = "past-aim";
+    WalkPast aim{true, 3.0f, 0, Point{0.0f, 0.0f}, Point{20.0f, 9.0f}, Point{40.0f, 0.0f}, 0};
+    Point const ahead{50.0f, 0.0f};
+    Point const first = PastAim(aim, Point{5.0f, 2.0f}, ahead);
+    Point const second = PastAim(aim, Point{18.5f, 8.0f}, ahead);
+    Point const back = PastAim(aim, Point{10.0f, 4.0f}, ahead);
+    Point const done = PastAim(aim, Point{38.0f, 1.0f}, ahead);
+    WalkPast overshot{true, 3.0f, 0, Point{0.0f, 0.0f}, Point{20.0f, 9.0f}, Point{40.0f, 0.0f}, 0};
+    Point const beyond = PastAim(overshot, Point{26.0f, 15.0f}, ahead);
+    Check(47,
+          first.x == 20.0f && first.y == 9.0f && second.x == 40.0f && back.x == 40.0f && done.x == ahead.x &&
+              beyond.x == 40.0f && PastAim(aim, Point{}, ahead).x == ahead.x,
+          "past-aim: the detour does not walk its side point, then the point it was priced to, then the point ahead");
+    PastRun const wide = PlayPast(HandPast({24.0f, 1.0f}, 9.0f));
+    CheckPastRun(wide);
+    Check(47, wide.rounded && wide.left, "past-aim: the bot does not leave a creature of wide reach behind");
 
     // Invariant 44: a creature gone round already is attacked, not gone round again
     currentCase = "past-once";
@@ -5245,7 +5287,7 @@ struct MutantRow
     int invariant;
 };
 
-constexpr std::array<MutantRow, 50> MUTANTS{{
+constexpr std::array<MutantRow, 51> MUTANTS{{
     {Mutant::NoGround, "takes the best candidate without asking the ground", 1},
     {Mutant::RanksReversed, "compares the ranks in reverse", 2},
     {Mutant::RanksSummed, "sums the ranks", 2},
@@ -5296,6 +5338,8 @@ constexpr std::array<MutantRow, 50> MUTANTS{{
     {Mutant::WalkPastNoSpent, "lets a detour round a creature the bot can take outrun its price", 42},
     {Mutant::WalkPastNoStill, "lets a detour round a creature the bot can take stand", 43},
     {Mutant::WalkRoundsAgain, "goes round the same creature again", 44},
+    {Mutant::WalkPastAimsAhead,
+     "steers a detour round a creature the bot can take at the point ahead, not its way past", 47},
 }};
 
 void Mutants()

@@ -904,9 +904,19 @@ void Judge(PlayerbotAI* botAI, SteeringRules::Met& met)
 // height difference when past the creature's band (the two tests of SteeringRules::InBandAndSight), and `waited` the
 // seconds of the wait running for it
 void WalkRow(Player* bot, Store const& store, char const* choice, char const* reason, float value, std::uint64_t unit,
-             float waited = 0.0f)
+             float waited = 0.0f, SteeringRules::WalkChoice const* takeable = nullptr, float fight = 0.0f)
 {
     WorldLogFormat::Alternatives alternatives;
+    // AT61: a creature the bot can take: its way past's extra seconds when one was found and the bot's fight's seconds;
+    // a detour round one: its price at the `back`
+    if (takeable)
+    {
+        if (takeable->past.found)
+            alternatives.Add({"past", takeable->past.extraSeconds});
+        alternatives.Add({"fight", fight});
+    }
+    if (!unit && store.past.on)
+        alternatives.Add({"price", store.past.seconds});
     if (unit)
     {
         alternatives.Add({"guid", static_cast<float>(ObjectGuid(unit).GetCounter())});
@@ -944,11 +954,14 @@ SteeringRules::WalkOut ChooseWalk(PlayerbotAI* botAI, Player* bot, Store& store,
     in.unitCount = store.unitCount;
     in.metCount = MetOf(store, attention, TargetsOf(botAI, bot), met);
     in.met = met.data();
+    // AT61 (§3.13 rule 2): the fight's time is the bot's own (Awareness::FightSeconds)
+    in.fightSeconds = Awareness::FightSeconds(botAI);
     for (std::size_t i = 0; i < in.metCount; ++i)
     {
         for (std::size_t s = 0; s < store.walkSeenCount; ++s)
             if (store.walkSeen[s].id == met[i].unit.id)
                 met[i].wait = store.walkSeen[s].wait;
+        met[i].wentRound = store.wentRound && met[i].unit.id == store.wentRound;
         if (met[i].wanted || SteeringRules::OnWay(met[i].unit, in.bot.petYards, in.way))
             Judge(botAI, met[i]);
     }
@@ -964,6 +977,12 @@ SteeringRules::WalkOut ChooseWalk(PlayerbotAI* botAI, Player* bot, Store& store,
         return GroundAt(bot, after ? G3D::Vector3(after->endX, after->endY, after->endZ) : from, angle, yards);
     };
     SteeringRules::WalkOut const out = SteeringRules::Choose(in, ground);
+    // AT61 (§3.13 rule 3): the creature gone round is gone round again only once it is off the way: its mark ends
+    bool marked = false;
+    for (std::size_t i = 0; i < out.count; ++i)
+        marked = marked || (out.each[i].id == store.wentRound && out.each[i].onWay);
+    if (!marked)
+        store.wentRound = 0;
 
     std::array<WalkSeen, SteeringRules::UNITS_MAX> seen{};
     for (std::size_t i = 0; i < out.count; ++i)
@@ -974,10 +993,13 @@ SteeringRules::WalkOut ChooseWalk(PlayerbotAI* botAI, Player* bot, Store& store,
             if (store.walkSeen[s].id == choice.id)
                 last = store.walkSeen[s].last;
         seen[i] = {choice.id, SteeringRules::NextWait(met[i].wait, choice.answer, now), choice.answer};
+        bool const takeable =
+            choice.why == SteeringRules::WalkWhy::Cheaper || choice.why == SteeringRules::WalkWhy::Takes;
         if (choice.answer != SteeringRules::WalkAnswer::Nothing && choice.answer != last)
             WalkRow(bot, store, SteeringRules::WordOf(choice.answer), SteeringRules::WordOf(choice.why),
                     bot->GetExactDist2d(met[i].unit.x, met[i].unit.y), choice.id,
-                    met[i].wait.on ? static_cast<float>(now - met[i].wait.sinceMs) / 1000.0f : 0.0f);
+                    met[i].wait.on ? static_cast<float>(now - met[i].wait.sinceMs) / 1000.0f : 0.0f,
+                    takeable ? &choice : nullptr, in.fightSeconds);
     }
     store.walkSeen = seen;
     store.walkSeenCount = out.count;
@@ -991,6 +1013,7 @@ bool Withdraw(PlayerbotAI* botAI, Player* bot, Store& store, char const* why, st
     SteeringRules::Clear(store.list, SourceValue(Source::Walk));
     store.hold = SteeringRules::WalkHold::None;
     WalkRow(bot, store, "back", why, static_cast<float>(getMSTimeDiff(store.walkBeginMs, now)), 0);
+    store.past = SteeringRules::WalkPast{};
     if (SteeringRules::Active(store.list))
         return true;
     store.cleared = true;
@@ -1012,6 +1035,7 @@ void Hold(PlayerbotAI* botAI, Player* bot, Store& store, SteeringRules::WalkHold
         store.holdLookMs = now;
     }
     store.hold = hold;
+    store.past = SteeringRules::WalkPast{};
     if (SteeringRules::Holds(store.list, SourceValue(Source::Walk)))
         SteeringRules::Replace(store.list, SourceValue(Source::Walk), entries.data(), count, now, RENEW_LAPSE_MS);
     else
@@ -1071,9 +1095,27 @@ bool ActWalk(PlayerbotAI* botAI, Player* bot, Store& store, SteeringRules::WalkO
     {
         case WalkAnswer::Round:
         {
+            // AT61 (§3.13 rules 2 and 3): round a creature the bot can take, the detour walks its priced way past on
+            // its own time, and the creature is marked gone round
+            store.past = SteeringRules::WalkPast{};
+            SteeringRules::Point const here{bot->GetPositionX(), bot->GetPositionY()};
+            for (std::size_t i = 0; i < out.count; ++i)
+            {
+                SteeringRules::WalkChoice const& choice = out.each[i];
+                if (choice.id != out.lead || choice.why != SteeringRules::WalkWhy::Cheaper)
+                    continue;
+                store.past.on = true;
+                store.past.seconds = choice.past.seconds;
+                store.past.from = here;
+                store.past.side = choice.past.side;
+                store.past.to = out.point;
+                store.wentRound = out.lead;
+            }
+            store.pastStepMs = now;
             std::array<SteeringRules::Entry, SteeringRules::LIST_MAX> entries{};
-            std::size_t const count = SteeringRules::WalkEntries(out.point, met, out.count, RankValue(Rank::Walk),
-                                                                 entries.data(), entries.size());
+            std::size_t const count =
+                SteeringRules::WalkEntries(SteeringRules::PastAim(store.past, here, out.point), met, out.count,
+                                           RankValue(Rank::Walk), entries.data(), entries.size());
             store.kept = way;
             if (fresh)
                 store.keptHeights = HeightsNow(bot);
@@ -1174,14 +1216,25 @@ bool KeepWalk(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now)
     std::array<SteeringRules::Met, SteeringRules::UNITS_MAX> met{};
     std::size_t const metCount = MetOf(store, attention, TargetsOf(botAI, bot), met);
     std::uint32_t const steeredMs = getMSTimeDiff(store.walkBeginMs, now);
-    SteeringRules::WalkKeep const keep = SteeringRules::KeepWalk(rest, store.units.data(), store.unitCount, met.data(),
-                                                                 metCount, pet, bot->IsInCombat(), steeredMs);
+    // AT61 (§3.13 rule 3): a detour round a creature the bot can take counts the time it stood blocked or without
+    // progress (the last step's report) toward its end
+    if (store.past.on)
+    {
+        SteeringRules::State const state = store.last.report.state;
+        bool const still = state == SteeringRules::State::Blocked || state == SteeringRules::State::NoProgress;
+        store.past.stillMs = still ? store.past.stillMs + getMSTimeDiff(store.pastStepMs, now) : 0;
+        store.pastStepMs = now;
+    }
+    SteeringRules::WalkKeep const keep = SteeringRules::KeepWalk(
+        rest, store.units.data(), store.unitCount, met.data(), metCount, pet, bot->IsInCombat(), steeredMs, store.past);
     if (keep == SteeringRules::WalkKeep::Renew)
     {
         std::array<SteeringRules::Entry, SteeringRules::LIST_MAX> entries{};
+        SteeringRules::Point const ahead =
+            SteeringRules::WalkPoint(rest, store.units.data(), store.unitCount, met.data(), metCount, pet);
         std::size_t const count = SteeringRules::WalkEntries(
-            SteeringRules::WalkPoint(rest, store.units.data(), store.unitCount, met.data(), metCount, pet), met.data(),
-            metCount, RankValue(Rank::Walk), entries.data(), entries.size());
+            SteeringRules::PastAim(store.past, {bot->GetPositionX(), bot->GetPositionY()}, ahead), met.data(), metCount,
+            RankValue(Rank::Walk), entries.data(), entries.size());
         SteeringRules::Replace(store.list, walk, entries.data(), count, now, RENEW_LAPSE_MS);
         return true;
     }

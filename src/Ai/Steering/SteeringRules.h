@@ -119,7 +119,8 @@ enum class Mutant : std::uint8_t
     WalkPastForAll,
     WalkPastNoSpent,
     WalkPastNoStill,
-    WalkRoundsAgain
+    WalkRoundsAgain,
+    WalkPastAimsAhead
 };
 
 inline Mutant mutant = Mutant::None;
@@ -2209,18 +2210,23 @@ inline char const* WordOf(WalkKeep keep)
 
 // AT60 (§3.13 rules 2 and 3, AT.21): a creature the bot can take is gone round only where a way past is there and
 // costs less time than the fight, else attacked; the detour round it has its own time. Tuning values
-constexpr float FIGHT_SECONDS = 10.0f;             // the fight's time before the bot has won one (AT61 fills it)
+constexpr float FIGHT_SECONDS = 10.0f;             // the fight's time before the bot has won one (live: AT61's mean)
 constexpr float WAY_PAST_SLACK_YARDS = 0.5f;       // the way past keeps this far outside the creature's keep-out
 constexpr float WAY_PAST_PIECE_YARDS = 0.1f;       // a piece this short asks no ground
 constexpr float WAY_PAST_MARGIN_SECONDS = 1.5f;    // a detour round it may run this much longer than its price
 constexpr std::uint32_t WAY_PAST_STILL_MS = 1000;  // ... and stand or make no progress this long
 
-// The detour round a creature the bot can take, as its caller keeps it (AT60, rule 3)
+// The detour round a creature the bot can take, as its caller keeps it (AT60, rule 3; AT61: the way past walked as
+// priced, PastAim)
 struct WalkPast
 {
     bool on = false;            // the detour goes round a creature the bot can take
     float seconds = 0.0f;       // what its way past was priced at (PastWay::seconds)
     std::uint32_t stillMs = 0;  // how long the bot has stood blocked or made no progress (the report's states)
+    Point from;                 // AT61: where the bot stood when it was priced, the first piece's start
+    Point side;                 // AT61: where its two pieces meet beside the creature (PastWay::side)
+    Point to;                   // AT61: the walk's point ahead it was priced to, the second piece's end
+    std::uint8_t piece = 0;     // AT61: the piece the bot walks (0, 1); 2: both walked
 };
 
 // The way past a creature the bot can take (WayPast): where its two straight pieces meet beside the creature, its walk
@@ -2234,6 +2240,32 @@ struct PastWay
     float extraSeconds = 0.0f;
     std::uint8_t groundTests = 0;
 };
+
+// AT61 (§3.13 rules 2 and 3): the detour walks its way past as it was priced: the side point, then the point ahead it
+// was priced to, both fixed. A piece is walked once the bot is within the walk entry's yards of its end
+// (WAY_POINT_YARDS: the layer counts it there) or past its end along it; after both the aim is the walk's point ahead
+// as it moves on (`ahead`), for what is left of the detour. A detour that is no way past aims at `ahead`. A point that
+// moves on with the bot gives no progress the layer can measure (its NoProgress after NO_PROGRESS_MS)
+inline Point PastAim(WalkPast& past, Point bot, Point ahead)
+{
+    if (!past.on)
+        return ahead;
+    std::array<Point, 2> const starts{past.from, past.side};
+    std::array<Point, 2> const ends{past.side, past.to};
+    while (past.piece < 2)
+    {
+        Point const end = ends[past.piece];
+        Point const toBot = Sub(bot, end);
+        bool walked = Length(toBot) <= WAY_POINT_YARDS || Dot(toBot, Sub(end, starts[past.piece])) >= 0.0f;
+#ifdef STEERING_RULES_MUTANTS
+        walked = walked || mutant == Mutant::WalkPastAimsAhead;
+#endif
+        if (!walked)
+            break;
+        ++past.piece;
+    }
+    return past.piece < 2 ? ends[past.piece] : ahead;
+}
 
 inline WalkKeep KeepWalk(Way const& rest, Unit const* units, std::size_t unitCount, Met const* met,
                          std::size_t metCount, float petYards, bool inFight, std::uint32_t steeredMs,

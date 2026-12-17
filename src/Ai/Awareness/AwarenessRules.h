@@ -1105,6 +1105,37 @@ constexpr bool LearnsFrom(FightLesson const& fight)
            fight.creaturesOnly && (fight.died || fight.lowestPct >= 0.0f);
 }
 
+// AT61 (§3.13 rule 2): the bot's own time for a fight against one creature, what a way past is weighed against: the
+// plain mean of the fights it won against one (closed alive, not fled, one enemy, a creature), FIGHT_SECONDS_FIRST
+// before the first; from the login on (Awareness::Store, no table)
+constexpr float FIGHT_SECONDS_FIRST = 10.0f;  // the worlds' median fight is 9.5 s
+
+struct FightTime
+{
+    double seconds = 0.0;
+    std::uint32_t won = 0;
+};
+
+constexpr bool TimesFight(FightLesson const& fight, bool fled)
+{
+    return fight.closed && !fight.died && !fled && fight.enemies == 1 && fight.creaturesOnly;
+}
+
+inline FightTime Timed(FightTime time, FightLesson const& fight, bool fled, std::uint32_t ms)
+{
+    if (TimesFight(fight, fled))
+    {
+        time.seconds += static_cast<double>(ms) / 1000.0;
+        ++time.won;
+    }
+    return time;
+}
+
+inline float FightSecondsOf(FightTime const& time)
+{
+    return time.won ? static_cast<float>(time.seconds / time.won) : FIGHT_SECONDS_FIRST;
+}
+
 // The sums after a fight: unchanged for a fight it does not learn from; else both decay, the health it cost is added
 // (a lost fight costs its start health) and F^2 to the strength beaten, for a lost fight no more than W^2 times that
 // cost with W as it stood, so a lost fight never raises the worth

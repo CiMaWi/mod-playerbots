@@ -124,6 +124,12 @@ struct Store
     std::uint32_t walkRounds = 0;
     std::array<std::uint32_t, 6> walkBacks{};  // by SteeringRules::WalkKeep (Renew unused)
     std::uint32_t walkAgain = 0;
+    // AT61 (§3.13 rules 2 and 3): the detour round a creature the bot can take, walked as its way past was priced
+    // (SteeringRules::PastAim) and on its own time; the step its still clock counted last; the creature gone round, not
+    // gone round again until it is off the way the walk's choice looks along (0: none)
+    SteeringRules::WalkPast past;
+    std::uint32_t pastStepMs = 0;
+    std::uint64_t wentRound = 0;
     // The walk's holds (AS18c, §19.7): the bot kept at its spot, waiting for a creature that moves or after a danger
     // until its walk takes it; the danger's stamp the walk takes (TakeBlocked); the creature the walk chose to attack
     // and the one its attack call names while it runs; counters: attacks, waits, dangers
