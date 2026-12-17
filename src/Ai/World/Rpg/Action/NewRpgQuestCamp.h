@@ -34,8 +34,9 @@ void AskBotsSeen(PlayerbotAI* botAI, Player* bot, Player* tapper, QuestGroupBoar
 inline constexpr float SPAWN_YARDS = 40.0f;
 void SpawnTrigger(PlayerbotAI* botAI, Player* bot, Planner::QuestOrderRun const& run, uint32& lookMs);
 // Groups-guilds WS17f (WS.49): a look of an arrived order at its group's held stop asks the group's spot
-// (QuestGroupBoard::ReadSpot) and keeps its candidates to it (QuestFieldExec::SpotAnswer); none: no group stop, the
-// look works as any other. The member that set the spot writes it (`QuestGroup spot`, `quest_exec spot`)
+// (QuestGroupBoard::ReadSpot) and keeps its candidates to it (QuestFieldExec::SpotAnswer); none: no group stop, or no
+// field order at a node's point (WS19a: QuestFieldExec::HasPoint), and the look works as any other. The member that
+// set the spot writes it (`QuestGroup spot`, `quest_exec spot`)
 // The wait place of a member whose look reads its group's spot: the spot itself (no spawn of its own to move on from)
 inline constexpr uint32 GROUP_SPOT_PLACE = 0xFFFFFFFF;
 

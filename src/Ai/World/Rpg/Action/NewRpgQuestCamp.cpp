@@ -271,7 +271,11 @@ std::optional<Planner::QuestFieldExec::SpotChoice> AskSpot(Player* bot, Planner:
                                                            std::vector<Planner::QuestFieldExec::Candidate>& candidates,
                                                            uint32 questId, bool moveOn)
 {
-    if (!run.order.node || !bot->GetGroup())
+    // WS19a (WS.71): the spot belongs to a field order at a node's point (HasPoint). A hand-in or take order with kills
+    // on its way keeps its own aim and its own picks (WS19a run 3: the spot as a hand-in order's place held every
+    // member at the idle spot, never arrived, until the order's walk bound; with the spot's answer only as its place's
+    // gate, Walk still turned a member with a kill beyond helpYards back to the idle spot)
+    if (!run.order.node || !bot->GetGroup() || !Planner::QuestFieldExec::HasPoint(run))
         return std::nullopt;
     float const x = bot->GetPositionX();
     float const y = bot->GetPositionY();
@@ -288,12 +292,8 @@ std::optional<Planner::QuestFieldExec::SpotChoice> AskSpot(Player* bot, Planner:
         bot->GetGUID().GetRawValue(), run.order.node, aim.x, aim.y, aim.z, x, y, !candidates.empty());
     if (!view.on)
         return std::nullopt;
-    // WS19a (WS.71): the spot is the wait place, and moves on from a dead place, only for a field order at a node's
-    // point (HasPoint). A hand-in or take order with kills on its way keeps its own aim (WS19a run 3: the spot as a
-    // hand-in order's place held every member at the idle spot, never arrived, until the order's walk bound)
-    bool const atPoint = Planner::QuestFieldExec::HasPoint(run);
     // Round 10: the spot's own height (run 9: a height read from the member's own put it 10 yd under the ground)
-    if (atPoint && (run.waitSpot != GROUP_SPOT_PLACE || std::hypot(run.waitX - view.x, run.waitY - view.y) > 1.0f))
+    if (run.waitSpot != GROUP_SPOT_PLACE || std::hypot(run.waitX - view.x, run.waitY - view.y) > 1.0f)
         Planner::QuestFieldExec::TakePlace(run, GROUP_SPOT_PLACE, view.x, view.y, view.z);
     if (view.set)
         NoteSpot(bot, run.order.node, SpotHow::Set, view.x, view.y, questId);
@@ -309,7 +309,7 @@ std::optional<Planner::QuestFieldExec::SpotChoice> AskSpot(Player* bot, Planner:
     // WS19a (WS.71): a look with nothing at all, the member at the group's idle spot: the spot moves on to the next
     // node of the place, or the group waits (SpotAnswer over the place, on the board under its lock, so two members do
     // not move it twice). The member reads its own place only for such a look (Planner::StopPlace)
-    if (moveOn && atPoint && choice.word == SpotWord::Stay && candidates.empty() && view.idle &&
+    if (moveOn && choice.word == SpotWord::Stay && candidates.empty() && view.idle &&
         std::hypot(x - view.x, y - view.y) <= help)
     {
         std::vector<Planner::QuestFieldExec::PlaceNode> place;
