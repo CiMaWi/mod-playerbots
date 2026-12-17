@@ -536,7 +536,6 @@ SteeringRules::Unit Describe(Player* bot, Unit* unit, SteeringRules::WayHeights 
     // Home (§4): the idle generator's reset point (a patroller: where it left its path), else the home position
     seen.homeX = seen.x;
     seen.homeY = seen.y;
-    float homeZ = seen.z;
     if (npc)
     {
         float x = 0.0f, y = 0.0f, z = 0.0f, o = 0.0f;
@@ -545,7 +544,6 @@ SteeringRules::Unit Describe(Player* bot, Unit* unit, SteeringRules::WayHeights 
             creature->GetHomePosition(x, y, z, o);
         seen.homeX = x;
         seen.homeY = y;
-        homeZ = z;
     }
     // AT1b (AT.5): the engine's height band (Creature::CanStartAttack: 3 yd and the combat distance between the two
     // bodies' edges, WorldObject::GetDistanceZ), none for a flyer, and the height to the keep-out's anchor where the
@@ -553,8 +551,7 @@ SteeringRules::Unit Describe(Player* bot, Unit* unit, SteeringRules::WayHeights 
     if (npc && !creature->CanFly())
         seen.bandYards =
             CREATURE_Z_ATTACK_RANGE + creature->m_CombatDistance + creature->GetObjectSize() + bot->GetObjectSize();
-    seen.heightToBot = SteeringRules::HeightToWay(SteeringRules::KeepOutAnchor(seen),
-                                                  SteeringRules::KeepOutAtHome(seen) ? homeZ : seen.z,
+    seen.heightToBot = SteeringRules::HeightToWay(SteeringRules::KeepOutAnchor(seen), seen.z,
                                                   seen.aggroReach + SteeringRules::AGGRO_MARGIN_YARDS + PetYards(bot),
                                                   way.points.data(), way.z.data(), way.count);
     return seen;
@@ -960,10 +957,11 @@ SteeringRules::WalkOut ChooseWalk(PlayerbotAI* botAI, Player* bot, Store& store,
     in.walkSource = SourceValue(Source::Walk);
     in.nowMs = now;
     G3D::Vector3 const from(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ());
-    auto ground = [bot, &from, &store](float angle, float yards)
+    // AT60: a way past asks its second piece from the end of its first (SteeringRules::WayPast)
+    auto ground = [bot, &from, &store](SteeringRules::GroundAnswer const* after, float angle, float yards)
     {
         ++store.groundTests;
-        return GroundAt(bot, from, angle, yards);
+        return GroundAt(bot, after ? G3D::Vector3(after->endX, after->endY, after->endZ) : from, angle, yards);
     };
     SteeringRules::WalkOut const out = SteeringRules::Choose(in, ground);
 
@@ -1703,11 +1701,12 @@ std::vector<std::string> PrintLines(PlayerbotAI* botAI, Player* bot, std::string
     // The walk source (AS18b, AS18c): whether it holds, its choices, detours, handbacks by cause, orders again,
     // attacks, waits and dangers
     lines.push_back(Acore::StringFormat(
-        "[AW] {} steer walk: holds {} met {} choices {} round {} back clear {} dry {} fight {} net {} again {} attack "
-        "{} wait {} danger {}",
+        "[AW] {} steer walk: holds {} met {} choices {} round {} back clear {} dry {} fight {} net {} spent {} again "
+        "{} "
+        "attack {} wait {} danger {}",
         bot->GetName(), Walks(botAI) ? "yes" : "no", store->walkSeenCount, store->walkChoices, store->walkRounds,
-        store->walkBacks[1], store->walkBacks[2], store->walkBacks[3], store->walkBacks[4], store->walkAgain,
-        store->walkAttacks, store->walkWaits, store->walkBlocked));
+        store->walkBacks[1], store->walkBacks[2], store->walkBacks[3], store->walkBacks[4], store->walkBacks[5],
+        store->walkAgain, store->walkAttacks, store->walkWaits, store->walkBlocked));
     if (!SteeringRules::Active(store->list))
         return lines;
     SteeringRules::Prepared const& prepared = last.prepared;

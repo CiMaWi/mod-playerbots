@@ -122,7 +122,7 @@ struct Store
     std::size_t walkSeenCount = 0;
     std::uint32_t walkChoices = 0;
     std::uint32_t walkRounds = 0;
-    std::array<std::uint32_t, 5> walkBacks{};  // by SteeringRules::WalkKeep (Renew unused)
+    std::array<std::uint32_t, 6> walkBacks{};  // by SteeringRules::WalkKeep (Renew unused)
     std::uint32_t walkAgain = 0;
     // The walk's holds (AS18c, §19.7): the bot kept at its spot, waiting for a creature that moves or after a danger
     // until its walk takes it; the danger's stamp the walk takes (TakeBlocked); the creature the walk chose to attack
