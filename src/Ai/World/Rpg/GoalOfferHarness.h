@@ -340,6 +340,36 @@ inline std::vector<Check> OfferChecks()
             }(),
         Summary(eliteRanked));
 
+    // WS19d: an elite offer and an open route rank in one tier by worth per minute, whichever is higher first
+    float const elitePerMinute = eliteOption != eliteRanked.options.end() ? eliteOption->valuePerMinute : 0.0f;
+    auto const withRoute = [&](float worth)
+    {
+        RoutePlan const plan = SampleRoute(bot, worth);
+        Situation both = elite;
+        both.route = &plan;
+        return Rank(bot, both);
+    };
+    float constexpr PROBE_WORTH = 1000.0f;
+    auto const firstOf = [](Ranked const& ranked)
+    {
+        return std::find_if(ranked.options.begin(), ranked.options.end(), [](Option const& option)
+                            { return option.kind == GoalKind::EliteQuest || IsRoute(option); });
+    };
+    Ranked const probed = withRoute(PROBE_WORTH);
+    auto const probe = std::find_if(probed.options.begin(), probed.options.end(), IsRoute);
+    float const routePerMinute = probe != probed.options.end() ? probe->valuePerMinute : 0.0f;
+    // The route's worth per minute is linear in its worth: these two stand at half and twice the elite offer's
+    float const even = routePerMinute > 0.0f ? PROBE_WORTH * elitePerMinute / routePerMinute : 0.0f;
+    Ranked const poorRoute = withRoute(even * 0.5f);
+    Ranked const richRoute = withRoute(even * 2.0f);
+    auto const poorFirst = firstOf(poorRoute);
+    auto const richFirst = firstOf(richRoute);
+    Add(checks, "elite: against an open route the higher worth per minute goes first, either way",
+        even > 0.0f && poorFirst != poorRoute.options.end() && poorFirst->kind == GoalKind::EliteQuest &&
+            std::any_of(poorRoute.options.begin(), poorRoute.options.end(), IsRoute) &&
+            richFirst != richRoute.options.end() && IsRoute(*richFirst) && Has(richRoute, GoalKind::EliteQuest),
+        Summary(poorRoute) + " | " + Summary(richRoute));
+
     // WS3b: who asks. A lone bot, or the asker of a questing group's purpose at Ready; never a member, a bot in a
     // group without a purpose or one whose purpose assembles. The live copy takes the route's offers for such a bot,
     // less the quests it asked for lately; the harness's own offers (eliteLive false) stay as given. A group's asker
