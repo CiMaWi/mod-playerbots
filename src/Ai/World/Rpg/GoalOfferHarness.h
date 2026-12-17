@@ -224,10 +224,12 @@ inline std::vector<Check> OfferChecks()
     Option sickRest = Made(GoalKind::SickWait, 0, 1.0f);
     sickRest.forced = true;
     led.options.insert(led.options.begin(), sickRest);
-    Add(checks, "offers: a ranked Join not started is declined busy when it led, else outranked",
+    Add(checks, "offers: a ranked Join not started is declined busy or target when it led, else outranked",
         std::string(UntakenWord(better, OFFER_ASKER)) == "busy" &&
             std::string(UntakenWord(worse, OFFER_ASKER)) == "busy" &&
             std::string(UntakenWord(led, OFFER_ASKER)) == "outranked" &&
+            std::string(UntakenWord(better, OFFER_ASKER, true)) == "target" &&
+            std::string(UntakenWord(led, OFFER_ASKER, true)) == "outranked" &&
             std::string(UntakenWord(none, OFFER_ASKER)) == "outranked",
         std::string(UntakenWord(better, OFFER_ASKER)) + " " + UntakenWord(led, OFFER_ASKER));
 

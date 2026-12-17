@@ -1773,13 +1773,15 @@ struct FirstRefusal
 // Assembly's offers the plan answered and the bot has not (groups and guilds WS12c): declined with the plan's reason,
 // or for a ranked Join that did not start with Goals::UntakenWord's. A ranked Join waits while the plan is still to be
 // applied (waitForApply: the idle step applies it after TakeGoals; answered there it could not start)
-void DeclineOffers(PlayerbotAI* botAI, Player* bot, Goals::Ranked const& ranked, bool waitForApply)
+void DeclineOffers(PlayerbotAI* botAI, Player* bot, Goals::Ranked const& ranked, bool waitForApply,
+                   bool targetInHand = false)
 {
     for (Goals::OfferAnswer const& offer : ranked.offerAnswers)
         if (!(waitForApply && offer.reason.empty()) && !Answered(botAI->planner, offer.asker, offer.serial))
-            SendAnswer(botAI, bot, offer.asker, offer.serial, false, 0.0f,
-                       offer.reason.empty() ? Goals::UntakenWord(ranked, offer.asker) : offer.reason.c_str(),
-                       offer.worth, &offer);
+            SendAnswer(
+                botAI, bot, offer.asker, offer.serial, false, 0.0f,
+                offer.reason.empty() ? Goals::UntakenWord(ranked, offer.asker, targetInHand) : offer.reason.c_str(),
+                offer.worth, &offer);
 }
 
 // The plan's best option that can start; a plan starts at most one new goal
@@ -1823,9 +1825,18 @@ bool Preemptible(NewRpgStatus status)
            status == RPG_REST || status == RPG_WANDER_NPC || status == RPG_WANDER_RANDOM || status == RPG_DO_FISH;
 }
 
+// The executor holds a target of the running order: a creature it fights, loot, an object it uses
+bool TargetInHand(PlayerbotAI* botAI, GoalApply::BotGoals const& goals)
+{
+    NewRpgInfo::DoQuest const* doing = std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data);
+    return goals.route.running && doing && doing->order && !doing->targetGuid.IsEmpty() &&
+           SameOrder(doing->order->order, *goals.route.running);
+}
+
 // What the plan's switch weighs (Goals::ReplanDecision): the current goal, the held plan, the moments, the bot's
 // weights, the order under way and the variation's draw
-Goals::ReplanInput ReplanInputOf(Player* bot, GoalApply::BotGoals const& goals, Goals::Delta const& moments)
+Goals::ReplanInput ReplanInputOf(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals const& goals,
+                                 Goals::Delta const& moments)
 {
     GoalApply::Active const& current = goals.slot.Query();
     Goals::ReplanInput in;
@@ -1846,7 +1857,10 @@ Goals::ReplanInput ReplanInputOf(Player* bot, GoalApply::BotGoals const& goals, 
     // a quest the bot does not hold, or an index still building, counts as all its work left
     in.orderRuns = GoalApply::OrderUnderWay(goals);
     if (in.orderRuns)
+    {
         in.finishFirst = GoalApply::FinishesFirst(*goals.route.running, WorkLeftOf(bot));
+        in.targetInHand = TargetInHand(botAI, goals);
+    }
     // Questing-4 QU37c: the variation's draw
     in.botKey = bot->GetGUID().GetCounter();
     in.ordersDone = goals.ordersDone;
@@ -1885,7 +1899,7 @@ bool StartHeldVariation(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& go
     if (!goals.plan)
         return false;
     std::optional<Goals::Replan> const replan =
-        Goals::HeldVariation(ReplanInputOf(bot, goals, GoalApply::MomentsOf(goals)));
+        Goals::HeldVariation(ReplanInputOf(botAI, bot, goals, GoalApply::MomentsOf(goals)));
     return replan && replan->chosen &&
            StartReplan(botAI, bot, goals, *replan, now, tests) == GoalApply::StartResult::Started;
 }
@@ -1946,7 +1960,7 @@ void ConsiderSwitch(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals,
         probe(-1, "keep", nullptr, -1);
         return;
     }
-    Goals::ReplanInput in = ReplanInputOf(bot, goals, moments);
+    Goals::ReplanInput in = ReplanInputOf(botAI, bot, goals, moments);
     in.orderReplacedNow = orderReplacedNow;
     Goals::Replan const replan = Goals::ReplanDecision(in);
     LogStrength(bot, goals);
@@ -1996,10 +2010,8 @@ void TakeGoals(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Resu
     // at the share's first stop goes on. A help order is no exception any more: it too finishes its target first
     at.share = (botAI->planner.purposeBits & STATE_PURPOSE_KIND_BIT) &&
                QuestGroupBoard::Instance().ReadShare(bot->GetGUID().GetRawValue());
-    if (at.share && goals.route.running)
-        if (NewRpgInfo::DoQuest const* doing = std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data))
-            at.targetInHand =
-                doing->order && !doing->targetGuid.IsEmpty() && SameOrder(doing->order->order, *goals.route.running);
+    if (at.share)
+        at.targetInHand = TargetInHand(botAI, goals);
     GoalApply::TakePlan(goals, answer->plan, result.takenMs, at);
     goals.planVersion = result.stateVersion;
     // NQ32: the repair's level, the needs list's wanted stock and training rise at the plan that first finds them: the
@@ -2092,7 +2104,8 @@ void TakeGoals(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Resu
     // answered is declined now (DeclineOffers). A bot in a status the plan does not break answers so too: late is
     // declined. An idle bot's unused plan is applied by the idle step next (ApplyPlan), which takes or declines its
     // ranked Joins then (lab11 run 2: declined here, each Join's start was refused there as already answered)
-    DeclineOffers(botAI, bot, ranked, !goals.planUsed && botAI->rpgInfo.GetStatus() == RPG_IDLE);
+    DeclineOffers(botAI, bot, ranked, !goals.planUsed && botAI->rpgInfo.GetStatus() == RPG_IDLE,
+                  TargetInHand(botAI, goals));
     Publish(bot, goals);
 }
 
