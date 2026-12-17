@@ -1538,6 +1538,17 @@ bool QuestGroupBoard::InInterlude(Player* bot)
 
 bool QuestGroupBoard::AskBotsSeen(Player* bot, Trigger cause, Planner::GoalsInputs const* inputs, Player* tapper)
 {
+    // WS.70: a lone bot waiting at the node it saw empty (nothing found since) is the spawn trigger's
+    // (AskSpawnMate), asker or asked: it learns the respawn there and asks by it, or moves on and is seen again
+    auto const awaitsRespawn = [](Player* player)
+    {
+        PlayerbotAI* const ai = GET_PLAYERBOT_AI(player);
+        auto const* doing = ai ? std::get_if<NewRpgInfo::DoQuest>(&ai->rpgInfo.data) : nullptr;
+        return doing && doing->order && Planner::QuestFieldExec::EmptyHolds(*doing->order);
+    };
+    bool const sight = cause == Trigger::Sight;
+    if (sight && awaitsRespawn(bot))
+        return false;
     // The cheap gates first: a free lone bot, alive, not in an interlude, questing; then the look
     PlayerbotAI* const botAI = GET_PLAYERBOT_AI(bot);
     if (!botAI || !MayForm(botAI) || bot->GetGroup() || !bot->IsInWorld() || !bot->IsAlive() || InInterlude(bot) ||
@@ -1580,7 +1591,7 @@ bool QuestGroupBoard::AskBotsSeen(Player* bot, Trigger cause, Planner::GoalsInpu
         }
         else
         {
-            if (!Questing(other, false))
+            if (!Questing(other, false) || (sight && awaitsRespawn(other)))
                 return;
             fit = Rules::Fit(DungeonAsk::SeatOf(other), std::span<Rules::Seat const>(&mine, 1), config);
         }
