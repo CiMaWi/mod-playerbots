@@ -224,7 +224,7 @@ void Numbers()
 // filters' words (an option dropped by them never reaches a goal row) and the offer's and replan's own words
 std::set<std::string> GoalReasons(std::string const& path)
 {
-    std::set<std::string> const filters = {"nofight", "questing_only", "purpose", "first_zone"};
+    std::set<std::string> const filters = {"nofight", "questing_only", "purpose", "first_zone", "qgroup"};
     std::regex const assigns(R"((\b\w*REASON(_WORD)?|\breason)\s*\+?=[^=])");
     std::regex const quoted("\"([a-z0-9_]+)\"");
     std::set<std::string> words;

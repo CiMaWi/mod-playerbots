@@ -130,6 +130,8 @@ constexpr char const* QUESTING_ONLY_REASON = "questing_only";
 // (WS13a, WS.33) keeps every option: GroupPurposeRules::Kind::Questing's number (PlannerService checks both agree)
 constexpr char const* PURPOSE_REASON = "purpose";
 constexpr std::uint8_t PURPOSE_KIND_QUESTING = 1;
+// Groups-guilds WS18f (WS.65, WS.66): what a questing group's member's own plan leaves to the group's
+constexpr char const* QUESTING_GROUP_REASON = "qgroup";
 
 // Needs-and-errands-4 NQ1 (NQ.1, plan 3.2): an inn is worth binding at when this many quests of the log call the bot
 // back near it (HomeRating; a first value); an inn in the bot's own capital is rated this at least
@@ -1576,6 +1578,36 @@ private:
         _ranked.dropped.push_back({option.kind, option.target, reason});
     }
 
+    // Groups-guilds WS18f (WS.65, WS.66): the options that are the group's to decide while the bot is in a questing
+    // group: every errand (the craft station and the pet too) and bag buy, a grind, a zone move and its own far route.
+    // The group's far stop arrives as the member's near share and stays. A sick bot keeps the sick gate's options
+    bool LeftToGroup(Option const& option) const
+    {
+        if (!_bot.purpose || _bot.purposeKind != PURPOSE_KIND_QUESTING || Sick())
+            return false;
+        switch (option.kind)
+        {
+            case GoalKind::Errand:
+            case GoalKind::BuyBag:
+            case GoalKind::Grind:
+            case GoalKind::MoveZone:
+                return true;
+            case GoalKind::Quest:
+                return option.reason.rfind(ROUTE_FAR_REASON, 0) == 0;
+            default:
+                return false;
+        }
+    }
+
+    // The member's share of its group's plan that starts at the service stop: it earns nothing there and is kept
+    bool ServiceShare(Option const& option) const
+    {
+        RoutePlan const* route = _situation.route;
+        return option.kind == GoalKind::Quest && option.targetType == TargetType::Route &&
+               option.reason == ROUTE_REASON && route && !route->orders.empty() &&
+               route->orders.front().stop == QuestStopKind::Service;
+    }
+
     // The questing test's keep list (questing WQ37, WQ.50 item 5): quests, a move to another zone or hub, rest, the
     // hearthstone, a bag, an errand for full bags, a repair or a stop of its own (training, riding, the pet: NR14), an
     // assembly offer (what joining is worth is its provider's: groups and guilds WS12c). A grind, a gather, a fishing
@@ -1610,11 +1642,16 @@ private:
             return;
         }
         // A live purpose (WS12d): only Join and the sick wait; a sick bot keeps the sick gate below. A questing group's
-        // member plans as a bot alone (WS13a)
+        // member plans as a bot alone (WS13a) but for what its group decides (LeftToGroup)
         if (_bot.purpose && _bot.purposeKind != PURPOSE_KIND_QUESTING && !Sick() && option.kind != GoalKind::Join &&
             option.kind != GoalKind::SickWait)
         {
             Drop(option, PURPOSE_REASON);
+            return;
+        }
+        if (LeftToGroup(option))
+        {
+            Drop(option, QUESTING_GROUP_REASON);
             return;
         }
         if (_situation.questingOnly && !ServesLevelling(option))
@@ -1652,7 +1689,8 @@ private:
         option.value = raw * option.risk * std::clamp(option.crowd, 0.0f, 1.0f) * option.traitFactor;
         option.valuePerMinute = option.value / std::max(option.minutes, MIN_OPTION_MINUTES);
         // A pressing or blocking need ranks by its level and has no worth in experience (NQ.16)
-        if (!std::isfinite(option.valuePerMinute) || (option.value <= 0.0f && option.level < NeedLevel::Pressing))
+        if (!std::isfinite(option.valuePerMinute) ||
+            (option.value <= 0.0f && option.level < NeedLevel::Pressing && !ServiceShare(option)))
         {
             Drop(option, option.value <= 0.0f ? "no_value" : "bad_input");
             return;
