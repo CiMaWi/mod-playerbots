@@ -44,8 +44,9 @@
 // - A failed try of FightPlace: while the bot is not in its place, the place's direction from the target turns more
 //   than PLACE_TURN_RADIANS from where it was when the try began (the target turned, or the group moved round it).
 //   Being in the place ends the tries; PLACE_TRIES failed tries end the row for PLACE_REST_MS; a new target starts
-//   afresh. The place is the disc of half the reach that touches the target on its far side, so a bot in it is both
-//   in reach and on the place's side of the target.
+//   afresh. The place is the disc of a quarter of the reach whose centre lies three quarters of the reach out on the
+//   place's side, so a bot in it is in reach, on that side, and at least half the reach from the target's centre (a
+//   disc that touched the centre let a bot coming from the front stop inside the target, in place whatever its facing).
 // - "Next to" a harmful area: its keep-out's edge within the bot's walk over the steering horizon, so no area a move
 //   could enter within the horizon is left out; of these the DANGER_ROWS_MAX nearest.
 // - CF.107 (the design named only the melee bot): one rule for every role. Where the areas near the bot cover the
@@ -81,6 +82,8 @@ constexpr float PLACE_TURN_RADIANS = 1.5707963f;  // a try fails when the place 
 constexpr std::uint8_t PLACE_TRIES = 2;           // FP5: failed tries that end the place row ...
 constexpr std::uint32_t PLACE_REST_MS = 10000;    // ... for this long
 constexpr float PLACE_SLACK_YARDS = 0.25f;        // a bot this near its place's disc is in it
+constexpr float PLACE_CENTRE_SHARE = 0.75f;       // the place's disc: its centre this share of the reach out ...
+constexpr float PLACE_RADIUS_SHARE = 0.25f;       // ... and its radius this share
 constexpr float BACK_MARGIN_YARDS = 1.0f;         // FightBack: this much beyond the enemy's reach
 constexpr float OUTER_RING = 0.95f;               // the outer samples of the reach region, inside its edge
 constexpr std::array<std::size_t, 3> RING_SAMPLES{6, 12, 18};
@@ -96,13 +99,14 @@ constexpr float FIXED_STEP_YARDS = 5.0f;  // the mutant's step out of an area, w
 enum class Mutant : std::uint8_t
 {
     None,
-    RefusesForeign,      // I-FP1: gives its entries while a movement that is not the layer's has the bot
-    KeepOutsAlone,       // I-FP2: lifts a keep-out only when it alone closes the reach region
-    HoldBelowReach,      // I-FP3: the cast's hold ranked below the reach
-    RowOutlivesTarget,   // I-FP4: the reach row stays on the first target
-    ReachOutOnly,        // I-FP5: the reach row only while out of reach
-    FixedStep,           // I-FP6: a fixed 5 yd step out of an area
-    LatchOutlivesTarget  // I-FP4: a new selection keeps the rows an action switched on (place, back)
+    RefusesForeign,       // I-FP1: gives its entries while a movement that is not the layer's has the bot
+    KeepOutsAlone,        // I-FP2: lifts a keep-out only when it alone closes the reach region
+    HoldBelowReach,       // I-FP3: the cast's hold ranked below the reach
+    RowOutlivesTarget,    // I-FP4: the reach row stays on the first target
+    ReachOutOnly,         // I-FP5: the reach row only while out of reach
+    FixedStep,            // I-FP6: a fixed 5 yd step out of an area
+    LatchOutlivesTarget,  // I-FP4: a new selection keeps the rows an action switched on (place, back)
+    PlaceTouchesTarget    // FP5: the place's disc reaches the target's centre (CF13b's half-reach disc)
 };
 
 inline Mutant mutant = Mutant::None;
@@ -269,6 +273,17 @@ inline float PlaceAngle(Facts const& f, Unit const& target)
     return (f.role == Role::Tank ? f.groupAngle : target.facing) + PI;
 }
 
+// FightPlace's disc: its centre's yards from the target on the place's side, and its radius
+inline void PlaceDisc(float reach, float& out, float& radius)
+{
+    out = reach * PLACE_CENTRE_SHARE;
+    radius = reach * PLACE_RADIUS_SHARE;
+#ifdef FIGHT_PLACE_RULES_MUTANTS
+    if (mutant == Mutant::PlaceTouchesTarget)
+        out = radius = reach * 0.5f;
+#endif
+}
+
 // FightPlace's tries (FP5): whether the row is on this step, the memory moved on
 inline bool PlaceOn(Facts const& f, Unit const& target, Memory& m)
 {
@@ -276,9 +291,10 @@ inline bool PlaceOn(Facts const& f, Unit const& target, Memory& m)
         return false;
     m.resting = false;
     float const angle = PlaceAngle(f, target);
-    float const half = f.reach * 0.5f;
-    Point const centre{target.x + half * std::cos(angle), target.y + half * std::sin(angle)};
-    if (SteeringRules::Length(SteeringRules::Sub(Point{f.x, f.y}, centre)) <= half + PLACE_SLACK_YARDS)
+    float out = 0.0f, radius = 0.0f;
+    PlaceDisc(f.reach, out, radius);
+    Point const centre{target.x + out * std::cos(angle), target.y + out * std::sin(angle)};
+    if (SteeringRules::Length(SteeringRules::Sub(Point{f.x, f.y}, centre)) <= radius + PLACE_SLACK_YARDS)
     {
         m.trying = false;
         m.failed = 0;
@@ -629,19 +645,20 @@ inline Result Entries(Facts const& f, Memory const& kept, Entry* out, std::size_
     bool const placeRole = f.role == Role::Melee || f.role == Role::Tank;
     if (target && placeRole && f.allowPlace && f.placeWanted && PlaceOn(f, *target, m))
     {
-        float const half = f.reach * 0.5f;
-        Entry entry = Row(Kind::Within, Rank::FightPlace, half);
+        float apart = 0.0f, radius = 0.0f;
+        PlaceDisc(f.reach, apart, radius);
+        Entry entry = Row(Kind::Within, Rank::FightPlace, radius);
         if (f.role == Role::Tank)
         {
             float const angle = PlaceAngle(f, *target);
-            entry.x = target->x + half * std::cos(angle);
-            entry.y = target->y + half * std::sin(angle);
+            entry.x = target->x + apart * std::cos(angle);
+            entry.y = target->y + apart * std::sin(angle);
         }
         else
         {
             entry.anchor = Anchor::Offset;
             entry.unitId = f.targetId;
-            entry.x = -half;
+            entry.x = -apart;
         }
         Put(r, entry, out, outMax);
     }

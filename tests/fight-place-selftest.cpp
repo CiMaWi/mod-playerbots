@@ -631,11 +631,23 @@ void PlaceTries()
     Step(w, s, false);
     Check(0, Find(s, Rank::FightPlace, SR::Kind::Within) < 0, "for 10 s");
     w.f.nowMs += 1;
-    w.f.x = -2.5f;
+    w.f.x = -3.75f;
     w.f.y = 0.0f;
     Step(w, s, false);
     Check(0, Find(s, Rank::FightPlace, SR::Kind::Within) >= 0 && !w.memory.trying && w.memory.failed == 0,
           "then it is on again, and a bot in its place ends the tries");
+    // CF13g: a bot in the target's middle is not in its place, whatever the target's facing (a disc that touched the
+    // centre let a bot from the front stop there and end every try)
+    w = Base(FP::Role::Melee, 5.0f, 0.0f, 3.0f);
+    w.f.placeWanted = true;
+    w.f.x = -0.3f;
+    w.f.y = 0.0f;
+    Step(w, s, false);
+    Check(0, w.memory.trying, "a bot in the target's middle is not in its place");
+    for (int step = 0; step < 30; ++step)
+        Step(w, s);
+    Check(0, ToUnit(w, 1) >= 0.5f * w.f.reach - FP::PLACE_SLACK_YARDS && w.f.x < 0.0f,
+          "the bot goes behind, half the reach or more from the target");
     w = Base(FP::Role::Tank, 5.0f, 3.0f, 0.0f);
     w.f.placeWanted = true;
     w.f.groupAngle = 0.0f;
@@ -1335,7 +1347,7 @@ struct MutantRow
     int invariant;
 };
 
-constexpr std::array<MutantRow, 7> MUTANTS{{
+constexpr std::array<MutantRow, 8> MUTANTS{{
     {FP::Mutant::RefusesForeign, "refuses a movement that is not the layer's", 1},
     {FP::Mutant::KeepOutsAlone, "tests each keep-out alone", 2},
     {FP::Mutant::HoldBelowReach, "holds the cast below the reach", 3},
@@ -1343,6 +1355,7 @@ constexpr std::array<MutantRow, 7> MUTANTS{{
     {FP::Mutant::ReachOutOnly, "knows the reach only while out of reach", 5},
     {FP::Mutant::FixedStep, "steps a fixed 5 yd out of an area", 6},
     {FP::Mutant::LatchOutlivesTarget, "keeps the place and back rows past their target", 4},
+    {FP::Mutant::PlaceTouchesTarget, "lets the place reach the target's centre", 0},
 }};
 
 void Mutants()
