@@ -103,9 +103,22 @@ std::string NameOfGuid(uint64 guid)
     return std::to_string(ObjectGuid(guid).GetCounter());
 }
 
+// Groups-guilds WS18g (WS.65): the index of a route's first stop with quest work, past the group's service stop in
+// front of it (a visit on the way: the held stop, the wait and the hold's facts read the stop behind it)
+size_t FirstStop(std::vector<Planner::QuestOrder> const& orders)
+{
+    size_t first = 0;
+    while (first < orders.size() && orders[first].stop == Planner::QuestStopKind::Service)
+        ++first;
+    return first;
+}
+
 uint32 FirstNode(Planner::Goals::RoutePlan const* route)
 {
-    return route && !route->orders.empty() ? route->orders.front().node : 0;
+    if (!route)
+        return 0;
+    size_t const first = FirstStop(route->orders);
+    return first < route->orders.size() ? route->orders[first].node : 0;
 }
 
 // GroupRoute::Build over copies of the members' inputs as a group's job takes them (WS13a-2): no far lane (a group's
@@ -113,10 +126,11 @@ uint32 FirstNode(Planner::Goals::RoutePlan const* route)
 // held stop as the route's first while the members' needs list it, `held`). WS13c, `alone`: one member's own route as
 // the one rule counts it, its snapshot an ungrouped bot's (no elite or instance quest listed by a group's size) and its
 // far lane its own (GroupRoute: a group of one is the bot's own route). WS17f (WS.50): `away` (bit i: asked[i]), the
-// members away when the job was asked: they add nothing to the side and keep their needs and share
+// members away when the job was asked: they add nothing to the side and keep their needs and share. WS18g:
+// `serviceLeft`, the service place (creature entry) a member's trip there failed at: no member's service place
 Planner::GroupRoute::Plan BuildMembers(Planner::QuestJobData const& data, Planner::RouteCostInputs const& route,
                                        std::vector<Inputs> const& asked, uint32 leftNode, Planner::UnderWay const& held,
-                                       bool alone, uint8 away = 0)
+                                       bool alone, uint8 away = 0, uint32 serviceLeft = 0)
 {
     TravelGraph const& graph = TravelGraph::Instance();
     size_t const count = asked.size();
@@ -140,6 +154,9 @@ Planner::GroupRoute::Plan BuildMembers(Planner::QuestJobData const& data, Planne
             situations.back().routeMoves = false;
         if (leftNode)
             situations.back().remembered.shut.push_back(leftNode);
+        if (serviceLeft)
+            std::erase_if(situations.back().servicePlaces, [serviceLeft](WorldTravel::WantedService const& place)
+                          { return place.Entry == serviceLeft; });
         contexts.push_back(data.Context(Planner::JobTravel(route, snapshots.back().route)));
         contexts.back().weights =
             Planner::Goals::RouteWeightsFor(Planner::Goals::Prepare(snapshots.back(), situations.back()));
@@ -517,6 +534,10 @@ struct QuestGroupBoard::State
         uint8 endCode = 0;
         uint32 gaveWay = 0;  // the plans that moved the held stop off the front with own work there (never reset)
         uint32 endMs = 0;    // when the last stop ended (getMSTime, never 0)
+        // WS18g: the service place a member's trip failed at (creature entry) and the stopEnds count then: left out
+        // of the plans until the next held stop is over
+        uint32 serviceLeft = 0;
+        uint32 serviceLeftEnds = 0;
         // WS17f (WS.49): the point the group works its held stop around, set by the first member to arrive, moved
         // only while idle; cleared with the stop (EndStop) and a new roster
         Planner::QuestFieldExec::Spot spot;
@@ -611,6 +632,7 @@ QuestGroupBoard::Share QuestGroupBoard::Write(uint32 group, uint64 member, std::
     std::vector<uint8> jobLevels;
     bool moving = false;
     uint32 leftNode = 0;
+    uint32 serviceLeft = 0;  // WS18g: the service place a failed trip left (State::Entry::serviceLeft)
     Planner::UnderWay held;
     uint64 job = 0;
     uint64 token = 0;
@@ -768,6 +790,7 @@ QuestGroupBoard::Share QuestGroupBoard::Write(uint32 group, uint64 member, std::
                 moving = entry.moving;
                 leftNode = entry.hold.Left();
                 held = {entry.hold.Held().word, entry.hold.Held().node};
+                serviceLeft = entry.serviceLeftEnds == entry.stopEnds ? entry.serviceLeft : 0;
             }
         }
         _members.store(static_cast<uint32>(_state->memberGroup.size()), std::memory_order_relaxed);
@@ -785,7 +808,7 @@ QuestGroupBoard::Share QuestGroupBoard::Write(uint32 group, uint64 member, std::
     if (jobReviewed)
         social = SocialOf(jobRoster, jobLevels, ObjectAccessor::FindConnectedPlayer(ObjectGuid(member)));
     bool const posted = Planner::Pool().Post(
-        [this, group, job, token, inputSeq, moving, leftNode, held, jobAway, jobReviewed, tuning,
+        [this, group, job, token, inputSeq, moving, leftNode, held, serviceLeft, jobAway, jobReviewed, tuning,
          jobRoster = std::move(jobRoster), asked = std::move(asked), social = std::move(social), data = std::move(data),
          route = std::move(route)]
         {
@@ -798,7 +821,8 @@ QuestGroupBoard::Share QuestGroupBoard::Write(uint32 group, uint64 member, std::
                     size_t const count = asked.size();
                     // WS17c: the stop the hold left stays behind the group until the next one is over, and the held
                     // stop leads the route while the members' needs list it
-                    Planner::GroupRoute::Plan plan = BuildMembers(data, route, asked, leftNode, held, false, jobAway);
+                    Planner::GroupRoute::Plan plan =
+                        BuildMembers(data, route, asked, leftNode, held, false, jobAway, serviceLeft);
                     if (plan.members.size() == count)
                     {
                         published = std::make_shared<Published>();
@@ -807,12 +831,14 @@ QuestGroupBoard::Share QuestGroupBoard::Write(uint32 group, uint64 member, std::
                         published->away = jobAway;
                         published->moved = moving;
                         // WS13b: a wait when no present member has own work at the first stop and away members do
+                        // (WS18g: the first stop past a service stop in front)
                         bool presentWork = false;
                         uint32 awayWork = 0;
+                        size_t const firstStop = FirstStop(plan.route.orders);
                         for (size_t i = 0; i < count; ++i)
                         {
                             Planner::GroupRoute::MemberRoute const& own = plan.members[i].route;
-                            if (own.help.empty() || own.help.front())
+                            if (own.help.size() <= firstStop || own.help[firstStop])
                                 continue;
                             if ((jobAway >> i) & 1)
                                 ++awayWork;
@@ -917,8 +943,11 @@ void QuestGroupBoard::Publish(uint32 group, uint64 job, uint64 token, bool movin
     // WS17c (WS.48): the held stop. This plan renews its facts at the stop and ends it when it leads elsewhere (done)
     // or the wait or the bound is over, and its own first stop is held when none is; an end that holds no new stop (the
     // plan leads to the stop just left: its job was asked before that end) asks the next plan
-    Planner::QuestOrder const* first =
-        published->route && !published->route->orders.empty() ? &published->route->orders.front() : nullptr;
+    // WS18g: a service stop in front is a visit on the way; the hold reads the stop behind it
+    Planner::QuestOrder const* first = nullptr;
+    if (published->route)
+        if (size_t const at = FirstStop(published->route->orders); at < published->route->orders.size())
+            first = &published->route->orders[at];
     uint32 const waitBefore = entry.hold.WaitFromMs();
     if (published->gaveWay && published->gaveWay == entry.hold.Held().node)
         ++entry.gaveWay;
@@ -1128,6 +1157,20 @@ void QuestGroupBoard::NoteOrderFailed(uint64 member, uint32 node)
     if (own == entry.members.end() || own->second.away)
         return;  // an away member's end is not the group's
     State::EndStop(entry, entry.hold.Failed(node, std::max<uint32>(getMSTime(), 1), QuestGroupConfigStorage()), true);
+}
+
+void QuestGroupBoard::NoteServiceFailed(uint64 member, uint32 entry)
+{
+    if (!_members.load(std::memory_order_relaxed) || !entry)
+        return;
+    std::lock_guard<std::mutex> lock(_state->mutex);
+    State::Member* own = nullptr;
+    State::Entry* const group = _state->EntryOf(member, &own);
+    if (!group || own->away)
+        return;  // an away member's end is not the group's
+    group->serviceLeft = entry;
+    group->serviceLeftEnds = group->stopEnds;
+    ++group->inputSeq;
 }
 
 // WS17f: the member's board entry and its own state, under the mutex; null when it has none
@@ -1401,9 +1444,13 @@ bool QuestGroupBoard::InInterlude(Player* bot)
     PlayerbotAI* ai = GET_PLAYERBOT_AI(bot);
     if (!ai)
         return false;
-    if (ai->rpgInfo.GetStatus() == RPG_ERRANDS)
-        return true;
     Planner::GoalApply::BotGoals const* goals = ai->planner.goals.get();
+    // Groups-guilds WS18g (WS.65): an errand trip under the Quest route goal is the member's share of its group's
+    // service stop, with the group; a goal of an interlude kind (a sick bot's errand) and a lone bot's trip stay away
+    bool const groupService = goals && goals->slot.Query().kind == Planner::Goals::GoalKind::Quest &&
+                              goals->route.running && goals->route.running->stop == Planner::QuestStopKind::Service;
+    if (ai->rpgInfo.GetStatus() == RPG_ERRANDS && !groupService)
+        return true;
     return goals && Planner::QuestGroupRules::Classify(goals->slot.Query().kind, false, false) ==
                         Planner::QuestGroupRules::Use::Interlude;
 }

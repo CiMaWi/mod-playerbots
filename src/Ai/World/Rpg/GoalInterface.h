@@ -1726,7 +1726,10 @@ inline RouteNext AdvanceRoute(BotGoals& goals, std::function<bool(QuestOrderNeed
             QuestOrder const& order = orders[goal.next++];
             if (goal.next == goal.heldAt)  // questing-4 QU34: the kept order ran there already
                 continue;
-            if (Remembered(memory, order) || std::none_of(order.expected.begin(), order.expected.end(), open))
+            // Groups-guilds WS18g (WS.65): the group's service stop expects no need and is still the member's order
+            bool const service = order.stop == QuestStopKind::Service;
+            if (Remembered(memory, order) ||
+                (!service && std::none_of(order.expected.begin(), order.expected.end(), open)))
                 continue;
             goal.running = order;
             return {RouteStep::Order, &order};

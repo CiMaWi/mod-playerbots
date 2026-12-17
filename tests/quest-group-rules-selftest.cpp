@@ -598,6 +598,8 @@ std::vector<Edit> Walks()
          },
          "the stop under way"},
         {[](Inputs& in) { return (in.snapshot.takenMs += 5000) != 0; }, "the snapshot's time"},
+        {[](Inputs& in) { return in.situation.bags.sellableSlots && ++in.situation.bags.sellableSlots; },
+         "another sellable stack (WS18g: the due errands alone count)"},
     };
 }
 
@@ -677,6 +679,16 @@ std::vector<Edit> Marks()
              return true;
          },
          "a danger entry"},
+        {[](Inputs& in)
+         {
+             in.snapshot.bagSlots = 16;
+             in.snapshot.bagFree = 0;
+             in.situation.bags.sellableSlots = 3;
+             return true;
+         },
+         "a sale due (WS18g)"},
+        {[](Inputs& in) { return !in.situation.training.due && (in.situation.training.due = true); },
+         "a training due (WS18g)"},
         {[](Inputs& in)
          {
              bool const was = static_cast<bool>(in.situation.sickSafePlace);

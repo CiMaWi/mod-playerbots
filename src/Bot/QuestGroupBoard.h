@@ -128,6 +128,10 @@ public:
     // at `node` ended without success (dry, time, danger, a stall); at the group's held stop that ends the stop
     // (`failed`), and the plan is old
     void NoteOrderFailed(uint64 member, uint32 node);
+    // Groups-guilds WS18g (WS.65), the member's map thread: its errand trip at the group's service stop (the creature
+    // `entry`) failed or did nothing; the group's plans leave that place out of the members' service places until the
+    // next held stop is over, and the plan is old
+    void NoteServiceFailed(uint64 member, uint32 entry);
     // Groups-guilds WS17f (WS.49): the one spot the group works its held stop around (QuestFieldExec::Spot on the
     // board entry, under its mutex; cleared with the stop and a new roster). `on`: the member is present and its
     // order's node is the group's held stop, so its look asks QuestFieldExec::SpotAnswer; `set`: this read set the

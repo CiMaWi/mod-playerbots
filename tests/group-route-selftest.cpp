@@ -787,6 +787,11 @@ void ServiceStops()
               plan.members[2].route.orders.front().services == 0 && !plan.members[0].route.help.front() &&
               !plan.members[1].route.help.front() && plan.members[2].route.help.front(),
           "service stop: each member's errands are its own there, the member with none waits");
+    Check(listed && plan.members[2].route.orders.front().end == QuestOrderEnd::Time &&
+              plan.members[0].route.orders.front().end == QuestOrderEnd::Arrived &&
+              plan.members[0].route.orders.front().serviceEntry == VENDOR,
+          "service stop (WS18g): the waiting member's order ends by its stay, not on arrival; the stop names its "
+          "vendor (mutant: the waiting order ends on arrival and the member walks on alone)");
     Check(SameFigures(plan, bare), "service stop: no member's figure moves (WS.57: help is no lost time)");
     // Member 0 knows only the stall: it serves member 0's sale; the repair waits for a later plan
     std::vector<Bot> stallOnly = bots;

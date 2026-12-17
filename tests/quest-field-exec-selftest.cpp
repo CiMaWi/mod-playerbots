@@ -1797,6 +1797,26 @@ void FieldDry()
 
 // Questing-4 QU55: under the test constraint quickorder (run.quick) a field order's stay, its paid wait and its look
 // time are a QUICK_DIVISOR-th as long; a plain order's and a quick hand-in order's are not
+// Groups-guilds WS18g (WS.65): a member that waits at its group's service stop (a way, end Time, nothing expected)
+// waits its stay out at the place: no quiet ends it dry before (mutant: the quiet's dry end, a failed stop)
+void ServiceWait()
+{
+    QuestOrderRun run;
+    run.order.word = QuestOrderWord::Way;
+    run.order.end = QuestOrderEnd::Time;
+    run.order.stop = QuestStopKind::Service;
+    run.order.minutes = 2.0f;
+    run.startedAt = 1;
+    run.arrivedAt = 1000;
+    std::uint32_t const stay = X::MinutesMs(2.0f);
+    Check(!X::End(run, 1000 + X::LOOK_MS + 1, false).has_value() && !X::End(run, 1000 + stay - 1, false).has_value() &&
+              X::End(run, 1000 + stay, false) == QuestOrderEnd::Time,
+          "service wait: a waiting member stays its minutes at the stop and ends by time, never dry");
+    run.order.stop = QuestStopKind::Quest;
+    Check(X::End(run, 1000 + X::LOOK_MS + 1, false) == QuestOrderEnd::Dry,
+          "service wait: the same way at a quest stop ends dry after the look time (the mutant's control)");
+}
+
 void QuickOrder()
 {
     QuestOrderRun run;
@@ -4808,6 +4828,7 @@ int main(int argc, char** argv)
     FieldTwo();
     FieldDry();
     QuickOrder();
+    ServiceWait();
     ReadyAtStart();
     HandIns();
     WayCases();

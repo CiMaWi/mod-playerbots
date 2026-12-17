@@ -198,6 +198,8 @@ struct QuestOrder
     // WS18f: a service stop's errands, a bit per WorldTravel::ErrandKind (Goals::ErrandBit): the group's order the
     // members' union, a member's its own; 0 in a member's order: it waits there
     std::uint16_t services{0};
+    // WS18g: a service stop's creature entry (the vendor or trainer each member's errand order names); 0 elsewhere
+    std::uint32_t serviceEntry{0};
 };
 
 // Planner-2 PT4 (PT.1): a ready quest's hand-in as a far move prices it before its trip (NodeRoute::Detail::

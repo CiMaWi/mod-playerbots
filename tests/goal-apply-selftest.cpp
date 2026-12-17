@@ -542,6 +542,27 @@ void RouteRules()
               "old one again, and blocks nothing (mutant: planUsed untouched)");
     }
 
+    // Groups-guilds WS18g (WS.65): the group's service stop in front of the member's route expects nothing and is
+    // still given; its end goes on to the next order and does not give it again. A plain way expecting nothing is not
+    {
+        QuestOrder service = OrderAt(0, 0, Word::Way, {});
+        service.node = 0;
+        service.stop = QuestStopKind::Service;
+        service.services = 1;
+        QuestOrder const way = OrderAt(1, 0, Word::Way, {});
+        QuestOrder const field = OrderAt(2, 0, Word::Field, {{1, 0, 3}});
+        BotGoals goals;
+        TakePlan(goals, RouteOf({service, way, field}), 1000);
+        BeginRun(goals, routeKey, LOG0);
+        bool const first = sameAs(AdvanceRoute(goals, anyOpen, {}), service);
+        EndRouteOrder(goals, service, QuestOrderEnd::Arrived, LOG0, 2000, BLOCK_MS);
+        bool const remembered = goals.stallRow.has_value();
+        bool const next = sameAs(NextOrder(goals, anyOpen, {}), field);
+        Check(first && next && !remembered && OwnEndGoesOn(QuestOrderEnd::Arrived, true),
+              "route (WS18g): a service order is given with nothing expected, ends without a memory and is not "
+              "given again; a plain way is passed over (mutant: AdvanceRoute passes the service order over)");
+    }
+
     // Questing-3 QT25 (QT.11): a dry end remembers the order's node for the block time, and nothing else: an order
     // 60 yd off in the same square at another node and the node's own hand-in are still given, a field order there is
     // not

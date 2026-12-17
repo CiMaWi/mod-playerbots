@@ -345,6 +345,7 @@ inline QuestOrder ServiceOrder(ServiceStop const& stop)
     order.walkMinutes = stop.walkMinutes;
     order.minutes = Goals::VISIT_MINUTES;
     order.pricedMinutes = Goals::VISIT_MINUTES;
+    order.serviceEntry = stop.at.Entry;
     for (std::uint16_t const errands : stop.errands)
         order.services |= errands;
     return order;
@@ -721,6 +722,9 @@ inline Plan Build(TravelGraph const& graph, NodeTargets const& targets, std::spa
         {
             nearShares[i].orders.front().services = service.errands[i];
             nearShares[i].help.front() = !service.errands[i];
+            // WS18g: a member with nothing to do there waits at the stop its stay out (QuestFieldExec::End: no quiet)
+            if (!service.errands[i])
+                nearShares[i].orders.front().end = QuestOrderEnd::Time;
         }
         result.members[i].route = std::move(nearShares[i]);
     }
