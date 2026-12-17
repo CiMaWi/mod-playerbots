@@ -27,6 +27,7 @@
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
 #include "PositionValue.h"
+#include "QuestGroupBoard.h"
 #include "SharedDefines.h"
 #include "TargetValue.h"
 #include "TemporarySummon.h"
@@ -593,7 +594,8 @@ bool HasNoAuraTrigger::IsActive() { return !botAI->HasAura(getName(), GetTarget(
 
 bool TankAssistTrigger::IsActive()
 {
-    if (!AI_VALUE(uint8, "attacker count"))
+    // Groups and guilds WS18e: a mate's fight is the quest look's here (QuestGroupAssist::LookOwns)
+    if (QuestGroupAssist::LookOwns(botAI) || !AI_VALUE(uint8, "attacker count"))
         return false;
 
     Unit* currentTarget = AI_VALUE(Unit*, "current target");
@@ -666,6 +668,9 @@ bool PossibleAddsTrigger::IsActive()
 
 bool NotDpsTargetActiveTrigger::IsActive()
 {
+    // Groups and guilds WS18e: a mate's fight is the quest look's here (QuestGroupAssist::LookOwns)
+    if (QuestGroupAssist::LookOwns(botAI))
+        return false;
     Unit* target = AI_VALUE(Unit*, "current target");
     if (target && target->IsAlive())
     {

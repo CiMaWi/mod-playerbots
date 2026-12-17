@@ -467,7 +467,7 @@ constexpr Line TABLE[] = {
     {Kind::QuestExec, ORDER_END, "danger", "Leaving {place|this place}: too dangerous"},
     {Kind::QuestExec, ORDER_END, "stall_net", "Leaving {place|this place}: no progress here"},
     {Kind::Trip, LEG_FAILED, "", "Gave up part of the way{:why}", Why::Leg},
-    // Questing groups (WS.44): a refused ask and a stay say nothing. join: the newcomer's two rates
+    // Questing groups (WS.44): an ask (WS18d), a refused ask and a stay say nothing. join: the newcomer's two rates
     {Kind::QGroup, "join", "", "Grouping with {members|others}: {shared} a minute together, {alone} alone"},
     {Kind::QGroup, "joined", "", "{who|Someone} joined the group"},
     {Kind::QGroup, "leave", "", "Leaving the group{:why}", Why::Leave},
@@ -476,6 +476,13 @@ constexpr Line TABLE[] = {
     {Kind::Share, "taken", "", "Taking the shared quest \"{quest}\""},
     {Kind::Share, "refused", "", "Not taking the shared quest \"{quest}\"{:why}", Why::Share},
 };
+
+// Groups and guilds WS18i (WS.67): the line the watch says when it starts on a grouped bot; `members` are the others,
+// "A, B and C" (empty: the bot is alone, nothing is said)
+inline std::string GroupLine(std::string_view members)
+{
+    return members.empty() ? std::string() : "In a group with " + std::string(members);
+}
 
 // The kinds the table holds; any thread (the map threads drop the other rows before they copy one)
 constexpr bool Listens(Kind kind)

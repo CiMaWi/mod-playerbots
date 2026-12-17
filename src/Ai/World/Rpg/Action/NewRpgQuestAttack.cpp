@@ -42,14 +42,13 @@
 #include "WorldLogFormat.h"
 
 using NewRpgInternal::QUEST_SCAN_YARDS;
+using NewRpgInternal::TRACED_ATTACK;
 
 namespace
 {
 // WT35a: the executor's seek and engagement (adapted from mod-playerbots PR #2632, head d4e5d110; tuning values)
 constexpr float QUEST_ENGAGE_YARDS = 30.0f;        // within this and in sight: the attack
 constexpr float QUEST_TARGET_MOVED_YARDS = 10.0f;  // a held target that moved this far is walked to anew
-// DoQuest::traced's attack bit; the walk's bits are NewRpgQuestExec.cpp's
-constexpr uint8 TRACED_ATTACK = 1;
 
 // How many of the nearest candidates the pick orders by sight and height before it offers PICK_CANDIDATES
 constexpr std::size_t ORDERED_CANDIDATES = AwarenessRules::PICTURE_SIZE;
@@ -325,7 +324,12 @@ bool NewRpgDoQuestAction::EngageTarget(NewRpgInfo::DoQuest& data)
         ClearTarget(data);  // killed (its corpse goes to the loot) or gone: the log says whether it counted
         return true;
     }
-    if (!ValidTarget(data, creature, data.order ? Planner::Nodes().get() : nullptr))
+    if (data.assist)
+    {
+        if (EndAssist(data, creature))
+            return true;
+    }
+    else if (!ValidTarget(data, creature, data.order ? Planner::Nodes().get() : nullptr))
     {
         PassOver(data, "invalid");
         return true;
@@ -342,11 +346,14 @@ bool NewRpgDoQuestAction::EngageTarget(NewRpgInfo::DoQuest& data)
     float const yards = bot->GetDistance(creature);
 
     // A switch needs a target twice as close, so equally near creatures do not take turns; on an order only to one of
-    // the held kind, which its pick chose by worth (questing-2 QS25b)
-    if (yards > QUEST_ENGAGE_YARDS &&
+    // the held kind, which its pick chose by worth (questing-2 QS25b). Groups-guilds WS18e: a mate's foe is not
+    // switched from; a held target of the order's own gives way to a mate's fight beside the member (it comes first)
+    if (yards > QUEST_ENGAGE_YARDS && !data.assist &&
         Planner::QuestFieldExec::LookDue(data.lastScan, GetMSTimeDiffToNow(data.lastScan)))
     {
         data.lastScan = getMSTime();
+        if (data.order && TakeAssist(data))
+            return true;
         ObjectGuid const held = data.targetGuid;
         if (SeekTarget(data, yards * 0.5f, data.order ? creature->GetEntry() : 0, true) && data.targetGuid != held)
             return true;
@@ -354,9 +361,10 @@ bool NewRpgDoQuestAction::EngageTarget(NewRpgInfo::DoQuest& data)
 
     bool const inReach = yards <= QUEST_ENGAGE_YARDS;
     bool const inSight = inReach && bot->IsWithinLOSInMap(creature);
-    // Planner-3 PV4: a kill or loot target reached and not seen (a use or cast has its own sight handling, QS29)
-    bool const killOrLoot = data.work == static_cast<uint8>(Planner::QuestExec::Work::Kill) ||
-                            data.work == static_cast<uint8>(Planner::QuestExec::Work::Loot);
+    // Planner-3 PV4: a kill or loot target reached and not seen (a use or cast has its own sight handling, QS29); a
+    // mate's foe (WS18e) is the mate's fight, not the order's work, and is not passed over for it
+    bool const killOrLoot = !data.assist && (data.work == static_cast<uint8>(Planner::QuestExec::Work::Kill) ||
+                                             data.work == static_cast<uint8>(Planner::QuestExec::Work::Loot));
     if (inReach && killOrLoot && Planner::QuestExec::BlindReached(yards, INTERACTION_DISTANCE, inSight))
     {
         PassOver(data, "sight");
@@ -365,8 +373,9 @@ bool NewRpgDoQuestAction::EngageTarget(NewRpgInfo::DoQuest& data)
     if (!inReach || !inSight)
         return WalkOn(data, data.targetPos, yards, true, creature->GetEntry(), INTERACTION_DISTANCE);
     // Questing-2 QS16a: the fight is asked once more as it begins (others may have come near since the hold): one
-    // awareness leaves is passed over as a stalled one; an unknown answer keeps the hold's
-    if (Judge(data, creature) == Planner::TargetJudgement::Left)
+    // awareness leaves is passed over as a stalled one; an unknown answer keeps the hold's. A mate's foe is asked
+    // without the order's counts and danger entry (WS18e, JudgeAssist)
+    if ((data.assist ? JudgeAssist(creature) : Judge(data, creature)) == Planner::TargetJudgement::Left)
     {
         PassOver(data, "left");
         return true;

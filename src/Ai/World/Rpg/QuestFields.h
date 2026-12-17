@@ -463,11 +463,21 @@ inline void Repull(std::span<Need> needs, std::uint32_t quest)
         }
 }
 
-// Groups-guilds WS2a (plan 3.9 point 2, WS.35): a group's needs as one log. A kill, a hand-in or a take of one quest
-// that members hold with the same sources is one need: a kill's count the largest left, its seconds per kill divided
-// by its holders (they share the kill), its worth the sum and its pull read anew (Repull); a hand-in or a take is done
-// side by side, once, with the summed worth. An item, an object, a use and a mark stay each member's, and the needs of
-// one member are never merged, so one member's log stays as it is. The order of the needs kept is kept
+// Whether a need several members hold is worked side by side as one (MergeHolders): a kill, a hand-in and a take, and
+// since groups-guilds WS18c (WS.62) an item, an object, a use, a cast and an explore (a place mark). A talk and a work
+// the executor refuses stay each member's
+inline bool SideBySide(NeedKind kind) { return kind != NeedKind::Talk && kind != NeedKind::Other; }
+
+// Whether its holders share the kills that give its credits, so its seconds per credit are divided by them: a kill,
+// and an item from creatures (each holder rolls its own drop of each kill)
+inline bool KillBound(NeedKind kind) { return kind == NeedKind::Kill || kind == NeedKind::Loot; }
+
+// Groups-guilds WS2a (plan 3.9 point 2, WS.35), WS18c (plan 3.12 (2), WS.62): a group's needs as one log. A need of
+// one quest and objective that members hold with the same sources is one need (SideBySide): its count the largest
+// left, its worth the sum and its pull read anew (Repull); its seconds those of the holder slowest at its own count
+// (the largest count times seconds, spread over the merged count, so it costs no more than that holder's own), and
+// for a kill-bound need divided by its holders. A hand-in or a take is done side by side, once, with the summed worth.
+// The needs of one member are never merged, so one member's log stays as it is. The order of the needs kept is kept
 inline void MergeHolders(std::vector<Need>& needs)
 {
     auto const sameSources = [](Need const& a, Need const& b)
@@ -481,10 +491,10 @@ inline void MergeHolders(std::vector<Need>& needs)
     for (std::size_t i = 0; i < needs.size(); ++i)
     {
         Need& need = needs[i];
-        if (gone[i] || !need.members ||
-            (need.kind != NeedKind::Kill && need.kind != NeedKind::HandIn && need.kind != NeedKind::Take))
+        if (gone[i] || !need.members || !SideBySide(need.kind))
             continue;
         std::uint8_t holders = need.members;
+        float slowest = static_cast<float>(need.left) * need.seconds;
         float seconds = need.seconds;
         for (std::size_t j = i + 1; j < needs.size(); ++j)
         {
@@ -495,6 +505,7 @@ inline void MergeHolders(std::vector<Need>& needs)
             holders |= other.members;
             need.left = std::max(need.left, other.left);
             need.worth += other.worth;
+            slowest = std::max(slowest, static_cast<float>(other.left) * other.seconds);
             seconds = std::max(seconds, other.seconds);
             if (need.kind == NeedKind::HandIn)
                 need.worthPerCredit += other.worthPerCredit;
@@ -503,11 +514,11 @@ inline void MergeHolders(std::vector<Need>& needs)
         if (holders == need.members)
             continue;
         need.members = holders;
-        if (need.kind == NeedKind::Kill)
-        {
-            need.seconds = seconds / static_cast<float>(std::popcount(holders));
+        need.seconds = need.left ? slowest / static_cast<float>(need.left) : seconds;
+        if (KillBound(need.kind))
+            need.seconds /= static_cast<float>(std::popcount(holders));
+        if (need.kind != NeedKind::HandIn && need.kind != NeedKind::Take)
             merged.push_back(need.quest);
-        }
     }
     std::size_t kept = 0;
     for (std::size_t i = 0; i < needs.size(); ++i)

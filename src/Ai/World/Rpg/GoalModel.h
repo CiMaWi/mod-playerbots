@@ -130,6 +130,8 @@ constexpr char const* QUESTING_ONLY_REASON = "questing_only";
 // (WS13a, WS.33) keeps every option: GroupPurposeRules::Kind::Questing's number (PlannerService checks both agree)
 constexpr char const* PURPOSE_REASON = "purpose";
 constexpr std::uint8_t PURPOSE_KIND_QUESTING = 1;
+// Groups-guilds WS18f (WS.65, WS.66): what a questing group's member's own plan leaves to the group's
+constexpr char const* QUESTING_GROUP_REASON = "qgroup";
 
 // Needs-and-errands-4 NQ1 (NQ.1, plan 3.2): an inn is worth binding at when this many quests of the log call the bot
 // back near it (HomeRating; a first value); an inn in the bot's own capital is rated this at least
@@ -708,6 +710,10 @@ struct Situation
     // stops and AddErrand takes at hand (NQ32): the map thread's (Planner FillErrandSeen, FillOwnStopsSeen) from the
     // live bags and repair and the last plan's stock and training (GoalPlan::stockWanted, trainingWanted)
     std::vector<WorldTravel::WantedService> wantedServices;
+    // Groups-guilds WS18f (WS.65): a questing group's member's places that serve it, one entry per service and place (a
+    // vendor's sale, a repairer, a vendor of its stock, its class or riding trainer), which the group's plan picks its
+    // service stop from (GroupRoute::ServiceStopOf); the map thread's (WS18g). Empty: no service stop for it
+    std::vector<WorldTravel::WantedService> servicePlaces;
     // NQ32: the needs list's wanted stock kinds the gold pays (UpkeepNeeds::PayableKinds) and wanted training
     // (TrainingLevel wanted), NeedBridge's; the vendors and trainers at hand serve them
     StockMask stockWanted{0};
@@ -794,7 +800,8 @@ struct Situation
     // Strength SG8 (PLAN 3.6): the circuit an earning Choose named walks (Strength::EarnCircuit), kept apart from the
     // profession's gather option in nodes; none when no earning was chosen or no circuit fetches copper
     std::optional<GatherNode> earn;
-    bool noDraw{false};  // questing-4 QU49: the constraint nodraw, the route draws nothing
+    bool noDraw{false};     // questing-4 QU49: the constraint nodraw, the route draws nothing
+    bool nearSpent{false};  // groups and guilds WS18h-c: the constraint nearspent, the group's near route reads spent
     // Groups and guilds WS3a: the route's elite offers (RoutePlan::eliteOffers) and the expected wait for the members
     // they lack (Playerbots.QuestGroup.EliteFillSeconds); the live planner job hands in none until WS3b's executor
     std::vector<EliteOffer> eliteOffers;
@@ -1322,6 +1329,58 @@ inline NeedLevel BagsLevelOf(Snapshot const& bot, Weights const& weights)
                         : NeedLevel::None;
 }
 
+// The bags' level an errand answers (AddErrand): strength SG8, a running earning waits at full bags
+// (Bags::earningHeld), so they press there whatever the bot's orderliness
+inline NeedLevel ErrandBagsLevel(Snapshot const& bot, Bags const& bags, Weights const& weights)
+{
+    return std::max(BagsLevelOf(bot, weights),
+                    bags.earningHeld && bot.bagSlots ? NeedLevel::Pressing : NeedLevel::None);
+}
+
+// Groups-guilds WS18f (WS.65): a questing group's member's errands, one bit per WorldTravel::ErrandKind (ErrandBit).
+// `due`: what makes a trip of its own by the levels AddErrand reads: bags pressing with something to sell, a repair
+// pressing, a due class or riding trainer (OwnStop::due); the pet fights and the craft station is no vendor's, neither
+// is a group's service. `wanted`: what rides on a stop made anyway (NQ32): bags or a repair at wanted, the stock,
+// wanted training
+struct GroupErrands
+{
+    std::uint16_t due{0};
+    std::uint16_t wanted{0};
+};
+
+constexpr std::uint16_t ErrandBit(WorldTravel::ErrandKind kind)
+{
+    return static_cast<std::uint16_t>(1u << static_cast<unsigned>(kind));
+}
+
+inline GroupErrands GroupErrandsOf(Snapshot const& bot, Situation const& situation)
+{
+    using WorldTravel::ErrandKind;
+    GroupErrands errands;
+    NeedLevel const bags = ErrandBagsLevel(bot, situation.bags, FromTraits(bot));
+    NeedLevel const repair =
+        UpkeepNeeds::RepairLevel(bot.brokenItems, bot.lowestDurabilityPercent, bot.repairCheapest, bot.money);
+    bool const sellable = situation.bags.sellableSlots != 0;
+    if (sellable && bags >= NeedLevel::Pressing)
+        errands.due |= ErrandBit(ErrandKind::Sell);
+    if (repair >= NeedLevel::Pressing)
+        errands.due |= ErrandBit(ErrandKind::Repair);
+    if (situation.training.due)
+        errands.due |= ErrandBit(ErrandKind::Train);
+    if (situation.riding.due)
+        errands.due |= ErrandBit(ErrandKind::Ride);
+    if (sellable && bags >= NeedLevel::Wanted)
+        errands.wanted |= ErrandBit(ErrandKind::Sell);
+    if (repair >= NeedLevel::Wanted)
+        errands.wanted |= ErrandBit(ErrandKind::Repair);
+    if (situation.stockWanted)
+        errands.wanted |= ErrandBit(ErrandKind::Shop);
+    if (situation.trainingWanted)
+        errands.wanted |= ErrandBit(ErrandKind::Train);
+    errands.wanted &= static_cast<std::uint16_t>(~errands.due);
+    return errands;
+}
+
 // NR3 (NR.4, NQ.6): what the hearthstone gives a sick bot with no errand in reach, and the word of the row sick_area:
 // no stone, on cooldown, nothing due (neither the repair nor the bags pressing: a trip of its own, NQ29), or offered.
 // A home needs no safety test
@@ -1535,6 +1594,36 @@ private:
         _ranked.dropped.push_back({option.kind, option.target, reason});
     }
 
+    // Groups-guilds WS18f (WS.65, WS.66): the options that are the group's to decide while the bot is in a questing
+    // group: every errand (the craft station and the pet too) and bag buy, a grind, a zone move and its own far route.
+    // The group's far stop arrives as the member's near share and stays. A sick bot keeps the sick gate's options
+    bool LeftToGroup(Option const& option) const
+    {
+        if (!_bot.purpose || _bot.purposeKind != PURPOSE_KIND_QUESTING || Sick())
+            return false;
+        switch (option.kind)
+        {
+            case GoalKind::Errand:
+            case GoalKind::BuyBag:
+            case GoalKind::Grind:
+            case GoalKind::MoveZone:
+                return true;
+            case GoalKind::Quest:
+                return option.reason.rfind(ROUTE_FAR_REASON, 0) == 0;
+            default:
+                return false;
+        }
+    }
+
+    // The member's share of its group's plan that starts at the service stop: it earns nothing there and is kept
+    bool ServiceShare(Option const& option) const
+    {
+        RoutePlan const* route = _situation.route;
+        return option.kind == GoalKind::Quest && option.targetType == TargetType::Route &&
+               option.reason == ROUTE_REASON && route && !route->orders.empty() &&
+               route->orders.front().stop == QuestStopKind::Service;
+    }
+
     // The questing test's keep list (questing WQ37, WQ.50 item 5): quests, a move to another zone or hub, rest, the
     // hearthstone, a bag, an errand for full bags, a repair or a stop of its own (training, riding, the pet: NR14), an
     // assembly offer (what joining is worth is its provider's: groups and guilds WS12c). A grind, a gather, a fishing
@@ -1569,11 +1658,16 @@ private:
             return;
         }
         // A live purpose (WS12d): only Join and the sick wait; a sick bot keeps the sick gate below. A questing group's
-        // member plans as a bot alone (WS13a)
+        // member plans as a bot alone (WS13a) but for what its group decides (LeftToGroup)
         if (_bot.purpose && _bot.purposeKind != PURPOSE_KIND_QUESTING && !Sick() && option.kind != GoalKind::Join &&
             option.kind != GoalKind::SickWait)
         {
             Drop(option, PURPOSE_REASON);
+            return;
+        }
+        if (LeftToGroup(option))
+        {
+            Drop(option, QUESTING_GROUP_REASON);
             return;
         }
         if (_situation.questingOnly && !ServesLevelling(option))
@@ -1611,7 +1705,8 @@ private:
         option.value = raw * option.risk * std::clamp(option.crowd, 0.0f, 1.0f) * option.traitFactor;
         option.valuePerMinute = option.value / std::max(option.minutes, MIN_OPTION_MINUTES);
         // A pressing or blocking need ranks by its level and has no worth in experience (NQ.16)
-        if (!std::isfinite(option.valuePerMinute) || (option.value <= 0.0f && option.level < NeedLevel::Pressing))
+        if (!std::isfinite(option.valuePerMinute) ||
+            (option.value <= 0.0f && option.level < NeedLevel::Pressing && !ServiceShare(option)))
         {
             Drop(option, option.value <= 0.0f ? "no_value" : "bad_input");
             return;
@@ -2034,10 +2129,7 @@ private:
                            queue.walkMinutes <= WorldTravel::ERRAND_MAX_WALK_MINUTES && _model.need.exchange > 0.0f &&
                            queue.worth / _model.need.exchange > WorldTravel::RoundTripCost(rates, queue.walkMinutes) &&
                            (!sick || queue.safe);
-        // Strength SG8: a running earning waits at full bags (Bags::earningHeld), so they press there whatever
-        // the bot's orderliness
-        NeedLevel const bagsLevel =
-            std::max(BagsLevelOf(_bot, W()), bags.earningHeld && _bot.bagSlots ? NeedLevel::Pressing : NeedLevel::None);
+        NeedLevel const bagsLevel = ErrandBagsLevel(_bot, bags, W());
         // The level a sick bot's stone errand answers (AddSickHearthErrand): bags with nothing to sell ask no trip
         NeedLevel const sickLevel = std::max(repairLevel, bags.sellableSlots ? bagsLevel : NeedLevel::None);
         // NR14 (NR.14): the stops of their own upkeep makes due, in the needs' fixed order (training, riding, the pet);

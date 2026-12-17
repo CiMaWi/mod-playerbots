@@ -1236,6 +1236,10 @@ ObjectGuid AutoBotOf(Player* watcher)
         Say(watcher,
             Acore::StringFormat("WATCH: {}you watch {} (.playerbots watch next: the next one)",
                                 !fresh && !next ? "the bot you watched is gone; " : "", Describe(bot, candidates)));
+    // WS18i (WS.67): a grouped bot's group is named as the watch starts
+    if (bot)
+        if (std::string const group = WatchWords::GroupLine(MemberNames(bot)); !group.empty())
+            Say(watcher, "WATCH: " + group);
     return guid;
 }
 void Remember(WorldLogFormat::DecisionRow const& row)
@@ -1753,9 +1757,14 @@ bool BotWatch::HandleCommand(ChatHandler* handler, char const* args)
 
     Player* bot = ObjectAccessor::FindConnectedPlayer(guid);
     if (bot)
+    {
         handler->PSendSysMessage("WATCH: {} (guid {}): race {} class {} level {}, {}", name, guid.GetCounter(),
                                  bot->getRace(), bot->getClass(), bot->GetLevel(),
                                  GET_PLAYERBOT_AI(bot) ? "a bot" : "no bot");
+        // WS18i (WS.67): a grouped bot's group is named as the watch starts
+        if (std::string const group = WatchWords::GroupLine(MemberNames(bot)); !group.empty())
+            handler->PSendSysMessage("WATCH: {}", group);
+    }
     else
         handler->PSendSysMessage("WATCH: {} (guid {}): not online yet", name, guid.GetCounter());
     return true;

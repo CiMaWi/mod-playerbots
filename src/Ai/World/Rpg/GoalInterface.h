@@ -510,6 +510,11 @@ struct RouteGoal
     // Questing-4 QU35 (review note 1): where the bot was taken from the running order (NoteOrderLeft); the order given
     // again elsewhere (MovedFrom) is the asked plan's again (NoteOrderBegun)
     std::optional<BotSpot> left;
+    // Groups and guilds WS18h (WS.66): a questing member's far stop, its group's (NextFarStop): the node the counts
+    // are for, the trips given to it and whether its arrival was written
+    std::uint32_t farStopNode{0};
+    std::uint8_t farStopTrips{0};
+    bool farStopArrived{false};
 };
 
 enum class RouteStep : std::uint8_t
@@ -1741,7 +1746,10 @@ inline RouteNext AdvanceRoute(BotGoals& goals, std::function<bool(QuestOrderNeed
             QuestOrder const& order = orders[goal.next++];
             if (goal.next == goal.heldAt)  // questing-4 QU34: the kept order ran there already
                 continue;
-            if (Remembered(memory, order) || std::none_of(order.expected.begin(), order.expected.end(), open))
+            // Groups-guilds WS18g (WS.65): the group's service stop expects no need and is still the member's order
+            bool const service = order.stop == QuestStopKind::Service;
+            if (Remembered(memory, order) ||
+                (!service && std::none_of(order.expected.begin(), order.expected.end(), open)))
                 continue;
             goal.running = order;
             return {RouteStep::Order, &order};
@@ -1999,12 +2007,13 @@ constexpr bool OwesAsk(bool askHeld, bool jobComing) { return askHeld && !jobCom
 inline void OrderNotStarted(BotGoals& goals) { ResumeRoute(goals.route); }
 
 // The near route's next order on the bot's map (StartRoute): an order of another map (a plan from before the bot
-// changed maps) is passed over, never given; each order is given at most once, so the walk ends
+// changed maps) is passed over, never given; each order is given at most once, so the walk ends. Groups and guilds
+// WS18h: a group's far stop is given wherever it lies (its trip crosses on ships and zeppelins: NextFarStop)
 inline RouteNext NextOrderOnMap(BotGoals& goals, std::function<bool(QuestOrderNeed const&)> const& open,
                                 NodeMemory const& memory, std::uint32_t mapId)
 {
     RouteNext next = NextOrder(goals, open, memory);
-    while (next.step == RouteStep::Order && next.order->mapId != mapId)
+    while (next.step == RouteStep::Order && next.order->mapId != mapId && next.order->stop != QuestStopKind::Far)
     {
         if (goals.route.awaits)  // questing-3 QT5a: the held route is the zone left's
         {
@@ -2115,6 +2124,60 @@ inline void FarTripNotStarted(BotGoals& goals)
 {
     if (goals.route.farTrips)
         --goals.route.farTrips;
+}
+
+// Groups and guilds WS18h (WS.66, plan 3.12 point 5): a questing member's order at its group's far stop
+// (QuestStopKind::Far, the route's running order) as a lone bot's far goal takes its far order (NextFar): not there
+// (`arrived`, FAR_ARRIVED_YARDS, read on the bot's map thread), the trip to it, given again only after the bot was
+// taken from it (Run::outside), at most FAR_TRIPS trips; a trip that ended by itself short of the place failed (the
+// caller ends the order unreached, which remembers the node, and the group's stop `failed`). There: the order itself,
+// and `arrivedNow` once (the arrival's row, value the trips). The counts belong to one node: a new far stop counts anew
+enum class FarStopStep : std::uint8_t
+{
+    Trip,
+    Order,
+    Failed
+};
+
+struct FarStopNext
+{
+    FarStopStep step{FarStopStep::Trip};
+    bool arrivedNow{false};
+    std::uint8_t trips{0};
+};
+
+inline FarStopNext NextFarStop(BotGoals& goals, QuestOrder const& order, bool arrived)
+{
+    RouteGoal& goal = goals.route;
+    if (goal.farStopNode != order.node)
+    {
+        goal.farStopNode = order.node;
+        goal.farStopTrips = 0;
+        goal.farStopArrived = false;
+    }
+    if (arrived)
+    {
+        FarStopNext const next{FarStopStep::Order, !goal.farStopArrived, goal.farStopTrips};
+        goal.farStopArrived = true;
+        return next;
+    }
+    if (goal.farStopTrips > 0 && (!goals.run.outside || goal.farStopTrips >= FAR_TRIPS))
+    {
+        FarStopNext const next{FarStopStep::Failed, false, goal.farStopTrips};
+        goal.farStopNode = 0;
+        goal.farStopTrips = 0;
+        goal.farStopArrived = false;
+        return next;
+    }
+    ++goal.farStopTrips;
+    return {FarStopStep::Trip, false, goal.farStopTrips};
+}
+
+// The trip NextFarStop gave could not start (the bot dead, in flight or in an instance): not counted
+inline void FarStopTripNotStarted(BotGoals& goals)
+{
+    if (goals.route.farStopTrips)
+        --goals.route.farStopTrips;
 }
 
 // Whether the running order ends as replaced: the newest route begins with another order and does not wait behind

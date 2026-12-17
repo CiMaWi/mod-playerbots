@@ -892,6 +892,13 @@ inline SceneCounts CountScene(Picture const& picture, std::uint64_t target)
     return counts;
 }
 
+// worth.py's `helped` at the fight's open (WS.61): a group member or an ally in the scene; a group of more than one
+// counts alone only on an instance's map, where the instance keeps its scope (AW.50). A guard alone does not count
+constexpr bool FightBeside(SceneCounts const& counts, bool instancedGroup)
+{
+    return instancedGroup || counts.group > 0 || counts.allies > 0;
+}
+
 struct Helper
 {
     Kind kind = Kind::None;
@@ -1082,7 +1089,7 @@ struct FightLesson
     bool died = false;           // it ended in the bot's death
     float startPct = 100.0f;     // the side's health as the fight began
     float lowestPct = -1.0f;     // its lowest health in the fight; below 0 when not known
-    bool beside = false;         // a group of more than one, or a group member or an ally in the scene
+    bool beside = false;         // FightBeside: a group member or an ally in the scene (a group, in an instance)
     std::uint8_t enemies = 0;    // the fight's enemies
     bool creaturesOnly = true;   // every enemy a creature (no player, no pet)
     std::uint32_t strength = 0;  // F: the enemies' price (Price) as each entered (thousandths)

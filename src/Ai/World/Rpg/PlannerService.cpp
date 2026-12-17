@@ -824,6 +824,120 @@ bool StartFar(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, uint3
 
 void WriteRouteRow(Player* bot, GoalApply::BotGoals& goals);
 
+// Groups-guilds WS18g (WS.65): the member's share of its group's service stop began: `QuestGroup service` (id the
+// vendor or trainer, amount the member's errand bits there, 0: it waits). The `stop` row keeps its node id
+void WriteServiceRow(Player* bot, QuestOrder const& order)
+{
+    EventLog::Emit(bot, EventLog::EventType::QuestGroup, "service", order.serviceEntry,
+                   static_cast<int64>(order.services));
+}
+
+// WS18g: the member's service order with errands of its own ended: done (the trip did an errand) or not (refused,
+// failed, or nothing done). Either way the route goes on to its next order and is not given again; a failed one
+// leaves its place out of the group's next plans (QuestGroupBoard::NoteServiceFailed), so the group does not send it
+// back at once. As an errand's end (GoalApply::EndChangesPlans), the plans taken before it are old
+void EndService(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, QuestOrder const& order, bool done)
+{
+    if (!GoalApply::IsRouteOrder(goals, order))
+        return;
+    GoalApply::EndRouteOrder(goals, order, done ? QuestOrderEnd::Done : QuestOrderEnd::Arrived, LogNow(bot),
+                             getMSTime(), BlockMs(), true);
+    ++botAI->planner.stateVersion;
+    if (!done && bot->GetGroup())
+        QuestGroupBoard::Instance().NoteServiceFailed(bot->GetGUID().GetRawValue(), order.serviceEntry);
+}
+
+// WS18g: a member's share of its group's service stop with errands of its own there is its errand trip at that place
+// (a trainer for training and riding, else the vendor), started as the planner's errand order. A blocked start
+// (ErrandBlocked: combat, death, a visit) is no failure: the order is given again. A refused one ends it (EndService)
+bool StartService(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, QuestOrder const& order,
+                  std::optional<QuestOrder> const& before, bool moved, char const* word, uint64 log)
+{
+    if (NewRpgInternal::ErrandBlocked(botAI))
+    {
+        GoalApply::OrderNotStarted(goals);
+        return false;
+    }
+    QuestOrder const service = order;  // `order` is the held plan's, the trip's start may take another
+    NewRpgInternal::ErrandOrder errand{.order = true, .word = word};
+    if (service.services &
+        (Goals::ErrandBit(WorldTravel::ErrandKind::Train) | Goals::ErrandBit(WorldTravel::ErrandKind::Ride)))
+    {
+        errand.trainer = service.serviceEntry;
+        errand.trainerPlace = WorldPosition(service.mapId, service.x, service.y, service.z);
+    }
+    else
+        errand.vendor = service.serviceEntry;
+    if (NewRpgInternal::StartErrand(botAI, errand))
+    {
+        GoalApply::NoteRouteStart(goals, SpotOf(bot), log);
+        WriteRouteRow(bot, goals);
+        Planner::BotState const& state = botAI->planner;
+        GoalApply::NoteOrderBegun(goals.route, before && SameOrder(*before, service),
+                                  state.snapshotDue || state.pending, moved);
+        WriteServiceRow(bot, service);
+        return true;
+    }
+    EndService(botAI, bot, goals, service, false);
+    return false;
+}
+
+// Groups and guilds WS18h (WS.66): a questing member's share at its group's far stop (GoalApply::NextFarStop): the
+// trip there (TripTo, refused as a lone bot's far trip is), on arrival the order itself with the `quest_field move
+// arrived` row (value the trips, ref the node) and a plan asked, as a lone bot's arrival. A trip that failed ends the
+// order unreached (its node remembered, as a lone bot's) and the group's stop `failed`
+// (QuestGroupBoard::NoteOrderFailed), so the idle step does not give the trip again until the hold's bound
+bool StartFarStop(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, QuestOrder const& held,
+                  std::optional<QuestOrder> const& before, bool moved, char const* word, uint64 log, uint32 now)
+{
+    QuestOrder const order = held;  // `held` is the held plan's, an end or a start may take another
+    bool const arrived =
+        order.mapId == bot->GetMapId() && bot->GetDistance2d(order.x, order.y) <= GoalApply::FAR_ARRIVED_YARDS;
+    GoalApply::FarStopNext const next = GoalApply::NextFarStop(goals, order, arrived);
+    if (next.step == GoalApply::FarStopStep::Failed)
+    {
+        if (GoalApply::EndRouteOrder(goals, order, QuestOrderEnd::Time, log, now, BlockMs(), false))
+            NoteStalled(bot, goals);  // the remembered node's row
+        if (bot->GetGroup())
+            QuestGroupBoard::Instance().NoteOrderFailed(bot->GetGUID().GetRawValue(), order.node);
+        return false;
+    }
+    if (next.step == GoalApply::FarStopStep::Trip)
+    {
+        Place const place{order.mapId, order.x, order.y, order.z};
+        if (!Placed(bot, place, false) || !bot->IsAlive() || bot->IsInFlight() || bot->GetMap()->Instanceable())
+        {
+            GoalApply::FarStopTripNotStarted(goals);
+            GoalApply::OrderNotStarted(goals);
+            return false;
+        }
+        RpgStatus::Start(botAI, RpgStatus::TripTo(PositionOf(place)), word);
+        GoalApply::NoteRouteStart(goals, SpotOf(bot), log);
+        WriteRouteRow(bot, goals);
+        Planner::BotState const& state = botAI->planner;
+        GoalApply::NoteOrderBegun(goals.route, before && SameOrder(*before, order), state.snapshotDue || state.pending,
+                                  moved);
+        return true;
+    }
+    if (!NewRpgInternal::StartRouteOrder(botAI, bot, order, word))
+    {
+        GoalApply::OrderNotStarted(goals);
+        return false;
+    }
+    GoalApply::NoteRouteStart(goals, SpotOf(bot), log);
+    WriteRouteRow(bot, goals);
+    Planner::BotState const& state = botAI->planner;
+    GoalApply::NoteOrderBegun(goals.route, before && SameOrder(*before, order), state.snapshotDue || state.pending,
+                              moved);
+    if (next.arrivedNow)
+    {
+        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::QuestField, "move", "arrived",
+                           static_cast<float>(next.trips), {}, order.node);
+        botAI->planner.AskPlan(ASK_OTHER);
+    }
+    return true;
+}
+
 bool StartRoute(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, uint32 target,
                 char const* word = WorldLog::STATUS_REASON_OTHER)
 {
@@ -840,6 +954,10 @@ bool StartRoute(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, uin
     if (next.step == GoalApply::RouteStep::Done)
         return false;
     bool const moved = GoalApply::MovedFrom(goals.route.left, SpotOf(bot));  // questing-4 QU35, review note 1
+    if (next.order->stop == QuestStopKind::Service && next.order->services)
+        return StartService(botAI, bot, goals, *next.order, before, moved, word, log);
+    if (next.order->stop == QuestStopKind::Far)
+        return StartFarStop(botAI, bot, goals, *next.order, before, moved, word, log, now);
     if (NewRpgInternal::StartRouteOrder(botAI, bot, *next.order, word))
     {
         GoalApply::NoteRouteStart(goals, SpotOf(bot), log);
@@ -847,6 +965,8 @@ bool StartRoute(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, uin
         Planner::BotState const& state = botAI->planner;
         GoalApply::NoteOrderBegun(goals.route, before && SameOrder(*before, *next.order),
                                   state.snapshotDue || state.pending, moved);
+        if (next.order->stop == QuestStopKind::Service)  // WS18g: a member that waits at the stop
+            WriteServiceRow(bot, *next.order);
         return true;
     }
     GoalApply::OrderNotStarted(goals);
@@ -2090,7 +2210,7 @@ bool SafeWalk(Player* bot, PlannerIndexes const& indexes, Upkeep::SafeAreas cons
 // the sellable stacks and the minutes to the next vendor stop as the errand start counts them. A sick bot's (`sick`,
 // its safe areas, NR3) vendors, repairer and station are only those its walk reaches inside its safe area
 void FillErrandSeen(PlayerbotAI* botAI, Player* bot, PlannerIndexes const& indexes, Goals::Situation& situation,
-                    Upkeep::SafeAreas const* sick)
+                    Upkeep::SafeAreas const* sick, bool questing)
 {
     // NQ21: the caps below count only the services the bot may use, or a neighbour town's would hide the home ones
     auto const trades = [bot](Service const& service) { return Usable(bot, service.factionTemplate, service.zoneId); };
@@ -2136,6 +2256,17 @@ void FillErrandSeen(PlayerbotAI* botAI, Player* bot, PlannerIndexes const& index
         if (sick || refused(spawn))
             return;
         WorldTravel::ErrandPlace const place{spawn.mapId, spawn.x, spawn.y, spawn.z};
+        // Groups-guilds WS18g (WS.65): a questing group's member's places that serve it (Situation::servicePlaces),
+        // whatever is due: the group's plan picks its service stop from them by the members' due errands
+        if (questing)
+        {
+            if (sells)
+                situation.servicePlaces.push_back({WorldTravel::ErrandKind::Sell, place, spawn.entry});
+            if (repairs)
+                situation.servicePlaces.push_back({WorldTravel::ErrandKind::Repair, place, spawn.entry});
+            if (sells && std::binary_search(stockVendors.begin(), stockVendors.end(), spawn.entry))
+                situation.servicePlaces.push_back({WorldTravel::ErrandKind::Shop, place, spawn.entry});
+        }
         if (sells && sellWanted)
             situation.wantedServices.push_back({WorldTravel::ErrandKind::Sell, place, spawn.entry});
         if (repairs && repairWanted)
@@ -2301,7 +2432,8 @@ void FillOwnStopsSeen(Player* bot, PlannerIndexes const& indexes, Goals::GoalPla
         {
             Service const& spawn = indexes.services[found.index];
             out.push_back({spawn.entry, WorldTravel::WalkMinutes(found.distance, runSpeed),
-                           sick && SafeWalk(bot, indexes, *sick, spawn)});
+                           sick && SafeWalk(bot, indexes, *sick, spawn),
+                           Place{spawn.mapId, spawn.x, spawn.y, spawn.z}});
         }
     };
     if (trainersWanted || trainingWanted)
@@ -2482,7 +2614,8 @@ std::vector<uint32> SeenZones(Player* bot)
     return seen;
 }
 
-Goals::Situation SituationOf(PlayerbotAI* botAI, Player* bot)
+// `questing`: the bot's snapshot is a questing group's member's (Situation::servicePlaces is filled, WS18g)
+Goals::Situation SituationOf(PlayerbotAI* botAI, Player* bot, bool questing = false)
 {
     Goals::Situation situation;
     // Questing-3 QT3b: the far route is the way on once the nodes' zones are published (index and node targets: the
@@ -2501,6 +2634,7 @@ Goals::Situation SituationOf(PlayerbotAI* botAI, Player* bot)
     situation.dead = !bot->IsAlive();
     situation.joinsForced = TestConstraints::JoinsForced(botAI->testConstraints);
     situation.noDraw = TestConstraints::DrawHeld(botAI->testConstraints);
+    situation.nearSpent = TestConstraints::NearSpent(botAI->testConstraints);
     if (!situation.offers.empty() || !situation.dungeons.empty())
         situation.specRoles = SpecRoles(bot);
     // Groups and guilds WS3b: the job copies the route's elite offers (Goals::CopyEliteOffers) but not the quests the
@@ -2531,9 +2665,23 @@ Goals::Situation SituationOf(PlayerbotAI* botAI, Player* bot)
                                           uint32_t mapId, float x, float y, uint32_t zoneId, uint32_t areaId)
             { return SafeWalk(facts, *indexes, here, mapId, x, y, zoneId, areaId); };
         }
-        FillErrandSeen(botAI, bot, *indexes, situation, sick ? &*sick : nullptr);
+        FillErrandSeen(botAI, bot, *indexes, situation, sick ? &*sick : nullptr, questing);
         GoalApply::BotGoals const* const goals = botAI->planner.goals.get();
         FillOwnStopsSeen(bot, *indexes, goals ? goals->plan.get() : nullptr, situation, sick ? &*sick : nullptr);
+        // WS18g: its class trainers on its map within the errand walk and its riding trainers in reach, as services
+        if (questing && !sick)
+        {
+            auto const serve = [&situation](WorldTravel::ErrandKind kind, Goals::StopSeen const& seen)
+            {
+                situation.servicePlaces.push_back(
+                    {kind, {seen.place.map, seen.place.x, seen.place.y, seen.place.z}, seen.entry});
+            };
+            for (Goals::StopSeen const& seen : situation.classTrainersSeen)
+                if (seen.walkMinutes >= 0.0f && seen.walkMinutes <= WorldTravel::ERRAND_MAX_WALK_MINUTES)
+                    serve(WorldTravel::ErrandKind::Train, seen);
+            for (Goals::StopSeen const& seen : situation.trainersSeen)
+                serve(WorldTravel::ErrandKind::Ride, seen);
+        }
         FillInnSeen(botAI, bot, *indexes, situation, sick ? &*sick : nullptr);
     }
     return situation;
@@ -2747,7 +2895,8 @@ GoalsInputs GoalsInputsOf(PlayerbotAI* botAI, Player* bot, uint32 stateVersion, 
     inputs.snapshot.currentGoal = {static_cast<uint32>(current.kind), current.target, current.startedMs};
     // The needs rates read the bot's slot measure here; the job computes the needs list from them (upkeep WU16)
     // Item use's answer is a map-thread cache: the path's share of it is copied into the job here (WR11)
-    inputs.situation = SituationOf(botAI, bot);
+    inputs.situation =
+        SituationOf(botAI, bot, inputs.snapshot.purpose && inputs.snapshot.purposeKind == Goals::PURPOSE_KIND_QUESTING);
     // The nodes the bot's failed orders keep it from (questing-3 QT25): its route leaves them out by their cause; and
     // its danger entries (groups-guilds WS16d-1), those a level-up or the block time cleared gone first
     LapseDanger(bot, goals, now);
@@ -3491,6 +3640,25 @@ void OnOrderEnd(PlayerbotAI* botAI, QuestOrder const& order, QuestOrderEnd end, 
         for (uint32 const quest : FieldQuests(order))
             NoteAside(bot, QuestAside::NoteStallEnd(goals.aside, quest, bot->GetLevel(),
                                                     NewRpgInternal::QuestProgress(bot, quest)));
+}
+
+void OnServiceEnd(PlayerbotAI* botAI, StatusEnd::Outcome outcome, bool visited)
+{
+    Planner::BotState& state = botAI->planner;
+    Player* const bot = botAI->GetBot();
+    if (!state.goals || !bot)
+        return;
+    GoalApply::BotGoals& goals = *state.goals;
+    std::optional<QuestOrder> const& running = goals.route.running;
+    if (!running || running->stop != QuestStopKind::Service || !running->services)
+        return;
+    QuestOrder const order = *running;
+    if (outcome == StatusEnd::Outcome::Finished)
+        EndService(botAI, bot, goals, order, visited);
+    else if (GoalApply::FailsOrder(outcome))
+        EndService(botAI, bot, goals, order, false);
+    else
+        GoalApply::NoteOrderLeft(goals, order, outcome, SpotOf(bot));  // a take-over: the trip is given again
 }
 
 void OnOrderFailed(PlayerbotAI* botAI, QuestOrder const& order, StatusEnd::Outcome outcome, char const* note)

@@ -24,9 +24,14 @@ namespace NewRpgInternal
 {
 inline constexpr uint32 QUEST_SCAN_MS = Planner::QuestFieldExec::SCAN_MS;  // a seek at most this often
 inline constexpr float QUEST_SCAN_YARDS = 150.0f;                          // and at most this far (and within sight)
+// DoQuest::traced's attack bit (NewRpgQuestAttack.cpp; ClearTarget clears it per hold); the walk's bits are
+// NewRpgQuestExec.cpp's
+inline constexpr uint8 TRACED_ATTACK = 1;
 
-void CampTrigger(PlayerbotAI* botAI, Player* bot, Creature* creature, QuestGroupBoard::Trigger cause, uint32& lookMs);
-// Planner-3 PV7: the camp trigger's cause spawn, from a bot waiting at its empty node for a known respawn
+void AskBotsSeen(PlayerbotAI* botAI, Player* bot, Player* tapper, QuestGroupBoard::Trigger cause, uint32& lookMs);
+// Planner-3 PV7: the spawn trigger, from a bot waiting at its empty node for a known respawn: the nearest bot within
+// SPAWN_YARDS that waits there for a kind its order seeks too is asked (cause spawn)
+inline constexpr float SPAWN_YARDS = 40.0f;
 void SpawnTrigger(PlayerbotAI* botAI, Player* bot, Planner::QuestOrderRun const& run, uint32& lookMs);
 // Groups-guilds WS17f (WS.49): a look of an arrived order at its group's held stop asks the group's spot
 // (QuestGroupBoard::ReadSpot) and keeps its candidates to it (QuestFieldExec::SpotAnswer); none: no group stop, the

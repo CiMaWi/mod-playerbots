@@ -902,7 +902,8 @@ inline std::optional<QuestOrderEnd> End(QuestOrderRun const& run, std::uint32_t 
     bool const awaits = run.respawnMs && PaidWait(run) && now - run.paidSince < run.paidMs;
     if (!awaits && stayed >= QuickMs(run, MinutesMs(order.minutes)) + NpcSlackMs(order))
         return PaidWait(run) && !finding ? QuietEnd(run, now) : QuestOrderEnd::Time;
-    if (finding)
+    // Groups-guilds WS18g (WS.65): a member that waits at its group's service stop waits its stay out; no quiet there
+    if (finding || order.stop == QuestStopKind::Service)
         return std::nullopt;
     if (PaidWait(run))
         return now - run.paidSince >= run.paidMs ? std::optional<QuestOrderEnd>(QuietEnd(run, now)) : std::nullopt;

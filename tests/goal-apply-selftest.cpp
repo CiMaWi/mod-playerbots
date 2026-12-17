@@ -22,6 +22,7 @@
 
 #include "ClassQuestRules.h"
 #include "GoalInterface.h"
+#include "GoalModelHarness.h"
 #include "GoalModelLog.h"
 #include "PlannerPoolTypes.h"
 #include "QuestFailBook.h"
@@ -539,6 +540,27 @@ void RouteRules()
         Check(notDue == 0,
               "route: a done route leaves its plan used, so the idle step waits for a new plan instead of starting the "
               "old one again, and blocks nothing (mutant: planUsed untouched)");
+    }
+
+    // Groups-guilds WS18g (WS.65): the group's service stop in front of the member's route expects nothing and is
+    // still given; its end goes on to the next order and does not give it again. A plain way expecting nothing is not
+    {
+        QuestOrder service = OrderAt(0, 0, Word::Way, {});
+        service.node = 0;
+        service.stop = QuestStopKind::Service;
+        service.services = 1;
+        QuestOrder const way = OrderAt(1, 0, Word::Way, {});
+        QuestOrder const field = OrderAt(2, 0, Word::Field, {{1, 0, 3}});
+        BotGoals goals;
+        TakePlan(goals, RouteOf({service, way, field}), 1000);
+        BeginRun(goals, routeKey, LOG0);
+        bool const first = sameAs(AdvanceRoute(goals, anyOpen, {}), service);
+        EndRouteOrder(goals, service, QuestOrderEnd::Arrived, LOG0, 2000, BLOCK_MS);
+        bool const remembered = goals.stallRow.has_value();
+        bool const next = sameAs(NextOrder(goals, anyOpen, {}), field);
+        Check(first && next && !remembered && OwnEndGoesOn(QuestOrderEnd::Arrived, true),
+              "route (WS18g): a service order is given with nothing expected, ends without a memory and is not "
+              "given again; a plain way is passed over (mutant: AdvanceRoute passes the service order over)");
     }
 
     // Questing-3 QT25 (QT.11): a dry end remembers the order's node for the block time, and nothing else: an order
@@ -2712,6 +2734,66 @@ void FarRoute()
 // far order stays, in order, then the trip, then the arrival's order; the far goal (its slot, its order, its stops)
 // survives a stop's end, a failed stop, a newer plan, a remembered stop and a stop whose start was refused; a stop the
 // bot was taken from is given again at most FAR_TRIPS times, so the stops end; the trip's count is the trip's alone
+// Groups and guilds WS18h (WS.66): a questing member's order at its group's far stop. NextOrderOnMap gives it on any
+// map; NextFarStop trips while not there, at most FAR_TRIPS when an interlude takes it, fails a trip that ended short
+// by itself, and gives the order on arrival with the arrival's row once; a new far stop counts anew
+void MemberFarStop()
+{
+    using Word = QuestOrderWord;
+    NodeMemory const none;
+    auto const anyOpen = [](QuestOrderNeed const&) { return true; };
+    QuestOrder far = OrderAt(3, 3, Word::Field, {{7, 0, 2}}, 1);
+    far.stop = QuestStopKind::Far;
+    QuestOrder other = OrderAt(9, 9, Word::Field, {{8, 0, 2}}, 0);
+    other.stop = QuestStopKind::Far;
+    {
+        BotGoals goals;
+        TakePlan(goals, RouteOf({far}), 1000);
+        RouteNext const next = NextOrderOnMap(goals, anyOpen, none, 0);
+        Check(next.step == RouteStep::Order && next.order && next.order->node == far.node,
+              "far stop: the group's far stop on another map is given, not passed over (mutant: the map filter)");
+    }
+    {
+        BotGoals goals;
+        goals.run.running = true;
+        FarStopNext const first = NextFarStop(goals, far, false);
+        FarStopNext const shortEnd = NextFarStop(goals, far, false);  // the trip ended by itself short of the place
+        FarStopNext const fresh = NextFarStop(goals, far, false);     // the counts were dropped with the failure
+        Check(first.step == FarStopStep::Trip && first.trips == 1 && shortEnd.step == FarStopStep::Failed &&
+                  shortEnd.trips == 1 && fresh.step == FarStopStep::Trip && fresh.trips == 1,
+              "far stop: a trip that ends short by itself fails the order (mutant: given again)");
+    }
+    {
+        BotGoals goals;
+        goals.run.running = true;
+        std::size_t trips = 0;
+        FarStopNext next = NextFarStop(goals, far, false);
+        while (next.step == FarStopStep::Trip && trips < 10)
+        {
+            ++trips;
+            goals.run.outside = true;  // an interlude took the member from each trip
+            next = NextFarStop(goals, far, false);
+        }
+        Check(trips == FAR_TRIPS && next.step == FarStopStep::Failed,
+              "far stop: trips taken over by interludes are given again, at most FAR_TRIPS (mutant: no bound)");
+    }
+    {
+        BotGoals goals;
+        goals.run.running = true;
+        NextFarStop(goals, far, false);
+        FarStopTripNotStarted(goals);  // dead or in flight: not counted
+        FarStopNext const counted = NextFarStop(goals, far, false);
+        FarStopNext const arrived = NextFarStop(goals, far, true);
+        FarStopNext const again = NextFarStop(goals, far, true);  // given again after an interlude, there
+        FarStopNext const newStop = NextFarStop(goals, other, false);
+        Check(counted.step == FarStopStep::Trip && counted.trips == 1 && arrived.step == FarStopStep::Order &&
+                  arrived.arrivedNow && arrived.trips == 1 && again.step == FarStopStep::Order && !again.arrivedNow &&
+                  newStop.step == FarStopStep::Trip && newStop.trips == 1,
+              "far stop: a trip not started is not counted; there, the order with one arrival row; a new far stop "
+              "counts anew");
+    }
+}
+
 void FarStops()
 {
     constexpr std::uint32_t BLOCK_MS = 10 * 60 * 1000;
@@ -3011,8 +3093,135 @@ void ShareRefresh()
           "in some takes)");
 }
 
+// Groups-guilds WS18f (WS.65, WS.66): over bots broke to rich, whole and broken, bags free to full, with and without
+// a route, a far route, spots and a bag offer: a questing group's member is offered no errand, bag buy, grind, zone
+// move or far trip of its own, and each drops by the group's word; its near route (the group's far stop too) stays
+void QuestingMember()
+{
+    namespace H = Planner::GoalHarness;
+    using namespace Goals;
+    auto const ofGroup = [](Option const& option)
+    {
+        return option.kind == GoalKind::Errand || option.kind == GoalKind::BuyBag || option.kind == GoalKind::Grind ||
+               option.kind == GoalKind::MoveZone || option.reason.rfind(ROUTE_FAR_REASON, 0) == 0;
+    };
+    auto const near = [](Ranked const& ranked)
+    {
+        return std::any_of(ranked.options.begin(), ranked.options.end(), [](Option const& option)
+                           { return option.kind == GoalKind::Quest && option.reason == ROUTE_REASON; });
+    };
+    bool errand = false;
+    bool buy = false;
+    bool grind = false;
+    bool farTrip = false;
+    bool none = true;
+    bool named = true;
+    bool routeKept = true;
+    std::size_t cases = 0;
+    for (std::uint32_t const money : {0u, 300u, 1000000u})
+        for (bool const worn : {false, true})
+            for (std::uint16_t const free : {std::uint16_t{8}, std::uint16_t{2}, std::uint16_t{0}})
+                for (int const work : {0, 1, 2})  // nothing to quest, a near route, a far route alone
+                {
+                    Snapshot lone = H::Bot(10, money);
+                    lone.bagFree = free;
+                    if (worn)
+                    {
+                        lone.durabilityPercent = 5;
+                        lone.lowestDurabilityPercent = 0;
+                        lone.brokenItems = 1;
+                        lone.repairCheapest = 40;
+                    }
+                    Snapshot member = lone;
+                    member.purpose = true;
+                    member.purposeKind = PURPOSE_KIND_QUESTING;
+                    member.purposeState = PURPOSE_READY;
+                    Situation situation = H::Base();
+                    RoutePlan route = H::SampleRoute(lone);
+                    if (work == 2)
+                    {
+                        RoutePlan away = H::SampleRoute(lone, 900.0f);
+                        away.orders.front().node = 9101;
+                        away.move.zone = 148;  // Darkshore
+                        away.move.countedTrip = 10.0f;
+                        away.move.contentMinutes = 60.0f;
+                        away.move.perMinute = 600.0f;
+                        route = RoutePlan{};
+                        route.farRoutes = {away};
+                        lone.race = member.race = 4;
+                    }
+                    if (work)
+                        situation.route = &route;
+                    situation.spots = {H::Spot(11, 150.0f, 10.0f)};
+                    situation.bags.sellableSlots = 10;
+                    situation.bags.vendor = {77, 1.0f, true};
+                    situation.bagOffers = {{4496, 77, 1.0f, 400, 6, 0}};
+                    Ranked const alone = H::Rank(lone, situation);
+                    Ranked const grouped = H::Rank(member, situation);
+                    ++cases;
+                    for (Option const& option : alone.options)
+                    {
+                        errand = errand || option.kind == GoalKind::Errand;
+                        buy = buy || option.kind == GoalKind::BuyBag;
+                        grind = grind || option.kind == GoalKind::Grind;
+                        farTrip = farTrip || option.reason.rfind(ROUTE_FAR_REASON, 0) == 0;
+                        if (ofGroup(option))
+                            named = named && std::any_of(grouped.dropped.begin(), grouped.dropped.end(),
+                                                         [&option](auto const& drop)
+                                                         {
+                                                             return drop.kind == option.kind &&
+                                                                    std::string(drop.reason) == QUESTING_GROUP_REASON;
+                                                         });
+                    }
+                    none = none && std::none_of(grouped.options.begin(), grouped.options.end(), ofGroup);
+                    routeKept = routeKept && near(grouped) == near(alone);
+                }
+    Check(cases == 54 && errand && buy && grind && farTrip,
+          "questing member: the lone bots of the cases are offered errands, bag buys, grinds and far trips");
+    Check(none, "questing member: no errand, bag buy, grind, zone move or far trip of its own in any case");
+    Check(named, "questing member: each of those drops by the group's word");
+    Check(routeKept, "questing member: its near route stays wherever a lone bot's does");
+
+    // The group's stops as the member's share: a service stop is kept with nothing earned, a far stop by its worth
+    Snapshot member = H::Bot(10, 300);
+    member.purpose = true;
+    member.purposeKind = PURPOSE_KIND_QUESTING;
+    member.purposeState = PURPOSE_READY;
+    auto const shared = [&member, &near](QuestStopKind stop, float worth)
+    {
+        Situation situation = H::Base();
+        RoutePlan route = H::SampleRoute(member, worth);
+        route.orders.front().stop = stop;
+        situation.route = &route;
+        return near(H::Rank(member, situation));
+    };
+    Check(shared(QuestStopKind::Service, 0.0f) && shared(QuestStopKind::Service, 500.0f),
+          "questing member: a share that starts at the service stop is kept, also with nothing to earn");
+    Check(shared(QuestStopKind::Far, 500.0f), "questing member: the group's far stop passes as its near share");
+    Check(!shared(QuestStopKind::Quest, 0.0f), "questing member: a quest share that earns nothing is no option");
+
+    // A sick member keeps the sick gate's options, not the group's drop
+    Snapshot sick = member;
+    sick.sickMs = 600000;
+    Situation situation = H::Base();
+    situation.spots = {H::Spot(11, 150.0f, 10.0f)};
+    Ranked const ill = H::Rank(sick, situation);
+    Check(std::none_of(ill.dropped.begin(), ill.dropped.end(),
+                       [](auto const& drop) { return std::string(drop.reason) == QUESTING_GROUP_REASON; }),
+          "questing member: a sick member's options are the sick gate's");
+
+    // With everything dropped the plan has no option and the member takes the planner's fallback, which never grinds
+    Ranked const empty = H::Rank(member, situation);
+    std::vector<std::uint32_t> const fallback = IdleList(true, false);
+    Check(empty.options.empty() && NotStartedReason(0, false) == Fallback::NoOption &&
+              std::find(fallback.begin(), fallback.end(), StatusEnd::STATUS_GO_GRIND) == fallback.end() &&
+              std::find(fallback.begin(), fallback.end(), StatusEnd::STATUS_DO_QUEST) == fallback.end(),
+          "questing member: with nothing but a grind spot it has no option and its fallback list holds no grind");
+}
+
 int main()
 {
+    QuestingMember();
     SquareKeys();
     RouteRules();
     RouteSwitch();
@@ -3020,6 +3229,7 @@ int main()
     ShareRefresh();
     OrderToItsEnd();
     FarRoute();
+    MemberFarStop();
     FarStops();
     SeenEmpty();
     DangerMemory();

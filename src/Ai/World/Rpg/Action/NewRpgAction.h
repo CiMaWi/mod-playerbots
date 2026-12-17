@@ -34,6 +34,11 @@ namespace Planner
 class NodeTargets;  // NodeTargets.h
 }
 
+namespace Planner::QuestFieldExec
+{
+struct Candidate;  // QuestFieldExec.h
+}
+
 namespace TravelLegs
 {
 struct Decision;  // TravelLegRules.h
@@ -182,6 +187,15 @@ protected:
     // Groups-guilds WS17f (WS.49): at its group's held stop a member walks to the group's spot (`to_spot`) or stands
     // there while another is busy, as its last look answered (spotWord)
     bool StepToSpot(NewRpgInfo::DoQuest& data);
+    // Groups-guilds WS18e (WS.56, WS.64; NewRpgQuestCamp.cpp): a questing group's member out of a fight takes first a
+    // creature in a fight with a present mate within helpYards (QuestGroupRules::AssistPick) that awareness takes,
+    // asked without what an order's judgement writes (JudgeAssist). Its hold (DoQuest::assist) lasts while the
+    // creature fights a present member or the bot (AssistHolds)
+    bool TakeAssist(NewRpgInfo::DoQuest& data);
+    Planner::TargetJudgement JudgeAssist(Creature* creature);
+    bool AssistHolds(Creature* creature) const;
+    bool EndAssist(NewRpgInfo::DoQuest& data, Creature* creature);
+    void AskSpotAgain(NewRpgInfo::DoQuest& data, std::vector<Planner::QuestFieldExec::Candidate>& candidates);
     bool PickNeed(NewRpgInfo::DoQuest& data, uint32 need);
     // Questing-3 QT32 (QT.20): an arrived order's walk into the trigger of an open explore need (QuestFieldExec::
     // PickTrigger; look: the look is due, so a need is picked anew), and the close of the worked one whose trigger
@@ -199,7 +213,7 @@ public:
 
 private:
     std::unordered_map<uint64, std::time_t> leftRows;
-    // Groups and guilds WS16d-2: the last look of the camp trigger (getMSTime, 0: none), one a look at most
+    // Groups and guilds WS16d-2, WS18d: the last look of the sight trigger at a camp moment (getMSTime, 0: none)
     uint32 campLookMs = 0;
     // Groups-guilds WS17f (WS.49): the group's spot as the last look at the group's held stop (spotNode) answered
     // (QuestFieldExec::SpotAnswer, 1 + its SpotWord; 0: no spot rule): during that look's picks a Take keeps the seek

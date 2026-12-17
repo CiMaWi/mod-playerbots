@@ -82,8 +82,9 @@
 #include "WorldPacket.h"
 #include "WorldSession.h"
 
-using NewRpgInternal::CampTrigger;
+using NewRpgInternal::AskBotsSeen;
 using NewRpgInternal::QUEST_SCAN_YARDS;
+using NewRpgInternal::TRACED_ATTACK;
 
 namespace
 {
@@ -348,6 +349,8 @@ bool NewRpgDoQuestAction::DoIncompleteQuest(NewRpgInfo::DoQuest& data)
 
 bool NewRpgDoQuestAction::EngageHeld(NewRpgInfo::DoQuest& data)
 {
+    if (data.assist)
+        return EngageTarget(data);  // WS18e: a mate's foe is fought whatever the order's work
     using Planner::QuestExec::Work;
     // Planner-3 PV5 (QuestFieldExec::KeepsApproach): a trip first taken for another target is dropped before this
     // target's approach
@@ -657,8 +660,8 @@ bool NewRpgDoQuestAction::DoOrder(NewRpgInfo::DoQuest& data)
     }
     partRow("quest exec arrival");
     // The held target's objective closed (its count met, its quest complete or gone): it is let go
-    if (!data.targetGuid.IsEmpty() && !PickOpen(bot, data))
-        ClearTarget(data);
+    if (!data.targetGuid.IsEmpty() && !data.assist && !PickOpen(bot, data))
+        ClearTarget(data);  // WS18e: a mate's foe is no objective's (AssistHolds keeps it)
     // A held target is work found: the dry clock waits while the bot works one
     if (!data.targetGuid.IsEmpty())
         run.lastFound = Planner::QuestFieldExec::Stamp(now);
@@ -757,7 +760,8 @@ bool NewRpgDoQuestAction::DoOrder(NewRpgInfo::DoQuest& data)
             if (auto* const doing = std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data); doing && doing->order)
             {
                 doing->order->lastFound = Planner::QuestFieldExec::Stamp(getMSTime());
-                LogOffPlace(bot, *doing);
+                if (!doing->assist)
+                    LogOffPlace(bot, *doing);  // a mate's foe is no target of the order's place
                 NewRpgHelpers::StandFromOrderWait(botAI, "target");
             }
             return true;
@@ -820,6 +824,11 @@ bool NewRpgDoQuestAction::DoOrder(NewRpgInfo::DoQuest& data)
 bool NewRpgDoQuestAction::LookOrder(NewRpgInfo::DoQuest& data)
 {
     using Planner::QuestFieldExec::Candidate;
+    // Groups-guilds WS18e (WS.56, WS.64): a mate's fight beside the member comes first, whatever the order seeks (a
+    // hand-in's or a walk's look too) and before the group's spot and its party wait (a mate already fighting is not
+    // waited for)
+    if (TakeAssist(data))
+        return true;
     Planner::QuestOrderRun const& run = *data.order;
     if (run.seeks.empty())
         return false;
@@ -870,9 +879,10 @@ bool NewRpgDoQuestAction::LookOrder(NewRpgInfo::DoQuest& data)
                 add(creature->GetEntry(), false, creature->GetGUID().GetRawValue(), creature->GetSpawnId(),
                     creature->GetPositionX(), creature->GetPositionY());
             }
-        // Groups and guilds WS16d-2, the camp trigger's cause tap (WS.41): the pass-over of a target another tapped
+        // Groups and guilds WS16d-2, WS18d: the sight trigger's cause tap (WS.41): the pass-over of a target another
+        // tapped, its tapper a candidate
         if (passedOver)
-            CampTrigger(botAI, bot, passedOver, QuestGroupBoard::Trigger::Tap, campLookMs);
+            AskBotsSeen(botAI, bot, passedOver->GetLootRecipient(), QuestGroupBoard::Trigger::Tap, campLookMs);
     }
     if (!objectEntries.empty())
     {
@@ -957,6 +967,8 @@ bool NewRpgDoQuestAction::LookOrder(NewRpgInfo::DoQuest& data)
                       { return candidate.need == need && candidate.entry == entry; });
     }
     spotWord = 0;
+    if (spot)
+        AskSpotAgain(data, candidates);
     return false;
 }
 
@@ -1123,6 +1135,8 @@ void NewRpgDoQuestAction::ClearTarget(NewRpgInfo::DoQuest& data)
     data.targetGuid = ObjectGuid::Empty;
     data.targetPos = WorldPosition();
     data.tripCarried = ObjectGuid::Empty;
+    data.assist = false;
+    data.traced = static_cast<uint8>(data.traced & ~TRACED_ATTACK);  // per hold (the next may be TakeAssist's)
     data.engagedMs = 0;
     data.ticking = false;
     data.attackCalls = 0;
@@ -1147,6 +1161,7 @@ void NewRpgDoQuestAction::PassOver(NewRpgInfo::DoQuest& data, char const* reason
               data.targetGuid.ToString(), data.questId, reason);
     Trace(bot, "pass_over", reason, data.engagedMs / 1000.0f, data.questId,
           {{"entry", static_cast<float>(data.targetGuid.GetEntry())}});
+    bool const assist = data.assist;  // WS18e: a walk to a mate's foe counts against no need of the order
     Planner::QuestExec::Remember(data.passed, data.passedNext, data.targetGuid);
     // Awareness AS13 (AS.38): an order's pass-over of the moment after a flight is looked at again (DoOrder, Relook)
     if (data.order)
@@ -1162,7 +1177,7 @@ void NewRpgDoQuestAction::PassOver(NewRpgInfo::DoQuest& data, char const* reason
     ClearTarget(data);
     // questing WQ33: the walk's pass-over is a refused stand point or a stalled walk; a lone quest's third ends its
     // status, and data with it (the callers return at once)
-    if (std::string_view(reason) == "walk")
+    if (std::string_view(reason) == "walk" && !assist)
         StandRefusal(data);
 }
 
