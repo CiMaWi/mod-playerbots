@@ -18,14 +18,15 @@ bool InvalidTargetValue::Calculate()
     if (!cause)
         return false;
 
-    // The enemy player target stays through the predicate's refusals. It only narrows the value: the door, which does
-    // not ask it, refuses more and so drops nothing
+    // The enemy player target stays through the predicate's refusals, and every held target through a loss of sight
+    // (CF.110: choosing and the attack door ask sight, holding does not). Both only narrow the value: the door, which
+    // asks neither, refuses every cause and so admits nothing the value drops
+    bool enemyPlayer = false;
     if (cause.clause == CombatTarget::Clause::Predicate)
     {
         Unit* enemy = AI_VALUE(Unit*, "enemy player target");
-        if (enemy && target == enemy && target->IsAlive())
-            return false;
+        enemyPlayer = enemy && target == enemy && target->IsAlive();
     }
 
-    return true;
+    return CombatTarget::DropsHeld(cause, enemyPlayer);
 }
