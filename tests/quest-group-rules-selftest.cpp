@@ -1279,6 +1279,71 @@ void FitTable()
     Check(Join(priest, false, group, wide) == Answer::Gain, "and a figure below that bar does not join");
 }
 
+// Groups and guilds WS18h (plan 3.12 point 5): the rest hold. A member holds while a mate in reach rests, at most
+// WaitSeconds a wait; the wait ends by the rest's end or by WaitSeconds and does not re-arm while the same rest goes
+// on; a rest after a pause begins a new wait. Every wait ends
+void RestHoldTable()
+{
+    Tuning tuning;
+    tuning.WaitSeconds = 5;
+    std::uint32_t const waitMs = 5000;
+    {
+        RestWait wait;
+        RestAnswer const none = RestStepOf(wait, false, 1000, tuning);
+        RestAnswer const begun = RestStepOf(wait, true, 2000, tuning);
+        RestAnswer const held = RestStepOf(wait, true, 2000 + waitMs - 1, tuning);
+        RestAnswer const over = RestStepOf(wait, true, 2000 + waitMs, tuning);
+        RestAnswer const after = RestStepOf(wait, true, 2000 + waitMs * 10, tuning);
+        RestAnswer const ended = RestStepOf(wait, false, 2000 + waitMs * 11, tuning);
+        RestAnswer const anew = RestStepOf(wait, true, 2000 + waitMs * 12, tuning);
+        Check(none.step == RestStep::Take && !none.begun && begun.step == RestStep::Hold && begun.begun &&
+                  held.step == RestStep::Hold && !held.begun && over.step == RestStep::Over &&
+                  after.step == RestStep::Take && ended.step == RestStep::Take && anew.step == RestStep::Hold &&
+                  anew.begun,
+              "rest hold: no rest takes; a rest holds, its clock begun once; WaitSeconds ends it (over) and the same "
+              "rest does not re-arm it (mutant: a new wait at once); a rest after a pause waits anew");
+    }
+    {
+        RestWait wait;
+        RestStepOf(wait, true, 1000, tuning);
+        RestAnswer const done = RestStepOf(wait, false, 3000, tuning);
+        RestAnswer const next = RestStepOf(wait, true, 3500, tuning);
+        Check(done.step == RestStep::Take && next.step == RestStep::Hold && next.begun,
+              "rest hold: the mate's rest over ends the wait before WaitSeconds; another rest begins a new one");
+    }
+    {
+        RestWait wait;
+        RestStepOf(wait, true, 0, tuning);
+        Check(wait.sinceMs == 1, "rest hold: a clock at 0 still starts a wait (never 0)");
+        std::size_t looks = 0;
+        std::uint32_t now = 0;
+        while (RestStepOf(wait, true, now, tuning).step == RestStep::Hold && looks < 100)
+        {
+            ++looks;
+            now += 1000;
+        }
+        Check(looks <= 6, "rest hold: a mate that never gets to full holds the member at most WaitSeconds");
+    }
+    // The far stop's bound (fact 7): the order that takes it brings its trip as walkMinutes, so the bound is twice the
+    // trip and the stay; a plan from mid-way at the same node does not take it again
+    {
+        Tuning const defaults;
+        Hold hold;
+        QuestOrder far = Order(21, 12.0f, 3.0f);
+        far.stop = Planner::QuestStopKind::Far;
+        Hold::Change const taken = hold.Plan(&far, true, false, 1000, defaults);
+        QuestOrder midway = Order(21, 4.0f, 3.0f);
+        midway.stop = Planner::QuestStopKind::Far;
+        Hold::Change const kept = hold.Plan(&midway, true, false, 60000, defaults);
+        Check(taken.taken && hold.Held().boundMs == 1000 + 1800000 && !kept.taken && kept.ended == StopEnd::None &&
+                  hold.Held().boundMs == 1000 + 1800000,
+              "far stop: held for twice the trip and stay of the order that took it; a plan from mid-way keeps it");
+        Hold::Change const failed = hold.Failed(21, 61000, defaults);
+        Check(failed.ended == StopEnd::Failed && failed.endedNode == 21 && hold.Left() == 21,
+              "far stop: a failed trip ends the stop failed, left behind the group");
+    }
+}
+
 int main()
 {
     Table();
@@ -1292,6 +1357,7 @@ int main()
     SpotAims();
     PartySteps();
     PartyWalk();
+    RestHoldTable();
     std::printf("quest-group-rules: %d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

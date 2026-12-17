@@ -175,6 +175,17 @@ public:
     PartyWait NotePartyWait(uint64 member, uint32 node, std::vector<uint64> const& missing);
     // The member's map thread: the members at the spot hold together; its wait clock stops
     void NotePartyReady(uint64 member);
+    // Groups and guilds WS18h (plan 3.12 point 5): the member's map thread, a look at its group's stop `node` that
+    // would begin a pull, out of combat; `mateRests`: a present mate within helpYards rests. The member's rest wait
+    // (QuestGroupRules::RestStepOf), its clock kept per stop on its board row (a new stop starts clean): `hold`, the
+    // member stands; `begun`, the clock started at this look; `over`, it ran out at this look. Not a member: no hold
+    struct RestHold
+    {
+        bool hold = false;
+        bool begun = false;
+        bool over = false;
+    };
+    RestHold NoteRestWait(uint64 member, uint32 node, bool mateRests);
     // WS17c, the member's map thread: whether the member's newest job read a share of its group's plan (the plan the
     // pool answers is that job's): its route is then the group's (GoalApply::OrderAtPlan::share)
     bool ReadShare(uint64 member) const;

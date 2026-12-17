@@ -449,10 +449,13 @@ inline std::vector<MemberRoute> Project(QuestIndex const& index, std::span<Quest
 // otherwise; node 0 is the build of before, and a group of one never reads it. WS17e (WS.50): a member away
 // (Member::away) adds nothing to the side (Plan::side) and keeps its needs and share. WS18f (WS.55, WS.65, WS.66): a
 // group's plan holds a service stop first when a member's errand is due (Detail::ServiceStopOf) and the far stop when
-// the area is spent (QuestOrder::stop); a depth with zones and far places is the board's to pass (WS18h)
+// the area is spent (QuestOrder::stop); a depth with zones and far places is the board's to pass (WS18h). WS18h:
+// `heldFar`, the group's held far stop (its order when the hold took it) while a present member is short of it: the
+// plan's first stop stays that node until the hold ends it (a member crossing a zone border asks a plan from mid-way,
+// whose far pick may differ): the far route there as priced now, else the held order itself
 inline Plan Build(TravelGraph const& graph, NodeTargets const& targets, std::span<Member const> members,
                   GoalRoute::Depth const& depth = {}, NodeRoute::Meter* meter = nullptr, bool eliteAllowed = true,
-                  UnderWay const& held = {})
+                  UnderWay const& held = {}, QuestOrder const* heldFar = nullptr)
 {
     Plan result;
     std::size_t const count = members.size();
@@ -675,21 +678,38 @@ inline Plan Build(TravelGraph const& graph, NodeTargets const& targets, std::spa
                         members.begin(), members.end(), [&route](Member const& member)
                         { return !FarTaste::FarDestination(route.move.zone, member.bot->race, member.bot->level); });
                 });
-            bool const spent = std::none_of(result.route.orders.begin(), result.route.orders.end(),
-                                            [](QuestOrder const& order) { return !order.expected.empty(); });
-            if (Goals::RoutePlan const* best =
-                    spent ? Goals::BestFarRoute(result.route, members[lowest].bot->race, result.level) : nullptr)
-            {
-                Goals::RoutePlan chosen = *best;
-                result.route.orders = std::move(chosen.orders);
-                result.route.orders.front().stop = QuestStopKind::Far;
-                result.route.worth = chosen.worth;
-                result.route.minutes = chosen.minutes;
-                result.route.walkCalls += chosen.walkCalls;
-                result.route.noWay = false;
-                result.route.cutShort = chosen.cutShort;
-                result.route.move = chosen.move;
-            }
+        }
+        bool const spent = std::none_of(result.route.orders.begin(), result.route.orders.end(),
+                                        [](QuestOrder const& order) { return !order.expected.empty(); });
+        Goals::RoutePlan const* best = nullptr;
+        if (heldFar && heldFar->node && !sick)
+        {
+            auto const there = std::find_if(
+                result.route.farRoutes.begin(), result.route.farRoutes.end(), [heldFar](Goals::RoutePlan const& route)
+                { return !route.orders.empty() && route.orders.front().node == heldFar->node; });
+            best = there != result.route.farRoutes.end() ? &*there : nullptr;
+        }
+        else if (spent && depth.zones)
+            best = Goals::BestFarRoute(result.route, members[lowest].bot->race, result.level);
+        if (best)
+        {
+            Goals::RoutePlan chosen = *best;
+            result.route.orders = std::move(chosen.orders);
+            result.route.orders.front().stop = QuestStopKind::Far;
+            result.route.worth = chosen.worth;
+            result.route.minutes = chosen.minutes;
+            result.route.walkCalls += chosen.walkCalls;
+            result.route.noWay = false;
+            result.route.cutShort = chosen.cutShort;
+            result.route.move = chosen.move;
+        }
+        else if (heldFar && heldFar->node && !sick)
+        {
+            result.route.orders.assign(1, *heldFar);
+            result.route.orders.front().stop = QuestStopKind::Far;
+            result.route.minutes = std::max(heldFar->walkMinutes, 0.0f) + std::max(heldFar->minutes, 0.0f);
+            result.route.noWay = false;
+            result.route.cutShort = false;
         }
         result.route.farRoutes.clear();
     }

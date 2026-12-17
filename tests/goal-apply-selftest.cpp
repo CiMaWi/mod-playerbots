@@ -2666,6 +2666,66 @@ void FarRoute()
 // far order stays, in order, then the trip, then the arrival's order; the far goal (its slot, its order, its stops)
 // survives a stop's end, a failed stop, a newer plan, a remembered stop and a stop whose start was refused; a stop the
 // bot was taken from is given again at most FAR_TRIPS times, so the stops end; the trip's count is the trip's alone
+// Groups and guilds WS18h (WS.66): a questing member's order at its group's far stop. NextOrderOnMap gives it on any
+// map; NextFarStop trips while not there, at most FAR_TRIPS when an interlude takes it, fails a trip that ended short
+// by itself, and gives the order on arrival with the arrival's row once; a new far stop counts anew
+void MemberFarStop()
+{
+    using Word = QuestOrderWord;
+    NodeMemory const none;
+    auto const anyOpen = [](QuestOrderNeed const&) { return true; };
+    QuestOrder far = OrderAt(3, 3, Word::Field, {{7, 0, 2}}, 1);
+    far.stop = QuestStopKind::Far;
+    QuestOrder other = OrderAt(9, 9, Word::Field, {{8, 0, 2}}, 0);
+    other.stop = QuestStopKind::Far;
+    {
+        BotGoals goals;
+        TakePlan(goals, RouteOf({far}), 1000);
+        RouteNext const next = NextOrderOnMap(goals, anyOpen, none, 0);
+        Check(next.step == RouteStep::Order && next.order && next.order->node == far.node,
+              "far stop: the group's far stop on another map is given, not passed over (mutant: the map filter)");
+    }
+    {
+        BotGoals goals;
+        goals.run.running = true;
+        FarStopNext const first = NextFarStop(goals, far, false);
+        FarStopNext const shortEnd = NextFarStop(goals, far, false);  // the trip ended by itself short of the place
+        FarStopNext const fresh = NextFarStop(goals, far, false);     // the counts were dropped with the failure
+        Check(first.step == FarStopStep::Trip && first.trips == 1 && shortEnd.step == FarStopStep::Failed &&
+                  shortEnd.trips == 1 && fresh.step == FarStopStep::Trip && fresh.trips == 1,
+              "far stop: a trip that ends short by itself fails the order (mutant: given again)");
+    }
+    {
+        BotGoals goals;
+        goals.run.running = true;
+        std::size_t trips = 0;
+        FarStopNext next = NextFarStop(goals, far, false);
+        while (next.step == FarStopStep::Trip && trips < 10)
+        {
+            ++trips;
+            goals.run.outside = true;  // an interlude took the member from each trip
+            next = NextFarStop(goals, far, false);
+        }
+        Check(trips == FAR_TRIPS && next.step == FarStopStep::Failed,
+              "far stop: trips taken over by interludes are given again, at most FAR_TRIPS (mutant: no bound)");
+    }
+    {
+        BotGoals goals;
+        goals.run.running = true;
+        NextFarStop(goals, far, false);
+        FarStopTripNotStarted(goals);  // dead or in flight: not counted
+        FarStopNext const counted = NextFarStop(goals, far, false);
+        FarStopNext const arrived = NextFarStop(goals, far, true);
+        FarStopNext const again = NextFarStop(goals, far, true);  // given again after an interlude, there
+        FarStopNext const newStop = NextFarStop(goals, other, false);
+        Check(counted.step == FarStopStep::Trip && counted.trips == 1 && arrived.step == FarStopStep::Order &&
+                  arrived.arrivedNow && arrived.trips == 1 && again.step == FarStopStep::Order && !again.arrivedNow &&
+                  newStop.step == FarStopStep::Trip && newStop.trips == 1,
+              "far stop: a trip not started is not counted; there, the order with one arrival row; a new far stop "
+              "counts anew");
+    }
+}
+
 void FarStops()
 {
     constexpr std::uint32_t BLOCK_MS = 10 * 60 * 1000;
@@ -3101,6 +3161,7 @@ int main()
     ShareRefresh();
     OrderToItsEnd();
     FarRoute();
+    MemberFarStop();
     FarStops();
     SeenEmpty();
     DangerMemory();

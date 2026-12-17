@@ -873,6 +873,62 @@ bool StartService(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Q
     return false;
 }
 
+// Groups and guilds WS18h (WS.66): a questing member's share at its group's far stop (GoalApply::NextFarStop): the
+// trip there (TripTo, refused as a lone bot's far trip is), on arrival the order itself with the `quest_field move
+// arrived` row (value the trips, ref the node) and a plan asked, as a lone bot's arrival. A trip that failed ends the
+// order unreached (its node remembered, as a lone bot's) and the group's stop `failed`
+// (QuestGroupBoard::NoteOrderFailed), so the idle step does not give the trip again until the hold's bound
+bool StartFarStop(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, QuestOrder const& held,
+                  std::optional<QuestOrder> const& before, bool moved, char const* word, uint64 log, uint32 now)
+{
+    QuestOrder const order = held;  // `held` is the held plan's, an end or a start may take another
+    bool const arrived =
+        order.mapId == bot->GetMapId() && bot->GetDistance2d(order.x, order.y) <= GoalApply::FAR_ARRIVED_YARDS;
+    GoalApply::FarStopNext const next = GoalApply::NextFarStop(goals, order, arrived);
+    if (next.step == GoalApply::FarStopStep::Failed)
+    {
+        if (GoalApply::EndRouteOrder(goals, order, QuestOrderEnd::Time, log, now, BlockMs(), false))
+            NoteStalled(bot, goals);  // the remembered node's row
+        if (bot->GetGroup())
+            QuestGroupBoard::Instance().NoteOrderFailed(bot->GetGUID().GetRawValue(), order.node);
+        return false;
+    }
+    if (next.step == GoalApply::FarStopStep::Trip)
+    {
+        Place const place{order.mapId, order.x, order.y, order.z};
+        if (!Placed(bot, place, false) || !bot->IsAlive() || bot->IsInFlight() || bot->GetMap()->Instanceable())
+        {
+            GoalApply::FarStopTripNotStarted(goals);
+            GoalApply::OrderNotStarted(goals);
+            return false;
+        }
+        RpgStatus::Start(botAI, RpgStatus::TripTo(PositionOf(place)), word);
+        GoalApply::NoteRouteStart(goals, SpotOf(bot), log);
+        WriteRouteRow(bot, goals);
+        Planner::BotState const& state = botAI->planner;
+        GoalApply::NoteOrderBegun(goals.route, before && SameOrder(*before, order), state.snapshotDue || state.pending,
+                                  moved);
+        return true;
+    }
+    if (!NewRpgInternal::StartRouteOrder(botAI, bot, order, word))
+    {
+        GoalApply::OrderNotStarted(goals);
+        return false;
+    }
+    GoalApply::NoteRouteStart(goals, SpotOf(bot), log);
+    WriteRouteRow(bot, goals);
+    Planner::BotState const& state = botAI->planner;
+    GoalApply::NoteOrderBegun(goals.route, before && SameOrder(*before, order), state.snapshotDue || state.pending,
+                              moved);
+    if (next.arrivedNow)
+    {
+        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::QuestField, "move", "arrived",
+                           static_cast<float>(next.trips), {}, order.node);
+        botAI->planner.AskPlan(ASK_OTHER);
+    }
+    return true;
+}
+
 bool StartRoute(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, uint32 target,
                 char const* word = WorldLog::STATUS_REASON_OTHER)
 {
@@ -891,6 +947,8 @@ bool StartRoute(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, uin
     bool const moved = GoalApply::MovedFrom(goals.route.left, SpotOf(bot));  // questing-4 QU35, review note 1
     if (next.order->stop == QuestStopKind::Service && next.order->services)
         return StartService(botAI, bot, goals, *next.order, before, moved, word, log);
+    if (next.order->stop == QuestStopKind::Far)
+        return StartFarStop(botAI, bot, goals, *next.order, before, moved, word, log, now);
     if (NewRpgInternal::StartRouteOrder(botAI, bot, *next.order, word))
     {
         GoalApply::NoteRouteStart(goals, SpotOf(bot), log);

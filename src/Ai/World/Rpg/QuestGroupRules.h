@@ -490,6 +490,52 @@ inline bool PartyWaitOver(std::uint32_t sinceMs, std::uint32_t nowMs, Tuning con
     return sinceMs && nowMs - sinceMs >= std::min<std::uint32_t>(tuning.WaitSeconds, 86400) * 1000u;
 }
 
+// Groups and guilds WS18h (plan 3.12 point 5): the rest hold. At the group's stop a member begins no pull while a
+// present mate within helpYards rests (out of combat and not full, Upkeep::RestGoesOn), for at most WaitSeconds per
+// wait. Once a wait ran out no new one begins until no mate in reach rests, so a mate that cannot get to full never
+// holds the member in WaitSeconds slices. The clock is the member's own order run's (a new stop starts clean)
+struct RestWait
+{
+    std::uint32_t sinceMs{0};  // getMSTime when the wait began (never 0); 0: none
+    bool over{false};          // the wait ran out and the same rest still goes on
+};
+
+enum class RestStep : std::uint8_t
+{
+    Take,  // no mate rests, or the wait for this rest ran out before: the pull goes on
+    Hold,  // the member stands
+    Over   // the wait ran out at this look: the pull goes on, and the row says so
+};
+
+struct RestAnswer
+{
+    RestStep step{RestStep::Take};
+    bool begun{false};  // the wait's clock started at this look (its row)
+};
+
+// Each look of a member that would begin a pull (out of combat), `mateRests`: a present mate in reach rests
+inline RestAnswer RestStepOf(RestWait& wait, bool mateRests, std::uint32_t nowMs, Tuning const& tuning)
+{
+    if (!mateRests)
+    {
+        wait = {};
+        return {};
+    }
+    if (wait.over)
+        return {};
+    if (!wait.sinceMs)
+    {
+        wait.sinceMs = nowMs ? nowMs : 1;
+        return {RestStep::Hold, true};
+    }
+    if (PartyWaitOver(wait.sinceMs, nowMs, tuning))
+    {
+        wait = {0, true};
+        return {RestStep::Over, false};
+    }
+    return {RestStep::Hold, false};
+}
+
 // The hold of one group's stop, the board entry's (under its mutex; plain data, any thread). Each call answers what
 // changed: the stop that ended and why, and whether a new one is held; the board writes the rows and marks the plan
 // old on an end. A stop over stays shut for the group (Left, in every member's memory for its jobs) until the next one

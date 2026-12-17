@@ -47,6 +47,7 @@
 #include "TestConstraints.h"
 #include "ThreatManager.h"
 #include "Timer.h"
+#include "UpkeepRules.h"
 #include "WorldLog.h"
 #include "WorldLogFormat.h"
 
@@ -71,6 +72,21 @@ bool Present(Player* bot, Player* member)
 {
     return member && member != bot && member->IsInWorld() && member->GetMap() == bot->GetMap() && member->IsAlive() &&
            !QuestGroupBoard::InInterlude(member);
+}
+
+// Groups-guilds WS18h (plan 3.12 point 5): a mate rests: out of combat and not full, below LowHealth or MediumMana or
+// seated with a regen aura (Upkeep::RestGoesOn; the seat as BridgeBotState reads it). Read on the mate's map thread,
+// which is the bot's (Present)
+bool Rests(Player* mate)
+{
+    if (mate->IsInCombat())
+        return false;
+    float const mana = mate->GetMaxPower(POWER_MANA) ? mate->GetPowerPct(POWER_MANA) : -1.0f;
+    bool const seated = mate->IsSitState() &&
+                        (mate->HasAuraType(SPELL_AURA_MOD_REGEN) || mate->HasAuraType(SPELL_AURA_MOD_POWER_REGEN));
+    return Upkeep::RestGoesOn(seated, mate->GetHealthPct(), mana, !mate->IsAlive(),
+                              static_cast<float>(sPlayerbotAIConfig.LowHealth),
+                              static_cast<float>(sPlayerbotAIConfig.MediumMana));
 }
 
 // Questing-2 QS16a: awareness's `decision target left <reason>` row, at most once per creature and minute (rows: the
@@ -254,6 +270,33 @@ std::optional<Planner::QuestFieldExec::SpotChoice> AskSpot(Player* bot, Planner:
         if (step != Planner::QuestGroupRules::PartyStep::Take)
         {
             choice.word = step == Planner::QuestGroupRules::PartyStep::Wait ? SpotWord::Stay : SpotWord::Walk;
+            choice.x = view.x;
+            choice.y = view.y;
+        }
+    }
+    // WS18h (plan 3.12 point 5): the rest hold. A take at the group's stop, out of combat, waits while a present mate
+    // within helpYards rests (Rests), at most WaitSeconds a wait (QuestGroupRules::RestStepOf on the member's board
+    // row), and says so once a wait (`quest_exec wait_rest`, reason `wait` when its clock starts, `over` when it ran
+    // out; value the mates resting, the node in the alternatives). An assist (a mate already fights) and the combat
+    // engine's own fights come before the look; the candidates stay a find, as the party wait's
+    if ((choice.word == SpotWord::Take || choice.word == SpotWord::Move) && !bot->IsInCombat())
+    {
+        uint32 resting = 0;
+        if (Group* const group = bot->GetGroup())
+            for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+            {
+                Player* const mate = ref->GetSource();
+                if (Present(bot, mate) && mate->GetExactDist2d(bot) <= help && Rests(mate))
+                    ++resting;
+            }
+        QuestGroupBoard::RestHold const rest =
+            QuestGroupBoard::Instance().NoteRestWait(bot->GetGUID().GetRawValue(), run.order.node, resting != 0);
+        if (rest.begun || rest.over)
+            Trace(bot, "wait_rest", rest.over ? "over" : "wait", static_cast<float>(resting), questId,
+                  {{"node", static_cast<float>(run.order.node)}});
+        if (rest.hold)
+        {
+            choice.word = SpotWord::Stay;
             choice.x = view.x;
             choice.y = view.y;
         }

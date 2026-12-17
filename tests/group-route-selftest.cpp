@@ -875,6 +875,26 @@ void FarStop()
               std::none_of(near.route.orders.begin(), near.route.orders.end(),
                            [](QuestOrder const& order) { return order.stop != QuestStopKind::Quest; }),
           "far stop: work near keeps the group in its area: " + OrdersText(near.route));
+    // WS18h: the held far stop stays the plan's first stop while a member is short of it, though work near appeared
+    // on the way (a plan asked from mid-way); one the far lane no longer offers is the held order itself
+    if (far)
+    {
+        QuestOrder const heldOrder = plan.route.orders.front();
+        UnderWay const heldStop{heldOrder.word, heldOrder.node};
+        GroupRoute::Plan const kept = GroupRoute::Build(world.graph, *world.targets, MembersOf(world, working), depth,
+                                                        nullptr, true, heldStop, &heldOrder);
+        QuestOrder gone = heldOrder;
+        gone.node = 4242;
+        GroupRoute::Plan const copied = GroupRoute::Build(world.graph, *world.targets, MembersOf(world, working), depth,
+                                                          nullptr, true, {gone.word, gone.node}, &gone);
+        Check(!kept.route.orders.empty() && kept.route.orders.front().node == 2 &&
+                  kept.route.orders.front().stop == QuestStopKind::Far && kept.route.farRoutes.empty() &&
+                  !copied.route.orders.empty() && copied.route.orders.size() == 1 &&
+                  copied.route.orders.front().node == 4242 && copied.route.orders.front().stop == QuestStopKind::Far &&
+                  copied.members.size() == 2,
+              "far stop: a held far stop leads the plan from mid-way (mutant: the near work's stop first): " +
+                  OrdersText(kept.route));
+    }
     std::vector<Bot> const single = {spent[1]};
     GroupRoute::Plan const one = GroupRoute::Build(world.graph, *world.targets, MembersOf(world, single), depth);
     Check(SameRoute(one.route, slow) && !one.route.farRoutes.empty(),
