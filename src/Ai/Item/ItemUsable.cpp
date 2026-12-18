@@ -584,7 +584,8 @@ bool BurstsWith(PlayerbotAI* botAI, BotUsable& usable, Unit* target, std::uint32
     facts.serial = usable.fightSerial;
     facts.caution = -usable.daring;
     facts.instance = bot->GetMap()->Instanceable();
-    facts.recentHard = usable.hardMemory.Recent(usable.fightSerial, MemoryMs());
+    facts.recentHard = !TestConstraints::FirstFight(botAI->testConstraints) &&
+                       usable.hardMemory.Recent(usable.fightSerial, MemoryMs());
     CooldownRules::Result const result = CooldownRules::Decide(
         facts, [bot, &usable]() { return DeadlyGround(bot, usable); }, [target]() { return Guarded(target); });
     if (spellId)
@@ -603,8 +604,6 @@ Situation Sample(PlayerbotAI* botAI, Player* bot, BotUsable& usable, std::uint32
     situation.maxHealth = bot->GetMaxHealth();
     situation.inFight = bot->IsInCombat();
     situation.fightEnded = usable.lastInFight && !situation.inFight;
-    if (situation.inFight && !usable.lastInFight)
-        ++usable.fightSerial;  // a new fight: its item_spend rows begin again
     usable.lastInFight = situation.inFight;
     if (situation.inFight)
         usable.health.Push(nowMs, bot->GetHealth());
@@ -875,6 +874,12 @@ Situation SampleSituation(PlayerbotAI* botAI)
     RefreshReady(bot, *usable, KindsOf(WantedNeeds(usable->sample)));
     AimSight(bot, usable->sample, usable->fight);
     return usable->sample;
+}
+
+void OnFightOpen(PlayerbotAI* botAI)
+{
+    if (botAI && botAI->botUsable)
+        ++botAI->botUsable->fightSerial;  // CF.208: the fight's open; its item_spend and big_cooldown rows begin again
 }
 
 FightDanger const& GetFightDanger(PlayerbotAI* botAI)

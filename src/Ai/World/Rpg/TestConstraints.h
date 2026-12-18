@@ -151,7 +151,7 @@ constexpr Set NODRAW = Set{1} << 50;
 // times shorter, so a test's order ends `time` or `dry` in a minute or two (questing-4 QU55; bit 51)
 constexpr Set QUICKORDER = Set{1} << 51;
 // the bot is slowed (Hamstring's aura on it: half its speed for 15 s), renewed while no flight is under way, so a
-// flight begins held (awareness-2 AS12b, the cases of `fleeing held`; bit 52: 46 is another branch's)
+// flight begins held (awareness-2 AS12b, the cases of the flight's get-free tools; bit 52: 46 is another branch's)
 constexpr Set SLOW = Set{1} << 52;
 constexpr std::uint32_t SLOW_SPELL = 1715;
 // groups and guilds WS13c (WS.31): a case bot forms and joins a questing group by itself only under it; a bot with any
@@ -163,6 +163,10 @@ constexpr Set TAKEQUEST = Set{1} << 54;
 // groups and guilds WS17c: a questing member's breaks ask the one rule no review (PlannerService SubmitGoals), so it
 // never leaves its group by that rule; its activity and interlude leaves stay (bit 55: 54 is another branch's)
 constexpr Set NOLEAVE = Set{1} << 55;
+// combat-foundation CF.209: item use's big cooldown rule (BurstsNow) reads no hard fight remembered, whatever fights
+// the bot has won since its login, so a case of the rule does not hang on a pool bot's history (bit 57; the main
+// line's row, awareness-3 AT61b, has the same bit and name)
+constexpr Set FIRSTFIGHT = Set{1} << 57;
 // combat-foundation CF19a, bit 58 (56 and 57 are other plans' rows): the pull's wait holds while the bot has the
 // strategy
 constexpr Set PULLWAIT = Set{1} << 58;
@@ -288,6 +292,8 @@ constexpr Row ROWS[] = {
      "one rule; nothing to apply"},
     {"pullwait", Kind::Other, PULLWAIT,
      "the pull's wait holds (WaitForAttackStrategy::ShouldWait) while the bot has the strategy; nothing to apply"},
+    {"firstfight", Kind::Other, FIRSTFIGHT,
+     "item use's big cooldown rule (BurstsNow): no hard fight remembered; nothing to apply"},
 };
 
 constexpr Set BitsOf(Kind kind)
@@ -546,6 +552,8 @@ inline bool Steers(Set set) { return (set & STEER) != 0; }
 inline bool KeepsQuestGroup(Set set) { return (set & NOLEAVE) != 0; }
 // pullwait, read by WaitForAttackStrategy::ShouldWait (nothing to apply)
 inline bool PullWaitForced(Set set) { return (set & PULLWAIT) != 0; }
+// firstfight, read by item use's big cooldown rule (BurstsNow; nothing to apply or undo)
+inline bool FirstFight(Set set) { return (set & FIRSTFIGHT) != 0; }
 // asplayer, read by the follow rules (LegReadableAI, FillFollowers): the bot is followed as a player (nothing to
 // apply)
 inline bool FollowedAsPlayer(Set set) { return (set & ASPLAYER) != 0; }

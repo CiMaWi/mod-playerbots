@@ -11144,10 +11144,10 @@ void TestAw17Rows()
               UnitsChanged(3, 2, true) == FightWhy::Joined && UnitsChanged(3, 2, false) == FightWhy::Fewer &&
               UnitsChanged(2, 2, false) == FightWhy::Count && !std::strcmp(Word(FightWhy::Fewer), "fewer"),
           "AW17 moments: an entry or more references is a join, fewer with nobody new a drop (`fewer`), else none");
-    Check(MomentsOf(FleeFacts{false, true, true}) == FleeMoments{} &&
-              MomentsOf(FleeFacts{true, true, false}) == FleeMoments{true, true, false} &&
-              MomentsOf(FleeFacts{true, false, true}) == FleeMoments{true, false, true},
-          "AW17 moments: fleeing, caught (a chaser in reach) and held (a root, slow or stun) only inside a flight");
+    Check(MomentsOf(FleeFacts{false, true}) == FleeMoments{} &&
+              MomentsOf(FleeFacts{true, true}) == FleeMoments{true, true} &&
+              MomentsOf(FleeFacts{true, false}) == FleeMoments{true, false},
+          "AW17 moments: fleeing and caught (a chaser in reach) only inside a flight (CF.210: no held moment)");
     Check(RetreatEndId(41.6f, 12999) == (42u | (12u << 16)) && RetreatEndId(-1.0f, 0) == 0 &&
               RetreatEndId(1e6f, 0xFFFFFFFFu) == 0xFFFFFFFFu,
           "AW17 rows: the end's id, yards | seconds << 16, both capped at 65535");
@@ -12894,12 +12894,11 @@ void TestAs12aAttacksRefused()
                         FlightGateRow const row{kind, purpose, scope, castTime};
                         outsidePasses = outsidePasses && FlightRowPasses(FleeMoments{}, row, healsBot);
                         for (bool const inReach : {false, true})
-                            for (bool const held : {false, true})
-                            {
-                                bool const passes = FlightRowPasses(FleeMoments{true, inReach, held}, row, healsBot);
-                                anyPass = anyPass || passes;
-                                attackRefused = attackRefused && !(attack && passes);
-                            }
+                        {
+                            bool const passes = FlightRowPasses(FleeMoments{true, inReach}, row, healsBot);
+                            anyPass = anyPass || passes;
+                            attackRefused = attackRefused && !(attack && passes);
+                        }
                     }
         toolKinds += anyPass;
     }
@@ -12915,9 +12914,8 @@ void TestAs12aPurposes()
 {
     using spec::Kind;
     using spec::Purpose;
-    FleeMoments const fleeing{true, false, false};
-    FleeMoments const inReach{true, true, false};
-    FleeMoments const held{true, false, true};
+    FleeMoments const fleeing{true, false};
+    FleeMoments const inReach{true, true};
     FlightGateRow const defensive{Kind::Defensive, Purpose::Close, spec::HealScope::One, false};
     FlightGateRow const control{Kind::Control, Purpose::Close, spec::HealScope::One, false};
     FlightGateRow const escape{Kind::MoveTool, Purpose::Escape, spec::HealScope::One, false};
@@ -12934,20 +12932,19 @@ void TestAs12aPurposes()
     Check(!FlightRowPasses(fleeing, slowDefensive, false), "flight gate: a defensive with a cast time is refused");
     Check(FlightRowPasses(fleeing, escape, false) && FlightRowPasses(inReach, escape, false),
           "flight gate: get away: an instant move tool of purpose Escape passes");
-    Check(!FlightRowPasses(fleeing, closer, false) && !FlightRowPasses(inReach, closer, false) &&
-              !FlightRowPasses(held, closer, false),
+    Check(!FlightRowPasses(fleeing, closer, false) && !FlightRowPasses(inReach, closer, false),
           "flight gate: a gap closer (move tool of purpose Close) is refused");
     Check(FlightRowPasses(fleeing, control, false) && FlightRowPasses(inReach, control, false),
           "flight gate: hinder: an instant control row passes");
     FlightGateRow slowControl = control;
     slowControl.castTime = true;
     Check(!FlightRowPasses(inReach, slowControl, false), "flight gate: a control row with a cast time is refused");
-    Check(!FlightRowPasses(fleeing, getFree, false) && !FlightRowPasses(inReach, getFree, false) &&
-              FlightRowPasses(held, getFree, false) && FlightRowPasses(FleeMoments{true, true, true}, getFree, false),
-          "flight gate: get free: a move tool of purpose Free passes only while the bot is held");
+    Check(FlightRowPasses(fleeing, getFree, false) && FlightRowPasses(inReach, getFree, false),
+          "flight gate: get free: an instant move tool of purpose Free passes in any flight (CF.210: its row decides)");
     FlightGateRow slowFree = getFree;
     slowFree.castTime = true;
-    Check(!FlightRowPasses(held, slowFree, false), "flight gate: a get-free tool with a cast time is refused");
+    Check(!FlightRowPasses(fleeing, slowFree, false) && !FlightRowPasses(inReach, slowFree, false),
+          "flight gate: a get-free tool with a cast time is refused");
     Check(FlightRowPasses(fleeing, healOne, true) && !FlightRowPasses(fleeing, healOne, false),
           "flight gate: survive: an instant heal of one passes only when its target is the bot itself");
     Check(!FlightRowPasses(fleeing, healGroup, true) && !FlightRowPasses(fleeing, healHard, true),
@@ -12969,7 +12966,7 @@ void TestAs12aNames()
 {
     using spec::Kind;
     using spec::Purpose;
-    FleeMoments const fleeing{true, false, false};
+    FleeMoments const fleeing{true, false};
     FlightGateRow const escape{Kind::MoveTool, Purpose::Escape, spec::HealScope::One, false};
     FlightGateRow const closer{Kind::MoveTool, Purpose::Close, spec::HealScope::One, false};
     FlightGateRow const defensive{Kind::Defensive, Purpose::Close, spec::HealScope::One, false};
@@ -12995,8 +12992,7 @@ void TestAs12bNames()
 {
     using spec::Kind;
     using spec::Purpose;
-    FleeMoments const fleeing{true, true, false};
-    FleeMoments const held{true, true, true};
+    FleeMoments const fleeing{true, true};
     FlightGateRow const escape{Kind::MoveTool, Purpose::Escape, spec::HealScope::One, false};
     FlightGateRow const closer{Kind::MoveTool, Purpose::Close, spec::HealScope::One, false};
     FlightGateRow const getFree{Kind::MoveTool, Purpose::Free, spec::HealScope::One, false};
@@ -13009,8 +13005,8 @@ void TestAs12bNames()
     std::array<FlightGateRow, 2> const hamstring = {control, control};
 
     Check(!FlightNamePasses(fleeing, charge, false), "flight gate: a pure gap closer is refused (no row passes)");
-    Check(FlightNamePasses(held, freedom, false) && !FlightNamePasses(fleeing, freedom, false),
-          "flight gate: a dispel and a get-free row of one name pass while held, not before");
+    Check(FlightNamePasses(fleeing, freedom, false),
+          "flight gate: a dispel and a get-free row of one name pass while fleeing (CF.210)");
     Check(FlightNamePasses(fleeing, thunderstorm, false), "flight gate: an escape with a mana row passes");
     Check(FlightNamePasses(fleeing, hamstring, false), "flight gate: a hinder with two control rows passes");
     for (Kind const attack : {Kind::Builder, Kind::Spender, Kind::Filler, Kind::Opener, Kind::Aoe, Kind::Proc,
@@ -13018,7 +13014,7 @@ void TestAs12bNames()
     {
         std::array<FlightGateRow, 2> const shared = {
             escape, FlightGateRow{attack, Purpose::Close, spec::HealScope::One, false}};
-        Check(FlightAttackKind(attack) && !FlightNamePasses(held, shared, true),
+        Check(FlightAttackKind(attack) && !FlightNamePasses(fleeing, shared, true),
               "flight gate: a name with an attack row is refused, whatever its other rows");
     }
     for (Kind const other : {Kind::Defensive, Kind::Dispel, Kind::MoveTool, Kind::Heal, Kind::Form, Kind::Renewal,

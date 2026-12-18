@@ -23,6 +23,7 @@
 #include "EventLog.h"
 #include "GenericSpellActions.h"
 #include "Group.h"
+#include "ItemUsable.h"
 #include "LastSpellCastValue.h"
 #include "MovementActions.h"
 #include "NewRpgSoughtTarget.h"
@@ -234,7 +235,10 @@ void OnEnter(Player* player, Unit* enemy)
     // judgement with the log off too, so it opens by its own state, before the tally's gate (not twice: it resets the
     // fight's enemies)
     if (!botAI->awareness || !botAI->awareness->fightOpen)
+    {
         Awareness::OnFightOpen(botAI);
+        ItemUse::OnFightOpen(botAI);  // CF.208: item use's fight serial advances where the fight opens
+    }
     if (!WorldLog::Active())
         return;
 

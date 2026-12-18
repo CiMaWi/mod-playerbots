@@ -3247,22 +3247,20 @@ struct FleeFacts
 {
     bool fleeing = false;        // a flight is under way: from the take to its end
     bool chaserInReach = false;  // a chaser's strike-reach entry is broken: the bot stands within that reach
-    bool heldAura = false;       // a root, slow (a daze is one) or stun effect on the bot
 };
 
 struct FleeMoments
 {
     bool fleeing = false;
     bool inReach = false;
-    bool held = false;
 
     bool operator==(FleeMoments const&) const = default;
 };
 
-// The three moments (AS.28's triggers `fleeing`, `fleeing in reach`, `fleeing held`), false outside a flight
+// The two moments (AS.28's triggers `fleeing` and `fleeing in reach`), false outside a flight
 constexpr FleeMoments MomentsOf(FleeFacts const& facts)
 {
-    return FleeMoments{facts.fleeing, facts.fleeing && facts.chaserInReach, facts.fleeing && facts.heldAura};
+    return FleeMoments{facts.fleeing, facts.fleeing && facts.chaserInReach};
 }
 
 // The `Retreat` end row's id (AW17): the yards walked (whole, at most 65535) | the whole seconds since the take (at

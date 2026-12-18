@@ -213,7 +213,7 @@ struct Store
     std::uint32_t fightRefs = 0;
     // AW17 (§3.10 parts 4, 5): the flight under way (its take to its end; the step runs while it holds, on the bot's
     // map thread), whether this fight had one (FightInput::fled: set at the take, from `fleeing` at the next open), its
-    // clock, the three moments for AW58 (cleared at the end), the pets and guardians it holds passive, and what the end
+    // clock, the two moments for AW58 (cleared at the end), the pets and guardians it holds passive, and what the end
     // row reads: the map, the yards walked from the last place, the health at the take and the lowest since
     bool fleeing = false;
     bool fled = false;
@@ -586,8 +586,8 @@ AwarenessRules::FightAnswer const* FightJudgement(PlayerbotAI* botAI);
 bool LeaveWaits(PlayerbotAI* botAI);
 // AW17 (§3.10 part 4): whether a flight is under way, in constant time (the retreat's multiplier)
 bool Fleeing(PlayerbotAI const* botAI);
-// AS12a: the flight's three moments of its last step (the triggers `fleeing`, `fleeing in reach`, `fleeing held` and
-// the gate's get-free rows); all false outside a flight. O(1)
+// AS12a: the flight's two moments of its last step (the triggers `fleeing` and `fleeing in reach`); all false outside
+// a flight. O(1)
 AwarenessRules::FleeMoments Moments(PlayerbotAI const* botAI);
 // AW17, AS11b, the take (the action `retreat`, once per fight): the chasers read and the forecast asked (AS.27); a
 // flight the bot would not live through is not taken (the answer turns stay; a `Retreat refused` row). Taken: the bot

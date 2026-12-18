@@ -55,7 +55,8 @@ struct BotUsable
         Cause cause{Cause::None};
     };
     std::vector<Blocked> blocked;  // offered entries Check refused lately: the offer skips them for BLOCK_MS
-    // WI16: the item_spend rows: the fight (counted when one begins) and per need the verdict last written in it
+    // WI16: the item_spend rows: the fight (counted at its open, OnFightOpen) and per need the verdict last written
+    // in it
     std::uint32_t fightSerial{0};
     std::uint32_t spendFight{0};
     std::array<std::uint8_t, NEED_COUNT> spendNoted{};  // 0: none yet, else spend bit 0x80 | reason + 1
@@ -88,6 +89,10 @@ void MarkUsableDirty(PlayerbotAI* botAI);
 // cooldown (CombatRecord::BigCooldown) is used freely, while a big one and spell id 0 (an item's or a racial's burst)
 // ask the big cooldown rule (CooldownRules.h). A big spell's verdict is a big_cooldown decision row
 bool BurstsNow(PlayerbotAI* botAI, Unit* target, std::uint32_t spellId, bool* holds = nullptr);
+// CF.208: a fight opens (CombatTally::OnEnter, beside awareness's open): the bot's fight serial advances, so the
+// ground, the hard-fight memory, the error's seed and the item_spend and big_cooldown marks are the fight's own. Never
+// makes the cache (a bot without one has nothing keyed to an earlier fight)
+void OnFightOpen(PlayerbotAI* botAI);
 // The fight's offer (MakeOffer over the fight list and the sampled situation), shared by the triggers and the action
 // of the "item fight" strategy; made at most once per OFFER_MS (ItemUsable.cpp), at once after a use or a rebuild.
 // A consumed candidate's verdict is an item_spend decision row, once per fight and need, again when it changes
