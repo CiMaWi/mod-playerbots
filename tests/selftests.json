@@ -528,6 +528,15 @@
             "success": "group-purpose: \\d+ passed, 0 failed"
         },
         {
+            "file": "group-claims-selftest.cpp",
+            "includes": [
+                "src/Bot/Engine",
+                "src/Util",
+                "{core}/src/common"
+            ],
+            "success": "group-claims: \\d+ passed, 0 failed"
+        },
+        {
             "file": "assembly-rules-selftest.cpp",
             "includes": [
                 "src/Ai/World/Rpg",
