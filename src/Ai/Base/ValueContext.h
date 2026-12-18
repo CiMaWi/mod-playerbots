@@ -243,6 +243,7 @@ public:
         creators["repair cost"] = &ValueContext::repair_cost;
         creators["train cost"] = &ValueContext::train_cost;
         creators["enemy healer target"] = &ValueContext::enemy_healer_target;
+        creators["interrupt pick"] = &ValueContext::interrupt_pick;
         creators["focus target"] = &ValueContext::focus_target;
         creators["snare target"] = &ValueContext::snare_target;
         creators["formation"] = &ValueContext::formation;
@@ -519,6 +520,7 @@ private:
     static UntypedValue* repair_cost(PlayerbotAI* botAI) { return new RepairCostValue(botAI); }
     static UntypedValue* train_cost(PlayerbotAI* botAI) { return new TrainCostValue(botAI); }
     static UntypedValue* enemy_healer_target(PlayerbotAI* botAI) { return new EnemyHealerTargetValue(botAI); }
+    static UntypedValue* interrupt_pick(PlayerbotAI* botAI) { return new InterruptPickValue(botAI); }
     static UntypedValue* focus_target(PlayerbotAI* botAI) { return new FocusTargetValue(botAI); }
     static UntypedValue* snare_target(PlayerbotAI* botAI) { return new SnareTargetValue(botAI); }
     static UntypedValue* speed(PlayerbotAI* botAI) { return new SpeedValue(botAI); }

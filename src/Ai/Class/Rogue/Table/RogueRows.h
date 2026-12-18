@@ -25,10 +25,9 @@ inline constexpr auto SurviveRows =
                spec::Defensive("cloak of shadows", HealthTier::Critical),
                spec::Defensive("vanish", HealthTier::Low).Instead("medium threat"));
 
-// Interrupt: Kick, Kidney Shot as its link on Kick's own condition, Kick on an enemy healer
-inline constexpr auto InterruptRows =
-    spec::Rows(spec::Interrupt("kick"), spec::Interrupt("kidney shot").Instead("kick"),
-               spec::Interrupt("kick on enemy healer", spec::Who::EnemyHealer));
+// Interrupt: Kick, Kidney Shot (a stun stops any cast of a unit it lands on: CF.125), Kick on an enemy healer
+inline constexpr auto InterruptRows = spec::Rows(spec::Interrupt("kick"), spec::Interrupt("kidney shot"),
+                                                 spec::Interrupt("kick on enemy healer", spec::Who::EnemyHealer));
 
 // Move, at its head: Stealth for a crowd-control target (option "cc"), on the engaged target (option "stealth") and
 // on the approach to a target out of melee

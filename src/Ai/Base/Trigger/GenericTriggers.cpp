@@ -471,8 +471,9 @@ bool InterruptSpellTrigger::IsActive()
     if (!SpellTrigger::IsActive())
         return false;
 
+    // CF.125 (4): due when the tool's one pick is the bot's target (the EnemyHealer row takes another unit)
     Unit* const target = GetTarget();
-    if (!botAI->IsInterruptableSpellCasting(target, getName()))
+    if (!target || context->GetValue<Unit*>("interrupt pick", getName())->Get() != target)
         return botAI->TacticEnabledHere(TacticId::Interrupt) && InterruptSeesEndedBar(botAI, target, getName());
 
     // G5b: with the Interrupt tactic on here, the kick waits for the bot's decision on the cast (ArenaInterrupt.h)

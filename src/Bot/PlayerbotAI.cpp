@@ -60,6 +60,7 @@
 #include "GhostWait.h"
 #include "GridNotifiers.h"
 #include "GridNotifiersImpl.h"
+#include "GroupClaimsBot.h"
 #include "GroupPurposeMgr.h"
 #include "GuildMgr.h"
 #include "HeldTrip.h"
@@ -4087,9 +4088,14 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
         {
             if (!PetPressable(pet, spellInfo, target))
                 return false;
+            // CF.125: the pet's press claims for its owner, read before it runs (it may stop the cast it claims)
+            GroupClaims::Press const claimPress = GroupClaims::ReadPress(pet, spellInfo, target);
             bot->GetSession()->HandlePetActionHelper(pet, pet->GetGUID(), spellId, ACT_ENABLED, target->GetGUID());
             // the action set the pet's cooldown when it cast (the check above left none)
-            return pet->HasSpellCooldown(spellId);
+            bool const pressed = pet->HasSpellCooldown(spellId);
+            if (pressed)
+                GroupClaims::Write(this, claimPress, spellId, spellInfo->CalcCastTime(pet));
+            return pressed;
         }
 
         bool autocast = false;
@@ -4315,6 +4321,9 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
     // before the cast, which stops it)
     bool const tallyInterrupt = fightTally.IsOpen() && spellInfo->HasEffect(SPELL_EFFECT_INTERRUPT_CAST);
     bool const interruptVain = tallyInterrupt && !CombatRecord::CastStoppable(target);
+    // CF.125: the press's claim by its effect, read before the cast (which may stop the cast it claims); a press at a
+    // place (no unit target) claims nothing
+    GroupClaims::Press const claimPress = GroupClaims::ReadPress(bot, spellInfo, targets.GetUnitTarget());
 
     if (counting)
     {
@@ -4422,6 +4431,8 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
     }
 
     forceRebuff.NoteCast(spellInfo);
+    // the press started: its claim (a refused press wrote none above)
+    GroupClaims::Write(this, claimPress, spellId, static_cast<uint32>(std::max(0, spell->GetCastTime())));
 
     if (tallyInterrupt)
         fightTally.NoteInterrupt(interruptVain);

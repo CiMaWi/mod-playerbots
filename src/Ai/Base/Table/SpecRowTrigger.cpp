@@ -13,6 +13,7 @@
 #include "GenericSpellActions.h"
 #include "GenericBuffUtils.h"
 #include "GenericTriggers.h"
+#include "GroupClaimsBot.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "SharedDefines.h"
@@ -189,6 +190,24 @@ private:
     Value<Unit*>* unit = nullptr;
 };
 
+// A Taunt row (CF.125): the target left the bot, and no taunt of another bot of the group is seen on it (never missed)
+class TauntTrigger : public LoseAggroTrigger
+{
+public:
+    TauntTrigger(PlayerbotAI* botAI) : LoseAggroTrigger(botAI) {}
+
+    bool IsActive() override
+    {
+        if (!LoseAggroTrigger::IsActive())
+            return false;
+        Unit* const target = context->GetValue<Unit*>("current target")->Get();
+        if (!target)
+            return true;
+        GroupClaims::Key const key = GroupClaims::UnitKey(GroupClaims::Kind::Taunt, target->GetGUID().GetRawValue());
+        return !GroupClaims::SeenKey(botAI, key);
+    }
+};
+
 // A Recover row of a resource other than mana (CF.78, I-C3): due within 2 s of a cast gate refusal for it
 class GateRefusedTrigger : public Trigger
 {
@@ -245,7 +264,7 @@ Rule Make(PlayerbotAI* botAI, spec::Row const& row, std::string const& spell, st
                 owned(new TargetAuraDispelTrigger(botAI, spell, dispelType));
             break;
         case spec::Kind::Taunt:
-            rule.registered = "lose aggro";
+            owned(new TauntTrigger(botAI));
             break;
         case spec::Kind::Interrupt:
             if (row.who == spec::Who::Target)

@@ -12,43 +12,33 @@
 #include "ArenaInterruptSpells.h"
 #include "BotTactics.h"
 #include "FocusState.h"
+#include "GroupClaimsBot.h"
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
 #include "ServerFacade.h"
 #include "Timer.h"
 
+Unit* InterruptPickValue::Calculate()
+{
+    return GroupClaims::PickCast(botAI, botAI->GetAiObjectContext()->GetValue<uint32>("spell id", qualifier)->Get());
+}
+
+// CF.125 (4): the tool's one pick when it is another unit than the bot's target; the Interrupt tactic's decision still
+// gates it where the tactic is on (CF.97)
 Unit* EnemyHealerTargetValue::Calculate()
 {
-    std::string const spell = qualifier;
-    // G5b: a bot that knows the Interrupt tactic weighs the casts of the fight's enemies; else the first helpful cast
-    if (botAI->TacticEnabledHere(TacticId::Interrupt) && botAI->GetTactics().TacticActive(TacticId::Interrupt))
-        return BestInterruptTarget(spell);
+    Unit* const pick = botAI->GetAiObjectContext()->GetValue<Unit*>("interrupt pick", qualifier)->Get();
+    if (!pick || pick == botAI->GetAiObjectContext()->GetValue<Unit*>("current target")->Get())
+        return nullptr;
 
-    GuidVector attackers = botAI->GetAiObjectContext()->GetValue<GuidVector>("attackers")->Get();
-    Unit* target = botAI->GetAiObjectContext()->GetValue<Unit*>("current target")->Get();
-    for (ObjectGuid const guid : attackers)
-    {
-        Unit* unit = botAI->GetUnit(guid);
-        if (!unit || unit == target)
-            continue;
+    if (botAI->TacticEnabledHere(TacticId::Interrupt) && !botAI->GetTactics().DecideInterrupt(pick))
+        return nullptr;
 
-        if (ServerFacade::instance().GetDistance2d(bot, unit) > botAI->GetRange("spell"))
-            continue;
-
-        if (!botAI->IsInterruptableSpellCasting(unit, spell))
-            continue;
-
-        Spell* spell = unit->GetCurrentSpell(CURRENT_GENERIC_SPELL);
-        if (spell && spell->m_spellInfo->IsPositive())
-            return unit;
-
-        spell = unit->GetCurrentSpell(CURRENT_CHANNELED_SPELL);
-        if (spell && spell->m_spellInfo->IsPositive())
-            return unit;
-    }
-
-    return nullptr;
+    return pick;
 }
+
+// Parked (CF.97): the Interrupt tactic's own choice before CF.125's one pick (G5b), kept as reference until D3a-study's
+// slice proves the pick; nothing calls it
 
 Unit* EnemyHealerTargetValue::BestInterruptTarget(std::string const& spell)
 {
