@@ -1128,7 +1128,6 @@ bool NewRpgTravelAction::StepTravel(HeldTrip* data, TravelProgress::Overdue over
         case TravelLegs::Act::Arrived:
             return Arrive(*data);
         case TravelLegs::Act::Walk:
-        {
             // A transport leg's approach: on the world mesh to the boarding row's dock point (no graph link, no
             // probe of a walk piece)
             if (trip.legIdx < trip.legs.size() && trip.legs[trip.legIdx].type == TravelRoute::LegType::Transport)
@@ -1150,9 +1149,6 @@ bool NewRpgTravelAction::StepTravel(HeldTrip* data, TravelProgress::Overdue over
             // Along a graph link: its stored points (WT58); the engine's "no path" at its far node refused it
             if (trip.walk.mode == TravelWalk::Mode::Refused)
                 return LegFailed(*data, TravelLegs::FailReason::NoPath);
-            // AT61b: the walk's own end, the waypoint (or the stand point round the goal, below); a stored or probed
-            // point ordered on the way there is a piece of the walk
-            TravelRoute::Point own = next.target;
             next.target = WalkLinkTarget(data->trip, seen.bot, next.target);
             // Off the graph: the navmesh probe's points (WT56); a walk the navmesh refused fails the leg at once, and
             // the replan leaves it out, also where the bot stands off the mesh (WT.56: one path for a refused walk)
@@ -1164,12 +1160,9 @@ bool NewRpgTravelAction::StepTravel(HeldTrip* data, TravelProgress::Overdue over
                     return StartRefused(*data, true);
                 return LegFailed(*data, TravelLegs::FailReason::NoWalk);
             }
-            data->trip.lastTarget = next.target;
-            if (data->trip.piece.standEnd && data->trip.piece.For(trip.legIdx, trip.next))
-                own = {own.mapId, data->trip.piece.end.x, data->trip.piece.end.y, data->trip.piece.end.z};
+            // AT61b: the order is a piece of the walk to its own end (WalkOwnEnd)
             return MoveFarTo(WorldPosition(next.target.mapId, next.target.x, next.target.y, next.target.z),
-                             WorldPosition(own.mapId, own.x, own.y, own.z));
-        }
+                             WalkOwnEnd(*data, next.target));
         case TravelLegs::Act::UseTrigger:
             return UsePortal(*data);
         case TravelLegs::Act::UseObject:

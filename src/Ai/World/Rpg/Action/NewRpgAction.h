@@ -302,6 +302,9 @@ private:
     // point); empty: dest
     bool MoveFarTo(WorldPosition dest, WorldPosition const& ownEnd = WorldPosition());
     bool MoveFarToImpl(HeldTrip& travel, WorldPosition dest, WorldPosition const& ownEnd);
+    // AT61b: a walk order's own end, the waypoint (the follower's last target before the order replaced it) or the
+    // stand point round the goal; a stored or probed point ordered on the way there is a piece of the walk
+    static WorldPosition WalkOwnEnd(HeldTrip& data, TravelRoute::Point const& order);
     bool StepTravel(HeldTrip* data, TravelProgress::Overdue overdue);
     bool RequestRoute(HeldTrip& data);
     bool TakeRoute(HeldTrip& data);

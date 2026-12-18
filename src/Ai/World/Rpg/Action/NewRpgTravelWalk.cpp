@@ -8,6 +8,7 @@
 #include <chrono>
 #include <limits>
 #include <string>
+#include <utility>
 
 #include "BotTravel.h"
 #include "DetourNavMeshQuery.h"
@@ -189,6 +190,15 @@ TravelWalk::PieceWalk NewRpgInternal::ProbeWalkPiece(Player* bot, TravelRoute::P
                 TravelWalk::ProbeWord(piece.probe), TravelWalk::WhyWord(piece.why), micros);
     }
     return piece;
+}
+
+WorldPosition NewRpgTravelAction::WalkOwnEnd(HeldTrip& data, TravelRoute::Point const& order)
+{
+    TravelRoute::Point own = std::exchange(data.trip.lastTarget, order);
+    TravelWalk::PieceWalk const& piece = data.trip.piece;
+    if (piece.standEnd && piece.For(data.trip.legIdx, data.trip.next))
+        own = {own.mapId, piece.end.x, piece.end.y, piece.end.z};
+    return WorldPosition(own.mapId, own.x, own.y, own.z);
 }
 
 bool NewRpgTravelAction::MoveFarTo(WorldPosition dest, WorldPosition const& ownEnd)
