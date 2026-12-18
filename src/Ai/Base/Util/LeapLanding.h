@@ -17,9 +17,9 @@
 namespace LeapLanding
 {
 // Whether the bot's leap by `spellId` away from `target` has a landing (FP9). Both leaps go along the line away from
-// the target, so it is asked before the bot turns. The point is the knockback's own (MotionMaster::MoveKnockbackFrom)
-// and for Blink the collision position at the radius. Map update thread only (NavMeshSnap). A spell without a leap
-// effect is not refused.
+// the target, so it is asked before the bot turns; a held bot does not turn, its leap goes along its facing (CF.194).
+// The point is the knockback's own (MotionMaster::MoveKnockbackFrom) and for Blink the collision position at the
+// radius. Map update thread only (NavMeshSnap). A spell without a leap effect is not refused.
 inline bool Holds(Player* bot, Unit* target, uint32 spellId)
 {
     SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(spellId);
@@ -27,6 +27,7 @@ inline bool Holds(Player* bot, Unit* target, uint32 spellId)
         return true;
 
     float dist = 0.0f;
+    bool leapBack = false;
     for (SpellEffectInfo const& effect : spellInfo->GetEffects())
     {
         if (effect.Effect == SPELL_EFFECT_LEAP_BACK)
@@ -34,6 +35,7 @@ inline bool Holds(Player* bot, Unit* target, uint32 spellId)
             float const speedXY = effect.MiscValue / 10.0f;
             float const speedZ = effect.CalcValue(bot) / 10.0f;
             dist = 2.0f * (speedZ / static_cast<float>(Movement::gravity)) * speedXY;
+            leapBack = true;
         }
         else if (effect.Effect == SPELL_EFFECT_LEAP)
             dist = effect.CalcRadius(bot);
@@ -43,7 +45,9 @@ inline bool Holds(Player* bot, Unit* target, uint32 spellId)
         return true;
 
     Position landing = bot->GetPosition();
-    bot->MovePositionToFirstCollision(landing, dist, target->GetAngle(bot) - bot->GetOrientation());
+    bot->MovePositionToFirstCollision(
+        landing, dist,
+        LeapAngle(bot->HasUnitState(UNIT_STATE_CONTROLLED), leapBack, target->GetAngle(bot) - bot->GetOrientation()));
     Map* const map = bot->GetMap();
     float const x = landing.GetPositionX();
     float const y = landing.GetPositionY();

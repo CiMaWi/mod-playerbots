@@ -21,7 +21,7 @@ inline constexpr auto ProtectionRows = spec::Rows(
     // Survive: Shield Wall from low health, before the critical tier's answers (WARRIOR-01)
     spec::Defensive("shield wall", spec::HealthTier::Low), spec::Defensive("last stand", spec::HealthTier::Critical),
     spec::Defensive("intimidating shout", spec::HealthTier::Critical),
-    spec::Defensive("enraged regeneration", spec::HealthTier::Critical), BerserkerRage,
+    spec::Defensive("enraged regeneration", spec::HealthTier::Critical),
     spec::Defensive("spell reflection", spec::HealthTier::Critical).Instead("spell reflection"),
     // Interrupt: the taunts, then the interrupts
     spec::Taunt("taunt"), spec::Taunt("heroic throw"), spec::Taunt("shield slam"),
@@ -31,8 +31,8 @@ inline constexpr auto ProtectionRows = spec::Rows(
     // Move: the stance heads it, then Heroic Throw and Charge; walking is the role's node
     spec::Form("defensive stance"), spec::MoveTool("heroic throw", spec::Purpose::Close),
     spec::MoveTool("charge", spec::Purpose::Close),
-    // Flight (awareness AS12b): the move tools, the racials, the hinders
-    race::RaceRows, FleeConcussionRow,
+    // Flight (awareness AS12b): the move tools, the class's and the race's freeing tools, the hinders
+    BerserkerRage, race::RaceRows, FleeConcussionRow,
     // Rotation; Thunder Clap's action is no debuff action: the old trigger keeps the rule
     spec::Renewal("thunder clap", spec::Subject::Target).Instead("thunder clap"),
     spec::Renewal("shield block", spec::Subject::Self), spec::Control("concussion blow").Instead("concussion blow"),

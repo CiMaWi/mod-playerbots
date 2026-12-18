@@ -287,6 +287,13 @@ public:
     Value<Unit*>* GetTargetValue() override;
 };
 
+// Hand of Freedom on the bot itself: the paladin tables' Free row (CF.192)
+class CastHandOfFreedomAction : public CastBuffSpellAction
+{
+public:
+    CastHandOfFreedomAction(PlayerbotAI* botAI) : CastBuffSpellAction(botAI, "hand of freedom") {}
+};
+
 class CastHandOfFreedomOnPartyAction : public CastBuffSpellAction, public PartyMemberActionNameSupport
 {
 public:

@@ -20,13 +20,10 @@ constexpr uint32 SPELL_VIGILANCE = 50720;
 constexpr uint32 SPELL_SHATTERING_THROW = 64382;
 }
 
+// The hold is the caller's: the table's Free row (CF.191) or the non-combat "fear sleep sap" line
 bool CastBerserkerRageAction::isUseful()
 {
-    return (bot->HasAuraType(SPELL_AURA_MOD_FEAR) ||
-           bot->HasAuraWithMechanic(1 << MECHANIC_SLEEP) ||
-           bot->HasAuraWithMechanic(1 << MECHANIC_SAPPED))
-        && !botAI->HasAura("berserker rage", bot)
-        && CastSpellAction::isUseful();
+    return !botAI->HasAura("berserker rage", bot) && CastSpellAction::isUseful();
 }
 
 bool CastSunderArmorAction::isUseful()

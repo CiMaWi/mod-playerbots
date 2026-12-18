@@ -131,6 +131,7 @@ public:
         creators["summon gargoyle"] = &DeathKnightAiObjectContextInternal::summon_gargoyle;
         creators["anti-magic shell"] = &DeathKnightAiObjectContextInternal::anti_magic_shell;
         creators["anti-magic zone"] = &DeathKnightAiObjectContextInternal::anti_magic_zone;
+        creators["lichborne"] = &DeathKnightAiObjectContextInternal::lichborne;
         creators["ghoul frenzy"] = &DeathKnightAiObjectContextInternal::ghoul_frenzy;
         creators["corpse explosion"] = &DeathKnightAiObjectContextInternal::corpse_explosion;
         // Frost
@@ -188,6 +189,7 @@ private:
     static Action* summon_gargoyle(PlayerbotAI* botAI) { return new CastSummonGargoyleAction(botAI); }
     static Action* anti_magic_shell(PlayerbotAI* botAI) { return new CastAntiMagicShellAction(botAI); }
     static Action* anti_magic_zone(PlayerbotAI* botAI) { return new CastAntiMagicZoneAction(botAI); }
+    static Action* lichborne(PlayerbotAI* botAI) { return new CastLichborneAction(botAI); }
     static Action* ghoul_frenzy(PlayerbotAI* botAI) { return new CastGhoulFrenzyAction(botAI); }
     static Action* corpse_explosion(PlayerbotAI* botAI) { return new CastCorpseExplosionAction(botAI); }
     // Frost

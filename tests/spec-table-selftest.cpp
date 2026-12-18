@@ -529,6 +529,14 @@ inline constexpr auto ProcNoEffect = spec::Rows(spec::Proc("lava burst", ""), sp
 inline constexpr auto AoeOne = spec::Rows(spec::Aoe("chain lightning", spec::Centre::Target, 1), spec::Filler("melee"));
 inline constexpr auto AoeFive =
     spec::Rows(spec::Aoe("chain lightning", spec::Centre::Target, 5), spec::Filler("melee"));
+// CF.191: a Free row names what it frees, unless an Instead trigger decides it
+inline constexpr auto FreeNoMask =
+    spec::Rows(spec::MoveTool("escape artist", spec::Purpose::Free), spec::Filler("melee"));
+inline constexpr auto FreeMask =
+    spec::Rows(spec::MoveTool("escape artist", spec::Purpose::Free).Frees(spec::MechanicMask(spec::Mechanic::Root)),
+               spec::Filler("melee"));
+inline constexpr auto FreeInstead =
+    spec::Rows(spec::MoveTool("escape artist", spec::Purpose::Free).Instead("x"), spec::Filler("melee"));
 inline constexpr auto TooManyWhen =
     spec::Rows(spec::Spender("x").When(spec::Solo(), spec::Solo(), spec::Solo(), spec::Solo()), spec::Filler("melee"));
 inline constexpr auto TooManyNeeds = spec::Rows(
@@ -594,6 +602,10 @@ static_assert(spec::Check(ReservedWithInstead) == spec::Fault::None);
 static_assert(spec::Check(ProcNoEffect) == spec::Fault::ProcWithoutEffect);
 static_assert(spec::Check(AoeOne) == spec::Fault::AoeCount);
 static_assert(spec::Check(AoeFive) == spec::Fault::AoeCount);
+static_assert(spec::Check(FreeNoMask) == spec::Fault::FreeWithoutMask);
+static_assert(spec::Check(FreeMask) == spec::Fault::None);
+static_assert(spec::Check(FreeInstead) == spec::Fault::None);
+static_assert(spec::MechanicMask(spec::Mechanic::Root, spec::Mechanic::Snare) == ((1ULL << 7) | (1ULL << 11)));
 static_assert(spec::Check(TooManyWhen) == spec::Fault::TooManyTerms);
 static_assert(spec::Check(TooManyNeeds) == spec::Fault::TooManyTerms);
 static_assert(spec::Check(RageRecover) == spec::Fault::MissingInput);
@@ -1340,6 +1352,52 @@ void TestSelfHealRows()
     Check(spec::CheckRow(self) == spec::Fault::None && spec::GateOf(self) == spec::Gate::HealYield,
           "a Heal row of scope Self passes the row checks and keeps the yield gate of every Heal row");
 }
+
+// CF.191, CF.192: every class table's freeing tools are Free rows with their masks and without Instead; the racials,
+// Will of the Forsaken among them, in every table; the class tools in theirs
+void TestFreeRows()
+{
+    using spec::Mechanic;
+    std::map<std::string, uint64_t> const masks = {
+        {"escape artist", spec::MechanicMask(Mechanic::Root, Mechanic::Snare)},
+        {"every man for himself", spec::LOSS_OF_CONTROL_AND_MOVEMENT},
+        {"will of the forsaken", spec::MechanicMask(Mechanic::Fear, Mechanic::Sleep, Mechanic::Charm)},
+        {"berserker rage", spec::MechanicMask(Mechanic::Fear, Mechanic::Sapped, Mechanic::Knockout)},
+        {"heroic fury", spec::MechanicMask(Mechanic::Root)},
+        {"blink back", spec::MechanicMask(Mechanic::Stun, Mechanic::Root)},
+        {"hand of freedom", spec::MechanicMask(Mechanic::Root, Mechanic::Snare)},
+        {"lichborne", spec::MechanicMask(Mechanic::Charm, Mechanic::Fear, Mechanic::Sleep)}};
+    std::vector<spec::TableView> const tables = RealTables();
+    std::vector<std::string> wrong;
+    std::map<std::string, size_t> tablesWith;
+    for (spec::TableView const& table : tables)
+    {
+        std::set<std::string> seen;
+        for (size_t i = 0; i < table.count; ++i)
+        {
+            spec::Row const& row = table.rows[i];
+            if (row.kind != spec::Kind::MoveTool || row.purpose != spec::Purpose::Free)
+                continue;
+            std::string const action(row.action);
+            auto const known = masks.find(action);
+            if (known == masks.end() || known->second != row.frees || !row.instead.empty() ||
+                !seen.insert(action).second)
+                wrong.push_back(std::string(table.name) + ":" + action);
+        }
+        for (std::string const& action : seen)
+            ++tablesWith[action];
+    }
+    Check(!tables.empty() && wrong.empty(), "every Free row is a known tool with its mask, once, without Instead" +
+                                                (wrong.empty() ? std::string() : " (not: " + wrong.front() + ")"));
+    size_t const all = tables.size();
+    Check(tablesWith["escape artist"] == all && tablesWith["every man for himself"] == all &&
+              tablesWith["will of the forsaken"] == all,
+          "every class table holds the three freeing racials");
+    Check(tablesWith["berserker rage"] == 3 && tablesWith["heroic fury"] == 1 && tablesWith["blink back"] == 4 &&
+              tablesWith["hand of freedom"] == 4 && tablesWith["lichborne"] == 3,
+          "the class tools: berserker rage in the three warrior tables, heroic fury in fury, blink in the four mage "
+          "tables, hand of freedom in the four paladin tables, lichborne in the three death knight tables");
+}
 }  // namespace
 
 int main()
@@ -1366,6 +1424,7 @@ int main()
     TestFillers();
     TestHealYieldGate();
     TestSelfHealRows();
+    TestFreeRows();
     std::printf("%d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

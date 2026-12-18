@@ -127,8 +127,8 @@ public:
 // on (AiFactory); "tactic dispel" ("dispel cc on party") into the cleansers' (priest, paladin, shaman) while the
 // Dispel tactic is. Each part tests its tactic at run time: with it off nothing changes.
 
-// Mutes the racial breaks' old triggers (loss of control, fear charm sleep, movement impaired) where the Trinket
-// tactic acts (enabled here, known at the bot's skill): a racial then fires only as cc matters' answer. Named "pvp
+// Mutes the racial breaks' table rows (RaceRows.h, the Free rule of CF.191) where the Trinket tactic acts (enabled
+// here, known at the bot's skill): a racial then fires only as cc matters' answer. Named "pvp
 // trinket" so that the engine asks it before the "skill" multiplier (a muted action starts no notice or reaction).
 class TacticTrinketMultiplier : public Multiplier
 {

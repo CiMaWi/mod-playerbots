@@ -108,12 +108,13 @@ inline constexpr auto FireDebuffRows =
 inline constexpr auto FillerRows =
     spec::Rows(spec::Filler("shoot").Requires(spec::Wields(spec::Gear::Wand)), spec::Filler("melee"));
 
-// Flight (awareness AS12b, AS.28): Frost Nova and Blink away while a chaser is in strike reach; Blink also breaks a
-// root or stun on the bot
+// Flight (awareness AS12b, AS.28): Frost Nova and Blink away while a chaser is in strike reach; Blink also frees the
+// bot from a stun or root (CF.192)
 inline constexpr auto FleeMoveRows =
     spec::Rows(spec::MoveTool("frost nova", spec::Purpose::Escape).Instead("fleeing in reach"),
                spec::MoveTool("blink back", spec::Purpose::Escape).Instead("fleeing in reach"),
-               spec::MoveTool("blink back", spec::Purpose::Free));
+               spec::MoveTool("blink back", spec::Purpose::Free)
+                   .Frees(spec::MechanicMask(spec::Mechanic::Stun, spec::Mechanic::Root)));
 }  // namespace mage
 
 #endif

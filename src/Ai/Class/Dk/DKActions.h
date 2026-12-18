@@ -136,6 +136,12 @@ public:
     CastAntiMagicShellAction(PlayerbotAI* botAI) : CastBuffSpellAction(botAI, "anti-magic shell") {}
 };
 
+class CastLichborneAction : public CastBuffSpellAction
+{
+public:
+    CastLichborneAction(PlayerbotAI* botAI) : CastBuffSpellAction(botAI, "lichborne") {}
+};
+
 class CastAntiMagicZoneAction : public CastBuffSpellAction
 {
 public:

@@ -7,18 +7,22 @@
 #include "SpecRowTrigger.h"
 
 #include <algorithm>
+#include <array>
+#include <span>
 #include <utility>
 
 #include "AiObjectContext.h"
 #include "AoeValues.h"
 #include "AreaRules.h"
 #include "AttackersValue.h"
+#include "Awareness.h"
 #include "CombatTally.h"
 #include "CombatTarget.h"
 #include "ControlRules.h"
 #include "CureTriggers.h"
 #include "DBCStores.h"
 #include "DefensiveRules.h"
+#include "FreeRules.h"
 #include "GenericBuffUtils.h"
 #include "GenericSpellActions.h"
 #include "GenericTriggers.h"
@@ -30,6 +34,7 @@
 #include "PlayerbotAIConfig.h"
 #include "SharedDefines.h"
 #include "SpecTableStrategy.h"
+#include "SpellAuraEffects.h"
 #include "SpellAuras.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
@@ -45,6 +50,24 @@ static_assert(static_cast<uint32>(spec::DispelType::Magic) == DISPEL_MAGIC);
 static_assert(static_cast<uint32>(spec::DispelType::Curse) == DISPEL_CURSE);
 static_assert(static_cast<uint32>(spec::DispelType::Disease) == DISPEL_DISEASE);
 static_assert(static_cast<uint32>(spec::DispelType::Poison) == DISPEL_POISON);
+// its mechanics the core's
+static_assert(static_cast<uint32>(spec::Mechanic::Charm) == MECHANIC_CHARM);
+static_assert(static_cast<uint32>(spec::Mechanic::Disoriented) == MECHANIC_DISORIENTED);
+static_assert(static_cast<uint32>(spec::Mechanic::Fear) == MECHANIC_FEAR);
+static_assert(static_cast<uint32>(spec::Mechanic::Root) == MECHANIC_ROOT);
+static_assert(static_cast<uint32>(spec::Mechanic::Sleep) == MECHANIC_SLEEP);
+static_assert(static_cast<uint32>(spec::Mechanic::Snare) == MECHANIC_SNARE);
+static_assert(static_cast<uint32>(spec::Mechanic::Stun) == MECHANIC_STUN);
+static_assert(static_cast<uint32>(spec::Mechanic::Freeze) == MECHANIC_FREEZE);
+static_assert(static_cast<uint32>(spec::Mechanic::Knockout) == MECHANIC_KNOCKOUT);
+static_assert(static_cast<uint32>(spec::Mechanic::Polymorph) == MECHANIC_POLYMORPH);
+static_assert(static_cast<uint32>(spec::Mechanic::Banish) == MECHANIC_BANISH);
+static_assert(static_cast<uint32>(spec::Mechanic::Shackle) == MECHANIC_SHACKLE);
+static_assert(static_cast<uint32>(spec::Mechanic::Turn) == MECHANIC_TURN);
+static_assert(static_cast<uint32>(spec::Mechanic::Horror) == MECHANIC_HORROR);
+static_assert(static_cast<uint32>(spec::Mechanic::Daze) == MECHANIC_DAZE);
+static_assert(static_cast<uint32>(spec::Mechanic::Sapped) == MECHANIC_SAPPED);
+static_assert(spec::LOSS_OF_CONTROL_AND_MOVEMENT == IMMUNE_TO_MOVEMENT_IMPAIRMENT_AND_LOSS_CONTROL_MASK);
 // and its resources the fight tally's
 static_assert(static_cast<uint8>(spec::Resource::Mana) == static_cast<uint8>(CombatTally::Resource::Mana));
 static_assert(static_cast<uint8>(spec::Resource::Rage) == static_cast<uint8>(CombatTally::Resource::Rage));
@@ -439,6 +462,74 @@ uint32 SpellIdOf(AiObjectContext* context, std::string_view action)
     CastSpellAction* const cast = dynamic_cast<CastSpellAction*>(context->GetAction(std::string(action)));
     return cast ? context->GetValue<uint32>("spell id", cast->getSpell())->Get() : 0;
 }
+
+// The freeing rule (CF.191, FreeRules.h): a Free row is due while a hold it frees lasts, is not ended by the next hit,
+// and costs the bot something. A charm is not read: a charmed bot does not act
+class FreeRowTrigger : public Trigger
+{
+public:
+    FreeRowTrigger(PlayerbotAI* botAI, uint64 rowFrees) : Trigger(botAI, "free row"), frees(rowFrees) {}
+
+    bool IsActive() override
+    {
+        // O(1) first: the aura lists are walked only while the bot is held
+        if (!bot->HasUnitState(UNIT_STATE_CONTROLLED) && !bot->HasAuraType(SPELL_AURA_MOD_ROOT) &&
+            !bot->HasAuraType(SPELL_AURA_MOD_DECREASE_SPEED))
+            return false;
+
+        std::array<FreeRules::Hold, MAX_HOLDS> holds;
+        size_t count = 0;
+        for (AuraType const type : HOLD_AURAS)
+        {
+            for (AuraEffect const* effect : bot->GetAuraEffectsByType(type))
+            {
+                if (count == holds.size())
+                    break;
+                SpellInfo const* const info = effect->GetSpellInfo();
+                uint64 const mechanics = info->GetEffectMechanicMask(effect->GetEffIndex());
+                if (!(mechanics & frees))
+                    continue;
+                holds[count++] =
+                    FreeRules::Hold{mechanics, effect->GetBase()->GetDuration(), GroupClaims::BreaksByDamage(info)};
+            }
+        }
+        return FreeRules::Due(std::span<FreeRules::Hold const>(holds.data(), count), frees,
+                              !bot->getAttackers().empty(), [this]() { return ReadCosts(); });
+    }
+
+private:
+    static constexpr size_t MAX_HOLDS = 8;
+    static constexpr std::array<AuraType, 5> HOLD_AURAS = {SPELL_AURA_MOD_STUN, SPELL_AURA_MOD_FEAR,
+                                                           SPELL_AURA_MOD_CONFUSE, SPELL_AURA_MOD_ROOT,
+                                                           SPELL_AURA_MOD_DECREASE_SPEED};
+
+    FreeRules::Costs ReadCosts()
+    {
+        FreeRules::Costs costs;
+        costs.danger = ItemUse::GetFightDanger(botAI).danger;
+        costs.fleeing = Awareness::Moments(botAI).fleeing;
+        costs.heals = PlayerbotAI::IsHeal(bot);
+        if (costs.heals)
+        {
+            // the heal rows' target value
+            Unit* const patient = botAI->GetAiObjectContext()->GetValue<Unit*>("party member to heal")->Get();
+            if (patient && patient != bot && patient->IsAlive())
+                costs.patientPct = patient->GetHealthPct();
+            costs.lowLinePct = static_cast<float>(sPlayerbotAIConfig.LowHealth);
+        }
+        costs.melee = !PlayerbotAI::IsRanged(bot);
+        if (costs.melee)
+        {
+            // the reach "enemy out of melee" reads
+            Unit* const target = botAI->GetAiObjectContext()->GetValue<Unit*>("current target")->Get();
+            costs.targetInReach =
+                !target || bot->IsWithinCombatRange(target, sPlayerbotAIConfig.MeleeDistance + CONTACT_DISTANCE);
+        }
+        return costs;
+    }
+
+    uint64 frees;
+};
 }  // namespace
 
 namespace KindRule
@@ -488,9 +579,10 @@ Rule Make(PlayerbotAI* botAI, spec::Row const& row, std::string const& spell, st
                 owned(new InterruptEnemyHealerTrigger(botAI, spell));
             break;
         case spec::Kind::MoveTool:
-            rule.registered = row.purpose == spec::Purpose::Close    ? "enemy out of melee"
-                              : row.purpose == spec::Purpose::Escape ? "enemy is close"
-                                                                     : "fleeing held";
+            if (row.purpose == spec::Purpose::Free)
+                owned(new FreeRowTrigger(botAI, row.frees));  // the freeing rule (CF.191)
+            else
+                rule.registered = row.purpose == spec::Purpose::Close ? "enemy out of melee" : "enemy is close";
             break;
         case spec::Kind::Heal:
             if (row.scope == spec::HealScope::Self)

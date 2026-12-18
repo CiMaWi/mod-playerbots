@@ -54,6 +54,11 @@ inline constexpr auto DiseaseRows =
     spec::Rows(spec::Renewal("icy touch", Subject::TargetMine).Instead("icy touch"),
                spec::Renewal("plague strike", Subject::TargetMine).Instead("plague strike"));
 
+// Move: Lichborne frees the bot from a charm, fear or sleep (CF.192)
+inline constexpr auto FreeRows =
+    spec::Rows(spec::MoveTool("lichborne", spec::Purpose::Free)
+                   .Frees(spec::MechanicMask(spec::Mechanic::Charm, spec::Mechanic::Fear, spec::Mechanic::Sleep)));
+
 // Flight (awareness AS12b, AS.28): Chains of Ice on the nearest chaser in strike reach
 inline constexpr auto FleeHinderRows = spec::Rows(spec::Control("chains of ice").Instead("fleeing in reach"));
 }  // namespace deathknight

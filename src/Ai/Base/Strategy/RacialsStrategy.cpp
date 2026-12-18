@@ -15,7 +15,6 @@ constexpr uint32 SPELL_ARCANE_TORRENT_MANA = 28730;
 constexpr uint32 SPELL_ARCANE_TORRENT_RUNIC_POWER = 50613;
 constexpr uint32 SPELL_WAR_STOMP = 20549;
 constexpr uint32 SPELL_BERSERKING = 26297;
-constexpr uint32 SPELL_WILL_OF_THE_FORSAKEN = 7744;
 constexpr uint32 SPELL_STONEFORM = 20594;
 }  // namespace
 
@@ -54,12 +53,6 @@ void RacialsStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
         triggers.push_back(new TriggerNode("generic boost", {NextAction("berserking", ACTION_NORMAL + 5)}));
     }
 
-    if (bot->HasSpell(SPELL_WILL_OF_THE_FORSAKEN))
-    {
-        triggers.push_back(
-            new TriggerNode("fear charm sleep", {NextAction("will of the forsaken", ACTION_EMERGENCY + 1)}));
-    }
-
     if (bot->HasSpell(SPELL_STONEFORM))
     {
         triggers.push_back(new TriggerNode("poison disease bleed", {NextAction("stoneform", ACTION_DISPEL)}));
@@ -70,6 +63,6 @@ void RacialsStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
         triggers.push_back(new TriggerNode("generic boost", {NextAction("blood fury", ACTION_NORMAL + 5)}));
     }
 
-    // Escape Artist, Every Man for Himself, Gift of the Naaru and Lifeblood are rows of every class table
-    // (RaceRows.h, awareness AS12b); the trinkets are the "item fight" strategy (item use WI15b)
+    // Escape Artist, Every Man for Himself, Will of the Forsaken, Gift of the Naaru and Lifeblood are rows of every
+    // class table (RaceRows.h, awareness AS12b, CF.192); the trinkets are the "item fight" strategy (item use WI15b)
 }

@@ -188,5 +188,3 @@ float AwarenessRetreatMultiplier::GetValue(Action* action)
 bool FleeingTrigger::IsActive() { return Awareness::Moments(botAI).fleeing; }
 
 bool FleeingInReachTrigger::IsActive() { return Awareness::Moments(botAI).inReach; }
-
-bool FleeingHeldTrigger::IsActive() { return Awareness::Moments(botAI).held; }

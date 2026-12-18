@@ -131,8 +131,11 @@ inline constexpr spec::Row HealerDpsConsecration =
 inline constexpr spec::Row HealerDpsExorcism =
     spec::Spender("exorcism").When(spec::Trigger("healer should attack")).Option("healer dps");
 
-// Flight (awareness AS12b, AS.28): Hand of Freedom breaks a root or slow on the bot; Hammer of Justice on a chaser
-inline constexpr auto FleeMoveRows = spec::Rows(spec::MoveTool("hand of freedom on party", spec::Purpose::Free));
+// Flight (awareness AS12b, AS.28): Hand of Freedom frees the bot itself from a root or slow (CF.192); Hammer of Justice
+// on a chaser
+inline constexpr auto FleeMoveRows =
+    spec::Rows(spec::MoveTool("hand of freedom", spec::Purpose::Free)
+                   .Frees(spec::MechanicMask(spec::Mechanic::Root, spec::Mechanic::Snare)));
 inline constexpr auto FleeHinderRows =
     spec::Rows(spec::Control("hammer of justice on snare target").Instead("fleeing in reach"));
 }  // namespace paladin

@@ -126,6 +126,7 @@ public:
         creators["death wish"] = &WarriorAiObjectContextInternal::death_wish;
         creators["recklessness"] = &WarriorAiObjectContextInternal::recklessness;
         creators["berserker rage"] = &WarriorAiObjectContextInternal::berserker_rage;
+        creators["heroic fury"] = &WarriorAiObjectContextInternal::heroic_fury;
         creators["victory rush"] = &WarriorAiObjectContextInternal::victory_rush;
         creators["execute"] = &WarriorAiObjectContextInternal::execute;
         creators["defensive stance"] = &WarriorAiObjectContextInternal::defensive_stance;
@@ -206,6 +207,7 @@ private:
     static Action* death_wish(PlayerbotAI* botAI) { return new CastDeathWishAction(botAI); }
     static Action* recklessness(PlayerbotAI* botAI) { return new CastRecklessnessAction(botAI); }
     static Action* berserker_rage(PlayerbotAI* botAI) { return new CastBerserkerRageAction(botAI); }
+    static Action* heroic_fury(PlayerbotAI* botAI) { return new CastHeroicFuryAction(botAI); }
     static Action* victory_rush(PlayerbotAI* botAI) { return new CastVictoryRushAction(botAI); }
     static Action* execute(PlayerbotAI* botAI) { return new CastExecuteAction(botAI); }
     static Action* defensive_stance(PlayerbotAI* botAI) { return new CastDefensiveStanceAction(botAI); }

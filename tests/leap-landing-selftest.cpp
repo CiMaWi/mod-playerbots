@@ -4,7 +4,8 @@
  * or (at your option) any later version.
  */
 
-// The leap's landing verdict (combat-foundation FP9, CF13e): floor, floor below within a safe fall, none.
+// The leap's landing verdict (combat-foundation FP9, CF13e): floor, floor below within a safe fall, none. A held bot
+// (stun, fear, confusion) does not turn before its leap, which goes along its facing (CF.194, N1).
 
 #include <cstdio>
 #include <vector>
@@ -53,6 +54,13 @@ int main()
     Check(Ask(100.0f, {80.0f}, asks) == Verdict::None, "floor deeper than the fall");
     Check(Ask(100.0f, {}, asks) == Verdict::None, "no floor at all");
     Check(Ask(100.0f, {110.0f}, asks) == Verdict::None, "floor high above is no landing");
+
+    Check(LeapLanding::TurnsFirst(false), "a bot in control turns before its leap");
+    Check(!LeapLanding::TurnsFirst(true), "a held bot does not turn before its leap");
+    Check(LeapLanding::LeapAngle(false, false, 1.0f) == 1.0f && LeapLanding::LeapAngle(false, true, 1.0f) == 1.0f,
+          "after the turn either leap goes away from the target");
+    Check(LeapLanding::LeapAngle(true, false, 1.0f) == 0.0f, "a held bot blinks ahead");
+    Check(LeapLanding::LeapAngle(true, true, 1.0f) == LeapLanding::HALF_TURN_RAD, "a held bot leaps back behind it");
     std::printf("leap-landing selftest: %d/%d checks passed\n", passed, checks);
     return passed == checks ? 0 : 1;
 }

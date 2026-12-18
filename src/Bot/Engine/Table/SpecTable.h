@@ -147,8 +147,41 @@ enum class Purpose : uint8_t
 {
     Close,
     Escape,
-    Free  // breaks a slow or root on the bot (awareness AS.28, AW.49); its rule is "fleeing held"
+    Free  // frees the bot from a hold: the row names what it frees (Frees), its rule is FreeRowTrigger (CF.191)
 };
+
+// The core's Mechanics values (SharedDefines.h) a Free row names, checked where the core is included
+enum class Mechanic : uint8_t
+{
+    Charm = 1,
+    Disoriented = 2,
+    Fear = 5,
+    Root = 7,
+    Sleep = 10,
+    Snare = 11,
+    Stun = 12,
+    Freeze = 13,
+    Knockout = 14,
+    Polymorph = 17,
+    Banish = 18,
+    Shackle = 20,
+    Turn = 23,
+    Horror = 24,
+    Daze = 27,
+    Sapped = 30
+};
+
+template <typename... Mechanics>
+constexpr uint64_t MechanicMask(Mechanics... mechanics)
+{
+    return ((uint64_t{1} << static_cast<uint8_t>(mechanics)) | ...);
+}
+
+// Every loss of control and movement mechanic: the core's IMMUNE_TO_MOVEMENT_IMPAIRMENT_AND_LOSS_CONTROL_MASK
+constexpr uint64_t LOSS_OF_CONTROL_AND_MOVEMENT = MechanicMask(
+    Mechanic::Charm, Mechanic::Disoriented, Mechanic::Fear, Mechanic::Root, Mechanic::Sleep, Mechanic::Snare,
+    Mechanic::Stun, Mechanic::Freeze, Mechanic::Knockout, Mechanic::Polymorph, Mechanic::Banish, Mechanic::Shackle,
+    Mechanic::Turn, Mechanic::Horror, Mechanic::Daze, Mechanic::Sapped);
 
 enum class Centre : uint8_t
 {
@@ -283,6 +316,7 @@ struct Row
     Who who = Who::Target;
     Purpose purpose = Purpose::Close;
     Centre centre = Centre::Target;
+    uint64_t frees = 0;  // a Free row's mechanics (MechanicMask)
     uint32_t count = 0;
     std::array<Term, MAX_WHEN> when{};
     uint8_t whenCount = 0;
@@ -326,6 +360,14 @@ struct Row
     {
         Row row = *this;
         row.effect = aura;
+        return row;
+    }
+
+    // A Free row's mechanics: the holds its tool ends (CF.191)
+    constexpr Row Frees(uint64_t mask) const
+    {
+        Row row = *this;
+        row.frees = mask;
         return row;
     }
 
@@ -674,7 +716,8 @@ enum class Fault : uint8_t
     FinalFillerConditional,
     ExtraRoleWithoutNode,
     FleeTriggerWithoutFlee,
-    StateWithoutTrigger
+    StateWithoutTrigger,
+    FreeWithoutMask
 };
 
 constexpr Fault CheckRow(Row const& row)
@@ -696,6 +739,8 @@ constexpr Fault CheckRow(Row const& row)
         return Fault::ProcWithoutEffect;
     if (row.kind == Kind::Aoe && (row.count < AOE_MIN || row.count > AOE_MAX))
         return Fault::AoeCount;
+    if (row.kind == Kind::MoveTool && row.purpose == Purpose::Free && row.instead.empty() && !row.frees)
+        return Fault::FreeWithoutMask;
     if (row.kind == Kind::Recover && row.instead.empty() &&
         (row.mana == ManaTier::None) == (row.resource == Resource::None || row.resource == Resource::Mana))
         return Fault::MissingInput;

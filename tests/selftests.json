@@ -560,6 +560,14 @@
             "success": "defensive-rules: \\d+ passed, 0 failed"
         },
         {
+            "file": "free-rules-selftest.cpp",
+            "includes": [
+                "src/Ai/Base/Table",
+                "src/Bot/Engine/Table"
+            ],
+            "success": "free-rules: \\d+ passed, 0 failed"
+        },
+        {
             "file": "assembly-rules-selftest.cpp",
             "includes": [
                 "src/Ai/World/Rpg",

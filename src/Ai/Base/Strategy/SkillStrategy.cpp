@@ -87,6 +87,7 @@ std::unordered_map<std::string, SkillNoticeCategory> const& CategoryTable()
         {"pain suppression", C::Defensive},
         {"pain suppression on party", C::Defensive},
         {"guardian spirit on party", C::Defensive},
+        {"hand of freedom", C::Defensive},
         {"hand of freedom on party", C::Defensive},
         {"dispersion", C::Defensive},
         {"blink back", C::Defensive},
