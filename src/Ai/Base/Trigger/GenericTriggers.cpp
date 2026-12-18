@@ -351,15 +351,17 @@ bool BoostTrigger::IsActive()
     if (!BuffTrigger::IsActive())
         return false;
 
-    // G5d: against a player, the burst waits while the Defensive tactic's opponent memory says so (one rule with the
-    // generic boost and the item offer: ItemUse::BurstsNow)
-    return ItemUse::BurstsNow(botAI, AI_VALUE(Unit*, "current target"), balance);
+    // one rule with the big Damage rows, the generic boost and the item offer (ItemUse::BurstsNow, CF.203): against a
+    // player the Defensive tactic's hold, else a big spell asks the big cooldown rule and a short one is used freely
+    if (!spellId)
+        spellId = AI_VALUE2(uint32, "spell id", spell);
+    return ItemUse::BurstsNow(botAI, AI_VALUE(Unit*, "current target"), spellId);
 }
 
 bool GenericBoostTrigger::IsActive()
 {
-    // one rule with the item offer's boost (ItemUse::BurstsNow): against a player the Defensive tactic's hold decides
-    return ItemUse::BurstsNow(botAI, AI_VALUE(Unit*, "current target"), balance);
+    // the racials' bursts, no spell named: the big cooldown rule with no effect length (ItemUse::BurstsNow, CF.203)
+    return ItemUse::BurstsNow(botAI, AI_VALUE(Unit*, "current target"), 0);
 }
 
 bool HealerShouldAttackTrigger::IsActive()

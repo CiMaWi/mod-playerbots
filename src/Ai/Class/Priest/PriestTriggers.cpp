@@ -30,5 +30,3 @@ bool FearWardOnMainTankTrigger::IsActive()
 
     return BuffOnMainTankTrigger::IsActive();
 }
-
-bool ShadowfiendTrigger::IsActive() { return BoostTrigger::IsActive() && !bot->HasSpellCooldown(34433); }

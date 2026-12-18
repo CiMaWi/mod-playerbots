@@ -101,9 +101,12 @@ enum class DecisionKind : uint8_t
     CombatHold,       // casttrace (CF14b, CF.142): the crowd-control pick passed a unit over, choice the first failing
                       // test's word, reason the tool, value the fight's danger; spell, guid; ref the unit's entry
     CombatRelieve,    // casttrace (CF14d, CF.152): relieve's pick passed a unit over, combat_hold's layout (value 0)
+    BigCooldown,      // combat foundation (CF17b, CF.205): a big damage cooldown used or held (CooldownRules.h), choice
+                      // use or hold, reason the rule's word, value the judged danger; danger, skill, fight, place,
+                      // ready; ref the spell
 };
 
-constexpr size_t DECISION_KIND_COUNT = 53;
+constexpr size_t DECISION_KIND_COUNT = 54;
 // clang-format off: a grid of five words per line
 constexpr std::array<std::string_view, DECISION_KIND_COUNT> DECISION_KIND_WORDS = {
     "rpg_status",      "route",           "trip",            "errand",          "inn",
@@ -116,9 +119,9 @@ constexpr std::array<std::string_view, DECISION_KIND_COUNT> DECISION_KIND_WORDS 
     "leave",           "population",      "quest_field",     "assemble",        "offer",
     "fight",           "engine",          "plan_moment",     "strength",        "qgroup",
     "share",           "follow",          "dungeon",         "walk",            "recover",
-    "take",            "combat_hold",     "combat_relieve"};
+    "take",            "combat_hold",     "combat_relieve",  "big_cooldown"};
 // clang-format on
-static_assert(static_cast<size_t>(DecisionKind::CombatRelieve) + 1 == DECISION_KIND_COUNT,
+static_assert(static_cast<size_t>(DecisionKind::BigCooldown) + 1 == DECISION_KIND_COUNT,
               "a word for every decision kind");
 
 // The alternatives a row holds (the last two came with awareness AT2a, their columns after `ref`); Offer keeps the

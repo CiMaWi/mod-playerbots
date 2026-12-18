@@ -16,6 +16,7 @@
 #include "AreaRules.h"
 #include "AttackersValue.h"
 #include "Awareness.h"
+#include "CombatRecord.h"
 #include "CombatTally.h"
 #include "CombatTarget.h"
 #include "ControlRules.h"
@@ -450,6 +451,27 @@ private:
     std::vector<uint32> otherBig;
 };
 
+// The big cooldown rule (CF.203, CooldownRules.h): a Damage row without Instead whose spell cools 2 minutes or more
+// (CombatRecord::BigCooldown) is due when ItemUse::BurstsNow allows the burst on the current target
+class CooldownRowTrigger : public Trigger
+{
+public:
+    CooldownRowTrigger(PlayerbotAI* botAI) : Trigger(botAI, "cooldown row") {}
+
+    // From SpecRowTrigger::Resolve, once the row's spell is known to be big
+    void Hold(uint32 id)
+    {
+        spellId = id;
+        currentTarget = context->GetValue<Unit*>("current target");
+    }
+
+    bool IsActive() override { return ItemUse::BurstsNow(botAI, currentTarget->Get(), spellId); }
+
+private:
+    uint32 spellId = 0;
+    Value<Unit*>* currentTarget = nullptr;
+};
+
 // CF.189, CF.196: a big Defensive spell, by the spell's data: a long cooldown and an aura effect on the bot, that is a
 // unit aura aimed at no area and at no enemy (Intimidating Shout's auras land on the enemies round the caster, so it is
 // not big). A script's aura (Last Stand's health aura) cannot be seen in the data: it stays not big, and class combat
@@ -642,8 +664,13 @@ Rule Make(PlayerbotAI* botAI, spec::Row const& row, std::string const& spell, st
             // the hold (CF.162): due while its pick, `cc target` for the row's spell, has a unit
             owned(new HasCcTargetTrigger(botAI, spell));
             break;
-        default:  // Cooldown, Spender (CF9's cast gate), Filler: no rule; Opener: its gate (spec::GateOf); Pet carries
-                  // Instead
+        case spec::Kind::Cooldown:
+            // a Damage row's big spell: the big cooldown rule (CF.203; Resolve drops it for a short spell); the other
+            // uses have no rule in CF17b (CF.201)
+            if (row.use == spec::CooldownUse::Damage)
+                rule.owned.reset(new CooldownRowTrigger(botAI));
+            break;
+        default:  // Spender (CF9's cast gate), Filler: no rule; Opener: its gate (spec::GateOf); Pet carries Instead
             break;
     }
     return rule;
@@ -696,6 +723,15 @@ void SpecRowTrigger::Resolve()
                 others.push_back(id);
         }
         defensive->Hold(row->kind == spec::Kind::Defensive && BigSpell(ownId), std::move(others));
+    }
+    if (CooldownRowTrigger* const cooldown = dynamic_cast<CooldownRowTrigger*>(rule.owned.get()))
+    {
+        // CF.203: big by the measure's test; a short spell keeps no rule and is used when ready
+        uint32 const id = castSpell.empty() ? 0 : context->GetValue<uint32>("spell id", castSpell)->Get();
+        if (CombatRecord::BigCooldown(id ? sSpellMgr->GetSpellInfo(id) : nullptr))
+            cooldown->Hold(id);
+        else
+            rule.owned.reset();
     }
     gate = spec::GateOf(*row);
     relieveRows.clear();

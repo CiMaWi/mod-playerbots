@@ -12,6 +12,7 @@
 #include <span>
 #include <vector>
 
+#include "CooldownRules.h"
 #include "ItemOfferRules.h"
 #include "ItemSituation.h"
 #include "ItemUsableRules.h"
@@ -25,6 +26,9 @@ class Unit;
 // per tick), and the small snapshot the fight's triggers take. Map thread of the bot only.
 namespace ItemUse
 {
+// CF.205: the big spells whose big_cooldown rows a fight marks (no table has more)
+constexpr std::size_t BIG_NOTED = 4;
+
 // The per-bot cache (PlayerbotAI::botUsable, lazily); not saved
 struct BotUsable
 {
@@ -58,6 +62,15 @@ struct BotUsable
     // CF17a (CF.124): the fight's danger, own and group's, from the sample; made again after a second (DANGER_MS)
     FightDanger danger;
     std::uint32_t dangerMs{0};
+    // CF17b (CF.202, CF.204, CF.205): the hard fights remembered (raw danger, stamped wherever a sample's danger is
+    // made), the fight's ground (read once per fight) and the big_cooldown rows' verdicts per fight and spell
+    CooldownRules::HardMemory hardMemory;
+    std::uint32_t groundFight{0};
+    bool groundRead{false};
+    bool groundDeadly{false};
+    std::uint32_t bigFight{0};
+    std::array<std::uint32_t, BIG_NOTED> bigSpells{};
+    std::array<std::uint8_t, BIG_NOTED> bigNoted{};  // as spendNoted: use bit 0x80 | reason + 1
 };
 
 // The list, rebuilt first when it is dirty; empty for a player without an AI
@@ -70,9 +83,11 @@ KindMask FightKindsOf(PlayerbotAI* botAI);
 bool FightHoldsRepair(PlayerbotAI* botAI);
 // The next UsableOf rebuilds and the next FightOffer is made again (after a use that changes a count or a cooldown)
 void MarkUsableDirty(PlayerbotAI* botAI);
-// GenericBoostTrigger's rule, its one definition (the trigger and the sampler call it): against a player the
-// Defensive tactic's hold decides (holds: the hold is on), else the fight's balance at or below the bar
-bool BurstsNow(PlayerbotAI* botAI, Unit* target, float balance, bool* holds = nullptr);
+// The burst rule, its one definition (CF.203; the boost triggers, the big Damage rows and the sampler call it): against
+// a player the Defensive tactic's hold decides (holds: the hold is on); against any other unit a spell that is no big
+// cooldown (CombatRecord::BigCooldown) is used freely, while a big one and spell id 0 (an item's or a racial's burst)
+// ask the big cooldown rule (CooldownRules.h). A big spell's verdict is a big_cooldown decision row
+bool BurstsNow(PlayerbotAI* botAI, Unit* target, std::uint32_t spellId, bool* holds = nullptr);
 // The fight's offer (MakeOffer over the fight list and the sampled situation), shared by the triggers and the action
 // of the "item fight" strategy; made at most once per OFFER_MS (ItemUsable.cpp), at once after a use or a rebuild.
 // A consumed candidate's verdict is an item_spend decision row, once per fight and need, again when it changes

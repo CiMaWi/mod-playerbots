@@ -25,7 +25,6 @@ BUFF_TRIGGER_A(InnerFireTrigger, "inner fire");
 BOOST_TRIGGER(PowerInfusionTrigger, "power infusion");
 INTERRUPT_TRIGGER(SilenceTrigger, "silence");
 INTERRUPT_HEALER_TRIGGER(SilenceEnemyHealerTrigger, "silence");
-BOOST_TRIGGER_A(ShadowfiendTrigger, "shadowfiend");
 
 class ShadowProtectionTrigger : public BuffTrigger
 {

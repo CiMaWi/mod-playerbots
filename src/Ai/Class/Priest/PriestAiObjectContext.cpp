@@ -94,7 +94,6 @@ public:
         creators["tactic interrupt silence"] = &PriestTriggerFactoryInternal::tactic_interrupt_silence;
         creators["tactic interrupt silence on enemy healer"] =
             &PriestTriggerFactoryInternal::tactic_interrupt_silence_on_enemy_healer;
-        creators["shadowfiend"] = &PriestTriggerFactoryInternal::shadowfiend;
     }
 
 private:
@@ -118,7 +117,6 @@ private:
     static Trigger* shadow_protection_on_party(PlayerbotAI* botAI) { return new ShadowProtectionOnPartyTrigger(botAI); }
     static Trigger* shadow_protection(PlayerbotAI* botAI) { return new ShadowProtectionTrigger(botAI); }
     static Trigger* fear_ward_on_main_tank(PlayerbotAI* botAI) { return new FearWardOnMainTankTrigger(botAI); }
-    static Trigger* shadowfiend(PlayerbotAI* botAI) { return new ShadowfiendTrigger(botAI); }
     static Trigger* tactic_interrupt_silence(PlayerbotAI* botAI)
     {
         return new TacticInterruptTrigger(botAI, new SilenceTrigger(botAI));

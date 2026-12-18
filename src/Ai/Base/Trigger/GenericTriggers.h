@@ -430,25 +430,20 @@ public:
 class BoostTrigger : public BuffTrigger
 {
 public:
-    BoostTrigger(PlayerbotAI* botAI, std::string const spell, float balance = 50.f)
-        : BuffTrigger(botAI, spell, 1), balance(balance) {}
+    BoostTrigger(PlayerbotAI* botAI, std::string const spell) : BuffTrigger(botAI, spell, 1) {}
 
     bool IsActive() override;
 
-protected:
-    float balance;
+private:
+    uint32 spellId = 0;  // the spell's id, looked up until the bot knows the spell
 };
 
 class GenericBoostTrigger : public Trigger
 {
 public:
-    GenericBoostTrigger(PlayerbotAI* botAI, float balance = 50.f)
-        : Trigger(botAI, "generic boost", 1), balance(balance) {}
+    GenericBoostTrigger(PlayerbotAI* botAI) : Trigger(botAI, "generic boost", 1) {}
 
     bool IsActive() override;
-
-protected:
-    float balance;
 };
 
 class HealerShouldAttackTrigger : public Trigger
