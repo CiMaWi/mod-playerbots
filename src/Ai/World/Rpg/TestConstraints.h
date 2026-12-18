@@ -166,6 +166,9 @@ constexpr Set NOLEAVE = Set{1} << 55;
 // groups and guilds WS18h-c: the group's job reads the near route as spent (no near stop with quest work), so it
 // prices the far lane and takes its far stop: a live case of the group's far trip needs no empty area (bit 56)
 constexpr Set NEARSPENT = Set{1} << 56;
+// awareness-3 AT61b: the walk prices the bot's fight at the first fight's default, whatever fights it has won since
+// its login, so a case of the way past against the fight (AT60 rule 2) does not hang on a pool bot's history (bit 57)
+constexpr Set FIRSTFIGHT = Set{1} << 57;
 constexpr std::uint32_t SLOW_PLAN_MS = 40 * 1000;
 constexpr Set FLY_FAILS = FLYFAIL | FLYABORT;
 
@@ -288,6 +291,9 @@ constexpr Row ROWS[] = {
      "one rule; nothing to apply"},
     {"nearspent", Kind::Other, NEARSPENT,
      "group route build (GroupRoute::Build): a member's group reads its near route as spent and takes the far stop; "
+     "nothing to apply"},
+    {"firstfight", Kind::Other, FIRSTFIGHT,
+     "awareness fight time (Awareness::FightSeconds): the first fight's default, whatever fights the bot has won; "
      "nothing to apply"},
 };
 
@@ -547,6 +553,8 @@ inline bool Steers(Set set) { return (set & STEER) != 0; }
 inline bool KeepsQuestGroup(Set set) { return (set & NOLEAVE) != 0; }
 // nearspent, read where the planner's situation is built (Goals::Situation::nearSpent; nothing to apply or undo)
 inline bool NearSpent(Set set) { return (set & NEARSPENT) != 0; }
+// firstfight, read where the bot's fight time is priced (Awareness::FightSeconds; nothing to apply or undo)
+inline bool FirstFight(Set set) { return (set & FIRSTFIGHT) != 0; }
 // asplayer, read by the follow rules (LegReadableAI, FillFollowers): the bot is followed as a player (nothing to
 // apply)
 inline bool FollowedAsPlayer(Set set) { return (set & ASPLAYER) != 0; }

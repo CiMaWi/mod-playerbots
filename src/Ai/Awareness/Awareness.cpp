@@ -1444,8 +1444,10 @@ std::uint32_t WorthHundredths(PlayerbotAI* botAI) { return static_cast<std::uint
 
 float FightSeconds(PlayerbotAI* botAI)
 {
-    return botAI && botAI->awareness ? AwarenessRules::FightSecondsOf(botAI->awareness->fightTime)
-                                     : AwarenessRules::FIGHT_SECONDS_FIRST;
+    // AT61b: a test's bot under `firstfight` is priced as one that has won no fight yet
+    if (!botAI || !botAI->awareness || TestConstraints::FirstFight(botAI->testConstraints))
+        return AwarenessRules::FIGHT_SECONDS_FIRST;
+    return AwarenessRules::FightSecondsOf(botAI->awareness->fightTime);
 }
 
 Rank RankOf(CreatureTemplate const* creatureTemplate)

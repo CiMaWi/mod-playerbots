@@ -120,7 +120,17 @@ enum class Mutant : std::uint8_t
     WalkPastNoSpent,
     WalkPastNoStill,
     WalkRoundsAgain,
-    WalkPastAimsAhead
+    WalkPastAimsAhead,
+    WalkPastToAhead,
+    WalkPastClearsAhead,
+    WalkOpensUnseen,
+    WalkChosenUnbound,
+    WalkDoorForHeld,
+    WalkPieceFinal,
+    WalkPastFirstPoint,
+    WalkOrderEndOnly,
+    WalkPastNoReplan,
+    WalkPastReplansAgain
 };
 
 inline Mutant mutant = Mutant::None;
@@ -1833,6 +1843,11 @@ struct Way
     std::size_t count = 0;
     bool fresh = false;  // its spline has run no longer than FRESH_WAY_MS: the walk ordered it from here
     bool cut = false;    // cut at WAY_YARDS or at WAY_POINTS: its end is no order's
+    // AT61b: the spline is a piece of the way on to the walk's own end (OrderEndOf): the core orders a long
+    // corner-search way in the pieces one move packet carries (PointMovementGenerator::OrderPrecomputedPath), and a
+    // walk may order a carried piece of its way (Steering::NoteWalkEnd); orderEnd: that end
+    bool piece = false;
+    Point orderEnd;
 };
 
 // AT2a3: a way with its heights, the bot's place first: where the bot will stand when a creature's range passes, the
@@ -1889,6 +1904,59 @@ inline Way WayOf(Point bot, Point const* path, std::size_t count, bool fresh)
         way.points[way.count++] = path[i];
     }
     return way;
+}
+
+// AT61b: a spline's end this far or farther from its order's point is a piece's end, not the order's
+constexpr float PIECE_END_YARDS = 5.0f;
+
+// AT61b: an order point this near a walk's noted order is that walk's order (Steering::NoteWalkEnd)
+constexpr float NOTED_ORDER_YARDS = 0.5f;
+
+// AT61b: a walk that orders a carried piece of its way notes the order's point and its own end (the travel walk: the
+// carried end of its order to a waypoint, a link's stored point or a probed point, its own end the waypoint or the
+// stand point round the goal; GoTo's approach: the point within its lookahead, its own end the judged way's end).
+// Every other mover orders its own end
+struct WalkEnd
+{
+    Point order;
+    Point end;
+    bool noted = false;
+};
+
+// AT61b: the end the bot's point order walks to, and whether its spline is a piece of the way on to it: the noted
+// walk's own end where the order is that walk's, else the order's own point (a plain order; the core cuts any order's
+// long way into the pieces one move packet carries, PointMovementGenerator). A piece ends PIECE_END_YARDS or more
+// short of that end
+inline void OrderEndOf(Way& way, Point splineEnd, Point orderPoint, WalkEnd const& noted)
+{
+    bool walks = noted.noted && Length(Sub(orderPoint, noted.order)) <= NOTED_ORDER_YARDS;
+#ifdef STEERING_RULES_MUTANTS
+    if (mutant == Mutant::WalkOrderEndOnly)
+        walks = false;
+#endif
+    way.orderEnd = walks ? noted.end : orderPoint;
+    way.piece = Length(Sub(splineEnd, way.orderEnd)) >= PIECE_END_YARDS;
+}
+
+// AT61b (AT.27, §3.13 rule 2): the way on to the walk's end: a piece's points, then its order's point, cut at
+// WAY_YARDS as WayOf cuts; any other way as it is. Rule 2 judges the walk's end and prices the way past on it: the end
+// of a piece that lies in a creature's keep-out is no walk's end, and the way past lies beyond it
+inline Way LegWay(Way const& way)
+{
+#ifdef STEERING_RULES_MUTANTS
+    if (mutant == Mutant::WalkPieceFinal)
+        return way;
+#endif
+    if (!way.piece || way.cut || !way.count)
+        return way;
+    std::array<Point, WAY_POINTS> path{};
+    std::size_t count = 0;
+    for (std::size_t i = 1; i < way.count; ++i)
+        path[count++] = way.points[i];
+    if (count == path.size())
+        return way;
+    path[count++] = way.orderEnd;
+    return WayOf(way.points[0], path.data(), count, way.fresh);
 }
 
 inline float WayLength(Way const& way)
@@ -2189,7 +2257,7 @@ inline bool Withdraws(Way const& rest, Met const* met, std::size_t metCount, flo
 
 // The walk source at each step while it holds (AS18b, AS.49): its entry moves on along the rest of its kept way, or it
 // hands the bot back because the way is clear, the rest ran dry, a fight began, its net ran out, or a detour round a
-// creature the bot can take spent its own time (AT60)
+// creature the bot can take spent its own time (AT60) or found its way past closed by another creature (AT.31)
 enum class WalkKeep : std::uint8_t
 {
     Renew,
@@ -2197,14 +2265,15 @@ enum class WalkKeep : std::uint8_t
     Dry,
     Fight,
     Net,
-    Spent
+    Spent,
+    Closed
 };
 
 constexpr std::uint32_t WALK_NET_MS = 30000;  // a detour's bound: a pocket or a creature that keeps pace ends it
 
 inline char const* WordOf(WalkKeep keep)
 {
-    constexpr std::array<char const*, 6> WORDS{"renew", "clear", "dry", "fight", "net", "spent"};
+    constexpr std::array<char const*, 7> WORDS{"renew", "clear", "dry", "fight", "net", "spent", "closed"};
     return WORDS[static_cast<std::size_t>(keep)];
 }
 
@@ -2225,20 +2294,39 @@ struct WalkPast
     std::uint32_t stillMs = 0;  // how long the bot has stood blocked or made no progress (the report's states)
     Point from;                 // AT61: where the bot stood when it was priced, the first piece's start
     Point side;                 // AT61: where its two pieces meet beside the creature (PastWay::side)
-    Point to;                   // AT61: the walk's point ahead it was priced to, the second piece's end
+    Point to;                   // AT61, AT.27: the point beyond the creature it was priced to (PastWay::to)
     std::uint8_t piece = 0;     // AT61: the piece the bot walks (0, 1); 2: both walked
+    std::uint64_t id = 0;       // AT61b: the creature it goes round
+    bool again = false;         // AT.31: its way past was planned again once already; closed again, it is spent
 };
 
-// The way past a creature the bot can take (WayPast): where its two straight pieces meet beside the creature, its walk
-// at the bot's speed (the detour's price) and its cost against the fight: its length less the straight line's to the
-// walk's point ahead, over the bot's speed
+// The way past a creature the bot can take (WayPast): where its two straight pieces meet beside the creature, where the
+// second ends on the way beyond the creature (AT.27, PastPoint), its walk at the bot's speed (the detour's price) and
+// its cost against the fight: its length less the straight line's to that point, over the bot's speed
 struct PastWay
 {
     bool found = false;
     Point side;
+    Point to;
     float seconds = 0.0f;
     float extraSeconds = 0.0f;
     std::uint8_t groundTests = 0;
+    std::uint8_t shortPiece = 0;  // AT61b: none found: the first ground question that fell short (1, 2), 0 none
+    float shortReached = 0.0f;    // ... and the yards it reached
+};
+
+// AT61b: why a creature the bot can take has no way past (the walk row's `nopast`): no point of the way beyond it
+// (PastPoint), no side whose pieces keep out of every default keep-out, the ground of its first or second piece; or
+// it was not priced: the way's own end lies in its keep-out, or it was gone round already
+enum class NoPast : std::uint8_t
+{
+    None,
+    Beyond,
+    Pieces,
+    GroundFirst,
+    GroundSecond,
+    Destination,
+    Again
 };
 
 // AT61 (§3.13 rules 2 and 3): the detour walks its way past as it was priced: the side point, then the point ahead it
@@ -2267,16 +2355,82 @@ inline Point PastAim(WalkPast& past, Point bot, Point ahead)
     return past.piece < 2 ? ends[past.piece] : ahead;
 }
 
+// Whether a straight piece stays outside every default keep-out of the picture (the order's targets' dropped, and
+// `except`'s), a free creature's disc swept over ATTENTION_SECONDS straight on, as on the way (OnWay)
+inline bool PieceClear(Point a, Point b, Unit const* units, std::size_t unitCount, Met const* met, std::size_t metCount,
+                       float petYards, std::uint64_t except = 0)
+{
+    for (std::size_t u = 0; u < unitCount && u < UNITS_MAX; ++u)
+    {
+        if ((except && units[u].id == except) || Wanted(units[u].id, met, metCount))
+            continue;
+        Point centre;
+        float radius = 0.0f;
+        if (!KeepOutOf(units[u], petYards, centre, radius))
+            continue;
+        if (PieceToPiece(a, b, centre, Add(centre, Scale(Velocity(units[u]), ATTENTION_SECONDS))) < radius)
+            return false;
+    }
+    return true;
+}
+
+// AT.31 (§3.13 rules 2 and 3): the way past a detour walks is closed: what is left of it, from the bot (the rest's
+// first point) to the side point and on to the point it was priced to, crosses the default keep-out of a creature
+// other than the one it goes round. A way past reaches farther than the bot sees (AT.27), so a creature seen on the
+// way may stand there; its own creature's reach is the detour's time and still clock's. After both pieces: never
+inline bool PastClosed(Way const& rest, Unit const* units, std::size_t unitCount, Met const* met, std::size_t metCount,
+                       WalkPast const& past, float petYards)
+{
+#ifdef STEERING_RULES_MUTANTS
+    if (mutant == Mutant::WalkPastNoReplan)
+        return false;
+#endif
+    if (!past.on || past.piece >= 2 || !rest.count)
+        return false;
+    Point const bot = rest.points[0];
+    if (!PieceClear(bot, past.piece == 0 ? past.side : past.to, units, unitCount, met, metCount, petYards, past.id))
+        return true;
+    return past.piece == 0 && !PieceClear(past.side, past.to, units, unitCount, met, metCount, petYards, past.id);
+}
+
+// AT61b (§3.13 rule 3, AT.27): the creature a detour goes round still lies on the rest of the way, with the bot's
+// attention or without it. Attention lapses beside a creature farther off than ATTENTION_YARDS (the bot's heading turns
+// off it), and a way clear by attention alone handed the bot back short of its way past: the walk's next look found
+// the creature ahead again, gone round already, and attacked it (lab10, open-cheap)
+inline bool PastAhead(Way const& rest, Unit const* units, std::size_t unitCount, WalkPast const& past, float petYards)
+{
+#ifdef STEERING_RULES_MUTANTS
+    if (mutant == Mutant::WalkPastClearsAhead)
+        return false;
+#endif
+    if (!past.on)
+        return false;
+    for (std::size_t u = 0; u < unitCount; ++u)
+        if (units[u].id == past.id)
+            return !Busy(units[u]) && !Fights(units[u]) && OnWay(units[u], petYards, rest);
+    return false;
+}
+
 inline WalkKeep KeepWalk(Way const& rest, Unit const* units, std::size_t unitCount, Met const* met,
                          std::size_t metCount, float petYards, bool inFight, std::uint32_t steeredMs,
                          WalkPast const& past = {})
 {
     if (inFight)
         return WalkKeep::Fight;
-    if (Withdraws(rest, met, metCount, petYards))
+    if (Withdraws(rest, met, metCount, petYards) && !PastAhead(rest, units, unitCount, past, petYards))
         return WalkKeep::Clear;
     if (past.on)
     {
+        // AT.31: a closed way past is planned again from where the bot stands (the walk's next look); once only, so
+        // closed again it is spent and the creature attacked: every detour ends
+        if (PastClosed(rest, units, unitCount, met, metCount, past, petYards))
+        {
+#ifdef STEERING_RULES_MUTANTS
+            if (mutant == Mutant::WalkPastReplansAgain)
+                return WalkKeep::Closed;
+#endif
+            return past.again ? WalkKeep::Spent : WalkKeep::Closed;
+        }
         bool over = static_cast<float>(steeredMs) >= (past.seconds + WAY_PAST_MARGIN_SECONDS) * 1000.0f;
         bool still = past.stillMs >= WAY_PAST_STILL_MS;
 #ifdef STEERING_RULES_MUTANTS
@@ -2362,14 +2516,106 @@ inline bool TakeRefusedRow(RefusedRows& memo, std::uint64_t id, std::string_view
     return true;
 }
 
+// AT62 (§3.13 rule 4): the attack begins. One path from the walk's answer "attack" to the fight, whoever picked the
+// creature: the order's held target of a kill is the quest executor's own engagement, run at once; every other
+// creature goes through the attack door; the held target of other work (talk, use, an object, an event's giver) is
+// never attacked. The fight opens within OPEN_YARDS and in sight. A creature out of either stays chosen: the caller
+// counts it wanted (its keep-out dropped, Choose's Wanted answer) and the bot keeps to its way, which leads there
+constexpr float OPEN_YARDS = 30.0f;         // the quest executor's QUEST_ENGAGE_YARDS
+constexpr std::uint32_t CHOSEN_MS = 15000;  // the longest a creature stays chosen before it is answered afresh
+
+enum class Opener : std::uint8_t
+{
+    Chosen,    // out of reach or sight: marked chosen, no call
+    Executor,  // the order's held target of a kill: the executor's engagement
+    Door,      // any other creature: the attack door
+    Leave      // the order's held target of other work: no attack
+};
+
+inline bool Opens(float yards, bool sight)
+{
+#ifdef STEERING_RULES_MUTANTS
+    if (mutant == Mutant::WalkOpensUnseen)
+        return yards <= OPEN_YARDS;
+#endif
+    return sight && yards <= OPEN_YARDS;
+}
+
+// orderHeld: the creature is the order's held target; orderKills: its work is a kill (the executor would engage it)
+inline Opener OpenerOf(bool opens, bool orderHeld, bool orderKills)
+{
+    if (orderHeld && !orderKills)
+        return Opener::Leave;
+    if (!opens)
+        return Opener::Chosen;
+#ifdef STEERING_RULES_MUTANTS
+    if (mutant == Mutant::WalkDoorForHeld)
+        return Opener::Door;
+#endif
+    return orderHeld ? Opener::Executor : Opener::Door;
+}
+
+// The chosen creature and when it was chosen (0: none)
+struct WalkChosen
+{
+    std::uint64_t id = 0;
+    std::uint32_t sinceMs = 0;
+};
+
+// Marks the creature chosen; true when it was not the chosen one already (a creature chosen again keeps its time)
+inline bool MarkChosen(WalkChosen& mark, std::uint64_t id, std::uint32_t nowMs)
+{
+    if (mark.id == id)
+        return false;
+    mark = {id, nowMs};
+    return true;
+}
+
+enum class ChosenEnd : std::uint8_t
+{
+    Kept,
+    Fight,    // the bot fights (this creature or another)
+    Gone,     // dead, gone from the map or tapped by another
+    OffWay,   // no longer with attention on the bot's way
+    Untaken,  // no longer one the bot takes: answered as before (AT.17)
+    Bound     // chosen for CHOSEN_MS
+};
+
+struct ChosenFacts
+{
+    bool fighting = false;
+    bool gone = false;
+    bool onWay = false;  // with attention and on the way the walk's choice looks along
+    bool takes = false;  // the awareness picture's judgement: the bot takes it
+};
+
+// Whether the mark stays at nowMs (a millisecond clock that may wrap)
+inline ChosenEnd KeepChosen(WalkChosen const& mark, ChosenFacts const& facts, std::uint32_t nowMs)
+{
+    if (facts.fighting)
+        return ChosenEnd::Fight;
+    if (facts.gone)
+        return ChosenEnd::Gone;
+    if (!facts.onWay)
+        return ChosenEnd::OffWay;
+    if (!facts.takes)
+        return ChosenEnd::Untaken;
+#ifdef STEERING_RULES_MUTANTS
+    if (mutant == Mutant::WalkChosenUnbound)
+        return ChosenEnd::Kept;
+#endif
+    return nowMs - mark.sinceMs >= CHOSEN_MS ? ChosenEnd::Bound : ChosenEnd::Kept;
+}
+
 struct WalkChoice
 {
     std::uint64_t id = 0;
     WalkAnswer answer = WalkAnswer::Nothing;
     WalkWhy why = WalkWhy::OffWay;
     bool onWay = false;
-    bool destination = false;  // the way's end is the walk's own and lies inside its keep-out
-    PastWay past;              // AT60: the way past a creature the bot can take, when it was priced
+    bool destination = false;      // the way's end is the walk's own and lies inside its keep-out
+    PastWay past;                  // AT60: the way past a creature the bot can take, when it was priced
+    NoPast noPast = NoPast::None;  // AT61b: why it has no way past
 };
 
 struct WalkIn
@@ -2439,23 +2685,73 @@ bool Probe(WalkIn const& in, Point point, Decision& decision, PieceGround&& piec
     return walk.state == EntryState::Broken && walk.closing;
 }
 
-// Whether a straight piece stays outside every default keep-out of the picture (the order's targets' dropped), a free
-// creature's disc swept over ATTENTION_SECONDS straight on, as on the way (OnWay)
-inline bool PieceClear(Point a, Point b, Unit const* units, std::size_t unitCount, Met const* met, std::size_t metCount,
-                       float petYards)
+// AT.27 (§3.13 rule 2): the points of the way beyond the creature where a way past may end: the places on along the
+// way, from the walk's point ahead (WAY_AHEAD_YARDS) or from where the way comes nearest the creature when that lies
+// farther, in whole WAY_POINT_STEPs and then the way's end, that lie outside the creature's keep-out swept over the
+// horizon (as PieceClear sweeps it) and outside every other default keep-out (the order's targets' dropped). For a
+// creature within the walk's point the first is the walk's point. None where the way ends first (cut at WAY_YARDS, or
+// its end inside a keep-out): no way past, the creature is attacked. WayPast takes the cheapest of them (AT61b)
+constexpr std::size_t PAST_POINTS = static_cast<std::size_t>(WAY_YARDS / WAY_POINT_STEP) + 2;
+struct PastEnds
 {
-    for (std::size_t u = 0; u < unitCount && u < UNITS_MAX; ++u)
+    std::array<Point, PAST_POINTS> points{};
+    std::size_t count = 0;
+};
+
+inline bool PastPoints(Way const& way, Unit const& creature, Unit const* units, std::size_t unitCount, Met const* met,
+                       std::size_t metCount, float petYards, PastEnds& out)
+{
+    out.count = 0;
+    Point centre;
+    float radius = 0.0f;
+    if (way.count < 2 || !KeepOutOf(creature, petYards, centre, radius))
+        return false;
+    Point const later = Add(centre, Scale(Velocity(creature), ATTENTION_SECONDS));
+    float nearest = std::numeric_limits<float>::max();
+    float nearestAlong = 0.0f;
+    float length = 0.0f;
+    for (std::size_t i = 1; i < way.count; ++i)
     {
-        if (Wanted(units[u].id, met, metCount))
-            continue;
-        Point centre;
-        float radius = 0.0f;
-        if (!KeepOutOf(units[u], petYards, centre, radius))
-            continue;
-        if (PieceToPiece(a, b, centre, Add(centre, Scale(Velocity(units[u]), ATTENTION_SECONDS))) < radius)
-            return false;
+        Point const a = way.points[i - 1];
+        Point const d = Sub(way.points[i], a);
+        float const piece = Length(d);
+        float const t = piece > 0.0f ? std::clamp(Dot(Sub(centre, a), d) / (piece * piece), 0.0f, 1.0f) : 0.0f;
+        float const off = Length(Sub(centre, Add(a, Scale(d, t))));
+        if (off < nearest)
+        {
+            nearest = off;
+            nearestAlong = length + t * piece;
+        }
+        length += piece;
     }
-    return true;
+    auto const beyond = [&](Point at)
+    {
+        return SegmentMin(Sub(centre, at), Sub(later, at)) >= radius &&
+               !InKeepOut(at, units, unitCount, met, metCount, petYards);
+    };
+#ifdef STEERING_RULES_MUTANTS
+    if (mutant == Mutant::WalkPastToAhead)
+    {
+        out.points[0] = WalkPoint(way, units, unitCount, met, metCount, petYards);
+        out.count = 1;
+        return true;
+    }
+#endif
+    float const from = std::max(WAY_AHEAD_YARDS, nearestAlong);
+    for (float yards = from; yards < length && out.count + 1 < out.points.size(); yards += WAY_POINT_STEP)
+    {
+        Point const at = Ahead(way, yards);
+        if (beyond(at))
+            out.points[out.count++] = at;
+    }
+    Point const end = way.points[way.count - 1];
+    if (from <= length && beyond(end))
+        out.points[out.count++] = end;
+#ifdef STEERING_RULES_MUTANTS
+    if (mutant == Mutant::WalkPastFirstPoint)
+        out.count = std::min<std::size_t>(out.count, 1);
+#endif
+    return out.count > 0;
 }
 
 inline Point Turned(Point a, float angle)
@@ -2467,14 +2763,16 @@ inline Point Turned(Point a, float angle)
 
 // AT60 (§3.13 rule 2): the way past a creature the bot can take. Two candidates, the creature on the bot's right or on
 // its left, each two straight pieces: from the bot to a point beside the creature, where the bot's tangent to its
-// keep-out widened by WAY_PAST_SLACK_YARDS meets the point's tangent, and on to the walk's point ahead; where the
-// straight line to the point already passes the widened keep-out on that side, that line, split nearest the creature.
-// Both pieces lie outside every default keep-out (PieceClear) and pass the ground, the second asked from the first's
-// end (floors lie over each other). The cheaper valid side, its ground asked first: at most four ground questions. None
-// while the bot or the point lies in the creature's keep-out, or the bot cannot move.
+// keep-out widened by WAY_PAST_SLACK_YARDS meets the point's tangent, and on to a point of the way beyond the creature
+// (PastPoints); where the straight line to the point already passes the widened keep-out on that side, that line,
+// split nearest the creature. Each side ends at the point that makes it cheapest (AT61b: a point just outside the
+// keep-out bends the two tangents nearly parallel and their corner runs far off; lab10's open-cheap lane 1 priced
+// 19.8 s where a point farther on cost 3). Both pieces lie outside every default keep-out (PieceClear) and pass the
+// ground, the second asked from the first's end (floors lie over each other). The cheaper valid side, its ground asked
+// first: at most four ground questions. None while the bot lies in the creature's keep-out, or the bot cannot move.
 // `ground(after, angle, yards)`: the floor walked straight from the bot's place (after null) or from an answer's end
 template <typename PieceGround>
-PastWay WayPast(Bot const& bot, Point point, Unit const& creature, Unit const* units, std::size_t unitCount,
+PastWay WayPast(Bot const& bot, PastEnds const& ends, Unit const& creature, Unit const* units, std::size_t unitCount,
                 Met const* met, std::size_t metCount, PieceGround&& ground)
 {
     PastWay none;
@@ -2491,51 +2789,65 @@ PastWay WayPast(Bot const& bot, Point point, Unit const& creature, Unit const* u
 #endif
     Point const from{bot.x, bot.y};
     Point const toCentre = Sub(centre, from);
-    Point const back = Sub(centre, point);
     float const fromBot = Length(toCentre);
-    float const fromPoint = Length(back);
-    if (fromBot <= radius || fromPoint <= radius)
+    if (fromBot <= radius)
         return none;
     float const wide = radius + WAY_PAST_SLACK_YARDS;
-    Point const line = Sub(point, from);
-    float const direct = Length(line);
-    float const lineSide = CrossOf(line, toCentre);  // below 0: the creature lies on the straight line's right
     std::array<PastWay, 2> sides{};
     for (std::size_t s = 0; s < 2; ++s)
     {
         float const turn = s == 0 ? 1.0f : -1.0f;  // 1: the creature on the bot's right, the bot turned left of it
         PastWay& side = sides[s];
-        bool const straight =
-            (s == 0 ? lineSide <= 0.0f : lineSide > 0.0f) && SegmentMin(Sub(from, centre), Sub(point, centre)) >= wide;
-        if (straight)
+        for (std::size_t e = 0; e < ends.count && e < ends.points.size(); ++e)
         {
-            float const length2 = Dot(line, line);
-            float const t = length2 > 0.0f ? std::clamp(Dot(toCentre, line) / length2, 0.0f, 1.0f) : 0.0f;
-            side.side = Add(from, Scale(line, t));
-        }
-        else
-        {
-            Point const u = Turned(Scale(toCentre, 1.0f / fromBot), turn * std::asin(std::min(1.0f, wide / fromBot)));
-            Point const v = Turned(Scale(back, 1.0f / fromPoint), -turn * std::asin(std::min(1.0f, wide / fromPoint)));
-            float const den = CrossOf(u, v);
-            if (std::fabs(den) < 1e-4f)
+            Point const point = ends.points[e];
+            Point const back = Sub(centre, point);
+            float const fromPoint = Length(back);
+            if (fromPoint <= radius)
                 continue;
-            float const t = CrossOf(line, v) / den;
-            float const k = CrossOf(line, u) / den;
-            if (t < 0.0f || k < 0.0f)
+            Point const line = Sub(point, from);
+            float const direct = Length(line);
+            float const lineSide = CrossOf(line, toCentre);  // below 0: the creature lies on the straight line's right
+            bool const straight = (s == 0 ? lineSide <= 0.0f : lineSide > 0.0f) &&
+                                  SegmentMin(Sub(from, centre), Sub(point, centre)) >= wide;
+            Point corner;
+            if (straight)
+            {
+                float const length2 = Dot(line, line);
+                float const t = length2 > 0.0f ? std::clamp(Dot(toCentre, line) / length2, 0.0f, 1.0f) : 0.0f;
+                corner = Add(from, Scale(line, t));
+            }
+            else
+            {
+                Point const u =
+                    Turned(Scale(toCentre, 1.0f / fromBot), turn * std::asin(std::min(1.0f, wide / fromBot)));
+                Point const v =
+                    Turned(Scale(back, 1.0f / fromPoint), -turn * std::asin(std::min(1.0f, wide / fromPoint)));
+                float const den = CrossOf(u, v);
+                if (std::fabs(den) < 1e-4f)
+                    continue;
+                float const t = CrossOf(line, v) / den;
+                float const k = CrossOf(line, u) / den;
+                if (t < 0.0f || k < 0.0f)
+                    continue;
+                corner = Add(from, Scale(u, t));
+            }
+            float const first = Length(Sub(corner, from));
+            float const second = Length(Sub(point, corner));
+            float const extra = std::max(0.0f, first + second - direct) / bot.speed;
+            if ((side.found && extra >= side.extraSeconds) ||
+                !PieceClear(from, corner, units, unitCount, met, metCount, bot.petYards) ||
+                !PieceClear(corner, point, units, unitCount, met, metCount, bot.petYards))
                 continue;
-            side.side = Add(from, Scale(u, t));
+            side.found = true;
+            side.side = corner;
+            side.to = point;
+            side.seconds = (first + second) / bot.speed;
+            side.extraSeconds = extra;
         }
-        float const first = Length(Sub(side.side, from));
-        float const second = Length(Sub(point, side.side));
-        if (!PieceClear(from, side.side, units, unitCount, met, metCount, bot.petYards) ||
-            !PieceClear(side.side, point, units, unitCount, met, metCount, bot.petYards))
-            continue;
-        side.found = true;
-        side.seconds = (first + second) / bot.speed;
-        side.extraSeconds = std::max(0.0f, first + second - direct) / bot.speed;
     }
-    std::size_t const cheaper = sides[1].found && (!sides[0].found || sides[1].seconds < sides[0].seconds) ? 1 : 0;
+    std::size_t const cheaper =
+        sides[1].found && (!sides[0].found || sides[1].extraSeconds < sides[0].extraSeconds) ? 1 : 0;
     std::uint8_t questions = 0;
     for (std::size_t n = 0; n < 2; ++n)
     {
@@ -2543,7 +2855,7 @@ PastWay WayPast(Bot const& bot, Point point, Unit const& creature, Unit const* u
         if (!side.found)
             continue;
         Point const one = Sub(side.side, from);
-        Point const two = Sub(point, side.side);
+        Point const two = Sub(side.to, side.side);
         float const first = Length(one);
         float const second = Length(two);
         bool passes = true;
@@ -2562,16 +2874,29 @@ PastWay WayPast(Bot const& bot, Point point, Unit const& creature, Unit const* u
             start = ground(static_cast<GroundAnswer const*>(nullptr), std::atan2(one.y, one.x), first);
             started = true;
             passes = Passes(start, first);
+            if (!passes && !none.shortPiece)
+            {
+                none.shortPiece = 1;
+                none.shortReached = start.reached;
+            }
         }
         if (passes && !blind && second >= WAY_PAST_PIECE_YARDS)
         {
             ++questions;
             GroundAnswer const* after = started && !fromBotOnly ? &start : nullptr;
-            passes = Passes(ground(after, std::atan2(two.y, two.x), second), second);
+            GroundAnswer const answer = ground(after, std::atan2(two.y, two.x), second);
+            passes = Passes(answer, second);
+            if (!passes && !none.shortPiece)
+            {
+                none.shortPiece = 2;
+                none.shortReached = answer.reached;
+            }
         }
         if (!passes)
             continue;
         side.groundTests = questions;
+        side.shortPiece = none.shortPiece;  // AT61b: the cheaper side's ground fell short (the walk row's `short`)
+        side.shortReached = none.shortReached;
         return side;
     }
     none.groundTests = questions;
@@ -2580,12 +2905,14 @@ PastWay WayPast(Bot const& bot, Point point, Unit const& creature, Unit const* u
 
 // The choice (AS.31's table; AS.33; AS.49 to AS.51; AT60), per creature with attention: the order's target is
 // attacked when takeable, else left to its executor; one that fights the bot is the fight's; one off the way gets
-// nothing. On the way, one the bot can take (AT.21): gone round where a way past is there and costs less time than the
-// fight (WayPast), and it was not gone round already; else attacked. One it cannot take: on a way that is not fresh
-// and runs dry, the walk orders again; else where a heading gains ground and the way's own end does not lie in its
-// keep-out, it is gone round; else one that moves is waited for until its net, and one that stays put raises danger.
-// The probe runs at most once, only for a creature on the way the bot cannot take. The bot's one answer: an attack,
-// then danger, a wait, ordering again, going round; among equals the nearest creature.
+// nothing. On the way, one the bot can take (AT.21): gone round where a way past to a point of the way beyond it
+// (PastPoints, AT.27) is there and costs less time than the fight (WayPast), and it was not gone round already; else
+// attacked. Its way's end and its way past are the way's on to the walk's end (LegWay, AT61b): a piece's end is none.
+// One it cannot take: on a way that is not fresh and runs dry, the walk orders again; else where a heading gains
+// ground and the way's own end does not lie in its keep-out, it is gone round; else one that moves is waited for until
+// its net, and one that stays put raises danger. The probe runs at most once, only for a creature on the way the bot
+// cannot take. The bot's one answer: an attack, then danger, a wait, ordering again, going round; among equals the
+// nearest creature.
 // `ground(after, angle, yards)`: as WayPast's; the probe asks it from the bot's place
 template <typename PieceGround>
 WalkOut Choose(WalkIn const& in, PieceGround&& ground)
@@ -2596,6 +2923,9 @@ WalkOut Choose(WalkIn const& in, PieceGround&& ground)
     std::size_t const unitCount = in.units ? in.unitCount : 0;
     out.point = WalkPoint(in.way, in.units, unitCount, in.met, out.count, pet);
     bool const ownEnd = EndIsFinal(in.way);
+    // AT61b: a creature the bot can take is judged on the way on to the walk's end (LegWay)
+    Way const leg = LegWay(in.way);
+    bool const legEnd = EndIsFinal(leg);
     bool ask = false;
     std::array<bool, UNITS_MAX> decided{};
     for (std::size_t i = 0; i < out.count; ++i)
@@ -2617,10 +2947,6 @@ WalkOut Choose(WalkIn const& in, PieceGround&& ground)
         choice.onWay = OnWay(met.unit, pet, in.way);
         if (!choice.onWay)
             continue;
-        Point centre;
-        float radius = 0.0f;
-        choice.destination = ownEnd && KeepOutOf(met.unit, pet, centre, radius) &&
-                             Length(Sub(in.way.points[in.way.count - 1], centre)) < radius;
 #ifdef STEERING_RULES_MUTANTS
         bool const takes = Takeable(met) && mutant != Mutant::WalkTakeableProbe;
         bool const priced = takes || mutant == Mutant::WalkPastForAll;
@@ -2632,9 +2958,26 @@ WalkOut Choose(WalkIn const& in, PieceGround&& ground)
         bool const again = met.wentRound;
         bool constexpr anyCost = false;
 #endif
+        Way const& judged = priced ? leg : in.way;
+        Point centre;
+        float radius = 0.0f;
+        choice.destination = (priced ? legEnd : ownEnd) && KeepOutOf(met.unit, pet, centre, radius) &&
+                             Length(Sub(judged.points[judged.count - 1], centre)) < radius;
+        if (priced)
+            choice.noPast = choice.destination ? NoPast::Destination : again ? NoPast::Again : NoPast::None;
         if (priced && !choice.destination && !again)
         {
-            choice.past = WayPast(in.bot, out.point, met.unit, in.units, unitCount, in.met, out.count, ground);
+            PastEnds beyond;
+            if (PastPoints(judged, met.unit, in.units, unitCount, in.met, out.count, pet, beyond))
+            {
+                choice.past = WayPast(in.bot, beyond, met.unit, in.units, unitCount, in.met, out.count, ground);
+                choice.noPast = choice.past.found             ? NoPast::None
+                                : choice.past.shortPiece == 1 ? NoPast::GroundFirst
+                                : choice.past.shortPiece == 2 ? NoPast::GroundSecond
+                                                              : NoPast::Pieces;
+            }
+            else
+                choice.noPast = NoPast::Beyond;
             if (choice.past.found && (anyCost || choice.past.extraSeconds < in.fightSeconds))
             {
                 choice.answer = WalkAnswer::Round;

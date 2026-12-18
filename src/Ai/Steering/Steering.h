@@ -122,7 +122,7 @@ struct Store
     std::size_t walkSeenCount = 0;
     std::uint32_t walkChoices = 0;
     std::uint32_t walkRounds = 0;
-    std::array<std::uint32_t, 6> walkBacks{};  // by SteeringRules::WalkKeep (Renew unused)
+    std::array<std::uint32_t, 7> walkBacks{};  // by SteeringRules::WalkKeep (Renew unused)
     std::uint32_t walkAgain = 0;
     // AT61 (§3.13 rules 2 and 3): the detour round a creature the bot can take, walked as its way past was priced
     // (SteeringRules::PastAim) and on its own time; the step its still clock counted last; the creature gone round, not
@@ -130,13 +130,18 @@ struct Store
     SteeringRules::WalkPast past;
     std::uint32_t pastStepMs = 0;
     std::uint64_t wentRound = 0;
+    // AT.31: the creature whose way past was found closed and planned again (WalkPast::again), until it is off the way
+    std::uint64_t pastAgain = 0;
+    // AT61b: the last order of a walk that orders a carried piece of its way, and that walk's own end (NoteWalkEnd)
+    SteeringRules::WalkEnd walkEnd;
     // The walk's holds (AS18c, §19.7): the bot kept at its spot, waiting for a creature that moves or after a danger
-    // until its walk takes it; the danger's stamp the walk takes (TakeBlocked); the creature the walk chose to attack
-    // and the one its attack call names while it runs; counters: attacks, waits, dangers
+    // until its walk takes it; the danger's stamp the walk takes (TakeBlocked); the creature chosen to attack that the
+    // fight cannot open on yet (AT62, SteeringRules::KeepChosen) and the one the walk's attack call names while it
+    // runs; counters: attacks, waits, dangers
     SteeringRules::WalkHold hold = SteeringRules::WalkHold::None;
     std::uint32_t holdLookMs = 0;
     std::uint32_t blockedMs = 0;
-    std::uint64_t walkPicked = 0;
+    SteeringRules::WalkChosen chosen;
     std::uint64_t walkAttack = 0;
     SteeringRules::RefusedRows walkRefused;  // AT2a: the refused attacks' rows written
     std::uint32_t walkAttacks = 0;
@@ -190,8 +195,13 @@ std::uint64_t AttackOnWay(PlayerbotAI const* botAI);
 // order `danger`, the gather walk its status with the danger outcome
 bool TakeBlocked(PlayerbotAI* botAI);
 // Awareness AT2a: the walk's attack found its creature refused (`decision walk refused <word>`, once per creature, word
-// and minute); `why` is a literal
+// and minute); `why` is a literal. AT62: a creature out of sight (`los`, `sight`) stays chosen instead (`walk chosen
+// no_sight`)
 void NoteRefusedAttack(PlayerbotAI* botAI, Unit const* target, char const* why);
+// AT61b: a walk ordered a carried piece of its way (the travel walk, GoTo's approach): the order's point and the walk's
+// own end, which the walk's choice judges a creature the bot can take on (SteeringRules::OrderEndOf). After the order
+// was given, on the bot's map thread
+void NoteWalkEnd(PlayerbotAI* botAI, float orderX, float orderY, float endX, float endY);
 
 // A raw order of the bot's AI: a move or a stop changes its motion; a turn in place launches a spline of its own,
 // which ends a move under way, so it counts as an order only while the bot moves
