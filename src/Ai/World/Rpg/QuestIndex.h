@@ -59,6 +59,10 @@ constexpr std::uint16_t WEEKLY = 0x0040;
 constexpr std::uint16_t REPEATABLE = 0x0080;
 constexpr std::uint16_t SEASONAL = 0x0100;
 constexpr std::uint16_t DUNGEON_ENDER = 0x0200;  // every ender spawn lies on a dungeon's map (MarkDungeonEnders)
+// Groups-guilds WS2a (plan 3.9 point 5): a holder can share it with its group (the core's QUEST_FLAGS_SHARABLE)
+constexpr std::uint16_t SHAREABLE = 0x0400;
+// Dungeons WD27 (WD.33): every worked objective lies on one dungeon's map (MarkDungeonObjectives)
+constexpr std::uint16_t DUNGEON_OBJECTIVES = 0x0800;
 }  // namespace QuestFlag
 
 enum class ObjectiveKind : std::uint8_t
@@ -229,7 +233,10 @@ enum class TalkHow : std::uint8_t
     None,
     Hello,
     Select,
-    Unknown
+    Unknown,
+    // Questing-4 QU25 (QU.10): an event's giver that turns on the player taking the quest and credits the event when
+    // beaten down (QuestRecord::eventUse; creature is the giver): taken, fought, handed in
+    Beat
 };
 
 struct TalkCredit
@@ -320,8 +327,19 @@ struct QuestRecord
     // CONDITION_WORLD_STATE), which other threads write; set on the world thread at the gather. The map thread's take
     // set does not ask the game for it, so it is never in the answer (its givers are event spawns the index leaves out)
     bool worldState{false};
+    // questing-4 QU6: the races (as raceMask) that may take it in another race's start zone, a class quest they have no
+    // version of elsewhere; set once on the index's worker (ClassQuestJoin.h MarkAbroad)
+    std::uint32_t abroadRaces{0};
+    // Groups and guilds WS3a: the strongest creature its kill objectives name (EliteQuest::Stronger), its highest level
+    // and its rank (AwarenessRules::Rank's number, Awareness::RankOf); level 0: none, EliteQuest::FoeOf reads the quest
+    std::uint8_t foeLevel{0};
+    std::uint8_t foeRank{0};
 
     bool Has(std::uint16_t flag) const { return (flags & flag) != 0; }
+    // questing-4 QU5: whether a bot of these races (Player::getRaceMask) may take it by the record's race mask, which
+    // the index narrows for a class quest version to its home's races (ClassQuestJoin.h NarrowToHomes) where the
+    // database allows more; the one test of the take set (FillTakeable) and the accept (OfferOf)
+    bool AllowsRaces(std::uint32_t botRaceMask) const { return !raceMask || (raceMask & botRaceMask); }
 };
 
 // Quest givers and enders standing together
@@ -602,6 +620,37 @@ void MarkDungeonEnders(QuestGather& gather, IsDungeonMap const& isDungeonMap)
     for (QuestRecord& quest : gather.quests)
         if (auto const it = quests.find(quest.id); it != quests.end() && it->second)
             quest.flags |= QuestFlag::DUNGEON_ENDER;
+}
+
+// Dungeons WD27 (WD.33): the one map every worked objective of the quest lies on (each objective but the turn-in and
+// one met at the take has areas, all on that map); none for a quest without such an objective or with an area elsewhere
+inline std::optional<std::uint32_t> ObjectivesMap(QuestRecord const& quest)
+{
+    std::optional<std::uint32_t> map;
+    for (QuestObjective const& objective : quest.objectives)
+    {
+        if (objective.kind == ObjectiveKind::Turnin || objective.given)
+            continue;
+        if (objective.areas.empty())
+            return std::nullopt;
+        for (AreaPoint const& area : objective.areas)
+        {
+            if (map && *map != area.mapId)
+                return std::nullopt;
+            map = area.mapId;
+        }
+    }
+    return map;
+}
+
+// Dungeons WD27: marks the quests whose worked objectives all lie on one dungeon's map (QuestFlag::DUNGEON_OBJECTIVES);
+// after the index's build, which places the objectives, and before its publish
+template <typename IsDungeonMap>
+void MarkDungeonObjectives(std::vector<QuestRecord>& quests, IsDungeonMap const& isDungeonMap)
+{
+    for (QuestRecord& quest : quests)
+        if (std::optional<std::uint32_t> const map = ObjectivesMap(quest); map && isDungeonMap(*map))
+            quest.flags |= QuestFlag::DUNGEON_OBJECTIVES;
 }
 
 // Immutable once built. Readers on any thread hold a shared_ptr to it
@@ -1092,6 +1141,20 @@ private:
                         if ((objective.kind == ObjectiveKind::Kill || objective.kind == ObjectiveKind::Item) &&
                             objective.placeFrom != PlaceFrom::Target && objective.placeFrom != PlaceFrom::Sources)
                             attach(*rule, objective);
+            // Questing-4 QU25: an event beaten out of its giver is worked at the giver's spawns, one area each
+            if (quest.event == QuestEvent::Script && quest.eventUse.talk.how == TalkHow::Beat &&
+                quest.eventUse.areas.empty())
+            {
+                for (std::uint32_t const giver : quest.givers)
+                {
+                    QuestPlace const& place = places[giver];
+                    if (!place.otherPhase && !place.isObject && place.entry == quest.eventUse.talk.creature)
+                        quest.eventUse.areas.push_back({place.mapId, place.x, place.y, place.z, 0.0f, 1, 0,
+                                                        place.hostileTo, place.entry, place.isObject});
+                }
+                if (!quest.eventUse.areas.empty())
+                    quest.eventUse.placeFrom = PlaceFrom::Target;
+            }
             // WT33b: the turn-in is at its enders' spawns, one area each (an ender stands where it is: no centroid);
             // the turn-in POI with a baked floor only for a quest no spawn ends (rule 5 after rule 1). WT35h: a spawn
             // outside the default phase is no ender; an area keeps its ender and the sides it is hostile to

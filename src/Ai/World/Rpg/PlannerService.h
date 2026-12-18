@@ -9,6 +9,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -77,7 +78,8 @@ Snapshot FillSnapshot(Player* bot, std::uint32_t stateVersion);
 // (Acore::XP::GetGrayLevel); PerfMonitor row `planner take set`. The goals job's snapshot carries it
 void FillTakeable(Player* bot, Snapshot& snapshot);
 // Map thread only (the bot's): the reward items of the log's and the takeable quests that are upgrades, with their
-// copper (questing-2 QS5 (d)), into snapshot.upgrades; after FillTakeable. PerfMonitor row `planner upgrades`. The
+// copper (questing-2 QS5 (d)), into snapshot.upgrades, and those further down their chains into snapshot.chainUpgrades
+// (questing-4 QU12); after FillTakeable. PerfMonitor row `planner upgrades`. The
 // goals job's snapshot carries it, read again when the level, the worn gear or the quests change
 void FillUpgrades(Player* bot, Snapshot& snapshot);
 // Map thread (the bot's): the next goals snapshot asks the game again about takes (questing WQ41b): an order ended at a
@@ -110,16 +112,37 @@ bool Owns(PlayerbotAI* botAI);
 // is weighed against the running goal as a changed situation (Goals::ReplanDecision); a job out from before the change
 // is not used (the state version moves on). O(1)
 void SituationChanged(PlayerbotAI* botAI);
+// Strength SG7, a test's `playerbots strength <bot> checkpoint`: a checkpoint's strength choice is due, as after a
+// route order done (GoalApply::BotGoals::strengthDue), and the next plan is asked
+void StrengthCheckpoint(PlayerbotAI* botAI);
+// Strength SG8 (PLAN 3.6), the gather executor on the bot's map thread: whether the earning that holds the slot ended
+// (Strength::EndOf), its status word then (earn_reached, earn_short), else nullptr. `lap` at a lap's end: the purse and
+// the goods are read. Between laps only the bound's clock, O(1); the goods are read once it has passed. Any other
+// goal: nullptr
+char const* EarnEnded(PlayerbotAI* botAI, bool lap);
+// Profession coverage WPC29, a test's `playerbots strength <bot> session`: a checkpoint's session choice is due, as
+// after a route order done (GoalApply::BotGoals::sessionDue), and the next plan is asked
+void SessionCheckpoint(PlayerbotAI* botAI);
+// Profession coverage WPC29, the gather and fishing executors on the bot's map thread: whether the session that holds
+// the slot passed its time or closed its lag (GoalApply::SessionEndOf); then it ends (its end row, a plan asked) and
+// the status word (session_time, session_closed) is returned, else nullptr. O(1): any other goal returns at once
+char const* SessionEnded(PlayerbotAI* botAI);
+// Strength SG8: an earning holds the slot and has no end yet (the gather executor waits where it would end a plain
+// circuit: full bags, no stop back). O(1)
+bool EarnRuns(PlayerbotAI* botAI);
+// Strength SG8, a test's `playerbots strength <bot> age <minutes>`: the earning under way started that much earlier
+// (its scope's start moves back), so its bound passes without the wait; false when no earning holds the slot
+bool StrengthAge(PlayerbotAI* botAI, float minutes);
 // Questing-3 QT29 (QT.15): a quest of the bot's log turned complete on an order (NoteOrderCredits). A snapshot is
-// due, so a hand-in at hand is weighed at once, and a job out from before the completion is not used. The first plan
-// taken after it meets a working field order by the ordinary rule (GoalApply::RefreshRoute). O(1)
+// due, and a job out from before the completion is not used. The running order goes on to its own end (questing-4
+// QU34: a completion is no breaking moment, GoalApply::RefreshRoute). O(1)
 void QuestTurnedReady(PlayerbotAI* botAI);
 // Questing-3 QT30 (QT.12, QT.19): the executor's look saw the node of its field order empty
 // (QuestFieldExec::SeesEmpty). The bot's node memory keeps the time (GoalApply::NoteEmpty), a snapshot is due as
 // after a completion, and the first plan taken after it decides at once (GoalApply::RefreshRoute): one that begins
 // with this order keeps it as a wait paid for (GoalApply::KeptMinutes), any other ends it replaced. Only for the
 // route's running order: false for any other (a test's order), which the look time bounds as before. O(1)
-bool NodeSeenEmpty(PlayerbotAI* botAI, QuestOrder const& order);
+bool NodeSeenEmpty(PlayerbotAI* botAI, QuestOrderRun& run);
 // Questing WQ31 (WQ.40): a bot on an order accepted a quest at a giver (accepted) or searched the givers in reach
 // (giverStillOffers: one still offers something). Once its round of pickups is due (QuestLog::PlanDue: no giver offers
 // more, or 30 s after the round's first accept) the situation changed. Nothing for a bot the planner does not own. O(1)
@@ -134,10 +157,6 @@ void ResetPlanner(PlayerbotAI* botAI, StatusEnd::ResetList const& list);
 // The errand trigger's bag edge for a planner bot: a change of the bag capacity (a bag lost, sold, bought or put on)
 // changes what the bag offers are worth, so it is a changed situation (GoalApply::BagSlotsChanged). O(bag slots)
 void NoteBagSlots(PlayerbotAI* botAI);
-// The inn trigger's edge for a bot with planner goals (planning WT63d): a bind that turned far or near
-// (GoalApply::BindFarChanged) is a changed situation: the planner weighs the bind at an inn, a stale plan goes. So is
-// a stay near an inn that reached its dwell under a far bind (NR.5); the stays the bot left end here. O(1): a few inns
-void NoteBindFar(PlayerbotAI* botAI, bool bindFar);
 // The errand trigger's edge for a sick planner bot (NR3): recover's hand-over that turned open
 // (GoalApply::SickOpenChanged) is a changed situation, the plan that rested until then goes; its upkeep row sick_area
 // names the safe area the bot stands in (Upkeep::SafeAreaWord). O(1) but at the edge
@@ -162,6 +181,14 @@ void NoteBagBought(PlayerbotAI* botAI);
 // NR14: a trip's trainer taught the spells or the riding rank, a vendor sold the mount, or the tame took: an errand to
 // a stop of its own got what it went for, and its trip's end clears the retry stamp (GoalApply::NoteInterludeEnd). O(1)
 void NoteOwnStopDone(PlayerbotAI* botAI);
+// NQ23: a vendor took something of the bot's: an errand for full bags that ends without it missed
+// (GoalApply::NoteInterludeEnd). O(1)
+void NoteSold(PlayerbotAI* botAI);
+// Needs-and-errands-4 NQ1 (plan 3.2): the bot did something where it stands (a hand-in, a take, an errand's stop): the
+// town it stands in keeps the mark (Goals::BusinessBegins) until the bot leaves it, and its inns are weighed for a bind
+// (FillInnSeen). The first business of a visit to a town with an inn, under a far bind, is a changed situation (once
+// per visit). Map thread; a hub lookup near the bot
+void NoteBusiness(PlayerbotAI* botAI);
 // The status core's end check of a status a planner goal may run (GO_GRIND, WANDER_RANDOM, DO_GATHER, REST), on the
 // bot's map thread every update: a planned status ends by its order (GoalApply::PlannedEnd, its outcome and word),
 // any other one when `timerOver` (upstream's timer; a sick bot's Upkeep::RestEnds). True when it ended. O(1)
@@ -180,13 +207,31 @@ void OnStatusEnd(PlayerbotAI* botAI, StatusEnd::Outcome outcome, bool toIdle, ch
 // time before the arrival: GoalApply::FailOfEnd) remembers the order's node with that cause for the block time, with
 // one GoalStalled row. The third end in a row within 10 yd of where the first began and without progress (WQ42,
 // GoalApply::EndInPlace) fails the route's goal and blocks its key, with a second row (abandoned/in_place). Nothing
-// for a bot the planner does not own or for an order that is not its route's. O(1)
+// for a bot the planner does not own or for an order that is not its route's. O(1). Groups-guilds WS16d-1 (WS.40): a
+// danger end at a node with a danger entry (NoteDangerJudged) does not shut the node (GoalApply::RememberOrder)
 void OnOrderEnd(PlayerbotAI* botAI, QuestOrder const& order, QuestOrderEnd end, bool reached);
 // The same door, when an order's status ended by anything else (part 3). A failure of its walk or work
 // (GoalApply::FailsOrder: stuck, abandoned, timed out, danger; `note`: the end's word, a literal) ends the route's
 // running order and remembers its node (danger, or unreached), so the route does not give it again, and counts as an
-// end in place does above; any other end (a take-over) leaves the order to be given again and counts nothing. O(1)
+// end in place does above; any other end (a take-over) leaves the order to be given again and counts nothing but
+// where the bot left it (questing-4 QU35, GoalApply::NoteOrderLeft). O(1). A status danger is as OnOrderEnd's
 void OnOrderFailed(PlayerbotAI* botAI, QuestOrder const& order, StatusEnd::Outcome outcome, char const* note);
+// Groups-guilds WS18g (WS.65): an errand trip's status ended (`visited`: it did an errand at some stop). While the
+// route's running order is the member's share of its group's service stop, a finished trip that did an errand ends it
+// done, a finished one that did none or a failure (FailsOrder) ends it failed, and the route goes on either way; any
+// other end took the bot over and the trip is given again. O(1)
+void OnServiceEnd(PlayerbotAI* botAI, StatusEnd::Outcome outcome, bool visited);
+// Groups-guilds WS16d-3 (WS.40, PLAN 3.10 point 1): awareness left a fight while `order` worked its node, and the
+// order's lowest fight left changed to `left` (QuestOrderRun::left, QuestFieldExec::NoteLeft): it is the node's danger
+// entry from this judgement on (GoalApply::NoteDanger; `quest_field danger_mark`, the order's word), so a camp ask
+// made at the same judgement reads it. The bot's map thread; O(1), a row and a state version only on a change
+void NoteDangerJudged(PlayerbotAI* botAI, QuestOrder const& order, DangerNode const& left);
+// Groups-guilds WS16d-1 (WS.40): a credit at the place of an order whose strongest fight begun alone was `taken`
+// (QuestOrderRun::taken; the bot in no group): the node's danger entry is cleared when that fight was at least as
+// strong (GoalApply::ClearHeld; `quest_field danger_clear held`). The bot's map thread, O(1). True: cleared
+bool NoteDangerHeld(PlayerbotAI* botAI, DangerNode const& taken);
+// Questing-4 QU35: progress the bot's log does not show (an order's arrival) starts the stall net's window anew
+void NoteProgress(PlayerbotAI* botAI);
 // A test's memory (`playerbots route remember`, questing-3 QT25b): the bot remembers the travel-graph node as a
 // failed order's, with the cause `dry`, `danger` or `unreached`, as that order's own end would (GoalApply::FailOfEnd,
 // RememberOrder: the same GoalStalled row), or as seen empty now (`empty`, QT30: GoalApply::NoteEmpty, no row), and a
@@ -258,6 +303,9 @@ bool HandleCrowdCommand(ChatHandler* handler, char const* args);
 bool HandleWhoCommand(ChatHandler* handler, char const* args);
 // LC18g: `playerbots bridge sides`, every town's and service NPC's side (PLACESIDE and SERVICE lines)
 bool HandleSidesCommand(ChatHandler* handler, char const* args);
+// NQ21: whether the bot may use a vendor, trainer, banker, auctioneer or inn of the faction in the (parent) zone: the
+// core's interact test (Player::GetNPCIfCanInteractWith), a reaction above Unfriendly, and FarTaste::HomeService
+bool Usable(Player const* bot, std::uint32_t factionTemplate, std::uint32_t zoneId);
 // World thread: how the faction template stands to the two teams (hostile: unfriendly or worse); false without one
 bool ReactionsOf(std::uint32_t factionTemplate, bool& hostileToAlliance, bool& hostileToHorde);
 // World thread (questing-3 QT45b): the sides a quest giver or ender of the faction template does not serve
@@ -412,12 +460,12 @@ Goals::Situation LiveSituation(PlayerbotAI* botAI, Player* bot);
 struct GoalsInputs;
 GoalsInputs GoalsInputsOf(PlayerbotAI* botAI, Player* bot, std::uint32_t stateVersion, std::uint32_t now);
 // The innkeepers of the index the bot can use (the core's interact test) on the point's map within maxYards (0: any),
-// nearest first, each with its bind spot and whether its zone fits the bot's level: the planner's inns and the bind
+// nearest first, each at his own place and whether its zone fits the bot's level: the planner's inns and the bind
 // entry's pick (planning WT63d). Map thread
-std::vector<Goals::InnSeen> InnsNear(Player* bot, PlannerIndexes const& indexes, Place const& at, float maxYards);
-// `playerbots planner inns <bot>`: the old inn list (TravelMgr::GetInns) against the index's innkeepers, the nearest
-// of each at every hub of every map, the differences with their causes (the WT63d lookup harness). World thread
-bool HandleInnsCommand(ChatHandler* handler, char const* args);
+// NQ1: `onlyHub` (the default is NO_HUB: any) keeps that town's innkeepers only; `capital` says whether its zone is one
+// of the bot's own side's capitals
+std::vector<Goals::InnSeen> InnsNear(Player* bot, PlannerIndexes const& indexes, Place const& at, float maxYards,
+                                     std::uint32_t onlyHub = std::numeric_limits<std::uint32_t>::max());
 
 // The goal model (WT14, GoalModel.h): the ranked goals with reasons
 // World thread: the synthetic checks plus the real-data scenarios (Goldshire, the Crossroads, Grom'gol; synthetic

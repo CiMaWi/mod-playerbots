@@ -8,10 +8,14 @@
 
 #include <algorithm>
 #include <chrono>
+#include <memory>
+#include <mutex>
+#include <unordered_map>
 #include <vector>
 
 #include "AuctionIndex.h"
 #include "AuctionReference.h"
+#include "AuctionRules.h"
 #include "AuctionSeller.h"
 #include "AuctionVisit.h"
 #include "BotProfessionMgr.h"
@@ -25,6 +29,8 @@
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
 #include "PerfMonitor.h"
+#include "PlannerBotState.h"
+#include "PlannerFishing.h"
 #include "PlannerIndexes.h"
 #include "PlannerRecipes.h"
 #include "PlannerService.h"
@@ -186,6 +192,41 @@ void RecordMicros(char const* name, uint64 micros)
     if (PerformanceData* row = sPerfMonitor.acquire(PERF_MON_TOTAL, name))
         row->Record(micros);
 }
+
+using GreenPriceMap = std::unordered_map<std::uint32_t, std::uint32_t>;
+
+// Profession coverage WPC18: per disenchant group, the lowest typical unit price of a green of the group that the
+// snapshot prices (an uncommon weapon or armour piece a player may trade: not bound on pickup), the bought green's
+// price in the material rules (Market::View::greens). One pass over the snapshot's items per published snapshot,
+// shared by every path computed on it; any thread (the item templates are read only)
+std::shared_ptr<GreenPriceMap const> GreenPrices(std::shared_ptr<AuctionIndex::Snapshot const> const& snapshot)
+{
+    static std::mutex lock;
+    static std::weak_ptr<AuctionIndex::Snapshot const> cachedFor;
+    static std::shared_ptr<GreenPriceMap const> cached;
+    if (!snapshot)
+        return nullptr;
+    std::lock_guard<std::mutex> guard(lock);
+    if (cached && cachedFor.lock() == snapshot)
+        return cached;
+    auto prices = std::make_shared<GreenPriceMap>();
+    for (auto const& [item, entry] : snapshot->items)
+    {
+        if (!entry.typical.unitPrice)
+            continue;
+        ItemTemplate const* proto = sObjectMgr->GetItemTemplate(item);
+        if (!proto || proto->Quality != ITEM_QUALITY_UNCOMMON || !proto->DisenchantID ||
+            (proto->Class != ITEM_CLASS_WEAPON && proto->Class != ITEM_CLASS_ARMOR) ||
+            proto->Bonding == BIND_WHEN_PICKED_UP)
+            continue;
+        auto const [at, added] = prices->try_emplace(proto->DisenchantID, entry.typical.unitPrice);
+        if (!added)
+            at->second = std::min(at->second, entry.typical.unitPrice);
+    }
+    cachedFor = snapshot;
+    cached = std::move(prices);
+    return cached;
+}
 }  // namespace
 
 Market::View MarketView()
@@ -197,10 +238,13 @@ Market::View MarketView()
                 ItemTemplate const* proto = sObjectMgr->GetItemTemplate(item);
                 return proto ? proto->GetMaxStackSize() : 1u;
             },
-            [](std::uint32_t item)
+            // never listed: white gear, or a good no vendor pays for that the reference table does not value
+            // (MayBeStock's `valued`), so a first lot is never counted for what no bot posts (WPC35b)
+            [reference = AuctionReference::Current()](std::uint32_t item)
             {
                 ItemTemplate const* proto = sObjectMgr->GetItemTemplate(item);
-                return proto && AuctionRules::IsWhiteGear(proto->Class, proto->Quality, proto->InventoryType);
+                return proto && (AuctionRules::IsWhiteGear(proto->Class, proto->Quality, proto->InventoryType) ||
+                                 (!proto->SellPrice && !(reference && reference->Values(item))));
             }};
 }
 
@@ -311,6 +355,13 @@ SkillPath::PathInputs PathInputsOf(PlayerbotAI* botAI)
     if (!botAI)
         return inputs;
     inputs.anyStretch = TestConstraints::TakesAnyPath(botAI->testConstraints);
+    // WPC29f: the session's climb while one is due (the checkpoint's plan) or a craft session runs (its skill)
+    if (GoalApply::BotGoals const* goals = botAI->planner.goals.get())
+    {
+        bool const crafting = goals->sessionRun && goals->sessionRun->kind == SessionRules::SessionKind::Craft;
+        inputs.sessionClimb = goals->sessionDue || crafting;
+        inputs.sessionSkill = crafting ? goals->sessionRun->skill : 0;
+    }
     if (ItemUse::DemandAnswers(botAI))
         inputs.consumables = SkillPathBridge::ConsumablesOf(ItemUse::DemandOf(botAI));
     inputs.uses = UpgradeUsesOf(botAI);
@@ -326,8 +377,10 @@ SkillPath::Path const* KeptPath(PlayerbotAI* botAI)
 
 std::uint32_t MaterialCopperEach(SkillPath::Path const* path, std::uint32_t item)
 {
+    // WPC35: the path counts a unit at the neutral exchange, a bought one at the bot's need factor, so a flush bot's
+    // 40 copper vellum is 4 there; a made lot's cost (AH.17) is the copper the bot paid, its minutes where more
     if (SkillPath::Material const* material = path ? SkillPath::MaterialOf(*path, item) : nullptr)
-        return material->copperEach;
+        return std::max(material->copperEach, material->paidCopperEach);
     ItemTemplate const* proto = sObjectMgr->GetItemTemplate(item);
     return proto ? proto->SellPrice : 0;
 }
@@ -361,6 +414,28 @@ void RememberMade(PlayerbotAI* botAI, Player* bot, std::uint32_t spell)
         AuctionMemory::Made(bot->GetGUID().GetCounter(), recipe->product, copperEach, forSale);
 }
 
+// WPC29 (the references' world, SkillPathBridge::FillReferences): a product's level, the level it is worn or used
+// from, else its item level; the item store is read only after the server's start, as the path's prices read it
+static std::uint32_t ProductLevel(std::uint32_t item)
+{
+    ItemTemplate const* proto = sObjectMgr->GetItemTemplate(item);
+    return proto ? (proto->RequiredLevel ? proto->RequiredLevel : proto->ItemLevel) : 0;
+}
+
+// The fishing skill a zone's waters ask (skill_fishing_base_level), none where the zone has no pool spot
+static std::function<std::optional<std::int32_t>(std::uint32_t)> FishSkillOf(std::shared_ptr<Fish::Index const> index)
+{
+    if (!index)
+        return {};
+    return [index = std::move(index)](std::uint32_t zone) -> std::optional<std::int32_t>
+    {
+        Fish::Water const* water = index->Find(zone);
+        if (!water || water->spots.empty())
+            return std::nullopt;
+        return water->baseSkill;
+    };
+}
+
 std::shared_ptr<SkillPath::Path const> NeedsWithPath(Snapshot const& snapshot, UpkeepIndex const& upkeep,
                                                      UpkeepNeeds::NeedRates const& rates,
                                                      SkillPath::PathInputs const& inputs, PathData const& data,
@@ -375,6 +450,7 @@ std::shared_ptr<SkillPath::Path const> NeedsWithPath(Snapshot const& snapshot, U
     // The creatures a skinner meets (WR20a), from the drop rows; read only for skinning: a skinner's stretches, or the
     // second gatherer a bot short of gold may take where the market buys skins (SkillPathBridge::MarketPays)
     Market::View market = MarketView();
+    market.greens = GreenPrices(market.snapshot);
     std::vector<SkillPath::Skinnable> skinnables;
     bool const skins =
         !market.Empty() ||
@@ -399,7 +475,9 @@ std::shared_ptr<SkillPath::Path const> NeedsWithPath(Snapshot const& snapshot, U
                                      ToolSources(),
                                      std::move(market),
                                      data.gatherRates,
-                                     inputs.own};
+                                     inputs.own,
+                                     ProductLevel,
+                                     FishSkillOf(CurrentFishIndex())};
     SkillPathBridge::Computed computed =
         SkillPathBridge::Compute(snapshot, upkeep, rates, inputs, world, BracketsOf(data.indexes.get(), snapshot.team),
                                  CategoriesOf(snapshot.toolsHeld));
@@ -561,9 +639,10 @@ bool HandlePathCommand(ChatHandler* handler, std::string name, std::string const
     for (SkillPath::Craft const& craft : path->queue)
         queue += Acore::StringFormat("{}{}{} x{}{}", queue.empty() ? "" : ", ", craft.spell,
                                      craft.source ? Acore::StringFormat(" on {}", craft.source) : "", craft.casts,
-                                     craft.forSkill  ? " (skill)"
-                                     : craft.forSale ? " (sale)"
-                                                     : "");
+                                     craft.other      ? " (other)"
+                                     : craft.forSkill ? " (skill)"
+                                     : craft.forSale  ? " (sale)"
+                                                      : "");
     handler->PSendSysMessage("  buys: {}; wants: {}; queue: {}", buys.empty() ? "none" : buys,
                              wants.empty() ? "none" : wants, queue.empty() ? "none" : queue);
     // every material the path uses with its cheapest source (WR20a): kind and the item, zone or recipe it comes by

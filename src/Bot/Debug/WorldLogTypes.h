@@ -74,10 +74,32 @@ enum class DecisionKind : uint8_t
     Assemble,         // groups and guilds (WS12b): a step's offers, choice the step, value the bots offered
     Offer,            // groups and guilds (WS12c): a candidate's answer to an offer (take, decline), the reason and
                       // the worth, ref the asker
-    Fight             // awareness (AW57): the fight judgement's verdict changed (stay, leave), with its two ends
+    Fight,            // awareness (AW57): the fight judgement's verdict changed (stay, leave), with its two ends
+    Engine,           // combat foundation (CF9e): the engine rule's step (EngineRules.h): stuck_cast, noncombat_cast,
+                      // held, enter, wait, leave; reason the hold or the refusal, ref the unit's entry
+    PlanMoment,       // questing-4 (QU35): a plan job asked for, choice its moment (first, situation, stall, other,
+                      // status_end), reason the kind of the goal held, value the seconds since the bot's previous job
+    Strength,         // strength (SG6): the choice at a checkpoint, choice the remedy or none, reason holds or why
+                      // none, value the sum; the part with its lag, its level with its price, the minutes
+    QGroup,           // groups and guilds (WS13c): a questing group's join (join, refused) and stay or leave (WS13c-2),
+                      // reason the trigger or why, value shared over alone; alone, shared, step; ref the group or bot
+    Share,            // groups and guilds (WS13d): a quest shared in a questing group (given, taken, refused)
+    Follow,           // pathing (PA170): a follower's wait where it lost its master (wait; off_floor, apart, no_route,
+                      // instance; value the yards to the master)
+    Dungeon,          // dungeons (WD5e-ii): a bot's own dungeon request answered on the world thread, choice want or
+                      // refused, reason the bot's (quests, gear, console) or the refusal's; value the worth; the
+                      // dungeon, its quests, the minutes; ref the catalogue id
+    Walk,             // awareness (AS18b): the walk's choice about a creature with attention (round, attack, wait,
+                      // danger, again; reason its why), value the yards to it, ref its entry; `back` the detour's
+                      // handback (clear, dry, fight, net), value the ms it steered
+    Recover,          // awareness (AS15): the recovery's begin (choice begin) and end (rested, net, fight, died),
+                      // reason what began it (reset, caught, bound, turned, rise), value the seconds since its begin
+    Take,             // dungeons (WD27): a party member's take of its dungeon's quest before the set-out, choice
+                      // dungeon_quest, reason taken or why not (no_giver, unreachable, refused, not_offered); value
+                      // the giver's yards from the meeting place, ref the quest
 };
 
-constexpr size_t DECISION_KIND_COUNT = 41;
+constexpr size_t DECISION_KIND_COUNT = 51;
 // clang-format off: a grid of five words per line
 constexpr std::array<std::string_view, DECISION_KIND_COUNT> DECISION_KIND_WORDS = {
     "rpg_status",      "route",           "trip",            "errand",          "inn",
@@ -88,11 +110,16 @@ constexpr std::array<std::string_view, DECISION_KIND_COUNT> DECISION_KIND_WORDS 
     "combat_effect",   "combat_cast",     "combat_heal",     "combat_dealt",    "stand",
     "combat_offengine", "target",         "auction",         "gear",            "way",
     "leave",           "population",      "quest_field",     "assemble",        "offer",
-    "fight"};
+    "fight",           "engine",          "plan_moment",     "strength",        "qgroup",
+    "share",           "follow",          "dungeon",         "walk",            "recover",
+    "take"};
 // clang-format on
-static_assert(static_cast<size_t>(DecisionKind::Fight) + 1 == DECISION_KIND_COUNT, "a word for every decision kind");
+static_assert(static_cast<size_t>(DecisionKind::Take) + 1 == DECISION_KIND_COUNT, "a word for every decision kind");
 
-constexpr size_t DECISION_ALTERNATIVES = 3;
+// The alternatives a row holds (the last two came with awareness AT2a, their columns after `ref`); Offer keeps the
+// best OFFERED_ALTERNATIVES
+constexpr size_t DECISION_ALTERNATIVES = 5;
+constexpr size_t OFFERED_ALTERNATIVES = 3;
 
 // One option the decision weighed: its word (a literal or a view that outlives the Decision call) and its value
 struct Alternative
@@ -101,8 +128,9 @@ struct Alternative
     float value = 0.0f;
 };
 
-// Up to three alternatives in a fixed array, no allocation. Add appends while there is room; Offer keeps the three
-// best seen so far, best first (the highest values, or the lowest when lowestFirst); ties keep their order.
+// Up to DECISION_ALTERNATIVES alternatives in a fixed array, no allocation. Add appends while there is room; Offer
+// keeps the three best seen so far, best first (the highest values, or the lowest when lowestFirst); ties keep their
+// order.
 class Alternatives
 {
 public:
@@ -124,13 +152,13 @@ public:
         size_t at = _count;
         while (at > 0 && Better(alternative.value, _items[at - 1].value, lowestFirst))
             --at;
-        if (at >= DECISION_ALTERNATIVES)
+        if (at >= OFFERED_ALTERNATIVES)
             return;
 
-        for (size_t i = std::min(_count, DECISION_ALTERNATIVES - 1); i > at; --i)
+        for (size_t i = std::min(_count, OFFERED_ALTERNATIVES - 1); i > at; --i)
             _items[i] = _items[i - 1];
         _items[at] = alternative;
-        _count = std::min(_count + 1, DECISION_ALTERNATIVES);
+        _count = std::min(_count + 1, OFFERED_ALTERNATIVES);
     }
 
     size_t Count() const { return _count; }

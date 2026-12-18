@@ -28,6 +28,8 @@ inline constexpr auto BearRows = spec::Rows(
     spec::Taunt("faerie fire (feral)"),
     // Move, at its head: Dire Bear Form, Bear Form while Dire Bear Form is not known; the flag dashes
     spec::Form("dire bear form"), spec::Form("bear form").Requires(spec::NotKnows("dire bear form")), DashRows,
+    // Flight (awareness AS12b): the move tools, the racials, the hinders
+    race::RaceRows,
     // Rotation, at its head: crowd control (option "cc"); Nature's Grasp; Berserk (option "boost")
     CcRows, GraspRow, BerserkRow,
     // Challenging Roar on four enemies, Mangle while Berserk lasts, Demoralizing Roar on three, Swipe on two
@@ -38,9 +40,11 @@ inline constexpr auto BearRows = spec::Rows(
     // Mangle, Faerie Fire (Feral), Lacerate and its Maul, Demoralizing Roar on the target
     spec::Renewal("mangle (bear)", Subject::Target).Instead("mangle (bear)"),
     spec::Renewal("faerie fire (feral)", Subject::Target).Instead("faerie fire (feral)"),
-    spec::Renewal("lacerate", Subject::TargetMine).Instead("lacerate"),
+    spec::Renewal("lacerate", Subject::TargetMine).Stacks(5).Instead("lacerate"),
     spec::Spender("maul").When(spec::Trigger("lacerate")),
-    spec::Renewal("demoralizing roar", Subject::Target).Instead("demoralizing roar"),
+    spec::Renewal("demoralizing roar", Subject::Target)
+        .When(spec::TargetLacks("curse of weakness", spec::Any), spec::TargetLacks("demoralizing shout", spec::Any),
+              spec::TargetLacks("vindication", spec::Any)),
     // the old defaults: Maul, Enrage
     spec::Spender("maul"), spec::Cooldown("enrage"),
     // Filler

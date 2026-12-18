@@ -34,6 +34,7 @@
 #include "SharedDefines.h"
 #include "Spell.h"
 #include "SpellInfo.h"
+#include "Steering.h"
 #include "UpkeepIndex.h"
 #include "UpkeepNeedRules.h"
 #include "UpkeepRules.h"
@@ -89,7 +90,8 @@ SpellCastResult CastTame(Player* bot, NewRpgInfo::ErrandStop& stop, Creature* be
     if (bot->GetVictim())
         bot->AttackStop();
     bot->SetSelection(beast->GetGUID());
-    bot->SetFacingToObject(beast);
+    if (!Steering::Refuses(bot, Steering::Raw::Turn))
+        bot->SetFacingToObject(beast);
     SpellCastResult const result = bot->CastSpell(beast, UpkeepNeeds::SPELL_TAME_BEAST, false);
     if (result != SPELL_CAST_OK)
         return result;
@@ -164,7 +166,7 @@ bool RecastTameInFight(Player* bot, NewRpgInfo::ErrandStop& stop)
     }
     if (bot->IsFalling() || bot->HasUnitState(UNIT_STATE_CONTROLLED))
         return true;
-    if (bot->isMoving())
+    if (bot->isMoving() && !Steering::Refuses(bot))
         bot->StopMoving();
     // Out of range or still moving after a knockback: tried again on the next update, until TAME_RECAST_MS
     CastTame(bot, stop, beast);
@@ -451,7 +453,7 @@ TameStep TameAtBeast(PlayerbotAI* botAI, NewRpgInfo::ErrandStop& stop)
         bot->RemoveAurasByType(SPELL_AURA_MOUNTED);
         return TameStep::Busy;
     }
-    if (bot->isMoving())
+    if (bot->isMoving() && !Steering::Refuses(botAI))
     {
         bot->StopMoving();
         return TameStep::Busy;
@@ -534,7 +536,8 @@ StableStep StableAtMaster(PlayerbotAI* botAI, Creature* master, NewRpgInfo::Erra
     };
     if (!swap)
         return skip("stable_none", 0.0f);
-    if (!swap->due)
+    // The swap spends the share the trip's plan gave it (PN32)
+    if (!swap->due || swap->funded < swap->copper)
         return skip("stable_gold", static_cast<float>(swap->copper));
     if (!live)
         return skip("stable_pet", 0.0f);
@@ -565,6 +568,7 @@ StableStep StableAtMaster(PlayerbotAI* botAI, Creature* master, NewRpgInfo::Erra
                                       [oldNumber](Optional<PetStable::PetInfo> const& slot)
                                       { return slot && slot->PetNumber == oldNumber; });
     uint32 const paid = moneyBefore > bot->GetMoney() ? moneyBefore - bot->GetMoney() : 0;
+    SpendFunded(botAI, *swap, paid);
     if (!oldNumber || !inStable || after.CurrentPet || bot->GetPet())
         return skip("stable_failed", static_cast<float>(paid));
 

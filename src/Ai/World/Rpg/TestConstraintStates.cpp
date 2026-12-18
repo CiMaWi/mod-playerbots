@@ -9,6 +9,8 @@
 #include <string>
 #include <type_traits>
 
+#include "Awareness.h"
+#include "BotKind.h"
 #include "BotTravel.h"
 #include "CombatRecord.h"
 #include "EventLog.h"
@@ -17,9 +19,11 @@
 #include "Log.h"
 #include "NewRpgInternal.h"
 #include "NewRpgStatusEnd.h"
+#include "PlannerBotState.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
+#include "SpellAuras.h"
 #include "TestConstraints.h"
 #include "TestOrders.h"
 #include "Timer.h"
@@ -47,9 +51,59 @@ void NoFight(Player& bot, bool on)
         SetNoFight(controlled, on);
 }
 
-// A near teleport keeps the AI's combat target and the bot chases it across the map: when nofight is first applied the
-// bot drops its own target once and goes back to the non-combat engine (as HandleTeleportAck's far branch does)
-void DropOwnTarget(Player& bot)
+void ApplyNoFight(Player& bot)
+{
+    bool const first = !bot.IsImmuneToNPC();
+    NoFight(bot, true);
+    if (first)
+        TravelOrders::DropOwnTarget(bot);
+}
+void UndoNoFight(Player& bot) { NoFight(bot, false); }
+void ApplyNoDamage(Player& bot) { bot.SetCommandStatusOn(CHEAT_GOD); }
+void UndoNoDamage(Player& bot) { bot.SetCommandStatusOff(CHEAT_GOD); }
+// clientlog: the core's mark off; back as at a login (Playerbots.cpp OnPlayerLoadFromDB) when it is turned off
+void ApplyClientLog(Player& bot) { bot.SetUnlimitedQuestLog(false); }
+void UndoClientLog(Player& bot) { bot.SetUnlimitedQuestLog(BotKind::NoClientPlays(&bot)); }
+// casttrace on: the combat record's hooks find the bot (a no-op once it is in the record's registry; KeepStates
+// repeats it). Off: out of the registry, and the known abilities are written again once it is set again.
+void ApplyCombatTrace(Player& bot) { CombatRecord::Track(&bot); }
+void UndoCombatTrace(Player& bot)
+{
+    CombatRecord::Untrack(&bot);
+    if (PlayerbotAI* botAI = GET_PLAYERBOT_AI(&bot))
+        botAI->combatKnownTraced = false;
+}
+// slow: the snare renewed to its full length while no flight is under way, so a flight the case causes begins held;
+// during a flight it runs out or a get-free tool ends it (awareness-2 AS12b)
+void ApplySlow(Player& bot)
+{
+    PlayerbotAI* botAI = GET_PLAYERBOT_AI(&bot);
+    if (botAI && Awareness::Fleeing(botAI))
+        return;
+    if (Aura* aura = bot.GetAura(TestConstraints::SLOW_SPELL))
+        aura->RefreshDuration();
+    else
+        bot.AddAura(TestConstraints::SLOW_SPELL, &bot);
+}
+void UndoSlow(Player& bot) { bot.RemoveAurasDueToSpell(TestConstraints::SLOW_SPELL); }
+
+// The rows with an apply and undo (TestConstraints::APPLIED); the other rows only set a bit their reader checks
+constexpr TestConstraints::StateOps<Player> STATE_OPS[] = {
+    {TestConstraints::NOFIGHT, ApplyNoFight, UndoNoFight},
+    {TestConstraints::NODAMAGE, ApplyNoDamage, UndoNoDamage},
+    {TestConstraints::CASTTRACE, ApplyCombatTrace, UndoCombatTrace},
+    {TestConstraints::CLIENTLOG, ApplyClientLog, UndoClientLog},
+    {TestConstraints::SLOW, ApplySlow, UndoSlow},
+};
+static_assert(TestConstraints::Covered(STATE_OPS) == TestConstraints::APPLIED, "every applied row has apply and undo");
+// A set's two stores hold all 64 bits (ST27b): a 32-bit store would drop the high rows without a warning
+static_assert(std::is_same_v<decltype(PlayerbotAI::testConstraints), TestConstraints::Set> &&
+                  std::is_same_v<decltype(TravelOrder::on), TestConstraints::Set> &&
+                  std::is_same_v<decltype(TravelOrder::off), TestConstraints::Set>,
+              "a constraint set is stored as TestConstraints::Set");
+}  // namespace
+
+void TravelOrders::DropOwnTarget(Player& bot)
 {
     PlayerbotAI* botAI = PlayerbotsMgr::instance().GetPlayerbotAI(&bot);
     if (!botAI || !botAI->GetAiObjectContext())
@@ -67,46 +121,11 @@ void DropOwnTarget(Player& bot)
     botAI->ChangeEngine(BOT_STATE_NON_COMBAT);
 }
 
-void ApplyNoFight(Player& bot)
-{
-    bool const first = !bot.IsImmuneToNPC();
-    NoFight(bot, true);
-    if (first)
-        DropOwnTarget(bot);
-}
-void UndoNoFight(Player& bot) { NoFight(bot, false); }
-void ApplyNoDamage(Player& bot) { bot.SetCommandStatusOn(CHEAT_GOD); }
-void UndoNoDamage(Player& bot) { bot.SetCommandStatusOff(CHEAT_GOD); }
-// casttrace on: the combat record's hooks find the bot (a no-op once it is in the record's registry; KeepStates
-// repeats it). Off: out of the registry, and the known abilities are written again once it is set again.
-void ApplyCombatTrace(Player& bot) { CombatRecord::Track(&bot); }
-void UndoCombatTrace(Player& bot)
-{
-    CombatRecord::Untrack(&bot);
-    if (PlayerbotAI* botAI = GET_PLAYERBOT_AI(&bot))
-        botAI->combatKnownTraced = false;
-}
-
-// The rows with an apply and undo (TestConstraints::APPLIED); the other rows only set a bit their reader checks
-constexpr TestConstraints::StateOps<Player> STATE_OPS[] = {
-    {TestConstraints::NOFIGHT, ApplyNoFight, UndoNoFight},
-    {TestConstraints::NODAMAGE, ApplyNoDamage, UndoNoDamage},
-    {TestConstraints::CASTTRACE, ApplyCombatTrace, UndoCombatTrace},
-};
-static_assert(TestConstraints::Covered(STATE_OPS) == TestConstraints::APPLIED, "every applied row has apply and undo");
-// A set's two stores hold all 64 bits (ST27b): a 32-bit store would drop the high rows without a warning
-static_assert(std::is_same_v<decltype(PlayerbotAI::testConstraints), TestConstraints::Set> &&
-                  std::is_same_v<decltype(TravelOrder::on), TestConstraints::Set> &&
-                  std::is_same_v<decltype(TravelOrder::off), TestConstraints::Set>,
-              "a constraint set is stored as TestConstraints::Set");
-}  // namespace
-
 // A test's constraint change: the state rows applied or undone, one Constraint row whose amount is the ms from the
 // command to the take (also on an idle bot). A hold row turning on ends the current status unless a trip comes with
 // it, so the bot stands idle; the idle gate then keeps it there. The planner's next snapshot sees the hearth bit; the
-// errand row turning off forgets the last errand check (TestConstraints::FreesErrands): an errand check stamped before
-// the hold (an inn trip, the login) would otherwise keep the released bot from its errands for the retry time (WB8b
-// run 1: up to 5 minutes)
+// errand row turning off forgets the needs' spoken levels (TestConstraints::FreesErrands), so a level spoken while the
+// hold refused the errand speaks again at the released bot's next look
 void TravelOrders::ApplyConstraints(PlayerbotAI* botAI, Player* bot, TravelOrder const& order, bool tripFollows)
 {
     TestConstraints::Set const before = botAI->testConstraints;
@@ -118,7 +137,7 @@ void TravelOrders::ApplyConstraints(PlayerbotAI* botAI, Player* bot, TravelOrder
     ++botAI->planner.stateVersion;
     botAI->planner.AskPlan(Planner::ASK_OTHER);
     if (TestConstraints::FreesErrands(before, after))
-        WorldTravel::ForgetErrandChecks(
+        WorldTravel::ForgetSpokenLevels(
             botAI->GetAiObjectContext()->GetValue<WorldTravel::SlotMeasure>("slot measure")->RefGet());
     // A release ends the planner goals the bot holds (GoalApply::Release); the snapshot due above gives its first goal.
     // A status that runs on (a route order on a held bot) is not the goal's: the hold ended the goal's own
@@ -136,6 +155,12 @@ void TravelOrders::ApplyConstraints(PlayerbotAI* botAI, Player* bot, TravelOrder
     uint32 const latencyMs = GetMSTimeDiffToNow(order.postedMs);
     LOG_INFO("playerbots", "[Route] {} constraints: {} (taken after {} ms)", bot->GetName(), set, latencyMs);
     EventLog::Emit(bot, EventLog::EventType::Constraint, set.c_str(), 0, latencyMs);
+    // Planner PN54 (diagnosis): what a release freed, the status the bot holds, whether the weighted pick gave it, and
+    // the planner's job (out, due); the idle passes that follow write "[Probe] <bot> idle" (NewRpgStatus.cpp)
+    if (TestConstraints::Set const freed = before & ~after)
+        LOG_INFO("playerbots", "[Route] {} released {}: status {} picked {} job {} due {}", bot->GetName(),
+                 TestConstraints::Format(freed), static_cast<uint32>(botAI->rpgInfo.GetStatus()),
+                 botAI->rpgInfo.picked ? 1 : 0, botAI->planner.pending ? 1 : 0, botAI->planner.snapshotDue ? 1 : 0);
     // The planner row released while the bot holds a status the weighted pick gave it under the hold: that status
     // ends, so the planner's first goal follows the release. A risen sick bot picks its rest in the check it rises
     // in, before a test's release can reach it, and the rest would keep the planner out for minutes

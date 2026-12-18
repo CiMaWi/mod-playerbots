@@ -10,6 +10,7 @@
 #include <ctime>
 #include <string>
 #include <unordered_map>
+#include <vector>
 
 #include "AttackAction.h"
 #include "Duration.h"
@@ -31,6 +32,11 @@ class Player;
 namespace Planner
 {
 class NodeTargets;  // NodeTargets.h
+}
+
+namespace Planner::QuestFieldExec
+{
+struct Candidate;  // QuestFieldExec.h
 }
 
 namespace TravelLegs
@@ -78,11 +84,11 @@ public:
 
 protected:
     // static NewRpgStatusTransitionProb transitionMat;
-    const int32 statusWanderNpcDuration = 5 * MINUTE  * IN_MILLISECONDS ;
-    const int32 statusWanderRandomDuration = 5 * MINUTE  * IN_MILLISECONDS ;
-    const int32 statusRestDuration = 30 * IN_MILLISECONDS ;
-    const int32 statusDoQuestDuration = 30 * MINUTE  * IN_MILLISECONDS ;
-    const int32 statusOutDoorPvPDuration = HOUR * IN_MILLISECONDS ;
+    const int32 statusWanderNpcDuration = 5 * MINUTE * IN_MILLISECONDS;
+    const int32 statusWanderRandomDuration = 5 * MINUTE * IN_MILLISECONDS;
+    const int32 statusRestDuration = 30 * IN_MILLISECONDS;
+    const int32 statusDoQuestDuration = 30 * MINUTE * IN_MILLISECONDS;
+    const int32 statusOutDoorPvPDuration = HOUR * IN_MILLISECONDS;
     const int32 statusDoGatherDuration = 15 * MINUTE * IN_MILLISECONDS;
 };
 
@@ -121,16 +127,38 @@ class NewRpgDoQuestAction : public NewRpgBaseAction
 public:
     NewRpgDoQuestAction(PlayerbotAI* botAI) : NewRpgBaseAction(botAI, "new rpg do quest") {}
     bool Execute(Event event) override;
+    // Awareness-3 AT62 (PLAN 3.13 rule 4): the walk's attack on the order's held target is this executor's own
+    // engagement, run at once. KillsHeld: whether the held target's engagement is a fight (EngageHeld would reach
+    // EngageTarget); EngageOnWay: that engagement, called by the walk only within reach and in sight, so it orders no
+    // movement. Both false without a quest status or its executor
+    static bool KillsHeld(PlayerbotAI* botAI);
+    static bool EngageOnWay(PlayerbotAI* botAI);
 
 protected:
+    enum class HeldWork : uint8
+    {
+        Target,
+        Talk,
+        Object,
+        Use,
+        Beat
+    };
+    // The engagement the held target's work takes (EngageHeld's dispatch)
+    HeldWork HeldWorkOf(NewRpgInfo::DoQuest& data);
     bool DoIncompleteQuest(NewRpgInfo::DoQuest& data);
     bool DoCompletedQuest(NewRpgInfo::DoQuest& data);
     // WT35a: the seek of a target among the objective's entries, its engagement, and the end of a hold. only (here and
     // in the other seeks): the kind an order's pick chose, sought alone when the entries list it (questing-2 QS25b)
-    bool SeekTarget(NewRpgInfo::DoQuest& data, float maxYards, uint32 only = 0);
+    // switching: a look for a nearer target than the held one takes only a target in sight and in the height band
+    // (planner-3 PV4)
+    bool SeekTarget(NewRpgInfo::DoQuest& data, float maxYards, uint32 only = 0, bool switching = false);
     bool EngageTarget(NewRpgInfo::DoQuest& data);
+    void TraceGoing(NewRpgInfo::DoQuest& data, bool there, float yards, uint32 entry);
     // nodes: Planner::Nodes() on an order, taken once per seek or tick by the caller (questing-2 QS25a)
-    bool ValidTarget(NewRpgInfo::DoQuest const& data, Creature* creature, Planner::NodeTargets const* nodes) const;
+    bool ValidTarget(NewRpgInfo::DoQuest& data, Creature* creature, Planner::NodeTargets const* nodes) const;
+    // Planner PN42: whether a pick leaves a listed unreached spawn at its spawn point, which the approach would refuse
+    // (GoTo::ListedRefusal), with its `quest_exec skip_unreached` row once per status and spawn
+    bool SkipListed(NewRpgInfo::DoQuest& data, WorldObject const* target) const;
     // Questing-2 QS16a: awareness's judgement of a creature the bot would fight (Awareness::JudgeTarget), with its
     // row and an order's count; leftRows: the last row's time per creature (at most one a minute, as the grind's)
     Planner::TargetJudgement Judge(NewRpgInfo::DoQuest& data, Creature* creature);
@@ -156,6 +184,9 @@ protected:
     // objective's area trigger and its message (NewRpgQuestExplore.cpp)
     bool SeekTalk(NewRpgInfo::DoQuest& data, float maxYards);
     bool EngageTalk(NewRpgInfo::DoQuest& data);
+    // Questing-4 QU25: the seek of an event's beaten giver and its engagement (NewRpgQuestTalk.cpp, BeatVerdict)
+    bool SeekBeat(NewRpgInfo::DoQuest& data, float maxYards);
+    bool EngageBeat(NewRpgInfo::DoQuest& data);
     // centre: the trigger's (an order keeps its aim in data.pos, questing-3 QT32)
     bool EngageTrigger(NewRpgInfo::DoQuest& data, WorldPosition const& centre);
     // WT35b: the seek of a use rule's target and the item's use there (NewRpgQuestUse.cpp)
@@ -169,6 +200,18 @@ protected:
     // need's entries) and the need it picks, which becomes the executor's quest and objective
     bool DoOrder(NewRpgInfo::DoQuest& data);
     bool LookOrder(NewRpgInfo::DoQuest& data);
+    // Groups-guilds WS17f (WS.49): at its group's held stop a member walks to the group's spot (`to_spot`) or stands
+    // there while another is busy, as its last look answered (spotWord)
+    bool StepToSpot(NewRpgInfo::DoQuest& data);
+    // Groups-guilds WS18e (WS.56, WS.64; NewRpgQuestCamp.cpp): a questing group's member out of a fight takes first a
+    // creature in a fight with a present mate within helpYards (QuestGroupRules::AssistPick) that awareness takes,
+    // asked without what an order's judgement writes (JudgeAssist). Its hold (DoQuest::assist) lasts while the
+    // creature fights a present member or the bot (AssistHolds)
+    bool TakeAssist(NewRpgInfo::DoQuest& data);
+    Planner::TargetJudgement JudgeAssist(Creature* creature);
+    bool AssistHolds(Creature* creature) const;
+    bool EndAssist(NewRpgInfo::DoQuest& data, Creature* creature);
+    void AskSpotAgain(NewRpgInfo::DoQuest& data, std::vector<Planner::QuestFieldExec::Candidate>& candidates);
     bool PickNeed(NewRpgInfo::DoQuest& data, uint32 need);
     // Questing-3 QT32 (QT.20): an arrived order's walk into the trigger of an open explore need (QuestFieldExec::
     // PickTrigger; look: the look is due, so a need is picked anew), and the close of the worked one whose trigger
@@ -186,6 +229,23 @@ public:
 
 private:
     std::unordered_map<uint64, std::time_t> leftRows;
+    // Groups and guilds WS16d-2, WS18d: the last look of the sight trigger at a camp moment (getMSTime, 0: none)
+    uint32 campLookMs = 0;
+    // Groups and guilds WS19f (WS.74): the last sight look of a field order's scan (getMSTime, 0: none), its own stamp
+    // so the camp asks and the SightSeconds look do not starve each other
+    uint32 sightLookMs = 0;
+    // Groups-guilds WS17f (WS.49): the group's spot as the last look at the group's held stop (spotNode) answered
+    // (QuestFieldExec::SpotAnswer, 1 + its SpotWord; 0: no spot rule): during that look's picks a Take keeps the seek
+    // within helpYards of the spot; until the next look a Walk goes to it and a Stay stands. spotBusyMs: the member's
+    // busy mark on the board renewed last (getMSTime; 0: it took no target at a spot)
+    uint8 spotWord = 0;
+    uint32 spotNode = 0;
+    float spotX = 0.0f;
+    float spotY = 0.0f;
+    uint32 spotBusyMs = 0;
+    // Awareness AS.65: the order whose blocked target walks are counted (its start), and how many passed over
+    uint32 blockedOrderAt = 0;
+    uint8 blockedPasses = 0;
 };
 
 // Attacks the target the quest executor or the gather status holds (questing WT35a, professions WR20c;
@@ -237,14 +297,20 @@ public:
     static bool ConsumeScheduledWork(PlayerbotAI* botAI);
 
 private:
-    // The far walk of the follower's legs (NewRpgTravelWalk.cpp); a status walks by GoTo and cannot call it (WT64b)
-    bool MoveFarTo(WorldPosition dest);
-    bool MoveFarToImpl(HeldTrip& travel, WorldPosition dest);
+    // The far walk of the follower's legs (NewRpgTravelWalk.cpp); a status walks by GoTo and cannot call it (WT64b).
+    // ownEnd (AT61b): the walk's own end where dest is a point on the way to it (a link's stored point, a probed
+    // point); empty: dest
+    bool MoveFarTo(WorldPosition dest, WorldPosition const& ownEnd = WorldPosition());
+    bool MoveFarToImpl(HeldTrip& travel, WorldPosition dest, WorldPosition const& ownEnd);
+    // AT61b: a walk order's own end, the waypoint (the follower's last target before the order replaced it) or the
+    // stand point round the goal; a stored or probed point ordered on the way there is a piece of the walk
+    static WorldPosition WalkOwnEnd(HeldTrip& data, TravelRoute::Point const& order);
     bool StepTravel(HeldTrip* data, TravelProgress::Overdue overdue);
     bool RequestRoute(HeldTrip& data);
     bool TakeRoute(HeldTrip& data);
-    // A route whose start reached no graph node (pathing PA160): the refusal at the bot's spot, the rescue at its repeat
-    bool StartRefused(HeldTrip& data);
+    // A route whose start reached no graph node (pathing PA160), or a walk with no polygon under the bot (PA199f): the
+    // refusal at the bot's spot, the rescue at its repeat on a floor nothing joined (joinsNone)
+    bool StartRefused(HeldTrip& data, bool joinsNone);
     bool UsePortal(HeldTrip& data);
     bool UseStaticPortal(HeldTrip& data);
     bool TalkFlightMaster(HeldTrip& data);
@@ -260,15 +326,6 @@ private:
     // A ship's rider gets off first (TravelLegs::BeginOffFirst): the end waits. noted: the record of failed attempts
     // has this end already (a failed leg's, LegFailed; an end that waited for the deck)
     void EndTrip(HeldTrip& data, StatusEnd::Outcome outcome, char const* why, char const* source, bool noted = false);
-};
-
-// Starts an inn errand: a trip (RPG_TRAVEL) to the nearest level-fitting inn on the bot's map, where the bot binds its
-// hearthstone through the "home" action. Started by the "inn bind" trigger (the bind is far)
-class NewRpgStartInnAction : public NewRpgBaseAction
-{
-public:
-    NewRpgStartInnAction(PlayerbotAI* botAI) : NewRpgBaseAction(botAI, "new rpg start inn") {}
-    bool Execute(Event event) override;
 };
 
 // A trip at a transport leg past its approach (waiting at the dock, boarding, aboard, walking off) keeps the bot on

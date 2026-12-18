@@ -532,6 +532,13 @@ public:
     CastShadowfuryAction(PlayerbotAI* botAI) : CastSpellAction(botAI, "shadowfury") {}
 };
 
+// The warlock's Death Coil (a horror on the target; awareness AS12b's flight hinder)
+class CastWarlockDeathCoilAction : public CastSpellAction
+{
+public:
+    CastWarlockDeathCoilAction(PlayerbotAI* botAI) : CastSpellAction(botAI, "death coil") {}
+};
+
 class CastImmolationAuraAction : public CastSpellAction
 {
 public:

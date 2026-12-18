@@ -133,6 +133,16 @@ void PlayerbotsDatabaseConnection::DoPrepareStatements()
     // Questing WQ38: the quests known to be impossible, read once at startup with the quest index
     PrepareStatement(PLAYERBOTS_SEL_QUEST_IMPOSSIBLE, "SELECT `Quest`, `Cause` FROM `playerbots_quest_impossible`",
                      CONNECTION_SYNCH);
+    // Dungeons WD5b: the dungeon catalogue, read once at startup
+    PrepareStatement(PLAYERBOTS_SEL_DUNGEON_CATALOGUE,
+                     "SELECT `id`, `wing`, `area_trigger`, `run_minutes`, `wipes_per_run`, `reach_alliance`, "
+                     "`reach_horde`, `offered` FROM `playerbots_dungeon_catalogue`",
+                     CONNECTION_SYNCH);
+    // Dungeons WD5d: the dungeons each bot finished, read once at startup, a new pair written at a run's end
+    PrepareStatement(PLAYERBOTS_SEL_BOT_DUNGEON_ALL, "SELECT `guid`, `dungeon` FROM `playerbots_bot_dungeon`",
+                     CONNECTION_SYNCH);
+    PrepareStatement(PLAYERBOTS_INS_BOT_DUNGEON,
+                     "INSERT IGNORE INTO `playerbots_bot_dungeon` (`guid`, `dungeon`) VALUES (?, ?)", CONNECTION_ASYNC);
     // WA1d: the auction index's trade history, read once at startup, rewritten by the world thread's asynchronous save
     PrepareStatement(PLAYERBOTS_SEL_AUCTION_HISTORY,
                      "SELECT `Item`, `Kind`, `Time`, `UnitPrice`, `Count`, `AuctionId` "
@@ -181,15 +191,27 @@ void PlayerbotsDatabaseConnection::DoPrepareStatements()
         "event_points = GREATEST(event_points, ?)",
         CONNECTION_ASYNC);
     PrepareStatement(PLAYERBOTS_SEL_GROUP_PURPOSE_ALL,
-                     "SELECT asker, group_id, kind, target, map, x, y, z, state, deadline, needs, step "
+                     "SELECT asker, group_id, kind, target, map, x, y, z, state, deadline, needs, step, origin "
                      "FROM playerbots_group_purpose",
                      CONNECTION_SYNCH);
     PrepareStatement(PLAYERBOTS_REP_GROUP_PURPOSE,
                      "REPLACE INTO playerbots_group_purpose (asker, group_id, kind, target, map, x, y, z, state, "
-                     "deadline, needs, step) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                     "deadline, needs, step, origin) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                      CONNECTION_ASYNC);
     PrepareStatement(PLAYERBOTS_DEL_GROUP_PURPOSE, "DELETE FROM playerbots_group_purpose WHERE asker = ?",
                      CONNECTION_ASYNC);
+    // Dungeons WD9c: the runs saved at a stop, read once at startup; written and deleted synchronously by the world
+    // thread (the save is one transaction, the console's `saved` follows it; rare: a stop, a verdict, a purpose end)
+    PrepareStatement(PLAYERBOTS_SEL_DUNGEON_RUN_ALL,
+                     "SELECT asker, kind, reason, map, instance_id, kill_mask, members, version, progress "
+                     "FROM playerbots_dungeon_run",
+                     CONNECTION_SYNCH);
+    PrepareStatement(PLAYERBOTS_DEL_DUNGEON_RUN, "DELETE FROM playerbots_dungeon_run WHERE asker = ?",
+                     CONNECTION_SYNCH);
+    PrepareStatement(PLAYERBOTS_INS_DUNGEON_RUN,
+                     "INSERT INTO playerbots_dungeon_run (asker, kind, reason, map, instance_id, kill_mask, members, "
+                     "version, progress) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                     CONNECTION_SYNCH);
     PrepareStatement(PLAYERBOTS_SEL_FRIENDSHIP_ALL,
                      "SELECT bot_a, bot_b, first_met, last_met, group_seconds, goals, score FROM playerbots_friendship",
                      CONNECTION_SYNCH);

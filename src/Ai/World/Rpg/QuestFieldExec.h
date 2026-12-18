@@ -8,10 +8,12 @@
 #define _PLAYERBOT_QUESTFIELDEXEC_H
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <numbers>
 #include <optional>
 #include <span>
 #include <string_view>
@@ -22,6 +24,7 @@
 #include "NodeTargets.h"
 #include "QuestFields.h"
 #include "QuestOrderTypes.h"
+#include "StatusEndRules.h"
 #include "StatusEndTypes.h"
 
 // The executor on an order (questing plan WQ19a, PLAN 3.10 part 4, WQ.43 points 5 and 6): at the order's place the
@@ -46,6 +49,8 @@ namespace QuestFieldExec
 // Quiet (QuietMs: no candidate and no credit) this long: dry. Since questing-3 QT30 it is the bound, not the rule: a
 // node seen empty asks the planner at once (SeesEmpty)
 constexpr std::uint32_t LOOK_MS = 60 * 1000;
+// Questing-4 QU55: a field order under the test constraint quickorder waits a quarter as long (QuickMs)
+constexpr std::uint32_t QUICK_DIVISOR = 4;
 constexpr float WALK_SLACK = 2.0f;            // not at the place after this many times the planned walk plus the
                                               // stay: the order ends `time` (every order ends)
 constexpr float MAX_MINUTES = 24.0f * 60.0f;  // a stay or walk longer than this counts as this long
@@ -119,6 +124,13 @@ inline void NoteCloser(QuestOrderRun& run, float yards, std::uint32_t now)
 // aim
 constexpr float ARRIVE_BEYOND_REACH_YARDS = 50.0f;
 constexpr float POINT_YARDS = 10.0f;  // at the aim itself: the bot walks to it and waits there
+// Planner PN44 (PN.50): an arrived field order at a node waits at a place drawn among its sought entries' spawns
+// (DrawPlace) instead of the node's point; the bot stands at it within this, in the plane, and the yards the steps
+// below are given are then to it. Without one (no spawn of a sought entry at the node), the node's point
+constexpr float PLACE_YARDS = 4.0f;
+
+// The yards within which the bot stands at its wait's place: the drawn place's, else the aim's
+inline float WaitYards(QuestOrderRun const& run) { return run.waitSpot ? PLACE_YARDS : POINT_YARDS; }
 
 inline float ArriveYards(QuestOrder const& order, NodeView const& view, bool aimNpc)
 {
@@ -139,23 +151,34 @@ inline bool ArrivesNow(QuestOrderRun const& run, float yards)
     return !run.arrivedAt && yards <= std::max(run.arriveYards, POINT_YARDS);
 }
 
-// A new aim is a new walk: its arrival, its distances and its point are taken anew
+// A new aim is a new walk: its arrival, its distances, its point and its wait's place are taken anew
 inline void NewAim(QuestOrderRun& run)
 {
     run.arrivedAt = 0;
     run.pointAt = 0;
     run.closerAt = 0;
     run.bestYards = 0.0f;
+    run.waitDrawn = false;
+    run.waitSpot = 0;
+    run.placeAt = 0;
 }
 
-// Whether this tick first finds the bot at its node's point (the trace point_reached), once per aim
+// Whether this tick first finds the bot at its node's point (the trace point_reached), once per aim. PN44: with a
+// drawn place (yards to it), at that place: the first stand among the spawns
 inline bool PointNow(QuestOrderRun const& run, float yards)
 {
-    return run.arrivedAt && !run.pointAt && HasPoint(run) && yards <= POINT_YARDS;
+    return run.arrivedAt && !run.pointAt && HasPoint(run) && yards <= WaitYards(run);
+}
+
+// PN44: whether this tick first finds the bot at its present drawn place (each place once; yards to it)
+inline bool PlaceNow(QuestOrderRun const& run, float yards)
+{
+    return run.arrivedAt && run.waitSpot && !run.placeAt && yards <= PLACE_YARDS;
 }
 
 // QS25a (QS.23): one rule for the aim, arrived or not: a target the order takes in sight first; none, to the aim (a
-// node's point, an NPC, a way's end) while farther than POINT_YARDS; there the bot waits and sits out the quiet
+// node's point, an NPC, a way's end) while farther than POINT_YARDS; there the bot waits and sits out the quiet.
+// PN44: the aim of an arrived field order at a node is its drawn place, stood at within atYards (WaitYards)
 enum class OrderStep : std::uint8_t
 {
     Target,
@@ -163,11 +186,11 @@ enum class OrderStep : std::uint8_t
     Wait
 };
 
-inline OrderStep StepOf(bool target, float yards)
+inline OrderStep StepOf(bool target, float yards, float atYards = POINT_YARDS)
 {
     if (target)
         return OrderStep::Target;
-    return yards > POINT_YARDS ? OrderStep::ToAim : OrderStep::Wait;
+    return yards > atYards ? OrderStep::ToAim : OrderStep::Wait;
 }
 
 // QS25a: the walk's bound at the start: the plan's walk when the order brings one (a route order: its search's
@@ -185,7 +208,7 @@ bool CountAgain(std::span<QuestOrderOpen const> open, Worked const& worked, Gone
     return std::any_of(open.begin(), open.end(),
                        [&](QuestOrderOpen const& need)
                        {
-                           if (need.objective == QuestFields::TAKE)
+                           if (need.objective == QuestFields::TAKE || need.help)  // WS13b: no quest of the log
                                return false;
                            if (need.objective == QuestFields::HAND_IN)
                                return need.left > 0 && gone(need.quest);
@@ -202,7 +225,24 @@ std::vector<std::uint32_t> TurnedReady(std::span<QuestOrderOpen const> open, Rea
 {
     std::vector<std::uint32_t> quests;
     for (QuestOrderOpen const& need : open)
-        if (need.objective != QuestFields::HAND_IN && need.objective != QuestFields::TAKE && ready(need.quest))
+        if (need.objective != QuestFields::HAND_IN && need.objective != QuestFields::TAKE && !need.help &&
+            ready(need.quest))
+            quests.push_back(need.quest);
+    std::sort(quests.begin(), quests.end());
+    quests.erase(std::unique(quests.begin(), quests.end()), quests.end());
+    return quests;
+}
+
+// Questing-4 QU55: a quest the order expects to hand in that is ready (ready(quest): complete) but was never named
+// (counted(quest): its QuestReady row was written, PlayerbotAI::RecordQuestCompleted), each once, ascending. A quest
+// that turned ready between two orders was worked by neither order's count (TurnedReady), so the order that starts
+// to hand it in writes its row
+template <typename Ready, typename Counted>
+std::vector<std::uint32_t> ReadyUnnamed(QuestOrder const& order, Ready const& ready, Counted const& counted)
+{
+    std::vector<std::uint32_t> quests;
+    for (QuestOrderNeed const& need : order.expected)
+        if (need.objective == QuestFields::HAND_IN && ready(need.quest) && !counted(need.quest))
             quests.push_back(need.quest);
     std::sort(quests.begin(), quests.end());
     quests.erase(std::unique(quests.begin(), quests.end()), quests.end());
@@ -212,6 +252,13 @@ std::vector<std::uint32_t> TurnedReady(std::span<QuestOrderOpen const> open, Rea
 inline std::uint32_t MinutesMs(float minutes)
 {
     return static_cast<std::uint32_t>(std::clamp(minutes, 0.0f, MAX_MINUTES) * static_cast<float>(MS_PER_MINUTE));
+}
+
+// Questing-4 QU55: a field order's wait under the test constraint quickorder (run.quick): a QUICK_DIVISOR-th of it;
+// an order at NPCs and a way keep theirs
+inline std::uint32_t QuickMs(QuestOrderRun const& run, std::uint32_t ms)
+{
+    return run.quick && run.order.word == QuestOrderWord::Field ? ms / QUICK_DIVISOR : ms;
 }
 
 // Questing-2 QS16a (DP.23: danger is awareness's): a candidate awareness left or does not see is not taken; one not
@@ -230,6 +277,26 @@ inline bool NoteJudged(QuestOrderRun& run, TargetJudgement judged, std::uint32_t
         ++run.refused;
     run.lastLeft = Stamp(now);
     return true;
+}
+
+// Groups-guilds WS16d-1, WS16d-3 (WS.40, PLAN 3.10 point 1): a fight awareness left on the order, of `strength`
+// (awareness's thousandths; 0: not given) judged at `level`: the lowest at that level is the order's danger entry
+// (run.left; a level since then replaces it), which the judgement writes to the node's memory at once
+// (Planner::NoteDangerJudged). True: the entry changed and is written; an equal or stronger fight writes nothing
+inline bool NoteLeft(QuestOrderRun& run, std::uint32_t strength, std::uint8_t level)
+{
+    if (!strength || (run.left.strength && run.left.level == level && strength >= run.left.strength))
+        return false;
+    run.left = {run.order.node, strength, level};
+    return true;
+}
+
+// Groups-guilds WS16d-1 (WS.40): a fight the bot begins alone on the order, of `strength` judged at `level`: the
+// strongest is kept (a level since then replaces it), and a credit at the place makes it a fight held there
+inline void NoteTaken(QuestOrderRun& run, std::uint32_t strength, std::uint8_t level)
+{
+    if (strength && (run.taken.level != level || strength > run.taken.strength))
+        run.taken = {run.order.node, strength, level};
 }
 
 // Questing-2 QS7a (the user, 2026-11-28: to tell waiting from being stuck): an arrived order's quiet wait is sat out.
@@ -251,21 +318,27 @@ inline std::uint32_t QuietSince(QuestOrderRun const& run)
     return Later(run.lastFound, Later(run.pointAt, run.arrivedAt));
 }
 
+// PN44: each drawn place the bot reached starts a quiet of its own for the sit (not for the dry clock: QuietMs), so
+// it sits once at every place
+inline std::uint32_t SitQuiet(QuestOrderRun const& run) { return Later(QuietSince(run), run.placeAt); }
+
 inline bool SitsDown(QuestOrderRun const& run, bool still, std::uint32_t now)
 {
     if (!run.arrivedAt || run.sitting || !still)
         return false;
-    std::uint32_t const since = QuietSince(run);
+    std::uint32_t const since = SitQuiet(run);
     if (run.satQuiet == since || now - since < SIT_AFTER_MS)
         return false;
     return !run.stoodAt || now - run.stoodAt >= SIT_AFTER_MS;
 }
 
-inline void SatDown(QuestOrderRun& run, std::uint32_t now)
+// sitMs: how long the sit at a drawn place lasts before the next place (SitLengthMs, MovesOn); 0 lasts the quiet
+inline void SatDown(QuestOrderRun& run, std::uint32_t now, std::uint32_t sitMs = 0)
 {
     run.sitting = true;
     run.satAt = Stamp(now);
-    run.satQuiet = QuietSince(run);
+    run.satQuiet = SitQuiet(run);
+    run.sitMs = sitMs;
 }
 
 // The ms it sat; stood by something else, the quiet is not spent
@@ -279,6 +352,122 @@ inline std::uint32_t StoodUp(QuestOrderRun& run, std::uint32_t now, bool byOther
         run.stoodAt = Stamp(now);
     }
     return sat;
+}
+
+// Planner PN44 (PN.50, the user: wait at random places near the expected spawns, so that bots do not all wait on one
+// spot and none waits at a node point far from its spawns; move between them; sit at each, to show the wait). The
+// places are drawn among the node's member spawns of the entries the order's looks seek (an unreached spawn is no
+// member, PN43), a few yards off the drawn spawn; the executor puts the place on the mesh, once per draw. A sit at a
+// drawn place lasts SIT_MIN_MS to SIT_MAX_MS (quickorder: a quarter), then the next place is drawn, at another spawn
+// where there is one; the order's stay and the paid wait still end it (End). The rolls are the caller's, in [0, 1]
+constexpr float PLACE_OFFSET_MIN_YARDS = 1.5f;
+constexpr float PLACE_OFFSET_MAX_YARDS = 4.0f;
+constexpr std::uint32_t SIT_MIN_MS = 20 * 1000;
+constexpr std::uint32_t SIT_MAX_MS = 45 * 1000;
+
+struct WaitPlace
+{
+    std::uint32_t spot{0};   // the drawn spawn among the order's (ForWaitSpawns), + 1: QuestOrderRun::waitSpot
+    std::uint32_t spots{0};  // how many it was drawn among
+    Spot spawn;              // the drawn spawn's point
+    Spot at;                 // the place, a few yards off it
+};
+
+// The spawns the wait's places are drawn among: of an arrived field order at a node, the node's member spawns of the
+// entries its looks seek, in the node targets' order
+template <typename Visit>
+void ForWaitSpawns(NodeView const& view, QuestOrderRun const& run, Visit&& visit)
+{
+    if (!view.targets || !HasPoint(run))
+        return;
+    for (NodeSupply const& supply : view.targets->SupplyOf(run.order.node))
+    {
+        bool const object = supply.kind == FieldKind::Object;
+        if (std::none_of(run.seeks.begin(), run.seeks.end(), [&supply, object](QuestOrderSeek const& seek)
+                         { return seek.entry == supply.entry && seek.object == object; }))
+            continue;
+        for (Spot const& spot : view.targets->SpotsOf(supply))
+            visit(spot);
+    }
+}
+
+// A roll in [0, 1] as one of count (count > 0)
+inline std::uint32_t RollOf(float roll, std::uint32_t count)
+{
+    auto const at = static_cast<std::uint32_t>(std::clamp(roll, 0.0f, 1.0f) * static_cast<float>(count));
+    return std::min(at, count - 1);
+}
+
+// The next place: a spawn drawn among the wait's (another than the present place's where there are two or more), and
+// a point offset from it at a drawn angle and distance. None without a spawn: the node's point is the place then
+inline std::optional<WaitPlace> DrawPlace(NodeView const& view, QuestOrderRun const& run, float spotRoll,
+                                          float angleRoll, float offsetRoll)
+{
+    std::uint32_t count = 0;
+    ForWaitSpawns(view, run, [&count](Spot const&) { ++count; });
+    if (!count)
+        return std::nullopt;
+    bool const other = run.waitSpot && run.waitSpot <= count && count > 1;
+    std::uint32_t pick = RollOf(spotRoll, other ? count - 1 : count);
+    if (other && pick + 1 >= run.waitSpot)
+        ++pick;
+    WaitPlace place;
+    place.spot = pick + 1;
+    place.spots = count;
+    std::uint32_t index = 0;
+    ForWaitSpawns(view, run,
+                  [&place, &index, pick](Spot const& spot)
+                  {
+                      if (index++ == pick)
+                          place.spawn = spot;
+                  });
+    float const angle = std::clamp(angleRoll, 0.0f, 1.0f) * 2.0f * std::numbers::pi_v<float>;
+    float const offset =
+        PLACE_OFFSET_MIN_YARDS + std::clamp(offsetRoll, 0.0f, 1.0f) * (PLACE_OFFSET_MAX_YARDS - PLACE_OFFSET_MIN_YARDS);
+    place.at = {place.spawn.x + offset * std::cos(angle), place.spawn.y + offset * std::sin(angle), place.spawn.z};
+    return place;
+}
+
+// The drawn place as the order's (the executor's place, on the mesh), or none: the node's point. The bot is not at it
+// yet (PlaceNow)
+inline void TakePlace(QuestOrderRun& run, std::uint32_t spot, float x, float y, float z)
+{
+    run.waitDrawn = true;
+    run.waitSpot = spot;
+    run.waitX = x;
+    run.waitY = y;
+    run.waitZ = z;
+    run.placeAt = 0;
+}
+
+// Whether the arrived order draws its first place now: a field order at a node, once per aim
+inline bool DrawsPlace(QuestOrderRun const& run) { return run.arrivedAt && !run.waitDrawn && HasPoint(run); }
+
+// A sit's length at a drawn place, from its roll
+inline std::uint32_t SitLengthMs(QuestOrderRun const& run, float roll)
+{
+    float const span = static_cast<float>(SIT_MAX_MS - SIT_MIN_MS);
+    return QuickMs(run, SIT_MIN_MS + static_cast<std::uint32_t>(std::clamp(roll, 0.0f, 1.0f) * span));
+}
+
+// Whether the sit at a drawn place lasted its length: the bot stands up and the next place is drawn
+inline bool MovesOn(QuestOrderRun const& run, std::uint32_t now)
+{
+    return run.sitting && run.waitSpot && run.sitMs && now - run.satAt >= run.sitMs;
+}
+
+// The yards in the plane from a point to the nearest of the wait's spawns; -1 without one (the sit row's spawn_yd)
+inline float NearestSpawnYards(NodeView const& view, QuestOrderRun const& run, float x, float y)
+{
+    float best = -1.0f;
+    ForWaitSpawns(view, run,
+                  [&best, x, y](Spot const& spot)
+                  {
+                      float const yards = std::hypot(spot.x - x, spot.y - y);
+                      if (best < 0.0f || yards < best)
+                          best = yards;
+                  });
+    return best;
 }
 
 // WQ20: whether a point is on the way: walking to it and on to the place is at most the allowance longer than
@@ -333,6 +522,46 @@ inline bool OffPlace(QuestOrder const& order, NodeView const& view, PickAsk cons
     return order.word == QuestOrderWord::Field && !ask.onWay && mapId == order.mapId &&
            !AtPlace(order, view, kind, spawn, mapId, x, y);
 }
+
+// The executor's look (its seek) at most this often, off a trip and on one (LookDue; NewRpgQuestCamp.h QUEST_SCAN_MS)
+constexpr std::uint32_t SCAN_MS = 2 * 1000;
+
+// Whether the look is due: none yet (a target let go zeroes the stamp, so the next look is at once), or SCAN_MS since
+constexpr bool LookDue(std::uint32_t lastScan, std::uint32_t sinceMs) { return !lastScan || sinceMs >= SCAN_MS; }
+
+// Planner PN48 (PLAN 3.13, PN.56 shape a): what the follower of a held trip does with its tick (NewRpgTravelAction)
+// while the trip carries a bot whose quest order the do-quest status holds. On foot on a walk leg (the givers' gate,
+// StatusEnd::FollowerTakesGivers) it yields to the executor (3.0) when the order's look is due, as off a trip, and for
+// the engage of a target the executor holds, while the trip is aside and its clocks pause; else it steps the trip, and
+// on a flight, a vessel's leg or another status's trip always. The executor's yielded look that holds nothing ends its
+// pass at once (DoOrder): the trip is the walk, and a kill's end lets the trip step on from there. PN48 fix (as QT38's
+// StatusEnd::FollowerGiver): the hold yields only while the engage acts by itself. Once the held target's approach
+// waits on a trip (carried: the status's trip under way to it, or a stand reached only by a trip, which the approach
+// steps through this follower), the trip steps and the executor is not asked again before the trip ends, so the
+// answer cannot turn back while the trip lasts; the target stays held for the approach after it
+enum class TripYield : std::uint8_t
+{
+    Step,   // the follower steps the trip
+    Look,   // the executor looks this tick; the trip's clocks go on
+    Target  // the executor engages its held target; the trip is aside
+};
+
+constexpr TripYield YieldOf(std::uint32_t holder, bool ordered, bool onFoot, bool walking, bool lookDue, bool held,
+                            bool carried)
+{
+    if (holder != StatusEnd::STATUS_DO_QUEST || !ordered || !StatusEnd::FollowerTakesGivers(holder, onFoot, walking))
+        return TripYield::Step;
+    if (held)
+        return carried ? TripYield::Step : TripYield::Target;
+    return lookDue ? TripYield::Look : TripYield::Step;
+}
+
+// Planner-3 PV5: what the held target keeps of the approach's memory (GoTo's approach walk). A trip first (its byTrip)
+// is the target's it was taken for: a held target that is not that one drops the memory, so its approach searches its
+// own region, and a trip it then takes is its own, which YieldOf's carried steps. Kept, the approach drove the let-go
+// target's trip unsearched while the follower held it aside (not carried): the bot stood to the walk stall, target
+// after target (w8 bot 51). Without a trip first nothing is kept wrongly: GoTo::RepickStand searches for another object
+constexpr bool KeepsApproach(bool byTrip, bool tripIsHeldTarget) { return !byTrip || tripIsHeldTarget; }
 
 // questing WQ33: a held target whose stand point or walk is refused (its pass-over `walk`: no stand point the mesh
 // carries, or a walk that gains nothing) counts against its need, not the target: the STAND_REFUSALS-th closes the
@@ -580,13 +809,15 @@ inline bool EmptyHolds(QuestOrderRun const& run)
 // node's reach (the arrival is 50 yd beyond the reach, farther than a look sees). And only when nothing else explains
 // the look: an order that seeks nothing (explore needs), one aimed at an NPC, one at no node and a way are never
 // empty, a candidate awareness left since the quiet began is a target (the look time's end names it danger), and a
-// bot that fights or loots has not looked around yet
+// bot that fights or loots has not looked around yet. Planner PN44: with a drawn place, the bot stands at it (yards
+// to it), among the sought spawns; the look takes any target within its 100 yd (no sight line: a target behind a
+// wall is walked to, not waited beside), so none taken there means none within sight of the spawns
 inline bool SeesEmpty(QuestOrderRun const& run, float yards, std::uint32_t now, bool busy)
 {
     QuestOrder const& order = run.order;
     if (order.word != QuestOrderWord::Field || !order.node || run.aimNpc || run.seeks.empty())
         return false;
-    if (!run.pointAt || yards > POINT_YARDS || busy || EmptyHolds(run))
+    if (!run.pointAt || yards > WaitYards(run) || busy || EmptyHolds(run))
         return false;
     return !LeftInQuiet(run, now);
 }
@@ -597,6 +828,7 @@ inline void ReportEmpty(QuestOrderRun& run, std::uint32_t now)
     run.emptyAt = Stamp(now);
     run.paidSince = 0;
     run.paidMs = 0;
+    run.respawnMs = 0;
 }
 
 // QT30: the plan taken after the report begins with this very order (GoalApply::KeptMinutes), so the planner chose
@@ -605,14 +837,18 @@ inline void ReportEmpty(QuestOrderRun& run, std::uint32_t now)
 // the wait. An unpriced stay (0 minutes) begins none: the look time bounds it. True: the wait began now
 inline bool BeginPaidWait(QuestOrderRun& run, std::uint32_t now, float pricedMinutes)
 {
-    if (!EmptyHolds(run) || run.paidSince || !(pricedMinutes > 0.0f))
+    if (!EmptyHolds(run) || run.paidSince || (!(pricedMinutes > 0.0f) && !run.respawnMs))
         return false;
     run.paidSince = Stamp(now);
-    run.paidMs = MinutesMs(pricedMinutes);
+    run.paidMs = std::max(QuickMs(run, MinutesMs(std::max(pricedMinutes, 0.0f))), run.respawnMs);
     return true;
 }
 
 inline bool PaidWait(QuestOrderRun const& run) { return run.paidSince && EmptyHolds(run); }
+
+// Planner-3 PV7: the bot waits at its node, reported empty and nothing found since, for a known respawn (PV6's
+// respawnMs); the camp trigger's cause spawn asks only between two such bots. O(1)
+inline bool AwaitsRespawn(QuestOrderRun const& run) { return run.respawnMs && EmptyHolds(run); }
 
 // The end of a quiet that lasted its bound: no_ender while an expected hand-in is open (WQ19b), else danger when a
 // candidate was left by awareness since the quiet began (questing-2 QS16a: every target the place showed was one it
@@ -662,13 +898,16 @@ inline std::optional<QuestOrderEnd> End(QuestOrderRun const& run, std::uint32_t 
     // restarts it, as a credit restarts the walk's bound); a field's stay is the planned one, from the arrival
     bool const atNpc = order.word == QuestOrderWord::HandIn;
     std::uint32_t const stayed = atNpc && run.lastCount ? std::min(atPlace, now - run.lastCount) : atPlace;
-    if (stayed >= MinutesMs(order.minutes) + NpcSlackMs(order))
+    // planner-3 PV6: a wait for a known respawn outlasts the stay (bounded by its paidMs)
+    bool const awaits = run.respawnMs && PaidWait(run) && now - run.paidSince < run.paidMs;
+    if (!awaits && stayed >= QuickMs(run, MinutesMs(order.minutes)) + NpcSlackMs(order))
         return PaidWait(run) && !finding ? QuietEnd(run, now) : QuestOrderEnd::Time;
-    if (finding)
+    // Groups-guilds WS18g (WS.65): a member that waits at its group's service stop waits its stay out; no quiet there
+    if (finding || order.stop == QuestStopKind::Service)
         return std::nullopt;
     if (PaidWait(run))
         return now - run.paidSince >= run.paidMs ? std::optional<QuestOrderEnd>(QuietEnd(run, now)) : std::nullopt;
-    return QuietMs(run, now) >= LOOK_MS ? std::optional<QuestOrderEnd>(QuietEnd(run, now)) : std::nullopt;
+    return QuietMs(run, now) >= QuickMs(run, LOOK_MS) ? std::optional<QuestOrderEnd>(QuietEnd(run, now)) : std::nullopt;
 }
 
 // Questing-3 QT29 (QT.15): whether a field order is working, asked each time a plan is taken: it holds a target, or
@@ -712,8 +951,10 @@ constexpr StatusEnd::Outcome OutcomeOf(QuestOrderEnd end)
             return StatusEnd::Outcome::Arrived;
         case QuestOrderEnd::Time:
         case QuestOrderEnd::Dry:
-        case QuestOrderEnd::Bags:    // WQ18b: the bags refused the hand-ins; no failure row either
-        case QuestOrderEnd::Danger:  // QS16a: not StatusEnd's Danger, which stalls the whole run (GoalInterface.h)
+        case QuestOrderEnd::Bags:       // WQ18b: the bags refused the hand-ins; no failure row either
+        case QuestOrderEnd::Danger:     // QS16a: not StatusEnd's Danger, which stalls the whole run (GoalInterface.h)
+        case QuestOrderEnd::Stall:      // questing-4 QU35: the stall net
+        case QuestOrderEnd::EnderAway:  // planner PT5: the ender is away; no failure row, the quest is held
             return StatusEnd::Outcome::TimedOut;
         case QuestOrderEnd::Replaced:
             return StatusEnd::Outcome::Ordered;
@@ -818,6 +1059,22 @@ inline std::vector<std::uint32_t> NoEnderQuests(QuestOrderRun const& run)
     return quests;
 }
 
+// questing-4 QU18: an order's arrival drops the giver skips (skips: giver -> when) of the enders of the hand-ins it
+// expects, so a skip of the trip's rule does not hide them from it; every other skip stays. isEnder(giver, quest):
+// whether the giver ends the quest. Returns how many it dropped
+template <class Skips, class IsEnder>
+std::size_t DropEnderSkips(Skips& skips, QuestOrder const& order, IsEnder&& isEnder)
+{
+    auto const expectedEnder = [&order, &isEnder](auto const& skip)
+    {
+        for (QuestOrderNeed const& need : order.expected)
+            if (need.objective == QuestFields::HAND_IN && isEnder(skip.first, need.quest))
+                return true;
+        return false;
+    };
+    return std::erase_if(skips, expectedEnder);
+}
+
 // WQ18b: the takes an order expects are open needs while the bot can still take them (takeable(quest): not in its
 // log, not handed in, not given up). The log's needs (QuestFields::Needs) hold none, because a quest not yet taken is
 // in no log: an order of takes only found nothing open and ended done at its first tick. Appended after the log's
@@ -830,6 +1087,62 @@ void OpenTakes(std::vector<QuestOrderOpen>& open, QuestOrder const& order, Takea
             std::none_of(open.begin(), open.end(), [&expected](QuestOrderOpen const& need)
                          { return need.quest == expected.quest && need.objective == QuestFields::TAKE; }))
             open.push_back({expected.quest, QuestFields::TAKE, 1});
+}
+
+// Groups-guilds WS13b: a need of the group's plan the bot helps with: another member's (members set) with no credit
+// the plan expects of the bot's own log at this stop (GroupRoute's projection); hand-ins and takes are each member's
+inline bool HelpNeed(QuestOrderNeed const& need)
+{
+    return need.credits == 0 && need.members != 0 && need.objective != QuestFields::HAND_IN &&
+           need.objective != QuestFields::TAKE;
+}
+
+// WS13b: an order of help needs alone (a stop where the bot's own log gains nothing): a newer share of the group's
+// plan replaces it whenever that share begins elsewhere, not only at a breaking moment (PlannerService's TakeGoals)
+inline bool HelpOnly(QuestOrder const& order)
+{
+    return !order.expected.empty() && std::all_of(order.expected.begin(), order.expected.end(), HelpNeed);
+}
+
+// WS13b: the help needs an order expects are open needs of its count while the bot's log holds no open need of that
+// objective and the bot can help (helps(quest, objective): the objective has creatures to seek), one credit left each
+// ("the group's": the helper's log gains none, so it is never counted down and the order ends by its stay or its
+// quiet, never done). Appended after the log's needs and the takes, so the seeks' indexes into `open` stay. The
+// helper's kills give the members' credit: the core credits a kill to every member of the tapper's group near it
+template <typename Helps>
+void OpenHelps(std::vector<QuestOrderOpen>& open, QuestOrder const& order, Helps const& helps)
+{
+    for (QuestOrderNeed const& expected : order.expected)
+        if (HelpNeed(expected) &&
+            std::none_of(open.begin(), open.end(), [&expected](QuestOrderOpen const& need)
+                         { return need.quest == expected.quest && need.objective == expected.objective; }) &&
+            helps(expected.quest, expected.objective))
+            open.push_back({expected.quest, expected.objective, 1, 0, true});
+}
+
+// WS13b: a newer share of the same stop (QT46's needs, NewRpgInternal::MarkOrderNeeds) keeps each help need open while
+// it still expects it and closes one it no longer does (its member has its credits), in place, so the seeks' indexes
+// stay; OpenHelps then adds the new ones
+inline void KeepHelps(std::span<QuestOrderOpen> open, QuestOrder const& order)
+{
+    for (QuestOrderOpen& need : open)
+        if (need.help)
+            need.left = std::any_of(order.expected.begin(), order.expected.end(),
+                                    [&need](QuestOrderNeed const& expected)
+                                    {
+                                        return HelpNeed(expected) && expected.quest == need.quest &&
+                                               expected.objective == need.objective;
+                                    })
+                            ? 1
+                            : 0;
+}
+
+// WS13b: whether a pick's need (its quest and objective) is a help need still open: its target stays held though the
+// bot's log has no open objective for it (the executor's PickOpen)
+inline bool HelpOpen(std::span<QuestOrderOpen const> open, std::uint32_t quest, std::uint32_t objective)
+{
+    return std::any_of(open.begin(), open.end(), [quest, objective](QuestOrderOpen const& need)
+                       { return need.help && need.left && need.quest == quest && need.objective == objective; });
 }
 
 // WQ18b: whether a need an order expects is open for the bot now (GoalApply::AdvanceRoute's test, over the same count
@@ -847,14 +1160,19 @@ bool NeedOpen(std::span<QuestOrderOpen const> open, QuestOrderNeed const& need, 
 // WQ18b: the end the executor names when End finds one. A hand-in the bags refuse (bagsRefuse(quest): the quest is
 // ready and only the room for its reward is missing; since WQ43 the bot makes room at the ender, so this is left only
 // when nothing it may destroy covers the reward) is no failed hand-in: its need closes, so it gets no failure row
-// (NoEnderQuests) and the log upkeep keeps the ready quest (QuestLogRules' Abandon drops a ready quest only for a
-// failed hand-in on record). When every expected hand-in still open is such a one, no_ender becomes `bags` (ends by
-// the clock, no row: the bot comes back with room); one its ender failed keeps no_ender, with a row for it alone
+// (NoEnderQuests) and the log upkeep keeps the ready quest (QuestLogRules' Abandon drops no ready quest). When every
+// expected hand-in still open is such a one, no_ender becomes `bags` (ends by the clock, no row: the bot comes back
+// with room); one its ender failed keeps no_ender, with a row for it alone
+// Planner PT5: a hand-in whose ender is away (away(quest): no living ender at its spawn, a respawn pending, and not the
+// third time in a row) did not fail either: its need closes and the quest is held out for the respawn. When every
+// quest the end would fail is such a one (or bags-refused) the end is `ender_away`, with no row; a mix leaves the
+// refused ones their no_ender
 // WQ18b part 4: no_ender is said at the ender. A hand-in whose ender stands elsewhere in the order's field
 // (elsewhere(quest): EnderElsewhere; the order looked at another NPC) did not fail either: its need closes, it gets no
 // row and the quest stays for the route's next order. With none left the look found nothing where the bot stands: dry
-template <typename BagsRefuse, typename Elsewhere>
-QuestOrderEnd NameEnd(QuestOrderRun& run, QuestOrderEnd end, BagsRefuse const& bagsRefuse, Elsewhere const& elsewhere)
+template <typename BagsRefuse, typename Elsewhere, typename Away>
+QuestOrderEnd NameEnd(QuestOrderRun& run, QuestOrderEnd end, BagsRefuse const& bagsRefuse, Elsewhere const& elsewhere,
+                      Away const& away)
 {
     if (end != QuestOrderEnd::NoEnder)
         return end;
@@ -870,15 +1188,26 @@ QuestOrderEnd NameEnd(QuestOrderRun& run, QuestOrderEnd end, BagsRefuse const& b
     std::vector<std::uint32_t> const quests = NoEnderQuests(run);
     if (quests.empty())
         return QuestOrderEnd::Dry;
-    std::size_t refused = 0;
+    std::size_t gone = 0;
     for (std::uint32_t const quest : quests)
     {
-        if (!bagsRefuse(quest))
-            continue;
-        ++refused;
-        close(quest);
+        if (bagsRefuse(quest))
+            close(quest);
+        else if (away(quest))
+        {
+            ++gone;
+            close(quest);
+        }
     }
-    return refused > 0 && refused == quests.size() ? QuestOrderEnd::Bags : QuestOrderEnd::NoEnder;
+    if (!NoEnderQuests(run).empty())
+        return QuestOrderEnd::NoEnder;
+    return gone > 0 ? QuestOrderEnd::EnderAway : QuestOrderEnd::Bags;
+}
+
+template <typename BagsRefuse, typename Elsewhere>
+QuestOrderEnd NameEnd(QuestOrderRun& run, QuestOrderEnd end, BagsRefuse const& bagsRefuse, Elsewhere const& elsewhere)
+{
+    return NameEnd(run, end, bagsRefuse, elsewhere, [](std::uint32_t) { return false; });
 }
 
 template <typename BagsRefuse>
@@ -897,7 +1226,8 @@ inline std::optional<QuestOrderEnd> OwnEnd(char const* word, StatusEnd::Outcome 
         return std::nullopt;
     for (QuestOrderEnd const own :
          {QuestOrderEnd::Done, QuestOrderEnd::Arrived, QuestOrderEnd::Time, QuestOrderEnd::Dry, QuestOrderEnd::Replaced,
-          QuestOrderEnd::NoEnder, QuestOrderEnd::Bags, QuestOrderEnd::Danger})
+          QuestOrderEnd::NoEnder, QuestOrderEnd::Bags, QuestOrderEnd::Danger, QuestOrderEnd::Stall,
+          QuestOrderEnd::EnderAway})
         if (std::string_view(word) == QuestOrderEndName(own) && OutcomeOf(own) == outcome)
             return own;
     return std::nullopt;
@@ -1133,15 +1463,222 @@ inline std::int64_t StallRowAmount(std::uint32_t minutes, std::uint64_t cell)
 // The QuestOrder row's source: the order's word and its end, "field:done"
 inline char const* RowSource(QuestOrderWord word, QuestOrderEnd end)
 {
-    static constexpr char const* SOURCES[3][8] = {
+    static constexpr char const* SOURCES[3][10] = {
         {"field:done", "field:arrived", "field:time", "field:dry", "field:replaced", "field:no_ender", "field:bags",
-         "field:danger"},
+         "field:danger", "field:stall_net", "field:ender_away"},
         {"hand_in:done", "hand_in:arrived", "hand_in:time", "hand_in:dry", "hand_in:replaced", "hand_in:no_ender",
-         "hand_in:bags", "hand_in:danger"},
-        {"way:done", "way:arrived", "way:time", "way:dry", "way:replaced", "way:no_ender", "way:bags", "way:danger"}};
+         "hand_in:bags", "hand_in:danger", "hand_in:stall_net", "hand_in:ender_away"},
+        {"way:done", "way:arrived", "way:time", "way:dry", "way:replaced", "way:no_ender", "way:bags", "way:danger",
+         "way:stall_net", "way:ender_away"}};
     std::size_t const w = std::min<std::size_t>(static_cast<std::size_t>(word), 2);
-    std::size_t const e = std::min<std::size_t>(static_cast<std::size_t>(end), 7);
+    std::size_t const e = std::min<std::size_t>(static_cast<std::size_t>(end), 9);
     return SOURCES[w][e];
+}
+
+// Groups-guilds WS17e (plan 3.11 point 2, WS.49): the one point a quest group works a stop around, the board entry's
+// (under its mutex; plain data). Unset until the first member arrives, cleared with the stop. A member marks it busy
+// while it holds a target, fights or loots there, renewing the mark each look; the spot moves only while no mark is
+// live (Idle). A mark lapses by Release (its member left the stop, died or went away) or SPOT_BUSY_MS after its last
+// renewal, so a member that vanishes holds the spot up no longer than that
+constexpr std::size_t SPOT_MARKS = 4;  // WS.3: a quest group is at most four
+constexpr std::uint32_t SPOT_BUSY_MS = 30000;
+
+struct SpotMark
+{
+    std::uint64_t guid{0};  // 0: free
+    std::uint32_t stampMs{0};
+};
+
+// Groups-guilds WS19e (WS.71): a node of the held stop's place as the spot sees it. The caller lists the nodes of the
+// present members' open needs of the stop's quests (NodeRoute::NodesOfNeed), each at its graph point
+struct PlaceNode
+{
+    std::uint32_t node{0};
+    float x{0.0f};
+    float y{0.0f};
+    float z{0.0f};
+    bool needed{false};  // a present member has an open need there
+};
+
+// WS19e: a node of the place the group saw empty, until its respawn (getMSTime's clock)
+struct EmptyNote
+{
+    std::uint32_t node{0};
+    std::uint32_t untilMs{0};
+
+    bool Live(std::uint32_t nowMs) const { return static_cast<std::int32_t>(untilMs - nowMs) > 0; }
+};
+
+struct Spot
+{
+    bool set{false};
+    float x{0.0f};
+    float y{0.0f};
+    float z{0.0f};  // round 10: the height of the point a member stood at or took at, which every member walks to
+    std::uint32_t node{0};  // the held stop's: a move on to another node of its place keeps it
+    std::array<SpotMark, SPOT_MARKS> busy{};
+    std::uint32_t at{0};           // WS19e: the node of the place the spot stands at (the stop's until it moves on)
+    std::vector<EmptyNote> empty;  // WS19e: the nodes of the place the group left empty, each until its respawn
+
+    // A member arrived at the stop at `stopNode`, standing at x, y: the first sets the spot there. A spot of another
+    // stop gives way (the board clears it with its stop; this keeps a stale one from leading)
+    void Arrive(std::uint32_t stopNode, float atX, float atY, float atZ)
+    {
+        if (set && node == stopNode)
+            return;
+        *this = Spot{};
+        set = true;
+        node = stopNode;
+        at = stopNode;
+        x = atX;
+        y = atY;
+        z = atZ;
+    }
+
+    // WS19e: the group left `place` empty and its respawn is still ahead
+    bool SeenEmpty(std::uint32_t place, std::uint32_t nowMs) const
+    {
+        return std::any_of(empty.begin(), empty.end(),
+                           [place, nowMs](EmptyNote const& note) { return note.node == place && note.Live(nowMs); });
+    }
+
+    // WS19e: the spot moves on to the next node of the place (SpotWord::Next); the node it leaves is noted empty
+    // until `leftUntilMs`, its respawn. Notes past their respawn give way; the marks stay (the spot was idle)
+    void MoveOn(PlaceNode const& next, std::uint32_t leftUntilMs, std::uint32_t nowMs)
+    {
+        std::uint32_t const left = at;
+        std::erase_if(empty, [nowMs, left](EmptyNote const& note) { return !note.Live(nowMs) || note.node == left; });
+        EmptyNote const note{left, leftUntilMs};
+        if (left && note.Live(nowMs))
+            empty.push_back(note);
+        set = true;
+        at = next.node;
+        x = next.x;
+        y = next.y;
+        z = next.z;
+    }
+
+    // The member holds a target, fights or loots at the spot (getMSTime's clock); the oldest mark gives way when all
+    // are taken
+    void Busy(std::uint64_t guid, std::uint32_t nowMs)
+    {
+        if (!guid)
+            return;
+        SpotMark* slot = nullptr;
+        for (SpotMark& mark : busy)
+            if (mark.guid == guid)
+                slot = &mark;
+        for (SpotMark& mark : busy)
+            if (!slot && !mark.guid)
+                slot = &mark;
+        if (!slot)
+            slot = &*std::max_element(busy.begin(), busy.end(), [nowMs](SpotMark const& a, SpotMark const& b)
+                                      { return nowMs - a.stampMs < nowMs - b.stampMs; });
+        *slot = {guid, nowMs};
+    }
+
+    void Release(std::uint64_t guid)
+    {
+        for (SpotMark& mark : busy)
+            if (mark.guid == guid)
+                mark = {};
+    }
+
+    // No member's mark is live: the spot may move
+    bool Idle(std::uint32_t nowMs) const
+    {
+        return std::none_of(busy.begin(), busy.end(),
+                            [nowMs](SpotMark const& mark) { return mark.guid && nowMs - mark.stampMs < SPOT_BUSY_MS; });
+    }
+
+    void MoveTo(float toX, float toY, float toZ)
+    {
+        set = true;
+        x = toX;
+        y = toY;
+        z = toZ;
+    }
+
+    void Clear() { *this = Spot{}; }
+};
+
+enum class SpotWord : std::uint8_t
+{
+    Take,  // the look picks among the candidates within helpYards of the spot (the others are dropped)
+    Walk,  // none there, the member farther off: it walks to the spot (x, y)
+    Move,  // none there, the member at the spot and the spot idle: the look picks among all and the spot moves there
+    Stay,  // none there and the spot busy, or no candidate at all: the member stands
+    // WS19e (WS.71), only with the place given: no candidate at all, the member at the spot and the spot idle
+    Next,  // the spot moves on to the place's next node (x, y, z; node): Spot::MoveOn
+    Wait   // no node left to move on to: the group waits as a lone bot does (QuestAside's rule at its stop)
+};
+
+struct SpotChoice
+{
+    SpotWord word{SpotWord::Stay};
+    float x{0.0f};  // the spot, where Walk goes; Next's node point
+    float y{0.0f};
+    float z{0.0f};          // Next's
+    std::uint32_t node{0};  // Next's
+};
+
+// WS19e (WS.71): the place's next node for a spot whose look found nothing: the nearest to the spot (ties by the lower
+// id) that a present member needs, other than the one it stands at, and that the group has not left empty since its
+// respawn. None: every such node is noted
+inline std::optional<PlaceNode> NextNode(Spot const& spot, std::span<PlaceNode const> place, std::uint32_t nowMs)
+{
+    PlaceNode const* best = nullptr;
+    float bestYards = 0.0f;
+    for (PlaceNode const& candidate : place)
+    {
+        if (!candidate.needed || !candidate.node || candidate.node == spot.at || spot.SeenEmpty(candidate.node, nowMs))
+            continue;
+        float const yards = std::hypot(candidate.x - spot.x, candidate.y - spot.y);
+        if (best && (yards > bestYards || (yards == bestYards && candidate.node >= best->node)))
+            continue;
+        best = &candidate;
+        bestYards = yards;
+    }
+    if (!best)
+        return std::nullopt;
+    return *best;
+}
+
+// WS17e (WS.49): the one owner of what a member's look at a quest group's stop takes. A creature or object counts only
+// within `helpYards` (awareness's) of the spot; with none there the member farther off walks to it, the member at it
+// moves the spot to the look's pick when the spot is idle (`idle`: Spot::Idle), and stands otherwise. An unset spot
+// (no member arrived) is set by the look's pick: Move. Givers and hand-ins ask no spot. WS19e (WS.71): given the
+// place's nodes, a look with nothing at all at an idle spot moves on to the next node (Next) or waits (Wait); without
+// them it stands, as before
+inline SpotChoice SpotAnswer(std::vector<Candidate>& candidates, Spot const& spot, float x, float y, bool idle,
+                             float helpYards, std::span<PlaceNode const> place = {}, std::uint32_t nowMs = 0)
+{
+    if (!spot.set)
+        return {candidates.empty() ? SpotWord::Stay : SpotWord::Move, x, y};
+    auto const within = [&spot, helpYards](Candidate const& candidate)
+    { return std::hypot(candidate.x - spot.x, candidate.y - spot.y) <= helpYards; };
+    if (std::any_of(candidates.begin(), candidates.end(), within))
+    {
+        std::erase_if(candidates, [&within](Candidate const& candidate) { return !within(candidate); });
+        return {SpotWord::Take, spot.x, spot.y};
+    }
+    if (std::hypot(x - spot.x, y - spot.y) > helpYards)
+        return {SpotWord::Walk, spot.x, spot.y};
+    if (!idle || !candidates.empty() || place.empty())
+        return {idle && !candidates.empty() ? SpotWord::Move : SpotWord::Stay, spot.x, spot.y};
+    std::optional<PlaceNode> const next = NextNode(spot, place, nowMs);
+    if (!next)
+        return {SpotWord::Wait, spot.x, spot.y, spot.z};
+    return {SpotWord::Next, next->x, next->y, next->z, next->node};
+}
+
+// WS17f round 9: a spot answer that holds the member (Stay at the spot, or Walk to it) ends the order's own trip
+// (`tripHeld`: the member's status holds one) unless it is a Walk whose trip already ends within `reach` of the spot
+// (`tripToSpotYards`). The trip's follower steps it between looks, so a trip left running carries the member past the
+// spot (run 8: a lead's party wait at the spot while its order's trip walked it on to the elite)
+inline bool SpotEndsTrip(SpotWord word, bool tripHeld, float tripToSpotYards, float reach)
+{
+    return tripHeld && (word == SpotWord::Stay || (word == SpotWord::Walk && tripToSpotYards > reach));
 }
 }  // namespace QuestFieldExec
 }  // namespace Planner

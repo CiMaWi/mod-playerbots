@@ -9,16 +9,20 @@
 #include "Awareness.h"
 #include "Battleground.h"
 #include "ChooseRpgTargetAction.h"
+#include "CombatTarget.h"
 #include "Event.h"
 #include "KillValues.h"
 #include "LootObjectStack.h"
 #include "NewRpgStrategy.h"
+#include "PlannerBotState.h"
 #include "Playerbots.h"
 #include "PossibleRpgTargetsValue.h"
 #include "PvpTriggers.h"
 #include "PvpValues.h"
 #include "RtiTargetValue.h"
 #include "ServerFacade.h"
+#include "Steering.h"
+#include "TestConstraints.h"
 #include "WorldLog.h"
 #include "WorldPvp.h"
 
@@ -86,6 +90,11 @@ bool AggressiveTargetAction::isUseful()
 bool DropTargetAction::Execute(Event /*event*/)
 {
     Unit* target = context->GetValue<Unit*>("current target")->Get();
+    // The drop row's unit and cause, asked before the target is cleared (CF.89); the cause only for a traced bot
+    droppedUnit = target ? target->GetGUID().GetCounter() : 0;
+    droppedCause = target && TestConstraints::CombatTraced(botAI->testConstraints)
+                       ? CombatTarget::InvalidCause(botAI, target).Word()
+                       : "none";
     if (target && target->isDead())
     {
         ObjectGuid guid = target->GetGUID();
@@ -172,7 +181,8 @@ bool AttackAnythingAction::Execute(Event event)
         if (Unit* grindTarget = GetTarget())
         {
             context->GetValue<ObjectGuid>("pull target")->Set(grindTarget->GetGUID());
-            bot->GetMotionMaster()->Clear();
+            if (!Steering::Refuses(botAI))
+                bot->GetMotionMaster()->Clear();
             // bot->StopMoving();
             // Questing-2 QS25b: `decision target grind <value|plain>`, the creature entry as its value, when grind
             // attacks (not when its value is read): `value` when the kind is worth something to the bot's quests
@@ -263,6 +273,8 @@ bool AttackRtiTargetAction::Execute(Event /*event*/)
     if (rtiTarget && rtiTarget->IsInWorld() && rtiTarget->GetMapId() == bot->GetMapId())
     {
         botAI->GetAiObjectContext()->GetValue<GuidVector>("prioritized targets")->Set({rtiTarget->GetGUID()});
+        // The marked unit is an explicit order (CF.88): exempt from the control clause and the drop's mark
+        context->GetValue<ObjectGuid>("ordered target")->Set(rtiTarget->GetGUID());
         bool result = Attack(botAI->GetUnit(rtiTarget->GetGUID()));
         if (result)
         {

@@ -1255,6 +1255,50 @@ void CheckStandingProceeds()
     Check(sold > 260.0, "standing proceeds: control: the same price with sales is worth listing (caught)");
 }
 
+// WPC35: a scroll has a reference value from its recipe (its dust and its vellum) and so may be stock though no vendor
+// pays for it; no scroll sells to a vendor (its sell price stays 0). Control: without the derived recipe (the enchant
+// names no scroll) the scroll is no recipe's product and its value is not the made one
+void CheckScrollReference()
+{
+    constexpr std::uint16_t ENCH = static_cast<std::uint16_t>(Skill::Enchanting);
+    constexpr std::uint32_t DUST = 10940;
+    constexpr std::uint32_t VELLUM = 38682;
+    constexpr std::uint32_t SCROLL = 38679;
+    Recipe enchant;
+    enchant.skill = ENCH;
+    enchant.spell = 7418;
+    enchant.minRank = 1;
+    enchant.effect = Recipes::Effect::Enchant;
+    enchant.reagents = {{DUST, 1}};
+    enchant.scroll = SCROLL;
+    enchant.vellumClass = Recipes::VELLUM_ARMOR;
+    Recipes::ItemFact vellumFact;
+    vellumFact.id = VELLUM;
+    vellumFact.itemClass = Recipes::ITEM_CLASS_TRADE_GOODS;
+    vellumFact.subClass = Recipes::VELLUM_ARMOR;
+    vellumFact.itemLevel = 1;
+    std::vector<ItemInput> inputs = {Item(DUST, 1, 10, 200, 50, 1, true), Item(VELLUM, 1, 1, 300, 0, 1, true),
+                                     Item(SCROLL, 1, 1, 0, 0)};
+    inputs.back().classId = 0;
+    inputs.back().subClass = 6;
+    RecipeIndex const index = RecipeIndex::FromRecords({enchant}, {}, {}, {vellumFact}, {}, {});
+    Table const table = Build(inputs, index);
+    ItemReference const* row = table.Find(SCROLL);
+    double const made = MadeValue(200.0 + 300.0, 1);
+    bool const valued = table.Values(SCROLL);
+    Check(row && row->basis == Basis::Made && std::abs(static_cast<double>(row->copper) - made) <= 1.0 && valued &&
+              (row->sources & SOURCE_RECIPE),
+          "scroll: valued by its recipe at its dust and vellum with the mark-up");
+    Check(MayBeStock(0, 1, 0, 0, 0, valued) && !MayBeStock(0, 1, 0, 0, 0, false),
+          "scroll: stock through its reference value alone (sell price 0)");
+    Recipe plain = enchant;
+    plain.scroll = 0;
+    RecipeIndex const without = RecipeIndex::FromRecords({plain}, {}, {}, {vellumFact}, {}, {});
+    ItemReference const* bare = Build(inputs, without).Find(SCROLL);
+    Check(!bare || bare->basis != Basis::Made,
+          "control no_scroll_row: without the derived recipe no made value (caught)");
+}
+
 // AH24 (AH.29): a common weapon or armour piece is never auction stock and has no auction proceeds; shirts, tabards,
 // common trade goods and bags, and green gear are judged as before
 void CheckWhiteGear()
@@ -1288,14 +1332,16 @@ void CheckWhiteGear()
         view.fees = FACTION_FEES;
         view.vendorOnly = [white](std::uint32_t) { return white; };
         double const sale = view.SaleOf(LINEN, 260.0);
-        Check(MayBeStock(kind.itemClass, kind.quality, kind.inventoryType, 47, 0) == kind.stock &&
+        Check(MayBeStock(kind.itemClass, kind.quality, kind.inventoryType, 47, 0, false) == kind.stock &&
                   (kind.stock ? sale > 260.0 : sale == 260.0 && view.ProceedsOf(LINEN, 260) == 0.0),
               std::string("white gear: ") + kind.name +
                   (kind.stock ? " is stock and fetches its listing's proceeds" : " is the vendor's alone"));
     }
-    Check(!MayBeStock(ITEM_CLASS_WEAPON, 0, 17, 47, 0) && !MayBeStock(ITEM_CLASS_WEAPON, 2, 17, 0, 0) &&
-              !MayBeStock(ITEM_CLASS_WEAPON, 2, 17, 47, BONDING_ON_PICKUP),
-          "white gear: control: a poor item, one no vendor pays for and one bound on pickup are no stock as before");
+    Check(!MayBeStock(ITEM_CLASS_WEAPON, 0, 17, 47, 0, false) && !MayBeStock(ITEM_CLASS_WEAPON, 2, 17, 0, 0, false) &&
+              !MayBeStock(ITEM_CLASS_WEAPON, 2, 17, 47, BONDING_ON_PICKUP, false) &&
+              !MayBeStock(ITEM_CLASS_WEAPON, 1, 17, 0, 0, true),
+          "white gear: control: a poor item, one no vendor pays for and the table does not value and one bound on "
+          "pickup are no stock as before; white gear the table values neither");
 }
 
 bool Equal(AskResult const& a, AskResult const& b)
@@ -2131,9 +2177,9 @@ void CheckBuyListHand()
           "AH.5: an unknown need pays at the reserve's share; a flush bot (share 1/8) eight times the bag's worth, at "
           "most a stocking vendor's price; a bot at a quarter of its reserve's weight (share 4) a quarter");
 
-    // The skill path's lines (WA7b, AH8): only a material the auction sells cheapest, for its wanted units, its ceiling
-    // the cheapest other way's cost, or what the path counted at the auction where that is the only source; none for
-    // a material another source sells cheapest or none wanted
+    // The skill path's lines (WA7b, AH8, WPC15): every wanted material, for its wanted units, its ceiling the cheapest
+    // other way's cost where the auction sells it cheapest, what the path counted at the auction where that is the
+    // only source, and the planned source's own cost for any other; none for a material none wanted
     struct PathMaterialRow
     {
         std::uint32_t item;
@@ -2155,12 +2201,12 @@ void CheckBuyListHand()
         BuyList(PathLines(materials, AUCTION_KIND, atReserve, [](std::uint32_t) { return 0u; }, payoutOf, noVendor));
     for (BuyLine const& line : pathLines)
         std::cout << "  path line " << line.item << " x" << line.units << " ceiling " << CeilingOf(line) << '\n';
-    Check(pathLines.size() == 2 && pathLines[0].item == 820 && pathLines[0].units == 5 &&
+    Check(pathLines.size() == 3 && pathLines[0].item == 820 && pathLines[0].units == 5 &&
               pathLines[0].owner == LineOwner::Path && CeilingOf(pathLines[0]) == 90 &&
-              pathLines[0].excessUnitWorth == 4 && pathLines[1].item == 823 && pathLines[1].units == 2 &&
-              CeilingOf(pathLines[1]) == 70,
-          "a path line only for a wanted material the auction sells cheapest, at most its other way's cost, or what "
-          "the path counted where the auction is the only source");
+              pathLines[0].excessUnitWorth == 4 && pathLines[1].item == 821 && CeilingOf(pathLines[1]) == 40 &&
+              pathLines[2].item == 823 && pathLines[2].units == 2 && CeilingOf(pathLines[2]) == 70,
+          "a path line for each wanted material: at most its other way's cost where the auction sells it cheapest, "
+          "its own source's cost where another does, what the path counted where the auction is the only source");
     // AH8: an auction-only material's ceiling is the price the path counted, at any need factor. The path counts a
     // unit at its typical price x factor, shown as copper at the exchange (SkillPathRules.h CopperOf: rounded up); the
     // line takes that over the bot's factor. Controls: the rule before AH8 (no worth without another source) drops
@@ -2350,6 +2396,150 @@ void CheckBuyListHand()
     Check(no.kind == BuyKind::Skip && no.reason == AuctionWords::Reason::Budget && yes.kind == BuyKind::Buyout &&
               yes.price == 600,
           "the leader's buyout needs its whole 600 above the reserve, not the 400 the core takes");
+}
+
+// WPC15 (WPC.27): a stretch's lacking units get a path line whatever their planned source, its ceiling what getting
+// them otherwise costs this bot, its time included (the planned source's own cost), at most a stocking vendor's price,
+// over the bot's share. A tailor that loots its linen at 40 c a unit (the kills' minutes) and lacks 12 buys a lot under
+// 40 and none above; the units never exceed the lack; the visit pays only from the gold above what the bot keeps.
+// Controls per invariant: the rule before WPC15 (auction-sourced lines only), a rule that reads no bags, a purse not
+// read
+void CheckPathLinesAnySource()
+{
+    struct Row
+    {
+        std::uint32_t item;
+        std::uint32_t used;
+        std::uint32_t wanted;
+        std::uint8_t source;
+        std::uint32_t otherCopperEach;
+        std::uint32_t copperEach;
+    };
+    // Materials::Kind
+    constexpr std::uint8_t BOUGHT = 1;
+    constexpr std::uint8_t GATHERED = 2;
+    constexpr std::uint8_t DROPPED = 6;
+    constexpr std::uint8_t AUCTION = 7;
+    constexpr std::uint32_t LINEN = 2589;
+    CopperWeight const atReserve{0.5f, 0.5f};
+    auto const nothingHeld = [](std::uint32_t) { return 0u; };
+    auto const payoutOf = [](std::uint32_t) { return 1u; };
+    auto const noVendor = [](std::uint32_t) { return 0u; };
+    auto const linesOf = [&](std::vector<Row> const& rows, CopperWeight weight, auto const& held, auto const& vendor)
+    { return BuyList(PathLines(rows, AUCTION, weight, held, payoutOf, vendor)); };
+    auto const ceilingOf = [](std::vector<BuyLine> const& lines)
+    { return lines.empty() ? std::uint64_t{0} : CeilingOf(lines[0]); };
+
+    // (i) the looter's line, a gatherer's, none held in full or blocked; control: the rule before WPC15
+    std::vector<Row> const looter = {{LINEN, 12, 12, DROPPED, 0, 40}};
+    std::vector<BuyLine> const lines = linesOf(looter, atReserve, nothingHeld, noVendor);
+    std::cout << "  looted linen (40 c a unit in kill minutes), lacking 12: " << lines.size() << " line, x"
+              << (lines.empty() ? 0u : lines[0].units) << " ceiling " << ceilingOf(lines) << " c\n";
+    Check(lines.size() == 1 && lines[0].item == LINEN && lines[0].units == 12 && lines[0].owner == LineOwner::Path &&
+              ceilingOf(lines) == 40,
+          "WPC15: a looted material the stretch lacks gets a path line at its own cost, for the units it lacks");
+    Check(ceilingOf(linesOf({{LINEN, 12, 12, GATHERED, 0, 40}}, atReserve, nothingHeld, noVendor)) == 40,
+          "WPC15: a gathered material too");
+    Check(linesOf(
+              looter, atReserve, [](std::uint32_t) { return 12u; }, noVendor)
+                  .empty() &&
+              linesOf({{LINEN, 12, 12, 0, 0, 0}}, atReserve, nothingHeld, noVendor).empty(),
+          "WPC15: none for a material held in full, none for a blocked one");
+    std::vector<Row> auctionSourced;
+    for (Row const& row : looter)
+        if (row.source == AUCTION)
+            auctionSourced.push_back(row);
+    Check(linesOf(auctionSourced, atReserve, nothingHeld, noVendor).empty(),
+          "control: the rule before WPC15 (a line only where the auction sells cheapest) gives the looter none "
+          "(caught)");
+
+    // (ii) an offer under the bot's own cost is bought, one above is not; a poorer bot's minute is worth less copper,
+    // a richer one's more (the income rule's share); the visit pays from the gold above what the bot keeps
+    auto const choose = [&](std::uint32_t lotBuyout, std::vector<BuyLine> const& at, std::uint64_t spendable)
+    {
+        std::vector<AuctionFacts> lots(1);
+        lots[0].id = 31;
+        lots[0].item = LINEN;
+        lots[0].count = 12;
+        lots[0].startBid = lotBuyout;
+        lots[0].buyout = lotBuyout;
+        lots[0].endTime = MARKET_NOW + 3600;
+        lots[0].houseId = BUYER_HOUSE;
+        AuctionIndex::Snapshot const snapshot = Publish(lots);
+        AuctionIndex::ItemEntry const* entry = snapshot.Find(LINEN);
+        BuyInput buyer;
+        buyer.spendable = spendable;
+        buyer.now = MARKET_NOW;
+        buyer.ownGuid = BUYER_GUID;
+        return entry && !at.empty() ? ChooseLine(entry->offers, at[0], BUYER_HOUSE, {}, buyer) : BuyChoice{};
+    };
+    std::vector<BuyLine> const poorer = linesOf(looter, {0.5f, 1.0f}, nothingHeld, noVendor);
+    std::vector<BuyLine> const richer = linesOf(looter, {1.0f, 0.5f}, nothingHeld, noVendor);
+    BuyChoice const under = choose(12 * 30, lines, 100000);
+    BuyChoice const above = choose(12 * 50, lines, 100000);
+    BuyChoice const poorUnder = choose(12 * 30, poorer, 100000);
+    BuyChoice const short5 = choose(12 * 30, lines, 300);
+    std::cout << "  a lot of 12 at 30 c: " << (under.kind == BuyKind::Buyout ? "bought" : "skipped")
+              << "; at 50 c: " << (above.kind == BuyKind::Buyout ? "bought" : "skipped")
+              << "; ceilings at share 2 and 1/2: " << ceilingOf(poorer) << " and " << ceilingOf(richer)
+              << " c; 300 c above the kept gold: " << (short5.kind == BuyKind::Buyout ? "bought" : "skipped") << '\n';
+    Check(under.kind == BuyKind::Buyout && under.price == 360,
+          "WPC15: a lot under the looter's own cost is bought out (under_ceiling)");
+    Check(above.kind == BuyKind::Skip && above.reason == Reason::OverCeiling,
+          "WPC15: a lot above the looter's own cost is not bought (over_ceiling)");
+    Check(ceilingOf(poorer) == 20 && ceilingOf(richer) == 80 && poorUnder.kind == BuyKind::Skip,
+          "WPC15: the own cost is paid at the bot's share (AH.19's income rule): a poorer bot pays at most 20 c, so "
+          "the 30 c lot is over its ceiling; a richer one up to 80 c");
+    Check(short5.kind == BuyKind::Skip && short5.reason == Reason::Budget,
+          "WPC15: with 300 c above the gold it keeps, the 360 c lot is not bought (budget)");
+    Check(choose(12 * 30, lines, 360).kind == BuyKind::Buyout,
+          "control: the same lot with its price above the kept gold is bought (the purse decided, caught)");
+
+    // (iii) the units never exceed the lack, at every source, use, want and holding; control: a rule that reads no
+    // bags asks for more than the bot lacks
+    std::size_t over = 0;
+    std::size_t controlOver = 0;
+    for (std::uint8_t const source : {BOUGHT, GATHERED, DROPPED, AUCTION})
+        for (std::uint32_t const used : {5u, 12u, 30u})
+            for (std::uint32_t wanted = 0; wanted <= used; ++wanted)
+                for (std::uint32_t held = 0; held <= used + 5; ++held)
+                {
+                    std::vector<Row> const row = {{LINEN, used, wanted, source, source == AUCTION ? 90u : 0u, 40}};
+                    std::uint32_t const lack = std::min(wanted, used > held ? used - held : 0u);
+                    std::vector<BuyLine> const now =
+                        linesOf(row, atReserve, [held](std::uint32_t) { return held; }, noVendor);
+                    std::vector<BuyLine> const unread = linesOf(row, atReserve, nothingHeld, noVendor);
+                    over += !now.empty() && now[0].units > lack;
+                    over += now.empty() != (lack == 0);
+                    controlOver += !unread.empty() && unread[0].units > lack;
+                }
+    Check(!over,
+          "WPC15: a path line's units are the lack, never more, at every source (" + std::to_string(over) + " wrong)");
+    Check(controlOver > 0, "control: a rule that reads no bags asks for more than the lack (" +
+                               std::to_string(controlOver) + " over, caught)");
+
+    // (iv) a vendor-stocked material keeps AH.19's cap at every share then and now; (v) an auction-only one keeps the
+    // price its path counted. Control: the vendor's cap left out pays a flush bot above the vendor
+    constexpr std::uint32_t VENDOR = 40;
+    std::size_t vendorOver = 0;
+    std::uint64_t flushControl = 0;
+    for (float const then : {0.125f, 1.0f, 4.0f})
+        for (float const now : {0.125f, 1.0f, 4.0f})
+        {
+            auto const counted = static_cast<std::uint32_t>(std::ceil(static_cast<double>(VENDOR) * then));
+            std::vector<Row> const thread = {{2320, 6, 6, BOUGHT, 0, counted}};
+            std::vector<BuyLine> const capped =
+                linesOf(thread, {1.0f, now}, nothingHeld, [](std::uint32_t) { return VENDOR; });
+            vendorOver += capped.empty() || ceilingOf(capped) > VENDOR;
+            if (then == 1.0f && now == 0.125f)
+                flushControl = ceilingOf(linesOf(thread, {1.0f, now}, nothingHeld, noVendor));
+        }
+    Check(!vendorOver, "WPC15: a vendor-stocked material's line is paid at most the vendor's price at every share (" +
+                           std::to_string(vendorOver) + " wrong)");
+    Check(flushControl == VENDOR * 8,
+          "control: without the vendor's price a bot at share 1/8 pays eight times it (caught)");
+    Check(ceilingOf(linesOf({{832, 4, 4, AUCTION, 0, 70}}, atReserve, nothingHeld, noVendor)) == 70,
+          "WPC15: an auction-only material keeps the price its path counted");
 }
 
 // A buying visit's world: the buy list, the house's lots of its items (some the bot's own, some it leads), lots of
@@ -2582,6 +2772,7 @@ void CheckNamedLine()
 void SearchBuying()
 {
     CheckBuyListHand();
+    CheckPathLinesAnySource();
     CheckNamedLine();
     WidthTally width;
     VisitTally rule;
@@ -3105,6 +3296,63 @@ void RowsDump(Table const& table)
     std::cout << "<!-- /rows -->\n";
 }
 
+// Profession coverage WPC32: crafted goods may be listed. On the real table: a consumable a vendor pays for (Linen
+// Bandage) is stock; a made good no vendor pays for (Armor Vellum) is stock because the table values it, and its lot
+// lists above a floor of more than 0 (the deposit's minimum, nothing from the vendor); a conjured item (Conjured Bread)
+// never is, since the table leaves it out. Negative controls: a reader blind to the table refuses the vellum, and one
+// that takes any template the table read as valued lists the bread (both caught). Printed: how many vellums and enchant
+// scrolls the table values (profession coverage WPC34-36 rely on them)
+void CraftedGoods(Table const& table)
+{
+    constexpr std::uint32_t LINEN_BANDAGE = 1251;
+    constexpr std::uint32_t ARMOR_VELLUM = 38682;
+    constexpr std::uint32_t CONJURED_BREAD = 1113;
+    auto const stock = [&table](std::uint32_t id, bool valued)
+    {
+        ItemInput const* item = table.Input(id);
+        return item &&
+               MayBeStock(item->classId, item->quality, item->inventoryType, item->sellPrice, item->bonding, valued);
+    };
+    ItemInput const* const vellum = table.Input(ARMOR_VELLUM);
+    ItemInput const* const bread = table.Input(CONJURED_BREAD);
+    Check(stock(LINEN_BANDAGE, table.Values(LINEN_BANDAGE)),
+          "WPC32: a bandage (a consumable a vendor pays for) is stock");
+    Check(vellum && vellum->sellPrice == 0 && table.Values(ARMOR_VELLUM) && stock(ARMOR_VELLUM, true),
+          "WPC32: a vellum no vendor pays for is stock: the table values it");
+    Check(bread && (bread->flags & FLAG_CONJURED) && LeftOutOf(*bread) == LeftOut::Conjured &&
+              !table.Values(CONJURED_BREAD) && !stock(CONJURED_BREAD, table.Values(CONJURED_BREAD)),
+          "WPC32: a conjured item is never stock: the table leaves it out");
+    Check(!stock(ARMOR_VELLUM, false), "WPC32: control: a reader blind to the table refuses the vellum (caught)");
+    Check(stock(CONJURED_BREAD, table.Input(CONJURED_BREAD) != nullptr),
+          "WPC32: control: a reader that takes any template as valued lists the conjured bread (caught)");
+    if (ItemReference const* row = table.Find(ARMOR_VELLUM))
+    {
+        AskInput in = Lot(1, 0);
+        in.reference = row->copper;
+        AskResult const ask = Ask(in, AuctionConfig{});
+        Check(in.vendorPayout == 0 && ask.kind == AskResult::Kind::List && ask.floor > 0 && ask.floor != NEVER_LISTS &&
+                  ask.ask >= ask.floor,
+              "WPC32: a vellum's lot (sell price 0, reference " + std::to_string(row->copper) + " c) lists at " +
+                  std::to_string(ask.ask) + " c above a floor of " + std::to_string(ask.floor) + " c");
+    }
+    std::uint32_t vellums = 0;
+    std::uint32_t vellumsValued = 0;
+    std::uint32_t scrolls = 0;
+    std::uint32_t scrollsValued = 0;
+    for (ItemInput const& item : table.inputs)
+    {
+        bool const isVellum = item.classId == 7 && item.name.find("Vellum") != std::string::npos;
+        bool const isScroll = item.name.rfind("Scroll of Enchant ", 0) == 0;
+        vellums += isVellum;
+        scrolls += isScroll;
+        bool const listed = stock(item.id, table.Values(item.id));
+        vellumsValued += isVellum && listed;
+        scrollsValued += isScroll && listed;
+    }
+    std::cout << "WPC32: the table values " << vellumsValued << " of " << vellums << " vellums and " << scrollsValued
+              << " of " << scrolls << " enchant scrolls as stock\n";
+}
+
 void Tables(std::string const& root, bool rowsDump)
 {
     std::string const recipeText = ReadFile(root + "/tests/fixtures/recipe-index-dump.txt");
@@ -3170,6 +3418,7 @@ void Tables(std::string const& root, bool rowsDump)
     }
     std::cout << "<!-- /table -->\n";
     Decisions(table);
+    CraftedGoods(table);
     NodeGoods(table, index);
     GatheredMade(table, index);
     EconomyCases(table, index);
@@ -5163,6 +5412,109 @@ void ProbeUnsoldStock()
           "probe (a): with no bank room every reaction but the bank's is drawn");
 }
 
+// WPC33's second trace (profession coverage WPC.28): what JudgeStock decides for a bot that loots linen it has no use
+// for, at the live rule and the 1/6 clock: its lot is stock (carried to an auctioneer) where AwayWorth
+// (StockWorthWithin, the seller's terms at its belief, no shelf) beats the vendor's payout, else any vendor sells it.
+// Linen sells to a vendor for 13 c; w6's market: lots posted at about 14 c a unit, sold 159 of 222, and the visit
+// read a shelf of lots a few copper over the vendor's price. Printed per unit price (the typical price; the dearer
+// rows stand for a crafter's demand price, WPC15's ceilings, lifting what lots sell for) and per sale rate (lots per
+// listed hour): the share of 200 sellers that keep a stack of 20 and three stacks as stock, and at the visit the share
+// that lists a stack on an empty shelf and behind 5 lots at the typical price
+void ProbeLinenStock()
+{
+    Fees clock = FACTION_FEES;
+    clock.rates.time = 1.0f / 6.0f;
+    clock.rates.deposit = 1.0f / 6.0f;
+    AuctionConfig const live = AtClock(LiveAuctionConfig(), clock);
+    constexpr std::uint32_t ITEM = 2589;  // Linen Cloth
+    constexpr std::uint32_t SELL_PRICE = 13;
+    constexpr std::int64_t NOW = 1796840915;
+    constexpr std::uint64_t BOTS = 200;
+    constexpr std::uint8_t HOUSE = 2;
+    auto const facts = [](std::uint64_t bot)
+    {
+        AuctionRules::SellerFacts drawn;
+        drawn.drawId = 3000 + bot;
+        drawn.greed = static_cast<double>((bot * 17) % 21) / 10.0 - 1.0;
+        drawn.patience = static_cast<double>((bot * 37) % 21) / 10.0 - 1.0;
+        drawn.thrift = static_cast<double>((bot * 53) % 21) / 10.0 - 1.0;
+        drawn.thoroughness = static_cast<double>((bot * 71) % 21) / 10.0 - 1.0;
+        drawn.weight = {1.0f, bot % 3 == 0 ? 0.1f : bot % 3 == 1 ? 1.0f : 4.0f};
+        return drawn;
+    };
+    std::uint32_t keptAtW6 = 0;
+    std::uint32_t keptAtDemand = 0;
+    std::cout << "probe linen (WPC33 trace 2): unit c | sales/h | stock x20 | stock x60 | worth/payout x20 (median) | "
+                 "visit lists x20: empty shelf, behind 5\n";
+    for (double const rate : {0.0, 0.1, 0.35, 1.0, 3.0})
+        for (std::uint32_t const price : {13u, 14u, 15u, 16u, 18u, 20u, 25u, 30u})
+        {
+            AuctionIndex::Evidence evidence;
+            evidence.typical.unitPrice = price;
+            evidence.typical.sample = 20;
+            evidence.recent = evidence.typical;
+            evidence.item = rate > 0.0 ? ItemAtRate(rate, live) : AuctionIndex::Record{};
+            evidence.kind = evidence.item;
+            AuctionIndex::CurrentOffers behind;
+            for (std::uint32_t lot = 0; lot < 5; ++lot)
+            {
+                AuctionFacts line;
+                line.id = 900 + lot;
+                line.item = ITEM;
+                line.count = 20;
+                line.startBid = price * 20;
+                line.buyout = price * 20;
+                line.endTime = NOW + 3600;
+                line.houseId = HOUSE;
+                behind.cheapest.push_back(line);
+            }
+            behind.auctions = 5;
+            behind.units = 100;
+            behind.cheapestUnitBuyout = price;
+            AuctionIndex::CurrentOffers const empty;
+            std::uint32_t stock20 = 0;
+            std::uint32_t stock60 = 0;
+            std::uint32_t listsEmpty = 0;
+            std::uint32_t listsBehind = 0;
+            std::vector<std::uint32_t> worths;
+            for (std::uint64_t bot = 1; bot <= BOTS; ++bot)
+            {
+                AuctionRules::SellerFacts const seller = facts(bot);
+                Seller const drawn = AuctionRules::SellerOf(seller, evidence, ITEM, NOW);
+                auto const lotOf = [&](std::uint32_t units)
+                {
+                    AskInput in = Lot(units, SELL_PRICE, clock);
+                    in.houseId = HOUSE;
+                    in.typical = AuctionRules::ExpectedOf(seller.drawId, evidence, live);
+                    in.itemRecord = evidence.item;
+                    in.beliefFactor = AuctionRules::SellerDraw(seller.drawId, seller.greed, NOW, ITEM, in, live);
+                    return in;
+                };
+                AskInput const stack = lotOf(20);
+                std::uint32_t const worth = StockWorthWithin(stack, drawn, 0, live);
+                worths.push_back(worth);
+                stock20 += worth > stack.vendorPayout ? 1 : 0;
+                AskInput const three = lotOf(60);
+                stock60 += StockWorthWithin(three, drawn, 0, live) > three.vendorPayout ? 1 : 0;
+                AskInput atEmpty = stack;
+                atEmpty.shelf = &empty;
+                listsEmpty += SellerAsk(atEmpty, drawn, live).kind == AskResult::Kind::List ? 1 : 0;
+                AskInput atBehind = stack;
+                atBehind.shelf = &behind;
+                listsBehind += SellerAsk(atBehind, drawn, live).kind == AskResult::Kind::List ? 1 : 0;
+            }
+            std::sort(worths.begin(), worths.end());
+            if (rate == 0.35 && price == 14)
+                keptAtW6 = stock20;
+            if (rate == 1.0 && price == 20)
+                keptAtDemand = stock20;
+            std::cout << "  " << price << " | " << rate << " | " << stock20 << " | " << stock60 << " | "
+                      << worths[worths.size() / 2] << "/" << 20 * SELL_PRICE << " | " << listsEmpty << ", "
+                      << listsBehind << '\n';
+        }
+    Check(keptAtDemand >= keptAtW6, "probe linen: a demand price keeps at least the share w6's price level keeps");
+}
+
 // AH.35 (b): a use line pays at most its worth, at a flush bot's share as at the reserve's; a poor bot's share lowers
 // it; a bag, gear and a path line keep the bot's share, so a flush bot's bag line pays over the worth (the control)
 void CheckWorthShare()
@@ -5189,6 +5541,18 @@ void CheckWorthShare()
     RuleShown(flushBag > 1000 && flushGear > 1000 && BagCeiling(1000, 0, poor) == 250,
               "share: control: a flush bot's bag and gear lines keep its share and pay over the worth (" +
                   std::to_string(flushBag) + ", " + std::to_string(flushGear) + ")");
+
+    // WPC35d: a path line's worth is the path's own number, so the buyer's belief draw leaves it: an auction-only
+    // vellum counted at 40 copper by a bot at share 0.17 keeps its ceiling of 40 at a draw of 0.8 (wpc-scroll's
+    // Shulda: 33 with the draw). Control: a use line's worth carries the draw
+    BuyLine const vellum = PathLine(38682, 1, 7, 0, {1.0f, 0.17f}, 0, 0);
+    std::uint64_t const vellumDrawn = CeilingOf(DrawnLine(vellum, 0.8));
+    BuyLine const food = UseLine(900, 1, 1000, 0, 0, flush);
+    std::uint64_t const foodDrawn = CeilingOf(DrawnLine(food, 0.8));
+    RuleShown(CeilingOf(vellum) == 41 && vellumDrawn == CeilingOf(vellum),
+              "draw: a path line keeps its ceiling at a buyer's draw of 0.8 (" + std::to_string(vellumDrawn) + ")");
+    RuleShown(foodDrawn == 800 && CeilingOf(food) == 1000,
+              "draw: control: a use line's worth carries the draw (" + std::to_string(foodDrawn) + " of 1000)");
 }
 
 // AH.17 as applied: a cheap product made for sale lists at its floor where no lot stands ahead (control: the same lot
@@ -5538,12 +5902,18 @@ void CheckFlipperRules()
     ResaleItem const whiteGear{ITEM_CLASS_ARMOR, 1, QUALITY_NORMAL, 5, 10, 0, AuctionIndex::PriceBasis::Sales};
     ResaleItem bound = cloth;
     bound.bonding = BONDING_ON_PICKUP;
+    ResaleItem made = cloth;  // a made good no vendor pays for (WPC32)
+    made.sellPrice = 0;
+    ResaleItem unvalued = made;
+    made.valued = true;
     BuyerShown(InResaleView(known, cloth, false, false) && !InResaleView(known, offered, false, false) &&
                    !InResaleView(known, cloth, true, false) && !InResaleView(known, potion, false, false) &&
                    InResaleView(known, potion, false, true) && !InResaleView(known, whiteGear, false, true) &&
-                   !InResaleView(known, bound, false, false),
-               "flipper: in view a known kind with a sales price; not an offers price, an own line, an unknown kind "
-               "(unless ordered), white gear (even ordered), a bound item");
+                   !InResaleView(known, bound, false, false) && InResaleView(known, made, false, false) &&
+                   !InResaleView(known, unvalued, false, false),
+               "flipper: in view a known kind with a sales price, a made good the table values though no vendor pays "
+               "for it; not an offers price, an own line, an unknown kind (unless ordered), white gear (even ordered), "
+               "a bound item, one no vendor pays for and the table does not value");
 
     AuctionConfig config;
     constexpr std::uint32_t UNITS = 5;
@@ -5755,6 +6125,7 @@ int main(int argc, char** argv)
     CheckStockWorth();
     CheckStandingProceeds();
     CheckWhiteGear();
+    CheckScrollReference();
     CheckMemory();
     CheckPricingHand();
     CheckRateCases();
@@ -5773,6 +6144,7 @@ int main(int argc, char** argv)
     CheckSellerStock();
     CheckStockSeam();
     ProbeUnsoldStock();
+    ProbeLinenStock();
     CheckWorthShare();
     CheckMadeLot();
     CheckBuyer();

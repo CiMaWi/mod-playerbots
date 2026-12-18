@@ -24,6 +24,8 @@ inline constexpr auto FrostRows = spec::Rows(
     InterruptRows,
     // Move: Blood Presence
     spec::Form("blood presence"),
+    // Flight (awareness AS12b): the move tools, the racials, the hinders
+    race::RaceRows, FleeHinderRows,
     // Rotation
     AoeHeadRows, spec::Cooldown("army of the dead").Instead("army of the dead"),
     spec::Aoe("howling blast", spec::Centre::Target, 3).Option("frost aoe"), DiseaseRows, EmpowerRow, PestilenceAoeRow,

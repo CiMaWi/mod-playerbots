@@ -32,15 +32,20 @@ enum class EventType : uint8_t
     BridgeAct,
     BridgeOwnLine,
     CannedLine,
+    Carry,        // what a bot carries and wears, about hourly and at logout (questing QU4)
+    CarryLag,     // beside each Carry row: how far the bot lags behind its level (strength SG3)
+    CombatClock,  // the core's clock ended the fight with a creature (combat-foundation CF.73)
     Constraint,
     CraftVisit,
     Death,
     DeathScene,  // beside the Death row of a bot (awareness AW5)
+    DungeonRun,  // a dungeon run of a bot party (dungeons WD1a)
     Equip,
     Fight,
-    FightEnemy,  // a unit that entered a bot's fight (awareness AW5)
-    FightMore,   // directly after its Fight row, the same src (combat-foundation MEASURES §2.1)
-    FightScene,  // a bot's fight began (awareness AW5)
+    FightEnemy,   // a unit that entered a bot's fight (awareness AW5)
+    FightLesson,  // a bot's fight closed: what its worth read of it (awareness-2 AS.59)
+    FightMore,    // directly after its Fight row, the same src (combat-foundation MEASURES §2.1)
+    FightScene,   // a bot's fight began (awareness AW5)
     FishTrip,
     Flee,
     Flight,
@@ -77,6 +82,7 @@ enum class EventType : uint8_t
     QuestAccept,
     QuestDone,
     QuestFail,
+    QuestGroup,  // groups and guilds WS13a: a questing group formed, its stop changed (src the word, amount its figure)
     QuestOrder,
     QuestReady,
     QuestStall,  // questing WQ38: a quest worked on orders 10 minutes without a credit
@@ -88,10 +94,13 @@ enum class EventType : uint8_t
     Rise,  // a ghost came back to life: where by the rule of the dead (awareness AW8)
     Sick,
     SkillUp,
+    Spec,  // groups and guilds WS17g: a bot's main talent tab at login and when it changes (src login or talents)
     SpellLearn,
+    Stall,  // test tools TT27b: a slow update (src its cause, id CPU ms, amount wall ms; bot 0 = the server)
     Starter,
     StarterDrop,
     Status,
+    Steer,  // the steering layer took a bot, changed its state, wobbled or handed it back (awareness-2 AS5c)
     Stuck,
     SwitchNotStarted,
     TaxiNode,
@@ -100,6 +109,7 @@ enum class EventType : uint8_t
     Transport,
     Travel,
     TravelLootDefer,
+    TravelLootOpen,  // planner PN40: a loot window opened; its TravelLootRelease follows after the window's hold
     TravelLootRelease,
     Visit,  // a starter key, not a row: the record hands a bot's first entry to the starters under it
     VisitStart,
@@ -172,13 +182,18 @@ constexpr std::array<TypeRow, EVENT_TYPE_COUNT> TYPES = {{
     {EventType::BridgeAct, "BridgeAct", ROW_ONLY},
     {EventType::BridgeOwnLine, "BridgeOwnLine", ROW_ONLY},
     {EventType::CannedLine, "CannedLine", ROW_ONLY},
+    {EventType::Carry, "Carry", ROW_ONLY},
+    {EventType::CarryLag, "CarryLag", ROW_ONLY},
+    {EventType::CombatClock, "combat_clock", ROW_ONLY},
     {EventType::Constraint, "Constraint", ROW_ONLY},
     {EventType::CraftVisit, "CraftVisit", ROW_ONLY},
     {EventType::Death, "Death", RECORD_ROW | READ_RECORDER},
     {EventType::DeathScene, "DeathScene", ROW_ONLY},
+    {EventType::DungeonRun, "DungeonRun", ROW_ONLY},
     {EventType::Equip, "Equip", STARTER_RECORD_ROW},
     {EventType::Fight, "Fight", ROW_ONLY},
     {EventType::FightEnemy, "FightEnemy", ROW_ONLY},
+    {EventType::FightLesson, "FightLesson", ROW_ONLY},
     {EventType::FightMore, "FightMore", ROW_ONLY},
     {EventType::FightScene, "FightScene", ROW_ONLY},
     {EventType::FishTrip, "FishTrip", ROW_ONLY},
@@ -217,6 +232,7 @@ constexpr std::array<TypeRow, EVENT_TYPE_COUNT> TYPES = {{
     {EventType::QuestAccept, "QuestAccept", ROW_ONLY},
     {EventType::QuestDone, "QuestDone", STARTER_RECORD_ROW},
     {EventType::QuestFail, "QuestFail", ROW_ONLY},
+    {EventType::QuestGroup, "QuestGroup", ROW_ONLY},
     {EventType::QuestOrder, "QuestOrder", ROW_ONLY},
     {EventType::QuestReady, "QuestReady", ROW_ONLY},
     {EventType::QuestStall, "QuestStall", ROW_ONLY},
@@ -228,10 +244,13 @@ constexpr std::array<TypeRow, EVENT_TYPE_COUNT> TYPES = {{
     {EventType::Rise, "Rise", ROW_ONLY},
     {EventType::Sick, "Sick", ROW_ONLY},
     {EventType::SkillUp, "SkillUp", RECORD_ROW},
+    {EventType::Spec, "Spec", ROW_ONLY},
     {EventType::SpellLearn, "SpellLearn", RECORD_ROW},
+    {EventType::Stall, "Stall", ROW_ONLY},
     {EventType::Starter, "Starter", ROW_ONLY},
     {EventType::StarterDrop, "StarterDrop", ROW_ONLY},
     {EventType::Status, "Status", ROW_ONLY},
+    {EventType::Steer, "Steer", ROW_ONLY},
     {EventType::Stuck, "Stuck", RECORDER_ROW},
     {EventType::SwitchNotStarted, "SwitchNotStarted", ROW_ONLY},
     {EventType::TaxiNode, "TaxiNode", RECORD_ROW},
@@ -240,6 +259,7 @@ constexpr std::array<TypeRow, EVENT_TYPE_COUNT> TYPES = {{
     {EventType::Transport, "Transport", ROW_ONLY},
     {EventType::Travel, "Travel", RECORDER_ROW},
     {EventType::TravelLootDefer, "TravelLootDefer", ROW_ONLY},
+    {EventType::TravelLootOpen, "TravelLootOpen", ROW_ONLY},
     {EventType::TravelLootRelease, "TravelLootRelease", ROW_ONLY},
     {EventType::Visit, "Visit", READ_STARTER},
     {EventType::VisitStart, "VisitStart", ROW_ONLY},
@@ -410,6 +430,16 @@ constexpr bool HonestyRowsMatch()
 }
 
 static_assert(HonestyRowsMatch(), "a type row per honesty kind, \"Honesty\" + the kind's word, in order");
+
+// A DungeonRun row's amount (world-log.md): the word's index (wing, boss, point, members) and its value (bosses,
+// seconds, minutes) in one number; a value from the scale on is clamped below it
+constexpr int64_t DUNGEON_RUN_INDEX_SCALE = 100000;
+
+constexpr int64_t DungeonRunAmount(uint32_t index, uint32_t value)
+{
+    int64_t const clamped = value < DUNGEON_RUN_INDEX_SCALE ? value : DUNGEON_RUN_INDEX_SCALE - 1;
+    return index * DUNGEON_RUN_INDEX_SCALE + clamped;
+}
 }  // namespace EventLog
 
 #endif

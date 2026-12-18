@@ -19,6 +19,7 @@
 #include "Spell.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
+#include "Steering.h"
 #include "TravelLegRules.h"
 #include "WorldLog.h"
 #include "WorldLogFormat.h"
@@ -78,9 +79,10 @@ bool NewRpgTravelAction::UseStaticPortal(HeldTrip& data)
               bot->IsMounted() ? 1 : 0, usableMounted ? 1 : 0);
     if (bot->IsMounted() && !usableMounted)
         CheckMountStateAction::Dismount(bot, MountRules::How::Portal);
-    if (bot->isMoving())
+    if (bot->isMoving() && !Steering::Refuses(botAI))
         bot->StopMoving();
-    bot->SetFacingToObject(portal);
+    if (!Steering::Refuses(botAI, Steering::Raw::Turn))
+        bot->SetFacingToObject(portal);
     WorldPacket use(CMSG_GAMEOBJ_USE, 8);
     use << portal->GetGUID();
     bot->GetSession()->HandleGameObjectUseOpcode(use);
@@ -94,10 +96,6 @@ bool NewRpgTravelAction::UseHearth(HeldTrip& data)
     // them). The teleport is the stone's own spell: no bot teleport, no sight check
     if (bot->IsNonMeleeSpellCast(false) || bot->HasSpellCooldown(HEARTHSTONE_SPELL))
         return true;
-    // A form (bear, cat, ghost wolf) makes the core answer 68 (not shapeshifted): leave it on the ground, once while
-    // the stone is ready (a cooling stone returned above); a flight form stays for CastHearth's own guard
-    if (!bot->IsFlying() && !bot->IsInFlight() && !bot->IsInCombat() && bot->HasAuraType(SPELL_AURA_MOD_SHAPESHIFT))
-        botAI->RemoveShapeshift();
     char const* refusal = nullptr;
     float castResult = 0.0f;
     if (!CastHearth(refusal, castResult))
@@ -134,7 +132,7 @@ bool NewRpgTravelAction::CastTeleport(HeldTrip& data)
             CheckMountStateAction::Dismount(bot, MountRules::How::Hearth);
         if (bot->HasAuraType(SPELL_AURA_MOD_SHAPESHIFT))
             bot->RemoveAurasByType(SPELL_AURA_MOD_SHAPESHIFT);
-        if (bot->isMoving())
+        if (bot->isMoving() && !Steering::Refuses(botAI))
             bot->StopMoving();
     }
     TravelLegs::TeleportState state;

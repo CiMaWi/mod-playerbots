@@ -34,6 +34,7 @@
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
+#include "RpgSightFloor.h"
 #include "TestConstraintStates.h"
 #include "TestConstraints.h"
 #include "TestOrderStatus.h"
@@ -85,7 +86,9 @@ bool ApplyTravelOrder(PlayerbotAI* botAI, Player* bot, TravelOrder const& order)
         PlaceAboard(botAI, bot, order.aboard, order.aboardAt ? &*order.aboardAt : nullptr);
     if (order.flush)
         botAI->GetTravel().FlushMeshMoves(getMSTime());
-    bool const applied = constrained || remembered || order.aboard || order.flush;
+    if (order.sight)
+        SightFloor::Probe(bot, order.sight, order.sightObject);
+    bool const applied = constrained || remembered || order.aboard || order.flush || order.sight;
     if (!trip)
         return applied;
     bool const endsAtArrival = TakeArrivalFlag(bot->GetGUID());
@@ -122,7 +125,7 @@ bool ApplyTravelOrder(PlayerbotAI* botAI, Player* bot, TravelOrder const& order)
                applied;
     if (order.field)
         return StartFieldOrder(botAI, bot, order.dest.GetPositionX(), order.dest.GetPositionY(),
-                               order.dest.GetPositionZ(), order.minutes) ||
+                               order.dest.GetPositionZ(), order.minutes, order.detour) ||
                applied;
     if (order.quest)
         return StartOrderedQuest(botAI, bot, order.quest) || applied;

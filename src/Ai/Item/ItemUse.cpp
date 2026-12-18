@@ -39,6 +39,7 @@
 #include "Spell.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
+#include "Steering.h"
 #include "TestConstraints.h"
 #include "Timer.h"
 #include "TradeData.h"
@@ -654,7 +655,7 @@ UseResult Use(Player* bot, Request const& request)
 
     // as a client does: stand for a cast or a channel, face the unit
     Record const& record = *found.record;
-    if ((record.castMs || record.channeled) && bot->isMoving())
+    if (((record.castMs || record.channeled) && bot->isMoving()) && !Steering::Refuses(bot))
         bot->StopMoving();
     if (found.unit && found.unit != bot)
         ServerFacade::instance().SetFacingTo(bot, found.unit);

@@ -15,6 +15,7 @@
 #include <fstream>
 #include <memory>
 #include <numeric>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -32,6 +33,7 @@
 #include "PlayerbotWorldThreadProcessor.h"
 #include "RouteCheckTargetsRules.h"
 #include "RpgNavMeshSnap.h"
+#include "RpgSightFloor.h"
 #include "StandRules.h"
 #include "Timer.h"
 #include "TravelGraph.h"
@@ -104,16 +106,18 @@ bool IsObjectKind(std::string const& kind)
     return kind == "mailbox" || kind == "questobject" || StartsWith(kind, "station_");
 }
 
-// The stand rule's target for a row: the spawn's facing, the core's reach for its kind and size (a creature's smallest
-// model, an object's type and scaled model box) from the server's stores; a station keeps the row's reach (a spell
-// focus is measured centre to centre, the list already less a margin), a control or an unknown spawn too, faceless
-StandRules::Target StandTarget(Target const& row, std::uint32_t& phaseMask)
+// The stand rule's target for a row: the core's reach for its kind and size (a creature's smallest model, an object's
+// type and scaled model box, turned as the core turns it, within a visit's reach centre to centre as an approach's
+// StandRules::ForObject: pathing PA208b) from the server's stores; a station keeps the row's reach (a spell focus is
+// measured centre to centre, the list already less a margin), a control or an unknown spawn too. `body`: what a ray
+// must reach of it (pathing PA208, PA.55; SightFloor::Of's from the stores), none for a control or an unknown spawn:
+// no sight asked
+StandRules::Target StandTarget(Target const& row, std::uint32_t& phaseMask, std::optional<SightFloor::Body>& body)
 {
     StandRules::Target target;
     target.x = row.x;
     target.y = row.y;
     target.z = row.z;
-    target.faced = false;
     target.maxYards = row.reach;
     phaseMask = PHASEMASK_NORMAL;
     std::uint32_t spawnId = 0;
@@ -136,24 +140,27 @@ StandRules::Target StandTarget(Target const& row, std::uint32_t& phaseMask)
         GameObjectTemplate const* info = data ? sObjectMgr->GetGameObjectTemplate(data->id) : nullptr;
         if (data && info && data->mapid == row.mapId)
         {
-            target.facing = data->orientation;
-            target.faced = true;
             phaseMask = data->phaseMask;
+            SightFloor::Body& sight = body.emplace();
+            GameObjectDisplayInfoEntry const* const display = sGameObjectDisplayInfoStore.LookupEntry(info->displayId);
+            if (display)
+                sight.box = {display->minX * info->size, display->minY * info->size, display->minZ * info->size,
+                             display->maxX * info->size, display->maxY * info->size, display->maxZ * info->size};
+            // the core's GameObject::SetWorldRotation: a zero quaternion turns about z by the orientation
+            G3D::Quat turn = data->rotation;
+            if (G3D::fuzzyEq(turn.magnitude(), 0.0f))
+                turn = G3D::Quat::fromAxisAngleRotation(G3D::Vector3::unitZ(), data->orientation);
+            turn.unitize();
+            sight.rotation[0] = turn.x;
+            sight.rotation[1] = turn.y;
+            sight.rotation[2] = turn.z;
+            sight.rotation[3] = turn.w;
+            sight.fire =
+                info->type == GAMEOBJECT_TYPE_SPELL_FOCUS && info->spellFocus.focusId == StandRules::FIRE_FOCUS;
             if (!StartsWith(row.kind, "station_"))
-            {
-                target.maxYards = StandRules::MaxYards(StandRules::ObjectReach(info->type));
-                if (GameObjectDisplayInfoEntry const* display =
-                        sGameObjectDisplayInfoStore.LookupEntry(info->displayId))
-                {
-                    target.boxed = true;
-                    target.box = {display->minX * info->size, display->minY * info->size, display->minZ * info->size,
-                                  display->maxX * info->size, display->maxY * info->size, display->maxZ * info->size};
-                    target.rotation[0] = data->rotation.x;
-                    target.rotation[1] = data->rotation.y;
-                    target.rotation[2] = data->rotation.z;
-                    target.rotation[3] = data->rotation.w;
-                }
-            }
+                target = StandRules::ForObject(
+                    row.x, row.y, row.z, data->orientation, info->type, display ? &sight.box : nullptr, sight.rotation,
+                    DEFAULT_WORLD_OBJECT_SIZE * info->size, StandRules::BOT_SIZE_YARDS, StandRules::INTERACTION_YARDS);
         }
     }
     else
@@ -162,8 +169,6 @@ StandRules::Target StandTarget(Target const& row, std::uint32_t& phaseMask)
         CreatureTemplate const* info = data ? sObjectMgr->GetCreatureTemplate(data->id) : nullptr;
         if (data && info && data->mapid == row.mapId)
         {
-            target.facing = data->orientation;
-            target.faced = true;
             phaseMask = data->phaseMask;
             float size = DEFAULT_WORLD_OBJECT_SIZE;
             bool sized = false;
@@ -178,9 +183,25 @@ StandRules::Target StandTarget(Target const& row, std::uint32_t& phaseMask)
                 sized = true;
             }
             target.maxYards = StandRules::MaxYards(StandRules::CreatureReach(size));
+            // its body: the spawn's own model, else the template's first
+            CreatureModel const* model = info->GetModelWithDisplayId(data->displayid);
+            if (!model && !info->Models.empty())
+                model = &info->Models.front();
+            if (model)
+            {
+                CreatureModelInfo const* modelInfo = sObjectMgr->GetCreatureModelInfo(model->CreatureDisplayID);
+                SightFloor::Body& sight = body.emplace();
+                sight.creature = true;
+                sight.reach = (modelInfo && modelInfo->combat_reach > 0.0f ? modelInfo->combat_reach
+                                                                           : DEFAULT_WORLD_OBJECT_SIZE) *
+                              model->DisplayScale;
+                sight.height = SightFloor::CollisionHeightOf(model->CreatureDisplayID, model->DisplayScale);
+            }
         }
     }
     target.minYards = StandRules::MinYards(target.maxYards);
+    if (body)
+        body->radius = StandRules::LeastAcross(target);
     return target;
 }
 
@@ -205,7 +226,8 @@ void CheckTarget(std::size_t index)
     row.target = target;
     Facts facts;
     std::uint32_t phaseMask = PHASEMASK_NORMAL;
-    StandRules::Target stand = StandTarget(target, phaseMask);
+    std::optional<SightFloor::Body> body;
+    StandRules::Target stand = StandTarget(target, phaseMask, body);
     row.maxYards = stand.maxYards;
     Map* map = AnswerMap(target.mapId);
     if (map)
@@ -215,6 +237,20 @@ void CheckTarget(std::size_t index)
         // an object's floor, as an approach reads it (pathing PA161d, NavMeshSnap::ObjectLift)
         if (IsObjectKind(target.kind))
             stand.lift = NavMeshSnap::ObjectLift(map, stand);
+        // The sighted floor (pathing PA208): its points are the search's only ends (PA.55 item 1)
+        StandRules::SightVerdict verdict = StandRules::SightVerdict::NoFloor;
+        std::vector<PathRegion::Point> seen;
+        std::vector<PathRegion::Point> blind;
+        bool const fire = body && body->fire;
+        if (body)
+        {
+            SightFloor::Floor floor = SightFloor::Build(map, phaseMask, stand, *body, StandRules::WholeRing(stand),
+                                                        RouteCheckTargetsRules::EYE_YARDS, nullptr, 0.0f, 0.0f);
+            verdict = StandRules::JudgeSight(floor.asked, floor.seen.size(), fire);
+            seen = std::move(floor.seen);
+            blind = std::move(floor.blind);
+        }
+        facts.unseen = verdict == StandRules::SightVerdict::Refused;
         // The walk arrives from the graph (PA.16 item 2; pathing PA115b, PA.40): the region search starts at the
         // target's nearest graph node, so it reaches only floor joined to that node's; without a graph at the target's
         // own place
@@ -229,10 +265,35 @@ void CheckTarget(std::size_t index)
                 from = {at.x, at.y, at.z};
             }
         }
-        // The bots' region with no occupants, the whole region (where an approach's ladder ends, PA148)
-        PathGenerator::RegionWay const found =
-            PathGenerator::FindRegionWay(map, G3D::Vector3(from[0], from[1], from[2]),
-                                         NavMeshSnap::RegionOf(stand, StandRules::WholeRing(stand), {}), true);
+        // The bots' region with no occupants, the whole region (where an approach's ladder ends, PA148), its ends the
+        // seen points; without sight every floor point asked (a region without floor points: the whole region). As an
+        // approach (StandRules::FallsBack, pathing PA208b): none of the seen points reached, every target but a fire
+        // is searched again without sight. A fire no floor sees is not searched at all
+        PathGenerator::RegionWay found;
+        bool bySight = false;
+        bool listed = false;
+        if (!facts.unseen)
+        {
+            PathRegion region = NavMeshSnap::RegionOf(stand, StandRules::WholeRing(stand), {});
+            auto const search = [&](bool sighted)
+            {
+                region.points = seen;
+                if (!sighted)
+                    region.points.insert(region.points.end(), blind.begin(), blind.end());
+                listed = !region.points.empty();
+                return PathGenerator::FindRegionWay(map, G3D::Vector3(from[0], from[1], from[2]), region, true);
+            };
+            bySight = StandRules::BySight(verdict);
+            found = search(bySight);
+            if (StandRules::FallsBack(bySight, fire) && !blind.empty() && (!found.known || found.shortOf))
+            {
+                bySight = false;
+                found = search(false);
+            }
+        }
+        row.sight = !body || facts.unseen ? RouteCheckTargetsRules::Sight::None
+                    : bySight             ? RouteCheckTargetsRules::Sight::Seen
+                                          : RouteCheckTargetsRules::Sight::Out;
         facts.tileKnown = TileLoaded(map, target.x, target.y, target.z);
         facts.stand = found.known;
         if (facts.tileKnown && facts.stand)
@@ -244,10 +305,10 @@ void CheckTarget(std::size_t index)
             row.standYards = StandRules::Distance(end[0], end[1], end[2], stand.x, stand.y, stand.z);
             // every end, found or the nearest, as an approach's AfterRegion reads it: the search's end is on the floor
             // it chose (no ground lookup offline)
-            row.fragment = !StandRules::Usable(stand, end, end[2]);
-            row.side = StandRules::Word(StandRules::SideOf(stand, end[0], end[1]));
+            // with points, a nearest answer (shortOf) is none of them, as AfterRegion(..., listed) reads it
+            row.fragment = (listed && found.shortOf) || !StandRules::Usable(stand, end, end[2]);
         }
-        else if (facts.tileKnown)
+        else if (facts.tileKnown && !facts.unseen)
         {
             NavMeshSnap::Miss const miss = NavMeshSnap::ClassifyMiss(
                 map, target.x, target.y, target.z, stand.maxYards, RouteCheckTargetsRules::OTHER_FLOOR_VERTICAL_YARDS);
@@ -289,14 +350,16 @@ void Finish()
         out << "# route check targets (pathing plan PA8), " << stamp << ", targets from " << job.source
             << "; what a bot's typed approach finds at each target (map x y z reach), filter bots (ground or water, no "
                "magma, slime or steep ground): result stand (the region search's end from the nearest graph node, "
-               "pathing PA.40, StandRules.h: sx sy sz, stand_yd 3D, side; fragment 1: no point of the region is "
+               "pathing PA.40, StandRules.h: sx sy sz, stand_yd 3D; fragment 1: no point of the region is "
                "reachable and its nearest reachable point serves not: off the target's floor or out of the core's "
-               "reach), steep_only (only "
-               "steep ground within max_yd), other_floor (a polygon within max_yd horizontally on another level), "
-               "no_poly, no_tile (no answer: no navmesh, tile not loaded, instance map); node, node_yd: the nearest "
-               "graph node from the stand point (the target when none), nodes5: the five nearest id:yd; max_yd: the "
-               "rule's greatest distance (the core's check for the spawn less a margin, to the model box for an object "
-               "with one); - none\n";
+               "reach, or, with floor points listed, none of them is reachable), unseen (a cooking fire no floor sees, "
+               "eye 2.03 yd: refused), steep_only (only steep ground within max_yd), other_floor (a polygon within "
+               "max_yd horizontally on another level), no_poly, no_tile (no answer: no navmesh, tile not loaded, "
+               "instance map); node, node_yd: the nearest graph node from the stand point (the target when none), "
+               "nodes5: the five nearest id:yd; max_yd: the rule's greatest distance (the core's check for the spawn "
+               "less a margin, to the model box for an object with one); sight: seen (the stand's floor sees the "
+               "target), out (stood without sight, pathing PA208b: no floor sees it, or none of the floor that sees "
+               "it is reachable; counted in the summary as unsighted), - (no sight asked, or unseen); - none\n";
         out << RouteCheckTargetsRules::ColumnLine() << "\n";
         for (std::string const& row : job.rows)
             out << row << "\n";

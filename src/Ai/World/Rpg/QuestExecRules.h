@@ -71,6 +71,7 @@ enum class Work : std::uint8_t
     Talk,   // a kill objective's friendly creature that gives its credit through its gossip (WT35f)
     Use,    // a quest item used at the objective's use rule target, through the item-use framework (WT35b)
     Cast,   // a class spell cast on the objective's use rule target (WT35b)
+    Beat,   // questing-4 QU25: an event's giver that turns on the bot taking the quest, fought until it credits it
     Count
 };
 constexpr std::size_t WORKS = static_cast<std::size_t>(Work::Count);
@@ -95,6 +96,7 @@ constexpr std::array<Capability, WORKS> CAPABILITIES = {{
     {"talk", "unsupported:talk_option", true},  // opens the gossip and picks the option the gather ties to the credit
     {"use", "unsupported:use", true},           // seeks the rule's target, walks into its range, uses the item
     {"cast", "unsupported:cast", true},         // casts its own class spell on the rule's target (WT35b)
+    {"beat", "unsupported:beat", true},         // takes the quest at the giver again and fights it (BeatVerdict)
 }};
 
 inline Capability const& CapabilityOf(Work work) { return CAPABILITIES[static_cast<std::size_t>(work)]; }
@@ -125,6 +127,8 @@ inline Work WorkOf(QuestObjective const& objective, std::uint8_t team = ANY_TEAM
             return Work::Object;
         case ObjectiveKind::Explore:
             return Work::Explore;
+        case ObjectiveKind::Turnin:  // questing-4 QU25: an event's giver beaten down for it (QuestRecord::eventUse)
+            return objective.talk.how == TalkHow::Beat ? Work::Beat : Work::Count;
         default:
             return Work::Count;
     }
@@ -180,10 +184,12 @@ inline bool AwaitsBroughtForth(QuestObjective const& objective, std::uint32_t si
     return sinceEngageMs < BROUGHT_FORTH_WAIT_MS && (KillsAfterUse(objective) || TalksAfterUse(objective));
 }
 
-// WT35b: the quest's objectives, then its event when a use rule completes it (QuestRecord::eventUse, POI_NONE)
+// WT35b: the quest's objectives, then its event when a use rule completes it (QuestRecord::eventUse, POI_NONE);
+// questing-4 QU25: or when its giver is beaten down for it (TalkHow::Beat)
 inline std::uint32_t ObjectiveCount(QuestRecord const& quest)
 {
-    return static_cast<std::uint32_t>(quest.objectives.size()) + (quest.eventUse.use != UseHow::None ? 1 : 0);
+    bool const worked = quest.eventUse.use != UseHow::None || quest.eventUse.talk.how == TalkHow::Beat;
+    return static_cast<std::uint32_t>(quest.objectives.size()) + (worked ? 1 : 0);
 }
 
 inline QuestObjective const& ObjectiveAt(QuestRecord const& quest, std::uint32_t i)
@@ -514,6 +520,44 @@ inline TalkAct TalkVerdict(TalkSeen const& seen)
     return seen.inReach || seen.shortReach ? TalkAct::Hello : TalkAct::Walk;
 }
 
+// Questing-4 QU25 (QU.10): the giver of an event beaten out of it (TalkHow::Beat). Taking the quest turns it on the
+// bot, the fight runs until it credits the event and makes peace; a bot holding the quest unfinished (a death, a
+// flight, an evade, a restart) starts it again by taking it again at the giver, as a player does. What an engagement
+// sees: alive and in the world, passed over in this run, hostile to the bot (the fight's), in a fight or its evade, in
+// the take's reach and in sight, the bot in a fight, and the restarts at this hold
+struct BeatSeen
+{
+    bool present{false};
+    bool passed{false};
+    bool hostile{false};
+    bool busy{false};
+    bool inReach{false};
+    bool inCombat{false};
+    std::uint8_t restarts{0};
+};
+
+enum class BeatAct : std::uint8_t
+{
+    Skip,     // gone or passed over: the next giver
+    Hold,     // a fight, its evade or another's fight with the giver: wait, the pursuit clock bounds it
+    Walk,     // into reach
+    Restart,  // friendly and idle in reach: the quest dropped and taken again in one call, which starts the fight
+    PassOver  // BEAT_RESTARTS restarts at this hold gave no credit
+};
+
+constexpr std::uint8_t BEAT_RESTARTS = 3;
+
+inline BeatAct BeatVerdict(BeatSeen const& seen)
+{
+    if (!seen.present || seen.passed)
+        return BeatAct::Skip;
+    if (seen.inCombat || seen.hostile || seen.busy)
+        return BeatAct::Hold;
+    if (!seen.inReach)
+        return BeatAct::Walk;
+    return seen.restarts < BEAT_RESTARTS ? BeatAct::Restart : BeatAct::PassOver;
+}
+
 // An area trigger (WT35f): outside it the bot walks to its centre (a sphere counts its height, a box is reached at
 // its centre); inside it the client's message goes once through the handler; then a hold, and the place is tried
 // when the log's flag stays unset (a script swallowed the message)
@@ -593,16 +637,40 @@ inline Pause Pursue(std::uint32_t& engagedMs, bool& ticking, bool inCombat, std:
 
 inline bool PursuitOver(std::uint32_t engagedMs) { return engagedMs >= PURSUIT_MS; }
 
+// Planner-3 PV4: a kill or loot candidate's class for the pick, 0 best (AwarenessRules::PickCandidate::tier): in sight
+// and within `bandYards` of the bot's height, else 1. One the picture does not hold has no known sight and counts as
+// seen; its height is the creature's own
+inline std::uint8_t TargetTier(bool known, bool inSight, float dz, float bandYards)
+{
+    return std::fabs(dz) <= bandYards && (!known || inSight) ? 0 : 1;
+}
+
+// The pick's candidates, at most `cap`: the best class first, each class in the order given (nearest first), so a
+// reachable target beyond `cap` nearer ones out of reach is still offered
+template <typename T, typename TierOf>
+void OrderCandidates(std::vector<T>& items, std::size_t cap, TierOf&& tierOf)
+{
+    std::stable_sort(items.begin(), items.end(), [&tierOf](T const& a, T const& b) { return tierOf(a) < tierOf(b); });
+    if (items.size() > cap)
+        items.resize(cap);
+}
+
+// A held kill or loot target the bot has come within `reachYards` of and cannot see is passed over at once: the walk
+// has nothing left to gain and would stand until its stall clock
+inline bool BlindReached(float yards, float reachYards, bool inSight) { return yards <= reachYards && !inSight; }
+
 // One tick of a walk toward a held target or a place, `yards` from its end; `nearest` < 0 before its first tick.
 // A gain restarts its watch. A tick after a pause (travel carries the walk, or a fight moved the bot) first counts a
 // gain over `best`, the nearest any gain has reached, so pacing between two points is none; then the walk is measured
-// from where the bot stands. True: the walk is given up (the target passed over, the place tried), before travel's
-// give-up would end the order
+// from where the bot stands. A tick while the steering layer goes round a creature for the walk (`steered`, AS18b) is
+// such a pause and counts nothing. True: the walk is given up (the target passed over, the place tried), before
+// travel's give-up would end the order
 inline bool WalkStalled(float& nearest, float& best, std::uint32_t& stalledMs, bool first, std::uint32_t sinceLastMs,
-                        float yards)
+                        float yards, bool steered = false)
 {
-    bool const pause = !first && sinceLastMs > CLOCK_GAP_MS;
-    stalledMs += Counted(first, sinceLastMs);
+    bool const pause = steered || (!first && sinceLastMs > CLOCK_GAP_MS);
+    if (!steered)
+        stalledMs += Counted(first, sinceLastMs);
     if (nearest < 0.0f)
         nearest = best = yards;
     else if (yards + WALK_GAIN_YARDS < (pause ? best : nearest))
@@ -646,6 +714,62 @@ template <typename Id, std::size_t N>
 bool Remembered(std::array<Id, N> const& passed, Id const& id)
 {
     return id != Id{} && std::find(passed.begin(), passed.end(), id) != passed.end();
+}
+
+// Planner-3 PVL1 (pv-spawn-wait): a look that passed over a live target the order seeks within the look's reach
+// (`heldNear`) found the node held, not empty: the pass-over is a reach problem (sight, height), not an absence
+template <typename Id, std::size_t N, typename HeldNear>
+bool PassedHoldsNode(std::array<Id, N> const& passed, HeldNear const& heldNear)
+{
+    return std::any_of(passed.begin(), passed.end(), [&heldNear](Id const& id) { return id != Id{} && heldNear(id); });
+}
+
+// Awareness AS13 (AS.38): after a survived flight the executor looks again. A pass-over of the moment (`moment`: the
+// creature invalid, still running home from the flight, or left by awareness at the bot's health after it) made within
+// a survived flight's time, wherever the bot stands (`afterFlight`: AwarenessRules::AfterSurvivedFlight, ASL1), is kept
+// RELOOK_MS after the newest such one, then forgotten, so the next look asks about it again. The executor's own
+// give-ups (its clocks, a stalled walk) and every pass-over outside that time are kept as before. Tuning value: about a
+// creature's run home
+constexpr std::uint32_t RELOOK_MS = 5000;
+
+// A pass-over of `id` (after Remember): `relook` holds the pass-overs to look at again (an empty id is none, the
+// oldest dropped when full), `lastMs` the newest one's time
+template <typename Id, std::size_t N>
+void NotePassed(std::array<Id, N>& relook, std::uint32_t& lastMs, Id const& id, bool afterFlight, bool moment,
+                std::uint32_t now)
+{
+    std::replace(relook.begin(), relook.end(), id, Id{});
+    if (!afterFlight || !moment || id == Id{})
+        return;
+    auto free = std::find(relook.begin(), relook.end(), Id{});
+    if (free == relook.end())
+    {
+        std::rotate(relook.begin(), relook.begin() + 1, relook.end());
+        free = relook.end() - 1;
+    }
+    *free = id;
+    lastMs = now;
+}
+
+// The executor's tick: once RELOOK_MS have passed since the newest pass-over to look at again, they leave `passed`;
+// the count left (0: none). Out of a flight's time none is looked at again: the pass-overs stay as before
+template <typename Id, std::size_t N>
+std::size_t Relook(std::array<Id, N>& relook, std::uint32_t& lastMs, std::array<Id, N>& passed, bool afterFlight,
+                   std::uint32_t now)
+{
+    bool const any = std::any_of(relook.begin(), relook.end(), [](Id const& id) { return id != Id{}; });
+    if (afterFlight && (!any || now - lastMs < RELOOK_MS))
+        return 0;
+    std::size_t forgotten = 0;
+    for (Id& id : passed)
+        if (afterFlight && id != Id{} && std::find(relook.begin(), relook.end(), id) != relook.end())
+        {
+            id = Id{};
+            ++forgotten;
+        }
+    relook.fill(Id{});
+    lastMs = 0;
+    return forgotten;
 }
 }  // namespace QuestExec
 }  // namespace Planner

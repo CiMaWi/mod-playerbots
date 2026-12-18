@@ -28,6 +28,7 @@
 #include "QuestExecRules.h"
 #include "QuestFieldExec.h"
 #include "QuestIndex.h"
+#include "Steering.h"
 #include "Timer.h"
 #include "WorldLog.h"
 #include "WorldLogFormat.h"
@@ -107,7 +108,7 @@ bool NewRpgDoQuestAction::SeekObject(NewRpgInfo::DoQuest& data, float maxYards, 
     std::shared_ptr<Planner::NodeTargets const> const nodes = data.order ? Planner::Nodes() : nullptr;
     for (GameObject* go : objects)
     {
-        if (!OnOrder(data, go, nodes.get()))
+        if (SkipListed(data, go) || !OnOrder(data, go, nodes.get()))
             continue;  // questing WQ20: one the order does not take (not of its place, off the way)
         Planner::QuestExec::ObjectAct const act = Planner::QuestExec::ObjectVerdict(See(bot, data, go));
         // An object in use is waited for: the look round of the place is held while one is in sight
@@ -203,7 +204,7 @@ bool NewRpgDoQuestAction::EngageObject(NewRpgInfo::DoQuest& data)
         return true;
 
     ResetWalk(data);
-    if (bot->isMoving())
+    if (bot->isMoving() && !Steering::Refuses(botAI))
         bot->StopMoving();
     if (bot->IsMounted())
     {

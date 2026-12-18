@@ -32,7 +32,6 @@
 #include "GuardStrategy.h"
 #include "GuildStrategy.h"
 #include "ItemFightStrategy.h"
-#include "KiteStrategy.h"
 #include "KiteTacticStrategy.h"
 #include "LfgStrategy.h"
 #include "LootNonCombatStrategy.h"
@@ -53,7 +52,6 @@
 #include "ReactionStrategy.h"
 #include "ReturnStrategy.h"
 #include "RpgStrategy.h"
-#include "RunawayStrategy.h"
 #include "SkillStrategy.h"
 #include "StayStrategy.h"
 #include "TankAssistStrategy.h"
@@ -88,7 +86,6 @@ public:
         creators["dead"] = &StrategyContext::dead;
         creators["duel"] = &StrategyContext::duel;
         creators["start duel"] = &StrategyContext::start_duel;
-        creators["kite"] = &StrategyContext::kite;
         creators["react"] = &StrategyContext::react;
         creators["skill"] = &StrategyContext::skill;
         creators["pvp hold"] = &StrategyContext::pvp_hold;
@@ -185,7 +182,6 @@ private:
     static Strategy* pvp_trinket(PlayerbotAI* botAI) { return new PvpTrinketStrategy(botAI); }
     static Strategy* tactic_dispel(PlayerbotAI* botAI) { return new TacticDispelStrategy(botAI); }
     static Strategy* react(PlayerbotAI* botAI) { return new ReactionStrategy(botAI); }
-    static Strategy* kite(PlayerbotAI* botAI) { return new KiteStrategy(botAI); }
     static Strategy* duel(PlayerbotAI* botAI) { return new DuelStrategy(botAI); }
     static Strategy* start_duel(PlayerbotAI* botAI) { return new StartDuelStrategy(botAI); }
     static Strategy* dead(PlayerbotAI* botAI) { return new DeadStrategy(botAI); }
@@ -258,7 +254,6 @@ public:
     {
         creators["follow"] = &MovementStrategyContext::follow_master;
         creators["stay"] = &MovementStrategyContext::stay;
-        creators["runaway"] = &MovementStrategyContext::runaway;
         creators["guard"] = &MovementStrategyContext::guard;
     }
 
@@ -266,7 +261,6 @@ private:
     static Strategy* guard(PlayerbotAI* botAI) { return new GuardStrategy(botAI); }
     static Strategy* follow_master(PlayerbotAI* botAI) { return new FollowMasterStrategy(botAI); }
     static Strategy* stay(PlayerbotAI* botAI) { return new StayStrategy(botAI); }
-    static Strategy* runaway(PlayerbotAI* botAI) { return new RunawayStrategy(botAI); }
 };
 
 class AssistStrategyContext : public NamedObjectContext<Strategy>

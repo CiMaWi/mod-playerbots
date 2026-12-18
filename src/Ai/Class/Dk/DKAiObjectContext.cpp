@@ -72,7 +72,6 @@ public:
         creators["tactic interrupt strangulate"] = &DeathKnightTriggerFactoryInternal::tactic_interrupt_strangulate;
         creators["tactic interrupt strangulate on enemy healer"] =
             &DeathKnightTriggerFactoryInternal::tactic_interrupt_strangulate_on_enemy_healer;
-        creators["blood tap"] = &DeathKnightTriggerFactoryInternal::blood_tap;
         creators["unbreakable armor"] = &DeathKnightTriggerFactoryInternal::unbreakable_armor;
         creators["high blood rune"] = &DeathKnightTriggerFactoryInternal::high_blood_rune;
         creators["high frost rune"] = &DeathKnightTriggerFactoryInternal::high_frost_rune;
@@ -100,7 +99,6 @@ private:
     {
         return new TacticInterruptTrigger(botAI, new StrangulateOnEnemyHealerTrigger(botAI));
     }
-    static Trigger* blood_tap(PlayerbotAI* botAI) { return new BloodTapTrigger(botAI); }
     static Trigger* unbreakable_armor(PlayerbotAI* botAI) { return new UnbreakableArmorTrigger(botAI); }
     static Trigger* high_blood_rune(PlayerbotAI* botAI) { return new HighBloodRuneTrigger(botAI); }
     static Trigger* high_frost_rune(PlayerbotAI* botAI) { return new HighFrostRuneTrigger(botAI); }

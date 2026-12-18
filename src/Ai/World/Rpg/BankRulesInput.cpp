@@ -16,17 +16,20 @@
 #include "AuctionPricing.h"
 #include "AuctionReference.h"
 #include "AuctionRules.h"
+#include "AuctionSeller.h"
 #include "AuctionVisit.h"
 #include "BankMailConfig.h"
 #include "BankMailState.h"
 #include "BotKind.h"
 #include "BudgetValues.h"
 #include "DBCStores.h"
+#include "GameTime.h"
 #include "ItemDemand.h"
 #include "ItemUsageValue.h"
 #include "ItemWorthRules.h"
 #include "MailRulesInput.h"
 #include "PerfMonitor.h"
+#include "PlannerService.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
@@ -164,13 +167,13 @@ WornSlots SlotsFor(Player const* bot, ItemTemplate const* proto, uint32 level)
     }
 }
 
-// Auction house WA3a: what the item usage may sell at the auction house (AuctionRules::MayBeStock, the soulbound test
-// apart), demand's consumables apart: the bag items auction stock (AuctionStock) may hold
-bool MaybeAuctionStock(ItemTemplate const* proto)
+// Auction house WA3a: what the item usage may sell at the auction house (AuctionRules::MayBeStock with the reference
+// table's value, the soulbound test apart): the bag items auction stock (AuctionStock) may hold. A consumable is stock
+// too (profession coverage WPC32): demand's keeps claim the bot's own units first (FillStock)
+bool MaybeAuctionStock(ItemTemplate const* proto, AuctionRules::Table const& reference)
 {
     return AuctionRules::MayBeStock(proto->Class, proto->Quality, proto->InventoryType, proto->SellPrice,
-                                    proto->Bonding) &&
-           proto->Class != ITEM_CLASS_CONSUMABLE;
+                                    proto->Bonding, reference.Values(proto->ItemId));
 }
 
 // V for units of the item (WA.17), read as HandleSellItemOpcode reads it. A worn item the core finds no cost row for
@@ -363,6 +366,33 @@ public:
         return answer;
     }
 
+    // WPC33: a material some recipe uses rides to the auctioneer until the bot's first unsold step of it (a hold or an
+    // expiry, the visit's memory with the way back) or bag pressure ("should sell": the bags need their slots). Asked
+    // only for a lot that does not pay; never for a bot with a real master
+    bool Rides(KeepItemIn const& first) const
+    {
+        if (!_reference || !_reference->RecipeInput(first.entry) || IsRealPlayer(_botAI->GetMaster()))
+            return false;
+        Player const* bot = _botAI->GetBot();
+        auto const config = AuctionRules::AtClock(sPlayerbotAIConfig.Auction, _fees);
+        AuctionMemory::ItemMemory const memory = AuctionMemory::Of(bot->GetGUID().GetCounter(), first.entry);
+        std::int64_t const now = static_cast<std::int64_t>(GameTime::GetGameTime().count());
+        uint32 const steps = AuctionRules::StepsOf(memory, now, AuctionSeller::DrawIdOf(bot), config.Imperfect).all;
+        bool const pressed = _botAI->GetAiObjectContext()->GetValue<bool>("should sell")->Get();
+        return RidesToAuction(true, steps, pressed);
+    }
+
+    // The stock rule keeps the entry (upkeep WU28: ammo, reagents, pet food; Planner::StockFor, one bag walk): the item
+    // usage asks it before demand, so JudgeStock asks the item usage for demand's entry then (WPC32)
+    bool StockRuleKeeps(KeepItemIn const& first) const
+    {
+        ItemTemplate const* proto = sObjectMgr->GetItemTemplate(first.entry);
+        if (!proto || proto->Class != ITEM_CLASS_CONSUMABLE || IsRealPlayer(_botAI->GetMaster()))
+            return false;
+        Planner::StockDecision const stock = Planner::StockFor(_botAI->GetBot(), _botAI, proto);
+        return stock.decided && stock.kept;
+    }
+
 private:
     // NR19: the units of a material's stack the path keeps, claimed over every stack of the path's materials in the
     // bags and the bank (ClaimPathUnits), whichever of them this reader reads; once per reader, at its first material
@@ -428,7 +458,7 @@ private:
     void ReadAuction(Item const* item, ItemTemplate const* proto, KeepItemIn& keep, bool inBank) const
     {
         uint32 const units = StockUnits(keep);
-        if (!_reference || !units || !MaybeAuctionStock(proto) || item->IsSoulBound() ||
+        if (!_reference || !units || !MaybeAuctionStock(proto, *_reference) || item->IsSoulBound() ||
             AuctionMemory::UnsoldToVendor(_botAI, item))
             return;
         keep.stockCandidate = true;
@@ -509,7 +539,7 @@ void ReadBankConsumables(Player const* bot, ItemReader& reader, std::vector<Bank
 }
 
 // The bank's stacks of the entries the bags hold as possible auction stock, so each lot is judged as at the bank
-// (needs and errands NR12a, JudgeStock)
+// (needs and errands NR12a, JudgeStock); a stack the bank list holds already (demand's read, FillStock) keeps its marks
 void ReadBankStock(Player const* bot, ItemReader& reader, std::vector<BankItemIn> const& bags,
                    std::vector<BankItemIn>& bank)
 {
@@ -523,22 +553,33 @@ void ReadBankStock(Player const* bot, ItemReader& reader, std::vector<BankItemIn
     ForEachBankSlot(bot,
                     [&bank, &reader, &entries](Item const* item, uint8 bag, uint8 slot, bool /*plain*/)
                     {
-                        if (item && std::find(entries.begin(), entries.end(), item->GetEntry()) != entries.end())
+                        if (!item || std::find(entries.begin(), entries.end(), item->GetEntry()) == entries.end())
+                            return;
+                        uint32 const guid = item->GetGUID().GetCounter();
+                        if (std::none_of(bank.begin(), bank.end(),
+                                         [guid](BankItemIn const& read) { return read.item.itemGuid == guid; }))
                             bank.push_back(reader.Read(item, bag, slot));
                     });
 }
 
-// Demand's use stock on the stacks (item use WI9b, AssignStock): a fresh demand over the bags and the bank, for a
-// persistent bot not granted its consumables (WI.9). An entry's carried units are demand's kept units; only an entry
-// with carried units (one the bot still uses) has stock for later, bounded per slot by BANK_STOCK_SHARE wanted stocks
-void FillStock(PlayerbotAI* botAI, std::vector<BankItemIn>& bags, std::vector<BankItemIn>& bank)
+// Demand's use stock (item use WI9b, AssignStock's input): a fresh demand over the bags and the bank, for a persistent
+// bot not granted its consumables (WI.9). An entry's carried units are demand's kept units; only an entry with carried
+// units (one the bot still uses) has stock for later, bounded per slot by BANK_STOCK_SHARE wanted stocks
+struct DemandStock
 {
+    std::vector<StockEntry> entries;
+    std::array<uint32_t, ItemUse::DEMAND_SLOT_COUNT> later{};
+};
+
+DemandStock ReadDemandStock(PlayerbotAI* botAI)
+{
+    DemandStock stock;
     Player* bot = botAI->GetBot();
     if (!ItemUse::DemandAnswers(botAI) || Upkeep::Granted(bot, UpkeepKind::Consumable))
-        return;
+        return stock;
 
     ItemUse::DemandAnswer const answer = ItemUse::BuildDemand(botAI, bot, true).answer;
-    std::vector<StockEntry> entries;
+    std::vector<StockEntry>& entries = stock.entries;
     for (ItemUse::DemandKeep const& keep : answer.keeps)
     {
         if (keep.verdict == ItemUse::DemandVerdict::Unusable || keep.verdict == ItemUse::DemandVerdict::None ||
@@ -561,13 +602,19 @@ void FillStock(PlayerbotAI* botAI, std::vector<BankItemIn>& bags, std::vector<Ba
         }
     }
     if (entries.empty())
-        return;
+        return stock;
 
-    std::array<uint32_t, ItemUse::DEMAND_SLOT_COUNT> later{};
-    for (size_t s = 0; s < later.size(); ++s)
-        later[s] = static_cast<uint32_t>(
+    for (size_t s = 0; s < stock.later.size(); ++s)
+        stock.later[s] = static_cast<uint32_t>(
             std::min(std::ceil(answer.lines[s].wantedStock * static_cast<double>(BANK_STOCK_SHARE)), 1000000.0));
-    AssignStock(entries, later, bags, bank);
+    return stock;
+}
+
+// Demand's use stock on the stacks of the bags and the bank (AssignStock)
+void FillStock(PlayerbotAI* botAI, std::vector<BankItemIn>& bags, std::vector<BankItemIn>& bank)
+{
+    DemandStock const stock = ReadDemandStock(botAI);
+    AssignStock(stock.entries, stock.later, bags, bank);
 }
 
 // The bags' stacks of the entries the bank holds as possible sale stock, so the bank's lots are judged whole
@@ -628,9 +675,10 @@ void ReadBankSpace(PlayerbotAI* botAI, Player const* bot, BankIn& in)
 // What the bank rule may keep and the bot cannot use yet: gear the bot may wear only above its level
 // (GearForLaterLevel), a recipe item (RecipeForLater), a material of the bot's skill path (PathMaterial) and, while the
 // reference table is built, what may be auction stock (AuctionStock); the bag items that can be kept and not due
-bool MaybeKeptForLater(ItemTemplate const* proto, uint8 level, SkillPath::Path const* path, bool auctions)
+bool MaybeKeptForLater(ItemTemplate const* proto, uint8 level, SkillPath::Path const* path,
+                       AuctionRules::Table const* reference)
 {
-    if (auctions && MaybeAuctionStock(proto))
+    if (reference && MaybeAuctionStock(proto, *reference))
         return true;
     if (proto->Class == ITEM_CLASS_WEAPON || proto->Class == ITEM_CLASS_ARMOR)
         return proto->RequiredLevel > level;
@@ -679,8 +727,9 @@ BankIn BuildBankIn(PlayerbotAI* botAI)
     in.bagSpace = BuildBagSpace(bot);
     ReadBank(bot, reader, in);
     ReadBankSpace(botAI, bot, in);
-    JudgeStock(in.bags, in.bank, reader);
+    // Demand's use stock first: its stacks are no sale stock (StockUnits), the ones beyond are (WPC32)
     FillStock(botAI, in.bags, in.bank);
+    JudgeStock(in.bags, in.bank, reader);
     return in;
 }
 
@@ -698,23 +747,37 @@ void RefreshBankKnowledge(PlayerbotAI* botAI)
     ItemReader reader(botAI);
     ReadBank(bot, reader, in);
     ReadBagStock(bot, reader, in.bank, in.bags);
-    JudgeStock(in.bags, in.bank, reader);
+    // Judged as the visit judges (BuildBankIn): demand's use stock first, so the auction stock the visit banked beyond
+    // demand's stacks counts (WPC32); demand's own stacks stay out of the knowledge (KNOWN_PROVIDERS, WI9b-3)
+    DemandStock const stock = ReadDemandStock(botAI);
+    KnownBank const read = ReadKnownBank(in, stock.entries, stock.later, reader);
 
     BankKnowledge& known = botAI->bankMail.bank;
     known.kept.clear();
-    for (KeptEntry const& entry : KeptInBank(in))
+    for (KeptEntry const& entry : read.kept)
         known.kept.push_back({entry.entry, entry.count, entry.laterWorth, entry.dueLevel});
-    known.stockGain = BankedStockGain(in);
-    known.stockLots = static_cast<uint16>(std::count_if(in.bank.begin(), in.bank.end(),
-                                                        [&in](BankItemIn const& item)
-                                                        {
-                                                            KeepAnswer const answer = DecideKeep(item.item, in.bot);
-                                                            return answer.keeps && std::string_view(answer.provider) ==
-                                                                                       AUCTION_STOCK_PROVIDER;
-                                                        }));
+    known.stockGain = read.stockGain;
+    known.stockLots = read.stockLots;
     known.freeSlots = static_cast<uint16>(in.bankSpace.freeSlots);
     known.slots = static_cast<uint16>(in.bankSlots);
     RefreshCarriedKeeps(botAI);
+}
+
+// A consumable demand keeps (Use or Keep) of which the bags hold more than its kept units: the rest is stock a stack
+// at a time (WPC32; demand's own marks stay on the stacks its units fill)
+static bool HeldBeyondKeep(PlayerbotAI* botAI, uint32 entry, ItemUse::DemandVerdict verdict)
+{
+    if (verdict != ItemUse::DemandVerdict::Use && verdict != ItemUse::DemandVerdict::Keep)
+        return false;
+    uint32 kept = 0;
+    uint32 held = 0;
+    for (ItemUse::DemandKeep const& keep : ItemUse::DemandOf(botAI, entry).keeps)
+        if (keep.entry == entry)
+        {
+            kept += keep.keepUnits;
+            held = std::max(held, keep.held);
+        }
+    return held > kept;
 }
 
 void RefreshCarriedKeeps(PlayerbotAI* botAI)
@@ -733,27 +796,39 @@ void RefreshCarriedKeeps(PlayerbotAI* botAI)
     std::optional<ItemReader> reader;  // most bags hold no gear above the bot's level
     uint8 const level = in.bot.level;
     SkillPath::Path const* const path = Planner::KeptPath(botAI);
-    bool const auctions = AuctionReference::Current() != nullptr;
+    std::shared_ptr<AuctionRules::Table const> const reference = AuctionReference::Current();
     bool surplus = false;
     ForEachBagItem(bot,
-                   [&in, &reader, &surplus, botAI, bot, level, path, auctions](Item const* item, uint8 bag, uint8 slot)
+                   [&in, &reader, &surplus, botAI, bot, level, path, table = reference.get()](Item const* item,
+                                                                                              uint8 bag, uint8 slot)
                    {
                        ItemTemplate const* proto = item->GetTemplate();
                        if (proto->Class == ITEM_CLASS_CONSUMABLE)
                        {
-                           surplus = surplus ||
-                                     ItemUse::DemandVerdictOf(botAI, proto->ItemId) == ItemUse::DemandVerdict::Surplus;
+                           // Beyond demand's stock, or not demand's to keep at all while it may be auction stock
+                           // (WPC32)
+                           if (!surplus)
+                           {
+                               ItemUse::DemandVerdict const verdict = ItemUse::DemandVerdictOf(botAI, proto->ItemId);
+                               surplus = verdict == ItemUse::DemandVerdict::Surplus ||
+                                         ((verdict == ItemUse::DemandVerdict::None ||
+                                           verdict == ItemUse::DemandVerdict::Unusable ||
+                                           HeldBeyondKeep(botAI, proto->ItemId, verdict)) &&
+                                          table && MaybeAuctionStock(proto, *table));
+                           }
                            return;
                        }
-                       if (!MaybeKeptForLater(proto, level, path, auctions))
+                       if (!MaybeKeptForLater(proto, level, path, table))
                            return;
                        if (!reader)
                            reader.emplace(botAI);
                        in.bags.push_back(reader->Read(item, bag, slot));
                        in.bags.back().item.depositBlock = DepositBlockOf(bot, bag, slot);
                    });
-    // A surplus use item may be stock for later (item use WI9b): every consumable of the bags and the bank takes
-    // part, since a slot's share is counted over all of them as at the bank
+    // A surplus use item may be stock for later (item use WI9b), as may a consumable demand does not keep (WPC32):
+    // every consumable of the bags and the bank takes part, since a slot's share is counted over all of them as at the
+    // bank, and demand's keeps claim their units first: the bank's stacks keep demand's marks for the lots below
+    std::vector<BankItemIn> bank;
     if (surplus)
     {
         if (!reader)
@@ -764,15 +839,21 @@ void RefreshCarriedKeeps(PlayerbotAI* botAI)
                            if (item->GetTemplate()->Class == ITEM_CLASS_CONSUMABLE)
                                in.bags.push_back(reader->Read(item, bag, slot));
                        });
-        std::vector<BankItemIn> bank;
         ReadBankConsumables(bot, *reader, bank);
         FillStock(botAI, in.bags, bank);
+        // The lots below take the bank's stacks of the bags' stock entries alone (ReadBankStock)
+        std::erase_if(bank,
+                      [&in](BankItemIn const& banked)
+                      {
+                          return std::none_of(
+                              in.bags.begin(), in.bags.end(), [&banked](BankItemIn const& carried)
+                              { return carried.item.stockCandidate && carried.item.entry == banked.item.entry; });
+                      });
     }
     if (reader)
     {
         PerfMonitorScope scope(PerfMonitor::IsEnabled() ? sPerfMonitor.acquire(PERF_MON_TOTAL, "bank keeps stock read")
                                                         : nullptr);
-        std::vector<BankItemIn> bank;
         ReadBankStock(bot, *reader, in.bags, bank);
         JudgeStock(in.bags, bank, *reader);
     }

@@ -99,8 +99,6 @@ public:
         creators["remove curse on party"] = &MageTriggerFactoryInternal::remove_curse_on_party;
         creators["tactic interrupt counterspell"] = &MageTriggerFactoryInternal::tactic_interrupt_counterspell;
         creators["polymorph"] = &MageTriggerFactoryInternal::polymorph;
-        creators["living bomb"] = &MageTriggerFactoryInternal::living_bomb;
-        creators["living bomb on attackers"] = &MageTriggerFactoryInternal::living_bomb_on_attackers;
         creators["arcane power"] = &MageTriggerFactoryInternal::arcane_power;
         creators["fire ward"] = &MageTriggerFactoryInternal::fire_ward;
         creators["frost ward"] = &MageTriggerFactoryInternal::frost_ward;
@@ -111,7 +109,6 @@ public:
         creators["icy veins on cd"] = &MageTriggerFactoryInternal::icy_veins_on_cd;
         creators["deep freeze on cd"] = &MageTriggerFactoryInternal::deep_freeze_on_cd;
         creators["no mana gem"] = &MageTriggerFactoryInternal::NoManaGem;
-        creators["blizzard channel check"] = &MageTriggerFactoryInternal::blizzard_channel_check;
         creators["blast wave off cd"] = &MageTriggerFactoryInternal::blast_wave_off_cd;
         creators["blast wave off cd and medium aoe"] = &MageTriggerFactoryInternal::blast_wave_off_cd_and_medium_aoe;
         creators["no firestarter strategy"] = &MageTriggerFactoryInternal::no_firestarter_strategy;
@@ -135,8 +132,6 @@ private:
         return new TacticInterruptTrigger(botAI, new CounterspellInterruptSpellTrigger(botAI));
     }
     static Trigger* polymorph(PlayerbotAI* botAI) { return new PolymorphTrigger(botAI); }
-    static Trigger* living_bomb(PlayerbotAI* botAI) { return new LivingBombTrigger(botAI); }
-    static Trigger* living_bomb_on_attackers(PlayerbotAI* botAI) { return new LivingBombOnAttackersTrigger(botAI); }
     static Trigger* mirror_image(PlayerbotAI* botAI) { return new MirrorImageTrigger(botAI); }
     static Trigger* no_focus_magic(PlayerbotAI* botAI) { return new NoFocusMagicTrigger(botAI); }
     static Trigger* improved_scorch(PlayerbotAI* botAI) { return new ImprovedScorchTrigger(botAI); }
@@ -144,7 +139,6 @@ private:
     static Trigger* icy_veins_on_cd(PlayerbotAI* botAI) { return new IcyVeinsCooldownTrigger(botAI); }
     static Trigger* deep_freeze_on_cd(PlayerbotAI* botAI) { return new DeepFreezeCooldownTrigger(botAI); }
     static Trigger* NoManaGem(PlayerbotAI* botAI) { return new NoManaGemTrigger(botAI); }
-    static Trigger* blizzard_channel_check(PlayerbotAI* botAI) { return new BlizzardChannelCheckTrigger(botAI); }
     static Trigger* blast_wave_off_cd(PlayerbotAI* botAI) { return new BlastWaveOffCdTrigger(botAI); }
     static Trigger* blast_wave_off_cd_and_medium_aoe(PlayerbotAI* botAI) { return new BlastWaveOffCdTriggerAndMediumAoeTrigger(botAI); }
     static Trigger* no_firestarter_strategy(PlayerbotAI* botAI) { return new NoFirestarterStrategyTrigger(botAI); }

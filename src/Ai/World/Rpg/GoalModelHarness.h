@@ -18,13 +18,16 @@
 #include <utility>
 #include <vector>
 
+#include "ClassQuestJoin.h"
 #include "FishRules.h"
 #include "GatherRules.h"
+#include "GoalInterface.h"
 #include "GoalModel.h"
 #include "GoalModelLog.h"
 #include "InterludeInputs.h"
 #include "NeedGoalBridge.h"
 #include "QuestTakeFixture.h"
+#include "StallNet.h"
 #include "UpkeepRules.h"
 
 // The goal model's scenarios (travel plan WT14): synthetic bots and places, one check per decision. Proof is
@@ -79,7 +82,6 @@ constexpr std::uint32_t NEXT_ZONE_QUESTS = 800;     // quest ids of the next-zon
 constexpr std::uint32_t NEXT_ZONE_ENTRIES = 91000;  // its creature entries
 constexpr float BOT_X = -9465.0f;                   // Bot()'s spot
 constexpr float BOT_Y = 40.0f;
-constexpr float FAR_BIND_SECONDS = 900.0f;  // the route back from a bind on another map
 
 struct Check
 {
@@ -123,7 +125,7 @@ inline bool SameOptions(Ranked const& a, Ranked const& b)
 
 inline bool SameRanked(Ranked const& a, Ranked const& b)
 {
-    return SameOptions(a, b) && a.considered == b.considered && a.referenceRate == b.referenceRate &&
+    return SameOptions(a, b) && a.considered == b.considered &&
            std::equal(a.dropped.begin(), a.dropped.end(), b.dropped.begin(), b.dropped.end(),
                       [](Dropped const& x, Dropped const& y)
                       { return x.kind == y.kind && x.target == y.target && std::string(x.reason) == y.reason; });
@@ -190,8 +192,9 @@ inline Situation Base(std::uint32_t level = 10)
     return situation;
 }
 
-// The bot's quest goal: a near route of one order beside it, worth XP + copper x the band's exchange
-// (RouteWeightsFor; questing-3 QT.9) over its minutes
+// The bot's quest goal: a near route of one order beside it, worth xp + copper x the band's exchange
+// (RouteWeightsFor; questing-3 QT.9) over its minutes: a figure of the harness's own, since a route counts quests
+// (questing-4 QU38) and the goal model ranks it by its kind (QU37)
 inline RoutePlan NearRoute(Snapshot const& bot, Situation const& situation, float xp, float copper, float minutes)
 {
     RoutePlan route = SampleRoute(bot, xp + copper * RouteWeightsFor(Prepare(bot, situation)).copper);
@@ -306,13 +309,24 @@ inline void Broke(std::vector<Check>& checks)
         situation.spots = {Spot(11, 75.0f, 10.0f), Spot(12, 45.0f, 50.0f)};
         Ranked const ranked = Rank(bot, situation);
         if (!money)
-            Add(checks, "money: a broke bot chooses money-making", TopIs(ranked, GoalKind::Money, 12, "gold_short"),
-                Summary(ranked));
+        {
+            // QU37: the quest goal ranks before an interest; without a route the bot grinds the spot whose copper it
+            // weighs most. Strength SG8: only an earning Choose names is a money goal, no spot or node is relabelled
+            situation.route = nullptr;
+            Ranked const routeless = Rank(bot, situation);
+            Add(checks,
+                "money (SG8): a broke bot keeps its quest route, its copper spot a grind, and without a route grinds "
+                "that spot (reason xp); no money option",
+                Top(ranked) && IsRoute(*Top(ranked)) && Find(ranked, GoalKind::Grind, 12) &&
+                    !Has(ranked, GoalKind::Money) && TopIs(routeless, GoalKind::Grind, 12, "xp") &&
+                    !Has(routeless, GoalKind::Money),
+                Summary(ranked) + " | " + Summary(routeless));
+        }
         else
         {
             Option const* spot = Find(ranked, GoalKind::Grind, 12);
             Add(checks, "money: a flush bot does not choose money-making, the same spot is a grind",
-                Top(ranked) && Top(ranked)->kind != GoalKind::Money && spot, Summary(ranked));
+                Top(ranked) && !Has(ranked, GoalKind::Money) && spot, Summary(ranked));
         }
     }
 }
@@ -320,7 +334,8 @@ inline void Broke(std::vector<Check>& checks)
 // LT1a (the user's rules, 2026-12-10): below level 10 a bot is in its first zone. It quests and does not farm: broke,
 // with an unfunded need, a kill circuit, a herb node of its skill and a grind spot beside its quest route, at 1 and 5
 // it takes the route, is offered no money option, the circuit and the spot are dropped `first_zone` and the herb node
-// stays; at 12 the same bot farms for money as before. It moves only home: a human at 3 gets no far option to
+// stays; at 12 the same bot farms its circuit or spot as before, short of its reserve (no money option outside
+// strength, SG8). It moves only home: a human at 3 gets no far option to
 // Stormwind, Teldrassil or Westfall, and standing in Stormwind one to Elwynn; at 12 Westfall and Stormwind stay
 // candidates, Teldrassil and Dun Morogh do not, and a night elf of 12 may go to Teldrassil
 inline void FirstZone(std::vector<Check>& checks)
@@ -386,11 +401,13 @@ inline void FirstZone(std::vector<Check>& checks)
                      std::abs(need.factor - need.exchange * NeedShare(need.reserve, need.reserve, need.flush)) <=
                          1e-4f * need.exchange;
         else
-            farms = Has(ranked, GoalKind::Money) && need.shortOfReserve && !dropped(ranked, GoalKind::Gather, KILLS);
+            farms = !Has(ranked, GoalKind::Money) && need.shortOfReserve && !dropped(ranked, GoalKind::Gather, KILLS) &&
+                    (Find(ranked, GoalKind::Gather, KILLS) || Find(ranked, GoalKind::Grind, GRIND_SPOT));
     }
     Add(checks,
         "first zone (LT1a): a broke bot at 1 and 5 takes its quest route, no money option, its kill circuit and grind "
-        "spot dropped first_zone, its herb node kept, a copper at the reserve's weight; at 12 it farms for money",
+        "spot dropped first_zone, its herb node kept, a copper at the reserve's weight; at 12 it farms its circuit or "
+        "spot, short of its reserve",
         quests && farms, text);
 
     auto const farTo = [](Snapshot const& bot, std::uint32_t node, std::uint32_t zone, float perMinute)
@@ -442,6 +459,34 @@ inline void FirstZone(std::vector<Check>& checks)
         human == 9201 && humanNoCapital == 9203 && nightElf == 9202 && table,
         std::to_string(human) + " " + std::to_string(humanNoCapital) + " " + std::to_string(nightElf) + " table " +
             std::to_string(table));
+
+    // NQ21: every race's services below 10 stand in its start zone and capital only
+    struct Home
+    {
+        std::uint8_t race;
+        std::uint32_t zone;
+        std::uint32_t neighbour;
+        std::uint32_t capital;
+    };
+    constexpr std::array<Home, 10> HOMES{{{HUMAN, ELWYNN, WESTFALL, STORMWIND},
+                                          {3, DUN_MOROGH, 38, 1537},
+                                          {GNOME, DUN_MOROGH, 38, 1537},
+                                          {NIGHT_ELF, TELDRASSIL, 148, 1657},
+                                          {11, 3524, 3525, 3557},
+                                          {2, 14, 17, 1637},
+                                          {TROLL, 14, 17, 1637},
+                                          {6, 215, 17, 1638},
+                                          {5, 85, 130, 1497},
+                                          {10, 3430, 3433, 3487}}};
+    std::string foreign;
+    for (Home const& home : HOMES)
+        if (!FarTaste::HomeService(home.zone, home.race, 9) || !FarTaste::HomeService(home.capital, home.race, 9) ||
+            FarTaste::HomeService(home.neighbour, home.race, 9) ||
+            !FarTaste::HomeService(home.neighbour, home.race, 10))
+            foreign += " " + std::to_string(home.race);
+    // Another race's capital is not home: a human of 9 in Ironforge
+    Add(checks, "home services (NQ21): start zone and own capital yes, the neighbour zone no at 9 and yes at 10",
+        foreign.empty() && !FarTaste::HomeService(1537, HUMAN, 9), "wrong races:" + foreign);
 }
 
 inline void Errands(std::vector<Check>& checks)
@@ -467,8 +512,11 @@ inline void Errands(std::vector<Check>& checks)
     under.bagFree = 10;
     std::uint32_t const overUsed = Gather::BagUsedPercent(over.bagSlots, over.bagFree);
     std::uint32_t const underUsed = Gather::BagUsedPercent(under.bagSlots, under.bagFree);
-    Ranked const overRanked = Rank(over, situation);
-    Add(checks, "errand (WPC9): a gatherer at 81 % gets no circuit and its sell errand ranks, at 79 % the circuit is",
+    // NQ29: 81 % is wanted, so the sale rides on a vendor at hand
+    Situation handy = situation;
+    handy.bags.vendor.walkMinutes = WorldTravel::WalkMinutes(20.0f, over.runSpeed);
+    Ranked const overRanked = Rank(over, handy);
+    Add(checks, "errand (WPC9): a gatherer at 81 % gets no circuit and its sale at hand ranks, at 79 % the circuit is",
         overUsed == 81 && Gather::BagsTooFull(overUsed) && Has(overRanked, GoalKind::Errand) && underUsed == 79 &&
             !Gather::BagsTooFull(underUsed),
         Summary(overRanked) + " " + std::to_string(overUsed) + " " + std::to_string(underUsed));
@@ -476,11 +524,11 @@ inline void Errands(std::vector<Check>& checks)
     ReplanInput in;
     in.current = {GoalKind::Quest, 0, 0.0f, false, false, TargetType::Route};
     in.fresh = &ranked;
-    in.delta.bagsFullNearVendor = true;
+    in.delta.needAtHand = true;
     Replan const replan = ReplanDecision(in);
-    Add(checks, "errand: the vendor stop is picked up and the route goes on",
-        replan.verdict == ReplanVerdict::PickUp && replan.reason == "opportunity_bags_full" && replan.chosen &&
-            replan.chosen->kind == GoalKind::Errand,
+    Add(checks, "errand (NQ29): full bags press, the vendor stop replaces the route goal",
+        replan.verdict == ReplanVerdict::Switch && replan.chosen && replan.chosen->kind == GoalKind::Errand &&
+            replan.chosen->level == NeedLevel::Pressing,
         std::string(ReplanWord(replan.verdict)) + " " + replan.reason);
 
     Situation distant = situation;
@@ -493,6 +541,120 @@ inline void Errands(std::vector<Check>& checks)
     half.bagFree = 8;
     Ranked const halfRanked = Rank(half, situation);
     Add(checks, "errand: half-full bags make no trip", !Has(halfRanked, GoalKind::Errand), Summary(halfRanked));
+
+    // NQ8 (NQ.10), NQ29: a vendor at hand needs no full bags, wanted ones (80 % used). 2 free slots of 16 (87 %) and 5
+    // sellable stacks beside a vendor 20 yd away: the sale is offered and the replan picks it up over the route; the
+    // same vendor 300 yd away makes no option (wanted bags make no trip of their own); at 11 free slots (31 %) no sale
+    // is offered and the route goes on (QU37: an offered need ranks above the quest goal, so the offer decides).
+    // The route is a hub's: its next hand-ins 5 minutes away (1500 XP, 200 c)
+    RoutePlan const hubRoute = NearRoute(bot, situation, 1500.0f, 200.0f, 5.0f);
+    auto const atHand = [&bot, &hubRoute](std::uint32_t free, float yards, Ranked& ranked)
+    {
+        Snapshot shopper = bot;
+        shopper.bagFree = free;
+        Situation place = Base();
+        place.route = &hubRoute;
+        place.bags.sellableSlots = 5;
+        place.bags.vendor = {77, WorldTravel::WalkMinutes(yards, shopper.runSpeed), false};
+        ranked = Rank(shopper, place);
+        ReplanInput replanIn;
+        replanIn.current = {GoalKind::Quest, 0, 0.0f, false, false, TargetType::Route};
+        replanIn.fresh = &ranked;
+        for (Option const& option : ranked.options)
+            if (option.kind == GoalKind::Errand)
+                replanIn.delta.needAtHand = NeedAtHand(option, shopper.runSpeed);
+        Replan const decided = ReplanDecision(replanIn);
+        return decided.verdict != ReplanVerdict::Stay && decided.chosen && decided.chosen->kind == GoalKind::Errand;
+    };
+    Ranked twoNear;
+    Ranked twoFar;
+    Ranked elevenNear;
+    bool const twoNearTaken = atHand(2, 20.0f, twoNear);
+    bool const twoFarTaken = atHand(2, 300.0f, twoFar);
+    bool const elevenNearTaken = atHand(11, 20.0f, elevenNear);
+    Add(checks,
+        "errand (NQ8, NQ29): a vendor at 20 yd with 2 free slots of 16 and 5 sellable stacks is taken; at 300 yd not; "
+        "with 11 free slots not",
+        twoNearTaken && Has(twoNear, GoalKind::Errand) && !twoFarTaken && !Has(twoFar, GoalKind::Errand) &&
+            !elevenNearTaken,
+        "2 free 20 yd: " + Summary(twoNear) + "; 2 free 300 yd: " + Summary(twoFar) +
+            "; 11 free 20 yd: " + Summary(elevenNear));
+
+    // NQ8 invariant: over generated bags, vendors and measured trip minutes, a sale the planner offers is one the
+    // errand trip takes (the same rates, slots and vendor), so the planner never switches to a sale the trip then
+    // refuses. (The former "not offered again after the sale" could not fail: the sale empties exactly the stacks the
+    // planner reads, SellAction::ReadSale, and without any no sale is offered.)
+    std::uint32_t generated = 0;
+    std::uint32_t offered = 0;
+    std::uint32_t refused = 0;
+    std::string firstRefused;
+    auto const sells = [](Ranked const& ranked)
+    {
+        for (Option const& option : ranked.options)
+            if (option.kind == GoalKind::Errand && std::string_view(option.reason).starts_with("bags_full"))
+                return true;
+        return false;
+    };
+    for (std::uint8_t const level : {5, 25, 45, 75})
+        for (std::uint32_t const slots : {16u, 36u, 76u})
+            for (std::uint32_t free = 0; free <= slots; free += slots / 8)
+                for (std::uint32_t const share : {1u, 2u, 4u})
+                    for (float const yards : {5.0f, 20.0f, 39.0f, 60.0f, 300.0f, 1500.0f})
+                        for (float const tripMinutes : {0.1f, 3.0f, 10.0f})
+                        {
+                            std::uint32_t const sellable = (slots - free) / share;
+                            if (!sellable)
+                                continue;
+                            Snapshot shopper = Bot(level, FLUSH);
+                            shopper.bagSlots = slots;
+                            shopper.bagFree = free;
+                            Situation place = Base(level);
+                            WorldTravel::SlotMeasure measured;  // a measured t, read as the bot reads it
+                            measured.HasTrip = true;
+                            measured.TripMinutes = tripMinutes;
+                            place.bags.ratesSet = true;
+                            place.bags.rates = WorldTravel::CurrentRates(
+                                measured, WorldTravel::DEFAULT_SLOT_BANDS[WorldTravel::LevelBand(level)]);
+                            place.bags.sellableSlots = sellable;
+                            place.bags.vendor = {77, WorldTravel::WalkMinutes(yards, shopper.runSpeed), false};
+                            ++generated;
+                            if (!sells(Rank(shopper, place)))
+                                continue;
+                            ++offered;
+                            WorldTravel::ErrandSnapshot trip;
+                            trip.Level = level;
+                            trip.Money = FLUSH;
+                            trip.Rates = place.bags.rates;
+                            trip.FreeSlots = free;
+                            trip.SellableSlots = sellable;
+                            trip.MinutesToNextStop = place.bags.minutesToNextStop;
+                            trip.Stops = {{77, {0, yards, 0.0f, 0.0f}, WorldTravel::SERVICE_VENDOR}};
+                            WorldTravel::TripRequest request;
+                            request.Start = {0, 0.0f, 0.0f, 0.0f};
+                            request.YardsPerSecond = shopper.runSpeed;
+                            request.Rates = trip.Rates;
+                            WorldTravel::TripPlan const plan = WorldTravel::PlanTrip(
+                                request, trip.Stops, WorldTravel::CollectOffers(trip, WorldTravel::TravelProviders()));
+                            bool const takes = std::any_of(
+                                plan.Stops.begin(), plan.Stops.end(),
+                                [](WorldTravel::TripStop const& stop)
+                                {
+                                    return std::any_of(stop.Errands.begin(), stop.Errands.end(),
+                                                       [](WorldTravel::ErrandOffer const& errand)
+                                                       { return errand.Kind == WorldTravel::ErrandKind::Sell; });
+                                });
+                            if (takes)
+                                continue;
+                            ++refused;
+                            if (firstRefused.empty())
+                                firstRefused = "; first: level " + std::to_string(level) + ", " + std::to_string(free) +
+                                               " free of " + std::to_string(slots) + ", " + std::to_string(sellable) +
+                                               " sellable, " + std::to_string(yards) + " yd, t " +
+                                               std::to_string(tripMinutes);
+                        }
+    Add(checks, "errand (NQ8): a sale the planner offers the errand trip takes", offered && !refused,
+        std::to_string(generated) + " bags, " + std::to_string(offered) + " offered, " + std::to_string(refused) +
+            " refused by the trip" + firstRefused);
 
     // The craft queue (professions WR14b): worth its walk to the station, a trip of its own naming no vendor; no
     // worth, a worth below the errand rules' detour, or a station beyond the walk limit, makes none
@@ -522,7 +684,8 @@ inline void Errands(std::vector<Check>& checks)
     Add(checks, "errand: no craft trip to a station beyond the walk limit", !crafts(farStationRanked),
         Summary(farStationRanked));
 
-    // Three quarters full: an orderly bot sells now, an untidy one waits
+    // Three quarters full: an orderly bot's bags are wanted (its share 65 %) and it sells at a vendor at hand now, an
+    // untidy one (95 %) waits (NQ29: wanted bags ride on a stop at hand, the trait shifts the share)
     for (int const order : {STRONG_TRAIT, -STRONG_TRAIT})
     {
         Snapshot fill = bot;
@@ -530,10 +693,34 @@ inline void Errands(std::vector<Check>& checks)
         fill.traits = Traits({{TraitRules::Trait::Orderliness, order}});
         Situation some = situation;
         some.bags.sellableSlots = 8;
+        some.bags.vendor.walkMinutes = WorldTravel::WalkMinutes(20.0f, fill.runSpeed);
         Ranked const orderRanked = Rank(fill, some);
         bool const errand = Has(orderRanked, GoalKind::Errand);
         Add(checks, order > 0 ? "errand: an orderly bot sells three quarters full" : "errand: an untidy bot waits",
             order > 0 ? errand : !errand, Summary(orderRanked));
+    }
+
+    // Strength SG8: a running earning waits at the gather limit, so there an untidy bot's bags press too and the
+    // needs' trip is offered; without a held earning the untidy bot still waits
+    {
+        Snapshot untidy = bot;
+        untidy.bagSlots = 16;
+        untidy.bagFree = 3;
+        untidy.traits = Traits({{TraitRules::Trait::Orderliness, -STRONG_TRAIT}});
+        Situation full = situation;
+        full.bags.sellableSlots = 8;
+        Ranked const waits = Rank(untidy, full);
+        full.bags.earningHeld = true;
+        Ranked const earning = Rank(untidy, full);
+        auto const sells = [](Ranked const& ranked)
+        {
+            return std::any_of(ranked.options.begin(), ranked.options.end(), [](Option const& option)
+                               { return option.kind == GoalKind::Errand && option.reason.rfind("bags_full", 0) == 0; });
+        };
+        Add(checks,
+            "errand (SG8): an untidy bot earning at 81 % is offered the sell trip (the earning waits there), not "
+            "earning it waits",
+            sells(earning) && !sells(waits), Summary(earning) + " | " + Summary(waits));
     }
 
     // A bag: bought by a flush bot, not by a broke one (WT2's ShouldBuyBag)
@@ -547,6 +734,21 @@ inline void Errands(std::vector<Check>& checks)
         bool const buys = Has(bagRanked, GoalKind::BuyBag);
         Add(checks, money == FLUSH ? "bag: a flush bot buys a bag worth its price" : "bag: a broke bot does not",
             money == FLUSH ? buys : !buys, Summary(bagRanked));
+    }
+
+    // PN32: the offer keeps back what the stop keeps back (bagKept), not the model's reserve alone: a purse a copper
+    // short of price and kept offers no bag trip the stop would refuse (mutant: the reserve alone)
+    {
+        Snapshot buyer = Bot(10, FLUSH);
+        buyer.bagFree = 2;
+        Situation offer = Base();
+        offer.bagOffers = {{4496, 77, 1.0f, 400, 6, 0}};
+        offer.bagKept = FLUSH - 399;
+        Ranked const short_ = Rank(buyer, offer);
+        offer.bagKept = ReserveAt(10);
+        Ranked const paid = Rank(buyer, offer);
+        Add(checks, "bag: no offer a copper short of the price over what the stop keeps back",
+            !Has(short_, GoalKind::BuyBag) && Has(paid, GoalKind::BuyBag), Summary(short_) + " | " + Summary(paid));
     }
 
     // The live Situation's inputs (WT63c, InterludeInputs.h): the nearest vendor, the nearest repairer behind it, and
@@ -578,6 +780,43 @@ inline void Errands(std::vector<Check>& checks)
     buyer.bagFree = 2;
     Ranked const liveBags = Rank(buyer, live);
     Add(checks, "live inputs: the bag offer is weighed", Has(liveBags, GoalKind::BuyBag), Summary(liveBags));
+    // NQ20: a vendor whose place is refused is not picked: the next one is priced by its own distance
+    Situation second = Base();
+    FillErrandInputs(second, {{78, 60.0f, true, false, true}, {79, 400.0f, true}}, {}, RUN_YARDS_PER_SECOND, 4);
+    Add(checks, "live inputs: the nearest vendor refused, the second picked",
+        second.bags.vendor.id == 79 && second.bags.repairer.id == 79 &&
+            second.bags.vendor.walkMinutes == WorldTravel::WalkMinutes(400.0f, RUN_YARDS_PER_SECOND),
+        std::to_string(second.bags.vendor.id) + " " + std::to_string(second.bags.repairer.id));
+    Situation none = Base();
+    FillErrandInputs(none, {{78, 60.0f, true, false, true}, {79, 400.0f, true, false, true}}, {}, RUN_YARDS_PER_SECOND,
+                     4);
+    Ranked const noneRanked = Rank(worn, none);
+    Add(checks, "live inputs: every vendor refused, no errand",
+        none.bags.vendor.walkMinutes < 0.0f && none.bags.repairer.walkMinutes < 0.0f &&
+            !Has(noneRanked, GoalKind::Errand),
+        Summary(noneRanked));
+    // Planner PN10 (cause A, today's behaviour, not a rule): Flandy's two repairers by straight yards from its start,
+    // the camp's (1669, 911 yd) and the town's (1668, 916 yd): the nearer is the goal's whatever stands around it
+    // (VendorSeen holds no danger; `safe` is a sick bot's only); once the trip's third death refuses the camp's place
+    // (NQ20), the town's is the goal's
+    auto const repairsAt = [](Ranked const& ranked, std::uint32_t target)
+    {
+        return std::any_of(
+            ranked.options.begin(), ranked.options.end(), [target](Option const& option)
+            { return option.kind == GoalKind::Errand && option.target == target && option.reason == "repair"; });
+    };
+    Situation camp = Base();
+    FillErrandInputs(camp, {{1669, 911.2f, true}, {1668, 915.9f, true}}, {}, RUN_YARDS_PER_SECOND, 4);
+    Ranked const campRanked = Rank(worn, camp);
+    Situation campRefused = Base();
+    FillErrandInputs(campRefused, {{1669, 911.2f, true, false, true}, {1668, 915.9f, true}}, {}, RUN_YARDS_PER_SECOND,
+                     4);
+    Ranked const townRanked = Rank(worn, campRefused);
+    Add(checks,
+        "PN10: worn gear goes to the nearest repairer, a camp's 5 yd nearer than a town's; the camp refused, the "
+        "town's",
+        repairsAt(campRanked, 1669) && !repairsAt(campRanked, 1668) && repairsAt(townRanked, 1668),
+        Summary(campRanked) + " | " + Summary(townRanked));
 }
 
 inline void Careful(std::vector<Check>& checks)
@@ -608,8 +847,6 @@ inline void MidTrip(std::vector<Check>& checks)
 {
     ReplanInput in;
     in.current = {GoalKind::Quest, 30, 100.0f, false, true};
-    in.lastPlanMs = 1000;
-    in.nowMs = 2000;
 
     Ranked const same = Fresh({Made(GoalKind::Quest, 30, 100.0f)});
     in.fresh = &same;
@@ -653,12 +890,22 @@ inline void MidTrip(std::vector<Check>& checks)
     Add(checks, "replan: no trigger, no re-planning",
         quiet.verdict == ReplanVerdict::Stay && quiet.reason == "no_trigger", quiet.reason);
 
-    in.nowMs = in.lastPlanMs + REPLAN_INTERVAL_MS;
+    // Questing-4 QU35: no clock ranks a goal again, however long it ran (no input says its age); a moment does
     in.fresh = &better;
     in.current.travelling = false;
-    Replan const interval = ReplanDecision(in);
-    Add(checks, "replan: every few minutes the bot re-plans",
-        interval.verdict == ReplanVerdict::Switch && interval.reason == "interval", interval.reason);
+    Replan const old = ReplanDecision(in);
+    Add(checks, "replan: a goal 20 minutes old without a moment is not ranked again (mutant: a re-rank every 3 min)",
+        old.verdict == ReplanVerdict::Stay && old.reason == "no_trigger", old.reason);
+    in.delta.checkpoint = true;
+    Replan const checkpoint = ReplanDecision(in);
+    in.delta.checkpoint = false;
+    in.delta.stall = true;
+    Replan const stall = ReplanDecision(in);
+    in.delta.stall = false;
+    Add(checks, "replan: a checkpoint or a stall ranks the goal again (mutant: only a crossing or an opportunity)",
+        checkpoint.verdict == ReplanVerdict::Switch && checkpoint.reason == "checkpoint" &&
+            stall.verdict == ReplanVerdict::Switch && stall.reason == "stall",
+        checkpoint.reason + " " + stall.reason);
 
     in.current.ended = true;
     Replan const ended = ReplanDecision(in);
@@ -668,6 +915,80 @@ inline void MidTrip(std::vector<Check>& checks)
         ended.reason);
 }
 
+// Questing-4 QU35 (3.6 rule 3): the stall net asks at a full window without progress, once, and again only after
+// another; progress or an arrival starts the window anew; it runs only while watched, and a fight delays its ask
+inline void StallNetRules(std::vector<Check>& checks)
+{
+    constexpr std::uint32_t T0 = 1000;
+    ProgressMark const still{7, 100, 50};
+    StallNet net;
+    bool const begins = StepStall(net, true, false, false, T0) == StallStep::Begin;
+    net.mark = still;
+    bool const early = StepStall(net, true, false, false, T0 + STALL_MS - 1) == StallStep::None;
+    bool const full = StepStall(net, true, false, false, T0 + STALL_MS) == StallStep::Judge;
+    bool const asks = JudgeStall(net, still, false, false, T0 + STALL_MS);
+    bool const once = StepStall(net, true, false, false, T0 + STALL_MS + 1) == StallStep::None &&
+                      StepStall(net, true, false, false, T0 + 2 * STALL_MS - 1) == StallStep::None;
+    bool const again = StepStall(net, true, false, false, T0 + 2 * STALL_MS) == StallStep::Judge &&
+                       JudgeStall(net, still, false, false, T0 + 2 * STALL_MS);
+    Add(checks,
+        "stall net: a run without progress asks at a full window, once, and again only after another window (mutant: "
+        "it asks at every tick past the window)",
+        begins && early && full && asks && once && again, "");
+
+    auto const asksAt = [&still](ProgressMark const& now, bool xpCounts, bool gainCounts)
+    {
+        StallNet judged;
+        StepStall(judged, true, false, false, T0);
+        judged.mark = still;
+        return StepStall(judged, true, false, false, T0 + STALL_MS) == StallStep::Judge &&
+               JudgeStall(judged, now, xpCounts, gainCounts, T0 + STALL_MS);
+    };
+    bool const progress = !asksAt({8, 100, 50}, false, false) && !asksAt({7, 101, 50}, true, false) &&
+                          asksAt({7, 101, 50}, false, false) && !asksAt({7, 100, 51}, false, true) &&
+                          asksAt({7, 100, 51}, true, false);
+    Add(checks,
+        "stall net: a changed log or level is progress for every kind, more XP only for a kind judged by it, a gain "
+        "only for one judged by it (mutant: XP lifts a quest goal's stall)",
+        progress, "");
+
+    StallNet arrived;
+    StepStall(arrived, true, false, false, T0);
+    RestartStall(arrived);  // an order's arrival, half a window in
+    bool const anew = StepStall(arrived, true, false, false, T0 + STALL_MS / 2) == StallStep::Begin &&
+                      StepStall(arrived, true, false, false, T0 + STALL_MS) == StallStep::None &&
+                      StepStall(arrived, true, false, false, T0 + STALL_MS / 2 + STALL_MS) == StallStep::Judge;
+    StallNet held;
+    StepStall(held, true, false, false, T0);
+    bool const off = StepStall(held, false, false, false, T0 + STALL_MS) == StallStep::None &&  // an interlude, a trip
+                     StepStall(held, true, false, false, T0 + STALL_MS + 5) == StallStep::Begin &&
+                     StepStall(held, true, false, false, T0 + 2 * STALL_MS) == StallStep::None;
+    StallNet fight;
+    StepStall(fight, true, false, false, T0);
+    bool const delayed = StepStall(fight, true, false, true, T0 + STALL_MS) == StallStep::None &&
+                         StepStall(fight, true, false, true, T0 + 3 * STALL_MS) == StallStep::None &&
+                         StepStall(fight, true, false, false, T0 + 3 * STALL_MS) == StallStep::Judge;
+    // A flight, a trip or a respawn wait inside the run (StallHeld) a whole window long: the window keeps the half
+    // it counted before and counts on after it, and judges nothing while held
+    constexpr std::uint32_t HALF = STALL_MS / 2;
+    StallNet flown;
+    StepStall(flown, true, false, false, T0);
+    bool const kept = StepStall(flown, true, true, false, T0 + HALF) == StallStep::None &&
+                      StepStall(flown, true, true, false, T0 + HALF + STALL_MS) == StallStep::None &&
+                      StepStall(flown, true, false, false, T0 + HALF + STALL_MS + 1) == StallStep::None &&
+                      StepStall(flown, true, false, false, T0 + 2 * STALL_MS) == StallStep::None &&
+                      StepStall(flown, true, false, false, T0 + 2 * STALL_MS + 1) == StallStep::Judge;
+    Add(checks,
+        "stall net: a flight, a trip or a respawn wait in the run holds the window: its time does not count and the "
+        "time before it stays (mutant: a whole window of flight asks)",
+        kept, "");
+    Add(checks,
+        "stall net: an arrival starts the window anew; a run not watched (an interlude, a trip, death) runs none and "
+        "starts it anew on resuming; a fight delays the ask (mutant: the window counts through an interlude)",
+        anew && off && delayed, "");
+}
+
+// Two goals of one kind (QU37: the margin ranks only inside a kind's place)
 inline void NoFlapping(std::vector<Check>& checks)
 {
     ReplanInput in;
@@ -678,7 +999,7 @@ inline void NoFlapping(std::vector<Check>& checks)
     {
         bool const odd = round % 2;
         Ranked const fresh =
-            Fresh({Made(GoalKind::Quest, 40, odd ? 100.0f : 108.0f), Made(GoalKind::Grind, 41, odd ? 110.0f : 95.0f)});
+            Fresh({Made(GoalKind::Quest, 40, odd ? 100.0f : 108.0f), Made(GoalKind::Quest, 41, odd ? 110.0f : 95.0f)});
         in.fresh = &fresh;
         Replan const replan = ReplanDecision(in);
         if (replan.verdict == ReplanVerdict::Switch && replan.chosen)
@@ -690,11 +1011,11 @@ inline void NoFlapping(std::vector<Check>& checks)
     Add(checks, "hysteresis: goals within the margin never flap", !switches,
         std::to_string(switches) + " switches in 20 rounds");
 
-    Ranked const clear = Fresh({Made(GoalKind::Grind, 41, 140.0f), Made(GoalKind::Quest, 40, 100.0f)});
+    Ranked const clear = Fresh({Made(GoalKind::Quest, 41, 140.0f), Made(GoalKind::Quest, 40, 100.0f)});
     in.fresh = &clear;
     Replan const first = ReplanDecision(in);
-    in.current = {GoalKind::Grind, 41, 140.0f, false, false};
-    Ranked const back = Fresh({Made(GoalKind::Quest, 40, 150.0f), Made(GoalKind::Grind, 41, 140.0f)});
+    in.current = {GoalKind::Quest, 41, 140.0f, false, false};
+    Ranked const back = Fresh({Made(GoalKind::Quest, 40, 150.0f), Made(GoalKind::Quest, 41, 140.0f)});
     in.fresh = &back;
     Replan const second = ReplanDecision(in);
     Add(checks, "hysteresis: a clear gain switches once and does not switch back",
@@ -706,7 +1027,7 @@ inline void NoFlapping(std::vector<Check>& checks)
     Weights driven;
     driven.drive = 0.8f;
     in.current = {GoalKind::Quest, 40, 100.0f, false, false};
-    Ranked const gain = Fresh({Made(GoalKind::Grind, 41, 130.0f), Made(GoalKind::Quest, 40, 100.0f)});
+    Ranked const gain = Fresh({Made(GoalKind::Quest, 41, 130.0f), Made(GoalKind::Quest, 40, 100.0f)});
     in.fresh = &gain;
     in.weights = patient;
     Replan const patientReplan = ReplanDecision(in);
@@ -724,6 +1045,326 @@ inline void NoFlapping(std::vector<Check>& checks)
     Replan const joined = ReplanDecision(in);
     Add(checks, "replan: a group doing the same quest lowers the margin",
         joined.verdict == ReplanVerdict::Switch && joined.reason == "opportunity_group", joined.reason);
+}
+
+// Questing-4 QU34 (rule 1): a route order under way runs to its own end. A margin switch waits for it, a due option
+// too when the order's quests have little work left, a forced one never; a need waits for it too (QU37, Top 2), and
+// the order's end is a moment of its own (order_end)
+inline void OrderToItsEnd(std::vector<Check>& checks)
+{
+    auto const said = [](Replan const& replan)
+    { return std::string(ReplanWord(replan.verdict)) + " " + replan.reason + (replan.deferred ? " deferred" : ""); };
+    ReplanInput in;
+    in.current = {GoalKind::Quest, 0, 100.0f, false, false, TargetType::Route};
+    in.delta.situation = true;
+    in.orderRuns = true;
+    Option route = Made(GoalKind::Quest, 0, 100.0f);
+    route.targetType = TargetType::Route;
+
+    // a far route node: the quest goal's own place, better by the margin (QU37)
+    Option farRoute = Made(GoalKind::Quest, 41, 300.0f);
+    farRoute.targetType = TargetType::Route;
+    Ranked const better = Fresh({farRoute, route});
+    in.fresh = &better;
+    Replan const waits = ReplanDecision(in);
+    in.orderRuns = false;
+    Replan const free = ReplanDecision(in);
+    in.orderRuns = true;
+    in.delta.situation = false;
+    in.delta.orderEnd = true;
+    Replan const atEnd = ReplanDecision(in);
+    Add(checks, "order: a clearly better goal waits for the order under way and starts at its end (P1, P3)",
+        waits.verdict == ReplanVerdict::Stay && waits.deferred && waits.reason == "order_first" &&
+            free.verdict == ReplanVerdict::Switch && !free.deferred && atEnd.verdict == ReplanVerdict::Switch &&
+            atEnd.reason == "order_end" && atEnd.chosen && atEnd.chosen->target == 41,
+        said(waits) + ", " + said(free) + ", " + said(atEnd));
+
+    Option errand = Made(GoalKind::Errand, 7, 50.0f, 5.0f);
+    errand.level = NeedLevel::Pressing;
+    errand.reason = "repair_due";
+    Ranked const due = Fresh({errand, route});
+    in.fresh = &due;
+    in.delta.orderEnd = false;
+    in.delta.situation = true;
+    Replan const breaks = ReplanDecision(in);
+    in.finishFirst = true;
+    Replan const finish = ReplanDecision(in);
+    in.delta.situation = false;
+    in.delta.orderEnd = true;
+    Replan const follows = ReplanDecision(in);
+    Add(checks,
+        "order: a pressing errand breaks an order with much work left, waits for one with little (finish_first) and "
+        "starts at its end",
+        breaks.verdict == ReplanVerdict::Switch && !breaks.deferred && breaks.chosen && breaks.chosen->target == 7 &&
+            finish.verdict == ReplanVerdict::Stay && finish.deferred && finish.reason == "finish_first" &&
+            follows.verdict == ReplanVerdict::Switch && follows.chosen && follows.chosen->target == 7,
+        said(breaks) + ", " + said(finish) + ", " + said(follows));
+
+    Option sick = Made(GoalKind::SickWait, 8, 10.0f, 5.0f);
+    sick.forced = true;
+    Ranked const forced = Fresh({sick, route});
+    in.fresh = &forced;
+    in.delta.orderEnd = false;
+    in.delta.situation = true;
+    Replan const rest = ReplanDecision(in);
+    Ranked const stop = Fresh({Made(GoalKind::Errand, 9, 500.0f, 5.0f), route});
+    in.fresh = &stop;
+    Replan const pick = ReplanDecision(in);
+    Add(checks, "order: a forced option breaks any order; a need worth more waits for it (order_first)",
+        rest.verdict == ReplanVerdict::Switch && rest.chosen && rest.chosen->target == 8 &&
+            pick.verdict == ReplanVerdict::Stay && pick.deferred && pick.reason == "order_first",
+        said(rest) + ", " + said(pick));
+
+    // NQL4a (planner-interludes bag-H): a bag worth its price is no pressing need; it waits for the quest order under
+    // way and is picked up as an interlude at the order's end (Brill's first order ran 300 s after the merge)
+    Option bag = Made(GoalKind::BuyBag, 4498, 500.0f, 2.0f);
+    bag.reason = "bag_worth_price";
+    Ranked const bagFirst = Fresh({bag, route});
+    in.fresh = &bagFirst;
+    Replan const bagWaits = ReplanDecision(in);
+    in.delta.situation = false;
+    in.delta.orderEnd = true;
+    Replan const bagAtEnd = ReplanDecision(in);
+    in.delta.orderEnd = false;
+    in.delta.situation = true;
+    Add(checks, "order: a bag worth its price waits for the order under way (order_first), picked up at its end",
+        bagWaits.verdict == ReplanVerdict::Stay && bagWaits.deferred && bagWaits.reason == "order_first" &&
+            bagAtEnd.verdict == ReplanVerdict::PickUp && bagAtEnd.chosen && bagAtEnd.chosen->target == 4498,
+        said(bagWaits) + ", " + said(bagAtEnd));
+
+    // NQ29: a bind is forced but no need: it waits for an order with little work left, breaks one with much left
+    Option bind = Made(GoalKind::Hearth, 6740, 1.0f, 2.0f);
+    bind.forced = true;
+    bind.reason = "home";
+    Ranked const binds = Fresh({bind, route});
+    in.fresh = &binds;
+    in.finishFirst = true;
+    Replan const bindWaits = ReplanDecision(in);
+    in.finishFirst = false;
+    Replan const bindBreaks = ReplanDecision(in);
+    Add(checks,
+        "order (NQ29): a bind waits for an order with little work left (finish_first) and breaks one with much left",
+        bindWaits.verdict == ReplanVerdict::Stay && bindWaits.deferred && bindWaits.reason == "finish_first" &&
+            bindBreaks.verdict == ReplanVerdict::Switch && bindBreaks.chosen &&
+            bindBreaks.chosen->kind == GoalKind::Hearth,
+        said(bindWaits) + ", " + said(bindBreaks));
+}
+
+// NQ29 (NQ.17; plan 3.7 rules 1-2): one field order during which the bags go from 70 to 85 to 100 %. The trigger's
+// edge (WorldTravel::LevelRose over BagsLevelOf, as the planner trigger reads the bags) asks once at the wanted share,
+// where a vendor 420 yd away makes no option and the order goes on, and once when full, where the order is kept with
+// 1 of 8 credits left (finish_first) and ended with 6 of 8 left; no other ask. The need passed over is taken at the
+// order's end and at a checkpoint; after the bags fall, the next rise speaks again. A blocking need never waits for
+// the order, and a vendor at hand is offered from wanted on, not below it
+inline void NeedLevelsCrossings(std::vector<Check>& checks)
+{
+    constexpr std::uint32_t FIELD_QUEST = 33;
+    Snapshot bot = Bot(10, FLUSH);
+    bot.bagSlots = 20;
+    Weights const weights = FromTraits(bot);
+    Situation field = Base();
+    RoutePlan const route = NearRoute(bot, field, 1500.0f, 200.0f, 20.0f);
+    field.route = &route;
+    field.bags.sellableSlots = 10;
+    field.bags.vendor = {77, 1.0f, true};
+    QuestOrder order;
+    order.expected = {{FIELD_QUEST, 0, 8}};
+    // the plan's switch as the service asks it, the order's quest at `creditsLeft` of its 8 credits
+    auto const decide = [&order](Ranked const& fresh, Delta const& delta, float creditsLeft)
+    {
+        ReplanInput in;
+        in.current = {GoalKind::Quest, 0, 0.0f, false, false, TargetType::Route};
+        in.fresh = &fresh;
+        in.delta = delta;
+        in.orderRuns = true;
+        in.finishFirst = GoalApply::FinishesFirst(order, [creditsLeft](std::uint32_t) { return creditsLeft / 8.0f; });
+        return ReplanDecision(in);
+    };
+    Delta situation;
+    situation.situation = true;
+    Delta orderEnd;
+    orderEnd.orderEnd = true;
+    Delta checkpoint;
+    checkpoint.checkpoint = true;
+    auto const takes = [](Replan const& replan, NeedLevel level)
+    {
+        return replan.verdict != ReplanVerdict::Stay && replan.chosen && replan.chosen->kind == GoalKind::Errand &&
+               replan.chosen->level == level;
+    };
+
+    // the trigger's looks over the walk, each a bag count; an ask is a rise of the level
+    std::uint8_t spoken = 0;
+    std::string asks;
+    Snapshot shopper = bot;
+    auto const look = [&](std::uint32_t free)
+    {
+        shopper.bagFree = free;
+        if (!WorldTravel::LevelRose(spoken, BagsLevelOf(shopper, weights)))
+            return;
+        asks += (asks.empty() ? "" : " ") + std::to_string(BagsUsedPercent(shopper));
+    };
+    look(6);  // 70 %
+    look(5);  // 75 %
+    look(3);  // 85 %: wanted
+    Ranked const wanted = Rank(shopper, field);
+    Replan const passed = decide(wanted, situation, 6.0f);
+    Replan const wantedAtCheckpoint = decide(wanted, checkpoint, 6.0f);
+    look(2);  // 90 %
+    look(1);  // 95 %
+    look(0);  // 100 %: pressing
+    Ranked const full = Rank(shopper, field);
+    Replan const kept = decide(full, situation, 1.0f);
+    Replan const ended = decide(full, situation, 6.0f);
+    look(0);
+    look(0);
+    Replan const atEnd = decide(full, orderEnd, 1.0f);
+    Replan const atCheckpoint = decide(full, checkpoint, 1.0f);
+    look(8);  // 60 %: sold, silent
+    look(3);  // 85 %: speaks again
+    Add(checks, "need levels (NQ29): over the bags 70, 75, 85, 90, 95, 100, 100, 100, 60, 85 % the asks are 85 100 85",
+        asks == "85 100 85", asks);
+    auto const said = [](Replan const& replan)
+    { return std::string(ReplanWord(replan.verdict)) + " " + replan.reason + (replan.deferred ? " deferred" : ""); };
+    Add(checks,
+        "need levels (NQ29): wanted bags and a far vendor make no option, keep the order and win no checkpoint; full "
+        "bags keep an order with 1 of 8 credits left (finish_first), end one with 6 of 8 left, and the need passed "
+        "over is taken at the order's end and at a checkpoint",
+        !Has(wanted, GoalKind::Errand) && passed.verdict == ReplanVerdict::Stay && passed.reason != "finish_first" &&
+            !takes(wantedAtCheckpoint, NeedLevel::Wanted) && kept.verdict == ReplanVerdict::Stay && kept.deferred &&
+            kept.reason == "finish_first" && takes(ended, NeedLevel::Pressing) && takes(atEnd, NeedLevel::Pressing) &&
+            takes(atCheckpoint, NeedLevel::Pressing),
+        Summary(wanted) + " | " + said(passed) + ", " + said(wantedAtCheckpoint) + " | " + Summary(full) + " | " +
+            said(kept) + ", " + said(ended) + ", " + said(atEnd) + ", " + said(atCheckpoint));
+
+    // a broken piece blocks: the order ends whatever is left; a vendor at hand sells from wanted on
+    Snapshot worn = bot;
+    worn.bagFree = 6;
+    worn.durabilityPercent = 5;
+    worn.lowestDurabilityPercent = 0;
+    worn.brokenItems = 1;
+    worn.repairCheapest = 40;
+    Situation repairs = field;
+    repairs.bags.repairer = {78, 1.0f, true};
+    Ranked const broken = Rank(worn, repairs);
+    Replan const blocking = decide(broken, situation, 1.0f);
+    Situation hand = field;
+    hand.bags.vendor.walkMinutes = WorldTravel::WalkMinutes(20.0f, bot.runSpeed);
+    Snapshot at85 = bot;
+    at85.bagFree = 3;
+    Snapshot at75 = bot;
+    at75.bagFree = 5;
+    Ranked const handWanted = Rank(at85, hand);
+    Ranked const handBelow = Rank(at75, hand);
+    Option const* const sale = Find(handWanted, GoalKind::Errand, 77);
+    Add(checks,
+        "need levels (NQ29): a broken piece ends an order with 1 of 8 credits left; a vendor at hand is offered at "
+        "85 % (wanted), not at 75 %",
+        takes(blocking, NeedLevel::Blocking) && sale && sale->level == NeedLevel::Wanted &&
+            !Has(handBelow, GoalKind::Errand),
+        Summary(broken) + " | " + said(blocking) + " | " + Summary(handWanted) + " | " + Summary(handBelow));
+}
+
+// NQ32 (NQ.18, NQ.17): a wanted need whose service stands at hand (Situation::wantedServices within STOP_JOIN_YARDS)
+// is an errand at the level wanted, picked up at an order's end with the goal going on; 50 yd away it is no option; an
+// order under way is never ended by it. The plan's errand at hand is the replan's own moment (Delta::needAtHand): with
+// no order running it is picked up as opportunity_at_hand, and without it nothing triggers (the delta is live, kept)
+inline void WantedAtStop(std::vector<Check>& checks)
+{
+    constexpr std::uint32_t FIELD_QUEST = 33;
+    constexpr std::uint32_t REPAIRER = 91;
+    constexpr std::uint32_t GROCER = 92;
+    constexpr std::uint32_t TRAINER = 93;
+    Snapshot worn = Bot(10, FLUSH);
+    worn.bagSlots = 20;
+    worn.bagFree = 10;  // 50 %: the bags want nothing
+    worn.durabilityPercent = 60;
+    worn.lowestDurabilityPercent = 45;  // wanted (below 50 %), not pressing
+    worn.repairCheapest = 40;
+    worn.repairCost = 60;
+    Situation field = Base();
+    RoutePlan const route = NearRoute(worn, field, 1500.0f, 200.0f, 20.0f);
+    field.route = &route;
+    auto const at = [&worn](float yards, WorldTravel::ErrandKind kind, std::uint32_t entry)
+    {
+        return WorldTravel::WantedService{
+            kind, {worn.position.map, worn.position.x + yards, worn.position.y, worn.position.z}, entry};
+    };
+    Situation beside = field;  // not `near`/`far`: the Windows headers define both away
+    beside.wantedServices = {at(20.0f, WorldTravel::ErrandKind::Repair, REPAIRER)};
+    Situation offHand = field;
+    offHand.wantedServices = {at(50.0f, WorldTravel::ErrandKind::Repair, REPAIRER)};
+    Ranked const atHand = Rank(worn, beside);
+    Ranked const away = Rank(worn, offHand);
+    Option const* const repair = Find(atHand, GoalKind::Errand, REPAIRER);
+
+    QuestOrder order;
+    order.expected = {{FIELD_QUEST, 0, 8}};
+    auto const decide = [&order](Ranked const& fresh, Delta const& delta, bool orderRuns)
+    {
+        ReplanInput in;
+        in.current = {GoalKind::Quest, 0, 0.0f, false, false, TargetType::Route};
+        in.fresh = &fresh;
+        in.delta = delta;
+        in.orderRuns = orderRuns;
+        in.finishFirst = GoalApply::FinishesFirst(order, [](std::uint32_t) { return 1.0f; });
+        return ReplanDecision(in);
+    };
+    Delta orderEnd;
+    orderEnd.orderEnd = true;
+    Delta situation;
+    situation.situation = true;
+    Delta hand;
+    hand.needAtHand = repair && NeedAtHand(*repair, worn.runSpeed);
+    Replan const ended = decide(atHand, orderEnd, true);
+    Replan const underWay = decide(atHand, situation, true);
+    Replan const handUnderWay = decide(atHand, hand, true);
+    Replan const handFree = decide(atHand, hand, false);
+    Replan const none = decide(atHand, Delta{}, false);
+    auto const said = [](Replan const& replan)
+    {
+        return std::string(ReplanWord(replan.verdict)) + " " + replan.reason + (replan.deferred ? " deferred" : "") +
+               (replan.chosen ? " " + replan.chosen->reason : "");
+    };
+    auto const pickedUp = [](Replan const& replan)
+    {
+        return replan.verdict == ReplanVerdict::PickUp && replan.chosen && replan.chosen->kind == GoalKind::Errand &&
+               replan.chosen->level == NeedLevel::Wanted && replan.chosen->reason == "repair";
+    };
+    Add(checks,
+        "wanted at a stop (NQ32): a wanted repair with the repairer 20 yd away is a wanted errand, picked up at an "
+        "order's end; 50 yd away no errand; an order under way is not ended by it (a situation or the moment of the "
+        "need at hand); with no order running the need at hand is picked up (opportunity_at_hand), with no moment "
+        "nothing triggers",
+        repair && repair->level == NeedLevel::Wanted && repair->reason == "repair" && hand.needAtHand &&
+            !Has(away, GoalKind::Errand) && pickedUp(ended) && ended.reason == "order_end" &&
+            underWay.verdict == ReplanVerdict::Stay && handUnderWay.verdict == ReplanVerdict::Stay &&
+            pickedUp(handFree) && handFree.reason == "opportunity_at_hand" && none.verdict == ReplanVerdict::Stay &&
+            none.reason == "no_trigger",
+        Summary(atHand) + " | " + Summary(away) + " | " + said(ended) + ", " + said(underWay) + ", " +
+            said(handUnderWay) + ", " + said(handFree) + ", " + said(none));
+
+    // the stock and the training at hand: each its own word; not wanted, no errand
+    Snapshot whole = worn;
+    whole.lowestDurabilityPercent = 90;
+    whole.durabilityPercent = 95;
+    Situation shop = field;
+    shop.wantedServices = {at(15.0f, WorldTravel::ErrandKind::Shop, GROCER),
+                           at(25.0f, WorldTravel::ErrandKind::Train, TRAINER)};
+    Ranked const notWanted = Rank(whole, shop);
+    shop.stockWanted = StockBit(UpkeepStock::Food);
+    Ranked const stock = Rank(whole, shop);
+    shop.stockWanted = 0;
+    shop.trainingWanted = true;
+    Ranked const training = Rank(whole, shop);
+    Option const* const grocer = Find(stock, GoalKind::Errand, GROCER);
+    Option const* const trainer = Find(training, GoalKind::Errand, TRAINER);
+    Add(checks,
+        "wanted at a stop (NQ32): wanted stock with its vendor at hand is the errand stock, wanted training with a "
+        "trainer at hand the errand training to that trainer; neither wanted, no errand",
+        !Has(notWanted, GoalKind::Errand) && grocer && grocer->level == NeedLevel::Wanted &&
+            grocer->reason == STOCK_REASON && trainer && trainer->level == NeedLevel::Wanted &&
+            trainer->reason == TRAINING_REASON && trainer->trainerEntry == TRAINER,
+        Summary(notWanted) + " | " + Summary(stock) + " | " + Summary(training));
 }
 
 // The next-zone world (WT20-b): quest camps east of the bot's Goldshire spot, each with two quests and a services hub
@@ -807,6 +1448,80 @@ inline NextZoneWorld NextZones()
     return world;
 }
 
+// NQ1: a quest index for the home rating: each quest's ender and its kill objective's area at one place
+struct RatedQuest
+{
+    std::uint32_t id{0};
+    Place at;
+    bool complete{false};
+};
+
+inline QuestIndex RatingIndex(std::vector<RatedQuest> const& quests)
+{
+    QuestIndex index;
+    for (RatedQuest const& rated : quests)
+    {
+        QuestPlace ender;
+        ender.mapId = rated.at.map;
+        ender.x = rated.at.x;
+        ender.y = rated.at.y;
+        ender.z = rated.at.z;
+        ender.entry = 90000 + rated.id;
+        index.places.push_back(ender);
+        QuestRecord quest;
+        quest.id = rated.id;
+        quest.level = 10;
+        quest.minLevel = 1;
+        quest.xpBase = 400;
+        quest.enders = {static_cast<std::uint32_t>(index.places.size() - 1)};
+        QuestObjective objective{ObjectiveKind::Kill, 80000 + rated.id, 5u, 0, {}};
+        AreaPoint area;
+        area.mapId = rated.at.map;
+        area.x = rated.at.x;
+        area.y = rated.at.y;
+        area.z = rated.at.z;
+        area.radius = 20.0f;
+        area.points = 3;
+        objective.areas.push_back(area);
+        quest.objectives.push_back(std::move(objective));
+        index.quests.push_back(std::move(quest));
+    }
+    std::sort(index.quests.begin(), index.quests.end(),
+              [](QuestRecord const& a, QuestRecord const& b) { return a.id < b.id; });
+    return index;
+}
+
+inline std::vector<QuestSlot> RatingLog(std::vector<RatedQuest> const& quests)
+{
+    std::vector<QuestSlot> log;
+    for (RatedQuest const& rated : quests)
+    {
+        QuestSlot slot;
+        slot.quest = rated.id;
+        slot.state = rated.complete ? QuestPlan::SLOT_COMPLETE : 0;
+        log.push_back(slot);
+    }
+    return log;
+}
+
+// NQ1: the bot in a town after its business there, as the map thread's FillInnSeen lists it: the town's inns rated
+// against its home (the job's RateInns), ranked
+inline Ranked VisitTown(QuestIndex const& index, std::vector<QuestSlot> const& log, std::vector<InnSeen> const& town,
+                        Place const& home, bool homeCapital)
+{
+    Snapshot bot = Bot(10, FLUSH);
+    Place const& at = town.front().place;
+    bot.position = {at.map, at.x + 5.0f, at.y, at.z};
+    bot.hearth = home;
+    bot.quests = log;
+    Situation situation = Base();
+    situation.inns = InnInputs(town, home, {});
+    situation.homeInn = home;
+    situation.homeCapital = homeCapital;
+    RateInns(index, bot, situation);
+    return Rank(bot, situation);
+}
+
 inline void RestAndHearth(std::vector<Check>& checks)
 {
     for (int const caution : {STRONG_TRAIT, -STRONG_TRAIT})
@@ -816,44 +1531,120 @@ inline void RestAndHearth(std::vector<Check>& checks)
         Situation situation = Base();
         RoutePlan const nearRoute = NearRoute(bot, situation, 1500.0f, 200.0f, 20.0f);
         situation.route = &nearRoute;
-        situation.healthPercent = 55.0f;
         Ranked const ranked = Rank(bot, situation);
-        if (caution > 0)
-            Add(checks, "rest: a careful bot rests at 55% health", TopIs(ranked, GoalKind::Rest, 0, "low_health"),
-                Summary(ranked));
-        else
-            Add(checks, "rest: a daring bot fights on", !Has(ranked, GoalKind::Rest), Summary(ranked));
+        Add(checks,
+            caution > 0 ? "rest: a careful bot that rested at 55% health keeps its route; no goal is a rest (NQ31)"
+                        : "rest: a daring bot keeps its route; no goal is a rest",
+            Top(ranked) && IsRoute(*Top(ranked)) && !Has(ranked, GoalKind::SickWait), Summary(ranked));
     }
 
-    Snapshot bot = Bot(10, FLUSH);
-    bot.hearth = {1, 9950.0f, 2280.0f, 0.0f};  // Darnassus: another map
-    Situation situation = Base();
-    situation.bindSeconds = FAR_BIND_SECONDS;  // the way back as the planner's route cost prices it (planning WN1b)
-    Inn nearer{701, {EASTERN, -9460.0f, 20.0f, 0.0f}, 60.0f, true, false};
-    Inn usual{702, {EASTERN, -9390.0f, 60.0f, 0.0f}, 75.0f, true, true};
-    situation.inns = {nearer, usual};
-    Ranked const neutral = Rank(bot, situation);
-    Add(checks, "hearth: a far bind makes the nearest fitting inn a goal",
-        TopIs(neutral, GoalKind::Hearth, 701, "bind_far"), Summary(neutral));
-    Situation boundThere = situation;
-    boundThere.inns[0].usual = true;
-    boundThere.inns[1].usual = false;
-    Ranked const sameInn = Rank(bot, boundThere);
-    Add(checks, "hearth: the inn the bot is bound at is no bind goal (it saves nothing), the next one ranks",
-        TopIs(sameInn, GoalKind::Hearth, 702, "bind_far"), Summary(sameInn));
-    Snapshot atInn = Bot(10, FLUSH);
-    Ranked const bound = Rank(atInn, situation);
-    Add(checks, "hearth: a bind nearby needs no inn", !Has(bound, GoalKind::Hearth), Summary(bound));
-
-    // WT63d: the live inputs (InterludeInputs.h InnInputs) from the innkeepers the bot's map thread found in the index
-    std::vector<InnSeen> const seen = {{295, {EASTERN, -9460.0f, 20.0f, 0.0f}, 60.0f, true, 12},
-                                       {6740, {EASTERN, -9390.0f, 60.0f, 0.0f}, 75.0f, true, 12}};
-    auto const live = [&situation](std::vector<InnSeen> const& inns, std::vector<FailedAttempts::Entry> const& refused,
-                                   Place const& bind)
+    // Needs-and-errands-4 NQ1 (NQ.1, plan 3.2): a bind is a side task of a town visit. Town A (two inns 80 yd apart),
+    // town B 1460 yd east of it, a home on another map; quests call the bot back near A or near B
+    Place const farHome{1, 9950.0f, 2280.0f, 0.0f};  // Darnassus: another map
+    InnSeen const innA{295, {EASTERN, -9460.0f, 20.0f, 0.0f}, 60.0f, true, 12};
+    InnSeen const innA2{6740, {EASTERN, -9390.0f, 60.0f, 0.0f}, 75.0f, true, 12};
+    InnSeen const innB{5111, {EASTERN, -8000.0f, 20.0f, 0.0f}, 60.0f, true, 40};
+    auto const nearA = [](std::uint32_t id, float west)
+    { return RatedQuest{id, {EASTERN, -9700.0f - west, 120.0f, 0.0f}, id % 2 == 0}; };
+    auto const nearB = [](std::uint32_t id, float east)
+    { return RatedQuest{id, {EASTERN, -7700.0f + east, 120.0f, 0.0f}, id % 2 == 0}; };
+    auto const visitA = [&](std::vector<RatedQuest> const& quests, Place const& home, InnSeen const& inn)
+    { return VisitTown(RatingIndex(quests), RatingLog(quests), {inn}, home, false); };
+    auto const rated = [](Ranked const& ranked, std::uint16_t inn, std::uint16_t home)
     {
-        Situation out = situation;
-        out.inns = InnInputs(inns, bind, refused);
-        return out;
+        Option const* option = Find(ranked, GoalKind::Hearth, ranked.options.empty() ? 0 : ranked.options[0].target);
+        return option && option->forced && option->innRating == inn && option->homeRating == home;
+    };
+    std::vector<RatedQuest> const threeA = {nearA(1, 0.0f), nearA(2, 200.0f), nearA(3, 400.0f)};
+    std::vector<RatedQuest> const twoA = {nearA(1, 0.0f), nearA(2, 200.0f)};
+    Ranked const three = visitA(threeA, farHome, innA);
+    Add(checks, "hearth (NQ1): 3 quests here and 0 at home: bind",
+        TopIs(three, GoalKind::Hearth, 295, "home") && rated(three, 3, 0), Summary(three));
+    Ranked const two = visitA(twoA, farHome, innA);
+    Add(checks, "hearth (NQ1): 2 quests here: none", !Has(two, GoalKind::Hearth), Summary(two));
+    InnSeen capitalInn = innA;
+    capitalInn.capital = true;
+    capitalInn.fits = false;  // a capital has no level bracket
+    Ranked const capital = visitA({}, farHome, capitalInn);
+    Add(checks, "hearth (NQ1): a capital with none: bind (its zone's level is not asked)",
+        TopIs(capital, GoalKind::Hearth, 295, "capital") && rated(capital, 3, 0), Summary(capital));
+    std::vector<RatedQuest> homeFour = threeA;
+    for (std::uint32_t id = 11; id <= 14; ++id)
+        homeFour.push_back(nearB(id, 30.0f * id));
+    auto const homeOf = [&innB](std::vector<RatedQuest> const& quests)
+    {
+        Snapshot bot = Bot(10, FLUSH);
+        bot.quests = RatingLog(quests);
+        return HomeRating(RatingIndex(quests), bot, {}, innB.place, false);
+    };
+    Ranked const better = visitA(homeFour, innB.place, innA);
+    Add(checks, "hearth (NQ1): home rated 4, this town 3: none",
+        homeOf(homeFour) == 4 && !Has(better, GoalKind::Hearth), Summary(better));
+    std::vector<RatedQuest> homeThree(homeFour.begin(), homeFour.end() - 1);
+    Ranked const equal = visitA(homeThree, innB.place, innA);
+    Add(checks, "hearth (NQ1): equal: none", homeOf(homeThree) == 3 && !Has(equal, GoalKind::Hearth), Summary(equal));
+    std::vector<RatedQuest> homeTwo(homeFour.begin(), homeFour.end() - 2);
+    Ranked const worse = visitA(homeTwo, innB.place, innA);
+    Add(checks, "hearth (NQ1): home rated 2, this town 3: bind",
+        homeOf(homeTwo) == 2 && TopIs(worse, GoalKind::Hearth, 295, "home") && rated(worse, 3, 2), Summary(worse));
+    Ranked const close = visitA(threeA, {EASTERN, -9460.0f + 900.0f, 20.0f, 0.0f}, innA);
+    Add(checks, "hearth (NQ1): home 900 yd away: none", !Has(close, GoalKind::Hearth), Summary(close));
+
+    // A town passed without business lists no inn (Planner FillInnSeen asks BusinessHere); business there lists them,
+    // the first business of a visit asks the plan once, a town left forgets it, business outside a town marks none
+    std::uint32_t mark = NO_HUB;
+    bool const passed = !BusinessHere(mark, 7);
+    Snapshot passer = Bot(10, FLUSH);
+    passer.hearth = farHome;
+    passer.quests = RatingLog(threeA);
+    Situation untold = Base();
+    if (BusinessHere(mark, 7))
+        untold.inns = InnInputs({innA}, farHome, {});
+    Ranked const passing = Rank(passer, untold);
+    bool const begins = BusinessBegins(mark, 7) && !BusinessBegins(mark, 7) && BusinessHere(mark, 7);
+    bool const leaves = !BusinessHere(mark, 8) && mark == NO_HUB && !BusinessHere(mark, 7);
+    bool const field = !BusinessBegins(mark, NO_HUB) && !BusinessHere(mark, NO_HUB);
+    Add(checks, "hearth (NQ1): a town passed without business: none; business there begins once, leaving forgets it",
+        passed && !Has(passing, GoalKind::Hearth) && begins && leaves && field, Summary(passing));
+
+    // The rating: a quest counts once (an open quest with two objective areas near), a given-up quest and one whose
+    // area or hand-in is beyond 1000 yd or on another map count none; a complete quest counts by its hand-in
+    std::vector<RatedQuest> mixed = {nearA(1, 0.0f),
+                                     nearA(2, 0.0f),
+                                     {3, {EASTERN, -9460.0f - 1010.0f, 20.0f, 0.0f}},
+                                     {4, {1, -9460.0f, 20.0f, 0.0f}},
+                                     nearA(5, 300.0f)};
+    QuestIndex twice = RatingIndex(mixed);
+    QuestObjective second = twice.quests[0].objectives[0];
+    second.target += 1;
+    twice.quests[0].objectives.push_back(second);
+    Snapshot rater = Bot(10, FLUSH);
+    rater.quests = RatingLog(mixed);
+    std::vector<std::uint32_t> const givenUp = {5};
+    std::uint32_t counted = 0;
+    std::uint32_t const plain = HomeRating(twice, rater, {}, innA.place, false, &counted);
+    std::uint32_t const withoutGivenUp = HomeRating(twice, rater, givenUp, innA.place, false);
+    std::uint32_t const floor = HomeRating(twice, rater, givenUp, innA.place, true, &counted);
+    Add(checks,
+        "hearth (NQ1): a quest counts once; a given-up one, one past 1000 yd and one on another map none; a capital "
+        "floors at 3",
+        plain == 3 && withoutGivenUp == 2 && floor == HOME_RATING_MIN && counted == 2,
+        std::to_string(plain) + " " + std::to_string(withoutGivenUp) + " " + std::to_string(floor));
+
+    // Two inns in town: the better rated, then the nearer; a refused one stays out
+    Snapshot farBound = Bot(10, FLUSH);
+    farBound.hearth = farHome;
+    farBound.quests = RatingLog(threeA);
+    QuestIndex const indexA = RatingIndex(threeA);
+    std::vector<InnSeen> const seen = {innA, innA2};
+    auto const inTown =
+        [&](std::vector<InnSeen> const& inns, std::vector<FailedAttempts::Entry> const& refused, Snapshot const& bot)
+    {
+        Situation out = Base();
+        out.inns = InnInputs(inns, bot.hearth, refused);
+        out.homeInn = bot.hearth;
+        RateInns(indexA, bot, out);
+        return Rank(bot, out);
     };
     // The record of failed attempts' live not_bound place of an inn spot (its expiry: failed-attempts-selftest)
     auto const notBoundAt = [](WorldTravel::SightPoint const& spot)
@@ -864,32 +1655,50 @@ inline void RestAndHearth(std::vector<Check>& checks)
         FailedAttempts::NoteFailure(record, "abort:not_bound", failure, 900, 600000);
         return FailedAttempts::LiveEntries(record, 1000);
     };
-    Snapshot farBound = Bot(10, FLUSH);
-    farBound.hearth = {1, 9950.0f, 2280.0f, 0.0f};
-    Ranked const seenFar = Rank(farBound, live(seen, {}, farBound.hearth));
-    Add(checks, "hearth (live inputs): a far bind ranks the nearest seen inn, its innkeeper the target",
-        TopIs(seenFar, GoalKind::Hearth, 295, "bind_far"), Summary(seenFar));
+    Ranked const seenFar = inTown(seen, {}, farBound);
+    Add(checks, "hearth (NQ1): of two inns rated alike the nearer ranks, its innkeeper the target",
+        TopIs(seenFar, GoalKind::Hearth, 295, "home"), Summary(seenFar));
     Snapshot stoneless = farBound;
     stoneless.hasHearthstone = false;
-    Ranked const noStone = Rank(stoneless, live(seen, {}, farBound.hearth));
-    Add(checks, "hearth (live inputs): no hearthstone, no bind", !Has(noStone, GoalKind::Hearth), Summary(noStone));
-    Ranked const nearBind = Rank(Bot(10, FLUSH), live(seen, {}, Bot(10, FLUSH).hearth));
-    Add(checks, "hearth (live inputs): a bind nearby, no bind", !Has(nearBind, GoalKind::Hearth), Summary(nearBind));
-    std::vector<InnSeen> unfit = seen;
-    for (InnSeen& inn : unfit)
-        inn.fits = false;
-    Ranked const noFit = Rank(farBound, live(unfit, {}, farBound.hearth));
-    Add(checks, "hearth (live inputs): no inn fits the level, no bind", !Has(noFit, GoalKind::Hearth), Summary(noFit));
-    std::vector<InnSeen> beyond = seen;
-    for (InnSeen& inn : beyond)
-        inn.yards = WorldTravel::INN_MAX_WALK_SECONDS * farBound.runSpeed + 1.0f;
-    Ranked const noReach = Rank(farBound, live(beyond, {}, farBound.hearth));
-    Add(checks, "hearth (live inputs): no inn within the walk, no bind", !Has(noReach, GoalKind::Hearth),
-        Summary(noReach));
+    Ranked const noStone = inTown(seen, {}, stoneless);
+    Add(checks, "hearth (NQ1): no hearthstone, no bind", !Has(noStone, GoalKind::Hearth), Summary(noStone));
+    Snapshot nearBound = Bot(10, FLUSH);
+    nearBound.quests = farBound.quests;
+    Ranked const nearBind = inTown(seen, {}, nearBound);
+    Add(checks, "hearth (NQ1): a bind in this town, no bind", !Has(nearBind, GoalKind::Hearth), Summary(nearBind));
     std::vector<FailedAttempts::Entry> const avoided = notBoundAt({EASTERN, -9461.0f, 21.0f, 0.0f});
-    Ranked const skipped = Rank(farBound, live(seen, avoided, farBound.hearth));
-    Add(checks, "hearth (live inputs): a spot whose bind found no innkeeper lately is skipped, the next inn ranks",
-        TopIs(skipped, GoalKind::Hearth, 6740, "bind_far"), Summary(skipped));
+    Ranked const skipped = inTown(seen, avoided, farBound);
+    Add(checks, "hearth (NQ1): a spot whose bind found no innkeeper lately is skipped, the next inn ranks",
+        TopIs(skipped, GoalKind::Hearth, 6740, "home"), Summary(skipped));
+
+    // The errand goes first: no bind is made beside a due errand, and a due bind waits for a running interlude
+    Snapshot worn = farBound;
+    worn.durabilityPercent = 5;
+    worn.lowestDurabilityPercent = 0;
+    worn.brokenItems = 1;
+    worn.repairCheapest = 40;
+    Situation repairs = Base();
+    repairs.bags.repairer = {78, 1.0f, true};
+    repairs.inns = InnInputs(seen, farHome, {});
+    RateInns(indexA, worn, repairs);
+    Ranked const wornRanked = Rank(worn, repairs);
+    bool const errandDue = !wornRanked.options.empty() && wornRanked.options[0].kind == GoalKind::Errand &&
+                           wornRanked.options[0].level >= NeedLevel::Pressing;
+    ReplanInput onRoute;
+    onRoute.current = {GoalKind::Quest, 0, 1.0f, false, false, TargetType::Route};
+    onRoute.fresh = &seenFar;
+    onRoute.delta.situation = true;
+    Replan const breaksIn = ReplanDecision(onRoute);
+    ReplanInput onErrand = onRoute;
+    onErrand.current = {GoalKind::Errand, 78, 1.0f, false, false, TargetType::Default};
+    Replan const waits = ReplanDecision(onErrand);
+    Add(checks,
+        "hearth (NQ1): no bind beside a due errand; a due bind breaks into the route but waits for a running errand",
+        errandDue && !Has(wornRanked, GoalKind::Hearth) && breaksIn.verdict == ReplanVerdict::Switch &&
+            breaksIn.chosen && breaksIn.chosen->kind == GoalKind::Hearth &&
+            !(waits.chosen && waits.chosen->kind == GoalKind::Hearth),
+        Summary(wornRanked) + " | " + ReplanWord(breaksIn.verdict) + " " + breaksIn.reason + " | " +
+            ReplanWord(waits.verdict) + " " + waits.reason);
 
     // NE3: any live failure at an inn's place drops the inn (the inn trip's goal words, a place another goal failed at
     // within PLACE_YARDS), so a failed inn is not ordered again while its entry lives
@@ -905,8 +1714,8 @@ inline void RestAndHearth(std::vector<Check>& checks)
     for (char const* word : {"abort:no_route", "abort:unreachable_poi", "trip_deaths", "inn_no_walk"})
     {
         std::vector<FailedAttempts::Entry> const refused = failedAt(word, {EASTERN, -9461.0f, 21.0f, 0.0f});
-        Ranked const dropped = Rank(farBound, live(seen, refused, farBound.hearth));
-        if (refused.empty() || !TopIs(dropped, GoalKind::Hearth, 6740, "bind_far") ||
+        Ranked const dropped = inTown(seen, refused, farBound);
+        if (refused.empty() || !TopIs(dropped, GoalKind::Hearth, 6740, "home") ||
             PickBindInn(InnInputs(seen, farBound.hearth, refused), 295, 1000.0f) != -1)
             kept += std::string(" ") + word;
     }
@@ -914,12 +1723,10 @@ inline void RestAndHearth(std::vector<Check>& checks)
         "hearth (live inputs): an inn with a live no_route, unreachable_poi, trip_deaths or inn_no_walk entry is "
         "dropped, the next inn ranks",
         kept.empty(), kept);
-    Ranked const beside =
-        Rank(farBound, live(seen, failedAt("abort:no_route", {EASTERN, -9452.0f, 20.0f, 0.0f}), farBound.hearth));
-    Ranked const apart =
-        Rank(farBound, live(seen, failedAt("abort:no_route", {EASTERN, -9448.0f, 20.0f, 0.0f}), farBound.hearth));
+    Ranked const beside = inTown(seen, failedAt("abort:no_route", {EASTERN, -9452.0f, 20.0f, 0.0f}), farBound);
+    Ranked const apart = inTown(seen, failedAt("abort:no_route", {EASTERN, -9448.0f, 20.0f, 0.0f}), farBound);
     Add(checks, "hearth (live inputs): a failed place 8 yd from an inn's spot drops the inn, one 12 yd off does not",
-        TopIs(beside, GoalKind::Hearth, 6740, "bind_far") && TopIs(apart, GoalKind::Hearth, 295, "bind_far"),
+        TopIs(beside, GoalKind::Hearth, 6740, "home") && TopIs(apart, GoalKind::Hearth, 295, "home"),
         Summary(beside) + " | " + Summary(apart));
     // NE3: an inn is usual when the bind is not far from it (a bind there saves nothing), so a bind that took 12-17 yd
     // off the spot leaves no inn of that town to order
@@ -943,10 +1750,16 @@ inline void RestAndHearth(std::vector<Check>& checks)
         PickBindInn(boundBeside, 295, 1000.0f) == -1 && PickBindInn(boundBeside, 0, 1000.0f) == -1 &&
             PickBindInn(boundAway, 295, 1000.0f) == 0,
         "pick");
-    Add(checks, "hearth (live inputs): the entry picks the order's innkeeper, else the nearest fitting one",
+    std::vector<InnSeen> unfit = seen;
+    for (InnSeen& inn : unfit)
+        inn.fits = false;
+    Add(checks,
+        "hearth (live inputs): the entry picks the order's innkeeper whatever his zone's level (NQ1), else the nearest "
+        "fitting one",
         PickBindInn(InnInputs(seen, farBound.hearth, {}), 6740, 1000.0f) == 1 &&
             PickBindInn(InnInputs(seen, farBound.hearth, {}), 0, 1000.0f) == 0 &&
             PickBindInn(InnInputs(seen, farBound.hearth, {}), 9999, 1000.0f) == -1 &&
+            PickBindInn(InnInputs(unfit, farBound.hearth, {}), 295, 1000.0f) == 0 &&
             PickBindInn(InnInputs(unfit, farBound.hearth, {}), 0, 1000.0f) == -1 &&
             PickBindInn(InnInputs(seen, farBound.hearth, {}), 0, 50.0f) == -1,
         "pick");
@@ -955,118 +1768,79 @@ inline void RestAndHearth(std::vector<Check>& checks)
     std::vector<FailedAttempts::Entry> failed;
     if (WorldTravel::InnEndOf(false, WorldTravel::InnStep::Bind).avoid)
         failed = notBoundAt({EASTERN, -9460.0f, 20.0f, 0.0f});
-    Ranked const after = Rank(farBound, live(seen, failed, farBound.hearth));
+    Ranked const after = inTown(seen, failed, farBound);
     Add(checks, "hearth (live inputs): after a bind that did not take, that inn is neither ranked nor started again",
         !failed.empty() && !TopIs(after, GoalKind::Hearth, 295) &&
             PickBindInn(InnInputs(seen, farBound.hearth, failed), 295, 1000.0f) == -1,
         Summary(after));
 }
 
-// NR.5: the bind waits for a stay near the inn. Two inns 1426 yd apart and a work spot more than 1000 yd from both
-// (NR2's back and forth, in Tanaris)
-inline void HearthStays(std::vector<Check>& checks)
+// NQ1's invariant: with an unchanged log no sequence of visits binds twice at the same inn. Generated logs (a fixed
+// seed): up to 12 quests spread over two towns 1460 yd apart and beyond, open or complete; town A in a capital or not;
+// every sequence of five visits from a home on another map. A bind moves the home to the inn (FillInnSeen rates the
+// home at the innkeeper it was bound at)
+inline void HearthInvariant(std::vector<Check>& checks)
 {
-    constexpr std::uint32_t first = 7733;
-    constexpr std::uint32_t second = 18542;
-    constexpr std::uint32_t minute = 60000;
-    constexpr std::uint32_t dwell = 15 * minute;
-    Place const atFirst{1, -7159.0f, -3842.0f, 9.0f};
-    Place const atSecond{1, -8159.0f, -4859.0f, -25.0f};
-    Place const work{1, -7021.0f, -4873.0f, -3.5f};
-
-    auto const seenFrom = [&](Place const& at)
+    InnSeen const innA{295, {EASTERN, -9460.0f, 20.0f, 0.0f}, 0.0f, true, 12};
+    InnSeen const innB{5111, {EASTERN, -8000.0f, 20.0f, 0.0f}, 0.0f, true, 40};
+    std::uint32_t seed = 12345;
+    auto const next = [&seed](std::uint32_t span)
     {
-        auto const yards = [&at](Place const& to) { return std::hypot(to.x - at.x, to.y - at.y); };
-        return std::vector<InnSeen>{{first, atFirst, yards(atFirst), true, 0},
-                                    {second, atSecond, yards(atSecond), true, 0}};
+        seed = seed * 1664525u + 1013904223u;
+        return (seed >> 8) % span;
     };
-
-    // The stay rule
-    std::vector<InnStay> stays;
-    NoteInnStays(stays, seenFrom(atFirst), atFirst, minute);
-    NoteInnStays(stays, seenFrom(atFirst), atFirst, 5 * minute);
-    bool const entered = stays.size() == 1 && stays.front().entry == first && stays.front().sinceMs == minute;
-    std::vector<Inn> inns = InnInputs(seenFrom(atFirst), work, {});
-    MarkUnstayed(inns, stays, minute + dwell - 1, dwell);
-    bool const waits = inns[0].unstayed && inns[1].unstayed;
-    MarkUnstayed(inns, stays, minute + dwell, dwell);
-    bool const stayed = !inns[0].unstayed && inns[1].unstayed;
-    MarkUnstayed(inns, stays, minute, 0);
-    bool const noDwell = !inns[0].unstayed && !inns[1].unstayed && !StayRipened(stays, minute, 0);
-    bool const early = StayRipened(stays, minute + dwell - 1, dwell);
-    bool const due = StayRipened(stays, minute + dwell, dwell);
-    bool const again = StayRipened(stays, minute + 2 * dwell, dwell);
-    DropLeftStays(stays, work);
-    bool const left = stays.empty();
-    NoteInnStays(stays, seenFrom(atFirst), atFirst, minute);
-    DropLeftStays(stays, {0, atFirst.x, atFirst.y, atFirst.z});
-    Add(checks,
-        "inn stay: starts in range, counts from the first look, reaches the dwell once, ends out of range and on "
-        "another map; dwell 0 marks no inn",
-        entered && waits && stayed && noDwell && !early && due && !again && left && stays.empty(), "stays");
-
-    stays.clear();
-    auto const rankAt =
-        [&](Place const& at, Place const& bind, std::uint32_t nowMs, std::uint32_t dwellMs, Situation situation)
+    std::uint32_t binds = 0;
+    std::uint32_t both = 0;
+    std::uint32_t twice = 0;
+    std::string first;
+    for (std::uint32_t log = 0; log < 60; ++log)
     {
-        std::vector<InnSeen> const seen = seenFrom(at);
-        NoteInnStays(stays, seen, at, nowMs);
-        Snapshot bot = Bot(45, FLUSH);
-        bot.position = at;
-        bot.hearth = bind;
-        situation.inns = InnInputs(seen, bind, {});
-        MarkUnstayed(situation.inns, stays, nowMs, dwellMs);
-        return Rank(bot, situation);
-    };
-    auto const orders = [](Ranked const& ranked, std::uint32_t inn)
-    { return Find(ranked, GoalKind::Hearth, inn) != nullptr; };
-
-    Ranked const control = rankAt(work, atFirst, minute, 0, Base(45));
-    Add(checks, "inn stay (control): without a dwell the work spot orders the other inn at once",
-        orders(control, second), Summary(control));
-    stays.clear();
-    Ranked const atWork = rankAt(work, atFirst, minute, dwell, Base(45));
-    Add(checks, "inn stay (NR2): bound at one inn, at work far from both: no inn is ordered",
-        !Has(atWork, GoalKind::Hearth), Summary(atWork));
-    rankAt(atSecond, atFirst, 2 * minute, dwell, Base(45));
-    Ranked const shortStay = rankAt(atSecond, atFirst, 4 * minute, dwell, Base(45));
-    Ranked const settled = rankAt(atSecond, atFirst, 2 * minute + dwell, dwell, Base(45));
-    Add(checks, "inn stay: near a new inn the order waits for the dwell, then comes",
-        !Has(shortStay, GoalKind::Hearth) && orders(settled, second), Summary(shortStay) + " | " + Summary(settled));
-    // Bound at the second inn now: back at the first for two minutes, at work, back again
-    Ranked const back = rankAt(atFirst, atSecond, 20 * minute, dwell, Base(45));
-    Ranked const stillBack = rankAt(atFirst, atSecond, 22 * minute, dwell, Base(45));
-    Ranked const workAgain = rankAt(work, atSecond, 30 * minute, dwell, Base(45));
-    Ranked const returned = rankAt(atFirst, atSecond, 40 * minute, dwell, Base(45));
+        std::vector<RatedQuest> quests;
+        std::uint32_t const count = next(13);
+        for (std::uint32_t i = 0; i < count; ++i)
+            quests.push_back(
+                {i + 1,
+                 {EASTERN, -10500.0f + static_cast<float>(next(3500)), -400.0f + static_cast<float>(next(800)), 0.0f},
+                 next(2) == 0});
+        QuestIndex const index = RatingIndex(quests);
+        std::vector<QuestSlot> const slots = RatingLog(quests);
+        for (bool const capital : {false, true})
+        {
+            InnSeen townA = innA;
+            townA.capital = capital;
+            for (std::uint32_t visits = 0; visits < 32; ++visits)  // bit i: the i-th visit is to town B
+            {
+                Place home{1, 9950.0f, 2280.0f, 0.0f};
+                bool homeCapital = false;
+                std::array<std::uint32_t, 2> bound{};
+                for (std::uint32_t step = 0; step < 5; ++step)
+                {
+                    std::size_t const town = (visits >> step) & 1u;
+                    InnSeen const& inn = town ? innB : townA;
+                    if (!TopIs(VisitTown(index, slots, {inn}, home, homeCapital), GoalKind::Hearth, inn.entry))
+                        continue;
+                    ++binds;
+                    ++bound[town];
+                    home = inn.place;
+                    homeCapital = inn.capital;
+                }
+                both += bound[0] && bound[1] ? 1 : 0;
+                if (bound[0] > 1 || bound[1] > 1)
+                {
+                    ++twice;
+                    if (first.empty())
+                        first = "log " + std::to_string(log) + " capital " + std::to_string(capital) + " visits " +
+                                std::to_string(visits);
+                }
+            }
+        }
+    }
     Add(checks,
-        "inn stay (NR2): a short stay back near the first inn, at work, back again: no second order of the first",
-        !Has(back, GoalKind::Hearth) && !Has(stillBack, GoalKind::Hearth) && !Has(workAgain, GoalKind::Hearth) &&
-            !Has(returned, GoalKind::Hearth),
-        Summary(back) + " | " + Summary(workAgain) + " | " + Summary(returned));
-
-    RoutePlan route;
-    QuestOrder order;
-    order.mapId = atSecond.map;
-    order.x = atSecond.x;
-    order.y = atSecond.y;
-    route.orders = {order};
-    Situation routed = Base(45);
-    routed.route = &route;
-    stays.clear();
-    Ranked const nextRoute = rankAt(work, atFirst, minute, dwell, routed);
-    RoutePlan onward;
-    QuestOrder farStop = order;
-    farStop.node = 1;
-    onward.orders = {farStop};
-    onward.move.perMinute = 100.0f;
-    RoutePlan moving;
-    moving.farRoutes = {onward};
-    Situation moves = Base(45);
-    moves.route = &moving;
-    stays.clear();
-    Ranked const nextMove = rankAt(work, atFirst, minute, dwell, moves);
-    Add(checks, "inn stay: an inn that holds the next planned goal (route order, far route's stop) needs no stay",
-        orders(nextRoute, second) && orders(nextMove, second), Summary(nextRoute) + " | " + Summary(nextMove));
+        "hearth invariant (NQ1): with an unchanged log no sequence of visits binds twice at the same inn (60 generated "
+        "logs, two towns, a capital or not)",
+        twice == 0 && binds > 0 && both > 0,
+        "binds " + std::to_string(binds) + " both " + std::to_string(both) + " twice " + std::to_string(twice) + " " +
+            first);
 }
 
 // WR13b: the planner's gather circuit (GatherRules.h CircuitOption) from a herbalist's place
@@ -1143,7 +1917,8 @@ inline void GatherCircuits(std::vector<Check>& checks)
             vendorOption->value < paidOption->value,
         vendorOption ? std::to_string(vendorOption->value) : std::string("not offered"));
 
-    // The same vendor-only circuit: money while the bot is short of its reserve, a gather once it is not
+    // The same vendor-only circuit is a gather for a broke and a flush bot: only an earning Choose names is a money
+    // goal (SG8), the circuit's copper weighs by the need factor
     {
         Ranked const brokeRanked = ranked(vendor);
         Option const* const brokeOption = Offered(brokeRanked, vendor.id);
@@ -1157,12 +1932,12 @@ inline void GatherCircuits(std::vector<Check>& checks)
         Ranked const flushRanked = Rank(flushBot, situation);
         Option const* flushOption = Offered(flushRanked, flushVendor.id);
         Add(checks, "gather circuit: a flush bot's vendor-only circuit is a gather, not money",
-            flushOption && flushOption->kind == GoalKind::Gather && flushOption->reason != "gold_short" &&
-                flushOption->value > 0.0f,
+            flushOption && flushOption->kind == GoalKind::Gather && flushOption->value > 0.0f,
             flushOption ? flushOption->reason + " " + std::to_string(flushOption->value) : std::string("not offered"));
-        Add(checks, "gather circuit: a broke bot's vendor-only circuit is money (reason gold_short)",
-            brokeOption && brokeOption->kind == GoalKind::Money && brokeOption->reason == "gold_short",
-            brokeOption ? brokeOption->reason : std::string("not offered"));
+        Add(checks, "gather circuit (SG8): a broke bot's vendor-only circuit is a gather too, not money",
+            brokeOption && brokeOption->kind == GoalKind::Gather && !Has(brokeRanked, GoalKind::Money),
+            brokeOption ? KindWord(brokeOption->kind) + std::string(" ") + brokeOption->reason
+                        : std::string("not offered"));
     }
 
     // Nodes far above the bot's level: every stop refused, no option
@@ -1279,9 +2054,10 @@ inline void GatherCircuits(std::vector<Check>& checks)
                 (brokeClothOption ? std::to_string(brokeClothOption->value) : std::string("none")) + " vs " +
                 std::to_string(brokePlain.stops.size()) + " stops " +
                 (brokePlainOption ? std::to_string(brokePlainOption->value) : std::string("none")));
-        Add(checks, "creature circuit: a poor bot's circuit without a wanted material is money (reason gold_short)",
-            brokePlainOption && brokePlainOption->kind == GoalKind::Money && brokePlainOption->reason == "gold_short",
-            brokePlainOption ? brokePlainOption->reason : std::string("not offered"));
+        Add(checks, "creature circuit (SG8): a poor bot's circuit without a wanted material is a gather, not money",
+            brokePlainOption && brokePlainOption->kind == GoalKind::Gather && !Has(brokePlainRanked, GoalKind::Money),
+            brokePlainOption ? KindWord(brokePlainOption->kind) + std::string(" ") + brokePlainOption->reason
+                             : std::string("not offered"));
         GatherNode const harder = offer(camp(401, true, 12), flushFighter);
         Ranked const harderRanked = rankedFor(flushBot, harder);
         Option const* harderOption = Offered(harderRanked, harder.id);
@@ -1449,14 +2225,13 @@ inline void Robust(std::vector<Check>& checks)
     Situation broken = situation;
     broken.spots[0].xpPerKill = nan;
     broken.spots[1].copperPerKill = inf;
-    broken.healthPercent = nan;
     broken.bags.vendor.walkMinutes = inf;
     Ranked const cleaned = Rank(bot, broken);
     bool const droppedBad = std::count_if(cleaned.dropped.begin(), cleaned.dropped.end(),
                                           [](Dropped const& dropped) { return dropped.reason == "bad_input"; }) == 2;
     Add(checks, "robust: nan and inf inputs are rejected, the rest still ranks",
         !nowhere.ok && nowhere.failure == "bad position" && cleaned.ok && droppedBad && !cleaned.options.empty() &&
-            !Has(cleaned, GoalKind::Rest),
+            !Has(cleaned, GoalKind::SickWait),
         Summary(cleaned));
 }
 
@@ -1525,6 +2300,85 @@ inline void DungeonEnders(std::vector<Check>& checks)
         marked(INSIDE_QUEST) && !marked(ELITE_CARRIED) && !marked(MIXED_QUEST), "");
 }
 
+// Planner PN30: the core refuses a class quest while its breadcrumb is in the log (Player::SatisfyQuestBreadcrumb):
+// no camp trip to its giver then, and the near route that hands the breadcrumb in carries the class bonus
+inline void ClassBreadcrumb(std::vector<Check>& checks)
+{
+    constexpr std::uint32_t CHAIN_END = 1471;  // ClassQuests::TABLE: the undead warlock's Voidwalker
+    constexpr std::uint32_t FIRST_STEP = 1473;
+    constexpr std::uint32_t BREADCRUMB = 1478;
+    constexpr std::uint32_t CLASS_GIVER = 90001;
+    constexpr std::uint8_t UNDEAD = 5;
+    constexpr std::uint8_t WARLOCK = 9;
+    QuestGather gather;
+    gather.places.push_back({EASTERN, -9100.0f, 40.0f, 0.0f, CLASS_GIVER, false, ELWYNN, GOLDSHIRE_AREA, NO_CAMP});
+    for (std::uint32_t const id : {CHAIN_END, FIRST_STEP, BREADCRUMB})
+    {
+        QuestRecord quest;
+        quest.id = id;
+        quest.level = 10;
+        quest.minLevel = 10;
+        quest.xpBase = 500;
+        quest.classMask = 1u << (WARLOCK - 1);
+        quest.raceMask = 1u << (UNDEAD - 1);
+        if (id == CHAIN_END)
+            quest.prevAny = {static_cast<std::int32_t>(FIRST_STEP)};
+        if (id == BREADCRUMB)
+            quest.breadcrumbFor = FIRST_STEP;
+        else
+            gather.relations.push_back({id, CLASS_GIVER, false, false});
+        gather.quests.push_back(std::move(quest));
+    }
+    QuestIndex index = QuestIndex::Build(std::move(gather));
+    ClassQuests::JoinInto(index);
+    RouteContext context;
+    context.quests = &index;
+
+    Snapshot bot = Bot(10, 0);
+    bot.race = UNDEAD;
+    bot.cls = WARLOCK;
+    auto const plan = [&](bool held, bool handsIn)
+    {
+        Snapshot with = bot;
+        if (held)
+        {
+            QuestSlot slot;
+            slot.quest = BREADCRUMB;
+            with.quests.push_back(slot);
+        }
+        Situation situation = Base();
+        situation.governed = true;
+        situation.routeMoves = true;
+        RoutePlan route = SampleRoute(with, 120.0f);
+        if (handsIn)
+            route.orders.front().expected.push_back({BREADCRUMB, ORDER_HAND_IN, 0});
+        situation.route = &route;
+        return PlanAnswered{}(with, context, situation).ranked;
+    };
+    auto const camp = [](Ranked const& ranked)
+    {
+        return std::any_of(ranked.options.begin(), ranked.options.end(),
+                           [](Option const& one) { return one.targetType == TargetType::Camp; });
+    };
+    auto const routeBonus = [](Ranked const& ranked)
+    {
+        for (Option const& one : ranked.options)
+            if (one.targetType == TargetType::Route && one.target == 0)
+                return one.bonus;
+        return -1.0f;
+    };
+    Ranked const open = plan(false, false);
+    Ranked const handing = plan(true, true);
+    Ranked const elsewhere = plan(true, false);
+    Add(checks,
+        "class quest (PN30): with its breadcrumb held no camp trip to the class quest, which the core refuses; the "
+        "near route that hands the breadcrumb in carries the class bonus, one that does not carries none (mutants: "
+        "the trip kept; takes() reading no hand-in)",
+        camp(open) && routeBonus(open) == 0.0f && !camp(handing) && routeBonus(handing) > 0.0f && !camp(elsewhere) &&
+            routeBonus(elsewhere) == 0.0f,
+        Summary(open) + " / " + Summary(handing) + " / " + Summary(elsewhere));
+}
+
 // A forced goal (the sick rest, a bridge goal's stand-in) has no value of its own: it stays until it ends, and only a
 // stop worth more breaks in
 inline void OutsideGoal(std::vector<Check>& checks)
@@ -1533,7 +2387,6 @@ inline void OutsideGoal(std::vector<Check>& checks)
     outside.forced = true;
     outside.reason = "user_asked";
     Ranked fresh = Fresh({outside, Made(GoalKind::Grind, 41, 120.0f), Made(GoalKind::Quest, 40, 100.0f)});
-    fresh.referenceRate = 120.0f;
     ReplanInput in;
     in.current = {GoalKind::TravelElsewhere, OUTSIDE_TARGET, 0.0f, false, true};
     in.fresh = &fresh;
@@ -1541,8 +2394,8 @@ inline void OutsideGoal(std::vector<Check>& checks)
     std::string last;
     for (std::uint32_t round = 0; round < 10; ++round)
     {
-        in.lastPlanMs = round * REPLAN_INTERVAL_MS;
-        in.nowMs = in.lastPlanMs + REPLAN_INTERVAL_MS;
+        in.delta.checkpoint = round % 2 == 0;  // questing-4 QU35: a moment at every round, no clock
+        in.delta.stall = round % 2 == 1;
         Replan const replan = ReplanDecision(in);
         if (replan.verdict == ReplanVerdict::Switch && replan.chosen)
         {
@@ -1551,25 +2404,20 @@ inline void OutsideGoal(std::vector<Check>& checks)
         }
         last = replan.reason;
     }
-    Add(checks, "outside goal: an LLM goal stays at every interval until it ends", !switches && last == "outside_goal",
-        std::to_string(switches) + " switches in 10 intervals, last " + last);
+    Add(checks, "outside goal: an LLM goal stays at every moment until it ends (mutant: a moment ranks it)",
+        !switches && last == "outside_goal", std::to_string(switches) + " switches in 10 moments, last " + last);
 
     in.current = {GoalKind::TravelElsewhere, OUTSIDE_TARGET, 0.0f, false, true};
+    in.delta = {};
     in.delta.situation = true;
-    Ranked hurt = Fresh({outside, Made(GoalKind::Rest, 0, 500.0f, 0.5f), Made(GoalKind::Grind, 41, 120.0f)});
-    hurt.referenceRate = 120.0f;
-    in.fresh = &hurt;
-    Replan const rest = ReplanDecision(in);
     Option other = outside;
     other.target = OUTSIDE_TARGET + 1;
     Ranked const next = Fresh({other, Made(GoalKind::Grind, 41, 120.0f)});
     in.fresh = &next;
     Replan const replaced = ReplanDecision(in);
-    Add(checks, "outside goal: a needed rest breaks in, a new outside goal replaces it",
-        rest.verdict == ReplanVerdict::PickUp && rest.reason == "situation" && rest.chosen &&
-            rest.chosen->kind == GoalKind::Rest && replaced.verdict == ReplanVerdict::Switch && replaced.chosen &&
-            replaced.chosen->target == OUTSIDE_TARGET + 1,
-        std::string(ReplanWord(rest.verdict)) + " " + rest.reason + ", then " + ReplanWord(replaced.verdict));
+    Add(checks, "outside goal: a new outside goal replaces it at a situation moment",
+        replaced.verdict == ReplanVerdict::Switch && replaced.chosen && replaced.chosen->target == OUTSIDE_TARGET + 1,
+        ReplanWord(replaced.verdict));
 }
 
 // A goal ranked above a short stop but failing the margin must not hide the stop
@@ -1577,30 +2425,27 @@ inline void HiddenStops(std::vector<Check>& checks)
 {
     ReplanInput in;
     in.current = {GoalKind::Quest, 40, 100.0f, false, false};
-    in.delta.bagsFullNearVendor = true;
+    in.delta.needAtHand = true;
     Ranked const sell = Fresh({Made(GoalKind::Grind, 41, 120.0f), Made(GoalKind::Errand, 77, 110.0f, 3.0f),
                                Made(GoalKind::Quest, 40, 100.0f)});
     in.fresh = &sell;
     Replan const sold = ReplanDecision(in);
-    Add(checks, "replan: full bags near a vendor sell though a grind spot ranks above the errand",
-        sold.verdict == ReplanVerdict::PickUp && sold.reason == "opportunity_bags_full" && sold.chosen &&
+    Add(checks, "replan: full bags near a vendor sell though a grind spot earns more than the errand",
+        sold.verdict == ReplanVerdict::PickUp && sold.reason == "opportunity_at_hand" && sold.chosen &&
             sold.chosen->kind == GoalKind::Errand,
         std::string(ReplanWord(sold.verdict)) + " " + sold.reason);
 
     in.delta = Delta{};
     in.delta.situation = true;
-    Ranked const tired = Fresh(
-        {Made(GoalKind::Grind, 41, 120.0f), Made(GoalKind::Rest, 0, 110.0f, 0.5f), Made(GoalKind::Quest, 40, 100.0f)});
-    in.fresh = &tired;
-    Replan const rested = ReplanDecision(in);
-    Ranked const clear = Fresh(
-        {Made(GoalKind::Grind, 41, 200.0f), Made(GoalKind::Rest, 0, 110.0f, 0.5f), Made(GoalKind::Quest, 40, 100.0f)});
+    // QU37: an offer ranks before the quest goal whatever their figures
+    Option offer = Made(GoalKind::Join, 3, 50.0f);
+    offer.reason = "offer";
+    Ranked const clear = Fresh({offer, Made(GoalKind::Quest, 40, 100.0f)});
     in.fresh = &clear;
     Replan const switched = ReplanDecision(in);
-    Add(checks, "replan: a rest below a goal that fails the margin is taken, a clearly better goal still wins",
-        rested.verdict == ReplanVerdict::PickUp && rested.reason == "situation" &&
-            switched.verdict == ReplanVerdict::Switch && switched.chosen && switched.chosen->kind == GoalKind::Grind,
-        std::string(ReplanWord(rested.verdict)) + " " + rested.reason + ", then " + ReplanWord(switched.verdict));
+    Add(checks, "replan: an offer ranked above the quest goal wins at a situation moment",
+        switched.verdict == ReplanVerdict::Switch && switched.chosen && switched.chosen->kind == GoalKind::Join,
+        ReplanWord(switched.verdict));
 }
 
 // A money goal says what its id is; a repair errand keeps to the vendor walk limit
@@ -1611,8 +2456,12 @@ inline void TargetsAndRepairs(std::vector<Check>& checks)
     situation.spots = {Spot(11, 20.0f, 50.0f)};
     Ranked const ranked = Rank(broke, situation);
     Option const* top = Top(ranked);
-    Add(checks, "money: a money goal names its grind spot", top && ChoiceWord(*top) == "money:spot_11",
-        Summary(ranked));
+    Option earning = Made(GoalKind::Money, 70001, 1.0f);
+    earning.targetType = TargetType::Node;
+    Add(checks,
+        "money: a money goal (strength's earning, SG8) names its circuit's first stop; a broke bot's spot is a grind",
+        top && ChoiceWord(*top) == "grind:11" && ChoiceWord(earning) == "money:node_70001",
+        Summary(ranked) + " / " + ChoiceWord(earning));
 
     Snapshot worn = Bot(10, FLUSH);
     worn.durabilityPercent = 5;
@@ -1661,7 +2510,7 @@ inline void RepairDuringQuest(std::vector<Check>& checks)
         text);
 }
 
-// NE2: one repair rule (upkeep's RepairErrandDue) and a due repair ranks first, above a quest at a rich hub
+// NE2: one repair rule (upkeep's RepairLevel) and a due repair ranks first, above a quest at a rich hub
 inline void RepairFirst(std::vector<Check>& checks)
 {
     auto const worn = [](std::uint8_t broken, std::uint8_t lowest, std::uint8_t average, std::uint32_t money)
@@ -1682,7 +2531,8 @@ inline void RepairFirst(std::vector<Check>& checks)
     Ranked const first = Rank(broken, situation);
     Option const* top = Top(first);
     Add(checks, "repair: one broken item, the rest whole, a repairer and a rich quest hub: the repair ranks first",
-        top && top->kind == GoalKind::Errand && top->reason == "repair" && top->due && Has(first, GoalKind::Quest),
+        top && top->kind == GoalKind::Errand && top->reason == "repair" && top->level >= NeedLevel::Pressing &&
+            Has(first, GoalKind::Quest),
         Summary(first));
 
     auto const due = [&](Snapshot const& bot)
@@ -1700,13 +2550,13 @@ inline void RepairFirst(std::vector<Check>& checks)
     // then, and with nothing the gate passes, it rests (forced) as before
     Snapshot sick = worn(1, 0, 90, FLUSH);
     sick.sickMs = 60000;
+    sick.hasHearthstone = false;
     Situation inside = situation;
-    inside.sickSafeHere = true;
     inside.bags.repairer.safe = true;
     Ranked const rests = Rank(sick, inside);
     Option const* restTop = Top(rests);
     Add(checks, "repair: a sick bot whose recover is not done (not clear or not restored) rests, no repair option",
-        restTop && restTop->kind == GoalKind::Rest && restTop->forced && !Has(rests, GoalKind::Errand) &&
+        restTop && restTop->kind == GoalKind::SickWait && restTop->forced && !Has(rests, GoalKind::Errand) &&
             !rests.sickGoal,
         Summary(rests));
     Snapshot handed = sick;
@@ -1714,19 +2564,21 @@ inline void RepairFirst(std::vector<Check>& checks)
     Ranked const goes = Rank(handed, inside);
     Option const* goTop = Top(goes);
     Add(checks, "repair: a sick bot recover handed over gets the due repair in its safe area, the rest is the fallback",
-        goTop && goTop->kind == GoalKind::Errand && goTop->reason == "repair" && goTop->due && !goTop->forced &&
-            goes.sickGoal && Has(goes, GoalKind::Rest),
+        goTop && goTop->kind == GoalKind::Errand && goTop->reason == "repair" && goTop->level >= NeedLevel::Pressing &&
+            !goTop->forced && goes.sickGoal && Has(goes, GoalKind::SickWait),
         Summary(goes));
     bool const onlyErrandAndRest =
         std::all_of(goes.options.begin(), goes.options.end(), [](Option const& option)
-                    { return option.kind == GoalKind::Errand || option.kind == GoalKind::Rest; });
+                    { return option.kind == GoalKind::Errand || option.kind == GoalKind::SickWait; });
     bool const questDropped = std::any_of(goes.dropped.begin(), goes.dropped.end(), [](Dropped const& dropped)
                                           { return dropped.kind == GoalKind::Quest && dropped.reason == SICK_REASON; });
     Add(checks, "repair: the sick bot is offered only the errand and the rest: the quest hub is dropped (sick)",
-        onlyErrandAndRest && questDropped && Has(goes, GoalKind::Rest) && Has(first, GoalKind::Quest), Summary(goes));
+        onlyErrandAndRest && questDropped && Has(goes, GoalKind::SickWait) && Has(first, GoalKind::Quest),
+        Summary(goes));
     Ranked const outside = Rank(handed, situation);
     Add(checks, "repair: the same repairer outside the bot's safe area is no errand: the bot rests (forced)",
-        Top(outside) && Top(outside)->kind == GoalKind::Rest && Top(outside)->forced && !Has(outside, GoalKind::Errand),
+        Top(outside) && Top(outside)->kind == GoalKind::SickWait && Top(outside)->forced &&
+            !Has(outside, GoalKind::Errand),
         Summary(outside));
     Snapshot whole = worn(0, 90, 95, FLUSH);
     whole.sickMs = 60000;
@@ -1734,7 +2586,8 @@ inline void RepairFirst(std::vector<Check>& checks)
     Ranked const idle = Rank(whole, inside);
     Option const* idleTop = Top(idle);
     Add(checks, "repair: a sick bot with nothing due rests (forced) and gets no errand",
-        idleTop && idleTop->kind == GoalKind::Rest && idleTop->forced && !Has(idle, GoalKind::Errand), Summary(idle));
+        idleTop && idleTop->kind == GoalKind::SickWait && idleTop->forced && !Has(idle, GoalKind::Errand),
+        Summary(idle));
 
     ReplanInput running;
     running.current = {GoalKind::Quest, 0, 0.0f, false, false, TargetType::Route};
@@ -1756,7 +2609,6 @@ inline void RepairFirst(std::vector<Check>& checks)
 inline void SickSafeAreas(std::vector<Check>& checks)
 {
     constexpr std::uint32_t STORMWIND = 1519;
-    constexpr std::uint32_t LOW_ZONE = 40;    // an own side's zone whose range ends at 20
     constexpr std::uint32_t LEVEL_ZONE = 44;  // a zone of the bot's level
     constexpr std::uint32_t SANCTUARY = 3703;
     auto const sickBot = [](std::uint8_t level)
@@ -1772,17 +2624,10 @@ inline void SickSafeAreas(std::vector<Check>& checks)
         areas.city = zone;
         return areas;
     };
-    auto const low = [](std::uint32_t zone, std::uint32_t high, bool own, std::uint32_t level)
-    {
-        Upkeep::SafeAreas areas;
-        areas.lowZone = Upkeep::LowZoneSafe(high, own, GreyLevel(level)) ? zone : 0;
-        return areas;
-    };
     Upkeep::SafeAreas const nowhere;
     // The bot's situation as the map thread fills it: its own areas and those of the vendor's spot
     auto const placed = [](Situation situation, Upkeep::SafeAreas const& here, Upkeep::SafeAreas const& vendor)
     {
-        situation.sickSafeHere = Upkeep::IsSafe(here);
         bool const safe = Upkeep::SafeLeg(Upkeep::SafeLegKind::Foot, here, vendor);
         situation.bags.vendor.safe = safe;
         situation.bags.repairer.safe = safe;
@@ -1793,7 +2638,7 @@ inline void SickSafeAreas(std::vector<Check>& checks)
         return std::all_of(ranked.options.begin(), ranked.options.end(),
                            [](Option const& option)
                            {
-                               return option.kind == GoalKind::Errand || option.kind == GoalKind::Rest ||
+                               return option.kind == GoalKind::Errand || option.kind == GoalKind::SickWait ||
                                       option.kind == GoalKind::Hearth;
                            });
     };
@@ -1807,14 +2652,16 @@ inline void SickSafeAreas(std::vector<Check>& checks)
     Add(checks,
         "safe: a hub of the other side is not safe, nor one without a flight master or an innkeeper, nor one "
         "with a member hostile to the bot; its own or a neutral hub with an inn is",
-        !Upkeep::HubSafe(true, true, false) && !Upkeep::HubSafe(false, false, false) &&
-            !Upkeep::HubSafe(false, true, true) && Upkeep::HubSafe(false, true, false) && Upkeep::HostileMember(0) &&
-            Upkeep::HostileMember(1) && !Upkeep::HostileMember(2),
+        !Upkeep::HubSafe(false, true, true, false) && !Upkeep::HubSafe(false, false, false, false) &&
+            !Upkeep::HubSafe(false, false, true, true) && Upkeep::HubSafe(false, false, true, false) &&
+            Upkeep::HostileMember(false, 0) && Upkeep::HostileMember(false, 1) && !Upkeep::HostileMember(false, 2),
         "");
     Add(checks,
-        "safe: a zone ending at 20 is low for a level 60 bot of its side, not for the other side, not at level 20",
-        low(LOW_ZONE, 20, true, 60).lowZone == LOW_ZONE && !low(LOW_ZONE, 20, false, 60).lowZone &&
-            !low(LOW_ZONE, 20, true, 20).lowZone && !low(LOW_ZONE, 0, true, 60).lowZone,
+        "safe: a civilian of the other side does not count against its hub, a guard does; the home's hub is safe "
+        "with that guard",
+        Upkeep::HubSafe(false, false, true, Upkeep::HostileMember(true, 0)) &&
+            !Upkeep::HubSafe(false, false, true, Upkeep::HostileMember(false, 0)) &&
+            Upkeep::HubSafe(true, false, true, Upkeep::HostileMember(false, 0)),
         "");
     Add(checks, "safe: an own capital and a sanctuary (zone or area) are cities, the other side's capital is not",
         Upkeep::SafeCity(STORMWIND, 0, true, false, false) == STORMWIND &&
@@ -1846,9 +2693,10 @@ inline void SickSafeAreas(std::vector<Check>& checks)
     Situation const capital = placed(base, city(STORMWIND), city(STORMWIND));
     Ranked const sells = Rank(full, capital);
     Option const* sellTop = Top(sells);
-    Add(checks, "sick: in a capital with a vendor stop due and no repair due the bot gets the errand, rest below it",
-        sellTop && sellTop->kind == GoalKind::Errand && sellTop->reason.rfind("bags_full", 0) == 0 && !sellTop->due &&
-            !sellTop->forced && sells.sickGoal && Has(sells, GoalKind::Rest),
+    Add(checks, "sick: in a capital with full bags (pressing) and no repair due the bot gets the errand, rest below it",
+        sellTop && sellTop->kind == GoalKind::Errand && sellTop->reason.rfind("bags_full", 0) == 0 &&
+            sellTop->level == NeedLevel::Pressing && !sellTop->forced && sells.sickGoal &&
+            Has(sells, GoalKind::SickWait),
         Summary(sells));
     Add(checks, "sick: quest and grind options stay dropped while sick",
         onlySafeKinds(sells) && droppedSick(sells, GoalKind::Quest) &&
@@ -1857,6 +2705,7 @@ inline void SickSafeAreas(std::vector<Check>& checks)
 
     // A zone of its level outside every hub, a repair due 300 yd away: rest at the clear point recover walks it to
     Snapshot outside = sickBot(20);
+    outside.hasHearthstone = false;
     outside.brokenItems = 1;
     outside.lowestDurabilityPercent = 0;
     outside.repairCheapest = 40;
@@ -1865,7 +2714,7 @@ inline void SickSafeAreas(std::vector<Check>& checks)
     outside.sickRest = clear;
     Situation away = Base(20);
     away.bags.repairer = {78, WorldTravel::WalkMinutes(300.0f, 7.0f), true};
-    away = placed(away, low(LEVEL_ZONE, 25, true, 20), city(STORMWIND));
+    away = placed(away, nowhere, city(STORMWIND));
     Ranked const rests = Rank(outside, away);
     Option const* restTop = Top(rests);
     bool const atClear =
@@ -1873,33 +2722,39 @@ inline void SickSafeAreas(std::vector<Check>& checks)
     Add(checks,
         "sick: outside every hub in a zone of its level the bot rests at a clear point, also with a repair due "
         "300 yd away",
-        restTop && restTop->kind == GoalKind::Rest && restTop->forced && atClear && !Has(rests, GoalKind::Errand) &&
+        restTop && restTop->kind == GoalKind::SickWait && restTop->forced && atClear && !Has(rests, GoalKind::Errand) &&
             !rests.sickGoal,
         Summary(rests));
 
-    // The same bot with its stone ready and bound in a safe hub: the stone, then its errand at the inn
+    // The same bot with its stone ready: the stone, then its errand at the inn
     Snapshot stone = outside;
     stone.hasHearthstone = true;
     stone.hearthCooldownMs = 0;
     stone.hearth = {EASTERN, -9460.0f, 42.0f, 0.0f};
-    Situation bound = away;
-    bound.sickHearthSafe = Upkeep::SafeLeg(Upkeep::SafeLegKind::Hearthstone, low(LEVEL_ZONE, 25, true, 20), hubA);
-    Ranked const hearths = Rank(stone, bound);
+    Ranked const hearths = Rank(stone, away);
     Option const* hearthTop = Top(hearths);
-    Add(checks, "sick: the same bot with its hearthstone ready and bound in a safe hub takes the stone to its errand",
+    Add(checks, "sick: the same bot with its hearthstone ready takes the stone to its errand",
         hearthTop && hearthTop->kind == GoalKind::Errand && hearthTop->reason == SICK_HEARTH_REASON &&
             hearthTop->place.x == stone.hearth.x && hearthTop->place.y == stone.hearth.y && hearths.sickGoal,
         Summary(hearths));
     Snapshot cooling = stone;
     cooling.hearthCooldownMs = 600000;
-    Situation unbound = bound;
-    unbound.sickHearthSafe = false;
-    Ranked const cooled = Rank(cooling, bound);
-    Ranked const elsewhere = Rank(stone, unbound);
-    Add(checks, "sick: a stone on cooldown or bound outside every safe area gives no way in: the bot rests",
-        Top(cooled) && Top(cooled)->kind == GoalKind::Rest && Top(cooled)->forced && Top(elsewhere) &&
-            Top(elsewhere)->kind == GoalKind::Rest && Top(elsewhere)->forced,
-        Summary(cooled) + " / " + Summary(elsewhere));
+    Snapshot sound = stone;
+    sound.brokenItems = 0;
+    sound.lowestDurabilityPercent = 100;
+    Ranked const cooled = Rank(cooling, away);
+    Ranked const nothing = Rank(sound, away);
+    Add(checks, "sick: a stone on cooldown, no stone, or nothing due gives no way in: the bot rests",
+        Top(cooled) && Top(cooled)->kind == GoalKind::SickWait && Top(cooled)->forced && Top(rests) &&
+            Top(rests)->kind == GoalKind::SickWait && Top(nothing) && Top(nothing)->kind == GoalKind::SickWait,
+        Summary(cooled) + " / " + Summary(nothing));
+    auto const word = [](Snapshot const& bot) { return SickStoneWord(bot, FromTraits(bot)); };
+    Add(checks, "sick: the row's stone word is no_stone without one", word(outside) == "no_stone", "");
+    Add(checks, "sick: the row's stone word is cooling on cooldown", word(cooling) == "cooling", "");
+    Add(checks, "sick: the row's stone word is nothing_due with sound gear and free bags", word(sound) == "nothing_due",
+        "");
+    Add(checks, "sick: the row's stone word is offered with a ready stone and a repair due",
+        word(stone) == SICK_STONE_OFFERED, "");
 
     // Awareness AW38c, S1 to S5: a road, a safe hub that a quiet way on foot joins to the bot's place (a grave in the
     // open country). The map thread asks a hub when RoadAsked passes it and adds it when the way the search answers is
@@ -1927,17 +2782,18 @@ inline void SickSafeAreas(std::vector<Check>& checks)
     Ranked const otherHub = Rank(outside, toOther);
     Add(checks, "S2 road: a stop in another hub is no safe foot leg; the bot rests",
         !Upkeep::SafeLeg(Upkeep::SafeLegKind::Foot, road, hubB) && !toOther.bags.repairer.safe &&
-            !Has(otherHub, GoalKind::Errand) && Top(otherHub) && Top(otherHub)->kind == GoalKind::Rest,
+            !Has(otherHub, GoalKind::Errand) && Top(otherHub) && Top(otherHub)->kind == GoalKind::SickWait,
         Summary(otherHub));
     Add(checks, "S3 road: two places that each have a road to H share nothing",
         !Upkeep::ShareArea(road, road) && !Upkeep::SafeLeg(Upkeep::SafeLegKind::Foot, road, road), "");
+    Ranked const roadWithoutRepairer = Rank(stone, toOther);
+    Add(checks, "road: to a hub without a repairer the ready stone is offered",
+        Top(roadWithoutRepairer) && Top(roadWithoutRepairer)->kind == GoalKind::Errand &&
+            Top(roadWithoutRepairer)->reason == SICK_HEARTH_REASON,
+        Summary(roadWithoutRepairer));
     Upkeep::SafeAreas const passable = grave(false, true, false, false);
-    Situation noRoad = placed(away, passable, hubA);
-    noRoad.sickHearthSafe = true;
-    Ranked const stoneIn = Rank(stone, noRoad);
-    Situation roadStone = toHub;
-    roadStone.sickHearthSafe = true;
-    Ranked const roadNoStone = Rank(stone, roadStone);
+    Ranked const stoneIn = Rank(stone, placed(away, passable, hubA));
+    Ranked const roadNoStone = Rank(stone, toHub);
     Add(checks,
         "S4 road: without a road (the way passable) the grave is outside and the stone in is offered as today; with "
         "the road the errand in H comes first",
@@ -1948,21 +2804,12 @@ inline void SickSafeAreas(std::vector<Check>& checks)
     Add(checks,
         "S5 road: RoadAsked is false for a hub that is not safe (a town of the other side), that holds the bot, that "
         "lies in the bot's own area or beyond the walk's reach",
-        Upkeep::RoadAsked(Upkeep::HubSafe(false, true, false), false, false, true) &&
-            !Upkeep::RoadAsked(Upkeep::HubSafe(true, true, false), false, false, true) &&
+        Upkeep::RoadAsked(Upkeep::HubSafe(false, false, true, false), false, false, true) &&
+            !Upkeep::RoadAsked(Upkeep::HubSafe(false, true, true, false), false, false, true) &&
             !Upkeep::RoadAsked(true, true, false, true) && !Upkeep::RoadAsked(true, false, true, true) &&
             !Upkeep::RoadAsked(true, false, false, false) && !Upkeep::IsSafe(grave(true, false, false, false)) &&
             !Upkeep::IsSafe(grave(true, true, true, false)) && !Upkeep::IsSafe(grave(true, true, false, true)),
         "");
-
-    // A level 60 bot in its side's zone that ends at 20: the zone is safe, its errand runs there
-    Snapshot old = sickBot(60);
-    old.bagFree = 0;
-    Situation lowZone = placed(base, low(LOW_ZONE, 20, true, 60), low(LOW_ZONE, 20, true, 60));
-    lowZone.route = nullptr;
-    Ranked const oldSells = Rank(old, lowZone);
-    Add(checks, "sick: a level 60 bot in a zone of its side that ends at level 20 gets its errand",
-        Top(oldSells) && Top(oldSells)->kind == GoalKind::Errand && oldSells.sickGoal, Summary(oldSells));
 
     // A healthy bot's options do not read the sick facts
     Snapshot healthy = full;
@@ -2061,12 +2908,11 @@ inline void Routes(std::vector<Check>& checks)
         RoutePlan safe = route;
         safe.safeVisits = true;
         Situation sickSafe = questing;
-        sickSafe.sickSafeHere = true;
         sickSafe.route = &safe;
         Ranked const visits = Goals::Rank(sick, sickSafe);
         Option const* visit = routeOf(visits);
         Add(checks, "route: a sick bot's route of safe visits passes the sick gate, peaceful and in the safe area",
-            visit && visit->peaceful && visit->safeStops && Has(visits, GoalKind::Rest), Summary(visits));
+            visit && visit->peaceful && visit->safeStops && Has(visits, GoalKind::SickWait), Summary(visits));
         sickSafe.route = &route;
         Ranked const field = Goals::Rank(sick, sickSafe);
         bool const dropped = std::any_of(field.dropped.begin(), field.dropped.end(), [](Dropped const& one)
@@ -2074,7 +2920,7 @@ inline void Routes(std::vector<Check>& checks)
         Add(checks,
             "route: a sick bot's route built without the safe test is dropped (sick): it rests (mutant: "
             "AddRoute marks every route)",
-            !routeOf(field) && dropped && Top(field) && Top(field)->kind == GoalKind::Rest, Summary(field));
+            !routeOf(field) && dropped && Top(field) && Top(field)->kind == GoalKind::SickWait, Summary(field));
     }
 
     RoutePlan const none;
@@ -2209,18 +3055,19 @@ inline void Routes(std::vector<Check>& checks)
         trip.camp = CLASS_CAMP;
         trip.place = {EASTERN, bot.position.x + 400.0f, bot.position.y, bot.position.z};
         trip.travelMinutes = 4.0f;
-        trip.xp = 300.0f;
-        trip.bonus = 3000.0f;
+        trip.count = 1.0f;
+        trip.bonus = ClassQuests::CLASS_BONUS_QUESTS;
         auto const lone = [](Option const& one)
         { return one.targetType == TargetType::Camp && one.target == CLASS_CAMP; };
 
         // Questing-3 QT5a part D (QT5-pingpong.md section 10): under routes the kept near route carries the class
-        // quests its orders take: no trip for them, its rate lifted above the best other option as a bonus (a
-        // gather worth far more than the route's own rate, as at the giver's camp), which never makes a running
-        // bot leave its goal; a route that does not take the quest leaves the trip, which wins
+        // quests its orders take: no trip for them, the class quest's worth over the route's minutes its bonus, and
+        // the class quest's place in the order of kinds (QU37) ranks it above a grind earning more than the route's
+        // own rate, as at the giver's camp; a bot running the grind takes it at a moment. A route that does not take
+        // the quest leaves the trip, which wins
         Situation routed = Base();
         routed.routeMoves = true;
-        routed.classBonus = {{CLASS_QUEST, 3000.0f}};
+        routed.classBonus = {{CLASS_QUEST, ClassQuests::CLASS_BONUS_QUESTS}};
         routed.classTrips = {trip};
         routed.spots = {Spot(11, 75.0f, 10.0f)};
         RoutePlan taking = SampleRoute(bot, 120.0f);
@@ -2241,23 +3088,24 @@ inline void Routes(std::vector<Check>& checks)
         Option const* const spot = spotOf(carried);
         Option const* const plainSpot = spotOf(tripRanked);
         Option const* const plainRoute = routeOf(tripRanked);
-        bool replanStays = false;
+        bool replanTakes = false;
         if (spot)
         {
             ReplanInput in;
             in.current = {spot->kind, spot->target, spot->valuePerMinute, false, false, spot->targetType};
             in.fresh = &carried;
             in.delta.situation = true;
-            replanStays = Goals::ReplanDecision(in).verdict == ReplanVerdict::Stay;
+            Replan const taken = Goals::ReplanDecision(in);
+            replanTakes = taken.verdict == ReplanVerdict::Switch && taken.chosen && IsRoute(*taken.chosen);
         }
         Add(checks,
-            "class quest (QT5a D): under routes the near route that takes it carries it, first with its lift as its "
-            "bonus and no trip beside it, though a grind earns more than its own rate; a bot running the grind "
-            "stays (bonus rule); a route that does not take it leaves the trip, which is first (mutant: takes() "
-            "reading no order)",
+            "class quest (QT5a D): under routes the near route that takes it carries it, first with the quest's worth "
+            "over its minutes as its bonus and no trip beside it, though a grind earns more than its own rate; a bot "
+            "running the grind takes it at a moment (QU37); a route that does not take it leaves the trip, which is "
+            "first (mutant: takes() reading no order)",
             nearFirst && IsRoute(*nearFirst) && nearFirst->target == 0 && nearFirst->bonus > 0.0f &&
                 !has(carried, lone) && spot && plainSpot && plainRoute &&
-                plainSpot->valuePerMinute > plainRoute->valuePerMinute && replanStays && has(tripRanked, lone) &&
+                plainSpot->valuePerMinute > plainRoute->valuePerMinute && replanTakes && has(tripRanked, lone) &&
                 lone(tripRanked.options.front()) && plainRoute->bonus == 0.0f,
             Summary(carried) + " / " + Summary(tripRanked));
     }
@@ -2320,7 +3168,7 @@ inline void Routes(std::vector<Check>& checks)
         return made;
     };
     Situation job = Base();
-    job.remembered = {{7}, {9}, {}};
+    job.remembered = {{7}, {9}, {}, {}};
     GoalPlan const made = Goals::PlanGoals(bot, RouteContext{}, job, build);
     GoalPlan const again = Goals::PlanGoals(bot, RouteContext{}, job, build);
     std::uint32_t const builtTwice = builds;
@@ -2363,19 +3211,17 @@ inline void Routes(std::vector<Check>& checks)
         "copper weight " + std::to_string(poorCopper) + " and " + std::to_string(routeCopper) + ", need factor " +
             std::to_string(poorModel.need.factor) + " (flush " + std::to_string(flushFactor) + ")");
 
-    // QT26's exit: a bot short of its reserve ranks a grind spot that earns money above the route of a quest that
-    // pays money, priced at the old copper weight (its need factor: before) and at the new one (the exchange: after).
-    // Short means a factor at or above the exchange, so the new weight does not raise the route's worth for it
+    // QT26's exit: a bot short of its reserve keeps the route of a quest that pays money above a grind spot that earns
+    // money (QU37: the quest goal before an interest; QT26 ranked the spot first), priced at the old copper weight (its
+    // need factor: before) and at the new one (the exchange: after). Questing-4 QU38: a quest's money counts nothing,
+    // so both prices give one worth
     QuestRecord paying;
     paying.id = 1;
     paying.level = 10;
     paying.xpBase = 840;
     paying.copperReward = 500;
-    auto const worthAt = [&](float copper)
-    {
-        return Take::Worth(nullptr, paying, poor.level, poor.race, poor.cls, 1.0f, copper, 0,
-                           [](std::uint32_t) { return 0.0f; });
-    };
+    auto const worthAt = [&](float /*copper*/)
+    { return Take::Worth(nullptr, paying, poor.level, poor.race, poor.cls, 0, [](std::uint32_t) { return 0.0f; }); };
     float const before = worthAt(poorModel.need.factor);
     float const after = worthAt(RouteWeightsFor(poorModel).copper);
     constexpr std::uint32_t SHORT_SPOT = 31;
@@ -2387,19 +3233,19 @@ inline void Routes(std::vector<Check>& checks)
     Ranked const beforeRanked = Goals::Rank(poor, spotJob);
     spotJob.route = &afterRoute;
     Ranked const afterRanked = Goals::Rank(poor, spotJob);
-    auto const spotAboveRoute = [&](Ranked const& ranked)
+    auto const routeAboveSpot = [&](Ranked const& ranked)
     {
         std::size_t const spot =
             std::min(RankOf(ranked, GoalKind::Grind, SHORT_SPOT), RankOf(ranked, GoalKind::Money, SHORT_SPOT));
         auto const route = std::find_if(ranked.options.begin(), ranked.options.end(), IsRoute);
         return route != ranked.options.end() &&
-               spot < static_cast<std::size_t>(std::distance(ranked.options.begin(), route));
+               static_cast<std::size_t>(std::distance(ranked.options.begin(), route)) < spot;
     };
     Add(checks,
-        "route: a bot short of its reserve ranks a money spot above a money quest's route, at the need factor's price "
-        "(before) and at the exchange's (after), and the route's worth does not rise for it",
-        poorModel.need.shortOfReserve && spotAboveRoute(beforeRanked) && spotAboveRoute(afterRanked) &&
-            after <= before && after > 0.0f,
+        "route: a bot short of its reserve keeps a money quest's route above a money spot, at the need factor's price "
+        "(before) and at the exchange's (after), and the quest's money moves its worth at neither (QU38)",
+        poorModel.need.shortOfReserve && routeAboveSpot(beforeRanked) && routeAboveSpot(afterRanked) &&
+            after == before && after > 0.0f,
         "worth before " + std::to_string(before) + ", after " + std::to_string(after) +
             "; before: " + Summary(beforeRanked) + "; after: " + Summary(afterRanked));
 }
@@ -2428,29 +3274,27 @@ inline void HeldFromQuests(std::vector<Check>& checks)
 
 // Questing only (questing WQ37, WQ.50 item 5): the keep list as the test's setting states it, written here and not
 // read from the rule. Quests (the route, class quests), a move to another zone, rest,
-// the hearthstone, a bag, an errand for full bags or a repair; money only while a due repair or training is unpayable
-inline bool QuestingKept(Option const& option, bool moneyAllowed)
+// the hearthstone, a bag, an errand for full bags or a repair. Money is only strength's earning (SG8), not kept
+inline bool QuestingKept(Option const& option)
 {
     switch (option.kind)
     {
         case GoalKind::Quest:
         case GoalKind::MoveZone:
-        case GoalKind::Rest:
+        case GoalKind::SickWait:
         case GoalKind::Hearth:
         case GoalKind::BuyBag:
             return true;
         case GoalKind::Errand:
             return option.reason == "bags_full" || option.reason == "bags_full_vendor_near" ||
                    option.reason == "repair";
-        case GoalKind::Money:
-            return moneyAllowed;
         default:
             return false;
     }
 }
 
 // With the setting no option outside the keep list is ranked, and each one the same bot is ranked without it is named
-// dropped as questing_only; over generated bots (money, wear, training, bags, health, questing inputs) that every
+// dropped as questing_only; over generated bots (money, wear, bags, questing inputs) that every
 // forbidden kind is offered without the setting, and every kept one ranked with it, so the check is not vacuous. The
 // model builds no TravelElsewhere option (only a bridge order sets one), so none is generated here
 inline void QuestingOnly(std::vector<Check>& checks)
@@ -2493,91 +3337,84 @@ inline void QuestingOnly(std::vector<Check>& checks)
 
     for (std::uint32_t const money : {0u, 300u, FLUSH})
         for (int const worn : {0, 1, 2})  // none, a repair the gold pays, one it does not
-            for (bool const training : {false, true})
-                for (std::uint16_t const free : {std::uint16_t{8}, std::uint16_t{2}, std::uint16_t{0}})
-                    for (bool const hurt : {false, true})
-                        for (bool const questing : {true, false})  // the route, nothing to quest
+            for (std::uint16_t const free : {std::uint16_t{8}, std::uint16_t{2}, std::uint16_t{0}})
+                for (bool const questing : {true, false})  // the route, nothing to quest
+                {
+                    Snapshot bot = Bot(10, money);
+                    bot.skills = {{HERBALISM, 40, 75}};
+                    bot.bagFree = free;
+                    bot.hearth = {1, 9950.0f, 2280.0f, 0.0f};  // Darnassus: a far bind
+                    if (worn)
+                    {
+                        bot.durabilityPercent = 5;
+                        bot.lowestDurabilityPercent = 0;
+                        bot.brokenItems = 1;
+                        bot.repairCheapest = worn == 1 ? 40 : FLUSH + 1;
+                    }
+                    Situation situation = Base();
+                    RoutePlan const route = SampleRoute(bot);
+                    if (questing)
+                    {
+                        situation.route = &route;
+                        // The craft queue and the far bind outrank a grind: only beside the quest inputs
+                        situation.craft = {1000000.0f, 3.0f, 2.0f};
+                        situation.inns = {{701, {EASTERN, -9460.0f, 20.0f, 0.0f}, 60.0f, true, false}};
+                        situation.inns.front().rating = HOME_RATING_MIN;  // NQ1: quests call it back
+                    }
+                    situation.spots = {Spot(11, 150.0f, 10.0f), Spot(12, 45.0f, 50.0f)};
+                    situation.nodes = {herb};
+                    situation.waters = {fishing};
+                    situation.bags.sellableSlots = 10;
+                    situation.bags.vendor = {77, 1.0f, true};
+                    situation.bagOffers = {{4496, 77, 1.0f, 400, 6, 0}};
+                    Ranked const off = Rank(bot, situation);
+                    situation.questingOnly = true;
+                    Ranked const on = Rank(bot, situation);
+                    ++cases;
+                    for (Option const& option : off.options)
+                    {
+                        if (QuestingKept(option))
+                            continue;
+                        offered[static_cast<std::size_t>(option.kind)] = true;
+                        craftOffered = craftOffered || option.reason == "craft";
+                        bool const dropped = std::any_of(on.dropped.begin(), on.dropped.end(),
+                                                         [&option](Dropped const& entry)
+                                                         {
+                                                             return entry.kind == option.kind &&
+                                                                    entry.target == option.target &&
+                                                                    entry.reason == QUESTING_ONLY_REASON;
+                                                         });
+                        if (!dropped && named)
                         {
-                            Snapshot bot = Bot(10, money);
-                            bot.skills = {{HERBALISM, 40, 75}};
-                            bot.bagFree = free;
-                            bot.hearth = {1, 9950.0f, 2280.0f, 0.0f};  // Darnassus: a far bind
-                            if (worn)
-                            {
-                                bot.durabilityPercent = 5;
-                                bot.lowestDurabilityPercent = 0;
-                                bot.brokenItems = 1;
-                                bot.repairCheapest = worn == 1 ? 40 : FLUSH + 1;
-                            }
-                            Situation situation = Base();
-                            RoutePlan const route = SampleRoute(bot);
-                            if (questing)
-                            {
-                                situation.route = &route;
-                                // The craft queue and the far bind outrank a grind: only beside the quest inputs
-                                situation.craft = {1000000.0f, 3.0f, 2.0f};
-                                situation.inns = {{701, {EASTERN, -9460.0f, 20.0f, 0.0f}, 60.0f, true, false}};
-                                situation.bindSeconds = FAR_BIND_SECONDS;
-                            }
-                            situation.spots = {Spot(11, 150.0f, 10.0f), Spot(12, 45.0f, 50.0f)};
-                            situation.nodes = {herb};
-                            situation.waters = {fishing};
-                            situation.bags.sellableSlots = 10;
-                            situation.bags.vendor = {77, 1.0f, true};
-                            situation.bagOffers = {{4496, 77, 1.0f, 400, 6, 0}};
-                            situation.healthPercent = hurt ? 30.0f : 100.0f;
-                            situation.trainingUnpayable = training;
-                            Ranked const off = Rank(bot, situation);
-                            situation.questingOnly = true;
-                            Ranked const on = Rank(bot, situation);
-                            ++cases;
-                            bool const moneyAllowed = training || (worn != 0 && bot.repairCheapest > bot.money);
-                            for (Option const& option : off.options)
-                            {
-                                if (QuestingKept(option, moneyAllowed))
-                                    continue;
-                                offered[static_cast<std::size_t>(option.kind)] = true;
-                                craftOffered = craftOffered || option.reason == "craft";
-                                bool const dropped = std::any_of(on.dropped.begin(), on.dropped.end(),
-                                                                 [&option](Dropped const& entry)
-                                                                 {
-                                                                     return entry.kind == option.kind &&
-                                                                            entry.target == option.target &&
-                                                                            entry.reason == QUESTING_ONLY_REASON;
-                                                                 });
-                                if (!dropped && named)
-                                {
-                                    named = false;
-                                    fault += " not named: " + ChoiceWord(option) + " " + option.reason + ";";
-                                }
-                            }
-                            for (Option const& option : on.options)
-                            {
-                                kept[static_cast<std::size_t>(option.kind)] = true;
-                                repairKept =
-                                    repairKept || (option.kind == GoalKind::Errand && option.reason == "repair");
-                                if (!QuestingKept(option, moneyAllowed) && keptOnly)
-                                {
-                                    keptOnly = false;
-                                    fault += " ranked: " + Summary(on) + ";";
-                                }
-                            }
-                            if (skippedRows.empty() && !on.dropped.empty())
-                            {
-                                std::vector<GoalLog::Row> const rows = GoalLog::Rows(on);
-                                if (rows.size() > 1)
-                                    skippedRows = rows;
-                            }
+                            named = false;
+                            fault += " not named: " + ChoiceWord(option) + " " + option.reason + ";";
                         }
+                    }
+                    for (Option const& option : on.options)
+                    {
+                        kept[static_cast<std::size_t>(option.kind)] = true;
+                        repairKept = repairKept || (option.kind == GoalKind::Errand && option.reason == "repair");
+                        if (!QuestingKept(option) && keptOnly)
+                        {
+                            keptOnly = false;
+                            fault += " ranked: " + Summary(on) + ";";
+                        }
+                    }
+                    if (skippedRows.empty() && !on.dropped.empty())
+                    {
+                        std::vector<GoalLog::Row> const rows = GoalLog::Rows(on);
+                        if (rows.size() > 1)
+                            skippedRows = rows;
+                    }
+                }
 
     std::string missing;
-    for (GoalKind const kind : {GoalKind::Grind, GoalKind::Gather, GoalKind::Fish, GoalKind::Money})
+    for (GoalKind const kind : {GoalKind::Grind, GoalKind::Gather, GoalKind::Fish})
         if (!offered[static_cast<std::size_t>(kind)])
             missing += std::string(" offered ") + KindWord(kind);
     if (!craftOffered)
         missing += " offered craft";
-    for (GoalKind const kind :
-         {GoalKind::Quest, GoalKind::Rest, GoalKind::Hearth, GoalKind::BuyBag, GoalKind::Errand, GoalKind::Money})
+    for (GoalKind const kind : {GoalKind::Quest, GoalKind::Hearth, GoalKind::BuyBag, GoalKind::Errand})
         if (!kept[static_cast<std::size_t>(kind)])
             missing += std::string(" kept ") + KindWord(kind);
     if (!repairKept)
@@ -2637,7 +3474,8 @@ inline void OwnStops(std::vector<Check>& checks)
         need.vendor = MOUNT_VENDOR;
         return need;
     };
-    auto const training = [](std::uint64_t funded, bool due)
+    // NQ7: pressing with TRAIN_PRESSING abilities waiting, else one waiting (wanted)
+    auto const training = [](std::uint64_t funded, bool pressing)
     {
         Need need;
         need.order = NeedOrder::Training;
@@ -2645,7 +3483,8 @@ inline void OwnStops(std::vector<Check>& checks)
         need.copper = SPELL_PRICE * 3;
         need.cheapest = SPELL_PRICE;
         need.funded = funded;
-        need.due = due;
+        need.units = pressing ? UpkeepNeeds::TRAIN_PRESSING : 1;
+        need.due = pressing;
         need.trainer = CLASS_TRAINER;
         return need;
     };
@@ -2697,8 +3536,8 @@ inline void OwnStops(std::vector<Check>& checks)
         base.route = &nearRoute;
         Ranked const ranked = Rank(bot, filled(base, {riding(RIDING_PRICE, RIDING_TRAINER)}));
         Option const* top = Top(ranked);
-        ridingWins = ridingWins && TopIs(ranked, GoalKind::Errand, RIDING_TRAINER, RIDING_REASON) && top->due &&
-                     top->peaceful && Has(ranked, GoalKind::Quest);
+        ridingWins = ridingWins && TopIs(ranked, GoalKind::Errand, RIDING_TRAINER, RIDING_REASON) &&
+                     top->level >= NeedLevel::Pressing && top->peaceful && Has(ranked, GoalKind::Quest);
         ridingDetail += std::to_string(level) + ": " + Summary(ranked) + "; ";
     }
     Add(checks,
@@ -2723,10 +3562,10 @@ inline void OwnStops(std::vector<Check>& checks)
     Ranked const trainShort = Rank(bot, unpaid);
     Ranked const notDue = Rank(bot, filled(base, {training(SPELL_PRICE * 3, false)}));
     Add(checks,
-        "own stop: class training due and paid (TrainingErrandDue) is offered the trip to the trainer; short of the "
-        "cheapest spell or not due by upkeep's levels, none",
-        TopIs(train, GoalKind::Errand, CLASS_TRAINER, TRAINING_REASON) && Top(train)->due &&
-            !Has(trainShort, GoalKind::Errand) && unpaid.trainingUnpayable && !Has(notDue, GoalKind::Errand),
+        "own stop: class training pressing and paid (TrainingLevel) is offered the trip to the trainer; short of the "
+        "cheapest spell or only wanted (one ability waiting), none",
+        TopIs(train, GoalKind::Errand, CLASS_TRAINER, TRAINING_REASON) && Top(train)->level >= NeedLevel::Pressing &&
+            !Has(trainShort, GoalKind::Errand) && !Has(notDue, GoalKind::Errand),
         Summary(train) + " / " + Summary(trainShort) + " / " + Summary(notDue));
 
     // The trip's worth is upkeep's verdict, not a threshold of the goal model: a far trainer is offered as a near one,
@@ -2740,8 +3579,8 @@ inline void OwnStops(std::vector<Check>& checks)
     Add(checks,
         "own stop: the worth is upkeep's (R1): a trainer 45 minutes away is still the due trip, one without a known "
         "walk is none",
-        TopIs(farRanked, GoalKind::Errand, RIDING_TRAINER, RIDING_REASON) && Top(farRanked)->due &&
-            !Has(unknownRanked, GoalKind::Errand),
+        TopIs(farRanked, GoalKind::Errand, RIDING_TRAINER, RIDING_REASON) &&
+            Top(farRanked)->level >= NeedLevel::Pressing && !Has(unknownRanked, GoalKind::Errand),
         Summary(farRanked) + " / " + Summary(unknownRanked));
 
     // Training and riding both due: one errand option, named by training (the needs' fixed order), both in its worth
@@ -2761,7 +3600,7 @@ inline void OwnStops(std::vector<Check>& checks)
     Ranked const sale = Rank(full, bags);
     Add(checks, "own stop: full bags with riding due make one due errand, named by the sale",
         errands(sale) == 1 && Top(sale) && Top(sale)->kind == GoalKind::Errand && Top(sale)->target == 77 &&
-            Top(sale)->due,
+            Top(sale)->level >= NeedLevel::Pressing,
         Summary(sale));
 
     // A hunter without a pet: the tame trip to the beast's spawn, which fights (not peaceful). A sick bot handed over
@@ -2774,7 +3613,6 @@ inline void OwnStops(std::vector<Check>& checks)
     sickHunter.sickMs = 60000;
     sickHunter.sickErrandOpen = true;
     Situation sickTame = tame;
-    sickTame.sickSafeHere = true;
     Ranked const sickRanked = Rank(sickHunter, sickTame);
     Situation held = tame;
     held.fightsHeld = true;
@@ -2782,9 +3620,10 @@ inline void OwnStops(std::vector<Check>& checks)
     Add(checks,
         "own stop: a hunter without a pet is offered the tame trip (not peaceful), not while sick and not under "
         "nofight",
-        TopIs(tamed, GoalKind::Errand, BEAST, PET_REASON) && tameTop->due && !tameTop->peaceful &&
-            tameTop->place.x == spawn.x && !Has(sickRanked, GoalKind::Errand) && dropped(sickRanked, SICK_REASON) &&
-            !Has(heldRanked, GoalKind::Errand) && dropped(heldRanked, NOFIGHT_REASON),
+        TopIs(tamed, GoalKind::Errand, BEAST, PET_REASON) && tameTop->level >= NeedLevel::Pressing &&
+            !tameTop->peaceful && tameTop->place.x == spawn.x && !Has(sickRanked, GoalKind::Errand) &&
+            dropped(sickRanked, SICK_REASON) && !Has(heldRanked, GoalKind::Errand) &&
+            dropped(heldRanked, NOFIGHT_REASON),
         Summary(tamed) + " / " + Summary(sickRanked) + " / " + Summary(heldRanked));
 
     // Riding and training pass the sick gate like any errand: peaceful, and offered when the stop is in the safe area
@@ -2792,9 +3631,7 @@ inline void OwnStops(std::vector<Check>& checks)
     sickBot.sickMs = 60000;
     sickBot.sickErrandOpen = true;
     Situation safe = filled(base, {riding(RIDING_PRICE, RIDING_TRAINER)}, true);
-    safe.sickSafeHere = true;
     Situation unsafe = filled(base, {riding(RIDING_PRICE, RIDING_TRAINER)}, false);
-    unsafe.sickSafeHere = true;
     Ranked const sickSafe = Rank(sickBot, safe);
     Ranked const sickUnsafe = Rank(sickBot, unsafe);
     Add(checks, "own stop: a sick bot handed over gets the due riding trip to a trainer in its safe area, none outside",
@@ -2847,16 +3684,16 @@ inline void OwnStops(std::vector<Check>& checks)
         needs.needs.back().beastAt = beastAt;
         Situation situation = base;
         NeedBridge::Fill(situation, NeedBridge::InputsOf(needs));
-        situation.trainersSeen = seen;
+        situation.classTrainersSeen = seen;
         NeedBridge::PlaceOwnStops(situation, needs, index, bot.race, bot.cls, bot.position, bot.runSpeed);
         return situation;
     };
-    Situation const plain = placedBy({{OTHER_SPAWN, 1.0f, false}, {OWN_SPAWN, 3.0f, false}}, spawn);
+    Situation const plain = placedBy({{OTHER_SPAWN, 1.0f, false, {}}, {OWN_SPAWN, 3.0f, false, {}}}, spawn);
     Situation const sickPlaced =
-        placedBy({{OTHER_SPAWN, 1.0f, true}, {OWN_SPAWN, 3.0f, false}, {FAR_SPAWN, 5.0f, true}}, spawn);
+        placedBy({{OTHER_SPAWN, 1.0f, true, {}}, {OWN_SPAWN, 3.0f, false, {}}, {FAR_SPAWN, 5.0f, true, {}}}, spawn);
     Place farBeast = spawn;
     farBeast.x += WorldTravel::ERRAND_MAX_WALK_MINUTES * 60.0f * bot.runSpeed + 100.0f;
-    Situation const noneSeen = placedBy({{OTHER_SPAWN, 1.0f, false}}, farBeast);
+    Situation const noneSeen = placedBy({{OTHER_SPAWN, 1.0f, false, {}}}, farBeast);
     float const beastMinutes = WorldTravel::WalkMinutes(
         std::hypot(spawn.x - bot.position.x, spawn.y - bot.position.y, spawn.z - bot.position.z), bot.runSpeed);
     Add(checks,
@@ -2868,6 +3705,75 @@ inline void OwnStops(std::vector<Check>& checks)
         std::to_string(plain.training.walkMinutes) + " " + std::to_string(sickPlaced.training.walkMinutes) + " " +
             std::to_string(plain.pet.walkMinutes) + " " + std::to_string(noneSeen.training.walkMinutes) + " " +
             std::to_string(noneSeen.pet.walkMinutes));
+
+    // NQ7 (NQ.20): a far class trainer by the journey. The job prices each map's first serving trainer (one of
+    // another class near by serves not) by the travel cost, at most TRAINER_SEARCHES of them; no route leaves one out,
+    // and a map past the allowance is not asked even when it would be nearer (mutant: no cap)
+    constexpr std::uint32_t KALIMDOR_MAP = 1;
+    constexpr std::uint32_t OUTLAND_MAP = 530;
+    constexpr std::uint32_t QUICK_MAP = 4;
+    constexpr float FAR_JOURNEY_SECONDS = FAR_WALK * 60.0f;
+    std::uint32_t journeys = 0;
+    TravelCost const journey = [&journeys](Place const&, Place const& to)
+    {
+        ++journeys;
+        return to.map == KALIMDOR_MAP  ? FAR_JOURNEY_SECONDS
+               : to.map == OUTLAND_MAP ? TRAVEL_NO_ROUTE
+               : to.map == QUICK_MAP   ? 60.0f
+                                       : 3600.0f;
+    };
+    std::vector<StopSeen> const farSeen = {
+        {OTHER_SPAWN, 1.0f, false, {EASTERN, 0.0f, 0.0f, 0.0f}},
+        {OWN_SPAWN, -1.0f, false, {KALIMDOR_MAP, 0.0f, 0.0f, 0.0f}},
+        {FAR_SPAWN, -1.0f, false, {KALIMDOR_MAP, 9.0f, 0.0f, 0.0f}},
+        {OWN_SPAWN, -1.0f, false, {OUTLAND_MAP, 0.0f, 0.0f, 0.0f}},
+        {OWN_SPAWN, -1.0f, false, {2, 0.0f, 0.0f, 0.0f}},
+        {OWN_SPAWN, -1.0f, false, {3, 0.0f, 0.0f, 0.0f}},
+        {OWN_SPAWN, -1.0f, false, {QUICK_MAP, 0.0f, 0.0f, 0.0f}},
+    };
+    Situation farPlaced = base;
+    {
+        UpkeepNeeds::NeedList needs;
+        needs.needs = {training(SPELL_PRICE, true)};
+        NeedBridge::Fill(farPlaced, NeedBridge::InputsOf(needs));
+        farPlaced.classTrainersSeen = farSeen;
+        NeedBridge::PlaceOwnStops(farPlaced, needs, index, bot.race, bot.cls, bot.position, bot.runSpeed, journey);
+    }
+    Add(checks,
+        "far trainer (NQ7): each map's first serving trainer priced by the journey, at most 4 asked; another class's "
+        "near trainer and a map without a route are left out, a nearer map past the allowance is not asked",
+        farPlaced.training.walkMinutes == FAR_WALK && journeys == NeedBridge::TRAINER_SEARCHES,
+        std::to_string(farPlaced.training.walkMinutes) + " min, " + std::to_string(journeys) + " journeys");
+
+    // The trip of its own: pressing training is offered the trainer 45 minutes and a continent away (no price in
+    // experience); a running order with little of its quest left keeps it waiting, the checkpoint takes it; one
+    // ability waiting (wanted) makes no option however the trainer lies
+    Situation pressingFar = filled(base, {training(SPELL_PRICE, true)});
+    pressingFar.training.walkMinutes = farPlaced.training.walkMinutes;
+    Situation wantedFar = filled(base, {training(SPELL_PRICE, false)});
+    wantedFar.training.walkMinutes = farPlaced.training.walkMinutes;
+    Ranked const farTrain = Rank(bot, pressingFar);
+    Ranked const farWanted = Rank(bot, wantedFar);
+    ReplanInput order;
+    order.current = {GoalKind::Quest, 0, 0.0f, false, false, TargetType::Route};
+    order.fresh = &farTrain;
+    order.orderRuns = true;
+    order.finishFirst = true;
+    order.delta.situation = true;
+    Replan const during = ReplanDecision(order);
+    order.delta = Delta{};
+    order.delta.checkpoint = true;
+    Replan const atCheckpoint = ReplanDecision(order);
+    Option const* const farTop = Top(farTrain);
+    Add(checks,
+        "far trainer (NQ7): pressing training 45 minutes away is the trip of its own (journey plus visit), kept "
+        "waiting during an order with little left and taken at the checkpoint; wanted training makes no option",
+        TopIs(farTrain, GoalKind::Errand, CLASS_TRAINER, TRAINING_REASON) && farTop->level == NeedLevel::Pressing &&
+            std::abs(farTop->minutes - (FAR_WALK + VISIT_MINUTES)) < 0.01f && during.verdict == ReplanVerdict::Stay &&
+            during.deferred && atCheckpoint.verdict == ReplanVerdict::Switch &&
+            atCheckpoint.reason == TRAINING_REASON && !Has(farWanted, GoalKind::Errand),
+        Summary(farTrain) + " / " + ReplanWord(during.verdict) + " " + during.reason + " / " +
+            ReplanWord(atCheckpoint.verdict) + " " + atCheckpoint.reason + " / " + Summary(farWanted));
 
     // NR14c: the plan names the lists the next snapshot seeks (the map thread's FillOwnStopsSeen does no search for a
     // bot with none of the three due): due riding wants the trainers and the mount vendors, due training the
@@ -2899,22 +3805,722 @@ inline void OwnStops(std::vector<Check>& checks)
             trainingSkipped + " " + trainingOtherSkipped);
 }
 
+// Questing-4 QU37 (QU.21, 3.6 rule 4): the order of kinds. One planted pair per adjacent pair of the table, the lower
+// one at ten times the higher one's figure: the higher still ranks first. Options of one kind keep their own figure;
+// the replan takes a higher kind (a need as a pick-up), keeps the margin inside a kind and stays with a lower one
+inline void KindOrder(std::vector<Check>& checks)
+{
+    auto const made = [](GoalKind kind, std::uint32_t target, TargetType type, char const* reason)
+    {
+        Option option = Made(kind, target, 1.0f, 10.0f);
+        option.targetType = type;
+        option.reason = reason;
+        return option;
+    };
+    auto const times = [](Option option, float factor)
+    {
+        option.valuePerMinute *= factor;
+        option.value *= factor;
+        option.bonus *= factor;
+        return option;
+    };
+    auto const said = [](Replan const& replan)
+    {
+        return std::string(ReplanWord(replan.verdict)) + " " + replan.reason + (replan.deferred ? " deferred" : "") +
+               (replan.chosen ? " " + ChoiceWord(*replan.chosen) : "");
+    };
+    Option forced = made(GoalKind::SickWait, 1, TargetType::Default, SICK_REASON);
+    forced.forced = true;
+    Option due = made(GoalKind::Errand, 2, TargetType::Default, "repair");
+    due.level = NeedLevel::Pressing;
+    Option classTrip = made(GoalKind::Quest, 7, TargetType::Camp, ClassQuests::REASON_WORD);
+    classTrip.bonus = classTrip.valuePerMinute;
+    Option const route = made(GoalKind::Quest, 0, TargetType::Route, ROUTE_REASON);
+    Option const errand = made(GoalKind::Errand, 4, TargetType::Default, "bags_full");
+    Option const grind = made(GoalKind::Grind, 11, TargetType::Default, "xp");
+    std::vector<std::pair<char const*, Option>> const table = {
+        {"forced", forced},
+        {"due", due},
+        {"offer", made(GoalKind::Join, 3, TargetType::Default, "offer")},
+        {"errand", errand},
+        {"bag", made(GoalKind::BuyBag, 5, TargetType::Default, "bag_worth_price")},
+        {"hearth", made(GoalKind::Hearth, 6, TargetType::Default, "bind_far")},
+        {"class trip", classTrip},
+        {"quest route", route},
+        {"gather", made(GoalKind::Gather, 8, TargetType::Default, "node")},
+        {"fish", made(GoalKind::Fish, 9, TargetType::Default, "income")},
+        {"grind", grind}};
+    for (std::size_t i = 0; i + 1 < table.size(); ++i)
+    {
+        Ranked const ranked = Fresh({times(table[i + 1].second, 10.0f), table[i].second});
+        Add(checks,
+            std::string("kinds: ") + table[i].first + " ranks before " + table[i + 1].first +
+                " at ten times its figure",
+            Top(ranked) && SameTarget(*Top(ranked), table[i].second), Summary(ranked));
+    }
+    Option const farRoute = made(GoalKind::Quest, 12, TargetType::Route, ROUTE_FAR_REASON);
+    Ranked const nearFirst = Fresh({farRoute, times(route, 2.0f)});
+    Ranked const farFirst = Fresh({route, times(farRoute, 2.0f)});
+    Add(checks, "kinds: the near and the far route keep their own figure between them",
+        Top(nearFirst) && Top(nearFirst)->target == 0 && Top(farFirst) && Top(farFirst)->target == 12,
+        Summary(nearFirst) + " / " + Summary(farFirst));
+
+    // The builder's own options: a grind spot at ten times the quest route's figure still loses
+    Snapshot const bot = Bot(20, FLUSH);
+    Situation situation = Base(20);
+    RoutePlan const nearRoute = NearRoute(bot, situation, 600.0f, 0.0f, 6.0f);
+    situation.route = &nearRoute;
+    situation.spots = {Spot(41, 1100.0f, 0.0f, 19, 21)};
+    Ranked const ranked = Rank(bot, situation);
+    Option const* const spot = Find(ranked, GoalKind::Grind, 41);
+    Add(checks, "kinds: a grind spot at ten times the quest route's figure still loses",
+        Top(ranked) && IsRoute(*Top(ranked)) && spot && spot->valuePerMinute > 9.0f * Top(ranked)->valuePerMinute,
+        Summary(ranked));
+
+    // The replan: a lower kind stays at ten times the figure, a higher one switches at a tenth of it
+    Option const onRoute = times(route, 100.0f);
+    ReplanInput in;
+    in.current = {GoalKind::Quest, 0, 100.0f, false, false, TargetType::Route};
+    in.delta.checkpoint = true;
+    Ranked const grindAbove = Fresh({times(grind, 1000.0f), onRoute});
+    in.fresh = &grindAbove;
+    Replan const stays = ReplanDecision(in);
+    in.current = {GoalKind::Grind, 11, 1000.0f, false, false};
+    Ranked const routeBelow = Fresh({times(grind, 1000.0f), times(route, 10.0f)});
+    in.fresh = &routeBelow;
+    Replan const back = ReplanDecision(in);
+    Add(checks, "replan: a lower kind stays at ten times the figure, a higher kind switches at a tenth of it",
+        stays.verdict == ReplanVerdict::Stay && stays.reason == "current_best" &&
+            back.verdict == ReplanVerdict::Switch && back.chosen && IsRoute(*back.chosen),
+        said(stays) + ", " + said(back));
+
+    // The class trip (QT.36; J1 dropped): never breaks an order under way, starts at its end
+    in.current = {GoalKind::Quest, 0, 100.0f, false, false, TargetType::Route};
+    in.delta = {};
+    in.delta.situation = true;
+    in.orderRuns = true;
+    Ranked const classAbove = Fresh({times(classTrip, 10.0f), onRoute});
+    in.fresh = &classAbove;
+    Replan const classWaits = ReplanDecision(in);
+    in.delta.situation = false;
+    in.delta.orderEnd = true;
+    Replan const classAtEnd = ReplanDecision(in);
+    Add(checks, "replan: a class trip at a tenth of the route's figure waits for the order and starts at its end",
+        classWaits.verdict == ReplanVerdict::Stay && classWaits.deferred && classWaits.reason == "order_first" &&
+            classAtEnd.verdict == ReplanVerdict::Switch && classAtEnd.chosen && classAtEnd.chosen->target == 7,
+        said(classWaits) + ", " + said(classAtEnd));
+
+    // A need its own rule offers (Top 2): picked up at a moment, never breaking an order under way, but a rest at its
+    // situation moment
+    in.delta = {};
+    in.delta.situation = true;
+    Ranked const errandAbove = Fresh({errand, onRoute});
+    in.fresh = &errandAbove;
+    Replan const errandWaits = ReplanDecision(in);
+    in.orderRuns = false;
+    Replan const errandTaken = ReplanDecision(in);
+    Add(checks, "replan: a need at a hundredth of the route's figure is picked up, never breaking an order under way",
+        errandWaits.verdict == ReplanVerdict::Stay && errandWaits.deferred && errandWaits.reason == "order_first" &&
+            errandTaken.verdict == ReplanVerdict::PickUp && errandTaken.chosen && errandTaken.chosen->target == 4,
+        said(errandWaits) + ", " + said(errandTaken));
+    // A forced goal stays until it ends: a need at a thousand times its figure does not break in
+    in.orderRuns = false;
+    in.delta = {};
+    in.delta.situation = true;
+    in.current = {GoalKind::SickWait, 1, 1.0f, false, false};
+    Ranked const sick = Fresh({forced, times(errand, 1000.0f)});
+    in.fresh = &sick;
+    Replan const sickStays = ReplanDecision(in);
+    Add(checks, "replan: a forced goal stays until it ends, a need at a thousand times its figure waits",
+        sickStays.verdict == ReplanVerdict::Stay, said(sickStays));
+
+    // Inside a kind the margin stands (round 3's near and far route)
+    in.current = {GoalKind::Quest, 0, 100.0f, false, false, TargetType::Route};
+    in.delta = {};
+    in.delta.checkpoint = true;
+    Ranked const slightly = Fresh({times(farRoute, 110.0f), onRoute});
+    in.fresh = &slightly;
+    Replan const keeps = ReplanDecision(in);
+    Ranked const clearly = Fresh({times(farRoute, 200.0f), onRoute});
+    in.fresh = &clearly;
+    Replan const moves = ReplanDecision(in);
+    Add(checks, "replan: near against far route keeps the figure and the margin",
+        keeps.verdict == ReplanVerdict::Stay && moves.verdict == ReplanVerdict::Switch && moves.chosen &&
+            moves.chosen->target == 12,
+        said(keeps) + ", " + said(moves));
+}
+
+// Questing-4 QU37c (3.6 rule 4): a trip of the bot's profession is variation at a checkpoint of its quest goal. The
+// same seed gives the same draw, never two without a quest order done between (the flag; goal-apply checks that an
+// order done clears it), never without the profession, and the share over generated bots follows their taste
+inline void Variation(std::vector<Check>& checks)
+{
+    auto const said = [](Replan const& replan)
+    {
+        return std::string(ReplanWord(replan.verdict)) + " " + replan.reason +
+               (replan.chosen ? " " + ChoiceWord(*replan.chosen) : "");
+    };
+
+    // The ranking keeps the trip of the bot's profession, not a kill circuit's (no skill) nor a fishing interest's
+    Snapshot herbalist = Bot(20, FLUSH);
+    herbalist.skills = {{HERBALISM, 100, 150}};
+    Snapshot const unskilled = Bot(20, FLUSH);
+    Situation nodes = Base(20);
+    RoutePlan const nearRoute = NearRoute(herbalist, nodes, 600.0f, 0.0f, 6.0f);
+    nodes.route = &nearRoute;
+    GatherNode herb;
+    herb.id = 81;
+    herb.skill = HERBALISM;
+    herb.required = 50;
+    herb.walkMinutes = 0.5f;
+    herb.copperWorth = 60.0f;
+    GatherNode kills;
+    kills.id = 82;
+    kills.walkMinutes = 0.5f;
+    kills.copperWorth = 60.0f;
+    kills.stops = {1, 2};
+    nodes.nodes = {herb, kills};
+    Ranked const herbs = Rank(herbalist, nodes);
+    Ranked const noHerbs = Rank(unskilled, nodes);
+    GatherNode water;
+    water.id = 40;
+    water.walkMinutes = 1.0f;
+    water.gatherMinutes = 10.0f;
+    water.copperWorth = 300.0f;
+    water.pleasureMinutes = 5.0f;
+    Situation waters = Base(20);
+    waters.route = &nearRoute;
+    waters.waters = {water};
+    Snapshot fisher = Bot(20, FLUSH);
+    fisher.skills = {{FISHING_SKILL, 100, 150}};
+    TraitRules::BotTraits fond;
+    fond.Interests[0] = static_cast<std::uint8_t>(TraitRules::Interest::Fishing) + 1;
+    Snapshot dreamer = Bot(20, FLUSH);
+    dreamer.traits = fond;
+    Snapshot keen = fisher;
+    keen.traits = fond;
+    Ranked const fished = Rank(fisher, waters);
+    Ranked const dreamed = Rank(dreamer, waters);
+    Ranked const keenly = Rank(keen, waters);
+    bool const kept = herbs.variation && herbs.variation->kind == GoalKind::Gather && herbs.variation->target == 81 &&
+                      fished.variation && fished.variation->kind == GoalKind::Fish;
+    bool const notWithout = !noHerbs.variation && Has(dreamed, GoalKind::Fish) && !dreamed.variation;
+    Add(checks,
+        "variation: the plan keeps the trip of the bot's gathering or fishing profession, never one without it (a kill "
+        "circuit, a fishing interest alone; mutant: ownInterest for the profession)",
+        kept && notWithout && fished.variationChance > 0.0f &&
+            std::fabs(keenly.variationChance - std::min(1.0f, fished.variationChance * VARIATION_INTEREST_FACTOR)) <
+                1e-6f,
+        Summary(herbs) + " / " + Summary(noHerbs) + " / " + Summary(dreamed));
+
+    // The decision: taken at a checkpoint of the quest goal; not again before an order done, not at another moment,
+    // not on the trip itself, not below a need, not without a trip of the profession
+    Option route = Made(GoalKind::Quest, 0, 100.0f, 10.0f);
+    route.targetType = TargetType::Route;
+    route.reason = ROUTE_REASON;
+    Option gather = Made(GoalKind::Gather, 81, 1000.0f, 10.0f);
+    gather.profession = true;
+    Option errand = Made(GoalKind::Errand, 4, 1.0f, 10.0f);
+    errand.reason = "bags_full";
+    Ranked sure = Fresh({route, gather});
+    sure.variation = gather;
+    sure.variationChance = 1.0f;
+    Ranked needFirst = Fresh({errand, route, gather});
+    needFirst.variation = gather;
+    needFirst.variationChance = 1.0f;
+    Ranked const noTrip = Fresh({route, gather});
+    ReplanInput in;
+    in.current = {GoalKind::Quest, 0, 100.0f, false, false, TargetType::Route};
+    in.delta.checkpoint = true;
+    in.botKey = 7;
+    in.ordersDone = 3;
+    in.fresh = &sure;
+    Replan const taken = ReplanDecision(in);
+    in.variationTaken = true;
+    Replan const twice = ReplanDecision(in);
+    in.variationTaken = false;
+    in.delta = {};
+    in.delta.orderEnd = true;
+    Replan const atOrderEnd = ReplanDecision(in);
+    in.delta = {};
+    in.delta.stall = true;
+    Replan const atStall = ReplanDecision(in);
+    in.delta = {};
+    in.delta.checkpoint = true;
+    in.current = {GoalKind::Gather, 81, 1000.0f, false, false};
+    Replan const onTrip = ReplanDecision(in);
+    in.current = {GoalKind::Quest, 0, 100.0f, false, false, TargetType::Route};
+    in.fresh = &needFirst;
+    Replan const need = ReplanDecision(in);
+    in.fresh = &noTrip;
+    Replan const without = ReplanDecision(in);
+    Add(checks,
+        "variation: a checkpoint of the quest goal takes the trip by its draw; not again before an order done, not at "
+        "an order's end or a stall without a checkpoint, not on the trip, not below a need, not without the trip",
+        taken.verdict == ReplanVerdict::Switch && taken.reason == VARIATION_REASON && taken.chosen &&
+            taken.chosen->target == 81 && taken.variationSeed == VariationSeed(7, 3) &&
+            twice.verdict == ReplanVerdict::Stay && !twice.variationSeed && !atOrderEnd.variationSeed &&
+            !atStall.variationSeed && !onTrip.variationSeed && need.verdict == ReplanVerdict::PickUp && need.chosen &&
+            need.chosen->kind == GoalKind::Errand && without.verdict == ReplanVerdict::Stay,
+        said(taken) + ", " + said(twice) + ", " + said(atOrderEnd) + ", " + said(atStall) + ", " + said(onTrip) + ", " +
+            said(need) + ", " + said(without));
+
+    // Planner PN24 (PN.32): a checkpoint no job was asked for draws from the held plan as the fresh plan would,
+    // whatever moments it holds; only the variation is taken (a need waits for the next plan), and not twice
+    in.fresh = &sure;
+    in.delta = {};
+    in.delta.stall = true;
+    std::optional<Replan> const held = HeldVariation(in);
+    in.fresh = &needFirst;
+    std::optional<Replan> const heldNeed = HeldVariation(in);
+    in.fresh = &noTrip;
+    std::optional<Replan> const heldNone = HeldVariation(in);
+    in.fresh = &sure;
+    in.variationTaken = true;
+    std::optional<Replan> const heldTwice = HeldVariation(in);
+    in.variationTaken = false;
+    in.delta = {};
+    in.delta.checkpoint = true;
+    Add(checks,
+        "variation: the held plan's draw at a checkpoint without a job is the fresh plan's (same seed, same trip); "
+        "nothing below a need, without the trip, or a second time (mutant: the draw without the checkpoint)",
+        held && held->reason == VARIATION_REASON && held->chosen && held->chosen->target == 81 &&
+            held->variationSeed == taken.variationSeed && !heldNeed && !heldNone && !heldTwice,
+        held ? said(*held) : std::string("none"));
+
+    // The same seed gives the same draw, and the goal row's ref replays it
+    in.fresh = &sure;
+    sure.variationChance = 0.5f;
+    std::size_t same = 0;
+    std::size_t replayed = 0;
+    std::size_t drawn = 0;
+    std::vector<std::uint32_t> seeds;
+    constexpr std::uint32_t COUNTS = 400;
+    for (std::uint32_t count = 0; count < COUNTS; ++count)
+    {
+        in.ordersDone = count;
+        Replan const first = ReplanDecision(in);
+        Replan const second = ReplanDecision(in);
+        std::uint32_t const seed = VariationSeed(in.botKey, count);
+        seeds.push_back(seed);
+        same += first.verdict == second.verdict && first.variationSeed == second.variationSeed &&
+                seed == VariationSeed(in.botKey, count);
+        if (!first.variationSeed)
+        {
+            replayed += !VariationDrawn(seed, sure.variationChance);
+            continue;
+        }
+        ++drawn;
+        std::vector<GoalLog::Row> const rows = GoalLog::VariationRows(sure, *first.chosen, *first.variationSeed);
+        replayed += rows.size() == 1 && rows[0].ref == seed && rows[0].reason == VARIATION_REASON &&
+                    rows[0].choice == ChoiceWord(gather) && !rows[0].alternatives.empty() &&
+                    rows[0].alternatives[0].choice == ChoiceWord(route) && VariationDrawn(rows[0].ref, 0.5f);
+    }
+    std::sort(seeds.begin(), seeds.end());
+    std::size_t const distinct = static_cast<std::size_t>(std::unique(seeds.begin(), seeds.end()) - seeds.begin());
+    Add(checks,
+        "variation: the same seed gives the same draw, the goal row carries the seed as ref and replays the draw, "
+        "and each order count draws anew",
+        same == COUNTS && replayed == COUNTS && distinct == COUNTS && drawn > COUNTS / 4 && drawn < COUNTS * 3 / 4,
+        std::to_string(same) + " same, " + std::to_string(replayed) + " replayed, " + std::to_string(distinct) +
+            " seeds, " + std::to_string(drawn) + " drawn of " + std::to_string(COUNTS));
+
+    // The share over generated bots follows the taste: all within 3 %, each quarter of the tastes within 6 % of its
+    // chance, the quarters' shares rising; the taste's mean near VARIATION_TASTE_MEAN, the interest raising each chance
+    constexpr std::uint32_t BOTS = 4000;
+    constexpr std::uint32_t DRAWS = 50;
+    std::array<double, 4> expected{};
+    std::array<double, 4> got{};
+    std::array<double, 4> draws{};
+    double tasteSum = 0.0;
+    bool interestRaises = true;
+    for (std::uint32_t key = 1; key <= BOTS; ++key)
+    {
+        float const taste = VariationTaste(key);
+        float const chance = VariationChance(key, false);
+        tasteSum += taste;
+        interestRaises = interestRaises && std::fabs(VariationChance(key, true) -
+                                                     std::min(1.0f, chance * VARIATION_INTEREST_FACTOR)) < 1e-6f;
+        std::size_t const quarter = taste < 0.35f ? 0 : taste < 0.5f ? 1 : taste < 0.65f ? 2 : 3;
+        for (std::uint32_t count = 0; count < DRAWS; ++count)
+            got[quarter] += VariationDrawn(VariationSeed(key, count), chance) ? 1.0 : 0.0;
+        expected[quarter] += static_cast<double>(chance) * DRAWS;
+        draws[quarter] += DRAWS;
+    }
+    double const allGot = got[0] + got[1] + got[2] + got[3];
+    double const allExpected = expected[0] + expected[1] + expected[2] + expected[3];
+    bool quarters = true;
+    std::string text = "taken " + std::to_string(static_cast<long>(allGot)) + " of expected " +
+                       std::to_string(static_cast<long>(allExpected)) + "; shares";
+    for (std::size_t i = 0; i < got.size(); ++i)
+    {
+        quarters = quarters && expected[i] > 0.0 && std::fabs(got[i] / expected[i] - 1.0) < 0.06 &&
+                   (i == 0 || got[i] / draws[i] > got[i - 1] / draws[i - 1]);
+        text += " " + std::to_string(draws[i] > 0.0 ? got[i] / draws[i] : 0.0);
+    }
+    double const meanTaste = tasteSum / BOTS;
+    Add(checks,
+        "variation: over 4000 generated bots the share taken follows the taste (all within 3 %, each quarter of "
+        "tastes within 6 % and rising; mutant: a chance without the taste)",
+        std::fabs(allGot / allExpected - 1.0) < 0.03 && quarters &&
+            std::fabs(meanTaste - VARIATION_TASTE_MEAN) < 0.02 && interestRaises,
+        text + "; mean taste " + std::to_string(meanTaste));
+}
+
+// Profession coverage WPC29 (WPC.22): the session. (a) its tier lies between strength and the quest goal; (b) a
+// checkpoint with a session due switches to it, reason session; (c) an order running defers it as any higher tier,
+// never a break-off; (d) a due or pressing need goes first and ends a session under way; (e) the session ends at its
+// time, its closed lag or its last stop, and the next quest order follows; (f) below the orders between there is no
+// session and the variation draw stays. Every invariant beside a control the change it guards would flip
+inline SessionRules::SkillState LaggingHerbs(std::uint32_t value, std::uint32_t reference)
+{
+    SessionRules::SkillState state;
+    state.skill = HERBALISM;
+    state.value = value;
+    state.max = 75;
+    state.reference = reference;
+    state.nodesAboveShare = 0.8f;
+    return state;
+}
+
+inline Ranked SessionRanked(std::uint32_t value, std::uint32_t reference, std::uint32_t ordersSince, bool asked)
+{
+    Snapshot bot = Bot(15, FLUSH);
+    bot.skills = {{HERBALISM, static_cast<std::uint16_t>(value), 75}};
+    Situation situation = Base(15);
+    GatherNode node;
+    node.id = 81;
+    node.skill = HERBALISM;
+    node.required = 1;
+    node.walkMinutes = 0.5f;
+    node.copperWorth = 60.0f;
+    node.skillPoints = 5.0f;
+    situation.nodes = {node};
+    situation.sessionAsked = asked;
+    situation.session.ordersSinceSession = ordersSince;
+    situation.session.skills = {LaggingHerbs(value, reference)};
+    return Rank(bot, situation);
+}
+
+inline void Session(std::vector<Check>& checks)
+{
+    auto const said = [](Replan const& replan)
+    {
+        return std::string(ReplanWord(replan.verdict)) + " " + replan.reason +
+               (replan.chosen ? " " + std::to_string(replan.chosen->target) : std::string());
+    };
+    auto const sessionOf = [](Ranked const& ranked) -> Option const*
+    {
+        for (Option const& option : ranked.options)
+            if (option.session)
+                return &option;
+        return nullptr;
+    };
+
+    auto const sessionWord = [&sessionOf](Ranked const& ranked)
+    {
+        return std::string(ranked.session ? SessionRules::ReasonWord(ranked.session->verdict.reason) : "none") +
+               (sessionOf(ranked) ? "+marked" : "");
+    };
+
+    // (a) The order of kinds: class quest, strength, session, quest goal, interest; the same gather unmarked ranks
+    // among the kinds without quest work (control)
+    Option classTrip = Made(GoalKind::Quest, 7, 1.0f);
+    classTrip.targetType = TargetType::Camp;
+    Option earning = Made(GoalKind::Money, 8, 0.5f);
+    earning.strength = true;
+    Option quest = Made(GoalKind::Quest, 0, 100.0f);
+    quest.targetType = TargetType::Route;
+    quest.reason = ROUTE_REASON;
+    Option lap = Made(GoalKind::Gather, 82, 0.1f);
+    lap.profession = true;
+    lap.session = true;
+    Option plain = lap;
+    plain.session = false;
+    Option grind = Made(GoalKind::Grind, 9, 200.0f);
+    Ranked const ordered = Fresh({grind, quest, lap, earning, classTrip});
+    std::vector<Tier> tiers;
+    for (Option const& option : ordered.options)
+        tiers.push_back(TierOf(option));
+    Option pressing = Made(GoalKind::Errand, 4, 0.1f);
+    pressing.level = NeedLevel::Pressing;
+    pressing.session = true;  // a session never lowers an option above its tier
+    Add(checks,
+        "session (a): a session option ranks after strength and before the quest goal; unmarked the same lap ranks "
+        "after the quest goal (control); a marked option above the tier keeps its place",
+        tiers == std::vector<Tier>{Tier::ClassQuest, Tier::Strength, Tier::Session, Tier::Quest, Tier::Interest} &&
+            std::string(TierWord(Tier::Session)) == "session" && TierOf(plain) == Tier::Interest &&
+            TierOf(pressing) == Tier::Due,
+        Summary(ordered));
+
+    // The builder: at a checkpoint a lagging herbalist's lap is the session; at its reference, before the orders
+    // between or away from a checkpoint, none (controls)
+    Ranked const due = SessionRanked(1, 65, 5, true);
+    Ranked const level = SessionRanked(65, 65, 5, true);
+    Ranked const early = SessionRanked(1, 65, 0, true);
+    Ranked const away = SessionRanked(1, 65, 5, false);
+    Option const* const marked = sessionOf(due);
+    Add(checks,
+        "session: the checkpoint's plan marks the lagging profession's lap (reason due, its skill, reference and the "
+        "working time bounded); no session at the reference, before the orders between, or away from a checkpoint",
+        marked && marked->kind == GoalKind::Gather && marked->target == 81 && TierOf(*marked) == Tier::Session &&
+            due.session && due.session->verdict.chosen && due.session->verdict.reason == SessionRules::Reason::Due &&
+            due.session->reference == 65 && due.session->value == 1 &&
+            due.session->verdict.minutes <= SessionRules::SESSION_MINUTES && !sessionOf(level) && level.session &&
+            level.session->verdict.reason == SessionRules::Reason::AtReference && !sessionOf(early) && early.session &&
+            early.session->verdict.reason == SessionRules::Reason::OrdersBetween && !sessionOf(away) && !away.session,
+        Summary(due) + " / " + Summary(level) + " / " + Summary(early) + " / " + Summary(away) + " | " +
+            sessionWord(due) + " " + sessionWord(level) + " " + sessionWord(early));
+
+    // (b) A checkpoint of the quest goal switches to the session, reason session; the same lap unmarked stays below
+    // the quest goal (control)
+    Ranked sessionPlan = Fresh({quest, lap});
+    Ranked plainPlan = Fresh({quest, plain});
+    ReplanInput in;
+    in.current = {GoalKind::Quest, 0, 100.0f, false, false, TargetType::Route};
+    in.delta.checkpoint = true;
+    in.botKey = 7;
+    in.ordersDone = 3;
+    in.fresh = &sessionPlan;
+    Replan const taken = ReplanDecision(in);
+    in.fresh = &plainPlan;
+    Replan const unmarked = ReplanDecision(in);
+    Add(checks,
+        "session (b): a checkpoint switches to the session with reason session; unmarked the lap stays below (control)",
+        taken.verdict == ReplanVerdict::Switch && taken.reason == SESSION_REASON && taken.chosen &&
+            taken.chosen->target == 82 && unmarked.verdict == ReplanVerdict::Stay,
+        said(taken) + ", " + said(unmarked));
+
+    // (c) An order under way: the session waits for its end (deferred, order_first), exactly as a class quest of a
+    // higher tier does (control); without the order the same moment switches (control)
+    in.fresh = &sessionPlan;
+    in.delta = {};
+    in.delta.situation = true;
+    in.orderRuns = true;
+    Replan const running = ReplanDecision(in);
+    Ranked classPlan = Fresh({quest, classTrip});
+    in.fresh = &classPlan;
+    Replan const classRunning = ReplanDecision(in);
+    in.fresh = &sessionPlan;
+    in.orderRuns = false;
+    Replan const free = ReplanDecision(in);
+    Add(checks,
+        "session (c): an order under way is never broken off by a session: deferred to its end as a class quest is; "
+        "with no order under way the same moment switches (control)",
+        running.verdict == ReplanVerdict::Stay && running.deferred && running.reason == "order_first" &&
+            classRunning.verdict == ReplanVerdict::Stay && classRunning.deferred &&
+            free.verdict == ReplanVerdict::Switch && free.chosen && free.chosen->target == 82,
+        said(running) + ", " + said(classRunning) + ", " + said(free));
+
+    // (d) A pressing need goes first at the checkpoint (the session waits for the next plan); without it the session
+    // is taken (control). Over a session under way a pressing need ends it as `need`, a wanted errand keeps it
+    Option need = Made(GoalKind::Errand, 4, 1.0f, 10.0f);
+    need.level = NeedLevel::Pressing;
+    need.reason = "repair";
+    Ranked needPlan = Fresh({need, quest, lap});
+    in.delta = {};
+    in.delta.checkpoint = true;
+    in.fresh = &needPlan;
+    Replan const needFirst = ReplanDecision(in);
+    in.fresh = &sessionPlan;
+    Replan const noNeed = ReplanDecision(in);
+
+    auto plan = std::make_shared<GoalPlan>();
+    plan->sessionAsked = true;
+    SessionPlan chosen;
+    chosen.verdict.chosen = true;
+    chosen.verdict.candidate = 0;
+    chosen.verdict.minutes = SessionRules::SESSION_MINUTES;
+    chosen.chosen = {SessionRules::SessionKind::Lap, HERBALISM, 15.0, 2.0, 5.0, true};
+    chosen.reference = 65;
+    chosen.value = 1;
+    plan->ranked.session = chosen;
+    auto const runner = [&plan]()
+    {
+        GoalApply::BotGoals goals;
+        goals.plan = plan;
+        goals.ordersDone = 3;
+        return goals;
+    };
+    GoalApply::BotGoals byNeed = runner();
+    GoalApply::SessionStart const begun = GoalApply::StartSession(byNeed, lap, 1000);
+    Option wanted = Made(GoalKind::Errand, 5, 1.0f, 5.0f);
+    wanted.level = NeedLevel::Wanted;
+    GoalApply::SessionStart const kept = GoalApply::StartSession(byNeed, wanted, 2000);
+    bool const keptRun = byNeed.sessionRun.has_value();
+    GoalApply::SessionStart const ended = GoalApply::StartSession(byNeed, need, 3000);
+    Add(checks,
+        "session (d): a pressing need goes first at the checkpoint, without it the session (control); over a session "
+        "under way a wanted errand keeps it, a pressing need ends it as need",
+        needFirst.chosen && needFirst.chosen->kind == GoalKind::Errand && noNeed.chosen && noNeed.chosen->session &&
+            begun.began && !kept.ended && keptRun && ended.ended && ended.end == GoalApply::SessionEnd::Need &&
+            !byNeed.sessionRun && byNeed.sessionOrders == 3u,
+        said(needFirst) + ", " + said(noNeed) + ", end " + GoalApply::SessionEndWord(ended.end));
+
+    // (e) The bounds: running before its time, ended at its time (the working time and the walk) or when the lag
+    // closed; its goal's last stop ends it, the orders between count from there, and the next plan without the mark
+    // takes the quest goal, while with the mark (a session under way) the lap stays first (control)
+    GoalApply::BotGoals timed = runner();
+    GoalApply::StartSession(timed, lap, 1000);
+    GoalApply::SessionRun const run = *timed.sessionRun;
+    bool const bounds = GoalApply::SessionEndOf(run, 16.9, 1) == GoalApply::SessionEnd::Running &&
+                        GoalApply::SessionEndOf(run, 17.0, 1) == GoalApply::SessionEnd::Time &&
+                        GoalApply::SessionEndOf(run, 3.0, 65) == GoalApply::SessionEnd::Closed;
+    timed.slot.Set(GoalApply::FromOption(lap, GoalApply::Source::Planner, 1000));
+    std::optional<GoalApply::SessionRun> const lastStop = GoalApply::NoteSessionEnd(timed);
+    std::uint32_t const since = GoalApply::OrdersSinceSession(timed);
+    Ranked afterPlan = Fresh({quest, plain});
+    in.current = {GoalKind::Gather, 82, 0.1f, true, false};
+    in.fresh = &afterPlan;
+    Replan const after = ReplanDecision(in);
+    in.fresh = &sessionPlan;
+    Replan const stillOn = ReplanDecision(in);
+    Add(checks,
+        "session (e): it runs to its time or its closed lag, its last stop ends it, the orders between count from "
+        "there and the next quest order follows; with the session still marked the lap stays first (control)",
+        bounds && lastStop && !timed.sessionRun && since == 0 && after.verdict == ReplanVerdict::Switch &&
+            after.chosen && after.chosen->kind == GoalKind::Quest && stillOn.chosen && stillOn.chosen->session &&
+            GoalApply::OrdersSinceSession(runner()) == SessionRules::ORDERS_BETWEEN_MAX,
+        said(after) + ", " + said(stillOn) + ", since " + std::to_string(since));
+    // No session at once after one: the plan that chose the ended session is stale (no quest order done since), and
+    // its marked lap begins none; one quest order later the same mark begins one (control)
+    GoalApply::SessionStart const stale = GoalApply::StartSession(timed, lap, 2000);
+    bool const staleRun = timed.sessionRun.has_value();
+    ++timed.ordersDone;
+    GoalApply::SessionStart const later = GoalApply::StartSession(timed, lap, 3000);
+    Add(checks,
+        "session (e): a session that ended does not begin again from the stale plan's mark; after a quest order it "
+        "does (control)",
+        !stale.began && !staleRun && later.began && timed.sessionRun.has_value(),
+        std::string(stale.began ? "stale began" : "stale none") + ", " + (later.began ? "later began" : "later none"));
+
+    // (f) Below the orders between: no session, and the variation draw stays for that bot; with a session chosen the
+    // draw is not made (control: the same sure draw)
+    Ranked earlyPlan = Fresh({quest, plain});
+    earlyPlan.variation = plain;
+    earlyPlan.variationChance = 1.0f;
+    Ranked drawnPlan = Fresh({quest, lap});
+    drawnPlan.variation = lap;
+    drawnPlan.variationChance = 1.0f;
+    in.current = {GoalKind::Quest, 0, 100.0f, false, false, TargetType::Route};
+    in.fresh = &earlyPlan;
+    Replan const draw = ReplanDecision(in);
+    in.fresh = &drawnPlan;
+    Replan const noDraw = ReplanDecision(in);
+    Add(checks,
+        "session (f): below the orders between the plan holds no session and the checkpoint's variation draw stays; a "
+        "session chosen takes the checkpoint without the draw (control)",
+        !sessionOf(early) && draw.verdict == ReplanVerdict::Switch && draw.reason == VARIATION_REASON &&
+            draw.variationSeed && noDraw.reason == SESSION_REASON && !noDraw.variationSeed,
+        said(draw) + ", " + said(noDraw));
+}
+
+// WPC29 (WPC.26): a session's craft needs no station. A tailor, leatherworker, alchemist and first aider with a queued
+// craft without a station (CraftQueue::here, walk 0) get the craft session, its errand marked and costing no walk; the
+// same queue as the fill left it before WPC.26 (no station: nothing filled) says nothing_possible (negative control);
+// a smith's station craft still walks to the station; outside a session the craft without a station opens no trip
+inline Ranked CraftSessionRanked(std::uint16_t skill, CraftQueue const& queue, bool asked)
+{
+    Snapshot bot = Bot(15, FLUSH);
+    bot.skills = {{skill, 1, 75}};
+    Situation situation = Base(15);
+    situation.craft = queue;
+    situation.craft.skill = queue.worth > 0.0f ? skill : 0;
+    situation.sessionAsked = asked;
+    situation.session.ordersSinceSession = 5;
+    SessionRules::SkillState state;
+    state.skill = skill;
+    state.value = 1;
+    state.max = 75;
+    state.reference = 65;
+    state.crafter = true;
+    situation.session.skills = {state};
+    return Rank(bot, situation);
+}
+
+inline void SessionCraft(std::vector<Check>& checks)
+{
+    auto const craftOption = [](Ranked const& ranked) -> Option const*
+    {
+        for (Option const& option : ranked.options)
+            if (option.kind == GoalKind::Errand && option.reason == "craft")
+                return &option;
+        return nullptr;
+    };
+    auto const word = [](Ranked const& ranked)
+    { return std::string(ranked.session ? SessionRules::ReasonWord(ranked.session->verdict.reason) : "none"); };
+    constexpr std::uint16_t TAILORING = 197;
+    constexpr std::uint16_t LEATHERWORKING = 165;
+    constexpr std::uint16_t ALCHEMY = 171;
+    constexpr std::uint16_t FIRST_AID = 129;
+    constexpr std::uint16_t BLACKSMITHING = 164;
+    CraftQueue here;
+    here.worth = 1000000.0f;
+    here.walkMinutes = 0.0f;
+    here.minutes = 2.0f;
+    here.safe = true;
+    here.skillPoints = 10.0f;
+    here.here = true;
+    bool all = true;
+    std::string text;
+    for (std::uint16_t const skill : {TAILORING, LEATHERWORKING, ALCHEMY, FIRST_AID})
+    {
+        Ranked const ranked = CraftSessionRanked(skill, here, true);
+        Option const* const option = craftOption(ranked);
+        bool const ok = ranked.session && ranked.session->verdict.chosen &&
+                        ranked.session->chosen.kind == SessionRules::SessionKind::Craft &&
+                        ranked.session->chosen.skill == skill && ranked.session->chosen.walkMinutes == 0.0f && option &&
+                        option->session && option->minutes == VISIT_MINUTES + here.minutes;
+        all = all && ok;
+        text += std::to_string(skill) + " " + word(ranked) + (option && option->session ? "+craft" : "") + "; ";
+    }
+    // The fill before WPC.26: a craft without a station left the queue empty
+    Ranked const before = CraftSessionRanked(TAILORING, CraftQueue{}, true);
+    CraftQueue station = here;
+    station.here = false;
+    station.walkMinutes = 3.0f;
+    Ranked const smith = CraftSessionRanked(BLACKSMITHING, station, true);
+    Ranked const unasked = CraftSessionRanked(TAILORING, here, false);
+    Ranked const stationUnasked = CraftSessionRanked(BLACKSMITHING, station, false);
+    Add(checks,
+        "session craft (WPC.26): a tailor, leatherworker, alchemist and first aider with a craft without a station get "
+        "the craft session where they stand (walk 0, the craft errand marked); without the queue nothing_possible "
+        "(negative control); a smith's station craft walks 3 min; outside a session only the station craft opens a "
+        "trip",
+        all && before.session && before.session->verdict.reason == SessionRules::Reason::NothingPossible &&
+            !craftOption(before) && smith.session && smith.session->verdict.chosen &&
+            smith.session->chosen.walkMinutes == 3.0f && craftOption(smith) && craftOption(smith)->session &&
+            !craftOption(unasked) && craftOption(stationUnasked) && !craftOption(stationUnasked)->session,
+        text + "before " + word(before) + ", smith " + word(smith) + ", unasked " +
+            (craftOption(unasked) ? "craft" : "none") + ", station unasked " +
+            (craftOption(stationUnasked) ? "craft" : "none"));
+}
+
 inline std::vector<Check> SyntheticChecks()
 {
     std::vector<Check> checks;
+    KindOrder(checks);
+    Variation(checks);
+    Session(checks);
+    SessionCraft(checks);
     Broke(checks);
     FirstZone(checks);
     Errands(checks);
     Careful(checks);
     MidTrip(checks);
+    StallNetRules(checks);
     NoFlapping(checks);
+    OrderToItsEnd(checks);
+    NeedLevelsCrossings(checks);
+    WantedAtStop(checks);
     RestAndHearth(checks);
-    HearthStays(checks);
+    HearthInvariant(checks);
     Gathering(checks);
     Fishing(checks);
     Robust(checks);
     LogRows(checks);
     DungeonEnders(checks);
+    ClassBreadcrumb(checks);
     OutsideGoal(checks);
     HiddenStops(checks);
     TargetsAndRepairs(checks);

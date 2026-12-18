@@ -11,6 +11,7 @@
 #include "Playerbots.h"
 #include "RtiTargetValue.h"
 #include "Spell.h"
+#include "Steering.h"
 #include "ThreatHelpers.h"
 #include <algorithm>
 #include <cmath>
@@ -824,8 +825,11 @@ bool ShadeOfAranStopMovingAction::Execute(Event /*event*/)
     if (!bot->isMoving())
         return false;
 
-    bot->GetMotionMaster()->Clear();
-    bot->StopMoving();
+    if (!Steering::Refuses(botAI))
+    {
+        bot->GetMotionMaster()->Clear();
+        bot->StopMoving();
+    }
     return true;
 }
 

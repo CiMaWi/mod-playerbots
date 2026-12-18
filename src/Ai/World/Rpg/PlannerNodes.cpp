@@ -31,6 +31,7 @@
 #include "StringFormat.h"
 #include "Timer.h"
 #include "TravelGraph.h"
+#include "UnreachedSpawns.h"
 
 namespace Planner
 {
@@ -48,6 +49,7 @@ enum class NodeTargetsState : uint8
 };
 
 constexpr double BYTES_PER_MB = 1024.0 * 1024.0;
+constexpr std::size_t FAR_NODES_LISTED = 10;
 
 struct LoadedRows
 {
@@ -79,6 +81,26 @@ void SetReason(NodeTargetsState state, std::string why)
     nodeState.store(state, std::memory_order_release);
 }
 
+// PN44: the field nodes a bot at the node point cannot see all spawns of, the worst named
+void LogFarSpawns(NodeTargets const& nodes, TravelGraph const& graph)
+{
+    FarSpawns const found = nodes.BeyondNodePoint(FIELD_SIGHT_YARDS, FAR_NODES_LISTED,
+                                                  [&graph](uint32 id)
+                                                  {
+                                                      TravelGraphNode const& node = graph.GetNode(graph.IndexOfId(id));
+                                                      return Spot{node.x, node.y, node.z};
+                                                  });
+    std::string worst;
+    for (FarNode const& node : found.worst)
+        worst += Acore::StringFormat("{}{} {:.0f}-{:.0f} yd {}/{}", worst.empty() ? "" : ", ", node.node, node.nearest,
+                                     node.farthest, node.beyond, node.spawns);
+    LOG_INFO("playerbots",
+             "Quest node field spawns beyond {:.0f} yd of their node point: {} of {} field nodes ({} with every "
+             "spawn beyond), {} of {} member spawns; worst (node, nearest-farthest, beyond/spawns): {}",
+             FIELD_SIGHT_YARDS, found.nodesBeyond, found.fieldNodes, found.nodesAllBeyond, found.spawnsBeyond,
+             found.spawns, worst);
+}
+
 // Whoever completed the pair: the refusal against the graph, then the publish
 void FinishNodeTargets()
 {
@@ -106,11 +128,12 @@ void FinishNodeTargets()
     NodeTargetsStats const& s = nodes->Stats();
     LOG_INFO("playerbots",
              "Quest node targets {} published: {} nodes with members, {} members ({} creature, {} object, {} "
-             "areatrigger, {} floor), {} spawns without a node, {} spawn rows without a spawn, built in {} ms, about "
-             "{:.1f} MB (estimate)",
+             "areatrigger, {} floor), {} spawns without a node, {} spawn rows without a spawn, listedLeftOut {} "
+             "(unreached spawns), built in {} ms, about {:.1f} MB (estimate)",
              build.build, s.nodes, s.members, s.membersByKind[0], s.membersByKind[1], s.membersByKind[2],
-             s.membersByKind[3], s.spawnsWithoutNode, s.rowsWithoutSpawn, s.buildMs,
+             s.membersByKind[3], s.spawnsWithoutNode, s.rowsWithoutSpawn, s.listedLeftOut, s.buildMs,
              static_cast<double>(nodes->ApproxBytes()) / BYTES_PER_MB);
+    LogFarSpawns(*nodes, graph);
     nodeBook.Publish(std::move(nodes));
     nodeState.store(NodeTargetsState::Ready, std::memory_order_release);
     PublishNodeZones();  // questing-3 QT3b: when the quest index came first
@@ -203,7 +226,7 @@ void LoadNodeTargets()
     nodeState.store(NodeTargetsState::Loaded, std::memory_order_release);
 }
 
-void BuildNodeTargets(std::vector<FieldSpawn> const& spawns)
+void BuildNodeTargets(std::vector<FieldSpawn>& spawns)
 {
     std::unique_ptr<LoadedRows> rows;
     {
@@ -215,8 +238,13 @@ void BuildNodeTargets(std::vector<FieldSpawn> const& spawns)
     auto const start = std::chrono::steady_clock::now();
     try
     {
+        // PN43: the spawns no walk reaches are no node's members or supply
+        std::uint32_t const listed =
+            LeaveOutListed(spawns, [](FieldSpawn const& s)
+                           { return !UnreachedSpawns::CauseOfSpawn(static_cast<uint8>(s.kind), s.guid).empty(); });
         auto nodes = std::make_shared<NodeTargets>(NodeTargets::Build(std::move(rows->build), rows->rows, spawns));
         rows.reset();  // the loaded rows are not kept
+        nodes->MutableStats().listedLeftOut = listed;
         nodes->MutableStats().buildMs = MsSince(start);
         {
             std::lock_guard<std::mutex> lock(nodeLock);

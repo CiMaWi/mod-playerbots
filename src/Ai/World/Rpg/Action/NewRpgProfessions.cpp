@@ -14,6 +14,7 @@
 #include "Creature.h"
 #include "ErrandRules.h"
 #include "EventLog.h"
+#include "FarTaste.h"
 #include "NewRpgErrandInternal.h"
 #include "NewRpgInternal.h"
 #include "ObjectMgr.h"
@@ -92,6 +93,7 @@ void LearnAtProfessionTrainer(PlayerbotAI* botAI, Creature* creature)
                 {
                     ++(choice == Choice::Rank ? ranks : learns);
                     uint32 const spent = before > bot->GetMoney() ? before - bot->GetMoney() : 0;
+                    SpendFunded(botAI, need, spent);
                     WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Profession, Professions::ChoiceWord(choice),
                                        Professions::ReasonWord(Reason::Access), static_cast<float>(spent), weighed,
                                        spell->SpellId);
@@ -197,8 +199,9 @@ uint32 CraftSlots(Player* bot, BankMail::CraftOrder const& order)
 // The skill path's first queued craft the bags allow (WR14; the first at a station before one without, WR14b), and the
 // nearest stations of its focus within the walk limit as the trip's stops; a vendor or other stop within
 // STOP_JOIN_YARDS of a station takes the station too. A station the bot lights itself (a cook's campfire, WR15) is
-// carried: any stop takes the craft
-void AddCraft(PlayerbotAI* botAI, Player* bot, Planner::PlannerIndexes const& indexes, float reachYards,
+// carried: any stop takes the craft. A queued craft without a station the planner ordered (a session's, WPC.26) is
+// done where the bot stands: a stop of its own there, no walk
+void AddCraft(PlayerbotAI* botAI, Player* bot, Planner::PlannerIndexes const& indexes, float reachYards, bool ordered,
               WorldTravel::ErrandSnapshot& snapshot)
 {
     std::size_t at = 0;
@@ -206,6 +209,7 @@ void AddCraft(PlayerbotAI* botAI, Player* bot, Planner::PlannerIndexes const& in
     std::optional<BankMail::CraftOrder> order = BankMail::QueuedStationCraft(botAI, worth);
     if (!order)
         order = BankMail::QueuedCraft(botAI, 0, at, worth);
+    bool const queued = order.has_value();
     // An item for the disenchant outlet (WR14c) is done where the trip stops, as a craft without a station: it joins
     if (!order)
     {
@@ -219,13 +223,22 @@ void AddCraft(PlayerbotAI* botAI, Player* bot, Planner::PlannerIndexes const& in
     snapshot.Craft = {order->spell, order->focus, worth, BankMail::CanLightOwnStation(bot, ownStation),
                       CraftSlots(bot, *order)};
     if (!order->focus)
+    {
+        snapshot.Craft.Here = ordered && queued;
+        snapshot.Craft.Place = {bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()};
         return;
+    }
 
     constexpr std::size_t STATION_STOPS = 3;
     std::vector<WorldTravel::ServiceStop> stations;
+    auto const usable = [&](Planner::Service const& spot)
+    {
+        return spot.focus == order->focus &&
+               Planner::FarTaste::HomeService(spot.zoneId, bot->getRace(), bot->GetLevel());
+    };
     for (Planner::Nearby const& found :
-         indexes.StationNearest(order->focus, bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(),
-                                bot->GetPositionZ(), STATION_STOPS, reachYards))
+         indexes.NearestWhere(Planner::ServiceKind::Station, bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(),
+                              bot->GetPositionZ(), STATION_STOPS, usable, reachYards))
     {
         Planner::Service const& station = indexes.services[found.index];
         stations.push_back(

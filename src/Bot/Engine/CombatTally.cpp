@@ -8,20 +8,73 @@
 
 namespace CombatTally
 {
-void PowerGate::Note(std::uint32_t amount, std::uint32_t nowMs, std::uint16_t row)
+void PowerGate::Note(Resource resource, std::uint32_t amount, std::uint32_t nowMs, std::uint16_t row)
 {
-    if (_thisTick && amount >= _amount)
+    auto const index = static_cast<std::size_t>(resource);
+    if (index >= GATED_RESOURCES)
         return;
 
-    _amount = amount;
-    _atMs = nowMs;
-    _row = row;
-    _thisTick = true;
+    if (row != NO_ROW && (_rowTick != _tick || amount < _rowAmount))
+    {
+        _row = row;
+        _rowAmount = amount;
+        _rowTick = _tick;
+    }
+
+    Noted& noted = _noted[index];
+    if (noted.tick == _tick && amount >= noted.amount)
+        return;
+
+    noted.amount = amount;
+    noted.atMs = nowMs;
+    noted.tick = _tick;
 }
 
-bool PowerGate::Unmet(std::uint32_t nowMs, std::uint32_t points) const
+bool PowerGate::Unmet(Resource resource, std::uint32_t nowMs, std::uint32_t points) const
 {
-    return _amount && nowMs - _atMs <= GATE_WINDOW_MS && points < _amount;
+    auto const index = static_cast<std::size_t>(resource);
+    if (index >= GATED_RESOURCES)
+        return false;
+
+    Noted const& noted = _noted[index];
+    return noted.amount && nowMs - noted.atMs <= GATE_WINDOW_MS && points < noted.amount;
+}
+
+std::uint32_t PowerGate::Recent(std::uint32_t nowMs) const
+{
+    std::uint32_t recent = 0;
+    for (std::size_t i = 0; i < GATED_RESOURCES; ++i)
+        if (_noted[i].amount && nowMs - _noted[i].atMs <= GATE_WINDOW_MS)
+            recent |= 1u << i;
+    return recent;
+}
+
+bool PowerGate::NotedThisTick(Resource resource) const
+{
+    auto const index = static_cast<std::size_t>(resource);
+    return index < GATED_RESOURCES && _noted[index].tick == _tick;
+}
+
+std::uint32_t PowerGate::Amount(Resource resource) const
+{
+    auto const index = static_cast<std::size_t>(resource);
+    return index < GATED_RESOURCES ? _noted[index].amount : 0;
+}
+
+void PowerGate::Refused(Resource resource, std::uint32_t nowMs)
+{
+    auto const index = static_cast<std::size_t>(resource);
+    if (index >= RESOURCE_COUNT)
+        return;
+
+    _refusedMs[index] = nowMs;
+    _refused |= static_cast<std::uint16_t>(1u << index);
+}
+
+bool PowerGate::RefusedWithin(Resource resource, std::uint32_t nowMs, std::uint32_t windowMs) const
+{
+    auto const index = static_cast<std::size_t>(resource);
+    return index < RESOURCE_COUNT && (_refused & (1u << index)) && nowMs - _refusedMs[index] <= windowMs;
 }
 
 void Fight::Open(std::uint32_t nowMs, std::uint32_t groupSize, TickReading const& pull, bool ranged)

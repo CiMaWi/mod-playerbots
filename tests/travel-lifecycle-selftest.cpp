@@ -783,18 +783,29 @@ struct LootAdapter
     unsigned Requests = 0;
     unsigned Releases = 0;
     uint32_t Completed = 0;
+    uint32_t HoldMs = LootInteraction::HoldMinMs;
     std::string_view CloseDetail;
 
     void Response(uint32_t gold, uint32_t stored, bool gameObject, bool leftForRoom = false)
     {
         LootInteraction::CompleteResponse(
-            State, Window, gold, stored, gameObject, leftForRoom, [&] { Deferred = Window; },
+            State, Window, gold, stored, gameObject, leftForRoom, Now, HoldMs, [&] { Deferred = Window; },
             [&]
             {
                 LeftGuid = Window;
                 Left.Leave(LootInteraction::FreeAfterStore(FreeSlots, stored));
             },
             [&] { ++Removes; }, [&] { ++Releases; });
+    }
+    // The maintenance look after the hold: the release queued (the core closes the window before the next look)
+    bool ObserveRelease()
+    {
+        return LootInteraction::ReleaseWhenDue(State, Now, [&] { ++Releases; });
+    }
+    void ReleaseAfterHold()
+    {
+        Now += HoldMs;
+        ObserveRelease();
     }
     void ObserveClose()
     {
@@ -929,6 +940,7 @@ void CheckLootLeftForRoom()
     loot.Window = loot.State.Guid;
     Check(loot.State.Open(loot.Window, loot.Now), "the corpse's loot window opens");
     loot.Response(0, 0, false, true);
+    loot.ReleaseAfterHold();
     loot.Window = 0;
     loot.ObserveClose();
     Check(loot.LeftGuid == 12 && loot.Left.Left && !loot.Removes && !loot.Deferred && loot.Releases == 1 &&
@@ -948,6 +960,7 @@ void CheckLootLeftForRoom()
     loot.Window = loot.State.Guid;
     loot.State.Open(loot.Window, loot.Now);
     loot.Response(0, 1, false);
+    loot.ReleaseAfterHold();
     loot.Window = 0;
     loot.ObserveClose();
     Check(loot.Removes == 1 && loot.CloseDetail == "closed" && loot.Completed == 1,
@@ -968,6 +981,78 @@ void CheckLootLeftForRoom()
     chest.Response(0, 0, true);
     Check(chest.Deferred == 12 && !chest.Left.Left && !chest.Removes,
           "a game object with nothing stored and nothing left keeps its time backoff");
+}
+
+// Planner PN40: the window a response answered stays open its hold, one window after another
+void CheckLootHold()
+{
+    using LootInteraction::Attempt;
+    using LootInteraction::Execute;
+    using LootInteraction::HoldMs;
+    using LootInteraction::PhaseMs;
+
+    Check(HoldMs(0, 0) == 1000 && HoldMs(1000, 0) == 2000 && HoldMs(400, 2) == 1900 && HoldMs(5000, 9) == 3000,
+          "the hold: 1 s, a drawn share of 1 s more, 0.25 s per item stored (four counted): 1 to 3 s");
+
+    auto open = [](LootAdapter& loot)
+    {
+        loot.Moving = false;
+        loot.Mounted = false;
+        Execute(loot);
+        loot.Window = loot.State.Guid;
+        return loot.State.Open(loot.Window, loot.Now);
+    };
+
+    LootAdapter held;
+    held.HoldMs = 1500;
+    Check(open(held), "the corpse's window opens");
+    held.Response(0, 2, false);
+    held.Now += 1499;
+    Check(!held.ObserveRelease() && !held.Releases && held.State.Holding, "no release before the hold has passed");
+    held.ObserveClose();
+    Check(held.State.Guid == 12 && held.CloseDetail.empty(), "the held window is no close");
+    Check(Execute(held) == Attempt::Failed && held.Requests == 1, "no second window opens while one is held");
+    held.Now += 1;
+    Check(held.ObserveRelease() && held.Releases == 1 && !held.State.Holding, "the release once the hold has passed");
+    Check(!held.ObserveRelease() && held.Releases == 1, "one release a window");
+    held.Window = 0;
+    held.ObserveClose();
+    Check(held.CloseDetail == "closed" && held.Completed == 1 && !held.State.Guid, "the core's close ends the window");
+    held.Selected = 13;
+    Check(Execute(held) == Attempt::Requested && held.Requests == 2, "the next corpse opens after the release");
+
+    LootAdapter wrap;
+    wrap.Now = 0xFFFFFF00;
+    open(wrap);
+    wrap.Response(0, 1, false);
+    wrap.Now += wrap.HoldMs - 1;
+    Check(!wrap.ObserveRelease(), "the hold across the clock's wrap: not due early");
+    wrap.Now += 1;
+    Check(wrap.ObserveRelease() && wrap.Releases == 1, "the hold across the clock's wrap: due at its end");
+
+    LootAdapter stale;
+    open(stale);
+    stale.Window = 77;
+    stale.Response(0, 1, false);
+    Check(stale.Releases == 1 && !stale.State.Holding, "a stale or unsolicited window is released at once");
+
+    LootAdapter cancel;
+    open(cancel);
+    cancel.Response(0, 1, false);
+    cancel.Cancel("combat");
+    Check(cancel.Releases == 1 && !cancel.State.Guid && !cancel.State.Holding && !cancel.Window,
+          "a cancel in the hold releases at once");
+
+    LootAdapter stuck;
+    open(stuck);
+    stuck.Response(0, 1, false);
+    stuck.ReleaseAfterHold();
+    stuck.State.Observe(stuck.Now, false);
+    Check(!stuck.State.Expired, "a released window the core has not closed waits");
+    stuck.State.Observe(stuck.Now + PhaseMs, false);
+    Check(stuck.State.Expired && LootInteraction::ConsumeExpiry(stuck.State, stuck) && stuck.Releases == 2 &&
+              !stuck.State.Guid,
+          "PhaseMs still ends a window that never closes");
 }
 
 void CheckLootScheduler()
@@ -1339,7 +1424,7 @@ void CheckSuccessorAndPartialPaths()
     Check(now > WALK_BUDGET_MS && state.Reason() == Overdue::None,
           "valid chunks to one waypoint last over ninety eligible seconds without false recovery");
 
-    for (Owner owner : {Owner::Combat, Owner::Loot, Owner::Giver, Owner::Control})
+    for (Owner owner : {Owner::Combat, Owner::Loot, Owner::Giver, Owner::Control, Owner::Steer})
     {
         ++now;
         sample(owner);
@@ -1532,7 +1617,7 @@ void CheckGeometricDetoursAndBounds()
         }
     }
 
-    for (Owner owner : {Owner::Combat, Owner::Control, Owner::Loot, Owner::Giver})
+    for (Owner owner : {Owner::Combat, Owner::Control, Owner::Loot, Owner::Giver, Owner::Steer})
     {
         state = {};
         now += 1000;
@@ -1629,8 +1714,12 @@ void CheckResponseWorkProgress()
         maintain(30101, Owner::Loot);
         loot.Response(work == 1 ? 10 : 0, work == 2 ? 1 : 0, true);
         loot.ObserveClose();
+        Check(!loot.Completed && loot.State.Guid && !loot.MayMount() && !loot.Releases && loot.State.Holding,
+              "response disposition holds the window: it neither releases, closes nor credits it");
+        loot.ReleaseAfterHold();
+        loot.ObserveClose();
         Check(!loot.Completed && loot.State.Guid && !loot.MayMount() && loot.Releases == 1,
-              "response disposition queues release but neither closes nor credits it");
+              "the hold's end queues the release but neither closes nor credits it");
         Check((loot.Deferred != 0) == (work != 2), "no-storable gameobject keeps existing retry deferral");
         loot.Window = 0;  // core processes queued work and matching release
         loot.ObserveClose();
@@ -1781,6 +1870,13 @@ void CheckOwner()
     giver.giver = true;
     Check(OwnerOf(giver) == Owner::Giver && std::string_view(ResumeWord(Owner::Giver)) == "giver",
           "a giver the follower turned aside to owns the walk and pauses its clocks (QT38)");
+    OwnerFacts steered = leg;
+    steered.loot = false;
+    steered.steered = true;
+    Check(OwnerOf(steered) == Owner::Steer && std::string_view(ResumeWord(Owner::Steer)) == "steer",
+          "the steering layer going round a creature for the walk owns it and pauses its clocks (AS18b)");
+    steered.combat = true;
+    Check(OwnerOf(steered) == Owner::Combat, "a fight comes before the layer's detour");
     leg.external = true;
     Check(OwnerOf(leg) == Owner::Exempt, "a ride or a route wait owns nothing");
     leg.combat = true;
@@ -1856,6 +1952,7 @@ int main()
     CheckMountPolicy();
     CheckLootScheduler();
     CheckLootLeftForRoom();
+    CheckLootHold();
     CheckProgressScheduler();
     CheckSuccessorAndPartialPaths();
     CheckGeometricDetoursAndBounds();

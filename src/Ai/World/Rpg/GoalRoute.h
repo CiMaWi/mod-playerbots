@@ -13,12 +13,15 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <iterator>
 #include <memory>
 #include <optional>
 #include <span>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
+#include "EliteQuestRules.h"
 #include "GoalModel.h"
 #include "NodeOffers.h"
 #include "NodeRoute.h"
@@ -27,6 +30,7 @@
 #include "PlannerSnapshot.h"
 #include "QuestFields.h"
 #include "QuestIndex.h"
+#include "QuestLogRules.h"
 #include "QuestPlanTypes.h"
 #include "QuestRoute.h"
 #include "QuestTakeRules.h"
@@ -42,6 +46,25 @@ namespace Planner
 {
 namespace GoalRoute
 {
+// Questing-4 QU23b (QU.37): the crowd the route's offers read (NodeRoute::Ask::crowd), sorted by node, from the bots
+// the world thread's pass counted on a field order at each node (CrowdingSnapshot::fieldBots). The bot's own running
+// field order at `ownNode` is left out; the snapshot may predate it, so the count errs low, the safe side. Players
+// hold no order and are never counted
+inline std::vector<NodeCrowd> CrowdOf(std::unordered_map<std::uint32_t, std::uint32_t> const& fieldBots,
+                                      std::uint32_t ownNode)
+{
+    std::vector<NodeCrowd> crowd;
+    crowd.reserve(fieldBots.size());
+    for (auto const& [node, bots] : fieldBots)
+    {
+        std::uint32_t const others = node == ownNode && bots ? bots - 1 : bots;
+        if (node && others)
+            crowd.push_back({node, others});
+    }
+    std::sort(crowd.begin(), crowd.end(), [](NodeCrowd const& a, NodeCrowd const& b) { return a.node < b.node; });
+    return crowd;
+}
+
 // A part of the build as its caller times it (questing WQ18b part 3: the service's PerfMonitor rows, where a goals
 // job's route time goes; a harness hands none in and no clock is read). Questing-2 QS21: the stops' part split by
 // NodeRoute::Meter, each reported once per build
@@ -78,23 +101,27 @@ struct Depth
     // over each node's zone and the zones the bot has seen (sorted); no zones: today's pick
     NodeZones const* zones{nullptr};
     std::span<std::uint32_t const> seenZones{};
+    // questing-4 QU48 (QU.36): the draw among equal new starts in the bot's zone (NodeRoute::Draw) over each node's
+    // zone; no zones: no draw, today's route
+    NodeZones const* drawZones{nullptr};
+    float drawMargin{NodeRoute::DRAW_MARGIN};
+    std::uint32_t drawControlPercent{NodeRoute::DRAW_CONTROL_PERCENT};
 };
 
 // The bot's prices, the route's (Build) and a zone's content's (QuestFields::ZoneContents) alike
 inline QuestFields::Pricing PricingOf(Snapshot const& bot, RouteContext const& context, Depth const& depth = {})
 {
-    float const questItemShare =  // questing WQ44
-        bot.bagSlots ? static_cast<float>(std::min(bot.questItemSlots, bot.bagSlots)) / bot.bagSlots : 0.0f;
     return {.weights = context.weights,
             .unlockBonus = context.unlockBonus,
-            .questItemShare = questItemShare,
             .level = bot.level,
             .race = bot.race,
             .cls = bot.cls,
             .upgrades = bot.upgrades,
             .rough = depth.rough,
             .taste = bot.traits ? depth.taste : nullptr,
-            .tasteBot = FarTaste::BotOf(bot.bot, bot.traits, bot.race, bot.level)};
+            .tasteBot = FarTaste::BotOf(bot.bot, bot.traits, bot.race, bot.level),
+            .chainUpgrades = bot.chainUpgrades,
+            .gearBehind = Strength::LevelOf(Strength::Part::Gear, bot.strength) != Strength::PartLevel::Fine};
 }
 
 // Questing-3 QT3a (design 4): the worth of the needs the bot holds (the log's open objectives and ready quests, no
@@ -165,6 +192,292 @@ inline void PriceMoves(std::vector<Goals::RoutePlan>& farRoutes, TravelGraph con
     }
 }
 
+// Groups-guilds WS2a: what one bot's route lists, the bot's own (Build) and each member's of a group's plan
+// (GroupRoute.h): its prices, the quests that give it no need, its log and its remembered nodes (each sorted), and the
+// needs ListNeeds lists
+struct Listing
+{
+    QuestFields::Pricing pricing;
+    std::vector<std::uint32_t> notWorked;  // given up and set aside
+    std::vector<std::uint32_t> inLog;
+    NodeMemory remembered;
+    std::vector<QuestFields::Need> needs;
+    bool safeVisits{false};                      // a sick bot's needs: its safe visits (QuestFields::SafeVisits)
+    std::vector<Goals::EliteOffer> eliteOffers;  // WS3a: the elite quests its party lacks the strength for
+    std::uint32_t yellowTakes{0};                // PN22: the yellow takes on the bot's map, before any left out
+    std::vector<std::uint32_t> farTakes;         // PT3: sorted: the far lane's takes (NodeRoute::Ask::farTakes)
+};
+
+// Groups and guilds WS3a: the bot as its fight strength reads it (EliteQuest::FightStrength)
+inline EliteQuest::Fighter FighterOf(Snapshot const& bot) { return {bot.worthHundredths, bot.healthPct, bot.level}; }
+
+inline Listing ListingOf(Snapshot const& bot, RouteContext const& context, Goals::Situation const& situation,
+                         Depth const& depth)
+{
+    Listing listing;
+    listing.pricing = PricingOf(bot, context, depth);
+    // WS3a: the bot's own fight strength; a group's plan sets its party's (GroupRoute::Build)
+    std::array<EliteQuest::Fighter, 1> const self{FighterOf(bot)};
+    listing.pricing.party = EliteQuest::FightStrength(self);
+    // Questing-4 QU36: the quests the planner set aside give no need either, for the route alone (the takes and the
+    // class quests read givenUpQuests)
+    std::vector<std::uint32_t> notDone;
+    std::set_union(situation.givenUpQuests.begin(), situation.givenUpQuests.end(), situation.setAsideQuests.begin(),
+                   situation.setAsideQuests.end(), std::back_inserter(notDone));
+    // Planner PT5: the quests whose ender was away, held out until its respawn (QuestAway::Held)
+    std::set_union(notDone.begin(), notDone.end(), situation.awayQuests.begin(), situation.awayQuests.end(),
+                   std::back_inserter(listing.notWorked));
+    for (QuestSlot const& slot : bot.quests)
+        if (slot.quest)
+            listing.inLog.push_back(slot.quest);
+    std::sort(listing.inLog.begin(), listing.inLog.end());
+    listing.remembered = situation.remembered;
+    std::sort(listing.remembered.dry.begin(), listing.remembered.dry.end());
+    std::sort(listing.remembered.shut.begin(), listing.remembered.shut.end());
+    std::sort(listing.remembered.emptied.begin(), listing.remembered.emptied.end(),
+              [](EmptiedNode const& a, EmptiedNode const& b) { return a.node < b.node; });
+    std::sort(listing.remembered.danger.begin(), listing.remembered.danger.end(),
+              [](DangerNode const& a, DangerNode const& b) { return a.node < b.node; });
+    return listing;
+}
+
+// The take rules' facts of the bot; elite and group quests only those its listing's party holds against (WS3a)
+inline Take::Facts FactsOf(Snapshot const& bot, Goals::Situation const& situation, Listing const& listing)
+{
+    return {.race = bot.race,
+            .level = bot.level,
+            .party = listing.pricing.party,
+            .rewarded = bot.rewardedQuests,
+            .inLog = listing.inLog,
+            .givenUp = situation.givenUpQuests,
+            .takeable = bot.takeable};
+}
+
+// Groups and guilds WS3a (plan 3.9 point 8): the elite and group quests the listing's party lacks the fight strength
+// for, each once with the members it lacks (EliteQuest::MissingSlots, at most MAX_PARTY in all): of `candidates` those
+// the take rules allow with elite quests allowed (Take::May with eliteGroup), and `withLog` the log's open ones (the
+// caller's when Needs leaves them out: a group size of 1 or less). Never a dungeon, raid or PvP quest or one ended only
+// inside a dungeon. Worth in quests (QuestWorth), work the objectives left by Detail::SecondsOf
+inline void ListEliteOffers(Listing& listing, QuestIndex const& index, Snapshot const& bot, Take::Facts const& facts,
+                            std::span<std::uint32_t const> candidates, bool withLog)
+{
+    EliteQuest::Party const& party = listing.pricing.party;
+    if (!party.size)
+        return;
+    auto const offer = [&listing, &index, &party](QuestRecord const& quest, QuestSlot const* slot)
+    {
+        if ((quest.flags & EliteQuest::NEVER_FLAGS) ||
+            std::any_of(listing.eliteOffers.begin(), listing.eliteOffers.end(),
+                        [&quest](Goals::EliteOffer const& held) { return held.quest == quest.id; }))
+            return;
+        std::uint32_t const slots = EliteQuest::MissingSlots(party, EliteQuest::FoeOf(quest), EliteQuest::MAX_PARTY);
+        if (!slots)
+            return;
+        float seconds = 0.0f;
+        for (std::uint32_t at = 0; at < QuestExec::ObjectiveCount(quest); ++at)
+        {
+            if (!QuestFields::Detail::Worked(quest, at))
+                continue;
+            QuestObjective const& objective = QuestExec::ObjectiveAt(quest, at);
+            std::uint32_t const left =
+                slot ? QuestFields::Detail::LeftOf(objective, *slot) : std::max<std::uint32_t>(objective.count, 1);
+            seconds += static_cast<float>(left) * QuestFields::Detail::SecondsOf(objective);
+        }
+        listing.eliteOffers.push_back({quest.id, QuestFields::QuestWorth(quest, listing.pricing, index),
+                                       seconds / 60.0f, static_cast<std::uint8_t>(slots), party.level});
+    };
+    Take::Facts open = facts;
+    open.eliteGroup = true;
+    for (std::uint32_t const id : candidates)
+        if (QuestRecord const* quest = index.Find(id))
+            if ((quest->flags & Take::GROUP_FLAGS) && !Take::May(*quest, open))
+                offer(*quest, nullptr);
+    if (!withLog)
+        return;
+    for (QuestSlot const& slot : bot.quests)
+    {
+        QuestRecord const* quest = slot.quest ? index.Find(slot.quest) : nullptr;
+        if (!quest || (slot.state & QuestPlan::SLOT_COMPLETE) || !(quest->flags & Take::GROUP_FLAGS) ||
+            Take::Holds(listing.notWorked, quest->id) || Take::IsRed(*quest, bot.level) ||
+            RefusedFor(*quest, bot.team) || Listed(*quest))
+            continue;
+        offer(*quest, &slot);
+    }
+}
+
+// The needs of the bot's route (Build): the log's open objectives and ready quests by `groupSize` (QuestFields::Needs:
+// elite, group and instance quests only above 1, or those its party holds against) and the takes the take rules allow
+// the bot of every quest given on the map of the point; with far places the takes of the game's answer given on no
+// giver of that map; a sick bot's safe visits of them. Groups-guilds WS2a: one listing for the bot alone and for each
+// member of a group; WS3a: the elite offers of its party (ListEliteOffers)
+// PN22: a take the log's accept would refuse as green beside yellow is no need (a planned take would end refused)
+inline void ListNeeds(Listing& listing, QuestIndex const& index, Snapshot const& bot, Goals::Situation const& situation,
+                      std::uint32_t groupSize, std::uint32_t mapId, float x, float y, std::size_t farPlaces,
+                      NodeRoute::Meter& meter)
+{
+    listing.needs = QuestFields::Needs(index, bot.quests, bot.team, listing.pricing, groupSize, listing.notWorked);
+    Take::Facts const facts = FactsOf(bot, situation, listing);
+    std::vector<std::uint32_t> const candidates = QuestFields::TakeCandidates(index, mapId, x, y, WHOLE_MAP_YARDS);
+    ListEliteOffers(listing, index, bot, facts, candidates, groupSize <= 1);
+    std::vector<QuestFields::Need> takes = QuestFields::TakeNeeds(index, facts, mapId, candidates, listing.pricing);
+    listing.yellowTakes = static_cast<std::uint32_t>(
+        std::count_if(takes.begin(), takes.end(), [&index, &bot](QuestFields::Need const& take)
+                      { return NodeRoute::Yellow(take.quest, index, bot.level); }));
+    auto const green = [&index, &bot, yellow = listing.yellowTakes](QuestFields::Need const& take)
+    {
+        QuestRecord const* quest = index.Find(take.quest);
+        return quest && QuestLog::GreenBesideYellow(
+                            QuestLog::GreenWork(*quest, bot.level, QuestFields::WorkLeft(*quest, {})), yellow);
+    };
+    std::erase_if(takes, green);
+    for (QuestFields::Need& take : takes)
+        listing.needs.push_back(std::move(take));
+    meter.takes += static_cast<std::uint32_t>(candidates.size());
+    // Questing-3 QT2: the far lane's takes are the quests of the game's answer that no giver of the bot's map gives
+    // (one given there is today's take, or none), at their givers on every map; after today's, so the near route's
+    // needs are today's. QT3a: a giver the bot's side cannot use gives nothing (EnderUsable, as TakeNeed)
+    if (farPlaces)
+    {
+        auto const givenHere = [&index, mapId, team = bot.team](QuestRecord const& quest)
+        {
+            return std::any_of(quest.givers.begin(), quest.givers.end(),
+                               [&index, mapId, team](std::uint32_t at)
+                               {
+                                   return at < index.places.size() && index.places[at].mapId == mapId &&
+                                          EnderUsable(index.places[at], team);
+                               });
+        };
+        std::vector<std::uint32_t> rest;
+        for (std::uint32_t const id : bot.takeable)
+            if (QuestRecord const* quest = index.Find(id))
+                if (!givenHere(*quest))
+                    rest.push_back(id);
+        std::vector<QuestFields::Need> farTakes =
+            QuestFields::TakeNeeds(index, facts, std::nullopt, rest, listing.pricing);
+        std::erase_if(farTakes, green);
+        for (QuestFields::Need& take : farTakes)
+        {
+            listing.farTakes.push_back(take.quest);
+            listing.needs.push_back(std::move(take));
+        }
+        std::sort(listing.farTakes.begin(), listing.farTakes.end());
+        listing.farTakes.erase(std::unique(listing.farTakes.begin(), listing.farTakes.end()), listing.farTakes.end());
+        ListEliteOffers(listing, index, bot, facts, rest, false);
+        meter.takes += static_cast<std::uint32_t>(rest.size());
+    }
+    // Questing-3 QT8 (NR.4): a sick bot's route holds only what needs no fight in its safe area, the hand-ins and
+    // takes at givers and enders its walk reaches inside it (the situation's test); nothing left: no route
+    if (situation.sickSafePlace)
+    {
+        listing.needs = QuestFields::SafeVisits(index, std::move(listing.needs), bot.team, situation.sickSafePlace);
+        listing.safeVisits = true;
+    }
+}
+
+// What the route's ask points into, its caller's for the build
+struct AskParts
+{
+    std::vector<NodeCrowd> crowd;
+    NodeRoute::FarPick farPick;
+    NodeRoute::Draw draw;
+};
+
+// The bot's ask (Build): at its point and height, its level, side, run speed (the search's, NodeSearchSpeed), its
+// memory, crowd, prices and wanted services, the depth's figures, its stop under way, far places, far pick and draw
+inline NodeRoute::Ask AskOf(Snapshot const& bot, RouteContext const& context, Goals::Situation const& situation,
+                            Depth const& depth, Listing const& listing, AskParts& parts, NodeRoute::Meter* meter)
+{
+    NodeRoute::Ask ask;
+    ask.mapId = bot.position.map;
+    ask.x = bot.position.x;
+    ask.y = bot.position.y;
+    ask.z = bot.position.z;
+    ask.level = bot.level;
+    ask.team = bot.team;
+    ask.deadly = &context.deadly;
+    ask.runSpeed = NodeSearchSpeed(bot.route);
+    ask.groupSize = bot.groupSize;
+    ask.givenUp = listing.notWorked;
+    ask.dryNodes = listing.remembered.dry;
+    ask.shutNodes = listing.remembered.shut;
+    ask.emptiedNodes = listing.remembered.emptied;
+    // Groups-guilds WS16b (WS.40): the danger entries against the bot alone, a party of one (ListingOf)
+    ask.dangerNodes = listing.remembered.danger;
+    ask.side = listing.pricing.party;
+    // Questing-4 QU23b: the other bots ordered to each node, as the job's snapshot counted them
+    if (context.crowding)
+        parts.crowd = CrowdOf(context.crowding->fieldBots, situation.fieldOrderNode);
+    ask.crowd = parts.crowd;
+    ask.pricing = listing.pricing;
+    ask.meter = meter;
+    ask.services = situation.wantedServices;
+    ask.maxStops = depth.maxStops;
+    ask.horizonMinutes = depth.horizonMinutes;
+    ask.boundMinutes = depth.boundMinutes;
+    ask.firstStops = depth.firstStops;
+    ask.tieMargin = depth.tieMargin;
+    // Questing-3 QT37 (QT.25): the stop the bot is walking to, the bench's where its depth names one
+    ask.underWay = depth.underWay.node ? depth.underWay : situation.underWay;
+    ask.farPlaces = situation.sickSafePlace ? 0 : depth.farPlaces;
+    // Questing-4 QU39 (QU.33): a sick bot's takes open only safe visits
+    ask.safe = situation.sickSafePlace ? &situation.sickSafePlace : nullptr;
+    // Questing-3 QT45b (QT.38): a bot with a taste and the nodes' zones picks its far places by its own factors, one in
+    // each zone other than its own (QT.39)
+    if (listing.pricing.taste && depth.zones)
+    {
+        parts.farPick = {.bot = listing.pricing.tasteBot,
+                         .numbers = *listing.pricing.taste,
+                         .zones = depth.zones,
+                         .seenZones = depth.seenZones,
+                         .zone = bot.zone};
+        ask.farPick = &parts.farPick;
+    }
+    // Questing-4 QU48 (QU.36): the bot's draw by its guid in the zone it is in
+    if (depth.drawZones && bot.zone && !situation.noDraw)
+    {
+        parts.draw = {.guid = bot.bot,
+                      .zone = bot.zone,
+                      .zones = depth.drawZones,
+                      .margin = depth.drawMargin,
+                      .controlPercent = depth.drawControlPercent};
+        ask.draw = &parts.draw;
+    }
+    return ask;
+}
+
+// The node build's plan as the goal model's: its orders (moved out of its stops), figures, gap and far routes. A
+// failed first search leaves no stop; a later one keeps the stops found and marks the route cut short
+inline Goals::RoutePlan RoutePlanOf(NodeRoute::Plan& plan)
+{
+    Goals::RoutePlan result;
+    result.orders.reserve(plan.stops.size());
+    for (Route::Stop& stop : plan.stops)
+        result.orders.push_back(std::move(stop.order));
+    result.worth = plan.worth;
+    result.minutes = plan.minutes;
+    result.walkCalls = plan.searches;
+    result.unreached = std::move(plan.unreached);
+    result.tie = static_cast<std::uint8_t>(plan.tie);
+    result.tieService = plan.tieService;
+    result.tieServiceYards = plan.tieServiceYards;
+    bool const failed = plan.failure != TravelRoute::Failure::None;
+    result.noWay = failed && result.orders.empty();
+    result.cutShort = failed && !result.orders.empty();
+    for (NodeRoute::Plan& farPlan : plan.farRoutes)
+    {
+        Goals::RoutePlan& farRoute = result.farRoutes.emplace_back();
+        for (Route::Stop& stop : farPlan.stops)
+            farRoute.orders.push_back(std::move(stop.order));
+        farRoute.worth = farPlan.worth;
+        farRoute.minutes = farPlan.minutes;
+        farRoute.walkCalls = farPlan.searches;
+        farRoute.cutShort = farPlan.failure != TravelRoute::Failure::None;
+        farRoute.handInStops = std::move(farPlan.handInStops);
+        farRoute.handIns = std::move(farPlan.handIns);
+    }
+    return result;
+}
+
 // Questing-2 QS24c: the route of the bot on its map over the travel graph's nodes (NodeRoute::Build; decisions QS.16,
 // QS.17). The needs are the log's open objectives and ready quests and the takes the take rules allow the bot of every
 // quest given on its map (no radius: a node beyond each step's bound is no stop of the route). Questing-3 QT2 (QT.31,
@@ -189,6 +502,9 @@ inline Goals::RoutePlan Build(TravelGraph const& graph, NodeTargets const& targe
     Meter own;
     if (!meter)
         meter = &own;
+    // Planner-3 PV8: the compared routes go into the result (the `compared` rows), and to a meter that asks for them
+    NodeRoute::ComparedRoutes compared;
+    NodeRoute::ComparedRoutes* const asked = std::exchange(meter->compared, &compared);
     std::array<std::uint64_t, Meter::PARTS> const nanosBefore = meter->nanos;
     std::uint64_t const farBefore = meter->farNanos;
     std::uint32_t const deadlyBefore = meter->deadlyNodes;
@@ -196,133 +512,70 @@ inline Goals::RoutePlan Build(TravelGraph const& graph, NodeTargets const& targe
     if (timer)
         begun = Meter::Clock::now();
     QuestIndex const& index = *context.quests;
-    QuestFields::Pricing const pricing = PricingOf(bot, context, depth);
-    std::vector<QuestFields::Need> needs =
-        QuestFields::Needs(index, bot.quests, bot.team, pricing, bot.groupSize, situation.givenUpQuests);
-
-    std::vector<std::uint32_t> inLog;
-    for (QuestSlot const& slot : bot.quests)
-        if (slot.quest)
-            inLog.push_back(slot.quest);
-    std::sort(inLog.begin(), inLog.end());
-    NodeMemory remembered = situation.remembered;
-    std::sort(remembered.dry.begin(), remembered.dry.end());
-    std::sort(remembered.shut.begin(), remembered.shut.end());
-    std::sort(remembered.emptied.begin(), remembered.emptied.end(),
-              [](EmptiedNode const& a, EmptiedNode const& b) { return a.node < b.node; });
-
-    NodeRoute::Ask ask;
-    ask.mapId = bot.position.map;
-    ask.x = bot.position.x;
-    ask.y = bot.position.y;
-    ask.z = bot.position.z;
-    ask.level = bot.level;
-    ask.team = bot.team;
-    ask.deadly = &context.deadly;
-    ask.runSpeed = NodeSearchSpeed(bot.route);
-    ask.groupSize = bot.groupSize;
-    ask.givenUp = situation.givenUpQuests;
-    ask.dryNodes = remembered.dry;
-    ask.shutNodes = remembered.shut;
-    ask.emptiedNodes = remembered.emptied;
-    ask.pricing = pricing;
-    ask.meter = meter;
-    ask.maxStops = depth.maxStops;
-    ask.horizonMinutes = depth.horizonMinutes;
-    ask.boundMinutes = depth.boundMinutes;
-    ask.firstStops = depth.firstStops;
-    ask.tieMargin = depth.tieMargin;
-    // Questing-3 QT37 (QT.25): the stop the bot is walking to, the bench's where its depth names one
-    ask.underWay = depth.underWay.node ? depth.underWay : situation.underWay;
-    ask.farPlaces = situation.sickSafePlace ? 0 : depth.farPlaces;
-    // Questing-3 QT45b (QT.38): a bot with a taste and the nodes' zones picks its far places by its own factors, one in
-    // each zone other than its own (QT.39)
-    NodeRoute::FarPick farPick;
-    if (pricing.taste && depth.zones)
+    Listing listing = ListingOf(bot, context, situation, depth);
+    AskParts parts;
+    NodeRoute::Ask ask = AskOf(bot, context, situation, depth, listing, parts, meter);
+    ListNeeds(listing, index, bot, situation, bot.groupSize, ask.mapId, ask.x, ask.y, ask.farPlaces, *meter);
+    ask.farTakes = listing.farTakes;
+    // Planner-2 PT4 (PT.1): the far move the goal model picks (Goals::BestFarRoute over the moves PriceMoves prices),
+    // whose route takes the hand-ins that pay before its trip (NodeRoute::Detail::FarHandIns). The moves priced here
+    // are the plan's, so no move is priced twice
+    std::vector<Goals::FarMove> pricedMoves;
+    bool movesPriced = false;
+    NodeRoute::FarRater const farRate =
+        [&](std::span<NodeRoute::Plan const> farPlans) -> std::optional<NodeRoute::FarRate>
     {
-        farPick = {.bot = pricing.tasteBot,
-                   .numbers = *pricing.taste,
-                   .zones = depth.zones,
-                   .seenZones = depth.seenZones,
-                   .zone = bot.zone};
-        ask.farPick = &farPick;
-    }
-
-    Take::Facts const facts{.race = bot.race,
-                            .level = bot.level,
-                            .eliteGroup = false,
-                            .rewarded = bot.rewardedQuests,
-                            .inLog = inLog,
-                            .givenUp = situation.givenUpQuests,
-                            .takeable = bot.takeable};
-    std::vector<std::uint32_t> const candidates =
-        QuestFields::TakeCandidates(index, ask.mapId, ask.x, ask.y, WHOLE_MAP_YARDS);
-    for (QuestFields::Need& take : QuestFields::TakeNeeds(index, facts, ask.mapId, candidates, pricing))
-        needs.push_back(std::move(take));
-    meter->takes += static_cast<std::uint32_t>(candidates.size());
-    // Questing-3 QT2: the far lane's takes are the quests of the game's answer that no giver of the bot's map gives
-    // (one given there is today's take, or none), at their givers on every map; after today's, so the near route's
-    // needs are today's. QT3a: a giver the bot's side cannot use gives nothing (EnderUsable, as TakeNeed)
-    if (ask.farPlaces)
-    {
-        auto const givenHere = [&index, map = ask.mapId, team = bot.team](QuestRecord const& quest)
+        Goals::RoutePlan moves;
+        moves.farRoutes.resize(farPlans.size());
+        for (std::size_t i = 0; i < farPlans.size(); ++i)
         {
-            return std::any_of(quest.givers.begin(), quest.givers.end(),
-                               [&index, map, team](std::uint32_t at)
-                               {
-                                   return at < index.places.size() && index.places[at].mapId == map &&
-                                          EnderUsable(index.places[at], team);
-                               });
-        };
-        std::vector<std::uint32_t> rest;
-        for (std::uint32_t const id : bot.takeable)
-            if (QuestRecord const* quest = index.Find(id))
-                if (!givenHere(*quest))
-                    rest.push_back(id);
-        for (QuestFields::Need& take : QuestFields::TakeNeeds(index, facts, std::nullopt, rest, pricing))
-            needs.push_back(std::move(take));
-        meter->takes += static_cast<std::uint32_t>(rest.size());
-    }
-    // Questing-3 QT8 (NR.4): a sick bot's route holds only what needs no fight in its safe area, the hand-ins and
-    // takes at givers and enders its walk reaches inside it (the situation's test); nothing left: no route
-    if (situation.sickSafePlace)
-    {
-        needs = QuestFields::SafeVisits(index, std::move(needs), bot.team, situation.sickSafePlace);
-        result.safeVisits = true;
-    }
+            Goals::RoutePlan& route = moves.farRoutes[i];
+            if (!farPlans[i].stops.empty())
+                route.orders.push_back(farPlans[i].stops.front().order);
+            route.worth = farPlans[i].worth;
+            route.minutes = farPlans[i].minutes;
+        }
+        PriceMoves(moves.farRoutes, graph, targets, index, FactsOf(bot, situation, listing), listing.pricing,
+                   listing.needs, depth, bot.zone);
+        pricedMoves.clear();
+        for (Goals::RoutePlan const& route : moves.farRoutes)
+            pricedMoves.push_back(route.move);
+        movesPriced = true;
+        Goals::RoutePlan const* const best = Goals::BestFarRoute(moves, bot.race, bot.level);
+        if (!best)
+            return std::nullopt;
+        return NodeRoute::FarRate{static_cast<std::size_t>(best - moves.farRoutes.data()), best->move.perMinute};
+    };
+    if (ask.farPlaces && depth.zones)
+        ask.farRate = &farRate;
     std::uint64_t needsMicros = 0;
     if (begun)
         needsMicros = static_cast<std::uint64_t>(std::max<long long>(
             std::chrono::duration_cast<std::chrono::microseconds>(Meter::Clock::now() - *begun).count(), 0));
 
-    NodeRoute::Plan plan = NodeRoute::Build(graph, targets, index, needs, ask, search);
-    result.orders.reserve(plan.stops.size());
-    for (Route::Stop& stop : plan.stops)
-        result.orders.push_back(std::move(stop.order));
-    result.worth = plan.worth;
-    result.minutes = plan.minutes;
-    result.walkCalls = plan.searches;
-    result.unreached = std::move(plan.unreached);
-    result.tie = static_cast<std::uint8_t>(plan.tie);
-    // A failed first search leaves no stop; a later one keeps the stops found and marks the route cut short
-    bool const failed = plan.failure != TravelRoute::Failure::None;
-    result.noWay = failed && result.orders.empty();
-    result.cutShort = failed && !result.orders.empty();
+    NodeRoute::Plan plan = NodeRoute::Build(graph, targets, index, listing.needs, ask, search);
+    meter->compared = asked;
+    result = RoutePlanOf(plan);
+    if (compared.routes.size() > 1)
+        for (NodeRoute::ComparedRoute const& route : compared.routes)
+            result.compared.push_back({route.node, route.nodes.size() > 1 ? route.nodes[1] : 0,
+                                       route.nodes.size() > 2 ? route.nodes[2] : 0, route.word, route.worthAtCommon,
+                                       route.worth, route.minutes, route.taken});
+    if (asked && !compared.routes.empty())
+        *asked = std::move(compared);
+    result.safeVisits = listing.safeVisits;
+    result.yellowTakes = listing.yellowTakes;
+    result.eliteOffers = std::move(listing.eliteOffers);
     result.deadlyFields = meter->deadlyNodes - deadlyBefore;
-    for (NodeRoute::Plan& farPlan : plan.farRoutes)
-    {
-        Goals::RoutePlan& farRoute = result.farRoutes.emplace_back();
-        for (Route::Stop& stop : farPlan.stops)
-            farRoute.orders.push_back(std::move(stop.order));
-        farRoute.worth = farPlan.worth;
-        farRoute.minutes = farPlan.minutes;
-        farRoute.walkCalls = farPlan.searches;
-        farRoute.cutShort = farPlan.failure != TravelRoute::Failure::None;
-    }
     std::optional<Meter::Clock::time_point> pricingMoves;
     if (timer && ask.farPlaces)
         pricingMoves = Meter::Clock::now();
-    PriceMoves(result.farRoutes, graph, targets, index, facts, pricing, needs, depth, bot.zone);
+    if (movesPriced && pricedMoves.size() == result.farRoutes.size())
+        for (std::size_t i = 0; i < pricedMoves.size(); ++i)
+            result.farRoutes[i].move = pricedMoves[i];
+    else
+        PriceMoves(result.farRoutes, graph, targets, index, FactsOf(bot, situation, listing), listing.pricing,
+                   listing.needs, depth, bot.zone);
     if (pricingMoves)
         meter->farNanos += static_cast<std::uint64_t>(std::max<long long>(
             std::chrono::duration_cast<std::chrono::nanoseconds>(Meter::Clock::now() - *pricingMoves).count(), 0));
@@ -350,19 +603,30 @@ constexpr std::size_t LIVE_FAR_PLACES = 4;  // QT.38
 
 inline Goals::RouteBuild Builder(TravelGraph const& graph, std::shared_ptr<NodeTargets const> targets,
                                  std::shared_ptr<NodeZones const> zones, NodeRoute::Search search, PartTimer timer = {},
-                                 NodeRoute::Meter* meter = nullptr)
+                                 NodeRoute::Meter* meter = nullptr,
+                                 std::uint32_t drawControlPercent = NodeRoute::DRAW_CONTROL_PERCENT)
 {
     if (!targets || !search)
         return {};
     return [&graph, targets = std::move(targets), zones = std::move(zones), search = std::move(search),
-            timer = std::move(timer), meter](Snapshot const& bot, RouteContext const& context, Goals::Model const&,
-                                             Goals::Situation const& situation)
+            timer = std::move(timer), meter, drawControlPercent](Snapshot const& bot, RouteContext const& context,
+                                                                 Goals::Model const&, Goals::Situation const& situation)
     {
         Depth depth;
+        // Questing-4 QU49 (QU.36): the draw runs wherever the zones are known, apart from the far lane
+        if (zones)
+        {
+            depth.drawZones = zones.get();
+            depth.drawControlPercent = drawControlPercent;
+        }
+        // The user, 2026-12-14 (zone balance): the first numbers with the zone draws of the job's crowding snapshot
+        FarTaste::Numbers numbers = FarTaste::FIRST_NUMBERS;
+        if (context.crowding)
+            numbers.draws = context.crowding->zoneDraws;
         if (zones && situation.routeMoves)
         {
             depth.farPlaces = LIVE_FAR_PLACES;
-            depth.taste = &FarTaste::FIRST_NUMBERS;
+            depth.taste = &numbers;
             depth.zones = zones.get();
             depth.seenZones = situation.seenZones;
         }

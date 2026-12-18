@@ -6,7 +6,7 @@
 
 // Questing-3 QT45b (decisions QT.33, QT.35, QT.36, QT.38): the mix harness, where bots go at a start zone's end.
 //   quest-mix-selftest [<repo> <dbc> <graph> --fixture <file> [--gates <dir>] [--givers <file>] [--bots N]
-//                       [--threads N] [--detail 1]]
+//                       [--threads N] [--detail 1] [--skills <file>]]
 // Without arguments: a made world of numbers, which asserts the arms (each of QT.36's numbers at half and double its
 // distance from "no effect", every taste at 1), the destination rule (the far route whose move is worth the most per
 // minute, FarTaste::WorthOfMove) and the table's tally. With a fixture (`playerbots planner benchfixture`'s file, as
@@ -31,7 +31,11 @@
 // Northrend zones are printed by kind (map 571), never by name. QT45c (QT.40): the arms above run without the race
 // bias; more arms add it at its first values (also with every taste at 1), its tiers' shares and its fade at half and
 // double. Printed per arm: how often the bots of each start zone go to a zone tied to their race (any tier, tier 1);
-// once: each tied zone's level band beside its quests' levels in the fixture
+// once: each tied zone's level band beside its quests' levels in the fixture. Planner-2 PT3: --skills, a world export
+// of each quest's required skill (quest_template_addon: ID, RequiredSkillID, RequiredSkillPoints). The take model
+// (QuestTakeFixture.h) has no skill rule and the mix's bots have no profession, so the server's rule
+// (Player::SatisfyQuestSkill: the skill's base value at least the points) leaves out every quest that asks for points;
+// without it a profession's talk quest on another continent, open at every level, drew far moves there
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -620,6 +624,27 @@ void MadeWorld()
     Check(BestMove(tied, dwarf, arms[0].numbers, tiedContents, tiedSeen) == 1 &&
               BestMove(tied, dwarf, named("race bias"), tiedContents, tiedSeen) == 0,
           "destination: the race bias draws a dwarf to Loch Modan, which pays a little less");
+
+    // The user, 2026-12-14 (zone balance): a zone draws by its mobs per player over the mean of the sized zones that
+    // hold anyone (here 2,400 mobs, 60 players: 40), within the cap; an empty zone counts one player; a zone under
+    // ZONE_SIZE_MIN (a city) has no draw. The draw multiplies the far pick's zone factor and the move's factor
+    std::vector<FarTaste::ZoneLoad> const loads{{1, 1000, 10}, {2, 1000, 30}, {3, 1000, 0}, {4, 20, 5}, {5, 400, 20}};
+    std::vector<FarTaste::ZoneDraw> const draws = FarTaste::ZoneDraws(loads);
+    auto near = [](float a, float b) { return std::fabs(a - b) < 1e-3f; };
+    Check(draws.size() == 4 && near(FarTaste::DrawOf(draws, 1), 2.0f) && near(draws[0].raw, 2.5f) &&
+              near(FarTaste::DrawOf(draws, 2), 1000.0f / 30.0f / 40.0f) && near(FarTaste::DrawOf(draws, 3), 2.0f) &&
+              near(FarTaste::DrawOf(draws, 4), 1.0f) && near(FarTaste::DrawOf(draws, 5), 0.5f) &&
+              FarTaste::ZoneDraws(std::vector<FarTaste::ZoneLoad>{{1, 1000, 0}}).empty(),
+          "zone draw: mobs per player over the mean, capped; an empty zone at the cap, a city none, no players none");
+    FarTaste::Numbers drawn = arms[0].numbers;
+    drawn.draws = draws;
+    FarTaste::Move const toEmpty{.rate = 10.0f, .content = 3000.0f, .tripMinutes = 10.0f, .zone = 1, .standZone = 2};
+    Check(near(FarTaste::ZoneFactor(1, 10.0f, false, neutral, drawn),
+               2.0f * FarTaste::ZoneFactor(1, 10.0f, false, neutral, arms[0].numbers)) &&
+              near(FarTaste::MoveFactor(toEmpty, neutral, drawn) /
+                       FarTaste::MoveFactor(toEmpty, neutral, arms[0].numbers),
+                   2.0f / (1000.0f / 30.0f / 40.0f)),
+          "zone draw: it multiplies the far pick's zone factor, and a move's by the destination's over the stand's");
     Check(BestMove({}, neutral, arms[0].numbers, contents, seen) == NO_OPTION &&
               BestMove({{3, 0, 5.0f, 100.0f, 30.0f}}, neutral, arms[0].numbers, contents, seen) == NO_OPTION,
           "destination: no far route, or one in a zone without content, is no move");
@@ -644,14 +669,15 @@ void MadeWorld()
           "tally: destinations, the nearest zone's share and the effective number of zones");
 
     // QT5a: the arrival chain in a made world (MadeWorldAt), a level-12 human. From Elwynn (rate 50) the bot moves to
-    // Westfall (100), the zone tied to its race (x1.45 at its level); Darkshore (120) earns more than Westfall's stay
-    // but less than Westfall seen from afar. Without rule A (no margin after an arrival) it loops Westfall-Darkshore-
-    // Westfall. With A alone the bias counts only from afar, so at 10 % it still loops; with B (QT.46 a) the bot stays
-    // in Westfall at every margin. An explorer between two zones 60 minutes apart, both earning 100: before C its
-    // factor (x1.3) is in the worth and it loops at 10 and 25 %; with C (QT.46 b) it stays
-    constexpr std::uint32_t S = 12;   // Elwynn Forest
-    constexpr std::uint32_t X = 40;   // Westfall
-    constexpr std::uint32_t Y = 148;  // Darkshore
+    // Westfall (100), the zone tied to its race (x2.3 at its level: content offset and race); Dustwallow Marsh (120, no
+    // bias; Darkshore before the content offsets of 2026-12-14) earns more than Westfall's stay but less than Westfall
+    // seen from afar. Without rule A (no margin after an arrival) it loops Westfall-Dustwallow-Westfall. With A alone
+    // the bias counts only from afar, so at 10 % it still loops; with B (QT.46 a) the bot stays in Westfall at every
+    // margin. An explorer between two zones 60 minutes apart, both earning 100: before C its factor (x1.3) is in the
+    // worth and it loops at 10 and 25 %; with C (QT.46 b) it stays
+    constexpr std::uint32_t S = 12;  // Elwynn Forest
+    constexpr std::uint32_t X = 40;  // Westfall
+    constexpr std::uint32_t Y = 15;  // Dustwallow Marsh
     FarTaste::Bot const human{.guid = 1, .curiosity = 0.0f, .explorer = false, .race = 1, .level = 12};
     std::vector<std::pair<std::uint32_t, float>> const westfall{{S, 50.0f}, {X, 100.0f}, {Y, 120.0f}};
     StandAt const before = MadeWorldAt(westfall, S, human, 4.0f, false);
@@ -714,6 +740,28 @@ World Built(BenchFixture::Fixture fixture)
     QuestExec::MarkRefusals(world.index.quests);
     ClassQuests::JoinInto(world.index);
     return world;
+}
+
+// PT3: the quests a bot without a profession may not take, ascending: those whose required skill asks for points
+// (Player::SatisfyQuestSkill: the skill's base value, 0 without the skill, at least the points). `skills` holds a line
+// "quest skill points" per quest with a required skill; a header line is skipped. False when it cannot be read
+bool SkillQuests(std::filesystem::path const& skills, std::vector<std::uint32_t>& quests)
+{
+    std::ifstream file(skills);
+    if (!file)
+        return false;
+    std::string line;
+    while (std::getline(file, line))
+    {
+        std::istringstream fields(line);
+        std::uint32_t quest = 0;
+        std::uint32_t skill = 0;
+        std::uint32_t points = 0;
+        if (fields >> quest >> skill >> points && skill && points)
+            quests.push_back(quest);
+    }
+    std::sort(quests.begin(), quests.end());
+    return true;
 }
 
 // --givers: the sides a giver of a faction with reputation does not serve, as the gather sets them since QT45b
@@ -1281,6 +1329,7 @@ int FixtureRun(int argc, char** argv)
     std::filesystem::path fixturePath;
     std::filesystem::path gatesDir;
     std::filesystem::path giversPath;
+    std::filesystem::path skillsPath;
     std::size_t perZone = 200;
     unsigned threads = 1;
     bool detail = false;
@@ -1302,6 +1351,8 @@ int FixtureRun(int argc, char** argv)
             giversPath = argv[i + 1];
         else if (option == "--arms")
             armsRun = std::atoi(argv[i + 1]) != 0;
+        else if (option == "--skills")
+            skillsPath = argv[i + 1];
     }
     if (fixturePath.empty())
     {
@@ -1347,6 +1398,23 @@ int FixtureRun(int argc, char** argv)
         std::printf(
             "mix: giver sides as the fixture holds them (--givers): a faction with reputation is hostile to "
             "nobody\n");
+    std::vector<std::uint32_t> skillQuests;
+    if (!skillsPath.empty())
+    {
+        if (!SkillQuests(skillsPath, skillQuests))
+        {
+            std::printf("quest-mix-selftest: --skills %s cannot be read\n", skillsPath.string().c_str());
+            return 2;
+        }
+        std::printf(
+            "mix: required skills from %s: %zu quests that ask for skill points are no bot's to take (the "
+            "bots have no profession)\n",
+            skillsPath.string().c_str(), skillQuests.size());
+    }
+    else
+        std::printf(
+            "mix: no required skills (--skills): the take model has no skill rule, so a profession's quest "
+            "is takeable at every level\n");
     World const world = Built(std::move(fixture));
     std::string const refusal = world.nodes.Refusal(graph.NodeCount(), graph.RoundName(), [&graph](std::uint32_t id)
                                                     { return graph.IndexOfId(id) != TravelGraph::NO_NODE; });
@@ -1412,6 +1480,8 @@ int FixtureRun(int argc, char** argv)
                     allows(quest.classMask, cls))
                     bot.rewardedQuests.push_back(quest.id);
             TakeFixture::Answer(bot, world.index);
+            std::erase_if(bot.takeable, [&skillQuests](std::uint32_t id)
+                          { return std::binary_search(skillQuests.begin(), skillQuests.end(), id); });
             rows.push_back({std::move(bot), s});
         }
     }

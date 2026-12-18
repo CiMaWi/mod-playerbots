@@ -131,13 +131,6 @@ public:
     bool IsActive() override;
 };
 
-class HunterNoStingsActiveTrigger : public DebuffTrigger
-{
-public:
-    HunterNoStingsActiveTrigger(PlayerbotAI* botAI) : DebuffTrigger(botAI, "no stings") {}
-    bool IsActive() override;
-};
-
 class SerpentStingOnAttackerTrigger : public DebuffOnAttackerTrigger
 {
 public:
@@ -176,20 +169,5 @@ END_TRIGGER()
 
 BEGIN_TRIGGER(HunterPetNotHappy, Trigger)
 END_TRIGGER()
-
-class VolleyChannelCheckTrigger : public Trigger
-{
-public:
-    VolleyChannelCheckTrigger(PlayerbotAI* botAI, uint32 minEnemies = 2)
-        : Trigger(botAI, "volley channel check"), minEnemies(minEnemies)
-    {
-    }
-
-    bool IsActive() override;
-
-protected:
-    uint32 minEnemies;
-    static const std::set<uint32> VOLLEY_SPELL_IDS;
-};
 
 #endif

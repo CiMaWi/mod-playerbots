@@ -9,6 +9,8 @@
 
 #include <array>
 #include <condition_variable>
+#include <functional>
+#include <iosfwd>
 #include <mutex>
 #include <string>
 #include <string_view>
@@ -48,6 +50,10 @@ public:
     // Any thread: queues one world-log chunk of rowCount rows, all with times near tMs (the segment is chosen by tMs).
     // A chunk that would take its stream over Playerbots.WorldLog.QueueRows is dropped whole and counted; false then.
     bool EnqueueWorldLog(WorldLogFormat::Stream stream, std::string rows, uint32 rowCount, uint64 tMs);
+    // Any thread: a whole file (a scene, Scene.h) that the writer thread writes at its next wake, its folders made,
+    // under a temporary name renamed when complete; outside the rows' queue and its cap. `write` runs on the writer
+    // thread and owns everything it reads. False when the writer does not run (the world log off, or stopping)
+    bool EnqueueFile(std::string path, std::function<bool(std::ostream&)> write);
     // Any thread: the world log's lines for "playerbots worldlog status"
     std::vector<std::string> WorldLogStatus();
     // Flushes the queue, writes the world log's drops and stop rows and joins the writer thread (server shutdown)
@@ -61,6 +67,13 @@ private:
         WorldLogFormat::Stream stream = WorldLogFormat::Stream::Event;
         uint32 rows = 0;
         uint64 tMs = 0;
+    };
+
+    // A whole file for the writer thread (EnqueueFile)
+    struct FileJob
+    {
+        std::string path;
+        std::function<bool(std::ostream&)> write;
     };
 
     WorldLogWriter() = default;
@@ -90,6 +103,7 @@ private:
     std::mutex _mutex;
     std::condition_variable _wake;
     std::vector<Chunk> _queue;
+    std::vector<FileJob> _files;
     WorldLogFormat::QueueAccount _account;
     // Published by the writer after each batch: rows written per stream, failed writes, the open segments' names
     std::array<uint64, WorldLogFormat::STREAM_COUNT> _written{};

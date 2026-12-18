@@ -1,0 +1,47 @@
+/*
+ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
+ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
+ * or (at your option) any later version.
+ */
+
+#include "QuestGroupConfig.h"
+
+#include <array>
+
+#include "ConfigTable.h"
+
+namespace
+{
+using QuestGroupRow = ConfigRow<QuestGroupConfig>;
+
+// Every key is listed in conf.dist: a scenario overlay sets the clocks to seconds. A pair bonus, a join step and a
+// fourth step of at least 1 keep a pair below alone and each seat beyond it harder than the one before
+constexpr std::array<QuestGroupRow, 17> QuestGroupRows = {{
+    {"StayMarginPercent", &QuestGroupConfig::StayMarginPercent, 0, 50, ConfigKind::TuningListed},
+    {"MaxStayMarginPercent", &QuestGroupConfig::MaxStayMarginPercent, 0, 50, ConfigKind::TuningListed},
+    {"JoinStepPercent", &QuestGroupConfig::JoinStepPercent, 1, 50, ConfigKind::TuningListed},
+    {"PairBonusPercent", &QuestGroupConfig::PairBonusPercent, 1, 50, ConfigKind::TuningListed},
+    {"FourthStepPercent", &QuestGroupConfig::FourthStepPercent, 1, 50, ConfigKind::TuningListed},
+    {"LevelGap", &QuestGroupConfig::LevelGap, 0, 10, ConfigKind::TuningListed},
+    {"CloseFriendScore", &QuestGroupConfig::CloseFriendScore, 1, 1000000, ConfigKind::TuningListed},
+    {"WaitSeconds", &QuestGroupConfig::WaitSeconds, 1, 3600, ConfigKind::TuningListed},
+    {"AwaySeconds", &QuestGroupConfig::AwaySeconds, 1, 86400, ConfigKind::TuningListed},
+    {"AskSeconds", &QuestGroupConfig::AskSeconds, 1, 604800, ConfigKind::TuningListed},
+    {"EliteFillSeconds", &QuestGroupConfig::EliteFillSeconds, 1, 3600, ConfigKind::TuningListed},
+    {"FitHealer", &QuestGroupConfig::FitHealer, 0, 50, ConfigKind::TuningListed},
+    {"FitNewClass", &QuestGroupConfig::FitNewClass, 0, 50, ConfigKind::TuningListed},
+    {"FitSameSpec", &QuestGroupConfig::FitSameSpec, 0, 50, ConfigKind::TuningListed},
+    {"FreeForming", &QuestGroupConfig::FreeForming, 0, 0, ConfigKind::Test},
+    {"AskYards", &QuestGroupConfig::AskYards, 5, 100, ConfigKind::TuningListed},
+    {"SightSeconds", &QuestGroupConfig::SightSeconds, 1, 600, ConfigKind::TuningListed},
+}};
+
+}  // namespace
+
+ConfigFamily<QuestGroupConfig> const QuestGroupFamily{"Playerbots.QuestGroup.", QuestGroupRows};
+
+QuestGroupConfig& QuestGroupConfigStorage()
+{
+    static QuestGroupConfig values;
+    return values;
+}

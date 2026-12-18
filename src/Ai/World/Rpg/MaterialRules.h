@@ -12,6 +12,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <set>
 #include <tuple>
 #include <unordered_map>
 #include <utility>
@@ -26,7 +27,8 @@
 // getting. Buying costs the copper weighed by the bot's need factor; getting costs its minutes at what a minute is
 // worth to the bot, and a risky place makes each minute worth less and adds the expected cost of dying. A made
 // material costs its inputs plus its casts, a processed one its input by the expected yield, a disenchanted one the
-// sale of the bot's own gear it gives up (WR14d). Buying at auction (auction house plan WA7a, PLAN 3.7) costs the
+// sale of the bot's own gear it gives up (WR14d) or a green bought at auction for it (profession coverage WPC18).
+// Buying at auction (auction house plan WA7a, PLAN 3.7) costs the
 // market's typical price, weighed by the need factor like a vendor's. No source means blocked, never free. Pure and
 // std only: the caller fills the rates (WR11), the place risk (WR13b) and the auction prices (Market::View).
 // The pure-rules shape is adapted from Solfood/mod-playerbots CraftPlanRules.h at e8c3eb42, the bounded dependency
@@ -108,7 +110,9 @@ enum class Fault : std::uint8_t
     AuctionFirst,      // takes an auction price whenever there is one, cheaper sources or not (WA7a)
     AuctionUnpriced,   // offers an item the market has no price for at a copper
     AuctionUnweighed,  // weighs an auction price at a copper's neutral worth, not the bot's need factor
-    AuctionInverse     // weighs an auction price by its inverse: a dearer price costs less
+    AuctionInverse,    // weighs an auction price by its inverse: a dearer price costs less
+    GreenAtSale,       // prices a bought green at its group's vendor sale, not the listed price (WPC18)
+    GreenAnySkill      // offers a bought green of a group above the bot's disenchant skill (WPC18)
 };
 
 inline char const* KindWord(Kind kind)
@@ -158,12 +162,12 @@ struct PlaceRisk
     float enemyShare{0.0f};
 };
 
-// The planner's own measures for this bot (GoalModel.h Need and ReferenceRate), in value units
+// The planner's own measures for this bot (GoalModel.h Need and BAND_XP_PER_MINUTE), in value units
 struct Rates
 {
     float exchange{0.0f};     // a copper's neutral worth (Need.exchange): shows a value as copper
     float factor{0.0f};       // the bot's copper weight (Need.factor): larger for a bot short of gold
-    float minuteValue{0.0f};  // what a minute is worth (the planner's reference rate)
+    float minuteValue{0.0f};  // what a minute is worth (the band's XP per minute)
     float cautionWeight{1.0f};
     std::uint8_t groupSize{1};
     float runSpeed{Planner::QuestPlan::DEFAULT_RUN_SPEED};  // yards per second
@@ -172,6 +176,9 @@ struct Rates
 struct Bot
 {
     std::unordered_map<std::uint16_t, std::uint32_t> skills;  // skill line -> value
+    // The recipe spells the bot knows (planner PN9): the core casts a known recipe below its first rank, so its rank
+    // gates only the unknown ones (learning it). Null: none; the owner outlives the bot's pricing
+    std::set<std::uint32_t> const* known{nullptr};
     Rates rates;
     PlaceRisk anyZone;  // the risk of a zone not in zones
     std::unordered_map<std::uint32_t, PlaceRisk> zones;
@@ -181,6 +188,9 @@ struct Bot
     // Per unit, what buying an item at auction costs before the need factor: the market's typical price
     // (Market::View::BuyCopperOf, WA7a); empty, or 0 for an item: no auction offer, the vendor-only cost
     std::function<std::uint32_t(std::uint32_t)> auctionCopper;
+    // Per disenchant group (Recipes::Process::source, an item's DisenchantID), the lowest typical unit price of a green
+    // of the group the market lists (Market::View::GreenCopperOf, WPC18); empty, or 0 for a group: no green to buy
+    std::function<std::uint32_t(std::uint32_t)> greenCopper;
     Fault fault{Fault::None};
     // Minutes per take as bots get them per zone and way (professions WPC13b): a node's gathering and a kill take the
     // estimate over their static minutes, the prior; empty: the static rule
@@ -196,6 +206,9 @@ struct Bot
         auto const found = skills.find(static_cast<std::uint16_t>(skill));
         return found == skills.end() ? 0u : found->second;
     }
+
+    // a derived scroll recipe (WPC35) is known with its enchant spell
+    [[nodiscard]] bool Knows(std::uint32_t spell) const { return known && known->count(Recipes::CastSpell(spell)); }
 
     [[nodiscard]] PlaceRisk const& RiskOf(std::uint32_t zone) const
     {
@@ -527,7 +540,7 @@ private:
     // Its inputs plus its cast, over the items one cast makes; the walk to a station counts as zero here
     [[nodiscard]] Cost Made(Solver& solver, Recipes::Recipe const& recipe, std::uint32_t depth) const
     {
-        if (_bot.Skill(recipe.skill) < recipe.minRank)
+        if (_bot.Skill(recipe.skill) < recipe.minRank && !_bot.Knows(recipe.spell))
             return BlockedBy(Cause::NoSource);
         Cost cost;
         for (Recipes::ItemCount const& reagent : recipe.reagents)
@@ -557,7 +570,11 @@ private:
                                  std::uint32_t depth) const
     {
         if (process.kind == Recipes::ProcessKind::Disenchant)
-            return Disenchanted(process, item);
+        {
+            Cost const own = Disenchanted(process, item);
+            Cost const bought = BoughtGreen(process, item);
+            return Cheaper(bought, own) ? bought : own;
+        }
         if (_bot.Skill(process.skill) < process.rank)
             return BlockedBy(Cause::NoSource);
         double expected = 0.0;
@@ -607,6 +624,37 @@ private:
         cost.value =
             (process.saleCopper * static_cast<double>(_bot.rates.exchange) + cast * _bot.rates.minuteValue) / units;
         cost.minutes = cast / units;
+        cost.via = process.source;
+        return cost;
+    }
+
+    // A green bought to disenchant (profession coverage WPC18, PLAN 3.9): the cheapest green of the process's group the
+    // market lists, at its typical price weighed by the need factor like any purchase, and the cast, over the expected
+    // yield of the item. The whole green goes to each of its yields, as an ore goes to each gem of a prospect: a
+    // stretch that lacks one yield pays the green for it alone, and the visit's green line pays at most the worth of
+    // the yields the stretch lacks (GreenBuyRules.h). A skill below the group's, no market or no green of the group: no
+    // source. The green is bought, not got: no expansion below it
+    [[nodiscard]] Cost BoughtGreen(Recipes::Process const& process, std::uint32_t item) const
+    {
+        std::uint32_t const skill = _bot.Skill(process.skill);
+        if ((!skill || skill < process.rank) && _bot.fault != Fault::GreenAnySkill)
+            return BlockedBy(Cause::NoSource);
+        std::uint32_t price = _bot.greenCopper ? _bot.greenCopper(process.source) : 0;
+        if (price && _bot.fault == Fault::GreenAtSale)
+            price = process.saleCopper;
+        double expected = 0.0;
+        for (Recipes::Yield const& yield : process.yields)
+            if (yield.item == item)
+                expected += yield.expected;
+        if (!price || !(expected > 0.0))
+            return BlockedBy(Cause::NoSource);
+        double const cast = CastMinutes(PROCESS_CAST_MS);
+        Cost cost;
+        cost.kind = Kind::Processed;
+        cost.cause = Cause::None;
+        cost.copperPaid = price / expected;
+        cost.value = (price * static_cast<double>(_bot.rates.factor) + cast * _bot.rates.minuteValue) / expected;
+        cost.minutes = cast / expected;
         cost.via = process.source;
         return cost;
     }

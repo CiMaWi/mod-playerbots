@@ -20,6 +20,7 @@
 #include <unordered_map>
 #include <unordered_set>
 
+#include "AuctionIndex.h"
 #include "Awareness.h"
 #include "Chat.h"
 #include "ClassQuestJoin.h"
@@ -27,6 +28,7 @@
 #include "Config.h"
 #include "DBCStores.h"
 #include "DatabaseEnv.h"
+#include "EliteQuestRules.h"
 #include "GameObjectData.h"
 #include "GatherLive.h"
 #include "GoalModel.h"
@@ -44,6 +46,7 @@
 #include "PlannerService.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
+#include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
 #include "PlayerbotsDatabase.h"
 #include "QueryResult.h"
@@ -56,11 +59,14 @@
 #include "QuestPoiZStore.h"
 #include "QuestStats.h"
 #include "QuestUseRules.h"
+#include "QuestingConfig.h"
 #include "SkillPathBridge.h"
 #include "SkillPathLive.h"
 #include "SmartScriptMgr.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
+#include "StrengthBuy.h"
+#include "StrengthRead.h"
 #include "StringFormat.h"
 #include "ThreadCheck.h"
 #include "World.h"
@@ -114,6 +120,8 @@ uint16 FlagsOf(Quest const* quest)
         flags |= QuestFlag::REPEATABLE;
     if (quest->IsSeasonal())
         flags |= QuestFlag::SEASONAL;
+    if (quest->HasFlag(QUEST_FLAGS_SHARABLE))
+        flags |= QuestFlag::SHAREABLE;
     return flags;
 }
 
@@ -156,6 +164,17 @@ QuestRecord RecordOf(Quest const* quest)
         if (!npcOrGo)
             continue;
         bool const object = npcOrGo < 0;
+        // Groups and guilds WS3a: the strongest creature to kill is the quest's foe (QuestRecord::foeLevel)
+        if (CreatureTemplate const* creature =
+                object ? nullptr : sObjectMgr->GetCreatureTemplate(static_cast<uint32>(npcOrGo)))
+        {
+            EliteQuest::Foe const foe{creature->maxlevel, static_cast<std::uint8_t>(Awareness::RankOf(creature))};
+            if (!record.foeLevel || EliteQuest::Stronger(foe, {record.foeLevel, record.foeRank}))
+            {
+                record.foeLevel = foe.level;
+                record.foeRank = foe.rank;
+            }
+        }
         record.objectives.push_back({object ? ObjectiveKind::Object : ObjectiveKind::Kill,
                                      static_cast<uint32>(std::abs(npcOrGo)),
                                      quest->RequiredNpcOrGoCount[i],
@@ -490,6 +509,32 @@ bool StartsEscort(uint32 creature, uint32 questId)
     return false;
 }
 
+// World thread, in GatherQuests (questing-4 QU25, QU.10): whether the creature's SmartAI turns on the player who
+// accepts the quest (accept rows leading to a faction change and to an attack) and credits the quest's event when
+// beaten down (a health row leading to the event's credit): the event is the giver's beating (TalkHow::Beat)
+bool BeatenForEvent(uint32 creature, uint32 questId)
+{
+    SmartAIEventList const script =
+        sSmartScriptMgr->GetScript(static_cast<int32>(creature), SMART_SCRIPT_TYPE_CREATURE);
+    auto const onAccept = [&script, questId](auto leads)
+    {
+        for (SmartScriptHolder const& accept : script)
+            if (accept.event.type == SMART_EVENT_ACCEPTED_QUEST &&
+                (!accept.event.quest.quest || accept.event.quest.quest == questId) && LeadsTo(script, accept, leads))
+                return true;
+        return false;
+    };
+    if (!onAccept([](SmartScriptHolder const& row) { return row.action.type == SMART_ACTION_SET_FACTION; }) ||
+        !onAccept([](SmartScriptHolder const& row) { return row.action.type == SMART_ACTION_ATTACK_START; }))
+        return false;
+    auto const credits = [questId](SmartScriptHolder const& row)
+    { return row.action.type == SMART_ACTION_CALL_AREAEXPLOREDOREVENTHAPPENS && row.action.quest.quest == questId; };
+    for (SmartScriptHolder const& row : script)
+        if (row.event.type == SMART_EVENT_HEALTH_PCT && LeadsTo(script, row, credits))
+            return true;
+    return false;
+}
+
 // World thread, in GatherQuests (WT35f): how a creature gives a talk credit. A row of its SmartAI's gossip hello or
 // of an option's select that credits the creature's own kill (the row, its links, a timed action list) tells it; a
 // hello row wins, since the hello comes first. A gossip creature without such a row is Unknown
@@ -664,15 +709,21 @@ QuestGather GatherQuests(QuestPoiZStore const& floors, std::vector<FieldSpawn>& 
     relate(sObjectMgr->GetGOQuestRelationMap(), true, false);
     relate(sObjectMgr->GetGOQuestInvolvedRelationMap(), true, true);
 
-    // WT35a: an event quest a giver escorts or leads (QuestEvent::Escort)
+    // WT35a: an event quest a giver escorts or leads (QuestEvent::Escort); questing-4 QU25: one whose giver is beaten
+    // down for it, the lowest such giver (TalkHow::Beat)
     std::unordered_set<uint32> escorts;
+    std::unordered_map<uint32, uint32> beaten;  // quest -> giver
     if (QuestRelations const* starters = sObjectMgr->GetCreatureQuestRelationMap())
         for (auto const& [entry, questId] : *starters)
         {
             Quest const* quest = sObjectMgr->GetQuestTemplate(questId);
-            if (quest && quest->HasSpecialFlag(QUEST_SPECIAL_FLAGS_EXPLORATION_OR_EVENT) &&
-                StartsEscort(entry, questId))
+            if (!quest || !quest->HasSpecialFlag(QUEST_SPECIAL_FLAGS_EXPLORATION_OR_EVENT))
+                continue;
+            if (StartsEscort(entry, questId))
                 escorts.insert(questId);
+            else if (BeatenForEvent(entry, questId))
+                if (auto const [found, added] = beaten.try_emplace(questId, entry); !added)
+                    found->second = std::min(found->second, entry);
         }
     for (QuestRecord& record : input.quests)
         if (record.event == QuestEvent::Script && escorts.count(record.id))
@@ -726,6 +777,12 @@ QuestGather GatherQuests(QuestPoiZStore const& floors, std::vector<FieldSpawn>& 
             {
                 record.eventUse.talk = it->second;
                 record.eventUse.talk.friendlyTo = factsOf(it->second.creature).second;
+            }
+            // Questing-4 QU25: the beaten giver, sought as the event's creature (QuestExec::KillEntries)
+            else if (auto const giver = beaten.find(record.id); giver != beaten.end())
+            {
+                record.eventUse.talk = {TalkHow::Beat, 0, 0, factsOf(giver->second).second, giver->second};
+                record.eventUse.seek = {giver->second};
             }
 
     // WT35h: the sides a giver or ender creature is hostile to, once per template (GiverHostility). Questing-3 QT45b:
@@ -935,7 +992,19 @@ void StartQuestIndex()
             {
                 auto index = std::make_shared<QuestIndex>(QuestIndex::Build(std::move(*input)));
                 QuestExec::MarkRefusals(index->quests);  // WT36a: before the publish, so every reader sees it
-                ClassQuests::JoinInto(*index);           // WU38: after the refusals; the planner job reads the rows
+                // Dungeons WD27 (WD.33): a quest done inside a dungeon though handed in outside; the map store is
+                // read only after the server's start
+                MarkDungeonObjectives(index->quests,
+                                      [](std::uint32_t mapId)
+                                      {
+                                          MapEntry const* map = sMapStore.LookupEntry(mapId);
+                                          return map && map->IsDungeon();
+                                      });
+                // questing-4 QU5: a class quest version for its home's races
+                std::uint32_t const narrowed = ClassQuests::NarrowToHomes(*index);
+                // questing-4 QU6: the class quests a race has no version of outside another's start zone
+                auto const abroad = ClassQuests::MarkAbroad(*index);
+                ClassQuests::JoinInto(*index);  // WU38: after the refusals; the planner job reads the rows
                 index->stats.gatherMs = gatherMs;
                 index->stats.buildMs = MsSince(buildStart);
                 QuestIndexStats const& s = index->stats;
@@ -948,8 +1017,15 @@ void StartQuestIndex()
                 ClassQuests::JoinCounts const classCounts = ClassQuests::CountsOf(index->classRows);
                 LOG_INFO("playerbots",
                          "Quest index class quests (planner feed): {} class quests, {} steps, {} refused on a side, "
-                         "{} not in the index",
-                         classCounts.classQuests, classCounts.steps, classCounts.refused, classCounts.missing);
+                         "{} not in the index, {} narrowed to their home's races",
+                         classCounts.classQuests, classCounts.steps, classCounts.refused, classCounts.missing,
+                         narrowed);
+                std::string takenAbroad;
+                for (auto const& [quest, races] : abroad)
+                    takenAbroad += " " + std::to_string(quest) + ":" + std::to_string(races);
+                LOG_INFO("playerbots",
+                         "Quest index: {} class quests a race may take in another's start zone (quest:races):{}",
+                         abroad.size(), takenAbroad);
                 LogCapabilityCensus(*index);
                 QuestUseStats const& u = index->uses.stats;
                 LOG_INFO("playerbots",
@@ -1091,9 +1167,11 @@ Compute GoalsCompute(Goals::Situation const& situation, UpkeepNeeds::NeedRates c
                      SkillPath::PathInputs pathInputs, NodeRoute::Meter* meter)
 {
     QuestJobData data = QuestJobDataNow();
+    // Questing-4 QU49: read here, on the world thread, and copied into the job (the worker reads no config)
+    uint32 const drawControlPercent = sPlayerbotAIConfig.Questing.DrawControlPercent;
     return [data = std::move(data), route = RouteCostInputsNow(), situation, rates, pathInputs = std::move(pathInputs),
-            pathData = PathDataNow(), upkeep = CurrentUpkeepIndex(),
-            meter](Snapshot const& snapshot) -> std::optional<Payload>
+            pathData = PathDataNow(), upkeep = CurrentUpkeepIndex(), meter,
+            drawControlPercent](Snapshot const& snapshot) -> std::optional<Payload>
     {
         // A failed job answers without a plan: its bot falls back at once (fallback_failed) instead of waiting out
         // the pool's keep time for a result that never comes
@@ -1120,8 +1198,25 @@ Compute GoalsCompute(Goals::Situation const& situation, UpkeepNeeds::NeedRates c
                 UpkeepNeeds::NeedList needs;
                 path = NeedsWithPath(snapshot, *upkeep, rates, pathInputs, pathData, needs);
                 NeedBridge::Fill(filled, NeedBridge::InputsOf(needs));
+                // NQ7: a pressing training's trainer by the journey, on a search allowance of its own
+                TravelCost const trainerTravel =
+                    filled.training.due ? JobTravel(route, snapshot.route, NeedBridge::TRAINER_SEARCHES) : TravelCost{};
                 NeedBridge::PlaceOwnStops(filled, needs, *upkeep, snapshot.race, snapshot.cls, snapshot.position,
-                                          snapshot.runSpeed);
+                                          snapshot.runSpeed, trainerTravel);
+                // Strength (SG6): at a checkpoint the parts and prices Choose reads, from this needs list; SG7: with
+                // gear far behind a typical upgrade's price from the market's immutable snapshot
+                if (filled.strengthAsked)
+                {
+                    filled.strength.parts = snapshot.strength;
+                    Strength::CompleteParts(filled.strength.parts, needs);
+                    filled.strength.money =
+                        Strength::MoneyOf(needs, snapshot.money, filled.reserveCopper, rates.earnCopperPerMinute);
+                    if (Strength::LevelOf(Strength::Part::Gear, filled.strength.parts) ==
+                        Strength::PartLevel::FarBehind)
+                        if (std::shared_ptr<AuctionIndex::Snapshot const> const market = AuctionIndex::Current())
+                            filled.strength.money.gearPrice = Strength::TypicalGearPrice(market->items, snapshot.level);
+                    filled.strength.read = true;
+                }
                 // The gather circuit at the path's prices (professions WR13b), against the zone's other gatherers
                 uint32 competing = 0;
                 if (context.crowding)
@@ -1134,8 +1229,24 @@ Compute GoalsCompute(Goals::Situation const& situation, UpkeepNeeds::NeedRates c
                     SkillPathBridge::RatesOf(snapshot, SkillPathBridge::ReserveBeforeProfession(needs)));
                 FillGatherCircuit(snapshot, path.get(), *gatherRates, pathData, competing,
                                   SkillPathBridge::ShortOfGold(snapshot, needs), filled);
+                // Strength SG8: the earning's circuit, when the checkpoint's choice is to earn (the model makes the
+                // same choice from the same inputs, Goals::ChoiceOf)
+                if (filled.strengthAsked && filled.strength.read)
+                    if (Strength::Choice const choice = Goals::ChoiceOf(filled.strength);
+                        choice.remedy == Strength::Remedy::Earn)
+                        FillEarnCircuit(snapshot, path.get(), *gatherRates, pathData, filled);
                 // A fishing trip in the zone at the same prices (professions WR16b)
                 FillFishWaters(snapshot, path.get(), *gatherRates, filled);
+                // Profession coverage WPC29: at a checkpoint the held professions with their references
+                // (SkillPathBridge::FillReferences); the model adds the candidates from its own options
+                if (filled.sessionAsked && path)
+                {
+                    filled.session.skills = path->session;
+                    // WPC29f: the craft stop the map thread read is the kept path's, computed before the checkpoint
+                    // without the session's climb; this job's path has it
+                    if (!filled.craft.skill && pathData.recipes)
+                        filled.craft = SkillPathBridge::SessionCraftOf(*path, *pathData.recipes, snapshot);
+                }
             }
             // The route's build over the travel graph's node targets (questing-2 QS24c, QS.16), each step's search
             // this job's own from the bot's route snapshot, on this worker: PlanGoals calls it for every planner bot
@@ -1154,7 +1265,7 @@ Compute GoalsCompute(Goals::Situation const& situation, UpkeepNeeds::NeedRates c
             plan = std::make_shared<Goals::GoalPlan const>(Goals::PlanGoals(
                 snapshot, std::move(context), filled,
                 GoalRoute::Builder(graph, data.nodes, data.zones, NodeSearch(graph, snapshot.route, route),
-                                   std::move(timer), meter)));
+                                   std::move(timer), meter, drawControlPercent)));
         }
         catch (...)
         {

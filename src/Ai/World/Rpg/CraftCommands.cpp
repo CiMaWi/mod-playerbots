@@ -131,16 +131,37 @@ bool HandleCraftProcessCommand(ChatHandler* handler, char const* args)
     std::string entryWord;
     in >> name >> word >> entryWord;
     uint32 const spell = ProcessSpellOf(word);
-    std::optional<uint32> const entry = OptionalNumber(entryWord);
+    // WPC18: `disenchant usage` starts the craft stop's own disenchant visit, on what the item rules give to the outlet
+    bool const usage = word == "disenchant" && entryWord == "usage";
+    std::optional<uint32> const entry = usage ? std::optional<uint32>(0) : OptionalNumber(entryWord);
     if (name.empty() || !spell || !entry)
     {
-        handler->SendErrorMessage("Usage: playerbots craft process <bot name> disenchant|prospect|mill [<item entry>]");
+        handler->SendErrorMessage(
+            "Usage: playerbots craft process <bot name> disenchant|prospect|mill [<item entry>] | disenchant usage");
         return false;
     }
     PlayerbotAI* botAI = NamedBot(handler, name, "process");
     if (!botAI)
         return false;
     Player* bot = botAI->GetBot();
+
+    if (usage)
+    {
+        char const* refused = StartRefusal(botAI);
+        std::optional<CraftOrder> const order = refused ? std::nullopt : DisenchantOrder(botAI);
+        if (!order || !BeginCraftVisit(botAI, *order, nullptr))
+        {
+            handler->SendErrorMessage("CRAFT process {}: refused, {}", bot->GetName(),
+                                      refused ? refused
+                                      : order ? "no visit"
+                                              : "no bag item the item rules give to the disenchant outlet");
+            return false;
+        }
+        NoteDisenchant(botAI, bot, order->source, order->casts);
+        handler->PSendSysMessage("CRAFT process {}: started, disenchant item {} x{} by its usage", bot->GetName(),
+                                 order->source, order->casts);
+        return true;
+    }
 
     char const* refusal = StartRefusal(botAI);
     if (!refusal && !bot->HasSpell(spell))

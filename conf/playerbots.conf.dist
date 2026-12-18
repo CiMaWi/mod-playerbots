@@ -331,13 +331,14 @@ Playerbots.TwoRoundsGearInit = 0
 Playerbots.FreeMethodLoot = 0
 
 # Bots' Roll level bots will use for items they Need (0 = pass, 1 = greed, 2 = need)
-# Default: 1 (greed)
-Playerbots.LootNeedRollLevel = 1
+# Bots Need a weapon or armour piece only when it is an upgrade worth something to them
+# Default: 2 (need)
+Playerbots.LootNeedRollLevel = 2
 
 # Enable bots to roll GREED on items (global toggle)
 # If disabled, bots will PASS instead of GREED on all items
-# Default: 0 (disabled - bots only NEED or PASS)
-Playerbots.LootGreedRollLevel = 0
+# Default: 1 (enabled)
+Playerbots.LootGreedRollLevel = 1
 
 # Enable bots to roll on recipes. Will NEED on learnable profession recipes they don't already know
 # Bots will roll GREED on BoE recipes they can't learn if LootRollGreed is enabled.
@@ -1536,6 +1537,11 @@ Playerbots.Test.MissLog = 0
 # skipped:questing_only names the dropped ones. Read again on .reload config. Bots led by a player keep their own ways.
 Playerbots.Test.QuestingOnly = 0
 
+# Questing draw control group (questing-4 QU49): bots whose guid satisfies (guid / 10) % 100 < this value draw nothing
+# among equal new quest starts in their zone and keep the route without the draw; 0 = every bot draws. A switch for
+# the nights' comparison of the two groups. Read at the start (0..100).
+Playerbots.Questing.DrawControlPercent = 10
+
 # World log (on when Dir is set)
 # The server writes the world log to Dir, the session folder the hub's tools/ac.js sets on every start (empty = off):
 # append-only CSV segments per stream (event, state, meta, decision, recorder), each with a header row, named
@@ -1559,6 +1565,11 @@ Playerbots.Test.QuestingOnly = 0
 # per bot per RecorderCooldownSeconds (0..86400); a mark (the user's request) ignores it. About 9.5 KB per bot with
 # the defaults (meta start row ring_bytes).
 # Ring sizes apply to rings allocated after a reload; the cooldown too.
+# StallMs (1..60000): a slow update's limit. A bot's update, its engine's tick, the world hook, the random-bot
+# manager's tick or a part of the core's world update that takes longer writes a Stall event (src the longest
+# PerfMonitor operation begun inside it, id the thread's CPU ms, amount the wall ms; bot 0 for the server) and a
+# [Stall] line in Playerbots.log with the bot's status and the longest operation of each kind. Not before the end of
+# startup and the random-bot manager's first logins. Re-read on .reload config.
 # Console: "playerbots worldlog status" (rows written, dropped and waiting per stream; the recorder's rings and cases),
 # "playerbots worldlog selftest", "playerbots worldlog case <bot>" (a case of that bot now). In game (any player):
 # ".wlog mark <text>" (a mark row at your place and a case of each bot within 60 yd).
@@ -1567,6 +1578,7 @@ Playerbots.WorldLog.Dir = ""
 Playerbots.WorldLog.StateSeconds = 60
 Playerbots.WorldLog.SegmentMinutes = 60
 Playerbots.WorldLog.QueueRows = 200000
+Playerbots.WorldLog.StallMs = 250
 
 # Acquaintances
 # The server records which random bots each real player has met and how well: one row per (player, bot)
@@ -1627,8 +1639,27 @@ Playerbots.Friends.FadeSeconds = 1209600
 # failed; its asker does not ask for the same kind and target again for MemorySeconds (kept in memory only). The step
 # seconds are 1..3600 (CitySeconds 1..7200, from the asker's arrival in the capital; the deadline bounds its walk),
 # the deadline when the console names none and the memory 1..604800.
-# Console: .playerbots assembly want <bot> <kind> <slots> <steps> <map> <x> <y> <z> [<seconds>] (GM; slots as
-# <role><min>-<max>,.. with roles a t h d, steps as digits 12345) | assembly list (any player).
+# A meet ends done when all stand at the meeting place (ready). A dungeon (dungeons WD5c) goes on there: the request
+# is handed over, the party's tank takes the lead, and the purpose's deadline becomes DungeonRunSeconds from then
+# (60..604800), the bound of its trip and run; the run's end ends it before. That end (done when all is cleared,
+# else failed) waits until no bot member stands in a dungeon, so the members leave the group outside; at the latest
+# DungeonLeaveSeconds (1..3600) after the run ended. An elite request (groups and guilds WS3b; target: the quest)
+# goes on there too: the request is handed over and the party quests on as a questing group; a grouped bot asks only
+# from its questing group, whose purpose assembles the slots into the group and quests on after the request, however
+# it ends.
+# DungeonParties (1..1000, dungeons WD5e-ii): at most so many live dungeon purposes at once; a bot's own dungeon
+# request beyond it is refused, and no bot weighs a dungeon goal while the cap is reached.
+# DungeonProvisionsWaitSeconds (1..3600, dungeons WD5f): a dungeon party at Ready waits at its provisions place (its
+# meeting place) until every online bot member is provisioned, members short of food or water buying at the vendor
+# there, at most this long; then it sets out (a `setout` row). A party without a provisions place sets out at once.
+# DungeonQuestBoundYards (0..2000, dungeons WD27): within the same wait each member walks to the givers of the
+# dungeon's quests it can take (those that end inside it or whose objectives lie inside) that stand within so many
+# yards of the meeting place and takes them, and a member holding a shareable one shares it; the party waits for these
+# takes as for provisions, at most the wait (also without a provisions place). A giver farther away is not walked to.
+# Console: .playerbots assembly want <bot> <kind> <slots> <steps> <map> <x> <y> <z> [<seconds> [<target>]] (GM;
+# kinds meet, dungeon, elite; slots as <role><min>-<max>,.. with roles a t h d, steps as digits 12345) | assembly
+# list (any player).
+# Console: .playerbots dungeon want <bot> <catalogue id> (GM): the bot's own dungeon request, as its goal makes it.
 #
 Playerbots.Assembly.FriendsSeconds = 20
 Playerbots.Assembly.GuildSeconds = 20
@@ -1637,6 +1668,68 @@ Playerbots.Assembly.ZoneSeconds = 20
 Playerbots.Assembly.CitySeconds = 600
 Playerbots.Assembly.DeadlineSeconds = 3600
 Playerbots.Assembly.MemorySeconds = 1800
+Playerbots.Assembly.DungeonRunSeconds = 14400
+Playerbots.Assembly.DungeonLeaveSeconds = 900
+Playerbots.Assembly.DungeonParties = 10
+Playerbots.Assembly.DungeonProvisionsWaitSeconds = 120
+Playerbots.Assembly.DungeonQuestBoundYards = 250
+
+# A dungeon run across a server stop (dungeons WD9c)
+# Console `.playerbots dungeon prepare <seconds>` (GM) holds every running dungeon run and saves one row per run in
+# playerbots_dungeon_run once all are settled (every member online, alive, inside, not in transfer or a fight, no loot
+# roll open), at the latest after <seconds>; `dungeon prepare cancel` returns them to running and deletes the rows;
+# `dungeon runs` lists the preparation and the runs. At the next start every member of a saved run logs in at once.
+# RestoreWaitSeconds (1..3600, tentative): a settled run resumes once every check holds (members inside and alive,
+# the roster, the instance's kills and the driver's format unchanged); otherwise, and for a run saved unsettled, its
+# purpose ends failed with the reason (`end abandoned <reason>`) at the latest this long after the start.
+#
+Playerbots.Dungeon.RestoreWaitSeconds = 300
+
+# Quest groups: who joins, stays and leaves (groups and guilds WS2b)
+# A member compares what it earns per minute on the group's shared route with what it would earn on its own; its
+# minutes on the shared route are those of its own stops and the walks to them (helping costs it nothing), and a member
+# with no stop of its own there stays. It stays while the shared rate is at least its own less the margin:
+# StayMarginPercent, widened towards MaxStayMarginPercent by its friendship with a member (fully at CloseFriendScore)
+# and by its sociability, each for half, and in a pair by PairBonusPercent more. A bot joins when its shared rate is
+# above its own times the bar: a pair's lies PairBonusPercent below its own rate, a third member raises it by
+# JoinStepPercent, a fourth by FourthStepPercent more; every member still passes the stay test, at most four are in and
+# no member's level is more than LevelGap from its. A stop change waits WaitSeconds for a member on an errand, waiting
+# out a sickness or running back; a member away AwaySeconds leaves. A pair of bots whose answer was a refusal is not
+# asked again for AskSeconds (a new `left` judgement of either bot forgets it sooner). An elite or group quest the
+# party lacks the fight strength for is offered as asking for the missing members, its minutes the quest's work plus
+# EliteFillSeconds, the expected wait for them (WS3a).
+# Percents 0..50 (PairBonusPercent, JoinStepPercent and FourthStepPercent 1..50), LevelGap 0..10, CloseFriendScore
+# 1..1000000, WaitSeconds 1..3600, AwaySeconds 1..86400, AskSeconds 1..604800, EliteFillSeconds 1..3600.
+# The fit (WS17d): a newcomer's points by the class and spec it adds. FitHealer: a healing spec while the group has no
+# healer; FitNewClass: a class not in the group; FitSameSpec: the points taken off for the same class and spec (a class
+# present in another spec is 0). The join's bar for a third or fourth member moves by that much (a pair's only down),
+# never beyond StayMarginPercent, nor below the stay test; the sight trigger asks the best fit in reach; assembly seats
+# friends first, then the best fit. 0..50 each.
+# FreeForming: free bots form and join quest groups by themselves. 0 is for test runs (only a bot under the test
+# constraint qgroups does); the console command and dungeon group assembly are not affected.
+# AskYards: a lone questing bot, at its planner's moments and when it passes over a quest target tapped by another or
+# left as too strong for it alone, asks whether it quests together with a lone questing bot or a questing group with
+# a free seat it sees within this many yards, whatever either targets (5..100; no farther than the bots' sight).
+# SightSeconds: a lone bot working a quest's field order looks for such players at most this often, seconds, between
+# its planner's moments (1..600).
+#
+Playerbots.QuestGroup.StayMarginPercent = 10
+Playerbots.QuestGroup.MaxStayMarginPercent = 25
+Playerbots.QuestGroup.JoinStepPercent = 5
+Playerbots.QuestGroup.PairBonusPercent = 20
+Playerbots.QuestGroup.FourthStepPercent = 10
+Playerbots.QuestGroup.LevelGap = 4
+Playerbots.QuestGroup.CloseFriendScore = 200
+Playerbots.QuestGroup.WaitSeconds = 120
+Playerbots.QuestGroup.AwaySeconds = 900
+Playerbots.QuestGroup.AskSeconds = 600
+Playerbots.QuestGroup.EliteFillSeconds = 300
+Playerbots.QuestGroup.FitHealer = 10
+Playerbots.QuestGroup.FitNewClass = 5
+Playerbots.QuestGroup.FitSameSpec = 5
+Playerbots.QuestGroup.FreeForming = 1
+Playerbots.QuestGroup.AskYards = 100
+Playerbots.QuestGroup.SightSeconds = 30
 
 # Runtime arena team moves (with Playerbots.Ladder.Role = 1 or 2, below)
 # The GM/console commands .playerbots ladder depart <arenaTeamId> | arrive <arenaTeamId> | status [<id>] move
@@ -1951,25 +2044,21 @@ Playerbots.Natural.Path.Walk.Enable = 0
 # tells a full bot looting in the world not to destroy items when a trip is worth it. (Range: 0-1440; 0 = no trip
 # just for selling.) Default: 30
 
-# The inn a persistent bot binds at. The planner binds a bot whose hearthstone is far (over 1000 yd, or another map)
-# at a nearby inn only once the bot has stayed within 1000 yd of that inn for InnDwellMinutes without a break, or its
-# next planned goal lies there; until then it keeps its bind. (Range: 0-1440; 0 = no dwell.) Default: 15
-Playerbots.WorldTravel.InnDwellMinutes = 15
-
 # Every bot has a personality (30 traits and one to three interests, rolled once per bot and stored in
 # playerbots_bot_traits); the GM command `.playerbots traits <bot>` shows it. AllowEdit lets the same command set or
 # reroll a bot's traits (`set <trait> <value>`, `reroll`): a switch for test servers. (Range: 0-1.) Default: 0
 Playerbots.WorldTravel.Traits.AllowEdit = 0
 
 # The planner of persistent bots. Threads workers (read at startup) run planning jobs off the map threads on a
-# snapshot of the bot, built on its map thread when its situation changes (level, zone, life, group), a goal ends, or
-# SnapshotMinutes have passed. A result is used while the bot is alive and its situation unchanged, however long it
-# took: a changed situation asks for the next plan at once. Until the planner has an answer the bot waits a few
+# snapshot of the bot, built on its map thread when a plan is asked for: its situation changes (level, zone, life,
+# group), a goal or an order ends, or its goal made no progress for some minutes; never by the clock. A result is used
+# while the bot is alive and its situation unchanged, however long it took: a changed situation asks for the next plan
+# at once. Until the planner has an answer the bot waits a few
 # seconds, then rests or wanders until the plan comes. BlockMinutes: how long a planner goal that
 # ended without progress, or whose start was refused, may not start again while the quest log stays as it was (a
 # changed log lifts it sooner). Crowding.RefreshSeconds: how often the live crowding data the planner reads is
-# rebuilt. `.playerbots planner status` shows the counters. (Ranges: Threads 1-16; SnapshotMinutes 1-60;
-# BlockMinutes 1-240; Crowding.RefreshSeconds 1-300.) Defaults: 16, 5, 10, 5
+# rebuilt. `.playerbots planner status` shows the counters. (Ranges: Threads 1-16; BlockMinutes 1-240;
+# Crowding.RefreshSeconds 1-300.) Defaults: 16, 10, 5
 # Persistent bots take their next activity from the planner's ranked goals.
 
 # Honest upkeep of persistent bots: free handouts (food, ammo, repairs, trainer spells, weapon skills, riding, mounts,
@@ -4020,7 +4109,8 @@ Playerbots.RandomChangeMultiplier = 1
 Playerbots.TellWhenAvoidAoe = 0
 
 # Enable/Disable performance monitor
-Playerbots.PerfMonEnabled = 0
+# On by default: its timers name the cause of a slow update (Playerbots.WorldLog.StallMs). Read at startup.
+Playerbots.PerfMonEnabled = 1
 
 # Log an error (once per call site) when world-thread-only code runs on another thread, e.g. on a map update thread
 # with MapUpdate.Threads > 1, and log each event cache load that runs off the world thread

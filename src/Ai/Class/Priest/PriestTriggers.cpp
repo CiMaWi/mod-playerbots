@@ -32,24 +32,3 @@ bool FearWardOnMainTankTrigger::IsActive()
 }
 
 bool ShadowfiendTrigger::IsActive() { return BoostTrigger::IsActive() && !bot->HasSpellCooldown(34433); }
-
-const std::set<uint32> MindSearChannelCheckTrigger::MIND_SEAR_SPELL_IDS = {
-    48045,  // Mind Sear Rank 1
-    53023   // Mind Sear Rank 2
-};
-
-bool MindSearChannelCheckTrigger::IsActive()
-{
-    Player* bot = botAI->GetBot();
-
-    // Check if the bot is channeling a spell
-    if (Spell* spell = bot->GetCurrentSpell(CURRENT_CHANNELED_SPELL))
-    {
-        // Only trigger if the spell being channeled is Mind Sear
-        if (MIND_SEAR_SPELL_IDS.count(spell->m_spellInfo->Id))
-            return !HasEnoughAoeTargets(botAI, bot->GetPosition(), sPlayerbotAIConfig.SightDistance, minEnemies);
-    }
-
-    // Not channeling Mind Sear
-    return false;
-}

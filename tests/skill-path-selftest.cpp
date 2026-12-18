@@ -30,12 +30,15 @@
 #include <set>
 #include <sstream>
 #include <string>
+#include <tuple>
 #include <vector>
 
 #include "ItemWorthRules.h"
 #include "MaterialRules.h"
 #include "ProfessionRules.h"
 #include "RecipeIndex.h"
+#include "SessionRules.h"
+#include "SkillPathBridge.h"
 #include "SkillPathRules.h"
 #include "SkillPathTypes.h"
 #include "economy-cases.h"
@@ -80,7 +83,7 @@ constexpr std::uint16_t MINER = static_cast<std::uint16_t>(Skill::Mining);
 constexpr std::uint32_t SEED = 20261120;
 constexpr int SEARCH_WORLDS = 1200;
 constexpr int FAULT_WORLDS = 400;
-constexpr int INVARIANTS = 17;
+constexpr int INVARIANTS = 20;
 
 // ---- a world: the records of an index and the facts the path asks for ----
 struct World
@@ -427,6 +430,85 @@ void CheckSupply()
           "supply: a tailor without first aid has no bandage claim and keeps no cloth for one");
 }
 
+// Planner PN8, PN9: w3's bot 189 learned Westfall Stew (2543) from its recipe item at cooking 63, which the item allows
+// from 50, below the spell's own first rank 75 (SkillLineAbility's MinSkillLineRank, the index's minRank). The use
+// claim queues a known recipe at any skill (KnownMaker) and the core casts it there (pn-craft-loop, 2026-12-14: 2543 at
+// cooking 64, 2662 at blacksmithing 25). PN8 found the craft rules refusing it at the station as no skill, a visit
+// that made nothing while the next plan queued it again; since PN9 the craft rules and the material rules ask no rank
+// of a known recipe, and a refusal for another cause is the failed-attempt record's (craft-rules selftest)
+void CheckKnownAboveSkill()
+{
+    constexpr std::uint32_t STEW = 733;
+    constexpr std::uint32_t VULTURE = 729;
+    constexpr std::uint32_t EYE = 730;
+    constexpr std::uint32_t SNOUT = 731;
+    constexpr std::uint32_t R_STEW = 2543;
+    constexpr std::uint32_t STEW_RANK = 75;
+    constexpr std::uint32_t COOKING_NOW = 64;
+    World world = SupplyWorld();
+    world.recipes.push_back(MakeRecipe(COOK, R_STEW, STEW, {{VULTURE, 1}, {EYE, 1}, {SNOUT, 1}}, 115, 155, 10000));
+    world.recipes.back().minRank = STEW_RANK;
+    world.recipes.back().focus = 4;
+    for (std::uint32_t const id : {STEW, VULTURE, EYE, SNOUT})
+        world.items.push_back(Fact(id));
+    RecipeIndex const index = world.Index();
+    PathWorld const paths = WorldOf(index, world);
+
+    PathBot cook = HandBot();
+    cook.skills = {{COOK, COOKING_NOW, 75}};
+    cook.knownRecipes = {R_STEW};
+    cook.held = {{VULTURE, 2}, {EYE, 2}, {SNOUT, 2}};
+    cook.consumables = {{STEW, 6, 0, 25.0f, FOOD_GROUP, true}};
+    Path const first = Weigh(cook, paths);
+    Check(QueuedCasts(first, R_STEW, false) == 2 && QueueWorth(first) > 0.0,
+          "known above skill: the food claim queues a known recipe below its first rank (" + Describe(first) + ")");
+
+    Recipe const* stew = index.RecipeOf(R_STEW);
+    CraftRules::RecipeView view;
+    CraftRules::BagState bags;
+    if (stew)
+    {
+        // as the craft visit's ViewOf and BagsOf read it (CraftVisit.cpp)
+        view.spell = stew->spell;
+        view.product = stew->product;
+        view.productCount = stew->productCount;
+        view.focus = stew->focus;
+        for (ItemCount const& reagent : stew->reagents)
+            view.reagents.push_back({reagent.item, reagent.count});
+    }
+    bags.items = {{VULTURE, 2}, {EYE, 2}, {SNOUT, 2}};
+    bags.capacity = 16;
+    bags.focusInReach = {4};
+    Check(stew && CraftRules::Check(view, bags) == CraftRules::Verdict::Castable,
+          "known above skill: the craft rules cast the queued recipe at the station below its first rank, as the core "
+          "does");
+    CraftRules::BagState away = bags;
+    away.focusInReach.clear();
+    Check(stew && CraftRules::Check(view, away) == CraftRules::Verdict::NoStation,
+          "known above skill: away from a fire the same bags do not cast it (control)");
+
+    // The material rules price the stew as made by the cook that knows it below its rank, not by one that does not
+    // (a world whose vendors sell the reagents, so only the recipe's own gate decides)
+    World shop = world;
+    for (std::uint32_t const id : {VULTURE, EYE, SNOUT})
+        shop.vendors.push_back({id, 10, 1, 1, 0});
+    RecipeIndex const shopIndex = shop.Index();
+    // (a pricer holds its bot by reference: one bot each)
+    Materials::Bot below;
+    below.skills[COOK] = COOKING_NOW;
+    std::set<std::uint32_t> const known = {R_STEW};
+    Materials::Bot knows = below;
+    knows.known = &known;
+    Materials::Bot ranked = below;
+    ranked.skills[COOK] = STEW_RANK;
+    Check(Materials::Pricer(shopIndex, below).UnitCost(STEW).Blocked() &&
+              Materials::Pricer(shopIndex, knows).UnitCost(STEW).kind == Materials::Kind::Made,
+          "known above skill: the material rules make the stew by the known recipe below its rank, an unknown one "
+          "stays blocked");
+    Check(Materials::Pricer(shopIndex, ranked).UnitCost(STEW).kind == Materials::Kind::Made,
+          "known above skill: at its rank any cook may make it (control)");
+}
+
 void CheckChances()
 {
     Recipes::ServerRates const stock;
@@ -458,8 +540,9 @@ void CheckChances()
           "fishing: one catch per point to 115, two to 135, three (33 %) to 160");
     Check(SkinRequirement(5) == 0 && SkinRequirement(15) == 50 && SkinRequirement(30) == 150,
           "skinning asks 0 below level 10, (level - 10) x 10 below 20, level x 5 above");
-    Check(Near(Nearness(50, 10), 1.0) && Near(Nearness(125, 10), 0.0) && Near(Nearness(87, 10), 1.0 - 37.0 / 75.0),
-          "nearness: full to level x 5, nothing one rank (75) above it");
+    Check(Near(Nearness(50, 50), 1.0) && Near(Nearness(125, 50), 0.0) && Near(Nearness(87, 50), 1.0 - 37.0 / 75.0) &&
+              Near(Nearness(60, 20), 1.0 - 40.0 / 75.0) && Near(Nearness(60, 80), 1.0),
+          "nearness: full to the reference, nothing one rank (75) above it, wherever the reference stands (WPC.21)");
     Check(Near(UseWeight(10, 10), 1.0) && UseWeight(10 + ProfessionRules::SoonLevels(10) + 1, 10) == 0.0 &&
               UseWeight(12, 10) < 1.0 && UseWeight(12, 10) > 0.0,
           "a use counts less the further its level lies within the look-ahead");
@@ -623,6 +706,21 @@ void CheckDropSources()
               cloth->via == DROP_ZONE,
           "WR20a: the tailor's path takes its cloth from the drop row's zone: " + Describe(tailorPath) + " | " +
               MaterialsOf(tailorPath));
+    // WPC15: the looted cloth is a lack the path records (its buy line's units) at its own cost, the kills' minutes at
+    // what the bot's minute is worth (a drop pays no copper): the line's ceiling (AuctionBuyList.h PathLines). Control:
+    // a bot whose minute is worth twice as much counts the cloth at about twice the copper, so the cost is the time
+    PathBot dear = tailor;
+    dear.rates.minuteValue = tailor.rates.minuteValue * 2.0f;
+    Path const dearPath = Weigh(dear, WorldOf(dropped, tailoring));
+    Material const* dearCloth = MaterialOf(dearPath, LINEN);
+    std::cout << "  WPC15: looted linen wanted " << (cloth ? cloth->wanted : 0u) << " of " << (cloth ? cloth->used : 0u)
+              << " at " << (cloth ? cloth->copperEach : 0u)
+              << " c; at a minute worth twice: " << (dearCloth ? dearCloth->copperEach : 0u) << " c\n";
+    Check(cloth && cloth->wanted > 0 && cloth->wanted <= cloth->used && cloth->copperEach > 0,
+          "WPC15: the looted cloth is a lack of the path, at its kills' minutes as its unit cost");
+    Check(cloth && dearCloth && dearCloth->source == cloth->source &&
+              dearCloth->copperEach + 1 >= 2 * cloth->copperEach && dearCloth->copperEach <= 2 * cloth->copperEach + 1,
+          "control: a minute worth twice counts the looted cloth at twice the copper (the cost is the time, caught)");
     PathBot horde = tailor;
     horde.side = Materials::SideBit(1);
     RecipeIndex friendly = tailoring.Index();
@@ -1052,6 +1150,238 @@ std::string QueueText(std::vector<Craft> const& queue)
     return out.tellp() ? out.str() : "none";
 }
 
+// WPC35: an enchant spell that names a scroll gives two recipes, keyed apart: the gear enchant (its dust, nothing
+// made) and the scroll's (the dust and one vellum, the scroll made). (a) both are options of a skill-up, the scroll's
+// dearer by one vellum a cast. (b) the spell and its scroll never claim the same dust twice: three dust and one vellum
+// held, the queue's casts of both take at most what the bags hold. Control: each row claiming from all that is held
+// takes more dust than the bags hold. (c) the scroll's recipe is learned as its spell: no purchase names a scroll key
+void CheckScrollClaims()
+{
+    constexpr std::uint16_t ENCH = static_cast<std::uint16_t>(Skill::Enchanting);
+    constexpr std::uint32_t DUST = 10940;
+    constexpr std::uint32_t VELLUM = 38682;
+    constexpr std::uint32_t SCROLL = 38679;
+    constexpr std::uint32_t ROD = 6218;
+    constexpr std::uint32_t R_ENCHANT = 7418;
+    constexpr std::uint32_t R_ROD = 7421;
+    World world;
+    Recipe enchant = MakeRecipe(ENCH, R_ENCHANT, 0, {{DUST, 1}}, 30, 70, 3000);
+    enchant.effect = Recipes::Effect::Enchant;
+    enchant.productCount = 0;
+    enchant.scroll = SCROLL;
+    enchant.vellumClass = Recipes::VELLUM_ARMOR;
+    Recipe rod = MakeRecipe(ENCH, R_ROD, ROD, {{DUST, 1}}, 60, 90, 3000);  // a milestone above: a stretch to climb
+    rod.minRank = 50;
+    Trainer(rod, 50, 100);
+    world.recipes = {enchant, rod};
+    world.rungs = Ladder(ENCH, 7411);
+    for (std::uint32_t const id : {DUST, SCROLL, ROD})
+        world.items.push_back(Fact(id));
+    ItemFact vellum = Fact(VELLUM);
+    vellum.itemClass = Recipes::ITEM_CLASS_TRADE_GOODS;
+    vellum.subClass = Recipes::VELLUM_ARMOR;
+    vellum.itemLevel = 1;
+    world.items.push_back(vellum);
+    world.vendors = {{DUST, 20, 1, 1, 0}, {VELLUM, 30, 1, 1, 0}};
+    world.sell[ROD] = 500;
+    RecipeIndex const index = world.Index();
+    Recipe const* gear = index.RecipeOf(R_ENCHANT);
+    Recipe const* scroll = index.ScrollOf(R_ENCHANT);
+    Check(gear && gear->effect == Recipes::Effect::Enchant && !gear->product && scroll &&
+              scroll->effect == Recipes::Effect::Make && scroll->product == SCROLL && scroll->reagents.size() == 2 &&
+              scroll->reagents[1].item == VELLUM && scroll->vellum == VELLUM && index.MadeBy(SCROLL).size() == 1,
+          "scroll: the enchant row stays the gear enchant; the scroll's row, keyed apart, takes the dust and a vellum");
+
+    PathBot bot = HandBot();
+    bot.skills = {{ENCH, 1, 75}};
+    bot.knownRecipes = {R_ENCHANT};
+    bot.held = {{DUST, 3}, {VELLUM, 1}};
+    PathWorld const plain = WorldOf(index, world);
+    Weigher const weigher(bot, plain);
+    std::vector<Option> const options = weigher.Options(ENCH, 1);
+    auto const optionOf = [&options](std::uint32_t id)
+    {
+        auto const found = std::find_if(options.begin(), options.end(), [id](Option const& o) { return o.id == id; });
+        return found == options.end() ? nullptr : &*found;
+    };
+    Option const* gearOption = optionOf(R_ENCHANT);
+    Option const* scrollOption = optionOf(Recipes::ScrollKey(R_ENCHANT));
+    double const vellumValue = Materials::Pricer(index, weigher.MaterialBot(ENCH, 1)).UnitCost(VELLUM).value;
+    Check(gearOption && scrollOption && vellumValue > 0.0 &&
+              Near(scrollOption->materials - gearOption->materials, vellumValue * gearOption->Casts()),
+          "scroll: a skill-up by the scroll costs the gear enchant's dust and one vellum a cast more");
+
+    auto snapshot = std::make_shared<AuctionIndex::Snapshot>();
+    AuctionIndex::TypicalPrice& typical = snapshot->items[SCROLL].typical;
+    typical.unitPrice = 5000;
+    typical.sample = 10;
+    typical.weight = 10.0;
+    snapshot->items[SCROLL].record = {10.0, 24.0};
+    PathWorld sells = WorldOf(index, world);
+    sells.market = Market::View{snapshot, {}, {}, {}};
+    Path const path = Weigh(bot, sells);
+    std::map<std::uint32_t, std::uint64_t> taken;
+    bool scrollCast = false;
+    for (Craft const& craft : path.queue)
+        if (Recipe const* recipe = craft.source ? nullptr : index.RecipeOf(craft.spell))
+        {
+            scrollCast = scrollCast || craft.spell == Recipes::ScrollKey(R_ENCHANT);
+            for (ItemCount const& reagent : recipe->reagents)
+                taken[reagent.item] += static_cast<std::uint64_t>(craft.casts) * reagent.count;
+        }
+    std::uint64_t naive = 0;  // each row on its own, from all that is held
+    for (Recipe const* row : {gear, scroll})
+    {
+        std::uint64_t casts = std::numeric_limits<std::uint64_t>::max();
+        for (ItemCount const& reagent : row->reagents)
+            for (ItemCount const& held : bot.held)
+                if (held.item == reagent.item)
+                    casts = std::min<std::uint64_t>(casts, held.count / reagent.count);
+        naive += casts;
+    }
+    std::cout << "scroll claims (WPC35): " << QueueText(path.queue) << "; dust " << taken[DUST] << " of 3, vellum "
+              << taken[VELLUM] << " of 1; control: each row alone " << naive << " dust\n";
+    Check(scrollCast && taken[DUST] <= 3 && taken[VELLUM] <= 1,
+          "scroll: the queue makes a scroll, and its casts of both rows take no more dust or vellum than held");
+    Check(naive > 3, "control each_row_alone: both rows claiming from all held take more dust than held (caught)");
+
+    PathBot learner = bot;
+    learner.knownRecipes.clear();
+    World taught = world;
+    Trainer(taught.recipes[0], 1, 100);
+    RecipeIndex const taughtIndex = taught.Index();
+    Path const learning = Weigh(learner, WorldOf(taughtIndex, taught));
+    bool learnsSpell = false;
+    bool learnsKey = false;
+    for (Stretch const& stretch : learning.weighed)
+        for (PathStep const& step : stretch.steps)
+            if (step.kind == StepKind::Learn)
+            {
+                learnsSpell = learnsSpell || step.id == R_ENCHANT;
+                learnsKey = learnsKey || Recipes::IsScrollKey(step.id);
+            }
+    for (Purchase const& need : learning.needs)
+        learnsKey = learnsKey || Recipes::IsScrollKey(need.spell);
+    Check(learnsSpell && !learnsKey, "scroll: the scroll's recipe is learned as its spell, never by its key");
+}
+
+// WPC35b: a product no vendor pays for and nobody lists sells in a climb as its crafter's first lot (AH11g), as
+// IncomeWorth counts it. An enchanter at 1 with dust held, vellum at auction only and no scroll listed: the scroll's
+// skill-up is cheaper than the gear enchant's, the climb takes it and keeps vellum as a material. Controls: the rule
+// before (the scroll sold for nothing) leaves it dearer by a vellum and no climb makes a scroll; a scroll the market
+// never lists (the view's vendorOnly: no vendor price and no reference value) gets no first lot either
+void CheckScrollFirstLot()
+{
+    constexpr std::uint16_t ENCH = static_cast<std::uint16_t>(Skill::Enchanting);
+    constexpr std::uint32_t DUST = 10940;
+    constexpr std::uint32_t VELLUM = 38682;
+    constexpr std::uint32_t SCROLL = 38679;
+    constexpr std::uint32_t ROD = 6218;
+    constexpr std::uint32_t R_ENCHANT = 7418;
+    constexpr std::uint32_t R_ROD = 7421;
+    World world;
+    Recipe enchant = MakeRecipe(ENCH, R_ENCHANT, 0, {{DUST, 1}}, 30, 70, 3000);
+    enchant.effect = Recipes::Effect::Enchant;
+    enchant.productCount = 0;
+    enchant.scroll = SCROLL;
+    enchant.vellumClass = Recipes::VELLUM_ARMOR;
+    Recipe rod = MakeRecipe(ENCH, R_ROD, ROD, {{DUST, 1}}, 60, 90, 3000);
+    rod.minRank = 50;
+    Trainer(rod, 50, 100);
+    world.recipes = {enchant, rod};
+    world.rungs = Ladder(ENCH, 7411);
+    for (std::uint32_t const id : {DUST, SCROLL, ROD})
+        world.items.push_back(Fact(id));
+    ItemFact vellum = Fact(VELLUM);
+    vellum.itemClass = Recipes::ITEM_CLASS_TRADE_GOODS;
+    vellum.subClass = Recipes::VELLUM_ARMOR;
+    vellum.itemLevel = 1;
+    world.items.push_back(vellum);
+    // dust at 2 silver, vellum at 40 copper: a scroll's inputs above the 1 silver minimum deposit, so its first lot
+    // lists (a scroll of 60 copper does not: its floor lies above its ask). No vendor sells vellum (npc_vendor)
+    world.vendors = {{DUST, 200, 1, 1, 0}};
+    world.sell[ROD] = 500;
+    RecipeIndex const index = world.Index();
+
+    auto snapshot = std::make_shared<AuctionIndex::Snapshot>();
+    AuctionIndex::TypicalPrice& typical = snapshot->items[VELLUM].typical;  // the scribes' lots stood (wpc-scroll)
+    typical.unitPrice = 40;
+    typical.sample = 10;
+    typical.weight = 10.0;
+    snapshot->items[VELLUM].record = {10.0, 24.0};
+    PathBot bot = HandBot();
+    bot.skills = {{ENCH, 1, 75}};
+    bot.knownRecipes = {R_ENCHANT};
+    bot.held = {{DUST, 20}};
+    bot.climbs = {ENCH};  // a profession session's climb (WPC29f): the cheapest skill-ups, whatever the stretch brings
+    auto const run = [&](Fault fault, bool listed)
+    {
+        PathWorld paths = WorldOf(index, world, fault);
+        paths.market = Market::View{snapshot, {}, LiveAuctionConfig(), {}};
+        paths.own.drawId = 1;  // the crafter's mark-up draw
+        if (!listed)
+            paths.market.vendorOnly = [](std::uint32_t item) { return item == SCROLL; };
+        Weigher const weigher(bot, paths);
+        std::vector<Option> const options = weigher.Options(ENCH, 1);
+        double gear = 0.0;
+        double scroll = 0.0;
+        bool both = false;
+        for (Option const& option : options)
+            if (option.id == R_ENCHANT)
+                gear = option.value;
+            else if (option.id == Recipes::ScrollKey(R_ENCHANT))
+            {
+                scroll = option.value;
+                both = true;
+            }
+        Path const path = Weigh(bot, paths);
+        bool scrollStep = false;
+        if (path.chosen != NONE)
+            for (PathStep const& step : path.weighed[path.chosen].steps)
+                scrollStep = scrollStep || (step.kind == StepKind::Craft && step.id == Recipes::ScrollKey(R_ENCHANT));
+        std::cout << "scroll first lot (WPC35b, " << FaultWord(fault) << (listed ? "" : ", never listed") << "): gear "
+                  << gear << ", scroll " << scroll << "; "
+                  << (path.chosen == NONE ? std::string("none chosen (") + ReasonWord(path.reason) + ")"
+                                          : "chosen " + std::to_string(path.weighed[path.chosen].from) + "->" +
+                                                std::to_string(path.weighed[path.chosen].to))
+                  << (scrollStep ? ", scroll step" : "") << (MaterialOf(path, VELLUM) ? ", vellum kept" : "")
+                  << "; queue " << QueueText(path.queue) << "\n";
+        return std::make_tuple(both && scroll < gear, path.chosen != NONE && scrollStep && MaterialOf(path, VELLUM));
+    };
+    auto const [cheaper, climbs] = run(Fault::None, true);
+    Check(cheaper && climbs,
+          "scroll first lot: the scroll's skill-up is cheaper than the gear enchant's, the climb "
+          "makes scrolls and keeps vellum as a material");
+    auto const [oldCheaper, oldClimbs] = run(Fault::UnpricedFirstLot, true);
+    Check(!oldCheaper && !oldClimbs,
+          "control unpriced_first_lot: a scroll sold for nothing is dearer by a vellum, no climb makes one (caught)");
+    auto const [unlistedCheaper, unlistedClimbs] = run(Fault::None, false);
+    Check(!unlistedCheaper && !unlistedClimbs,
+          "control never_listed: a scroll the market never lists gets no first lot, no climb makes one (caught)");
+
+    // WPC35d: a flush bot (need factor a tenth of the exchange) counts the dust its vendor sells at 2 silver at 20
+    // neutral copper; the material keeps the 200 it pays, which a made scroll's cost reads (SkillPathLive.cpp
+    // MaterialCopperEach, AH.17: a first lot starts at what it cost to make). Control: the neutral number alone (the
+    // rule before) puts the scroll's dust at a tenth of its price
+    PathBot flush = bot;
+    flush.rates.factor = 0.1f;
+    PathWorld paths = WorldOf(index, world, Fault::None);
+    paths.market = Market::View{snapshot, {}, LiveAuctionConfig(), {}};
+    paths.own.drawId = 1;
+    Path const flushPath = Weigh(flush, paths);
+    Material const* const kept = MaterialOf(flushPath, DUST);
+    std::uint32_t const neutral = kept ? kept->copperEach : 0;
+    std::uint32_t const paid = kept ? kept->paidCopperEach : 0;
+    std::cout << "scroll dust's copper (WPC35d, flush bot): "
+              << (flushPath.chosen == NONE ? std::string("none chosen (") + ReasonWord(flushPath.reason) + ")"
+                                           : "chosen " + std::to_string(flushPath.weighed[flushPath.chosen].from) +
+                                                 "->" + std::to_string(flushPath.weighed[flushPath.chosen].to))
+              << ", dust neutral " << neutral << ", paid " << paid << "\n";
+    Check(kept && paid == 200 && std::max(neutral, paid) == 200,
+          "made cost: a flush bot's dust keeps the 200 copper it pays beside the path's neutral number");
+    Check(kept && neutral < 200, "control neutral_only: the path's neutral copper alone is under the price (caught)");
+}
+
 // WA7b (PLAN 3.7, professions WR.6): a craft for sale is the last claim. Five bars held; the bracers are a use (two
 // bars), the chain sells at the auction: the chain takes the three bars the use leaves. None where the bars fetch more
 // than the chains, none without a market. Controls: the sale claiming first takes the use's bars; the sale at a loss
@@ -1454,6 +1784,124 @@ void CheckProcessingClaims()
           "processing: a disenchant is never queued (the item rules' outlet drives it)");
 }
 
+// ---- WPC31: every held profession keeps its next materials ----
+constexpr std::uint32_t LINEN = 2589;
+constexpr std::uint32_t HEAVY_BANDAGE = 2581;
+constexpr std::uint32_t R_HEAVY_BANDAGE = 3276;
+constexpr std::uint32_t TIN = 2771;
+
+// The hand world with first aid's linen bandage
+World AidWorld()
+{
+    World world = HandWorld();
+    world.recipes.push_back(MakeRecipe(FIRST_AID, R_BANDAGE, BANDAGE, {{LINEN, 1}}, 30, 50, 3000));
+    // the next first aid recipe, taught at 40: the milestone of first aid's next stretch
+    world.recipes.push_back(MakeRecipe(FIRST_AID, R_HEAVY_BANDAGE, HEAVY_BANDAGE, {{LINEN, 2}}, 50, 80, 3000));
+    Trainer(world.recipes.back(), 40, 100);
+    for (Rung const& rung : Ladder(FIRST_AID, 9100))
+        world.rungs.push_back(rung);
+    for (std::uint32_t const id : {LINEN, BANDAGE, HEAVY_BANDAGE, TIN})
+        world.items.push_back(Fact(id));
+    world.items[world.items.size() - 4].stack = 20;  // linen's stack
+    // tin veins from 65: the milestone of mining's next stretch
+    world.nodes.push_back({SAFE_ZONE, MINER, 65, 1732, 40, 60.0f, TIN, 2.0});
+    world.vendors.push_back({LINEN, 10, 1, 1, 0});  // a stand-in for the cloth humanoids drop
+    world.sell[LINEN] = 1;
+    world.sell[BANDAGE] = 10;
+    world.sell[HEAVY_BANDAGE] = 40;
+    world.sell[TIN] = 60;
+    return world;
+}
+
+// A miner with first aid, ore and linen (wr-craft two-lines-A/H): the chosen stretch is mining's, and before WPC31 the
+// path's materials were that stretch's alone, so the linen was no material and the item rules sold it
+void CheckOtherLines()
+{
+    World const world = AidWorld();
+    RecipeIndex const index = world.Index();
+    PathBot bot = HandBot();
+    bot.rates.minuteValue = 1.0f;
+    bot.skills = {{MINER, 30, 75}, {FIRST_AID, 1, 75}};
+    bot.knownRecipes = {SMELT, R_BANDAGE};
+    bot.held = {{ORE, 10}, {LINEN, 40}};
+    Path const path = Weigh(bot, WorldOf(index, world));
+    std::cout << "a miner with first aid, 10 ore and 40 linen: " << Describe(path) << "\n";
+    std::cout << "  its materials:" << MaterialsOf(path) << "\n";
+    bool const mining = path.chosen != NONE && path.weighed[path.chosen].skill == MINER;
+    bool aidOpen = false;
+    for (Stretch const& stretch : path.weighed)
+        aidOpen = aidOpen || (stretch.skill == FIRST_AID && stretch.reason == Reason::Open);
+    Check(mining && aidOpen, "WPC31: the miner's chosen stretch is mining's and first aid's stretch is open");
+    Material const* linen = MaterialOf(path, LINEN);
+    Check(linen && linen->used > 0 && linen->wanted == 0 && linen->dueSkill == 0,
+          "WPC31: the held linen is a material of the path (first aid's next stretch), wanted by none");
+    std::size_t bandages = path.queue.size();
+    for (std::size_t i = 0; i < path.queue.size(); ++i)
+        if (path.queue[i].spell == R_BANDAGE)
+            bandages = i;
+    bool const behind = bandages < path.queue.size() && path.queue[bandages].other &&
+                        std::all_of(
+                            path.queue.begin(), path.queue.begin() + static_cast<std::ptrdiff_t>(bandages),
+                            [](Craft const& craft) { return !craft.other; });
+    Check(behind && QueuedCasts(path, R_BANDAGE, true) == linen->used,
+          "WPC31: the bandages are queued behind mining's crafts, one cast per kept linen");
+    Path alone = path;
+    alone.queue.erase(
+        std::remove_if(alone.queue.begin(), alone.queue.end(), [](Craft const& craft) { return craft.other; }),
+        alone.queue.end());
+    Check(Near(QueueWorth(path), QueueWorth(alone)), "WPC31: another profession's casts add no worth to the queue");
+    // the bound: two stacks; with a linen stack of 5, ten of the 40 are kept and the rest is stock (WPC33)
+    World small = world;
+    for (ItemFact& fact : small.items)
+        if (fact.id == LINEN)
+            fact.stack = 5;
+    RecipeIndex const smallIndex = small.Index();
+    Path const bounded = Weigh(bot, WorldOf(smallIndex, small));
+    Material const* boundedLinen = MaterialOf(bounded, LINEN);
+    Check(boundedLinen && boundedLinen->used == 2 * 5 && QueuedCasts(bounded, R_BANDAGE, true) == 2 * 5,
+          "WPC31: the other profession keeps two stacks of linen and casts those");
+    Material const* control = MaterialOf(Weigh(bot, WorldOf(smallIndex, small, Fault::BoundOff)), LINEN);
+    Check(control && control->used > 2 * 5, "WPC31: the negative control (bound off) keeps more than two stacks");
+    // a shared material goes to the chosen stretch first: first aid's linen is taken by a chosen tailoring stretch
+    std::cout << "  linen kept " << linen->used << ", with a stack of 5 " << (boundedLinen ? boundedLinen->used : 0)
+              << "\n";
+}
+
+// Two other professions share a held material (WPC31 review): a miner with first aid and tailoring whose stretches
+// both use linen keeps the held linen once between them, not once for each (invariant 18's per-profession netting; the
+// random worlds seldom give two unchosen stretches one material below the bound)
+void CheckSharedOthers()
+{
+    constexpr std::uint16_t TAILOR = static_cast<std::uint16_t>(Skill::Tailoring);
+    constexpr std::uint32_t R_BOLT = 9401;
+    constexpr std::uint32_t BOLT = 9411;
+    constexpr std::uint32_t R_SHIRT = 9402;
+    constexpr std::uint32_t SHIRT = 9412;
+    World world = AidWorld();
+    world.recipes.push_back(MakeRecipe(TAILOR, R_BOLT, BOLT, {{LINEN, 1}}, 30, 50, 3000));
+    world.recipes.push_back(MakeRecipe(TAILOR, R_SHIRT, SHIRT, {{LINEN, 2}}, 50, 80, 3000));
+    Trainer(world.recipes.back(), 40, 100);
+    for (Rung const& rung : Ladder(TAILOR, 9300))
+        world.rungs.push_back(rung);
+    for (std::uint32_t const id : {BOLT, SHIRT})
+        world.items.push_back(Fact(id));
+    world.sell[BOLT] = 10;
+    world.sell[SHIRT] = 40;
+    RecipeIndex const index = world.Index();
+    PathBot bot = HandBot();
+    bot.rates.minuteValue = 1.0f;
+    bot.skills = {{MINER, 30, 75}, {FIRST_AID, 1, 75}, {TAILOR, 1, 75}};
+    bot.knownRecipes = {SMELT, R_BANDAGE, R_BOLT};
+    bot.held = {{ORE, 10}, {LINEN, 6}};
+    Path const path = Weigh(bot, WorldOf(index, world));
+    std::cout << "a miner with first aid and tailoring, 10 ore and 6 linen: " << Describe(path) << "\n";
+    bool const mining = path.chosen != NONE && path.weighed[path.chosen].skill == MINER;
+    Material const* linen = MaterialOf(path, LINEN);
+    std::uint32_t const casts = QueuedCasts(path, R_BANDAGE, true) + QueuedCasts(path, R_BOLT, true);
+    Check(mining && linen && linen->used == 6 && casts == 6,
+          "WPC31: two other professions keep the six held linen once between them and cast six");
+}
+
 struct Tally
 {
     std::array<long, INVARIANTS + 1> runs{};
@@ -1614,6 +2062,52 @@ Case RandomCase(std::mt19937& rng)
     for (std::uint32_t const smelt : {3001u, 3002u})
         if (pick(0, 1))
             bot.knownRecipes.push_back(smelt);
+    // stacks of one to four units, from the id (nothing drawn: the worlds stay those of the earlier invariants)
+    for (ItemFact& fact : world.items)
+        fact.stack = 1 + fact.id % 4;
+    return one;
+}
+
+// A case with a third line (WPC31): first aid with a known recipe and one a trainer teaches, from the case's base
+// materials and bars, some of the known one's reagents held; the bot holds three professions, so one or two stretches
+// are not the chosen one. Its own generator: the worlds of the plain search stay as they were
+Case WithOthers(Case one, std::mt19937& rng)
+{
+    auto pick = [&rng](int low, int high) { return std::uniform_int_distribution<int>(low, high)(rng); };
+    World& world = one.world;
+    std::vector<std::uint32_t> materials = one.bases;
+    materials.push_back(1101);
+    materials.push_back(1102);
+    for (int i = 0; i < 2; ++i)
+    {
+        std::uint32_t const spell = 5001 + i;
+        std::uint32_t const product = 2101 + i;
+        std::vector<ItemCount> reagents;
+        std::set<std::uint32_t> used;
+        for (int r = 0; r < pick(1, 2); ++r)
+        {
+            std::uint32_t const item = materials[pick(0, static_cast<int>(materials.size()) - 1)];
+            if (used.insert(item).second)
+                reagents.push_back({item, static_cast<std::uint32_t>(pick(1, 2))});
+        }
+        std::uint32_t const learn = i ? static_cast<std::uint32_t>(pick(20, 60)) : 1;
+        Recipe recipe = MakeRecipe(FIRST_AID, spell, product, reagents, learn + 30, learn + 60, 3000);
+        if (i)
+            Trainer(recipe, learn, 50 * pick(0, 4));
+        else
+            one.bot.knownRecipes.push_back(spell);
+        world.recipes.push_back(recipe);
+        ItemFact fact = Fact(product);
+        fact.stack = 1 + product % 4;
+        world.items.push_back(fact);
+        world.sell[product] = 5 * pick(2, 12);
+        if (!i)
+            for (ItemCount const& reagent : reagents)
+                one.bot.held.push_back({reagent.item, static_cast<std::uint32_t>(pick(1, 12))});
+    }
+    for (Rung const& rung : Ladder(FIRST_AID, 9200))
+        world.rungs.push_back(rung);
+    one.bot.skills.push_back({FIRST_AID, static_cast<std::uint32_t>(pick(1, 15)), 75});
     return one;
 }
 
@@ -1781,6 +2275,61 @@ void CheckCase(Case const& one, Fault fault, std::mt19937& rng, Tally& tally, in
                 tally.Add(7, reserved > held[item]);
         if (want(8) && path.chosen != NONE)
             tally.Add(8, claims.useCasts != weigher.Claim(Path{}).useCasts);
+    }
+
+    if (want(18) || want(19) || want(20))
+    {
+        // WPC31, the other held professions' keeps. 18: no unit is claimed twice (an item's units kept for use, taken
+        // by the queue's crafts and kept by the others are at most what is held). 19: the chosen stretch never loses a
+        // unit to another: the claims without the others give the same queue before the others' casts and the same
+        // wants, and each material's units from the bags for the uses and the chosen stretch, with the others' keeps,
+        // fit in what is held. 20: the others keep at most OTHER_KEPT_STACKS stacks of an item
+        Claims const full = weigher.Claim(path);
+        std::map<std::uint32_t, std::uint32_t> held;
+        for (ItemCount const& item : one.bot.held)
+            held[item.item] += item.count;
+        auto const units = [](std::map<std::uint32_t, std::uint32_t> const& map, std::uint32_t item) -> std::uint64_t
+        {
+            auto const found = map.find(item);
+            return found == map.end() ? 0 : found->second;
+        };
+        auto const others = [&full](std::uint32_t item) -> std::uint64_t
+        {
+            auto const found = full.keptForOthers.find(item);
+            return found == full.keptForOthers.end() ? 0 : found->second.units;
+        };
+        if (want(18) && !full.keptForOthers.empty())
+            for (auto const& [item, count] : held)
+                tally.Add(18, units(full.keptForUse, item) + units(full.reserved, item) + others(item) > count);
+        if (want(19) && path.chosen != NONE && !full.keptForOthers.empty())
+        {
+            Claims const plain = weigher.Claim(path, false);
+            std::vector<Craft> before;
+            for (Craft const& craft : full.queue)
+                if (!craft.other)
+                    before.push_back(craft);
+            bool wrong = before.size() != plain.queue.size();
+            for (std::size_t i = 0; !wrong && i < before.size(); ++i)
+                wrong = before[i].spell != plain.queue[i].spell || before[i].casts != plain.queue[i].casts ||
+                        before[i].forSkill != plain.queue[i].forSkill || before[i].source != plain.queue[i].source;
+            std::vector<Material> without;
+            std::vector<Want> const wantsWith = weigher.Wants(path, full);
+            std::vector<Want> const wantsWithout = weigher.Wants(path, plain, &without);
+            wrong = wrong || wantsWith.size() != wantsWithout.size();
+            for (std::size_t i = 0; !wrong && i < wantsWith.size(); ++i)
+                wrong = wantsWith[i].item != wantsWithout[i].item || wantsWith[i].count != wantsWithout[i].count;
+            for (Material const& material : without)
+                wrong = wrong || static_cast<std::uint64_t>(material.used - material.wanted) +
+                                         units(plain.keptForUse, material.item) + others(material.item) >
+                                     units(held, material.item);
+            tally.Add(19, wrong);
+        }
+        if (want(20))
+            for (auto const& [item, kept] : full.keptForOthers)
+            {
+                ItemFact const* fact = index.Item(item);
+                tally.Add(20, kept.units > OTHER_KEPT_STACKS * std::max<std::uint32_t>(fact ? fact->stack : 0, 1));
+            }
     }
 
     if (want(15) || want(16) || want(17))
@@ -1967,13 +2516,17 @@ char const* const INVARIANT_NAMES[INVARIANTS + 1] = {
     "15 a craft for sale takes only units held beyond the path's use and the other crafts (WA7b)",
     "16 a use or skill craft is never starved by a craft for sale (WA7b)",
     "17 a craft for sale's proceeds beat its inputs at their cost (WA7b)",
+    "18 no unit is claimed twice by the uses, the queue's crafts and the other professions (WPC31)",
+    "19 the chosen stretch never loses a unit to another profession (WPC31)",
+    "20 the other professions keep at most two stacks of an item (WPC31)",
 };
 
 Fault const FAULTS[INVARIANTS + 1] = {
     Fault::None,        Fault::TakeNonPositive, Fault::DearerCheaper,   Fault::PoorInverted, Fault::AllowGrey,
     Fault::BlockedFree, Fault::FirstFound,      Fault::ReserveUncapped, Fault::SkillFirst,   Fault::IgnoreLock,
     Fault::OrderTie,    Fault::NoExpand,        Fault::ToolFree,        Fault::WantsOnly,    Fault::RatesInverted,
-    Fault::SaleFirst,   Fault::SaleFirst,       Fault::SaleAtLoss};
+    Fault::SaleFirst,   Fault::SaleFirst,       Fault::SaleAtLoss,      Fault::ClaimTwice,   Fault::OtherFirst,
+    Fault::BoundOff};
 
 void Search(std::ostream& file)
 {
@@ -1981,17 +2534,27 @@ void Search(std::ostream& file)
     Tally tally;
     for (int i = 0; i < SEARCH_WORLDS; ++i)
         CheckCase(RandomCase(rng), Fault::None, rng, tally, 0);
+    // WPC31: as many worlds again with a third line (first aid), each on its own generator
+    std::mt19937 othersRng(SEED + 31);
+    for (int i = 0; i < SEARCH_WORLDS; ++i)
+        CheckCase(WithOthers(RandomCase(othersRng), othersRng), Fault::None, othersRng, tally, 0);
     // the same worlds at our rates (WR29): every invariant but the fourteenth, which compares the two
     std::mt19937 oursRng(SEED);
     Tally ours;
     for (int i = 0; i < SEARCH_WORLDS; ++i)
         CheckCase(AtRates(RandomCase(oursRng), EconomyCases::Ours()), Fault::None, oursRng, ours, 0);
+    std::mt19937 oursOthersRng(SEED + 31);
+    for (int i = 0; i < SEARCH_WORLDS; ++i)
+        CheckCase(AtRates(WithOthers(RandomCase(oursOthersRng), oursOthersRng), EconomyCases::Ours()), Fault::None,
+                  oursOthersRng, ours, 0);
     Tally controls;
     for (int invariant = 1; invariant <= INVARIANTS; ++invariant)
     {
         std::mt19937 faultRng(SEED + invariant);
+        bool const others = invariant >= 18;  // WPC31's controls on worlds with a third line
         for (int i = 0; i < FAULT_WORLDS; ++i)
-            CheckCase(RandomCase(faultRng), FAULTS[invariant], faultRng, controls, invariant);
+            CheckCase(others ? WithOthers(RandomCase(faultRng), faultRng) : RandomCase(faultRng), FAULTS[invariant],
+                      faultRng, controls, invariant);
     }
 
     file << "## 3. The search\n\nSeed " << SEED << ", " << SEARCH_WORLDS << " random worlds (3-6 base materials "
@@ -2390,7 +2953,9 @@ void Assumptions(std::ostream& file, Recipes::ServerRates const& server)
             "cap, and the chance is taken at each skill the climb passes through).\n"
          << "- A recipe item's skill is not in the dump: it is taken as its yellow less " << ITEM_RECIPE_YELLOW_GAP
          << " [E]; a trainer recipe is learnable at the trainer's skill.\n"
-         << "- Nearness: full to level x " << EXPECTED_SKILL_PER_LEVEL << ", nothing " << NEARNESS_SPAN
+         << "- Nearness: full to the profession's reference (what the zones it plays in and its level's products ask, "
+            "else the skill it holds), nothing "
+         << NEARNESS_SPAN
          << " points above [E]; a use counts less the further its level lies in the look-ahead (SoonLevels).\n"
          << "- Income counts " << INCOME_CASTS << " casts of a product sold, access " << ACCESS_GATHERS
          << " nodes or skins of a newly usable kind [E]; at most " << MAX_STRETCHES << " stretches per profession.\n"
@@ -2410,6 +2975,96 @@ void Assumptions(std::ostream& file, Recipes::ServerRates const& server)
          << "- Sample bots: rates of their level's band; poor = need factor " << POOR_SHARE << " x exchange and "
          << POOR_COPPER_PER_LEVEL << " c per level, flush = " << Planner::Goals::NEED_FLUSH << " x exchange and "
          << FLUSH_COPPER_PER_LEVEL << " c per level; dangerous zones 3 levels above with 30 % elites.\n\n";
+}
+
+// WPC29f: a crafter far behind its reference (skill 1 at level 20 and 40) on the dumped recipes. Its low recipes bring
+// nothing at its level, so the path weighs no stretch worth it and the session has no craft stop: nothing_possible
+// (control, WPC29e live). With the session due the path climbs it (anypath's rule for that profession alone): a queue
+// from the materials it carries, a craft stop where it stands, and the session chosen. A poor bot's chosen climb is one
+// it can pay (the path's gold rule); the craft stop casts only what the bags hold
+void CheckSessionClimb(RecipeIndex const& index, World const& facts)
+{
+    PathWorld world = WorldOf(index, facts);
+    world.itemLevel = [&index](std::uint32_t item)
+    {
+        ItemFact const* fact = index.Item(item);
+        return fact ? fact->requiredLevel : 0u;
+    };
+    for (Skill const which : {Skill::Tailoring, Skill::Leatherworking, Skill::Alchemy})
+        for (std::uint32_t const level : {20u, 40u})
+            for (std::uint64_t const money : {std::uint64_t{0}, std::uint64_t{2000} * level})
+            {
+                std::uint16_t const skill = Id(which);
+                PathBot bot;
+                bot.level = level;
+                bot.cls = ProfessionRules::MAGE;
+                bot.money = money;
+                bot.rates = RatesOf(level, Planner::Goals::NEED_AT_RESERVE);
+                bot.skills = {{skill, 1, 75}};
+                Planner::Snapshot snapshot;
+                snapshot.level = level;
+                snapshot.skills = {{skill, 1, 75}};
+                std::map<std::uint32_t, std::uint32_t> bags;
+                for (Recipe const& recipe : index.Recipes())
+                    if (recipe.skill == skill && recipe.minRank <= 1 &&
+                        (recipe.acquire == Recipes::ACQUIRE_ON_SKILL_LEARN ||
+                         (recipe.acquire == Recipes::ACQUIRE_ON_SKILL_VALUE && !recipe.trainers &&
+                          recipe.items.empty())))
+                    {
+                        snapshot.knownRecipes.push_back(recipe.spell);
+                        for (ItemCount const& reagent : recipe.reagents)
+                            bags[reagent.item] = std::max(bags[reagent.item], reagent.count * 10);
+                    }
+                std::sort(snapshot.knownRecipes.begin(), snapshot.knownRecipes.end());
+                bot.knownRecipes = snapshot.knownRecipes;
+                for (auto const& [item, count] : bags)
+                {
+                    bot.held.push_back({item, count});
+                    snapshot.materials.push_back({item, count, 0});
+                }
+                std::vector<SessionRules::SkillState> const states = SkillPathBridge::FillReferences(bot, world, 0);
+                auto const decide = [&](bool due, Path& path, Planner::Goals::CraftQueue& queue)
+                {
+                    SkillPath::PathInputs inputs;
+                    inputs.sessionClimb = due;
+                    PathBot climber = bot;
+                    climber.climbs = SkillPathBridge::SessionClimbs(states, inputs);
+                    path = Weigh(climber, world);
+                    queue = SkillPathBridge::SessionCraftOf(path, index, snapshot);
+                    SessionRules::SessionInput in;
+                    in.level = level;
+                    in.ordersSinceSession = 9;
+                    in.skills = states;
+                    if (queue.skill && queue.worth > 0.0f)
+                        in.candidates.push_back({SessionRules::SessionKind::Craft, queue.skill, queue.minutes,
+                                                 queue.walkMinutes, queue.skillPoints, true});
+                    return SessionRules::Decide(in);
+                };
+                Path before;
+                Path after;
+                Planner::Goals::CraftQueue none;
+                Planner::Goals::CraftQueue queue;
+                SessionRules::SessionVerdict const control = decide(false, before, none);
+                SessionRules::SessionVerdict const verdict = decide(true, after, queue);
+                std::uint32_t const reference = states.empty() ? 0 : states.front().reference;
+                std::string const name = std::string(which == Skill::Tailoring        ? "tailor"
+                                                     : which == Skill::Leatherworking ? "leatherworker"
+                                                                                      : "alchemist") +
+                                         " at 1, level " + std::to_string(level) + ", " + std::to_string(money) + " c";
+                std::cout << "  WPC29f: " << name << ": reference " << reference << ", without the climb "
+                          << SessionRules::ReasonWord(control.reason) << " (" << ReasonWord(before.reason)
+                          << "), with it " << SessionRules::ReasonWord(verdict.reason) << " ("
+                          << ReasonWord(after.reason) << ", queue " << after.queue.size() << ", craft " << queue.minutes
+                          << " min for " << queue.skillPoints << " points)\n";
+                Check(reference > 1 && control.reason == SessionRules::Reason::NothingPossible && !none.skill,
+                      "WPC29f control: " + name + " lags and gets no craft stop without the session's climb");
+                // a poor bot whose climb buys what it does not carry (an alchemist's vials) is refused it: gold_short
+                bool const session = verdict.chosen && queue.skill == skill && queue.here && queue.skillPoints > 0.0f;
+                Check(session || (!money && after.reason == Reason::GoldShort),
+                      "WPC29f: " + name + " gets a craft session where it stands with the session's climb");
+                Check(after.chosen == NONE || after.weighed[after.chosen].copper <= static_cast<double>(money),
+                      "WPC29f: " + name + "'s chosen climb is one it can pay");
+            }
 }
 
 // The fixture's decisions and paths; at the given rates when set (their skill-gain step and chances: the yields stay
@@ -2435,6 +3090,7 @@ Recipes::ServerRates Fixture(std::string const& root, std::ostream& file, Recipe
     facts.waters.push_back({0, FISH_CAST_MINUTES});
 
     Decisions(file, index, facts);
+    CheckSessionClimb(index, facts);
 
     World pathFacts = facts;
     pathFacts.sell.clear();
@@ -2487,6 +3143,7 @@ int main(int argc, char** argv)
     CheckEconomySkill();
     CheckQueueWorth();
     CheckSupply();
+    CheckKnownAboveSkill();
     CheckHand();
     CheckAbilityGuard();
     CheckDropSources();
@@ -2496,6 +3153,10 @@ int main(int argc, char** argv)
     CheckSaleClaim();
     CheckFirstLot();
     CheckKeptReagent();
+    CheckOtherLines();
+    CheckSharedOthers();
+    CheckScrollClaims();
+    CheckScrollFirstLot();
     std::ostringstream search;
     Search(search);
     std::ostringstream fixture;

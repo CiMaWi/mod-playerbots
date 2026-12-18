@@ -19,9 +19,11 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <iostream>
 #include <iterator>
 #include <map>
+#include <random>
 #include <set>
 #include <sstream>
 #include <string>
@@ -516,6 +518,193 @@ void SpecTakes()
     Check(change.taken.empty(), "a take without a spec's role fills nothing");
 }
 
+// ---- Groups and guilds WS17d (WS.47, WS.51): friends first, then the best fit, read again after each seat ----
+
+// A take with its spec: `spec` is the main talent tab plus one, `roles` what the spec fills
+Answer Taking(uint32_t guid, uint8_t classId, uint8_t spec, bool heals, uint8_t roles, float way = 5.0f)
+{
+    return {guid, 0, true, classId, 20, way, roles, spec, heals};
+}
+
+constexpr uint8_t DAMAGE = RoleBit(Role::Damage);
+constexpr uint8_t HEALING = RoleBit(Role::Healer);
+constexpr uint8_t TANKING = RoleBit(Role::Tank);
+
+// Who a step seats (the takes in the given order), as sorted guids
+std::vector<uint32_t> Seated(std::vector<Role> const& slots, std::vector<Planner::QuestGroupRules::Seat> const& party,
+                             std::vector<Answer> const& answers, Tuning const& tuning)
+{
+    FailedMemory const memory;
+    uint32_t const now = 1000;
+    Request request = MakeRequest(slots, 10, 30, Steps({Step::Zone}), now + 100);
+    request.party = party;
+    Begin(request, memory, now, tuning);
+    Change change = Close(request, answers, now, tuning);
+    std::sort(change.taken.begin(), change.taken.end());
+    return change.taken;
+}
+
+std::string Names(std::vector<uint32_t> const& guids, std::map<uint32_t, std::string> const& names)
+{
+    std::string text;
+    for (uint32_t const guid : guids)
+        text += (text.empty() ? "" : ", ") + names.at(guid);
+    return text;
+}
+
+// Every order of the same takes seats the same party (up to five takes)
+bool SameInEveryOrder(std::vector<Role> const& slots, std::vector<Planner::QuestGroupRules::Seat> const& party,
+                      std::vector<Answer> answers, Tuning const& tuning)
+{
+    std::sort(answers.begin(), answers.end(), [](Answer const& a, Answer const& b) { return a.guid < b.guid; });
+    std::vector<uint32_t> const first = Seated(slots, party, answers, tuning);
+    do
+    {
+        if (Seated(slots, party, answers, tuning) != first)
+            return false;
+    } while (std::next_permutation(answers.begin(), answers.end(),
+                                   [](Answer const& a, Answer const& b) { return a.guid < b.guid; }));
+    return true;
+}
+
+void FitPicks()
+{
+    using Planner::QuestGroupRules::Seat;
+    Tuning const tuning;
+    Seat const warriorArms{WARRIOR, 1, false};
+    Seat const warriorProt{WARRIOR, 3, false};
+    std::map<uint32_t, std::string> const names{{10, "priest"},        {11, "warrior"},     {12, "mage"},
+                                                {13, "druid"},         {14, "holy priest"}, {15, "fury"},
+                                                {16, "holy priest 2"}, {130, "friend"}};
+    Answer const priest = Taking(10, PRIEST, 2, true, HEALING);
+    Answer const warrior = Taking(11, WARRIOR, 1, false, DAMAGE);
+    Answer const mage = Taking(12, MAGE, 1, false, DAMAGE);
+
+    // A lone warrior asks: a priest, a second warrior and a mage
+    for (size_t slots = 1; slots <= 3; ++slots)
+    {
+        std::vector<Role> const roles(slots, Role::Any);
+        std::vector<uint32_t> const picks = Seated(roles, {warriorArms}, {warrior, mage, priest}, tuning);
+        std::printf("fit: asked by warrior, %zu open: priest=+10 warrior=-5 mage=+5 -> picks %s\n", slots,
+                    Names(picks, names).c_str());
+        Check(picks.size() == slots, "every open slot is seated");
+        if (slots == 1)
+            Check(picks == std::vector<uint32_t>{10}, "one seat: the priest");
+        if (slots == 2)
+            Check(picks == std::vector<uint32_t>{10, 12}, "two seats: the priest and the mage, not the second warrior");
+    }
+
+    // A full set of one class: only another class fills the gap
+    {
+        std::vector<uint32_t> const picks = Seated({Role::Any}, {warriorArms, warriorArms, warriorProt},
+                                                   {warrior, Taking(15, WARRIOR, 2, false, DAMAGE), mage}, tuning);
+        std::printf("fit: three warriors, one open: arms=-5 fury=0 mage=+5 -> picks %s\n", Names(picks, names).c_str());
+        Check(picks == std::vector<uint32_t>{12}, "three warriors ask the mage");
+    }
+
+    // Two healers: a second healer of the class present in the same spec -5, a druid a class not in the group +5
+    {
+        std::vector<uint32_t> const picks =
+            Seated({Role::Any}, {warriorArms, {PRIEST, 2, true}},
+                   {Taking(14, PRIEST, 2, true, HEALING), Taking(13, DRUID, 3, true, HEALING), warrior}, tuning);
+        std::printf("fit: warrior and holy priest, one open: holy priest=-5 druid=+5 warrior=-5 -> picks %s\n",
+                    Names(picks, names).c_str());
+        Check(picks == std::vector<uint32_t>{13}, "the second healer is the druid, not a second holy priest");
+    }
+
+    // A friend against a better fit: the friend (guid 100 and up) first, whatever the fit
+    {
+        std::vector<uint32_t> const picks =
+            Seated({Role::Any}, {warriorArms}, {Taking(130, WARRIOR, 1, false, DAMAGE), priest}, tuning);
+        std::printf("fit: a friend warrior (-5) against a stranger priest (+10), one open -> picks %s\n",
+                    Names(picks, names).c_str());
+        Check(picks == std::vector<uint32_t>{130}, "a friend before a better fit");
+        Check(Seated({Role::Any, Role::Any}, {warriorArms}, {Taking(130, WARRIOR, 1, false, DAMAGE), priest, mage},
+                     tuning) == std::vector<uint32_t>{10, 130},
+              "the friend first, then the best fit of the others");
+    }
+
+    // The fit is read again after each seat: two holy priests ask a warrior with a mage, two open
+    {
+        std::vector<uint32_t> const picks =
+            Seated({Role::Any, Role::Any}, {warriorArms},
+                   {Taking(14, PRIEST, 2, true, HEALING), Taking(16, PRIEST, 2, true, HEALING), mage}, tuning);
+        std::printf(
+            "fit: warrior asks two holy priests and a mage, two open: after the first priest the second is -5 "
+            "-> picks %s\n",
+            Names(picks, names).c_str());
+        Check(picks == std::vector<uint32_t>{12, 14},
+              "the second seat reads the fit again: the mage before a second priest");
+    }
+
+    // The role slots decide first: a tank slot takes the protection warrior, whatever the fit of the others
+    {
+        std::vector<uint32_t> const picks =
+            Seated({Role::Tank}, {warriorArms},
+                   {Taking(11, WARRIOR, 1, false, DAMAGE), priest, Taking(17, WARRIOR, 3, false, TANKING)}, tuning);
+        Check(picks == std::vector<uint32_t>{17}, "a tank slot takes the tank, not the better fit");
+    }
+
+    // Any order of the takes seats the same party
+    std::vector<Answer> const crowd{warrior, mage, priest, Taking(13, DRUID, 3, true, HEALING, 2.0f),
+                                    Taking(130, WARRIOR, 3, false, DAMAGE | TANKING, 1.0f)};
+    Check(SameInEveryOrder({Role::Any, Role::Any, Role::Any}, {warriorArms}, crowd, tuning),
+          "the same takes in any order seat the same party");
+    Check(SameInEveryOrder({Role::Any, Role::Damage}, {}, crowd, tuning), "and with no party known");
+    std::printf("fit: every order of five takes seats the same party\n");
+
+    // A group of any classes still forms: the fit only ranks
+    Check(Seated({Role::Any, Role::Any, Role::Any}, {warriorArms},
+                 {warrior, Taking(15, WARRIOR, 2, false, DAMAGE), Taking(18, WARRIOR, 1, false, DAMAGE)}, tuning)
+                  .size() == 3,
+          "three warriors fill three seats for a warrior: the fit ranks, it requires nothing");
+}
+
+// A generated search: random parties, slots and takes; the same takes shuffled seat the same party, no seat is
+// no more are seated than there are slots
+void FitSearch()
+{
+    using Planner::QuestGroupRules::Seat;
+    std::mt19937 random{20261215};
+    auto const draw = [&random](uint32_t low, uint32_t high)
+    { return std::uniform_int_distribution<uint32_t>(low, high)(random); };
+    Tuning tuning;
+    int runs = 0;
+    int broken = 0;
+    int fitted = 0;
+    for (int run = 0; run < 3000; ++run)
+    {
+        tuning.fit.FitHealer = draw(0, 50);
+        tuning.fit.FitNewClass = draw(0, 50);
+        tuning.fit.FitSameSpec = draw(0, 50);
+        std::vector<Seat> party;
+        for (uint32_t i = draw(0, 3); i > 0; --i)
+            party.push_back({CLASSES[draw(0, 9)], static_cast<uint8_t>(draw(0, 3)), draw(0, 3) == 0});
+        std::vector<Role> slots;
+        for (uint32_t i = draw(1, 4); i > 0; --i)
+            slots.push_back(draw(0, 3) ? Role::Any : (draw(0, 1) ? Role::Healer : Role::Damage));
+        std::vector<Answer> answers;
+        for (uint32_t i = draw(1, 7); i > 0; --i)
+        {
+            uint8_t const classId = CLASSES[draw(0, 9)];
+            bool const heals = TruthFits(Role::Healer, classId) && draw(0, 2) == 0;
+            uint32_t const guid = 20 + i * 3 + (draw(0, 5) == 0 ? 100 : 0);
+            answers.push_back(Taking(guid, classId, static_cast<uint8_t>(draw(0, 3)), heals, heals ? HEALING : DAMAGE,
+                                     static_cast<float>(draw(0, 4))));
+        }
+        std::vector<uint32_t> const first = Seated(slots, party, answers, tuning);
+        std::shuffle(answers.begin(), answers.end(), random);
+        std::vector<uint32_t> const again = Seated(slots, party, answers, tuning);
+        ++runs;
+        fitted += !first.empty();
+        bool const bad = first != again || first.size() > slots.size();
+        broken += bad;
+    }
+    std::printf("fit search: %d runs, %d seated someone, %d broken\n", runs, fitted, broken);
+    Check(broken == 0, "the shuffled takes seat the same party, never more than the slots");
+    Check(fitted > runs / 2, "the fit search seats parties");
+}
+
 void RequestMoves()
 {
     Tuning tuning;
@@ -662,6 +851,19 @@ void Memory()
     Check(memory.Blocks(1, Kind::Meet, 6, now) && !memory.Blocks(1, Kind::Meet, 7, now) &&
               !memory.Blocks(1, Kind::Meet, 8, now),
           "failed and deadline count, cancelled and done do not");
+    std::vector<uint32_t> listed;
+    bool untilRight = true;
+    memory.ForEach(Kind::Meet, now,
+                   [&](uint32_t asker, uint32_t target, uint32_t until)
+                   {
+                       listed.push_back(asker * 100 + target);
+                       untilRight = untilRight && until == now + 300;
+                   });
+    Check(listed == std::vector<uint32_t>{105, 106} && untilRight, "the kind's live blocks listed with their end");
+    uint32_t others = 0;
+    memory.ForEach(Kind::Dungeon, now, [&others](uint32_t, uint32_t, uint32_t) { ++others; });
+    memory.ForEach(Kind::Meet, now + 300, [&others](uint32_t, uint32_t, uint32_t) { ++others; });
+    Check(others == 0, "another kind's blocks and expired ones are not listed");
     Check(memory.Size() == 2 && memory.Prune(now + 299) == 0 && memory.Prune(now + 300) == 2 && memory.Size() == 0,
           "expired entries drop");
 }
@@ -1204,6 +1406,8 @@ int main()
     Answers();
     BestFits();
     SpecTakes();
+    FitPicks();
+    FitSearch();
     RequestMoves();
     Memory();
     Needs();

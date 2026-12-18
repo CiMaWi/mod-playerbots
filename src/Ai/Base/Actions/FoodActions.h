@@ -7,14 +7,23 @@
 #ifndef PLAYERBOTS_FOODACTIONS_H
 #define PLAYERBOTS_FOODACTIONS_H
 
+#include "Define.h"
+#include "SpellAuraDefines.h"
 #include "UseItemAction.h"
+
+class AuraApplication;
+class SpellInfo;
+class Unit;
 
 class PlayerbotAI;
 
 class DrinkAction : public UseItemAction
 {
 public:
-    DrinkAction(PlayerbotAI* botAI) : UseItemAction(botAI, "drink", false, "", ItemUse::Caller::Upkeep) {}
+    DrinkAction(PlayerbotAI* botAI)
+        : UseItemAction(botAI, "drink", false, "", ItemUse::Caller::Upkeep), _ownCaller(ItemUse::Caller::Upkeep)
+    {
+    }
 
     bool Execute(Event event) override;
     bool isUseful() override;
@@ -23,9 +32,13 @@ public:
 protected:
     // The tactic drinks (G3b: prep drink, safe drink) are DrinkActions under their own names; the item stays "drink"
     DrinkAction(PlayerbotAI* botAI, std::string const name)
-        : UseItemAction(botAI, name, false, "drink", ItemUse::Caller::Upkeep)
+        : UseItemAction(botAI, name, false, "drink", ItemUse::Caller::Tactic), _ownCaller(ItemUse::Caller::Tactic)
     {
     }
+
+private:
+    ItemUse::Caller const _ownCaller;  // the use's caller outside a meal (MealCaller)
+    uint32 _noMealMs{0};               // the last refusal for want of a drink (NQ27's rest row)
 };
 
 class EatAction : public UseItemAction
@@ -37,6 +50,37 @@ public:
     bool Execute(Event event) override;
     bool isUseful() override;
     bool isPossible() override;
+
+private:
+    uint32 _noMealMs{0};  // the last refusal for want of food (NQ27's rest row)
+};
+
+// NQ31 (NQ.19): a hurt bot eats and drinks to full before its order goes on, as it loots first. It starts the half
+// of the meal still missing (a drink first, as the base AI ordered them; both run together), then sits while a meal
+// of a pool it still fills runs. A bot with nothing to eat or drink goes on and regains as the game gives
+class RestToFullAction : public Action
+{
+public:
+    RestToFullAction(PlayerbotAI* botAI) : Action(botAI, "rest to full") {}
+
+    bool Execute(Event event) override;
+    bool isPossible() override;
+
+    // NQ31, AS15 (AS.57): the rest's meal step, one for the rest to full and awareness's `recover`: a drink when mana
+    // is short and none runs, else food when health is short and none runs; true while a meal started or runs. AT2a:
+    // `caller` is who eats (Rest or Recover), the word of the uses' rows
+    static bool Meal(PlayerbotAI* botAI, Player* bot, Event event, ItemUse::Caller caller);
+
+    // AT8 (awareness-3): a food or drink aura runs and its pool is still short, so the bot is to stay seated
+    static bool MealRuns(Player* bot);
+
+    // PT8: a meal-seated bot out of combat starts no cast that can wait (Upkeep::CastKeepsMeal): the cast's usefulness
+    // and PlayerbotAI::CastSpell ask it before the stand, the master's calm tick with no spell. A heal (direct or over
+    // time) of another unit below Playerbots.CriticalHealth still stands the bot
+    static bool CastKeepsMeal(Player* bot, SpellInfo const* spellInfo = nullptr, Unit* target = nullptr);
+
+    // AT8 (awareness-3): one `upkeep meal_cut` row when a meal's aura goes before its end with a pool still to fill
+    static void NoteCut(PlayerbotAI* botAI, Player* bot, AuraApplication const* aurApp, AuraRemoveMode mode);
 };
 
 #endif

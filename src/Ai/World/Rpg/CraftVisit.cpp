@@ -14,7 +14,10 @@
 #include "BankMailService.h"
 #include "BankMailState.h"
 #include "CheckMountStateAction.h"
+#include "CraftRecord.h"
 #include "CraftRules.h"
+#include "EnchantPieces.h"
+#include "EnchantRules.h"
 #include "EventLog.h"
 #include "GameObject.h"
 #include "GoalInterface.h"
@@ -29,6 +32,7 @@
 #include "MoveSpline.h"
 #include "NewRpgHelpers.h"
 #include "ObjectMgr.h"
+#include "PlannerBotState.h"
 #include "PlannerIndexes.h"
 #include "PlannerRecipes.h"
 #include "PlannerService.h"
@@ -50,8 +54,6 @@ namespace BankMail
 {
 namespace
 {
-// The bot looks for the station once it is this close to the spawn (the spawn is the station's own position)
-constexpr float STATION_SEARCH_YARDS = 20.0f;
 // The walk stops this far inside the station's own range, so the cast's range test (IsWithinDistInMap) holds
 constexpr float RANGE_MARGIN_YARDS = 1.0f;
 constexpr float MIN_APPROACH_YARDS = 1.0f;
@@ -140,20 +142,31 @@ Item* StackOf(Player* bot, uint32 entry, uint32 minCount)
     return found;
 }
 
+// WPC35b: the smallest stack of the entry, the vellum a scroll is cast on: the core takes the one vellum from it, so
+// a last vellum frees its slot for the scroll as the craft rules count it
+Item* SmallestStackOf(Player* bot, uint32 entry)
+{
+    Item* found = nullptr;
+    ForEachBagItem(bot,
+                   [&](Item* item)
+                   {
+                       if (item->GetEntry() == entry && (!found || item->GetCount() < found->GetCount()))
+                           found = item;
+                       return true;
+                   });
+    return found;
+}
+
 Recipes::Recipe const* RecipeOf(Recipes::RecipeIndex const& index, uint32 spell) { return index.RecipeOf(spell); }
 
-// The queue positions a craft errand's stop looks at (one craft visit each at most)
-constexpr std::size_t CRAFT_STOP_QUEUE = 8;
-// After the queue, the disenchant visits a stop makes at most (one item entry each, WR14c), and the casts of one
-constexpr std::size_t STOP_PROCESSES = 4;
-constexpr uint32 STOP_PROCESS_CASTS = 10;
-constexpr uint32 DISENCHANT_SPELL = Recipes::ProcessSpell(Recipes::ProcessKind::Disenchant);
+using EnchantPieces::PermanentEnchantOf;
+
+using EnchantPieces::EnchantTarget;
 
 CraftRules::RecipeView ViewOf(Recipes::Recipe const& recipe)
 {
     CraftRules::RecipeView view;
     view.spell = recipe.spell;
-    view.skillNeeded = recipe.minRank;
     view.product = recipe.product;
     view.productCount = recipe.productCount;
     view.focus = recipe.focus;
@@ -165,9 +178,8 @@ CraftRules::RecipeView ViewOf(Recipes::Recipe const& recipe)
 }
 
 // The bags as the craft rules see them for one recipe: the counts of its reagents, tools and product, the free
-// slots, the skill, the tool categories held and the station in reach
-CraftRules::BagState BagsOf(Player* bot, Recipes::Recipe const& recipe, CraftRules::RecipeView const& view,
-                            bool stationInReach)
+// slots, the tool categories held and the station in reach
+CraftRules::BagState BagsOf(Player* bot, CraftRules::RecipeView const& view, bool stationInReach)
 {
     CraftRules::BagState bags;
     auto const note = [&](uint32 item)
@@ -184,7 +196,6 @@ CraftRules::BagState BagsOf(Player* bot, Recipes::Recipe const& recipe, CraftRul
         note(tool);
     note(view.product);
     bags.capacity = WorldTravel::FreeGeneralSlots(bot) + bags.SlotsUsed();
-    bags.skill = bot->GetSkillValue(recipe.skill);
     for (uint32 category : view.toolCategories)
         if (bot->HasItemTotemCategory(category))
             bags.categoriesHeld.insert(category);
@@ -206,9 +217,8 @@ std::optional<VisitEnd> EndOfVerdict(CraftRules::Verdict verdict)
             return VisitEnd::BagsFull;
         case CraftRules::Verdict::NoStation:
             return VisitEnd::NoStation;
-        case CraftRules::Verdict::NoSkill:
         default:
-            return VisitEnd::Done;  // nothing more to make here; the log line names the cause
+            return VisitEnd::Done;
     }
 }
 
@@ -254,12 +264,29 @@ void WriteCraftRow(PlayerbotAI* botAI, Player* bot, CraftVisitData const& visit,
     using Professions::Reason;
     Planner::GoalApply::BotGoals const* goals = botAI->planner.goals.get();
     SkillPath::Path const* path = goals ? goals->path.get() : nullptr;
+    // PN9: a done end with nothing made names its cause, the core's refusal or a spell the index lacks; an interruption
+    // (and a full bag, wr-craft's row) stays locked
+    auto const indexLacks = [&visit]()
+    {
+        std::shared_ptr<Recipes::RecipeIndex const> const known = Planner::CurrentRecipeIndex();
+        return !ProcessOfSpell(visit.spell) && (!known || !RecipeOf(*known, visit.spell));
+    };
+    // WPC34: an enchant recipe's permanent enchant; a done end of one with nothing cast found no worn piece it was
+    // worth going on
+    uint32 const enchant = visit.source ? 0 : PermanentEnchantOf(visit.spell);
+    // WPC35b: a scroll's recipe (Recipes::ScrollKey) writes its enchant spell, the row's fourth alternative `scroll`
+    // names the scroll
+    bool const scroll = Recipes::IsScrollKey(visit.spell);
     // a craft for sale (WA7b) is told by its spell in the queue
     Reason const reason = visit.made ? (path && SkillPath::ForSale(*path, visit.spell) ? Reason::Sale : Reason::UseSoon)
                           : end == VisitEnd::NoMaterials ? Reason::NoSource
                           : end == VisitEnd::NoStation || end == VisitEnd::NoSpot || end == VisitEnd::Unreached
                               ? Reason::NoStation
-                              : Reason::Locked;
+                          : end != VisitEnd::Done     ? Reason::Locked
+                          : visit.lastResult >= 0     ? Reason::NotReady
+                          : enchant && !visit.refused ? Reason::NotWorthIt
+                          : indexLacks()              ? Reason::NoRecipe
+                                                      : Reason::Locked;
     bool const lacked = !visit.made && end == VisitEnd::NoMaterials;
     std::shared_ptr<Recipes::RecipeIndex const> const index =
         visit.made || lacked ? Planner::CurrentRecipeIndex() : nullptr;
@@ -289,13 +316,20 @@ void WriteCraftRow(PlayerbotAI* botAI, Player* bot, CraftVisitData const& visit,
         if (lacked)
             missing = LackedReagent(bot, *recipe);
     }
+    std::shared_ptr<Recipes::RecipeIndex const> const known = scroll ? Planner::CurrentRecipeIndex() : nullptr;
+    Recipes::Recipe const* scrollRow = known ? RecipeOf(*known, visit.spell) : nullptr;
+    WorldLogFormat::Alternatives alternatives{
+        {"reagents", static_cast<float>(reagents)},
+        {"made", static_cast<float>(visit.made)},
+        {lacked ? "missing" : "source", static_cast<float>(lacked ? missing : visit.source)}};
+    if (enchant)
+        alternatives.Add({"enchant", static_cast<float>(enchant)});
+    else if (scroll)
+        alternatives.Add({"scroll", static_cast<float>(scrollRow ? scrollRow->product : 0)});
     WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Profession,
                        Professions::ChoiceWord(visit.made ? Choice::Craft : Choice::Skip),
-                       Professions::ReasonWord(reason), static_cast<float>(products),
-                       {{"reagents", static_cast<float>(reagents)},
-                        {"made", static_cast<float>(visit.made)},
-                        {lacked ? "missing" : "source", static_cast<float>(lacked ? missing : visit.source)}},
-                       visit.spell);
+                       Professions::ReasonWord(reason), static_cast<float>(products), alternatives,
+                       Recipes::CastSpell(visit.spell));
 }
 
 uint32 StepBoundMs(uint32 spell)
@@ -334,8 +368,28 @@ std::optional<VisitEnd> CheckCast(Player* bot, CraftVisitData& visit, Item*& tar
         if (!recipe)
             return VisitEnd::Done;
         CraftRules::RecipeView const view = ViewOf(*recipe);
-        if (std::optional<VisitEnd> const end = EndOfVerdict(CraftRules::Check(view, BagsOf(bot, *recipe, view, true))))
+        if (std::optional<VisitEnd> const end = EndOfVerdict(CraftRules::Check(view, BagsOf(bot, view, true))))
             return end;
+        // WPC34: an enchant goes on a worn piece of the bot's own; with none that takes it nothing is cast
+        if (recipe->effect == Recipes::Effect::Enchant)
+        {
+            target = EnchantTarget(bot, visit.spell);
+            if (!target)
+                return VisitEnd::Done;
+            LOG_DEBUG("playerbots",
+                      "[Professions] {} craft visit enchants its worn item {} (slot {}): enchant {} over {}",
+                      bot->GetName(), target->GetEntry(), static_cast<uint32>(target->GetSlot()),
+                      PermanentEnchantOf(visit.spell), target->GetEnchantmentId(PERM_ENCHANTMENT_SLOT));
+        }
+        // WPC35b: a scroll's recipe casts its enchant on a vellum stack of the bot's own (the core refuses another's
+        // and destroys one of the stack as it creates the scroll); the craft rules above counted the vellum as a
+        // reagent and the room for the scroll with it gone
+        else if (recipe->vellum)
+        {
+            target = SmallestStackOf(bot, recipe->vellum);
+            if (!target)
+                return VisitEnd::NoMaterials;
+        }
         visit.productBefore = recipe->product ? bot->GetItemCount(recipe->product, false) : 0;
         visit.sourceBefore = recipe->reagents.empty() ? 0 : bot->GetItemCount(recipe->reagents.front().item, false);
     }
@@ -382,8 +436,8 @@ VisitTurn StartCast(PlayerbotAI* botAI, Player* bot, CraftVisitData& visit)
     }
 
     // The real spell, as a player casts it; a nocast test bot starts none (TestConstraints::CastsOnItsOwn). An own
-    // fire is lit first (WR15), once the recipe's own checks pass
-    uint32 const spell = visit.fire ? visit.fire : visit.spell;
+    // fire is lit first (WR15), once the recipe's own checks pass; a scroll's recipe casts its enchant spell (WPC35b)
+    uint32 const spell = visit.fire ? visit.fire : Recipes::CastSpell(visit.spell);
     if (!botAI->CastSpell(spell, bot, visit.fire ? nullptr : target))
     {
         ++visit.refused;
@@ -525,13 +579,23 @@ bool WriteCraftEnd(PlayerbotAI* botAI, Player* bot, VisitState const& state, Vis
         WriteCraftRow(botAI, bot, visit, end);
     if (visit.made > 0 && !ProcessOfSpell(visit.spell))
         Planner::RememberMade(botAI, bot, visit.spell);
+    // Planner PN9: nothing made for the station's or the core's own answer: the queue skips the craft until the bot's
+    // state differs from this one (an interruption leaves no record: its craft is offered again)
+    if (visit.spell && CraftRules::LeavesRecord(end, visit.made))
+    {
+        std::shared_ptr<Recipes::RecipeIndex const> const index = Planner::CurrentRecipeIndex();
+        Recipes::Recipe const* recipe = index && !visit.source ? RecipeOf(*index, visit.spell) : nullptr;
+        CraftRules::Remember(botAI->bankMail.failedCrafts, CraftStateOf(bot, visit.spell, visit.source, recipe));
+    }
     EventLog::Emit(bot, EventLog::EventType::CraftVisit, how,
                    WorldLogFormat::PackVisitCounts(visit.made, visit.refused), freeAfter);
     LOG_DEBUG("playerbots",
-              "[Professions] {} craft visit {}: spell {} source {}, {} of {} made, {} refused, cast result "
+              "[Professions] {} craft visit {}: spell {}{} source {}, {} of {} made, {} refused, cast result "
               "{}, {} free, {} s",
-              bot->GetName(), how, visit.spell, visit.source, visit.made, visit.wanted, visit.refused, visit.lastResult,
-              freeAfter, getMSTimeDiff(state.startedMs, getMSTime()) / IN_MILLISECONDS);
+              bot->GetName(), how, Recipes::CastSpell(visit.spell),
+              Recipes::IsScrollKey(visit.spell) ? " (scroll)" : "", visit.source, visit.made, visit.wanted,
+              visit.refused, visit.lastResult, freeAfter,
+              getMSTimeDiff(state.startedMs, getMSTime()) / IN_MILLISECONDS);
 
     // A made upgrade is put on now (the one way to use an item); what it replaces stays for the vendor errand
     bool const made = visit.made > 0;
@@ -629,7 +693,7 @@ std::optional<CraftOrder> RecipeOrder(Player* bot, uint32 spell, uint32 casts, c
         refusal = "the spell is no recipe of the recipe index";
         return std::nullopt;
     }
-    if (!bot->HasSpell(spell))
+    if (!bot->HasSpell(Recipes::CastSpell(spell)))
     {
         refusal = "no recipe known (the bot has not learned the spell)";
         return std::nullopt;
@@ -637,151 +701,9 @@ std::optional<CraftOrder> RecipeOrder(Player* bot, uint32 spell, uint32 casts, c
     if (!casts)
     {
         CraftRules::RecipeView const view = ViewOf(*recipe);
-        casts = CraftRules::CastsAllowed(view, BagsOf(bot, *recipe, view, true));
+        casts = CraftRules::CastsAllowed(view, BagsOf(bot, view, true));
     }
     return CraftOrder{spell, 0, recipe->focus, std::max<uint32>(casts, 1)};
-}
-
-std::optional<CraftOrder> QueuedCraft(PlayerbotAI* botAI, std::size_t from, std::size_t& at, float& queueWorthCopper)
-{
-    at = 0;
-    queueWorthCopper = 0.0f;
-    Player* bot = botAI ? botAI->GetBot() : nullptr;
-    Planner::GoalApply::BotGoals const* goals = bot && botAI->KeepsPossessions() ? botAI->planner.goals.get() : nullptr;
-    SkillPath::Path const* path = goals ? goals->path.get() : nullptr;
-    std::shared_ptr<Recipes::RecipeIndex const> const index = path ? Planner::CurrentRecipeIndex() : nullptr;
-    if (!index)
-        return std::nullopt;
-    if (goals->gatherRates && goals->gatherRates->exchange > 0.0f)
-        queueWorthCopper = static_cast<float>(SkillPath::QueueWorth(*path) / goals->gatherRates->exchange);
-    for (std::size_t i = from; i < path->queue.size() && i < CRAFT_STOP_QUEUE; ++i)
-    {
-        SkillPath::Craft const& craft = path->queue[i];
-        // The queued casts, at most what the bags hold now (a processing yield is random, WR14e)
-        uint32 casts = std::max<uint32>(craft.casts, 1);
-        if (craft.source)
-        {
-            // Prospecting or milling the held item: the processing cast of `craft process`
-            uint32 stacks = 0;
-            if (!bot->HasSpell(craft.spell) || !ProcessableItem(bot, craft.spell, craft.source, stacks))
-                continue;
-            at = i;
-            return CraftOrder{craft.spell, craft.source, 0, std::min(casts, stacks)};
-        }
-        Recipes::Recipe const* recipe = index->RecipeOf(craft.spell);
-        // An enchant needs the item it goes on: the visit casts none yet
-        if (!recipe || recipe->effect == Recipes::Effect::Enchant || !bot->HasSpell(craft.spell))
-            continue;
-        for (Recipes::ItemCount const& reagent : recipe->reagents)
-            if (reagent.count)
-                casts = std::min(casts, bot->GetItemCount(reagent.item, false) / reagent.count);
-        if (!casts)
-            continue;
-        at = i;
-        return CraftOrder{craft.spell, 0, recipe->focus, casts};
-    }
-    return std::nullopt;
-}
-
-std::optional<CraftOrder> QueuedStationCraft(PlayerbotAI* botAI, float& queueWorthCopper)
-{
-    std::size_t at = 0;
-    std::optional<CraftOrder> order = QueuedCraft(botAI, 0, at, queueWorthCopper);
-    while (order && !order->focus)
-        order = QueuedCraft(botAI, at + 1, at, queueWorthCopper);
-    return order;
-}
-
-bool BeginQueuedCraft(PlayerbotAI* botAI, uint8& tried, float reach)
-{
-    Player* bot = botAI ? botAI->GetBot() : nullptr;
-    if (!bot)
-        return false;
-    // The stop's visit runs: the stop holds until it ends
-    if (VisitRunsOf(botAI->bankMail.visit, VisitKind::Craft))
-        return true;
-
-    bool const first = !tried;
-    char const* reason = "no_craft";
-    while (tried < CRAFT_STOP_QUEUE)
-    {
-        std::size_t at = 0;
-        float worth = 0.0f;
-        std::optional<CraftOrder> order = QueuedCraft(botAI, tried, at, worth);
-        if (!order)
-            break;
-        tried = static_cast<uint8>(at + 1);
-        std::optional<StationSpot> spot;
-        if (order->focus)
-        {
-            char const* refusal = nullptr;
-            spot = FindStationSpot(bot, order->focus, refusal);
-            uint32 const fire = CraftRules::OwnStationSpell(order->focus);
-            if (CanLightOwnStation(bot, fire) && (!spot || spot->distance > STATION_SEARCH_YARDS))
-            {
-                spot.reset();  // WR15: no fire this close, the cook lights its own where it stands
-                order->fire = fire;
-            }
-            else if (!spot || spot->distance > reach)
-            {
-                reason = "no_station";
-                continue;
-            }
-        }
-        if (BeginCraftVisit(botAI, *order, spot ? &*spot : nullptr))
-            return true;
-        reason = "busy";
-    }
-    // Then what the item rules give to the disenchant outlet (WR14c): one processing visit per item entry, bounded
-    tried = static_cast<uint8>(std::max<std::size_t>(tried, CRAFT_STOP_QUEUE));
-    while (tried < CRAFT_STOP_QUEUE + STOP_PROCESSES)
-    {
-        ++tried;
-        std::optional<CraftOrder> const order = DisenchantOrder(botAI);
-        if (!order)
-            break;
-        if (BeginCraftVisit(botAI, *order, nullptr))
-        {
-            NoteDisenchant(botAI, bot, order->source, order->casts);
-            return true;
-        }
-        reason = "busy";
-        break;
-    }
-    tried = static_cast<uint8>(CRAFT_STOP_QUEUE + STOP_PROCESSES);
-    // Only the stop's first look writes its row: a later one ends the crafts the stop did
-    if (first)
-        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Errand, "craft", reason, 0.0f);
-    return false;
-}
-
-std::optional<CraftOrder> DisenchantOrder(PlayerbotAI* botAI)
-{
-    Player* bot = botAI ? botAI->GetBot() : nullptr;
-    if (!bot || !botAI->KeepsPossessions() || !bot->HasSpell(DISENCHANT_SPELL))
-        return std::nullopt;
-    AiObjectContext* context = botAI->GetAiObjectContext();
-    for (Item* item : AI_VALUE2(std::vector<Item*>, "inventory items",
-                                "usage " + std::to_string(static_cast<uint32>(ITEM_USAGE_DISENCHANT))))
-    {
-        uint32 casts = 0;
-        if (uint32 const entry = ProcessableItem(bot, DISENCHANT_SPELL, item->GetEntry(), casts))
-            return CraftOrder{DISENCHANT_SPELL, entry, 0, std::clamp<uint32>(casts, 1, STOP_PROCESS_CASTS)};
-    }
-    return std::nullopt;
-}
-
-void NoteDisenchant(PlayerbotAI* botAI, Player* bot, uint32 entry, uint32 count)
-{
-    ItemTemplate const* proto = sObjectMgr->GetItemTemplate(entry);
-    if (!botAI || !bot || !proto || !botAI->KeepsPossessions() || !WorldLog::Active())
-        return;
-    ItemUsageValue::DisenchantOutlet const outlet = ItemUsageValue::DisenchantOutletOf(botAI, proto);
-    float const sellNow = static_cast<float>(proto->SellPrice);  // plain copper, as the outlet weighs it (WR14d)
-    WorldLog::Decision(
-        bot, WorldLogFormat::DecisionKind::Profession, Professions::ChoiceWord(Professions::Choice::Disenchant),
-        Professions::ReasonWord(outlet.usedByPath ? Professions::Reason::UseSoon : Professions::Reason::Income),
-        static_cast<float>(outlet.worthEach), {{"sell_now", sellNow}, {"count", static_cast<float>(count)}}, entry);
 }
 
 uint32 ProcessSpellOf(std::string_view word)

@@ -171,6 +171,57 @@ constexpr bool SickEndsStatus(uint32_t status, bool sick, bool inFlight, bool go
 // Rest ends after its duration (persisted), a sick bot's rest only once the sickness has ended
 constexpr bool RestEnds(bool persisted, bool sick) { return persisted && !sick; }
 
+// NQ31 (NQ.19): a hurt bot rests to full, as it loots before its order goes on: the executor's, no goal. The rest
+// begins below the base AI's one threshold (Playerbots.LowHealth, MediumMana; every area alike) and lasts until health
+// and mana (a bot without mana: health) are full; death ends it. `mana` < 0: no mana
+constexpr float REST_FULL_PERCENT = 100.0f;
+
+// AS15 (AS.57): the one "full", the end of a rest to full and of awareness's recovery (AwarenessRules::RecoveryStep's
+// `full`): health, and a mana user's mana, at REST_FULL_PERCENT. `mana` < 0: no mana
+constexpr bool RestFull(float health, float mana)
+{
+    return health >= REST_FULL_PERCENT && (mana < 0.0f || mana >= REST_FULL_PERCENT);
+}
+
+constexpr bool RestGoesOn(bool resting, float health, float mana, bool dead, float lowHealth, float lowMana)
+{
+    if (dead)
+        return false;
+    return !RestFull(health, mana) && (resting || health < lowHealth || (mana >= 0.0f && mana < lowMana));
+}
+
+// While it rests a bot takes a new piece only once that kind's meal has ended, and sits while a meal of a pool it
+// still fills runs: every hold ends with its meal, every new piece uses up an item, so every rest ends
+constexpr bool MealHolds(bool needHealth, bool needMana, bool eating, bool drinking)
+{
+    return (needHealth && eating) || (needMana && drinking);
+}
+
+// PT8: a seated bot whose meal runs (MealHolds) and that is out of combat keeps its seat: a cast that can wait (a
+// buff, a self-heal, Life Tap, a conjure) is not started, since the engine stands any cast's caster and the rest sat it
+// with a new piece at once (PT7b: the bar never fills). Only a heal of another unit below `criticalPct` health stands
+// it. The master's calm tick asks the same with no heal: it stands every bot but one whose meal runs
+constexpr bool CastKeepsMeal(bool seated, bool mealRuns, bool inCombat, bool healsOther, float targetHealthPct,
+                             float criticalPct)
+{
+    return seated && mealRuns && !inCombat && !(healsOther && targetHealthPct < criticalPct);
+}
+
+// AT8 (awareness-3): the rest's tick. A bot that needs a meal starts no piece while it moves (the piece would break),
+// while the steering layer has it, while a loot waits (looting comes first) or while the core still flags it in combat
+// (no food then). It holds the tick meanwhile, so nothing below the rest takes it away. A bot that is full, or has
+// nothing to eat or drink, holds nothing
+enum class RestStep : uint8_t
+{
+    Meal,
+    Hold,
+};
+
+constexpr RestStep RestStepOf(bool needMeal, bool moving, bool layer, bool loot, bool combat)
+{
+    return needMeal && (moving || layer || loot || combat) ? RestStep::Hold : RestStep::Meal;
+}
+
 // The RPG statuses the errand trigger may interrupt (WT3b): those without a goal of their own, never questing
 // (planning 3.19 (3.6): a planner bot's planner weighs a due need against its quest; a questing bot the planner does
 // not lead destroys by worth instead, ItemWorthRules.h LootWaitsForTrip). A sick bot starts one only once recover has
@@ -181,9 +232,10 @@ constexpr uint32_t RPG_STATUS_ERRAND_INTERRUPTS_MASK = (1u << RPG_STATUS_IDLE) |
                                                        (1u << RPG_STATUS_DO_GATHER);
 
 // NR3 (NR.4): a sick bot takes a goal of its own only once awareness's recover is done with it: it stands on a clear
-// point and its health and mana are restored (AwarenessRules::Restored, what recover waits for in a bot that is not
-// sick). Which goal then is the goal model's sick gate (a goal that starts no fight and keeps to the safe area,
-// SafeLeg); without one the bot rests. The repair is one errand among others, no longer the condition (NE11's was)
+// point and its recovery is over (AwarenessRules::RecoveryOver, AS15: rested to full, the net or a fight, the same end
+// for a bot that is not sick). Which goal then is the goal model's sick gate (a goal that starts no fight and keeps to
+// the safe area, SafeLeg); without one the bot rests. The repair is one errand among others, no longer the condition
+// (NE11's was)
 constexpr bool SickErrandOpen(bool sick, bool restored, bool clear) { return sick && restored && clear; }
 
 constexpr bool ErrandMayStart(uint32_t status, bool sick, bool sickErrandOpen)
@@ -194,13 +246,11 @@ constexpr bool ErrandMayStart(uint32_t status, bool sick, bool sickErrandOpen)
 
 // NR3 (NR.4, stage 1): where a sick bot is safe. A place is safe in its own side's capital or a sanctuary city, inside
 // the circle of a planner hub that is not the other side's, has a flight master or an innkeeper and no creature member
-// hostile to the bot by its own reputation, or in its own side's zone whose level range ends at or below the bot's grey
-// level. Contested zones and the other side's are never low. The map thread fills the facts (PlannerService), the
-// planner job and the trip read the answers
+// hostile to the bot by its own reputation. The map thread fills the facts (PlannerService), the planner job and the
+// trip read the answers
 struct SafeAreas
 {
     uint32_t city = 0;           // the own capital or sanctuary the place lies in: the zone's id, or a sanctuary area's
-    uint32_t lowZone = 0;        // the own side's low zone the place lies in
     std::vector<uint32_t> hubs;  // the safe hubs whose circle holds the place (planner hub indices)
     // Awareness AW38c: the safe hubs a quiet way on foot joins to the place (planner hub indices). Only the bot's own
     // place has any (Planner::SafeAreasHere, Awareness::QuietWalk)
@@ -213,25 +263,21 @@ constexpr uint32_t SafeCity(uint32_t zoneId, uint32_t areaId, bool ownCapital, b
     return ownCapital || zoneSanctuary ? zoneId : areaSanctuary ? areaId : 0;
 }
 
-// A low zone: the bot's own side's, its range known and ending at or below the bot's grey level
-constexpr bool LowZoneSafe(uint32_t zoneHigh, bool ownSide, uint32_t greyLevel)
-{
-    return ownSide && zoneHigh > 0 && zoneHigh <= greyLevel;
-}
-
-// A hub member counts as hostile at the reputation rank hostile or below (ReputationRank: hated 0, hostile 1)
+// A hub member counts as hostile at the reputation rank hostile or below (ReputationRank: hated 0, hostile 1); a
+// civilian (the core's flag) never does, it does not attack (NQ.6)
 constexpr int32_t HUB_HOSTILE_RANK = 1;
-constexpr bool HostileMember(int32_t reaction) { return reaction <= HUB_HOSTILE_RANK; }
+constexpr bool HostileMember(bool civilian, int32_t reaction) { return !civilian && reaction <= HUB_HOSTILE_RANK; }
 
-// A hub is safe when it is not the other side's (its own, neutral or of no side), offers a flight master or an
-// innkeeper, and none of its creature members is hostile to the bot
-constexpr bool HubSafe(bool otherSide, bool flightOrInn, bool hostileMember)
+// The town of the bot's home is safe for it without any test (NQ.6). Any other hub is safe when it is not the other
+// side's (its own, neutral or of no side), offers a flight master or an innkeeper, and none of its creature members is
+// hostile to the bot
+constexpr bool HubSafe(bool home, bool otherSide, bool flightOrInn, bool hostileMember)
 {
-    return !otherSide && flightOrInn && !hostileMember;
+    return home || (!otherSide && flightOrInn && !hostileMember);
 }
 
 // Awareness AW38c: a hub asked for a road from the bot's place is safe for it, does not hold the bot, lies outside the
-// bot's own city and low zone (there it adds nothing) and has its circle within the errand walk's reach. The bot's
+// bot's own city (there it adds nothing) and has its circle within the errand walk's reach. The bot's
 // sickness is the caller's. The nearest SICK_ROAD_HUBS of those are asked (tuning: one route search each)
 constexpr bool RoadAsked(bool hubSafe, bool holdsBot, bool inOwnArea, bool withinReach)
 {
@@ -239,27 +285,20 @@ constexpr bool RoadAsked(bool hubSafe, bool holdsBot, bool inOwnArea, bool withi
 }
 constexpr uint32_t SICK_ROAD_HUBS = 3;
 
-inline bool IsSafe(SafeAreas const& place)
-{
-    return place.city || place.lowZone || !place.hubs.empty() || !place.roads.empty();
-}
+inline bool IsSafe(SafeAreas const& place) { return place.city || !place.hubs.empty() || !place.roads.empty(); }
 
 // The world log's word for where a sick bot was handed over (the upkeep row sick_area): the city first, then a hub,
-// then a low zone, then a road; `outside` in none
+// then a road; `outside` in none
 inline char const* SafeAreaWord(SafeAreas const& place)
 {
-    return place.city             ? "city"
-           : !place.hubs.empty()  ? "hub"
-           : place.lowZone        ? "low_zone"
-           : !place.roads.empty() ? "road"
-                                  : "outside";
+    return place.city ? "city" : !place.hubs.empty() ? "hub" : !place.roads.empty() ? "road" : "outside";
 }
 
-// Two places lie in one safe area: the same city, the same low zone or a hub circle holding both, or a hub circle
+// Two places lie in one safe area: the same city or a hub circle holding both, or a hub circle
 // holding one that a road joins to the other. Two places that each have a road to one hub share nothing
 inline bool ShareArea(SafeAreas const& a, SafeAreas const& b)
 {
-    if ((a.city && a.city == b.city) || (a.lowZone && a.lowZone == b.lowZone))
+    if (a.city && a.city == b.city)
         return true;
     auto const anyIn = [](std::vector<uint32_t> const& some, std::vector<uint32_t> const& other)
     {

@@ -5,7 +5,9 @@
  */
 
 #include "NewRpgQuestGiverValue.h"
+
 #include "NewRpgHelpers.h"
+#include "PlayerbotAI.h"
 
 ObjectGuid NewRpgQuestGiverValue::Calculate()
 {

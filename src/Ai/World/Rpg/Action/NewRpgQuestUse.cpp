@@ -30,6 +30,7 @@
 #include "QuestFieldExec.h"
 #include "QuestIndex.h"
 #include "QuestUseExecRules.h"
+#include "Steering.h"
 #include "Timer.h"
 #include "UpkeepNeedRules.h"
 #include "WorldLog.h"
@@ -231,7 +232,7 @@ bool NewRpgDoQuestAction::SeekUse(NewRpgInfo::DoQuest& data, float maxYards, uin
     std::shared_ptr<Planner::NodeTargets const> const nodes = data.order ? Planner::Nodes() : nullptr;
     auto const consider = [&](WorldObject* target, UseSeen seen)
     {
-        if (!OnOrder(data, target, nodes.get()))
+        if (SkipListed(data, target) || !OnOrder(data, target, nodes.get()))
             return;  // questing WQ20: one the order does not take (not of its place, off the way)
         seen.pending = false;
         float const yards = bot->GetDistance(target);
@@ -393,7 +394,7 @@ bool NewRpgDoQuestAction::EngageUse(NewRpgInfo::DoQuest& data)
     }
 
     ResetWalk(data);
-    if (bot->isMoving())
+    if (bot->isMoving() && !Steering::Refuses(botAI))
         bot->StopMoving();
     if (bot->IsMounted())
     {

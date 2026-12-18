@@ -8,6 +8,7 @@
 // possessions), the guid mix of ShareSlot.h that world PvP's start-cost share uses (stable, monotone, near its
 // percent, the SQL form), the kind table, the sick gate (a sick bot rests: the status pick, the status update and the
 // rest timeout over a table of statuses) and the errand start.
+#include <algorithm>
 #include <cstdint>
 #include <cstdlib>
 #include <iostream>
@@ -206,6 +207,129 @@ void CheckSickRests()
     // Rest: its duration ends it, a sick bot's only once the sickness has ended
     Check(Upkeep::RestEnds(true, false) && !Upkeep::RestEnds(false, false), "rest ends after its duration");
     Check(!Upkeep::RestEnds(true, true) && !Upkeep::RestEnds(false, true), "a sick bot's rest does not time out");
+    // NQ31: the rest to full. It begins below the one threshold (45 % health, 40 % mana here) and lasts until full
+    {
+        constexpr float LOW_HEALTH = 45.0f;
+        constexpr float LOW_MANA = 40.0f;
+        auto const goesOn = [&](bool resting, float health, float mana, bool dead = false)
+        { return Upkeep::RestGoesOn(resting, health, mana, dead, LOW_HEALTH, LOW_MANA); };
+        Check(goesOn(false, 40.0f, -1.0f) && goesOn(false, 100.0f, 39.0f) && !goesOn(false, 70.0f, -1.0f) &&
+                  !goesOn(false, 70.0f, 60.0f),
+              "rest to full: it begins below the threshold of health or mana, not above it");
+        Check(goesOn(true, 70.0f, -1.0f) && goesOn(true, 99.0f, 100.0f) && goesOn(true, 100.0f, 99.0f) &&
+                  !goesOn(true, 100.0f, -1.0f) && !goesOn(true, 100.0f, 100.0f),
+              "rest to full: once begun it lasts until health and mana are full (no 85 %; a bot without mana: health)");
+        Check(!goesOn(true, 30.0f, 30.0f, true) && !goesOn(false, 0.0f, -1.0f, true), "rest to full: death ends it");
+        Check(Upkeep::MealHolds(true, false, true, false) && Upkeep::MealHolds(false, true, false, true) &&
+                  !Upkeep::MealHolds(false, true, true, false) && !Upkeep::MealHolds(true, true, false, false) &&
+                  !Upkeep::MealHolds(false, false, true, true),
+              "rest to full: it sits while a meal of a pool it still fills runs, never without one");
+        // PT8: a cast keeps a meal-seated bot seated out of combat; only a heal of another below critical stands it
+        {
+            constexpr float CRITICAL = 25.0f;
+            auto const keeps = [&](bool seated, bool runs, bool combat, bool healsOther, float pct)
+            { return Upkeep::CastKeepsMeal(seated, runs, combat, healsOther, pct, CRITICAL); };
+            Check(keeps(true, true, false, false, 100.0f) && keeps(true, true, false, false, 40.0f),
+                  "meal seat: a buff, a self-heal at low health or Life Tap waits for the meal's end");
+            Check(!keeps(true, true, false, true, 20.0f) && keeps(true, true, false, true, 80.0f),
+                  "meal seat: a heal of a mate below critical stands the eater, one at 80 % waits");
+            Check(!keeps(false, true, false, false, 100.0f) && !keeps(true, false, false, false, 100.0f) &&
+                      !keeps(true, true, true, false, 100.0f),
+                  "meal seat: standing, no meal running or in combat: the cast goes as before");
+            // the table: every (seated, meal runs, combat, heals another, mate low)
+            constexpr struct
+            {
+                int bits;
+                bool keeps;
+            } TABLE[] = {
+                {0, false},  {1, false},  {2, false},  {3, true},   {4, false},  {5, false},  {6, false},  {7, false},
+                {8, false},  {9, false},  {10, false}, {11, true},  {12, false}, {13, false}, {14, false}, {15, false},
+                {16, false}, {17, false}, {18, false}, {19, true},  {20, false}, {21, false}, {22, false}, {23, false},
+                {24, false}, {25, false}, {26, false}, {27, false}, {28, false}, {29, false}, {30, false}, {31, false},
+            };
+            bool sweep = true;
+            for (auto const& row : TABLE)
+            {
+                int const b = row.bits;
+                bool const got = keeps(b & 1, b & 2, b & 4, b & 8, (b & 16) ? 10.0f : 90.0f);
+                if (got != row.keeps)
+                    std::cout << "  meal seat row " << b << ": " << got << "\n";
+                sweep = sweep && got == row.keeps;
+            }
+            Check(sweep, "meal seat: every state of the table (seated, meal, combat, heal of another, mate low)");
+            // the master's calm tick (no cast, no heal): it keeps only a seated bot whose meal runs out of combat
+            bool master = true;
+            for (int b = 0; b < 8; ++b)
+                master = master && Upkeep::CastKeepsMeal(b & 1, b & 2, b & 4, false, 100.0f, CRITICAL) == (b == 3);
+            Check(master, "meal seat: a master's calm tick stands every bot but one whose meal runs");
+        }
+        // AT8: the rest holds, never gives up, in every state that may not start a piece while a meal is needed
+        bool gates = true;
+        for (int bits = 0; bits < 32; ++bits)
+        {
+            bool const need = bits & 1;
+            bool const blocked = bits >> 1;
+            gates = gates && Upkeep::RestStepOf(need, bits & 2, bits & 4, bits & 8, bits & 16) ==
+                                 (need && blocked ? Upkeep::RestStep::Hold : Upkeep::RestStep::Meal);
+        }
+        Check(gates, "rest to full: no new piece while moving, under the layer, before a loot or in the combat flag");
+        // Every rest ends: a sweep of start states, pieces in the bags and a meal's gain; a meal runs for 3 steps
+        bool allEnd = true;
+        for (float const start : {5.0f, 40.0f, 44.0f})
+            for (float const startMana : {-1.0f, 10.0f, 80.0f})
+                for (int const pieces : {0, 1, 3, 20})
+                    for (float const gain : {0.0f, 2.0f, 15.0f})
+                    {
+                        float health = start;
+                        float mana = startMana;
+                        int food = pieces;
+                        int water = pieces;
+                        int eatLeft = 0;
+                        int drinkLeft = 0;
+                        bool resting = false;
+                        int steps = 0;
+                        for (; steps < 10000; ++steps)
+                        {
+                            resting = goesOn(resting, health, mana);
+                            if (!resting)
+                                break;
+                            bool const needHealth = health < 100.0f;
+                            bool const needMana = mana >= 0.0f && mana < 100.0f;
+                            bool started = false;
+                            if (needMana && !drinkLeft && water)
+                            {
+                                --water;
+                                drinkLeft = 3;
+                                started = true;
+                            }
+                            else if (needHealth && !eatLeft && food)
+                            {
+                                --food;
+                                eatLeft = 3;
+                                started = true;
+                            }
+                            if (!started && !Upkeep::MealHolds(needHealth, needMana, eatLeft > 0, drinkLeft > 0))
+                            {
+                                // nothing to eat or drink: the bot goes on and regains as the game gives (1 a step)
+                                health = std::min(100.0f, health + 1.0f);
+                                if (mana >= 0.0f)
+                                    mana = std::min(100.0f, mana + 1.0f);
+                            }
+                            if (eatLeft)
+                            {
+                                --eatLeft;
+                                health = std::min(100.0f, health + gain + 1.0f);
+                            }
+                            if (drinkLeft)
+                            {
+                                --drinkLeft;
+                                mana = std::min(100.0f, mana + gain + 1.0f);
+                            }
+                        }
+                        allEnd = allEnd && !resting && steps < 10000;
+                    }
+        Check(allEnd, "rest to full: every rest ends (at full: by meals, else as the game regains), whatever the bags");
+    }
     // The WU8b deaths while sick by the bot's status (review of WU8b-fix): the errand (914), go camp and wander npc
     // picks after a 13-35 s rest (168: go camp, killed, healer, go camp), an inn trip kept through death (636, 904)
     Check(Upkeep::SickEndsStatus(11, true, false, false), "914: an errand from before the death ends at the healer");
@@ -267,50 +391,39 @@ void CheckErrandStart()
     Check(!Upkeep::ErrandMayStart(32, false, false), "a status out of range is never ended");
 }
 
-// NR3 (NR.4): the hand-over of recover to the sick gate. Open only when sick, the bot restored (the rule recover waits
-// for, AwarenessRules::Restored) and on a clear point, with or without a repair due (NE11 needed one); which goal then
-// is the goal model's gate. Every other case rests as before, and the rest ends with the sickness (RestEnds), so the
-// wait has its exit
+// NR3 (NR.4): the hand-over of recover to the sick gate. Open only when sick, the recovery over (AS15: rested to
+// full, the net or a fight, AwarenessRules::RecoveryOver) and on a clear point, with or without a repair due (NE11
+// needed one); which goal then is the goal model's gate. Every other case rests as before, and the rest ends with the
+// sickness (RestEnds), so the wait has its exit
 void CheckSickErrandOpen()
 {
     AwarenessRules::RecoverFacts facts;
     facts.sick = true;
-    facts.healthPct = 100;
-    facts.powerPct = 100;
-    facts.usesMana = true;
-    facts.own.clear = true;
-    auto const open = [](AwarenessRules::RecoverFacts const& f, bool /*repairDue*/)
-    { return Upkeep::SickErrandOpen(f.sick, AwarenessRules::Restored(f), f.own.clear); };
-    Check(open(facts, true) && open(facts, false),
-          "sick, restored on a clear point: the hand-over opens, a repair due or not (mutant: only with a repair)");
+    facts.resting = false;
+    auto const open = [](AwarenessRules::RecoverFacts const& f, bool clear)
+    { return Upkeep::SickErrandOpen(f.sick, AwarenessRules::RecoveryOver(f), clear); };
+    Check(open(facts, true), "sick, the recovery over, on a clear point: the hand-over opens");
     AwarenessRules::RecoverFacts well = facts;
     well.sick = false;
     Check(!open(well, true), "a bot that is not sick is not this rule's (the errand rules of a healthy bot)");
-    AwarenessRules::RecoverFacts unclear = facts;
-    unclear.own.clear = false;
-    Check(!open(unclear, true) && AwarenessRules::RecoverStep(unclear) == AwarenessRules::RecoverAct::Move,
-          "on a place someone reaches recover moves the bot first; the errand waits");
+    Check(!open(facts, false), "on a place someone reaches the errand waits (the layer's stay keeps creatures off)");
     AwarenessRules::RecoverFacts low = facts;
-    low.healthPct = AwarenessRules::RECOVER_HEALTH_PCT - 1;
-    Check(!open(low, true), "health at 79 %: not restored, the bot rests");
-    AwarenessRules::RecoverFacts dry = facts;
-    dry.powerPct = AwarenessRules::RECOVER_POWER_PCT - 1;
-    Check(!open(dry, true), "a mana user at 79 % mana: not restored, the bot rests");
+    low.resting = true;
+    Check(!open(low, true) && AwarenessRules::Recovering(low) && !AwarenessRules::KeepsOnFoot(low),
+          "the recovery still runs: not over, the bot rests (a sick bot is not kept on foot)");
     // Nothing due: the hand-over opens, the goal model's sick gate finds no option and the bot rests (forced), as
     // GoalModelHarness's "a sick bot with nothing due rests" proves
     Check(!Upkeep::ErrandMayStart(7, true, open(low, true)) && Upkeep::RestEnds(true, false) &&
               !Upkeep::RestEnds(true, true),
           "a closed hand-over leaves the old rule: the sick bot rests until the sickness ends");
-    // The upkeep row sick_area (NR3): the city before a hub before a low zone, outside in none
+    // The upkeep row sick_area (NR3): the city before a hub, outside in none
     Upkeep::SafeAreas areas;
     std::string const outside = Upkeep::SafeAreaWord(areas);
-    areas.lowZone = 12;
-    std::string const lowZone = Upkeep::SafeAreaWord(areas);
     areas.hubs.push_back(3);
     std::string const hub = Upkeep::SafeAreaWord(areas);
     areas.city = 1519;
     std::string const city = Upkeep::SafeAreaWord(areas);
-    Check(outside == "outside" && lowZone == "low_zone" && hub == "hub" && city == "city",
+    Check(outside == "outside" && hub == "hub" && city == "city",
           "NR3: the sick_area word names the widest safe area the bot stands in");
 }
 }  // namespace

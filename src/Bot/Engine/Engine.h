@@ -78,6 +78,8 @@ public:
     bool ContainsStrategy(StrategyType type);
     void ChangeStrategy(std::string const names);
     std::string const GetLastAction() { return lastAction; }
+    // The action last tried, the one running while it runs (written for every bot, unlike the log above)
+    std::string const& GetLastTried() const { return lastTried; }
 
     virtual bool DoNextAction(Unit*, uint32 depth = 0, bool minimal = false);
     ActionResult ExecuteAction(std::string const name, Event event = Event(), std::string const qualifier = "");
@@ -110,7 +112,9 @@ protected:
     bool MultiplyAndPush(std::vector<NextAction> actions, float forceRelevance, bool skipPrerequisites, Event event,
                          char const* pushType);
     void Reset();
-    void ProcessTriggers(bool minimal);
+    void ProcessTriggers(bool minimal) { ProcessTriggers(triggers, minimal); }
+    // One list of trigger nodes (the reaction engine also asks its cast reactions, CF.81)
+    void ProcessTriggers(std::vector<TriggerNode*>& nodes, bool minimal);
     void PushAgain(ActionNode* actionNode, float relevance, Event event);
     virtual Action* InitializeAction(ActionNode* actionNode);
     virtual bool ListenAndExecute(Action* action, Event event);
@@ -123,6 +127,7 @@ protected:
     std::map<std::string, Strategy*> strategies;
     float lastRelevance;
     std::string lastAction;
+    std::string lastTried;
     uint32 strategyTypeMask;
     bool hasTargetExclusions = false;
     uint32 buildCount = 0;

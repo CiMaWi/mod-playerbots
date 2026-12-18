@@ -940,9 +940,13 @@ void PlayerbotFactory::Randomize(bool incremental)
     // bot is randomized once (WU35), and Refresh does not complete (WU.24)
     Planner::ClassQuestCompletion::Request(bot, Planner::ClassQuests::When::Creation);
 
-    uint32 const randomizeMoney = urand(level * 100000, level * 5 * 100000);
-    bot->SetMoney(randomizeMoney);
-    EventLog::Honesty(bot, EventLog::HonestyKind::Gold, "factory_randomize", 0, randomizeMoney);
+    // Gold from level 2 on (NQ4): a level-1 character keeps its start money
+    if (LifecycleRules::FactorySetsMoney(level))
+    {
+        uint32 const randomizeMoney = urand(level * 100000, level * 5 * 100000);
+        bot->SetMoney(randomizeMoney);
+        EventLog::Honesty(bot, EventLog::HonestyKind::Gold, "factory_randomize", 0, randomizeMoney);
+    }
     bot->SetHealth(bot->GetMaxHealth());
     bot->SetPower(POWER_MANA, bot->GetMaxPower(POWER_MANA));
     bot->SaveToDB(false, false);
@@ -989,9 +993,13 @@ void PlayerbotFactory::Refresh()
     bot->DurabilityRepairAll(false, 1.0f, false);
     if (bot->isDead())
         bot->ResurrectPlayer(1.0f, false);
-    uint32 money = urand(level * 1000, level * 5 * 1000);
-    if (bot->GetMoney() < money)
-        bot->SetMoney(money);
+    // The same gold rule as Randomize (NQ4): a level-1 character keeps its start money
+    if (LifecycleRules::FactorySetsMoney(level))
+    {
+        uint32 money = urand(level * 1000, level * 5 * 1000);
+        if (bot->GetMoney() < money)
+            bot->SetMoney(money);
+    }
     // bot->SaveToDB(false, false);
 }
 
@@ -5457,6 +5465,8 @@ void PlayerbotFactory::ApplyEnchantAndGemsNew(bool /*destroyOld*/)
         availableGems.push_back(enchantGem);
     }
     StatsWeightCalculator calculator(bot);
+    uint32 enchants = 0;  // profession coverage WPC36: the pass's permanent enchants and gems, for its honesty row
+    uint32 gems = 0;
     for (uint8 slot = 0; slot < EQUIPMENT_SLOT_END; ++slot)
     {
         if (slot == EQUIPMENT_SLOT_TABARD || slot == EQUIPMENT_SLOT_BODY)
@@ -5526,6 +5536,7 @@ void PlayerbotFactory::ApplyEnchantAndGemsNew(bool /*destroyOld*/)
             bot->ApplyEnchantment(item, PERM_ENCHANTMENT_SLOT, false);
             item->SetEnchantment(PERM_ENCHANTMENT_SLOT, bestEnchantId, 0, 0, bot->GetGUID());
             bot->ApplyEnchantment(item, PERM_ENCHANTMENT_SLOT, true);
+            ++enchants;
         }
         // Before gemming: on the belt, make sure the buckle socket is there.
         if (slot == EQUIPMENT_SLOT_WAIST)
@@ -5609,11 +5620,16 @@ void PlayerbotFactory::ApplyEnchantAndGemsNew(bool /*destroyOld*/)
             bot->ApplyEnchantment(item, EnchantmentSlot(enchant_slot), false);
             item->SetEnchantment(EnchantmentSlot(enchant_slot), enchantIdChosen, 0, 0, bot->GetGUID());
             bot->ApplyEnchantment(item, EnchantmentSlot(enchant_slot), true);
+            ++gems;
             curCount = GetCurrentGemsCount();
             if (jewelersGemChosen)
                 ++jewelersCount;
         }
     }
+    // Profession coverage WPC36 (DECISIONS WPC.25): a persistent bot's enchants come from a cast or a scroll; the
+    // factory's are counted, one row per pass that set any (amount the permanent enchants, id the gems)
+    if (enchants || gems)
+        EventLog::Honesty(bot, EventLog::HonestyKind::Item, "factory_enchant", gems, enchants);
 }
 
 std::vector<InventoryType> PlayerbotFactory::GetPossibleInventoryTypeListBySlot(EquipmentSlots slot)

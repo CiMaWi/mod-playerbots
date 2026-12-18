@@ -9,6 +9,8 @@
 #include <variant>
 
 #include "GoalInterface.h"
+#include "NewRpgInfo.h"
+#include "PlannerBotState.h"
 #include "PlannerService.h"
 #include "Playerbots.h"
 #include "TestConstraints.h"

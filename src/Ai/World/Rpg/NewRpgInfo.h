@@ -36,7 +36,8 @@ struct HeldTrip;  // HeldTrip.h, not included here: the trip lives in BotTravel 
 namespace UpkeepNeeds
 {
 struct VisitNeeds;  // UpkeepNeedRules.h, not included here (CS16)
-}
+struct TripFunds;   // UpkeepNeedRules.h, not included here
+}  // namespace UpkeepNeeds
 
 struct NewRpgInfo
 {
@@ -78,6 +79,9 @@ struct NewRpgInfo
         // target; nothing else is kept, the quest log is the state (QuestExecRules.h)
         ObjectGuid targetGuid{};
         WorldPosition targetPos{};
+        ObjectGuid tripCarried{};  // Planner PN48 fix: the held target whose approach waits on a trip (YieldOf)
+        // Groups-guilds WS18e (WS.56): the held target is a mate's foe the look took (TakeAssist), off the order
+        bool assist{false};
         uint32 lastScan{0};
         uint32 lastEngage{0};      // the last engage tick out of a fight
         uint32 engagedMs{0};       // the held target's pursuit clock (QuestExec::Pursue)
@@ -90,6 +94,9 @@ struct NewRpgInfo
         uint32 lastWalk{0};
         std::array<ObjectGuid, 4> passed{};  // the last passed over (QuestExec::PASSED_TARGETS): a seek skips them
         uint8 passedNext{0};
+        // AS13 (AS.38): of them, those to look at again after a flight, and the newest one's time (QuestExec::Relook)
+        std::array<ObjectGuid, 4> relook{};
+        uint32 relookAt{0};
         uint8 traced{0};  // the once-per-hold or -walk trace rows written (NewRpgQuest.cpp)
         // Questing-2 QS28: the held target's attack calls (the first ATTACK_ROWS write a row) and the first one's
         // time (0: none yet), which bounds the critter exception (SoughtTarget::Engaging)
@@ -119,6 +126,8 @@ struct NewRpgInfo
         uint32 repointAt{0};
         std::array<ObjectGuid, 32> sightLeft{};  // QuestExec::LEFT_TARGETS
         uint8 sightLeftNext{0};
+        // Planner PN42: the listed unreached spawns a pick has left, their rows written (a kind bit above the spawn id)
+        std::vector<uint64> listedSkipped{};
         // The held object's refused points, which its approach avoids (empty for every other target)
         std::vector<std::array<float, 3>> SightAvoid() const
         {
@@ -166,6 +175,8 @@ struct NewRpgInfo
         // A creature stop: the bot's skin cast went at its kill (NoteHarvestCast). A node stop's take is read from
         // the record of harvest casts instead (Gather::OwnTakeInStatus), whichever came first, cast or target
         bool harvestCast{false};
+        // Strength SG8: an earning at full bags told the planner (Strength::AskAtFullBags)
+        bool bagsAsked{false};
         // The walk to the target and its watch (GatherRules.h Gather::WalkStalled), reset with the target
         std::array<float, 3> walkAnchor{};
         uint32 walkStalledMs{0};
@@ -284,6 +295,9 @@ struct NewRpgInfo
         uint32 deadline{0};  // game time (s): the step's end and a grace; once joined, the purpose's deadline
         bool joined{false};  // the bot was seen in the asker's group
         std::optional<WorldPosition> city;  // the asker's step city (WS12e): the capital it walks to
+        // WS3b, an asker's own elite request: the game time until which its want, queued to the world thread, may
+        // still be on its way (its purpose not yet assembling); 0: none pending
+        uint32 asking{0};
     };
     struct Errands
     {
@@ -293,10 +307,14 @@ struct NewRpgInfo
         bool vendorDone{false};  // the current stop's vendor part is done (or its vendor is gone)
         uint8 awayTraced{0};     // the walk's answer last traced at the current stop (NR1 group D): 0 none, 1 + answer
         ObjectGuid vendor;       // the current stop's vendor, found near its spawn on arrival
-        bool visited{false};     // an errand was done at some stop: the trip's minutes are measured
+        bool visited{false};     // an errand was done at some stop
+        bool opened{false};      // a stop paid the usual trip's minutes: a visited trip's minutes are measured (NQ8)
+        bool keptLogged{false};  // NQ23: what the sale keeps though marked for sale is logged, once a trip
         uint32 vendorEntry{0};   // the trip's first vendor (the world log, the Inventory rows)
         uint32 moneyAtStart{0};
         std::shared_ptr<UpkeepNeeds::VisitNeeds const> needs;  // the trip's needs (WU27): ErrandNeeds
+        // What the trip's plan gave each need (PN32): set at the start, less what each stop pays, gone with the trip
+        std::shared_ptr<UpkeepNeeds::TripFunds> funds;
         uint32 tripMs{0};  // the time the ended trips this status held ran (StatusEnd::NoTripMs: its deadline's clock)
     };
     struct Idle
@@ -309,6 +327,8 @@ struct NewRpgInfo
     // The spawn points the bot took or found empty lately (professions WR13d): it outlives the gather status, so the
     // next circuit's plan and lap skip them until their respawn (GatherMemoryState.h)
     Gather::Memory gatherMemory;
+    // A gather status given up for danger: its zone plans no circuit for the planner's block time (WPC27c)
+    Gather::DangerStall gatherStall;
 
     using RpgData = std::variant<Idle, GoGrind, GoCamp, WanderNpc, WanderRandom, DoQuest, Rest, TravelFlight,
                                  OutdoorPvP, DoGather, Travel, Errands, DoFish, DoJoin>;

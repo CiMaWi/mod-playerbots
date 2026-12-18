@@ -6,11 +6,16 @@
 
 #include "NewRpgDoGather.h"
 
+#include <algorithm>
 #include <cmath>
 #include <mutex>
 #include <unordered_map>
+#include <utility>
 
+#include "Awareness.h"
+#include "BotTravel.h"
 #include "Creature.h"
+#include "EarnRules.h"
 #include "GameObject.h"
 #include "GatherLive.h"
 #include "GatherNodeMgr.h"
@@ -21,6 +26,7 @@
 #include "NewRpgStatusEnd.h"
 #include "ObjectDefines.h"
 #include "ObjectMgr.h"
+#include "PlannerService.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
@@ -31,6 +37,7 @@
 #include "SpellAuraDefines.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
+#include "Steering.h"
 #include "Timer.h"
 #include "WorldLog.h"
 #include "WorldLogStatus.h"
@@ -223,12 +230,34 @@ bool NewRpgDoGatherAction::Execute(Event /*event*/)
     if (!bot->IsAlive())
         return false;
 
+    // Strength SG8 (PLAN 3.6): an earning ends once one and a half bounds passed, also in the middle of a lap or
+    // while it waits (O(1) until then)
+    if (char const* earned = Planner::EarnEnded(botAI, false))
+    {
+        RpgStatus::End(botAI, StatusEnd::Outcome::Finished, {.word = earned});
+        return true;
+    }
+    // Profession coverage WPC29: a session ends at its time or once its lag closed, also mid-lap (O(1) without one)
+    if (char const* ended = Planner::SessionEnded(botAI))
+    {
+        RpgStatus::End(botAI, StatusEnd::Outcome::Finished, {.word = ended});
+        return true;
+    }
+
     // (Nearly) full bags: the loot pipeline refuses to store new items
     // above this fill level (see StoreLootAction), so every harvest would
     // open the node, store nothing and stall until the timeout. Stop
     // farming and let the maintenance logic (sell/destroy) catch up.
-    if (Gather::BagsTooFull(AI_VALUE(uint8, "bag space")))
+    // Strength SG8: full bags are the needs' matter and do not end an earning; it waits while the needs' trip (an
+    // interlude, after which it goes on) or the bag upkeep makes room
+    bool const bagsFull = Gather::BagsTooFull(AI_VALUE(uint8, "bag space"));
+    bool const earns = Planner::EarnRuns(botAI);
+    if (earns && Strength::AskAtFullBags(data.bagsAsked, bagsFull))
+        Planner::SituationChanged(botAI);
+    if (bagsFull)
     {
+        if (earns)
+            return false;
         RpgStatus::End(botAI, StatusEnd::Outcome::Abandoned, {.word = "bags_full"});
         return true;
     }
@@ -381,14 +410,37 @@ std::optional<bool> NewRpgDoGatherAction::WalkToStop(NewRpgInfo::DoGather& data,
     bool const first = !data.walkTickMs;
     uint32 const sinceLast = first ? 0 : GetMSTimeDiffToNow(data.walkTickMs);
     data.walkTickMs = std::max<uint32>(getMSTime(), 1);
-    if (Gather::WalkStalled(data.walkAnchor, data.walkStalledMs, first, sinceLast,
-                            {bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()}))
+    // Awareness AS18c (AS.33): the walk found no way round a creature on its way to the stop (Steering::TakeBlocked;
+    // a trip under it takes it first): the stop is left as one not reached. AS.65: the status goes on to its next stop
+    // and ends with the danger outcome only at the third such stop (AwarenessRules::PassesBlocked)
+    bool const blocked = !botAI->GetTravel().Trip() && Steering::TakeBlocked(botAI);
+    if (blocked)
+    {
+        if (blockedStatusAt != botAI->rpgInfo.startT)
+        {
+            blockedStatusAt = botAI->rpgInfo.startT;
+            blockedStops = 0;
+        }
+        if (AwarenessRules::PassesBlocked(true, blockedStops))
+        {
+            if (Gather::IsCreatureStop(data.nodeSpawnId))
+                ResolveFarmStop(data, false, GatherStopWords::UNREACHED, false, true);
+            else
+                ResolveStop(data, false, true, STOP_UNREACHED);
+            return true;
+        }
+        Awareness::RaiseWalkDanger(botAI);
+    }
+    if (blocked ||
+        Gather::WalkStalled(data.walkAnchor, data.walkStalledMs, first, sinceLast,
+                            {bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()}, Steering::Walks(botAI)))
     {
         if (Gather::IsCreatureStop(data.nodeSpawnId))
             ResolveFarmStop(data, false, GatherStopWords::UNREACHED, false, true);
         else
             ResolveStop(data, false, true, STOP_UNREACHED);
-        RpgStatus::End(botAI, StatusEnd::Outcome::Stuck, {.word = STOP_UNREACHED});
+        RpgStatus::End(botAI, blocked ? StatusEnd::Outcome::Danger : StatusEnd::Outcome::Stuck,
+                       {.word = blocked ? "way_blocked" : STOP_UNREACHED});
         return true;
     }
     return Away(pos, reach).value_or(true);
@@ -416,12 +468,33 @@ bool NewRpgDoGatherAction::TargetNextStop(NewRpgInfo::DoGather& data)
         // status), a written-off one is skipped, one it sees empty from here
         // resolves at once (WR13d)
         uint32 const now = getMSTime();
-        while (!target && data.lap < data.laps)
+        // Strength SG8 (PLAN 3.6): an earning walks lap after lap until its own end (reached or short), its purse and
+        // goods read at each lap's end; a lap read with no stop back waits there for the first respawn
+        bool const earning = Planner::EarnRuns(botAI);
+        if (earning && data.lap && !data.next &&
+            std::none_of(data.circuit.begin(), data.circuit.end(),
+                         [&](uint32 key) { return !data.visited.contains(key) && !info.gatherMemory.Away(key, now); }))
+            return false;
+        bool earnAsked = false;
+        bool wrapped = false;
+        while (!target && (earning || data.lap < data.laps))
         {
             if (data.next >= data.circuit.size())
             {
                 data.next = 0;
+                if (earning && std::exchange(wrapped, true))
+                    return false;  // a whole lap and nothing back (a stop seen empty from afar): it waits
                 ++data.lap;
+                // Strength SG8: an earning asks its end after a lap (the purse and the goods read once)
+                if (!earnAsked)
+                {
+                    earnAsked = true;
+                    if (char const* earned = Planner::EarnEnded(botAI, true))
+                    {
+                        RpgStatus::End(botAI, StatusEnd::Outcome::Finished, {.word = earned});
+                        return false;
+                    }
+                }
                 continue;
             }
             // A creature stop (WR20c): its spawn point from the world's creature data; it resolves when the bot
@@ -538,6 +611,16 @@ void NewRpgDoGatherAction::ResolveStop(NewRpgInfo::DoGather& data, bool taken, b
     // The respawn memory: taken, found empty or written off, the bot comes back after the respawn at the earliest
     if (spawn)
         botAI->rpgInfo.gatherMemory.Note(spawn->spawnId, getMSTime(), spawn->respawnSecs * IN_MILLISECONDS);
+    // A pool of one live node holds none until the taken node's respawn draws the next point (PoolMgr::UpdatePool at
+    // the respawn, through the mother pool when there is one): its other points on the circuit are noted for that long
+    // too (professions WPC27b), so no lap walks to them. The outermost pool of one node: a mother of one node over
+    // five spots, all five spots' points. Only the circuit's: the memory holds about a lap's stops
+    if (uint32 const pool = taken && spawn ? Gather::OneNodePool(spawn->pools) : 0)
+        if (std::vector<ObjectGuid::LowType> const* members = sGatherNodeMgr.PoolMembers(pool))
+            for (ObjectGuid::LowType const member : *members)
+                if (member != spawn->spawnId &&
+                    std::find(data.circuit.begin(), data.circuit.end(), member) != data.circuit.end())
+                    botAI->rpgInfo.gatherMemory.Note(member, getMSTime(), spawn->respawnSecs * IN_MILLISECONDS);
     if (planned)
         ++data.next;
     // Off a circuit every node is taken once; on it only a written-off one stays out

@@ -91,10 +91,11 @@ static_assert(OUTCOME_COUNT <= 16, "an outcome mask holds every outcome");
 
 // The clean-up runs at every end of a status that has one (only errands and travel do), except for today's gaps,
 // kept so that CS14 changes behaviour only where its plan names it. Errands: not on Interrupted (gap E1) or Ordered
-// (gap E2); a stuck errand walk cleans up (CS14d's change 1). Travel: not on Interrupted (gap T1).
+// (gap E2); a stuck errand walk cleans up (CS14d's change 1). Travel: at every end, so no held trip goes without its
+// end row (pathing PA101; gap T1 closed).
 constexpr std::uint16_t ERRANDS_CLEAN_UP =
     EVERY_OUTCOME & ~(OutcomeBit(Outcome::Interrupted) | OutcomeBit(Outcome::Ordered));
-constexpr std::uint16_t TRAVEL_CLEAN_UP = EVERY_OUTCOME & ~OutcomeBit(Outcome::Interrupted);
+constexpr std::uint16_t TRAVEL_CLEAN_UP = EVERY_OUTCOME;
 
 // One row per status. durationIsNormalEnd: TimedOut is the status's normal end, not a failure to do its work.
 struct StatusRow
@@ -194,16 +195,13 @@ constexpr FirstActor WhoActsFirst(bool held, std::uint32_t holder, std::uint32_t
     return held && holder == status ? FirstActor::Follower : FirstActor::Holder;
 }
 
-// QT38 (QS.6: a bot takes every quest it comes across): the follower of a held trip runs its holder's giver search on
-// the way, for a holder whose own executor runs it off a trip (questing's statuses: the trips of errands, gathering,
-// fishing, outdoor PvP and travel's own status belong to other plans and keep going), and only on foot on a walk: a
-// flight, a vessel's leg (its approach to the dock too) and a route still asked for keep going; a fight never reaches
-// the follower. The search's own bounds hold (its reach, its give-up and its skip), so the detour has no second rule
-constexpr bool HolderTakesGivers(std::uint32_t holder)
-{
-    return holder == STATUS_GO_GRIND || holder == STATUS_GO_CAMP || holder == STATUS_WANDER_RANDOM ||
-           holder == STATUS_WANDER_NPC || holder == STATUS_DO_QUEST || holder == STATUS_TRAVEL_FLIGHT;
-}
+// QT38, PT.2 (QS.6: a bot takes every quest it comes across): the follower of a held trip runs the giver search on the
+// way, whatever the trip is for: every status's trip but outdoor PvP's (a fight that is not to be turned aside) and
+// a group follow trip (FOLLOW_HOLDER, past the last status: cohesion, not errands). It does so only on foot on a walk:
+// a flight, a vessel's leg (its approach to the dock too) and a route still asked for keep going; a fight never
+// reaches the follower. The search's own bounds hold (its reach, its give-up and its skip), so the detour has no
+// second rule
+constexpr bool HolderTakesGivers(std::uint32_t holder) { return holder < STATUS_COUNT && holder != STATUS_OUTDOOR_PVP; }
 
 constexpr bool FollowerTakesGivers(std::uint32_t holder, bool onFoot, bool walking)
 {
@@ -211,14 +209,14 @@ constexpr bool FollowerTakesGivers(std::uint32_t holder, bool onFoot, bool walki
 }
 
 // What the follower does after that search (QT38 review). A search that holds the bot turns the trip aside, and its
-// clocks pause, but an approach that goes by a trip of its own (a stand reached only far round, GoTo::ApproachBound)
-// cannot be walked off the held trip: the giver is skipped as a failed approach's is, and the trip steps on the same
-// tick, so no paused clock stands over a bot that does not move
+// clocks pause, but an approach that waits on a trip (its own for a stand reached only far round, GoTo::ApproachBound,
+// or the status's to the giver) cannot be walked off the held trip: the giver is skipped as a failed approach's is,
+// and the trip steps on the same tick, so no paused clock stands over a bot that does not move
 enum class TripGiver : std::uint8_t
 {
     Step,   // no giver holds the bot: the trip steps
     Aside,  // the approach or the take holds the bot: the trip yields
-    Skip    // the approach needs a trip of its own: the giver is skipped and the trip steps
+    Skip    // the approach waits on a trip: the giver is skipped and the trip steps
 };
 
 constexpr TripGiver FollowerGiver(bool held, bool byTrip)

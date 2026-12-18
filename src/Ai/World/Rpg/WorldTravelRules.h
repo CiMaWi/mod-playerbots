@@ -295,11 +295,14 @@ constexpr char const* OffMeshRecoveryWord(OffMeshRecovery recovery)
     }
 }
 
-// A recovery that left the bot where it was: its spot goes to the record of failed attempts (off_mesh)
-constexpr bool OffMeshStays(OffMeshRecovery recovery)
-{
-    return recovery == OffMeshRecovery::Seen || recovery == OffMeshRecovery::NoPoly;
-}
+// A recovery that left the bot where it was: its spot goes to the record of failed attempts (off_mesh). A hearthstone
+// cast has only started there (an attack interrupts it, pathing G542); a snap moved the bot, and noting it would
+// refuse the trips that start beside it
+constexpr bool OffMeshStays(OffMeshRecovery recovery) { return recovery != OffMeshRecovery::Snap; }
+
+// Whether a trip's or a move's end writes its own Stuck row: off_mesh is the give-up's (GiveUpWalk, the one writer;
+// pathing G542), so one fault is one row
+constexpr bool EndWritesStuckRow(std::string_view word) { return word != "off_mesh"; }
 
 // What the bot looked like when the hearthstone action refused (the reason word of the hearth_refused decision row).
 // A mounted bot is the common case: the core refuses the cast (SPELL_FAILED_NOT_MOUNTED) where a player's client
@@ -353,21 +356,15 @@ inline bool TeleportRebinds(bool honest, bool hearth) { return hearth && !honest
 
 // Inn binding as an errand. The bind is "far" past ShouldHomeBindValue's 1000 yd, or on another map than the bot's
 constexpr float INN_BIND_FAR_YARDS = 1000.0f;
-// A persistent bot checks at most this often (ms), the first check is due at once
-constexpr uint32_t INN_RETRY_MS = 30 * 60 * 1000;
 // The inn must lie within this much walking at run speed
 constexpr float INN_MAX_WALK_SECONDS = 600.0f;
-// The inn's bind spot: this far in front of its innkeeper, this much above his spawn (the bind trip walks there)
-constexpr float INN_FRONT_YARDS = 5.0f;
-constexpr float INN_FRONT_RISE = 0.5f;
+// A bind or a teleport set without a walk (a new bot's inn, a Death Knight's start, the random teleport's inn points)
+// lands the bot this far in front of the innkeeper, this much above his spawn. A bind trip has no such spot: it walks
+// to the innkeeper and talks from the stand its own way brings it to (needs-and-errands-4 NQ34, questing 4 QU.16)
+constexpr float INN_LANDING_YARDS = 5.0f;
+constexpr float INN_LANDING_RISE = 0.5f;
 
 inline bool BindIsFar(bool sameMap, float yardsToBind) { return !sameMap || yardsToBind > INN_BIND_FAR_YARDS; }
-
-// lastCheckMs 0 = never checked (the stamp is kept non-zero)
-inline bool InnCheckDue(uint32_t lastCheckMs, uint32_t nowMs)
-{
-    return RetryDue(lastCheckMs != 0, nowMs - lastCheckMs, INN_RETRY_MS);
-}
 
 // One inn of the bot's team on the bot's map: the straight yards from the bot, and whether its zone fits the level
 struct InnCandidate
@@ -408,11 +405,11 @@ inline bool InnSpawnUsable(uint32_t spawnPhaseMask, bool hostileToPlayers, bool 
     return (spawnPhaseMask & NORMAL_PHASE_MASK) != 0 && !hostileToPlayers && !phasedOut;
 }
 
-// The inn errand's last steps. The innkeeper must be within interaction distance (about 5 yd) to bind, so the bot walks
-// until it stands this close to the spot in front of him; a bind that fails there is tried again, at most
-// INN_BIND_TRIES times, then the errand ends. After a bind out of his sight (WT63e-b: at a few inns the spot lies
-// behind a wall or the counter) the bot walks up to the innkeeper himself (`toKeeper`: the yards are his) and tries
-// there
+// The inn errand's last steps. The innkeeper must be within interaction distance (about 5 yd) to bind: the bot
+// approaches him as any visit's NPC (NewRpgTravelAction::Arrive; on its stand the yards are 0) and a bot that lost its
+// way to him (`stuck`) still tries within INN_REACH_YARDS; without him in sight of the trip's end it walks to his
+// place (`toKeeper` false: the yards are the place's). A bind that fails is tried again, at most INN_BIND_TRIES times,
+// then the errand ends
 constexpr float INN_BIND_YARDS = 4.5f;
 constexpr float INN_KEEPER_YARDS = 3.0f;
 constexpr float INN_REACH_YARDS = 12.0f;  // a stuck bot this close still tries the bind

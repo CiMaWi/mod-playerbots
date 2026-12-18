@@ -15,6 +15,7 @@
 #include <variant>
 
 #include "Action.h"
+#include "Bag.h"
 #include "BotRecordMgr.h"
 #include "BotTravel.h"
 #include "BotWatch.h"
@@ -31,9 +32,11 @@
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
 #include "QuestDef.h"
+#include "QuestItemUse.h"
 #include "QuestStatEvents.h"
 #include "ScriptMgr.h"
 #include "StarterMgr.h"
+#include "StrengthRead.h"
 #include "StringFormat.h"
 #include "TravelLegRules.h"
 #include "UpkeepRules.h"
@@ -101,6 +104,8 @@ void Dispatch(Player* bot, EventLog::EventType type, std::string_view word, std:
     if (!bot || word.empty() || !EventLog::Wanted(type) || BotWatch::IsWatcher(bot))
         return;
 
+    BotWatch::NoteEvent(bot, type, source, id);
+
     if (EventLog::ReadBy(type, EventLog::READ_ROW) && WorldLog::Active())
         EmitWorldLogEvent(bot, type, word, source, id, amount);
 
@@ -153,8 +158,9 @@ uint32 StateFlags(Player* player, bool human)
 }
 
 // ilvl (integer mean over the equipped items, shirt and tabard left out) and dura_min (lowest durability % of the
-// equipped items that have durability; 100 if none): one pass over the 19 equipment slots
-void ReadEquipment(Player* player, WorldLogFormat::StateRow& row)
+// equipped items that have durability; 100 if none): one pass over the 19 equipment slots. Returns how many items the
+// mean is of
+uint32 ReadEquipment(Player* player, WorldLogFormat::StateRow& row)
 {
     uint32 levels = 0;
     uint32 items = 0;
@@ -181,6 +187,31 @@ void ReadEquipment(Player* player, WorldLogFormat::StateRow& row)
 
     row.itemLevel = items ? levels / items : 0;
     row.durabilityMinPct = durabilityMin;
+    return items;
+}
+
+// One bag slot into the Carry row's quest item counts: a quest item is of the class or bound as one, or starts a quest
+void CountQuestItem(Player* bot, Item const* item, EventLog::CarryCounts& counts)
+{
+    ItemTemplate const* proto = item ? item->GetTemplate() : nullptr;
+    if (!proto || !IsQuestItem(*proto))
+        return;
+
+    // Of no quest: an item the bot does not own (questing QU14), which it sells or destroys first
+    LogItemWant const want = LogWantOfItem(bot, *proto);
+    bool const starterOwned = WorldTravel::StarterOwned(QuestItemTieOf(bot, *proto, want));
+    switch (EventLog::QuestItemKindOf(want.open, want.ready, starterOwned))
+    {
+        case EventLog::QuestItemKind::Work:
+            ++counts.work;
+            break;
+        case EventLog::QuestItemKind::Done:
+            ++counts.done;
+            break;
+        case EventLog::QuestItemKind::None:
+            ++counts.none;
+            break;
+    }
 }
 
 // One state row; world thread while no map update runs
@@ -319,6 +350,36 @@ private:
     bool _namesChanged = false;
 };
 
+// Writer thread: a whole file under `<path>.part`, renamed to its name when complete, so a reader never meets half a
+// file; a failure is logged and leaves no file
+void WriteWholeFile(std::string const& path, std::function<bool(std::ostream&)> const& write)
+{
+    std::filesystem::path const target(path);
+    std::filesystem::path part = target;
+    part += ".part";
+    std::error_code error;
+    std::filesystem::create_directories(target.parent_path(), error);
+    bool written = false;
+    {
+        std::ofstream out(part, std::ios::out | std::ios::trunc | std::ios::binary);
+        written = out && write(out);
+        out.close();
+        written = written && !out.fail();
+    }
+    if (written)
+    {
+        std::filesystem::rename(part, target, error);
+        written = !error;
+    }
+    if (written)
+    {
+        LOG_INFO("playerbots", "[WorldLog] wrote {}", path);
+        return;
+    }
+    std::filesystem::remove(part, error);
+    LOG_ERROR("playerbots", "[WorldLog] cannot write {}", path);
+}
+
 }  // namespace
 
 // A travelling bot's death counts on its trip and leg at the death itself (WT10e-2c round 3): counted at the engine
@@ -340,6 +401,64 @@ void NoteTravelDeath(Player* killed)
     TravelLegs::Trip const& trip = travel->trip;
     if (trip.legIdx < trip.legs.size() && trip.legs[trip.legIdx].type == TravelRoute::LegType::Fly && trip.seenInFlight)
         EventLog::Emit(killed, EventLog::EventType::FlightFall, "death", travel->tripId, trip.legIdx + 1);
+}
+
+void WorldLog::WriteCarry(Player* bot, char const* source)
+{
+    // A selfbot is a person's player: no row from any caller
+    if (!bot || !EventLog::Wanted(EventLog::EventType::Carry) || IsSelfBot(bot))
+        return;
+
+    EventLog::CarryCounts counts;
+    WorldLogFormat::StateRow row;
+    counts.worn = ReadEquipment(bot, row);
+    counts.itemLevel = row.itemLevel;
+    counts.freeSlots = bot->GetFreeInventorySpace();
+
+    for (uint16 slot = 0; slot < MAX_QUEST_LOG_SIZE; ++slot)
+    {
+        uint32 const questId = bot->GetQuestSlotQuestId(slot);
+        if (!questId)
+            continue;
+
+        ++counts.log;
+        if (bot->GetQuestStatus(questId) == QUEST_STATUS_COMPLETE)
+            ++counts.complete;
+    }
+
+    for (uint8 slot = INVENTORY_SLOT_ITEM_START; slot < INVENTORY_SLOT_ITEM_END; ++slot)
+        CountQuestItem(bot, bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot), counts);
+    for (uint8 bagSlot = INVENTORY_SLOT_BAG_START; bagSlot < INVENTORY_SLOT_BAG_END; ++bagSlot)
+        if (Bag const* bag = bot->GetBagByPos(bagSlot))
+            for (uint32 slot = 0; slot < bag->GetBagSize(); ++slot)
+                CountQuestItem(bot, bag->GetItemByPos(static_cast<uint8>(slot)), counts);
+
+    EventLog::Emit(bot, EventLog::EventType::Carry, source, EventLog::CarryId(counts), EventLog::CarryAmount(counts));
+
+    // Strength SG3: the bot's lag behind its level, from a fresh planner snapshot and needs list (no DB)
+    PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot);
+    if (!botAI || !EventLog::Wanted(EventLog::EventType::CarryLag))
+        return;
+
+    Strength::Reading const reading = Strength::ReadNow(bot, botAI);
+    Strength::Parts const& parts = reading.parts;
+    EventLog::CarryLagCounts lag;
+    lag.gearTenths = Strength::GearTenths(parts);
+    lag.slotsCounted = reading.slotsCounted;
+    lag.trainLag = parts.trainLag;
+    lag.trainWaiting = parts.trainWaiting;
+    lag.rideLag = Strength::RidingLag(parts);
+    lag.gearLevel = static_cast<uint32>(Strength::LevelOf(Strength::Part::Gear, parts));
+    lag.trainLevel = static_cast<uint32>(Strength::LevelOf(Strength::Part::Training, parts));
+    lag.rideLevel = static_cast<uint32>(Strength::LevelOf(Strength::Part::Riding, parts));
+    EventLog::Emit(bot, EventLog::EventType::CarryLag, source, EventLog::CarryLagId(lag),
+                   EventLog::CarryLagAmount(lag));
+}
+
+void WorldLog::WriteLogoutCarry(Player* player)
+{
+    if (player && PlayerbotsMgr::instance().GetPlayerbotAI(player))
+        WriteCarry(player, EventLog::CARRY_LOGOUT);
 }
 
 WorldLogWriter::~WorldLogWriter() { Shutdown(); }
@@ -531,6 +650,22 @@ std::vector<std::string> WorldLogWriter::WorldLogStatus()
     return lines;
 }
 
+bool WorldLogWriter::EnqueueFile(std::string path, std::function<bool(std::ostream&)> write)
+{
+    if (path.empty() || !write)
+        return false;
+
+    {
+        std::lock_guard<std::mutex> guard(_mutex);
+        if (_stop || !_writerRunning)
+            return false;
+
+        _files.push_back(FileJob{std::move(path), std::move(write)});
+    }
+    _wake.notify_all();
+    return true;
+}
+
 void WorldLogWriter::StartWriter()
 {
     _started = true;
@@ -565,18 +700,27 @@ void WorldLogWriter::WriterLoop(std::string dir)
         segments.Write(stream, startMs, {});
 
     std::vector<Chunk> batch;
+    std::vector<FileJob> files;
     bool stop = false;
     while (!stop)
     {
         {
             std::unique_lock<std::mutex> guard(_mutex);
-            _wake.wait_for(guard, std::chrono::milliseconds(WorldLogFormat::WRITER_WAKE_MS), [this] { return _stop; });
+            _wake.wait_for(guard, std::chrono::milliseconds(WorldLogFormat::WRITER_WAKE_MS),
+                           [this] { return _stop || !_files.empty(); });
             batch.swap(_queue);
+            files.swap(_files);
             for (Chunk const& chunk : batch)
                 _account.Taken(chunk.stream, chunk.rows);
 
             stop = _stop;
         }
+
+        // A whole file is written before the rows' empty wake and at the stop: none queued stays unwritten (EnqueueFile
+        // refuses once _stop is set)
+        for (FileJob const& job : files)
+            WriteWholeFile(job.path, job.write);
+        files.clear();
 
         if (batch.empty())
             continue;

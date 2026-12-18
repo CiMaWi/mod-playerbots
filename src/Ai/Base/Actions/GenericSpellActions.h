@@ -35,6 +35,10 @@ public:
 
     std::string const getSpell() { return spell; }
 
+    // The bot's auto-repeat spell (Auto Shot, the wand's Shoot, a throw) runs at the target (CF.80: a ranged filler
+    // is useless while it does, and the tally's idle tick is "idle, swinging")
+    static bool AutoRepeatsAt(Player* bot, Unit* target);
+
 protected:
     std::string spell;
     float range;
@@ -274,6 +278,7 @@ class CastShootAction : public CastSpellAction
 public:
     CastShootAction(PlayerbotAI* botAI);
 
+    bool isUseful() override;
     bool isPossible() override;
     bool Execute(Event event) override;
     ActionThreatType getThreatType() override { return ActionThreatType::None; }

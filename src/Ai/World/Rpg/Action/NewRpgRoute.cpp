@@ -20,6 +20,7 @@
 #include <unordered_set>
 
 #include "AreaDefines.h"
+#include "Awareness.h"
 #include "BankRulesInput.h"
 #include "BankVisit.h"
 #include "BotTraitMgr.h"
@@ -85,6 +86,7 @@
 #include "Spell.h"
 #include "SpellInfo.h"
 #include "StartingHistoryRules.h"
+#include "Steering.h"
 #include "TestConstraints.h"
 #include "TestOrders.h"
 #include "Timer.h"
@@ -457,7 +459,7 @@ bool MountToFly(Player* bot, PlayerbotAI* botAI, TravelLegs::Trip& trip, uint32 
         return true;
     if (step == MountRules::FlyTry::Settle)
     {
-        if (bot->isMoving())
+        if (bot->isMoving() && !Steering::Refuses(botAI))
             bot->StopMoving();
         if (!bot->IsStandState())
             bot->SetStandState(UNIT_STAND_STATE_STAND);
@@ -804,12 +806,19 @@ bool NewRpgTravelAction::Execute(Event /*event*/)
             return true;
         StatusEnd::TripGiver const giver = StatusEnd::FollowerGiver(held, GiverApproachByTrip());
         if (giver == StatusEnd::TripGiver::Skip)
+        {
             SkipApproachedGiver();
+            if (data->giversSkipped < std::numeric_limits<uint16>::max())
+                ++data->giversSkipped;
+        }
         aside = giver == StatusEnd::TripGiver::Aside;
     }
     data->aside = aside;
     if (aside)
         return true;
+    // Planner PN48 (PN.56): an order's look due or its target held yields the tick to its executor (3.0)
+    if (YieldToOrder(botAI, onFoot, !leg || leg->type == TravelRoute::LegType::Walk, data->aside))
+        return false;
     return StepTravel(data, TravelProgress::Overdue::None);
 }
 
@@ -890,10 +899,34 @@ bool NewRpgTravelAction::StepTravel(HeldTrip* data, TravelProgress::Overdue over
         if (reason == TravelLegs::FailReason::None)
         {
             botAI->GetTravel().TraceTravelInteraction("route_recovery", "stalled");
+            // A replan that asked for no route again (pathing G543): the row says who owned the bot meanwhile
+            if (data->trip.replans && data->trip.legs.empty())
+            {
+                float const askedS =
+                    data->route.requestedMs ? GetMSTimeDiffToNow(data->route.requestedMs) / 1000.0f : -1.0f;
+                WorldLog::Decision(
+                    bot, WorldLogFormat::DecisionKind::Trip, "stalled", "no_route_row", askedS,
+                    {{"owner", static_cast<float>(data->progress.CurrentOwner())},
+                     {"motion", data->progress.HasMotion() ? 1.0f : 0.0f},
+                     {"generator", static_cast<float>(bot->GetMotionMaster()->GetCurrentMovementGeneratorType())},
+                     {"moving", bot->isMoving() ? 1.0f : 0.0f},
+                     {"waiting", data->route.waiting ? 1.0f : 0.0f}},
+                    data->tripId);
+            }
             EndTrip(*data, StatusEnd::Outcome::Stuck, "stalled", "abort:stalled");
             return true;
         }
         return LegFailed(*data, reason, cause);
+    }
+    // Awareness AS18c (AS.33, AS.55): the walk found no way round a creature (Steering::TakeBlocked): awareness's
+    // `way_blocked` danger, and the leg fails as a stretch given up (the replan leaves it out; after MAX_REPLANS the
+    // trip ends `danger`). A trip held for an order fails its leg; the order is not ended by the event. Only a leg
+    // that walks takes it: while the replan's route is pending (no leg) the walk's hold keeps the bot at its spot and
+    // the stamp goes stale (lab10: a second stamp 0.5 s after a replan failed "leg 1/0" and spent a replan)
+    if (data->CurrentLeg() && Steering::TakeBlocked(botAI))
+    {
+        Awareness::RaiseWalkDanger(botAI);
+        return LegFailed(*data, TravelLegs::FailReason::WayBlocked);
     }
     // Killed twice on the leg or three times on the trip (PlayerbotAI::ChangeEngine counts it, the follower runs
     // again once the bot is back): the leg fails, its edge is avoided; the third death ends the trip
@@ -913,6 +946,20 @@ bool NewRpgTravelAction::StepTravel(HeldTrip* data, TravelProgress::Overdue over
         // No route is asked from the air (pathing PA31): the bot gets to ground first
         if (GetToGround(Ground::Origin::Route, data->tripId))
             return true;
+        // A trip's first ask, however it began (pathing G547): none from a spot a live entry refuses a start at. A
+        // replan is not asked: its failed walk's own entry would refuse it
+        std::string_view const refused =
+            data->failedMs
+                ? std::string_view()
+                : FailedAttempts::StartRefusedBy(
+                      botAI->GetTravel().Failures(),
+                      {bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()}, getMSTime());
+        if (!refused.empty())
+        {
+            EndTrip(*data, StatusEnd::Outcome::Abandoned, "start refused", FailedAttempts::RefusedBeginSource(refused),
+                    true);
+            return true;
+        }
         return RequestRoute(*data);
     }
     TravelLegs::Observation seen;
@@ -936,6 +983,7 @@ bool NewRpgTravelAction::StepTravel(HeldTrip* data, TravelProgress::Overdue over
     seen.boardMotion = ownsBoard;
     seen.passengerOutcome = TakePassengerOutcome(*bot, *data);
     FillCrossings(*bot, trip, seen);
+    FillFollowers(bot, trip, seen);
     KeepOnFootAtTransport(bot, trip);
     WatchDeckMove(bot, *data);
     // The transport scan (WT19): at the scan's pace while a transport leg is past its approach (ScanPaceMs: fast only
@@ -1105,9 +1153,16 @@ bool NewRpgTravelAction::StepTravel(HeldTrip* data, TravelProgress::Overdue over
             // Off the graph: the navmesh probe's points (WT56); a walk the navmesh refused fails the leg at once, and
             // the replan leaves it out, also where the bot stands off the mesh (WT.56: one path for a refused walk)
             if (!WalkPieceTarget(bot, data->trip, data->tripId, seen.bot, next.target))
+            {
+                // No polygon under the bot is the route's no_start met on foot: the same booking and rescue
+                // (pathing G546); every other walk from here would be refused the same
+                if (data->trip.piece.why == TravelWalk::ProbeWhy::NoStart)
+                    return StartRefused(*data, true);
                 return LegFailed(*data, TravelLegs::FailReason::NoWalk);
-            data->trip.lastTarget = next.target;
-            return MoveFarTo(WorldPosition(next.target.mapId, next.target.x, next.target.y, next.target.z));
+            }
+            // AT61b: the order is a piece of the walk to its own end (WalkOwnEnd)
+            return MoveFarTo(WorldPosition(next.target.mapId, next.target.x, next.target.y, next.target.z),
+                             WalkOwnEnd(*data, next.target));
         case TravelLegs::Act::UseTrigger:
             return UsePortal(*data);
         case TravelLegs::Act::UseObject:
@@ -1174,7 +1229,9 @@ bool NewRpgTravelAction::LegFailed(HeldTrip& data, TravelLegs::FailReason reason
     if (!notedBefore)
         botAI->GetTravel().NoteFailure(
             reason == TravelLegs::FailReason::Stuck && cause ? cause : TravelLegs::FailWord(reason),
-            FailureOf(bot, data), data.tripId);
+            reason == TravelLegs::FailReason::WayBlocked ? TravelLegs::BlockedFrom(FailureOf(bot, data))
+                                                         : FailureOf(bot, data),
+            data.tripId);
     // The trip's third death also writes its goal's place, on any leg (the leg's own entry is none on a ride)
     if (auto const ended = TravelLegs::TripDeathsFailure(
             data.trip, reason,
@@ -1204,7 +1261,8 @@ bool NewRpgTravelAction::LegFailed(HeldTrip& data, TravelLegs::FailReason reason
         LogWalkLeg(bot, data, trip.legIdx, trip.record, now, now - trip.legStartMs,
                    reason == TravelLegs::FailReason::Timeout ? "timed out" : TravelLegs::FailWord(reason), false);
         LogWalkPiece(bot, trip, "failed");
-        if (reason == TravelLegs::FailReason::NoWalk && trip.next == 1)
+        bool const noStart = cause && std::string_view(cause) == FailedAttempts::NO_START_WORD;
+        if ((reason == TravelLegs::FailReason::NoWalk || noStart) && trip.next == 1)
             LogWalkStart(bot, data.tripId);
     }
     // A failed fly leg's rows; down away from its end after the takeoff is a fall (or a dismount in the air): its
@@ -1355,14 +1413,33 @@ bool NewRpgTravelAction::Arrive(HeldTrip& data, bool stuck)
     uint32 const replans = data.trip.replans;
     if (data.bindInn)
     {
-        // The route ends in front of the innkeeper (InnInfo::loc). Walk until close enough to talk to him, then bind
-        // directly (not through the "home" action, which needs a cleared target and a cached npc list); a failed bind
-        // is tried again a few times (after one out of his sight beside him), a stuck bot out of reach gives up
+        // The route ends at the innkeeper's own place. He is approached as every visit's NPC (questing 4 QU.16, NQ34):
+        // the stand round him on whichever side the bot's way brings it, where it turns to him; there it binds
+        // directly (not through the "home" action, which needs a cleared target and a cached npc list). A failed bind
+        // is tried again a few times; an approach that fails or goes far round (a trip of its own) still tries within
+        // INN_REACH_YARDS, else gives up. Without him in sight the bot walks to his place, and its bind finds no one
+        if (!data.innKeeper && data.innEntry)
+            if (Creature* found = bot->FindNearestCreature(data.innEntry, WorldTravel::INN_REACH_YARDS))
+                data.innKeeper = found->GetGUID();
         Unit* keeper = data.innKeeper ? botAI->GetUnit(data.innKeeper) : nullptr;
         float const yards = keeper ? bot->GetExactDist(keeper) : bot->GetExactDist(data.dest);
-        WorldTravel::InnStep const step = WorldTravel::InnNext(yards, stuck, data.bindTries, keeper != nullptr);
+        bool there = false;
+        bool lost = stuck;
+        if (keeper && !stuck)
+        {
+            ::GoTo::Answer const approach = Approach(keeper->GetGUID());
+            if (approach == ::GoTo::Answer::Going && !GiverApproachByTrip())
+                return true;
+            there = approach == ::GoTo::Answer::There;
+            lost = !there;
+            // There, the walk's last move ends first: the bot binds as it stands, turned to him
+            if (there && IsWaitingForLastMove(MovementPriority::MOVEMENT_NORMAL))
+                return true;
+        }
+        WorldTravel::InnStep const step =
+            WorldTravel::InnNext(there ? 0.0f : yards, lost, data.bindTries, keeper != nullptr);
         if (step == WorldTravel::InnStep::Walk)
-            return MoveFarTo(keeper ? WorldPosition(keeper) : data.dest);
+            return MoveFarTo(data.dest);
         bool bound = false;
         char const* why = "stuck out of reach";
         if (step == WorldTravel::InnStep::Bind)
@@ -1397,10 +1474,8 @@ bool NewRpgTravelAction::Arrive(HeldTrip& data, bool stuck)
             EndTrip(data, end.outcome, why, end.avoid ? "abort:not_bound" : "abort:stuck");
             return true;
         }
-        // The planner hears the new bind now, not at the inn trigger's next look (questing-3 QT11)
-        bool const sameMap = bot->m_homebindMapId == bot->GetMapId();
-        float const homeYards = bot->GetExactDist(bot->m_homebindX, bot->m_homebindY, bot->m_homebindZ);
-        Planner::NoteBindFar(botAI, WorldTravel::BindIsFar(sameMap, homeYards));
+        // The planner hears the new bind at once (questing-3 QT11): a plan taken before it is stale
+        Planner::SituationChanged(botAI);
     }
     // The trip's arrive arm (the log line, the arrived Travel event); only travel's own status ends with it (WT64b)
     RpgStatus::TripEnded(botAI, StatusEnd::Outcome::Arrived);
@@ -1414,7 +1489,7 @@ void NewRpgTravelAction::EndTrip(HeldTrip& data, StatusEnd::Outcome outcome, cha
     if (!noted)
         botAI->GetTravel().NoteFailure(source, FailureOf(bot, data), data.tripId);
     // An inn trip's no_walk end also writes the inn's place (NE3): the inn list drops it while the entry lives
-    if (data.bindInn && std::string_view(source) == TravelLegs::AbortSource(TravelLegs::FailReason::NoWalk))
+    if (!noted && data.bindInn && std::string_view(source) == TravelLegs::AbortSource(TravelLegs::FailReason::NoWalk))
         botAI->GetTravel().NoteFailure("inn_no_walk", FailureOf(bot, data), data.tripId);
     // Not on a ship's deck: the bot gets off first, then the trip ends (WT19-d)
     if (OffFirstBegins(bot, data, TravelLegs::OffFirstEnd::Abort, why, source, outcome))

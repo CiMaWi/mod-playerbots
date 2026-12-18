@@ -15,6 +15,7 @@
 #include <variant>
 #include <vector>
 
+#include "Awareness.h"
 #include "BotTravel.h"
 #include "BroadcastHelper.h"
 #include "ChatHelper.h"
@@ -24,13 +25,11 @@
 #include "Formulas.h"
 #include "G3D/Vector2.h"
 #include "GameObject.h"
+#include "GameTime.h"
 #include "GoalInterface.h"
 #include "GossipDef.h"
 #include "GridTerrainData.h"
 #include "Group.h"
-#include "HandInRoomRules.h"
-#include "InventorySlots.h"
-#include "ItemUsageValue.h"
 #include "KillValues.h"
 #include "Log.h"
 #include "LootObjectStack.h"
@@ -47,6 +46,8 @@
 #include "ObjectGuid.h"
 #include "ObjectMgr.h"
 #include "PathGenerator.h"
+#include "PerfMonitor.h"
+#include "PlannerBotState.h"
 #include "PlannerService.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
@@ -54,7 +55,7 @@
 #include "PlayerbotTextMgr.h"
 #include "Playerbots.h"
 #include "PursuitRules.h"
-#include "PvpGearMgr.h"
+#include "QuestAway.h"
 #include "QuestDef.h"
 #include "QuestExecRules.h"
 #include "QuestFailRecord.h"
@@ -67,7 +68,8 @@
 #include "QuestPlaceRules.h"
 #include "QuestingConfig.h"
 #include "Random.h"
-#include "StatsWeightCalculator.h"
+#include "RpgMemos.h"
+#include "Steering.h"
 #include "TestConstraints.h"
 #include "TestProbe.h"
 #include "Timer.h"
@@ -86,11 +88,7 @@ void NewRpgInternal::KeepKillValues(PlayerbotAI* botAI, std::vector<Planner::Que
         botAI->planner.killValues = std::make_shared<Planner::QuestFields::KillValues const>(needs);
 }
 
-namespace
-{
-// questing WT35c: the quest's progress in the bot's log, its objectives' counts summed (the give-up clock restarts
-// when it rises)
-uint32 QuestProgress(Player* bot, uint32 questId)
+uint32 NewRpgInternal::QuestProgress(Player* bot, uint32 questId)
 {
     auto const it = bot->getQuestStatusMap().find(questId);
     if (it == bot->getQuestStatusMap().end())
@@ -104,6 +102,10 @@ uint32 QuestProgress(Player* bot, uint32 questId)
     return sum;
 }
 
+using NewRpgInternal::QuestProgress;
+
+namespace
+{
 // The order's run stamp: one per order run and bot (the clock tells a new run from the one before by it)
 uint32 PursuitRun(PlayerbotAI* botAI, NewRpgInfo::DoQuest& data)
 {
@@ -173,6 +175,42 @@ bool Takeable(Player* bot, Planner::QuestLog::Record const& record, uint32 quest
            !std::binary_search(record.givenUp.begin(), record.givenUp.end(), questId);
 }
 
+// Groups-guilds WS13b: the creatures a help need seeks (the executor's SeekTarget over the same objective): a kill
+// objective's KillEntries, an item objective's droppers; none for any other work (each member uses, talks or opens
+// for itself)
+std::vector<uint32> HelpEntries(Player* bot, Planner::QuestIndex const& index, uint32 questId, uint32 objective)
+{
+    Planner::QuestRecord const* record = index.Find(questId);
+    if (!record || objective >= Planner::QuestExec::ObjectiveCount(*record))
+        return {};
+    Planner::QuestObjective const& work = Planner::QuestExec::ObjectiveAt(*record, objective);
+    switch (Planner::QuestExec::WorkOf(work, static_cast<uint8>(bot->GetTeamId())))
+    {
+        case Planner::QuestExec::Work::Kill:
+            return Planner::QuestExec::KillEntries(work);
+        case Planner::QuestExec::Work::Loot:
+            return work.seek;
+        default:
+            return {};
+    }
+}
+
+// WS13b: the order's help needs: those its share no longer expects close (QuestFieldExec::KeepHelps), new ones are
+// appended to its count with their seeks (OpenHelps)
+void AddHelps(Player* bot, Planner::QuestOrderRun& run)
+{
+    std::shared_ptr<Planner::QuestIndex const> const index = Planner::Quests();
+    if (!index)
+        return;
+    Planner::QuestFieldExec::KeepHelps(run.open, run.order);
+    std::size_t const from = run.open.size();
+    Planner::QuestFieldExec::OpenHelps(run.open, run.order, [&](uint32 questId, uint32 objective)
+                                       { return !HelpEntries(bot, *index, questId, objective).empty(); });
+    for (std::size_t at = from; at < run.open.size(); ++at)
+        for (uint32 const entry : HelpEntries(bot, *index, run.open[at].quest, run.open[at].objective))
+            run.seeks.push_back({entry, static_cast<uint32>(at), false});
+}
+
 // The order's count of the log (at its start and after each credit): the open needs, and what the looks seek for
 // them: every source of an objective's need (hand-ins and takes are steps WQ19b's and WQ31's)
 void CountOrder(Player* bot, Planner::QuestOrderRun& run, std::vector<Planner::QuestFields::Need> const& needs)
@@ -196,8 +234,6 @@ void CountOrder(Player* bot, Planner::QuestOrderRun& run, std::vector<Planner::Q
     std::shared_ptr<Planner::QuestLog::Record const> const record = NewRpgHelpers::OrderRecord(bot, run);
     Planner::QuestFieldExec::OpenTakes(run.open, run.order,
                                        [&](uint32 questId) { return Takeable(bot, *record, questId); });
-    // questing WQ33: a need's refused stand points stay counted until it gains a credit
-    Planner::QuestFieldExec::CarryRefusals(before, run.open);
     NewRpgInternal::KeepKillValues(GET_PLAYERBOT_AI(bot), needs);  // questing-2 QS25b: the pick's values
     run.seeks.clear();
     uint32 at = 0;
@@ -210,6 +246,9 @@ void CountOrder(Player* bot, Planner::QuestOrderRun& run, std::vector<Planner::Q
                 run.seeks.push_back({source.entry, at, source.kind == Planner::FieldKind::Object});
         ++at;
     }
+    AddHelps(bot, run);  // groups-guilds WS13b: after the takes, with their seeks
+    // questing WQ33: a need's refused stand points stay counted until it gains a credit
+    Planner::QuestFieldExec::CarryRefusals(before, run.open);
     run.lastCount = Planner::QuestFieldExec::Stamp(getMSTime());
 }
 
@@ -307,6 +346,9 @@ void NoteOrderCredits(PlayerbotAI* botAI, Player* bot, NewRpgInfo::DoQuest& data
     {
         (run.arrivedAt ? run.placeCredits : run.wayCredits) += rise;
         run.lastFound = Planner::QuestFieldExec::Stamp(getMSTime());
+        // Groups-guilds WS16d-1 (WS.40): a credit at the place after a fight begun alone: a fight held there
+        if (run.arrivedAt && run.taken.strength && !bot->GetGroup() && Planner::NoteDangerHeld(botAI, run.taken))
+            run.left = {};  // WS16d-3: a fight left there after it writes the entry anew
     }
     // A quest taken on the order (questing WQ31, WQ18b): the place gave something, so the dry clock restarts; its
     // take need closes at the count below
@@ -359,8 +401,9 @@ void TickStall(PlayerbotAI* botAI, Player* bot, Planner::QuestOrderRun const& ru
     std::vector<uint32> worked;
     for (Planner::QuestOrderNeed const& need : run.order.expected)
         if (need.objective != Planner::QuestFields::HAND_IN && need.objective != Planner::QuestFields::TAKE &&
-            std::any_of(run.open.begin(), run.open.end(), [&need](Planner::QuestOrderOpen const& open)
-                        { return open.quest == need.quest && open.objective == need.objective && open.left; }))
+            std::any_of(
+                run.open.begin(), run.open.end(), [&need](Planner::QuestOrderOpen const& open)
+                { return open.quest == need.quest && open.objective == need.objective && open.left && !open.help; }))
             worked.push_back(need.quest);
     Planner::QuestFailRows::Sums& sums = Planner::QuestStallsOf(botAI, bot);
     if (worked.empty() && sums.quests.empty())
@@ -475,11 +518,18 @@ bool NewRpgDoQuestAction::Execute(Event /*event*/)
     // it counts its credits instead, before the giver search can hand a quest in
     if (auto* doing = std::get_if<NewRpgInfo::DoQuest>(&info.data))
     {
+        // Planner PN46: the executor's parts are PerfMonitor rows of their own, so a [Stall] names the part it sat in
+        // (the longest row begun inside it, StallRecord.h); DoOrder's rows follow this one, none nests in another
+        PerfMonitorScope const row(PerfMonitor::IsEnabled() ? sPerfMonitor.acquire(PERF_MON_TOTAL, "quest exec credits")
+                                                            : nullptr);
         if (doing->order)
         {
             NoteOrderCredits(botAI, bot, *doing);
-            // AimOrder may have ended the status: the order is read again
-            if (auto* still = std::get_if<NewRpgInfo::DoQuest>(&info.data); still && still->order)
+            // AimOrder may have ended the status: the order is read again. A held trip's yielded looks count nothing
+            // toward the stall, its turned-aside engage counts (PN48 fix, QuestFailRows::Counts)
+            HeldTrip const* const trip = botAI->GetTravel().Trip();
+            if (auto* still = std::get_if<NewRpgInfo::DoQuest>(&info.data);
+                still && still->order && Planner::QuestFailRows::Counts(trip != nullptr, trip && trip->aside))
                 TickStall(botAI, bot, *still->order);
         }
         else if (char const* const cause = TickPursuit(botAI, bot, *doing))
@@ -489,7 +539,13 @@ bool NewRpgDoQuestAction::Execute(Event /*event*/)
         }
     }
 
-    if (SearchQuestGiverAndAcceptOrReward())
+    bool giver = false;
+    {
+        PerfMonitorScope const row(PerfMonitor::IsEnabled() ? sPerfMonitor.acquire(PERF_MON_TOTAL, "quest exec giver")
+                                                            : nullptr);
+        giver = SearchQuestGiverAndAcceptOrReward();
+    }
+    if (giver)
     {
         // A giver in reach ends the order's quiet wait (QS7a)
         NewRpgHelpers::StandFromOrderWait(botAI, "giver");
@@ -502,6 +558,14 @@ bool NewRpgDoQuestAction::Execute(Event /*event*/)
     auto& data = *dataPtr;
     if (data.order)
         return DoOrder(data);
+    // Awareness AS18c (AS.33): a walk of the status without an order (a quest's place, exploring) found no way round a
+    // creature (Steering::TakeBlocked): the status ends with the danger outcome
+    if (!bot->IsInCombat() && !botAI->GetTravel().Trip() && Steering::TakeBlocked(botAI))
+    {
+        Awareness::RaiseWalkDanger(botAI);
+        RpgStatus::End(botAI, StatusEnd::Outcome::Danger, {.word = "way_blocked"});
+        return true;
+    }
     uint32 questId = data.questId;
     uint8 questStatus = bot->GetQuestStatus(questId);
     switch (questStatus)
@@ -528,13 +592,18 @@ QuestDropReason DropReasonOf(Planner::QuestLog::Drop drop)
             return QuestDropReason::Trivial;
         case Planner::QuestLog::Drop::HolidayEnded:
             return QuestDropReason::HolidayEnded;
+        case Planner::QuestLog::Drop::GreenBesideYellow:
+            return QuestDropReason::GreenBesideYellow;
         default:
             return QuestDropReason::Failed;
     }
 }
 
+// Questing-4 QU25: the QuestAbandon word of a beaten giver's restart (RestartQuest), which is no drop of the quest
+constexpr char const* QUEST_RESTART_WORD = "restart";
+
 // The log's drop of a quest slot through the abandon packet, as a player would; its QuestAbandon row names the reason
-void DropQuestSlot(Player* bot, uint16 slot, QuestDropReason reason)
+void DropQuestSlot(Player* bot, uint16 slot, char const* reason)
 {
     // The packet names its slot in 8 bits: a quest in a later slot of a log without a limit changes places first
     if (slot > std::numeric_limits<uint8>::max())
@@ -546,18 +615,20 @@ void DropQuestSlot(Player* bot, uint16 slot, QuestDropReason reason)
     packet << static_cast<uint8>(slot);
     WorldPackets::Quest::QuestLogRemoveQuest removeQuest(std::move(packet));
     removeQuest.Read();
-    WorldLog::QuestDropWord const word(QuestDropReasonName(reason), bot, bot->GetQuestSlotQuestId(slot));
+    WorldLog::QuestDropWord const word(reason, bot, bot->GetQuestSlotQuestId(slot));
     bot->GetSession()->HandleQuestLogRemoveQuest(removeQuest);
 }
 
 // A bot the log's rule covers (NewRpgHelpers::KeepsLogRule) abandons only what QuestLogRules' Abandon says: a quest
-// that is not complete and grey by the game's line, whose holiday has ended or that the game marks failed; never for
-// a give-up, for what the executor cannot do, for a failed hand-in or for room (questing WQ34, WQ.46 item 4). Runs at
-// every tick of the giver search: one pass over the log, no record and no database
+// that is not complete and grey by the game's line, whose holiday has ended, that the game marks failed or that is
+// green beside yellow (planner PN22); never for a give-up, for what the executor cannot do, for a failed hand-in or for
+// room (questing WQ34, WQ.46 item 4). A failed quest's drop notes a give-up (QuestLogRules' GiveUpWord). Runs at every
+// tick of the giver search: one pass over the log, no database
 bool OrganizeLogByRule(PlayerbotAI* botAI, Player* bot)
 {
     int32 const grayLevel = Acore::XP::GetGrayLevel(bot->GetLevel());
     bool dropped = false;
+    bool gaveUp = false;  // a drop the log rule counts as a give-up (failed)
     for (uint16 i = 0; i < bot->GetQuestLogSize(); ++i)
     {
         uint32 const questId = bot->GetQuestSlotQuestId(i);
@@ -570,10 +641,18 @@ bool OrganizeLogByRule(PlayerbotAI* botAI, Player* bot)
         QuestDropReason const reason = DropReasonOf(drop);
         LOG_DEBUG("playerbots", "[New RPG] {} drops quest {}: {}", bot->GetName(), questId,
                   Planner::QuestLog::Word(drop));
-        DropQuestSlot(bot, i, reason);
+        DropQuestSlot(bot, i, QuestDropReasonName(reason));
         botAI->RecordQuestDropped(questId, reason);
+        if (char const* cause = Planner::QuestLog::GiveUpWord(drop))
+        {
+            QuestFailRecord::Note(bot, questId, cause, 0);
+            gaveUp = true;
+        }
         dropped = true;
     }
+    // As QuestGiveUp::Noted: given up twice, a doable class quest or a step of its chain is failed and completed now
+    if (gaveUp)
+        Planner::ClassQuestCompletion::Request(bot, Planner::ClassQuests::When::Check);
     return dropped;
 }
 }  // namespace
@@ -594,60 +673,107 @@ bool NewRpgBaseAction::InteractWithNpcOrGameObjectForQuest(ObjectGuid guid)
     //     bot->GetSession()->HandleGossipHelloOpcode(packet);
     // }
 
-    bot->PrepareQuestMenu(guid);
-    QuestMenu const& menu = bot->PlayerTalkClass->GetQuestMenu();
-    if (menu.Empty())
-        return true;
-
     // A bot the log's rule covers takes what the one accept allows (questing WQ34). A planned take it refuses stays
     // open, and the order's end at this giver gives it up (QuestGiveUp::OrderEnded, WQ18c)
     bool const onOrder = NewRpgHelpers::OnOrder(botAI);
     bool const byRule = NewRpgHelpers::KeepsLogRule(botAI);
     NewRpgHelpers::LogAccept take(bot);
-    for (uint8 idx = 0; idx < menu.GetMenuItemCount(); idx++)
+    // One talk takes and hands in everything the giver has for the bot. A reward rebuilds the quest menu, so each pass
+    // works through a copy of the menu's quest ids and reads a quest's status at its turn; a pass that rewarded
+    // something builds the menu again (a reward may offer a follow-up) and the talk stops at the first pass that
+    // rewards nothing. Each rewarding pass hands in a quest of the log, so the passes are bounded
+    for (;;)
     {
-        QuestMenuItem const& item = menu.GetItem(idx);
-        Quest const* quest = sObjectMgr->GetQuestTemplate(item.QuestId);
-        if (!quest)
-            continue;
+        bot->PrepareQuestMenu(guid);
+        QuestMenu const& menu = bot->PlayerTalkClass->GetQuestMenu();
+        if (menu.Empty())
+            break;
+        std::vector<uint32> questIds;
+        questIds.reserve(menu.GetMenuItemCount());
+        for (uint8 idx = 0; idx < menu.GetMenuItemCount(); idx++)
+            questIds.push_back(menu.GetItem(idx).QuestId);
 
-        QuestStatus const& status = bot->GetQuestStatus(item.QuestId);
-        bool accept = false;
-        if (status == QUEST_STATUS_NONE && TestConstraints::QuestChoicesAllowed(botAI->testConstraints))
+        bool rewarded = false;
+        for (uint32 const questId : questIds)
         {
-            if (!byRule)
-                accept = NewRpgHelpers::FreeBotTakes(bot, quest);
-            else  // the accept asks the core's CanTakeQuest (WQ41); CanAddQuest has the last word
-                accept = take.Allows(quest) && bot->CanAddQuest(quest, false);
+            Quest const* quest = sObjectMgr->GetQuestTemplate(questId);
+            if (!quest)
+                continue;
+
+            QuestStatus const status = bot->GetQuestStatus(questId);
+            bool accept = false;
+            if (status == QUEST_STATUS_NONE && TestConstraints::QuestChoicesAllowed(botAI->testConstraints))
+            {
+                if (!byRule)
+                    accept = NewRpgHelpers::FreeBotTakes(bot, quest);
+                else  // the accept asks the core's CanTakeQuest (WQ41); CanAddQuest has the last word
+                    accept = take.Allows(quest) && bot->CanAddQuest(quest, false);
+            }
+            if (accept)
+            {
+                AcceptQuest(quest, guid);
+                Planner::NoteBusiness(botAI);
+                if (onOrder)
+                    Planner::NotePickup(botAI, true, true);
+                if (botAI->GetMaster())
+                    botAI->TellMasterNoFacing(PlayerbotTextMgr::instance().GetBotTextOrDefault(
+                        "new_rpg_quest_accepted", "Quest accepted %quest",
+                        {{"%quest", ChatHelper::FormatQuest(quest)}}));
+                BroadcastHelper::BroadcastQuestAccepted(botAI, bot, quest);
+                botAI->RecordQuestAccepted(quest->GetQuestId());
+                LOG_DEBUG("playerbots", "[New RPG] {} accept quest {}", bot->GetName(), quest->GetQuestId());
+            }
+            else if (status == QUEST_STATUS_COMPLETE)
+            {
+                HandInQuest(quest, guid);
+                if (bot->GetQuestStatus(questId) != QUEST_STATUS_COMPLETE)
+                    rewarded = true;
+            }
         }
-        if (accept)
-        {
-            AcceptQuest(quest, guid);
-            if (onOrder)
-                Planner::NotePickup(botAI, true, true);
-            if (botAI->GetMaster())
-                botAI->TellMasterNoFacing(PlayerbotTextMgr::instance().GetBotTextOrDefault(
-                    "new_rpg_quest_accepted",
-                    "Quest accepted %quest",
-                    {{"%quest", ChatHelper::FormatQuest(quest)}}));
-            BroadcastHelper::BroadcastQuestAccepted(botAI, bot, quest);
-            botAI->RecordQuestAccepted(quest->GetQuestId());
-            LOG_DEBUG("playerbots", "[New RPG] {} accept quest {}", bot->GetName(), quest->GetQuestId());
-        }
-        if (status == QUEST_STATUS_COMPLETE && MakeRoomForHandIn(quest))
-        {
-            TurnInQuest(quest, guid);
-            if (botAI->GetMaster())
-                botAI->TellMasterNoFacing(PlayerbotTextMgr::instance().GetBotTextOrDefault(
-                    "new_rpg_quest_rewarded",
-                    "Quest rewarded %quest",
-                    {{"%quest", ChatHelper::FormatQuest(quest)}}));
-            BroadcastHelper::BroadcastQuestTurnedIn(botAI, bot, quest);
-            botAI->RecordQuestRewarded(quest->GetQuestId());
-            LOG_DEBUG("playerbots", "[New RPG] {} turned in quest {}", bot->GetName(), quest->GetQuestId());
-        }
+        if (!rewarded)
+            break;
     }
     return true;
+}
+
+bool NewRpgBaseAction::HandInQuest(Quest const* quest, ObjectGuid guid)
+{
+    if (!MakeRoomForHandIn(quest))
+        return false;
+    TurnInQuest(quest, guid);
+    Planner::NoteBusiness(botAI);
+    if (botAI->GetMaster())
+        botAI->TellMasterNoFacing(PlayerbotTextMgr::instance().GetBotTextOrDefault(
+            "new_rpg_quest_rewarded", "Quest rewarded %quest", {{"%quest", ChatHelper::FormatQuest(quest)}}));
+    BroadcastHelper::BroadcastQuestTurnedIn(botAI, bot, quest);
+    botAI->RecordQuestRewarded(quest->GetQuestId());
+    LOG_DEBUG("playerbots", "[New RPG] {} turned in quest {}", bot->GetName(), quest->GetQuestId());
+    return bot->GetQuestRewardStatus(quest->GetQuestId());
+}
+
+uint32 NewRpgBaseAction::HandInAt(PlayerbotAI* botAI, ObjectGuid guid)
+{
+    Player* const bot = botAI->GetBot();
+    auto* const rpg = dynamic_cast<NewRpgBaseAction*>(botAI->GetAiObjectContext()->GetAction("new rpg status update"));
+    WorldObject* const object = ObjectAccessor::GetWorldObject(*bot, guid);
+    if (!rpg || !object || !bot->CanInteractWithQuestGiver(object))
+        return 0;
+
+    // The ids first: a reward can send the next quest of a chain, which makes the menu again
+    bot->PrepareQuestMenu(guid);
+    QuestMenu const& menu = bot->PlayerTalkClass->GetQuestMenu();
+    std::vector<uint32> ids;
+    for (uint8 idx = 0; idx < menu.GetMenuItemCount(); ++idx)
+        ids.push_back(menu.GetItem(idx).QuestId);
+
+    uint32 handedIn = 0;
+    for (uint32 const id : ids)
+    {
+        Quest const* quest = sObjectMgr->GetQuestTemplate(id);
+        if (quest && bot->GetQuestStatus(id) == QUEST_STATUS_COMPLETE && rpg->HandInQuest(quest, guid))
+            ++handedIn;
+    }
+    return handedIn;
 }
 
 bool NewRpgBaseAction::IsWithinInteractionDist(Object* questGiver)
@@ -695,6 +821,32 @@ bool NewRpgBaseAction::IsWithinInteractionDist(Object* questGiver)
     return false;
 }
 
+bool NewRpgBaseAction::RestartQuest(Quest const* quest, ObjectGuid giver)
+{
+    uint32 const questId = quest->GetQuestId();
+    uint16 const slot = bot->FindQuestSlot(questId);
+    if (slot >= bot->GetQuestLogSize())
+        return false;
+    // The take's own checks (the giver offers it, the bot may talk to it, Player::CanTakeQuest but its status check,
+    // which the held quest fails), asked before the drop, so a take the game would refuse never empties the slot: the
+    // next quest of the chain already done refuses it too (SatisfyQuestNextChain; QU25's first live run). No give-up:
+    // QuestLogRules' Abandon is untouched, and the stats count no drop
+    Creature* const creature = bot->GetNPCIfCanInteractWith(giver, UNIT_NPC_FLAG_QUESTGIVER);
+    if (!creature || !creature->hasQuest(questId) || !bot->SatisfyQuestExclusiveGroup(quest, false) ||
+        !bot->SatisfyQuestClass(quest, false) || !bot->SatisfyQuestRace(quest, false) ||
+        !bot->SatisfyQuestLevel(quest, false) || !bot->SatisfyQuestSkill(quest, false) ||
+        !bot->SatisfyQuestReputation(quest, false) || !bot->SatisfyQuestPreviousQuest(quest, false) ||
+        !bot->SatisfyQuestTimed(quest, false) || !bot->SatisfyQuestNextChain(quest, false) ||
+        !bot->SatisfyQuestPrevChain(quest, false) || !bot->SatisfyQuestBreadcrumb(quest, false) ||
+        !bot->SatisfyQuestDay(quest, false) || !bot->SatisfyQuestWeek(quest, false) ||
+        !bot->SatisfyQuestMonth(quest, false) || !bot->SatisfyQuestSeasonal(quest, false) ||
+        !bot->SatisfyQuestConditions(quest, false))
+        return false;
+    DropQuestSlot(bot, slot, QUEST_RESTART_WORD);
+    AcceptQuest(quest, giver);
+    return bot->GetQuestStatus(questId) == QUEST_STATUS_INCOMPLETE;
+}
+
 bool NewRpgBaseAction::AcceptQuest(Quest const* quest, ObjectGuid guid)
 {
     WorldPacket p(CMSG_QUESTGIVER_ACCEPT_QUEST);
@@ -704,221 +856,6 @@ bool NewRpgBaseAction::AcceptQuest(Quest const* quest, ObjectGuid guid)
     bot->GetSession()->HandleQuestgiverAcceptQuestOpcode(p);
 
     return true;
-}
-
-bool NewRpgBaseAction::TurnInQuest(Quest const* quest, ObjectGuid guid)
-{
-    uint32 questID = quest->GetQuestId();
-
-    if (bot->GetQuestRewardStatus(questID))
-    {
-        return false;
-    }
-
-    if (!bot->CanRewardQuest(quest, false))
-    {
-        return false;
-    }
-
-    // WQ1's seam row: the giver search can turn in the executor's quest before the executor saw it complete (WT33b's
-    // places bring a bot near the ender), so its Ready row is written here then
-    // An order writes its quests' Ready rows itself (NoteOrderCredits, questing WQ19a)
-    if (auto const* doing = std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data);
-        doing && !doing->order && doing->questId == questID && doing->objectiveIdx != -1)
-        EventLog::Emit(bot, EventLog::EventType::QuestReady, "executor", questID, 0);
-
-    bot->PlayDistanceSound(621);
-
-    WorldPacket p(CMSG_QUESTGIVER_CHOOSE_REWARD);
-    p << guid << quest->GetQuestId();
-    if (quest->GetRewChoiceItemsCount() <= 1)
-    {
-        p << 0;
-        bot->GetSession()->HandleQuestgiverChooseRewardOpcode(p);
-    }
-    else
-    {
-        uint32 bestId = BestRewardIndex(quest);
-        p << bestId;
-        bot->GetSession()->HandleQuestgiverChooseRewardOpcode(p);
-    }
-
-    return true;
-}
-
-namespace
-{
-constexpr uint32 HAND_IN_ROOM_HEARTHSTONE = 6948;
-constexpr uint32 HAND_IN_ROOM_MANA_GEMS = 4;  // ItemLimitCategory.dbc: every mana gem (LootAction's NR6)
-
-// Whether a quest in the log, open or ready, asks for the item or drops it as its source. Not the core's
-// HasQuestForItem(id, 0, true): its turn-in branch answers yes for every item once any quest is ready
-bool LogWantsItem(Player* bot, uint32 itemId)
-{
-    for (uint16 i = 0; i < bot->GetQuestLogSize(); ++i)
-    {
-        uint32 const questId = bot->GetQuestSlotQuestId(i);
-        Quest const* const quest = questId ? sObjectMgr->GetQuestTemplate(questId) : nullptr;
-        QuestStatus const status = quest ? bot->GetQuestStatus(questId) : QUEST_STATUS_NONE;
-        if (status != QUEST_STATUS_INCOMPLETE && status != QUEST_STATUS_COMPLETE)
-            continue;
-        for (uint8 j = 0; j < QUEST_ITEM_OBJECTIVES_COUNT; ++j)
-            if (quest->RequiredItemId[j] == itemId && quest->RequiredItemCount[j])
-                return true;
-        for (uint8 j = 0; j < QUEST_SOURCE_ITEM_IDS_COUNT; ++j)
-            if (quest->ItemDrop[j] == itemId)
-                return true;
-    }
-    return false;
-}
-
-// questing WQ43: a stack the room before a hand-in never destroys: a quest item, a worn item, a bag, the hearthstone,
-// a profession's tool, a key, a conjured thing the bot uses (its caster conjures it again; mana gems carry no conjured
-// flag), and a thing without vendor value but an unusable conjured one (often one the bot cannot get back)
-bool KeptAtHandIn(Player* bot, Item const* item)
-{
-    ItemTemplate const* const proto = item->GetTemplate();
-    bool const conjured = proto->IsConjuredConsumable() || proto->ItemLimitCategory == HAND_IN_ROOM_MANA_GEMS;
-    bool const tool = proto->TotemCategory != 0 ||
-                      (proto->Class == ITEM_CLASS_WEAPON && (proto->SubClass == ITEM_SUBCLASS_WEAPON_MISC ||
-                                                             proto->SubClass == ITEM_SUBCLASS_WEAPON_FISHING_POLE));
-    bool const questItem = proto->Class == ITEM_CLASS_QUEST || proto->Bonding == BIND_QUEST_ITEM || proto->StartQuest ||
-                           LogWantsItem(bot, proto->ItemId);
-    bool const usable = bot->CanUseItem(proto) == EQUIP_ERR_OK;
-    return questItem || tool || proto->Class == ITEM_CLASS_CONTAINER || proto->Class == ITEM_CLASS_QUIVER ||
-           proto->Class == ITEM_CLASS_KEY || proto->ItemId == HAND_IN_ROOM_HEARTHSTONE ||
-           PvpGearMgr::Instance().IsWornItem(bot, item) || (conjured && usable) ||
-           (proto->SellPrice == 0 && !(conjured && !usable));
-}
-}  // namespace
-
-// questing WQ43 (WQ.49): room before a hand-in (HandInRoomRules.h). Run only at a hand-in the game refuses; a bot of
-// the living world (KeepsLogRule) whose bags alone refuse the reward destroys the cheapest stacks it may lose in its
-// general slots until the reward's items fit, one Inventory destroyed_for_hand_in row each (id the item, amount the
-// stack's vendor value). Nothing goes when the stacks that may go cannot make the room: the order then ends `bags`
-bool NewRpgBaseAction::MakeRoomForHandIn(Quest const* quest)
-{
-    uint32 const choice = quest->GetRewChoiceItemsCount() > 1 ? BestRewardIndex(quest) : 0;
-    if (bot->CanRewardQuest(quest, choice, false))
-        return true;
-    // A case bot's trace: why a full bot's hand-in makes room or not
-    if (TestProbe::On(botAI->testConstraints))
-    {
-        auto const store = [this](uint32 itemId, uint32 count)
-        {
-            ItemPosCountVec dest;
-            return itemId ? static_cast<int>(bot->CanStoreNewItem(NULL_BAG, NULL_SLOT, dest, itemId, count)) : -1;
-        };
-        LOG_INFO("playerbots",
-                 "[Probe] {} hand-in room quest {} choice {} rewardable {} log rule {} destroys {} refuses {} "
-                 "store choice {} fixed {} {} {} {}, free {}",
-                 bot->GetName(), quest->GetQuestId(), choice, bot->CanRewardQuest(quest, false),
-                 NewRpgHelpers::KeepsLogRule(botAI), TestConstraints::DestroysForSpace(botAI->testConstraints),
-                 NewRpgHelpers::RoomRefusesReward(bot, quest, choice),
-                 choice < QUEST_REWARD_CHOICES_COUNT
-                     ? store(quest->RewardChoiceItemId[choice], quest->RewardChoiceItemCount[choice])
-                     : -2,
-                 store(quest->RewardItemId[0], quest->RewardItemIdCount[0]),
-                 store(quest->RewardItemId[1], quest->RewardItemIdCount[1]),
-                 store(quest->RewardItemId[2], quest->RewardItemIdCount[2]),
-                 store(quest->RewardItemId[3], quest->RewardItemIdCount[3]), WorldTravel::FreeGeneralSlots(bot));
-    }
-    if (!NewRpgHelpers::HandInRewardable(bot, quest, choice, botAI->testConstraints))
-        return false;
-    uint32 needed = 0;
-    auto const takes = [this, &needed](uint32 itemId, uint32 count)
-    {
-        ItemTemplate const* const proto = itemId ? sObjectMgr->GetItemTemplate(itemId) : nullptr;
-        if (proto)
-            needed += Planner::HandInRoom::SlotsFor(count, proto->GetMaxStackSize(), bot->GetItemCount(itemId, false));
-    };
-    if (quest->GetRewChoiceItemsCount() > 0 && choice < QUEST_REWARD_CHOICES_COUNT)
-        takes(quest->RewardChoiceItemId[choice], quest->RewardChoiceItemCount[choice]);
-    for (uint32 i = 0; i < QUEST_REWARDS_COUNT; ++i)
-        takes(quest->RewardItemId[i], quest->RewardItemIdCount[i]);
-    // The game said the bags are full: at least one slot is short, whatever the count of stacks found
-    uint32 const slotsShort =
-        std::max<uint32>(1, Planner::HandInRoom::SlotsShort(needed, WorldTravel::FreeGeneralSlots(bot)));
-
-    std::vector<Item*> items;
-    std::vector<Planner::HandInRoom::Stack> stacks;
-    auto const visit = [this, &items, &stacks](Item* item)
-    {
-        if (!item)
-            return;
-        items.push_back(item);
-        stacks.push_back(
-            {static_cast<uint64>(item->GetTemplate()->SellPrice) * item->GetCount(), KeptAtHandIn(bot, item)});
-    };
-    for (uint8 slot = INVENTORY_SLOT_ITEM_START; slot < INVENTORY_SLOT_ITEM_END; ++slot)
-        visit(bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot));
-    for (uint8 bagSlot = INVENTORY_SLOT_BAG_START; bagSlot < INVENTORY_SLOT_BAG_END; ++bagSlot)
-        if (Bag* const bag = bot->GetBagByPos(bagSlot); WorldTravel::IsGeneralBag(bag))
-            for (uint32 slot = 0; slot < bag->GetBagSize(); ++slot)
-                visit(bag->GetItemByPos(slot));
-
-    std::vector<std::size_t> const victims = Planner::HandInRoom::Victims(stacks, slotsShort);
-    if (TestProbe::On(botAI->testConstraints))
-    {
-        std::size_t const kept =
-            std::count_if(stacks.begin(), stacks.end(), [](Planner::HandInRoom::Stack const& s) { return s.kept; });
-        LOG_INFO("playerbots", "[Probe] {} hand-in room needed {} short {} stacks {} kept {} victims {}",
-                 bot->GetName(), needed, slotsShort, stacks.size(), kept, victims.size());
-    }
-    for (std::size_t const at : victims)
-    {
-        Item* const item = items[at];
-        uint32 const itemId = item->GetEntry();
-        // Destroyed units are no use: the use measure does not count them (NE8a)
-        uint16 const nonUse = Planner::NonUseKindsOf(botAI, item->GetTemplate());
-        uint32 const units = item->GetCount();
-        bot->DestroyItem(item->GetBagSlot(), item->GetSlot(), true);
-        Planner::NoteNonUse(botAI, nonUse, units);
-        EventLog::Emit(bot, EventLog::EventType::Inventory, "destroyed_for_hand_in", itemId,
-                       static_cast<int64>(stacks[at].value));
-    }
-    if (!victims.empty())
-        LOG_DEBUG("playerbots", "[Quest] {} destroyed {} stacks for the reward of quest {}", bot->GetName(),
-                  victims.size(), quest->GetQuestId());
-    return bot->CanRewardQuest(quest, choice, false);
-}
-
-uint32 NewRpgBaseAction::BestRewardIndex(Quest const* quest)
-{
-    ItemIds returnIds;
-    ItemUsage bestUsage = ITEM_USAGE_NONE;
-    if (quest->GetRewChoiceItemsCount() <= 1)
-        return 0;
-    else
-    {
-        for (uint8 i = 0; i < quest->GetRewChoiceItemsCount(); ++i)
-        {
-            ItemUsage usage = AI_VALUE2(ItemUsage, "item usage", quest->RewardChoiceItemId[i]);
-            if (usage == ITEM_USAGE_EQUIP || usage == ITEM_USAGE_REPLACE)
-                bestUsage = ITEM_USAGE_EQUIP;
-            else if (usage == ITEM_USAGE_BAD_EQUIP && bestUsage != ITEM_USAGE_EQUIP)
-                bestUsage = usage;
-            else if (usage != ITEM_USAGE_NONE && bestUsage == ITEM_USAGE_NONE)
-                bestUsage = usage;
-        }
-        StatsWeightCalculator calc(bot);
-        std::vector<Planner::QuestExec::RewardChoice> choices;
-        for (uint8 i = 0; i < quest->GetRewChoiceItemsCount(); ++i)
-        {
-            ItemUsage usage = AI_VALUE2(ItemUsage, "item usage", quest->RewardChoiceItemId[i]);
-            if (usage == bestUsage || usage == ITEM_USAGE_REPLACE)
-            {
-                uint32 const itemId = quest->RewardChoiceItemId[i];
-                ItemTemplate const* rewardProto = sObjectMgr->GetItemTemplate(itemId);
-                uint8 rewardSlot = NULL_SLOT;
-                if (rewardProto)
-                    rewardSlot = botAI->FindEquipSlot(rewardProto, NULL_SLOT, true);
-                choices.push_back(
-                    {i, calc.CalculateItem(itemId, 0, rewardSlot), rewardProto ? rewardProto->SellPrice : 0});
-            }
-        }
-        return Planner::QuestExec::PickReward(choices);
-    }
 }
 
 bool NewRpgBaseAction::OrganizeQuestLog()
@@ -965,7 +902,7 @@ bool NewRpgBaseAction::OrganizeQuestLog()
                                            : !capableDoing ? QuestDropReason::NotCapable
                                                            : QuestDropReason::Failed;
             LOG_DEBUG("playerbots", "[New RPG] {} drop quest {}", bot->GetName(), questId);
-            DropQuestSlot(bot, i, reason);
+            DropQuestSlot(bot, i, QuestDropReasonName(reason));
             if (botAI->GetMaster())
                 botAI->TellMasterNoFacing(PlayerbotTextMgr::instance().GetBotTextOrDefault(
                     "new_rpg_quest_dropped",
@@ -996,7 +933,7 @@ bool NewRpgBaseAction::OrganizeQuestLog()
             QuestDropReason const reason = zoneOrSort < 0 ? QuestDropReason::ClassOrHoliday
                                                           : QuestDropReason::OtherZone;
             LOG_DEBUG("playerbots", "[New RPG] {} drop quest {}", bot->GetName(), questId);
-            DropQuestSlot(bot, i, reason);
+            DropQuestSlot(bot, i, QuestDropReasonName(reason));
             if (botAI->GetMaster())
                 botAI->TellMasterNoFacing(PlayerbotTextMgr::instance().GetBotTextOrDefault(
                     "new_rpg_quest_dropped",
@@ -1019,7 +956,7 @@ bool NewRpgBaseAction::OrganizeQuestLog()
 
         Quest const* quest = sObjectMgr->GetQuestTemplate(questId);
         LOG_DEBUG("playerbots", "[New RPG] {} drop quest {}", bot->GetName(), questId);
-        DropQuestSlot(bot, i, QuestDropReason::LogFull);
+        DropQuestSlot(bot, i, QuestDropReasonName(QuestDropReason::LogFull));
         if (botAI->GetMaster())
             botAI->TellMasterNoFacing(PlayerbotTextMgr::instance().GetBotTextOrDefault(
                 "new_rpg_quest_dropped",
@@ -1066,15 +1003,18 @@ bool NewRpgBaseAction::SearchQuestGiverAndAcceptOrReward()
     }
 
     // The stand rule owns the walk at the giver (questing-2 QS7b): a trip of the bot's status to this giver ends here
-    // as arrived (its last link ends on the giver's own point), and the hand-in waits for the approach's end, so the
-    // bot hands in from its stand point in front of the giver, not from wherever the walk passes its reach
+    // as arrived once the bot is by the giver (its last link ends on the giver's own point), and the hand-in waits for
+    // the approach's end, so the bot hands in from its stand point by the giver, not from wherever the walk passes its
+    // reach
     BotTravel& travel = botAI->GetTravel();
     uint32 const status = static_cast<uint32>(botAI->rpgInfo.GetStatus());
-    if (HeldTrip const* const trip = travel.Trip(); trip && travel.TripHolder() == status &&
-                                                    !StatusEnd::TripEndsHolder(status) &&
-                                                    object->GetExactDist(trip->dest) <= INTERACTION_DISTANCE)
+    if (HeldTrip const* const trip = travel.Trip();
+        trip && travel.TripHolder() == status && !StatusEnd::TripEndsHolder(status) &&
+        ::GoTo::ArrivedAtGiver(object->GetExactDist(trip->dest) <= INTERACTION_DISTANCE, bot->GetExactDist(object)))
         RpgStatus::TripEnded(botAI, StatusEnd::Outcome::Arrived);
-    ::GoTo::Answer const approach = Approach(npcOrGo);
+    // Quiet: a giver seen in passing is skipped below, and no way from here does not refuse its place, which the
+    // status's own trip may still reach from another side (pathing PA199c)
+    ::GoTo::Answer const approach = Approach(npcOrGo, INTERACTION_DISTANCE, false, true);
     if (approach == ::GoTo::Answer::Going)
         return true;
     if (bot->CanInteractWithQuestGiver(object))
@@ -1085,7 +1025,7 @@ bool NewRpgBaseAction::SearchQuestGiverAndAcceptOrReward()
     }
     if (approach != ::GoTo::Answer::Failed)
         return true;
-    // Its stand point is not carried (the approach's Stuck row): skipped as a giver given up on
+    // Its stand point is not carried: skipped as a giver given up on
     memo.skippedQuestGivers[npcOrGo] = getMSTime();
     memo.questGiver.Clear();
     return false;
@@ -1215,6 +1155,17 @@ bool StartOrder(PlayerbotAI* botAI, Player* bot, Planner::QuestOrder order,
     bool added = false;
     NoteLog(bot, run.marks, added);
     run.startedAt = Planner::QuestFieldExec::Stamp(getMSTime());
+    run.quick = TestConstraints::OrdersQuickened(botAI->testConstraints);
+    // Questing-4 QU55: a quest that turned ready between orders (no order's count named it) gets its QuestReady row
+    // here, from the order that hands it in
+    std::vector<uint32> const unnamed = Planner::QuestFieldExec::ReadyUnnamed(
+        run.order, [bot](uint32 questId) { return bot->GetQuestStatus(questId) == QUEST_STATUS_COMPLETE; },
+        [botAI](uint32 questId) { return botAI->countedQuestCompletions.count(questId) != 0; });
+    for (uint32 const questId : unnamed)
+    {
+        botAI->RecordQuestCompleted(questId);
+        EventLog::Emit(bot, EventLog::EventType::QuestReady, "executor", questId, 0);
+    }
     if (start.traced)
     {
         LOG_INFO("playerbots",
@@ -1259,15 +1210,44 @@ std::function<bool(uint32)> NewRpgInternal::OrderEnderElsewhere(Player* bot, Pla
 namespace
 {
 // Questing-2 QS24c: a field order's node (0: none), the plan's walk to it, its search's minutes (StartOrder sets the
-// executor's own straight walk; a test order has none), and its stay
+// executor's own straight walk; a test order has none), and its stay. Questing-4 QU23b: the spawns of the kinds the
+// stop needs there and, as ref, the other bots ordered to the node, as the plan priced them (0 for a test order)
 void NoteFieldNode(Player* bot, Planner::QuestOrder const& order)
 {
-    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::QuestField, "node", Planner::QuestOrderWordName(order.word),
-                       static_cast<float>(order.node), {{"walk_min", order.walkMinutes}, {"stay_min", order.minutes}});
+    WorldLog::Decision(
+        bot, WorldLogFormat::DecisionKind::QuestField, "node", Planner::QuestOrderWordName(order.word),
+        static_cast<float>(order.node),
+        {{"walk_min", order.walkMinutes}, {"stay_min", order.minutes}, {"spawns", static_cast<float>(order.spawns)}},
+        order.crowdBots);
+}
+
+// Groups-guilds WS16d-3 (WS.42): a route order at a party stop, as it starts or as a plan marks the running one; value
+// the node, alternative the group's members
+void NoteFieldParty(Player* bot, Planner::QuestOrder const& order)
+{
+    Group const* const group = bot->GetGroup();
+    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::QuestField, "party", Planner::QuestOrderWordName(order.word),
+                       static_cast<float>(order.node),
+                       {{"members", static_cast<float>(group ? group->GetMembersCount() : 1)}}, 0);
 }
 }  // namespace
 
-bool NewRpgInternal::StartFieldOrder(PlayerbotAI* botAI, Player* bot, float x, float y, float z, float minutes)
+bool NewRpgInternal::YieldToOrder(PlayerbotAI* botAI, bool onFoot, bool walking, bool& aside)
+{
+    namespace Field = Planner::QuestFieldExec;
+    auto const* data = std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data);
+    bool const ordered = data && data->order;
+    bool const held = ordered && !data->targetGuid.IsEmpty();
+    Field::TripYield const yield =
+        Field::YieldOf(botAI->GetTravel().TripHolder(), ordered, onFoot, walking,
+                       ordered && Field::LookDue(data->lastScan, GetMSTimeDiffToNow(data->lastScan)), held,
+                       held && data->tripCarried == data->targetGuid);
+    aside = yield == Field::TripYield::Target;
+    return yield != Field::TripYield::Step;
+}
+
+bool NewRpgInternal::StartFieldOrder(PlayerbotAI* botAI, Player* bot, float x, float y, float z, float minutes,
+                                     float allowance)
 {
     std::shared_ptr<Planner::QuestIndex const> const index = Planner::Quests();
     if (!index)
@@ -1288,6 +1268,7 @@ bool NewRpgInternal::StartFieldOrder(PlayerbotAI* botAI, Player* bot, float x, f
     Planner::QuestOrder order =
         at ? Planner::QuestFieldExec::FieldOrder(view, needs, bot->GetMapId(), at->node, at->x, at->y, at->z, minutes)
            : Planner::QuestFieldExec::FieldOrder(view, needs, bot->GetMapId(), 0, x, y, z, minutes);
+    order.allowanceYards = std::max(allowance, 0.0f);  // planner PN48: as the planner's orders carry the route's
     LOG_INFO("playerbots", "[Route] {} field order for the point {:.0f} {:.0f}: node {} at {:.1f} {:.1f} {:.1f}",
              bot->GetName(), x, y, order.node, order.x, order.y, order.z);
     // a test order without a node writes no row: a 0 is a route's fault (quest_field_orders_without_node)
@@ -1316,8 +1297,12 @@ std::function<bool(Planner::QuestOrderNeed const&)> NewRpgInternal::OrderNeedOpe
     auto const open = std::make_shared<std::vector<Planner::QuestOrderOpen> const>(
         Planner::QuestFieldExec::Open(LogNeeds(bot, *index)));
     std::shared_ptr<Planner::QuestLog::Record const> const record = NewRpgHelpers::OrderRecord(botAI, bot);
-    return [bot, open, record](Planner::QuestOrderNeed const& need)
+    // Groups-guilds WS13b: a help need the bot can help with is open for it (its executor counts it, OpenHelps), so
+    // the route starts a stop of help alone instead of passing it by
+    return [bot, open, record, index](Planner::QuestOrderNeed const& need)
     {
+        if (Planner::QuestFieldExec::HelpNeed(need))
+            return !HelpEntries(bot, *index, need.quest, need.objective).empty();
         return Planner::QuestFieldExec::NeedOpen(*open, need,
                                                  [&](uint32 questId) { return Takeable(bot, *record, questId); });
     };
@@ -1331,6 +1316,8 @@ bool NewRpgInternal::StartRouteOrder(PlayerbotAI* botAI, Player* bot, Planner::Q
         return false;
     if (order.word == Planner::QuestOrderWord::Field)
         NoteFieldNode(bot, order);
+    if (order.party)
+        NoteFieldParty(bot, order);
     // The planner's start: the Status row's word is its own (a switch, a resume), a running status ends as interrupted
     return StartOrder(botAI, bot, order, LogNeeds(bot, *index), Planner::QuestOrderWordName(order.word),
                       {word, StatusEnd::Outcome::Interrupted, false});
@@ -1381,6 +1368,10 @@ void NewRpgInternal::MarkOrderNeeds(PlayerbotAI* botAI, Planner::QuestOrder cons
         return;
     Planner::QuestOrderRun& run = *doing->order;
     run.order.expected = order.expected;
+    // Groups-guilds WS16d-3: a plan that marks the running order's stop for the party says so once
+    if (order.party && !run.order.party)
+        NoteFieldParty(botAI->GetBot(), order);
+    run.order.party = order.party;
     // Only the takes are added: the count already holds every need of the log, and a recount here would take a
     // quest turned ready since the last tick before NoteOrderCredits names it
     Player* const bot = botAI->GetBot();
@@ -1392,6 +1383,7 @@ void NewRpgInternal::MarkOrderNeeds(PlayerbotAI* botAI, Planner::QuestOrder cons
     // Once per take and count, so an order's walks still end; an aim that does not move keeps the arrival
     if (run.open.size() != counted)
         AimOrder(bot, *doing);
+    AddHelps(bot, run);  // groups-guilds WS13b: the share's help needs, with their seeks (no aim: they are the field's)
 }
 
 bool NewRpgInternal::OrderWorking(PlayerbotAI* botAI, Planner::QuestOrder const& order)

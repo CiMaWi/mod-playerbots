@@ -27,6 +27,11 @@
 #include "TravelMgr.h"
 #include "TravelProgressState.h"
 
+namespace SightFloor
+{
+struct Floor;  // RpgSightFloor.h
+}  // namespace SightFloor
+
 namespace WorldTravel
 {
 enum class StuckCause : uint8_t;       // WorldTravelRules.h
@@ -61,6 +66,11 @@ public:
     // navmesh query per second (a trip's end always reads)
     bool GetToGround(Ground::Origin origin, uint32 tripId = 0);
 
+    // Dungeons WD28: every quest the bot holds complete handed in at the ender within its reach, by the giver visit's
+    // own turn-in (HandInQuest); the count handed in. For a driver outside the rpg actions (mod-dungeon-clear's run):
+    // the bot's own rpg action carries the rule
+    static uint32 HandInAt(PlayerbotAI* botAI, ObjectGuid guid);
+
 protected:
     /* MOVEMENT RELATED */
     // A status's walk to its place (WT64b; GoToRules.h, NewRpgGoTo.cpp): There (within reach: do the work; also the
@@ -85,7 +95,7 @@ protected:
     // An off-mesh bot's way back onto the mesh (WorldTravel::OffMeshNext): hearth, else an unseen short move; which
     // one it took
     WorldTravel::OffMeshRecovery RecoverOffMesh();
-    // Casts the hearthstone as a player would (off the mount first, on the ground). On a refusal `refusal` holds the
+    // Casts the hearthstone (UseHearthStone leaves the mount and form first). On a refusal `refusal` holds the
     // reason word (WorldTravel::HearthRefusalWord) and `castResult` the core's SpellCastResult for cast_failed
     bool CastHearth(char const*& refusal, float& castResult);
     // The last yards to an object (WT64g; PLAN 3.20 (8), sites 12-14): a vendor, a quest giver or ender, a trainer, a
@@ -117,12 +127,29 @@ protected:
 
     /* QUEST RELATED ACTION */
     bool SearchQuestGiverAndAcceptOrReward();
-    // QT38 review: whether the giver search's approach goes by a trip of its own (a stand only reached far round), and
-    // the skip of that giver as a failed approach's: its walk dropped, the giver value read again
-    bool GiverApproachByTrip() const { return approachWalk && approachWalk->byTrip; }
+    // QT38 review: whether the giver search's approach waits on a trip, its own (a stand only reached far round) or the
+    // status's (pathing PA188), neither of which a held trip can walk off; and the skip of that giver as a failed
+    // approach's: its walk dropped, the giver value read again
+    bool GiverApproachByTrip() const
+    {
+        return approachWalk && (approachWalk->byTrip || !approachWalk->awaited.IsEmpty());
+    }
     void SkipApproachedGiver();
+    // Planner PN48 fix: the same for the approach to this object (the order's held target), its own trip or the
+    // status's
+    bool ApproachByTrip(ObjectGuid guid) const
+    {
+        return approachWalk &&
+               ((approachWalk->byTrip && approachWalk->object == guid) || approachWalk->awaited == guid);
+    }
     bool AcceptQuest(Quest const* quest, ObjectGuid guid);
+    // Questing-4 QU25 (QU.10): the held quest dropped and taken again at the giver in one call (the start of a beaten
+    // giver's event); true when it is back in the log
+    bool RestartQuest(Quest const* quest, ObjectGuid giver);
     bool TurnInQuest(Quest const* quest, ObjectGuid guid);
+    // A complete quest handed in at the giver beside the bot: room first (MakeRoomForHandIn), the reward by
+    // BestRewardIndex, the rows; true when rewarded
+    bool HandInQuest(Quest const* quest, ObjectGuid guid);
     bool OrganizeQuestLog();
 
 protected:
@@ -176,6 +203,21 @@ protected:
     /* FOR MOVE FAR */
     const float pathFinderDis = 70.0f;
 
+    // What the approach walk is doing, for a caller's trace row (planner-3 PV4): read only
+    struct ApproachView
+    {
+        bool byTrip = false;
+        ObjectGuid object;
+        ObjectGuid awaited;
+    };
+    ApproachView ApproachState() const
+    {
+        return approachWalk ? ApproachView{approachWalk->byTrip, approachWalk->object, approachWalk->awaited}
+                            : ApproachView{};
+    }
+    // Planner-3 PV5: the approach walk dropped, as SkipApproachedGiver does for a skipped giver
+    void DropApproach() { approachWalk.reset(); }
+
 private:
     // GoTo's memory of this executor, fresh with each status: the rules' state, the local piece's progress (the one
     // observer's walk rule, TravelProgress::MaintainWalk) and its move stamp
@@ -200,7 +242,27 @@ private:
         // search, not a second one to its end
         std::optional<TravelWalk::StepAnswer> searched;
         std::array<float, 3> searchedFrom{};
+        float bound{0.0f};   // the region search's bound, the approach's one (GoTo::JudgeBound)
         bool byTrip{false};  // the region's way is far round (GoTo::ApproachBound): a trip to the target first
+        ObjectGuid tripped;  // the object whose trip has arrived: no second one (StandRules::TripFirst)
+        ObjectGuid awaited;  // no way to it yet: the status's trip under way leads there (GoTo::AwaitsTrip)
+        // The approach's sighted floor (pathing PA207, SightFloor::Build), built once per re-pick: its seen points are
+        // the region's ends, and a blind arrival's ask again uses them less those round where the bot stands
+        std::shared_ptr<SightFloor::Floor> sighted;
+        bool bySight{false};  // the ends were seen points: the arrival asks sight (StandRules::BySight)
+        bool fire{false};     // the target is a cooking fire: never used without sight (StandRules::FIRE_FOCUS)
+        // the object none of whose seeing floor could be walked to (StandRules::FallsBack, pathing PA208b): its asks
+        // go without sight until the approach ends
+        ObjectGuid unsighted;
+        bool askAgain{false};   // a blind arrival: the next tick asks the region again from where the bot stands
+        ObjectGuid askedAgain;  // the object whose blind arrival asked again: no second one (StandRules::AfterArrival)
+        float draw{0.0f};       // the re-pick's ring draw, which the ask again keeps
+        float lift{0.0f};       // the object's lift (NavMeshSnap::ObjectLift), for the arrival's ray
+        // The last There the arrival granted on this end: the bot's and the object's place then
+        // (StandRules::StillThere)
+        bool there{false};
+        std::array<float, 3> thereAt{};
+        std::array<float, 3> thereObject{};
     };
     std::unique_ptr<GoToWalk> goTo;
     std::unique_ptr<GoToWalk> approachWalk;  // apart from goTo: a status walks to its place and approaches in turn
@@ -209,6 +271,8 @@ private:
     ::GoTo::Answer JudgedWalk(GoToWalk& walk, WorldPosition const& place, WorldPosition const& target, float reach,
                               bool trips, bool endsStatus, bool quiet = false);
     void FreshWalk(GoToWalk& walk);
+    // The local piece's typed end at a place in the record of failed attempts
+    void NoteLocalFailure(char const* word, WorldPosition const& place);
     ::GoTo::Answer FailGoTo(GoToWalk& walk, bool endsStatus, char const* word, StatusEnd::Outcome fallback);
     // One roam sample: valid coords, no water, a carried path (GoTo::RoamCarried), then the order
     bool OrderRoamSample(float x, float y, float z, MovementPriority priority);

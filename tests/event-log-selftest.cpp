@@ -53,6 +53,15 @@ std::vector<std::string> const HONESTY_KINDS = {"Teleport", "Item",      "Gold",
 int failures = 0;
 int passes = 0;
 
+// The last call of the typed Emit (the game's is in WorldLogWriter.cpp, not linked here)
+struct Emitted
+{
+    EventLog::EventType type = EventLog::EventType::Unknown;
+    std::string source;
+    uint32_t id = 0;
+    int64_t amount = 0;
+} lastEmit;
+
 void Report(bool ok, std::string const& what)
 {
     if (ok)
@@ -369,7 +378,92 @@ void CheckGates()
     Report(!Wanted(EventType::SpellLearn) && !Wanted(), "gates: log and record off: no note, no fact");
 }
 
+// QU4: the Carry row's packing, its quest item kinds and its hourly clock
+void CheckCarry()
+{
+    EventLog::CarryCounts counts;
+    counts.freeSlots = 12;
+    counts.worn = 3;
+    counts.itemLevel = 41;
+    counts.log = 4;
+    counts.complete = 2;
+    counts.work = 3;
+    counts.done = 1;
+    counts.none = 2;
+    Report(EventLog::CarryId(counts) == (12u | 3u << 8 | 41u << 16), "carry: id packs free, worn, item level");
+    Report(EventLog::CarryAmount(counts) == (4ll | 2ll << 8 | 3ll << 16 | 1ll << 24 | 2ll << 32),
+           "carry: amount packs log, complete, work, done, none");
+    counts.none = 1000;
+    counts.itemLevel = 300;
+    Report((EventLog::CarryAmount(counts) >> 32) == 255 && (EventLog::CarryId(counts) >> 16) == 300,
+           "carry: a field is clamped at its width");
+
+    // Strength SG3: the CarryLag row beside it
+    EventLog::CarryLagCounts lag;
+    lag.gearTenths = 43;
+    lag.slotsCounted = 9;
+    lag.trainLag = 2;
+    lag.trainWaiting = 3;
+    lag.rideLag = 5;
+    lag.gearLevel = 1;
+    lag.trainLevel = 2;
+    lag.rideLevel = 2;
+    Report(EventLog::CarryLagId(lag) == (43u | 9u << 16), "carry lag: id packs gear lag tenths and slots counted");
+    Report(EventLog::CarryLagAmount(lag) == (2ll | 3ll << 8 | 5ll << 16 | 1ll << 32 | 2ll << 34 | 2ll << 36),
+           "carry lag: amount packs training lag and waiting, riding lag, the three levels");
+    Report(EventLog::CarryLagAmount(EventLog::CarryLagCounts{}) == 0 &&
+               EventLog::CarryLagId(EventLog::CarryLagCounts{}) == 0,
+           "carry lag: a bot that lags nowhere packs to 0");
+    lag.gearTenths = 70000;
+    lag.trainWaiting = 300;
+    lag.gearLevel = 9;
+    int64_t const clamped = EventLog::CarryLagAmount(lag);
+    Report((EventLog::CarryLagId(lag) & 0xFFFF) == 0xFFFF && ((clamped >> 8) & 0xFF) == 255 &&
+               ((clamped >> 32) & 3) == 3 && ((clamped >> 34) & 3) == 2,
+           "carry lag: a field is clamped at its width and spills into no other");
+
+    using EventLog::QuestItemKind;
+    using EventLog::QuestItemKindOf;
+    Report(QuestItemKindOf(true, true, false) == QuestItemKind::Work &&
+               QuestItemKindOf(false, true, true) == QuestItemKind::Done &&
+               QuestItemKindOf(false, false, true) == QuestItemKind::Work &&
+               QuestItemKindOf(false, false, false) == QuestItemKind::None,
+           "carry: work before done, a takeable starter is work, else none");
+
+    EventLog::CarryClock clock;
+    uint32_t const start = 0xFFFFFF00u;  // the millisecond clock wraps
+    uint32_t const first = EventLog::CARRY_EVERY_MS + 7000;
+    Report(!clock.Due(start, 607) && !clock.Due(start + first - 1, 607) && clock.Due(start + first, 607),
+           "carry: the first row one interval after the start, offset by guid");
+    Report(!clock.Due(start + first + EventLog::CARRY_EVERY_MS - 1, 607) &&
+               clock.Due(start + first + EventLog::CARRY_EVERY_MS, 607),
+           "carry: then one per interval");
+}
+
+void CheckDungeonRun()
+{
+    using EventLog::DUNGEON_RUN_INDEX_SCALE;
+    using EventLog::DungeonRunAmount;
+
+    Report(EventLog::FromWord("DungeonRun") == EventLog::EventType::DungeonRun, "dungeon run: the type's word");
+    int64_t const amount = DungeonRunAmount(4, 754);
+    Report(amount / DUNGEON_RUN_INDEX_SCALE == 4 && amount % DUNGEON_RUN_INDEX_SCALE == 754,
+           "dungeon run: index and value read back");
+    Report(DungeonRunAmount(2, 250000) == 3 * DUNGEON_RUN_INDEX_SCALE - 1,
+           "dungeon run: a large value is clamped, the index stays");
+
+    EventLog::DungeonRun(nullptr, 36, "end done", 0, 41);
+    Report(lastEmit.type == EventLog::EventType::DungeonRun && lastEmit.source == "end done" && lastEmit.id == 36 &&
+               lastEmit.amount == 41,
+           "dungeon run: the helper's row is word, map and amount");
+}
+
 }  // namespace
+
+void EventLog::Emit(Player* /*bot*/, EventType type, char const* source, uint32_t id, int64_t amount)
+{
+    lastEmit = {type, source, id, amount};
+}
 
 int main()
 {
@@ -382,6 +476,8 @@ int main()
     CheckSwapNote();
     CheckTypes();
     CheckGates();
+    CheckCarry();
+    CheckDungeonRun();
 
     std::cout << "event-log-selftest: " << passes << " passed, " << failures << " failed\n";
     return failures ? 1 : 0;

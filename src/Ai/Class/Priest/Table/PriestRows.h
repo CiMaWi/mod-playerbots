@@ -7,6 +7,7 @@
 #ifndef PLAYERBOTS_PRIESTROWS_H
 #define PLAYERBOTS_PRIESTROWS_H
 
+#include "RaceRows.h"
 #include "SpecTable.h"
 
 // Priest row groups (combat-foundation INTERFACE §9), joined in place by the priest tables: one group per band they
@@ -60,6 +61,9 @@ inline constexpr auto HealerDpsRows = spec::Rows(
         .Option("healer dps"),
     spec::Spender("mind blast").When(spec::Trigger("healer should attack")).Option("healer dps"),
     spec::Spender("smite").When(spec::Trigger("healer should attack")).Option("healer dps"));
+
+// Flight (awareness AS12b, AS.28): Psychic Scream while a chaser is in strike reach
+inline constexpr auto FleeHinderRows = spec::Rows(spec::Control("psychic scream").Instead("fleeing in reach"));
 }  // namespace priest
 
 #endif

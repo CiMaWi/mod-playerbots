@@ -43,6 +43,13 @@ struct Situation;
 void FillGatherCircuit(Snapshot const& snapshot, SkillPath::Path const* path, Materials::Rates const& rates,
                        PathData const& data, std::uint32_t competing, bool shortOfGold, Goals::Situation& situation);
 
+// Strength SG8 (PLAN 3.6): the planner worker, when the checkpoint's choice is an earning: the circuit around the bot
+// over the same stops, planned as for a bot short of gold (creatures and a vendor's price count), the one with the most
+// copper per lap (Strength::EarnCircuit), walked lap after lap until the earning's own end, as Situation::earn;
+// nothing when none fetches copper. Full bags plan it too: they are the needs' matter
+void FillEarnCircuit(Snapshot const& snapshot, SkillPath::Path const* path, Materials::Rates const& rates,
+                     PathData const& data, Goals::Situation& situation);
+
 // The tool category a gather skill's node cast asks for (WPC8): the base-rank Mining spell's (a pick); 0 for a skill
 // whose node cast asks for none
 std::uint32_t GatherToolCategory(std::uint16_t skill);
@@ -60,6 +67,11 @@ void FillGatherSight(Player* bot, Snapshot& snapshot);
 // zone's spawn points nearest first (respawn, pool share, worth, net at the detour), the node it would pass by for,
 // and the circuit the rules build from where it stands
 bool HandleNodesCommand(ChatHandler* handler, std::string name);
+
+// World thread: `playerbots professions stand <bot> <spawnId>` (strength SG8, a game master's test fixture): the pool
+// of the vein or herb spawn on the bot's map is drawn again until that spawn is up, at most STAND_DRAWS times, through
+// the pool manager's own calls; the planner and the gatherer read only drawn spawns, never a summoned object
+bool HandleStandCommand(ChatHandler* handler, std::vector<std::string> const& args);
 
 // The observed minutes per take (professions WPC13b, DECISIONS WPC.13): the map thread whose planned circuit ended
 // (a status change, or a reset that drops it) adds its span, started at startMs (0: no planned circuit), to the tally

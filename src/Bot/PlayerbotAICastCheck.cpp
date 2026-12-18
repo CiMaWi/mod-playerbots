@@ -1,0 +1,583 @@
+/*
+ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
+ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
+ * or (at your option) any later version.
+ */
+
+// Whether the bot can cast a spell now (CanCastSpell): the cast gate (CF.77, CastPayRules.h), the pet's cast (CF.90)
+// and the test cast's refusal as a combat_reject reason. Split from PlayerbotAI.cpp by concern (CS16's ceiling)
+#include <algorithm>
+#include <optional>
+
+#include "AiObjectContext.h"
+#include "BotTactics.h"
+#include "CastBreakRules.h"
+#include "CastPayRules.h"
+#include "CcState.h"
+#include "DBCStores.h"
+#include "Item.h"
+#include "Log.h"
+#include "ObjectMgr.h"
+#include "PerfMonitor.h"
+#include "Pet.h"
+#include "PetCast.h"
+#include "Player.h"
+#include "PlayerbotAI.h"
+#include "PlayerbotAIConfig.h"
+#include "ReactionEngine.h"
+#include "ServerFacade.h"
+#include "Spell.h"
+#include "SpellInfo.h"
+#include "SpellMgr.h"
+#include "Timer.h"
+#include "Value.h"
+
+// The cast check's failure as a combat_reject reason (combat-foundation MEASURES §2.3)
+static CombatTally::CastRefusal CastRefusalOf(SpellCastResult result)
+{
+    switch (result)
+    {
+        case SPELL_FAILED_LINE_OF_SIGHT:
+            return CombatTally::CastRefusal::Sight;
+        case SPELL_FAILED_NOT_READY:
+            return CombatTally::CastRefusal::Cooldown;
+        case SPELL_FAILED_TOO_CLOSE:
+            return CombatTally::CastRefusal::Range;
+        case SPELL_FAILED_NOT_KNOWN:
+        case SPELL_FAILED_SPELL_UNAVAILABLE:
+            return CombatTally::CastRefusal::NotKnown;
+        case SPELL_FAILED_BAD_TARGETS:
+        case SPELL_FAILED_BAD_IMPLICIT_TARGETS:
+        case SPELL_FAILED_TARGETS_DEAD:
+        case SPELL_FAILED_TARGET_ENEMY:
+        case SPELL_FAILED_TARGET_FRIENDLY:
+            return CombatTally::CastRefusal::Target;
+        default:
+            return CombatTally::CastRefusal::Impossible;
+    }
+}
+
+bool PetCasts(Player const* bot, uint32 spellId)
+{
+    Pet* const pet = bot ? bot->GetPet() : nullptr;
+    return spellId && pet && pet->HasSpell(spellId);
+}
+
+// The ranks of the pet spells the tables name (Spell Lock, Devour Magic): the bot presses them on the pet bar (CF.90).
+// The other pet spells reach CastSpell as an autocast toggle
+bool PetBarSpell(uint32 spellId)
+{
+    switch (spellId)
+    {
+        case 19244:  // Spell Lock rank 1
+        case 19647:  // Spell Lock rank 2
+        case 19505:  // Devour Magic rank 1
+        case 19731:  // Devour Magic rank 2
+        case 19734:  // Devour Magic rank 3
+        case 19736:  // Devour Magic rank 4
+        case 27276:  // Devour Magic rank 5
+        case 27277:  // Devour Magic rank 6
+        case 48011:  // Devour Magic rank 7
+            return true;
+        default:
+            return false;
+    }
+}
+
+// The pet's check as the core's pet action asks it (WorldSession::HandlePetActionHelper): the pet not casting, its
+// owner alive, the pet's cooldown and global cooldown, then the cast from the pet (range, sight, silence)
+static SpellCastResult PetCastCheck(Pet* pet, SpellInfo const* spellInfo, Unit* target)
+{
+    Spell* const spell = new Spell(pet, spellInfo, TRIGGERED_NONE);
+    spell->LoadScripts();
+    SpellCastResult const result = spell->CheckPetCast(target);
+    delete spell;
+    return result;
+}
+
+// Castable where the core's pet action casts: on OK and on "not in front", for the action turns the pet
+static bool PetCastable(SpellCastResult result)
+{
+    return result == SPELL_CAST_OK || result == SPELL_FAILED_UNIT_NOT_INFRONT;
+}
+
+bool PetPressable(Pet* pet, SpellInfo const* spellInfo, Unit* target)
+{
+    return PetCastable(PetCastCheck(pet, spellInfo, target));
+}
+
+static_assert(MAX_RUNES == CastPay::RUNE_SLOTS && RUNE_DEATH == CastPay::DEATH_RUNE);
+
+// The weapon damage of a ranged weapon spell needs ammunition (Spell's attack type and CheckItems' branch)
+static bool NeedsAmmo(SpellInfo const* spellInfo)
+{
+    bool const ranged =
+        spellInfo->DmgClass == SPELL_DAMAGE_CLASS_RANGED
+            ? spellInfo->IsRangedWeaponSpell()
+            : spellInfo->DmgClass != SPELL_DAMAGE_CLASS_MELEE && spellInfo->HasAttribute(SPELL_ATTR2_AUTO_REPEAT);
+    if (!ranged)
+        return false;
+
+    for (SpellEffectInfo const& effect : spellInfo->Effects)
+        if (effect.Effect == SPELL_EFFECT_WEAPON_DAMAGE || effect.Effect == SPELL_EFFECT_WEAPON_DAMAGE_NOSCHOOL)
+            return true;
+    return false;
+}
+
+// CheckItems' ammunition test for the ranged weapon; a missing or broken weapon is the test cast's to refuse
+static bool HasAmmo(Player* bot)
+{
+    Item* weapon = bot->GetWeaponForAttack(RANGED_ATTACK);
+    if (!weapon || weapon->IsBroken())
+        return true;
+
+    uint32 const subClass = weapon->GetTemplate()->SubClass;
+    switch (subClass)
+    {
+        case ITEM_SUBCLASS_WEAPON_THROWN:
+            return bot->HasItemCount(weapon->GetEntry());
+        case ITEM_SUBCLASS_WEAPON_GUN:
+        case ITEM_SUBCLASS_WEAPON_BOW:
+        case ITEM_SUBCLASS_WEAPON_CROSSBOW:
+        {
+            uint32 const ammo = bot->GetUInt32Value(PLAYER_AMMO_ID);
+            if (!ammo)
+                return bot->HasAura(46699);  // Requires No Ammo
+
+            ItemTemplate const* proto = sObjectMgr->GetItemTemplate(ammo);
+            if (!proto || proto->Class != ITEM_CLASS_PROJECTILE)
+                return false;
+
+            uint32 const fits = subClass == ITEM_SUBCLASS_WEAPON_GUN ? ITEM_SUBCLASS_BULLET : ITEM_SUBCLASS_ARROW;
+            return proto->SubClass == fits && bot->HasItemCount(ammo);
+        }
+        default:
+            return true;
+    }
+}
+
+// The cast gate's reading of the bot (CF.77; CastPayRules.h): what Spell::CheckItems, CheckPower and CheckRuneCost
+// would ask at the cast, without a spell object (a modifier applies, no charge is used)
+static CastPay::Cost CastCostOf(Player* bot, SpellInfo const* spellInfo, Item* castItem)
+{
+    CastPay::Cost cost;
+    cost.cheatPower = bot->GetCommandStatus(CHEAT_POWER);
+    cost.itemCast = castItem != nullptr;
+    if (!cost.cheatPower && !cost.itemCast)
+    {
+        if (spellInfo->PowerType == POWER_HEALTH)
+        {
+            cost.power = CastPay::Resource::Health;
+            cost.cost = spellInfo->CalcPowerCost(bot, spellInfo->GetSchoolMask());
+            cost.current = bot->GetHealth();
+        }
+        else if (spellInfo->PowerType < MAX_POWERS)
+        {
+            Powers const power = Powers(spellInfo->PowerType);
+            cost.power = static_cast<CastPay::Resource>(power);
+            cost.cost = spellInfo->CalcPowerCost(bot, spellInfo->GetSchoolMask());
+            cost.current = bot->GetPower(power);
+        }
+
+        SpellRuneCostEntry const* runes = spellInfo->PowerType == POWER_RUNE && spellInfo->RuneCostID &&
+                                                  bot->IsClass(CLASS_DEATH_KNIGHT, CLASS_CONTEXT_ABILITY)
+                                              ? sSpellRuneCostStore.LookupEntry(spellInfo->RuneCostID)
+                                              : nullptr;
+        if (runes && !runes->NoRuneCost())
+        {
+            cost.runeCost = true;
+            for (uint32 i = 0; i < CastPay::RUNE_KINDS; ++i)
+            {
+                int32 count = runes->RuneCost[i];
+                bot->ApplySpellMod(spellInfo->Id, SPELLMOD_COST, count);
+                cost.runes[i] = count;
+            }
+            for (uint8 i = 0; i < MAX_RUNES; ++i)
+                cost.slots[i] = {static_cast<uint8>(bot->GetCurrentRune(i)), bot->GetRuneCooldown(i) == 0};
+        }
+    }
+
+    cost.reagentFree =
+        (castItem && castItem->GetTemplate()->HasFlag(ITEM_FLAG_NO_REAGENT_COST)) || bot->CanNoReagentCast(spellInfo);
+    for (uint32 i = 0; !cost.reagentFree && cost.reagentsHeld && i < MAX_SPELL_REAGENTS; ++i)
+    {
+        if (spellInfo->Reagent[i] <= 0)
+            continue;
+        uint32 const item = spellInfo->Reagent[i];
+        // a cast item that is its own reagent: CheckItems counts its charges
+        if (castItem && castItem->GetEntry() == item)
+            continue;
+        cost.reagentsHeld = bot->HasItemCount(item, spellInfo->ReagentCount[i]);
+    }
+
+    cost.needsAmmo = NeedsAmmo(spellInfo);
+    if (cost.needsAmmo)
+        cost.hasAmmo = HasAmmo(bot);
+    return cost;
+}
+
+// The cast gate (CF.77, INTERFACE §3.1), before every test cast of the bot's own spells: false when the bot cannot pay
+// for the spell now, the refusal set (power_gate or reagents) and noted with its resource; a power or rune lack is
+// also the fight tally's evidence of waiting (the power gate's note, in its points)
+static bool CanPayFor(Player* bot, SpellInfo const* spellInfo, Item* castItem, CombatTally::CastRefusal& refusal,
+                      CombatTally::PowerGate& gate)
+{
+    PerfMonitorOperation* pmo =
+        PerfMonitor::IsEnabled() ? sPerfMonitor.start(PERF_MON_TOTAL, "Cast gate", nullptr) : nullptr;
+    CastPay::Cost const cost = CastCostOf(bot, spellInfo, castItem);
+    std::optional<CastPay::Resource> const lack = CastPay::FirstLack(cost);
+    if (lack)
+    {
+        uint32 const now = getMSTime();
+        refusal = CastPay::RefusalOf(*lack);
+        gate.Refused(*lack, now);
+        if (refusal == CombatTally::CastRefusal::PowerGate)
+        {
+            uint32 max = 0;
+            if (*lack == CastPay::Resource::Health)
+                max = bot->GetMaxHealth();
+            else if (static_cast<uint32>(*lack) < MAX_POWERS)
+                max = bot->GetMaxPower(static_cast<Powers>(*lack));
+            gate.Note(*lack, CastPay::NotePoints(*lack, static_cast<uint32>(std::max(cost.cost, 0)), max), now);
+        }
+    }
+
+    if (pmo)
+        pmo->finish();
+    return !lack;
+}
+
+bool PlayerbotAI::CanCastSpell(std::string const name, Unit* target, Item* itemTarget)
+{
+    return CanCastSpell(aiObjectContext->GetValue<uint32>("spell id", name)->Get(), target, true, itemTarget);
+}
+
+bool PlayerbotAI::CanCastSpell(uint32 spellid, Unit* target, bool checkHasSpell, Item* itemTarget, Item* castItem)
+{
+    if (!spellid)
+    {
+        if (!sPlayerbotAIConfig.LogInGroupOnly || (bot->GetGroup() && HasGameClientMaster()))
+            LOG_DEBUG("playerbots", "Can cast spell failed. No spellid. - spellid: {}, bot name: {}", spellid, bot->GetName());
+
+        castRefusal = CombatTally::CastRefusal::NotKnown;
+        return false;
+    }
+
+    if (bot->HasUnitState(UNIT_STATE_LOST_CONTROL))
+    {
+        if (!sPlayerbotAIConfig.LogInGroupOnly || (bot->GetGroup() && HasGameClientMaster()))
+            LOG_DEBUG("playerbots", "Can cast spell failed. Unit state lost control. - spellid: {}, bot name: {}", spellid, bot->GetName());
+
+        castRefusal = CombatTally::CastRefusal::Impossible;
+        return false;
+    }
+
+    if (!target)
+        target = bot;
+
+    if (!IsValidUnit(target))
+    {
+        castRefusal = CombatTally::CastRefusal::Target;
+        return false;
+    }
+
+    // A spell the pet has is the pet's cast (CF.90): one the bot presses on the pet bar is asked as the core's pet
+    // action asks it, from where the pet stands (a table row sends it nowhere); the others are an autocast toggle
+    if (PetCasts(bot, spellid))
+    {
+        SpellInfo const* const petSpell = PetBarSpell(spellid) ? sSpellMgr->GetSpellInfo(spellid) : nullptr;
+        if (!petSpell)
+            return true;
+        SpellCastResult const result = PetCastCheck(bot->GetPet(), petSpell, target);
+        if (PetCastable(result))
+            return true;
+        switch (result)
+        {
+            case SPELL_FAILED_NOT_READY:
+                castRefusal = CombatTally::CastRefusal::Cooldown;
+                break;
+            case SPELL_FAILED_OUT_OF_RANGE:
+            case SPELL_FAILED_LINE_OF_SIGHT:
+                castRefusal = CombatTally::CastRefusal::Range;
+                break;
+            default:
+                castRefusal = CombatTally::CastRefusal::Impossible;
+                break;
+        }
+        return false;
+    }
+
+    if (checkHasSpell && !bot->HasSpell(spellid))
+    {
+        if (!sPlayerbotAIConfig.LogInGroupOnly || (bot->GetGroup() && HasGameClientMaster()))
+            LOG_DEBUG("playerbots", "Can cast spell failed. Bot not has spell. - target name: {}, spellid: {}, bot name: {}",
+                target->GetName(), spellid, bot->GetName());
+
+        castRefusal = CombatTally::CastRefusal::NotKnown;
+        return false;
+    }
+
+    // A reaction that breaks the own cast passes the channel: the channel stops before it is cast (CF.81)
+    bool const breakAsk = reactionEngine && reactionEngine->AsksToBreak();
+    if (!breakAsk && bot->GetCurrentSpell(CURRENT_CHANNELED_SPELL) != nullptr)
+    {
+        if (!sPlayerbotAIConfig.LogInGroupOnly || (bot->GetGroup() && HasGameClientMaster()))
+            LOG_DEBUG("playerbots", "CanCastSpell() target name: {}, spellid: {}, bot name: {}, failed because has current channeled spell",
+                target->GetName(), spellid, bot->GetName());
+
+        castRefusal = CombatTally::CastRefusal::Impossible;
+        return false;
+    }
+
+    if (bot->HasSpellCooldown(spellid))
+    {
+        if (!sPlayerbotAIConfig.LogInGroupOnly || (bot->GetGroup() && HasGameClientMaster()))
+            LOG_DEBUG("playerbots", "Can cast spell failed. Spell not has cooldown. - target name: {}, spellid: {}, bot name: {}",
+                target->GetName(), spellid, bot->GetName());
+
+        castRefusal = CombatTally::CastRefusal::Cooldown;
+        return false;
+    }
+
+    SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(spellid);
+    if (!spellInfo)
+    {
+        if (!sPlayerbotAIConfig.LogInGroupOnly || (bot->GetGroup() && HasGameClientMaster()))
+            LOG_DEBUG("playerbots", "Can cast spell failed. No spellInfo. - target name: {}, spellid: {}, bot name: {}",
+                target->GetName(), spellid, bot->GetName());
+
+        castRefusal = CombatTally::CastRefusal::NotKnown;
+        return false;
+    }
+
+    if ((bot->GetShapeshiftForm() == FORM_FLIGHT || bot->GetShapeshiftForm() == FORM_FLIGHT_EPIC) && !bot->IsInCombat())
+    {
+        if (!sPlayerbotAIConfig.LogInGroupOnly || (bot->GetGroup() && HasGameClientMaster()))
+            LOG_DEBUG("playerbots", "Can cast spell failed. In flight form (not in combat). - target name: {}, spellid: {}, bot name: {}",
+                target->GetName(), spellid, bot->GetName());
+
+        castRefusal = CombatTally::CastRefusal::Impossible;
+        return false;
+    }
+
+    uint32 CastingTime = !spellInfo->IsChanneled() ? spellInfo->CalcCastTime(bot) : spellInfo->GetDuration();
+    // bool interruptOnMove = spellInfo->InterruptFlags & SPELL_INTERRUPT_FLAG_MOVEMENT;
+    if ((CastingTime || spellInfo->IsAutoRepeatRangedSpell()) && bot->isMoving())
+    {
+        if (!sPlayerbotAIConfig.LogInGroupOnly || (bot->GetGroup() && HasGameClientMaster()))
+            LOG_DEBUG("playerbots", "Casting time and bot is moving - target name: {}, spellid: {}, bot name: {}",
+                target->GetName(), spellid, bot->GetName());
+
+        castRefusal = CombatTally::CastRefusal::Impossible;
+        return false;
+    }
+
+    if (!itemTarget)
+    {
+        // Exception for Deep Freeze (44572) - allow cast for damage on immune targets (e.g., bosses)
+        // G4c-d: and the team cc chain onto the team's own cyclone, timed to land after its end (CcLandsInImmunity),
+        // unless an immunity besides the cyclone's blocks it (the state is read only here, never made)
+        if (target->IsImmunedToSpell(spellInfo))
+        {
+            bool const chainThroughCyclone = tactics->ccState && tactics->ccState->ChainImmuneEndMs &&
+                                             tactics->ccState->PickRow != CC_NO_ROW &&
+                                             tactics->ccState->PickTarget == target->GetGUID() &&
+                                             tactics->ccState->KnownSpell[tactics->ccState->PickRow] == spellid &&
+                                             !CcImmuneBesidesCyclone(target, spellInfo);
+            // Deep Freeze; Shattering Throw (64382), which removes the immunity
+            if (spellid != 44572 && spellid != 64382 && !chainThroughCyclone)
+            {
+                if (!sPlayerbotAIConfig.LogInGroupOnly || (bot->GetGroup() && HasGameClientMaster()))
+                    LOG_DEBUG("playerbots", "target is immuned to spell - target name: {}, spellid: {}, bot name: {}",
+                        target->GetName(), spellid, bot->GetName());
+
+                castRefusal = CombatTally::CastRefusal::Target;
+                return false;
+            }
+            // Otherwise, allow Deep Freeze even if immune
+        }
+
+        if (bot != target && ServerFacade::instance().GetDistance2d(bot, target) > sPlayerbotAIConfig.SightDistance)
+        {
+            if (!sPlayerbotAIConfig.LogInGroupOnly || (bot->GetGroup() && HasGameClientMaster()))
+                LOG_DEBUG("playerbots", "target is out of sight distance - target name: {}, spellid: {}, bot name: {}",
+                    target->GetName(), spellid, bot->GetName());
+
+            castRefusal = CombatTally::CastRefusal::Range;
+            return false;
+        }
+    }
+
+    if (!CanPayFor(bot, spellInfo, castItem, castRefusal, powerGate))
+        return false;
+
+    Unit* oldSel = bot->GetSelectedUnit();
+    // A break while the own cast prepares ends that cast's GCD (Spell::cancel): a reaction's test skips it (CF.81)
+    Spell const* const preparing = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+    bool const gcdEnds =
+        breakAsk && preparing && preparing->getState() == SPELL_STATE_PREPARING && CastBreak::BreakEndsGcd(false);
+    // TRIGGERED_IGNORE_POWER_AND_REAGENT_COST: the test cast does not call CheckPower, whose spell mods would use a
+    // buff's charge (e.g. dk freezing fog for howling blast); the cast gate above asks the cost without a spell object
+    Spell* spell = new Spell(bot, spellInfo,
+                             gcdEnds ? TriggerCastFlags(TRIGGERED_IGNORE_POWER_AND_REAGENT_COST | TRIGGERED_IGNORE_GCD)
+                                     : TRIGGERED_IGNORE_POWER_AND_REAGENT_COST);
+
+    spell->m_targets.SetUnitTarget(target);
+    spell->m_CastItem = castItem;
+    if (itemTarget == nullptr)
+        itemTarget = aiObjectContext->GetValue<Item*>("item for spell", spellid)->Get();
+
+    spell->m_targets.SetItemTarget(itemTarget);
+    SpellCastResult result = spell->CheckCast(true);
+    delete spell;
+
+    // if (!sPlayerbotAIConfig.LogInGroupOnly || (bot->GetGroup() && HasGameClientMaster()))
+    // {
+    //     if (result != SPELL_FAILED_NOT_READY && result != SPELL_CAST_OK)
+    //         LOG_DEBUG("playerbots", "CanCastSpell - target name: {}, spellid: {}, bot name: {}, result: {}",
+    //             target->GetName(), spellid, bot->GetName(), result);
+    // }
+
+    if (oldSel)
+        bot->SetSelection(oldSel->GetGUID());
+
+    switch (result)
+    {
+        case SPELL_FAILED_OUT_OF_RANGE:
+            // A reaction that breaks the own cast is cast the moment the cast stops and cannot walk into range first:
+            // out of range it would break the cast for nothing, again on every tick (CF11 review)
+            if (!breakAsk)
+                return true;
+            castRefusal = CombatTally::CastRefusal::Range;
+            return false;
+        case SPELL_FAILED_NOT_INFRONT:
+        case SPELL_FAILED_NOT_STANDING:
+        case SPELL_FAILED_UNIT_NOT_INFRONT:
+        case SPELL_FAILED_MOVING:
+        case SPELL_FAILED_TRY_AGAIN:
+        case SPELL_CAST_OK:
+        case SPELL_FAILED_NOT_SHAPESHIFT:
+            return true;
+        default:
+            if (!sPlayerbotAIConfig.LogInGroupOnly || (bot->GetGroup() && HasGameClientMaster()))
+                LOG_DEBUG("playerbots", "CanCastSpell Check Failed. - target name: {}, spellid: {}, bot name: {}, result: {}",
+                    target->GetName(), spellid, bot->GetName(), result);
+
+            castRefusal = CastRefusalOf(result);
+            return false;
+    }
+}
+
+bool PlayerbotAI::CanCastSpell(uint32 spellid, GameObject* goTarget, bool checkHasSpell, Item* castItem)
+{
+    if (!spellid)
+        return false;
+
+    if (bot->HasUnitState(UNIT_STATE_LOST_CONTROL))
+        return false;
+
+    Pet* pet = bot->GetPet();
+    if (pet && pet->HasSpell(spellid))
+        return true;
+
+    if (checkHasSpell && !bot->HasSpell(spellid))
+        return false;
+
+    if (bot->HasSpellCooldown(spellid))
+        return false;
+
+    SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(spellid);
+    if (!spellInfo)
+        return false;
+
+    int32 CastingTime = !spellInfo->IsChanneled() ? spellInfo->CalcCastTime(bot) : spellInfo->GetDuration();
+    if (CastingTime > 0 && bot->isMoving())
+        return false;
+
+    if (ServerFacade::instance().GetDistance2d(bot, goTarget) > sPlayerbotAIConfig.SightDistance)
+        return false;
+
+    if (!CanPayFor(bot, spellInfo, castItem, castRefusal, powerGate))
+        return false;
+
+    // ObjectGuid oldSel = bot->GetTarget();
+    // bot->SetTarget(goTarget->GetGUID());
+    Spell* spell = new Spell(bot, spellInfo, TRIGGERED_NONE);
+
+    spell->m_CastItem = castItem;
+    spell->m_targets.SetGOTarget(goTarget);
+    Item* item = aiObjectContext->GetValue<Item*>("item for spell", spellid)->Get();
+    spell->m_targets.SetItemTarget(item);
+
+    SpellCastResult result = spell->CheckCast(true);
+    delete spell;
+    // if (oldSel)
+    //     bot->SetTarget(oldSel);
+
+    switch (result)
+    {
+        case SPELL_FAILED_NOT_INFRONT:
+        case SPELL_FAILED_NOT_STANDING:
+        case SPELL_FAILED_UNIT_NOT_INFRONT:
+        case SPELL_FAILED_MOVING:
+        case SPELL_FAILED_TRY_AGAIN:
+        case SPELL_CAST_OK:
+            return true;
+        default:
+            break;
+    }
+
+    return false;
+}
+
+bool PlayerbotAI::CanCastSpell(uint32 spellid, float x, float y, float z, bool checkHasSpell, Item* itemTarget)
+{
+    if (!spellid)
+        return false;
+
+    Pet* pet = bot->GetPet();
+    if (pet && pet->HasSpell(spellid))
+        return true;
+
+    if (checkHasSpell && !bot->HasSpell(spellid))
+        return false;
+
+    if (bot->HasSpellCooldown(spellid))
+        return false;
+
+    SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(spellid);
+    if (!spellInfo)
+        return false;
+
+    if (!itemTarget)
+    {
+        if (bot->GetDistance(x, y, z) > sPlayerbotAIConfig.SightDistance)
+            return false;
+    }
+
+    if (!CanPayFor(bot, spellInfo, nullptr, castRefusal, powerGate))
+        return false;
+
+    Spell* spell = new Spell(bot, spellInfo, TRIGGERED_NONE);
+
+    spell->m_targets.SetDst(x, y, z, 0.f);
+
+    Item* item = itemTarget ? itemTarget : aiObjectContext->GetValue<Item*>("item for spell", spellid)->Get();
+    spell->m_targets.SetItemTarget(item);
+
+    SpellCastResult result = spell->CheckCast(true);
+    delete spell;
+
+    switch (result)
+    {
+        case SPELL_FAILED_NOT_INFRONT:
+        case SPELL_FAILED_NOT_STANDING:
+        case SPELL_FAILED_UNIT_NOT_INFRONT:
+        case SPELL_FAILED_MOVING:
+        case SPELL_FAILED_TRY_AGAIN:
+        case SPELL_CAST_OK:
+            return true;
+        default:
+            return false;
+    }
+}

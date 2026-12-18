@@ -21,8 +21,6 @@ struct WorldTravelConfig
     uint32 SightYards = 300;
     // Seconds a destination given up after a Stuck event is not walked to again
     uint32 StuckAvoidSeconds = 600;
-    // NR.5: minutes a bot stays near a new inn before the planner binds it there; 0 = no dwell
-    uint32 InnDwellMinutes = 15;
     // Route search (RouteRules.h): worker threads and the cost factor of an edge flagged by a Stuck event
     uint32 RouteThreads = 1;
     uint32 StuckPenalty = 5;
@@ -44,10 +42,8 @@ struct WorldTravelConfig
     uint32 ErrandNextStopMinutes = 30;
     // WT11a: the test switch for `.playerbots traits <bot> set|reroll` (labs only)
     bool TraitsAllowEdit = false;
-    // WT12a: the planner's workers (read at startup; idle ones cost nothing, and 2 could not serve 5000 bots) and how
-    // often a bot's snapshot is renewed at the latest
+    // WT12a: the planner's workers (read at startup; idle ones cost nothing, and 2 could not serve 5000 bots)
     uint32 PlannerThreads = 16;
-    uint32 PlannerSnapshotMinutes = 5;
     // Questing WQ6b: how long a planner goal's key stays blocked after its goal ended without progress or its start
     // was refused (a changed quest log lifts the block sooner)
     uint32 PlannerBlockMinutes = 10;

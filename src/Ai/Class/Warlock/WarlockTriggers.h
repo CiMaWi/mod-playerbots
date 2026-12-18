@@ -154,16 +154,6 @@ public:
 
 // DoT/Curse Triggers
 
-class CorruptionTrigger : public DebuffTrigger
-{
-public:
-    CorruptionTrigger(PlayerbotAI* botAI) : DebuffTrigger(botAI, "corruption", 1, true, 0.5f) {}
-    bool IsActive() override
-    {
-        return BuffTrigger::IsActive() && !botAI->HasAura("seed of corruption", GetTarget(), false, true);
-    }
-};
-
 class CorruptionOnAttackerTrigger : public DebuffOnAttackerTrigger
 {
 public:
@@ -172,34 +162,6 @@ public:
     {
         return BuffTrigger::IsActive() && !botAI->HasAura("seed of corruption", GetTarget(), false, true);
     }
-};
-
-class ImmolateTrigger : public DebuffTrigger
-{
-public:
-    ImmolateTrigger(PlayerbotAI* botAI) : DebuffTrigger(botAI, "immolate", 1, true, 0.5f) {}
-    bool IsActive() override { return BuffTrigger::IsActive(); }
-};
-
-class ImmolateOnAttackerTrigger : public DebuffOnAttackerTrigger
-{
-public:
-    ImmolateOnAttackerTrigger(PlayerbotAI* botAI) : DebuffOnAttackerTrigger(botAI, "immolate", true) {}
-    bool IsActive() override { return BuffTrigger::IsActive(); }
-};
-
-class UnstableAfflictionTrigger : public DebuffTrigger
-{
-public:
-    UnstableAfflictionTrigger(PlayerbotAI* botAI) : DebuffTrigger(botAI, "unstable affliction", 1, true, 0.5f) {}
-    bool IsActive() override { return BuffTrigger::IsActive(); }
-};
-
-class UnstableAfflictionOnAttackerTrigger : public DebuffOnAttackerTrigger
-{
-public:
-    UnstableAfflictionOnAttackerTrigger(PlayerbotAI* botAI) : DebuffOnAttackerTrigger(botAI, "unstable affliction", true) {}
-    bool IsActive() override { return BuffTrigger::IsActive(); }
 };
 
 class HauntTrigger : public DebuffTrigger
@@ -212,13 +174,6 @@ class CurseOfAgonyTrigger : public DebuffTrigger
 {
 public:
     CurseOfAgonyTrigger(PlayerbotAI* botAI) : DebuffTrigger(botAI, "curse of agony", 1, true, 0.5f) {}
-    bool IsActive() override { return BuffTrigger::IsActive(); }
-};
-
-class CurseOfAgonyOnAttackerTrigger : public DebuffOnAttackerTrigger
-{
-public:
-    CurseOfAgonyOnAttackerTrigger(PlayerbotAI* botAI) : DebuffOnAttackerTrigger(botAI, "curse of agony", true) {}
     bool IsActive() override { return BuffTrigger::IsActive(); }
 };
 
@@ -266,13 +221,6 @@ public:
     bool IsActive() override;
 };
 
-class LifeTapGlyphBuffTrigger : public BuffTrigger
-{
-public:
-    LifeTapGlyphBuffTrigger(PlayerbotAI* botAI) : BuffTrigger(botAI, "life tap") {}
-    bool IsActive() override;
-};
-
 class MetamorphosisTrigger : public BoostTrigger
 {
 public:
@@ -310,21 +258,6 @@ class MetaMeleeEnemyTooCloseForSpellTrigger : public TwoTriggers
 public:
     MetaMeleeEnemyTooCloseForSpellTrigger(PlayerbotAI* botAI)
         : TwoTriggers(botAI, "enemy too close for spell", "metamorphosis not active") {}
-};
-
-class RainOfFireChannelCheckTrigger : public Trigger
-{
-public:
-    RainOfFireChannelCheckTrigger(PlayerbotAI* botAI, uint32 minEnemies = 2)
-        : Trigger(botAI, "rain of fire channel check"), minEnemies(minEnemies)
-    {
-    }
-
-    bool IsActive() override;
-
-protected:
-    uint32 minEnemies;
-    static const std::set<uint32> RAIN_OF_FIRE_SPELL_IDS;
 };
 
 #endif

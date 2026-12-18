@@ -15,7 +15,6 @@
 #include "BattleGroundTactics.h"
 #include "BotStateActions.h"
 #include "BuyAction.h"
-#include "CancelChannelAction.h"
 #include "CastCustomSpellAction.h"
 #include "CcTacticStrategy.h"
 #include "ChangeStrategyAction.h"
@@ -38,6 +37,7 @@
 #include "GenericSpellActions.h"
 #include "GiveItemAction.h"
 #include "GreetAction.h"
+#include "GroupProvisions.h"
 #include "GuildAcceptAction.h"
 #include "GuildCreateActions.h"
 #include "GuildManagementActions.h"
@@ -131,6 +131,8 @@ public:
         creators["healing potion"] = &ActionContext::healing_potion;
         creators["mana potion"] = &ActionContext::mana_potion;
         creators["eat"] = &ActionContext::eat;
+        creators["rest to full"] = &ActionContext::rest_to_full;
+        creators["buy provisions"] = &ActionContext::buy_provisions;
         creators["use buff items"] = &ActionContext::use_buff_items;
         creators["drink"] = &ActionContext::drink;
         creators["recover"] = &ActionContext::recover;
@@ -238,7 +240,6 @@ public:
         creators["end master fishing"] = &ActionContext::end_master_fishing;
         creators["remove bobber strategy"] = &ActionContext::remove_bobber_strategy;
         creators["roll"] = &ActionContext::roll_action;
-        creators["cancel channel"] = &ActionContext::cancel_channel;
 
         // BG Tactics
         creators["bg tactics"] = &ActionContext::bg_tactics;
@@ -314,7 +315,6 @@ public:
         creators["new rpg do fish"] = &ActionContext::new_rpg_do_fish;
         creators["new rpg do join"] = &ActionContext::new_rpg_do_join;
         creators["new rpg start errands"] = &ActionContext::new_rpg_start_errands;
-        creators["new rpg start inn"] = &ActionContext::new_rpg_start_inn;
         creators["new rpg errands"] = &ActionContext::new_rpg_errands;
         creators["new rpg travel"] = &ActionContext::new_rpg_travel;
         creators["new rpg visit"] = &ActionContext::new_rpg_visit;
@@ -370,7 +370,6 @@ private:
     static Action* return_to_pull_position(PlayerbotAI* botAI) { return new ReturnToPullPositionAction(botAI); }
     static Action* reach_pull(PlayerbotAI* botAI) { return new ReachPullAction(botAI); }
     static Action* end_pull(PlayerbotAI* botAI) { return new ChangeCombatStrategyAction(botAI, "-pull"); }
-    static Action* cancel_channel(PlayerbotAI* botAI) { return new CancelChannelAction(botAI); }
 
     static Action* emote(PlayerbotAI* botAI) { return new EmoteAction(botAI); }
     static Action* talk(PlayerbotAI* botAI) { return new TalkAction(botAI); }
@@ -413,6 +412,8 @@ private:
     static Action* tank_assist(PlayerbotAI* botAI) { return new TankAssistAction(botAI); }
     static Action* drink(PlayerbotAI* botAI) { return new DrinkAction(botAI); }
     static Action* eat(PlayerbotAI* botAI) { return new EatAction(botAI); }
+    static Action* rest_to_full(PlayerbotAI* botAI) { return new RestToFullAction(botAI); }
+    static Action* buy_provisions(PlayerbotAI* botAI) { return new BuyProvisionsAction(botAI); }
     static Action* recover(PlayerbotAI* botAI) { return new RecoverAction(botAI); }
     static Action* way_danger(PlayerbotAI* botAI) { return new WayDangerAction(botAI); }
     static Action* leave_danger(PlayerbotAI* botAI) { return new LeaveDangerAction(botAI); }
@@ -550,7 +551,6 @@ private:
     static Action* new_rpg_do_fish(PlayerbotAI* botAI) { return new NewRpgDoFishAction(botAI); }
     static Action* new_rpg_do_join(PlayerbotAI* botAI) { return new NewRpgDoJoinAction(botAI); }
     static Action* new_rpg_start_errands(PlayerbotAI* botAI) { return new NewRpgStartErrandsAction(botAI); }
-    static Action* new_rpg_start_inn(PlayerbotAI* botAI) { return new NewRpgStartInnAction(botAI); }
     static Action* new_rpg_errands(PlayerbotAI* botAI) { return new NewRpgErrandsAction(botAI); }
     static Action* new_rpg_travel(PlayerbotAI* botAI) { return new NewRpgTravelAction(botAI); }
     static Action* new_rpg_visit(PlayerbotAI* botAI) { return new NewRpgVisitAction(botAI); }

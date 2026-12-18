@@ -23,6 +23,7 @@
 #include <utility>
 #include <vector>
 
+#include "QuestFields.h"
 #include "QuestLogRules.h"
 #include "QuestTakeFixture.h"
 
@@ -67,6 +68,16 @@ QuestFail::Row RowOf(std::uint32_t giveUps, std::string const& cause)
 }
 
 bool Has(Ids const& sorted, std::uint32_t id) { return std::binary_search(sorted.begin(), sorted.end(), id); }
+
+Ids HandInFailed(Rows const& rows)
+{
+    Ids quests;
+    for (auto const& [quest, row] : rows)
+        if (row.giveUps > 0 && row.lastCause == "no_ender")
+            quests.push_back(quest);
+    std::sort(quests.begin(), quests.end());
+    return quests;
+}
 
 void Insert(Ids& sorted, std::uint32_t id)
 {
@@ -120,6 +131,7 @@ struct State
     Ids inLog;     // sorted
     Ids ready;     // sorted, a part of inLog
     QuestLog::Record record;
+    Ids handInFailed;  // the old drop's own reading: quests whose last cause is no_ender
 };
 
 // The game's answer for the state (WQ41: a fact of the take test), as the fixtures model it
@@ -219,6 +231,7 @@ void Table()
     constexpr std::uint32_t REPEATABLE = 13;
     constexpr std::uint32_t HOLIDAY = 14;  // a holiday's quest (seasonal), its holiday running or ended
     constexpr std::uint32_t HIGH = 15;     // 6 levels above the bot, the game lets it take it
+    constexpr std::uint32_t LISTED = 16;   // listed as impossible (playerbots_quest_impossible)
 
     QuestRecord refused = Plain(REFUSED);
     refused.refused[0] = 1;
@@ -234,21 +247,25 @@ void Table()
     holiday.flags = QuestFlag::SEASONAL;
     QuestRecord high = Plain(HIGH, 26);
     high.minLevel = 18;
-    QuestIndex const index =
-        IndexOf({Plain(PLAIN), Plain(GREY, 13), refused, elite, Plain(TAKE_REFUSED), Plain(ONCE), Plain(TWICE),
-                 Plain(NO_ENDER), Plain(EDGE, 14), Plain(TAKE_TWICE), dungeon, daily, repeatable, holiday, high});
+    QuestRecord listed = Plain(LISTED);
+    listed.impossible = "ours";
+    QuestIndex const index = IndexOf({Plain(PLAIN), Plain(GREY, 13), refused, elite, Plain(TAKE_REFUSED), Plain(ONCE),
+                                      Plain(TWICE), Plain(NO_ENDER), Plain(EDGE, 14), Plain(TAKE_TWICE), dungeon, daily,
+                                      repeatable, holiday, high, listed});
 
-    Rows const rows = {{NO_ENDER, RowOf(1, "no_ender")},
+    Rows const rows = {{NO_ENDER, RowOf(2, "no_ender")},
                        {TWICE, RowOf(2, "timeout")},
                        {ONCE, RowOf(1, "timeout")},
                        {TAKE_REFUSED, RowOf(1, "cannot_take")},
                        {TAKE_TWICE, RowOf(2, "cannot_take")}};
     QuestLog::Record const record = QuestLog::Read(rows);
     Check(record.givenUp == Ids({TWICE, NO_ENDER, TAKE_TWICE}),
-          "read: given up are twice (a refused take twice too) and no ender; a take refused once is not (WQ.44 item "
-          "2; mutant: the refused take given up at once)");
-    Check(record.handInFailed == Ids({NO_ENDER}), "read: the failed hand-in is no ender's");
-    Check(QuestLog::Read({}).givenUp.empty() && QuestLog::Read({}).handInFailed.empty(), "read: no rows, nothing");
+          "read: given up are twice, whatever the cause; a take refused once is not (WQ.44 item 2; mutant: the "
+          "refused take given up at once)");
+    Check(QuestLog::Read({{PLAIN, RowOf(1, "no_ender")}}).givenUp.empty() &&
+              QuestLog::Read({{PLAIN, RowOf(2, "no_ender")}}).givenUp == Ids({PLAIN}),
+          "read: one failed hand-in leaves the quest open, two give it up (QU18; mutant: no_ender at once)");
+    Check(QuestLog::Read({}).givenUp.empty(), "read: no rows, nothing");
 
     State bot;
     bot.record = record;
@@ -278,6 +295,21 @@ void Table()
     Check(may(HIGH), "accept: a quest the game lets it take is taken however high its level");
     Check(is(refusal(DAILY), "repeats") && is(refusal(REPEATABLE), "repeats"),
           "accept: no daily, weekly or repeatable quest (WQ.46 item 5)");
+    Check(!may(LISTED) && is(refusal(LISTED), "listed"), "accept: a quest listed as impossible is refused (QU.11)");
+    Check(QuestLog::Abandon(HeldOf(listed, false), GrayLevel(20)) == Drop::Keep,
+          "abandon: a held listed quest stays until it is grey");
+    // A failed quest's drop notes one give-up of its own word; no other drop does (questing-4 QU28)
+    char const* const failedWord = QuestLog::GiveUpWord(Drop::Failed);
+    Check(failedWord && !QuestLog::GiveUpWord(Drop::Grey) && !QuestLog::GiveUpWord(Drop::HolidayEnded) &&
+              !QuestLog::GiveUpWord(Drop::Keep),
+          "give-up: only the failed drop notes one");
+    auto const retaken = [&](std::uint32_t failures)
+    {
+        QuestFail::Row const row = RowOf(failedWord ? failures : 0, failedWord ? failedWord : "");
+        return !Has(QuestLog::Read({{PLAIN, row}}).givenUp, PLAIN);
+    };
+    Check(retaken(1), "give-up: a quest that failed once may be taken again");
+    Check(!retaken(2), "give-up: a quest that failed twice is not taken again");
     Check(may(HOLIDAY), "accept: a holiday's quest while its holiday runs");
     Check(is(refusal(HOLIDAY, true), "holiday_ended"), "accept: a holiday's quest after its holiday");
     Check(may(TAKE_REFUSED), "accept: a take refused once is taken again, as any cause given up once");
@@ -369,6 +401,8 @@ QuestRecord Generated(std::mt19937& rng, std::uint32_t id)
         quest.breadcrumbFor = pick(1, QUESTS + 1);
     quest.refused[0] = static_cast<std::uint8_t>(roll(8));
     quest.refused[1] = static_cast<std::uint8_t>(roll(8));
+    if (roll(4))
+        quest.impossible = "ours";
     return quest;
 }
 
@@ -398,17 +432,14 @@ State GeneratedState(std::mt19937& rng)
             rows.emplace_back(id, RowOf(1 + rng() % 3, CAUSES[rng() % CAUSES.size()]));
     std::shuffle(rows.begin(), rows.end(), rng);
     state.record = QuestLog::Read(rows);
+    state.handInFailed = HandInFailed(rows);
 
     std::string const where = "read";
-    Check(std::is_sorted(state.record.givenUp.begin(), state.record.givenUp.end()) &&
-              std::is_sorted(state.record.handInFailed.begin(), state.record.handInFailed.end()),
-          where + ": lists sorted");
+    Check(std::is_sorted(state.record.givenUp.begin(), state.record.givenUp.end()), where + ": list sorted");
     for (auto const& [id, row] : rows)
     {
-        bool const noEnder = row.lastCause == "no_ender";
-        Check(Has(state.record.givenUp, id) == (row.giveUps >= 2 || noEnder),
+        Check(Has(state.record.givenUp, id) == (row.giveUps >= 2),
               where + ": quest " + std::to_string(id) + " " + row.lastCause + " x" + std::to_string(row.giveUps));
-        Check(Has(state.record.handInFailed, id) == noEnder, where + ": failed hand-in of " + std::to_string(id));
     }
     return state;
 }
@@ -585,7 +616,7 @@ bool GameGrey(QuestRecord const& quest, std::uint8_t level)
 bool SpecAccept(QuestRecord const& quest, Log const& log, Ids const& answer)
 {
     return Has(answer, quest.id) && !GameGrey(quest, log.state.level) && !(quest.flags & NO_REPEAT) &&
-           !Has(log.holidayEnded, quest.id) && !Has(log.state.record.givenUp, quest.id);
+           !Has(log.holidayEnded, quest.id) && !Has(log.state.record.givenUp, quest.id) && !Planner::Listed(quest);
 }
 
 bool SpecDrop(QuestRecord const& quest, Log const& log, bool ready)
@@ -657,7 +688,7 @@ bool LogDrops(QuestRecord const& quest, Log const& log, bool ready)
 {
     State const& state = log.state;
     if (ready)
-        return Has(state.record.handInFailed, quest.id);
+        return Has(state.handInFailed, quest.id);
     return Grey4(quest, state) || Has(state.record.givenUp, quest.id) || RefusedFor(quest, SideOfRace(state.race)) ||
            Has(log.failed, quest.id);
 }
@@ -700,7 +731,7 @@ std::string Facts(QuestRecord const& quest, Log const& log, bool ready)
            (GameGrey(quest, state.level) ? " grey" : "") + (Has(log.failed, quest.id) ? " failed" : "") +
            (Has(log.holidayEnded, quest.id) ? " holiday_ended" : "") +
            (Has(state.record.givenUp, quest.id) ? " given_up" : "") +
-           (Has(state.record.handInFailed, quest.id) ? " no_ender" : "");
+           (Has(state.handInFailed, quest.id) ? " no_ender" : "");
 }
 
 // I2 and I3 over the log as it is, then A and I1 for every quest by every path
@@ -757,6 +788,7 @@ Counts Loops(Rules const& rules)
         Log log;
         log.state.level = level;
         log.state.record = QuestLog::Read(rows);
+        log.state.handInFailed = HandInFailed(rows);
         return log;
     };
     auto const accepted = [&index, &rules](Log log, std::uint32_t id, bool ready)
@@ -773,8 +805,8 @@ Counts Loops(Rules const& rules)
          "loop 9594: item path refuses a quest the game's line shows not grey");
     Rule(counts, rules, 1, accepted(plate, 9594, false), "loop 9594: accepted by its item, then dropped");
     Rule(counts, rules, 3, accepted(plate, 9594, true), "loop 9594: complete at once, then dropped");
-    // 8471: its hand-in failed once (no_ender: given up); the item path takes it again, complete at once
-    Log const totem = bot(56, {{8471, RowOf(1, "no_ender")}});
+    // 8471: its hand-in failed twice (no_ender: given up); the item path takes it again, complete at once
+    Log const totem = bot(56, {{8471, RowOf(2, "no_ender")}});
     Ids const totemAnswer = AnswerOf(totem.state, index);
     Rule(counts, rules, 0, !rules.accepts(Path::Item, *index.Find(8471), totem, totemAnswer),
          "loop 8471: item path accepts a given-up quest");
@@ -823,8 +855,10 @@ void Run(std::uint32_t seed)
     Loops(ONE);
     Counts const one = GeneratedLogs(seed, ONE);
     Check(one.accepts > 0 && one.drops > 0, "wq34 generated: no accept or no drop");
+    // PN22's word has its own cases (GreenBesideYellowCases): the generated logs hold no work left
     for (std::size_t i = 0; i < one.words.size(); ++i)
-        Check(one.words[i] > 0, std::string("wq34 generated: no case answered ") + QuestLog::WORDS[i]);
+        Check(i == static_cast<std::size_t>(Drop::GreenBesideYellow) || one.words[i] > 0,
+              std::string("wq34 generated: no case answered ") + QuestLog::WORDS[i]);
     Counts const oldAcceptLoops = Loops(OLD_ACCEPT);
     Counts const oldAccept = GeneratedLogs(seed, OLD_ACCEPT);
     Check(oldAccept.broken[0] > 0 && oldAcceptLoops.broken[0] > 0,
@@ -843,7 +877,7 @@ void Run(std::uint32_t seed)
 void FailBookView()
 {
     QuestFail::Book book;
-    book.Restore(7, 100, RowOf(1, "no_ender"));
+    book.Restore(7, 100, RowOf(2, "no_ender"));
     book.Restore(8, 200, RowOf(2, "timeout"));
     auto const read = [](Rows const& rows) { return QuestLog::Read(rows); };
     std::shared_ptr<QuestLog::Record const> held;
@@ -851,7 +885,7 @@ void FailBookView()
     std::uint64_t copies = book.Copies();
     for (int tick = 0; tick < 1000; ++tick)
         QuestFail::Reread(book, 7, held, heldVersion, read);
-    Check(book.Copies() - copies == 1 && held && held->handInFailed == Ids{100} && held->givenUp == Ids{100},
+    Check(book.Copies() - copies == 1 && held && held->givenUp == Ids{100},
           "fail book: 1000 ticks without a write copy the bot's rows once (mutant: Reread copies at every call)");
     book.Note(7, 101, "cannot_take", 0, 5);
     copies = book.Copies();
@@ -878,13 +912,85 @@ void FailBookView()
     std::uint64_t const restored = book.Version();
     book.Forget(7);
     QuestFail::Reread(book, 7, held, heldVersion, read);
-    Check(still && restored != version && book.Version() != restored && held->givenUp.empty() &&
-              held->handInFailed.empty(),
+    Check(still && restored != version && book.Version() != restored && held->givenUp.empty(),
           "fail book: reads and the forget of a bot without rows move no version; a restore and a forget do, and the "
           "forgotten bot's copy is empty");
     // A ready quest stays whatever the record holds (WQ34: a failed hand-in is no drop), a grey one too
     QuestLog::Held const ready{.id = 100, .level = 4, .ready = true};
     Check(QuestLog::Abandon(ready, GrayLevel(20)) == Drop::Keep, "abandon: a ready quest stays, grey or not");
+}
+
+// Planner PN22 (PN.31): a green quest with work left above the share leaves the log, and is not taken again, while the
+// last plan counted enough yellow takes; the drop, the accept and the route's takes read one predicate
+void GreenBesideYellowCases()
+{
+    constexpr std::uint8_t LEVEL = 20;  // grey to 13, green 14 to 17, yellow 18 to 22
+    constexpr std::uint32_t MANY = QuestLog::YELLOW_TAKES_IN_REACH;
+    constexpr std::uint32_t KILLS = 8;
+    auto const quest = [](std::uint32_t id, std::int32_t level, bool worked, std::uint32_t classMask = 0)
+    {
+        QuestRecord record = Plain(id, level);
+        record.classMask = classMask;
+        if (worked)
+        {
+            QuestObjective objective;
+            objective.kind = ObjectiveKind::Kill;
+            objective.target = 100;
+            objective.count = KILLS;
+            objective.poiIndex = 0;
+            record.objectives.push_back(objective);
+        }
+        return record;
+    };
+    // What the drop reads of a held quest with `done` of its kills, with `takes` yellow takes counted
+    auto const dropOf = [&](QuestRecord const& record, std::uint16_t done, std::uint32_t takes)
+    {
+        QuestSlot slot;
+        slot.quest = record.id;
+        slot.counters[0] = done;
+        QuestLog::Held held = HeldOf(record, false);
+        held.greenWork = QuestLog::GreenWork(record, LEVEL, QuestFields::WorkLeft(record, slot));
+        held.yellowTakes = takes;
+        return QuestLog::Abandon(held, GrayLevel(LEVEL));
+    };
+    // What the accept (and the route's takes) read of the same quest: the whole work
+    auto const refusalOf = [&](QuestRecord const& record, std::uint32_t takes)
+    {
+        QuestLog::Offer offer = QuestLog::OfferOf(record, true, false);
+        offer.greenWork = QuestLog::GreenWork(record, LEVEL, QuestFields::WorkLeft(record, {}));
+        std::vector<std::uint32_t> const none;
+        QuestLog::Facts const facts{.grayLevel = GrayLevel(LEVEL), .givenUp = none, .yellowTakes = takes};
+        return std::string(QuestLog::Word(QuestLog::Refuses(offer, facts)));
+    };
+    QuestRecord const green = quest(1, 15, true);
+    Check(dropOf(green, 0, MANY) == Drop::GreenBesideYellow &&
+              std::string(QuestLog::Word(Drop::GreenBesideYellow)) == "green_beside_yellow",
+          "green: a green quest at 0 credits with yellow takes in reach is dropped, with its own word");
+    Check(dropOf(green, KILLS - 1, MANY) == Drop::Keep, "green: one credit from done it stays");
+    Check(dropOf(green, 0, MANY - 1) == Drop::Keep, "green: without enough yellow takes it stays");
+    Check(dropOf(green, 0, 0) == Drop::Keep, "green: without a plan (no count) it stays");
+    Check(dropOf(quest(2, 15, true, 1u), 0, MANY) == Drop::Keep, "green: a class quest stays");
+    Check(dropOf(quest(3, 15, false), 0, MANY) == Drop::Keep, "green: a delivery (no worked objective) stays");
+    Check(dropOf(quest(4, 19, true), 0, MANY) == Drop::Keep, "green: a yellow quest stays");
+    Check(dropOf(quest(5, 10, true), 0, MANY) == Drop::Grey, "green: a grey quest leaves as grey, its own word first");
+    QuestLog::Held ready = HeldOf(green, true);
+    ready.greenWork = 1.0f;
+    ready.yellowTakes = MANY;
+    Check(QuestLog::Abandon(ready, GrayLevel(LEVEL)) == Drop::Keep, "green: a ready one is handed in");
+    // The accept refuses what the drop would drop, and no more of a delivery or a class quest
+    Check(refusalOf(green, MANY) == "green_beside_yellow", "green: the accept refuses it beside yellow takes");
+    Check(refusalOf(green, MANY - 1) == "none" && refusalOf(green, 0) == "none",
+          "green: the accept takes it without enough yellow takes");
+    Check(refusalOf(quest(2, 15, true, 1u), MANY) == "none" && refusalOf(quest(3, 15, false), MANY) == "none" &&
+              refusalOf(quest(4, 19, true), MANY) == "none",
+          "green: the accept takes a class quest, a delivery and a yellow quest");
+    // Whatever the drop reads, the accept refuses (invariant), for every credit count and count of takes
+    bool agree = true;
+    for (std::uint32_t takes = 0; takes <= MANY + 2; ++takes)
+        for (std::uint16_t done = 0; done <= KILLS; ++done)
+            if (dropOf(green, done, takes) == Drop::GreenBesideYellow && refusalOf(green, takes) == "none")
+                agree = false;
+    Check(agree, "green: whatever the drop reads, the accept refuses");
 }
 
 int main(int argc, char** argv)
@@ -896,6 +1002,7 @@ int main(int argc, char** argv)
     FailBookView();
     GeneratedCases(seed);
     Wq34::Run(seed);
+    GreenBesideYellowCases();
     std::printf("%d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

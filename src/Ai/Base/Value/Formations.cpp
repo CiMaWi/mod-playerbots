@@ -61,25 +61,6 @@ WorldLocation MoveAheadFormation::GetLocation()
     float y = loc.GetPositionY();
     float z = loc.GetPositionZ();
 
-    // if (master->isMoving())
-    // {
-    //     float ori = master->GetOrientation();
-    //     float x1 = x + sPlayerbotAIConfig.TooCloseDistance * cos(ori);
-    //     float y1 = y + sPlayerbotAIConfig.TooCloseDistance * sin(ori);
-    //     float ground = map->GetHeight(x1, y1, z);
-    //     if (ground > INVALID_HEIGHT)
-    //     {
-    //         x = x1;
-    //         y = y1;
-    //     }
-    // }
-
-    // float ground = map->GetHeight(x, y, z);
-    // if (ground <= INVALID_HEIGHT)
-    //     return Formation::NullLocation;
-
-    // z += CONTACT_DISTANCE;
-    // bot->UpdateAllowedPositionZ(x, y, z);
     return WorldLocation(master->GetMapId(), x, y, z);
 }
 
@@ -128,6 +109,17 @@ public:
     }
 
     float GetMaxDistance() override { return sPlayerbotAIConfig.FollowDistance; }
+
+    bool GetFollowOffset(float& distance, float& angle) override
+    {
+        Player* master = GetMaster();
+        if (!master)
+            return false;
+
+        distance = sPlayerbotAIConfig.FollowDistance;
+        angle = GetFollowAngle() - master->GetOrientation();
+        return true;
+    }
 };
 
 class ChaosFormation : public MoveAheadFormation
@@ -144,16 +136,7 @@ public:
 
         float range = sPlayerbotAIConfig.FollowDistance;
         float angle = GetFollowAngle();
-
-        time_t now = time(nullptr);
-        if (!lastChangeTime || now - lastChangeTime >= 3)
-        {
-            lastChangeTime = now;
-
-            dx = (urand(0, 10) / 10.0f - 0.5f) * sPlayerbotAIConfig.TooCloseDistance;
-            dy = (urand(0, 10) / 10.0f - 0.5f) * sPlayerbotAIConfig.TooCloseDistance;
-            dr = std::sqrt(dx * dx + dy * dy);
-        }
+        Renew();
 
         float x = master->GetPositionX() + std::cos(angle) * range + dx;
         float y = master->GetPositionY() + std::sin(angle) * range + dy;
@@ -175,7 +158,37 @@ public:
 
     float GetMaxDistance() override { return sPlayerbotAIConfig.FollowDistance + dr; }
 
+    // The jittered point as an offset from the master: the follow generator keeps it while it follows
+    bool GetFollowOffset(float& distance, float& angle) override
+    {
+        Player* master = GetMaster();
+        if (!master)
+            return false;
+
+        Renew();
+        float const range = sPlayerbotAIConfig.FollowDistance;
+        float const follow = GetFollowAngle();
+        float const ox = std::cos(follow) * range + dx;
+        float const oy = std::sin(follow) * range + dy;
+        distance = std::sqrt(ox * ox + oy * oy);
+        angle = std::atan2(oy, ox) - master->GetOrientation();
+        return true;
+    }
+
 private:
+    // A new jitter every 3 s
+    void Renew()
+    {
+        time_t now = time(nullptr);
+        if (lastChangeTime && now - lastChangeTime < 3)
+            return;
+
+        lastChangeTime = now;
+        dx = (urand(0, 10) / 10.0f - 0.5f) * sPlayerbotAIConfig.TooCloseDistance;
+        dy = (urand(0, 10) / 10.0f - 0.5f) * sPlayerbotAIConfig.TooCloseDistance;
+        dr = std::sqrt(dx * dx + dy * dy);
+    }
+
     time_t lastChangeTime;
     float dx = 0.f;
     float dy = 0.f;

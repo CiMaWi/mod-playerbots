@@ -33,16 +33,13 @@ enum InventoryResult : uint8;
 
 namespace BankMail
 {
-// A banker's spawn: the planner's service index entry nearest the bot on its map that serves the bot's faction
+// A banker's spawn: the planner's service index entry nearest the bot on its map that it may use (Planner::Usable)
 using BankerSpot = VisitSpot;
 
-// World thread or the bot's map thread: the nearest banker spawn on the bot's map whose faction serves the bot;
+// World thread or the bot's map thread: the nearest banker spawn on the bot's map that the bot may use;
 // refusal names why there is none
 std::optional<BankerSpot> FindBankerSpot(Player* bot, char const*& refusal);
-// The core's interact test for a banker's faction (Player::GetNPCIfCanInteractWith): the planner's stop pick and the
-// finds use it
-bool BankerServes(Player const* bot, uint32 factionTemplate);
-// The nearest banker serving the bot within yards of a place (an errand stop's own banker); distance is from the bot
+// The nearest banker the bot may use within yards of a place (an errand stop's own banker); distance is from the bot
 std::optional<BankerSpot> BankerSpotNear(Player* bot, uint32 mapId, float x, float y, float z, float yards);
 // One item from the bank into the bags, and one from the bags into the bank: the bodies of the core's bank handlers, on
 // the bot's map thread (the visit's moves and the chat bank command). EQUIP_ERR_NONE (deposit): it already lies there

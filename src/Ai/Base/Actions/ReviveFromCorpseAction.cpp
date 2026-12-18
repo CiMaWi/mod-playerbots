@@ -6,28 +6,32 @@
 
 #include "ReviveFromCorpseAction.h"
 
+#include <optional>
+
 #include "Awareness.h"
 #include "BotEvents.h"
+#include "BotTravel.h"
 #include "CellImpl.h"
-#include "CheckMountStateAction.h"
 #include "Corpse.h"
 #include "DeathRowRules.h"
 #include "Event.h"
 #include "EventLog.h"
+#include "FoodActions.h"
 #include "GameGraveyard.h"
 #include "GoToRules.h"
 #include "GridNotifiers.h"
 #include "GridNotifiersImpl.h"
 #include "MapMgr.h"
-#include "NewRpgHelpers.h"
 #include "NewRpgStatusEnd.h"
 #include "PathGenerator.h"
 #include "PlayerbotTextMgr.h"
 #include "Playerbots.h"
 #include "RandomPlayerbotMgr.h"
+#include "RpgMemos.h"
 #include "ServerFacade.h"
 #include "SpellMgr.h"
 #include "StartingHistoryRules.h"
+#include "Steering.h"
 #include "TestConstraints.h"
 #include "Upkeep.h"
 #include "World.h"
@@ -91,6 +95,34 @@ float GateValue(Player* bot, AwarenessRules::WalkGate gate, Awareness::DeadMemo 
         pathType = path.GetPathType();
     }
     return static_cast<float>(static_cast<std::uint32_t>(gate) * 1000 + pathType);
+}
+
+// AS33 (AS32 fault 6): where a corpse walk MoveTo refused goes (AwarenessRules::CorpseNearPoint): the walk's own path
+// search to each point of the corpse's line in turn (the corpse at its own height, the others on the ground below
+// it), the end of the first path that is a way to the corpse (ReachesCorpse); none: no way there
+std::optional<G3D::Vector3> CorpseNearWay(Player* bot, float x, float y, float z)
+{
+    constexpr float GROUND_ABOVE_YARDS = 2.0f;
+    for (std::uint32_t n = 0; n < AwarenessRules::CORPSE_NEAR_POINTS; ++n)
+    {
+        AwarenessRules::Spot const at =
+            AwarenessRules::CorpseNearPoint(x, y, bot->GetPositionX(), bot->GetPositionY(), n);
+        float atZ = z;
+        if (n)
+        {
+            float const ground = bot->GetMapHeight(at.x, at.y, z + GROUND_ABOVE_YARDS);
+            if (ground != INVALID_HEIGHT)
+                atZ = ground;
+        }
+        PathGenerator path(bot);
+        path.CalculatePath(at.x, at.y, atZ, false);
+        G3D::Vector3 const& end = path.GetActualEndPosition();
+        uint32 const type = path.GetPathType();
+        bool const found = (type & (PATHFIND_NORMAL | PATHFIND_INCOMPLETE)) && !(type & PATHFIND_NOPATH);
+        if (AwarenessRules::ReachesCorpse(found, AwarenessRules::PlanarDistance(end.x, end.y, x, y)))
+            return end;
+    }
+    return std::nullopt;
 }
 
 // WU33a: the ghost's way back on record. One `death` row when the step or its reason differs from the last row's of
@@ -303,10 +335,21 @@ bool FindCorpseAction::Execute(Event /*event*/)
             else if (IsWaitingForLastMove(MovementPriority::MOVEMENT_NORMAL) || IsDuplicateMove(x, y, z))
                 moved = true;
             else if (!(moved = MoveTo(to ? to->GetMapId() : bot->GetMapId(), x, y, z, false, false)))
+            {
                 // AW50a: why the order was refused, read here at awareness's own call (MoveTo's own tests unchanged)
                 gate = bot->IsBeingTeleported() ? AwarenessRules::WalkGate::Teleport
                        : !IsMovingAllowed()     ? AwarenessRules::WalkGate::CannotMove
                                                 : AwarenessRules::WalkGate::NoPath;
+                // AS33 (AS32 fault 6): MoveTo's search reaches only the ground under the corpse; the walk's own path
+                // search goes to the corpse or beside it (CorpseNearWay), along the core's path to that exact point
+                if (gate == AwarenessRules::WalkGate::NoPath && act == DeadAct::WalkCorpse && to)
+                {
+                    if (std::optional<G3D::Vector3> const way = CorpseNearWay(bot, x, y, z))
+                        moved = MoveTo(to->GetMapId(), way->x, way->y, way->z, false, false, false, true);
+                    if (moved)
+                        gate = AwarenessRules::WalkGate::None;
+                }
+            }
         }
         if (moved)
         {
@@ -695,52 +738,44 @@ bool SpiritHealerAction::Execute(Event event)
 
 bool SpiritHealerAction::isUseful() { return bot->HasPlayerFlag(PLAYER_FLAGS_GHOST); }
 
-bool RecoverAction::Execute(Event /*event*/)
+// AS15 (AS.30, AS.56 to AS.58; INTERFACE.md §19.5): the bot rests where it is. The tick is held so the order pauses
+// and resumes unchanged; a sick bot is not held (upkeep's sickness rule rests it)
+bool RecoverAction::Execute(Event event)
 {
     AwarenessRules::RecoverFacts facts;
-    if (!Awareness::RecoverFactsOf(botAI, facts))
+    if (!Awareness::RecoverFactsOf(botAI, facts) || !AwarenessRules::Recovering(facts))
         return false;
-    facts.own = AwarenessRules::JudgePoint(Awareness::Look(botAI), bot->GetPositionX(), bot->GetPositionY());
-    AwarenessRules::RecoverAct const act = AwarenessRules::RecoverStep(facts);
-    if (act == AwarenessRules::RecoverAct::Done)
-        return false;
-
-    if (act == AwarenessRules::RecoverAct::Move)
+    bool const hold = !facts.sick;
+    // A creature near: the layer's stay is active and steps the bot out of reach; the bot stands meanwhile
+    if (Steering::Active(botAI))
     {
-        // To a clear point around the bot; where the search finds none it stays
-        AwarenessRules::SafePoint const safe = Awareness::FindSafePoint(botAI, *bot, AwarenessRules::RISE_YARDS);
-        if (safe.found && safe.clear)
-        {
-            if (IsWaitingForLastMove(MovementPriority::MOVEMENT_NORMAL) || IsDuplicateMove(safe.x, safe.y, safe.z))
-                return true;
-            if (MoveTo(bot->GetMapId(), safe.x, safe.y, safe.z, false, false))
-                return true;
-        }
+        if (bot->getStandState() != UNIT_STAND_STATE_STAND)
+            bot->SetStandState(UNIT_STAND_STATE_STAND);
+        return hold;
     }
-
-    // AW41: a sick bot has the same recovery and the same end of it; past that end only the move above acts on it
-    if (facts.sick && AwarenessRules::RecoveryOver(facts))
+    // AW41, AS.57: a sick bot has the same recovery and the same end of it; past that end the layer's stay keeps it
+    // from a creature that comes near, and upkeep's sickness rule rests it
+    if (AwarenessRules::RecoveryOver(facts))
         return false;
-
-    // The rest: it stops, eats and drinks what it has, and sits
-    if (bot->isMoving())
+    // AS.6: while the core's combat flag is up (the reset's gap) it waits standing, without a meal
+    if (bot->IsInCombat())
+        return hold;
+    // Mounted it can neither eat nor drink
+    if (bot->IsMounted())
+    {
+        bot->RemoveAurasByType(SPELL_AURA_MOUNTED);
+        return hold;
+    }
+    if (bot->isMoving() && !Steering::Refuses(botAI))
     {
         bot->GetMotionMaster()->Clear();
         bot->StopMoving();
     }
+    // Needs and errands' meals (AS.57: RestToFullAction's step, a drink before food), then it sits
+    RestToFullAction::Meal(botAI, bot, event, ItemUse::Caller::Recover);
     if (bot->getStandState() == UNIT_STAND_STATE_STAND)
-    {
-        bool const ate =
-            facts.healthPct < AwarenessRules::RECOVER_HEALTH_PCT && botAI->DoSpecificAction("eat", Event(), true);
-        // The food cheat's one recovery restores health and mana (FoodActions.cpp): a second start in the same tick
-        // would only write its HonestyFood row twice (AWL2's review: 29 of 57 fed rises, lab10 scn-261124174623)
-        if (facts.usesMana && facts.powerPct < AwarenessRules::RECOVER_POWER_PCT && !(ate && Upkeep::FoodCheat(botAI)))
-            botAI->DoSpecificAction("drink", Event(), true);
-        if (bot->getStandState() == UNIT_STAND_STATE_STAND)
-            bot->SetStandState(UNIT_STAND_STATE_SIT);
-    }
-    // The tick is held so the status resumes unchanged; a sick bot is not held (upkeep's sickness rule rests it)
-    return !facts.sick;
+        bot->SetStandState(UNIT_STAND_STATE_SIT);
+    return hold;
 }
 
 bool RecoverAction::isUseful() { return bot->IsAlive(); }
@@ -827,6 +862,11 @@ bool LeaveDangerAction::Step()
     AwarenessRules::RecoverFacts recover;
     bool const known = Awareness::RecoverFactsOf(botAI, recover);
     facts.recovering = known && AwarenessRules::Recovering(recover);
+    // AS15 (AS.30): the leave begins once the layer, while the bot recovers, reports that it cannot hold the keep-outs
+    SteeringRules::Report const* report = Steering::Read(botAI);
+    facts.cannotHold =
+        Steering::Active(botAI) && report &&
+        (report->state == SteeringRules::State::Blocked || report->state == SteeringRules::State::NoProgress);
     facts.placeKnown = leaving.placeFound;
     facts.walkFailed = leaving.walkBegun && botAI->rpgInfo.GetStatus() != RPG_TRAVEL;
     // AW55 (AW46's cause A): the walk ended at its place, which lies LEAVE_AWAY_YARDS or more from the rise
@@ -847,6 +887,8 @@ bool LeaveDangerAction::Step()
     {
         WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Leave, "done", AwarenessRules::LeaveEndWord(answer.end),
                            since, where);
+        // AS33 (AS32 fault 4): the walk goes on to its place after the done (ASL1); a death on it still drops it
+        store->leaveTrip = Awareness::LeaveWalks(botAI) ? botAI->GetTravel().Trip()->tripId : 0;
         leaving = Awareness::Leaving{};
         return false;
     }
@@ -863,15 +905,6 @@ bool LeaveDangerAction::Step()
             // A try is counted whether the core begins the cast or not, so a refused stone cannot hold the bot; one
             // that would meet the cooldown or another cast is not tried (Hold), so only another refusal counts
             ++leaving.hearthTries;
-            // As a player's client does: off the mount and out of a form first (the stone's spell is refused in
-            // either, a druid's cat form after a fight among them); only on the ground, in the air it would be a fall
-            if (!bot->IsFlying() && !bot->IsInFlight())
-            {
-                if (bot->IsMounted())
-                    CheckMountStateAction::Dismount(bot, MountRules::How::Hearth);
-                if (NewRpgHelpers::RealShapeshift(bot))
-                    bot->RemoveAurasByType(SPELL_AURA_MOD_SHAPESHIFT);
-            }
             botAI->DoSpecificAction("hearthstone", Event(), true);
             return true;
         case AwarenessRules::LeaveAct::Walk:

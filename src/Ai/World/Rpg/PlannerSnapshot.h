@@ -16,6 +16,7 @@
 
 #include "ProfessionRules.h"
 #include "RouteRules.h"
+#include "StrengthTypes.h"
 #include "TraitRules.h"
 #include "WorldTravelTypes.h"
 
@@ -120,13 +121,12 @@ struct Snapshot
     std::uint32_t money{0};
     std::uint16_t bagSlots{0};  // general slots: the backpack and plain bags
     std::uint16_t bagFree{0};
-    std::uint16_t questItemSlots{0};  // questing WQ44: general slots holding a quest item
-    bool unarmed{false};              // no weapon in the main hand: no creature stop (WPC10)
+    bool unarmed{false};  // no weapon in the main hand: no creature stop (WPC10)
     std::uint8_t durabilityPercent{100};
     std::uint8_t lowestDurabilityPercent{100};  // the most worn equipped item
     std::uint8_t brokenItems{0};                // equipped items at durability 0
     std::uint32_t repairCost{0};                // copper to repair every worn item, the core's formula, no discount
-    std::uint32_t repairCheapest{0};            // copper for the cheapest worn item (RepairErrandDue's money test)
+    std::uint32_t repairCheapest{0};            // copper for the cheapest worn item (RepairLevel's money test)
     std::vector<Skill> skills;                  // riding and the professions the bot has
     std::vector<QuestSlot> quests;
     bool noLogLimit{false};  // the log has no limit (questing WQ40, Player::HasUnlimitedQuestLog): no rule for room
@@ -134,10 +134,13 @@ struct Snapshot
     // The game's answer (questing WQ41a, decision WQ.47): the quests of the index the core's CanTakeQuest lets the
     // bot take now, sorted; filled by FillTakeable on the bot's map thread, empty in a snapshot built without it
     std::vector<std::uint32_t> takeable;
-    // questing-2 QS5 (d): the quests of the log and of takeable whose best reward item is an upgrade for the bot, with
-    // that upgrade's copper (GearWorth::Worth), sorted by quest; filled by FillUpgrades on the bot's map thread (the
-    // planner's threads score no item), empty in a snapshot built without it
+    // questing-2 QS5 (d): the quests of the log and of takeable whose best reward item closes lag on its slot, with
+    // the lag in tenths of a weighted level (strength SG9, Strength::ClosedLag), sorted by quest; filled by
+    // FillUpgrades on the bot's map thread (the planner's threads score no item), empty in a snapshot built without it
     std::vector<std::pair<std::uint32_t, std::uint32_t>> upgrades;
+    // questing-4 QU12: the same quests whose chain pays an upgrade further on, with Take::ChainUpgrade's tenths, sorted
+    // by quest; filled with upgrades
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> chainUpgrades;
     bool hasHearthstone{false};
     Place hearth;
     std::uint32_t hearthCooldownMs{0};
@@ -146,6 +149,10 @@ struct Snapshot
     float runSpeed{0.0f};
     bool mounted{false};
     std::uint8_t groupSize{0};  // 0 = no group
+    // Groups and guilds WS3a: the bot's learned worth in hundredths (Awareness::WorthHundredths; 0 unknown: the login
+    // prior) and its health in percent, its fight strength's inputs (EliteQuest::Fighter)
+    std::uint32_t worthHundredths{0};
+    std::uint8_t healthPct{100};
     // The live group purpose the bot serves (groups and guilds WS1a: its group's, or its own as an asker alone): kind
     // and state as GroupPurposeRules' numbers; asked: the bot asked for it; its asker and meeting place (WS12d: a
     // Gathering purpose's own Join goes there)
@@ -190,6 +197,10 @@ struct Snapshot
     // skill or better (WU14). The travel shares are no snapshot fields: the needs read them from the slot measure
     std::uint16_t groundMountSkill{0};
     std::uint16_t flyingMountSkill{0};
+    // The gear part of the bot's lag (strength SG3, StrengthRules.h), from the 19 equipment slots: level and gearLag
+    // set, training and riding 0 (StrengthRead.h CompleteParts fills them from the needs list); the slots counted
+    Strength::Parts strength;
+    std::uint8_t strengthSlots{0};
     // The owned-weapon-skills field (WU15a): the main hand, off hand and ranged weapons and those in the bags, a
     // skill line once each, sorted
     std::vector<OwnedWeapon> ownedWeaponSkills;
@@ -226,6 +237,8 @@ struct Snapshot
     // The places the record of failed attempts refuses as the bot plans (Gather::RefusedPlaces): no stop of a gather
     // circuit is within them (Gather::DropRefused, professions WPC9)
     std::vector<WorldTravel::SightPoint> gatherRefused;
+    // A gather status here ended for danger within the planner's block time: no circuit (Gather::DangerStall, WPC27c)
+    bool gatherStalled{false};
 
     // The route search's own view of the bot as a trip asks it (planning WN1a, PlannerRouteCost.h): filled on the map
     // thread with the rest, transports on and the test constraints applied; its points and taxi mask are its own copy
@@ -244,7 +257,8 @@ struct Snapshot
     {
         return sizeof(Snapshot) + skills.capacity() * sizeof(Skill) + quests.capacity() * sizeof(QuestSlot) +
                (rewardedQuests.capacity() + takeable.capacity()) * sizeof(std::uint32_t) +
-               stock.capacity() * sizeof(StockItem) + upgrades.capacity() * sizeof(upgrades[0]) +
+               stock.capacity() * sizeof(StockItem) +
+               (upgrades.capacity() + chainUpgrades.capacity()) * sizeof(upgrades[0]) +
                ownedWeaponSkills.capacity() * sizeof(OwnedWeapon) +
                (knownReagents.capacity() + knownRecipes.capacity() + toolsHeld.capacity() + gatherUp.capacity() +
                 gatherDown.capacity()) *

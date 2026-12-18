@@ -7,6 +7,7 @@
 #ifndef PLAYERBOTS_DRUIDROWS_H
 #define PLAYERBOTS_DRUIDROWS_H
 
+#include "RaceRows.h"
 #include "SpecTable.h"
 
 // Druid row groups (combat-foundation INTERFACE §9): the old generic and feral lists and the option branches the tabs
@@ -63,19 +64,21 @@ inline constexpr auto RebirthRow =
 // Option "boost", feral: Berserk when a burst is due
 inline constexpr auto BerserkRow = spec::Rows(spec::Cooldown("berserk").Instead("berserk").Option("boost"));
 
-// Option "aoe": Hurricane on three enemies, its channel cancelled once it no longer pays
-inline constexpr auto HurricaneRows =
-    spec::Rows(spec::Aoe("hurricane", spec::Centre::Ground, 3).Option("aoe"),
-               spec::Spender("cancel channel").When(spec::Trigger("hurricane channel check")).Option("aoe"));
+// Option "aoe": Hurricane on three enemies (the base ends its channel once the row's count no longer holds, CF.81)
+inline constexpr auto HurricaneRows = spec::Rows(spec::Aoe("hurricane", spec::Centre::Ground, 3).Option("aoe"));
 
 // Option "aoe": Insect Swarm, then Moonfire, on an attacker without them
-inline constexpr auto SwarmOnAttackerRow = spec::Rows(
-    spec::Renewal("insect swarm on attacker", Subject::TargetMine).Instead("insect swarm on attacker").Option("aoe"));
-inline constexpr auto MoonfireOnAttackerRow = spec::Rows(
-    spec::Renewal("moonfire on attacker", Subject::TargetMine).Instead("moonfire on attacker").Option("aoe"));
+inline constexpr auto SwarmOnAttackerRow =
+    spec::Rows(spec::Renewal("insect swarm on attacker", Subject::Attacker).Option("aoe"));
+inline constexpr auto MoonfireOnAttackerRow =
+    spec::Rows(spec::Renewal("moonfire on attacker", Subject::Attacker).Option("aoe"));
 
 // Filler: melee, which acts only in reach
 inline constexpr auto FillerRow = spec::Rows(spec::Filler("melee"));
+
+// Flight (awareness AS12b, AS.28): the cat's Dash away while a chaser is in strike reach
+inline constexpr auto FleeDashRow =
+    spec::Rows(spec::MoveTool("dash", spec::Purpose::Escape).Instead("fleeing in reach"));
 }  // namespace druid
 
 #endif

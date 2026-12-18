@@ -16,8 +16,10 @@
 #include "KillValues.h"
 #include "NewRpgInfo.h"
 #include "NewRpgHelpers.h"
+#include "PlannerBotState.h"
 #include "Playerbots.h"
 #include "QuestFieldExec.h"
+#include "QuestGroupBoard.h"
 #include "ReputationMgr.h"
 #include "ServerFacade.h"
 #include "SharedDefines.h"
@@ -63,7 +65,11 @@ Unit* GrindTargetValue::FindTargetForGrinding(uint32 assistCount, bool& picked)
                    !GET_PLAYERBOT_AI(master)))
         master = nullptr;
 
-    GuidVector attackers = context->GetValue<GuidVector>("attackers")->Get();
+    // Groups and guilds WS18e: out of combat the attackers are a mate's, whose fight is the quest look's there
+    // (QuestGroupAssist::LookOwns)
+    GuidVector attackers;
+    if (!QuestGroupAssist::LookOwns(botAI))
+        attackers = context->GetValue<GuidVector>("attackers")->Get();
     for (ObjectGuid const guid : attackers)
     {
         Unit* unit = botAI->GetUnit(guid);
@@ -204,10 +210,8 @@ Unit* GrindTargetValue::FindTargetForGrinding(uint32 assistCount, bool& picked)
         offers[i] =
             Awareness::TargetOffer{found[i].unit->GetGUID().GetRawValue(), found[i].valued ? uint8(0) : uint8(1)};
     picked = true;
-    // Awareness AW18: off an order this pick, from where the bot stands, is what follows a left fight: heard here, so
-    // a later order does not end on it. On an order the executor reads it
-    if (!onOrder)
-        Awareness::LeftFight(botAI);
+    // Awareness AS13 (AS.29): the state after a flight is read, not heard once: the pick is careful in the stretch
+    // (PickTarget reads CareStretch); a danger is the order's to read (the quest executor)
     Awareness::TargetPick const pick = Awareness::PickTarget(botAI, offers.data(), count, !onOrder);
     std::uint32_t const worth = Awareness::WorthHundredths(botAI);
     for (std::size_t i = 0; i < pick.answer.judged; ++i)

@@ -12,6 +12,7 @@
 #include "ObjectAccessor.h"
 #include "Playerbots.h"
 #include "RtiValue.h"
+#include "Steering.h"
 #include "Vehicle.h"
 #include <unordered_map>
 #include <unordered_set>
@@ -833,8 +834,11 @@ bool IccValithriaPortalAction::Execute(Event /*event*/)
     if (clickTarget)
     {
         botAI->RemoveShapeshift();
-        bot->GetMotionMaster()->Clear();
-        bot->StopMoving();
+        if (!Steering::Refuses(botAI))
+        {
+            bot->GetMotionMaster()->Clear();
+            bot->StopMoving();
+        }
         bot->SetFacingToObject(clickTarget);
         clickTarget->HandleSpellClick(bot);
         return true;

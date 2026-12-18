@@ -35,6 +35,16 @@
 // back (WA's recipe graph, "what an item is made from", reads this index: family rule 17).
 namespace Recipes
 {
+// The units a create-item effect yields on average: the core's CalcValue (SpellInfo.cpp) adds nothing for no die, 1 for
+// a die of 1, else a roll of 1..dieSides (or dieSides..1) to the base points. The recipe row reads the mean rounded to
+// whole units, so one roll of the die never decides what a recipe is worth (WPC27); at least 1
+inline std::uint32_t MeanYield(std::int32_t basePoints, std::int32_t dieSides)
+{
+    double const roll = dieSides == 0 ? 0.0 : dieSides == 1 ? 1.0 : (1.0 + dieSides) / 2.0;
+    double const mean = static_cast<double>(basePoints) + roll;
+    return mean < 1.0 ? 1u : static_cast<std::uint32_t>(std::floor(mean + 0.5));
+}
+
 // What the first useful effect of a profession spell does
 enum class Effect : std::uint8_t
 {
@@ -63,6 +73,22 @@ constexpr std::uint32_t ProcessSpell(ProcessKind kind)
 {
     return kind == ProcessKind::Disenchant ? 13262u : kind == ProcessKind::Prospect ? 31252u : 51005u;
 }
+
+// Profession coverage WPC35: an enchant spell cast on a vellum makes the scroll its effect names (the core's
+// EffectEnchantItemPerm). That use is a recipe of its own, derived from the enchant row (DerivedScrolls), with the same
+// spell: it is keyed apart by the spell id with its top bit set, so every reader keyed by a recipe's spell (RecipeOf,
+// a path step's id, a craft's spell) sees two recipes, the gear enchant and the scroll. Spell ids stay far below the
+// bit. What casts, learns or asks whether the bot knows the spell takes CastSpell
+constexpr std::uint32_t SCROLL_KEY_BIT = 0x80000000u;
+constexpr std::uint32_t ScrollKey(std::uint32_t spell) { return spell | SCROLL_KEY_BIT; }
+constexpr bool IsScrollKey(std::uint32_t key) { return (key & SCROLL_KEY_BIT) != 0; }
+constexpr std::uint32_t CastSpell(std::uint32_t key) { return key & ~SCROLL_KEY_BIT; }
+
+// A vellum: trade goods (item class 7) of the armor or the weapon enchantment subclass (ItemTemplate IsArmorVellum,
+// IsWeaponVellum)
+constexpr std::uint32_t ITEM_CLASS_TRADE_GOODS = 7;
+constexpr std::uint32_t VELLUM_ARMOR = 14;
+constexpr std::uint32_t VELLUM_WEAPON = 15;
 
 struct ItemCount
 {
@@ -105,6 +131,12 @@ struct SpellRow
     std::uint16_t rankSkill{0};                 // a rank spell: the skill and the cap it raises to
     std::uint32_t rankCap{0};
     std::uint32_t rankStep{0};
+    // WPC35: a permanent enchant that names a scroll: the scroll, the vellum subclass the spell takes (VELLUM_ARMOR or
+    // VELLUM_WEAPON; 0: none) and the least level the vellum must have (the spell's BaseLevel; 0 when it allows low
+    // levels)
+    std::uint32_t scroll{0};
+    std::uint32_t vellumClass{0};
+    std::uint32_t vellumLevel{0};
 };
 
 struct TrainerRow
@@ -154,6 +186,7 @@ struct ItemFact
     std::uint32_t requiredLevel{0};
     std::uint32_t allowableClass{0};
     std::uint64_t stats{0};  // its stat profile: bit n set when the item carries a stat of type n (ItemModType, < 64)
+    std::uint32_t stack{0};  // units per bag slot (WPC31: the other professions' bound); 0: not known
 };
 
 // A vendor price of a reagent or tool item (WR9b): the item's gold price per buy stack and how many vendors list it
@@ -628,9 +661,66 @@ struct Recipe
     // WR.27); a trainer row without any wins. Rank spells (the ladder's) and spells off the profession lines (riding)
     // are not listed
     std::vector<std::uint32_t> trainerAbilities;
+    // WPC35, an enchant row: the scroll its cast on a vellum makes, the vellum subclass and least level (SpellRow);
+    // dumped from v8
+    std::uint32_t scroll{0};
+    std::uint32_t vellumClass{0};
+    std::uint32_t vellumLevel{0};
+    // A derived scroll row (IsScrollKey(spell)): the vellum it takes, also one of its reagents; never dumped
+    std::uint32_t vellum{0};
 
     [[nodiscard]] std::uint32_t Green() const { return (yellow + grey) / 2; }
 };
+
+// WPC35: the vellum an enchant row's scroll is cast on: the core takes a vellum of the spell's subclass whose required
+// level, or item level when that is 0, is at least the spell's BaseLevel (Spell::CheckCast, SPELL_FAILED_LOWLEVEL);
+// the lowest such tier is the cheapest, the lowest id on a tie. 0: the spell takes none
+inline std::uint32_t VellumFor(Recipe const& enchant, std::vector<ItemFact> const& items)
+{
+    if (enchant.effect != Effect::Enchant || !enchant.scroll || !enchant.vellumClass)
+        return 0;
+    std::uint32_t best = 0;
+    std::uint32_t bestLevel = 0;
+    for (ItemFact const& item : items)
+    {
+        if (item.itemClass != ITEM_CLASS_TRADE_GOODS || item.subClass != enchant.vellumClass)
+            continue;
+        std::uint32_t const level = item.requiredLevel ? item.requiredLevel : item.itemLevel;
+        if (level < enchant.vellumLevel)
+            continue;
+        if (!best || std::tie(level, item.id) < std::tie(bestLevel, best))
+        {
+            best = item.id;
+            bestLevel = level;
+        }
+    }
+    return best;
+}
+
+// WPC35: the derived scroll rows of an index's recipes: for each enchant row that names a scroll and takes a vellum, a
+// Make row keyed ScrollKey(spell) whose product is the scroll and whose reagents are the spell's plus that vellum. The
+// skill-up, the learning and the cast time are the spell's (the core raises the skill when the scroll is made)
+inline std::vector<Recipe> DerivedScrolls(std::vector<Recipe> const& recipes, std::vector<ItemFact> const& items)
+{
+    std::vector<Recipe> derived;
+    for (Recipe const& enchant : recipes)
+    {
+        if (IsScrollKey(enchant.spell))
+            continue;
+        std::uint32_t const vellum = VellumFor(enchant, items);
+        if (!vellum)
+            continue;
+        Recipe scroll = enchant;
+        scroll.spell = ScrollKey(enchant.spell);
+        scroll.effect = Effect::Make;
+        scroll.product = enchant.scroll;
+        scroll.productCount = 1;
+        scroll.reagents.push_back({vellum, 1});
+        scroll.vellum = vellum;
+        derived.push_back(std::move(scroll));
+    }
+    return derived;
+}
 
 // WR.27: a trainer teaches the recipe only to a learner that knows every ability its row asks for; knows(spell) says
 // whether the learner knows a profession spell
@@ -785,6 +875,9 @@ public:
             recipe.reagents = spell.reagents;
             recipe.tools = spell.tools;
             recipe.toolCategories = spell.toolCategories;
+            recipe.scroll = spell.scroll;
+            recipe.vellumClass = spell.vellumClass;
+            recipe.vellumLevel = spell.vellumLevel;
             if (auto const trainer = trainers.find(recipe.spell); trainer != trainers.end())
             {
                 recipe.trainers = trainer->second.count;
@@ -867,6 +960,8 @@ public:
         auto const found = _recipeAt.find(spell);
         return found != _recipeAt.end() ? &_recipes[found->second] : nullptr;
     }
+    // WPC35: the derived scroll recipe of an enchant spell, or null
+    [[nodiscard]] Recipe const* ScrollOf(std::uint32_t spell) const { return RecipeOf(ScrollKey(spell)); }
     [[nodiscard]] std::vector<Rung> const& Rungs() const { return _rungs; }
     [[nodiscard]] std::vector<Process> const& Processes() const { return _processes; }
     [[nodiscard]] std::vector<ItemFact> const& Items() const { return _items; }
@@ -876,8 +971,9 @@ public:
     [[nodiscard]] std::vector<DropSpawn> const& DropSpawns() const { return _dropSpawns; }
     [[nodiscard]] std::size_t Records() const
     {
-        return _recipes.size() + _rungs.size() + _processes.size() + _items.size() + _vendors.size() + _nodes.size() +
-               _drops.size();
+        // the derived scroll rows are no records: Finish makes them
+        return _recipes.size() - _derived + _rungs.size() + _processes.size() + _items.size() + _vendors.size() +
+               _nodes.size() + _drops.size();
     }
 
     // The vendor price of an item, or null when no vendor sells it for gold
@@ -981,11 +1077,11 @@ public:
     [[nodiscard]] std::string Dump(std::string const& moduleRev, std::string const& coreRev) const
     {
         std::ostringstream out;
-        out << "# recipe-index-dump v7 module " << moduleRev << " core " << coreRev << " records " << Records() << '\n';
+        out << "# recipe-index-dump v8 module " << moduleRev << " core " << coreRev << " records " << Records() << '\n';
         out << "# rates " << RatesText(_rates) << '\n';  // v7: the server's rates the yields are at (WR29)
         out << "#R\tskill\tspell\tname\tminRank\tyellow\tgrey\traceMask\tclassMask\tacquire\teffect\tproduct\t"
                "productCount\tcastMs\tfocus\treagents\ttools\ttoolCategories\ttrainers\ttrainerCopper\ttrainerRank\t"
-               "trainerLevel\titems\ttrainerAbilities\n";
+               "trainerLevel\titems\ttrainerAbilities\tscroll\tvellumClass\tvellumLevel\n";  // v8: the last three
         out << "#L\tskill\tspell\tname\tcap\tstep\ttrainers\tcopper\treqSkill\treqRank\treqLevel\n";
         out << "#P\tkind\tsource\tskill\trank\tminLevel\tmaxLevel\tqualityMask\tconsumed\tyields\tsaleCopper\n";
         out << "#I\tid\tknown\tname\titemClass\tsubClass\tinventoryType\tquality\titemLevel\trequiredLevel\t"
@@ -996,6 +1092,8 @@ public:
                "perKill\trespawnSecs\n";
         for (Recipe const& r : _recipes)
         {
+            if (IsScrollKey(r.spell))
+                continue;
             out << "R\t" << r.skill << '\t' << r.spell << '\t' << Clean(r.name) << '\t' << r.minRank << '\t' << r.yellow
                 << '\t' << r.grey << '\t' << r.raceMask << '\t' << r.classMask << '\t' << r.acquire << '\t'
                 << static_cast<int>(r.effect) << '\t' << r.product << '\t' << r.productCount << '\t' << r.castMs << '\t'
@@ -1016,7 +1114,7 @@ public:
                       });
             out << '\t';
             WriteList(out, r.trainerAbilities, [](std::uint32_t id) { return std::to_string(id); });
-            out << '\n';
+            out << '\t' << r.scroll << '\t' << r.vellumClass << '\t' << r.vellumLevel << '\n';
         }
         for (Rung const& l : _rungs)
             out << "L\t" << l.skill << '\t' << l.spell << '\t' << Clean(l.name) << '\t' << l.cap << '\t' << l.step
@@ -1087,7 +1185,8 @@ public:
             {
                 if (line.rfind("# recipe-index-dump v2", 0) == 0 || line.rfind("# recipe-index-dump v3", 0) == 0 ||
                     line.rfind("# recipe-index-dump v4", 0) == 0 || line.rfind("# recipe-index-dump v5", 0) == 0 ||
-                    line.rfind("# recipe-index-dump v6", 0) == 0 || line.rfind("# recipe-index-dump v7", 0) == 0)
+                    line.rfind("# recipe-index-dump v6", 0) == 0 || line.rfind("# recipe-index-dump v7", 0) == 0 ||
+                    line.rfind("# recipe-index-dump v8", 0) == 0)
                 {
                     header = true;
                     std::size_t const at = line.rfind("records ");
@@ -1103,7 +1202,8 @@ public:
             std::vector<std::string> const f = Split(line, '\t');
             try
             {
-                if (f[0] == "R" && (f.size() == 23 || f.size() == 24))  // v6 adds the trainer's abilities
+                // v6 adds the trainer's abilities, v8 the scroll, the vellum class and level (WPC35)
+                if (f[0] == "R" && (f.size() == 23 || f.size() == 24 || f.size() == 27))
                 {
                     Recipe r;
                     r.skill = static_cast<std::uint16_t>(U(f[1]));
@@ -1142,10 +1242,16 @@ public:
                             std::vector<std::string> const c = Split(part, ':');
                             r.items.push_back({U(c.at(0)), U(c.at(1)), U(c.at(2))});
                         }
-                    if (f.size() == 24)
+                    if (f.size() >= 24)
                         for (std::string const& part : Split(f[23], ','))
                             if (!part.empty())
                                 r.trainerAbilities.push_back(U(part));
+                    if (f.size() == 27)
+                    {
+                        r.scroll = U(f[24]);
+                        r.vellumClass = U(f[25]);
+                        r.vellumLevel = U(f[26]);
+                    }
                     recipes.push_back(std::move(r));
                 }
                 else if (f[0] == "L" && f.size() == 11)
@@ -1241,7 +1347,7 @@ public:
         {
             error = header ? "record count " + std::to_string(total) + " differs from the header's " +
                                  std::to_string(declared)
-                           : "no recipe-index-dump v2 to v7 header";
+                           : "no recipe-index-dump v2 to v8 header";
             return false;
         }
         index = FromRecords(std::move(recipes), std::move(rungs), std::move(processes), std::move(items),
@@ -1298,13 +1404,21 @@ private:
 
     void Finish()
     {
+        // WPC35: the derived scroll rows anew from the items' vellums (a copy of Recipes() brings its own)
+        std::sort(_items.begin(), _items.end(), [](ItemFact const& a, ItemFact const& b) { return a.id < b.id; });
+        _recipes.erase(std::remove_if(_recipes.begin(), _recipes.end(),
+                                      [](Recipe const& recipe) { return IsScrollKey(recipe.spell); }),
+                       _recipes.end());
+        std::vector<Recipe> scrolls = DerivedScrolls(_recipes, _items);
+        _derived = scrolls.size();
+        for (Recipe& scroll : scrolls)
+            _recipes.push_back(std::move(scroll));
         std::sort(_recipes.begin(), _recipes.end(), [](Recipe const& a, Recipe const& b)
                   { return std::tie(a.skill, a.minRank, a.spell) < std::tie(b.skill, b.minRank, b.spell); });
         std::sort(_rungs.begin(), _rungs.end(), [](Rung const& a, Rung const& b)
                   { return std::tie(a.skill, a.cap, a.spell) < std::tie(b.skill, b.cap, b.spell); });
         std::sort(_processes.begin(), _processes.end(), [](Process const& a, Process const& b)
                   { return std::tie(a.kind, a.source) < std::tie(b.kind, b.source); });
-        std::sort(_items.begin(), _items.end(), [](ItemFact const& a, ItemFact const& b) { return a.id < b.id; });
         _itemAt.clear();
         for (std::size_t i = 0; i < _items.size(); ++i)
             _itemAt[_items[i].id] = i;
@@ -1312,7 +1426,7 @@ private:
         _recipeAt.clear();
         for (std::size_t i = 0; i < _recipes.size(); ++i)
         {
-            _recipeAt.emplace(_recipes[i].spell, i);  // the first of a spell, as the linear scan found it
+            _recipeAt.emplace(_recipes[i].spell, i);  // the first of a spell; a scroll row has its own key
             if (_recipes[i].effect == Effect::Make && _recipes[i].product)
                 _madeBy[_recipes[i].product].push_back(i);
         }
@@ -1350,6 +1464,7 @@ private:
     }
 
     std::vector<Recipe> _recipes;
+    std::size_t _derived{0};  // of them, the derived scroll rows (WPC35)
     std::vector<Rung> _rungs;
     std::vector<Process> _processes;
     std::vector<ItemFact> _items;

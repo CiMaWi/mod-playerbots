@@ -4,6 +4,7 @@
  * or (at your option) any later version.
  */
 
+#include "AiFactory.h"
 #include "Awareness.h"
 #include "BotRecordMgr.h"
 #include "BotWatch.h"
@@ -14,6 +15,7 @@
 #include "EventLog.h"
 #include "EventWanted.h"
 #include "GameObject.h"
+#include "GameTime.h"
 #include "GatherNodeMgr.h"
 #include "Item.h"
 #include "Log.h"
@@ -29,6 +31,7 @@
 #include "QuestFailRows.h"
 #include "QuestStatEvents.h"
 #include "ScriptMgr.h"
+#include "SpecRules.h"
 #include "Spell.h"
 #include "SpellInfo.h"
 #include "Timer.h"
@@ -56,6 +59,26 @@ constexpr int64 ONE_EVENT = 1;
 thread_local char const* questDropWord = nullptr;  // WorldLog::QuestDropWord
 thread_local uint32 questDropQuest = 0;            // and the quest it drops, with its done share (-1: none)
 thread_local int32 questDropShare = -1;
+
+// The combat_clock row's source: the first term of the core clock's hold that failed (in the core's order)
+char const* ClockEndWord(Acore::CombatClock::EndReason reason)
+{
+    switch (reason)
+    {
+        case Acore::CombatClock::EndReason::Far:
+            return "far";
+        case Acore::CombatClock::EndReason::NoThreatList:
+            return "no_threat_list";
+        case Acore::CombatClock::EndReason::NoVictim:
+            return "no_victim";
+        case Acore::CombatClock::EndReason::OtherSide:
+            return "other_side";
+        case Acore::CombatClock::EndReason::Unavailable:
+            return "unavailable";
+        default:
+            return "none";
+    }
+}
 
 // Questing WQ38: the share of the quest's credits done (QuestFailRows::DoneShare) from the bot's log; none when the
 // quest is not in it (the core's abandon cleared it, or it never was)
@@ -148,6 +171,36 @@ struct LifeKiller : DataMap::Base
 };
 
 std::string const LIFE_KILLER_KEY = "worldlog.killer";
+
+// WS17g: the main tab last written as a Spec row in this login (in memory: the next login writes its own row)
+struct SpecLast : DataMap::Base
+{
+    int tab = SpecRules::NO_LAST;
+};
+
+std::string const SPEC_LAST_KEY = "worldlog.spec";
+
+// One Spec row when the pure rule says so: the main tab (AiFactory's, the class default below level 10) once points
+// are spent. Runs on a login and a learned talent rank only, O(talents), never per tick.
+void NoteSpec(Player* player, char const* cause)
+{
+    if (!player || !EventLog::Wanted(EventLog::EventType::Spec))
+        return;
+
+    SpecRules::Reading reading;
+    for (auto const& tab : AiFactory::GetPlayerSpecTabs(player))
+        reading.spent += tab.second;
+    if (!reading.spent)
+        return;
+    reading.tab = AiFactory::GetPlayerSpecTab(player);
+
+    SpecLast* last = player->CustomData.GetDefault<SpecLast>(SPEC_LAST_KEY);
+    SpecRules::Verdict verdict = SpecRules::Changed(last->tab, reading);
+    last->tab = verdict.newLast;
+    if (verdict.write)
+        EventLog::Emit(player, EventLog::EventType::Spec, cause, reading.tab,
+                       SpecRules::Amount(player->getClass(), player->GetLevel()));
+}
 
 // The first kill hook of a life names its killer; false when one is named already (the life's second Unit::Kill)
 bool NameKiller(Player* killed, DeathEdge::Kind kind, uint32 id, Unit const* unit)
@@ -263,6 +316,8 @@ public:
                                                 PLAYERHOOK_ON_AFTER_WORLDPORT,
                                                 PLAYERHOOK_ON_UPDATE_ZONE,
                                                 PLAYERHOOK_ON_LOGOUT,
+                                                PLAYERHOOK_ON_LOGIN,
+                                                PLAYERHOOK_ON_PLAYER_LEARN_TALENTS,
                                                 PLAYERHOOK_ON_PLAYER_RESURRECT,
                                                 PLAYERHOOK_ON_PLAYER_JUST_DIED,
                                                 PLAYERHOOK_ON_PLAYER_ENTER_COMBAT,
@@ -442,10 +497,21 @@ public:
             BotRecordMgr::Instance().OnCombatLeave(player, true);
     }
 
-    // Real edges only (CombatManager::UpdateOwnerCombatState); Unit::ClearInCombat can repeat the end
-    void OnPlayerEnterCombat(Player* player, Unit* /*enemy*/) override
+    // WS17g: the core calls this for a bot's login too (CharacterHandler.cpp); every login writes its first Spec row.
+    // Both Spec hooks are listed above: an unlisted hook is never called (WS17f run 1 wrote no Spec row)
+    void OnPlayerLogin(Player* player) override { NoteSpec(player, "login"); }
+
+    // WS17g: after each learned rank (Player::LearnTalent), so a respec to another tab writes its row. The reset hook
+    // is not used: it runs before the talents are removed (Player::resetTalents), and the rule ignores a reset anyway
+    void OnPlayerLearnTalents(Player* player, uint32 /*talentId*/, uint32 /*talentRank*/, uint32 /*spellId*/) override
     {
-        CombatTally::OnEnter(player);
+        NoteSpec(player, "talents");
+    }
+
+    // Real edges only (CombatManager::UpdateOwnerCombatState); Unit::ClearInCombat can repeat the end
+    void OnPlayerEnterCombat(Player* player, Unit* enemy) override
+    {
+        CombatTally::OnEnter(player, enemy);
         if (EventLog::Wanted())
             BotRecordMgr::Instance().OnCombatEnter(player);
     }
@@ -455,6 +521,15 @@ public:
         CombatTally::OnLeave(player, false);
         if (EventLog::Wanted())
             BotRecordMgr::Instance().OnCombatLeave(player, false);
+
+        // The core's clock ended the fight: why, the creature and how long the fight had lasted. Only in the update
+        // the record was made in: Unit::ClearInCombat calls this hook again without an edge (a taxi, a teleport, a
+        // death, a logout), and the record stays until the flag rises
+        if (EventLog::Wanted(EventLog::EventType::CombatClock) && GET_PLAYERBOT_AI(player))
+            if (auto const& end = player->GetCombatManager().GetClockEnd())
+                if (end->GameTimeMs == uint32(GameTime::GetGameTimeMS().count()))
+                    EventLog::Emit(player, EventLog::EventType::CombatClock, ClockEndWord(end->Reason), end->Entry,
+                                   end->AgeMs / MS_PER_SECOND);
     }
 
     void OnPlayerResurrect(Player* player, float restorePercent, bool& applySickness) override

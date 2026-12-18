@@ -89,7 +89,19 @@ enum class QuestOrderEnd : std::uint8_t
     Replaced = 4,  // a newer route gave another order
     NoEnder = 5,   // WQ19b: at the place the look time passed with an expected hand-in not handed in (its failure row)
     Bags = 6,      // WQ18b: as no_ender, but every such hand-in is one the bags refuse: no failure row, the quest stays
-    Danger = 7  // questing-2 QS16a: as dry, but the place showed targets since its quiet began, each one awareness left
+    Danger = 7,    // questing-2 QS16a: as dry, but each target the place showed since its quiet began, awareness left
+    Stall = 8,     // questing-4 QU35: the stall net, no progress for STALL_MINUTES (dry there, unreached before it)
+    EnderAway = 9  // planner PT5: as no_ender, no living ender at its spawn (respawn pending): no row, held
+};
+
+// Groups-guilds WS18f (WS.65, WS.66; plan 3.12 point 7): what a questing group's stop is: quest work, a service stop
+// (word Way, node 0: each member's errands at its place, QuestOrder::services) or the far stop (a far route's first
+// order, the group's move). A lone route's orders are all Quest
+enum class QuestStopKind : std::uint8_t
+{
+    Quest = 0,
+    Service = 1,
+    Far = 2
 };
 
 // Questing-2 QS16a: awareness's judgement of a candidate target the bot would fight (Awareness::JudgeTarget, the
@@ -134,6 +146,10 @@ constexpr char const* QuestOrderEndName(QuestOrderEnd end)
             return "bags";
         case QuestOrderEnd::Danger:
             return "danger";
+        case QuestOrderEnd::Stall:
+            return "stall_net";
+        case QuestOrderEnd::EnderAway:
+            return "ender_away";
         default:
             return "done";
     }
@@ -146,6 +162,8 @@ struct QuestOrderNeed
     std::uint32_t quest{0};
     std::uint32_t objective{ORDER_HAND_IN};
     std::uint32_t credits{0};  // the credits the plan took off the need for this stop; 0: less than one expected
+    // Groups-guilds WS2a: the members of a group's plan whose need it is (QuestFields::Need::members); 0: the bot's
+    std::uint8_t members{0};
 
     bool operator==(QuestOrderNeed const& other) const { return quest == other.quest && objective == other.objective; }
 };
@@ -168,6 +186,35 @@ struct QuestOrder
     float worthPerMinute{0.0f};  // what the plan expects of the priced stay
     std::uint32_t node{0};  // questing-2 QS24b: the travel graph node of the place (playerbots_travelnode.id); 0: none
     float z{0.0f};          // the node point's height
+    // Questing-4 QU23b: the crowd the plan priced at the node, for the order's `quest_field node` row: the other bots
+    // ordered there and the spawns of the kinds the stop needs (NodeRoute::Offer)
+    std::uint32_t crowdBots{0};
+    std::uint32_t spawns{0};
+    // Groups-guilds WS16d-3 (WS.42): a group member's stop whose fight needs the shared plan lists only for the party
+    // (GroupRoute::MemberRoute::party). Every stop of the group is worked around its one spot (WS17f, WS.49:
+    // QuestFieldExec::SpotAnswer); at a party stop a fight waits for the members there (WS.50)
+    bool party{false};
+    QuestStopKind stop{QuestStopKind::Quest};  // groups-guilds WS18f
+    // WS18f: a service stop's errands, a bit per WorldTravel::ErrandKind (Goals::ErrandBit): the group's order the
+    // members' union, a member's its own; 0 in a member's order: it waits there
+    std::uint16_t services{0};
+    // WS18g: a service stop's creature entry (the vendor or trainer each member's errand order names); 0 elsewhere
+    std::uint32_t serviceEntry{0};
+};
+
+// Planner-2 PT4 (PT.1): a ready quest's hand-in as a far move prices it before its trip (NodeRoute::Detail::
+// FarHandIns): taken, a stop before the trip, or left in the log because it costs more than it pays. Its worth, the
+// minutes its stop adds to the move (the walk there and on to the far place less the walk straight there, plus the
+// visit) and the ender's node; `unpriced`: the bound on the searches left its ender unsearched, so the minutes are
+// only the least the stop could add
+struct FarHandIn
+{
+    std::uint32_t quest{0};
+    std::uint32_t node{0};
+    float worth{0.0f};
+    float minutes{0.0f};
+    bool taken{false};
+    bool unpriced{false};
 };
 
 // Whether a refreshed route's order is the running one: the same word and the same place, which is the node when
@@ -187,15 +234,38 @@ struct EmptiedNode
     bool operator==(EmptiedNode const& other) const = default;
 };
 
+// A node other bots are ordered to (questing-4 QU23a, QU.37): the bot shares its field's supply with them
+// (NodeRoute::CrowdShare). Players are not counted: they have no order
+struct NodeCrowd
+{
+    std::uint32_t node{0};
+    std::uint32_t bots{0};  // the other bots ordered to the node
+
+    bool operator==(NodeCrowd const& other) const = default;
+};
+
+// Groups-guilds WS16b (WS.40): a node where awareness left a fight while an order worked it: the lowest fight strength
+// it left there, in awareness's thousandths (1000: one ordinary creature of the level judged at), and that level
+struct DangerNode
+{
+    std::uint32_t node{0};
+    std::uint32_t strength{0};
+    std::uint8_t level{0};
+
+    bool operator==(DangerNode const& other) const = default;
+};
+
 // The nodes the bot's failed orders keep it from for the block time (questing-3 QT25, QT.11), each list sorted: a dry
 // node gives no field work, so a hand-in or a take there stays a stop; a shut node (danger, unreached) gives nothing.
 // No node beside them is touched. The nodes it saw empty (QT30, sorted by node) keep it from nothing: the route
-// prices them by what has respawned since (NodeRoute::Ask::emptiedNodes)
+// prices them by what has respawned since (NodeRoute::Ask::emptiedNodes). WS16b (WS.40): the danger entries, one per
+// node and sorted by node, give their fight needs only to a side that holds against them (NodeRoute::Ask::dangerNodes)
 struct NodeMemory
 {
     std::vector<std::uint32_t> dry;
     std::vector<std::uint32_t> shut;
     std::vector<EmptiedNode> emptied;
+    std::vector<DangerNode> danger;
 
     bool operator==(NodeMemory const& other) const = default;
 };
@@ -219,6 +289,9 @@ struct QuestOrderOpen
     std::uint32_t objective{ORDER_HAND_IN};
     std::uint32_t left{0};
     std::uint8_t refusals{0};  // WQ33: refused stand points or walks at its targets (QuestFieldExec::RefuseNeed)
+    // Groups-guilds WS13b: another member's need the bot helps with (QuestFieldExec::OpenHelps): not in its log, so
+    // its one credit left is never counted down
+    bool help{false};
 };
 
 // WQ19a: one entry the executor's look seeks for an open need; one look per kind (creatures, objects) covers the
@@ -302,6 +375,28 @@ struct QuestOrderRun
     std::uint32_t emptyAt{0};
     std::uint32_t paidSince{0};
     std::uint32_t paidMs{0};
+    // Planner-3 PV6 (PV.2): the time until the empty node's target respawns, within the paid wait's cap (0: none); a
+    // wait begun for it lasts at least this long and outlasts the stay (QuestFieldExec::BeginPaidWait, End)
+    std::uint32_t respawnMs{0};
+    // Questing-4 QU55: the test constraint quickorder at the order's start (QuestFieldExec::QuickMs)
+    bool quick{false};
+    // Planner PN44 (PN.50): the wait's place among the sought entries' spawns (QuestFieldExec::DrawPlace), drawn once
+    // arrived and again after each sit there (MovesOn), forgotten with the aim (NewAim): whether it was drawn, the
+    // drawn spawn + 1 (0: none, the node's point is the place), the place, when the bot first stood at it (PlaceNow)
+    // and the length of the sit there (SatDown)
+    bool waitDrawn{false};
+    std::uint32_t waitSpot{0};
+    float waitX{0.0f};
+    float waitY{0.0f};
+    float waitZ{0.0f};
+    std::uint32_t placeAt{0};
+    std::uint32_t sitMs{0};
+    // Groups-guilds WS16d-1 (WS.40): the lowest fight strength awareness left on the order, at the order's node and
+    // the level judged at (QuestFieldExec::NoteLeft; strength 0: none), the node's danger entry from that judgement on
+    // (WS16d-3: Planner::NoteDangerJudged, GoalApply::NoteDanger); and the strongest fight the bot began alone
+    // (QuestFieldExec::NoteTaken), which a credit at the place makes a fight held there (GoalApply::ClearHeld)
+    DangerNode left;
+    DangerNode taken;
 };
 }  // namespace Planner
 

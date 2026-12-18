@@ -14,12 +14,6 @@
 
 class PlayerbotAI;
 
-class HolyShieldTrigger : public BuffTrigger
-{
-public:
-    HolyShieldTrigger(PlayerbotAI* botAI);
-};
-
 BUFF_TRIGGER(RighteousFuryTrigger, "righteous fury");
 
 BUFF_TRIGGER(RetributionAuraTrigger, "retribution aura");

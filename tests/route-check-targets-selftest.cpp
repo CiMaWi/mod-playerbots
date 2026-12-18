@@ -80,11 +80,14 @@ int main()
     facts.stand = true;
     facts.steepNear = true;
     facts.otherFloor = true;
+    facts.unseen = true;
+    check(Classify(facts) == Result::Unseen, "no floor sees it: beats a stand and the polygon words");
     facts.tileKnown = false;
     check(Classify(facts) == Result::NoTile, "no tile beats everything");
     check(std::string(Word(Result::Stand)) == "stand" && std::string(Word(Result::SteepOnly)) == "steep_only" &&
               std::string(Word(Result::OtherFloor)) == "other_floor" &&
-              std::string(Word(Result::NoPoly)) == "no_poly" && std::string(Word(Result::NoTile)) == "no_tile",
+              std::string(Word(Result::NoPoly)) == "no_poly" && std::string(Word(Result::NoTile)) == "no_tile" &&
+              std::string(Word(Result::Unseen)) == "unseen",
           "result words");
 
     // The reach is inclusive, in 3D
@@ -108,13 +111,17 @@ int main()
     row.sz = 3.5f;
     row.standYards = 0.8660f;
     row.fragment = true;
-    row.side = "front";
     row.maxYards = 8.0f;
+    row.sight = Sight::Out;
     row.nodes = {{10, 4.0f}, {11, 5.0f}, {12, 6.0f}, {13, 7.0f}, {14, 8.0f}, {15, 9.0f}};
     std::string text = FormatRow(row);
     check(Columns(text) == COLUMNS && Columns(ColumnLine()) == COLUMNS,
           "a stand row has 20 columns, as the column line");
-    check(ColumnLine().substr(ColumnLine().size() - 12) == "\tside\tmax_yd", "side and max_yd are the last columns");
+    check(ColumnLine().substr(ColumnLine().size() - 20) == "\tnodes5\tmax_yd\tsight" &&
+              ColumnLine().find("side") == std::string::npos,
+          "nodes5, max_yd and sight are the last columns (sight trailing, pathing PA208b: readers take columns by "
+          "position); no side column (questing QU.16: no target has a front)");
+    check(text.substr(text.size() - 11) == "\t8.0000\tout", "a stand stood without sight: sight out");
     check(text.find("\tstand\t1.5000\t2.5000\t3.5000\t0.8660\t1\t10\t4.0000\t10:4.0000,11:5.0000,12:6.0000,13:7.0000,"
                     "14:8.0000") != std::string::npos &&
               text.find("15:") == std::string::npos,
@@ -124,17 +131,19 @@ int main()
     row.nodes.resize(2);
     text = FormatRow(row);
     check(Columns(text) == COLUMNS && text.find("\t10\t4.0000\t10:4.0000,11:5.0000") != std::string::npos &&
-              text.substr(text.size() - 13) == "\tfront\t8.0000",
-          "nodes5 with fewer than five nodes, then the side and the greatest distance");
+              text.substr(text.size() - 30) == "10:4.0000,11:5.0000\t8.0000\tout",
+          "nodes5 with fewer than five nodes, then the greatest distance");
     row.nodes.clear();
+    row.sight = Sight::Seen;
     text = FormatRow(row);
-    check(Columns(text) == COLUMNS && text.size() >= 19 && text.substr(text.size() - 19) == "\t-\t-\t-\tfront\t8.0000",
-          "no nodes: - fill");
+    check(Columns(text) == COLUMNS && text.size() >= 18 && text.substr(text.size() - 18) == "\t-\t-\t-\t8.0000\tseen",
+          "no nodes: - fill; a stand on floor that sees its target: sight seen");
     row.result = Result::SteepOnly;
     text = FormatRow(row);
     check(Columns(text) == COLUMNS && text.find("\tsteep_only\t-\t-\t-\t-\t-\t") != std::string::npos,
           "a row with no stand point: sx sy sz stand_yd and fragment are -");
-    check(text.substr(text.size() - 9) == "\t-\t8.0000", "a row with no stand point has no side, still its max_yd");
+    check(text.substr(text.size() - 15) == "\t-\t-\t-\t8.0000\t-",
+          "a row with no stand point still has its max_yd, and no sight word");
     row.fragment = true;
     check(FormatRow(row).find("\t-\t-\t-\t-\t-\t") != std::string::npos, "the fragment column only on stand rows");
 
@@ -151,11 +160,22 @@ int main()
     check(counts.rows == 9 && counts.stand == 3 && counts.fragment == 1 && counts.steepOnly == 1 &&
               counts.otherFloor == 1 && counts.noPoly == 3 && counts.noTile == 1,
           "counts per class, fragments among the stand rows");
-    check(counts.stand + counts.steepOnly + counts.otherFloor + counts.noPoly + counts.noTile == counts.rows,
+    each.result = Result::Unseen;
+    each.fragment = false;
+    Count(counts, each);
+    each.result = Result::Stand;
+    each.sight = Sight::Out;
+    Count(counts, each);
+    each.result = Result::OtherFloor;
+    Count(counts, each);
+    check(counts.unseen == 1 && counts.unsighted == 1 && counts.stand == 4 && counts.otherFloor == 2,
+          "unseen fires and targets stood without sight are counted apart, the latter only among stand rows");
+    check(counts.stand + counts.steepOnly + counts.otherFloor + counts.noPoly + counts.noTile + counts.unseen ==
+              counts.rows,
           "the classes add up to the rows");
     check(SummaryLine(counts) ==
-              "ROUTE check targets: 9 rows: stand 3 (fragment 1), steep_only 1, other_floor 1, no_poly 3, "
-              "no_tile 1",
+              "ROUTE check targets: 12 rows: stand 4 (fragment 1), steep_only 1, other_floor 2, no_poly 3, "
+              "no_tile 1, unseen 1, unsighted 1",
           "summary line");
 
     // Written in input order after a run sorted by map (stable), as the command does

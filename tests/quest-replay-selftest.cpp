@@ -447,7 +447,6 @@ bool MakeRouteWorld(Fixture const& f, RouteWorld& rw)
         quest.xpBase = std::max<std::uint32_t>(1, QuestFields::Detail::ObjectiveCredits(quest));
         rw.index.quests.push_back(quest);
     }
-    rw.pricing.weights.xp = 1.0f / CREDITS_SHARE;
     if (nodes.size() < 2)
     {
         Fail("fewer than two nodes");

@@ -32,6 +32,8 @@
 
 #include "GoToRules.h"
 #include "PursuitRules.h"
+#include "QuestAside.h"
+#include "QuestAway.h"
 #include "QuestExecRules.h"
 
 using namespace Planner;
@@ -310,6 +312,23 @@ void Dispatch(Maker const& make)
     onlyEscort.quest.event = QuestEvent::Escort;
     Check(step(onlyEscort).act == Act::Refused, "an escort without another objective is refused, not turned in");
 
+    // Questing-4 QU25 (QU.10): an event beaten out of its giver (q1640) is worked at the giver's spawn; the same event
+    // without the gather's mark stays refused, and a happened event closes the step
+    Situation beat = OneQuest({});
+    beat.quest.event = QuestEvent::Script;
+    beat.quest.eventUse.talk = {TalkHow::Beat, 0, 0, alliance, 6090};
+    beat.quest.eventUse.seek = {6090};
+    beat.quest.eventUse.areas = {Area(MAP_A, 20, 0)};
+    Check(StartRefusal(beat.quest, ALLIANCE, [](std::int32_t) { return true; }).act == Act::Done &&
+              IsWork(step(beat), Work::Beat, 0, 0) &&
+              KillEntries(beat.quest.eventUse) == std::vector<std::uint32_t>{6090},
+          "a beaten giver's event is not refused: worked by beat at the giver, sought as its creature");
+    Situation unmarked = beat;
+    unmarked.quest.eventUse.talk = {};
+    Check(std::string(EndWord(step(unmarked))) == "unsupported:event", "the event without the mark stays refused");
+    beat.explored = true;
+    Check(step(beat).act == Act::TurnIn, "the beaten giver's event happened: the turn-in");
+
     // An item's work follows its sources: a creature's corpse or skin is loot, an object's is object, none is item
     Situation skin = loot;
     skin.quest.objectives[0].sourceKinds = SourceBit(SourceKind::Skin);
@@ -330,6 +349,9 @@ void Dispatch(Maker const& make)
               !CapabilityOf(Work::Escort).done,
           "escort is a row refused by name");
     Check(CapabilityOf(Work::Kill).done && CapabilityOf(Work::Loot).done, "kill and loot are rows the executor does");
+    Check(CapabilityOf(Work::Beat).done && std::string(CapabilityOf(Work::Beat).name) == "beat" &&
+              std::string(CapabilityOf(Work::Beat).refusal) == "unsupported:beat",
+          "beat is a row the executor does (QU25)");
     Check(CapabilityOf(Work::Explore).done && CapabilityOf(Work::Talk).done &&
               std::string(CapabilityOf(Work::Talk).name) == "talk" &&
               std::string(CapabilityOf(Work::Talk).refusal) == "unsupported:talk_option" &&
@@ -662,6 +684,120 @@ struct ClockRules
     { return StallTries(quest, MAP_A, 0.0f, 0.0f, team, tried, key); };
 };
 
+// AS18b: a walk the steering layer steers round a creature counts nothing toward its stall; after the detour the
+// clock goes on from its balance, measured from where the bot stands, and still runs out
+void SteeredWalk()
+{
+    float nearest = -1.0f;
+    float best = -1.0f;
+    std::uint32_t stalled = 0;
+    bool fired = WalkStalled(nearest, best, stalled, true, 0, 100.0f);
+    for (int i = 0; i < 20; ++i)
+        fired = WalkStalled(nearest, best, stalled, false, 1000, 100.0f) || fired;
+    for (int i = 0; i < 120; ++i)
+        fired = WalkStalled(nearest, best, stalled, false, 1000, 100.0f + static_cast<float>(i % 7), true) || fired;
+    Check(!fired && stalled == 20000, "a walk the layer steers round a creature counts nothing toward its stall");
+    for (int i = 0; i < 9; ++i)
+        fired = WalkStalled(nearest, best, stalled, false, 1000, 100.0f) || fired;
+    Check(!fired && WalkStalled(nearest, best, stalled, false, 1000, 100.0f),
+          "after the detour the walk's clock goes on from its balance and still runs out");
+}
+
+// Planner-3 PV4: the pick's order and the pass-over of a target reached and not seen
+using TierFn = std::function<std::uint8_t(bool, bool, float, float)>;
+using BlindFn = std::function<bool(float, float, bool)>;
+bool TargetReachHolds(TierFn const& tier, bool ordered, BlindFn const& blind)
+{
+    struct Seen
+    {
+        int id;
+        bool known;
+        bool inSight;
+        float dz;
+    };
+    float const band = 5.0f;
+    auto const tierOf = [&tier, band](Seen const& seen) { return tier(seen.known, seen.inSight, seen.dz, band); };
+    // eight kobolds in the mine below nearer than the surface one, one behind a wall, one not in the picture
+    std::vector<Seen> items;
+    for (int i = 0; i < 8; ++i)
+        items.push_back(Seen{i, true, false, -25.0f});
+    items.push_back(Seen{100, true, false, 1.0f});
+    items.push_back(Seen{101, true, true, 2.0f});
+    items.push_back(Seen{102, false, false, -3.0f});
+    items.push_back(Seen{103, true, true, 9.0f});
+    if (ordered)
+        OrderCandidates(items, 8, tierOf);
+    else
+        items.resize(8);
+    bool holds = items.size() == 8 && items[0].id == 101 && items[1].id == 102;
+    // the rest keep the nearest-first order among themselves
+    holds = holds && items[2].id == 0 && items[3].id == 1;
+    // a bot with only targets below still has candidates
+    std::vector<Seen> below(3, Seen{1, true, false, -25.0f});
+    OrderCandidates(below, 8, tierOf);
+    holds = holds && below.size() == 3;
+    holds = holds && blind(4.0f, 5.0f, false) && !blind(4.0f, 5.0f, true) && !blind(12.0f, 5.0f, false);
+    return holds;
+}
+
+// Planner-3 PVL1 (pv-spawn-wait): a node is not seen empty while a live sought target the look passed over is in
+// reach, and a live spawn gives no respawn to wait or hold for (mutants: every pass-over ignored, a live spawn timed)
+using HeldFn =
+    std::function<bool(std::array<std::uint64_t, PASSED_TARGETS> const&, std::function<bool(std::uint64_t)> const&)>;
+using ReturnFn = std::function<std::optional<QuestAside::Respawn>(bool, std::int64_t, std::int64_t, std::uint64_t)>;
+
+bool SpawnWaitHolds(HeldFn const& held, ReturnFn const& spawnReturn)
+{
+    std::array<std::uint64_t, PASSED_TARGETS> passed{};
+    std::uint8_t next = 0;
+    auto const liveNear = [](std::uint64_t id) { return id == 7; };
+    bool holds = !held(passed, liveNear);  // nothing passed over: the look may report the node empty
+    Remember(passed, next, std::uint64_t{5});
+    holds = holds && !held(passed, liveNear);  // passed over, but dead, far or not sought
+    Remember(passed, next, std::uint64_t{7});
+    holds = holds && held(passed, liveNear);           // the live sought target in reach holds the node
+    holds = holds && !spawnReturn(true, 0, 1000, 60);  // alive: no return to wait for
+    std::optional<QuestAside::Respawn> const dead = spawnReturn(false, 1030, 1000, 60);
+    holds = holds && dead && dead->dead && dead->pendingMs == 30000 && dead->fullMs == 60000;
+    std::optional<QuestAside::Respawn> const unknown = spawnReturn(false, 0, 1000, 60);
+    holds = holds && unknown && !unknown->dead && unknown->pendingMs == 60000;
+    return holds;
+}
+
+void SpawnWait()
+{
+    HeldFn const held = [](auto const& passed, auto const& near) { return PassedHoldsNode(passed, near); };
+    ReturnFn const spawnReturn = QuestAside::SpawnReturn;
+    Check(SpawnWaitHolds(held, spawnReturn),
+          "a passed-over live target in reach holds its node and a live spawn gives no respawn");
+    Check(!SpawnWaitHolds([](auto const&, auto const&) { return false; }, spawnReturn),
+          "mutant the pass-over ignored (seen_empty beside a live target) is caught");
+    Check(!SpawnWaitHolds(held, [](bool, std::int64_t at, std::int64_t now, std::uint64_t full)
+                          { return QuestAside::SpawnReturn(false, at, now, full); }),
+          "mutant a live spawn timed by its respawn (spawn_hold beside a live target) is caught");
+}
+
+void TargetReach()
+{
+    TierFn const tier = TargetTier;
+    BlindFn const blind = BlindReached;
+    Check(TargetReachHolds(tier, true, blind),
+          "the pick takes targets in sight and in the height band first and a target reached unseen is passed over");
+    Check(!TargetReachHolds(tier, false, blind), "mutant nearest first without the order is caught");
+    Check(!TargetReachHolds([](bool, bool, float, float) { return std::uint8_t{0}; }, true, blind),
+          "mutant no classes is caught");
+    Check(!TargetReachHolds([](bool known, bool inSight, float, float band)
+                            { return TargetTier(known, inSight, 0.0f, band); }, true, blind),
+          "mutant no height band is caught");
+    Check(!TargetReachHolds([](bool, bool, float dz, float band) { return TargetTier(false, false, dz, band); }, true,
+                            blind),
+          "mutant no sight is caught");
+    Check(!TargetReachHolds(tier, true, [](float, float, bool) { return false; }),
+          "mutant no sight pass-over is caught");
+    Check(!TargetReachHolds(tier, true, [](float, float, bool inSight) { return !inSight; }),
+          "mutant sight pass-over at any range is caught");
+}
+
 // WT35h: the turn-in's enders. Nearest usable first, an unusable or tried one passed over, every one tried no_ender
 // (none on the map no_place), a fresh start over the same tried set the same ender; a walk that gains nothing tries
 // its ender while another is left, the last one's walk starts again and the order's give-up clock ends it no_ender
@@ -952,6 +1088,41 @@ void TalkVerdicts()
     select.holdOver = true;
     Check(TalkVerdict(select) == TalkAct::Done, "the hold over after the select: written off");
 
+    // Questing-4 QU25: a beaten giver: taken again when friendly and idle in reach, held through any fight or its evade
+    BeatSeen giver;
+    giver.present = true;
+    giver.inReach = true;
+    Check(BeatVerdict(giver) == BeatAct::Restart, "a friendly idle giver in reach: the quest dropped and taken again");
+    BeatSeen far = giver;
+    far.inReach = false;
+    Check(BeatVerdict(far) == BeatAct::Walk, "out of reach: walked to");
+    BeatSeen fight = giver;
+    fight.hostile = true;
+    fight.busy = true;
+    fight.inCombat = true;
+    Check(BeatVerdict(fight) == BeatAct::Hold, "hostile and fighting the bot: held, the combat actions fight");
+    BeatSeen evade = giver;
+    evade.hostile = true;
+    Check(BeatVerdict(evade) == BeatAct::Hold, "still hostile after the fight (its evade): held until it makes peace");
+    BeatSeen other = giver;
+    other.busy = true;
+    Check(BeatVerdict(other) == BeatAct::Hold, "friendly but in another's fight: held, no take into that fight");
+    BeatSeen ownFight = giver;
+    ownFight.inCombat = true;
+    Check(BeatVerdict(ownFight) == BeatAct::Hold, "the bot in a fight of its own: held");
+    BeatSeen absent = giver;
+    absent.present = false;
+    BeatSeen skipped = giver;
+    skipped.passed = true;
+    Check(BeatVerdict(absent) == BeatAct::Skip && BeatVerdict(skipped) == BeatAct::Skip,
+          "a giver gone or passed over: the next");
+    BeatSeen spent = giver;
+    spent.restarts = BEAT_RESTARTS;
+    BeatSeen last = giver;
+    last.restarts = BEAT_RESTARTS - 1;
+    Check(BeatVerdict(spent) == BeatAct::PassOver && BeatVerdict(last) == BeatAct::Restart,
+          "the restarts of a hold run out: passed over");
+
     Check(ExploreVerdict(false, false, false) == ExploreAct::Walk, "outside the trigger: the walk to its centre");
     Check(ExploreVerdict(true, false, false) == ExploreAct::Send, "inside: the message once through its handler");
     Check(ExploreVerdict(true, true, false) == ExploreAct::Hold, "sent: the hold");
@@ -1005,6 +1176,9 @@ void Capabilities(Marker const& marked)
     Situation eventUse = event;
     eventUse.quest.eventUse.use = UseHow::Item;
     add("a script's event its use rule completes", eventUse, Work::Count, Work::Count);
+    Situation beaten = event;
+    beaten.quest.eventUse.talk = {TalkHow::Beat, 0, 0, alliance, 6090};
+    add("a script's event beaten out of its giver (QU25)", beaten, Work::Count, Work::Count);
     Situation vendor = OneQuest({objective(ObjectiveKind::Item)});
     vendor.quest.objectives[0].sourceKinds = 0;
     add("an item no creature or object holds", vendor, Work::Item, Work::Item);
@@ -1105,6 +1279,179 @@ void ClockMutant(char const* name, ClockRules const& rules)
     tally = &total;
     Check(local.failed > 0, std::string("mutant ") + name + " is caught");
 }
+
+// Awareness AS13 (AS.38): the look again after a survived flight, with rules a mutant may replace
+using Relooked = std::array<std::uint64_t, PASSED_TARGETS>;
+struct RelookRules
+{
+    std::function<void(Relooked&, std::uint32_t&, std::uint64_t, bool, bool, std::uint32_t)> note =
+        [](Relooked& relook, std::uint32_t& lastMs, std::uint64_t id, bool afterFlight, bool moment, std::uint32_t now)
+    { NotePassed(relook, lastMs, id, afterFlight, moment, now); };
+    std::function<std::size_t(Relooked&, std::uint32_t&, Ring&, bool, std::uint32_t)> relook =
+        [](Relooked& relook, std::uint32_t& lastMs, Ring& passed, bool afterFlight, std::uint32_t now)
+    { return Relook(relook, lastMs, passed, afterFlight, now); };
+};
+
+// The executor's passed set with its look again, as PassOver and DoOrder drive it
+struct Passes
+{
+    Ring ring{};
+    std::uint8_t next = 0;
+    Relooked relook{};
+    std::uint32_t lastMs = 0;
+    void Pass(RelookRules const& rules, std::uint64_t id, bool afterFlight, bool moment, std::uint32_t now)
+    {
+        Remember(ring, next, id);
+        rules.note(relook, lastMs, id, afterFlight, moment, now);
+    }
+    std::size_t Tick(RelookRules const& rules, bool afterFlight, std::uint32_t now)
+    {
+        return rules.relook(relook, lastMs, ring, afterFlight, now);
+    }
+};
+
+// The reference, written apart: a target's latest pass-over decides; one of the moment in a flight's stretch is marked
+// until the next resolution (a look again or a tick out of the stretch); an in-stretch tick RELOOK_MS after the newest
+// mark since the last resolution empties the ring's marked entries
+struct PassesReference
+{
+    Ring ring{};
+    std::uint8_t next = 0;
+    std::unordered_map<std::uint64_t, bool> marked;
+    std::uint32_t newest = 0;
+    void Pass(std::uint64_t id, bool afterFlight, bool moment, std::uint32_t now)
+    {
+        Remember(ring, next, id);
+        marked.erase(id);
+        if (afterFlight && moment)
+        {
+            marked[id] = true;
+            newest = now;
+        }
+    }
+    std::size_t Tick(bool afterFlight, std::uint32_t now)
+    {
+        if (!afterFlight)
+        {
+            marked.clear();
+            return 0;
+        }
+        if (marked.empty() || now - newest < RELOOK_MS)
+            return 0;
+        std::size_t count = 0;
+        for (std::uint64_t& id : ring)
+            if (id && marked.count(id))
+            {
+                id = 0;
+                ++count;
+            }
+        marked.clear();
+        return count;
+    }
+};
+
+void Relooks(RelookRules const& rules)
+{
+    // Named cases
+    {
+        Passes passes;
+        passes.Pass(rules, 7, false, true, 1000);
+        Check(passes.Tick(rules, false, 1000 + 10 * RELOOK_MS) == 0 && Remembered(passes.ring, std::uint64_t{7}),
+              "an order without a flight keeps its pass-overs as before");
+    }
+    {
+        Passes passes;
+        passes.Pass(rules, 7, true, true, 1000);
+        bool const early = passes.Tick(rules, true, 1000 + RELOOK_MS - 1) == 0;
+        Check(early && Remembered(passes.ring, std::uint64_t{7}), "a pass-over of the moment is kept RELOOK_MS");
+        Check(passes.Tick(rules, true, 1000 + RELOOK_MS) == 1 && !Remembered(passes.ring, std::uint64_t{7}),
+              "after a flight a pass-over of the moment is looked at again RELOOK_MS later");
+    }
+    {
+        Passes passes;
+        passes.Pass(rules, 7, true, false, 1000);
+        Check(passes.Tick(rules, true, 1000 + 10 * RELOOK_MS) == 0 && Remembered(passes.ring, std::uint64_t{7}),
+              "the executor's own give-ups after a flight are kept");
+    }
+    {
+        Passes passes;
+        passes.Pass(rules, 3, false, true, 500);
+        passes.Pass(rules, 7, true, true, 1000);
+        passes.Tick(rules, true, 1000 + RELOOK_MS);
+        Check(Remembered(passes.ring, std::uint64_t{3}) && !Remembered(passes.ring, std::uint64_t{7}),
+              "a pass-over before the flight is kept, the one after it looked at again");
+    }
+    {
+        Passes passes;
+        passes.Pass(rules, 7, true, true, 1000);
+        passes.Pass(rules, 7, true, false, 2000);
+        Check(passes.Tick(rules, true, 2000 + 10 * RELOOK_MS) == 0 && Remembered(passes.ring, std::uint64_t{7}),
+              "a later give-up of the same target keeps it");
+    }
+    {
+        Passes passes;
+        passes.Pass(rules, 7, true, true, 1000);
+        bool const out = passes.Tick(rules, false, 2000) == 0;
+        Check(out && passes.Tick(rules, true, 1000 + 10 * RELOOK_MS) == 0 && Remembered(passes.ring, std::uint64_t{7}),
+              "the stretch's end keeps the pass-overs of the moment as before");
+    }
+    {
+        Passes passes;
+        passes.Pass(rules, 7, true, true, 0);
+        passes.Pass(rules, 8, true, true, 3000);
+        bool const waits = passes.Tick(rules, true, RELOOK_MS) == 0;
+        Check(waits && passes.Tick(rules, true, 3000 + RELOOK_MS) == 2 && !Remembered(passes.ring, std::uint64_t{7}) &&
+                  !Remembered(passes.ring, std::uint64_t{8}),
+              "two pass-overs of the moment are looked at again RELOOK_MS after the newer");
+    }
+    // Generated sequences against the reference; with no flight the ring is Remember's alone
+    std::mt19937 rng(1313);
+    int differ = 0;
+    int changedWithoutFlight = 0;
+    for (int run = 0; run < RUNS; ++run)
+    {
+        Passes passes;
+        PassesReference reference;
+        Ring plain{};
+        std::uint8_t plainNext = 0;
+        bool const flights = run % 3 != 0;
+        bool afterFlight = false;
+        std::uint32_t now = 1000;
+        for (int step = 0; step < RUN_STEPS / 4; ++step)
+        {
+            now += std::uniform_int_distribution<std::uint32_t>(0, 4000)(rng);
+            if (flights && std::uniform_int_distribution<int>(0, 9)(rng) == 0)
+                afterFlight = !afterFlight;
+            if (std::uniform_int_distribution<int>(0, 2)(rng) == 0)
+            {
+                std::uint64_t const id = std::uniform_int_distribution<std::uint64_t>(1, 6)(rng);
+                bool const moment = std::uniform_int_distribution<int>(0, 2)(rng) != 0;
+                passes.Pass(rules, id, afterFlight, moment, now);
+                reference.Pass(id, afterFlight, moment, now);
+                Remember(plain, plainNext, id);
+            }
+            else if (passes.Tick(rules, afterFlight, now) != reference.Tick(afterFlight, now))
+                ++differ;
+            if (passes.ring != reference.ring)
+                ++differ;
+            if (!flights && passes.ring != plain)
+                ++changedWithoutFlight;
+        }
+    }
+    Check(differ == 0, "the look again after a flight matches the reference (" + std::to_string(differ) + ")");
+    Check(changedWithoutFlight == 0,
+          "without a flight the passed set is Remember's alone (" + std::to_string(changedWithoutFlight) + ")");
+}
+
+void RelookMutant(char const* name, RelookRules const& rules)
+{
+    Tally local;
+    local.print = false;
+    tally = &local;
+    Relooks(rules);
+    tally = &total;
+    Check(local.failed > 0, std::string("mutant ") + name + " is caught");
+}
 }  // namespace
 
 // WT35g: the chain "use, then kill" is a kill objective's whose use brings its creature forth; the step function
@@ -1169,8 +1516,119 @@ void Givers()
     Check(second && second->first == 4, "a nearer giver of the second list wins");
 }
 
+// PT5: the rule of an ender that is away. Away: no living ender and the quest open holds it out until the respawn time
+// passes (then it is offered again); an ender that stands and refuses is no_ender at once, no strike, never held; the
+// third away in a row is no_ender; a refusal ends the count, a hand-in (the quest leaving the log) clears it
+using AwayJudge =
+    std::function<QuestAway::Verdict(QuestAway::Book&, std::uint32_t, std::uint64_t, std::optional<std::uint64_t>)>;
+using AwayHeld = std::function<std::vector<std::uint32_t>(QuestAway::Book&, std::uint64_t,
+                                                          std::function<bool(std::uint32_t)> const&)>;
+struct AwayRules
+{
+    AwayJudge judge{[](QuestAway::Book& book, std::uint32_t quest, std::uint64_t now, std::optional<std::uint64_t> hold)
+                    { return QuestAway::Judge(book, quest, now, hold); }};
+    AwayHeld held{[](QuestAway::Book& book, std::uint64_t now, std::function<bool(std::uint32_t)> const& inLog)
+                  { return QuestAway::Held(book, now, inLog); }};
+};
+
+void EnderAway(AwayRules const& rules)
+{
+    using QuestAway::Verdict;
+    constexpr std::uint32_t QUEST = 39;
+    constexpr std::uint64_t HOLD = 50000;
+    auto const inLog = [](std::uint32_t) { return true; };
+    {
+        QuestAway::Book book;
+        Check(rules.judge(book, QUEST, 1000, HOLD) == Verdict::Away, "away: no living ender is Away");
+        Check(rules.held(book, 1000, inLog) == std::vector<std::uint32_t>{QUEST}, "away: the quest is held");
+        Check(rules.held(book, 50999, inLog) == std::vector<std::uint32_t>{QUEST}, "away: held until the respawn");
+        Check(rules.held(book, 51000, inLog).empty(), "away: offered again once the respawn time has passed");
+    }
+    {
+        QuestAway::Book book;
+        Check(rules.judge(book, QUEST, 1000, std::nullopt) == Verdict::NoEnder,
+              "refused: an ender that stands is no_ender");
+        Check(rules.held(book, 1000, inLog).empty(), "refused: never held");
+    }
+    {
+        QuestAway::Book book;
+        bool const first = rules.judge(book, QUEST, 0, HOLD) == Verdict::Away;
+        bool const second = rules.judge(book, QUEST, 60000, HOLD) == Verdict::Away;
+        bool const third = rules.judge(book, QUEST, 120000, HOLD) == Verdict::NoEnder;
+        Check(first && second && third, "three times away: the third is no_ender, the first two Away");
+        Check(rules.held(book, 120000, inLog).empty(), "three times away: nothing held after the give-up");
+        QuestAway::Book mixed;
+        rules.judge(mixed, QUEST, 0, HOLD);
+        rules.judge(mixed, QUEST, 60000, HOLD);
+        bool const refusal = rules.judge(mixed, QUEST, 120000, std::nullopt) == Verdict::NoEnder;
+        bool const fresh = rules.judge(mixed, QUEST, 180000, HOLD) == Verdict::Away &&
+                           rules.judge(mixed, QUEST, 240000, HOLD) == Verdict::Away;
+        Check(refusal && fresh, "away, away, refused: no_ender, and the count starts again");
+        QuestAway::Book handedIn;
+        rules.judge(handedIn, QUEST, 0, HOLD);
+        rules.judge(handedIn, QUEST, 60000, HOLD);
+        auto const left = [](std::uint32_t) { return false; };
+        rules.held(handedIn, 70000, left);  // the quest left the log: its entry goes
+        bool const again = rules.judge(handedIn, QUEST, 80000, HOLD) == Verdict::Away &&
+                           rules.judge(handedIn, QUEST, 140000, HOLD) == Verdict::Away;
+        Check(again, "a quest that left the log (a hand-in) restarts the count");
+    }
+    {
+        QuestAway::Book book;
+        rules.judge(book, QUEST, 0, HOLD);
+        rules.judge(book, 40, 0, HOLD);
+        Check(rules.held(book, 10, inLog) == std::vector<std::uint32_t>{39, 40}, "two quests held, sorted");
+        Check(rules.held(book, 10, [](std::uint32_t quest) { return quest == 40; }) == std::vector<std::uint32_t>{40},
+              "the held set is what the route reads: only quests in the log");
+        QuestAway::Book capped;
+        rules.judge(capped, QUEST, 0, 100 * 60 * 1000);
+        Check(rules.held(capped, 10 * 60 * 1000 - 1, inLog).size() == 1 &&
+                  rules.held(capped, 10 * 60 * 1000, inLog).empty(),
+              "a long respawn holds at most the cap");
+    }
+}
+
+void EnderAwayMutant(char const* name, AwayRules const& rules)
+{
+    Tally local;
+    local.print = false;
+    tally = &local;
+    EnderAway(rules);
+    tally = &total;
+    Check(local.failed > 0, std::string("mutant ") + name + " is caught");
+}
+
 int main()
 {
+    EnderAway(AwayRules{});
+    AwayRules noHold;
+    noHold.held = [](QuestAway::Book&, std::uint64_t, std::function<bool(std::uint32_t)> const&)
+    { return std::vector<std::uint32_t>{}; };
+    EnderAwayMutant("holds nothing", noHold);
+    AwayRules alwaysNoEnder;
+    alwaysNoEnder.judge = [](QuestAway::Book&, std::uint32_t, std::uint64_t, std::optional<std::uint64_t>)
+    { return QuestAway::Verdict::NoEnder; };
+    EnderAwayMutant("always no_ender", alwaysNoEnder);
+    AwayRules uncounted;
+    uncounted.judge =
+        [](QuestAway::Book& book, std::uint32_t quest, std::uint64_t now, std::optional<std::uint64_t> hold)
+    {
+        QuestAway::Verdict const verdict = QuestAway::Judge(book, quest, now, hold);
+        return verdict == QuestAway::Verdict::NoEnder && hold ? QuestAway::Verdict::Away : verdict;
+    };
+    EnderAwayMutant("never counts the third", uncounted);
+    AwayRules awayRefused;
+    awayRefused.judge =
+        [](QuestAway::Book& book, std::uint32_t quest, std::uint64_t now, std::optional<std::uint64_t> hold)
+    { return QuestAway::Judge(book, quest, now, hold ? hold : std::optional<std::uint64_t>(1000)); };
+    EnderAwayMutant("judges a refused ender away", awayRefused);
+    AwayRules keepsStrikes;
+    keepsStrikes.held = [](QuestAway::Book& book, std::uint64_t now, std::function<bool(std::uint32_t)> const&)
+    { return QuestAway::Held(book, now, [](std::uint32_t) { return true; }); };
+    EnderAwayMutant("keeps the strikes after a hand-in", keepsStrikes);
+    SteeredWalk();
+    TargetReach();
+    SpawnWait();
     UseChains();
     Rewards();
     Givers();
@@ -1268,6 +1726,24 @@ int main()
     { return true; };
     ClockMutant("tries the last ender on a stall (WT35h's q791, q86)", triesLast);
     ExploreMutant();
+    Relooks(RelookRules{});
+    RelookRules outsideFlight;
+    outsideFlight.note = [](Relooked& relook, std::uint32_t& lastMs, std::uint64_t id, bool, bool moment,
+                            std::uint32_t now) { NotePassed(relook, lastMs, id, true, moment, now); };
+    outsideFlight.relook = [](Relooked& relook, std::uint32_t& lastMs, Ring& passed, bool, std::uint32_t now)
+    { return Relook(relook, lastMs, passed, true, now); };
+    RelookMutant("looks again outside a flight", outsideFlight);
+    RelookRules giveUps;
+    giveUps.note = [](Relooked& relook, std::uint32_t& lastMs, std::uint64_t id, bool afterFlight, bool,
+                      std::uint32_t now) { NotePassed(relook, lastMs, id, afterFlight, true, now); };
+    RelookMutant("looks again at the executor's own give-ups", giveUps);
+    RelookRules never;
+    never.relook = [](Relooked&, std::uint32_t&, Ring&, bool, std::uint32_t) { return std::size_t{0}; };
+    RelookMutant("never looks again (finding C)", never);
+    RelookRules atOnce;
+    atOnce.relook = [](Relooked& relook, std::uint32_t& lastMs, Ring& passed, bool afterFlight, std::uint32_t now)
+    { return Relook(relook, lastMs, passed, afterFlight, now + RELOOK_MS); };
+    RelookMutant("looks again at once", atOnce);
     std::printf("%d passed, %d failed\n", total.passed, total.failed);
     return total.failed ? 1 : 0;
 }

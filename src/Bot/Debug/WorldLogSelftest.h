@@ -104,7 +104,7 @@ inline void CheckRows(Checker& checker)
     checker.Check(FieldCount(StreamHeader(Stream::Event)) == 12, "event header has 12 columns");
     checker.Check(FieldCount(StreamHeader(Stream::State)) == 19, "state header has 19 columns");
     checker.Check(FieldCount(StreamHeader(Stream::Meta)) == 5, "meta header has 5 columns");
-    checker.Check(FieldCount(StreamHeader(Stream::Decision)) == 13, "decision header has 13 columns");
+    checker.Check(FieldCount(StreamHeader(Stream::Decision)) == 17, "decision header has 17 columns");
     checker.Check(FieldCount(StreamHeader(Stream::Recorder)) == 10, "recorder header has 10 columns");
     checker.Check(
         StreamHeader(Stream::Event).substr(0, 2) == "t," && StreamHeader(Stream::State).substr(0, 2) == "t," &&
@@ -378,9 +378,8 @@ inline void CheckEventWords(Checker& checker)
     checker.Equal(EventLog::ResurrectWord("other", false, 1.0f), "other", "a full restore: other");
 }
 
-// (g) WL7: decision rows have the header's 13 fields with 0, 1 and 3 alternatives, clean their words and keep two
-// decimals; the alternatives keep the best three; the leg chain caps its length; a word per RPG status; trip ids
-// count from 1
+// (g) WL7: decision rows have the header's 17 fields with 0, 1, 3 and 5 alternatives, clean their words and keep two
+// decimals; Offer keeps the best three; the leg chain caps its length; a word per RPG status; trip ids count from 1
 inline void CheckDecisions(Checker& checker)
 {
     size_t const columns = FieldCount(StreamHeader(Stream::Decision));
@@ -392,7 +391,8 @@ inline void CheckDecisions(Checker& checker)
     row.reason = "not_worth";
     row.value = 95.004f;
     std::string const none = FormatDecisionRow(row);
-    checker.Equal(none, "1794231912000,17,errand,skip,not_worth,95.00,,,,,,,0\n", "a decision without alternatives");
+    checker.Equal(none, "1794231912000,17,errand,skip,not_worth,95.00,,,,,,,0,,,,\n",
+                  "a decision without alternatives");
     checker.Check(FieldCount(none) == columns, "decision row field count, no alternative");
 
     row.kind = DecisionKind::Route;
@@ -402,7 +402,7 @@ inline void CheckDecisions(Checker& checker)
     row.alternatives = {{"legs", 3.0f}};
     row.ref = 42;
     std::string const one = FormatDecisionRow(row);
-    checker.Equal(one, "1794231912000,17,route,walk>flight_walk,other,0.00,legs,3.00,,,,,42\n",
+    checker.Equal(one, "1794231912000,17,route,walk>flight_walk,other,0.00,legs,3.00,,,,,42,,,,\n",
                   "one alternative; a comma cleaned, an empty word is other, no -0.00");
     checker.Check(FieldCount(one) == columns, "decision row field count, one alternative");
 
@@ -410,14 +410,15 @@ inline void CheckDecisions(Checker& checker)
     row.choice = WorldLog::NewRpgStatusWord(5);
     row.reason = "weights";
     row.value = 40.0f;
-    row.alternatives = {{"rest", 1.5f}, {"go grind", -2.125f}, {"idle", 1234567.891f}, {"dropped", 9.0f}};
+    row.alternatives = {{"rest", 1.5f},     {"go grind", -2.125f}, {"idle", 1234567.891f},
+                        {"do quest", 9.0f}, {"travel", 1.0f},      {"dropped", 9.0f}};
     row.ref = 0;
     std::string const three = FormatDecisionRow(row);
     checker.Equal(three,
                   "1794231912000,17,rpg_status,do quest,weights,40.00,rest,1.50,go grind,-2.13,idle,"
-                  "1234567.88,0\n",
-                  "three alternatives, a fourth ignored, half away from zero");
-    checker.Check(FieldCount(three) == columns, "decision row field count, three alternatives");
+                  "1234567.88,0,do quest,9.00,travel,1.00\n",
+                  "five alternatives, a sixth ignored, half away from zero");
+    checker.Check(FieldCount(three) == columns, "decision row field count, five alternatives");
     checker.Check(three.find(ROW_END) == three.size() - 1, "one decision row is one line");
 
     // WU33a: a ghost's way back: the step word, its reason, the dead seconds, three alternatives, the graveyard id
@@ -430,7 +431,7 @@ inline void CheckDecisions(Checker& checker)
     std::string const ghost = FormatDecisionRow(row);
     checker.Equal(ghost,
                   "1794231912000,17,death,healer_walk,corpse_runs_exhausted,640.00,corpse_yards,812.50,grave_yards,"
-                  "-1.00,login_seconds,33.00,79\n",
+                  "-1.00,login_seconds,33.00,79,,,,\n",
                   "a death row of the ghost's way back");
     checker.Check(FieldCount(ghost) == columns, "decision row field count, a ghost step");
 
@@ -442,7 +443,8 @@ inline void CheckDecisions(Checker& checker)
         "rpg_status route trip errand inn upkeep death route_gap goal fight_start fight_join mail bank "
         "quest_use fight_leave item_spend item_buff profession quest_exec combat_action combat_reject combat_known "
         "combat_table combat_rows combat_sample combat_effect combat_cast combat_heal combat_dealt stand "
-        "combat_offengine target auction gear way leave population quest_field assemble offer fight other ",
+        "combat_offengine target auction gear way leave population quest_field assemble offer fight engine "
+        "plan_moment strength qgroup share follow dungeon walk recover take other ",
         "a word per decision kind");
 
     uint32_t const visit = PackVisitCounts(3, 12, VISIT_COUNT_MAX + 5);

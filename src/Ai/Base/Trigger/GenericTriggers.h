@@ -876,29 +876,25 @@ public:
 class GiveItemTrigger : public Trigger
 {
 public:
-    GiveItemTrigger(PlayerbotAI* botAI, std::string const name, std::string const item)
-        : Trigger(botAI, name, 2 * IN_MILLISECONDS), item(item) {}
+    GiveItemTrigger(PlayerbotAI* botAI, std::string const name, std::string const value)
+        : Trigger(botAI, name, 2 * IN_MILLISECONDS), value(value) {}
 
     bool IsActive() override;
 
 protected:
-    std::string const item;
+    std::string const value;
 };
 
 class GiveFoodTrigger : public GiveItemTrigger
 {
 public:
-    GiveFoodTrigger(PlayerbotAI* botAI) : GiveItemTrigger(botAI, "give food", "conjured food") {}
-
-    bool IsActive() override;
+    GiveFoodTrigger(PlayerbotAI* botAI) : GiveItemTrigger(botAI, "give food", "party member without food") {}
 };
 
 class GiveWaterTrigger : public GiveItemTrigger
 {
 public:
-    GiveWaterTrigger(PlayerbotAI* botAI) : GiveItemTrigger(botAI, "give water", "conjured water") {}
-
-    bool IsActive() override;
+    GiveWaterTrigger(PlayerbotAI* botAI) : GiveItemTrigger(botAI, "give water", "party member without water") {}
 };
 
 class IsMountedTrigger : public Trigger
@@ -917,8 +913,8 @@ public:
     bool IsActive() override;
 };
 
-// AW9: a risen bot recovers before it takes up its work (awareness INTERFACE.md §3.6): sick, or within the bound of
-// its rise and not restored. Constant time: the store's rise, health, power, the sickness aura; it judges nothing
+// AW9, AS15: a bot recovers before it takes up its work (awareness INTERFACE.md §3.6, §19.5): sick, or its recovery
+// after a rise or a flight's end runs. Constant time: the store's recovery, the sickness aura; it judges nothing
 class RecoveringTrigger : public Trigger
 {
 public:

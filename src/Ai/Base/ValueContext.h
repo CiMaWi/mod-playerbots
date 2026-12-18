@@ -134,6 +134,7 @@ public:
         creators["possible triggers"] = &ValueContext::possible_triggers;
         creators["possible adds"] = &ValueContext::possible_adds;
         creators["prioritized targets"] = &ValueContext::prioritized_targets;
+        creators["ordered target"] = &ValueContext::ordered_target;
         creators["all targets"] = &ValueContext::all_targets;
         creators["possible rpg targets"] = &ValueContext::possible_rpg_targets;
         creators["possible new rpg targets"] = &ValueContext::possible_new_rpg_targets;
@@ -271,7 +272,6 @@ public:
         creators["group"] = &ValueContext::group;
         creators["range"] = &ValueContext::range;
         creators["inside target"] = &ValueContext::inside_target;
-        creators["party member without item"] = &ValueContext::party_member_without_item;
         creators["party member without food"] = &ValueContext::party_member_without_food;
         creators["party member without water"] = &ValueContext::party_member_without_water;
         creators["death count"] = &ValueContext::death_count;
@@ -371,10 +371,6 @@ private:
     static UntypedValue* party_member_without_food(PlayerbotAI* botAI)
     {
         return new PartyMemberWithoutFoodValue(botAI);
-    }
-    static UntypedValue* party_member_without_item(PlayerbotAI* botAI)
-    {
-        return new PartyMemberWithoutItemValue(botAI);
     }
     static UntypedValue* inside_target(PlayerbotAI* botAI) { return new InsideTargetValue(botAI); }
     static UntypedValue* range(PlayerbotAI* botAI) { return new RangeValue(botAI); }
@@ -476,6 +472,7 @@ private:
     }
     static UntypedValue* possible_adds(PlayerbotAI* botAI) { return new PossibleAddsValue(botAI); }
     static UntypedValue* prioritized_targets(PlayerbotAI* botAI) { return new PrioritizedTargetsValue(botAI); }
+    static UntypedValue* ordered_target(PlayerbotAI* botAI) { return new OrderedTargetValue(botAI); }
     static UntypedValue* all_targets(PlayerbotAI* botAI) { return new AllTargetsValue(botAI); }
     static UntypedValue* party_member_without_aura(PlayerbotAI* botAI)
     {

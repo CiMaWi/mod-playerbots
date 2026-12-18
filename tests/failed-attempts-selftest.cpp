@@ -214,6 +214,8 @@ constexpr Case CASES[] = {
     {"crossing_failed", Leg::Ride, false, Expect::Link},
     {"portal", Leg::Portal, false, Expect::Link},
     {"no_arrival", Leg::Portal, false, Expect::Link},
+    {"way_blocked", Leg::GraphWalk, false, Expect::Link},     // awareness AS18c: the link given up
+    {"way_blocked", Leg::OffGraphWalk, false, Expect::Walk},  // or the piece (from the spot: BlockedFrom)
     {"taxi", Leg::Taxi, false, Expect::Link},
     {"fare", Leg::Taxi, false, Expect::Link},
     {"landing", Leg::Taxi, false, Expect::Link},
@@ -405,6 +407,67 @@ void StartRefusals(Counts& counts)
                  "start refused: a refusal at another spot after the first's live time: no rescue");
 }
 
+// PA198b's invariant, searched for a counterexample over random refusals (pathing PA199f): a refused end is asked
+// again only after its entry expired, after it was evicted (the 16 entries took 16 other spots since), or as another
+// key (another spot). The asker asks a spot only where no live entry refuses a start, and books each refusal
+template <typename R>
+void AskedAgain(Counts& counts)
+{
+    constexpr std::size_t SPOTS = 24;  // more than the entries, so that eviction happens
+    std::uint32_t seed = 1;
+    auto const roll = [&seed](std::uint32_t bound)
+    {
+        seed = seed * 1664525u + 1013904223u;
+        return (seed >> 8) % bound;
+    };
+    bool early = false;
+    bool told = false;
+    int asks = 0;
+    for (int run = 0; run < 200; ++run)
+    {
+        Record record;
+        std::uint32_t now = 1;
+        std::uint32_t lastMs[SPOTS] = {};
+        int order[SPOTS] = {};
+        int sequence = 0;
+        for (int step = 0; step < 300; ++step)
+        {
+            now += 1 + roll(roll(20) == 0 ? 30 * MINUTE : MINUTE);
+            std::size_t const spot = roll(SPOTS);
+            Failure failure = On(Leg::None);
+            failure.spot = At(50.0f * spot + static_cast<float>(roll(7)) - 3.0f, static_cast<float>(roll(7)) - 3.0f);
+            if (!FailedAttempts::StartRefusedBy<R>(record, failure.spot, now).empty())
+                continue;
+            ++asks;
+            if (order[spot] && now - lastMs[spot] < BASE)
+            {
+                int others = 0;
+                for (std::size_t other = 0; other < SPOTS; ++other)
+                    others += other != spot && order[other] > order[spot];
+                early = early || others < static_cast<int>(FailedAttempts::MAX_ENTRIES);
+            }
+            std::optional<Noted> const noted = FailedAttempts::NoteFailure<R>(record, "no_start", failure, now, BASE);
+            told = told || noted == Noted::AlreadyLive;
+            lastMs[spot] = now;
+            order[spot] = ++sequence;
+        }
+    }
+    counts.Check(asks > 1000 && !early, "asked again: only after expiry, eviction or as another key");
+    counts.Check(!told, "asked again: an ask the record allowed is no live entry's second word");
+}
+
+// The words whose entry refuses a start each have the abort source of a trip refused at its begin (PA199f)
+void BeginSources(Counts& counts)
+{
+    bool named = true;
+    for (std::string_view word : {"no_start", "off_mesh", "takeoff", "no_walk"})
+    {
+        std::string_view const source = FailedAttempts::RefusedBeginSource(word);
+        named = named && source.substr(0, 6) == "abort:" && source.substr(6) == word;
+    }
+    counts.Check(named, "refused begin: the entry's word in its abort source");
+}
+
 template <typename R>
 void Capacity(Counts& counts)
 {
@@ -492,7 +555,7 @@ void Table(Counts& counts)
     counts.Check(unique, "table: one row per word");
 
     bool legWords = true;
-    for (int reason = 0; reason <= static_cast<int>(TravelLegs::FailReason::NoArrival); ++reason)
+    for (int reason = 0; reason <= static_cast<int>(TravelLegs::FailReason::WayBlocked); ++reason)
     {
         auto const fail = static_cast<TravelLegs::FailReason>(reason);
         legWords = legWords && FailedAttempts::FindCause(TravelLegs::FailWord(fail)) &&
@@ -523,13 +586,14 @@ void Table(Counts& counts)
                (InGoToCauses(row.word) || row.word == "none" || row.word == "inn_failed" || row.word == "inn_no_walk");
     counts.Check(goTo, "table: in step with GoTo::CAUSES");
 
-    // An end from outside, a service or the bot's own mishap writes nothing
+    // An end from outside, a service or the bot's own mishap writes nothing (awareness AS18c's way_blocked ends a trip
+    // `danger` and blames its leg: a creature on the way the bot cannot pass)
     bool outside = true;
     for (CauseRow const& row : FailedAttempts::CAUSES)
     {
         StatusEnd::Outcome const outcome = GoTo::OutcomeOf(row.word.data());
         bool const blames = outcome == StatusEnd::Outcome::Abandoned || outcome == StatusEnd::Outcome::Stuck ||
-                            row.word == "timeout" || row.word == "inn_failed";
+                            row.word == "timeout" || row.word == "inn_failed" || row.word == "way_blocked";
         outside = outside && (blames || row.target == Target::None);
     }
     counts.Check(outside, "table: an interrupted, ordered, sick or finished end writes nothing");
@@ -852,6 +916,8 @@ void Suite(Counts& counts)
     Repeats<R>(counts);
     Spots<R>(counts);
     StartRefusals<R>(counts);
+    AskedAgain<R>(counts);
+    BeginSources(counts);
     Capacity<R>(counts);
     Matching<R>(counts);
     Table<R>(counts);

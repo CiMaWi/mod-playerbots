@@ -12,11 +12,18 @@
 
 #include "AssemblyMgr.h"
 #include "AssemblyRules.h"
+#include "DungeonCatalog.h"
+#include "DungeonQuests.h"
 #include "GameTime.h"
+#include "GossipDef.h"
 #include "Group.h"
+#include "GroupProvisions.h"
 #include "GroupPurposeMgr.h"
 #include "NewRpgInfo.h"
 #include "NewRpgStatusEnd.h"
+#include "ObjectAccessor.h"
+#include "ObjectMgr.h"
+#include "PlannerService.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "TestConstraints.h"
@@ -51,6 +58,21 @@ bool NewRpgDoJoinAction::Execute(Event /*event*/)
     std::shared_ptr<GroupPurposeMgr::View const> const view = GroupPurposeMgr::Instance().CurrentView();
     auto const found = view->byAsker.find(data->asker);
     GroupPurposeMgr::ViewEntry const* const purpose = found != view->byAsker.end() ? &found->second : nullptr;
+    // WS3b: the asker's want is on its way while its purpose is not assembling or gathering yet (none, or its questing
+    // group's at Ready); the world thread's refusal or an at once end leaves it so until the grace is over
+    if (data->asking)
+    {
+        if (purpose && (purpose->state == GroupPurposeRules::State::Assembling ||
+                        purpose->state == GroupPurposeRules::State::Gathering))
+            data->asking = 0;
+        else if (Now() > data->asking)
+        {
+            RpgStatus::End(botAI, StatusEnd::Outcome::Interrupted, {.word = "not_asked"});
+            return true;
+        }
+        else
+            return true;
+    }
     if (data->joined && !purpose)
     {
         RpgStatus::End(botAI, StatusEnd::Outcome::Finished, {.word = "purpose_ended"});
@@ -63,22 +85,53 @@ bool NewRpgDoJoinAction::Execute(Event /*event*/)
     bool const asker = data->asker == bot->GetGUID().GetCounter();
     if (asker || (group && group->IsMember(ObjectGuid::Create<HighGuid::Player>(data->asker))))
     {
+        // The bot's own request (dungeons WD5e-ii) is asked at the world thread's next pass: no purpose yet is the
+        // wait for it; a refused request leaves none, and the deadline's grace ends the wait
+        if (asker && !data->joined && !purpose)
+            return true;
         if (!purpose || (!asker && purpose->group != group->GetGUID().GetCounter()))
         {
             RpgStatus::End(botAI, StatusEnd::Outcome::Finished, {.word = "purpose_ended"});
             return true;
         }
-        if (!data->joined)
+        // The purpose's deadline, read again: a hand-over (dungeons WD5c) moves it, and the trip in (WD6a) runs to it
+        data->joined = true;
+        data->deadline = purpose->deadline + JOIN_GRACE_SECONDS;
+        bool const held = GroupPurposeRules::WaitsToSetOut(purpose->kind, purpose->state, purpose->step);
+        if (purpose->state == GroupPurposeRules::State::Ready && !held)
         {
-            data->joined = true;
-            data->deadline = purpose->deadline + JOIN_GRACE_SECONDS;
-        }
-        if (purpose->state == GroupPurposeRules::State::Ready)
-        {
-            // A purpose that goes on at Ready (not a meet): the party stands there, the goal is done
+            // Dungeons WD6a: a set-out party with a catalogue dungeon goes in (GroupPurposeRules::GoesIn); inside, the
+            // member stands where the portal put it while the purpose lives, for the driver to take the party on. A
+            // finder row's member (WD6c) stands at the meeting place: the world thread queues the party, the finder's
+            // teleport takes it in
+            std::shared_ptr<DungeonCatalog::Catalogue const> const catalogue =
+                purpose->kind == GroupPurposeRules::Kind::Dungeon && purpose->target ? DungeonCatalog::Current()
+                                                                                     : nullptr;
+            if (DungeonCatalog::Entry const* entry = catalogue ? catalogue->Find(purpose->target) : nullptr)
+            {
+                DungeonCatalog::Team const team =
+                    bot->GetTeamId() == TEAM_HORDE ? DungeonCatalog::Team::Horde : DungeonCatalog::Team::Alliance;
+                switch (GroupPurposeRules::WayInOf(purpose->kind, purpose->state, purpose->step, entry->mapId,
+                                                   bot->GetMapId(),
+                                                   entry->ReachOf(team) == DungeonCatalog::Reach::Finder))
+                {
+                    case GroupPurposeRules::WayIn::Walk:
+                        return GoIn(entry->mapId, entry->insideX, entry->insideY, entry->insideZ);
+                    case GroupPurposeRules::WayIn::Finder:
+                        return Stand(purpose->map, purpose->x, purpose->y, purpose->z);
+                    case GroupPurposeRules::WayIn::None:
+                        break;
+                }
+                return true;
+            }
+            // A purpose that goes on at Ready (not a meet), a dungeon without a catalogue dungeon once its party set
+            // out (WD5f): the party stands there, the goal is done
             RpgStatus::End(botAI, StatusEnd::Outcome::Finished, {.word = "ready"});
             return true;
         }
+        if (held)
+            return Hold(purpose->map, purpose->x, purpose->y, purpose->z, purpose->asker,
+                        purpose->kind == GroupPurposeRules::Kind::Dungeon ? purpose->target : 0);
         if (asker && purpose->state == GroupPurposeRules::State::Assembling &&
             purpose->step == static_cast<uint8>(AssemblyRules::Step::City))
         {
@@ -126,6 +179,116 @@ bool NewRpgDoJoinAction::Gather(NewRpgInfo::DoJoin const& data, uint32 map, floa
 
     AssemblyMgr::Instance().PushCannotCome(data.asker, bot->GetGUID().GetCounter());
     RpgStatus::End(botAI, StatusEnd::Outcome::Abandoned, {.word = "cannot_come"});
+    return true;
+}
+
+bool NewRpgDoJoinAction::Hold(uint32 map, float x, float y, float z, uint32 asker, uint32 dungeon)
+{
+    // A member short of food or water walks on into the vendor's reach (the meeting radius is wider than the reach of
+    // an interaction), where the `provision vendor` trigger buys; a provisioned one stands within the meeting radius.
+    // A failed walk ends the status by itself (GoTo's typed end) and is not cannot_come: the request is handed over,
+    // the planner's Join starts the way again, and the provisions wait bounds it
+    WorldPosition const place(map, x, y, z);
+    if (!Provisions::Provisioned(bot))
+    {
+        GoTo(place, VENDOR_REACH_YARDS);
+        return true;
+    }
+    if (TakeQuests(map, x, y, asker, dungeon))
+        return true;
+    return Stand(map, x, y, z);
+}
+
+bool NewRpgDoJoinAction::TakeQuests(uint32 map, float x, float y, uint32 asker, uint32 dungeon)
+{
+    // The list is made once per purpose (DungeonQuests::Next): without a catalogue dungeon or its quests it is empty,
+    // so the world thread does not wait for it. A giver not found at its spawn, a failed walk or approach drops the
+    // giver's quests for this purpose, so the set-out is never held past the wait
+    std::shared_ptr<DungeonCatalog::Catalogue const> const catalogue = dungeon ? DungeonCatalog::Current() : nullptr;
+    DungeonCatalog::Entry const* entry = catalogue && catalogue->questsResolved ? catalogue->Find(dungeon) : nullptr;
+    std::optional<DungeonQuests::Visit> const visit = DungeonQuests::Next(bot, botAI, asker, entry, map, x, y);
+    if (!visit)
+        return false;
+
+    WorldObject* giver = nullptr;
+    if (bot->GetMapId() == visit->mapId && bot->GetDistance2d(visit->x, visit->y) <= GIVER_SEARCH_YARDS)
+    {
+        if (visit->isObject)
+            giver = bot->FindNearestGameObject(visit->entry, GIVER_SEARCH_YARDS);
+        else
+            giver = bot->FindNearestCreature(visit->entry, GIVER_SEARCH_YARDS);
+    }
+    if (!giver)
+    {
+        ::GoTo::Answer const walked =
+            GoTo(WorldPosition(visit->mapId, visit->x, visit->y, visit->z), GIVER_PLACE_REACH_YARDS);
+        if (walked != ::GoTo::Answer::Going)
+            DungeonQuests::DropGiver(bot, asker, visit->giver,
+                                     walked == ::GoTo::Answer::There ? "no_giver" : "unreachable", visit->yards);
+        return true;
+    }
+    ::GoTo::Answer const approached = Approach(giver->GetGUID());
+    if (approached == ::GoTo::Answer::Going)
+        return true;
+    if (approached == ::GoTo::Answer::Failed)
+    {
+        DungeonQuests::DropGiver(bot, asker, visit->giver, "unreachable", visit->yards);
+        return true;
+    }
+    TakeAt(giver->GetGUID(), asker, visit->giver, visit->quests, visit->yards);
+    return true;
+}
+
+void NewRpgDoJoinAction::TakeAt(ObjectGuid guid, uint32 asker, uint32 giver, std::vector<uint32> const& quests,
+                                float yards)
+{
+    // As InteractWithNpcOrGameObjectForQuest, limited to the listed quests: the giver's quest menu, the game's take
+    // check and its accept
+    WorldObject* object = ObjectAccessor::GetWorldObject(*bot, guid);
+    if (!object || !bot->CanInteractWithQuestGiver(object))
+    {
+        DungeonQuests::DropGiver(bot, asker, giver, "unreachable", yards);
+        return;
+    }
+    bot->PrepareQuestMenu(guid);
+    QuestMenu const& menu = bot->PlayerTalkClass->GetQuestMenu();
+    for (uint32 const id : quests)
+    {
+        bool offered = false;
+        for (uint8 idx = 0; idx < menu.GetMenuItemCount(); ++idx)
+            offered = offered || menu.GetItem(idx).QuestId == id;
+        Quest const* quest = sObjectMgr->GetQuestTemplate(id);
+        bool taken = false;
+        if (offered && quest && bot->GetQuestStatus(id) == QUEST_STATUS_NONE && bot->CanTakeQuest(quest, false) &&
+            bot->CanAddQuest(quest, false))
+        {
+            AcceptQuest(quest, guid);
+            taken = bot->GetQuestStatus(id) != QUEST_STATUS_NONE;
+        }
+        if (taken)
+        {
+            Planner::NoteBusiness(botAI);
+            botAI->RecordQuestAccepted(id);
+        }
+        DungeonQuests::Done(bot, asker, id, taken ? "taken" : (offered ? "refused" : "not_offered"), yards);
+    }
+}
+
+bool NewRpgDoJoinAction::Stand(uint32 map, float x, float y, float z)
+{
+    if (bot->GetMapId() == map &&
+        AssemblyRules::AtMeeting(bot->GetPositionX() - x, bot->GetPositionY() - y, bot->GetPositionZ() - z))
+        return true;
+    GoTo(WorldPosition(map, x, y, z), MEET_REACH_YARDS);
+    return true;
+}
+
+bool NewRpgDoJoinAction::GoIn(uint32 map, float x, float y, float z)
+{
+    // The cross-map walk goes by trip: the route's Portal link is its portal leg, which walks into the entrance's
+    // trigger (UsePortal), and the far teleport keeps the status that holds the trip. A refused or failed trip ends the
+    // status by itself with its typed end (GoTo); the planner's Join (GoesIn) starts it again
+    GoTo(WorldPosition(map, x, y, z), INSIDE_REACH_YARDS);
     return true;
 }
 

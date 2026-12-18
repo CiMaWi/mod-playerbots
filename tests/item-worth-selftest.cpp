@@ -17,6 +17,7 @@
 
 #include "ItemWorthRules.h"
 #include "LootInteraction.h"
+#include "QuestItemRules.h"
 
 using WorldTravel::OutletYield;
 
@@ -140,6 +141,63 @@ void CheckItemWorth()
     Check(WorldTravel::LowestWorthVictim(full) == 2, "full bags: junk goes before a kept item");
     Check(WorldTravel::LowestWorthVictim({{400, false}, {900, false}}) == 0,
           "full bags: the kept item goes only when everything else is worth more");
+
+    // Questing QU14 (QU.3): a quest item the bot owns is kept as one; an unowned one is an ordinary item. Its usage
+    // carries the answer into the facts (ItemUsageValue::ItemWorth)
+    auto const factsOf = [](WorldTravel::QuestItemTie const& tie)
+    {
+        ItemFacts facts;
+        facts.Kept = WorldTravel::OwnedQuestItem(tie);
+        return facts;
+    };
+    WorldTravel::QuestItemTie held;
+    held.wantedByLog = true;
+    Check(WorldTravel::ClassifyForSpace(factsOf(held)) == SpaceClass::Priceless,
+          "owned: an item a held quest wants stays priceless");
+    // A held quest's source item has no price: the log wants it all the same
+    WorldTravel::QuestItemTie source;
+    source.wantedByLog = true;
+    Check(WorldTravel::ItemWorth(WorldTravel::ClassifyForSpace(factsOf(source)), 0, 0, 1, 1.0f) ==
+              WorldTravel::WORTH_PRICELESS,
+          "owned: a held quest's source item without a price is never destroyed");
+    WorldTravel::QuestItemTie const loose;  // of the class "quest", wanted by no quest of the log, starts none
+    SpaceClass const looseClass = WorldTravel::ClassifyForSpace(factsOf(loose));
+    Check(looseClass == SpaceClass::Sell && WorldTravel::ItemWorth(looseClass, 125, 0, 2, 1.0f) == 250,
+          "unowned: a quest item with a price sells");
+    uint32_t const boundWorth = WorldTravel::ItemWorth(looseClass, 0, 0, 1, 1.0f);
+    std::vector<SpaceCandidate> const laden = {
+        {WorldTravel::WORTH_PRICELESS, false}, {250, false}, {boundWorth, false}, {40, false}};
+    Check(boundWorth == 0 && WorldTravel::LowestWorthVictim(laden) == 2,
+          "unowned: a bound quest item without a price goes first for space");
+
+    WorldTravel::QuestItemTie starter;
+    starter.startsQuest = true;
+    Check(WorldTravel::OwnedQuestItem(starter),
+          "a starter of a quest the bot could still take is owned (place, level, give-up do not count)");
+    WorldTravel::QuestItemTie done = starter;
+    done.starterDone = true;
+    Check(!WorldTravel::OwnedQuestItem(done), "a starter of a quest the bot has done is unowned");
+    WorldTravel::QuestItemTie barred = starter;
+    barred.starterBarred = true;
+    Check(!WorldTravel::OwnedQuestItem(barred), "a starter its class or race can never take is unowned");
+    done.wantedByLog = true;
+    Check(WorldTravel::OwnedQuestItem(done), "a done quest's starter a held quest wants stays owned");
+    Check(!WorldTravel::StarterOwned(done), "the done starter itself counts as no starter");
+}
+
+// QU51: the smart destroy's quest usage step takes no item the bot owns as a quest item, an unowned one stays
+void CheckDestroyKeepsOwned()
+{
+    // item entries stand for Item*: 100 and 300 are wanted by a quest of the log, 200 starts a done quest
+    std::vector<uint32_t> items = {100, 200, 300};
+    WorldTravel::EraseOwnedQuestItems(items, [](uint32_t entry) { return entry != 200; });
+    Check(items.size() == 1 && items[0] == 200, "destroy: the quest step keeps what a quest wants, takes the unowned");
+    std::vector<uint32_t> owned = {100, 300};
+    WorldTravel::EraseOwnedQuestItems(owned, [](uint32_t) { return true; });
+    Check(owned.empty(), "destroy: a quest step of owned items destroys nothing");
+    std::vector<uint32_t> none;
+    WorldTravel::EraseOwnedQuestItems(none, [](uint32_t) { return true; });
+    Check(none.empty(), "destroy: an empty quest step stays empty");
 }
 
 void CheckDestroy()
@@ -347,25 +405,13 @@ TripInput FullBotTrip(uint32_t sellableSlots, float walkMinutes)
 
 void CheckErrands()
 {
-    SlotMeasure measure;
-    uint32_t const now = 5000;
-    Check(!WorldTravel::ErrandDue(measure, WorldTravel::ERRAND_PRESSURE_PERCENT - 1, now),
-          "no check below the pressure");
-    Check(WorldTravel::ErrandDue(measure, WorldTravel::ERRAND_PRESSURE_PERCENT, now), "a check at the pressure");
-    WorldTravel::StampErrandCheck(measure, now);
-    Check(!WorldTravel::ErrandDue(measure, 100, now + WorldTravel::ERRAND_RETRY_MS - 1),
-          "cool-down: no check within the retry time of the last one");
-    Check(WorldTravel::ErrandDue(measure, 100, now + WorldTravel::ERRAND_RETRY_MS), "a check after the retry time");
-    // WB8b: a mail or bank errand starts the same check without bag pressure, under the same retry time
-    Check(!WorldTravel::ErrandRetryOver(measure, now + WorldTravel::ERRAND_RETRY_MS - 1) &&
-              WorldTravel::ErrandRetryOver(measure, now + WorldTravel::ERRAND_RETRY_MS) &&
-              WorldTravel::ErrandRetryOver(SlotMeasure{}, now),
-          "the retry time alone: none within it, one after it and one before any check");
-    SlotMeasure wrapped;
-    WorldTravel::StampErrandCheck(wrapped, UINT32_MAX - 1000);
-    Check(!WorldTravel::ErrandDue(wrapped, 100, 1000) &&
-              WorldTravel::ErrandDue(wrapped, 100, WorldTravel::ERRAND_RETRY_MS),
-          "the cool-down survives the millisecond clock wrapping");
+    // NQ29: the bags' level (BagsLevel) replaces the errand check's retry time; the trigger speaks at its crossings
+    Check(WorldTravel::BagsLevel(WorldTravel::ERRAND_PRESSURE_PERCENT - 1, WorldTravel::ERRAND_PRESSURE_PERCENT) ==
+                  WorldTravel::NeedLevel::None &&
+              WorldTravel::BagsLevel(WorldTravel::ERRAND_PRESSURE_PERCENT, WorldTravel::ERRAND_PRESSURE_PERCENT) ==
+                  WorldTravel::NeedLevel::Wanted &&
+              WorldTravel::BagsLevel(100, WorldTravel::ERRAND_PRESSURE_PERCENT) == WorldTravel::NeedLevel::Pressing,
+          "bags: none below the pressure, wanted at it, pressing when full");
 
     // Band 20-39 defaults: r 20, t 10, e 100; a full bot freeing 10 slots saves (60 - 200 / 11) minutes an hour
     Check(WorldTravel::TripWorthIt(FullBotTrip(10, 5.0f)),
@@ -417,23 +463,18 @@ void CheckErrands()
 
     // While looting, the trip counts only when the errand can start now
     TripInput const worthIt = FullBotTrip(10, 5.0f);
-    SlotMeasure looting;
-    Check(WorldTravel::LootWaitsForTrip(true, looting, 100, now, worthIt),
-          "loot waits for a trip the bot may start now");
-    Check(!WorldTravel::LootWaitsForTrip(false, looting, 100, now, worthIt),
+    Check(WorldTravel::LootWaitsForTrip(true, 100, worthIt), "loot waits for a trip the bot may start now");
+    Check(!WorldTravel::LootWaitsForTrip(false, 100, worthIt),
           "a questing bot (its status allows no errand) does not wait for a trip");
-    Check(!WorldTravel::LootWaitsForTrip(true, looting, WorldTravel::ERRAND_PRESSURE_PERCENT - 1, now, worthIt),
+    Check(!WorldTravel::LootWaitsForTrip(true, WorldTravel::ERRAND_PRESSURE_PERCENT - 1, worthIt),
           "below the pressure loot does not wait");
-    Check(!WorldTravel::LootWaitsForTrip(true, looting, 100, now, FullBotTrip(2, 5.0f)),
+    Check(!WorldTravel::LootWaitsForTrip(true, 100, FullBotTrip(2, 5.0f)),
           "loot does not wait for a trip not worth it");
-    WorldTravel::StampErrandCheck(looting, now);
-    Check(!WorldTravel::LootWaitsForTrip(true, looting, 100, now + 1000, worthIt),
-          "within the retry time of the last errand check loot does not wait");
     DestroyForSpaceInput questDrop;
     questDrop.LootWorth = WorldTravel::WORTH_PRICELESS;
     questDrop.VictimWorth = 100;
     questDrop.MarginPercent = 50;
-    questDrop.TripWorthIt = WorldTravel::LootWaitsForTrip(false, SlotMeasure(), 100, now, worthIt);
+    questDrop.TripWorthIt = WorldTravel::LootWaitsForTrip(false, 100, worthIt);
     Check(WorldTravel::ShouldDestroyFor(questDrop), "review 1: a questing bot destroys junk for a quest drop");
 }
 // Greys are no stock (upkeep WU31, CS.15): mod-junk-to-gold sells and destroys a looted grey at once, so it fills no
@@ -594,17 +635,131 @@ void CheckProfessionMaterials()
 }
 }  // namespace
 
+// NQ23: one answer to what a vendor visit sells. The count (one walk, SaleWalk) and the sale (which counts the bags
+// again at each stack) free the same stacks, whatever is kept
+void CheckSaleKeeps()
+{
+    using WorldTravel::SaleKeep;
+    using WorldTravel::SaleKeeps;
+    struct Result
+    {
+        uint32_t counted = 0;  // the stacks the count calls sold whole
+        uint32_t freed = 0;    // the stacks the sale leaves empty
+        uint32_t sold = 0;     // units sold
+        SaleKeep why = SaleKeep::None;
+    };
+    auto const run = [](SaleKeeps const& keeps, std::vector<uint32_t> bags, bool worn = false)
+    {
+        Result result;
+        uint32_t carried = 0;
+        for (uint32_t stack : bags)
+            carried += stack;
+        WorldTravel::SaleWalk walk{keeps, carried};
+        for (uint32_t stack : bags)
+        {
+            WorldTravel::SaleAnswer const answer = walk.Take(stack, worn);
+            result.counted += answer.Sell == stack;
+            if (answer.Why != SaleKeep::None)
+                result.why = answer.Why;
+        }
+        for (uint32_t& stack : bags)
+        {
+            uint32_t now = 0;
+            for (uint32_t other : bags)
+                now += other;
+            SaleKeeps mine = keeps;
+            mine.Worn = worn;
+            uint32_t const sell = WorldTravel::SaleOf(mine, stack, now).Sell;
+            stack -= sell;
+            result.sold += sell;
+            result.freed += sell && !stack;
+        }
+        return result;
+    };
+    auto const is = [](Result const& result, uint32_t stacks, uint32_t units, SaleKeep why)
+    { return result.counted == stacks && result.freed == stacks && result.sold == units && result.why == why; };
+
+    SaleKeeps quest;
+    quest.Quest = 40;
+    SaleKeeps reagent;
+    reagent.Reagent = 40;
+    SaleKeeps stock;
+    stock.Stock = 40;
+    std::vector<std::pair<SaleKeeps, SaleKeep>> const kinds = {
+        {quest, SaleKeep::Quest}, {reagent, SaleKeep::Reagent}, {stock, SaleKeep::Stock}};
+    for (auto const& [keeps, why] : kinds)
+    {
+        std::string const name = WorldTravel::SaleKeepWord(why);
+        Check(is(run(keeps, {20, 20}), 0, 0, why), "sale " + name + ": all kept sells and counts nothing");
+        Check(is(run(keeps, {20, 20, 5}), 0, 5, why),
+              "sale " + name + ": an excess below one stack sells part and frees no slot");
+        Check(is(run(keeps, {5, 20, 20}), 1, 5, why), "sale " + name + ": a stack that is the excess is sold whole");
+        Check(is(run(keeps, {20, 20, 20, 7}), 1, 27, why),
+              "sale " + name + ": several stacks, one whole and one partly, by a running total");
+    }
+    Check(is(run(SaleKeeps{}, {20, 7}), 2, 27, SaleKeep::None), "sale: nothing kept sells every stack whole");
+    Check(is(run(SaleKeeps{}, {1}, true), 0, 0, SaleKeep::Worn), "sale: a worn stack is kept");
+    SaleKeeps most;
+    most.Quest = 5;
+    most.Reagent = 40;
+    most.Stock = 10;
+    Check(is(run(most, {20, 20, 20}), 1, 20, SaleKeep::Reagent), "sale: the largest keep holds and names the reason");
+    Check(std::string(WorldTravel::SaleKeepWord(SaleKeep::Worn)) == "kept_worn", "sale: the worn word");
+}
+
+// Planner PN49 (PN.53): the kept stock is what a full bag gives up last; the units beyond it are ordinary items
+void CheckKeptStock()
+{
+    using WorldTravel::KeptStockFacts;
+    using WorldTravel::KeptUnits;
+    KeptStockFacts stone;
+    stone.Hearthstone = true;
+    Check(KeptUnits(stone, 0, 1) == 1, "kept stock: the hearthstone, with no stock to keep");
+
+    KeptStockFacts ammo;
+    ammo.UsableAmmo = true;
+    Check(KeptUnits(ammo, 1000, 600) == 600, "kept stock: usable ammunition below the stock is kept whole");
+    Check(KeptUnits(ammo, 1000, 1400) == 1000, "kept stock: usable ammunition beyond the stock keeps the stock");
+    Check(KeptUnits(KeptStockFacts{}, 1000, 600) == 0, "kept stock: ammunition the bot does not shoot is not kept");
+
+    KeptStockFacts water;
+    water.Provision = true;
+    Check(KeptUnits(water, 40, 5) == 5, "kept stock: water within the stock is kept");
+    Check(KeptUnits(water, 40, 55) == 40, "kept stock: water above the stock keeps the stock, the rest may go");
+    Check(KeptUnits(water, 0, 5) == 0, "kept stock: water demand keeps none of is not kept");
+    Check(KeptUnits(KeptStockFacts{}, 40, 5) == 0, "kept stock: an item no keeper decides is not kept");
+
+    // The loot destroy's walk (LootAction DestroyForLoot): a stack the kept units reach into stays whole, the later
+    // stacks of the item may go; space then passes over every kept stack and takes the junk
+    uint32_t left = KeptUnits(water, 40, 20 + 20 + 15);
+    std::vector<bool> keptStacks;
+    for (uint32_t const stack : {20u, 20u, 15u})
+        keptStacks.push_back(WorldTravel::TakeKeptStack(left, stack));
+    Check(keptStacks == std::vector<bool>{true, true, false}, "kept stock: the stacks beyond the stock may go");
+    left = KeptUnits(water, 30, 20 + 20);
+    keptStacks.clear();
+    for (uint32_t const stack : {20u, 20u})
+        keptStacks.push_back(WorldTravel::TakeKeptStack(left, stack));
+    Check(keptStacks == std::vector<bool>{true, true}, "kept stock: a stack the kept units reach into stays whole");
+
+    std::vector<SpaceCandidate> bags = {{5, true}, {30, false}, {1, true}};  // water kept, junk, the stone
+    Check(WorldTravel::LowestWorthVictim(bags) == 1, "kept stock: a full bag's destroy takes the junk, not the water");
+}
+
 int main()
 {
     CheckBands();
     CheckItemWorth();
     CheckDestroy();
+    CheckDestroyKeepsOwned();
     CheckMeasure();
     CheckTravel();
     CheckSlotWorth();
     CheckBagPurchase();
     CheckErrands();
     CheckGreys();
+    CheckSaleKeeps();
+    CheckKeptStock();
     CheckProfessionMaterials();
 
     std::cout << passed << " passed, " << failed << " failed\n";

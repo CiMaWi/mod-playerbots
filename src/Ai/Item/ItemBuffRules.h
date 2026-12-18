@@ -105,6 +105,27 @@ constexpr std::uint32_t BUFF_CHECK_MS = 60000;
 constexpr std::uint32_t BUFF_RETRY_MS = 1000;
 constexpr std::uint32_t BUFF_QUEUE_MS = 30000;
 constexpr std::uint32_t BUFF_RENEW_MS = 180000;
+// A buff food gives its buff after 10 s of sitting (NQ.5): the wait the picker asks for after such a meal
+constexpr std::uint32_t BUFF_MEAL_MS = 11000;
+
+// A sitting bot stands up once what its meal restores is full (the user, 2026-11-28). A buff meal is held until the
+// buff is there (NQ.5): its health and mana are usually full already
+inline bool MealStandsUp(bool eats, bool fullHealth, bool drinks, bool fullMana, bool buffMeal)
+{
+    return !buffMeal && (eats || drinks) && (!eats || fullHealth) && (!drinks || fullMana);
+}
+
+// PT8: what `drink` (and its item count) takes: a drink (the use spell's category 59) first; without one a food
+// (category 11) only if its spell restores mana (the conjured mana foods). Plain food sat a bot that needed only mana,
+// the full bar stood it again and the rest sat it with the next piece, its mana never filling (PT7b loop B)
+constexpr std::uint32_t SPELL_CATEGORY_FOOD = 11;
+constexpr std::uint32_t SPELL_CATEGORY_DRINK = 59;
+
+constexpr bool DrinkTakes(std::uint32_t spellCategory, bool restoresMana, bool drinkHeld)
+{
+    return spellCategory == SPELL_CATEGORY_DRINK ||
+           (!drinkHeld && spellCategory == SPELL_CATEGORY_FOOD && restoresMana);
+}
 
 // The stats a buff's auras raise, the index of the weights. Words: see BUFF_STAT_WORDS
 enum class BuffStat : std::uint8_t

@@ -192,9 +192,11 @@ struct RouteCostTotals
 
 // Server side (PlannerService.cpp). Map thread: the stuck book's current edges and the route tuning for a goals job.
 // Worker: the job's travel hook over the published graph from the bot's route snapshot; its end records the counts
-// (RouteCostTotals, the PerfMonitor row "planner route cost"); empty while the graph is not ready
+// (RouteCostTotals, the PerfMonitor row "planner route cost"); empty while the graph is not ready. A cap of its own
+// gives a search an allowance apart from the class quests' (NQ7: the far trainer, NeedBridge::TRAINER_SEARCHES)
 RouteCostInputs RouteCostInputsNow();
-TravelCost JobTravel(RouteCostInputs const& inputs, TravelRoute::Snapshot const& bot);
+TravelCost JobTravel(RouteCostInputs const& inputs, TravelRoute::Snapshot const& bot,
+                     std::uint32_t cap = ROUTE_SEARCHES_PER_JOB);
 }  // namespace Planner
 
 #endif

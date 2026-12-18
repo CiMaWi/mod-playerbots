@@ -76,6 +76,10 @@ struct Chaser
     time_t lastExtension = 0;  // the creature's last leash extension (game time, seconds) at the last update
     ChaserState state = ChaserState::Chasing;
     bool joined = false;  // entered the fight during the walk
+    // Its speed (AS2): the yards and ms of the updates it moved through from end to end, while it chased
+    float lastX = 0.0f, lastY = 0.0f, run = 0.0f;
+    uint32 runMs = 0;
+    bool moving = false;
 };
 
 // A walk (AwarenessWalk.h). The world thread posts it, the bot's map thread takes it, follows it and ends it. The map
@@ -95,6 +99,10 @@ struct Walk
     float lastX = 0.0f, lastY = 0.0f, walked = 0.0f;
     uint32 refused = 0;  // updates whose MoveTo was refused (rooted, stunned, a move pending)
     uint32 evaded = 0;
+    // AS2: the blows (updates whose health fell), the first one's gap, the dazes, the bot's speed as the chasers'
+    uint32 lastMs = 0, lastHealth = 0, blows = 0, dazes = 0, runMs = 0;
+    float firstBlowGap = -1.0f, run = 0.0f;
+    bool moving = false, dazed = false;
     std::vector<Chaser> chasers;
     std::vector<uint64> auras;  // spell << 8 | kind, each written once
 };
@@ -111,6 +119,24 @@ int64 Tenths(float yards) { return static_cast<int64>(std::lround(yards * 10.0f)
 void Mark(Player* bot, char const* word, uint32 id, int64 amount)
 {
     EventLog::Emit(bot, EventLog::EventType::Mark, word, id, amount);
+}
+
+bool Moving(Unit const* unit) { return !unit->movespline->Finalized(); }
+
+// The 2D centre distance to the nearest chasing creature and its entry; -1 yd when none is on the map
+std::pair<float, uint32> NearestGap(Player* bot, Walk const& walk)
+{
+    std::pair<float, uint32> nearest{-1.0f, 0};
+    for (Chaser const& chaser : walk.chasers)
+    {
+        if (chaser.state != ChaserState::Chasing)
+            continue;
+        Creature* creature = ObjectAccessor::GetCreature(*bot, chaser.guid);
+        float const gap = creature ? creature->GetExactDist2d(bot) : -1.0f;
+        if (gap >= 0.0f && (nearest.first < 0.0f || gap < nearest.first))
+            nearest = {gap, chaser.entry};
+    }
+    return nearest;
 }
 
 bool Known(Walk const& walk, ObjectGuid guid)
@@ -135,6 +161,9 @@ void AddChasers(Player* bot, Walk& walk, bool joined)
         chaser.entry = creature->GetEntry();
         chaser.lastExtension = creature->GetLastLeashExtensionTime();
         chaser.joined = joined;
+        chaser.lastX = creature->GetPositionX();
+        chaser.lastY = creature->GetPositionY();
+        chaser.moving = Moving(creature);
         walk.chasers.push_back(chaser);
         if (!joined)
             continue;
@@ -159,6 +188,13 @@ bool StartWalk(PlayerbotAI* botAI, Player* bot, Walk& walk)
     AddChasers(bot, walk, false);
     if (walk.chasers.empty())
         return false;
+
+    walk.lastMs = walk.startMs;
+    walk.lastHealth = walk.startHealth;
+    walk.moving = Moving(bot);
+    auto const [gap, entry] = NearestGap(bot, walk);
+    LOG_INFO("playerbots", "[AW] {} walk gap: creature {} at {:.1f} yd", bot->GetName(), entry, gap);
+    Mark(bot, "walk_gap", entry, Tenths(gap));
 
     if (walk.away)
     {
@@ -226,8 +262,29 @@ void NoteAura(Player* bot, Walk& walk, uint32 spell, uint32 kind)
     Mark(bot, "walk_aura", spell, kind);
 }
 
+// An update whose health fell: a blow (one creature a case; a damage over time counts too)
+void NoteBlow(Player* bot, Walk& walk)
+{
+    ++walk.blows;
+    float const gap = NearestGap(bot, walk).first;
+    if (walk.firstBlowGap < 0.0f)
+        walk.firstBlowGap = gap;
+    LOG_INFO("playerbots", "[AW] {} walk blow {}: after {} ms at {:.1f} yd, hp {}/{}", bot->GetName(), walk.blows,
+             SinceMs(walk), gap, bot->GetHealth(), walk.maxHealth);
+    Mark(bot, "walk_blow", SinceMs(walk), Tenths(gap));
+}
+
 void NoteAuras(Player* bot, Walk& walk)
 {
+    bool const dazed = bot->HasAura(SPELL_DAZED);
+    if (dazed && !walk.dazed)
+    {
+        ++walk.dazes;
+        LOG_INFO("playerbots", "[AW] {} walk daze {}: after {} ms", bot->GetName(), walk.dazes, SinceMs(walk));
+        Mark(bot, "walk_daze", walk.dazes, SinceMs(walk));
+    }
+    walk.dazed = dazed;
+
     bool rootAura = false, stunAura = false;
     for (AuraEffect const* effect : bot->GetAuraEffectsByType(SPELL_AURA_MOD_DECREASE_SPEED))
         NoteAura(bot, walk, effect->GetId(), effect->GetId() == SPELL_DAZED ? AURA_DAZE : AURA_SLOW);
@@ -247,7 +304,7 @@ void NoteAuras(Player* bot, Walk& walk)
         NoteAura(bot, walk, 0, AURA_STUN);
 }
 
-void FollowChasers(Player* bot, Walk& walk)
+void FollowChasers(Player* bot, Walk& walk, uint32 stepMs)
 {
     for (Chaser& chaser : walk.chasers)
     {
@@ -267,6 +324,16 @@ void FollowChasers(Player* bot, Walk& walk)
         if (!creature->IsInEvadeMode())
         {
             chaser.lastExtension = creature->GetLastLeashExtensionTime();
+            bool const moving = Moving(creature);
+            if (chaser.moving && moving)
+            {
+                chaser.run +=
+                    std::hypot(creature->GetPositionX() - chaser.lastX, creature->GetPositionY() - chaser.lastY);
+                chaser.runMs += stepMs;
+            }
+            chaser.moving = moving;
+            chaser.lastX = creature->GetPositionX();
+            chaser.lastY = creature->GetPositionY();
             continue;
         }
 
@@ -298,11 +365,21 @@ void EndWalk(Player* bot, Walk const& walk, uint32 outcome)
                     : chaser.state == ChaserState::Evaded ? "evaded"
                     : chaser.state == ChaserState::Died   ? "died"
                                                           : "gone");
+    float chaserRun = 0.0f;
+    uint32 chaserMs = 0;
+    for (Chaser const& chaser : walk.chasers)
+    {
+        chaserRun += chaser.run;
+        chaserMs += chaser.runMs;
+    }
+    float const botSpeed = walk.runMs ? walk.run * IN_MILLISECONDS / walk.runMs : 0.0f;
+    float const chaserSpeed = chaserMs ? chaserRun * IN_MILLISECONDS / chaserMs : 0.0f;
     LOG_INFO("playerbots",
              "[AW] {} walk end {}: after {} ms, walked {:.1f} yd, arrived {}, lost {} of 1000 health, refused {}, "
-             "chasers{}",
+             "chasers{}; blows {}, first at {:.1f} yd, dazes {}, speed bot {:.2f} chasers {:.2f} yd/s",
              bot->GetName(), words[outcome], walk.started ? SinceMs(walk) : 0, walk.walked, walk.arrived ? 1 : 0, lost,
-             walk.refused, chasers.str());
+             walk.refused, chasers.str(), walk.blows, walk.firstBlowGap, walk.dazes, botSpeed, chaserSpeed);
+    Mark(bot, "walk_speed", static_cast<uint32>(Tenths(botSpeed)), Tenths(chaserSpeed));
     Mark(bot, "walk_end", outcome, lost);
 }
 
@@ -321,10 +398,25 @@ std::optional<uint32> Step(PlayerbotAI* botAI, Player* bot, Walk& walk)
     if (!bot->IsInWorld() || bot->GetMapId() != walk.mapId)
         return OUTCOME_GONE;
 
-    walk.lowestHealth = std::min(walk.lowestHealth, bot->GetHealth());
-    walk.walked += std::hypot(bot->GetPositionX() - walk.lastX, bot->GetPositionY() - walk.lastY);
+    uint32 const now = getMSTime();
+    uint32 const stepMs = getMSTimeDiff(walk.lastMs, now);
+    walk.lastMs = now;
+    uint32 const health = bot->GetHealth();
+    walk.lowestHealth = std::min(walk.lowestHealth, health);
+    if (health < walk.lastHealth)
+        NoteBlow(bot, walk);
+    walk.lastHealth = health;
+    float const step = std::hypot(bot->GetPositionX() - walk.lastX, bot->GetPositionY() - walk.lastY);
+    walk.walked += step;
     walk.lastX = bot->GetPositionX();
     walk.lastY = bot->GetPositionY();
+    bool const moving = Moving(bot);
+    if (walk.moving && moving)
+    {
+        walk.run += step;
+        walk.runMs += stepMs;
+    }
+    walk.moving = moving;
     if (!walk.arrived && bot->GetExactDist2d(walk.x, walk.y) <= ARRIVED_YARDS)
     {
         walk.arrived = true;
@@ -339,7 +431,7 @@ std::optional<uint32> Step(PlayerbotAI* botAI, Player* bot, Walk& walk)
 
     NoteAuras(bot, walk);
     AddChasers(bot, walk, true);
-    FollowChasers(bot, walk);
+    FollowChasers(bot, walk, stepMs);
     if (std::none_of(walk.chasers.begin(), walk.chasers.end(),
                      [](Chaser const& c) { return c.state == ChaserState::Chasing; }))
         return OUTCOME_RESET;

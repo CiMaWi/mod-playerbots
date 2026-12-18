@@ -76,8 +76,11 @@ enum class FailReason : std::uint8_t
     NoCrossing,
     CrossingFailed,  // WT70c: every stored boarding row of the stop failed while the vessel stood
     Teleport,        // a class teleport leg (PA117g): its cast was refused, or the leg ran out of time where it began
-    Moved,     // a near teleport landed beyond a direct walk from the walk's last order (pathing PA115e): a replan
-    NoArrival  // a portal leg's time ran out before the bot stood at its arrival (PortalArrived, pathing PA164)
+    Moved,      // a near teleport landed beyond a direct walk from the walk's last order (pathing PA115e): a replan
+    NoArrival,  // a portal leg's time ran out before the bot stood at its arrival (PortalArrived, pathing PA164)
+    // awareness AS18c (AS.33, AS.55): the walk found no way round a creature on it (Steering::TakeBlocked): the
+    // stretch is given up, its graph link or the piece from the bot's spot (BlockedFrom)
+    WayBlocked
 };
 
 // Transport event sources (EventLog::Emit(bot, EventType::Transport, TransportSource(event), entry, amount)), id = the
@@ -92,25 +95,26 @@ enum class TransportEvent : std::uint8_t
 {
     Attempt,  // the bot reached its first row's dock point
     Boarded,
-    Arrived,        // off the transport at the leg's end
-    Missed,         // the transport left the dock without the bot
-    Leave,          // aboard, the transport stands at the leg's end: the bot walks off
-    StuckAboard,    // the transport left the leg's end with the bot still aboard after a leave
-    NoExit,         // the far stop's leaving rows are all spent: the leg rides back
-    OffFirst,       // a pending trip operation waits until the bot is ashore
-    Lost,           // verified membership loss without a safe exit
-    Back,           // after a no_exit, off the transport where it boarded, by that stop's leaving rows
-    Cross,          // a crossing by a stored row was issued
-    Crossed,        // boarded or exited by it
-    CrossFailed,    // cancelled while the vessel stood: the row is spent
-    CrossCut,       // the vessel left during it
-    NoCrossing,     // no usable row, or a vessel without a mesh
-    Place,          // aboard: the place on the deck
-    OffDeck,        // a deck move ended off the vessel's mesh (the corner-cut watch)
-    Fight,          // the leg ended after a fight aboard
-    FollowTimeout,  // a follower's owed ride ran out of the wait clock (WT70e)
-    Left,           // ashore after a get-off without a trip (PA39b, DecideVesselLeave)
-    StrandedHearth  // PA76 (G414): a rider that cannot get off takes its hearthstone (StrandedStep)
+    Arrived,         // off the transport at the leg's end
+    Missed,          // the transport left the dock without the bot
+    Leave,           // aboard, the transport stands at the leg's end: the bot walks off
+    StuckAboard,     // the transport left the leg's end with the bot still aboard after a leave
+    NoExit,          // the far stop's leaving rows are all spent: the leg rides back
+    OffFirst,        // a pending trip operation waits until the bot is ashore
+    Lost,            // verified membership loss without a safe exit
+    Back,            // after a no_exit, off the transport where it boarded, by that stop's leaving rows
+    Cross,           // a crossing by a stored row was issued
+    Crossed,         // boarded or exited by it
+    CrossFailed,     // cancelled while the vessel stood: the row is spent
+    CrossCut,        // the vessel left during it
+    NoCrossing,      // no usable row, or a vessel without a mesh
+    Place,           // aboard: the place on the deck
+    OffDeck,         // a deck move ended off the vessel's mesh (the corner-cut watch)
+    Fight,           // the leg ended after a fight aboard
+    FollowTimeout,   // a follower's owed ride ran out of the wait clock (WT70e)
+    Left,            // ashore after a get-off without a trip (PA39b, DecideVesselLeave)
+    StrandedHearth,  // PA76 (G414): a rider that cannot get off takes its hearthstone (StrandedStep)
+    LetGo            // PA170: a bot leader let a car go for followers not at the dock yet (StepTransport)
 };
 
 // A Transport event for the follower to send (Trip::transportNotes)
@@ -360,6 +364,10 @@ struct Trip
     std::uint32_t posedMs{0};
     // WT70d-b: the bot's followers were woken as this transport leg started (once per leg; StartLeg resets it)
     bool followersWoken{false};
+    // PA170 (design case 3 rule 2): the bot lets the car at the dock go for its followers (carHeld), or let one go and
+    // boards the next whatever happens (carLetGo). StartLeg resets both
+    bool carHeld{false};
+    bool carLetGo{false};
     // WT70c round 2: when the last scan was taken; the tracked crossing (issued at crossMs, 0: none; its event amount)
     // and its end without success, whose verdict waits for the next scan (cancelled: the vessel still at the pose
     // spends the row, gone it was cut); the from-stop's leaving rows spent on the way back (Boarding::Back); whether

@@ -10,9 +10,11 @@
 #include <unordered_set>
 
 #include "ArenaCcSpells.h"
+#include "Awareness.h"
 #include "CcTacticStrategy.h"
 #include "Chat.h"
 #include "Event.h"
+#include "FoodActions.h"
 #include "GenericBuffUtils.h"
 #include "Group.h"
 #include "ItemTemplate.h"
@@ -23,6 +25,7 @@
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
 #include "ServerFacade.h"
+#include "SpellMgr.h"
 #include "WorldPacket.h"
 
 using ai::buff::BuffBelowRefreshTarget;
@@ -62,12 +65,27 @@ bool CastSpellAction::isUseful()
     if (!spellTarget || !spellTarget->IsInWorld() || spellTarget->GetMapId() != bot->GetMapId())
         return false;
 
+    // PT8: a meal-seated bot's cast that can wait is not useful, so the engine goes on to the rest, which keeps it
+    // seated (PlayerbotAI::CastSpell refuses the same for the actions that do not ask this)
+    if (bot->IsSitState())
+    {
+        SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(AI_VALUE2(uint32, "spell id", spell));
+        if (RestToFullAction::CastKeepsMeal(bot, spellInfo, spellTarget))
+            return false;
+    }
+
     // float combatReach = bot->GetCombatReach() + target->GetCombatReach();
     // if (!PlayerbotAI::IsRanged(bot))
     //     combatReach += 4.0f / 3.0f;
 
     return AI_VALUE2(bool, "spell cast useful", spell);
            // && ServerFacade::instance().GetDistance2d(bot, target) <= (range + combatReach);
+}
+
+bool CastSpellAction::AutoRepeatsAt(Player* bot, Unit* target)
+{
+    Spell* const autoRepeat = bot->GetCurrentSpell(CURRENT_AUTOREPEAT_SPELL);
+    return target && autoRepeat && autoRepeat->m_targets.GetUnitTargetGUID() == target->GetGUID();
 }
 
 bool CastSpellAction::isPossible()
@@ -132,8 +150,10 @@ bool CastAuraSpellAction::isUseful()
     if (!GetTarget() || !CastSpellAction::isUseful())
         return false;
 
+    // A Renewal row asks within its lead (CF.79): the action does not refuse what the rule made due
     Aura* aura = botAI->GetAura(spell, GetTarget(), isOwner, checkDuration);
-    return BuffBelowRefreshTarget(botAI, aura, beforeDuration);
+    return BuffBelowRefreshTarget(botAI, aura, beforeDuration) ||
+           ai::buff::WithinRenewalLead(bot, aura, AI_VALUE2(uint32, "spell id", spell));
 }
 
 bool CastBuffSpellAction::isUseful()
@@ -143,7 +163,8 @@ bool CastBuffSpellAction::isUseful()
         return false;
 
     Aura* aura = botAI->GetAura(spell, target, isOwner, checkDuration);
-    return BuffBelowRefreshTarget(botAI, aura, beforeDuration);
+    return BuffBelowRefreshTarget(botAI, aura, beforeDuration) ||
+           ai::buff::WithinRenewalLead(bot, aura, AI_VALUE2(uint32, "spell id", spell));
 }
 
 bool CastBuffSpellAction::Execute(Event /*event*/)
@@ -293,6 +314,15 @@ CastShootAction::CastShootAction(
     }
 }
 
+bool CastShootAction::isUseful()
+{
+    // The filler is useless while the weapon already shoots at the target (CF.80)
+    if (AutoRepeatsAt(bot, GetTarget()))
+        return false;
+
+    return CastSpellAction::isUseful();
+}
+
 bool CastShootAction::isPossible()
 {
     if (shootSpellId)
@@ -393,6 +423,11 @@ bool CastDebuffSpellAction::isUseful()
             CcGroupLosesControl(static_cast<uint8>(GetDiminishingReturnsGroupForSpell(GetCcAuraSpell(info), false))))
             return true;
     }
+
+    // AS12b (AS.36, tentative): in a flight only the gate's hinders run, whose worth is the slow, root or stun on the
+    // chaser, not the debuff's damage, so the life time does not apply
+    if (Awareness::Fleeing(botAI))
+        return true;
 
     return (target->GetHealth() / AI_VALUE(float, "estimated group dps")) >= needLifeTime;
 }

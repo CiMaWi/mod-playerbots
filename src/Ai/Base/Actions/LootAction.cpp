@@ -32,7 +32,9 @@
 #include "PlayerbotSpellRepository.h"
 #include "Playerbots.h"
 #include "PvpGearMgr.h"
+#include "SellAction.h"
 #include "ServerFacade.h"
+#include "Steering.h"
 #include "TestConstraints.h"
 #include "TravelLegRules.h"
 #include "UseItemAction.h"
@@ -83,7 +85,8 @@ bool DestroyForLoot(PlayerbotAI* botAI, AiObjectContext* context, uint32 lootWor
     float const sellMultiplier = static_cast<float>(sRandomPlayerbotMgr.GetSellMultiplier(bot));
     std::vector<WorldTravel::SpaceCandidate> candidates;
     candidates.reserve(visitor.items.size());
-    uint32 sellableSlots = 0;
+    // The kept stock (planner PN49): a stack the kept units not yet met reach into stays whole
+    ItemUse::KeptStacks keptStock(botAI);
     for (Item* item : visitor.items)
     {
         WorldTravel::SpaceCandidate candidate;
@@ -92,7 +95,9 @@ bool DestroyForLoot(PlayerbotAI* botAI, AiObjectContext* context, uint32 lootWor
         // one may go. Mana gems carry no conjured flag; their limit category (ItemLimitCategory.dbc 4) holds them all
         ItemTemplate const* proto = item->GetTemplate();
         bool const conjured = proto->IsConjuredConsumable() || proto->ItemLimitCategory == MANA_GEM_LIMIT_CATEGORY;
-        candidate.Protected = !WorldTravel::InGeneralSlot(bot, item) || PvpGearMgr::Instance().IsWornItem(bot, item) ||
+        bool const inKeptStock = keptStock.Take(item);
+        candidate.Protected = inKeptStock || !WorldTravel::InGeneralSlot(bot, item) ||
+                              PvpGearMgr::Instance().IsWornItem(bot, item) ||
                               (conjured && bot->CanUseItem(proto) == EQUIP_ERR_OK);
         if (!candidate.Protected)
         {
@@ -103,9 +108,6 @@ bool DestroyForLoot(PlayerbotAI* botAI, AiObjectContext* context, uint32 lootWor
                 usage == ITEM_USAGE_DISENCHANT
                     ? ItemUsageValue::DisenchantOutletOf(botAI, item->GetTemplate()).worthEach
                     : 0);
-            if (WorldTravel::CountsAsSellable(item->GetTemplate()->Quality == ITEM_QUALITY_POOR,
-                                              usage == ITEM_USAGE_VENDOR || usage == ITEM_USAGE_AH))
-                ++sellableSlots;
         }
 
         candidates.push_back(candidate);
@@ -125,10 +127,10 @@ bool DestroyForLoot(PlayerbotAI* botAI, AiObjectContext* context, uint32 lootWor
         float const walkMinutes = WorldTravel::WalkMinutes(
             bot->GetExactDist(measure.VendorX, measure.VendorY, measure.VendorZ), bot->GetSpeed(MOVE_RUN));
         input.TripWorthIt = WorldTravel::LootWaitsForTrip(
-            WorldTravel::ErrandMayStart(botAI), measure, AI_VALUE(uint8, "bag space"), getMSTime(),
+            WorldTravel::ErrandMayStart(botAI), AI_VALUE(uint8, "bag space"),
             WorldTravel::MakeTripInput(measure, config.SlotBands[WorldTravel::LevelBand(bot->GetLevel())],
-                                       WorldTravel::FreeGeneralSlots(bot), sellableSlots, walkMinutes,
-                                       config.ErrandNextStopMinutes));
+                                       WorldTravel::FreeGeneralSlots(bot), SellAction(botAI).ReadSale().slots,
+                                       walkMinutes, config.ErrandNextStopMinutes));
     }
     input.LootWorth = lootWorth;
     input.VictimWorth = candidates[victim].Worth;
@@ -214,13 +216,31 @@ bool LootAction::Execute(Event /*event*/)
     return true;
 }
 
+namespace
+{
+// A member a person plays (a client's player or a self bot), so a free-for-all group's loot is theirs
+bool HasPersonMember(Group* group)
+{
+    for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+    {
+        if (IsPersonPlayer(ref->GetSource()))
+            return true;
+    }
+
+    return false;
+}
+}  // namespace
+
 bool LootAction::isUseful()
 {
     if (AI_VALUE(LootObjectStack*, "available loot")->HasInteraction())
         return false;
 
-    if (!sPlayerbotAIConfig.FreeMethodLoot && bot->GetGroup() && bot->GetGroup()->GetLootMethod() == FREE_FOR_ALL &&
-        !IsSelfBot(bot))
+    // Free for all: bots leave the loot to the people of the group; a group of bots alone (a questing group, WS.27)
+    // loots its kills
+    Group* group = bot->GetGroup();
+    if (!sPlayerbotAIConfig.FreeMethodLoot && group && group->GetLootMethod() == FREE_FOR_ALL && !IsSelfBot(bot) &&
+        HasPersonMember(group))
         return false;
 
     LootObject lootTarget = AI_VALUE(LootObject, "loot target");
@@ -289,7 +309,7 @@ struct OpenLootAction::InteractionAdapter
 
     bool PrepareMotion()
     {
-        if (Bot.isMoving())
+        if (Bot.isMoving() && !Steering::Refuses(Action.botAI))
         {
             Bot.StopMoving();
             Action.botAI->SetNextCheckDelay(sPlayerbotAIConfig.LootDelay);

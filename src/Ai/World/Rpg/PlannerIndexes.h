@@ -23,6 +23,7 @@
 #include <vector>
 
 #include "ContentLocks.h"
+#include "FarTaste.h"
 
 // What the planner reads (travel plan WT12b, PLAN 3.8): the immutable indexes (zones, services, hubs) built once on a
 // worker from a copy the world thread gathered, and the crowding counts the world thread publishes every few seconds.
@@ -212,6 +213,7 @@ struct SpawnRecord
     bool hostileToAlliance{false};
     bool hostileToHorde{false};
     std::uint32_t spawnId{0};  // NR9: its spawn in creature or gameobject data (the map's spawn id store finds it)
+    bool civilian{false};      // a creature the core flags civilian: it does not attack
 };
 
 struct ZoneRecord
@@ -228,6 +230,8 @@ struct GatherInput
     std::vector<SpawnRecord> spawns;
     std::vector<ZoneRecord> zones;
     std::uint32_t unresolved{0};  // spawns without a map or area at gather time, skipped
+    // The user, 2026-12-14 (zone balance): each zone's size, its killable normal-mob spawns (FarTaste::ZoneDraws)
+    std::unordered_map<std::uint32_t, std::uint32_t> zoneMobs;
 };
 
 struct GatherLeftOut
@@ -267,6 +271,7 @@ struct Service
     PlaceSide side{PlaceSide::None};  // LC18g: a creature's by its reactions; an object (mailbox, station) its town's,
                                       // neutral outside one
     std::uint32_t spawnId{0};         // NR9: the spawn's id (SpawnRecord::spawnId)
+    bool civilian{false};             // SpawnRecord::civilian
 };
 
 struct Hub
@@ -482,12 +487,15 @@ public:
     std::vector<ZoneRecord> zones;  // sorted by zone id
     std::vector<Service> services;  // in a canonical order (map, position, entry)
     std::vector<Hub> hubs;          // ordered by map, then their first spawn
+    // The user, 2026-12-14 (zone balance): zone -> its killable normal-mob spawns, its size (FarTaste::ZoneDraws)
+    std::unordered_map<std::uint32_t, std::uint32_t> zoneMobs;
     IndexStats stats;
 
     static PlannerIndexes Build(GatherInput input)
     {
         PlannerIndexes indexes;
         indexes.stats.unresolved = input.unresolved;
+        indexes.zoneMobs = std::move(input.zoneMobs);
         indexes.BuildZones(std::move(input.zones));
         indexes.BuildServices(std::move(input.spawns));
         indexes.BuildHubs();
@@ -563,6 +571,17 @@ public:
     {
         return NearestWhere(
             ServiceKind::Station, mapId, x, y, z, k, [focus](Service const& s) { return s.focus == focus; }, maxYards);
+    }
+
+    // The maps that hold a service of the kind, in map order (NQ7: a class trainer on any map)
+    std::vector<std::uint32_t> MapsWith(ServiceKind kind) const
+    {
+        std::vector<std::uint32_t> maps;
+        for (auto const& [tag, bounds] : _bounds)
+            if ((tag >> 24) == static_cast<std::uint32_t>(kind))
+                maps.push_back(tag & 0xFFFFFFu);
+        std::sort(maps.begin(), maps.end());
+        return maps;
     }
 
     // Every service of the kind on the map, nearest first; within maxYards when given
@@ -709,7 +728,7 @@ private:
                                 spawn.mailbox || spawn.focus
                                     ? PlaceSide::Neutral
                                     : SideOfReactions(spawn.answered, spawn.hostileToAlliance, spawn.hostileToHorde),
-                                spawn.spawnId});
+                                spawn.spawnId, spawn.civilian});
             std::int32_t const cx = Detail::Cell(spawn.x, SERVICE_CELL_YARDS);
             std::int32_t const cy = Detail::Cell(spawn.y, SERVICE_CELL_YARDS);
             for (ServiceKind const kind : kinds)
@@ -853,6 +872,21 @@ struct CrowdingSnapshot
     std::uint32_t takenMs{0};
     std::uint64_t sequence{0};         // the refresh's number, from 1
     std::uint32_t positionLookups{0};  // players whose zone and area were pending and looked up in the pass
+    // Questing-4 QU23b (QU.37): node -> the bots whose running order is a field order at it
+    // (GoalApply::FieldOrderNode); players hold no order. Node ids are unique across maps
+    std::unordered_map<std::uint32_t, std::uint32_t> fieldBots;
+    std::uint32_t fieldOrders{0};
+    // The user, 2026-12-14 (zone balance): each sized zone's draw from this pass's players and the indexes' sizes
+    // (FarTaste::ZoneDraws); empty before the indexes are ready
+    std::vector<FarTaste::ZoneDraw> zoneDraws;
+
+    void AddFieldOrder(std::uint32_t node)
+    {
+        if (!node)
+            return;
+        ++fieldBots[node];
+        ++fieldOrders;
+    }
 
     void Add(std::uint32_t mapId, std::uint32_t zoneId, std::uint32_t areaId, bool bot, bool gathering = false)
     {

@@ -42,12 +42,16 @@ constexpr float LOCAL_RANGE_YARDS = 70.0f;
 constexpr float APPROACH_RANGE_YARDS = 1000.0f;
 // An approach's search and a local piece's judge take no way dearer than APPROACH_STRETCH times the straight distance,
 // or APPROACH_FLOOR_YARDS where that is more (pathing PA115e): a way far round (across a lift, round a wall) is the
-// travel graph's, and the search ends at the bound instead of flooding the floor. The core's CostBound
-// (SearchBound.h, pathing PA158) is this rule; a chase's, follow's and fight's search take a flat bound of their own
-// (FIGHT_COST_BOUND_YARDS)
+// travel graph's, and the search ends at the bound instead of flooding the floor. The floor is the yards a trip leaves
+// or joins its route by on foot (TravelLegs::LEAVE_YARDS), so a way that walk takes is walked here too (pathing
+// PA196); beyond it the bound is the core's CostBound (SearchBound.h, pathing PA158). A chase's, follow's and fight's
+// search take a flat bound of their own (FIGHT_COST_BOUND_YARDS)
 constexpr float APPROACH_STRETCH = Acore::CornerPath::APPROACH_STRETCH;
-constexpr float APPROACH_FLOOR_YARDS = Acore::CornerPath::APPROACH_FLOOR_YARDS;
-inline float ApproachBound(float straightYards) { return Acore::CornerPath::CostBound(straightYards); }
+constexpr float APPROACH_FLOOR_YARDS = 150.0f;
+inline float ApproachBound(float straightYards)
+{
+    return std::max(APPROACH_FLOOR_YARDS, Acore::CornerPath::CostBound(straightYards));
+}
 // A roam sample is carried when its path ends this close to it (WT.40: a tuning value, the engine's hop step)
 constexpr float ROAM_REACH_YARDS = 5.0f;
 // The follower's order beyond the local range: its carried path's end gains this much on the place (the old far walk's
@@ -170,10 +174,64 @@ inline bool RepickStand(bool sameObject, float pickedReach, float reach, float o
     return !sameObject || pickedReach != reach || objectMovedYards > reach;
 }
 
+// An approach whose region search found no way while the status's own trip is under way to the target (pathing PA188:
+// an object behind a static portal, before the bot has crossed it) answers Going, and asks its search again when that
+// trip is over; the search's answer then stands. Under way: held by this status, the bot not yet at its end. To the
+// target: it ends within LOCAL_RANGE_YARDS of it across the floor (a portal's far side holds several floors)
+inline bool AwaitsTrip(bool heldByStatus, bool sameMap, float botToEndYards, float endToTargetYards)
+{
+    return heldByStatus && sameMap && botToEndYards > ARRIVED_YARDS + ARRIVED_DRIFT_YARDS &&
+           endToTargetYards <= LOCAL_RANGE_YARDS;
+}
+
+// A status's trip to a quest giver ends as arrived once the bot itself is by the giver, not merely in sight of it
+// (pathing PA199c, G544: a giver 76 yd below a walking bot ended its trip from the wrong floor)
+inline bool ArrivedAtGiver(bool tripEndsOnGiver, float botToGiverYards)
+{
+    return tripEndsOnGiver && botToGiverYards <= ARRIVED_YARDS;
+}
+
+// The bound an approach's judge takes (pathing PA199c, G538): the one its region search was given, the straight line
+// to the target, so that a shorter line to the end found does not refuse the way it found; the line judged without one
+inline float JudgeBound(float searchBound, float straightYards)
+{
+    return searchBound > 0.0f ? searchBound : ApproachBound(straightYards);
+}
+
 // Whether a failed end writes its marks (WT64i): the Stuck row and the place refused for a while (step 2). A quiet
 // order (an errand's sight step: a step toward an object out of sight, whose failure its caller passes over) writes
 // neither, so that its failure refuses no other work at that place
 inline bool MarksFailure(bool quiet) { return !quiet; }
+
+// Pathing PA199e: a spawn on the list of unreached spawns (UnreachedSpawns::CauseOf: PA199d's cause word) whose unit
+// stands within LISTED_SPAWN_YARDS of its spawn point is refused before the approach's search, with unreachable_poi
+// (INTERFACE 5: its place entry then refuses the object for a while); one that wandered off its point, onto floor a
+// bot may reach, is searched as any other
+constexpr float LISTED_SPAWN_YARDS = 5.0f;
+constexpr char const* LISTED_WORD = "unreachable_poi";
+
+inline char const* ListedRefusal(std::string_view cause, float yardsFromSpawn)
+{
+    return !cause.empty() && yardsFromSpawn <= LISTED_SPAWN_YARDS ? LISTED_WORD : nullptr;
+}
+
+// The approach's answer before its search (pathing PA199c, PA199e), in this order: a live entry of the record of
+// failed attempts (its word, no row of its own), then the list at the spawn point (listed: its rows and entry are
+// written); no word: the search runs
+struct BeforeSearch
+{
+    char const* word{nullptr};
+    bool listed{false};
+};
+
+inline BeforeSearch RefusedBeforeSearch(std::string_view recorded, std::string_view listedCause, float yardsFromSpawn)
+{
+    if (!recorded.empty())
+        return {recorded.data(), false};
+    if (char const* const word = ListedRefusal(listedCause, yardsFromSpawn))
+        return {word, true};
+    return {};
+}
 
 // A local piece's give-up (90 s without advance; WT64i round 5): giveUp() -> its word is the mover's give-up (its Stuck
 // row with the classified cause, the avoid, the off-mesh recovery); a quiet order skips it and ends with no word of its
@@ -210,7 +268,9 @@ inline constexpr CauseRow CAUSES[] = {
     {"abandoned", StatusEnd::Outcome::Abandoned},
     {"no_path", StatusEnd::Outcome::Abandoned},
     {"no_walk", StatusEnd::Outcome::Abandoned},
-    {"moved", StatusEnd::Outcome::Abandoned},           // a trip whose bot was teleported away, out of replans (PA115e)
+    // a trip whose bot was teleported away, out of replans (PA115e); a follow trip whose master moved away
+    // (FollowFar::Reask, pathing PA170) uses the word too and names its own outcome (Interrupted)
+    {"moved", StatusEnd::Outcome::Abandoned},
     {"gather_no_walk", StatusEnd::Outcome::Abandoned},  // a walk a gather stop's entry refuses (professions WPC9)
     {"no_route", StatusEnd::Outcome::Abandoned},
     {"no_start", StatusEnd::Outcome::Abandoned},  // a trip asked where no route starts (pathing PA160)
@@ -221,6 +281,7 @@ inline constexpr CauseRow CAUSES[] = {
     {"trip_deaths", StatusEnd::Outcome::Abandoned},  // a goal whose trip ended on its third death
     {"portal", StatusEnd::Outcome::Abandoned},
     {"no_arrival", StatusEnd::Outcome::Abandoned},  // a portal leg that did not put the bot at its arrival (PA164)
+    {"way_blocked", StatusEnd::Outcome::Danger},    // awareness AS18c: no way round a creature, out of replans
     {"taxi", StatusEnd::Outcome::Abandoned},
     {"fare", StatusEnd::Outcome::Abandoned},
     {"landing", StatusEnd::Outcome::Abandoned},
@@ -236,7 +297,9 @@ inline constexpr CauseRow CAUSES[] = {
     {"unsupported", StatusEnd::Outcome::Abandoned},  // a leg type the follower does not run (none since WT19)
     {"interrupted", StatusEnd::Outcome::Interrupted},
     {"held", StatusEnd::Outcome::Interrupted},
-    {"reset", StatusEnd::Outcome::Interrupted},  // TripHold::Reset
+    {"reset", StatusEnd::Outcome::Interrupted},   // TripHold::Reset
+    {"status", StatusEnd::Outcome::Interrupted},  // a follow trip a status's trip replaced (RpgStatus::BeginTrip)
+    {"near", StatusEnd::Outcome::Finished},       // a follow trip dropped for a near way (FollowFar::AfterSearch)
     {"order", StatusEnd::Outcome::Ordered},
     {"stopped", StatusEnd::Outcome::Ordered},
     {"sick", StatusEnd::Outcome::Sick},

@@ -46,7 +46,7 @@
 
 using namespace NewRpgInternal;
 
-namespace
+namespace NewRpgInternal
 {
 // Lots of one vendor row through the core's purchase (Player::BuyItemFromVendorSlot: count is lots, the price the
 // game's with the reputation discount; it rechecks every cost and the bag room), judged by the item count because its
@@ -69,7 +69,10 @@ uint32 BuyLots(Player* bot, Creature* vendor, uint32 slot, uint32 item, uint32 l
     }
     return bought;
 }
+}  // namespace NewRpgInternal
 
+namespace
+{
 // The riding need's mount at the vendor that sells it (upkeep §3.8, WU14): the trip's needs (new if shopping spent
 // gold), the rank bought by worth whose mount this vendor sells, bought through the core's purchase at its gold-only
 // row within the need's funded share and learned as the item's own use learns it (the learning spell in its second
@@ -175,6 +178,7 @@ void MountAtVendor(PlayerbotAI* botAI, Creature* vendor, std::shared_ptr<Planner
     }
 
     uint32 const paid = moneyBefore > bot->GetMoney() ? moneyBefore - bot->GetMoney() : 0;
+    SpendFunded(botAI, *need, paid);
     {
         // The mount's price goes to its SpellLearn row as a lesson's (none when the item was bought before)
         EventLog::LessonScope const lesson(bot, paid);
@@ -295,6 +299,8 @@ void ShopAtVendor(PlayerbotAI* botAI, Creature* vendor, bool repaired, uint32 mo
         uint32 const moneyBefore = bot->GetMoney();
         uint32 const bought = BuyLots(bot, vendor, slot, line.item, lots);
         uint32 const paid = moneyBefore > bot->GetMoney() ? moneyBefore - bot->GetMoney() : 0;
+        if (line.need < needs.needs.size())
+            SpendFunded(botAI, needs.needs[line.need], paid);
         if (!bought && tool)
         {
             toolRow(Professions::Choice::Skip, Professions::Reason::Access, line.copper);

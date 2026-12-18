@@ -31,6 +31,7 @@
 #include "Playerbots.h"
 #include "PursuitRules.h"
 #include "QuestGiveUp.h"
+#include "RpgMemos.h"
 #include "TestConstraintStates.h"
 #include "Timer.h"
 #include "TravelLegRules.h"
@@ -38,6 +39,7 @@
 #include "WorldLog.h"
 #include "WorldLogFormat.h"
 #include "WorldLogStatus.h"
+#include "WorldTravelConfig.h"
 
 static_assert(uint32(RPG_IDLE) == StatusEnd::STATUS_IDLE && uint32(RPG_GO_GRIND) == StatusEnd::STATUS_GO_GRIND &&
                   uint32(RPG_GO_CAMP) == StatusEnd::STATUS_GO_CAMP &&
@@ -94,8 +96,9 @@ using StatusEnd::Outcome;
 // The Travel event sources of an abort ("abort:<reason>"); the trip's abort decision takes the reason
 constexpr std::string_view TRAVEL_ABORT_PREFIX = "abort:";
 
-// The errand trip's clean-up: the errand check is stamped; a trip with a visited stop adds its minutes to the slot
-// measure and records errand_run, a sick end records errand_sick, any other errand_abort (WorldTravel::ErrandEnd)
+// The errand trip's clean-up: the errand check is stamped; a trip with a visited stop records errand_run and, when it
+// opened a trip, adds its minutes to the slot measure; a sick end records errand_sick, any other errand_abort
+// (WorldTravel::ErrandEnd)
 void EndErrands(PlayerbotAI* botAI, NewRpgInfo::Errands const& data, Outcome outcome)
 {
     Player* bot = botAI->GetBot();
@@ -104,7 +107,7 @@ void EndErrands(PlayerbotAI* botAI, NewRpgInfo::Errands const& data, Outcome out
     uint32 const now = getMSTime();
     float const minutes = static_cast<float>(getMSTimeDiff(botAI->rpgInfo.startT, now)) / (MINUTE * IN_MILLISECONDS);
     WorldTravel::ErrandEndRow const row =
-        WorldTravel::ErrandEnd(measure, now, minutes, data.visited, outcome == Outcome::Sick);
+        WorldTravel::ErrandEnd(measure, minutes, data.visited, data.opened, outcome == Outcome::Sick);
     if (row == WorldTravel::ErrandEndRow::Run)
         EventLog::Emit(bot, EventLog::EventType::Inventory, WorldTravel::ErrandEndWord(row), data.vendorEntry,
                        int64(bot->GetMoney()) - int64(data.moneyAtStart));
@@ -140,7 +143,10 @@ void AbortTrip(PlayerbotAI* botAI, HeldTrip const& data, Outcome outcome, Status
                 {bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()}))
             botAI->GetTravel().NoteFailure(TravelLegs::TRIP_DEATHS_WORD, *failure, data.tripId);
     char const* const source = note.source ? note.source : StatusEnd::TripAbortSource(outcome);
-    std::string_view const reason = WorldLogFormat::AfterPrefix(source, TRAVEL_ABORT_PREFIX);
+    // An interrupted trip's row names who dropped it, the end's word (pathing PA101: awareness's leave_died)
+    std::string_view const reason = !note.source && note.word && outcome == Outcome::Interrupted
+                                        ? std::string_view(note.word)
+                                        : WorldLogFormat::AfterPrefix(source, TRAVEL_ABORT_PREFIX);
     std::string_view const why = note.text ? std::string_view(note.text) : reason;
     if (!StatusEnd::TripAbortLogsInfo(!data.place.empty(), outcome))
         LOG_DEBUG("playerbots", "[Route] {} gives the trip up: {}", bot->GetName(), why);
@@ -152,6 +158,19 @@ void AbortTrip(PlayerbotAI* botAI, HeldTrip const& data, Outcome outcome, Status
     EventLog::Emit(bot, EventLog::EventType::Travel, source, data.tripId, seconds);
     WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Trip, "abort", reason, static_cast<float>(seconds),
                        {{"replans", static_cast<float>(data.trip.replans)}}, data.tripId);
+}
+
+// PT2 (the check givers_passed_per_100_trips): the givers in reach the follower skipped on this trip, one row at its
+// end, only where there were some; the reason is the holder's word, the value the count
+void NoteGiversPassed(PlayerbotAI* botAI, HeldTrip const& data)
+{
+    if (!data.giversSkipped)
+        return;
+    uint32 const holder = botAI->GetTravel().TripHolder();
+    char const* const word =
+        holder == RpgStatus::FOLLOW_HOLDER ? "follow" : WorldLog::NewRpgStatusWord(static_cast<int32>(holder));
+    WorldLog::Decision(botAI->GetBot(), WorldLogFormat::DecisionKind::Trip, "givers", word,
+                       static_cast<float>(data.giversSkipped), {}, data.tripId);
 }
 
 // A trip that ends with its bot in the air lands it, whatever ended it (pathing PA31, the cause of PA30's group A: a
@@ -173,12 +192,13 @@ void Change(PlayerbotAI* botAI, NewRpgInfo::RpgData next, Outcome outcome, Statu
     NewRpgStatus const oldStatus = info.GetStatus();
     bool const toIdle = std::holds_alternative<NewRpgInfo::Idle>(next);
     BotTravel const& travel = botAI->GetTravel();
-    // The held trip's end rows. Travel's own trip ends by its status's clean-up (gap T1: none when interrupted);
+    // The held trip's end rows. Travel's own trip ends by its status's clean-up, at every end (PA101);
     // another holder's trip never outlives it (WT64b) and ends with the holder's outcome and note, at every end
     bool const tripRows =
         !StatusEnd::TripEndsHolder(travel.TripHolder()) || StatusEnd::CleansUp(travel.TripHolder(), outcome);
     if (HeldTrip const* const trip = travel.Trip(); trip && tripRows)
     {
+        NoteGiversPassed(botAI, *trip);
         if (outcome == Outcome::Arrived)
             ArriveTrip(botAI->GetBot(), *trip);
         else
@@ -213,6 +233,9 @@ void Change(PlayerbotAI* botAI, NewRpgInfo::RpgData next, Outcome outcome, Statu
         else
             Planner::OnOrderFailed(botAI, quest->order->order, outcome, note.source ? note.source : note.word);
     }
+    // Groups-guilds WS18g: an errand trip that was a member's share of its group's service stop ends that route order
+    if (auto const* const errands = std::get_if<NewRpgInfo::Errands>(&info.data))
+        Planner::OnServiceEnd(botAI, outcome, errands->visited);
     if (oldStatus != RPG_IDLE)
         Planner::OnStatusEnd(botAI, outcome, toIdle, note.source ? note.source : note.word);
     char const* const endWord = note.source ? note.source : (note.word ? note.word : StatusEnd::Word(outcome));
@@ -230,6 +253,12 @@ void Change(PlayerbotAI* botAI, NewRpgInfo::RpgData next, Outcome outcome, Statu
         failure.spot = {bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()};
         botAI->GetTravel().NoteFailure("gather_no_walk", failure, 0);
     }
+    // A gather status given up for danger (a refused way, a way blocked at its third stop, the leaving after a rise):
+    // its zone, the planned circuit's, plans no circuit for the planner's block time (professions WPC27c,
+    // Gather::DangerStall), so the next plan does not build it again from another of its stops
+    if (auto const* gather = std::get_if<NewRpgInfo::DoGather>(&info.data);
+        gather && outcome == StatusEnd::Outcome::Danger)
+        info.gatherStall.Note(gather->span.zone ? gather->span.zone : botAI->GetBot()->GetZoneId(), getMSTime());
     // A planned circuit's span enters the observed rate's tally (professions WPC13b)
     if (auto const* gather = std::get_if<NewRpgInfo::DoGather>(&info.data))
         Planner::NoteGatherSpan(gather->span, gather->spanStartMs);
@@ -289,17 +318,41 @@ void RpgStatus::Reset(PlayerbotAI* botAI, bool farTeleport)
     WorldLog::NoteStatus(botAI->GetBot(), oldStatus, info.GetStatus(), farTeleport ? "teleport" : "reset");
 }
 
-bool RpgStatus::BeginTrip(PlayerbotAI* botAI, WorldPosition const& dest)
+namespace
+{
+// A trip to dest held by holder, with a world log id. False: a trip is held already, or a live entry refuses a start
+// where the bot stands (pathing G547; a travel status's own trip is asked at the follower's first step)
+bool BeginHeldTrip(PlayerbotAI* botAI, WorldPosition const& dest, uint32 holder)
 {
     StatusEnd::TripHold<HeldTrip>& hold = RpgStatusCore::Hold(botAI->GetTravel());
-    if (hold.Held())
+    Player const* const bot = botAI->GetBot();
+    if (hold.Held() ||
+        FailedAttempts::RefusesStartAt(botAI->GetTravel().Failures(),
+                                       {bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()},
+                                       getMSTime()))
         return false;
     HeldTrip trip;
     trip.dest = dest;
     trip.tripStartMs = getMSTime();
     trip.tripId = WorldLog::NextTripId();
-    hold.Begin(static_cast<uint32>(botAI->rpgInfo.GetStatus()), std::move(trip));
+    hold.Begin(holder, std::move(trip));
     return true;
+}
+}  // namespace
+
+bool RpgStatus::BeginTrip(PlayerbotAI* botAI, WorldPosition const& dest)
+{
+    // A status that runs beside the follow code takes the bot: the follow trip ends first (asked again by the follow
+    // code once no status holds a trip)
+    if (botAI->GetTravel().Trip() && botAI->GetTravel().TripHolder() == FOLLOW_HOLDER)
+        TripEnded(botAI, StatusEnd::Outcome::Interrupted,
+                  {.word = "abort", .source = "abort:status", .text = "a status took the bot"});
+    return BeginHeldTrip(botAI, dest, static_cast<uint32>(botAI->rpgInfo.GetStatus()));
+}
+
+bool RpgStatus::BeginFollowTrip(PlayerbotAI* botAI, WorldPosition const& dest)
+{
+    return BeginHeldTrip(botAI, dest, FOLLOW_HOLDER);
 }
 
 void RpgStatus::TripEnded(PlayerbotAI* botAI, StatusEnd::Outcome outcome, StatusEnd::Note note)
@@ -343,12 +396,19 @@ char const* RpgStatus::TripGoal(PlayerbotAI* botAI, bool inn)
     uint32 const holder = botAI->GetTravel().TripHolder();
     if (inn || StatusEnd::TripEndsHolder(holder))
         return inn ? "inn" : "order";
+    if (holder == FOLLOW_HOLDER)
+        return "follow";
     return WorldLog::NewRpgStatusWord(static_cast<int32>(holder));
 }
 
 std::optional<StatusEnd::TripEnd> RpgStatus::TakeTripEnd(PlayerbotAI* botAI)
 {
     return RpgStatusCore::Hold(botAI->GetTravel()).TakeEnd(static_cast<uint32>(botAI->rpgInfo.GetStatus()));
+}
+
+std::optional<StatusEnd::TripEnd> RpgStatus::TakeFollowTripEnd(PlayerbotAI* botAI)
+{
+    return RpgStatusCore::Hold(botAI->GetTravel()).TakeEnd(FOLLOW_HOLDER);
 }
 
 NewRpgInfo::Travel RpgStatus::TripTo(WorldPosition dest, std::string place)

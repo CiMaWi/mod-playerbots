@@ -258,7 +258,7 @@ Recipes::Gather GatherRecipes()
                 case SPELL_EFFECT_CREATE_ITEM_2:
                     row.effect = Recipes::Effect::Make;
                     row.product = effect.ItemType;
-                    row.productCount = static_cast<uint32>(std::max<int32>(effect.CalcValue(), 1));
+                    row.productCount = Recipes::MeanYield(effect.BasePoints, effect.DieSides);
                     if (row.product)
                         items.insert(row.product);
                     break;
@@ -266,6 +266,19 @@ Recipes::Gather GatherRecipes()
                 case SPELL_EFFECT_ENCHANT_ITEM_TEMPORARY:
                 case SPELL_EFFECT_ENCHANT_ITEM_PRISMATIC:
                     row.effect = Recipes::Effect::Enchant;
+                    // WPC35: a permanent enchanting spell that names an item makes it, a scroll, when cast on a vellum
+                    // of the item class it asks for (Item::IsFitToSpellRequirements) whose level is at least its
+                    // BaseLevel unless it allows low levels (Spell::CheckCast); the index derives the scroll's recipe
+                    if (effect.Effect == SPELL_EFFECT_ENCHANT_ITEM && effect.ItemType &&
+                        info->IsAbilityOfSkillType(SKILL_ENCHANTING))
+                    {
+                        row.scroll = effect.ItemType;
+                        row.vellumClass = info->EquippedItemClass == ITEM_CLASS_ARMOR    ? Recipes::VELLUM_ARMOR
+                                          : info->EquippedItemClass == ITEM_CLASS_WEAPON ? Recipes::VELLUM_WEAPON
+                                                                                         : 0;
+                        row.vellumLevel = info->HasAttribute(SPELL_ATTR2_ALLOW_LOW_LEVEL_BUFF) ? 0 : info->BaseLevel;
+                        items.insert(row.scroll);
+                    }
                     break;
                 case SPELL_EFFECT_DISENCHANT:
                 case SPELL_EFFECT_PROSPECTING:
@@ -527,6 +540,7 @@ Recipes::Gather GatherRecipes()
             fact.itemLevel = proto->ItemLevel;
             fact.requiredLevel = proto->RequiredLevel;
             fact.allowableClass = static_cast<uint32>(proto->AllowableClass);
+            fact.stack = proto->GetMaxStackSize();
             for (uint32 stat = 0; stat < proto->StatsCount && stat < MAX_ITEM_PROTO_STATS; ++stat)
                 if (proto->ItemStat[stat].ItemStatValue != 0 && proto->ItemStat[stat].ItemStatType < 64)
                     fact.stats |= std::uint64_t{1} << proto->ItemStat[stat].ItemStatType;

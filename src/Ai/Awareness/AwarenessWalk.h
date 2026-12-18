@@ -27,6 +27,10 @@ class PlayerbotAI;
 // at the next update.
 // The rows, type Mark (row only; amounts in tenths are yards x 10, the clock is the take):
 // - walk_start: id = the chasers, amount = the yards to the walk's point x 10;
+// - walk_gap (AS2): at the take; id = the nearest chaser's entry, amount = its 2D centre distance x 10 (-10: none);
+// - walk_blow (AS2): an update in which the bot's health fell (a blow; a damage over time counts too); id = ms since
+//   the take, amount = the nearest chasing creature's 2D centre distance x 10;
+// - walk_daze (AS2): each time the bot becomes dazed (1604); id = the count so far, amount = ms since the take;
 // - walk_evade: a chaser evades; id = ms since the take, amount = its yards from its home (2D) x 10;
 // - walk_leash: beside it; id = its entry, amount = the seconds from its last leash extension (the engine's last
 //   direct blow on it) to the evade;
@@ -35,6 +39,8 @@ class PlayerbotAI;
 // - walk_aura: the first time a spell slows, roots or stuns the bot; id = the spell (0: a root or stun without an
 //   aura, `scnfix root`), amount = the kind, 1 daze (1604), 2 slow, 3 root, 4 stun;
 // - walk_arrived: within 2 yd of the point; id = ms since the take, amount = the yards walked (2D) x 10;
+// - walk_speed (AS2): before walk_end; id = the bot's speed in yd/s x 10, amount = the chasers' x 10, each the yards
+//   over the ms of the updates it was moving through from start to end (a chaser: while it chased);
 // - walk_end: id = the end, 1 reset (every chaser evaded, died or is gone), 2 the bot died, 3 the deadline (60 s from
 //   the take), 4 the bot left the map, 5 no fight at the take (no chaser); amount = the health the bot lost during
 //   the walk (its start's health less its lowest), in thousandths of its maximum.

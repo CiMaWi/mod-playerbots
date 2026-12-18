@@ -5,6 +5,7 @@
  */
 
 #include "CheckMountStateAction.h"
+#include "BankMailState.h"
 #include "PlayerbotsDatabase.h"
 #include "AreaDefines.h"
 #include "Awareness.h"
@@ -28,6 +29,7 @@
 #include "ServerFacade.h"
 #include "Spell.h"
 #include "SpellAuraEffects.h"
+#include "Steering.h"
 #include "TestConstraints.h"
 #include "TestProbe.h"
 #include "ThreadCheck.h"
@@ -225,6 +227,8 @@ bool CheckMountStateAction::Execute(Event event)
         LOG_INFO("playerbots",
                  "[Route] {} flies down {:.0f} yd to fight in area {} at ({:.0f}, {:.0f}, {:.0f}): target {}",
                  bot->GetName(), botZ - floorZ, bot->GetAreaId(), x, y, botZ, attacker ? attacker->GetName() : "none");
+        if (Steering::Refuses(botAI))
+            return false;
         motion->Clear();
         motion->MovePoint(0, x, y, floorZ, FORCED_MOVEMENT_NONE, 0.0f, 0.0f, false, false);
         return true;
@@ -356,8 +360,8 @@ MountRules::Verdict CheckMountStateAction::AskMountPolicy(Player* bot, Playerbot
                      botAI->GetAiObjectContext()->GetValue<bool>("has available loot")->Get();
     facts.noMount = !TestConstraints::MountsOnItsOwn(botAI->testConstraints);
     // A transport leg (waiting at the dock, boarding, aboard), a tame, a craft visit (a recipe is not cast mounted;
-    // professions WR8), a fishing trip near its stand (WR16b) or the recovery after a rise (AW9: a mounted bot can
-    // neither eat nor drink) keeps the bot on foot
+    // professions WR8), a fishing trip near its stand (WR16b) or the recovery (AW9, AS15: after a rise or a flight's
+    // end; a mounted bot can neither eat nor drink) keeps the bot on foot
     AwarenessRules::RecoverFacts recover;
     facts.onFoot = TravelKeepsOnFoot(botAI) ||
                    BankMail::VisitRunsOf(botAI->bankMail.visit, BankMail::VisitKind::Craft) ||
@@ -390,7 +394,7 @@ void CheckMountStateAction::Dismount(Player* bot, MountRules::How how)
                      target ? bot->GetExactDist(target) : 0.0f);
         }
     }
-    if (bot->isMoving())
+    if (bot->isMoving() && !Steering::Refuses(bot))
         bot->StopMoving();
     if (!bot->IsMounted() || bot->IsInFlight())
         return;
@@ -433,7 +437,7 @@ void CheckMountStateAction::LandAndDismount(Player* bot)
 {
     if (!bot || !bot->IsInWorld())
         return;
-    if (bot->isMoving())
+    if (bot->isMoving() && !Steering::Refuses(bot))
         bot->StopMoving();
     if (bot->IsMounted())
         bot->RemoveAurasByType(SPELL_AURA_MOUNTED);
@@ -639,7 +643,7 @@ bool CheckMountStateAction::TryPreferredMount(Player* master) const
     }
 
     // Required here as otherwise bots won't mount in BG's due to them constant moving
-    if (bot->isMoving())
+    if (bot->isMoving() && !Steering::Refuses(botAI))
         bot->StopMoving();
 
     // Check if spell can be cast - for now allow all, even if the bot does not have the actual mount
@@ -667,7 +671,7 @@ bool CheckMountStateAction::TryRandomMountFiltered(std::map<int32, std::vector<u
         if (!ids.empty())
         {
             // Required here as otherwise bots won't mount in BGs due to them constant moving
-            if (bot->isMoving())
+            if (bot->isMoving() && !Steering::Refuses(botAI))
                 bot->StopMoving();
 
             uint32 index = urand(0, ids.size() - 1);

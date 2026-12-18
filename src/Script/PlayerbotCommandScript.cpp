@@ -5,6 +5,7 @@
  */
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <chrono>
 #include <cstdlib>
@@ -25,6 +26,7 @@
 #include "AuctionReference.h"
 #include "AuctionVisit.h"
 #include "Awareness.h"
+#include "AwarenessRedirect.h"
 #include "AwarenessWalk.h"
 #include "BankCommands.h"
 #include "BattleGroundTactics.h"
@@ -47,7 +49,11 @@
 #include "CraftCommands.h"
 #include "DBCStores.h"
 #include "DisableMgr.h"
+#include "DungeonAsk.h"
+#include "DungeonCatalog.h"
+#include "DungeonRunMgr.h"
 #include "EventLog.h"
+#include "EventLogFormat.h"
 #include "Fixture.h"
 #include "FriendMgr.h"
 #include "GearSweep.h"
@@ -81,6 +87,7 @@
 #include "Population.h"
 #include "PvpGearMgr.h"
 #include "PvpTest.h"
+#include "QuestGroupBoard.h"
 #include "RandomPlayerbotFactory.h"
 #include "RandomPlayerbotMgr.h"
 #include "RouteCheck.h"
@@ -89,10 +96,15 @@
 #include "RouteCheckTargets.h"
 #include "RouteCheckVessel.h"
 #include "RouteQuery.h"
+#include "Scene.h"
 #include "ScriptMgr.h"
 #include "SpecTableStrategy.h"
+#include "Steering.h"
+#include "StrengthBuy.h"
+#include "StrengthRead.h"
 #include "StringConvert.h"
 #include "Tactics.h"
+#include "TestConstraintStates.h"
 #include "TestConstraints.h"
 #include "TestOrderStatus.h"
 #include "TestOrders.h"
@@ -105,11 +117,16 @@
 #include "TravelLegRules.h"
 #include "TravelPlaces.h"
 #include "WorldLog.h"
+#include "WorldLogBotState.h"
 #include "WorldPacket.h"
 #include "WorldPvp.h"
 #include "WorldSession.h"
 
 using namespace Acore::ChatCommands;
+
+// `route move`'s jump (PA170 tests): a player's run speed across, a small rise (the core's MoveJump arc)
+constexpr float ROUTE_MOVE_JUMP_SPEED = 7.0f;
+constexpr float ROUTE_MOVE_JUMP_RISE = 4.0f;
 
 class playerbots_commandscript : public CommandScript
 {
@@ -270,6 +287,7 @@ public:
             {"selftest", TravelGraph::HandleSelftestCommand, SEC_GAMEMASTER, Console::Yes},
             {"go", HandleRouteGoCommand, SEC_GAMEMASTER, Console::Yes},
             {"corner", HandleRouteCornerCommand, SEC_GAMEMASTER, Console::Yes},
+            {"move", HandleRouteMoveCommand, SEC_GAMEMASTER, Console::Yes},
             {"stop", HandleRouteStopCommand, SEC_GAMEMASTER, Console::Yes},
             {"transport", HandleRouteTransportCommand, SEC_GAMEMASTER, Console::Yes},
             {"hold", HandleRouteHoldCommand, SEC_GAMEMASTER, Console::Yes},
@@ -282,13 +300,14 @@ public:
             {"aboard", HandleRouteAboardCommand, SEC_GAMEMASTER, Console::Yes},
             {"quest", HandleRouteQuestCommand, SEC_GAMEMASTER, Console::Yes},
             {"questlog", HandleRouteQuestLogCommand, SEC_GAMEMASTER, Console::Yes},
-            {"clientlog", HandleRouteClientLogCommand, SEC_GAMEMASTER, Console::Yes},
+            {"stopfight", HandleRouteStopFightCommand, SEC_GAMEMASTER, Console::Yes},
             {"creditcost", HandleRouteCreditCostCommand, SEC_GAMEMASTER, Console::Yes},
             {"field", HandleRouteFieldCommand, SEC_GAMEMASTER, Console::Yes},
             {"remember", HandleRouteRememberCommand, SEC_GAMEMASTER, Console::Yes},
             {"way", HandleRouteWayCommand, SEC_GAMEMASTER, Console::Yes},
             {"start", HandleRouteStartCommand, SEC_GAMEMASTER, Console::Yes},
             {"flush", HandleRouteFlushCommand, SEC_GAMEMASTER, Console::Yes},
+            {"sight", HandleRouteSightCommand, SEC_GAMEMASTER, Console::Yes},
             {"links", HandleRouteLinksCommand, SEC_PLAYER, Console::Yes},
             {"query", RouteQuery::HandleCommand, SEC_PLAYER, Console::Yes},
             {"check", playerbotsRouteCheckCommandTable},
@@ -298,7 +317,6 @@ public:
             {"status", Planner::HandleStatusCommand, SEC_GAMEMASTER, Console::Yes},
             {"selftest", Planner::HandleSelftestCommand, SEC_GAMEMASTER, Console::Yes},
             {"indexes", Planner::HandleIndexesCommand, SEC_GAMEMASTER, Console::Yes},
-            {"inns", Planner::HandleInnsCommand, SEC_GAMEMASTER, Console::Yes},
             {"hub", Planner::HandleHubCommand, SEC_GAMEMASTER, Console::Yes},
             {"service", Planner::HandleServiceCommand, SEC_GAMEMASTER, Console::Yes},
             {"crowd", Planner::HandleCrowdCommand, SEC_GAMEMASTER, Console::Yes},
@@ -362,6 +380,8 @@ public:
             {"ways", HandleAwWaysCommand, SEC_GAMEMASTER, Console::Yes},
             {"term", HandleAwTermCommand, SEC_GAMEMASTER, Console::Yes},
             {"walk", HandleAwWalkCommand, SEC_GAMEMASTER, Console::Yes},
+            {"redirect", HandleAwRedirectCommand, SEC_GAMEMASTER, Console::Yes},
+            {"steer", HandleAwSteerCommand, SEC_GAMEMASTER, Console::Yes},
         };
 
         // Combat foundation CF4: the names no strategy, trigger or action resolves, per class (read-only)
@@ -435,10 +455,27 @@ public:
             {"list", AssemblyMgr::HandleListCommand, SEC_PLAYER, Console::Yes},
         };
 
+        // Groups and guilds WS13a: questing groups; form changes the world, list reads
+        static ChatCommandTable playerbotsQuestGroupCommandTable = {
+            {"form", QuestGroupBoard::HandleFormCommand, SEC_GAMEMASTER, Console::Yes},
+            {"list", QuestGroupBoard::HandleListCommand, SEC_PLAYER, Console::Yes},
+            {"check", QuestGroupBoard::HandleCheckCommand, SEC_PLAYER, Console::Yes},
+        };
+
         static ChatCommandTable playerbotsGroupCommandTable = {
             {"list", GroupPurposeMgr::HandleListCommand, SEC_PLAYER, Console::Yes},
             {"check", GroupPurposeMgr::HandleCheckCommand, SEC_PLAYER, Console::Yes},
+            {"show", QuestGroupBoard::HandleShowCommand, SEC_PLAYER, Console::Yes},
             {"purpose", playerbotsGroupPurposeCommandTable},
+        };
+
+        // Dungeons WD5b: the dungeon catalogue (read only); WD5e-ii: want, a bot's own request (changes the world);
+        // WD9c: prepare a stop (changes the world), the runs (read only)
+        static ChatCommandTable playerbotsDungeonCommandTable = {
+            {"catalogue", DungeonCatalog::HandleCatalogueCommand, SEC_PLAYER, Console::Yes},
+            {"want", DungeonAsk::HandleWantCommand, SEC_GAMEMASTER, Console::Yes},
+            {"prepare", DungeonRunMgr::HandlePrepareCommand, SEC_GAMEMASTER, Console::Yes},
+            {"runs", DungeonRunMgr::HandleRunsCommand, SEC_PLAYER, Console::Yes},
         };
 
         static ChatCommandTable playerbotsCommandTable = {
@@ -455,6 +492,8 @@ public:
             // Shows are read-only; set and reroll check for a game master themselves
             {"professions", BotProfessionMgr::HandleProfessionsCommand, SEC_PLAYER, Console::Yes},
             {"record", BotRecordMgr::HandleRecordCommand, SEC_GAMEMASTER, Console::Yes},
+            {"carry", HandleCarryCommand, SEC_PLAYER, Console::Yes},
+            {"strength", HandleStrengthCommand, SEC_PLAYER, Console::Yes},
             {"acquaintances", AcquaintanceMgr::HandleCommand, SEC_GAMEMASTER, Console::Yes},
             {"friends", playerbotsFriendsCommandTable},
             {"debug", playerbotsDebugCommandTable},
@@ -483,11 +522,15 @@ public:
             {"combat", playerbotsCombatCommandTable},
             {"fixture", Fixture::HandleCommand, SEC_GAMEMASTER, Console::Yes},
             {"watch", playerbotsWatchCommandTable},
+            // Awareness-3 AT3b: a player's own scene recording (only reads the player and the world)
+            {"scene", Scene::HandleCommand, SEC_PLAYER, Console::Yes},
             {"bridge", playerbotsBridgeCommandTable},
             {"item", playerbotsItemCommandTable},
             {"auction", playerbotsAuctionCommandTable},
             {"group", playerbotsGroupCommandTable},
             {"assembly", playerbotsAssemblyCommandTable},
+            {"dungeon", playerbotsDungeonCommandTable},
+            {"qgroup", playerbotsQuestGroupCommandTable},
             // Groups and guilds WS11b: the online random bots of a zone (read only)
             {"who", Planner::HandleWhoCommand, SEC_GAMEMASTER, Console::Yes},
         };
@@ -544,6 +587,125 @@ public:
         if (!botAI)
             handler->SendErrorMessage("{} is not an online bot", target.GetName());
         return botAI;
+    }
+
+    // The world log's Carry row of a bot now (questing QU4): it only logs
+    static bool HandleCarryCommand(ChatHandler* handler, PlayerIdentifier target)
+    {
+        PlayerbotAI* botAI = GetOnlineBotAI(handler, target);
+        if (!botAI)
+            return false;
+
+        if (!WorldLog::Active() || IsSelfBot(botAI->GetBot()))
+        {
+            handler->SendErrorMessage("no carry row: the world log is off, or this is a selfbot");
+            return false;
+        }
+
+        WorldLog::WriteCarry(botAI->GetBot(), EventLog::CARRY_ASK);
+        handler->PSendSysMessage("{}: carry row written", target.GetName());
+        return true;
+    }
+
+    static char const* StrengthLevelWord(Strength::PartLevel level)
+    {
+        switch (level)
+        {
+            case Strength::PartLevel::Behind:
+                return "behind";
+            case Strength::PartLevel::FarBehind:
+                return "far behind";
+            default:
+                return "fine";
+        }
+    }
+
+    // A bot's lag behind its level (strength SG3, StrengthRules.h): each part's lag and level, then each counted slot's
+    // item level, lag and weight, and the typical upgrade's price the buy trip reads (SG7). It reads only. SG7, a
+    // test's `checkpoint`: a checkpoint's strength choice is due and a plan is asked (Planner::StrengthCheckpoint); it
+    // forces a planner moment, so game masters only (WPC29: `session`, the same for the session's choice only). SG8, a
+    // test's `age <minutes>`: the earning under way started that
+    // much earlier, so its bound passes without the wait (Planner::StrengthAge); game masters only
+    static bool HandleStrengthCommand(ChatHandler* handler, PlayerIdentifier target, Optional<std::string_view> word,
+                                      Optional<uint32> minutes)
+    {
+        bool const age = word && *word == "age";
+        bool const session = word && *word == "session";
+        if ((word && *word != "checkpoint" && !age && !session) || (age && !minutes))
+        {
+            handler->SendErrorMessage("usage: playerbots strength <bot> [checkpoint | session | age <minutes>]");
+            return false;
+        }
+        if (word && handler->GetSession() && handler->GetSession()->GetSecurity() < SEC_GAMEMASTER)
+        {
+            handler->SendErrorMessage("playerbots strength <bot> checkpoint, session or age: game masters only");
+            return false;
+        }
+        static constexpr std::array<char const*, Strength::EQUIPMENT_SLOTS> SLOT_NAMES = {
+            "head", "neck",      "shoulders", "shirt",    "chest",    "waist",     "legs",
+            "feet", "wrists",    "hands",     "finger 1", "finger 2", "trinket 1", "trinket 2",
+            "back", "main hand", "off hand",  "ranged",   "tabard"};
+        PlayerbotAI* botAI = GetOnlineBotAI(handler, target);
+        if (!botAI)
+            return false;
+
+        Player* bot = botAI->GetBot();
+        if (age)
+        {
+            if (!Planner::StrengthAge(botAI, static_cast<float>(*minutes)))
+            {
+                handler->PSendSysMessage("{}: no earning under way", target.GetName());
+                return false;
+            }
+            handler->PSendSysMessage("{}: the earning started {} minutes earlier", target.GetName(), *minutes);
+            return true;
+        }
+        if (session)  // profession coverage WPC29: a checkpoint's session choice only
+        {
+            Planner::SessionCheckpoint(botAI);
+            handler->PSendSysMessage("{}: session checkpoint set, a plan asked", target.GetName());
+            return true;
+        }
+        if (word)
+        {
+            Planner::StrengthCheckpoint(botAI);
+            handler->PSendSysMessage("{}: strength checkpoint set, a plan asked", target.GetName());
+            return true;
+        }
+        Strength::Reading const reading = Strength::ReadNow(bot, botAI);
+        Strength::Parts const& parts = reading.parts;
+        uint32 const tenths = Strength::GearTenths(parts);
+        handler->PSendSysMessage(
+            "{}: level {}; gear lag {}.{} over {} slots ({}); training lag {}, {} waiting ({}); "
+            "riding lag {}, rank level {} ({}){}",
+            target.GetName(), parts.level, tenths / 10, tenths % 10, reading.slotsCounted,
+            StrengthLevelWord(Strength::LevelOf(Strength::Part::Gear, parts)), parts.trainLag, parts.trainWaiting,
+            StrengthLevelWord(Strength::LevelOf(Strength::Part::Training, parts)), Strength::RidingLag(parts),
+            parts.rideRankLevel, StrengthLevelWord(Strength::LevelOf(Strength::Part::Riding, parts)),
+            reading.needsRead ? "" : "; training and riding unread: the upkeep index is not ready");
+        std::shared_ptr<AuctionIndex::Snapshot const> const market = AuctionIndex::Current();
+        handler->PSendSysMessage("  typical green upgrade for level {}: {} copper{}", parts.level,
+                                 market ? Strength::TypicalGearPrice(market->items, parts.level) : 0,
+                                 market ? "" : " (the market index is not published)");
+
+        Strength::GearReading const gear = Strength::ReadGear(bot);
+        for (uint8 slot = 0; slot < Strength::EQUIPMENT_SLOTS; ++slot)
+        {
+            Strength::SlotLag const& lag = gear.lag.slots[slot];
+            if (!lag.counts)
+                continue;
+
+            Strength::Slot const& worn = gear.gear.slots[slot];
+            std::string piece = "empty";
+            if (slot == Strength::SLOT_OFF_HAND && gear.gear.mainHandFillsOffHand)
+                piece = "the two-hander's";
+            else if (worn.worn)
+                piece = Acore::StringFormat("item level {}{}", worn.itemLevel,
+                                            gear.scaling & (1u << slot) ? " (scales)" : "");
+            handler->PSendSysMessage("  {}: {}, lag {:.1f} x{}", SLOT_NAMES[slot], piece, lag.lag, lag.weight);
+        }
+
+        return true;
     }
 
     // Why `route go` and `route transport` refuse a bot (the same six checks, in this order), or null
@@ -623,6 +785,35 @@ public:
                                  target.GetName(), order.place, dest->mapId, dest->x, dest->y, dest->z,
                                  target.GetName(), order.place);
         TravelOrders::Post(botAI, std::move(order));
+        return true;
+    }
+
+    // `playerbots route move <bot> walk|jump <x,y,z,map>` (tests, pathing PA170): a player-like master's own move (the
+    // test row asplayer) with no trip and no route: walk, the engine's point move with a path; jump, the core's
+    // MoveJump to the point (a ledge's drop, a jump into water). A point on the bot's map only
+    static bool HandleRouteMoveCommand(ChatHandler* handler, PlayerIdentifier target, Tail args)
+    {
+        PlayerbotAI* botAI = GetOnlineBotAI(handler, target);
+        if (!botAI)
+            return false;
+        Player* const bot = botAI->GetBot();
+        std::string const text(args);
+        std::size_t const space = text.find(' ');
+        std::string const kind = text.substr(0, space);
+        std::optional<TravelRoute::Point> const dest =
+            space == std::string::npos ? std::nullopt : TravelPlaces::Resolve(text.substr(space + 1));
+        if ((kind != "walk" && kind != "jump") || !dest || dest->mapId != bot->GetMapId())
+        {
+            handler->SendErrorMessage(
+                "Usage: .playerbots route move <bot> walk|jump <x,y,z,map>, a point on the bot's map");
+            return false;
+        }
+        if (kind == "jump")
+            bot->GetMotionMaster()->MoveJump(dest->x, dest->y, dest->z, ROUTE_MOVE_JUMP_SPEED, ROUTE_MOVE_JUMP_RISE);
+        else
+            bot->GetMotionMaster()->MovePoint(0, dest->x, dest->y, dest->z);
+        handler->PSendSysMessage("ROUTE move: {} {} to ({:.1f}, {:.1f}, {:.1f})", target.GetName(), kind, dest->x,
+                                 dest->y, dest->z);
         return true;
     }
 
@@ -808,6 +999,22 @@ public:
     {
         PlayerbotAI* botAI = GetOnlineBotAI(handler, target);
         return botAI && AwarenessWalk::HandleCommand(handler, botAI, std::string_view(rest));
+    }
+
+    // `playerbots aw redirect <bot> <interval ms> <course> ..` (tests, awareness-2 AS1): the scripted mover replaces
+    // the bot's movement order every interval along a course; its Mark rows redirect_* (AwarenessRedirect.h)
+    static bool HandleAwRedirectCommand(ChatHandler* handler, PlayerIdentifier target, Tail rest)
+    {
+        PlayerbotAI* botAI = GetOnlineBotAI(handler, target);
+        return botAI && AwarenessRedirect::HandleCommand(handler, botAI, std::string_view(rest));
+    }
+
+    // `playerbots aw steer <bot> [clear | set [once <ms>] <item> ..]` (tests, awareness-2 AS5b): the steering layer's
+    // test source; with no verb a print of the bot's list, report and counters (Steering.h)
+    static bool HandleAwSteerCommand(ChatHandler* handler, PlayerIdentifier target, Tail rest)
+    {
+        PlayerbotAI* botAI = GetOnlineBotAI(handler, target);
+        return botAI && Steering::HandleCommand(handler, botAI, std::string_view(rest));
     }
 
     // `playerbots route stop <bot>`: ends the bot's trip (RPG_TRAVEL -> IDLE) at its next status update
@@ -1173,25 +1380,15 @@ public:
         return true;
     }
 
-    // `playerbots route clientlog <bot>` (tests, questing WQ40): from here on the bot's quest log keeps a client's 25
-    // slots, as that of a character a client plays (Player::SetUnlimitedQuestLog off); its next login sets the mark
-    // again. A command and no constraint row: the table's 32 bits are taken. An error for a log beyond 25 slots
-    static bool HandleRouteClientLogCommand(ChatHandler* handler, PlayerIdentifier target)
+    // `playerbots route stopfight <bot>` (a test's placement, `scnfix tele`): the bot drops its own target and goes
+    // back to the non-combat engine
+    static bool HandleRouteStopFightCommand(ChatHandler* handler, PlayerIdentifier target)
     {
         PlayerbotAI* botAI = GetOnlineBotAI(handler, target);
         if (!botAI)
             return false;
-        Player* bot = botAI->GetBot();
-        if (bot->GetQuestLogSize() > MAX_QUEST_LOG_SIZE)
-        {
-            handler->SendErrorMessage("ROUTE clientlog {}: error, the log holds {} slots", target.GetName(),
-                                      bot->GetQuestLogSize());
-            return false;
-        }
-        bool const marked = bot->HasUnlimitedQuestLog();
-        bot->SetUnlimitedQuestLog(false);
-        handler->PSendSysMessage("ROUTE clientlog {}: ok, {} slots from here on ({} before)", target.GetName(),
-                                 bot->GetQuestLogSize(), marked ? "no limit" : "the same");
+        TravelOrders::DropOwnTarget(*botAI->GetBot());
+        handler->PSendSysMessage("ROUTE stopfight {}: ok", target.GetName());
         return true;
     }
 
@@ -1281,32 +1478,37 @@ public:
         return true;
     }
 
-    // `playerbots route field <bot> <x> <y> <z> [minutes]` (tests, questing WQ19a; questing-2 QS25a: the height): a
-    // field order at the node nearest that point of the bot's map that holds an open need of the log (none: at the
-    // point), the stay `minutes` (default 15): the executor works the node's members (NewRpgInternal::StartFieldOrder);
-    // the world-log rows are Status order 5 0 and, at its end, one QuestOrder row
+    // `playerbots route field <bot> <x> <y> <z> [minutes] [allowance]` (tests, questing WQ19a; questing-2 QS25a: the
+    // height): a field order at the node nearest that point of the bot's map that holds an open need of the log (none:
+    // at the point), the stay `minutes` (default 15): the executor works the node's members
+    // (NewRpgInternal::StartFieldOrder), and on the walk what the log needs within `allowance` yards of the way
+    // (planner PN48; default 0: the place only); the world-log rows are Status order 5 0 and, at its end, one
+    // QuestOrder row
     static bool HandleRouteFieldCommand(ChatHandler* handler, PlayerIdentifier target, float x, float y, float z,
-                                        Optional<float> minutes)
+                                        Optional<float> minutes, Optional<float> allowance)
     {
         constexpr float FIELD_ORDER_MINUTES = 15.0f;
         PlayerbotAI* botAI = GetOnlineBotAI(handler, target);
         if (!botAI)
             return false;
         float const stay = minutes.value_or(FIELD_ORDER_MINUTES);
-        if (stay <= 0.0f)
+        float const yards = allowance.value_or(0.0f);
+        if (stay <= 0.0f || yards < 0.0f)
         {
-            handler->SendErrorMessage("Usage: .playerbots route field <bot> <x> <y> <z> [minutes > 0]");
+            handler->SendErrorMessage(
+                "Usage: .playerbots route field <bot> <x> <y> <z> [minutes > 0] [allowance >= 0]");
             return false;
         }
         TravelOrder order;
         order.field = true;
         order.dest = WorldPosition(0, x, y, z);  // the bot's map, taken where the order is applied
         order.minutes = stay;
+        order.detour = yards;
         order.place = "field";
         order.postedMs = getMSTime();
         TravelOrders::Post(botAI, std::move(order));
-        handler->PSendSysMessage("ROUTE field: {} at {:.0f} {:.0f} {:.0f} for {:.0f} min ordered", target.GetName(), x,
-                                 y, z, stay);
+        handler->PSendSysMessage("ROUTE field: {} at {:.0f} {:.0f} {:.0f} for {:.0f} min, allowance {:.0f} yd, ordered",
+                                 target.GetName(), x, y, z, stay, yards);
         return true;
     }
 
@@ -1408,6 +1610,28 @@ public:
         order.postedMs = getMSTime();
         TravelOrders::Post(botAI, std::move(order));
         handler->PSendSysMessage("ROUTE flush: {} ordered", target.GetName());
+        return true;
+    }
+
+    // `playerbots route sight <bot> npc|go <entry>` (tests, pathing PA206): the sighted floor of the nearest loaded
+    // creature or object of that entry round the bot, built on its map thread at grid offset 0 (SightFloor::Probe):
+    // its points as `[Probe]` lines and one `[Route] <bot> sight done: ...` line; nothing on the bot changes
+    static bool HandleRouteSightCommand(ChatHandler* handler, PlayerIdentifier target, std::string kind, uint32 entry)
+    {
+        PlayerbotAI* botAI = GetOnlineBotAI(handler, target);
+        if (!botAI)
+            return false;
+        if ((kind != "npc" && kind != "go") || !entry)
+        {
+            handler->SendErrorMessage("Usage: .playerbots route sight <bot> npc|go <entry>");
+            return false;
+        }
+        TravelOrder order;
+        order.sight = entry;
+        order.sightObject = kind == "go";
+        order.postedMs = getMSTime();
+        TravelOrders::Post(botAI, std::move(order));
+        handler->PSendSysMessage("ROUTE sight: {} {} {} ordered", target.GetName(), kind, entry);
         return true;
     }
 

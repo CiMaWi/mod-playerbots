@@ -36,6 +36,10 @@
 #include "DangerRules.h"
 #include "DatabaseEnv.h"
 #include "DefensiveTacticStrategy.h"
+#include "DungeonCatalog.h"
+#include "DungeonOffer.h"
+#include "DungeonRunMgr.h"
+#include "DungeonVisits.h"
 #include "FlightMap.h"
 #include "FocusStrategy.h"
 #include "FriendMgr.h"
@@ -73,16 +77,21 @@
 #include "PvpGearMgr.h"
 #include "PvpTest.h"
 #include "QuestFailRecord.h"
+#include "QuestGroupBoard.h"
 #include "PvpTestUtil.h"
 #include "RandomPlayerbotMgr.h"
+#include "Scene.h"
 #include "ScriptMgr.h"
 #include "ServerScript.h"
 #include "SessionScript.h"
+#include "StallLog.h"
+#include "WorldLogBotState.h"
 #include "WorldLogWriter.h"
 #include "TestPlayer.h"
 #include "WorldThread.h"
 #include "RouteService.h"
 #include "TravelGraph.h"
+#include "UnreachedSpawns.h"
 #include "WorldScript.h"
 #include "WorldTravelConfig.h"
 #include "cmath"
@@ -434,6 +443,8 @@ public:
         if (PlayerbotAI* botAI = PlayerbotsMgr::instance().GetPlayerbotAI(player))
             BankMail::EndVisits(botAI, BankMail::VisitEnd::Logout);
 
+        WorldLog::WriteLogoutCarry(player);
+
         if (PlayerbotMgr* playerbotMgr = GET_PLAYERBOT_MGR(player))
         {
             PlayerbotAI* botAI = PlayerbotsMgr::instance().GetPlayerbotAI(player);
@@ -447,6 +458,9 @@ public:
             NaturalTrace::OnLogout(player);
         if (CombatRecord::Any())
             CombatRecord::OnLogout(player);
+        // A player's scene recording is written and ends (awareness-3 AT3b)
+        if (Scene::AnyPlayer())
+            Scene::OnLogout(player);
 
         // G0j-b: a lab copy logged out by another path than LogoutPlayerBot, before the logout's save
         LabCopyMgr::Instance().OnLogout(player);
@@ -541,10 +555,14 @@ public:
         {
             botAI->UpdateAI(diff);
         }
-        // G0e: a traced real player (or the headless test player) is sampled after its update
-        else if (NaturalTrace::Any())
+        else
         {
-            NaturalTrace::Sample(player);
+            // G0e: a traced real player (or the headless test player) is sampled after its update
+            if (NaturalTrace::Any())
+                NaturalTrace::Sample(player);
+            // A recording player's scene frame (awareness-3 AT3b): one relaxed load while no player records
+            if (Scene::AnyPlayer())
+                Scene::SamplePlayer(player);
         }
 
         if (PlayerbotMgr* playerbotMgr = GET_PLAYERBOT_MGR(player))
@@ -850,6 +868,7 @@ public:
         PlayerbotSpellRepository::Instance().Initialize();
         CheckMountStateAction::LoadPreferredMounts();
         BotStores::RegisterForget("preferred mounts", CheckMountStateAction::ForgetBot);
+        Awareness::LoadCasting();  // AS28: the creature kinds that keep a spell's range, from the scripts just loaded
 
         LOG_INFO("server.loading", "Loading gather node index...");
         GatherNodeMgr::instance().Load();
@@ -858,10 +877,12 @@ public:
         BotRecordMgr::Instance().Load();   // The bots' record: one query for all rows, before any bot logs in
         BotStores::RegisterForget("record", [](uint32 guid) { BotRecordMgr::Instance().Forget(guid); });
         QuestFailRecord::Load();  // The quests the bots gave up: one query before any bot logs in; registers a forget
+        DungeonVisits::Load();    // The dungeons the bots finished (WD5d): the same
         AcquaintanceMgr::Instance().Load();  // One query for all rows, before any map runs
         BotStores::RegisterForget("acquaintance", [](uint32 guid) { AcquaintanceMgr::Instance().ForgetBot(guid); });
         GroupPurposeMgr::Instance().Load();  // The groups' purposes (WS10): one query, before any bot logs in
         BotStores::RegisterForget("group purpose", [](uint32 guid) { GroupPurposeMgr::Instance().ForgetBot(guid); });
+        DungeonRunMgr::Instance().Load();  // The runs saved at a stop (WD9c): one query, after the purposes it keys on
         // Assembly's requests (WS12b): from the purposes just loaded, no query of its own
         AssemblyMgr::Instance().Load();
         FriendMgr::Instance().Load();  // The bots' friendships (WS11a): one query, before any bot logs in
@@ -879,11 +900,16 @@ public:
             Planner::StartPlanner();
             Planner::StartPlannerIndexes();  // gathers on this thread, builds on a planner worker
             Planner::LoadNodeTargets();      // QS23: one query per table; built from the quest gather, below
+            UnreachedSpawns::Load();         // pathing PA199e: one query, an immutable table before any bot runs
             Planner::StartQuestIndex();      // the same for the quest index
             // On this thread, from the loaded stores; immutable afterwards. Before the upkeep index, whose gather reads
             // which food and water restore something (NE8a)
             ItemUseIndex::Build();
             Planner::StartUpkeepIndex();        // and for the upkeep index
+            // The dungeon catalogue (WD5b): one query and the finder's facts now; provisions once the indexes are built
+            DungeonCatalog::Load();
+            // The joiner's dungeon offer worth (WD5d): registered before any planner job, which only reads it
+            DungeonOffer::Register();
             AuctionReference::Gather();         // the item templates for the reference table (auction WA2a)
             Planner::StartRecipeIndex();        // and for the recipe index (professions WR3a)
             Planner::StartFishIndex();          // and for the fishing index (professions WR16a)
@@ -899,8 +925,9 @@ public:
         PlayerbotThreadCheck::SetWorldThread();  // Thread checks (Playerbots.DebugThreadChecks) compare against this
         {
             // Playerbots.PerfMonEnabled: one PerfMonitor row per call ("WorldHook ...", totals per world tick), so
-            // the pmon dump splits the serial world-thread cost; without the monitor the scopes do nothing
-            PerfMonitorScope const hookScope(sPerfMonitor.acquire(PERF_MON_TOTAL, "WorldHook total"));
+            // the pmon dump splits the serial world-thread cost. A stall scope keeps the row: a slow hook names its
+            // longest part (StallLog.h)
+            StallScope const hookScope("WorldHook total", sPerfMonitor.acquire(PERF_MON_TOTAL, "WorldHook total"));
             // Headless sessions whose login holder is in flight
             TimeHookCall("WorldHook PendingLogins", [] { PlayerbotHolder::UpdatePendingLogins(); });
             // Per-bot packet queues, world thread only
@@ -909,6 +936,9 @@ public:
             TimeHookCall("WorldHook TestPlayer", [diff] { TestPlayerMgr::Instance().Update(diff); });
             // The watch (questing WQ53); returns at once while no bot is watched
             TimeHookCall("WorldHook BotWatch", [diff] { BotWatch::Update(diff); });
+            // A player's scene recording that reached thirty minutes is written (awareness-3 AT3b)
+            if (Scene::AnyPlayer())
+                Scene::UpdatePlayers();
             // The world log's state pass and writer start; returns at once when the world log is off
             TimeHookCall("WorldHook WorldLog", [diff] { WorldLogWriter::Instance().Update(diff); });
             // Bots and players per area for the planner; a timer add between refreshes
@@ -925,10 +955,16 @@ public:
             TimeHookCall("WorldHook Acquaintance", [diff] { AcquaintanceMgr::Instance().Update(diff); });
             // The groups' purposes: drains the group hooks; once a second the deadlines of the live purposes
             TimeHookCall("WorldHook GroupPurpose", [diff] { GroupPurposeMgr::Instance().Update(diff); });
+            // Dungeon runs across a stop (WD9c): once a second, a pass over the tracked runs (nothing when none)
+            TimeHookCall("WorldHook DungeonRun", [diff] { DungeonRunMgr::Instance().Update(diff); });
             // Assembly: the requests whose step time or deadline has come (a heap; nothing when none is due)
             TimeHookCall("WorldHook Assembly", [diff] { AssemblyMgr::Instance().Update(diff); });
+            // Questing groups' forming (WS13c): the evaluation jobs' answers (nothing when none waits)
+            TimeHookCall("WorldHook QuestGroup", [] { QuestGroupBoard::Instance().Update(); });
             // The bots' friendships: a pass over the groups every group sample, a write every FlushSeconds
             TimeHookCall("WorldHook Friends", [diff] { FriendMgr::Instance().Update(diff); });
+            // The dungeon catalogue's provisions places: once, when the indexes are built; afterwards one bool
+            TimeHookCall("WorldHook DungeonCatalog", [] { DungeonCatalog::TryResolve(); });
             // Opt-in; bot arena team rosters, every UpdateSeconds
             TimeHookCall("WorldHook ArenaTeamFormation", [diff] { ArenaTeamFormation::Instance().Update(diff); });
             // Opt-in PvP test jobs; returns at once when none runs
@@ -953,8 +989,12 @@ public:
                          });
             // Cached LFG state per bot, read on map threads
             TimeHookCall("WorldHook LfgStates", [diff] { PlayerbotsMgr::instance().RefreshLfgStates(diff); });
-            // World thread only
-            TimeHookCall("WorldHook UpdateAI", [diff] { sRandomPlayerbotMgr.UpdateAI(diff); });
+            // World thread only; a stall scope of its own, since the manager's tick has timed parts of its own
+            {
+                StallScope const managerScope("WorldHook UpdateAI",
+                                              sPerfMonitor.acquire(PERF_MON_TOTAL, "WorldHook UpdateAI"));
+                sRandomPlayerbotMgr.UpdateAI(diff);
+            }
         }
     }
 
@@ -969,6 +1009,9 @@ public:
         TravelGraph::Instance().Shutdown();  // a load still running stops at its next chunk, before the pools close
         Planner::StopFlightMap();            // the same for the flight maps, at their next terrain file
         TestPlayerMgr::Instance().Shutdown();
+        // QU4: the bots' logout rows go while the writer still runs; the logouts below find it stopped
+        for (auto const& [guid, player] : ObjectAccessor::GetPlayers())
+            WorldLog::WriteLogoutCarry(player);
         WorldLogWriter::Instance().Shutdown();
         AcquaintanceMgr::Instance().Shutdown();
         FriendMgr::Instance().Shutdown();

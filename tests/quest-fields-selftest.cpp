@@ -23,6 +23,7 @@
 #include <string>
 #include <vector>
 
+#include "ClassQuestJoin.h"
 #include "FarTaste.h"
 #include "KillValues.h"
 #include "QuestFields.h"
@@ -507,10 +508,11 @@ void MomentTen()
           "minute 10: three needs, a kill and two loots");
     if (needs.size() != 3)
         return;
-    // Worth per credit (WQ17b): the credits' 40 % of the XP over the objective's credits (copper 0)
-    Check(Near(needs[0].worthPerCredit, 840.0 * 0.4 / 20.0) && Near(needs[1].worthPerCredit, 875.0 * 0.4 / 8.0) &&
-              Near(needs[2].worthPerCredit, 400.0 * 0.4 / 3.0),
-          "minute 10: worth per credit 16.8, 43.75, 53.3");
+    // Questing-4 QU39: a credit of an untouched quest counts the quest's worth times its share of the work (the work
+    // left is the whole); QU38: each quest counts one, whatever its XP
+    Check(Near(needs[0].worthPerCredit, 1.0 / 20.0) && Near(needs[1].worthPerCredit, 1.0 / 8.0) &&
+              Near(needs[2].worthPerCredit, 1.0 / 3.0),
+          "minute 10: a credit counts 0.05, 0.125, 0.333 quests");
     Check(
         needs[1].sources.size() == 1 && needs[1].sources[0].entry == GORETUSK && Near(needs[1].sources[0].chance, 0.5),
         "minute 10: the liver from Goretusks at 50 %");
@@ -575,9 +577,9 @@ void Colours()
     std::vector<QuestSlot> const ready = {{72, QuestPlan::SLOT_COMPLETE, {}}};
     Check(Needs(index, ready, 0, at20, ALONE).empty(), "colours: a ready red quest waits too");
     Check(Needs(index, log, 0, Pricing{}, ALONE).size() == 4, "colours: no bot level, no colour");
-    Check(std::fabs(QuestWorth(index.quests[1], at20, index) - 0.3f * Take::LevelXp(20)) < 0.01f &&
-              QuestWorth(index.quests[1], Pricing{}, index) == Take::LevelXp(24),
-          "colours: an orange quest's worth is 0.3 of its size at the bot's level; no bot level, the quest's own XP");
+    Check(std::fabs(QuestWorth(index.quests[1], at20, index) - Take::SIDE_COLOUR_SHARE) < 1e-4f &&
+              QuestWorth(index.quests[1], Pricing{}, index) == 1.0f,
+          "colours: an orange quest counts 0.3 quests; no bot level, one quest (QU38)");
 }
 
 // QS5 (d): an opener's worth: a quarter of its yellow follow-up's own, one step deep; a red follow-up and one the
@@ -627,9 +629,9 @@ void ChainWorth()
           "QS5: a follow-up for another class or race, or a group quest, adds nothing to its opener");
 }
 
-// QS5 (d): an upgrade's copper counts at the copper weight by the quest's colour and without the level factor, so it
-// may lift an orange quest above an equal green one. Questing-3 QT.13: it adds at most the quest's own base by its
-// colour, so an upgrade at most doubles a quest and an orange quest with one reaches 0.6 of an equal yellow one
+// QS5 (d): an upgrade's copper counts at the copper weight by the quest's colour, in yellow quests of the bot's level
+// (QU38), so it may lift an orange quest above an equal green one. Questing-4 QU11: it counts by its size up to the
+// ceiling, Take::ITEM_CEILING_QUESTS yellow quests, whatever the quest's own worth or colour
 void UpgradeWorth()
 {
     QuestIndex index;
@@ -641,8 +643,8 @@ void UpgradeWorth()
     };
     // 85 and 86 yellow, 87 and 88 orange (13 and 14 for a level 10 bot), 89 green (7)
     index.quests = {quest(85, 351, 10), quest(86, 350, 10), quest(87, 351, 13), quest(88, 351, 14), quest(89, 350, 7)};
-    constexpr std::uint32_t COPPER = 3000;
-    constexpr std::uint32_t SMALL = 300;  // below every cap here
+    constexpr std::uint32_t COPPER = 30;  // tenths of a weighted level: 3 levels closed (SG9)
+    constexpr std::uint32_t SMALL = 3;    // below every cap here
     std::vector<std::pair<std::uint32_t, std::uint32_t>> const upgrades = {{85, COPPER}, {87, COPPER}};
     std::vector<std::pair<std::uint32_t, std::uint32_t>> const smallUpgrades = {{87, SMALL}, {88, SMALL}};
     Pricing plain;
@@ -651,31 +653,35 @@ void UpgradeWorth()
     pricing.upgrades = upgrades;
     Pricing small = plain;
     small.upgrades = smallUpgrades;
-    float const item = static_cast<float>(SMALL) * pricing.weights.copper;
+    float const item = static_cast<float>(SMALL) / Take::LAG_UNITS;
     auto const worth = [&index](std::uint32_t id, Pricing const& with)
     { return QuestWorth(*index.Find(id), with, index); };
     Check(Near(worth(86, pricing), worth(86, plain)) &&
               Near(worth(87, small) - worth(87, plain), Take::SIDE_COLOUR_SHARE * item) &&
               Near(worth(88, small) - worth(88, plain), Take::SIDE_COLOUR_SHARE * item),
-          "QS5: an upgrade below its cap adds its copper at the copper weight, by the quest's colour, the same for "
-          "orange quests of two levels (no level factor); a quest without one is unchanged");
-    Check(static_cast<float>(COPPER) * pricing.weights.copper > worth(85, plain) &&
-              Near(worth(85, pricing), 2.0f * worth(85, plain)),
-          "QT26: a yellow quest's upgrade adds at most its own worth again (twice the plain worth)");
-    Check(worth(89, plain) > worth(87, plain) && worth(87, pricing) > worth(89, plain),
-          "QS5: an orange quest is below an equal green one, and its upgrade lifts it above");
-    // A very large gain: the orange quest rises to twice its own worth, 0.6 of a yellow quest of its size, and stays
-    // below an equal yellow quest (86, 85 without its upgrade)
+          "QS5, SG9: an upgrade below its cap adds the levels it closes as quests, by the quest's colour, the same for "
+          "orange quests of two levels; a quest without one is unchanged");
+    float const whole = static_cast<float>(COPPER) / Take::LAG_UNITS;
+    Check(whole > worth(85, plain) && Near(worth(85, pricing) - worth(85, plain), whole),
+          "QU11, SG9: a yellow quest's upgrade below the ceiling adds the whole lag it closes, more than the "
+          "quest's own worth");
+    Pricing behind = small;
+    behind.gearBehind = true;
+    Check(Near(worth(87, behind) - worth(87, plain), 2.0f * Take::SIDE_COLOUR_SHARE * item) &&
+              Near(worth(88, behind) - worth(88, plain), 2.0f * Take::SIDE_COLOUR_SHARE * item),
+          "SG9: a bot whose gear is behind counts the upgrade double");
+    Check(Near(worth(89, plain), worth(87, plain)) && worth(87, pricing) > worth(89, plain),
+          "QS5: an orange quest counts like an equal green one (QU.18), and its upgrade lifts it above");
+    // A very large gain: the orange quests rise by the ceiling, not scaled by their colour, above an equal yellow quest
+    // (86, 85 without its upgrade)
     Pricing huge = plain;
     std::vector<std::pair<std::uint32_t, std::uint32_t>> const hugeUpgrades = {{87, 10000000}, {88, 10000000}};
     huge.upgrades = hugeUpgrades;
-    float const orangeSize = worth(87, plain) / Take::SIDE_COLOUR_SHARE;
-    Check(Near(worth(87, huge), 2.0f * worth(87, plain)) &&
-              Near(worth(87, huge), 2.0f * Take::SIDE_COLOUR_SHARE * orangeSize) &&
-              Near(worth(88, huge), 2.0f * worth(88, plain)) && worth(87, huge) < worth(85, plain) &&
-              worth(88, huge) < worth(86, plain),
-          "QT26: an orange quest's upgrade, however large, lifts it to twice its own worth (0.6 of a yellow quest of "
-          "its size) and below an equal yellow quest");
+    float const ceiling = Take::ITEM_CEILING_QUESTS;
+    Check(Near(worth(87, huge) - worth(87, plain), ceiling) && Near(worth(88, huge) - worth(88, plain), ceiling) &&
+              worth(87, huge) > worth(85, plain) && worth(88, huge) > worth(86, plain),
+          "QU11: an orange quest's upgrade, however large, adds the ceiling (5 yellow quests of the bot's level) and "
+          "lifts it above an equal yellow quest");
 }
 
 // The log's needs by kind: a refused quest gives no need; a ready quest is a hand-in at its ender
@@ -718,13 +724,36 @@ void Kinds()
               needs[1].sources.size() == 1 && needs[1].sources[0].entry == TALKER &&
               needs[2].kind == NeedKind::HandIn && needs[2].objective == HAND_IN && needs[2].sources.size() == 1 &&
               needs[2].sources[0].entry == ENDER && needs[2].seconds == QuestPlan::TURNIN_SECONDS &&
-              Near(needs[2].worthPerCredit, 300.0 * 0.5),
+              Near(needs[2].worthPerCredit, 1.0),
           "explore and talk listed, the refused quest left out, the ready one a hand-in at its usable ender only, none "
           "where every ender is hostile");
 }
 
-// WQ17b: a quest's worth by step: the take 10 %, the credits 40 % spread over them, the hand-in 50 %; a quest without
-// a worked objective gives 90 % at its hand-in
+// Questing-4 QU25: an event beaten out of its giver (q1640) is one talk need, its source the giver
+void Beat()
+{
+    constexpr std::uint32_t GIVER = 6090;
+    QuestRecord beat = MakeQuest(1640, 300, {});
+    beat.event = QuestEvent::Script;
+    beat.eventUse.talk = {TalkHow::Beat, 0, 0, TEAM_BOTH, GIVER};
+    beat.eventUse.seek = {GIVER};
+    AreaPoint area;
+    area.mapId = MAP_A;
+    area.x = Mid(1);
+    area.y = Mid(1);
+    area.points = 1;
+    beat.eventUse.areas = {area};
+    QuestIndex const index = FixedIndex({beat}, SourceGather{});
+    std::vector<QuestSlot> const log = {{1640, 0, {}}};
+    std::vector<Need> const needs = Needs(index, log, 0, Pricing{}, ALONE);
+    Check(needs.size() == 1 && needs[0].kind == NeedKind::Talk && needs[0].objective == 0 &&
+              needs[0].sources.size() == 1 && needs[0].sources[0].kind == FieldKind::Creature &&
+              needs[0].sources[0].entry == GIVER,
+          "a beaten giver's event is one talk need, its source the giver");
+}
+
+// Questing-4 QU39 (QU.19): what a stop counts of a quest's worth (1 here): a credit the quest's worth times its share
+// of the work over the work left (at least PULL_FLOOR), a hand-in the worth in full, a take nothing
 void Steps()
 {
     constexpr std::uint32_t WOLF = 320;
@@ -750,15 +779,29 @@ void Steps()
     std::vector<Need> const handIns = Needs(index, ready, 0, Pricing{}, ALONE);
     std::optional<Need> const take = TakeNeed(index, index.quests[0], 0, Pricing{});
     std::optional<Need> const bareTake = TakeNeed(index, index.quests[1], 0, Pricing{});
-    Check(credits.size() == 2 && credits[0].left == 4 && Near(credits[0].worthPerCredit, 80.0) &&
-              credits[1].left == 1 && Near(credits[1].worthPerCredit, 80.0),
-          "steps: five credits at 400 / 5 = 80");
-    Check(handIns.size() == 2 && Near(handIns[0].worthPerCredit, 500.0) && Near(handIns[1].worthPerCredit, 900.0),
-          "steps: the hand-in 500, without an objective 900");
+    Check(credits.size() == 2 && credits[0].left == 4 && Near(credits[0].worthPerCredit, 0.125) &&
+              credits[1].left == 1 && Near(credits[1].worthPerCredit, 0.5),
+          "steps: an untouched quest's credits count their share of the work: a wolf 1/8 (four of two objectives), "
+          "the explore 1/2");
+    // Three wolves done: the work left is (1/4 + 1) / 2 = 0.625, so a credit counts 1/0.625 of its share; the route's
+    // advance (Repull) reads the same from the needs' counts left
+    std::vector<QuestSlot> const begun = {{90, 0, {3, 0, 0, 0}}};
+    std::vector<Need> const pulled = Needs(index, begun, 0, Pricing{}, ALONE);
+    std::vector<Need> advanced = credits;
+    advanced[0].left = 1;
+    Repull(advanced, 90);
+    Check(pulled.size() == 2 && Near(pulled[0].worthPerCredit, 0.2) && Near(pulled[1].worthPerCredit, 0.8) &&
+              Near(pulled[0].workLeft, 0.625) && Near(advanced[0].worthPerCredit, pulled[0].worthPerCredit) &&
+              Near(advanced[1].worthPerCredit, pulled[1].worthPerCredit) && Near(advanced[0].workLeft, 0.625),
+          "steps: three of four wolves done, a wolf counts 0.2 and the explore 0.8, as the route's advance reads them");
+    Check(Near(PullPerCredit(1.0f, 0.125f, 0.1f), 0.5) && Near(PullPerCredit(1.0f, 0.125f, 0.5f), 0.25),
+          "steps: the work left divides at least by PULL_FLOOR");
+    Check(handIns.size() == 2 && Near(handIns[0].worthPerCredit, 1.0) && Near(handIns[1].worthPerCredit, 1.0),
+          "steps: a hand-in counts the quest's worth in full, with or without an objective");
     Check(take && take->kind == NeedKind::Take && take->objective == TAKE && take->left == 1 &&
-              Near(take->worthPerCredit, 100.0) && take->sources.size() == 1 && take->sources[0].entry == FIRST_ENDER &&
-              bareTake && Near(bareTake->worthPerCredit, 100.0),
-          "steps: the take 100 at the giver");
+              take->worthPerCredit == 0.0f && Near(take->worth, 1.0) && take->sources.size() == 1 &&
+              take->sources[0].entry == FIRST_ENDER && bareTake && bareTake->worthPerCredit == 0.0f,
+          "steps: the take counts nothing itself at the giver");
 }
 
 // WQ17b: an explore with a place in the index gives a need that carries it, one without a need without a place; the
@@ -815,7 +858,7 @@ void PlacesAndTakes()
     std::vector<Need> const takes = TakeNeeds(built, facts, MAP_A, candidates, Pricing{});
     Check(candidates == std::vector<std::uint32_t>{110, 111, 112, 115} && takes.size() == 1 && takes[0].quest == 110 &&
               takes[0].kind == NeedKind::Take && takes[0].sources.size() == 1 && takes[0].sources[0].entry == 750 &&
-              Near(takes[0].worthPerCredit, 40.0),
+              takes[0].worthPerCredit == 0.0f,
           "takes: of the quests given near the bot the one the rules allow (not too low, in the log or elite)");
 
     // Forty givers in a row, a hundred yards apart, one quest each: only the one within the radius is a candidate
@@ -835,7 +878,7 @@ void PlacesAndTakes()
 }
 
 // WQ17b: the generated worlds again (their own stream of the seed) with givers, the take rules' fields and objective
-// places added: the shares and the takes over every log
+// places added: the counts and the takes over every log
 // WQ38, WQ34: a quest on the list of impossible quests gives no objective need; an elite, group or dungeon quest gives
 // a lone bot none and a party all of them; a ready quest of any of them gives its hand-in. A given-up quest gives none,
 // its ready hand-in neither (a failed hand-in is a give-up: no trip back to the ender)
@@ -902,8 +945,9 @@ void GeneratedSteps(std::uint32_t seed)
 {
     Gen gen{std::mt19937(seed + 1)};
     Pricing const pricing{};
-    Invariant sums{"the shares of every quest sum to its worth (take, credits, hand-in)"};
-    Invariant handIn{"a ready quest's hand-in is worth more than one of its credits was"};
+    Invariant sums{
+        "an untouched quest's credits count its worth in all, its hand-in the worth in full, its take nothing"};
+    Invariant handIn{"a ready quest's hand-in counts at least one of its credits"};
     Invariant takeLog{"a quest in the log gives no take"};
     Invariant takeRule{
         "a quest Take::May refuses gives no need, one it allows with a giver on the map it takes at (LT1a2) exactly "
@@ -1010,13 +1054,12 @@ void GeneratedSteps(std::uint32_t seed)
             if (RefusedFor(quest, w.team) || Listed(quest))
                 continue;
             float const worth = QuestWorth(quest, pricing, w.index);
-            QuestShares const shares = SharesOf(quest, pricing, w.index);
             std::array<QuestSlot, 1> const open = {QuestSlot{quest.id, 0, {}}};
             std::array<QuestSlot, 1> const ready = {QuestSlot{quest.id, QuestPlan::SLOT_COMPLETE, {}}};
             std::vector<Need> const credits = Needs(w.index, open, w.team, pricing, PARTY);
             std::vector<Need> const handIns = Needs(w.index, ready, w.team, pricing, PARTY);
             std::optional<Need> const take = TakeNeed(w.index, quest, w.team, pricing);
-            double sum = take ? take->worthPerCredit : shares.take;
+            double sum = 0.0;
             float most = 0.0f;
             for (Need const& need : credits)
             {
@@ -1024,12 +1067,13 @@ void GeneratedSteps(std::uint32_t seed)
                 most = std::max(most, need.worthPerCredit);
             }
             bool const ender = AnyEnder(w.index, quest, w.team);
-            sum += handIns.size() == 1 ? handIns[0].worthPerCredit : shares.handIn;
-            sums.Note(handIns.size() == (ender ? 1u : 0u) &&
-                          std::fabs(sum - worth) <= 1e-3 * std::max(1.0, std::fabs(static_cast<double>(worth))),
-                      logIndex, "quest " + std::to_string(quest.id));
+            double const scale = std::max(1.0, std::fabs(static_cast<double>(worth)));
+            sums.Note(
+                handIns.size() == (ender ? 1u : 0u) && (credits.empty() || std::fabs(sum - worth) <= 1e-3 * scale) &&
+                    (handIns.empty() || handIns[0].worthPerCredit == worth) && (!take || take->worthPerCredit == 0.0f),
+                logIndex, "quest " + std::to_string(quest.id));
             if (worth > 0.0f && !credits.empty() && handIns.size() == 1)
-                handIn.Note(handIns[0].worthPerCredit > most, logIndex, "quest " + std::to_string(quest.id));
+                handIn.Note(handIns[0].worthPerCredit >= most, logIndex, "quest " + std::to_string(quest.id));
         }
     }
     std::printf("steps seed=%u logs=%zu takes=%zu refused takes=%zu\n", seed, LOGS, takeCount, refusedCount);
@@ -1069,13 +1113,14 @@ void KillWorth()
     auto const of = [](KillValues const& values, std::uint32_t entry) { return values.Of(FieldKind::Creature, entry); };
 
     KillValues const user(needsOf({{TUSKS, 0, {}}, {WOLVES, 0, {}}}));
-    Check(worth > 0.0 && Near(of(user, BOAR), 0.04 * worth) && Near(of(user, WOLF), 0.04 * worth),
-          "kill worth: 2 items at 20 % and 10 kills of quests of equal worth both give 0.04 of the worth a kill");
+    Check(worth > 0.0 && Near(of(user, BOAR), 0.1 * worth) && Near(of(user, WOLF), 0.1 * worth),
+          "kill worth: 2 items at 20 % and 10 kills of untouched quests of equal worth both give 0.1 of the worth a "
+          "kill");
     Check(Near(of(user, BEAR), 2.0 * of(user, BOAR)), "kill worth: a kind at 40 % is worth twice one at 20 %");
 
     KillValues const both(needsOf({{TUSKS, 0, {}}, {BOARS, 0, {}}}));
     KillValues const boars(needsOf({{BOARS, 0, {}}}));
-    Check(Near(of(both, BOAR), of(user, BOAR) + of(boars, BOAR)) && Near(of(both, BOAR), 0.08 * worth),
+    Check(Near(of(both, BOAR), of(user, BOAR) + of(boars, BOAR)) && Near(of(both, BOAR), 0.2 * worth),
           "kill worth: a kind that serves a kill need and a drop is worth their sum");
 
     QuestSlot full{TUSKS, 0, {}};
@@ -1106,9 +1151,9 @@ void KillWorth()
     other.items[1] = 2;  // held for another item objective
     std::vector<Need> const held = needsOf({one});
     std::vector<Need> const elsewhere = needsOf({other});
-    Check(held.size() == 1 && held[0].left == 1 && Near(of(KillValues(held), BOAR), 0.04 * worth) &&
+    Check(held.size() == 1 && held[0].left == 1 && Near(of(KillValues(held), BOAR), 0.2 * worth) &&
               elsewhere.size() == 1 && elsewhere[0].left == 2,
-          "kill worth: an item held lowers the count left, not a kill's worth");
+          "kill worth: an item held lowers the count left and pulls the rest (questing-4 QU39)");
 
     Check(SecondsPerTarget(FieldKind::Creature) == QuestPlan::KILL_SECONDS &&
               SecondsPerTarget(FieldKind::Object) == QuestPlan::OBJECT_SECONDS,
@@ -1326,19 +1371,22 @@ void TasteInPrices()
             float const today = QuestWorth(record, plain, index);
             std::uint32_t const zone = record.id == 90 ? 12 : record.id == 91 ? 14 : 0;
             float const taste = FarTaste::Taste(bot, zone, numbers);
-            QuestShares const before = SharesOf(record, plain, index);
-            QuestShares const after = SharesOf(record, pricing, index);
-            flatSame = flatSame && QuestWorth(record, flat, index) == today &&
-                       SharesOf(record, flat, index).take == before.take;
+            std::array<QuestSlot, 1> const held = {QuestSlot{record.id, 0, {}}};
+            auto const pull = [&index, &held](Pricing const& with)
+            {
+                std::vector<Need> const needs = Needs(index, held, 0, with, ALONE);
+                return needs.empty() ? 0.0f : needs[0].worthPerCredit;
+            };
+            float const before = pull(plain);
+            flatSame = flatSame && QuestWorth(record, flat, index) == today && pull(flat) == before;
             tasted = tasted && GiverZone(record, index) == zone &&
-                     Near(QuestWorth(record, pricing, index), today * taste) && Near(after.take, before.take * taste) &&
-                     Near(after.perCredit, before.perCredit * taste);
+                     Near(QuestWorth(record, pricing, index), today * taste) && Near(pull(pricing), before * taste);
             parts = parts && QuestParts(record, pricing, index).Sum() == QuestWorth(record, pricing, index);
         }
     }
     Check(flatSame, "taste in prices: every taste at 1 leaves every price of today");
     Check(tasted,
-          "taste in prices: a quest's worth and its shares are today's times the taste for its giver's zone; "
+          "taste in prices: a quest's worth and its credits' counts are today's times the taste for its giver's zone; "
           "no giver's zone, today's");
     Check(parts, "taste in prices: the parts carry the taste, so they sum to the worth");
 }
@@ -1414,7 +1462,10 @@ void ZoneContent()
 // LT1a2 (the user, 2026-12-10): below 10 a bot takes quests only at givers in its race's start zone. Givers in Elwynn
 // Forest (12) and Stormwind City (1519): at 1 and 9 a human's takes are Elwynn's and the class quest's in Stormwind; a
 // held quest's hand-in in Stormwind stays; a giver template the quest also names in Stormwind gives nothing; at 10
-// every take counts. A human at 3 in Stormwind with nothing held finds its takes, near or far, only in Elwynn
+// every take counts. A human at 3 in Stormwind with nothing held finds its takes, near or far, only in Elwynn.
+// questing-4 QU6 (QU.5): a giver in another race's start zone (Azuremyst Isle, 3524) gives nothing at any level; a
+// draenei takes there and not in Elwynn. A class quest there is refused when the race has a version elsewhere (126, its
+// exclusive group's 127 in Elwynn) or QU5 narrowed it to others (129), and taken when it has none (128)
 void FirstZoneTakes()
 {
     constexpr std::uint32_t ELWYNN = 12;
@@ -1424,6 +1475,9 @@ void FirstZoneTakes()
     constexpr std::uint32_t TRAINER = 762;
     constexpr std::uint32_t CITY_ENDER = 763;
     constexpr std::uint32_t BOTH_GIVER = 764;
+    constexpr std::uint32_t ISLE_GIVER = 765;
+    constexpr std::uint32_t AZUREMYST = 3524;
+    constexpr std::uint8_t DRAENEI = 11;
     constexpr std::uint32_t WARRIOR = 1;
     auto const place = [](std::uint32_t entry, std::uint32_t zone, float x)
     {
@@ -1448,21 +1502,39 @@ void FirstZoneTakes()
         classQuest.classMask = 1u << (WARRIOR - 1);
         QuestRecord held = quest(123, {0});
         held.enders = {3};
-        QuestIndex index =
-            FixedIndex({quest(120, {0}), quest(121, {1}), classQuest, held, quest(124, {4, 5})}, SourceGather{});
-        index.places = {place(HOME_GIVER, ELWYNN, Mid(0)), place(CITY_GIVER, STORMWIND, Mid(9)),
-                        place(TRAINER, STORMWIND, Mid(9)), place(CITY_ENDER, STORMWIND, Mid(9)),
-                        place(BOTH_GIVER, ELWYNN, Mid(1)), place(BOTH_GIVER, STORMWIND, Mid(9))};
+        QuestRecord isleClass = quest(126, {6});
+        isleClass.classMask = classQuest.classMask;
+        isleClass.exclusiveGroup = 126;
+        QuestRecord homeClass = quest(127, {0});
+        homeClass.classMask = classQuest.classMask;
+        homeClass.exclusiveGroup = 126;
+        QuestRecord onlyClass = quest(128, {6});
+        onlyClass.classMask = classQuest.classMask;
+        QuestRecord narrowedClass = quest(129, {6});
+        narrowedClass.classMask = classQuest.classMask;
+        narrowedClass.raceMask = 1u << (DRAENEI - 1);
+        QuestRecord crumbClass = quest(130, {6});
+        crumbClass.classMask = classQuest.classMask;
+        crumbClass.breadcrumbFor = 127;
+        QuestIndex index = FixedIndex({quest(120, {0}), quest(121, {1}), classQuest, held, quest(124, {4, 5}),
+                                       quest(125, {6}), isleClass, homeClass, onlyClass, narrowedClass, crumbClass},
+                                      SourceGather{});
+        index.places = {place(HOME_GIVER, ELWYNN, Mid(0)),   place(CITY_GIVER, STORMWIND, Mid(9)),
+                        place(TRAINER, STORMWIND, Mid(9)),   place(CITY_ENDER, STORMWIND, Mid(9)),
+                        place(BOTH_GIVER, ELWYNN, Mid(1)),   place(BOTH_GIVER, STORMWIND, Mid(9)),
+                        place(ISLE_GIVER, AZUREMYST, Mid(2))};
+        ClassQuests::MarkAbroad(index);
         return index;
     };
-    std::vector<std::uint32_t> const takeable = {120, 121, 122, 124};
+    std::vector<std::uint32_t> const takeable = {120, 121, 122, 124, 125, 126, 127, 128, 129};
     std::array<std::uint32_t, 1> const inLog = {123};
-    std::vector<std::uint32_t> const candidates = {120, 121, 122, 123, 124};
-    auto const takes = [&](std::uint8_t level, std::optional<std::uint32_t> mapId, bool holds)
+    std::vector<std::uint32_t> const candidates = {120, 121, 122, 123, 124, 125, 126, 127, 128, 129};
+    auto const takes =
+        [&](std::uint8_t level, std::optional<std::uint32_t> mapId, bool holds, std::uint8_t race = HUMAN)
     {
         QuestIndex const index = build(level);
         Take::Facts facts;
-        facts.race = HUMAN;
+        facts.race = race;
         facts.level = level;
         if (holds)
             facts.inLog = inLog;
@@ -1476,13 +1548,24 @@ void FirstZoneTakes()
     std::string const one = takes(1, MAP_A, true);
     std::string const nine = takes(9, MAP_A, true);
     std::string const ten = takes(10, MAP_A, true);
-    std::string const home = "120:1:760 122:1:762 ";
+    std::string const home = "120:1:760 122:1:762 127:1:760 128:1:765 ";
     Check(one == home && nine == home,
           "first zone takes (LT1a2): at 1 and 9 a human takes only at its Elwynn giver and the class quest's in "
           "Stormwind; a giver it shares with Stormwind none (" +
               one + "| " + nine + ")");
-    Check(ten == "120:1:760 121:1:761 122:1:762 124:1:764 ",
+    Check(ten == "120:1:760 121:1:761 122:1:762 124:1:764 127:1:760 128:1:765 ",
           "first zone takes (LT1a2): at 10 every take counts (" + ten + ")");
+
+    std::string const human = takes(12, MAP_A, true);
+    std::string const draenei = takes(12, MAP_A, true, DRAENEI);
+    Check(human == ten && draenei == "121:1:761 122:1:762 125:1:765 126:1:765 128:1:765 129:1:765 ",
+          "foreign start zone takes (QU6): at 12 a human takes from the Azuremyst giver only the class quest it has "
+          "no version of elsewhere; a draenei takes there and not in Elwynn (" +
+              human + "| " + draenei + ")");
+
+    QuestIndex const marks = build(12);
+    Check(marks.Find(128)->abroadRaces && !marks.Find(130)->abroadRaces,
+          "foreign start zone takes (QU6): a class breadcrumb is no step and is never taken abroad");
 
     QuestIndex const nineIndex = build(9);
     std::vector<QuestSlot> const log = {{123, QuestPlan::SLOT_COMPLETE, {}}};
@@ -1499,15 +1582,18 @@ void FirstZoneTakes()
               near + "| " + far + ")");
 
     using FarTaste::TakesIn;
-    bool const table = FarTaste::StartZoneOf(HUMAN) == ELWYNN && FarTaste::StartZoneOf(ORC) == 14 &&
-                       FarTaste::StartZoneOf(0) == 0 && TakesIn(ELWYNN, HUMAN, 1, false) &&
-                       !TakesIn(STORMWIND, HUMAN, 9, false) && TakesIn(STORMWIND, HUMAN, 9, true) &&
-                       TakesIn(STORMWIND, HUMAN, 10, false) && TakesIn(STORMWIND, HUMAN, 0, false) &&
-                       TakesIn(STORMWIND, 0, 3, false) && !TakesIn(ELWYNN, ORC, 5, false) &&
-                       TakesIn(14, ORC, 5, false) && !TakesIn(0, HUMAN, 5, false);
+    bool const table =
+        FarTaste::StartZoneOf(HUMAN) == ELWYNN && FarTaste::StartZoneOf(ORC) == 14 && FarTaste::StartZoneOf(0) == 0 &&
+        TakesIn(ELWYNN, HUMAN, 1, false) && !TakesIn(STORMWIND, HUMAN, 9, false) &&
+        TakesIn(STORMWIND, HUMAN, 9, true) && TakesIn(STORMWIND, HUMAN, 10, false) &&
+        TakesIn(STORMWIND, HUMAN, 0, false) && TakesIn(STORMWIND, 0, 3, false) && !TakesIn(ELWYNN, ORC, 5, false) &&
+        TakesIn(14, ORC, 5, false) && !TakesIn(0, HUMAN, 5, false) && !TakesIn(AZUREMYST, HUMAN, 12, false) &&
+        !TakesIn(AZUREMYST, HUMAN, 80, true) && !TakesIn(AZUREMYST, HUMAN, 0, false) &&
+        TakesIn(AZUREMYST, DRAENEI, 12, false) && TakesIn(AZUREMYST, 0, 12, false) &&
+        TakesIn(AZUREMYST, HUMAN, 12, true, true) && !TakesIn(STORMWIND, HUMAN, 9, false, false);
     Check(table,
-          "first zone takes (LT1a2): the start zone table, class quests, level 0 and a race without a start "
-          "zone unbound, an unknown giver zone outside");
+          "first zone takes (LT1a2, QU6): the start zone table, class quests, level 0 and a race without a start "
+          "zone unbound, an unknown giver zone outside, another race's start zone refused at every level");
 }
 
 // Questing-3 QT45 (PLAN 3.2 points 10 and 11, QT.36): a move's worth per minute is the far route's rate times
@@ -1573,9 +1659,11 @@ void MoveRules()
           "move: the bot's curiosity and interest Exploring from its traits; without traits neutral");
 }
 
-// Questing-3 QT45c (QT.40): a zone tied to the bot's race counts 50 / 35 / 20 % more by its tier, in full up to the
-// zone's level band, then less in a line to nothing 10 levels above the band's top; another race's zone, a zone
-// without a tie, a bot without a race and numbers without the bias give 1; the bias is one of the zone's factors
+// Questing-3 QT45c (QT.40): a zone tied to the bot's race counts 50 / 35 / 20 % more by its tier or its row's own
+// strength, in full through the zone's level band (the user, 2026-12-14), then less in a line to nothing 10 levels
+// above the band's top; a zone's content offset (a race-free row, 2026-12-14) applies to every race on top; another
+// race's zone without an offset, a zone without a row and numbers without the bias give 1; the bias is one of the
+// zone's factors
 void RaceBiasRules()
 {
     using namespace FarTaste;
@@ -1583,52 +1671,60 @@ void RaceBiasRules()
     constexpr std::uint32_t LOCH_MODAN = 38, WESTFALL = 40, BARRENS = 17, SILVERPINE = 130, ASHENVALE = 331;
     constexpr std::uint32_t DUSKWOOD = 10, STRANGLETHORN = 33, ELWYNN = 12, DARKSHORE = 148;
     Numbers const numbers = FIRST_NUMBERS;
-    Check(Near(ZoneBias(LOCH_MODAN, DWARF, 5, numbers), 4.0) && Near(ZoneBias(LOCH_MODAN, GNOME, 10, numbers), 4.0),
-          "race bias: Loch Modan is tier 1 for dwarves and gnomes with its own strength, 300 % more up to its band "
-          "(QT.41)");
-    Check(Near(ZoneBias(WESTFALL, HUMAN, 5, numbers), 1.5) && Near(ZoneBias(DARKSHORE, NIGHT_ELF, 10, numbers), 1.5) &&
-              Near(ZoneBias(BARRENS, ORC, 5, numbers), 1.5),
-          "race bias: another tier 1 row without its own strength keeps the tier's 50 %");
+    constexpr std::uint8_t DRAENEI = 11;
+    Check(
+        Near(ZoneBias(LOCH_MODAN, DWARF, 5, numbers), 1.25 * 5.0) &&
+            Near(ZoneBias(LOCH_MODAN, GNOME, 10, numbers), 1.25 * 5.0) &&
+            Near(ZoneBias(WESTFALL, HUMAN, 5, numbers), 1.15 * 2.0) &&
+            Near(ZoneBias(DARKSHORE, NIGHT_ELF, 10, numbers), 0.8 * 2.5),
+        "race bias: Loch Modan +25 % content offset times +400 % for dwarves and gnomes (QT.41, the user 2026-12-14); "
+        "Westfall +15 % times +100 % for humans, Darkshore -20 % times +150 % for night elves");
+    Check(Near(ZoneBias(DARKSHORE, DRAENEI, 10, numbers), 0.8 * 1.5) &&
+              Near(ZoneBias(BARRENS, ORC, 5, numbers), 0.9 * 1.5),
+          "race bias: a tier 1 row without its own strength keeps the tier's 50 %, times the zone's content offset");
     Check(Near(ZoneBias(DUSKWOOD, HUMAN, 12, numbers), 1.35) && Near(ZoneBias(STRANGLETHORN, TROLL, 12, numbers), 1.2),
           "race bias: Duskwood is tier 2 for humans (35 %), Stranglethorn Vale tier 3 for trolls (20 %)");
-    Check(ZoneBias(LOCH_MODAN, ORC, 5, numbers) == 1.0f && ZoneBias(BARRENS, DWARF, 5, numbers) == 1.0f &&
-              ZoneBias(SILVERPINE, HUMAN, 5, numbers) == 1.0f && ZoneBias(WESTFALL, UNDEAD, 5, numbers) == 1.0f &&
+    Check(!TieOf(LOCH_MODAN, ORC) && !TieOf(BARRENS, DWARF) && Near(ZoneBias(LOCH_MODAN, ORC, 5, numbers), 1.25) &&
+              ZoneBias(SILVERPINE, HUMAN, 5, numbers) == 1.0f && Near(ZoneBias(WESTFALL, UNDEAD, 5, numbers), 1.15) &&
               Near(ZoneBias(ASHENVALE, NIGHT_ELF, 5, numbers), 1.35) &&
               Near(ZoneBias(ASHENVALE, ORC, 5, numbers), 1.35) && ZoneBias(ASHENVALE, HUMAN, 5, numbers) == 1.0f,
-          "race bias: no Alliance race gets a Horde race's zone or the other way; a zone of both sides, each its own");
-    Check(ZoneBias(ELWYNN, HUMAN, 5, numbers) == 1.0f && ZoneBias(LOCH_MODAN, 0, 5, numbers) == 1.0f &&
+          "race bias: no Alliance race gets a Horde race's zone or the other way (only the zone's content offset); a "
+          "zone of both sides, each its own");
+    Check(ZoneBias(ELWYNN, HUMAN, 5, numbers) == 1.0f && Near(ZoneBias(LOCH_MODAN, 0, 5, numbers), 1.25) &&
               ZoneBias(0, DWARF, 5, numbers) == 1.0f,
-          "race bias: a zone without a tie, a bot without a race, no zone: 1");
-    // Loch Modan's band 10-20: full to 10, half at 20, a quarter at 25, none from 30
-    Check(Near(ZoneBias(WESTFALL, HUMAN, 10, numbers), 1.5) && Near(ZoneBias(WESTFALL, HUMAN, 15, numbers), 1.375) &&
-              Near(ZoneBias(WESTFALL, HUMAN, 20, numbers), 1.25) &&
-              Near(ZoneBias(WESTFALL, HUMAN, 25, numbers), 1.125) && ZoneBias(WESTFALL, HUMAN, 30, numbers) == 1.0f &&
-              Near(ZoneBias(LOCH_MODAN, DWARF, 10, numbers), 4.0) &&
-              Near(ZoneBias(LOCH_MODAN, DWARF, 15, numbers), 3.25) &&
-              Near(ZoneBias(LOCH_MODAN, DWARF, 20, numbers), 1.0 + 3.0 * 0.5) &&
-              Near(ZoneBias(LOCH_MODAN, DWARF, 25, numbers), 1.0 + 3.0 * 0.25) &&
+          "race bias: a zone without a row 1, a bot without a race the content offset only, no zone 1");
+    // Westfall's and Loch Modan's band 10-20: full to 20, half at 25, none from 30
+    Check(Near(ZoneBias(WESTFALL, HUMAN, 10, numbers), 2.3) && Near(ZoneBias(WESTFALL, HUMAN, 20, numbers), 2.3) &&
+              Near(ZoneBias(WESTFALL, HUMAN, 25, numbers), 1.075 * 1.5) &&
+              ZoneBias(WESTFALL, HUMAN, 30, numbers) == 1.0f && Near(ZoneBias(LOCH_MODAN, DWARF, 15, numbers), 6.25) &&
+              Near(ZoneBias(LOCH_MODAN, DWARF, 20, numbers), 6.25) &&
+              Near(ZoneBias(LOCH_MODAN, DWARF, 25, numbers), 1.125 * 3.0) &&
               ZoneBias(LOCH_MODAN, DWARF, 30, numbers) == 1.0f && ZoneBias(LOCH_MODAN, DWARF, 60, numbers) == 1.0f,
-          "race bias fades: full up to the band (10), falling in a line (20: half), none 10 levels above its top (30)");
+          "race bias fades: full through the band (20), falling in a line (25: half), none 10 levels above its top");
     bool falling = true;
     for (std::uint8_t level = 2; level <= 80; ++level)
         falling = falling && ZoneBias(STRANGLETHORN, TROLL, level, numbers) <=
                                  ZoneBias(STRANGLETHORN, TROLL, static_cast<std::uint8_t>(level - 1), numbers);
     Check(falling && Near(ZoneBias(STRANGLETHORN, TROLL, 30, numbers), 1.2) &&
               ZoneBias(STRANGLETHORN, TROLL, 55, numbers) == 1.0f,
-          "race bias fades: never rises with the level (Stranglethorn Vale, band 30-45: full at 30, none at 55)");
+          "race bias fades: never rises with the level (Stranglethorn Vale, band 30-45: full to 45, none at 55)");
     Numbers doubled = numbers;
     for (float& bias : doubled.raceBias)
         bias *= 2.0f;
     doubled.raceFadeLevels = 20.0f;
     doubled.raceZoneScale = 2.0f;
-    Check(Near(ZoneBias(WESTFALL, HUMAN, 5, doubled), 2.0) && Near(ZoneBias(WESTFALL, HUMAN, 25, doubled), 1.5),
-          "race bias: each number is the numbers' (bias doubled: tier 1 twice as much; fade over 20 levels)");
+    Check(Near(ZoneBias(WESTFALL, HUMAN, 5, doubled), 1.3 * 3.0) &&
+              Near(ZoneBias(WESTFALL, HUMAN, 25, doubled), 1.225 * 2.5) &&
+              Near(ZoneBias(DUSKWOOD, HUMAN, 5, doubled), 1.7),
+          "race bias: each number is the numbers' (doubled: the rows' own strengths and the tiers twice as much; fade "
+          "over 20 levels)");
     Numbers halved = numbers;
     halved.raceZoneScale = 0.5f;
     for (float& bias : halved.raceBias)
         bias *= 0.5f;
-    Check(Near(ZoneBias(LOCH_MODAN, DWARF, 5, halved), 2.5) && Near(ZoneBias(LOCH_MODAN, DWARF, 5, doubled), 7.0) &&
-              Near(ZoneBias(WESTFALL, HUMAN, 5, halved), 1.25) &&
+    Check(Near(ZoneBias(LOCH_MODAN, DWARF, 5, halved), 1.125 * 3.0) &&
+              Near(ZoneBias(LOCH_MODAN, DWARF, 5, doubled), 1.5 * 9.0) &&
+              Near(ZoneBias(WESTFALL, HUMAN, 5, halved), 1.075 * 1.5) &&
               ZoneBias(LOCH_MODAN, DWARF, 5, NoZoneBias(numbers)) == 1.0f,
           "race bias: a row's own strength scales with the half and double arms; without the bias 1");
     bool flat = true;
@@ -1639,14 +1735,14 @@ void RaceBiasRules()
     Check(flat, "race bias: numbers flat or without the bias give 1 for every zone and race");
     Bot const dwarf{.guid = 9, .curiosity = 1.0f, .race = DWARF, .level = 5};
     Bot const raceless{.guid = 9, .curiosity = 1.0f};
-    Check(Near(ZoneFactor(LOCH_MODAN, 45.0f, true, dwarf, numbers), 1.3 * 4.0) &&
+    Check(Near(ZoneFactor(LOCH_MODAN, 45.0f, true, dwarf, numbers), 1.3 * 6.25) &&
               ZoneFactor(LOCH_MODAN, 45.0f, true, dwarf, NoZoneBias(numbers)) ==
-                  ZoneFactor(LOCH_MODAN, 45.0f, true, raceless, numbers) &&
+                  ZoneFactor(ELWYNN, 45.0f, true, raceless, numbers) &&
               Near(PickValue(300.0f, 20.0f, 30.0f, LOCH_MODAN, false, dwarf, numbers),
-                   4.0 * PickValue(300.0f, 20.0f, 30.0f, LOCH_MODAN, false, raceless, numbers)),
+                   5.0 * PickValue(300.0f, 20.0f, 30.0f, LOCH_MODAN, false, raceless, numbers)),
           "race bias: one of the zone's factors, so in a far place's pick; without the bias today's factor");
     Move const move{.rate = 2.0f, .content = 360.0f, .tripMinutes = 30.0f, .zone = LOCH_MODAN};
-    Check(Near(WorthOfMove(move, dwarf, numbers).perMinute, 4.0 * WorthOfMove(move, raceless, numbers).perMinute) &&
+    Check(Near(WorthOfMove(move, dwarf, numbers).perMinute, 5.0 * WorthOfMove(move, raceless, numbers).perMinute) &&
               WorthOfMove(move, dwarf, Flat(numbers)).perMinute == WorthOfMove(move, raceless, Flat(numbers)).perMinute,
           "race bias: in a move's worth; with flat numbers the worth is today's");
     // QT5a (QT.46 a): a move counts its destination's bias over the bias of the zone the bot stands in
@@ -1656,27 +1752,41 @@ void RaceBiasRules()
         return WorthOfMove({.rate = 2.0f, .content = 360.0f, .tripMinutes = 30.0f, .zone = to, .standZone = stand},
                            human, numbers);
     };
-    Check(
-        Near(ZoneBias(WESTFALL, HUMAN, 12, numbers), 1.45) && Near(from(WESTFALL, DARKSHORE).zoneFactor, 1.0 / 1.45) &&
-            Near(from(WESTFALL, DUSKWOOD).zoneFactor, 1.35 / 1.45) && Near(from(WESTFALL, DARKSHORE).standBias, 1.45) &&
-            Near(from(ELWYNN, WESTFALL).zoneFactor, 1.45) && from(ELWYNN, DARKSHORE).zoneFactor == 1.0f &&
-            Near(from(0, WESTFALL).zoneFactor, 1.45) && from(0, DARKSHORE).standBias == 1.0f &&
-            Near(from(WESTFALL, DARKSHORE).plainPerMinute, from(ELWYNN, DARKSHORE).plainPerMinute) &&
-            Near(from(WESTFALL, DARKSHORE).perMinute * 1.45, from(ELWYNN, DARKSHORE).perMinute),
-        "race bias (QT5a, QT.46 a): from Westfall a level-12 human counts Darkshore x1/1.45 and Duskwood x1.35/1.45; "
-        "from Elwynn (no bias) and from an unknown zone as before; the worth without the zone's factors is the same "
-        "(mutant: no divisor)");
+    Check(Near(ZoneBias(WESTFALL, HUMAN, 12, numbers), 2.3) && Near(from(WESTFALL, DARKSHORE).zoneFactor, 0.8 / 2.3) &&
+              Near(from(WESTFALL, DUSKWOOD).zoneFactor, 1.35 / 2.3) && Near(from(WESTFALL, DARKSHORE).standBias, 2.3) &&
+              Near(from(ELWYNN, WESTFALL).zoneFactor, 2.3) && Near(from(ELWYNN, DARKSHORE).zoneFactor, 0.8) &&
+              Near(from(0, WESTFALL).zoneFactor, 2.3) && from(0, DARKSHORE).standBias == 1.0f &&
+              Near(from(WESTFALL, DARKSHORE).plainPerMinute, from(ELWYNN, DARKSHORE).plainPerMinute) &&
+              Near(from(WESTFALL, DARKSHORE).perMinute * 2.3, from(ELWYNN, DARKSHORE).perMinute),
+          "race bias (QT5a, QT.46 a): from Westfall a level-12 human counts Darkshore x0.8/2.3 and Duskwood x1.35/2.3; "
+          "from Elwynn (no bias) and from an unknown zone as before; the worth without the zone's factors is the same "
+          "(mutant: no divisor)");
     std::vector<std::uint32_t> zones;
+    std::vector<std::uint32_t> offsets;
     bool rows = true;
+    bool once = true;
     for (ZoneTie const& tie : ZONE_TIES)
     {
+        rows = rows && tie.zone && tie.bandLow < tie.bandHigh;
+        if (!tie.races)
+        {
+            offsets.push_back(tie.zone);
+            rows = rows && !tie.tier && tie.strength != 0.0f;
+            continue;
+        }
         zones.push_back(tie.zone);
-        rows = rows && tie.zone && tie.tier >= 1 && tie.tier <= 3 && tie.bandLow < tie.bandHigh;
+        rows = rows && tie.tier >= 1 && tie.tier <= 3;
+        for (ZoneTie const& other : ZONE_TIES)
+            once = once && (&other == &tie || other.zone != tie.zone || !(other.races & tie.races));
     }
     std::sort(zones.begin(), zones.end());
-    Check(rows && std::adjacent_find(zones.begin(), zones.end()) == zones.end() && ZONE_TIES.size() == 25,
-          "race bias: 25 zones, each once, with races, a tier of 1 to 3 and a level band");
-    // QT45d (QT.41): the general zone bias, on a table of its own rows (the real table has no race-free row yet)
+    std::sort(offsets.begin(), offsets.end());
+    Check(rows && once && std::unique(zones.begin(), zones.end()) - zones.begin() == 25 &&
+              std::adjacent_find(offsets.begin(), offsets.end()) == offsets.end() && offsets.size() == 7 &&
+              ZONE_TIES.size() == 33,
+          "race bias: 25 zones tied to races, a race in a zone once, with a tier of 1 to 3 and a level band; 7 content "
+          "offsets, a zone's once, with their own strength");
+    // QT45d (QT.41): the general zone bias, on a table of its own rows
     constexpr std::array<ZoneTie, 3> OWN{{{500, 0, 0, 10, 20, -0.5f},  // every race, half the factor's excess less
                                           {501, Races::ORC, 0, 10, 20, 1.0f},  // orcs only, +100 %
                                           {502, 0, 1, 10, 20}}};               // every race, tier 1
@@ -1690,7 +1800,8 @@ void RaceBiasRules()
     Check(
         Near(own(501, ORC, 5, numbers), 2.0) && own(501, DWARF, 5, numbers) == 1.0f && own(501, 0, 5, numbers) == 1.0f,
         "zone bias: a row with races applies to those only");
-    Check(Near(own(500, DWARF, 15, numbers), 0.625) && own(500, DWARF, 40, numbers) == 1.0f,
+    Check(Near(own(500, DWARF, 15, numbers), 0.5) && Near(own(500, DWARF, 25, numbers), 0.75) &&
+              own(500, DWARF, 40, numbers) == 1.0f,
           "zone bias: a race-free row fades with the level by the same rule");
     Numbers strong = numbers;
     strong.raceZoneScale = 10.0f;
@@ -1699,6 +1810,26 @@ void RaceBiasRules()
           "zone bias: never below the floor (0.25); numbers flat or without the bias, and no zone, give 1");
     Bot const made = BotOf(77, std::nullopt, DWARF, 12);
     Check(made.race == DWARF && made.level == 12, "race bias: the bot's race and level come with it");
+}
+
+// Questing-4 QU34 (QU39's wording): the share of a quest's work still open, the mean over its worked objectives of the
+// credits open by the credits needed
+void WorkShare()
+{
+    QuestRecord const wolves = MakeQuest(62, 500, {MakeObjective(ObjectiveKind::Kill, 612, 8, 0)});
+    QuestRecord const two = MakeQuest(
+        63, 500,
+        {MakeObjective(ObjectiveKind::Kill, 610, 10, 0), MakeObjective(ObjectiveKind::Item, 910, 2, POI_FIRST_ITEM)});
+    QuestSlot oneLeft{62, 0, {}};
+    oneLeft.counters[0] = 7;
+    QuestSlot half{63, 0, {}};
+    half.counters[0] = 5;
+    half.items[0] = 2;
+    QuestSlot const complete{62, QuestPlan::SLOT_COMPLETE, {}};
+    Check(Near(WorkLeft(wolves, oneLeft), 0.125) && Near(WorkLeft(wolves, QuestSlot{62, 0, {}}), 1.0) &&
+              Near(WorkLeft(two, half), 0.25) && WorkLeft(wolves, complete) == 0.0f,
+          "work left: 1 of 8 kills open is 0.125, none done 1, half of one objective and the other done 0.25, a "
+          "complete quest 0");
 }
 
 int main(int argc, char** argv)
@@ -1712,6 +1843,7 @@ int main(int argc, char** argv)
     ChainWorth();
     UpgradeWorth();
     Kinds();
+    Beat();
     GeneratedLogs(seed);
     Steps();
     PlacesAndTakes();
@@ -1726,6 +1858,7 @@ int main(int argc, char** argv)
     FirstZoneTakes();
     MoveRules();
     RaceBiasRules();
+    WorkShare();
     std::printf("%d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

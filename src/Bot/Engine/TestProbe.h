@@ -30,6 +30,9 @@ void Update(PlayerbotAI* botAI, uint32 delayMs);
 void Internal(PlayerbotAI* botAI);
 void Pass(PlayerbotAI* botAI);
 void Act(PlayerbotAI* botAI, std::string const& action, bool executed);
+// Planner PN54 (diagnosis, a released bot that picks no status): the idle pass's exit and the plan's answer, one
+// "[Probe] <bot> idle" line when the word changes or 30 s after the last one (Engine.cpp)
+void Idle(PlayerbotAI* botAI, std::string const& word);
 }  // namespace TestProbe
 
 #endif
