@@ -38,7 +38,8 @@ enum class Word : std::uint8_t
     Dr,
     Claimed,
     Dot,
-    Still  // relieve only (CF.152): a slow or a root at an attacker not on its way
+    Still,    // relieve only (CF.152): a slow or a root at an attacker not on its way
+    Occupied  // a trap tool (CF.169 (2)): tested right after Immune; last here so the trace's numbers stay
 };
 
 // The unit's diminishing-returns step for the tool's group (the core's DiminishingLevels)
@@ -57,6 +58,7 @@ struct HoldInput
     bool isTarget = false;  // the unit is the bot's target
     float danger = 0.0f;    // the fight's, the higher of the bot's and the group's
     bool lands = true;      // the tool's control effects are not immune on the unit (a trap: true)
+    bool occupied = false;  // a trap tool: another enemy stands within the trap's reach of the bot (see Occupied)
     bool castOk = true;     // the cast test (range, cooldown, power, creature type)
     float healthPct = 100.0f;
     float healthBar = 0.0f;    // the unit's health must be above it; the wiring sets it (MediumHealth)
@@ -80,6 +82,8 @@ inline Word HoldDue(HoldInput const& in)
         return Word::Danger;
     if (!in.lands)
         return Word::Immune;
+    if (in.occupied)
+        return Word::Occupied;
     if (!in.castOk)
         return Word::Cast;
     if (!in.marked)
@@ -129,10 +133,16 @@ inline char const* WordName(Word word)
             return "dot";
         case Word::Still:
             return "still";
+        case Word::Occupied:
+            return "occupied";
         default:
             return "";
     }
 }
+
+// A trap laid at the bot's feet springs on the first enemy within its reach (CF.169 (2)): occupied for a unit when
+// another enemy stands within reach (withinReach counts the attackers there, the unit itself when unitWithin)
+inline bool Occupied(std::uint32_t withinReach, bool unitWithin) { return withinReach > (unitWithin ? 1u : 0u); }
 
 // Held by a tank: the unit's victim is a player of the bot's group, not the bot, who is a tank. Alone never;
 // a pet is no tank

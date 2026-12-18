@@ -20,6 +20,25 @@ class Unit;
 // The area rule's shape of a spell (CF14a, CF.126 2): its effects as AreaRules::ShapeOf reads them, the radii for the
 // caster (its talents); no triggered spell is followed
 AreaRules::Shape AreaShapeOf(Unit* caster, SpellInfo const* spellInfo);
+
+class Player;
+class PlayerbotAI;
+
+// A unit's place as the area rules read it
+AreaRules::Point AreaPointOf(WorldObject const* object);
+
+// A cast's area at the spell's own centre (CF.169 (1), AreaRules::SpellCentre): the shape of its effects (damageOnly:
+// those that damage an enemy) placed where its area effect's target refers; a cone from the bot toward the target or
+// the point. A spell that lays a trap: a circle round the bot of the trap's reach or its spell's radius, the larger
+// (damageOnly: only when the trap's spell damages). false for a spell with no such area
+bool CastAreaOf(Player* bot, SpellInfo const* spellInfo, Unit* target, AreaRules::Point const* point, bool damageOnly,
+                AreaRules::Area& area);
+
+// The area holds one of the bot's attackers under a control damage breaks (CombatTarget::BreakableControl)
+bool AreaHoldsHeld(PlayerbotAI* botAI, AreaRules::Area const& area);
+
+// The cast gate's area test (CF.169 (1)): the cast's damaging area at its own centre holds such an attacker
+bool HeldInCastArea(PlayerbotAI* botAI, SpellInfo const* spellInfo, Unit* target, AreaRules::Point const* point);
 // The spell aims a cone from its caster: the press faces its target (CF.126 2)
 bool AreaIsCone(SpellInfo const* spellInfo);
 

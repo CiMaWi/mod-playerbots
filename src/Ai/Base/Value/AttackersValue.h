@@ -24,6 +24,13 @@ public:
     // The bit of CF.88: the last scan held a unit free of every control the predicate reads (EngineRules::
     // FreeOfControl). Asks the value as every reader does (the scan at most once a second) and reads the bit
     static bool FreeEnemy(PlayerbotAI* botAI);
+    // CF.169 (1): the last scan held a free enemy and one under a control damage breaks (the cast gate's two bits);
+    // asks the value as FreeEnemy does
+    static bool HeldAndFree(PlayerbotAI* botAI);
+    // The free bit as the last scan stored it, without a scan (the damage hook's reading, CF.169 (3))
+    static bool StoredFreeEnemy(PlayerbotAI* botAI);
+    // The bot starts a control damage breaks: the held bit until the next scan reads the unit itself
+    static void NoteHeld(PlayerbotAI* botAI);
     static bool IsPossibleTarget(Unit* attacker, Player* bot, float range = sPlayerbotAIConfig.SightDistance);
     static bool IsValidTarget(Unit* attacker, Player* bot);
 
@@ -34,6 +41,7 @@ private:
     bool hasRealThreat(Unit* attacker);
 
     bool freeEnemy = false;
+    bool heldEnemy = false;  // CF.169 (1): a unit of this scan under a control damage breaks
 };
 
 class PossibleAddsValue : public BoolCalculatedValue

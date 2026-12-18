@@ -51,8 +51,18 @@ Effects ToolEffects(SpellInfo const* tool, Unit* unit, Unit const* caster);
 // fear, confuse, charm or root types) lands; a tool with none aimed at it (a trap) passes, the cast test decides
 bool ControlLands(SpellInfo const* tool, Unit* unit, Unit const* caster);
 
+// A spell that lays a trap (an effect that summons a gameobject of the trap type, CF.169 (2)): the spell its trap
+// casts and the trap's reach round where it lies (half its activation diameter); {} for any other spell
+struct Trap
+{
+    SpellInfo const* spell = nullptr;
+    float reach = 0.0f;
+};
+Trap TrapSpellOf(SpellInfo const* spell);
+
 // Damage breaks what the spell puts on a unit (CF.141 (2)): ControlRules::ControlBreaks read on the spell's effects and
-// aura interrupt flags, the core's break-by-damage test on the spell instead of the aura
+// aura interrupt flags, the core's break-by-damage test on the spell instead of the aura; a spell that lays a trap by
+// the spell its trap casts (TrapSpellOf)
 bool BreaksByDamage(SpellInfo const* spell);
 
 // What a relieve tool puts on its unit (CF.151 (2)), read on the spell's effects: a stun, a root, a slow (decreased

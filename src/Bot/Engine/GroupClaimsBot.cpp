@@ -17,6 +17,7 @@
 #include "ControlRules.h"
 #include "GameTime.h"
 #include "Group.h"
+#include "ObjectMgr.h"
 #include "Pet.h"
 #include "PetCast.h"
 #include "Player.h"
@@ -264,10 +265,31 @@ bool ControlLands(SpellInfo const* tool, Unit* unit, Unit const* caster)
     return !aimed;
 }
 
+Trap TrapSpellOf(SpellInfo const* spell)
+{
+    if (!spell)
+        return {};
+    for (uint8 i = EFFECT_0; i <= EFFECT_2; ++i)
+    {
+        SpellEffectInfo const& effect = spell->Effects[i];
+        if (effect.Effect != SPELL_EFFECT_TRANS_DOOR && effect.Effect != SPELL_EFFECT_SUMMON_OBJECT_WILD &&
+            (effect.Effect < SPELL_EFFECT_SUMMON_OBJECT_SLOT1 || effect.Effect > SPELL_EFFECT_SUMMON_OBJECT_SLOT4))
+            continue;
+        GameObjectTemplate const* const go = sObjectMgr->GetGameObjectTemplate(static_cast<uint32>(effect.MiscValue));
+        if (!go || go->type != GAMEOBJECT_TYPE_TRAP)
+            continue;
+        if (SpellInfo const* const trapSpell = sSpellMgr->GetSpellInfo(go->trap.spellId))
+            return Trap{trapSpell, static_cast<float>(go->trap.diameter) / 2.0f};
+    }
+    return {};
+}
+
 bool BreaksByDamage(SpellInfo const* spell)
 {
     if (!spell)
         return false;
+    if (SpellInfo const* const trapSpell = TrapSpellOf(spell).spell)
+        spell = trapSpell;
 
     std::array<ControlRules::EffectKind, 3> effects{};
     for (uint8 i = EFFECT_0; i <= EFFECT_2; ++i)

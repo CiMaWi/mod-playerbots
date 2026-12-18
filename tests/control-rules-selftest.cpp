@@ -39,10 +39,11 @@ using namespace ControlRules;
 Word Oracle(HoldInput const& in)
 {
     bool const m = in.marked;
-    std::array<std::pair<Word, bool>, 11> tests = {{
+    std::array<std::pair<Word, bool>, 12> tests = {{
         {Word::Target, in.isTarget && !m},
         {Word::Danger, !m && in.danger < 0.4f},
         {Word::Immune, !in.lands},
+        {Word::Occupied, in.occupied},
         {Word::Cast, !in.castOk},
         {Word::Health, !m && in.healthPct <= in.healthBar},
         {Word::Tank, !m && in.heldByTank},
@@ -64,8 +65,8 @@ bool AllHold(HoldInput const& in)
     bool reasons = in.marked || (in.healthPct > in.healthBar && !in.heldByTank && !in.inPack);
     bool danger = in.marked || in.danger >= 0.4f;
     bool notTarget = !in.isTarget || in.marked;
-    return notTarget && danger && reasons && in.lands && in.castOk && !in.controlled && in.dr != DrStep::Quarter &&
-           in.dr != DrStep::Immune && !in.claimed && !(in.toolBreaks && in.dot);
+    return notTarget && danger && reasons && in.lands && !in.occupied && in.castOk && !in.controlled &&
+           in.dr != DrStep::Quarter && in.dr != DrStep::Immune && !in.claimed && !(in.toolBreaks && in.dot);
 }
 
 void Grid()
@@ -91,6 +92,7 @@ void Grid()
                     in.claimed = bits & 128;
                     in.toolBreaks = bits & 256;
                     in.dot = bits & 512;
+                    in.occupied = bits & 1024;
                     in.danger = danger;
                     in.healthPct = health;
                     in.healthBar = 65.0f;
@@ -147,6 +149,19 @@ void Order()
     in.lands = false;
     in.castOk = false;
     Check(HoldDue(in) == Word::Immune, "immune before the cast test");
+    in = Free();
+    in.occupied = true;
+    in.castOk = false;
+    Check(HoldDue(in) == Word::Occupied, "CF.169 (2): occupied after the land test, before the cast test");
+    in.lands = false;
+    Check(HoldDue(in) == Word::Immune, "immune before occupied");
+    in = Free();
+    in.marked = true;
+    in.occupied = true;
+    Check(HoldDue(in) == Word::Occupied, "the mark never skips occupied");
+    Check(std::string(WordName(Word::Occupied)) == "occupied", "the trace word: occupied");
+    Check(!Occupied(0, false) && !Occupied(1, true), "no other enemy within the trap's reach: free to lay");
+    Check(Occupied(1, false) && Occupied(2, true), "another enemy within reach: occupied");
     in = Free();
     in.healthPct = 65.0f;
     Check(HoldDue(in) == Word::Health, "health at the bar is not above it");

@@ -12,6 +12,7 @@
 #include <utility>
 
 #include "AllSpellScript.h"
+#include "AttackersValue.h"
 #include "Awareness.h"
 #include "CastBreakRules.h"
 #include "CombatTally.h"
@@ -348,6 +349,8 @@ void BrokenRow(Found const& by, Unit* victim)
     WorldLogFormat::Alternatives alternatives;
     alternatives.Add({"unit", KeyNumber(KeyOf(victim))});
     alternatives.Add({"own", caster && caster.state == by.state ? 1.0f : 0.0f});
+    // CF.169 (3): the bot's free-enemy bit as its last scan stored it (no scan in the hook)
+    alternatives.Add({"free", AttackersValue::StoredFreeEnemy(GET_PLAYERBOT_AI(by.player)) ? 1.0f : 0.0f});
     WorldLog::Decision(by.state->key, DecisionKind::CombatEffect, CHOICE_BROKEN, by.pet ? "pet" : "self",
                        CombatRecordRules::Seconds(control->GetBase()->GetDuration()), alternatives,
                        control->GetSpellInfo()->Id);

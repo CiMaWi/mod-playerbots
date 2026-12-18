@@ -58,16 +58,16 @@ constexpr std::size_t SALT_RETURN = 0x726574u;
 constexpr std::size_t SALT_CAST = 0x63617374u;
 constexpr std::size_t SALT_HOLD = 0x686f6c64u;
 constexpr std::size_t SALT_RELIEVE = 0x72656c76u;
-constexpr std::array<std::string_view, 13> REJECT_WORDS = {
-    "unknown", "useless",    "vetoed", "not_known", "cooldown",   "range",   "sight",
-    "target",  "impossible", "failed", "no_power",  "power_gate", "reagents"};
+constexpr std::array<std::string_view, 14> REJECT_WORDS = {
+    "unknown", "useless",    "vetoed", "not_known", "cooldown",   "range",    "sight",
+    "target",  "impossible", "failed", "no_power",  "power_gate", "reagents", "held"};
 
 static_assert(static_cast<uint8>(CombatTally::PowerKind::Mana) == POWER_MANA);
 static_assert(static_cast<uint8>(CombatTally::PowerKind::Rage) == POWER_RAGE);
 static_assert(static_cast<uint8>(CombatTally::PowerKind::Focus) == POWER_FOCUS);
 static_assert(static_cast<uint8>(CombatTally::PowerKind::Energy) == POWER_ENERGY);
 static_assert(static_cast<uint8>(CombatTally::PowerKind::RunicPower) == POWER_RUNIC_POWER);
-static_assert(REJECT_WORDS.size() == static_cast<std::size_t>(CombatTrace::RejectReason::Reagents) + 1);
+static_assert(REJECT_WORDS.size() == static_cast<std::size_t>(CombatTrace::RejectReason::Held) + 1);
 
 CombatTally::TickReading ReadingOf(Player* player)
 {
@@ -351,6 +351,8 @@ RejectReason ReasonOf(CombatTally::CastRefusal refusal)
             return RejectReason::PowerGate;
         case CombatTally::CastRefusal::Reagents:
             return RejectReason::Reagents;
+        case CombatTally::CastRefusal::Held:
+            return RejectReason::Held;
         default:
             return RejectReason::Impossible;
     }

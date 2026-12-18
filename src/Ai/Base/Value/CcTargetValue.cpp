@@ -119,6 +119,7 @@ public:
         castMs = tool->CalcCastTime(bot);
         drGroup = GetDiminishingReturnsGroupForSpell(tool, false);
         toolBreaks = GroupClaims::BreaksByDamage(tool);
+        trapReach = GroupClaims::TrapSpellOf(tool).reach;
         return true;
     }
 
@@ -221,6 +222,10 @@ private:
         if (!in.lands)
             return ControlRules::HoldDue(in);
 
+        in.occupied = trapReach > 0.0f && Occupied(unit);
+        if (in.occupied)
+            return ControlRules::HoldDue(in);
+
         in.castOk = CastTest(botAI, spellId, unit, refusal);
         if (!in.castOk)
             return ControlRules::HoldDue(in);
@@ -242,6 +247,23 @@ private:
         in.toolBreaks = toolBreaks;
         in.dot = toolBreaks && TakesDot(unit);
         return ControlRules::HoldDue(in);
+    }
+
+    // A trap tool (CF.169 (2)): another enemy within the trap's reach of the bot, where it lies; the attackers counted
+    // there once a pick
+    bool Occupied(Unit* unit)
+    {
+        if (!trapRead)
+        {
+            trapRead = true;
+            for (ObjectGuid const guid : botAI->GetAiObjectContext()->GetValue<GuidVector>("attackers")->RefGet())
+            {
+                Unit* const other = botAI->GetUnit(guid);
+                if (other && other->IsAlive() && bot->IsWithinDist(other, trapReach))
+                    ++withinReach;
+            }
+        }
+        return ControlRules::Occupied(withinReach, bot->IsWithinDist(unit, trapReach));
     }
 
     // The unit's victim is a player of the bot's group, not the bot, who is a tank (CF.139 (3))
@@ -310,6 +332,9 @@ private:
     uint32 castMs = 0;
     DiminishingGroup drGroup = DIMINISHING_NONE;
     bool toolBreaks = false;
+    float trapReach = 0.0f;  // a trap tool's reach (GroupClaims::TrapSpellOf), 0 for another tool
+    bool trapRead = false;
+    std::uint32_t withinReach = 0;
     CombatTally::CastRefusal refusal = CombatTally::CastRefusal::None;
     bool aoeRead = false;
     uint8 aoeCount = 0;

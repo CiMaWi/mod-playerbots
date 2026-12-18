@@ -20,6 +20,7 @@
 
 #include "AiFactory.h"
 #include "AoeValues.h"
+#include "AttackersValue.h"
 #include "AuctionHouseMgr.h"
 #include "Awareness.h"
 #include "AwarenessRedirect.h"
@@ -4448,6 +4449,22 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
     forceRebuff.NoteCast(spellInfo);
     // the press started: its claim (a refused press wrote none above)
     GroupClaims::Write(this, claimPress, spellId, static_cast<uint32>(std::max(0, spell->GetCastTime())));
+    // CF.169 (1): a control damage breaks, started at the bot's victim or with the victim in its area at its own
+    // centre, stops the bot's swing and shot (a player's stop-attack); the next pick decides. The held bit is set
+    // until the next scan reads the unit
+    if (target != bot && GroupClaims::BreaksByDamage(spellInfo))
+        AttackersValue::NoteHeld(this);
+    if (Unit* const victim = bot->GetVictim(); victim && GroupClaims::BreaksByDamage(spellInfo))
+    {
+        AreaRules::Area area;
+        if (target == victim || (CastAreaOf(bot, spellInfo, target, nullptr, false, area) &&
+                                 AreaRules::Contains(area, AreaPointOf(victim), victim->GetObjectSize())))
+        {
+            if (bot->GetCurrentSpell(CURRENT_AUTOREPEAT_SPELL))
+                bot->InterruptSpell(CURRENT_AUTOREPEAT_SPELL);
+            bot->AttackStop();
+        }
+    }
 
     if (tallyInterrupt)
         fightTally.NoteInterrupt(interruptVain);

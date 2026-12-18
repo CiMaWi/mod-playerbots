@@ -10,6 +10,8 @@
 #include <optional>
 
 #include "AiObjectContext.h"
+#include "AoeValues.h"
+#include "AttackersValue.h"
 #include "BotTactics.h"
 #include "CastBreakRules.h"
 #include "CastPayRules.h"
@@ -411,6 +413,14 @@ bool PlayerbotAI::CanCastSpell(uint32 spellid, Unit* target, bool checkHasSpell,
     if (!CanPayFor(bot, spellInfo, castItem, castRefusal, powerGate))
         return false;
 
+    // CF.169 (1): no damage of the bot starts on a unit held by a control damage breaks while the fight has a free
+    // enemy; an area spell asks it here at its own centre. The scan's two bits first, the area only when both are set
+    if (AttackersValue::HeldAndFree(this) && HeldInCastArea(this, spellInfo, target, nullptr))
+    {
+        castRefusal = CombatTally::CastRefusal::Held;
+        return false;
+    }
+
     Unit* oldSel = bot->GetSelectedUnit();
     // A break while the own cast prepares ends that cast's GCD (Spell::cancel): a reaction's test skips it (CF.81)
     Spell const* const preparing = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL);
@@ -558,6 +568,14 @@ bool PlayerbotAI::CanCastSpell(uint32 spellid, float x, float y, float z, bool c
 
     if (!CanPayFor(bot, spellInfo, nullptr, castRefusal, powerGate))
         return false;
+
+    // CF.169 (1), as the unit overload: an area at the point
+    AreaRules::Point const point{x, y, z};
+    if (AttackersValue::HeldAndFree(this) && HeldInCastArea(this, spellInfo, nullptr, &point))
+    {
+        castRefusal = CombatTally::CastRefusal::Held;
+        return false;
+    }
 
     Spell* spell = new Spell(bot, spellInfo, TRIGGERED_NONE);
 

@@ -244,6 +244,51 @@ void Counts()
     Check(Counted(half.shape, 5) == 5 && CanReach(half.shape, 5), "a cone of the data has no cap");
 }
 
+// CF.169 (1): the spell's own centre from its area target's reference (and the target setting its source or
+// destination), placed by Place; the gate's decision from the scan's held and free bits
+void SpellCentres()
+{
+    Check(SpellCentre(Reference::Src, Reference::Caster) == spec::Centre::Self, "a source area at the caster: self");
+    Check(SpellCentre(Reference::Src, Reference::None) == spec::Centre::Self, "a source area alone: self");
+    Check(SpellCentre(Reference::Caster, Reference::None) == spec::Centre::Self, "an area of the caster: self");
+    Check(SpellCentre(Reference::Target, Reference::None) == spec::Centre::Target, "a target chain: the target");
+    Check(SpellCentre(Reference::Last, Reference::None) == spec::Centre::Target, "a chain's last: the target");
+    Check(SpellCentre(Reference::Dest, Reference::Dest) == spec::Centre::Ground, "a dest area at the point: ground");
+    Check(SpellCentre(Reference::Dest, Reference::None) == spec::Centre::Ground, "a dest area alone: the point");
+    Check(SpellCentre(Reference::Dest, Reference::Target) == spec::Centre::Target, "a dest area at the target");
+    Check(SpellCentre(Reference::Dest, Reference::Caster) == spec::Centre::Self, "a dest area at the caster: self");
+
+    Point const self{0, 0, 0}, target{20, 0, 0}, ground{30, 5, 0};
+    AreaRules::Centres at{&self, &target, &ground, nullptr, nullptr};
+    Area area;
+    Shape circle = ShapeOf(Spell(Effect(Category::Area, 10.0f)));
+    Check(Place(circle, SpellCentre(Reference::Src, Reference::Caster), at, 0.0f, area) && Near(area.centre.x, 0.0f),
+          "a caster circle round the bot");
+    Check(Contains(area, {8, 0, 0}, 0.5f) && !Contains(area, {20, 0, 0}, 0.5f), "the caster circle holds its 10 yd");
+    Shape cone = ShapeOf(Spell(Effect(Category::Cone, 10.0f)));
+    Check(Place(cone, SpellCentre(Reference::Caster, Reference::None), at, 0.0f, area) && Near(area.centre.x, 0.0f) &&
+              Contains(area, {8, 1, 0}, 0.5f) && !Contains(area, {-8, 0, 0}, 0.5f),
+          "a cone from the bot toward the target: the front, not the back");
+    EffectView chainEffect = Effect(Category::Other, 0.0f);
+    chainEffect.chainTargets = 3;
+    Shape chain = ShapeOf(Spell(chainEffect));
+    Check(Place(chain, SpellCentre(Reference::Target, Reference::None), at, 0.0f, area) && Near(area.centre.x, 20.0f) &&
+              Contains(area, {28, 0, 0}, 0.5f) && !Contains(area, {0, 0, 0}, 0.5f),
+          "a target chain round the target");
+    Check(Place(circle, SpellCentre(Reference::Dest, Reference::Dest), at, 0.0f, area) && Near(area.centre.x, 30.0f) &&
+              Near(area.centre.y, 5.0f),
+          "a dest circle at the point");
+
+    Tally held;
+    AddEnemy(held, true, false, true);
+    Tally loose;
+    AddEnemy(loose, true, false, false);
+    Check(GateRefuses(true, true, held), "the gate: a held unit in the area while a free enemy lives");
+    Check(!GateRefuses(false, true, held), "no held enemy in the scan: the gate asks nothing");
+    Check(!GateRefuses(true, false, held), "no free enemy: the area may break one");
+    Check(!GateRefuses(true, true, loose), "nothing held in the area: the cast goes");
+}
+
 void Vetoes()
 {
     Area area = Circle({30, 0, 0}, 8.0f);
@@ -366,6 +411,7 @@ int main()
 {
     Shapes();
     CentreChecks();
+    SpellCentres();
     Counts();
     Vetoes();
     Ground();

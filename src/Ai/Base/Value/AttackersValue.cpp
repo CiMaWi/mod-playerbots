@@ -67,17 +67,20 @@ GuidVector AttackersValue::Calculate()
         }
     }
 
-    // The bit (CF.88): a unit of this scan free of every control the predicate reads
+    // The bits (CF.88, CF.169 (1)): a unit of this scan free of every control the predicate reads; one under a
+    // control damage breaks
     freeEnemy = false;
+    heldEnemy = false;
     for (ObjectGuid const guid : result)
     {
         Unit* unit = botAI->GetUnit(guid);
-        if (unit && EngineRules::FreeOfControl(CombatTarget::BreakableControl(botAI, unit),
-                                               unit->HasUnitState(UNIT_STATE_ISOLATED)))
-        {
-            freeEnemy = true;
+        if (!unit)
+            continue;
+        bool const held = CombatTarget::BreakableControl(botAI, unit);
+        heldEnemy = heldEnemy || held;
+        freeEnemy = freeEnemy || EngineRules::FreeOfControl(held, unit->HasUnitState(UNIT_STATE_ISOLATED));
+        if (freeEnemy && heldEnemy)
             break;
-        }
     }
 
     return result;
@@ -91,6 +94,35 @@ bool AttackersValue::FreeEnemy(PlayerbotAI* botAI)
         return false;
     value->Get();
     return value->freeEnemy;
+}
+
+namespace
+{
+AttackersValue* AttackersOf(PlayerbotAI* botAI)
+{
+    return dynamic_cast<AttackersValue*>(botAI->GetAiObjectContext()->GetValue<GuidVector>("attackers"));
+}
+}  // namespace
+
+bool AttackersValue::HeldAndFree(PlayerbotAI* botAI)
+{
+    AttackersValue* value = AttackersOf(botAI);
+    if (!value)
+        return false;
+    value->Get();
+    return value->heldEnemy && value->freeEnemy;
+}
+
+bool AttackersValue::StoredFreeEnemy(PlayerbotAI* botAI)
+{
+    AttackersValue* value = botAI ? AttackersOf(botAI) : nullptr;
+    return value && value->freeEnemy;
+}
+
+void AttackersValue::NoteHeld(PlayerbotAI* botAI)
+{
+    if (AttackersValue* value = AttackersOf(botAI))
+        value->heldEnemy = true;
 }
 
 void AttackersValue::AddAttackersOf(Group* group, std::unordered_set<Unit*>& targets)

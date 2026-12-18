@@ -60,7 +60,8 @@ enum class RejectReason : uint8
     NoPower,    // the execute failed with SPELL_FAILED_NO_POWER (the cast gate's invariant I-C1 broken)
     PowerGate,  // a table row's power term was unmet (choice = the row's action, relevance 0), or the cast gate found
                 // the bot cannot pay the power or runes (relevance > 0)
-    Reagents    // the cast gate: a reagent or ammunition is missing
+    Reagents,   // the cast gate: a reagent or ammunition is missing
+    Held        // the cast gate: an area on a held enemy while one is free (CF.169 (1))
 };
 
 // The cast test's refusal as a reject reason (no refusal: impossible)

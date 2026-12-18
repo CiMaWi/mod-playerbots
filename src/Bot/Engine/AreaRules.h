@@ -207,6 +207,36 @@ inline bool Place(Shape const& shape, spec::Centre centre, Centres const& at, fl
     return true;
 }
 
+// The reference kinds of a spell's implicit targets, as the core's SpellImplicitTargetInfo::GetReferenceType names them
+enum class Reference : std::uint8_t
+{
+    None,
+    Caster,
+    Target,
+    Last,
+    Src,
+    Dest
+};
+
+// A spell's own centre (CF.169 (1)), from the reference of its area effect's target: the caster's (the bot), the unit
+// target's, or the given point (Ground). An area at the source or the destination takes what the effect's other target
+// refers to there (a caster's, a target's or the given point); without one the source is the bot, the destination the
+// point. A cone's apex is the bot whatever its reference (Place)
+inline spec::Centre SpellCentre(Reference area, Reference place)
+{
+    Reference const at = (area == Reference::Src || area == Reference::Dest) && place != Reference::None ? place : area;
+    switch (at)
+    {
+        case Reference::Target:
+        case Reference::Last:
+            return spec::Centre::Target;
+        case Reference::Dest:
+            return spec::Centre::Ground;
+        default:
+            return spec::Centre::Self;
+    }
+}
+
 // A unit is in the shape as the core's area check measures it: within the radius and the unit's body of the centre;
 // a cone also within half its angle either side of the bot's facing
 inline bool Contains(Area const& area, Point const& p, float size)
@@ -270,6 +300,13 @@ inline bool Enough(Shape const& shape, Tally const& tally, std::uint32_t count)
 // I-FP10, the control veto: a control damage breaks in the shape while the fight has a free enemy
 // (AttackersValue::FreeEnemy, CF.88's bit); with every enemy under a control the area may break one
 inline bool BreaksControl(Tally const& tally, bool freeEnemy) { return tally.controlled && freeEnemy; }
+
+// The cast gate (CF.169 (1)): asked only while the attackers scan found a held and a free enemy (the two stored bits);
+// then the veto above at the spell's own centre
+inline bool GateRefuses(bool heldEnemy, bool freeEnemy, Tally const& tally)
+{
+    return heldEnemy && BreaksControl(tally, freeEnemy);
+}
 
 // The row's rule: enough in the shape, no control broken, no creature woken (I-FP10)
 inline bool Live(Shape const& shape, Tally const& tally, std::uint32_t count, bool freeEnemy)
