@@ -21,6 +21,7 @@
 #include "BotTraitMgr.h"
 #include "CcTacticStrategy.h"
 #include "CellImpl.h"
+#include "CombatTarget.h"
 #include "Creature.h"
 #include "DBCStores.h"
 #include "DefensiveTacticStrategy.h"
@@ -274,6 +275,7 @@ bool AddUnit(Situation& situation, Player* bot, Unit* unit, bool sightKnown = fa
     listed.inFight = unit->IsInCombat();
     listed.onBot = unit->GetVictim() == bot;
     listed.controlled = unit->HasBreakableByDamageCrowdControlAura();
+    listed.held = CombatTarget::ReadControl(unit).present;  // CF.148: the hold's test, which the danger reads
     listed.flees = unit->HasUnitState(UNIT_STATE_FLEEING);
     listed.casts = unit->IsNonMeleeSpellCast(false);
     listed.friendly = bot->IsFriendlyTo(unit);

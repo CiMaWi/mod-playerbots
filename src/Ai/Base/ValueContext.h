@@ -246,6 +246,7 @@ public:
         creators["interrupt pick"] = &ValueContext::interrupt_pick;
         creators["focus target"] = &ValueContext::focus_target;
         creators["snare target"] = &ValueContext::snare_target;
+        creators["relieve target"] = &ValueContext::relieve_target;
         creators["formation"] = &ValueContext::formation;
         creators["stance"] = &ValueContext::stance;
         creators["item usage"] = &ValueContext::item_usage;
@@ -525,6 +526,7 @@ private:
     static UntypedValue* interrupt_pick(PlayerbotAI* botAI) { return new InterruptPickValue(botAI); }
     static UntypedValue* focus_target(PlayerbotAI* botAI) { return new FocusTargetValue(botAI); }
     static UntypedValue* snare_target(PlayerbotAI* botAI) { return new SnareTargetValue(botAI); }
+    static UntypedValue* relieve_target(PlayerbotAI* botAI) { return new RelieveTargetValue(botAI); }
     static UntypedValue* speed(PlayerbotAI* botAI) { return new SpeedValue(botAI); }
     static UntypedValue* last_said(PlayerbotAI* botAI) { return new LastSaidValue(botAI); }
     static UntypedValue* last_emote(PlayerbotAI* botAI) { return new LastEmoteValue(botAI); }

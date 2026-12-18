@@ -268,10 +268,10 @@ public:
         : CastSpellOnEnemyHealerAction(botAI, "hammer of justice") {}
 };
 
-class CastHammerOfJusticeSnareAction : public CastSnareSpellAction
+class CastHammerOfJusticeSnareAction : public CastRelieveSpellAction
 {
 public:
-    CastHammerOfJusticeSnareAction(PlayerbotAI* botAI) : CastSnareSpellAction(botAI, "hammer of justice") {}
+    CastHammerOfJusticeSnareAction(PlayerbotAI* botAI) : CastRelieveSpellAction(botAI, "hammer of justice") {}
 };
 
 class CastSenseUndeadAction : public CastBuffSpellAction

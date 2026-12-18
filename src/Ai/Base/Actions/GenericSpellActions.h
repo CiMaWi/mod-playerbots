@@ -376,6 +376,17 @@ public:
     ActionThreatType getThreatType() override { return ActionThreatType::None; }
 };
 
+// A relieve tool's press (CF14d, CF.151 (4)): at `relieve target`'s pick. The name stays the snare's (CF14c owns rows)
+class CastRelieveSpellAction : public CastSpellAction
+{
+public:
+    CastRelieveSpellAction(PlayerbotAI* botAI, std::string const spell) : CastSpellAction(botAI, spell) {}
+
+    Value<Unit*>* GetTargetValue() override;
+    std::string const getName() override { return spell + " on snare target"; }
+    ActionThreatType getThreatType() override { return ActionThreatType::None; }
+};
+
 class CastCrowdControlSpellAction : public CastBuffSpellAction
 {
 public:

@@ -55,6 +55,20 @@ bool ControlLands(SpellInfo const* tool, Unit* unit, Unit const* caster);
 // aura interrupt flags, the core's break-by-damage test on the spell instead of the aura
 bool BreaksByDamage(SpellInfo const* spell);
 
+// What a relieve tool puts on its unit (CF.151 (2)), read on the spell's effects: a stun, a root, a slow (decreased
+// speed) aura, aimed or not
+struct ReliefEffects
+{
+    bool stuns = false;
+    bool roots = false;
+    bool slows = false;
+};
+ReliefEffects ReliefOf(SpellInfo const* tool);
+
+// Relieve's `immune` test (CF.152 (1)): one of the tool's stun, root or slow effects aimed at the unit lands; a tool
+// with none aimed at it passes, the cast test decides
+bool ReliefLands(SpellInfo const* tool, Unit* unit, Unit const* caster);
+
 // The seen live Control claims of the group's other bots on a unit (CF.141 (4)): claimed (any control, the skill miss
 // included) and whether one of them damage breaks. Gathered once per bot and world update at the first ask, then
 // looked up; alone nothing is read

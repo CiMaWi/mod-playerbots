@@ -752,6 +752,10 @@ bool GiveItemTrigger::IsActive() { return AI_VALUE(Unit*, value) != nullptr; }
 
 Value<Unit*>* SnareTargetTrigger::GetTargetValue() { return context->GetValue<Unit*>("snare target", spell); }
 
+Value<Unit*>* RelieveTargetTrigger::GetTargetValue() { return context->GetValue<Unit*>("relieve target", spell); }
+
+bool RelieveTargetTrigger::IsActive() { return GetTargetValue()->Get() != nullptr; }
+
 bool StayTimeTrigger::IsActive()
 {
     time_t stayTime = AI_VALUE(time_t, "stay time");

@@ -524,6 +524,21 @@ public:
     std::string const getName() override { return spell + " on snare target"; }
 };
 
+// A relieve tool's trigger (CF14d, CF.151 (4)): due when `relieve target` has a unit for the tool. The row's name
+// stays the snare's (CF14c owns rows and tables)
+class RelieveTargetTrigger : public Trigger
+{
+public:
+    RelieveTargetTrigger(PlayerbotAI* botAI, std::string const spell) : Trigger(botAI, spell), spell(spell) {}
+
+    Value<Unit*>* GetTargetValue() override;
+    bool IsActive() override;
+    std::string const getName() override { return spell + " on snare target"; }
+
+protected:
+    std::string const spell;
+};
+
 class LowManaTrigger : public Trigger
 {
 public:

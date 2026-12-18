@@ -13,6 +13,9 @@
 #include "NewRpgSoughtTarget.h"
 #include "Playerbots.h"
 #include "PvpValues.h"
+#include "SpellAuraEffects.h"
+#include "SpellAuras.h"
+#include "SpellInfo.h"
 #include "TestConstraints.h"
 #include "WorldPvp.h"
 
@@ -213,6 +216,41 @@ bool CombatTarget::Ordered(PlayerbotAI* botAI, Unit* unit)
 {
     ObjectGuid const ordered = botAI->GetAiObjectContext()->GetValue<ObjectGuid>("ordered target")->Get();
     return EngineRules::Exempts(ordered.GetRawValue(), unit->GetGUID().GetRawValue());
+}
+
+namespace
+{
+constexpr uint64 BANISH_MASK = uint64(1) << MECHANIC_BANISH;
+
+void AddControl(CombatTarget::ControlOn& on, Aura const* aura)
+{
+    if (!aura)
+        return;
+    int32 const left = aura->GetDuration();
+    if (!on.present)
+    {
+        on.present = true;
+        on.leftMs = left;
+    }
+    else if (on.leftMs >= 0 && (left < 0 || left > on.leftMs))
+        on.leftMs = left;
+}
+}  // namespace
+
+CombatTarget::ControlOn CombatTarget::ReadControl(Unit* unit)
+{
+    ControlOn on;
+    for (AuraType const type : {SPELL_AURA_MOD_STUN, SPELL_AURA_MOD_FEAR, SPELL_AURA_MOD_CONFUSE, SPELL_AURA_MOD_CHARM})
+        for (AuraEffect const* effect : unit->GetAuraEffectsByType(type))
+            AddControl(on, effect->GetBase());
+    for (auto const& [spellId, application] : unit->GetAppliedAuras())
+    {
+        Aura const* aura = application->GetBase();
+        SpellInfo const* info = aura->GetSpellInfo();
+        if (info->Mechanic == MECHANIC_BANISH || (info->GetAllEffectsMechanicMask() & BANISH_MASK))
+            AddControl(on, aura);
+    }
+    return on;
 }
 
 bool CombatTarget::BreakableControl(PlayerbotAI* botAI, Unit* unit)

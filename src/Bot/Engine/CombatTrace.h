@@ -9,6 +9,7 @@
 
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <string>
 #include <string_view>
 
@@ -96,7 +97,8 @@ struct Rejects
 
 // The spell id of a CastSpellAction ("spell id" of its spell), else 0
 uint32 SpellOf(PlayerbotAI* botAI, Action* action);
-// combat_action: an executed action, its target's kind after the execute
+// combat_action: an executed action, its target's kind after the execute; a cast at another unit names the unit the
+// press cast at (`last spell cast`, CF.150 (1)), not a new read of the action's value
 void Executed(PlayerbotAI* botAI, Action* action, float relevance);
 // The tick's unmet table power gate as a power_gate reject (before the candidates)
 void AddPowerGate(PlayerbotAI* botAI, Rejects& rejects);
@@ -144,9 +146,15 @@ void OffEngineRejected(PlayerbotAI* botAI, Action* action, std::string const& na
 // (the tool's id), guid (the unit's counter, 0 for none), and beside `cast` the cast test's combat_reject word = 1
 // where the test named a refusal; ref: the unit's entry as the off-engine unit row writes it (0 for a player or none;
 // the `danger` row names no unit). Each tool, unit and word the first time in the fight, then once every
-// REJECT_REPEAT_MS
+// REJECT_REPEAT_MS. combat_relieve (CF14d, CF.152 (2)): relieve's pick passed a unit over, the same layout and cadence
+// (value 0: relieve reads no danger)
+enum class PassRow : std::uint8_t
+{
+    Hold,
+    Relieve
+};
 void Hold(PlayerbotAI* botAI, std::string_view word, std::string_view tool, uint32 spellId, Unit* unit, float danger,
-          CombatTally::CastRefusal refusal);
+          CombatTally::CastRefusal refusal, PassRow row = PassRow::Hold);
 }  // namespace CombatTrace
 
 #endif

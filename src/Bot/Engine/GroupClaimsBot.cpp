@@ -278,6 +278,44 @@ bool BreaksByDamage(SpellInfo const* spell)
     return ControlRules::ControlBreaks(effects, (spell->AuraInterruptFlags & AURA_INTERRUPT_FLAG_TAKE_DAMAGE) != 0);
 }
 
+ReliefEffects ReliefOf(SpellInfo const* tool)
+{
+    ReliefEffects relief;
+    if (!tool)
+        return relief;
+    for (uint8 i = EFFECT_0; i <= EFFECT_2; ++i)
+    {
+        SpellEffectInfo const& effect = tool->Effects[i];
+        if (!effect.IsAura())
+            continue;
+        relief.stuns = relief.stuns || effect.ApplyAuraName == SPELL_AURA_MOD_STUN;
+        relief.roots = relief.roots || effect.ApplyAuraName == SPELL_AURA_MOD_ROOT;
+        relief.slows = relief.slows || effect.ApplyAuraName == SPELL_AURA_MOD_DECREASE_SPEED;
+    }
+    return relief;
+}
+
+bool ReliefLands(SpellInfo const* tool, Unit* unit, Unit const* caster)
+{
+    if (!tool || !unit)
+        return true;
+
+    Effects const effects = ToolEffects(tool, unit, caster);
+    bool aimed = false;
+    for (uint8 i = EFFECT_0; i <= EFFECT_2; ++i)
+    {
+        Effect const& e = effects[i];
+        bool const relief =
+            e.aura == SPELL_AURA_MOD_STUN || e.aura == SPELL_AURA_MOD_ROOT || e.aura == SPELL_AURA_MOD_DECREASE_SPEED;
+        if (e.effect != SPELL_EFFECT_APPLY_AURA || !relief || !Aims(tool->Effects[i]))
+            continue;
+        if (e.lands)
+            return true;
+        aimed = true;
+    }
+    return !aimed;
+}
+
 ControlSeen SeenControl(PlayerbotAI* botAI, Unit const* unit)
 {
     Player* const bot = botAI ? botAI->GetBot() : nullptr;

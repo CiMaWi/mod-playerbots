@@ -7,6 +7,8 @@
 #ifndef PLAYERBOTS_COMBATTARGET_H
 #define PLAYERBOTS_COMBATTARGET_H
 
+#include <cstdint>
+
 #include "EngineRules.h"
 
 class Player;
@@ -87,6 +89,16 @@ bool Ordered(PlayerbotAI* botAI, Unit* unit);
 // the area rule's veto (AreaRules, I-FP10) and the attackers value's free-enemy bit ask it. A grouped bot also reads
 // a seen live Control claim of another bot whose spell damage breaks (CF14b, CF.141, I-CC2)
 bool BreakableControl(PlayerbotAI* botAI, Unit* unit);
+// The longest control on the unit that stops it acting (CF.140 (4), CF.148): the stun, fear, confuse and charm auras
+// and a banish, whether damage breaks them or not; a root or a silence holds nothing. leftMs -1 for one without an end
+struct ControlOn
+{
+    bool present = false;
+    std::int32_t leftMs = 0;
+};
+// The one test of a held enemy (CF.148 (1)): the hold's `controlled` and relieve's read its time left, the danger's
+// sample (NearUnit::held) its presence
+ControlOn ReadControl(Unit* unit);
 // The control clause (CF.88, I-C8): banished; or held by a control damage breaks while the attackers scan found a free
 // enemy (AttackersValue::FreeEnemy) and the master did not order the unit. The predicate and the picks' seam
 // (GatherStrategyTargetExclusions) ask it, so no pick offers the door a unit it refuses (I-C9)

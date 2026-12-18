@@ -665,6 +665,7 @@ float LeotherasTheBlindFocusOnInnerDemonMultiplier::GetValueInEncounter(Action* 
 
     // Exclude abilities with a target that isn't the bot or the Inner Demon, plus self heals.
     return dynamic_cast<CastSnareSpellAction*>(action) ||
+        dynamic_cast<CastRelieveSpellAction*>(action) ||
         dynamic_cast<CastHealingSpellAction*>(action) ||
         dynamic_cast<CastCureSpellAction*>(action) ||
         dynamic_cast<CurePartyMemberAction*>(action) ||
