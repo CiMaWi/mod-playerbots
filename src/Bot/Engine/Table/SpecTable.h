@@ -43,6 +43,19 @@ enum class Kind : uint8_t
     Filler,
     Taunt
 };
+
+// What a Cooldown row is for (CF.201): the kind stays, the use sorts the rows. Its owner is INTERFACE 15.39's: Damage
+// is the big cooldown rule's (CooldownRules.h), the others have none yet
+enum class CooldownUse : uint8_t
+{
+    Damage,   // a burst: the rule holds it for a hard fight
+    Recover,  // a resource back (rage, mana, energy)
+    Reset,    // other cooldowns reset
+    Move,     // a charge
+    Threat,   // threat given or redirected, a stun for the pet's threat
+    Revive,   // a dead party member back
+    Guard     // a ward used freely
+};
 constexpr size_t KIND_COUNT = 18;
 
 // In the order a table lists its rows, top to bottom
@@ -303,8 +316,9 @@ constexpr size_t MAX_REQUIRES = 2;
 struct Row
 {
     Kind kind = Kind::Filler;
-    std::string_view action;  // a registered action name
-    std::string_view effect;  // the aura the kind's rule looks for; empty: the action's spell
+    CooldownUse use = CooldownUse::Damage;  // a Cooldown row's use (its builder takes it, no default there)
+    std::string_view action;                // a registered action name
+    std::string_view effect;                // the aura the kind's rule looks for; empty: the action's spell
     uint32_t stacks = 1;
     HealthTier health = HealthTier::Critical;
     ManaTier mana = ManaTier::None;
@@ -461,7 +475,12 @@ constexpr Row Proc(std::string_view action, std::string_view effect, uint32_t st
     return row;
 }
 
-constexpr Row Cooldown(std::string_view action) { return MakeRow(Kind::Cooldown, action); }
+constexpr Row Cooldown(std::string_view action, CooldownUse use)
+{
+    Row row = MakeRow(Kind::Cooldown, action);
+    row.use = use;
+    return row;
+}
 constexpr Row Taunt(std::string_view action) { return MakeRow(Kind::Taunt, action); }
 
 constexpr Row Recover(std::string_view action, ManaTier tier = ManaTier::None)

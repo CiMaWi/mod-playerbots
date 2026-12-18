@@ -30,8 +30,8 @@ inline constexpr auto UnholyRows = spec::Rows(
     spec::Pet("raise dead").Instead("no pet"), spec::Pet("toggle pet spell").Instead("has pet"),
     spec::Pet("set pet stance").Instead("new pet"), spec::Pet("toggle pet spell").Instead("new pet"),
     // Rotation
-    AoeHeadRows, spec::Cooldown("army of the dead").Instead("army of the dead"), spec::Cooldown("death and decay"),
-    spec::Renewal("bone shield", Subject::Self),
+    AoeHeadRows, spec::Cooldown("army of the dead", spec::CooldownUse::Damage).Instead("army of the dead"),
+    spec::Cooldown("death and decay", spec::CooldownUse::Damage), spec::Renewal("bone shield", Subject::Self),
     spec::Renewal("icy touch", Subject::TargetMine)
         .Instead("icy touch 3s")
         .When(spec::Trigger("death and decay cooldown")),
@@ -52,7 +52,8 @@ inline constexpr auto UnholyRows = spec::Rows(
     spec::Builder("blood strike").When(spec::Trigger("death and decay cooldown")),
     spec::Builder("plague strike").When(spec::Trigger("death and decay cooldown")),
     // the old defaults
-    spec::Cooldown("summon gargoyle"), spec::Builder("horn of winter"), spec::Spender("death coil"),
+    spec::Cooldown("summon gargoyle", spec::CooldownUse::Damage), spec::Builder("horn of winter"),
+    spec::Spender("death coil"),
     // Filler
     spec::Filler("melee"));
 

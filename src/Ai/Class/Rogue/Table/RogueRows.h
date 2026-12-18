@@ -50,17 +50,17 @@ inline constexpr auto PositionalOpenerRows =
                spec::Opener("cheap shot").When(spec::Trigger("not behind target")));
 
 // Tricks of the Trade on the main tank at low tank threat
-inline constexpr auto TricksRow =
-    spec::Rows(spec::Cooldown("tricks of the trade on main tank").Instead("low tank threat"));
+inline constexpr auto TricksRow = spec::Rows(
+    spec::Cooldown("tricks of the trade on main tank", spec::CooldownUse::Threat).Instead("low tank threat"));
 
 // Option "aoe": Blade Flurry on two enemies around the bot
 inline constexpr auto FlurryAoeRow = spec::Rows(spec::Aoe("blade flurry", spec::Centre::Self, 2).Option("aoe"));
 
 // Option "boost": Blade Flurry, then Adrenaline Rush, when a burst is due
 inline constexpr auto FlurryBoostRow =
-    spec::Rows(spec::Cooldown("blade flurry").Instead("blade flurry").Option("boost"));
+    spec::Rows(spec::Cooldown("blade flurry", spec::CooldownUse::Damage).Instead("blade flurry").Option("boost"));
 inline constexpr auto RushRow =
-    spec::Rows(spec::Cooldown("adrenaline rush").Instead("adrenaline rush").Option("boost"));
+    spec::Rows(spec::Cooldown("adrenaline rush", spec::CooldownUse::Damage).Instead("adrenaline rush").Option("boost"));
 
 // Option "aoe": Fan of Knives on three enemies around the bot
 inline constexpr auto KnivesRow = spec::Rows(spec::Aoe("fan of knives", spec::Centre::Self, 3).Option("aoe"));

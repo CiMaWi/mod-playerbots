@@ -45,8 +45,9 @@ inline constexpr auto CatRows = spec::Rows(
     // Rotation, at its head: the hold while Predator's Swiftness lasts; Nature's Grasp
     CatCcRows, GraspRow,
     // Innervate on a healer low on mana, Rebirth, Berserk (option "boost"), Tiger's Fury low on energy, Savage Roar
-    spec::Cooldown("innervate on healer").When(spec::Trigger("healer low mana")), RebirthRow, BerserkRow,
-    spec::Cooldown("tiger's fury").When(spec::PowerBelow(30)), spec::Renewal("savage roar", Subject::Self),
+    spec::Cooldown("innervate on healer", spec::CooldownUse::Recover).When(spec::Trigger("healer low mana")),
+    RebirthRow, BerserkRow, spec::Cooldown("tiger's fury", spec::CooldownUse::Recover).When(spec::PowerBelow(30)),
+    spec::Renewal("savage roar", Subject::Self),
     // Swipe on three enemies (option "aoe"), Shred on Clearcasting, Ferocious Bite to execute
     spec::Aoe("swipe (cat)", spec::Centre::Self, 3).Option("aoe"), spec::Proc("shred", "clearcasting"),
     spec::Spender("ferocious bite").When(spec::Trigger("ferocious bite execute")),

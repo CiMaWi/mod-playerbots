@@ -37,10 +37,11 @@ inline constexpr auto CureRows =
                spec::Dispel("cure disease on party", DispelOn::Party, DispelType::Disease).Option("cure"));
 
 // Rotation: the new pet's stance and spells, then the cooldowns and the fear ward
-inline constexpr auto RotationRows = spec::Rows(
-    spec::Pet("set pet stance").Instead("new pet"), spec::Pet("toggle pet spell").Instead("new pet"),
-    spec::Cooldown("power infusion").Instead("power infusion").Option("boost"), spec::Control("shackle undead"),
-    spec::Renewal("fear ward on main tank", spec::Subject::Party).Instead("fear ward on main tank"));
+inline constexpr auto RotationRows =
+    spec::Rows(spec::Pet("set pet stance").Instead("new pet"), spec::Pet("toggle pet spell").Instead("new pet"),
+               spec::Cooldown("power infusion", spec::CooldownUse::Damage).Instead("power infusion").Option("boost"),
+               spec::Control("shackle undead"),
+               spec::Renewal("fear ward on main tank", spec::Subject::Party).Instead("fear ward on main tank"));
 
 // Rotation, right after RotationRows: the old node (15.15), Shadowfiend and Inner Focus at medium mana, Hymn of Hope
 // at low

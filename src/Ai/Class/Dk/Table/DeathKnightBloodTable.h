@@ -30,12 +30,13 @@ inline constexpr auto BloodRows = spec::Rows(
     // Rotation
     AoeHeadRows, spec::Recover("blood tap", spec::Resource::Runes), DiseaseRows, EmpowerRow,
     spec::Builder("death strike").When(spec::Trigger("high unholy rune")), PestilenceAoeRow,
-    spec::Cooldown("hysteria").Instead("hysteria no cd"), BloodBoilAoeRow,
+    spec::Cooldown("hysteria", spec::CooldownUse::Damage).Instead("hysteria no cd"), BloodBoilAoeRow,
     // Rune Strike whenever it can be cast: only after a dodge or parry
     spec::Spender("rune strike"), HornRows,
     // the old defaults; Blood Strike where Heart Strike is not known
     spec::Builder("icy touch"), spec::Builder("heart strike"), spec::Builder("blood strike"),
-    spec::Cooldown("dancing rune weapon"), spec::Spender("death coil"), spec::Builder("horn of winter"),
+    spec::Cooldown("dancing rune weapon", spec::CooldownUse::Damage), spec::Spender("death coil"),
+    spec::Builder("horn of winter"),
     // Filler
     spec::Filler("melee"));
 

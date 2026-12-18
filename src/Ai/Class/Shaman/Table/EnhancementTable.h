@@ -31,9 +31,11 @@ inline constexpr auto EnhancementRows = spec::Rows(
     spec::Renewal("call of the elements", Subject::Totem)
         .Instead("call of the elements")
         .When(spec::Trigger("enemy within melee")),
-    CasterTotemRows, spec::Cooldown("heroism").Instead("heroism").Option("boost"),
-    spec::Cooldown("bloodlust").Instead("bloodlust").Option("boost"),
-    spec::Cooldown("fire elemental totem melee").Instead("fire elemental totem").Option("boost"),
+    CasterTotemRows, spec::Cooldown("heroism", spec::CooldownUse::Damage).Instead("heroism").Option("boost"),
+    spec::Cooldown("bloodlust", spec::CooldownUse::Damage).Instead("bloodlust").Option("boost"),
+    spec::Cooldown("fire elemental totem melee", spec::CooldownUse::Damage)
+        .Instead("fire elemental totem")
+        .Option("boost"),
     spec::Aoe("fire nova", spec::Centre::Totem, 3).Option("aoe"),
     spec::Recover("shamanistic rage", spec::ManaTier::Medium),
     // Maelstrom Weapon's instant casts: at five stacks, then at four
@@ -43,8 +45,9 @@ inline constexpr auto EnhancementRows = spec::Rows(
     spec::Renewal("flame shock", Subject::TargetMine), spec::Renewal("lightning shield", Subject::Self),
     // the old default actions; Feral Spirit is a short summon used as an attack cooldown, Fire Nova on a foe in melee
     // reach asks for no count
-    spec::Spender("stormstrike"), spec::Cooldown("feral spirit"), spec::Spender("earth shock"),
-    spec::Spender("lava lash"), spec::Spender("fire nova").When(spec::Trigger("enemy within melee")).Option("aoe"),
+    spec::Spender("stormstrike"), spec::Cooldown("feral spirit", spec::CooldownUse::Damage),
+    spec::Spender("earth shock"), spec::Spender("lava lash"),
+    spec::Spender("fire nova").When(spec::Trigger("enemy within melee")).Option("aoe"),
     // Filler
     spec::Filler("melee"));
 

@@ -292,13 +292,13 @@ void TestMergeAndEndOfTick()
 // The example of INTERFACE §2, with a two-row group joined in place
 inline constexpr auto SurviveGroup = spec::Rows(spec::Defensive("healing wave", spec::HealthTier::Critical),
                                                 spec::Defensive("lesser healing wave", spec::HealthTier::Low));
-inline constexpr auto ExampleRows =
-    spec::Rows(SurviveGroup, spec::Interrupt("wind shear"), spec::Cooldown("elemental mastery"),
-               spec::Aoe("chain lightning", spec::Centre::Target, 2).Option("aoe"),
-               spec::Renewal("flame shock", spec::Subject::TargetMine),
-               spec::Spender("lava burst").When(spec::TargetHas("flame shock", spec::Mine)),
-               spec::Spender("earth shock").Requires(spec::NotKnows("lava burst")), spec::Spender("lightning bolt"),
-               spec::Filler("melee"));
+inline constexpr auto ExampleRows = spec::Rows(
+    SurviveGroup, spec::Interrupt("wind shear"), spec::Cooldown("elemental mastery", spec::CooldownUse::Damage),
+    spec::Aoe("chain lightning", spec::Centre::Target, 2).Option("aoe"),
+    spec::Renewal("flame shock", spec::Subject::TargetMine),
+    spec::Spender("lava burst").When(spec::TargetHas("flame shock", spec::Mine)),
+    spec::Spender("earth shock").Requires(spec::NotKnows("lava burst")), spec::Spender("lightning bolt"),
+    spec::Filler("melee"));
 inline constexpr spec::Table ExampleTable{"ele", spec::Role::Ranged, 1u, ExampleRows};
 
 void TestNodes()

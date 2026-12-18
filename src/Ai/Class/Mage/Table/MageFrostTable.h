@@ -31,18 +31,18 @@ inline constexpr auto FrostRows = spec::Rows(
     // Rotation
     ManaRows, CcRow,
     // option "boost": Cold Snap while Icy Veins and Deep Freeze are cooling, then Icy Veins
-    spec::Cooldown("cold snap")
+    spec::Cooldown("cold snap", spec::CooldownUse::Reset)
         .When(spec::Trigger("icy veins on cd"), spec::Trigger("deep freeze on cd"))
         .Option("boost"),
-    spec::Cooldown("icy veins").Instead("icy veins").Option("boost"),
-    spec::Cooldown("mirror image").Instead("mirror image").Option("boost"), AoeRows,
+    spec::Cooldown("icy veins", spec::CooldownUse::Damage).Instead("icy veins").Option("boost"),
+    spec::Cooldown("mirror image", spec::CooldownUse::Damage).Instead("mirror image").Option("boost"), AoeRows,
     spec::Aoe("cone of cold", spec::Centre::Self, 2).Option("aoe"),
     // Brain Freeze: Frostfire Bolt, Fireball where it is not learned
     spec::Proc("frostfire bolt", "fireball!"), spec::Proc("fireball", "fireball!"), ArmorRows,
     // Deep Freeze and Frostbolt on Fingers of Frost or a frozen target
     spec::Proc("deep freeze", "fingers of frost"),
-    spec::Cooldown("deep freeze").When(spec::TargetHas("frostbite", spec::Owner::Any)),
-    spec::Cooldown("deep freeze").When(spec::TargetHas("frost nova", spec::Owner::Any)),
+    spec::Cooldown("deep freeze", spec::CooldownUse::Damage).When(spec::TargetHas("frostbite", spec::Owner::Any)),
+    spec::Cooldown("deep freeze", spec::CooldownUse::Damage).When(spec::TargetHas("frost nova", spec::Owner::Any)),
     spec::Proc("frostbolt", "fingers of frost"),
     spec::Spender("frostbolt").When(spec::TargetHas("frostbite", spec::Owner::Any)),
     spec::Spender("frostbolt").When(spec::TargetHas("frost nova", spec::Owner::Any)),

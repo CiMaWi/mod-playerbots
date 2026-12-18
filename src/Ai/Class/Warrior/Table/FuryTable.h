@@ -57,7 +57,8 @@ inline constexpr auto FuryRows = spec::Rows(
     spec::Aoe("demoralizing shout without life time check", spec::Centre::Self, 2).Option("aoe"),
     spec::Aoe("cleave", spec::Centre::Target, 2).Option("aoe"),
     spec::Recover("bloodrage", spec::Resource::Rage).When(spec::Trigger("bloodrage")),
-    spec::Cooldown("death wish").Instead("death wish"), spec::Cooldown("recklessness").Instead("recklessness"),
+    spec::Cooldown("death wish", spec::CooldownUse::Damage).Instead("death wish"),
+    spec::Cooldown("recklessness", spec::CooldownUse::Damage).Instead("recklessness"),
     spec::Spender("slam").When(spec::PowerAtLeast(60)).Requires(NotKnows("whirlwind")), spec::Spender("bloodthirst"),
     // above Sunder Armor (WARRIOR-10); Execute works below a fifth of the target's health
     spec::Spender("execute").When(spec::TargetHealthBelow(20)),

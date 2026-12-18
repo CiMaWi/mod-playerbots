@@ -47,8 +47,8 @@ inline constexpr auto RestoRows = spec::Rows(
     spec::Heal("lesser healing wave on party", HealthTier::AlmostFull),
     // Rotation: the pet's rows head it (INTERFACE 15.6)
     PetRows, spec::Renewal("call of the elements", Subject::Totem).Instead("call of the elements"), CasterTotemRows,
-    spec::Cooldown("heroism").Instead("heroism").Option("boost"),
-    spec::Cooldown("bloodlust").Instead("bloodlust").Option("boost"),
+    spec::Cooldown("heroism", spec::CooldownUse::Damage).Instead("heroism").Option("boost"),
+    spec::Cooldown("bloodlust", spec::CooldownUse::Damage).Instead("bloodlust").Option("boost"),
     spec::Renewal("earth shield on main tank", Subject::Party).Instead("earth shield on main tank"),
     spec::Recover("mana tide totem", spec::ManaTier::Medium), spec::Renewal("water shield", Subject::Self),
     // option "healer dps": damage while nobody needs a heal

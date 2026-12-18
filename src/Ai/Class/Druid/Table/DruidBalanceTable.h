@@ -32,8 +32,8 @@ inline constexpr auto BalanceRows = spec::Rows(
     // Rotation
     CcRows, GraspRow, spec::Renewal("faerie fire", Subject::Target), RebirthRow,
     spec::Recover("innervate", spec::ManaTier::Medium),
-    spec::Cooldown("force of nature").Instead("force of nature").Option("boost"),
-    spec::Cooldown("starfall").When(spec::Trigger("starfall")).Option("aoe"), HurricaneRows,
+    spec::Cooldown("force of nature", spec::CooldownUse::Damage).Instead("force of nature").Option("boost"),
+    spec::Cooldown("starfall", spec::CooldownUse::Damage).When(spec::Trigger("starfall")).Option("aoe"), HurricaneRows,
     // Eclipse: Wrath on the solar, Starfire on the lunar
     spec::Proc("wrath", "eclipse (solar)"), spec::Proc("starfire", "eclipse (lunar)"),
     spec::Renewal("insect swarm", Subject::TargetMine), spec::Renewal("moonfire", Subject::TargetMine),

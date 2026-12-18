@@ -39,7 +39,7 @@ inline constexpr auto HolyDpsRows = spec::Rows(
     spec::Renewal("vampiric touch", spec::Subject::TargetMine).Option("shadow debuff"),
     spec::Renewal("devouring plague", spec::Subject::TargetMine).Option("shadow debuff"),
     spec::Renewal("shadow word: pain", spec::Subject::TargetMine).Option("shadow debuff"),
-    spec::Cooldown("shadowfiend").Instead("shadowfiend"), spec::Renewal("holy fire", spec::Subject::TargetMine),
+    spec::Renewal("holy fire", spec::Subject::TargetMine),
     // option "shadow aoe": the other attackers
     spec::Renewal("shadow word: pain on attacker", spec::Subject::Target)
         .Instead("shadow word: pain on attacker")

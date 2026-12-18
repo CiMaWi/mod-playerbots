@@ -36,7 +36,7 @@ inline constexpr auto BearRows = spec::Rows(
     spec::Aoe("challenging roar", spec::Centre::Self, 4), spec::Proc("mangle (bear)", "berserk"),
     spec::Aoe("demoralizing roar", spec::Centre::Self, 3), spec::Aoe("swipe (bear)", spec::Centre::Self, 2),
     // Feral Charge on an enemy out of melee (option "feral charge"), tried where the walk is refused
-    spec::Cooldown("feral charge - bear").Instead("enemy out of melee").Option("feral charge"),
+    spec::Cooldown("feral charge - bear", spec::CooldownUse::Move).Instead("enemy out of melee").Option("feral charge"),
     // Mangle, Faerie Fire (Feral), Lacerate and its Maul, Demoralizing Roar on the target
     spec::Renewal("mangle (bear)", Subject::Target).Instead("mangle (bear)"),
     spec::Renewal("faerie fire (feral)", Subject::Target).Instead("faerie fire (feral)"),
@@ -46,7 +46,7 @@ inline constexpr auto BearRows = spec::Rows(
         .When(spec::TargetLacks("curse of weakness", spec::Any), spec::TargetLacks("demoralizing shout", spec::Any),
               spec::TargetLacks("vindication", spec::Any)),
     // the old defaults: Maul, Enrage
-    spec::Spender("maul"), spec::Cooldown("enrage"),
+    spec::Spender("maul"), spec::Cooldown("enrage", spec::CooldownUse::Recover),
     // Filler
     FillerRow);
 

@@ -35,7 +35,7 @@ inline constexpr auto CombatRows = spec::Rows(
     spec::Spender("rupture").When(spec::Combo(5)), spec::Spender("eviscerate").When(spec::Combo(5)), KnivesRow,
     spec::Builder("sinister strike").When(spec::PowerAtLeast(60)),
     // the old default
-    spec::Cooldown("killing spree"),
+    spec::Cooldown("killing spree", spec::CooldownUse::Damage),
     // Filler
     FillerRows);
 

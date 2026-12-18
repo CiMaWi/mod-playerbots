@@ -64,8 +64,8 @@ inline constexpr auto CurseRows = spec::Rows(
     spec::Renewal("curse of weakness", Subject::TargetMine).Instead("curse of weakness").Option("curse of weakness"));
 
 // Option "tank": Shadow Ward, then Searing Pain for threat
-inline constexpr auto TankRows =
-    spec::Rows(spec::Cooldown("shadow ward").Option("tank"), spec::Builder("searing pain").Option("tank"));
+inline constexpr auto TankRows = spec::Rows(spec::Cooldown("shadow ward", spec::CooldownUse::Guard).Option("tank"),
+                                            spec::Builder("searing pain").Option("tank"));
 
 // Option "aoe": Immolation Aura on a pack around the bot (Metamorphosis only)
 inline constexpr auto ImmolationAuraRow = spec::Rows(spec::Aoe("immolation aura", spec::Centre::Self, 3).Option("aoe"));
