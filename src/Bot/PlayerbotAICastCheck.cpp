@@ -249,8 +249,8 @@ static bool CanPayFor(Player* bot, SpellInfo const* spellInfo, Item* castItem, C
     return !lack;
 }
 
-// The "Cast test" row (CF.194, N2): a test cast of the bot's own spell, the spell object and CheckCast, beside "Cast
-// gate"
+// The "Cast test" row (CF.194, N2; CF.198): a test cast of the bot's own spell, the spell object and CheckCast only
+// (the `item for spell` look-up is read before it), beside "Cast gate"
 static PerfMonitorOperation* StartCastTest()
 {
     return PerfMonitor::IsEnabled() ? sPerfMonitor.start(PERF_MON_TOTAL, "Cast test", nullptr) : nullptr;
@@ -438,6 +438,9 @@ bool PlayerbotAI::CanCastSpell(uint32 spellid, Unit* target, bool checkHasSpell,
         breakAsk && preparing && preparing->getState() == SPELL_STATE_PREPARING && CastBreak::BreakEndsGcd(false);
     // TRIGGERED_IGNORE_POWER_AND_REAGENT_COST: the test cast does not call CheckPower, whose spell mods would use a
     // buff's charge (e.g. dk freezing fog for howling blast); the cast gate above asks the cost without a spell object
+    if (itemTarget == nullptr)
+        itemTarget = aiObjectContext->GetValue<Item*>("item for spell", spellid)->Get();
+
     PerfMonitorOperation* const testPmo = StartCastTest();
     Spell* spell = new Spell(bot, spellInfo,
                              gcdEnds ? TriggerCastFlags(TRIGGERED_IGNORE_POWER_AND_REAGENT_COST | TRIGGERED_IGNORE_GCD)
@@ -445,9 +448,6 @@ bool PlayerbotAI::CanCastSpell(uint32 spellid, Unit* target, bool checkHasSpell,
 
     spell->m_targets.SetUnitTarget(target);
     spell->m_CastItem = castItem;
-    if (itemTarget == nullptr)
-        itemTarget = aiObjectContext->GetValue<Item*>("item for spell", spellid)->Get();
-
     spell->m_targets.SetItemTarget(itemTarget);
     SpellCastResult result = spell->CheckCast(true);
     delete spell;
@@ -526,12 +526,12 @@ bool PlayerbotAI::CanCastSpell(uint32 spellid, GameObject* goTarget, bool checkH
 
     // ObjectGuid oldSel = bot->GetTarget();
     // bot->SetTarget(goTarget->GetGUID());
+    Item* item = aiObjectContext->GetValue<Item*>("item for spell", spellid)->Get();
     PerfMonitorOperation* const testPmo = StartCastTest();
     Spell* spell = new Spell(bot, spellInfo, TRIGGERED_NONE);
 
     spell->m_CastItem = castItem;
     spell->m_targets.SetGOTarget(goTarget);
-    Item* item = aiObjectContext->GetValue<Item*>("item for spell", spellid)->Get();
     spell->m_targets.SetItemTarget(item);
 
     SpellCastResult result = spell->CheckCast(true);
@@ -593,12 +593,11 @@ bool PlayerbotAI::CanCastSpell(uint32 spellid, float x, float y, float z, bool c
         return false;
     }
 
+    Item* item = itemTarget ? itemTarget : aiObjectContext->GetValue<Item*>("item for spell", spellid)->Get();
     PerfMonitorOperation* const testPmo = StartCastTest();
     Spell* spell = new Spell(bot, spellInfo, TRIGGERED_NONE);
 
     spell->m_targets.SetDst(x, y, z, 0.f);
-
-    Item* item = itemTarget ? itemTarget : aiObjectContext->GetValue<Item*>("item for spell", spellid)->Get();
     spell->m_targets.SetItemTarget(item);
 
     SpellCastResult result = spell->CheckCast(true);

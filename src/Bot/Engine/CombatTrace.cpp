@@ -422,16 +422,21 @@ void Executed(PlayerbotAI* botAI, Action* action, float relevance)
             table->CountExecuted(static_cast<std::size_t>(row));
 }
 
-void Rejected(PlayerbotAI* botAI, Rejects const& rejects, std::size_t limit, uint32 nowMs, bool swinging)
+void Rejected(PlayerbotAI* botAI, Rejects const& rejects, std::size_t limit, uint32 nowMs, bool swinging,
+              bool skipImpossible)
 {
     if (!botAI || !WorldLog::Active())
         return;
 
     Player* const bot = botAI->GetBot();
     CombatRecord::State& state = CombatRecord::StateOf(botAI);
-    for (std::size_t i = 0; i < std::min(rejects.count, limit); ++i)
+    std::size_t taken = 0;
+    for (std::size_t i = 0; i < rejects.count && taken < limit; ++i)
     {
         Reject const& row = rejects.rows[i];
+        if (skipImpossible && row.reason == RejectReason::Impossible)
+            continue;
+        ++taken;
         std::size_t const pair = std::hash<std::string>{}(row.name) * 31 + static_cast<std::size_t>(row.reason);
         if (!state.RejectDue(pair, nowMs))
             continue;

@@ -87,7 +87,6 @@ std::unordered_map<std::string, SkillNoticeCategory> const& CategoryTable()
         {"pain suppression", C::Defensive},
         {"pain suppression on party", C::Defensive},
         {"guardian spirit on party", C::Defensive},
-        {"hand of freedom", C::Defensive},
         {"hand of freedom on party", C::Defensive},
         {"dispersion", C::Defensive},
         {"blink back", C::Defensive},
@@ -157,6 +156,11 @@ std::unordered_map<std::string, SkillNoticeCategory> const& CategoryTable()
         {"every man for himself", C::CrowdControlBreak},
         {"will of the forsaken", C::CrowdControlBreak},
         {"escape artist", C::CrowdControlBreak},
+        // CF.199: the class freeing tools, noticed as the racials are (a hold on the bot is their event)
+        {"berserker rage", C::CrowdControlBreak},
+        {"heroic fury", C::CrowdControlBreak},
+        {"lichborne", C::CrowdControlBreak},
+        {"hand of freedom", C::CrowdControlBreak},
         // Freeing a party member from crowd control (G5a's Dispel tactic)
         {"dispel cc on party", C::Dispel},
         // Target switches ("attack my target" is a command from the master and is not delayed)

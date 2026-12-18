@@ -405,7 +405,15 @@ bool Engine::DoNextAction(Unit* /*unit*/, uint32 /*depth*/, bool minimal)
                 }
             }
 
-            if (action->isPossible() && relevance > 0)
+            // The "Veto test" row (CF.198, N7): what isPossible costs when a multiplier has taken the relevance to 0;
+            // it is still called first and every time
+            PerfMonitorOperation* const vetoPmo = relevance <= 0 && PerfMonitor::IsEnabled()
+                                                      ? sPerfMonitor.start(PERF_MON_TOTAL, "Veto test", nullptr)
+                                                      : nullptr;
+            bool const possible = action->isPossible();
+            if (vetoPmo)
+                vetoPmo->finish();
+            if (possible && relevance > 0)
             {
                 if (!skipPrerequisites)
                 {
@@ -636,6 +644,13 @@ bool Engine::DoNextAction(Unit* /*unit*/, uint32 /*depth*/, bool minimal)
             if (share == CombatTally::Share::Idle || share == CombatTally::Share::Waiting ||
                 share == CombatTally::Share::Reach)
                 CombatTrace::Rejected(botAI, *rejects, CombatTrace::REJECTS_PER_TICK, now, swinging);
+            else if (share == CombatTally::Share::Controlled)
+                // CF.199: a held bot's refusals are written as an idle tick's, except `impossible` (the core's
+                // refusal under control)
+                CombatTrace::Rejected(
+                    botAI, *rejects,
+                    actionExecuted ? CombatTrace::REJECTS_BEFORE_ACTION : CombatTrace::REJECTS_PER_TICK, now, false,
+                    true);
             else if (actionExecuted)
                 CombatTrace::Rejected(botAI, *rejects, CombatTrace::REJECTS_BEFORE_ACTION, now);
         }

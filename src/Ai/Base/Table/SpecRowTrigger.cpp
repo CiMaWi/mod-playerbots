@@ -450,11 +450,24 @@ private:
     std::vector<uint32> otherBig;
 };
 
-// CF.189: a big Defensive spell, by the spell's data
+// CF.189, CF.196: a big Defensive spell, by the spell's data: a long cooldown and an aura effect on the bot, that is a
+// unit aura aimed at no area and at no enemy (Intimidating Shout's auras land on the enemies round the caster, so it is
+// not big). A script's aura (Last Stand's health aura) cannot be seen in the data: it stays not big, and class combat
+// judges whether it runs beside Shield Wall (INTERFACE 15.39)
 bool BigSpell(uint32 spellId)
 {
     SpellInfo const* const info = spellId ? sSpellMgr->GetSpellInfo(spellId) : nullptr;
-    return info && DefensiveRules::IsBig(std::max(info->RecoveryTime, info->CategoryRecoveryTime), info->HasAnyAura());
+    if (!info)
+        return false;
+    bool onBot = false;
+    for (SpellEffectInfo const& effect : info->GetEffects())
+        if (effect.IsUnitOwnedAuraEffect() && !effect.IsTargetingArea() &&
+            effect.TargetA.GetCheckType() != TARGET_CHECK_ENEMY)
+        {
+            onBot = true;
+            break;
+        }
+    return DefensiveRules::IsBig(std::max(info->RecoveryTime, info->CategoryRecoveryTime), onBot);
 }
 
 uint32 SpellIdOf(AiObjectContext* context, std::string_view action)
