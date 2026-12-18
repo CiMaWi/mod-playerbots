@@ -189,6 +189,19 @@ struct Store
     std::array<bool, SteeringRules::UNITS_MAX> fightsUs{};
     std::uint32_t fightsArmed = 0;
     std::uint32_t fightSteps = 0;
+    // FP6 (CF19a; CF.116, CF.117): when the last search for harmful areas ran (0: none yet), the health at the step
+    // before and whether it fell since that search (sticky until the next), whether the step before left the areas out
+    // for a multiplier's veto, the areas the search found; since when the escape runs (0: none), since when the bot has
+    // had danger rows with its target out of reach (CF.108; 0: not now) and whether that stretch's row was written
+    std::uint32_t areaSearchMs = 0;
+    std::uint32_t areaHealth = 0;
+    bool areaHarmed = false;
+    bool areaVetoed = false;
+    std::size_t areaCount = 0;
+    std::array<FightPlaceRules::Area, FightPlaceRules::AREAS_MAX> areas{};
+    std::uint32_t dangerFromMs = 0;
+    std::uint32_t dangerWaitFromMs = 0;
+    bool dangerWaitWritten = false;
 };
 
 // Replaces the source's entries; each ends lapseMs from now (capped at LAPSE_CAP_MS); the next step comes at the next

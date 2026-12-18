@@ -21,12 +21,16 @@
 #include "AiObjectContext.h"
 #include "Awareness.h"
 #include "BotEvents.h"
+#include "CastBreakRules.h"
 #include "CellImpl.h"
 #include "Chat.h"
+#include "CombatRecord.h"
 #include "Creature.h"
 #include "EngineRules.h"
 #include "EventLog.h"
 #include "EventWanted.h"
+#include "FightAreaRules.h"
+#include "FightAreas.h"
 #include "GameTime.h"
 #include "GridNotifiers.h"
 #include "Group.h"
@@ -37,6 +41,7 @@
 #include "MoveSpline.h"
 #include "MoveSplineInit.h"
 #include "MovementGenerator.h"
+#include "Multiplier.h"
 #include "NewRpgInfo.h"
 #include "ObjectAccessor.h"
 #include "PathGenerator.h"
@@ -102,12 +107,13 @@ enum RowOf : std::uint8_t
     ROW_ORDER,
     ROW_WATCH_READ,
     ROW_WATCH_RULE,
-    ROW_WATCH_NONE,   // a watch step that saw no unit
-    ROW_WATCH_FEW,    // 1 to 8
-    ROW_WATCH_MANY,   // 9 to 32
-    ROW_WALK_CHOICE,  // the walk's choice at a watch step with attention, its judgements and probe (AS18b)
-    ROW_CARRIED,      // a step a spell's movement carried the bot: its count is the orders held (AT7)
-    ROW_FIGHT,        // the fight source's facts and rule at a step (CF13c), beside the decide
+    ROW_WATCH_NONE,     // a watch step that saw no unit
+    ROW_WATCH_FEW,      // 1 to 8
+    ROW_WATCH_MANY,     // 9 to 32
+    ROW_WALK_CHOICE,    // the walk's choice at a watch step with attention, its judgements and probe (AS18b)
+    ROW_CARRIED,        // a step a spell's movement carried the bot: its count is the orders held (AT7)
+    ROW_FIGHT,          // the fight source's facts and rule at a step (CF13c), beside the decide
+    ROW_DANGER_SEARCH,  // the search for harmful areas near a harmed bot in a fight (CF19a, CF.116), at most 1/s
     ROWS
 };
 
@@ -125,7 +131,8 @@ PerformanceData* Row(RowOf which)
         sPerfMonitor.acquire(PERF_MON_VALUE, "steering watch step 9-32 units"),
         sPerfMonitor.acquire(PERF_MON_VALUE, "steering walk choice"),
         sPerfMonitor.acquire(PERF_MON_VALUE, "steering carried"),
-        sPerfMonitor.acquire(PERF_MON_VALUE, "steering fight")};
+        sPerfMonitor.acquire(PERF_MON_VALUE, "steering fight"),
+        sPerfMonitor.acquire(PERF_MON_VALUE, "steering danger search")};
     if (!PerfMonitor::IsEnabled())
         return nullptr;
     return rows[which];
@@ -313,6 +320,69 @@ void PlaceYieldRow(Player* bot, std::uint8_t generator, std::uint32_t ranMs)
 {
     if (EventLog::Wanted(EventLog::EventType::Steer))
         EventLog::Emit(bot, EventLog::EventType::Steer, "place yield", generator, ranMs);
+}
+
+// The areas in the fight step's facts (FP6): the last search's, none while a multiplier vetoes "avoid aoe" (CF.115)
+std::size_t FactAreas(Store const& store) { return store.areaVetoed ? 0 : store.areaCount; }
+
+// `danger end` when the escape out of harmful ground ends (CF.117): id 0 out, 1 the areas gone (ended, vetoed or no
+// longer found), 2 the Fight source ended; amount the escape's ms
+void DangerEndRow(Player* bot, Store& store, std::uint32_t why, std::uint32_t now)
+{
+    if (!store.dangerFromMs)
+        return;
+    if (EventLog::Wanted(EventLog::EventType::Steer))
+        EventLog::Emit(bot, EventLog::EventType::Steer, "danger end", why, getMSTimeDiff(store.dangerFromMs, now));
+    store.dangerFromMs = 0;
+}
+
+// `danger` when the step's highest broken entry becomes FightDanger's (CF.117; id the areas in the facts), its end
+// when it no longer is; on changes only
+void DangerRows(Player* bot, Store& store, bool danger, std::uint32_t now)
+{
+    if (!danger)
+    {
+        DangerEndRow(bot, store, FactAreas(store) ? 0 : 1, now);
+        return;
+    }
+    if (store.dangerFromMs)
+        return;
+    store.dangerFromMs = std::max<std::uint32_t>(now, 1);
+    if (EventLog::Wanted(EventLog::EventType::Steer))
+        EventLog::Emit(bot, EventLog::EventType::Steer, "danger", static_cast<std::uint32_t>(FactAreas(store)), 0);
+}
+
+// `danger wait` once per stretch in which the bot has had danger rows and its target out of reach for DANGER_WAIT_MS
+// (CF.108, CF.117); id the areas in the facts, amount the ms
+void DangerWaitRow(Player* bot, Store& store, bool waiting, std::uint32_t now)
+{
+    if (!waiting)
+    {
+        store.dangerWaitFromMs = 0;
+        store.dangerWaitWritten = false;
+        return;
+    }
+    if (!store.dangerWaitFromMs)
+    {
+        store.dangerWaitFromMs = std::max<std::uint32_t>(now, 1);
+        return;
+    }
+    std::uint32_t const ms = getMSTimeDiff(store.dangerWaitFromMs, now);
+    if (store.dangerWaitWritten || ms < FightAreaRules::DANGER_WAIT_MS)
+        return;
+    store.dangerWaitWritten = true;
+    if (EventLog::Wanted(EventLog::EventType::Steer))
+        EventLog::Emit(bot, EventLog::EventType::Steer, "danger wait", static_cast<std::uint32_t>(FactAreas(store)),
+                       ms);
+}
+
+// `danger veto <multiplier>` when a veto leaves the areas out and the step before left none out (CF.117); id the areas
+void DangerVetoRow(Player* bot, Store const& store, Multiplier* by)
+{
+    if (!EventLog::Wanted(EventLog::EventType::Steer))
+        return;
+    std::string const text = "danger veto " + (by ? by->getName() : std::string("unknown"));
+    EventLog::Emit(bot, EventLog::EventType::Steer, text.c_str(), static_cast<std::uint32_t>(store.areaCount), 0);
 }
 
 // `state <word>`; id the entries
@@ -905,6 +975,14 @@ void ForgetFight(Store& store)
     store.fightWhyAnchor = 0;
     store.fightPath = false;
     store.fightPathing = false;
+    store.areaSearchMs = 0;
+    store.areaHealth = 0;
+    store.areaHarmed = false;
+    store.areaVetoed = false;
+    store.areaCount = 0;
+    store.dangerFromMs = 0;
+    store.dangerWaitFromMs = 0;
+    store.dangerWaitWritten = false;
 }
 
 void End(PlayerbotAI* botAI, Player* bot, Store& store, EndWhy why)
@@ -1525,6 +1603,10 @@ bool HasFightRow(Entry const* entries, std::size_t count)
 void FightLeft(Player* bot, Store& store, bool held, FightPlaceRules::Why why)
 {
     using FightPlaceRules::Why;
+    // CF.117: an escape under way ends with Fight's entries (1: its areas went, 2: Fight's rule stopped for another
+    // reason); so does a stretch of danger rows out of reach
+    DangerEndRow(bot, store, FactAreas(store) ? 2 : 1, getMSTime());
+    DangerWaitRow(bot, store, false, 0);
     if (!held || SteeringRules::Active(store.list) || why == Why::Path || why == Why::ForeignMove ||
         why == Why::ForeignStop || why == Why::CannotOrder)
         return;
@@ -1545,6 +1627,7 @@ void KeepFight(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now,
     bool const held = SteeringRules::Holds(store.list, fight);
     if (botAI->GetState() != BOT_STATE_COMBAT || !bot->IsAlive())
     {
+        DangerEndRow(bot, store, 2, now);
         ForgetFight(store);
         store.cleared = !SteeringRules::Active(store.list);
         return;
@@ -1568,7 +1651,37 @@ void KeepFight(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now,
     bool const casting = CastingNow(bot);
     bool const refused =
         store.fightRefused && getMSTimeDiff(store.fightRefusedMs, now) < FightPlaceRules::REFUSED_HOLD_MS;
-    if (!casting && !refused && !(store.fightAllow & FIGHT_LATCHED))
+    // FP6 (CF.116): whether the bot's health fell since the step before (sticky until the next search) and its own
+    // ground aura, read each step; the areas near it searched at most once a second while it is harmed
+    std::uint32_t const health = bot->GetHealth();
+    store.areaHarmed = store.areaHarmed || health < store.areaHealth;
+    store.areaHealth = health;
+    bool const inAura = botAI->GetAiObjectContext()->GetValue<Aura*>("area debuff")->Get() != nullptr;
+    std::uint32_t const sinceSearch =
+        store.areaSearchMs ? getMSTimeDiff(store.areaSearchMs, now) : FightPlaceRules::NEVER_MS;
+    if (FightAreaRules::SearchDue(sinceSearch, store.areaHarmed, inAura, store.areaCount > 0))
+    {
+        PerfMonitorScope const scope(Row(ROW_DANGER_SEARCH));
+        std::array<FightAreaRules::Hit, FightAreaRules::HITS_MAX> hits{};
+        std::size_t const found = FightAreas::FindAreas(botAI, bot, hits.data(), hits.size());
+        store.areaCount =
+            FightAreaRules::Merge(SteeringRules::Point{bot->GetPositionX(), bot->GetPositionY()}, hits.data(), found,
+                                  sPlayerbotAIConfig.MaxAoeAvoidRadius, store.areas.data());
+        store.areaSearchMs = std::max<std::uint32_t>(now, 1);
+        store.areaHarmed = false;
+    }
+    // CF.115: while areas are near, the combat engine's multipliers are asked about "avoid aoe" at every step; a veto
+    // leaves them out of this step's facts, nothing kept
+    bool vetoed = false;
+    if (store.areaCount)
+    {
+        Multiplier* by = nullptr;
+        vetoed = !FightAreas::DangerAllowed(botAI, &by);
+        if (vetoed && !store.areaVetoed)
+            DangerVetoRow(bot, store, by);
+    }
+    store.areaVetoed = vetoed;
+    if (!FightAreaRules::FightRuns(casting, refused, (store.fightAllow & FIGHT_LATCHED) != 0, FactAreas(store)))
     {
         store.fightWhyAnchor = 0;
         SteeringRules::Clear(store.list, fight);
@@ -1623,6 +1736,8 @@ void KeepFight(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now,
     f.casting = casting;
     f.sinceMoveRefusedMs = store.fightRefused ? getMSTimeDiff(store.fightRefusedMs, now) : FightPlaceRules::NEVER_MS;
     f.allowDanger = (store.fightAllow & FightBit(FightRow::Danger)) != 0;
+    f.areas = store.areas.data();
+    f.areaCount = FactAreas(store);
     f.allowReach = (store.fightAllow & FightBit(FightRow::Reach)) != 0;
     f.allowPlace = (store.fightAllow & FightBit(FightRow::Place)) != 0;
     f.allowBack = (store.fightAllow & FightBit(FightRow::Back)) != 0;
@@ -1656,6 +1771,7 @@ void KeepFight(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now,
     ++store.fightSteps;
     store.fightWhy = result.why;
     store.fightWhyAnchor = f.allowReach ? f.targetId : 0;
+    DangerWaitRow(bot, store, result.dangerRows > 0 && f.targetId && !result.inReach, now);
     if (HasFightRow(entries.data(), result.count))
     {
         SteeringRules::Replace(store.list, fight, entries.data(), result.count, now, RENEW_LAPSE_MS);
@@ -1746,9 +1862,15 @@ void Step(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now)
         ++store.carried;
         carriedAll.fetch_add(1, std::memory_order_relaxed);
     }
+    // CF.117: the escape out of harmful ground (the highest broken entry is FightDanger's); the core moves no casting
+    // bot by a walk order, so a cast of its own that the move breaks stops first, with its own reason
+    std::uint8_t const brokenHigh = HighestBroken(store.last);
+    bool const danger = store.fightArmed && brokenHigh == RankValue(Rank::FightDanger);
+    if (danger && store.last.decision.move == SteeringRules::Move::Go && CastingNow(bot))
+        CombatRecord::StopOwnCasts(bot, CastBreak::Reason::AreaDanger);
+    DangerRows(bot, store, danger, now);
     Order(bot, store, store.last.decision);
     // The wake (§9): a change of the state, or a rank at or above the mark that breaks where none that high was broken
-    std::uint8_t const brokenHigh = HighestBroken(store.last);
     if (store.last.report.state != before || brokenHigh < store.brokenHigh)
         WakeAI(botAI, store);
     store.brokenHigh = brokenHigh;
@@ -2260,6 +2382,7 @@ void EndFight(PlayerbotAI* botAI)
     Store* store = botAI->steering.get();
     if (!store || !store->fightArmed)
         return;
+    DangerEndRow(botAI->GetBot(), *store, 2, getMSTime());
     ForgetFight(*store);
     store->cleared = !SteeringRules::Active(store->list);
     store->due = true;

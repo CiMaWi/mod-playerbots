@@ -28,6 +28,7 @@
 #include <cstdlib>
 #include <cstring>
 
+#include "FightAreaRules.h"
 #include "FightPlaceRules.h"
 #include "SteeringRanks.h"
 #include "SteeringRules.h"
@@ -609,6 +610,77 @@ void Areas()
         }
         Check(0, out && s.r.covered && !s.r.stays, "areas covering the region: a bot that would die steps out");
     }
+}
+
+bool Near(float a, float b) { return std::fabs(a - b) <= 1.0e-3f * std::max(1.0f, std::fabs(b)); }
+
+// FP6's areas (CF.116, FightAreaRules.h): the merge, when a search is due, the damage per second, Fight's gate; I-FP6
+// with two areas through the merge; an area of unknown damage that covers the reach region
+void AreaRules()
+{
+    namespace FA = FightAreaRules;
+    currentCase = "area-merge";
+    SR::Point const origin{0.0f, 0.0f};
+    std::array<FA::Hit, 10> ten{};
+    for (std::size_t h = 0; h < ten.size(); ++h)
+        ten[h] = FA::Hit{4.0f + 2.0f * static_cast<float>(9 - h), 0.0f, 2.0f, 10.0f};
+    std::array<FP::Area, FP::AREAS_MAX> out{};
+    std::size_t n = FA::Merge(origin, ten.data(), ten.size(), 30.0f, out.data());
+    bool nearest = n == FP::AREAS_MAX;
+    for (std::size_t k = 0; nearest && k < n; ++k)
+        nearest = Near(out[k].x, 4.0f + 2.0f * static_cast<float>(k));
+    Check(0, nearest, "of 10 hits the 8 with the nearest edges are kept, nearest first");
+    std::array<FA::Hit, 2> odd{{{5.0f, 0.0f, 0.0f, 10.0f}, {5.0f, 0.0f, 40.0f, 10.0f}}};
+    Check(0, FA::Merge(origin, odd.data(), odd.size(), 30.0f, out.data()) == 0,
+          "a radius of 0 and one above the cap are left out");
+    std::array<FA::Hit, 2> twice{{{5.0f, 0.0f, 3.0f, 10.0f}, {5.05f, 0.0f, 3.0f, 40.0f}}};
+    n = FA::Merge(origin, twice.data(), twice.size(), 30.0f, out.data());
+    Check(0, n == 1 && Near(out[0].damagePerSecond, 40.0f), "the same area twice is one, the higher damage kept");
+
+    currentCase = "area-search";
+    Check(0, !FA::SearchDue(FA::SEARCH_MS - 1, true, true, true), "at most one search a second");
+    Check(0, FA::SearchDue(FA::SEARCH_MS, true, false, false), "health lost makes a search due");
+    Check(0, FA::SearchDue(FA::SEARCH_MS, false, true, false), "a ground aura on the bot makes a search due");
+    Check(0, FA::SearchDue(FA::SEARCH_MS, false, false, true),
+          "an area the last search found keeps searching after "
+          "the harm ended");
+    Check(0, !FA::SearchDue(5 * FA::SEARCH_MS, false, false, false), "an unharmed bot does not search");
+
+    currentCase = "area-damage";
+    Check(0, Near(FA::PeriodicDps(12.0f, 2000), 6.0f), "12 every 2000 ms is 6 a second");
+    Check(0, Near(FA::StrikeDps(1000.0f, 2000), 500.0f), "a strike of 1000 every 2 s is 500 a second");
+    Check(0, Near(FA::PercentDps(5.0f, 10000.0f, 1000), 500.0f), "5 % of 10000 every 1000 ms is 500 a second");
+    Check(0, Near(FA::PeriodicDps(0.0f, 2000), FA::UNKNOWN_DPS) && Near(FA::StrikeDps(100.0f, 0), FA::UNKNOWN_DPS),
+          "no amount or no period is unknown damage");
+
+    currentCase = "area-gate";
+    Check(0, FA::FightRuns(false, false, false, 1), "an area in the facts runs Fight's rule");
+    Check(0, !FA::FightRuns(false, false, false, 0), "no cast, hold, latch or area: no rule");
+    Check(0, FA::FightRuns(true, false, false, 0), "a cast runs Fight's rule");
+
+    // I-FP6: the bot stands in one area with a second ahead, between it and its target; the step out ends outside the
+    // first and never enters the second
+    currentCase = "two-areas";
+    Fight w = Base(FP::Role::Melee, 5.0f, -20.0f, 0.0f);
+    w.f.health = 1000.0f;
+    std::array<FA::Hit, 2> two{{{-23.0f, 0.0f, 5.0f, 50.0f}, {-13.0f, 0.0f, 5.0f, 50.0f}}};
+    w.areaCount = FA::Merge(SR::Point{w.f.x, w.f.y}, two.data(), two.size(), 30.0f, w.areas.data());
+    StepOut s;
+    bool clear = true;
+    for (int step = 0; step < 20; ++step)
+    {
+        Step(w, s);
+        clear = clear && Yards(w, -13.0f, 0.0f) >= 5.0f;
+    }
+    Check(6, clear && Yards(w, -23.0f, 0.0f) >= 5.0f + FP::DANGER_MARGIN_YARDS - 0.05f,
+          "the step out of an area ends outside it and never enters the second one the search found");
+
+    currentCase = "unknown-damage";
+    Fight c = Base(FP::Role::Melee, 5.0f, 2.0f, 0.0f);
+    c.f.health = 5000.0f;
+    PutArea(c, 0.0f, 0.0f, 7.0f, FA::PeriodicDps(0.0f, 2000));
+    Step(c, s, false);
+    Check(0, s.r.covered && !s.r.stays, "an area of unknown damage covering the reach region is never stayed in");
 }
 
 // FightPlace (FP5): two failed tries on a target that keeps turning end the row for 10 s; reaching the place ends the
@@ -1389,6 +1461,7 @@ void HandMade()
     Ends();
     InReachStands();
     Areas();
+    AreaRules();
     PlaceTries();
     PlaceYields();
     BackGains();
@@ -1404,7 +1477,7 @@ struct MutantRow
     int invariant;
 };
 
-constexpr std::array<MutantRow, 9> MUTANTS{{
+constexpr std::array<MutantRow, 13> MUTANTS{{
     {FP::Mutant::RefusesForeign, "refuses a movement that is not the layer's", 1},
     {FP::Mutant::KeepOutsAlone, "tests each keep-out alone", 2},
     {FP::Mutant::HoldBelowReach, "holds the cast below the reach", 3},
@@ -1414,6 +1487,10 @@ constexpr std::array<MutantRow, 9> MUTANTS{{
     {FP::Mutant::LatchOutlivesTarget, "keeps the place and back rows past their target", 4},
     {FP::Mutant::PlaceTouchesTarget, "lets the place reach the target's centre", 0},
     {FP::Mutant::PlaceOutlivesForeign, "keeps the place row past a point move of other code", 1},
+    {FP::Mutant::AreasFirstOnly, "keeps only the first area a search found", 6},
+    {FP::Mutant::GateIgnoresAreas, "runs Fight's rule without regard to the areas", 0},
+    {FP::Mutant::SearchEndsWithHarm, "stops searching when the harm stops", 0},
+    {FP::Mutant::UnknownDpsZero, "reads an unknown damage as none", 0},
 }};
 
 void Mutants()

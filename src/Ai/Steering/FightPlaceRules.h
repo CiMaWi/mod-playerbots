@@ -102,15 +102,19 @@ constexpr float FIXED_STEP_YARDS = 5.0f;  // the mutant's step out of an area, w
 enum class Mutant : std::uint8_t
 {
     None,
-    RefusesForeign,       // I-FP1: gives its entries while a movement that is not the layer's has the bot
-    KeepOutsAlone,        // I-FP2: lifts a keep-out only when it alone closes the reach region
-    HoldBelowReach,       // I-FP3: the cast's hold ranked below the reach
-    RowOutlivesTarget,    // I-FP4: the reach row stays on the first target
-    ReachOutOnly,         // I-FP5: the reach row only while out of reach
-    FixedStep,            // I-FP6: a fixed 5 yd step out of an area
-    LatchOutlivesTarget,  // I-FP4: a new selection keeps the rows an action switched on (place, back)
-    PlaceTouchesTarget,   // FP5: the place's disc reaches the target's centre (CF13b's half-reach disc)
-    PlaceOutlivesForeign  // CF.114: the place row survives a point move of other code
+    RefusesForeign,        // I-FP1: gives its entries while a movement that is not the layer's has the bot
+    KeepOutsAlone,         // I-FP2: lifts a keep-out only when it alone closes the reach region
+    HoldBelowReach,        // I-FP3: the cast's hold ranked below the reach
+    RowOutlivesTarget,     // I-FP4: the reach row stays on the first target
+    ReachOutOnly,          // I-FP5: the reach row only while out of reach
+    FixedStep,             // I-FP6: a fixed 5 yd step out of an area
+    LatchOutlivesTarget,   // I-FP4: a new selection keeps the rows an action switched on (place, back)
+    PlaceTouchesTarget,    // FP5: the place's disc reaches the target's centre (CF13b's half-reach disc)
+    PlaceOutlivesForeign,  // CF.114: the place row survives a point move of other code
+    AreasFirstOnly,        // I-FP6 (FightAreaRules, CF.116): the merge keeps only the first hit
+    GateIgnoresAreas,      // CF.116: Fight's gate ignores the areas the facts hold
+    SearchEndsWithHarm,    // CF.116: a search is due only while harmed, not while the last one found an area
+    UnknownDpsZero         // CF.116: an unknown damage per second is read as 0
 };
 
 inline Mutant mutant = Mutant::None;
