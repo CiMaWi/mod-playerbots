@@ -22,13 +22,16 @@
 #include "ItemUsable.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
+#include "RtiTargetValue.h"
 #include "ServerFacade.h"
 #include "SharedDefines.h"
 #include "SnareTargetValue.h"
+#include "SpecTableStrategy.h"
 #include "SpellAuraDefines.h"
 #include "SpellInfo.h"
-#include "SpecTableStrategy.h"
 #include "SpellMgr.h"
+#include "TestConstraints.h"
+#include "WorldLog.h"
 
 namespace
 {
@@ -123,8 +126,16 @@ public:
     {
         if (ended)
             return;
+        ++judged;
         Word const word = Judge(unit);
-        if (ControlRules::EndsPick(word, refusal == CombatTally::CastRefusal::Cooldown))
+        bool const endsPick = ControlRules::EndsPick(word, refusal == CombatTally::CastRefusal::Cooldown);
+        if (unit == mark)
+        {
+            markJudged = true;
+            markWord = word;
+            markEnded = endsPick;
+        }
+        if (endsPick)
         {
             ended = true;
             return;
@@ -154,13 +165,46 @@ public:
         if (underBar)
             CombatTrace::Hold(botAI, ControlRules::WordName(Word::Danger), spell, spellId, nullptr, danger,
                               CombatTally::CastRefusal::None);
-        if (ended)
-            return nullptr;
-        std::size_t const best = ControlRules::Pick(std::span<ControlRules::Due const>(due.data(), count), grouped);
-        return best == ControlRules::NO_PICK ? nullptr : units[best];
+        Unit* answer = nullptr;
+        if (!ended)
+        {
+            std::size_t const best = ControlRules::Pick(std::span<ControlRules::Due const>(due.data(), count), grouped);
+            answer = best == ControlRules::NO_PICK ? nullptr : units[best];
+        }
+        TracePick(answer);
+        return answer;
     }
 
 private:
+    // CF14d6's trace line (casttrace, grouped bots; once per pick, so once per update): combat_hold `pick`, reason the
+    // tool, value the danger, ref the attackers judged; mark: the mark's guid counter, minus the icon's counter when
+    // the group has the icon but `rti cc target` refused it, 0 for none; word: the mark's word (ControlRules::Word),
+    // +100 when the pick ended on it (a cooldown refusal), -1 not judged (not among the attackers), -2 the pick ended
+    // before it; answer: the pick's guid counter, 0 for none
+    void TracePick(Unit* answer)
+    {
+        if (!grouped || !TestConstraints::CombatTraced(botAI->testConstraints) || !WorldLog::Active())
+            return;
+
+        float markId = mark ? static_cast<float>(mark->GetGUID().GetCounter()) : 0.0f;
+        if (!mark)
+        {
+            std::string const rti = botAI->GetAiObjectContext()->GetValue<std::string>("rti cc")->Get();
+            int32 const index = RtiTargetValue::GetRtiIndex(rti);
+            if (index != -1)
+                if (ObjectGuid const icon = bot->GetGroup()->GetTargetIcon(index))
+                    markId = -static_cast<float>(icon.GetCounter());
+        }
+        float const word = markJudged ? static_cast<float>(markWord) + (markEnded ? 100.0f : 0.0f)
+                           : ended    ? -2.0f
+                                      : -1.0f;
+        WorldLogFormat::Alternatives alternatives{
+            {"mark", markId},
+            {"word", word},
+            {"answer", answer ? static_cast<float>(answer->GetGUID().GetCounter()) : 0.0f}};
+        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::CombatHold, "pick", spell, danger, alternatives, judged);
+    }
+
     // HoldDue after each group of inputs: a field not read yet passes, so the answer is the first failing test read
     Word Judge(Unit* unit)
     {
@@ -271,6 +315,10 @@ private:
     uint8 aoeCount = 0;
     WorldLocation aoe;
     bool underBar = false;
+    uint32 judged = 0;
+    bool markJudged = false;
+    Word markWord = Word::None;
+    bool markEnded = false;
     std::array<ControlRules::Due, DUE_MAX> due{};
     std::array<Unit*, DUE_MAX> units{};
     std::size_t count = 0;
