@@ -90,7 +90,6 @@ public:
     CastBerserkerRageAction(PlayerbotAI* botAI) : CastSpellAction(botAI, "berserker rage") {}
 
     std::string const GetTargetName() override { return "self target"; }
-    bool isPossible() override;
     bool isUseful() override;
 };
 MELEE_ACTION(CastWhirlwindAction, "whirlwind");

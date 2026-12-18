@@ -18,8 +18,8 @@
 namespace deathknight
 {
 inline constexpr auto UnholyRows = spec::Rows(
-    // Survive
-    SurviveHeadRows, RuneTapRow,
+    // Survive: Anti-Magic Zone, an unholy talent, after the shared rows
+    SurviveHeadRows, RuneTapRow, spec::Defensive("anti-magic zone", HealthTier::Low),
     // Interrupt
     InterruptRows,
     // Move: Blood Presence

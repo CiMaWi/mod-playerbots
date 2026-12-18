@@ -329,7 +329,6 @@ public:
     CastEveryManForHimselfAction(PlayerbotAI* botAI) : CastSpellAction(botAI, "every man for himself") {}
 
     std::string const GetTargetName() override { return "self target"; }
-    bool isPossible() override;
 };
 
 class CastWillOfTheForsakenAction : public CastSpellAction
@@ -338,7 +337,6 @@ public:
     CastWillOfTheForsakenAction(PlayerbotAI* botAI) : CastSpellAction(botAI, "will of the forsaken") {}
 
     std::string const GetTargetName() override { return "self target"; }
-    bool isPossible() override;
 };
 
 class CastStoneformAction : public CastSpellAction

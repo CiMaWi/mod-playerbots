@@ -265,10 +265,13 @@ bool PlayerbotAI::CanCastSpell(uint32 spellid, Unit* target, bool checkHasSpell,
         return false;
     }
 
-    if (bot->HasUnitState(UNIT_STATE_LOST_CONTROL))
+    // Stun, confusion and fear are judged by Spell::CheckCasterAuras in the test cast below (the spell's own flags, an
+    // immunity it grants); no flag allows a cast while jumping or charging
+    if (bot->HasUnitState(UNIT_STATE_LOST_CONTROL & ~UNIT_STATE_CONTROLLED))
     {
         if (!sPlayerbotAIConfig.LogInGroupOnly || (bot->GetGroup() && HasGameClientMaster()))
-            LOG_DEBUG("playerbots", "Can cast spell failed. Unit state lost control. - spellid: {}, bot name: {}", spellid, bot->GetName());
+            LOG_DEBUG("playerbots", "Can cast spell failed. Jumping or charging. - spellid: {}, bot name: {}", spellid,
+                      bot->GetName());
 
         castRefusal = CombatTally::CastRefusal::Impossible;
         return false;

@@ -171,8 +171,6 @@ public:
         creators["counterspell"] = &MageAiObjectContextInternal::counterspell;
         creators["remove curse"] = &MageAiObjectContextInternal::remove_curse;
         creators["remove curse on party"] = &MageAiObjectContextInternal::remove_curse_on_party;
-        creators["remove lesser curse"] = &MageAiObjectContextInternal::remove_lesser_curse;
-        creators["remove lesser curse on party"] = &MageAiObjectContextInternal::remove_lesser_curse_on_party;
         creators["icy veins"] = &MageAiObjectContextInternal::icy_veins;
         creators["cold snap"] = &MageAiObjectContextInternal::cold_snap;
         creators["ice barrier"] = &MageAiObjectContextInternal::ice_barrier;
@@ -237,8 +235,6 @@ private:
     static Action* counterspell(PlayerbotAI* botAI) { return new CastCounterspellAction(botAI); }
     static Action* remove_curse(PlayerbotAI* botAI) { return new CastRemoveCurseAction(botAI); }
     static Action* remove_curse_on_party(PlayerbotAI* botAI) { return new CastRemoveCurseOnPartyAction(botAI); }
-    static Action* remove_lesser_curse(PlayerbotAI* botAI) { return new CastRemoveLesserCurseAction(botAI); }
-    static Action* remove_lesser_curse_on_party(PlayerbotAI* botAI) { return new CastRemoveLesserCurseOnPartyAction(botAI); }
     static Action* icy_veins(PlayerbotAI* botAI) { return new CastIcyVeinsAction(botAI); }
     static Action* cold_snap(PlayerbotAI* botAI) { return new CastColdSnapAction(botAI); }
     static Action* ice_barrier(PlayerbotAI* botAI) { return new CastIceBarrierAction(botAI); }

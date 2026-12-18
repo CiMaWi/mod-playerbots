@@ -38,8 +38,8 @@ static_assert(static_cast<size_t>(SkillNoticeCategory::TargetSwitch) == SkillNot
 // Built once, read only afterwards (C++11 guarantees a thread-safe initialisation). The table also lists the
 // alternatives of its actions (ActionNode /*A*/), so a blocked action does not fall through to a twin under another
 // name: kick -> kidney shot, hibernate -> entangling roots, survival instincts -> barkskin, last stand -> intimidating
-// shout, divine shield -> divine protection, repentance -> hammer of justice, the cure/purify/remove lesser curse
-// fallbacks of the dispels.
+// shout, divine shield -> divine protection, repentance -> hammer of justice, the cure/purify fallbacks
+// of the dispels.
 std::unordered_map<std::string, SkillNoticeCategory> const& CategoryTable()
 {
     using C = SkillNoticeCategory;
@@ -101,7 +101,6 @@ std::unordered_map<std::string, SkillNoticeCategory> const& CategoryTable()
         {"mass dispel", C::Dispel},
         {"purge", C::Dispel},
         {"devour magic purge", C::Dispel},
-        {"devour magic cleanse", C::Dispel},
         {"tranquilizing shot", C::Dispel},
         {"cleanse magic", C::Dispel},
         {"cleanse magic on party", C::Dispel},
@@ -124,8 +123,6 @@ std::unordered_map<std::string, SkillNoticeCategory> const& CategoryTable()
         {"set cleansing totem", C::Dispel},
         {"remove curse", C::Dispel},
         {"remove curse on party", C::Dispel},
-        {"remove lesser curse", C::Dispel},
-        {"remove lesser curse on party", C::Dispel},
         {"cure disease", C::Dispel},
         {"cure disease on party", C::Dispel},
         {"cure poison", C::Dispel},

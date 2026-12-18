@@ -129,8 +129,8 @@ public:
         creators["raise dead"] = &DeathKnightAiObjectContextInternal::raise_dead;
         creators["army of the dead"] = &DeathKnightAiObjectContextInternal::army_of_the_dead;
         creators["summon gargoyle"] = &DeathKnightAiObjectContextInternal::summon_gargoyle;
-        creators["anti magic shell"] = &DeathKnightAiObjectContextInternal::anti_magic_shell;
-        creators["anti magic zone"] = &DeathKnightAiObjectContextInternal::anti_magic_zone;
+        creators["anti-magic shell"] = &DeathKnightAiObjectContextInternal::anti_magic_shell;
+        creators["anti-magic zone"] = &DeathKnightAiObjectContextInternal::anti_magic_zone;
         creators["ghoul frenzy"] = &DeathKnightAiObjectContextInternal::ghoul_frenzy;
         creators["corpse explosion"] = &DeathKnightAiObjectContextInternal::corpse_explosion;
         // Frost
@@ -151,7 +151,6 @@ public:
         creators["empower rune weapon"] = &DeathKnightAiObjectContextInternal::empower_rune_weapon;
         creators["hungering cold"] = &DeathKnightAiObjectContextInternal::hungering_cold;
         creators["unbreakable armor"] = &DeathKnightAiObjectContextInternal::unbreakable_armor;
-        creators["improved icy talons"] = &DeathKnightAiObjectContextInternal::improved_icy_talons;
         // blood
         creators["blood strike"] = &DeathKnightAiObjectContextInternal::blood_strike;
         creators["blood tap"] = &DeathKnightAiObjectContextInternal::blood_tap;
@@ -209,7 +208,6 @@ private:
     static Action* empower_rune_weapon(PlayerbotAI* botAI) { return new CastEmpowerRuneWeaponAction(botAI); }
     static Action* hungering_cold(PlayerbotAI* botAI) { return new CastHungeringColdAction(botAI); }
     static Action* unbreakable_armor(PlayerbotAI* botAI) { return new CastUnbreakableArmorAction(botAI); }
-    static Action* improved_icy_talons(PlayerbotAI* botAI) { return new CastImprovedIcyTalonsAction(botAI); }
     // blood
     static Action* blood_strike(PlayerbotAI* botAI) { return new CastBloodStrikeAction(botAI); }
     static Action* blood_tap(PlayerbotAI* botAI) { return new CastBloodTapAction(botAI); }

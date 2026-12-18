@@ -34,7 +34,6 @@ BUFF_ACTION(CastShadowResistanceAuraAction, "shadow resistance aura");
 BUFF_ACTION(CastFrostResistanceAuraAction, "frost resistance aura");
 BUFF_ACTION(CastFireResistanceAuraAction, "fire resistance aura");
 BUFF_ACTION(CastCrusaderAuraAction, "crusader aura");
-BUFF_ACTION(CastSanctityAuraAction, "sanctity aura");
 
 SPELL_ACTION(CastHolyShockAction, "holy shock");
 

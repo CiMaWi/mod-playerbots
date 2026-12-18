@@ -199,13 +199,6 @@ public:
     std::string const GetTargetName() override { return "current target"; }
 };
 
-class CastDevourMagicCleanseAction : public CastSpellAction
-{
-public:
-    CastDevourMagicCleanseAction(PlayerbotAI* botAI) : CastSpellAction(botAI, "devour magic cleanse") {}
-    std::string const getName() override { return "cleanse magic on party"; }
-};
-
 // Utility Spells
 
 class CastShadowWardAction : public CastBuffSpellAction

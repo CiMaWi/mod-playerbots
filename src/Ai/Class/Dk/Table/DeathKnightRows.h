@@ -20,10 +20,10 @@ using spec::HealthTier;
 using spec::Subject;
 
 // Survive, at its head: Raise Dead and Death Pact at critical health (a summon used as a defensive, INTERFACE 15.6),
-// then Icebound Fortitude at low health
-inline constexpr auto SurviveHeadRows =
-    spec::Rows(spec::Defensive("raise dead", HealthTier::Critical), spec::Defensive("death pact", HealthTier::Critical),
-               spec::Defensive("icebound fortitude", HealthTier::Low));
+// then Icebound Fortitude and Anti-Magic Shell at low health
+inline constexpr auto SurviveHeadRows = spec::Rows(
+    spec::Defensive("raise dead", HealthTier::Critical), spec::Defensive("death pact", HealthTier::Critical),
+    spec::Defensive("icebound fortitude", HealthTier::Low), spec::Defensive("anti-magic shell", HealthTier::Low));
 
 // Survive: Rune Tap at low health
 inline constexpr auto RuneTapRow = spec::Rows(spec::Defensive("rune tap", HealthTier::Low));
