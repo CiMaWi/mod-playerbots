@@ -33,6 +33,7 @@
 //       tests/quest-field-exec-selftest.cpp
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -4878,6 +4879,19 @@ void SpotWalk(std::uint32_t seed)
                     broken.busyMoves, broken.stalls, broken.heldUp);
         Check(broken.*expect.caught > 0, std::string("spot: the mutant ") + expect.name + " is caught");
     }
+    // WS19a: the group's spot is the wait place (and moves on from a dead place) only for a field order at a node's
+    // point (AskSpot reads HasPoint): a hand-in order with kills on its way keeps its giver as its aim (run 3: the spot
+    // as its place held every member at the idle spot until the walk bound)
+    {
+        QuestOrderRun held;
+        held.order.node = 880;
+        held.order.word = QuestOrderWord::HandIn;
+        Check(!X::HasPoint(held), "spot: a hand-in order at a node keeps its own aim");
+        held.order.word = QuestOrderWord::Field;
+        Check(X::HasPoint(held), "spot: a field order at a node waits at the spot");
+        held.aimNpc = true;
+        Check(!X::HasPoint(held), "spot: a field order aimed at its creature keeps its own aim");
+    }
     // Hand cases: the spot's state
     X::Spot spot;
     std::vector<X::Candidate> none;
@@ -4921,6 +4935,158 @@ void SpotWalk(std::uint32_t seed)
           "spot: nothing left at all: stay");
 }
 
+// Groups-guilds WS19e (WS.71): the dead stop. A spot whose look finds nothing at all, the member at it and the spot
+// idle, moves on to the nearest node of the place a present member needs and the group has not left empty since its
+// respawn; with none left the group waits as a lone bot does. Invariants over generated places and clocks (the wrap
+// included), then the notes across moves, respawns and stops
+void SpotNext(std::uint32_t seed)
+{
+    constexpr float HELP = 30.0f;
+    constexpr std::uint32_t NODES = 6;
+    std::mt19937 random(seed ^ 0x19E5D3A1u);
+    auto const roll = [&random](std::uint32_t below) { return static_cast<std::uint32_t>(random() % below); };
+    auto const coarse = [&roll]() { return static_cast<float>(roll(13)) * 50.0f - 300.0f; };  // ties happen
+    std::uint32_t broken = 0;
+    std::uint32_t moved = 0;
+    std::uint32_t waited = 0;
+    std::string first;
+    for (std::uint32_t trial = 0; trial < 4000; ++trial)
+    {
+        std::uint32_t const now = static_cast<std::uint32_t>(random());
+        std::array<std::pair<float, float>, NODES + 1> points{};
+        for (auto& point : points)
+            point = {coarse(), coarse()};
+        std::vector<X::PlaceNode> place(roll(9));
+        for (X::PlaceNode& entry : place)
+        {
+            entry.node = 1 + roll(NODES);
+            entry.x = points[entry.node].first;
+            entry.y = points[entry.node].second;
+            entry.needed = roll(3) != 0;
+        }
+        X::Spot spot;
+        std::uint32_t const stop = 1 + roll(NODES);
+        spot.Arrive(stop, points[stop].first, points[stop].second, 0.0f);
+        for (std::uint32_t node = 1; node <= NODES; ++node)
+            if (!roll(3))
+                spot.empty.push_back({node, roll(2) ? now + 1 + roll(200000) : now - roll(200000)});
+        bool const idle = roll(4) != 0;
+        bool const atSpot = roll(4) != 0;
+        float const mx = spot.x + (atSpot ? 5.0f : 200.0f);
+        std::vector<X::Candidate> look;
+        if (!roll(3))
+        {
+            X::Candidate candidate;
+            candidate.x = spot.x + (roll(2) ? 10.0f : 120.0f);
+            candidate.y = spot.y;
+            look.push_back(candidate);
+        }
+        std::vector<X::Candidate> legacyLook = look;
+        X::SpotChoice const answer = X::SpotAnswer(look, spot, mx, spot.y, idle, HELP, place, now);
+        X::SpotChoice const legacy = X::SpotAnswer(legacyLook, spot, mx, spot.y, idle, HELP);
+        bool const dead = look.empty() && idle && atSpot && !place.empty();
+        auto const eligible = [&spot, now](X::PlaceNode const& entry)
+        { return entry.needed && entry.node != spot.at && !spot.SeenEmpty(entry.node, now); };
+        auto const yards = [&spot](float x, float y) { return std::hypot(x - spot.x, y - spot.y); };
+        bool ok = true;
+        std::string why;
+        if (!dead)
+        {
+            ok = answer.word == legacy.word && answer.word != X::SpotWord::Next && answer.word != X::SpotWord::Wait;
+            why = "a look with something, a busy spot, a far member or no place answers as before";
+        }
+        else if (legacy.word != X::SpotWord::Stay)
+        {
+            ok = false;
+            why = "the dead stop's case stood before";
+        }
+        else if (answer.word == X::SpotWord::Next)
+        {
+            ++moved;
+            bool const listed = std::any_of(place.begin(), place.end(), [&answer, &eligible](X::PlaceNode const& e)
+                                            { return e.node == answer.node && eligible(e); });
+            bool const nearest = std::none_of(place.begin(), place.end(),
+                                              [&](X::PlaceNode const& e)
+                                              {
+                                                  float const a = yards(e.x, e.y);
+                                                  float const b = yards(answer.x, answer.y);
+                                                  return eligible(e) && (a < b || (a == b && e.node < answer.node));
+                                              });
+            ok = listed && nearest && answer.x == points[answer.node].first;
+            why = "it moves on only to a needed node it has not left empty and is not at, the nearest (ties by id)";
+        }
+        else if (answer.word == X::SpotWord::Wait)
+        {
+            ++waited;
+            ok = std::none_of(place.begin(), place.end(), eligible);
+            why = "it waits only with every needed node of the place noted or stood at";
+        }
+        else
+        {
+            ok = false;
+            why = "an empty look at an idle spot with the place given moves on or waits";
+        }
+        if (!ok && !broken++)
+            first = why + " (trial " + std::to_string(trial) + ")";
+    }
+    Check(!broken && moved && waited, "spot next: " + std::to_string(broken) + " broken of 4000 (" +
+                                          std::to_string(moved) + " moves, " + std::to_string(waited) + " waits) " +
+                                          first);
+
+    // Hand cases: node 1 the stop, 2 needed at 100 yd, 3 unneeded at 50 yd, 4 needed at 150 yd
+    std::vector<X::PlaceNode> const place{{1, 0.0f, 0.0f, 0.0f, true},
+                                          {3, 50.0f, 0.0f, 0.0f, false},
+                                          {2, 100.0f, 0.0f, 1.0f, true},
+                                          {4, 0.0f, 150.0f, 2.0f, true}};
+    constexpr std::uint32_t RESPAWN = 180000;
+    X::Spot spot;
+    spot.Arrive(1, 0.0f, 0.0f, 0.0f);
+    std::vector<X::Candidate> none;
+    std::uint32_t now = 1000;
+    X::SpotChoice next = X::SpotAnswer(none, spot, 0.0f, 0.0f, true, HELP, place, now);
+    Check(next.word == X::SpotWord::Next && next.node == 2 && next.x == 100.0f && next.z == 1.0f,
+          "spot next: nothing at the stop: on to the nearest node a member needs, past one nobody needs");
+    Check(X::SpotAnswer(none, spot, 0.0f, 0.0f, false, HELP, place, now).word == X::SpotWord::Stay &&
+              X::SpotAnswer(none, spot, 200.0f, 0.0f, true, HELP, place, now).word == X::SpotWord::Walk,
+          "spot next: a busy spot stands, a far member walks to the spot");
+    Check(X::SpotAnswer(none, spot, 0.0f, 0.0f, true, HELP).word == X::SpotWord::Stay,
+          "spot next: without the place the answer is as before");
+    // The walk through a dead place: each needed node once, then the lone wait; the stop and the marks stay
+    spot.Busy(101, now - X::SPOT_BUSY_MS);
+    std::vector<std::uint32_t> visits;
+    for (int step = 0; step < 6 && next.word == X::SpotWord::Next; ++step)
+    {
+        visits.push_back(next.node);
+        spot.MoveOn({next.node, next.x, next.y, next.z, true}, now + RESPAWN, now);
+        now += 20000;
+        next = X::SpotAnswer(none, spot, spot.x, spot.y, true, HELP, place, now);
+    }
+    Check(visits == std::vector<std::uint32_t>{2, 4} && next.word == X::SpotWord::Wait && spot.at == 4 &&
+              spot.node == 1 && spot.x == 0.0f && spot.y == 150.0f && spot.SeenEmpty(1, now) &&
+              spot.SeenEmpty(2, now) && !spot.SeenEmpty(4, now) && spot.busy[0].guid == 101,
+          "spot next: through a dead place each needed node once, never back, then the lone bot's wait; the held "
+          "stop and the marks stay");
+    spot.Arrive(1, 500.0f, 0.0f, 0.0f);
+    Check(spot.at == 4 && spot.empty.size() == 2, "spot next: an arrival at the same stop keeps the notes");
+    now = 1000 + RESPAWN;
+    next = X::SpotAnswer(none, spot, spot.x, spot.y, true, HELP, place, now);
+    Check(next.word == X::SpotWord::Next && next.node == 1 && !spot.SeenEmpty(1, now) && spot.SeenEmpty(2, now),
+          "spot next: a note lapses at its node's respawn, and the node is worked again");
+    spot.MoveOn({1, 0.0f, 0.0f, 0.0f, true}, now + RESPAWN, now);
+    Check(spot.empty.size() == 2 && spot.SeenEmpty(4, now) && spot.SeenEmpty(2, now) && !spot.SeenEmpty(1, now),
+          "spot next: a move drops the lapsed notes and notes the node left");
+    X::Spot wrapped;
+    wrapped.Arrive(1, 0.0f, 0.0f, 0.0f);
+    wrapped.MoveOn({2, 100.0f, 0.0f, 0.0f, true}, 0x00000100u, 0xFFFFFF00u);
+    Check(wrapped.SeenEmpty(1, 0xFFFFFFF0u) && wrapped.SeenEmpty(1, 0x000000F0u) && !wrapped.SeenEmpty(1, 0x00000100u),
+          "spot next: a note lives across the clock's wrap");
+    spot.Arrive(9, 0.0f, 0.0f, 0.0f);
+    Check(spot.empty.empty() && spot.at == 9, "spot next: a spot of another stop gives way, notes and all");
+    spot.MoveOn({2, 100.0f, 0.0f, 0.0f, true}, now + RESPAWN, now);
+    spot.Clear();
+    Check(spot.empty.empty() && !spot.set, "spot next: the stop's end clears the notes");
+}
+
 int main(int argc, char** argv)
 {
     RespawnWait();
@@ -4962,6 +5128,7 @@ int main(int argc, char** argv)
     SeenEmpty(seed);
     SpotWalk(seed);
     SpotTrips();
+    SpotNext(seed);
     ExploreTriggers();
     HelpOrders();
     TripYields();

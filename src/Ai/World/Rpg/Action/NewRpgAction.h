@@ -231,6 +231,9 @@ private:
     std::unordered_map<uint64, std::time_t> leftRows;
     // Groups and guilds WS16d-2, WS18d: the last look of the sight trigger at a camp moment (getMSTime, 0: none)
     uint32 campLookMs = 0;
+    // Groups and guilds WS19f (WS.74): the last sight look of a field order's scan (getMSTime, 0: none), its own stamp
+    // so the camp asks and the SightSeconds look do not starve each other
+    uint32 sightLookMs = 0;
     // Groups-guilds WS17f (WS.49): the group's spot as the last look at the group's held stop (spotNode) answered
     // (QuestFieldExec::SpotAnswer, 1 + its SpotWord; 0: no spot rule): during that look's picks a Take keeps the seek
     // within helpYards of the spot; until the next look a Walk goes to it and a Stay stands. spotBusyMs: the member's

@@ -1243,13 +1243,15 @@ inline void BreakOrder(RouteGoal& goal)
 }
 
 // What the plan's switch (Goals::ReplanDecision) does to the running order: a deferred switch waits for its end
-// (EndRouteOrder sets BotGoals::orderEnded), and a forced option or a pressing or blocking need that started breaks it
+// (EndRouteOrder sets BotGoals::orderEnded), and a forced option, a pressing or blocking need or an offer's Join
+// (WS19b) that started breaks it
 inline void NoteReplan(BotGoals& goals, Goals::Replan const& replan, bool started)
 {
     if (replan.deferred)
         goals.route.switchWaits = true;
     if (started && replan.verdict == Goals::ReplanVerdict::Switch && replan.chosen &&
-        (replan.chosen->forced || replan.chosen->level >= Goals::NeedLevel::Pressing))
+        (replan.chosen->forced || replan.chosen->level >= Goals::NeedLevel::Pressing ||
+         replan.chosen->kind == Goals::GoalKind::Join))
         BreakOrder(goals.route);
 }
 

@@ -465,6 +465,9 @@ inline Offer Stay(std::uint32_t node, std::span<NodeSupply const> supply, std::s
             if (QuestFields::KillBound(served.kind))
                 sharers = std::max(sharers, std::popcount(served.members));
         }
+        // WS19e (WS.71): they work side by side only as far as the kind's spawns here go, one each; a lone spawn
+        // makes them wait on one body. One holder, the bot's own route, is not touched
+        sharers = std::min(sharers, std::max(static_cast<int>(row.spawns), 1));
         items.push_back({static_cast<std::uint32_t>(serves.size()), static_cast<std::uint32_t>(j - i),
                          row.weight * crowd * (StandingShare(row, emptiedFor) + respawns),
                          QuestFields::SecondsPerTarget(row.kind, rough) / crowd / static_cast<float>(sharers), 0.0f,
