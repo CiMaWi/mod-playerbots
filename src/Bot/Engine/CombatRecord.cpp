@@ -28,6 +28,7 @@
 #include "Pet.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
+#include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
 #include "ScriptMgr.h"
 #include "SharedDefines.h"
@@ -411,30 +412,75 @@ int64 CastMsFor(Unit* attacker, SpellInfo const* spell)
     return ms > 0.0f ? static_cast<int64>(ms) : 0;
 }
 
-// CF.173 (2): the ms before the hit at which its damage started: a swing and an unknown hit 0; a periodic tick its
-// aura's age; a direct spell its cast time and its flight (the distance, at least 5 yd, over the spell's speed)
+// The flight of the spell from the attacker to the victim: the distance, at least 5 yd, over the spell's speed
+int64 FlightMs(Unit* attacker, Unit* victim, SpellInfo const* spell)
+{
+    if (spell->Speed <= 0.0f || attacker == victim)
+        return 0;
+    float const dist = std::max(
+        FLIGHT_MIN_DIST, attacker->GetDistance(victim->GetPositionX(), victim->GetPositionY(), victim->GetPositionZ()));
+    return static_cast<int64>(std::floor(dist / spell->Speed * 1000.0f));
+}
+
+// A periodic trigger aura's spell sends the hit's spell, two levels deep as the gate's hop (CF.185 (2)): it is that
+// spell, or one of its effects triggers it
+bool Sends(uint32 triggerId, uint32 hitId)
+{
+    if (triggerId == hitId)
+        return true;
+    SpellInfo const* const trigger = sSpellMgr->GetSpellInfo(triggerId);
+    if (!trigger)
+        return false;
+    for (uint8 i = 0; i < MAX_SPELL_EFFECTS; ++i)
+        if (trigger->Effects[i].TriggerSpell == hitId)
+            return true;
+    return false;
+}
+
+// CF.185 (2): the attacker's periodic trigger aura that sends the hit's spell, on the victim (Explosive Shot) or on
+// the attacker (a channel's missiles); nullptr for none
+Aura const* SenderOf(Unit* attacker, Unit* victim, uint32 hitId)
+{
+    for (Unit* const holder : {victim, attacker})
+        for (AuraType const type : {SPELL_AURA_PERIODIC_TRIGGER_SPELL, SPELL_AURA_PERIODIC_TRIGGER_SPELL_WITH_VALUE})
+            for (AuraEffect const* effect : holder->GetAuraEffectsByType(type))
+                if (effect->GetCasterGUID() == attacker->GetGUID() &&
+                    Sends(effect->GetSpellInfo()->Effects[effect->GetEffIndex()].TriggerSpell, hitId))
+                    return effect->GetBase();
+    return nullptr;
+}
+
+// CF.185 (1): damage an aura delivers started at the cast that applied it: the aura's age (its last application; a
+// ground area's, its zone's) plus its spell's cast time and flight as the attacker casts it
+int64 AuraStart(Unit* attacker, Unit* victim, Aura const* aura)
+{
+    SpellInfo const* const spell = aura->GetSpellInfo();
+    return AgeOf(aura) + CastMsFor(attacker, spell) + FlightMs(attacker, victim, spell);
+}
+
+// CF.173 (2), CF.185: the ms before the hit at which its damage started: a swing and an unknown hit 0; a periodic tick
+// and a hit a periodic trigger aura sends the cast that applied the aura (AuraStart); a direct spell its cast time and
+// its flight
 int64 StartOf(Unit* attacker, Unit* victim, SpellInfo const* spell, bool periodic)
 {
     if (!spell || !attacker)
         return 0;
     if (periodic)
-        return AgeOf(victim->GetAura(spell->Id, attacker->GetGUID()));
-    int64 start = CastMsFor(attacker, spell);
-    if (spell->Speed > 0.0f && attacker != victim)
     {
-        float const dist =
-            std::max(FLIGHT_MIN_DIST,
-                     attacker->GetDistance(victim->GetPositionX(), victim->GetPositionY(), victim->GetPositionZ()));
-        start += static_cast<int64>(std::floor(dist / spell->Speed * 1000.0f));
+        Aura const* const aura = victim->GetAura(spell->Id, attacker->GetGUID());
+        return aura ? AuraStart(attacker, victim, aura) : 0;
     }
-    return start;
+    if (Aura const* const sender = SenderOf(attacker, victim, spell->Id))
+        return AuraStart(attacker, victim, sender);
+    return CastMsFor(attacker, spell) + FlightMs(attacker, victim, spell);
 }
 
 // CF.165, CF.173, CF.174: the hit of a traced bot (or its pet, totem, guardian) breaks a control on an enemy. The hook
 // comes before the core removes the auras damage breaks, so the control is still on; a fully absorbed hit and a hit
 // whose spell keeps the control (SPELL_ATTR4_DAMAGE_DOESNT_BREAK_AURAS, the core's corrections included) write
 // nothing. `by` the hit's spell (0 a swing, -1 unknown), `start` the ms before the hit its damage started, `rule` the
-// rule's verdict then (CombatRecordRules::RuleAtStart, the stored free bit's age: no scan in the hook)
+// rule's verdict then (CombatRecordRules::RuleAtStart, the stored free bit's age: no scan in the hook; a swing or an
+// auto-repeat shot inside the react delay after the landing reads Timer, CF.186)
 void BrokenRow(Found const& by, Unit* attacker, Unit* victim, Hit const& hit)
 {
     if (!victim || !by.player || !by.player->IsHostileTo(victim) || !victim->HasBreakableByDamageCrowdControlAura())
@@ -447,8 +493,10 @@ void BrokenRow(Found const& by, Unit* attacker, Unit* victim, Hit const& hit)
         return;
     Found const caster = Find(control->GetCaster());
     int64 const start = StartOf(attacker, victim, spell, hit.periodic);
+    bool const timer = CombatRecordRules::TimerHit(hit.spell, spell && spell->IsAutoRepeatRangedSpell());
     CombatRecordRules::BreakRule const rule = CombatRecordRules::RuleAtStart(
-        start, AgeOf(control->GetBase()), AttackersValue::StoredFreeAge(GET_PLAYERBOT_AI(by.player), getMSTime()));
+        start, AgeOf(control->GetBase()), AttackersValue::StoredFreeAge(GET_PLAYERBOT_AI(by.player), getMSTime()),
+        timer, static_cast<int64>(sPlayerbotAIConfig.ReactDelay));
     WorldLogFormat::Alternatives alternatives;
     alternatives.Add({"unit", KeyNumber(KeyOf(victim))});
     alternatives.Add({"own", caster && caster.state == by.state ? 1.0f : 0.0f});

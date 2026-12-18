@@ -351,19 +351,28 @@ enum class UnitVictim : std::uint8_t
 
 // The `broken` row's `rule` (CF.173 (2)): the rule's verdict where the bot's damage started, startMs before the hit.
 // OnItsWay: it started before the control landed; FreeEnemy: the control was on and the stored free bit had been on
-// since then (freeAgeMs, -1 while off); NoneFree: the control was on and no enemy was free
+// since then (freeAgeMs, -1 while off); NoneFree: the control was on and no enemy was free; Timer (CF.186): a hit
+// on a timer of its own (TimerHit) that would read FreeEnemy and started less than the bot's react delay after the
+// control landed, before the bot's next decision
 enum class BreakRule : std::uint8_t
 {
     NoneFree = 0,
     FreeEnemy = 1,
-    OnItsWay = 2
+    OnItsWay = 2,
+    Timer = 3
 };
 
-constexpr BreakRule RuleAtStart(std::int64_t startMs, std::int64_t controlAgeMs, std::int64_t freeAgeMs)
+// CF.186: a swing (`by` 0) or an auto-repeat shot fires on a timer of its own; an unknown hit (-1) does not
+constexpr bool TimerHit(std::int64_t by, bool autoRepeat) { return by == 0 || autoRepeat; }
+
+constexpr BreakRule RuleAtStart(std::int64_t startMs, std::int64_t controlAgeMs, std::int64_t freeAgeMs, bool timer,
+                                std::int64_t reactDelayMs)
 {
     if (startMs > controlAgeMs)
         return BreakRule::OnItsWay;
-    return freeAgeMs >= 0 && freeAgeMs >= startMs ? BreakRule::FreeEnemy : BreakRule::NoneFree;
+    if (freeAgeMs < 0 || freeAgeMs < startMs)
+        return BreakRule::NoneFree;
+    return timer && controlAgeMs - startMs < reactDelayMs ? BreakRule::Timer : BreakRule::FreeEnemy;
 }
 }  // namespace CombatRecordRules
 

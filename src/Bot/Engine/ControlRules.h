@@ -344,11 +344,34 @@ inline bool HealYields(bool longHeal, bool relieveLive, float patientHealthPct, 
     return longHeal && relieveLive && patientHealthPct > lowHealth;
 }
 
-// CF.154: the bot has a time to use: a heal to give (its table has Heal rows and its patient is below the bar of the
-// highest tier among them), or a bandage item use offers now
-inline bool UsesTime(bool hasHealRows, float patientHealthPct, float topHealBar, bool bandageOffered)
+// CF.187, I-CC4: the classes whose non-combat engine heals party members from AlmostFull (the core's class ids:
+// paladin 2, priest 5, shaman 7, druid 11)
+constexpr std::array<std::uint8_t, 4> OUT_OF_COMBAT_HEALERS = {2, 5, 7, 11};
+
+constexpr bool HealsOutOfCombat(std::uint8_t classId)
 {
-    return (hasHealRows && patientHealthPct < topHealBar) || bandageOffered;
+    for (std::uint8_t const healer : OUT_OF_COMBAT_HEALERS)
+        if (healer == classId)
+            return true;
+    return false;
+}
+
+// CF.187 (1): someone heals in the time: the bot, else one of the living members of its group on its map
+inline bool HealerNear(std::uint8_t botClass, std::span<std::uint8_t const> memberClasses)
+{
+    if (HealsOutOfCombat(botClass))
+        return true;
+    for (std::uint8_t const member : memberClasses)
+        if (HealsOutOfCombat(member))
+            return true;
+    return false;
+}
+
+// CF.187: the bot has a time to use: a heal is due in it (the patient below AlmostFull, the bar the non-combat heals
+// start at, and a healer near), or a bandage item use offers now
+inline bool UsesTime(float patientHealthPct, float almostFullHealth, bool healerNear, bool bandageOffered)
+{
+    return (healerNear && patientHealthPct < almostFullHealth) || bandageOffered;
 }
 
 // CF.154 (5): the time-use bit is read only where the clause needs it: a unit damage breaks, no free enemy, no order

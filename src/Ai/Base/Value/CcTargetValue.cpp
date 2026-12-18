@@ -26,7 +26,6 @@
 #include "ServerFacade.h"
 #include "SharedDefines.h"
 #include "SnareTargetValue.h"
-#include "SpecTableStrategy.h"
 #include "SpellAuraDefines.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
@@ -524,57 +523,37 @@ bool UsesTimeValue::Get()
     return CalculatedValue<bool>::Get();
 }
 
-namespace
-{
-float HealthBar(spec::HealthTier tier)
-{
-    switch (tier)
-    {
-        case spec::HealthTier::Critical:
-            return static_cast<float>(sPlayerbotAIConfig.CriticalHealth);
-        case spec::HealthTier::Low:
-            return static_cast<float>(sPlayerbotAIConfig.LowHealth);
-        case spec::HealthTier::Medium:
-            return static_cast<float>(sPlayerbotAIConfig.MediumHealth);
-        default:
-            return static_cast<float>(sPlayerbotAIConfig.AlmostFullHealth);
-    }
-}
-}  // namespace
+static_assert(ControlRules::HealsOutOfCombat(CLASS_PALADIN) && ControlRules::HealsOutOfCombat(CLASS_PRIEST) &&
+                  ControlRules::HealsOutOfCombat(CLASS_SHAMAN) && ControlRules::HealsOutOfCombat(CLASS_DRUID),
+              "OUT_OF_COMBAT_HEALERS holds the core's class ids");
 
 bool UsesTimeValue::Calculate()
 {
-    // The table on the combat engine, found again only when the engine was rebuilt
-    uint32 const build = botAI->GetCombatEngineBuild();
-    if (!tableKnown || build != tableBuild)
-    {
-        tableKnown = true;
-        tableBuild = build;
-        table = SpecTableStrategy::Of(botAI);
-    }
-
-    // A heal to give: the standing Heal rows and the bar of their highest tier
-    bool hasHealRows = false;
-    float topHealBar = 0.0f;
-    if (table)
-    {
-        uint32 const now = getMSTime();
-        spec::TableView const& view = table->Table();
-        for (size_t i = 0; i < view.count; ++i)
-        {
-            if (view.rows[i].kind != spec::Kind::Heal || table->StandingAt(i, now) != spec::Standing::Known)
-                continue;
-            hasHealRows = true;
-            topHealBar = std::max(topHealBar, HealthBar(view.rows[i].health));
-        }
-    }
-    if (hasHealRows && !patientHealth)
+    // A heal due in the time (CF.187): the patient below AlmostFull, and the bot or a living member of its group on
+    // its map heals out of combat
+    if (!patientHealth)
         patientHealth = context->GetValue<uint8>("health", "party member to heal");
-    float const patientPct = hasHealRows ? static_cast<float>(patientHealth->Get()) : 100.0f;
+    float const patientPct = static_cast<float>(patientHealth->Get());
+    float const almostFull = static_cast<float>(sPlayerbotAIConfig.AlmostFullHealth);
+    bool healerNear = false;
+    if (patientPct < almostFull)
+    {
+        std::array<uint8, MAXRAIDSIZE> members{};
+        std::size_t count = 0;
+        if (!ControlRules::HealsOutOfCombat(bot->getClass()))
+            if (Group* const group = bot->GetGroup())
+                for (GroupReference* ref = group->GetFirstMember(); ref && count < members.size(); ref = ref->next())
+                {
+                    Player* const member = ref->GetSource();
+                    if (member && member != bot && member->IsAlive() && member->IsInMap(bot))
+                        members[count++] = member->getClass();
+                }
+        healerNear = ControlRules::HealerNear(bot->getClass(), std::span<uint8 const>(members.data(), count));
+    }
 
     // A bandage: item use's own need, offer and ChannelHeld
     ItemUse::UsableEntry const* const offered = ItemUse::OfferedEntry(botAI, ItemUse::FightOffer(botAI));
     bool const bandage = offered && offered->channeled && offered->kind == ItemUse::Kind::Heal;
 
-    return ControlRules::UsesTime(hasHealRows, patientPct, topHealBar, bandage);
+    return ControlRules::UsesTime(patientPct, almostFull, healerNear, bandage);
 }

@@ -365,12 +365,36 @@ void Relief()
     Check(!HealYields(true, true, 10.0f, 35.0f), "a patient under LowHealth is healed first");
     Check(!HealYields(false, true, 50.0f, 35.0f), "a short heal never yields");
     Check(!HealYields(true, false, 50.0f, 35.0f), "no live relieve row, no yield");
-    // the time used
-    Check(UsesTime(true, 50.0f, 90.0f, false), "a heal to give: the patient under the top tier's bar");
-    Check(!UsesTime(true, 90.0f, 90.0f, false), "the patient at the bar needs no heal");
-    Check(!UsesTime(false, 10.0f, 90.0f, false), "no Heal rows, no heal to give");
-    Check(UsesTime(false, 100.0f, 90.0f, true), "a bandage on offer");
-    Check(!UsesTime(true, 100.0f, 90.0f, false), "nothing to give");
+    // the time used (CF.187): the classes that heal out of combat (warrior 1, paladin 2, hunter 3, rogue 4, priest 5,
+    // death knight 6, shaman 7, mage 8, warlock 9, druid 11)
+    bool classesRight = true;
+    for (std::uint8_t c = 1; c <= 11; ++c)
+        classesRight = classesRight && HealsOutOfCombat(c) == (c == 2 || c == 5 || c == 7 || c == 11);
+    Check(classesRight, "paladin, priest, shaman and druid heal out of combat, no other class");
+    Check(!HealsOutOfCombat(0) && !HealsOutOfCombat(10), "no class 0 or 10");
+    auto const noShaman = [](std::uint8_t c) { return c == 2 || c == 5 || c == 11; };
+    Check(noShaman(7) != HealsOutOfCombat(7), "mutant refused: the class list without the shaman");
+    std::array<std::uint8_t, 2> const priestGroup = {4, 5};
+    std::array<std::uint8_t, 2> const meleeGroup = {1, 4};
+    Check(HealerNear(1, priestGroup), "a warrior with a priest in its group has a healer near");
+    Check(!HealerNear(1, meleeGroup), "a warrior with a warrior and a rogue has none");
+    Check(HealerNear(5, {}), "a lone shadow priest heals itself");
+    Check(!HealerNear(1, {}), "a lone warrior has none");
+    auto const ownOnly = [](std::uint8_t bot, std::span<std::uint8_t const>) { return HealsOutOfCombat(bot); };
+    Check(ownOnly(1, priestGroup) != HealerNear(1, priestGroup), "mutant refused: the bot's own class only");
+    Check(UsesTime(84.0f, 85.0f, true, false), "a heal due: the patient under AlmostFull, a healer near");
+    Check(!UsesTime(85.0f, 85.0f, true, false), "the patient at AlmostFull needs no heal");
+    auto const atBar = [](float pct, float bar, bool healer, bool bandage)
+    { return (healer && pct <= bar) || bandage; };
+    Check(atBar(85.0f, 85.0f, true, false) != UsesTime(85.0f, 85.0f, true, false),
+          "mutant refused: UsesTime at <= the bar");
+    Check(!UsesTime(10.0f, 85.0f, false, false), "no healer near, no heal due");
+    Check(UsesTime(100.0f, 85.0f, false, true), "a bandage on offer");
+    Check(!UsesTime(100.0f, 85.0f, true, false), "nothing to heal");
+    Check(UsesTime(70.0f, 85.0f, HealerNear(5, {}), false), "a lone shadow priest at 70 % uses the time");
+    auto const tableRead = [](bool hasHealRows, float pct, float topBar) { return hasHealRows && pct < topBar; };
+    Check(tableRead(false, 70.0f, 85.0f) != UsesTime(70.0f, 85.0f, HealerNear(5, {}), false),
+          "mutant refused: the table read (a shadow priest has no Heal row)");
     Check(NeedsTimeUse(true, false, false, false), "a unit damage breaks, no free enemy, no order: read the bit");
     Check(!NeedsTimeUse(false, false, false, false), "an unbreakable unit needs no read");
     Check(!NeedsTimeUse(true, true, false, false), "a banished unit is refused anyway");

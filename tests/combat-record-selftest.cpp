@@ -184,29 +184,38 @@ void UnitDrops()
     Check(all == 4095 && KeyNumber(all) == static_cast<float>(all), "unit: the facts mask is exact in the row's float");
 }
 
-// CF.173 (2): the rule's verdict where the damage started, at each edge
-int RuleFails(BreakRule (*rule)(std::int64_t, std::int64_t, std::int64_t), bool report)
+// CF.173 (2), CF.186: the rule's verdict where the damage started, at each edge; the react delay 100 ms
+using RuleFn = BreakRule (*)(std::int64_t, std::int64_t, std::int64_t, bool, std::int64_t);
+
+int RuleFails(RuleFn rule, bool report)
 {
     struct Case
     {
         std::int64_t start, controlAge, freeAge;
+        bool timer;
         BreakRule expect;
         char const* what;
     };
     Case const cases[] = {
-        {1001, 1000, 5000, BreakRule::OnItsWay, "started 1 ms before the control landed"},
-        {1000, 1000, 5000, BreakRule::FreeEnemy, "started as the control landed, an enemy free"},
-        {500, 1000, 500, BreakRule::FreeEnemy, "the free bit on exactly since the start"},
-        {500, 1000, 499, BreakRule::NoneFree, "the free bit turned on 1 ms after the start"},
-        {500, 1000, -1, BreakRule::NoneFree, "the free bit off"},
-        {0, 0, 0, BreakRule::FreeEnemy, "a swing as the control lands, the bit just on"},
-        {0, 3000, -1, BreakRule::NoneFree, "a swing, no enemy free"},
-        {9000, 800, 20000, BreakRule::OnItsWay, "a dot older than the control, whatever the bit"},
+        {1001, 1000, 5000, false, BreakRule::OnItsWay, "started 1 ms before the control landed"},
+        {1000, 1000, 5000, false, BreakRule::FreeEnemy, "started as the control landed, an enemy free"},
+        {500, 1000, 500, false, BreakRule::FreeEnemy, "the free bit on exactly since the start"},
+        {500, 1000, 499, false, BreakRule::NoneFree, "the free bit turned on 1 ms after the start"},
+        {500, 1000, -1, false, BreakRule::NoneFree, "the free bit off"},
+        {0, 3000, -1, true, BreakRule::NoneFree, "a swing, no enemy free"},
+        {9000, 800, 20000, false, BreakRule::OnItsWay, "a dot older than the control, whatever the bit"},
+        {135, 142, 5000, true, BreakRule::Timer, "an Auto Shot 7 ms after the catch (CF14c5 run 1)"},
+        {0, 0, 0, true, BreakRule::Timer, "a swing as the control lands, the bit just on"},
+        {0, 99, 5000, true, BreakRule::Timer, "a swing 99 ms after the landing"},
+        {0, 100, 5000, true, BreakRule::FreeEnemy, "a swing at the react delay counts"},
+        {135, 142, 5000, false, BreakRule::FreeEnemy, "a cast 7 ms after the catch is no timer's hit"},
+        {200, 150, 5000, true, BreakRule::OnItsWay, "a shot that left before the landing is on its way"},
+        {50, 100, 10, true, BreakRule::NoneFree, "a timer's hit with no enemy free reads 0"},
     };
     int fails = 0;
     for (Case const& c : cases)
     {
-        if (rule(c.start, c.controlAge, c.freeAge) == c.expect)
+        if (rule(c.start, c.controlAge, c.freeAge, c.timer, 100) == c.expect)
             continue;
         ++fails;
         if (report)
@@ -217,27 +226,59 @@ int RuleFails(BreakRule (*rule)(std::int64_t, std::int64_t, std::int64_t), bool 
 
 void BreakRules()
 {
-    Check(RuleFails(RuleAtStart, true) == 0, "break rule: 8 cases at its edges");
+    Check(RuleFails(RuleAtStart, true) == 0, "break rule: 14 cases at its edges");
     // mutants: the free age read without the start (the bit at the hit, CF.169 (3)); the control's age compared
-    // inclusively
+    // inclusively; the timer's window at <=; the timer ahead of OnItsWay
     Check(RuleFails(
-              [](std::int64_t start, std::int64_t controlAge, std::int64_t freeAge)
+              [](std::int64_t start, std::int64_t controlAge, std::int64_t freeAge, bool timer, std::int64_t delay)
               {
                   if (start > controlAge)
                       return BreakRule::OnItsWay;
-                  return freeAge >= 0 ? BreakRule::FreeEnemy : BreakRule::NoneFree;
+                  if (freeAge < 0)
+                      return BreakRule::NoneFree;
+                  return timer && controlAge - start < delay ? BreakRule::Timer : BreakRule::FreeEnemy;
               },
               false) > 0,
           "mutant refused: the free bit read at the hit");
     Check(RuleFails(
-              [](std::int64_t start, std::int64_t controlAge, std::int64_t freeAge)
+              [](std::int64_t start, std::int64_t controlAge, std::int64_t freeAge, bool timer, std::int64_t delay)
               {
                   if (start >= controlAge)
                       return BreakRule::OnItsWay;
-                  return freeAge >= start ? BreakRule::FreeEnemy : BreakRule::NoneFree;
+                  if (freeAge < 0 || freeAge < start)
+                      return BreakRule::NoneFree;
+                  return timer && controlAge - start < delay ? BreakRule::Timer : BreakRule::FreeEnemy;
               },
               false) > 0,
           "mutant refused: a start equal to the control's age read as on its way");
+    Check(RuleFails(
+              [](std::int64_t start, std::int64_t controlAge, std::int64_t freeAge, bool timer, std::int64_t delay)
+              {
+                  if (start > controlAge)
+                      return BreakRule::OnItsWay;
+                  if (freeAge < 0 || freeAge < start)
+                      return BreakRule::NoneFree;
+                  return timer && controlAge - start <= delay ? BreakRule::Timer : BreakRule::FreeEnemy;
+              },
+              false) > 0,
+          "mutant refused: the timer's window at <=");
+    Check(RuleFails(
+              [](std::int64_t start, std::int64_t controlAge, std::int64_t freeAge, bool timer, std::int64_t delay)
+              {
+                  if (timer && controlAge - start < delay)
+                      return BreakRule::Timer;
+                  if (start > controlAge)
+                      return BreakRule::OnItsWay;
+                  return freeAge >= 0 && freeAge >= start ? BreakRule::FreeEnemy : BreakRule::NoneFree;
+              },
+              false) > 0,
+          "mutant refused: the timer ahead of on its way");
+    // the timer bit: a swing (0) or an auto-repeat shot; an unknown hit (-1) and a cast are none
+    Check(TimerHit(0, false) && TimerHit(75, true), "a swing and an auto-repeat shot run on a timer");
+    Check(!TimerHit(-1, false) && !TimerHit(133, false), "an unknown hit and a cast run on none");
+    Check(RuleFails([](std::int64_t start, std::int64_t controlAge, std::int64_t freeAge, bool, std::int64_t delay)
+                    { return RuleAtStart(start, controlAge, freeAge, true, delay); }, false) > 0,
+          "mutant refused: rule 3 given to a spell that is not auto-repeat");
 }
 
 // The hook's off path: the relaxed load and the branch, timed over many calls
