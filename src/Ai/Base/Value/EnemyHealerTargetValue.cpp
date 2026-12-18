@@ -39,7 +39,6 @@ Unit* EnemyHealerTargetValue::Calculate()
 
 // Parked (CF.97): the Interrupt tactic's own choice before CF.125's one pick (G5b), kept as reference until D3a-study's
 // slice proves the pick; nothing calls it
-
 Unit* EnemyHealerTargetValue::BestInterruptTarget(std::string const& spell)
 {
     Unit* const target = botAI->GetAiObjectContext()->GetValue<Unit*>("current target")->Get();

@@ -239,12 +239,14 @@ Unit* PickCast(PlayerbotAI* botAI, uint32 toolId)
     GuidVector const& attackers = context->GetValue<GuidVector>("attackers")->RefGet();
     float const range = std::max(tool->GetMaxRange(false, source), NOMINAL_MELEE_RANGE);
 
+    // the group's claims are read at the first cast the tool stops, not on every check (CF.125, what it costs)
     std::array<Store const*, MAXRAIDSIZE> others{};
-    std::span<Store const* const> const seen(others.data(), Others(botAI, others));
+    std::span<Store const* const> seen;
+    bool seenRead = false;
     std::uint64_t const reader = bot->GetGUID().GetCounter();
-    uint32 const missPercent = botAI->GetTactics().GetSkillNoticeMissPercent();
-    bool const exempt = botAI->IsSkillExempt();
-    uint32 const nowMs = getMSTime();
+    uint32 missPercent = 0;
+    bool exempt = false;
+    uint32 nowMs = 0;
 
     std::array<Unit*, PICK_MAX> units{};
     std::array<Candidate, PICK_MAX> casts{};
@@ -256,6 +258,14 @@ Unit* PickCast(PlayerbotAI* botAI, uint32 toolId)
         Running const run = ReadRunning(unit);
         if (!run.spell || !Stops(ToolEffects(tool, unit, source), run.cast))
             return;
+        if (!seenRead)
+        {
+            seenRead = true;
+            seen = std::span<Store const* const>(others.data(), Others(botAI, others));
+            missPercent = botAI->GetTactics().GetSkillNoticeMissPercent();
+            exempt = botAI->IsSkillExempt();
+            nowMs = getMSTime();
+        }
 
         SpellInfo const* const info = run.spell->GetSpellInfo();
         Unit* castTarget = run.spell->m_targets.GetUnitTarget();
