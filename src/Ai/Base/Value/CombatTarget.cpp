@@ -7,7 +7,9 @@
 #include "CombatTarget.h"
 
 #include "AttackersValue.h"
+#include "ControlRules.h"
 #include "GameTime.h"
+#include "GroupClaimsBot.h"
 #include "NewRpgSoughtTarget.h"
 #include "Playerbots.h"
 #include "PvpValues.h"
@@ -213,9 +215,15 @@ bool CombatTarget::Ordered(PlayerbotAI* botAI, Unit* unit)
     return EngineRules::Exempts(ordered.GetRawValue(), unit->GetGUID().GetRawValue());
 }
 
-bool CombatTarget::BreakableControl(PlayerbotAI* /*botAI*/, Unit* unit)
+bool CombatTarget::BreakableControl(PlayerbotAI* botAI, Unit* unit)
 {
-    return unit->HasBreakableByDamageCrowdControlAura();
+    // The aura first; the other bots' claims only for a unit without one and a grouped bot (CF.141 (1), I-CC2, I-CC3)
+    bool const auraBreakable = unit->HasBreakableByDamageCrowdControlAura();
+    Player* const bot = botAI ? botAI->GetBot() : nullptr;
+    bool const grouped = bot && bot->GetGroup();
+    if (!ControlRules::ReadsClaims(auraBreakable, grouped))
+        return auraBreakable;
+    return ControlRules::ControlledBy(auraBreakable, grouped, GroupClaims::SeenControl(botAI, unit).breaks);
 }
 
 bool CombatTarget::RefusedForControl(PlayerbotAI* botAI, Unit* unit)

@@ -98,9 +98,11 @@ enum class DecisionKind : uint8_t
     Take,             // dungeons (WD27): a party member's take of its dungeon's quest before the set-out, choice
                       // dungeon_quest, reason taken or why not (no_giver, unreachable, refused, not_offered); value
                       // the giver's yards from the meeting place, ref the quest
+    CombatHold,       // casttrace (CF14b, CF.142): the crowd-control pick passed a unit over, choice the first failing
+                      // test's word, reason the tool, value the fight's danger; spell, guid; ref the unit's entry
 };
 
-constexpr size_t DECISION_KIND_COUNT = 51;
+constexpr size_t DECISION_KIND_COUNT = 52;
 // clang-format off: a grid of five words per line
 constexpr std::array<std::string_view, DECISION_KIND_COUNT> DECISION_KIND_WORDS = {
     "rpg_status",      "route",           "trip",            "errand",          "inn",
@@ -113,9 +115,10 @@ constexpr std::array<std::string_view, DECISION_KIND_COUNT> DECISION_KIND_WORDS 
     "leave",           "population",      "quest_field",     "assemble",        "offer",
     "fight",           "engine",          "plan_moment",     "strength",        "qgroup",
     "share",           "follow",          "dungeon",         "walk",            "recover",
-    "take"};
+    "take",            "combat_hold"};
 // clang-format on
-static_assert(static_cast<size_t>(DecisionKind::Take) + 1 == DECISION_KIND_COUNT, "a word for every decision kind");
+static_assert(static_cast<size_t>(DecisionKind::CombatHold) + 1 == DECISION_KIND_COUNT,
+              "a word for every decision kind");
 
 // The alternatives a row holds (the last two came with awareness AT2a, their columns after `ref`); Offer keeps the
 // best OFFERED_ALTERNATIVES

@@ -142,6 +142,15 @@ public:
                 visit(claim);
     }
 
+    // The live claims of a kind, whatever their unit (the shared control test's list, CF.141 (4))
+    template <typename Visit>
+    void ForEachLive(Kind kind, std::uint32_t nowMs, Visit&& visit) const
+    {
+        for (Claim const& claim : _slots)
+            if (claim.key.kind == kind && kind != Kind::None && Live(claim.endMs, nowMs))
+                visit(claim);
+    }
+
 private:
     std::array<Claim, SLOTS> _slots{};
 };

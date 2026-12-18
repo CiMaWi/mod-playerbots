@@ -42,6 +42,28 @@ Unit* PickCast(PlayerbotAI* botAI, uint32 toolId);
 // Whether the tool stops the unit's running cast (I-FP9) and the bot sees no Interrupt claim on it: the pick's two
 // tests without its choice, for the Interrupt tactic's own path where the tactic is on (CF.129)
 bool StopsUnclaimed(PlayerbotAI* botAI, uint32 toolId, Unit* unit);
+
+// A tool's effects at a unit; one lands where it reaches the unit itself and the unit is not immune to it or to the
+// spell (the press's reading, shared with the crowd-control hold)
+Effects ToolEffects(SpellInfo const* tool, Unit* unit, Unit const* caster);
+
+// The hold's `immune` test (CF.140 (1)): one of the tool's control effects aimed at the unit (an aura of the stun,
+// fear, confuse, charm or root types) lands; a tool with none aimed at it (a trap) passes, the cast test decides
+bool ControlLands(SpellInfo const* tool, Unit* unit, Unit const* caster);
+
+// Damage breaks what the spell puts on a unit (CF.141 (2)): ControlRules::ControlBreaks read on the spell's effects and
+// aura interrupt flags, the core's break-by-damage test on the spell instead of the aura
+bool BreaksByDamage(SpellInfo const* spell);
+
+// The seen live Control claims of the group's other bots on a unit (CF.141 (4)): claimed (any control, the skill miss
+// included) and whether one of them damage breaks. Gathered once per bot and world update at the first ask, then
+// looked up; alone nothing is read
+struct ControlSeen
+{
+    bool claimed = false;
+    bool breaks = false;
+};
+ControlSeen SeenControl(PlayerbotAI* botAI, Unit const* unit);
 }  // namespace GroupClaims
 
 #endif

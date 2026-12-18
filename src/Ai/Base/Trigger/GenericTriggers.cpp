@@ -641,15 +641,12 @@ bool IsNotFacingTargetTrigger::IsActive()
 
 bool HasCcTargetTrigger::IsActive()
 {
-    Unit* rtiCcTarget = nullptr;
-    if (botAI->IsInNonRaidDungeon())
-    {
-        rtiCcTarget = AI_VALUE(Unit*, "rti cc target");
-        if (!rtiCcTarget)
-            return false;
-    }
+    // CF.139 (6): while the bot holds a unit with the tool, no pick runs; else due when the hold's pick (the mark
+    // first, ControlRules in `cc target`) has a unit
+    if (AI_VALUE2(Unit*, "current cc target", getName()))
+        return false;
 
-    return IsCcTargetFree(AI_VALUE2(Unit*, "cc target", getName()), rtiCcTarget);
+    return AI_VALUE2(Unit*, "cc target", getName()) != nullptr;
 }
 
 bool HasCcTargetTrigger::IsCcTargetFree(Unit* ccTarget, Unit* rtiCcTarget)

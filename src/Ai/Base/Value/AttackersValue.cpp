@@ -72,7 +72,7 @@ GuidVector AttackersValue::Calculate()
     for (ObjectGuid const guid : result)
     {
         Unit* unit = botAI->GetUnit(guid);
-        if (unit && EngineRules::FreeOfControl(unit->HasBreakableByDamageCrowdControlAura(),
+        if (unit && EngineRules::FreeOfControl(CombatTarget::BreakableControl(botAI, unit),
                                                unit->HasUnitState(UNIT_STATE_ISOLATED)))
         {
             freeEnemy = true;

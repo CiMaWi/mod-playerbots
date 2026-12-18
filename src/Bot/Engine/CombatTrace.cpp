@@ -54,6 +54,7 @@ constexpr std::string_view OFFENGINE_CAST_WAIT = "cast_wait";
 constexpr std::size_t SALT_UNIT = 0x756e6974u;
 constexpr std::size_t SALT_RETURN = 0x726574u;
 constexpr std::size_t SALT_CAST = 0x63617374u;
+constexpr std::size_t SALT_HOLD = 0x686f6c64u;
 constexpr std::array<std::string_view, 13> REJECT_WORDS = {
     "unknown", "useless",    "vetoed", "not_known", "cooldown",   "range",   "sight",
     "target",  "impossible", "failed", "no_power",  "power_gate", "reagents"};
@@ -574,6 +575,27 @@ void OffEngineRejected(PlayerbotAI* botAI, Action* action, std::string const& na
         alternatives.Add({veto, vetoValue});
     WorldLog::Decision(botAI->GetBot(), WorldLogFormat::DecisionKind::CombatOffengine, name,
                        REJECT_WORDS[static_cast<std::size_t>(reason)], relevance, alternatives, SpellOf(botAI, action));
+}
+
+void Hold(PlayerbotAI* botAI, std::string_view word, std::string_view tool, uint32 spellId, Unit* unit, float danger,
+          CombatTally::CastRefusal refusal)
+{
+    Player* const bot = botAI ? botAI->GetBot() : nullptr;
+    if (!bot || !botAI->combatRecord || !TestConstraints::CombatTraced(botAI->testConstraints) || !WorldLog::Active())
+        return;
+
+    uint64 const guid = unit ? unit->GetGUID().GetRawValue() : 0;
+    std::size_t const key = std::hash<uint64>{}(guid) ^ (std::hash<std::string_view>{}(word) * 31) ^
+                            (static_cast<std::size_t>(spellId) * 131);
+    if (!MarkDue(botAI, key, SALT_HOLD, getMSTime()))
+        return;
+
+    WorldLogFormat::Alternatives alternatives{{"spell", static_cast<float>(spellId)},
+                                              {"guid", unit ? static_cast<float>(unit->GetGUID().GetCounter()) : 0.0f}};
+    if (refusal != CombatTally::CastRefusal::None)
+        alternatives.Add({REJECT_WORDS[static_cast<std::size_t>(ReasonOf(refusal))], 1.0f});
+    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::CombatHold, word, tool, danger, alternatives,
+                       unit && !unit->IsPlayer() ? unit->GetEntry() : 0);
 }
 
 void Known(PlayerbotAI* botAI)

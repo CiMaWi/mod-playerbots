@@ -14,6 +14,8 @@
 
 #include "AiObjectContext.h"
 #include "BotTactics.h"
+#include "ControlRules.h"
+#include "GameTime.h"
 #include "Group.h"
 #include "Pet.h"
 #include "PetCast.h"
@@ -103,21 +105,6 @@ bool Claims(SpellInfo const* info)
     return false;
 }
 
-// A tool's effects at a unit; one lands where it reaches the unit and the unit is not immune to it or to the spell
-Effects ToolEffects(SpellInfo const* tool, Unit* unit, Unit const* caster)
-{
-    Effects effects{};
-    bool const spellImmune = unit->IsImmunedToSpell(tool, caster);
-    for (uint8 i = EFFECT_0; i <= EFFECT_2; ++i)
-    {
-        SpellEffectInfo const& effect = tool->Effects[i];
-        effects[i] =
-            Effect{static_cast<std::uint32_t>(effect.Effect), static_cast<std::uint32_t>(effect.ApplyAuraName),
-                   effect.MiscValue, !spellImmune && Aims(effect) && !unit->IsImmunedToSpellEffect(tool, i, caster)};
-    }
-    return effects;
-}
-
 bool HealCast(SpellInfo const* info)
 {
     for (uint8 i = EFFECT_0; i <= EFFECT_2; ++i)
@@ -167,7 +154,153 @@ std::size_t Others(PlayerbotAI* botAI, std::array<Store const*, MAXRAIDSIZE>& ou
     }
     return count;
 }
+
+// The hold's control auras (CF.140 (1)): the claim's control kinds without the silence, which holds nothing
+bool HoldAura(std::uint32_t aura) { return IsControlAura(aura) && aura != AURA_MOD_SILENCE; }
+
+// The aura kinds the core's break-by-damage test reads (Unit::HasBreakableByDamageCrowdControlAura)
+ControlRules::AuraKind BreakKind(uint32 aura)
+{
+    switch (aura)
+    {
+        case SPELL_AURA_MOD_CONFUSE:
+            return ControlRules::AuraKind::Confuse;
+        case SPELL_AURA_MOD_FEAR:
+            return ControlRules::AuraKind::Fear;
+        case SPELL_AURA_MOD_STUN:
+            return ControlRules::AuraKind::Stun;
+        case SPELL_AURA_MOD_ROOT:
+            return ControlRules::AuraKind::Root;
+        case SPELL_AURA_TRANSFORM:
+            return ControlRules::AuraKind::Transform;
+        default:
+            return ControlRules::AuraKind::Other;
+    }
+}
+
+// CF.141 (4): the units with a seen live Control claim of the group's other bots and their break bit, for one reader
+// and one world update (one map, one thread: a map thread updates its bots one after another, so one list a thread)
+struct ControlSeenUnit
+{
+    std::uint64_t unit = 0;
+    ControlSeen seen;
+};
+
+struct ControlSeenList
+{
+    std::uint64_t reader = 0;
+    std::uint32_t stampMs = 0;
+    bool built = false;
+    std::size_t count = 0;
+    std::array<ControlSeenUnit, MAXRAIDSIZE * SLOTS> units{};
+};
+
+thread_local ControlSeenList controlSeen;
+
+void GatherControl(PlayerbotAI* botAI, ControlSeenList& list)
+{
+    list.count = 0;
+    std::array<Store const*, MAXRAIDSIZE> others{};
+    std::size_t const stores = Others(botAI, others);
+    if (!stores)
+        return;
+
+    std::uint64_t const reader = botAI->GetBot()->GetGUID().GetCounter();
+    uint32 const missPercent = botAI->GetTactics().GetSkillNoticeMissPercent();
+    bool const exempt = botAI->IsSkillExempt();
+    uint32 const nowMs = getMSTime();
+    for (std::size_t s = 0; s < stores; ++s)
+        others[s]->ForEachLive(Kind::Control, nowMs,
+                               [&](Claim const& claim)
+                               {
+                                   if (Misses(reader, claim.key, missPercent, exempt))
+                                       return;
+                                   std::size_t i = 0;
+                                   while (i < list.count && list.units[i].unit != claim.key.unit)
+                                       ++i;
+                                   if (i == list.count)
+                                   {
+                                       if (list.count == list.units.size())
+                                           return;
+                                       list.units[list.count++] = ControlSeenUnit{claim.key.unit, ControlSeen{}};
+                                   }
+                                   ControlSeen& seen = list.units[i].seen;
+                                   seen.claimed = true;
+                                   seen.breaks = seen.breaks || BreaksByDamage(sSpellMgr->GetSpellInfo(claim.spellId));
+                               });
+}
 }  // namespace
+
+Effects ToolEffects(SpellInfo const* tool, Unit* unit, Unit const* caster)
+{
+    Effects effects{};
+    bool const spellImmune = unit->IsImmunedToSpell(tool, caster);
+    for (uint8 i = EFFECT_0; i <= EFFECT_2; ++i)
+    {
+        SpellEffectInfo const& effect = tool->Effects[i];
+        effects[i] =
+            Effect{static_cast<std::uint32_t>(effect.Effect), static_cast<std::uint32_t>(effect.ApplyAuraName),
+                   effect.MiscValue, !spellImmune && Aims(effect) && !unit->IsImmunedToSpellEffect(tool, i, caster)};
+    }
+    return effects;
+}
+
+bool ControlLands(SpellInfo const* tool, Unit* unit, Unit const* caster)
+{
+    if (!tool || !unit)
+        return true;
+
+    Effects const effects = ToolEffects(tool, unit, caster);
+    bool aimed = false;
+    for (uint8 i = EFFECT_0; i <= EFFECT_2; ++i)
+    {
+        Effect const& e = effects[i];
+        if (e.effect != EFFECT_APPLY_AURA || !HoldAura(e.aura) || !Aims(tool->Effects[i]))
+            continue;
+        if (e.lands)
+            return true;
+        aimed = true;
+    }
+    return !aimed;
+}
+
+bool BreaksByDamage(SpellInfo const* spell)
+{
+    if (!spell)
+        return false;
+
+    std::array<ControlRules::EffectKind, 3> effects{};
+    for (uint8 i = EFFECT_0; i <= EFFECT_2; ++i)
+    {
+        SpellEffectInfo const& effect = spell->Effects[i];
+        effects[i] = ControlRules::EffectKind{effect.IsAura(), BreakKind(effect.ApplyAuraName)};
+    }
+    return ControlRules::ControlBreaks(effects, (spell->AuraInterruptFlags & AURA_INTERRUPT_FLAG_TAKE_DAMAGE) != 0);
+}
+
+ControlSeen SeenControl(PlayerbotAI* botAI, Unit const* unit)
+{
+    Player* const bot = botAI ? botAI->GetBot() : nullptr;
+    if (!bot || !unit || !bot->GetGroup())
+        return ControlSeen{};
+
+    ControlSeenList& list = controlSeen;
+    std::uint64_t const reader = bot->GetGUID().GetRawValue();
+    std::uint32_t const stampMs = static_cast<std::uint32_t>(GameTime::GetGameTimeMS().count());
+    if (!list.built || list.reader != reader || list.stampMs != stampMs)
+    {
+        list.built = true;
+        list.reader = reader;
+        list.stampMs = stampMs;
+        GatherControl(botAI, list);
+    }
+
+    std::uint64_t const raw = unit->GetGUID().GetRawValue();
+    for (std::size_t i = 0; i < list.count; ++i)
+        if (list.units[i].unit == raw)
+            return list.units[i].seen;
+    return ControlSeen{};
+}
 
 uint32 CastIdentity(Spell const* cast)
 {

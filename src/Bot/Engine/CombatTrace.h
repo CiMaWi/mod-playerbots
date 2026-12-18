@@ -139,6 +139,14 @@ void OffEngineCastWait(PlayerbotAI* botAI, std::string_view branch, uint32 spell
 void OffEngineRan(PlayerbotAI* botAI, Action* action, float relevance);
 void OffEngineRejected(PlayerbotAI* botAI, Action* action, std::string const& name, RejectReason reason,
                        float relevance, std::string const& veto = {}, float vetoValue = 0.0f);
+// combat_hold (CF14b, CF.142): the crowd-control pick passed a unit over. choice: the first failing test's word
+// (ControlRules::WordName), reason: the tool (the pick's spell name), value: the fight's danger, alternatives: spell
+// (the tool's id), guid (the unit's counter, 0 for none), and beside `cast` the cast test's combat_reject word = 1
+// where the test named a refusal; ref: the unit's entry as the off-engine unit row writes it (0 for a player or none;
+// the `danger` row names no unit). Each tool, unit and word the first time in the fight, then once every
+// REJECT_REPEAT_MS
+void Hold(PlayerbotAI* botAI, std::string_view word, std::string_view tool, uint32 spellId, Unit* unit, float danger,
+          CombatTally::CastRefusal refusal);
 }  // namespace CombatTrace
 
 #endif
