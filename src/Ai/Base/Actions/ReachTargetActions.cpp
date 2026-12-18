@@ -41,7 +41,10 @@ bool ReachTargetAction::Execute(Event /*event*/)
     if (!IsMovingAllowed(target))
         return false;
     std::uint64_t const anchor = target->GetGUID().GetRawValue();
-    if (!Steering::FightAllow(botAI, Steering::FightRow::Reach, true, anchor, FlatReach(bot, target, distance)))
+    float const reach = FlatReach(bot, target, distance);
+    // CF.122: beyond a melee reach the gate refuses the casts a move breaks from this pass on
+    bool const beyond = melee && bot->GetExactDist2d(target) > reach;
+    if (!Steering::FightAllow(botAI, Steering::FightRow::Reach, true, anchor, reach, melee, beyond))
         return ReachCombatTo(target, distance);
     if (Steering::FightWantsPath(botAI, anchor))
     {

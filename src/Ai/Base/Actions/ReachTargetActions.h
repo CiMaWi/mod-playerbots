@@ -28,6 +28,8 @@ protected:
     float distance;
     // A permission in a fight (reach melee, spell, party member to heal, pull); the others move as before
     bool permission = true;
+    // CF.122: its reach is a melee reach (reach melee): the bot walks there before it starts a cast a move breaks
+    bool melee = false;
 };
 
 class CastReachTargetSpellAction : public CastSpellAction
@@ -47,7 +49,10 @@ protected:
 class ReachMeleeAction : public ReachTargetAction
 {
 public:
-    ReachMeleeAction(PlayerbotAI* botAI) : ReachTargetAction(botAI, "reach melee", sPlayerbotAIConfig.MeleeDistance) {}
+    ReachMeleeAction(PlayerbotAI* botAI) : ReachTargetAction(botAI, "reach melee", sPlayerbotAIConfig.MeleeDistance)
+    {
+        melee = true;
+    }
 };
 
 class ReachSpellAction : public ReachTargetAction

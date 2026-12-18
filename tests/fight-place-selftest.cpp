@@ -882,13 +882,133 @@ void PlaceBackFacts()
     Check(4, latch.rows == BACK && latch.anchor == 0, "a row of the new target names no old anchor");
     // extra-reach-ends (CF.120): the walk-in's reach and anchor end with the extra role's node, the row stays on
     FP::Latch walked;
-    FP::Allow(walked, REACH, 1, 7, 5.0f);
+    FP::Allow(walked, REACH, 1, 7, 5.0f, true);
+    bool const melee = walked.melee;
+    FP::Allow(walked, PLACE, 1, 0, 0.0f);
+    Check(0, melee && walked.melee, "a melee grant names a melee reach; a row with no reach keeps it");
     FP::RoleReach(walked);
-    Check(4, walked.rows == REACH && walked.anchor == 0 && walked.reach == 0.0f && walked.target == 1,
+    Check(4,
+          walked.rows == (REACH | PLACE) && walked.anchor == 0 && walked.reach == 0.0f && !walked.melee &&
+              walked.target == 1,
           "an extra role's reach ends with its node: anchor and reach the role's, the row kept");
     place.f.allowPlace = (latch.rows & PLACE) != 0;
     Step(place, s, false);
     Check(4, Find(s, Rank::FightPlace, SR::Kind::Within) < 0, "no place row outlives its target");
+}
+
+// CF.122: walk first. A melee reach row on, beyond it, under Fight's order: the gate refuses the casts a move breaks;
+// in reach, under no order, or for a spell or heal reach: not. A bot that steps without casting 3 s and gains under
+// 0.5 yd gets its casts back until a gain or a new anchor or reach; a step a cast holds runs no clock
+void WalkFirst()
+{
+    currentCase = "walk-first";
+    StepOut s;
+    auto const walker = [](float x)
+    {
+        Fight w = Base(FP::Role::Melee, 5.0f, x, 0.0f);
+        w.f.reachMelee = true;
+        return w;
+    };
+    // One step that does not move the bot, 0.2 s on
+    auto const stand = [&s](Fight& w)
+    {
+        Step(w, s, false);
+        w.f.nowMs += 200;
+    };
+    Fight w = walker(12.0f);
+    stand(w);
+    Check(0, s.r.why == FP::Why::Entries && s.r.walkFirst, "beyond a melee reach under Fight's order: walk first");
+    w = walker(3.0f);
+    stand(w);
+    Check(0, s.r.why == FP::Why::Entries && !s.r.walkFirst, "in reach: no walk first");
+    w = walker(12.0f);
+    w.f.allowReach = false;
+    stand(w);
+    Check(0, !s.r.walkFirst, "with the reach row off: no walk first");
+    w = walker(12.0f);
+    w.f.flees = true;
+    stand(w);
+    Check(0, !s.r.walkFirst, "a flight: no walk first");
+    w = walker(12.0f);
+    w.f.stays = true;
+    stand(w);
+    Check(0, !s.r.walkFirst, "stay: no walk first");
+    w = walker(12.0f);
+    w.f.foreignMoves = true;
+    stand(w);
+    Check(0, s.r.why == FP::Why::ForeignMove && !s.r.walkFirst, "a foreign move: no walk first");
+    w = walker(12.0f);
+    w.f.targetInSight = false;
+    stand(w);
+    Check(0, s.r.why == FP::Why::Path && !s.r.walkFirst, "a path: no walk first");
+    w = walker(12.0f);
+    w.f.cannotOrder = true;
+    stand(w);
+    Check(0, s.r.why == FP::Why::CannotOrder && !s.r.walkFirst, "the layer cannot order: no walk first");
+    bool walks = true;
+    w = walker(12.0f);
+    for (int step = 0; step < 40 && ToUnit(w, 1) > w.f.reach; ++step)
+    {
+        Step(w, s);
+        walks = walks && (s.r.inReach || s.r.walkFirst);
+    }
+    Step(w, s);
+    Check(0, walks && s.r.inReach && !s.r.walkFirst, "a walk that gains stays first until in reach, then ends");
+
+    currentCase = "walk-first-spell";
+    w = Base(FP::Role::Ranged, 30.0f, 35.0f, 0.0f);
+    stand(w);
+    Check(0, s.r.why == FP::Why::Entries && !s.r.inReach && !s.r.walkFirst, "beyond a spell reach: no walk first");
+    w = Base(FP::Role::Healer, 20.0f, 25.0f, 0.0f);
+    stand(w);
+    Check(0, s.r.why == FP::Why::Entries && !s.r.inReach && !s.r.walkFirst, "beyond a heal reach: no walk first");
+
+    currentCase = "walk-first-ends";
+    w = walker(12.0f);
+    int gaveUp = 0;
+    bool firstWhileYoung = true;
+    for (int step = 0; step < 20; ++step)
+    {
+        stand(w);
+        gaveUp += s.r.walkGaveUp ? 1 : 0;
+        if (step < 14)
+            firstWhileYoung = firstWhileYoung && s.r.walkFirst;
+    }
+    Check(0, firstWhileYoung && !s.r.walkFirst && gaveUp == 1,
+          "no 0.5 yd gain in 3 s of uncast steps ends walk first, once");
+    Check(0, FP::WalkGivenUp(w.memory, 1, 5.0f) && FP::WalkGivenUp(w.memory, 1, 5.3f),
+          "the grant finds the walk ended for the same anchor and reach");
+    Check(0, !FP::WalkGivenUp(w.memory, 2, 5.0f) && !FP::WalkGivenUp(w.memory, 1, 6.0f),
+          "a new anchor or reach finds no ended walk");
+    stand(w);
+    Check(0, !s.r.walkFirst && !s.r.walkGaveUp, "still off at a later step without gain");
+    w.f.x -= 1.0f;
+    stand(w);
+    Check(0, s.r.walkFirst, "a gain gives walk first back");
+    for (int step = 0; step < 20; ++step)
+        stand(w);
+    bool const offAgain = !s.r.walkFirst;
+    w.f.reach = 6.0f;
+    stand(w);
+    Check(0, offAgain && s.r.walkFirst, "a new reach gives walk first back");
+    for (int step = 0; step < 20; ++step)
+        stand(w);
+    bool const offThird = !s.r.walkFirst;
+    UnitOf(w, 1).id = 2;
+    w.f.targetId = 2;
+    stand(w);
+    Check(0, offThird && s.r.walkFirst, "a new anchor gives walk first back");
+
+    currentCase = "walk-first-cast";
+    w = walker(12.0f);
+    w.f.casting = true;
+    for (int step = 0; step < 16; ++step)
+        stand(w);
+    bool const casts = s.r.walkFirst;
+    w.f.casting = false;
+    for (int step = 0; step < 5; ++step)
+        stand(w);
+    Check(0, casts && s.r.walkFirst, "3 s held by a cast and 1 s uncast: still walk first");
 }
 
 // The largest picture: UNITS_MAX creatures fighting the group, three areas, a cast, the place. The rows come first;
@@ -1472,6 +1592,7 @@ void HandMade()
     PlaceYields();
     BackGains();
     PlaceBackFacts();
+    WalkFirst();
     Full();
 }
 
@@ -1483,7 +1604,7 @@ struct MutantRow
     int invariant;
 };
 
-constexpr std::array<MutantRow, 14> MUTANTS{{
+constexpr std::array<MutantRow, 18> MUTANTS{{
     {FP::Mutant::RefusesForeign, "refuses a movement that is not the layer's", 1},
     {FP::Mutant::KeepOutsAlone, "tests each keep-out alone", 2},
     {FP::Mutant::HoldBelowReach, "holds the cast below the reach", 3},
@@ -1498,6 +1619,10 @@ constexpr std::array<MutantRow, 14> MUTANTS{{
     {FP::Mutant::SearchEndsWithHarm, "stops searching when the harm stops", 0},
     {FP::Mutant::UnknownDpsZero, "reads an unknown damage as none", 0},
     {FP::Mutant::ExtraReachOutlivesNode, "keeps an extra role's reach past its node", 4},
+    {FP::Mutant::WalkFirstOff, "never walks first", 0},
+    {FP::Mutant::WalkFirstAnyReach, "walks first to any reach", 0},
+    {FP::Mutant::WalkFirstForever, "walks first without end", 0},
+    {FP::Mutant::WalkClockUnderHold, "runs the walk's clock under a cast's hold", 0},
 }};
 
 void Mutants()

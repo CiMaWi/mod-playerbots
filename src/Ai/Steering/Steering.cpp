@@ -696,7 +696,15 @@ FightPlaceRules::Latch LatchOf(Store const& store)
     latch.target = store.fightLatchTarget;
     latch.anchor = store.fightAnchor;
     latch.reach = store.fightReach;
+    latch.melee = store.fightMelee;
     return latch;
+}
+
+// CF.122: the bound ended the walk to this anchor and reach (the latched anchor when the grant names none)
+bool WalkGivenUpFor(Store const& store, std::uint64_t anchorId, float reach)
+{
+    return FightPlaceRules::WalkGivenUp(store.fightMemory, anchorId ? anchorId : store.fightAnchor,
+                                        reach > 0.0f ? reach : store.fightReach);
 }
 
 void SetLatch(Store& store, FightPlaceRules::Latch const& latch)
@@ -705,6 +713,7 @@ void SetLatch(Store& store, FightPlaceRules::Latch const& latch)
     store.fightLatchTarget = latch.target;
     store.fightAnchor = latch.anchor;
     store.fightReach = latch.reach;
+    store.fightMelee = latch.melee;
 }
 
 // A tank's FightPlace fact (TankFaceAction's group angle): the direction from the target to the group's ranged
@@ -967,6 +976,8 @@ void ForgetFight(Store& store)
     store.fightAllow = 0;
     store.fightAnchor = 0;
     store.fightReach = 0.0f;
+    store.fightMelee = false;
+    store.fightWalkFirst = false;
     store.fightMemory = FightPlaceRules::Memory{};
     store.fightRefused = false;
     store.fightForeign = false;
@@ -1566,12 +1577,10 @@ float DefaultReach(FightPlaceRules::Role role, SteeringRules::Unit const* target
 bool CastingNow(Player* bot)
 {
     Spell const* cast = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL);
-    if (cast && cast->getState() == SPELL_STATE_PREPARING && cast->GetCastTime() > 0 &&
-        (cast->GetSpellInfo()->InterruptFlags & SPELL_INTERRUPT_FLAG_MOVEMENT))
+    if (cast && cast->getState() == SPELL_STATE_PREPARING && MoveBreaks(cast->GetSpellInfo(), cast->GetCastTime()))
         return true;
     Spell const* channel = bot->GetCurrentSpell(CURRENT_CHANNELED_SPELL);
-    return channel && channel->getState() == SPELL_STATE_CASTING &&
-           (channel->GetSpellInfo()->ChannelInterruptFlags & AURA_INTERRUPT_FLAG_MOVE);
+    return channel && channel->getState() == SPELL_STATE_CASTING && MoveBreaks(channel->GetSpellInfo(), 0);
 }
 
 // FP4's sight of the anchor, asked of the engine at most every SIGHT_RECHECK_MS (the near fill's pace), from the bot's
@@ -1684,6 +1693,8 @@ void KeepFight(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now,
     if (!FightAreaRules::FightRuns(casting, refused, (store.fightAllow & FIGHT_LATCHED) != 0, FactAreas(store)))
     {
         store.fightWhyAnchor = 0;
+        store.fightWalkFirst = false;
+        store.fightMemory.walk = FightPlaceRules::Walk{};
         SteeringRules::Clear(store.list, fight);
         FightLeft(bot, store, held, FightPlaceRules::Why::Entries);
         return;
@@ -1714,6 +1725,9 @@ void KeepFight(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now,
     SteeringRules::Unit const* anchor = FightPlaceRules::Find(f, f.targetId);
     bool const latched = (store.fightAllow & FIGHT_LATCHED) != 0;
     f.reach = latched && store.fightReach > 0.0f ? store.fightReach : DefaultReach(store.fightRole, anchor);
+    f.reachMelee = latched && store.fightReach > 0.0f ? store.fightMelee
+                                                      : store.fightRole == FightPlaceRules::Role::Melee ||
+                                                            store.fightRole == FightPlaceRules::Role::Tank;
     // FP4's facts, asked only while a row that moves the bot is on: the anchor's height, its sight within FAR_YARDS,
     // and the floor of the straight line to the reach's edge
     if (anchor && latched)
@@ -1762,6 +1776,10 @@ void KeepFight(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now,
         FightPlaceRules::Entries(f, store.fightMemory, entries.data(), entries.size());
     PlaceRestRow(bot, store.fightMemory, result.memory);
     store.fightMemory = result.memory;
+    // CF.122: the cast gate reads the step's walk first; the bound's end writes its row
+    store.fightWalkFirst = result.walkFirst;
+    if (result.walkGaveUp && EventLog::Wanted(EventLog::EventType::Steer))
+        EventLog::Emit(bot, EventLog::EventType::Steer, "walk first gave up", 0, 0);
     // CF.114: other code's point move ended the place row; only its action's grant switches it on again
     if (result.placeYields)
     {
@@ -2389,7 +2407,7 @@ void EndFight(PlayerbotAI* botAI)
     botAI->AddWork(BotWork::Steer);
 }
 
-bool FightAllow(PlayerbotAI* botAI, FightRow row, bool on, std::uint64_t anchorId, float reach)
+bool FightAllow(PlayerbotAI* botAI, FightRow row, bool on, std::uint64_t anchorId, float reach, bool melee, bool beyond)
 {
     Store* store = botAI->steering.get();
     if (!store || !store->fightArmed)
@@ -2406,12 +2424,16 @@ bool FightAllow(PlayerbotAI* botAI, FightRow row, bool on, std::uint64_t anchorI
         if (bit & FIGHT_LATCHED)
         {
             FightPlaceRules::Latch latch = LatchOf(*store);
-            FightPlaceRules::Allow(latch, bit, selected, anchorId, reach);
+            FightPlaceRules::Allow(latch, bit, selected, anchorId, reach, melee);
             SetLatch(*store, latch);
         }
         else
             store->fightAllow = static_cast<std::uint8_t>(store->fightAllow | bit);
     }
+    // CF.122: the grant of a melee reach the bot stands beyond refuses the casts a move breaks at once, so the pass
+    // that decides the walk starts none (the step keeps it; a walk the bound ended stays ended)
+    if (row == FightRow::Reach)
+        store->fightWalkFirst = on && melee && beyond && !WalkGivenUpFor(*store, anchorId, reach);
     if (store->fightAllow == before)
         return true;
     store->due = true;
@@ -2488,6 +2510,18 @@ bool FightRowOn(PlayerbotAI* botAI, FightRow row)
 {
     Store const* store = botAI->steering.get();
     return store && store->fightArmed && (store->fightAllow & FightBit(row));
+}
+
+bool FightWalkFirst(PlayerbotAI* botAI)
+{
+    Store const* store = botAI->steering.get();
+    return store && store->fightArmed && store->fightWalkFirst;
+}
+
+bool MoveBreaks(SpellInfo const* info, std::int32_t castMs)
+{
+    return (castMs > 0 && (info->InterruptFlags & SPELL_INTERRUPT_FLAG_MOVEMENT)) ||
+           (info->IsChanneled() && (info->ChannelInterruptFlags & AURA_INTERRUPT_FLAG_MOVE));
 }
 
 void FightMoveRefused(PlayerbotAI* botAI)

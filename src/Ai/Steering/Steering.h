@@ -21,6 +21,7 @@ class ChatHandler;
 class Multiplier;
 class Player;
 class PlayerbotAI;
+class SpellInfo;
 class Unit;
 
 // The steering layer's game side (awareness-2 AS5b; INTERFACE.md §3, §5, §7, §10, §13). Sources add ranked entries
@@ -146,7 +147,9 @@ struct Store
     // The fight source (CF13c, PHASES-D-E.md FP1 to FP5; FightPlaceRules.h): armed from the fight's start to its end,
     // its entries computed anew at every step. The rule's memory; the bot's role, read at the start; the rows switched
     // on (FP2: a bit per FightRow; Danger from the start, the others until the selected target changes from
-    // fightLatchTarget) with the reach's anchor and yards an action latched; when a row was last refused only because
+    // fightLatchTarget) with the reach's anchor and yards an action latched (and whether a melee reach named them);
+    // whether the cast gate refuses the casts a move breaks while the bot walks to that melee reach (CF.122, the
+    // step's walkFirst, set early by the grant); when a row was last refused only because
     // the bot moved (FP5); FP3's clocks: since when a movement not the layer's has the bot, when the AI's last raw move
     // went through; the anchor's sight as last asked; the last step's why for the anchor of an on reach row (FP4: the
     // action orders the path; 0: no such step); per unit of `units` whether it fights the bot or its group; counters:
@@ -158,6 +161,8 @@ struct Store
     std::uint64_t fightLatchTarget = 0;
     std::uint64_t fightAnchor = 0;
     float fightReach = 0.0f;
+    bool fightMelee = false;
+    bool fightWalkFirst = false;
     bool fightRefused = false;
     std::uint32_t fightRefusedMs = 0;
     bool fightForeign = false;
@@ -282,8 +287,10 @@ void BeginFight(PlayerbotAI* botAI);
 void EndFight(PlayerbotAI* botAI);
 // FP2: an action switches its row on, for the anchor (`anchorId`: the target, a healer's patient; 0 keeps the last)
 // within `reach` yd of its centre, or off (a veto). A row switched on stays on until the bot's selected target changes
-// or the fight ends. False when no fight is armed: the action moves as before
-bool FightAllow(PlayerbotAI* botAI, FightRow row, bool on, std::uint64_t anchorId = 0, float reach = 0.0f);
+// or the fight ends. False when no fight is armed: the action moves as before. CF.122: a reach the melee reach action
+// names is `melee`; with the bot `beyond` it the cast gate refuses the casts a move breaks at once (FightWalkFirst)
+bool FightAllow(PlayerbotAI* botAI, FightRow row, bool on, std::uint64_t anchorId = 0, float reach = 0.0f,
+                bool melee = false, bool beyond = false);
 // FP4: the last step with the reach row on for `anchorId` left the approach to the action's path (Why Path or
 // CannotOrder). False before such a step ran: the action waits one step
 bool FightWantsPath(PlayerbotAI* botAI, std::uint64_t anchorId);
@@ -302,6 +309,12 @@ void FightRoleReach(PlayerbotAI* botAI, std::uint32_t node);
 void FightRowVetoed(PlayerbotAI* botAI, FightRow row, Multiplier* by);
 // FP5: a row was refused only because the bot moves; in its role's reach the bot stands for REFUSED_HOLD_MS
 void FightMoveRefused(PlayerbotAI* botAI);
+// CF.122: the bot walks to a melee reach it stands beyond: the cast gate refuses a spell a move breaks as while it
+// moves. One bit
+bool FightWalkFirst(PlayerbotAI* botAI);
+// FP5's hold predicate for a spell (FightHold, CastingNow and the cast gate share it): a cast of `castMs` that a move
+// breaks, or a channel that a move breaks
+bool MoveBreaks(SpellInfo const* info, std::int32_t castMs);
 // CF.103: Fight's own order moves the bot now. O(list)
 bool FightMoves(PlayerbotAI* botAI);
 // The step, from the early block while BotWork::Steer is set; it never takes the update

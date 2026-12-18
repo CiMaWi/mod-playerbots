@@ -102,20 +102,24 @@ constexpr float FIXED_STEP_YARDS = 5.0f;  // the mutant's step out of an area, w
 enum class Mutant : std::uint8_t
 {
     None,
-    RefusesForeign,         // I-FP1: gives its entries while a movement that is not the layer's has the bot
-    KeepOutsAlone,          // I-FP2: lifts a keep-out only when it alone closes the reach region
-    HoldBelowReach,         // I-FP3: the cast's hold ranked below the reach
-    RowOutlivesTarget,      // I-FP4: the reach row stays on the first target
-    ReachOutOnly,           // I-FP5: the reach row only while out of reach
-    FixedStep,              // I-FP6: a fixed 5 yd step out of an area
-    LatchOutlivesTarget,    // I-FP4: a new selection keeps the rows an action switched on (place, back)
-    PlaceTouchesTarget,     // FP5: the place's disc reaches the target's centre (CF13b's half-reach disc)
-    PlaceOutlivesForeign,   // CF.114: the place row survives a point move of other code
-    AreasFirstOnly,         // I-FP6 (FightAreaRules, CF.116): the merge keeps only the first hit
-    GateIgnoresAreas,       // CF.116: Fight's gate ignores the areas the facts hold
-    SearchEndsWithHarm,     // CF.116: a search is due only while harmed, not while the last one found an area
-    UnknownDpsZero,         // CF.116: an unknown damage per second is read as 0
-    ExtraReachOutlivesNode  // CF.120: an extra role's reach outlives the node that granted it
+    RefusesForeign,          // I-FP1: gives its entries while a movement that is not the layer's has the bot
+    KeepOutsAlone,           // I-FP2: lifts a keep-out only when it alone closes the reach region
+    HoldBelowReach,          // I-FP3: the cast's hold ranked below the reach
+    RowOutlivesTarget,       // I-FP4: the reach row stays on the first target
+    ReachOutOnly,            // I-FP5: the reach row only while out of reach
+    FixedStep,               // I-FP6: a fixed 5 yd step out of an area
+    LatchOutlivesTarget,     // I-FP4: a new selection keeps the rows an action switched on (place, back)
+    PlaceTouchesTarget,      // FP5: the place's disc reaches the target's centre (CF13b's half-reach disc)
+    PlaceOutlivesForeign,    // CF.114: the place row survives a point move of other code
+    AreasFirstOnly,          // I-FP6 (FightAreaRules, CF.116): the merge keeps only the first hit
+    GateIgnoresAreas,        // CF.116: Fight's gate ignores the areas the facts hold
+    SearchEndsWithHarm,      // CF.116: a search is due only while harmed, not while the last one found an area
+    UnknownDpsZero,          // CF.116: an unknown damage per second is read as 0
+    ExtraReachOutlivesNode,  // CF.120: an extra role's reach outlives the node that granted it
+    WalkFirstOff,            // CF.122: a walk to a melee reach never refuses the casts a move breaks
+    WalkFirstAnyReach,       // CF.122: ... a walk to any reach does, a spell's or a heal's too
+    WalkFirstForever,        // CF.122: ... and the walk that gains nothing never gives them back
+    WalkClockUnderHold       // CF.122: the walk's clock runs while a cast holds the bot
 };
 
 inline Mutant mutant = Mutant::None;
@@ -158,6 +162,8 @@ struct Facts
     // table names for a state (spec::OptionRole)
     std::uint64_t targetId = 0;
     float reach = 0.0f;
+    // CF.122: the reach is a melee reach (one the melee reach action named; with none named, a Melee or Tank role's)
+    bool reachMelee = false;
     // FP4: the approach is a path when the target is out of sight, higher or lower than the reach allows, or the
     // straight line to it has no floor (and beyond FAR_YARDS, measured here)
     bool targetInSight = true;
@@ -196,7 +202,19 @@ struct Facts
     std::uint32_t sinceForeignStopMs = NEVER_MS;
 };
 
-// What the rule keeps between steps: FightPlace's tries on the target
+// CF.122's walk to a melee reach: its anchor and reach, the fewest yards beyond the reach so far, the last step's time,
+// the time of the steps no cast held since the last gain, and whether the bound ended it
+struct Walk
+{
+    std::uint64_t anchor = 0;
+    float reach = 0.0f;
+    float bestBeyond = 0.0f;
+    std::uint32_t lastMs = 0;
+    std::uint32_t uncastMs = 0;
+    bool gaveUp = false;
+};
+
+// What the rule keeps between steps: FightPlace's tries on the target; the walk to a melee reach
 struct Memory
 {
     std::uint64_t targetId = 0;
@@ -205,6 +223,7 @@ struct Memory
     std::uint8_t failed = 0;
     bool resting = false;
     std::uint32_t restEndsMs = 0;
+    Walk walk;
 };
 
 enum class Why : std::uint8_t
@@ -229,6 +248,8 @@ struct Result
     float liveSeconds = 0.0f;
     std::uint8_t lifted = 0;   // keep-outs re-ranked at FightKeepLow
     bool placeYields = false;  // CF.114: a point move of other code ended the place row
+    bool walkFirst = false;    // CF.122: the cast gate refuses the casts a move breaks (the bot walks to melee first)
+    bool walkGaveUp = false;   // ... and the bound ended that at this step
     Memory memory;
 };
 
@@ -368,6 +389,7 @@ struct Latch
     std::uint64_t target = 0;  // the target selected when they went on
     std::uint64_t anchor = 0;  // the anchor an action named; 0: the selected target
     float reach = 0.0f;        // the reach an action named; 0: the role's
+    bool melee = false;        // CF.122: that reach is a melee reach (the melee reach action named it)
 };
 
 // A new selection ends the latched rows, and their anchor and reach with them
@@ -386,15 +408,20 @@ inline void Select(Latch& latch, std::uint64_t selected)
     latch.target = selected;
 }
 
-// An action switches a latched row on for the selected target, with its anchor and reach (0 keeps the last)
-inline void Allow(Latch& latch, std::uint8_t row, std::uint64_t selected, std::uint64_t anchor, float reach)
+// An action switches a latched row on for the selected target, with its anchor and reach (0 keeps the last), the reach
+// a melee one or not
+inline void Allow(Latch& latch, std::uint8_t row, std::uint64_t selected, std::uint64_t anchor, float reach,
+                  bool melee = false)
 {
     Select(latch, selected);
     latch.rows = static_cast<std::uint8_t>(latch.rows | row);
     if (anchor)
         latch.anchor = anchor;
     if (reach > 0.0f)
+    {
         latch.reach = reach;
+        latch.melee = melee;
+    }
 }
 
 // CF.120: the extra role's node that named the reach is no longer due: anchor and reach return to the role's, the
@@ -407,6 +434,66 @@ inline void RoleReach(Latch& latch)
 #endif
     latch.anchor = 0;
     latch.reach = 0.0f;
+    latch.melee = false;
+}
+
+// CF.122: the same walk: its anchor, and a reach that moved less than PROGRESS_YARDS (a grant's flat yards follow the
+// height difference)
+inline bool SameWalk(Walk const& walk, std::uint64_t anchor, float reach)
+{
+    return walk.anchor && walk.anchor == anchor && std::fabs(walk.reach - reach) <= SteeringRules::PROGRESS_YARDS;
+}
+
+// CF.122: the bound ended the walk to this anchor and reach (a grant then sets no walk first)
+inline bool WalkGivenUp(Memory const& m, std::uint64_t anchor, float reach)
+{
+    return m.walk.gaveUp && SameWalk(m.walk, anchor, reach);
+}
+
+// CF.122: one step of a walk to a melee reach the bot stands `beyond` yd outside. Walk first holds until the steps no
+// cast holds gain under PROGRESS_YARDS in NO_PROGRESS_MS; then it stays off until a gain or a new anchor or reach
+inline void WalkStep(Facts const& f, float beyond, Walk const& before, Result& r)
+{
+    Walk& walk = r.memory.walk;
+    if (!SameWalk(before, f.targetId, f.reach))
+    {
+        walk = Walk{};
+        walk.anchor = f.targetId;
+        walk.reach = f.reach;
+        walk.bestBeyond = beyond;
+        walk.lastMs = f.nowMs;
+    }
+    else
+    {
+        walk = before;
+        std::uint32_t const elapsed = f.nowMs - walk.lastMs;
+        walk.lastMs = f.nowMs;
+        bool clock = !f.casting;
+#ifdef FIGHT_PLACE_RULES_MUTANTS
+        clock = clock || mutant == Mutant::WalkClockUnderHold;
+#endif
+        if (beyond <= walk.bestBeyond - SteeringRules::PROGRESS_YARDS)
+        {
+            walk.bestBeyond = beyond;
+            walk.uncastMs = 0;
+            walk.gaveUp = false;
+        }
+        else if (clock && !walk.gaveUp)
+            walk.uncastMs += elapsed;
+        bool ends = !walk.gaveUp && walk.uncastMs >= SteeringRules::NO_PROGRESS_MS;
+#ifdef FIGHT_PLACE_RULES_MUTANTS
+        ends = ends && mutant != Mutant::WalkFirstForever;
+#endif
+        if (ends)
+        {
+            walk.gaveUp = true;
+            r.walkGaveUp = true;
+        }
+    }
+    r.walkFirst = !walk.gaveUp;
+#ifdef FIGHT_PLACE_RULES_MUTANTS
+    r.walkFirst = r.walkFirst && mutant != Mutant::WalkFirstOff;
+#endif
 }
 
 // One step of Fight (FP1): its entries into `out`, or no order and why. `kept` is the memory the last step returned
@@ -434,6 +521,9 @@ inline Result Entries(Facts const& f, Memory const& kept, Entry* out, std::size_
             m.targetId = first;
 #endif
     }
+    // CF.122: the walk goes on only at a step that walks it (WalkStep); every other step ends it
+    Walk const walked = m.walk;
+    m.walk = Walk{};
     // FP3: with Fight the only source, a movement that is not the layer's own has the bot until it ended; FP4's path
     // is Fight's own order, so it waits too (CF13f)
     bool refuses = false;
@@ -481,6 +571,13 @@ inline Result Entries(Facts const& f, Memory const& kept, Entry* out, std::size_
     }
     r.why = Why::Entries;
     bool const reachOn = target && f.allowReach;
+    // CF.122: beyond a melee reach under Fight's order the bot walks first
+    bool melee = f.reachMelee;
+#ifdef FIGHT_PLACE_RULES_MUTANTS
+    melee = melee || mutant == Mutant::WalkFirstAnyReach;
+#endif
+    if (reachOn && melee && !r.inReach)
+        WalkStep(f, Length(Sub(Point{target->x, target->y}, bot)) - f.reach, walked, r);
 
     // FightDanger: the DANGER_ROWS_MAX areas whose keep-out the bot stands in or could walk into over the horizon
     std::array<std::size_t, DANGER_ROWS_MAX> danger{};
