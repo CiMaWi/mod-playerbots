@@ -347,16 +347,11 @@ bool NewRpgDoQuestAction::DoIncompleteQuest(NewRpgInfo::DoQuest& data)
     return false;
 }
 
-bool NewRpgDoQuestAction::EngageHeld(NewRpgInfo::DoQuest& data)
+NewRpgDoQuestAction::HeldWork NewRpgDoQuestAction::HeldWorkOf(NewRpgInfo::DoQuest& data)
 {
     if (data.assist)
-        return EngageTarget(data);  // WS18e: a mate's foe is fought whatever the order's work
+        return HeldWork::Target;  // WS18e: a mate's foe is fought whatever the order's work
     using Planner::QuestExec::Work;
-    // Planner-3 PV5 (QuestFieldExec::KeepsApproach): a trip first taken for another target is dropped before this
-    // target's approach
-    ApproachView const approach = ApproachState();
-    if (!Planner::QuestFieldExec::KeepsApproach(approach.byTrip, approach.object == data.targetGuid))
-        DropApproach();
     bool const objects = data.work == static_cast<uint8>(Work::Object) || data.work == static_cast<uint8>(Work::Chest);
     bool const talk = data.work == static_cast<uint8>(Work::Talk);
     bool const uses = data.work == static_cast<uint8>(Work::Use) || data.work == static_cast<uint8>(Work::Cast);
@@ -368,13 +363,64 @@ bool NewRpgDoQuestAction::EngageHeld(NewRpgInfo::DoQuest& data)
         Unit const* held = botAI->GetUnit(data.targetGuid);
         uint32 const entry = held ? held->GetEntry() : data.targetGuid.GetEntry();
         if (chain.talker && entry == chain.talker)
-            return EngageTalk(data);
+            return HeldWork::Talk;
         if (std::find(chain.foes.begin(), chain.foes.end(), entry) != chain.foes.end())
-            return EngageTarget(data);
+            return HeldWork::Target;
     }
     if (data.work == static_cast<uint8>(Work::Beat))
-        return EngageBeat(data);  // questing-4 QU25
-    return objects ? EngageObject(data) : (talk ? EngageTalk(data) : (uses ? EngageUse(data) : EngageTarget(data)));
+        return HeldWork::Beat;  // questing-4 QU25
+    return objects ? HeldWork::Object : (talk ? HeldWork::Talk : (uses ? HeldWork::Use : HeldWork::Target));
+}
+
+bool NewRpgDoQuestAction::EngageHeld(NewRpgInfo::DoQuest& data)
+{
+    if (data.assist)
+        return EngageTarget(data);
+    // Planner-3 PV5 (QuestFieldExec::KeepsApproach): a trip first taken for another target is dropped before this
+    // target's approach
+    ApproachView const approach = ApproachState();
+    if (!Planner::QuestFieldExec::KeepsApproach(approach.byTrip, approach.object == data.targetGuid))
+        DropApproach();
+    switch (HeldWorkOf(data))
+    {
+        case HeldWork::Talk:
+            return EngageTalk(data);
+        case HeldWork::Object:
+            return EngageObject(data);
+        case HeldWork::Use:
+            return EngageUse(data);
+        case HeldWork::Beat:
+            return EngageBeat(data);
+        case HeldWork::Target:
+            break;
+    }
+    return EngageTarget(data);
+}
+
+namespace
+{
+// The quest status's data and the bot's executor (the context's one instance), or nullptrs
+std::pair<NewRpgInfo::DoQuest*, Action*> QuestExecutor(PlayerbotAI* botAI)
+{
+    auto* data = std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data);
+    if (!data || data->targetGuid.IsEmpty())
+        return {nullptr, nullptr};
+    return {data, botAI->GetAiObjectContext()->GetAction("new rpg do quest")};
+}
+}  // namespace
+
+bool NewRpgDoQuestAction::KillsHeld(PlayerbotAI* botAI)
+{
+    auto const [data, action] = QuestExecutor(botAI);
+    auto* executor = dynamic_cast<NewRpgDoQuestAction*>(action);
+    return executor && executor->HeldWorkOf(*data) == HeldWork::Target;
+}
+
+bool NewRpgDoQuestAction::EngageOnWay(PlayerbotAI* botAI)
+{
+    auto const [data, action] = QuestExecutor(botAI);
+    auto* executor = dynamic_cast<NewRpgDoQuestAction*>(action);
+    return executor && executor->EngageTarget(*data);
 }
 
 bool NewRpgDoQuestAction::SeekHeld(NewRpgInfo::DoQuest& data, uint32 only)

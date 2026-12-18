@@ -475,6 +475,12 @@ bool RowWorks(Row const& row)
         return untouched && NearSpent(NEARSPENT) && NearSpent(HOLD | NEARSPENT) && !NearSpent(0) &&
                !NearSpent(STATES & ~NEARSPENT) && !NearSpent(HOLD) && (NEARSPENT & HOLD) == 0 &&
                !EndsStatus(0, NEARSPENT);
+    // Only firstfight prices the bot's fight at the first fight's default (awareness-3 AT61b): nothing on the bot
+    // changes, the hold never sets it, it ends no status
+    if (name == "firstfight")
+        return untouched && FirstFight(FIRSTFIGHT) && FirstFight(HOLD | FIRSTFIGHT) && !FirstFight(0) &&
+               !FirstFight(STATES & ~FIRSTFIGHT) && !FirstFight(HOLD) && (FIRSTFIGHT & HOLD) == 0 &&
+               !EndsStatus(0, FIRSTFIGHT);
     // Only quickorder quickens the bot's field orders (questing-4 QU55): nothing on the bot changes, the hold never
     // sets it, it ends no status
     if (name == "quickorder")
@@ -598,7 +604,7 @@ void TestTable()
               "shortgiveup, walkflush, casttrace, anypath, shortavoid, agedeath, passive, nofactory, "
               "freewalk, often, noprofession, ghoststall, slowplan, noauction, joins, nomeet, leavehold, nogrind, "
               "holder, bidleast, bidworth, bidend, flipper, noretreat, asplayer, redirect, nodraw, quickorder, "
-              "clientlog, steer, slow, qgroups, takequest, noleave, nearspent",
+              "clientlog, steer, slow, qgroups, takequest, noleave, nearspent, firstfight",
           "names: every row for refusals");
     Check(
         Parse("flyfail").set == FLYFAIL && Format(FLYFAIL | NOFIGHT) == "nofight,flyfail" && (FLY_FAILS & CHOICES) == 0,

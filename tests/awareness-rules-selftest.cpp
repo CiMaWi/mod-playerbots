@@ -11911,6 +11911,36 @@ void TestAw56Replay(char const* file)
 }
 
 // LT1b: the trail the bot keeps as it walks (it feeds the flight's entry)
+// AT61 (§3.13 rule 2): the bot's own fight time is the plain mean of its won fights against one creature, 10 s before
+// the first; a death, a flight, a split or logout, a second enemy or a player teach it nothing
+void TestAt61FightTime()
+{
+    FightTime time;
+    Check(FightSecondsOf(time) == FIGHT_SECONDS_FIRST, "AT61: before any fight the fight time is not 10 s");
+    FightLesson won;
+    won.closed = true;
+    won.enemies = 1;
+    won.lowestPct = 60.0f;
+    time = Timed(time, won, false, 6000);
+    Check(FightSecondsOf(time) == 6.0f, "AT61: one won fight of 6 s does not give 6 s");
+    FightLesson died = won;
+    died.died = true;
+    FightLesson split = won;
+    split.closed = false;
+    FightLesson two = won;
+    two.enemies = 2;
+    FightLesson player = won;
+    player.creaturesOnly = false;
+    FightTime const kept = time;
+    for (FightLesson const& fight : {died, split, two, player})
+        time = Timed(time, fight, false, 30000);
+    time = Timed(time, won, true, 30000);
+    Check(time.won == kept.won && time.seconds == kept.seconds,
+          "AT61: a death, a split, a second enemy, a player or a flight counts toward the fight time");
+    time = Timed(time, won, false, 12000);
+    Check(FightSecondsOf(time) == 9.0f, "AT61: won fights of 6 s and 12 s do not give 9 s");
+}
+
 void TestLt1bTrail()
 {
     // The walk in from 60 yd south; a step under TRAIL_STEP_YARDS keeps nothing
@@ -15256,6 +15286,7 @@ int main(int argc, char** argv)
     TestAt4aNamed();
     TestAt4aPrice();
     TestLt1bTrail();
+    TestAt61FightTime();
     TestAw56Replay(argc > 2 ? argv[2] : "tests/data/aw-fights.tsv");
     TestAt4bReplay(argc > 4 ? argv[4] : "tests/data/aw-fights-multi.tsv");
     TestAt5aNamed();

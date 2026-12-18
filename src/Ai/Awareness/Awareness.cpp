@@ -1442,6 +1442,14 @@ AwarenessRules::HoldAct HoldOff(PlayerbotAI* botAI, bool left, std::uint32_t loo
 
 std::uint32_t WorthHundredths(PlayerbotAI* botAI) { return static_cast<std::uint32_t>(WorthNow(botAI) * 100.0 + 0.5); }
 
+float FightSeconds(PlayerbotAI* botAI)
+{
+    // AT61b: a test's bot under `firstfight` is priced as one that has won no fight yet
+    if (!botAI || !botAI->awareness || TestConstraints::FirstFight(botAI->testConstraints))
+        return AwarenessRules::FIGHT_SECONDS_FIRST;
+    return AwarenessRules::FightSecondsOf(botAI->awareness->fightTime);
+}
+
 Rank RankOf(CreatureTemplate const* creatureTemplate)
 {
     return creatureTemplate->HasFlagsExtra(CREATURE_FLAG_EXTRA_DUNGEON_BOSS)
@@ -2844,6 +2852,9 @@ void OnFightClose(PlayerbotAI* botAI)
                                                                        store.fightOwnStartPct,
                                                                        std::min(store.fightOwnLowestPct, ownNow))));
     store.worth = next;
+    // AT61: the fight's seconds, from its open to its close, toward the bot's own fight time
+    store.fightTime =
+        AwarenessRules::Timed(store.fightTime, lesson, store.fled, getMSTimeDiff(store.fightStartMs, getMSTime()));
 }
 
 void OnFightTick(PlayerbotAI* botAI)

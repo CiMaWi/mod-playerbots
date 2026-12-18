@@ -127,8 +127,24 @@ class NewRpgDoQuestAction : public NewRpgBaseAction
 public:
     NewRpgDoQuestAction(PlayerbotAI* botAI) : NewRpgBaseAction(botAI, "new rpg do quest") {}
     bool Execute(Event event) override;
+    // Awareness-3 AT62 (PLAN 3.13 rule 4): the walk's attack on the order's held target is this executor's own
+    // engagement, run at once. KillsHeld: whether the held target's engagement is a fight (EngageHeld would reach
+    // EngageTarget); EngageOnWay: that engagement, called by the walk only within reach and in sight, so it orders no
+    // movement. Both false without a quest status or its executor
+    static bool KillsHeld(PlayerbotAI* botAI);
+    static bool EngageOnWay(PlayerbotAI* botAI);
 
 protected:
+    enum class HeldWork : uint8
+    {
+        Target,
+        Talk,
+        Object,
+        Use,
+        Beat
+    };
+    // The engagement the held target's work takes (EngageHeld's dispatch)
+    HeldWork HeldWorkOf(NewRpgInfo::DoQuest& data);
     bool DoIncompleteQuest(NewRpgInfo::DoQuest& data);
     bool DoCompletedQuest(NewRpgInfo::DoQuest& data);
     // WT35a: the seek of a target among the objective's entries, its engagement, and the end of a hold. only (here and
@@ -281,9 +297,14 @@ public:
     static bool ConsumeScheduledWork(PlayerbotAI* botAI);
 
 private:
-    // The far walk of the follower's legs (NewRpgTravelWalk.cpp); a status walks by GoTo and cannot call it (WT64b)
-    bool MoveFarTo(WorldPosition dest);
-    bool MoveFarToImpl(HeldTrip& travel, WorldPosition dest);
+    // The far walk of the follower's legs (NewRpgTravelWalk.cpp); a status walks by GoTo and cannot call it (WT64b).
+    // ownEnd (AT61b): the walk's own end where dest is a point on the way to it (a link's stored point, a probed
+    // point); empty: dest
+    bool MoveFarTo(WorldPosition dest, WorldPosition const& ownEnd = WorldPosition());
+    bool MoveFarToImpl(HeldTrip& travel, WorldPosition dest, WorldPosition const& ownEnd);
+    // AT61b: a walk order's own end, the waypoint (the follower's last target before the order replaced it) or the
+    // stand point round the goal; a stored or probed point ordered on the way there is a piece of the walk
+    static WorldPosition WalkOwnEnd(HeldTrip& data, TravelRoute::Point const& order);
     bool StepTravel(HeldTrip* data, TravelProgress::Overdue overdue);
     bool RequestRoute(HeldTrip& data);
     bool TakeRoute(HeldTrip& data);

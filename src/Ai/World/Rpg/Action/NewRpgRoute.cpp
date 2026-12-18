@@ -1160,8 +1160,9 @@ bool NewRpgTravelAction::StepTravel(HeldTrip* data, TravelProgress::Overdue over
                     return StartRefused(*data, true);
                 return LegFailed(*data, TravelLegs::FailReason::NoWalk);
             }
-            data->trip.lastTarget = next.target;
-            return MoveFarTo(WorldPosition(next.target.mapId, next.target.x, next.target.y, next.target.z));
+            // AT61b: the order is a piece of the walk to its own end (WalkOwnEnd)
+            return MoveFarTo(WorldPosition(next.target.mapId, next.target.x, next.target.y, next.target.z),
+                             WalkOwnEnd(*data, next.target));
         case TravelLegs::Act::UseTrigger:
             return UsePortal(*data);
         case TravelLegs::Act::UseObject:
