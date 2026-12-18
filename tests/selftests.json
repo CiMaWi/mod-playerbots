@@ -545,6 +545,13 @@
             "success": "area-rules: \\d+ passed, 0 failed"
         },
         {
+            "file": "control-rules-selftest.cpp",
+            "includes": [
+                "src/Bot/Engine"
+            ],
+            "success": "control-rules: \\d+ passed, 0 failed"
+        },
+        {
             "file": "assembly-rules-selftest.cpp",
             "includes": [
                 "src/Ai/World/Rpg",
