@@ -10,6 +10,7 @@
 #include <array>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "NamedObjectContext.h"
 #include "SpecTable.h"
@@ -46,6 +47,8 @@ public:
     void Qualify(std::string const qual) override;
     std::string const getName() override { return displayName; }
     bool IsActive() override;
+    // The row is live in this tick, without counting it for the trace (another row's gate asks it, CF.153)
+    bool Live();
     // A Form or Renewal row answers as its rule's class, so the force-rebuff cycle sees it
     bool IsBuffTrigger() override { return rule.owned && rule.owned->IsBuffTrigger(); }
     bool IsDebuffTrigger() override { return rule.owned && rule.owned->IsDebuffTrigger(); }
@@ -54,6 +57,8 @@ private:
     void Resolve();
     bool RuleHolds(uint32 now);
     bool TermHolds(spec::Term const& term, uint32 now);
+    // CF.153: a long heal yields while a relieve row of the table is live and the patient can wait
+    bool HealYields();
 
     std::string strategyName;
     size_t index = 0;
@@ -67,6 +72,10 @@ private:
 
     KindRule::Rule rule;
     spec::Gate gate = spec::Gate::None;
+    // A Heal row's yield (CF.153): the table's relieve rows, the heal's spell id and its patient's health
+    std::vector<SpecRowTrigger*> relieveRows;
+    Value<uint32>* healSpellId = nullptr;
+    Value<uint8>* patientHealth = nullptr;
     Trigger* shared = nullptr;
     spec::SharedAnswer* sharedAnswer = nullptr;
     bool ownedAnswer = false;

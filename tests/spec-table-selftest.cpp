@@ -12,7 +12,8 @@
 // relevances back to rows; the startup row checks on fake resolvers; CFK2's additions (INTERFACE §15.11): the Form
 // band and wait with the queue's count of actions pushed again, the Opener rule, a row whose action is no spell, and
 // the role nodes another role or an option adds; CF9f's Builder and Recover rules (I-C2, I-C3) and, over the 33 real
-// class tables (compiled with tests/stubs/table's Strategy.h), every Builder of a resource has a Spender of it.
+// class tables (compiled with tests/stubs/table's Strategy.h), every Builder of a resource has a Spender of it;
+// CF14d3's yield gate of the Heal rows (CF.153).
 // Build (Git Bash, module root; the class table folders too, as tests/selftests.json lists them):
 //   clang-cl /std:c++20 /EHsc /W4 /WX /I src/Bot/Engine/Table /I tests/stubs/table /I src/Ai/Class/<Class>/Table ...
 //   tests/spec-table-selftest.cpp
@@ -1260,6 +1261,29 @@ void TestFillers()
           "the accepted states are a ranged bot at range without its ranged filler's gear (a mage with no wand, a "
           "hunter with no ammunition, a druid in any gear)");
 }
+
+// CF14d3 (CF.153): every Heal row, one patient or a group, carries the yield gate; the gate is shut exactly while the
+// heal yields, and the other gates ignore the yield fact (a Form, an Opener, a row with none)
+void TestHealYieldGate()
+{
+    spec::Row const one = spec::Heal("greater heal", spec::HealthTier::Medium);
+    spec::Row const group = spec::Heal("prayer of healing", spec::HealthTier::Critical, spec::HealScope::Group);
+    Check(spec::GateOf(one) == spec::Gate::HealYield && spec::GateOf(group) == spec::Gate::HealYield,
+          "a Heal row of one patient or a group has the yield gate");
+    Check(spec::GateOpen(spec::Gate::HealYield, false, false, false) &&
+              !spec::GateOpen(spec::Gate::HealYield, false, false, true),
+          "the yield gate is shut exactly while the heal yields");
+    Check(spec::GateOpen(spec::Gate::HealYield, true, false, false) &&
+              spec::GateOpen(spec::Gate::HealYield, false, true, false),
+          "the yield gate reads neither the queue nor stealth");
+    Check(spec::GateOpen(spec::Gate::None, false, false, true) &&
+              spec::GateOpen(spec::Gate::NoAgainQueued, false, false, true) &&
+              spec::GateOpen(spec::Gate::Stealthed, false, true, true),
+          "the other gates ignore the yield");
+    Check(spec::GateOf(spec::Control("hammer of justice on snare target").Instead("x")) == spec::Gate::None &&
+              spec::GateOf(spec::Defensive("lay on hands", spec::HealthTier::Critical)) == spec::Gate::None,
+          "a Control or Defensive row has no yield gate");
+}
 }  // namespace
 
 int main()
@@ -1283,6 +1307,7 @@ int main()
     TestRenewalWindow();
     TestRealTables();
     TestFillers();
+    TestHealYieldGate();
     std::printf("%d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

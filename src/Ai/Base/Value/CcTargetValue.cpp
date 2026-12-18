@@ -27,6 +27,7 @@
 #include "SnareTargetValue.h"
 #include "SpellAuraDefines.h"
 #include "SpellInfo.h"
+#include "SpecTableStrategy.h"
 #include "SpellMgr.h"
 
 namespace
@@ -433,4 +434,69 @@ Unit* RelieveTargetValue::Calculate()
         return nullptr;
     FindTarget(&strategy);
     return strategy.Finish();
+}
+
+bool UsesTimeValue::Get()
+{
+    uint32 const now = static_cast<uint32>(GameTime::GetGameTimeMS().count());
+    if (read && stampMs == now)
+        return value;
+    read = true;
+    stampMs = now;
+    return CalculatedValue<bool>::Get();
+}
+
+namespace
+{
+float HealthBar(spec::HealthTier tier)
+{
+    switch (tier)
+    {
+        case spec::HealthTier::Critical:
+            return static_cast<float>(sPlayerbotAIConfig.CriticalHealth);
+        case spec::HealthTier::Low:
+            return static_cast<float>(sPlayerbotAIConfig.LowHealth);
+        case spec::HealthTier::Medium:
+            return static_cast<float>(sPlayerbotAIConfig.MediumHealth);
+        default:
+            return static_cast<float>(sPlayerbotAIConfig.AlmostFullHealth);
+    }
+}
+}  // namespace
+
+bool UsesTimeValue::Calculate()
+{
+    // The table on the combat engine, found again only when the engine was rebuilt
+    uint32 const build = botAI->GetCombatEngineBuild();
+    if (!tableKnown || build != tableBuild)
+    {
+        tableKnown = true;
+        tableBuild = build;
+        table = SpecTableStrategy::Of(botAI);
+    }
+
+    // A heal to give: the standing Heal rows and the bar of their highest tier
+    bool hasHealRows = false;
+    float topHealBar = 0.0f;
+    if (table)
+    {
+        uint32 const now = getMSTime();
+        spec::TableView const& view = table->Table();
+        for (size_t i = 0; i < view.count; ++i)
+        {
+            if (view.rows[i].kind != spec::Kind::Heal || table->StandingAt(i, now) != spec::Standing::Known)
+                continue;
+            hasHealRows = true;
+            topHealBar = std::max(topHealBar, HealthBar(view.rows[i].health));
+        }
+    }
+    if (hasHealRows && !patientHealth)
+        patientHealth = context->GetValue<uint8>("health", "party member to heal");
+    float const patientPct = hasHealRows ? static_cast<float>(patientHealth->Get()) : 100.0f;
+
+    // A bandage: item use's own need, offer and ChannelHeld
+    ItemUse::UsableEntry const* const offered = ItemUse::OfferedEntry(botAI, ItemUse::FightOffer(botAI));
+    bool const bandage = offered && offered->channeled && offered->kind == ItemUse::Kind::Heal;
+
+    return ControlRules::UsesTime(hasHealRows, patientPct, topHealBar, bandage);
 }

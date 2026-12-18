@@ -14,6 +14,7 @@
 #include "AttackersValue.h"
 #include "CombatTally.h"
 #include "CombatTarget.h"
+#include "ControlRules.h"
 #include "CureTriggers.h"
 #include "DBCStores.h"
 #include "GenericSpellActions.h"
@@ -23,6 +24,7 @@
 #include "Log.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
+#include "PlayerbotAIConfig.h"
 #include "SharedDefines.h"
 #include "SpecTableStrategy.h"
 #include "SpellAuras.h"
@@ -491,6 +493,28 @@ void SpecRowTrigger::Resolve()
     std::string const spell = row->effect.empty() ? castSpell : std::string(row->effect);
     rule = KindRule::Make(botAI, *row, spell, castSpell);
     gate = spec::GateOf(*row);
+    relieveRows.clear();
+    healSpellId = nullptr;
+    patientHealth = nullptr;
+    if (gate == spec::Gate::HealYield)
+    {
+        // The table's relieve rows (CF.153): rows whose trigger is relieve's, asked through their own row object
+        for (size_t i = 0; i < found->Table().count; ++i)
+        {
+            spec::Row const& other = found->Table().rows[i];
+            if (other.instead.empty() ||
+                !dynamic_cast<RelieveTargetTrigger*>(context->GetTrigger(std::string(other.instead))))
+                continue;
+            std::string const name = std::string(spec::ROW_TRIGGER) + "::" + spec::RowQualifier(strategyName, i);
+            if (SpecRowTrigger* const relieve = dynamic_cast<SpecRowTrigger*>(context->GetTrigger(name)))
+                relieveRows.push_back(relieve);
+        }
+        if (!relieveRows.empty() && !castSpell.empty())
+        {
+            healSpellId = context->GetValue<uint32>("spell id", castSpell);
+            patientHealth = context->GetValue<uint8>("health", "party member to heal");
+        }
+    }
     shared = rule.registered.empty() ? nullptr : context->GetTrigger(rule.registered);
     if (!rule.registered.empty() && !shared)
         rule.missing = true;
@@ -512,6 +536,14 @@ void SpecRowTrigger::Resolve()
 
 bool SpecRowTrigger::IsActive()
 {
+    bool const live = Live();
+    if (live && TestConstraints::CombatTraced(botAI->testConstraints))
+        strategy->CountLive(index);
+    return live;
+}
+
+bool SpecRowTrigger::Live()
+{
     uint32 const build = botAI->GetCombatEngineBuild();
     if (!resolvedOnce || build != resolvedBuild)
     {
@@ -523,12 +555,9 @@ bool SpecRowTrigger::IsActive()
         return false;
 
     uint32 const now = getMSTime();
-    bool const live = spec::IsLive(
+    return spec::IsLive(
         *row, strategy->StandingAt(index, now), [this, now]() { return RuleHolds(now); },
         [this, now](spec::Term const& term) { return TermHolds(term, now); });
-    if (live && TestConstraints::CombatTraced(botAI->testConstraints))
-        strategy->CountLive(index);
-    return live;
 }
 
 // An owned instance keeps its own interval through needCheck; a registered trigger is never asked by needCheck here
@@ -542,15 +571,38 @@ bool SpecRowTrigger::RuleHolds(uint32 now)
     if (!spec::GateOpen(gate, gate == spec::Gate::NoAgainQueued && botAI->CombatAgainQueued(),
                         gate == spec::Gate::Stealthed && bot->HasStealthAura()))
         return false;
+    bool due = true;
     if (rule.owned)
     {
         if (rule.owned->needCheck(now))
             ownedAnswer = !!rule.owned->Check();
-        return ownedAnswer;
+        due = ownedAnswer;
     }
-    if (shared)
-        return sharedAnswer->Read(now, shared->CheckIntervalMs(), [this]() { return !!shared->Check(); });
-    return true;
+    else if (shared)
+        due = sharedAnswer->Read(now, shared->CheckIntervalMs(), [this]() { return !!shared->Check(); });
+    // A heal's yield (CF.153), asked only once the heal is due
+    return due && (gate != spec::Gate::HealYield || spec::GateOpen(gate, false, false, HealYields()));
+}
+
+// CF.153: a long heal (2 s or more as the bot casts it, or a channel) is not due while a relieve row of the bot's
+// table is live in this update and the patient is above LowHealth. The relieve rows are asked last, only when the
+// answer turns on them, through Live (no trace count); their pick is one per update, so asking again is free
+bool SpecRowTrigger::HealYields()
+{
+    if (relieveRows.empty() || !healSpellId)
+        return false;
+    SpellInfo const* const info = sSpellMgr->GetSpellInfo(healSpellId->Get());
+    if (!info)
+        return false;
+    bool const longHeal = ControlRules::IsLongHeal(info->CalcCastTime(bot), info->IsChanneled());
+    float const patientPct = patientHealth->Get();
+    float const lowHealth = static_cast<float>(sPlayerbotAIConfig.LowHealth);
+    if (!ControlRules::HealYields(longHeal, true, patientPct, lowHealth))
+        return false;
+    for (SpecRowTrigger* const relieve : relieveRows)
+        if (relieve->Live())
+            return true;
+    return false;
 }
 
 bool SpecRowTrigger::TermHolds(spec::Term const& term, uint32 now)

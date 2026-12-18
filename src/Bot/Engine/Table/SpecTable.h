@@ -906,12 +906,14 @@ constexpr bool RoleNodeDue(RoleNodeEntry const& entry, bool optionOn) { return e
 // What a row's rule asks at tick time besides its kind's trigger or Instead, outside any check interval (INTERFACE
 // §15.4, §15.11): a Form row, Instead or not, waits while an action pushed again after its prerequisites is queued,
 // so the action that left the form is cast before the bot shifts back; an Opener row without Instead is due only
-// while the bot is stealthed
+// while the bot is stealthed; a Heal row (one patient or a group) yields while it is a long heal, a relieve row of the
+// bot's table is live and the patient can wait (CF.153, ControlRules::HealYields)
 enum class Gate : uint8_t
 {
     None,
     NoAgainQueued,
-    Stealthed
+    Stealthed,
+    HealYield
 };
 
 constexpr Gate GateOf(Row const& row)
@@ -920,11 +922,14 @@ constexpr Gate GateOf(Row const& row)
         return Gate::NoAgainQueued;
     if (row.kind == Kind::Opener && row.instead.empty())
         return Gate::Stealthed;
+    if (row.kind == Kind::Heal)
+        return Gate::HealYield;
     return Gate::None;
 }
 
-// The engine asks a fact only for the gate that needs it; the kind's trigger only when the gate is open
-constexpr bool GateOpen(Gate gate, bool againQueued, bool stealthed)
+// The engine asks a fact only for the gate that needs it; the kind's trigger only when the gate is open, except the
+// heal's yield, asked only once the heal is due (its facts cost more than the heal's own trigger)
+constexpr bool GateOpen(Gate gate, bool againQueued, bool stealthed, bool yields = false)
 {
     switch (gate)
     {
@@ -932,6 +937,8 @@ constexpr bool GateOpen(Gate gate, bool againQueued, bool stealthed)
             return !againQueued;
         case Gate::Stealthed:
             return stealthed;
+        case Gate::HealYield:
+            return !yields;
         default:
             return true;
     }

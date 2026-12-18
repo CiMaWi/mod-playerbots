@@ -12,6 +12,7 @@
 #include "TargetValue.h"
 
 class PlayerbotAI;
+class SpecTableStrategy;
 class Unit;
 
 // One pick per world update and target (CF.150 (2)): the first ask of an update picks, every later ask in it gets that
@@ -48,6 +49,26 @@ public:
     RelieveTargetValue(PlayerbotAI* botAI, std::string const name = "relieve target") : UpdatePickValue(botAI, name) {}
 
     Unit* Calculate() override;
+};
+
+// The time a hold buys is used (CF14d, CF.154): the bot has a heal to give (a standing Heal row of its table and its
+// patient, `party member to heal`, below the bar of the highest tier among them) or item use offers a bandage now.
+// Read by the control clause only where it needs it (ControlRules::NeedsTimeUse), at most once per update
+class UsesTimeValue : public CalculatedValue<bool>
+{
+public:
+    UsesTimeValue(PlayerbotAI* botAI) : CalculatedValue<bool>(botAI, "uses time") {}
+
+    bool Get() override;
+    bool Calculate() override;
+
+private:
+    bool read = false;
+    uint32 stampMs = 0;
+    bool tableKnown = false;
+    uint32 tableBuild = 0;
+    SpecTableStrategy* table = nullptr;
+    Value<uint8>* patientHealth = nullptr;
 };
 
 #endif

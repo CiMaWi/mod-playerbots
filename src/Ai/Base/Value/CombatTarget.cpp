@@ -271,6 +271,11 @@ bool CombatTarget::RefusedForControl(PlayerbotAI* botAI, Unit* unit)
     bool const breakable = !banished && BreakableControl(botAI, unit);
     if (!banished && !breakable)
         return false;
-    return EngineRules::RefusedForControl(breakable, banished, banished || AttackersValue::FreeEnemy(botAI),
-                                          !banished && Ordered(botAI, unit));
+    bool const freeEnemy = banished || AttackersValue::FreeEnemy(botAI);
+    bool const ordered = !banished && Ordered(botAI, unit);
+    // CF.154: with no free enemy the unit is still refused while the bot uses the time (a heal to give, a bandage);
+    // read only in that branch, once per update
+    bool const usesTime = ControlRules::NeedsTimeUse(breakable, banished, freeEnemy, ordered) &&
+                          botAI->GetAiObjectContext()->GetValue<bool>("uses time")->Get();
+    return EngineRules::RefusedForControl(breakable, banished, freeEnemy || usesTime, ordered);
 }
