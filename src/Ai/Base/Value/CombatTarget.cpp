@@ -213,11 +213,16 @@ bool CombatTarget::Ordered(PlayerbotAI* botAI, Unit* unit)
     return EngineRules::Exempts(ordered.GetRawValue(), unit->GetGUID().GetRawValue());
 }
 
+bool CombatTarget::BreakableControl(PlayerbotAI* /*botAI*/, Unit* unit)
+{
+    return unit->HasBreakableByDamageCrowdControlAura();
+}
+
 bool CombatTarget::RefusedForControl(PlayerbotAI* botAI, Unit* unit)
 {
     // The unit's own state first, so a free unit costs no value read
     bool const banished = unit->HasUnitState(UNIT_STATE_ISOLATED);
-    bool const breakable = !banished && unit->HasBreakableByDamageCrowdControlAura();
+    bool const breakable = !banished && BreakableControl(botAI, unit);
     if (!banished && !breakable)
         return false;
     return EngineRules::RefusedForControl(breakable, banished, banished || AttackersValue::FreeEnemy(botAI),

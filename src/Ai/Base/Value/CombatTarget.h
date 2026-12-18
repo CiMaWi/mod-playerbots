@@ -82,6 +82,10 @@ constexpr bool DropsHeld(Cause cause, bool enemyPlayer)
 Cause InvalidCause(PlayerbotAI* botAI, Unit* target);
 // The master's order exempts the unit (CF.88: the "ordered target" value)
 bool Ordered(PlayerbotAI* botAI, Unit* unit);
+// The one per-unit control test (CF.88, CF.126 5): the unit is held by a control damage breaks (the core's
+// Unit::HasBreakableByDamageCrowdControlAura; banish aside, as no damage breaks it). The predicate's control clause and
+// the area rule's veto (AreaRules, I-FP10) both ask it; CF14b adds the pending control here
+bool BreakableControl(PlayerbotAI* botAI, Unit* unit);
 // The control clause (CF.88, I-C8): banished; or held by a control damage breaks while the attackers scan found a free
 // enemy (AttackersValue::FreeEnemy) and the master did not order the unit. The predicate and the picks' seam
 // (GatherStrategyTargetExclusions) ask it, so no pick offers the door a unit it refuses (I-C9)

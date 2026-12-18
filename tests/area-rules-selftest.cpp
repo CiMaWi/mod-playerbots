@@ -1,0 +1,340 @@
+/*
+ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
+ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
+ * or (at your option) any later version.
+ */
+
+// Standalone check of the area rule (src/Bot/Engine/AreaRules.h, combat-foundation CF14a, CF.126): the spell's shapes
+// from its effects (circle, persistent area, cone and its angles, chain and its jumps, the default); the count round
+// the row's own centre, in its radius, less the exclusions, a chain capped at its targets; I-FP10 (no area spell breaks
+// a control while the fight has a free enemy, none reaches a creature outside the fight), also over random packs
+// against a brute-force geometry; the ground place and its ties. Exit code 1 on a failed check.
+#include <cmath>
+#include <cstdint>
+#include <iostream>
+#include <string>
+#include <vector>
+
+#include "AreaRules.h"
+
+namespace
+{
+int passed = 0;
+int failed = 0;
+
+void Check(bool ok, std::string const& what)
+{
+    if (ok)
+    {
+        ++passed;
+        return;
+    }
+    ++failed;
+    std::cout << "FAIL: " << what << "\n";
+}
+
+bool Near(float a, float b) { return std::fabs(a - b) < 1e-4f; }
+
+using namespace AreaRules;
+
+EffectView Effect(Category category, float radius, std::uint32_t chain = 0, bool persistent = false)
+{
+    EffectView e;
+    e.present = true;
+    e.category = category;
+    e.radius = radius;
+    e.chainTargets = chain;
+    e.persistentArea = persistent;
+    return e;
+}
+
+SpellView Spell(EffectView a, EffectView b = {}, EffectView c = {})
+{
+    SpellView s;
+    s.effects = {a, b, c};
+    return s;
+}
+
+struct Unit
+{
+    Point pos;
+    float size = 0.0f;
+    bool enemy = true;      // in the fight's attackers
+    bool excluded = false;  // a strategy's area exclusion
+    bool controlled = false;
+};
+
+Tally CountIn(Area const& area, std::vector<Unit> const& units)
+{
+    Tally tally;
+    for (Unit const& u : units)
+    {
+        bool const in = Contains(area, u.pos, u.size);
+        if (u.enemy)
+            AddEnemy(tally, in, u.excluded, u.controlled);
+        else
+            AddBystander(tally, in);
+    }
+    return tally;
+}
+
+Area Circle(Point centre, float radius)
+{
+    Area area;
+    area.shape.kind = ShapeKind::Circle;
+    area.shape.radius = radius;
+    area.centre = centre;
+    return area;
+}
+
+void Shapes()
+{
+    Shape s = ShapeOf(Spell(Effect(Category::Area, 10.0f)));
+    Check(s.kind == ShapeKind::Circle && Near(s.radius, 10.0f), "an area effect is a circle of its radius");
+    s = ShapeOf(Spell(Effect(Category::Other, 8.0f, 0, true)));
+    Check(s.kind == ShapeKind::Circle && Near(s.radius, 8.0f), "a persistent area is a circle");
+    s = ShapeOf(Spell(Effect(Category::Area, 8.0f), Effect(Category::Area, 12.0f)));
+    Check(s.kind == ShapeKind::Circle && Near(s.radius, 12.0f), "the largest radius of the area effects");
+    s = ShapeOf(Spell(Effect(Category::Other, 30.0f)));
+    Check(s.kind == ShapeKind::Default && Near(s.radius, DEFAULT_RADIUS), "a radius outside an area: the default");
+    s = ShapeOf(Spell(Effect(Category::Other, 0.0f)));
+    Check(s.kind == ShapeKind::Default && Near(s.radius, 8.0f), "no shape: 8 yd");
+    s = ShapeOf(SpellView{});
+    Check(s.kind == ShapeKind::Default, "no effect: the default");
+
+    s = ShapeOf(Spell(Effect(Category::Cone, 10.0f)));
+    Check(s.kind == ShapeKind::Cone && Near(s.radius, 10.0f) && Near(s.arc, Radians(60.0f)), "a cone: 60 degrees");
+    EffectView wide = Effect(Category::Cone, 8.0f);
+    wide.coneDeg = 104.0f;
+    s = ShapeOf(Spell(wide));
+    Check(s.kind == ShapeKind::Cone && Near(s.arc, Radians(104.0f)), "a cone by its target type");
+    SpellView over = Spell(wide);
+    over.coneOverrideDeg = 45.0f;
+    s = ShapeOf(over);
+    Check(Near(s.arc, Radians(45.0f)), "a spell_cone row overrides the angle");
+    s = ShapeOf(Spell(Effect(Category::Area, 20.0f), Effect(Category::Cone, 10.0f)));
+    Check(s.kind == ShapeKind::Cone && Near(s.radius, 10.0f), "a cone goes before an area");
+
+    SpellView chain = Spell(Effect(Category::Other, 0.0f, 3));
+    chain.damageClass = DamageClass::Ranged;
+    s = ShapeOf(chain);
+    Check(s.kind == ShapeKind::Chain && s.chainTargets == 3 && Near(s.radius, 7.5f), "a ranged chain: 7.5 yd");
+    chain.damageClass = DamageClass::Melee;
+    Check(Near(ShapeOf(chain).radius, 10.0f), "a melee chain: 10 yd");
+    chain.damageClass = DamageClass::Magic;
+    Check(Near(ShapeOf(chain).radius, 10.0f), "a magic chain: 10 yd");
+    chain.effects[0].chainHeal = true;
+    Check(Near(ShapeOf(chain).radius, 12.5f), "a chain heal: 12.5 yd");
+    chain.jumpDistance = 15.0f;
+    Check(Near(ShapeOf(chain).radius, 15.0f), "a jump distance overrides");
+    s = ShapeOf(Spell(Effect(Category::Other, 0.0f, 1)));
+    Check(s.kind == ShapeKind::Default, "one chain target is no chain");
+    s = ShapeOf(Spell(Effect(Category::Area, 10.0f, 4)));
+    Check(s.kind == ShapeKind::Circle, "an area with a target cap stays a circle");
+}
+
+void CentreChecks()
+{
+    Point const self{0, 0, 0}, target{20, 0, 0}, ground{30, 5, 0}, totem{3, 3, 0}, pet{-4, 0, 0};
+    AreaRules::Centres at{&self, &target, &ground, &totem, &pet};
+    Shape circle = ShapeOf(Spell(Effect(Category::Area, 10.0f)));
+    Area area;
+    struct Case
+    {
+        spec::Centre centre;
+        Point const* expect;
+        char const* name;
+    };
+    for (Case const& c : {Case{spec::Centre::Self, &self, "self"}, Case{spec::Centre::Target, &target, "target"},
+                          Case{spec::Centre::Ground, &ground, "ground"}, Case{spec::Centre::Totem, &totem, "totem"},
+                          Case{spec::Centre::Pet, &pet, "pet"}})
+    {
+        bool const ok = Place(circle, c.centre, at, 0.0f, area);
+        Check(ok && Near(area.centre.x, c.expect->x) && Near(area.centre.y, c.expect->y),
+              std::string("the centre is the row's: ") + c.name);
+    }
+    AreaRules::Centres none{&self, nullptr, nullptr, nullptr, nullptr};
+    Check(!Place(circle, spec::Centre::Target, none, 0.0f, area), "no target: no area");
+    Check(!Place(circle, spec::Centre::Totem, none, 0.0f, area), "no fire totem: no area");
+    Check(!Place(circle, spec::Centre::Pet, none, 0.0f, area), "no pet: no area");
+    Shape cone = ShapeOf(Spell(Effect(Category::Cone, 10.0f)));
+    Check(Place(cone, spec::Centre::Target, at, 0.5f, area) && Near(area.centre.x, 0.0f) && Near(area.facing, 0.5f),
+          "a cone's apex is the bot, turned as given");
+}
+
+void Counts()
+{
+    // radius 8/10/15 round a centre, with the units' bodies
+    std::vector<Unit> ring = {{{7, 0, 0}}, {{9, 0, 0}}, {{0, 12, 0}}, {{-14, 0, 0}}, {{0, -9.2f, 0}, 1.5f}};
+    Check(CountIn(Circle({0, 0, 0}, 8.0f), ring).hits == 2, "radius 8: 7 yd and 9.2 yd with a 1.5 yd body");
+    Check(CountIn(Circle({0, 0, 0}, 10.0f), ring).hits == 3, "radius 10");
+    Check(CountIn(Circle({0, 0, 0}, 15.0f), ring).hits == 5, "radius 15");
+    std::vector<Unit> high = {{{3, 0, 12}}};
+    Check(CountIn(Circle({0, 0, 0}, 10.0f), high).hits == 0, "the distance is 3d");
+
+    // an off-centre pack: four at (30,0) within 3 yd; the target at its edge (25,0)
+    std::vector<Unit> pack = {{{25, 0, 0}}, {{30, 0, 0}}, {{32, 2, 0}}, {{31, -3, 0}}, {{34, 0, 0}}};
+    Check(CountIn(Circle({31, 0, 0}, 4.0f), pack).hits == 4, "an off-centre pack counts at its own centre");
+    Check(CountIn(Circle({25, 0, 0}, 4.0f), pack).hits < 3, "but not at its edge's target");
+
+    pack[1].excluded = true;
+    Check(CountIn(Circle({31, 0, 0}, 4.0f), pack).hits == 3, "an excluded enemy does not count");
+    pack[1].excluded = false;
+    pack[2].enemy = false;
+    Tally t = CountIn(Circle({31, 0, 0}, 4.0f), pack);
+    Check(t.hits == 3 && t.idle, "a bystander does not count, it marks the shape");
+
+    // a cone of 60 degrees facing +x
+    Area cone;
+    cone.shape = ShapeOf(Spell(Effect(Category::Cone, 10.0f)));
+    cone.facing = 0.0f;
+    std::vector<Unit> fan = {{{8, 0, 0}}, {{6, 3, 0}}, {{6, 4, 0}}, {{-5, 0, 0}}, {{0, 8, 0}}, {{12, 0, 0}}};
+    Check(CountIn(cone, fan).hits == 2, "a 60 degree cone: ahead and 26 degrees off; not 34, behind, aside or beyond");
+    cone.shape.arc = Radians(104.0f);
+    Check(CountIn(cone, fan).hits == 3, "a 104 degree cone takes 34 degrees off");
+    cone.facing = PI;
+    Check(CountIn(cone, fan).hits == 1, "turned around it takes the one behind");
+    cone.facing = 2.0f * PI;
+    cone.shape.arc = Radians(60.0f);
+    Check(CountIn(cone, fan).hits == 2, "a facing past a full turn wraps");
+    cone.facing = -PI + 0.1f;
+    Check(CountIn(cone, fan).hits == 1, "a facing across the seam takes the one behind");
+
+    // a chain caps its count
+    Shape chain = ShapeOf(Spell(Effect(Category::Other, 0.0f, 3)));
+    Tally five;
+    five.hits = 5;
+    Check(Counted(chain, five.hits) == 3 && Enough(chain, five, 3), "a chain counts at most its targets");
+    Check(!Enough(chain, five, 4) && !CanReach(chain, 4), "a row above its chain's targets never fires");
+    Shape circle = ShapeOf(Spell(Effect(Category::Area, 10.0f)));
+    Check(Counted(circle, 5) == 5 && Enough(circle, five, 4), "a circle has no cap");
+}
+
+void Vetoes()
+{
+    Area area = Circle({30, 0, 0}, 8.0f);
+    Shape const& shape = area.shape;
+    std::vector<Unit> pack = {{{28, 0, 0}}, {{30, 0, 0}}, {{32, 0, 0}}, {{30, 3, 0}}};
+    Check(Live(shape, CountIn(area, pack), 3, true), "a pack of four is live");
+    Check(!Live(shape, CountIn(area, pack), 5, true), "four is short of five");
+
+    pack[3].controlled = true;
+    Tally t = CountIn(area, pack);
+    Check(t.controlled && !Live(shape, t, 3, true), "I-FP10: a control in the shape while a free enemy lives");
+    Check(Live(shape, t, 3, false), "every enemy under a control: the area may break one");
+    pack[3].pos = {50, 0, 0};
+    Check(Live(shape, CountIn(area, pack), 3, true), "a control outside the shape vetoes nothing");
+    pack[3].pos = {30, 3, 0};
+    pack[3].excluded = true;
+    Check(!Live(shape, CountIn(area, pack), 3, true), "an excluded unit under a control still vetoes");
+    pack[3] = Unit{{30, 3, 0}};
+
+    std::vector<Unit> withIdle = pack;
+    withIdle.push_back(Unit{{35, 0, 0}, 0.0f, false});
+    Check(!Live(shape, CountIn(area, withIdle), 3, true), "I-FP10: a creature outside the fight in the shape");
+    withIdle.back().pos = {45, 0, 0};
+    Check(Live(shape, CountIn(area, withIdle), 3, true), "one beside the shape vetoes nothing");
+    Check(!Live(shape,
+                CountIn(area,
+                        {Unit{{35, 0, 0}, 0.0f, false}, Unit{{36, 0, 0}, 0.0f, false}, Unit{{34, 0, 0}, 0.0f, false}}),
+                3, true),
+          "bystanders are no count");
+
+    // I-FP10 over random packs, against a brute-force geometry: a live area never holds a control (with a free
+    // enemy) nor a bystander, and counts exactly the free enemies within radius + body
+    std::uint32_t seed = 12345;
+    auto next = [&seed]()
+    {
+        seed = seed * 1664525u + 1013904223u;
+        return static_cast<float>((seed >> 8) & 0xFFFF) / 65535.0f;
+    };
+    int lives = 0;
+    int vetoed = 0;
+    for (int round = 0; round < 4000; ++round)
+    {
+        Area a = Circle({next() * 20.0f, next() * 20.0f, 0.0f}, 5.0f + next() * 10.0f);
+        if (round % 3 == 0)
+        {
+            a.shape.kind = ShapeKind::Cone;
+            a.shape.arc = Radians(60.0f + next() * 44.0f);
+            a.facing = next() * 2.0f * PI - PI;
+        }
+        std::vector<Unit> units;
+        int const n = 1 + static_cast<int>(next() * 8.0f);
+        for (int i = 0; i < n; ++i)
+        {
+            Unit u{{next() * 40.0f - 10.0f, next() * 40.0f - 10.0f, next() * 4.0f}, next() * 1.5f};
+            u.enemy = next() > 0.15f;
+            u.excluded = next() > 0.9f;
+            u.controlled = u.enemy && next() > 0.85f;
+            units.push_back(u);
+        }
+        bool const freeEnemy = next() > 0.3f;
+        std::uint32_t const need = 1 + static_cast<std::uint32_t>(next() * 3.0f);
+        bool const live = Live(a.shape, CountIn(a, units), need, freeEnemy);
+
+        std::uint32_t hits = 0;
+        bool bad = false;
+        for (Unit const& u : units)
+        {
+            float const dx = u.pos.x - a.centre.x, dy = u.pos.y - a.centre.y, dz = u.pos.z - a.centre.z;
+            bool in = std::sqrt(dx * dx + dy * dy + dz * dz) <= a.shape.radius + u.size;
+            if (in && a.shape.kind == ShapeKind::Cone)
+            {
+                float const cosOff = (dx * std::cos(a.facing) + dy * std::sin(a.facing)) / std::sqrt(dx * dx + dy * dy);
+                in = cosOff >= std::cos(a.shape.arc / 2.0f) - 1e-5f;
+            }
+            if (!in)
+                continue;
+            if (!u.enemy || (u.controlled && freeEnemy))
+                bad = true;
+            if (u.enemy && !u.excluded)
+                ++hits;
+        }
+        bool const expect = !bad && hits >= need;
+        if (live != expect)
+        {
+            Check(false, "random pack " + std::to_string(round) + " disagrees with the brute force");
+            break;
+        }
+        lives += live ? 1 : 0;
+        vetoed += bad && hits >= need ? 1 : 0;
+    }
+    Check(lives > 100 && vetoed > 100, "the random packs cover live and vetoed areas");
+}
+
+void Ground()
+{
+    // a group of three round (20,0), a pair round (0,10), a lone one at (5,0) which is the bot's target
+    std::vector<Candidate> c = {{{20, 0, 0}, 0.0f, true, false, 20.0f},  {{22, 1, 0}, 0.0f, true, false, 22.0f},
+                                {{19, -2, 0}, 0.0f, true, false, 19.1f}, {{0, 10, 0}, 0.0f, true, false, 10.0f},
+                                {{1, 12, 0}, 0.0f, true, false, 12.0f},  {{5, 0, 0}, 0.0f, true, true, 5.0f}};
+    std::size_t best = BestGround(c, 5.0f);
+    Check(best <= 2, "the densest group's attacker is the place");
+    Check(best == 2, "ties: the nearest of the group's three to the bot (each holds all three)");
+    c[2].pos = {25, -2, 0};
+    c[2].botDistance = 25.1f;
+    Check(BestGround(c, 5.0f) == 1, "the one holding all three, not the edges");
+    c[0].inRange = c[1].inRange = c[2].inRange = false;
+    Check(BestGround(c, 5.0f) == 3, "out of the spell's range no place; then the pair, its nearer one");
+    c[4].botTarget = true;
+    Check(BestGround(c, 5.0f) == 4, "a tie goes to the bot's target before the nearest");
+    for (Candidate& x : c)
+        x.inRange = false;
+    Check(BestGround(c, 5.0f) == NO_PLACE, "none in range: no place");
+    Check(BestGround(std::vector<Candidate>{}, 5.0f) == NO_PLACE, "no attacker: no place");
+    std::vector<Candidate> bodies = {{{0, 0, 0}, 0.0f, true, false, 1.0f}, {{6, 0, 0}, 1.5f, true, false, 2.0f}};
+    Check(BestGround(bodies, 5.0f) == 0, "a body within reach counts; the nearer of two equals");
+}
+}  // namespace
+
+int main()
+{
+    Shapes();
+    CentreChecks();
+    Counts();
+    Vetoes();
+    Ground();
+    std::cout << "area-rules: " << passed << " passed, " << failed << " failed\n";
+    return failed ? 1 : 0;
+}

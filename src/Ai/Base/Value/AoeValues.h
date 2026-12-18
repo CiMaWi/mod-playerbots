@@ -8,11 +8,31 @@
 #define PLAYERBOTS_AOEVALUES_H
 
 #include "AiObjectContext.h"
+#include "AreaRules.h"
 #include "GameObject.h"
 #include "Object.h"
 #include "Value.h"
 
 class PlayerbotAI;
+class SpellInfo;
+class Unit;
+
+// The area rule's shape of a spell (CF14a, CF.126 2): its effects as AreaRules::ShapeOf reads them, the radii for the
+// caster (its talents); no triggered spell is followed
+AreaRules::Shape AreaShapeOf(Unit* caster, SpellInfo const* spellInfo);
+// The spell aims a cone from its caster: the press faces its target (CF.126 2)
+bool AreaIsCone(SpellInfo const* spellInfo);
+
+// The ground place of an area spell (CF14a, CF.126 4), qualified by the spell id: the attacker within the spell's range
+// with the most attackers within its radius round it (AreaRules::BestGround), at most once a second. The area rule
+// and the press (PlayerbotAI::CastSpell's destination) read the same place
+class AreaGroundValue : public CalculatedValue<ObjectGuid>, public Qualified
+{
+public:
+    AreaGroundValue(PlayerbotAI* botAI) : CalculatedValue<ObjectGuid>(botAI, "area ground", 1 * IN_MILLISECONDS) {}
+
+    ObjectGuid Calculate() override;
+};
 
 class AoePositionValue : public CalculatedValue<WorldLocation>
 {

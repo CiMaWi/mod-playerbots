@@ -6,14 +6,21 @@
 
 #include "SpecRowTrigger.h"
 
+#include <algorithm>
+
 #include "AiObjectContext.h"
+#include "AoeValues.h"
+#include "AreaRules.h"
+#include "AttackersValue.h"
 #include "CombatTally.h"
+#include "CombatTarget.h"
 #include "CureTriggers.h"
 #include "DBCStores.h"
 #include "GenericSpellActions.h"
 #include "GenericBuffUtils.h"
 #include "GenericTriggers.h"
 #include "GroupClaimsBot.h"
+#include "Log.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "SharedDefines.h"
@@ -21,6 +28,8 @@
 #include "SpellAuras.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
+#include "Strategy.h"
+#include "TargetValue.h"
 #include "TestConstraints.h"
 #include "Timer.h"
 #include "Value.h"
@@ -208,6 +217,144 @@ public:
     }
 };
 
+AreaRules::Point PointOf(WorldObject const* object)
+{
+    return {object->GetPositionX(), object->GetPositionY(), object->GetPositionZ()};
+}
+
+// An Aoe row's rule (CF14a, CF.126, I-FP10): the fight's enemies in the spell's own shape at the row's centre, at least
+// the row's count (less the strategies' area exclusions), with no unit under a control damage breaks while the fight
+// has a free enemy and no creature outside the fight in the shape (AreaRules). One pass over `attackers` per check;
+// the shape read once per spell id; the bystanders (the creatures of `possible targets`) read at most once a second
+// and only for a check the count and the control veto already pass
+class AreaRowTrigger : public Trigger
+{
+public:
+    AreaRowTrigger(PlayerbotAI* botAI, std::string const& spell, spec::Centre centre, uint32 count)
+        : Trigger(botAI, "area row"), centre(centre), count(count)
+    {
+        AiObjectContext* const context = botAI->GetAiObjectContext();
+        spellId = context->GetValue<uint32>("spell id", spell);
+        attackers = context->GetValue<GuidVector>("attackers");
+        currentTarget = context->GetValue<Unit*>("current target");
+        possibleTargets = context->GetValue<GuidVector>("possible targets");
+    }
+
+    bool IsActive() override
+    {
+        uint32 const id = spellId->Get();
+        if (!id)
+            return false;
+        if (id != shapeId)
+        {
+            shapeId = id;
+            shape = AreaShapeOf(bot, sSpellMgr->GetSpellInfo(id));
+            ground = centre == spec::Centre::Ground
+                         ? botAI->GetAiObjectContext()->GetValue<ObjectGuid>("area ground", static_cast<int32>(id))
+                         : nullptr;
+            LOG_DEBUG("playerbots", "Area shape: {} spell {} centre {} kind {} radius {:.1f} arc {:.0f} chain {}",
+                      bot->GetName(), id, static_cast<uint32>(centre), static_cast<uint32>(shape.kind), shape.radius,
+                      shape.arc * 180.0f / AreaRules::PI, shape.chainTargets);
+        }
+        if (!AreaRules::CanReach(shape, count))
+            return false;
+
+        AreaRules::Area area;
+        if (!PlaceArea(area))
+            return false;
+
+        GuidVector const& enemies = attackers->RefGet();
+        bool const excluding = botAI->HasTargetExclusions();
+        if (excluding)
+            exclusions = GatherStrategyTargetExclusions(botAI, TargetValueExclusionType::Aoe);
+        AreaRules::Tally tally;
+        for (ObjectGuid const guid : enemies)
+        {
+            Unit* const unit = botAI->GetUnit(guid);
+            if (!unit || !unit->IsAlive())
+                continue;
+            bool const in = AreaRules::Contains(area, PointOf(unit), unit->GetObjectSize());
+            AreaRules::AddEnemy(tally, in, in && excluding && exclusions.count(guid),
+                                in && CombatTarget::BreakableControl(botAI, unit));
+        }
+        if (!AreaRules::Enough(shape, tally, count))
+            return false;
+        bool const freeEnemy = tally.controlled && AttackersValue::FreeEnemy(botAI);
+        if (AreaRules::BreaksControl(tally, freeEnemy))
+            return false;
+
+        uint32 const now = getMSTime();
+        if (!bystandersRead || getMSTimeDiff(bystandersAt, now) >= BYSTANDERS_MS)
+        {
+            bystandersRead = true;
+            bystandersAt = now;
+            bystanders = possibleTargets->Get();
+        }
+        for (ObjectGuid const guid : bystanders)
+        {
+            if (!guid.IsCreatureOrVehicle() || std::find(enemies.begin(), enemies.end(), guid) != enemies.end())
+                continue;
+            Unit* const unit = botAI->GetUnit(guid);
+            if (!unit || !unit->IsAlive() || unit->IsCritter())
+                continue;
+            AreaRules::AddBystander(tally, AreaRules::Contains(area, PointOf(unit), unit->GetObjectSize()));
+            if (tally.idle)
+                break;
+        }
+        return AreaRules::Live(shape, tally, count, freeEnemy);
+    }
+
+private:
+    static constexpr uint32 BYSTANDERS_MS = 1000;
+
+    // The row's centre (Self the bot, Target its target, Ground the ground place, Totem its fire totem, Pet its pet);
+    // a cone from the bot toward its target
+    bool PlaceArea(AreaRules::Area& area)
+    {
+        AreaRules::Point const self = PointOf(bot);
+        AreaRules::Point target;
+        AreaRules::Point other;
+        AreaRules::Centres at;
+        at.self = &self;
+        Unit* const victim = currentTarget->Get();
+        if (victim)
+        {
+            target = PointOf(victim);
+            at.target = &target;
+        }
+        Unit* unit = nullptr;
+        if (centre == spec::Centre::Ground)
+            unit = ground ? botAI->GetUnit(ground->Get()) : nullptr;
+        else if (centre == spec::Centre::Totem)
+            unit = botAI->GetUnit(bot->m_SummonSlot[SUMMON_SLOT_TOTEM_FIRE]);
+        else if (centre == spec::Centre::Pet)
+            unit = bot->GetGuardianPet();
+        if (unit)
+        {
+            other = PointOf(unit);
+            at.ground = centre == spec::Centre::Ground ? &other : nullptr;
+            at.totem = centre == spec::Centre::Totem ? &other : nullptr;
+            at.pet = centre == spec::Centre::Pet ? &other : nullptr;
+        }
+        float const facing = victim ? bot->GetAngle(victim) : bot->GetOrientation();
+        return AreaRules::Place(shape, centre, at, facing, area);
+    }
+
+    spec::Centre centre;
+    uint32 count;
+    Value<uint32>* spellId = nullptr;
+    Value<GuidVector>* attackers = nullptr;
+    Value<Unit*>* currentTarget = nullptr;
+    Value<GuidVector>* possibleTargets = nullptr;
+    Value<ObjectGuid>* ground = nullptr;
+    uint32 shapeId = 0;
+    AreaRules::Shape shape;
+    GuidVector bystanders;
+    GuidSet exclusions;
+    uint32 bystandersAt = 0;
+    bool bystandersRead = false;
+};
+
 // A Recover row of a resource other than mana (CF.78, I-C3): due within 2 s of a cast gate refusal for it
 class GateRefusedTrigger : public Trigger
 {
@@ -309,7 +456,8 @@ Rule Make(PlayerbotAI* botAI, spec::Row const& row, std::string const& spell, st
                                                                    : "high mana";
             break;
         case spec::Kind::Aoe:
-            rule.registered = row.count <= 2 ? "light aoe" : (row.count == 3 ? "medium aoe" : "high aoe");
+            // the area rule (CF14a, CF.126); light/medium/high aoe stay for the strategies that are no table
+            owned(new AreaRowTrigger(botAI, spell, row.centre, row.count));
             break;
         case spec::Kind::Builder:
             if (!spell.empty())

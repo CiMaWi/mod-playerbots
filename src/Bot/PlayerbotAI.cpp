@@ -19,6 +19,7 @@
 #include <utility>
 
 #include "AiFactory.h"
+#include "AoeValues.h"
 #include "AuctionHouseMgr.h"
 #include "Awareness.h"
 #include "AwarenessRedirect.h"
@@ -148,6 +149,8 @@ constexpr uint32 SPELL_DK_FROST_PRESENCE = 48263;
 constexpr uint32 SPELL_GRAVITY_LAPSE_TK = 39432;
 constexpr uint32 SPELL_GRAVITY_LAPSE_MGT = 44226;
 constexpr uint32 VEHICLE_FLAG_FIXED_POSITION = 0x00200000;
+// CF14a: a cone's press turns the bot until its target is within this whole angle ahead (a cone is 24 to 104 degrees)
+constexpr float AREA_CONE_FACE_ARC = static_cast<float>(M_PI) / 6.0f;
 constexpr std::size_t AUCTION_RESULT_BYTES = 3 * sizeof(uint32);  // SMSG_AUCTION_COMMAND_RESULT: id, action, error
 
 // PA17d: a near teleport of a bot that holds a trip (a walk order that a teleport undoes moves nothing, G202): the
@@ -4164,7 +4167,11 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
 
     bot->SetSelection(target->GetGUID());
     WorldObject* faceTo = target;
-    if (!bot->HasInArc(CAST_ANGLE_IN_FRONT, faceTo) && (spellInfo->FacingCasterFlags & SPELL_FACING_FLAG_INFRONT))
+    // CF14a (CF.126 2): a cone is aimed at the target the area rule counted round, so the bot turns to it within
+    // AREA_CONE_FACE_ARC whatever the spell's facing flag
+    bool const cone = target != bot && AreaIsCone(spellInfo);
+    if (!bot->HasInArc(cone ? AREA_CONE_FACE_ARC : CAST_ANGLE_IN_FRONT, faceTo) &&
+        (cone || (spellInfo->FacingCasterFlags & SPELL_FACING_FLAG_INFRONT)))
     {
         // G2a: under the natural facing the bot turns, and the cast waits while the target is outside the core's
         // 180-degree arc (the engine tries again after CastRetryMs); else the snap, as before
@@ -4211,9 +4218,17 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
     }
     else if (spellInfo->Targets & TARGET_FLAG_DEST_LOCATION)
     {
-        // WorldLocation aoe = aiObjectContext->GetValue<WorldLocation>("aoe position")->Get();
-        // targets.SetDst(aoe);
-        targets.SetDst(*target);
+        // CF14a (CF.126 4): an area spell at the bot's own target lands on the ground place its row counted (the
+        // attacker with the most attackers round it, "area ground"); a unit another caller names stays the place
+        Unit* place = target;
+        if (target != bot && target == aiObjectContext->GetValue<Unit*>("current target")->Get())
+        {
+            ObjectGuid const best =
+                aiObjectContext->GetValue<ObjectGuid>("area ground", static_cast<int32>(spellId))->Get();
+            if (Unit* const unit = GetUnit(best))
+                place = unit;
+        }
+        targets.SetDst(*place);
     }
     else if (spellInfo->Targets & TARGET_FLAG_SOURCE_LOCATION)
     {

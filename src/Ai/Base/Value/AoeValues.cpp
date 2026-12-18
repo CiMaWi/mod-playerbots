@@ -5,9 +5,115 @@
  */
 
 #include "AoeValues.h"
+
+#include <cstdlib>
+
 #include "Playerbots.h"
 #include "ServerFacade.h"
 #include "SpellAuraEffects.h"
+#include "SpellInfo.h"
+#include "SpellMgr.h"
+
+namespace
+{
+float ConeDegrees(Targets target)
+{
+    switch (target)
+    {
+        case TARGET_UNIT_CONE_ENEMY_24:
+            return 24.0f;
+        case TARGET_UNIT_CONE_ENEMY_54:
+            return 54.0f;
+        case TARGET_UNIT_CONE_ENEMY_104:
+            return 104.0f;
+        default:
+            return AreaRules::CONE_DEFAULT_DEG;
+    }
+}
+}  // namespace
+
+AreaRules::Shape AreaShapeOf(Unit* caster, SpellInfo const* spellInfo)
+{
+    AreaRules::SpellView view;
+    if (!spellInfo)
+        return AreaRules::ShapeOf(view);
+
+    view.damageClass = spellInfo->DmgClass == SPELL_DAMAGE_CLASS_RANGED  ? AreaRules::DamageClass::Ranged
+                       : spellInfo->DmgClass == SPELL_DAMAGE_CLASS_MELEE ? AreaRules::DamageClass::Melee
+                                                                         : AreaRules::DamageClass::Magic;
+    view.jumpDistance = spellInfo->JumpDistance;
+    if (SpellCone const* cone = sSpellMgr->GetSpellCone(spellInfo->Id))
+        view.coneOverrideDeg = static_cast<float>(cone->cone_degrees);
+    for (uint8 i = 0; i < MAX_SPELL_EFFECTS && i < view.effects.size(); ++i)
+    {
+        SpellEffectInfo const& effect = spellInfo->Effects[i];
+        if (!effect.Effect)
+            continue;
+        AreaRules::EffectView& e = view.effects[i];
+        e.present = true;
+        for (SpellImplicitTargetInfo const* target : {&effect.TargetA, &effect.TargetB})
+        {
+            SpellTargetSelectionCategories const category = target->GetSelectionCategory();
+            if (category == TARGET_SELECT_CATEGORY_CONE)
+            {
+                e.category = AreaRules::Category::Cone;
+                e.coneDeg = ConeDegrees(target->GetTarget());
+            }
+            else if (category == TARGET_SELECT_CATEGORY_AREA && e.category == AreaRules::Category::Other)
+                e.category = AreaRules::Category::Area;
+        }
+        e.persistentArea = effect.Effect == SPELL_EFFECT_PERSISTENT_AREA_AURA;
+        e.radius = effect.HasRadius() ? effect.CalcRadius(caster) : 0.0f;
+        e.chainTargets = effect.ChainTarget;
+        e.chainHeal = effect.TargetA.GetTarget() == TARGET_UNIT_TARGET_CHAINHEAL_ALLY;
+    }
+    return AreaRules::ShapeOf(view);
+}
+
+bool AreaIsCone(SpellInfo const* spellInfo)
+{
+    for (uint8 i = 0; i < MAX_SPELL_EFFECTS; ++i)
+    {
+        SpellEffectInfo const& effect = spellInfo->Effects[i];
+        if (effect.Effect && (effect.TargetA.GetSelectionCategory() == TARGET_SELECT_CATEGORY_CONE ||
+                              effect.TargetB.GetSelectionCategory() == TARGET_SELECT_CATEGORY_CONE))
+            return true;
+    }
+    return false;
+}
+
+ObjectGuid AreaGroundValue::Calculate()
+{
+    uint32 const spellId = static_cast<uint32>(std::strtoul(qualifier.c_str(), nullptr, 10));
+    SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(spellId);
+    if (!spellInfo)
+        return ObjectGuid::Empty;
+
+    AreaRules::Shape const shape = AreaShapeOf(bot, spellInfo);
+    float const range = spellInfo->GetMaxRange(false, bot);
+    Unit* const target = context->GetValue<Unit*>("current target")->Get();
+    GuidVector const& attackers = context->GetValue<GuidVector>("attackers")->RefGet();
+    std::vector<AreaRules::Candidate> candidates;
+    std::vector<ObjectGuid> guids;
+    candidates.reserve(attackers.size());
+    guids.reserve(attackers.size());
+    for (ObjectGuid const guid : attackers)
+    {
+        Unit* const unit = botAI->GetUnit(guid);
+        if (!unit || !unit->IsAlive())
+            continue;
+        AreaRules::Candidate c;
+        c.pos = {unit->GetPositionX(), unit->GetPositionY(), unit->GetPositionZ()};
+        c.size = unit->GetObjectSize();
+        c.botDistance = bot->GetDistance(unit);
+        c.inRange = c.botDistance <= range;
+        c.botTarget = unit == target;
+        candidates.push_back(c);
+        guids.push_back(guid);
+    }
+    std::size_t const best = AreaRules::BestGround(candidates, shape.radius);
+    return best == AreaRules::NO_PLACE ? ObjectGuid::Empty : guids[best];
+}
 
 GuidVector FindMaxDensity(Player* bot)
 {

@@ -1,0 +1,329 @@
+/*
+ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
+ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
+ * or (at your option) any later version.
+ */
+
+#ifndef _PLAYERBOT_AREARULES_H
+#define _PLAYERBOT_AREARULES_H
+
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <span>
+
+#include "SpecTable.h"
+
+// Area spells at their own centre (combat-foundation CF14a, CF.126, I-FP10), free of core objects so
+// tests/area-rules-selftest.cpp proves them offline: the spell's shape (a circle, a cone, a chain or the 8 yd default)
+// read from its effects, placed at the row's centre; the fight's enemies counted in it; the two vetoes (a control
+// damage breaks while the fight has a free enemy, a creature outside the fight); the ground place.
+namespace AreaRules
+{
+// A spell that shows no shape (a single-target spell in an area row, an area behind a dummy or a triggered spell,
+// which is not followed): the count round its centre as before CF14a
+constexpr float DEFAULT_RADIUS = 8.0f;
+// The core's chain jumps (Spell::SearchChainTargets) and cone angles (Spell::SelectImplicitConeTargets)
+constexpr float JUMP_RANGED = 7.5f;
+constexpr float JUMP_MELEE_MAGIC = 10.0f;
+constexpr float JUMP_CHAIN_HEAL = 12.5f;
+constexpr float CONE_DEFAULT_DEG = 60.0f;
+constexpr float PI = 3.14159265358979323846f;
+
+enum class ShapeKind : std::uint8_t
+{
+    Default,
+    Circle,
+    Cone,
+    Chain
+};
+
+struct Shape
+{
+    ShapeKind kind = ShapeKind::Default;
+    float radius = DEFAULT_RADIUS;   // the circle's, the cone's reach, the chain's jump
+    float arc = 0.0f;                // a cone's whole angle, radians
+    std::uint32_t chainTargets = 0;  // a chain's most targets, its first one included
+};
+
+// The spell's data as the shape reads it (the wiring fills it from SpellInfo, once per spell id)
+enum class Category : std::uint8_t
+{
+    Other,
+    Area,  // an implicit target of the core's area category
+    Cone   // ... of its cone category
+};
+
+enum class DamageClass : std::uint8_t
+{
+    Magic,  // none and magic
+    Melee,
+    Ranged
+};
+
+struct EffectView
+{
+    bool present = false;
+    Category category = Category::Other;
+    bool persistentArea = false;       // SPELL_EFFECT_PERSISTENT_AREA_AURA: a circle round its place
+    float radius = 0.0f;               // CalcRadius for the bot, 0 without a radius
+    float coneDeg = CONE_DEFAULT_DEG;  // a cone effect's angle by its target type
+    std::uint32_t chainTargets = 0;
+    bool chainHeal = false;  // TARGET_UNIT_TARGET_CHAINHEAL_ALLY
+};
+
+struct SpellView
+{
+    std::array<EffectView, 3> effects{};
+    DamageClass damageClass = DamageClass::Magic;
+    float jumpDistance = 0.0f;     // spell_jump_distance's override, 0 for none
+    float coneOverrideDeg = 0.0f;  // a spell_cone row, 0 for none
+};
+
+constexpr float Radians(float degrees) { return degrees * PI / 180.0f; }
+
+inline float JumpRadius(DamageClass damageClass, bool chainHeal, float jumpDistance)
+{
+    if (jumpDistance > 0.0f)
+        return jumpDistance;
+    if (damageClass == DamageClass::Ranged)
+        return JUMP_RANGED;
+    if (damageClass == DamageClass::Magic && chainHeal)
+        return JUMP_CHAIN_HEAL;
+    return JUMP_MELEE_MAGIC;
+}
+
+// The spell's shape (CF.126 2): a cone, its largest reach and the core's angle; else an area or a persistent area, a
+// circle of its largest radius; else a chain, its jump radius and its most targets; else the default. A cone goes
+// first: an area that is also a cone is the cone's, the smaller count (errs toward a single target)
+inline Shape ShapeOf(SpellView const& spell)
+{
+    float coneRadius = 0.0f;
+    float coneDeg = CONE_DEFAULT_DEG;
+    float circleRadius = 0.0f;
+    std::uint32_t chain = 0;
+    bool chainHeal = false;
+    for (EffectView const& e : spell.effects)
+    {
+        if (!e.present)
+            continue;
+        if (e.category == Category::Cone)
+        {
+            if (e.radius > coneRadius)
+            {
+                coneRadius = e.radius;
+                coneDeg = e.coneDeg;
+            }
+        }
+        else if ((e.category == Category::Area || e.persistentArea) && e.radius > circleRadius)
+            circleRadius = e.radius;
+        if (e.chainTargets > chain)
+        {
+            chain = e.chainTargets;
+            chainHeal = e.chainHeal;
+        }
+    }
+
+    Shape shape;
+    if (coneRadius > 0.0f)
+    {
+        shape.kind = ShapeKind::Cone;
+        shape.radius = coneRadius;
+        shape.arc = Radians(spell.coneOverrideDeg > 0.0f ? spell.coneOverrideDeg : coneDeg);
+    }
+    else if (circleRadius > 0.0f)
+    {
+        shape.kind = ShapeKind::Circle;
+        shape.radius = circleRadius;
+    }
+    else if (chain > 1)
+    {
+        shape.kind = ShapeKind::Chain;
+        shape.radius = JumpRadius(spell.damageClass, chainHeal, spell.jumpDistance);
+        shape.chainTargets = chain;
+    }
+    return shape;
+}
+
+struct Point
+{
+    float x = 0.0f;
+    float y = 0.0f;
+    float z = 0.0f;
+};
+
+// The row's centre places (CF.126 1); null where the bot has none (no target, no ground place, no fire totem, no pet)
+struct Centres
+{
+    Point const* self = nullptr;
+    Point const* target = nullptr;
+    Point const* ground = nullptr;
+    Point const* totem = nullptr;
+    Point const* pet = nullptr;
+};
+
+// The shape at its place: a cone's apex is the bot, turned toward its target (the press faces it)
+struct Area
+{
+    Shape shape;
+    Point centre;
+    float facing = 0.0f;
+};
+
+inline Point const* CentreOf(spec::Centre centre, Centres const& at)
+{
+    switch (centre)
+    {
+        case spec::Centre::Self:
+            return at.self;
+        case spec::Centre::Target:
+            return at.target;
+        case spec::Centre::Ground:
+            return at.ground;
+        case spec::Centre::Totem:
+            return at.totem;
+        case spec::Centre::Pet:
+            return at.pet;
+    }
+    return nullptr;
+}
+
+// false when the row's centre is missing (or a cone's bot)
+inline bool Place(Shape const& shape, spec::Centre centre, Centres const& at, float facing, Area& area)
+{
+    Point const* const place = shape.kind == ShapeKind::Cone ? at.self : CentreOf(centre, at);
+    if (!place)
+        return false;
+    area.shape = shape;
+    area.centre = *place;
+    area.facing = facing;
+    return true;
+}
+
+// A unit is in the shape as the core's area check measures it: within the radius and the unit's body of the centre;
+// a cone also within half its angle either side of the bot's facing
+inline bool Contains(Area const& area, Point const& p, float size)
+{
+    float const dx = p.x - area.centre.x;
+    float const dy = p.y - area.centre.y;
+    float const dz = p.z - area.centre.z;
+    float const reach = area.shape.radius + size;
+    if (dx * dx + dy * dy + dz * dz > reach * reach)
+        return false;
+    if (area.shape.kind != ShapeKind::Cone || (dx == 0.0f && dy == 0.0f))
+        return true;
+    float off = std::atan2(dy, dx) - area.facing;
+    while (off > PI)
+        off -= 2.0f * PI;
+    while (off < -PI)
+        off += 2.0f * PI;
+    return std::fabs(off) <= area.shape.arc / 2.0f;
+}
+
+// One pass over the fight's enemies and the bystanders (CF.126 3, 5)
+struct Tally
+{
+    std::uint32_t hits = 0;   // the fight's enemies in the shape, less the strategies' area exclusions
+    bool controlled = false;  // one in the shape is under a control damage breaks
+    bool idle = false;        // a creature outside the fight is in the shape
+};
+
+inline void AddEnemy(Tally& tally, bool inArea, bool excluded, bool controlled)
+{
+    if (!inArea)
+        return;
+    if (!excluded)
+        ++tally.hits;
+    if (controlled)
+        tally.controlled = true;
+}
+
+inline void AddBystander(Tally& tally, bool inArea)
+{
+    if (inArea)
+        tally.idle = true;
+}
+
+// A chain hits at most its targets; a row whose count is above them never fires (CF.126 3)
+inline bool CanReach(Shape const& shape, std::uint32_t count)
+{
+    return shape.kind != ShapeKind::Chain || count <= shape.chainTargets;
+}
+
+inline std::uint32_t Counted(Shape const& shape, std::uint32_t hits)
+{
+    return shape.kind == ShapeKind::Chain && hits > shape.chainTargets ? shape.chainTargets : hits;
+}
+
+inline bool Enough(Shape const& shape, Tally const& tally, std::uint32_t count)
+{
+    return CanReach(shape, count) && Counted(shape, tally.hits) >= count;
+}
+
+// I-FP10, the control veto: a control damage breaks in the shape while the fight has a free enemy
+// (AttackersValue::FreeEnemy, CF.88's bit); with every enemy under a control the area may break one
+inline bool BreaksControl(Tally const& tally, bool freeEnemy) { return tally.controlled && freeEnemy; }
+
+// The row's rule: enough in the shape, no control broken, no creature woken (I-FP10)
+inline bool Live(Shape const& shape, Tally const& tally, std::uint32_t count, bool freeEnemy)
+{
+    return Enough(shape, tally, count) && !BreaksControl(tally, freeEnemy) && !tally.idle;
+}
+
+// The ground place (CF.126 4): the attacker within the spell's range with the most attackers within the radius round
+// it; ties the bot's target, then the nearest to the bot. NO_PLACE when none is within range
+constexpr std::size_t NO_PLACE = static_cast<std::size_t>(-1);
+
+struct Candidate
+{
+    Point pos;
+    float size = 0.0f;
+    bool inRange = false;
+    bool botTarget = false;
+    float botDistance = 0.0f;
+};
+
+inline std::size_t BestGround(std::span<Candidate const> candidates, float radius)
+{
+    std::size_t best = NO_PLACE;
+    std::uint32_t bestCount = 0;
+    for (std::size_t i = 0; i < candidates.size(); ++i)
+    {
+        Candidate const& c = candidates[i];
+        if (!c.inRange)
+            continue;
+        Area area;
+        area.shape.kind = ShapeKind::Circle;
+        area.shape.radius = radius;
+        area.centre = c.pos;
+        std::uint32_t count = 0;
+        for (Candidate const& other : candidates)
+        {
+            if (Contains(area, other.pos, other.size))
+                ++count;
+        }
+        if (best != NO_PLACE)
+        {
+            Candidate const& b = candidates[best];
+            if (count < bestCount)
+                continue;
+            if (count == bestCount)
+            {
+                if (c.botTarget != b.botTarget)
+                {
+                    if (!c.botTarget)
+                        continue;
+                }
+                else if (c.botDistance >= b.botDistance)
+                    continue;
+            }
+        }
+        best = i;
+        bestCount = count;
+    }
+    return best;
+}
+}  // namespace AreaRules
+
+#endif

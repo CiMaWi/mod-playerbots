@@ -537,6 +537,14 @@
             "success": "group-claims: \\d+ passed, 0 failed"
         },
         {
+            "file": "area-rules-selftest.cpp",
+            "includes": [
+                "src/Bot/Engine",
+                "src/Bot/Engine/Table"
+            ],
+            "success": "area-rules: \\d+ passed, 0 failed"
+        },
+        {
             "file": "assembly-rules-selftest.cpp",
             "includes": [
                 "src/Ai/World/Rpg",
