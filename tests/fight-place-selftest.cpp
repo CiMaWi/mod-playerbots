@@ -656,6 +656,62 @@ void PlaceTries()
     Check(0, w.f.x < -0.5f && ToUnit(w, 1) <= w.f.reach, "a tank goes to the side away from its group");
 }
 
+// CF.114: a point move of other code that has the bot ends the place row and its tries; the row comes back only when
+// the caller's grant sets allowPlace again
+void PlaceYields()
+{
+    currentCase = "place-yield";
+    float const flank = 0.6f * FP::PI;  // where an encounter's flank mover puts melee: 108 degrees, half the reach
+    Fight w = Base(FP::Role::Melee, 5.0f, 2.5f * std::cos(flank), 2.5f * std::sin(flank));
+    w.f.placeWanted = true;
+    StepOut s;
+    Step(w, s, false);
+    Check(1, Find(s, Rank::FightPlace, SR::Kind::Within) >= 0 && w.memory.trying,
+          "the place row pulls the bot off the flank");
+    Fight const on = w;
+    w.f.foreignMoves = true;
+    Step(w, s, false);
+    Check(1, s.r.why == FP::Why::ForeignMove && s.r.placeYields && !w.memory.trying && w.memory.failed == 0,
+          "a point move of other code ends the place row and its tries");
+    w.f.foreignMoves = false;
+    w.f.allowPlace = !s.r.placeYields;  // the caller's part (KeepFight)
+    float const x = w.f.x;
+    float const y = w.f.y;
+    bool none = true;
+    for (int step = 0; step < 10; ++step)
+    {
+        Step(w, s);
+        none = none && Find(s, Rank::FightPlace, SR::Kind::Within) < 0;
+    }
+    Check(1, none && std::hypot(w.f.x - x, w.f.y - y) < 0.5f, "the bot stays where other code put it");
+    w.f.allowPlace = true;  // set behind's grant (the bot came into the front half)
+    Step(w, s, false);
+    Check(1, Find(s, Rank::FightPlace, SR::Kind::Within) >= 0 && w.memory.trying && w.memory.failed == 0,
+          "the grant switches the row on with a fresh try");
+    Fight chase = on;
+    chase.f.foreignMoves = true;
+    chase.f.foreignEnds = false;
+    chase.f.foreignMs = FP::ENDLESS_MOVE_MS - 1;
+    Step(chase, s, false);
+    Check(1, s.r.why == FP::Why::ForeignMove && !s.r.placeYields && chase.memory.trying,
+          "a foreign chase does not end the place row");
+    Fight stop = on;
+    stop.f.sinceForeignStopMs = 0;
+    Step(stop, s, false);
+    Check(1, s.r.why == FP::Why::ForeignStop && !s.r.placeYields && stop.memory.trying,
+          "a foreign stop does not end the place row");
+    Fight other = on;
+    other.f.foreignMoves = true;
+    other.f.otherSource = true;
+    Step(other, s, false);
+    Check(1, !s.r.placeYields && other.memory.trying, "another active source does not end the place row");
+    Fight off = on;
+    off.f.foreignMoves = true;
+    off.f.allowPlace = false;
+    Step(off, s, false);
+    Check(1, !s.r.placeYields, "a row that is off has nothing to yield");
+}
+
 // FightBack gains only while the enemy is slower than the bot or after another unit
 void BackGains()
 {
@@ -1334,6 +1390,7 @@ void HandMade()
     InReachStands();
     Areas();
     PlaceTries();
+    PlaceYields();
     BackGains();
     PlaceBackFacts();
     Full();
@@ -1347,7 +1404,7 @@ struct MutantRow
     int invariant;
 };
 
-constexpr std::array<MutantRow, 8> MUTANTS{{
+constexpr std::array<MutantRow, 9> MUTANTS{{
     {FP::Mutant::RefusesForeign, "refuses a movement that is not the layer's", 1},
     {FP::Mutant::KeepOutsAlone, "tests each keep-out alone", 2},
     {FP::Mutant::HoldBelowReach, "holds the cast below the reach", 3},
@@ -1356,6 +1413,7 @@ constexpr std::array<MutantRow, 8> MUTANTS{{
     {FP::Mutant::FixedStep, "steps a fixed 5 yd out of an area", 6},
     {FP::Mutant::LatchOutlivesTarget, "keeps the place and back rows past their target", 4},
     {FP::Mutant::PlaceTouchesTarget, "lets the place reach the target's centre", 0},
+    {FP::Mutant::PlaceOutlivesForeign, "keeps the place row past a point move of other code", 1},
 }};
 
 void Mutants()

@@ -307,6 +307,14 @@ void PlaceRestRow(Player* bot, FightPlaceRules::Memory const& before, FightPlace
                    FightPlaceRules::PLACE_REST_MS);
 }
 
+// `place yield` when a point move of other code ends FightPlace's row (CF.114); id the move's generator type,
+// amount the ms it had run
+void PlaceYieldRow(Player* bot, std::uint8_t generator, std::uint32_t ranMs)
+{
+    if (EventLog::Wanted(EventLog::EventType::Steer))
+        EventLog::Emit(bot, EventLog::EventType::Steer, "place yield", generator, ranMs);
+}
+
 // `state <word>`; id the entries
 void StateRow(Player* bot, Store const& store, std::uint32_t now)
 {
@@ -1639,6 +1647,12 @@ void KeepFight(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now,
         FightPlaceRules::Entries(f, store.fightMemory, entries.data(), entries.size());
     PlaceRestRow(bot, store.fightMemory, result.memory);
     store.fightMemory = result.memory;
+    // CF.114: other code's point move ended the place row; only its action's grant switches it on again
+    if (result.placeYields)
+    {
+        store.fightAllow = static_cast<std::uint8_t>(store.fightAllow & ~FightBit(FightRow::Place));
+        PlaceYieldRow(bot, store.fightForeignType, f.foreignMs);
+    }
     ++store.fightSteps;
     store.fightWhy = result.why;
     store.fightWhyAnchor = f.allowReach ? f.targetId : 0;

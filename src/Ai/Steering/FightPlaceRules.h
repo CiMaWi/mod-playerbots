@@ -47,6 +47,9 @@
 //   afresh. The place is the disc of a quarter of the reach whose centre lies three quarters of the reach out on the
 //   place's side, so a bot in it is in reach, on that side, and at least half the reach from the target's centre (a
 //   disc that touched the centre let a bot coming from the front stop inside the target, in place whatever its facing).
+// - CF.114: a point move of other code that has the bot (FP3) ends the place row and its tries (Result::placeYields);
+//   the caller clears the row's bit, and the action's own condition switches it on again. A chase, a follow, a stop
+//   or another source does not end it.
 // - "Next to" a harmful area: its keep-out's edge within the bot's walk over the steering horizon, so no area a move
 //   could enter within the horizon is left out; of these the DANGER_ROWS_MAX nearest.
 // - CF.107 (the design named only the melee bot): one rule for every role. Where the areas near the bot cover the
@@ -106,7 +109,8 @@ enum class Mutant : std::uint8_t
     ReachOutOnly,         // I-FP5: the reach row only while out of reach
     FixedStep,            // I-FP6: a fixed 5 yd step out of an area
     LatchOutlivesTarget,  // I-FP4: a new selection keeps the rows an action switched on (place, back)
-    PlaceTouchesTarget    // FP5: the place's disc reaches the target's centre (CF13b's half-reach disc)
+    PlaceTouchesTarget,   // FP5: the place's disc reaches the target's centre (CF13b's half-reach disc)
+    PlaceOutlivesForeign  // CF.114: the place row survives a point move of other code
 };
 
 inline Mutant mutant = Mutant::None;
@@ -218,7 +222,8 @@ struct Result
     bool covered = false;  // the areas cover the whole reach region
     bool stays = false;    // ... and the bot would live LIVE_SECONDS there: their rows sit at FightKeepLow
     float liveSeconds = 0.0f;
-    std::uint8_t lifted = 0;  // keep-outs re-ranked at FightKeepLow
+    std::uint8_t lifted = 0;   // keep-outs re-ranked at FightKeepLow
+    bool placeYields = false;  // CF.114: a point move of other code ended the place row
     Memory memory;
 };
 
@@ -421,6 +426,17 @@ inline Result Entries(Facts const& f, Memory const& kept, Entry* out, std::size_
     if (!refuses && !f.otherSource && f.foreignMoves && (f.foreignEnds || f.foreignMs < ENDLESS_MOVE_MS))
     {
         r.why = Why::ForeignMove;
+        // CF.114: other code's point move chose the bot's spot; the place row ends with its tries
+        bool yields = f.foreignEnds && f.allowPlace;
+#ifdef FIGHT_PLACE_RULES_MUTANTS
+        yields = yields && mutant != Mutant::PlaceOutlivesForeign;
+#endif
+        if (yields)
+        {
+            r.placeYields = true;
+            m.trying = false;
+            m.failed = 0;
+        }
         return r;
     }
     if (!refuses && !f.otherSource && f.sinceForeignStopMs < FOREIGN_STOP_MS)
