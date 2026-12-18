@@ -131,6 +131,24 @@ void Shapes()
     Check(s.kind == ShapeKind::Default, "one chain target is no chain");
     s = ShapeOf(Spell(Effect(Category::Area, 10.0f, 4)));
     Check(s.kind == ShapeKind::Circle, "an area with a target cap stays a circle");
+
+    // a melee chain from the caster (Swipe (Cat) 62078: chain 1000, Cleave: chain 2) is the core's front half
+    SpellView swipe = Spell(Effect(Category::Other, 0.0f, 1000));
+    swipe.damageClass = DamageClass::Melee;
+    swipe.chainFromCaster = true;
+    s = ShapeOf(swipe);
+    Check(s.kind == ShapeKind::Cone && Near(s.radius, 10.0f) && Near(s.arc, PI) && s.chainTargets == 1000,
+          "a melee chain from the caster: a half circle of its jump");
+    swipe.damageClass = DamageClass::Ranged;
+    Check(ShapeOf(swipe).kind == ShapeKind::Cone && Near(ShapeOf(swipe).radius, 7.5f), "a ranged one the same");
+    swipe.bouncyChain = true;
+    Check(ShapeOf(swipe).kind == ShapeKind::Chain, "a chain bouncing far from the caster stays a chain");
+    swipe.bouncyChain = false;
+    swipe.damageClass = DamageClass::Magic;
+    Check(ShapeOf(swipe).kind == ShapeKind::Chain, "a magic chain from the caster stays a chain");
+    swipe.damageClass = DamageClass::Melee;
+    swipe.chainFromCaster = false;
+    Check(ShapeOf(swipe).kind == ShapeKind::Chain, "a melee chain from its target stays a chain");
 }
 
 void CentreChecks()
@@ -208,6 +226,22 @@ void Counts()
     Check(!Enough(chain, five, 4) && !CanReach(chain, 4), "a row above its chain's targets never fires");
     Shape circle = ShapeOf(Spell(Effect(Category::Area, 10.0f)));
     Check(Counted(circle, 5) == 5 && Enough(circle, five, 4), "a circle has no cap");
+
+    // a melee chain from the caster: the bot's front half within 10 yd, capped at its targets
+    SpellView cleave = Spell(Effect(Category::Other, 0.0f, 2));
+    cleave.damageClass = DamageClass::Melee;
+    cleave.chainFromCaster = true;
+    Point const self{0, 0, 0}, target{3, 0, 0};
+    AreaRules::Centres at{&self, &target, nullptr, nullptr, nullptr};
+    Area half;
+    Check(Place(ShapeOf(cleave), spec::Centre::Target, at, 0.0f, half) && Near(half.centre.x, 0.0f),
+          "a chain from the caster starts at the bot");
+    std::vector<Unit> round = {{{3, 0, 0}}, {{1, 8, 0}}, {{-4, 0, 0}}, {{-0.5f, -6, 0}}, {{11.5f, 0, 0}}};
+    Tally const halfTally = CountIn(half, round);
+    Check(halfTally.hits == 2, "the front half: ahead and 83 degrees off; not behind, 95 degrees off or beyond 10 yd");
+    Check(Counted(half.shape, 3) == 2 && !CanReach(half.shape, 3), "the half circle keeps its chain's cap");
+    half.shape = ShapeOf(Spell(Effect(Category::Cone, 10.0f)));
+    Check(Counted(half.shape, 5) == 5 && CanReach(half.shape, 5), "a cone of the data has no cap");
 }
 
 void Vetoes()

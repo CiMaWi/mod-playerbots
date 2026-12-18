@@ -42,6 +42,8 @@ AreaRules::Shape AreaShapeOf(Unit* caster, SpellInfo const* spellInfo)
                        : spellInfo->DmgClass == SPELL_DAMAGE_CLASS_MELEE ? AreaRules::DamageClass::Melee
                                                                          : AreaRules::DamageClass::Magic;
     view.jumpDistance = spellInfo->JumpDistance;
+    view.chainFromCaster = spellInfo->HasAttribute(SPELL_ATTR2_CHAIN_FROM_CASTER);
+    view.bouncyChain = spellInfo->HasAttribute(SPELL_ATTR4_BOUNCY_CHAIN_MISSILES);
     if (SpellCone const* cone = sSpellMgr->GetSpellCone(spellInfo->Id))
         view.coneOverrideDeg = static_cast<float>(cone->cone_degrees);
     for (uint8 i = 0; i < MAX_SPELL_EFFECTS && i < view.effects.size(); ++i)

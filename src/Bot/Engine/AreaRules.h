@@ -44,7 +44,7 @@ struct Shape
     ShapeKind kind = ShapeKind::Default;
     float radius = DEFAULT_RADIUS;   // the circle's, the cone's reach, the chain's jump
     float arc = 0.0f;                // a cone's whole angle, radians
-    std::uint32_t chainTargets = 0;  // a chain's most targets, its first one included
+    std::uint32_t chainTargets = 0;  // a chain's most targets, its first one included (0: no cap)
 };
 
 // The spell's data as the shape reads it (the wiring fills it from SpellInfo, once per spell id)
@@ -79,6 +79,8 @@ struct SpellView
     DamageClass damageClass = DamageClass::Magic;
     float jumpDistance = 0.0f;     // spell_jump_distance's override, 0 for none
     float coneOverrideDeg = 0.0f;  // a spell_cone row, 0 for none
+    bool chainFromCaster = false;  // SPELL_ATTR2_CHAIN_FROM_CASTER: every jump starts at the caster
+    bool bouncyChain = false;      // SPELL_ATTR4_BOUNCY_CHAIN_MISSILES: the chain bounces far
 };
 
 constexpr float Radians(float degrees) { return degrees * PI / 180.0f; }
@@ -96,7 +98,9 @@ inline float JumpRadius(DamageClass damageClass, bool chainHeal, float jumpDista
 
 // The spell's shape (CF.126 2): a cone, its largest reach and the core's angle; else an area or a persistent area, a
 // circle of its largest radius; else a chain, its jump radius and its most targets; else the default. A cone goes
-// first: an area that is also a cone is the cone's, the smaller count (errs toward a single target)
+// first: an area that is also a cone is the cone's, the smaller count (errs toward a single target). A melee or
+// ranged chain from the caster (Swipe (Cat), Cleave) is the core's half circle: Spell::SearchChainTargets keeps a
+// chain that does not bounce far to the caster's front half, and from the caster every jump is within its radius
 inline Shape ShapeOf(SpellView const& spell)
 {
     float coneRadius = 0.0f;
@@ -139,8 +143,10 @@ inline Shape ShapeOf(SpellView const& spell)
     }
     else if (chain > 1)
     {
-        shape.kind = ShapeKind::Chain;
+        bool const bouncesFar = spell.bouncyChain || spell.damageClass == DamageClass::Magic;
+        shape.kind = spell.chainFromCaster && !bouncesFar ? ShapeKind::Cone : ShapeKind::Chain;
         shape.radius = JumpRadius(spell.damageClass, chainHeal, spell.jumpDistance);
+        shape.arc = shape.kind == ShapeKind::Cone ? PI : 0.0f;
         shape.chainTargets = chain;
     }
     return shape;
@@ -248,12 +254,12 @@ inline void AddBystander(Tally& tally, bool inArea)
 // A chain hits at most its targets; a row whose count is above them never fires (CF.126 3)
 inline bool CanReach(Shape const& shape, std::uint32_t count)
 {
-    return shape.kind != ShapeKind::Chain || count <= shape.chainTargets;
+    return !shape.chainTargets || count <= shape.chainTargets;
 }
 
 inline std::uint32_t Counted(Shape const& shape, std::uint32_t hits)
 {
-    return shape.kind == ShapeKind::Chain && hits > shape.chainTargets ? shape.chainTargets : hits;
+    return shape.chainTargets && hits > shape.chainTargets ? shape.chainTargets : hits;
 }
 
 inline bool Enough(Shape const& shape, Tally const& tally, std::uint32_t count)
