@@ -6,6 +6,8 @@
 
 #include "CombatRecord.h"
 
+#include <algorithm>
+#include <cmath>
 #include <memory>
 #include <string_view>
 #include <unordered_map>
@@ -336,44 +338,123 @@ AuraEffect const* BreakableControl(Unit const* unit)
     return nullptr;
 }
 
-// The hit the core is about to deal (CF14c4's `by`): the damage hooks before Unit::DealDamage store its pair and spell
-// (0 a melee swing), OnDamage takes it; a hit no such hook announced (a damage shield) reads -1
+// The hit the core is about to deal (CF14c4's `by`): the damage hooks before Unit::DealDamage store its pair, its spell
+// (0 a melee swing) and whether it is a periodic tick; OnDamage takes it
 struct HitSlot
 {
     Unit const* attacker = nullptr;
     Unit const* victim = nullptr;
     uint32 spell = 0;
+    bool periodic = false;
 };
 thread_local HitSlot hitSlot;
 
-void NoteHit(Unit const* attacker, Unit const* victim, uint32 spell) { hitSlot = {attacker, victim, spell}; }
-
-float TakeHit(Unit const* attacker, Unit const* victim)
+struct Hit
 {
-    HitSlot const hit = std::exchange(hitSlot, {});
-    return hit.attacker == attacker && hit.victim == victim ? static_cast<float>(hit.spell) : -1.0f;
+    int64 spell = -1;  // a hit no hook announced (a damage shield): -1
+    bool periodic = false;
+};
+
+void NoteHit(Unit const* attacker, Unit const* victim, uint32 spell, bool periodic)
+{
+    hitSlot = {attacker, victim, spell, periodic};
 }
 
-// CF.165: the hit of a traced bot (or its pet, totem, guardian) breaks a control on an enemy. The hook comes before
-// the core removes the auras damage breaks, so the control is still on; a fully absorbed hit writes nothing.
-// CF14c4's trace: `by` the hit's spell (0 a swing, -1 unknown), `seen` the victim in the bot's stored attackers list
-// (AttackersValue::StoredSeen)
-void BrokenRow(Found const& by, Unit* victim, float bySpell)
+Hit TakeHit(Unit const* attacker, Unit const* victim)
+{
+    HitSlot const slot = std::exchange(hitSlot, {});
+    if (slot.attacker != attacker || slot.victim != victim)
+        return {};
+    return {static_cast<int64>(slot.spell), slot.periodic};
+}
+
+// The core's least flight distance (Spell::AddUnitTarget)
+constexpr float FLIGHT_MIN_DIST = 5.0f;
+
+// An aura's age: its full duration less what is left (a ground area's aura is its zone's, so the zone's age); 0 for
+// an aura without a duration
+int64 AgeOf(Aura const* aura)
+{
+    int32 const full = aura ? aura->GetMaxDuration() : 0;
+    return full > 0 ? std::max<int64>(0, full - aura->GetDuration()) : 0;
+}
+
+// The spell's cast time for the attacker as WorldObject::ModSpellCastTime computes it, read without the side effect of
+// Player::ApplySpellMod (a charge counted into the spell the attacker is handling): the mods without charges (a charge
+// went with the cast), then the haste
+int64 CastMsFor(Unit* attacker, SpellInfo const* spell)
+{
+    if (!spell->CastTimeEntry)
+        return 0;
+    float ms = static_cast<float>(spell->CastTimeEntry->CastTime);
+    if (spell->HasAttribute(SPELL_ATTR0_USES_RANGED_SLOT) && !spell->IsAutoRepeatRangedSpell())
+        ms += 500.0f;
+    if (Player* const owner = attacker->GetSpellModOwner())
+    {
+        float flat = 0.0f;
+        float pct = 1.0f;
+        for (SpellModifier* const mod : owner->GetSpellModList(SPELLMOD_CASTING_TIME))
+        {
+            if (!mod->ownerAura || mod->ownerAura->IsUsingCharges() || !spell->IsAffectedBySpellMod(mod))
+                continue;
+            if (mod->type == SPELLMOD_FLAT)
+                flat += static_cast<float>(mod->value);
+            else
+                pct += static_cast<float>(mod->value) / 100.0f;
+        }
+        ms = ms + flat > 0.0f ? (ms + flat) * pct : 0.0f;
+    }
+    if (spell->DmgClass == SPELL_DAMAGE_CLASS_MAGIC)
+        ms = attacker->CanInstantCast() ? 0.0f : ms * attacker->GetFloatValue(UNIT_MOD_CAST_SPEED);
+    else if (spell->DmgClass == SPELL_DAMAGE_CLASS_RANGED)
+        ms *= attacker->m_modAttackSpeedPct[RANGED_ATTACK];
+    return ms > 0.0f ? static_cast<int64>(ms) : 0;
+}
+
+// CF.173 (2): the ms before the hit at which its damage started: a swing and an unknown hit 0; a periodic tick its
+// aura's age; a direct spell its cast time and its flight (the distance, at least 5 yd, over the spell's speed)
+int64 StartOf(Unit* attacker, Unit* victim, SpellInfo const* spell, bool periodic)
+{
+    if (!spell || !attacker)
+        return 0;
+    if (periodic)
+        return AgeOf(victim->GetAura(spell->Id, attacker->GetGUID()));
+    int64 start = CastMsFor(attacker, spell);
+    if (spell->Speed > 0.0f && attacker != victim)
+    {
+        float const dist =
+            std::max(FLIGHT_MIN_DIST,
+                     attacker->GetDistance(victim->GetPositionX(), victim->GetPositionY(), victim->GetPositionZ()));
+        start += static_cast<int64>(std::floor(dist / spell->Speed * 1000.0f));
+    }
+    return start;
+}
+
+// CF.165, CF.173, CF.174: the hit of a traced bot (or its pet, totem, guardian) breaks a control on an enemy. The hook
+// comes before the core removes the auras damage breaks, so the control is still on; a fully absorbed hit and a hit
+// whose spell keeps the control (SPELL_ATTR4_DAMAGE_DOESNT_BREAK_AURAS, the core's corrections included) write
+// nothing. `by` the hit's spell (0 a swing, -1 unknown), `start` the ms before the hit its damage started, `rule` the
+// rule's verdict then (CombatRecordRules::RuleAtStart, the stored free bit's age: no scan in the hook)
+void BrokenRow(Found const& by, Unit* attacker, Unit* victim, Hit const& hit)
 {
     if (!victim || !by.player || !by.player->IsHostileTo(victim) || !victim->HasBreakableByDamageCrowdControlAura())
+        return;
+    SpellInfo const* const spell = hit.spell > 0 ? sSpellMgr->GetSpellInfo(static_cast<uint32>(hit.spell)) : nullptr;
+    if (spell && spell->HasAttribute(SPELL_ATTR4_DAMAGE_DOESNT_BREAK_AURAS))
         return;
     AuraEffect const* const control = BreakableControl(victim);
     if (!control)
         return;
     Found const caster = Find(control->GetCaster());
+    int64 const start = StartOf(attacker, victim, spell, hit.periodic);
+    CombatRecordRules::BreakRule const rule = CombatRecordRules::RuleAtStart(
+        start, AgeOf(control->GetBase()), AttackersValue::StoredFreeAge(GET_PLAYERBOT_AI(by.player), getMSTime()));
     WorldLogFormat::Alternatives alternatives;
     alternatives.Add({"unit", KeyNumber(KeyOf(victim))});
     alternatives.Add({"own", caster && caster.state == by.state ? 1.0f : 0.0f});
-    // CF.169 (3): the bot's free-enemy bit as its last scan stored it (no scan in the hook)
-    PlayerbotAI* const botAI = GET_PLAYERBOT_AI(by.player);
-    alternatives.Add({"free", AttackersValue::StoredFreeEnemy(botAI) ? 1.0f : 0.0f});
-    alternatives.Add({"by", bySpell});
-    alternatives.Add({"seen", static_cast<float>(AttackersValue::StoredSeen(botAI, victim->GetGUID()))});
+    alternatives.Add({"rule", static_cast<float>(rule)});
+    alternatives.Add({"by", static_cast<float>(hit.spell)});
+    alternatives.Add({"start", static_cast<float>(start)});
     WorldLog::Decision(by.state->key, DecisionKind::CombatEffect, CHOICE_BROKEN, by.pet ? "pet" : "self",
                        CombatRecordRules::Seconds(control->GetBase()->GetDuration()), alternatives,
                        control->GetSpellInfo()->Id);
@@ -446,7 +527,7 @@ public:
         if (!CombatRecord::Any())
             return;
         PerfMonitorScope scope(HookPerf());
-        float const bySpell = TakeHit(attacker, victim);
+        Hit const hit = TakeHit(attacker, victim);
         if (!damage)
             return;
         if (Found const by = Find(attacker))
@@ -455,7 +536,7 @@ public:
                 std::lock_guard<std::mutex> guard(by.state->lock);
                 (by.pet ? by.state->dealt.totals.pet : by.state->dealt.totals.done) += damage;
             }
-            BrokenRow(by, victim, bySpell);
+            BrokenRow(by, attacker, victim, hit);
         }
         Found const on = Find(victim);
         if (on && !on.pet)
@@ -470,7 +551,7 @@ public:
         if (!CombatRecord::Any())
             return;
         PerfMonitorScope scope(HookPerf());
-        NoteHit(attacker, target, 0);
+        NoteHit(attacker, target, 0, false);
         Dealt(attacker, target, damage, 0, DealtMode::Melee, false);
     }
 
@@ -481,7 +562,7 @@ public:
         if (!CombatRecord::Any())
             return;
         PerfMonitorScope scope(HookPerf());
-        NoteHit(attacker, target, spellInfo ? spellInfo->Id : 0);
+        NoteHit(attacker, target, spellInfo ? spellInfo->Id : 0, false);
         if (damage > 0)
             Dealt(attacker, target, static_cast<uint32>(damage), spellInfo ? spellInfo->Id : 0, DealtMode::Direct,
                   false);
@@ -495,7 +576,7 @@ public:
         if (!CombatRecord::Any())
             return;
         PerfMonitorScope scope(HookPerf());
-        NoteHit(attacker, target, spellInfo ? spellInfo->Id : 0);
+        NoteHit(attacker, target, spellInfo ? spellInfo->Id : 0, true);
         Dealt(attacker, target, damage, spellInfo ? spellInfo->Id : 0, DealtMode::Periodic, true);
     }
 

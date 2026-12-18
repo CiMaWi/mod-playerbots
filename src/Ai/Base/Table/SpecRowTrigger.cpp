@@ -17,8 +17,8 @@
 #include "ControlRules.h"
 #include "CureTriggers.h"
 #include "DBCStores.h"
-#include "GenericSpellActions.h"
 #include "GenericBuffUtils.h"
+#include "GenericSpellActions.h"
 #include "GenericTriggers.h"
 #include "GroupClaimsBot.h"
 #include "Log.h"
@@ -275,7 +275,7 @@ public:
             Unit* const unit = botAI->GetUnit(guid);
             if (!unit || !unit->IsAlive())
                 continue;
-            bool const in = AreaRules::Contains(area, PointOf(unit), unit->GetObjectSize());
+            bool const in = AreaRules::Contains(area, PointOf(unit), unit->GetObjectSize(), unit->GetBoundaryRadius());
             AreaRules::AddEnemy(tally, in, in && excluding && exclusions.count(guid),
                                 in && CombatTarget::BreakableControl(botAI, unit));
         }
@@ -292,7 +292,8 @@ public:
             Unit* const unit = botAI->GetUnit(guid);
             if (!unit || !unit->IsAlive() || unit->IsCritter())
                 continue;
-            AreaRules::AddBystander(tally, AreaRules::Contains(area, PointOf(unit), unit->GetObjectSize()));
+            AreaRules::AddBystander(
+                tally, AreaRules::Contains(area, PointOf(unit), unit->GetObjectSize(), unit->GetBoundaryRadius()));
             if (tally.idle)
                 break;
         }

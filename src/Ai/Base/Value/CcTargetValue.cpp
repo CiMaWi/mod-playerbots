@@ -245,12 +245,13 @@ private:
         in.dr = ReadDr(unit, drGroup);
         in.claimed = grouped && GroupClaims::SeenControl(botAI, unit).claimed;
         in.toolBreaks = toolBreaks;
-        in.dot = toolBreaks && TakesDot(unit);
+        in.dot = toolBreaks && (TakesDot(unit) || (trapReach > 0.0f && catchDot));
         return ControlRules::HoldDue(in);
     }
 
-    // A trap tool (CF.169 (2)): another enemy within the trap's reach of the bot, where it lies; the attackers counted
-    // there once a pick
+    // A trap tool (CF.169 (2)): another enemy within the trap's reach of the bot, where it lies. In the same pass, once
+    // a pick, the trap's catch (CF.175): an enemy whose victim is the bot comes to the trap, so its damage over time
+    // is the trap's `dot` too
     bool Occupied(Unit* unit)
     {
         if (!trapRead)
@@ -259,8 +260,11 @@ private:
             for (ObjectGuid const guid : botAI->GetAiObjectContext()->GetValue<GuidVector>("attackers")->RefGet())
             {
                 Unit* const other = botAI->GetUnit(guid);
-                if (other && other->IsAlive() && bot->IsWithinDist(other, trapReach))
+                if (!other || !other->IsAlive())
+                    continue;
+                if (bot->IsWithinDist(other, trapReach))
                     ++withinReach;
+                catchDot = catchDot || (other->GetVictim() == bot && TakesDot(other));
             }
         }
         return ControlRules::Occupied(withinReach, bot->IsWithinDist(unit, trapReach));
@@ -335,6 +339,7 @@ private:
     float trapReach = 0.0f;  // a trap tool's reach (GroupClaims::TrapSpellOf), 0 for another tool
     bool trapRead = false;
     std::uint32_t withinReach = 0;
+    bool catchDot = false;  // an enemy whose victim is the bot carries a periodic damage aura (CF.175)
     CombatTally::CastRefusal refusal = CombatTally::CastRefusal::None;
     bool aoeRead = false;
     uint8 aoeCount = 0;

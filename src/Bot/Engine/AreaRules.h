@@ -7,6 +7,7 @@
 #ifndef _PLAYERBOT_AREARULES_H
 #define _PLAYERBOT_AREARULES_H
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
@@ -21,14 +22,17 @@
 // damage breaks while the fight has a free enemy, a creature outside the fight); the ground place.
 namespace AreaRules
 {
-// A spell that shows no shape (a single-target spell in an area row, an area behind a dummy or a triggered spell,
-// which is not followed): the count round its centre as before CF14a
+// A spell that shows no shape (a single-target spell in an area row, an area behind a dummy or a spell triggered more
+// than two levels down): the count round its centre as before CF14a
 constexpr float DEFAULT_RADIUS = 8.0f;
 // The core's chain jumps (Spell::SearchChainTargets) and cone angles (Spell::SelectImplicitConeTargets)
 constexpr float JUMP_RANGED = 7.5f;
 constexpr float JUMP_MELEE_MAGIC = 10.0f;
 constexpr float JUMP_CHAIN_HEAL = 12.5f;
 constexpr float CONE_DEFAULT_DEG = 60.0f;
+// A cone holds every unit within the larger of this and the unit's boundary radius of the caster, whatever the angle
+// (the core's MIN_MELEE_REACH in Unit::IsWithinBoundaryRadius, CF.172 (1))
+constexpr float CONE_NEAR_MIN = 2.0f;
 constexpr float PI = 3.14159265358979323846f;
 
 enum class ShapeKind : std::uint8_t
@@ -238,16 +242,21 @@ inline spec::Centre SpellCentre(Reference area, Reference place)
 }
 
 // A unit is in the shape as the core's area check measures it: within the radius and the unit's body of the centre;
-// a cone also within half its angle either side of the bot's facing
-inline bool Contains(Area const& area, Point const& p, float size)
+// a cone also within half its angle either side of the bot's facing, unless the unit's centre is within its near reach
+// (the larger of its boundary radius and CONE_NEAR_MIN) of the bot
+inline bool Contains(Area const& area, Point const& p, float size, float boundary)
 {
     float const dx = p.x - area.centre.x;
     float const dy = p.y - area.centre.y;
     float const dz = p.z - area.centre.z;
     float const reach = area.shape.radius + size;
-    if (dx * dx + dy * dy + dz * dz > reach * reach)
+    float const distSq = dx * dx + dy * dy + dz * dz;
+    if (distSq > reach * reach)
         return false;
     if (area.shape.kind != ShapeKind::Cone || (dx == 0.0f && dy == 0.0f))
+        return true;
+    float const nearReach = std::max(boundary, CONE_NEAR_MIN);
+    if (distSq < nearReach * nearReach)
         return true;
     float off = std::atan2(dy, dx) - area.facing;
     while (off > PI)
@@ -343,7 +352,7 @@ inline std::size_t BestGround(std::span<Candidate const> candidates, float radiu
         std::uint32_t count = 0;
         for (Candidate const& other : candidates)
         {
-            if (Contains(area, other.pos, other.size))
+            if (Contains(area, other.pos, other.size, 0.0f))
                 ++count;
         }
         if (best != NO_PLACE)

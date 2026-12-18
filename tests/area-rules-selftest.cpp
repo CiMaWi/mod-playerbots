@@ -62,6 +62,7 @@ struct Unit
     bool enemy = true;      // in the fight's attackers
     bool excluded = false;  // a strategy's area exclusion
     bool controlled = false;
+    float boundary = 0.0f;  // the boundary radius: a cone's near reach
 };
 
 Tally CountIn(Area const& area, std::vector<Unit> const& units)
@@ -69,7 +70,7 @@ Tally CountIn(Area const& area, std::vector<Unit> const& units)
     Tally tally;
     for (Unit const& u : units)
     {
-        bool const in = Contains(area, u.pos, u.size);
+        bool const in = Contains(area, u.pos, u.size, u.boundary);
         if (u.enemy)
             AddEnemy(tally, in, u.excluded, u.controlled);
         else
@@ -324,16 +325,17 @@ void SpellCentres()
     Shape circle = ShapeOf(Spell(Effect(Category::Area, 10.0f)));
     Check(Place(circle, SpellCentre(Reference::Src, Reference::Caster), at, 0.0f, area) && Near(area.centre.x, 0.0f),
           "a caster circle round the bot");
-    Check(Contains(area, {8, 0, 0}, 0.5f) && !Contains(area, {20, 0, 0}, 0.5f), "the caster circle holds its 10 yd");
+    Check(Contains(area, {8, 0, 0}, 0.5f, 0.0f) && !Contains(area, {20, 0, 0}, 0.5f, 0.0f),
+          "the caster circle holds its 10 yd");
     Shape cone = ShapeOf(Spell(Effect(Category::Cone, 10.0f)));
     Check(Place(cone, SpellCentre(Reference::Caster, Reference::None), at, 0.0f, area) && Near(area.centre.x, 0.0f) &&
-              Contains(area, {8, 1, 0}, 0.5f) && !Contains(area, {-8, 0, 0}, 0.5f),
+              Contains(area, {8, 1, 0}, 0.5f, 0.0f) && !Contains(area, {-8, 0, 0}, 0.5f, 0.0f),
           "a cone from the bot toward the target: the front, not the back");
     EffectView chainEffect = Effect(Category::Other, 0.0f);
     chainEffect.chainTargets = 3;
     Shape chain = ShapeOf(Spell(chainEffect));
     Check(Place(chain, SpellCentre(Reference::Target, Reference::None), at, 0.0f, area) && Near(area.centre.x, 20.0f) &&
-              Contains(area, {28, 0, 0}, 0.5f) && !Contains(area, {0, 0, 0}, 0.5f),
+              Contains(area, {28, 0, 0}, 0.5f, 0.0f) && !Contains(area, {0, 0, 0}, 0.5f, 0.0f),
           "a target chain round the target");
     Check(Place(circle, SpellCentre(Reference::Dest, Reference::Dest), at, 0.0f, area) && Near(area.centre.x, 30.0f) &&
               Near(area.centre.y, 5.0f),
@@ -353,6 +355,68 @@ void SpellCentres()
     Check(
         GateFails([](bool, bool freeEnemy, Tally const& tally) { return BreaksControl(tally, freeEnemy); }, false) > 0,
         "mutant refused: GateRefuses ignoring the held bit");
+}
+
+// CF.172 (1): a cone holds a unit within its near reach whatever the angle (the core's IsWithinBoundaryRadius:
+// centre to centre, under the larger of the unit's boundary radius and 2 yd)
+int ConeNearFails(bool (*contains)(Area const&, Point const&, float, float), bool report)
+{
+    Area cone = Circle({0, 0, 0}, 10.0f);
+    cone.shape.kind = ShapeKind::Cone;
+    cone.shape.arc = Radians(60.0f);
+    struct Case
+    {
+        Point pos;
+        float boundary;
+        bool in;
+        char const* what;
+    };
+    Case const cases[] = {
+        {{-1.9f, 0, 0}, 0.5f, true, "behind the bot inside 2 yd"},
+        {{-2.1f, 0, 0}, 0.5f, false, "behind the bot outside 2 yd"},
+        {{0, 1.9f, 0}, 0.0f, true, "beside the bot inside 2 yd, no boundary radius"},
+        {{-2.0f, 0, 0}, 0.5f, false, "on the ring itself (the core's strict test)"},
+        {{-4.0f, 0, 0}, 5.0f, true, "a large unit behind the bot inside its boundary radius"},
+        {{-6.0f, 0, 0}, 5.0f, false, "a large unit behind the bot outside its boundary radius"},
+        {{8.0f, 1, 0}, 0.5f, true, "in front within the angle"},
+        {{0, 8.0f, 0}, 5.0f, false, "beside the bot outside both"},
+    };
+    int fails = 0;
+    for (Case const& c : cases)
+    {
+        if (contains(cone, c.pos, 0.5f, c.boundary) == c.in)
+            continue;
+        ++fails;
+        if (report)
+            Check(false, std::string("cone near ring: ") + c.what);
+    }
+    Area circle = Circle({0, 0, 0}, 10.0f);
+    if (contains(circle, {-11.0f, 0, 0}, 0.5f, 5.0f))
+    {
+        ++fails;
+        if (report)
+            Check(false, "cone near ring: a circle keeps its reach");
+    }
+    return fails;
+}
+
+void ConeNear()
+{
+    Check(ConeNearFails(Contains, true) == 0, "a cone's near ring (9 cases)");
+    // mutants: the angle alone (CF14c4's reading); the near reach without the unit's boundary radius
+    Check(ConeNearFails(
+              [](Area const& area, Point const& p, float size, float)
+              {
+                  float const dx = p.x - area.centre.x, dy = p.y - area.centre.y;
+                  float off = std::atan2(dy, dx) - area.facing;
+                  return std::sqrt(dx * dx + dy * dy) <= area.shape.radius + size &&
+                         (area.shape.kind != ShapeKind::Cone || std::fabs(off) <= area.shape.arc / 2.0f);
+              },
+              false) > 0,
+          "mutant refused: a cone by its angle alone");
+    Check(ConeNearFails([](Area const& area, Point const& p, float size, float)
+                        { return Contains(area, p, size, 0.0f); }, false) > 0,
+          "mutant refused: the near reach without the unit's boundary radius");
 }
 
 void Vetoes()
@@ -409,6 +473,7 @@ void Vetoes()
         for (int i = 0; i < n; ++i)
         {
             Unit u{{next() * 40.0f - 10.0f, next() * 40.0f - 10.0f, next() * 4.0f}, next() * 1.5f};
+            u.boundary = next() * 3.0f;
             u.enemy = next() > 0.15f;
             u.excluded = next() > 0.9f;
             u.controlled = u.enemy && next() > 0.85f;
@@ -423,8 +488,9 @@ void Vetoes()
         for (Unit const& u : units)
         {
             float const dx = u.pos.x - a.centre.x, dy = u.pos.y - a.centre.y, dz = u.pos.z - a.centre.z;
-            bool in = std::sqrt(dx * dx + dy * dy + dz * dz) <= a.shape.radius + u.size;
-            if (in && a.shape.kind == ShapeKind::Cone)
+            float const dist = std::sqrt(dx * dx + dy * dy + dz * dz);
+            bool in = dist <= a.shape.radius + u.size;
+            if (in && a.shape.kind == ShapeKind::Cone && dist >= std::max(u.boundary, 2.0f))
             {
                 float const cosOff = (dx * std::cos(a.facing) + dy * std::sin(a.facing)) / std::sqrt(dx * dx + dy * dy);
                 in = cosOff >= std::cos(a.shape.arc / 2.0f) - 1e-5f;
@@ -478,6 +544,7 @@ int main()
     Shapes();
     CentreChecks();
     SpellCentres();
+    ConeNear();
     Counts();
     Vetoes();
     Ground();

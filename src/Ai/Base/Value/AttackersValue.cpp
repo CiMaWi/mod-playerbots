@@ -6,8 +6,6 @@
 
 #include "AttackersValue.h"
 
-#include <algorithm>
-
 #include "CellImpl.h"
 #include "CombatTarget.h"
 #include "GridNotifiers.h"
@@ -71,8 +69,10 @@ GuidVector AttackersValue::Calculate()
 
     // The bits (CF.88, CF.169 (1)): a unit of this scan free of every control the predicate reads; one under a
     // control damage breaks, or the bot's own such control on its way (NoteHeld)
+    bool const wasFree = freeEnemy;
+    uint32 const nowMs = getMSTime();
     freeEnemy = false;
-    heldEnemy = EngineRules::HeldNoteLive(heldNoteMs, heldNoteSpan, getMSTime());
+    heldEnemy = EngineRules::HeldNoteLive(heldNoteMs, heldNoteSpan, nowMs);
     for (ObjectGuid const guid : result)
     {
         Unit* unit = botAI->GetUnit(guid);
@@ -84,6 +84,8 @@ GuidVector AttackersValue::Calculate()
         if (freeEnemy && heldEnemy)
             break;
     }
+    if (freeEnemy && !wasFree)
+        freeOnMs = nowMs;
 
     return result;
 }
@@ -115,10 +117,12 @@ bool AttackersValue::HeldAndFree(PlayerbotAI* botAI)
     return value->heldEnemy && value->freeEnemy;
 }
 
-bool AttackersValue::StoredFreeEnemy(PlayerbotAI* botAI)
+int64 AttackersValue::StoredFreeAge(PlayerbotAI* botAI, uint32 nowMs)
 {
     AttackersValue* value = botAI ? AttackersOf(botAI) : nullptr;
-    return value && value->freeEnemy;
+    if (!value || !value->freeEnemy)
+        return -1;
+    return getMSTimeDiff(value->freeOnMs, nowMs);
 }
 
 void AttackersValue::NoteHeld(PlayerbotAI* botAI, uint32 castMs)
@@ -129,14 +133,6 @@ void AttackersValue::NoteHeld(PlayerbotAI* botAI, uint32 castMs)
         value->heldNoteMs = getMSTime();
         value->heldNoteSpan = castMs + EngineRules::HELD_NOTE_GRACE_MS;
     }
-}
-
-int AttackersValue::StoredSeen(PlayerbotAI* botAI, ObjectGuid guid)
-{
-    AttackersValue* value = botAI ? AttackersOf(botAI) : nullptr;
-    if (!value || std::find(value->value.begin(), value->value.end(), guid) == value->value.end())
-        return 0;
-    return value->heldEnemy ? 2 : 1;
 }
 
 void AttackersValue::AddAttackersOf(Group* group, std::unordered_set<Unit*>& targets)

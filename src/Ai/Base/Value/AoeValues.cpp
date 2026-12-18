@@ -7,6 +7,7 @@
 #include "AoeValues.h"
 
 #include <algorithm>
+#include <array>
 #include <cstdlib>
 #include <utility>
 
@@ -77,8 +78,49 @@ bool AnyDamage(SpellInfo const* spellInfo)
     return false;
 }
 
-// The spell's effects as AreaRules::ShapeOf reads them; damageOnly: only those that damage an enemy
-AreaRules::SpellView ViewOf(Unit* caster, SpellInfo const* spellInfo, bool damageOnly)
+// Which effects a spell's view keeps: all, those that damage an enemy, or for a triggered spell (CF.172 (2)) those that
+// damage or pick enemies (the search for Starfall's stars is a dummy effect)
+enum class Keep : uint8
+{
+    All,
+    Damage,
+    DamageOrEnemies
+};
+
+bool Kept(SpellInfo const* spellInfo, uint8 i, Keep keep)
+{
+    if (keep == Keep::All)
+        return true;
+    if (Damages(spellInfo, i))
+        return true;
+    SpellEffectInfo const& effect = spellInfo->Effects[i];
+    return keep == Keep::DamageOrEnemies &&
+           (effect.TargetA.GetCheckType() == TARGET_CHECK_ENEMY || effect.TargetB.GetCheckType() == TARGET_CHECK_ENEMY);
+}
+
+// CF.172 (1): the core widens a cone and an area around its source or the caster by the caster's leeway
+// (Spell::SelectImplicitConeTargets, SelectImplicitAreaTargets), which a player's run speed always grants
+bool LeewayWidens(SpellEffectInfo const& effect)
+{
+    for (SpellImplicitTargetInfo const* target : {&effect.TargetA, &effect.TargetB})
+    {
+        if (target->GetSelectionCategory() == TARGET_SELECT_CATEGORY_CONE)
+            return true;
+        switch (target->GetTarget())
+        {
+            case TARGET_UNIT_SRC_AREA_ENEMY:
+            case TARGET_UNIT_CASTER_AREA_PARTY:
+            case TARGET_UNIT_CASTER_AREA_RAID:
+                return true;
+            default:
+                break;
+        }
+    }
+    return false;
+}
+
+// The spell's effects as AreaRules::ShapeOf reads them
+AreaRules::SpellView ViewOf(Unit* caster, SpellInfo const* spellInfo, Keep keep)
 {
     AreaRules::SpellView view;
     if (!spellInfo)
@@ -95,7 +137,7 @@ AreaRules::SpellView ViewOf(Unit* caster, SpellInfo const* spellInfo, bool damag
     for (uint8 i = 0; i < MAX_SPELL_EFFECTS && i < view.effects.size(); ++i)
     {
         SpellEffectInfo const& effect = spellInfo->Effects[i];
-        if (!effect.Effect || (damageOnly && !Damages(spellInfo, i)))
+        if (!effect.Effect || !Kept(spellInfo, i, keep))
             continue;
         AreaRules::EffectView& e = view.effects[i];
         e.present = true;
@@ -112,6 +154,8 @@ AreaRules::SpellView ViewOf(Unit* caster, SpellInfo const* spellInfo, bool damag
         }
         e.persistentArea = effect.Effect == SPELL_EFFECT_PERSISTENT_AREA_AURA;
         e.radius = effect.HasRadius() ? effect.CalcRadius(caster) : 0.0f;
+        if (caster && e.radius > 0.0f && LeewayWidens(effect))
+            e.radius += caster->GetLeewayBonusRadius();
         e.chainTargets = effect.ChainTarget;
         e.chainHeal = effect.TargetA.GetTarget() == TARGET_UNIT_TARGET_CHAINHEAL_ALLY;
     }
@@ -151,14 +195,67 @@ spec::Centre EffectCentre(SpellEffectInfo const& effect)
     return AreaRules::SpellCentre(ReferenceOf(*area), sets ? ReferenceOf(*other) : AreaRules::Reference::None);
 }
 
-// The shape over the spell's effects (damageOnly: those that damage) and the centre of the first effect that makes
-// one; false for the default shape (no area)
+// The spell an effect triggers: a trigger-spell effect, or a periodic trigger aura on the caster
+SpellInfo const* TriggeredBy(SpellInfo const* spellInfo, uint8 i)
+{
+    SpellEffectInfo const& effect = spellInfo->Effects[i];
+    bool const triggers =
+        effect.Effect == SPELL_EFFECT_TRIGGER_SPELL ||
+        (effect.ApplyAuraName == SPELL_AURA_PERIODIC_TRIGGER_SPELL && effect.TargetA.GetTarget() == TARGET_UNIT_CASTER);
+    return triggers && effect.TriggerSpell ? sSpellMgr->GetSpellInfo(effect.TriggerSpell) : nullptr;
+}
+
+// The levels of triggered spells a spell without an area of its own is followed (CF.172 (2): Starfall's stars)
+constexpr uint8 TRIGGER_LEVELS = 2;
+
+// The spell whose area a cast makes (CF.172 (2)) and its view: the spell itself when its effects make an area
+// (damageOnly: the view of those that damage), else the first spell its effects trigger whose view makes one, followed
+// at most TRIGGER_LEVELS levels (damageOnly: the effects that damage or pick enemies). nullptr for no area
+SpellInfo const* AreaSpellOf(Unit* caster, SpellInfo const* spellInfo, bool damageOnly, AreaRules::SpellView& view)
+{
+    if (!spellInfo)
+        return nullptr;
+    if (AreaRules::ShapeOf(ViewOf(caster, spellInfo, Keep::All)).kind != AreaRules::ShapeKind::Default)
+    {
+        view = ViewOf(caster, spellInfo, damageOnly ? Keep::Damage : Keep::All);
+        return spellInfo;
+    }
+    std::array<SpellInfo const*, MAX_SPELL_EFFECTS * MAX_SPELL_EFFECTS> level{};
+    std::size_t count = 0;
+    for (uint8 i = 0; i < MAX_SPELL_EFFECTS; ++i)
+        if (SpellInfo const* const triggered = TriggeredBy(spellInfo, i))
+            level[count++] = triggered;
+    for (uint8 depth = 0; depth < TRIGGER_LEVELS; ++depth)
+    {
+        std::array<SpellInfo const*, MAX_SPELL_EFFECTS * MAX_SPELL_EFFECTS> next{};
+        std::size_t nextCount = 0;
+        for (std::size_t k = 0; k < count; ++k)
+        {
+            AreaRules::SpellView const found = ViewOf(caster, level[k], damageOnly ? Keep::DamageOrEnemies : Keep::All);
+            if (AreaRules::ShapeOf(found).kind != AreaRules::ShapeKind::Default)
+            {
+                view = found;
+                return level[k];
+            }
+            for (uint8 i = 0; i < MAX_SPELL_EFFECTS && nextCount < next.size(); ++i)
+                if (SpellInfo const* const triggered = TriggeredBy(level[k], i))
+                    next[nextCount++] = triggered;
+        }
+        level = next;
+        count = nextCount;
+    }
+    return nullptr;
+}
+
+// The shape of the spell's area (AreaSpellOf) and the centre of the first effect that makes one; false for the
+// default shape (no area)
 bool ShapeAndCentre(Unit* caster, SpellInfo const* spellInfo, bool damageOnly, AreaRules::Shape& shape,
                     spec::Centre& centre)
 {
-    AreaRules::SpellView const view = ViewOf(caster, spellInfo, damageOnly);
+    AreaRules::SpellView view;
+    SpellInfo const* const areaSpell = AreaSpellOf(caster, spellInfo, damageOnly, view);
     shape = AreaRules::ShapeOf(view);
-    if (shape.kind == AreaRules::ShapeKind::Default)
+    if (!areaSpell || shape.kind == AreaRules::ShapeKind::Default)
         return false;
     centre = spec::Centre::Self;
     for (uint8 i = 0; i < view.effects.size(); ++i)
@@ -166,7 +263,7 @@ bool ShapeAndCentre(Unit* caster, SpellInfo const* spellInfo, bool damageOnly, A
         AreaRules::EffectView const& e = view.effects[i];
         if (e.present && (e.category != AreaRules::Category::Other || e.persistentArea || e.chainTargets > 1))
         {
-            centre = EffectCentre(spellInfo->Effects[i]);
+            centre = EffectCentre(areaSpell->Effects[i]);
             break;
         }
     }
@@ -176,7 +273,9 @@ bool ShapeAndCentre(Unit* caster, SpellInfo const* spellInfo, bool damageOnly, A
 
 AreaRules::Shape AreaShapeOf(Unit* caster, SpellInfo const* spellInfo)
 {
-    return AreaRules::ShapeOf(ViewOf(caster, spellInfo, false));
+    AreaRules::SpellView view;
+    AreaSpellOf(caster, spellInfo, false, view);
+    return AreaRules::ShapeOf(view);
 }
 
 AreaRules::Point AreaPointOf(WorldObject const* object)
@@ -223,7 +322,8 @@ bool AreaHoldsHeld(PlayerbotAI* botAI, AreaRules::Area const& area)
     for (ObjectGuid const guid : botAI->GetAiObjectContext()->GetValue<GuidVector>("attackers")->RefGet())
     {
         Unit* const unit = botAI->GetUnit(guid);
-        if (unit && unit->IsAlive() && AreaRules::Contains(area, AreaPointOf(unit), unit->GetObjectSize()) &&
+        if (unit && unit->IsAlive() &&
+            AreaRules::Contains(area, AreaPointOf(unit), unit->GetObjectSize(), unit->GetBoundaryRadius()) &&
             CombatTarget::BreakableControl(botAI, unit))
             return true;
     }

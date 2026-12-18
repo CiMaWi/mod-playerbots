@@ -4457,8 +4457,9 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
     if (Unit* const victim = bot->GetVictim(); victim && GroupClaims::BreaksByDamage(spellInfo))
     {
         AreaRules::Area area;
-        if (target == victim || (CastAreaOf(bot, spellInfo, target, nullptr, false, area) &&
-                                 AreaRules::Contains(area, AreaPointOf(victim), victim->GetObjectSize())))
+        if (target == victim ||
+            (CastAreaOf(bot, spellInfo, target, nullptr, false, area) &&
+             AreaRules::Contains(area, AreaPointOf(victim), victim->GetObjectSize(), victim->GetBoundaryRadius())))
         {
             if (bot->GetCurrentSpell(CURRENT_AUTOREPEAT_SPELL))
                 bot->InterruptSpell(CURRENT_AUTOREPEAT_SPELL);

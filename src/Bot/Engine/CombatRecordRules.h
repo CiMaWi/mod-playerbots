@@ -348,6 +348,23 @@ enum class UnitVictim : std::uint8_t
     Pet,
     Other
 };
+
+// The `broken` row's `rule` (CF.173 (2)): the rule's verdict where the bot's damage started, startMs before the hit.
+// OnItsWay: it started before the control landed; FreeEnemy: the control was on and the stored free bit had been on
+// since then (freeAgeMs, -1 while off); NoneFree: the control was on and no enemy was free
+enum class BreakRule : std::uint8_t
+{
+    NoneFree = 0,
+    FreeEnemy = 1,
+    OnItsWay = 2
+};
+
+constexpr BreakRule RuleAtStart(std::int64_t startMs, std::int64_t controlAgeMs, std::int64_t freeAgeMs)
+{
+    if (startMs > controlAgeMs)
+        return BreakRule::OnItsWay;
+    return freeAgeMs >= 0 && freeAgeMs >= startMs ? BreakRule::FreeEnemy : BreakRule::NoneFree;
+}
 }  // namespace CombatRecordRules
 
 #endif

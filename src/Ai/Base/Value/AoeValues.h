@@ -18,7 +18,7 @@ class SpellInfo;
 class Unit;
 
 // The area rule's shape of a spell (CF14a, CF.126 2): its effects as AreaRules::ShapeOf reads them, the radii for the
-// caster (its talents); no triggered spell is followed
+// caster (its talents); a spell without an area of its own takes the area of a spell it triggers (CF.172 (2))
 AreaRules::Shape AreaShapeOf(Unit* caster, SpellInfo const* spellInfo);
 
 class Player;
