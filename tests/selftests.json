@@ -402,6 +402,17 @@
             "success": "\\d+ passed, 0 failed"
         },
         {
+            "file": "fight-danger-selftest.cpp",
+            "includes": [
+                "src/Ai/Item",
+                "src/Ai/World/Rpg",
+                "src/Bot",
+                "src/Mgr/Travel",
+                "src/Ai/Awareness"
+            ],
+            "success": "fight-danger: \\d+ passed, 0 failed"
+        },
+        {
             "file": "fight-enthusiasm-selftest.cpp",
             "includes": [
                 "src/Ai/World/Pvp"

@@ -63,6 +63,7 @@ constexpr std::uint32_t BLOCK_MS = 10000;      // an entry Check refused is not 
 constexpr float FRIEND_YARDS = 40.0f;          // a group member this near is a unit of the situation
 constexpr float VENDOR_YARDS = 60.0f;          // WI18 [E]: a repair vendor this near is "on the way": no repair gadget
 constexpr std::uint32_t RECENTLY_BANDAGED = 11196;  // the engine's aura after a bandage: no bandage while it lasts
+constexpr std::uint32_t DANGER_MS = 1000;           // CF17a: the fight's danger is made again this often
 
 constexpr std::array<std::string_view, 5> ROLE_WORDS = {"tank", "healer", "melee", "ranged", "caster"};
 
@@ -276,6 +277,13 @@ bool AddUnit(Situation& situation, Player* bot, Unit* unit, bool sightKnown = fa
     listed.flees = unit->HasUnitState(UNIT_STATE_FLEEING);
     listed.casts = unit->IsNonMeleeSpellCast(false);
     listed.friendly = bot->IsFriendlyTo(unit);
+    // CF.124: the victim is the bot or a living member of its group within the listing's yards (the group danger's
+    // attackers; a pet is no member, so an enemy on a pet waits)
+    Unit* const victim = unit->GetVictim();
+    Group* const group = bot->GetGroup();
+    listed.onGroup = victim && (victim == bot ||
+                                (group && victim->IsPlayer() && victim->IsAlive() &&
+                                 group->IsMember(victim->GetGUID()) && bot->IsWithinDistInMap(victim, FRIEND_YARDS)));
     return true;
 }
 
@@ -756,6 +764,20 @@ Situation SampleSituation(PlayerbotAI* botAI)
     RefreshReady(bot, *usable, KindsOf(WantedNeeds(usable->sample)));
     AimSight(bot, usable->sample, usable->fight);
     return usable->sample;
+}
+
+FightDanger const& GetFightDanger(PlayerbotAI* botAI)
+{
+    static FightDanger const none{};
+    BotUsable* usable = Fresh(botAI);
+    if (!usable)
+        return none;
+    std::uint32_t const nowMs = getMSTime();
+    if (usable->dangerMs && getMSTimeDiff(usable->dangerMs, nowMs) < DANGER_MS)
+        return usable->danger;
+    usable->danger = FightDangerOf(SampleSituation(botAI));
+    usable->dangerMs = nowMs ? nowMs : 1;
+    return usable->danger;
 }
 
 namespace

@@ -84,6 +84,7 @@ struct NearUnit
     bool flees{false};
     bool casts{false};
     bool friendly{false};
+    bool onGroup{false};  // CF.124: its victim is the bot or a living member of its group near it (FightDangerOf)
 };
 
 constexpr std::size_t MAX_NEAR = 16;

@@ -19,6 +19,7 @@
 #include "Creature.h"
 #include "EventWanted.h"
 #include "Item.h"
+#include "ItemUsable.h"
 #include "ObjectAccessor.h"
 #include "PerfMonitor.h"
 #include "Pet.h"
@@ -554,6 +555,7 @@ PerformanceData* RecordPerf()
 }
 
 constexpr std::string_view CHOICE_SAMPLE_SELF = "self";
+constexpr std::string_view CHOICE_DANGER = "danger";
 constexpr std::string_view CHOICE_ENEMY = "enemy";
 constexpr std::string_view CHOICE_STACK = "stack";
 constexpr std::string_view CHOICE_PET = "pet";
@@ -595,9 +597,10 @@ bool AttacksBot(Unit* enemy, Player* bot, Pet* pet)
     return victim && (victim == bot || (pet && victim == pet));
 }
 
-// The samples of one second: self, the enemies (the target first, then those attacking the bot or its pet, 8 rows at
-// most, from the bot's combat references: no search of the map), the bot's own stacking effects, its pet
-void Sample(Player* bot, State& state, CombatTally::Share share, bool swinging)
+// The samples of one second: self, the fight's danger, the enemies (the target first, then those attacking the bot or
+// its pet, 8 rows at most, from the bot's combat references: no search of the map), the bot's own stacking effects,
+// its pet
+void Sample(PlayerbotAI* botAI, Player* bot, State& state, CombatTally::Share share, bool swinging)
 {
     Unit* target = bot->GetVictim();
     if (!target)
@@ -635,6 +638,15 @@ void Sample(Player* bot, State& state, CombatTally::Share share, bool swinging)
         self.Add({"extra", static_cast<float>(extra)});
     WorldLog::Decision(bot, DecisionKind::CombatSample, CHOICE_SAMPLE_SELF,
                        CombatKinds::ShareWord(static_cast<std::size_t>(share), swinging), bot->GetHealthPct(), self,
+                       KeyOf(target));
+    // CF17a (CF.124): the danger value's five numbers, a row of their own (the self row holds five alternatives at
+    // most, DECISION_ALTERNATIVES): the own danger as the value, its life seconds, the fight's, the group's
+    ItemUse::FightDanger const& danger = ItemUse::GetFightDanger(botAI);
+    WorldLog::Decision(bot, DecisionKind::CombatSample, CHOICE_DANGER, "", danger.danger,
+                       {{"live", danger.liveS},
+                        {"fight", danger.fightS},
+                        {"gdanger", danger.groupDanger},
+                        {"glive", danger.groupLiveS}},
                        KeyOf(target));
 
     Pet* const pet = bot->GetPet();
@@ -816,7 +828,7 @@ void OnUpdate(PlayerbotAI* botAI, uint32 nowMs)
     if (!state.sample.Due(nowMs) || !WorldLog::Active())
         return;
     PerfMonitorScope scope(RecordPerf());
-    Sample(botAI->GetBot(), state, state.lastShare, state.lastSwinging);
+    Sample(botAI, botAI->GetBot(), state, state.lastShare, state.lastSwinging);
     CombatTrace::OffEngineStill(botAI);
     CombatTrace::OffEngineUnits(botAI, nowMs);
 }

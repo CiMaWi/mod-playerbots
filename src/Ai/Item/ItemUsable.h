@@ -55,6 +55,9 @@ struct BotUsable
     std::uint32_t fightSerial{0};
     std::uint32_t spendFight{0};
     std::array<std::uint8_t, NEED_COUNT> spendNoted{};  // 0: none yet, else spend bit 0x80 | reason + 1
+    // CF17a (CF.124): the fight's danger, own and group's, from the sample; made again after a second (DANGER_MS)
+    FightDanger danger;
+    std::uint32_t dangerMs{0};
 };
 
 // The list, rebuilt first when it is dirty; empty for a player without an AI
@@ -84,6 +87,10 @@ void BlockOffered(PlayerbotAI* botAI, UsableEntry const& entry, Cause cause);
 // The situation now, from values the AI has; the ready flags of the entries whose kind a wanted need reads are
 // refreshed. Two calls within one AI tick share the sample
 Situation SampleSituation(PlayerbotAI* botAI);
+
+// CF17a (CF.124, DE 3.1): how dangerous the bot's fight is, its own and its group's, sampled at most once a second
+// from item use's sample for every bot that asks, whatever it carries; combat reads this and never recomputes it
+FightDanger const& GetFightDanger(PlayerbotAI* botAI);
 
 // playerbots item usable / item spend: the bot's map thread, from its AI update while BotWork::ItemUsable is set:
 // prints the list, the situation and the offer (`ITEM usable:`), then each weighed consumed candidate with its spend
