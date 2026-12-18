@@ -176,6 +176,15 @@ private:
 // banished, UNIT_STATE_ISOLATED. A unit free of both is free: the attackers scan folds one bit over its units
 constexpr bool FreeOfControl(bool breakable, bool banished) { return !breakable && !banished; }
 
+// CF.169 (1): the bot started a control damage breaks at another unit at noteMs; the held bit stays on for spanMs (the
+// cast time and HELD_NOTE_GRACE_MS) whatever a scan reads meanwhile, so an area pressed in the tick the control lands
+// still meets the cast gate. The millisecond clock may wrap
+constexpr std::uint32_t HELD_NOTE_GRACE_MS = 1000;
+constexpr bool HeldNoteLive(std::uint32_t noteMs, std::uint32_t spanMs, std::uint32_t nowMs)
+{
+    return spanMs != 0 && nowMs - noteMs < spanMs;
+}
+
 // The control clause of the predicate (CF.88, I-C8): banish always, as it cannot be damaged; a control damage breaks
 // only while the fight has a free enemy (the bit), and not on the unit the master ordered
 constexpr bool RefusedForControl(bool breakable, bool banished, bool freeEnemy, bool ordered)

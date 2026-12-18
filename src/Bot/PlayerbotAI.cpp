@@ -4451,9 +4451,9 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
     GroupClaims::Write(this, claimPress, spellId, static_cast<uint32>(std::max(0, spell->GetCastTime())));
     // CF.169 (1): a control damage breaks, started at the bot's victim or with the victim in its area at its own
     // centre, stops the bot's swing and shot (a player's stop-attack); the next pick decides. The held bit is set
-    // until the next scan reads the unit
+    // until the control has landed and a scan reads the unit
     if (target != bot && GroupClaims::BreaksByDamage(spellInfo))
-        AttackersValue::NoteHeld(this);
+        AttackersValue::NoteHeld(this, static_cast<uint32>(std::max(0, spell->GetCastTime())));
     if (Unit* const victim = bot->GetVictim(); victim && GroupClaims::BreaksByDamage(spellInfo))
     {
         AreaRules::Area area;

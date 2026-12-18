@@ -246,17 +246,77 @@ void Counts()
 
 // CF.169 (1): the spell's own centre from its area target's reference (and the target setting its source or
 // destination), placed by Place; the gate's decision from the scan's held and free bits
+struct CentreCase
+{
+    Reference area;
+    Reference place;
+    spec::Centre want;
+    char const* what;
+};
+
+constexpr CentreCase CENTRE_CASES[] = {
+    {Reference::Src, Reference::Caster, spec::Centre::Self, "a source area at the caster: self"},
+    {Reference::Src, Reference::None, spec::Centre::Self, "a source area alone: self"},
+    {Reference::Caster, Reference::None, spec::Centre::Self, "an area of the caster: self"},
+    {Reference::Target, Reference::None, spec::Centre::Target, "a target chain: the target"},
+    {Reference::Last, Reference::None, spec::Centre::Target, "a chain's last: the target"},
+    {Reference::Dest, Reference::Dest, spec::Centre::Ground, "a dest area at the point: ground"},
+    {Reference::Dest, Reference::None, spec::Centre::Ground, "a dest area alone: the point"},
+    {Reference::Dest, Reference::Target, spec::Centre::Target, "a dest area at the target"},
+    {Reference::Dest, Reference::Caster, spec::Centre::Self, "a dest area at the caster: self"},
+};
+
+// The centre cases a rule (SpellCentre, or a mutant of it) gets wrong
+template <class Centre>
+int CentreFails(Centre centre, bool report)
+{
+    int fails = 0;
+    for (CentreCase const& c : CENTRE_CASES)
+        if (centre(c.area, c.place) != c.want)
+        {
+            ++fails;
+            if (report)
+                Check(false, c.what);
+        }
+    return fails;
+}
+
+// The gate cases a rule (GateRefuses, or a mutant of it) gets wrong
+template <class Gate>
+int GateFails(Gate gate, bool report)
+{
+    Tally held;
+    AddEnemy(held, true, false, true);
+    Tally loose;
+    AddEnemy(loose, true, false, false);
+    struct Case
+    {
+        bool heldEnemy;
+        bool freeEnemy;
+        Tally const* tally;
+        bool want;
+        char const* what;
+    };
+    Case const cases[] = {
+        {true, true, &held, true, "the gate: a held unit in the area while a free enemy lives"},
+        {false, true, &held, false, "no held enemy in the scan: the gate asks nothing"},
+        {true, false, &held, false, "no free enemy: the area may break one"},
+        {true, true, &loose, false, "nothing held in the area: the cast goes"},
+    };
+    int fails = 0;
+    for (Case const& c : cases)
+        if (gate(c.heldEnemy, c.freeEnemy, *c.tally) != c.want)
+        {
+            ++fails;
+            if (report)
+                Check(false, c.what);
+        }
+    return fails;
+}
+
 void SpellCentres()
 {
-    Check(SpellCentre(Reference::Src, Reference::Caster) == spec::Centre::Self, "a source area at the caster: self");
-    Check(SpellCentre(Reference::Src, Reference::None) == spec::Centre::Self, "a source area alone: self");
-    Check(SpellCentre(Reference::Caster, Reference::None) == spec::Centre::Self, "an area of the caster: self");
-    Check(SpellCentre(Reference::Target, Reference::None) == spec::Centre::Target, "a target chain: the target");
-    Check(SpellCentre(Reference::Last, Reference::None) == spec::Centre::Target, "a chain's last: the target");
-    Check(SpellCentre(Reference::Dest, Reference::Dest) == spec::Centre::Ground, "a dest area at the point: ground");
-    Check(SpellCentre(Reference::Dest, Reference::None) == spec::Centre::Ground, "a dest area alone: the point");
-    Check(SpellCentre(Reference::Dest, Reference::Target) == spec::Centre::Target, "a dest area at the target");
-    Check(SpellCentre(Reference::Dest, Reference::Caster) == spec::Centre::Self, "a dest area at the caster: self");
+    Check(CentreFails(SpellCentre, true) == 0, "the spell's centre by its reference (9 cases)");
 
     Point const self{0, 0, 0}, target{20, 0, 0}, ground{30, 5, 0};
     AreaRules::Centres at{&self, &target, &ground, nullptr, nullptr};
@@ -279,14 +339,20 @@ void SpellCentres()
               Near(area.centre.y, 5.0f),
           "a dest circle at the point");
 
-    Tally held;
-    AddEnemy(held, true, false, true);
-    Tally loose;
-    AddEnemy(loose, true, false, false);
-    Check(GateRefuses(true, true, held), "the gate: a held unit in the area while a free enemy lives");
-    Check(!GateRefuses(false, true, held), "no held enemy in the scan: the gate asks nothing");
-    Check(!GateRefuses(true, false, held), "no free enemy: the area may break one");
-    Check(!GateRefuses(true, true, loose), "nothing held in the area: the cast goes");
+    Check(GateFails(GateRefuses, true) == 0, "the gate's decision from the held and free bits (4 cases)");
+
+    // CF14c4's mutants: a dest area without a place at the bot; a gate that ignores the held bit
+    Check(CentreFails(
+              [](Reference area, Reference place)
+              {
+                  return area == Reference::Dest && place == Reference::None ? spec::Centre::Self
+                                                                             : SpellCentre(area, place);
+              },
+              false) > 0,
+          "mutant refused: SpellCentre with a dest area alone at the bot");
+    Check(
+        GateFails([](bool, bool freeEnemy, Tally const& tally) { return BreaksControl(tally, freeEnemy); }, false) > 0,
+        "mutant refused: GateRefuses ignoring the held bit");
 }
 
 void Vetoes()

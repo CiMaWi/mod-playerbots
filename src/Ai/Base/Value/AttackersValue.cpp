@@ -6,6 +6,8 @@
 
 #include "AttackersValue.h"
 
+#include <algorithm>
+
 #include "CellImpl.h"
 #include "CombatTarget.h"
 #include "GridNotifiers.h"
@@ -68,9 +70,9 @@ GuidVector AttackersValue::Calculate()
     }
 
     // The bits (CF.88, CF.169 (1)): a unit of this scan free of every control the predicate reads; one under a
-    // control damage breaks
+    // control damage breaks, or the bot's own such control on its way (NoteHeld)
     freeEnemy = false;
-    heldEnemy = false;
+    heldEnemy = EngineRules::HeldNoteLive(heldNoteMs, heldNoteSpan, getMSTime());
     for (ObjectGuid const guid : result)
     {
         Unit* unit = botAI->GetUnit(guid);
@@ -119,10 +121,22 @@ bool AttackersValue::StoredFreeEnemy(PlayerbotAI* botAI)
     return value && value->freeEnemy;
 }
 
-void AttackersValue::NoteHeld(PlayerbotAI* botAI)
+void AttackersValue::NoteHeld(PlayerbotAI* botAI, uint32 castMs)
 {
     if (AttackersValue* value = AttackersOf(botAI))
+    {
         value->heldEnemy = true;
+        value->heldNoteMs = getMSTime();
+        value->heldNoteSpan = castMs + EngineRules::HELD_NOTE_GRACE_MS;
+    }
+}
+
+int AttackersValue::StoredSeen(PlayerbotAI* botAI, ObjectGuid guid)
+{
+    AttackersValue* value = botAI ? AttackersOf(botAI) : nullptr;
+    if (!value || std::find(value->value.begin(), value->value.end(), guid) == value->value.end())
+        return 0;
+    return value->heldEnemy ? 2 : 1;
 }
 
 void AttackersValue::AddAttackersOf(Group* group, std::unordered_set<Unit*>& targets)

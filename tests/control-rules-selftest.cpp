@@ -69,13 +69,10 @@ bool AllHold(HoldInput const& in)
            in.dr != DrStep::Quarter && in.dr != DrStep::Immune && !in.claimed && !(in.toolBreaks && in.dot);
 }
 
-void Grid()
+// Every cell of the grid: the eleven bits, the danger, the health and the DR step
+template <class Visit>
+void EachCell(Visit visit)
 {
-    std::uint64_t cells = 0;
-    std::uint64_t due = 0;
-    bool oracleOk = true;
-    bool dueOk = true;
-    bool notDueOk = true;
     for (int bits = 0; bits < (1 << 11); ++bits)
         for (float danger : {0.0f, 0.39f, 0.4f, 0.9f})
             for (float health : {0.0f, 64.0f, 65.0f, 66.0f, 100.0f})
@@ -97,22 +94,52 @@ void Grid()
                     in.healthPct = health;
                     in.healthBar = 65.0f;
                     in.dr = step;
-                    ++cells;
-                    Word w = HoldDue(in);
-                    oracleOk = oracleOk && w == Oracle(in);
-                    if (w == Word::None)
-                    {
-                        ++due;
-                        dueOk = dueOk && AllHold(in);
-                    }
-                    else
-                        notDueOk = notDueOk && !AllHold(in);
+                    visit(in);
                 }
+}
+
+// The oracle's word in every cell for a rule (HoldDue, or a mutant of it)
+template <class Due>
+bool OracleHolds(Due due)
+{
+    bool ok = true;
+    EachCell([&](HoldInput const& in) { ok = ok && due(in) == Oracle(in); });
+    return ok;
+}
+
+void Grid()
+{
+    std::uint64_t cells = 0;
+    std::uint64_t due = 0;
+    bool dueOk = true;
+    bool notDueOk = true;
+    EachCell(
+        [&](HoldInput const& in)
+        {
+            ++cells;
+            if (HoldDue(in) == Word::None)
+            {
+                ++due;
+                dueOk = dueOk && AllHold(in);
+            }
+            else
+                notDueOk = notDueOk && !AllHold(in);
+        });
+    bool const oracleOk = OracleHolds(HoldDue);
     Check(cells == 2048u * 4 * 5 * 4, "the grid has every cell");
     Check(oracleOk, "the first failing word is the oracle's in every cell of the grid");
     Check(dueOk, "I-CC1: a unit the rule calls due passes every test");
     Check(notDueOk, "I-CC1: a unit that fails a test is not due");
     Check(due > 0, "some cells are due");
+    // CF14c4's mutant: the rule without the occupied line (CF.169 (2)) fails the oracle
+    Check(!OracleHolds(
+              [](HoldInput const& in)
+              {
+                  HoldInput without = in;
+                  without.occupied = false;
+                  return HoldDue(without);
+              }),
+          "mutant refused: HoldDue without the occupied line");
 }
 
 HoldInput Free()

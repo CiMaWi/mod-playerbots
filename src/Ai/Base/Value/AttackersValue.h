@@ -29,8 +29,12 @@ public:
     static bool HeldAndFree(PlayerbotAI* botAI);
     // The free bit as the last scan stored it, without a scan (the damage hook's reading, CF.169 (3))
     static bool StoredFreeEnemy(PlayerbotAI* botAI);
-    // The bot starts a control damage breaks: the held bit until the next scan reads the unit itself
-    static void NoteHeld(PlayerbotAI* botAI);
+    // The bot starts a control damage breaks (castMs its cast time): the held bit at once and in every scan until the
+    // control has landed (EngineRules::HeldNoteLive), when the scan reads the unit itself
+    static void NoteHeld(PlayerbotAI* botAI, uint32 castMs);
+    // The trace's `seen` (CF14c4): 0 the unit is not in the list the last scan stored, 1 listed with the held bit off,
+    // 2 listed and on; no scan (the damage hook's reading)
+    static int StoredSeen(PlayerbotAI* botAI, ObjectGuid guid);
     static bool IsPossibleTarget(Unit* attacker, Player* bot, float range = sPlayerbotAIConfig.SightDistance);
     static bool IsValidTarget(Unit* attacker, Player* bot);
 
@@ -42,6 +46,8 @@ private:
 
     bool freeEnemy = false;
     bool heldEnemy = false;  // CF.169 (1): a unit of this scan under a control damage breaks
+    uint32 heldNoteMs = 0;   // NoteHeld's clock and span: the held bit stays on for the cast's flight
+    uint32 heldNoteSpan = 0;
 };
 
 class PossibleAddsValue : public BoolCalculatedValue
