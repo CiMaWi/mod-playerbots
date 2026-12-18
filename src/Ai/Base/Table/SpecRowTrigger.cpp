@@ -7,6 +7,7 @@
 #include "SpecRowTrigger.h"
 
 #include <algorithm>
+#include <utility>
 
 #include "AiObjectContext.h"
 #include "AoeValues.h"
@@ -17,10 +18,12 @@
 #include "ControlRules.h"
 #include "CureTriggers.h"
 #include "DBCStores.h"
+#include "DefensiveRules.h"
 #include "GenericBuffUtils.h"
 #include "GenericSpellActions.h"
 #include "GenericTriggers.h"
 #include "GroupClaimsBot.h"
+#include "ItemUsable.h"
 #include "Log.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
@@ -363,6 +366,79 @@ public:
 private:
     CombatTally::Resource resource;
 };
+
+// The defensive rule (CF.189, DefensiveRules.h): a Defensive row without Instead or a self-heal (a Heal row of scope
+// Self) is due by its tier or by the time the bot has left; a big row waits while another big one runs
+class DefensiveRowTrigger : public Trigger
+{
+public:
+    DefensiveRowTrigger(PlayerbotAI* botAI, spec::HealthTier rowTier) : Trigger(botAI, "defensive row"), tier(rowTier)
+    {
+    }
+
+    // From SpecRowTrigger::Resolve, which sees the whole table: this row's size and the other big rows' spells
+    void Hold(bool isBig, std::vector<uint32> others)
+    {
+        big = isBig;
+        otherBig = std::move(others);
+    }
+
+    bool IsActive() override
+    {
+        ItemUse::FightDanger const& fight = ItemUse::GetFightDanger(botAI);
+        DefensiveRules::Facts facts;
+        facts.healthPct = bot->GetHealthPct();
+        facts.linePct = LinePct(tier);
+        facts.tier = tier;
+        facts.danger = fight.danger;
+        facts.liveS = fight.liveS;
+        facts.fightS = fight.fightS;
+        facts.topEnemyLeft = fight.topEnemyLeft;
+        return DefensiveRules::Due(facts, big, [this]() { return OtherBigRuns(); });
+    }
+
+private:
+    bool OtherBigRuns() const
+    {
+        for (uint32 const spellId : otherBig)
+            if (bot->HasAura(spellId))
+                return true;
+        return false;
+    }
+
+    // The tier lines the health triggers read
+    static float LinePct(spec::HealthTier tier)
+    {
+        switch (tier)
+        {
+            case spec::HealthTier::Critical:
+                return static_cast<float>(sPlayerbotAIConfig.CriticalHealth);
+            case spec::HealthTier::Low:
+                return static_cast<float>(sPlayerbotAIConfig.LowHealth);
+            case spec::HealthTier::Medium:
+                return static_cast<float>(sPlayerbotAIConfig.MediumHealth);
+            default:
+                return static_cast<float>(sPlayerbotAIConfig.AlmostFullHealth);
+        }
+    }
+
+    spec::HealthTier tier;
+    bool big = false;
+    std::vector<uint32> otherBig;
+};
+
+// CF.189: a big Defensive spell, by the spell's data
+bool BigSpell(uint32 spellId)
+{
+    SpellInfo const* const info = spellId ? sSpellMgr->GetSpellInfo(spellId) : nullptr;
+    return info && DefensiveRules::IsBig(std::max(info->RecoveryTime, info->CategoryRecoveryTime), info->HasAnyAura());
+}
+
+uint32 SpellIdOf(AiObjectContext* context, std::string_view action)
+{
+    CastSpellAction* const cast = dynamic_cast<CastSpellAction*>(context->GetAction(std::string(action)));
+    return cast ? context->GetValue<uint32>("spell id", cast->getSpell())->Get() : 0;
+}
 }  // namespace
 
 namespace KindRule
@@ -391,7 +467,8 @@ Rule Make(PlayerbotAI* botAI, spec::Row const& row, std::string const& spell, st
     switch (row.kind)
     {
         case spec::Kind::Defensive:
-            rule.registered = HealthWord(row.health);
+            // the defensive rule (CF.189); a row that casts no spell has it too
+            rule.owned.reset(new DefensiveRowTrigger(botAI, row.health));
             break;
         case spec::Kind::Dispel:
             if (row.dispelOn == spec::DispelOn::Self)
@@ -416,7 +493,9 @@ Rule Make(PlayerbotAI* botAI, spec::Row const& row, std::string const& spell, st
                                                                      : "fleeing held";
             break;
         case spec::Kind::Heal:
-            if (row.scope == spec::HealScope::Group)
+            if (row.scope == spec::HealScope::Self)
+                rule.owned.reset(new DefensiveRowTrigger(botAI, row.health));  // a self-heal (CF.189)
+            else if (row.scope == spec::HealScope::Group)
                 rule.registered = "group heal setting";
             else if (row.scope == spec::HealScope::GroupHard)
                 rule.registered = "medium group heal setting";
@@ -497,6 +576,22 @@ void SpecRowTrigger::Resolve()
         castSpell = cast->getSpell();
     std::string const spell = row->effect.empty() ? castSpell : std::string(row->effect);
     rule = KindRule::Make(botAI, *row, spell, castSpell);
+    if (DefensiveRowTrigger* const defensive = dynamic_cast<DefensiveRowTrigger*>(rule.owned.get()))
+    {
+        // CF.189: big is decided here, where the whole table is seen; a heal is never big
+        uint32 const ownId = castSpell.empty() ? 0 : context->GetValue<uint32>("spell id", castSpell)->Get();
+        std::vector<uint32> others;
+        for (size_t i = 0; i < found->Table().count; ++i)
+        {
+            spec::Row const& other = found->Table().rows[i];
+            if (i == index || other.kind != spec::Kind::Defensive)
+                continue;
+            uint32 const id = SpellIdOf(context, other.action);
+            if (id != ownId && BigSpell(id) && std::find(others.begin(), others.end(), id) == others.end())
+                others.push_back(id);
+        }
+        defensive->Hold(row->kind == spec::Kind::Defensive && BigSpell(ownId), std::move(others));
+    }
     gate = spec::GateOf(*row);
     relieveRows.clear();
     healSpellId = nullptr;

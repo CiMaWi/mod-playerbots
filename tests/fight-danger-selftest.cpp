@@ -325,6 +325,35 @@ void Search(std::uint32_t seed, std::uint32_t rounds)
     Check(alone == 0, "search: with no member the group's value is the own (" + std::to_string(alone) + " differ)");
     Check(floor == 0, "search: a living boss floors the group's value (" + std::to_string(floor) + " below)");
 }
+
+// CF17c (CF.189): the highest health share of the fight's living enemies, the defensive rule's tenth
+NearUnit Wounded(float healthPct)
+{
+    NearUnit unit = Enemy(Rank::Normal, true, false);
+    unit.healthPct = healthPct;
+    return unit;
+}
+
+void EnemyLeft()
+{
+    Check(FightDangerOf(Fight(1, {})).topEnemyLeft == 0.0f, "enemy left: no enemy, none left");
+    Check(Near(FightDangerOf(Fight(1, {Wounded(40.0f)})).topEnemyLeft, 0.4f, 0.0001f),
+          "enemy left: one enemy at 40 % leaves 0.4");
+    Check(Near(FightDangerOf(Fight(1, {Wounded(8.0f), Wounded(70.0f), Wounded(30.0f)})).topEnemyLeft, 0.7f, 0.0001f),
+          "enemy left: several enemies leave the highest share");
+    Check(Near(FightDangerOf(Fight(1, {Wounded(0.0f), Wounded(5.0f)})).topEnemyLeft, 0.05f, 0.0001f),
+          "enemy left: a dead enemy counts for nothing");
+    Check(FightDangerOf(Fight(1, {Wounded(0.0f)})).topEnemyLeft == 0.0f, "enemy left: only a dead enemy, none left");
+    NearUnit away = Wounded(90.0f);
+    away.inFight = false;
+    Check(Near(FightDangerOf(Fight(1, {away, Wounded(20.0f)})).topEnemyLeft, 0.2f, 0.0001f),
+          "enemy left: an enemy out of the fight is not counted");
+    Check(Near(FightDangerOf(Fight(3, {Member(100.0f), Wounded(20.0f)})).topEnemyLeft, 0.2f, 0.0001f),
+          "enemy left: a member is no enemy");
+    Situation calm = Fight(1, {Wounded(60.0f)});
+    calm.inFight = false;
+    Check(FightDangerOf(calm).topEnemyLeft == 0.0f, "enemy left: no fight, none left");
+}
 }  // namespace
 
 int main()
@@ -332,6 +361,7 @@ int main()
     Alone();
     Group();
     Monotone();
+    EnemyLeft();
     Search(20261218u, 100000u);
     std::cout << "fight-danger: " << passed << " passed, " << failed << " failed\n";
     return failed == 0 ? 0 : 1;

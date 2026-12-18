@@ -101,7 +101,8 @@ enum class HealScope : uint8_t
 {
     One,
     Group,
-    GroupHard
+    GroupHard,
+    Self  // the bot itself, by the defensive rule (CF.189)
 };
 
 enum class DispelOn : uint8_t

@@ -188,6 +188,7 @@ struct FightDanger
     float fightS{0.0f};                 // the seconds the fight lasts, shared by the group (one number for both)
     float groupDanger{0.0f};            // the group's, 0..1, at least BOSS_DANGER while a boss lives
     float groupLiveS{NO_LOSS_SECONDS};  // the seconds the group lives at its expected loss
+    float topEnemyLeft{0.0f};           // the highest health share (0..1) of the fight's living enemies (CF.189)
 };
 
 namespace SpendDetail
@@ -243,6 +244,7 @@ inline FightDanger FightDangerOf(Situation const& situation)
         if (left <= 0.0f)
             continue;
 
+        result.topEnemyLeft = std::max(result.topEnemyLeft, left);
         float const strength = SpendDetail::Strength(unit, situation.level);
         fightSeconds += KILL_SECONDS * left * strength;
         bool const hits = !unit.held && !unit.flees;

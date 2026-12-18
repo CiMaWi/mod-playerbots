@@ -22,9 +22,9 @@ inline constexpr auto RaceRows = spec::Rows(
     spec::MoveTool("escape artist", spec::Purpose::Free).Instead("movement impaired"),
     spec::MoveTool("every man for himself", spec::Purpose::Free),
     spec::MoveTool("every man for himself", spec::Purpose::Free).Instead("loss of control"),
-    // Heal: Gift of the Naaru and Lifeblood on the bot itself at medium health
-    spec::Heal("gift of the naaru", spec::HealthTier::Medium).Instead("medium health"),
-    spec::Heal("lifeblood", spec::HealthTier::Medium).Instead("medium health"));
+    // Heal: Gift of the Naaru and Lifeblood on the bot itself, by the defensive rule at the medium tier (CF.189)
+    spec::Heal("gift of the naaru", spec::HealthTier::Medium, spec::HealScope::Self),
+    spec::Heal("lifeblood", spec::HealthTier::Medium, spec::HealScope::Self));
 }  // namespace race
 
 #endif

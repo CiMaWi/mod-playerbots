@@ -12876,8 +12876,8 @@ void TestAs12aAttacksRefused()
         Kind::Proc,   Kind::Dispel,  Kind::Interrupt, Kind::Cooldown, Kind::Recover, Kind::Renewal, Kind::Form};
     constexpr std::array<spec::Purpose, 3> purposes = {spec::Purpose::Close, spec::Purpose::Escape,
                                                        spec::Purpose::Free};
-    constexpr std::array<spec::HealScope, 3> scopes = {spec::HealScope::One, spec::HealScope::Group,
-                                                       spec::HealScope::GroupHard};
+    constexpr std::array<spec::HealScope, 4> scopes = {spec::HealScope::One, spec::HealScope::Group,
+                                                       spec::HealScope::GroupHard, spec::HealScope::Self};
     bool attackRefused = true;
     bool outsidePasses = true;
     std::size_t toolKinds = 0;
@@ -12955,6 +12955,13 @@ void TestAs12aPurposes()
     FlightGateRow slowHeal = healOne;
     slowHeal.castTime = true;
     Check(!FlightRowPasses(fleeing, slowHeal, true), "flight gate: a heal with a cast time is refused");
+    // CF17c (CF.189): a race heal, scope Self, heals the bot whatever its target value says
+    FlightGateRow const healSelf{Kind::Heal, Purpose::Close, spec::HealScope::Self, false};
+    Check(FlightRowPasses(fleeing, healSelf, false) && FlightRowPasses(inReach, healSelf, true),
+          "flight gate: survive: an instant heal of scope Self passes");
+    FlightGateRow slowSelf = healSelf;
+    slowSelf.castTime = true;
+    Check(!FlightRowPasses(fleeing, slowSelf, false), "flight gate: a heal of scope Self with a cast time is refused");
 }
 
 // AS12a: an action's name with several rows passes only when every row does; a name without a row is refused

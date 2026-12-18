@@ -28,8 +28,9 @@ struct FlightGateRow
 };
 
 // Whether a row's action may run: always outside a flight; during one only an instant tool of AS.28's four purposes:
-// survive (a defensive; a heal of one whose target is the bot itself), get away (a move tool of purpose Escape), hinder
-// (a control row), get free (a move tool of purpose Free, while held). Attacks, taunts and the pet's rows stay refused
+// survive (a defensive; a heal of the bot: scope Self, or of one whose target is the bot itself), get away (a move
+// tool of purpose Escape), hinder (a control row), get free (a move tool of purpose Free, while held). Attacks, taunts
+// and the pet's rows stay refused
 constexpr bool FlightRowPasses(FleeMoments const& moments, FlightGateRow const& row, bool healsBot)
 {
     if (!moments.fleeing)
@@ -44,7 +45,7 @@ constexpr bool FlightRowPasses(FleeMoments const& moments, FlightGateRow const& 
         case spec::Kind::MoveTool:
             return row.purpose == spec::Purpose::Escape || (row.purpose == spec::Purpose::Free && moments.held);
         case spec::Kind::Heal:
-            return row.scope == spec::HealScope::One && healsBot;
+            return row.scope == spec::HealScope::Self || (row.scope == spec::HealScope::One && healsBot);
         default:
             return false;
     }

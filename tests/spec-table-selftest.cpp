@@ -1309,6 +1309,37 @@ void TestHealYieldGate()
               spec::GateOf(spec::Defensive("lay on hands", spec::HealthTier::Critical)) == spec::Gate::None,
           "a Control or Defensive row has no yield gate");
 }
+
+// CF17c (CF.189, CF.190): the race heals are the self-heals of scope Self, under the defensive rule (no Instead), once
+// in every class table at the medium tier; no other Heal row has scope Self
+void TestSelfHealRows()
+{
+    std::vector<spec::TableView> const tables = RealTables();
+    std::vector<std::string> wrong;
+    for (spec::TableView const& table : tables)
+    {
+        size_t selfHeals = 0;
+        for (size_t i = 0; i < table.count; ++i)
+        {
+            spec::Row const& row = table.rows[i];
+            if (row.kind != spec::Kind::Heal || row.scope != spec::HealScope::Self)
+                continue;
+            ++selfHeals;
+            std::string const action(row.action);
+            if ((action != "gift of the naaru" && action != "lifeblood") || !row.instead.empty() ||
+                row.health != spec::HealthTier::Medium)
+                wrong.push_back(std::string(table.name) + ":" + action);
+        }
+        if (selfHeals != 2)
+            wrong.push_back(std::string(table.name) + ": " + std::to_string(selfHeals) + " self-heals");
+    }
+    Check(!tables.empty() && wrong.empty(),
+          "every class table holds the two race heals of scope Self at the medium tier, without Instead" +
+              (wrong.empty() ? std::string() : " (not: " + wrong.front() + ")"));
+    spec::Row const self = spec::Heal("lifeblood", spec::HealthTier::Medium, spec::HealScope::Self);
+    Check(spec::CheckRow(self) == spec::Fault::None && spec::GateOf(self) == spec::Gate::HealYield,
+          "a Heal row of scope Self passes the row checks and keeps the yield gate of every Heal row");
+}
 }  // namespace
 
 int main()
@@ -1334,6 +1365,7 @@ int main()
     TestRealTables();
     TestFillers();
     TestHealYieldGate();
+    TestSelfHealRows();
     std::printf("%d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }
