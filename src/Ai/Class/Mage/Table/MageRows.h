@@ -62,8 +62,8 @@ inline constexpr auto ManaRows =
                spec::Recover("use mana agate", ManaTier::High).Requires(spec::Knows("conjure mana gem")),
                spec::Recover("evocation", ManaTier::Low));
 
-// Option "cc": Polymorph on a crowd-control target
-inline constexpr auto CcRow = spec::Rows(spec::Control("polymorph").Instead("polymorph").Option("cc"));
+// The hold: Polymorph on the hold's target
+inline constexpr auto CcRow = spec::Rows(spec::Control("polymorph"));
 
 // Option "aoe": Blizzard on a pack inside the bot's own Flamestrike, then Flamestrike and Blizzard on a pack
 inline constexpr auto AoeRows =

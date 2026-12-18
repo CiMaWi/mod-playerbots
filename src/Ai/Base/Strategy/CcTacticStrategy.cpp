@@ -63,9 +63,10 @@ constexpr float TeamCcRelevance = ACTION_HIGH + 22.0f;
 // cast at it
 constexpr float CcRetargetRelevance = ACTION_HIGH + 28.0f;
 
-// The old "cc" strategies' actions (mage, druid, warlock, hunter; AiFactory adds "cc" for these classes). Rogue,
-// paladin and priest CC (blind, sap, repentance, hammer of justice, psychic scream, ...) belong to class rotations and
-// stay; "team cc" casts them on the CC target.
+// The hold rows' old crowd-control actions (mage, druid, warlock, hunter). The priest's Shackle Undead and the
+// paladin's Turn Evil hold by the same rule and are not muted (CF.162); other rogue, paladin and priest CC (blind, sap,
+// repentance, hammer of justice, psychic scream, ...) belong to class rotations and stay; "team cc" casts them on the
+// CC target.
 // G4d fix: Action::getName() is the action's own name, not its creator's name. The CastCrowdControlSpellAction
 // classes (CastPolymorphAction, CastCycloneCcAction, CastHibernateCcAction, CastEntanglingRootsCcAction,
 // CastFearOnCcAction, CastBanishOnCcAction) are named by their spell; the hunter's CastScareBeastCcAction (CFK6:

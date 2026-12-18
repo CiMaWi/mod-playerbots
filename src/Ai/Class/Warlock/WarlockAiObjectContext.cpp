@@ -28,7 +28,6 @@ public:
         creators["nc"] = &WarlockStrategyFactoryInternal::nc;
         creators["pull"] = &WarlockStrategyFactoryInternal::pull;
         creators["boost"] = &WarlockStrategyFactoryInternal::boost;
-        creators["cc"] = &WarlockStrategyFactoryInternal::cc;
         creators["pet"] = &WarlockStrategyFactoryInternal::pet;
         creators["tank"] = &WarlockStrategyFactoryInternal::tank;
         creators["aoe"] = &WarlockStrategyFactoryInternal::aoe;
@@ -38,7 +37,6 @@ private:
     static Strategy* nc(PlayerbotAI* botAI) { return new GenericWarlockNonCombatStrategy(botAI); }
     static Strategy* pull(PlayerbotAI* botAI) { return new PullStrategy(botAI, "shoot"); }
     static Strategy* boost(PlayerbotAI* botAI) { return new OptionStrategy(botAI, "boost"); }
-    static Strategy* cc(PlayerbotAI* botAI) { return new OptionStrategy(botAI, "cc"); }
     static Strategy* pet(PlayerbotAI* botAI) { return new OptionStrategy(botAI, "pet"); }
     static Strategy* tank(PlayerbotAI* botAI) { return new OptionStrategy(botAI, "tank"); }
     static Strategy* aoe(PlayerbotAI* botAI) { return new OptionStrategy(botAI, "aoe"); }
@@ -164,8 +162,6 @@ public:
         creators["firestone"] = &WarlockTriggerFactoryInternal::firestone;
         creators["spellstone"] = &WarlockTriggerFactoryInternal::spellstone;
         creators["soulstone"] = &WarlockTriggerFactoryInternal::soulstone;
-        creators["banish"] = &WarlockTriggerFactoryInternal::banish;
-        creators["fear"] = &WarlockTriggerFactoryInternal::fear;
         creators["corruption on attacker"] = &WarlockTriggerFactoryInternal::corruption_on_attacker;
         creators["haunt"] = &WarlockTriggerFactoryInternal::haunt;
         creators["decimation"] = &WarlockTriggerFactoryInternal::decimation;
@@ -199,8 +195,6 @@ private:
     static Trigger* spellstone(PlayerbotAI* botAI) { return new SpellstoneTrigger(botAI); }
     static Trigger* soulstone(PlayerbotAI* botAI) { return new SoulstoneTrigger(botAI); }
     static Trigger* corruption_on_attacker(PlayerbotAI* botAI) { return new CorruptionOnAttackerTrigger(botAI); }
-    static Trigger* banish(PlayerbotAI* botAI) { return new BanishTrigger(botAI); }
-    static Trigger* fear(PlayerbotAI* botAI) { return new FearTrigger(botAI); }
     static Trigger* haunt(PlayerbotAI* botAI) { return new HauntTrigger(botAI); }
     static Trigger* decimation(PlayerbotAI* botAI) { return new DecimationTrigger(botAI); }
     static Trigger* life_tap(PlayerbotAI* botAI) { return new LifeTapTrigger(botAI); }

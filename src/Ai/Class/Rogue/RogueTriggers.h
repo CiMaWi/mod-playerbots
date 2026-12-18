@@ -66,14 +66,6 @@ public:
     bool IsActive() override;
 };
 
-class SapTrigger : public HasCcTargetTrigger
-{
-public:
-    SapTrigger(PlayerbotAI* botAI) : HasCcTargetTrigger(botAI, "sap") {}
-
-    bool IsPossible();
-};
-
 class SprintTrigger : public BuffTrigger
 {
 public:

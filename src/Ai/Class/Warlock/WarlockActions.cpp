@@ -40,10 +40,7 @@ bool CastDrainSoulAction::isUseful()
 // Checks if the bot's health is above a certain threshold, and if so, allows casting Life Tap
 bool CastLifeTapAction::isUseful() { return AI_VALUE2(uint8, "health", "self target") > sPlayerbotAIConfig.LowHealth; }
 
-Value<Unit*>* CastBanishOnCcAction::GetTargetValue() { return context->GetValue<Unit*>("rti cc target"); }
-Value<Unit*>* CastFearOnCcAction::GetTargetValue() { return context->GetValue<Unit*>("rti cc target"); }
-
-// Checks if the target marked with the moon icon can be banished
+// Banish holds only an elemental or a demon
 bool CastBanishOnCcAction::isPossible()
 {
     Unit* target = GetTarget();
@@ -59,7 +56,7 @@ bool CastBanishOnCcAction::isPossible()
     return CastCrowdControlSpellAction::isPossible();
 }
 
-// Checks if the target marked with the moon icon can be feared
+// Fear holds no mechanical or undead creature
 bool CastFearOnCcAction::isPossible()
 {
     Unit* target = GetTarget();

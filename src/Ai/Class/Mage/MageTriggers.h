@@ -112,12 +112,6 @@ public:
 
 // CC, Interrupt, and Dispel Triggers
 
-class PolymorphTrigger : public HasCcTargetTrigger
-{
-public:
-    PolymorphTrigger(PlayerbotAI* botAI) : HasCcTargetTrigger(botAI, "polymorph") {}
-};
-
 class RemoveCurseTrigger : public NeedCureTrigger
 {
 public:

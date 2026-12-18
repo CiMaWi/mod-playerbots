@@ -37,7 +37,6 @@ public:
         creators["cure"] = &MageStrategyFactoryInternal::cure;
         creators["buff"] = &MageStrategyFactoryInternal::buff;
         creators["boost"] = &MageStrategyFactoryInternal::boost;
-        creators["cc"] = &MageStrategyFactoryInternal::cc;
         creators["firestarter"] = &MageStrategyFactoryInternal::firestarter;
     }
 
@@ -48,7 +47,6 @@ private:
     static Strategy* cure(PlayerbotAI* botAI) { return new MageCureStrategy(botAI); }
     static Strategy* buff(PlayerbotAI* botAI) { return new MageBuffStrategy(botAI); }
     static Strategy* boost(PlayerbotAI* botAI) { return new OptionStrategy(botAI, "boost"); }
-    static Strategy* cc(PlayerbotAI* botAI) { return new OptionStrategy(botAI, "cc"); }
     static Strategy* firestarter(PlayerbotAI* botAI) { return new OptionStrategy(botAI, "firestarter"); }
 };
 
@@ -98,7 +96,6 @@ public:
         creators["remove curse"] = &MageTriggerFactoryInternal::remove_curse;
         creators["remove curse on party"] = &MageTriggerFactoryInternal::remove_curse_on_party;
         creators["tactic interrupt counterspell"] = &MageTriggerFactoryInternal::tactic_interrupt_counterspell;
-        creators["polymorph"] = &MageTriggerFactoryInternal::polymorph;
         creators["arcane power"] = &MageTriggerFactoryInternal::arcane_power;
         creators["fire ward"] = &MageTriggerFactoryInternal::fire_ward;
         creators["frost ward"] = &MageTriggerFactoryInternal::frost_ward;
@@ -131,7 +128,6 @@ private:
     {
         return new TacticInterruptTrigger(botAI, new CounterspellInterruptSpellTrigger(botAI));
     }
-    static Trigger* polymorph(PlayerbotAI* botAI) { return new PolymorphTrigger(botAI); }
     static Trigger* mirror_image(PlayerbotAI* botAI) { return new MirrorImageTrigger(botAI); }
     static Trigger* no_focus_magic(PlayerbotAI* botAI) { return new NoFocusMagicTrigger(botAI); }
     static Trigger* improved_scorch(PlayerbotAI* botAI) { return new ImprovedScorchTrigger(botAI); }

@@ -29,10 +29,8 @@ inline constexpr auto SurviveRows =
 inline constexpr auto InterruptRows = spec::Rows(spec::Interrupt("kick"), spec::Interrupt("kidney shot"),
                                                  spec::Interrupt("kick on enemy healer", spec::Who::EnemyHealer));
 
-// Move, at its head: Stealth for a crowd-control target (option "cc"), on the engaged target (option "stealth") and
-// on the approach to a target out of melee
-inline constexpr auto FormRows = spec::Rows(spec::Form("stealth").When(spec::Trigger("sap")).Option("cc"),
-                                            spec::Form("stealth").Instead("stealth").Option("stealth"),
+// Move, at its head: Stealth on the engaged target (option "stealth") and on the approach to a target out of melee
+inline constexpr auto FormRows = spec::Rows(spec::Form("stealth").Instead("stealth").Option("stealth"),
                                             spec::Form("stealth").When(spec::Trigger("enemy out of melee")));
 
 // Move: the stealth set's Sprint at an enemy flag carrier, Cheap Shot on a cast to interrupt, the set's Sprint
@@ -50,9 +48,6 @@ inline constexpr auto PositionalOpenerRows =
     spec::Rows(spec::Opener("ambush").When(spec::Trigger("behind target")),
                spec::Opener("garrote").When(spec::Trigger("behind target")),
                spec::Opener("cheap shot").When(spec::Trigger("not behind target")));
-
-// Rotation, at its head: Sap on a crowd-control target (option "cc")
-inline constexpr auto SapRow = spec::Rows(spec::Control("sap").Instead("sap").Option("cc"));
 
 // Tricks of the Trade on the main tank at low tank threat
 inline constexpr auto TricksRow =

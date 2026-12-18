@@ -125,12 +125,6 @@ public:
     bool IsActive() override;
 };
 
-class TurnUndeadTrigger : public HasCcTargetTrigger
-{
-public:
-    TurnUndeadTrigger(PlayerbotAI* botAI) : HasCcTargetTrigger(botAI, "turn evil") {}
-};
-
 class BeaconOfLightOnMainTankTrigger : public BuffOnMainTankTrigger
 {
 public:

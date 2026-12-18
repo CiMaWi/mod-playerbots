@@ -503,7 +503,11 @@ inline constexpr auto NoFiller = spec::Rows(spec::Spender("lightning bolt"));
 inline constexpr auto ConditionalFiller = spec::Rows(spec::Filler("shoot").Requires(spec::Wields(spec::Gear::Wand)));
 inline constexpr auto WhenFiller = spec::Rows(spec::Filler("melee").When(spec::Solo()));
 inline constexpr auto OptionFiller = spec::Rows(spec::Filler("melee").Option("aoe"));
-inline constexpr auto ReservedKind = spec::Rows(spec::Control("hamstring"), spec::Filler("melee"));
+inline constexpr auto ReservedKind = spec::Rows(spec::Pet("set pet stance"), spec::Filler("melee"));
+// CF.162: a Control row without Instead holds (its owned rule); one with Instead keeps that reason's trigger
+inline constexpr auto HoldRow = spec::Rows(spec::Control("polymorph"), spec::Filler("melee"));
+inline constexpr auto ControlWithInstead =
+    spec::Rows(spec::Control("hamstring").Instead("fleeing in reach"), spec::Filler("melee"));
 // CFK2: Form rows head the Move band; an Opener row has a rule; a row whose action is no spell passes
 inline constexpr auto FormHeadsMove =
     spec::Rows(spec::Form("battle stance"), spec::Form("berserker stance"),
@@ -565,6 +569,8 @@ static_assert(spec::Check(ConditionalFiller) == spec::Fault::FinalFillerConditio
 static_assert(spec::Check(WhenFiller) == spec::Fault::FinalFillerConditional);
 static_assert(spec::Check(OptionFiller) == spec::Fault::FinalFillerConditional);
 static_assert(spec::Check(ReservedKind) == spec::Fault::ReservedWithoutInstead);
+static_assert(spec::Check(HoldRow) == spec::Fault::None);
+static_assert(spec::Check(ControlWithInstead) == spec::Fault::None);
 static_assert(spec::Check(FormHeadsMove) == spec::Fault::None);
 static_assert(spec::Check(FormAfterMove) == spec::Fault::BandOrder);
 static_assert(spec::Check(FormAfterOpener) == spec::Fault::BandOrder);
@@ -684,6 +690,20 @@ void TestAgainCount()
     floor.Removed(true);
     floor.Removed(false);
     Check(floor.count == 0, "the count never falls below zero");
+}
+
+// CF.162: Control is no reserved kind; a row without Instead takes the hold (KindRule::Make's owned trigger on the
+// row's spell), a row with Instead keeps its own reason
+void TestHoldRow()
+{
+    spec::Row const hold = spec::Control("polymorph");
+    spec::Row const hinder = spec::Control("hamstring").Instead("fleeing in reach");
+    Check(!spec::IsReserved(hold) && hold.instead.empty() && spec::CheckRow(hold) == spec::Fault::None,
+          "a Control row without Instead is valid and takes the hold's owned rule");
+    Check(!spec::IsReserved(hinder) && hinder.instead == "fleeing in reach" &&
+              spec::CheckRow(hinder) == spec::Fault::None,
+          "a Control row with Instead keeps its trigger");
+    Check(spec::IsReserved(spec::Pet("set pet stance")), "Pet stays reserved");
 }
 
 // CFK2 item 2: an Opener row without Instead is due only while the bot is stealthed, its When terms after that
@@ -1074,6 +1094,7 @@ void TestRealTables()
     std::vector<std::string> unknown;
     std::vector<std::string> unspent;
     std::vector<std::string> recover;
+    std::vector<std::string> holdOption;
     std::set<std::string> const classCombat = {"create soul shard", "destroy soul shard", "life tap"};
     size_t builders = 0;
     for (spec::TableView const& table : tables)
@@ -1105,6 +1126,8 @@ void TestRealTables()
                 if (named == !row.instead.empty() || (!named && !classCombat.count(action)))
                     recover.push_back(std::string(table.name) + ":" + action);
             }
+            else if (row.kind == spec::Kind::Control && row.instead.empty() && !row.option.empty())
+                holdOption.push_back(std::string(table.name) + ":" + action);
         }
         for (Built const resource : built)
             if (!spent.count(resource))
@@ -1117,6 +1140,8 @@ void TestRealTables()
                                (unspent.empty() ? std::string() : " (not: " + unspent.front() + ")"));
     Check(recover.empty(), "every Recover row has a mana tier or a resource, but the class-combat Instead rows" +
                                (recover.empty() ? std::string() : " (not: " + recover.front() + ")"));
+    Check(holdOption.empty(), "no hold row of the class tables waits for an option (CF.162)" +
+                                  (holdOption.empty() ? std::string() : " (not: " + holdOption.front() + ")"));
 }
 
 // CF10b's harness (CF.80): the states in which a table's Filler rows must hold a possible one. The target is in melee
@@ -1300,6 +1325,7 @@ int main()
     TestFormBand();
     TestFormWait();
     TestAgainCount();
+    TestHoldRow();
     TestOpener();
     TestNonSpellRow();
     TestRoleNodes();

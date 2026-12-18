@@ -649,14 +649,6 @@ bool HasCcTargetTrigger::IsActive()
     return AI_VALUE2(Unit*, "cc target", getName()) != nullptr;
 }
 
-bool HasCcTargetTrigger::IsCcTargetFree(Unit* ccTarget, Unit* rtiCcTarget)
-{
-    if (!ccTarget || (rtiCcTarget && ccTarget != rtiCcTarget))
-        return false;
-
-    return !AI_VALUE2(Unit*, "current cc target", getName());
-}
-
 bool NoMovementTrigger::IsActive() { return !AI_VALUE2(bool, "moving", "self target"); }
 
 bool NoPossibleTargetsTrigger::IsActive()

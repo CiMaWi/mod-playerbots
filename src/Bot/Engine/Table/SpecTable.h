@@ -645,10 +645,10 @@ constexpr bool RenewalDue(EffectState const& effect, uint32_t stackTarget, uint3
     return effect.leftMs >= 0 && static_cast<uint32_t>(effect.leftMs) <= leadMs;
 }
 
-// A reserved kind or subject has no rule yet: its row carries Instead
+// A reserved kind or subject has no rule yet: its row carries Instead (a Control row without it holds, CF.162)
 constexpr bool IsReserved(Row const& row)
 {
-    return row.kind == Kind::Control || row.kind == Kind::Pet ||
+    return row.kind == Kind::Pet ||
            (row.kind == Kind::Renewal && (row.subject == Subject::Totem || row.subject == Subject::Pet));
 }
 

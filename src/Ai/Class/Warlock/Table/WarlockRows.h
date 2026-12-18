@@ -43,9 +43,8 @@ inline constexpr auto TapRow = spec::Rows(spec::Recover("life tap", ManaTier::Lo
 inline constexpr auto ShardRows = spec::Rows(spec::Recover("create soul shard").Instead("no soul shard"),
                                              spec::Recover("destroy soul shard").Instead("too many soul shards"));
 
-// Option "cc": Banish, then Fear on a crowd-control target
-inline constexpr auto CcRows = spec::Rows(spec::Control("banish on cc").Instead("banish").Option("cc"),
-                                          spec::Control("fear on cc").Instead("fear").Option("cc"));
+// The hold: Banish, then Fear on the hold's target
+inline constexpr auto CcRows = spec::Rows(spec::Control("banish on cc"), spec::Control("fear on cc"));
 
 // Life Tap while the glyph's buff is missing
 inline constexpr auto GlyphTapRow =

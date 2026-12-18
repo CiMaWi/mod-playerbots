@@ -30,6 +30,7 @@
 #include "SharedDefines.h"
 #include "Spell.h"
 #include "SpellAuraDefines.h"
+#include "SpellAuraEffects.h"
 #include "SpellAuras.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
@@ -166,6 +167,8 @@ constexpr std::string_view CHOICE_DONE = "done";
 constexpr std::string_view CHOICE_STOPPED = "stopped";
 // a channel without a cast time: its start (CFD1; the core's cast time of such a channel is 0, so it has no start row)
 constexpr std::string_view CHOICE_CHANNEL = "channel";
+// a hit of the bot or its own unit on an enemy under a control damage breaks (CF.165)
+constexpr std::string_view CHOICE_BROKEN = "broken";
 
 struct Found
 {
@@ -321,6 +324,35 @@ void OwnMoveCut(Spell* spell, Unit* caster, SpellInfo const* info, bool bySelf)
         fight->NoteOwnMoveCut();
 }
 
+// The first control on the unit that damage breaks, as the core's HasBreakableByDamageCrowdControlAura tests them
+AuraEffect const* BreakableControl(Unit const* unit)
+{
+    for (AuraType const type :
+         {SPELL_AURA_MOD_CONFUSE, SPELL_AURA_MOD_FEAR, SPELL_AURA_MOD_STUN, SPELL_AURA_MOD_ROOT, SPELL_AURA_TRANSFORM})
+        for (AuraEffect const* effect : unit->GetAuraEffectsByType(type))
+            if (effect->GetSpellInfo()->AuraInterruptFlags & AURA_INTERRUPT_FLAG_TAKE_DAMAGE)
+                return effect;
+    return nullptr;
+}
+
+// CF.165: the hit of a traced bot (or its pet, totem, guardian) breaks a control on an enemy. The hook comes before
+// the core removes the auras damage breaks, so the control is still on; a fully absorbed hit writes nothing
+void BrokenRow(Found const& by, Unit* victim)
+{
+    if (!victim || !by.player || !by.player->IsHostileTo(victim) || !victim->HasBreakableByDamageCrowdControlAura())
+        return;
+    AuraEffect const* const control = BreakableControl(victim);
+    if (!control)
+        return;
+    Found const caster = Find(control->GetCaster());
+    WorldLogFormat::Alternatives alternatives;
+    alternatives.Add({"unit", KeyNumber(KeyOf(victim))});
+    alternatives.Add({"own", caster && caster.state == by.state ? 1.0f : 0.0f});
+    WorldLog::Decision(by.state->key, DecisionKind::CombatEffect, CHOICE_BROKEN, by.pet ? "pet" : "self",
+                       CombatRecordRules::Seconds(control->GetBase()->GetDuration()), alternatives,
+                       control->GetSpellInfo()->Id);
+}
+
 // A damage hook's amount before absorb and resist into the attacker's table (a traced bot or its pet)
 void Dealt(Unit* attacker, Unit* target, uint32 amount, uint32 spell, DealtMode mode, bool periodic)
 {
@@ -392,8 +424,11 @@ public:
             return;
         if (Found const by = Find(attacker))
         {
-            std::lock_guard<std::mutex> guard(by.state->lock);
-            (by.pet ? by.state->dealt.totals.pet : by.state->dealt.totals.done) += damage;
+            {
+                std::lock_guard<std::mutex> guard(by.state->lock);
+                (by.pet ? by.state->dealt.totals.pet : by.state->dealt.totals.done) += damage;
+            }
+            BrokenRow(by, victim);
         }
         Found const on = Find(victim);
         if (on && !on.pet)
@@ -578,7 +613,7 @@ CombatKinds::Victim VictimOf(Player* bot, Unit* victim)
     return Victim::Other;
 }
 
-// An enemy row: its health, the yards to the bot, whom it attacks (a player's key) and its entry
+// An enemy row: its health, the yards to the bot, whom it attacks (a player's key), its entry and its bearing
 void EnemyRow(Player* bot, Unit* enemy, bool target, bool attacker)
 {
     Unit* const victim = enemy->GetVictim();
@@ -587,6 +622,8 @@ void EnemyRow(Player* bot, Unit* enemy, bool target, bool attacker)
     alternatives.Add({CombatKinds::VictimWord(VictimOf(bot, victim)),
                       victim && victim->IsPlayer() ? KeyNumber(KeyOf(victim)) : 0.0f});
     alternatives.Add({"entry", static_cast<float>(enemy->GetEntry())});
+    // CF.146: the world angle from the bot to the enemy, for the report's cone and half-circle shapes
+    alternatives.Add({"bearing", bot->GetAngle(enemy)});
     WorldLog::Decision(bot, DecisionKind::CombatSample, CHOICE_ENEMY, CombatKinds::EnemyReason(target, attacker),
                        enemy->GetHealthPct(), alternatives, KeyOf(enemy));
 }
@@ -871,7 +908,8 @@ void OnEnter(PlayerbotAI* botAI, uint32 nowMs)
     Item* const off = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_OFFHAND);
     WorldLog::Decision(bot, DecisionKind::CombatSample, CHOICE_WEAPON, "",
                        main ? static_cast<float>(main->GetEnchantmentId(TEMP_ENCHANTMENT_SLOT)) : 0.0f,
-                       {{"off", off ? static_cast<float>(off->GetEnchantmentId(TEMP_ENCHANTMENT_SLOT)) : 0.0f}},
+                       {{"off", off ? static_cast<float>(off->GetEnchantmentId(TEMP_ENCHANTMENT_SLOT)) : 0.0f},
+                        {"off_item", off ? static_cast<float>(off->GetEntry()) : 0.0f}},
                        main ? main->GetEntry() : 0);
 }
 

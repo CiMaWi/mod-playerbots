@@ -30,7 +30,7 @@ inline constexpr auto BearRows = spec::Rows(
     spec::Form("dire bear form"), spec::Form("bear form").Requires(spec::NotKnows("dire bear form")), DashRows,
     // Flight (awareness AS12b): the move tools, the racials, the hinders
     race::RaceRows,
-    // Rotation, at its head: crowd control (option "cc"); Nature's Grasp; Berserk (option "boost")
+    // Rotation, at its head: the hold; Nature's Grasp; Berserk (option "boost")
     CcRows, GraspRow, BerserkRow,
     // Challenging Roar on four enemies, Mangle while Berserk lasts, Demoralizing Roar on three, Swipe on two
     spec::Aoe("challenging roar", spec::Centre::Self, 4), spec::Proc("mangle (bear)", "berserk"),

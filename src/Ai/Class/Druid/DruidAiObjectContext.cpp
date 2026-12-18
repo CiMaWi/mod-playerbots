@@ -39,7 +39,6 @@ public:
         creators["cure"] = &DruidStrategyFactoryInternal::cure;
         creators["buff"] = &DruidStrategyFactoryInternal::buff;
         creators["boost"] = &DruidStrategyFactoryInternal::boost;
-        creators["cc"] = &DruidStrategyFactoryInternal::cc;
         creators["healer dps"] = &DruidStrategyFactoryInternal::healer_dps;
         creators["offheal"] = &DruidStrategyFactoryInternal::offheal;
         creators["blanketing"] = &DruidStrategyFactoryInternal::blanketing;
@@ -54,7 +53,6 @@ private:
     static Strategy* cure(PlayerbotAI* botAI) { return new DruidCureStrategy(botAI); }
     static Strategy* buff(PlayerbotAI* botAI) { return new GenericDruidBuffStrategy(botAI); }
     static Strategy* boost(PlayerbotAI* botAI) { return new OptionStrategy(botAI, "boost"); }
-    static Strategy* cc(PlayerbotAI* botAI) { return new OptionStrategy(botAI, "cc"); }
     static Strategy* healer_dps(PlayerbotAI* botAI) { return new OptionStrategy(botAI, "healer dps"); }
     static Strategy* offheal(PlayerbotAI* botAI) { return new OptionStrategy(botAI, "offheal"); }
     static Strategy* blanketing(PlayerbotAI* botAI) { return new OptionStrategy(botAI, "blanketing"); }
@@ -95,8 +93,6 @@ public:
         creators["mark of the wild"] = &DruidTriggerFactoryInternal::mark_of_the_wild;
         creators["mark of the wild on party"] = &DruidTriggerFactoryInternal::mark_of_the_wild_on_party;
         creators["party member cure poison"] = &DruidTriggerFactoryInternal::party_member_cure_poison;
-        creators["entangling roots"] = &DruidTriggerFactoryInternal::entangling_roots;
-        creators["hibernate"] = &DruidTriggerFactoryInternal::hibernate;
         creators["tree form"] = &DruidTriggerFactoryInternal::tree_form;
         creators["nature's swiftness active"] = &DruidTriggerFactoryInternal::natures_swiftness_active;
         creators["party member remove curse"] = &DruidTriggerFactoryInternal::party_member_remove_curse;
@@ -108,7 +104,6 @@ public:
         creators["no healer dps strategy"] = &DruidTriggerFactoryInternal::no_healer_dps_strategy;
         creators["starfall"] = &DruidTriggerFactoryInternal::starfall;
         creators["force of nature"] = &DruidTriggerFactoryInternal::force_of_nature;
-        creators["cyclone"] = &DruidTriggerFactoryInternal::cyclone;
         creators["predator's swiftness"] = &DruidTriggerFactoryInternal::predators_swiftness;
         creators["prowl"] = &DruidTriggerFactoryInternal::prowl_trigger;
         creators["rejuvenation blanket"] = &DruidTriggerFactoryInternal::rejuvenation_blanket;
@@ -127,8 +122,6 @@ private:
     static Trigger* mark_of_the_wild(PlayerbotAI* botAI) { return new MarkOfTheWildTrigger(botAI); }
     static Trigger* mark_of_the_wild_on_party(PlayerbotAI* botAI) { return new MarkOfTheWildOnPartyTrigger(botAI); }
     static Trigger* party_member_cure_poison(PlayerbotAI* botAI) { return new PartyMemberCurePoisonTrigger(botAI); }
-    static Trigger* entangling_roots(PlayerbotAI* botAI) { return new EntanglingRootsTrigger(botAI); }
-    static Trigger* hibernate(PlayerbotAI* botAI) { return new HibernateTrigger(botAI); }
     static Trigger* tree_form(PlayerbotAI* botAI) { return new TreeFormTrigger(botAI); }
     static Trigger* party_member_remove_curse(PlayerbotAI* botAI) { return new DruidPartyMemberRemoveCurseTrigger(botAI); }
     static Trigger* mangle_bear_trigger(PlayerbotAI* botAI) { return new MangleBearTrigger(botAI); }
@@ -139,7 +132,6 @@ private:
     static Trigger* no_healer_dps_strategy(PlayerbotAI* botAI) { return new NoHealerDpsStrategyTrigger(botAI); }
     static Trigger* starfall(PlayerbotAI* botAI) { return new StarfallTrigger(botAI); }
     static Trigger* force_of_nature(PlayerbotAI* botAI) { return new ForceOfNatureTrigger(botAI); }
-    static Trigger* cyclone(PlayerbotAI* botAI) { return new CycloneTrigger(botAI); }
     static Trigger* predators_swiftness(PlayerbotAI* botAI) { return new PredatorsSwiftnessTrigger(botAI); }
     static Trigger* prowl_trigger(PlayerbotAI* botAI) { return new ProwlTrigger(botAI); }
     static Trigger* rejuvenation_blanket(PlayerbotAI* botAI)

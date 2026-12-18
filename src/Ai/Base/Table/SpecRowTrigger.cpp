@@ -453,8 +453,12 @@ Rule Make(PlayerbotAI* botAI, spec::Row const& row, std::string const& spell, st
             if (!spell.empty())
                 rule.owned.reset(new BuilderNotFullTrigger(botAI, spell));
             break;
-        default:  // Cooldown, Spender (CF9's cast gate), Filler: no rule; Opener: its gate (spec::GateOf); Control, Pet
-                  // carry Instead
+        case spec::Kind::Control:
+            // the hold (CF.162): due while its pick, `cc target` for the row's spell, has a unit
+            owned(new HasCcTargetTrigger(botAI, spell));
+            break;
+        default:  // Cooldown, Spender (CF9's cast gate), Filler: no rule; Opener: its gate (spec::GateOf); Pet carries
+                  // Instead
             break;
     }
     return rule;

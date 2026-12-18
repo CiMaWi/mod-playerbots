@@ -98,22 +98,10 @@ public:
 
 // CC Triggers
 
-class FreezingTrapTrigger : public HasCcTargetTrigger
-{
-public:
-    FreezingTrapTrigger(PlayerbotAI* botAI) : HasCcTargetTrigger(botAI, "freezing trap") {}
-};
-
 class ConcussiveShotOnSnareTargetTrigger : public RelieveTargetTrigger
 {
 public:
     ConcussiveShotOnSnareTargetTrigger(PlayerbotAI* botAI) : RelieveTargetTrigger(botAI, "concussive shot") {}
-};
-
-class ScareBeastTrigger : public HasCcTargetTrigger
-{
-public:
-    ScareBeastTrigger(PlayerbotAI* botAI) : HasCcTargetTrigger(botAI, "scare beast") {}
 };
 
 class SilencingShotTrigger : public InterruptSpellTrigger

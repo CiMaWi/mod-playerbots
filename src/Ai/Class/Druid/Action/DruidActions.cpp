@@ -150,15 +150,6 @@ std::vector<NextAction> CastMoonfireAction::getPrerequisites()
     return NextAction::merge(druid::LeaveFormFor(botAI, spell), CastDebuffSpellAction::getPrerequisites());
 }
 
-Value<Unit*>* CastEntanglingRootsCcAction::GetTargetValue()
-{
-    return context->GetValue<Unit*>("rti cc target");
-}
-
-Value<Unit*>* CastHibernateCcAction::GetTargetValue() { return context->GetValue<Unit*>("rti cc target"); }
-
-Value<Unit*>* CastCycloneCcAction::GetTargetValue() { return context->GetValue<Unit*>("rti cc target"); }
-
 std::vector<NextAction> CastEntanglingRootsCcAction::getPrerequisites()
 {
     return NextAction::merge(druid::LeaveFormFor(botAI, spell), CastCrowdControlSpellAction::getPrerequisites());

@@ -105,24 +105,6 @@ public:
     BerserkTrigger(PlayerbotAI* botAI) : BoostTrigger(botAI, "berserk") {}
 };
 
-class EntanglingRootsTrigger : public RtiCcTrigger
-{
-public:
-    EntanglingRootsTrigger(PlayerbotAI* botAI) : RtiCcTrigger(botAI, "entangling roots") {}
-};
-
-class HibernateTrigger : public RtiCcTrigger
-{
-public:
-    HibernateTrigger(PlayerbotAI* botAI) : RtiCcTrigger(botAI, "hibernate") {}
-};
-
-class CycloneTrigger : public RtiCcTrigger
-{
-public:
-    CycloneTrigger(PlayerbotAI* botAI) : RtiCcTrigger(botAI, "cyclone") {}
-};
-
 class PartyMemberCurePoisonTrigger : public PartyMemberNeedCureTrigger
 {
 public:

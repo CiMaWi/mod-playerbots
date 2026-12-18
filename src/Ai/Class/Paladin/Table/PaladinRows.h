@@ -62,9 +62,9 @@ inline constexpr auto SnareRows =
 // Option "bthreat": Righteous Fury
 inline constexpr auto ThreatRows = spec::Rows(spec::Renewal("righteous fury", Subject::Self).Option("bthreat"));
 
-// Option "cc": Turn Evil on the crowd control target; then Divine Plea while mana is not high. Holy places its own
+// The hold: Turn Evil on the hold's target; then Divine Plea while mana is not high. Holy places its own
 // mana row between the two, the others take them together
-inline constexpr auto CcRows = spec::Rows(spec::Control("turn undead").Instead("turn undead").Option("cc"));
+inline constexpr auto CcRows = spec::Rows(spec::Control("turn undead"));
 inline constexpr auto PleaRows = spec::Rows(spec::Recover("divine plea", spec::ManaTier::High));
 inline constexpr auto UtilityRows = spec::Rows(CcRows, PleaRows);
 
