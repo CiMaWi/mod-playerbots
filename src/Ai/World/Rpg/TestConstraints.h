@@ -163,6 +163,9 @@ constexpr Set TAKEQUEST = Set{1} << 54;
 // groups and guilds WS17c: a questing member's breaks ask the one rule no review (PlannerService SubmitGoals), so it
 // never leaves its group by that rule; its activity and interlude leaves stay (bit 55: 54 is another branch's)
 constexpr Set NOLEAVE = Set{1} << 55;
+// combat-foundation CF19a, bit 58 (56 and 57 are other plans' rows): the pull's wait holds while the bot has the
+// strategy
+constexpr Set PULLWAIT = Set{1} << 58;
 constexpr std::uint32_t SLOW_PLAN_MS = 40 * 1000;
 constexpr Set FLY_FAILS = FLYFAIL | FLYABORT;
 
@@ -283,6 +286,8 @@ constexpr Row ROWS[] = {
     {"noleave", Kind::Other, NOLEAVE,
      "questing member's break (PlannerService SubmitGoals): asks no review, so the bot never leaves its group by the "
      "one rule; nothing to apply"},
+    {"pullwait", Kind::Other, PULLWAIT,
+     "the pull's wait holds (WaitForAttackStrategy::ShouldWait) while the bot has the strategy; nothing to apply"},
 };
 
 constexpr Set BitsOf(Kind kind)
@@ -539,6 +544,8 @@ inline bool FormsQuestGroups(Set set, bool freeForming) { return (freeForming &&
 inline bool Steers(Set set) { return (set & STEER) != 0; }
 // noleave, read where a questing member's break asks the one rule's review (nothing to apply)
 inline bool KeepsQuestGroup(Set set) { return (set & NOLEAVE) != 0; }
+// pullwait, read by WaitForAttackStrategy::ShouldWait (nothing to apply)
+inline bool PullWaitForced(Set set) { return (set & PULLWAIT) != 0; }
 // asplayer, read by the follow rules (LegReadableAI, FillFollowers): the bot is followed as a player (nothing to
 // apply)
 inline bool FollowedAsPlayer(Set set) { return (set & ASPLAYER) != 0; }

@@ -89,23 +89,6 @@ void CombatStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
     // stance, or if the master issues an attack command.
 }
 
-AvoidAoeStrategy::AvoidAoeStrategy(PlayerbotAI* botAI) : Strategy(botAI) {}
-
-std::vector<NextAction> AvoidAoeStrategy::getDefaultActions()
-{
-    return {
-        NextAction("avoid aoe", ACTION_EMERGENCY)
-    };
-}
-
-void AvoidAoeStrategy::InitTriggers(std::vector<TriggerNode*>& /*triggers*/)
-{
-}
-
-void AvoidAoeStrategy::InitMultipliers(std::vector<Multiplier*>& /*multipliers*/)
-{
-}
-
 TankFaceStrategy::TankFaceStrategy(PlayerbotAI* botAI) : Strategy(botAI) {}
 
 std::vector<NextAction> TankFaceStrategy::getDefaultActions()

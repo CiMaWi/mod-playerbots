@@ -469,6 +469,12 @@ bool RowWorks(Row const& row)
         return untouched && KeepsQuestGroup(NOLEAVE) && KeepsQuestGroup(HOLD | NOLEAVE) && !KeepsQuestGroup(0) &&
                !KeepsQuestGroup(STATES & ~NOLEAVE) && !KeepsQuestGroup(HOLD) && (NOLEAVE & HOLD) == 0 &&
                !EndsStatus(0, NOLEAVE);
+    // Only pullwait holds the pull's wait (combat-foundation CF19a): nothing on the bot changes, the hold never sets
+    // it, it ends no status
+    if (name == "pullwait")
+        return untouched && PullWaitForced(PULLWAIT) && PullWaitForced(HOLD | PULLWAIT) && !PullWaitForced(0) &&
+               !PullWaitForced(STATES & ~PULLWAIT) && !PullWaitForced(HOLD) && (PULLWAIT & HOLD) == 0 &&
+               !EndsStatus(0, PULLWAIT);
     // Only quickorder quickens the bot's field orders (questing-4 QU55): nothing on the bot changes, the hold never
     // sets it, it ends no status
     if (name == "quickorder")
@@ -592,7 +598,7 @@ void TestTable()
               "shortgiveup, walkflush, casttrace, anypath, shortavoid, agedeath, passive, nofactory, "
               "freewalk, often, noprofession, ghoststall, slowplan, noauction, joins, nomeet, leavehold, nogrind, "
               "holder, bidleast, bidworth, bidend, flipper, noretreat, asplayer, redirect, nodraw, quickorder, "
-              "clientlog, steer, slow, qgroups, takequest, noleave",
+              "clientlog, steer, slow, qgroups, takequest, noleave, pullwait",
           "names: every row for refusals");
     Check(
         Parse("flyfail").set == FLYFAIL && Format(FLYFAIL | NOFIGHT) == "nofight,flyfail" && (FLY_FAILS & CHOICES) == 0,

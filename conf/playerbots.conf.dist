@@ -502,10 +502,6 @@ Playerbots.DropObsoleteQuests = 1
 # Auto add dungeon/raid strategies when entering the instance if implemented
 Playerbots.ApplyInstanceStrategies = 1
 
-# Enable auto avoid aoe strategy
-# Default: 1 (enabled)
-Playerbots.AutoAvoidAoe = 1
-
 # Only avoid aoe spells with a radius smaller than this value
 Playerbots.MaxAoeAvoidRadius = 15.0
 
@@ -4093,10 +4089,6 @@ Playerbots.SpellDump = 0
 Playerbots.LogInGroupOnly = 1
 Playerbots.LogValuesPerTick = 0
 Playerbots.RandomChangeMultiplier = 1
-
-# Tell which spell is avoiding (experimental)
-# Default: 0 (disabled)
-Playerbots.TellWhenAvoidAoe = 0
 
 # Enable/Disable performance monitor
 # On by default: its timers name the cause of a slow update (Playerbots.WorldLog.StallMs). Read at startup.

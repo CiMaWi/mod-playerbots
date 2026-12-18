@@ -134,24 +134,16 @@ public:
     bool isUseful() override;
 };
 
+// The old raw path out of harmful ground, now an identity (CF.115): it moves nothing. The steering layer's danger
+// rule moves the bot; the layer asks the combat engine's multipliers about this action while areas are near, and the
+// encounter code's multipliers (dynamic_cast<AvoidAoeAction*>) answer for it.
 class AvoidAoeAction : public MovementAction
 {
 public:
-    AvoidAoeAction(PlayerbotAI* botAI, int moveInterval = 1000)
-        : MovementAction(botAI, "avoid aoe"), moveInterval(moveInterval)
-    {
-    }
+    AvoidAoeAction(PlayerbotAI* botAI) : MovementAction(botAI, "avoid aoe") {}
 
-    bool isUseful() override;
-    bool Execute(Event event) override;
-
-protected:
-    bool AvoidAuraWithDynamicObj();
-    bool AvoidGameObjectWithDamage();
-    bool AvoidUnitWithDamageAura();
-    time_t lastTellTimer = 0;
-    int lastMoveTimer = 0;
-    int moveInterval;
+    bool isUseful() override { return false; }
+    bool Execute(Event /*event*/) override { return false; }
 };
 
 class CombatFormationMoveAction : public MovementAction

@@ -295,9 +295,6 @@ void AiFactory::AddDefaultCombatStrategies(Player* player, PlayerbotAI* const fa
         AddBoost(facade, engine);
     }
 
-    if (sPlayerbotAIConfig.AutoAvoidAoe && facade->HasGameClientMaster())
-        engine->addStrategy("avoid aoe", false);
-
     engine->addStrategy("formation", false);
 
     switch (player->getClass())
