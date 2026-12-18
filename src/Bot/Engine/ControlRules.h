@@ -18,9 +18,9 @@
 // control test the door, the picks, the area veto and the free-enemy bit share.
 namespace ControlRules
 {
-// The fight's danger from which a bot holds an extra enemy (design 2.4), and the health above which it does
+// The fight's danger from which a bot holds an extra enemy (design 2.4). The health above which it does is the
+// input's (HoldInput::healthBar; the wiring passes MediumHealth, CF.150 (3))
 constexpr float DANGER_BAR = 0.4f;
-constexpr float HEALTH_BAR = 65.0f;
 
 // The first failing test, in this order; None: the unit is due. Target is no candidate (nothing is written for it).
 // The trace's words are the lower-case names, without Target and None
@@ -37,7 +37,8 @@ enum class Word : std::uint8_t
     Controlled,
     Dr,
     Claimed,
-    Dot
+    Dot,
+    Still  // relieve only (CF.152): a slow or a root at an attacker not on its way
 };
 
 // The unit's diminishing-returns step for the tool's group (the core's DiminishingLevels)
@@ -58,6 +59,7 @@ struct HoldInput
     bool lands = true;      // the tool's control effects are not immune on the unit (a trap: true)
     bool castOk = true;     // the cast test (range, cooldown, power, creature type)
     float healthPct = 100.0f;
+    float healthBar = 0.0f;    // the unit's health must be above it; the wiring sets it (MediumHealth)
     bool heldByTank = false;   // see HeldByTank
     bool inPack = false;       // see InPackMiddle
     bool controlled = false;   // see ControlBlocks
@@ -82,7 +84,7 @@ inline Word HoldDue(HoldInput const& in)
         return Word::Cast;
     if (!in.marked)
     {
-        if (!(in.healthPct > HEALTH_BAR))
+        if (!(in.healthPct > in.healthBar))
             return Word::Health;
         if (in.heldByTank)
             return Word::Tank;
@@ -125,6 +127,8 @@ inline char const* WordName(Word word)
             return "claimed";
         case Word::Dot:
             return "dot";
+        case Word::Still:
+            return "still";
         default:
             return "";
     }
@@ -225,6 +229,123 @@ inline bool ReadsClaims(bool auraBreakable, bool grouped) { return !auraBreakabl
 inline bool ControlledBy(bool auraBreakable, bool grouped, bool claimBreaks)
 {
     return auraBreakable || (grouped && claimBreaks);
+}
+
+// ---- Relieve (CF14d, CF.151 to CF.154): an attacker taken off a member who is no tank ----
+
+// What a tool does to its unit when it relieves (CF.151 (2)): a stun, or a slow or a root (a snare)
+enum class ReliefKind : std::uint8_t
+{
+    None,
+    Stun,
+    Snare
+};
+
+// A relieve tool puts a stun, a root or a slow on its unit and damage does not break it. A stun first: a tool with
+// both relieves anywhere
+inline ReliefKind ReliefKindOf(bool stuns, bool roots, bool slows, bool breaksOnDamage)
+{
+    if (breaksOnDamage)
+        return ReliefKind::None;
+    if (stuns)
+        return ReliefKind::Stun;
+    if (roots || slows)
+        return ReliefKind::Snare;
+    return ReliefKind::None;
+}
+
+// The attacker's victim is a candidate: the bot or a player of its group on its map (a pet is neither), and no tank
+inline bool ReliefVictim(bool botOrGroupPlayer, bool victimIsTank) { return botOrGroupPlayer && !victimIsTank; }
+
+// An attacker still on its way: it moves and stands outside its victim's melee reach
+inline bool OnItsWay(bool moving, bool inVictimReach) { return moving && !inVictimReach; }
+
+struct ReliefInput
+{
+    ReliefKind kind = ReliefKind::None;
+    bool victimOk = false;    // see ReliefVictim
+    bool lands = true;        // the tool's effects are not immune on the unit
+    bool castOk = true;       // the cast test
+    bool onItsWay = false;    // see OnItsWay
+    bool controlled = false;  // the hold's test (ControlBlocks)
+    bool anySnare = false;    // a root or a slow already on the unit, whoever cast it
+    DrStep dr = DrStep::Full;
+    bool claimed = false;
+};
+
+// CF.152's order: immune, cast, still, controlled, dr, claimed. A tool that relieves nothing, or a unit whose victim
+// is no candidate, is no candidate (Word::Target: nothing is written). No danger, health, tank, pack or dot test: no
+// relieve tool breaks by damage
+inline Word ReliefDue(ReliefInput const& in)
+{
+    if (in.kind == ReliefKind::None || !in.victimOk)
+        return Word::Target;
+    if (!in.lands)
+        return Word::Immune;
+    if (!in.castOk)
+        return Word::Cast;
+    if (in.kind == ReliefKind::Snare && !in.onItsWay)
+        return Word::Still;
+    if (in.controlled || (in.kind == ReliefKind::Snare && in.anySnare))
+        return Word::Controlled;
+    if (in.dr == DrStep::Quarter || in.dr == DrStep::Immune)
+        return Word::Dr;
+    if (in.claimed)
+        return Word::Claimed;
+    return Word::None;
+}
+
+// CF.149: a cast refused for its cooldown writes no row and ends the pick (the refusal is the tool's, every other
+// unit would get it); every other word keeps its row and the pick goes on
+inline bool EndsPick(Word word, bool castRefusalIsCooldown) { return word == Word::Cast && castRefusalIsCooldown; }
+
+// A unit among the relieve picks: its victim is a healer (the bot included); it is the bot's target
+struct ReliefCandidate
+{
+    bool victimHealer = false;
+    bool isTarget = false;
+};
+
+// CF.151 (3): the attacker of a healer first, then the others; at equal rank the bot's target, then the first found
+inline std::size_t ReliefPick(std::span<ReliefCandidate const> due)
+{
+    std::size_t best = NO_PICK;
+    int bestRank = -1;
+    for (std::size_t i = 0; i < due.size(); ++i)
+    {
+        int const rank = (due[i].victimHealer ? 2 : 0) + (due[i].isTarget ? 1 : 0);
+        if (rank > bestRank)
+        {
+            best = i;
+            bestRank = rank;
+        }
+    }
+    return best;
+}
+
+// CF.153: a heal that takes 2 s or more to cast as the bot casts it, or channels
+constexpr std::uint32_t LONG_HEAL_MS = 2000;
+inline bool IsLongHeal(std::uint32_t castTimeMs, bool channeled) { return channeled || castTimeMs >= LONG_HEAL_MS; }
+
+// CF.153: a long heal is not due while a relieve row of the bot's table is live this update and the patient is above
+// LowHealth (can wait); a short heal never yields, a patient at or below LowHealth is healed first
+inline bool HealYields(bool longHeal, bool relieveLive, float patientHealthPct, float lowHealth)
+{
+    return longHeal && relieveLive && patientHealthPct > lowHealth;
+}
+
+// CF.154: the bot has a time to use: a heal to give (its table has Heal rows and its patient is below the bar of the
+// highest tier among them), or a bandage item use offers now
+inline bool UsesTime(bool hasHealRows, float patientHealthPct, float topHealBar, bool bandageOffered)
+{
+    return (hasHealRows && patientHealthPct < topHealBar) || bandageOffered;
+}
+
+// CF.154 (5): the time-use bit is read only where the clause needs it: a unit damage breaks, no free enemy, no order
+// (a banished unit is refused whatever it says)
+inline bool NeedsTimeUse(bool breakable, bool banished, bool freeEnemy, bool ordered)
+{
+    return breakable && !banished && !freeEnemy && !ordered;
 }
 }  // namespace ControlRules
 

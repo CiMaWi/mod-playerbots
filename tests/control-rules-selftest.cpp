@@ -44,7 +44,7 @@ Word Oracle(HoldInput const& in)
         {Word::Danger, !m && in.danger < 0.4f},
         {Word::Immune, !in.lands},
         {Word::Cast, !in.castOk},
-        {Word::Health, !m && in.healthPct <= 65.0f},
+        {Word::Health, !m && in.healthPct <= in.healthBar},
         {Word::Tank, !m && in.heldByTank},
         {Word::Pack, !m && in.inPack},
         {Word::Controlled, in.controlled},
@@ -61,7 +61,7 @@ Word Oracle(HoldInput const& in)
 // Every check of I-CC1 spelled out for a unit the rule calls due
 bool AllHold(HoldInput const& in)
 {
-    bool reasons = in.marked || (in.healthPct > 65.0f && !in.heldByTank && !in.inPack);
+    bool reasons = in.marked || (in.healthPct > in.healthBar && !in.heldByTank && !in.inPack);
     bool danger = in.marked || in.danger >= 0.4f;
     bool notTarget = !in.isTarget || in.marked;
     return notTarget && danger && reasons && in.lands && in.castOk && !in.controlled && in.dr != DrStep::Quarter &&
@@ -93,6 +93,7 @@ void Grid()
                     in.dot = bits & 512;
                     in.danger = danger;
                     in.healthPct = health;
+                    in.healthBar = 65.0f;
                     in.dr = step;
                     ++cells;
                     Word w = HoldDue(in);
@@ -117,6 +118,7 @@ HoldInput Free()
     HoldInput in;
     in.danger = 0.5f;
     in.healthPct = 100.0f;
+    in.healthBar = 65.0f;
     return in;
 }
 
@@ -150,6 +152,9 @@ void Order()
     Check(HoldDue(in) == Word::Health, "health at the bar is not above it");
     in.healthPct = 66.0f;
     Check(HoldDue(in) == Word::None, "health above the bar");
+    in.healthBar = 70.0f;
+    Check(HoldDue(in) == Word::Health, "the bar is the input's: 66 is under 70");
+    in.healthBar = 65.0f;
     in.heldByTank = true;
     Check(HoldDue(in) == Word::Tank, "held by a tank");
     in.inPack = true;
@@ -211,6 +216,126 @@ void Picks()
     Check(Pick(due, true) == 1 && Pick(due, false) == 1, "the mark first, grouped or alone");
 }
 
+ReliefInput Ready()
+{
+    ReliefInput in;
+    in.kind = ReliefKind::Stun;
+    in.victimOk = true;
+    return in;
+}
+
+// The oracle of the relieve order, a list apart from ReliefDue
+Word ReliefOracle(ReliefInput const& in)
+{
+    bool const snare = in.kind == ReliefKind::Snare;
+    std::array<std::pair<Word, bool>, 7> tests = {{
+        {Word::Target, in.kind == ReliefKind::None || !in.victimOk},
+        {Word::Immune, !in.lands},
+        {Word::Cast, !in.castOk},
+        {Word::Still, snare && !in.onItsWay},
+        {Word::Controlled, in.controlled || (snare && in.anySnare)},
+        {Word::Dr, in.dr == DrStep::Quarter || in.dr == DrStep::Immune},
+        {Word::Claimed, in.claimed},
+    }};
+    for (auto const& t : tests)
+        if (t.second)
+            return t.first;
+    return Word::None;
+}
+
+void Relief()
+{
+    // the tool: a stun, root or slow that damage does not break
+    Check(ReliefKindOf(true, false, false, false) == ReliefKind::Stun, "a stun relieves");
+    Check(ReliefKindOf(false, true, false, false) == ReliefKind::Snare, "a root relieves as a snare");
+    Check(ReliefKindOf(false, false, true, false) == ReliefKind::Snare, "a slow relieves as a snare");
+    Check(ReliefKindOf(true, true, true, false) == ReliefKind::Stun, "a tool with a stun relieves anywhere");
+    Check(ReliefKindOf(true, true, true, true) == ReliefKind::None, "a control damage breaks relieves nothing");
+    Check(ReliefKindOf(false, false, false, false) == ReliefKind::None, "a tool with none of the three");
+    // the victim
+    Check(ReliefVictim(true, false), "the bot or a group player, no tank");
+    Check(!ReliefVictim(true, true), "a tank is no victim to spare");
+    Check(!ReliefVictim(false, false), "a pet or a stranger is no victim");
+    Check(OnItsWay(true, false), "moving, outside the reach");
+    Check(!OnItsWay(true, true) && !OnItsWay(false, false), "at the reach, or standing: not on its way");
+    // the order, over the whole grid, against the oracle
+    std::uint64_t cells = 0;
+    bool oracleOk = true;
+    for (int kind = 0; kind < 3; ++kind)
+        for (int bits = 0; bits < 128; ++bits)
+            for (DrStep step : {DrStep::Full, DrStep::Half, DrStep::Quarter, DrStep::Immune})
+            {
+                ReliefInput in;
+                in.kind = static_cast<ReliefKind>(kind);
+                in.victimOk = bits & 1;
+                in.lands = bits & 2;
+                in.castOk = bits & 4;
+                in.onItsWay = bits & 8;
+                in.controlled = bits & 16;
+                in.anySnare = bits & 32;
+                in.claimed = bits & 64;
+                in.dr = step;
+                ++cells;
+                oracleOk = oracleOk && ReliefDue(in) == ReliefOracle(in);
+            }
+    Check(cells == 3u * 128 * 4, "the relieve grid has every cell");
+    Check(oracleOk, "the relieve word is the oracle's in every cell");
+    ReliefInput in = Ready();
+    Check(ReliefDue(in) == Word::None, "a stun at a free attacker standing in reach is due");
+    in.onItsWay = false;
+    in.kind = ReliefKind::Snare;
+    Check(ReliefDue(in) == Word::Still, "a slow or a root at an attacker not on its way");
+    in.onItsWay = true;
+    Check(ReliefDue(in) == Word::None, "a slow at an attacker on its way");
+    in.anySnare = true;
+    Check(ReliefDue(in) == Word::Controlled, "a snare on a unit with a snare");
+    in.kind = ReliefKind::Stun;
+    Check(ReliefDue(in) == Word::None, "a stun over a snare is due");
+    in.controlled = true;
+    Check(ReliefDue(in) == Word::Controlled, "a stun on a controlled unit");
+    in = Ready();
+    in.victimOk = false;
+    Check(ReliefDue(in) == Word::Target, "the victim is no candidate: nothing is written");
+    in = Ready();
+    in.kind = ReliefKind::None;
+    Check(ReliefDue(in) == Word::Target, "no relieve tool, no candidate");
+    Check(std::string(WordName(Word::Still)) == "still", "the word still");
+    Check(EndsPick(Word::Cast, true), "a cooldown ends the pick");
+    Check(!EndsPick(Word::Cast, false), "another cast word keeps its row and the pick goes on");
+    Check(!EndsPick(Word::Immune, true) && !EndsPick(Word::None, true), "only the cast word ends the pick");
+    // the pick: the attacker of a healer first, then the bot's target, then the first found
+    std::vector<ReliefCandidate> due;
+    Check(ReliefPick(due) == NO_PICK, "no unit due, no pick");
+    due = {{false, false}, {false, false}};
+    Check(ReliefPick(due) == 0, "the first found");
+    due = {{false, false}, {false, true}, {false, true}};
+    Check(ReliefPick(due) == 1, "the bot's target, the first of them");
+    due = {{false, true}, {true, false}, {true, false}};
+    Check(ReliefPick(due) == 1, "a healer's attacker before the target, the first of them");
+    due = {{false, true}, {true, false}, {true, true}};
+    Check(ReliefPick(due) == 2, "a healer's attacker that is the target first");
+    // the long heal and its yield
+    Check(IsLongHeal(2000, false) && IsLongHeal(3000, false), "2 s or more is long");
+    Check(!IsLongHeal(1999, false) && !IsLongHeal(0, false), "under 2 s is short");
+    Check(IsLongHeal(0, true), "a channel is long");
+    Check(HealYields(true, true, 50.0f, 35.0f), "a long heal yields to a live relieve while the patient can wait");
+    Check(!HealYields(true, true, 35.0f, 35.0f), "a patient at LowHealth is healed first");
+    Check(!HealYields(true, true, 10.0f, 35.0f), "a patient under LowHealth is healed first");
+    Check(!HealYields(false, true, 50.0f, 35.0f), "a short heal never yields");
+    Check(!HealYields(true, false, 50.0f, 35.0f), "no live relieve row, no yield");
+    // the time used
+    Check(UsesTime(true, 50.0f, 90.0f, false), "a heal to give: the patient under the top tier's bar");
+    Check(!UsesTime(true, 90.0f, 90.0f, false), "the patient at the bar needs no heal");
+    Check(!UsesTime(false, 10.0f, 90.0f, false), "no Heal rows, no heal to give");
+    Check(UsesTime(false, 100.0f, 90.0f, true), "a bandage on offer");
+    Check(!UsesTime(true, 100.0f, 90.0f, false), "nothing to give");
+    Check(NeedsTimeUse(true, false, false, false), "a unit damage breaks, no free enemy, no order: read the bit");
+    Check(!NeedsTimeUse(false, false, false, false), "an unbreakable unit needs no read");
+    Check(!NeedsTimeUse(true, true, false, false), "a banished unit is refused anyway");
+    Check(!NeedsTimeUse(true, false, true, false), "a free enemy exists: the bit is not read");
+    Check(!NeedsTimeUse(true, false, false, true), "the order exempts: the bit is not read");
+}
+
 void Shared()
 {
     std::array<EffectKind, 3> e{};
@@ -253,6 +378,7 @@ int main()
     Order();
     Parts();
     Picks();
+    Relief();
     Shared();
     std::cout << "control-rules: " << passed << " passed, " << failed << " failed\n";
     return failed ? 1 : 0;

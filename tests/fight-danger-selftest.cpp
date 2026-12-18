@@ -195,7 +195,7 @@ void Group()
 
     // a held or a fleeing enemy on a member waits too
     NearUnit held = Enemy(Rank::Normal, false, true);
-    held.controlled = true;
+    held.held = true;
     NearUnit runner = Enemy(Rank::Normal, false, true);
     runner.flees = true;
     Check(FightDangerOf(Fight(5, Plus({held}, four))).groupLiveS == onPet.groupLiveS,
@@ -203,10 +203,19 @@ void Group()
     Check(FightDangerOf(Fight(5, Plus({runner}, four))).groupLiveS == onPet.groupLiveS,
           "group: a fleeing enemy on a member waits");
     NearUnit heldOnBot = Enemy(Rank::Normal, true, true);
-    heldOnBot.controlled = true;
+    heldOnBot.held = true;
     Check(FightDangerOf(Fight(1, {heldOnBot})).danger <
               FightDangerOf(Fight(1, {Enemy(Rank::Normal, true, false)})).danger,
           "own: a held enemy on the bot waits");
+    // CF.148: a rooted enemy (the core's breakable test, not held) hits, a stunned one waits
+    NearUnit rooted = Enemy(Rank::Normal, true, true);
+    rooted.controlled = true;
+    Check(
+        FightDangerOf(Fight(1, {rooted})).danger == FightDangerOf(Fight(1, {Enemy(Rank::Normal, true, false)})).danger,
+        "own: an enemy the breakable test calls controlled but no hold attacks on");
+    Check(FightDangerOf(Fight(5, Plus({rooted}, four))).groupLiveS ==
+              FightDangerOf(Fight(5, Plus({Enemy(Rank::Normal, false, true)}, four))).groupLiveS,
+          "group: a rooted enemy on a member hits as a free one");
 
     // the own value counts an enemy on a member as waiting, shared by the group
     Check(Near(low.danger, 0.0029f, 0.0005f), "own: an enemy on a member waits for the bot, shared by five");
@@ -293,6 +302,7 @@ void Search(std::uint32_t seed, std::uint32_t rounds)
             unit.onBot = coin(random);
             unit.onGroup = coin(random);
             unit.controlled = coin(random) && coin(random);
+            unit.held = coin(random) && coin(random);
             unit.flees = coin(random) && coin(random);
             unit.friendly = coin(random) && coin(random);
             members = members || (unit.friendly && unit.healthPct > 0.0f);

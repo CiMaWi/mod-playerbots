@@ -245,7 +245,7 @@ inline FightDanger FightDangerOf(Situation const& situation)
 
         float const strength = SpendDetail::Strength(unit, situation.level);
         fightSeconds += KILL_SECONDS * left * strength;
-        bool const hits = !unit.controlled && !unit.flees;
+        bool const hits = !unit.held && !unit.flees;
         if (unit.onBot && hits)
             attack += strength;
         else
