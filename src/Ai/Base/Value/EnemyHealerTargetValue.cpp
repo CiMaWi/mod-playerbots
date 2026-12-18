@@ -27,6 +27,10 @@ Unit* InterruptPickValue::Calculate()
 // gates it where the tactic is on (CF.97)
 Unit* EnemyHealerTargetValue::Calculate()
 {
+    // CF.129: a bot that knows the Interrupt tactic here takes the tactic's own choice (G5b), as before CF.125
+    if (botAI->TacticEnabledHere(TacticId::Interrupt) && botAI->GetTactics().TacticActive(TacticId::Interrupt))
+        return BestInterruptTarget(qualifier);
+
     Unit* const pick = botAI->GetAiObjectContext()->GetValue<Unit*>("interrupt pick", qualifier)->Get();
     if (!pick || pick == botAI->GetAiObjectContext()->GetValue<Unit*>("current target")->Get())
         return nullptr;
@@ -37,11 +41,12 @@ Unit* EnemyHealerTargetValue::Calculate()
     return pick;
 }
 
-// Parked (CF.97): the Interrupt tactic's own choice before CF.125's one pick (G5b), kept as reference until D3a-study's
-// slice proves the pick; nothing calls it
+// The Interrupt tactic's own choice (G5b), switchable by its key (CF.97, CF.129): the fight's casts by the tactic's
+// score; a cast counts only where the tool stops it and no other bot of the group has claimed it (CF.125 (1), I-FP9)
 Unit* EnemyHealerTargetValue::BestInterruptTarget(std::string const& spell)
 {
     Unit* const target = botAI->GetAiObjectContext()->GetValue<Unit*>("current target")->Get();
+    uint32 const toolId = botAI->GetAiObjectContext()->GetValue<uint32>("spell id", spell)->Get();
     uint32 const nowMs = getMSTime();
     InterruptConfig const& config = sPlayerbotAIConfig.TacticInterrupt;
     if (static_cast<int32>(nowMs - bestUntilMs) >= 0)
@@ -61,7 +66,7 @@ Unit* EnemyHealerTargetValue::BestInterruptTarget(std::string const& spell)
                 continue;
 
             InterruptBar bar;
-            if (!ReadInterruptBar(unit, bar) || !botAI->IsInterruptableSpellCasting(unit, spell))
+            if (!ReadInterruptBar(unit, bar) || !GroupClaims::StopsUnclaimed(botAI, toolId, unit))
                 continue;
 
             uint32 const score = FocusKickScore(
@@ -80,7 +85,7 @@ Unit* EnemyHealerTargetValue::BestInterruptTarget(std::string const& spell)
         return nullptr;
 
     Unit* const unit = botAI->GetUnit(bestGuid);
-    if (!unit || unit == target || !botAI->IsInterruptableSpellCasting(unit, spell))
+    if (!unit || unit == target || !GroupClaims::StopsUnclaimed(botAI, toolId, unit))
         return nullptr;
 
     return botAI->GetTactics().DecideInterrupt(unit) ? unit : nullptr;

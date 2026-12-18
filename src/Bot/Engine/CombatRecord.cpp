@@ -730,6 +730,7 @@ CombatKinds::SpellFacts FactsOf(Player* bot, SpellInfo const* info)
         out.value = effect.CalcValue(bot);
         out.aim = AimOf(effect);
         out.area = effect.IsTargetingArea();
+        out.chain = effect.ChainTarget;
     }
     return facts;
 }

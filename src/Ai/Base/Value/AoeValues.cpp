@@ -84,6 +84,15 @@ bool AreaIsCone(SpellInfo const* spellInfo)
     return false;
 }
 
+GuidVector AreaBystandersValue::Calculate()
+{
+    GuidVector creatures;
+    for (ObjectGuid const guid : botAI->GetAiObjectContext()->GetValue<GuidVector>("possible targets")->Get())
+        if (guid.IsCreatureOrVehicle())
+            creatures.push_back(guid);
+    return creatures;
+}
+
 ObjectGuid AreaGroundValue::Calculate()
 {
     uint32 const spellId = static_cast<uint32>(std::strtoul(qualifier.c_str(), nullptr, 10));

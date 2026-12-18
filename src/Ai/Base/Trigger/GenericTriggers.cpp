@@ -16,6 +16,7 @@
 #include "CreatureAI.h"
 #include "DefensiveTacticStrategy.h"
 #include "GenericBuffUtils.h"
+#include "GroupClaimsBot.h"
 #include "ItemUsable.h"
 #include "ItemVisitors.h"
 #include "LastSpellCastValue.h"
@@ -471,13 +472,20 @@ bool InterruptSpellTrigger::IsActive()
     if (!SpellTrigger::IsActive())
         return false;
 
-    // CF.125 (4): due when the tool's one pick is the bot's target (the EnemyHealer row takes another unit)
     Unit* const target = GetTarget();
-    if (!target || context->GetValue<Unit*>("interrupt pick", getName())->Get() != target)
-        return botAI->TacticEnabledHere(TacticId::Interrupt) && InterruptSeesEndedBar(botAI, target, getName());
+    // CF.129: with the Interrupt tactic on here, its own path (G5b): due at the target's cast the tool stops and no
+    // other bot of the group has claimed (CF.125 (1), I-FP9), once the bot's decision on the cast says so
+    // (ArenaInterrupt.h)
+    if (botAI->TacticEnabledHere(TacticId::Interrupt))
+    {
+        uint32 const toolId = context->GetValue<uint32>("spell id", getName())->Get();
+        if (!target || !GroupClaims::StopsUnclaimed(botAI, toolId, target))
+            return InterruptSeesEndedBar(botAI, target, getName());
+        return botAI->GetTactics().DecideInterrupt(target);
+    }
 
-    // G5b: with the Interrupt tactic on here, the kick waits for the bot's decision on the cast (ArenaInterrupt.h)
-    return !botAI->TacticEnabledHere(TacticId::Interrupt) || botAI->GetTactics().DecideInterrupt(target);
+    // CF.125 (4): due when the tool's one pick is the bot's target (the EnemyHealer row takes another unit)
+    return target && context->GetValue<Unit*>("interrupt pick", getName())->Get() == target;
 }
 
 bool DeflectSpellTrigger::IsActive()

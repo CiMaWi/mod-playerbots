@@ -34,6 +34,20 @@ public:
     ObjectGuid Calculate() override;
 };
 
+// The creatures near the bot for the area rows' bystander veto (CF14a, CF.130): the creatures of `possible targets`
+// (one grid search), at most once a second per bot, shared by every area row; read only by a row whose count and
+// control veto already pass
+class AreaBystandersValue : public ObjectGuidListCalculatedValue
+{
+public:
+    AreaBystandersValue(PlayerbotAI* botAI)
+        : ObjectGuidListCalculatedValue(botAI, "area bystanders", 1 * IN_MILLISECONDS)
+    {
+    }
+
+    GuidVector Calculate() override;
+};
+
 class AoePositionValue : public CalculatedValue<WorldLocation>
 {
 public:

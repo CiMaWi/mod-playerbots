@@ -225,8 +225,8 @@ AreaRules::Point PointOf(WorldObject const* object)
 // An Aoe row's rule (CF14a, CF.126, I-FP10): the fight's enemies in the spell's own shape at the row's centre, at least
 // the row's count (less the strategies' area exclusions), with no unit under a control damage breaks while the fight
 // has a free enemy and no creature outside the fight in the shape (AreaRules). One pass over `attackers` per check;
-// the shape read once per spell id; the bystanders (the creatures of `possible targets`) read at most once a second
-// and only for a check the count and the control veto already pass
+// the shape read once per spell id; the bystanders (`area bystanders`: the creatures of `possible targets`, at most
+// once a second per bot, shared by every area row, CF.130) read only for a check the count and the control veto pass
 class AreaRowTrigger : public Trigger
 {
 public:
@@ -237,7 +237,7 @@ public:
         spellId = context->GetValue<uint32>("spell id", spell);
         attackers = context->GetValue<GuidVector>("attackers");
         currentTarget = context->GetValue<Unit*>("current target");
-        possibleTargets = context->GetValue<GuidVector>("possible targets");
+        bystanders = context->GetValue<GuidVector>("area bystanders");
     }
 
     bool IsActive() override
@@ -283,16 +283,9 @@ public:
         if (AreaRules::BreaksControl(tally, freeEnemy))
             return false;
 
-        uint32 const now = getMSTime();
-        if (!bystandersRead || getMSTimeDiff(bystandersAt, now) >= BYSTANDERS_MS)
+        for (ObjectGuid const guid : bystanders->RefGet())
         {
-            bystandersRead = true;
-            bystandersAt = now;
-            bystanders = possibleTargets->Get();
-        }
-        for (ObjectGuid const guid : bystanders)
-        {
-            if (!guid.IsCreatureOrVehicle() || std::find(enemies.begin(), enemies.end(), guid) != enemies.end())
+            if (std::find(enemies.begin(), enemies.end(), guid) != enemies.end())
                 continue;
             Unit* const unit = botAI->GetUnit(guid);
             if (!unit || !unit->IsAlive() || unit->IsCritter())
@@ -305,8 +298,6 @@ public:
     }
 
 private:
-    static constexpr uint32 BYSTANDERS_MS = 1000;
-
     // The row's centre (Self the bot, Target its target, Ground the ground place, Totem its fire totem, Pet its pet);
     // a cone from the bot toward its target
     bool PlaceArea(AreaRules::Area& area)
@@ -345,14 +336,11 @@ private:
     Value<uint32>* spellId = nullptr;
     Value<GuidVector>* attackers = nullptr;
     Value<Unit*>* currentTarget = nullptr;
-    Value<GuidVector>* possibleTargets = nullptr;
+    Value<GuidVector>* bystanders = nullptr;
     Value<ObjectGuid>* ground = nullptr;
     uint32 shapeId = 0;
     AreaRules::Shape shape;
-    GuidVector bystanders;
     GuidSet exclusions;
-    uint32 bystandersAt = 0;
-    bool bystandersRead = false;
 };
 
 // A Recover row of a resource other than mana (CF.78, I-C3): due within 2 s of a cast gate refusal for it

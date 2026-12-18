@@ -27,7 +27,8 @@ protected:
     Unit* Calculate() override;
 };
 
-// The EnemyHealer row's unit: the tool's pick when it is not the bot's target
+// The EnemyHealer row's unit: the tool's pick when it is not the bot's target; where the Interrupt tactic is on, the
+// tactic's own choice (CF.129)
 class EnemyHealerTargetValue : public UnitCalculatedValue, public Qualified
 {
 public:

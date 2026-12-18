@@ -38,6 +38,10 @@ uint32 SeenOnUnit(PlayerbotAI* botAI, Kind kind, Unit const* unit);
 
 // The cast a tool takes among the attackers in its range (CF.125 (4)); nullptr for none
 Unit* PickCast(PlayerbotAI* botAI, uint32 toolId);
+
+// Whether the tool stops the unit's running cast (I-FP9) and the bot sees no Interrupt claim on it: the pick's two
+// tests without its choice, for the Interrupt tactic's own path where the tactic is on (CF.129)
+bool StopsUnclaimed(PlayerbotAI* botAI, uint32 toolId, Unit* unit);
 }  // namespace GroupClaims
 
 #endif

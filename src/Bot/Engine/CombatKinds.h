@@ -144,7 +144,8 @@ struct Effect
     std::int32_t misc = 0;   // a dispel's type
     std::int32_t value = 0;  // the amount, for its sign
     Aim aim = Aim::Other;
-    bool area = false;  // an area target
+    bool area = false;        // an area target
+    std::uint32_t chain = 0;  // the chain's targets (0 or 1: the one unit)
 };
 
 struct SpellFacts
@@ -329,8 +330,9 @@ constexpr std::uint32_t EffectKinds(Effect const& e, SpellFacts const& spell)
         }
     }
 
-    // an area target, or a persistent area effect on the ground (its first target is often only the place)
-    if (e.area || e.effect == EFFECT_PERSISTENT_AREA_AURA)
+    // an area target, a persistent area effect on the ground (its first target is often only the place), or an enemy
+    // effect that chains to more than one unit (Chain Lightning, Multi-Shot, Swipe (Cat); CF.133 3)
+    if (e.area || e.effect == EFFECT_PERSISTENT_AREA_AURA || (e.aim == Aim::Enemy && e.chain > 1))
         kinds |= AREA;
     return kinds;
 }
