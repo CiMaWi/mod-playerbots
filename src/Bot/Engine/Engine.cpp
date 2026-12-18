@@ -28,6 +28,7 @@
 #include "PerfMonitor.h"
 #include "Playerbots.h"
 #include "Queue.h"
+#include "SpecRowTrigger.h"
 #include "SpecTable.h"
 #include "StallLog.h"
 #include "Steering.h"
@@ -312,15 +313,30 @@ bool Engine::DoNextAction(Unit* /*unit*/, uint32 /*depth*/, bool minimal)
         {
             Steering::FightRow const fightRow = static_cast<Steering::FightRow>(row);
             if (!permitted[row] || !Steering::FightRowOn(botAI, fightRow))
+            {
+                permittedBy[row] = nullptr;
                 continue;
+            }
+            bool vetoed = false;
             for (Multiplier* multiplier : multipliers)
                 if (multiplier->GetValue(permitted[row]) <= 0.0f)
                 {
                     LogAction("Multiplier %s switched the %s row of %s off", multiplier->getName().c_str(),
                               rowNames[row], permitted[row]->getName().c_str());
                     Steering::FightAllow(botAI, fightRow, false);
+                    Steering::FightRowVetoed(botAI, fightRow, multiplier);
+                    permittedBy[row] = nullptr;
+                    vetoed = true;
                     break;
                 }
+            // CF.120: a reach an extra role's node granted lasts while that node is due; then reach and anchor
+            // return to the role's (the row stays on)
+            if (!vetoed && fightRow == Steering::FightRow::Reach && permittedBy[row] && !permittedBy[row]->IsActive())
+            {
+                SpecRoleTrigger const* const node = dynamic_cast<SpecRoleTrigger const*>(permittedBy[row]);
+                Steering::FightRoleReach(botAI, node ? static_cast<std::uint32_t>(node->Index()) : 0u);
+                permittedBy[row] = nullptr;
+            }
         }
     }
     // FP2: a permission ran this pass; later movement actions are skipped (casts and attacks still run)
@@ -449,7 +465,13 @@ bool Engine::DoNextAction(Unit* /*unit*/, uint32 /*depth*/, bool minimal)
                         move && move->Granted())
                     {
                         permissionRan = true;
-                        permitted[static_cast<std::size_t>(move->GrantedRow())] = action;
+                        std::size_t const grantedRow = static_cast<std::size_t>(move->GrantedRow());
+                        permitted[grantedRow] = action;
+                        // CF.120: an extra role's node ("spec role") granted it: the engine ends its reach with
+                        // the node
+                        std::string const source = event.GetSource();
+                        permittedBy[grantedRow] =
+                            source.starts_with(spec::ROLE_TRIGGER) ? aiObjectContext->GetTrigger(source) : nullptr;
                         continue;
                     }
                     break;

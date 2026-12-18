@@ -22,9 +22,10 @@ using spec::HealthTier;
 using spec::ManaTier;
 using spec::Subject;
 
-// Option "meta melee" (Demonology): the walk into melee while Immolation Aura is up (INTERFACE 15.25)
+// The Demonology state: the walk into melee while Immolation Aura is up, and its end with the aura (INTERFACE 15.25,
+// CF.119, CF.120)
 inline constexpr spec::ExtraRoles MetaMelee =
-    spec::Also(spec::OptionRole(spec::Role::Melee, "meta melee", "immolation aura active"));
+    spec::Also(spec::StateRole(spec::Role::Melee, "immolation aura active"));
 
 // Survive: Soulshatter on threat
 inline constexpr auto SurviveRows =

@@ -2461,6 +2461,29 @@ bool Sees(PlayerbotAI* botAI, Unit* unit)
     return memo->yes;
 }
 
+void FightRoleReach(PlayerbotAI* botAI, std::uint32_t node)
+{
+    Store* store = botAI->steering.get();
+    if (!store || !store->fightArmed)
+        return;
+    FightPlaceRules::Latch latch = LatchOf(*store);
+    FightPlaceRules::RoleReach(latch);
+    SetLatch(*store, latch);
+    if (EventLog::Wanted(EventLog::EventType::Steer))
+        EventLog::Emit(botAI->GetBot(), EventLog::EventType::Steer, "reach role", node, 0);
+    store->due = true;
+    botAI->AddWork(BotWork::Steer);
+}
+
+void FightRowVetoed(PlayerbotAI* botAI, FightRow row, Multiplier* by)
+{
+    Store const* store = botAI->steering.get();
+    if (!store || !store->fightArmed || !EventLog::Wanted(EventLog::EventType::Steer))
+        return;
+    std::string const text = "row veto " + (by ? by->getName() : std::string("unknown"));
+    EventLog::Emit(botAI->GetBot(), EventLog::EventType::Steer, text.c_str(), static_cast<std::uint32_t>(row), 0);
+}
+
 bool FightRowOn(PlayerbotAI* botAI, FightRow row)
 {
     Store const* store = botAI->steering.get();

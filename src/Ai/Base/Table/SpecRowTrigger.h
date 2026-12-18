@@ -91,6 +91,8 @@ public:
     void Qualify(std::string const qual) override;
     std::string const getName() override { return displayName; }
     bool IsActive() override;
+    // The node's place among the table's role nodes (spec::RoleNodes)
+    size_t Index() const { return index; }
 
 private:
     void Resolve();

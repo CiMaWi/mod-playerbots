@@ -672,7 +672,8 @@ enum class Fault : uint8_t
     NoFinalFiller,
     FinalFillerConditional,
     ExtraRoleWithoutNode,
-    FleeTriggerWithoutFlee
+    FleeTriggerWithoutFlee,
+    StateWithoutTrigger
 };
 
 constexpr Fault CheckRow(Row const& row)
@@ -757,13 +758,15 @@ constexpr bool ReachNodeOf(Role role, RoleNode& node)
     return true;
 }
 
-// Another role whose reach node a table adds: a second role of the table (option empty), or one an option adds while
-// it is on (the cat's `offheal`, the mage's `firestarter`)
+// Another role whose reach node a table adds: a second role of the table (option empty), one an option adds while it
+// is on (the cat's `offheal`, the hunter's `trap weave`), or a state: one its own trigger names (Demonology's walk-in
+// while Immolation Aura is up, CF.119)
 struct ExtraRole
 {
     Role role = Role::Melee;
     std::string_view option;
     std::string_view trigger;  // the trigger of the role's node; empty = the role's own
+    bool state = false;        // a state: its trigger alone makes the node due
 };
 
 constexpr ExtraRole SecondRole(Role role) { return ExtraRole{role, {}, {}}; }
@@ -771,6 +774,7 @@ constexpr ExtraRole OptionRole(Role role, std::string_view option, std::string_v
 {
     return ExtraRole{role, option, trigger};
 }
+constexpr ExtraRole StateRole(Role role, std::string_view trigger) { return ExtraRole{role, {}, trigger, true}; }
 
 constexpr size_t MAX_EXTRA_ROLES = 2;
 
@@ -796,6 +800,8 @@ constexpr Fault CheckExtra(ExtraRoles const& extra)
         RoleNode node{};
         if (!ReachNodeOf(extra.roles[e].role, node))
             return Fault::ExtraRoleWithoutNode;
+        if (extra.roles[e].state && extra.roles[e].trigger.empty())
+            return Fault::StateWithoutTrigger;
     }
     return Fault::None;
 }
@@ -844,23 +850,37 @@ struct Table
     }
 };
 
-// A role node a table emits; option empty: due always, else only while the option is on the combat engine
+// A role node a table emits; option empty: due by its trigger alone, else only while the option is on the combat
+// engine. `extra`: an extra role's node (second role, option, state); it goes through "spec role", and a reach it
+// grants lasts while the node is due (CF.120)
 struct RoleNodeEntry
 {
     RoleNode node = RoleNode::ReachMelee;
     std::string_view option;
     std::string_view trigger;  // an extra role's own trigger; empty = the role's
+    bool extra = false;
 };
 
+#ifdef SPEC_TABLE_MUTANTS
+// The selftest's wrong rules, switched at run time; none of it exists outside the test's build
+enum class Mutant : uint8_t
+{
+    None,
+    ExtraNodeDirect  // a state's node is not marked extra (its reach would outlive the state)
+};
+
+inline Mutant mutant = Mutant::None;
+#endif
+
 // The table's role nodes in emit order: its own role's (melee, tank: reach; healer: reach, flee; ranged: flee),
-// then each extra role's reach node that its own role does not already give
+// then each extra role's reach node that a node due by the role's trigger does not already give
 inline std::vector<RoleNodeEntry> RoleNodes(TableView const& table)
 {
     std::vector<RoleNodeEntry> nodes;
     if (RoleNode own{}; ReachNodeOf(table.role, own))
-        nodes.push_back({own, {}, {}});
+        nodes.push_back({own, {}, {}, false});
     if (table.role == Role::Healer || table.role == Role::Ranged)
-        nodes.push_back({RoleNode::Flee, {}, {}});
+        nodes.push_back({RoleNode::Flee, {}, {}, false});
     for (size_t e = 0; e < table.extraCount; ++e)
     {
         RoleNode node{};
@@ -868,9 +888,14 @@ inline std::vector<RoleNodeEntry> RoleNodes(TableView const& table)
             continue;
         bool always = false;
         for (RoleNodeEntry const& entry : nodes)
-            always |= entry.node == node && entry.option.empty();
+            always |= entry.node == node && entry.option.empty() && entry.trigger.empty();
+        bool extra = true;
+#ifdef SPEC_TABLE_MUTANTS
+        if (mutant == Mutant::ExtraNodeDirect && table.extra[e].state)
+            extra = false;
+#endif
         if (!always)
-            nodes.push_back({node, table.extra[e].option, table.extra[e].trigger});
+            nodes.push_back({node, table.extra[e].option, table.extra[e].trigger, extra});
     }
     return nodes;
 }

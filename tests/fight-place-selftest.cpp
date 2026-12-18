@@ -880,6 +880,12 @@ void PlaceBackFacts()
           "a new selection ends them, their anchor and reach with them");
     FP::Allow(latch, BACK, 2, 0, 0.0f);
     Check(4, latch.rows == BACK && latch.anchor == 0, "a row of the new target names no old anchor");
+    // extra-reach-ends (CF.120): the walk-in's reach and anchor end with the extra role's node, the row stays on
+    FP::Latch walked;
+    FP::Allow(walked, REACH, 1, 7, 5.0f);
+    FP::RoleReach(walked);
+    Check(4, walked.rows == REACH && walked.anchor == 0 && walked.reach == 0.0f && walked.target == 1,
+          "an extra role's reach ends with its node: anchor and reach the role's, the row kept");
     place.f.allowPlace = (latch.rows & PLACE) != 0;
     Step(place, s, false);
     Check(4, Find(s, Rank::FightPlace, SR::Kind::Within) < 0, "no place row outlives its target");
@@ -1477,7 +1483,7 @@ struct MutantRow
     int invariant;
 };
 
-constexpr std::array<MutantRow, 13> MUTANTS{{
+constexpr std::array<MutantRow, 14> MUTANTS{{
     {FP::Mutant::RefusesForeign, "refuses a movement that is not the layer's", 1},
     {FP::Mutant::KeepOutsAlone, "tests each keep-out alone", 2},
     {FP::Mutant::HoldBelowReach, "holds the cast below the reach", 3},
@@ -1491,6 +1497,7 @@ constexpr std::array<MutantRow, 13> MUTANTS{{
     {FP::Mutant::GateIgnoresAreas, "runs Fight's rule without regard to the areas", 0},
     {FP::Mutant::SearchEndsWithHarm, "stops searching when the harm stops", 0},
     {FP::Mutant::UnknownDpsZero, "reads an unknown damage as none", 0},
+    {FP::Mutant::ExtraReachOutlivesNode, "keeps an extra role's reach past its node", 4},
 }};
 
 void Mutants()

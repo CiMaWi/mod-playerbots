@@ -18,6 +18,7 @@
 #include "SteeringRules.h"
 
 class ChatHandler;
+class Multiplier;
 class Player;
 class PlayerbotAI;
 class Unit;
@@ -294,6 +295,11 @@ void FightPathOrdering(PlayerbotAI* botAI, bool on, bool moved = false);
 bool Sees(PlayerbotAI* botAI, Unit* unit);
 // FP2: the row is on (the engine asks the action that switched it on about a veto at each check)
 bool FightRowOn(PlayerbotAI* botAI, FightRow row);
+// CF.120: the extra role's node that granted the reach row (its `node`-th role node) is no longer due: reach and
+// anchor return to the role's, the row stays on; `Steer` row `reach role`, id the node
+void FightRoleReach(PlayerbotAI* botAI, std::uint32_t node);
+// CF.121: a combat-engine multiplier switched a granted row off; `Steer` row `row veto <multiplier>`, id the row
+void FightRowVetoed(PlayerbotAI* botAI, FightRow row, Multiplier* by);
 // FP5: a row was refused only because the bot moves; in its role's reach the bot stands for REFUSED_HOLD_MS
 void FightMoveRefused(PlayerbotAI* botAI);
 // CF.103: Fight's own order moves the bot now. O(list)

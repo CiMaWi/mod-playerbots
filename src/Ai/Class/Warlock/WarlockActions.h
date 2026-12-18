@@ -544,7 +544,6 @@ class CastImmolationAuraAction : public CastSpellAction
 public:
     CastImmolationAuraAction(PlayerbotAI* botAI) : CastSpellAction(botAI, "immolation aura") {}
     ActionThreatType getThreatType() override { return ActionThreatType::Aoe; }
-    bool isUseful() override;
 };
 
 class ShadowCleaveAction : public CastMeleeSpellAction

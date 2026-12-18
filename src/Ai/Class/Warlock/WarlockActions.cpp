@@ -103,22 +103,6 @@ bool CastHellfireAction::isUseful()
     return bot->IsWithinCombatRange(target, 5.0f);  // 5 yard AoE radius
 }
 
-// Checks if the "meta melee aoe" strategy is active, OR if the bot is in melee range of the target
-bool CastImmolationAuraAction::isUseful()
-{
-    if (botAI->HasStrategy("meta melee", BOT_STATE_COMBAT))
-        return true;
-
-    Unit* target = AI_VALUE(Unit*, "current target");
-    if (!target)
-        return false;
-
-    if (!bot->HasAura(47241))  // 47241 is Metamorphosis spell ID (WotLK)
-        return false;
-
-    return bot->IsWithinCombatRange(target, 5.0f);  // 5 yard AoE radius
-}
-
 // Checks if the "warlock tank" strategy is active, and if so, prevents the use of Soulshatter
 bool CastSoulshatterAction::isUseful()
 {

@@ -135,6 +135,8 @@ protected:
     // FP2 (CF13c, CF13g): per row of the fight source (Steering::FightRow), the permission that last switched it on;
     // its multipliers are asked at every check while the row is on (the action lives in the AI's context)
     std::array<Action*, 4> permitted{};
+    // CF.120: per row, the extra role's node ("spec role") whose trigger granted it; null for any other source
+    std::array<Trigger*, 4> permittedBy{};
     NamedObjectFactoryList<ActionNode> actionNodeFactories;
 };
 

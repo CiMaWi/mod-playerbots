@@ -17,6 +17,8 @@
 //   clang-cl /std:c++20 /EHsc /W4 /WX /I src/Bot/Engine/Table /I tests/stubs/table /I src/Ai/Class/<Class>/Table ...
 //   tests/spec-table-selftest.cpp
 
+#define SPEC_TABLE_MUTANTS
+
 #include <cstdint>
 #include <cstdio>
 #include <array>
@@ -572,6 +574,11 @@ static_assert(spec::CheckExtra(spec::Also(spec::SecondRole(spec::Role::Healer)))
 static_assert(spec::CheckExtra(spec::Also(spec::OptionRole(spec::Role::Ranged, "x"))) ==
               spec::Fault::ExtraRoleWithoutNode);
 static_assert(spec::CheckExtra(spec::Also(spec::SecondRole(spec::Role::Tank))) == spec::Fault::None);
+static_assert(spec::CheckExtra(spec::Also(spec::StateRole(spec::Role::Melee, "immolation aura active"))) ==
+              spec::Fault::None);
+static_assert(spec::CheckExtra(spec::Also(spec::StateRole(spec::Role::Melee, {}))) == spec::Fault::StateWithoutTrigger);
+static_assert(spec::CheckExtra(spec::Also(spec::StateRole(spec::Role::Ranged, "x"))) ==
+              spec::Fault::ExtraRoleWithoutNode);
 static_assert(spec::Check(TauntThenInterrupt) == spec::Fault::None);
 static_assert(spec::Check(InterruptThenTaunt) == spec::Fault::None);
 static_assert(spec::Check(TauntAfterMove) == spec::Fault::BandOrder);
@@ -748,6 +755,22 @@ inline constexpr spec::Table BadTriggers{
     Unstealth,
     spec::Also(spec::OptionRole(spec::Role::Melee, "offheal", "no such role trigger")),
     "no such flee trigger"};
+inline constexpr spec::Table RangedMetaState{"demo", spec::Role::Ranged, 1u, Unstealth,
+                                             spec::Also(spec::StateRole(spec::Role::Melee, "immolation aura active"))};
+inline constexpr spec::Table MeleeMetaState{"demo2", spec::Role::Melee, 1u, Unstealth,
+                                            spec::Also(spec::StateRole(spec::Role::Melee, "immolation aura active"))};
+
+// CF.119/CF.120: every extra role's node (second role, option, state) is marked extra and goes through "spec role",
+// whose grant the engine ends with the node; a table's own nodes are not
+bool ExtraNodesMarked()
+{
+    std::vector<spec::RoleNodeEntry> const meta = spec::RoleNodes(RangedMetaState.View());
+    std::vector<spec::RoleNodeEntry> const cat = spec::RoleNodes(CatTable.View());
+    std::vector<spec::RoleNodeEntry> const offheal = spec::RoleNodes(OffhealTable.View());
+    std::vector<spec::RoleNodeEntry> const melee = spec::RoleNodes(MeleeMetaState.View());
+    return meta.size() == 2 && !meta[0].extra && meta[1].extra && cat.size() == 2 && !cat[0].extra && cat[1].extra &&
+           offheal.size() == 2 && !offheal[0].extra && offheal[1].extra && melee.size() == 1 && !melee[0].extra;
+}
 
 std::string RoleNodeText(spec::TableView const& table)
 {
@@ -795,6 +818,17 @@ void TestRoleNodes()
     std::vector<spec::RoleNodeEntry> const cat = spec::RoleNodes(CatTable.View());
     Check(spec::RoleNodeDue(cat[0], false) && spec::RoleNodeDue(cat[1], true) && !spec::RoleNodeDue(cat[1], false),
           "an option's node is due only while the option is on");
+    std::vector<spec::RoleNodeEntry> const meta = spec::RoleNodes(RangedMetaState.View());
+    Check(RoleNodeText(RangedMetaState.View()) == "flee,reach melee" && meta.size() == 2 && meta[1].option.empty() &&
+              meta[1].trigger == "immolation aura active" && spec::RoleNodeDue(meta[1], false),
+          "a ranged table's state emits flee then reach melee with no option, its own trigger, due by it alone");
+    Check(RoleNodeText(MeleeMetaState.View()) == "reach melee",
+          "a melee table's melee state merges into its own reach node as an option role does");
+    Check(ExtraNodesMarked(), "option, second-role and state nodes are extra, a table's own nodes are not");
+    spec::mutant = spec::Mutant::ExtraNodeDirect;
+    bool const directCaught = !ExtraNodesMarked();
+    spec::mutant = spec::Mutant::None;
+    Check(directCaught, "mutant ExtraNodeDirect (a state's node not marked extra) is caught");
 
     spec::RowResolvers resolve;
     resolve.hasTrigger = [](std::string_view) { return true; };

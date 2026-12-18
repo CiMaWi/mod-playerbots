@@ -30,7 +30,6 @@ public:
         creators["boost"] = &WarlockStrategyFactoryInternal::boost;
         creators["cc"] = &WarlockStrategyFactoryInternal::cc;
         creators["pet"] = &WarlockStrategyFactoryInternal::pet;
-        creators["meta melee"] = &WarlockStrategyFactoryInternal::meta_melee_aoe;
         creators["tank"] = &WarlockStrategyFactoryInternal::tank;
         creators["aoe"] = &WarlockStrategyFactoryInternal::aoe;
     }
@@ -41,7 +40,6 @@ private:
     static Strategy* boost(PlayerbotAI* botAI) { return new OptionStrategy(botAI, "boost"); }
     static Strategy* cc(PlayerbotAI* botAI) { return new OptionStrategy(botAI, "cc"); }
     static Strategy* pet(PlayerbotAI* botAI) { return new OptionStrategy(botAI, "pet"); }
-    static Strategy* meta_melee_aoe(PlayerbotAI* botAI) { return new OptionStrategy(botAI, "meta melee"); }
     static Strategy* tank(PlayerbotAI* botAI) { return new OptionStrategy(botAI, "tank"); }
     static Strategy* aoe(PlayerbotAI* botAI) { return new OptionStrategy(botAI, "aoe"); }
 };
