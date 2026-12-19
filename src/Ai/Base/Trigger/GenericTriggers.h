@@ -555,12 +555,23 @@ public:
     virtual bool IsActive() override;
 };
 
+// CF.306: the pet follows the bot's attack (PetRules::Orders); checked at most every 500 ms, so an order the core
+// refuses repeats at most twice a second
 class PetAttackTrigger : public Trigger
 {
 public:
-    PetAttackTrigger(PlayerbotAI* botAI) : Trigger(botAI, "pet attack") {}
+    PetAttackTrigger(PlayerbotAI* botAI) : Trigger(botAI, "pet attack", 500) {}
 
     virtual bool IsActive() override;
+};
+
+// CF.307 (3): the pet's autocast rule's inputs (an able tank, the fight's held bit) differ from the pair last applied
+class PetAutocastTrigger : public Trigger
+{
+public:
+    PetAutocastTrigger(PlayerbotAI* botAI) : Trigger(botAI, "pet autocast", 1 * IN_MILLISECONDS) {}
+
+    bool IsActive() override;
 };
 
 class ItemCountTrigger : public Trigger

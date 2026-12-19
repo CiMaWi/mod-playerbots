@@ -43,6 +43,8 @@ bool HunterAspectOfTheDragonhawkTrigger::IsActive()
     return true;
 }
 
+bool IntimidationTrigger::IsActive() { return BuffTrigger::IsActive() && !AI_VALUE(bool, "able tank"); }
+
 bool HuntersPetDeadTrigger::IsActive()
 {
     return AI_VALUE(bool, "pet dead") && !AI_VALUE2(bool, "mounted", "self target");

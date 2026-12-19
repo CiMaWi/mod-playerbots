@@ -84,9 +84,10 @@ void CombatStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
             }
         )
     );
-    // The pet-attack trigger is commented out because it was forcing the bot's pet to attack, overriding stay and follow commands.
-    // Pets will automatically attack the bot's enemy if they are in "defensive" or "aggressive"
-    // stance, or if the master issues an attack command.
+    // CF.306: the pet follows the bot's attack, never against a stay, a passive stance or a follow on its way
+    // (PetRules::Orders); CF.307 (3): its autocasts follow the rule's inputs. Above the rotation, or it never runs
+    triggers.push_back(new TriggerNode("pet attack", {NextAction("pet attack", ACTION_HIGH + 5)}));
+    triggers.push_back(new TriggerNode("pet autocast", {NextAction("toggle pet spell", ACTION_HIGH + 5)}));
 }
 
 TankFaceStrategy::TankFaceStrategy(PlayerbotAI* botAI) : Strategy(botAI) {}

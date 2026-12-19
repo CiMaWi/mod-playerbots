@@ -11,7 +11,9 @@
 #include "ArenaInterrupt.h"
 #include "Awareness.h"
 #include "BotTactics.h"
+#include "CharmInfo.h"
 #include "CombatTallyState.h"
+#include "CombatTarget.h"
 #include "Corpse.h"
 #include "CreatureAI.h"
 #include "DefensiveTacticStrategy.h"
@@ -23,6 +25,8 @@
 #include "NewRpgTriggers.h"
 #include "ObjectGuid.h"
 #include "PartyMemberWithoutItemValue.h"
+#include "PetRules.h"
+#include "PetsAction.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
@@ -68,20 +72,34 @@ bool HasPetTrigger::IsActive()
 bool PetAttackTrigger::IsActive()
 {
     Guardian* pet = bot->GetGuardianPet();
-    if (!pet)
+    CharmInfo* charmInfo = pet ? pet->GetCharmInfo() : nullptr;
+    if (!charmInfo || !pet->IsAlive())
         return false;
 
     Unit* target = AI_VALUE(Unit*, "current target");
     if (!target)
         return false;
 
-    if (pet->GetVictim() == target && pet->GetCharmInfo()->IsCommandAttack())
+    PetRules::OrderFacts facts;
+    facts.botAttacksTarget = bot->GetVictim() == target && target->IsAlive();
+    facts.petOnTarget = pet->GetVictim() == target;
+    facts.passive = pet->GetReactState() == REACT_PASSIVE;
+    facts.stay = charmInfo->HasCommandState(COMMAND_STAY);
+    facts.returning = charmInfo->IsReturning();
+    facts.commandFollow = charmInfo->IsCommandFollow();
+    facts.channelling = pet->GetCurrentSpell(CURRENT_CHANNELED_SPELL) != nullptr;
+    facts.dungeonOutOfCombat = bot->GetMap()->IsDungeon() && bot->GetGroup() && !target->IsInCombat();
+    // The unit's own state first: the control reading (an aura, then the group's claims) only when it decides
+    if (!PetRules::Orders(facts))
         return false;
 
-    if (bot->GetMap()->IsDungeon() && bot->GetGroup() && !target->IsInCombat())
-        return false;
+    facts.targetHeld = CombatTarget::BreakableControl(botAI, target);
+    return PetRules::Orders(facts);
+}
 
-    return true;
+bool PetAutocastTrigger::IsActive()
+{
+    return bot->GetGuardianPet() && PetAutocastInputs(botAI) != AI_VALUE(uint8, "pet autocast inputs");
 }
 
 bool HighManaTrigger::IsActive()

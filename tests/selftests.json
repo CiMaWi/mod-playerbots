@@ -546,6 +546,13 @@
             "success": "area-rules: \\d+ passed, 0 failed"
         },
         {
+            "file": "pet-rules-selftest.cpp",
+            "includes": [
+                "src/Bot/Engine"
+            ],
+            "success": "pet-rules: \\d+ passed, 0 failed"
+        },
+        {
             "file": "control-rules-selftest.cpp",
             "includes": [
                 "src/Bot/Engine",

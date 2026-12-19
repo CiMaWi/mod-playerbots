@@ -20,6 +20,15 @@ bool ThreatAbleTank(Player* bot, Player* member);
 // The enemy runs in fear: its threat share reads 0 (ThreatRules::Percent)
 bool ThreatFleeing(Unit* enemy);
 
+// CF.307 (2): a group member for which ThreatAbleTank holds, at most once a second (the pet's taunt and Intimidation)
+class AbleTankValue : public BoolCalculatedValue
+{
+public:
+    AbleTankValue(PlayerbotAI* botAI) : BoolCalculatedValue(botAI, "able tank", 1 * IN_MILLISECONDS) {}
+
+    bool Calculate() override;
+};
+
 class ThreatValue : public Uint8CalculatedValue, public Qualified
 {
 public:

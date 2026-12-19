@@ -12,6 +12,12 @@
 
 class PlayerbotAI;
 
+// CF.307 (3): the autocast rule's inputs now (PetRules::Inputs: an able tank, the fight's held bit)
+uint8 PetAutocastInputs(PlayerbotAI* botAI);
+// Toggles the pets' and guardians' autocasts whose state differs from the rule and stores the inputs applied; true when
+// one changed
+bool ApplyPetAutocast(PlayerbotAI* botAI);
+
 class PetsAction : public Action
 {
 public:

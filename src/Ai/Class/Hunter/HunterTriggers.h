@@ -94,6 +94,9 @@ class IntimidationTrigger : public BuffTrigger
 {
 public:
     IntimidationTrigger(PlayerbotAI* botAI) : BuffTrigger(botAI, "intimidation") {}
+
+    // CF.307 (4): with an able tank the pet makes no deliberate threat
+    bool IsActive() override;
 };
 
 // CC Triggers

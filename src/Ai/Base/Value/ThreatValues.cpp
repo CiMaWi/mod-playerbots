@@ -65,6 +65,20 @@ uint8 ThreatValue::Calculate(Unit* target)
     return ThreatRules::Percent(botThreat, maxThreat, hasTank, target->IsInCombat(), ThreatFleeing(target));
 }
 
+bool AbleTankValue::Calculate()
+{
+    Group* group = bot->GetGroup();
+    if (!group)
+        return false;
+
+    for (GroupReference* gref = group->GetFirstMember(); gref; gref = gref->next())
+    {
+        if (ThreatAbleTank(bot, gref->GetSource()))
+            return true;
+    }
+    return false;
+}
+
 bool ThreatAbleTank(Player* bot, Player* member)
 {
     return member && member != bot && member->IsAlive() && member->IsInWorld() && member->GetMap() == bot->GetMap() &&

@@ -226,6 +226,8 @@ public:
         creators["pos"] = &ValueContext::pos;
         creators["current position"] = &ValueContext::current_position;
         creators["threat"] = &ValueContext::threat;
+        creators["able tank"] = &ValueContext::able_tank;
+        creators["pet autocast inputs"] = &ValueContext::pet_autocast_inputs;
 
         creators["balance"] = &ValueContext::balance;
         creators["attackers"] = &ValueContext::attackers;
@@ -516,6 +518,12 @@ private:
     static UntypedValue* duel_target(PlayerbotAI* botAI) { return new DuelTargetValue(botAI); }
     static UntypedValue* has_totem(PlayerbotAI* botAI) { return new HasTotemValue(botAI); }
     static UntypedValue* threat(PlayerbotAI* botAI) { return new ThreatValue(botAI); }
+    static UntypedValue* able_tank(PlayerbotAI* botAI) { return new AbleTankValue(botAI); }
+    // CF.307 (3): PetRules::Inputs as last applied to the pet's autocasts, 0 before the first
+    static UntypedValue* pet_autocast_inputs(PlayerbotAI* botAI)
+    {
+        return new ManualSetValue<uint8>(botAI, 0, "pet autocast inputs");
+    }
     static UntypedValue* combat(PlayerbotAI* botAI) { return new IsInCombatValue(botAI); }
     static UntypedValue* lfg_proposal(PlayerbotAI* botAI) { return new LfgProposalValue(botAI); }
     static UntypedValue* bag_space(PlayerbotAI* botAI) { return new BagSpaceValue(botAI); }
