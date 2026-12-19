@@ -47,6 +47,7 @@ constexpr float LOOT_MINUTES = Materials::LOOT_SECONDS / Planner::Goals::SECONDS
 constexpr float MIN_RUN_SPEED = 1.0f;  // yards per second, the floor of a bot's pace
 constexpr double PER_MILLE = 1000.0;
 constexpr std::uint16_t HERBALISM = 182;  // SKILL_HERBALISM
+constexpr std::uint16_t MINING = 186;     // SKILL_MINING
 constexpr std::uint16_t SKINNING = 393;   // SKILL_SKINNING
 constexpr std::size_t NO_PICK = std::numeric_limits<std::size_t>::max();
 constexpr double REFUSED = std::numeric_limits<double>::lowest();
@@ -612,6 +613,19 @@ inline void DropRefused(std::vector<Node>& nodes, std::uint32_t map,
                   });
 }
 
+// The gathering lines a status's targets are counted by (economy EC2b): a node's herbalism or mining, a hide's
+// skinning; PASS_LINES for a target of no line (not counted by line, only in the totals)
+constexpr std::size_t PASS_LINES = 3;
+constexpr std::array<std::uint16_t, PASS_LINES> PASS_LINE_SKILLS{HERBALISM, MINING, SKINNING};
+
+constexpr std::size_t PassLine(std::uint16_t skill)
+{
+    for (std::size_t line = 0; line < PASS_LINES; ++line)
+        if (PASS_LINE_SKILLS[line] == skill)
+            return line;
+    return PASS_LINES;
+}
+
 struct PassEntry
 {
     std::uint64_t target{0};  // the object's guid
@@ -619,12 +633,13 @@ struct PassEntry
     bool taken{false};
     double net{0.0};
     float detourYards{0.0f};
-    bool admitted{false};  // the last judgement let it through
+    bool admitted{false};    // the last judgement let it through
+    std::uint16_t skill{0};  // its gathering line (EC2b), 0 when the judge did not name one
 };
 
-// A status's targets within reach (WPC29d): the taken ones, the rest by their last cause; causes[None] the ones let
-// through and never taken
-struct PassTally
+// Targets within reach (WPC29d): the taken ones, the rest by their last cause; causes[None] the ones let through and
+// never taken
+struct PassCounts
 {
     std::array<std::uint32_t, PASS_CAUSES> causes{};
     std::uint32_t taken{0};
@@ -647,19 +662,46 @@ struct PassTally
     }
 
     [[nodiscard]] std::uint32_t Of(PassCause cause) const { return causes[static_cast<std::size_t>(cause)]; }
+
+    void Add(PassEntry const& entry)
+    {
+        if (entry.taken)
+            ++taken;
+        else if (entry.admitted || entry.cause != PassCause::None)
+            ++causes[static_cast<std::size_t>(entry.cause)];
+    }
+};
+
+// One gathering line's share of a status (EC2b): its counts, and the bag's free slots at its first no-room judgement
+// (-1: none in the status)
+struct LinePasses : PassCounts
+{
+    std::int32_t noRoomFree{-1};
+};
+
+// A status's targets within reach (WPC29d), and the same split by gathering line (EC2b); a target of no line counts
+// only in the totals, so the lines sum to them when every judge names its line
+struct PassTally : PassCounts
+{
+    std::array<LinePasses, PASS_LINES> lines{};
 };
 
 // The targets judged in a status (WR13c): each is judged again at every look (a node ahead comes nearer) and counted
 // once, by its last cause, when it leaves the ring or the status ends untaken; a take clears its pass. A target that
-// is not the bot's (no cause, not let through) counts nothing
+// is not the bot's (no cause, not let through) counts nothing. A judge names the target's gathering line (skill) and,
+// at a no-room judgement, the bag's free slots (EC2b): the line keeps the first
 struct Passes
 {
     std::array<PassEntry, PASS_RING> ring{};
     std::size_t next{0};
     PassTally counted{};
 
-    PassEntry const& Judge(std::uint64_t target, Verdict const& verdict, float detourYards)
+    PassEntry const& Judge(std::uint64_t target, Verdict const& verdict, float detourYards, std::uint16_t skill = 0,
+                           std::uint32_t freeSlots = 0)
     {
+        if (std::size_t const line = PassLine(skill);
+            verdict.cause == PassCause::NoRoom && line < PASS_LINES && counted.lines[line].noRoomFree < 0)
+            counted.lines[line].noRoomFree = static_cast<std::int32_t>(freeSlots);
         for (PassEntry& entry : ring)
             if (entry.target == target)
             {
@@ -675,7 +717,7 @@ struct Passes
         PassEntry& slot = ring[next];
         next = (next + 1) % PASS_RING;
         Count(slot);
-        slot = {target, verdict.cause, false, verdict.net, detourYards, verdict.take};
+        slot = {target, verdict.cause, false, verdict.net, detourYards, verdict.take, skill};
         return slot;
     }
 
@@ -706,10 +748,9 @@ struct Passes
     {
         if (!entry.target)
             return;
-        if (entry.taken)
-            ++counted.taken;
-        else if (entry.admitted || entry.cause != PassCause::None)
-            ++counted.causes[static_cast<std::size_t>(entry.cause)];
+        counted.Add(entry);
+        if (std::size_t const line = PassLine(entry.skill); line < PASS_LINES)
+            counted.lines[line].Add(entry);
     }
 };
 

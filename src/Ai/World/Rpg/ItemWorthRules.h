@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <limits>
 #include <span>
@@ -283,6 +284,19 @@ struct SlotMeasure
     std::array<float, TRAVEL_SHARES> TravelWindowMs{};
     bool HasTravel = false;
     std::array<float, TRAVEL_SHARES> TravelMinutesPerHour{};
+    // The income record (AddIncome): the open window's copper, and the copper and online minutes of the closed windows,
+    // each window weighed down by its age; until the first window closes e is the band's
+    bool IncomeStarted = false;
+    uint32_t IncomeStartMs = 0;
+    float IncomeWindowCopper = 0.0f;
+    bool HasIncome = false;
+    float IncomeCopper = 0.0f;
+    float IncomeMinutes = 0.0f;
+    // The auction sales whose money a queued mail take will pay (NoteSale, TakeSale): the money hook sees no mail, so
+    // the take notes a sale's copper and the hook counts the next mail money of that amount as income
+    static constexpr std::size_t SALE_NOTES = 4;
+    std::array<uint32_t, SALE_NOTES> SaleCopper{};
+    uint8_t SaleNext = 0;
 };
 
 // Closes a window that is at least MEASURE_WINDOW_MS old; the new rates are the average of the old ones and the
@@ -393,9 +407,66 @@ inline void AddTripMinutes(SlotMeasure& measure, float minutes)
 // The minutes a stop takes at its place (NQ8): the planner's visit too (Planner::Goals::VISIT_MINUTES)
 constexpr float STOP_VISIT_MINUTES = 1.0f;
 
-// The bot's own r and d once measured and its own t after its first errand, else the band's; e stays the band's
-// until the earning rate is measured (WT15). A trip holds at least one visit, so t is read as at least a visit: a
-// shorter measured t would price a freed slot below the visit its sale costs (NQ8)
+// Every copper the bot receives (economy EC.7: loot, vendor, quest, the auction after its cut; money that only comes
+// back, a returned bid or a refunded deposit, is none) over its online minutes, rest and travel included. A window
+// closes at the first call at least MEASURE_WINDOW_MS after its start; the closed windows weigh half per
+// EarnHalfLifeHours of age, so recent hours weigh more. A call with no copper starts or closes the clock (nowMs from a
+// wrapping millisecond clock). True when the call closed a window (the record changed)
+inline bool AddIncome(SlotMeasure& measure, SlotBand const& band, uint32_t nowMs, uint32_t copper)
+{
+    bool closed = false;
+    if (!measure.IncomeStarted)
+    {
+        measure.IncomeStarted = true;
+        measure.IncomeStartMs = nowMs;
+    }
+    else if (uint32_t const elapsed = nowMs - measure.IncomeStartMs; elapsed >= MEASURE_WINDOW_MS)
+    {
+        float const hours = static_cast<float>(elapsed) / MS_PER_HOUR;
+        float const halfLife = static_cast<float>(band.EarnHalfLifeHours);
+        float const keep = halfLife > 0.0f ? std::exp2(-hours / halfLife) : 0.0f;
+        measure.IncomeCopper = measure.IncomeCopper * keep + measure.IncomeWindowCopper;
+        measure.IncomeMinutes = measure.IncomeMinutes * keep + hours * MINUTES_PER_HOUR;
+        measure.HasIncome = true;
+        measure.IncomeStartMs = nowMs;
+        measure.IncomeWindowCopper = 0.0f;
+        closed = true;
+    }
+    measure.IncomeWindowCopper += static_cast<float>(copper);
+    return closed;
+}
+
+// A queued take of an auction sale's mail money: the next mail money of that amount is income (TakeSale); the oldest
+// note gives way when more sales wait than SALE_NOTES
+inline void NoteSale(SlotMeasure& measure, uint32_t copper)
+{
+    if (!copper)
+        return;
+    measure.SaleCopper[measure.SaleNext] = copper;
+    measure.SaleNext = static_cast<uint8_t>((measure.SaleNext + 1) % SlotMeasure::SALE_NOTES);
+}
+
+// Money that arrived outside the income sources: a noted sale of that amount, taken once
+inline bool TakeSale(SlotMeasure& measure, uint32_t copper)
+{
+    for (uint32_t& noted : measure.SaleCopper)
+        if (copper && noted == copper)
+        {
+            noted = 0;
+            return true;
+        }
+    return false;
+}
+
+// The lowest e any reader gets: a floor or band value configured 0 must not make a minute worth nothing (the goal
+// model divides by e)
+constexpr float MIN_EARN_COPPER_PER_MINUTE = 1.0f;
+
+// The bot's own r and d once measured and its own t after its first errand, else the band's. A trip holds at least one
+// visit, so t is read as at least a visit: a shorter measured t would price a freed slot below the visit its sale costs
+// (NQ8). e is the one earning rate every reader takes (EC.2): the bot's own income per online minute once its record
+// holds a window, within the band's floor and ceiling percents of the band's e; the band's e without a record; never
+// below MIN_EARN_COPPER_PER_MINUTE
 inline SlotRates CurrentRates(SlotMeasure const& measure, SlotBand const& band)
 {
     SlotRates rates;
@@ -403,7 +474,18 @@ inline SlotRates CurrentRates(SlotMeasure const& measure, SlotBand const& band)
     rates.TripMinutes =
         std::max(measure.HasTrip ? measure.TripMinutes : static_cast<float>(band.TripMinutes), STOP_VISIT_MINUTES);
     rates.LostCopperPerHour = measure.HasOwn ? measure.LostCopperPerHour : 0.0f;
-    rates.EarnCopperPerMinute = static_cast<float>(band.EarnCopperPerMinute);
+    float const bandEarn = static_cast<float>(band.EarnCopperPerMinute);
+    if (!measure.HasIncome || !(measure.IncomeMinutes > 0.0f))
+    {
+        rates.EarnCopperPerMinute = std::max(bandEarn, MIN_EARN_COPPER_PER_MINUTE);
+        return rates;
+    }
+    float const own = measure.IncomeCopper / measure.IncomeMinutes;
+    float const lowest = bandEarn * static_cast<float>(band.EarnFloorPercent) / static_cast<float>(PERCENT);
+    float const highest =
+        std::max(bandEarn * static_cast<float>(band.EarnCeilingPercent) / static_cast<float>(PERCENT), lowest);
+    float const bounded = own >= lowest ? std::min(own, highest) : lowest;  // a broken record reads the floor
+    rates.EarnCopperPerMinute = std::max(bounded, MIN_EARN_COPPER_PER_MINUTE);
     return rates;
 }
 

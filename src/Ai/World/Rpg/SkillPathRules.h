@@ -26,6 +26,7 @@
 #include "MaterialRules.h"
 #include "ProfessionRules.h"
 #include "RecipeIndex.h"
+#include "SessionRules.h"
 #include "SkillPathTypes.h"
 
 // The skill path (professions plan WR10, PLAN 3.8, DECISIONS WR.4-WR.6, WR.11): whether a stretch of skill is worth
@@ -55,6 +56,24 @@ constexpr std::array<float, 11> FISH_CATCHES_PER_POINT = {1.0f, 2.0f,  3.0f,  4.
                                                           9.0f, 10.0f, 11.0f, 12.0f, 1.0f};
 constexpr float FISH_PERCENT = 100.0f;
 constexpr int PERCENT_TO_PER_MILLE = 10;
+
+// Economy EC2: why the craft queue offers no stop, from what the path and the queue's own pass hold (no other read):
+// the first queued craft passed over names it; an empty queue (the crafts the bags allow now) names the chosen
+// stretch's first want, a material it lacks (planned when the path has a source for it), else why no stretch is chosen.
+// Here, not in SkillPathTypes.h: the planner service header reaches the types, SessionRules.h stays out (CS37)
+inline SessionRules::Cause QueueCause(Path const& path, SessionRules::Cause skipped)
+{
+    using SessionRules::Cause;
+    if (skipped != Cause::None)
+        return skipped;
+    if (path.queue.empty() && path.chosen >= 0 && !path.wants.empty())
+    {
+        Material const* material = MaterialOf(path, path.wants.front().item);
+        return material && material->source ? Cause::MaterialPlanned : Cause::NoMaterial;
+    }
+    bool const lacks = path.chosen < 0 && (path.reason == Reason::NoSource || path.reason == Reason::GoldShort);
+    return lacks ? Cause::NoMaterial : Cause::NoRecipe;
+}
 
 constexpr std::uint32_t NEARNESS_SPAN = 75;  // [E] a milestone counts nothing one rank above the reference
 // [E] WPC31 (WPC.26: a starting value, read from the nights): the held units of an item the other held professions'

@@ -934,7 +934,8 @@ public:
                 snapshot.cls = bot.cls;
                 snapshot.money = static_cast<std::uint32_t>(std::min<std::uint64_t>(money, UINT32_MAX));
                 bot.money = money - reserve;
-                bot.rates = SkillPathBridge::RatesOf(snapshot, reserve);
+                bot.rates = SkillPathBridge::RatesOf(snapshot, reserve,
+                                                     Planner::Goals::BandEarnCopperPerMinute(snapshot.level));
                 bot.skills = {{static_cast<std::uint16_t>(craft.Which), value, top}};
                 if (craft.Gatherer != ProfessionRules::Skill::None)
                     bot.skills.push_back({static_cast<std::uint16_t>(craft.Gatherer), value, top});
@@ -1206,7 +1207,8 @@ AuctionRules::CopperWeight WeightAt(std::uint32_t band, double money, double res
     bot.money = Whole(money);
     Planner::Goals::Weights weights;
     weights.greed = greed;
-    Planner::Goals::Need const need = Planner::Goals::NeedFor(bot, weights, Whole(reserve));
+    Planner::Goals::Need const need =
+        Planner::Goals::NeedFor(bot, weights, Whole(reserve), Planner::Goals::BandEarnCopperPerMinute(bot.level));
     return {need.exchange, need.factor};
 }
 
@@ -1591,7 +1593,8 @@ AuctionRules::CopperWeight SetupWeight(BotSetup const& bot)
     snapshot.level = static_cast<std::uint8_t>(WorldTravel::LEVEL_BAND_TOP[bot.band]);
     snapshot.money =
         static_cast<std::uint32_t>(std::min<std::uint64_t>(bot.money, std::numeric_limits<std::uint32_t>::max()));
-    Planner::Goals::Need const need = Planner::Goals::NeedFor(snapshot, Planner::Goals::Weights{}, bot.reserve);
+    Planner::Goals::Need const need = Planner::Goals::NeedFor(snapshot, Planner::Goals::Weights{}, bot.reserve,
+                                                              Planner::Goals::BandEarnCopperPerMinute(snapshot.level));
     return {need.exchange, need.factor};
 }
 
