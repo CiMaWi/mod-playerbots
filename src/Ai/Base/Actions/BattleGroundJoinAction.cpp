@@ -736,6 +736,8 @@ bool BGLeaveAction::Execute(Event /*event*/)
 
 namespace
 {
+bool LeaveBGNow(PlayerbotAI* botAI);
+
 // Leaving changes the battleground and the queues every map shares, and the strategy reset after it reads where the bot
 // is: all of LeaveBG runs on the world thread (map chunks MC34b)
 class BgLeaveOperation : public PlayerbotOperation
@@ -747,7 +749,7 @@ public:
     {
         Player* bot = ObjectAccessor::FindPlayer(_botGuid);
         PlayerbotAI* botAI = bot ? GET_PLAYERBOT_AI(bot) : nullptr;
-        return botAI && BGStatusAction::LeaveBG(botAI);
+        return botAI && LeaveBGNow(botAI);
     }
 
     ObjectGuid GetBotGuid() const override { return _botGuid; }
@@ -763,7 +765,20 @@ private:
 };
 }  // namespace
 
+// Every caller (the auto-remove status, the leave action, the battleground and arena tactics at the end) runs on the
+// bot's map thread: the leave is queued for the world thread, true when the bot is in a battleground to leave
 bool BGStatusAction::LeaveBG(PlayerbotAI* botAI)
+{
+    Player* bot = botAI->GetBot();
+    if (!bot->GetBattleground())
+        return false;
+
+    return PlayerbotWorldThreadProcessor::instance().RunNowOrQueue(std::make_unique<BgLeaveOperation>(bot->GetGUID()));
+}
+
+namespace
+{
+bool LeaveBGNow(PlayerbotAI* botAI)
 {
     PLAYERBOT_CHECK_WORLD_THREAD("BGStatusAction::LeaveBG");
     Player* bot = botAI->GetBot();
@@ -811,6 +826,7 @@ bool BGStatusAction::LeaveBG(PlayerbotAI* botAI)
     posMap["bg objective"] = pos;
     return true;
 }
+}  // namespace
 
 bool BGStatusAction::isUseful() { return bot->InBattlegroundQueue(); }
 
@@ -944,8 +960,7 @@ bool BGStatusAction::Execute(Event event)
                  bot->GetGUID().ToString().c_str(), bot->GetName(), bot->GetLevel(),
                  bot->GetTeamId() == TEAM_ALLIANCE ? "A" : "H", isArena ? "Arena" : "BG", _bgType);
 
-        if (bot->GetBattleground() &&
-            PlayerbotWorldThreadProcessor::instance().RunNowOrQueue(std::make_unique<BgLeaveOperation>(bot->GetGUID())))
+        if (LeaveBG(botAI))
             return true;
     }
 
