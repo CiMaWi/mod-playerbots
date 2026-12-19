@@ -8,6 +8,7 @@
 #include "ArenaTeam.h"
 #include "BudgetValues.h"
 #include "Event.h"
+#include "EventLog.h"
 #include "GuildMgr.h"
 #include "Playerbots.h"
 #include "RandomPlayerbotFactory.h"
@@ -243,6 +244,7 @@ bool PetitionTurnInAction::Execute(Event /*event*/)
             if (have < REQUIRED && Upkeep::Granted(bot, UpkeepKind::Gold))
             {
                 Upkeep::Note(bot, UpkeepKind::Gold, "guild_charter", 0, int64(REQUIRED - have));
+                EventLog::SourceScope const grant("mgr_upkeep");  // a grant, no income (EventLog::CountsAsIncome)
                 bot->ModifyMoney(int32(REQUIRED - have)); // add only the missing amount to bot to reach 10g
             }
 

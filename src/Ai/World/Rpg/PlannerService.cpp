@@ -43,6 +43,7 @@
 #include "DungeonCatalog.h"
 #include "DungeonVisits.h"
 #include "DungeonWishRules.h"
+#include "EarnFeed.h"
 #include "EventLog.h"
 #include "FarTaste.h"
 #include "Formulas.h"
@@ -2342,7 +2343,9 @@ void FillErrandSeen(PlayerbotAI* botAI, Player* bot, PlannerIndexes const& index
     situation.bags.earningHeld =
         EarnRuns(botAI) && Gather::BagsTooFull(botAI->GetAiObjectContext()->GetValue<uint8>("bag space")->Get());
     situation.bags.minutesToNextStop = static_cast<float>(sPlayerbotAIConfig.WorldTravel.ErrandNextStopMinutes);
-    // The bot's own slot rates, which the errand trip prices its stops by: the planner offers no sale the trip refuses
+    // The bot's own slot rates, which the errand trip prices its stops by: the planner offers no sale the trip refuses.
+    // An income hour no money change closed closes at this read (economy EC38)
+    EarnFeed::OnRateRead(bot);
     situation.bags.ratesSet = true;
     situation.bags.rates = WorldTravel::CurrentRates(
         botAI->GetAiObjectContext()->GetValue<WorldTravel::SlotMeasure>("slot measure")->RefGet(),
