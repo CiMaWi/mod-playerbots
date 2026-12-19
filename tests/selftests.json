@@ -553,6 +553,18 @@
             "success": "control-rules: \\d+ passed, 0 failed"
         },
         {
+            "file": "heal-rules-selftest.cpp",
+            "includes": [
+                "src/Bot/Engine",
+                "src/Ai/Item",
+                "src/Ai/World/Rpg",
+                "src/Bot",
+                "src/Mgr/Travel",
+                "src/Ai/Awareness"
+            ],
+            "success": "heal-rules: \\d+ passed, 0 failed"
+        },
+        {
             "file": "cooldown-rules-selftest.cpp",
             "includes": [
                 "src/Ai/Base/Table",
