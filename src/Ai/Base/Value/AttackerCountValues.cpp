@@ -68,11 +68,14 @@ uint8 BalancePercentValue::Calculate()
             playerLevel += player->GetLevel();
         }
         uint32 memberCount = members.size();
-        playerLevel /= memberCount;
-        if (memberCount <= 10)
-            playerLevel *= memberCount;
-        else
-            playerLevel *= 10;
+        if (memberCount)  // none: the bot is not in the world
+        {
+            playerLevel /= memberCount;
+            if (memberCount <= 10)
+                playerLevel *= memberCount;
+            else
+                playerLevel *= 10;
+        }
     }
     GuidVector v = context->GetValue<GuidVector>("attackers")->Get();
     for (ObjectGuid const guid : v)

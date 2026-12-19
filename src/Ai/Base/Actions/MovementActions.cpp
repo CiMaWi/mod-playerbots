@@ -1355,9 +1355,8 @@ bool MovementAction::Flee(Unit* target)
             Unit* fleeTarget = nullptr;
             float fleeDistance = sPlayerbotAIConfig.SightDistance;
 
-            for (GroupReference* gref = group->GetFirstMember(); gref; gref = gref->next())
+            for (Player* player : ReachRule::MembersInReach(bot))
             {
-                Player* player = gref->GetSource();
                 if (!player || player == bot || !player->IsAlive())
                     continue;
 
@@ -1396,9 +1395,8 @@ bool MovementAction::Flee(Unit* target)
             float spareDistance = botAI->GetRange("shoot") * 2.0f;
             std::vector<Unit*> possibleTargets;
 
-            for (GroupReference* gref = group->GetFirstMember(); gref; gref = gref->next())
+            for (Player* player : ReachRule::MembersInReach(bot))
             {
-                Player* player = gref->GetSource();
                 if (!player || player == bot || !player->IsAlive())
                     continue;
 
@@ -2961,9 +2959,8 @@ bool MoveAwayFromPlayerWithDebuffAction::Execute(Event /*event*/)
 
     std::vector<Player*> debuffedPlayers;
 
-    for (GroupReference* gref = group->GetFirstMember(); gref; gref = gref->next())
+    for (Player* player : ReachRule::MembersInReach(bot))
     {
-        Player* player = gref->GetSource();
         if (player && player->IsAlive() && player->HasAura(spellId))
         {
             debuffedPlayers.push_back(player);

@@ -9,6 +9,7 @@
 #include "Playerbots.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
+#include "ReachRule.h"
 
 namespace
 {
@@ -83,9 +84,8 @@ Unit* CastVigilanceAction::GetTarget()
     Player* vigilanceTarget = nullptr;
     uint32 highestGearScore = 0;
 
-    for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+    for (Player* member : ReachRule::MembersInReach(bot))
     {
-        Player* member = ref->GetSource();
         if (!member || member == bot || !member->IsAlive())
             continue;
 
