@@ -13,6 +13,7 @@
 class Pet;
 class PlayerbotAI;
 class Spell;
+class SpellInfo;
 class Unit;
 
 // The patient (combat-foundation CF18a, CF.266 to CF.270): the least member under HealRules' order, of predicted
@@ -30,6 +31,10 @@ public:
 
     // CF.269: the bot's own single-target heal in preparation at the target is not needed (HealRules::StopHeal)
     static bool HealNotNeeded(PlayerbotAI* botAI, Spell const* cast, Unit* target);
+
+    // A heal: a spell with an effect SPELL_EFFECT_HEAL, HEAL_MAX_HEALTH or HEAL_MECHANICAL (the CF.269 stop's test and
+    // the engine switch's, CF.286)
+    static bool Heals(SpellInfo const* info);
 
 protected:
     Unit* Calculate() override;

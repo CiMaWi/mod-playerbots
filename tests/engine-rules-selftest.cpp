@@ -547,6 +547,37 @@ void Cases()
         facts.held = Held::Order;
         Check(Next(facts, memory, 6 * SEC).act == Act::Interrupt, "I8: step 2 acts while held");
     }
+    // CF.286: a heal runs on under a fightable attacker out of combat: nothing until it ends, then the enter; a stuck
+    // heal is still stopped (step 1 first); a cast without a heal still is (the block above)
+    {
+        Memory memory;
+        Facts facts = Attacked({A(Refusal::None, 5.0f)});
+        facts.cast.state = CastState::Preparing;
+        facts.cast.heal = true;
+        facts.cast.msLeft = NONCOMBAT_GRACE_MS + 1;
+        Decision const just = Next(facts, memory, 0);
+        Check(just.step == Step::None && just.act == Act::Nothing && !just.row,
+              "CF.286: a heal with more than 1.5 s left runs on, no row");
+        facts.cast.msLeft = 10000;
+        Decision const longHeal = Next(facts, memory, SEC);
+        Check(longHeal.step == Step::None && longHeal.act == Act::Nothing && !longHeal.row,
+              "CF.286: a heal with 10 s left runs on, no row");
+        facts.cast.state = CastState::None;
+        facts.cast.heal = false;
+        facts.cast.msLeft = 0;
+        Check(Next(facts, memory, 2 * SEC).step == Step::Enter, "CF.286: the enter at the first ask after the heal");
+    }
+    {
+        Memory memory;
+        Facts facts = Attacked({A(Refusal::None, 5.0f)});
+        facts.cast.state = CastState::Preparing;
+        facts.cast.heal = true;
+        facts.cast.msLeft = 0;
+        Check(Next(facts, memory, 0).act == Act::Nothing, "CF.286: a stuck heal's first ask");
+        Decision const d = Next(facts, memory, STUCK_CAST_MS);
+        Check(d.step == Step::StuckCast && d.act == Act::Interrupt && d.row,
+              "CF.286: a stuck heal is still interrupted at 1 s (step 1 before the heal)");
+    }
 
     // I10 (CF.101): an attacker whose reach mark names the bot: never entered, the wait row once, left at 60 s and
     // not before, in or out of the engine (judged lasting, it would be left at 5 s)
@@ -634,6 +665,7 @@ enum class CastKind : std::uint8_t
     ShortCast,
     Stuck,
     LongChannel,
+    HealCast,  // a cast with a heal effect (CF.286)
     HoldChannel
 };
 enum class LeaveKind : std::uint8_t
@@ -676,7 +708,7 @@ std::string Describe(World const& w)
 {
     static char const* const kindWords[] = {"F", "P", "L", "D"};
     static char const* const victimWords[] = {"none", "falling", "still"};
-    static char const* const castWords[] = {"none", "long", "short", "stuck", "channel", "hold-channel"};
+    static char const* const castWords[] = {"none", "long", "short", "stuck", "channel", "heal", "hold-channel"};
     static char const* const leaveWords[] = {"walks", "nowalk", "noretreat"};
     std::string attackers;
     for (int i = 0; i < w.count; ++i)
@@ -699,10 +731,10 @@ bool AnyKind(World const& w, Kind kind)
 void StartCast(World& w, CastKind cast, std::uint64_t now)
 {
     w.cast = cast;
-    w.castEndMs = now + (cast == CastKind::LongCast      ? LONG_CAST_MS
-                         : cast == CastKind::ShortCast   ? SHORT_CAST_MS
-                         : cast == CastKind::LongChannel ? LONG_CHANNEL_MS
-                                                         : 0);
+    w.castEndMs = now + (cast == CastKind::LongCast || cast == CastKind::HealCast ? LONG_CAST_MS
+                         : cast == CastKind::ShortCast                            ? SHORT_CAST_MS
+                         : cast == CastKind::LongChannel                          ? LONG_CHANNEL_MS
+                                                                                  : 0);
 }
 
 void RemoveAttacker(World& w, int index)
@@ -719,7 +751,8 @@ void RemoveAttacker(World& w, int index)
 // The world's own course before an ask: casts end, the engine picks a victim or leaves, the flag follows the fight
 void Settle(World& w, std::uint64_t now)
 {
-    bool const timed = w.cast == CastKind::LongCast || w.cast == CastKind::ShortCast || w.cast == CastKind::LongChannel;
+    bool const timed = w.cast == CastKind::LongCast || w.cast == CastKind::ShortCast ||
+                       w.cast == CastKind::LongChannel || w.cast == CastKind::HealCast;
     if (timed && now >= w.castEndMs)
         w.cast = CastKind::None;
     if (w.engine && w.victim == VictimKind::None)
@@ -781,6 +814,11 @@ void Fill(World const& w, std::uint64_t now, Facts& facts)
             break;
         case CastKind::Stuck:
             facts.cast.state = CastState::Preparing;
+            break;
+        case CastKind::HealCast:
+            facts.cast.state = CastState::Preparing;
+            facts.cast.heal = true;
+            facts.cast.msLeft = static_cast<std::uint32_t>(w.castEndMs - now);
             break;
         case CastKind::LongChannel:
             facts.cast.state = CastState::Running;
@@ -877,9 +915,10 @@ void Monitor(World const& w, Facts const& facts, Decision const& d, std::uint64_
     }
     Expect(watch, d.step != Step::StuckCast, "I7: a cast interrupted as stuck before its second");
 
-    // I7: a non-combat cast with a fightable attacker ends within 1.5 s or by itself
+    // I7: a non-combat cast with a fightable attacker ends within 1.5 s or by itself; a heal runs on (CF.286)
     bool const ownCast = w.cast != CastKind::None && w.cast != CastKind::HoldChannel;
-    if (ownCast && !w.engine && fightable && facts.cast.msLeft > NONCOMBAT_GRACE_MS)
+    bool const heal = w.cast == CastKind::HealCast;
+    if (ownCast && !heal && !w.engine && fightable && facts.cast.msLeft > NONCOMBAT_GRACE_MS)
     {
         Expect(watch, d.step == Step::NonCombatCast && d.act == Act::Interrupt,
                "I7: an attacked bot's non-combat cast was not interrupted");
@@ -887,8 +926,9 @@ void Monitor(World const& w, Facts const& facts, Decision const& d, std::uint64_
     }
     Expect(watch, d.step != Step::NonCombatCast, "I7: a cast interrupted that was not to be");
 
-    // I12: one with 1.5 s or less left ends by itself: nothing until then, the enter at the first ask after (I1)
-    if (ownCast && !w.engine && fightable && facts.cast.msLeft > 0)
+    // I12: one with 1.5 s or less left, or a heal, ends by itself: nothing until then, the enter at the first ask
+    // after (I1)
+    if (ownCast && !w.engine && fightable && (heal || facts.cast.msLeft > 0))
     {
         Expect(watch, d.step == Step::None && d.act == Act::Nothing && !d.row,
                "I12: decided under a non-combat cast with 1.5 s or less left");

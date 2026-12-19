@@ -264,6 +264,20 @@ Unit* PartyMemberToHeal::Calculate()
     return best;
 }
 
+bool PartyMemberToHeal::Heals(SpellInfo const* info)
+{
+    if (!info)
+        return false;
+    for (uint8 i = 0; i < MAX_SPELL_EFFECTS; ++i)
+    {
+        uint32 const effect = info->Effects[i].Effect;
+        if (effect == SPELL_EFFECT_HEAL || effect == SPELL_EFFECT_HEAL_MAX_HEALTH ||
+            effect == SPELL_EFFECT_HEAL_MECHANICAL)
+            return true;
+    }
+    return false;
+}
+
 bool PartyMemberToHeal::HealNotNeeded(PlayerbotAI* botAI, Spell const* cast, Unit* target)
 {
     Player* const bot = botAI->GetBot();

@@ -245,6 +245,7 @@ struct Cast
 {
     CastState state = CastState::None;
     bool hold = false;         // a hold's channel: it stays its hold's
+    bool heal = false;         // a cast with a heal effect: it runs on (CF.286)
     std::uint32_t msLeft = 0;  // cast or channel time left
 };
 
@@ -419,10 +420,11 @@ inline Decision Next(Facts const& facts, Memory& memory, std::uint64_t nowMs)
 
     // Step 2: a cast or channel running out of combat with a fightable attacker on the bot; a hold's channel stays.
     // One with NONCOMBAT_GRACE_MS or less left ends by itself: nothing until then (CF.101), so no enter waits behind
-    // it; an endless channel reads 0 left and is entered
+    // it; an endless channel reads 0 left and is entered. A heal runs on as such a cast does (CF.286): the healer's
+    // first combat act; step 1 before it still stops a stuck one
     bool const fightable = AnyFightable(facts);
     bool const ownCast = facts.cast.state != CastState::None && !facts.cast.hold && !facts.engineInCombat && fightable;
-    if (ownCast && facts.cast.msLeft > 0 && facts.cast.msLeft <= NONCOMBAT_GRACE_MS)
+    if (ownCast && (facts.cast.heal || (facts.cast.msLeft > 0 && facts.cast.msLeft <= NONCOMBAT_GRACE_MS)))
         return decision;
     if (ownCast && facts.cast.msLeft > NONCOMBAT_GRACE_MS)
     {

@@ -23,6 +23,7 @@
 #include "Map.h"
 #include "MotionMaster.h"
 #include "NewRpgInfo.h"
+#include "PartyMemberToHeal.h"
 #include "PerfMonitor.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
@@ -197,6 +198,8 @@ void PlayerbotAI::AskEngineRules()
     }
     if (cast)
         facts.cast.msLeft = static_cast<std::uint32_t>(std::max(0, cast->GetCastTimeRemaining()));
+    // A heal in preparation runs on (CF.286)
+    facts.cast.heal = cast && cast == generic && PartyMemberToHeal::Heals(generic->GetSpellInfo());
     bool const holdsChannel = HoldsChannel(this, bot, channel);
     facts.cast.hold = holdsChannel && cast == channel;
     facts.held = HeldOf(this, bot, holdsChannel);

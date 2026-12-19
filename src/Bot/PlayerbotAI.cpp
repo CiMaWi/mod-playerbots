@@ -746,19 +746,13 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
                     return;
                 }
 
-                bool isHeal = false;
+                bool const isHeal = PartyMemberToHeal::Heals(spellInfo);
                 bool isSingleTarget = true;
 
                 for (uint8 i = 0; i < 3; ++i)
                 {
                     if (!spellInfo->Effects[i].Effect)
                         continue;
-
-                    // Check if spell is a heal
-                    if (spellInfo->Effects[i].Effect == SPELL_EFFECT_HEAL ||
-                        spellInfo->Effects[i].Effect == SPELL_EFFECT_HEAL_MAX_HEALTH ||
-                        spellInfo->Effects[i].Effect == SPELL_EFFECT_HEAL_MECHANICAL)
-                        isHeal = true;
 
                     // Check if spell is single-target
                     if ((spellInfo->Effects[i].TargetA.GetTarget() &&
