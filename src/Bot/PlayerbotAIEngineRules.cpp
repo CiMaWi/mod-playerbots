@@ -321,6 +321,14 @@ void PlayerbotAI::AskEngineRules()
         }
         WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Engine, EngineRules::Choice(decision), reason, value,
                            alternatives, ref);
+        // CF.246 (2) i: a traced bot's wait, its units by the engine's facts and the bot's state
+        if (decision.step == EngineRules::Step::NoneFightable && !decision.leave && CombatRecord::Any() && combatRecord)
+        {
+            for (std::size_t i = 0; i < units.size(); ++i)
+                CombatRecord::WaitUnitRow(this, units[i], EngineRules::Word(facts.attackers[i].refusal),
+                                          facts.attackers[i].distance);
+            CombatRecord::WaitBotRow(this);
+        }
     }
 
     if (pmo)

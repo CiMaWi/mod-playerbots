@@ -42,6 +42,7 @@ namespace CombatRecord
 {
 constexpr std::size_t REJECT_MARKS = 256;
 constexpr std::uint32_t REJECT_REPEAT_MS = 10000;
+constexpr std::uint64_t DECIDED = std::uint64_t{1} << 32;
 
 // Online bots carrying casttrace (the registry's size)
 inline std::atomic<std::uint32_t> Traced{0};
@@ -74,6 +75,9 @@ struct State
     bool lastSwinging = false;
     // the combat engine's last traced tick, or the fight's open before it (combat_offengine's unit and return rows)
     std::uint32_t combatTickMs = 0;
+    // CF.248: the end of the bot's last decision (DECIDED | getMSTime(), 0 none): its update writes, a damage hook on
+    // any map thread reads
+    std::atomic<std::uint64_t> decision{0};
 
     void NewFight() { rejectSeen.reset(); }
 
@@ -133,6 +137,43 @@ bool BigCooldown(SpellInfo const* info);
 bool BigCooldownReady(Player* bot);
 // A unit's rank as awareness reads it (AwarenessRules::Rank's value); a player or no unit is Normal (0)
 std::uint32_t RankOf(Unit const* unit);
+
+// CF.247, CF.246 (2): a traced bot's press through PlayerbotAI::CastSpell, read before the Spell's prepare (the gate's
+// reading, before an instant spell's hits) and written after SPELL_CAST_OK: the trap's lay stamp (CF.237), the `area`
+// row (CF.239) and, at a unit target under a control damage breaks, the `held_press` row
+struct Press
+{
+    bool due = false;
+    std::uint32_t spell = 0;
+    std::uint32_t trap = 0;
+    // the gate's stored bits (AttackersValue::StoredBits)
+    bool held = false;
+    bool freeBit = false;
+    // the area CastAreaOf places, the held unit nearest its centre, the gate's verdict
+    bool area = false;
+    bool refuses = false;
+    std::uint32_t nearest = 0;
+    float dist = 0.0f;
+    float radius = 0.0f;
+    float leeway = 0.0f;
+    float size = 0.0f;
+    // the unit target under a control damage breaks, and the rule's facts about it now
+    std::uint32_t heldUnit = 0;
+    bool usesTime = false;
+    bool ordered = false;
+    bool refused = false;
+    std::uint8_t engine = 0;
+};
+// point: the press's place (x, y, z) when it has no unit target
+Press PressBefore(PlayerbotAI* botAI, SpellInfo const* info, Unit* target, float const* point);
+void PressDone(PlayerbotAI* botAI, Press const& press);
+// CF.246 (2) ii: a traced bot's attack start (AttackAction::Attack) at a unit under a control damage breaks
+void AttackTrace(PlayerbotAI* botAI, Unit* unit);
+// CF.246 (2) i: beside the engine rule's `wait` row of a traced bot, one row per unit of its facts and one of the bot
+void WaitUnitRow(PlayerbotAI* botAI, Unit* unit, char const* refusal, float distance);
+void WaitBotRow(PlayerbotAI* botAI);
+// CF.248: a traced bot's decision ended (after the current engine's DoNextAction)
+void NoteDecision(PlayerbotAI* botAI);
 
 // The bot stops its own cast (CF11, I-C6): its stopped row has by_self 1 and the reason (CastBreakRules.h). Every stop
 // the code names goes through here; any other stop of its own cast inside its own update (OwnUpdate) is `other`. A

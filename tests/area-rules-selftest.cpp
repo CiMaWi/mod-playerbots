@@ -133,6 +133,16 @@ void Shapes()
     s = ShapeOf(Spell(Effect(Category::Area, 10.0f, 4)));
     Check(s.kind == ShapeKind::Circle, "an area with a target cap stays a circle");
 
+    // CF.246: the chain's edge (Maul with its glyph's second target): 2 targets a chain in the front half, 1 none
+    SpellView maul = Spell(Effect(Category::Other, 0.0f, 2));
+    maul.damageClass = DamageClass::Melee;
+    maul.chainFromCaster = true;
+    s = ShapeOf(maul);
+    Check(s.kind == ShapeKind::Cone && Near(s.arc, PI) && Near(s.radius, 10.0f) && s.chainTargets == 2,
+          "a melee chain of 2: the caster's front half");
+    maul.effects[0].chainTargets = 1;
+    Check(ShapeOf(maul).kind == ShapeKind::Default, "a melee chain of 1 is none");
+
     // a melee chain from the caster (Swipe (Cat) 62078: chain 1000, Cleave: chain 2) is the core's front half
     SpellView swipe = Spell(Effect(Category::Other, 0.0f, 1000));
     swipe.damageClass = DamageClass::Melee;

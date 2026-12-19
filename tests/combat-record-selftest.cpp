@@ -13,6 +13,7 @@
 // Build (Git Bash, module root):
 //   clang-cl /std:c++20 /EHsc /W4 /WX /O2 /I src/Bot/Engine tests/combat-record-selftest.cpp
 
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -184,7 +185,8 @@ void UnitDrops()
     Check(all == 4095 && KeyNumber(all) == static_cast<float>(all), "unit: the facts mask is exact in the row's float");
 }
 
-// CF.173 (2), CF.186: the rule's verdict where the damage started, at each edge; the react delay 100 ms
+// CF.173 (2), CF.186, CF.248: the rule's verdict where the damage started, at each edge; the last argument the age of
+// the bot's last decision (-1 none)
 using RuleFn = BreakRule (*)(std::int64_t, std::int64_t, std::int64_t, bool, std::int64_t);
 
 int RuleFails(RuleFn rule, bool report)
@@ -193,29 +195,34 @@ int RuleFails(RuleFn rule, bool report)
     {
         std::int64_t start, controlAge, freeAge;
         bool timer;
+        std::int64_t decisionAge;
         BreakRule expect;
         char const* what;
     };
     Case const cases[] = {
-        {1001, 1000, 5000, false, BreakRule::OnItsWay, "started 1 ms before the control landed"},
-        {1000, 1000, 5000, false, BreakRule::FreeEnemy, "started as the control landed, an enemy free"},
-        {500, 1000, 500, false, BreakRule::FreeEnemy, "the free bit on exactly since the start"},
-        {500, 1000, 499, false, BreakRule::NoneFree, "the free bit turned on 1 ms after the start"},
-        {500, 1000, -1, false, BreakRule::NoneFree, "the free bit off"},
-        {0, 3000, -1, true, BreakRule::NoneFree, "a swing, no enemy free"},
-        {9000, 800, 20000, false, BreakRule::OnItsWay, "a dot older than the control, whatever the bit"},
-        {135, 142, 5000, true, BreakRule::Timer, "an Auto Shot 7 ms after the catch (CF14c5 run 1)"},
-        {0, 0, 0, true, BreakRule::Timer, "a swing as the control lands, the bit just on"},
-        {0, 99, 5000, true, BreakRule::Timer, "a swing 99 ms after the landing"},
-        {0, 100, 5000, true, BreakRule::FreeEnemy, "a swing at the react delay counts"},
-        {135, 142, 5000, false, BreakRule::FreeEnemy, "a cast 7 ms after the catch is no timer's hit"},
-        {200, 150, 5000, true, BreakRule::OnItsWay, "a shot that left before the landing is on its way"},
-        {50, 100, 10, true, BreakRule::NoneFree, "a timer's hit with no enemy free reads 0"},
+        {1001, 1000, 5000, false, 300, BreakRule::OnItsWay, "started 1 ms before the control landed"},
+        {1000, 1000, 5000, false, 300, BreakRule::FreeEnemy, "started as the control landed, an enemy free"},
+        {500, 1000, 500, false, 300, BreakRule::FreeEnemy, "the free bit on exactly since the start"},
+        {500, 1000, 499, false, 300, BreakRule::NoneFree, "the free bit turned on 1 ms after the start"},
+        {500, 1000, -1, false, 300, BreakRule::NoneFree, "the free bit off"},
+        {0, 3000, -1, true, 5000, BreakRule::NoneFree, "a swing, no enemy free"},
+        {9000, 800, 20000, false, 300, BreakRule::OnItsWay, "a dot older than the control, whatever the bit"},
+        {135, 142, 5000, true, 900, BreakRule::Timer, "an Auto Shot 7 ms after the catch, no decision since"},
+        {0, 800, 5000, true, 1200, BreakRule::Timer, "a swing, no decision since the landing"},
+        {0, 800, 5000, true, 300, BreakRule::FreeEnemy, "a swing, a decision between the landing and the hit"},
+        {0, 5000, 400, true, 1200, BreakRule::Timer, "the free enemy back after the last decision"},
+        {0, 800, 5000, true, -1, BreakRule::FreeEnemy, "no decision stamped"},
+        {0, 800, 5000, true, 800, BreakRule::FreeEnemy, "a decision as the control landed (a tie)"},
+        {0, 5000, 400, true, 400, BreakRule::FreeEnemy, "a decision as the free bit turned on (a tie)"},
+        {250, 2000, 5000, true, 100, BreakRule::FreeEnemy, "a decision during the shot's flight"},
+        {135, 142, 5000, false, 900, BreakRule::FreeEnemy, "a cast 7 ms after the catch is no timer's hit"},
+        {200, 150, 5000, true, 900, BreakRule::OnItsWay, "a shot that left before the landing is on its way"},
+        {50, 100, 10, true, 900, BreakRule::NoneFree, "a timer's hit with no enemy free reads 0"},
     };
     int fails = 0;
     for (Case const& c : cases)
     {
-        if (rule(c.start, c.controlAge, c.freeAge, c.timer, 100) == c.expect)
+        if (rule(c.start, c.controlAge, c.freeAge, c.timer, c.decisionAge) == c.expect)
             continue;
         ++fails;
         if (report)
@@ -224,60 +231,49 @@ int RuleFails(RuleFn rule, bool report)
     return fails;
 }
 
+// The rule as written but for one change (a mutant)
+enum class Mutant
+{
+    FreeAtHit,
+    StartEqualOnWay,
+    ControlAgeAlone,
+    TieIsTimer,
+    NoStampIsTimer,
+    TimerFirst
+};
+
+template <Mutant M>
+BreakRule MutantRule(std::int64_t start, std::int64_t controlAge, std::int64_t freeAge, bool timer,
+                     std::int64_t decisionAge)
+{
+    if (M == Mutant::TimerFirst && timer && decisionAge > std::min(controlAge, freeAge))
+        return BreakRule::Timer;
+    if (M == Mutant::StartEqualOnWay ? start >= controlAge : start > controlAge)
+        return BreakRule::OnItsWay;
+    if (freeAge < 0 || (M != Mutant::FreeAtHit && freeAge < start))
+        return BreakRule::NoneFree;
+    std::int64_t const refused = M == Mutant::ControlAgeAlone ? controlAge : std::min(controlAge, freeAge);
+    bool const stamped = M == Mutant::NoStampIsTimer || decisionAge >= 0;
+    bool const later = M == Mutant::TieIsTimer ? decisionAge >= refused : decisionAge > refused;
+    return timer && stamped && (later || decisionAge < 0) ? BreakRule::Timer : BreakRule::FreeEnemy;
+}
+
 void BreakRules()
 {
-    Check(RuleFails(RuleAtStart, true) == 0, "break rule: 14 cases at its edges");
-    // mutants: the free age read without the start (the bit at the hit, CF.169 (3)); the control's age compared
-    // inclusively; the timer's window at <=; the timer ahead of OnItsWay
-    Check(RuleFails(
-              [](std::int64_t start, std::int64_t controlAge, std::int64_t freeAge, bool timer, std::int64_t delay)
-              {
-                  if (start > controlAge)
-                      return BreakRule::OnItsWay;
-                  if (freeAge < 0)
-                      return BreakRule::NoneFree;
-                  return timer && controlAge - start < delay ? BreakRule::Timer : BreakRule::FreeEnemy;
-              },
-              false) > 0,
-          "mutant refused: the free bit read at the hit");
-    Check(RuleFails(
-              [](std::int64_t start, std::int64_t controlAge, std::int64_t freeAge, bool timer, std::int64_t delay)
-              {
-                  if (start >= controlAge)
-                      return BreakRule::OnItsWay;
-                  if (freeAge < 0 || freeAge < start)
-                      return BreakRule::NoneFree;
-                  return timer && controlAge - start < delay ? BreakRule::Timer : BreakRule::FreeEnemy;
-              },
-              false) > 0,
+    Check(RuleFails(RuleAtStart, true) == 0, "break rule: 18 cases at its edges");
+    Check(RuleFails(MutantRule<Mutant::FreeAtHit>, false) > 0, "mutant refused: the free bit read at the hit");
+    Check(RuleFails(MutantRule<Mutant::StartEqualOnWay>, false) > 0,
           "mutant refused: a start equal to the control's age read as on its way");
-    Check(RuleFails(
-              [](std::int64_t start, std::int64_t controlAge, std::int64_t freeAge, bool timer, std::int64_t delay)
-              {
-                  if (start > controlAge)
-                      return BreakRule::OnItsWay;
-                  if (freeAge < 0 || freeAge < start)
-                      return BreakRule::NoneFree;
-                  return timer && controlAge - start <= delay ? BreakRule::Timer : BreakRule::FreeEnemy;
-              },
-              false) > 0,
-          "mutant refused: the timer's window at <=");
-    Check(RuleFails(
-              [](std::int64_t start, std::int64_t controlAge, std::int64_t freeAge, bool timer, std::int64_t delay)
-              {
-                  if (timer && controlAge - start < delay)
-                      return BreakRule::Timer;
-                  if (start > controlAge)
-                      return BreakRule::OnItsWay;
-                  return freeAge >= 0 && freeAge >= start ? BreakRule::FreeEnemy : BreakRule::NoneFree;
-              },
-              false) > 0,
-          "mutant refused: the timer ahead of on its way");
+    Check(RuleFails(MutantRule<Mutant::ControlAgeAlone>, false) > 0,
+          "mutant refused: the refusal's start read from the control's age alone");
+    Check(RuleFails(MutantRule<Mutant::TieIsTimer>, false) > 0, "mutant refused: >= for > (a tie read as rule 3)");
+    Check(RuleFails(MutantRule<Mutant::NoStampIsTimer>, false) > 0, "mutant refused: no stamp read as rule 3");
+    Check(RuleFails(MutantRule<Mutant::TimerFirst>, false) > 0, "mutant refused: the timer ahead of on its way");
     // the timer bit: a swing (0) or an auto-repeat shot; an unknown hit (-1) and a cast are none
     Check(TimerHit(0, false) && TimerHit(75, true), "a swing and an auto-repeat shot run on a timer");
     Check(!TimerHit(-1, false) && !TimerHit(133, false), "an unknown hit and a cast run on none");
-    Check(RuleFails([](std::int64_t start, std::int64_t controlAge, std::int64_t freeAge, bool, std::int64_t delay)
-                    { return RuleAtStart(start, controlAge, freeAge, true, delay); }, false) > 0,
+    Check(RuleFails([](std::int64_t start, std::int64_t controlAge, std::int64_t freeAge, bool, std::int64_t decision)
+                    { return RuleAtStart(start, controlAge, freeAge, true, decision); }, false) > 0,
           "mutant refused: rule 3 given to a spell that is not auto-repeat");
 }
 
@@ -330,10 +326,10 @@ constexpr std::int64_t StampAfterAura(std::int64_t lay, std::int64_t aura, std::
 void Starts()
 {
     Check(StartFails(StartFrom, true) == 0, "start: 6 readings in their order");
-    Check(RuleAtStart(StartFrom(1333, -1, -1, 0, false), 1284, 5000, false, 100) == BreakRule::OnItsWay,
+    Check(RuleAtStart(StartFrom(1333, -1, -1, 0, false), 1284, 5000, false, -1) == BreakRule::OnItsWay,
           "CF14c6's trap row reads rule 2 at its lay");
     Check(StartFails(NoStamp, false) > 0 &&
-              RuleAtStart(NoStamp(1333, -1, -1, 0, false), 1284, 5000, false, 100) == BreakRule::FreeEnemy,
+              RuleAtStart(NoStamp(1333, -1, -1, 0, false), 1284, 5000, false, -1) == BreakRule::FreeEnemy,
           "mutant refused: the trap's hit without its stamp (CF14c6's row reads rule 1)");
     Check(StartFails(StampAfterAura, false) > 0, "mutant refused: the stamp read after the aura");
 

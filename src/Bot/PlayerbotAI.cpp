@@ -2265,6 +2265,8 @@ void PlayerbotAI::DoNextAction(bool min)
     }
 
     currentEngine->DoNextAction(nullptr, 0, (minimal || min));
+    if (CombatRecord::Any() && combatRecord)
+        CombatRecord::NoteDecision(this);
 
     if (minimal)
     {
@@ -4347,6 +4349,10 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
         atImmune = IsPvpTestCcGroup(drGroup) && target != bot && target->IsPlayer() &&
                    target->GetDiminishing(static_cast<DiminishingGroup>(drGroup)) == DIMINISHING_LEVEL_IMMUNE;
     }
+    // CF.247: a traced bot's press, read before an instant spell's hits
+    CombatRecord::Press const press = CombatRecord::Any() && combatRecord
+                                          ? CombatRecord::PressBefore(this, spellInfo, targets.GetUnitTarget(), nullptr)
+                                          : CombatRecord::Press{};
 
     SpellCastResult result = spell->prepare(&targets);
 
@@ -4430,6 +4436,7 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
     // }
 
     // WaitForSpellCast(spell);
+    CombatRecord::PressDone(this, press);
 
     aiObjectContext->GetValue<LastSpellCast&>("last spell cast")->Get().Set(spellId, target->GetGUID(), time(nullptr));
 
@@ -4603,9 +4610,15 @@ bool PlayerbotAI::CastSpell(uint32 spellId, float x, float y, float z, Item* ite
         return false;
     }
 
+    // CF.247: as the unit cast's press, at the press's place
+    float const place[3] = {x, y, z};
+    CombatRecord::Press const press = CombatRecord::Any() && combatRecord
+                                          ? CombatRecord::PressBefore(this, spellInfo, nullptr, place)
+                                          : CombatRecord::Press{};
     SpellCastResult result = spell->prepare(&targets);
     if (result != SPELL_CAST_OK)
         return false;
+    CombatRecord::PressDone(this, press);
 
     // FightActs (CFD1): a big cooldown used in the open fight
     if (fightTally.IsOpen() && CombatRecord::BigCooldown(spellInfo))

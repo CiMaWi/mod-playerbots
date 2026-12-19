@@ -156,7 +156,12 @@ AreaRules::SpellView ViewOf(Unit* caster, SpellInfo const* spellInfo, Keep keep)
         e.radius = effect.HasRadius() ? effect.CalcRadius(caster) : 0.0f;
         if (caster && e.radius > 0.0f && LeewayWidens(effect))
             e.radius += caster->GetLeewayBonusRadius();
-        e.chainTargets = effect.ChainTarget;
+        // a glyph's added targets (Glyph of Maul): the core adds the caster's modifier before its search
+        // (Spell::SelectImplicitChainTargets); no Spell given, so no charge is taken
+        uint32 chain = effect.ChainTarget;
+        if (Player* const modOwner = caster ? caster->GetSpellModOwner() : nullptr)
+            modOwner->ApplySpellMod(spellInfo->Id, SPELLMOD_JUMP_TARGETS, chain);
+        e.chainTargets = chain;
         e.chainHeal = effect.TargetA.GetTarget() == TARGET_UNIT_TARGET_CHAINHEAL_ALLY;
     }
     return view;

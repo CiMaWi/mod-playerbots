@@ -179,6 +179,11 @@ constexpr std::string_view CHOICE_CHANNEL = "channel";
 constexpr std::string_view CHOICE_BROKEN = "broken";
 // a traced bot's own press of a spell the cast gate places an area for: the gate's reading (CF.239)
 constexpr std::string_view CHOICE_AREA = "area";
+// CF.246 (2): the break trace of traced bots
+constexpr std::string_view CHOICE_HELD_PRESS = "held_press";
+constexpr std::string_view CHOICE_BROKEN_TRACE = "broken_trace";
+constexpr std::string_view CHOICE_WAIT_UNIT = "wait_unit";
+constexpr std::string_view CHOICE_WAIT_BOT = "wait_bot";
 
 struct Found
 {
@@ -242,65 +247,6 @@ void EffectRow(uint32 bot, std::string_view choice, std::string_view reason, flo
     WorldLog::Decision(bot, DecisionKind::CombatEffect, choice, reason, value, alternatives, info->Id);
 }
 
-// CF.237, CF.239: a traced bot's own press. A trap's lay is stamped by its trap's spell; a spell the cast gate places
-// an area for (CastAreaOf, the target or the destination of the Spell's targets) writes the gate's reading: combat_cast
-// `area`, value 1 when the gate would refuse it now, the held unit nearest the area's centre
-void OwnPress(Found const& found, Spell* spell, SpellInfo const* info, Unit* target)
-{
-    Player* const bot = found.player;
-    PlayerbotAI* const botAI = bot ? GET_PLAYERBOT_AI(bot) : nullptr;
-    if (!botAI)
-        return;
-    if (GroupClaims::Trap const trap = GroupClaims::TrapSpellOf(info); trap.spell)
-    {
-        std::lock_guard<std::mutex> guard(found.state->lock);
-        CombatRecordRules::NoteLay(found.state->lays, trap.spell->Id, getMSTime());
-    }
-
-    AreaRules::Point point{};
-    bool const dst = !target && spell->m_targets.HasDst();
-    if (dst)
-    {
-        WorldLocation const* const pos = spell->m_targets.GetDstPos();
-        point = {pos->GetPositionX(), pos->GetPositionY(), pos->GetPositionZ()};
-    }
-    AreaRules::Area area;
-    if (!CastAreaOf(bot, info, target, dst ? &point : nullptr, true, area))
-        return;
-
-    bool held = false;
-    bool freeBit = false;
-    AttackersValue::StoredBits(botAI, held, freeBit);
-    Unit* nearest = nullptr;
-    float nearestDist = 0.0f;
-    for (ObjectGuid const guid : botAI->GetAiObjectContext()->GetValue<GuidVector>("attackers")->RefGet())
-    {
-        Unit* const unit = botAI->GetUnit(guid);
-        if (!unit || !unit->IsAlive() || !CombatTarget::BreakableControl(botAI, unit))
-            continue;
-        AreaRules::Point const at = AreaPointOf(unit);
-        float const dx = at.x - area.centre.x;
-        float const dy = at.y - area.centre.y;
-        float const dz = at.z - area.centre.z;
-        float const dist = std::sqrt(dx * dx + dy * dy + dz * dz);
-        if (!nearest || dist < nearestDist)
-        {
-            nearest = unit;
-            nearestDist = dist;
-        }
-    }
-    bool const refuses = held && freeBit && nearest && AreaHoldsHeld(botAI, area);
-
-    WorldLogFormat::Alternatives alternatives;
-    alternatives.Add({"unit", KeyNumber(KeyOf(nearest))});
-    alternatives.Add({"dist", nearestDist});
-    alternatives.Add({"radius", area.shape.radius});
-    alternatives.Add({"leeway", bot->GetLeewayBonusRadius()});
-    alternatives.Add({"size", nearest ? nearest->GetObjectSize() : 0.0f});
-    WorldLog::Decision(found.state->key, DecisionKind::CombatCast, CHOICE_AREA,
-                       CombatRecordRules::AreaBitsWord(held, freeBit), refuses ? 1.0f : 0.0f, alternatives, info->Id);
-}
-
 // One row per cast: the caster's (a traced bot, its pet), else the traced bot (or its pet's owner) a hostile caster
 // aims at or attacks
 void CastRow(Spell* spell, Unit* caster, SpellInfo const* info, std::string_view choice, CastBreak::Reason why)
@@ -324,10 +270,7 @@ void CastRow(Spell* spell, Unit* caster, SpellInfo const* info, std::string_view
     if (found)
     {
         if (!found.pet && choice == CHOICE_DONE)
-        {
-            OwnPress(found, spell, info, target);
-            return;  // the bot's own finished casts are its combat_action rows
-        }
+            return;  // the bot's own finished casts are its combat_action rows (its press: PressDone, CF.247)
         reason = found.pet ? "pet" : "self";
     }
     else
@@ -534,6 +477,27 @@ int64 AuraStart(Unit* attacker, Unit* victim, Aura const* aura)
     return AgeOf(aura) + CastMsFor(attacker, spell) + FlightMs(attacker, victim, spell);
 }
 
+// CF.248: the age of the bot's last decision's end (-1: none stamped)
+int64 DecisionAge(State const& state, uint32 nowMs)
+{
+    std::uint64_t const stamp = state.decision.load(std::memory_order_relaxed);
+    return stamp ? static_cast<int64>(getMSTimeDiff(static_cast<uint32>(stamp), nowMs)) : -1;
+}
+
+// CF.246 (2) ii: a press (spell, 0 the swing) at a unit under a control damage breaks: the gate's stored bits, the
+// control rule's facts about the unit now and its verdict (value 1: RefusedForControl refuses it), the engine
+void HeldPressRow(uint32 key, uint32 spell, uint32 unit, bool held, bool freeBit, bool usesTime, bool ordered,
+                  bool refused, uint8 engine)
+{
+    WorldLogFormat::Alternatives alternatives;
+    alternatives.Add({"unit", KeyNumber(unit)});
+    alternatives.Add({"uses_time", usesTime ? 1.0f : 0.0f});
+    alternatives.Add({"ordered", ordered ? 1.0f : 0.0f});
+    alternatives.Add({"engine", static_cast<float>(engine)});
+    WorldLog::Decision(key, DecisionKind::CombatCast, CHOICE_HELD_PRESS, CombatRecordRules::AreaBitsWord(held, freeBit),
+                       refused ? 1.0f : 0.0f, alternatives, spell);
+}
+
 // CF.173 (2), CF.185, CF.237: the ms before the hit at which its damage started (CombatRecordRules::StartFrom): a
 // swing and an unknown hit 0; a laid trap's spell its lay (the bot's stamp); a periodic tick and a hit a periodic aura
 // sends the cast that applied the aura (AuraStart); a direct spell its cast time and its flight
@@ -582,9 +546,13 @@ void BrokenRow(Found const& by, Unit* attacker, Unit* victim, Hit const& hit)
     Found const caster = Find(control->GetCaster());
     int64 const start = StartOf(*by.state, attacker, victim, spell, hit.periodic);
     bool const timer = CombatRecordRules::TimerHit(hit.spell, spell && spell->IsAutoRepeatRangedSpell());
-    CombatRecordRules::BreakRule const rule = CombatRecordRules::RuleAtStart(
-        start, AgeOf(control->GetBase()), AttackersValue::StoredFreeAge(GET_PLAYERBOT_AI(by.player), getMSTime()),
-        timer, static_cast<int64>(sPlayerbotAIConfig.ReactDelay));
+    PlayerbotAI* const botAI = GET_PLAYERBOT_AI(by.player);
+    uint32 const nowMs = getMSTime();
+    int64 const controlAge = AgeOf(control->GetBase());
+    int64 const freeAge = AttackersValue::StoredFreeAge(botAI, nowMs);
+    int64 const decisionAge = DecisionAge(*by.state, nowMs);
+    CombatRecordRules::BreakRule const rule =
+        CombatRecordRules::RuleAtStart(start, controlAge, freeAge, timer, decisionAge);
     WorldLogFormat::Alternatives alternatives;
     alternatives.Add({"unit", KeyNumber(KeyOf(victim))});
     alternatives.Add({"own", caster && caster.state == by.state ? 1.0f : 0.0f});
@@ -594,6 +562,19 @@ void BrokenRow(Found const& by, Unit* attacker, Unit* victim, Hit const& hit)
     WorldLog::Decision(by.state->key, DecisionKind::CombatEffect, CHOICE_BROKEN, by.pet ? "pet" : "self",
                        CombatRecordRules::Seconds(control->GetBase()->GetDuration()), alternatives,
                        control->GetSpellInfo()->Id);
+
+    // CF.246 (2) iii: the readings beside it; on_unit 1 the bot's swing at the hit unit, 2 its auto-repeat spell
+    Spell const* const repeat = by.player->GetCurrentSpell(CURRENT_AUTOREPEAT_SPELL);
+    float const onUnit = (by.player->GetVictim() == victim ? 1.0f : 0.0f) +
+                         (repeat && repeat->m_targets.GetUnitTargetGUID() == victim->GetGUID() ? 2.0f : 0.0f);
+    WorldLogFormat::Alternatives trace;
+    trace.Add({"free_age", static_cast<float>(freeAge)});
+    trace.Add({"control_age", static_cast<float>(controlAge)});
+    trace.Add({"decision_age", static_cast<float>(decisionAge)});
+    trace.Add({"engine", botAI ? static_cast<float>(botAI->GetState()) : -1.0f});
+    trace.Add({"on_unit", onUnit});
+    WorldLog::Decision(by.state->key, DecisionKind::CombatEffect, CHOICE_BROKEN_TRACE, by.pet ? "pet" : "self",
+                       KeyNumber(KeyOf(victim)), trace, control->GetSpellInfo()->Id);
 }
 
 // A damage hook's amount before absorb and resist into the attacker's table (a traced bot or its pet)
@@ -1187,6 +1168,140 @@ void StopOwnCasts(Player* bot, CastBreak::Reason why)
     for (CurrentSpellTypes const type : {CURRENT_GENERIC_SPELL, CURRENT_CHANNELED_SPELL})
         if (Spell* const spell = bot->GetCurrentSpell(type))
             StopOwnCast(bot, spell, why);
+}
+
+Press PressBefore(PlayerbotAI* botAI, SpellInfo const* info, Unit* target, float const* point)
+{
+    Press press;
+    Player* const bot = botAI ? botAI->GetBot() : nullptr;
+    if (!bot || !info || !botAI->combatRecord || !botAI->combatRecord->tracked)
+        return press;
+    press.due = true;
+    press.spell = info->Id;
+    if (GroupClaims::Trap const trap = GroupClaims::TrapSpellOf(info); trap.spell)
+        press.trap = trap.spell->Id;
+    AttackersValue::StoredBits(botAI, press.held, press.freeBit);
+
+    AreaRules::Point at{};
+    if (point)
+        at = {point[0], point[1], point[2]};
+    AreaRules::Area area;
+    if (CastAreaOf(bot, info, target, point ? &at : nullptr, true, area))
+    {
+        Unit* nearest = nullptr;
+        for (ObjectGuid const guid : botAI->GetAiObjectContext()->GetValue<GuidVector>("attackers")->RefGet())
+        {
+            Unit* const unit = botAI->GetUnit(guid);
+            if (!unit || !unit->IsAlive() || !CombatTarget::BreakableControl(botAI, unit))
+                continue;
+            AreaRules::Point const p = AreaPointOf(unit);
+            float const dx = p.x - area.centre.x;
+            float const dy = p.y - area.centre.y;
+            float const dz = p.z - area.centre.z;
+            float const dist = std::sqrt(dx * dx + dy * dy + dz * dz);
+            if (!nearest || dist < press.dist)
+            {
+                nearest = unit;
+                press.dist = dist;
+            }
+        }
+        press.area = true;
+        press.refuses = press.held && press.freeBit && nearest && AreaHoldsHeld(botAI, area);
+        press.nearest = KeyOf(nearest);
+        press.radius = area.shape.radius;
+        press.leeway = bot->GetLeewayBonusRadius();
+        press.size = nearest ? nearest->GetObjectSize() : 0.0f;
+    }
+
+    if (target && target != bot && CombatTarget::BreakableControl(botAI, target))
+    {
+        press.heldUnit = KeyOf(target);
+        press.usesTime = botAI->GetAiObjectContext()->GetValue<bool>("uses time")->Get();
+        press.ordered = CombatTarget::Ordered(botAI, target);
+        press.refused = CombatTarget::RefusedForControl(botAI, target);
+        press.engine = static_cast<uint8>(botAI->GetState());
+    }
+    return press;
+}
+
+void PressDone(PlayerbotAI* botAI, Press const& press)
+{
+    if (!press.due || !botAI || !botAI->combatRecord)
+        return;
+    State& state = *botAI->combatRecord;
+    if (press.trap)
+    {
+        std::lock_guard<std::mutex> guard(state.lock);
+        CombatRecordRules::NoteLay(state.lays, press.trap, getMSTime());
+    }
+    if (press.area)
+    {
+        WorldLogFormat::Alternatives alternatives;
+        alternatives.Add({"unit", KeyNumber(press.nearest)});
+        alternatives.Add({"dist", press.dist});
+        alternatives.Add({"radius", press.radius});
+        alternatives.Add({"leeway", press.leeway});
+        alternatives.Add({"size", press.size});
+        WorldLog::Decision(state.key, DecisionKind::CombatCast, CHOICE_AREA,
+                           CombatRecordRules::AreaBitsWord(press.held, press.freeBit), press.refuses ? 1.0f : 0.0f,
+                           alternatives, press.spell);
+    }
+    if (press.heldUnit)
+        HeldPressRow(state.key, press.spell, press.heldUnit, press.held, press.freeBit, press.usesTime, press.ordered,
+                     press.refused, press.engine);
+}
+
+void AttackTrace(PlayerbotAI* botAI, Unit* unit)
+{
+    if (!Any() || !botAI || !botAI->combatRecord || !botAI->combatRecord->tracked || !unit ||
+        !CombatTarget::BreakableControl(botAI, unit))
+        return;
+    bool held = false;
+    bool freeBit = false;
+    AttackersValue::StoredBits(botAI, held, freeBit);
+    HeldPressRow(botAI->combatRecord->key, 0, KeyOf(unit), held, freeBit,
+                 botAI->GetAiObjectContext()->GetValue<bool>("uses time")->Get(), CombatTarget::Ordered(botAI, unit),
+                 CombatTarget::RefusedForControl(botAI, unit), static_cast<uint8>(botAI->GetState()));
+}
+
+void WaitUnitRow(PlayerbotAI* botAI, Unit* unit, char const* refusal, float distance)
+{
+    if (!Any() || !botAI || !botAI->combatRecord || !botAI->combatRecord->tracked || !unit)
+        return;
+    WorldLogFormat::Alternatives alternatives;
+    alternatives.Add({"unit", KeyNumber(KeyOf(unit))});
+    alternatives.Add({"held", unit->IsAlive() && CombatTarget::BreakableControl(botAI, unit) ? 1.0f : 0.0f});
+    alternatives.Add({"victim", static_cast<float>(VictimOf(botAI->GetBot(), unit->GetVictim()))});
+    WorldLog::Decision(botAI->combatRecord->key, DecisionKind::Engine, CHOICE_WAIT_UNIT, refusal, distance,
+                       alternatives, unit->IsPlayer() ? 0 : unit->GetEntry());
+}
+
+void WaitBotRow(PlayerbotAI* botAI)
+{
+    Player* const bot = botAI ? botAI->GetBot() : nullptr;
+    if (!Any() || !bot || !botAI->combatRecord || !botAI->combatRecord->tracked)
+        return;
+    bool held = false;
+    bool freeBit = false;
+    AttackersValue::StoredBits(botAI, held, freeBit);
+    auto const heldOne = [botAI](Unit* unit)
+    { return unit && unit->IsAlive() && CombatTarget::BreakableControl(botAI, unit) ? 1.0f : 0.0f; };
+    Spell const* const repeat = bot->GetCurrentSpell(CURRENT_AUTOREPEAT_SPELL);
+    Unit* const repeatTarget = repeat ? ObjectAccessor::GetUnit(*bot, repeat->m_targets.GetUnitTargetGUID()) : nullptr;
+    WorldLogFormat::Alternatives alternatives;
+    alternatives.Add({"target", heldOne(botAI->GetAiObjectContext()->GetValue<Unit*>("current target")->Get())});
+    alternatives.Add({"swing", heldOne(bot->GetVictim())});
+    alternatives.Add({"repeat", heldOne(repeatTarget)});
+    alternatives.Add({"spell", repeat ? static_cast<float>(repeat->GetSpellInfo()->Id) : 0.0f});
+    bool const usesTime = botAI->GetAiObjectContext()->GetValue<bool>("uses time")->Get();
+    WorldLog::Decision(botAI->combatRecord->key, DecisionKind::Engine, CHOICE_WAIT_BOT,
+                       CombatRecordRules::AreaBitsWord(held, freeBit), usesTime ? 1.0f : 0.0f, alternatives, 0);
+}
+
+void NoteDecision(PlayerbotAI* botAI)
+{
+    if (botAI && botAI->combatRecord && botAI->combatRecord->tracked)
+        botAI->combatRecord->decision.store(DECIDED | getMSTime(), std::memory_order_relaxed);
 }
 
 OwnUpdate::OwnUpdate(Unit const* bot) : previous(std::exchange(ownUpdate, bot)) {}
