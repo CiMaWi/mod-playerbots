@@ -802,22 +802,42 @@ void WriteBuyRow(Player* bot, AuctionWords::Choice choice, AuctionWords::Reason 
                            entry);
 }
 
+// Economy EC2: the skill line a path line buys for, the factor row's `skill`: the profession of the path's first step
+// that uses the item (SkillPath::Material::skill), else (a green line's green, a use's craft) the chosen stretch's;
+// 0 for another owner or without a path
+uint16 PathLineSkill(PlayerbotAI* botAI, uint8 owner, uint32 entry)
+{
+    if (owner != static_cast<uint8>(AuctionRules::LineOwner::Path))
+        return 0;
+    SkillPath::Path const* const path = Planner::KeptPath(botAI);
+    if (!path)
+        return 0;
+    if (SkillPath::Material const* material = SkillPath::MaterialOf(*path, entry))
+        if (material->skill)
+            return material->skill;
+    return path->chosen >= 0 && path->chosen < static_cast<int>(path->weighed.size())
+               ? path->weighed[static_cast<std::size_t>(path->chosen)].skill
+               : 0;
+}
+
 // The `factor` row after a buy, bid or skip (AH9, PLAN 3.9): value = the line's need factor against the exchange in
 // percent (100 at the bot's reserve, more short of it, less above it: 10 flush at neutral greed), the row's reason and
 // item beside it. A line's ceiling factor is that share (AuctionBuyList.h: use, bag and path lines). Beside it (AH11e)
 // the line's owner (AuctionRules::LineOwner), its drawn worth for the units the lot covers (copper at the neutral
-// exchange) and the lot's units (0 without an offer)
-void WriteFactorRow(Player* bot, AuctionWords::Reason reason, uint32 percent, uint8 owner, uint64 worth, uint32 units,
-                    uint32 entry)
+// exchange) and the lot's units (0 without an offer); economy EC2: a path line's skill line (PathLineSkill)
+void WriteFactorRow(PlayerbotAI* botAI, Player* bot, AuctionWords::Reason reason, uint32 percent, uint8 owner,
+                    uint64 worth, uint32 units, uint32 entry)
 {
-    if (WorldLog::Active())
-        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Auction,
-                           AuctionWords::ChoiceWord(AuctionWords::Choice::Factor), AuctionWords::ReasonWord(reason),
-                           static_cast<float>(percent),
-                           {{"owner", static_cast<float>(owner)},
-                            {"worth", static_cast<float>(worth)},
-                            {"units", static_cast<float>(units)}},
-                           entry);
+    if (!WorldLog::Active())
+        return;
+    WorldLogFormat::Alternatives alternatives{{"owner", static_cast<float>(owner)},
+                                              {"worth", static_cast<float>(worth)},
+                                              {"units", static_cast<float>(units)}};
+    if (uint16 const skill = PathLineSkill(botAI, owner, entry))
+        alternatives.Add({"skill", static_cast<float>(skill)});
+    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Auction,
+                       AuctionWords::ChoiceWord(AuctionWords::Choice::Factor), AuctionWords::ReasonWord(reason),
+                       static_cast<float>(percent), alternatives, entry);
 }
 
 // The `refused` row of a buyout or bid the core did not take (AH19): the reason is the core's answer, value = the
@@ -908,7 +928,7 @@ VisitTurn AwaitPurchase(PlayerbotAI* botAI, Player* bot)
             buyout ? AuctionWords::Reason::UnderCeiling : static_cast<AuctionWords::Reason>(visit.awaitReason);
         WriteBuyRow(bot, buyout ? AuctionWords::Choice::Buy : AuctionWords::Choice::Bid, reason, visit.awaitPrice,
                     visit.awaitCeiling, visit.awaitCost, visit.awaitSpendable, visit.awaitingEntry);
-        WriteFactorRow(bot, reason, visit.awaitFactor, visit.awaitOwner, visit.awaitWorth, visit.awaitUnits,
+        WriteFactorRow(botAI, bot, reason, visit.awaitFactor, visit.awaitOwner, visit.awaitWorth, visit.awaitUnits,
                        visit.awaitingEntry);
     }
     else
@@ -1104,7 +1124,7 @@ bool DecideLine(PlayerbotAI* botAI, Player* bot, Creature const* auctioneer, uin
     if (choice.kind == AuctionRules::BuyKind::Skip)
     {
         WriteBuyRow(bot, AuctionWords::Choice::Skip, choice.reason, price, ceiling, cost, spendable, line.item);
-        WriteFactorRow(bot, choice.reason, FactorPercent(line), owner, worth, units, line.item);
+        WriteFactorRow(botAI, bot, choice.reason, FactorPercent(line), owner, worth, units, line.item);
         return false;
     }
 

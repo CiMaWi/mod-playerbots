@@ -12,6 +12,7 @@
 #include <map>
 #include <vector>
 
+#include "SessionRules.h"
 #include "SessionTypes.h"
 
 // The plain result of the skill path (professions plan WR10, PLAN 3.8): the stretches a bot weighed for its
@@ -202,6 +203,23 @@ inline Material const* MaterialOf(Path const& path, std::uint32_t item)
     auto const found = std::lower_bound(path.materials.begin(), path.materials.end(), item,
                                         [](Material const& material, std::uint32_t id) { return material.item < id; });
     return found != path.materials.end() && found->item == item ? &*found : nullptr;
+}
+
+// Economy EC2: why the craft queue offers no stop, from what the path and the queue's own pass hold (no other read):
+// the first queued craft passed over names it; an empty queue (the crafts the bags allow now) names the chosen
+// stretch's first want, a material it lacks (planned when the path has a source for it), else why no stretch is chosen
+inline SessionRules::Cause QueueCause(Path const& path, SessionRules::Cause skipped)
+{
+    using SessionRules::Cause;
+    if (skipped != Cause::None)
+        return skipped;
+    if (path.queue.empty() && path.chosen >= 0 && !path.wants.empty())
+    {
+        Material const* material = MaterialOf(path, path.wants.front().item);
+        return material && material->source ? Cause::MaterialPlanned : Cause::NoMaterial;
+    }
+    bool const lacks = path.chosen < 0 && (path.reason == Reason::NoSource || path.reason == Reason::GoldShort);
+    return lacks ? Cause::NoMaterial : Cause::NoRecipe;
 }
 
 // The queue's net worth (WR14), value units: what its crafts for the bot's own use bring (WR15) plus the chosen

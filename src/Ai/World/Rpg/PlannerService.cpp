@@ -1418,6 +1418,12 @@ void LogSession(Player* bot, GoalApply::BotGoals const& goals)
         alternatives.Add({"skill", static_cast<float>(about->value)});
         alternatives.Add({"reference", static_cast<float>(about->reference)});
     }
+    // EC2: with no session possible or none giving a point, per kind the cause code (SessionRules::Cause)
+    if (plan.verdict.reason == SessionRules::Reason::NothingPossible ||
+        plan.verdict.reason == SessionRules::Reason::NoPoint)
+        for (std::size_t kind = 0; kind < SessionRules::KIND_COUNT; ++kind)
+            alternatives.Add({SessionRules::KindWord(static_cast<SessionRules::SessionKind>(kind)),
+                              static_cast<float>(plan.verdict.cause[kind])});
     WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Profession, SESSION_WORD,
                        SessionRules::ReasonWord(plan.verdict.reason), static_cast<float>(plan.verdict.lag),
                        alternatives, about ? about->skill : 0);
@@ -2348,13 +2354,19 @@ void FillErrandSeen(PlayerbotAI* botAI, Player* bot, PlannerIndexes const& index
     float worthCopper = 0.0f;
     std::optional<BankMail::CraftOrder> craft = BankMail::QueuedStationCraft(botAI, worthCopper);
     bool const here = !craft;
+    SessionRules::Cause skipped = SessionRules::Cause::None;
     if (here)
     {
         std::size_t at = 0;
-        craft = BankMail::QueuedCraft(botAI, 0, at, worthCopper);
+        craft = BankMail::QueuedCraft(botAI, 0, at, worthCopper, &skipped);
     }
-    if (!craft || !goals || !goals->path)
+    if (!goals || !goals->path)
         return;
+    if (!craft)
+    {
+        situation.craft.cause = SkillPath::QueueCause(*goals->path, skipped);
+        return;
+    }
     if (here)
     {
         situation.craft.here = true;
@@ -2368,7 +2380,10 @@ void FillErrandSeen(PlayerbotAI* botAI, Player* bot, PlannerIndexes const& index
         std::vector<Nearby> const stations =
             indexes.NearestWhere(ServiceKind::Station, mapId, x, y, z, 1, station, reach);
         if (stations.empty())
+        {
+            situation.craft.cause = SessionRules::Cause::NoStation;
             return;
+        }
         situation.craft.walkMinutes = WorldTravel::WalkMinutes(stations.front().distance, runSpeed);
         situation.craft.safe = sick && SafeWalk(bot, indexes, *sick, indexes.services[stations.front().index]);
     }
@@ -2388,6 +2403,8 @@ void FillErrandSeen(PlayerbotAI* botAI, Player* bot, PlannerIndexes const& index
             SessionRules::CraftPoints(bot->GetSkillValue(recipe->skill), bot->GetMaxSkillValue(recipe->skill),
                                       recipe->yellow, recipe->grey, craft->casts);
     }
+    if (!situation.craft.skill || situation.craft.worth <= 0.0f)
+        situation.craft.cause = SessionRules::Cause::NoWorth;
 }
 
 // Strength SG7 (PLAN 3.3 rule 3): the walk in minutes to the nearest auctioneer of the bot's side within the errand
@@ -2643,7 +2660,8 @@ Goals::Situation SituationOf(PlayerbotAI* botAI, Player* bot, bool questing = fa
     situation.governed = botAI->KeepsPossessions();
     // Assembly's offers (groups and guilds WS12c): the ones not answered yet, with the candidate's own facts for its
     // check (Goals::OfferRefusal); a test's joins takes every one it may take
-    situation.offers = OffersOf(botAI->planner, bot);
+    situation.offers = TestConstraints::SeesOffers(botAI->testConstraints) ? OffersOf(botAI->planner, bot)
+                                                                           : std::vector<Goals::JoinOffer>{};
     situation.dungeons = DungeonsOf(bot);  // dungeons WD5e: the asker's candidates
     situation.dead = !bot->IsAlive();
     situation.joinsForced = TestConstraints::JoinsForced(botAI->testConstraints);

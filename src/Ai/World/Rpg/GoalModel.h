@@ -451,6 +451,9 @@ struct CraftQueue
     // WPC.26: the queued craft needs no station, done where the bot stands (walk 0): a session's craft only, the errand
     // trip of its own the queue's worth opens is for a station's
     bool here{false};
+    // Economy EC2: why the queue offers no stop (a craft queue cause of SessionRules::Cause; None: it offers one, or
+    // the bot has no path); the session row's craft field, read by no decision
+    SessionRules::Cause cause{SessionRules::Cause::None};
 };
 
 // NR14 (NR.14): a stop upkeep's need rules make worth a trip of its own once the gold pays it (UpkeepNeedRules.h
@@ -1541,6 +1544,11 @@ private:
         SessionPlan plan;
         plan.held = in.skills.size();
         plan.verdict = SessionRules::Decide(in);
+        // EC2: a lagging crafter the queue offered no stop names the queue's cause
+        SessionRules::Cause& craftCause =
+            plan.verdict.cause[static_cast<std::size_t>(SessionRules::SessionKind::Craft)];
+        if (craftCause == SessionRules::Cause::NotOffered && queue.cause != SessionRules::Cause::None)
+            craftCause = queue.cause;
         if (plan.verdict.chosen)
         {
             std::size_t const index = static_cast<std::size_t>(plan.verdict.candidate);

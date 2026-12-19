@@ -4496,6 +4496,163 @@ inline void SessionCraft(std::vector<Check>& checks)
             (craftOption(stationUnasked) ? "craft" : "none"));
 }
 
+// Economy EC2: the no-session row names per kind why it gave no session. Decide's causes by the furthest check a
+// lagging profession's candidate passed: none offered, not possible, beyond the walk limit, no point, at its cap; each
+// with its control (a lap in reach is weighed and chosen). The craft queue's own cause stands in for not_offered
+// through ChooseSession (a station craft beyond the walk limit is too_far; the queue that offers a stop is weighed).
+// Consistency over every input: nothing_possible has no kind past the walk check, no_point has one, a chosen
+// verdict's kind is weighed; the choice itself is Decide's unchanged pass (Causes runs beside it on the same input)
+inline void SessionCause(std::vector<Check>& checks)
+{
+    using SessionRules::Cause;
+    using SessionRules::SessionKind;
+    auto const at = [](SessionRules::SessionVerdict const& verdict, SessionKind kind)
+    { return verdict.cause[static_cast<std::size_t>(kind)]; };
+    auto const said = [&at](SessionRules::SessionVerdict const& verdict)
+    {
+        return std::string(SessionRules::ReasonWord(verdict.reason)) + " lap " +
+               SessionRules::CauseWord(at(verdict, SessionKind::Lap)) + " fish " +
+               SessionRules::CauseWord(at(verdict, SessionKind::Fish)) + " craft " +
+               SessionRules::CauseWord(at(verdict, SessionKind::Craft));
+    };
+    SessionRules::SkillState fishing;
+    fishing.skill = SessionRules::FISHING_LINE;
+    fishing.value = 1;
+    fishing.max = 75;
+    fishing.reference = 65;
+    auto const input = [&fishing](std::vector<SessionRules::Candidate> candidates, std::uint32_t herbs = 1)
+    {
+        SessionRules::SessionInput in;
+        in.ordersSinceSession = 5;
+        in.skills = {LaggingHerbs(herbs, herbs + 64), fishing};
+        in.candidates = std::move(candidates);
+        return in;
+    };
+    auto const lapAt = [](double walk, double points, bool possible = true)
+    { return SessionRules::Candidate{SessionKind::Lap, HERBALISM, 10.0, walk, points, possible}; };
+    std::vector<SessionRules::SessionInput> const inputs = {
+        input({}),                                                    // 0: nothing offered
+        input({lapAt(1.0, 5.0, false)}),                              // 1: not possible
+        input({lapAt(SessionRules::WALK_LIMIT_MINUTES + 1.0, 5.0)}),  // 2: too far
+        input({lapAt(1.0, 0.0)}),                                     // 3: no point (nodes above the skill)
+        input({lapAt(1.0, 5.0)}),                                     // 4: control, in reach
+        input({lapAt(1.0, 5.0, false), lapAt(1.0, 0.0)}),             // 5: the furthest of a kind's candidates
+    };
+    std::vector<SessionRules::SessionVerdict> verdicts;
+    std::string text;
+    for (SessionRules::SessionInput const& in : inputs)
+    {
+        verdicts.push_back(SessionRules::Decide(in));
+        text += said(verdicts.back()) + "; ";
+    }
+    SessionRules::SessionInput capped = input({lapAt(1.0, 5.0)}, 75);
+    capped.skills.front().max = 75;
+    SessionRules::SessionVerdict const cap = SessionRules::Decide(capped);
+    text += said(cap);
+    bool const ordered =
+        at(verdicts[0], SessionKind::Lap) == Cause::NotOffered &&
+        at(verdicts[1], SessionKind::Lap) == Cause::NotPossible && at(verdicts[2], SessionKind::Lap) == Cause::TooFar &&
+        at(verdicts[3], SessionKind::Lap) == Cause::NoPoints && at(verdicts[4], SessionKind::Lap) == Cause::Weighed &&
+        verdicts[4].chosen && at(verdicts[5], SessionKind::Lap) == Cause::NoPoints &&
+        at(cap, SessionKind::Lap) == Cause::AtCap;
+    bool const kinds = std::all_of(verdicts.begin(), verdicts.end(),
+                                   [&at](SessionRules::SessionVerdict const& verdict)
+                                   {
+                                       return at(verdict, SessionKind::Fish) == Cause::NotOffered &&
+                                              at(verdict, SessionKind::Craft) == Cause::None;
+                                   });
+    bool consistent = true;
+    verdicts.push_back(cap);
+    for (SessionRules::SessionVerdict const& verdict : verdicts)
+    {
+        Cause const furthest =
+            std::max({at(verdict, SessionKind::Lap), at(verdict, SessionKind::Fish), at(verdict, SessionKind::Craft)});
+        consistent =
+            consistent && (verdict.chosen                                            ? furthest == Cause::Weighed
+                           : verdict.reason == SessionRules::Reason::NothingPossible ? furthest < Cause::NoPoints
+                           : verdict.reason == SessionRules::Reason::NoPoint
+                               ? furthest >= Cause::NoPoints && furthest < Cause::Weighed
+                               : true);
+    }
+    Add(checks,
+        "session cause (EC2): a lagging herbalist's lap names none offered, not possible, too far, no point, at cap "
+        "(the furthest of its candidates); in reach it is weighed and chosen (control); the lagging fisher without a "
+        "trip is not_offered, the crafter kind without a crafter none; the causes agree with every verdict",
+        ordered && kinds && consistent && verdicts[0].reason == SessionRules::Reason::NothingPossible &&
+            verdicts[3].reason == SessionRules::Reason::NoPoint,
+        text);
+
+    // The craft queue through ChooseSession: its cause stands in for not_offered; a station beyond the walk limit
+    // but within the errand walk is too_far, beyond the errand walk not_possible; the stop offered is weighed
+    constexpr std::uint16_t TAILORING = 197;
+    constexpr std::uint16_t BLACKSMITHING = 164;
+    CraftQueue empty;
+    CraftQueue lacking;
+    lacking.cause = Cause::NoMaterial;
+    CraftQueue station;
+    station.worth = 1000000.0f;
+    station.minutes = 2.0f;
+    station.skillPoints = 10.0f;
+    station.walkMinutes = static_cast<float>(SessionRules::WALK_LIMIT_MINUTES) + 1.0f;
+    CraftQueue errandFar = station;
+    errandFar.walkMinutes = WorldTravel::ERRAND_MAX_WALK_MINUTES + 1.0f;
+    CraftQueue close = station;
+    close.walkMinutes = 1.0f;
+    auto const craftCause = [&at](Ranked const& ranked)
+    { return ranked.session ? at(ranked.session->verdict, SessionKind::Craft) : Cause::Count; };
+    auto const word = [&craftCause](Ranked const& ranked)
+    {
+        return std::string(ranked.session ? SessionRules::ReasonWord(ranked.session->verdict.reason) : "none") + " " +
+               SessionRules::CauseWord(craftCause(ranked));
+    };
+    Ranked const none = CraftSessionRanked(TAILORING, empty, true);
+    Ranked const material = CraftSessionRanked(TAILORING, lacking, true);
+    Ranked const beyond = CraftSessionRanked(BLACKSMITHING, station, true);
+    Ranked const errand = CraftSessionRanked(BLACKSMITHING, errandFar, true);
+    Ranked const taken = CraftSessionRanked(BLACKSMITHING, close, true);
+    Add(checks,
+        "session cause (EC2): a lagging crafter without a queued stop is not_offered, with the queue's cause it names "
+        "it (no_material); a station beyond the walk limit is too_far, beyond the errand walk not_possible; a near "
+        "station's stop is weighed and chosen (control)",
+        craftCause(none) == Cause::NotOffered && craftCause(material) == Cause::NoMaterial &&
+            material.session->verdict.reason == SessionRules::Reason::NothingPossible &&
+            craftCause(beyond) == Cause::TooFar && craftCause(errand) == Cause::NotPossible &&
+            craftCause(taken) == Cause::Weighed && taken.session->verdict.chosen,
+        "none " + word(none) + ", material " + word(material) + ", far " + word(beyond) + ", errand " + word(errand) +
+            ", near " + word(taken));
+
+    // The queue's cause from the path (SkillPath::QueueCause: the map thread's with the kept path, the job's
+    // SessionCraftOf with its own, a first plan's): a craft passed over names it; an empty queue of a chosen stretch
+    // names its first want, planned where the path has a source for it; no stretch for want of gold lacks material, any
+    // other has no recipe to make
+    constexpr std::uint32_t CLOTH = 2589;
+    SkillPath::Path lacks;
+    lacks.chosen = 0;
+    lacks.reason = SkillPath::Reason::Chosen;
+    lacks.wants.push_back({CLOTH, 20, 1.0});
+    SkillPath::Path planned = lacks;
+    SkillPath::Material sourced;
+    sourced.item = CLOTH;
+    sourced.source = 1;
+    planned.materials.push_back(sourced);
+    SkillPath::Path broke;
+    broke.reason = SkillPath::Reason::GoldShort;
+    SkillPath::Path noStretch;
+    Cause const lackWord = SkillPath::QueueCause(lacks, Cause::None);
+    Cause const plannedWord = SkillPath::QueueCause(planned, Cause::None);
+    Cause const brokeWord = SkillPath::QueueCause(broke, Cause::None);
+    Cause const noneWord = SkillPath::QueueCause(noStretch, Cause::None);
+    Cause const skippedWord = SkillPath::QueueCause(planned, Cause::NoRecipe);
+    Add(checks,
+        "session cause (EC2): the queue's cause from the path: a chosen stretch's want without a source no_material, "
+        "with one material_planned; no stretch for gold no_material, none at all no_recipe; a craft passed over wins",
+        lackWord == Cause::NoMaterial && plannedWord == Cause::MaterialPlanned && brokeWord == Cause::NoMaterial &&
+            noneWord == Cause::NoRecipe && skippedWord == Cause::NoRecipe,
+        std::string("lacks ") + SessionRules::CauseWord(lackWord) + ", planned " +
+            SessionRules::CauseWord(plannedWord) + ", broke " + SessionRules::CauseWord(brokeWord) + ", none " +
+            SessionRules::CauseWord(noneWord) + ", skipped " + SessionRules::CauseWord(skippedWord));
+}
+
 inline std::vector<Check> SyntheticChecks()
 {
     std::vector<Check> checks;
@@ -4503,6 +4660,7 @@ inline std::vector<Check> SyntheticChecks()
     Variation(checks);
     Session(checks);
     SessionCraft(checks);
+    SessionCause(checks);
     Broke(checks);
     FirstZone(checks);
     Errands(checks);

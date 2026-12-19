@@ -1243,9 +1243,15 @@ Compute GoalsCompute(Goals::Situation const& situation, UpkeepNeeds::NeedRates c
                 {
                     filled.session.skills = path->session;
                     // WPC29f: the craft stop the map thread read is the kept path's, computed before the checkpoint
-                    // without the session's climb; this job's path has it
+                    // without the session's climb; this job's path has it. EC2: with none from either, the cause
+                    // the map thread read from the bags stands, else this path's (a first plan has no kept path)
                     if (!filled.craft.skill && pathData.recipes)
+                    {
+                        SessionRules::Cause const read = filled.craft.cause;
                         filled.craft = SkillPathBridge::SessionCraftOf(*path, *pathData.recipes, snapshot);
+                        if (!filled.craft.skill && read != SessionRules::Cause::None)
+                            filled.craft.cause = read;
+                    }
                 }
             }
             // The route's build over the travel graph's node targets (questing-2 QS24c, QS.16), each step's search

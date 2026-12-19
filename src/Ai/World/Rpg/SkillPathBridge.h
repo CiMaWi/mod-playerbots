@@ -448,24 +448,43 @@ inline Planner::Goals::CraftQueue SessionCraftOf(SkillPath::Path const& path, Re
                                                  Snapshot const& snapshot)
 {
     Planner::Goals::CraftQueue queue;
+    // Economy EC2: the first craft passed over names why the queue offers none (a log field; the choice is unchanged)
+    SessionRules::Cause skipped = SessionRules::Cause::None;
+    auto const skip = [&skipped](SessionRules::Cause cause)
+    {
+        if (skipped == SessionRules::Cause::None)
+            skipped = cause;
+    };
     for (SkillPath::Craft const& craft : path.queue)
     {
         Recipes::Recipe const* recipe = craft.source ? nullptr : index.RecipeOf(craft.spell);
-        if (!recipe || recipe->focus || recipe->effect == Recipes::Effect::Enchant || !recipe->skill ||
-            !std::binary_search(snapshot.knownRecipes.begin(), snapshot.knownRecipes.end(),
-                                Recipes::CastSpell(craft.spell)))
+        if (!recipe || recipe->focus || recipe->effect == Recipes::Effect::Enchant || !recipe->skill)
             continue;
+        if (!std::binary_search(snapshot.knownRecipes.begin(), snapshot.knownRecipes.end(),
+                                Recipes::CastSpell(craft.spell)))
+        {
+            skip(SessionRules::Cause::NoRecipe);
+            continue;
+        }
         std::uint32_t casts = std::max<std::uint32_t>(craft.casts, 1);
+        std::uint32_t lacked = 0;
         for (Recipes::ItemCount const& reagent : recipe->reagents)
             if (reagent.count)
             {
                 auto const held = std::find_if(snapshot.materials.begin(), snapshot.materials.end(),
                                                [&reagent](Planner::MaterialHeld const& material)
                                                { return material.item == reagent.item; });
-                casts = std::min(casts, held == snapshot.materials.end() ? 0u : held->bags / reagent.count);
+                std::uint32_t const each = held == snapshot.materials.end() ? 0u : held->bags / reagent.count;
+                if (!each && !lacked)
+                    lacked = reagent.item;
+                casts = std::min(casts, each);
             }
         if (!casts)
+        {
+            SkillPath::Material const* material = lacked ? SkillPath::MaterialOf(path, lacked) : nullptr;
+            skip(material && material->source ? SessionRules::Cause::MaterialPlanned : SessionRules::Cause::NoMaterial);
             continue;
+        }
         auto const skill = std::find_if(snapshot.skills.begin(), snapshot.skills.end(),
                                         [recipe](Planner::Skill const& held) { return held.id == recipe->skill; });
         queue.worth = static_cast<float>(SkillPath::QueueWorth(path));
@@ -480,6 +499,7 @@ inline Planner::Goals::CraftQueue SessionCraftOf(SkillPath::Path const& path, Re
                 : SessionRules::CraftPoints(skill->value, skill->max, recipe->yellow, recipe->grey, casts);
         return queue;
     }
+    queue.cause = SkillPath::QueueCause(path, skipped);
     return queue;
 }
 
