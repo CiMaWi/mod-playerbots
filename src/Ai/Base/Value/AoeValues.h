@@ -7,6 +7,9 @@
 #ifndef PLAYERBOTS_AOEVALUES_H
 #define PLAYERBOTS_AOEVALUES_H
 
+#include <array>
+#include <cstdint>
+
 #include "AiObjectContext.h"
 #include "AreaRules.h"
 #include "GameObject.h"
@@ -34,16 +37,23 @@ AreaRules::Point AreaPointOf(WorldObject const* object);
 bool CastAreaOf(Player* bot, SpellInfo const* spellInfo, Unit* target, AreaRules::Point const* point, bool damageOnly,
                 AreaRules::Area& area);
 
-// The area holds one of the bot's attackers under a control damage breaks (CombatTarget::BreakableControl)
-bool AreaHoldsHeld(PlayerbotAI* botAI, AreaRules::Area const& area);
-
 // The unit a ground spell aimed at `target` lands on (CF14a, CF.126 4): for the bot's own target the attacker with the
 // most attackers round it ("area ground"); a unit another caller names stays the place
 Unit* GroundPlaceOf(PlayerbotAI* botAI, SpellInfo const* spellInfo, Unit* target);
 
-// The cast gate's area test (CF.169 (1)): the cast's damaging area at its own centre holds such an attacker; a ground
-// spell at a unit asks it at the place the cast lands on (GroundPlaceOf, CF14c8)
-bool HeldInCastArea(PlayerbotAI* botAI, SpellInfo const* spellInfo, Unit* target, AreaRules::Point const* point);
+// The held units a cast's damaging area would hit (CF.300): the area CastAreaOf places (a ground spell at a unit: at
+// the place the cast lands on, GroundPlaceOf), searched as the core's Spell searches its shape (its enemy check), the
+// units alive under a control damage breaks (CombatTarget::BreakableControl). The pointers live for the call only
+struct HeldInArea
+{
+    AreaRules::Area area;
+    bool placed = false;  // CastAreaOf placed an area: the spell has a damaging one
+    std::array<Unit*, 4> units{};
+    std::uint8_t count = 0;
+};
+// The cast gate's search (CF.300) and the press's trace: stops at `cap` units (at most four); the count found
+std::uint8_t HeldInCastArea(PlayerbotAI* botAI, SpellInfo const* spellInfo, Unit* target, AreaRules::Point const* point,
+                            std::uint8_t cap, HeldInArea& found);
 // The spell aims a cone from its caster: the press faces its target (CF.126 2)
 bool AreaIsCone(SpellInfo const* spellInfo);
 

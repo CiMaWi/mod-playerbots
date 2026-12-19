@@ -292,39 +292,6 @@ int CentreFails(Centre centre, bool report)
     return fails;
 }
 
-// The gate cases a rule (GateRefuses, or a mutant of it) gets wrong
-template <class Gate>
-int GateFails(Gate gate, bool report)
-{
-    Tally held;
-    AddEnemy(held, true, false, true);
-    Tally loose;
-    AddEnemy(loose, true, false, false);
-    struct Case
-    {
-        bool heldEnemy;
-        bool freeEnemy;
-        Tally const* tally;
-        bool want;
-        char const* what;
-    };
-    Case const cases[] = {
-        {true, true, &held, true, "the gate: a held unit in the area while a free enemy lives"},
-        {false, true, &held, false, "no held enemy in the scan: the gate asks nothing"},
-        {true, false, &held, false, "no free enemy: the area may break one"},
-        {true, true, &loose, false, "nothing held in the area: the cast goes"},
-    };
-    int fails = 0;
-    for (Case const& c : cases)
-        if (gate(c.heldEnemy, c.freeEnemy, *c.tally) != c.want)
-        {
-            ++fails;
-            if (report)
-                Check(false, c.what);
-        }
-    return fails;
-}
-
 void SpellCentres()
 {
     Check(CentreFails(SpellCentre, true) == 0, "the spell's centre by its reference (9 cases)");
@@ -351,9 +318,15 @@ void SpellCentres()
               Near(area.centre.y, 5.0f),
           "a dest circle at the point");
 
-    Check(GateFails(GateRefuses, true) == 0, "the gate's decision from the held and free bits (4 cases)");
+    // CF.302 (1): the gate's verdict, the control veto over what its search found and the free bit
+    Tally held;
+    AddEnemy(held, true, false, true);
+    Tally loose;
+    AddEnemy(loose, true, false, false);
+    Check(BreaksControl(held, true) && !BreaksControl(held, false) && !BreaksControl(loose, true),
+          "the gate's verdict: a held unit found while a free enemy lives; none with every enemy held or nothing held");
 
-    // CF14c4's mutants: a dest area without a place at the bot; a gate that ignores the held bit
+    // CF14c4's mutant: a dest area without a place at the bot
     Check(CentreFails(
               [](Reference area, Reference place)
               {
@@ -362,9 +335,6 @@ void SpellCentres()
               },
               false) > 0,
           "mutant refused: SpellCentre with a dest area alone at the bot");
-    Check(
-        GateFails([](bool, bool freeEnemy, Tally const& tally) { return BreaksControl(tally, freeEnemy); }, false) > 0,
-        "mutant refused: GateRefuses ignoring the held bit");
 }
 
 // CF.172 (1): a cone holds a unit within its near reach whatever the angle (the core's IsWithinBoundaryRadius:

@@ -67,12 +67,12 @@ GuidVector AttackersValue::Calculate()
         }
     }
 
-    // The bits (CF.88, CF.169 (1)): a unit of this scan free of every control the predicate reads; one under a
-    // control damage breaks, or the bot's own such control on its way (NoteHeld)
+    // The bits (CF.88, CF.302 (4)): a unit of this scan free of every control the predicate reads; one under a control
+    // damage breaks (the trace's bit)
     bool const wasFree = freeEnemy;
     uint32 const nowMs = getMSTime();
     freeEnemy = false;
-    heldEnemy = EngineRules::HeldNoteLive(heldNoteMs, heldNoteSpan, nowMs);
+    heldEnemy = false;
     for (ObjectGuid const guid : result)
     {
         Unit* unit = botAI->GetUnit(guid);
@@ -108,15 +108,6 @@ AttackersValue* AttackersOf(PlayerbotAI* botAI)
 }
 }  // namespace
 
-bool AttackersValue::HeldAndFree(PlayerbotAI* botAI)
-{
-    AttackersValue* value = AttackersOf(botAI);
-    if (!value)
-        return false;
-    value->Get();
-    return value->heldEnemy && value->freeEnemy;
-}
-
 int64 AttackersValue::StoredFreeAge(PlayerbotAI* botAI, uint32 nowMs)
 {
     AttackersValue* value = botAI ? AttackersOf(botAI) : nullptr;
@@ -130,16 +121,6 @@ void AttackersValue::StoredBits(PlayerbotAI* botAI, bool& heldBit, bool& freeBit
     AttackersValue* value = botAI ? AttackersOf(botAI) : nullptr;
     heldBit = value && value->heldEnemy;
     freeBit = value && value->freeEnemy;
-}
-
-void AttackersValue::NoteHeld(PlayerbotAI* botAI, uint32 castMs)
-{
-    if (AttackersValue* value = AttackersOf(botAI))
-    {
-        value->heldEnemy = true;
-        value->heldNoteMs = getMSTime();
-        value->heldNoteSpan = castMs + EngineRules::HELD_NOTE_GRACE_MS;
-    }
 }
 
 void AttackersValue::AddAttackersOf(Group* group, std::unordered_set<Unit*>& targets)

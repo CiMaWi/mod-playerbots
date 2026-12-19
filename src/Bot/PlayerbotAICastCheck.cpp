@@ -256,6 +256,23 @@ static PerfMonitorOperation* StartCastTest()
     return PerfMonitor::IsEnabled() ? sPerfMonitor.start(PERF_MON_TOTAL, "Cast test", nullptr) : nullptr;
 }
 
+// CF.169 (1), CF.300, CF.302: while the fight has a free enemy, a spell is refused when the core's own search of its
+// damaging area finds a unit under a control damage breaks; the "Cast area gate" row times the placement and the search
+static bool AreaGateRefuses(PlayerbotAI* botAI, SpellInfo const* spellInfo, Unit* target, AreaRules::Point const* point)
+{
+    bool const freeEnemy = AttackersValue::FreeEnemy(botAI);
+    if (!freeEnemy)
+        return false;
+    PerfMonitorOperation* const pmo =
+        PerfMonitor::IsEnabled() ? sPerfMonitor.start(PERF_MON_TOTAL, "Cast area gate", nullptr) : nullptr;
+    HeldInArea found;
+    AreaRules::Tally tally;
+    tally.controlled = HeldInCastArea(botAI, spellInfo, target, point, 1, found) > 0;
+    if (pmo)
+        pmo->finish();
+    return AreaRules::BreaksControl(tally, freeEnemy);
+}
+
 bool PlayerbotAI::CanCastSpell(std::string const name, Unit* target, Item* itemTarget)
 {
     return CanCastSpell(aiObjectContext->GetValue<uint32>("spell id", name)->Get(), target, true, itemTarget);
@@ -424,8 +441,8 @@ bool PlayerbotAI::CanCastSpell(uint32 spellid, Unit* target, bool checkHasSpell,
         return false;
 
     // CF.169 (1): no damage of the bot starts on a unit held by a control damage breaks while the fight has a free
-    // enemy; an area spell asks it here at its own centre. The scan's two bits first, the area only when both are set
-    if (AttackersValue::HeldAndFree(this) && HeldInCastArea(this, spellInfo, target, nullptr))
+    // enemy; an area spell asks it here at its own centre (CF.300)
+    if (AreaGateRefuses(this, spellInfo, target, nullptr))
     {
         castRefusal = CombatTally::CastRefusal::Held;
         return false;
@@ -587,7 +604,7 @@ bool PlayerbotAI::CanCastSpell(uint32 spellid, float x, float y, float z, bool c
 
     // CF.169 (1), as the unit overload: an area at the point
     AreaRules::Point const point{x, y, z};
-    if (AttackersValue::HeldAndFree(this) && HeldInCastArea(this, spellInfo, nullptr, &point))
+    if (AreaGateRefuses(this, spellInfo, nullptr, &point))
     {
         castRefusal = CombatTally::CastRefusal::Held;
         return false;

@@ -149,7 +149,8 @@ struct Press
     // the gate's stored bits (AttackersValue::StoredBits)
     bool held = false;
     bool freeBit = false;
-    // the area CastAreaOf places, the held unit nearest its centre, the gate's verdict
+    // the area the gate places, the held attacker nearest its centre, the gate's verdict (the free bit and a held unit
+    // its search found, CF.300 (4))
     bool area = false;
     bool refuses = false;
     std::uint32_t nearest = 0;
@@ -163,7 +164,7 @@ struct Press
     bool ordered = false;
     bool refused = false;
     std::uint8_t engine = 0;
-    // CF14e (kind A): at a self-centred enemy area, the held units the core's own search finds (the `area_unit` rows)
+    // CF.300 (4): the held units the cast gate's own search of the area finds (the `area_unit` rows)
     struct AreaUnit
     {
         std::uint32_t unit = 0;
@@ -175,7 +176,6 @@ struct Press
     };
     std::array<AreaUnit, 4> areaUnits{};
     std::uint8_t areaUnitCount = 0;
-    float searchRadius = 0.0f;
 };
 // point: the press's place (x, y, z) when it has no unit target
 Press PressBefore(PlayerbotAI* botAI, SpellInfo const* info, Unit* target, float const* point);

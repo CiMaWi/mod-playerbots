@@ -9,12 +9,17 @@
 #include <algorithm>
 #include <array>
 #include <cstdlib>
+#include <list>
 #include <utility>
 
+#include "CellImpl.h"
 #include "CombatTarget.h"
+#include "GridNotifiers.h"
+#include "GridNotifiersImpl.h"
 #include "GroupClaimsBot.h"
 #include "Playerbots.h"
 #include "ServerFacade.h"
+#include "Spell.h"
 #include "SpellAuraEffects.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
@@ -36,8 +41,9 @@ float ConeDegrees(Targets target)
     }
 }
 
-// An effect that damages an enemy: a damage or leech effect, or an aura of periodic damage, leech or triggered spell
-// (the area spells whose damage is a triggered spell: Blizzard, Volley, Rain of Fire), on a negative effect
+// An effect that damages an enemy: a damage or leech effect, or an aura of periodic damage, leech or triggered spell,
+// on a negative effect (CF.301: Blizzard's, Volley's and Rain of Fire's trigger aura sits on the caster; their own
+// area carries a dummy or a slow)
 bool Damages(SpellInfo const* spellInfo, uint8 i)
 {
     SpellEffectInfo const& effect = spellInfo->Effects[i];
@@ -169,6 +175,11 @@ AreaRules::SpellView ViewOf(Unit* caster, SpellInfo const* spellInfo, Keep keep)
 
 AreaRules::Reference ReferenceOf(SpellImplicitTargetInfo const& target)
 {
+    // CF.301 (2): a channel's target is the channel cast's own (the core's table names the caster for 76)
+    if (target.GetTarget() == TARGET_DEST_CHANNEL_TARGET)
+        return AreaRules::Reference::Dest;
+    if (target.GetTarget() == TARGET_UNIT_CHANNEL_TARGET)
+        return AreaRules::Reference::Target;
     switch (target.GetReferenceType())
     {
         case TARGET_REFERENCE_TYPE_CASTER:
@@ -186,15 +197,20 @@ AreaRules::Reference ReferenceOf(SpellImplicitTargetInfo const& target)
     }
 }
 
-// The effect's own centre: the reference of its area or cone target (else its first target: a persistent area's
-// place, a chain's first unit), and that of its other target where that one sets the source or the destination
+// The effect's target that makes its area: its area or cone target, else its first (a persistent area's place, a
+// chain's first unit)
+SpellImplicitTargetInfo const& AreaTargetOf(SpellEffectInfo const& effect)
+{
+    SpellTargetSelectionCategories const b = effect.TargetB.GetSelectionCategory();
+    return b == TARGET_SELECT_CATEGORY_AREA || b == TARGET_SELECT_CATEGORY_CONE ? effect.TargetB : effect.TargetA;
+}
+
+// The effect's own centre: the reference of its area target (AreaTargetOf), and that of its other target where that one
+// sets the source or the destination
 spec::Centre EffectCentre(SpellEffectInfo const& effect)
 {
-    SpellImplicitTargetInfo const* area = &effect.TargetA;
-    SpellImplicitTargetInfo const* other = &effect.TargetB;
-    SpellTargetSelectionCategories const b = effect.TargetB.GetSelectionCategory();
-    if (b == TARGET_SELECT_CATEGORY_AREA || b == TARGET_SELECT_CATEGORY_CONE)
-        std::swap(area, other);
+    SpellImplicitTargetInfo const* const area = &AreaTargetOf(effect);
+    SpellImplicitTargetInfo const* const other = area == &effect.TargetA ? &effect.TargetB : &effect.TargetA;
     SpellTargetObjectTypes const placeType = other->GetObjectType();
     bool const sets = placeType == TARGET_OBJECT_TYPE_SRC || placeType == TARGET_OBJECT_TYPE_DEST;
     return AreaRules::SpellCentre(ReferenceOf(*area), sets ? ReferenceOf(*other) : AreaRules::Reference::None);
@@ -213,16 +229,17 @@ SpellInfo const* TriggeredBy(SpellInfo const* spellInfo, uint8 i)
 // The levels of triggered spells a spell without an area of its own is followed (CF.172 (2): Starfall's stars)
 constexpr uint8 TRIGGER_LEVELS = 2;
 
-// The spell whose area a cast makes (CF.172 (2)) and its view: the spell itself when its effects make an area
-// (damageOnly: the view of those that damage), else the first spell its effects trigger whose view makes one, followed
-// at most TRIGGER_LEVELS levels (damageOnly: the effects that damage or pick enemies). nullptr for no area
+// The spell whose area a cast makes (CF.172 (2), CF.301) and its view: the spell itself when its effects make an area
+// (damageOnly: those that damage), else the first spell its effects trigger whose view makes one, followed at most
+// TRIGGER_LEVELS levels (damageOnly: the effects that damage or pick enemies). nullptr for no area
 SpellInfo const* AreaSpellOf(Unit* caster, SpellInfo const* spellInfo, bool damageOnly, AreaRules::SpellView& view)
 {
     if (!spellInfo)
         return nullptr;
-    if (AreaRules::ShapeOf(ViewOf(caster, spellInfo, Keep::All)).kind != AreaRules::ShapeKind::Default)
+    AreaRules::SpellView const own = ViewOf(caster, spellInfo, damageOnly ? Keep::Damage : Keep::All);
+    if (AreaRules::ShapeOf(own).kind != AreaRules::ShapeKind::Default)
     {
-        view = ViewOf(caster, spellInfo, damageOnly ? Keep::Damage : Keep::All);
+        view = own;
         return spellInfo;
     }
     std::array<SpellInfo const*, MAX_SPELL_EFFECTS * MAX_SPELL_EFFECTS> level{};
@@ -252,16 +269,24 @@ SpellInfo const* AreaSpellOf(Unit* caster, SpellInfo const* spellInfo, bool dama
     return nullptr;
 }
 
+// The spell whose area a cast makes and its first effect that makes one (MAX_SPELL_EFFECTS: a trap's circle)
+struct AreaSource
+{
+    SpellInfo const* spell = nullptr;
+    uint8 effect = MAX_SPELL_EFFECTS;
+};
+
 // The shape of the spell's area (AreaSpellOf) and the centre of the first effect that makes one; false for the
 // default shape (no area)
 bool ShapeAndCentre(Unit* caster, SpellInfo const* spellInfo, bool damageOnly, AreaRules::Shape& shape,
-                    spec::Centre& centre)
+                    spec::Centre& centre, AreaSource& source)
 {
     AreaRules::SpellView view;
     SpellInfo const* const areaSpell = AreaSpellOf(caster, spellInfo, damageOnly, view);
     shape = AreaRules::ShapeOf(view);
     if (!areaSpell || shape.kind == AreaRules::ShapeKind::Default)
         return false;
+    source.spell = areaSpell;
     centre = spec::Centre::Self;
     for (uint8 i = 0; i < view.effects.size(); ++i)
     {
@@ -269,10 +294,47 @@ bool ShapeAndCentre(Unit* caster, SpellInfo const* spellInfo, bool damageOnly, A
         if (e.present && (e.category != AreaRules::Category::Other || e.persistentArea || e.chainTargets > 1))
         {
             centre = EffectCentre(areaSpell->Effects[i]);
+            source.effect = i;
             break;
         }
     }
     return true;
+}
+
+// CastAreaOf, with the spell and effect whose area it is
+bool PlaceArea(Player* bot, SpellInfo const* spellInfo, Unit* target, AreaRules::Point const* point, bool damageOnly,
+               AreaRules::Area& area, AreaSource& source)
+{
+    if (!spellInfo)
+        return false;
+    AreaRules::Point const self = AreaPointOf(bot);
+    if (GroupClaims::Trap const trap = GroupClaims::TrapSpellOf(spellInfo); trap.spell)
+    {
+        if (damageOnly && !AnyDamage(trap.spell))
+            return false;
+        AreaRules::Shape const own = AreaShapeOf(bot, trap.spell);
+        area.shape = AreaRules::Shape{};
+        area.shape.kind = AreaRules::ShapeKind::Circle;
+        area.shape.radius = std::max(trap.reach, own.kind == AreaRules::ShapeKind::Circle ? own.radius : 0.0f);
+        area.centre = self;
+        area.facing = 0.0f;
+        source.spell = trap.spell;
+        return true;
+    }
+
+    AreaRules::Shape shape;
+    spec::Centre centre = spec::Centre::Self;
+    if (!ShapeAndCentre(bot, spellInfo, damageOnly, shape, centre, source))
+        return false;
+    AreaRules::Point const aim = target ? AreaPointOf(target) : point ? *point : self;
+    AreaRules::Centres at;
+    at.self = &self;
+    at.target = target || point ? &aim : nullptr;
+    at.ground = point ? point : (target ? &aim : nullptr);
+    float const facing = target && target != bot ? bot->GetAngle(target)
+                         : point                 ? bot->GetAngle(point->x, point->y)
+                                                 : bot->GetOrientation();
+    return AreaRules::Place(shape, centre, at, facing, area);
 }
 }  // namespace
 
@@ -291,48 +353,8 @@ AreaRules::Point AreaPointOf(WorldObject const* object)
 bool CastAreaOf(Player* bot, SpellInfo const* spellInfo, Unit* target, AreaRules::Point const* point, bool damageOnly,
                 AreaRules::Area& area)
 {
-    if (!spellInfo)
-        return false;
-    AreaRules::Point const self = AreaPointOf(bot);
-    if (GroupClaims::Trap const trap = GroupClaims::TrapSpellOf(spellInfo); trap.spell)
-    {
-        if (damageOnly && !AnyDamage(trap.spell))
-            return false;
-        AreaRules::Shape const own = AreaShapeOf(bot, trap.spell);
-        area.shape = AreaRules::Shape{};
-        area.shape.kind = AreaRules::ShapeKind::Circle;
-        area.shape.radius = std::max(trap.reach, own.kind == AreaRules::ShapeKind::Circle ? own.radius : 0.0f);
-        area.centre = self;
-        area.facing = 0.0f;
-        return true;
-    }
-
-    AreaRules::Shape shape;
-    spec::Centre centre = spec::Centre::Self;
-    if (!ShapeAndCentre(bot, spellInfo, damageOnly, shape, centre))
-        return false;
-    AreaRules::Point const aim = target ? AreaPointOf(target) : point ? *point : self;
-    AreaRules::Centres at;
-    at.self = &self;
-    at.target = target || point ? &aim : nullptr;
-    at.ground = point ? point : (target ? &aim : nullptr);
-    float const facing = target && target != bot ? bot->GetAngle(target)
-                         : point                 ? bot->GetAngle(point->x, point->y)
-                                                 : bot->GetOrientation();
-    return AreaRules::Place(shape, centre, at, facing, area);
-}
-
-bool AreaHoldsHeld(PlayerbotAI* botAI, AreaRules::Area const& area)
-{
-    for (ObjectGuid const guid : botAI->GetAiObjectContext()->GetValue<GuidVector>("attackers")->RefGet())
-    {
-        Unit* const unit = botAI->GetUnit(guid);
-        if (unit && unit->IsAlive() &&
-            AreaRules::Contains(area, AreaPointOf(unit), unit->GetObjectSize(), unit->GetBoundaryRadius()) &&
-            CombatTarget::BreakableControl(botAI, unit))
-            return true;
-    }
-    return false;
+    AreaSource source;
+    return PlaceArea(bot, spellInfo, target, point, damageOnly, area, source);
 }
 
 Unit* GroundPlaceOf(PlayerbotAI* botAI, SpellInfo const* spellInfo, Unit* target)
@@ -346,13 +368,60 @@ Unit* GroundPlaceOf(PlayerbotAI* botAI, SpellInfo const* spellInfo, Unit* target
     return unit ? unit : target;
 }
 
-bool HeldInCastArea(PlayerbotAI* botAI, SpellInfo const* spellInfo, Unit* target, AreaRules::Point const* point)
+std::uint8_t HeldInCastArea(PlayerbotAI* botAI, SpellInfo const* spellInfo, Unit* target, AreaRules::Point const* point,
+                            std::uint8_t cap, HeldInArea& found)
 {
+    found = HeldInArea{};
+    Player* const bot = botAI ? botAI->GetBot() : nullptr;
+    if (!bot || !spellInfo)
+        return 0;
     Unit* at = target;
     if (target && !point && (spellInfo->Targets & TARGET_FLAG_DEST_LOCATION))
         at = GroundPlaceOf(botAI, spellInfo, target);
-    AreaRules::Area area;
-    return CastAreaOf(botAI->GetBot(), spellInfo, at, point, true, area) && AreaHoldsHeld(botAI, area);
+    AreaSource source;
+    if (!PlaceArea(bot, spellInfo, at, point, true, found.area, source))
+        return 0;
+    found.placed = true;
+
+    // The core's search (Spell::SelectImplicitAreaTargets, SearchChainTargets): a circle at its centre, a chain's
+    // first jump round its first target; a cone as a circle round the bot, its angle read toward the target by
+    // Contains (WorldObjectSpellConeTargetCheck reads the bot's facing now; the press turns to the target first)
+    AreaRules::Shape const& shape = found.area.shape;
+    bool const cone = shape.kind == AreaRules::ShapeKind::Cone;
+    SpellTargetReferenceTypes reference = TARGET_REFERENCE_TYPE_CASTER;
+    ConditionList* conditions = nullptr;
+    if (source.effect < MAX_SPELL_EFFECTS)
+    {
+        SpellEffectInfo const& effect = source.spell->Effects[source.effect];
+        if (!cone)
+            reference = AreaTargetOf(effect).GetReferenceType();
+        conditions = effect.ImplicitTargetConditions;
+    }
+    Position const centre(found.area.centre.x, found.area.centre.y, found.area.centre.z);
+    std::list<WorldObject*> objects;
+    Acore::WorldObjectSpellAreaTargetSearchReason const reason =
+        shape.kind == AreaRules::ShapeKind::Chain ? Acore::WorldObjectSpellAreaTargetSearchReason::Chain
+                                                  : Acore::WorldObjectSpellAreaTargetSearchReason::Area;
+    Acore::WorldObjectSpellAreaTargetCheck check(shape.radius, &centre, bot, bot, source.spell, TARGET_CHECK_ENEMY,
+                                                 conditions, reason, reference);
+    Acore::WorldObjectListSearcher<Acore::WorldObjectSpellAreaTargetCheck> searcher(
+        bot, objects, check, GRID_MAP_TYPE_MASK_CREATURE | GRID_MAP_TYPE_MASK_PLAYER);
+    Cell::VisitObjects(centre.GetPositionX(), centre.GetPositionY(), bot->GetMap(), searcher, shape.radius);
+
+    std::size_t const most = std::min<std::size_t>(cap, found.units.size());
+    for (WorldObject* const object : objects)
+    {
+        if (found.count >= most)
+            break;
+        Unit* const unit = object->ToUnit();
+        if (!unit || !unit->IsAlive() || !CombatTarget::BreakableControl(botAI, unit))
+            continue;
+        if (cone &&
+            !AreaRules::Contains(found.area, AreaPointOf(unit), unit->GetObjectSize(), unit->GetBoundaryRadius()))
+            continue;
+        found.units[found.count++] = unit;
+    }
+    return found.count;
 }
 
 bool AreaIsCone(SpellInfo const* spellInfo)

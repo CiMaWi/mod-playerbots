@@ -124,35 +124,6 @@ void ControlCases()
     // A fear under a cap: fightable whatever the other
     Check(Predicate(feared, {freeOne, feared}, 0) == Refusal::None, "control: a fear under a cap fightable");
 
-    // CF.169 (1): the bot's own control on its way keeps the held bit on for its cast and the grace, the clock wrapping
-    struct Note
-    {
-        std::uint32_t noteMs, spanMs, nowMs;
-        bool live;
-    };
-    std::uint32_t const span = 1500 + HELD_NOTE_GRACE_MS;
-    std::array<Note, 7> const notes = {{
-        {1000, span, 1000, true},
-        {1000, span, 1000 + span - 1, true},
-        {1000, span, 1000 + span, false},
-        {1000, 0, 1000, false},
-        {0xFFFFFF00u, span, 0xFFFFFF10u, true},
-        {0xFFFFFF00u, span, 0x100u, true},
-        {0xFFFFFF00u, span, 0xFFFFFF00u + span, false},
-    }};
-    auto const fails = [&notes](auto live)
-    {
-        int n = 0;
-        for (Note const& x : notes)
-            n += live(x.noteMs, x.spanMs, x.nowMs) != x.live ? 1 : 0;
-        return n;
-    };
-    Check(fails(HeldNoteLive) == 0, "held note: live for its span, wrapping with the clock");
-    Check(fails([](std::uint32_t, std::uint32_t, std::uint32_t) { return false; }) > 0,
-          "mutant refused: the held bit only until the next scan");
-    Check(fails([](std::uint32_t note, std::uint32_t spanMs, std::uint32_t now) { return now < note + spanMs; }) > 0,
-          "mutant refused: a held note that does not wrap");
-
     // Banish: refused alone, beside a free one and on order; a banished unit is no free enemy
     Check(Predicate(banished, {banished}, 0) == Refusal::Cc, "control: banish alone refused");
     Check(Predicate(banished, {freeOne, banished}, 4) == Refusal::Cc, "control: banish refused on order");

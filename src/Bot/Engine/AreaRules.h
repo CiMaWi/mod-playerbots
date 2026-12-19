@@ -310,13 +310,6 @@ inline bool Enough(Shape const& shape, Tally const& tally, std::uint32_t count)
 // (AttackersValue::FreeEnemy, CF.88's bit); with every enemy under a control the area may break one
 inline bool BreaksControl(Tally const& tally, bool freeEnemy) { return tally.controlled && freeEnemy; }
 
-// The cast gate (CF.169 (1)): asked only while the attackers scan found a held and a free enemy (the two stored bits);
-// then the veto above at the spell's own centre
-inline bool GateRefuses(bool heldEnemy, bool freeEnemy, Tally const& tally)
-{
-    return heldEnemy && BreaksControl(tally, freeEnemy);
-}
-
 // The row's rule: enough in the shape, no control broken, no creature woken (I-FP10)
 inline bool Live(Shape const& shape, Tally const& tally, std::uint32_t count, bool freeEnemy)
 {
