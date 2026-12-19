@@ -2774,7 +2774,9 @@ bool RandomPlayerbotMgr::ProcessPersistentBot(Player* bot)
         if (bot->getClass() == CLASS_DEATH_KNIGHT && !GiveDeathKnightStart(bot))
             return true;
 
-        SetValue(botId, "specNo", DrawSpecNo(bot->getClass()));
+        uint32 const specNo = DrawSpecNo(bot->getClass());
+        SetValue(botId, "specNo", specNo);
+        SetValue(botId, "pvpSpecNo", PlayerbotFactory::PairedPvpSpecNo(bot->getClass(), specNo - 1, botId));
         SetEventValue(botId, AsPlayerEvent, 0, 0);
         SetEventValue(botId, LifecycleRules::CreatedEvent, 1, 0);
         LOG_DEBUG("playerbots", "Bot #{} <{}>: created as a player's character", botId, bot->GetName());
@@ -3324,7 +3326,8 @@ void RandomPlayerbotMgr::CopyEventLocked(BotEventCache& cache, std::string const
     CachedEvent const& e = it->second;
 
     // remove expired events
-    if (e.validIn && (NowSeconds() - e.lastChangeTime) >= e.validIn && event != "specNo" && event != "specLink")
+    if (e.validIn && (NowSeconds() - e.lastChangeTime) >= e.validIn && event != "specNo" && event != "specLink" &&
+        event != "pvpSpecNo")
     {
         cache.events.erase(it);
         return;

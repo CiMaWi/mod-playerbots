@@ -230,6 +230,13 @@
             "success": "engine-rules selftest: (\\d+)/\\1 checks passed"
         },
         {
+            "file": "loadout-pairing-selftest.cpp",
+            "includes": [
+                "src/Bot/Factory"
+            ],
+            "success": "loadout-pairing: \\d+ passed, 0 failed"
+        },
+        {
             "file": "spell-id-rules-selftest.cpp",
             "includes": [
                 "src/Ai/Base/Value"

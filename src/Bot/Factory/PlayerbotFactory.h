@@ -81,6 +81,9 @@ public:
     static std::vector<std::vector<uint32>> const& CapLink(uint32 cls, uint32 specNo, uint32 level);
     // The tab that link spends most in (its first step's), -1 without a link
     static int32 CapLinkTree(uint32 cls, uint32 specNo, uint32 level);
+    // The 1-based "pvp" premade paired with the PvE premade specNo (0-based) of a class (LoadoutRules::PairPvpSpec),
+    // 0 when the class has none; the seed is the bot's guid, so the pick stays the same
+    static uint32 PairedPvpSpecNo(uint32 cls, uint32 specNo, uint32 seed);
     // The era reset at a login under a raised cap (GP45): true when a talent group had points to reset
     bool RelearnForCap(uint32 storedSpecNo);
     static void InitTalentsByParsedSpecLink(Player* bot, std::vector<std::vector<uint32>> parsedSpecLink, bool reset);

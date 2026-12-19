@@ -25,6 +25,7 @@
 #include "ItemTemplate.h"
 #include "ItemVisitors.h"
 #include "LifecycleRules.h"
+#include "LoadoutRules.h"
 #include "Log.h"
 #include "LootMgr.h"
 #include "ObjectMgr.h"
@@ -1629,7 +1630,10 @@ uint32 PlayerbotFactory::InitTalentsTree(bool increment /*false*/, bool use_temp
         }
     }
     if ((randomBot || !increment) && specNo + 1 != stored)
+    {
         sRandomPlayerbotMgr.SetValue(bot, "specNo", specNo + 1);
+        sRandomPlayerbotMgr.SetValue(bot, "pvpSpecNo", PairedPvpSpecNo(cls, specNo, bot->GetGUID().GetCounter()));
+    }
     if (reset)
     {
         bot->resetTalents(true);
@@ -1689,7 +1693,9 @@ void PlayerbotFactory::InitTalentsBySpecNo(Player* bot, int specNo, bool reset)
     }
 
     bot->SendTalentsInfoData(false);
-    sRandomPlayerbotMgr.SetValue(bot->GetGUID().GetCounter(), "specNo", (uint32)specNo + 1);
+    uint32 const botId = bot->GetGUID().GetCounter();
+    sRandomPlayerbotMgr.SetValue(botId, "specNo", (uint32)specNo + 1);
+    sRandomPlayerbotMgr.SetValue(botId, "pvpSpecNo", PairedPvpSpecNo(bot->getClass(), specNo, botId));
 }
 
 std::vector<std::vector<uint32>> const& PlayerbotFactory::CapLink(uint32 cls, uint32 specNo, uint32 level)
@@ -1707,6 +1713,23 @@ int32 PlayerbotFactory::CapLinkTree(uint32 cls, uint32 specNo, uint32 level)
 {
     std::vector<std::vector<uint32>> const& link = CapLink(cls, specNo, level);
     return link.empty() ? -1 : int32(link.front()[0]);
+}
+
+uint32 PlayerbotFactory::PairedPvpSpecNo(uint32 cls, uint32 specNo, uint32 seed)
+{
+    if (cls >= MAX_CLASSES)
+        return 0;
+    // the link at the cap level, so the tree (and the pairing) does not change with the bot's level
+    uint32 const cap = sWorld->getIntConfig(CONFIG_MAX_PLAYER_LEVEL);
+    std::vector<LoadoutRules::Premade> premades(MAX_SPECNO);
+    for (uint32 i = 0; i < MAX_SPECNO; ++i)
+    {
+        std::string const& name = sPlayerbotAIConfig.PremadeSpecName[cls][i];
+        int32 const tree = name.empty() ? -1 : CapLinkTree(cls, i, cap);
+        premades[i] = {name, tree, LoadoutRules::RoleOf(cls, tree, name)};
+    }
+    LoadoutRules::Pairing const pairing = LoadoutRules::PairPvpSpec(premades, specNo, seed);
+    return pairing.index < 0 ? 0 : uint32(pairing.index) + 1;
 }
 
 // The cap's link in its order as far as the free points go; a talent the bot holds counts its ranks
@@ -1833,7 +1856,10 @@ bool PlayerbotFactory::RelearnForCap(uint32 storedSpecNo)
         if (bot->GetFreeTalentPoints())
             InitTalents((fill + 2) % 3);
         if (group == active && specNo + 1 != storedSpecNo)
+        {
             sRandomPlayerbotMgr.SetValue(bot, "specNo", specNo + 1);
+            sRandomPlayerbotMgr.SetValue(bot, "pvpSpecNo", PairedPvpSpecNo(cls, specNo, bot->GetGUID().GetCounter()));
+        }
     }
     bot->ActivateSpec(active);
 
