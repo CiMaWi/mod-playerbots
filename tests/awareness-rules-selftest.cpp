@@ -6260,6 +6260,61 @@ void TestWs16cMember()
     ReportAw12("WS16c: a member's worth more never lowers ours nor loses a take", INVARIANT_CASES, bolder, seed);
 }
 
+// Groups-guilds WS18b (WS.61): a fight is helped by a group member or an ally in the scene, not by a group far away;
+// on an instance's map a group of more than one still counts (AW.50). A member alone judges, flees and learns its
+// worth as a solo bot (it fought alone)
+void TestWs18bBeside()
+{
+    Seen const target = Foe(101, 0, BOT);
+    SceneCounts const alone = CountScene(Build({target}, 101), 101);
+    SceneCounts const member = CountScene(Build({target, Friend(110, Kind::Group, 3.0f, 3.0f)}, 101), 101);
+    SceneCounts const ally = CountScene(Build({target, Friend(112, Kind::Player, 6.0f, 1.0f, 101)}, 101), 101);
+    SceneCounts const guard = CountScene(Build({target, Friend(111, Kind::Guard, 50.0f, 0.0f)}, 101), 101);
+    Check(!FightBeside(alone, false) && FightBeside(member, false) && FightBeside(ally, false) && guard.guards == 1 &&
+              !FightBeside(guard, false),
+          "WS18b: outside an instance a member or an ally that fights the bot's enemy in the scene is beside the "
+          "bot; nobody in it, or a guard alone, is not");
+    Check(FightBeside(alone, true) && FightBeside(guard, true),
+          "WS18b: on an instance's map a group of more than one is beside the bot with nobody in the scene");
+
+    FightInput fight;
+    fight.worth = 2.0;
+    fight.playerClass = 1;
+    fight.level = 24;
+    fight.count = 3;
+    for (std::uint8_t i = 0; i < fight.count; ++i)
+    {
+        fight.units[i].guid = 7 + i;
+        fight.units[i].levelDiff = 2;
+    }
+    FightInput solo = fight;
+    fight.helped = FightBeside(alone, false);
+    FightAnswer const lone = JudgeFight(fight);
+    FightAnswer const single = JudgeFight(solo);
+    Check(lone.scope == FightScope::Judged && lone.verdict == FightVerdict::Leave && single.scope == lone.scope &&
+              single.verdict == lone.verdict,
+          "WS18b: a member alone in the world, three creatures 2 levels above: judged and left, as a solo bot");
+    fight.helped = FightBeside(member, false);
+    Check(JudgeFight(fight).scope == FightScope::Helped && JudgeFight(fight).verdict == FightVerdict::Stay,
+          "WS18b: the same fight with its mate in the scene: helped, it stays");
+    fight.helped = FightBeside(alone, true);
+    fight.instanced = true;
+    Check(JudgeFight(fight).scope == FightScope::Helped && JudgeFight(fight).verdict == FightVerdict::Stay,
+          "WS18b: the same fight of a group on an instance's map, nobody in the scene: helped as before");
+
+    FightLesson lesson;
+    lesson.closed = true;
+    lesson.lowestPct = 40.0f;
+    lesson.enemies = 3;
+    lesson.beside = FightBeside(alone, false);
+    FightLesson helped = lesson;
+    helped.beside = FightBeside(member, false);
+    Check(LearnsFrom(lesson) && std::string(LessonWord(lesson, false, false, false, false)) == "learned" &&
+              !LearnsFrom(helped) && std::string(LessonWord(helped, false, false, false, false)) == "beside",
+          "WS18b: a member alone in the world learns its worth from the fight; with its mate in the scene the "
+          "lesson word is beside");
+}
+
 void TestAw12Generated()
 {
     constexpr std::uint32_t seed = SEED + 12;
@@ -11856,6 +11911,36 @@ void TestAw56Replay(char const* file)
 }
 
 // LT1b: the trail the bot keeps as it walks (it feeds the flight's entry)
+// AT61 (§3.13 rule 2): the bot's own fight time is the plain mean of its won fights against one creature, 10 s before
+// the first; a death, a flight, a split or logout, a second enemy or a player teach it nothing
+void TestAt61FightTime()
+{
+    FightTime time;
+    Check(FightSecondsOf(time) == FIGHT_SECONDS_FIRST, "AT61: before any fight the fight time is not 10 s");
+    FightLesson won;
+    won.closed = true;
+    won.enemies = 1;
+    won.lowestPct = 60.0f;
+    time = Timed(time, won, false, 6000);
+    Check(FightSecondsOf(time) == 6.0f, "AT61: one won fight of 6 s does not give 6 s");
+    FightLesson died = won;
+    died.died = true;
+    FightLesson split = won;
+    split.closed = false;
+    FightLesson two = won;
+    two.enemies = 2;
+    FightLesson player = won;
+    player.creaturesOnly = false;
+    FightTime const kept = time;
+    for (FightLesson const& fight : {died, split, two, player})
+        time = Timed(time, fight, false, 30000);
+    time = Timed(time, won, true, 30000);
+    Check(time.won == kept.won && time.seconds == kept.seconds,
+          "AT61: a death, a split, a second enemy, a player or a flight counts toward the fight time");
+    time = Timed(time, won, false, 12000);
+    Check(FightSecondsOf(time) == 9.0f, "AT61: won fights of 6 s and 12 s do not give 9 s");
+}
+
 void TestLt1bTrail()
 {
     // The walk in from 60 yd south; a step under TRAIL_STEP_YARDS keeps nothing
@@ -15170,6 +15255,7 @@ int main(int argc, char** argv)
     TestAw12Named();
     TestAw12Generated();
     TestWs16cMember();
+    TestWs18bBeside();
     TestReplay(argc > 2 ? argv[2] : "tests/data/aw-fights.tsv");
     TestAw53Named();
     TestAs34Side();
@@ -15210,6 +15296,7 @@ int main(int argc, char** argv)
     TestAt4aNamed();
     TestAt4aPrice();
     TestLt1bTrail();
+    TestAt61FightTime();
     TestAw56Replay(argc > 2 ? argv[2] : "tests/data/aw-fights.tsv");
     TestAt4bReplay(argc > 4 ? argv[4] : "tests/data/aw-fights-multi.tsv");
     TestAt5aNamed();

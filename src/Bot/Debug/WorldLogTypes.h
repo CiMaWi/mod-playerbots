@@ -98,6 +98,9 @@ enum class DecisionKind : uint8_t
     Take,             // dungeons (WD27): a party member's take of its dungeon's quest before the set-out, choice
                       // dungeon_quest, reason taken or why not (no_giver, unreachable, refused, not_offered); value
                       // the giver's yards from the meeting place, ref the quest
+    Earn,             // economy (EC4): the earning rate e a bot's rules read, at login (choice login) and at each
+                      // closed hour of its income record (roll); reason own, stored or band; value e, alternatives
+                      // the band's e and the record's minutes
     CombatHold,       // casttrace (CF14b, CF.142): the crowd-control pick passed a unit over, choice the first failing
                       // test's word, reason the tool, value the fight's danger; spell, guid; ref the unit's entry
     CombatRelieve,    // casttrace (CF14d, CF.152): relieve's pick passed a unit over, combat_hold's layout (value 0)
@@ -112,7 +115,7 @@ enum class DecisionKind : uint8_t
                       // limit, pull or lead, value the share in %; ref the creature's entry
 };
 
-constexpr size_t DECISION_KIND_COUNT = 56;
+constexpr size_t DECISION_KIND_COUNT = 57;
 // clang-format off: a grid of five words per line
 constexpr std::array<std::string_view, DECISION_KIND_COUNT> DECISION_KIND_WORDS = {
     "rpg_status",      "route",           "trip",            "errand",          "inn",
@@ -125,8 +128,8 @@ constexpr std::array<std::string_view, DECISION_KIND_COUNT> DECISION_KIND_WORDS 
     "leave",           "population",      "quest_field",     "assemble",        "offer",
     "fight",           "engine",          "plan_moment",     "strength",        "qgroup",
     "share",           "follow",          "dungeon",         "walk",            "recover",
-    "take",            "combat_hold",     "combat_relieve",  "big_cooldown",    "threat_hold",
-    "threat_shift"};
+    "take",            "earn",            "combat_hold",     "combat_relieve",  "big_cooldown",
+    "threat_hold",     "threat_shift"};
 // clang-format on
 static_assert(static_cast<size_t>(DecisionKind::ThreatShift) + 1 == DECISION_KIND_COUNT,
               "a word for every decision kind");

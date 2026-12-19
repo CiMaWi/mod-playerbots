@@ -34,7 +34,13 @@ private:
     // A bot that keeps its possessions buys from its spare gold, per equipment slot, the vendor's upgrade worth most
     // above its price, and wears it (gear WG5)
     void BuyGearByWorth(Creature* vendor, ObjectGuid vendorguid, VendorItemData const* tItems, GearVisit& visit);
-    bool BuyItem(VendorItemData const* tItems, ObjectGuid vendorguid, ItemTemplate const* proto);
+    // Buys one of the item at the slot of the offer the action chose, not the first slot with the item id (WCT4)
+    bool BuyItem(VendorItemData const* tItems, ObjectGuid vendorguid, ItemTemplate const* proto,
+                 VendorItem const* chosen);
+    // The gold the offer charges: nothing for a token-only offer (BuyPriceRules.h)
+    uint32 GoldCharged(VendorItem const* tItem, ItemTemplate const* proto, Creature* vendor) const;
+    // The first offer of the item the bot can pay (tokens and gold), or null; a named command has no offer yet
+    VendorItem const* ChooseOffer(Creature* vendor, ItemTemplate const* proto) const;
     /** True if the vendor has stock and the bot can pay the extended cost; gold is checked by the core. */
     bool CanAfford(VendorItem const* tItem, ItemTemplate const* proto, Creature* vendor) const;
     bool TradeItem(FindItemVisitor* visitor, int8 slot);

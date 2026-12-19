@@ -4,8 +4,9 @@
  * or (at your option) any later version.
  */
 
-// Camp groups in the quest executor (groups-guilds WS.40-WS.42): the camp trigger, a party stop's mates and the step
-// to them, and awareness's judgement of a target with the danger entry it writes. Split from NewRpgQuestExec.cpp
+// Camp groups in the quest executor (groups-guilds WS.40-WS.42): the sight trigger's camp moments, a party stop's
+// mates and the step to them, and awareness's judgement of a target with the danger entry it writes. Split from
+// NewRpgQuestExec.cpp
 
 #include "NewRpgQuestCamp.h"
 
@@ -14,6 +15,7 @@
 #include <ctime>
 #include <optional>
 #include <string_view>
+#include <unordered_map>
 #include <variant>
 #include <vector>
 
@@ -21,7 +23,6 @@
 #include "AwarenessRules.h"
 #include "BotTravel.h"
 #include "Creature.h"
-#include "DungeonAsk.h"
 #include "EliteQuestRules.h"
 #include "EventLog.h"
 #include "GoalInterface.h"
@@ -29,23 +30,30 @@
 #include "HeldTrip.h"
 #include "NewRpgAction.h"
 #include "NewRpgInfo.h"
+#include "NewRpgSoughtTarget.h"
 #include "NewRpgStatusEnd.h"
 #include "ObjectAccessor.h"
+#include "PerfMonitor.h"
 #include "PlannerBotState.h"
 #include "PlannerService.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
+#include "QuestExecRules.h"
+#include "QuestGroupBoard.h"
 #include "QuestGroupConfig.h"
 #include "QuestGroupRules.h"
 #include "QuestTakeRules.h"
 #include "Steering.h"
+#include "TestConstraints.h"
+#include "ThreatManager.h"
 #include "Timer.h"
+#include "UpkeepRules.h"
 #include "WorldLog.h"
 #include "WorldLogFormat.h"
 
-using NewRpgInternal::CampTrigger;
+using NewRpgInternal::AskBotsSeen;
 using NewRpgInternal::QUEST_SCAN_YARDS;
 
 namespace
@@ -60,80 +68,148 @@ void Trace(Player* bot, std::string_view choice, std::string_view reason, float 
         botAI->ChainOn();
 }
 
-// Groups and guilds WS13c: whether the other bot's running quest order seeks the creature kind (its published need:
-// the order's seeks, kills and drops alike). The other is on the bot's map, so its map thread is the bot's
-bool SeeksKind(Player* other, uint32 entry)
+// Groups-guilds WS18e (WS.50): a mate present by the members' views, as the party wait counts them (PartyStepAt): on
+// the bot's map, in the world, alive and not in an interlude
+bool Present(Player* bot, Player* member)
 {
-    PlayerbotAI* ai = GET_PLAYERBOT_AI(other);
-    auto const* doing = ai ? std::get_if<NewRpgInfo::DoQuest>(&ai->rpgInfo.data) : nullptr;
-    if (!doing || !doing->order)
+    return member && member != bot && member->IsInWorld() && member->GetMap() == bot->GetMap() && member->IsAlive() &&
+           !QuestGroupBoard::InInterlude(member);
+}
+
+// Groups-guilds WS18h (plan 3.12 point 5): a mate rests: out of combat and not full, below LowHealth or MediumMana or
+// seated with a regen aura (Upkeep::RestGoesOn; the seat as BridgeBotState reads it). Read on the mate's map thread,
+// which is the bot's (Present)
+bool Rests(Player* mate)
+{
+    if (mate->IsInCombat())
         return false;
-    for (Planner::QuestOrderSeek const& seek : doing->order->seeks)
-        if (!seek.object && seek.entry == entry)
-            return true;
-    return false;
+    float const mana = mate->GetMaxPower(POWER_MANA) ? mate->GetPowerPct(POWER_MANA) : -1.0f;
+    bool const seated = mate->IsSitState() &&
+                        (mate->HasAuraType(SPELL_AURA_MOD_REGEN) || mate->HasAuraType(SPELL_AURA_MOD_POWER_REGEN));
+    return Upkeep::RestGoesOn(seated, mate->GetHealthPct(), mana, !mate->IsAlive(),
+                              static_cast<float>(sPlayerbotAIConfig.LowHealth),
+                              static_cast<float>(sPlayerbotAIConfig.MediumMana));
+}
+
+// Questing-2 QS16a: awareness's `decision target left <reason>` row, at most once per creature and minute (rows: the
+// last row's time per creature), as the grind writes it (GrindTargetValue::Takes)
+void NoteLeftRow(Player* bot, std::unordered_map<uint64, std::time_t>& rows, Creature* creature,
+                 AwarenessRules::TargetAnswer const& answer)
+{
+    uint64 const guid = creature->GetGUID().GetRawValue();
+    std::time_t const now = std::time(nullptr);
+    auto const last = rows.find(guid);
+    if (!AwarenessRules::RowDue(last == rows.end() ? 0 : static_cast<std::int64_t>(last->second), now))
+        return;
+    std::erase_if(rows, [now](auto const& row) { return AwarenessRules::RowDue(row.second, now); });
+    rows[guid] = now;
+    // Awareness AT2a: what the watcher's sentence needs: ref the target's entry, ours, the other enemies, and the first
+    // joiners as `<clause>` <entry>
+    WorldLogFormat::Alternatives alternatives{{"ours", static_cast<float>(answer.ours) / 1000.0f},
+                                              {"others", static_cast<float>(answer.others)}};
+    for (AwarenessRules::Joiner const& joiner : answer.named)
+        if (joiner.clause != AwarenessRules::JoinClause::None)
+            alternatives.Add({AwarenessRules::Word(joiner.clause), static_cast<float>(joiner.entry)});
+    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Target, "left", AwarenessRules::Word(answer.reason),
+                       static_cast<float>(answer.weight) / 1000.0f, alternatives, creature->GetEntry());
 }
 }  // namespace
 
 namespace NewRpgInternal
 {
-// Groups and guilds WS16d-2, the camp trigger (WS.41, in place of WS13c's trigger 1): the bot on a field order passes
-// over `creature`, tapped by another (cause Tap) or left by awareness's judgement (cause Left), and a bot on its map
-// within CampYards of the creature works an order that seeks its kind too: the best fit with the bot's party (WS17d),
-// then the nearest, of the tapper and the players the bot sees (its "nearest friendly players", a look the AI keeps
-// anyway). One search a look at most
-// (`lookMs`, the scan's QUEST_SCAN_MS), so a pack judged creature by creature asks once; the board's Ask holds the
-// free test, the interlude refusal and the pair limit
-void CampTrigger(PlayerbotAI* botAI, Player* bot, Creature* creature, QuestGroupBoard::Trigger cause, uint32& lookMs)
+// Groups and guilds WS18d (WS.58, WS.63), the sight trigger at the executor's camp moments (WS16d-2's, kept as
+// moments): the lone bot on a field order passes over a target another tapped (cause Tap; the tapper a candidate, in
+// sight or not) or awareness left (cause Left) and asks the best fit of the players it sees within AskYards
+// (QuestGroupBoard::AskBotsSeen). One look a QUEST_SCAN_MS at most (`lookMs`), so a pack judged creature by creature
+// asks once
+void AskBotsSeen(PlayerbotAI* botAI, Player* bot, Player* tapper, QuestGroupBoard::Trigger cause, uint32& lookMs)
+{
+    uint32 const now = getMSTime();
+    if ((lookMs && getMSTimeDiff(lookMs, now) < QUEST_SCAN_MS) || bot->GetGroup() || !QuestGroupBoard::MayForm(botAI))
+        return;
+    lookMs = now ? now : 1;
+    QuestGroupBoard::Instance().AskBotsSeen(bot, cause, nullptr, tapper);
+}
+
+// Groups and guilds WS19f (WS.74): a lone bot working a field order has no planner moment for minutes, so a group that
+// comes into sight meanwhile was never asked (lab31 w8). Its scan that holds nothing looks too, cause Sight, at most
+// every SightSeconds (QuestGroupRules::SightDue): the cheap gates and the stamp first, then the board's look (its
+// gates, the AI's "nearest friendly players", the ask that builds the bot's inputs only when it is taken). A look that
+// saw a player within AskYards and asked nobody writes `decision:qgroup unasked`, reason the gate that refused (once
+// a look; `pair` writes nothing: that pair's ask or refusal has its rows)
+void SightLook(PlayerbotAI* botAI, Player* bot, uint32& lookMs)
+{
+    uint32 const now = getMSTime();
+    if (bot->GetGroup() || !QuestGroupBoard::MayForm(botAI) ||
+        !Planner::QuestGroupRules::SightDue(lookMs, getMSTimeDiff(lookMs, now), QuestGroupConfigStorage().SightSeconds))
+        return;
+    lookMs = now ? now : 1;
+    PerfMonitorScope const row(PerfMonitor::IsEnabled() ? sPerfMonitor.acquire(PERF_MON_TOTAL, "planner qgroup sight")
+                                                        : nullptr);
+    std::string_view gate;
+    if (!QuestGroupBoard::Instance().AskBotsSeen(bot, QuestGroupBoard::Trigger::Sight, nullptr, nullptr, &gate) &&
+        !gate.empty() && gate != "reach" && gate != "pair")
+        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::QGroup, "unasked", gate, 0.0f, {}, 0);
+}
+
+// Planner-3 PV7 (PV.2), the spawn trigger: the bot waits at its empty node for its target's respawn
+// (QuestFieldExec::AwaitsRespawn), and a bot within SPAWN_YARDS of it waits there too for a creature kind its order
+// seeks: the two would compete for the one spawn, as a party both are credited by its kill. Its own owner beside the
+// sight trigger (WS18d): the partner is the nearest such waiter, not the best fit in sight. One search a look at most
+// (`lookMs`, the scan's QUEST_SCAN_MS); the board's Ask holds the free test, the interlude refusal and the pair limit
+void SpawnTrigger(PlayerbotAI* botAI, Player* bot, Planner::QuestOrderRun const& run, uint32& lookMs)
 {
     uint32 const now = getMSTime();
     if ((lookMs && getMSTimeDiff(lookMs, now) < QUEST_SCAN_MS) || !QuestGroupBoard::MayForm(botAI))
         return;
     lookMs = now ? now : 1;
-    float const reach = static_cast<float>(QuestGroupConfigStorage().CampYards);
-    uint32 const entry = creature->GetEntry();
-    auto const fits = [bot, creature, reach, entry](Player* other)
+    auto const waitsWith = [&run](Player* other)
     {
-        return other && other != bot && other->IsInWorld() && other->GetMap() == bot->GetMap() &&
-               other->GetDistance(creature) <= reach && SeeksKind(other, entry);
+        PlayerbotAI* const ai = GET_PLAYERBOT_AI(other);
+        auto const* doing = ai ? std::get_if<NewRpgInfo::DoQuest>(&ai->rpgInfo.data) : nullptr;
+        if (!doing || !doing->order || !Planner::QuestFieldExec::AwaitsRespawn(*doing->order))
+            return false;
+        for (Planner::QuestOrderSeek const& theirs : doing->order->seeks)
+            for (Planner::QuestOrderSeek const& ours : run.seeks)
+                if (!theirs.object && !ours.object && theirs.entry == ours.entry)
+                    return true;
+        return false;
     };
-    // WS17d (WS.51): the best fit with the bot's party among those in reach, then the nearest, then the lower guid; the
-    // tapper has no first place. Each candidate's seat is a Player read, O(the bots in reach)
-    namespace Rules = Planner::QuestGroupRules;
-    std::vector<Rules::Seat> mine{DungeonAsk::SeatOf(bot)};
-    if (Group* group = bot->GetGroup())
-        for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
-            if (Player* member = ref->GetSource(); member && member != bot)
-                mine.push_back(DungeonAsk::SeatSeenBy(member, bot));  // a member on another map: its class
     Player* partner = nullptr;
-    Rules::Partner best;
-    auto const consider = [&](Player* other)
+    float nearest = SPAWN_YARDS;
+    for (ObjectGuid const& guid : botAI->GetAiObjectContext()->GetValue<GuidVector>("nearest friendly players")->Get())
     {
-        if (!fits(other))
-            return;
-        Rules::Partner const candidate{Rules::Fit(DungeonAsk::SeatOf(other), mine, QuestGroupConfigStorage()),
-                                       other->GetDistance(creature), other->GetGUID().GetRawValue()};
-        if (!partner || Rules::BetterPartner(candidate, best))
+        Player* const other = ObjectAccessor::GetPlayer(*bot, guid);
+        if (!other || other == bot || !other->IsInWorld() || other->GetMap() != bot->GetMap())
+            continue;
+        float const yards = bot->GetDistance(other);
+        if (yards <= nearest && waitsWith(other))
         {
             partner = other;
-            best = candidate;
+            nearest = yards;
         }
-    };
-    consider(creature->GetLootRecipient());
-    for (ObjectGuid const& guid : botAI->GetAiObjectContext()->GetValue<GuidVector>("nearest friendly players")->Get())
-        consider(ObjectAccessor::GetPlayer(*bot, guid));
+    }
     if (partner)
-        QuestGroupBoard::Instance().NoteCamp(bot, partner, cause);
+        QuestGroupBoard::Instance().AskSpawnMate(bot, partner);
 }
 
-// Groups-guilds WS17f (WS.49): `QuestGroup spot` (id the stop's node; amount 0 set, 1 moved) and `quest_exec spot`
-// (reason set or move, value the member's yards to the spot, alternatives the spot's x, y and node) by the member that
-// set or moved it, outside the board's lock
-void NoteSpot(Player* bot, uint32 node, bool moved, float x, float y, uint32 questId)
+// Groups-guilds WS17f (WS.49): `QuestGroup spot` (id the stop's node; amount 0 set, 1 moved, WS19a 2 dead: moved on
+// from a node with nothing left to another node of the place) and `quest_exec spot` (reason set, move or dead, value
+// the member's yards to the spot, alternatives the spot's x, y and node: the stop's, for dead the place's node it went
+// to) by the member that set or moved it, outside the board's lock
+enum class SpotHow : uint8
 {
-    EventLog::Emit(bot, EventLog::EventType::QuestGroup, "spot", node, moved ? 1 : 0);
-    Trace(bot, "spot", moved ? "move" : "set", bot->GetExactDist2d(x, y), questId,
-          {{"x", x}, {"y", y}, {"node", static_cast<float>(node)}});
+    Set = 0,
+    Move = 1,
+    Dead = 2
+};
+
+void NoteSpot(Player* bot, uint32 node, SpotHow how, float x, float y, uint32 questId, uint32 to = 0)
+{
+    EventLog::Emit(bot, EventLog::EventType::QuestGroup, "spot", node, static_cast<uint8>(how));
+    char const* const reason = how == SpotHow::Dead ? "dead" : (how == SpotHow::Move ? "move" : "set");
+    Trace(bot, "spot", reason, bot->GetExactDist2d(x, y), questId,
+          {{"x", x}, {"y", y}, {"node", static_cast<float>(how == SpotHow::Dead ? to : node)}});
 }
 
 // Groups-guilds WS17f (WS.50): at a party stop a member begins no fight until the members with it (present, within
@@ -216,9 +292,13 @@ Planner::QuestGroupRules::PartyStep PartyStepAt(Player* bot, Planner::QuestOrder
 
 std::optional<Planner::QuestFieldExec::SpotChoice> AskSpot(Player* bot, Planner::QuestOrderRun& run,
                                                            std::vector<Planner::QuestFieldExec::Candidate>& candidates,
-                                                           uint32 questId)
+                                                           uint32 questId, bool moveOn)
 {
-    if (!run.order.node || !bot->GetGroup())
+    // WS19a (WS.71): the spot belongs to a field order at a node's point (HasPoint). A hand-in or take order with kills
+    // on its way keeps its own aim and its own picks (WS19a run 3: the spot as a hand-in order's place held every
+    // member at the idle spot, never arrived, until the order's walk bound; with the spot's answer only as its place's
+    // gate, Walk still turned a member with a kill beyond helpYards back to the idle spot)
+    if (!run.order.node || !bot->GetGroup() || !Planner::QuestFieldExec::HasPoint(run))
         return std::nullopt;
     float const x = bot->GetPositionX();
     float const y = bot->GetPositionY();
@@ -239,7 +319,7 @@ std::optional<Planner::QuestFieldExec::SpotChoice> AskSpot(Player* bot, Planner:
     if (run.waitSpot != GROUP_SPOT_PLACE || std::hypot(run.waitX - view.x, run.waitY - view.y) > 1.0f)
         Planner::QuestFieldExec::TakePlace(run, GROUP_SPOT_PLACE, view.x, view.y, view.z);
     if (view.set)
-        NoteSpot(bot, run.order.node, false, view.x, view.y, questId);
+        NoteSpot(bot, run.order.node, SpotHow::Set, view.x, view.y, questId);
     Planner::QuestFieldExec::Spot spot;
     spot.set = true;
     spot.node = run.order.node;
@@ -248,11 +328,35 @@ std::optional<Planner::QuestFieldExec::SpotChoice> AskSpot(Player* bot, Planner:
     float const help = AwarenessRules::STRENGTH.helpYards;
     Planner::QuestFieldExec::SpotChoice choice =
         Planner::QuestFieldExec::SpotAnswer(candidates, spot, x, y, view.idle, help);
+    using Planner::QuestFieldExec::SpotWord;
+    // WS19a (WS.71): a look with nothing at all, the member at the group's idle spot: the spot moves on to the next
+    // node of the place, or the group waits (SpotAnswer over the place, on the board under its lock, so two members do
+    // not move it twice). The member reads its own place only for such a look (Planner::StopPlace)
+    if (moveOn && choice.word == SpotWord::Stay && candidates.empty() && view.idle &&
+        std::hypot(x - view.x, y - view.y) <= help)
+    {
+        std::vector<Planner::QuestFieldExec::PlaceNode> place;
+        uint32 const leftUntil = Planner::StopPlace(bot, run, view.at, place);
+        Planner::QuestFieldExec::SpotChoice const on = QuestGroupBoard::Instance().MoveSpotOn(
+            bot->GetGUID().GetRawValue(), run.order.node, view.at, place, leftUntil, x, y);
+        if (on.word == SpotWord::Next)
+        {
+            Planner::QuestFieldExec::TakePlace(run, GROUP_SPOT_PLACE, on.x, on.y, on.z);
+            NoteSpot(bot, run.order.node, SpotHow::Dead, on.x, on.y, questId, on.node);
+        }
+        return on.word == SpotWord::Next || on.word == SpotWord::Wait ? on : choice;
+    }
     // WS17f (WS.50): a take at a party stop waits for a party that holds together with the member (PartyStepAt): a
     // member not with one walks to the spot (its wait begins there), one there stands until the party holds (the look's
-    // candidates stay a find, so the stop is not dry)
-    using Planner::QuestFieldExec::SpotWord;
-    if (run.order.party && (choice.word == SpotWord::Take || choice.word == SpotWord::Move))
+    // candidates stay a find, so the stop is not dry). WS18e-b: a party stop by the plan's mark or by the node's danger
+    // entry in the member's memory (QuestGroupRules::PartyStop)
+    if (choice.word != SpotWord::Take && choice.word != SpotWord::Move)
+        return choice;
+    bool dangerKnown = false;
+    if (PlayerbotAI* const botAI = GET_PLAYERBOT_AI(bot); botAI && botAI->planner.goals)
+        for (Planner::GoalApply::DangerSeen const& seen : botAI->planner.goals->danger)
+            dangerKnown = dangerKnown || seen.entry.node == run.order.node;
+    if (Planner::QuestGroupRules::PartyStop(run.order.party, dangerKnown))
     {
         bool const there = bot->GetExactDist2d(view.x, view.y) <= help;
         Planner::QuestGroupRules::PartyStep const step =
@@ -264,13 +368,40 @@ std::optional<Planner::QuestFieldExec::SpotChoice> AskSpot(Player* bot, Planner:
             choice.y = view.y;
         }
     }
+    // WS18h (plan 3.12 point 5): the rest hold. A take at the group's stop, out of combat, waits while a present mate
+    // within helpYards rests (Rests), at most WaitSeconds a wait (QuestGroupRules::RestStepOf on the member's board
+    // row), and says so once a wait (`quest_exec wait_rest`, reason `wait` when its clock starts, `over` when it ran
+    // out; value the mates resting, the node in the alternatives). An assist (a mate already fights) and the combat
+    // engine's own fights come before the look; the candidates stay a find, as the party wait's
+    if ((choice.word == SpotWord::Take || choice.word == SpotWord::Move) && !bot->IsInCombat())
+    {
+        uint32 resting = 0;
+        if (Group* const group = bot->GetGroup())
+            for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+            {
+                Player* const mate = ref->GetSource();
+                if (Present(bot, mate) && mate->GetExactDist2d(bot) <= help && Rests(mate))
+                    ++resting;
+            }
+        QuestGroupBoard::RestHold const rest =
+            QuestGroupBoard::Instance().NoteRestWait(bot->GetGUID().GetRawValue(), run.order.node, resting != 0);
+        if (rest.begun || rest.over)
+            Trace(bot, "wait_rest", rest.over ? "over" : "wait", static_cast<float>(resting), questId,
+                  {{"node", static_cast<float>(run.order.node)}});
+        if (rest.hold)
+        {
+            choice.word = SpotWord::Stay;
+            choice.x = view.x;
+            choice.y = view.y;
+        }
+    }
     return choice;
 }
 
 void MoveSpot(Player* bot, Planner::QuestOrderRun const& run, float x, float y, float z, uint32 questId)
 {
     if (QuestGroupBoard::Instance().MoveSpot(bot->GetGUID().GetRawValue(), run.order.node, x, y, z))
-        NoteSpot(bot, run.order.node, true, x, y, questId);
+        NoteSpot(bot, run.order.node, SpotHow::Move, x, y, questId);
 }
 }  // namespace NewRpgInternal
 
@@ -317,6 +448,10 @@ bool NewRpgDoQuestAction::StepToSpot(NewRpgInfo::DoQuest& data)
         spotWord = 0;  // there: the next look answers anew
         return false;
     }
+    // WS19a (WS.71): a member on its way to the group's spot is not quiet: the spot is where the group works, and a
+    // spot moved on to the place's next node may stand a longer walk off than the look time (WS19a run 2: the quick
+    // quiet ended the order dry on a 195 yd walk, and with it the group's stop). The quiet counts from the arrival
+    data.order->lastFound = Planner::QuestFieldExec::Stamp(getMSTime());
     // One aim per spot: the walk is begun once (one `to_spot` row), not anew each tick
     bool const walking = data.walkDest != WorldPosition() && !data.walkToTarget &&
                          std::hypot(data.walkDest.GetPositionX() - spotX, data.walkDest.GetPositionY() - spotY) <= 1.0f;
@@ -363,26 +498,142 @@ Planner::TargetJudgement NewRpgDoQuestAction::Judge(NewRpgInfo::DoQuest& data, C
         Planner::QuestOrderRun& run = *data.order;
         if (run.order.word == Planner::QuestOrderWord::Field && run.arrivedAt &&
             Planner::QuestFieldExec::NoteLeft(run, answer.weight, bot->GetLevel()))
+        {
             Planner::NoteDangerJudged(botAI, data.order->order, data.order->left);
-        // Groups and guilds WS16d-2, the camp trigger's cause left (WS.41), at every judgement (not only its row): a
-        // partner within reach makes the camp a party's
-        CampTrigger(botAI, bot, creature, QuestGroupBoard::Trigger::Left, campLookMs);
+            // Groups and guilds WS18d (WS.63): a new `left` judgement (a new lowest fight left) forgets the bot's
+            // refusals, before the ask below: the camp the pair was refused at is no longer what it was
+            QuestGroupBoard::Instance().ClearAsked(bot);
+        }
+        // Groups and guilds WS16d-2, WS18d: the sight trigger's cause left (WS.41), at every judgement (not only its
+        // row), one look a QUEST_SCAN_MS
+        AskBotsSeen(botAI, bot, nullptr, QuestGroupBoard::Trigger::Left, campLookMs);
     }
-    std::time_t const now = std::time(nullptr);
-    auto const last = leftRows.find(guid);
-    if (AwarenessRules::RowDue(last == leftRows.end() ? 0 : static_cast<std::int64_t>(last->second), now))
-    {
-        std::erase_if(leftRows, [now](auto const& row) { return AwarenessRules::RowDue(row.second, now); });
-        leftRows[guid] = now;
-        // Awareness AT2a: what the watcher's sentence needs: ref the target's entry, ours, the other enemies, and
-        // the first joiners as `<clause>` <entry>
-        WorldLogFormat::Alternatives alternatives{{"ours", static_cast<float>(answer.ours) / 1000.0f},
-                                                  {"others", static_cast<float>(answer.others)}};
-        for (AwarenessRules::Joiner const& joiner : answer.named)
-            if (joiner.clause != AwarenessRules::JoinClause::None)
-                alternatives.Add({AwarenessRules::Word(joiner.clause), static_cast<float>(joiner.entry)});
-        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Target, "left", AwarenessRules::Word(answer.reason),
-                           static_cast<float>(answer.weight) / 1000.0f, alternatives, creature->GetEntry());
-    }
+    NoteLeftRow(bot, leftRows, creature, answer);
     return Planner::TargetJudgement::Left;
+}
+
+Planner::TargetJudgement NewRpgDoQuestAction::JudgeAssist(Creature* creature)
+{
+    // As Judge, without what an order's judgement writes: a mate's foe is not a target of the order's node, so one
+    // awareness leaves neither counts toward the order's danger end nor writes a danger entry (WS18e)
+    if (bot->IsFriendlyTo(creature))
+        return Planner::TargetJudgement::Unasked;
+    AwarenessRules::TargetAnswer const answer = Awareness::JudgeTarget(botAI, creature->GetGUID().GetRawValue());
+    if (answer.take)
+        return Planner::TargetJudgement::Take;
+    if (answer.reason == AwarenessRules::TargetReason::Unknown)
+        return Planner::TargetJudgement::Unknown;
+    NoteLeftRow(bot, leftRows, creature, answer);
+    return Planner::TargetJudgement::Left;
+}
+
+bool NewRpgDoQuestAction::AssistHolds(Creature* creature) const
+{
+    ThreatManager const& threat = creature->GetThreatMgr();
+    if (threat.IsThreatenedBy(bot))
+        return true;
+    if (Group* const group = bot->GetGroup())
+        for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+            if (Player* const member = ref->GetSource(); Present(bot, member) && threat.IsThreatenedBy(member))
+                return true;
+    return false;
+}
+
+bool NewRpgDoQuestAction::EndAssist(NewRpgInfo::DoQuest& data, Creature* creature)
+{
+    // Groups-guilds WS18e: a mate's foe is held while it fights a present member or the bot (no order's validity: it
+    // is off the order); one no longer in such a fight, or tapped by another group, is let go, not passed over
+    if (SoughtTarget::Open(bot, creature) && AssistHolds(creature))
+        return false;
+    Trace(bot, "assist_end", "over", data.engagedMs / 1000.0f, data.questId,
+          {{"entry", static_cast<float>(creature->GetEntry())}});
+    ClearTarget(data);
+    return true;
+}
+
+void NewRpgDoQuestAction::AskSpotAgain(NewRpgInfo::DoQuest& data,
+                                       std::vector<Planner::QuestFieldExec::Candidate>& candidates)
+{
+    // Groups-guilds WS18e-b: a look at the group's held stop whose judgement left its targets asks the spot again. The
+    // left judgement at the place wrote the node's danger entry (Judge), which makes the stop a party stop for the
+    // member (QuestGroupRules::PartyStop): the party wait comes first, before awareness's wait aside ends the order
+    // `danger` (party-away-lead: the lead's own order took the stop before the group's plan marked it)
+    using Planner::QuestFieldExec::SpotWord;
+    Planner::QuestOrderRun& run = *data.order;
+    if (!AwarenessRules::LeftInLatestLook(run.arrivedAt, run.lastLeft, data.lastScan))
+        return;
+    std::optional<Planner::QuestFieldExec::SpotChoice> const again =
+        NewRpgInternal::AskSpot(bot, run, candidates, data.questId);
+    if (!again || (again->word != SpotWord::Walk && again->word != SpotWord::Stay))
+        return;
+    spotWord = static_cast<uint8>(1 + static_cast<uint8>(again->word));
+    spotX = again->x;
+    spotY = again->y;
+    run.lastFound = Planner::QuestFieldExec::Stamp(getMSTime());
+}
+
+bool NewRpgDoQuestAction::TakeAssist(NewRpgInfo::DoQuest& data)
+{
+    // The look owns a mate's fight where the stock pickers leave it (QuestGroupAssist::LookOwns: a questing group's
+    // member, any leader, on an order, out of a fight; the combat engine answers what attacks the bot), for a bot that
+    // starts fights (a test's nofight)
+    if (!TestConstraints::StartsFights(botAI->testConstraints) || !QuestGroupAssist::LookOwns(botAI))
+        return false;
+    Group* const group = bot->GetGroup();
+    // The present mates (WS.50, as the party wait counts them) within helpYards, at most a full group's: the creatures
+    // in a fight with each (its threatened-by list, as AttackersValue reads a player's attackers) that the bot may
+    // fight
+    float const help = AwarenessRules::STRENGTH.helpYards;
+    std::vector<Planner::QuestGroupRules::AssistFoe> foes;
+    std::vector<Creature*> creatures;
+    uint32 mates = 0;
+    for (GroupReference* ref = group->GetFirstMember(); ref && mates + 1 < QuestGroupBoard::MAX_MEMBERS;
+         ref = ref->next())
+    {
+        Player* const member = ref->GetSource();
+        if (!Present(bot, member))
+            continue;
+        ++mates;
+        float const mateYards = member->GetExactDist2d(bot);
+        if (!Planner::QuestGroupRules::BesideMate(mateYards, help))
+            continue;  // AssistPick's own test, before the threat list is read
+        for (auto const& [guid, threat] : member->GetThreatMgr().GetThreatenedByMeList())
+        {
+            Creature* const creature = threat ? threat->GetOwner() : nullptr;
+            if (!creature || creature->GetMap() != bot->GetMap() || !SoughtTarget::Open(bot, creature) ||
+                Planner::QuestExec::Remembered(data.passed, creature->GetGUID()) || !bot->IsValidAttackTarget(creature))
+                continue;
+            foes.push_back({mateYards, bot->GetExactDist2d(creature)});
+            creatures.push_back(creature);
+        }
+    }
+    // The nearest first; one awareness leaves or does not know gives way to the next, as the order's pick
+    // (QuestFieldExec::PickJudged)
+    while (std::optional<std::size_t> const at = Planner::QuestGroupRules::AssistPick(foes, help))
+    {
+        Creature* const creature = creatures[*at];
+        Planner::TargetJudgement const judged = JudgeAssist(creature);
+        if (judged != Planner::TargetJudgement::Take && judged != Planner::TargetJudgement::Unasked)
+        {
+            foes.erase(foes.begin() + static_cast<std::ptrdiff_t>(*at));
+            creatures.erase(creatures.begin() + static_cast<std::ptrdiff_t>(*at));
+            continue;
+        }
+        // A held target of the order's own (the switch look, EngageTarget) is let go, not passed over
+        ClearTarget(data);
+        data.lastScan = getMSTime();
+        data.targetGuid = creature->GetGUID();
+        data.targetPos = WorldPosition(bot->GetMapId(), creature->GetPositionX(), creature->GetPositionY(),
+                                       creature->GetPositionZ());
+        data.assist = true;
+        // The look holds no target of the group's spot: no busy mark and no spot step while the fight is helped
+        spotBusyMs = 0;
+        spotWord = 0;
+        Trace(bot, "assist", "mate", foes[*at].foeYards, data.questId,
+              {{"entry", static_cast<float>(creature->GetEntry())},
+               {"mate_yards", foes[*at].mateYards},
+               {"foes", static_cast<float>(foes.size())}});
+        return true;
+    }
+    return false;
 }

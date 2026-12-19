@@ -27,6 +27,7 @@
 #include "BankMailService.h"
 #include "Battleground.h"
 #include "BotEvents.h"
+#include "BotStepRows.h"
 #include "BotRpgState.h"
 #include "BotTactics.h"
 #include "BotTacticsInternal.h"
@@ -189,6 +190,81 @@ inline void NoteReturn(PlayerbotAI* botAI, std::string_view word)
 {
     if (CombatRecord::Any() && botAI->fightTally.IsOpen())
         CombatTrace::OffEngineReturn(botAI, word);
+}
+
+// Logic cost LG3: the state a check's outcome is read from, taken before and after it (members only, O(1), no value
+// read: BotStepRows.h). `changed` is any difference of the rpg status, the bot's target, or the quest order's quest,
+// objective, held target or run (its start)
+struct StepSnap
+{
+    int status = 0;
+    uint64 target = 0;
+    uint32 questId = 0;
+    int32 objective = 0;
+    uint64 questTarget = 0;
+    uint32 orderStart = 0;
+
+    bool operator==(StepSnap const& other) const
+    {
+        return status == other.status && target == other.target && questId == other.questId &&
+               objective == other.objective && questTarget == other.questTarget && orderStart == other.orderStart;
+    }
+};
+
+StepSnap SnapStep(Player* bot, NewRpgInfo& info)
+{
+    StepSnap snap;
+    snap.status = info.GetStatus();
+    snap.target = bot->GetTarget().GetRawValue();
+    if (NewRpgInfo::DoQuest const* quest = std::get_if<NewRpgInfo::DoQuest>(&info.data))
+    {
+        snap.questId = quest->questId;
+        snap.objective = quest->objectiveIdx;
+        snap.questTarget = quest->targetGuid.GetRawValue();
+        snap.orderStart = quest->order ? quest->order->startedAt + 1 : 0;
+    }
+    return snap;
+}
+
+static_assert(RPG_STATUS_END == BotStepRows::RPG_STATUSES, "BotStepRows::StatusWord follows NewRpgStatus");
+
+// The kept rows: found once on first use (the monitor on), then one pointer load; rows are never freed
+PerformanceData* StepRow(uint32 index)
+{
+    static std::array<std::string, BotStepRows::ROWS> const names = []
+    {
+        std::array<std::string, BotStepRows::ROWS> built;
+        for (uint32 i = 0; i < BotStepRows::ROWS; ++i)
+            built[i] = BotStepRows::StepName(i);
+        return built;
+    }();
+    static std::array<std::atomic<PerformanceData*>, BotStepRows::ROWS> rows{};
+    PerformanceData* data = rows[index].load(std::memory_order_relaxed);
+    if (!data)
+    {
+        data = sPerfMonitor.acquire(PERF_MON_TOTAL, names[index]);
+        rows[index].store(data, std::memory_order_relaxed);
+    }
+    return data;
+}
+
+PerformanceData* PollRow(uint32 part)
+{
+    static std::array<std::string, BotStepRows::PartCount> const names = []
+    {
+        std::array<std::string, BotStepRows::PartCount> built;
+        for (uint32 i = 0; i < BotStepRows::PartCount; ++i)
+            built[i] = std::string("Standing poll: ") + BotStepRows::PartWord(i);
+        return built;
+    }();
+    static std::array<std::atomic<PerformanceData*>, BotStepRows::PartCount> rows{};
+    PerformanceData* data = rows[part].load(std::memory_order_relaxed);
+    if (!data)
+    {
+        data = sPerfMonitor.acquire(PERF_MON_TOTAL, names[part]);
+        rows[part].store(data, std::memory_order_relaxed);
+    }
+    return data;
 }
 }  // namespace
 
@@ -849,6 +925,19 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
     UpdateAIGroupMaster();
 
     // Update internal AI
+    // LG3: the check's state before its step, for the `Scheduler step:` row after it (counters only)
+    bool const stepRows = PerfMonitor::IsEnabled();
+    StepSnap stepBefore;
+    uint32 const stepCasts = BotStepRows::tally.casts;
+    uint32 const stepMoves = BotStepRows::tally.moves;
+    bool const stepCombat = bot->IsInCombat();
+    bool const stepAlive = bot->IsAlive();
+    if (stepRows)
+    {
+        stepBefore = SnapStep(bot, rpgInfo);
+        BotStepRows::tally.part = BotStepRows::PartOther;
+    }
+
     if (tactics->timingScope && PerfMonitor::IsEnabled())
     {
         // A stall scope, as every timer that holds other timers (StallLog.h): it keeps the row and names no stall
@@ -860,6 +949,20 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
         UpdateAIInternal(elapsed, minimal);
 
     RunWorkChain(minimal);
+
+    if (stepRows && PerfMonitor::IsEnabled())
+    {
+        BotStepRows::Outcome const outcome =
+            BotStepRows::StepOutcome(BotStepRows::tally.moves != stepMoves, BotStepRows::tally.casts != stepCasts,
+                                     !(SnapStep(bot, rpgInfo) == stepBefore));
+        uint32 const status = BotStepRows::StatusIndex(stepBefore.status, stepCombat, stepAlive);
+        if (PerformanceData* row = StepRow(BotStepRows::StepIndex(lastCause, status, outcome)))
+            PerfMonitor::CountCall(row);
+        // A standing poll (a short check of a bot at its order): the order's part the check ended in
+        if (lastCause == BotEvents::Cause::Step && (status == RPG_DO_QUEST || status == RPG_ERRANDS))
+            if (PerformanceData* row = PollRow(BotStepRows::tally.part))
+                PerfMonitor::CountCall(row);
+    }
 
     // A stop the engine's kick did not follow (its trigger or target picked another action): no stop for a while
     if (stoppedForKick)
@@ -4463,6 +4566,7 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
                         .atImmune = atImmune,
                         .notesFocus = notesFocus});
 
+    ++BotStepRows::tally.casts;
     return true;
 }
 

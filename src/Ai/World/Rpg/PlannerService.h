@@ -142,7 +142,7 @@ void QuestTurnedReady(PlayerbotAI* botAI);
 // after a completion, and the first plan taken after it decides at once (GoalApply::RefreshRoute): one that begins
 // with this order keeps it as a wait paid for (GoalApply::KeptMinutes), any other ends it replaced. Only for the
 // route's running order: false for any other (a test's order), which the look time bounds as before. O(1)
-bool NodeSeenEmpty(PlayerbotAI* botAI, QuestOrder const& order);
+bool NodeSeenEmpty(PlayerbotAI* botAI, QuestOrderRun& run);
 // Questing WQ31 (WQ.40): a bot on an order accepted a quest at a giver (accepted) or searched the givers in reach
 // (giverStillOffers: one still offers something). Once its round of pickups is due (QuestLog::PlanDue: no giver offers
 // more, or 30 s after the round's first accept) the situation changed. Nothing for a bot the planner does not own. O(1)
@@ -216,6 +216,11 @@ void OnOrderEnd(PlayerbotAI* botAI, QuestOrder const& order, QuestOrderEnd end, 
 // end in place does above; any other end (a take-over) leaves the order to be given again and counts nothing but
 // where the bot left it (questing-4 QU35, GoalApply::NoteOrderLeft). O(1). A status danger is as OnOrderEnd's
 void OnOrderFailed(PlayerbotAI* botAI, QuestOrder const& order, StatusEnd::Outcome outcome, char const* note);
+// Groups-guilds WS18g (WS.65): an errand trip's status ended (`visited`: it did an errand at some stop). While the
+// route's running order is the member's share of its group's service stop, a finished trip that did an errand ends it
+// done, a finished one that did none or a failure (FailsOrder) ends it failed, and the route goes on either way; any
+// other end took the bot over and the trip is given again. O(1)
+void OnServiceEnd(PlayerbotAI* botAI, StatusEnd::Outcome outcome, bool visited);
 // Groups-guilds WS16d-3 (WS.40, PLAN 3.10 point 1): awareness left a fight while `order` worked its node, and the
 // order's lowest fight left changed to `left` (QuestOrderRun::left, QuestFieldExec::NoteLeft): it is the node's danger
 // entry from this judgement on (GoalApply::NoteDanger; `quest_field danger_mark`, the order's word), so a camp ask

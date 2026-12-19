@@ -7,6 +7,7 @@
 #include "Engine.h"
 
 #include <algorithm>
+#include <atomic>
 #include <mutex>
 #include <optional>
 #include <unordered_map>
@@ -15,6 +16,7 @@
 #include "Action.h"
 #include "AttackAction.h"
 #include "Awareness.h"
+#include "BotStepRows.h"
 #include "BotTravel.h"
 #include "CombatNames.h"
 #include "CombatRecord.h"
@@ -240,12 +242,74 @@ void Engine::Init()
     }
 }
 
+namespace
+{
+// Logic cost LG3: what one engine step paid for plumbing, as count rows (the count is the row's time field): the
+// value lookups, the actions pushed and the triggers checked. Deltas of the thread's tally, so a step run inside a
+// step (ExecuteAction) leaves the outer count whole; nothing is recorded with the monitor off
+class StepCountRows
+{
+public:
+    StepCountRows()
+        : _reads(BotStepRows::tally.valueReads),
+          _pushes(BotStepRows::tally.pushes),
+          _triggers(BotStepRows::tally.triggers)
+    {
+    }
+
+    ~StepCountRows()
+    {
+        if (!PerfMonitor::IsEnabled())
+            return;
+        Note(0, "Engine value reads", BotStepRows::tally.valueReads - _reads);
+        Note(1, "Engine pushes", BotStepRows::tally.pushes - _pushes);
+        Note(2, "Engine triggers checked", BotStepRows::tally.triggers - _triggers);
+    }
+
+    StepCountRows(StepCountRows const&) = delete;
+    StepCountRows& operator=(StepCountRows const&) = delete;
+
+private:
+    static void Note(uint32 index, char const* name, uint32 count)
+    {
+        static std::atomic<PerformanceData*> rows[3] = {};
+        PerformanceData* data = rows[index].load(std::memory_order_relaxed);
+        if (!data)
+        {
+            data = sPerfMonitor.acquire(PERF_MON_TOTAL, name);
+            rows[index].store(data, std::memory_order_relaxed);
+        }
+        if (data)
+            data->Record(count);
+    }
+
+    uint32 _reads;
+    uint32 _pushes;
+    uint32 _triggers;
+};
+
+// The two halves of the engine's push (LG3's timed rows), kept after the first use
+PerformanceData* PushPartRow(bool triggers)
+{
+    static std::atomic<PerformanceData*> rows[2] = {};
+    std::atomic<PerformanceData*>& slot = rows[triggers ? 0 : 1];
+    PerformanceData* data = slot.load(std::memory_order_relaxed);
+    if (!data)
+    {
+        data = sPerfMonitor.acquire(PERF_MON_TOTAL, triggers ? "Engine push: triggers" : "Engine push: defaults");
+        slot.store(data, std::memory_order_relaxed);
+    }
+    return data;
+}
+}  // namespace
+
 bool Engine::DoNextAction(Unit* /*unit*/, uint32 /*depth*/, bool minimal)
 {
     // A stall scope keeps the row: a slow tick names its longest action, trigger or value (StallLog.h)
     StallScope const tickScope("Engine tick",
                                PerfMonitor::IsEnabled() ? sPerfMonitor.acquire(PERF_MON_TOTAL, "Engine tick") : nullptr,
                                botAI->GetBot());
+    StepCountRows const stepCounts;
     LogAction("--- AI Tick ---");
 
     if (TestProbe::On(botAI->testConstraints))
@@ -268,8 +332,14 @@ bool Engine::DoNextAction(Unit* /*unit*/, uint32 /*depth*/, bool minimal)
     {
         PerfMonitorScope scope(PerfMonitor::IsEnabled() ? sPerfMonitor.acquire(PERF_MON_TOTAL, "Engine push")
                                                         : nullptr);
-        ProcessTriggers(minimal);
-        PushDefaultActions();
+        {
+            PerfMonitorScope const triggersScope(PerfMonitor::IsEnabled() ? PushPartRow(true) : nullptr);
+            ProcessTriggers(minimal);
+        }
+        {
+            PerfMonitorScope const defaultsScope(PerfMonitor::IsEnabled() ? PushPartRow(false) : nullptr);
+            PushDefaultActions();
+        }
     }
 
     uint32 iterations = 0;
@@ -707,6 +777,7 @@ bool Engine::MultiplyAndPush(
             queue.Push(
                 new ActionBasket(action, k, skipPrerequisites, event, forceRelevance <= 0.0f && nextAction.isFresh()));
             pushed = true;
+            ++BotStepRows::tally.pushes;
 
             continue;
         }
@@ -890,6 +961,7 @@ void Engine::ProcessTriggers(std::vector<TriggerNode*>& nodes, bool minimal)
                 PerfMonitor::IsEnabled()
                     ? sPerfMonitor.start(PERF_MON_TRIGGER, trigger->getName(), &aiObjectContext->performanceStack)
                     : nullptr;
+            ++BotStepRows::tally.triggers;
             Event event = trigger->Check();
             if (pmo)
                 pmo->finish();

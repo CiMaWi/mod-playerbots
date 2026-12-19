@@ -190,6 +190,8 @@ struct Store
     AwarenessRules::SelfRiseAct selfRiseAct = AwarenessRules::SelfRiseAct::Wait;
     // AW54 (§3.9): the learned worth's sums, from the prior at each login (AW.40: a new store, no table)
     AwarenessRules::Worth worth;
+    // AT61 (§3.13 rule 2): the fights won against one creature and their seconds, from the login on
+    AwarenessRules::FightTime fightTime;
     // The open fight as the worth reads it (OnFightOpen to OnFightClose): the enemies as each entered, priced at the
     // close (AT4a; the same index as fightEnemies), whether all were creatures, whether anyone stood beside the bot,
     // its health at the start and the lowest an update saw
@@ -420,6 +422,10 @@ AwarenessRules::HoldAct HoldOff(PlayerbotAI* botAI, bool left, std::uint32_t loo
 
 // The bot's learned worth in hundredths (the `target` rows' ref); its start before the store exists
 std::uint32_t WorthHundredths(PlayerbotAI* botAI);
+
+// AT61 (§3.13 rule 2): the bot's own seconds for a fight against one creature (AwarenessRules::FightSecondsOf); their
+// start before the store exists
+float FightSeconds(PlayerbotAI* botAI);
 
 // A creature template's rank as awareness's table reads it: its rank, a dungeon boss's flag as Boss (groups and guilds
 // WS3a: the planner's quest gather rates a quest's kill targets by it). Any thread: the template is read only

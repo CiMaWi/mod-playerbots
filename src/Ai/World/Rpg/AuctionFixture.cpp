@@ -344,6 +344,30 @@ bool StandInBid(ChatHandler* handler, Scene const& scene, std::vector<uint32> co
     return Ok(handler, scene, "bought out auction " + std::to_string(id) + " for " + std::to_string(price));
 }
 
+// The stand-in cancels its auction (economy EC4b): what HandleAuctionRemoveItem does for a bid auction, without a
+// session: the bidder's refund mail (AUCTION_CANCELLED_TO_BIDDER, its bid back), the item gone with the auction (the
+// stand-in has no mailbox), no cut (the stand-in has no purse)
+bool StandInCancel(ChatHandler* handler, Scene const& scene)
+{
+    AuctionEntry* auction = Newest(scene.house, scene.item);
+    if (!auction)
+        return Fail(handler, scene, "no auction of the item");
+    if (auction->owner != StandIn())
+        return Fail(handler, scene, "auction " + std::to_string(auction->Id) + " is not the stand-in's");
+
+    uint32 const id = auction->Id;
+    bool const bidder = !auction->bidder.IsEmpty();
+    CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
+    if (bidder)
+        sAuctionMgr->SendAuctionCancelledToBidderMail(auction, trans);
+    auction->DeleteFromDB(trans);
+    sAuctionMgr->RemoveAItem(auction->item_guid, true, &trans);
+    scene.house->RemoveAuction(auction);  // fires OnAuctionRemove and deletes the entry
+    CharacterDatabase.CommitTransaction(trans);
+    return Ok(handler, scene,
+              "cancelled auction " + std::to_string(id) + (bidder ? ", the bid refunded" : ", no bid to refund"));
+}
+
 std::string BidderWord(uint64 raw, Player const* bot)
 {
     if (!raw)
@@ -595,7 +619,8 @@ bool HandleCommand(ChatHandler* handler, char const* args)
     if (!bot || !bot->IsInWorld() || !GET_PLAYERBOT_AI(bot))
         return Fail(handler, scene,
                     "no bot online by that name; usage: playerbots auction fixture post|bid|buyout|"
-                    "cancel|end|standin post|standin bid|standin buyout|check|mail|grow|listed|stood|aged|forget|"
+                    "cancel|end|standin post|standin bid|standin buyout|standin cancel|check|mail|grow|listed|stood|"
+                    "aged|forget|"
                     "reserve "
                     "<bot> <item> ..");
     scene.bot = bot;
@@ -678,6 +703,8 @@ bool HandleCommand(ChatHandler* handler, char const* args)
         return StandInPost(handler, scene, numbers);
     if (scene.verb == "standin bid" || scene.verb == "standin buyout")
         return StandInBid(handler, scene, numbers, scene.verb == "standin buyout");
+    if (scene.verb == "standin cancel")
+        return StandInCancel(handler, scene);
     if (scene.verb == "check")
         return Check(handler, scene, words);
     if (scene.verb == "mail")

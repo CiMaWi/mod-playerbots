@@ -467,6 +467,7 @@ public:
         static ChatCommandTable playerbotsGroupCommandTable = {
             {"list", GroupPurposeMgr::HandleListCommand, SEC_PLAYER, Console::Yes},
             {"check", GroupPurposeMgr::HandleCheckCommand, SEC_PLAYER, Console::Yes},
+            {"show", QuestGroupBoard::HandleShowCommand, SEC_PLAYER, Console::Yes},
             {"purpose", playerbotsGroupPurposeCommandTable},
         };
 

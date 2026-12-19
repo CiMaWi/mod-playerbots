@@ -5,6 +5,7 @@
  */
 
 #include "AiObjectContext.h"
+#include "BotStepRows.h"
 #include "DKAiObjectContext.h"
 #include "DruidAiObjectContext.h"
 #include "Helpers.h"
@@ -127,6 +128,7 @@ Action* AiObjectContext::GetAction(std::string const name) { return actionContex
 
 UntypedValue* AiObjectContext::GetUntypedValue(std::string const name)
 {
+    ++BotStepRows::tally.valueReads;
     return valueContexts.GetContextObject(name, botAI);
 }
 

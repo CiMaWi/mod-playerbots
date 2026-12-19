@@ -41,7 +41,7 @@ struct BotUsable
     bool dirty{true};
     float thrift{0.0f};  // the bot's traits, read at the rebuild (BotTraitMgr's cache)
     float daring{0.0f};
-    std::uint32_t earnCopperPerMinute{0};  // the level band's earning rate, read at the rebuild (a level change marks)
+    std::uint32_t earnCopperPerMinute{0};  // the bot's earning rate (CurrentRates), read at the rebuild
     HealthRing health;
     bool lastInFight{false};
     std::uint32_t sampledMs{0};

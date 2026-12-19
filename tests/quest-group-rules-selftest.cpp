@@ -73,23 +73,54 @@ Member At(float shared, float alone, std::uint8_t level = 20, std::uint32_t frie
     return Member{{shared, 1.0f}, {alone, 1.0f}, level, friendScore, sociability, {}};
 }
 
+// The values the tables below are written for, whatever the defaults are tuned to
+Tuning Pinned()
+{
+    Tuning tuning;
+    tuning.StayMarginPercent = 10;
+    tuning.MaxStayMarginPercent = 25;
+    tuning.JoinStepPercent = 5;
+    tuning.PairBonusPercent = 10;
+    tuning.FourthStepPercent = 10;
+    return tuning;
+}
+
+Member Idle(float alone)
+{
+    Member member = At(0.0f, alone);
+    member.shared = {0.0f, 0.0f, true};
+    return member;
+}
+
 void Table()
 {
-    Tuning const tuning;
-    Check(Stays(At(9.0f, 10.0f), tuning), "ten percent below alone stays");
-    Check(!Stays(At(8.9f, 10.0f), tuning), "more than ten percent below alone leaves");
-    Check(Margin(At(1.0f, 1.0f), tuning) == 0.1f, "a stranger's margin is the base");
-    Check(!Stays(At(8.0f, 10.0f), tuning), "a stranger does not give up a fifth");
-    Check(Stays(At(7.6f, 10.0f, 20, tuning.CloseFriendScore, 1.0f), tuning),
+    Tuning const tuning = Pinned();
+    // In a group of three (no pair bonus)
+    Check(Stays(At(9.0f, 10.0f), tuning, 3), "ten percent below alone stays");
+    Check(!Stays(At(8.9f, 10.0f), tuning, 3), "more than ten percent below alone leaves");
+    Check(Margin(At(1.0f, 1.0f), tuning, 3) == 0.1f, "a stranger's margin is the base");
+    Check(!Stays(At(8.0f, 10.0f), tuning, 3), "a stranger does not give up a fifth");
+    Check(Stays(At(7.6f, 10.0f, 20, tuning.CloseFriendScore, 1.0f), tuning, 3),
           "the most sociable close friend gives up a quarter");
-    Check(!Stays(At(7.4f, 10.0f, 20, tuning.CloseFriendScore * 10, 1.0f), tuning), "and no more");
-    Check(Margin(At(1.0f, 1.0f, 20, 0, -1.0f), tuning) == 0.1f, "an unsociable bot keeps the base");
-    Check(Stays(At(8.5f, 10.0f, 20, tuning.CloseFriendScore), tuning), "a close friend alone widens halfway");
+    Check(!Stays(At(7.4f, 10.0f, 20, tuning.CloseFriendScore * 10, 1.0f), tuning, 3), "and no more");
+    Check(Margin(At(1.0f, 1.0f, 20, 0, -1.0f), tuning, 3) == 0.1f, "an unsociable bot keeps the base");
+    Check(Stays(At(8.5f, 10.0f, 20, tuning.CloseFriendScore), tuning, 3), "a close friend alone widens halfway");
+    // WS18c (WS.57): a pair's stay test lies the pair bonus lower; a member with no stop of its own stays (WS.56)
+    Check(std::fabs(Margin(At(1.0f, 1.0f), tuning, 2) - 0.2f) < 1e-6f && Stays(At(8.1f, 10.0f), tuning, 2) &&
+              !Stays(At(7.9f, 10.0f), tuning, 2),
+          "a pair's member gives up the margin and the pair bonus");
+    Check(Stays(Idle(10.0f), tuning, 2) && Stays(Idle(10.0f), tuning, 4) && Shortfall(Idle(10.0f), tuning, 3) == 0.0f,
+          "a member with no stop of its own stays and falls short by nothing");
+    Check(!Stays(At(0.0f, 10.0f), tuning, 2) && Shortfall(At(0.0f, 10.0f), tuning, 2) == 1.0f,
+          "a member with figures that earns nothing on the plan does not stay: no figure is not rate 0");
+    Check(Review(Idle(10.0f), Use::Quest, 0, Moment::RouteEnd, tuning, 2) == Verdict::Stay &&
+              Review(Idle(10.0f), Use::Activity, 0, Moment::RouteEnd, tuning, 2) == Verdict::Activity,
+          "a member with no stop of its own leaves only by an activity or its time away");
 
     // WS13c-2: at one plan only the member that falls shortest leaves; the rest are reviewed on the plan without it
-    Check(Shortfall(At(9.0f, 10.0f), tuning) == 0.0f && Shortfall(At(0.0f, 0.0f), tuning) == 0.0f,
+    Check(Shortfall(At(9.0f, 10.0f), tuning, 3) == 0.0f && Shortfall(At(0.0f, 0.0f), tuning, 3) == 0.0f,
           "a member that stays, or has nothing alone either, falls short by nothing");
-    Check(Shortfall(At(4.5f, 10.0f), tuning) > 0.49f && Shortfall(At(4.5f, 10.0f), tuning) < 0.51f,
+    Check(Shortfall(At(4.5f, 10.0f), tuning, 3) > 0.49f && Shortfall(At(4.5f, 10.0f), tuning, 3) < 0.51f,
           "the shortfall is a share of the rate it needs");
     std::vector<Member> const reviewed{At(8.0f, 10.0f), At(2.0f, 10.0f), At(10.0f, 10.0f), At(1.0f, 10.0f)};
     Check(Leaver(reviewed, 0b0111u, tuning) == 1, "the one that falls shortest of those reviewed leaves");
@@ -97,27 +128,39 @@ void Table()
     Check(Leaver(reviewed, 0b0100u, tuning) == -1 && Leaver(reviewed, 0u, tuning) == -1,
           "nobody leaves when those reviewed stay");
 
+    // WS18c (WS.57): a pair's bar lies the pair bonus (10) below alone; a third raises it by the join step (5), a
+    // fourth by the fourth step (10) more
     std::vector<Member> group{At(10.0f, 10.0f)};
-    Check(Join(At(10.4f, 10.0f), false, group, tuning) == Answer::Gain, "a gain under one step is refused");
-    Check(Join(At(10.6f, 10.0f), false, group, tuning) == Answer::Join, "a gain of one step joins one member");
-    Check(Join(At(10.6f, 10.0f), true, group, tuning) == Answer::Grouped, "groups do not merge");
-    Check(Join(At(10.6f, 10.0f, 25), false, group, tuning) == Answer::Gap, "five levels apart is too far");
-    Check(Join(At(10.6f, 10.0f, 16), false, group, tuning) == Answer::Join, "four levels below joins");
+    Check(Join(At(8.9f, 10.0f), false, group, tuning) == Answer::Gain, "a pair below its bar is refused");
+    Check(Join(At(9.1f, 10.0f), false, group, tuning) == Answer::Join, "a pair joins a little below alone");
+    Check(Join(At(9.1f, 10.0f), true, group, tuning) == Answer::Grouped, "groups do not merge");
+    Check(Join(At(9.1f, 10.0f, 25), false, group, tuning) == Answer::Gap, "five levels apart is too far");
+    Check(Join(At(9.1f, 10.0f, 16), false, group, tuning) == Answer::Join, "four levels below joins");
     Check(Join(At(0.0f, 0.0f), false, group, tuning) == Answer::Gain, "two empty routes form no group");
+    Check(Join(Idle(0.0f), false, group, tuning) == Answer::Gain &&
+              Join(Idle(10.0f), false, group, tuning) == Answer::Gain,
+          "a newcomer with no stop of its own does not join");
+    Check(Join(At(9.1f, 10.0f), false, std::vector<Member>{Idle(10.0f)}, tuning) == Answer::Join,
+          "a member with no stop of its own does not refuse");
     group.push_back(At(10.0f, 10.0f));
-    Check(Join(At(10.9f, 10.0f), false, group, tuning) == Answer::Gain, "the second member needs two steps");
-    Check(Join(At(11.1f, 10.0f), false, group, tuning) == Answer::Join, "two steps join two members");
+    Check(Join(At(9.4f, 10.0f), false, group, tuning) == Answer::Gain, "a third member needs the join step more");
+    Check(Join(At(9.6f, 10.0f), false, group, tuning) == Answer::Join, "and joins with it");
     group.push_back(At(5.0f, 10.0f));
     Check(Join(At(12.0f, 10.0f), false, group, tuning) == Answer::Member, "no member falls below its margin");
     group.back() = At(10.0f, 10.0f);
-    Check(Join(At(12.0f, 10.0f), false, group, tuning) == Answer::Join, "the fourth joins");
+    Check(Join(At(10.4f, 10.0f), false, group, tuning) == Answer::Gain, "a fourth needs the fourth step more");
+    Check(Join(At(10.6f, 10.0f), false, group, tuning) == Answer::Join, "the fourth joins");
     group.push_back(At(10.0f, 10.0f));
     Check(Join(At(99.0f, 10.0f), false, group, tuning) == Answer::Full, "there is no fifth");
+    std::printf("bars (pair bonus 10, join step 5, fourth step 10): pair %.2f, third %.2f, fourth %.2f of alone\n",
+                JoinBar(At(1.0f, 1.0f), std::vector<Member>(1), tuning),
+                JoinBar(At(1.0f, 1.0f), std::vector<Member>(2), tuning),
+                JoinBar(At(1.0f, 1.0f), std::vector<Member>(3), tuning));
 
     Member const poor = At(1.0f, 10.0f);
-    Check(Review(poor, Use::Quest, 0, Moment::Between, tuning) == Verdict::Stay, "no comparison between breaks");
+    Check(Review(poor, Use::Quest, 0, Moment::Between, tuning, 3) == Verdict::Stay, "no comparison between breaks");
     for (Moment const moment : {Moment::Join, Moment::Checkpoint, Moment::RouteEnd})
-        Check(Review(poor, Use::Quest, 0, moment, tuning) == Verdict::Rate, "a break compares the rates");
+        Check(Review(poor, Use::Quest, 0, moment, tuning, 3) == Verdict::Rate, "a break compares the rates");
 
     Check(Classify(GoalKind::Quest, false, false) == Use::Quest, "the quest goal stays");
     Check(Classify(GoalKind::Quest, true, false) == Use::Activity, "the class quest leaves");
@@ -141,22 +184,65 @@ void Table()
     Check(StopOver(unbound, {false, false, false, 0}, 0, tuning) == StopEnd::Done,
           "a stop without work is left at once");
 
+    // WS18d (WS.63): an ask in flight blocks its pair and stamps nothing; a refusal stamps it for AskSeconds; a yes
+    // or a job not posted releases it at once; a new `left` judgement clears a bot's (or group's) stamps
     PairMemory memory;
     Check(memory.MayAsk(1, 2, 100, tuning), "a new pair is asked");
-    memory.Asked(1, 2, 100);
-    Check(!memory.MayAsk(2, 1, 100 + tuning.AskSeconds - 1, tuning), "either way round, not again within AskSeconds");
+    Check(memory.TakeAsk(1, 2, 100, tuning, false), "the ask is taken");
+    Check(!memory.MayAsk(2, 1, 100, tuning) && !memory.TakeAsk(2, 1, 101, tuning, false),
+          "an ask in flight blocks the pair either way round");
+    Check(memory.Stamped() == 0 && memory.InFlight() == 1, "a fresh ask stamps nothing");
     Check(memory.MayAsk(1, 3, 101, tuning), "another pair is asked");
-    memory.Prune(100 + tuning.AskSeconds - 1, tuning);
-    Check(memory.Size() == 1, "a pair in its time is kept");
-    Check(memory.MayAsk(2, 1, 100 + tuning.AskSeconds, tuning), "asked again after AskSeconds");
-    memory.Prune(100 + tuning.AskSeconds, tuning);
-    Check(memory.Size() == 0, "and forgotten");
+    memory.Refused(2, 1, 110);
+    Check(memory.InFlight() == 0 && memory.Stamped() == 1, "the refusal ends the flight and stamps");
+    Check(!memory.MayAsk(1, 2, 110 + tuning.AskSeconds - 1, tuning), "a refusal blocks for AskSeconds");
+    Check(!memory.MayAsk(2, 1, 110 + tuning.AskSeconds - 1, tuning), "either way round");
+    memory.Prune(110 + tuning.AskSeconds - 1, tuning);
+    Check(memory.Stamped() == 1, "a stamp in its time is kept");
+    Check(memory.MayAsk(2, 1, 110 + tuning.AskSeconds, tuning), "asked again after AskSeconds");
+    memory.Prune(110 + tuning.AskSeconds, tuning);
+    Check(memory.Stamped() == 0, "and forgotten");
 
-    // WS16d-2 (WS.41): a side in an interlude is not asked, and that refusal spends no AskSeconds
+    Check(memory.TakeAsk(1, 2, 300, tuning, false), "asked again");
+    memory.Release(1, 2);
+    Check(memory.Stamped() == 0 && memory.InFlight() == 0 && memory.MayAsk(2, 1, 300, tuning),
+          "a release (a join, a dropped yes) allows the pair at once");
+
+    // The clear: a bot's refusals go, the others' stay; a group's guid clears the group's pairs
+    constexpr std::uint64_t GROUP = 0x1F10000000000007ull;
+    for (std::uint64_t const other : {2ull, 3ull, GROUP})
+    {
+        Check(memory.TakeAsk(1, other, 400, tuning, false), "asked before the clear");
+        memory.Refused(1, other, 401);
+    }
+    Check(memory.TakeAsk(8, 9, 400, tuning, false), "another pair asked");
+    memory.Refused(9, 8, 401);
+    Check(memory.TakeAsk(6, GROUP, 400, tuning, false), "a newcomer asks the group");
+    memory.Refused(6, GROUP, 401);
+    Check(memory.TakeAsk(1, 5, 402, tuning, false), "an ask in flight of the bot");
+    memory.Clear(1);
+    Check(memory.MayAsk(1, 2, 402, tuning) && memory.MayAsk(3, 1, 402, tuning) && memory.MayAsk(GROUP, 1, 402, tuning),
+          "Clear(a) frees a's pairs");
+    Check(!memory.MayAsk(8, 9, 402, tuning) && !memory.MayAsk(6, GROUP, 402, tuning), "and leaves the others'");
+    Check(!memory.MayAsk(1, 5, 402, tuning), "a clear leaves the asks in flight to their answers");
+    memory.Clear(GROUP);
+    Check(memory.MayAsk(6, GROUP, 402, tuning) && !memory.MayAsk(8, 9, 402, tuning), "Clear(group) frees the group's");
+
+    // Prune bounds both: a stamp by AskSeconds, an ask whose answer never came by FLIGHT_SECONDS
+    memory.Prune(402 + PairMemory::FLIGHT_SECONDS - 1, tuning);
+    Check(memory.InFlight() == 1, "an ask in flight is kept within its bound");
+    memory.Prune(402 + PairMemory::FLIGHT_SECONDS, tuning);
+    Check(memory.InFlight() == 0 && memory.MayAsk(5, 1, 402 + PairMemory::FLIGHT_SECONDS, tuning),
+          "an ask whose answer never came ends");
+    memory.Prune(401 + tuning.AskSeconds, tuning);
+    Check(memory.Stamped() == 0 && memory.InFlight() == 0, "every stamp ends");
+
+    // WS16d-2 (WS.41): a side in an interlude is not asked, and that refusal writes nothing
     Check(!memory.TakeAsk(4, 5, 200, tuning, true), "a side in an interlude is not asked");
-    Check(memory.Size() == 0 && memory.MayAsk(5, 4, 200, tuning), "the refusal stamps nothing");
+    Check(memory.Stamped() == 0 && memory.InFlight() == 0 && memory.MayAsk(5, 4, 200, tuning),
+          "the refusal writes nothing");
     Check(memory.TakeAsk(5, 4, 201, tuning, false), "asked at its next moment after the interlude");
-    Check(!memory.TakeAsk(4, 5, 202, tuning, false), "then held for AskSeconds as every ask");
+    Check(!memory.TakeAsk(4, 5, 202, tuning, false), "then held while in flight as every ask");
 }
 
 struct Generator
@@ -214,6 +300,8 @@ struct Generator
         tuning.StayMarginPercent = Number(0, 50);
         tuning.MaxStayMarginPercent = Number(0, 50);
         tuning.JoinStepPercent = Number(1, 50);
+        tuning.PairBonusPercent = Number(1, 50);
+        tuning.FourthStepPercent = Number(1, 50);
         tuning.LevelGap = Number(0, 10);
         tuning.CloseFriendScore = Number(1, 2000);
         tuning.WaitSeconds = Number(1, 3600);
@@ -230,7 +318,7 @@ void Search()
     Generator generate;
     std::size_t joins = 0;
     std::size_t full = 0;
-    std::size_t broken[8]{};
+    std::size_t broken[9]{};
     std::size_t fitted = 0;
     for (int run = 0; run < SEARCHES; ++run)
     {
@@ -254,7 +342,8 @@ void Search()
             // WS17d: the newcomer passes its own stay test on the joining figures, whatever the fit; the answer does
             // not depend on the order the members are listed in
             std::vector<Member> const reversed(with.rbegin(), with.rend());
-            broken[7] += !Stays(newcomer, tuning) || Join(newcomer, false, reversed, tuning) != Answer::Join;
+            broken[7] +=
+                !Stays(newcomer, tuning, with.size() + 1) || Join(newcomer, false, reversed, tuning) != Answer::Join;
             fitted += FitOf(newcomer, with, tuning) != 0;
             group = with;
             group.push_back(newcomer);
@@ -262,8 +351,8 @@ void Search()
             broken[1] += group.size() > MAX_MEMBERS;
             for (Member const& member : group)
             {
-                broken[2] += !Stays(member, tuning);
-                broken[3] += Review(member, Use::Quest, 0, Moment::Join, tuning) != Verdict::Stay;
+                broken[2] += !Stays(member, tuning, group.size());
+                broken[3] += Review(member, Use::Quest, 0, Moment::Join, tuning, group.size()) != Verdict::Stay;
             }
             for (std::size_t i = 0; i + 1 < group.size(); ++i)
             {
@@ -276,7 +365,21 @@ void Search()
         Tuning strict = tuning;
         strict.StayMarginPercent = 0;
         strict.MaxStayMarginPercent = 0;
-        broken[4] += Stays(one, strict) != (one.shared.Rate() >= one.alone.Rate());
+        broken[4] += Stays(one, strict, 3) != (one.shared.Rate() >= one.alone.Rate());
+
+        // WS18c (WS.57): a pair's bar lies below alone whatever the fit; each seat beyond the pair raises it, the
+        // fourth more than the third, unless both stand at the stay test's floor (WS.51)
+        Member asker = generate.Bot(tuning);
+        std::vector<Member> const seats{asker, generate.Bot(tuning), generate.Bot(tuning)};
+        Member const fitless = At(1.0f, 1.0f);
+        float const pair = JoinBar(one, std::span<Member const>(seats.data(), 1), tuning);
+        float const third = JoinBar(fitless, std::span<Member const>(seats.data(), 2), tuning);
+        float const fourth = JoinBar(fitless, std::span<Member const>(seats.data(), 3), tuning);
+        float const floor = 1.0f - static_cast<float>(tuning.StayMarginPercent) / 100.0f;
+        broken[8] += !(pair < 1.0f) || !(JoinBar(fitless, std::span<Member const>(seats.data(), 1), tuning) < third);
+        broken[8] += fourth < third || (fourth == third && third > floor);
+        broken[8] +=
+            !(Step(4, tuning) > Step(3, tuning) && Step(3, tuning) > Step(2, tuning) && Step(2, tuning) < 0.0f);
 
         std::uint32_t const waited = generate.Number(0, 200000);
         StopEnd const waitEnd =
@@ -284,10 +387,10 @@ void Search()
         broken[5] += waited >= tuning.WaitSeconds && waitEnd != StopEnd::Waited;
         broken[5] += waited < tuning.WaitSeconds && waitEnd != StopEnd::None;
         Moment const moment = static_cast<Moment>(generate.Number(0, 3));
-        Verdict const interlude = Review(one, Use::Interlude, waited, moment, tuning);
+        Verdict const interlude = Review(one, Use::Interlude, waited, moment, tuning, 2);
         broken[5] += waited >= tuning.AwaySeconds && interlude != Verdict::Away;
         broken[6] += waited < tuning.AwaySeconds && interlude != Verdict::Stay;
-        broken[6] += Review(one, Use::Activity, waited, moment, tuning) != Verdict::Activity;
+        broken[6] += Review(one, Use::Activity, waited, moment, tuning, 2) != Verdict::Activity;
     }
 
     Check(joins > SEARCHES / 2 && full > SEARCHES / 100, "the search forms groups, full ones too");
@@ -298,6 +401,7 @@ void Search()
     Check(!broken[5], "every wait ends by its bound");
     Check(!broken[6], "an interlude never leaves, an activity always does");
     Check(!broken[7], "a joiner passes its own stay test on the joining figures, in any member order (WS17d)");
+    Check(!broken[8], "a pair's bar lies below alone, a fourth member needs more than a third (WS18c)");
     Check(fitted > joins / 4, "the search joins on a fit too");
     std::printf("search: seed %u, %d runs, %zu joins, %zu full groups\n", SEED, SEARCHES, joins, full);
 }
@@ -494,6 +598,8 @@ std::vector<Edit> Walks()
          },
          "the stop under way"},
         {[](Inputs& in) { return (in.snapshot.takenMs += 5000) != 0; }, "the snapshot's time"},
+        {[](Inputs& in) { return in.situation.bags.sellableSlots && ++in.situation.bags.sellableSlots; },
+         "another sellable stack (WS18g: the due errands alone count)"},
     };
 }
 
@@ -573,6 +679,16 @@ std::vector<Edit> Marks()
              return true;
          },
          "a danger entry"},
+        {[](Inputs& in)
+         {
+             in.snapshot.bagSlots = 16;
+             in.snapshot.bagFree = 0;
+             in.situation.bags.sellableSlots = 3;
+             return true;
+         },
+         "a sale due (WS18g)"},
+        {[](Inputs& in) { return !in.situation.training.due && (in.situation.training.due = true); },
+         "a training due (WS18g)"},
         {[](Inputs& in)
          {
              bool const was = static_cast<bool>(in.situation.sickSafePlace);
@@ -999,6 +1115,28 @@ void PartySteps()
     bool const race = PartyStepOf(WithParty(55.0f, 4.0f, true, help), false) == PartyStep::Take &&
                       PartyStepOf(WithParty(55.0f, 4.0f, false, help), false) == PartyStep::Walk;
     Check(race, "with party (review 2): run 10's late look takes with the partner at the busy spot, else walks");
+    // WS18e-b (party-away-lead): a held stop the plan did not mark for the party is one once the member's memory holds
+    // its danger entry (its own look left the foe there), so its party wait comes before the judgement's end
+    using Planner::QuestGroupRules::PartyStop;
+    Check(PartyStop(true, false) && PartyStop(false, true) && PartyStop(true, true) && !PartyStop(false, false),
+          "party stop (WS18e-b): the plan's mark or a danger entry the member learned at the stop asks the party "
+          "step; neither, the member's own judgement decides as at any stop");
+    // WS18e (WS.56): a member beside a mate's fight joins it; the foe of a mate beyond helpYards is not its fight
+    using Planner::QuestGroupRules::AssistFoe;
+    using Planner::QuestGroupRules::AssistPick;
+    Check(!AssistPick(std::span<AssistFoe const>{}, help), "assist (WS18e): no mate in a fight, nothing to join");
+    std::vector<AssistFoe> foes{{31.0f, 5.0f}, {12.0f, 25.0f}, {30.0f, 18.0f}};
+    std::optional<std::size_t> const pick = AssistPick(foes, help);
+    Check(pick && *pick == 2,
+          "assist (WS18e): of the mates within helpYards (30 yd counts) the nearest foe, a nearer "
+          "foe of a mate beyond helpYards left");
+    foes[2].mateYards = 30.5f;
+    Check(AssistPick(foes, help) == std::optional<std::size_t>(1),
+          "assist (WS18e): with that mate beyond helpYards too, the foe of the one beside");
+    foes = {{40.0f, 3.0f}, {35.0f, 2.0f}};
+    Check(!AssistPick(foes, help), "assist (WS18e): every mate in a fight beyond helpYards, nothing to join");
+    foes = {{10.0f, 8.0f}, {20.0f, 8.0f}};
+    Check(AssistPick(foes, help) == std::optional<std::size_t>(0), "assist (WS18e): of equally near foes the first");
     std::printf("with party: beside=yes busy-spot=yes idle-spot-afar=no neither=no\n");
 }
 
@@ -1035,7 +1173,7 @@ void PartyWalk()
 // Groups and guilds WS17d (WS.47, WS.51): the fit of a newcomer, and what it moves in the join. Prints the picks
 void FitTable()
 {
-    Tuning const tuning;
+    Tuning const tuning = Pinned();
     constexpr std::uint8_t WARRIOR = 1, PALADIN = 2, PRIEST = 5, MAGE = 8, DRUID = 11;
     Seat const arms{WARRIOR, 1, false}, fury{WARRIOR, 2, false}, prot{WARRIOR, 3, false};
     Seat const holy{PRIEST, 2, true}, shadow{PRIEST, 3, false}, mage{MAGE, 1, false}, resto{DRUID, 3, true};
@@ -1095,7 +1233,8 @@ void FitTable()
               FitShare(-5, 10) == -0.05f && FitShare(50, 0) == 0.0f,
           "the fit moves the bar by its points, never past the stay margin");
 
-    // The join: shared 9.6 against alone 10 is a loss of 4 % the newcomer would stay with, a gain of nothing
+    // The join of a pair (WS18c, WS.57): its bar 90 % of alone, moved by the fit only down, so the fit never stops a
+    // pair forming
     std::vector<Member> group{At(10.0f, 10.0f)};
     group[0].seat = arms;
     auto const asked = [&](Seat const& seat, float shared)
@@ -1104,12 +1243,13 @@ void FitTable()
         newcomer.seat = seat;
         return Join(newcomer, false, group, tuning);
     };
-    Check(asked(holy, 9.6f) == Answer::Join, "a healer joins a warrior for a little less than its own rate");
-    Check(asked(mage, 9.6f) == Answer::Gain && asked(mage, 10.1f) == Answer::Join,
-          "a mage asks no more gain than the step less five points");
-    Check(asked(arms, 10.6f) == Answer::Gain && asked(arms, 11.1f) == Answer::Join,
-          "a second arms warrior asks the step and five points more");
-    Check(asked(prot, 10.6f) == Answer::Join, "another spec of the class asks the step only");
+    Check(asked(holy, 8.1f) == Answer::Join && asked(holy, 7.9f) == Answer::Gain,
+          "a healer joins a warrior at the pair's bar less ten points");
+    Check(asked(mage, 8.4f) == Answer::Gain && asked(mage, 8.6f) == Answer::Join,
+          "a mage asks the pair's bar less five points");
+    Check(asked(arms, 8.9f) == Answer::Gain && asked(arms, 9.1f) == Answer::Join,
+          "a second arms warrior asks the pair's bar only: the fit never stops a pair");
+    Check(asked(prot, 9.1f) == Answer::Join, "another spec of the class asks the pair's bar");
     // The fit eases the newcomer's gain, never the asked member's own stay test (lab11 WS17f run 1, friend-lead: equal
     // rates, the newcomer passed its gain by the fit and the asked lone bot fell below its own margin: refused, member)
     group[0] = At(5.0f, 10.0f);
@@ -1117,17 +1257,107 @@ void FitTable()
     Check(asked(holy, 10.0f) == Answer::Member, "a member below its margin refuses a newcomer whatever its fit");
     group[0] = At(10.0f, 10.0f);
     group[0].seat = arms;
-    std::printf("fit: joins at shared 10.04 of 10.0 (step 5%%): priest=%s mage=%s warrior=%s\n",
-                Word(asked(holy, 10.04f)), Word(asked(mage, 10.04f)), Word(asked(arms, 10.04f)));
+    std::printf("fit: pair joins at shared 8.7 of 10.0 (bar 90%%): priest=%s mage=%s warrior=%s\n",
+                Word(asked(holy, 8.7f)), Word(asked(mage, 8.7f)), Word(asked(arms, 8.7f)));
+    // A third seat (bar 95 %): the fit counts both ways, never below the stay test (90 %)
+    group.push_back(At(10.0f, 10.0f));
+    group[1].seat = mage;
+    Check(asked(arms, 9.9f) == Answer::Gain && asked(arms, 10.1f) == Answer::Join,
+          "a third seat: the same class and spec asks five points more");
+    Check(asked(holy, 8.9f) == Answer::Gain && asked(holy, 9.1f) == Answer::Join,
+          "a third seat: a healer's ten points stop at the stay test");
+    group.pop_back();
     Tuning wide = tuning;
     wide.FitHealer = 50;
     wide.StayMarginPercent = 10;
     Member priest = At(9.6f, 10.0f);
     priest.seat = holy;
-    Check(Join(priest, false, group, wide) == Answer::Join && Stays(priest, wide),
+    priest.shared = {8.1f, 1.0f};
+    Check(Join(priest, false, group, wide) == Answer::Join && Stays(priest, wide, 2),
           "even a fit of fifty points moves the bar only by the stay margin");
-    priest.shared = {9.4f, 1.0f};
+    priest.shared = {7.9f, 1.0f};
     Check(Join(priest, false, group, wide) == Answer::Gain, "and a figure below that bar does not join");
+}
+
+// WS19f (WS.74): the field order's sight look, at its 2 s scans, looks at once and then once a SightSeconds
+void SightLooks()
+{
+    Check(SightDue(0, 0, 30), "sight look: the first scan looks");
+    Check(!SightDue(1000, 29999, 30) && SightDue(1000, 30000, 30), "sight look: again only after SightSeconds");
+    uint32_t last = 0;
+    int looks = 0;
+    for (uint32_t now = 1000; now <= 121000; now += 2000)
+        if (SightDue(last, last ? now - last : 0, 30))
+        {
+            last = now;
+            ++looks;
+        }
+    Check(looks == 5, "sight look: two minutes of 2 s scans look 5 times at 30 s, not 61");
+}
+
+// Groups and guilds WS18h (plan 3.12 point 5): the rest hold. A member holds while a mate in reach rests, at most
+// WaitSeconds a wait; the wait ends by the rest's end or by WaitSeconds and does not re-arm while the same rest goes
+// on; a rest after a pause begins a new wait. Every wait ends
+void RestHoldTable()
+{
+    Tuning tuning;
+    tuning.WaitSeconds = 5;
+    std::uint32_t const waitMs = 5000;
+    {
+        RestWait wait;
+        RestAnswer const none = RestStepOf(wait, false, 1000, tuning);
+        RestAnswer const begun = RestStepOf(wait, true, 2000, tuning);
+        RestAnswer const held = RestStepOf(wait, true, 2000 + waitMs - 1, tuning);
+        RestAnswer const over = RestStepOf(wait, true, 2000 + waitMs, tuning);
+        RestAnswer const after = RestStepOf(wait, true, 2000 + waitMs * 10, tuning);
+        RestAnswer const ended = RestStepOf(wait, false, 2000 + waitMs * 11, tuning);
+        RestAnswer const anew = RestStepOf(wait, true, 2000 + waitMs * 12, tuning);
+        Check(none.step == RestStep::Take && !none.begun && begun.step == RestStep::Hold && begun.begun &&
+                  held.step == RestStep::Hold && !held.begun && over.step == RestStep::Over &&
+                  after.step == RestStep::Take && ended.step == RestStep::Take && anew.step == RestStep::Hold &&
+                  anew.begun,
+              "rest hold: no rest takes; a rest holds, its clock begun once; WaitSeconds ends it (over) and the same "
+              "rest does not re-arm it (mutant: a new wait at once); a rest after a pause waits anew");
+    }
+    {
+        RestWait wait;
+        RestStepOf(wait, true, 1000, tuning);
+        RestAnswer const done = RestStepOf(wait, false, 3000, tuning);
+        RestAnswer const next = RestStepOf(wait, true, 3500, tuning);
+        Check(done.step == RestStep::Take && next.step == RestStep::Hold && next.begun,
+              "rest hold: the mate's rest over ends the wait before WaitSeconds; another rest begins a new one");
+    }
+    {
+        RestWait wait;
+        RestStepOf(wait, true, 0, tuning);
+        Check(wait.sinceMs == 1, "rest hold: a clock at 0 still starts a wait (never 0)");
+        std::size_t looks = 0;
+        std::uint32_t now = 0;
+        while (RestStepOf(wait, true, now, tuning).step == RestStep::Hold && looks < 100)
+        {
+            ++looks;
+            now += 1000;
+        }
+        Check(looks <= 6, "rest hold: a mate that never gets to full holds the member at most WaitSeconds");
+    }
+    // The far stop's bound (fact 7): the order that takes it brings its trip as walkMinutes, so the bound is twice the
+    // trip and the stay; a plan from mid-way at the same node does not take it again
+    {
+        Tuning const defaults;
+        Hold hold;
+        QuestOrder far = Order(21, 12.0f, 3.0f);
+        far.stop = Planner::QuestStopKind::Far;
+        Hold::Change const taken = hold.Plan(&far, true, false, 1000, defaults);
+        QuestOrder midway = Order(21, 4.0f, 3.0f);
+        midway.stop = Planner::QuestStopKind::Far;
+        Hold::Change const kept = hold.Plan(&midway, true, false, 60000, defaults);
+        Check(taken.taken && hold.Held().boundMs == 1000 + 1800000 && !kept.taken && kept.ended == StopEnd::None &&
+                  hold.Held().boundMs == 1000 + 1800000,
+              "far stop: held for twice the trip and stay of the order that took it; a plan from mid-way keeps it");
+        Hold::Change const failed = hold.Failed(21, 61000, defaults);
+        Check(failed.ended == StopEnd::Failed && failed.endedNode == 21 && hold.Left() == 21,
+              "far stop: a failed trip ends the stop failed, left behind the group");
+    }
 }
 
 int main()
@@ -1143,6 +1373,8 @@ int main()
     SpotAims();
     PartySteps();
     PartyWalk();
+    RestHoldTable();
+    SightLooks();
     std::printf("quest-group-rules: %d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

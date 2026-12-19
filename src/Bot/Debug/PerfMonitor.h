@@ -46,8 +46,9 @@ struct PerformanceSnapshot
     uint64_t blocks = 0;
 };
 
-// Each thread records into its own shard (its own cache line) with relaxed atomics, so the map threads neither lock nor
-// share a line; readers sum the shards. The shard of a thread is fixed (see PerfMonitor.cpp).
+// Each thread records into its own shard (its own cache line), so the map threads neither lock nor share a line;
+// readers sum the shards. The shard of a thread is fixed; the last one is shared by every thread past the others and
+// takes atomic adds (see PerfMonitor.cpp). Times are in nanoseconds; a snapshot gives microseconds.
 constexpr std::size_t PerfMonitorCacheLineSize = 64;
 
 struct alignas(PerfMonitorCacheLineSize) PerformanceShard
@@ -57,6 +58,8 @@ struct alignas(PerfMonitorCacheLineSize) PerformanceShard
     std::atomic<uint64_t> totalTime{0};
     std::atomic<uint64_t> count{0};
     std::atomic<uint64_t> blocks{0};
+    // The row's clear this shard's counters belong to: an owned shard is zeroed by its own thread (PerfMonitor.cpp)
+    std::atomic<uint64_t> generation{0};
 };
 
 // One row of the monitor. Rows are created by the PerfMonitor registry and never freed, so the pointers that values,
@@ -67,7 +70,9 @@ struct PerformanceData
 
     PerformanceData(std::string name, std::string chain, uint8_t kind);
 
-    void Record(uint64_t elapsed);
+    // One call of elapsedUs microseconds (0: a call with no time of its own)
+    void Record(uint64_t elapsedUs);
+    void RecordNs(uint64_t elapsedNs);
     void CountBlock();
     PerformanceSnapshot Snapshot() const;
     void Clear();
@@ -80,6 +85,8 @@ struct PerformanceData
     uint8_t const Kind;
 
 private:
+    // Raised by Clear; an owned shard of an older generation counts as zero until its thread records again
+    std::atomic<uint64_t> _cleared{0};
     std::array<PerformanceShard, ShardCount> _shards;
 };
 
@@ -105,7 +112,8 @@ private:
     PerformanceStack* _stack = nullptr;
     // The thread's innermost stall record at the start (StallRecord::Note)
     StallRecord::Record const* _stall = nullptr;
-    std::chrono::microseconds _started{};
+    // Clock ticks (PerfMonitor.cpp NowTicks)
+    uint64_t _started = 0;
 };
 
 class PerfMonitorScope
@@ -120,7 +128,8 @@ public:
 private:
     PerformanceData* data;
     StallRecord::Record const* stall = nullptr;
-    std::chrono::microseconds started{};
+    // Clock ticks (PerfMonitor.cpp NowTicks)
+    uint64_t started = 0;
 };
 
 class PerfMonitor

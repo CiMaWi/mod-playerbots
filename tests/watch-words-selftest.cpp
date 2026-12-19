@@ -224,7 +224,7 @@ void Numbers()
 // filters' words (an option dropped by them never reaches a goal row) and the offer's and replan's own words
 std::set<std::string> GoalReasons(std::string const& path)
 {
-    std::set<std::string> const filters = {"nofight", "questing_only", "purpose", "first_zone"};
+    std::set<std::string> const filters = {"nofight", "questing_only", "purpose", "first_zone", "qgroup"};
     std::regex const assigns(R"((\b\w*REASON(_WORD)?|\breason)\s*\+?=[^=])");
     std::regex const quoted("\"([a-z0-9_]+)\"");
     std::set<std::string> words;
@@ -353,6 +353,11 @@ int main()
     Says(Kind::Share, "given", "plan", quest, "Sharing \"Gold Dust Exchange\" with the group");
     Says(Kind::Share, "taken", "party", quest, "Taking the shared quest \"Gold Dust Exchange\"");
     Says(Kind::Share, "refused", "have", quest, "Not taking the shared quest \"Gold Dust Exchange\": already has it");
+
+    // The line the watch says as it starts on a grouped bot (WS.67): the others by name, one other, nobody
+    Check(WatchWords::GroupLine("Horto, Yurina and Bo") == "In a group with Horto, Yurina and Bo", "group line, three");
+    Check(WatchWords::GroupLine("Horto") == "In a group with Horto", "group line, one other");
+    Check(WatchWords::GroupLine("").empty(), "group line, alone says nothing");
 
     // A row that is not in the table says nothing
     Says(Kind::QuestExec, "hold", "object", all, "");

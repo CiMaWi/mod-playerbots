@@ -94,6 +94,16 @@ enum class QuestOrderEnd : std::uint8_t
     EnderAway = 9  // planner PT5: as no_ender, no living ender at its spawn (respawn pending): no row, held
 };
 
+// Groups-guilds WS18f (WS.65, WS.66; plan 3.12 point 7): what a questing group's stop is: quest work, a service stop
+// (word Way, node 0: each member's errands at its place, QuestOrder::services) or the far stop (a far route's first
+// order, the group's move). A lone route's orders are all Quest
+enum class QuestStopKind : std::uint8_t
+{
+    Quest = 0,
+    Service = 1,
+    Far = 2
+};
+
 // Questing-2 QS16a: awareness's judgement of a candidate target the bot would fight (Awareness::JudgeTarget, the
 // executor's NewRpgDoQuestAction::Judge). Unasked: not asked (an object, a friendly creature, or one no pick reached),
 // which a pick may take
@@ -184,6 +194,12 @@ struct QuestOrder
     // (GroupRoute::MemberRoute::party). Every stop of the group is worked around its one spot (WS17f, WS.49:
     // QuestFieldExec::SpotAnswer); at a party stop a fight waits for the members there (WS.50)
     bool party{false};
+    QuestStopKind stop{QuestStopKind::Quest};  // groups-guilds WS18f
+    // WS18f: a service stop's errands, a bit per WorldTravel::ErrandKind (Goals::ErrandBit): the group's order the
+    // members' union, a member's its own; 0 in a member's order: it waits there
+    std::uint16_t services{0};
+    // WS18g: a service stop's creature entry (the vendor or trainer each member's errand order names); 0 elsewhere
+    std::uint32_t serviceEntry{0};
 };
 
 // Planner-2 PT4 (PT.1): a ready quest's hand-in as a far move prices it before its trip (NodeRoute::Detail::
@@ -359,6 +375,9 @@ struct QuestOrderRun
     std::uint32_t emptyAt{0};
     std::uint32_t paidSince{0};
     std::uint32_t paidMs{0};
+    // Planner-3 PV6 (PV.2): the time until the empty node's target respawns, within the paid wait's cap (0: none); a
+    // wait begun for it lasts at least this long and outlasts the stay (QuestFieldExec::BeginPaidWait, End)
+    std::uint32_t respawnMs{0};
     // Questing-4 QU55: the test constraint quickorder at the order's start (QuestFieldExec::QuickMs)
     bool quick{false};
     // Planner PN44 (PN.50): the wait's place among the sought entries' spawns (QuestFieldExec::DrawPlace), drawn once

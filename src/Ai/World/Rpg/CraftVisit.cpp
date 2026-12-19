@@ -244,20 +244,36 @@ VisitEnd EndOfCastResult(int32 result)
     }
 }
 
-// The first reagent of the recipe the bot holds too few of for one cast (WR19c), else 0 (a tool it lacks)
-uint32 LackedReagent(Player* bot, Recipes::Recipe const& recipe)
+// What a visit stopped for its materials lacked (WR19c; economy EC2): the first reagent the bot holds too few of for
+// one cast, else the first tool it holds none of (an item), else the first tool category it holds no item of (an
+// enchanter's rod: the craft rules' NoTool, a visit end NoMaterials); none of them: the core refused the cast for its
+// item target (SPELL_FAILED_ITEM_NOT_FOUND, ITEM_GONE)
+struct Lacked
+{
+    uint32 item{0};
+    uint32 category{0};
+};
+
+Lacked LackedOf(Player* bot, Recipes::Recipe const& recipe)
 {
     for (Recipes::ItemCount const& reagent : recipe.reagents)
         if (bot->GetItemCount(reagent.item, false) < reagent.count)
-            return reagent.item;
-    return 0;
+            return {reagent.item, 0};
+    for (uint32 const tool : recipe.tools)
+        if (!bot->HasItemCount(tool, 1))
+            return {tool, 0};
+    for (uint32 const category : recipe.toolCategories)
+        if (!bot->HasItemTotemCategory(category))
+            return {0, category};
+    return {};
 }
 
 // The visit's profession row (WR19b's amounts, WR14b): value the products' worth in copper (what a vendor pays for the
 // recipe's products made; 0 for a processing cast, whose random yields are the ItemIn craft rows), reagents the copper
 // the casts used up (CopperEach per unit, the processed items for a processing cast), made the casts made. The units
 // used up are one ItemOut craft row per reagent (WR19c); a visit stopped for its materials names in place of the
-// source the material it lacked (missing, 0: a tool)
+// source the item it lacked (missing: a reagent or a tool, LackedOf; a tool category it lacks as `category`). EC2:
+// a recipe with a product names it (`product`, a scroll's recipe its scroll)
 void WriteCraftRow(PlayerbotAI* botAI, Player* bot, CraftVisitData const& visit, VisitEnd end)
 {
     using Professions::Choice;
@@ -274,9 +290,6 @@ void WriteCraftRow(PlayerbotAI* botAI, Player* bot, CraftVisitData const& visit,
     // WPC34: an enchant recipe's permanent enchant; a done end of one with nothing cast found no worn piece it was
     // worth going on
     uint32 const enchant = visit.source ? 0 : PermanentEnchantOf(visit.spell);
-    // WPC35b: a scroll's recipe (Recipes::ScrollKey) writes its enchant spell, the row's fourth alternative `scroll`
-    // names the scroll
-    bool const scroll = Recipes::IsScrollKey(visit.spell);
     // a craft for sale (WA7b) is told by its spell in the queue
     Reason const reason = visit.made ? (path && SkillPath::ForSale(*path, visit.spell) ? Reason::Sale : Reason::UseSoon)
                           : end == VisitEnd::NoMaterials ? Reason::NoSource
@@ -288,11 +301,11 @@ void WriteCraftRow(PlayerbotAI* botAI, Player* bot, CraftVisitData const& visit,
                           : indexLacks()              ? Reason::NoRecipe
                                                       : Reason::Locked;
     bool const lacked = !visit.made && end == VisitEnd::NoMaterials;
-    std::shared_ptr<Recipes::RecipeIndex const> const index =
-        visit.made || lacked ? Planner::CurrentRecipeIndex() : nullptr;
+    std::shared_ptr<Recipes::RecipeIndex const> const index = Planner::CurrentRecipeIndex();
     uint64 products = 0;
     uint64 reagents = 0;
-    uint32 missing = 0;
+    Lacked missing;
+    uint32 product = 0;
     if (ProcessSpell const* process = index ? ProcessOfSpell(visit.spell) : nullptr)
     {
         uint64 const units =
@@ -300,12 +313,13 @@ void WriteCraftRow(PlayerbotAI* botAI, Player* bot, CraftVisitData const& visit,
         reagents = units * Planner::MaterialCopperEach(path, visit.source);
         if (units)
             EventLog::Emit(bot, EventLog::EventType::ItemOut, "craft", visit.source, static_cast<int64>(units));
-        missing = visit.source;
+        missing.item = visit.source;
     }
     else if (Recipes::Recipe const* recipe = index ? RecipeOf(*index, visit.spell) : nullptr)
     {
-        ItemTemplate const* product = recipe->product ? sObjectMgr->GetItemTemplate(recipe->product) : nullptr;
-        products = product ? uint64(visit.made) * std::max<uint32>(recipe->productCount, 1) * product->SellPrice : 0;
+        product = recipe->product;
+        ItemTemplate const* made = product ? sObjectMgr->GetItemTemplate(product) : nullptr;
+        products = made ? uint64(visit.made) * std::max<uint32>(recipe->productCount, 1) * made->SellPrice : 0;
         for (Recipes::ItemCount const& reagent : recipe->reagents)
         {
             uint64 const units = uint64(visit.made) * reagent.count;
@@ -314,18 +328,21 @@ void WriteCraftRow(PlayerbotAI* botAI, Player* bot, CraftVisitData const& visit,
                 EventLog::Emit(bot, EventLog::EventType::ItemOut, "craft", reagent.item, static_cast<int64>(units));
         }
         if (lacked)
-            missing = LackedReagent(bot, *recipe);
+            missing = LackedOf(bot, *recipe);
     }
-    std::shared_ptr<Recipes::RecipeIndex const> const known = scroll ? Planner::CurrentRecipeIndex() : nullptr;
-    Recipes::Recipe const* scrollRow = known ? RecipeOf(*known, visit.spell) : nullptr;
-    WorldLogFormat::Alternatives alternatives{
-        {"reagents", static_cast<float>(reagents)},
-        {"made", static_cast<float>(visit.made)},
-        {lacked ? "missing" : "source", static_cast<float>(lacked ? missing : visit.source)}};
+    bool const category = lacked && missing.category;
+    WorldLogFormat::Alternatives alternatives{{"reagents", static_cast<float>(reagents)},
+                                              {"made", static_cast<float>(visit.made)},
+                                              {category ? "category"
+                                               : lacked ? "missing"
+                                                        : "source",
+                                               static_cast<float>(category ? missing.category
+                                                                  : lacked ? missing.item
+                                                                           : visit.source)}};
     if (enchant)
         alternatives.Add({"enchant", static_cast<float>(enchant)});
-    else if (scroll)
-        alternatives.Add({"scroll", static_cast<float>(scrollRow ? scrollRow->product : 0)});
+    if (product)
+        alternatives.Add({"product", static_cast<float>(product)});
     WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Profession,
                        Professions::ChoiceWord(visit.made ? Choice::Craft : Choice::Skip),
                        Professions::ReasonWord(reason), static_cast<float>(products), alternatives,

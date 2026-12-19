@@ -125,15 +125,26 @@ struct Store
     std::size_t walkSeenCount = 0;
     std::uint32_t walkChoices = 0;
     std::uint32_t walkRounds = 0;
-    std::array<std::uint32_t, 5> walkBacks{};  // by SteeringRules::WalkKeep (Renew unused)
+    std::array<std::uint32_t, 7> walkBacks{};  // by SteeringRules::WalkKeep (Renew unused)
     std::uint32_t walkAgain = 0;
+    // AT61 (§3.13 rules 2 and 3): the detour round a creature the bot can take, walked as its way past was priced
+    // (SteeringRules::PastAim) and on its own time; the step its still clock counted last; the creature gone round, not
+    // gone round again until it is off the way the walk's choice looks along (0: none)
+    SteeringRules::WalkPast past;
+    std::uint32_t pastStepMs = 0;
+    std::uint64_t wentRound = 0;
+    // AT.31: the creature whose way past was found closed and planned again (WalkPast::again), until it is off the way
+    std::uint64_t pastAgain = 0;
+    // AT61b: the last order of a walk that orders a carried piece of its way, and that walk's own end (NoteWalkEnd)
+    SteeringRules::WalkEnd walkEnd;
     // The walk's holds (AS18c, §19.7): the bot kept at its spot, waiting for a creature that moves or after a danger
-    // until its walk takes it; the danger's stamp the walk takes (TakeBlocked); the creature the walk chose to attack
-    // and the one its attack call names while it runs; counters: attacks, waits, dangers
+    // until its walk takes it; the danger's stamp the walk takes (TakeBlocked); the creature chosen to attack that the
+    // fight cannot open on yet (AT62, SteeringRules::KeepChosen) and the one the walk's attack call names while it
+    // runs; counters: attacks, waits, dangers
     SteeringRules::WalkHold hold = SteeringRules::WalkHold::None;
     std::uint32_t holdLookMs = 0;
     std::uint32_t blockedMs = 0;
-    std::uint64_t walkPicked = 0;
+    SteeringRules::WalkChosen chosen;
     std::uint64_t walkAttack = 0;
     SteeringRules::RefusedRows walkRefused;  // AT2a: the refused attacks' rows written
     std::uint32_t walkAttacks = 0;
@@ -227,6 +238,16 @@ std::string Sources(PlayerbotAI const* botAI);
 // The last step's state word (the `Steer` rows' `state <word>`) while a source has entries; nullptr otherwise (the
 // scene's frames, awareness-3 AT3a)
 char const* LayerState(PlayerbotAI const* botAI);
+// The layer's last step while any source had entries: its state word, when it came (getMSTime; 0 and nullptr for a
+// bot that never steered), the walk's hold then and when the walk's last detour began (0: none). Read-only, O(1)
+struct LastStep
+{
+    char const* state = nullptr;
+    std::uint32_t atMs = 0;
+    SteeringRules::WalkHold hold = SteeringRules::WalkHold::None;
+    std::uint32_t walkBeginMs = 0;
+};
+LastStep LastStepOf(PlayerbotAI const* botAI);
 // The creatures with the bot's attention at the watch's last step (AS16, AS.31; SteeringRules::HasAttention); nullptr
 // while the watch is not armed or a source has entries. A creature newly in it woke the AI (BotEvents::Steer)
 SteeringRules::AttentionList const* Attention(PlayerbotAI const* botAI);
@@ -241,8 +262,13 @@ std::uint64_t AttackOnWay(PlayerbotAI const* botAI);
 // order `danger`, the gather walk its status with the danger outcome
 bool TakeBlocked(PlayerbotAI* botAI);
 // Awareness AT2a: the walk's attack found its creature refused (`decision walk refused <word>`, once per creature, word
-// and minute); `why` is a literal
+// and minute); `why` is a literal. AT62: a creature out of sight (`los`, `sight`) stays chosen instead (`walk chosen
+// no_sight`)
 void NoteRefusedAttack(PlayerbotAI* botAI, Unit const* target, char const* why);
+// AT61b: a walk ordered a carried piece of its way (the travel walk, GoTo's approach): the order's point and the walk's
+// own end, which the walk's choice judges a creature the bot can take on (SteeringRules::OrderEndOf). After the order
+// was given, on the bot's map thread
+void NoteWalkEnd(PlayerbotAI* botAI, float orderX, float orderY, float endX, float endY);
 
 // A raw order of the bot's AI: a move or a stop changes its motion; a turn in place launches a spline of its own,
 // which ends a move under way, so it counts as an order only while the bot moves

@@ -33,6 +33,7 @@
 //       tests/quest-field-exec-selftest.cpp
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -1793,6 +1794,56 @@ void FieldDry()
           "field-dry: dry after the look time, not done at once (" + Name(end) + " at " + std::to_string(seconds) +
               " s)");
     Check(X::OutcomeOf(QuestOrderEnd::Dry) == StatusEnd::Outcome::TimedOut, "field-dry: its outcome writes no failure");
+}
+
+// Groups-guilds WS18g (WS.65): a member that waits at its group's service stop (a way, end Time, nothing expected)
+// waits its stay out at the place: no quiet ends it dry before (mutant: the quiet's dry end, a failed stop)
+void ServiceWait()
+{
+    QuestOrderRun run;
+    run.order.word = QuestOrderWord::Way;
+    run.order.end = QuestOrderEnd::Time;
+    run.order.stop = QuestStopKind::Service;
+    run.order.minutes = 2.0f;
+    run.startedAt = 1;
+    run.arrivedAt = 1000;
+    std::uint32_t const stay = X::MinutesMs(2.0f);
+    Check(!X::End(run, 1000 + X::LOOK_MS + 1, false).has_value() && !X::End(run, 1000 + stay - 1, false).has_value() &&
+              X::End(run, 1000 + stay, false) == QuestOrderEnd::Time,
+          "service wait: a waiting member stays its minutes at the stop and ends by time, never dry");
+    run.order.stop = QuestStopKind::Quest;
+    Check(X::End(run, 1000 + X::LOOK_MS + 1, false) == QuestOrderEnd::Dry,
+          "service wait: the same way at a quest stop ends dry after the look time (the mutant's control)");
+}
+
+// planner-3 PV6 (PV.2): a wait for a known respawn lasts until it, over a shorter price and over the order's stay
+void RespawnWait()
+{
+    QuestOrderRun run;
+    run.order.word = QuestOrderWord::Field;
+    run.order.node = 5;
+    run.order.minutes = 0.5f;
+    run.startedAt = 1000;
+    run.arrivedAt = 1000;
+    run.pointAt = 1000;
+    X::ReportEmpty(run, 2000);
+    run.respawnMs = 43000;
+    Check(X::BeginPaidWait(run, 3000, 0.1f) && run.paidMs == 43000,
+          "respawn wait: lasts to the respawn though the plan priced less (mutant: the price alone)");
+    Check(!X::End(run, 45000, false).has_value(),
+          "respawn wait: outlasts the order's stay until the respawn (mutant: the stay ends it dry)");
+    Check(X::End(run, 46000, false) == QuestOrderEnd::Dry, "respawn wait: ends dry after the respawn without a find");
+    X::ReportEmpty(run, 50000);
+    Check(!run.respawnMs && !X::BeginPaidWait(run, 51000, 0.0f),
+          "respawn wait: a new emptiness forgets it, and without one an unpriced stay begins no wait");
+    run.respawnMs = 10000;
+    Check(X::BeginPaidWait(run, 52000, 0.0f), "respawn wait: an unpriced stay waits for a known respawn");
+    // planner-3 PV7: the camp trigger's cause spawn asks only while the bot awaits a known respawn
+    Check(X::AwaitsRespawn(run), "respawn wait: a reported node with a known respawn awaits it");
+    run.lastFound = 53000;
+    Check(!X::AwaitsRespawn(run), "respawn wait: a find ends the awaiting (mutant: respawnMs alone)");
+    X::ReportEmpty(run, 54000);
+    Check(!X::AwaitsRespawn(run), "respawn wait: a new emptiness awaits nothing until its respawn is read");
 }
 
 // Questing-4 QU55: under the test constraint quickorder (run.quick) a field order's stay, its paid wait and its look
@@ -4343,6 +4394,86 @@ void TripYields()
     }
 }
 
+// Planner-3 PV5 (QuestFieldExec::KeepsApproach): the approach's memory of a trip first is its target's alone
+void TripOfTarget()
+{
+    using X::TripYield;
+    Check(X::KeepsApproach(false, false) && X::KeepsApproach(false, true),
+          "trip of target: a memory without a trip first is kept, whatever the target (mutant: every other target "
+          "drops the memory)");
+    Check(X::KeepsApproach(true, true),
+          "trip of target: the held target keeps its own trip first (mutant: every trip first dropped)");
+    Check(!X::KeepsApproach(true, false),
+          "trip of target: a trip first taken for another target is dropped (mutant: every memory kept)");
+    // The w8 sequence (bot 51), with YieldOf beside the rule: target 1's region needs a trip, at SWITCH the order holds
+    // target 2 instead (ClearTarget clears the carry, not the memory). The trip is held from the tick after the search
+    // that asked for it; while one is held the executor runs only on a yielded tick
+    for (bool const secondNeedsTrip : {false, true})
+    {
+        constexpr int SWITCH = 10;
+        bool byTrip = false;
+        int object = 0;
+        bool tripHeld = false;
+        bool carried = false;
+        int searches = 0;
+        int foreignDrives = 0;
+        int moved = -1;
+        int stepped = -1;
+        for (int tick = 0; tick < 60; ++tick)
+        {
+            int const held = tick < SWITCH ? 1 : 2;
+            if (tick == SWITCH)
+            {
+                carried = false;
+                stepped = -1;
+            }
+            if (tripHeld && X::YieldOf(StatusEnd::STATUS_DO_QUEST, true, true, true, tick % 2 == 0, true, carried) ==
+                                TripYield::Step)
+            {
+                if (stepped < 0)
+                    stepped = tick;
+                continue;
+            }
+            if (!X::KeepsApproach(byTrip, object == held))
+            {
+                byTrip = false;
+                object = 0;
+            }
+            if (byTrip)
+            {
+                foreignDrives += object != held ? 1 : 0;
+                tripHeld = true;
+            }
+            else if (object != held)
+            {
+                searches += held == 1 ? 1 : 0;
+                object = held;
+                byTrip = held == 1 || secondNeedsTrip;
+            }
+            if (!byTrip && held == 2 && moved < 0)
+                moved = tick;
+            carried = byTrip && object == held;
+        }
+        std::string const what = secondNeedsTrip ? "the next needs a trip" : "the next is local";
+        Check(searches == 1,
+              "trip of target: the first target's trip first is searched once and carried (mutant: the "
+              "own trip dropped and searched again every tick): " +
+                  what);
+        Check(foreignDrives == 0,
+              "trip of target: no tick drives the let-go target's trip (mutant: every memory kept, "
+              "the bot stands to the walk stall): " +
+                  what);
+        if (secondNeedsTrip)
+            Check(byTrip && object == 2 && stepped >= 0 && stepped <= SWITCH + 2,
+                  "trip of target: a next target that needs a trip takes its own and the trip steps (mutant: every "
+                  "memory kept)");
+        else
+            Check(moved >= SWITCH && moved < SWITCH + 2,
+                  "trip of target: a local next target moves within two ticks (mutant: every memory kept, no search "
+                  "for it)");
+    }
+}
+
 // Planner PN48 fix (QuestFailRows::Counts): the order's executor looks every SCAN_MS on a held trip, but the trip
 // adds at most GAP_MS to the stall sum; a turned-aside engage counts as ordered work
 void TripStall()
@@ -4748,6 +4879,19 @@ void SpotWalk(std::uint32_t seed)
                     broken.busyMoves, broken.stalls, broken.heldUp);
         Check(broken.*expect.caught > 0, std::string("spot: the mutant ") + expect.name + " is caught");
     }
+    // WS19a: the group's spot is the wait place (and moves on from a dead place) only for a field order at a node's
+    // point (AskSpot reads HasPoint): a hand-in order with kills on its way keeps its giver as its aim (run 3: the spot
+    // as its place held every member at the idle spot until the walk bound)
+    {
+        QuestOrderRun held;
+        held.order.node = 880;
+        held.order.word = QuestOrderWord::HandIn;
+        Check(!X::HasPoint(held), "spot: a hand-in order at a node keeps its own aim");
+        held.order.word = QuestOrderWord::Field;
+        Check(X::HasPoint(held), "spot: a field order at a node waits at the spot");
+        held.aimNpc = true;
+        Check(!X::HasPoint(held), "spot: a field order aimed at its creature keeps its own aim");
+    }
     // Hand cases: the spot's state
     X::Spot spot;
     std::vector<X::Candidate> none;
@@ -4791,8 +4935,161 @@ void SpotWalk(std::uint32_t seed)
           "spot: nothing left at all: stay");
 }
 
+// Groups-guilds WS19e (WS.71): the dead stop. A spot whose look finds nothing at all, the member at it and the spot
+// idle, moves on to the nearest node of the place a present member needs and the group has not left empty since its
+// respawn; with none left the group waits as a lone bot does. Invariants over generated places and clocks (the wrap
+// included), then the notes across moves, respawns and stops
+void SpotNext(std::uint32_t seed)
+{
+    constexpr float HELP = 30.0f;
+    constexpr std::uint32_t NODES = 6;
+    std::mt19937 random(seed ^ 0x19E5D3A1u);
+    auto const roll = [&random](std::uint32_t below) { return static_cast<std::uint32_t>(random() % below); };
+    auto const coarse = [&roll]() { return static_cast<float>(roll(13)) * 50.0f - 300.0f; };  // ties happen
+    std::uint32_t broken = 0;
+    std::uint32_t moved = 0;
+    std::uint32_t waited = 0;
+    std::string first;
+    for (std::uint32_t trial = 0; trial < 4000; ++trial)
+    {
+        std::uint32_t const now = static_cast<std::uint32_t>(random());
+        std::array<std::pair<float, float>, NODES + 1> points{};
+        for (auto& point : points)
+            point = {coarse(), coarse()};
+        std::vector<X::PlaceNode> place(roll(9));
+        for (X::PlaceNode& entry : place)
+        {
+            entry.node = 1 + roll(NODES);
+            entry.x = points[entry.node].first;
+            entry.y = points[entry.node].second;
+            entry.needed = roll(3) != 0;
+        }
+        X::Spot spot;
+        std::uint32_t const stop = 1 + roll(NODES);
+        spot.Arrive(stop, points[stop].first, points[stop].second, 0.0f);
+        for (std::uint32_t node = 1; node <= NODES; ++node)
+            if (!roll(3))
+                spot.empty.push_back({node, roll(2) ? now + 1 + roll(200000) : now - roll(200000)});
+        bool const idle = roll(4) != 0;
+        bool const atSpot = roll(4) != 0;
+        float const mx = spot.x + (atSpot ? 5.0f : 200.0f);
+        std::vector<X::Candidate> look;
+        if (!roll(3))
+        {
+            X::Candidate candidate;
+            candidate.x = spot.x + (roll(2) ? 10.0f : 120.0f);
+            candidate.y = spot.y;
+            look.push_back(candidate);
+        }
+        std::vector<X::Candidate> legacyLook = look;
+        X::SpotChoice const answer = X::SpotAnswer(look, spot, mx, spot.y, idle, HELP, place, now);
+        X::SpotChoice const legacy = X::SpotAnswer(legacyLook, spot, mx, spot.y, idle, HELP);
+        bool const dead = look.empty() && idle && atSpot && !place.empty();
+        auto const eligible = [&spot, now](X::PlaceNode const& entry)
+        { return entry.needed && entry.node != spot.at && !spot.SeenEmpty(entry.node, now); };
+        auto const yards = [&spot](float x, float y) { return std::hypot(x - spot.x, y - spot.y); };
+        bool ok = true;
+        std::string why;
+        if (!dead)
+        {
+            ok = answer.word == legacy.word && answer.word != X::SpotWord::Next && answer.word != X::SpotWord::Wait;
+            why = "a look with something, a busy spot, a far member or no place answers as before";
+        }
+        else if (legacy.word != X::SpotWord::Stay)
+        {
+            ok = false;
+            why = "the dead stop's case stood before";
+        }
+        else if (answer.word == X::SpotWord::Next)
+        {
+            ++moved;
+            bool const listed = std::any_of(place.begin(), place.end(), [&answer, &eligible](X::PlaceNode const& e)
+                                            { return e.node == answer.node && eligible(e); });
+            bool const nearest = std::none_of(place.begin(), place.end(),
+                                              [&](X::PlaceNode const& e)
+                                              {
+                                                  float const a = yards(e.x, e.y);
+                                                  float const b = yards(answer.x, answer.y);
+                                                  return eligible(e) && (a < b || (a == b && e.node < answer.node));
+                                              });
+            ok = listed && nearest && answer.x == points[answer.node].first;
+            why = "it moves on only to a needed node it has not left empty and is not at, the nearest (ties by id)";
+        }
+        else if (answer.word == X::SpotWord::Wait)
+        {
+            ++waited;
+            ok = std::none_of(place.begin(), place.end(), eligible);
+            why = "it waits only with every needed node of the place noted or stood at";
+        }
+        else
+        {
+            ok = false;
+            why = "an empty look at an idle spot with the place given moves on or waits";
+        }
+        if (!ok && !broken++)
+            first = why + " (trial " + std::to_string(trial) + ")";
+    }
+    Check(!broken && moved && waited, "spot next: " + std::to_string(broken) + " broken of 4000 (" +
+                                          std::to_string(moved) + " moves, " + std::to_string(waited) + " waits) " +
+                                          first);
+
+    // Hand cases: node 1 the stop, 2 needed at 100 yd, 3 unneeded at 50 yd, 4 needed at 150 yd
+    std::vector<X::PlaceNode> const place{{1, 0.0f, 0.0f, 0.0f, true},
+                                          {3, 50.0f, 0.0f, 0.0f, false},
+                                          {2, 100.0f, 0.0f, 1.0f, true},
+                                          {4, 0.0f, 150.0f, 2.0f, true}};
+    constexpr std::uint32_t RESPAWN = 180000;
+    X::Spot spot;
+    spot.Arrive(1, 0.0f, 0.0f, 0.0f);
+    std::vector<X::Candidate> none;
+    std::uint32_t now = 1000;
+    X::SpotChoice next = X::SpotAnswer(none, spot, 0.0f, 0.0f, true, HELP, place, now);
+    Check(next.word == X::SpotWord::Next && next.node == 2 && next.x == 100.0f && next.z == 1.0f,
+          "spot next: nothing at the stop: on to the nearest node a member needs, past one nobody needs");
+    Check(X::SpotAnswer(none, spot, 0.0f, 0.0f, false, HELP, place, now).word == X::SpotWord::Stay &&
+              X::SpotAnswer(none, spot, 200.0f, 0.0f, true, HELP, place, now).word == X::SpotWord::Walk,
+          "spot next: a busy spot stands, a far member walks to the spot");
+    Check(X::SpotAnswer(none, spot, 0.0f, 0.0f, true, HELP).word == X::SpotWord::Stay,
+          "spot next: without the place the answer is as before");
+    // The walk through a dead place: each needed node once, then the lone wait; the stop and the marks stay
+    spot.Busy(101, now - X::SPOT_BUSY_MS);
+    std::vector<std::uint32_t> visits;
+    for (int step = 0; step < 6 && next.word == X::SpotWord::Next; ++step)
+    {
+        visits.push_back(next.node);
+        spot.MoveOn({next.node, next.x, next.y, next.z, true}, now + RESPAWN, now);
+        now += 20000;
+        next = X::SpotAnswer(none, spot, spot.x, spot.y, true, HELP, place, now);
+    }
+    Check(visits == std::vector<std::uint32_t>{2, 4} && next.word == X::SpotWord::Wait && spot.at == 4 &&
+              spot.node == 1 && spot.x == 0.0f && spot.y == 150.0f && spot.SeenEmpty(1, now) &&
+              spot.SeenEmpty(2, now) && !spot.SeenEmpty(4, now) && spot.busy[0].guid == 101,
+          "spot next: through a dead place each needed node once, never back, then the lone bot's wait; the held "
+          "stop and the marks stay");
+    spot.Arrive(1, 500.0f, 0.0f, 0.0f);
+    Check(spot.at == 4 && spot.empty.size() == 2, "spot next: an arrival at the same stop keeps the notes");
+    now = 1000 + RESPAWN;
+    next = X::SpotAnswer(none, spot, spot.x, spot.y, true, HELP, place, now);
+    Check(next.word == X::SpotWord::Next && next.node == 1 && !spot.SeenEmpty(1, now) && spot.SeenEmpty(2, now),
+          "spot next: a note lapses at its node's respawn, and the node is worked again");
+    spot.MoveOn({1, 0.0f, 0.0f, 0.0f, true}, now + RESPAWN, now);
+    Check(spot.empty.size() == 2 && spot.SeenEmpty(4, now) && spot.SeenEmpty(2, now) && !spot.SeenEmpty(1, now),
+          "spot next: a move drops the lapsed notes and notes the node left");
+    X::Spot wrapped;
+    wrapped.Arrive(1, 0.0f, 0.0f, 0.0f);
+    wrapped.MoveOn({2, 100.0f, 0.0f, 0.0f, true}, 0x00000100u, 0xFFFFFF00u);
+    Check(wrapped.SeenEmpty(1, 0xFFFFFFF0u) && wrapped.SeenEmpty(1, 0x000000F0u) && !wrapped.SeenEmpty(1, 0x00000100u),
+          "spot next: a note lives across the clock's wrap");
+    spot.Arrive(9, 0.0f, 0.0f, 0.0f);
+    Check(spot.empty.empty() && spot.at == 9, "spot next: a spot of another stop gives way, notes and all");
+    spot.MoveOn({2, 100.0f, 0.0f, 0.0f, true}, now + RESPAWN, now);
+    spot.Clear();
+    Check(spot.empty.empty() && !spot.set, "spot next: the stop's end clears the notes");
+}
+
 int main(int argc, char** argv)
 {
+    RespawnWait();
     std::uint32_t seed = DEFAULT_SEED;
     std::size_t show = NO_ORDER;
     if (argc > 1)
@@ -4808,6 +5105,7 @@ int main(int argc, char** argv)
     FieldTwo();
     FieldDry();
     QuickOrder();
+    ServiceWait();
     ReadyAtStart();
     HandIns();
     WayCases();
@@ -4830,9 +5128,11 @@ int main(int argc, char** argv)
     SeenEmpty(seed);
     SpotWalk(seed);
     SpotTrips();
+    SpotNext(seed);
     ExploreTriggers();
     HelpOrders();
     TripYields();
+    TripOfTarget();
     TripStall();
     std::printf("%d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;

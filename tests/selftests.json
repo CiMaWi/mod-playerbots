@@ -368,11 +368,31 @@
             "success": "earn-rules: \\d+ passed, 0 failed"
         },
         {
+            "file": "earn-record-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Rpg",
+                "src/Bot",
+                "src/Bot/Debug"
+            ],
+            "success": "earn-record: \\d+ passed, 0 failed"
+        },
+        {
             "file": "enthusiasm-selftest.cpp",
             "includes": [
                 "src/Ai/World/Pvp"
             ],
             "success": "\\d+ passed, 0 failed"
+        },
+        {
+            "file": "rate-shift-selftest.cpp",
+            "includes": [
+                "src/Ai/Item",
+                "src/Ai/World/Rpg",
+                "src/Bot",
+                "src/Mgr/Travel",
+                "src/Ai/Awareness"
+            ],
+            "success": "rate-shift: \\d+ passed, 0 failed"
         },
         {
             "file": "errand-trips-selftest.cpp",
@@ -416,6 +436,13 @@
             "file": "fight-enthusiasm-selftest.cpp",
             "includes": [
                 "src/Ai/World/Pvp"
+            ],
+            "success": "\\d+ passed, 0 failed"
+        },
+        {
+            "file": "buy-price-rules-selftest.cpp",
+            "includes": [
+                "src/Ai/Base/Actions"
             ],
             "success": "\\d+ passed, 0 failed"
         },
@@ -1201,6 +1228,17 @@
                 "src/Ai/World/Rpg"
             ],
             "success": "stand: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "perf-monitor-selftest.cpp",
+            "includes": [
+                "tests/stubs/perf-monitor",
+                "src/Bot/Debug"
+            ],
+            "flags": [
+                "/D_CRT_SECURE_NO_WARNINGS"
+            ],
+            "success": "perf-monitor: \\d+ passed, 0 failed"
         },
         {
             "file": "stall-record-selftest.cpp",

@@ -52,6 +52,24 @@ inline std::string_view SourceWordOf(std::string_view actionName)
     return actionName;
 }
 
+// Set while the loot window's money is paid (the world log's loot hooks, WorldLogHooks.cpp): the money changes between
+// OnPlayerBeforeLootMoney and OnLootMoney on this thread are the loot's gold (the looter's or the group's shares)
+inline thread_local bool lootMoneyOpen = false;
+
+// The source word of a money change: the loot window's while it is open, else the executing action's (scopeWord is
+// SourceWordOf(CurrentSource()))
+inline std::string_view MoneySourceWord(bool lootOpen, std::string_view scopeWord)
+{
+    return lootOpen ? std::string_view{"loot"} : scopeWord;
+}
+
+// Economy EC.7: the money a bot earns by its play: loot, a vendor sale, a quest reward. Mail money counts only as an
+// auction sale's (ItemWorthRules.h TakeSale); a trade, a returned bid, a refund, a gift or a GM's money is no income
+inline bool CountsAsIncome(std::string_view sourceWord)
+{
+    return sourceWord == "loot" || sourceWord == "vendor" || sourceWord == "quest";
+}
+
 // The item StoreNewItem stored last on this thread, with its entry. The item hooks that follow StoreNewItem (loot,
 // group roll, quest reward, create) run after the hooks of scripts registered earlier, which may destroy the item
 // (mod-junk-to-gold sells looted junk at once; a new item is deleted on the spot). Those hooks only compare the

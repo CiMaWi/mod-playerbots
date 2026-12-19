@@ -37,21 +37,25 @@ struct Tuning : FitTuning
     // friend who is also the most sociable
     std::uint32_t StayMarginPercent = 10;
     std::uint32_t MaxStayMarginPercent = 25;
-    std::uint32_t JoinStepPercent = 5;     // 1..50: the newcomer's gain per member already in
+    std::uint32_t JoinStepPercent = 5;     // 1..50: what a third member raises the join's bar by (WS.57)
+    std::uint32_t PairBonusPercent = 20;   // 1..50: how far a pair's join bar and stay test lie below alone (WS.57)
+    std::uint32_t FourthStepPercent = 10;  // 1..50: what a fourth member raises the bar by beyond the join step
     std::uint32_t LevelGap = 4;            // 0..10
     std::uint32_t CloseFriendScore = 200;  // 1..1000000: a friendship score (FriendMgr::Knows) that widens fully
     std::uint32_t WaitSeconds = 120;       // 1..3600: a stop change waits this long for a member in an interlude
     std::uint32_t AwaySeconds = 900;       // 1..86400: a member in an interlude this long leaves
-    std::uint32_t AskSeconds = 1800;       // 1..604800: a pair is asked at most once in this time
+    std::uint32_t AskSeconds = 600;        // 1..604800: a refused pair is not asked again in this time
     std::uint32_t EliteFillSeconds = 300;  // 1..3600: WS3a, the expected wait for the members an elite quest lacks
 };
 
 // What a route earns over its minutes (MemberRoute's worth and minutes: the shared plan's and, from a group of one
-// built the same way, the member's own)
+// built the same way, the member's own). WS18c (WS.56): `idle`, a member with no stop of its own on the shared plan
+// has no figure there: it stays (Stays), falls short by nothing and does not join (Join)
 struct Figures
 {
     float worth{0.0f};
     float minutes{0.0f};
+    bool idle{false};
 
     float Rate() const { return minutes > 0.0f ? worth / minutes : 0.0f; }
 };
@@ -170,34 +174,53 @@ inline Use Classify(Goals::GoalKind kind, bool classQuest, bool runningBack, boo
     }
 }
 
-// The share of its own rate a member gives up for the group: the base, widened by friendship and sociability, each to
-// half the way to the most
-inline float Margin(Member const& member, Tuning const& tuning)
+// Groups-guilds WS19f (WS.74): a lone bot's field order looks for players to ask at its scan moments, at most every
+// `sightSeconds` (Playerbots.QuestGroup.SightSeconds), since its planner has no moment while the order runs: due when
+// it has not looked yet (`lastMs` 0) or `sinceMs` (from its last look, getMSTime) reached that length
+constexpr bool SightDue(std::uint32_t lastMs, std::uint32_t sinceMs, std::uint32_t sightSeconds)
 {
-    float const base = static_cast<float>(tuning.StayMarginPercent) / 100.0f;
-    float const most = static_cast<float>(std::max(tuning.StayMarginPercent, tuning.MaxStayMarginPercent)) / 100.0f;
+    return !lastMs || sinceMs >= sightSeconds * 1000u;
+}
+
+inline float Share(std::uint32_t percent) { return static_cast<float>(percent) / 100.0f; }
+
+// Groups and guilds WS18c (WS.57): what a pair is given beyond a larger group, in its join bar and its stay test
+inline float PairBonus(std::size_t size, Tuning const& tuning)
+{
+    return size == 2 ? Share(tuning.PairBonusPercent) : 0.0f;
+}
+
+// The share of its own rate a member of a group of `size` gives up for it: the base, widened by friendship and
+// sociability, each to half the way to the most; a pair's by the pair bonus more (WS18c, WS.57)
+inline float Margin(Member const& member, Tuning const& tuning, std::size_t size)
+{
+    float const base = Share(tuning.StayMarginPercent);
+    float const most = Share(std::max(tuning.StayMarginPercent, tuning.MaxStayMarginPercent));
     float const close = static_cast<float>(std::max<std::uint32_t>(tuning.CloseFriendScore, 1));
     float const friendly = std::min(static_cast<float>(member.friendScore) / close, 1.0f);
     float const sociable = std::clamp(member.sociability, 0.0f, 1.0f);
-    return base + (most - base) * (friendly + sociable) * 0.5f;
+    return base + (most - base) * (friendly + sociable) * 0.5f + PairBonus(size, tuning);
 }
 
-inline bool Stays(Member const& member, Tuning const& tuning)
+// Whether a member of a group of `size` stays by its rates; one with no figure (Figures::idle) stays (WS.56)
+inline bool Stays(Member const& member, Tuning const& tuning, std::size_t size)
 {
-    return member.shared.Rate() >= member.alone.Rate() * (1.0f - Margin(member, tuning));
+    return member.shared.idle || member.shared.Rate() >= member.alone.Rate() * (1.0f - Margin(member, tuning, size));
 }
 
 // How far a member falls short of its stay test, as a share of the rate it needs to stay: 0 while it stays
-inline float Shortfall(Member const& member, Tuning const& tuning)
+inline float Shortfall(Member const& member, Tuning const& tuning, std::size_t size)
 {
-    float const needed = member.alone.Rate() * (1.0f - Margin(member, tuning));
+    if (member.shared.idle)
+        return 0.0f;
+    float const needed = member.alone.Rate() * (1.0f - Margin(member, tuning, size));
     float const shared = member.shared.Rate();
     return needed > 0.0f && shared < needed ? 1.0f - shared / needed : 0.0f;
 }
 
-// Of the members reviewed at one shared plan (bit i of `reviewed`: members[i]), the one that leaves by the rule: the
-// one that falls shortest (WS.36, groups and guilds WS13c). The others that fail are reviewed again on the plan made
-// without it, which no longer holds its stops; -1: everyone reviewed stays
+// Of the members reviewed at one shared plan (bit i of `reviewed`: members[i], the group's whole roster), the one that
+// leaves by the rule: the one that falls shortest (WS.36, groups and guilds WS13c). The others that fail are reviewed
+// again on the plan made without it, which no longer holds its stops; -1: everyone reviewed stays
 inline int Leaver(std::span<Member const> members, std::uint32_t reviewed, Tuning const& tuning)
 {
     int leaver = -1;
@@ -206,7 +229,7 @@ inline int Leaver(std::span<Member const> members, std::uint32_t reviewed, Tunin
     {
         if (!((reviewed >> i) & 1u))
             continue;
-        float const shortfall = Shortfall(members[i], tuning);
+        float const shortfall = Shortfall(members[i], tuning, members.size());
         if (shortfall > worst)
         {
             worst = shortfall;
@@ -224,6 +247,32 @@ inline int FitOf(Member const& newcomer, std::span<Member const> members, Tuning
     for (std::size_t i = 0; i < count; ++i)
         seats[i] = members[i].seat;
     return Fit(newcomer.seat, std::span<Seat const>(seats.data(), count), tuning);
+}
+
+// Groups and guilds WS18c (WS.57): the bar of a group of `size` with the newcomer in, as a share of the newcomer's own
+// rate: a pair's lies the pair bonus below it, a third member raises it by the join step and a fourth by the fourth
+// step more, so that crowding and one strong target carry a group to four
+inline float Step(std::size_t size, Tuning const& tuning)
+{
+    float step = -Share(tuning.PairBonusPercent);
+    if (size >= 3)
+        step += Share(tuning.JoinStepPercent);
+    if (size >= 4)
+        step += Share(tuning.FourthStepPercent);
+    return step;
+}
+
+// The bar the newcomer's shared rate must pass, a share of its own: one plus the step, less the fit (WS.51) for a third
+// and a fourth seat and for a pair only a good fit, so the fit weighs the size and never whether a pair forms (WS.57).
+// The fit moves it at most by the stay margin, and it never falls below the stay test of the group's size, so nobody
+// joins on figures it would leave on
+inline float JoinBar(Member const& newcomer, std::span<Member const> members, Tuning const& tuning)
+{
+    std::size_t const size = members.size() + 1;
+    int const points = FitOf(newcomer, members, tuning);
+    float const fit = FitShare(size == 2 ? std::max(points, 0) : points, tuning.StayMarginPercent);
+    float const floor = 1.0f - Share(tuning.StayMarginPercent) - PairBonus(size, tuning);
+    return std::max(1.0f + Step(size, tuning) - fit, floor);
 }
 
 // Whether `newcomer` joins the group of `members` (a lone bot asked is a group of one). The figures and friendships
@@ -245,24 +294,21 @@ inline Answer Join(Member const& newcomer, bool grouped, std::span<Member const>
             return Answer::Gap;
     }
 
-    // Each member already in makes the next join harder (WS.2). Strictly more, so two empty routes form no group
-    // The fit moves the bar by its points, never past the stay margin, so the newcomer passes its own stay test (WS.51)
-    float const step = static_cast<float>(tuning.JoinStepPercent) / 100.0f * static_cast<float>(members.size());
-    float const fit = FitShare(FitOf(newcomer, members, tuning), tuning.StayMarginPercent);
-    if (!(newcomer.shared.Rate() > newcomer.alone.Rate() * (1.0f + step - fit)))
+    // Strictly more, so two empty routes form no group, nor does a newcomer with no stop of its own (WS18c)
+    if (newcomer.shared.idle || !(newcomer.shared.Rate() > newcomer.alone.Rate() * JoinBar(newcomer, members, tuning)))
         return Answer::Gain;
 
     for (Member const& member : members)
-        if (!Stays(member, tuning))
+        if (!Stays(member, tuning, members.size() + 1))
             return Answer::Member;
 
     return Answer::Join;
 }
 
-// A member's verdict at a moment. An activity leaves at once; an interlude keeps the member until AwaySeconds,
-// whatever its rates; the quest goal's rates are compared only at a join and a natural break
+// A member's verdict at a moment, in a group of `size`. An activity leaves at once; an interlude keeps the member until
+// AwaySeconds, whatever its rates; the quest goal's rates are compared only at a join and a natural break
 inline Verdict Review(Member const& member, Use use, std::uint32_t interludeSeconds, Moment moment,
-                      Tuning const& tuning)
+                      Tuning const& tuning, std::size_t size)
 {
     if (use == Use::Activity)
         return Verdict::Activity;
@@ -270,7 +316,7 @@ inline Verdict Review(Member const& member, Use use, std::uint32_t interludeSeco
     if (use == Use::Interlude)
         return interludeSeconds >= tuning.AwaySeconds ? Verdict::Away : Verdict::Stay;
 
-    return moment == Moment::Between || Stays(member, tuning) ? Verdict::Stay : Verdict::Rate;
+    return moment == Moment::Between || Stays(member, tuning, size) ? Verdict::Stay : Verdict::Rate;
 }
 
 // Groups and guilds WS17b (plan 3.11 points 1 and 5; decisions WS.46, WS.48, WS.52): the group's one held stop. The
@@ -408,6 +454,12 @@ inline PartyStep PartyStepOf(bool ready, bool atSpot)
     return ready ? PartyStep::Take : (atSpot ? PartyStep::Wait : PartyStep::Walk);
 }
 
+// WS18e-b (party-away-lead): whether a take at the group's held stop asks the party step. A stop the group's plan
+// marked for the party, or one whose danger entry the member's memory holds: its own look can learn that danger at the
+// stop after the plan (the member's own order took the stop before the group's plan marked it), and the party wait
+// then comes first; the member's judgement alone does not end the order `danger` while the party is still coming
+inline bool PartyStop(bool marked, bool dangerKnown) { return marked || dangerKnown; }
+
 // WS17f review 2 (WS.50): whether another member holds together with the member at a party stop. Within helpYards
 // of the member itself, or of the spot while a member is busy there: a party that already took there is followed,
 // and its foe becomes the member's own target (run 10: a look after the mover had left took the walk to the moved
@@ -418,12 +470,78 @@ inline bool WithParty(float toMemberYards, float toSpotYards, bool spotBusy, flo
     return toMemberYards <= helpYards || (spotBusy && toSpotYards <= helpYards);
 }
 
+// Groups-guilds WS18e (WS.56, WS.64; plan 3.12 point 4): a member beside a mate's fight joins it. A creature in a fight
+// with a present mate counts when that mate stands within helpYards of the member, as awareness counts the helpers of
+// a fight; of those the member takes the one nearest to itself (the first of equals)
+struct AssistFoe
+{
+    float mateYards{0.0f};  // the mate it fights, to the member
+    float foeYards{0.0f};   // the creature, to the member
+};
+
+inline bool BesideMate(float mateYards, float helpYards) { return mateYards <= helpYards; }
+
+inline std::optional<std::size_t> AssistPick(std::span<AssistFoe const> foes, float helpYards)
+{
+    std::optional<std::size_t> best;
+    for (std::size_t i = 0; i < foes.size(); ++i)
+        if (BesideMate(foes[i].mateYards, helpYards) && (!best || foes[i].foeYards < foes[*best].foeYards))
+            best = i;
+    return best;
+}
+
 // Whether the wait for a member missing at a party stop, begun at `sinceMs` (getMSTime's; 0: no wait), lasted
 // WaitSeconds: the member then counts as away (Member::away, GroupRoute::Build), so the plan is made anew for those
 // there
 inline bool PartyWaitOver(std::uint32_t sinceMs, std::uint32_t nowMs, Tuning const& tuning)
 {
     return sinceMs && nowMs - sinceMs >= std::min<std::uint32_t>(tuning.WaitSeconds, 86400) * 1000u;
+}
+
+// Groups and guilds WS18h (plan 3.12 point 5): the rest hold. At the group's stop a member begins no pull while a
+// present mate within helpYards rests (out of combat and not full, Upkeep::RestGoesOn), for at most WaitSeconds per
+// wait. Once a wait ran out no new one begins until no mate in reach rests, so a mate that cannot get to full never
+// holds the member in WaitSeconds slices. The clock is the member's own order run's (a new stop starts clean)
+struct RestWait
+{
+    std::uint32_t sinceMs{0};  // getMSTime when the wait began (never 0); 0: none
+    bool over{false};          // the wait ran out and the same rest still goes on
+};
+
+enum class RestStep : std::uint8_t
+{
+    Take,  // no mate rests, or the wait for this rest ran out before: the pull goes on
+    Hold,  // the member stands
+    Over   // the wait ran out at this look: the pull goes on, and the row says so
+};
+
+struct RestAnswer
+{
+    RestStep step{RestStep::Take};
+    bool begun{false};  // the wait's clock started at this look (its row)
+};
+
+// Each look of a member that would begin a pull (out of combat), `mateRests`: a present mate in reach rests
+inline RestAnswer RestStepOf(RestWait& wait, bool mateRests, std::uint32_t nowMs, Tuning const& tuning)
+{
+    if (!mateRests)
+    {
+        wait = {};
+        return {};
+    }
+    if (wait.over)
+        return {};
+    if (!wait.sinceMs)
+    {
+        wait.sinceMs = nowMs ? nowMs : 1;
+        return {RestStep::Hold, true};
+    }
+    if (PartyWaitOver(wait.sinceMs, nowMs, tuning))
+    {
+        wait = {0, true};
+        return {RestStep::Over, false};
+    }
+    return {RestStep::Hold, false};
 }
 
 // The hold of one group's stop, the board entry's (under its mutex; plain data, any thread). Each call answers what
@@ -530,47 +648,71 @@ private:
     std::uint32_t _left{0};
 };
 
-// A pair of bots is asked at most once per AskSeconds, whoever asks (plan 3.9 point 6). Its owner's thread only
+// Groups and guilds WS18d (WS.63): the pairs of bots asked, whoever asks (plan 3.12 point 3). A pair whose ask is in
+// flight is not asked again until its answer; a refusal stamps the pair for AskSeconds; a yes, joined or dropped, and
+// a job that never went out stamp nothing, so the pair may be asked again at once; a new `left` judgement of a bot
+// clears its stamps (Clear). Every wait ends: Prune forgets an ask in flight after FLIGHT_SECONDS. Its owner's thread
+// only
 class PairMemory
 {
 public:
+    // An ask whose answer never comes (a pool stopped) blocks its pair this long at most
+    static constexpr std::uint32_t FLIGHT_SECONDS = 120;
+
     bool MayAsk(std::uint64_t first, std::uint64_t second, std::uint32_t now, Tuning const& tuning) const
     {
-        auto const found = _asked.find(Key(first, second));
-        return found == _asked.end() || now - found->second >= tuning.AskSeconds;
+        auto const key = Key(first, second);
+        if (_flight.contains(key))
+            return false;
+        auto const found = _stamps.find(key);
+        return found == _stamps.end() || now - found->second >= tuning.AskSeconds;
     }
 
-    void Asked(std::uint64_t first, std::uint64_t second, std::uint32_t now) { _asked[Key(first, second)] = now; }
-
-    // Groups and guilds WS16d-2 (WS.41): the ask of the pair now, which it stamps; refused without a stamp while a side
-    // is in an interlude (an errand, the sick wait, the hearth), so that pair is asked again at its next moment and not
-    // only after AskSeconds
+    // The ask of the pair now, in flight until its answer; refused with nothing written while a side is in an
+    // interlude (an errand, the sick wait, the hearth: WS.41), so that pair is asked again at its next moment
     bool TakeAsk(std::uint64_t first, std::uint64_t second, std::uint32_t now, Tuning const& tuning, bool interlude)
     {
         if (interlude || !MayAsk(first, second, now, tuning))
             return false;
-        Asked(first, second, now);
+        _flight[Key(first, second)] = now;
         return true;
     }
 
-    // A yes that could not be applied was no answer: the pair may be asked again at once
-    void Forget(std::uint64_t first, std::uint64_t second) { _asked.erase(Key(first, second)); }
+    // The answer was a refusal: the pair is not asked again for AskSeconds
+    void Refused(std::uint64_t first, std::uint64_t second, std::uint32_t now)
+    {
+        auto const key = Key(first, second);
+        _flight.erase(key);
+        _stamps[key] = now;
+    }
 
-    // Forgets the pairs that may be asked again
+    // The ask ended without a refusal (a join, a yes that could not be applied, a job not posted): asked again at once
+    void Release(std::uint64_t first, std::uint64_t second) { _flight.erase(Key(first, second)); }
+
+    // A new `left` judgement of the bot (or group) `guid`: its refusals are forgotten; its asks in flight stay
+    void Clear(std::uint64_t guid)
+    {
+        std::erase_if(_stamps,
+                      [guid](auto const& entry) { return entry.first.first == guid || entry.first.second == guid; });
+    }
+
+    // Forgets the stamps that are over and the asks in flight longer than FLIGHT_SECONDS
     void Prune(std::uint32_t now, Tuning const& tuning)
     {
-        std::erase_if(_asked, [&](auto const& entry) { return now - entry.second >= tuning.AskSeconds; });
+        std::erase_if(_stamps, [&](auto const& entry) { return now - entry.second >= tuning.AskSeconds; });
+        std::erase_if(_flight, [now](auto const& entry) { return now - entry.second >= FLIGHT_SECONDS; });
     }
 
-    std::size_t Size() const { return _asked.size(); }
+    std::size_t Stamped() const { return _stamps.size(); }
+    std::size_t InFlight() const { return _flight.size(); }
 
 private:
-    static std::pair<std::uint64_t, std::uint64_t> Key(std::uint64_t first, std::uint64_t second)
-    {
-        return std::minmax(first, second);
-    }
+    using PairKey = std::pair<std::uint64_t, std::uint64_t>;
 
-    std::map<std::pair<std::uint64_t, std::uint64_t>, std::uint32_t> _asked;
+    static PairKey Key(std::uint64_t first, std::uint64_t second) { return std::minmax(first, second); }
+
+    std::map<PairKey, std::uint32_t> _stamps;  // refusals: the game second of the answer
+    std::map<PairKey, std::uint32_t> _flight;  // asks in flight: the game second of the ask
 };
 }  // namespace QuestGroupRules
 }  // namespace Planner

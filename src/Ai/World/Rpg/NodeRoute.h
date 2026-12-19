@@ -770,6 +770,15 @@ struct ComparedRoute
     float minutes{0.0f};
     std::size_t stops{0};
     bool taken{false};
+    std::vector<std::uint32_t> nodes;  // planner-3 PV8: every stop's node in order, the first `node`
+    float walkMinutes{0.0f};           // the first stop's walk
+};
+
+// Planner-3 PV8: the first step's field choice (work on a held quest) with the shortest walk; node 0 for none
+struct NearWork
+{
+    std::uint32_t node{0};
+    float minutes{0.0f};
 };
 
 struct ComparedRoutes
@@ -777,6 +786,7 @@ struct ComparedRoutes
     float commonMinutes{0.0f};  // the shortest route's minutes
     bool atHand{false};         // a hand-in at place was the first stop: one route, no comparison
     std::vector<ComparedRoute> routes;
+    NearWork nearWork;
 };
 
 inline ComparedRoute ComparedOf(Plan const& plan, float commonMinutes, bool taken)
@@ -786,13 +796,33 @@ inline ComparedRoute ComparedOf(Plan const& plan, float commonMinutes, bool take
     {
         route.node = plan.stops.front().order.node;
         route.word = plan.stops.front().order.word;
+        route.walkMinutes = plan.stops.front().order.walkMinutes;
     }
+    for (Route::Stop const& stop : plan.stops)
+        route.nodes.push_back(stop.order.node);
     route.worthAtCommon = WorthAt(plan, commonMinutes);
     route.worth = plan.worth;
     route.minutes = plan.minutes;
     route.stops = plan.stops.size();
     route.taken = taken;
     return route;
+}
+
+// Read before the first stop is taken: a take lists the step's offers again, which the choices point into
+inline NearWork NearWorkOf(std::span<Choice const> choices)
+{
+    NearWork nearest;
+    for (Choice const& choice : choices)
+    {
+        if (choice.candidate.offer->visitOnly)
+            continue;
+        float const minutes = choice.candidate.seconds / QuestFields::SECONDS_PER_MINUTE;
+        if (nearest.node && !(minutes < nearest.minutes))
+            continue;
+        nearest.node = choice.candidate.node;
+        nearest.minutes = minutes;
+    }
+    return nearest;
 }
 
 namespace Detail
@@ -861,6 +891,8 @@ public:
         if (_meter)
         {
             ++(read ? _meter->remembered : _meter->searches);
+            if (!read)
+                _meter->expanded += costs->expandedNodes;
             _meter->Lap(Meter::SEARCH);
         }
         return *costs;
@@ -1239,6 +1271,8 @@ inline void FarHandIns(TravelGraph const& graph, Walk const& walk, std::span<Can
     {
         Candidate const& at = *enders[i].candidate;
         enders[i].costs = search(Place{at.mapId, at.x, at.y, at.z}, bound);
+        if (ask.meter)
+            ask.meter->expanded += enders[i].costs->expandedNodes;
         ++chosen.handInSearches;
     }
     std::vector<bool> handedIn(needs.size(), false);
@@ -1449,6 +1483,7 @@ inline Plan Build(TravelGraph const& graph, NodeTargets const& targets, QuestInd
             Choice const* const held = HeldChoice(choices, ask);
             Choice const* const atHand = held ? nullptr : AtHand(choices, base.log.needs, ask);
             Choice const* const fixed = held ? held : atHand;
+            NearWork const nearWork = ask.meter && ask.meter->compared ? NearWorkOf(choices) : NearWork{};
             std::size_t const firsts = fixed ? 1 : std::min(choices.size(), std::max<std::size_t>(ask.firstStops, 1));
             // The last first stop of the value order, to tell a first stop the tie brought in
             Choice const lastByValue = choices[firsts - 1];
@@ -1555,6 +1590,7 @@ inline Plan Build(TravelGraph const& graph, NodeTargets const& targets, QuestInd
                         compared.routes.push_back(ComparedOf(walk.plan, common, &walk == taken));
                     if (drawnWalk)
                         compared.routes.push_back(ComparedOf(drawnWalk->plan, common, true));
+                    compared.nearWork = nearWork;
                     *ask.meter->compared = std::move(compared);
                 }
             }
@@ -1591,6 +1627,7 @@ inline Plan Build(TravelGraph const& graph, NodeTargets const& targets, QuestInd
                     compared.commonMinutes = base.plan.minutes;
                     compared.atHand = atHand != nullptr;
                     compared.routes.push_back(ComparedOf(base.plan, base.plan.minutes, true));
+                    compared.nearWork = nearWork;
                     *ask.meter->compared = std::move(compared);
                 }
             }

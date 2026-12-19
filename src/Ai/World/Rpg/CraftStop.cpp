@@ -27,6 +27,7 @@
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
 #include "ProfessionConfig.h"
+#include "SessionRules.h"
 #include "SkillPathLive.h"
 #include "SkillPathTypes.h"
 #include "WorldLog.h"
@@ -46,8 +47,16 @@ constexpr uint32 STOP_PROCESS_CASTS = 10;
 constexpr uint32 DISENCHANT_SPELL = Recipes::ProcessSpell(Recipes::ProcessKind::Disenchant);
 }  // namespace
 
-std::optional<CraftOrder> QueuedCraft(PlayerbotAI* botAI, std::size_t from, std::size_t& at, float& queueWorthCopper)
+std::optional<CraftOrder> QueuedCraft(PlayerbotAI* botAI, std::size_t from, std::size_t& at, float& queueWorthCopper,
+                                      SessionRules::Cause* skipped)
 {
+    using SessionRules::Cause;
+    // EC2: the first craft passed over names why (a log field; the choice below is unchanged)
+    auto const skip = [skipped](Cause cause)
+    {
+        if (skipped && *skipped == Cause::None)
+            *skipped = cause;
+    };
     at = 0;
     queueWorthCopper = 0.0f;
     Player* bot = botAI ? botAI->GetBot() : nullptr;
@@ -67,25 +76,59 @@ std::optional<CraftOrder> QueuedCraft(PlayerbotAI* botAI, std::size_t from, std:
         {
             // Prospecting or milling the held item: the processing cast of `craft process`
             uint32 stacks = 0;
-            if (!bot->HasSpell(craft.spell) || !ProcessableItem(bot, craft.spell, craft.source, stacks) ||
-                RecordRefuses(botAI, bot, craft.spell, craft.source, nullptr))
+            if (!bot->HasSpell(craft.spell))
+            {
+                skip(Cause::NoRecipe);
                 continue;
+            }
+            if (!ProcessableItem(bot, craft.spell, craft.source, stacks))
+            {
+                skip(Cause::NoMaterial);
+                continue;
+            }
+            if (RecordRefuses(botAI, bot, craft.spell, craft.source, nullptr))
+            {
+                skip(Cause::Refused);
+                continue;
+            }
             at = i;
             return CraftOrder{craft.spell, craft.source, 0, std::min(casts, stacks)};
         }
         Recipes::Recipe const* recipe = index->RecipeOf(craft.spell);
         if (!recipe || !bot->HasSpell(Recipes::CastSpell(craft.spell)))
+        {
+            skip(Cause::NoRecipe);
             continue;
+        }
+        uint32 lacked = 0;
         for (Recipes::ItemCount const& reagent : recipe->reagents)
             if (reagent.count)
-                casts = std::min(casts, bot->GetItemCount(reagent.item, false) / reagent.count);
-        if (!casts || RecordRefuses(botAI, bot, craft.spell, 0, recipe))
+            {
+                uint32 const held = bot->GetItemCount(reagent.item, false) / reagent.count;
+                if (!held && !lacked)
+                    lacked = reagent.item;
+                casts = std::min(casts, held);
+            }
+        if (!casts)
+        {
+            // a material the path has a source for (SkillPath::Material::source, 0: blocked) is planned
+            SkillPath::Material const* material = lacked ? SkillPath::MaterialOf(*path, lacked) : nullptr;
+            skip(material && material->source ? Cause::MaterialPlanned : Cause::NoMaterial);
             continue;
+        }
+        if (RecordRefuses(botAI, bot, craft.spell, 0, recipe))
+        {
+            skip(Cause::Refused);
+            continue;
+        }
         // WPC34: an enchant goes on a worn piece of the bot's own that takes it (the bags first: the worn read and
         // its scores come last); with none it is not offered. Its scroll is a recipe of its own, cast on a vellum the
         // reagents above counted (WPC35b)
         if (recipe->effect == Recipes::Effect::Enchant && !EnchantTarget(bot, craft.spell))
+        {
+            skip(Cause::NoTarget);
             continue;
+        }
         at = i;
         return CraftOrder{craft.spell, 0, recipe->focus, casts};
     }
