@@ -16,12 +16,17 @@ bool NeedCureTrigger::IsActive()
     return target && target->IsInWorld() && botAI->HasAuraToDispel(target, dispelType);
 }
 
+bool NeedCureTrigger::Claimed()
+{
+    Unit* target = GetTarget();
+    return target && GroupClaims::SeenDispel(botAI, target, dispelType);
+}
+
 bool TargetAuraDispelTrigger::IsActive()
 {
     Unit* target = GetTarget();
     return target && target->IsInWorld() &&
-           DispelFacts::WorstTier(botAI, target, dispelType) != DispelRules::Tier::None &&
-           !GroupClaims::SeenDispel(botAI, target, dispelType);
+           DispelFacts::WorstTier(botAI, target, dispelType) != DispelRules::Tier::None;
 }
 
 Value<Unit*>* PartyMemberNeedCureTrigger::GetTargetValue()
@@ -34,7 +39,7 @@ Value<Unit*>* PartyMemberNeedCureTrigger::GetTargetValue()
 bool PartyMemberNeedCureTrigger::IsActive()
 {
     Unit* target = GetTarget();
-    return target && target->IsInWorld() && !GroupClaims::SeenDispel(botAI, target, dispelType);
+    return target && target->IsInWorld();
 }
 
 bool NeedWorldBuffTrigger::IsActive() { return !WorldBuffAction::NeedWorldBuffs(bot).empty(); }

@@ -16,6 +16,7 @@
 #include "SpecTable.h"
 #include "Trigger.h"
 
+class NeedCureTrigger;
 class PartyMemberToDispel;
 class PartyMemberToHeal;
 class SpecTableStrategy;
@@ -88,6 +89,8 @@ private:
     std::vector<SpecRowTrigger*> dispelSiblings;
     bool askingSiblings = false;
     Trigger* shared = nullptr;
+    // A Dispel row's claim read (CF.290): its rule trigger where that is a cure trigger, asked in every check
+    NeedCureTrigger* claimRead = nullptr;
     spec::SharedAnswer* sharedAnswer = nullptr;
     bool ownedAnswer = false;
 

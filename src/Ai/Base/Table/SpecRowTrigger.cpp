@@ -862,6 +862,13 @@ void SpecRowTrigger::Resolve()
         rule.missing = true;
     sharedAnswer = shared ? strategy->AnswerFor(shared) : nullptr;
     ownedAnswer = false;
+    claimRead = nullptr;
+    if (row->kind == spec::Kind::Dispel)
+    {
+        claimRead = dynamic_cast<NeedCureTrigger*>(rule.owned.get());
+        if (!claimRead)
+            claimRead = dynamic_cast<NeedCureTrigger*>(shared);
+    }
 
     for (uint8 t = 0; t < row->whenCount; ++t)
     {
@@ -931,8 +938,9 @@ bool SpecRowTrigger::RuleHolds(uint32 now)
     else if (shared)
         due = sharedAnswer->Read(now, shared->CheckIntervalMs(), [this]() { return !!shared->Check(); });
     // A heal's yield (CF.153) and a dispel's (CF.278), asked only once the row is due
-    return due && (gate != spec::Gate::HealYield || spec::GateOpen(gate, false, false, HealYields())) &&
-           !DispelYields();
+    // CF.290: another bot's claim is read in every check, after the cached answer and before the yields
+    return due && !(claimRead && claimRead->Claimed()) &&
+           (gate != spec::Gate::HealYield || spec::GateOpen(gate, false, false, HealYields())) && !DispelYields();
 }
 
 // CF.278: the siblings' picks are cached values (a second); a sibling is asked whether it is live only when its pick

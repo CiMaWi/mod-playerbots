@@ -22,6 +22,9 @@ public:
 
     std::string const GetTargetName() override { return "self target"; }
     bool IsActive() override;
+    // Another bot's live Dispel claim covers the trigger's target and type (CF.290): read by the Dispel row in every
+    // check, never through this trigger's answer cached for its interval
+    bool Claimed();
     // A dispel is a timed reaction (G0h2): at the natural cadence's interval while it runs, else once a second
     bool IsReactionTrigger() override { return true; }
 
@@ -30,7 +33,7 @@ protected:
 };
 
 // An enemy's buff on the bot's target (CF.279): one of the type the harm tiers count (the lowest only with the mana for
-// it, CF.283), that its owner does not put back (CF.280 (1)) and no other bot's press covers (CF.281)
+// it, CF.283) that its owner does not put back (CF.280 (1)); the claim of another bot's press is read by the row
 class TargetAuraDispelTrigger : public NeedCureTrigger
 {
 public:
@@ -45,7 +48,7 @@ public:
 
 // The member the action's own pick names, `party member to dispel` with the action's qualifier "<type> <spell>"
 // (CF.282 (1)): one value for trigger and action, a unit within the spell's range; asked again for another bot's
-// press, since the pick is cached for a second (CF.281 (2))
+// press, since the pick is cached for a second (CF.281 (2)); the row reads the claim itself (CF.290)
 class PartyMemberNeedCureTrigger : public NeedCureTrigger
 {
 public:
