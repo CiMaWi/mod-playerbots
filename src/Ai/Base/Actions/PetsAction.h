@@ -39,7 +39,7 @@ public:
 class PetAttackAction : public Action
 {
 public:
-    PetAttackAction(PlayerbotAI* botAI) : Action(botAI, "pet attack") {}
+    PetAttackAction(PlayerbotAI* botAI) : Action(botAI, "pet attack target") {}
     virtual bool Execute(Event event) override;
 };
 

@@ -560,7 +560,7 @@ public:
 class PetAttackTrigger : public Trigger
 {
 public:
-    PetAttackTrigger(PlayerbotAI* botAI) : Trigger(botAI, "pet attack", 500) {}
+    PetAttackTrigger(PlayerbotAI* botAI) : Trigger(botAI, "pet should attack", 500) {}
 
     virtual bool IsActive() override;
 };

@@ -172,7 +172,7 @@ public:
         creators["combat party member dead"] = &TriggerContext::CombatPartyMemberDead;
         creators["no pet"] = &TriggerContext::no_pet;
         creators["has pet"] = &TriggerContext::has_pet;
-        creators["pet attack"] = &TriggerContext::pet_attack;
+        creators["pet should attack"] = &TriggerContext::pet_attack;
         creators["pet autocast"] = &TriggerContext::pet_autocast;
 
         creators["has attackers"] = &TriggerContext::has_attackers;

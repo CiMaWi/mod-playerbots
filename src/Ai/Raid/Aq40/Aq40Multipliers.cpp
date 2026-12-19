@@ -107,7 +107,7 @@ float Aq40DisableAutoTargetMultiplier::GetValueInEncounter(Action* action)
 {
     if (IsOwnAction(action) || !UsesAssignedTarget(bot))
         return 1.0f;
-    bool const petAttack = action->getName() == "pet attack";
+    bool const petAttack = action->getName() == "pet attack target";
     if (!IsTargetPicker(action) && !petAttack)
         return 1.0f;
     Unit* desired = GetAssignedTarget(botAI);
