@@ -19,8 +19,12 @@
 #include "LastSpellCastValue.h"
 #include "PerfMonitor.h"
 #include "Pet.h"
+#include "PlannerBotState.h"
+#include "PlannerPool.h"
+#include "PlannerService.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
+#include "QuestGroupBoard.h"
 #include "Spell.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
@@ -41,10 +45,21 @@ bool EnemyOn(Player const& bot)
 
 // The scheduler's events of this update (BotEvents.h): the bits the server's hooks set, and the edges of the bot's
 // own state (combat, a move's end, a cast's end, a victim gone). They bring the next check: at once for what the bot
-// foresaw, one reaction time later for a surprise, and through a wait an action asked for only for a combat edge
+// foresaw, one reaction time later for a surprise, and through a wait an action asked for only for a combat edge (the
+// quest order's wait also for what changes its work: BotEvents::EndsWait)
 void PlayerbotAI::TakeEvents(bool isCasting)
 {
     uint32 seen = events.exchange(0, std::memory_order_relaxed);
+
+    // Logic cost LG17: the bot's work changed outside its check: its plan's job finished on a planner worker, or its
+    // questing group's spot moved or freed. The worker and the board leave a mark under their own lock and keep only
+    // the bot's guid, never the bot or its AI; the mark is read here, inside the bot's own update on the map thread
+    // that owns it, so the bot cannot be gone while it is read. A mark goes with its result or board entry
+    uint64 const self = bot->GetGUID().GetRawValue();
+    if (planner.pending && Planner::Pool().TakeFinishedMark(self))
+        seen |= BotEvents::Work;
+    if (bot->GetGroup() && QuestGroupBoard::Instance().TakeWork(self))
+        seen |= BotEvents::Work;
 
     if (bot->IsInCombat() != inCombat)
     {
@@ -103,7 +118,7 @@ void PlayerbotAI::TakeEvents(bool isCasting)
         DueEngineAsk(EventReactMs());
 
     BotEvents::Wake const wake = BotEvents::WakeFor(seen, (seen & ~BotEvents::SURPRISE) ? 0 : EventReactMs());
-    if (wake.urgent && !isCasting && !killHeld)
+    if (BotEvents::EndsWait(seen, orderWait) && !isCasting && !killHeld)
     {
         ResetActionDuration();
         sleepCause = BotEvents::Cause::Event;

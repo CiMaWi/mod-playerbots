@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "AiObjectContext.h"
+#include "BotEvents.h"
 #include "BotTravel.h"
 #include "BotWatch.h"
 #include "CellImpl.h"
@@ -3434,8 +3435,13 @@ void EndFlight(PlayerbotAI* botAI, Player* bot, Store& store, AwarenessRules::Fl
     std::uint32_t const stretchMs = store.stretch.startMs;
     AwarenessRules::DangerCause const danger = AwarenessRules::AfterFlight(store.stretch, seen);
     if (danger != AwarenessRules::DangerCause::None)
+    {
         EventLog::Emit(bot, EventLog::EventType::Retreat, "danger", static_cast<uint32>(danger),
                        static_cast<int64>(getMSTimeDiff(stretchMs, store.flight.takeMs) / 1000));
+        // Logic cost LG17: the order reads this danger at its next look (ReadAfterFlight): the bot looks at once. The
+        // dangers RaiseOrderDanger raises need no wake: each of its callers ends the order in the same check
+        botAI->Notify(BotEvents::Work);
+    }
     float const flightSeconds = static_cast<float>(getMSTimeDiff(store.flight.takeMs, getMSTime()) / 1000);
     float const worth = static_cast<float>(AwarenessRules::WorthOf(store.worth));
     if (end == AwarenessRules::FlightOutcome::Turned)

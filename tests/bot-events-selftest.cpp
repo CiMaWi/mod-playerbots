@@ -54,6 +54,27 @@ int main()
               std::string("urgent, at once: ") + Name(urgent));
     Check(WakeFor(Damage | CombatBegin, 300).urgent, "the first hit comes with the combat edge: urgent");
 
+    // LG17: a change of the bot's work from outside (a finished plan, the group's spot, a flight's danger): at once,
+    // not urgent, not a surprise
+    Check(WakeFor(Work, 300).any && WakeFor(Work, 300).inMs == 0 && !WakeFor(Work, 300).urgent && !(Work & SURPRISE),
+          "work: at once, not urgent, not a surprise");
+    Check(WakeFor(Damage | Work, 300).inMs == 0, "a surprise with a change of work: at once");
+    // An action's wait (a meal, the hold after a kill): only an urgent edge ends it, for every kind as WakeFor says
+    for (std::uint32_t bit = 1; bit < KindEnd; bit <<= 1)
+        Check(EndsWait(bit, false) == WakeFor(bit, 300).urgent,
+              std::string("an action's wait ends only at an urgent edge: ") + Name(bit));
+    Check(!EndsWait(Work, false) && !EndsWait(Kill, false) && !EndsWait(Work | Kill | Damage, false),
+          "an action's wait goes on through a change of work and a kill");
+    // The quest order's wait ends at the urgent edges and at what changes its work, and at nothing else
+    for (std::uint32_t const ends : {Work, Kill, CombatBegin, CombatEnd, Died})
+        Check(EndsWait(ends, true), std::string("the order's wait ends: ") + Name(ends));
+    std::uint32_t const goOn[] = {Damage, AuraOn,  AuraOwn, AuraOff,    AuraGone, EnemyCast, AllyHurt,
+                                  Hit,    CastEnd, MoveEnd, VictimGone, Packet,   Steer};
+    for (std::uint32_t const stays : goOn)
+        Check(!EndsWait(stays, true), std::string("the order's wait goes on: ") + Name(stays));
+    Check(EndsWait(Damage | Work, true) && !EndsWait(Damage | Hit | MoveEnd, true),
+          "the order's wait: one change of work among other events ends it");
+
     // The wake's delay: not before the action's wait is over, not later than the check already due
     Check(WakeDelayMs(2000, 0, 0) == 0, "a regular wait of 2 s, a foreseen event: now");
     Check(WakeDelayMs(2000, 0, 200) == 200, "a regular wait of 2 s, a surprise: after the reaction time");
@@ -117,6 +138,7 @@ int main()
     Check(Names(0) == "none", "no events: none");
     Check(Names(Damage | AuraOn) == "damage+aura", "damage+aura");
     Check(Names(CombatBegin | Packet) == "combat+packet", "combat+packet");
+    Check(Names(Kill | Work) == "kill+work" && std::string(Name(Work)) == "work", "work's name");
     for (std::uint32_t bit = 1; bit < KindEnd; bit <<= 1)
         Check(std::string(Name(bit)) != "?", "every kind has a name");
     Check(std::string(CauseName(Cause::Event)) == "event" && std::string(CauseName(Cause::Fallback)) == "regular" &&
@@ -167,7 +189,7 @@ int main()
         {
             // Every bit is counted once: the kinds of all bits together are every kind, in order
             std::vector<std::uint32_t> const all = EmptyEventKinds(BotEvents::KindEnd - 1);
-            bool every = all.size() == 17;
+            bool every = all.size() == 18;
             for (std::uint32_t i = 0; i < all.size(); ++i)
                 every = every && all[i] == (1u << i);
             Check(every, "empty event: all bits, each once");
