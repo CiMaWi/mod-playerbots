@@ -2330,13 +2330,9 @@ Position CombatFormationMoveAction::AverageGroupPos(float dis, bool ranged, bool
     {
         return Position();
     }
-    Group::MemberSlotList const& groupSlot = group->GetMemberSlots();
-    for (Group::member_citerator itr = groupSlot.begin(); itr != groupSlot.end(); itr++)
+    // map chunks MC29: the members within the reach (ReachRule); a far one is beyond the distance below anyway
+    for (Player* member : ReachRule::MembersInReach(bot))
     {
-        Player* member = ObjectAccessor::FindPlayer(itr->guid);
-        if (!member)
-            continue;
-
         if (!self && member == bot)
             continue;
 
@@ -2368,13 +2364,9 @@ float CombatFormationMoveAction::AverageGroupAngle(Unit* from, bool ranged, bool
     float sumX = 0.0f;
     float sumY = 0.0f;
     int cnt = 0;
-    Group::MemberSlotList const& groupSlot = group->GetMemberSlots();
-    for (Group::member_citerator itr = groupSlot.begin(); itr != groupSlot.end(); itr++)
+    // map chunks MC29: the members within the reach (ReachRule); a far one is beyond the distance below anyway
+    for (Player* member : ReachRule::MembersInReach(bot))
     {
-        Player* member = ObjectAccessor::FindPlayer(itr->guid);
-        if (!member)
-            continue;
-
         if (!self && member == bot)
             continue;
 
@@ -2419,12 +2411,11 @@ Player* CombatFormationMoveAction::NearestGroupMember(float dis)
     {
         return result;
     }
-    Group::MemberSlotList const& groupSlot = group->GetMemberSlots();
-    for (Group::member_citerator itr = groupSlot.begin(); itr != groupSlot.end(); itr++)
+    // map chunks MC29: the members within the reach (ReachRule); a far one is beyond the distance below anyway
+    for (Player* member : ReachRule::MembersInReach(bot))
     {
-        Player* member = ObjectAccessor::FindPlayer(itr->guid);
-        if (!member || !member->IsAlive() || member == bot || member->GetMapId() != bot->GetMapId() ||
-            member->IsCharmed() || ServerFacade::instance().GetDistance2d(bot, member) > dis)
+        if (!member->IsAlive() || member == bot || member->GetMapId() != bot->GetMapId() || member->IsCharmed() ||
+            ServerFacade::instance().GetDistance2d(bot, member) > dis)
             continue;
         if (nearestDis > bot->GetExactDist(member))
         {
