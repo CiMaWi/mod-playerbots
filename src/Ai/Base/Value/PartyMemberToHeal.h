@@ -36,6 +36,10 @@ public:
     // the engine switch's, CF.286)
     static bool Heals(SpellInfo const* info);
 
+    // CF.294: the one unit a heal in preparation is cast at, when every effect reaches only it (Healing Wave's ranks
+    // below 11 aim at the chain-heal kind with no chain); else nullptr. The CF.269 stop and the CF.295 watch read it
+    static Unit* WatchedPatient(Spell const* cast);
+
 protected:
     Unit* Calculate() override;
     bool Check(Unit* player) override;

@@ -278,6 +278,28 @@ bool PartyMemberToHeal::Heals(SpellInfo const* info)
     return false;
 }
 
+Unit* PartyMemberToHeal::WatchedPatient(Spell const* cast)
+{
+    if (!cast)
+        return nullptr;
+    SpellInfo const* const info = cast->GetSpellInfo();
+    if (!Heals(info))
+        return nullptr;
+    for (uint8 i = 0; i < MAX_SPELL_EFFECTS; ++i)
+    {
+        SpellEffectInfo const& effect = info->Effects[i];
+        if (!effect.Effect)
+            continue;
+        Targets const targetA = effect.TargetA.GetTarget();
+        Targets const targetB = effect.TargetB.GetTarget();
+        bool const oneA = !targetA || targetA == TARGET_UNIT_TARGET_ALLY ||
+                          (targetA == TARGET_UNIT_TARGET_CHAINHEAL_ALLY && effect.ChainTarget <= 1);
+        if (!oneA || (targetB && targetB != TARGET_UNIT_TARGET_ALLY))
+            return nullptr;
+    }
+    return cast->m_targets.GetUnitTarget();
+}
+
 bool PartyMemberToHeal::HealNotNeeded(PlayerbotAI* botAI, Spell const* cast, Unit* target)
 {
     Player* const bot = botAI->GetBot();

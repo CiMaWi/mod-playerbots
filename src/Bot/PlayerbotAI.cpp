@@ -746,27 +746,9 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
                     return;
                 }
 
-                bool const isHeal = PartyMemberToHeal::Heals(spellInfo);
-                bool isSingleTarget = true;
-
-                for (uint8 i = 0; i < 3; ++i)
-                {
-                    if (!spellInfo->Effects[i].Effect)
-                        continue;
-
-                    // Check if spell is single-target
-                    if ((spellInfo->Effects[i].TargetA.GetTarget() &&
-                         spellInfo->Effects[i].TargetA.GetTarget() != TARGET_UNIT_TARGET_ALLY) ||
-                        (spellInfo->Effects[i].TargetB.GetTarget() &&
-                         spellInfo->Effects[i].TargetB.GetTarget() != TARGET_UNIT_TARGET_ALLY))
-                    {
-                        isSingleTarget = false;
-                    }
-                }
-
                 // CF.269: the target needs less than a quarter of the heal and is not in danger (needs nothing: always)
-                bool const watchHeal = isHeal && isSingleTarget && spellTarget;
-                if (watchHeal && PartyMemberToHeal::HealNotNeeded(this, currentSpell, spellTarget))
+                Unit* const patient = PartyMemberToHeal::WatchedPatient(currentSpell);
+                if (patient && PartyMemberToHeal::HealNotNeeded(this, currentSpell, patient))
                 {
                     CombatRecord::StopOwnCast(bot, currentSpell, CastBreak::Reason::HealNotNeeded);
                     YieldThread(bot, GetReactDelay());
@@ -795,13 +777,8 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
                         yieldQueued(ownLeft);
                     else if (tactics->cadenceCombat)
                         YieldThread(bot, GetReactDelay());
-                    else if (watchHeal)
-                    {
-                        // CF.292: the own heal is watched while it is cast: the stop above is looked at every notice
-                        // delay of the bot (at least the react delay), in and out of combat, not at a scheduler draw
-                        uint32 const noticeMs = tactics->HasFullSkillAbility() ? 0 : tactics->GetSkillNoticeDelayMs();
-                        SleepUntil(std::min(ownLeft, std::max<uint32>(noticeMs, sPlayerbotAIConfig.ReactDelay)));
-                    }
+                    else if (currentSpell->GetCurrentContainer() == CURRENT_GENERIC_SPELL)
+                        SleepUntil(std::min(ownLeft, NextTimerMs()));  // CF.295: a watched heal's bound is the timer's
                     else
                         SleepUntil(ownLeft);
 
@@ -810,7 +787,7 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
                         CombatTrace::OffEngineCastWait(this,
                                                        busyModel                ? "queued"
                                                        : tactics->cadenceCombat ? "yield"
-                                                       : watchHeal              ? "watch"
+                                                       : patient                ? "watch"
                                                                                 : "sleep",
                                                        spellInfo->Id, spellTarget, ownLeft);
                     return;
