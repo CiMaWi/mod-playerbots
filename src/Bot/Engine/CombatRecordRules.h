@@ -374,6 +374,82 @@ constexpr BreakRule RuleAtStart(std::int64_t startMs, std::int64_t controlAgeMs,
         return BreakRule::NoneFree;
     return timer && controlAgeMs - startMs < reactDelayMs ? BreakRule::Timer : BreakRule::FreeEnemy;
 }
+
+// CF.237: a trap the bot laid, by the spell its trap casts (GroupClaims::TrapSpellOf) and the lay's ms (getMSTime)
+struct Lay
+{
+    std::uint32_t spell = 0;
+    std::uint32_t ms = 0;
+};
+constexpr std::size_t LAYS = 4;
+using Lays = std::array<Lay, LAYS>;
+
+// The latest lay of a trap spell takes that spell's entry, else an empty one, else the oldest
+constexpr void NoteLay(Lays& lays, std::uint32_t spell, std::uint32_t nowMs)
+{
+    if (!spell)
+        return;
+    std::size_t at = 0;
+    std::uint32_t oldest = 0;
+    for (std::size_t i = 0; i < lays.size(); ++i)
+    {
+        if (lays[i].spell == spell)
+        {
+            at = i;
+            break;
+        }
+        std::uint32_t const age = lays[i].spell ? nowMs - lays[i].ms : UINT32_MAX;
+        if (age > oldest)
+        {
+            oldest = age;
+            at = i;
+        }
+    }
+    lays[at] = Lay{spell, nowMs};
+}
+
+// The ms since the latest lay of the trap spell, -1 for none
+constexpr std::int64_t LayAge(Lays const& lays, std::uint32_t spell, std::uint32_t nowMs)
+{
+    if (!spell)
+        return -1;
+    for (Lay const& lay : lays)
+        if (lay.spell == spell)
+            return static_cast<std::int64_t>(static_cast<std::uint32_t>(nowMs - lay.ms));
+    return -1;
+}
+
+// CF.237, CF.185, CF.173 (2): the ms before a hit at which its damage started, from its readings (-1 where none
+// applies): a laid trap's spell (its spring and the zone it leaves) its lay; then a periodic tick its aura (0 when not
+// found), a direct hit the aura that sent it, else its own cast and flight
+constexpr std::int64_t StartFrom(std::int64_t layAge, std::int64_t auraStart, std::int64_t senderStart,
+                                 std::int64_t direct, bool periodic)
+{
+    if (layAge >= 0)
+        return layAge;
+    if (periodic)
+        return auraStart >= 0 ? auraStart : 0;
+    return senderStart >= 0 ? senderStart : direct;
+}
+
+// CF.238: the core's one periodic dummy tick that sends a damage spell (AuraEffect::HandlePeriodicDummyAuraTick):
+// Explosive Shot's aura, hunter family with SpellFamilyFlags[1] 0x80000000, casts 53352 (static_assert in
+// CombatRecord.cpp)
+constexpr std::uint32_t DUMMY_FAMILY_HUNTER = 9;
+constexpr std::uint32_t DUMMY_FLAGS1_EXPLOSIVE_SHOT = 0x80000000u;
+constexpr std::uint32_t SPELL_EXPLOSIVE_SHOT_TICK = 53352;
+
+constexpr bool DummySends(std::uint32_t family, std::uint32_t flags1, std::uint32_t hitId)
+{
+    return family == DUMMY_FAMILY_HUNTER && (flags1 & DUMMY_FLAGS1_EXPLOSIVE_SHOT) != 0 &&
+           hitId == SPELL_EXPLOSIVE_SHOT_TICK;
+}
+
+// CF.239: the `area` row's reason, the cast gate's two stored bits
+constexpr std::string_view AreaBitsWord(bool heldBit, bool freeBit)
+{
+    return heldBit && freeBit ? "held_free" : heldBit ? "held" : freeBit ? "free" : "none";
+}
 }  // namespace CombatRecordRules
 
 #endif

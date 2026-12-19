@@ -125,6 +125,13 @@ int64 AttackersValue::StoredFreeAge(PlayerbotAI* botAI, uint32 nowMs)
     return getMSTimeDiff(value->freeOnMs, nowMs);
 }
 
+void AttackersValue::StoredBits(PlayerbotAI* botAI, bool& heldBit, bool& freeBit)
+{
+    AttackersValue* value = botAI ? AttackersOf(botAI) : nullptr;
+    heldBit = value && value->heldEnemy;
+    freeBit = value && value->freeEnemy;
+}
+
 void AttackersValue::NoteHeld(PlayerbotAI* botAI, uint32 castMs)
 {
     if (AttackersValue* value = AttackersOf(botAI))

@@ -281,6 +281,112 @@ void BreakRules()
           "mutant refused: rule 3 given to a spell that is not auto-repeat");
 }
 
+// CF.237, CF.185: where a hit's damage started, from its readings (-1: none applies); CF14c6's trap row: the lay 1333
+// ms before the hit, the control 1284 ms old, an enemy free
+using StartFn = std::int64_t (*)(std::int64_t, std::int64_t, std::int64_t, std::int64_t, bool);
+
+int StartFails(StartFn start, bool report)
+{
+    struct Case
+    {
+        std::int64_t lay, aura, sender, direct;
+        bool periodic;
+        std::int64_t expect;
+        char const* what;
+    };
+    Case const cases[] = {
+        {1333, -1, -1, 0, false, 1333, "a laid trap's spring: its lay (CF14c6's row)"},
+        {1333, 400, -1, 0, true, 1333, "a trap zone's tick: its lay, not its aura's age"},
+        {-1, 6140, -1, 0, true, 6140, "a sting's tick: its aura's cast"},
+        {-1, -1, -1, 0, true, 0, "a tick whose aura is gone: unknown, 0"},
+        {-1, -1, 900, 0, false, 900, "a hit an aura sent: that aura's cast"},
+        {-1, -1, -1, 250, false, 250, "a direct hit: its cast and flight"},
+    };
+    int fails = 0;
+    for (Case const& c : cases)
+    {
+        if (start(c.lay, c.aura, c.sender, c.direct, c.periodic) == c.expect)
+            continue;
+        ++fails;
+        if (report)
+            Check(false, std::string("start: ") + c.what);
+    }
+    return fails;
+}
+
+constexpr std::int64_t NoStamp(std::int64_t, std::int64_t aura, std::int64_t sender, std::int64_t direct, bool periodic)
+{
+    return StartFrom(-1, aura, sender, direct, periodic);
+}
+
+constexpr std::int64_t StampAfterAura(std::int64_t lay, std::int64_t aura, std::int64_t sender, std::int64_t direct,
+                                      bool periodic)
+{
+    if (periodic && aura >= 0)
+        return aura;
+    return StartFrom(lay, aura, sender, direct, periodic);
+}
+
+void Starts()
+{
+    Check(StartFails(StartFrom, true) == 0, "start: 6 readings in their order");
+    Check(RuleAtStart(StartFrom(1333, -1, -1, 0, false), 1284, 5000, false, 100) == BreakRule::OnItsWay,
+          "CF14c6's trap row reads rule 2 at its lay");
+    Check(StartFails(NoStamp, false) > 0 &&
+              RuleAtStart(NoStamp(1333, -1, -1, 0, false), 1284, 5000, false, 100) == BreakRule::FreeEnemy,
+          "mutant refused: the trap's hit without its stamp (CF14c6's row reads rule 1)");
+    Check(StartFails(StampAfterAura, false) > 0, "mutant refused: the stamp read after the aura");
+
+    Lays lays{};
+    Check(LayAge(lays, 49064, 5000) == -1 && LayAge(lays, 0, 5000) == -1, "lay: none noted, none read");
+    NoteLay(lays, 49064, 1000);
+    NoteLay(lays, 14309, 1500);
+    NoteLay(lays, 49064, 2000);
+    Check(LayAge(lays, 49064, 3333) == 1333 && LayAge(lays, 14309, 3333) == 1833, "lay: the latest lay per trap spell");
+    NoteLay(lays, 27024, 2100);
+    NoteLay(lays, 13797, 2200);
+    NoteLay(lays, 3355, 2300);
+    Check(LayAge(lays, 14309, 3333) == -1 && LayAge(lays, 49064, 3333) == 1333 && LayAge(lays, 3355, 3333) == 1033,
+          "lay: a fifth trap spell takes the oldest entry");
+    Lays wrap{};
+    NoteLay(wrap, 49064, 4294967000u);
+    Check(LayAge(wrap, 49064, 704) == 1000, "lay: the age across the ms clock's wrap");
+}
+
+// CF.238: the core's dummy tick that sends a hit (SpellAuraEffects.cpp HandlePeriodicDummyAuraTick)
+using DummyFn = bool (*)(std::uint32_t, std::uint32_t, std::uint32_t);
+
+int DummyFails(DummyFn sends)
+{
+    struct Case
+    {
+        std::uint32_t family, flags1, hit;
+        bool expect;
+    };
+    Case const cases[] = {
+        {9, 0x80000000u, 53352, true},  {9, 0x80000001u, 53352, true},  {9, 0x00000001u, 53352, false},
+        {3, 0x80000000u, 53352, false}, {9, 0x80000000u, 53301, false},
+    };
+    int fails = 0;
+    for (Case const& c : cases)
+        fails += sends(c.family, c.flags1, c.hit) != c.expect ? 1 : 0;
+    return fails;
+}
+
+void Dummies()
+{
+    Check(DummyFails(DummySends) == 0, "dummy: Explosive Shot's tick sends 53352, nothing else does");
+    Check(DummyFails([](std::uint32_t family, std::uint32_t, std::uint32_t hit)
+                     { return family == DUMMY_FAMILY_HUNTER && hit == SPELL_EXPLOSIVE_SHOT_TICK; }) > 0,
+          "mutant refused: DummySends without the flag test");
+    Check(DummyFails([](std::uint32_t, std::uint32_t flags1, std::uint32_t hit)
+                     { return (flags1 & DUMMY_FLAGS1_EXPLOSIVE_SHOT) != 0 && hit == SPELL_EXPLOSIVE_SHOT_TICK; }) > 0,
+          "mutant refused: DummySends for another family");
+    Check(AreaBitsWord(true, true) == "held_free" && AreaBitsWord(true, false) == "held" &&
+              AreaBitsWord(false, true) == "free" && AreaBitsWord(false, false) == "none",
+          "area: the gate's two bits as the row's reason");
+}
+
 // The hook's off path: the relaxed load and the branch, timed over many calls
 void OffPath()
 {
@@ -305,6 +411,8 @@ int main()
     Packing();
     UnitDrops();
     BreakRules();
+    Starts();
+    Dummies();
     OffPath();
     std::printf("%d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;

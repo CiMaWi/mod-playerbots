@@ -14,13 +14,16 @@
 #include <utility>
 
 #include "AllSpellScript.h"
+#include "AoeValues.h"
 #include "AttackersValue.h"
 #include "Awareness.h"
 #include "CastBreakRules.h"
 #include "CombatTally.h"
+#include "CombatTarget.h"
 #include "CombatTrace.h"
 #include "Creature.h"
 #include "EventWanted.h"
+#include "GroupClaimsBot.h"
 #include "Item.h"
 #include "ItemUsable.h"
 #include "ObjectAccessor.h"
@@ -53,6 +56,7 @@ static_assert(static_cast<uint8>(RemoveMode::Cancel) == AURA_REMOVE_BY_CANCEL);
 static_assert(static_cast<uint8>(RemoveMode::EnemySpell) == AURA_REMOVE_BY_ENEMY_SPELL);
 static_assert(static_cast<uint8>(RemoveMode::Expire) == AURA_REMOVE_BY_EXPIRE);
 static_assert(static_cast<uint8>(RemoveMode::Death) == AURA_REMOVE_BY_DEATH);
+static_assert(CombatRecordRules::DUMMY_FAMILY_HUNTER == SPELLFAMILY_HUNTER);
 static_assert(DISPEL_MAGIC == 1 && DISPEL_CURSE == 2 && DISPEL_DISEASE == 3 && DISPEL_POISON == 4 &&
               DISPEL_ENRAGE == 9);
 
@@ -173,6 +177,8 @@ constexpr std::string_view CHOICE_STOPPED = "stopped";
 constexpr std::string_view CHOICE_CHANNEL = "channel";
 // a hit of the bot or its own unit on an enemy under a control damage breaks (CF.165)
 constexpr std::string_view CHOICE_BROKEN = "broken";
+// a traced bot's own press of a spell the cast gate places an area for: the gate's reading (CF.239)
+constexpr std::string_view CHOICE_AREA = "area";
 
 struct Found
 {
@@ -236,6 +242,65 @@ void EffectRow(uint32 bot, std::string_view choice, std::string_view reason, flo
     WorldLog::Decision(bot, DecisionKind::CombatEffect, choice, reason, value, alternatives, info->Id);
 }
 
+// CF.237, CF.239: a traced bot's own press. A trap's lay is stamped by its trap's spell; a spell the cast gate places
+// an area for (CastAreaOf, the target or the destination of the Spell's targets) writes the gate's reading: combat_cast
+// `area`, value 1 when the gate would refuse it now, the held unit nearest the area's centre
+void OwnPress(Found const& found, Spell* spell, SpellInfo const* info, Unit* target)
+{
+    Player* const bot = found.player;
+    PlayerbotAI* const botAI = bot ? GET_PLAYERBOT_AI(bot) : nullptr;
+    if (!botAI)
+        return;
+    if (GroupClaims::Trap const trap = GroupClaims::TrapSpellOf(info); trap.spell)
+    {
+        std::lock_guard<std::mutex> guard(found.state->lock);
+        CombatRecordRules::NoteLay(found.state->lays, trap.spell->Id, getMSTime());
+    }
+
+    AreaRules::Point point{};
+    bool const dst = !target && spell->m_targets.HasDst();
+    if (dst)
+    {
+        WorldLocation const* const pos = spell->m_targets.GetDstPos();
+        point = {pos->GetPositionX(), pos->GetPositionY(), pos->GetPositionZ()};
+    }
+    AreaRules::Area area;
+    if (!CastAreaOf(bot, info, target, dst ? &point : nullptr, true, area))
+        return;
+
+    bool held = false;
+    bool freeBit = false;
+    AttackersValue::StoredBits(botAI, held, freeBit);
+    Unit* nearest = nullptr;
+    float nearestDist = 0.0f;
+    for (ObjectGuid const guid : botAI->GetAiObjectContext()->GetValue<GuidVector>("attackers")->RefGet())
+    {
+        Unit* const unit = botAI->GetUnit(guid);
+        if (!unit || !unit->IsAlive() || !CombatTarget::BreakableControl(botAI, unit))
+            continue;
+        AreaRules::Point const at = AreaPointOf(unit);
+        float const dx = at.x - area.centre.x;
+        float const dy = at.y - area.centre.y;
+        float const dz = at.z - area.centre.z;
+        float const dist = std::sqrt(dx * dx + dy * dy + dz * dz);
+        if (!nearest || dist < nearestDist)
+        {
+            nearest = unit;
+            nearestDist = dist;
+        }
+    }
+    bool const refuses = held && freeBit && nearest && AreaHoldsHeld(botAI, area);
+
+    WorldLogFormat::Alternatives alternatives;
+    alternatives.Add({"unit", KeyNumber(KeyOf(nearest))});
+    alternatives.Add({"dist", nearestDist});
+    alternatives.Add({"radius", area.shape.radius});
+    alternatives.Add({"leeway", bot->GetLeewayBonusRadius()});
+    alternatives.Add({"size", nearest ? nearest->GetObjectSize() : 0.0f});
+    WorldLog::Decision(found.state->key, DecisionKind::CombatCast, CHOICE_AREA,
+                       CombatRecordRules::AreaBitsWord(held, freeBit), refuses ? 1.0f : 0.0f, alternatives, info->Id);
+}
+
 // One row per cast: the caster's (a traced bot, its pet), else the traced bot (or its pet's owner) a hostile caster
 // aims at or attacks
 void CastRow(Spell* spell, Unit* caster, SpellInfo const* info, std::string_view choice, CastBreak::Reason why)
@@ -259,7 +324,10 @@ void CastRow(Spell* spell, Unit* caster, SpellInfo const* info, std::string_view
     if (found)
     {
         if (!found.pet && choice == CHOICE_DONE)
+        {
+            OwnPress(found, spell, info, target);
             return;  // the bot's own finished casts are its combat_action rows
+        }
         reason = found.pet ? "pet" : "self";
     }
     else
@@ -437,8 +505,8 @@ bool Sends(uint32 triggerId, uint32 hitId)
     return false;
 }
 
-// CF.185 (2): the attacker's periodic trigger aura that sends the hit's spell, on the victim (Explosive Shot) or on
-// the attacker (a channel's missiles); nullptr for none
+// CF.185 (2): the attacker's periodic trigger aura that sends the hit's spell, on the victim or on the attacker (a
+// channel's missiles); CF.238: a periodic dummy on the victim (Explosive Shot); nullptr for none
 Aura const* SenderOf(Unit* attacker, Unit* victim, uint32 hitId)
 {
     for (Unit* const holder : {victim, attacker})
@@ -447,6 +515,14 @@ Aura const* SenderOf(Unit* attacker, Unit* victim, uint32 hitId)
                 if (effect->GetCasterGUID() == attacker->GetGUID() &&
                     Sends(effect->GetSpellInfo()->Effects[effect->GetEffIndex()].TriggerSpell, hitId))
                     return effect->GetBase();
+    // CF.238: a periodic dummy whose tick the core links to the hit's spell (Explosive Shot)
+    for (AuraEffect const* effect : victim->GetAuraEffectsByType(SPELL_AURA_PERIODIC_DUMMY))
+    {
+        SpellInfo const* const info = effect->GetSpellInfo();
+        if (effect->GetCasterGUID() == attacker->GetGUID() &&
+            CombatRecordRules::DummySends(info->SpellFamilyName, info->SpellFamilyFlags[1], hitId))
+            return effect->GetBase();
+    }
     return nullptr;
 }
 
@@ -458,21 +534,33 @@ int64 AuraStart(Unit* attacker, Unit* victim, Aura const* aura)
     return AgeOf(aura) + CastMsFor(attacker, spell) + FlightMs(attacker, victim, spell);
 }
 
-// CF.173 (2), CF.185: the ms before the hit at which its damage started: a swing and an unknown hit 0; a periodic tick
-// and a hit a periodic trigger aura sends the cast that applied the aura (AuraStart); a direct spell its cast time and
-// its flight
-int64 StartOf(Unit* attacker, Unit* victim, SpellInfo const* spell, bool periodic)
+// CF.173 (2), CF.185, CF.237: the ms before the hit at which its damage started (CombatRecordRules::StartFrom): a
+// swing and an unknown hit 0; a laid trap's spell its lay (the bot's stamp); a periodic tick and a hit a periodic aura
+// sends the cast that applied the aura (AuraStart); a direct spell its cast time and its flight
+int64 StartOf(State& state, Unit* attacker, Unit* victim, SpellInfo const* spell, bool periodic)
 {
     if (!spell || !attacker)
         return 0;
-    if (periodic)
+    int64 layAge = -1;
     {
-        Aura const* const aura = victim->GetAura(spell->Id, attacker->GetGUID());
-        return aura ? AuraStart(attacker, victim, aura) : 0;
+        std::lock_guard<std::mutex> guard(state.lock);
+        layAge = CombatRecordRules::LayAge(state.lays, spell->Id, getMSTime());
     }
-    if (Aura const* const sender = SenderOf(attacker, victim, spell->Id))
-        return AuraStart(attacker, victim, sender);
-    return CastMsFor(attacker, spell) + FlightMs(attacker, victim, spell);
+    int64 auraStart = -1;
+    int64 senderStart = -1;
+    if (layAge < 0 && periodic)
+    {
+        if (Aura const* const aura = victim->GetAura(spell->Id, attacker->GetGUID()))
+            auraStart = AuraStart(attacker, victim, aura);
+    }
+    else if (layAge < 0)
+    {
+        if (Aura const* const sender = SenderOf(attacker, victim, spell->Id))
+            senderStart = AuraStart(attacker, victim, sender);
+    }
+    int64 const direct =
+        layAge < 0 && !periodic && senderStart < 0 ? CastMsFor(attacker, spell) + FlightMs(attacker, victim, spell) : 0;
+    return CombatRecordRules::StartFrom(layAge, auraStart, senderStart, direct, periodic);
 }
 
 // CF.165, CF.173, CF.174: the hit of a traced bot (or its pet, totem, guardian) breaks a control on an enemy. The hook
@@ -492,7 +580,7 @@ void BrokenRow(Found const& by, Unit* attacker, Unit* victim, Hit const& hit)
     if (!control)
         return;
     Found const caster = Find(control->GetCaster());
-    int64 const start = StartOf(attacker, victim, spell, hit.periodic);
+    int64 const start = StartOf(*by.state, attacker, victim, spell, hit.periodic);
     bool const timer = CombatRecordRules::TimerHit(hit.spell, spell && spell->IsAutoRepeatRangedSpell());
     CombatRecordRules::BreakRule const rule = CombatRecordRules::RuleAtStart(
         start, AgeOf(control->GetBase()), AttackersValue::StoredFreeAge(GET_PLAYERBOT_AI(by.player), getMSTime()),

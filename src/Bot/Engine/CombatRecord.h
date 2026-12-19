@@ -62,6 +62,8 @@ struct State
     // a hook on another map thread fills the table, the bot's fight end writes and clears it
     std::mutex lock;
     CombatRecordRules::DealtTable dealt;
+    // CF.237: the bot's latest trap lays (its cast hook writes, a damage hook on any map thread reads; under lock)
+    CombatRecordRules::Lays lays{};
 
     // combat_sample: the self rows' clock and the damage table's taken at the last self row (the bot's own thread)
     CombatKinds::SampleClock sample;

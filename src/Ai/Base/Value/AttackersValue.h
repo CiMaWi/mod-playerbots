@@ -30,6 +30,8 @@ public:
     // The free bit as the last scan stored it, without a scan (the damage hook's reading, CF.173 (2)): the ms since the
     // scan that turned it on, -1 while it is off
     static int64 StoredFreeAge(PlayerbotAI* botAI, uint32 nowMs);
+    // The cast gate's two bits as the last scan stored them, without a scan (the record's `area` row, CF.239)
+    static void StoredBits(PlayerbotAI* botAI, bool& heldBit, bool& freeBit);
     // The bot starts a control damage breaks (castMs its cast time): the held bit at once and in every scan until the
     // control has landed (EngineRules::HeldNoteLive), when the scan reads the unit itself
     static void NoteHeld(PlayerbotAI* botAI, uint32 castMs);
