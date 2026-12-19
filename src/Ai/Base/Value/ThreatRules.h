@@ -203,6 +203,7 @@ struct Facts
     float enemyHealthPct = 100.0f;
     std::uint32_t nowMs = 0;
     std::uint32_t noticeMs = 0;  // CF.232: the skill's notice delay, 0 under full ability
+    bool opening = false;        // CF.262: a Pull was seen and the Redirect row's spell has not been cast since
 };
 
 // The verdict: held now, and whether a start and an end are due (rows). An end and a start can come in one call (a
@@ -369,25 +370,28 @@ constexpr std::uint8_t RANGED_TURN = 130;
 constexpr std::uint8_t TurnLine(bool ranged) { return ranged ? RANGED_TURN : MELEE_TURN; }
 
 // CF.254: whether the bot sheds threat on this enemy: a creature with an able tank that has threat, not fleeing, not in
-// its last tenth; then at once when the enemy's victim is the bot (onBot), else at the turn line
+// its last tenth; then at once when the enemy's victim is the bot (onBot) and keeps it, else at the turn line. CF.263:
+// the creature keeps the bot by threat until the tank passes the bot's threat by its turn line (a tank fights in the
+// enemy's melee reach); over it the creature turns to the tank by itself
 inline Shift ShedOf(Facts const& facts, bool onBot)
 {
     if (!facts.creature || !facts.tankAble || facts.tankThreat <= 0.0f || facts.fleeing ||
         facts.enemyHealthPct <= LAST_TENTH_PCT)
         return Shift::None;
-    if (onBot)
+    if (onBot && facts.tankThreat * 100.0f < facts.botThreat * MELEE_TURN)
         return Shift::Victim;
     std::uint8_t const percent = Percent(facts.botThreat, facts.tankThreat, true, facts.targetInCombat, facts.fleeing);
     return percent >= TurnLine(facts.ranged) ? Shift::Limit : Shift::None;
 }
 
 // CF.255: whether the bot hands its threat to the tank on the current target: a creature with an able tank, not
-// fleeing, not in its last tenth; at the pull (no threat of its own), else at the release line
+// fleeing, not in its last tenth; at the pull (no threat of its own), else at the release line. CF.262: the pull is
+// the bot's opening, open from the first Pull until the row's spell is cast (facts.opening), its own early casts aside
 inline Shift RedirectOf(Facts const& facts)
 {
     if (!facts.creature || !facts.tankAble || facts.fleeing || facts.enemyHealthPct <= LAST_TENTH_PCT)
         return Shift::None;
-    if (facts.botThreat <= 0.0f)
+    if (facts.botThreat <= 0.0f || facts.opening)
         return Shift::Pull;
     std::uint8_t const percent = Percent(facts.botThreat, facts.tankThreat, true, facts.targetInCombat, facts.fleeing);
     return percent >= ReleaseLine(facts.ranged) ? Shift::Lead : Shift::None;

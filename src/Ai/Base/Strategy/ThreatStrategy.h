@@ -54,6 +54,8 @@ public:
     // caller (fromRow) has the pass measured on the pmon `threat` row, which the multiplier's own row covers for it.
     // The verdict for a Redirect row (redirect) or a Shed row; none after an exit
     static ThreatShift Look(PlayerbotAI* botAI, ThreatHolds& state, uint32 now, bool redirect, bool fromRow);
+    // CF.262: the Redirect row's spell cools (its cast): the opening a Pull opened is over
+    static void CloseOpening(ThreatHolds& state);
 
 private:
     std::shared_ptr<ThreatHolds> holds;

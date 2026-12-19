@@ -57,6 +57,7 @@ struct ThreatHolds
     bool passDone = false;
     bool targetHeld = false;
     bool anyHeld = false;
+    bool opening = false;             // CF.262: a Pull was seen; open until the Redirect row's spell cools or EndAll
     ThreatShift shed;                 // the pass's first enemy with a shed, the current target first (CF.254)
     ThreatShift redirect;             // the current target's redirect (CF.255)
     PerformanceData* perf = nullptr;  // the pmon `threat` row, for a pass a row's trigger runs
@@ -114,10 +115,51 @@ ThreatHolds::ActionClass ClassOf(PlayerbotAI* botAI, ThreatHolds& holds, Action*
     return actionClass;
 }
 
-// One enemy's facts and verdict, once per pass (CF.231); the threat lookups only for a creature with an able tank.
-// CF.244: a traced bot writes the look as combat_sample `threat` when the share is at or over the enemy's release line
-// or the enemy is held. CF.257: the same facts give the Shed verdict (the first enemy's is kept) and, for the current
-// target (isTarget), the Redirect verdict
+// The able tanks of the bot's group (CF.231), filled for one pass and emptied at its end
+void FindTanks(Player* bot, Group* group, ThreatHolds& holds)
+{
+    holds.tanks.clear();
+    for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+        if (Player* const member = ref->GetSource(); ThreatAbleTank(bot, member))
+            holds.tanks.push_back(member);
+}
+
+// One enemy's facts (CF.231): the threat lookups only for a creature with an able tank; its share in percent
+ThreatRules::Facts FactsOf(Player* bot, ThreatHolds const& holds, Unit* unit, uint8& percent)
+{
+    ThreatRules::Facts facts;
+    facts.creature = !unit->IsPlayer() && !unit->IsControlledByPlayer();
+    percent = 0;
+    if (!facts.creature || holds.tanks.empty())
+        return facts;
+
+    ThreatManager& threat = unit->GetThreatMgr();
+    for (Player* const tank : holds.tanks)
+        facts.tankThreat = std::max(facts.tankThreat, threat.GetThreat(tank));
+    facts.tankAble = true;
+    facts.botThreat = threat.GetThreat(bot);
+    facts.targetInCombat = unit->IsInCombat();
+    facts.fleeing = ThreatFleeing(unit);
+    facts.ranged = !unit->IsWithinMeleeRange(bot);
+    facts.enemyHealthPct = unit->GetHealthPct();
+    percent = ThreatRules::Percent(facts.botThreat, facts.tankThreat, true, facts.targetInCombat, facts.fleeing);
+    return facts;
+}
+
+// The current target's Redirect verdict (CF.255); CF.262: a Pull opens the opening, which keeps it a Pull until the
+// row's spell cools (CloseOpening) or the state ends (EndAll)
+void ReadRedirect(ThreatHolds& holds, ThreatRules::Facts facts, uint8 percent, uint32 entry)
+{
+    facts.opening = holds.opening;
+    ThreatRules::Shift const shift = ThreatRules::RedirectOf(facts);
+    if (shift == ThreatRules::Shift::Pull)
+        holds.opening = true;
+    holds.redirect = ThreatShift{shift, percent, entry};
+}
+
+// One enemy's facts and verdict, once per pass (CF.231). CF.244: a traced bot writes the look as combat_sample
+// `threat` when the share is at or over the enemy's release line or the enemy is held. CF.257: the same facts give the
+// Shed verdict (the first enemy's is kept) and, for the current target (isTarget), the Redirect verdict
 ThreatHolds::Enemy& Refresh(Player* bot, ThreatHolds& holds, Unit* unit, uint32 now, uint32 noticeMs, bool traced,
                             bool isTarget)
 {
@@ -137,25 +179,9 @@ ThreatHolds::Enemy& Refresh(Player* bot, ThreatHolds& holds, Unit* unit, uint32 
     enemy.refreshed = true;
     enemy.seenMs = now;
 
-    ThreatRules::Facts facts;
-    facts.creature = !unit->IsPlayer() && !unit->IsControlledByPlayer();
+    ThreatRules::Facts facts = FactsOf(bot, holds, unit, enemy.percent);
     facts.nowMs = now;
     facts.noticeMs = noticeMs;
-    enemy.percent = 0;
-    if (facts.creature && !holds.tanks.empty())
-    {
-        ThreatManager& threat = unit->GetThreatMgr();
-        for (Player* const tank : holds.tanks)
-            facts.tankThreat = std::max(facts.tankThreat, threat.GetThreat(tank));
-        facts.tankAble = true;
-        facts.botThreat = threat.GetThreat(bot);
-        facts.targetInCombat = unit->IsInCombat();
-        facts.fleeing = ThreatFleeing(unit);
-        facts.ranged = !unit->IsWithinMeleeRange(bot);
-        facts.enemyHealthPct = unit->GetHealthPct();
-        enemy.percent =
-            ThreatRules::Percent(facts.botThreat, facts.tankThreat, true, facts.targetInCombat, facts.fleeing);
-    }
     if (facts.tankAble)
     {
         if (holds.shed.shift == ThreatRules::Shift::None)
@@ -165,7 +191,7 @@ ThreatHolds::Enemy& Refresh(Player* bot, ThreatHolds& holds, Unit* unit, uint32 
                 holds.shed = ThreatShift{shed, enemy.percent, enemy.entry};
         }
         if (isTarget)
-            holds.redirect = ThreatShift{ThreatRules::RedirectOf(facts), enemy.percent, enemy.entry};
+            ReadRedirect(holds, facts, enemy.percent, enemy.entry);
     }
     ThreatRules::Verdict const verdict = ThreatRules::Hold(facts, enemy.state);
     enemy.held = verdict.held;
@@ -181,21 +207,36 @@ ThreatHolds::Enemy& Refresh(Player* bot, ThreatHolds& holds, Unit* unit, uint32 
 }
 
 // CF.231's pass, once per tick: the able tanks once, then the current target and the attackers; an entry the pass did
-// not refresh ends `gone`, and every entry ends when the bot is out of combat
+// not refresh ends `gone`, and every entry ends when the bot is out of combat. CF.262: out of combat the approach is
+// the bot's opening: the current target's Redirect verdict only (no hold, no shed, no row)
 void Pass(PlayerbotAI* botAI, ThreatHolds& holds, uint32 now)
 {
     Player* const bot = botAI->GetBot();
     Group* const group = bot->GetGroup();
-    if (!group || !bot->IsInCombat())
+    if (!group)
     {
         holds.EndAll();
         return;
     }
 
-    holds.tanks.clear();
-    for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
-        if (Player* const member = ref->GetSource(); ThreatAbleTank(bot, member))
-            holds.tanks.push_back(member);
+    AiObjectContext* const context = botAI->GetAiObjectContext();
+    Unit* const target = context->GetValue<Unit*>("current target")->Get();
+    bool const targetLive = target && target->IsAlive() && target->IsInWorld();
+    if (!bot->IsInCombat())
+    {
+        holds.EndAll();
+        if (!targetLive)
+            return;
+        FindTanks(bot, group, holds);
+        uint8 percent = 0;
+        ThreatRules::Facts const facts = FactsOf(bot, holds, target, percent);
+        holds.tanks.clear();
+        if (facts.tankAble)
+            ReadRedirect(holds, facts, percent, target->GetEntry());
+        return;
+    }
+
+    FindTanks(bot, group, holds);
 
     BotTactics& tactics = botAI->GetTactics();
     uint32 const noticeMs = tactics.HasFullSkillAbility() ? 0 : tactics.GetSkillNoticeDelayMs();
@@ -209,9 +250,7 @@ void Pass(PlayerbotAI* botAI, ThreatHolds& holds, uint32 now)
     holds.shed = ThreatShift{};
     holds.redirect = ThreatShift{};
 
-    AiObjectContext* const context = botAI->GetAiObjectContext();
-    Unit* const target = context->GetValue<Unit*>("current target")->Get();
-    if (target && target->IsAlive() && target->IsInWorld())
+    if (targetLive)
         holds.targetHeld = Refresh(bot, holds, target, now, noticeMs, traced, true).held;
     for (ObjectGuid const guid : context->GetValue<GuidVector>("attackers")->Get())
     {
@@ -289,9 +328,12 @@ void ThreatHolds::EndAll()
     enemies.clear();
     targetHeld = false;
     anyHeld = false;
+    opening = false;
     shed = ThreatShift{};
     redirect = ThreatShift{};
 }
+
+void ThreatStrategy::CloseOpening(ThreatHolds& state) { state.opening = false; }
 
 ThreatShift ThreatStrategy::Look(PlayerbotAI* botAI, ThreatHolds& state, uint32 now, bool redirect, bool fromRow)
 {

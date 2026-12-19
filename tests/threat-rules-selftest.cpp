@@ -9,8 +9,8 @@
 // and the upper bound of the result; the held kinds (CF.229, CF.250: a Proc row by its subject), the lines and their
 // switch with reach (CF.230), the tank, the clock, the last tenth, a player, fleeing (CF.231), the notice (CF.232)
 // credited from the previous look (CF.241), the held damage cooldowns (CF.243), the look's gap and credit (CF.244) and
-// the Shed and Redirect conditions (CF.254, CF.255) and the invariants I-D11 and I-D12 over seeded random sequences
-// with random look gaps. Build (Git Bash, module root):
+// the Shed and Redirect conditions (CF.254, CF.255, the victim's turn CF.263, the opening CF.262) and the invariants
+// I-D11 and I-D12 over seeded random sequences with random look gaps. Build (Git Bash, module root):
 //   clang-cl /std:c++20 /EHsc /W4 /WX /I src/Ai/Base/Value /I src/Bot/Engine/Table tests/threat-rules-selftest.cpp
 
 #include <cstdio>
@@ -159,8 +159,15 @@ Facts Shape(float bot, float tank, bool ranged = false)
 
 void TestShed()
 {
-    Check(ShedOf(Shape(0.0f, 1000.0f), true) == Shift::Victim, "shed: the victim is the bot");
+    Check(ShedOf(Shape(1500.0f, 1000.0f), true) == Shift::Victim, "shed: the victim is the bot at 150 %");
     Check(ShedOf(Shape(0.0f, 1000.0f), false) == Shift::None, "shed: not the victim, no threat: none");
+    // CF.263: the victim keeps the bot until the tank passes the bot's threat by the melee turn line
+    Check(ShedOf(Shape(1000.0f, 1090.0f), true) == Shift::Victim, "shed victim: the tank at 109 % of the bot");
+    Check(ShedOf(Shape(1000.0f, 1100.0f), true) == Shift::None, "shed victim: the tank at 110 % of the bot turns it");
+    Check(ShedOf(Shape(1000.0f, 1200.0f), true) == Shift::None, "shed victim: the tank at 120 % of the bot");
+    Check(ShedOf(Shape(1000.0f, 1200.0f, true), true) == Shift::None, "shed victim: the melee line, also out of reach");
+    Check(ShedOf(Shape(0.0f, 1000.0f), true) == Shift::None, "shed victim: no threat of the bot");
+    Check(ShedOf(Shape(1000.0f, 1000.0f), true) == Shift::Victim, "shed victim: the tank level with the bot");
     Check(ShedOf(Shape(1099.0f, 1000.0f), false) == Shift::None, "shed melee: 109 % is under the turn line");
     Check(ShedOf(Shape(1100.0f, 1000.0f), false) == Shift::Limit, "shed melee: 110 % is at the turn line");
     Check(ShedOf(Shape(1299.0f, 1000.0f, true), false) == Shift::None, "shed ranged: 129 % is under the turn line");
@@ -210,6 +217,38 @@ void TestRedirect()
     Check(RedirectOf(facts) == Shift::None, "redirect: the last tenth");
     facts.enemyHealthPct = 10.5f;
     Check(RedirectOf(facts) == Shift::Pull, "redirect: just above the tenth");
+
+    // CF.262: the opening keeps the pull once the bot has threat, under the same gates
+    facts = Shape(100.0f, 1000.0f);
+    Check(RedirectOf(facts) == Shift::None, "redirect: 10 % without the opening");
+    facts.opening = true;
+    Check(RedirectOf(facts) == Shift::Pull, "redirect: 10 % in the opening: the pull");
+    facts = Shape(750.0f, 1000.0f);
+    facts.opening = true;
+    Check(RedirectOf(facts) == Shift::Pull, "redirect: 75 % in the opening: the pull");
+    facts = Shape(749.0f, 1000.0f);
+    Check(RedirectOf(facts) == Shift::None, "redirect: 74 % without the opening");
+    facts = Shape(750.0f, 1000.0f);
+    Check(RedirectOf(facts) == Shift::Lead, "redirect: 75 % without the opening leads");
+    facts = Shape(100.0f, 1000.0f);
+    facts.opening = true;
+    facts.creature = false;
+    Check(RedirectOf(facts) == Shift::None, "redirect opening: a player");
+    facts = Shape(100.0f, 1000.0f);
+    facts.opening = true;
+    facts.tankAble = false;
+    Check(RedirectOf(facts) == Shift::None, "redirect opening: no able tank");
+    facts = Shape(100.0f, 1000.0f);
+    facts.opening = true;
+    facts.fleeing = true;
+    Check(RedirectOf(facts) == Shift::None, "redirect opening: a fleeing enemy");
+    facts = Shape(100.0f, 1000.0f);
+    facts.opening = true;
+    facts.enemyHealthPct = LAST_TENTH_PCT;
+    Check(RedirectOf(facts) == Shift::None, "redirect opening: the last tenth");
+    Facts shed = Shape(1000.0f, 1050.0f);
+    shed.opening = true;
+    Check(ShedOf(shed, false) == Shift::None, "shed: the opening is the redirect's only");
 }
 
 void TestLines()

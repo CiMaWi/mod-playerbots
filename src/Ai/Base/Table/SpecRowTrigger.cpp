@@ -495,9 +495,10 @@ bool BigSpell(uint32 spellId)
 }
 
 // The Shed and Redirect rules (CF.254, CF.255, CF.257): due while the threat hold's pass, which the `threat`
-// multiplier shares, finds the row's shift and the row's spell is ready; a spell that cools is no look. The state is
-// found again at each combat engine build (the strategy makes it anew there); no `threat` strategy, never due. At the
-// rising edge of due the `threat_shift` row (CF.258): one per attempt
+// multiplier shares, finds the row's shift and the row's spell is ready; a spell that cools is no look, and for a
+// Redirect row it closes the opening (CF.262: the spell's own cooldown, its cast; a global cooldown is none). The state
+// is found again at each combat engine build (the strategy makes it anew there); no `threat` strategy, never due. At
+// the rising edge of due the `threat_shift` row (CF.258): one per attempt
 class ThreatShiftTrigger : public Trigger
 {
 public:
@@ -519,9 +520,11 @@ public:
             spellId = context->GetValue<uint32>("spell id", spell);
         }
         uint32 const id = holds ? spellId->Get() : 0;
-        ThreatShift const shift = id && !bot->HasSpellCooldown(id)
-                                      ? ThreatStrategy::Look(botAI, *holds, getMSTime(), redirect, true)
-                                      : ThreatShift{};
+        bool const cools = id && bot->HasSpellCooldown(id);
+        if (cools && redirect)
+            ThreatStrategy::CloseOpening(*holds);
+        ThreatShift const shift =
+            id && !cools ? ThreatStrategy::Look(botAI, *holds, getMSTime(), redirect, true) : ThreatShift{};
         bool const due = shift.shift != ThreatRules::Shift::None;
         if (due && !wasDue)
             WorldLog::Decision(bot, WorldLogFormat::DecisionKind::ThreatShift, redirect ? "redirect" : "shed",

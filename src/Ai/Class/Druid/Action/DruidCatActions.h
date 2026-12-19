@@ -29,10 +29,11 @@ public:
     }
 };
 
-class CastCowerAction : public CastBuffSpellAction
+// CF.264: Cower lowers the bot's threat on its current target, in melee reach (the Shed row's enemy first, CF.254)
+class CastCowerAction : public CastMeleeSpellAction
 {
 public:
-    CastCowerAction(PlayerbotAI* botAI) : CastBuffSpellAction(botAI, "cower") {}
+    CastCowerAction(PlayerbotAI* botAI) : CastMeleeSpellAction(botAI, "cower") {}
     bool isUseful() override;
 };
 
