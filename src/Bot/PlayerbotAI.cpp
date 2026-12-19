@@ -91,6 +91,7 @@
 #include "NewRpgStatusEnd.h"
 #include "NewRpgStrategy.h"
 #include "ObjectAccessor.h"
+#include "PartyMemberToHeal.h"
 #include "ObjectGuid.h"
 #include "ObjectMgr.h"
 #include "PathGenerator.h"
@@ -768,12 +769,13 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
                     }
                 }
 
-                // Interrupt if target ally has full health (heal by other member)
-                if (isHeal && isSingleTarget && spellTarget && spellTarget->IsFullHealth())
+                // CF.269: the target needs less than a quarter of the heal and is not in danger (needs nothing: always)
+                if (isHeal && isSingleTarget && spellTarget &&
+                    PartyMemberToHeal::HealNotNeeded(this, currentSpell, spellTarget))
                 {
-                    CombatRecord::StopOwnCast(bot, currentSpell, CastBreak::Reason::HealOnFull);
+                    CombatRecord::StopOwnCast(bot, currentSpell, CastBreak::Reason::HealNotNeeded);
                     YieldThread(bot, GetReactDelay());
-                    NoteReturn(this, "cast_full_health");
+                    NoteReturn(this, "cast_heal_not_needed");
                     return;
                 }
 

@@ -746,6 +746,19 @@ bool FightHoldsRepair(PlayerbotAI* botAI)
     return usable && (usable->fightKinds & KindBit(Kind::Summon)) && HoldsSub(usable->fight, Sub::Repair, false);
 }
 
+void NoteDamageTaken(PlayerbotAI* botAI, std::uint32_t amount)
+{
+    if (botAI && amount)
+        CacheOf(botAI).damage.Add(getMSTime(), amount);
+}
+
+float DamageTakenPerSecond(PlayerbotAI const* botAI)
+{
+    return botAI && botAI->botUsable ? botAI->botUsable->damage.PerSecond(getMSTime()) : 0.0f;
+}
+
+Rank RankOfUnit(Unit* unit) { return unit ? RankOf(unit) : Rank::Normal; }
+
 void MarkUsableDirty(PlayerbotAI* botAI)
 {
     if (botAI && botAI->botUsable)

@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "CooldownRules.h"
+#include "HealRules.h"
 #include "ItemOfferRules.h"
 #include "ItemSituation.h"
 #include "ItemUsableRules.h"
@@ -72,6 +73,7 @@ struct BotUsable
     std::uint32_t bigFight{0};
     std::array<std::uint32_t, BIG_NOTED> bigSpells{};
     std::array<std::uint8_t, BIG_NOTED> bigNoted{};  // as spendNoted: use bit 0x80 | reason + 1
+    HealRules::DamageWindow damage;  // CF.267: the damage taken over the last seconds (BotEvents' OnDamage)
 };
 
 // The list, rebuilt first when it is dirty; empty for a player without an AI
@@ -82,6 +84,12 @@ KindMask UsableKindsOf(Player* bot);
 KindMask FightKindsOf(PlayerbotAI* botAI);
 // WI18: the fight list holds a repair gadget (the out-of-combat repair trigger's gate; a scan of the short list)
 bool FightHoldsRepair(PlayerbotAI* botAI);
+// CF.267: damage the bot's player takes (BotEvents' OnDamage, the victim's map thread) into its window; makes the cache
+void NoteDamageTaken(PlayerbotAI* botAI, std::uint32_t amount);
+// The damage the bot took a second over the window; 0 without the cache, which this never makes
+float DamageTakenPerSecond(PlayerbotAI const* botAI);
+// A unit's rank as the danger reads it: a player Player, a boss Boss, else its template's
+Rank RankOfUnit(Unit* unit);
 // The next UsableOf rebuilds and the next FightOffer is made again (after a use that changes a count or a cooldown)
 void MarkUsableDirty(PlayerbotAI* botAI);
 // The burst rule, its one definition (CF.203; the boost triggers, the big Damage rows and the sampler call it): against

@@ -27,7 +27,7 @@ enum class Reason : std::uint8_t
     Defensive,
     Interrupt,
     TargetDead,
-    HealOnFull,
+    HealNotNeeded,  // CF.269: the target needs less than a quarter of the heal and is not in danger
     Stuck,
     NonCombatCast,
     AreaEmpty,
@@ -35,7 +35,7 @@ enum class Reason : std::uint8_t
     AreaDanger  // CF.117: the layer steps out of harmful ground (FightDanger) and stops the cast first
 };
 constexpr std::array<std::string_view, 10> REASON_WORDS = {
-    "none",  "defensive",       "interrupt",  "target dead", "heal on full",
+    "none",  "defensive",       "interrupt",  "target dead", "heal not needed",
     "stuck", "non-combat cast", "area empty", "other",       "area danger"};
 
 constexpr std::string_view ReasonWord(Reason why) { return REASON_WORDS[static_cast<std::size_t>(why)]; }

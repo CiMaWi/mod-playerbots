@@ -16,6 +16,7 @@
 #include "SpecTable.h"
 #include "Trigger.h"
 
+class PartyMemberToHeal;
 class SpecTableStrategy;
 class Unit;
 template <class T>
@@ -72,10 +73,10 @@ private:
 
     KindRule::Rule rule;
     spec::Gate gate = spec::Gate::None;
-    // A Heal row's yield (CF.153): the table's relieve rows, the heal's spell id and its patient's health
+    // A Heal row's yield (CF.153): the table's relieve rows, the heal's spell id and the patient's pick (CF.270)
     std::vector<SpecRowTrigger*> relieveRows;
     Value<uint32>* healSpellId = nullptr;
-    Value<uint8>* patientHealth = nullptr;
+    PartyMemberToHeal* patient = nullptr;
     Trigger* shared = nullptr;
     spec::SharedAnswer* sharedAnswer = nullptr;
     bool ownedAnswer = false;

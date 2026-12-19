@@ -337,11 +337,12 @@ inline std::size_t ReliefPick(std::span<ReliefCandidate const> due)
 constexpr std::uint32_t LONG_HEAL_MS = 2000;
 inline bool IsLongHeal(std::uint32_t castTimeMs, bool channeled) { return channeled || castTimeMs >= LONG_HEAL_MS; }
 
-// CF.153: a long heal is not due while a relieve row of the bot's table is live this update and the patient is above
-// LowHealth (can wait); a short heal never yields, a patient at or below LowHealth is healed first
-inline bool HealYields(bool longHeal, bool relieveLive, float patientHealthPct, float lowHealth)
+// CF.153: a long heal is not due while a relieve row of the bot's table is live this update and the patient can wait
+// (CF.270: HealRules::CanWait, its effective tier Medium or milder); a short heal never yields, a patient who cannot
+// wait is healed first
+inline bool HealYields(bool longHeal, bool relieveLive, bool patientCanWait)
 {
-    return longHeal && relieveLive && patientHealthPct > lowHealth;
+    return longHeal && relieveLive && patientCanWait;
 }
 
 // CF.187, I-CC4: the classes whose non-combat engine heals party members from AlmostFull (the core's class ids:

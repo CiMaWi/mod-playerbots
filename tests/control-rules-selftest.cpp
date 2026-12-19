@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "ControlRules.h"
+#include "HealRules.h"
 
 namespace
 {
@@ -360,11 +361,24 @@ void Relief()
     Check(IsLongHeal(2000, false) && IsLongHeal(3000, false), "2 s or more is long");
     Check(!IsLongHeal(1999, false) && !IsLongHeal(0, false), "under 2 s is short");
     Check(IsLongHeal(0, true), "a channel is long");
-    Check(HealYields(true, true, 50.0f, 35.0f), "a long heal yields to a live relieve while the patient can wait");
-    Check(!HealYields(true, true, 35.0f, 35.0f), "a patient at LowHealth is healed first");
-    Check(!HealYields(true, true, 10.0f, 35.0f), "a patient under LowHealth is healed first");
-    Check(!HealYields(false, true, 50.0f, 35.0f), "a short heal never yields");
-    Check(!HealYields(true, false, 50.0f, 35.0f), "no live relieve row, no yield");
+    // CF.270: the patient can wait while its effective tier (HealRules) is Medium or milder; bars 25, 45, 65, 85
+    auto const canWait = [](std::uint32_t healthPct, float ttl)
+    {
+        HealRules::Member member;
+        member.guid = 1;
+        member.health = healthPct * 10;
+        member.maxHealth = 1000;
+        member.ttl = ttl;
+        return HealRules::CanWait(HealRules::Classify(member, HealRules::Bars{}));
+    };
+    Check(HealYields(true, true, canWait(50, 60.0f)),
+          "a long heal yields to a live relieve while the patient can wait");
+    Check(HealYields(true, true, canWait(45, 60.0f)), "a patient at LowHealth is Medium and can wait");
+    Check(!HealYields(true, true, canWait(44, 60.0f)), "a patient under LowHealth is healed first");
+    Check(!HealYields(true, true, canWait(10, 60.0f)), "a Critical patient is healed first");
+    Check(!HealYields(true, true, canWait(50, 5.0f)), "a Medium patient under 6 s to live cannot wait");
+    Check(!HealYields(false, true, canWait(50, 60.0f)), "a short heal never yields");
+    Check(!HealYields(true, false, canWait(50, 60.0f)), "no live relieve row, no yield");
     // the time used (CF.187): the classes that heal out of combat (warrior 1, paladin 2, hunter 3, rogue 4, priest 5,
     // death knight 6, shaman 7, mage 8, warlock 9, druid 11)
     bool classesRight = true;
