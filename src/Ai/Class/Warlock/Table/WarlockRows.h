@@ -24,12 +24,10 @@ using spec::Subject;
 
 // The Demonology state: the walk into melee while Immolation Aura is up, and its end with the aura (INTERFACE 15.25,
 // CF.119, CF.120)
-inline constexpr spec::ExtraRoles MetaMelee =
-    spec::Also(spec::StateRole(spec::Role::Melee, "immolation aura active"));
+inline constexpr spec::ExtraRoles MetaMelee = spec::Also(spec::StateRole(spec::Role::Melee, "immolation aura active"));
 
 // Survive: Soulshatter on threat
-inline constexpr auto SurviveRows =
-    spec::Rows(spec::Defensive("soulshatter", HealthTier::Low).Instead("medium threat"));
+inline constexpr auto SurviveRows = spec::Rows(spec::Shed("soulshatter"));
 
 // Dispel and Interrupt: the felhunter's Devour Magic on an enemy's magic buff, its Spell Lock on a cast (known only
 // while the felhunter is out)

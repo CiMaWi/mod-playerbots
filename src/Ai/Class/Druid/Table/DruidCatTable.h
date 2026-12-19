@@ -21,7 +21,7 @@ namespace druid
 {
 inline constexpr auto CatRows = spec::Rows(
     // Survive: Survival Instincts and Barkskin at low health, Barkskin at almost full; Cower on threat
-    InstinctsRows, BarkskinRow, spec::Defensive("cower", HealthTier::Low).Instead("medium threat"),
+    InstinctsRows, BarkskinRow, spec::Shed("cower"),
     // Dispel (option "cure")
     CureRows,
     // Move, at its head: Cat Form, then Prowl toward the engage target

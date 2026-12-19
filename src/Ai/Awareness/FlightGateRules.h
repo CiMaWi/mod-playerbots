@@ -40,6 +40,7 @@ constexpr bool FlightRowPasses(FleeMoments const& moments, FlightGateRow const& 
     switch (row.kind)
     {
         case spec::Kind::Defensive:
+        case spec::Kind::Shed:  // CF.253: a threat shed is a defensive's kind of tool
         case spec::Kind::Control:
             return true;
         case spec::Kind::MoveTool:
@@ -64,6 +65,7 @@ constexpr bool FlightAttackKind(spec::Kind kind)
         case spec::Kind::Aoe:
         case spec::Kind::Proc:
         case spec::Kind::Cooldown:
+        case spec::Kind::Redirect:  // as a Cooldown row of use Threat was refused
         case spec::Kind::Taunt:
         case spec::Kind::Pet:
         case spec::Kind::Interrupt:

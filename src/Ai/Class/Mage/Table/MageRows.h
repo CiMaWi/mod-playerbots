@@ -27,8 +27,7 @@ inline constexpr auto SurviveRows =
     spec::Rows(spec::Defensive("ice block", HealthTier::Critical),
                spec::Defensive("fire ward", HealthTier::Critical).Instead("fire ward"),
                spec::Defensive("frost ward", HealthTier::Critical).Instead("frost ward"),
-               spec::Defensive("mana shield", HealthTier::Low),
-               spec::Defensive("invisibility", HealthTier::Low).Instead("medium threat"));
+               spec::Defensive("mana shield", HealthTier::Low), spec::Shed("invisibility"));
 
 // Dispel, option "cure": Remove Curse on the bot, then on the party
 inline constexpr auto CureRows =

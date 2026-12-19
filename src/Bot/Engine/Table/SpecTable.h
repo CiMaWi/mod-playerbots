@@ -21,7 +21,7 @@
 
 namespace spec
 {
-// The seventeen kinds; a kind selects the band and the shared "when" (its rule, owned by the base)
+// The twenty kinds; a kind selects the band and the shared "when" (its rule, owned by the base)
 enum class Kind : uint8_t
 {
     Defensive,
@@ -41,7 +41,9 @@ enum class Kind : uint8_t
     Builder,
     Spender,
     Filler,
-    Taunt
+    Taunt,
+    Shed,     // a spell that sheds the bot's threat while an enemy turns on it (CF.254)
+    Redirect  // a spell that gives the bot's threat to the tank (CF.255)
 };
 
 // What a Cooldown row is for (CF.201): the kind stays, the use sorts the rows. Its owner is INTERFACE 15.39's: Damage
@@ -56,7 +58,7 @@ enum class CooldownUse : uint8_t
     Revive,   // a dead party member back
     Guard     // a ward used freely
 };
-constexpr size_t KIND_COUNT = 18;
+constexpr size_t KIND_COUNT = 20;
 
 // In the order a table lists its rows, top to bottom
 enum class Band : uint8_t
@@ -484,6 +486,8 @@ constexpr Row Cooldown(std::string_view action, CooldownUse use)
     return row;
 }
 constexpr Row Taunt(std::string_view action) { return MakeRow(Kind::Taunt, action); }
+constexpr Row Shed(std::string_view action) { return MakeRow(Kind::Shed, action); }
+constexpr Row Redirect(std::string_view action) { return MakeRow(Kind::Redirect, action); }
 
 constexpr Row Recover(std::string_view action, ManaTier tier = ManaTier::None)
 {
@@ -610,6 +614,7 @@ constexpr Band BandOf(Kind kind)
     switch (kind)
     {
         case Kind::Defensive:
+        case Kind::Shed:  // a threat shed answers a danger as a defensive does (CF.253)
             return Band::Survive;
         case Kind::Dispel:
             return Band::Dispel;
@@ -630,8 +635,8 @@ constexpr Band BandOf(Kind kind)
 }
 
 constexpr std::array<std::string_view, KIND_COUNT> KIND_WORDS = {
-    "defensive", "dispel",  "interrupt", "move tool", "opener", "heal",    "form",    "renewal", "proc",
-    "cooldown",  "recover", "aoe",       "control",   "pet",    "builder", "spender", "filler",  "taunt"};
+    "defensive", "dispel", "interrupt", "move tool", "opener",  "heal",    "form",   "renewal", "proc", "cooldown",
+    "recover",   "aoe",    "control",   "pet",       "builder", "spender", "filler", "taunt",   "shed", "redirect"};
 
 constexpr std::string_view KindWord(Kind kind) { return KIND_WORDS[static_cast<size_t>(kind)]; }
 

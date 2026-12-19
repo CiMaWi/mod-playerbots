@@ -103,6 +103,8 @@ constexpr bool Holds(spec::Kind kind, spec::Subject subject, spec::CooldownUse u
         case spec::Kind::Control:
         case spec::Kind::Pet:
         case spec::Kind::Taunt:
+        case spec::Kind::Shed:  // CF.253: acts on the bot or the tank, never on an enemy
+        case spec::Kind::Redirect:
             return false;
     }
     return false;
@@ -349,7 +351,47 @@ inline Verdict Hold(Facts const& facts, State& state)
     return verdict;
 }
 
-// CF16b adds Shed and Redirect here
+// CF.254, CF.255: what a Shed or Redirect row does about an enemy. Victim: the enemy's victim is the bot; Limit: the
+// bot is at the line the enemy turns at; Pull: the bot has no threat on the enemy yet; Lead: the bot has threat of its
+// own (CF.255, the tank's has to be raised above it)
+enum class Shift : std::uint8_t
+{
+    None,
+    Victim,
+    Limit,
+    Pull,
+    Lead
+};
+
+// CF.230: a creature turns at 110 % of its victim's threat to a unit within its melee reach, at 130 % to any other
+constexpr std::uint8_t MELEE_TURN = 110;
+constexpr std::uint8_t RANGED_TURN = 130;
+constexpr std::uint8_t TurnLine(bool ranged) { return ranged ? RANGED_TURN : MELEE_TURN; }
+
+// CF.254: whether the bot sheds threat on this enemy: a creature with an able tank that has threat, not fleeing, not in
+// its last tenth; then at once when the enemy's victim is the bot (onBot), else at the turn line
+inline Shift ShedOf(Facts const& facts, bool onBot)
+{
+    if (!facts.creature || !facts.tankAble || facts.tankThreat <= 0.0f || facts.fleeing ||
+        facts.enemyHealthPct <= LAST_TENTH_PCT)
+        return Shift::None;
+    if (onBot)
+        return Shift::Victim;
+    std::uint8_t const percent = Percent(facts.botThreat, facts.tankThreat, true, facts.targetInCombat, facts.fleeing);
+    return percent >= TurnLine(facts.ranged) ? Shift::Limit : Shift::None;
+}
+
+// CF.255: whether the bot hands its threat to the tank on the current target: a creature with an able tank, not
+// fleeing, not in its last tenth; at the pull (no threat of its own), else at the release line
+inline Shift RedirectOf(Facts const& facts)
+{
+    if (!facts.creature || !facts.tankAble || facts.fleeing || facts.enemyHealthPct <= LAST_TENTH_PCT)
+        return Shift::None;
+    if (facts.botThreat <= 0.0f)
+        return Shift::Pull;
+    std::uint8_t const percent = Percent(facts.botThreat, facts.tankThreat, true, facts.targetInCombat, facts.fleeing);
+    return percent >= ReleaseLine(facts.ranged) ? Shift::Lead : Shift::None;
+}
 }  // namespace ThreatRules
 
 #endif

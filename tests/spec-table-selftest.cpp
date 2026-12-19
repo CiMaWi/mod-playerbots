@@ -343,7 +343,8 @@ void TestBands()
         {Kind::Form, Band::Move},         {Kind::Renewal, Band::Rotation}, {Kind::Proc, Band::Rotation},
         {Kind::Cooldown, Band::Rotation}, {Kind::Recover, Band::Rotation}, {Kind::Aoe, Band::Rotation},
         {Kind::Control, Band::Rotation},  {Kind::Pet, Band::Rotation},     {Kind::Builder, Band::Rotation},
-        {Kind::Spender, Band::Rotation},  {Kind::Filler, Band::Filler},    {Kind::Taunt, Band::Interrupt}};
+        {Kind::Spender, Band::Rotation},  {Kind::Filler, Band::Filler},    {Kind::Taunt, Band::Interrupt},
+        {Kind::Shed, Band::Survive},      {Kind::Redirect, Band::Rotation}};
     bool mapped = map.size() == spec::KIND_COUNT;
     for (auto const& [kind, band] : map)
         mapped &= spec::BandOf(kind) == band;
@@ -1443,6 +1444,51 @@ void TestCooldownRows()
               (racialFaults.empty() ? std::string() : " (not: " + racialFaults.front() + ")"));
 }
 
+// CF16b1 (CF.253): the six threat sheds are Shed rows and the two redirects Redirect rows in the class tables, none
+// left a Defensive or a Cooldown, none on an Instead trigger; Intimidation stays a Cooldown of use Threat (CF19b's);
+// the kind words
+void TestShedRedirectRows()
+{
+    std::vector<spec::TableView> const tables = RealTables();
+    std::map<std::string, size_t> shed;
+    std::map<std::string, size_t> redirect;
+    std::vector<std::string> faults;
+    bool intimidation = false;
+    for (spec::TableView const& table : tables)
+        for (size_t i = 0; i < table.count; ++i)
+        {
+            spec::Row const& row = table.rows[i];
+            std::string const action(row.action);
+            bool const isShed = action == "cower" || action == "feign death" || action == "invisibility" ||
+                                action == "fade" || action == "vanish" || action == "soulshatter";
+            bool const isRedirect =
+                action == "misdirection on main tank" || action == "tricks of the trade on main tank";
+            if (isShed)
+            {
+                ++shed[action];
+                if (row.kind != spec::Kind::Shed || !row.instead.empty() ||
+                    spec::BandOf(row.kind) != spec::Band::Survive)
+                    faults.push_back(std::string(table.name) + ":" + action);
+            }
+            if (isRedirect)
+            {
+                ++redirect[action];
+                if (row.kind != spec::Kind::Redirect || !row.instead.empty() ||
+                    spec::BandOf(row.kind) != spec::Band::Rotation)
+                    faults.push_back(std::string(table.name) + ":" + action);
+            }
+            if (action == "intimidation")
+                intimidation = row.kind == spec::Kind::Cooldown && row.use == spec::CooldownUse::Threat;
+        }
+    Check(shed.size() == 6 && redirect.size() == 2 && faults.empty(),
+          "the six sheds are Shed rows and the two redirects Redirect rows in every table, no Instead" +
+              (faults.empty() ? std::string() : " (not: " + faults.front() + ")"));
+    Check(intimidation, "Intimidation is still a Cooldown row of use Threat (CF19b's)");
+    Check(spec::KIND_WORDS.size() == 20 && spec::KindWord(spec::Kind::Shed) == "shed" &&
+              spec::KindWord(spec::Kind::Redirect) == "redirect" && spec::KindWord(spec::Kind::Taunt) == "taunt",
+          "the kind words: twenty, shed and redirect last");
+}
+
 }  // namespace
 
 // CF.250: the threat hold's class of an action over the real tables, the function the multiplier calls
@@ -1486,6 +1532,7 @@ int main()
     TestSelfHealRows();
     TestFreeRows();
     TestCooldownRows();
+    TestShedRedirectRows();
     TestThreatHold();
     std::printf("%d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;

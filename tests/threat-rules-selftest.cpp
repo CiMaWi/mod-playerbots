@@ -9,7 +9,8 @@
 // and the upper bound of the result; the held kinds (CF.229, CF.250: a Proc row by its subject), the lines and their
 // switch with reach (CF.230), the tank, the clock, the last tenth, a player, fleeing (CF.231), the notice (CF.232)
 // credited from the previous look (CF.241), the held damage cooldowns (CF.243), the look's gap and credit (CF.244) and
-// the invariants I-D11 and I-D12 over seeded random sequences with random look gaps. Build (Git Bash, module root):
+// the Shed and Redirect conditions (CF.254, CF.255) and the invariants I-D11 and I-D12 over seeded random sequences
+// with random look gaps. Build (Git Bash, module root):
 //   clang-cl /std:c++20 /EHsc /W4 /WX /I src/Ai/Base/Value /I src/Bot/Engine/Table tests/threat-rules-selftest.cpp
 
 #include <cstdio>
@@ -102,7 +103,7 @@ void TestHolds()
         Check(HoldsAnyUse(kind, spec::Subject::Target), "a striking kind is held");
     spec::Kind const free[] = {spec::Kind::Defensive, spec::Kind::Dispel, spec::Kind::Interrupt, spec::Kind::MoveTool,
                                spec::Kind::Heal,      spec::Kind::Form,   spec::Kind::Recover,   spec::Kind::Control,
-                               spec::Kind::Pet,       spec::Kind::Taunt};
+                               spec::Kind::Pet,       spec::Kind::Taunt,  spec::Kind::Shed,      spec::Kind::Redirect};
     for (spec::Kind kind : free)
         Check(HoldsNoUse(kind, spec::Subject::Target) && HoldsNoUse(kind, spec::Subject::Attacker),
               "a free kind is not held");
@@ -143,6 +144,72 @@ void TestHolds()
     Check(AnyEnemy(spec::Kind::Renewal, spec::Subject::Attacker), "renewal on attackers: any enemy's hold");
     Check(!AnyEnemy(spec::Kind::Renewal, spec::Subject::Target), "renewal on the target: its enemy's hold");
     Check(!AnyEnemy(spec::Kind::Builder, spec::Subject::Target), "a builder: its enemy's hold");
+}
+
+// CF.254, CF.255: the Shed and Redirect conditions, each clause alone
+Facts Shape(float bot, float tank, bool ranged = false)
+{
+    Facts facts;
+    facts.tankAble = true;
+    facts.tankThreat = tank;
+    facts.botThreat = bot;
+    facts.ranged = ranged;
+    return facts;
+}
+
+void TestShed()
+{
+    Check(ShedOf(Shape(0.0f, 1000.0f), true) == Shift::Victim, "shed: the victim is the bot");
+    Check(ShedOf(Shape(0.0f, 1000.0f), false) == Shift::None, "shed: not the victim, no threat: none");
+    Check(ShedOf(Shape(1099.0f, 1000.0f), false) == Shift::None, "shed melee: 109 % is under the turn line");
+    Check(ShedOf(Shape(1100.0f, 1000.0f), false) == Shift::Limit, "shed melee: 110 % is at the turn line");
+    Check(ShedOf(Shape(1299.0f, 1000.0f, true), false) == Shift::None, "shed ranged: 129 % is under the turn line");
+    Check(ShedOf(Shape(1300.0f, 1000.0f, true), false) == Shift::Limit, "shed ranged: 130 % is at the turn line");
+    Check(ShedOf(Shape(1100.0f, 1000.0f, true), false) == Shift::None, "shed: the ranged line is not the melee one");
+    Check(TurnLine(false) == 110 && TurnLine(true) == 130 && TurnLine(false) > HoldLine(false) &&
+              TurnLine(true) > HoldLine(true),
+          "the turn lines, above the hold lines");
+    Facts facts = Shape(2000.0f, 1000.0f);
+    facts.tankAble = false;
+    Check(ShedOf(facts, true) == Shift::None && ShedOf(facts, false) == Shift::None, "shed: no able tank");
+    facts = Shape(2000.0f, 0.0f);
+    Check(ShedOf(facts, true) == Shift::None && ShedOf(facts, false) == Shift::None, "shed: the tank has no threat");
+    facts = Shape(2000.0f, 1000.0f);
+    facts.creature = false;
+    Check(ShedOf(facts, true) == Shift::None && ShedOf(facts, false) == Shift::None, "shed: a player");
+    facts = Shape(2000.0f, 1000.0f);
+    facts.fleeing = true;
+    Check(ShedOf(facts, true) == Shift::None && ShedOf(facts, false) == Shift::None, "shed: a fleeing enemy");
+    facts = Shape(2000.0f, 1000.0f);
+    facts.enemyHealthPct = LAST_TENTH_PCT;
+    Check(ShedOf(facts, true) == Shift::None && ShedOf(facts, false) == Shift::None, "shed: the last tenth");
+    facts.enemyHealthPct = 10.5f;
+    Check(ShedOf(facts, true) == Shift::Victim && ShedOf(facts, false) == Shift::Limit, "shed: just above the tenth");
+}
+
+void TestRedirect()
+{
+    Check(RedirectOf(Shape(0.0f, 1000.0f)) == Shift::Pull, "redirect: no threat of the bot: the pull");
+    Check(RedirectOf(Shape(0.0f, 0.0f)) == Shift::Pull, "redirect: the pull before the tank has threat");
+    Check(RedirectOf(Shape(749.0f, 1000.0f)) == Shift::None, "redirect melee: 74 % is under the line");
+    Check(RedirectOf(Shape(750.0f, 1000.0f)) == Shift::Lead, "redirect melee: 75 % leads");
+    Check(RedirectOf(Shape(949.0f, 1000.0f, true)) == Shift::None, "redirect ranged: 94 % is under the line");
+    Check(RedirectOf(Shape(950.0f, 1000.0f, true)) == Shift::Lead, "redirect ranged: 95 % leads");
+    Check(RedirectOf(Shape(800.0f, 1000.0f, true)) == Shift::None, "redirect: the ranged line is not the melee one");
+    Facts facts = Shape(0.0f, 1000.0f);
+    facts.tankAble = false;
+    Check(RedirectOf(facts) == Shift::None, "redirect: no able tank");
+    facts = Shape(0.0f, 1000.0f);
+    facts.creature = false;
+    Check(RedirectOf(facts) == Shift::None, "redirect: a player");
+    facts = Shape(0.0f, 1000.0f);
+    facts.fleeing = true;
+    Check(RedirectOf(facts) == Shift::None, "redirect: a fleeing enemy");
+    facts = Shape(0.0f, 1000.0f);
+    facts.enemyHealthPct = LAST_TENTH_PCT;
+    Check(RedirectOf(facts) == Shift::None, "redirect: the last tenth");
+    facts.enemyHealthPct = 10.5f;
+    Check(RedirectOf(facts) == Shift::Pull, "redirect: just above the tenth");
 }
 
 void TestLines()
@@ -540,6 +607,8 @@ int main()
     TestTankWithThreat();
     TestNoTankAndFleeing();
     TestHolds();
+    TestShed();
+    TestRedirect();
     TestLines();
     TestTankFacts();
     TestClock();

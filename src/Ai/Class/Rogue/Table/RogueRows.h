@@ -22,8 +22,7 @@ using spec::Subject;
 // Survive: Evasion and Feint at low health, Cloak of Shadows at critical health, Vanish on threat
 inline constexpr auto SurviveRows =
     spec::Rows(spec::Defensive("evasion", HealthTier::Low), spec::Defensive("feint", HealthTier::Low),
-               spec::Defensive("cloak of shadows", HealthTier::Critical),
-               spec::Defensive("vanish", HealthTier::Low).Instead("medium threat"));
+               spec::Defensive("cloak of shadows", HealthTier::Critical), spec::Shed("vanish"));
 
 // Interrupt: Kick, Kidney Shot (a stun stops any cast of a unit it lands on: CF.125), Kick on an enemy healer
 inline constexpr auto InterruptRows = spec::Rows(spec::Interrupt("kick"), spec::Interrupt("kidney shot"),
@@ -49,9 +48,8 @@ inline constexpr auto PositionalOpenerRows =
                spec::Opener("garrote").When(spec::Trigger("behind target")),
                spec::Opener("cheap shot").When(spec::Trigger("not behind target")));
 
-// Tricks of the Trade on the main tank at low tank threat
-inline constexpr auto TricksRow = spec::Rows(
-    spec::Cooldown("tricks of the trade on main tank", spec::CooldownUse::Threat).Instead("low tank threat"));
+// Tricks of the Trade on the main tank: a Redirect row (CF.255)
+inline constexpr auto TricksRow = spec::Rows(spec::Redirect("tricks of the trade on main tank"));
 
 // Option "aoe": Blade Flurry on two enemies around the bot
 inline constexpr auto FlurryAoeRow = spec::Rows(spec::Aoe("blade flurry", spec::Centre::Self, 2).Option("aoe"));

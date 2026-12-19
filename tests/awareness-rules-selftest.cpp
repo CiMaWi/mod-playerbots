@@ -12871,9 +12871,10 @@ void TestAs11aReplay(char const* file, char const* tableFile)
 void TestAs12aAttacksRefused()
 {
     using spec::Kind;
-    constexpr std::array<Kind, 14> attacks = {
-        Kind::Opener, Kind::Builder, Kind::Spender,   Kind::Filler,   Kind::Aoe,     Kind::Taunt,   Kind::Pet,
-        Kind::Proc,   Kind::Dispel,  Kind::Interrupt, Kind::Cooldown, Kind::Recover, Kind::Renewal, Kind::Form};
+    constexpr std::array<Kind, 15> attacks = {Kind::Opener,  Kind::Builder,   Kind::Spender,  Kind::Filler,
+                                              Kind::Aoe,     Kind::Taunt,     Kind::Pet,      Kind::Proc,
+                                              Kind::Dispel,  Kind::Interrupt, Kind::Cooldown, Kind::Recover,
+                                              Kind::Renewal, Kind::Form,      Kind::Redirect};
     constexpr std::array<spec::Purpose, 3> purposes = {spec::Purpose::Close, spec::Purpose::Escape,
                                                        spec::Purpose::Free};
     constexpr std::array<spec::HealScope, 4> scopes = {spec::HealScope::One, spec::HealScope::Group,
@@ -12903,10 +12904,10 @@ void TestAs12aAttacksRefused()
         toolKinds += anyPass;
     }
     Check(attackRefused,
-          "flight gate: no attack, taunt, pet, proc, dispel, interrupt, cooldown, recover, renewal or "
-          "form row passes during a flight");
+          "flight gate: no attack, taunt, pet, proc, dispel, interrupt, cooldown, recover, renewal, form or "
+          "redirect row passes during a flight");
     Check(outsidePasses, "flight gate: outside a flight every row passes (the gate is a no-op)");
-    Check(toolKinds == 4, "flight gate: exactly four kinds can pass: defensive, control, move tool, heal");
+    Check(toolKinds == 5, "flight gate: exactly five kinds can pass: defensive, shed, control, move tool, heal");
 }
 
 // AS12a: the four purposes of AS.28 by name: survive, get away, hinder, get free; each instant only
@@ -12927,6 +12928,12 @@ void TestAs12aPurposes()
 
     Check(FlightRowPasses(fleeing, defensive, false) && FlightRowPasses(inReach, defensive, false),
           "flight gate: survive: an instant defensive passes (its own health rule decides when)");
+    FlightGateRow const shed{Kind::Shed, Purpose::Close, spec::HealScope::One, false};
+    FlightGateRow const redirect{Kind::Redirect, Purpose::Close, spec::HealScope::One, false};
+    Check(FlightRowPasses(fleeing, shed, false) && FlightRowPasses(inReach, shed, false) &&
+              !FlightRowPasses(fleeing, redirect, false) && !FlightRowPasses(inReach, redirect, false) &&
+              !FlightAttackKind(Kind::Shed) && FlightAttackKind(Kind::Redirect),
+          "flight gate (CF.253): a threat shed passes as a defensive does; a redirect is refused as a cooldown is");
     FlightGateRow slowDefensive = defensive;
     slowDefensive.castTime = true;
     Check(!FlightRowPasses(fleeing, slowDefensive, false), "flight gate: a defensive with a cast time is refused");

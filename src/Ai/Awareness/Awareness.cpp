@@ -3131,7 +3131,8 @@ void ReadFlightTools(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_
     {
         spec::Row const& row = view.rows[i];
         bool const getFree = row.kind == spec::Kind::MoveTool && row.purpose == spec::Purpose::Free;
-        bool const purpose = row.kind == spec::Kind::Defensive || row.kind == spec::Kind::Control ||
+        bool const purpose = row.kind == spec::Kind::Defensive || row.kind == spec::Kind::Shed ||
+                             row.kind == spec::Kind::Control ||
                              (row.kind == spec::Kind::Heal &&
                               (row.scope == spec::HealScope::One || row.scope == spec::HealScope::Self)) ||
                              (row.kind == spec::Kind::MoveTool && row.purpose != spec::Purpose::Close);
