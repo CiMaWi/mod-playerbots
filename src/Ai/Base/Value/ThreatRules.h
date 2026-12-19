@@ -11,11 +11,14 @@
 #include <cstdint>
 #include <limits>
 
-// The bot's threat on a target as a percentage of the top living tank's (ThreatValue).
+#include "SpecTable.h"
+
+// The bot's threat on a target as a percentage of the top living tank's (ThreatValue), and the hold that keeps a
+// damage dealer under it (combat foundation CF16a, CF.229 to CF.232).
 // Player-free for the selftest (tests/threat-rules-selftest.cpp)
 namespace ThreatRules
 {
-// What the callers read as "above the tank" (ThreatMultiplier vetoes from 50 for area actions, 80 otherwise)
+// What the callers read as "above the tank"
 constexpr std::uint8_t ABOVE_TANK = 100;
 
 // tankThreat is the highest among living tanks; without one it is below 0
@@ -34,6 +37,254 @@ inline std::uint8_t Percent(float botThreat, float tankThreat, bool hasTank, boo
     float const highest = std::numeric_limits<std::uint8_t>::max();
     return static_cast<std::uint8_t>(std::min(botThreat * 100.0f / tankThreat, highest));
 }
+
+// The hold's lines in percent of the tank's threat (CF.230): a creature turns at 110 % of its victim's threat to a
+// unit within its melee reach, at 130 % to any other; each line is a fifth under that
+constexpr std::uint8_t MELEE_HOLD = 90;
+constexpr std::uint8_t MELEE_RELEASE = 75;
+constexpr std::uint8_t RANGED_HOLD = 110;
+constexpr std::uint8_t RANGED_RELEASE = 95;
+constexpr std::uint32_t WAIT_MAX_MS = 3000;  // one clock: a wait, or a hold whose tank stops making threat
+constexpr float LAST_TENTH_PCT = 10.0f;      // [E] an enemy at or below this health is about to die: free
+
+// CF.229: whether a spec table row of this kind and subject strikes an enemy. An action is held when every row naming
+// it does, and it is not a heal (Held). No default: a new kind does not compile until it is classified
+constexpr bool Holds(spec::Kind kind, spec::Subject subject)
+{
+    switch (kind)
+    {
+        case spec::Kind::Opener:
+        case spec::Kind::Builder:
+        case spec::Kind::Spender:
+        case spec::Kind::Filler:
+        case spec::Kind::Proc:
+        case spec::Kind::Aoe:
+            return true;
+        case spec::Kind::Renewal:
+            switch (subject)
+            {
+                case spec::Subject::Target:
+                case spec::Subject::TargetMine:
+                case spec::Subject::Attacker:
+                    return true;
+                case spec::Subject::Self:
+                case spec::Subject::Party:
+                case spec::Subject::Totem:
+                case spec::Subject::Pet:
+                    return false;
+            }
+            return false;
+        case spec::Kind::Defensive:
+        case spec::Kind::Dispel:
+        case spec::Kind::Interrupt:
+        case spec::Kind::MoveTool:
+        case spec::Kind::Heal:
+        case spec::Kind::Form:
+        case spec::Kind::Cooldown:
+        case spec::Kind::Recover:
+        case spec::Kind::Control:
+        case spec::Kind::Pet:
+        case spec::Kind::Taunt:
+            return false;
+    }
+    return false;
+}
+
+// named: some row names the action; everyRowHolds: Holds for each of them; isHeal: a CastHealingSpellAction (a Proc
+// row may name one). An action no row names is free
+constexpr bool Held(bool named, bool everyRowHolds, bool isHeal) { return named && everyRowHolds && !isHeal; }
+
+// CF.229: a row held by any attacker's hold (the enemies of the fight), not only by its current target's
+constexpr bool AnyEnemy(spec::Kind kind, spec::Subject subject)
+{
+    return kind == spec::Kind::Aoe || (kind == spec::Kind::Renewal && subject == spec::Subject::Attacker);
+}
+
+enum class Mode : std::uint8_t
+{
+    None,
+    Hold,  // above the hold line, the tank makes threat
+    Wait   // the tank has none yet: within WAIT_MAX_MS of the first sight
+};
+
+// CF.234's words: a start's line (Melee, Ranged, NoThreat) and an end's exit
+enum class Reason : std::uint8_t
+{
+    None,
+    Melee,
+    Ranged,
+    NoThreat,
+    Release,   // below the release line, or the tank's threat arrived for a wait, or the target flees
+    Stall,     // WAIT_MAX_MS passed since the tank's threat last rose
+    Tank,      // no tank can take the enemy
+    Tenth,     // the enemy is in its last tenth
+    Creature,  // the enemy is a player or controlled by one
+    Gone       // the multiplier's: the enemy left the pass, or the bot left combat
+};
+
+// Per enemy; the multiplier keeps one for the current target and each attacker
+struct State
+{
+    Mode mode = Mode::None;
+    bool seen = false;
+    std::uint32_t firstSightMs = 0;
+    std::uint32_t lastRiseMs = 0;  // the tank's threat last rose (the first sight counts as a rise)
+    float lastTankThreat = 0.0f;
+    std::uint32_t modeStartMs = 0;
+    Mode pendingFor = Mode::None;  // the condition that stands and waits out the notice
+    std::uint32_t pendingSinceMs = 0;
+};
+
+struct Facts
+{
+    bool creature = true;     // not a player and not controlled by one
+    bool tankAble = false;    // a tank that can take the enemy exists (CF.231)
+    float tankThreat = 0.0f;  // the highest of such tanks on the enemy
+    float botThreat = 0.0f;
+    bool targetInCombat = true;
+    bool fleeing = false;
+    bool ranged = false;  // the bot is outside the enemy's melee reach (CF.230)
+    float enemyHealthPct = 100.0f;
+    std::uint32_t nowMs = 0;
+    std::uint32_t noticeMs = 0;  // CF.232: the skill's notice delay, 0 under full ability
+};
+
+// The verdict: held now, and whether a start and an end are due (rows). An end and a start can come in one call (a
+// wait ends as the tank's threat arrives, and the hold starts)
+struct Verdict
+{
+    bool held = false;
+    bool ended = false;
+    bool started = false;
+    Mode endedMode = Mode::None;
+    Mode startedMode = Mode::None;
+    Reason endReason = Reason::None;
+    Reason startReason = Reason::None;
+    std::uint8_t percent = 0;  // the share, for the rows
+    std::uint32_t heldMs = 0;  // at an end: the episode's length
+};
+
+inline void CloseEpisode(State& state, Verdict& verdict, std::uint32_t nowMs, Reason reason)
+{
+    if (state.mode == Mode::None)
+        return;
+    verdict.ended = true;
+    verdict.endedMode = state.mode;
+    verdict.endReason = reason;
+    verdict.heldMs = nowMs - state.modeStartMs;
+    state.mode = Mode::None;
+    state.pendingFor = Mode::None;
+}
+
+// The exits only the multiplier sees: the enemy is no longer in the pass (Gone), the bot left combat (Gone)
+inline Verdict End(State& state, std::uint32_t nowMs, Reason reason)
+{
+    Verdict verdict;
+    CloseEpisode(state, verdict, nowMs, reason);
+    return verdict;
+}
+
+// A condition that must have stood for the notice before it starts an episode (CF.232)
+inline bool Noticed(State& state, Mode wanted, bool want, Facts const& facts)
+{
+    if (!want)
+    {
+        if (state.pendingFor == wanted)
+            state.pendingFor = Mode::None;
+        return false;
+    }
+    if (state.pendingFor != wanted)
+    {
+        state.pendingFor = wanted;
+        state.pendingSinceMs = facts.nowMs;
+    }
+    return facts.nowMs - state.pendingSinceMs >= facts.noticeMs;
+}
+
+inline void OpenEpisode(State& state, Verdict& verdict, Facts const& facts, Mode mode, Reason line)
+{
+    state.mode = mode;
+    state.modeStartMs = facts.nowMs;
+    state.pendingFor = Mode::None;
+    verdict.started = true;
+    verdict.startedMode = mode;
+    verdict.startReason = line;
+}
+
+// CF.231: one call per enemy and tick. In order: no creature, no able tank, the last tenth: free (an open episode
+// ends); a tank without threat: wait within WAIT_MAX_MS of the first sight, once noticed; else the share: a hold ends
+// below the release line or at the stall, at once; it starts at the hold line once noticed and not stalled
+inline Verdict Hold(Facts const& facts, State& state)
+{
+    Verdict verdict;
+    std::uint32_t const now = facts.nowMs;
+
+    if (!state.seen)
+    {
+        state.seen = true;
+        state.firstSightMs = now;
+        state.lastRiseMs = now;
+        state.lastTankThreat = facts.tankThreat;
+    }
+    else if (facts.tankAble && facts.tankThreat > state.lastTankThreat)
+        state.lastRiseMs = now;
+    state.lastTankThreat = facts.tankThreat;
+
+    Reason free = Reason::None;
+    if (!facts.creature)
+        free = Reason::Creature;
+    else if (!facts.tankAble)
+        free = Reason::Tank;
+    else if (facts.enemyHealthPct <= LAST_TENTH_PCT)
+        free = Reason::Tenth;
+    if (free != Reason::None)
+    {
+        CloseEpisode(state, verdict, now, free);
+        state.pendingFor = Mode::None;
+        return verdict;
+    }
+
+    bool const stalled = now - state.lastRiseMs >= WAIT_MAX_MS;
+
+    if (facts.tankThreat <= 0.0f)
+    {
+        if (state.mode == Mode::Hold)
+            CloseEpisode(state, verdict, now, Reason::Release);
+        bool const want = !stalled && !facts.fleeing;
+        if (state.mode == Mode::Wait)
+        {
+            if (!want)
+                CloseEpisode(state, verdict, now, stalled ? Reason::Stall : Reason::Release);
+        }
+        else if (Noticed(state, Mode::Wait, want, facts))
+            OpenEpisode(state, verdict, facts, Mode::Wait, Reason::NoThreat);
+        verdict.held = state.mode != Mode::None;
+        return verdict;
+    }
+
+    if (state.mode == Mode::Wait)
+        CloseEpisode(state, verdict, now, Reason::Release);
+
+    std::uint8_t const percent = Percent(facts.botThreat, facts.tankThreat, true, facts.targetInCombat, facts.fleeing);
+    verdict.percent = percent;
+    std::uint8_t const holdLine = facts.ranged ? RANGED_HOLD : MELEE_HOLD;
+    std::uint8_t const releaseLine = facts.ranged ? RANGED_RELEASE : MELEE_RELEASE;
+
+    if (state.mode == Mode::Hold)
+    {
+        if (stalled)
+            CloseEpisode(state, verdict, now, Reason::Stall);
+        else if (percent < releaseLine)
+            CloseEpisode(state, verdict, now, Reason::Release);
+    }
+    else if (Noticed(state, Mode::Hold, !stalled && percent >= holdLine, facts))
+        OpenEpisode(state, verdict, facts, Mode::Hold, facts.ranged ? Reason::Ranged : Reason::Melee);
+
+    verdict.held = state.mode != Mode::None;
+    return verdict;
+}
+
+// CF16b adds Shed and Redirect here
 }  // namespace ThreatRules
 
 #endif

@@ -429,7 +429,8 @@
         {
             "file": "threat-rules-selftest.cpp",
             "includes": [
-                "src/Ai/Base/Value"
+                "src/Ai/Base/Value",
+                "src/Bot/Engine/Table"
             ],
             "success": "\\d+ passed, 0 failed"
         },
