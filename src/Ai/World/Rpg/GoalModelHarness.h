@@ -1860,7 +1860,7 @@ inline Gather::Node HerbAt(std::uint32_t id, float dx, float dy, std::uint32_t r
 inline Gather::Gatherer HerbalistOf(Snapshot const& bot, std::uint32_t value)
 {
     Weights const weights = FromTraits(bot);
-    Need const need = NeedFor(bot, weights, ReserveAt(bot.level));
+    Need const need = NeedFor(bot, weights, ReserveAt(bot.level), BandEarnCopperPerMinute(bot.level));
     Gather::Gatherer gatherer;
     gatherer.skills = {{HERBALISM, value, 75}};
     gatherer.rates.exchange = need.exchange;
@@ -2101,7 +2101,7 @@ inline void Fishing(std::vector<Check>& checks)
 {
     Snapshot bot = Bot(30, FLUSH);
     Weights const weights = FromTraits(bot);
-    Need const need = NeedFor(bot, weights, ReserveAt(bot.level));
+    Need const need = NeedFor(bot, weights, ReserveAt(bot.level), BandEarnCopperPerMinute(bot.level));
     Fish::Fisher fisher;
     fisher.skill = 100;
     fisher.maxSkill = 150;
@@ -3312,7 +3312,7 @@ inline void QuestingOnly(std::vector<Check>& checks)
 
     Snapshot const fisherBot = Bot(10, FLUSH);
     Weights const weights = FromTraits(fisherBot);
-    Need const need = NeedFor(fisherBot, weights, ReserveAt(fisherBot.level));
+    Need const need = NeedFor(fisherBot, weights, ReserveAt(fisherBot.level), BandEarnCopperPerMinute(fisherBot.level));
     Fish::Fisher fisher;
     fisher.skill = 100;
     fisher.maxSkill = 150;

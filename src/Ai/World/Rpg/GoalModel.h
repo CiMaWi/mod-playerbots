@@ -313,13 +313,20 @@ inline float NeedShare(std::uint64_t money, std::uint64_t reserve, float flush)
     return std::max(share, flush);
 }
 
-// reserveCopper is upkeep's reserve (NeedGoalBridge), 0 a real zero
-inline Need NeedFor(Snapshot const& bot, Weights const& weights, std::uint64_t reserveCopper)
+// e of a bot whose caller holds no measure of it: its band's, through the one reader (an empty measure)
+inline float BandEarnCopperPerMinute(std::uint32_t level)
+{
+    return WorldTravel::CurrentRates(WorldTravel::SlotMeasure{},
+                                     WorldTravel::DEFAULT_SLOT_BANDS[WorldTravel::LevelBand(level)])
+        .EarnCopperPerMinute;
+}
+
+// reserveCopper is upkeep's reserve (NeedGoalBridge), 0 a real zero; earnCopperPerMinute the bot's e as its caller
+// holds it (WorldTravel::CurrentRates). A higher e makes a copper worth fewer XP units
+inline Need NeedFor(Snapshot const& bot, Weights const& weights, std::uint64_t reserveCopper, float earnCopperPerMinute)
 {
     Need need;
-    std::uint32_t const band = WorldTravel::LevelBand(bot.level);
-    need.exchange =
-        BAND_XP_PER_MINUTE[band] / static_cast<float>(WorldTravel::DEFAULT_SLOT_BANDS[band].EarnCopperPerMinute);
+    need.exchange = BAND_XP_PER_MINUTE[WorldTravel::LevelBand(bot.level)] / earnCopperPerMinute;
     need.baseReserve = reserveCopper;
     need.reserve =
         static_cast<std::uint64_t>(static_cast<double>(need.baseReserve) * Factor(weights.thrift, THRIFT_RESERVE_SPAN));
@@ -1398,11 +1405,21 @@ inline std::string_view SickStoneWord(Snapshot const& bot, Weights const& weight
     return SICK_STONE_OFFERED;
 }
 
+// The bot's own slot rates (CurrentRates, as the errand trip's) or, while its caller set none, its band's: the one e
+// the model's copper weight and its errands read
+inline WorldTravel::SlotRates BagRates(Bags const& bags, std::uint32_t band)
+{
+    if (bags.ratesSet)
+        return bags.rates;
+    return WorldTravel::CurrentRates(WorldTravel::SlotMeasure{}, WorldTravel::DEFAULT_SLOT_BANDS[band]);
+}
+
 inline Model Prepare(Snapshot const& bot, Situation const& situation)
 {
     Model model;
     model.weights = FromTraits(bot);
-    model.need = NeedFor(bot, model.weights, situation.reserveCopper);
+    model.need = NeedFor(bot, model.weights, situation.reserveCopper,
+                         BagRates(situation.bags, WorldTravel::LevelBand(bot.level)).EarnCopperPerMinute);
     // LT1a (the user's rule): in its first zone the quests pay what a bot needs, so it is never short of its reserve
     // and a copper weighs at most what it weighs at the reserve: no broke bot's weight
     if (FarTaste::InFirstZone(bot.level))
@@ -2062,12 +2079,7 @@ private:
         }
     }
 
-    WorldTravel::SlotRates Rates() const
-    {
-        if (_situation.bags.ratesSet)
-            return _situation.bags.rates;
-        return WorldTravel::CurrentRates(WorldTravel::SlotMeasure{}, WorldTravel::DEFAULT_SLOT_BANDS[_model.band]);
-    }
+    WorldTravel::SlotRates Rates() const { return BagRates(_situation.bags, _model.band); }
 
     // Selling at a vendor (WT2's trip rule) and repairing at the nearest repairer (the vendor when none is known):
     // worth the saved slot time or the avoided breakage. A known vendor costs its walk and the visit, as a bag offer

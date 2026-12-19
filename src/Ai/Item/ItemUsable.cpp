@@ -115,7 +115,7 @@ void AddCarried(Player* bot, BotUsable& usable, Item* item, std::unordered_set<s
             Add(usable, record, ref, item, CountOf(bot, item, record, false));
 }
 
-void Rebuild(Player* bot, BotUsable& usable)
+void Rebuild(PlayerbotAI* botAI, Player* bot, BotUsable& usable)
 {
     usable.entries.clear();
     ItemUseIndex const& index = ItemUseIndex::Get();
@@ -144,9 +144,12 @@ void Rebuild(Player* bot, BotUsable& usable)
 
     usable.kinds = MaskOf(usable.entries);
     CopyFight(usable);
-    // what the bot's time is worth (the spend rule's death cost): the level band's rate, as the errands read it
-    usable.earnCopperPerMinute =
-        sPlayerbotAIConfig.WorldTravel.SlotBands[WorldTravel::LevelBand(bot->GetLevel())].EarnCopperPerMinute;
+    // what the bot's time is worth (the spend rule's death cost): its earning rate, as the errands read it
+    usable.earnCopperPerMinute = static_cast<std::uint32_t>(
+        WorldTravel::CurrentRates(
+            botAI->GetAiObjectContext()->GetValue<WorldTravel::SlotMeasure>("slot measure")->RefGet(),
+            sPlayerbotAIConfig.WorldTravel.SlotBands[WorldTravel::LevelBand(bot->GetLevel())])
+            .EarnCopperPerMinute);
 
     usable.thrift = 0.0f;
     usable.daring = 0.0f;
@@ -166,7 +169,7 @@ BotUsable* Fresh(PlayerbotAI* botAI)
     BotUsable& usable = CacheOf(botAI);
     if (usable.dirty)
     {
-        Rebuild(bot, usable);
+        Rebuild(botAI, bot, usable);
         usable.offerMs = 0;  // the offer's index is into the old list
     }
     return &usable;

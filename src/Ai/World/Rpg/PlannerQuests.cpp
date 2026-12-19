@@ -1225,10 +1225,10 @@ Compute GoalsCompute(Goals::Situation const& situation, UpkeepNeeds::NeedRates c
                         competing = zone->second.gatherers;
                 if (competing && snapshot.currentGoal.kind == static_cast<uint32>(Goals::GoalKind::Gather))
                     --competing;
-                gatherRates = std::make_shared<Materials::Rates const>(
-                    SkillPathBridge::RatesOf(snapshot, SkillPathBridge::ReserveBeforeProfession(needs)));
+                gatherRates = std::make_shared<Materials::Rates const>(SkillPathBridge::RatesOf(
+                    snapshot, SkillPathBridge::ReserveBeforeProfession(needs), rates.earnCopperPerMinute));
                 FillGatherCircuit(snapshot, path.get(), *gatherRates, pathData, competing,
-                                  SkillPathBridge::ShortOfGold(snapshot, needs), filled);
+                                  SkillPathBridge::ShortOfGold(snapshot, needs, rates.earnCopperPerMinute), filled);
                 // Strength SG8: the earning's circuit, when the checkpoint's choice is to earn (the model makes the
                 // same choice from the same inputs, Goals::ChoiceOf)
                 if (filled.strengthAsked && filled.strength.read)

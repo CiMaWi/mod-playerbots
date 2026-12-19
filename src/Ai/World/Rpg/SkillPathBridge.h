@@ -80,11 +80,12 @@ inline std::uint64_t ReserveBeforeProfession(UpkeepNeeds::NeedList const& list)
                                list.reserveRepair + list.reserveStock + list.reserveTraining + list.reserveRiding);
 }
 
-// The planner's own measures for the path: the need factor against that reserve, a minute at the band's rate
-inline Materials::Rates RatesOf(Snapshot const& snapshot, std::uint64_t reserve)
+// The planner's own measures for the path: the need factor against that reserve at the bot's e (its NeedRates'), a
+// minute at the band's rate
+inline Materials::Rates RatesOf(Snapshot const& snapshot, std::uint64_t reserve, float earnCopperPerMinute)
 {
     Planner::Goals::Weights const weights = Planner::Goals::FromTraits(snapshot);
-    Planner::Goals::Need const need = Planner::Goals::NeedFor(snapshot, weights, reserve);
+    Planner::Goals::Need const need = Planner::Goals::NeedFor(snapshot, weights, reserve, earnCopperPerMinute);
     Materials::Rates rates;
     rates.exchange = need.exchange;
     rates.factor = need.factor;
@@ -103,7 +104,7 @@ inline bool IsProfession(std::uint16_t skill)
 // The path's bot from its snapshot. categories: the totem categories its tools cover (the caller reads the store)
 inline SkillPath::PathBot BotOf(Snapshot const& snapshot, SkillPath::PathInputs const& inputs,
                                 UpkeepNeeds::NeedList const& base, std::vector<ZoneBracket> const& zones,
-                                std::vector<std::uint32_t> const& categories)
+                                std::vector<std::uint32_t> const& categories, float earnCopperPerMinute)
 {
     SkillPath::PathBot bot;
     bot.level = snapshot.level;
@@ -111,7 +112,7 @@ inline SkillPath::PathBot BotOf(Snapshot const& snapshot, SkillPath::PathInputs 
     bot.cls = snapshot.cls;
     std::uint64_t const reserve = ReserveBeforeProfession(base);
     bot.money = snapshot.money > reserve ? snapshot.money - reserve : 0;
-    bot.rates = RatesOf(snapshot, reserve);
+    bot.rates = RatesOf(snapshot, reserve, earnCopperPerMinute);
     for (ZoneBracket const& zone : zones)
         if (Plays(zone, snapshot.level))
         {
@@ -318,9 +319,10 @@ inline SkillPath::SecondChoice SecondOf(Snapshot const& snapshot, SkillPath::Pat
 }
 
 // Short of gold: money below the reserve before the professions (the need factor's own test, NeedFor)
-inline bool ShortOfGold(Snapshot const& snapshot, UpkeepNeeds::NeedList const& base)
+inline bool ShortOfGold(Snapshot const& snapshot, UpkeepNeeds::NeedList const& base, float earnCopperPerMinute)
 {
-    return Planner::Goals::NeedFor(snapshot, Planner::Goals::FromTraits(snapshot), ReserveBeforeProfession(base))
+    return Planner::Goals::NeedFor(snapshot, Planner::Goals::FromTraits(snapshot), ReserveBeforeProfession(base),
+                                   earnCopperPerMinute)
         .shortOfReserve;
 }
 
@@ -505,12 +507,13 @@ inline Computed Compute(Snapshot const& snapshot, Planner::UpkeepIndex const& up
     Clock::time_point const started = Clock::now();
     computed.needs = UpkeepNeeds::ComputeNeeds(snapshot, upkeep, base);
     Clock::time_point const needed = Clock::now();
-    SkillPath::PathBot bot = BotOf(snapshot, inputs, computed.needs, zones, categories);
+    SkillPath::PathBot bot = BotOf(snapshot, inputs, computed.needs, zones, categories, rates.earnCopperPerMinute);
     std::vector<SessionRules::SkillState> session = FillReferences(bot, world, snapshot.zone);  // WPC29
     bot.climbs = SessionClimbs(session, inputs);                                                // WPC29f
     computed.path = SkillPath::Weigh(bot, world);
     computed.path.session = std::move(session);
-    computed.path.second = SecondOf(snapshot, bot, ShortOfGold(snapshot, computed.needs), rates.gathererLevel, world);
+    computed.path.second = SecondOf(snapshot, bot, ShortOfGold(snapshot, computed.needs, rates.earnCopperPerMinute),
+                                    rates.gathererLevel, world);
     Clock::time_point const weighed = Clock::now();
     computed.needs = UpkeepNeeds::ComputeNeeds(snapshot, upkeep, WithPath(base, computed.path));
     computed.needsMicros = micros(started, needed) + micros(weighed, Clock::now());

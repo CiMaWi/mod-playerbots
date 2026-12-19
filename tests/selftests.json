@@ -365,6 +365,17 @@
             "success": "\\d+ passed, 0 failed"
         },
         {
+            "file": "rate-shift-selftest.cpp",
+            "includes": [
+                "src/Ai/Item",
+                "src/Ai/World/Rpg",
+                "src/Bot",
+                "src/Mgr/Travel",
+                "src/Ai/Awareness"
+            ],
+            "success": "rate-shift: \\d+ passed, 0 failed"
+        },
+        {
             "file": "errand-trips-selftest.cpp",
             "includes": [
                 "src/Ai/World/Rpg",

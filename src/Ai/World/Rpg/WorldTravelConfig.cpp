@@ -51,7 +51,7 @@ bool ParseBands(std::string const& text, WorldTravelConfig& out)
 
 constexpr uint32_t DayInSeconds = 86400;
 
-constexpr std::array<TravelRow, 16> TravelRows = {{
+constexpr std::array<TravelRow, 19> TravelRows = {{
     {"SightYards", &WorldTravelConfig::SightYards, 0, 2000},
     {"StuckAvoidSeconds", &WorldTravelConfig::StuckAvoidSeconds, 0, DayInSeconds},
     {"RouteThreads", &WorldTravelConfig::RouteThreads, 1, 8},
@@ -62,6 +62,12 @@ constexpr std::array<TravelRow, 16> TravelRows = {{
      &ParseBands<&WorldTravel::SlotBand::TripMinutes>},
     {"Slots.EarnCopperPerMinute", &WorldTravelConfig::SlotsEarnCopperPerMinute, 0, 0, ConfigKind::Tuning,
      ConfigOutOfRange::Clamp, &ParseBands<&WorldTravel::SlotBand::EarnCopperPerMinute>},
+    {"Slots.EarnFloorPercent", &WorldTravelConfig::SlotsEarnFloorPercent, 0, 0, ConfigKind::Tuning,
+     ConfigOutOfRange::Clamp, &ParseBands<&WorldTravel::SlotBand::EarnFloorPercent>},
+    {"Slots.EarnCeilingPercent", &WorldTravelConfig::SlotsEarnCeilingPercent, 0, 0, ConfigKind::Tuning,
+     ConfigOutOfRange::Clamp, &ParseBands<&WorldTravel::SlotBand::EarnCeilingPercent>},
+    {"Slots.EarnHalfLifeHours", &WorldTravelConfig::SlotsEarnHalfLifeHours, 0, 0, ConfigKind::Tuning,
+     ConfigOutOfRange::Clamp, &ParseBands<&WorldTravel::SlotBand::EarnHalfLifeHours>},
     {"Bags.HorizonHours", &WorldTravelConfig::BagsHorizonHours, 0, 0, ConfigKind::Tuning, ConfigOutOfRange::Clamp,
      &ParseBands<&WorldTravel::SlotBand::BagHorizonHours>},
     {"Bags.ThriftPercent", &WorldTravelConfig::BagThriftPercent, 0, 1000},

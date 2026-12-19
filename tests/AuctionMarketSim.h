@@ -1426,7 +1426,8 @@ private:
         snapshot.level = static_cast<std::uint8_t>(WorldTravel::LEVEL_BAND_TOP[bot.band]);
         snapshot.money =
             static_cast<std::uint32_t>(std::min<std::uint64_t>(bot.money, std::numeric_limits<std::uint32_t>::max()));
-        Planner::Goals::Need const need = Planner::Goals::NeedFor(snapshot, Planner::Goals::Weights{}, bot.reserve);
+        Planner::Goals::Need const need = Planner::Goals::NeedFor(
+            snapshot, Planner::Goals::Weights{}, bot.reserve, Planner::Goals::BandEarnCopperPerMinute(snapshot.level));
         return {need.exchange, need.factor};
     }
 

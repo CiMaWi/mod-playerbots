@@ -1127,7 +1127,8 @@ Gatherer PlannerBot(std::uint32_t level, std::uint32_t money, std::vector<Gather
     snapshot.money = money;
     Planner::Goals::Weights const weights = Planner::Goals::FromTraits(snapshot);
     std::uint64_t const reserve = static_cast<std::uint64_t>(level) * level * 15;
-    Planner::Goals::Need const need = Planner::Goals::NeedFor(snapshot, weights, reserve);
+    Planner::Goals::Need const need =
+        Planner::Goals::NeedFor(snapshot, weights, reserve, Planner::Goals::BandEarnCopperPerMinute(snapshot.level));
     Gatherer bot;
     bot.skills = std::move(skills);
     bot.level = level;
