@@ -5167,6 +5167,7 @@ std::vector<Player*> ReachRule::MembersInReach(Player* bot)
         return members;
     }
 
+    // The live list needs no copy: members join and leave only on the world thread, never beside a map update (MC34)
     for (GroupReference const* ref = group->GetFirstMember(); ref; ref = ref->next())
         if (Player* const member = ref->GetSource(); member && InReach(bot, member))
             members.push_back(member);

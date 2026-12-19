@@ -7,6 +7,7 @@
 #include "PlayerbotWorldThreadProcessor.h"
 #include "Log.h"
 #include "Timer.h"
+#include "WorldThread.h"
 #include <algorithm>
 
 void PlayerbotWorldThreadProcessor::Update(uint32 diff)
@@ -63,6 +64,17 @@ bool PlayerbotWorldThreadProcessor::QueueOperation(std::unique_ptr<PlayerbotOper
     }
 
     return true;
+}
+
+bool PlayerbotWorldThreadProcessor::RunNowOrQueue(std::unique_ptr<PlayerbotOperation> operation)
+{
+    if (!operation)
+        return false;
+
+    if (!PlayerbotThreadCheck::IsWorldThread())
+        return QueueOperation(std::move(operation));
+
+    return operation->IsValid() && operation->Execute();
 }
 
 void PlayerbotWorldThreadProcessor::ProcessBatch()
