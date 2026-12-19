@@ -209,12 +209,6 @@ public:
     bool IsActive() override;
 };
 
-class MetamorphosisTrigger : public BoostTrigger
-{
-public:
-    MetamorphosisTrigger(PlayerbotAI* botAI) : BoostTrigger(botAI, "metamorphosis") {}
-};
-
 class DemonicEmpowermentTrigger : public BuffTrigger
 {
 public:

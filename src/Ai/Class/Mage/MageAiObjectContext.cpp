@@ -87,8 +87,6 @@ class MageTriggerFactoryInternal : public NamedObjectContext<Trigger>
 public:
     MageTriggerFactoryInternal()
     {
-        creators["combustion"] = &MageTriggerFactoryInternal::combustion;
-        creators["icy veins"] = &MageTriggerFactoryInternal::icy_veins;
         creators["arcane intellect"] = &MageTriggerFactoryInternal::arcane_intellect;
         creators["arcane intellect on party"] = &MageTriggerFactoryInternal::arcane_intellect_on_party;
         creators["mage armor"] = &MageTriggerFactoryInternal::mage_armor;
@@ -96,10 +94,8 @@ public:
         creators["remove curse"] = &MageTriggerFactoryInternal::remove_curse;
         creators["remove curse on party"] = &MageTriggerFactoryInternal::remove_curse_on_party;
         creators["tactic interrupt counterspell"] = &MageTriggerFactoryInternal::tactic_interrupt_counterspell;
-        creators["arcane power"] = &MageTriggerFactoryInternal::arcane_power;
         creators["fire ward"] = &MageTriggerFactoryInternal::fire_ward;
         creators["frost ward"] = &MageTriggerFactoryInternal::frost_ward;
-        creators["mirror image"] = &MageTriggerFactoryInternal::mirror_image;
         creators["no focus magic"] = &MageTriggerFactoryInternal::no_focus_magic;
         creators["improved scorch"] = &MageTriggerFactoryInternal::improved_scorch;
         creators["flamestrike nearby"] = &MageTriggerFactoryInternal::flamestrike_nearby;
@@ -114,9 +110,6 @@ public:
 private:
     static Trigger* frost_ward(PlayerbotAI* botAI) { return new FrostWardTrigger(botAI); }
     static Trigger* fire_ward(PlayerbotAI* botAI) { return new FireWardTrigger(botAI); }
-    static Trigger* arcane_power(PlayerbotAI* botAI) { return new ArcanePowerTrigger(botAI); }
-    static Trigger* combustion(PlayerbotAI* botAI) { return new CombustionTrigger(botAI); }
-    static Trigger* icy_veins(PlayerbotAI* botAI) { return new IcyVeinsTrigger(botAI); }
     static Trigger* arcane_intellect(PlayerbotAI* botAI) { return new ArcaneIntellectTrigger(botAI); }
     static Trigger* arcane_intellect_on_party(PlayerbotAI* botAI) { return new ArcaneIntellectOnPartyTrigger(botAI); }
     static Trigger* mage_armor(PlayerbotAI* botAI) { return new MageArmorTrigger(botAI); }
@@ -128,7 +121,6 @@ private:
     {
         return new TacticInterruptTrigger(botAI, new CounterspellInterruptSpellTrigger(botAI));
     }
-    static Trigger* mirror_image(PlayerbotAI* botAI) { return new MirrorImageTrigger(botAI); }
     static Trigger* no_focus_magic(PlayerbotAI* botAI) { return new NoFocusMagicTrigger(botAI); }
     static Trigger* improved_scorch(PlayerbotAI* botAI) { return new ImprovedScorchTrigger(botAI); }
     static Trigger* flamestrike_nearby(PlayerbotAI* botAI) { return new FlamestrikeNearbyTrigger(botAI); }

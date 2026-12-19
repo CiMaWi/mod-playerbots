@@ -57,8 +57,6 @@ public:
     {
         creators["hamstring"] = &WarriorTriggerFactoryInternal::hamstring;
         creators["victory rush"] = &WarriorTriggerFactoryInternal::victory_rush;
-        creators["death wish"] = &WarriorTriggerFactoryInternal::death_wish;
-        creators["recklessness"] = &WarriorTriggerFactoryInternal::recklessness;
         creators["battle shout"] = &WarriorTriggerFactoryInternal::battle_shout;
         creators["rend on attacker"] = &WarriorTriggerFactoryInternal::rend_on_attacker;
         creators["bloodrage"] = &WarriorTriggerFactoryInternal::bloodrage;
@@ -83,8 +81,6 @@ public:
 private:
     static Trigger* hamstring(PlayerbotAI* botAI) { return new HamstringTrigger(botAI); }
     static Trigger* victory_rush(PlayerbotAI* botAI) { return new VictoryRushTrigger(botAI); }
-    static Trigger* death_wish(PlayerbotAI* botAI) { return new DeathWishTrigger(botAI); }
-    static Trigger* recklessness(PlayerbotAI* botAI) { return new RecklessnessTrigger(botAI); }
     static Trigger* battle_shout(PlayerbotAI* botAI) { return new BattleShoutTrigger(botAI); }
     static Trigger* rend_on_attacker(PlayerbotAI* botAI) { return new RendDebuffOnAttackerTrigger(botAI); }
     static Trigger* bloodrage(PlayerbotAI* botAI) { return new BloodrageBuffTrigger(botAI); }

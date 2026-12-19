@@ -84,7 +84,6 @@ public:
         creators["party member almost full health"] = &TriggerContext::PartyMemberAlmostFullHealth;
         creators["healer low mana"] = &TriggerContext::HealerLowMana;
 
-        creators["generic boost"] = &TriggerContext::generic_boost;
         // the "item fight" strategy triggers, one per need (item use WI15b)
         for (ItemUse::Need const need : ItemUse::FIGHT_NEEDS)
             creators[ItemUse::FightTriggerName(need)] = [need](PlayerbotAI* botAI)
@@ -460,7 +459,6 @@ private:
     {
         return new PartyMemberAlmostFullHealthTrigger(botAI);
     }
-    static Trigger* generic_boost(PlayerbotAI* botAI) { return new GenericBoostTrigger(botAI); }
     static Trigger* fear_sleep_sap(PlayerbotAI* botAI) { return new FearSleepSapTrigger(botAI); }
     static Trigger* poison_disease_bleed(PlayerbotAI* botAI) { return new PoisonDiseaseBleedTrigger(botAI); }
     static Trigger* PartyMemberCriticalHealth(PlayerbotAI* botAI)

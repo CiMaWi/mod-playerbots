@@ -149,12 +149,6 @@ public:
     bool IsActive() override;
 };
 
-class AvengingWrathTrigger : public BoostTrigger
-{
-public:
-    AvengingWrathTrigger(PlayerbotAI* botAI) : BoostTrigger(botAI, "avenging wrath") {}
-};
-
 class BlessingNeededTrigger : public Trigger
 {
 public:

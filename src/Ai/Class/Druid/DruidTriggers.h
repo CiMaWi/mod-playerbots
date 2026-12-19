@@ -99,12 +99,6 @@ public:
     }
 };
 
-class BerserkTrigger : public BoostTrigger
-{
-public:
-    BerserkTrigger(PlayerbotAI* botAI) : BoostTrigger(botAI, "berserk") {}
-};
-
 class PartyMemberCurePoisonTrigger : public PartyMemberNeedCureTrigger
 {
 public:
@@ -142,12 +136,6 @@ class StarfallTrigger : public SpellNoCooldownTrigger
 {
 public:
     StarfallTrigger(PlayerbotAI* botAI) : SpellNoCooldownTrigger(botAI, "starfall") {}
-};
-
-class ForceOfNatureTrigger : public BoostTrigger
-{
-public:
-    ForceOfNatureTrigger(PlayerbotAI* botAI) : BoostTrigger(botAI, "force of nature") {}
 };
 
 class MangleBearTrigger : public DebuffTrigger

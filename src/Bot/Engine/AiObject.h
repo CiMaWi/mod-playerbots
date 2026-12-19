@@ -201,13 +201,6 @@ protected:
         clazz(PlayerbotAI* botAI) : DeflectSpellTrigger(botAI, spell) {} \
     }
 
-#define BOOST_TRIGGER(clazz, spell)                               \
-    class clazz : public BoostTrigger                             \
-    {                                                             \
-    public:                                                       \
-        clazz(PlayerbotAI* botAI) : BoostTrigger(botAI, spell) {} \
-    }
-
 #define INTERRUPT_HEALER_TRIGGER(clazz, spell)                                   \
     class clazz : public InterruptEnemyHealerTrigger                             \
     {                                                                            \

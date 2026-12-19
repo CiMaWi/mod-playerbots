@@ -438,14 +438,6 @@ private:
     uint32 spellId = 0;  // the spell's id, looked up until the bot knows the spell
 };
 
-class GenericBoostTrigger : public Trigger
-{
-public:
-    GenericBoostTrigger(PlayerbotAI* botAI) : Trigger(botAI, "generic boost", 1) {}
-
-    bool IsActive() override;
-};
-
 class HealerShouldAttackTrigger : public Trigger
 {
 public:

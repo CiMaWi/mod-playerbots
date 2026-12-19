@@ -72,12 +72,6 @@ public:
 
 // Proc and Boost Triggers
 
-class CombustionTrigger : public BoostTrigger
-{
-public:
-    CombustionTrigger(PlayerbotAI* botAI) : BoostTrigger(botAI, "combustion") {}
-};
-
 class IcyVeinsCooldownTrigger : public SpellCooldownTrigger
 {
 public:
@@ -90,24 +84,6 @@ public:
     DeepFreezeCooldownTrigger(PlayerbotAI* botAI) : SpellCooldownTrigger(botAI, "deep freeze") {}
 
     bool IsActive() override;
-};
-
-class MirrorImageTrigger : public BoostTrigger
-{
-public:
-    MirrorImageTrigger(PlayerbotAI* botAI) : BoostTrigger(botAI, "mirror image") {}
-};
-
-class IcyVeinsTrigger : public BoostTrigger
-{
-public:
-    IcyVeinsTrigger(PlayerbotAI* botAI) : BoostTrigger(botAI, "icy veins") {}
-};
-
-class ArcanePowerTrigger : public BoostTrigger
-{
-public:
-    ArcanePowerTrigger(PlayerbotAI* botAI) : BoostTrigger(botAI, "arcane power") {}
 };
 
 // CC, Interrupt, and Dispel Triggers

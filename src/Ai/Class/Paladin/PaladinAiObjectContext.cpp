@@ -132,7 +132,6 @@ public:
         creators["sacred shield on main tank"] = &PaladinTriggerFactoryInternal::sacred_shield_on_main_tank;
         creators["hand of freedom on party"] = &PaladinTriggerFactoryInternal::hand_of_freedom_on_party;
 
-        creators["avenging wrath"] = &PaladinTriggerFactoryInternal::avenging_wrath;
         creators["blessing needed"] = &PaladinTriggerFactoryInternal::blessing_needed;
     }
 
@@ -171,7 +170,6 @@ private:
     static Trigger* sacred_shield_on_main_tank(PlayerbotAI* botAI) { return new SacredShieldOnMainTankTrigger(botAI); }
     static Trigger* hand_of_freedom_on_party(PlayerbotAI* botAI) { return new HandOfFreedomOnPartyTrigger(botAI); }
 
-    static Trigger* avenging_wrath(PlayerbotAI* botAI) { return new AvengingWrathTrigger(botAI); }
     static Trigger* blessing_needed(PlayerbotAI* botAI)
     {
         return new BlessingNeededTrigger(botAI);

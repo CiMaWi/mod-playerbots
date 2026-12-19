@@ -17,20 +17,6 @@ public:
     KickInterruptSpellTrigger(PlayerbotAI* botAI) : InterruptSpellTrigger(botAI, "kick") {}
 };
 
-class AdrenalineRushTrigger : public BoostTrigger
-{
-public:
-    AdrenalineRushTrigger(PlayerbotAI* botAI) : BoostTrigger(botAI, "adrenaline rush") {}
-
-    // bool isPossible();
-};
-
-class BladeFlurryTrigger : public BoostTrigger
-{
-public:
-    BladeFlurryTrigger(PlayerbotAI* botAI) : BoostTrigger(botAI, "blade flurry") {}
-};
-
 class RiposteAvailableTrigger : public SpellCanBeCastTrigger
 {
 public:

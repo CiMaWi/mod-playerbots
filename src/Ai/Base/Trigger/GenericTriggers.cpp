@@ -351,17 +351,12 @@ bool BoostTrigger::IsActive()
     if (!BuffTrigger::IsActive())
         return false;
 
-    // one rule with the big Damage rows, the generic boost and the item offer (ItemUse::BurstsNow, CF.203): against a
-    // player the Defensive tactic's hold, else a big spell asks the big cooldown rule and a short one is used freely
+    // Rapid Fire's and Killing Machine's trigger (the other boost triggers went with CF17e, CF.219); the same rule as
+    // the big Damage rows and the item offer (ItemUse::BurstsNow, CF.203): against a player the Defensive tactic's
+    // hold, else a big spell asks the big cooldown rule and a short one is used freely
     if (!spellId)
         spellId = AI_VALUE2(uint32, "spell id", spell);
     return ItemUse::BurstsNow(botAI, AI_VALUE(Unit*, "current target"), spellId);
-}
-
-bool GenericBoostTrigger::IsActive()
-{
-    // the racials' bursts, no spell named: the big cooldown rule with no effect length (ItemUse::BurstsNow, CF.203)
-    return ItemUse::BurstsNow(botAI, AI_VALUE(Unit*, "current target"), 0);
 }
 
 bool HealerShouldAttackTrigger::IsActive()

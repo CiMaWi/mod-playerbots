@@ -636,8 +636,8 @@ Situation Sample(PlayerbotAI* botAI, Player* bot, BotUsable& usable, std::uint32
         if (float const reach = AimReachOf(usable.fight); reach > 0.0f)
             AddBystanders(situation, botAI, bot, reach);
 
-    // The burst rule (BurstsNow) for an item's burst, spell id 0, with this sample's own danger (CF.203); the reading
-    // keeps the memory of hard fights (CF.204)
+    // The burst rule (BurstsNow) for an item's burst (spell id 0, item use's sample only), with this sample's own
+    // danger (CF.203); the reading keeps the memory of hard fights (CF.204)
     FightDanger const danger = FightDangerOf(situation);
     usable.hardMemory.Stamp(usable.fightSerial, MemoryMs(), std::max(danger.danger, danger.groupDanger));
     situation.bursts = BurstsWith(botAI, usable, target, 0, danger, &situation.holdsBurst);

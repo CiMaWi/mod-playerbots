@@ -50,8 +50,6 @@ class ShockwaveSnareTrigger : public RelieveTargetTrigger
 public:
     ShockwaveSnareTrigger(PlayerbotAI* botAI) : RelieveTargetTrigger(botAI, "shockwave") {}
 };
-BOOST_TRIGGER(DeathWishTrigger, "death wish");
-BOOST_TRIGGER(RecklessnessTrigger, "recklessness");
 INTERRUPT_HEALER_TRIGGER(PummelInterruptEnemyHealerSpellTrigger, "pummel");
 INTERRUPT_TRIGGER(PummelInterruptSpellTrigger, "pummel");
 DEFLECT_TRIGGER(SpellReflectionTrigger, "spell reflection");
