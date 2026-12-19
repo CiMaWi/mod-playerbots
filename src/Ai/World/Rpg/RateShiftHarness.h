@@ -305,36 +305,43 @@ inline void RecentWeighsMore(std::vector<Check>& checks)
         return measure.IncomeCopper / measure.IncomeMinutes;
     };
     float const average = static_cast<float>(HOUR_COPPER) / (2.0f * MINUTES_PER_HOUR);
-    bool early = false;
-    bool flatEarly = false;
-    float const restLast = read(band, HOUR_COPPER, 0, &early);
-    float const earnLast = read(band, 0, HOUR_COPPER, &early);
-    float const flatRestLast = read(flat, HOUR_COPPER, 0, &flatEarly);
-    float const flatEarnLast = read(flat, 0, HOUR_COPPER, &flatEarly);
+    std::array<bool, 4> early{};
+    float const restLast = read(band, HOUR_COPPER, 0, &early[0]);
+    float const earnLast = read(band, 0, HOUR_COPPER, &early[1]);
+    float const flatRestLast = read(flat, HOUR_COPPER, 0, &early[2]);
+    float const flatEarnLast = read(flat, 0, HOUR_COPPER, &early[3]);
     bool const weighs = restLast < average && earnLast > average;
     bool const controlWeighs = flatRestLast < average && flatEarnLast > average;
+    bool const anyEarly = std::find(early.begin(), early.end(), true) != early.end();
     Add(checks, "rate: the income record weighs recent hours more, and no hour counts before it closes",
-        weighs && !controlWeighs && !early && !flatEarly,
+        weighs && !controlWeighs && !anyEarly,
         "average " + std::to_string(average) + "; earning then rest " + std::to_string(restLast) +
             ", rest then earning " + std::to_string(earnLast) + "; control (no decay) " + std::to_string(flatRestLast) +
             " and " + std::to_string(flatEarnLast));
 }
 
 // For e1 <= e2: a bag's worth and line ceiling, a gathered path material's ceiling, an upgrade's worth, the death
-// cost and a use line's time term, a detour's cost and a due need's worth never fall. The control: a bag's worth at
-// an inverted e must fall
+// cost and a use line's time term, a detour's cost and a due need's worth never fall. The control reads every pair the
+// other way round (e falling): each formula must be seen to fall there
 inline void NoCeilingFalls(std::vector<Check>& checks, uint64_t seed)
 {
+    constexpr std::array<char const*, 8> FORMULAS = {"bag worth",     "bag line ceiling", "gathered path ceiling",
+                                                     "upgrade worth", "death cost",       "use line worth",
+                                                     "detour cost",   "due worth"};
     Dice dice(seed + 2);
     uint32_t falls = 0;
-    uint32_t controlFalls = 0;
+    std::array<uint32_t, FORMULAS.size()> controlFalls{};
     std::string first;
-    auto const note = [&falls, &first](bool fell, char const* what, float e1, float e2)
+    // shared: a ceiling over the need share may lose a copper to the share's last bit
+    auto const note = [&](std::size_t formula, double low, double high, bool shared, float e1, float e2)
     {
-        if (!fell)
+        double const slack = shared ? 1.0 + std::max(low, high) * SHARE_SLACK : 0.0;
+        if (low + slack < high)
+            ++controlFalls[formula];
+        if (!(high + slack < low))
             return;
         if (!falls)
-            first = std::string(what) + " at e " + std::to_string(e1) + " -> " + std::to_string(e2);
+            first = std::string(FORMULAS[formula]) + " at e " + std::to_string(e1) + " -> " + std::to_string(e2);
         ++falls;
     };
     for (uint32_t sample = 0; sample < SAMPLES; ++sample)
@@ -362,36 +369,34 @@ inline void NoCeilingFalls(std::vector<Check>& checks, uint64_t seed)
 
         uint32_t const bagLow = BagWorth(low, free, BAG_SLOTS, 0, horizon);
         uint32_t const bagHigh = BagWorth(high, free, BAG_SLOTS, 0, horizon);
-        note(bagHigh < bagLow, "bag worth", e1, e2);
-        double const lineLow = AuctionRules::BagCeiling(bagLow, 0, WeightOf(needLow));
-        double const lineHigh = AuctionRules::BagCeiling(bagHigh, 0, WeightOf(needHigh));
-        note(lineHigh + 1.0 + lineLow * SHARE_SLACK < lineLow, "bag line ceiling", e1, e2);
+        note(0, bagLow, bagHigh, false, e1, e2);
+        note(1, AuctionRules::BagCeiling(bagLow, 0, WeightOf(needLow)),
+             AuctionRules::BagCeiling(bagHigh, 0, WeightOf(needHigh)), true, e1, e2);
         uint32_t const copper = MATERIAL_COPPER[dice.Below(3)];
-        double const pathLow = static_cast<double>(GatheredCeiling(copper, band, needLow));
-        double const pathHigh = static_cast<double>(GatheredCeiling(copper, band, needHigh));
-        note(pathHigh + 1.0 + pathLow * SHARE_SLACK < pathLow, "gathered path ceiling", e1, e2);
-        note(UpgradeWorth(level, e2) < UpgradeWorth(level, e1), "upgrade worth", e1, e2);
-        note(ItemUse::DeathCopper(static_cast<uint32_t>(e2), 0) < ItemUse::DeathCopper(static_cast<uint32_t>(e1), 0),
-             "death cost", e1, e2);
-        note(PotionWorth(e2) < PotionWorth(e1), "use line worth", e1, e2);
+        note(2, static_cast<double>(GatheredCeiling(copper, band, needLow)),
+             static_cast<double>(GatheredCeiling(copper, band, needHigh)), true, e1, e2);
+        note(3, static_cast<double>(UpgradeWorth(level, e1)), static_cast<double>(UpgradeWorth(level, e2)), false, e1,
+             e2);
+        note(4, ItemUse::DeathCopper(static_cast<uint32_t>(e1), 0), ItemUse::DeathCopper(static_cast<uint32_t>(e2), 0),
+             false, e1, e2);
+        note(5, PotionWorth(e1), PotionWorth(e2), false, e1, e2);
         float const walk = dice.Range(0.0f, ERRAND_MAX_WALK_MINUTES);
         bool const opens = dice.Below(2) != 0;
-        note(DetourCost(high, walk, opens) < DetourCost(low, walk, opens), "detour cost", e1, e2);
-        note(DueWorth(high) < DueWorth(low), "due worth", e1, e2);
-
-        SlotRates invertedLow = low;
-        SlotRates invertedHigh = high;
-        invertedLow.EarnCopperPerMinute = 1.0e6f / e1;
-        invertedHigh.EarnCopperPerMinute = 1.0e6f / e2;
-        controlFalls +=
-            BagWorth(invertedHigh, free, BAG_SLOTS, 0, horizon) < BagWorth(invertedLow, free, BAG_SLOTS, 0, horizon)
-                ? 1
-                : 0;
+        note(6, DetourCost(low, walk, opens), DetourCost(high, walk, opens), false, e1, e2);
+        note(7, DueWorth(low), DueWorth(high), false, e1, e2);
+    }
+    std::string controls;
+    bool controlled = true;
+    for (std::size_t formula = 0; formula < FORMULAS.size(); ++formula)
+    {
+        controlled = controlled && controlFalls[formula];
+        controls +=
+            (formula ? ", " : "") + std::string(FORMULAS[formula]) + " " + std::to_string(controlFalls[formula]);
     }
     Add(checks, "monotone: no ceiling or cost falls as e rises (bag, path, upgrade, use, death, detour, due)",
-        !falls && controlFalls,
+        !falls && controlled,
         std::to_string(SAMPLES) + " pairs, " + std::to_string(falls) + " falls" + (first.empty() ? "" : ": " + first) +
-            "; control (bag worth at 1/e) fell " + std::to_string(controlFalls) + " times");
+            "; control (each pair read with e falling) fell: " + controls);
 }
 
 // The print's settings read their e through the one reader unclipped: the band copy carries the setting's e and the
