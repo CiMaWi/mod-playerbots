@@ -7,6 +7,7 @@
 #include "ThreatValues.h"
 
 #include "Playerbots.h"
+#include "ReachRule.h"
 #include "ThreatManager.h"
 #include "ThreatRules.h"
 
@@ -50,10 +51,9 @@ uint8 ThreatValue::Calculate(Unit* target)
     float maxThreat = -1.0f;
     bool hasTank = false;
 
-    for (GroupReference* gref = group->GetFirstMember(); gref; gref = gref->next())
+    for (Player* player : ReachRule::MembersInReach(bot))
     {
-        Player* player = gref->GetSource();
-        if (!player || !player->IsAlive() || player == bot)
+        if (!player->IsAlive() || player == bot)
             continue;
 
         if (PlayerbotAI::IsTank(player))

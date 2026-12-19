@@ -9,6 +9,7 @@
 #include "AiObjectContext.h"
 #include "Group.h"
 #include "PlayerbotAI.h"
+#include "ReachRule.h"
 #include "ServerFacade.h"
 
 class FindTargetForCcStrategy : public FindTargetStrategy
@@ -62,11 +63,9 @@ public:
             return;
         }
 
-        Group::MemberSlotList const& groupSlot = group->GetMemberSlots();
-        for (Group::member_citerator itr = groupSlot.begin(); itr != groupSlot.end(); itr++)
+        for (Player* member : ReachRule::MembersInReach(bot))
         {
-            Player* member = ObjectAccessor::FindPlayer(itr->guid);
-            if (!member || !member->IsAlive() || member == bot)
+            if (!member->IsAlive() || member == bot)
                 continue;
 
             if (!PlayerbotAI::IsTank(member))

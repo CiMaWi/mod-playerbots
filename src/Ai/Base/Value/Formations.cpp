@@ -55,6 +55,10 @@ bool ValidateTargetContext(Unit* a, Unit* b)
     return ValidateTargetContext(a, b, unused);
 }
 
+// The master as a formation may read its place and facing: within the reach (map chunks MC27); a far master is
+// followed from the list of whereabouts by FollowAction, never by these live reads
+static Player* MasterInReach(Player* bot, Player* master) { return ReachRule::InReach(bot, master) ? master : nullptr; }
+
 WorldLocation MoveAheadFormation::GetLocation()
 {
     Player* master = GetMaster();
@@ -120,7 +124,7 @@ public:
 
     bool GetFollowOffset(float& distance, float& angle) override
     {
-        Player* master = GetMaster();
+        Player* master = MasterInReach(bot, GetMaster());
         if (!master)
             return false;
 
@@ -169,7 +173,7 @@ public:
     // The jittered point as an offset from the master: the follow generator keeps it while it follows
     bool GetFollowOffset(float& distance, float& angle) override
     {
-        Player* master = GetMaster();
+        Player* master = MasterInReach(bot, GetMaster());
         if (!master)
             return false;
 
@@ -271,7 +275,7 @@ public:
 
         float range = 2.0f;
 
-        Player* master = GetMaster();
+        Player* master = MasterInReach(bot, GetMaster());
         if (!master)
             return Formation::NullLocation;
 
@@ -286,7 +290,7 @@ public:
         for (GroupReference* gref = group->GetFirstMember(); gref; gref = gref->next())
         {
             Player* member = gref->GetSource();
-            if (!member || member == master)
+            if (!member || member == master || !ReachRule::InReach(bot, member))
                 continue;
 
             players.push_back(member);
@@ -310,7 +314,7 @@ public:
 
         float range = sPlayerbotAIConfig.FollowDistance;
 
-        Player* master = GetMaster();
+        Player* master = MasterInReach(bot, GetMaster());
         if (!master)
             return Formation::NullLocation;
 
@@ -325,7 +329,7 @@ public:
         for (GroupReference* gref = group->GetFirstMember(); gref; gref = gref->next())
         {
             Player* member = gref->GetSource();
-            if (!member || member == master)
+            if (!member || member == master || !ReachRule::InReach(bot, member))
                 continue;
 
             if (PlayerbotAI::IsTank(member))
@@ -439,7 +443,7 @@ public:
 
 float Formation::GetFollowAngle()
 {
-    Player* master = GetMaster();
+    Player* master = MasterInReach(bot, GetMaster());
     Group* group = bot->GetGroup();
 
     // If there's no master and no group
@@ -459,8 +463,8 @@ float Formation::GetFollowAngle()
         {
             Player* member = ref->GetSource();
 
-            // Skip invalid, dead, or out-of-map members
-            if (!member || !member->IsAlive() || bot->GetMapId() != member->GetMapId())
+            // Skip invalid, dead, out-of-map or far members (beyond the reach nothing of a member is read, MC27)
+            if (!ReachRule::InReach(bot, member) || !member->IsAlive())
                 continue;
 
             // Skip the master

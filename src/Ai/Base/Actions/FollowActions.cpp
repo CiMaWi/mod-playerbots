@@ -17,7 +17,22 @@
 #include "MoveSpline.h"
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
+#include "ReachRule.h"
 #include "ServerFacade.h"
+
+// The one a follower with a named target (melee: the group leader; queue: the line target) goes to while that target
+// reads as absent: its master, else its group leader, when the list of whereabouts has it beyond the reach (map
+// chunks MC27; MC35's far path took only a formation without a named target). Null: the target is not beyond the reach
+static Player* FarFollowed(PlayerbotAI* botAI, Player* bot)
+{
+    Player* followed = botAI->GetMaster();
+    if (!followed)
+        followed = ReachRule::GroupLeaderAnyReach(botAI);
+    if (!followed || followed == bot)
+        return nullptr;
+    std::optional<GroupPlaces::Place> const place = GroupPlaces::PlaceOf(bot, followed->GetGUID());
+    return place && !place->live ? followed : nullptr;
+}
 
 bool FollowAction::Execute(Event /*event*/)
 {
@@ -34,7 +49,10 @@ bool FollowAction::Execute(Event /*event*/)
     bool const followTrip = botAI->GetTravel().Trip() && botAI->GetTravel().TripHolder() == RpgStatus::FOLLOW_HOLDER;
     if (!target.empty())
     {
-        moved = Follow(AI_VALUE(Unit*, target));
+        Unit* const named = AI_VALUE(Unit*, target);
+        // A named target beyond the reach reads as absent: the master or leader is followed by the far rule
+        Player* const farFollowed = named ? nullptr : FarFollowed(botAI, bot);
+        moved = Follow(named ? named : farFollowed);
     }
     else if ((master && !place) || (!master && followTrip))
     {
@@ -168,8 +186,10 @@ bool FollowAction::isUseful()
     // instance's gets one wait row (FollowFarStep), then the action rests until the master is back. Read from the list
     // of whereabouts (map chunks MC35); one beyond the reach on the bot's map is beyond every formation's distance
     Player* const master = botAI->GetMaster();
-    if (target.empty() && master && fTarget == master && bot->IsInWorld())
-        if (std::optional<GroupPlaces::Place> const place = GroupPlaces::PlaceOf(bot, master->GetGUID());
+    Player* const farNamed = !target.empty() && !fTarget && bot->IsInWorld() ? FarFollowed(botAI, bot) : nullptr;
+    Player* const farMaster = farNamed ? farNamed : target.empty() && master && fTarget == master ? master : nullptr;
+    if (farMaster && bot->IsInWorld())
+        if (std::optional<GroupPlaces::Place> const place = GroupPlaces::PlaceOf(bot, farMaster->GetGUID());
             place && !place->live && place->seen.inWorld)
         {
             if (place->seen.at.map == bot->GetMapId() && place->seen.instance == bot->GetInstanceId())
@@ -180,7 +200,8 @@ bool FollowAction::isUseful()
 
     // A follow trip held is stepped and ended by this action, also once the bot stands beside its master (PA170b
     // way-round: a trip whose walk ended there was never stepped again)
-    if (target.empty() && botAI->GetTravel().Trip() && botAI->GetTravel().TripHolder() == RpgStatus::FOLLOW_HOLDER)
+    if ((target.empty() || farNamed) && botAI->GetTravel().Trip() &&
+        botAI->GetTravel().TripHolder() == RpgStatus::FOLLOW_HOLDER)
         return true;
 
     float distance = 0.f;

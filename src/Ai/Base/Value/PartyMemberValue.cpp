@@ -125,9 +125,9 @@ bool PartyMemberValue::IsTargetOfSpellCast(Player* target, SpellEntryPredicate& 
     {
         return false;
     }
-    for (GroupReference* gref = group->GetFirstMember(); gref; gref = gref->next())
+    // The members within the reach: a far member's current spell is another task's object (map chunks MC27)
+    for (Player* player : ReachRule::MembersInReach(bot))
     {
-        Player* player = gref->GetSource();
         if (!player || player == bot)
             continue;
 

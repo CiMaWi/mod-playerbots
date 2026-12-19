@@ -33,6 +33,7 @@
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
 #include "ReachCounter.h"
+#include "ReachRule.h"
 #include "StandRules.h"
 #include "StartingHistoryRules.h"
 #include "Steering.h"
@@ -1179,12 +1180,13 @@ void WakeFollowers(Player* bot, TravelLegs::Trip& trip)
     for (GroupReference* ref = group ? group->GetFirstMember() : nullptr; ref; ref = ref->next())
     {
         Player* const member = ref->GetSource();
-        if (!member || member == bot || !member->IsInWorld() || member->GetMap() != bot->GetMap())
+        if (!member || member == bot || !ReachRule::InReach(bot, member))
             continue;
         PlayerbotAI* const memberAI = GET_PLAYERBOT_AI(member);
         if (!memberAI || memberAI->GetMaster() != bot)
             continue;
-        // Same map, same map thread: the follower's next check at the scan's pace
+        // Within the reach: a far follower's AI belongs to another task (map chunks MC27) and keeps its own cadence;
+        // its next scan finds the vessel by its own state. The follower's next check at the scan's pace
         memberAI->SetNextCheckDelay(TravelLegs::TRANSPORT_SCAN_MS);
         ++woken;
     }
