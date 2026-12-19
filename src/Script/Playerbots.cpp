@@ -51,6 +51,7 @@
 #include "GatherLive.h"
 #include "GatherNodeMgr.h"
 #include "GlobalScript.h"
+#include "GroupPlaces.h"
 #include "GroupPurposeMgr.h"
 #include "GuildTaskMgr.h"
 #include "ItemUseIndex.h"
@@ -932,6 +933,8 @@ public:
             TimeHookCall("WorldHook PendingLogins", [] { PlayerbotHolder::UpdatePendingLogins(); });
             // Per-bot packet queues, world thread only
             TimeHookCall("WorldHook UpdateSessions", [] { sRandomPlayerbotMgr.UpdateSessions(); });
+            // Where each grouped player is (map chunks MC35): every map has finished, none runs until the next tick
+            TimeHookCall("WorldHook GroupPlaces", [] { GroupPlaces::Update(); });
             // Headless test player; returns at once when there is none
             TimeHookCall("WorldHook TestPlayer", [diff] { TestPlayerMgr::Instance().Update(diff); });
             // The watch (questing WQ53); returns at once while no bot is watched

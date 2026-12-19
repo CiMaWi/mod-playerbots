@@ -22,6 +22,7 @@
 #include "FleeManager.h"
 #include "G3D/Vector3.h"
 #include "GameObject.h"
+#include "GroupPlaces.h"
 #include "LastMovementValue.h"
 #include "Log.h"
 #include "LootObjectStack.h"
@@ -1127,12 +1128,22 @@ bool MovementAction::Follow(Unit* target, float distance, float angle)
         return false;
     UpdateMovementState();
 
-    if (!target)
+    // The member as the bot may read it (map chunks MC35): the live unit within the reach on the bot's map, else the
+    // list of whereabouts' entry by its id; its live object is never read beyond the reach. None (logged out): the
+    // far rule ends a follow trip held
+    std::optional<GroupPlaces::Place> const place =
+        target ? GroupPlaces::PlaceOf(bot, target->GetGUID()) : std::nullopt;
+    if (!place)
+    {
+        std::optional<Position> none;
+        NewRpgInternal::FollowFarStep(botAI, bot, FollowFar::Seen{}, distance, none);
         return false;
+    }
+    target = place->live;
 
-    // A master on another map is the far rule's alone (its x and y say nothing here). Beside it counts height
-    // (pathing PA170b way-round): a master below a ledge, a few yards off on the map, is followed
-    bool const sameMap = target->GetMap() == bot->GetMap();
+    // A master beyond the reach or on another map is the far rule's alone. Beside it counts height (pathing PA170b
+    // way-round): a master below a ledge, a few yards off on the map, is followed
+    bool const sameMap = target != nullptr;
     auto const beside = [&]()
     {
         return ServerFacade::instance().IsDistanceLessOrEqualThan(bot->GetDistance(target),
@@ -1146,8 +1157,8 @@ bool MovementAction::Follow(Unit* target, float distance, float angle)
         return false;
     }
 
-    // Move to target corpse if alive.
-    if (!target->IsAlive() && bot->IsAlive() && target->GetGUID().IsPlayer())
+    // Move to target corpse if alive (a far one's corpse is not read: the far rule takes the bot to the member)
+    if (sameMap && !target->IsAlive() && bot->IsAlive() && target->GetGUID().IsPlayer())
     {
         Player* pTarget = (Player*)target;
 
@@ -1166,7 +1177,7 @@ bool MovementAction::Follow(Unit* target, float distance, float angle)
     // The far rule (pathing PA170, PA.53): with no near way the follow code's trip carries the bot to its master's
     // spot (a taxi master's: its flight's end), planned at once; the follow generator walks only a way it finds
     std::optional<Position> walkTo;
-    if (NewRpgInternal::FollowFarStep(botAI, bot, target, distance, walkTo))
+    if (NewRpgInternal::FollowFarStep(botAI, bot, place->seen, distance, walkTo))
     {
         if (!walkTo)
             return true;

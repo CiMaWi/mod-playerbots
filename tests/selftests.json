@@ -438,6 +438,13 @@
             "success": "\\d+ passed, 0 failed"
         },
         {
+            "file": "follow-far-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Rpg"
+            ],
+            "success": "follow-far: \\d+ passed, 0 failed"
+        },
+        {
             "file": "ghost-wait-selftest.cpp",
             "includes": [
                 "src/Ai/World/Pvp"

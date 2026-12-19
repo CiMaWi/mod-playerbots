@@ -18,7 +18,7 @@ public:
 
     bool Execute(Event event) override;
     bool isUseful() override;
-    bool CanDeadFollow(Unit* target);
+    bool CanDeadFollow(bool targetAlive, bool targetGhost);
 };
 
 // A follower boards or leaves its master's vessel by the stored rows of the stop it stands at (WT70d, PLAN 3.21 (8));

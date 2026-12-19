@@ -32,6 +32,7 @@
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
+#include "ReachCounter.h"
 #include "StandRules.h"
 #include "StartingHistoryRules.h"
 #include "Steering.h"
@@ -1044,9 +1045,10 @@ bool VesselLeaveStep(PlayerbotAI* botAI, Player* bot)
     Transport const* const ridden = bot->GetTransport();
     uint64 const aboard = membership.Available && ridden ? membership.Guid : 0;
     Player* const master = botAI->GetMaster();
-    bool const followed =
-        master && master != bot &&
-        (!GET_PLAYERBOT_AI(master) || (master->GetTransport() && master->GetTransport() == bot->GetTransport()));
+    bool const followed = master && master != bot &&
+                          (!GET_PLAYERBOT_AI(master) || (master->IsInWorld() && master->FindMap() == bot->FindMap() &&
+                                                         !ReachCounter::Far(*bot, *master) && master->GetTransport() &&
+                                                         master->GetTransport() == bot->GetTransport()));
     bool const owned = followed || (botAI->GetWork() & BotWork::Aboard) || bot->InBattleground();
     TravelLegs::VesselLeaveFacts facts{aboard, travel.Trip() != nullptr, owned, sinceMs != 0};
     facts.car = aboard && ridden->IsStaticTransport();

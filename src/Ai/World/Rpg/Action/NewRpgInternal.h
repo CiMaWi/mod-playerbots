@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "Define.h"
+#include "FollowRules.h"
 #include "HeldTrip.h"
 #include "NewRpgInfo.h"
 #include "PathGenerator.h"
@@ -120,7 +121,8 @@ void WakeFollowers(Player* bot, TravelLegs::Trip& trip);
 // moves the bot or it stands, false: the follow generator moves it (any trip of the follow code has ended).
 // formationYards: the formation's distance to the master. walkTo: set when the bot walks to a hold's point (rule (a):
 // the floor round a master off the floor, or a wait's point), which the caller's MoveTo issues
-bool FollowFarStep(PlayerbotAI* botAI, Player* bot, Unit* target, float formationYards,
+// master: what is known of it (GroupPlaces::PlaceOf, map chunks MC35); unknown ends a follow trip held
+bool FollowFarStep(PlayerbotAI* botAI, Player* bot, FollowFar::Seen const& master, float formationYards,
                    std::optional<Position>& walkTo);
 
 // The quest executor, called by the test orders (`route quest`): DoQuest for a quest in the bot's log, else false
