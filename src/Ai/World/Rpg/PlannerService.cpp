@@ -2909,8 +2909,11 @@ GoalsInputs GoalsInputsOf(PlayerbotAI* botAI, Player* bot, uint32 stateVersion, 
     inputs.snapshot.currentGoal = {static_cast<uint32>(current.kind), current.target, current.startedMs};
     // The needs rates read the bot's slot measure here; the job computes the needs list from them (upkeep WU16)
     // Item use's answer is a map-thread cache: the path's share of it is copied into the job here (WR11)
-    inputs.situation =
-        SituationOf(botAI, bot, inputs.snapshot.purpose && inputs.snapshot.purposeKind == Goals::PURPOSE_KIND_QUESTING);
+    {
+        RowTimer const situationTimer("planner situation");  // logic cost LG4: the situation's own share of a submit
+        inputs.situation = SituationOf(
+            botAI, bot, inputs.snapshot.purpose && inputs.snapshot.purposeKind == Goals::PURPOSE_KIND_QUESTING);
+    }
     // The nodes the bot's failed orders keep it from (questing-3 QT25): its route leaves them out by their cause; and
     // its danger entries (groups-guilds WS16d-1), those a level-up or the block time cleared gone first
     LapseDanger(bot, goals, now);
@@ -4312,6 +4315,7 @@ void PlannerHook(PlayerbotAI* botAI, Player* bot, std::function<bool(uint32)> co
         if (TestProbe::On(botAI->testConstraints))  // a test bot's trace (WT63c): why a job goes out
             LOG_INFO("playerbots", "[Probe] {} snapshot submitted flag {} since {} key {:x}", bot->GetName(),
                      state.snapshotDue, sinceSnapshot / IN_MILLISECONDS, state.stateKey);
+        RowTimer const submitTimer("planner submit");  // logic cost LG4
         SubmitGoals(botAI, bot, state, now);
         return;
     }

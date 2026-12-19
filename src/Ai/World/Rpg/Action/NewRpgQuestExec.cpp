@@ -18,6 +18,7 @@
 #include "AttackersValue.h"
 #include "Awareness.h"
 #include "AwarenessRules.h"
+#include "BotStepRows.h"
 #include "BotTravel.h"
 #include "BroadcastHelper.h"
 #include "ChatHelper.h"
@@ -647,9 +648,13 @@ bool NewRpgDoQuestAction::DoOrder(NewRpgInfo::DoQuest& data)
     // Planner PN46: each part of the step is a PerfMonitor row, one after the other, so a [Stall] names the part it
     // sat in (StallRecord.h); the look has its own two rows, outside every part
     std::optional<PerfMonitorScope> part;
-    auto const partRow = [&part](char const* name)
-    { part.emplace(PerfMonitor::IsEnabled() ? sPerfMonitor.acquire(PERF_MON_TOTAL, name) : nullptr); };
-    partRow("quest exec danger");
+    // LG3: the part the order ended the check in is the standing poll's row (BotStepRows::Part)
+    auto const partRow = [&part](char const* name, uint8 poll)
+    {
+        part.emplace(PerfMonitor::IsEnabled() ? sPerfMonitor.acquire(PERF_MON_TOTAL, name) : nullptr);
+        BotStepRows::tally.part = poll;
+    };
+    partRow("quest exec danger", BotStepRows::PartDanger);
     // Awareness AS13 (AS.29): a flight does not end the order; the danger awareness raised while it ran does, `danger`,
     // read at every step of the order out of combat (its walk, wait and engage alike: a bot fleeing on its way to the
     // target never reaches the engage while the danger lasts; ASL1). AwarenessRules::DangerEndsOrder is the rule
@@ -704,7 +709,7 @@ bool NewRpgDoQuestAction::DoOrder(NewRpgInfo::DoQuest& data)
         else if (!data.relookAt)
             Trace(bot, "relook", "dropped", 0.0f, data.questId, StretchAlternatives(botAI, flight));
     }
-    partRow("quest exec arrival");
+    partRow("quest exec arrival", BotStepRows::PartArrival);
     // The held target's objective closed (its count met, its quest complete or gone): it is let go
     if (!data.targetGuid.IsEmpty() && !data.assist && !PickOpen(bot, data))
         ClearTarget(data);  // WS18e: a mate's foe is no objective's (AssistHolds keeps it)
@@ -746,7 +751,7 @@ bool NewRpgDoQuestAction::DoOrder(NewRpgInfo::DoQuest& data)
         run.placeAt = Planner::QuestFieldExec::Stamp(now);
     // Questing WQ43 (L4): a bot still closing on its aim, between its fights, restarts the walk's bound
     Planner::QuestFieldExec::NoteCloser(run, yards, now);
-    partRow("quest exec end");
+    partRow("quest exec end", BotStepRows::PartEnd);
     // The order's own end (QuestFieldExec::End); of its ends only no_ender writes failure rows, and a hand-in the
     // bags refuse is none: the end names the bags (NameEnd, questing WQ18b)
     if (std::optional<Planner::QuestOrderEnd> const found =
@@ -776,7 +781,7 @@ bool NewRpgDoQuestAction::DoOrder(NewRpgInfo::DoQuest& data)
     using Planner::QuestFieldExec::OrderStep;
     if (Planner::QuestFieldExec::StepOf(!data.targetGuid.IsEmpty(), yards) == OrderStep::Target)
     {
-        partRow("quest exec engage");
+        partRow("quest exec engage", BotStepRows::PartEngage);
         NewRpgHelpers::StandFromOrderWait(botAI, "target");
         // Groups-guilds WS17f (WS.49): a target taken at the group's spot keeps the member's busy mark (the spot does
         // not move while one is busy there), renewed every SPOT_RENEW_MS
@@ -829,7 +834,7 @@ bool NewRpgDoQuestAction::DoOrder(NewRpgInfo::DoQuest& data)
     // Awareness AW54d (DP.23): a look that left a creature and holds none waits aside or ends the order (awareness's
     // NewRpgQuestWait.cpp); else nothing was left. AS33 (AS32 fault 1b): asked before the trigger's walk, since an
     // open wait holds every step to the aim, a trigger's too; a node whose look left a creature is not reported empty
-    partRow("quest exec aside");
+    partRow("quest exec aside", BotStepRows::PartAside);
     if (WaitAside(data))
         return true;
     // Questing-3 QT32 (QT.20): none in sight, the trigger of an open explore need is walked into before the node is
@@ -850,10 +855,10 @@ bool NewRpgDoQuestAction::DoOrder(NewRpgInfo::DoQuest& data)
     {
         WorldPosition const aim =
             run.waitSpot ? WorldPosition(bot->GetMapId(), run.waitX, run.waitY, run.waitZ) : data.pos;
-        partRow("quest exec walk");
+        partRow("quest exec walk", BotStepRows::PartWalk);
         return WalkOn(data, aim, yards, false, 0, atYards);
     }
-    partRow("quest exec sit");
+    partRow("quest exec sit", BotStepRows::PartSit);
     if (data.walkDest != WorldPosition())
         ResetWalk(data);
     // Planner-3 PV7 (PV.2): a bot waiting here for its target's respawn asks another waiting for it to group, so the

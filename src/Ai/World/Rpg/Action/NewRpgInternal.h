@@ -237,7 +237,15 @@ TravelWalk::StepAnswer AskTravelPath(Player* bot, TravelWalk::ProbePoint const& 
 // (GoTo::WalkWithin), none without such a way. Bot's map thread
 std::optional<float> BoundedWalk(Player* bot, TravelWalk::ProbePoint const& from, TravelWalk::ProbePoint const& to,
                                  float boundYards);
-// A walk leg's piece trace (NewRpgRoute.cpp, debug log only): also at a new route's start (NewRpgRouteRequest.cpp)
+// The trip's decision rows and debug traces (NewRpgTripLog.cpp), written by the route follower (NewRpgRoute.cpp): a
+// walk leg's end (WT.23), a graph link's walk (WT58), a fly leg's end (WU10), a refused walk start at the bot's spot
+// (PA17a) and a walk leg's piece trace (WT70g-c, debug log only; also at a new route's start, NewRpgRouteRequest.cpp)
+void LogWalkLeg(Player* bot, HeldTrip const& data, uint32 index, TravelLegs::LegRecord const& record, uint32 nowMs,
+                uint32 elapsedMs, char const* how, bool done);
+void LogWalkLink(Player* bot, HeldTrip const& data, TravelWalk::LinkWalk const& walk, bool done);
+void LogFlyLeg(Player* bot, HeldTrip const& data, uint32 index, TravelLegs::LegRecord const& record, uint32 nowMs,
+               uint32 elapsedMs, uint16 climbs, float peakZ, char const* how, bool done, char const* why = nullptr);
+void LogWalkStart(Player* bot, uint32 tripId);
 void LogWalkPiece(Player* bot, TravelLegs::Trip const& trip, char const* when);
 // A walk leg's leave or join (NewRpgRoute.cpp; pathing PA117c): at each waypoint and at a new route's start
 // (NewRpgRouteRequest.cpp); whether the leg in hand changed
