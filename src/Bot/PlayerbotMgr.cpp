@@ -23,6 +23,7 @@
 #include "Containers.h"
 #include "DatabaseEnv.h"
 #include "Define.h"
+#include "EarnFeed.h"
 #include "EventLog.h"
 #include "Group.h"
 #include "GroupPurposeMgr.h"
@@ -480,6 +481,7 @@ void PlayerbotHolder::LogoutPlayerBot(ObjectGuid guid)
         // G5a: Avoid.EnsureTrinket's trinket comes off before this save too, not only before LogoutPlayer's (a dead
         // bot keeps it until the battleground leave's resurrect, or its next login by the item's mark)
         CcRestoreTrinket(botAI);
+        EarnFeed::OnLogout(bot, botAI);  // economy EC4: the income record with its open hour
         bot->SaveToDB(false, false);
 
         WorldSession* botWorldSessionPtr = bot->GetSession();
@@ -606,6 +608,7 @@ void PlayerbotHolder::OnBotLogin(Player* const bot)
 
     // World thread: the bank and the mail as the character load brought them, so the AI never queries them
     BankMail::BuildBankKnowledge(botAI);
+    EarnFeed::OnLogin(bot, botAI);  // economy EC4: the stored income record, or the band's e
 
     Player* master = botAI->GetMaster();
 

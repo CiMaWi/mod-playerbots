@@ -183,8 +183,13 @@ bool Admit(PlayerbotAI* botAI, ObjectGuid guid, float& reach)
             if (held && held < required)
                 goals->passes.Judge(guid.GetRawValue(), {false, Gather::PassCause::AboveSkill, 0.0}, 0.0f, skill);
             else if (held && botAI->GetAiObjectContext()->GetValue<uint8>("bag space")->Get() > GATHER_BAG_USE)
+            {
+                // the bag's free slots only for the line's first no-room judgement, the one the line keeps
+                std::size_t const line = Gather::PassLine(skill);
+                bool const first = line < Gather::PASS_LINES && goals->passes.counted.lines[line].noRoomFree < 0;
                 goals->passes.Judge(guid.GetRawValue(), {false, Gather::PassCause::NoRoom, 0.0}, 0.0f, skill,
-                                    bot->GetFreeInventorySpace());
+                                    first ? bot->GetFreeInventorySpace() : 0);
+            }
             return true;
         }
         if (loot.skillId != SKILL_HERBALISM && loot.skillId != SKILL_MINING)

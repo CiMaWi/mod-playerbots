@@ -68,7 +68,7 @@ struct Setting
 };
 
 constexpr std::array<Setting, SETTING_COUNT> SETTINGS = {{
-    {"S0", "today's compiled band values", {30, 100, 250, 500, 1000}},
+    {"S0", "the band values before EC4 (compiled until economy EC4)", {30, 100, 250, 500, 1000}},
     {"S1", "worlds w7/w8 (1-19, 20-39 measured: midpoints); 40-80 not measured, today's", {80, 260, 250, 500, 1000}},
     {"S2", "twice S1 (40-80: twice today's, a bound, not a measurement)", {160, 520, 500, 1000, 2000}},
 }};
@@ -527,10 +527,51 @@ inline void GridAndStops(std::vector<Check>& checks)
         std::to_string(closed.size()) + " closed" + (closed.empty() ? "" : ", first: " + Describe(closed.front())));
 }
 
+// EC3 review (a), EC4: a floor percent or a band's e configured 0 leaves e above 0 (the goal model divides by it), for
+// an empty record, a record of no income and a record of any income; the control, the bounds without the lowest e,
+// reads 0 there
+inline void PositiveFloor(std::vector<Check>& checks, uint64_t seed)
+{
+    Dice dice(seed + 2);
+    uint32_t zero = 0;
+    uint32_t controlZero = 0;
+    uint32_t cases = 0;
+    for (uint32_t sample = 0; sample < SAMPLES; ++sample)
+    {
+        SlotBand band = RandomBand(dice);
+        if (sample % 2)
+            band.EarnFloorPercent = 0;
+        else
+            band.EarnCopperPerMinute = 0;
+        SlotMeasure measure;
+        uint32_t const kind = sample % 3;  // 0: no record, 1: an hour of no income, 2: an hour of some income
+        if (kind)
+            measure = RecordOf(band, kind == 1 ? 0.0f : static_cast<float>(dice.Below(1000)));
+        ++cases;
+        float const e = CurrentRates(measure, band).EarnCopperPerMinute;
+        zero += std::isfinite(e) && e >= MIN_EARN_COPPER_PER_MINUTE ? 0 : 1;
+        float const bandEarn = static_cast<float>(band.EarnCopperPerMinute);
+        float const lowest = bandEarn * static_cast<float>(band.EarnFloorPercent) / static_cast<float>(PERCENT);
+        float const highest =
+            std::max(bandEarn * static_cast<float>(band.EarnCeilingPercent) / static_cast<float>(PERCENT), lowest);
+        float unguarded = bandEarn;
+        if (measure.HasIncome && measure.IncomeMinutes > 0.0f)
+        {
+            float const own = measure.IncomeCopper / measure.IncomeMinutes;
+            unguarded = own >= lowest ? std::min(own, highest) : lowest;
+        }
+        controlZero += unguarded > 0.0f ? 0 : 1;
+    }
+    Add(checks, "rate: a floor or a band's e configured 0 leaves e above 0", !zero && controlZero,
+        std::to_string(cases) + " cases, " + std::to_string(zero) + " at or below 0; control (no lowest e) " +
+            std::to_string(controlZero) + " at 0");
+}
+
 inline std::vector<Check> Checks(uint64_t seed = DEFAULT_SEED)
 {
     std::vector<Check> checks;
     Bounds(checks, seed);
+    PositiveFloor(checks, seed);
     EmptyRecord(checks, seed);
     RecentWeighsMore(checks);
     NoCeilingFalls(checks, seed);

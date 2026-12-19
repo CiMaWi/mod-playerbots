@@ -421,8 +421,9 @@ TraitRules::BotTraits Traits(int thrift, int thoroughness, bool collector)
 NeedRates Rates(std::uint8_t level, float walkMinutesPerHour = DEFAULT_WALK_MINUTES_PER_HOUR)
 {
     NeedRates rates;
-    rates.earnCopperPerMinute =
-        static_cast<float>(WorldTravel::DEFAULT_SLOT_BANDS[WorldTravel::LevelBand(level)].EarnCopperPerMinute);
+    // the e the cases were written for: the band estimates before economy EC4 set the measured 80 and 260
+    constexpr std::array<std::uint32_t, WorldTravel::LEVEL_BAND_COUNT> CASE_EARN = {30, 100, 250, 500, 1000};
+    rates.earnCopperPerMinute = static_cast<float>(CASE_EARN[WorldTravel::LevelBand(level)]);
     rates.walkMinutesPerHour = walkMinutesPerHour;
     return rates;
 }

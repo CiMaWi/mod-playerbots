@@ -248,10 +248,6 @@ void EmitFromScope(Player* player, EventLog::EventType type, uint32 id, int64 am
     WorldLogWriter::Instance().OnEvent(player, type, EventLog::SourceWordOf(EventLog::CurrentSource()), id, amount);
 }
 
-// Set from OnPlayerBeforeLootMoney to the loot script's OnLootMoney on the thread that handles the loot window: the
-// money changes between them are the loot's gold (the looter's or the group's shares)
-thread_local bool lootMoneyOpen = false;
-
 // ItemIn for the item StoreNewItem stored just before this hook: reads the note, never the item (TakeStoredEntry)
 void EmitStoredItemIn(Player* player, Item* item, uint32 count, char const* source)
 {
@@ -411,7 +407,7 @@ public:
         if (!player)
             return;
 
-        if (amount > 0 && lootMoneyOpen)
+        if (amount > 0 && EventLog::lootMoneyOpen)
             EventLog::Emit(player, EventLog::EventType::GoldIn, "loot", 0, amount);
         else if (amount > 0)
             EmitFromScope(player, EventLog::EventType::GoldIn, 0, amount);
@@ -573,7 +569,7 @@ public:
         WorldLogWriter::Instance().OnLevelChanged(player, oldLevel);
     }
 
-    void OnPlayerBeforeLootMoney(Player* /*player*/, Loot* /*loot*/) override { lootMoneyOpen = true; }
+    void OnPlayerBeforeLootMoney(Player* /*player*/, Loot* /*loot*/) override { EventLog::lootMoneyOpen = true; }
 
     // Inside StoreNewItem, before the scripts' item hooks: the item is alive here (the core's callers use it after
     // this hook), so its entry is read now for the hooks below, which must not read the item
@@ -706,7 +702,7 @@ class WorldLogWriterLootScript : public LootScript
 public:
     WorldLogWriterLootScript() : LootScript("WorldLogWriterLootScript", {LOOTHOOK_ON_LOOT_MONEY}) {}
 
-    void OnLootMoney(Player* /*player*/, uint32 /*gold*/) override { lootMoneyOpen = false; }
+    void OnLootMoney(Player* /*player*/, uint32 /*gold*/) override { EventLog::lootMoneyOpen = false; }
 };
 }  // namespace
 
