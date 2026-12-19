@@ -27,6 +27,7 @@
 #include "Playerbots.h"
 #include "PlayerbotsDatabase.h"
 #include "StringFormat.h"
+#include "TestConstraints.h"
 #include "Timer.h"
 #include "WorldLog.h"
 #include "WorldThread.h"
@@ -87,13 +88,16 @@ WorldTravel::SlotBand const& BandOf(Player* bot)
     return sPlayerbotAIConfig.WorldTravel.SlotBands[WorldTravel::LevelBand(bot->GetLevel())];
 }
 
-// The decision row: e as the bot's rules read it, beside its band's e and the record's minutes
+// The decision row: e as the bot's rules read it, beside its band's e, the record's minutes and the copper of the hour
+// (a roll: the hour it closed; a login: the stored open hour)
 void WriteRate(Player* bot, WorldTravel::SlotMeasure const& measure, WorldTravel::SlotBand const& band,
-               std::string_view choice, std::string_view source)
+               std::string_view choice, std::string_view source, float hourCopper)
 {
     float const e = WorldTravel::CurrentRates(measure, band).EarnCopperPerMinute;
     WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Earn, choice, source, e,
-                       {{"band", static_cast<float>(band.EarnCopperPerMinute)}, {"minutes", measure.IncomeMinutes}});
+                       {{"band", static_cast<float>(band.EarnCopperPerMinute)},
+                        {"minutes", measure.IncomeMinutes},
+                        {"copper", hourCopper}});
 }
 }  // namespace
 
@@ -139,12 +143,21 @@ void OnMoney(Player* player, int32 amount)
     }
 
     uint32 const nowMs = getMSTime();
-    if (!WorldTravel::AddIncome(measure, band, nowMs, copper))
+    float hourCopper = measure.IncomeWindowCopper;
+    bool closed = WorldTravel::AddIncome(measure, band, nowMs, copper);
+    if (TestConstraints::ClosesEarnHour(botAI->testConstraints))
+    {
+        // earnhour (tests only): the open hour, this change's copper in it, reads as an hour old and closes now
+        measure.IncomeStartMs = nowMs - WorldTravel::MEASURE_WINDOW_MS;
+        hourCopper = measure.IncomeWindowCopper;
+        closed = WorldTravel::AddIncome(measure, band, nowMs, 0);
+    }
+    if (!closed)
         return;
 
     // A closed window: the rate changed, so the item use's cached e is read again, and the record is stored
     ItemUse::MarkUsableDirty(botAI);
-    WriteRate(player, measure, band, "roll", WorldTravel::Earn::SOURCE_OWN);
+    WriteRate(player, measure, band, "roll", WorldTravel::Earn::SOURCE_OWN, hourCopper);
     uint32 const guid = player->GetGUID().GetCounter();
     WorldTravel::Earn::Row const row = WorldTravel::Earn::RowOf(measure, nowMs);
     if (PlayerbotThreadCheck::IsWorldThread())
@@ -176,7 +189,8 @@ void OnLogin(Player* bot, PlayerbotAI* botAI)
         WorldTravel::AddIncome(measure, band, nowMs, 0);
     ItemUse::MarkUsableDirty(botAI);
     WriteRate(bot, measure, band, "login",
-              measure.HasIncome ? WorldTravel::Earn::SOURCE_STORED : WorldTravel::Earn::SOURCE_BAND);
+              measure.HasIncome ? WorldTravel::Earn::SOURCE_STORED : WorldTravel::Earn::SOURCE_BAND,
+              measure.IncomeWindowCopper);
 }
 
 void OnLogout(Player* bot, PlayerbotAI* botAI)

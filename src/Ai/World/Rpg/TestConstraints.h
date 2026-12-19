@@ -172,6 +172,9 @@ constexpr Set FIRSTFIGHT = Set{1} << 57;
 // economy EC2a: the planner's situation holds no assembly offer, so the bot takes none and answers none: a held
 // profession case is not called into another case's dungeon party (bit 60: 58 and 59 are combat foundation's)
 constexpr Set NOOFFER = Set{1} << 60;
+// economy EC4b: each money change closes the bot's open income hour with that change's copper in it, so a case
+// reads the hour's `decision earn roll` row at once instead of waiting an hour (bit 61)
+constexpr Set EARNHOUR = Set{1} << 61;
 constexpr std::uint32_t SLOW_PLAN_MS = 40 * 1000;
 constexpr Set FLY_FAILS = FLYFAIL | FLYABORT;
 
@@ -301,6 +304,9 @@ constexpr Row ROWS[] = {
     {"nooffer", Kind::Other, NOOFFER,
      "planner situation (PlannerService SituationOf): no assembly offer reaches the plan, the bot takes none; nothing "
      "to apply"},
+    {"earnhour", Kind::Other, EARNHOUR,
+     "income record (EarnFeed::OnMoney): each money change closes the open hour with its copper in it; nothing to "
+     "apply"},
 };
 
 constexpr Set BitsOf(Kind kind)
@@ -563,6 +569,8 @@ inline bool NearSpent(Set set) { return (set & NEARSPENT) != 0; }
 inline bool FirstFight(Set set) { return (set & FIRSTFIGHT) != 0; }
 // nooffer, read where the planner's situation is built (Goals::Situation::offers; nothing to apply or undo)
 inline bool SeesOffers(Set set) { return !(set & NOOFFER); }
+// earnhour, read where the money hook feeds the income record (EarnFeed::OnMoney; nothing to apply or undo)
+inline bool ClosesEarnHour(Set set) { return (set & EARNHOUR) != 0; }
 // asplayer, read by the follow rules (LegReadableAI, FillFollowers): the bot is followed as a player (nothing to
 // apply)
 inline bool FollowedAsPlayer(Set set) { return (set & ASPLAYER) != 0; }

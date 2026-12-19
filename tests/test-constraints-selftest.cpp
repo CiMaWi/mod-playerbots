@@ -486,6 +486,12 @@ bool RowWorks(Row const& row)
     if (name == "nooffer")
         return untouched && !SeesOffers(NOOFFER) && !SeesOffers(HOLD | NOOFFER) && SeesOffers(0) &&
                SeesOffers(STATES & ~NOOFFER) && SeesOffers(HOLD) && (NOOFFER & HOLD) == 0 && !EndsStatus(0, NOOFFER);
+    // Only earnhour closes the income hour at each money change (economy EC4b): nothing on the bot changes, the hold
+    // never sets it, it ends no status
+    if (name == "earnhour")
+        return untouched && ClosesEarnHour(EARNHOUR) && ClosesEarnHour(HOLD | EARNHOUR) && !ClosesEarnHour(0) &&
+               !ClosesEarnHour(STATES & ~EARNHOUR) && !ClosesEarnHour(HOLD) && (EARNHOUR & HOLD) == 0 &&
+               !EndsStatus(0, EARNHOUR);
     // Only quickorder quickens the bot's field orders (questing-4 QU55): nothing on the bot changes, the hold never
     // sets it, it ends no status
     if (name == "quickorder")
@@ -609,7 +615,7 @@ void TestTable()
               "shortgiveup, walkflush, casttrace, anypath, shortavoid, agedeath, passive, nofactory, "
               "freewalk, often, noprofession, ghoststall, slowplan, noauction, joins, nomeet, leavehold, nogrind, "
               "holder, bidleast, bidworth, bidend, flipper, noretreat, asplayer, redirect, nodraw, quickorder, "
-              "clientlog, steer, slow, qgroups, takequest, noleave, nearspent, firstfight, nooffer",
+              "clientlog, steer, slow, qgroups, takequest, noleave, nearspent, firstfight, nooffer, earnhour",
           "names: every row for refusals");
     Check(
         Parse("flyfail").set == FLYFAIL && Format(FLYFAIL | NOFIGHT) == "nofight,flyfail" && (FLY_FAILS & CHOICES) == 0,
