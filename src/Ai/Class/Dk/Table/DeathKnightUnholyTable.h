@@ -30,7 +30,11 @@ inline constexpr auto UnholyRows = spec::Rows(
     spec::Pet("raise dead").Instead("no pet"), spec::Pet("toggle pet spell").Instead("has pet"),
     spec::Pet("set pet stance").Instead("new pet"), spec::Pet("toggle pet spell").Instead("new pet"),
     // Rotation
-    AoeHeadRows, spec::Cooldown("army of the dead", spec::CooldownUse::Damage).Instead("army of the dead"),
+    AoeHeadRows, race::RaceCooldownRows,
+    // the runic power Arcane Torrent: the mana and energy forms share its name and keep the racials strategy
+    // (CF.218)
+    spec::Cooldown("arcane torrent", spec::CooldownUse::Damage),
+    spec::Cooldown("army of the dead", spec::CooldownUse::Damage),
     spec::Cooldown("death and decay", spec::CooldownUse::Damage), spec::Renewal("bone shield", Subject::Self),
     spec::Renewal("icy touch", Subject::TargetMine)
         .Instead("icy touch 3s")

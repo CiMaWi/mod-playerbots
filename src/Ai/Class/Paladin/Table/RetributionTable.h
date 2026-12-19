@@ -28,9 +28,8 @@ inline constexpr auto RetributionRows = spec::Rows(
     FleeHinderRows,
     // Rotation
     SnareRows, ThreatRows, WisdomSwapRows, spec::Aoe("divine storm", spec::Centre::Self, 3),
-    spec::Aoe("consecration", spec::Centre::Self, 3),
-    spec::Cooldown("avenging wrath", spec::CooldownUse::Damage).Instead("avenging wrath"), UtilityRows, SealRows,
-    AuraRows,
+    spec::Aoe("consecration", spec::Centre::Self, 3), race::RaceCooldownRows,
+    spec::Cooldown("avenging wrath", spec::CooldownUse::Damage), UtilityRows, SealRows, AuraRows,
     // the old defaults, each "healer dps" row right above the default of its old number; Judgement of Light stands
     // in for Judgement of Wisdom
     HealerDpsHammerOfWrath, spec::Spender("hammer of wrath"), HealerDpsHolyShock, spec::Spender("judgement of wisdom"),

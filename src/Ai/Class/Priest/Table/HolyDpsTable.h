@@ -32,7 +32,7 @@ inline constexpr auto HolyDpsRows = spec::Rows(
     // Flight (awareness AS12b): the hinders
     FleeHinderRows,
     // Rotation
-    RotationRows, ManaRows,
+    race::RaceCooldownRows, RotationRows, ManaRows,
     // option "shadow aoe"
     spec::Aoe("mind sear", spec::Centre::Target, 3).Option("shadow aoe"),
     // option "shadow debuff"

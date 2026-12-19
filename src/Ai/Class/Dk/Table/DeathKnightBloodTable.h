@@ -29,8 +29,11 @@ inline constexpr auto BloodRows = spec::Rows(
     FreeRows, race::RaceRows, FleeHinderRows,
     // Rotation
     AoeHeadRows, spec::Recover("blood tap", spec::Resource::Runes), DiseaseRows, EmpowerRow,
-    spec::Builder("death strike").When(spec::Trigger("high unholy rune")), PestilenceAoeRow,
-    spec::Cooldown("hysteria", spec::CooldownUse::Damage).Instead("hysteria no cd"), BloodBoilAoeRow,
+    spec::Builder("death strike").When(spec::Trigger("high unholy rune")), PestilenceAoeRow, race::RaceCooldownRows,
+    // the runic power Arcane Torrent: the mana and energy forms share its name and keep the racials strategy
+    // (CF.218)
+    spec::Cooldown("arcane torrent", spec::CooldownUse::Damage), spec::Cooldown("hysteria", spec::CooldownUse::Damage),
+    BloodBoilAoeRow,
     // Rune Strike whenever it can be cast: only after a dodge or parry
     spec::Spender("rune strike"), HornRows,
     // the old defaults; Blood Strike where Heart Strike is not known

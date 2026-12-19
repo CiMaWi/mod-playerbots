@@ -11,7 +11,9 @@
 
 // The racials of every class table: one shared list each table takes once, between its move rows and its heal rows; a
 // row of a racial the bot does not have stands as unknown. A freeing racial is one Free row with the mechanics it ends
-// (CF.191, CF.192). The "racials" strategy no longer holds these five (one owner per tool)
+// (CF.191, CF.192). The "racials" strategy no longer holds these five (one owner per tool). RaceCooldownRows is the
+// second list, of the damage racials: a Cooldown row belongs to the Rotation band, so each table takes it there beside
+// its own damage cooldowns (CF.218)
 
 namespace race
 {
@@ -26,6 +28,10 @@ inline constexpr auto RaceRows = spec::Rows(
     // Heal: Gift of the Naaru and Lifeblood on the bot itself, by the defensive rule at the medium tier (CF.189)
     spec::Heal("gift of the naaru", spec::HealthTier::Medium, spec::HealScope::Self),
     spec::Heal("lifeblood", spec::HealthTier::Medium, spec::HealScope::Self));
+
+// Rotation: Blood Fury and Berserking, used by the big-cooldown rule with their own ids (use Damage)
+inline constexpr auto RaceCooldownRows = spec::Rows(spec::Cooldown("blood fury", spec::CooldownUse::Damage),
+                                                    spec::Cooldown("berserking", spec::CooldownUse::Damage));
 }  // namespace race
 
 #endif

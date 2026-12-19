@@ -29,10 +29,10 @@ inline constexpr auto ElementalRows = spec::Rows(
     FleeThunderstormRow, race::RaceRows,
     // Rotation
     PetRows, spec::Renewal("call of the elements", Subject::Totem).Instead("call of the elements"), CasterTotemRows,
-    spec::Cooldown("heroism", spec::CooldownUse::Damage).Instead("heroism").Option("boost"),
-    spec::Cooldown("bloodlust", spec::CooldownUse::Damage).Instead("bloodlust").Option("boost"),
+    race::RaceCooldownRows, spec::Cooldown("heroism", spec::CooldownUse::Damage).Option("boost"),
+    spec::Cooldown("bloodlust", spec::CooldownUse::Damage).Option("boost"),
     spec::Cooldown("elemental mastery", spec::CooldownUse::Damage).When(spec::Trigger("elemental mastery")),
-    spec::Cooldown("fire elemental totem", spec::CooldownUse::Damage).Instead("fire elemental totem").Option("boost"),
+    spec::Cooldown("fire elemental totem", spec::CooldownUse::Damage).Option("boost"),
     spec::Aoe("fire nova", spec::Centre::Totem, 3).Option("aoe"), spec::Renewal("water shield", Subject::Self),
     spec::Renewal("lightning shield", Subject::Self).Requires(NotKnows("water shield")),
     spec::Recover("thunderstorm", spec::ManaTier::High),

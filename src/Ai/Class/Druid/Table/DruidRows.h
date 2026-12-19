@@ -57,8 +57,7 @@ inline constexpr auto RebirthRow =
     spec::Rows(spec::Cooldown("rebirth", spec::CooldownUse::Revive).When(spec::Trigger("combat party member dead")));
 
 // Option "boost", feral: Berserk when a burst is due
-inline constexpr auto BerserkRow =
-    spec::Rows(spec::Cooldown("berserk", spec::CooldownUse::Damage).Instead("berserk").Option("boost"));
+inline constexpr auto BerserkRow = spec::Rows(spec::Cooldown("berserk", spec::CooldownUse::Damage).Option("boost"));
 
 // Option "aoe": Hurricane on three enemies (the base ends its channel once the row's count no longer holds, CF.81)
 inline constexpr auto HurricaneRows = spec::Rows(spec::Aoe("hurricane", spec::Centre::Ground, 3).Option("aoe"));

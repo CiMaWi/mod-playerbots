@@ -41,7 +41,8 @@ inline constexpr auto HolyRows = spec::Rows(
     // Rotation: Beacon of Light and Sacred Shield on the main tank, then the cooldowns
     SnareRows, spec::Renewal("beacon of light on main tank", Subject::Party).Instead("beacon of light on main tank"),
     spec::Renewal("sacred shield on main tank", Subject::Party).Instead("sacred shield on main tank"), ThreatRows,
-    spec::Cooldown("avenging wrath", spec::CooldownUse::Damage).Instead("medium group heal setting"),
+    race::RaceCooldownRows,
+    spec::Cooldown("avenging wrath", spec::CooldownUse::Damage).When(spec::Trigger("medium group heal setting")),
     spec::Recover("divine illumination", spec::ManaTier::Medium), CcRows,
     spec::Recover("divine favor", spec::ManaTier::Low), PleaRows, HolySealRows, AuraRows,
     // option "healer dps", then the old default

@@ -24,9 +24,9 @@ inline constexpr auto FrostfireRows = spec::Rows(
     // Rotation
     ManaRows, FireAoeRows, CcRow, HotStreakRow, AoeRows, BombAttackersRow, ArmorRows, FireDebuffRows,
     // option "boost": Combustion, Icy Veins, Mirror Image
-    spec::Cooldown("combustion", spec::CooldownUse::Damage).Instead("combustion").Option("boost"),
-    spec::Cooldown("icy veins", spec::CooldownUse::Damage).Instead("icy veins").Option("boost"),
-    spec::Cooldown("mirror image", spec::CooldownUse::Damage).Instead("mirror image").Option("boost"),
+    race::RaceCooldownRows, spec::Cooldown("combustion", spec::CooldownUse::Damage).Option("boost"),
+    spec::Cooldown("icy veins", spec::CooldownUse::Damage).Option("boost"),
+    spec::Cooldown("mirror image", spec::CooldownUse::Damage).Option("boost"),
     // the old defaults; Fireball where Frostfire Bolt cannot be cast, Fire Blast while moving
     spec::Spender("frostfire bolt"), spec::Spender("fireball"), spec::Spender("fire blast"),
     // Filler

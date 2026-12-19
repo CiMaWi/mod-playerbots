@@ -31,8 +31,8 @@ inline constexpr auto BalanceRows = spec::Rows(
     spec::Pet("toggle pet spell").Instead("new pet").Option("boost"),
     // Rotation
     CcRows, GraspRow, spec::Renewal("faerie fire", Subject::Target), RebirthRow,
-    spec::Recover("innervate", spec::ManaTier::Medium),
-    spec::Cooldown("force of nature", spec::CooldownUse::Damage).Instead("force of nature").Option("boost"),
+    spec::Recover("innervate", spec::ManaTier::Medium), race::RaceCooldownRows,
+    spec::Cooldown("force of nature", spec::CooldownUse::Damage).Option("boost"),
     spec::Cooldown("starfall", spec::CooldownUse::Damage).When(spec::Trigger("starfall")).Option("aoe"), HurricaneRows,
     // Eclipse: Wrath on the solar, Starfire on the lunar
     spec::Proc("wrath", "eclipse (solar)"), spec::Proc("starfire", "eclipse (lunar)"),

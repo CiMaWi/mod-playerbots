@@ -34,8 +34,8 @@ inline constexpr auto FrostRows = spec::Rows(
     spec::Cooldown("cold snap", spec::CooldownUse::Reset)
         .When(spec::Trigger("icy veins on cd"), spec::Trigger("deep freeze on cd"))
         .Option("boost"),
-    spec::Cooldown("icy veins", spec::CooldownUse::Damage).Instead("icy veins").Option("boost"),
-    spec::Cooldown("mirror image", spec::CooldownUse::Damage).Instead("mirror image").Option("boost"), AoeRows,
+    race::RaceCooldownRows, spec::Cooldown("icy veins", spec::CooldownUse::Damage).Option("boost"),
+    spec::Cooldown("mirror image", spec::CooldownUse::Damage).Option("boost"), AoeRows,
     spec::Aoe("cone of cold", spec::Centre::Self, 2).Option("aoe"),
     // Brain Freeze: Frostfire Bolt, Fireball where it is not learned
     spec::Proc("frostfire bolt", "fireball!"), spec::Proc("fireball", "fireball!"), ArmorRows,

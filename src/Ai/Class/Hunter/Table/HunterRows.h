@@ -46,15 +46,14 @@ inline constexpr auto PetRows = spec::Rows(spec::Pet("mend pet").Instead("hunter
 
 // The traps at an enemy in melee, ammunition, the mark, Rapid Fire and the mana aspect; Survival's Lock and Load rows
 // follow them
-inline constexpr auto UpkeepRows =
-    spec::Rows(spec::Spender("explosive trap").When(spec::Trigger("enemy within melee")),
-               spec::Spender("immolation trap").When(spec::Trigger("enemy within melee")),
-               // the ammunition the shots spend, equipped in the fight on a cast refused for it (CF.57, CF.78)
-               spec::Recover("equip upgrades packet action", spec::Resource::Ammo).When(spec::Trigger("no ammo")),
-               spec::Renewal("hunter's mark", Subject::TargetMine),
-               spec::Cooldown("rapid fire", spec::CooldownUse::Damage).Instead("rapid fire"),
-               spec::Cooldown("readiness", spec::CooldownUse::Reset).Instead("rapid fire"),
-               spec::Renewal("aspect of the viper", Subject::Self).Instead("aspect of the viper"));
+inline constexpr auto UpkeepRows = spec::Rows(
+    spec::Spender("explosive trap").When(spec::Trigger("enemy within melee")),
+    spec::Spender("immolation trap").When(spec::Trigger("enemy within melee")),
+    // the ammunition the shots spend, equipped in the fight on a cast refused for it (CF.57, CF.78)
+    spec::Recover("equip upgrades packet action", spec::Resource::Ammo).When(spec::Trigger("no ammo")),
+    spec::Renewal("hunter's mark", Subject::TargetMine), spec::Cooldown("rapid fire", spec::CooldownUse::Damage),
+    spec::Cooldown("readiness", spec::CooldownUse::Reset).Instead("rapid fire"),
+    spec::Renewal("aspect of the viper", Subject::Self).Instead("aspect of the viper"));
 
 // Misdirection, the options' rows at their old places, the melee answers and the aspects, the snares last
 inline constexpr auto UtilityRows = spec::Rows(

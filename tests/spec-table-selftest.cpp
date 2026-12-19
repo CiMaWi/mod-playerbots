@@ -1398,6 +1398,48 @@ void TestFreeRows()
           "the class tools: berserker rage in the three warrior tables, heroic fury in fury, blink in the four mage "
           "tables, hand of freedom in the four paladin tables, lichborne in the three death knight tables");
 }
+// CF17e (CF.216, CF.218, CF.221): over the 33 class tables, no Cooldown row of use Damage carries Instead (the rule
+// owns every one; the rows of other uses may), and every table holds the racial damage rows once, in the Rotation band;
+// the death knight tables add the runic power Arcane Torrent, no other table has a row of it
+void TestCooldownRows()
+{
+    std::vector<spec::TableView> const tables = RealTables();
+    std::vector<std::string> insteadRows;
+    std::vector<std::string> racialFaults;
+    for (size_t t = 0; t < tables.size(); ++t)
+    {
+        spec::TableView const& table = tables[t];
+        size_t bloodFury = 0;
+        size_t berserking = 0;
+        size_t torrent = 0;
+        bool rotation = true;
+        for (size_t i = 0; i < table.count; ++i)
+        {
+            spec::Row const& row = table.rows[i];
+            if (row.kind != spec::Kind::Cooldown || row.use != spec::CooldownUse::Damage)
+                continue;
+            std::string const action(row.action);
+            if (!row.instead.empty())
+                insteadRows.push_back(std::string(table.name) + ":" + action);
+            if (action == "blood fury" || action == "berserking" || action == "arcane torrent")
+                rotation = rotation && spec::BandOf(row.kind) == spec::Band::Rotation;
+            bloodFury += action == "blood fury";
+            berserking += action == "berserking";
+            torrent += action == "arcane torrent";
+        }
+        size_t const knight = t < 3;  // RealTables lists the three death knight tables first (two tables share a name)
+        if (bloodFury != 1 || berserking != 1 || !rotation || torrent != knight)
+            racialFaults.push_back(std::string(table.name));
+    }
+    Check(!tables.empty() && insteadRows.empty(),
+          "no Cooldown row of use Damage carries Instead in any class table" +
+              (insteadRows.empty() ? std::string() : " (not: " + insteadRows.front() + ")"));
+    Check(!tables.empty() && racialFaults.empty(),
+          "every class table holds Blood Fury and Berserking once as Damage rows in the Rotation band, the death "
+          "knight tables the runic Arcane Torrent too" +
+              (racialFaults.empty() ? std::string() : " (not: " + racialFaults.front() + ")"));
+}
+
 }  // namespace
 
 int main()
@@ -1425,6 +1467,7 @@ int main()
     TestHealYieldGate();
     TestSelfHealRows();
     TestFreeRows();
+    TestCooldownRows();
     std::printf("%d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

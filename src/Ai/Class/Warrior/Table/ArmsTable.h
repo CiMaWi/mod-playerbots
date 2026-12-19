@@ -41,8 +41,8 @@ inline constexpr auto ArmsRows = spec::Rows(
     // the action is no debuff action: the old trigger keeps the rule
     spec::Renewal("mortal strike", spec::Subject::Target).Instead("mortal strike"),
     // Bloodrage on a cast refused for rage, above its health bound (CF.78)
-    spec::Recover("bloodrage", spec::Resource::Rage).When(spec::Trigger("bloodrage")),
-    spec::Cooldown("death wish", spec::CooldownUse::Damage).Instead("death wish"), DemoralizingShoutAoe,
+    spec::Recover("bloodrage", spec::Resource::Rage).When(spec::Trigger("bloodrage")), race::RaceCooldownRows,
+    spec::Cooldown("death wish", spec::CooldownUse::Damage), DemoralizingShoutAoe,
     spec::Spender("slam").When(spec::PowerAtLeast(60)), spec::Spender("heroic strike").When(spec::PowerAtLeast(60)),
     // the snare of an enemy that runs or goes for a group member, answered with Hamstring alone (WARRIOR-08, CF.20)
     spec::Control("hamstring").Instead("hamstring"), CleaveAoe,

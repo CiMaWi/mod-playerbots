@@ -36,8 +36,8 @@ inline constexpr auto ProtectionRows = spec::Rows(
     // Rotation; Thunder Clap's action is no debuff action: the old trigger keeps the rule
     spec::Renewal("thunder clap", spec::Subject::Target).Instead("thunder clap"),
     spec::Renewal("shield block", spec::Subject::Self), spec::Control("concussion blow").Instead("concussion blow"),
-    spec::Spender("victory rush").When(spec::Trigger("victory rush")), spec::Proc("shield slam", "sword and board"),
-    spec::Renewal("commanding shout", spec::Subject::Self),
+    race::RaceCooldownRows, spec::Spender("victory rush").When(spec::Trigger("victory rush")),
+    spec::Proc("shield slam", "sword and board"), spec::Renewal("commanding shout", spec::Subject::Self),
     spec::Renewal("battle shout", spec::Subject::Self).When(spec::Lacks("commanding shout")),
     spec::Renewal("vigilance", spec::Subject::Party).Instead("vigilance"), SweepingStrikesAoe, BladestormAoe,
     ThunderClapAoe, ShockwaveOnSnareTarget, ShockwaveAoe, spec::Aoe("challenging shout", spec::Centre::Self, 4),

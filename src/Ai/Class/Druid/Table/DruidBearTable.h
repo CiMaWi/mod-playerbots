@@ -31,7 +31,7 @@ inline constexpr auto BearRows = spec::Rows(
     // Flight (awareness AS12b): the move tools, the racials, the hinders
     race::RaceRows,
     // Rotation, at its head: the hold; Nature's Grasp; Berserk (option "boost")
-    CcRows, GraspRow, BerserkRow,
+    CcRows, GraspRow, race::RaceCooldownRows, BerserkRow,
     // Challenging Roar on four enemies, Mangle while Berserk lasts, Demoralizing Roar on three, Swipe on two
     spec::Aoe("challenging roar", spec::Centre::Self, 4), spec::Proc("mangle (bear)", "berserk"),
     spec::Aoe("demoralizing roar", spec::Centre::Self, 3), spec::Aoe("swipe (bear)", spec::Centre::Self, 2),

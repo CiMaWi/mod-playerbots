@@ -31,11 +31,9 @@ inline constexpr auto EnhancementRows = spec::Rows(
     spec::Renewal("call of the elements", Subject::Totem)
         .Instead("call of the elements")
         .When(spec::Trigger("enemy within melee")),
-    CasterTotemRows, spec::Cooldown("heroism", spec::CooldownUse::Damage).Instead("heroism").Option("boost"),
-    spec::Cooldown("bloodlust", spec::CooldownUse::Damage).Instead("bloodlust").Option("boost"),
-    spec::Cooldown("fire elemental totem melee", spec::CooldownUse::Damage)
-        .Instead("fire elemental totem")
-        .Option("boost"),
+    CasterTotemRows, race::RaceCooldownRows, spec::Cooldown("heroism", spec::CooldownUse::Damage).Option("boost"),
+    spec::Cooldown("bloodlust", spec::CooldownUse::Damage).Option("boost"),
+    spec::Cooldown("fire elemental totem melee", spec::CooldownUse::Damage).Option("boost"),
     spec::Aoe("fire nova", spec::Centre::Totem, 3).Option("aoe"),
     spec::Recover("shamanistic rage", spec::ManaTier::Medium),
     // Maelstrom Weapon's instant casts: at five stacks, then at four

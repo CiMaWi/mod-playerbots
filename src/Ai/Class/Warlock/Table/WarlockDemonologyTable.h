@@ -28,7 +28,7 @@ inline constexpr auto DemonologyRows = spec::Rows(
     race::RaceRows, FleeHinderRows,
     // Rotation: Demonic Empowerment on the pet first, then the mana and shard upkeep
     spec::Pet("demonic empowerment").Instead("demonic empowerment"), TapRow, ShardRows, CcRows, GlyphTapRow, CurseRows,
-    spec::Cooldown("metamorphosis", spec::CooldownUse::Damage).Instead("metamorphosis"), TankRows, ImmolationAuraRow,
+    race::RaceCooldownRows, spec::Cooldown("metamorphosis", spec::CooldownUse::Damage), TankRows, ImmolationAuraRow,
     // Demon Charge while Immolation Aura is up
     spec::Cooldown("demon charge", spec::CooldownUse::Move).Instead("immolation aura active"), AoeRows,
     spec::Renewal("corruption on attacker", Subject::Attacker).Instead("corruption on attacker"),
