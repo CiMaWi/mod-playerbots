@@ -4221,17 +4221,9 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
     }
     else if (spellInfo->Targets & TARGET_FLAG_DEST_LOCATION)
     {
-        // CF14a (CF.126 4): an area spell at the bot's own target lands on the ground place its row counted (the
-        // attacker with the most attackers round it, "area ground"); a unit another caller names stays the place
-        Unit* place = target;
-        if (target != bot && target == aiObjectContext->GetValue<Unit*>("current target")->Get())
-        {
-            ObjectGuid const best =
-                aiObjectContext->GetValue<ObjectGuid>("area ground", static_cast<int32>(spellId))->Get();
-            if (Unit* const unit = GetUnit(best))
-                place = unit;
-        }
-        targets.SetDst(*place);
+        // CF14a (CF.126 4): an area spell at the bot's own target lands on the ground place its row counted; the
+        // cast gate asks the same place (GroundPlaceOf, CF14c8)
+        targets.SetDst(*GroundPlaceOf(this, spellInfo, target));
     }
     else if (spellInfo->Targets & TARGET_FLAG_SOURCE_LOCATION)
     {
@@ -4349,10 +4341,14 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
         atImmune = IsPvpTestCcGroup(drGroup) && target != bot && target->IsPlayer() &&
                    target->GetDiminishing(static_cast<DiminishingGroup>(drGroup)) == DIMINISHING_LEVEL_IMMUNE;
     }
-    // CF.247: a traced bot's press, read before an instant spell's hits
-    CombatRecord::Press const press = CombatRecord::Any() && combatRecord
-                                          ? CombatRecord::PressBefore(this, spellInfo, targets.GetUnitTarget(), nullptr)
-                                          : CombatRecord::Press{};
+    // CF.247: a traced bot's press, read before an instant spell's hits; a ground spell's at the place it lands on
+    float dst[3] = {0.0f, 0.0f, 0.0f};
+    if (targets.HasDst())
+        targets.GetDstPos()->GetPosition(dst[0], dst[1], dst[2]);
+    CombatRecord::Press const press =
+        CombatRecord::Any() && combatRecord
+            ? CombatRecord::PressBefore(this, spellInfo, targets.GetUnitTarget(), targets.HasDst() ? dst : nullptr)
+            : CombatRecord::Press{};
 
     SpellCastResult result = spell->prepare(&targets);
 

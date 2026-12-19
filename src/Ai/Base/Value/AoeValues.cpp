@@ -335,10 +335,24 @@ bool AreaHoldsHeld(PlayerbotAI* botAI, AreaRules::Area const& area)
     return false;
 }
 
+Unit* GroundPlaceOf(PlayerbotAI* botAI, SpellInfo const* spellInfo, Unit* target)
+{
+    if (!botAI || !spellInfo || !target || target == botAI->GetBot() ||
+        target != botAI->GetAiObjectContext()->GetValue<Unit*>("current target")->Get())
+        return target;
+    ObjectGuid const best =
+        botAI->GetAiObjectContext()->GetValue<ObjectGuid>("area ground", static_cast<int32>(spellInfo->Id))->Get();
+    Unit* const unit = botAI->GetUnit(best);
+    return unit ? unit : target;
+}
+
 bool HeldInCastArea(PlayerbotAI* botAI, SpellInfo const* spellInfo, Unit* target, AreaRules::Point const* point)
 {
+    Unit* at = target;
+    if (target && !point && (spellInfo->Targets & TARGET_FLAG_DEST_LOCATION))
+        at = GroundPlaceOf(botAI, spellInfo, target);
     AreaRules::Area area;
-    return CastAreaOf(botAI->GetBot(), spellInfo, target, point, true, area) && AreaHoldsHeld(botAI, area);
+    return CastAreaOf(botAI->GetBot(), spellInfo, at, point, true, area) && AreaHoldsHeld(botAI, area);
 }
 
 bool AreaIsCone(SpellInfo const* spellInfo)

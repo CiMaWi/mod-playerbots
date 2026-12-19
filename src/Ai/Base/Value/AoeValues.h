@@ -37,7 +37,12 @@ bool CastAreaOf(Player* bot, SpellInfo const* spellInfo, Unit* target, AreaRules
 // The area holds one of the bot's attackers under a control damage breaks (CombatTarget::BreakableControl)
 bool AreaHoldsHeld(PlayerbotAI* botAI, AreaRules::Area const& area);
 
-// The cast gate's area test (CF.169 (1)): the cast's damaging area at its own centre holds such an attacker
+// The unit a ground spell aimed at `target` lands on (CF14a, CF.126 4): for the bot's own target the attacker with the
+// most attackers round it ("area ground"); a unit another caller names stays the place
+Unit* GroundPlaceOf(PlayerbotAI* botAI, SpellInfo const* spellInfo, Unit* target);
+
+// The cast gate's area test (CF.169 (1)): the cast's damaging area at its own centre holds such an attacker; a ground
+// spell at a unit asks it at the place the cast lands on (GroundPlaceOf, CF14c8)
 bool HeldInCastArea(PlayerbotAI* botAI, SpellInfo const* spellInfo, Unit* target, AreaRules::Point const* point);
 // The spell aims a cone from its caster: the press faces its target (CF.126 2)
 bool AreaIsCone(SpellInfo const* spellInfo);
