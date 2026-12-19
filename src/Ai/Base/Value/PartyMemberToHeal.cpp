@@ -10,6 +10,7 @@
 #include "BotTactics.h"
 #include "DefensiveTacticStrategy.h"
 #include "Playerbots.h"
+#include "ReachRule.h"
 #include "ServerFacade.h"
 #include "TacticIds.h"
 
@@ -55,7 +56,7 @@ Unit* PartyMemberToHeal::Calculate()
         for (ObjectGuid const& focusHealTarget : focusHealTargets)
         {
             Player* player = ObjectAccessor::FindPlayer(focusHealTarget);
-            if (!player || !player->IsInWorld() || !player->IsAlive() || !player->IsInSameGroupWith(bot))
+            if (!player || !ReachRule::InReach(bot, player) || !player->IsAlive() || !player->IsInSameGroupWith(bot))
                 continue;
 
             float health = player->GetHealthPct();
@@ -76,9 +77,8 @@ Unit* PartyMemberToHeal::Calculate()
         return (Unit*)calc.param;
     }
 
-    for (GroupReference* gref = group->GetFirstMember(); gref; gref = gref->next())
+    for (Player* player : ReachRule::MembersInReach(bot))
     {
-        Player* player = gref->GetSource();
         if (!player || player->IsGameMaster())
             continue;
         if (player && player->IsAlive())
@@ -155,9 +155,8 @@ Unit* HealerLowMana::Calculate()
 
     MinValueCalculator calc(100);
 
-    for (GroupReference* gref = group->GetFirstMember(); gref; gref = gref->next())
+    for (Player* player : ReachRule::MembersInReach(bot))
     {
-        Player* player = gref->GetSource();
         if (!player || player == bot)
             continue;
         if (player->IsGameMaster() || !player->IsAlive())
@@ -187,9 +186,8 @@ Unit* PartyMemberToProtect::Calculate()
     constexpr float protectHealthPct = 30.0f;
     MinValueCalculator calc(protectHealthPct);
 
-    for (GroupReference* gref = group->GetFirstMember(); gref; gref = gref->next())
+    for (Player* player : ReachRule::MembersInReach(bot))
     {
-        Player* player = gref->GetSource();
         if (!player || player == bot)
             continue;
         if (player->IsGameMaster() || !player->IsAlive())

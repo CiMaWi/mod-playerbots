@@ -9,6 +9,7 @@
 #include "GridNotifiers.h"
 #include "GridNotifiersImpl.h"
 #include "Playerbots.h"
+#include "ReachRule.h"
 
 bool TravelAction::Execute(Event /*event*/)
 {
@@ -65,7 +66,7 @@ bool MoveToDarkPortalAction::Execute(Event /*event*/)
     if (bot->GetGroup())
     {
         if (bot->GetGroup()->GetLeaderGUID() != bot->GetGUID() &&
-            !GET_PLAYERBOT_AI(GET_PLAYERBOT_AI(bot)->GetGroupLeader()))
+            !GET_PLAYERBOT_AI(ReachRule::GroupLeaderAnyReach(botAI)))
             return false;
     }
 

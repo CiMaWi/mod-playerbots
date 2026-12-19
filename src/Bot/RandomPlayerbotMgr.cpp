@@ -57,6 +57,7 @@
 #include "RaceMgr.h"
 #include "Random.h"
 #include "RandomPlayerbotFactory.h"
+#include "ReachRule.h"
 #include "ServerFacade.h"
 #include "SharedDefines.h"
 #include "StallLog.h"
@@ -1791,10 +1792,11 @@ bool RandomPlayerbotMgr::ProcessBot(uint32 bot)
             if (!sRandomPlayerbotMgr.IsRandomBot(player))
                 update = false;
 
-            if (player->GetGroup() && botAI->GetGroupLeader())
+            Player* const groupLeader = ReachRule::GroupLeaderAnyReach(botAI);
+            if (player->GetGroup() && groupLeader)
             {
-                PlayerbotAI* groupLeaderBotAI = GET_PLAYERBOT_AI(botAI->GetGroupLeader());
-                if (!groupLeaderBotAI || IsSelfBot(botAI->GetGroupLeader()))
+                PlayerbotAI* groupLeaderBotAI = GET_PLAYERBOT_AI(groupLeader);
+                if (!groupLeaderBotAI || IsSelfBot(groupLeader))
                     update = false;
             }
 

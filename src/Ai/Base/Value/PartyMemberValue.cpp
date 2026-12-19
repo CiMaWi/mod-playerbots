@@ -9,6 +9,7 @@
 #include "Group.h"
 #include "Pet.h"
 #include "PlayerbotAI.h"
+#include "ReachRule.h"
 #include "ServerFacade.h"
 #include "Spell.h"
 
@@ -68,13 +69,13 @@ Unit* PartyMemberValue::FindPartyMember(FindPlayerPredicate& predicate, bool /*i
     std::vector<Player*> tanks;
     std::vector<Player*> others;
     std::vector<Player*> masters;
-    if (master)
+    if (master && ReachRule::InReach(bot, master))
         masters.push_back(master);
 
     for (ObjectGuid const guid : nearestGroupPlayers)
     {
         Player* player = botAI->GetPlayer(guid);
-        if (!player)
+        if (!player || !ReachRule::InReach(bot, player))
             continue;
 
         if (PlayerbotAI::IsHeal(player))

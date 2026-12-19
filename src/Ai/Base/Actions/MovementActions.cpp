@@ -47,6 +47,7 @@
 #include "PositionValue.h"
 #include "PvpTestCounters.h"
 #include "Random.h"
+#include "ReachRule.h"
 #include "ServerFacade.h"
 #include "SharedDefines.h"
 #include "SpellAuraEffects.h"
@@ -967,7 +968,8 @@ void MovementAction::UpdateMovementState()
     if (!isCurrentlyRestricted && bot->IsAlive())
     {
         // state flags
-        const auto master = botAI ? botAI->GetMaster() : nullptr;
+        // A master beyond the reach is unread (map chunks MC24): as without one
+        Player* const master = botAI && ReachRule::InReach(bot, botAI->GetMaster()) ? botAI->GetMaster() : nullptr;
         const auto liquidState = bot->GetLiquidData().Status;
         const float gZ = bot->GetMapWaterOrGroundLevel(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ());
         const bool onGroundZ = bot->GetPositionZ() < gZ + 1.f;
@@ -1318,7 +1320,8 @@ void MovementAction::SetNextMovementDelay(float delayMillis)
 
 bool MovementAction::Flee(Unit* target)
 {
-    Player* master = GetMaster();
+    // A master beyond the reach is no place to flee to and is unread (map chunks MC24)
+    Player* master = ReachRule::InReach(bot, GetMaster()) ? GetMaster() : nullptr;
     if (!target)
         target = master;
 

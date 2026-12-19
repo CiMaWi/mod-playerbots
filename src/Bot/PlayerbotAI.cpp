@@ -38,6 +38,7 @@
 #include "ChannelMgr.h"
 #include "CharacterPackets.h"
 #include "ChatHelper.h"
+#include "ChunkPass.h"
 #include "ClassQuestCompletion.h"
 #include "CombatNames.h"
 #include "CastBreakRules.h"
@@ -107,6 +108,8 @@
 #include "RBAC.h"
 #include "RaceMgr.h"
 #include "RandomPlayerbotMgr.h"
+#include "ReachCounter.h"
+#include "ReachRule.h"
 #include "ReactionEngine.h"
 #include "SayAction.h"
 #include "Scene.h"
@@ -993,7 +996,7 @@ void PlayerbotAI::UpdateAIGroupMaster()
             {
                 botAI->ChangeStrategy("+follow", BOT_STATE_NON_COMBAT);
 
-                if (botAI->GetMaster() == botAI->GetGroupLeader())
+                if (botAI->GetMaster() == ReachRule::GroupLeaderAnyReach(botAI))
                     botAI->TellMaster(PlayerbotTextMgr::instance().GetBotTextOrDefault(
                         "hello_follow", "Hello, I follow you!", {}));
                 else
@@ -5076,7 +5079,7 @@ Player* PlayerbotAI::FindNewMaster()
     if (!group)
         return nullptr;
 
-    Player* groupLeader = GetGroupLeader();
+    Player* groupLeader = ReachRule::GroupLeaderAnyReach(this);
     PlayerbotAI* leaderBotAI = GET_PLAYERBOT_AI(groupLeader);
     if (!leaderBotAI || IsSelfBot(groupLeader))
         return groupLeader;
@@ -5121,14 +5124,53 @@ bool PlayerbotAI::HasGameClientMaster() { return IsRealPlayer(master) || IsSelfB
 
 bool PlayerbotAI::IsSkillExempt() { return sPlayerbotAIConfig.Skill.ExemptRealMasterBots && HasGameClientMaster(); }
 
-Player* PlayerbotAI::GetGroupLeader()
+Player* ReachRule::GroupLeaderAnyReach(PlayerbotAI* botAI)
 {
+    Player* const bot = botAI ? botAI->GetBot() : nullptr;
+    if (!bot)
+        return nullptr;
+
     if (!bot->InBattleground())
         if (Group* group = bot->GetGroup())
             if (Player* player = ObjectAccessor::FindPlayer(group->GetLeaderGUID()))
                 return player;
 
-    return master;
+    return botAI->GetMaster();
+}
+
+// Within reach only (map chunks MC24, R5): a far leader's whereabouts come from GroupPlaces
+Player* PlayerbotAI::GetGroupLeader()
+{
+    Player* const leader = ReachRule::GroupLeaderAnyReach(this);
+    return ReachRule::InReach(bot, leader) ? leader : nullptr;
+}
+
+bool ReachRule::InReach(Player const* bot, WorldObject const* object)
+{
+    if (!object || !bot)
+        return false;
+
+    Map const* const map = bot->FindMap();
+    bool const sameMap = map && object->FindMap() == map;
+    bool const inTask = sameMap && ChunkPass::TaskOn(*map);
+    return Decide(object->IsInWorld(), sameMap, inTask, inTask && ReachCounter::Far(*bot, *object));
+}
+
+std::vector<Player*> ReachRule::MembersInReach(Player* bot)
+{
+    std::vector<Player*> members;
+    Group const* const group = bot ? bot->GetGroup() : nullptr;
+    if (!group)
+    {
+        if (bot)
+            members.push_back(bot);
+        return members;
+    }
+
+    for (GroupReference const* ref = group->GetFirstMember(); ref; ref = ref->next())
+        if (Player* const member = ref->GetSource(); member && InReach(bot, member))
+            members.push_back(member);
+    return members;
 }
 
 uint32 PlayerbotAI::GetFixedBotNumber(uint32 maxNum)
@@ -6772,13 +6814,11 @@ uint8 PlayerbotAI::FindEquipSlot(ItemTemplate const* proto, uint32 slot, bool sw
 
 bool PlayerbotAI::IsSafe(Player* player)
 {
-    return player && player->GetMapId() == bot->GetMapId() && player->GetInstanceId() == bot->GetInstanceId() &&
-           !player->IsBeingTeleported();
+    return player && ReachRule::InReach(bot, player) && !player->IsBeingTeleported();
 }
 bool PlayerbotAI::IsSafe(WorldObject* obj)
 {
-    return obj && obj->GetMapId() == bot->GetMapId() && obj->GetInstanceId() == bot->GetInstanceId() &&
-           (!obj->IsPlayer() || !((Player*)obj)->IsBeingTeleported());
+    return obj && ReachRule::InReach(bot, obj) && (!obj->IsPlayer() || !((Player*)obj)->IsBeingTeleported());
 }
 ChatChannelSource PlayerbotAI::GetChatChannelSource(Player* bot, uint32 type, std::string channelName)
 {

@@ -20,6 +20,7 @@
 #include "Playerbots.h"
 #include "QuestFieldExec.h"
 #include "QuestGroupBoard.h"
+#include "ReachRule.h"
 #include "ReputationMgr.h"
 #include "ServerFacade.h"
 #include "SharedDefines.h"
@@ -61,8 +62,8 @@ Unit* GrindTargetValue::FindTargetForGrinding(uint32 assistCount, bool& picked)
     Group* group = bot->GetGroup();
     Player* master = GetMaster();
 
-    if (master && (master == bot || master->GetMapId() != bot->GetMapId() || master->IsBeingTeleported() ||
-                   !GET_PLAYERBOT_AI(master)))
+    if (master &&
+        (master == bot || !ReachRule::InReach(bot, master) || master->IsBeingTeleported() || !GET_PLAYERBOT_AI(master)))
         master = nullptr;
 
     // Groups and guilds WS18e: out of combat the attackers are a mate's, whose fight is the quest look's there
@@ -167,11 +168,9 @@ Unit* GrindTargetValue::FindTargetForGrinding(uint32 assistCount, bool& picked)
         bool measured = false;
         if (group)
         {
-            Group::MemberSlotList const& groupSlot = group->GetMemberSlots();
-            for (Group::member_citerator itr = groupSlot.begin(); itr != groupSlot.end(); itr++)
+            for (Player* member : ReachRule::MembersInReach(bot))
             {
-                Player* member = ObjectAccessor::FindPlayer(itr->guid);
-                if (!member || !member->IsAlive())
+                if (!member->IsAlive())
                     continue;
 
                 float const d = member->GetDistance(unit);
@@ -264,11 +263,9 @@ uint32 GrindTargetValue::GetTargetingPlayerCount(Unit* unit)
         return 0;
 
     uint32 count = 0;
-    Group::MemberSlotList const& groupSlot = group->GetMemberSlots();
-    for (Group::member_citerator itr = groupSlot.begin(); itr != groupSlot.end(); itr++)
+    for (Player* member : ReachRule::MembersInReach(bot))
     {
-        Player* member = ObjectAccessor::FindPlayer(itr->guid);
-        if (!member || !member->IsAlive() || member == bot)
+        if (!member->IsAlive() || member == bot)
             continue;
 
         PlayerbotAI* botAI = GET_PLAYERBOT_AI(member);

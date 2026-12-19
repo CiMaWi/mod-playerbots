@@ -13,6 +13,7 @@
 #include "NewRpgInfo.h"
 #include "NewRpgSoughtTarget.h"
 #include "Playerbots.h"
+#include "ReachRule.h"
 #include "ReputationMgr.h"
 #include "ServerFacade.h"
 
@@ -95,11 +96,12 @@ bool AttackersValue::FreeEnemy(PlayerbotAI* botAI)
 
 void AttackersValue::AddAttackersOf(Group* group, std::unordered_set<Unit*>& targets)
 {
-    Group::MemberSlotList const& groupSlot = group->GetMemberSlots();
-    for (Group::member_citerator itr = groupSlot.begin(); itr != groupSlot.end(); itr++)
+    if (!group)
+        return;
+
+    for (Player* member : ReachRule::MembersInReach(bot))
     {
-        Player* member = ObjectAccessor::FindPlayer(itr->guid);
-        if (!member || !member->IsAlive() || member == bot || member->GetMapId() != bot->GetMapId() ||
+        if (!member->IsAlive() || member == bot ||
             ServerFacade::instance().GetDistance2d(bot, member) > sPlayerbotAIConfig.SightDistance)
             continue;
 

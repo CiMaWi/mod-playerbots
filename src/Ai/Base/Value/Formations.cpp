@@ -6,9 +6,12 @@
 
 #include "Formations.h"
 #include "Arrow.h"
+#include "ChunkPass.h"
 #include "Event.h"
 #include "Map.h"
 #include "Playerbots.h"
+#include "ReachCounter.h"
+#include "ReachRule.h"
 #include "ServerFacade.h"
 
 WorldLocation Formation::NullLocation = WorldLocation();
@@ -34,6 +37,11 @@ bool ValidateTargetContext(Unit* a, Unit* b, Map*& outMap)
 
     Map* map = a->GetMap();
     if (!map || map != b->GetMap())
+        return false;
+
+    // Beyond the reach in a chunk task the other is absent (map chunks MC24, PlayerbotAI::InReach's rule): a far
+    // master is followed from the list of whereabouts (FollowAction, MC35)
+    if (ChunkPass::TaskOn(*map) && ReachCounter::Far(*a, *b))
         return false;
 
     outMap = map;
@@ -695,7 +703,8 @@ WorldLocation MoveFormation::MoveSingleLine(std::vector<Player*> line, float dif
 
             // if not fully in world ignore collision corrections.
             if (!master || !map || !bot || map != bot->GetMap() || !master->IsInWorld() ||
-                master->IsDuringRemoveFromWorld() || !bot->IsInWorld() || bot->IsDuringRemoveFromWorld())
+                master->IsDuringRemoveFromWorld() || !bot->IsInWorld() || bot->IsDuringRemoveFromWorld() ||
+                !ReachRule::InReach(bot, master))
             {
                 return WorldLocation(bot->GetMapId(), lx, ly, lz);
             }
