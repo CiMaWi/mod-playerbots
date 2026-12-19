@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <list>
 #include <memory>
 #include <string_view>
 #include <unordered_map>
@@ -18,11 +19,14 @@
 #include "AttackersValue.h"
 #include "Awareness.h"
 #include "CastBreakRules.h"
+#include "CellImpl.h"
 #include "CombatTally.h"
 #include "CombatTarget.h"
 #include "CombatTrace.h"
 #include "Creature.h"
 #include "EventWanted.h"
+#include "GridNotifiers.h"
+#include "GridNotifiersImpl.h"
 #include "GroupClaimsBot.h"
 #include "Item.h"
 #include "ItemUsable.h"
@@ -189,6 +193,8 @@ constexpr std::string_view CHOICE_CHANNEL = "channel";
 constexpr std::string_view CHOICE_BROKEN = "broken";
 // a traced bot's own press of a spell the cast gate places an area for: the gate's reading (CF.239)
 constexpr std::string_view CHOICE_AREA = "area";
+// CF14e (kind A): a held unit the core's own search of a self-centred enemy area finds at that press
+constexpr std::string_view CHOICE_AREA_UNIT = "area_unit";
 // CF.246 (2): the break trace of traced bots
 constexpr std::string_view CHOICE_HELD_PRESS = "held_press";
 constexpr std::string_view CHOICE_BROKEN_TRACE = "broken_trace";
@@ -1009,6 +1015,49 @@ CombatKinds::SpellFacts FactsOf(Player* bot, SpellInfo const* info)
     }
     return facts;
 }
+
+// CF14e (kind A): the held units the core's own search of a self-centred enemy area finds, as the Spell's
+// SelectImplicitAreaTargets runs it (radius with the leeway, WorldObjectSpellAreaTargetCheck), before prepare
+void AreaUnitsOf(PlayerbotAI* botAI, SpellInfo const* info, AreaRules::Area const* area, CombatRecord::Press& press)
+{
+    Player* const bot = botAI->GetBot();
+    for (SpellEffectInfo const& effect : info->Effects)
+    {
+        if (!effect.IsEffect() || effect.TargetA.GetTarget() != TARGET_SRC_CASTER ||
+            effect.TargetB.GetTarget() != TARGET_UNIT_SRC_AREA_ENEMY)
+            continue;
+        float const radius = effect.CalcRadius(bot) + bot->GetLeewayBonusRadius();
+        std::list<WorldObject*> found;
+        Acore::WorldObjectSpellAreaTargetCheck check(
+            radius, bot, bot, bot, info, effect.TargetB.GetCheckType(), effect.ImplicitTargetConditions,
+            Acore::WorldObjectSpellAreaTargetSearchReason::Area, effect.TargetB.GetReferenceType());
+        Acore::WorldObjectListSearcher<Acore::WorldObjectSpellAreaTargetCheck> searcher(
+            bot, found, check, GRID_MAP_TYPE_MASK_CREATURE | GRID_MAP_TYPE_MASK_PLAYER);
+        Cell::VisitObjects(bot, searcher, radius);
+        press.searchRadius = radius;
+        GuidVector const& attackers = botAI->GetAiObjectContext()->GetValue<GuidVector>("attackers")->RefGet();
+        auto const& threatened = bot->GetThreatMgr().GetThreatenedByMeList();
+        for (WorldObject* object : found)
+        {
+            Unit* const unit = object->ToUnit();
+            if (!unit || !unit->IsAlive() || !CombatTarget::BreakableControl(botAI, unit) ||
+                press.areaUnitCount >= press.areaUnits.size())
+                continue;
+            CombatRecord::Press::AreaUnit& row = press.areaUnits[press.areaUnitCount++];
+            row.unit = KeyOf(unit);
+            row.dist = unit->GetExactDist(bot);
+            row.reach = unit->GetCombatReach();
+            row.refusal = static_cast<std::uint8_t>(CombatTarget::ValidRefusal(unit, bot));
+            // 1 in the gate's attackers scan, 2 a threat entry on the bot, 4 inside the gate's own area
+            bool const inAttackers = std::find(attackers.begin(), attackers.end(), unit->GetGUID()) != attackers.end();
+            bool const inArea =
+                area && AreaRules::Contains(*area, AreaPointOf(unit), unit->GetObjectSize(), unit->GetBoundaryRadius());
+            row.in = (inAttackers ? 1 : 0) | (threatened.count(unit->GetGUID()) ? 2 : 0) | (inArea ? 4 : 0);
+            row.victim = static_cast<std::uint8_t>(VictimOf(bot, unit->GetVictim()));
+        }
+        return;
+    }
+}
 }  // namespace
 
 namespace CombatRecord
@@ -1222,6 +1271,7 @@ Press PressBefore(PlayerbotAI* botAI, SpellInfo const* info, Unit* target, float
         press.leeway = bot->GetLeewayBonusRadius();
         press.size = nearest ? nearest->GetObjectSize() : 0.0f;
     }
+    AreaUnitsOf(botAI, info, press.area ? &area : nullptr, press);
 
     if (target && target != bot && CombatTarget::BreakableControl(botAI, target))
     {
@@ -1255,6 +1305,19 @@ void PressDone(PlayerbotAI* botAI, Press const& press)
         WorldLog::Decision(state.key, DecisionKind::CombatCast, CHOICE_AREA,
                            CombatRecordRules::AreaBitsWord(press.held, press.freeBit), press.refuses ? 1.0f : 0.0f,
                            alternatives, press.spell);
+    }
+    for (std::uint8_t i = 0; i < press.areaUnitCount; ++i)
+    {
+        Press::AreaUnit const& unit = press.areaUnits[i];
+        WorldLogFormat::Alternatives alternatives;
+        alternatives.Add({"unit", KeyNumber(unit.unit)});
+        alternatives.Add({"in", static_cast<float>(unit.in)});
+        alternatives.Add({"victim", static_cast<float>(unit.victim)});
+        alternatives.Add({"reach", unit.reach});
+        alternatives.Add({"radius", press.searchRadius});
+        WorldLog::Decision(state.key, DecisionKind::CombatCast, CHOICE_AREA_UNIT,
+                           EngineRules::Word(static_cast<EngineRules::Refusal>(unit.refusal)), unit.dist, alternatives,
+                           press.spell);
     }
     if (press.heldUnit)
         HeldPressRow(state.key, press.spell, press.heldUnit, press.held, press.freeBit, press.usesTime, press.ordered,

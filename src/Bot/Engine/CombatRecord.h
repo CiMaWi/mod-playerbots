@@ -163,6 +163,19 @@ struct Press
     bool ordered = false;
     bool refused = false;
     std::uint8_t engine = 0;
+    // CF14e (kind A): at a self-centred enemy area, the held units the core's own search finds (the `area_unit` rows)
+    struct AreaUnit
+    {
+        std::uint32_t unit = 0;
+        float dist = 0.0f;
+        float reach = 0.0f;
+        std::uint8_t refusal = 0;
+        std::uint8_t in = 0;
+        std::uint8_t victim = 0;
+    };
+    std::array<AreaUnit, 4> areaUnits{};
+    std::uint8_t areaUnitCount = 0;
+    float searchRadius = 0.0f;
 };
 // point: the press's place (x, y, z) when it has no unit target
 Press PressBefore(PlayerbotAI* botAI, SpellInfo const* info, Unit* target, float const* point);
