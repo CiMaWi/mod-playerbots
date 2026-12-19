@@ -181,9 +181,10 @@ bool Admit(PlayerbotAI* botAI, ObjectGuid guid, float& reach)
             uint16 const held = skill ? bot->GetSkillValue(skill) : 0;
             constexpr uint8 GATHER_BAG_USE = 80;  // LootObject::IsLootPossible's
             if (held && held < required)
-                goals->passes.Judge(guid.GetRawValue(), {false, Gather::PassCause::AboveSkill, 0.0}, 0.0f);
+                goals->passes.Judge(guid.GetRawValue(), {false, Gather::PassCause::AboveSkill, 0.0}, 0.0f, skill);
             else if (held && botAI->GetAiObjectContext()->GetValue<uint8>("bag space")->Get() > GATHER_BAG_USE)
-                goals->passes.Judge(guid.GetRawValue(), {false, Gather::PassCause::NoRoom, 0.0}, 0.0f);
+                goals->passes.Judge(guid.GetRawValue(), {false, Gather::PassCause::NoRoom, 0.0}, 0.0f, skill,
+                                    bot->GetFreeInventorySpace());
             return true;
         }
         if (loot.skillId != SKILL_HERBALISM && loot.skillId != SKILL_MINING)
@@ -201,7 +202,7 @@ bool Admit(PlayerbotAI* botAI, ObjectGuid guid, float& reach)
         seen.node.yields = YieldsOf(sGatherNodeMgr.NodeYields(go->GetEntry()), goals->path.get());
         seen.detourYards = DetourYards(bot, go);
         Gather::Verdict const verdict = Gather::JudgeNode(seen, GathererOf(bot, *goals->gatherRates));
-        goals->passes.Judge(guid.GetRawValue(), verdict, seen.detourYards);
+        goals->passes.Judge(guid.GetRawValue(), verdict, seen.detourYards, seen.node.skill);
         if (!verdict.take)
             return false;
         reach = sPlayerbotAIConfig.SightDistance;
@@ -214,7 +215,7 @@ bool Admit(PlayerbotAI* botAI, ObjectGuid guid, float& reach)
         creature->GetCreatureTemplate()->GetRequiredLootSkill() != SKILL_SKINNING || CircuitCorpse(botAI, creature))
         return true;
     Gather::Verdict const verdict = JudgeCorpse(botAI, bot, *goals, creature, bot->IsInCombat());
-    goals->passes.Judge(guid.GetRawValue(), verdict, 0.0f);
+    goals->passes.Judge(guid.GetRawValue(), verdict, 0.0f, Gather::SKINNING);  // a hide without room has 0 free
     return verdict.take;
 }
 
@@ -251,7 +252,7 @@ bool LootsEmpty(PlayerbotAI* botAI, ObjectGuid corpse)
         return botAI->HasSkill(SKILL_SKINNING);  // emptied, so the circuit's skinner can skin it
     // Judged as after the fight: a corpse looted in part can never be skinned, so a hide left here is passed
     Gather::Verdict const verdict = JudgeCorpse(botAI, botAI->GetBot(), *goals, creature, false);
-    goals->passes.Judge(corpse.GetRawValue(), verdict, 0.0f);
+    goals->passes.Judge(corpse.GetRawValue(), verdict, 0.0f, Gather::SKINNING);
     return verdict.take;
 }
 
@@ -265,7 +266,7 @@ bool Skins(PlayerbotAI* botAI, ObjectGuid corpse)
     // A corpse kept on the stack from its loot reaches the cast unjudged: the rules decide here too
     Player* bot = botAI->GetBot();
     Gather::Verdict const verdict = JudgeCorpse(botAI, bot, *goals, creature, bot->IsInCombat());
-    goals->passes.Judge(corpse.GetRawValue(), verdict, 0.0f);
+    goals->passes.Judge(corpse.GetRawValue(), verdict, 0.0f, Gather::SKINNING);
     return verdict.take;
 }
 
@@ -297,5 +298,25 @@ void NoteStatusEnd(PlayerbotAI* botAI, std::uint32_t oldStatus)
                         {"above_skill", of(Gather::PassCause::AboveSkill)},
                         {"untaken", of(Gather::PassCause::None)}},
                        oldStatus);
+    // Economy EC2b: the same status by gathering line, one row per line within reach: what was left and why (above
+    // the skill, no room, let through and never taken), the line's skill and, where it passed for room, the bag's
+    // free slots at its first no-room judgement. Ref the ended status
+    for (std::size_t line = 0; line < Gather::PASS_LINES; ++line)
+    {
+        Gather::LinePasses const& counts = tally.lines[line];
+        if (uint32 const lineReach = counts.WithinReach())
+        {
+            WorldLogFormat::Alternatives alternatives{
+                {"above_skill", static_cast<float>(counts.Of(Gather::PassCause::AboveSkill))},
+                {"no_room", static_cast<float>(counts.Of(Gather::PassCause::NoRoom))},
+                {"untaken", static_cast<float>(counts.Of(Gather::PassCause::None))},
+                {"skill", static_cast<float>(Gather::PASS_LINE_SKILLS[line])}};
+            if (counts.Of(Gather::PassCause::NoRoom) && counts.noRoomFree >= 0)
+                alternatives.Add({"free", static_cast<float>(counts.noRoomFree)});
+            WorldLog::Decision(botAI->GetBot(), WorldLogFormat::DecisionKind::Profession, ChoiceWord(Choice::Skip),
+                               ReasonWord(Reason::WithinReachByLine), static_cast<float>(lineReach), alternatives,
+                               oldStatus);
+        }
+    }
 }
 }  // namespace GatherPassBy
