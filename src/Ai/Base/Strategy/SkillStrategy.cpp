@@ -76,6 +76,12 @@ std::unordered_map<std::string, SkillNoticeCategory> const& CategoryTable()
         {"evasion", C::Defensive},
         {"cloak of shadows", C::Defensive},
         {"vanish", C::Defensive},
+        // the threat drops beside vanish (CF.256): a bot under full skill notices its threat late
+        {"cower", C::Defensive},
+        {"feign death", C::Defensive},
+        {"fade", C::Defensive},
+        {"invisibility", C::Defensive},
+        {"soulshatter", C::Defensive},
         {"barkskin", C::Defensive},
         {"survival instincts", C::Defensive},
         {"shield wall", C::Defensive},

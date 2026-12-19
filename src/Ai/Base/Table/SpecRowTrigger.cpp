@@ -42,9 +42,11 @@
 #include "Strategy.h"
 #include "TargetValue.h"
 #include "TestConstraints.h"
+#include "ThreatStrategy.h"
 #include "Timer.h"
 #include "Value.h"
 #include "World.h"
+#include "WorldLog.h"
 
 // SpecTable.h is pure; its dispel types are the core's
 static_assert(static_cast<uint32>(spec::DispelType::Magic) == DISPEL_MAGIC);
@@ -492,6 +494,70 @@ bool BigSpell(uint32 spellId)
     return DefensiveRules::IsBig(std::max(info->RecoveryTime, info->CategoryRecoveryTime), onBot);
 }
 
+// The Shed and Redirect rules (CF.254, CF.255, CF.257): due while the threat hold's pass, which the `threat`
+// multiplier shares, finds the row's shift and the row's spell is ready; a spell that cools is no look. The state is
+// found again at each combat engine build (the strategy makes it anew there); no `threat` strategy, never due. At the
+// rising edge of due the `threat_shift` row (CF.258): one per attempt
+class ThreatShiftTrigger : public Trigger
+{
+public:
+    ThreatShiftTrigger(PlayerbotAI* botAI, std::string const& rowSpell, bool redirectRow)
+        : Trigger(botAI, redirectRow ? "redirect row" : "shed row"), spell(rowSpell), redirect(redirectRow)
+    {
+    }
+
+    bool IsActive() override
+    {
+        uint32 const build = botAI->GetCombatEngineBuild();
+        if (!found || build != foundBuild)
+        {
+            found = true;
+            foundBuild = build;
+            ThreatStrategy* const strategy =
+                dynamic_cast<ThreatStrategy*>(botAI->GetStrategy("threat", BOT_STATE_COMBAT));
+            holds = strategy ? strategy->Holds() : nullptr;
+            spellId = context->GetValue<uint32>("spell id", spell);
+        }
+        uint32 const id = holds ? spellId->Get() : 0;
+        ThreatShift const shift = id && !bot->HasSpellCooldown(id)
+                                      ? ThreatStrategy::Look(botAI, *holds, getMSTime(), redirect, true)
+                                      : ThreatShift{};
+        bool const due = shift.shift != ThreatRules::Shift::None;
+        if (due && !wasDue)
+            WorldLog::Decision(bot, WorldLogFormat::DecisionKind::ThreatShift, redirect ? "redirect" : "shed",
+                               ShiftWord(shift.shift), shift.percent, {}, shift.entry);
+        wasDue = due;
+        return due;
+    }
+
+private:
+    static std::string_view ShiftWord(ThreatRules::Shift shift)
+    {
+        switch (shift)
+        {
+            case ThreatRules::Shift::Victim:
+                return "victim";
+            case ThreatRules::Shift::Limit:
+                return "limit";
+            case ThreatRules::Shift::Pull:
+                return "pull";
+            case ThreatRules::Shift::Lead:
+                return "lead";
+            case ThreatRules::Shift::None:
+                break;
+        }
+        return "none";
+    }
+
+    std::string spell;
+    bool redirect;
+    bool found = false;
+    uint32 foundBuild = 0;
+    std::shared_ptr<ThreatHolds> holds;
+    Value<uint32>* spellId = nullptr;
+    bool wasDue = false;
+};
+
 uint32 SpellIdOf(AiObjectContext* context, std::string_view action)
 {
     CastSpellAction* const cast = dynamic_cast<CastSpellAction*>(context->GetAction(std::string(action)));
@@ -606,6 +672,12 @@ Rule Make(PlayerbotAI* botAI, spec::Row const& row, std::string const& spell, st
             break;
         case spec::Kind::Taunt:
             owned(new TauntTrigger(botAI));
+            break;
+        case spec::Kind::Shed:
+            owned(new ThreatShiftTrigger(botAI, spell, false));  // CF.254
+            break;
+        case spec::Kind::Redirect:
+            owned(new ThreatShiftTrigger(botAI, spell, true));  // CF.255
             break;
         case spec::Kind::Interrupt:
             if (row.who == spec::Who::Target)
@@ -806,6 +878,9 @@ bool SpecRowTrigger::Live()
 bool SpecRowTrigger::RuleHolds(uint32 now)
 {
     if (rule.missing)
+        return false;
+    // CF.259: `notaunt` keeps a Taunt row off, its own rule and an Instead alike
+    if (row->kind == spec::Kind::Taunt && !TestConstraints::Taunts(botAI->testConstraints))
         return false;
     // The row's gate first, asked every call: a Form row waits while an action pushed again is queued, an Opener
     // without Instead is due only in stealth (INTERFACE §15.4, §15.11)

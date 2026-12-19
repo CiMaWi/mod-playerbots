@@ -170,6 +170,9 @@ constexpr Set FIRSTFIGHT = Set{1} << 57;
 // combat-foundation CF19a, bit 58 (56 and 57 are other plans' rows): the pull's wait holds while the bot has the
 // strategy
 constexpr Set PULLWAIT = Set{1} << 58;
+// combat-foundation CF16b (CF.259), bit 59: the bot casts no row of kind Taunt (SpecRowTrigger), so a case's tank
+// leaves the enemy to the threat it holds
+constexpr Set NOTAUNT = Set{1} << 59;
 constexpr std::uint32_t SLOW_PLAN_MS = 40 * 1000;
 constexpr Set FLY_FAILS = FLYFAIL | FLYABORT;
 
@@ -294,6 +297,8 @@ constexpr Row ROWS[] = {
      "the pull's wait holds (WaitForAttackStrategy::ShouldWait) while the bot has the strategy; nothing to apply"},
     {"firstfight", Kind::Other, FIRSTFIGHT,
      "item use's big cooldown rule (BurstsNow): no hard fight remembered; nothing to apply"},
+    {"notaunt", Kind::Other, NOTAUNT,
+     "spec row (SpecRowTrigger RuleHolds): a row of kind Taunt is never live, its Instead too; nothing to apply"},
 };
 
 constexpr Set BitsOf(Kind kind)
@@ -554,6 +559,8 @@ inline bool KeepsQuestGroup(Set set) { return (set & NOLEAVE) != 0; }
 inline bool PullWaitForced(Set set) { return (set & PULLWAIT) != 0; }
 // firstfight, read by item use's big cooldown rule (BurstsNow; nothing to apply or undo)
 inline bool FirstFight(Set set) { return (set & FIRSTFIGHT) != 0; }
+// notaunt, read by a Taunt row's trigger (SpecRowTrigger RuleHolds; nothing to apply or undo)
+inline bool Taunts(Set set) { return !(set & NOTAUNT); }
 // asplayer, read by the follow rules (LegReadableAI, FillFollowers): the bot is followed as a player (nothing to
 // apply)
 inline bool FollowedAsPlayer(Set set) { return (set & ASPLAYER) != 0; }

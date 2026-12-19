@@ -197,30 +197,6 @@ bool MyAttackerCountTrigger::IsActive()
     return AI_VALUE2(bool, "combat", "self target") && AI_VALUE(uint8, "my attacker count") >= amount;
 }
 
-bool MediumThreatTrigger::IsActive()
-{
-    if (!AI_VALUE(Unit*, "main tank"))
-        return false;
-
-    return MyAttackerCountTrigger::IsActive();
-}
-
-bool LowTankThreatTrigger::IsActive()
-{
-    Unit* current_target = AI_VALUE(Unit*, "current target");
-    if (!current_target || current_target->IsPlayer())
-        return false;  // players have no threat: Tricks of the Trade / Misdirection would be wasted
-
-    Unit* mainTank = AI_VALUE(Unit*, "main tank");
-    if (!mainTank)
-        return false;
-
-    ThreatManager& mgr = current_target->GetThreatMgr();
-    float threat = mgr.GetThreat(bot);
-    float tankThreat = mgr.GetThreat(mainTank);
-    return tankThreat == 0.0f || threat > tankThreat * 0.5f;
-}
-
 bool AoeTrigger::IsActive()
 {
     Unit* current_target = AI_VALUE(Unit*, "current target");

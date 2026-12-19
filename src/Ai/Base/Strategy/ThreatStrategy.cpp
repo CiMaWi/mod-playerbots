@@ -16,6 +16,7 @@
 #include "GenericSpellActions.h"
 #include "Group.h"
 #include "Map.h"
+#include "PerfMonitor.h"
 #include "Playerbots.h"
 #include "SpecTableStrategy.h"
 #include "ThreatManager.h"
@@ -24,8 +25,9 @@
 #include "Timer.h"
 #include "WorldLog.h"
 
-// What the threat hold keeps per bot (CF.229, CF.231): an action's class, resolved once per action and engine, and one
-// state per enemy of the pass. Touched by the bot's own update only, and by the destructor
+// What the threat hold keeps per bot (CF.229, CF.231): an action's class, resolved once per action and engine, one
+// state per enemy of the pass and the pass's Shed and Redirect verdicts (CF.257). Made per combat engine build by the
+// strategy; touched by the bot's own update only, and by the multiplier's destructor
 struct ThreatHolds
 {
     // The holds that stop an action: its current target's (a row striking one enemy), any attacker's (Aoe, Renewal on
@@ -55,6 +57,9 @@ struct ThreatHolds
     bool passDone = false;
     bool targetHeld = false;
     bool anyHeld = false;
+    ThreatShift shed;                 // the pass's first enemy with a shed, the current target first (CF.254)
+    ThreatShift redirect;             // the current target's redirect (CF.255)
+    PerformanceData* perf = nullptr;  // the pmon `threat` row, for a pass a row's trigger runs
 
     void Note(ThreatRules::Verdict const& verdict, uint8 percent, uint32 noticeMs, uint32 entry) const;
     void EndAll();
@@ -111,8 +116,10 @@ ThreatHolds::ActionClass ClassOf(PlayerbotAI* botAI, ThreatHolds& holds, Action*
 
 // One enemy's facts and verdict, once per pass (CF.231); the threat lookups only for a creature with an able tank.
 // CF.244: a traced bot writes the look as combat_sample `threat` when the share is at or over the enemy's release line
-// or the enemy is held
-ThreatHolds::Enemy& Refresh(Player* bot, ThreatHolds& holds, Unit* unit, uint32 now, uint32 noticeMs, bool traced)
+// or the enemy is held. CF.257: the same facts give the Shed verdict (the first enemy's is kept) and, for the current
+// target (isTarget), the Redirect verdict
+ThreatHolds::Enemy& Refresh(Player* bot, ThreatHolds& holds, Unit* unit, uint32 now, uint32 noticeMs, bool traced,
+                            bool isTarget)
 {
     ObjectGuid const guid = unit->GetGUID();
     auto found = std::find_if(holds.enemies.begin(), holds.enemies.end(),
@@ -148,6 +155,17 @@ ThreatHolds::Enemy& Refresh(Player* bot, ThreatHolds& holds, Unit* unit, uint32 
         facts.enemyHealthPct = unit->GetHealthPct();
         enemy.percent =
             ThreatRules::Percent(facts.botThreat, facts.tankThreat, true, facts.targetInCombat, facts.fleeing);
+    }
+    if (facts.tankAble)
+    {
+        if (holds.shed.shift == ThreatRules::Shift::None)
+        {
+            ThreatRules::Shift const shed = ThreatRules::ShedOf(facts, unit->GetVictim() == bot);
+            if (shed != ThreatRules::Shift::None)
+                holds.shed = ThreatShift{shed, enemy.percent, enemy.entry};
+        }
+        if (isTarget)
+            holds.redirect = ThreatShift{ThreatRules::RedirectOf(facts), enemy.percent, enemy.entry};
     }
     ThreatRules::Verdict const verdict = ThreatRules::Hold(facts, enemy.state);
     enemy.held = verdict.held;
@@ -188,17 +206,19 @@ void Pass(PlayerbotAI* botAI, ThreatHolds& holds, uint32 now)
         enemy.refreshed = false;
     holds.targetHeld = false;
     holds.anyHeld = false;
+    holds.shed = ThreatShift{};
+    holds.redirect = ThreatShift{};
 
     AiObjectContext* const context = botAI->GetAiObjectContext();
     Unit* const target = context->GetValue<Unit*>("current target")->Get();
     if (target && target->IsAlive() && target->IsInWorld())
-        holds.targetHeld = Refresh(bot, holds, target, now, noticeMs, traced).held;
+        holds.targetHeld = Refresh(bot, holds, target, now, noticeMs, traced, true).held;
     for (ObjectGuid const guid : context->GetValue<GuidVector>("attackers")->Get())
     {
         Unit* const unit = botAI->GetUnit(guid);
         if (!unit || !unit->IsAlive())
             continue;
-        if (Refresh(bot, holds, unit, now, noticeMs, traced).held)
+        if (Refresh(bot, holds, unit, now, noticeMs, traced, false).held)
             holds.anyHeld = true;
     }
     holds.tanks.clear();
@@ -216,6 +236,33 @@ void Pass(PlayerbotAI* botAI, ThreatHolds& holds, uint32 now)
         enemy = holds.enemies.back();
         holds.enemies.pop_back();
     }
+}
+
+// CF.233's tick latch and self-tank exit: the bot's role is read once per tick; a tank ends every hold
+bool Latch(Player* bot, ThreatHolds& holds, uint32 now)
+{
+    if (!holds.ticked || holds.tickMs != now)
+    {
+        holds.ticked = true;
+        holds.tickMs = now;
+        holds.selfTank = PlayerbotAI::IsTank(bot);
+        holds.passDone = false;
+    }
+    if (holds.selfTank)
+    {
+        holds.EndAll();
+        return false;
+    }
+    return true;
+}
+
+PerformanceData* PassPerf(ThreatHolds& holds)
+{
+    if (!PerfMonitor::IsEnabled())
+        return nullptr;
+    if (!holds.perf)
+        holds.perf = sPerfMonitor.acquire(PERF_MON_MULTIPLIER, "threat");
+    return holds.perf;
 }
 }  // namespace
 
@@ -242,20 +289,45 @@ void ThreatHolds::EndAll()
     enemies.clear();
     targetHeld = false;
     anyHeld = false;
+    shed = ThreatShift{};
+    redirect = ThreatShift{};
 }
 
-ThreatMultiplier::ThreatMultiplier(PlayerbotAI* botAI)
-    : Multiplier(botAI, "threat"), _holds(std::make_unique<ThreatHolds>())
+ThreatShift ThreatStrategy::Look(PlayerbotAI* botAI, ThreatHolds& state, uint32 now, bool redirect, bool fromRow)
 {
-    if (bot)
-        _holds->botKey = bot->GetGUID().GetCounter();
+    Player* const bot = botAI->GetBot();
+    if (!bot->GetGroup())
+    {
+        state.EndAll();
+        return ThreatShift{};
+    }
+    if (!Latch(bot, state, now))
+        return ThreatShift{};
+    if (!state.passDone)
+    {
+        state.passDone = true;
+        if (fromRow)
+        {
+            PerfMonitorScope scope(PassPerf(state));
+            Pass(botAI, state, now);
+        }
+        else
+            Pass(botAI, state, now);
+    }
+    return redirect ? state.redirect : state.shed;
+}
+
+ThreatMultiplier::ThreatMultiplier(PlayerbotAI* botAI, std::shared_ptr<ThreatHolds> holds)
+    : Multiplier(botAI, "threat"), _holds(std::move(holds))
+{
 }
 
 // The combat engine is rebuilt at each fight's start and dropped at logout: what the last fight left open ends `gone`
 ThreatMultiplier::~ThreatMultiplier() { _holds->EndAll(); }
 
 // CF.233's exits, cheapest first: no group, a free action, the bot a tank, `neglect threat` (its read resets it), then
-// the pass once per tick, started by the tick's first held action. No group walk per action
+// the pass once per tick (Look, CF.257), started by the tick's first held action or a Shed or Redirect row's trigger.
+// No group walk per action
 float ThreatMultiplier::GetValue(Action* action)
 {
     if (!action)
@@ -273,35 +345,25 @@ float ThreatMultiplier::GetValue(Action* action)
         return 1.0f;
 
     uint32 const now = getMSTime();
-    if (!holds.ticked || holds.tickMs != now)
-    {
-        holds.ticked = true;
-        holds.tickMs = now;
-        holds.selfTank = PlayerbotAI::IsTank(bot);
-        holds.passDone = false;
-    }
-    if (holds.selfTank)
-    {
-        holds.EndAll();
+    if (!Latch(bot, holds, now))
         return 1.0f;
-    }
 
     if (AI_VALUE(bool, "neglect threat"))
         return 1.0f;
 
-    if (!holds.passDone)
-    {
-        holds.passDone = true;
-        Pass(botAI, holds, now);
-    }
+    ThreatStrategy::Look(botAI, holds, now, false, false);
 
     bool const held = (actionClass.byTarget && holds.targetHeld) || (actionClass.byAnyEnemy && holds.anyHeld);
     return held ? 0.0f : 1.0f;
 }
 
+// CF.257: a fresh state per engine build, as the multiplier had its own before
 void ThreatStrategy::InitMultipliers(std::vector<Multiplier*>& multipliers)
 {
-    multipliers.push_back(new ThreatMultiplier(botAI));
+    holds = std::make_shared<ThreatHolds>();
+    if (Player* const bot = botAI->GetBot())
+        holds->botKey = bot->GetGUID().GetCounter();
+    multipliers.push_back(new ThreatMultiplier(botAI, holds));
 }
 
 float FocusMultiplier::GetValue(Action* action)

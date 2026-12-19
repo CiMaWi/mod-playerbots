@@ -246,20 +246,6 @@ public:
     std::string const getName() override { return "being attacked"; }
 };
 
-class MediumThreatTrigger : public MyAttackerCountTrigger
-{
-public:
-    MediumThreatTrigger(PlayerbotAI* botAI) : MyAttackerCountTrigger(botAI, 2) {}
-    bool IsActive() override;
-};
-
-class LowTankThreatTrigger : public Trigger
-{
-public:
-    LowTankThreatTrigger(PlayerbotAI* botAI) : Trigger(botAI, "low tank threat") {}
-    bool IsActive() override;
-};
-
 class AoeTrigger : public AttackerCountTrigger
 {
 public:
