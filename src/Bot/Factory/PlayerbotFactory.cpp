@@ -54,6 +54,7 @@
 #include "TravelMgr.h"
 #include "Upkeep.h"
 #include "World.h"
+#include "WorldLog.h"
 #include <array>
 #include <mutex>
 #include <unordered_set>
@@ -1658,6 +1659,12 @@ uint32 PlayerbotFactory::InitTalentsTree(bool increment /*false*/, bool use_temp
         bot->SetCanDualWield(true);
     }
 
+    // Loadouts WLO1b: a creation's draw sets the second group up again (the bot logged in first, and its login stamped
+    // the setup); a level-up learns its link on
+    if (randomBot && InitSecondTalentGroup(!increment) && !increment)
+        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Upkeep, "dual_spec", "created",
+                           static_cast<float>(bot->GetLevel()));
+
     bot->SendTalentsInfoData(false);
     return specNo;
 }
@@ -1804,6 +1811,131 @@ void PlayerbotFactory::LearnCapLink(Player* bot, uint32 specNo)
     }
 }
 
+uint32 PlayerbotFactory::GroupSpecNo(Player* bot, uint8 group, bool store)
+{
+    uint32 const stored = sRandomPlayerbotMgr.GetValue(bot, "specNo");
+    uint32 const specNo = stored && stored <= MAX_SPECNO ? stored - 1 : SpecNoOfTree(bot);
+    if (group == 0)
+        return specNo;
+    uint32 pvpSpecNo = sRandomPlayerbotMgr.GetValue(bot, "pvpSpecNo");
+    if (!pvpSpecNo)
+    {
+        pvpSpecNo = PairedPvpSpecNo(bot->getClass(), specNo, bot->GetGUID().GetCounter());
+        if (store && pvpSpecNo)
+            sRandomPlayerbotMgr.SetValue(bot, "pvpSpecNo", pvpSpecNo);
+    }
+    return LoadoutRules::GroupSpecNo(group, specNo, pvpSpecNo);
+}
+
+uint32 PlayerbotFactory::GroupTreePoints(Player* bot, uint8 group, uint32 (&points)[3])
+{
+    uint32 spent = 0;
+    for (auto const& [spellId, talent] : bot->GetTalentMap())
+    {
+        if (talent->State == PLAYERSPELL_REMOVED || !talent->IsInSpec(group))
+            continue;
+        TalentSpellPos const* pos = GetTalentSpellPos(spellId);
+        TalentEntry const* talentInfo = pos ? sTalentStore.LookupEntry(pos->talent_id) : nullptr;
+        TalentTabEntry const* tabInfo = talentInfo ? sTalentTabStore.LookupEntry(talentInfo->TalentTab) : nullptr;
+        if (!tabInfo || tabInfo->tabpage >= 3)
+            continue;
+        points[tabInfo->tabpage] += pos->rank + 1;
+        spent += pos->rank + 1;
+    }
+    return spent;
+}
+
+void PlayerbotFactory::LearnCapLinkInto(Player* bot, uint8 group, uint32 specNo)
+{
+    if (group == bot->GetActiveSpec())
+    {
+        LearnCapLink(bot, specNo);
+        return;
+    }
+    if (group >= bot->GetSpecsCount())
+        return;
+    uint32 points[3] = {0, 0, 0};
+    uint32 const total = bot->CalculateTalentsPoints();
+    uint32 const spent = GroupTreePoints(bot, group, points);
+    if (spent >= total)
+        return;
+    uint32 budget = total - spent;
+    uint8 const mask = 1 << group;
+    uint32 const classMask = bot->getClassMask();
+    // the class's talents by tab page, row and column, the cap link's keys
+    std::unordered_map<uint32, TalentEntry const*> talents;
+    for (uint32 i = 0; i < sTalentStore.GetNumRows(); ++i)
+    {
+        TalentEntry const* talentInfo = sTalentStore.LookupEntry(i);
+        TalentTabEntry const* tabInfo = talentInfo ? sTalentTabStore.LookupEntry(talentInfo->TalentTab) : nullptr;
+        if (tabInfo && (classMask & tabInfo->ClassMask))
+            talents[(tabInfo->tabpage << 16) | (talentInfo->Row << 8) | talentInfo->Col] = talentInfo;
+    }
+    // A talent raised to want ranks as far as the points go: the higher rank is added in one call with no old rank
+    // (an old rank would strip the active group's aura), then the lower rank's row loses the group's bit
+    auto const raise = [bot, group, mask, &budget](TalentEntry const* talentInfo, uint32 want)
+    {
+        uint32 have = 0;
+        for (uint32 rank = MAX_TALENT_RANK; rank > 0 && !have; --rank)
+            if (talentInfo->RankID[rank - 1] && bot->HasTalent(talentInfo->RankID[rank - 1], group))
+                have = rank;
+        uint32 const to = std::min<uint32>(std::min<uint32>(want, MAX_TALENT_RANK), have + budget);
+        if (to <= have || !talentInfo->RankID[to - 1] || !bot->addTalent(talentInfo->RankID[to - 1], mask, 0))
+            return;
+        if (have)
+            bot->_removeTalent(talentInfo->RankID[have - 1], mask);
+        budget -= to - have;
+    };
+    for (std::vector<uint32> const& p : CapLink(bot->getClass(), specNo, bot->GetLevel()))
+    {
+        if (p.size() < 4 || IsAboveTalentExpansionLimit(bot, p[1], p[2]))
+            continue;
+        auto const it = talents.find((p[0] << 16) | (p[1] << 8) | p[2]);
+        if (it == talents.end())
+            continue;
+        TalentEntry const* talentInfo = it->second;
+        if (talentInfo->DependsOn)
+            if (TalentEntry const* dependsOn = sTalentStore.LookupEntry(talentInfo->DependsOn))
+                raise(dependsOn, talentInfo->DependsOnRank + 1);
+        raise(talentInfo, p[3]);
+        if (!budget)
+            break;
+    }
+}
+
+bool PlayerbotFactory::InitSecondTalentGroup(bool setup)
+{
+    if (!sRandomPlayerbotMgr.IsRandomBot(bot))
+        return false;
+    if (bot->GetSpecsCount() < 2)
+        bot->UpdateSpecCount(2);
+    if (bot->GetSpecsCount() < 2)
+        return false;
+    if (bot->GetActiveSpec() != 0)
+    {
+        // group 2 active is a player's choice for a bot it leads (talents switch); only the setup puts group 1 back
+        if (!setup)
+            return false;
+        bot->ActivateSpec(0);
+    }
+    uint32 const specNo = GroupSpecNo(bot, 1, true);
+    if (!setup)
+    {
+        LearnCapLinkInto(bot, 1, specNo);
+        bot->SendTalentsInfoData(false);
+        return true;
+    }
+    // The core sets a glyph in the active group only and InitGlyphs reads the group's talents, so the setup is one
+    // cycle (the count is 2 here, never 1): group 2 cleared, its link (no fill-in beyond it), its glyphs, group 1 back
+    bot->ActivateSpec(1);
+    bot->resetTalents(true);
+    LearnCapLink(bot, specNo);
+    InitGlyphs(false);
+    bot->ActivateSpec(0);
+    bot->SendTalentsInfoData(false);
+    return true;
+}
+
 // The spec of the tree the bot has spent most in
 uint32 PlayerbotFactory::SpecNoOfTree(Player* bot)
 {
@@ -1843,19 +1975,23 @@ bool PlayerbotFactory::RelearnForCap(uint32 storedSpecNo)
             continue;
         hadPoints = true;
         uint32 const tree = AiFactory::GetPlayerSpecTab(bot);
-        uint32 specNo = SpecNoOfTree(bot);
-        if (group == active && storedSpecNo && storedSpecNo <= MAX_SPECNO &&
+        // Loadouts WLO1b: group index 1 learns the paired PvP premade's link only, and its glyphs while active
+        bool const pvpGroup = group == 1;
+        uint32 specNo = pvpGroup ? GroupSpecNo(bot, 1, true) : SpecNoOfTree(bot);
+        if (!pvpGroup && group == active && storedSpecNo && storedSpecNo <= MAX_SPECNO &&
             CapLinkTree(cls, storedSpecNo - 1, bot->GetLevel()) == int32(tree))
             specNo = storedSpecNo - 1;
         bot->resetTalents(true);
         LearnCapLink(bot, specNo);
         int32 const linkTree = CapLinkTree(cls, specNo, bot->GetLevel());
         uint32 const fill = linkTree >= 0 ? uint32(linkTree) : tree % 3;
-        if (bot->GetFreeTalentPoints())
+        if (!pvpGroup && bot->GetFreeTalentPoints())
             InitTalents((fill + 1) % 3);
-        if (bot->GetFreeTalentPoints())
+        if (!pvpGroup && bot->GetFreeTalentPoints())
             InitTalents((fill + 2) % 3);
-        if (group == active && specNo + 1 != storedSpecNo)
+        if (pvpGroup)
+            InitGlyphs(false);
+        if (!pvpGroup && group == active && specNo + 1 != storedSpecNo)
         {
             sRandomPlayerbotMgr.SetValue(bot, "specNo", specNo + 1);
             sRandomPlayerbotMgr.SetValue(bot, "pvpSpecNo", PairedPvpSpecNo(cls, specNo, bot->GetGUID().GetCounter()));

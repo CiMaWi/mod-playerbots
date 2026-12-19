@@ -180,12 +180,26 @@ void ProveBranches()
     Check(LoadoutRules::RoleOf(11, 1, "bear") == LoadoutRules::Role::Tank, "druid bear is a tank");
     Check(LoadoutRules::RoleOf(11, 1, "cat") == LoadoutRules::Role::Melee, "druid cat is melee");
 }
+
+// WLO1b: when a login sets up the second group, and which premade each group learns
+void ProveSecondGroup()
+{
+    Check(LoadoutRules::SecondGroupSetupDue(true, 0, 1), "an unstamped random bot with one group is set up");
+    Check(LoadoutRules::SecondGroupSetupDue(true, 0, 2), "an unstamped random bot with two groups is set up");
+    Check(LoadoutRules::SecondGroupSetupDue(true, 1, 1), "a stamped random bot back on one group is set up again");
+    Check(!LoadoutRules::SecondGroupSetupDue(true, 1, 2), "a stamped random bot with two groups is left alone");
+    Check(!LoadoutRules::SecondGroupSetupDue(false, 0, 1), "another bot keeps the server's rule");
+    Check(LoadoutRules::GroupSpecNo(0, 2, 5) == 2, "group index 0 learns the PvE spec");
+    Check(LoadoutRules::GroupSpecNo(1, 2, 5) == 4, "group index 1 learns the paired pvp premade (stored 1-based)");
+    Check(LoadoutRules::GroupSpecNo(1, 2, 0) == 2, "without a pvp premade group index 1 copies the PvE spec");
+}
 }  // namespace
 
 int main()
 {
     ProveConfTable();
     ProveBranches();
+    ProveSecondGroup();
     std::cout << "loadout-pairing: " << passed << " passed, " << failed << " failed\n";
     return failed == 0 ? 0 : 1;
 }

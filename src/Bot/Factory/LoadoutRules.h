@@ -135,6 +135,22 @@ inline Pairing PairPvpSpec(std::vector<Premade> const& premades, uint32_t pveInd
     }
     return result;
 }
+
+// The lasting per-bot event a random bot's two-group setup leaves (WLO1b), set once at its creation or first login
+constexpr char const* SecondGroupEvent = "dual_spec";
+
+// Whether a bot's login sets up its second talent group: a random bot not stamped yet, or with fewer than two groups
+inline bool SecondGroupSetupDue(bool randomBot, uint32_t stamp, uint8_t groups)
+{
+    return randomBot && (stamp == 0 || groups < 2);
+}
+
+// The 0-based premade a talent group learns: index 0 the PvE spec (specNo, 0-based), index 1 the paired "pvp" premade
+// (pvpSpecNo, 1-based as stored; 0 when the class has none, then the PvE spec)
+inline uint32_t GroupSpecNo(uint8_t group, uint32_t specNo, uint32_t pvpSpecNo)
+{
+    return group == 1 && pvpSpecNo ? pvpSpecNo - 1 : specNo;
+}
 }  // namespace LoadoutRules
 
 #endif

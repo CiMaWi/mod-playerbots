@@ -86,6 +86,19 @@ public:
     static uint32 PairedPvpSpecNo(uint32 cls, uint32 specNo, uint32 seed);
     // The era reset at a login under a raised cap (GP45): true when a talent group had points to reset
     bool RelearnForCap(uint32 storedSpecNo);
+    // Loadouts WLO1b: a random bot's second talent group (index 1), its count granted (UpdateSpecCount(2), no trainer
+    // spell, no level rule). setup (creation, first login, the fixture): the group is cleared and learns its premade's
+    // cap link and glyphs in one activate/learn/activate-back cycle that ends with group 1 active; else (level-up) the
+    // link is learned on into the inactive group (LearnCapLinkInto). Nothing for another bot. False when not done
+    bool InitSecondTalentGroup(bool setup);
+    // The 0-based premade a random bot's talent group learns (LoadoutRules::GroupSpecNo); the pairing is stored when
+    // missing (store) or only computed
+    static uint32 GroupSpecNo(Player* bot, uint8 group, bool store);
+    // The ranks a talent group holds per talent tab; returns their sum
+    static uint32 GroupTreePoints(Player* bot, uint8 group, uint32 (&points)[3]);
+    // The cap link of specNo learned into a group: the active one by LearnCapLink, another by Player::addTalent with
+    // the group's mask (no aura, no activation), up to the group's points (CalculateTalentsPoints minus its ranks)
+    static void LearnCapLinkInto(Player* bot, uint8 group, uint32 specNo);
     static void InitTalentsByParsedSpecLink(Player* bot, std::vector<std::vector<uint32>> parsedSpecLink, bool reset);
     void InitAvailableSpells();
     static bool IsTrainerSpellAllowedForBot(Player* bot, Trainer::Trainer const* trainer,

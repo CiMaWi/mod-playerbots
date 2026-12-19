@@ -87,10 +87,16 @@ void AutoMaintenanceOnLevelupAction::AutoPickTalents()
                       : sPlayerbotAIConfig.AutoPickTalentsForPlayerControlledBots))
         return;
 
-    if (bot->GetFreeTalentPoints() <= 0)
-        return;
-
     PlayerbotFactory factory(bot, bot->GetLevel());
+    // The core adds the level's point to the active group only: the free points are the active group's, and the
+    // second group of a random bot learns its link on all the same (loadouts WLO1b; InitTalentsTree does it below)
+    if (bot->GetFreeTalentPoints() <= 0)
+    {
+        if (isRandomBot)
+            factory.InitSecondTalentGroup(false);
+        return;
+    }
+
     // The free points are spent as a player does; the premade spec is laid over the choices (reset) only for a bot
     // granted the kind, so a persistent bot keeps the talents it has
     bool const reset = isRandomBot && Upkeep::Granted(bot, UpkeepKind::Talent);

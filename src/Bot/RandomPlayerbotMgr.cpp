@@ -34,6 +34,7 @@
 #include "LFGMgr.h"
 #include "LadderMgr.h"
 #include "LifecycleRules.h"
+#include "LoadoutRules.h"
 #include "MapMgr.h"
 #include "NewRpgInfo.h"
 #include "NewRpgStrategy.h"
@@ -3797,6 +3798,23 @@ void RandomPlayerbotMgr::OnBotLoginInternal(Player* const bot)
     }
     if (step != TalentEraRules::EraStep::None)
         SetEventValue(botId, TalentEraRules::CapEvent, cap, 0);
+
+    // Loadouts WLO1b: two talent groups for every random bot, set up once (the lasting dual_spec event; a creation
+    // stamps it too): no spell cast, no level rule, no cost. A bot of level 10 or more left on one group: a fault row
+    uint32 const dualStamp = randomBot ? GetEventValue(botId, LoadoutRules::SecondGroupEvent) : 0;
+    if (LoadoutRules::SecondGroupSetupDue(randomBot, dualStamp, bot->GetSpecsCount()))
+    {
+        PlayerbotFactory factory(bot, bot->GetLevel());
+        if (factory.InitSecondTalentGroup(true))
+        {
+            SetEventValue(botId, LoadoutRules::SecondGroupEvent, 1, 0);
+            WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Upkeep, "dual_spec", "login",
+                               static_cast<float>(bot->GetLevel()));
+        }
+    }
+    if (randomBot && bot->GetLevel() >= 10 && bot->GetSpecsCount() < 2)
+        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Upkeep, "dual_spec", "missing",
+                           static_cast<float>(bot->GetLevel()));
 }
 
 void RandomPlayerbotMgr::OnPlayerLogin(Player* player)
