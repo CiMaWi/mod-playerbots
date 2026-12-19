@@ -55,6 +55,9 @@ bool HandleNextCommand(ChatHandler* handler, char const* args);
 // Any thread: the player is a watcher this tick (its level, items and quests are a bot's copy; the world log and the
 // starters leave it out)
 bool IsWatcher(Player const* player);
+// The watcher's map thread, after each of its updates: a watcher's health and power go back to what the last mirror
+// set, so its own regeneration does not move them between two mirrors; for any other player one relaxed load
+void HoldVitals(Player* player);
 // The order as `watch why` names it: "<order word>, quest <id> <title>", the quest the executor picked last (before
 // its first pick the order's first expected one); empty without an order or a quest. On the bot's map thread or the
 // world thread

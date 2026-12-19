@@ -560,6 +560,8 @@ public:
         }
         else
         {
+            // A watcher's health and power as the mirror set them, after the regeneration of this update
+            BotWatch::HoldVitals(player);
             // G0e: a traced real player (or the headless test player) is sampled after its update
             if (NaturalTrace::Any())
                 NaturalTrace::Sample(player);

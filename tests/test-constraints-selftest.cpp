@@ -481,11 +481,11 @@ bool RowWorks(Row const& row)
         return untouched && FirstFight(FIRSTFIGHT) && FirstFight(HOLD | FIRSTFIGHT) && !FirstFight(0) &&
                !FirstFight(STATES & ~FIRSTFIGHT) && !FirstFight(HOLD) && (FIRSTFIGHT & HOLD) == 0 &&
                !EndsStatus(0, FIRSTFIGHT);
-    // Only nooffer keeps the assembly offers from the bot's plan (economy EC2a): nothing on the bot changes, the hold
-    // never sets it, it ends no status
-    if (name == "nooffer")
-        return untouched && !SeesOffers(NOOFFER) && !SeesOffers(HOLD | NOOFFER) && SeesOffers(0) &&
-               SeesOffers(STATES & ~NOOFFER) && SeesOffers(HOLD) && (NOOFFER & HOLD) == 0 && !EndsStatus(0, NOOFFER);
+    // A bot without rows asks for dungeon parties, one with other rows only under asks (test-tools-4 TV.8): nothing on
+    // the bot changes, the hold never sets it, it ends no status
+    if (name == "asks")
+        return untouched && MayAskDungeon(ASKS) && MayAskDungeon(0) && MayAskDungeon(HOLD | ASKS) &&
+               !MayAskDungeon(HOLD) && !MayAskDungeon(STATES & ~ASKS) && (ASKS & HOLD) == 0 && !EndsStatus(0, ASKS);
     // Only earnhour closes the income hour at each money change (economy EC4b): nothing on the bot changes, the hold
     // never sets it, it ends no status
     if (name == "earnhour")
@@ -615,8 +615,16 @@ void TestTable()
               "shortgiveup, walkflush, casttrace, anypath, shortavoid, agedeath, passive, nofactory, "
               "freewalk, often, noprofession, ghoststall, slowplan, noauction, joins, nomeet, leavehold, nogrind, "
               "holder, bidleast, bidworth, bidend, flipper, noretreat, asplayer, redirect, nodraw, quickorder, "
-              "clientlog, steer, slow, qgroups, takequest, noleave, nearspent, firstfight, nooffer, earnhour",
+              "clientlog, steer, slow, qgroups, takequest, noleave, nearspent, firstfight, asks, earnhour",
           "names: every row for refusals");
+    // The offer rule (test-tools-4 TV.8): a free bot reads the offers with no crew, a bot under constraints its crew's
+    Check(ReadsOffer(0, 0, 0), "offers: a free bot reads an offer with no crew");
+    Check(!ReadsOffer(0, 0, 3), "offers: a free bot does not read a crew's offer");
+    Check(ReadsOffer(HOLD, 3, 3), "offers: a constrained bot reads its own crew's offer");
+    Check(!ReadsOffer(HOLD, 3, 4), "offers: a constrained bot does not read another crew's offer");
+    Check(!ReadsOffer(HOLD, 3, 0), "offers: a constrained bot with a crew does not read an offer with no crew");
+    Check(!ReadsOffer(HOLD, 0, 0), "offers: a constrained bot without a crew reads no offer");
+    Check(!ReadsOffer(ASKS, 0, 0) && ReadsOffer(ASKS, 3, 3), "offers: asks is a constraint like the others");
     Check(
         Parse("flyfail").set == FLYFAIL && Format(FLYFAIL | NOFIGHT) == "nofight,flyfail" && (FLY_FAILS & CHOICES) == 0,
         "fly rows: state rows (hold never sets them), parsed and formatted");

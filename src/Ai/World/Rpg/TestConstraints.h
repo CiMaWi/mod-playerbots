@@ -169,9 +169,9 @@ constexpr Set NEARSPENT = Set{1} << 56;
 // awareness-3 AT61b: the walk prices the bot's fight at the first fight's default, whatever fights it has won since
 // its login, so a case of the way past against the fight (AT60 rule 2) does not hang on a pool bot's history (bit 57)
 constexpr Set FIRSTFIGHT = Set{1} << 57;
-// economy EC2a: the planner's situation holds no assembly offer, so the bot takes none and answers none: a held
-// profession case is not called into another case's dungeon party (bit 60: 58 and 59 are combat foundation's)
-constexpr Set NOOFFER = Set{1} << 60;
+// test-tools-4 TV.8: a bot under any other constraint asks for a dungeon party (PlannerService DungeonsOf) only under
+// it, so no case bot asks where its case does not mean it to (bit 60: 58 and 59 are combat foundation's)
+constexpr Set ASKS = Set{1} << 60;
 // economy EC4b: each money change closes the bot's open income hour with that change's copper in it, so a case
 // reads the hour's `decision earn roll` row at once instead of waiting an hour (bit 61)
 constexpr Set EARNHOUR = Set{1} << 61;
@@ -301,9 +301,9 @@ constexpr Row ROWS[] = {
     {"firstfight", Kind::Other, FIRSTFIGHT,
      "awareness fight time (Awareness::FightSeconds): the first fight's default, whatever fights the bot has won; "
      "nothing to apply"},
-    {"nooffer", Kind::Other, NOOFFER,
-     "planner situation (PlannerService SituationOf): no assembly offer reaches the plan, the bot takes none; nothing "
-     "to apply"},
+    {"asks", Kind::Other, ASKS,
+     "dungeon candidates (PlannerService DungeonsOf): the bot's planner may ask for a dungeon party; nothing to "
+     "apply"},
     {"earnhour", Kind::Other, EARNHOUR,
      "income record (EarnFeed::OnMoney): each money change closes the open hour with its copper in it; nothing to "
      "apply"},
@@ -567,8 +567,15 @@ inline bool KeepsQuestGroup(Set set) { return (set & NOLEAVE) != 0; }
 inline bool NearSpent(Set set) { return (set & NEARSPENT) != 0; }
 // firstfight, read where the bot's fight time is priced (Awareness::FightSeconds; nothing to apply or undo)
 inline bool FirstFight(Set set) { return (set & FIRSTFIGHT) != 0; }
-// nooffer, read where the planner's situation is built (Goals::Situation::offers; nothing to apply or undo)
-inline bool SeesOffers(Set set) { return !(set & NOOFFER); }
+// asks, read where the planner's dungeon candidates are listed (PlannerService DungeonsOf; nothing to apply or undo):
+// a bot without constraints asks freely
+inline bool MayAskDungeon(Set set) { return set == 0 || (set & ASKS) != 0; }
+// The offer rule (test-tools-4 TV.8), read where the planner lists the bot's assembly offers: a bot without constraints
+// reads the offers made with no crew, a bot under constraints only its own crew's (a case without a crew reads none)
+inline bool ReadsOffer(Set set, std::uint32_t botCrew, std::uint32_t offerCrew)
+{
+    return set == 0 ? offerCrew == 0 : (botCrew != 0 && botCrew == offerCrew);
+}
 // earnhour, read where the money hook feeds the income record (EarnFeed::OnMoney; nothing to apply or undo)
 inline bool ClosesEarnHour(Set set) { return (set & EARNHOUR) != 0; }
 // asplayer, read by the follow rules (LegReadableAI, FillFollowers): the bot is followed as a player (nothing to
