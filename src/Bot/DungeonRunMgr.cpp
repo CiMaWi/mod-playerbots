@@ -328,7 +328,7 @@ RunFacts DungeonRunMgr::RunFactsOf(uint32 asker, uint32 now)
     }
     GroupPurposeRules::Purpose const* purpose = GroupPurposeMgr::Instance().ByAsker(asker);
     if (Group* group = purpose && purpose->group ? sGroupMgr->GetGroupByGUID(purpose->group) : nullptr)
-        facts.rollOpen = !group->GetRolls().empty();
+        facts.rollOpen = !group->GetRollSnapshots().empty();
     DriverFacts driver;
     if (_hasDriver && _driver.facts)
         driver = _driver.facts(asker);
