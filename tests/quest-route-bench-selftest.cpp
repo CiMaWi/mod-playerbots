@@ -1297,6 +1297,10 @@ struct Bench
                                              GoalRoute::PART_LIST,  GoalRoute::PART_OFFERS, GoalRoute::PART_CHOOSE};
         if (switches.depth.farPlaces)  // questing-3 QT3c: the far lane's part, timed only when far places are asked
             expected.emplace_back(GoalRoute::PART_FAR);
+        // Logic cost LG5: the count rows follow
+        for (char const* count :
+             {GoalRoute::PART_SEARCHES, GoalRoute::PART_EXPANDED, GoalRoute::PART_LISTED, GoalRoute::PART_HANDIN})
+            expected.emplace_back(count);
         ++timersChecked;
         timersWrong += names == expected ? 0 : 1;
         std::uint64_t needsMicros = 0;
@@ -1708,8 +1712,8 @@ struct Bench
               "the plan is the same with and without a meter: " + std::to_string(plansDiffer) + " of " +
                   std::to_string(plansChecked) + " differ");
         Check(timersChecked > 0 && timersWrong == 0,
-              "a timer gets each of the six parts (seven with --far) once per build: " + std::to_string(timersWrong) +
-                  " wrong");
+              "a timer gets each of the six parts (seven with --far) and the four counts once per build: " +
+                  std::to_string(timersWrong) + " wrong");
         for (std::size_t size = 0; size < SIZE_COUNT; ++size)
         {
             Totals const& t = totals[size];

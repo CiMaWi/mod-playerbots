@@ -76,6 +76,11 @@ constexpr char const* PART_OFFERS = "planner route offers";  // of the stops: th
 constexpr char const* PART_CHOOSE = "planner route choose";  // of the stops: the choice and the log advanced
 constexpr char const* PART_SEARCH = "planner route search";  // of the stops: the steps' searches (QS24c)
 constexpr char const* PART_FAR = "planner route far";        // the far lane's routes and moves (questing-3 QT3c)
+// Logic cost LG5: count rows, the count in the time field, one call per build
+constexpr char const* PART_SEARCHES = "planner route searches";  // searches asked (reads of a kept one not counted)
+constexpr char const* PART_EXPANDED = "planner route expanded";  // nodes the searches settled
+constexpr char const* PART_LISTED = "planner route listed";      // listed nodes the offers' loop read
+constexpr char const* PART_HANDIN = "planner route hand-in searches";  // the far lane's hand-in searches
 
 // Questing-2 QS24c: on nodes the takes are listed from every giver of the bot's map, more yards than a map spans
 // (QuestIndex::GiversNear keeps to the map's giver bounds): the search's bound decides which of them are reached
@@ -508,6 +513,9 @@ inline Goals::RoutePlan Build(TravelGraph const& graph, NodeTargets const& targe
     std::array<std::uint64_t, Meter::PARTS> const nanosBefore = meter->nanos;
     std::uint64_t const farBefore = meter->farNanos;
     std::uint32_t const deadlyBefore = meter->deadlyNodes;
+    std::uint32_t const searchesBefore = meter->searches;
+    std::uint32_t const expandedBefore = meter->expanded;
+    std::uint32_t const listedBefore = meter->listedRead;
     std::optional<Meter::Clock::time_point> begun;
     if (timer)
         begun = Meter::Clock::now();
@@ -590,6 +598,10 @@ inline Goals::RoutePlan Build(TravelGraph const& graph, NodeTargets const& targe
         timer(PART_CHOOSE, micros(Meter::CHOOSE));
         if (ask.farPlaces)
             timer(PART_FAR, (meter->farNanos - farBefore) / 1000);
+        timer(PART_SEARCHES, meter->searches - searchesBefore);
+        timer(PART_EXPANDED, meter->expanded - expandedBefore);
+        timer(PART_LISTED, meter->listedRead - listedBefore);
+        timer(PART_HANDIN, plan.handInSearches);
     }
     return result;
 }
