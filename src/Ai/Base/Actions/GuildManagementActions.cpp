@@ -7,7 +7,8 @@
 #include "GuildManagementActions.h"
 #include "BroadcastHelper.h"
 #include "GuildMgr.h"
-#include "GuildPackets.h"
+#include "PlayerbotOperations.h"
+#include "PlayerbotWorldThreadProcessor.h"
 #include "Playerbots.h"
 #include "ServerFacade.h"
 
@@ -302,9 +303,9 @@ bool GuildLeaveAction::Execute(Event event)
         return false;
     }
 
-    WorldPackets::Guild::GuildLeave data = WorldPacket(CMSG_GUILD_LEAVE);
-    bot->GetSession()->HandleGuildLeaveOpcode(data);
-    return true;
+    // Leaving changes the guild's member list: the world thread handles it (map chunks MC34b)
+    return PlayerbotWorldThreadProcessor::instance().RunNowOrQueue(
+        std::make_unique<BotPacketOperation>(bot->GetGUID(), WorldPacket(CMSG_GUILD_LEAVE)));
 }
 
 bool GuildLeaveAction::isUseful() { return bot->GetGuildId(); }
