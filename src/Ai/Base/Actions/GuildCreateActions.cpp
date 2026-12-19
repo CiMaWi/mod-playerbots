@@ -73,9 +73,12 @@ public:
         if (!bot)
             return false;
 
+        // A second turn-in queued before the first ran finds the bot in a guild already: only the one that made it
+        // sets it up
+        bool const hadGuild = bot->GetGuildId() != 0;
         _packet.rpos(0);
         bot->GetSession()->HandleTurnInPetitionOpcode(_packet);
-        if (bot->GetGuildId())
+        if (!hadGuild && bot->GetGuildId())
             SetUpNewGuild(bot);
 
         return true;
