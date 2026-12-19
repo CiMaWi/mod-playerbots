@@ -186,7 +186,7 @@ constexpr Tier AuraTier(AuraFacts const& aura, UnitFacts const& unit, std::uint3
                         std::uint64_t readyFrees, bool restAllowed)
 {
     using namespace CombatKinds::Data;
-    if (!aura.owned || aura.spellMechanic == MECHANIC_BANISH || aura.positive == unit.friendly)
+    if (!aura.owned || aura.spellMechanic == CombatKinds::Data::MECHANIC_BANISH || aura.positive == unit.friendly)
         return Tier::None;
     if (dispelType == static_cast<std::uint32_t>(DISPEL_TYPE_DISEASE) && unit.diseaseBlocked)
         return Tier::None;
