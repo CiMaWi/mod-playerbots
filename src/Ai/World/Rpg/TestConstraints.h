@@ -170,8 +170,8 @@ constexpr Set NEARSPENT = Set{1} << 56;
 // its login, so a case of the way past against the fight (AT60 rule 2) does not hang on a pool bot's history (bit 57)
 constexpr Set FIRSTFIGHT = Set{1} << 57;
 // economy EC2a: the planner's situation holds no assembly offer, so the bot takes none and answers none: a held
-// profession case is not called into another case's dungeon party (bit 59: 58 is another branch's)
-constexpr Set NOOFFER = Set{1} << 59;
+// profession case is not called into another case's dungeon party (bit 60: 58 and 59 are combat foundation's)
+constexpr Set NOOFFER = Set{1} << 60;
 constexpr std::uint32_t SLOW_PLAN_MS = 40 * 1000;
 constexpr Set FLY_FAILS = FLYFAIL | FLYABORT;
 
