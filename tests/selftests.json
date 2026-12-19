@@ -399,6 +399,13 @@
             "success": "\\d+ passed, 0 failed"
         },
         {
+            "file": "buy-price-rules-selftest.cpp",
+            "includes": [
+                "src/Ai/Base/Actions"
+            ],
+            "success": "\\d+ passed, 0 failed"
+        },
+        {
             "file": "flee-rules-selftest.cpp",
             "includes": [
                 "src/Ai/Base/Actions"
