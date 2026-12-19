@@ -14,7 +14,7 @@
 #include "SpecTable.h"
 
 // The bot's threat on a target as a percentage of the top living tank's (ThreatValue), and the hold that keeps a
-// damage dealer under it (combat foundation CF16a, CF.229 to CF.232).
+// damage dealer under it (combat foundation CF16a, CF.229 to CF.232, CF.241, CF.243).
 // Player-free for the selftest (tests/threat-rules-selftest.cpp)
 namespace ThreatRules
 {
@@ -47,9 +47,13 @@ constexpr std::uint8_t RANGED_RELEASE = 95;
 constexpr std::uint32_t WAIT_MAX_MS = 3000;  // one clock: a wait, or a hold whose tank stops making threat
 constexpr float LAST_TENTH_PCT = 10.0f;      // [E] an enemy at or below this health is about to die: free
 
-// CF.229: whether a spec table row of this kind and subject strikes an enemy. An action is held when every row naming
-// it does, and it is not a heal (Held). No default: a new kind does not compile until it is classified
-constexpr bool Holds(spec::Kind kind, spec::Subject subject)
+constexpr std::uint8_t HoldLine(bool ranged) { return ranged ? RANGED_HOLD : MELEE_HOLD; }
+constexpr std::uint8_t ReleaseLine(bool ranged) { return ranged ? RANGED_RELEASE : MELEE_RELEASE; }
+
+// CF.229: whether a spec table row of this kind and subject strikes an enemy; CF.243: a Cooldown row of use Damage (a
+// burst) as well. An action is held when every row naming it does, and it is not a heal (Held). No default: a new
+// kind or use does not compile until it is classified
+constexpr bool Holds(spec::Kind kind, spec::Subject subject, spec::CooldownUse use)
 {
     switch (kind)
     {
@@ -74,13 +78,26 @@ constexpr bool Holds(spec::Kind kind, spec::Subject subject)
                     return false;
             }
             return false;
+        case spec::Kind::Cooldown:
+            switch (use)
+            {
+                case spec::CooldownUse::Damage:
+                    return true;
+                case spec::CooldownUse::Recover:
+                case spec::CooldownUse::Reset:
+                case spec::CooldownUse::Move:
+                case spec::CooldownUse::Threat:
+                case spec::CooldownUse::Revive:
+                case spec::CooldownUse::Guard:
+                    return false;
+            }
+            return false;
         case spec::Kind::Defensive:
         case spec::Kind::Dispel:
         case spec::Kind::Interrupt:
         case spec::Kind::MoveTool:
         case spec::Kind::Heal:
         case spec::Kind::Form:
-        case spec::Kind::Cooldown:
         case spec::Kind::Recover:
         case spec::Kind::Control:
         case spec::Kind::Pet:
@@ -128,6 +145,7 @@ struct State
     Mode mode = Mode::None;
     bool seen = false;
     std::uint32_t firstSightMs = 0;
+    std::uint32_t lastLookMs = 0;  // CF.241: the bot's previous look at the enemy (its last Hold call, any path)
     std::uint32_t lastRiseMs = 0;  // the tank's threat last rose (the first sight counts as a rise)
     float lastTankThreat = 0.0f;
     std::uint32_t modeStartMs = 0;
@@ -162,6 +180,10 @@ struct Verdict
     Reason startReason = Reason::None;
     std::uint8_t percent = 0;  // the share, for the rows
     std::uint32_t heldMs = 0;  // at an end: the episode's length
+    std::uint32_t gapMs = 0;   // since the previous look at the enemy; 0 at the first sight (CF.244)
+    // How long a condition waiting out the notice is credited at this look, the look that starts its episode included;
+    // 0 when none waits (CF.241, CF.244)
+    std::uint32_t creditMs = 0;
 };
 
 inline void CloseEpisode(State& state, Verdict& verdict, std::uint32_t nowMs, Reason reason)
@@ -184,8 +206,10 @@ inline Verdict End(State& state, std::uint32_t nowMs, Reason reason)
     return verdict;
 }
 
-// A condition that must have stood for the notice before it starts an episode (CF.232)
-inline bool Noticed(State& state, Mode wanted, bool want, Facts const& facts)
+// A condition that must have stood for the notice before it starts an episode (CF.232). CF.241: one that stands at a
+// look where it did not stand before is credited from the previous look (sinceMs), the latest moment the bot can have
+// seen it absent; at the first sight sinceMs is the look itself
+inline bool Noticed(State& state, Verdict& verdict, Mode wanted, bool want, Facts const& facts, std::uint32_t sinceMs)
 {
     if (!want)
     {
@@ -196,9 +220,10 @@ inline bool Noticed(State& state, Mode wanted, bool want, Facts const& facts)
     if (state.pendingFor != wanted)
     {
         state.pendingFor = wanted;
-        state.pendingSinceMs = facts.nowMs;
+        state.pendingSinceMs = sinceMs;
     }
-    return facts.nowMs - state.pendingSinceMs >= facts.noticeMs;
+    verdict.creditMs = facts.nowMs - state.pendingSinceMs;
+    return verdict.creditMs >= facts.noticeMs;
 }
 
 inline void OpenEpisode(State& state, Verdict& verdict, Facts const& facts, Mode mode, Reason line)
@@ -211,13 +236,17 @@ inline void OpenEpisode(State& state, Verdict& verdict, Facts const& facts, Mode
     verdict.startReason = line;
 }
 
-// CF.231: one call per enemy and tick. In order: no creature, no able tank, the last tenth: free (an open episode
-// ends); a tank without threat: wait within WAIT_MAX_MS of the first sight, once noticed; else the share: a hold ends
-// below the release line or at the stall, at once; it starts at the hold line once noticed and not stalled
+// CF.231: one call per enemy and tick, the bot's look at it. In order: no creature, no able tank, the last tenth: free
+// (an open episode ends); a tank without threat: wait within WAIT_MAX_MS of the first sight, once noticed; else the
+// share: a hold ends below the release line or at the stall, at once; it starts at the hold line once noticed and not
+// stalled. CF.241: every call, whatever its path, is a look; the notice counts from the previous one
 inline Verdict Hold(Facts const& facts, State& state)
 {
     Verdict verdict;
     std::uint32_t const now = facts.nowMs;
+    std::uint32_t const previousLookMs = state.seen ? state.lastLookMs : now;
+    verdict.gapMs = now - previousLookMs;
+    state.lastLookMs = now;
 
     if (!state.seen)
     {
@@ -256,7 +285,7 @@ inline Verdict Hold(Facts const& facts, State& state)
             if (!want)
                 CloseEpisode(state, verdict, now, stalled ? Reason::Stall : Reason::Release);
         }
-        else if (Noticed(state, Mode::Wait, want, facts))
+        else if (Noticed(state, verdict, Mode::Wait, want, facts, previousLookMs))
             OpenEpisode(state, verdict, facts, Mode::Wait, Reason::NoThreat);
         verdict.held = state.mode != Mode::None;
         return verdict;
@@ -267,8 +296,8 @@ inline Verdict Hold(Facts const& facts, State& state)
 
     std::uint8_t const percent = Percent(facts.botThreat, facts.tankThreat, true, facts.targetInCombat, facts.fleeing);
     verdict.percent = percent;
-    std::uint8_t const holdLine = facts.ranged ? RANGED_HOLD : MELEE_HOLD;
-    std::uint8_t const releaseLine = facts.ranged ? RANGED_RELEASE : MELEE_RELEASE;
+    std::uint8_t const holdLine = HoldLine(facts.ranged);
+    std::uint8_t const releaseLine = ReleaseLine(facts.ranged);
 
     if (state.mode == Mode::Hold)
     {
@@ -277,7 +306,7 @@ inline Verdict Hold(Facts const& facts, State& state)
         else if (percent < releaseLine)
             CloseEpisode(state, verdict, now, Reason::Release);
     }
-    else if (Noticed(state, Mode::Hold, !stalled && percent >= holdLine, facts))
+    else if (Noticed(state, verdict, Mode::Hold, !stalled && percent >= holdLine, facts, previousLookMs))
         OpenEpisode(state, verdict, facts, Mode::Hold, facts.ranged ? Reason::Ranged : Reason::Melee);
 
     verdict.held = state.mode != Mode::None;

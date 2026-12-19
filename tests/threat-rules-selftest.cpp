@@ -7,8 +7,9 @@
 // Selftest of the threat percentage and the hold (src/Ai/Base/Value/ThreatRules.h, combat-foundation CFM15, CF16a):
 // the four combinations of tank and bot threat (a tank without threat is never divided by), no tank, a fleeing target
 // and the upper bound of the result; the held kinds and the heal (CF.229), the lines and their switch with reach
-// (CF.230), the tank, the clock, the last tenth, a player, fleeing (CF.231), the notice (CF.232) and the invariants
-// I-D11 and I-D12 over seeded random sequences.
+// (CF.230), the tank, the clock, the last tenth, a player, fleeing (CF.231), the notice (CF.232) credited from the
+// previous look (CF.241), the held damage cooldowns (CF.243), the look's gap and credit (CF.244) and the invariants
+// I-D11 and I-D12 over seeded random sequences with random look gaps.
 // Build (Git Bash, module root):
 //   clang-cl /std:c++20 /EHsc /W4 /WX /I src/Ai/Base/Value /I src/Bot/Engine/Table tests/threat-rules-selftest.cpp
 
@@ -83,24 +84,48 @@ State Holding(float bot, bool ranged, std::uint32_t now = 1000)
     return state;
 }
 
+// A kind other than Cooldown ignores the use: both a Damage and a Recover use give the same answer
+bool HoldsAnyUse(spec::Kind kind, spec::Subject subject)
+{
+    return Holds(kind, subject, spec::CooldownUse::Damage) && Holds(kind, subject, spec::CooldownUse::Recover);
+}
+
+bool HoldsNoUse(spec::Kind kind, spec::Subject subject)
+{
+    return !Holds(kind, subject, spec::CooldownUse::Damage) && !Holds(kind, subject, spec::CooldownUse::Recover);
+}
+
 void TestHolds()
 {
     spec::Kind const striking[] = {spec::Kind::Opener, spec::Kind::Builder, spec::Kind::Spender,
                                    spec::Kind::Filler, spec::Kind::Proc,    spec::Kind::Aoe};
     for (spec::Kind kind : striking)
-        Check(Holds(kind, spec::Subject::Target), "a striking kind is held");
+        Check(HoldsAnyUse(kind, spec::Subject::Target), "a striking kind is held");
     spec::Kind const free[] = {spec::Kind::Defensive, spec::Kind::Dispel, spec::Kind::Interrupt, spec::Kind::MoveTool,
-                               spec::Kind::Heal,      spec::Kind::Form,   spec::Kind::Cooldown,  spec::Kind::Recover,
-                               spec::Kind::Control,   spec::Kind::Pet,    spec::Kind::Taunt};
+                               spec::Kind::Heal,      spec::Kind::Form,   spec::Kind::Recover,   spec::Kind::Control,
+                               spec::Kind::Pet,       spec::Kind::Taunt};
     for (spec::Kind kind : free)
-        Check(!Holds(kind, spec::Subject::Target) && !Holds(kind, spec::Subject::Attacker), "a free kind is not held");
-    Check(Holds(spec::Kind::Renewal, spec::Subject::Target), "renewal on the target");
-    Check(Holds(spec::Kind::Renewal, spec::Subject::TargetMine), "renewal on the target, mine");
-    Check(Holds(spec::Kind::Renewal, spec::Subject::Attacker), "renewal on an attacker");
-    Check(!Holds(spec::Kind::Renewal, spec::Subject::Self), "renewal on self is free");
-    Check(!Holds(spec::Kind::Renewal, spec::Subject::Party), "renewal on the party is free");
-    Check(!Holds(spec::Kind::Renewal, spec::Subject::Totem), "renewal on a totem is free");
-    Check(!Holds(spec::Kind::Renewal, spec::Subject::Pet), "renewal on a pet is free");
+        Check(HoldsNoUse(kind, spec::Subject::Target) && HoldsNoUse(kind, spec::Subject::Attacker),
+              "a free kind is not held");
+    Check(HoldsAnyUse(spec::Kind::Renewal, spec::Subject::Target), "renewal on the target");
+    Check(HoldsAnyUse(spec::Kind::Renewal, spec::Subject::TargetMine), "renewal on the target, mine");
+    Check(HoldsAnyUse(spec::Kind::Renewal, spec::Subject::Attacker), "renewal on an attacker");
+    Check(HoldsNoUse(spec::Kind::Renewal, spec::Subject::Self), "renewal on self is free");
+    Check(HoldsNoUse(spec::Kind::Renewal, spec::Subject::Party), "renewal on the party is free");
+    Check(HoldsNoUse(spec::Kind::Renewal, spec::Subject::Totem), "renewal on a totem is free");
+    Check(HoldsNoUse(spec::Kind::Renewal, spec::Subject::Pet), "renewal on a pet is free");
+
+    // CF.243: a Cooldown row of use Damage (a burst) is held, every other use stays free; a Cooldown row has no subject
+    Check(Holds(spec::Kind::Cooldown, spec::Subject::Self, spec::CooldownUse::Damage), "a damage cooldown is held");
+    Check(Holds(spec::Kind::Cooldown, spec::Subject::Target, spec::CooldownUse::Damage),
+          "a damage cooldown is held whatever the subject");
+    spec::CooldownUse const freeUses[] = {spec::CooldownUse::Recover, spec::CooldownUse::Reset,
+                                          spec::CooldownUse::Move,    spec::CooldownUse::Threat,
+                                          spec::CooldownUse::Revive,  spec::CooldownUse::Guard};
+    for (spec::CooldownUse use : freeUses)
+        Check(!Holds(spec::Kind::Cooldown, spec::Subject::Self, use) &&
+                  !Holds(spec::Kind::Cooldown, spec::Subject::Target, use),
+              "a cooldown of another use is free");
     Check(Held(true, true, false), "a striking action is held");
     Check(!Held(true, true, true), "a heal is never held");
     Check(!Held(true, false, false), "one free row frees the action");
@@ -305,6 +330,105 @@ void TestNotice()
     Check(!Hold(facts, quick).held, "quick notice: the wait still ends at 3 s from the first sight");
 }
 
+// CF.241's looks: the tank's threat rises with the clock (no stall), the bot's share is the given percent
+Facts Look(std::uint32_t now, float sharePct, std::uint32_t noticeMs)
+{
+    Facts facts;
+    facts.tankAble = true;
+    facts.tankThreat = 1000.0f + static_cast<float>(now);
+    facts.botThreat = facts.tankThreat * (sharePct + 0.5f) / 100.0f;
+    facts.nowMs = now;
+    facts.noticeMs = noticeMs;
+    return facts;
+}
+
+// A look through the free branch: no able tank, so the multiplier reads no threat
+Facts FreeLook(std::uint32_t now, std::uint32_t noticeMs)
+{
+    Facts facts;
+    facts.nowMs = now;
+    facts.noticeMs = noticeMs;
+    return facts;
+}
+
+void TestCredit()
+{
+    // A look under the line, the next 2 s later over it: credited from the first, held at once with a short notice
+    State sparse;
+    Verdict verdict = Hold(Look(1000, 50.0f, 200), sparse);
+    Check(!verdict.held && verdict.gapMs == 0 && verdict.creditMs == 0, "credit: the first sight under the line");
+    verdict = Hold(Look(3000, 95.0f, 200), sparse);
+    Check(verdict.held && verdict.started && verdict.gapMs == 2000 && verdict.creditMs == 2000,
+          "credit: over the line 2 s after a look under it holds at once");
+
+    // Notice 3000, looks 2 s apart: the second look over the line holds
+    State slow;
+    Hold(Look(1000, 50.0f, 3000), slow);
+    verdict = Hold(Look(3000, 95.0f, 3000), slow);
+    Check(!verdict.held && verdict.creditMs == 2000, "credit: 2000 of 3000 ms at the first look over the line");
+    verdict = Hold(Look(5000, 95.0f, 3000), slow);
+    Check(verdict.held && verdict.started && verdict.creditMs == 4000, "credit: held at the second look over it");
+
+    // Dense looks (100 ms), notice 200: held 200 ms after the last look under the line
+    State dense;
+    for (std::uint32_t now = 1000; now <= 1200; now += 100)
+        Hold(Look(now, 50.0f, 200), dense);
+    verdict = Hold(Look(1300, 95.0f, 200), dense);
+    Check(!verdict.held && verdict.creditMs == 100, "dense looks: 100 ms after the last look under the line");
+    verdict = Hold(Look(1400, 95.0f, 200), dense);
+    Check(verdict.held && verdict.started && verdict.creditMs == 200,
+          "dense looks: held 200 ms after the last look under");
+
+    // The first sight over the line earns no credit: held only after the notice
+    State first;
+    verdict = Hold(Look(1000, 95.0f, 200), first);
+    Check(!verdict.held && verdict.gapMs == 0 && verdict.creditMs == 0, "first sight over the line: no credit");
+    verdict = Hold(Look(1100, 95.0f, 200), first);
+    Check(!verdict.held && verdict.gapMs == 100 && verdict.creditMs == 100, "first sight: 100 ms later, not yet");
+    Check(Hold(Look(1200, 95.0f, 200), first).started, "first sight: held once the notice passed");
+
+    // Looks through the free branch count: the first sight without an able tank credits the next look
+    State freeFirst;
+    Check(!Hold(FreeLook(1000, 200), freeFirst).held, "a free look: no hold");
+    verdict = Hold(Look(3000, 95.0f, 200), freeFirst);
+    Check(verdict.held && verdict.gapMs == 2000 && verdict.creditMs == 2000, "after a free look: credited from it");
+    // A free look between two others is the previous look of the third
+    State freeMiddle;
+    Hold(Look(1000, 50.0f, 200), freeMiddle);
+    verdict = Hold(FreeLook(2000, 200), freeMiddle);
+    Check(!verdict.held && verdict.gapMs == 1000, "a free look's gap");
+    verdict = Hold(Look(2100, 95.0f, 200), freeMiddle);
+    Check(!verdict.held && verdict.gapMs == 100 && verdict.creditMs == 100, "credited from the free look, not before");
+    Check(Hold(Look(2200, 95.0f, 200), freeMiddle).started, "and held after the notice");
+
+    // A look through the wait branch is the previous look as well
+    State waitMiddle;
+    Hold(Look(1000, 50.0f, 200), waitMiddle);
+    Facts noThreat = Look(2000, 50.0f, 200);
+    noThreat.tankThreat = 0.0f;
+    verdict = Hold(noThreat, waitMiddle);
+    Check(verdict.started && verdict.startedMode == Mode::Wait && verdict.creditMs == 1000,
+          "a wait credited from the look before");
+    verdict = Hold(Look(2100, 95.0f, 200), waitMiddle);
+    Check(verdict.ended && !verdict.held && verdict.gapMs == 100 && verdict.creditMs == 100,
+          "the tank's threat arrives: the hold credited from the wait's look");
+    Check(Hold(Look(2200, 95.0f, 200), waitMiddle).started, "and held after the notice");
+
+    // An open episode credits nothing; a release is at once
+    verdict = Hold(Look(2300, 95.0f, 200), waitMiddle);
+    Check(verdict.held && !verdict.started && verdict.creditMs == 0, "held: no condition waits out the notice");
+    verdict = Hold(Look(2400, 60.0f, 200), waitMiddle);
+    Check(verdict.ended && !verdict.held, "release at once");
+
+    // Skill 1 (3000 ms) still never waits for a tank without threat, even credited from an earlier free look
+    State skillOne;
+    Hold(FreeLook(1000, 3000), skillOne);
+    Facts late = Look(4100, 50.0f, 3000);
+    late.tankThreat = 0.0f;
+    verdict = Hold(late, skillOne);
+    Check(!verdict.held && !verdict.started, "skill 1: a credited wait is past the 3 s clock");
+}
+
 void TestEnd()
 {
     State state = Holding(1000.0f, false, 1000);
@@ -334,9 +458,12 @@ void TestInvariants()
         std::uint32_t lastRise = now;
         bool first = true;
         int open = 0;
+        std::uint32_t firstSight = now;
+        std::uint32_t previousLook = now;
         for (int tick = 0; tick < 120; ++tick)
         {
-            now += rng() % 1600;
+            // CF.241: random look gaps, dense (a melee check) and sparse (a cast, a channel)
+            now += rng() % 4 == 0 ? rng() % 4000 : rng() % 400;
             Facts facts;
             facts.nowMs = now;
             facts.tankAble = rng() % 8 != 0;
@@ -354,7 +481,11 @@ void TestInvariants()
             facts.tankThreat = tank;
             facts.botThreat = static_cast<float>(rng() % 3000);
             if (first)
+            {
                 lastRise = now;
+                firstSight = now;
+                previousLook = now;
+            }
             else if (facts.tankAble && tank > before)
                 lastRise = now;
             first = false;
@@ -363,6 +494,11 @@ void TestInvariants()
             Verdict const verdict = Hold(facts, state);
             ++sequences;
             Check(verdict.held == (state.mode != Mode::None), "I: held matches the state");
+            Check(verdict.gapMs == now - previousLook, "CF.241: every look, any path, is the next one's previous look");
+            previousLook = now;
+            Check(verdict.creditMs <= now - firstSight, "CF.241: no credit before the first sight");
+            if (verdict.started)
+                Check(verdict.creditMs >= facts.noticeMs, "CF.241: a start has waited out the notice");
             if (!facts.tankAble || !facts.creature || facts.enemyHealthPct <= LAST_TENTH_PCT)
                 Check(!verdict.held, "I-D11: no able tank, no player, no last tenth: never held");
             if (verdict.held)
@@ -399,6 +535,7 @@ int main()
     TestTankFacts();
     TestClock();
     TestNotice();
+    TestCredit();
     TestEnd();
     TestInvariants();
     std::printf("%d passed, %d failed\n", passed, failed);

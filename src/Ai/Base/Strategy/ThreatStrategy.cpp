@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "BotTactics.h"
+#include "CombatRecord.h"
 #include "GenericSpellActions.h"
 #include "Group.h"
 #include "Map.h"
@@ -120,7 +121,7 @@ ThreatHolds::ActionClass ClassOf(PlayerbotAI* botAI, ThreatHolds& holds, Action*
             if (row.action != name)
                 continue;
             named = true;
-            everyRowHolds = everyRowHolds && ThreatRules::Holds(row.kind, row.subject);
+            everyRowHolds = everyRowHolds && ThreatRules::Holds(row.kind, row.subject, row.use);
             if (ThreatRules::AnyEnemy(row.kind, row.subject))
                 anyEnemy = true;
             else
@@ -136,8 +137,10 @@ ThreatHolds::ActionClass ClassOf(PlayerbotAI* botAI, ThreatHolds& holds, Action*
     return actionClass;
 }
 
-// One enemy's facts and verdict, once per pass (CF.231); the threat lookups only for a creature with an able tank
-ThreatHolds::Enemy& Refresh(Player* bot, ThreatHolds& holds, Unit* unit, uint32 now, uint32 noticeMs)
+// One enemy's facts and verdict, once per pass (CF.231); the threat lookups only for a creature with an able tank.
+// CF.244: a traced bot writes the look as combat_sample `threat` when the share is at or over the enemy's release line
+// or the enemy is held
+ThreatHolds::Enemy& Refresh(Player* bot, ThreatHolds& holds, Unit* unit, uint32 now, uint32 noticeMs, bool traced)
 {
     ObjectGuid const guid = unit->GetGUID();
     auto found = std::find_if(holds.enemies.begin(), holds.enemies.end(),
@@ -177,6 +180,13 @@ ThreatHolds::Enemy& Refresh(Player* bot, ThreatHolds& holds, Unit* unit, uint32 
     ThreatRules::Verdict const verdict = ThreatRules::Hold(facts, enemy.state);
     enemy.held = verdict.held;
     holds.Note(verdict, enemy.percent, noticeMs, enemy.entry);
+    if (traced && (verdict.held || enemy.percent >= ThreatRules::ReleaseLine(facts.ranged)))
+        WorldLog::Decision(holds.botKey, WorldLogFormat::DecisionKind::CombatSample, "threat",
+                           verdict.held ? "held" : "free", enemy.percent,
+                           {{"line", static_cast<float>(ThreatRules::HoldLine(facts.ranged))},
+                            {"gap", static_cast<float>(verdict.gapMs)},
+                            {"credit", static_cast<float>(verdict.creditMs)}},
+                           enemy.entry);
     return enemy;
 }
 
@@ -199,6 +209,8 @@ void Pass(PlayerbotAI* botAI, ThreatHolds& holds, uint32 now)
 
     BotTactics& tactics = botAI->GetTactics();
     uint32 const noticeMs = tactics.HasFullSkillAbility() ? 0 : tactics.GetSkillNoticeDelayMs();
+    // casttrace only (CF.244): one relaxed load while no bot is traced
+    bool const traced = CombatRecord::Any() && botAI->combatRecord;
 
     for (ThreatHolds::Enemy& enemy : holds.enemies)
         enemy.refreshed = false;
@@ -208,13 +220,13 @@ void Pass(PlayerbotAI* botAI, ThreatHolds& holds, uint32 now)
     AiObjectContext* const context = botAI->GetAiObjectContext();
     Unit* const target = context->GetValue<Unit*>("current target")->Get();
     if (target && target->IsAlive() && target->IsInWorld())
-        holds.targetHeld = Refresh(bot, holds, target, now, noticeMs).held;
+        holds.targetHeld = Refresh(bot, holds, target, now, noticeMs, traced).held;
     for (ObjectGuid const guid : context->GetValue<GuidVector>("attackers")->Get())
     {
         Unit* const unit = botAI->GetUnit(guid);
         if (!unit || !unit->IsAlive())
             continue;
-        if (Refresh(bot, holds, unit, now, noticeMs).held)
+        if (Refresh(bot, holds, unit, now, noticeMs, traced).held)
             holds.anyHeld = true;
     }
     holds.tanks.clear();
