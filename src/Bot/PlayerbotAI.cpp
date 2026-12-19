@@ -765,8 +765,8 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
                 }
 
                 // CF.269: the target needs less than a quarter of the heal and is not in danger (needs nothing: always)
-                if (isHeal && isSingleTarget && spellTarget &&
-                    PartyMemberToHeal::HealNotNeeded(this, currentSpell, spellTarget))
+                bool const watchHeal = isHeal && isSingleTarget && spellTarget;
+                if (watchHeal && PartyMemberToHeal::HealNotNeeded(this, currentSpell, spellTarget))
                 {
                     CombatRecord::StopOwnCast(bot, currentSpell, CastBreak::Reason::HealNotNeeded);
                     YieldThread(bot, GetReactDelay());
@@ -795,6 +795,13 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
                         yieldQueued(ownLeft);
                     else if (tactics->cadenceCombat)
                         YieldThread(bot, GetReactDelay());
+                    else if (watchHeal)
+                    {
+                        // CF.292: the own heal is watched while it is cast: the stop above is looked at every notice
+                        // delay of the bot (at least the react delay), in and out of combat, not at a scheduler draw
+                        uint32 const noticeMs = tactics->HasFullSkillAbility() ? 0 : tactics->GetSkillNoticeDelayMs();
+                        SleepUntil(std::min(ownLeft, std::max<uint32>(noticeMs, sPlayerbotAIConfig.ReactDelay)));
+                    }
                     else
                         SleepUntil(ownLeft);
 
@@ -803,6 +810,7 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
                         CombatTrace::OffEngineCastWait(this,
                                                        busyModel                ? "queued"
                                                        : tactics->cadenceCombat ? "yield"
+                                                       : watchHeal              ? "watch"
                                                                                 : "sleep",
                                                        spellInfo->Id, spellTarget, ownLeft);
                     return;
