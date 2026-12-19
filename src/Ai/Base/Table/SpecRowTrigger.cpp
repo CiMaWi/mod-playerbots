@@ -16,6 +16,7 @@
 #include "AreaRules.h"
 #include "AttackersValue.h"
 #include "Awareness.h"
+#include "CcTargetValue.h"
 #include "CombatRecord.h"
 #include "CombatTally.h"
 #include "CombatTarget.h"
@@ -30,9 +31,9 @@
 #include "GroupClaimsBot.h"
 #include "ItemUsable.h"
 #include "Log.h"
-#include "Player.h"
 #include "PartyMemberToDispel.h"
 #include "PartyMemberToHeal.h"
+#include "Player.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
 #include "SharedDefines.h"
@@ -785,6 +786,22 @@ void SpecRowTrigger::Resolve()
         castSpell = cast->getSpell();
     std::string const spell = row->effect.empty() ? castSpell : std::string(row->effect);
     rule = KindRule::Make(botAI, *row, spell, castSpell);
+    // CF.318: a relieve row's tool that is also an Interrupt row's spell of this table is kept for a caster's cast
+    RelieveTargetTrigger* const relieve =
+        row->instead.empty() ? nullptr
+                             : dynamic_cast<RelieveTargetTrigger*>(context->GetTrigger(std::string(row->instead)));
+    if (RelieveTargetValue* const pick =
+            relieve ? dynamic_cast<RelieveTargetValue*>(relieve->GetTargetValue()) : nullptr)
+    {
+        uint32 const ownId = castSpell.empty() ? 0 : context->GetValue<uint32>("spell id", castSpell)->Get();
+        bool interrupt = false;
+        for (size_t i = 0; i < found->Table().count && !interrupt; ++i)
+        {
+            spec::Row const& other = found->Table().rows[i];
+            interrupt = ownId && other.kind == spec::Kind::Interrupt && SpellIdOf(context, other.action) == ownId;
+        }
+        pick->KeepForCasts(interrupt);
+    }
     if (DefensiveRowTrigger* const defensive = dynamic_cast<DefensiveRowTrigger*>(rule.owned.get()))
     {
         // CF.189: big is decided here, where the whole table is seen; a heal is never big

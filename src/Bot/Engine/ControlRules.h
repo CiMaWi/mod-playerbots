@@ -38,8 +38,9 @@ enum class Word : std::uint8_t
     Dr,
     Claimed,
     Dot,
-    Still,    // relieve only (CF.152): a slow or a root at an attacker not on its way
-    Occupied  // a trap tool (CF.169 (2)): tested right after Immune; last here so the trace's numbers stay
+    Still,     // relieve only (CF.152): a slow or a root at an attacker not on its way
+    Occupied,  // a trap tool (CF.169 (2)): tested right after Immune; appended so the trace's numbers stay
+    Caster     // relieve only (CF.318): the tool is kept for a caster's cast
 };
 
 // The unit's diminishing-returns step for the tool's group (the core's DiminishingLevels)
@@ -135,6 +136,8 @@ inline char const* WordName(Word word)
             return "still";
         case Word::Occupied:
             return "occupied";
+        case Word::Caster:
+            return "caster";
         default:
             return "";
     }
@@ -281,11 +284,12 @@ struct ReliefInput
     bool anySnare = false;    // a root or a slow already on the unit, whoever cast it
     DrStep dr = DrStep::Full;
     bool claimed = false;
+    bool kept = false;  // see KeptForCasts
 };
 
-// CF.152's order: immune, cast, still, controlled, dr, claimed. A tool that relieves nothing, or a unit whose victim
-// is no candidate, is no candidate (Word::Target: nothing is written). No danger, health, tank, pack or dot test: no
-// relieve tool breaks by damage
+// CF.152's order: immune, cast, still, controlled, dr, claimed, caster (CF.318). A tool that relieves nothing, or a
+// unit whose victim is no candidate, is no candidate (Word::Target: nothing is written). No danger, health, tank, pack
+// or dot test: no relieve tool breaks by damage
 inline Word ReliefDue(ReliefInput const& in)
 {
     if (in.kind == ReliefKind::None || !in.victimOk)
@@ -302,12 +306,18 @@ inline Word ReliefDue(ReliefInput const& in)
         return Word::Dr;
     if (in.claimed)
         return Word::Claimed;
+    if (in.kept)
+        return Word::Caster;
     return Word::None;
 }
 
 // CF.149: a cast refused for its cooldown writes no row and ends the pick (the refusal is the tool's, every other
 // unit would get it); every other word keeps its row and the pick goes on
 inline bool EndsPick(Word word, bool castRefusalIsCooldown) { return word == Word::Cast && castRefusalIsCooldown; }
+
+// CF.318: a relieve tool that is also an Interrupt row's spell of the table is kept while an attacker in its reach can
+// cast
+inline bool KeptForCasts(bool interruptRow, bool casterInReach) { return interruptRow && casterInReach; }
 
 // A unit among the relieve picks: its victim is a healer (the bot included); it is the bot's target
 struct ReliefCandidate

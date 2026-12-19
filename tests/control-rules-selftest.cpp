@@ -271,7 +271,7 @@ ReliefInput Ready()
 Word ReliefOracle(ReliefInput const& in)
 {
     bool const snare = in.kind == ReliefKind::Snare;
-    std::array<std::pair<Word, bool>, 7> tests = {{
+    std::array<std::pair<Word, bool>, 8> tests = {{
         {Word::Target, in.kind == ReliefKind::None || !in.victimOk},
         {Word::Immune, !in.lands},
         {Word::Cast, !in.castOk},
@@ -279,6 +279,7 @@ Word ReliefOracle(ReliefInput const& in)
         {Word::Controlled, in.controlled || (snare && in.anySnare)},
         {Word::Dr, in.dr == DrStep::Quarter || in.dr == DrStep::Immune},
         {Word::Claimed, in.claimed},
+        {Word::Caster, in.kept},
     }};
     for (auto const& t : tests)
         if (t.second)
@@ -305,7 +306,7 @@ void Relief()
     std::uint64_t cells = 0;
     bool oracleOk = true;
     for (int kind = 0; kind < 3; ++kind)
-        for (int bits = 0; bits < 128; ++bits)
+        for (int bits = 0; bits < 256; ++bits)
             for (DrStep step : {DrStep::Full, DrStep::Half, DrStep::Quarter, DrStep::Immune})
             {
                 ReliefInput in;
@@ -317,11 +318,12 @@ void Relief()
                 in.controlled = bits & 16;
                 in.anySnare = bits & 32;
                 in.claimed = bits & 64;
+                in.kept = bits & 128;
                 in.dr = step;
                 ++cells;
                 oracleOk = oracleOk && ReliefDue(in) == ReliefOracle(in);
             }
-    Check(cells == 3u * 128 * 4, "the relieve grid has every cell");
+    Check(cells == 3u * 256 * 4, "the relieve grid has every cell");
     Check(oracleOk, "the relieve word is the oracle's in every cell");
     ReliefInput in = Ready();
     Check(ReliefDue(in) == Word::None, "a stun at a free attacker standing in reach is due");
@@ -343,6 +345,16 @@ void Relief()
     in.kind = ReliefKind::None;
     Check(ReliefDue(in) == Word::Target, "no relieve tool, no candidate");
     Check(std::string(WordName(Word::Still)) == "still", "the word still");
+    // CF.318: a tool kept for a caster's cast
+    in = Ready();
+    in.kept = true;
+    Check(ReliefDue(in) == Word::Caster, "every relieve test passes and the tool is kept: caster");
+    in.claimed = true;
+    Check(ReliefDue(in) == Word::Claimed, "a kept tool on a claimed unit: claimed first");
+    Check(KeptForCasts(true, true), "an Interrupt row's tool with a caster in reach is kept");
+    Check(!KeptForCasts(true, false), "an Interrupt row's tool with no caster in reach relieves");
+    Check(!KeptForCasts(false, true) && !KeptForCasts(false, false), "a tool of no Interrupt row is never kept");
+    Check(std::string(WordName(Word::Caster)) == "caster", "the word caster");
     Check(EndsPick(Word::Cast, true), "a cooldown ends the pick");
     Check(!EndsPick(Word::Cast, false), "another cast word keeps its row and the pick goes on");
     Check(!EndsPick(Word::Immune, true) && !EndsPick(Word::None, true), "only the cast word ends the pick");

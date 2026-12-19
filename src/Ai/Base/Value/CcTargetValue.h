@@ -41,13 +41,19 @@ public:
 };
 
 // Relieve's pick for a tool (CF14d, CF.151, CF.152): an attacker of the bot or of a group player who is no tank, the
-// healer's first; in a flight the flight's aim. A tool that puts no stun, root or slow damage does not break gets none
+// healer's first; in a flight the flight's aim. A tool that puts no stun, root or slow damage does not break gets none;
+// a tool that is also an Interrupt row's spell is kept while a caster stands in its reach (CF.318)
 class RelieveTargetValue : public UpdatePickValue, public Qualified
 {
 public:
     RelieveTargetValue(PlayerbotAI* botAI, std::string const name = "relieve target") : UpdatePickValue(botAI, name) {}
 
     Unit* Calculate() override;
+    // CF.318 (3): set by the table's relieve row
+    void KeepForCasts(bool keep) { keepForCasts = keep; }
+
+private:
+    bool keepForCasts = false;
 };
 
 // The time a hold buys is used (CF14d, CF.154, CF.187): a heal is due in it (the patient, `party member to heal`,

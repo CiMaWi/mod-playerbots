@@ -365,11 +365,12 @@ Unit* CcTargetValue::Calculate()
 // Relieve (CF14d, CF.151, CF.152): every attacker whose victim is a candidate is judged by ControlRules::ReliefDue in
 // its order, the inputs read only as far as the order reaches; a candidate passed over leaves its word in
 // combat_relieve (traced bots), the units due go to ControlRules::ReliefPick. A cast refused for its cooldown ends the
-// pick with no row (CF.149)
+// pick with no row (CF.149). A tool kept for casts (CF.318) relieves nobody while an attacker in its reach can cast
 class FindTargetForRelieveStrategy : public FindTargetStrategy
 {
 public:
-    FindTargetForRelieveStrategy(PlayerbotAI* botAI, std::string const& spell) : FindTargetStrategy(botAI), spell(spell)
+    FindTargetForRelieveStrategy(PlayerbotAI* botAI, std::string const& spell, bool keepForCasts)
+        : FindTargetStrategy(botAI), spell(spell), keepForCasts(keepForCasts)
     {
     }
 
@@ -393,6 +394,8 @@ public:
         target = context->GetValue<Unit*>("current target")->Get();
         castMs = tool->CalcCastTime(bot);
         drGroup = GetDiminishingReturnsGroupForSpell(tool, false);
+        if (keepForCasts)
+            reach = std::max(tool->GetMaxRange(false, bot), NOMINAL_MELEE_RANGE);
         return true;
     }
 
@@ -481,10 +484,36 @@ private:
 
         in.dr = ReadDr(unit, drGroup);
         in.claimed = grouped && GroupClaims::SeenControl(botAI, unit).claimed;
+        word = ControlRules::ReliefDue(in);
+        if (word != Word::None || !keepForCasts)
+            return word;
+        in.kept = ControlRules::KeptForCasts(true, CasterInReach());
         return ControlRules::ReliefDue(in);
     }
 
+    // An attacker alive, in the tool's reach as the interrupt pick reads it, with mana (CF.318); read once a pick
+    bool CasterInReach()
+    {
+        if (casterRead)
+            return caster;
+        casterRead = true;
+        for (ObjectGuid const guid : botAI->GetAiObjectContext()->GetValue<GuidVector>("attackers")->RefGet())
+        {
+            Unit* const unit = botAI->GetUnit(guid);
+            if (unit && unit->IsAlive() && bot->IsWithinCombatRange(unit, reach) && unit->GetPower(POWER_MANA) > 0)
+            {
+                caster = true;
+                break;
+            }
+        }
+        return caster;
+    }
+
     std::string const& spell;
+    bool const keepForCasts;
+    float reach = 0.0f;
+    bool casterRead = false;
+    bool caster = false;
     Player* bot = nullptr;
     uint32 spellId = 0;
     SpellInfo const* tool = nullptr;
@@ -506,7 +535,7 @@ Unit* RelieveTargetValue::Calculate()
     if (Awareness::Fleeing(botAI))
         return SnareTargetValue::FlightAim(botAI);
 
-    FindTargetForRelieveStrategy strategy(botAI, qualifier);
+    FindTargetForRelieveStrategy strategy(botAI, qualifier, keepForCasts);
     if (!strategy.Begin())
         return nullptr;
     FindTarget(&strategy);
