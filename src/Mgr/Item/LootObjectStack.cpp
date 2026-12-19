@@ -16,6 +16,7 @@
 #include "NewRpgInfo.h"
 #include "Object.h"
 #include "ObjectAccessor.h"
+#include "PerfMonitor.h"
 #include "Playerbots.h"
 #include "Spell.h"
 #include "Unit.h"
@@ -94,6 +95,12 @@ LootObject::LootObject(Player* bot, ObjectGuid guid) : guid(), skillId(SKILL_NON
 
 void LootObject::Refresh(Player* bot, ObjectGuid lootGUID)
 {
+    // Logic cost LG4: a count row, one per refresh (the row is kept once found)
+    if (PerfMonitor::IsEnabled())
+    {
+        static PerformanceData* const refreshRow = sPerfMonitor.acquire(PERF_MON_TOTAL, "loot refresh");
+        PerfMonitor::CountCall(refreshRow);
+    }
     skillId = SKILL_NONE;
     reqSkillValue = 0;
     reqItem = 0;

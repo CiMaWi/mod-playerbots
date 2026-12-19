@@ -545,6 +545,12 @@ void NoteTravelShares(PlayerbotAI* botAI, Player* bot, TravelRoute::LegType type
         botAI->GetAiObjectContext()->GetValue<WorldTravel::SlotMeasure>("slot measure")->RefGet();
     WorldTravel::NoteTravelLeg(measure, shares, legMs, nowMs);
 }
+
+// Logic cost LG4: the row of a part of the travel step (a literal name, found when PerfMonitor is on)
+PerformanceData* TravelRow(std::string_view name)
+{
+    return PerfMonitor::IsEnabled() ? sPerfMonitor.acquire(PERF_MON_TOTAL, name) : nullptr;
+}
 }  // namespace
 
 namespace NewRpgInternal
@@ -677,8 +683,12 @@ bool TakeShortcut(PlayerbotAI* botAI, Player* bot, HeldTrip& data)
         }
         return refusals->AvoidsWalk(from, to);
     };
-    if (std::optional<TravelLegs::ShortcutAsk> const ask =
-            TravelLegs::AskLeaveOn(trip, at, GraphNodeAt, knownYards, pieceYards, linkOf))
+    std::optional<TravelLegs::ShortcutAsk> ask;
+    {
+        PerfMonitorScope asks(TravelRow("travel shortcut asks"));
+        ask = TravelLegs::AskLeaveOn(trip, at, GraphNodeAt, knownYards, pieceYards, linkOf);
+    }
+    if (ask)
     {
         float const rest = ask->boundYards;
         // The goal walk's region search is bounded by GoTo::ApproachBound (pathing PA115e): a leave beyond it would be
@@ -705,7 +715,11 @@ bool TakeShortcut(PlayerbotAI* botAI, Player* bot, HeldTrip& data)
                   "{:.0f} yd, the search's bound {:.0f} yd",
                   bot->GetName(), TravelRoute::Distance(at, ask->to), walked.value_or(-1.0f), rest, bound);
     }
-    std::vector<TravelLegs::JoinCandidate> candidates = TravelLegs::AskJoinOn(trip, at, knownYards, linkOf);
+    std::vector<TravelLegs::JoinCandidate> candidates;
+    {
+        PerfMonitorScope asks(TravelRow("travel shortcut asks"));
+        candidates = TravelLegs::AskJoinOn(trip, at, knownYards, linkOf);
+    }
     if (candidates.empty())
         return false;
     TravelLegs::BoundGoalJoin(trip, candidates,
@@ -800,7 +814,11 @@ bool NewRpgTravelAction::Execute(Event /*event*/)
     if (StatusEnd::FollowerTakesGivers(botAI->GetTravel().TripHolder(), onFoot,
                                        !leg || leg->type == TravelRoute::LegType::Walk))
     {
-        bool const held = SearchQuestGiverAndAcceptOrReward();
+        bool held;
+        {
+            PerfMonitorScope giverScope(TravelRow("travel giver"));
+            held = SearchQuestGiverAndAcceptOrReward();
+        }
         data = botAI->GetTravel().Trip();
         if (!data)
             return true;
@@ -1013,7 +1031,11 @@ bool NewRpgTravelAction::StepTravel(HeldTrip* data, TravelProgress::Overdue over
                          !TravelLegs::IsNoOp(*data->CurrentLeg());
     TravelWalk::LinkWalk const walkBefore = trip.walk;
     uint32 const sightBefore = trip.sightMs;
-    TravelLegs::Decision next = TravelLegs::Advance(data->trip, seen, GraphNodeAt);
+    TravelLegs::Decision next = [&]
+    {
+        PerfMonitorScope advanceScope(TravelRow("travel advance"));
+        return TravelLegs::Advance(data->trip, seen, GraphNodeAt);
+    }();
     bool const legChanged = trip.legIdx != legBefore;
     // The graph link walked until now ends with its row once the walk moved on past it (WT58)
     if (walkBefore.Active())
@@ -1131,7 +1153,10 @@ bool NewRpgTravelAction::StepTravel(HeldTrip* data, TravelProgress::Overdue over
             // A transport leg's approach: on the world mesh to the boarding row's dock point (no graph link, no
             // probe of a walk piece)
             if (trip.legIdx < trip.legs.size() && trip.legs[trip.legIdx].type == TravelRoute::LegType::Transport)
+            {
+                PerfMonitorScope moveScope(TravelRow("travel move"));
                 return MoveFarTo(WorldPosition(next.target.mapId, next.target.x, next.target.y, next.target.z));
+            }
             // A test's freewalk (test design, the user 2026-11-25): the walk leg's rest is one teleport to its last
             // waypoint, and the step again in this tick ends the leg as a walk's (a fight right after the landing
             // keeps the follower from a next tick, and the walk's clock would fail the leg). While a teleport is
@@ -1161,8 +1186,11 @@ bool NewRpgTravelAction::StepTravel(HeldTrip* data, TravelProgress::Overdue over
                 return LegFailed(*data, TravelLegs::FailReason::NoWalk);
             }
             // AT61b: the order is a piece of the walk to its own end (WalkOwnEnd)
-            return MoveFarTo(WorldPosition(next.target.mapId, next.target.x, next.target.y, next.target.z),
-                             WalkOwnEnd(*data, next.target));
+            {
+                PerfMonitorScope moveScope(TravelRow("travel move"));
+                return MoveFarTo(WorldPosition(next.target.mapId, next.target.x, next.target.y, next.target.z),
+                                 WalkOwnEnd(*data, next.target));
+            }
         case TravelLegs::Act::UseTrigger:
             return UsePortal(*data);
         case TravelLegs::Act::UseObject:
@@ -1439,7 +1467,10 @@ bool NewRpgTravelAction::Arrive(HeldTrip& data, bool stuck)
         WorldTravel::InnStep const step =
             WorldTravel::InnNext(there ? 0.0f : yards, lost, data.bindTries, keeper != nullptr);
         if (step == WorldTravel::InnStep::Walk)
+        {
+            PerfMonitorScope moveScope(TravelRow("travel move"));
             return MoveFarTo(data.dest);
+        }
         bool bound = false;
         char const* why = "stuck out of reach";
         if (step == WorldTravel::InnStep::Bind)

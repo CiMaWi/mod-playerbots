@@ -16,6 +16,7 @@
 #include "KillValues.h"
 #include "NewRpgInfo.h"
 #include "NewRpgHelpers.h"
+#include "PerfMonitor.h"
 #include "PlannerBotState.h"
 #include "Playerbots.h"
 #include "QuestFieldExec.h"
@@ -140,6 +141,12 @@ Unit* GrindTargetValue::FindTargetForGrinding(uint32 assistCount, bool& picked)
             continue;
         }
 
+        // Logic cost LG4: a count row for the ray (its time stays in `grind target`)
+        if (PerfMonitor::IsEnabled())
+        {
+            static PerformanceData* const rayRow = sPerfMonitor.acquire(PERF_MON_TOTAL, "grind target ray");
+            PerfMonitor::CountCall(rayRow);
+        }
         if (!bot->IsWithinLOSInMap(unit))
         {
             continue;
