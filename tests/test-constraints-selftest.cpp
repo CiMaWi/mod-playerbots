@@ -475,6 +475,17 @@ bool RowWorks(Row const& row)
         return untouched && PullWaitForced(PULLWAIT) && PullWaitForced(HOLD | PULLWAIT) && !PullWaitForced(0) &&
                !PullWaitForced(STATES & ~PULLWAIT) && !PullWaitForced(HOLD) && (PULLWAIT & HOLD) == 0 &&
                !EndsStatus(0, PULLWAIT);
+    // Only firstfight leaves the big cooldown rule no hard fight remembered (combat-foundation CF.209): nothing on the
+    // bot changes, the hold never sets it, it ends no status
+    if (name == "firstfight")
+        return untouched && FirstFight(FIRSTFIGHT) && FirstFight(HOLD | FIRSTFIGHT) && !FirstFight(0) &&
+               !FirstFight(STATES & ~FIRSTFIGHT) && !FirstFight(HOLD) && (FIRSTFIGHT & HOLD) == 0 &&
+               !EndsStatus(0, FIRSTFIGHT);
+    // Only notaunt keeps the bot's Taunt rows off (combat-foundation CF.259): nothing on the bot changes, the hold
+    // never sets it, it ends no status
+    if (name == "notaunt")
+        return untouched && !Taunts(NOTAUNT) && !Taunts(HOLD | NOTAUNT) && Taunts(0) && Taunts(STATES & ~NOTAUNT) &&
+               Taunts(HOLD) && (NOTAUNT & HOLD) == 0 && !EndsStatus(0, NOTAUNT);
     // Only quickorder quickens the bot's field orders (questing-4 QU55): nothing on the bot changes, the hold never
     // sets it, it ends no status
     if (name == "quickorder")
@@ -598,7 +609,7 @@ void TestTable()
               "shortgiveup, walkflush, casttrace, anypath, shortavoid, agedeath, passive, nofactory, "
               "freewalk, often, noprofession, ghoststall, slowplan, noauction, joins, nomeet, leavehold, nogrind, "
               "holder, bidleast, bidworth, bidend, flipper, noretreat, asplayer, redirect, nodraw, quickorder, "
-              "clientlog, steer, slow, qgroups, takequest, noleave, pullwait",
+              "clientlog, steer, slow, qgroups, takequest, noleave, pullwait, firstfight, notaunt",
           "names: every row for refusals");
     Check(
         Parse("flyfail").set == FLYFAIL && Format(FLYFAIL | NOFIGHT) == "nofight,flyfail" && (FLY_FAILS & CHOICES) == 0,
