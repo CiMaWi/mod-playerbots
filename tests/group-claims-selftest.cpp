@@ -15,6 +15,7 @@
 #include <string>
 #include <vector>
 
+#include "DispelRules.h"
 #include "GroupClaims.h"
 
 namespace
@@ -484,6 +485,49 @@ void RankChecks()
     std::array<Candidate, 3> none{claimed, stopless, ending};
     Check(Pick(none, 0) == -1, "nothing to take, no pick");
 }
+// CF.281 (1): a Dispel claim stops another bot's press for any type its spell removes, not only its key's type
+void DispelSeenChecks()
+{
+    constexpr std::uint32_t CLEANSE = 4987;
+    constexpr std::uint32_t REMOVE_CURSE = 475;
+    constexpr std::uint32_t POISON = 4;
+    constexpr std::uint32_t DISEASE = 3;
+    constexpr std::uint32_t MAGIC = 1;
+    constexpr std::uint32_t CURSE = 2;
+    auto const effectsOf = [](std::uint32_t spell)
+    {
+        DispelRules::SpellEffects effects{};
+        if (spell == CLEANSE)
+        {
+            effects[0] = DispelRules::SpellEffect{EFFECT_DISPEL, static_cast<std::int32_t>(POISON)};
+            effects[1] = DispelRules::SpellEffect{EFFECT_DISPEL, static_cast<std::int32_t>(DISEASE)};
+            effects[2] = DispelRules::SpellEffect{EFFECT_DISPEL, static_cast<std::int32_t>(MAGIC)};
+        }
+        else if (spell == REMOVE_CURSE)
+            effects[0] = DispelRules::SpellEffect{EFFECT_DISPEL, static_cast<std::int32_t>(CURSE)};
+        return effects;
+    };
+    Store paladin;
+    paladin.Write(DispelKey(30, POISON), CLEANSE, 1000, 0);
+    Store mage;
+    mage.Write(DispelKey(31, CURSE), REMOVE_CURSE, 1000, 0);
+    std::array<Store const*, 2> const others{&paladin, &mage};
+    auto const seen = [&](std::uint64_t unit, std::uint32_t type, std::uint32_t now, std::uint32_t miss = 0)
+    {
+        return SeenWhere(others, Kind::Dispel, unit, 99, miss, false, now,
+                         [&](Claim const& claim) { return DispelRules::RemovesType(effectsOf(claim.spellId), type); });
+    };
+    Check(seen(30, POISON, 1500) && seen(30, MAGIC, 1500) && seen(30, DISEASE, 1500),
+          "a Cleanse claim keyed by poison is seen for every type it removes");
+    Check(!seen(30, CURSE, 1500), "a claim whose spell does not remove the type stops no press");
+    Check(seen(31, CURSE, 1500) && !seen(31, MAGIC, 1500), "a one-type claim covers its type only");
+    Check(!seen(32, POISON, 1500), "another unit is not claimed");
+    Check(!seen(30, POISON, 2000), "the claim ends with its time");
+    Check(!seen(30, POISON, 1500, 100), "a reader that misses the claim does not see it");
+    Check(!SeenWhere(std::span<Store const* const>(), Kind::Dispel, 30, 99, 0, false, 1500,
+                     [](Claim const&) { return true; }),
+          "alone nothing is seen");
+}
 }  // namespace
 
 int main()
@@ -494,6 +538,7 @@ int main()
     MissChecks();
     GroupChecks();
     RankChecks();
+    DispelSeenChecks();
 
     std::cout << "group-claims: " << passed << " passed, " << failed << " failed\n";
     return failed ? 1 : 0;

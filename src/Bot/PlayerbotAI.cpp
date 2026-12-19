@@ -199,6 +199,7 @@ std::vector<std::string> PlayerbotAI::dispel_whitelist = {
     "dreamless sleep",
     "greater dreamless sleep",
     "major dreamless sleep",
+    "unstable affliction",  // its backlash would hit the remover (CF.280 (3))
 };
 
 std::vector<std::string>& split(std::string const s, char delim, std::vector<std::string>& elems);

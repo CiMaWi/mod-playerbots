@@ -36,6 +36,10 @@ bool SeenKey(PlayerbotAI* botAI, Key const& key);
 // The generic reader: the spell of a seen live claim of a kind on a unit, 0 for none
 uint32 SeenOnUnit(PlayerbotAI* botAI, Kind kind, Unit const* unit);
 
+// Whether the bot sees another bot's live Dispel claim on the unit whose spell removes the type (CF.281 (1)): by the
+// spell, since a claim is keyed by its first dispel effect's type and a Cleanse removes three
+bool SeenDispel(PlayerbotAI* botAI, Unit const* unit, uint32 dispelType);
+
 // The cast a tool takes among the attackers in its range (CF.125 (4)); nullptr for none
 Unit* PickCast(PlayerbotAI* botAI, uint32 toolId);
 

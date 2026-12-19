@@ -120,9 +120,9 @@ enum class HealScope : uint8_t
     Self  // the bot itself, by the defensive rule (CF.189)
 };
 
+// Party: the group's members, the bot itself among them (CF.278 (1))
 enum class DispelOn : uint8_t
 {
-    Self,
     Party,
     Enemy
 };
@@ -327,7 +327,7 @@ struct Row
     ManaTier mana = ManaTier::None;
     Resource resource = Resource::None;  // a Recover row of a resource other than mana
     HealScope scope = HealScope::One;
-    DispelOn dispelOn = DispelOn::Self;
+    DispelOn dispelOn = DispelOn::Party;
     DispelType dispelType = DispelType::Magic;
     Subject subject = Subject::Self;
     Who who = Who::Target;

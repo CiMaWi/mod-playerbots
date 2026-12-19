@@ -594,6 +594,13 @@
             "success": "free-rules: \\d+ passed, 0 failed"
         },
         {
+            "file": "dispel-rules-selftest.cpp",
+            "includes": [
+                "src/Bot/Engine"
+            ],
+            "success": "dispel-rules: \\d+ passed, 0 failed"
+        },
+        {
             "file": "assembly-rules-selftest.cpp",
             "includes": [
                 "src/Ai/World/Rpg",

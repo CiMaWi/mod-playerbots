@@ -29,10 +29,9 @@ inline constexpr auto SurviveRows =
                spec::Defensive("frost ward", HealthTier::Critical).Instead("frost ward"),
                spec::Defensive("mana shield", HealthTier::Low), spec::Shed("invisibility"));
 
-// Dispel, option "cure": Remove Curse on the bot, then on the party
+// Dispel, option "cure": Remove Curse on the party, the bot itself among it (CF.278)
 inline constexpr auto CureRows =
-    spec::Rows(spec::Dispel("remove curse", DispelOn::Self, DispelType::Curse).Option("cure"),
-               spec::Dispel("remove curse on party", DispelOn::Party, DispelType::Curse).Option("cure"));
+    spec::Rows(spec::Dispel("remove curse on party", DispelOn::Party, DispelType::Curse).Option("cure"));
 
 // Dispel: Spellsteal a magic buff off the enemy
 inline constexpr auto StealRow = spec::Rows(spec::Dispel("spellsteal", DispelOn::Enemy, DispelType::Magic));

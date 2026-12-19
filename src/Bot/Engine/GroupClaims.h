@@ -190,6 +190,24 @@ inline std::uint32_t SeenOn(std::span<Store const* const> others, Kind kind, std
     return spell;
 }
 
+// Whether the reader sees a live claim of a kind on a unit that the test accepts (the Dispel reader's: the claim's
+// spell removes the type asked for, CF.281 (1))
+template <typename Accept>
+bool SeenWhere(std::span<Store const* const> others, Kind kind, std::uint64_t unit, std::uint64_t reader,
+               std::uint32_t missPercent, bool exempt, std::uint32_t nowMs, Accept&& accept)
+{
+    bool seen = false;
+    for (Store const* store : others)
+        if (store && !seen)
+            store->ForEachOn(kind, unit, nowMs,
+                             [&](Claim const& claim)
+                             {
+                                 if (!seen && accept(claim) && !Misses(reader, claim.key, missPercent, exempt))
+                                     seen = true;
+                             });
+    return seen;
+}
+
 // One effect of a press's spell; lands: the unit is not immune to it (the core's IsImmunedToSpellEffect)
 struct Effect
 {

@@ -15,6 +15,7 @@
 #include "AiObjectContext.h"
 #include "BotTactics.h"
 #include "ControlRules.h"
+#include "DispelRules.h"
 #include "GameTime.h"
 #include "Group.h"
 #include "ObjectMgr.h"
@@ -413,6 +414,30 @@ uint32 SeenOnUnit(PlayerbotAI* botAI, Kind kind, Unit const* unit)
     return SeenOn(std::span<Store const* const>(others.data(), count), kind, unit->GetGUID().GetRawValue(),
                   botAI->GetBot()->GetGUID().GetCounter(), botAI->GetTactics().GetSkillNoticeMissPercent(),
                   botAI->IsSkillExempt(), getMSTime());
+}
+
+bool SeenDispel(PlayerbotAI* botAI, Unit const* unit, uint32 dispelType)
+{
+    if (!unit)
+        return false;
+    std::array<Store const*, MAXRAIDSIZE> others{};
+    std::size_t const count = Others(botAI, others);
+    if (!count)
+        return false;
+    auto const removes = [dispelType](Claim const& claim)
+    {
+        SpellInfo const* const info = sSpellMgr->GetSpellInfo(claim.spellId);
+        if (!info)
+            return false;
+        DispelRules::SpellEffects effects{};
+        for (uint8 i = 0; i < MAX_SPELL_EFFECTS; ++i)
+            effects[i] = DispelRules::SpellEffect{static_cast<std::uint32_t>(info->Effects[i].Effect),
+                                                  info->Effects[i].MiscValue};
+        return DispelRules::RemovesType(effects, dispelType);
+    };
+    return SeenWhere(std::span<Store const* const>(others.data(), count), Kind::Dispel, unit->GetGUID().GetRawValue(),
+                     botAI->GetBot()->GetGUID().GetCounter(), botAI->GetTactics().GetSkillNoticeMissPercent(),
+                     botAI->IsSkillExempt(), getMSTime(), removes);
 }
 
 Unit* PickCast(PlayerbotAI* botAI, uint32 toolId)

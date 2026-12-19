@@ -28,14 +28,9 @@ inline constexpr auto SurviveRows = spec::Rows(
     spec::Defensive("lay on hands", HealthTier::Critical), spec::Defensive("divine shield", HealthTier::Critical),
     spec::Defensive("divine protection", HealthTier::Critical).When(spec::Lacks("divine shield")));
 
-// Option "cure": Cleanse, Purify below it where Cleanse is not known yet; the bot first, then the party
+// Option "cure": Cleanse, Purify below it where Cleanse is not known yet; the party pick holds the bot itself (CF.278)
 inline constexpr auto CureRows =
-    spec::Rows(spec::Dispel("cleanse disease", DispelOn::Self, DispelType::Disease).Option("cure"),
-               spec::Dispel("purify disease", DispelOn::Self, DispelType::Disease).Option("cure"),
-               spec::Dispel("cleanse poison", DispelOn::Self, DispelType::Poison).Option("cure"),
-               spec::Dispel("purify poison", DispelOn::Self, DispelType::Poison).Option("cure"),
-               spec::Dispel("cleanse magic", DispelOn::Self, DispelType::Magic).Option("cure"),
-               spec::Dispel("cleanse disease on party", DispelOn::Party, DispelType::Disease).Option("cure"),
+    spec::Rows(spec::Dispel("cleanse disease on party", DispelOn::Party, DispelType::Disease).Option("cure"),
                spec::Dispel("purify disease on party", DispelOn::Party, DispelType::Disease).Option("cure"),
                spec::Dispel("cleanse poison on party", DispelOn::Party, DispelType::Poison).Option("cure"),
                spec::Dispel("purify poison on party", DispelOn::Party, DispelType::Poison).Option("cure"),

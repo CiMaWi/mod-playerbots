@@ -31,6 +31,7 @@
 #include "ItemUsable.h"
 #include "Log.h"
 #include "Player.h"
+#include "PartyMemberToDispel.h"
 #include "PartyMemberToHeal.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
@@ -668,9 +669,8 @@ Rule Make(PlayerbotAI* botAI, spec::Row const& row, std::string const& spell, st
             rule.owned.reset(new DefensiveRowTrigger(botAI, row.health));
             break;
         case spec::Kind::Dispel:
-            if (row.dispelOn == spec::DispelOn::Self)
-                owned(new NeedCureTrigger(botAI, spell, dispelType));
-            else if (row.dispelOn == spec::DispelOn::Party)
+            // the bot itself is a member of the Party pick (CF.278 (1))
+            if (row.dispelOn == spec::DispelOn::Party)
                 owned(new PartyMemberNeedCureTrigger(botAI, spell, dispelType));
             else
                 owned(new TargetAuraDispelTrigger(botAI, spell, dispelType));
@@ -833,6 +833,30 @@ void SpecRowTrigger::Resolve()
             patient = dynamic_cast<PartyMemberToHeal*>(context->GetValue<Unit*>("party member to heal"));
         }
     }
+    dispelPick = nullptr;
+    dispelSiblings.clear();
+    if (PartyMemberNeedCureTrigger* const cure = dynamic_cast<PartyMemberNeedCureTrigger*>(rule.owned.get()))
+    {
+        // CF.278 (2): the table's other owned Party Dispel rows; CF.280 (2): its Free rows, for the bot's own slow
+        dispelPick = dynamic_cast<PartyMemberToDispel*>(cure->GetTargetValue());
+        std::vector<PartyMemberToDispel::FreeTool> tools;
+        for (size_t i = 0; i < found->Table().count; ++i)
+        {
+            spec::Row const& other = found->Table().rows[i];
+            if (other.kind == spec::Kind::MoveTool && other.purpose == spec::Purpose::Free && other.frees)
+                if (CastSpellAction* const tool =
+                        dynamic_cast<CastSpellAction*>(context->GetAction(std::string(other.action))))
+                    tools.push_back({other.frees, context->GetValue<uint32>("spell id", tool->getSpell())});
+            if (i == index || other.kind != spec::Kind::Dispel || other.dispelOn != spec::DispelOn::Party ||
+                !other.instead.empty())
+                continue;
+            std::string const name = std::string(spec::ROW_TRIGGER) + "::" + spec::RowQualifier(strategyName, i);
+            if (SpecRowTrigger* const sibling = dynamic_cast<SpecRowTrigger*>(context->GetTrigger(name)))
+                dispelSiblings.push_back(sibling);
+        }
+        if (dispelPick)
+            dispelPick->SetFreeTools(std::move(tools));
+    }
     shared = rule.registered.empty() ? nullptr : context->GetTrigger(rule.registered);
     if (!rule.registered.empty() && !shared)
         rule.missing = true;
@@ -860,7 +884,7 @@ bool SpecRowTrigger::IsActive()
     return live;
 }
 
-bool SpecRowTrigger::Live()
+bool SpecRowTrigger::Resolved()
 {
     uint32 const build = botAI->GetCombatEngineBuild();
     if (!resolvedOnce || build != resolvedBuild)
@@ -869,7 +893,12 @@ bool SpecRowTrigger::Live()
         resolvedBuild = build;
         Resolve();
     }
-    if (!strategy)
+    return strategy != nullptr;
+}
+
+bool SpecRowTrigger::Live()
+{
+    if (!Resolved())
         return false;
 
     uint32 const now = getMSTime();
@@ -901,8 +930,35 @@ bool SpecRowTrigger::RuleHolds(uint32 now)
     }
     else if (shared)
         due = sharedAnswer->Read(now, shared->CheckIntervalMs(), [this]() { return !!shared->Check(); });
-    // A heal's yield (CF.153), asked only once the heal is due
-    return due && (gate != spec::Gate::HealYield || spec::GateOpen(gate, false, false, HealYields()));
+    // A heal's yield (CF.153) and a dispel's (CF.278), asked only once the row is due
+    return due && (gate != spec::Gate::HealYield || spec::GateOpen(gate, false, false, HealYields())) &&
+           !DispelYields();
+}
+
+// CF.278: the siblings' picks are cached values (a second); a sibling is asked whether it is live only when its pick
+// ranks strictly before this row's, so the asking follows strictly better ranks and ends; the guard stops a pick that
+// changes in between from asking back
+bool SpecRowTrigger::DispelYields()
+{
+    if (!dispelPick || dispelSiblings.empty() || askingSiblings)
+        return false;
+    dispelPick->Get();
+    DispelRules::Rank const own = dispelPick->PickRank();
+    askingSiblings = true;
+    bool yields = false;
+    for (SpecRowTrigger* const sibling : dispelSiblings)
+    {
+        if (!sibling->Resolved() || !sibling->dispelPick)
+            continue;
+        sibling->dispelPick->Get();
+        if (DispelRules::Before(sibling->dispelPick->PickRank(), own) && sibling->Live())
+        {
+            yields = true;
+            break;
+        }
+    }
+    askingSiblings = false;
+    return yields;
 }
 
 // CF.153: a long heal (2 s or more as the bot casts it, or a channel) is not due while a relieve row of the bot's

@@ -16,6 +16,7 @@
 #include "SpecTable.h"
 #include "Trigger.h"
 
+class PartyMemberToDispel;
 class PartyMemberToHeal;
 class SpecTableStrategy;
 class Unit;
@@ -55,11 +56,16 @@ public:
     bool IsDebuffTrigger() override { return rule.owned && rule.owned->IsDebuffTrigger(); }
 
 private:
+    // Resolves the row when the combat engine was rebuilt; false when the row does not stand in the bot's table
+    bool Resolved();
     void Resolve();
     bool RuleHolds(uint32 now);
     bool TermHolds(spec::Term const& term, uint32 now);
     // CF.153: a long heal yields while a relieve row of the table is live and the patient can wait
     bool HealYields();
+    // CF.278: a Party Dispel row yields while a sibling Party Dispel row of the table is live and its pick ranks
+    // strictly before this row's
+    bool DispelYields();
 
     std::string strategyName;
     size_t index = 0;
@@ -77,6 +83,10 @@ private:
     std::vector<SpecRowTrigger*> relieveRows;
     Value<uint32>* healSpellId = nullptr;
     PartyMemberToHeal* patient = nullptr;
+    // A Party Dispel row's yield (CF.278): its pick and the table's other Party Dispel rows
+    PartyMemberToDispel* dispelPick = nullptr;
+    std::vector<SpecRowTrigger*> dispelSiblings;
+    bool askingSiblings = false;
     Trigger* shared = nullptr;
     spec::SharedAnswer* sharedAnswer = nullptr;
     bool ownedAnswer = false;

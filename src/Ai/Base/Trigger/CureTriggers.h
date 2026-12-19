@@ -29,6 +29,8 @@ protected:
     uint32 dispelType;
 };
 
+// An enemy's buff on the bot's target (CF.279): one of the type the harm tiers count (the lowest only with the mana for
+// it, CF.283), that its owner does not put back (CF.280 (1)) and no other bot's press covers (CF.281)
 class TargetAuraDispelTrigger : public NeedCureTrigger
 {
 public:
@@ -38,8 +40,12 @@ public:
     }
 
     std::string const GetTargetName() override { return "current target"; }
+    bool IsActive() override;
 };
 
+// The member the action's own pick names, `party member to dispel` with the action's qualifier "<type> <spell>"
+// (CF.282 (1)): one value for trigger and action, a unit within the spell's range; asked again for another bot's
+// press, since the pick is cached for a second (CF.281 (2))
 class PartyMemberNeedCureTrigger : public NeedCureTrigger
 {
 public:
@@ -50,6 +56,9 @@ public:
 
     Value<Unit*>* GetTargetValue() override;
     bool IsActive() override;
+
+private:
+    Value<Unit*>* pick = nullptr;
 };
 
 class NeedWorldBuffTrigger : public Trigger

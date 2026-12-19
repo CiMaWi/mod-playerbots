@@ -26,12 +26,9 @@ inline constexpr auto SurviveRows =
                spec::Defensive("power word: shield", HealthTier::Low),
                spec::Defensive("power word: shield", HealthTier::Low).Instead("being attacked"));
 
-// Option "cure": Abolish Disease, Cure Disease below it
+// Option "cure": Abolish Disease, Cure Disease below it; the party pick holds the bot itself (CF.278)
 inline constexpr auto CureRows =
-    spec::Rows(spec::Dispel("dispel magic", DispelOn::Self, DispelType::Magic).Option("cure"),
-               spec::Dispel("dispel magic on party", DispelOn::Party, DispelType::Magic).Option("cure"),
-               spec::Dispel("abolish disease", DispelOn::Self, DispelType::Disease).Option("cure"),
-               spec::Dispel("cure disease", DispelOn::Self, DispelType::Disease).Option("cure"),
+    spec::Rows(spec::Dispel("dispel magic on party", DispelOn::Party, DispelType::Magic).Option("cure"),
                spec::Dispel("abolish disease on party", DispelOn::Party, DispelType::Disease).Option("cure"),
                spec::Dispel("cure disease on party", DispelOn::Party, DispelType::Disease).Option("cure"));
 
