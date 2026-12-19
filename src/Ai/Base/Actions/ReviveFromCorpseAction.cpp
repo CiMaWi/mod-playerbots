@@ -24,6 +24,7 @@
 #include "MapMgr.h"
 #include "NewRpgStatusEnd.h"
 #include "PathGenerator.h"
+#include "PerfMonitor.h"
 #include "PlayerbotTextMgr.h"
 #include "Playerbots.h"
 #include "RandomPlayerbotMgr.h"
@@ -344,7 +345,14 @@ bool FindCorpseAction::Execute(Event /*event*/)
                 // search goes to the corpse or beside it (CorpseNearWay), along the core's path to that exact point
                 if (gate == AwarenessRules::WalkGate::NoPath && act == DeadAct::WalkCorpse && to)
                 {
-                    if (std::optional<G3D::Vector3> const way = CorpseNearWay(bot, x, y, z))
+                    std::optional<G3D::Vector3> way;
+                    {
+                        PerfMonitorScope wayScope(PerfMonitor::IsEnabled()
+                                                      ? sPerfMonitor.acquire(PERF_MON_TOTAL, "find corpse near way")
+                                                      : nullptr);
+                        way = CorpseNearWay(bot, x, y, z);
+                    }
+                    if (way)
                         moved = MoveTo(to->GetMapId(), way->x, way->y, way->z, false, false, false, true);
                     if (moved)
                         gate = AwarenessRules::WalkGate::None;

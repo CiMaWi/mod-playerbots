@@ -1129,6 +1129,17 @@
             "success": "stand: \\d+ passed, 0 failed"
         },
         {
+            "file": "perf-monitor-selftest.cpp",
+            "includes": [
+                "tests/stubs/perf-monitor",
+                "src/Bot/Debug"
+            ],
+            "flags": [
+                "/D_CRT_SECURE_NO_WARNINGS"
+            ],
+            "success": "perf-monitor: \\d+ passed, 0 failed"
+        },
+        {
             "file": "stall-record-selftest.cpp",
             "includes": [
                 "src/Bot/Debug"

@@ -5,6 +5,7 @@
  */
 
 #include "LastMovementValue.h"
+#include "BotStepRows.h"
 #include "Timer.h"
 
 LastMovement::LastMovement() { clear(); }
@@ -50,6 +51,9 @@ void LastMovement::Set(Unit* follow)
     setShort(WorldPosition());
     setPath(TravelPath());
     lastFollow = follow;
+    // A clear (no one to follow) orders no move; the Set above counted one
+    if (!follow)
+        --BotStepRows::tally.moves;
 }
 
 void LastMovement::Set(uint32 mapId, float x, float y, float z, float ori, float delayTime, MovementPriority pri)
@@ -62,6 +66,7 @@ void LastMovement::Set(uint32 mapId, float x, float y, float z, float ori, float
     lastFollow = nullptr;
     lastMoveShort = WorldPosition(mapId, x, y, z, ori);
     msTime = getMSTime();
+    ++BotStepRows::tally.moves;
     lastdelayTime = delayTime;
     priority = pri;
 }

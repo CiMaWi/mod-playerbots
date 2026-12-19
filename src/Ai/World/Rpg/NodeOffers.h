@@ -111,6 +111,8 @@ struct Meter
     std::uint32_t priced{0};       // per node a search priced the needs listed there, summed over the searches
     std::uint32_t offers{0};       // node offers computed; one kept from an earlier search is not counted
     std::uint32_t candidates{0};   // nodes handed on as candidates, summed over the searches
+    std::uint32_t expanded{0};     // logic cost LG5: nodes the searches settled (GraphSearch), summed over the searches
+    std::uint32_t listedRead{0};   // logic cost LG5: listed nodes the offers' loop read, summed over the searches
     std::uint32_t deadlyAsks{0};   // awareness asked about a node's ground: once per node
     std::uint32_t deadlyNodes{0};  // nodes with an offer refused for their ground, each once
     std::uint32_t takes{0};        // QS24c, GoalRoute: the quests given on the bot's map asked as takes
@@ -802,6 +804,8 @@ public:
                                   float elapsedSeconds = 0.0f)
     {
         std::vector<Candidate> candidates;
+        if (_ask.meter)
+            _ask.meter->listedRead += static_cast<std::uint32_t>(_nodes.size());
         for (Node& node : _nodes)
         {
             if (node.index >= costs.seconds.size() || !(costs.seconds[node.index] < TravelRoute::UNREACHED))

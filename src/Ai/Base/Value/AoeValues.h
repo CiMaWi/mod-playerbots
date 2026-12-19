@@ -33,7 +33,7 @@ public:
 class HasAreaDebuffValue : public BoolCalculatedValue, public Qualified
 {
 public:
-    HasAreaDebuffValue(PlayerbotAI* botAI) : BoolCalculatedValue(botAI) {}
+    HasAreaDebuffValue(PlayerbotAI* botAI) : BoolCalculatedValue(botAI, "has area debuff value") {}
 
     Unit* GetTarget()
     {

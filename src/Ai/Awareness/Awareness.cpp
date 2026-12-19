@@ -3803,7 +3803,11 @@ DeadMemo const& NextOfDead(PlayerbotAI* botAI, Corpse const* corpse)
     facts.corpseGround = GroundAt(corpse->GetMapId(), corpse->GetPositionX(), corpse->GetPositionY(),
                                   corpse->GetPositionZ(), bot->GetLevel(), bot->GetTeamId());
     if (botAI->KeepsPossessions())
+    {
+        PerfMonitorScope graveScope(PerfMonitor::IsEnabled() ? sPerfMonitor.acquire(PERF_MON_TOTAL, "find corpse grave")
+                                                             : nullptr);
         facts.graveGround = GraveGround(botAI, GraveOf(botAI));
+    }
     facts.corpseYards = bot->GetExactDist2d(corpse);
     facts.reclaimHere = corpse->IsWithinDistInMap(bot, CORPSE_RECLAIM_RADIUS, true);
     // AW33b: world PvP's hold of the ghost is a fact only on a PvP realm (where its fight rules ask it, AW44); on a
@@ -3829,8 +3833,12 @@ DeadMemo const& NextOfDead(PlayerbotAI* botAI, Corpse const* corpse)
     if (facts.released && facts.corpseYards <= AwarenessRules::GHOST_LOOK_YARDS)
     {
         facts.own = JudgePoint(botAI, *bot);
-        AwarenessRules::SafePoint const searched =
-            FindSafePoint(botAI, *corpse, AwarenessRules::RISE_YARDS - AwarenessRules::ARRIVE_YARDS);
+        AwarenessRules::SafePoint const searched = [&]
+        {
+            PerfMonitorScope safeScope(
+                PerfMonitor::IsEnabled() ? sPerfMonitor.acquire(PERF_MON_TOTAL, "find corpse safe point") : nullptr);
+            return FindSafePoint(botAI, *corpse, AwarenessRules::RISE_YARDS - AwarenessRules::ARRIVE_YARDS);
+        }();
         // AW50, Addendum 3: the wait as the clock stands before this look
         bool const afterWait = memo.unclearStartMs &&
                                getMSTimeDiff(memo.unclearStartMs, nowMs) / 1000 >= AwarenessRules::UNCLEAR_WAIT_SECONDS;

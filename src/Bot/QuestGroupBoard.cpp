@@ -189,7 +189,22 @@ Planner::GroupRoute::Plan BuildMembers(Planner::QuestJobData const& data, Planne
         depth.zones = data.zones.get();
         depth.seenZones = seenZones;
     }
-    return Planner::GroupRoute::Build(graph, *data.nodes, members, depth, nullptr, true, held, heldFar);
+    Planner::NodeRoute::Meter meter;
+    Planner::GroupRoute::Plan const plan =
+        Planner::GroupRoute::Build(graph, *data.nodes, members, depth, &meter, true, held, heldFar);
+    // Logic cost LG5: count rows, one call per build, the count in the time field (the rows are kept once found)
+    if (PerfMonitor::IsEnabled())
+    {
+        static PerformanceData* const searchesRow =
+            sPerfMonitor.acquire(PERF_MON_TOTAL, "planner qgroup route searches");
+        static PerformanceData* const expandedRow =
+            sPerfMonitor.acquire(PERF_MON_TOTAL, "planner qgroup route expanded");
+        static PerformanceData* const listedRow = sPerfMonitor.acquire(PERF_MON_TOTAL, "planner qgroup route listed");
+        searchesRow->Record(meter.searches);
+        expandedRow->Record(meter.expanded);
+        listedRow->Record(meter.listedRead);
+    }
+    return plan;
 }
 
 using Planner::QuestGroupRules::Answer;
