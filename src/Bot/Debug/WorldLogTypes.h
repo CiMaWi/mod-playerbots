@@ -104,9 +104,12 @@ enum class DecisionKind : uint8_t
     BigCooldown,      // combat foundation (CF17b, CF.205): a big damage cooldown used or held (CooldownRules.h), choice
                       // use or hold, reason the rule's word, value the judged danger; danger, skill, fight, place,
                       // ready; ref the spell
+    ThreatHold,       // combat foundation (CF16a, CF.234): a grouped non-tank's threat hold per enemy (ThreatRules.h),
+                      // choice hold, wait or end, reason the line or the exit, value the share in %; notice or seconds;
+                      // ref the creature's entry
 };
 
-constexpr size_t DECISION_KIND_COUNT = 54;
+constexpr size_t DECISION_KIND_COUNT = 55;
 // clang-format off: a grid of five words per line
 constexpr std::array<std::string_view, DECISION_KIND_COUNT> DECISION_KIND_WORDS = {
     "rpg_status",      "route",           "trip",            "errand",          "inn",
@@ -119,9 +122,9 @@ constexpr std::array<std::string_view, DECISION_KIND_COUNT> DECISION_KIND_WORDS 
     "leave",           "population",      "quest_field",     "assemble",        "offer",
     "fight",           "engine",          "plan_moment",     "strength",        "qgroup",
     "share",           "follow",          "dungeon",         "walk",            "recover",
-    "take",            "combat_hold",     "combat_relieve",  "big_cooldown"};
+    "take",            "combat_hold",     "combat_relieve",  "big_cooldown",    "threat_hold"};
 // clang-format on
-static_assert(static_cast<size_t>(DecisionKind::BigCooldown) + 1 == DECISION_KIND_COUNT,
+static_assert(static_cast<size_t>(DecisionKind::ThreatHold) + 1 == DECISION_KIND_COUNT,
               "a word for every decision kind");
 
 // The alternatives a row holds (the last two came with awareness AT2a, their columns after `ref`); Offer keeps the

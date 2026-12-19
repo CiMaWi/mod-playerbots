@@ -7,16 +7,26 @@
 #ifndef PLAYERBOTS_THREATSTRATEGY_H
 #define PLAYERBOTS_THREATSTRATEGY_H
 
+#include <memory>
+
 #include "Strategy.h"
 
 class PlayerbotAI;
+struct ThreatHolds;
 
+// The threat hold (combat foundation CF16a, CF.229 to CF.234; ThreatRules::Hold): a grouped non-tank's rows that strike
+// an enemy wait while its threat there stands above its line under the threat of a tank that can take the enemy. On
+// every combat engine; solo bots and tanks leave at once
 class ThreatMultiplier : public Multiplier
 {
 public:
-    ThreatMultiplier(PlayerbotAI* botAI) : Multiplier(botAI, "threat") {}
+    ThreatMultiplier(PlayerbotAI* botAI);
+    ~ThreatMultiplier() override;
 
     float GetValue(Action* action) override;
+
+private:
+    std::unique_ptr<ThreatHolds> _holds;  // per enemy states and the actions' classes, dropped with the engine
 };
 
 class ThreatStrategy : public Strategy

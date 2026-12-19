@@ -11,7 +11,14 @@
 #include "Value.h"
 
 class PlayerbotAI;
+class Player;
 class Unit;
+
+// CF.231: a group member who can take an enemy from the bot: not the bot, a tank (IsTank), alive, in the world on the
+// bot's map, in combat. ThreatValue and the threat hold (ThreatMultiplier) ask it
+bool ThreatAbleTank(Player* bot, Player* member);
+// The enemy runs in fear: its threat share reads 0 (ThreatRules::Percent)
+bool ThreatFleeing(Unit* enemy);
 
 class ThreatValue : public Uint8CalculatedValue, public Qualified
 {

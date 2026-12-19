@@ -427,7 +427,6 @@ void AiFactory::AddDefaultCombatStrategies(Player* player, PlayerbotAI* const fa
             // change for heal spec
             AddBoost(facade, engine);
             engine->addStrategy("dps assist", false);
-            engine->removeStrategy("threat", false);
 
             switch (player->getClass())
             {
@@ -496,12 +495,13 @@ void AiFactory::AddDefaultCombatStrategies(Player* player, PlayerbotAI* const fa
             engine->addStrategiesNoInit("racials", "item fight", "chat", "default", "aoe", "dps assist", nullptr);
 
         engine->removeStrategy("custom::say", false);
-        engine->removeStrategy("threat", false);
         AddBoost(facade, engine);
     }
 
     // Skill knob 2, noticing, and natural reaction: the skill multiplier is always present; its numbers decide
     engine->addStrategy("skill", false);
+    // The threat hold (CF16a, CF.233): on every combat engine; its multiplier leaves at once for solo bots and tanks
+    engine->addStrategy("threat", false);
 
     // Target hold and team plan (G1b): only with the tactic system on and the Hold or Plan tactic enabled, or the PvP
     // harness on (it forces tactic masks per side); the multiplier and the triggers test their tactic per match

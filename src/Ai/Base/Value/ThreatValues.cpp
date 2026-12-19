@@ -53,20 +53,26 @@ uint8 ThreatValue::Calculate(Unit* target)
     for (GroupReference* gref = group->GetFirstMember(); gref; gref = gref->next())
     {
         Player* player = gref->GetSource();
-        if (!player || !player->IsAlive() || player == bot)
+        if (!ThreatAbleTank(bot, player))
             continue;
 
-        if (PlayerbotAI::IsTank(player))
-        {
-            hasTank = true;
-            float threat = target->GetThreatMgr().GetThreat(player);
-            if (maxThreat < threat)
-                maxThreat = threat;
-        }
+        hasTank = true;
+        float threat = target->GetThreatMgr().GetThreat(player);
+        if (maxThreat < threat)
+            maxThreat = threat;
     }
 
-    bool fleeing = target->GetMotionMaster()->GetCurrentMovementGeneratorType() == FLEEING_MOTION_TYPE ||
-                   target->GetMotionMaster()->GetCurrentMovementGeneratorType() == TIMED_FLEEING_MOTION_TYPE;
+    return ThreatRules::Percent(botThreat, maxThreat, hasTank, target->IsInCombat(), ThreatFleeing(target));
+}
 
-    return ThreatRules::Percent(botThreat, maxThreat, hasTank, target->IsInCombat(), fleeing);
+bool ThreatAbleTank(Player* bot, Player* member)
+{
+    return member && member != bot && member->IsAlive() && member->IsInWorld() && member->GetMap() == bot->GetMap() &&
+           member->IsInCombat() && PlayerbotAI::IsTank(member);
+}
+
+bool ThreatFleeing(Unit* enemy)
+{
+    MovementGeneratorType const type = enemy->GetMotionMaster()->GetCurrentMovementGeneratorType();
+    return type == FLEEING_MOTION_TYPE || type == TIMED_FLEEING_MOTION_TYPE;
 }
