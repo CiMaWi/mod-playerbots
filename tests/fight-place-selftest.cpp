@@ -410,8 +410,8 @@ void ForeignMoves()
 }
 
 // I-FP2: three creatures not in the fight whose keep-outs close the target's reach region together, none alone; a
-// creature fighting the group with its home on the way. The nearest is lifted, the bot reaches the target and passes
-// none of the others' keep-outs
+// creature fighting the group with its home on the way, which keeps no keep-out (AT60 rule 1). The nearest is lifted,
+// the bot reaches the target and passes none of the others' keep-outs
 void KeepLow()
 {
     currentCase = "keep-low";
@@ -427,7 +427,8 @@ void KeepLow()
     StepOut s;
     Step(w, s, false);
     Check(0, s.r.lifted == 1 && FindUnit(s, 11, SR::Kind::DefaultRank) >= 0, "the nearest keep-out alone is lifted");
-    Check(0, FindUnit(s, 20, SR::Kind::DefaultDrop) >= 0, "a creature fighting the group has its default dropped");
+    Check(0, FindUnit(s, 20, SR::Kind::DefaultDrop) < 0 && FindUnit(s, 20, SR::Kind::DefaultRank) < 0,
+          "a creature fighting the group has no default, so no row names it");
     Check(2, ReachOpen(w, s), "the entries above FightReach leave a part of the reach region");
     bool passes = true;
     bool reached = false;
@@ -1011,8 +1012,9 @@ void WalkFirst()
     Check(0, casts && s.r.walkFirst, "3 s held by a cast and 1 s uncast: still walk first");
 }
 
-// The largest picture: UNITS_MAX creatures fighting the group, three areas, a cast, the place. The rows come first;
-// what finds no room is the farthest units' drops, counted
+// The largest picture: UNITS_MAX creatures in the group's fight that have not turned on anyone yet (free, so each
+// keeps its default, AT60 rule 1), three areas, a cast, the place. The rows come first; what finds no room is the
+// farthest units' drops, counted
 Fight FullPicture()
 {
     Fight w = Base(FP::Role::Melee, 5.0f, 0.0f, 3.0f);
@@ -1023,9 +1025,7 @@ Fight FullPicture()
     {
         float const angle = static_cast<float>(i) * 0.7f;
         float const yards = 2.0f + static_cast<float>(i) * 0.9f;
-        SR::Unit unit = Creature(1 + i, std::cos(angle) * yards, std::sin(angle) * yards, 8.0f);
-        unit.state = SR::UnitState::FightsOther;
-        Put(w, unit, true);
+        Put(w, Creature(1 + i, std::cos(angle) * yards, std::sin(angle) * yards, 8.0f), true);
     }
     UnitOf(w, 1).x = 0.0f;
     UnitOf(w, 1).y = 0.0f;
