@@ -10,6 +10,7 @@
 #include <iostream>
 #include <set>
 #include <string>
+#include <vector>
 
 #include "BotEvents.h"
 #include "BotStepRows.h"
@@ -154,6 +155,26 @@ int main()
               "status words");
         Check(std::string(PartWord(PartWalk)) == "walk" && std::string(PartWord(PartCount + 3)) == "other",
               "poll part words");
+        // LG16: the `other` poll's row and the empty event rows
+        Check(PollOtherName("new rpg do quest") == "Standing poll other: new rpg do quest", "poll other: name");
+        Check(PollOtherName(nullptr) == "Standing poll other: none" && PollOtherName("") == "Standing poll other: none",
+              "poll other: none");
+        Check(EmptyEventName(BotEvents::Kill, 5) == "Scheduler empty event: kill do quest", "empty event: name");
+        Check(EmptyEventName(0, 11) == "Scheduler empty event: none errands", "empty event: none kind");
+        Check(EmptyEventKinds(0) == std::vector<std::uint32_t>{0}, "empty event: no bit is kind none");
+        Check(EmptyEventKinds(BotEvents::Kill | BotEvents::Packet | BotEvents::Damage).size() == 3,
+              "empty event: one count per bit");
+        {
+            // Every bit is counted once: the kinds of all bits together are every kind, in order
+            std::vector<std::uint32_t> const all = EmptyEventKinds(BotEvents::KindEnd - 1);
+            bool every = all.size() == 17;
+            for (std::uint32_t i = 0; i < all.size(); ++i)
+                every = every && all[i] == (1u << i);
+            Check(every, "empty event: all bits, each once");
+            Check(EmptyEventKinds(BotEvents::Kill | BotEvents::Packet)[0] == BotEvents::Kill &&
+                      EmptyEventKinds(BotEvents::Kill | BotEvents::Packet)[1] == BotEvents::Packet,
+                  "empty event: the higher bit is counted too (a lowest-bit-only rule fails)");
+        }
     }
 
     std::cout << "bot-events selftest: " << (checks - failed) << "/" << checks << " checks passed\n";

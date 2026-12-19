@@ -1032,6 +1032,10 @@ bool Engine::ListenAndExecute(Action* action, Event event)
         botAI->TellMasterNoFacing(out);
     }
 
+    // LG16: the action that took the check's step = the first executed one (counter only, PerfMonitor on)
+    if (actionExecuted && BotStepRows::tally.action.empty() && PerfMonitor::IsEnabled())
+        BotStepRows::tally.action = action->getName();
+
     actionExecuted = actionExecutionListeners.OverrideResult(action, actionExecuted, event);
     actionExecutionListeners.After(action, actionExecuted, event);
     if (TestProbe::On(botAI->testConstraints))
