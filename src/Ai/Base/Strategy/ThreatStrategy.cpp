@@ -30,11 +30,7 @@ struct ThreatHolds
 {
     // The holds that stop an action: its current target's (a row striking one enemy), any attacker's (Aoe, Renewal on
     // Attacker); neither: free
-    struct ActionClass
-    {
-        bool byTarget = false;
-        bool byAnyEnemy = false;
-    };
+    using ActionClass = ThreatRules::ActionHold;
 
     struct Enemy
     {
@@ -108,31 +104,7 @@ ThreatHolds::ActionClass ClassOf(PlayerbotAI* botAI, ThreatHolds& holds, Action*
     }
     ThreatHolds::ActionClass actionClass;
     if (holds.table)
-    {
-        spec::TableView const& table = holds.table->Table();
-        std::string const name = action->getName();
-        bool named = false;
-        bool everyRowHolds = true;
-        bool oneEnemy = false;
-        bool anyEnemy = false;
-        for (size_t i = 0; i < table.count; ++i)
-        {
-            spec::Row const& row = table.rows[i];
-            if (row.action != name)
-                continue;
-            named = true;
-            everyRowHolds = everyRowHolds && ThreatRules::Holds(row.kind, row.subject, row.use);
-            if (ThreatRules::AnyEnemy(row.kind, row.subject))
-                anyEnemy = true;
-            else
-                oneEnemy = true;
-        }
-        if (ThreatRules::Held(named, everyRowHolds, dynamic_cast<CastHealingSpellAction*>(action) != nullptr))
-        {
-            actionClass.byTarget = oneEnemy;
-            actionClass.byAnyEnemy = anyEnemy;
-        }
-    }
+        actionClass = ThreatRules::Classify(holds.table->Table(), action->getName());
     holds.classes.emplace(action, actionClass);
     return actionClass;
 }
@@ -290,7 +262,7 @@ float ThreatMultiplier::GetValue(Action* action)
         return 1.0f;
 
     ThreatHolds& holds = *_holds;
-    if (!AI_VALUE(bool, "group"))
+    if (!bot->GetGroup())
     {
         holds.EndAll();
         return 1.0f;

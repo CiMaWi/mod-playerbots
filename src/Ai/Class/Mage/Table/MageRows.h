@@ -88,12 +88,13 @@ inline constexpr auto FireMoveRows =
                spec::MoveTool("blast wave", spec::Purpose::Escape));
 
 // Option "aoe": Flamestrike on a Firestarter proc, then Dragon's Breath and Blast Wave on a pack around the bot
-inline constexpr auto FireAoeRows = spec::Rows(spec::Proc("flamestrike", "firestarter").Option("aoe"),
-                                               spec::Aoe("dragon's breath", spec::Centre::Self, 3).Option("aoe"),
-                                               spec::Aoe("blast wave", spec::Centre::Self, 3).Option("aoe"));
+inline constexpr auto FireAoeRows =
+    spec::Rows(spec::Proc("flamestrike", "firestarter", spec::Subject::Target).Option("aoe"),
+               spec::Aoe("dragon's breath", spec::Centre::Self, 3).Option("aoe"),
+               spec::Aoe("blast wave", spec::Centre::Self, 3).Option("aoe"));
 
 // Pyroblast on a Hot Streak
-inline constexpr auto HotStreakRow = spec::Rows(spec::Proc("pyroblast", "hot streak"));
+inline constexpr auto HotStreakRow = spec::Rows(spec::Proc("pyroblast", "hot streak", spec::Subject::Target));
 
 // Option "aoe": Living Bomb on an attacker without it
 inline constexpr auto BombAttackersRow =

@@ -35,7 +35,7 @@ inline constexpr auto RetributionRows = spec::Rows(
     HealerDpsHammerOfWrath, spec::Spender("hammer of wrath"), HealerDpsHolyShock, spec::Spender("judgement of wisdom"),
     spec::Spender("judgement of light"), HealerDpsShieldOfRighteousness, spec::Spender("crusader strike"),
     HealerDpsJudgementOfLight, spec::Spender("divine storm"), HealerDpsConsecration,
-    spec::Proc("exorcism", "the art of war"), HealerDpsExorcism, spec::Spender("consecration"),
+    spec::Proc("exorcism", "the art of war", spec::Subject::Target), HealerDpsExorcism, spec::Spender("consecration"),
     // Filler
     spec::Filler("melee"));
 

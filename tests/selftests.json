@@ -1354,6 +1354,7 @@
             "includes": [
                 "src/Bot/Engine/Table",
                 "tests/stubs/table",
+                "src/Ai/Base/Value",
                 "src/Ai/Class/Dk/Table",
                 "src/Ai/Class/Druid/Table",
                 "src/Ai/Class/Hunter/Table",

@@ -38,7 +38,7 @@ inline constexpr auto OffhealRows = spec::Rows(
     ThreatRows, WisdomSwapRows, spec::Recover("divine plea", spec::ManaTier::Low),
     spec::Aoe("divine storm", spec::Centre::Self, 3), spec::Aoe("consecration", spec::Centre::Self, 3),
     race::RaceCooldownRows, spec::Cooldown("avenging wrath", spec::CooldownUse::Damage), CcRows,
-    spec::Proc("exorcism", "the art of war"), PleaRows, SealRows, AuraRows,
+    spec::Proc("exorcism", "the art of war", spec::Subject::Target), PleaRows, SealRows, AuraRows,
     // its own Retribution Aura (no option), Devotion standing in while that is not learned
     spec::Renewal("retribution aura", Subject::Self),
     spec::Renewal("devotion aura", Subject::Self).When(spec::Lacks("retribution aura")),

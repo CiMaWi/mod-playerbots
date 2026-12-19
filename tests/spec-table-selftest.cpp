@@ -20,9 +20,9 @@
 
 #define SPEC_TABLE_MUTANTS
 
+#include <array>
 #include <cstdint>
 #include <cstdio>
-#include <array>
 #include <map>
 #include <set>
 #include <string>
@@ -60,6 +60,7 @@
 #include "ShadowTable.h"
 #include "SpecTable.h"
 #include "SurvivalTable.h"
+#include "ThreatRules.h"
 #include "WarlockAfflictionTable.h"
 #include "WarlockDemonologyTable.h"
 #include "WarlockDestructionTable.h"
@@ -525,7 +526,8 @@ inline constexpr auto ReservedSubject =
     spec::Rows(spec::Renewal("searing totem", spec::Subject::Totem), spec::Filler("melee"));
 inline constexpr auto ReservedWithInstead =
     spec::Rows(spec::Renewal("searing totem", spec::Subject::Totem).Instead("searing totem"), spec::Filler("melee"));
-inline constexpr auto ProcNoEffect = spec::Rows(spec::Proc("lava burst", ""), spec::Filler("melee"));
+inline constexpr auto ProcNoEffect =
+    spec::Rows(spec::Proc("lava burst", "", spec::Subject::Target), spec::Filler("melee"));
 inline constexpr auto AoeOne = spec::Rows(spec::Aoe("chain lightning", spec::Centre::Target, 1), spec::Filler("melee"));
 inline constexpr auto AoeFive =
     spec::Rows(spec::Aoe("chain lightning", spec::Centre::Target, 5), spec::Filler("melee"));
@@ -904,7 +906,8 @@ void TestRelevanceToRow()
 // The startup row checks on fake resolvers
 inline constexpr auto CheckedRows =
     spec::Rows(spec::Interrupt("wind shear").Instead("no such trigger"),
-               spec::Proc("lava burst", "lava flows").When(spec::Trigger("known trigger"), spec::Has("no such aura")),
+               spec::Proc("lava burst", "lava flows", spec::Subject::Target)
+                   .When(spec::Trigger("known trigger"), spec::Has("no such aura")),
                spec::Spender("earth shock").Requires(spec::Knows("passive talent")).Option("no such option"),
                spec::Spender("lightning bolt").Option("aoe"), spec::Filler("melee"));
 inline constexpr spec::Table CheckedTable{"ele", spec::Role::Ranged, 1u, CheckedRows};
@@ -1442,6 +1445,21 @@ void TestCooldownRows()
 
 }  // namespace
 
+// CF.250: the threat hold's class of an action over the real tables, the function the multiplier calls
+void TestThreatHold()
+{
+    ThreatRules::ActionHold const lifebloom = ThreatRules::Classify(druid::RestoTable.View(), "lifebloom on main tank");
+    Check(!lifebloom.byTarget && !lifebloom.byAnyEnemy, "a Proc row on the party (resto's Lifebloom) is free");
+    ThreatRules::ActionHold const shred = ThreatRules::Classify(druid::CatTable.View(), "shred");
+    Check(shred.byTarget && !shred.byAnyEnemy, "a Proc row on the target (cat's shred) is held by its target");
+    ThreatRules::ActionHold const spree = ThreatRules::Classify(rogue::CombatTable.View(), "killing spree");
+    Check(spree.byTarget && !spree.byAnyEnemy, "a damage cooldown (killing spree) is held by its target");
+    ThreatRules::ActionHold const strike = ThreatRules::Classify(mage::FireTable.View(), "flamestrike");
+    Check(strike.byTarget && strike.byAnyEnemy, "an Aoe row and a Proc row on one action: held by both");
+    ThreatRules::ActionHold const none = ThreatRules::Classify(druid::CatTable.View(), "no such action");
+    Check(!none.byTarget && !none.byAnyEnemy, "an action no row names is free");
+}
+
 int main()
 {
     TestInvariant();
@@ -1468,6 +1486,7 @@ int main()
     TestSelfHealRows();
     TestFreeRows();
     TestCooldownRows();
+    TestThreatHold();
     std::printf("%d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

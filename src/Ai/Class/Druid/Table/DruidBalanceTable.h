@@ -35,7 +35,8 @@ inline constexpr auto BalanceRows = spec::Rows(
     spec::Cooldown("force of nature", spec::CooldownUse::Damage).Option("boost"),
     spec::Cooldown("starfall", spec::CooldownUse::Damage).When(spec::Trigger("starfall")).Option("aoe"), HurricaneRows,
     // Eclipse: Wrath on the solar, Starfire on the lunar
-    spec::Proc("wrath", "eclipse (solar)"), spec::Proc("starfire", "eclipse (lunar)"),
+    spec::Proc("wrath", "eclipse (solar)", spec::Subject::Target),
+    spec::Proc("starfire", "eclipse (lunar)", spec::Subject::Target),
     spec::Renewal("insect swarm", Subject::TargetMine), spec::Renewal("moonfire", Subject::TargetMine),
     // the old defaults: Starfire, Wrath wherever Starfire's eclipse window refuses
     spec::Spender("starfire"), spec::Spender("wrath"), SwarmOnAttackerRow, MoonfireOnAttackerRow,

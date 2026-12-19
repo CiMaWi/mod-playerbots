@@ -39,7 +39,8 @@ inline constexpr auto EnhancementRows = spec::Rows(
     // Maelstrom Weapon's instant casts: at five stacks, then at four
     spec::Aoe("chain lightning", spec::Centre::Target, 3).When(spec::Has("maelstrom weapon", 5)).Option("aoe"),
     spec::Aoe("chain lightning", spec::Centre::Target, 3).When(spec::Has("maelstrom weapon", 4)).Option("aoe"),
-    spec::Proc("lightning bolt", "maelstrom weapon", 5), spec::Proc("lightning bolt", "maelstrom weapon", 4),
+    spec::Proc("lightning bolt", "maelstrom weapon", spec::Subject::Target, 5),
+    spec::Proc("lightning bolt", "maelstrom weapon", spec::Subject::Target, 4),
     spec::Renewal("flame shock", Subject::TargetMine), spec::Renewal("lightning shield", Subject::Self),
     // the old default actions; Feral Spirit is a short summon used as an attack cooldown, Fire Nova on a foe in melee
     // reach asks for no count

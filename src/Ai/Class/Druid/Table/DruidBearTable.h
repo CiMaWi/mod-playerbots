@@ -33,7 +33,7 @@ inline constexpr auto BearRows = spec::Rows(
     // Rotation, at its head: the hold; Nature's Grasp; Berserk (option "boost")
     CcRows, GraspRow, race::RaceCooldownRows, BerserkRow,
     // Challenging Roar on four enemies, Mangle while Berserk lasts, Demoralizing Roar on three, Swipe on two
-    spec::Aoe("challenging roar", spec::Centre::Self, 4), spec::Proc("mangle (bear)", "berserk"),
+    spec::Aoe("challenging roar", spec::Centre::Self, 4), spec::Proc("mangle (bear)", "berserk", spec::Subject::Target),
     spec::Aoe("demoralizing roar", spec::Centre::Self, 3), spec::Aoe("swipe (bear)", spec::Centre::Self, 2),
     // Feral Charge on an enemy out of melee (option "feral charge"), tried where the walk is refused
     spec::Cooldown("feral charge - bear", spec::CooldownUse::Move).Instead("enemy out of melee").Option("feral charge"),

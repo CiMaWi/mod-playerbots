@@ -134,7 +134,8 @@ enum class DispelType : uint8_t
     Poison = 4
 };
 
-// A Renewal row's subject; Totem and Pet are reserved (Instead only). Attacker: an attacker of the bot without the
+// A Renewal or Proc row's subject, whom its action acts on (a Renewal counts its effect there; CF.250); Totem and Pet
+// are reserved for Renewal (Instead only). Attacker: an attacker of the bot without the
 // bot's effect (the pick of the old "... on attacker" triggers)
 enum class Subject : uint8_t
 {
@@ -467,10 +468,11 @@ constexpr Row Renewal(std::string_view action, Subject subject)
     return row;
 }
 
-constexpr Row Proc(std::string_view action, std::string_view effect, uint32_t stacks = 1)
+constexpr Row Proc(std::string_view action, std::string_view effect, Subject subject, uint32_t stacks = 1)
 {
     Row row = MakeRow(Kind::Proc, action);
     row.effect = effect;
+    row.subject = subject;
     row.stacks = stacks;
     return row;
 }

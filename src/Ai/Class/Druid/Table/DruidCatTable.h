@@ -50,7 +50,8 @@ inline constexpr auto CatRows = spec::Rows(
     spec::Cooldown("tiger's fury", spec::CooldownUse::Recover).When(spec::PowerBelow(30)),
     spec::Renewal("savage roar", Subject::Self),
     // Swipe on three enemies (option "aoe"), Shred on Clearcasting, Ferocious Bite to execute
-    spec::Aoe("swipe (cat)", spec::Centre::Self, 3).Option("aoe"), spec::Proc("shred", "clearcasting"),
+    spec::Aoe("swipe (cat)", spec::Centre::Self, 3).Option("aoe"),
+    spec::Proc("shred", "clearcasting", spec::Subject::Target),
     spec::Spender("ferocious bite").When(spec::Trigger("ferocious bite execute")),
     // Innervate low on mana (option "offheal")
     spec::Recover("innervate", spec::ManaTier::Low).Option("offheal"),

@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <limits>
+#include <string_view>
 
 #include "SpecTable.h"
 
@@ -51,8 +52,8 @@ constexpr std::uint8_t HoldLine(bool ranged) { return ranged ? RANGED_HOLD : MEL
 constexpr std::uint8_t ReleaseLine(bool ranged) { return ranged ? RANGED_RELEASE : MELEE_RELEASE; }
 
 // CF.229: whether a spec table row of this kind and subject strikes an enemy; CF.243: a Cooldown row of use Damage (a
-// burst) as well. An action is held when every row naming it does, and it is not a heal (Held). No default: a new
-// kind or use does not compile until it is classified
+// burst) as well; CF.250: a Proc row by its subject, as a Renewal row. An action is held when every row naming it
+// does (Held). No default: a new kind or use does not compile until it is classified
 constexpr bool Holds(spec::Kind kind, spec::Subject subject, spec::CooldownUse use)
 {
     switch (kind)
@@ -61,9 +62,9 @@ constexpr bool Holds(spec::Kind kind, spec::Subject subject, spec::CooldownUse u
         case spec::Kind::Builder:
         case spec::Kind::Spender:
         case spec::Kind::Filler:
-        case spec::Kind::Proc:
         case spec::Kind::Aoe:
             return true;
+        case spec::Kind::Proc:
         case spec::Kind::Renewal:
             switch (subject)
             {
@@ -107,14 +108,49 @@ constexpr bool Holds(spec::Kind kind, spec::Subject subject, spec::CooldownUse u
     return false;
 }
 
-// named: some row names the action; everyRowHolds: Holds for each of them; isHeal: a CastHealingSpellAction (a Proc
-// row may name one). An action no row names is free
-constexpr bool Held(bool named, bool everyRowHolds, bool isHeal) { return named && everyRowHolds && !isHeal; }
+// CF.250: named: some row names the action; everyRowHolds: Holds for each of them. An action no row names is free
+constexpr bool Held(bool named, bool everyRowHolds) { return named && everyRowHolds; }
 
-// CF.229: a row held by any attacker's hold (the enemies of the fight), not only by its current target's
+// CF.229, CF.250: a row held by any attacker's hold (the enemies of the fight), not only by its current target's
 constexpr bool AnyEnemy(spec::Kind kind, spec::Subject subject)
 {
-    return kind == spec::Kind::Aoe || (kind == spec::Kind::Renewal && subject == spec::Subject::Attacker);
+    return kind == spec::Kind::Aoe ||
+           ((kind == spec::Kind::Renewal || kind == spec::Kind::Proc) && subject == spec::Subject::Attacker);
+}
+
+// An action's hold class over a table (CF.250): byTarget held by its current target's hold, byAnyEnemy by any
+// attacker's; neither when the action is free (a row that does not hold, or no row names it)
+struct ActionHold
+{
+    bool byTarget = false;
+    bool byAnyEnemy = false;
+};
+
+constexpr ActionHold Classify(spec::TableView const& table, std::string_view action)
+{
+    bool named = false;
+    bool everyRowHolds = true;
+    bool oneEnemy = false;
+    bool anyEnemy = false;
+    for (size_t i = 0; i < table.count; ++i)
+    {
+        spec::Row const& row = table.rows[i];
+        if (row.action != action)
+            continue;
+        named = true;
+        everyRowHolds = everyRowHolds && Holds(row.kind, row.subject, row.use);
+        if (AnyEnemy(row.kind, row.subject))
+            anyEnemy = true;
+        else
+            oneEnemy = true;
+    }
+    ActionHold hold;
+    if (Held(named, everyRowHolds))
+    {
+        hold.byTarget = oneEnemy;
+        hold.byAnyEnemy = anyEnemy;
+    }
+    return hold;
 }
 
 enum class Mode : std::uint8_t

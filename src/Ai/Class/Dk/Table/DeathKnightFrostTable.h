@@ -36,7 +36,7 @@ inline constexpr auto FrostRows = spec::Rows(
     BloodBoilAoeRow, HornRows,
     // the old defaults and the nodes between them; Unbreakable Armor taps a blood rune first (its action's)
     spec::Builder("obliterate"), spec::Cooldown("unbreakable armor", spec::CooldownUse::Damage),
-    spec::Proc("howling blast", "freezing fog"), spec::Spender("frost strike"),
+    spec::Proc("howling blast", "freezing fog", spec::Subject::Target), spec::Spender("frost strike"),
     spec::Builder("blood strike").When(spec::Trigger("high blood rune")), spec::Builder("horn of winter"),
     // Filler
     spec::Filler("melee"));

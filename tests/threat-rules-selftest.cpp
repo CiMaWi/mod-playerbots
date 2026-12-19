@@ -6,11 +6,10 @@
 
 // Selftest of the threat percentage and the hold (src/Ai/Base/Value/ThreatRules.h, combat-foundation CFM15, CF16a):
 // the four combinations of tank and bot threat (a tank without threat is never divided by), no tank, a fleeing target
-// and the upper bound of the result; the held kinds and the heal (CF.229), the lines and their switch with reach
-// (CF.230), the tank, the clock, the last tenth, a player, fleeing (CF.231), the notice (CF.232) credited from the
-// previous look (CF.241), the held damage cooldowns (CF.243), the look's gap and credit (CF.244) and the invariants
-// I-D11 and I-D12 over seeded random sequences with random look gaps.
-// Build (Git Bash, module root):
+// and the upper bound of the result; the held kinds (CF.229, CF.250: a Proc row by its subject), the lines and their
+// switch with reach (CF.230), the tank, the clock, the last tenth, a player, fleeing (CF.231), the notice (CF.232)
+// credited from the previous look (CF.241), the held damage cooldowns (CF.243), the look's gap and credit (CF.244) and
+// the invariants I-D11 and I-D12 over seeded random sequences with random look gaps. Build (Git Bash, module root):
 //   clang-cl /std:c++20 /EHsc /W4 /WX /I src/Ai/Base/Value /I src/Bot/Engine/Table tests/threat-rules-selftest.cpp
 
 #include <cstdio>
@@ -126,10 +125,20 @@ void TestHolds()
         Check(!Holds(spec::Kind::Cooldown, spec::Subject::Self, use) &&
                   !Holds(spec::Kind::Cooldown, spec::Subject::Target, use),
               "a cooldown of another use is free");
-    Check(Held(true, true, false), "a striking action is held");
-    Check(!Held(true, true, true), "a heal is never held");
-    Check(!Held(true, false, false), "one free row frees the action");
-    Check(!Held(false, true, false), "an action no row names is free");
+    // CF.250: a Proc row reads its subject as a Renewal row does
+    spec::Subject const subjects[] = {spec::Subject::Self,       spec::Subject::Party, spec::Subject::Target,
+                                      spec::Subject::TargetMine, spec::Subject::Totem, spec::Subject::Pet,
+                                      spec::Subject::Attacker};
+    spec::CooldownUse const uses[] = {spec::CooldownUse::Damage, spec::CooldownUse::Recover};
+    for (spec::Subject subject : subjects)
+        for (spec::CooldownUse use : uses)
+            Check(Holds(spec::Kind::Proc, subject, use) == Holds(spec::Kind::Renewal, subject, use),
+                  "a Proc row holds by its subject as a Renewal row");
+    Check(Held(true, true), "a striking action is held");
+    Check(!Held(true, false), "one free row frees the action");
+    Check(!Held(false, true), "an action no row names is free");
+    Check(AnyEnemy(spec::Kind::Proc, spec::Subject::Attacker), "proc on attackers: any enemy's hold");
+    Check(!AnyEnemy(spec::Kind::Proc, spec::Subject::Target), "proc on the target: its enemy's hold");
     Check(AnyEnemy(spec::Kind::Aoe, spec::Subject::Target), "aoe: any enemy's hold");
     Check(AnyEnemy(spec::Kind::Renewal, spec::Subject::Attacker), "renewal on attackers: any enemy's hold");
     Check(!AnyEnemy(spec::Kind::Renewal, spec::Subject::Target), "renewal on the target: its enemy's hold");

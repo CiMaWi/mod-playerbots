@@ -30,7 +30,7 @@ inline constexpr auto AfflictionRows = spec::Rows(
     spec::Renewal("unstable affliction", Subject::TargetMine), AgonyRow,
     spec::Renewal("haunt", Subject::TargetMine).Instead("haunt"),
     // Shadow Bolt on a Shadow Trance (Nightfall), Drain Soul on a dying target
-    spec::Proc("shadow bolt", "shadow trance"),
+    spec::Proc("shadow bolt", "shadow trance", spec::Subject::Target),
     spec::Spender("drain soul").When(spec::Trigger("target critical health")),
     // the old defaults
     spec::Spender("corruption"), spec::Spender("unstable affliction"), spec::Spender("haunt"),

@@ -37,7 +37,8 @@ inline constexpr auto DemonologyRows = spec::Rows(
     spec::Renewal("immolate", Subject::TargetMine),
     spec::Spender("drain soul").When(spec::Trigger("target critical health")), AgonyRow,
     // Soul Fire on Decimation with time left, Incinerate on Molten Core
-    spec::Proc("soul fire", "decimation").Instead("decimation"), spec::Proc("incinerate", "molten core"),
+    spec::Proc("soul fire", "decimation", spec::Subject::Target).Instead("decimation"),
+    spec::Proc("incinerate", "molten core", spec::Subject::Target),
     // the old defaults
     spec::Spender("corruption"), spec::Spender("immolate"), spec::Spender("shadow bolt"), spec::Spender("incinerate"),
     LastTapRow,
