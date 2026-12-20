@@ -29,7 +29,7 @@
 // vendor. --preset queue runs the invented markets over the seeds under the invariants and prints, as markdown,
 // each property's verdict on the queue rule (met on every seed, failed on none, else unstable, with its measure's
 // spread; printed, not required) and each market's typical price per model hour. Usage: auction-market-selftest <repo>
-// [--preset NAME|queue|made-up] [--hours H] [--seed S] [--print] [--rate R]
+// [--preset NAME|queue|made-up|asked-crafter] [--hours H] [--seed S] [--print] [--rate R]
 // [--visits V] [--buyers none|sponsor,bought-profession,resale]. Exit code 1 on a failed check. A preset's print:
 // `<exe> <repo> --preset night --print` (server-tools.md, Market simulation).
 #include <algorithm>
@@ -3384,19 +3384,72 @@ void CheckCrafter(std::string const& repo)
     std::string error;
     Check(Recipes::RecipeIndex::Parse(ReadFile(repo + "/tests/fixtures/recipe-index-dump.txt"), *index, error),
           "crafter: the recipe index dump parses: " + error);
-    std::array<std::uint64_t, 2> crafted{};
-    for (bool const dear : {true, false})
+    // dear; cheap and never running out; cheap and sold out (economy EC19: the buyers' asks left open bring supply)
+    struct Variant
     {
-        Result const result = Sim(MarketStates::CrafterMarket(index, dear, 1)).Run();
-        std::string const what = std::string("crafter, bolts ") + (dear ? "dear" : "cheap");
+        char const* name;
+        bool dear;
+        std::uint32_t planted;
+    };
+    std::array<Variant, 3> const variants = {{{"dear", true, MarketStates::PLANTED_BOLTS},
+                                              {"cheap", false, MarketStates::PLENTY_BOLTS},
+                                              {"cheap, sold out", false, MarketStates::PLANTED_BOLTS}}};
+    std::array<std::uint64_t, 3> crafted{};
+    for (std::size_t at = 0; at < variants.size(); ++at)
+    {
+        Variant const& variant = variants[at];
+        Result const result = Sim(MarketStates::CrafterMarket(index, variant.dear, 1, variant.planted)).Run();
+        std::string const what = std::string("crafter, bolts ") + variant.name;
         CheckClean(result, what);
-        crafted[dear ? 0 : 1] = result.unitsCrafted;
+        crafted[at] = result.unitsCrafted;
         auto const found = result.items.find(MarketStates::BOLT);
         std::cout << what << ": " << result.unitsCrafted << " bolts crafted from " << result.reagentsUsed << " linen, "
                   << (found == result.items.end() ? 0 : found->second.sales) << " bolt sales\n";
     }
     Check(crafted[0] > 0 && !crafted[1], "crafter: supply answers the price (" + std::to_string(crafted[0]) +
                                              " bolts crafted dear, " + std::to_string(crafted[1]) + " cheap)");
+    Check(crafted[2] > 0, "crafter (EC19): cheap bolts sold out leave asks open, and they bring supply (" +
+                              std::to_string(crafted[2]) + " bolts crafted)");
+}
+
+// Economy EC19: bags asked for and not offered are made in lots of the units asked and the asks fall as they sell;
+// the pants nobody asks for are never made. Control asks_blind (the sale crafts before EC19): the pants are made
+void CheckAskedCrafter(std::string const& repo)
+{
+    auto const index = std::make_shared<Recipes::RecipeIndex>();
+    std::string error;
+    Check(Recipes::RecipeIndex::Parse(ReadFile(repo + "/tests/fixtures/recipe-index-dump.txt"), *index, error),
+          "asked crafter: the recipe index dump parses: " + error);
+    auto const unitsOf = [](Result const& result, std::uint32_t item)
+    {
+        auto const found = result.items.find(item);
+        return found == result.items.end() ? MarketSim::ItemTally{} : found->second;
+    };
+    auto const listed = [](Result const& result, std::uint32_t item)
+    {
+        auto const found = result.items.find(item);
+        return found == result.items.end() ? 0ull : static_cast<unsigned long long>(found->second.crafted);
+    };
+    for (SkillPath::Fault const fault : {SkillPath::Fault::None, SkillPath::Fault::AsksBlind})
+    {
+        Result const result = Sim(MarketStates::AskedBagMarket(index, fault, 1)).Run();
+        std::string const what = std::string("asked crafter (EC19), ") + SkillPath::FaultWord(fault);
+        CheckClean(result, what);
+        MarketSim::ItemTally const bag = unitsOf(result, MarketStates::LINEN_BAG);
+        std::cout << what << ": " << result.unitsCrafted << " units crafted; bags listed " << bag.listings << ", sold "
+                  << bag.sales << ", asks by quarter " << bag.asks[0] << "/" << bag.asks[1] << "/" << bag.asks[2] << "/"
+                  << bag.asks[3] << "; bags crafted " << bag.crafted << ", pants crafted "
+                  << listed(result, MarketStates::LINEN_PANTS) << "\n";
+        if (fault == SkillPath::Fault::None)
+        {
+            Check(bag.sales > 0 && bag.asks[0] > 0 && bag.asks[3] < bag.asks[0] && !bag.asks[3],
+                  what + ": the bags asked for are made and sell, the asks fall to none in the last quarter");
+            Check(!listed(result, MarketStates::LINEN_PANTS), what + ": the pants nobody asks for are never made");
+        }
+        else
+            Check(listed(result, MarketStates::LINEN_PANTS) > 0,
+                  what + ": control, the rule before EC19 makes the pants nobody asks for (caught)");
+    }
 }
 
 void RunPreset(std::string const& repo, std::string const& name, double hours, std::uint32_t seed, bool print,
@@ -3564,6 +3617,7 @@ int main(int argc, char** argv)
         PropertyControls();
         ModelControls();
         CheckCrafter(repo);
+        CheckAskedCrafter(repo);
     }
     else if (preset == "queue")
     {
@@ -3571,6 +3625,8 @@ int main(int argc, char** argv)
         ModelControls();
         RulesReport(MarketStates::PROPOSAL, overrides, seedCount, imperfection);
     }
+    else if (preset == "asked-crafter")
+        CheckAskedCrafter(repo);
     else if (preset == "made-up")
         MadeUpReport(MarketStates::PROPOSAL, overrides, seedCount);
     else

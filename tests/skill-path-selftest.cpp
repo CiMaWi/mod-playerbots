@@ -1445,6 +1445,143 @@ void CheckSaleClaim()
           "control sale_at_loss: a chain for sale where the bars fetch more (caught)");
 }
 
+// Economy EC19 (EC.13, EC.14): a craft for sale makes what buyers want. Ninety bars held; a bag (three bars) buyers
+// asked for and found no lot of, a pouch (one bar) others list and nobody buys or asks for (w7's cooked food). (a) bags
+// for sale, a lot of the four units asked for, priced at the asks' median limit; no pouch. Control asks_blind (today's
+// rule): the pouch is made at its standing price. (b) the lot stays within MAX_LOT where the asks ask for more. (c)
+// none where the asks offered less than the bars cost. (d) a pouch sold in the window is made without an ask. (e)
+// offers within the asks' limits answer them: no bag; dearer offers leave them open. (f) a bag that sold under its
+// bars' cost while asks stand is made at the asks, a lot of the units asked (control asks_blind: the typical price
+// alone, none)
+void CheckSaleAsks()
+{
+    constexpr std::uint32_t BAG = 9306;
+    constexpr std::uint32_t R_BAG = 9305;
+    constexpr std::uint32_t POUCH = 9308;
+    constexpr std::uint32_t R_POUCH = 9307;
+    World world = HandWorld();
+    world.recipes.push_back(MakeRecipe(SMITH, R_BAG, BAG, {{BAR, 3}}, 15, 50, 1000));
+    world.recipes.push_back(MakeRecipe(SMITH, R_POUCH, POUCH, {{BAR, 1}}, 15, 50, 1000));
+    world.items.push_back(Fact(BAG));
+    world.items.push_back(Fact(POUCH));
+    world.sell[BAG] = 5;
+    world.sell[POUCH] = 5;
+    world.sell[BAR] = 2;
+    RecipeIndex const index = world.Index();
+    PathBot bot = HandBot();
+    bot.knownRecipes = {R_BAG, R_POUCH};
+    bot.held = {{BAR, 90}};
+    // the bars priced at 100 and selling; the bag's asks (limits per unit, units in all); the pouch's sales
+    enum class Pouch
+    {
+        None,
+        Standing,
+        Sells
+    };
+    auto const marketOf = [&](std::vector<std::uint32_t> const& limits, std::uint32_t units, Pouch pouchState,
+                              std::uint32_t bagOffered = 0, std::uint32_t bagCheapest = 0, std::uint32_t bagSold = 0)
+    {
+        auto snapshot = std::make_shared<AuctionIndex::Snapshot>();
+        AuctionIndex::TypicalPrice& bar = snapshot->items[BAR].typical;
+        bar.unitPrice = 100;
+        bar.sample = 10;
+        bar.weight = 10.0;
+        snapshot->items[BAR].record = {10.0, 24.0};
+        if (!limits.empty())
+        {
+            AuctionIndex::UnmetAsks& asks = snapshot->items[BAG].unmet;
+            asks.asks = static_cast<std::uint32_t>(limits.size());
+            asks.units = units;
+            asks.limits = limits;
+            asks.topLimit = *std::max_element(limits.begin(), limits.end());
+        }
+        snapshot->items[BAG].offers.units = bagOffered;
+        snapshot->items[BAG].offers.auctions = bagOffered;
+        snapshot->items[BAG].offers.cheapestUnitBuyout = bagCheapest;
+        if (bagSold)
+        {
+            AuctionIndex::TypicalPrice& bag = snapshot->items[BAG].typical;
+            bag.unitPrice = bagSold;
+            bag.sample = 5;
+            bag.weight = 5.0;
+            bag.basis = AuctionIndex::PriceBasis::Sales;
+            snapshot->items[BAG].record = {5.0, 24.0};
+        }
+        if (pouchState != Pouch::None)
+        {
+            bool const sells = pouchState == Pouch::Sells;
+            AuctionIndex::TypicalPrice& pouch = snapshot->items[POUCH].typical;
+            pouch.unitPrice = sells ? 400 : 2000;
+            pouch.sample = sells ? 10 : 0;
+            pouch.weight = sells ? 10.0 : 0.0;
+            pouch.basis = sells ? AuctionIndex::PriceBasis::Sales : AuctionIndex::PriceBasis::Offers;
+            snapshot->items[POUCH].record = sells ? AuctionIndex::Record{10.0, 24.0} : AuctionIndex::Record{0.0, 1.0};
+        }
+        Market::View view{snapshot, {}, {}, [](std::uint32_t) { return 5u; }};
+        view.config.Imperfect.MarkUp = true;
+        return view;
+    };
+    auto const queueOf = [&](Market::View const& market, Fault fault)
+    {
+        PathWorld paths = WorldOf(index, world, fault);
+        paths.market = market;
+        paths.own.drawId = 1;
+        Weigher const weigher(bot, paths);
+        Path path;
+        weigher.TakeClaims(path, weigher.Claim(path));
+        return path.queue;
+    };
+    auto const castsOf = [](std::vector<Craft> const& queue, std::uint32_t spell)
+    {
+        for (Craft const& craft : queue)
+            if (craft.spell == spell && craft.forSale)
+                return craft.casts;
+        return 0u;
+    };
+    std::vector<std::uint32_t> const limits = {1500, 1200, 1800};
+    Market::View const asked = marketOf(limits, 4, Pouch::Standing);
+    std::vector<Craft> const made = queueOf(asked, Fault::None);
+    std::vector<Craft> const blind = queueOf(asked, Fault::AsksBlind);
+    std::uint32_t const median = Market::AskedEach(asked.snapshot->Find(BAG)->unmet);
+    double const each = asked.AskedOf(BAG, 5);
+    std::cout << "sale by asks (EC19): asks 3 for 4 bags " << QueueText(made) << " (median limit " << median
+              << ", proceeds " << each << " each); control asks_blind " << QueueText(blind) << "\n";
+    Check(castsOf(made, R_BAG) == 4 && !castsOf(made, R_POUCH) && median == 1500 && each > 300.0,
+          "sale by asks (a): four bags for the four units asked at the asks' median 1500, no pouch nobody asks for");
+    Check(
+        castsOf(blind, R_POUCH) > 0,
+        "control asks_blind (a): today's rule makes the pouch nobody buys or asks for at its standing price (caught)");
+
+    std::vector<Craft> const many = queueOf(marketOf(limits, 50, Pouch::None), Fault::None);
+    std::vector<Craft> const cheap = queueOf(marketOf({50, 60}, 4, Pouch::None), Fault::None);
+    std::vector<Craft> const sold = queueOf(marketOf({}, 0, Pouch::Sells), Fault::None);
+    std::vector<Craft> const none = queueOf(marketOf({}, 0, Pouch::None), Fault::None);
+    std::cout << "sale by asks (b-d): 50 units asked " << QueueText(many) << "; asks at 50-60 c " << QueueText(cheap)
+              << "; the pouch sells, no ask " << QueueText(sold) << "; nothing asked nor sold " << QueueText(none)
+              << "\n";
+    Check(castsOf(many, R_BAG) == Market::MAX_LOT,
+          "sale by asks (b): 50 units asked make a lot of MAX_LOT (" + std::to_string(Market::MAX_LOT) + ") bags");
+    Check(!castsOf(cheap, R_BAG), "sale by asks (c): no bag where the asks offered less than its three bars cost");
+    Check(
+        castsOf(sold, R_POUCH) > 0 && !castsOf(sold, R_BAG),
+        "sale by asks (d): the pouch sold in the window is made without an ask; the bag neither asked nor sold is not");
+    Check(none.empty(), "sale by asks (d): nothing asked nor sold, nothing made for sale");
+
+    std::vector<Craft> const answered = queueOf(marketOf(limits, 4, Pouch::None, 4, 1000), Fault::None);
+    std::vector<Craft> const dearer = queueOf(marketOf(limits, 4, Pouch::None, 4, 3000), Fault::None);
+    Market::View const soldLow = marketOf(limits, 4, Pouch::None, 0, 0, 200);
+    std::vector<Craft> const atAsks = queueOf(soldLow, Fault::None);
+    std::vector<Craft> const typicalOnly = queueOf(soldLow, Fault::AsksBlind);
+    std::cout << "sale by asks (e-f): 4 bags offered at 1000 " << QueueText(answered) << ", at 3000 "
+              << QueueText(dearer) << "; the bag sold at 200 with asks " << QueueText(atAsks) << "; control asks_blind "
+              << QueueText(typicalOnly) << "\n";
+    Check(!castsOf(answered, R_BAG) && castsOf(dearer, R_BAG) == 4,
+          "sale by asks (e): offers within the asks' limits answer them (no bag); dearer offers leave them open");
+    Check(castsOf(atAsks, R_BAG) == 4,
+          "sale by asks (f): a bag sold under its bars' cost while asks stand is made at the asks, four units");
+    Check(!castsOf(typicalOnly, R_BAG), "control asks_blind (f): the typical price alone makes no bag (caught)");
+}
+
 // AH11g (AH.17, AH.32): a product nobody lists (no typical price) is a craft for sale when its first lot would pay,
 // at the empty shelf's chance from its own record: the materials' cost raised by the crafter's mark-up is its first
 // ask. Eight bars held, a ring of one bar listed in lots of five. (a) one lot of rings for sale, the same under another
@@ -3154,6 +3291,7 @@ int main(int argc, char** argv)
     CheckProcessingClaims();
     CheckSaleClaim();
     CheckFirstLot();
+    CheckSaleAsks();
     CheckKeptReagent();
     CheckOtherLines();
     CheckSharedOthers();

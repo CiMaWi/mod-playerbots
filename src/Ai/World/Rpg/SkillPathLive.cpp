@@ -638,6 +638,11 @@ bool HandlePathCommand(ChatHandler* handler, std::string name, std::string const
                                                       : "");
     handler->PSendSysMessage("  buys: {}; wants: {}; queue: {}", buys.empty() ? "none" : buys,
                              wants.empty() ? "none" : wants, queue.empty() ? "none" : queue);
+    // economy EC19: why each known recipe made nothing for sale
+    std::string skipped;
+    for (auto const& [spell, word] : path->saleSkips)
+        skipped += Acore::StringFormat("{}{} {}", skipped.empty() ? "" : ", ", spell, word);
+    handler->PSendSysMessage("  sale skips: {}", skipped.empty() ? "none" : skipped);
     // every material the path uses with its cheapest source (WR20a): kind and the item, zone or recipe it comes by
     std::string materials;
     for (SkillPath::Material const& material : path->materials)

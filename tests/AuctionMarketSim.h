@@ -189,6 +189,8 @@ struct Made
 {
     std::uint32_t item{0};
     std::uint32_t units{0};
+    std::uint64_t costToMake{0};  // per unit, the craft's materials (SkillPath::Craft::copperEach); 0 none
+    std::uint32_t lot{0};         // the units of a listed lot, the item's stack (economy EC19); 0: the whole
 };
 
 class CraftSource
@@ -342,6 +344,10 @@ struct ItemTally
     std::map<std::uint32_t, std::uint64_t> sizes;             // listings by the lot's units
     std::uint64_t lowestUnitAsk{std::numeric_limits<std::uint64_t>::max()};  // the lowest listing's buyout a unit
     std::vector<float> saleOverTypical;  // each sale's unit price over the item's typical price then, where it had one
+    // Economy EC19: the asks its buyers left unbought (AuctionRules::IsUnmetAsk, the book's EC39 record), by quarter
+    // of the run
+    std::array<std::uint64_t, 4> asks{};
+    std::uint64_t crafted{0};  // units the sale crafts made
 };
 
 // One kind of the sale chance (class, quality and level band, AuctionIndex::KindOf) in one model hour
@@ -1355,8 +1361,16 @@ private:
         for (Made const& lot : made)
             if (lot.units)
             {
-                bot.stock.push_back({lot.item, lot.units});
+                // in lots of the item's stack where the source names one (a bag stacks one), else as one lot
+                std::uint32_t const size = lot.lot ? lot.lot : lot.units;
+                for (std::uint32_t left = lot.units; left;)
+                {
+                    std::uint32_t const units = std::min(size, left);
+                    bot.stock.push_back({lot.item, units, 0, lot.costToMake});
+                    left -= units;
+                }
                 _result.unitsCrafted += lot.units;
+                _result.items[lot.item].crafted += lot.units;
             }
     }
 
@@ -1584,6 +1598,16 @@ private:
                     ++_result.items[line.item].pathSkips[bot.band][Slot(choice.reason)];
                 if (line.owner == AuctionRules::LineOwner::Bag)
                     ++_result.items[line.item].bagSkips[bot.band][Slot(choice.reason)];
+                // EC39's record, as the visit hands it to the index (AuctionVisit.cpp DecideLine): the crafters read it
+                if (AuctionRules::IsUnmetAsk(choice, line.owner, false))
+                {
+                    _book.Ask({line.item,
+                               AuctionRules::UnmetLimitEach(AuctionRules::CeilingOf(bounded), limit,
+                                                            _market.config.Imperfect.Demand),
+                               line.units, now});
+                    std::int64_t const end = std::max<std::int64_t>(std::llround(_market.hours * HOUR_SECONDS), 1);
+                    ++_result.items[line.item].asks[std::min<std::int64_t>(now * 4 / end, 3)];
+                }
                 return false;
             }
             bool const over = answers && OverLimit(line, choice, limit);

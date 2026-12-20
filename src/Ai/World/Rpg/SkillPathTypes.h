@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <map>
+#include <utility>
 #include <vector>
 
 #include "SessionTypes.h"
@@ -194,6 +195,9 @@ struct Path
     // Profession coverage WPC29: the held professions with their references, lags and dues (SkillPathBridge
     // FillReferences), what a checkpoint's session reads (Situation::session)
     std::vector<SessionRules::SkillState> session;
+    // Economy EC19: the known recipes the crafts for sale skipped, with the word why (the path print); spell 0 names
+    // why none was weighed
+    std::vector<std::pair<std::uint32_t, char const*>> saleSkips;
 };
 
 // The path's material of an item, or null: a binary search over the few materials (the item usage's lookup)

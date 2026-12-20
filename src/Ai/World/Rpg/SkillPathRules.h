@@ -74,28 +74,29 @@ constexpr std::uint32_t TOOL_DEPTH = 1;  // a made tool's own tools may be bough
 enum class Fault : std::uint8_t
 {
     None,
-    TakeNonPositive,  // 1: takes the best stretch even when its net worth is not above zero
-    DearerCheaper,    // 2: counts a material's cost with the wrong sign
-    PoorInverted,     // 3: weighs copper less the shorter of gold the bot is
-    AllowGrey,        // 4: counts a grey cast as a point
-    BlockedFree,      // 5: counts a material without a source as free
-    FirstFound,       // 6: takes the first option found, not the cheapest
-    ReserveUncapped,  // 7: reserves what the uses want, not what is held
-    SkillFirst,       // 8: lets the skill crafts claim before the uses
-    IgnoreLock,       // 9: ignores MayLearn
-    OrderTie,         // 10: keeps the order of the recipe list and of the bot's wants
-    NoExpand,         // 11: wants an intermediate the bot makes instead of its inputs
-    ToolFree,         // 12: crafts without the tools the recipe asks for
-    WantsOnly,        // 13: lists as the path's materials only what it wants, not what it holds
-    IgnoreAbility,    // 14: lets a trainer teach a recipe without the abilities its row asks for (WR.27)
-    RatesInverted,    // 15: a skill-up of the server's step gives one point at the step's cost (WR.28)
-    AnyMarket,        // 16: weighs a second gatherer for any market view, whether it prices the gatherer's yields
-    SaleFirst,        // 17: lets the crafts for sale claim the bags before the uses and the skill crafts (WA7b)
-    SaleAtLoss,       // 18: crafts for sale whatever the inputs cost, when the market buys the products at all
-    ClaimTwice,       // 19: lets the other professions keep units the uses and the queue's crafts claimed (WPC31)
-    OtherFirst,       // 20: lets the other professions keep units before the chosen stretch claims its own (WPC31)
-    BoundOff,         // 21: lets the other professions keep every unit their stretches use, past the bound (WPC31)
-    UnpricedFirstLot  // 22: a climb sells a product no vendor pays for and nobody lists for nothing (before WPC35b)
+    TakeNonPositive,   // 1: takes the best stretch even when its net worth is not above zero
+    DearerCheaper,     // 2: counts a material's cost with the wrong sign
+    PoorInverted,      // 3: weighs copper less the shorter of gold the bot is
+    AllowGrey,         // 4: counts a grey cast as a point
+    BlockedFree,       // 5: counts a material without a source as free
+    FirstFound,        // 6: takes the first option found, not the cheapest
+    ReserveUncapped,   // 7: reserves what the uses want, not what is held
+    SkillFirst,        // 8: lets the skill crafts claim before the uses
+    IgnoreLock,        // 9: ignores MayLearn
+    OrderTie,          // 10: keeps the order of the recipe list and of the bot's wants
+    NoExpand,          // 11: wants an intermediate the bot makes instead of its inputs
+    ToolFree,          // 12: crafts without the tools the recipe asks for
+    WantsOnly,         // 13: lists as the path's materials only what it wants, not what it holds
+    IgnoreAbility,     // 14: lets a trainer teach a recipe without the abilities its row asks for (WR.27)
+    RatesInverted,     // 15: a skill-up of the server's step gives one point at the step's cost (WR.28)
+    AnyMarket,         // 16: weighs a second gatherer for any market view, whether it prices the gatherer's yields
+    SaleFirst,         // 17: lets the crafts for sale claim the bags before the uses and the skill crafts (WA7b)
+    SaleAtLoss,        // 18: crafts for sale whatever the inputs cost, when the market buys the products at all
+    ClaimTwice,        // 19: lets the other professions keep units the uses and the queue's crafts claimed (WPC31)
+    OtherFirst,        // 20: lets the other professions keep units before the chosen stretch claims its own (WPC31)
+    BoundOff,          // 21: lets the other professions keep every unit their stretches use, past the bound (WPC31)
+    UnpricedFirstLot,  // 22: a climb sells a product no vendor pays for and nobody lists for nothing (before WPC35b)
+    AsksBlind  // 23: crafts for sale blind to the asks buyers left unbought: what nobody asks for (before economy EC19)
 };
 
 inline char const* FaultWord(Fault fault)
@@ -146,6 +147,8 @@ inline char const* FaultWord(Fault fault)
             return "bound_off";
         case Fault::UnpricedFirstLot:
             return "unpriced_first_lot";
+        case Fault::AsksBlind:
+            return "asks_blind";
         default:
             return "none";
     }
@@ -960,8 +963,12 @@ public:
         path.materials = std::move(materials);
         path.useWorth = claims.useWorth;
         path.foodUnits = claims.foodUnits;
+        path.saleSkips.clear();
         if (_world.fault == Fault::SaleFirst || _world.market.Empty())
+        {
+            path.saleSkips.emplace_back(0, _world.market.Empty() ? "no_market" : "sale_first");
             return;
+        }
         std::map<std::uint32_t, std::uint32_t> spare;
         for (auto const& [item, held] : _held)
         {
@@ -974,7 +981,7 @@ public:
             if (held > kept)
                 spare[item] = held - kept;
         }
-        for (Craft const& craft : SaleCrafts(path, spare))
+        for (Craft const& craft : SaleCrafts(path, spare, &path.saleSkips))
             path.queue.push_back(craft);
     }
 
@@ -1486,7 +1493,9 @@ public:
     // tells a sale cast by its spell). None without a market. A product nobody lists is priced by its first lot
     // (AH11g, SaleProceeds), made once: casts for one lot, none while one stands or is held, while its unsold steps
     // pass the relist limit, or where its floor lies above its first ask
-    [[nodiscard]] std::vector<Craft> SaleCrafts(Path const& path, std::map<std::uint32_t, std::uint32_t>& spare) const
+    [[nodiscard]] std::vector<Craft> SaleCrafts(
+        Path const& path, std::map<std::uint32_t, std::uint32_t>& spare,
+        std::vector<std::pair<std::uint32_t, char const*>>* skips = nullptr) const
     {
         std::vector<Craft> crafts;
         if (_world.market.Empty())
@@ -1519,6 +1528,7 @@ public:
             Recipes::Recipe const* recipe{nullptr};
             std::uint64_t copperEach{0};
             bool firstLot{false};
+            bool forAsks{false};  // the asks price the cast (EC19): its lot holds the units they asked for
         };
         std::map<std::uint32_t, Sale> best;  // by product
         std::vector<Recipes::Recipe> const& recipes = _world.index.Recipes();
@@ -1529,14 +1539,40 @@ public:
             for (std::size_t const position : positions)
             {
                 Recipes::Recipe const& recipe = recipes[position];
-                if (recipe.effect != Recipes::Effect::Make || !recipe.product || kept.count(recipe.product) ||
-                    !_known.count(recipe.spell) || queued.count(recipe.spell) || !ToolsHeld(recipe) ||
-                    !castable(recipe))
+                if (recipe.effect != Recipes::Effect::Make || !recipe.product || !_known.count(recipe.spell))
                     continue;
-                bool const firstLot = !_world.market.Typical(recipe.product).unitPrice;
+                // the path print says why a known recipe made nothing for sale (EC19)
+                auto const skip = [&](char const* word)
+                {
+                    if (skips)
+                        skips->emplace_back(recipe.spell, word);
+                };
+                char const* const blocked = kept.count(recipe.product)   ? "kept"
+                                            : queued.count(recipe.spell) ? "queued"
+                                            : !ToolsHeld(recipe)         ? "no_tools"
+                                            : !castable(recipe)          ? "no_spare"
+                                                                         : nullptr;
+                if (blocked)
+                {
+                    skip(blocked);
+                    continue;
+                }
+                // Economy EC19 (EC.13, EC.14): only what buyers want, asked for and left unbought or sold in the
+                // window; a product priced by its asks alone is a first lot of the units they asked for
+                bool const blind = _world.fault == Fault::AsksBlind;
+                if (!blind && !_world.market.Wanted(recipe.product))
+                {
+                    skip("not_wanted");
+                    continue;
+                }
+                bool const firstLot = (!blind && _world.market.PricedByAsks(recipe.product)) ||
+                                      !_world.market.Typical(recipe.product).unitPrice;
                 double proceeds = firstLot ? 0.0 : SaleProceeds(recipe, 0.0);
                 if (firstLot ? !FirstLotOpen(recipe.product) : !(proceeds > 0.0))
+                {
+                    skip(firstLot ? "first_lot_closed" : "no_proceeds");
                     continue;
+                }
                 if (!pricer)
                 {
                     bot.emplace(MaterialBot(skill, SkillValue(skill)));
@@ -1549,8 +1585,13 @@ public:
                     proceeds = SaleProceeds(recipe, inputs);
                 double const net = proceeds - inputs;
                 if (!(proceeds > 0.0) || (!(net > 0.0) && _world.fault != Fault::SaleAtLoss))
+                {
+                    skip(proceeds > 0.0 ? "net" : "no_proceeds");
                     continue;
-                Sale const sale{net, &recipe, MaterialsEach(inputs, recipe.productCount), firstLot};
+                }
+                double const asked = AskedProceeds(recipe);
+                Sale const sale{net, &recipe, MaterialsEach(inputs, recipe.productCount), firstLot,
+                                asked > 0.0 && !(proceeds > asked)};
                 auto const [at, added] = best.try_emplace(recipe.product, sale);
                 if (!added &&
                     std::make_pair(-net, recipe.spell) < std::make_pair(-at->second.net, at->second.recipe->spell))
@@ -1565,13 +1606,20 @@ public:
         for (Sale const& sale : sales)
         {
             std::uint32_t casts = castable(*sale.recipe);
-            if (sale.firstLot)
+            if (sale.forAsks || sale.firstLot)
             {
+                // a lot the asks price holds the units they asked for (EC19), another first lot the item's stack
                 std::uint32_t const each = std::max<std::uint32_t>(sale.recipe->productCount, 1);
-                casts = std::min(casts, (_world.market.LotOf(sale.recipe->product) + each - 1) / each);
+                std::uint32_t const lot = sale.forAsks ? _world.market.AskedLot(sale.recipe->product)
+                                                       : _world.market.LotOf(sale.recipe->product);
+                casts = std::min(casts, (lot + each - 1) / each);
             }
             if (!casts)
+            {
+                if (skips)
+                    skips->emplace_back(sale.recipe->spell, "no_casts");
                 continue;
+            }
             for (Recipes::ItemCount const& reagent : sale.recipe->reagents)
                 if (reagent.count)
                     spare[reagent.item] -= reagent.count * casts;
@@ -1588,10 +1636,27 @@ public:
         std::uint32_t const each = std::max<std::uint32_t>(recipe.productCount, 1);
         double const vendor = _world.sellCopper ? _world.sellCopper(recipe.product) : 0.0;
         auto const sellPrice = static_cast<std::uint32_t>(std::max(vendor, 0.0));
+        // economy EC19: what the asks buyers left unbought offered, read beside the typical price while they stand; a
+        // product asked for and not sold in the window is priced by them alone
+        double const asked = AskedProceeds(recipe);
+        if (_world.fault != Fault::AsksBlind && _world.market.PricedByAsks(recipe.product))
+            return asked;
         if (_world.market.Typical(recipe.product).unitPrice)
-            return _world.market.ProceedsOf(recipe.product, sellPrice) * each;
-        return _world.market.FirstLotOf(recipe.product, sellPrice, MaterialsEach(inputs, each), _world.own.drawId) *
-               each;
+            return std::max(asked, _world.market.ProceedsOf(recipe.product, sellPrice) * each);
+        double const firstLot =
+            _world.market.FirstLotOf(recipe.product, sellPrice, MaterialsEach(inputs, each), _world.own.drawId);
+        return std::max(asked, firstLot * each);
+    }
+
+    // What one cast's products fetch at the asks buyers left unbought (economy EC19): 0 without asks, for a vendor's
+    // item, or blind to the asks (Fault::AsksBlind)
+    [[nodiscard]] double AskedProceeds(Recipes::Recipe const& recipe) const
+    {
+        if (_world.fault == Fault::AsksBlind)
+            return 0.0;
+        double const vendor = _world.sellCopper ? _world.sellCopper(recipe.product) : 0.0;
+        auto const sellPrice = static_cast<std::uint32_t>(std::max(vendor, 0.0));
+        return _world.market.AskedOf(recipe.product, sellPrice) * std::max<std::uint32_t>(recipe.productCount, 1);
     }
 
 private:
