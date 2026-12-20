@@ -23,15 +23,13 @@ void RunFollowerChecks(Check const& check)
     std::string firstUnsound;
     std::string firstInexact;
     uint32 cases = 0;
-    for (uint32 switchBits = 0; switchBits < 8; ++switchBits)
+    for (uint32 switchBits = 0; switchBits < 4; ++switchBits)
     {
-        bool const tacticsEnable = (switchBits & 1) != 0;
-        bool const trackEnable = (switchBits & 2) != 0;
-        bool const interruptFollows = (switchBits & 4) != 0;
+        bool const trackEnable = (switchBits & 1) != 0;
+        bool const interruptFollows = (switchBits & 2) != 0;
         for (uint32 scopeSeed = 0; scopeSeed <= scopeAll; ++scopeSeed)
         {
             TacticFollowerSwitches switches;
-            switches.TacticsEnable = tacticsEnable;
             switches.TrackEnable = trackEnable;
             switches.InterruptFollows = interruptFollows;
             for (uint32 index = 0; index < TACTIC_FOLLOWER_COUNT; ++index)
@@ -45,8 +43,8 @@ void RunFollowerChecks(Check const& check)
                     TacticFollower const follower = static_cast<TacticFollower>(index);
                     bool const switchOn = (follower != TacticFollower::Natural || trackEnable) &&
                                           (follower != TacticFollower::Interrupt || interruptFollows);
-                    bool const expected = tacticsEnable && switchOn &&
-                                          ScopeAllows(switches.Scopes[index], static_cast<TacticContext>(context));
+                    bool const expected =
+                        switchOn && ScopeAllows(switches.Scopes[index], static_cast<TacticContext>(context));
                     bool const inTable = (table[context] & TacticFollowerBit(follower)) != 0;
                     if (expected != inTable && firstInexact.empty())
                         firstInexact = std::format("switches {} scope seed {} context {} follower {}", switchBits,
@@ -74,8 +72,7 @@ void RunFollowerChecks(Check const& check)
                     auto const here = [&](TacticFollower follower)
                     {
                         uint32 const index = static_cast<uint32>(follower);
-                        return IsTacticAllowed(tacticsEnable, mask, TACTIC_FOLLOWER_TACTICS[index],
-                                               switches.Scopes[index], stored);
+                        return IsTacticAllowed(mask, TACTIC_FOLLOWER_TACTICS[index], switches.Scopes[index], stored);
                     };
                     // ObserveOpponents opens or closes the memory against the running match: an open memory or a
                     // probe of a match
@@ -103,7 +100,7 @@ void RunFollowerChecks(Check const& check)
 
     check(firstInexact.empty(), "the follower table is the followers' guards per context " + firstInexact);
     check(firstUnsound.empty(), "the live test admits every follower whose guard passes " + firstUnsound);
-    check(cases == 8 * (scopeAll + 1) * 32 * 8 * contexts * contexts, "the follower cases ran in full");
+    check(cases == 4 * (scopeAll + 1) * 32 * 8 * contexts * contexts, "the follower cases ran in full");
 
     // Main's switches (tactics off, memory on): a bot outside a match is not live, one in a battleground is
     TacticFollowerTable const offTable = BuildTacticFollowerTable(TacticFollowerSwitches());

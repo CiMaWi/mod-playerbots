@@ -1954,9 +1954,9 @@ Playerbots.Natural.Cadence.SkillStretch = 0
 # Mode 1: heartbeat packets (default); Mode 2: one facing spline per leg of at least SplineMinDeg (smaller legs use the
 # heartbeat rule). A moving bot keeps the snap (its path sets its facing). OutsidePvpInSight 1: also out of PvP and
 # out of dungeons and raids, for a bot with a real player within InSightYards (the answer is kept InSightCacheMs).
-# Scripted raid and dungeon facing is untouched. Needs the Natural tactic enabled for the bot
-# (Playerbots.Tactics.Natural.Enable) like the other natural layers. .playerbots tactics selftest turn checks the
-# curve; tactics show prints a "turn:" line; harness counters tactics.turnFlicks, turnWaitMs, faceFails. With
+# Scripted raid and dungeon facing is untouched. Needs the Natural tactic in the bot's tactic mask (the test
+# constraint row tactics) like the other natural layers. .playerbots tactics selftest turn checks the curve;
+# tactics show prints a "turn:" line; harness counters tactics.turnFlicks, turnWaitMs, faceFails. With
 # Playerbots.PerfMonEnabled the rows NaturalTurn::Step (the pre-gate cost), NaturalTurn::Face, NaturalTurn::Packet
 # (heartbeats sent by turns) and NaturalTurn::Snap (snaps at the four points while it is off for the bot) show the
 # cost and the packet counts. Default: off (the instant snap).
@@ -1986,7 +1986,7 @@ Playerbots.Natural.Track.Enable = 0
 # Natural paths (G2c): moving bots do not run in perfect straight lines. With Enable 1 the interior waypoints of a
 # bot's mmap path are moved sideways by a draw of OffsetYardsAtSkill1..99 yards (larger at low skill, spread
 # OffsetSigmaPct per cent), each point validated by the collision check and a ground probe and dropped on failure; a
-# path shorter than MinLegYards stays straight. Needs the Natural tactic here (Playerbots.Tactics.Natural.Enable) and
+# path shorter than MinLegYards stays straight. Needs the Natural tactic in the bot's mask and
 # the bot in Contexts (Arena,Battleground,World); OutsidePvpInSight, InSightYards and InSightCacheMs as in Facing.
 # Offsets.Enable 0 turns the offsets off while keeping the other parts. Each part below has its own flag, default 0:
 #   Curves.Enable  catmullrom curves on open ground
@@ -2410,17 +2410,15 @@ Playerbots.Skill.Attributes.Corr.Speed-Dexterity = 0.3
 Playerbots.Skill.Attributes.Corr.Focus-Discipline = 0.3
 Playerbots.Skill.Attributes.Corr.Aggression-Caution = -0.2
 
-# Bot tactics. With 0 (default) no tactic runs, nothing is probed per update and the bots' strategies are today's.
-# With 1, a tactic acts only when it is in the bot's tactic mask (the tactics whose own Enable is 1; the PvP test
-# harness overrides the mask per side with tacticsA= / tacticsB=) and the bot's current context is in its Scope.
-# Every bot uses the enabled tactics, the bots in a real player's group included.
-# GM commands: .playerbots tactics show <bot> | stats [reset] | selftest [scope|gate|reaction|attributes|focus]
-Playerbots.Tactics.Enable = 0
-
-# Per tactic: Playerbots.Tactics.<Name>.Enable (default 0) puts the tactic into every bot's mask. Its other keys
-# (Scope: the contexts it acts in; KnownFromSkill, UseChanceAtSkill1/99: the skill gate) are config table rows,
-# documented at TacticSettings (src/Bot/Tactics/TacticIds.h); ".playerbots config Playerbots.Tactics.<Name>." prints
-# them with their defaults and bounds. The names and their default scopes:
+# Bot tactics (CF.335). A tactic acts for a bot where its base scope makes it every bot's rule (Cc and OwnCc in
+# arenas), or when the bot's tactic mask holds it and the bot's context is in the tactic's scope. The mask is set
+# per bot by the test constraint row tactics (.playerbots route constraint <bot> tactics=<name>+<name> on|off; the
+# PvP harness's tacticsA= / tacticsB= post it per side for a match); no key switches a tactic on. The keys
+# Playerbots.Tactics.Enable, Playerbots.Tactics.<Name>.Enable and Playerbots.Tactics.<Name>.Scope are retired.
+# GM commands: .playerbots tactics show <bot> | stats [reset] | selftest [<suite>] | cover scan | jump scan|test
+# Per tactic, the skill gate (KnownFromSkill, UseChanceAtSkill1/99) is config table rows, documented at
+# TacticSettings (src/Bot/Tactics/TacticIds.h); ".playerbots config Playerbots.Tactics.<Name>." prints them with
+# their defaults and bounds. The names and their scopes:
 #   Hold        Arena,Battleground,World   target hold
 #   Plan        Arena,Battleground         team plan (kill and crowd-control marks)
 #   Cc          Arena,Battleground,World   crowd control use and chains
@@ -2438,18 +2436,6 @@ Playerbots.Tactics.Enable = 0
 #   Natural     All                        natural reaction, facing, tracking, paths (PvE: in sight of a real player)
 #   Jump        Arena                      tactical jumps
 #   FocusTarget Arena,Battleground,World   kicks and crowd control on a focus target, the own target kept (G4e)
-Playerbots.Tactics.Hold.Enable = 0
-Playerbots.Tactics.Plan.Enable = 0
-Playerbots.Tactics.Cc.Enable = 0
-Playerbots.Tactics.OwnCc.Enable = 0
-Playerbots.Tactics.Trinket.Enable = 0
-# The Trinket tactic's contexts (a table row, listed for the item-use scenario wi-use-pvp that adds Pve)
-Playerbots.Tactics.Trinket.Scope = Arena,Battleground,World
-Playerbots.Tactics.Dispel.Enable = 0
-Playerbots.Tactics.Kite.Enable = 0
-Playerbots.Tactics.Drink.Enable = 0
-Playerbots.Tactics.Jump.Enable = 0
-Playerbots.Tactics.Natural.Enable = 0
 
 # Target hold and team plan: the numbers of the Hold and Plan tactics (Playerbots.Tactics.Hold.*, .Focus.*) and of
 # the focus target (.FocusTarget.*) are config table rows, documented at FocusConfig
@@ -2460,8 +2446,7 @@ Playerbots.Tactics.Natural.Enable = 0
 # only while a CC lands on it or a teammate's cast bar shows one at it: MoonGraceMs after the mark or the last such
 # sight the planner clears it (the team's damage may go there again) and sets none for MoonRetryMs. In mode 2 the
 # target hold also lets a bot leave the skull for a moon that is not controlled. The mode is read at each match's
-# start; ".playerbots tactics moon <0|1|2>" switches it on a running server from the next match (a restart,
-# ".playerbots rndbot reload" or ".reload config" restores this value).
+# start (".reload config" takes a lab overlay's value).
 # Playerbots.Tactics.Focus.MoonMode = 1
 # (Range 0-2; a larger value is capped.)
 
@@ -2491,7 +2476,7 @@ Playerbots.Tactics.Natural.Enable = 0
 # Playerbots.Tactics.Cc.ChainEnable = 0
 # Playerbots.Tactics.Cc.OpponentMemoryEnable = 0
 #
-# Trinket and Dispel (G5a; Playerbots.Tactics.Trinket.Enable / Dispel.Enable): a bot that knows the Trinket tactic
+# Trinket and Dispel (G5a; the tactics in the bot's mask): a bot that knows the Trinket tactic
 # breaks a CC on it as above with its PvP trinket ("pvp trinket", an item with spell 42292; "use item fight" never
 # spends it as a boost) or a racial (every man for himself, will of the forsaken, escape artist), the trinket first;
 # below the tactic's known skill it does not tell a CC that matters and breaks any CC with WastedBreakPct. From
@@ -2519,7 +2504,7 @@ Playerbots.Tactics.Natural.Enable = 0
 # (Ranges: CautiousLowHealthPct 0-100, the switches 0-1; larger values are capped. A class mask
 # keeps bits 0-10, other bits are dropped.)
 #
-# Interrupt (G5b; Playerbots.Tactics.Interrupt.Enable, scope All: PvE too). Off (the default), every interrupt
+# Interrupt (G5b; the tactic in the bot's mask, scope All: PvE too). Off (not in the mask), every interrupt
 # trigger kicks the first interruptible cast it sees, and "X on enemy healer" the first helpful cast of an attacker
 # other than the target. On, a bot below Interrupt.KnownFromSkill, or one whose Wisdom takes the shortcut (G0h3's
 # think depth, Playerbots.Natural.Reaction.Think*), still does so; a bot that judges the cast kicks crowd control at
@@ -2534,7 +2519,6 @@ Playerbots.Tactics.Natural.Enable = 0
 # the commit point, and the kick lands at the commit point plus the reaction time. "X on enemy healer" takes the
 # best cast of the fight's enemies other than the target (a heal on a low friend, a CC, a heal, damage), kept
 # HealerCacheMs ms.
-Playerbots.Tactics.Interrupt.Enable = 0
 # The numbers of the Interrupt tactic are config table rows, documented at InterruptConfig
 # (src/Bot/Tactics/ArenaInterruptConfig.h); ".playerbots config Playerbots.Tactics.Interrupt" prints them with their
 # defaults and bounds (a value out of bounds is capped with a warning). Listed below are the keys a hub test sets.
@@ -2578,7 +2562,7 @@ Playerbots.Tactics.Interrupt.Enable = 0
 # out (at most 1.5 s after the commit). 0 (the default) reads the bar's end live, as before. (Range 0-1.)
 # Playerbots.Tactics.Interrupt.SeeCancelLag = 0
 #
-# With the Interrupt tactic enabled (or the PvP harness on), the strategy "tactic interrupt" adds the class kicks the
+# With the Interrupt tactic in the bot's mask, the strategy "tactic interrupt" adds the class kicks the
 # specs' own strategies lack, all through the decision above: the mage's counterspell on the current target, the death
 # knight's strangulate (30 yards; mind freeze is 5, so strangulate is the long-range kick and the backup while mind
 # freeze is not ready), a priest's silence outside Shadow and a hunter's silencing shot outside Marksmanship, for
@@ -2590,34 +2574,28 @@ Playerbots.Tactics.Interrupt.Enable = 0
 # (Ranges: UsePctAtSkill1 0-100, HoldPolicy, SeeCancelLag and ArmsPummel 0-1, AttentionMsAtSkill1 and
 # HoldTrendHorizonMs 0-60000; larger values are capped.)
 #
-# Focus target (G4e; Playerbots.Tactics.FocusTarget.Enable, scope Arena,Battleground,World). On, a bot from
+# Focus target (G4e; the tactic in the bot's mask, scope Arena,Battleground,World). On, a bot from
 # Playerbots.Natural.Reaction.Ease.FocusDexterity keeps a focus target (in an arena the moon, taken over the enemy
 # healer with MoonPctAtTeamwork1..99 % by Teamwork; else the enemy healer or the CC target) and kicks or controls it
 # at the focus ease, its own target kept; an interrupt on the focus scores KickBonus over other casts of its kind.
-# Below the threshold the action is priced as a new target. Off (the default): no focus target.
-Playerbots.Tactics.FocusTarget.Enable = 0
+# Below the threshold the action is priced as a new target. Off (not in the mask): no focus target.
 # (MoonPctAtTeamwork1/99 and KickBonus are config table rows, documented at FocusConfig.)
 #
-# Defensives on burst and the partner protected (G5d; Playerbots.Tactics.Defensive.Enable, scope All, and
-# Playerbots.Tactics.Protect.Enable, scope Arena,Battleground,World); the numbers are config table rows,
-# documented at DefensiveConfig.
-Playerbots.Tactics.Defensive.Enable = 0
-Playerbots.Tactics.Protect.Enable = 0
+# Defensives on burst and the partner protected (G5d; the Defensive tactic, scope All, and the Protect tactic,
+# scope Arena,Battleground,World, in the bot's mask); the numbers are config table rows, documented at
+# DefensiveConfig.
 # Playerbots.Tactics.Defensive.PotionEnable = 1
 # Playerbots.Tactics.Defensive.Opponent.Enable = 1
 #
-# Fake casts (G5e; Playerbots.Tactics.Fake.Enable, scope Arena,Battleground,World); the numbers are config table
+# Fake casts (G5e; the tactic in the bot's mask, scope Arena,Battleground,World); the numbers are config table
 # rows, documented at FakeConfig.
-Playerbots.Tactics.Fake.Enable = 0
 
-# Line of sight and pillar play (G2e, G2f; Playerbots.Tactics.Los.Enable, scope Arena,Battleground,World, and
-# Playerbots.Tactics.Pillar.Enable, scope Arena); the numbers are config table rows, documented at LosConfig.
-Playerbots.Tactics.Los.Enable = 0
-Playerbots.Tactics.Pillar.Enable = 0
+# Line of sight and pillar play (G2e, G2f; the Los tactic, scope Arena,Battleground,World, and the Pillar tactic,
+# scope Arena, in the bot's mask); the numbers are config table rows, documented at LosConfig.
 
 # Kiting, drinking and jumps (G3a, G3b, G2g; the Drink tactic works (G3b), Kite and Jump read their numbers only so far).
-# Playerbots.Tactics.Kite.Enable (scope Arena,Battleground,World), Playerbots.Tactics.Drink.Enable (scope
-# Arena,Battleground) and Playerbots.Tactics.Jump.Enable (scope Arena) are the tactic table's switches (default 0).
+# The Kite (scope Arena,Battleground,World), Drink (scope Arena,Battleground) and Jump (scope Arena) tactics act
+# when the bot's mask holds them.
 # (Kite, Drink and Jump numbers are config table rows, documented at KiteConfig, DrinkConfig and JumpConfig.)
 
 #

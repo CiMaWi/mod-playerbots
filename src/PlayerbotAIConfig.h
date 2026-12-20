@@ -458,10 +458,8 @@ public:
     CadenceParams& NaturalCadence;
     // ArenaOnly: see ArenaOnlyConfig.h
     ArenaOnlyConfig& ArenaOnly;
-    // Playerbots.Tactics.*: the system switch, each tactic's Enable and Scope, the mask of the enabled tactics
+    // Playerbots.Tactics.<Name>.*: each tactic's skill gate values
     TacticsConfig& Tactics;
-    // Does the strategy "tactic <id>" go into an engine: TacticStrategyWanted (TacticIds.h) on this config
-    bool TacticStrategyWanted(TacticId id) const;
     // The check hook's follower table (TacticFollowers.h, CS5 design 6.4): per context, the followers whose guard can
     // pass, from the switches and scopes at load and reload
     std::array<uint8, TACTIC_CONTEXT_COUNT> TacticFollowersFor{};

@@ -21,7 +21,7 @@ class PlayerbotAI;
 
 // The Kite tactic (G3a, PLAN 3.15; numbers KiteConfig, policy ArenaKite.h; code in KiteTacticStrategy.cpp).
 
-// "tactic kite": "melee on me" -> "kite step", in every context with the Kite tactic enabled or the harness on
+// "tactic kite": "melee on me" -> "kite step", in every context for a bot whose mask holds the Kite tactic
 class TacticKiteStrategy : public Strategy
 {
 public:

@@ -729,24 +729,22 @@ public:
         if (pvpTestCounting)
             AddPvpTestTactic(counter, amount);
     }
-    // Tactics (Tactics.h): one bit per TacticId. The mask comes from config at login (ResetTacticMask); the PvP
-    // harness overrides it per side for a match, and turning counting off gives the config mask back. Written on the
-    // world thread or the bot's own, read by the bot's update: atomic.
+    // Tactics (Tactics.h): one bit per TacticId, empty at login. The test constraint row `tactics` sets it to its
+    // order's set and empties it when cleared (CF.335; the PvP harness posts the row per side for a match). Written
+    // on the bot's map thread, read by its update and the world thread's commands: atomic.
     uint32 GetTacticMask() const { return tacticMask.load(std::memory_order_relaxed); }
-    bool IsTacticMaskForced() const { return tacticMaskForced.load(std::memory_order_relaxed); }
-    void SetTacticMask(uint32 mask, bool forced);
-    void ResetTacticMask() { SetTacticMask(sPlayerbotAIConfig.Tactics.ConfigMask, false); }
-    // The context probed at the start of the bot's last update (only while Playerbots.Tactics.Enable is 1; Pve before)
+    void SetTacticMask(uint32 mask);
+    // The context probed at the start of the bot's last update (Pve before the first)
     TacticContext GetTacticContext() const
     {
         return static_cast<TacticContext>(tacticContext.load(std::memory_order_relaxed));
     }
     static TacticContext ProbeTacticContext(Player* player);
-    // The tactic is in the bot's mask and its scope holds the current context. No master exemption (DT.2).
+    // The current context is in the tactic's base scope (CF.338), or the tactic is in the bot's mask and its default
+    // scope holds the context (CF.335): one atomic read, no config. No master exemption (DT.2).
     bool TacticEnabledHere(TacticId id) const
     {
-        return IsTacticAllowed(sPlayerbotAIConfig.Tactics.Enable, GetTacticMask(), id,
-                               sPlayerbotAIConfig.Tactics.Settings[static_cast<uint32>(id)].Scope, GetTacticContext());
+        return TacticOnHere(TacticBaseScope(id), GetTacticMask(), id, TacticDefaultScope(id), GetTacticContext());
     }
     // Playerbots.Skill.ExemptRealMasterBots 1 and a game-client master: the skill knobs and the tactic gate leave the
     // bot at full ability. Asks the master (not free) only while the option is on: call it after the cheap exits.
@@ -946,6 +944,8 @@ protected:
     bool wasMoving = false;
     bool wasCasting = false;
     ObjectGuid lastVictim;
+    // CF.336: the pet last seen out; a new one that came out passive is set to the default stance
+    ObjectGuid petSeen;
     // The hold after a kill (HoldAfterKill) while it goes on, and when it began
     bool killHold = false;
     uint32 killHoldAtMs = 0;
@@ -997,7 +997,6 @@ protected:
     // Made by SetPvpTestCounting(true), kept until logout
     std::unique_ptr<PvpTestCounterBlock> pvpTestCounters;
     std::atomic<uint32> tacticMask{0};
-    std::atomic<bool> tacticMaskForced{false};
     std::atomic<uint8> tacticContext{static_cast<uint8>(TacticContext::Pve)};
     // Made by the constructors, never null (CS5 design 4.1)
     std::unique_ptr<BotTactics> tactics;

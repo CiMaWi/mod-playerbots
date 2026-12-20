@@ -675,7 +675,6 @@ void PlayerbotHolder::OnBotLogin(Player* const bot)
     uint8 const skill = BotProfileMgr::instance().LoadOrCreate(low);
     // G6b: the fixed attributes read the first roll (0 = the skill while growth is off)
     botAI->SetPvpSkill(skill, BotProfileMgr::instance().FirstRoll(low));
-    botAI->ResetTacticMask();
     // Loadouts WLO7: on a test server a ladder bot's PvP set is granted into the store (after LoadoutStore::LoadFor)
     PvpGearMgr::Instance().OnBotLogin(bot);
     // LC18e: the login's zone is a visit (the login's own zone entry ran before the bot had its AI)

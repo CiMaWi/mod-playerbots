@@ -24,6 +24,7 @@
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
 #include "SpellAuras.h"
+#include "TacticStrategies.h"
 #include "TestConstraints.h"
 #include "TestOrders.h"
 #include "Timer.h"
@@ -86,6 +87,43 @@ void ApplySlow(Player& bot)
         bot.AddAura(TestConstraints::SLOW_SPELL, &bot);
 }
 void UndoSlow(Player& bot) { bot.RemoveAurasDueToSpell(TestConstraints::SLOW_SPELL); }
+// tactics (CF.335): the strategies of the mask `after` go into the engines, those only `before` wanted leave; a row
+// of a base scope stays in an engine of that context (TacticStrategies.h, the same rows AiFactory adds)
+void SyncTacticStrategies(Player& bot, uint32 before, uint32 after)
+{
+    PlayerbotAI* botAI = GET_PLAYERBOT_AI(&bot);
+    if (!botAI)
+        return;
+    TacticContext const built = ClassifyTacticContext(bot.InArena(), bot.InBattleground(), false);
+    bool const cleanser = TacticCleanser(bot.getClass());
+    for (TacticStrategyRow const& row : TACTIC_STRATEGY_ROWS)
+    {
+        if (row.Engine == TacticEngine::BattlegroundNonCombat && !bot.InBattleground())
+            continue;
+        BotState const state = row.Engine == TacticEngine::Combat ? BOT_STATE_COMBAT : BOT_STATE_NON_COMBAT;
+        bool const was = TacticRowWanted(row, before, built, cleanser);
+        bool const is = TacticRowWanted(row, after, built, cleanser);
+        if (is && !botAI->HasStrategy(row.Strategy, state))
+            botAI->ChangeStrategy(std::string("+") + row.Strategy, state);
+        else if (was && !is && botAI->HasStrategy(row.Strategy, state))
+            botAI->ChangeStrategy(std::string("-") + row.Strategy, state);
+    }
+}
+// Kept at every update too: a strategy missing (an engine built again) is added, nothing else changes
+void ApplyTactics(Player& bot)
+{
+    if (PlayerbotAI* botAI = GET_PLAYERBOT_AI(&bot))
+        SyncTacticStrategies(bot, botAI->GetTacticMask(), botAI->GetTacticMask());
+}
+void UndoTactics(Player& bot)
+{
+    PlayerbotAI* botAI = GET_PLAYERBOT_AI(&bot);
+    if (!botAI)
+        return;
+    uint32 const before = botAI->GetTacticMask();
+    botAI->SetTacticMask(0);
+    SyncTacticStrategies(bot, before, 0);
+}
 
 // The rows with an apply and undo (TestConstraints::APPLIED); the other rows only set a bit their reader checks
 constexpr TestConstraints::StateOps<Player> STATE_OPS[] = {
@@ -94,6 +132,7 @@ constexpr TestConstraints::StateOps<Player> STATE_OPS[] = {
     {TestConstraints::CASTTRACE, ApplyCombatTrace, UndoCombatTrace},
     {TestConstraints::CLIENTLOG, ApplyClientLog, UndoClientLog},
     {TestConstraints::SLOW, ApplySlow, UndoSlow},
+    {TestConstraints::TACTICS, ApplyTactics, UndoTactics},
 };
 static_assert(TestConstraints::Covered(STATE_OPS) == TestConstraints::APPLIED, "every applied row has apply and undo");
 // A set's two stores hold all 64 bits (ST27b): a 32-bit store would drop the high rows without a warning
@@ -149,6 +188,15 @@ void TravelOrders::ApplyConstraints(PlayerbotAI* botAI, Player* bot, TravelOrder
         if (Planner::GoalApply::Release(goals))
             LOG_INFO("playerbots", "[Route] {} goal {}:{} ended by the release", bot->GetName(),
                      Planner::Goals::KindWord(kind), target);
+    }
+    // tactics (CF.335): the order's set is the mask before the row's apply reads it; a new set while the row stays on
+    // swaps the strategies here
+    if (order.on & TestConstraints::TACTICS)
+    {
+        uint32 const was = botAI->GetTacticMask();
+        botAI->SetTacticMask(order.tactics);
+        if (before & TestConstraints::TACTICS)
+            SyncTacticStrategies(*bot, was, order.tactics);
     }
     TestConstraints::ChangeStates(STATE_OPS, *bot, before, after);
     std::string const set = TestConstraints::Format(after);
