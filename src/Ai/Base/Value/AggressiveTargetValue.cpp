@@ -6,6 +6,7 @@
 
 #include "AggressiveTargetValue.h"
 #include "Playerbots.h"
+#include "ReachRule.h"
 #include "ServerFacade.h"
 #include "SharedDefines.h"
 
@@ -13,8 +14,8 @@ Unit* AggressiveTargetValue::Calculate()
 {
     Player* master = GetMaster();
 
-    if (master && (master == bot || master->GetMapId() != bot->GetMapId() || master->IsBeingTeleported() ||
-                   !GET_PLAYERBOT_AI(master)))
+    if (master &&
+        (master == bot || !ReachRule::InReach(bot, master) || master->IsBeingTeleported() || !GET_PLAYERBOT_AI(master)))
         master = nullptr;
 
     GuidVector targets = AI_VALUE(GuidVector, "possible targets");

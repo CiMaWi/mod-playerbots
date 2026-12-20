@@ -73,6 +73,20 @@ std::string NameOf(uint32 guid)
 // A bot of any kind but a self bot (a person's own character under its AI)
 bool IsBot(Player* player) { return player && GET_PLAYERBOT_AI(player) && !IsSelfBot(player); }
 
+// World thread, between map updates (dungeons WD25-i, WD.39): an online bot member of the group is in a fight. A
+// finished dungeon party stays together outside until it is safe to part: out of the instance and nobody fighting.
+bool AnyBotFighting(uint32 groupId)
+{
+    Group* group = groupId ? sGroupMgr->GetGroupByGUID(groupId) : nullptr;
+    if (!group)
+        return false;
+    for (Group::MemberSlot const& slot : group->GetMemberSlots())
+        if (Player* member = ObjectAccessor::FindConnectedPlayer(slot.guid);
+            IsBot(member) && member->IsInWorld() && member->IsInCombat())
+            return true;
+    return false;
+}
+
 // World thread, at a done run's end: the dungeon (the purpose's target, a catalogue id) is finished for every online
 // bot member of the group. A purpose without a target (the console's want without one) notes nothing
 void NoteVisits(uint32 groupId, uint32 dungeon)
@@ -721,8 +735,9 @@ bool GroupPurposeMgr::EndPurpose(uint32 asker, EndReason reason, uint8 step, boo
     return true;
 }
 
-// World thread, once a second (dungeons WD5c): a held run end ends its purpose once no bot member stands in a dungeon,
-// or at the bound (EndsHeldRun); the release then takes the members out of the group outside. Walks the held ends only
+// World thread, once a second (dungeons WD5c): a held run end ends its purpose once no bot member stands in a dungeon
+// and none fights (WD25-i: the party parts where it is safe), or at the bound (EndsHeldRun); the release then takes
+// the members out of the group outside. Walks the held ends only
 void GroupPurposeMgr::EndHeldRuns(uint32 now)
 {
     if (_heldEnds.empty())
@@ -739,7 +754,8 @@ void GroupPurposeMgr::EndHeldRuns(uint32 now)
     for (auto const& [asker, held] : _heldEnds)
     {
         Purpose const* purpose = _book.ByAsker(asker);
-        if (purpose && EndsHeldRun(AnyBotInDungeon(purpose->group), held.since, now, bound))
+        if (purpose &&
+            EndsHeldRun(AnyBotInDungeon(purpose->group) || AnyBotFighting(purpose->group), held.since, now, bound))
             due.push_back({asker, held.reason, now - held.since});
     }
     for (Due const& end : due)

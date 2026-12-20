@@ -29,7 +29,6 @@
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
-#include "PvpGearMgr.h"
 #include "QuestDef.h"
 #include "QuestExecRules.h"
 #include "QuestIndex.h"
@@ -222,8 +221,7 @@ bool KeptAtHandIn(Player* bot, Item const* item)
     bool const unownedQuestItem = !owned && IsQuestItem(*proto);
     bool const usable = bot->CanUseItem(proto) == EQUIP_ERR_OK;
     return owned || tool || proto->Class == ITEM_CLASS_CONTAINER || proto->Class == ITEM_CLASS_QUIVER ||
-           proto->Class == ITEM_CLASS_KEY || proto->ItemId == HAND_IN_ROOM_HEARTHSTONE ||
-           PvpGearMgr::Instance().IsWornItem(bot, item) || (conjured && usable) ||
+           proto->Class == ITEM_CLASS_KEY || proto->ItemId == HAND_IN_ROOM_HEARTHSTONE || (conjured && usable) ||
            (proto->SellPrice == 0 && !(conjured && !usable) && !unownedQuestItem);
 }
 }  // namespace

@@ -35,6 +35,7 @@
 #include "LadderMgr.h"
 #include "LifecycleRules.h"
 #include "LoadoutRules.h"
+#include "LoadoutStore.h"
 #include "LoadoutSwap.h"
 #include "MapMgr.h"
 #include "NewRpgInfo.h"
@@ -52,12 +53,14 @@
 #include "PlayerbotTextMgr.h"
 #include "PlayerbotWorldThreadProcessor.h"
 #include "Playerbots.h"
+#include "ReachCounter.h"
 #include "Population.h"
 #include "PopulationPolicy.h"
 #include "Position.h"
 #include "RaceMgr.h"
 #include "Random.h"
 #include "RandomPlayerbotFactory.h"
+#include "ReachRule.h"
 #include "ServerFacade.h"
 #include "SharedDefines.h"
 #include "StallLog.h"
@@ -1791,10 +1794,11 @@ bool RandomPlayerbotMgr::ProcessBot(uint32 bot)
             if (!sRandomPlayerbotMgr.IsRandomBot(player))
                 update = false;
 
-            if (player->GetGroup() && botAI->GetGroupLeader())
+            Player* const groupLeader = ReachRule::GroupLeaderAnyReach(botAI);
+            if (player->GetGroup() && groupLeader)
             {
-                PlayerbotAI* groupLeaderBotAI = GET_PLAYERBOT_AI(botAI->GetGroupLeader());
-                if (!groupLeaderBotAI || IsSelfBot(botAI->GetGroupLeader()))
+                PlayerbotAI* groupLeaderBotAI = GET_PLAYERBOT_AI(groupLeader);
+                if (!groupLeaderBotAI || IsSelfBot(groupLeader))
                     update = false;
             }
 
@@ -3749,7 +3753,10 @@ void RandomPlayerbotMgr::OnPlayerLogout(Player* player)
 
     std::vector<Player*>::iterator i = std::find(players.begin(), players.end(), player);
     if (i != players.end())
+    {
+        ReachCounter::BotSharedWrite(ReachCounter::BotSharedPlayers);
         players.erase(i);
+    }
 }
 
 void RandomPlayerbotMgr::OnBotLoginInternal(Player* const bot)
@@ -3787,8 +3794,11 @@ void RandomPlayerbotMgr::OnBotLoginInternal(Player* const bot)
     // set up once (WLO1b), then one reset rule per group (its stamp against the build it should have; GP45's era reset
     // is its reason era). WLO3: first the context swap, so a bot that logged out on a battleground map (group 2
     // active) logs in outside it on group 1 and the reset rule, which waits while group 2 is active, runs at once
+    // WLO4: its stored items first, a data load that waits for nothing
     if (IsRandomBot(bot))
     {
+        LoadoutStore::LoadFor(bot);
+        Loadout::ForgetDisplay(bot);  // WLO9: a show lives in memory only; the swap below takes a worn set off
         Loadout::Converge(bot, -1, 0, false);
         PlayerbotFactory factory(bot, bot->GetLevel());
         factory.CheckTalentGroups();
@@ -3884,6 +3894,7 @@ void RandomPlayerbotMgr::OnPlayerLogin(Player* player)
     }
     else
     {
+        ReachCounter::BotSharedWrite(ReachCounter::BotSharedPlayers);
         players.push_back(player);
         StarterMgr::Instance().OnLogin(player);
         LOG_DEBUG("playerbots", "Including non-random bot player {} into random bot update", player->GetName().c_str());

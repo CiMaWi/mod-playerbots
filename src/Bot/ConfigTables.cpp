@@ -137,7 +137,7 @@ struct RetiredSwitches
     bool NaturalCadence = false;
     bool MatchLogEnable = false;
     bool PvpGearEnable = false;
-    bool PvpGearWear = false;
+    bool PvpWear = false;
     bool SkillEnable = false;
     bool ArenaGroupOnWorldThread = false;
     bool ArenaRatingMode = false;
@@ -278,10 +278,10 @@ constexpr std::array<ConfigRow<RetiredSwitches>, 1> RetiredPvpGearEnableRows = {
     {"", &RetiredSwitches::PvpGearEnable, 0, 0, ConfigKind::Retired},
 }};
 ConfigFamily<RetiredSwitches> const RetiredPvpGearEnableFamily{"Playerbots.PvpGear.Enable", RetiredPvpGearEnableRows};
-constexpr std::array<ConfigRow<RetiredSwitches>, 1> RetiredPvpGearWearRows = {{
-    {"", &RetiredSwitches::PvpGearWear, 0, 0, ConfigKind::Retired},
+constexpr std::array<ConfigRow<RetiredSwitches>, 1> RetiredPvpWearRows = {{
+    {"", &RetiredSwitches::PvpWear, 0, 0, ConfigKind::Retired},
 }};
-ConfigFamily<RetiredSwitches> const RetiredPvpGearWearFamily{"Playerbots.PvpGear.Wear", RetiredPvpGearWearRows};
+ConfigFamily<RetiredSwitches> const RetiredPvpWearFamily{"Playerbots.PvpGear.Wear", RetiredPvpWearRows};
 constexpr std::array<ConfigRow<RetiredSwitches>, 1> RetiredSkillEnableRows = {{
     {"", &RetiredSwitches::SkillEnable, 0, 0, ConfigKind::Retired},
 }};
@@ -427,7 +427,7 @@ std::vector<ConfigTableEntry> BuildRegistry()
         MakeEntry(RetiredNaturalCadenceFamily, RetiredSwitchValues),
         MakeEntry(RetiredMatchLogEnableFamily, RetiredSwitchValues),
         MakeEntry(RetiredPvpGearEnableFamily, RetiredSwitchValues),
-        MakeEntry(RetiredPvpGearWearFamily, RetiredSwitchValues),
+        MakeEntry(RetiredPvpWearFamily, RetiredSwitchValues),
         MakeEntry(RetiredSkillEnableFamily, RetiredSwitchValues),
         MakeEntry(RetiredArenaGroupOnWorldThreadFamily, RetiredSwitchValues),
         MakeEntry(RetiredArenaRatingModeFamily, RetiredSwitchValues),

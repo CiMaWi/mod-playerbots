@@ -17,6 +17,7 @@
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
+#include "ReachRule.h"
 #include "SpellMgr.h"
 
 namespace
@@ -120,7 +121,8 @@ Unit* PartyMemberToDispel::Calculate()
         for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
         {
             Player* const player = ref->GetSource();
-            if (!player || (ref->getSubGroup() == bot->GetSubGroup()) != ownSubGroup)
+            if (!player || (ref->getSubGroup() == bot->GetSubGroup()) != ownSubGroup ||
+                !ReachRule::InReach(bot, player))
                 continue;
             member(player, walk++);
             if (DispelRules::Unbeatable(pickRank))

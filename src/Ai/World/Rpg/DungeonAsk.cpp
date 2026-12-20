@@ -25,6 +25,7 @@
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
+#include "ReachRule.h"
 #include "ThreadCheck.h"
 #include "TravelMgr.h"
 
@@ -75,7 +76,8 @@ Planner::QuestGroupRules::Seat SeatOf(Player* bot)
 
 Planner::QuestGroupRules::Seat SeatSeenBy(Player* bot, Player const* reader)
 {
-    if (!reader || (bot->IsInWorld() && bot->GetMap() == reader->GetMap()))
+    // map chunks MC29: a member within the reader's reach (ReachRule): on its map, and near inside a chunk task
+    if (!reader || ReachRule::InReach(reader, bot))
         return SeatOf(bot);
     return {static_cast<uint8>(bot->getClass()), 0, false};
 }

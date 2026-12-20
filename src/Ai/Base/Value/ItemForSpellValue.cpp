@@ -6,6 +6,7 @@
 
 #include "ItemForSpellValue.h"
 #include "Playerbots.h"
+#include "ReachRule.h"
 
 #ifndef WIN32
 inline int strcmpi(char const* s1, char const* s2)
@@ -36,7 +37,8 @@ Item* ItemForSpellValue::Calculate()
             return itemForSpell;
     }
 
-    Player* master = botAI->GetMaster();
+    // A master beyond the reach trades with nobody near and is unread (map chunks MC24)
+    Player* master = ReachRule::InReach(bot, botAI->GetMaster()) ? botAI->GetMaster() : nullptr;
     if (master)
     {
         trader = master->GetTrader();

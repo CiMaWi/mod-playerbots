@@ -15,6 +15,7 @@
 #include "SpellAuraEffects.h"
 #include "TargetValue.h"
 #include "Value.h"
+#include "ReachRule.h"
 
 // Firestarter walks a mage to melee for Blast Wave and gives up Frost Nova and Blink Back for it.
 static bool CanFirestarterUseBlastWave(PlayerbotAI* botAI)
@@ -84,9 +85,8 @@ bool NoFocusMagicTrigger::IsActive()
     if (!group)
         return false;
 
-    for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+    for (Player* member : ReachRule::MembersInReach(bot))
     {
-        Player* member = ref->GetSource();
         if (!member || member == bot || !member->IsAlive())
             continue;
 

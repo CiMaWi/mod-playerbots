@@ -7,6 +7,7 @@
 #ifndef _PLAYERBOT_FOLLOWRULES_H
 #define _PLAYERBOT_FOLLOWRULES_H
 
+#include <cmath>
 #include <cstdint>
 #include <string_view>
 
@@ -150,6 +151,81 @@ struct Memo
     std::uint32_t poseMs = 0;  // a player master's stop search (POSE_MS) and its answer (a stop record's index;
     std::uint32_t poseStop = 0xFFFFFFFFu;  // TravelCrossing::NO_STOP: none)
 };
+
+// What the follow code knows of its master (map chunks MC35, MC.35): beyond the reach the list of whereabouts' entry
+// (GroupPlaces, written once per world tick), within the reach on the bot's map the live master read now
+struct Seen
+{
+    bool known = false;        // listed or live; false: the master is gone (logged out) and the follow ends
+    bool inWorld = false;      // false: on its way to another map (a far teleport)
+    bool teleporting = false;  // being teleported
+    bool instanced = false;    // its map is an instance, a battleground or an arena
+    bool alive = false;
+    bool ghost = false;
+    bool flying = false;         // on a taxi flight
+    std::uint32_t instance = 0;  // its map's instance (0 on a continent)
+    std::uint64_t vessel = 0;    // the transport it rides (raw guid); 0: none
+    std::uint32_t counter = 0;   // its guid's counter, for the logs
+    Spot at;                     // where it is
+    Spot flightEnd;              // set: its flight's end on its map
+};
+
+// The far rule's frame of one check, from what is known of the master: End, the follow ends (a held trip with it);
+// Hold, it is being teleported to another map (nothing is decided); Instance, it or the bot is in an instance on
+// another map (a wait, no trip); Stand, a flight whose end is not known; Go, the goal Decide works on
+enum class Frame : std::uint8_t
+{
+    End,
+    Hold,
+    Instance,
+    Stand,
+    Go
+};
+
+struct Framed
+{
+    Frame frame = Frame::End;
+    bool elsewhere = false;  // the master is on another map or instance, or out of the world
+    bool flight = false;     // on the bot's map, on a taxi flight: the goal is the flight's end
+    Spot goal;
+};
+
+constexpr Framed FrameOf(Seen const& master, std::uint32_t botMap, std::uint32_t botInstance, bool botInstanced)
+{
+    Framed f;
+    if (!master.known)
+        return f;
+    f.elsewhere = !master.inWorld || master.at.map != botMap || master.instance != botInstance;
+    if (f.elsewhere && master.teleporting)
+    {
+        f.frame = Frame::Hold;
+        return f;
+    }
+    if (f.elsewhere && (master.instanced || botInstanced))
+    {
+        f.frame = Frame::Instance;
+        return f;
+    }
+    f.flight = !f.elsewhere && master.flying;
+    if (f.flight && !master.flightEnd.set)
+    {
+        f.frame = Frame::Stand;
+        return f;
+    }
+    f.goal = f.flight ? master.flightEnd : master.at;
+    f.frame = Frame::Go;
+    return f;
+}
+
+// Two spots' yards on the map; spots on two maps lie beyond every bound
+inline float Apart(Spot const& a, Spot const& b)
+{
+    if (a.map != b.map)
+        return ELSEWHERE_YARDS;
+    float const dx = a.x - b.x;
+    float const dy = a.y - b.y;
+    return std::sqrt(dx * dx + dy * dy);
+}
 
 namespace Proof
 {

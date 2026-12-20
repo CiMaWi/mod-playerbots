@@ -255,18 +255,6 @@ bool CcIsPvpTrinket(ItemTemplate const* proto);
 // harness's tactics.breakWasted and breakMs, the state's counts and the "CC break:" trace line
 void CcNoteBreakCast(PlayerbotAI* botAI, uint32 spellId);
 
-// Avoid.EnsureTrinket at a harness fight start (world thread, after PvP gear's wear at the arena entry): 1 gives a
-// bot without a PvP trinket one (true: given; its equip cooldown cleared), 2 withholds it. The given item is marked
-// (its creator the bot, its gift creator the item it replaced) for CcCleanEnsuredTrinket. CcRestoreTrinket undoes it
-// when counting stops, at the battleground leave and before the logout's save; a dead bot keeps it until it is alive
-// (an item equipped by a dead player misses its stats)
-bool CcEnsureTrinket(PlayerbotAI* botAI, uint32 mode);
-void CcRestoreTrinket(PlayerbotAI* botAI);
-
-// The bot's login (before PvP gear's repair): a marked trinket left by a crash or a save before the restore goes, the
-// item it replaced back into its slot
-void CcCleanEnsuredTrinket(PlayerbotAI* botAI);
-
 // The OwnCc list of the bot (refreshed at most every CC_EXCLUDE_REFRESH_MS; empty with OwnCc not enabled here)
 std::vector<ObjectGuid> const& CcOwnExclusions(PlayerbotAI* botAI);
 
