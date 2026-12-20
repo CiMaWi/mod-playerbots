@@ -392,7 +392,8 @@ struct GatherNode
     std::uint16_t skill{0};  // herbalism, mining, skinning ...
     std::uint16_t required{0};
     Place place;
-    float walkMinutes{0.0f};
+    float walkMinutes{0.0f};              // a catch-up trip's: its travel to the first stop (economy EC6a)
+    std::uint32_t zone{0};                // a catch-up trip's zone (CatchUpRules.h); 0: a lap where the bot stands
     float gatherMinutes{GATHER_MINUTES};  // a circuit: its laps' minutes
     float copperWorth{0.0f};              // what its yield sells for
     float itemWorth{0.0f};                // copper the skill path pays for its yield beyond a vendor's price
@@ -2038,9 +2039,9 @@ private:
             option.ownInterest = own;
             option.profession = skill && std::find(GATHERING_SKILLS.begin(), GATHERING_SKILLS.end(), node.skill) !=
                                              GATHERING_SKILLS.end();
-            if (option.profession)  // WPC29: a lap a session may take
+            if (option.profession)  // WPC29: a lap a session may take; economy EC6a: a trip carries its zone
                 _sessionCandidates.push_back({{SessionRules::SessionKind::Lap, node.skill, node.gatherMinutes,
-                                               node.walkMinutes, skillUp ? node.skillPoints : 0.0f, true},
+                                               node.walkMinutes, skillUp ? node.skillPoints : 0.0f, true, node.zone},
                                               GoalKind::Gather,
                                               node.id});
             Apply(option, Factor(W().greed, GREED_GATHER_SPAN), W().greed, "greedy", "content");

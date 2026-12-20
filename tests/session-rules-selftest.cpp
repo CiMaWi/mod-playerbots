@@ -495,6 +495,93 @@ void CheckPrint()
 }
 }  // namespace
 
+// Economy EC6a: a gather trip in the choice. Its travel counts in its rate and is bounded by TRIP_TRAVEL_MINUTES in
+// place of the 6-minute walk limit, which still holds for a lap where the bot stands and a fishing trip; its working
+// time is TRIP_STAY_MINUTES; a lagging line the fill offered nothing for names why (no_zone, bags, stalled)
+void CheckTrips()
+{
+    SessionInput base;
+    base.ordersSinceSession = 10;
+    base.skills = {{MINING, 1, 75, 70, 1.0f, false, 0}};
+    auto const lap = [](double walk, double points, std::uint32_t zone)
+    {
+        Candidate candidate;
+        candidate.kind = SessionKind::Lap;
+        candidate.skill = MINING;
+        candidate.minutes = 60.0;
+        candidate.walkMinutes = walk;
+        candidate.expectedPoints = points;
+        candidate.possible = true;
+        candidate.zone = zone;
+        return candidate;
+    };
+    // a trip of 10 minutes' travel is chosen; the same walk without a zone (a lap here) is too far
+    SessionInput trip = base;
+    trip.candidates = {lap(10.0, 30.0, 40)};
+    SessionVerdict const went = Decide(trip);
+    Check(went.chosen && went.candidate == 0 && went.minutes == TRIP_STAY_MINUTES,
+          "EC6a: a trip of 10 min travel is chosen and works TRIP_STAY_MINUTES");
+    SessionInput here = base;
+    here.candidates = {lap(10.0, 30.0, 0)};
+    SessionVerdict const stayed = Decide(here);
+    Check(!stayed.chosen && stayed.reason == Reason::NothingPossible &&
+              stayed.cause[static_cast<std::size_t>(SessionKind::Lap)] == Cause::TooFar,
+          "EC6a control: a lap here with the same 10 min walk is too_far");
+    SessionInput lapHere = base;
+    lapHere.candidates = {lap(2.0, 30.0, 0)};
+    Check(Decide(lapHere).minutes == SESSION_MINUTES, "EC6a control: a lap here works SESSION_MINUTES");
+    // the rate counts the travel: a near trip beats a farther one with a few more points
+    SessionInput two = base;
+    two.candidates = {lap(18.0, 22.0, 41), lap(2.0, 20.0, 42)};
+    Check(Decide(two).candidate == 1, "EC6a: 20 points after 2 min travel beat 22 after 18 (the travel counts)");
+    two.candidates[0].walkMinutes = two.candidates[1].walkMinutes = 0.0;
+    Check(Decide(two).candidate == 0, "EC6a control: without the travel the 22 points win");
+    // the bound: travel beyond TRIP_TRAVEL_MINUTES is too far, within it is not
+    SessionInput far = base;
+    far.candidates = {lap(TRIP_TRAVEL_MINUTES + 1.0, 30.0, 43)};
+    SessionVerdict const tooFar = Decide(far);
+    Check(!tooFar.chosen && tooFar.cause[static_cast<std::size_t>(SessionKind::Lap)] == Cause::TooFar,
+          "EC6a: a trip past TRIP_TRAVEL_MINUTES is too_far");
+    far.candidates = {lap(TRIP_TRAVEL_MINUTES - 1.0, 30.0, 43)};
+    Check(Decide(far).chosen, "EC6a control: a trip within TRIP_TRAVEL_MINUTES is chosen");
+    // a fishing trip keeps the 6-minute walk limit
+    SessionInput fish;
+    fish.ordersSinceSession = 10;
+    fish.skills = {{FISHING, 1, 75, 70, 1.0f, false, 0}};
+    Candidate water{SessionKind::Fish, FISHING, 15.0, WALK_LIMIT_MINUTES + 4.0, 10.0, true};
+    fish.candidates = {water};
+    Check(!Decide(fish).chosen, "EC6a: a fishing trip of 10 min walk is still too far");
+    fish.candidates[0].walkMinutes = WALK_LIMIT_MINUTES - 1.0;
+    Check(Decide(fish).chosen, "EC6a control: a fishing trip within the walk limit is chosen");
+    // not_offered splits by the fill's reason, only for a kind no candidate got past it
+    for (Cause const why : {Cause::NoZone, Cause::Bags, Cause::Stalled})
+    {
+        SessionInput none = base;
+        none.unoffered = {{MINING, why}};
+        Check(Decide(none).cause[static_cast<std::size_t>(SessionKind::Lap)] == why,
+              std::string("EC6a: a lagging line offered nothing names ") + CauseWord(why));
+    }
+    SessionInput unnamed = base;
+    Check(Decide(unnamed).cause[static_cast<std::size_t>(SessionKind::Lap)] == Cause::NotOffered,
+          "EC6a control: no reason from the fill stays not_offered");
+    SessionInput offered = base;
+    offered.candidates = {lap(2.0, 30.0, 0)};
+    offered.unoffered = {{MINING, Cause::NoZone}};
+    Check(Decide(offered).cause[static_cast<std::size_t>(SessionKind::Lap)] == Cause::Weighed,
+          "EC6a control: a kind whose candidate was weighed keeps weighed");
+    SessionInput even = base;
+    even.skills[0].value = 70;
+    even.unoffered = {{MINING, Cause::NoZone}};
+    Check(Decide(even).cause[static_cast<std::size_t>(SessionKind::Lap)] == Cause::None,
+          "EC6a control: a line that does not lag names nothing");
+    // the codes: older rows' 0 to 13 read as before, the new from 14
+    Check(static_cast<int>(Cause::NoZone) == 14 && std::string(CauseWord(Cause::NoZone)) == "no_zone" &&
+              std::string(CauseWord(Cause::Bags)) == "bags" && std::string(CauseWord(Cause::Stalled)) == "stalled" &&
+              std::string(CauseWord(static_cast<Cause>(7))) == "no_recipe" &&
+              std::string(CauseWord(Cause::Weighed)) == "weighed",
+          "EC6a: cause codes 0-6 and 7-13 unchanged, no_zone bags stalled from 14");
+}
+
 int main(int argc, char** argv)
 {
     std::string const out =
@@ -502,6 +589,7 @@ int main(int argc, char** argv)
     CheckInvariants();
     CheckHand();
     CheckPrint();
+    CheckTrips();
     std::ostringstream table;
     Print(table);
     std::ofstream written(out, std::ios::binary);

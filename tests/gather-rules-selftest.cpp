@@ -34,10 +34,12 @@
 #include <limits>
 #include <map>
 #include <random>
+#include <set>
 #include <sstream>
 #include <string>
 #include <vector>
 
+#include "CatchUpRules.h"
 #include "GatherMemoryState.h"
 #include "GatherRules.h"
 #include "economy-cases.h"
@@ -2675,6 +2677,414 @@ void RoomCases()
           "room: a node's take, skill point and all, pushes out nothing worth more");
 }
 
+// ---- Economy EC6a: the catch-up trip (CatchUpRules.h) ----
+namespace
+{
+using CatchUp::Spot;
+using CatchUp::Tier;
+constexpr std::uint32_t HOME = 10;    // the bot's zone
+constexpr std::uint32_t PLAYED = 20;  // a zone it plays
+constexpr float RUN = 7.0f;           // yards per second
+
+SessionRules::SkillState LineAt(std::uint16_t skill, std::uint32_t value, std::uint32_t reference)
+{
+    SessionRules::SkillState line;
+    line.skill = skill;
+    line.value = value;
+    line.max = 75;
+    line.reference = reference;
+    line.nodesAboveShare = value < reference ? 1.0f : 0.0f;
+    return line;
+}
+
+Spot SpotAt(std::uint16_t skill, std::uint32_t required, std::uint32_t zone, float x, std::uint32_t map = 0)
+{
+    Spot spot;
+    spot.skill = skill;
+    spot.required = required;
+    spot.zone = zone;
+    spot.map = map;
+    spot.at = {x, 0.0f, 0.0f};
+    return spot;
+}
+
+CatchUp::Input TrappedMiner()
+{
+    CatchUp::Input in;
+    in.zone = HOME;
+    in.played = {PLAYED};
+    in.lines = {LineAt(MINING, 1, 70)};
+    in.runSpeed = RUN;
+    in.spots = {SpotAt(MINING, 65, HOME, 500.0f)};  // its zone's veins all ask 65
+    return in;
+}
+
+CatchUp::Plan const* PlanOf(std::vector<CatchUp::Plan> const& plans, std::uint16_t skill)
+{
+    for (CatchUp::Plan const& plan : plans)
+        if (plan.skill == skill)
+            return &plan;
+    return nullptr;
+}
+
+void TripCases()
+{
+    // 1. trapped, an easier zone in reach: a trip there, its travel the straight yards at the run speed
+    CatchUp::Input trapped = TrappedMiner();
+    trapped.spots.push_back(SpotAt(MINING, 1, 30, 3000.0f));
+    std::vector<CatchUp::Plan> plans = CatchUp::Plans(trapped);
+    CatchUp::Plan const* trip = PlanOf(plans, MINING);
+    Check(trip && trip->cause == SessionRules::Cause::None && trip->zone == 30 && trip->tier == Tier::Nearest &&
+              std::fabs(trip->travelMinutes - 3000.0 / RUN / 60.0) < 1e-6 && trip->expectedPoints > 0.0,
+          "EC6a 1: a trapped miner gets a trip to the easier zone, travel > 0");
+    CatchUp::Input even = trapped;
+    even.lines = {LineAt(MINING, 70, 70)};
+    SessionRules::SessionInput none;
+    none.ordersSinceSession = 10;
+    none.skills = even.lines;
+    Check(CatchUp::Plans(even).empty() && SessionRules::Decide(none).reason == SessionRules::Reason::AtReference,
+          "EC6a 1 control: at the reference no trip, at_reference");
+    // 2. no zone fits the skill: no_zone; a node at the skill in a played zone: a trip
+    plans = CatchUp::Plans(TrappedMiner());
+    Check(plans.size() == 1 && plans[0].cause == SessionRules::Cause::NoZone, "EC6a 2: no zone fits: no_zone");
+    CatchUp::Input withPlayed = TrappedMiner();
+    withPlayed.spots.push_back(SpotAt(MINING, 1, PLAYED, 4000.0f));
+    plans = CatchUp::Plans(withPlayed);
+    Check(plans.size() == 1 && plans[0].cause == SessionRules::Cause::None && plans[0].zone == PLAYED &&
+              plans[0].tier == Tier::Played,
+          "EC6a 2 control: one node at the skill in a played zone: a trip there");
+    // 3. a line that does not lag gets none (the lagging one beside it still does)
+    CatchUp::Input mixed = withPlayed;
+    mixed.lines.push_back(LineAt(HERBALISM, 50, 50));
+    mixed.spots.push_back(SpotAt(HERBALISM, 1, PLAYED, 100.0f));
+    plans = CatchUp::Plans(mixed);
+    Check(plans.size() == 1 && !PlanOf(plans, HERBALISM), "EC6a 3: a line that does not lag gets no trip");
+    // 4. the bound: a zone past TRIP_TRAVEL_MINUTES is not chosen, a nearer one is; a route dearer than the straight
+    // line counts, and the searches stop at TRIP_SEARCHES
+    double const boundYards = SessionRules::TRIP_TRAVEL_MINUTES * 60.0 * RUN;
+    CatchUp::Input bounded = TrappedMiner();
+    bounded.spots.push_back(SpotAt(MINING, 1, 31, static_cast<float>(boundYards + 300.0)));
+    plans = CatchUp::Plans(bounded);
+    Check(plans.size() == 1 && plans[0].cause == SessionRules::Cause::NoZone, "EC6a 4: a zone past the bound: none");
+    bounded.spots.push_back(SpotAt(MINING, 1, 32, static_cast<float>(boundYards - 300.0)));
+    plans = CatchUp::Plans(bounded);
+    Check(plans.size() == 1 && plans[0].zone == 32 && plans[0].travelMinutes <= SessionRules::TRIP_TRAVEL_MINUTES,
+          "EC6a 4 control: the nearer zone within the bound is chosen");
+    CatchUp::Input routed = bounded;
+    routed.travel = [](Spot const& spot) { return std::fabs(spot.at.x) * 1.2 / RUN / 60.0; };
+    plans = CatchUp::Plans(routed);
+    Check(plans.size() == 1 && plans[0].cause == SessionRules::Cause::NoZone,
+          "EC6a 4: a route 1.2 x the straight line past the bound is no trip");
+    std::size_t asked = 0;
+    CatchUp::Input noWay = TrappedMiner();
+    for (std::uint32_t zone = 40; zone < 46; ++zone)
+        noWay.spots.push_back(SpotAt(MINING, 1, zone, 1000.0f + 100.0f * static_cast<float>(zone)));
+    noWay.travel = [&asked](Spot const&)
+    {
+        ++asked;
+        return -1.0;
+    };
+    plans = CatchUp::Plans(noWay);
+    Check(plans.size() == 1 && plans[0].cause == SessionRules::Cause::NoZone && asked == CatchUp::TRIP_SEARCHES,
+          "EC6a 4: no way to any spot: no_zone after TRIP_SEARCHES searches");
+    // 5. two lagging lines: two trips; one lagging: one
+    CatchUp::Input both = withPlayed;
+    both.lines.push_back(LineAt(HERBALISM, 1, 60));
+    both.spots.push_back(SpotAt(HERBALISM, 1, 33, 2000.0f));
+    plans = CatchUp::Plans(both);
+    Check(plans.size() == 2 && PlanOf(plans, MINING) && PlanOf(plans, HERBALISM) &&
+              PlanOf(plans, HERBALISM)->zone == 33 && PlanOf(plans, MINING)->zone == PLAYED,
+          "EC6a 5: two lagging lines get two trips, each its own zone");
+    both.lines[1] = LineAt(HERBALISM, 60, 60);
+    Check(CatchUp::Plans(both).size() == 1, "EC6a 5 control: one lagging line, one trip");
+    // 5b. a circuit's option per line: the line's skill, not its first stop's
+    Gatherer const two = BotWith(20, 20, 0);
+    std::vector<Node> const mixedNodes = {NodeAt(1, MINING, 1, 10.0f, 0.0f, 300, 1.0f, 10),
+                                          NodeAt(2, HERBALISM, 1, 20.0f, 0.0f, 300, 1.0f, 10)};
+    Circuit const circuit = Gather::BuildCircuit({0.0f, 0.0f, 0.0f}, mixedNodes, two);
+    Planner::Goals::GatherNode const herbs = Gather::CircuitOption(circuit, mixedNodes, two, 0, HERBALISM);
+    Planner::Goals::GatherNode const mines = Gather::CircuitOption(circuit, mixedNodes, two, 0, MINING);
+    Planner::Goals::GatherNode const first = Gather::CircuitOption(circuit, mixedNodes, two, 0);
+    Check(circuit.stops.size() == 2 && herbs.skill == HERBALISM && mines.skill == MINING && herbs.required == 1 &&
+              herbs.skillPoints > 0.0f && herbs.skillPoints < first.skillPoints,
+          "EC6a 5: a circuit gives each line its own option, its points the line's alone");
+    std::uint16_t const firstStop = circuit.stops.empty() ? 0 : (circuit.stops[0] == 1 ? MINING : HERBALISM);
+    Check(first.skill == firstStop && first.skill != (firstStop == MINING ? HERBALISM : MINING),
+          "EC6a 5 control: without a line one option, named by its first stop's skill");
+    // 6. tier order: the bot's zone (past the lap's radius) beats a played zone beats the nearest zone
+    CatchUp::Input tiers = TrappedMiner();
+    tiers.spots = {SpotAt(MINING, 1, HOME, 2500.0f), SpotAt(MINING, 1, PLAYED, 1500.0f), SpotAt(MINING, 1, 34, 600.0f)};
+    plans = CatchUp::Plans(tiers);
+    Check(plans.size() == 1 && plans[0].tier == Tier::Zone && plans[0].zone == HOME,
+          "EC6a 6: a node in its own zone past the lap's radius comes first");
+    tiers.spots.erase(tiers.spots.begin());
+    plans = CatchUp::Plans(tiers);
+    Check(plans.size() == 1 && plans[0].tier == Tier::Played, "EC6a 6: then a played zone, though farther");
+    tiers.spots.erase(tiers.spots.begin());
+    plans = CatchUp::Plans(tiers);
+    Check(plans.size() == 1 && plans[0].tier == Tier::Nearest && plans[0].zone == 34, "EC6a 6: then the nearest zone");
+    // 7. only the bot's map: the gather status ends map_changed on a trip that changes map
+    CatchUp::Input otherMap = TrappedMiner();
+    otherMap.spots.push_back(SpotAt(MINING, 1, 35, 100.0f, 1));
+    Check(CatchUp::Plans(otherMap)[0].cause == SessionRules::Cause::NoZone, "EC6a 7: a spot on another map: no trip");
+    otherMap.spots.back().map = 0;
+    Check(CatchUp::Plans(otherMap)[0].zone == 35, "EC6a 7 control: the same spot on its map: a trip");
+    // 8. a grey spot gives no point: no trip there
+    CatchUp::Input grey = TrappedMiner();
+    grey.lines = {LineAt(MINING, 150, 175)};
+    grey.lines[0].max = 225;
+    grey.spots = {SpotAt(MINING, 1, 36, 100.0f)};
+    Check(CatchUp::Plans(grey)[0].cause == SessionRules::Cause::NoZone, "EC6a 8: a grey vein is no trip");
+    grey.spots.push_back(SpotAt(MINING, 125, 37, 900.0f));
+    Check(CatchUp::Plans(grey)[0].zone == 37, "EC6a 8 control: an iron vein at 150 is");
+    // 9. the session takes the trip: its travel counts, past the 6-minute walk limit
+    SessionRules::SessionInput session;
+    session.ordersSinceSession = 10;
+    session.skills = trapped.lines;
+    for (CatchUp::Plan const& plan : CatchUp::Plans(trapped))
+        session.candidates.push_back(CatchUp::CandidateOf(plan));
+    SessionRules::SessionVerdict const verdict = SessionRules::Decide(session);
+    Check(verdict.chosen && session.candidates[0].walkMinutes > SessionRules::WALK_LIMIT_MINUTES &&
+              session.candidates[0].zone == 30,
+          "EC6a 9: the session chooses the trip past the 6-minute walk limit");
+}
+
+// A seeded search: a trip's travel never exceeds the bound, its points never the lag or the room, only usable spots
+// of the bot's map are taken, and the same input gives the same plans. Control: the nearest usable spot without the
+// bound must be caught by the same checker
+bool TripHolds(CatchUp::Input const& in, std::vector<CatchUp::Plan> const& plans)
+{
+    for (CatchUp::Plan const& plan : plans)
+    {
+        if (plan.cause != SessionRules::Cause::None)
+            continue;
+        SessionRules::SkillState const* line = nullptr;
+        for (SessionRules::SkillState const& held : in.lines)
+            if (held.skill == plan.skill)
+                line = &held;
+        if (!line || plan.travelMinutes > SessionRules::TRIP_TRAVEL_MINUTES || plan.travelMinutes < 0.0 ||
+            plan.required > line->value ||
+            plan.expectedPoints > static_cast<double>(SessionRules::Lag(line->reference, line->value)) + 1e-9)
+            return false;
+    }
+    return true;
+}
+
+void TripSearch()
+{
+    std::mt19937 rng(SEED + 6);
+    auto roll = [&](std::uint32_t n) { return static_cast<std::uint32_t>(rng() % n); };
+    int broken = 0;
+    int caught = 0;
+    for (int world = 0; world < WORLDS; ++world)
+    {
+        CatchUp::Input in;
+        in.zone = HOME;
+        in.played = {PLAYED, PLAYED + 1};
+        in.runSpeed = RUN;
+        for (std::uint16_t const skill : {HERBALISM, MINING, SKINNING})
+            if (roll(2))
+                in.lines.push_back(LineAt(skill, 1 + roll(70), 1 + roll(75)));
+        for (std::uint32_t at = roll(12); at > 0; --at)
+        {
+            std::uint16_t const skills[] = {HERBALISM, MINING, SKINNING};
+            Spot spot =
+                SpotAt(skills[roll(3)], 1 + roll(80), roll(4) ? HOME + roll(30) : PLAYED, 0.0f, roll(5) ? 0 : 1);
+            spot.at = {static_cast<float>(roll(14000)) - 7000.0f, static_cast<float>(roll(14000)) - 7000.0f, 0.0f};
+            in.spots.push_back(spot);
+        }
+        std::vector<CatchUp::Plan> const plans = CatchUp::Plans(in);
+        if (!TripHolds(in, plans))
+            ++broken;
+        std::vector<CatchUp::Plan> const again = CatchUp::Plans(in);
+        if (again.size() != plans.size())
+            ++broken;
+        // the control: the nearest usable spot of the line on any distance
+        std::vector<CatchUp::Plan> unbounded = plans;
+        for (CatchUp::Plan& plan : unbounded)
+            for (Spot const& spot : in.spots)
+                if (spot.skill == plan.skill && spot.map == 0 && spot.required <= 75 &&
+                    CatchUp::StraightMinutes(in.here, spot.at, RUN) > SessionRules::TRIP_TRAVEL_MINUTES)
+                {
+                    plan.cause = SessionRules::Cause::None;
+                    plan.travelMinutes = CatchUp::StraightMinutes(in.here, spot.at, RUN);
+                    plan.required = 0;
+                    plan.expectedPoints = 0.0;
+                }
+        if (!TripHolds(in, unbounded))
+            ++caught;
+    }
+    Check(broken == 0, "EC6a search: travel within the bound, points within the lag, deterministic (" +
+                           std::to_string(broken) + " broken)");
+    Check(caught > 0, "EC6a search control: a trip past the bound is caught (" + std::to_string(caught) + ")");
+}
+
+// `--trips <zones.tsv> <out.md> [note]`: the print over a zone table (scratchpad/economy/ec6/zones.py writes it). Rows:
+// `zone map id low high side name`; `spot map zone skill required x y count level` (level: a skinnable creature's top
+// level, 0 for a node); `bot side level skill value label map zone x y played...`. A skinning spot counts only when the
+// bot takes the fight (Materials::FightRefused, alone, not elite: SkinnablesOf's KillOf). Each bot's reference is the
+// lower median ask over its played zones of every continent and its own (FillReferences: nodes by spawn, skinnables
+// one ask per zone and level); the trip is CatchUp::Plans over the spots, which reads only the bot's map
+int PrintTrips(std::string const& table, std::string const& out, std::string const& note)
+{
+    std::ifstream in(table);
+    if (!in)
+    {
+        std::cout << "no zone table " << table << '\n';
+        return 1;
+    }
+    std::map<std::uint32_t, std::string> names;
+    std::vector<Spot> spots;
+    std::vector<std::uint32_t> levels;  // per spot: the creature's top level, 0 for a node
+    struct Bot
+    {
+        std::string side;
+        std::uint32_t level{0};
+        std::uint16_t skill{0};
+        std::uint32_t value{0};
+        std::string label;
+        CatchUp::Input input;
+    };
+    std::vector<Bot> bots;
+    std::string line;
+    while (std::getline(in, line))
+    {
+        std::istringstream row(line);
+        std::string kind;
+        row >> kind;
+        if (kind == "zone")
+        {
+            std::uint32_t map = 0, id = 0, low = 0, high = 0;
+            std::string side;
+            std::string name;
+            row >> map >> id >> low >> high >> side;
+            std::getline(row >> std::ws, name);
+            names[id] = name;
+        }
+        else if (kind == "spot")
+        {
+            Spot spot;
+            std::uint32_t level = 0;
+            row >> spot.map >> spot.zone >> spot.skill >> spot.required >> spot.at.x >> spot.at.y >> spot.count >>
+                level;
+            spots.push_back(spot);
+            levels.push_back(level);
+        }
+        else if (kind == "bot")
+        {
+            Bot bot;
+            row >> bot.side >> bot.level >> bot.skill >> bot.value >> bot.label >> bot.input.map >> bot.input.zone >>
+                bot.input.here.x >> bot.input.here.y;
+            for (std::uint32_t zone = 0; row >> zone;)
+                bot.input.played.push_back(zone);
+            bots.push_back(std::move(bot));
+        }
+    }
+    auto const nameOf = [&names](std::uint32_t zone) { return names.count(zone) ? names[zone] : std::to_string(zone); };
+    char const* const lineName[] = {"herbalism", "mining", "skinning"};
+    auto const lineOf = [](std::uint16_t skill) { return skill == HERBALISM ? 0 : skill == MINING ? 1 : 2; };
+    std::ostringstream rows;
+    std::map<std::string, int> tally;
+    std::map<std::string, std::string> playedBy;  // "side level" -> the zones it plays
+    for (Bot& bot : bots)
+    {
+        std::vector<SessionRules::Ask> asks;
+        std::set<std::pair<std::uint32_t, std::uint32_t>> kinds;  // skinnables: (zone, level)
+        std::vector<Spot> mine;
+        for (std::size_t at = 0; at < spots.size(); ++at)
+        {
+            Spot const& spot = spots[at];
+            if (spot.skill != bot.skill || (levels[at] && Materials::FightRefused(levels[at], 0.0f, bot.level, 1)))
+                continue;
+            mine.push_back(spot);
+            bool const played =
+                spot.zone == bot.input.zone ||
+                std::find(bot.input.played.begin(), bot.input.played.end(), spot.zone) != bot.input.played.end();
+            if (played && !levels[at])
+                asks.push_back({spot.required, spot.count});
+            else if (played)
+                kinds.insert({spot.zone, levels[at]});
+        }
+        for (auto const& [zone, level] : kinds)
+            asks.push_back({Materials::SkinRequirement(level), 1});
+        SessionRules::SkillState state;
+        state.skill = bot.skill;
+        state.value = bot.value;
+        state.max = std::max<std::uint32_t>(75, ((bot.value + 74) / 75) * 75);
+        state.reference = SessionRules::AskedReference(asks);
+        state.nodesAboveShare = SessionRules::AboveShare(asks, bot.value);
+        Gather::SkillValue const value{bot.skill, bot.value, state.max};
+        std::size_t near = 0;  // usable spots the in-place lap reaches (CIRCUIT_YARDS): the live caller asks no trip
+        for (Spot const& spot : mine)
+            if (spot.map == bot.input.map && spot.required <= bot.value &&
+                Gather::ExpectedPoints(value, spot.required, bot.input.server) > 0.0 &&
+                Planner::QuestPlan::Yards(bot.input.here, spot.at) <= Gather::CIRCUIT_YARDS)
+                ++near;
+        bot.input.lines = {state};
+        bot.input.runSpeed = RUN;
+        bot.input.spots = std::move(mine);
+        std::vector<CatchUp::Plan> const plans = CatchUp::Plans(bot.input);
+        std::string played;
+        for (std::uint32_t zone : bot.input.played)
+            played += (played.empty() ? "" : ", ") + nameOf(zone);
+        playedBy[bot.side + " " + std::to_string(bot.level)] = played;
+        rows << "| " << bot.side << " | " << bot.level << " | " << lineName[lineOf(bot.skill)] << " | " << bot.value
+             << " (" << bot.label << ") | " << state.reference << " | " << nameOf(bot.input.zone) << " | "
+             << bot.input.played.size() << " | " << near << " | ";
+        if (plans.empty())
+        {
+            rows << "no | not behind | | | | | |\n";
+            ++tally["not behind"];
+        }
+        else if (near)
+        {
+            // the lap where the bot stands gives the line a stop: the live caller asks for no trip
+            rows << "no | lap in reach | | | | | |\n";
+            ++tally["lap in reach"];
+        }
+        else if (plans[0].cause != SessionRules::Cause::None)
+        {
+            rows << "no | " << SessionRules::CauseWord(plans[0].cause) << " | | | | | |\n";
+            ++tally[SessionRules::CauseWord(plans[0].cause)];
+        }
+        else
+        {
+            char minutes[16];
+            char points[16];
+            std::snprintf(minutes, sizeof(minutes), "%.1f", plans[0].travelMinutes);
+            std::snprintf(points, sizeof(points), "%.1f", plans[0].expectedPoints);
+            rows << "yes | | " << CatchUp::TierWord(plans[0].tier) << " | " << nameOf(plans[0].zone) << " | "
+                 << plans[0].required << " | " << minutes << " | " << points << " |\n";
+            ++tally[std::string("trip, ") + CatchUp::TierWord(plans[0].tier)];
+        }
+    }
+    std::ostringstream md;
+    md << "# EC6 print: catch-up trips of gatherers behind their zone\n\n"
+       << note << "\n\nBounds [E]: travel at most " << SessionRules::TRIP_TRAVEL_MINUTES << " min, working time "
+       << SessionRules::TRIP_STAY_MINUTES << " min (ends sooner at the reference), " << CatchUp::TRIP_SEARCHES
+       << " route searches per line; travel here = straight yards at " << RUN
+       << " yd/s (the live fill prices the route), expected points at 1 take per minute, capped at the lag. "
+       << "Reference = the lower median ask over the quest zones (FillReferences' rule). \"in reach\" = usable spots "
+       << "within " << Gather::CIRCUIT_YARDS << " yd of where the bot stands: the in-place lap serves a lagging line "
+       << "with any (\"lap in reach\"), and the live caller asks for a trip only when the lap gives the line no "
+       << "stop.\n\n";
+    md << "Rows: " << bots.size() << ";";
+    for (auto const& [word, count] : tally)
+        md << ' ' << word << ' ' << count << ';';
+    md << "\n\n| side | level | line | skill | reference | stands in | zones played | in reach | trip | cause | tier "
+          "| zone | required | travel min | expected points "
+          "|\n|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"
+          "---|\n"
+       << rows.str() << "\n## Zones played (SkillPathBridge::Plays, open to the side, every continent)\n\n";
+    for (auto const& [who, played] : playedBy)
+        md << "- " << who << ": " << played << '\n';
+    std::ofstream written(out, std::ios::binary);
+    written << md.str();
+    std::cout << "trips: " << bots.size() << " bots, " << out << '\n';
+    return 0;
+}
+}  // namespace
+
 int main(int argc, char** argv)
 {
     std::string repo = ".";
@@ -2687,6 +3097,8 @@ int main(int argc, char** argv)
             PrintDecisions();
             return 0;
         }
+        if (arg == "--trips" && at + 2 < argc)
+            return PrintTrips(argv[at + 1], argv[at + 2], at + 3 < argc ? argv[at + 3] : "");
         if (arg == "--night")
             everyPair = true;
         else
@@ -2710,6 +3122,8 @@ int main(int argc, char** argv)
     MarketSearch();
     GatherRateSearch();
     GatherRateReaders();
+    TripCases();
+    TripSearch();
     NightTable(repo, everyPair);
     std::cout << "GATHER rules selftest: " << (passed + failed) << " checks, " << failed << " failed ("
               << (failed ? "FAIL" : "PASS") << ")\n";

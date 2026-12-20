@@ -1069,9 +1069,10 @@ inline Circuit BuildCircuit(Planner::QuestPlan::Point const& anchor, std::vector
 // expected (the engine's chance x take x laps, at most the skill's room; a skinned hide's as a node's), the kills'
 // XP (none for grey) and the stops' mean risk. A stop's take is the circuit's (WPC27b: its part of its pool's live
 // nodes), its share without one. An empty circuit is no option (id 0); one of kills without a skin asks no skill
-// (skill 0)
+// (skill 0). line (economy EC6a): the option of that gathering line, its skill, requirement and points the line's
+// alone, so each lagging line is a candidate of its own; 0: the skill of the first usable stop
 inline Planner::Goals::GatherNode CircuitOption(Circuit const& circuit, std::vector<Node> const& nodes,
-                                                Gatherer const& bot, std::uint32_t map)
+                                                Gatherer const& bot, std::uint32_t map, std::uint16_t line = 0)
 {
     Planner::Goals::GatherNode option;
     float const laps = static_cast<float>(std::max(circuit.laps, 1u));
@@ -1100,6 +1101,8 @@ inline Planner::Goals::GatherNode CircuitOption(Circuit const& circuit, std::vec
     };
     auto const addPoints = [&](std::uint16_t skill, std::uint32_t required, double share)
     {
+        if (line && skill != line)
+            return;
         SkillValue const* value = bot.Find(skill);
         double const chance = ExpectedPoints(*value, required, bot.server) * share;
         auto const entry =

@@ -4669,6 +4669,59 @@ inline void SessionCause(std::vector<Check>& checks)
         text);
 }
 
+// Economy EC6a (EC.11): a catch-up trip (the fill's GatherNode with a zone, CatchUpRules.h) reaches the session past
+// the lap's walk limit: its travel is the candidate's walk, its working time the trip's own; the same node without a
+// zone is a lap where the bot stands and too far (control)
+inline void SessionTrip(std::vector<Check>& checks)
+{
+    using SessionRules::Cause;
+    using SessionRules::SessionKind;
+    auto const rankedAt = [](std::uint32_t zone)
+    {
+        Snapshot bot = Bot(15, FLUSH);
+        bot.skills = {{HERBALISM, 1, 75}};
+        Situation situation = Base(15);
+        GatherNode node;
+        node.id = 83;
+        node.skill = HERBALISM;
+        node.required = 1;
+        node.walkMinutes = 10.0f;
+        node.zone = zone;
+        node.gatherMinutes = static_cast<float>(SessionRules::TRIP_STAY_MINUTES);
+        node.copperWorth = 60.0f;
+        node.skillPoints = 30.0f;
+        situation.nodes = {node};
+        situation.sessionAsked = true;
+        situation.session.ordersSinceSession = 5;
+        situation.session.skills = {LaggingHerbs(1, 65)};
+        return Rank(bot, situation);
+    };
+    auto const lapCause = [](Ranked const& ranked)
+    {
+        return ranked.session ? ranked.session->verdict.cause[static_cast<std::size_t>(SessionKind::Lap)] : Cause::None;
+    };
+    auto const said = [&lapCause](Ranked const& ranked)
+    {
+        return ranked.session ? std::string(SessionRules::ReasonWord(ranked.session->verdict.reason)) + " lap " +
+                                    SessionRules::CauseWord(lapCause(ranked)) + " zone " +
+                                    std::to_string(ranked.session->chosen.zone) + " walk " +
+                                    std::to_string(ranked.session->chosen.walkMinutes) + " minutes " +
+                                    std::to_string(ranked.session->verdict.minutes)
+                              : std::string("none");
+    };
+    Ranked const trip = rankedAt(40);
+    Ranked const lap = rankedAt(0);
+    bool const chosen = trip.session && trip.session->verdict.chosen && trip.session->chosen.zone == 40 &&
+                        trip.session->chosen.walkMinutes == 10.0 &&
+                        trip.session->verdict.minutes == SessionRules::TRIP_STAY_MINUTES &&
+                        lapCause(trip) == Cause::Weighed;
+    bool const control = lap.session && !lap.session->verdict.chosen && lapCause(lap) == Cause::TooFar;
+    Add(checks,
+        "session trip (EC6a): a lagging herbalist's catch-up trip 10 min away is chosen with its zone, its travel as "
+        "the walk and the trip's working time; the same node as a lap where the bot stands is too far (control)",
+        chosen && control, said(trip) + "; " + said(lap));
+}
+
 inline std::vector<Check> SyntheticChecks()
 {
     std::vector<Check> checks;
@@ -4678,6 +4731,7 @@ inline std::vector<Check> SyntheticChecks()
     SessionCraft(checks);
     TownRunErrand(checks);
     SessionCause(checks);
+    SessionTrip(checks);
     Broke(checks);
     FirstZone(checks);
     Errands(checks);
