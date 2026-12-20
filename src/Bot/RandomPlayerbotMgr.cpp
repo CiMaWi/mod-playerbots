@@ -3792,6 +3792,7 @@ void RandomPlayerbotMgr::OnBotLoginInternal(Player* const bot)
     if (IsRandomBot(bot))
     {
         LoadoutStore::LoadFor(bot);
+        Loadout::ForgetDisplay(bot);  // WLO9: a show lives in memory only; the swap below takes a worn set off
         Loadout::Converge(bot, -1, 0, false);
         PlayerbotFactory factory(bot, bot->GetLevel());
         factory.CheckTalentGroups();

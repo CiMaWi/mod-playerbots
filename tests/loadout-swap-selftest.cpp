@@ -1088,6 +1088,140 @@ void GearDecision()
           "mismatch rows");
 }
 
+// ---- WLO9: the display interface ----
+// A show's refusal over every input against a plain reading of the rules, and the end rule's gear decision: a shown bot
+// (gear wanted, group 1) swaps its set on once and off at its end
+void Display()
+{
+    using LoadoutRules::DisplayCause;
+    using LoadoutRules::DisplayInput;
+    using LoadoutRules::DisplayRefusal;
+    using LoadoutRules::DisplayRefusalOf;
+    auto reference = [](DisplayInput const& in)
+    {
+        if (!in.owned)
+            return DisplayRefusal::NotOwned;
+        if (in.pvpMap)
+            return DisplayRefusal::PvpMap;
+        if (!in.alive)
+            return DisplayRefusal::Dead;
+        if (in.inCombat)
+            return DisplayRefusal::Combat;
+        if (!in.wearsPvp && !in.holdsPvp)
+            return DisplayRefusal::NoSet;
+        return in.settled ? DisplayRefusal::None : DisplayRefusal::Busy;
+    };
+    // the same without the pvp-map reason: what a rule that forgot the battleground would answer
+    auto wrongReference = [&](DisplayInput in)
+    {
+        in.pvpMap = false;
+        return reference(in);
+    };
+    uint32_t wrong = 0;
+    uint32_t shown = 0;
+    for (uint32_t bits = 0; bits < 64; ++bits)
+    {
+        DisplayInput in;
+        in.owned = bits & 1;
+        in.pvpMap = bits & 2;
+        in.alive = bits & 4;
+        in.inCombat = bits & 8;
+        in.wearsPvp = bits & 16;
+        in.holdsPvp = bits & 32;
+        in.settled = true;
+        Check(DisplayRefusalOf(in) == reference(in), "refusal matches the rules for every input");
+        if (DisplayRefusalOf(in) != wrongReference(in))
+            ++wrong;
+        if (DisplayRefusalOf(in) == DisplayRefusal::None)
+            ++shown;
+    }
+    DisplayInput busy;
+    busy.settled = false;
+    Check(DisplayRefusalOf(busy) == DisplayRefusal::Busy, "a bot in a teleport: busy");
+    Check(DisplayRefusalOf(DisplayInput()) == DisplayRefusal::None, "a bot able with a set: shown");
+    DisplayInput worn;
+    worn.wearsPvp = true;
+    worn.holdsPvp = false;
+    Check(DisplayRefusalOf(worn) == DisplayRefusal::None, "a set already worn: shown again, idempotent");
+    DisplayInput none;
+    none.holdsPvp = false;
+    Check(std::string(LoadoutRules::DisplayRefusalWord(DisplayRefusalOf(none))) == "no_set", "empty set: no_set");
+    Check(
+        std::string(LoadoutRules::DisplayRefusedSource(DisplayRefusal::Combat)) == "display refused combat" &&
+            std::string(LoadoutRules::DisplayRefusedSource(DisplayRefusal::PvpMap)) == "display refused pvp_map" &&
+            std::string(LoadoutRules::DisplayRefusedSource(DisplayRefusal::NotOwned)) == "display refused not_owned" &&
+            std::string(LoadoutRules::DisplayRefusedSource(DisplayRefusal::Dead)) == "display refused dead" &&
+            std::string(LoadoutRules::DisplayRefusedSource(DisplayRefusal::NoSet)) == "display refused no_set" &&
+            std::string(LoadoutRules::DisplayRefusedSource(DisplayRefusal::Busy)) == "display refused busy" &&
+            LoadoutRules::DisplayRefusedSource(DisplayRefusal::None) == nullptr,
+        "refused rows");
+    Check(std::string(LoadoutRules::DisplayRowSource(DisplayCause::On)) == "display on" &&
+              std::string(LoadoutRules::DisplayRowSource(DisplayCause::Off)) == "display off" &&
+              std::string(LoadoutRules::DisplayRowSource(DisplayCause::Ended)) == "display ended" &&
+              LoadoutRules::DisplayRowSource(DisplayCause::Context) == nullptr,
+          "display rows");
+
+    // the gear decision of a show: group 1 active and wanted, the set wanted (a show) or not (its end)
+    using LoadoutRules::GearMatches;
+    Check(!GearMatches(1, false, true) && SwapStepOf(Able(0, 0), GearMatches(1, false, true)) == SwapStep::Swap,
+          "shown, set off: the gear swaps in at group 1");
+    Check(SwapStepOf(Able(0, 0), GearMatches(1, true, true)) == SwapStep::Nothing, "shown, set on: nothing");
+    Check(SwapStepOf(Able(0, 0), GearMatches(0, true, true)) == SwapStep::Swap, "ended, set still on: the swap back");
+    Check(SwapStepOf(Able(0, 0), GearMatches(1, false, false)) == SwapStep::Nothing,
+          "shown with no set kept: no swap (the request is refused as no_set)");
+    SwapInput fighting = Able(0, 0);
+    fighting.inCombat = true;
+    Check(SwapStepOf(fighting, GearMatches(0, true, true)) == SwapStep::Defer, "end in combat: the swap defers");
+    std::cout << "loadout-swap red proof: a refusal without the battleground reason differs on " << wrong << " inputs, "
+              << shown << " inputs show\n";
+    Check(wrong > 0, "red proof: a refusal that forgets the battleground map is found");
+
+    // the end's retry state (review WLO9 finding 1): kept, ending, until the swap back ran
+    using LoadoutRules::ShowEnd;
+    using LoadoutRules::ShowEndOf;
+    Check(
+        ShowEndOf(SwapStep::Defer, false) == ShowEnd::Deferred && ShowEndOf(SwapStep::Wait, false) == ShowEnd::Deferred,
+        "an end that cannot swap now is kept (deferred)");
+    Check(ShowEndOf(SwapStep::Swap, true) == ShowEnd::Retry && ShowEndOf(SwapStep::Swap, false) == ShowEnd::Ended &&
+              ShowEndOf(SwapStep::Nothing, false) == ShowEnd::Ended &&
+              ShowEndOf(SwapStep::Refuse, false) == ShowEnd::Ended,
+          "a swap back with a refused primitive is kept; a whole one or nothing to do ends the show");
+    SwapInput dead = Able(0, 0);
+    dead.alive = false;
+    SwapInput away = Able(0, 0);
+    away.farTeleport = true;
+    Check(std::string(LoadoutRules::DisplayDeferredSource(LoadoutRules::DisplayDeferralOf(dead))) ==
+                  "display deferred dead" &&
+              std::string(LoadoutRules::DisplayDeferredSource(LoadoutRules::DisplayDeferralOf(fighting))) ==
+                  "display deferred combat" &&
+              std::string(LoadoutRules::DisplayDeferredSource(LoadoutRules::DisplayDeferralOf(away))) ==
+                  "display deferred busy",
+          "deferred rows: dead, combat, busy");
+    // a show's end at a death, then the next status start alive: does the PvE gear come back? The model holds the
+    // shown map's entry (0 none, 1 in force, 2 ending) and the worn set; the status start retries only a kept entry
+    auto endsAfterDeath = [&](auto endOf)
+    {
+        int state = 2;  // the off at the death marks the show ending
+        bool wears = true;
+        auto moment = [&](SwapInput const& bot)
+        {
+            SwapStep const step = SwapStepOf(bot, GearMatches(0, wears, true));
+            if (step == SwapStep::Swap)
+                wears = false;
+            if (endOf(step, false) == ShowEnd::Ended)
+                state = 0;
+        };
+        moment(dead);
+        if (state != 0)
+            moment(Able(0, 0));  // EndDisplay finds the entry and queues the swap back
+        return !wears && state == 0;
+    };
+    Check(endsAfterDeath(ShowEndOf), "a deferred end swaps back at the next status start and forgets the show");
+    auto forgetsAlways = [](SwapStep, bool) { return ShowEnd::Ended; };
+    Check(!endsAfterDeath(forgetsAlways),
+          "red proof: an end rule that forgets the show at a deferral leaves the PvP set worn after the status start");
+}
+
 // ---- WLO5b: the swap's sequence over a model of the store ----
 // The store as LoadoutStore keeps it: worn items, and rows (set, key) -> item; its refusals as StoreStepOf and
 // RestoreStepOf give them (a key taken, a slot not worn, a slot taken, no row)
@@ -1434,6 +1568,7 @@ int main()
     PairOracle();
     SearchAll();
     GearDecision();
+    Display();
     CrossedRestart();
     StaleMarkers();
     SearchStepsAll();

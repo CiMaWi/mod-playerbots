@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <array>
 #include <memory>
+#include <shared_mutex>
 #include <sstream>
 #include <string>
 #include <unordered_map>
@@ -41,7 +42,12 @@ namespace
 class LoadoutSwapOperation : public PlayerbotOperation
 {
 public:
-    explicit LoadoutSwapOperation(ObjectGuid botGuid) : m_botGuid(botGuid) {}
+    // cause: Context (the hooks), On or Off (ShowPvpSet), Ended (EndDisplay)
+    explicit LoadoutSwapOperation(ObjectGuid botGuid,
+                                  LoadoutRules::DisplayCause cause = LoadoutRules::DisplayCause::Context)
+        : m_botGuid(botGuid), m_cause(cause)
+    {
+    }
 
     bool Execute() override
     {
@@ -49,7 +55,13 @@ public:
         if (!bot)
             return false;
 
-        Converge(bot);
+        using LoadoutRules::DisplayCause;
+        if (m_cause == DisplayCause::Context)
+            Converge(bot);
+        else if (m_cause == DisplayCause::Ended)
+            Converge(bot, -1, 0, false, m_cause);  // the show's own id, from the shown map
+        else if (m_cause == DisplayCause::Off || IsShown(bot))
+            DisplayNow(bot, m_cause == DisplayCause::On, 0);  // an `on` ended before it ran (a status start) is skipped
         return true;
     }
 
@@ -61,7 +73,63 @@ public:
 
 private:
     ObjectGuid m_botGuid;
+    LoadoutRules::DisplayCause m_cause;
 };
+
+// The bots with a show (WLO9): written by the world thread and by a map thread's status start, read by map threads at
+// each map arrival; memory only. A show is in force until its end is asked, then ending until its swap back ran
+// (LoadoutRules::ShowEndOf); id: the rows' id of the call that started it (1 the test verb, 0 a caller)
+struct Show
+{
+    uint32 id = 0;
+    bool ending = false;
+};
+
+std::shared_mutex& ShownLock()
+{
+    static std::shared_mutex lock;
+    return lock;
+}
+
+std::unordered_map<uint32, Show>& Shows()
+{
+    static std::unordered_map<uint32, Show> shows;
+    return shows;
+}
+
+bool FindShow(uint32 guid, Show& out)
+{
+    std::shared_lock<std::shared_mutex> lock(ShownLock());
+    if (Shows().empty())
+        return false;
+    auto const it = Shows().find(guid);
+    if (it == Shows().end())
+        return false;
+    out = it->second;
+    return true;
+}
+
+void PutShow(uint32 guid, Show const& show)
+{
+    std::unique_lock<std::shared_mutex> lock(ShownLock());
+    Shows()[guid] = show;
+}
+
+// The end of a show is asked: kept, marked ending; false when the bot has none
+bool MarkEnding(uint32 guid)
+{
+    {
+        std::shared_lock<std::shared_mutex> lock(ShownLock());
+        if (Shows().empty() || Shows().count(guid) == 0)
+            return false;
+    }
+    std::unique_lock<std::shared_mutex> lock(ShownLock());
+    auto const it = Shows().find(guid);
+    if (it == Shows().end())
+        return false;
+    it->second.ending = true;
+    return true;
+}
 
 bool OnPvpMap(Player* bot)
 {
@@ -169,6 +237,12 @@ struct GearDone
 // takes nothing on. want: the group the Activate step activates
 GearDone RunSteps(Player* bot, std::vector<LoadoutRules::GearStep> const& steps, uint32 slots, uint8 want)
 {
+    // the core refuses an item put on during a cast (CanEquipItem: EQUIP_ERR_CANT_DO_RIGHT_NOW), which left slots
+    // empty: the swap stops the cast first, as ActivateSpec does for a group's (a mount's or a hearth's cast in the
+    // swap's tick); a display swap activates no group
+    if (bot->IsNonMeleeSpellCast(false))
+        bot->InterruptNonMeleeSpells(false);
+
     GearDone done;
     std::array<bool, LoadoutStoreRules::SLOTS> failed{};
     LoadoutStore::Batch batch(bot);
@@ -213,8 +287,9 @@ GearDone RunSteps(Player* bot, std::vector<LoadoutRules::GearStep> const& steps,
 
 // The swap in one direction: the group and the gear. PvP: the group first (the plan is scored under it), then the
 // plan's take-offs and put-ons. PvE: the PvP items off, the group, the PvE items on (LeaveSteps). A set already worn
-// (or none to take off) moves no item
-GearDone Apply(Player* bot, PlayerbotAI* botAI, uint8 want)
+// (or none to take off) moves no item. WLO9: a show (want 0, gearPvp) puts the set on with the PvE group active, and
+// its end is the way back
+GearDone Apply(Player* bot, PlayerbotAI* botAI, uint8 want, bool gearPvp)
 {
     PerfMonitorOperation* const pmo = sPerfMonitor.start(PERF_MON_TOTAL, "Loadout swap");
     float const healthPct = bot->GetHealthPct();
@@ -233,6 +308,17 @@ GearDone Apply(Player* bot, PlayerbotAI* botAI, uint8 want)
             Plans()[guid] = plan;
             if (!plan.moves.empty())
                 done = RunSteps(bot, LoadoutRules::EnterSteps(plan), uint32(plan.moves.size()), 1);
+        }
+    }
+    else if (gearPvp)
+    {
+        if (!wears)
+        {
+            LoadoutRules::SwapPlan const plan =
+                LoadoutRules::PlanSwap(StateOf(bot), sPlayerbotAIConfig.LoadoutSwapMargin);
+            Plans()[guid] = plan;
+            if (!plan.moves.empty())
+                done = RunSteps(bot, LoadoutRules::EnterSteps(plan), uint32(plan.moves.size()), 0);
         }
     }
     else if (wears)
@@ -273,7 +359,9 @@ bool OwnsBuild(Player* bot)
     return botAI && sRandomPlayerbotMgr.IsRandomBot(bot) && !botAI->HasGameClientMaster();
 }
 
-LoadoutRules::SwapStep Converge(Player* bot, int8_t want, uint32_t id, bool check)
+namespace
+{
+LoadoutRules::SwapInput InputOf(Player* bot, int8_t want)
 {
     LoadoutRules::SwapInput in;
     in.want = want < 0 ? WantedGroup(bot) : uint8_t(want ? 1 : 0);
@@ -285,13 +373,35 @@ LoadoutRules::SwapStep Converge(Player* bot, int8_t want, uint32_t id, bool chec
     in.inWorld = bot->IsInWorld();
     in.farTeleport = bot->IsBeingTeleportedFar();
     in.nearTeleport = bot->IsBeingTeleportedNear();
+    return in;
+}
+}  // namespace
+
+LoadoutRules::SwapStep Converge(Player* bot, int8_t want, uint32_t id, bool check, LoadoutRules::DisplayCause cause)
+{
+    using LoadoutRules::DisplayCause;
+    LoadoutRules::SwapInput const in = InputOf(bot, want);
+    Show show;
+    bool const had = !in.want && FindShow(bot->GetGUID().GetCounter(), show);
+    if (in.want)
+        ForgetDisplay(bot);  // the context wears the set: a show never outlives it
+    else if (had && show.ending && (cause == DisplayCause::Context || cause == DisplayCause::Ended))
+    {
+        // a deferred end's retry (a status start, or a map arrival's gear check): its row carries the show's id
+        cause = DisplayCause::Ended;
+        id = show.id;
+    }
+    else if (cause == DisplayCause::Ended)
+        cause = DisplayCause::Context;  // the show is gone (an off came first) or in force again (a new on)
+    bool const ending = cause == DisplayCause::Off || cause == DisplayCause::Ended;
+    bool const gearPvp = in.want || (had && !show.ending);
     bool const wears = LoadoutStore::WearsPvpSet(bot->GetGUID().GetCounter());
     bool const holds = !LoadoutStore::StoredSlots(bot, LoadoutStoreRules::PVP_SET).empty();
-    LoadoutRules::SwapStep const step = LoadoutRules::SwapStepOf(in, LoadoutRules::GearMatches(in.want, wears, holds));
+    LoadoutRules::SwapStep const step = LoadoutRules::SwapStepOf(in, LoadoutRules::GearMatches(gearPvp, wears, holds));
     GearDone done;
     if (step == LoadoutRules::SwapStep::Swap)
     {
-        done = Apply(bot, GET_PLAYERBOT_AI(bot), in.want);
+        done = Apply(bot, GET_PLAYERBOT_AI(bot), in.want, gearPvp);
         // WLO2's reset rule skips a group while group 2 is active: back on group 1 it checks once (O(1) when nothing
         // differs); it tops up no free points, the next level-up's talent pass spends them
         if (check && in.want == 0)
@@ -300,11 +410,26 @@ LoadoutRules::SwapStep Converge(Player* bot, int8_t want, uint32_t id, bool chec
             factory.CheckTalentGroups();
         }
     }
-    // amount: the slots swapped (the plan's moves); a refused primitive adds a mismatch row (amount: the slots wrong)
-    if (char const* const source = LoadoutRules::SwapRowSource(step, in.want))
+    // amount: the slots swapped (the plan's moves); a refused primitive adds a mismatch row (amount: the slots wrong).
+    // A show's rows (WLO9) are its own words: its end's row also for a show whose set never went on (Nothing), a
+    // deferred end's `display deferred <word>`; the show stays (ending) until its swap back ran
+    bool const display = cause != DisplayCause::Context;
+    LoadoutRules::ShowEnd const end = LoadoutRules::ShowEndOf(step, done.wrong != 0);
+    char const* source = nullptr;
+    if (!display)
+        source = LoadoutRules::SwapRowSource(step, in.want);
+    else if (step == LoadoutRules::SwapStep::Swap || (ending && had && step == LoadoutRules::SwapStep::Nothing))
+        source = LoadoutRules::DisplayRowSource(cause);
+    else if (ending && end == LoadoutRules::ShowEnd::Deferred)
+        source = LoadoutRules::DisplayDeferredSource(LoadoutRules::DisplayDeferralOf(in));
+    if (source)
         EventLog::Emit(bot, EventLog::EventType::Loadout, source, id, done.moved);
     if (done.wrong)
-        EventLog::Emit(bot, EventLog::EventType::Loadout, LoadoutRules::SwapMismatchSource(in.want), id, done.wrong);
+        EventLog::Emit(bot, EventLog::EventType::Loadout,
+                       display ? LoadoutRules::DISPLAY_MISMATCH_SOURCE : LoadoutRules::SwapMismatchSource(in.want), id,
+                       done.wrong);
+    if (ending && end == LoadoutRules::ShowEnd::Ended)
+        ForgetDisplay(bot);
     return step;
 }
 
@@ -330,6 +455,106 @@ std::string PlanText(Player* bot)
     return out.str();
 }
 
+bool IsShown(Player const* bot)
+{
+    Show show;
+    return bot && FindShow(bot->GetGUID().GetCounter(), show) && !show.ending;
+}
+
+void ForgetDisplay(Player const* bot)
+{
+    if (!bot)
+        return;
+
+    uint32 const guid = bot->GetGUID().GetCounter();
+    {
+        std::shared_lock<std::shared_mutex> lock(ShownLock());
+        if (Shows().empty() || Shows().count(guid) == 0)
+            return;
+    }
+    std::unique_lock<std::shared_mutex> lock(ShownLock());
+    Shows().erase(guid);
+}
+
+std::string DisplayNow(Player* bot, bool on, uint32_t id)
+{
+    using LoadoutRules::DisplayCause;
+    using LoadoutRules::DisplayRefusal;
+    if (!bot)
+        return LoadoutRules::DisplayRefusalWord(DisplayRefusal::NotOwned);
+
+    if (!on)
+    {
+        // the show stays, ending, until its swap back ran (Converge forgets it then); an end that could not swap
+        // answers why (dead, combat, busy) and is retried at the next moment
+        MarkEnding(bot->GetGUID().GetCounter());
+        LoadoutRules::SwapStep const step = Converge(bot, -1, id, false, DisplayCause::Off);
+        if (LoadoutRules::ShowEndOf(step, false) != LoadoutRules::ShowEnd::Deferred)
+            return "";
+        return LoadoutRules::DisplayRefusalWord(LoadoutRules::DisplayDeferralOf(InputOf(bot, -1)));
+    }
+
+    LoadoutRules::DisplayInput in;
+    in.owned = OwnsBuild(bot);
+    in.pvpMap = OnPvpMap(bot);
+    in.alive = bot->IsAlive();
+    in.inCombat = bot->IsInCombat();
+    in.wearsPvp = WearsPvpSet(bot);
+    in.holdsPvp = !LoadoutStore::StoredSlots(bot, LoadoutStoreRules::PVP_SET).empty();
+    in.settled = bot->IsInWorld() && !bot->IsBeingTeleported();
+    DisplayRefusal const why = LoadoutRules::DisplayRefusalOf(in);
+    if (why != DisplayRefusal::None)
+    {
+        // a caller's request ShowPvpSet entered goes; a show whose set is on stays as it was (its end takes it off)
+        if (!in.wearsPvp)
+            ForgetDisplay(bot);
+        EventLog::Emit(bot, EventLog::EventType::Loadout, LoadoutRules::DisplayRefusedSource(why), id, 0);
+        return LoadoutRules::DisplayRefusalWord(why);
+    }
+
+    PutShow(bot->GetGUID().GetCounter(), Show{id, false});
+    Converge(bot, -1, id, false, DisplayCause::On);
+    return "";
+}
+
+std::string ShowPvpSet(Player* bot, bool on)
+{
+    using LoadoutRules::DisplayRefusal;
+    if (!bot || !GET_PLAYERBOT_AI(bot))
+        return LoadoutRules::DisplayRefusalWord(DisplayRefusal::NotOwned);
+
+    if (on)
+    {
+        // the checks of any thread; the world thread's run adds the set's (it reads the store)
+        LoadoutRules::DisplayInput in;
+        in.owned = OwnsBuild(bot);
+        in.pvpMap = OnPvpMap(bot);
+        in.alive = bot->IsAlive();
+        in.inCombat = bot->IsInCombat();
+        DisplayRefusal const why = LoadoutRules::DisplayRefusalOf(in);
+        if (why != DisplayRefusal::None)
+        {
+            EventLog::Emit(bot, EventLog::EventType::Loadout, LoadoutRules::DisplayRefusedSource(why), 0, 0);
+            return LoadoutRules::DisplayRefusalWord(why);
+        }
+        // the show is in force from the call: a status start before the operation runs ends it
+        PutShow(bot->GetGUID().GetCounter(), Show{0, false});
+    }
+    PlayerbotWorldThreadProcessor::instance().QueueOperation(std::make_unique<LoadoutSwapOperation>(
+        bot->GetGUID(), on ? LoadoutRules::DisplayCause::On : LoadoutRules::DisplayCause::Off));
+    return "";
+}
+
+void EndDisplay(Player* bot)
+{
+    // a show in force or an end not yet done (deferred): the swap back is queued again
+    if (!bot || !MarkEnding(bot->GetGUID().GetCounter()))
+        return;
+
+    PlayerbotWorldThreadProcessor::instance().QueueOperation(
+        std::make_unique<LoadoutSwapOperation>(bot->GetGUID(), LoadoutRules::DisplayCause::Ended));
+}
+
 void QueueConverge(Player* bot)
 {
     if (!bot || !GET_PLAYERBOT_AI(bot))
@@ -344,7 +569,7 @@ void OnMapChanged(Player* bot)
         return;
 
     uint8 const want = WantedGroup(bot);
-    if (bot->GetActiveSpec() == want && (want || !WearsPvpSet(bot)))
+    if (bot->GetActiveSpec() == want && (want || !WearsPvpSet(bot) || IsShown(bot)))
         return;
 
     QueueConverge(bot);

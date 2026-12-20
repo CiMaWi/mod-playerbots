@@ -377,6 +377,24 @@ void Swap(ChatHandler* handler, Player* bot, std::vector<std::string> const& res
     handler->SendSysMessage(out.str());
 }
 
+// display <bot> on|off (WLO9): the display interface's body now, rows id 1: ok when it showed (on) or the show ended
+// (off), none with the reason word when it did not show or its end was deferred (dead, combat, busy)
+void Display(ChatHandler* handler, Player* bot, std::vector<std::string> const& rest)
+{
+    if (rest.empty() || (rest[0] != "on" && rest[0] != "off"))
+    {
+        handler->SendErrorMessage("LOADOUT check {}: error, display needs on or off", bot->GetName());
+        return;
+    }
+    bool const on = rest[0] == "on";
+    std::string const why = DisplayNow(bot, on, 1);
+    // the word `refused` stays out of the reply: the scenario runner reads it in a stimulus's answer as a refusal of
+    // the command itself; "none" is the verdict of a show that did not start (the reason follows as `why`)
+    handler->PSendSysMessage("LOADOUT check {}: {}, display {} wears={} active={} why={}", bot->GetName(),
+                             why.empty() ? "ok" : "none", rest[0], WearsPvpSet(bot) ? 1 : 0,
+                             uint32(bot->GetActiveSpec()), why.empty() ? "-" : why);
+}
+
 // context <bot> [prep]: ok when the active group is the one the bot's place wants (with prep: and the bot's
 // battleground or arena still in its preparation, the gates closed)
 void Context(ChatHandler* handler, Player* bot, std::vector<std::string> const& rest)
@@ -853,7 +871,8 @@ void Usage(ChatHandler* handler)
 {
     handler->SendErrorMessage(
         "Usage: playerbots loadout show <bot> | check <bot> [<level>] | rank <bot> | reset <bot> [<g1> <g2>] | stamp "
-        "<bot> <1|2> cap <n> | pvpspec <bot> <n>|other | swap <bot> pvp|pve | context <bot> [prep] | login <bot> | "
+        "<bot> <1|2> cap <n> | pvpspec <bot> <n>|other | swap <bot> pvp|pve | display <bot> on|off | context <bot> "
+        "[prep] | login <bot> | "
         "items <bot> [<slot>] | plan <bot> | trip <bot> home [pve]|entered [some]|back|again|granted | store|restore "
         "<bot> "
         "<slot>|all "
@@ -881,7 +900,7 @@ bool HandleCommand(ChatHandler* handler, char const* args)
     // gear (WLO8): only on a lab (the gate of lab copies)
     bool const moves = verb == "store" || verb == "restore" || verb == "mark" || verb == "unmark" || verb == "swap";
     bool const bagMoves = verb == "take" || verb == "bag";
-    if ((moves || bagMoves || verb == "delete" || verb == "trip") && !LabCopyMgr::IsLabServer())
+    if ((moves || bagMoves || verb == "delete" || verb == "trip" || verb == "display") && !LabCopyMgr::IsLabServer())
     {
         handler->SendErrorMessage("LOADOUT check {}: error, {} is test-only: only on a lab server", botName, verb);
         return false;
@@ -908,6 +927,8 @@ bool HandleCommand(ChatHandler* handler, char const* args)
         SetPvpSpec(handler, bot, rest);
     else if (verb == "swap")
         Swap(handler, bot, rest);
+    else if (verb == "display")
+        Display(handler, bot, rest);
     else if (verb == "context")
         Context(handler, bot, rest);
     else if (verb == "login")
