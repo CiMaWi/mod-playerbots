@@ -162,20 +162,25 @@ bool DestroyForLoot(PlayerbotAI* botAI, AiObjectContext* context, uint32 lootWor
 // for lack of room sets leftWorth (its worth) and counts as lost only at the open that first leaves its target
 // (alreadyLeft false; upkeep WU36).
 bool MakeRoomForLoot(Player* bot, AiObjectContext* context, ItemTemplate const* proto, uint32 count, bool alreadyLeft,
-                     std::optional<uint32>& leftWorth)
+                     std::optional<uint32>& leftWorth, uint32& reserved)
 {
     WorldTravel::SlotMeasure& measure = context->GetValue<WorldTravel::SlotMeasure>("slot measure")->RefGet();
     ItemPosCountVec dest;
     InventoryResult const result = bot->CanStoreNewItem(INVENTORY_SLOT_BAG_0, NULL_SLOT, dest, proto->ItemId, count);
-    if (result == EQUIP_ERR_OK)
+    // The slots this store newly takes; the live bag does not yet count the response's earlier queued stores
+    // (reserved), so a slot one of them will take is not free for this item (PW16: the core refused what the loop had
+    // queued)
+    float slots = NewSlotsFor(bot, dest);
+    if (result == EQUIP_ERR_OK &&
+        LootInteraction::FitsAfterQueued(WorldTravel::FreeGeneralSlots(bot), reserved, static_cast<uint32>(slots)))
     {
-        WorldTravel::AddLootSlots(
-            measure, getMSTime(),
-            WorldTravel::LootSlotsFilled(proto->Quality == ITEM_QUALITY_POOR, NewSlotsFor(bot, dest)));
+        reserved += static_cast<uint32>(slots);
+        WorldTravel::AddLootSlots(measure, getMSTime(),
+                                  WorldTravel::LootSlotsFilled(proto->Quality == ITEM_QUALITY_POOR, slots));
         return true;
     }
 
-    if (result != EQUIP_ERR_INVENTORY_FULL)
+    if (result != EQUIP_ERR_OK && result != EQUIP_ERR_INVENTORY_FULL)
         return false;
 
     ItemUsage const usage = AI_VALUE2(ItemUsage, "item usage", proto->ItemId);
@@ -190,10 +195,15 @@ bool MakeRoomForLoot(Player* bot, AiObjectContext* context, ItemTemplate const* 
         dest.clear();
         if (bot->CanStoreNewItem(INVENTORY_SLOT_BAG_0, NULL_SLOT, dest, proto->ItemId, count) == EQUIP_ERR_OK)
         {
-            WorldTravel::AddLootSlots(
-                measure, getMSTime(),
-                WorldTravel::LootSlotsFilled(proto->Quality == ITEM_QUALITY_POOR, NewSlotsFor(bot, dest)));
-            return true;
+            slots = NewSlotsFor(bot, dest);
+            if (LootInteraction::FitsAfterQueued(WorldTravel::FreeGeneralSlots(bot), reserved,
+                                                 static_cast<uint32>(slots)))
+            {
+                reserved += static_cast<uint32>(slots);
+                WorldTravel::AddLootSlots(measure, getMSTime(),
+                                          WorldTravel::LootSlotsFilled(proto->Quality == ITEM_QUALITY_POOR, slots));
+                return true;
+            }
         }
     }
 
@@ -505,6 +515,7 @@ bool StoreLootAction::Execute(Event event)
     uint32 gold = 0;
     uint8 items = 0;
     uint8 autostored = 0;
+    uint32 reserved = 0;  // the new slots this response's queued stores will take (FitsAfterQueued)
 
     p.rpos(0);
     if (p.size() < 9)
@@ -596,7 +607,7 @@ bool StoreLootAction::Execute(Event event)
         {
             std::optional<uint32> leftWorth;
             uint32 const freeBefore = traced ? WorldTravel::FreeGeneralSlots(bot) : 0;
-            bool const room = MakeRoomForLoot(bot, context, proto, itemcount, alreadyLeft, leftWorth);
+            bool const room = MakeRoomForLoot(bot, context, proto, itemcount, alreadyLeft, leftWorth, reserved);
             if (traced)
             {
                 // reason: fits (stored without a destroy), destroyed (a destroy freed the slot), left (no room made)
@@ -610,6 +621,7 @@ bool StoreLootAction::Execute(Event event)
                                     {"before", static_cast<float>(freeBefore)},
                                     {"after", static_cast<float>(freeAfter)},
                                     {"queued", static_cast<float>(autostored + (room ? 1 : 0))},
+                                    {"reserved", static_cast<float>(reserved)},
                                     {"count", static_cast<float>(itemcount)}},
                                    generation);
             }

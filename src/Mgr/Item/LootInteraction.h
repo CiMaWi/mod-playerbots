@@ -189,6 +189,16 @@ inline uint32_t FreeAfterStore(uint32_t freeSlots, uint32_t stored)
     return freeSlots > stored ? freeSlots - stored : 0;
 }
 
+// The slots a response's own queued stores still owe (planner PW16): the loop weighs one item at a time against the
+// live bag, which cannot see the stores it queued (each runs later), so after one destroy every later item saw the same
+// free slot. An item taking newSlots fits when the live free slots, less the slots earlier queued stores of this
+// response will take, cover it. One that stacks (newSlots 0) always fits; with nothing reserved the live check is exact
+// (it also covers a free slot in a special bag that the general count does not see)
+inline bool FitsAfterQueued(uint32_t liveFree, uint32_t reserved, uint32_t newSlots)
+{
+    return newSlots == 0 || reserved == 0 || liveFree >= reserved + newSlots;
+}
+
 // The response disposition and matching core close share this seam with the offline adapter. A target left for room
 // stays as left; a game object with nothing stored keeps its time backoff; anything else is done and removed. The
 // transaction's own window is held open holdMs (ReleaseWhenDue releases it); a stale or unsolicited response's window
