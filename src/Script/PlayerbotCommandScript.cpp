@@ -67,6 +67,7 @@
 #include "LabCopies.h"
 #include "LadderMgr.h"
 #include "LightweightPerf.h"
+#include "Loadout.h"
 #include "MailCommands.h"
 #include "MapMgr.h"
 #include "MatchLog.h"
@@ -524,6 +525,8 @@ public:
             {"aw", playerbotsAwCommandTable},
             {"combat", playerbotsCombatCommandTable},
             {"fixture", Fixture::HandleCommand, SEC_GAMEMASTER, Console::Yes},
+            // Loadouts WLO1b: a bot's talent groups (read only)
+            {"loadout", Loadout::HandleCommand, SEC_GAMEMASTER, Console::Yes},
             {"watch", playerbotsWatchCommandTable},
             // Awareness-3 AT3b: a player's own scene recording (only reads the player and the world)
             {"scene", Scene::HandleCommand, SEC_PLAYER, Console::Yes},
