@@ -1401,6 +1401,11 @@ void AwayByMap()
               !NoPlan(std::vector<PlanShare>{{true, true}, {false, true}}) &&
               NoPlan(std::vector<PlanShare>{{false, false}, {false, false}}),
           "no plan: the group ends when no member on the plan's map has an order, whatever those off it have");
+    Check(
+        !NoPlan(std::vector<PlanShare>{{false, false}, {false, false}}, true) && !NoPlan({}, true) &&
+            !NoPlan(std::vector<PlanShare>{{false, true}}, true),
+        "no plan (WSL3g-fix): a member waited out (left out of the plan, away with work) keeps the group (mutant: the "
+        "plan after the wait ends it at once)");
 
     Tuning const tuning;
     Member member;

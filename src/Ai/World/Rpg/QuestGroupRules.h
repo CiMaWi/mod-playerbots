@@ -378,11 +378,14 @@ struct PlanShare
 constexpr char const* NO_PLAN_CAUSE = "no_plan";  // the group's end (`QuestGroup ended`, cause no_plan)
 
 // No plan, no group: true when the plan gives no member on its map an order (also for no member); the group ends and
-// each member plans alone again. A member's no-option answer asks the plan anew first (the board's)
-inline bool NoPlan(std::span<PlanShare const> shares)
+// each member plans alone again. A member's no-option answer asks the plan anew first (the board's). WSL3g-fix
+// (WS13b, WS.84): `leftOut`, a member waited out (away with work at the stop, left out of the plans after WaitSeconds)
+// is still the group's and its work the group's plan, so the group does not end until it is back or leaves
+// (AwaySeconds)
+inline bool NoPlan(std::span<PlanShare const> shares, bool leftOut = false)
 {
-    return std::none_of(shares.begin(), shares.end(),
-                        [](PlanShare const& share) { return !share.offMap && share.ordered; });
+    return !leftOut && std::none_of(shares.begin(), shares.end(),
+                                    [](PlanShare const& share) { return !share.offMap && share.ordered; });
 }
 
 // A member off its plan's map is away like one on an errand: its quest goal (the trip to the group's stop) counts as

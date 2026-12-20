@@ -132,14 +132,14 @@ struct Plan
 };
 
 // WS20f (WS.84): no plan, no group (QuestGroupRules::NoPlan over the plan's shares): no member on the plan's map has
-// an order, also a plan of no member
-inline bool NoPlan(Plan const& plan)
+// an order, also a plan of no member; `leftOut`: a member waited out is still the group's (QuestGroupRules::NoPlan)
+inline bool NoPlan(Plan const& plan, bool leftOut = false)
 {
     std::array<QuestGroupRules::PlanShare, MAX_MEMBERS> shares{};
     std::size_t const count = std::min(plan.members.size(), MAX_MEMBERS);
     for (std::size_t i = 0; i < count; ++i)
         shares[i] = {plan.members[i].offMap, !plan.members[i].route.orders.empty()};
-    return QuestGroupRules::NoPlan(std::span<QuestGroupRules::PlanShare const>(shares.data(), count));
+    return QuestGroupRules::NoPlan(std::span<QuestGroupRules::PlanShare const>(shares.data(), count), leftOut);
 }
 
 namespace Detail
@@ -461,18 +461,58 @@ inline bool Seeks(QuestOrder const& order)
     return !order.expected.empty() || order.stop == QuestStopKind::Service || order.stop == QuestStopKind::Far;
 }
 
-// WS20f3 (WS.84): a member's share that seeks nothing at any stop is no order. Its route is emptied (its figure stays
-// idle), so the member answers no option, which asks the group's plan anew (QuestGroupBoard::NoteNoOptions); a plan
-// that gives no member on its map an order ends the group (NoPlan). A share with one stop that seeks something keeps
-// every stop
-inline void DropUnhelped(MemberRoute& route)
+// WS20f (WS.84): the group's stop a member off the plan's map travels to: the route's first stop, past a service stop
+// when a quest or far stop follows; none without a route
+inline QuestOrder const* GroupStop(Goals::RoutePlan const& route)
+{
+    auto const stop = std::find_if(route.orders.begin(), route.orders.end(),
+                                   [](QuestOrder const& order) { return order.stop != QuestStopKind::Service; });
+    if (stop != route.orders.end())
+        return &*stop;
+    return route.orders.empty() ? nullptr : &route.orders.front();
+}
+
+// The share of a member with nothing to do in the plan: one far order, the way to the group's stop (its node and
+// place; no work of its own there), so it starts from any map (NextOrderOnMap passes a far stop) and ends on arrival;
+// no figure (idle). A member off the plan's map gets it (WS20f), and one on it whose share seeks nothing (Along)
+inline MemberRoute FarShare(QuestOrder const& stop)
+{
+    QuestOrder order;
+    order.word = QuestOrderWord::Way;
+    order.end = QuestOrderEnd::Arrived;
+    order.stop = QuestStopKind::Far;
+    order.node = stop.node;
+    order.mapId = stop.mapId;
+    order.x = stop.x;
+    order.y = stop.y;
+    order.z = stop.z;
+    order.cell = stop.cell;
+    MemberRoute route;
+    route.orders.push_back(order);
+    route.help.push_back(true);
+    route.party.push_back(false);
+    route.stops.push_back(0.0f);
+    route.idle = true;
+    return route;
+}
+
+// WSL3g-fix (WS.46, WS.48, WS.84; replaces WS20f3's empty share): a member's share that seeks nothing at any stop (a
+// help share at a mate's drop, object, take or hand-in) is the way to the group's stop, the share a member off the
+// map gets: the member goes with the group and has no work there, the walk ends on arrival, then it answers no option
+// once per inputs (QuestGroupBoard::NoteNoOptions). A share with one stop that seeks something keeps every stop. Its
+// time and worth stay the projection's
+inline void Along(MemberRoute& route, Goals::RoutePlan const& plan)
 {
     if (route.orders.empty() || std::any_of(route.orders.begin(), route.orders.end(), Seeks))
         return;
-    route.orders.clear();
-    route.help.clear();
-    route.party.clear();
-    route.stops.clear();
+    QuestOrder const* const stop = GroupStop(plan);
+    if (!stop)
+        return;
+    float const minutes = route.minutes;
+    float const worth = route.worth;
+    route = FarShare(*stop);
+    route.minutes = minutes;
+    route.worth = worth;
 }
 }  // namespace Detail
 
@@ -812,7 +852,7 @@ inline Plan BuildOn(TravelGraph const& graph, NodeTargets const& targets, std::s
                 nearShares[i].orders.front().end = QuestOrderEnd::Time;
         }
         if (!alone)
-            DropUnhelped(nearShares[i]);  // WS20f3: a share that seeks nothing is no order
+            Along(nearShares[i], result.route);  // WSL3g-fix: a share that seeks nothing goes to the group's stop
         result.members[i].route = std::move(nearShares[i]);
     }
     for (std::size_t f = 0; f < result.route.farRoutes.size(); ++f)
@@ -825,41 +865,6 @@ inline Plan BuildOn(TravelGraph const& graph, NodeTargets const& targets, std::s
             result.members[i].farShares.push_back(std::move(projected[i]));
     }
     return result;
-}
-
-// WS20f (WS.84): the group's stop a member off the plan's map travels to: the route's first stop, past a service stop
-// when a quest or far stop follows; none without a route
-inline QuestOrder const* GroupStop(Goals::RoutePlan const& route)
-{
-    auto const stop = std::find_if(route.orders.begin(), route.orders.end(),
-                                   [](QuestOrder const& order) { return order.stop != QuestStopKind::Service; });
-    if (stop != route.orders.end())
-        return &*stop;
-    return route.orders.empty() ? nullptr : &route.orders.front();
-}
-
-// The share of a member off the plan's map: one far order, the way to the group's stop (its node and place; no work of
-// its own there, which the plan on that map gives it), so it starts from any map (NextOrderOnMap passes a far stop);
-// no figure (idle)
-inline MemberRoute FarShare(QuestOrder const& stop)
-{
-    QuestOrder order;
-    order.word = QuestOrderWord::Way;
-    order.end = QuestOrderEnd::Arrived;
-    order.stop = QuestStopKind::Far;
-    order.node = stop.node;
-    order.mapId = stop.mapId;
-    order.x = stop.x;
-    order.y = stop.y;
-    order.z = stop.z;
-    order.cell = stop.cell;
-    MemberRoute route;
-    route.orders.push_back(order);
-    route.help.push_back(true);
-    route.party.push_back(false);
-    route.stops.push_back(0.0f);
-    route.idle = true;
-    return route;
 }
 
 // The held stop's map: the held far order's, else the held node's; none without a held stop

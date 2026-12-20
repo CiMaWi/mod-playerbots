@@ -338,15 +338,18 @@ std::string OrdersText(Goals::RoutePlan const& route)
     return out;
 }
 
-// Every member's projection covers every stop of the route and of each far route; its worth is its stops'. WS20f3: or
-// it is empty and idle, a share that sought nothing at any stop (GroupRoute::Detail::DropUnhelped; when that holds is
-// invariant 3's, MapsAcross)
+// Every member's projection covers every stop of the route and of each far route; its worth is its stops'. WSL3g-fix:
+// or it is the way to the group's stop (one far order there, idle), a share that sought nothing at any stop
+// (GroupRoute::Detail::Along; when that holds is invariant 3's, MapsAcross)
 bool Covers(GroupRoute::Plan const& plan, std::string& why)
 {
     for (GroupRoute::MemberShare const& member : plan.members)
     {
-        if (member.route.orders.empty() && member.route.help.empty() && member.route.party.empty() &&
-            member.route.stops.empty() && member.route.idle && member.route.worth == 0.0f && !plan.route.orders.empty())
+        QuestOrder const* const stop = GroupRoute::Detail::GroupStop(plan.route);
+        if (stop && member.route.orders.size() == 1 && member.route.orders[0].stop == QuestStopKind::Far &&
+            member.route.orders[0].node == stop->node && member.route.orders[0].expected.empty() &&
+            member.route.help.size() == 1 && member.route.idle && member.route.worth == 0.0f &&
+            stop->stop != QuestStopKind::Far)
             continue;
         float sum = 0.0f;
         for (float const stop : member.route.stops)
@@ -700,10 +703,19 @@ void HelpNothing()
         return GroupRoute::Build(world.graph, *world.targets, members);
     };
     GroupRoute::Plan const handIn = plan({done});
-    Check(!handIn.route.orders.empty() && handIn.members.size() == 2 && !handIn.members[0].route.orders.empty() &&
-              handIn.members[1].route.orders.empty() && handIn.members[1].route.idle && !GroupRoute::NoPlan(handIn),
-          "help nothing: a mate's hand-in alone is no order for the helper, and the group goes on (mutant: the help "
-          "order that seeks nothing kept)");
+    std::string along;
+    bool const goes = !handIn.route.orders.empty() && handIn.members.size() == 2 &&
+                      !handIn.members[0].route.orders.empty() && handIn.members[1].route.orders.size() == 1 &&
+                      handIn.members[1].route.orders[0].stop == QuestStopKind::Far &&
+                      handIn.members[1].route.orders[0].word == QuestOrderWord::Way &&
+                      handIn.members[1].route.orders[0].end == QuestOrderEnd::Arrived &&
+                      handIn.members[1].route.orders[0].node == handIn.route.orders.front().node &&
+                      handIn.members[1].route.orders[0].expected.empty() && handIn.members[1].route.idle &&
+                      !GroupRoute::NoPlan(handIn) && Covers(handIn, along);
+    Check(goes,
+          "help nothing (WSL3g-fix): a mate's hand-in alone is the helper's way to the group's stop, one far "
+          "order that ends on arrival, and the group goes on (mutant: the share emptied, WS20f3) " +
+              along);
     GroupRoute::Plan const mixed = plan({Slot(FIRST_QUEST), done});
     std::string why;
     bool const helps = mixed.members.size() == 2 &&

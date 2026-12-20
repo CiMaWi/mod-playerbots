@@ -708,6 +708,7 @@ QuestGroupBoard::Share QuestGroupBoard::Write(uint32 group, uint64 member, std::
     std::vector<uint64> jobRoster;
     uint8 jobAway = 0;
     uint8 jobAsker = 0;      // WS20f2: the purpose asker (bit i: jobRoster[i])
+    bool leftOut = false;    // WSL3g-fix: a member waited out is left out of the job (still the group's)
     uint32 jobReviewed = 0;  // WS13c: the members whose break the job reviews (bit i: jobRoster[i])
     std::vector<uint8> jobLevels;
     bool moving = false;
@@ -862,7 +863,10 @@ QuestGroupBoard::Share QuestGroupBoard::Write(uint32 group, uint64 member, std::
             {
                 State::Member const& mate = entry.members[guid];
                 if (!mate.inputs.snapshot || (mate.away && mate.waitedOut))
+                {
+                    leftOut = leftOut || (mate.inputs.snapshot && mate.away && mate.waitedOut);
                     continue;
+                }
                 if ((mate.away || mate.partyAway) && jobRoster.size() < 8)
                     jobAway |= static_cast<uint8>(1u << jobRoster.size());
                 if (entry.asker && ObjectGuid(guid).GetCounter() == entry.asker && jobRoster.size() < 8)
@@ -913,7 +917,7 @@ QuestGroupBoard::Share QuestGroupBoard::Write(uint32 group, uint64 member, std::
     if (jobReviewed)
         social = SocialOf(jobRoster, jobLevels, ObjectAccessor::FindConnectedPlayer(ObjectGuid(member)));
     bool const posted = Planner::Pool().Post(
-        [this, group, job, token, inputSeq, moving, leftNode, held, heldFar, serviceLeft, jobAway, jobAsker,
+        [this, group, job, token, inputSeq, moving, leftOut, leftNode, held, heldFar, serviceLeft, jobAway, jobAsker,
          jobReviewed, tuning, jobRoster = std::move(jobRoster), asked = std::move(asked), social = std::move(social),
          data = std::move(data), route = std::move(route)]
         {
@@ -928,7 +932,7 @@ QuestGroupBoard::Share QuestGroupBoard::Write(uint32 group, uint64 member, std::
                     // stop leads the route while the members' needs list it
                     // WS20f2 (WS.84): a build that gives no plan (bad input, data not ready) is no answer (`failed`)
                     // and ends nothing; only a plan of every member whose shares give no member on its map an order
-                    // ends the group (GroupRoute::NoPlan)
+                    // ends the group (GroupRoute::NoPlan); WSL3g-fix: not while a member waited out is left out
                     Planner::GroupRoute::Plan plan =
                         BuildMembers(data, route, asked, leftNode, held, false, jobAway, serviceLeft, true,
                                      heldFar ? &*heldFar : nullptr, jobAsker);
@@ -939,7 +943,7 @@ QuestGroupBoard::Share QuestGroupBoard::Write(uint32 group, uint64 member, std::
                         published->roster = jobRoster;
                         published->away = jobAway;
                         published->moved = moving;
-                        published->noPlan = Planner::GroupRoute::NoPlan(plan);
+                        published->noPlan = Planner::GroupRoute::NoPlan(plan, leftOut);
                         for (size_t i = 0; i < count && i < 8; ++i)
                             if (plan.members[i].offMap)
                                 published->offMap |= static_cast<uint8>(1u << i);
