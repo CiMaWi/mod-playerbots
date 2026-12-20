@@ -486,7 +486,9 @@ Unit* PickCast(PlayerbotAI* botAI, uint32 toolId)
         }
 
         SpellInfo const* const info = run.spell->GetSpellInfo();
-        Unit* castTarget = run.spell->m_targets.GetUnitTarget();
+        // By guid, not the spell's target pointer: another unit's cast refreshes that pointer only at its own
+        // spell update, so it can point at a unit already removed (MCL6, the census crash)
+        Unit* castTarget = botAI->GetUnit(run.spell->m_targets.GetUnitTargetGUID());
         if (!castTarget)
             castTarget = unit;
         Candidate& c = casts[count];

@@ -2444,7 +2444,7 @@ Unit* DefensiveAimedAt(Unit* enemy)
 {
     for (CurrentSpellTypes const type : {CURRENT_GENERIC_SPELL, CURRENT_CHANNELED_SPELL})
         if (Spell* const spell = enemy->GetCurrentSpell(type))
-            if (Unit* const target = spell->m_targets.GetUnitTarget())
+            if (Unit* const target = ObjectAccessor::GetUnit(*enemy, spell->m_targets.GetUnitTargetGUID()))
                 return target;
 
     return enemy->GetVictim();
