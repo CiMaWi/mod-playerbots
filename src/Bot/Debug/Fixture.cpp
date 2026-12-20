@@ -373,6 +373,35 @@ void PvpSet(ChatHandler* handler, Player* bot, std::string const& rest)
     handler->SendSysMessage(reply);
 }
 
+// honor <bot> <honor> [<arena points>] (loadouts WLO6a, test-only, a lab's): the bot's honor points, and its arena
+// points when given, set to those values (the PvP buy pick's wallet). `FIXTURE honor <bot>: ok, honor <n> arena points
+// <n>`
+void Honor(ChatHandler* handler, Player* bot, std::string const& rest)
+{
+    if (!LabCopyMgr::IsLabServer())
+    {
+        handler->PSendSysMessage("FIXTURE honor {}: error, test-only: only on a lab server", bot->GetName());
+        return;
+    }
+
+    std::istringstream words(rest);
+    uint32 honor = 0;
+    uint32 points = bot->GetArenaPoints();
+    if (!(words >> honor))
+    {
+        handler->PSendSysMessage("FIXTURE honor {}: error, usage honor <bot> <honor> [<arena points>]", bot->GetName());
+        return;
+    }
+
+    words >> points;
+    bot->SetHonorPoints(honor);
+    bot->SetArenaPoints(points);
+    std::string const reply = Acore::StringFormat("FIXTURE honor {}: ok, honor {} arena points {}", bot->GetName(),
+                                                  bot->GetHonorPoints(), bot->GetArenaPoints());
+    LOG_INFO("playerbots", "Loadout fixture (test-only): {}", reply);
+    handler->SendSysMessage(reply);
+}
+
 void Show(ChatHandler* handler, Player* bot)
 {
     uint32 const cls = bot->getClass();
@@ -474,7 +503,8 @@ bool HandleCommand(ChatHandler* handler, char const* args)
     {
         handler->SendErrorMessage(
             "Usage: playerbots fixture spec <bot> <name>|list | spells <bot> | gear <bot> | "
-            "show <bot> | check <bot> <name> [gear] | pvpset <bot> [<tier>|items <entry>,..]");
+            "show <bot> | check <bot> <name> [gear] | pvpset <bot> [<tier>|items <entry>,..] | honor <bot> <honor> "
+            "[<arena points>]");
         return false;
     }
     Player* bot = ObjectAccessor::FindPlayerByName(botName, true);
@@ -492,6 +522,8 @@ bool HandleCommand(ChatHandler* handler, char const* args)
         Gear(handler, bot);
     else if (verb == "pvpset")
         PvpSet(handler, bot, rest);
+    else if (verb == "honor")
+        Honor(handler, bot, rest);
     else if (verb == "show")
         Show(handler, bot);
     else if (verb == "check" && !rest.empty())
@@ -508,7 +540,8 @@ bool HandleCommand(ChatHandler* handler, char const* args)
     {
         handler->SendErrorMessage(
             "Usage: playerbots fixture spec <bot> <name>|list | spells <bot> | gear <bot> | "
-            "show <bot> | check <bot> <name> [gear] | pvpset <bot> [<tier>|items <entry>,..]");
+            "show <bot> | check <bot> <name> [gear] | pvpset <bot> [<tier>|items <entry>,..] | honor <bot> <honor> "
+            "[<arena points>]");
         return false;
     }
     return true;

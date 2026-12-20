@@ -261,6 +261,13 @@
             "success": "loadout-swap: \\d+ passed, 0 failed"
         },
         {
+            "file": "loadout-buy-selftest.cpp",
+            "includes": [
+                "src/Bot/Factory"
+            ],
+            "success": "loadout-buy: \\d+ passed, 0 failed"
+        },
+        {
             "file": "loadout-store-selftest.cpp",
             "includes": [
                 "src/Bot/Factory"

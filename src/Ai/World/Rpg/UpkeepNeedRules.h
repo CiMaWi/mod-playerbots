@@ -142,7 +142,9 @@ enum class NeedOrder : std::uint8_t
     Pet,  // a hunter's pet (WU21b) and its stable (WU21c)
     Use,  // item use WI9b: the potions, elixirs, scrolls and bandages demand wants, from the gold above the reserve
     Profession,  // professions WR4a: learn, rank and tools
-    Market       // auction house WA4a: the buy list's lines, last, from the gold above the reserve the use items leave
+    Market,      // auction house WA4a: the buy list's lines, from the gold above the reserve the use items leave
+    PvpGear      // loadouts WLO6a: the PvP item to buy next, last, from the gold above the reserve (honor, arena points
+                 // and marks are the bot's own and not funded here)
 };
 
 // What a profession need asks for
@@ -198,6 +200,13 @@ struct Need
     // professions: the skill line, and whether the spell is a first learn, a rank or (item) a tool
     std::uint16_t skill{0};
     ProfessionStep step{ProfessionStep::Learn};
+    // PvP gear: the currencies the item costs besides the gold (`copper`), the equipment slot it goes to, the score it
+    // gains over the set's item
+    std::uint32_t honor{0};
+    std::uint32_t arenaPoints{0};
+    std::uint32_t marks{0};
+    std::uint8_t gearSlot{0};
+    float gain{0.0f};
 };
 
 // What a riding rank is worth to the bot now
@@ -242,6 +251,20 @@ struct MarketWant
     std::uint64_t copper{0};  // at the typical unit price
 };
 
+// The PvP item a bot buys next (loadouts WLO6a, LoadoutRules::PickBuys): what it costs and where it goes. The bot holds
+// the honor, arena points and marks (the pick checked); the gold is funded last
+struct PvpWant
+{
+    std::uint32_t item{0};
+    std::uint64_t copper{0};  // the gold the vendor charges
+    std::uint32_t honor{0};
+    std::uint32_t arenaPoints{0};
+    std::uint32_t marks{0};
+    std::uint32_t vendor{0};  // 0 unknown (WLO6b)
+    std::uint8_t slot{0};
+    float gain{0.0f};
+};
+
 // Demand's food, water or poison (WU37a, WU.27, ItemUse::StockWantOf): the items a persistent bot buys of the kind,
 // the strongest first, each with the units it may buy (a rogue's poison: its hand's share of the one stock), and the
 // usable units demand counts held. The need keeps the urgency, the reserve and the funding. Not answered: the kind's
@@ -278,6 +301,7 @@ struct NeedRates
     std::uint16_t secondWaits{0};  // the path's second choice holds this craft's learn back; 0: none
     std::uint32_t pathFood{0};     // units of food the path's queue cooks from what the bot holds (WR15): food stock
     std::vector<MarketWant> marketWants;  // the buy list's priced lines, in owner order (AddMarketNeeds)
+    std::vector<PvpWant> pvpWants;        // the PvP items to buy, largest gain first (AddPvpGearNeeds)
 };
 
 struct NeedList
@@ -1958,6 +1982,39 @@ inline void AddMarketNeeds(NeedList& list, NeedRates const& rates)
     }
 }
 
+// The PvP picks (loadouts WLO6a, NeedRates::pvpWants), one need each: never in the reserve or the shortfall, funded
+// after the market from the gold above the reserve. The vendor decides whether it is worth a trip of its own: with a
+// known vendor the need is due (PvpErrandDue), without one it joins a trip that passes
+inline void AddPvpGearNeeds(NeedList& list, NeedRates const& rates)
+{
+    for (PvpWant const& want : rates.pvpWants)
+    {
+        if (!want.item)
+            continue;
+        Need need;
+        need.order = NeedOrder::PvpGear;
+        need.kind = UpkeepKind::Gold;
+        need.units = 1;
+        need.copper = want.copper;
+        need.item = want.item;
+        need.vendor = want.vendor;
+        need.honor = want.honor;
+        need.arenaPoints = want.arenaPoints;
+        need.marks = want.marks;
+        need.gearSlot = want.slot;
+        need.gain = want.gain;
+        need.due = want.vendor != 0;
+        need.without = "keeps its gear";
+        list.needs.push_back(need);
+    }
+}
+
+// A PvP purchase worth a trip of its own: a known vendor and its gold funded whole (the currencies are held)
+constexpr bool PvpErrandDue(Need const& need)
+{
+    return need.order == NeedOrder::PvpGear && need.due && need.vendor && need.funded >= need.copper;
+}
+
 // A share buys something of its need (PN32): class training the cheapest waiting spell, a weapon skill its whole
 // price; the other needs buy what a share pays (a repair in part, stocks by the lot; their stops judge the rest)
 inline bool ShareBuys(Need const& need, std::uint64_t share)
@@ -1981,7 +2038,8 @@ inline void Fund(NeedList& list)
     std::uint64_t above = list.money > list.reserve ? list.money - list.reserve : 0;
     for (Need& need : list.needs)
     {
-        bool const aboveOnly = need.order == NeedOrder::Use || need.order == NeedOrder::Market;
+        bool const aboveOnly =
+            need.order == NeedOrder::Use || need.order == NeedOrder::Market || need.order == NeedOrder::PvpGear;
         std::uint64_t const share = std::min(need.copper, aboveOnly ? std::min(left, above) : left);
         need.funded = ShareBuys(need, share) ? share : 0;
         left -= need.funded;
@@ -2167,7 +2225,7 @@ inline std::uint64_t MarketKept(NeedList const& list)
     std::uint64_t useFunded = 0;
     for (Need const& need : list.needs)
     {
-        if (need.order == NeedOrder::Market)
+        if (need.order == NeedOrder::Market || need.order == NeedOrder::PvpGear)
             continue;
         before += need.funded;
         useFunded += need.order == NeedOrder::Use ? need.funded : 0;
@@ -2218,6 +2276,7 @@ inline NeedList ComputeNeeds(Snapshot const& snapshot, UpkeepIndex const& index,
             need.due = need.due && PetSwapPayable(list.money, list.reserve, need.copper);
     AddUseNeeds(list, index, snapshot, rates);
     AddMarketNeeds(list, rates);
+    AddPvpGearNeeds(list, rates);
     Fund(list);
     return list;
 }
@@ -2234,8 +2293,9 @@ inline std::string Money(std::uint64_t copper)
 
 inline char const* OrderWord(NeedOrder order)
 {
-    constexpr std::array<char const*, 10> WORDS = {"repair", "training", "ammo", "food and water", "reagents",
-                                                   "riding", "pet",      "use",  "profession",     "market"};
+    constexpr std::array<char const*, 11> WORDS = {"repair",     "training", "ammo",    "food and water",
+                                                   "reagents",   "riding",   "pet",     "use",
+                                                   "profession", "market",   "pvp gear"};
     return WORDS[static_cast<std::size_t>(order)];
 }
 
@@ -2256,6 +2316,10 @@ inline std::string Describe(Need const& need)
                     std::to_string(i < need.useUnits.size() ? need.useUnits[i] : need.units);
     if (need.vendor)
         text += ", vendor " + std::to_string(need.vendor);
+    if (need.order == NeedOrder::PvpGear)
+        text += ", honor " + std::to_string(need.honor) + ", ap " + std::to_string(need.arenaPoints) + ", marks " +
+                std::to_string(need.marks) + ", slot " + std::to_string(need.gearSlot) + ", gain " +
+                std::to_string(need.gain);
     if (need.trainer)
         text += ", trainer " + std::to_string(need.trainer);
     if (need.order == NeedOrder::Training)

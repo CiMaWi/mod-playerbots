@@ -108,6 +108,11 @@ public:
     // Startup (world DB and DBC stores loaded, before any map runs): catalogue and every loadout row. Nothing when off
     void Load();
     bool IsLoaded() const { return _loaded; }
+    // The catalogue's items by tier (loadouts WLO6a, the buy pick; the catalogue is not changed after Load), and
+    // whether the bot can wear one (level, class, armour type, weapon skill)
+    size_t TierCount() const { return _tiers.size(); }
+    std::vector<CatalogueItem> const& TierItems(size_t tier) const { return _tiers[tier]; }
+    bool CanWear(Player* bot, CatalogueItem const& item) const { return Usable(bot, item); }
     // World thread, a ladder arrive before the members log in: their loadouts from the rows the move copied (the
     // result of "SELECT guid, slot, item_entry, tier, season, bought_at" for them) replace what memory held; the
     // season follows the rows like at startup
