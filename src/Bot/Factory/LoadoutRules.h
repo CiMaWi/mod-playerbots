@@ -151,6 +151,124 @@ inline uint32_t GroupSpecNo(uint8_t group, uint32_t specNo, uint32_t pvpSpecNo)
 {
     return group == 1 && pvpSpecNo ? pvpSpecNo - 1 : specNo;
 }
+
+// WLO2: the build a talent group was learned for, one lasting event per group (talent_g1, talent_g2): the premade
+// (1-based; 0 is no stamp), the server's cap and a 16-bit hash of the premade's cap link
+constexpr char const* StampEvent[2] = {"talent_g1", "talent_g2"};
+
+struct Stamp
+{
+    uint32_t spec = 0;
+    uint32_t cap = 0;
+    uint32_t link = 0;
+};
+
+// spec 6 bits, cap 8 bits, link 16 bits; never 0 with a premade
+constexpr uint32_t PackStamp(Stamp const& stamp)
+{
+    return (stamp.spec & 0x3Fu) | ((stamp.cap > 0xFFu ? 0xFFu : stamp.cap) << 6) | ((stamp.link & 0xFFFFu) << 14);
+}
+
+constexpr Stamp UnpackStamp(uint32_t value)
+{
+    return Stamp{value & 0x3Fu, (value >> 6) & 0xFFu, (value >> 14) & 0xFFFFu};
+}
+
+// FNV-1a over the link's steps in order, folded to 16 bits: an edited link is another build
+inline uint32_t LinkHash(std::vector<std::vector<uint32_t>> const& link)
+{
+    uint32_t hash = 2166136261u;
+    for (std::vector<uint32_t> const& step : link)
+    {
+        for (uint32_t value : step)
+            hash = (hash ^ value) * 16777619u;
+        hash = (hash ^ 0xFFu) * 16777619u;
+    }
+    return (hash ^ (hash >> 16)) & 0xFFFFu;
+}
+
+enum class ResetReason : uint8_t
+{
+    None,
+    Era,      // the cap rose above the stamp's: both groups' stamps are older
+    Build,    // the premade or its link differs (group 1: the PvE spec; group 2: an edited PvP link)
+    Pairing,  // group 2's premade is not pvpSpecNo's any more
+};
+
+enum class GroupStep : uint8_t
+{
+    Keep,   // nothing to do
+    Stamp,  // write the wanted stamp, keep the talents (no stamp yet, or nothing spent to reset)
+    Reset,  // a free reset of this group alone, its premade relearned, then the wanted stamp
+};
+
+struct GroupReset
+{
+    GroupStep step = GroupStep::Keep;
+    ResetReason reason = ResetReason::None;
+};
+
+// One talent group (index 0 or 1) at a login: its stamp against the build it should have now. Reasons in order: era
+// (the cap above the stamp's), then a different premade (group 2: pairing, group 1: build), then a different link
+// (build). A cap below the stamp's changes nothing (a tier is never lowered); a group with nothing spent is only
+// stamped
+constexpr GroupReset ResetOf(uint8_t group, Stamp const& stamp, Stamp const& wanted, bool spent)
+{
+    if (!stamp.spec)
+        return {GroupStep::Stamp, ResetReason::None};
+    if (wanted.cap < stamp.cap)
+        return {};
+    ResetReason reason = ResetReason::None;
+    if (wanted.cap > stamp.cap)
+        reason = ResetReason::Era;
+    else if (wanted.spec != stamp.spec)
+        reason = group == 1 ? ResetReason::Pairing : ResetReason::Build;
+    else if (wanted.link != stamp.link)
+        reason = ResetReason::Build;
+    if (reason == ResetReason::None)
+        return {};
+    return {spent ? GroupStep::Reset : GroupStep::Stamp, reason};
+}
+
+// A group without its own stamp under global progression's older talent_cap mark (GP45): the mark reads as the cap of
+// the wanted build for one migration login, so a raise since that mark still resets once
+constexpr Stamp Migrated(Stamp const& stamp, uint32_t legacyCap, Stamp const& wanted)
+{
+    if (stamp.spec || !legacyCap)
+        return stamp;
+    return Stamp{wanted.spec, legacyCap, wanted.link};
+}
+
+// The stamp a group carries after a learn: a learn that starts from a cleared group (nothing spent: a reset, the
+// setup cycle, a character without talents) names the build it learned; a learn that only adds points (a level-up)
+// keeps the group's stamp, so a premade that differs from it (a changed pairing, a moved spec) reaches the login's
+// check instead of being stamped over
+constexpr Stamp StampAfterLearn(Stamp const& stored, Stamp const& learned, uint32_t spentBefore)
+{
+    return spentBefore == 0 ? learned : stored;
+}
+
+// The stamp a login leaves after the rule's step: a kept group keeps its own stamp (a migrated talent_cap mark above
+// today's cap keeps that cap, a tier is never lowered), a stamped or reset group the wanted build's
+constexpr Stamp StampAfterCheck(GroupStep step, Stamp const& stamp, Stamp const& wanted)
+{
+    return step == GroupStep::Keep ? stamp : wanted;
+}
+
+constexpr char const* ReasonName(ResetReason reason)
+{
+    switch (reason)
+    {
+        case ResetReason::Era:
+            return "era";
+        case ResetReason::Build:
+            return "build";
+        case ResetReason::Pairing:
+            return "pairing";
+        default:
+            return "keep";
+    }
+}
 }  // namespace LoadoutRules
 
 #endif

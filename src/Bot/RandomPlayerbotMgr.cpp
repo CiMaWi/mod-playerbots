@@ -62,7 +62,6 @@
 #include "StallLog.h"
 #include "StarterMgr.h"
 #include "StringConvert.h"
-#include "TalentEraRules.h"
 #include "TestConstraints.h"
 #include "ThreadCheck.h"
 #include "Tokenize.h"
@@ -3326,9 +3325,10 @@ void RandomPlayerbotMgr::CopyEventLocked(BotEventCache& cache, std::string const
 
     CachedEvent const& e = it->second;
 
-    // remove expired events
+    // remove expired events; a bot's talent build and its loadouts stamps never expire (loadouts WLO2)
     if (e.validIn && (NowSeconds() - e.lastChangeTime) >= e.validIn && event != "specNo" && event != "specLink" &&
-        event != "pvpSpecNo")
+        event != "pvpSpecNo" && event != LoadoutRules::SecondGroupEvent && event != LoadoutRules::StampEvent[0] &&
+        event != LoadoutRules::StampEvent[1])
     {
         cache.events.erase(it);
         return;
@@ -3782,39 +3782,14 @@ void RandomPlayerbotMgr::OnBotLoginInternal(Player* const bot)
         bot->RemovePlayerFlag(PLAYER_FLAGS_NO_XP_GAIN);
     }
 
-    // Global progression GP45: one free reset per cap raise. The lasting talent_cap mark holds the cap the bot's build
-    // follows; under a higher cap its talent groups learn the cap's links, one respec row per bot (no upkeep grant, no
-    // Honesty row). Before the strategies, which follow the talents
-    bool const randomBot = IsRandomBot(bot);
-    uint32 const botId = bot->GetGUID().GetCounter();
-    uint32 const cap = sWorld->getIntConfig(CONFIG_MAX_PLAYER_LEVEL);
-    uint32 const stamp = randomBot ? GetEventValue(botId, TalentEraRules::CapEvent) : 0;
-    TalentEraRules::EraStep const step = TalentEraRules::EraStepOf(randomBot, stamp, cap);
-    if (step == TalentEraRules::EraStep::Reset)
+    // Loadouts WLO2: a random bot's talent groups, before the strategies, which follow the talents: the second group
+    // set up once (WLO1b), then one reset rule per group (its stamp against the build it should have; GP45's era reset
+    // is its reason era)
+    if (IsRandomBot(bot))
     {
         PlayerbotFactory factory(bot, bot->GetLevel());
-        if (factory.RelearnForCap(GetValue(botId, "specNo")))
-            WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Upkeep, "respec", "era", static_cast<float>(cap));
+        factory.CheckTalentGroups();
     }
-    if (step != TalentEraRules::EraStep::None)
-        SetEventValue(botId, TalentEraRules::CapEvent, cap, 0);
-
-    // Loadouts WLO1b: two talent groups for every random bot, set up once (the lasting dual_spec event; a creation
-    // stamps it too): no spell cast, no level rule, no cost. A bot of level 10 or more left on one group: a fault row
-    uint32 const dualStamp = randomBot ? GetEventValue(botId, LoadoutRules::SecondGroupEvent) : 0;
-    if (LoadoutRules::SecondGroupSetupDue(randomBot, dualStamp, bot->GetSpecsCount()))
-    {
-        PlayerbotFactory factory(bot, bot->GetLevel());
-        if (factory.InitSecondTalentGroup(true))
-        {
-            SetEventValue(botId, LoadoutRules::SecondGroupEvent, 1, 0);
-            WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Upkeep, "dual_spec", "login",
-                               static_cast<float>(bot->GetLevel()));
-        }
-    }
-    if (randomBot && bot->GetLevel() >= 10 && bot->GetSpecsCount() < 2)
-        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Upkeep, "dual_spec", "missing",
-                           static_cast<float>(bot->GetLevel()));
 }
 
 void RandomPlayerbotMgr::OnPlayerLogin(Player* player)

@@ -9,8 +9,9 @@
 
 class ChatHandler;
 
-// Loadouts console command (WLO1b), on the world thread: reads a bot's talent groups without activating one (the
-// groups' talents from the talent map, their glyphs from the talent info packet the client gets). Read only.
+// Loadouts console command (WLO1b, WLO2), on the world thread: reads a bot's talent groups without activating one (the
+// groups' talents from the talent map, their glyphs from the talent info packet the client gets); stamp, pvpspec and
+// reset are test-only fixture verbs.
 namespace Loadout
 {
 // playerbots loadout <verb> <bot> [<level>]
@@ -21,6 +22,13 @@ namespace Loadout
 //   check <bot> [<level>]  the verdict a scenario reads: `LOADOUT check <bot>: ok|error, ...`: count 2, group 1 active
 //                          and on the stored spec's tree, group 2 on the paired PvP premade's, spent + free the level's
 //                          points per group, group 2 glyphs from level 15; with a level, the bot must be at it
+//   rank <bot>             `LOADOUT check <bot>: ok|gap|error, ranks level <l> <held>/<n> <rank1>:<top>..`: each ranked
+//                          spell the active group's talents teach held at the highest class trainer rank of the level
+//   reset <bot> [<g1> <g2>] the login's check (CheckTalentGroups): `LOADOUT check <bot>: ok|error, reset g1=<step>
+//                          g2=<step>` (keep|stamp|era|build|pairing); error when a wanted step differs or a group that
+//                          was not reset changed its talents
+//   stamp <bot> <1|2> cap <n>  plants that cap in the group's stamp (its build's stamp when it has none)
+//   pvpspec <bot> <n>|other    sets the stored pvpSpecNo (other: the class's next premade, a "pvp" one first)
 bool HandleCommand(ChatHandler* handler, char const* args);
 }  // namespace Loadout
 

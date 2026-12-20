@@ -237,6 +237,13 @@
             "success": "loadout-pairing: \\d+ passed, 0 failed"
         },
         {
+            "file": "loadout-reset-selftest.cpp",
+            "includes": [
+                "src/Bot/Factory"
+            ],
+            "success": "loadout-reset: \\d+ passed, 0 failed"
+        },
+        {
             "file": "spell-id-rules-selftest.cpp",
             "includes": [
                 "src/Ai/Base/Value"

@@ -1591,17 +1591,22 @@ uint32 PlayerbotFactory::InitTalentsTree(bool increment /*false*/, bool use_temp
     std::map<uint8, uint32> tabs = AiFactory::GetPlayerSpecTabs(bot);
     uint32 total_tabs = tabs[0] + tabs[1] + tabs[2];
     // A random bot levels in its stored spec, the creation's draw (GP45); with talents only while that spec's link
-    // spends most in the tree the bot has (a build set by chat keeps its tree)
+    // spends most in the tree the bot has (a build set by chat keeps its tree). A creation that keeps the talents
+    // (EquipAndSpecPersistence, no reset) keeps their spec too, so the stored spec and the pairing follow them (WLO2)
     bool const randomBot = sRandomPlayerbotMgr.IsRandomBot(bot);
     uint32 const stored = randomBot ? sRandomPlayerbotMgr.GetValue(bot, "specNo") : 0;
     bool const hasStored = stored && stored <= MAX_SPECNO;
     uint32 specNo = 0;
-    if (increment && total_tabs != 0)
+    bool fromTalents = false;
+    if ((increment || !reset) && total_tabs != 0)
     {
         if (hasStored && CapLinkTree(cls, stored - 1, bot->GetLevel()) == AiFactory::GetPlayerSpecTab(bot))
             specNo = stored - 1;
         else
+        {
             specNo = SpecNoOfTree(bot);
+            fromTalents = true;
+        }
     }
     else if (increment && hasStored)
         specNo = stored - 1;
@@ -1634,6 +1639,10 @@ uint32 PlayerbotFactory::InitTalentsTree(bool increment /*false*/, bool use_temp
     {
         sRandomPlayerbotMgr.SetValue(bot, "specNo", specNo + 1);
         sRandomPlayerbotMgr.SetValue(bot, "pvpSpecNo", PairedPvpSpecNo(cls, specNo, bot->GetGUID().GetCounter()));
+        // The spec read from group 1's own talents names them, so group 1's stamp follows (no needless build reset at
+        // the next login); group 2's stamp stays, so the new pairing reaches the login's check (WLO2)
+        if (fromTalents && !reset && bot->GetActiveSpec() == 0)
+            StampGroup(bot, 0, specNo, 0);
     }
     if (reset)
     {
@@ -1661,10 +1670,14 @@ uint32 PlayerbotFactory::InitTalentsTree(bool increment /*false*/, bool use_temp
 
     // Loadouts WLO1b: a creation's draw sets the second group up again (the bot logged in first, and its login stamped
     // the setup); a level-up learns its link on
-    if (randomBot && InitSecondTalentGroup(!increment) && !increment)
+    bool const setUp = randomBot && InitSecondTalentGroup(!increment) && !increment;
+    if (setUp)
         WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Upkeep, "dual_spec", "created",
                            static_cast<float>(bot->GetLevel()));
 
+    // the setup cycle ends with the ranks pass itself
+    if (!setUp)
+        LearnTalentSpellRanks();
     bot->SendTalentsInfoData(false);
     return specNo;
 }
@@ -1699,6 +1712,7 @@ void PlayerbotFactory::InitTalentsBySpecNo(Player* bot, int specNo, bool reset)
         bot->SetCanDualWield(true);
     }
 
+    PlayerbotFactory(bot, bot->GetLevel()).LearnTalentSpellRanks();
     bot->SendTalentsInfoData(false);
     uint32 const botId = bot->GetGUID().GetCounter();
     sRandomPlayerbotMgr.SetValue(botId, "specNo", (uint32)specNo + 1);
@@ -1742,6 +1756,11 @@ uint32 PlayerbotFactory::PairedPvpSpecNo(uint32 cls, uint32 specNo, uint32 seed)
 // The cap's link in its order as far as the free points go; a talent the bot holds counts its ranks
 void PlayerbotFactory::LearnCapLink(Player* bot, uint32 specNo)
 {
+    if (sRandomPlayerbotMgr.IsRandomBot(bot))
+    {
+        uint32 points[3] = {0, 0, 0};
+        StampGroup(bot, bot->GetActiveSpec(), specNo, GroupTreePoints(bot, bot->GetActiveSpec(), points));
+    }
     if (!bot->GetFreeTalentPoints())
         return;
     uint32 classMask = bot->getClassMask();
@@ -1857,6 +1876,7 @@ void PlayerbotFactory::LearnCapLinkInto(Player* bot, uint8 group, uint32 specNo)
     uint32 points[3] = {0, 0, 0};
     uint32 const total = bot->CalculateTalentsPoints();
     uint32 const spent = GroupTreePoints(bot, group, points);
+    StampGroup(bot, group, specNo, spent);
     if (spent >= total)
         return;
     uint32 budget = total - spent;
@@ -1911,13 +1931,10 @@ bool PlayerbotFactory::InitSecondTalentGroup(bool setup)
         bot->UpdateSpecCount(2);
     if (bot->GetSpecsCount() < 2)
         return false;
+    // group 2 active is a player's choice for a bot it leads (talents switch): nothing is learned, reset or stamped
+    // then (switching groups is WLO3's); the next login checks again
     if (bot->GetActiveSpec() != 0)
-    {
-        // group 2 active is a player's choice for a bot it leads (talents switch); only the setup puts group 1 back
-        if (!setup)
-            return false;
-        bot->ActivateSpec(0);
-    }
+        return false;
     uint32 const specNo = GroupSpecNo(bot, 1, true);
     if (!setup)
     {
@@ -1932,6 +1949,7 @@ bool PlayerbotFactory::InitSecondTalentGroup(bool setup)
     LearnCapLink(bot, specNo);
     InitGlyphs(false);
     bot->ActivateSpec(0);
+    LearnTalentSpellRanks();
     bot->SendTalentsInfoData(false);
     return true;
 }
@@ -1958,54 +1976,138 @@ uint32 PlayerbotFactory::SpecNoOfTree(Player* bot)
     return sPlayerbotAIConfig.RandomClassSpecIndex[cls][slot];
 }
 
-// Each talent group with points, the active one first, is reset at no cost (the pet is sent away, as at a player's
-// respec) and learns its spec's cap link: the active group its stored spec while that spec's tree is the group's,
-// another group (and a mismatch) the spec of its tree. A group without points is left to the level-up
-bool PlayerbotFactory::RelearnForCap(uint32 storedSpecNo)
+std::array<LoadoutRules::GroupReset, 2> PlayerbotFactory::CheckTalentGroups()
 {
-    uint8 const cls = bot->getClass();
-    uint8 const active = bot->GetActiveSpec();
-    bool hadPoints = false;
-    for (uint8 i = 0; i < bot->GetSpecsCount(); ++i)
-    {
-        uint8 const group = i == 0 ? active : (i == active ? 0 : i);
-        bot->ActivateSpec(group);
-        std::map<uint8, uint32> tabs = AiFactory::GetPlayerSpecTabs(bot);
-        if (!(tabs[0] + tabs[1] + tabs[2]))
-            continue;
-        hadPoints = true;
-        uint32 const tree = AiFactory::GetPlayerSpecTab(bot);
-        // Loadouts WLO1b: group index 1 learns the paired PvP premade's link only, and its glyphs while active
-        bool const pvpGroup = group == 1;
-        uint32 specNo = pvpGroup ? GroupSpecNo(bot, 1, true) : SpecNoOfTree(bot);
-        if (!pvpGroup && group == active && storedSpecNo && storedSpecNo <= MAX_SPECNO &&
-            CapLinkTree(cls, storedSpecNo - 1, bot->GetLevel()) == int32(tree))
-            specNo = storedSpecNo - 1;
-        bot->resetTalents(true);
-        LearnCapLink(bot, specNo);
-        int32 const linkTree = CapLinkTree(cls, specNo, bot->GetLevel());
-        uint32 const fill = linkTree >= 0 ? uint32(linkTree) : tree % 3;
-        if (!pvpGroup && bot->GetFreeTalentPoints())
-            InitTalents((fill + 1) % 3);
-        if (!pvpGroup && bot->GetFreeTalentPoints())
-            InitTalents((fill + 2) % 3);
-        if (pvpGroup)
-            InitGlyphs(false);
-        if (!pvpGroup && group == active && specNo + 1 != storedSpecNo)
-        {
-            sRandomPlayerbotMgr.SetValue(bot, "specNo", specNo + 1);
-            sRandomPlayerbotMgr.SetValue(bot, "pvpSpecNo", PairedPvpSpecNo(cls, specNo, bot->GetGUID().GetCounter()));
-        }
-    }
-    bot->ActivateSpec(active);
+    std::array<LoadoutRules::GroupReset, 2> steps{};
+    if (!sRandomPlayerbotMgr.IsRandomBot(bot))
+        return steps;
 
-    if (bot->getClass() == CLASS_SHAMAN && bot->HasTalent(SPELL_SHAMAN_DUAL_WIELD, bot->GetActiveSpec()))
+    // WLO1b: two talent groups for every random bot, set up once (the lasting dual_spec event; a creation stamps it
+    // too): no spell cast, no level rule, no cost. A bot of level 10 or more left on one group: a fault row
+    uint32 const botId = bot->GetGUID().GetCounter();
+    uint32 const dualStamp = sRandomPlayerbotMgr.GetValue(botId, LoadoutRules::SecondGroupEvent);
+    if (LoadoutRules::SecondGroupSetupDue(true, dualStamp, bot->GetSpecsCount()) && InitSecondTalentGroup(true))
+    {
+        sRandomPlayerbotMgr.SetValue(botId, LoadoutRules::SecondGroupEvent, 1);
+        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Upkeep, "dual_spec", "login",
+                           static_cast<float>(bot->GetLevel()));
+    }
+    if (bot->GetLevel() >= 10 && bot->GetSpecsCount() < 2)
+        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Upkeep, "dual_spec", "missing",
+                           static_cast<float>(bot->GetLevel()));
+
+    uint32 const cap = sWorld->getIntConfig(CONFIG_MAX_PLAYER_LEVEL);
+    uint32 const legacyCap = sRandomPlayerbotMgr.GetValue(botId, TalentEraRules::CapEvent);
+    for (uint8 group = 0; group < 2 && group < bot->GetSpecsCount(); ++group)
+    {
+        uint32 const stored = sRandomPlayerbotMgr.GetValue(botId, LoadoutRules::StampEvent[group]);
+        LoadoutRules::Stamp const wanted = BuildStamp(bot, GroupSpecNo(bot, group, true));
+        LoadoutRules::Stamp const stamp = LoadoutRules::Migrated(LoadoutRules::UnpackStamp(stored), legacyCap, wanted);
+        uint32 points[3] = {0, 0, 0};
+        steps[group] = LoadoutRules::ResetOf(group, stamp, wanted, GroupTreePoints(bot, group, points) > 0);
+        if (steps[group].step == LoadoutRules::GroupStep::Reset)
+        {
+            if (!ResetGroup(group))
+            {
+                steps[group] = {};
+                continue;
+            }
+            WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Upkeep, "respec",
+                               LoadoutRules::ReasonName(steps[group].reason), static_cast<float>(cap));
+        }
+        uint32 const next = LoadoutRules::PackStamp(LoadoutRules::StampAfterCheck(steps[group].step, stamp, wanted));
+        if (next != stored)
+            sRandomPlayerbotMgr.SetValue(botId, LoadoutRules::StampEvent[group], next);
+    }
+    return steps;
+}
+
+bool PlayerbotFactory::ResetGroup(uint8 group)
+{
+    // either group is reset only while group 1 is the active one (switching groups is not this rule's)
+    if (group > 1 || bot->GetActiveSpec() != 0)
+        return false;
+    if (group == 1)
+        return InitSecondTalentGroup(true);
+    uint8 const cls = bot->getClass();
+    uint32 const specNo = GroupSpecNo(bot, 0, true);
+    bot->resetTalents(true);
+    LearnCapLink(bot, specNo);
+    int32 const linkTree = CapLinkTree(cls, specNo, bot->GetLevel());
+    uint32 const fill = linkTree >= 0 ? uint32(linkTree) : uint32(AiFactory::GetPlayerSpecTab(bot)) % 3;
+    if (bot->GetFreeTalentPoints())
+        InitTalents((fill + 1) % 3);
+    if (bot->GetFreeTalentPoints())
+        InitTalents((fill + 2) % 3);
+    if (cls == CLASS_SHAMAN && bot->HasTalent(SPELL_SHAMAN_DUAL_WIELD, bot->GetActiveSpec()))
     {
         bot->SetSkill(SKILL_DUAL_WIELD, 0, 1, 1);
         bot->SetCanDualWield(true);
     }
+    LearnTalentSpellRanks();
     bot->SendTalentsInfoData(false);
-    return hadPoints;
+    return true;
+}
+
+LoadoutRules::Stamp PlayerbotFactory::BuildStamp(Player* bot, uint32 specNo)
+{
+    return LoadoutRules::Stamp{specNo + 1, sWorld->getIntConfig(CONFIG_MAX_PLAYER_LEVEL),
+                               LoadoutRules::LinkHash(CapLink(bot->getClass(), specNo, bot->GetLevel()))};
+}
+
+void PlayerbotFactory::StampGroup(Player* bot, uint8 group, uint32 specNo, uint32 spentBefore)
+{
+    if (group >= 2 || specNo >= MAX_SPECNO || !sRandomPlayerbotMgr.IsRandomBot(bot))
+        return;
+    uint32 const botId = bot->GetGUID().GetCounter();
+    uint32 const stored = sRandomPlayerbotMgr.GetValue(botId, LoadoutRules::StampEvent[group]);
+    uint32 const value = LoadoutRules::PackStamp(
+        LoadoutRules::StampAfterLearn(LoadoutRules::UnpackStamp(stored), BuildStamp(bot, specNo), spentBefore));
+    if (stored != value)
+        sRandomPlayerbotMgr.SetValue(botId, LoadoutRules::StampEvent[group], value);
+}
+
+std::vector<std::pair<uint32, uint32>> PlayerbotFactory::TalentSpellTopRanks()
+{
+    std::map<uint32, std::pair<uint32, uint8>> top;  // rank 1 -> the highest trainer rank and its rank number
+    for (uint32 trainerId : TrainerIds())
+    {
+        Trainer::Trainer* trainer = sObjectMgr->GetTrainer(trainerId);
+        if (!trainer || trainer->GetTrainerType() != Trainer::Type::Class)
+            continue;
+        for (Trainer::Spell const& spell : trainer->GetSpells())
+        {
+            if (spell.ReqLevel > bot->GetLevel() || !IsTrainerSpellAllowedForBot(bot, trainer, &spell))
+                continue;
+            uint32 taught = spell.SpellId;
+            if (spell.IsCastable())
+                if (SpellInfo const* info = sSpellMgr->GetSpellInfo(spell.SpellId))
+                    for (uint8 i = 0; i < MAX_SPELL_EFFECTS; ++i)
+                        if (info->Effects[i].Effect == SPELL_EFFECT_LEARN_SPELL && info->Effects[i].TriggerSpell)
+                            taught = info->Effects[i].TriggerSpell;
+            uint32 const first = sSpellMgr->GetFirstSpellInChain(taught);
+            if (first == taught || !bot->HasSpell(first) ||
+                !(GetTalentSpellCost(first) || sSpellMgr->IsAdditionalTalentSpell(first)))
+                continue;
+            uint8 const rank = sSpellMgr->GetSpellRank(taught);
+            std::pair<uint32, uint8>& best = top[first];
+            if (rank > best.second)
+                best = {taught, rank};
+        }
+    }
+    std::vector<std::pair<uint32, uint32>> ranks;
+    for (auto const& [first, best] : top)
+        ranks.emplace_back(first, best.first);
+    return ranks;
+}
+
+void PlayerbotFactory::LearnTalentSpellRanks()
+{
+    if (!sRandomPlayerbotMgr.IsRandomBot(bot))
+        return;
+    for (auto const& [first, rank] : TalentSpellTopRanks())
+        if (!bot->HasSpell(rank))
+            bot->learnSpell(rank, false);
 }
 
 void PlayerbotFactory::InitTalentsByParsedSpecLink(Player* bot, std::vector<std::vector<uint32>> parsedSpecLink,
@@ -3928,9 +4030,7 @@ void PlayerbotFactory::InitAvailableSpells()
     TeachTrainerSpells(true, Upkeep::Granted(bot, UpkeepKind::Profession), {});
 }
 
-// What the class and tradeskill trainers would teach the bot now; onlySkills (if not empty) limits the tradeskill
-// trainers' spells to those skill lines. Returns the spells taught
-uint32 PlayerbotFactory::TeachTrainerSpells(bool classes, bool tradeskills, std::vector<uint16> const& onlySkills)
+std::vector<uint32> PlayerbotFactory::TrainerIds()
 {
     uint32 const cls = bot->getClass();
     std::vector<uint32> trainerIds;
@@ -3970,6 +4070,14 @@ uint32 PlayerbotFactory::TeachTrainerSpells(bool classes, bool tradeskills, std:
             cached = trainerIds;
     }
 
+    return trainerIds;
+}
+
+// What the class and tradeskill trainers would teach the bot now; onlySkills (if not empty) limits the tradeskill
+// trainers' spells to those skill lines. Returns the spells taught
+uint32 PlayerbotFactory::TeachTrainerSpells(bool classes, bool tradeskills, std::vector<uint16> const& onlySkills)
+{
+    std::vector<uint32> const trainerIds = TrainerIds();
     uint32 taught = 0;
     for (uint32 trainerId : trainerIds)
     {

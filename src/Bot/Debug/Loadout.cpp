@@ -6,11 +6,15 @@
 
 #include "Loadout.h"
 
+#include <array>
+#include <cstdlib>
+#include <set>
 #include <sstream>
 #include <string>
 #include <vector>
 
 #include "Chat.h"
+#include "LoadoutRules.h"
 #include "ObjectAccessor.h"
 #include "Player.h"
 #include "PlayerbotAIConfig.h"
@@ -153,8 +157,8 @@ void Check(ChatHandler* handler, Player* bot, uint32 wantLevel)
         {
             std::string const why = name + " spends most in tab " + std::to_string(group.tree) + ", its premade " +
                                     SpecName(cls, group.specNo) + " in tab " + std::to_string(want);
-            // Group 1 is the factory's own (a creation that keeps the talents, EquipAndSpecPersistence, still draws
-            // and stores a new spec): listed as a gap, not this check's fault; group 2 follows the stored spec
+            // Group 1 is the factory's own (a bot made before WLO2, whose creation kept its talents but drew and stored
+            // a new spec): listed as a gap, not this check's fault; group 2 follows the stored spec
             if (g == 0)
                 gaps.push_back(why);
             else
@@ -174,9 +178,137 @@ void Check(ChatHandler* handler, Player* bot, uint32 wantLevel)
     handler->SendSysMessage(out.str());
 }
 
+// The talent spells a group holds (spell id and rank), to tell a group the rule kept from one it changed
+std::set<uint32> GroupTalents(Player* bot, uint8 group)
+{
+    std::set<uint32> talents;
+    for (auto const& [spellId, talent] : bot->GetTalentMap())
+        if (talent->State != PLAYERSPELL_REMOVED && talent->IsInSpec(group))
+            talents.insert(spellId);
+    return talents;
+}
+
+std::string StepName(LoadoutRules::GroupReset const& reset)
+{
+    switch (reset.step)
+    {
+        case LoadoutRules::GroupStep::Stamp:
+            return "stamp";
+        case LoadoutRules::GroupStep::Reset:
+            return LoadoutRules::ReasonName(reset.reason);
+        default:
+            return "keep";
+    }
+}
+
+// stamp <bot> <1|2> cap <n>: the group's stamp with another cap (a bot stamped under an older tier)
+void PlantStamp(ChatHandler* handler, Player* bot, std::vector<std::string> const& rest)
+{
+    uint32 const group = rest.size() > 0 ? uint32(std::atoi(rest[0].c_str())) : 0;
+    if (group < 1 || group > GROUPS || rest.size() < 3 || rest[1] != "cap")
+    {
+        handler->SendErrorMessage("LOADOUT stamp {}: error, usage stamp <bot> <1|2> cap <n>", bot->GetName());
+        return;
+    }
+    uint32 const botId = bot->GetGUID().GetCounter();
+    char const* const event = LoadoutRules::StampEvent[group - 1];
+    LoadoutRules::Stamp stamp = LoadoutRules::UnpackStamp(sRandomPlayerbotMgr.GetValue(botId, event));
+    if (!stamp.spec)
+        stamp = PlayerbotFactory::BuildStamp(bot, PlayerbotFactory::GroupSpecNo(bot, uint8(group - 1), false));
+    stamp.cap = uint32(std::atoi(rest[2].c_str()));
+    sRandomPlayerbotMgr.SetValue(botId, event, LoadoutRules::PackStamp(stamp));
+    handler->PSendSysMessage("LOADOUT stamp {}: g{} spec {} cap {} link {}", bot->GetName(), group, stamp.spec,
+                             stamp.cap, stamp.link);
+}
+
+// pvpspec <bot> <n>|other: the stored pvpSpecNo (1-based) as a fixture sets it; other: the next premade of the class
+// after the current one, a "pvp" one first
+void SetPvpSpec(ChatHandler* handler, Player* bot, std::vector<std::string> const& rest)
+{
+    uint32 const cls = bot->getClass();
+    uint32 const old = sRandomPlayerbotMgr.GetValue(bot, "pvpSpecNo");
+    uint32 want = 0;
+    if (!rest.empty() && rest[0] == "other")
+    {
+        uint32 anyOther = 0;
+        for (uint32 step = 1; step <= MAX_SPECNO && !want; ++step)
+        {
+            uint32 const index = (old + step - 1) % MAX_SPECNO;  // 0-based, starting after the current
+            std::string const& name = sPlayerbotAIConfig.PremadeSpecName[cls][index];
+            if (name.empty() || index + 1 == old)
+                continue;
+            if (LoadoutRules::IsPvpName(name))
+                want = index + 1;
+            else if (!anyOther)
+                anyOther = index + 1;
+        }
+        if (!want)
+            want = anyOther;
+    }
+    else if (!rest.empty())
+        want = uint32(std::atoi(rest[0].c_str()));
+    if (!want || want > MAX_SPECNO || sPlayerbotAIConfig.PremadeSpecName[cls][want - 1].empty())
+    {
+        handler->SendErrorMessage("LOADOUT pvpspec {}: error, no premade for '{}'", bot->GetName(),
+                                  rest.empty() ? "" : rest[0]);
+        return;
+    }
+    sRandomPlayerbotMgr.SetValue(bot, "pvpSpecNo", want);
+    handler->PSendSysMessage("LOADOUT pvpspec {}: {} -> {} {}", bot->GetName(), old, want, SpecName(cls, want - 1));
+}
+
+// reset <bot> [<g1> <g2>]: the check the login runs (PlayerbotFactory::CheckTalentGroups); with the steps a case wants
+// (keep|stamp|era|build|pairing), an error when another step was taken or a kept group's talents changed
+void Reset(ChatHandler* handler, Player* bot, std::vector<std::string> const& rest)
+{
+    std::set<uint32> const before[GROUPS] = {GroupTalents(bot, 0), GroupTalents(bot, 1)};
+    PlayerbotFactory factory(bot, bot->GetLevel());
+    std::array<LoadoutRules::GroupReset, 2> const steps = factory.CheckTalentGroups();
+    std::vector<std::string> faults;
+    for (uint8 g = 0; g < GROUPS; ++g)
+    {
+        std::string const got = StepName(steps[g]);
+        if (rest.size() > g && rest[g] != got)
+            faults.push_back("g" + std::to_string(g + 1) + " " + got + " is not " + rest[g]);
+        if (steps[g].step != LoadoutRules::GroupStep::Reset && GroupTalents(bot, g) != before[g])
+            faults.push_back("g" + std::to_string(g + 1) + " was not reset but its talents changed");
+    }
+    std::ostringstream out;
+    out << "LOADOUT check " << bot->GetName() << ": " << (faults.empty() ? "ok" : "error")
+        << ", reset g1=" << StepName(steps[0]) << " g2=" << StepName(steps[1]);
+    for (std::string const& fault : faults)
+        out << "; " << fault;
+    handler->SendSysMessage(out.str());
+}
+
+// rank <bot>: every ranked spell the active group's talents teach at the highest rank a class trainer teaches at the
+// bot's level; gap when its talents teach none
+void Rank(ChatHandler* handler, Player* bot)
+{
+    PlayerbotFactory factory(bot, bot->GetLevel());
+    std::vector<std::pair<uint32, uint32>> const ranks = factory.TalentSpellTopRanks();
+    std::ostringstream held;
+    std::vector<std::string> missing;
+    for (auto const& [first, top] : ranks)
+    {
+        held << " " << first << ":" << top;
+        if (!bot->HasSpell(top))
+            missing.push_back("spell " + std::to_string(first) + " lacks rank " + std::to_string(top));
+    }
+    std::ostringstream out;
+    out << "LOADOUT check " << bot->GetName() << ": " << (!missing.empty() ? "error" : (ranks.empty() ? "gap" : "ok"))
+        << ", ranks level " << uint32(bot->GetLevel()) << " " << (ranks.size() - missing.size()) << "/" << ranks.size()
+        << held.str();
+    for (std::string const& fault : missing)
+        out << "; " << fault;
+    handler->SendSysMessage(out.str());
+}
+
 void Usage(ChatHandler* handler)
 {
-    handler->SendErrorMessage("Usage: playerbots loadout show <bot> | check <bot> [<level>]");
+    handler->SendErrorMessage(
+        "Usage: playerbots loadout show <bot> | check <bot> [<level>] | rank <bot> | reset <bot> [<g1> <g2>] | stamp "
+        "<bot> <1|2> cap <n> | pvpspec <bot> <n>|other");
 }
 }  // namespace
 
@@ -185,10 +317,11 @@ bool HandleCommand(ChatHandler* handler, char const* args)
     std::istringstream in(args ? args : "");
     std::string verb;
     std::string botName;
-    uint32 wantLevel = 0;
     in >> verb >> botName;
-    if (!(in >> wantLevel))
-        wantLevel = 0;
+    std::vector<std::string> rest;
+    for (std::string word; in >> word;)
+        rest.push_back(word);
+    uint32 const wantLevel = verb == "check" && !rest.empty() ? uint32(std::atoi(rest[0].c_str())) : 0;
     if (verb.empty() || botName.empty())
     {
         Usage(handler);
@@ -204,6 +337,14 @@ bool HandleCommand(ChatHandler* handler, char const* args)
         Show(handler, bot);
     else if (verb == "check")
         Check(handler, bot, wantLevel);
+    else if (verb == "rank")
+        Rank(handler, bot);
+    else if (verb == "reset")
+        Reset(handler, bot, rest);
+    else if (verb == "stamp")
+        PlantStamp(handler, bot, rest);
+    else if (verb == "pvpspec")
+        SetPvpSpec(handler, bot, rest);
     else
     {
         Usage(handler);
