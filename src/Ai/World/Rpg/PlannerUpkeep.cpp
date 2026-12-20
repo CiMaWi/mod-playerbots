@@ -41,6 +41,7 @@
 #include "ItemUseIndex.h"
 #include "ItemWorthRules.h"
 #include "LabCopies.h"
+#include "LoadoutBuy.h"
 #include "Log.h"
 #include "MapMgr.h"
 #include "MaterialRules.h"
@@ -1131,6 +1132,20 @@ void FillMarketWants(UpkeepNeeds::NeedRates& rates, PlayerbotAI* botAI)
     }
 }
 
+// The PvP items the bot buys next (loadouts WLO6a, AddPvpGearNeeds): the picks the last world-thread refresh kept
+// (Loadout::RefreshBuyPick), never scored here; WLO6b: each names its vendor, which makes the line due
+void FillPvpWants(UpkeepNeeds::NeedRates& rates, PlayerbotAI* botAI)
+{
+    for (LoadoutRules::BuyChoice const& choice : Loadout::BuyPickOf(botAI->GetBot()->GetGUID().GetCounter()))
+    {
+        uint32 marks = 0;
+        for (auto const& mark : choice.cost.marks)
+            marks += mark.second;
+        rates.pvpWants.push_back({choice.entry, choice.cost.gold, choice.cost.honor, choice.cost.arenaPoints, marks,
+                                  choice.vendor, choice.slot, choice.gain});
+    }
+}
+
 void FillStockWants(UpkeepNeeds::NeedRates& rates, PlayerbotAI* botAI, bool fresh)
 {
     if (!ItemUse::DemandAnswers(botAI))
@@ -1200,6 +1215,7 @@ UpkeepNeeds::NeedRates BotNeedRates(PlayerbotAI* botAI, Snapshot const& snapshot
     FillUseWants(rates, botAI);
     FillStockWants(rates, botAI);
     FillMarketWants(rates, botAI);
+    FillPvpWants(rates, botAI);
     AddKeptPath(botAI, rates);
     return rates;
 }
@@ -1215,6 +1231,7 @@ bool BotNeedsNow(Player* bot, PlayerbotAI* botAI, Snapshot& snapshot, UpkeepNeed
     // waits for its map threads), so no map thread touches the bot while the snapshot reads it, as for every GM
     // command on a player
     PLAYERBOT_CHECK_WORLD_THREAD("planner needs");
+    Loadout::RefreshBuyPick(bot);
     snapshot = FillSnapshot(bot, 0);
     rates = BotNeedRates(botAI, snapshot);
     list = UpkeepNeeds::ComputeNeeds(snapshot, *index, rates);

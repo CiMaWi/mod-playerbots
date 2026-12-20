@@ -54,6 +54,8 @@ constexpr uint32_t FAR_TRAINER = 602;
 constexpr uint32_t RIDING_TRAINER = 603;
 constexpr uint32_t MOUNT_VENDOR = 604;        // sells the mount of the bot's race
 constexpr uint32_t OTHER_MOUNT_VENDOR = 605;  // sells another race's mount, cheaper
+constexpr uint32_t PVP_VENDOR = 640;          // sells the bot's PvP pick (loadouts WLO6b)
+constexpr uint32_t PVP_ITEM = 40810;
 constexpr uint32_t CLASS_SPELL = 6673;
 constexpr uint32_t WEAPON_MASTER = 606;
 constexpr uint32_t PROFESSION_TRAINER = 607;
@@ -2202,11 +2204,65 @@ inline void StableTrip(std::vector<Check>& checks)
             (TRAINER_SERVICES & SERVICE_PROFESSION_TRAINER) && !(TRAINER_SERVICES & SERVICE_STATION),
         "");
     // The auction plan's kind and service (WA1a): appended last, named, the auctioneer a bit of its own, no trainer
-    Add(checks, "auction: the errand kind is named auction and appended last, the auctioneer's bit distinct",
-        std::string(ErrandKindName(ErrandKind::Auction)) == "auction" && ERRAND_KIND_COUNT == 18 &&
-            static_cast<uint8_t>(ErrandKind::Auction) + 1 == ERRAND_KIND_COUNT && ServiceBitsDistinct() &&
+    Add(checks, "auction: the errand kind is named auction and appended, the auctioneer's bit distinct",
+        std::string(ErrandKindName(ErrandKind::Auction)) == "auction" &&
+            static_cast<uint8_t>(ErrandKind::Auction) == 17 && ServiceBitsDistinct() &&
             !(TRAINER_SERVICES & SERVICE_AUCTIONEER),
         "");
+    // The loadouts plan's kind and service (WLO6b): appended last, named, the PvP vendor a bit of its own, no trainer
+    Add(checks, "pvp gear: the errand kind is named pvp_gear and appended last, the PvP vendor's bit distinct",
+        std::string(ErrandKindName(ErrandKind::PvpGear)) == "pvp_gear" && ERRAND_KIND_COUNT == 19 &&
+            static_cast<uint8_t>(ErrandKind::PvpGear) + 1 == ERRAND_KIND_COUNT && ServiceBitsDistinct() &&
+            SERVICE_PVP_VENDOR < (1u << SERVICE_STOCK_SHIFT) && !(TRAINER_SERVICES & SERVICE_PVP_VENDOR),
+        "");
+}
+
+// Loadouts WLO6b: a due PvP item (PvpErrandDue) is a trip of its own to the vendor that sells it, past a nearer
+// vendor that does not; another vendor of the map is no PvP stop; without the item (not due: no vendor, the gold short)
+// no PvP stop is offered
+inline void PvpGearTrip(std::vector<Check>& checks)
+{
+    ErrandSnapshot bot = Bot(10, 0);
+    bot.Pvp = {PVP_ITEM, PVP_VENDOR};
+    bot.Stops = {{REPAIR_HUB, At(60.0f, 0.0f), VendorServices(bot, REPAIR_HUB, true, 0)},
+                 {PVP_VENDOR, At(600.0f, 0.0f), VendorServices(bot, PVP_VENDOR, false, 0)}};
+    TripPlan const plan = Plan(bot, Request(bot));
+    bool pvpStop = false;
+    bool elsewhere = false;
+    for (TripStop const& stop : plan.Stops)
+    {
+        pvpStop = pvpStop || (stop.Id == PVP_VENDOR && HasErrand(stop, ErrandKind::PvpGear));
+        elsewhere = elsewhere || (stop.Id != PVP_VENDOR && HasErrand(stop, ErrandKind::PvpGear));
+    }
+    bool const services = (VendorServices(bot, PVP_VENDOR, false, 0) & SERVICE_PVP_VENDOR) &&
+                          !(VendorServices(bot, REPAIR_HUB, true, 0) & SERVICE_PVP_VENDOR);
+    Add(checks, "pvp gear: a due PvP item is a trip to the vendor that sells it, at no other stop",
+        pvpStop && !elsewhere && services && plan.Refused.empty(), Describe(plan));
+
+    // The errand check's gate (UpkeepNeeds::PvpErrandDue): no vendor or gold funded short is no PvP item in the
+    // snapshot, so no PvP offer
+    UpkeepNeeds::Need need;
+    need.order = UpkeepNeeds::NeedOrder::PvpGear;
+    need.kind = UpkeepKind::Gold;
+    need.item = PVP_ITEM;
+    need.copper = 5000;
+    need.funded = need.copper - 1;
+    need.vendor = PVP_VENDOR;
+    need.due = true;
+    ErrandSnapshot shortGold = bot;
+    shortGold.Pvp = {};
+    if (UpkeepNeeds::PvpErrandDue(need))
+        shortGold.Pvp = {need.item, need.vendor};
+    std::vector<ErrandOffer> const none = CollectOffers(shortGold, TravelProviders());
+    need.funded = need.copper;
+    bool const paid = UpkeepNeeds::PvpErrandDue(need);
+    need.vendor = 0;
+    need.due = false;
+    bool const noVendor = UpkeepNeeds::PvpErrandDue(need);
+    Add(checks, "pvp gear: funded short or without a vendor the PvP item offers no stop; funded with one it does",
+        std::none_of(none.begin(), none.end(), [](ErrandOffer const& o) { return o.Kind == ErrandKind::PvpGear; }) &&
+            paid && !noVendor,
+        std::to_string(none.size()) + " offers");
 }
 
 // A vendor within STOP_JOIN_YARDS of the weapon master takes the weapon skill on a route that passes it; a class
@@ -2714,6 +2770,7 @@ inline std::vector<Check> SyntheticChecks(uint64_t seed = DEFAULT_SEED)
     RidingTrip(checks);
     RidingWithoutVendor(checks);
     RidingCrowded(checks);
+    PvpGearTrip(checks);
     WeaponTrip(checks);
     WeaponAtVendor(checks);
     ProfessionTrips(checks);

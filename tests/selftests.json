@@ -261,6 +261,27 @@
             "success": "loadout-swap: \\d+ passed, 0 failed"
         },
         {
+            "file": "loadout-buy-selftest.cpp",
+            "includes": [
+                "src/Bot/Factory"
+            ],
+            "success": "loadout-buy: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "loadout-store-selftest.cpp",
+            "includes": [
+                "src/Bot/Factory"
+            ],
+            "success": "loadout-store: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "loadout-grant-selftest.cpp",
+            "includes": [
+                "src/Bot/Factory"
+            ],
+            "success": "loadout-grant: \\d+ passed, 0 failed"
+        },
+        {
             "file": "spell-id-rules-selftest.cpp",
             "includes": [
                 "src/Ai/Base/Value"

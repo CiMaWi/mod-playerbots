@@ -23,6 +23,7 @@
 #include "EventWanted.h"
 #include "Group.h"
 #include "Item.h"
+#include "LoadoutSwap.h"
 #include "Log.h"
 #include "Map.h"
 #include "ObjectAccessor.h"
@@ -153,6 +154,8 @@ uint32 StateFlags(Player* player, bool human)
         flags |= WorldLogFormat::STATE_FLAG_INSTANCE;
     if (human)
         flags |= WorldLogFormat::STATE_FLAG_HUMAN;
+    if (Loadout::WearsPvpSet(player))
+        flags |= WorldLogFormat::STATE_FLAG_PVPSET;
 
     return flags;
 }

@@ -14,7 +14,6 @@
 #include "ItemCountValue.h"
 #include "ItemDemand.h"
 #include "Playerbots.h"
-#include "PvpGearMgr.h"
 #include "QuestItemUse.h"
 #include "TestConstraints.h"
 
@@ -61,9 +60,6 @@ void DestroyItemAction::DestroyItem(FindItemVisitor* visitor)
 
 bool DestroyItemAction::DestroyOne(Item* item)
 {
-    if (PvpGearMgr::Instance().IsWornItem(bot, item))  // a worn PvP item or a displaced PvE item
-        return false;
-
     std::ostringstream out;
     out << chat->FormatItem(item->GetTemplate()) << " destroyed";
     botAI->TellMaster(out);

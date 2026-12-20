@@ -26,6 +26,7 @@
 #include "ItemVisitors.h"
 #include "LifecycleRules.h"
 #include "LoadoutRules.h"
+#include "LoadoutSwap.h"
 #include "Log.h"
 #include "LootMgr.h"
 #include "ObjectMgr.h"
@@ -40,7 +41,6 @@
 #include "PlayerbotSpellRepository.h"
 #include "Playerbots.h"
 #include "Population.h"
-#include "PvpGearMgr.h"
 #include "QuestDef.h"
 #include "RandomItemMgr.h"
 #include "RandomPlayerbotFactory.h"
@@ -2575,8 +2575,9 @@ void Shuffle(std::vector<uint32>& items)
 
 void PlayerbotFactory::InitEquipment(bool incremental, bool second_chance)
 {
-    // The PvP loadout is worn (an arena or battleground): the PvE gear waits in the bags untouched
-    if (PvpGearMgr::Instance().IsWorn(bot))
+    // A PvP set is worn (an arena or battleground): the PvE gear waits in the bags or the loadout store untouched,
+    // and a slot the set left empty stays empty
+    if (Loadout::GearUpkeepHeld(bot))
         return;
 
     if (level < 5)
@@ -3155,9 +3156,6 @@ inline Item* StoreNewItemInInventorySlot(Player* player, uint32 newItemId, uint3
 
 void PlayerbotFactory::InitBags(bool destroyOld)
 {
-    if (PvpGearMgr::Instance().IsWorn(bot))  // the bags hold the displaced PvE gear
-        return;
-
     // Persistent bots loot or buy their bags (WT.5); randomize and maintenance keep the bags they have
     if (BotKind::IsPersistentBot(bot))
         return;
@@ -3324,38 +3322,34 @@ bool PlayerbotFactory::ApplyStartingHistory()
     uint32 replaced = 0;
     uint32 removed = 0;
     uint32 keptFactory = 0;
-    // The bags hold the displaced PvE gear while the PvP loadout is worn
-    if (!PvpGearMgr::Instance().IsWorn(bot))
+    uint32 const historyBag = StartingHistory::BagForLevel(level);
+    // Empty slots first, so the contents of a replaced factory bag have room
+    for (uint8 slot = INVENTORY_SLOT_BAG_START; slot < INVENTORY_SLOT_BAG_END; ++slot)
     {
-        uint32 const historyBag = StartingHistory::BagForLevel(level);
-        // Empty slots first, so the contents of a replaced factory bag have room
-        for (uint8 slot = INVENTORY_SLOT_BAG_START; slot < INVENTORY_SLOT_BAG_END; ++slot)
+        Item* bag = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot);
+        StartingHistory::BagStep const step = StartingHistory::DecideBagSlot(bag ? bag->GetEntry() : 0, historyBag);
+        if (step == StartingHistory::BagStep::Equip && EquipHistoryBag(slot, historyBag))
+            ++equipped;
+    }
+
+    for (uint8 slot = INVENTORY_SLOT_BAG_START; slot < INVENTORY_SLOT_BAG_END; ++slot)
+    {
+        Item* bag = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot);
+        StartingHistory::BagStep const step = StartingHistory::DecideBagSlot(bag ? bag->GetEntry() : 0, historyBag);
+        if (step != StartingHistory::BagStep::Replace && step != StartingHistory::BagStep::Remove)
+            continue;
+
+        if (!EmptyFactoryBag(bot, slot))
         {
-            Item* bag = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot);
-            StartingHistory::BagStep const step = StartingHistory::DecideBagSlot(bag ? bag->GetEntry() : 0, historyBag);
-            if (step == StartingHistory::BagStep::Equip && EquipHistoryBag(slot, historyBag))
-                ++equipped;
+            ++keptFactory;
+            continue;
         }
 
-        for (uint8 slot = INVENTORY_SLOT_BAG_START; slot < INVENTORY_SLOT_BAG_END; ++slot)
-        {
-            Item* bag = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot);
-            StartingHistory::BagStep const step = StartingHistory::DecideBagSlot(bag ? bag->GetEntry() : 0, historyBag);
-            if (step != StartingHistory::BagStep::Replace && step != StartingHistory::BagStep::Remove)
-                continue;
-
-            if (!EmptyFactoryBag(bot, slot))
-            {
-                ++keptFactory;
-                continue;
-            }
-
-            bot->DestroyItem(INVENTORY_SLOT_BAG_0, slot, true);
-            if (step == StartingHistory::BagStep::Replace && EquipHistoryBag(slot, historyBag))
-                ++replaced;
-            else
-                ++removed;
-        }
+        bot->DestroyItem(INVENTORY_SLOT_BAG_0, slot, true);
+        if (step == StartingHistory::BagStep::Replace && EquipHistoryBag(slot, historyBag))
+            ++replaced;
+        else
+            ++removed;
     }
 
     // The riding ranks and the mounts a player of this level has (WU14), by the factory's thresholds; a rank or a
@@ -4359,9 +4353,6 @@ void PlayerbotFactory::InitInstanceQuests()
 
 void PlayerbotFactory::ClearInventory()
 {
-    if (PvpGearMgr::Instance().IsWorn(bot))  // the bags hold the displaced PvE gear
-        return;
-
     DestroyItemsVisitor visitor(bot);
     IterateItems(&visitor);
     EventLog::Honesty(bot, EventLog::HonestyKind::Item, "factory_wipe", 0, visitor.destroyed);
@@ -4369,7 +4360,7 @@ void PlayerbotFactory::ClearInventory()
 
 void PlayerbotFactory::ClearAllItems()
 {
-    if (PvpGearMgr::Instance().IsWorn(bot))
+    if (Loadout::GearUpkeepHeld(bot))  // the worn PvP set and its markers stay (loadouts WLO5b, WLO8)
         return;
 
     DestroyItemsVisitor visitor(bot);
@@ -4476,7 +4467,7 @@ uint32 PlayerbotFactory::CalcMixedGearScore(uint32 gs, uint32 quality)
 
 void PlayerbotFactory::DestroyEquippedGear(Player* bot)
 {
-    if (PvpGearMgr::Instance().IsWorn(bot))
+    if (Loadout::GearUpkeepHeld(bot))  // the worn PvP set and its markers stay (loadouts WLO5b, WLO8)
         return;
 
     for (uint8 slot = EQUIPMENT_SLOT_START; slot < EQUIPMENT_SLOT_END; ++slot)

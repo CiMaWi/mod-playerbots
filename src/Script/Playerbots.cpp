@@ -58,6 +58,8 @@
 #include "ItemUseIndex.h"
 #include "LabCopies.h"
 #include "LadderMgr.h"
+#include "LoadoutBuy.h"
+#include "LoadoutStore.h"
 #include "LoadoutSwap.h"
 #include "LootObjectStack.h"
 #include "MatchLog.h"
@@ -465,11 +467,9 @@ public:
 
         // G0j-b: a lab copy logged out by another path than LogoutPlayerBot, before the logout's save
         LabCopyMgr::Instance().OnLogout(player);
-
-        // G5a: Avoid.EnsureTrinket's trinket comes off before the logout's save (a dead bot: after the battleground
-        // leave's resurrect, or at its next login by the item's mark)
-        if (PlayerbotAI* const ensuredAI = GET_PLAYERBOT_AI(player))
-            CcRestoreTrinket(ensuredAI);
+        LoadoutStore::OnLogout(player);  // WLO4: its stored Items are freed, their rows stay
+        // WLO6b: its PvP buy picks are dropped
+        Loadout::ForgetBuyPick(player->GetGUID().GetCounter());
     }
 
     void OnPlayerCreatureKillCredit(Player* player, Creature* killed) override
@@ -890,7 +890,8 @@ public:
         AssemblyMgr::Instance().Load();
         FriendMgr::Instance().Load();  // The bots' friendships (WS11a): one query, before any bot logs in
         BotStores::RegisterForget("friendship", [](uint32 guid) { FriendMgr::Instance().ForgetBot(guid); });
-        PvpGearMgr::Instance().Load();  // Catalogue from the PvP vendors, one query for all loadouts
+        PvpGearMgr::Instance().Load();  // Catalogue from the PvP vendors (the loadouts are memory only)
+        LoadoutStore::Load();  // The loadout store (WLO4): one query, before any bot logs in; registers its forget
         BotStores::RegisterForget("pvp gear", [](uint32 guid) { PvpGearMgr::Instance().ForgetBot(guid); });
         Awareness::LoadGraveSides();  // AW38a: which side may use each grave, one query before any bot dies
         BotProfessionMgr::instance().Load();  // One query for all rows, before any bot logs in; registers its forget
@@ -969,6 +970,8 @@ public:
             TimeHookCall("WorldHook QuestGroup", [] { QuestGroupBoard::Instance().Update(); });
             // The bots' friendships: a pass over the groups every group sample, a write every FlushSeconds
             TimeHookCall("WorldHook Friends", [diff] { FriendMgr::Instance().Update(diff); });
+            // Loadouts WLO6b: the PvP buy picks, every online random bot once per 300 s, a few per tick
+            TimeHookCall("WorldHook LoadoutBuy", [diff] { Loadout::UpdateBuyPicks(diff); });
             // The dungeon catalogue's provisions places: once, when the indexes are built; afterwards one bool
             TimeHookCall("WorldHook DungeonCatalog", [] { DungeonCatalog::TryResolve(); });
             // Opt-in; bot arena team rosters, every UpdateSeconds
@@ -1080,22 +1083,17 @@ public:
         BotProfileMgr::QueueMatchEnd(bg);  // Map thread: the bots' skill growth (Playerbots.Skill.Growth.Enable)
     }
 
-    // Map thread: a ladder bot puts its PvP loadout on (queued to the world thread)
+    // Map thread: the PvP build and set go on (queued to the world thread)
     void OnBattlegroundAddPlayer(Battleground* /*bg*/, Player* player) override
     {
-        PvpGearMgr::QueueWear(player);
-        Loadout::QueueConverge(player);  // loadouts WLO3: the PvP build, before the gates open
+        PvpGearMgr::QueueGrant(player);  // loadouts WLO7: a ladder bot's set 1 on a test server, before the swap
+        Loadout::QueueConverge(player);  // loadouts WLO3: the PvP build and set, before the gates open
     }
 
-    // Map thread: the loadout comes off and the PvE gear back on (queued to the world thread)
+    // Map thread: the PvE build and set come back (queued to the world thread)
     void OnBattlegroundRemovePlayerAtLeave(Battleground* bg, Player* player) override
     {
-        MatchLog::OnLeave(bg, player);  // Map thread: an arena bot stops counting and keeps its casts
-        // G5a: Avoid.EnsureTrinket's trinket comes off (the leave has resurrected a dead bot) before PvP gear's unwear
-        if (PlayerbotAI* const botAI = GET_PLAYERBOT_AI(player))
-            CcRestoreTrinket(botAI);
-
-        PvpGearMgr::QueueUnwear(player);
+        MatchLog::OnLeave(bg, player);   // Map thread: an arena bot stops counting and keeps its casts
         Loadout::QueueConverge(player);  // loadouts WLO3: the PvE build (the map arrival after the teleport carries it)
     }
 };

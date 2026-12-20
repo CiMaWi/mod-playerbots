@@ -659,7 +659,7 @@ void CheckSaleKeeps()
         uint32_t sold = 0;     // units sold
         SaleKeep why = SaleKeep::None;
     };
-    auto const run = [](SaleKeeps const& keeps, std::vector<uint32_t> bags, bool worn = false)
+    auto const run = [](SaleKeeps const& keeps, std::vector<uint32_t> bags)
     {
         Result result;
         uint32_t carried = 0;
@@ -668,7 +668,7 @@ void CheckSaleKeeps()
         WorldTravel::SaleWalk walk{keeps, carried};
         for (uint32_t stack : bags)
         {
-            WorldTravel::SaleAnswer const answer = walk.Take(stack, worn);
+            WorldTravel::SaleAnswer const answer = walk.Take(stack);
             result.counted += answer.Sell == stack;
             if (answer.Why != SaleKeep::None)
                 result.why = answer.Why;
@@ -678,9 +678,7 @@ void CheckSaleKeeps()
             uint32_t now = 0;
             for (uint32_t other : bags)
                 now += other;
-            SaleKeeps mine = keeps;
-            mine.Worn = worn;
-            uint32_t const sell = WorldTravel::SaleOf(mine, stack, now).Sell;
+            uint32_t const sell = WorldTravel::SaleOf(keeps, stack, now).Sell;
             stack -= sell;
             result.sold += sell;
             result.freed += sell && !stack;
@@ -709,13 +707,11 @@ void CheckSaleKeeps()
               "sale " + name + ": several stacks, one whole and one partly, by a running total");
     }
     Check(is(run(SaleKeeps{}, {20, 7}), 2, 27, SaleKeep::None), "sale: nothing kept sells every stack whole");
-    Check(is(run(SaleKeeps{}, {1}, true), 0, 0, SaleKeep::Worn), "sale: a worn stack is kept");
     SaleKeeps most;
     most.Quest = 5;
     most.Reagent = 40;
     most.Stock = 10;
     Check(is(run(most, {20, 20, 20}), 1, 20, SaleKeep::Reagent), "sale: the largest keep holds and names the reason");
-    Check(std::string(WorldTravel::SaleKeepWord(SaleKeep::Worn)) == "kept_worn", "sale: the worn word");
 }
 
 // Planner PN49 (PN.53): the kept stock is what a full bag gives up last; the units beyond it are ordinary items

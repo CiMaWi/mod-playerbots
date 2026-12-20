@@ -154,7 +154,7 @@ inline bool DisenchantPays(uint32_t disenchantWorth, uint32_t sellNow) { return 
 struct SpaceCandidate
 {
     uint32_t Worth = 0;
-    bool Protected = false;  // priceless, a worn PvP item or a slot that cannot take the loot
+    bool Protected = false;  // priceless or a slot that cannot take the loot
 };
 
 constexpr int32_t NO_VICTIM = -1;
@@ -635,17 +635,15 @@ inline bool CountsAsSellable(bool grey, bool vendorOrAuction) { return vendorOrA
 enum class SaleKeep : uint8_t
 {
     None,
-    Worn,
     Quest,
     Reagent,
     Stock
 };
 
-// What the bot keeps of an item: a worn PvP or displaced PvE stack as a whole, else the most of the units its quests
-// ask for, its spells' reagents and its stock, held over all bag stacks of the item
+// What the bot keeps of an item: the most of the units its quests ask for, its spells' reagents and its stock, held
+// over all bag stacks of the item
 struct SaleKeeps
 {
-    bool Worn = false;
     uint32_t Quest = 0;
     uint32_t Reagent = 0;
     uint32_t Stock = 0;
@@ -662,9 +660,6 @@ struct SaleAnswer
 // A stack of `stack` units while the bags carry `carried` of the item: only the excess over the keep is sold
 inline SaleAnswer SaleOf(SaleKeeps const& keeps, uint32_t stack, uint32_t carried)
 {
-    if (keeps.Worn)
-        return {0, SaleKeep::Worn};
-
     uint32_t const keep = keeps.Most();
     uint32_t const sell = std::min(stack, carried > keep ? carried - keep : 0);
     if (sell == stack)
@@ -679,11 +674,9 @@ struct SaleWalk
     SaleKeeps Keeps;
     uint32_t Carried = 0;
 
-    SaleAnswer Take(uint32_t stack, bool worn)
+    SaleAnswer Take(uint32_t stack)
     {
-        SaleKeeps keeps = Keeps;
-        keeps.Worn = worn;
-        SaleAnswer const answer = SaleOf(keeps, stack, Carried);
+        SaleAnswer const answer = SaleOf(Keeps, stack, Carried);
         Carried -= std::min(answer.Sell, Carried);
         return answer;
     }
@@ -694,8 +687,6 @@ inline char const* SaleKeepWord(SaleKeep keep)
 {
     switch (keep)
     {
-        case SaleKeep::Worn:
-            return "kept_worn";
         case SaleKeep::Quest:
             return "kept_quest";
         case SaleKeep::Reagent:

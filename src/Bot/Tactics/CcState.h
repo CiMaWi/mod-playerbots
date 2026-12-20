@@ -132,13 +132,6 @@ struct CcBotState
     uint32 LastDispelAgeMs = 0;
     // The last cast, until its CC goes by a dispel (CcNoteDispelRemoval counts and logs it there) or a later cast
     CcPendingDispel PendingDispel;
-    // Avoid.EnsureTrinket (harness matches, the world thread at the fight start): the PvP trinket the bot was given
-    // and the one it replaced in that slot (both back by CcRestoreTrinket: counting stops, the battleground leave, the
-    // logout; a dead bot waits until it is alive); or the PvP trinket withheld for the match (2)
-    ObjectGuid EnsuredTrinket;
-    ObjectGuid EnsuredReplaced;
-    uint8 EnsuredSlot = 0;
-    bool TrinketWithheld = false;
 };
 
 // Whether an enemy stays out of the bot's targets (OwnCc): a forced CC always; a team breakable CC unless the bot's
