@@ -16,7 +16,6 @@
 #include "KillValues.h"
 #include "NewRpgInfo.h"
 #include "NewRpgHelpers.h"
-#include "PerfMonitor.h"
 #include "PlannerBotState.h"
 #include "Playerbots.h"
 #include "QuestFieldExec.h"
@@ -39,6 +38,20 @@ WorldLogFormat::Alternatives CarefulMark(bool careful)
 }
 }  // namespace
 
+// Logic cost LG6b: the possible-targets list one calculation reads. Every pass of the assist loop that reaches the list
+// takes the one read first while the ms clock and the second stand: no pass writes what the list reads (a pass that
+// asks the awareness pick ends the loop), and the clocks are its only other inputs (the quest engage window, the PvP
+// level hash), so a read again would give the same list. Every unit in it passed the bot's line-of-sight test in
+// NearestUnitsValue::Calculate with nothing moved since (that read, this step's kept list under the same stamp, or an
+// earlier pass), so grind casts no ray of its own at it
+struct GrindTargetValue::Listed
+{
+    GuidVector targets;
+    uint32 ms = 0;
+    std::time_t second = 0;
+    bool read = false;
+};
+
 Unit* GrindTargetValue::Calculate()
 {
     KeepValues();
@@ -51,13 +64,14 @@ Unit* GrindTargetValue::Calculate()
     uint32 assistCount = 0;
     // AW54: one pick per calculation, so one wait is one walk
     bool picked = false;
+    Listed listed;
     while (!target && !picked && assistCount < memberCount)
-        target = FindTargetForGrinding(assistCount++, picked);
+        target = FindTargetForGrinding(assistCount++, picked, listed);
 
     return target;
 }
 
-Unit* GrindTargetValue::FindTargetForGrinding(uint32 assistCount, bool& picked)
+Unit* GrindTargetValue::FindTargetForGrinding(uint32 assistCount, bool& picked, Listed& listed)
 {
     Group* group = bot->GetGroup();
     Player* master = GetMaster();
@@ -90,7 +104,16 @@ Unit* GrindTargetValue::FindTargetForGrinding(uint32 assistCount, bool& picked)
         botAI->HasStrategy("new rpg", BOT_STATE_NON_COMBAT))
         return nullptr;
 
-    GuidVector targets = *context->GetValue<GuidVector>("possible targets");
+    uint32 const ms = getMSTime();
+    std::time_t const second = std::time(nullptr);
+    if (!listed.read || listed.ms != ms || listed.second != second)
+    {
+        listed.targets = *context->GetValue<GuidVector>("possible targets");
+        listed.ms = ms;
+        listed.second = second;
+        listed.read = true;
+    }
+    GuidVector const& targets = listed.targets;
     if (targets.empty())
         return nullptr;
 
@@ -141,16 +164,7 @@ Unit* GrindTargetValue::FindTargetForGrinding(uint32 assistCount, bool& picked)
             continue;
         }
 
-        // Logic cost LG4: a count row for the ray (its time stays in `grind target`)
-        if (PerfMonitor::IsEnabled())
-        {
-            static PerformanceData* const rayRow = sPerfMonitor.acquire(PERF_MON_TOTAL, "grind target ray");
-            PerfMonitor::CountCall(rayRow);
-        }
-        if (!bot->IsWithinLOSInMap(unit))
-        {
-            continue;
-        }
+        // Logic cost LG6b: no ray here: the list's own test saw the unit (Listed)
 
         bool inactiveGrindStatus =
             botAI->rpgInfo.GetStatus() != RPG_WANDER_RANDOM && botAI->rpgInfo.GetStatus() != RPG_IDLE;
