@@ -165,7 +165,8 @@ std::function<bool(uint32)> OrderEnderElsewhere(Player* bot, Planner::QuestOrder
 // Planner PT5: the bot's look at `questId`'s ender ended without a hand-in. True when no living ender of the quest
 // stands at its spawn near the bot (dead or despawned, a respawn pending) and this is not the third away in a row
 // (QuestAway::Judge): the quest is then held out of the route and the picks until the respawn time (GivenUpQuests),
-// and the end is `ender_away`, no failure row. False: an ender stands (or none is near), today's no_ender
+// and the end is `ender_away`, no failure row. False: no_ender, written as one `quest_exec no_ender` decision row whose
+// reason is the cause (QuestAway::NoEnderCause: refused, third_away, not_near, out_of_reach)
 bool NoteEnderAway(PlayerbotAI* botAI, uint32 questId);
 // The quiet wait at an arrived order's place (NewRpgQuestSit.cpp): sit it out, once per quiet (questing-2 QS7a), and
 // draw the next place to wait at (planner PN44), at the arrival and after each sit

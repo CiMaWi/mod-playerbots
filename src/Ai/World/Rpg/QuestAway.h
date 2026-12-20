@@ -31,6 +31,44 @@ enum class Verdict : std::uint8_t
     NoEnder  // an ender stands and refused, or the third away in a row: today's no_ender
 };
 
+// Why a hand-in's order ended no_ender (a word beside the end, not a new end: the end's name, row and outcome stay).
+// The decision row `quest_exec no_ender` carries it as its reason
+enum class NoEnderCause : std::uint8_t
+{
+    Refused,    // an ender of the quest stands near the bot and did not take the hand-in (or: a first look found none
+                // away to hold)
+    ThirdAway,  // the third away in a row (AWAY_LIMIT)
+    NotNear,    // no usable ender of the quest on the bot's map within the order's reach
+    OutOfReach  // a usable ender lies within the order's reach (the look's yards plus the arrival's) but not within
+                // the look's, so the look never saw it
+};
+
+constexpr char const* NoEnderCauseName(NoEnderCause cause)
+{
+    switch (cause)
+    {
+        case NoEnderCause::Refused:
+            return "refused";
+        case NoEnderCause::ThirdAway:
+            return "third_away";
+        case NoEnderCause::NotNear:
+            return "not_near";
+        case NoEnderCause::OutOfReach:
+            return "out_of_reach";
+    }
+    return "refused";
+}
+
+// The cause of a no_ender end, from what the look saw: usableNear: a usable ender's place lies within the look's
+// yards; usableInReach: one within the order's reach; stands: a living ender stands at one of those places;
+// thirdStrike: the verdict was the third away in a row
+constexpr NoEnderCause Classify(bool usableNear, bool usableInReach, bool stands, bool thirdStrike)
+{
+    if (usableNear)
+        return thirdStrike && !stands ? NoEnderCause::ThirdAway : NoEnderCause::Refused;
+    return usableInReach ? NoEnderCause::OutOfReach : NoEnderCause::NotNear;
+}
+
 struct Entry
 {
     std::uint32_t quest{0};
