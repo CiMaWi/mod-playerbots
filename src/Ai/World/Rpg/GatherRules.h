@@ -645,6 +645,7 @@ struct PassEntry
     bool admitted{false};       // the last judgement let it through
     std::uint16_t skill{0};     // its gathering line (EC2b), 0 when the judge did not name one
     std::uint16_t hostiles{0};  // the hostile creatures seen near it at its last look (PW17)
+    bool unreachable{false};    // refused for height within its reach: let through by no later look (Unreachable)
 };
 
 // Targets within reach (WPC29d): the taken ones, the rest by their last cause; causes[None] the ones let through and
@@ -705,7 +706,7 @@ struct PassTally : PassCounts
 // is not the bot's (no cause, not let through) counts nothing. A judge names the target's gathering line (skill) and,
 // at a no-room judgement, the bag's free slots (EC2b): the line keeps the first; and the hostile creatures the look saw
 // near the target (PW17). A refusing judgement takes back an earlier let-through: Take gives nothing then, until a
-// later look lets it through again
+// later look lets it through again; a target refused for height within its reach stays refused (Unreachable)
 struct Passes
 {
     std::array<PassEntry, PASS_RING> ring{};
@@ -726,7 +727,7 @@ struct Passes
                     entry.cause = verdict.cause;
                     entry.net = verdict.net;
                     entry.detourYards = detourYards;
-                    entry.admitted = verdict.take;
+                    entry.admitted = verdict.take && !entry.unreachable;
                     entry.hostiles = hostiles;
                 }
                 return entry;
@@ -736,6 +737,29 @@ struct Passes
         Count(slot);
         slot = {target, verdict.cause, false, verdict.net, detourYards, verdict.take, skill, hostiles};
         return slot;
+    }
+
+    // A target the bot stands within reach of on the ground and still cannot reach above or below (HeightRefuses): not
+    // the bot's for the rest of the status, so it counts nothing. A later look from farther off would judge it a take
+    // again and walk the bot back under it, so no later judgement lets it through until the status ends (Flush) or it
+    // leaves the ring; a taken target stays taken
+    void Unreachable(std::uint64_t target, std::uint16_t skill = 0)
+    {
+        for (PassEntry& entry : ring)
+            if (entry.target == target)
+            {
+                if (!entry.taken)
+                {
+                    entry.cause = PassCause::None;
+                    entry.admitted = false;
+                    entry.unreachable = true;
+                }
+                return;
+            }
+        PassEntry& slot = ring[next];
+        next = (next + 1) % PASS_RING;
+        Count(slot);
+        slot = {target, PassCause::None, false, 0.0, 0.0f, false, skill, 0, true};
     }
 
     // The cast on a target the gate let through: its entry, now taken; null when it was not let through here or was

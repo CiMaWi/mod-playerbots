@@ -194,6 +194,14 @@ bool Admit(PlayerbotAI* botAI, ObjectGuid guid, float& reach)
                 goals->passes.Judge(guid.GetRawValue(), {false, Gather::PassCause::NoRoom, 0.0}, 0.0f, skill,
                                     first ? bot->GetFreeInventorySpace() : 0);
             }
+            // Within reach on the ground and out of reach above or below (a ledge): refused for the status, so the
+            // stack drops it and no later look from farther off walks the bot back under it (PW17)
+            else if (held && Gather::HeightRefuses(bot->GetExactDist2d(go), go->GetPositionZ() - bot->GetPositionZ(),
+                                                   INTERACTION_DISTANCE, false))
+            {
+                goals->passes.Unreachable(guid.GetRawValue(), skill);
+                return false;
+            }
             return true;
         }
         if (loot.skillId != SKILL_HERBALISM && loot.skillId != SKILL_MINING)
@@ -212,8 +220,9 @@ bool Admit(PlayerbotAI* botAI, ObjectGuid guid, float& reach)
         seen.node.yields = YieldsOf(sGatherNodeMgr.NodeYields(go->GetEntry()), goals->path.get());
         seen.detourYards = DetourYards(bot, go);
         Gather::Verdict const verdict = Gather::JudgeNode(seen, GathererOf(bot, *goals->gatherRates));
-        goals->passes.Judge(guid.GetRawValue(), verdict, seen.detourYards, seen.node.skill, 0, hostiles);
-        if (!verdict.take)
+        Gather::PassEntry const& entry =
+            goals->passes.Judge(guid.GetRawValue(), verdict, seen.detourYards, seen.node.skill, 0, hostiles);
+        if (!verdict.take || !entry.admitted)  // a take of a node refused for height earlier in the status is none
             return false;
         reach = sPlayerbotAIConfig.SightDistance;
         return true;
@@ -237,8 +246,9 @@ bool Settle(PlayerbotAI* botAI, ObjectGuid guid)
     if (Admit(botAI, guid, reach))
         return stack->Add(guid, reach);
     // Refused at this look: off the stack an earlier look put it on (a node ahead came nearer to strong creatures),
-    // unless the bot has its loot window open (the stack's interaction, or the window itself)
-    if (stack->InteractionGuid() != guid && botAI->GetBot()->GetLootGUID() != guid)
+    // unless the bot has its loot window open (the stack's interaction, or the window itself) or left it for room (its
+    // entry keeps the left worth from being counted again at a later open)
+    if (stack->InteractionGuid() != guid && botAI->GetBot()->GetLootGUID() != guid && !stack->WasLeft(guid))
         stack->Remove(guid);
     return false;
 }

@@ -484,6 +484,27 @@ void HeightAndRefusalCases()
     Check(tally.hostiles == 3 && tally.Of(PassCause::TooDangerous) == 1 && tally.taken == 1,
           "hostiles: the status keeps the most a counted target had at its last look; a target not the bot's adds "
           "none");
+
+    // A node refused for height within its reach stays refused for the status (PW17 review): the bot stood under it
+    Gather::Passes ledge;
+    ledge.Judge(5, pays, 30.0f, HERBALISM, 0, 0);  // seen from afar: a take, walked to
+    ledge.Unreachable(5, HERBALISM);               // under it: out of reach above
+    Check(!ledge.Take(5), "ledge: refused under it, the far look's let-through is taken back");
+    Gather::PassEntry const& far = ledge.Judge(5, pays, 6.0f, HERBALISM, 0, 0);  // the next scan, a step farther off
+    Check(!far.admitted && !ledge.Take(5),
+          "ledge: a later far look's take does not let it through again (no walk back)");
+    ledge.Unreachable(6, HERBALISM);  // refused under it at the first look
+    Check(!ledge.Judge(6, pays, 6.0f, HERBALISM, 0, 0).admitted, "ledge: refused at the first look, refused after too");
+    Check(ledge.Judge(7, pays, 40.0f, HERBALISM, 0, 0).admitted && ledge.Take(7),
+          "ledge: another node far off is still taken");
+    ledge.Judge(8, pays, 10.0f, HERBALISM, 0, 0);
+    ledge.Take(8);
+    ledge.Unreachable(8, HERBALISM);
+    Gather::PassTally const ledgeTally = ledge.Flush();
+    Check(ledgeTally.taken == 2 && ledgeTally.WithinReach() == 2,
+          "ledge: a taken node stays taken; a node refused for height counts nothing (not the bot's)");
+    Check(ledge.Judge(5, pays, 30.0f, HERBALISM, 0, 0).admitted && ledge.Take(5),
+          "ledge: a new status forgets the refusal (the bot may come to it from another side)");
 }
 
 void Search()
