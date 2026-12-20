@@ -46,6 +46,8 @@ protected:
 
 private:
     HealRules::Patient _facts;
+    // casttrace only (CF.322): the next time a pick may write its skipped members' rows, at most one pick a second
+    uint32 _skipTraceMs = 0;
 };
 
 class PartyMemberToProtect : public PartyMemberValue

@@ -9,10 +9,12 @@
 #include <algorithm>
 #include <array>
 #include <limits>
+#include <string_view>
 
 #include "BattlegroundEY.h"
 #include "BattlegroundWS.h"
 #include "BotTactics.h"
+#include "CombatRecord.h"
 #include "DefensiveTacticStrategy.h"
 #include "GroupClaimsBot.h"
 #include "ItemUsable.h"
@@ -21,6 +23,8 @@
 #include "Spell.h"
 #include "SpellMgr.h"
 #include "TacticIds.h"
+#include "Timer.h"
+#include "WorldLog.h"
 
 namespace
 {
@@ -188,6 +192,22 @@ SpellInfo const* ProbeHealOf(uint8 playerClass)
             return nullptr;
     }
 }
+
+// casttrace only (CF.322): the first bound of PartyMemberToHeal::Check or the probe a member fails, in their order
+std::string_view SkipOf(Player* bot, Unit* unit, SpellInfo const* probe)
+{
+    if (!unit->IsInMap(bot))
+        return "map";
+    if (unit->IsCharmed())
+        return "charmed";
+    if (bot->GetDistance2d(unit) >= sPlayerbotAIConfig.HealDistance * 2)
+        return "range";
+    if (!bot->IsWithinLOSInMap(unit))
+        return "sight";
+    if (probe && unit->IsImmunedToSpell(probe, bot))
+        return "immune";
+    return "check";
+}
 }  // namespace
 
 Unit* PartyMemberToHeal::Calculate()
@@ -223,6 +243,11 @@ Unit* PartyMemberToHeal::Calculate()
     // the bounds (sight is the costly test) and the probe's immunity last
     SpellInfo const* const probe = ProbeHealOf(bot->getClass());
     Unit* best = nullptr;
+    // casttrace only (CF.322): a member skipped by the bounds or the probe that would have come first, one row each,
+    // at most one pick a second
+    uint32 const nowMs = getMSTime();
+    bool const traceSkips = CombatRecord::Any() && botAI->combatRecord && nowMs >= _skipTraceMs;
+    bool skipped = false;
     auto const consider = [&](Unit* unit, bool pet)
     {
         if (!unit || !unit->IsAlive() || !unit->IsInMap(bot))
@@ -234,7 +259,18 @@ Unit* PartyMemberToHeal::Calculate()
         if (!patient.found || (_facts.found && !HealRules::Before(patient, _facts)))
             return;
         if (!Check(unit) || (probe && unit->IsImmunedToSpell(probe, bot)))
+        {
+            if (traceSkips)
+            {
+                WorldLog::Decision(
+                    bot, WorldLogFormat::DecisionKind::CombatSample, "heal skip", SkipOf(bot, unit, probe),
+                    patient.predicted,
+                    {{"dist", patient.distance}, {"eff", static_cast<float>(patient.eff)}, {"ttl", patient.ttl}},
+                    unit->GetGUID().GetCounter());
+                skipped = true;
+            }
             return;
+        }
         _facts = patient;
         best = unit;
     };
@@ -249,6 +285,8 @@ Unit* PartyMemberToHeal::Calculate()
             if (player && player->IsInWorld() && player->IsInSameGroupWith(bot))
                 consider(player, false);
         }
+        if (skipped)
+            _skipTraceMs = nowMs + 1000;
         return best;
     }
 
@@ -261,6 +299,8 @@ Unit* PartyMemberToHeal::Calculate()
         consider(player->GetPet(), true);
         consider(player->GetCharm(), true);
     }
+    if (skipped)
+        _skipTraceMs = nowMs + 1000;
     return best;
 }
 
