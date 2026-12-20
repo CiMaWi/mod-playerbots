@@ -1064,6 +1064,7 @@ struct FarMove
     float zoneFactor{1.0f};  // FarTaste::MoveFactor: unseen, the race biases of the destination over the stand
     float explorer{1.0f};    // FarTaste::ExplorerFactor: AddFarRoute's choice, not the worth
     float standBias{1.0f};
+    float draw{1.0f};  // planner-4 PW5: zoneFactor's zone draws (FarTaste::MoveWorth::draw), for the option rows
     bool unseen{false};
     float plainPerMinute{0.0f};
     float perMinute{0.0f};

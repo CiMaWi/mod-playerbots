@@ -455,6 +455,7 @@ struct MoveWorth
     float zoneFactor{1.0f};      // QT5a: MoveFactor, the unseen zone's and the race biases'
     float explorer{1.0f};        // QT5a (QT.46 b): ExplorerFactor, for the choice among far places only
     float standBias{1.0f};       // QT5a: the standing zone's ZoneBias, the divisor of the destination's
+    float draw{1.0f};            // planner-4 PW5: zoneFactor's zone draws, the destination's over the standing zone's
     float plainPerMinute{0.0f};  // QT5a: the worth per minute without the zone's factors (a night check's reading)
     float perMinute{0.0f};       // the move's worth per minute: plainPerMinute x zoneFactor
 };
@@ -494,6 +495,7 @@ inline MoveWorth WorthOfMove(Move const& move, Bot const& bot, Numbers const& nu
     worth.zoneFactor = MoveFactor(move, bot, numbers);
     worth.explorer = ExplorerFactor(move.tripMinutes, bot, numbers);
     worth.standBias = ZoneBias(move.standZone, bot.race, bot.level, numbers);
+    worth.draw = DrawOf(numbers.draws, move.zone) / DrawOf(numbers.draws, move.standZone);
     if (move.rate <= 0.0f || move.content <= 0.0f)
         return worth;
     worth.contentMinutes = std::min(move.content / move.rate, numbers.contentCapMinutes);

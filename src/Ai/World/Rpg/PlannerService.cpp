@@ -1369,7 +1369,7 @@ void LogGoal(Player* bot, Goals::Ranked const& ranked, Goals::RoutePlan const& r
         WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Goal, row.choice, row.reason, row.value, alternatives,
                            row.ref);
     }
-    for (GoalLog::OptionRow const& row : GoalLog::RouteOptionRows(ranked, route))
+    for (GoalLog::OptionRow const& row : GoalLog::RouteOptionRows(ranked, route, bot->getRace(), bot->GetLevel()))
     {
         WorldLogFormat::Alternatives figures;
         for (GoalLog::Alt const& figure : row.figures)

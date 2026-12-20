@@ -192,6 +192,7 @@ inline void PriceMoves(std::vector<Goals::RoutePlan>& farRoutes, TravelGraph con
         move.zoneFactor = worth.zoneFactor;
         move.explorer = worth.explorer;
         move.standBias = worth.standBias;
+        move.draw = worth.draw;
         move.plainPerMinute = worth.plainPerMinute;
         move.perMinute = worth.perMinute;
     }

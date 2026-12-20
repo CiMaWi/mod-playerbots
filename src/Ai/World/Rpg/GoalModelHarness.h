@@ -439,6 +439,22 @@ inline void FirstZone(std::vector<Check>& checks)
         "Stormwind it gets the one home to Elwynn",
         !farOf(stays) && farOf(returns) && farOf(returns)->target == 9204, Summary(stays) + " | " + Summary(returns));
 
+    // Planner-4 PW5: the ranking that keeps no far option says why in its option rows: three candidates with worth,
+    // each to a zone a human at 3 may not move to
+    RoutePlan refused = homeRoute;
+    for (RoutePlan& place : refused.farRoutes)
+        place.move.plainPerMinute = place.move.perMinute;
+    std::vector<GoalLog::OptionRow> const dropRows = GoalLog::RouteOptionRows(stays, refused, young.race, young.level);
+    auto const dropRow = std::find_if(dropRows.begin(), dropRows.end(), [](GoalLog::OptionRow const& row)
+                                      { return std::string(row.word) == GoalLog::FAR_DROP_WORD; });
+    bool const dropSays = dropRow != dropRows.end() && dropRow->value == 3.0f && dropRow->figures.size() == 5 &&
+                          dropRow->figures[0].value == 0.0f && dropRow->figures[1].value == 0.0f &&
+                          dropRow->figures[2].value == 3.0f;
+    Add(checks,
+        "far drop (PW5): a ranking with the near option and three far places a human at 3 may not move to writes "
+        "far_drop with 3 candidates, all 3 dropped for their destination",
+        dropSays, std::to_string(dropRows.size()) + " rows");
+
     Snapshot const grown = Bot(12, FLUSH);
     RoutePlan wide;
     wide.farRoutes = {farTo(grown, 9202, TELDRASSIL, 900.0f), farTo(grown, 9205, DUN_MOROGH, 850.0f),

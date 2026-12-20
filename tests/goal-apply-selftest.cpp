@@ -2666,12 +2666,12 @@ void FarRoute()
                                        .taste = 1.1f,
                                        .standBias = 1.45f,
                                        .plainPerMinute = 50.0f};
-            std::vector<GoalLog::OptionRow> const rows = GoalLog::RouteOptionRows(ranked, route);
+            std::vector<GoalLog::OptionRow> const rows = GoalLog::RouteOptionRows(ranked, route, 1, 20);
             Check(rows.size() == 2 && std::string(rows[0].word) == "far" && rows[0].zone == 12 &&
-                      rows[0].value == 55.0f && rows[0].figures.size() == 3 && rows[0].figures[0].value == 3.0f &&
+                      rows[0].value == 55.0f && rows[0].figures.size() == 5 && rows[0].figures[0].value == 3.0f &&
                       rows[0].figures[1].value == 90.0f && std::string(rows[1].word) == "near" &&
                       rows[1].value == 40.0f && rows[1].figures.size() == 3 && rows[1].figures[0].value == 12.0f &&
-                      GoalLog::RouteOptionRows(Goals::Ranked{}, route).empty(),
+                      GoalLog::RouteOptionRows(Goals::Ranked{}, route, 1, 20).empty(),
                   "far (QT3c): the option rows name each route option's worth per minute and minutes, the far one with "
                   "its own move's zone, trip and content (mutant: the first far route's figures)");
             Check(rows.size() == 2 && rows[1].zone == 40 && rows[1].figures.size() == 3 &&
