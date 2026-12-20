@@ -136,30 +136,35 @@ inline std::vector<Plan> Plans(Input const& in)
             return std::find(in.played.begin(), in.played.end(), spot.zone) != in.played.end() ? Tier::Played
                                                                                                : Tier::Nearest;
         };
-        std::vector<Spot const*> ranked;
+        // each usable spot's key computed once (the live fill passes one spot per zone and node kind)
+        struct Ranked
+        {
+            Tier tier;
+            float yards;
+            Spot const* spot;
+        };
+        std::vector<Ranked> ranked;
         for (Spot const& spot : in.spots)
             if (usable(spot))
-                ranked.push_back(&spot);
+                ranked.push_back({tierOf(spot), Planner::QuestPlan::Yards(in.here, spot.at), &spot});
         // the tier first, then the straight yards, then the zone and the requirement: the same input, the same trip
         std::sort(ranked.begin(), ranked.end(),
-                  [&](Spot const* a, Spot const* b)
+                  [](Ranked const& a, Ranked const& b)
                   {
-                      Tier const ta = tierOf(*a);
-                      Tier const tb = tierOf(*b);
-                      if (ta != tb)
-                          return ta < tb;
-                      float const da = Planner::QuestPlan::Yards(in.here, a->at);
-                      float const db = Planner::QuestPlan::Yards(in.here, b->at);
-                      if (da != db)
-                          return da < db;
-                      return a->zone != b->zone ? a->zone < b->zone : a->required > b->required;
+                      if (a.tier != b.tier)
+                          return a.tier < b.tier;
+                      if (a.yards != b.yards)
+                          return a.yards < b.yards;
+                      return a.spot->zone != b.spot->zone ? a.spot->zone < b.spot->zone
+                                                          : a.spot->required > b.spot->required;
                   });
         Plan plan;
         plan.skill = line.skill;
         plan.cause = SessionRules::Cause::NoZone;
         std::size_t searches = 0;
-        for (Spot const* spot : ranked)
+        for (Ranked const& entry : ranked)
         {
+            Spot const* spot = entry.spot;
             double const straight = StraightMinutes(in.here, spot->at, in.runSpeed);
             // no route is shorter than the straight line: a spot past the bound by it asks no search
             if (straight > SessionRules::TRIP_TRAVEL_MINUTES)
@@ -175,7 +180,7 @@ inline std::vector<Plan> Plans(Input const& in)
             if (!(minutes >= 0.0) || minutes > SessionRules::TRIP_TRAVEL_MINUTES)
                 continue;
             plan.cause = SessionRules::Cause::None;
-            plan.tier = tierOf(*spot);
+            plan.tier = entry.tier;
             plan.zone = spot->zone;
             plan.required = spot->required;
             plan.at = spot->at;

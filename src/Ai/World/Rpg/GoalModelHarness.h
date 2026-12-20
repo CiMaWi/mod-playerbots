@@ -49,6 +49,7 @@ constexpr std::uint32_t HOME_HUB = 1;
 constexpr std::uint32_t FLUSH = 100000;  // copper
 constexpr int STRONG_TRAIT = 80;
 constexpr std::uint16_t HERBALISM = 182;
+constexpr std::uint16_t MINING = 186;
 constexpr std::uint32_t TIMING_RUNS = 200;
 constexpr std::uint32_t GIVER = 90001;
 constexpr std::uint32_t PLAIN_QUEST = 501;
@@ -4367,7 +4368,7 @@ inline void Session(std::vector<Check>& checks)
                         GoalApply::SessionEndOf(run, 17.0, 1) == GoalApply::SessionEnd::Time &&
                         GoalApply::SessionEndOf(run, 3.0, 65) == GoalApply::SessionEnd::Closed;
     timed.slot.Set(GoalApply::FromOption(lap, GoalApply::Source::Planner, 1000));
-    std::optional<GoalApply::SessionRun> const lastStop = GoalApply::NoteSessionEnd(timed);
+    std::optional<GoalApply::SessionRun> const lastStop = GoalApply::NoteSessionEnd(timed, true);
     std::uint32_t const since = GoalApply::OrdersSinceSession(timed);
     Ranked afterPlan = Fresh({quest, plain});
     in.current = {GoalKind::Gather, 82, 0.1f, true, false};
@@ -4722,6 +4723,154 @@ inline void SessionTrip(std::vector<Check>& checks)
         chosen && control, said(trip) + "; " + said(lap));
 }
 
+// Economy EC6b: the plan's circuit is the chosen gather goal's. A checkpoint offers the lap where the bot stands first
+// and a catch-up trip after it; the session chooses the trip, so the plan carries the trip's stops (the executor runs
+// a circuit only when its first stop is the goal's target). Mutant: the first node with stops (the lap's). Control:
+// the lap alone, no session asked, carries its own stops
+inline void SessionTripStops(std::vector<Check>& checks)
+{
+    auto const herbs = [](std::uint32_t id, std::uint32_t zone, float walk, float points)
+    {
+        GatherNode node;
+        node.id = id;
+        node.stops = {id, id + 1};
+        node.skill = HERBALISM;
+        node.required = 1;
+        node.walkMinutes = walk;
+        node.zone = zone;
+        node.gatherMinutes = static_cast<float>(zone ? SessionRules::TRIP_STAY_MINUTES : SessionRules::SESSION_MINUTES);
+        node.copperWorth = 60.0f;
+        node.skillPoints = points;
+        return node;
+    };
+    Snapshot bot = Bot(15, FLUSH);
+    bot.skills = {{HERBALISM, 1, 75}};
+    Situation situation = Base(15);
+    situation.nodes = {herbs(71, 0, 0.0f, 0.0f), herbs(83, 40, 10.0f, 30.0f)};
+    situation.sessionAsked = true;
+    situation.session.ordersSinceSession = 5;
+    situation.session.skills = {LaggingHerbs(1, 65)};
+    GoalPlan const trip = Goals::PlanGoals(bot, RouteContext{}, situation);
+    Situation alone = Base(15);
+    alone.nodes = {herbs(71, 0, 0.0f, 0.0f)};
+    GoalPlan const lap = Goals::PlanGoals(bot, RouteContext{}, alone);
+    std::uint32_t const tripFirst = trip.gatherStops.empty() ? 0 : trip.gatherStops.front();
+    std::uint32_t const lapFirst = lap.gatherStops.empty() ? 0 : lap.gatherStops.front();
+    bool const chosenTrip =
+        trip.ranked.session && trip.ranked.session->verdict.chosen && trip.ranked.session->chosen.zone == 40;
+    Add(checks,
+        "session trip stops (EC6b): the session's trip behind a lap carries the trip's circuit (83), not the first "
+        "node's (71, the mutant); the lap alone carries its own (control)",
+        chosenTrip && tripFirst == 83 && situation.nodes.front().stops.front() == 71 && lapFirst == 71,
+        "trip chosen " + std::to_string(chosenTrip) + ", trip plan first stop " + std::to_string(tripFirst) +
+            ", lap plan first stop " + std::to_string(lapFirst));
+}
+
+// Economy EC6b (EC6b review A): a session under way is its line in its zone, not its first stop. A trip's session
+// begins at stop 83 (herbalism, zone 40); after a level-up the re-plan finds 83 spent and offers the line's circuit
+// there from 91: 91 is marked as the session and carries its stops, its start keeps the run and moves its goal to 91.
+// Mutant: the first stop alone (the old rule) holds 91 not. Controls: the same line in another zone and another line in
+// the zone are not marked, and the start of one ends the session `replaced`; a fishing session keeps its target rule
+inline void SessionLineZone(std::vector<Check>& checks)
+{
+    auto const circuit = [](std::uint32_t id, std::uint16_t skill, std::uint32_t zone)
+    {
+        GatherNode node;
+        node.id = id;
+        node.stops = {id, id + 1};
+        node.skill = skill;
+        node.required = 1;
+        node.walkMinutes = 1.0f;
+        node.zone = zone;
+        node.gatherMinutes = static_cast<float>(SessionRules::TRIP_STAY_MINUTES);
+        node.copperWorth = 60.0f;
+        node.skillPoints = 30.0f;
+        return node;
+    };
+    auto plan = std::make_shared<GoalPlan>();
+    plan->sessionAsked = true;
+    SessionPlan chosen;
+    chosen.verdict.chosen = true;
+    chosen.verdict.minutes = SessionRules::TRIP_STAY_MINUTES;
+    chosen.chosen = {SessionRules::SessionKind::Lap, HERBALISM, 45.0, 10.0, 30.0, true, 40};
+    chosen.reference = 65;
+    chosen.value = 1;
+    plan->ranked.session = chosen;
+    auto const runner = [&plan]()
+    {
+        GoalApply::BotGoals goals;
+        goals.plan = plan;
+        goals.ordersDone = 3;
+        return goals;
+    };
+    Option trip = Made(GoalKind::Gather, 83, 0.1f);
+    trip.session = true;
+    trip.gatherLine = HERBALISM;
+    trip.gatherZone = 40;
+    GoalApply::BotGoals goals = runner();
+    bool const began = GoalApply::StartSession(goals, trip, 1000).began;
+    Goals::SessionGoal const goal = goals.sessionRun ? goals.sessionRun->goal : Goals::SessionGoal{};
+
+    // the re-plan after a level-up: 83 spent, the fill offers the line's circuit in zone 40 from 91
+    Snapshot bot = Bot(16, FLUSH);
+    bot.skills = {{HERBALISM, 1, 75}, {MINING, 1, 75}};
+    auto const replan = [&bot, &goal](GatherNode const& node)
+    {
+        Situation situation = Base(16);
+        situation.sessionGoal = goal;
+        situation.nodes = {node};
+        return Goals::PlanGoals(bot, RouteContext{}, situation);
+    };
+    auto const marked = [](GoalPlan const& planned) -> Option const*
+    {
+        for (Option const& option : planned.ranked.options)
+            if (option.session)
+                return &option;
+        return nullptr;
+    };
+    GoalPlan const kept = replan(circuit(91, HERBALISM, 40));
+    GoalPlan const elsewhere = replan(circuit(93, HERBALISM, 41));
+    GoalPlan const otherLine = replan(circuit(95, MINING, 40));
+    Option const* keptOption = marked(kept);
+    bool const keptMarked =
+        keptOption && keptOption->target == 91 && !kept.gatherStops.empty() && kept.gatherStops.front() == 91;
+    // the old rule compared the first stop alone: a goal without its line and zone holds 91 not
+    bool const mutant =
+        !Goals::SessionHolds(Goals::SessionGoal{goal.kind, goal.target}, GoalKind::Gather, 91, HERBALISM, 40);
+    bool const controls = !marked(elsewhere) && !marked(otherLine);
+
+    GoalApply::BotGoals going = goals;
+    Option next = keptOption ? *keptOption : Option{};
+    GoalApply::SessionStart const on = GoalApply::StartSession(going, next, 2000);
+    bool const goesOn = !on.ended && going.sessionRun && going.sessionRun->goal.target == 91;
+    // the switch then ends the old goal's status (interrupted, not idle) with 91 in the slot: no end (run 3's Hittlic
+    // ended `last_stop` there); the new goal's own end (idle) ends it (control)
+    going.slot.Set(GoalApply::FromOption(next, GoalApply::Source::Planner, 2000));
+    bool const switchKept = !GoalApply::NoteSessionEnd(going, false) && going.sessionRun.has_value();
+    bool const ownEnd = GoalApply::NoteSessionEnd(going, true).has_value() && !going.sessionRun;
+    GoalApply::BotGoals moved = goals;
+    Option away = Made(GoalKind::Gather, 93, 0.1f);
+    away.gatherLine = HERBALISM;
+    away.gatherZone = 41;
+    GoalApply::SessionStart const ended = GoalApply::StartSession(moved, away, 2000);
+    Goals::SessionGoal const fishing{GoalKind::Fish, 7, 0, 0};
+    bool const fish =
+        Goals::SessionHolds(fishing, GoalKind::Fish, 7, 0, 0) && !Goals::SessionHolds(fishing, GoalKind::Fish, 8, 0, 0);
+    Add(checks,
+        "session line and zone (EC6b review A): after a level-up the re-plan's circuit of the trip's line in its zone "
+        "from another first stop (91, 83 spent) is the session's, carries its stops and goes on with the run, its goal "
+        "now 91, and the switch's end of the old status (not idle) ends it not; the old first-stop rule holds it not "
+        "(mutant); the line in another zone or another line in the zone is not marked and its start ends the session "
+        "replaced, the new goal's own end ends it, a fishing session keeps its target (controls)",
+        began && goal.skill == HERBALISM && goal.zone == 40 && keptMarked && mutant && controls && goesOn &&
+            switchKept && ownEnd && ended.ended && ended.end == GoalApply::SessionEnd::Replaced && fish,
+        "began " + std::to_string(began) + ", goal " + std::to_string(goal.target) + "/" + std::to_string(goal.skill) +
+            "/" + std::to_string(goal.zone) + ", kept marked " + std::to_string(keptMarked) + ", controls " +
+            std::to_string(controls) + ", goes on " + std::to_string(goesOn) + ", switch kept " +
+            std::to_string(switchKept) + ", own end " + std::to_string(ownEnd) + ", other zone end " +
+            GoalApply::SessionEndWord(ended.end));
+}
+
 inline std::vector<Check> SyntheticChecks()
 {
     std::vector<Check> checks;
@@ -4732,6 +4881,8 @@ inline std::vector<Check> SyntheticChecks()
     TownRunErrand(checks);
     SessionCause(checks);
     SessionTrip(checks);
+    SessionTripStops(checks);
+    SessionLineZone(checks);
     Broke(checks);
     FirstZone(checks);
     Errands(checks);

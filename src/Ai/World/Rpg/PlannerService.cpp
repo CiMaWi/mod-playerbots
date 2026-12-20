@@ -1386,7 +1386,8 @@ void LogStrength(Player* bot, GoalApply::BotGoals const& goals)
 // a session (a bot holding a profession): reason why none (SessionRules::ReasonWord), value the largest lag,
 // alternatives that line's skill and reference, ref its skill line (WPC29f). At its
 // start: reason lag or due, value the lag, alternatives the skill, its reference, the minutes it may run (working time
-// and walk) and its kind (lap, fish or craft) with the walk's minutes; ref the skill line. At its end: reason the end
+// and walk) and its kind (lap, fish or craft) with the walk's minutes, and for a catch-up trip (economy EC6b) its
+// `zone` (the lap's walk is then the trip's travel minutes); ref the skill line. At its end: reason the end
 // (GoalApply::SessionEndWord), value the skill points gained, alternatives the minutes it ran and the lag it was for;
 // ref the skill line
 constexpr char const* SESSION_WORD = "session";
@@ -1439,6 +1440,8 @@ void LogSessionStart(Player* bot, GoalApply::SessionRun const& run, Goals::Sessi
     alternatives.Add({"reference", static_cast<float>(run.reference)});
     alternatives.Add({"minutes", static_cast<float>(run.minutes)});
     alternatives.Add({SessionRules::KindWord(run.kind), static_cast<float>(plan.chosen.walkMinutes)});
+    if (plan.chosen.zone)
+        alternatives.Add({"zone", static_cast<float>(plan.chosen.zone)});
     WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Profession, SESSION_WORD,
                        SessionRules::ReasonWord(plan.verdict.reason), static_cast<float>(plan.verdict.lag),
                        alternatives, run.skill);
@@ -3417,7 +3420,7 @@ void OnStatusEnd(PlayerbotAI* botAI, StatusEnd::Outcome outcome, bool toIdle, ch
         LogStrengthEnd(botAI, *state.goals);       // strength SG7: a buy trip's end row
         GoalApply::NoteStrengthEnd(*state.goals);  // strength SG6: a strength goal's end, however it ends
         // WPC29: the session's goal ended by its executor; the next plan, without its mark, goes on with the quests
-        if (std::optional<GoalApply::SessionRun> const ended = GoalApply::NoteSessionEnd(*state.goals))
+        if (std::optional<GoalApply::SessionRun> const ended = GoalApply::NoteSessionEnd(*state.goals, toIdle))
         {
             LogSessionEnd(botAI, *ended, GoalApply::SessionEnd::LastStop);
             SituationChanged(botAI);
@@ -4401,7 +4404,7 @@ IdleStep OnIdle(PlayerbotAI* botAI, Player* bot, std::function<bool(uint32)> con
             NoteResumeNotStarted(bot, resumed, executor);
             LogStrengthEnd(botAI, goals);  // strength SG8: a strength goal that cannot go on ends here
             GoalApply::NoteStrengthEnd(goals);
-            if (std::optional<GoalApply::SessionRun> const ended = GoalApply::NoteSessionEnd(goals))  // WPC29
+            if (std::optional<GoalApply::SessionRun> const ended = GoalApply::NoteSessionEnd(goals, true))  // WPC29
             {
                 LogSessionEnd(botAI, *ended, GoalApply::SessionEnd::LastStop);
                 SituationChanged(botAI);

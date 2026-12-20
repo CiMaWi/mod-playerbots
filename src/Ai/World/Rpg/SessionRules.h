@@ -241,7 +241,7 @@ struct SessionVerdict
     int candidate{-1};  // the index in SessionInput::candidates
     Reason reason{Reason::AtReference};
     std::uint32_t lag{0};  // the chosen skill's, else the largest lag seen
-    double minutes{0.0};   // the working time of the session, at most SESSION_MINUTES
+    double minutes{0.0};   // the working time of the session, at most its candidate's WorkLimit
     // Economy EC2: per kind (SessionKind's order) why it gave no session; a log field, read by no decision
     std::array<Cause, KIND_COUNT> cause{};
 };

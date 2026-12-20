@@ -682,12 +682,26 @@ inline float EliteJoinOffer(JoinOffer const& offer, Snapshot const& bot, OfferRe
 }
 
 // Profession coverage WPC29: the goal of the session under way (GoalApply::SessionRun), which every plan marks as the
-// session option while it runs
+// session option while it runs. Economy EC6b: a gather session is its line in its zone (a catch-up trip's zone, 0 for
+// a lap where the bot stood), so a plan whose circuit starts elsewhere (the first stop taken, seen down or re-pruned,
+// a level-up) still holds it; skill 0 (a fishing trip): the target alone
 struct SessionGoal
 {
     GoalKind kind{GoalKind::None};
     std::uint32_t target{0};
+    std::uint16_t skill{0};
+    std::uint32_t zone{0};
 };
+
+// Whether a plan's option (its kind and target; for a gather its line and zone, Option::gatherLine and gatherZone)
+// goes on with the session under way
+inline bool SessionHolds(SessionGoal const& goal, GoalKind kind, std::uint32_t target, std::uint16_t line,
+                         std::uint32_t zone)
+{
+    if (goal.kind != kind)
+        return false;
+    return goal.target == target || (kind == GoalKind::Gather && goal.skill && goal.skill == line && goal.zone == zone);
+}
 
 // Profession coverage WPC29 (WPC.22): a checkpoint's session: the verdict (SessionRules::Decide), its candidate and
 // the chosen skill's reference and value, for the session's rows and its run (GoalApply::StartSession)
@@ -972,6 +986,9 @@ struct Option : Goal
     // Profession coverage WPC29 (WPC.22): the profession session the checkpoint chose (Ranked::session), or the one
     // under way (Situation::sessionGoal): it ranks as Tier::Session, above the quest goal
     bool session{false};
+    // Economy EC6b: a gather's line and zone (GatherNode::skill, zone), the session's identity (SessionHolds)
+    std::uint16_t gatherLine{0};
+    std::uint32_t gatherZone{0};
     std::vector<std::string> traitNotes;
 };
 
@@ -1549,7 +1566,8 @@ private:
     {
         if (_situation.sessionGoal)
             for (Option& option : _options)
-                if (option.kind == _situation.sessionGoal->kind && option.target == _situation.sessionGoal->target)
+                if (SessionHolds(*_situation.sessionGoal, option.kind, option.target, option.gatherLine,
+                                 option.gatherZone))
                     option.session = true;
         if (!_situation.sessionAsked)
             return;
@@ -2007,6 +2025,8 @@ private:
             option.target = node.id;
             option.place = node.place;
             option.minutes = node.walkMinutes + node.gatherMinutes;
+            option.gatherLine = node.skill;
+            option.gatherZone = node.zone;
             // LT1a (the user's rule): in its first zone a bot farms no kills; a node of a learned skill stays
             if (FarTaste::InFirstZone(_bot.level) && Fights(node))
             {
@@ -2937,14 +2957,34 @@ inline GoalPlan PlanGoals(Snapshot const& bot, RouteContext context, Situation s
     FillDungeons(bot, context, model.runSpeed, situation);
     plan.routeGaps = situation.routeGaps;
     plan.ranked = Rank(bot, situation);
-    for (GatherNode const& node : situation.nodes)
-        if (!node.stops.empty())
+    // The circuit of the gather goal the plan may start (the executor runs it only when its first stop is the goal's
+    // target): the session's gather option, else the best ranked one, else the variation's; the first node with stops
+    // when none matches. Economy EC6b: a checkpoint offers a lap and catch-up trips side by side, so the first node
+    // need not be the chosen one
+    std::uint32_t gatherTarget = 0;
+    for (Option const& option : plan.ranked.options)
+        if (option.kind == GoalKind::Gather && (!gatherTarget || option.session))
         {
-            plan.gatherStops = node.stops;
-            plan.gatherHerbStops = node.herbStops;
-            plan.gatherLaps = std::max<std::uint32_t>(node.laps, 1);
-            break;
+            gatherTarget = option.target;
+            if (option.session)
+                break;
         }
+    if (!gatherTarget && plan.ranked.variation && plan.ranked.variation->kind == GoalKind::Gather)
+        gatherTarget = plan.ranked.variation->target;
+    GatherNode const* gatherNode = nullptr;
+    for (GatherNode const& node : situation.nodes)
+        if (!node.stops.empty() && (!gatherNode || node.stops.front() == gatherTarget))
+        {
+            gatherNode = &node;
+            if (node.stops.front() == gatherTarget)
+                break;
+        }
+    if (gatherNode)
+    {
+        plan.gatherStops = gatherNode->stops;
+        plan.gatherHerbStops = gatherNode->herbStops;
+        plan.gatherLaps = std::max<std::uint32_t>(gatherNode->laps, 1);
+    }
     if (situation.earn)
         plan.earnStops = situation.earn->stops;
     plan.gatherRefusedItem = situation.gatherRefusedItem;

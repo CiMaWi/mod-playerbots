@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "GatherRateRules.h"
+#include "QuestPlanTypes.h"
 
 class ChatHandler;
 class Player;
@@ -39,9 +40,13 @@ struct Situation;
 // (GatherNodeMgr, immutable after load), at the path's prices and the place risk, as the situation's one gather
 // option; nothing when no stop pays. competing: the other gatherers in the zone. Its stops are nodes and, for a bot
 // whose path wants a dropped material or that is short of gold, creatures (WR20c); the situation also carries the
-// creature circuit's refusal (too dangerous) for the map thread's skip row
+// creature circuit's refusal (too dangerous) for the map thread's skip row. Economy EC6b: at a checkpoint each lagging
+// gathering line the lap gives no point is offered a catch-up trip (CatchUpRules.h) on the bot's map, priced by
+// `travel` (the job's route cost; empty: the straight line), or named why not (SessionInput::unoffered); the session
+// under way keeps its goal offered in every plan
 void FillGatherCircuit(Snapshot const& snapshot, SkillPath::Path const* path, Materials::Rates const& rates,
-                       PathData const& data, std::uint32_t competing, bool shortOfGold, Goals::Situation& situation);
+                       PathData const& data, std::uint32_t competing, bool shortOfGold, TravelCost const& travel,
+                       Goals::Situation& situation);
 
 // Strength SG8 (PLAN 3.6): the planner worker, when the checkpoint's choice is an earning: the circuit around the bot
 // over the same stops, planned as for a bot short of gold (creatures and a vendor's price count), the one with the most

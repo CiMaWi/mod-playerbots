@@ -376,6 +376,20 @@ inline bool Skins(Node const& node, Gatherer const& bot)
            SkinPays(HideOf(node), bot, false, Room{.freeSlots = 1, .stacks = false, .pushOut = {}});
 }
 
+// A skinning line's trip stops (economy EC6b): only the kinds the bot can skin at its skill now. A kind without a hide
+// (a bot short of gold also takes corpse loot) or whose top level asks more is no stop of the line's catch-up; the next
+// plan builds the circuit at the raised skill
+inline void KeepSkinnableAtSkill(std::vector<Node>& stops, Gatherer const& bot)
+{
+    SkillValue const* skill = bot.Find(SKINNING);
+    std::erase_if(stops,
+                  [skill](Node const& node)
+                  {
+                      return node.kind != StopKind::Creature || node.creature.hide.empty() || !skill ||
+                             skill->value < SkillPath::SkinRequirement(HideOf(node).creatureLevel);
+                  });
+}
+
 // A kill's XP in value units (the planner's value is XP): none at or below the bot's grey level
 inline double KillXp(Node const& node, Gatherer const& bot)
 {
@@ -1070,7 +1084,9 @@ inline Circuit BuildCircuit(Planner::QuestPlan::Point const& anchor, std::vector
 // XP (none for grey) and the stops' mean risk. A stop's take is the circuit's (WPC27b: its part of its pool's live
 // nodes), its share without one. An empty circuit is no option (id 0); one of kills without a skin asks no skill
 // (skill 0). line (economy EC6a): the option of that gathering line, its skill, requirement and points the line's
-// alone, so each lagging line is a candidate of its own; 0: the skill of the first usable stop
+// alone, so each lagging line is a candidate of its own, its target and place the line's first usable stop (none:
+// no option) and its walk the circuit's loop begun at that stop (the executor runs a circuit only from its target);
+// 0: the skill of the first usable stop
 inline Planner::Goals::GatherNode CircuitOption(Circuit const& circuit, std::vector<Node> const& nodes,
                                                 Gatherer const& bot, std::uint32_t map, std::uint16_t line = 0)
 {
@@ -1117,6 +1133,8 @@ inline Planner::Goals::GatherNode CircuitOption(Circuit const& circuit, std::vec
             option.required = static_cast<std::uint16_t>(std::min<std::uint32_t>(required, UINT16_MAX));
         }
     };
+    bool placed = false;  // the target taken: the first usable stop, of the line when one is given
+    std::size_t placedAt = 0;
     for (std::size_t index = 0; index < circuit.stops.size(); ++index)
     {
         std::uint32_t const stop = circuit.stops[index];
@@ -1128,10 +1146,13 @@ inline Planner::Goals::GatherNode CircuitOption(Circuit const& circuit, std::vec
         if (at == nodes.end() || !Usable(*at, bot))
             continue;
         Node const& node = *at;
-        if (!counted)
+        if (!placed &&
+            (!line || (node.kind == StopKind::Creature ? line == SKINNING && Skins(node, bot) : node.skill == line)))
         {
             option.id = stop;
             option.place = {map, node.at.x, node.at.y, node.at.z};
+            placed = true;
+            placedAt = index;
         }
         ++counted;
         double const share = index < circuit.takes.size() ? std::clamp(circuit.takes[index], 0.0f, 1.0f)
@@ -1154,7 +1175,7 @@ inline Planner::Goals::GatherNode CircuitOption(Circuit const& circuit, std::vec
         levels += node.risk.levelsAbove;
         elite += node.risk.eliteShare;
     }
-    if (!counted)
+    if (!counted || !placed)
         return {};
     double skillPoints = 0.0;
     for (auto const& [skillId, expected] : points)
@@ -1172,6 +1193,7 @@ inline Planner::Goals::GatherNode CircuitOption(Circuit const& circuit, std::vec
     option.levelsAbove = static_cast<float>(levels / static_cast<double>(counted));
     option.eliteShare = static_cast<float>(elite / static_cast<double>(counted));
     option.stops = circuit.stops;
+    std::rotate(option.stops.begin(), option.stops.begin() + static_cast<std::ptrdiff_t>(placedAt), option.stops.end());
     option.laps = std::max(circuit.laps, 1u);
     option.takes = static_cast<float>(takes * laps);
     option.units = static_cast<float>(units * laps);

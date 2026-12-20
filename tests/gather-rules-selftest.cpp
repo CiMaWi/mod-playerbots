@@ -2808,9 +2808,72 @@ void TripCases()
     Check(circuit.stops.size() == 2 && herbs.skill == HERBALISM && mines.skill == MINING && herbs.required == 1 &&
               herbs.skillPoints > 0.0f && herbs.skillPoints < first.skillPoints,
           "EC6a 5: a circuit gives each line its own option, its points the line's alone");
+    // EC6b (EC6a review): with a line given, the target and place are the line's first usable stop; a line with no
+    // stop in the circuit is no option (control: without a line the first stop names it)
+    std::uint32_t const herbKey = 2;
+    std::uint32_t const mineKey = 1;
+    Gatherer const herbsOnly = BotWith(20, 0, 0);
+    Planner::Goals::GatherNode const noMines = Gather::CircuitOption(circuit, mixedNodes, herbsOnly, 0, MINING);
+    Check(herbs.id == herbKey && herbs.place.x == 20.0f && mines.id == mineKey && mines.place.x == 10.0f &&
+              noMines.id == 0 && (first.id == herbKey || first.id == mineKey),
+          "EC6b: a line's option takes its target and place from the line's stops only; none without one (herbs " +
+              std::to_string(herbs.id) + ", mines " + std::to_string(mines.id) + ", none " +
+              std::to_string(noMines.id) + ")");
+    // EC6b review: the executor runs a circuit only when its first stop is the goal's target (PlannerService.cpp
+    // StartGoal), so a line's option walks its circuit from its own first stop; the circuit's stops all kept. Mutant:
+    // the circuit's order unrotated (one of the two lines then starts at the other's stop)
+    auto const startsAtTarget = [&circuit](Planner::Goals::GatherNode const& option)
+    {
+        return !option.stops.empty() && option.stops.front() == option.id &&
+               option.stops.size() == circuit.stops.size() &&
+               std::is_permutation(option.stops.begin(), option.stops.end(), circuit.stops.begin());
+    };
+    Check(startsAtTarget(herbs) && startsAtTarget(mines) && startsAtTarget(first),
+          "EC6b review: each line's option starts its circuit at its target (herbs first " +
+              std::to_string(herbs.stops.empty() ? 0 : herbs.stops.front()) + ", mines first " +
+              std::to_string(mines.stops.empty() ? 0 : mines.stops.front()) + ")");
     std::uint16_t const firstStop = circuit.stops.empty() ? 0 : (circuit.stops[0] == 1 ? MINING : HERBALISM);
     Check(first.skill == firstStop && first.skill != (firstStop == MINING ? HERBALISM : MINING),
           "EC6a 5 control: without a line one option, named by its first stop's skill");
+    // EC6b review (NOTE): a skinning trip's circuit is creature stops alone, and BuildCircuit keeps creature stops only
+    // when one gives a material the skill path wants or the bot is short of gold. What the rule does: a level-25
+    // skinner at skill 1 with gold whose path wants no hide (no leatherworking) gets no circuit at the trip's place,
+    // so no trip (OfferTrips: no option, cause no_zone); short of gold it gets one, and so does a skinner whose path
+    // wants the hide (controls). An open design point for the planner (NOTES), not widened here
+    Yield const hide{2318, 1.0, 0, 15, 15};         // item, per kill, the path's copper (none), vendor, market
+    Yield const wantedHide{2318, 1.0, 40, 15, 15};  // the path pays 40 copper a hide (a leatherworker's)
+    std::vector<Node> const beasts = {CreatureAt(0x80000001u, 30.0f, 0.0f, 8, 9, 100.0f, {}, {hide}),
+                                      CreatureAt(0x80000002u, 60.0f, 0.0f, 8, 9, 100.0f, {}, {hide})};
+    std::vector<Node> wantedBeasts = beasts;
+    for (Node& node : wantedBeasts)
+        node.creature.hide = {wantedHide};
+    float const stay = static_cast<float>(SessionRules::TRIP_STAY_MINUTES);
+    auto const skinTrip = [stay](std::vector<Node> const& nodes, Gatherer const& bot)
+    {
+        Circuit const trip = Gather::BuildCircuit({0.0f, 0.0f, 0.0f}, nodes, bot, Gather::CIRCUIT_YARDS, stay);
+        return Gather::CircuitOption(trip, nodes, bot, 0, SKINNING);
+    };
+    Planner::Goals::GatherNode const rich = skinTrip(beasts, FighterWith(25, 0, 1, false));
+    Planner::Goals::GatherNode const poor = skinTrip(beasts, FighterWith(25, 0, 1, true));
+    Planner::Goals::GatherNode const leather = skinTrip(wantedBeasts, FighterWith(25, 0, 1, false));
+    Check(rich.id == 0 && poor.id != 0 && poor.skillPoints > 0.0f && leather.id != 0,
+          "EC6b review: a skinner with gold and no path use for hides gets no trip circuit (id " +
+              std::to_string(rich.id) + "); short of gold (" + std::to_string(poor.id) + ") or wanting the hide (" +
+              std::to_string(leather.id) + ") it gets one (controls)");
+    // EC6b run 4 (Cenelor, skill 1, short of gold): the skinning trip's stops were troggs and spiders without a hide,
+    // 15 kills and no skin. A skinning line's stops keep only kinds skinnable at the skill: a beast without a hide and
+    // a level-11 beast (asks 10) go, a level-9 beast stays (control); at skill 10 the level-11 beast stays (control)
+    std::vector<Node> lineStops = {CreatureAt(0x80000011u, 30.0f, 0.0f, 11, 12, 100.0f, {}, {}),
+                                   CreatureAt(0x80000012u, 40.0f, 0.0f, 10, 11, 100.0f, {}, {hide}),
+                                   CreatureAt(0x80000013u, 50.0f, 0.0f, 8, 9, 100.0f, {}, {hide})};
+    std::vector<Node> atOne = lineStops;
+    Gather::KeepSkinnableAtSkill(atOne, FighterWith(25, 0, 1, true));
+    std::vector<Node> atTen = lineStops;
+    Gather::KeepSkinnableAtSkill(atTen, FighterWith(25, 0, 10, true));
+    Check(atOne.size() == 1 && atOne[0].id == 0x80000013u && atTen.size() == 2 && atTen[0].id == 0x80000012u,
+          "EC6b run 4: a skinning line's stops keep the kinds skinnable at the skill (skill 1: " +
+              std::to_string(atOne.size()) + " of 3, the level-9 beast; skill 10: " + std::to_string(atTen.size()) +
+              ", the level-11 beast too); no hide never stays");
     // 6. tier order: the bot's zone (past the lap's radius) beats a played zone beats the nearest zone
     CatchUp::Input tiers = TrappedMiner();
     tiers.spots = {SpotAt(MINING, 1, HOME, 2500.0f), SpotAt(MINING, 1, PLAYED, 1500.0f), SpotAt(MINING, 1, 34, 600.0f)};
@@ -2850,8 +2913,8 @@ void TripCases()
 }
 
 // A seeded search: a trip's travel never exceeds the bound, its points never the lag or the room, only usable spots
-// of the bot's map are taken, and the same input gives the same plans. Control: the nearest usable spot without the
-// bound must be caught by the same checker
+// of the bot's map are taken (the trip's spot is one of the input's on the bot's map), and the same input gives the
+// same plans, field by field. Control: the nearest usable spot without the bound must be caught by the same checker
 bool TripHolds(CatchUp::Input const& in, std::vector<CatchUp::Plan> const& plans)
 {
     for (CatchUp::Plan const& plan : plans)
@@ -2862,7 +2925,14 @@ bool TripHolds(CatchUp::Input const& in, std::vector<CatchUp::Plan> const& plans
         for (SessionRules::SkillState const& held : in.lines)
             if (held.skill == plan.skill)
                 line = &held;
-        if (!line || plan.travelMinutes > SessionRules::TRIP_TRAVEL_MINUTES || plan.travelMinutes < 0.0 ||
+        bool const onMap = std::any_of(in.spots.begin(), in.spots.end(),
+                                       [&](Spot const& spot)
+                                       {
+                                           return spot.map == in.map && spot.zone == plan.zone &&
+                                                  spot.skill == plan.skill && spot.required == plan.required &&
+                                                  spot.at.x == plan.at.x && spot.at.y == plan.at.y;
+                                       });
+        if (!line || !onMap || plan.travelMinutes > SessionRules::TRIP_TRAVEL_MINUTES || plan.travelMinutes < 0.0 ||
             plan.required > line->value ||
             plan.expectedPoints > static_cast<double>(SessionRules::Lag(line->reference, line->value)) + 1e-9)
             return false;
@@ -2897,7 +2967,13 @@ void TripSearch()
         if (!TripHolds(in, plans))
             ++broken;
         std::vector<CatchUp::Plan> const again = CatchUp::Plans(in);
-        if (again.size() != plans.size())
+        bool same = again.size() == plans.size();
+        for (std::size_t i = 0; same && i < plans.size(); ++i)
+            same = again[i].skill == plans[i].skill && again[i].cause == plans[i].cause &&
+                   again[i].zone == plans[i].zone && again[i].required == plans[i].required &&
+                   again[i].at.x == plans[i].at.x && again[i].at.y == plans[i].at.y &&
+                   again[i].travelMinutes == plans[i].travelMinutes;
+        if (!same)
             ++broken;
         // the control: the nearest usable spot of the line on any distance
         std::vector<CatchUp::Plan> unbounded = plans;

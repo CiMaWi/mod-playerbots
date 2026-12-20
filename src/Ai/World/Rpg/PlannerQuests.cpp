@@ -22,6 +22,7 @@
 
 #include "AuctionIndex.h"
 #include "Awareness.h"
+#include "CatchUpRules.h"
 #include "Chat.h"
 #include "ClassQuestJoin.h"
 #include "ConditionMgr.h"
@@ -1227,8 +1228,12 @@ Compute GoalsCompute(Goals::Situation const& situation, UpkeepNeeds::NeedRates c
                     --competing;
                 gatherRates = std::make_shared<Materials::Rates const>(SkillPathBridge::RatesOf(
                     snapshot, SkillPathBridge::ReserveBeforeProfession(needs), rates.earnCopperPerMinute));
+                // Economy EC6b: a checkpoint's catch-up trips price their travel on a search allowance of their own
+                TravelCost const tripTravel =
+                    filled.sessionAsked ? JobTravel(route, snapshot.route, CatchUp::TRIP_SEARCHES) : TravelCost{};
                 FillGatherCircuit(snapshot, path.get(), *gatherRates, pathData, competing,
-                                  SkillPathBridge::ShortOfGold(snapshot, needs, rates.earnCopperPerMinute), filled);
+                                  SkillPathBridge::ShortOfGold(snapshot, needs, rates.earnCopperPerMinute), tripTravel,
+                                  filled);
                 // Strength SG8: the earning's circuit, when the checkpoint's choice is to earn (the model makes the
                 // same choice from the same inputs, Goals::ChoiceOf)
                 if (filled.strengthAsked && filled.strength.read)

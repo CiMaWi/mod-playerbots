@@ -7,14 +7,18 @@
 #include "GatherLive.h"
 
 #include <algorithm>
+#include <cmath>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
+#include <tuple>
 #include <unordered_map>
 #include <vector>
 
 #include "BotTravel.h"
+#include "CatchUpRules.h"
 #include "Chat.h"
 #include "DBCStores.h"
 #include "EarnRules.h"
@@ -100,6 +104,11 @@ Materials::PlaceRisk SpawnRisk(GatherNodeSpawn const& spawn, uint32 level)
     return risk;
 }
 
+Planner::QuestPlan::Point HereOf(Snapshot const& snapshot)
+{
+    return {snapshot.position.x, snapshot.position.y, snapshot.position.z};
+}
+
 std::vector<GatherNodeSpawn> const* ZoneSpawns(uint32 mapId, uint32 zone)
 {
     auto const& all = sGatherNodeMgr.Spawns();
@@ -163,7 +172,9 @@ std::string SkillText(Gather::Gatherer const& gatherer, uint16 skill, char const
 
 // The zone's creature spawns as the gather rules' creature stops (professions WR20c, DECISIONS WR.24): the drop rows'
 // kinds that give a material the bot's skill path pays for (a hide only with skinning) or, for a bot short of gold,
-// any kind with a row it can take; each of their spawns on the bot's map within a circuit's reach of it. A kill's
+// any kind with a row it can take; each of their spawns on the bot's map within a circuit's reach of it. Economy EC6b:
+// the zone and the anchor are a caller's (a catch-up trip's, else the bot's own), and `skins` chooses every kind the
+// bot may skin there besides (a skinning line's trip). A kill's
 // yields are the kind's corpse rows, its hide its skinning rows, its XP the engine's base gain at the kind's middle
 // level; the rows carry no coins (0). Refused: when every kind that gives a wanted material is one the bot may not
 // fight (Gather::MayFight; not for friendliness), the wanted item and the least of their levels above the bot, for
@@ -176,11 +187,12 @@ struct CreatureStops
 };
 
 CreatureStops CreatureStopsOf(Snapshot const& snapshot, SkillPath::Path const* path, PathData const& data,
-                              Gather::Gatherer const& gatherer)
+                              Gather::Gatherer const& gatherer, uint32 zone, Planner::QuestPlan::Point const& anchor,
+                              bool skins)
 {
     CreatureStops out;
     bool const wants = path && !path->materials.empty();
-    if (!wants && !gatherer.shortOfGold)
+    if (!wants && !gatherer.shortOfGold && !skins)
         return out;
     bool const skinner = gatherer.Find(Gather::SKINNING) != nullptr;
     Market::View const market = MarketView();
@@ -190,7 +202,7 @@ CreatureStops CreatureStopsOf(Snapshot const& snapshot, SkillPath::Path const* p
     for (Recipes::DropRow const& row : data.recipes->Drops())
     {
         bool const skin = row.kind == Recipes::DropKind::Skin;
-        if (row.zone != snapshot.zone || (skin && row.skill != Gather::SKINNING))
+        if (row.zone != zone || (skin && row.skill != Gather::SKINNING))
             continue;
         rows.push_back(&row);
         if (skin && !skinner)
@@ -198,7 +210,7 @@ CreatureStops CreatureStopsOf(Snapshot const& snapshot, SkillPath::Path const* p
         bool const material = path && SkillPath::MaterialOf(*path, row.item);
         if (material)
             wanted.push_back(row.entry);
-        if (material || gatherer.shortOfGold)
+        if (material || gatherer.shortOfGold || (skins && skin))
             chosen.push_back(row.entry);
     }
     std::sort(chosen.begin(), chosen.end());
@@ -210,6 +222,11 @@ CreatureStops CreatureStopsOf(Snapshot const& snapshot, SkillPath::Path const* p
     bool fightable = false;
     for (uint32 const entry : chosen)
     {
+        // A critter is no stop: the attack action opens no fight with one (NewRpgQuestAttack), so its stop would time
+        // out (EC6b run 5: a skinning trip of four sheep, each written off after 90 s)
+        CreatureTemplate const* creature = sObjectMgr->GetCreatureTemplate(entry);
+        if (creature && creature->type == CREATURE_TYPE_CRITTER)
+            continue;
         Gather::Node kind;
         kind.kind = Gather::StopKind::Creature;
         uint32 item = 0;
@@ -227,7 +244,7 @@ CreatureStops CreatureStopsOf(Snapshot const& snapshot, SkillPath::Path const* p
                 if (material && !item)
                     item = row->item;
             }
-        if (CreatureTemplate const* creature = sObjectMgr->GetCreatureTemplate(entry))
+        if (creature)
             kind.creature.coinCopper =
                 Gather::CoinsPerKill(creature->mingold, creature->maxgold, data.recipes->Rates().money);
         uint32 const top = std::max(kind.creature.minLevel, kind.creature.maxLevel);
@@ -246,10 +263,10 @@ CreatureStops CreatureStopsOf(Snapshot const& snapshot, SkillPath::Path const* p
             out.refusedItem = item;
             out.refusedLevels = kind.risk.levelsAbove;
         }
-        for (Recipes::DropSpawn const& spawn : data.recipes->DropSpawnsOf(snapshot.zone, entry))
+        for (Recipes::DropSpawn const& spawn : data.recipes->DropSpawnsOf(zone, entry))
         {
-            float const dx = spawn.x - snapshot.position.x;
-            float const dy = spawn.y - snapshot.position.y;
+            float const dx = spawn.x - anchor.x;
+            float const dy = spawn.y - anchor.y;
             if (spawn.mapId != snapshot.position.map || dx * dx + dy * dy > reach)
                 continue;
             Gather::Node stop = kind;
@@ -424,45 +441,334 @@ Gather::Gatherer GathererOf(Snapshot const& snapshot, Materials::Rates const& ra
     gatherer.rates.groupSize = std::max<uint8>(snapshot.groupSize, 1);
     return gatherer;
 }
+
+// Economy EC6b: the catch-up trip's places (CatchUpRules.h), built once from immutable data. Per map, zone, skill
+// and requirement one spot at the spawn nearest the group's middle: a node kind from GatherNodeMgr's spawns, a
+// skinnable creature from the recipe index's skinning rows at its top level (apart by side and elite). Every spawn's
+// zone and point by its stop key, so a later plan finds a session's goal again (a plan made mid-trip offers the
+// same first stop)
+struct TripSpot
+{
+    CatchUp::Spot spot;
+    uint32 level{0};  // a skinnable creature's top level; 0 for a node
+    bool elite{false};
+    uint8 friendlyTo{0};
+};
+
+struct StopPlace
+{
+    uint32 map{0};
+    uint32 zone{0};
+    uint16 skill{0};
+    Planner::QuestPlan::Point at;
+};
+
+struct TripTable
+{
+    std::vector<TripSpot> spots;
+    std::unordered_map<uint32, StopPlace> stops;  // by stop key (Gather::StopKey)
+};
+
+std::shared_ptr<TripTable const> BuildTripTable(Recipes::RecipeIndex const& index)
+{
+    auto table = std::make_shared<TripTable>();
+    struct Group
+    {
+        TripSpot first;
+        std::vector<Planner::QuestPlan::Point> points;
+    };
+    // map, zone, skill, required, friendly to, elite: an ordered key, so the same data gives the same spots
+    std::map<std::tuple<uint32, uint32, uint16, uint32, uint8, bool>, Group> groups;
+    auto const add = [&groups](TripSpot const& spot, Planner::QuestPlan::Point const& at)
+    {
+        Group& group =
+            groups[{spot.spot.map, spot.spot.zone, spot.spot.skill, spot.spot.required, spot.friendlyTo, spot.elite}];
+        if (group.points.empty())
+            group.first = spot;
+        group.first.level = std::max(group.first.level, spot.level);
+        group.points.push_back(at);
+    };
+    for (auto const& [mapId, zones] : sGatherNodeMgr.Spawns())
+        for (auto const& [zone, spawns] : zones)
+            for (GatherNodeSpawn const& spawn : spawns)
+            {
+                Planner::QuestPlan::Point const at{spawn.pos.GetPositionX(), spawn.pos.GetPositionY(),
+                                                   spawn.pos.GetPositionZ()};
+                uint16 const skill = static_cast<uint16>(spawn.skillId);
+                table->stops[Gather::StopKey(false, spawn.spawnId)] = {mapId, zone, skill, at};
+                TripSpot spot;
+                spot.spot.skill = skill;
+                spot.spot.required = spawn.reqSkillValue;
+                spot.spot.zone = zone;
+                spot.spot.map = mapId;
+                add(spot, at);
+            }
+    std::set<std::pair<uint32, uint32>> skinned;  // zone, entry: a kind's rows give several items
+    for (Recipes::DropRow const& row : index.Drops())
+    {
+        if (row.kind != Recipes::DropKind::Skin || row.skill != Gather::SKINNING ||
+            !skinned.insert({row.zone, row.entry}).second)
+            continue;
+        // a critter makes no trip place: it is no creature stop (CreatureStopsOf)
+        if (CreatureTemplate const* creature = sObjectMgr->GetCreatureTemplate(row.entry))
+            if (creature->type == CREATURE_TYPE_CRITTER)
+                continue;
+        TripSpot spot;
+        spot.level = std::max(row.minLevel, row.maxLevel);
+        spot.elite = row.eliteShare > 0.0f;
+        spot.friendlyTo = row.friendlyTo;
+        spot.spot.skill = Gather::SKINNING;
+        spot.spot.required = Materials::SkinRequirement(spot.level);
+        spot.spot.zone = row.zone;
+        for (Recipes::DropSpawn const& spawn : index.DropSpawnsOf(row.zone, row.entry))
+        {
+            Planner::QuestPlan::Point const at{spawn.x, spawn.y, spawn.z};
+            table->stops[Gather::StopKey(true, spawn.spawnId)] = {spawn.mapId, row.zone, Gather::SKINNING, at};
+            spot.spot.map = spawn.mapId;
+            add(spot, at);
+        }
+    }
+    table->spots.reserve(groups.size());
+    for (auto const& [key, group] : groups)
+    {
+        double x = 0.0;
+        double y = 0.0;
+        for (Planner::QuestPlan::Point const& at : group.points)
+        {
+            x += at.x;
+            y += at.y;
+        }
+        Planner::QuestPlan::Point const middle{static_cast<float>(x / static_cast<double>(group.points.size())),
+                                               static_cast<float>(y / static_cast<double>(group.points.size())), 0.0f};
+        auto const nearest = std::min_element(
+            group.points.begin(), group.points.end(), [&middle](auto const& a, auto const& b)
+            { return std::hypot(a.x - middle.x, a.y - middle.y) < std::hypot(b.x - middle.x, b.y - middle.y); });
+        TripSpot spot = group.first;
+        spot.spot.at = *nearest;
+        spot.spot.count = static_cast<uint32>(group.points.size());
+        table->spots.push_back(spot);
+    }
+    return table;
+}
+
+std::mutex tripMutex;
+std::shared_ptr<Recipes::RecipeIndex const> tripIndex;  // under tripMutex: the index the table was built from
+std::shared_ptr<TripTable const> tripTable;             // under tripMutex
+
+// Any thread: the trip table of the published recipe index, built at its first use; none before the gather spawns
+// are loaded (an empty build is not kept)
+std::shared_ptr<TripTable const> TripTableOf(PathData const& data)
+{
+    std::lock_guard<std::mutex> lock(tripMutex);
+    if ((!tripTable || tripIndex != data.recipes) && !sGatherNodeMgr.Spawns().empty())
+    {
+        tripTable = BuildTripTable(*data.recipes);
+        tripIndex = data.recipes;
+    }
+    return tripTable;
+}
+
+// The held gathering lines behind their reference (SessionRules::Lags) whose tool the bot holds: a line without its
+// tool goes to the tool's errand first (WPC8)
+std::vector<uint16> LaggingLines(SkillPath::Path const* path, Gather::Gatherer const& gatherer)
+{
+    std::vector<uint16> lines;
+    if (path)
+        for (SessionRules::SkillState const& state : path->session)
+            if (CatchUp::Gathers(state.skill) && !state.crafter && SessionRules::Lags(state) &&
+                gatherer.Find(state.skill))
+                lines.push_back(state.skill);
+    return lines;
+}
+
+// One line's stops of a zone around an anchor: its node spawns, or for skinning the creatures it may skin there
+std::vector<Gather::Node> LineNodes(Snapshot const& snapshot, SkillPath::Path const* path, PathData const& data,
+                                    Gather::Gatherer const& gatherer, Goals::Situation const& situation, uint16 line,
+                                    uint32 zone, Planner::QuestPlan::Point const& anchor)
+{
+    std::vector<Gather::Node> nodes;
+    if (line == Gather::SKINNING)
+    {
+        CreatureStops creatures = CreatureStopsOf(snapshot, path, data, gatherer, zone, anchor, true);
+        Gather::DropCreatureStops(creatures.stops, situation.fightsHeld, snapshot.unarmed);
+        Gather::KeepSkinnableAtSkill(creatures.stops, gatherer);
+        nodes = std::move(creatures.stops);
+    }
+    else if (std::vector<GatherNodeSpawn> const* spawns = ZoneSpawns(snapshot.position.map, zone))
+    {
+        nodes = NodesOf(*spawns, zone, snapshot.level, path, data);
+        nodes.erase(
+            std::remove_if(nodes.begin(), nodes.end(), [line](Gather::Node const& node) { return node.skill != line; }),
+            nodes.end());
+    }
+    Gather::DropRefused(nodes, snapshot.position.map, snapshot.gatherRefused);
+    Gather::ApplySight(nodes, snapshot.gatherUp, snapshot.gatherDown);
+    return nodes;
+}
+
+// The lagging lines the lap where the bot stands gives no point ask CatchUp::Plans for a trip on the bot's map, its
+// travel by the job's route cost (the straight line without one): each trip is the line's circuit around the trip's
+// spot over that zone's stops, its travel the option's walk; a line with none names why (NoZone)
+void OfferTrips(Snapshot const& snapshot, SkillPath::Path const* path, PathData const& data,
+                Gather::Gatherer const& gatherer, std::vector<uint16> const& lines, TravelCost const& travel,
+                Goals::Situation& situation)
+{
+    std::shared_ptr<TripTable const> const table = lines.empty() ? nullptr : TripTableOf(data);
+    if (!table)
+        return;
+    CatchUp::Input in;
+    in.map = snapshot.position.map;
+    in.zone = snapshot.zone;
+    in.here = HereOf(snapshot);
+    in.runSpeed = gatherer.rates.runSpeed;
+    in.server = gatherer.server;
+    for (SessionRules::SkillState const& state : path->session)
+        if (std::find(lines.begin(), lines.end(), state.skill) != lines.end())
+            in.lines.push_back(state);
+    // a skinnable kind the bot would not fight alone (above its level, elite, friendly to its side) is no trip's
+    for (TripSpot const& entry : table->spots)
+        if (entry.spot.map == in.map && std::find(lines.begin(), lines.end(), entry.spot.skill) != lines.end() &&
+            (!entry.level || (entry.level <= snapshot.level && !entry.elite && !(entry.friendlyTo & gatherer.side))))
+            in.spots.push_back(entry.spot);
+    if (travel)
+        in.travel = [&travel, &snapshot](CatchUp::Spot const& spot)
+        {
+            float const seconds = travel(snapshot.position, Place{spot.map, spot.at.x, spot.at.y, spot.at.z});
+            return seconds < 0.0f ? -1.0 : static_cast<double>(seconds) / Goals::SECONDS_PER_MINUTE;
+        };
+    for (CatchUp::Plan const& plan : CatchUp::Plans(in))
+    {
+        Goals::GatherNode option;
+        if (plan.cause == SessionRules::Cause::None)
+        {
+            std::vector<Gather::Node> const nodes =
+                LineNodes(snapshot, path, data, gatherer, situation, plan.skill, plan.zone, plan.at);
+            Gather::Circuit const circuit = Gather::BuildCircuit(plan.at, nodes, gatherer, Gather::CIRCUIT_YARDS,
+                                                                 static_cast<float>(SessionRules::TRIP_STAY_MINUTES));
+            option = Gather::CircuitOption(circuit, nodes, gatherer, in.map, plan.skill);
+        }
+        if (!option.id || option.skillPoints <= 0.0f)
+        {
+            situation.session.unoffered.push_back({plan.skill, SessionRules::Cause::NoZone});
+            continue;
+        }
+        option.walkMinutes = static_cast<float>(plan.travelMinutes);
+        option.zone = plan.zone;
+        situation.nodes.push_back(std::move(option));
+    }
+}
+
+// Economy EC6b (EC6a review, EC6b review A): the session under way keeps its goal in every plan, a plan made mid-trip
+// or after the arrival too. A gather session is its line in its zone (Goals::SessionHolds): when no option of the fill
+// holds it, the line's circuit over that zone around the session's first stop, which starts at the line's best stop
+// left there (the first stop taken, seen down or pruned only moves the start). Nothing when the stop is not found
+// again or no usable stop of the line is left
+void OfferSessionGoal(Snapshot const& snapshot, SkillPath::Path const* path, PathData const& data,
+                      Gather::Gatherer const& gatherer, Goals::Situation& situation)
+{
+    if (!situation.sessionGoal || situation.sessionGoal->kind != Goals::GoalKind::Gather)
+        return;
+    Goals::SessionGoal const& goal = *situation.sessionGoal;
+    if (std::any_of(situation.nodes.begin(), situation.nodes.end(), [&goal](Goals::GatherNode const& node)
+                    { return Goals::SessionHolds(goal, Goals::GoalKind::Gather, node.id, node.skill, node.zone); }))
+        return;
+    std::shared_ptr<TripTable const> const table = TripTableOf(data);
+    if (!table)
+        return;
+    auto const found = table->stops.find(goal.target);
+    if (found == table->stops.end() || found->second.map != snapshot.position.map)
+        return;
+    StopPlace const& place = found->second;
+    uint16 const line = goal.skill ? goal.skill : place.skill;
+    if (!gatherer.Find(line))
+        return;
+    bool const away = place.zone != snapshot.zone;
+    std::vector<Gather::Node> const nodes =
+        LineNodes(snapshot, path, data, gatherer, situation, line, place.zone, place.at);
+    Gather::Circuit const circuit = Gather::BuildCircuit(
+        place.at, nodes, gatherer, Gather::CIRCUIT_YARDS,
+        static_cast<float>(away ? SessionRules::TRIP_STAY_MINUTES : SessionRules::SESSION_MINUTES));
+    Goals::GatherNode option = Gather::CircuitOption(circuit, nodes, gatherer, snapshot.position.map, line);
+    if (!option.id)
+        return;
+    if (away)
+        option.walkMinutes =
+            static_cast<float>(CatchUp::StraightMinutes(HereOf(snapshot), place.at, gatherer.rates.runSpeed));
+    option.zone = goal.zone;  // the session's identity: a trip's zone, 0 for a lap where the bot stood
+    situation.nodes.push_back(std::move(option));
+}
 }  // namespace
 
 void FillGatherCircuit(Snapshot const& snapshot, SkillPath::Path const* path, Materials::Rates const& rates,
-                       PathData const& data, uint32 competing, bool shortOfGold, Goals::Situation& situation)
+                       PathData const& data, uint32 competing, bool shortOfGold, TravelCost const& travel,
+                       Goals::Situation& situation)
 {
     if (!data.recipes)
         return;
     Gather::Gatherer const gatherer = GathererOf(snapshot, rates, data, shortOfGold);
+    // Economy EC6b: at a checkpoint (the session asked) each lagging gathering line is weighed on its own
+    std::vector<uint16> const lagging = situation.sessionAsked ? LaggingLines(path, gatherer) : std::vector<uint16>{};
+    auto const unoffered = [&situation, &lagging](SessionRules::Cause cause)
+    {
+        for (uint16 const line : lagging)
+            situation.session.unoffered.push_back({line, cause});
+    };
     std::vector<Gather::Node> nodes;
     if (gatherer.Find(SKILL_HERBALISM) || gatherer.Find(SKILL_MINING))
         if (std::vector<GatherNodeSpawn> const* spawns = ZoneSpawns(snapshot.position.map, snapshot.zone))
             nodes = NodesOf(*spawns, snapshot.zone, snapshot.level, path, data);
-    CreatureStops creatures = CreatureStopsOf(snapshot, path, data, gatherer);
+    CreatureStops creatures = CreatureStopsOf(snapshot, path, data, gatherer, snapshot.zone, HereOf(snapshot), false);
     // No creature stop for a test's nofight bot or one without a weapon; a refusal is still named
     situation.gatherUnarmed = Gather::DropCreatureStops(creatures.stops, situation.fightsHeld, snapshot.unarmed);
     situation.gatherRefusedItem = creatures.refusedItem;
     situation.gatherRefusedLevels = creatures.refusedLevels;
     nodes.insert(nodes.end(), std::make_move_iterator(creatures.stops.begin()),
                  std::make_move_iterator(creatures.stops.end()));
-    // No circuit in a zone whose gathering ended for danger within the block time (WPC27c); refusals are still named
-    if (nodes.empty() || snapshot.gatherStalled)
+    // No circuit in a zone whose gathering ended for danger within the block time (WPC27c); refusals are still named,
+    // and no trip from there (cause Stalled)
+    if (snapshot.gatherStalled)
+    {
+        unoffered(SessionRules::Cause::Stalled);
         return;
+    }
     // Above the lap's bag limit (room for its expected yield, economy EC5) none is planned and the refusal is named
-    // (WPC9)
+    // (WPC9); a trip is no exception (cause Bags)
     if (std::uint32_t const used = Gather::BagUsedPercent(snapshot.bagSlots, snapshot.bagFree);
         Gather::BagsTooFull(used))
     {
-        situation.gatherBagsFull = used;
+        if (!nodes.empty())
+            situation.gatherBagsFull = used;
+        unoffered(SessionRules::Cause::Bags);
         return;
     }
-    Gather::DropRefused(nodes, snapshot.position.map, snapshot.gatherRefused);
-    Gather::ApplySight(nodes, snapshot.gatherUp, snapshot.gatherDown);
-    Planner::QuestPlan::Point const here{snapshot.position.x, snapshot.position.y, snapshot.position.z};
-    Gather::Circuit const circuit = Gather::BuildCircuit(here, nodes, gatherer);
-    Goals::GatherNode option = Gather::CircuitOption(circuit, nodes, gatherer, snapshot.position.map);
-    if (!option.id)
-        return;
-    option.competingBots = competing;
-    situation.nodes.push_back(std::move(option));
+    std::vector<uint16> trips = lagging;  // the lagging lines the lap gives no point
+    if (!nodes.empty())
+    {
+        Gather::DropRefused(nodes, snapshot.position.map, snapshot.gatherRefused);
+        Gather::ApplySight(nodes, snapshot.gatherUp, snapshot.gatherDown);
+        Gather::Circuit const circuit = Gather::BuildCircuit(HereOf(snapshot), nodes, gatherer);
+        Goals::GatherNode option = Gather::CircuitOption(circuit, nodes, gatherer, snapshot.position.map);
+        trips.clear();
+        for (uint16 const line : lagging)
+        {
+            Goals::GatherNode lineOption = Gather::CircuitOption(circuit, nodes, gatherer, snapshot.position.map, line);
+            if (!lineOption.id || lineOption.skillPoints <= 0.0f)
+                trips.push_back(line);
+            // the lap of a lagging line its first stop does not name is that line's session candidate too
+            else if (option.id && option.skill != line)
+            {
+                lineOption.competingBots = competing;
+                situation.nodes.push_back(std::move(lineOption));
+            }
+        }
+        if (option.id)
+        {
+            option.competingBots = competing;
+            situation.nodes.push_back(std::move(option));
+        }
+    }
+    OfferTrips(snapshot, path, data, gatherer, trips, travel, situation);
+    OfferSessionGoal(snapshot, path, data, gatherer, situation);
 }
 
 void FillEarnCircuit(Snapshot const& snapshot, SkillPath::Path const* path, Materials::Rates const& rates,
@@ -475,7 +781,7 @@ void FillEarnCircuit(Snapshot const& snapshot, SkillPath::Path const* path, Mate
     if (gatherer.Find(SKILL_HERBALISM) || gatherer.Find(SKILL_MINING))
         if (std::vector<GatherNodeSpawn> const* spawns = ZoneSpawns(snapshot.position.map, snapshot.zone))
             nodes = NodesOf(*spawns, snapshot.zone, snapshot.level, path, data);
-    CreatureStops creatures = CreatureStopsOf(snapshot, path, data, gatherer);
+    CreatureStops creatures = CreatureStopsOf(snapshot, path, data, gatherer, snapshot.zone, HereOf(snapshot), false);
     Gather::DropCreatureStops(creatures.stops, situation.fightsHeld, snapshot.unarmed);
     nodes.insert(nodes.end(), std::make_move_iterator(creatures.stops.begin()),
                  std::make_move_iterator(creatures.stops.end()));
