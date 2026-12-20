@@ -25,7 +25,10 @@
 // membership), the purpose ended or Ready (a dungeon's without a catalogue dungeon once it set out), the group left,
 // cannot_come, a failed trip in (its typed end), or its deadline (PastDeadline: the step's end and a grace, once joined
 // the purpose's deadline, read again each tick, and the grace). WS3b: an asker's own elite request starts it too,
-// before its want reached the world thread (DoJoin::asking): it waits until its purpose assembles, else ends not_asked
+// before its want reached the world thread (DoJoin::asking): it waits until its purpose assembles, else ends not_asked.
+// WS20b2 (WS.80): the asker walks to the offer's place, its target's node, first (DoJoin::walk) and queues its want on
+// arrival, the place it then stands at the meeting place, so earshot hears the bots that work there; a walk refused
+// or given up ends the goal by the walk's typed end (or no_walk), with no request
 class NewRpgDoJoinAction : public NewRpgBaseAction
 {
 public:
@@ -39,6 +42,8 @@ public:
     // An asker's want (WS3b) reaches the world thread's next pass; past this its purpose never began (the want was
     // refused, or its request ended at once with no candidate) and the wait ends
     static constexpr uint32 ASK_GRACE_SECONDS = 10;
+    // WS20b2: the asker's walk to its elite offer's place ends this close to it, well inside the meeting radius
+    static constexpr float ASK_REACH_YARDS = 10.0f;
     // The walk to the meeting place ends this close to it, well inside the meeting radius (AssemblyRules::MEET_YARDS)
     static constexpr float MEET_REACH_YARDS = 5.0f;
     // A held member short of provisions walks this close to the meeting place, a vendor's spawn (dungeons WD5f):
@@ -52,6 +57,9 @@ public:
     static constexpr float GIVER_PLACE_REACH_YARDS = 5.0f;
 
 private:
+    // WS20b2: the asker's walk to the offer's place; on arrival its want goes to the world thread
+    // (AssemblyMgr::PushWant) and the wait for its purpose begins (DoJoin::asking)
+    bool WalkToAsk(NewRpgInfo::DoJoin& data);
     // In the party: the way to the meeting place and the wait there, by the purpose's state
     bool Gather(NewRpgInfo::DoJoin const& data, uint32 map, float x, float y, float z);
     // A dungeon party waiting to set out: the walk into the vendor's reach, the takes of the dungeon's quests (the

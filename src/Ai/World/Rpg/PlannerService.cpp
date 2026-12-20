@@ -16,6 +16,7 @@
 #include <limits>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <sstream>
 #include <thread>
 #include <unordered_map>
@@ -753,6 +754,44 @@ bool Placed(Player* bot, Place const& place, bool sameMap)
     return Goals::Finite(place) && (place.x != 0.0f || place.y != 0.0f) && (!sameMap || place.map == bot->GetMapId());
 }
 
+// WS20b2 (WS.80): where an elite ask is made, once at the goal's start. Awareness refuses any trip whose goal lies in
+// deadly ground (DangerRules::Refuses), and a weak bot's elite usually stands in such ground, so the place is the
+// offer's node when its ground is not deadly for the bot, else the nearest point toward the bot within earshot of the
+// node (the core's yell range, the one AssemblyRules' earshot step uses) whose ground is not deadly: the straight
+// line from the node to the bot, at most ASK_PLACE_STEPS steps of a danger cell, each point's height the ground's.
+// None within earshot: no ask (a request made where no bot that works at the elite hears it helps nobody)
+constexpr uint32 ASK_PLACE_STEPS = 12;
+
+std::optional<WorldPosition> AskPlace(Player* bot, Place const& node)
+{
+    float const dx = bot->GetPositionX() - node.x;
+    float const dy = bot->GetPositionY() - node.y;
+    float const dz = bot->GetPositionZ() - node.z;
+    float const yards = std::sqrt(dx * dx + dy * dy + dz * dz);
+    float const reach = std::min(sWorld->getFloatConfig(CONFIG_LISTEN_RANGE_YELL), yards);
+    float const step = static_cast<float>(DangerRules::CELL_YARDS);
+    uint8 const level = static_cast<uint8>(std::min<uint32>(bot->GetLevel(), UINT8_MAX));
+    for (uint32 i = 0; i <= ASK_PLACE_STEPS; ++i)
+    {
+        float const along = std::min(static_cast<float>(i) * step, reach);
+        float const share = yards > 0.0f ? along / yards : 0.0f;
+        float const x = node.x + dx * share;
+        float const y = node.y + dy * share;
+        float z = node.z + dz * share;
+        if (i)
+        {
+            float const ground = bot->GetMap()->GetHeight(bot->GetPhaseMask(), x, y, z + 5.0f);
+            if (ground > INVALID_HEIGHT)
+                z = ground;
+        }
+        if (Awareness::GroundAt(node.map, x, y, z, level, bot->GetTeamId()) != DangerRules::Ground::Deadly)
+            return WorldPosition(node.map, x, y, z);
+        if (along >= reach)
+            break;
+    }
+    return std::nullopt;
+}
+
 // The bot's log quests a delivery may start DO_QUEST on: complete ones to turn in
 struct QuestTests
 {
@@ -1245,11 +1284,17 @@ bool StartGoal(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Goal
             // An elite quest's request (groups and guilds WS3b): the want goes to the world thread (AssemblyMgr::Want,
             // which refuses what does not hold there), for the members the goal lacks, any role; WS20b (WS.80): the
             // band the quest groups' level gap below and above the party's level, its floor the level the slots were
-            // counted at (EliteQuest::BandFloor). The meeting place is where the bot stands, the deadline the
-            // family's. Assembly's memory, which the planner reads (Goals::EliteAskedOf), keeps a failed ask from
-            // being made again. The bot waits as its own asker (DO_JOIN) until its purpose assembles, then while it
-            // does
-            if (!goal.slots || !goal.target || !bot->IsAlive() || bot->GetMap()->Instanceable())
+            // counted at (EliteQuest::BandFloor). WS20b2 (WS.80): the goal walks to the ask's place first (AskPlace:
+            // the offer's node, its target's on the bot's map, or the nearest ground within earshot of it that is not
+            // deadly for the bot; none: no ask) and queues the want on arrival, the place it then stands at the
+            // meeting place (NewRpgDoJoinAction::WalkToAsk); the deadline is the family's.
+            // Assembly's memory, which the planner reads (Goals::EliteAskedOf), keeps a failed ask from being made
+            // again. The bot waits as its own asker (DO_JOIN) until its purpose assembles, then while it does
+            if (!goal.slots || !goal.target || !bot->IsAlive() || bot->GetMap()->Instanceable() ||
+                !Placed(bot, goal.place, true))
+                return false;
+            std::optional<WorldPosition> const place = AskPlace(bot, goal.place);
+            if (!place)
                 return false;
             uint32 const now = static_cast<uint32>(GameTime::GetGameTime().count());
             uint8 const level = goal.bandLevel ? goal.bandLevel : static_cast<uint8>(bot->GetLevel());
@@ -1262,13 +1307,12 @@ bool StartGoal(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Goal
                                          bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ());
             order.worth = goal.valuePerMinute * goal.minutes;
             order.workMinutes = goal.workMinutes;
-            uint32 const guid = bot->GetGUID().GetCounter();
-            AssemblyMgr::Instance().PushWant(guid, order);
             NewRpgInfo::DoJoin join;
-            join.asker = guid;
-            join.asking = now + NewRpgDoJoinAction::ASK_GRACE_SECONDS;
-            join.deadline =
-                join.asking + sPlayerbotAIConfig.Assembly.DeadlineSeconds + NewRpgDoJoinAction::JOIN_GRACE_SECONDS;
+            join.asker = bot->GetGUID().GetCounter();
+            join.walk = *place;
+            join.want = std::make_shared<AssemblyRules::WantOrder const>(std::move(order));
+            // The walk is bounded by the offer's reach (the ask's bound), well within the family's deadline
+            join.deadline = now + sPlayerbotAIConfig.Assembly.DeadlineSeconds + NewRpgDoJoinAction::JOIN_GRACE_SECONDS;
             RpgStatus::Start(botAI, std::move(join), word);
             return true;
         }

@@ -10,6 +10,7 @@
 #include <optional>
 #include <vector>
 
+#include "AssemblyConfig.h"
 #include "AssemblyMgr.h"
 #include "AssemblyRules.h"
 #include "DungeonCatalog.h"
@@ -26,6 +27,7 @@
 #include "PlannerService.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
+#include "PlayerbotAIConfig.h"
 #include "TestConstraints.h"
 #include "TravelMgr.h"
 
@@ -58,6 +60,9 @@ bool NewRpgDoJoinAction::Execute(Event /*event*/)
     std::shared_ptr<GroupPurposeMgr::View const> const view = GroupPurposeMgr::Instance().CurrentView();
     auto const found = view->byAsker.find(data->asker);
     GroupPurposeMgr::ViewEntry const* const purpose = found != view->byAsker.end() ? &found->second : nullptr;
+    // WS20b2: the asker's elite want waits for its walk to the offer's place
+    if (data->walk)
+        return WalkToAsk(*data);
     // WS3b: the asker's want is on its way while its purpose is not assembling or gathering yet (none, or its questing
     // group's at Ready); the world thread's refusal or an at once end leaves it so until the grace is over
     if (data->asking)
@@ -161,6 +166,36 @@ bool NewRpgDoJoinAction::Execute(Event /*event*/)
         return true;
     }
     return true;  // the step has not ended yet
+}
+
+bool NewRpgDoJoinAction::WalkToAsk(NewRpgInfo::DoJoin& data)
+{
+    // The way there, a trip like any other: refused or given up (death included), the goal ends like a failed stop,
+    // by the walk's typed end, and no want is queued
+    ::GoTo::Answer const answer = GoTo(*data.walk, ASK_REACH_YARDS);
+    if (answer == ::GoTo::Answer::Going)
+        return true;
+    if (answer == ::GoTo::Answer::Failed || !data.want)
+    {
+        // GoTo ended the status already (its typed end); a status it left running ends here
+        if (std::holds_alternative<NewRpgInfo::DoJoin>(botAI->rpgInfo.data))
+            RpgStatus::End(botAI, StatusEnd::Outcome::Abandoned, {.word = "no_walk"});
+        return true;
+    }
+
+    // There: the want goes to the world thread with the place the bot stands at as the meeting place, and the wait
+    // for its purpose begins (the asking grace, then the family's deadline)
+    AssemblyRules::WantOrder order = *data.want;
+    order.map = bot->GetMapId();
+    order.x = bot->GetPositionX();
+    order.y = bot->GetPositionY();
+    order.z = bot->GetPositionZ();
+    AssemblyMgr::Instance().PushWant(bot->GetGUID().GetCounter(), order);
+    data.walk.reset();
+    data.want.reset();
+    data.asking = Now() + ASK_GRACE_SECONDS;
+    data.deadline = data.asking + sPlayerbotAIConfig.Assembly.DeadlineSeconds + JOIN_GRACE_SECONDS;
+    return true;
 }
 
 bool NewRpgDoJoinAction::Gather(NewRpgInfo::DoJoin const& data, uint32 map, float x, float y, float z)
