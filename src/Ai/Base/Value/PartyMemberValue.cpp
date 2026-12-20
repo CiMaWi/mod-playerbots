@@ -170,3 +170,8 @@ Unit* PartyMemberMainTankValue::Calculate()
     FindMainTankPlayer findMainTankPlayer;
     return FindPartyMember(findMainTankPlayer);
 }
+
+bool PartyMemberValue::CastSees(Player* bot, Unit* unit)
+{
+    return bot->IsWithinLOSInMap(unit, VMAP::ModelIgnoreFlags::M2);
+}

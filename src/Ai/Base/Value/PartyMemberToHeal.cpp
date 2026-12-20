@@ -202,12 +202,18 @@ std::string_view SkipOf(Player* bot, Unit* unit, SpellInfo const* probe)
         return "charmed";
     if (bot->GetDistance2d(unit) >= sPlayerbotAIConfig.HealDistance * 2)
         return "range";
-    if (!bot->IsWithinLOSInMap(unit))
+    if (!PartyMemberValue::CastSees(bot, unit))
         return "sight";
     if (probe && unit->IsImmunedToSpell(probe, bot))
         return "immune";
     return "check";
 }
+
+// CF.325: what a pick saw of the former draw, the end its row names (seen is the pick's patient)
+constexpr std::string_view DRAW_GONE = "gone";        // dead, off the map, no patient, or out of a bound but sight
+constexpr std::string_view DRAW_OTHER = "other";      // a patient or another unseen member came first
+constexpr std::string_view DRAW_CONTACT = "contact";  // unseen while the healer touches him
+constexpr std::string_view DRAW_SEEN = "seen";
 }  // namespace
 
 Unit* PartyMemberToHeal::Calculate()
@@ -232,10 +238,12 @@ Unit* PartyMemberToHeal::Calculate()
         return member;
     };
 
+    uint32 const nowMs = getMSTime();
     Group* group = bot->GetGroup();
     if (!group)
     {
         _facts = HealRules::Classify(memberOf(bot, heals.At(bot->GetGUID()), false), bars);
+        NoteDraw(ObjectGuid::Empty, DRAW_GONE, nowMs);
         return bot;
     }
 
@@ -245,9 +253,14 @@ Unit* PartyMemberToHeal::Calculate()
     Unit* best = nullptr;
     // casttrace only (CF.322): a member skipped by the bounds or the probe that would have come first, one row each,
     // at most one pick a second
-    uint32 const nowMs = getMSTime();
     bool const traceSkips = CombatRecord::Any() && botAI->combatRecord && nowMs >= _skipTraceMs;
     bool skipped = false;
+    // CF.324: the most urgent member skipped by sight alone. Every unseen member who comes before the final patient is
+    // tested, so no ray is added
+    HealRules::Patient unseen;
+    ObjectGuid unseenGuid;
+    ObjectGuid const formerDraw = _draw;
+    std::string_view formerEnd = DRAW_GONE;
     auto const consider = [&](Unit* unit, bool pet)
     {
         if (!unit || !unit->IsAlive() || !unit->IsInMap(bot))
@@ -256,10 +269,30 @@ Unit* PartyMemberToHeal::Calculate()
         if (HealRules::PredictedPct(unit->GetHealth(), incoming, unit->GetMaxHealth()) >= 100.0f)
             return;
         HealRules::Patient const patient = HealRules::Classify(memberOf(unit, incoming, pet), bars);
-        if (!patient.found || (_facts.found && !HealRules::Before(patient, _facts)))
+        if (!patient.found)
             return;
-        if (!Check(unit) || (probe && unit->IsImmunedToSpell(probe, bot)))
+        bool const former = !formerDraw.IsEmpty() && unit->GetGUID() == formerDraw;
+        if (former)
+            formerEnd = DRAW_OTHER;
+        if (_facts.found && !HealRules::Before(patient, _facts))
+            return;
+        bool const inBounds = InBounds(unit);
+        bool const sees = inBounds && CastSees(bot, unit);
+        bool const immune = inBounds && probe && unit->IsImmunedToSpell(probe, bot);
+        if (!sees || immune)
         {
+            if (inBounds && !immune)
+            {
+                if (!unseen.found || HealRules::Before(patient, unseen))
+                {
+                    unseen = patient;
+                    unseenGuid = unit->GetGUID();
+                }
+                if (former && patient.distance <= sPlayerbotAIConfig.ContactDistance)
+                    formerEnd = DRAW_CONTACT;
+            }
+            else if (former)
+                formerEnd = DRAW_GONE;
             if (traceSkips)
             {
                 WorldLog::Decision(
@@ -274,6 +307,16 @@ Unit* PartyMemberToHeal::Calculate()
         _facts = patient;
         best = unit;
     };
+    auto const finish = [&]()
+    {
+        if (skipped)
+            _skipTraceMs = nowMs + 1000;
+        if (_facts.found && !formerDraw.IsEmpty() && _facts.guid == formerDraw.GetRawValue())
+            formerEnd = DRAW_SEEN;
+        bool const draws = HealRules::Draws(unseen, _facts, sPlayerbotAIConfig.ContactDistance);
+        NoteDraw(draws ? unseenGuid : ObjectGuid::Empty, formerEnd, nowMs);
+        return best;
+    };
 
     // If focus heal targets strategy is active, only heal those targets
     if (botAI->HasStrategy("focus heal targets", BOT_STATE_COMBAT))
@@ -285,9 +328,7 @@ Unit* PartyMemberToHeal::Calculate()
             if (player && player->IsInWorld() && player->IsInSameGroupWith(bot))
                 consider(player, false);
         }
-        if (skipped)
-            _skipTraceMs = nowMs + 1000;
-        return best;
+        return finish();
     }
 
     for (GroupReference* gref = group->GetFirstMember(); gref; gref = gref->next())
@@ -299,9 +340,32 @@ Unit* PartyMemberToHeal::Calculate()
         consider(player->GetPet(), true);
         consider(player->GetCharm(), true);
     }
-    if (skipped)
-        _skipTraceMs = nowMs + 1000;
-    return best;
+    return finish();
+}
+
+void PartyMemberToHeal::NoteDraw(ObjectGuid draw, std::string_view formerEnd, uint32 nowMs)
+{
+    if (draw == _draw)
+        return;
+    if (!_draw.IsEmpty())
+        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::HealDraw, "end", formerEnd,
+                           static_cast<float>(getMSTimeDiff(_drawStartMs, nowMs)) / 1000.0f, {}, _draw.GetCounter());
+    _draw = draw;
+    _drawStartMs = nowMs;
+}
+
+Unit* PartyMemberToHealReach::Calculate()
+{
+    if (!_heal)
+        _heal = dynamic_cast<PartyMemberToHeal*>(context->GetValue<Unit*>("party member to heal"));
+    if (!_heal)
+        return nullptr;
+    Unit* const patient = _heal->Get();
+    ObjectGuid const draw = _heal->Draw();
+    if (draw.IsEmpty())
+        return patient;
+    Player* const unit = ObjectAccessor::GetPlayer(*bot, draw);
+    return unit ? unit : patient;
 }
 
 bool PartyMemberToHeal::Heals(SpellInfo const* info)
@@ -360,12 +424,13 @@ bool PartyMemberToHeal::HealNotNeeded(PlayerbotAI* botAI, Spell const* cast, Uni
     return HealRules::StopHeal(in, ConfigBars());
 }
 
-bool PartyMemberToHeal::Check(Unit* player)
+bool PartyMemberToHeal::InBounds(Unit* unit) const
 {
     // The same Map object (CF.268): the windows and current spells read with the pick are this thread's
-    return player->IsInMap(bot) && !player->IsCharmed() &&
-           bot->GetDistance2d(player) < sPlayerbotAIConfig.HealDistance * 2 && bot->IsWithinLOSInMap(player);
+    return unit->IsInMap(bot) && !unit->IsCharmed() && bot->GetDistance2d(unit) < sPlayerbotAIConfig.HealDistance * 2;
 }
+
+bool PartyMemberToHeal::Check(Unit* player) { return InBounds(player) && CastSees(bot, player); }
 
 Unit* HealerLowMana::Calculate()
 {

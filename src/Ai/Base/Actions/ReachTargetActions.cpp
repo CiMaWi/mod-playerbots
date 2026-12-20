@@ -101,7 +101,8 @@ ReachPartyMemberToHealAction::ReachPartyMemberToHealAction(PlayerbotAI* botAI)
 {
 }
 
-std::string const ReachPartyMemberToHealAction::GetTargetName() { return "party member to heal"; }
+// CF.324: the pick's draw, else its patient
+std::string const ReachPartyMemberToHealAction::GetTargetName() { return "party member to heal reach"; }
 
 ReachPartyMemberToResurrectAction::ReachPartyMemberToResurrectAction(PlayerbotAI* botAI)
     : ReachTargetAction(botAI, "reach party member to resurrect", botAI->GetRange("spell"))

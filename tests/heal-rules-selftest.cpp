@@ -389,6 +389,27 @@ void Live()
     Check(window.Sum(500) == 0, "a clock before the hits counts none");
     Check(window.Sum(60000) == 0, "a long quiet empties the window");
 }
+
+// CF.324: the draw, the most urgent member skipped by sight alone, against the seen patient
+void Draws()
+{
+    float const contact = 0.45f;
+    Patient const patient = Classify(Make(1, 500, NO_LOSS, false, false, 10.0f), BARS);
+    Patient const urgent = Classify(Make(2, 200, NO_LOSS, false, false, 12.0f), BARS);
+    Patient const milder = Classify(Make(3, 800, NO_LOSS, false, false, 12.0f), BARS);
+    Check(HealRules::Draws(urgent, patient, contact), "an unseen member before the patient draws");
+    Check(!HealRules::Draws(milder, patient, contact), "an unseen member after the patient does not");
+    Check(HealRules::Draws(milder, Patient{}, contact), "with no patient any unseen member draws");
+    Check(!HealRules::Draws(Patient{}, patient, contact), "no unseen member, no draw");
+    Check(!HealRules::Draws(Classify(Make(4, 100, NO_LOSS, false, true, 12.0f), BARS), patient, contact),
+          "a pet or charmed unit never draws");
+    Check(!HealRules::Draws(Classify(Make(5, 200, NO_LOSS, false, false, contact), BARS), patient, contact),
+          "a member at contact does not draw");
+    Check(HealRules::Draws(Classify(Make(6, 200, NO_LOSS, false, false, contact + 0.01f), BARS), patient, contact),
+          "a member just beyond contact draws");
+    Check(!HealRules::Draws(Classify(Make(7, 500, NO_LOSS, false, false, 12.0f), BARS), patient, contact),
+          "an equal member farther than the patient comes after it");
+}
 }  // namespace
 
 int main()
@@ -401,6 +422,7 @@ int main()
     Wait();
     Stops();
     Live();
+    Draws();
     std::cout << "heal-rules: " << passed << " passed, " << failed << " failed\n";
     return failed ? 1 : 0;
 }
