@@ -80,27 +80,29 @@ struct TacticDefinition
     char const* Name;
     char const* ConfigName;
     uint8 DefaultScope;
+    // The contexts in which the tactic is every bot's rule, with no key and no mask (CF.338): Cc and OwnCc in arenas
+    uint8 BaseScope;
 };
 
 // Default scopes per DT.9. Natural acts in PvE only in sight of a real player (the tactic tests that itself).
 constexpr std::array<TacticDefinition, TACTIC_COUNT> TACTIC_DEFINITIONS = {{
-    {"hold", "Hold", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD},
-    {"plan", "Plan", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND},
-    {"cc", "Cc", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD},
-    {"owncc", "OwnCc", TACTIC_SCOPE_ALL},
-    {"trinket", "Trinket", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD},
-    {"dispel", "Dispel", TACTIC_SCOPE_ALL},
-    {"interrupt", "Interrupt", TACTIC_SCOPE_ALL},
-    {"defensive", "Defensive", TACTIC_SCOPE_ALL},
-    {"protect", "Protect", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD},
-    {"fake", "Fake", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD},
-    {"los", "Los", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD},
-    {"pillar", "Pillar", TACTIC_SCOPE_ARENA},
-    {"kite", "Kite", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD},
-    {"drink", "Drink", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND},
-    {"natural", "Natural", TACTIC_SCOPE_ALL},
-    {"jump", "Jump", TACTIC_SCOPE_ARENA},
-    {"focustarget", "FocusTarget", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD},
+    {"hold", "Hold", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD, 0},
+    {"plan", "Plan", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND, 0},
+    {"cc", "Cc", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD, TACTIC_SCOPE_ARENA},
+    {"owncc", "OwnCc", TACTIC_SCOPE_ALL, TACTIC_SCOPE_ARENA},
+    {"trinket", "Trinket", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD, 0},
+    {"dispel", "Dispel", TACTIC_SCOPE_ALL, 0},
+    {"interrupt", "Interrupt", TACTIC_SCOPE_ALL, 0},
+    {"defensive", "Defensive", TACTIC_SCOPE_ALL, 0},
+    {"protect", "Protect", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD, 0},
+    {"fake", "Fake", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD, 0},
+    {"los", "Los", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD, 0},
+    {"pillar", "Pillar", TACTIC_SCOPE_ARENA, 0},
+    {"kite", "Kite", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD, 0},
+    {"drink", "Drink", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND, 0},
+    {"natural", "Natural", TACTIC_SCOPE_ALL, 0},
+    {"jump", "Jump", TACTIC_SCOPE_ARENA, 0},
+    {"focustarget", "FocusTarget", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD, 0},
 }};
 
 // Playerbots.Tactics.<ConfigName>.*: one config table family per tactic (TacticsConfig.cpp, prefix from
@@ -170,6 +172,35 @@ constexpr TacticContext ClassifyTacticContext(bool inArena, bool inBattleground,
 constexpr bool IsTacticAllowed(bool tacticsEnable, uint32 mask, TacticId id, uint8 scope, TacticContext context)
 {
     return tacticsEnable && (mask & TacticBit(id)) != 0 && ScopeAllows(scope, context);
+}
+
+// A tactic's base scope (TacticDefinition::BaseScope) and whether it holds the context
+constexpr uint8 TacticBaseScope(TacticId id) { return TACTIC_DEFINITIONS[static_cast<uint32>(id)].BaseScope; }
+
+constexpr bool TacticInBaseScope(TacticId id, TacticContext context)
+{
+    return ScopeAllows(TacticBaseScope(id), context);
+}
+
+// An engine knows only the arena and the battleground when it is built (AiFactory), so no base scope goes beyond them
+constexpr bool TacticBaseScopesKnownAtBuild()
+{
+    for (TacticDefinition const& definition : TACTIC_DEFINITIONS)
+    {
+        if ((definition.BaseScope & ~(TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND)) != 0)
+            return false;
+    }
+
+    return true;
+}
+
+static_assert(TacticBaseScopesKnownAtBuild(), "a tactic's base scope lies within Arena | Battleground");
+
+// The gate of PlayerbotAI::TacticEnabledHere (CF.338): on in the tactic's base scope, else IsTacticAllowed
+constexpr bool TacticOnHere(uint8 baseScope, bool tacticsEnable, uint32 mask, TacticId id, uint8 scope,
+                            TacticContext context)
+{
+    return ScopeAllows(baseScope, context) || IsTacticAllowed(tacticsEnable, mask, id, scope, context);
 }
 
 // The tactics that do not work yet: they go into an engine by their own Enable only, not with the PvP harness

@@ -34,6 +34,7 @@
 #include "CcTacticStrategy.h"
 #include "CharacterCache.h"
 #include "Chat.h"
+#include "EngineRules.h"
 #include "FocusState.h"
 #include "Group.h"
 #include "Item.h"
@@ -1466,13 +1467,25 @@ void RunCcSelftest(ChatHandler* handler)
                                   kidney ? kidney->GetDuration() : 0, kidney ? kidney->GetMaxDuration() : 0));
     }
 
-    // 17. G4b-b own CC: a team breakable CC keeps the enemy out of the targets unless the own-break window breaks it;
-    // a forced one whatever the window; at or above OwnBreakNeverFromSkill the window never opens
+    // 17. G4b-b own CC: a team breakable CC the base's control clause refuses keeps the enemy out of the targets
+    // unless the own-break window breaks it; a forced one whatever the window; at or above OwnBreakNeverFromSkill the
+    // window never opens. CF.338 (6): the clause (EngineRules::RefusedForControl) decides the last enemy
     {
-        check(CcKeepsOut(true, false, false) && !CcKeepsOut(true, false, true) && !CcKeepsOut(false, false, false),
-              "a team CC is kept out unless the own-break window breaks it");
-        check(CcKeepsOut(false, true, true) && CcKeepsOut(true, true, true) && CcKeepsOut(false, true, false),
+        check(CcKeepsOut(true, true, false, false) && !CcKeepsOut(true, true, false, true) &&
+                  !CcKeepsOut(false, false, false, false) && !CcKeepsOut(false, true, false, false),
+              "a team CC the clause refuses is kept out unless the own-break window breaks it");
+        check(CcKeepsOut(false, false, true, true) && CcKeepsOut(true, true, true, true) &&
+                  CcKeepsOut(false, false, true, false),
               "a forced CC is kept out whatever the own-break window");
+        // The clause on a held (breakable) enemy: a free enemy alive or the time used refuses it, an order never
+        auto const refused = [](bool freeEnemy, bool usesTime, bool ordered)
+        { return EngineRules::RefusedForControl(true, false, freeEnemy || usesTime, ordered); };
+        check(CcKeepsOut(true, refused(true, false, false), false, false), "a held enemy beside a free one: out");
+        check(!CcKeepsOut(true, refused(false, false, false), false, false),
+              "the last enemy held and no time to use: not out");
+        check(CcKeepsOut(true, refused(false, true, false), false, false), "the last enemy held, the time used: out");
+        check(!CcKeepsOut(true, refused(true, false, true), false, false), "an ordered held enemy: not out");
+        check(CcKeepsOut(true, refused(false, false, false), true, false), "a forced CC on the last enemy: out");
         CcConfig ownConfig = config;
         ownConfig.AvoidOwnBreakNeverFromSkill = 65;
         ownConfig.AvoidOwnBreakPctAtSkill1 = 60;
@@ -2257,9 +2270,9 @@ bool TacticCommands::HandleShowCommand(ChatHandler* handler, char const* args)
     PlayerbotAIConfig const& config = sPlayerbotAIConfig;
     uint32 const mask = botAI->GetTacticMask();
     TacticGateState const& gate = botAI->GetTactics().GetTacticGate();
-    handler->PSendSysMessage("TACTICS {}: Playerbots.Tactics.Enable {}, context {}{}, skill {}", name,
+    handler->PSendSysMessage("TACTICS {}: Playerbots.Tactics.Enable {}, context {}, skill {}", name,
                              config.Tactics.Enable ? 1 : 0, TacticContextName(botAI->GetTacticContext()),
-                             config.Tactics.Enable ? "" : " (not probed while off)", botAI->GetPvpSkill());
+                             botAI->GetPvpSkill());
     handler->PSendSysMessage("  mask: {} ({}); config mask: {}", FormatTacticMask(mask),
                              botAI->IsTacticMaskForced() ? "forced by the harness" : "from config",
                              FormatTacticMask(config.Tactics.ConfigMask));
@@ -2273,11 +2286,15 @@ bool TacticCommands::HandleShowCommand(ChatHandler* handler, char const* args)
         if (enabledHere)
             here |= TacticBit(id);
 
-        handler->PSendSysMessage("  {}: enable {}, scope {}, in mask {}, here {}; known from {} (base {}) {}, use {} %",
-                                 TacticName(id), settings.Enable ? 1 : 0, FormatTacticScope(settings.Scope),
-                                 (mask & TacticBit(id)) ? 1 : 0, enabledHere ? 1 : 0, gate.KnownFrom[index],
-                                 settings.KnownFromSkill, (gate.KnownMask & TacticBit(id)) ? "yes" : "no",
-                                 gate.UseChance[index]);
+        // CF.338: why it is on here, the base scope (every bot's rule) or the mask
+        char const* const why = !enabledHere                                       ? "off here"
+                                : TacticInBaseScope(id, botAI->GetTacticContext()) ? "on here (base)"
+                                                                                   : "on here (mask)";
+        handler->PSendSysMessage(
+            "  {}: enable {}, scope {}, base {}, in mask {}, {}; known from {} (base {}) {}, use {} %", TacticName(id),
+            settings.Enable ? 1 : 0, FormatTacticScope(settings.Scope), FormatTacticScope(TacticBaseScope(id)),
+            (mask & TacticBit(id)) ? 1 : 0, why, gate.KnownFrom[index], settings.KnownFromSkill,
+            (gate.KnownMask & TacticBit(id)) ? "yes" : "no", gate.UseChance[index]);
     }
 
     handler->PSendSysMessage("  effective here: {}", FormatTacticMask(here));

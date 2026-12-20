@@ -87,6 +87,60 @@ void RunStrategyChecks(Check const& check, Say const& say)
 
     check(firstPairWrong.empty(),
           "the Hold or Plan and Cc or OwnCc sites keep their one-clause meaning " + firstPairWrong);
+
+    // CF.338: the gate with the base scopes (TacticOnHere, each id's default scope). Cc and OwnCc in an arena: on with
+    // the master off and an empty mask; in a battleground: off, on with the mask bit and the master; in PvE: never
+    // without the mask. Every other id: no base scope, in an arena off without its bit.
+    auto const here = [](TacticId id, bool master, uint32 mask, TacticContext context)
+    {
+        return TacticOnHere(TacticBaseScope(id), master, mask, id,
+                            TACTIC_DEFINITIONS[static_cast<uint32>(id)].DefaultScope, context);
+    };
+    std::string firstGateWrong;
+    auto const expect = [&](bool ok, TacticId id, char const* what)
+    {
+        if (!ok && firstGateWrong.empty())
+            firstGateWrong = std::format("{}: {}", TACTIC_DEFINITIONS[static_cast<uint32>(id)].Name, what);
+    };
+    for (TacticId const id : {TacticId::Cc, TacticId::OwnCc})
+    {
+        uint32 const bit = TacticBit(id);
+        expect(here(id, false, 0, TacticContext::Arena) && here(id, true, 0, TacticContext::Arena), id,
+               "arena, empty mask: on whatever the master");
+        expect(!here(id, false, 0, TacticContext::Battleground) && !here(id, true, 0, TacticContext::Battleground), id,
+               "battleground without the bit: off");
+        expect(here(id, true, bit, TacticContext::Battleground) && !here(id, false, bit, TacticContext::Battleground),
+               id, "battleground: on with the bit and the master only");
+        expect(!here(id, false, 0, TacticContext::Pve) && !here(id, true, 0, TacticContext::Pve) &&
+                   !here(id, false, TACTIC_ALL_MASK, TacticContext::Pve) &&
+                   !here(id, false, 0, TacticContext::OpenWorldPvp),
+               id, "PvE and open-world PvP: never without the mask and the master");
+    }
+
+    expect(!here(TacticId::Cc, true, TACTIC_ALL_MASK, TacticContext::Pve), TacticId::Cc,
+           "PvE: never, its default scope leaves PvE out");
+    uint32 baseIds = 0;
+    for (uint32 index = 0; index < TACTIC_COUNT; ++index)
+    {
+        TacticId const id = static_cast<TacticId>(index);
+        bool const based = id == TacticId::Cc || id == TacticId::OwnCc;
+        baseIds += TacticBaseScope(id) != 0 ? 1 : 0;
+        expect(TacticInBaseScope(id, TacticContext::Arena) == based &&
+                   !TacticInBaseScope(id, TacticContext::Battleground) &&
+                   !TacticInBaseScope(id, TacticContext::OpenWorldPvp) && !TacticInBaseScope(id, TacticContext::Pve),
+               id, "the base scope is the arena for cc and owncc and nothing for the others");
+        if (based)
+            continue;
+
+        bool const scoped = ScopeAllows(TACTIC_DEFINITIONS[index].DefaultScope, TacticContext::Arena);
+        expect(!here(id, false, 0, TacticContext::Arena) && !here(id, true, 0, TacticContext::Arena) &&
+                   here(id, true, TacticBit(id), TacticContext::Arena) == scoped,
+               id, "another id in an arena: off without its bit, by the mask and its scope with it");
+    }
+
+    check(firstGateWrong.empty() && baseIds == 2,
+          std::format("CF.338 gate: cc and owncc every bot's rule in arenas only, {} ids with a base scope {}", baseIds,
+                      firstGateWrong));
     say(std::format("{} cells over {} tactics, {} wanted; every cell equals master and (own or, if it works, harness)",
                     cells, static_cast<uint32>(TACTIC_COUNT), wanted));
 }

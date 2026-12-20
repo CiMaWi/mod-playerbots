@@ -38,7 +38,7 @@ struct PvpTestCcCounters
     // Damage of the bot or its pet on an enemy in a breakable CC of its team, one per CC aura (G4b)
     uint32 OwnBreaks = 0;
     // G5a: the bot's PvP trinket uses and racial breaks (every man for himself, will of the forsaken, escape artist),
-    // and its dispels of a partner's CC (dispel cc on party)
+    // and its dispels that freed a party member of a loss of control or a root (CF.340: any dispel)
     uint32 Trinket = 0;
     uint32 RacialBreak = 0;
     uint32 PartnerDispel = 0;
@@ -89,10 +89,10 @@ struct PvpTestCcCounters
     /* G5a: the bot's breaks of a CC on it (pvp trinket, racials) that did not matter (CcMatters false: the \
        wasted-break roll of a low skill) */ \
     X(BreakWasted, "breakWasted") \
-    /* G5a: the CC's age (ms since it landed) at those breaks and the ones that mattered, summed (the mean is \
+    /* G5a: the CC's age (ms since it landed) at every break (CF.340: whoever decided it), summed (the mean is \
        breakMs / (cc.trinket + cc.racialBreak)) */ \
     X(BreakMs, "breakMs") \
-    /* G5a: the CC's age at the bot's dispels of a partner's CC (cc.partnerDispel), summed */ \
+    /* G5a: the CC's age at the bot's dispels that freed a party member (cc.partnerDispel), summed */ \
     X(PartnerDispelMs, "partnerDispelMs") \
     /* G5b: the bot's interrupts (a kick, a silence, a stun on a cast bar) of a heal */ \
     X(IntHeal, "intHeal") \
@@ -208,7 +208,11 @@ struct PvpTestCcCounters
     /* G2g: jumps refused by the guards */ \
     X(JumpsRefused, "jumpsRefused") \
     /* G2g: landings below the spot's floor - 2 yd */ \
-    X(JumpFalls, "jumpFalls")
+    X(JumpFalls, "jumpFalls") \
+    /* CF.340: the Interrupt tactic's decisions (BotTactics::DecideInterrupt, one per enemy cast) */ \
+    X(IntDecided, "intDecided") \
+    /* CF.340: casts of the Dispel tactic's dispel cc on party */ \
+    X(DispelCcCasts, "dispelCcCasts")
 
 enum class TacticCounter : uint8
 {

@@ -733,17 +733,18 @@ public:
     bool IsTacticMaskForced() const { return tacticMaskForced.load(std::memory_order_relaxed); }
     void SetTacticMask(uint32 mask, bool forced);
     void ResetTacticMask() { SetTacticMask(sPlayerbotAIConfig.Tactics.ConfigMask, false); }
-    // The context probed at the start of the bot's last update (only while Playerbots.Tactics.Enable is 1; Pve before)
+    // The context probed at the start of the bot's last update (Pve before the first)
     TacticContext GetTacticContext() const
     {
         return static_cast<TacticContext>(tacticContext.load(std::memory_order_relaxed));
     }
     static TacticContext ProbeTacticContext(Player* player);
-    // The tactic is in the bot's mask and its scope holds the current context. No master exemption (DT.2).
+    // The current context is in the tactic's base scope (CF.338), or the tactic is in the bot's mask and its scope
+    // holds the context. No master exemption (DT.2).
     bool TacticEnabledHere(TacticId id) const
     {
-        return IsTacticAllowed(sPlayerbotAIConfig.Tactics.Enable, GetTacticMask(), id,
-                               sPlayerbotAIConfig.Tactics.Settings[static_cast<uint32>(id)].Scope, GetTacticContext());
+        return TacticOnHere(TacticBaseScope(id), sPlayerbotAIConfig.Tactics.Enable, GetTacticMask(), id,
+                            sPlayerbotAIConfig.Tactics.Settings[static_cast<uint32>(id)].Scope, GetTacticContext());
     }
     // Playerbots.Skill.ExemptRealMasterBots 1 and a game-client master: the skill knobs and the tactic gate leave the
     // bot at full ability. Asks the master (not free) only while the option is on: call it after the cheap exits.

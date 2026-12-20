@@ -24,12 +24,14 @@
 #include "Battleground.h"
 #include "BotTactics.h"
 #include "CcState.h"
+#include "CombatTarget.h"
 #include "DefensiveTacticStrategy.h"
 #include "FocusState.h"
 #include "GenericSpellActions.h"
 #include "Group.h"
 #include "Item.h"
 #include "ItemUse.h"
+#include "Map.h"
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
 #include "Pet.h"
@@ -358,10 +360,15 @@ bool CcTeamBehind(Player* bot, CcParams const& params)
     return CcStopsBehind(params, static_cast<uint8>(ownSum / ownCount), static_cast<uint8>(enemySum / enemyCount));
 }
 
-bool CcFeedOn()
+// The DR memory's feed: on an arena's map always (the Cc tactic is the rule there, CF.338), elsewhere with the tactic's
+// strategy wanted
+bool CcFeedOn(Unit const* unit)
 {
-    PlayerbotAIConfig const& config = sPlayerbotAIConfig;
-    return config.TacticStrategyWanted(TacticId::Cc);
+    if (sPlayerbotAIConfig.TacticStrategyWanted(TacticId::Cc))
+        return true;
+
+    Map const* const map = unit->FindMap();
+    return map && map->IsBattleArena();
 }
 
 // The bots that see a CC land on or leave the unit (DT.12: the combat log of their own fight): the caster and the
@@ -631,35 +638,52 @@ void CcNoteOpponentAnswer(Unit* unit, Player* caster, Aura const* aura, AuraRemo
               nowMs);
 }
 
+bool CcDispelCountWorth(Aura const* aura);
+
 // G5a review: a CC that a group bot's dispel cc on party was cast for left the unit by a dispel within
-// CC_DISPEL_CONFIRM_MS: that bot counts it (cc.partnerDispel, tactics.partnerDispelMs for a partner) and logs it. The
-// unit's own bot first (a root on itself), then its group's bots on its map (the same map thread)
+// CC_DISPEL_CONFIRM_MS: that bot logs it (tactics show's dispels). CF.340: a loss of control or a root that left a
+// party member other than the dispeller within that window of a counting bot's dispel at it, whoever decided the
+// dispel, counts there (cc.partnerDispel, tactics.partnerDispelMs). The unit's own bot first (a root on itself), then
+// its group's bots on its map (the same map thread)
 void CcNoteDispelRemoval(Unit* unit, Aura const* aura)
 {
-    PlayerbotAIConfig const& config = sPlayerbotAIConfig;
     Player* const player = unit->ToPlayer();
-    if (!player || !config.TacticStrategyWanted(TacticId::Dispel))
+    bool const tactic = sPlayerbotAIConfig.TacticStrategyWanted(TacticId::Dispel);
+    if (!player || (!tactic && !PvpTestHooksOn()))
         return;
 
     uint32 const nowMs = getMSTime();
     uint64 const target = unit->GetGUID().GetRawValue();
-    auto const confirm = [&](Player* member)
+    uint32 const ageMs =
+        static_cast<uint32>(std::max<int32>(aura->GetMaxDuration() - std::max<int32>(aura->GetDuration(), 0), 0));
+    bool logged = !tactic;
+    bool counted = !PvpTestHooksOn() || !CcDispelCountWorth(aura);
+    auto const visit = [&](Player* member)
     {
         PlayerbotAI* const memberAI = GET_PLAYERBOT_AI(member);
         if (!memberAI)
-            return false;
+            return;
+
+        bool const counts = !counted && member != player && memberAI->IsPvpTestCounting();
+        if (logged && !counts)
+            return;
 
         CcBotState& state = memberAI->GetTactics().GetCcState();
-        if (!CcDispelFreed(state.PendingDispel, target, aura->GetId(), true, nowMs, CC_DISPEL_CONFIRM_MS))
-            return false;
+        if (counts && state.CountedDispel.Target == target &&
+            nowMs - state.CountedDispel.CastMs <= CC_DISPEL_CONFIRM_MS)
+        {
+            memberAI->CountPvpTestPartnerDispel(ageMs);
+            state.CountedDispel = CcPendingDispel();
+            counted = true;
+        }
 
-        uint32 const ageMs =
-            static_cast<uint32>(std::max<int32>(aura->GetMaxDuration() - std::max<int32>(aura->GetDuration(), 0), 0));
+        if (logged || !CcDispelFreed(state.PendingDispel, target, aura->GetId(), true, nowMs, CC_DISPEL_CONFIRM_MS))
+            return;
+
         if (member != player)
         {
             ++state.Dispels;
             state.LastDispelAgeMs = ageMs;
-            memberAI->CountPvpTestPartnerDispel(ageMs);
         }
 
         LOG_TRACE("playerbots", "Dispel CC: {} freed {} {} ({}) after {} ms with {} cast {} ms before, at {} ms",
@@ -668,21 +692,19 @@ void CcNoteDispelRemoval(Unit* unit, Aura const* aura)
                   state.PendingDispel.Spell ? state.PendingDispel.Spell : "?", nowMs - state.PendingDispel.CastMs,
                   nowMs);
         state.PendingDispel = CcPendingDispel();
-        return true;
+        logged = true;
     };
 
-    if (confirm(player))
-        return;
-
+    visit(player);
     Group* const group = player->GetGroup();
     if (!group)
         return;
 
-    for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+    for (GroupReference* ref = group->GetFirstMember(); ref && !(logged && counted); ref = ref->next())
     {
         Player* const member = ref->GetSource();
-        if (member && member != player && member->IsInMap(player) && confirm(member))
-            return;
+        if (member && member != player && member->IsInMap(player))
+            visit(member);
     }
 }
 
@@ -788,7 +810,7 @@ public:
     // Fires for every aura of every unit: the config flags, then the aura's DR group, before anything else
     void OnAuraApply(Unit* unit, Aura* aura) override
     {
-        if (!CcFeedOn())
+        if (!CcFeedOn(unit))
             return;
 
         // G5a: an enemy's trinket use, seen by its immunity aura (a spell id test first; no DR group)
@@ -833,7 +855,7 @@ public:
             CcNoteDispelRemoval(unit, aura);
 
         // An expiry feeds only the harness's ccHeldMs (G4c-a review NOTE 3: without the harness G4b's cost)
-        if (!CcFeedOn() || (mode == AURA_REMOVE_BY_EXPIRE && !PvpTestHooksOn()))
+        if (!CcFeedOn(unit) || (mode == AURA_REMOVE_BY_EXPIRE && !PvpTestHooksOn()))
             return;
 
         Player* caster = nullptr;
@@ -1221,8 +1243,12 @@ std::vector<ObjectGuid> const& CcOwnExclusions(PlayerbotAI* botAI)
             return;
 
         Unit* const unit = botAI->GetUnit(guid);
-        if (unit && unit->IsInMap(bot) && unit->IsAlive() &&
-            CcKeepsOut(CcTeamBreakableAura(unit, bot) != nullptr, false, breaksOwn))
+        if (!unit || !unit->IsInMap(bot) || !unit->IsAlive())
+            return;
+
+        // CF.338 (6): the base's control clause decides, read only for a unit the team holds
+        bool const held = CcTeamBreakableAura(unit, bot) != nullptr;
+        if (CcKeepsOut(held, held && CombatTarget::RefusedForControl(botAI, unit), false, breaksOwn))
             state.Excluded.push_back(guid);
     };
 
@@ -1801,6 +1827,15 @@ bool CcWorstOnSelf(Player* bot, CcAuraSeen& worst)
     return found;
 }
 
+// CF.340: a loss of control or a root, as dispel cc on party reads one (CcDispelWorth)
+bool CcDispelCountWorth(Aura const* aura)
+{
+    SpellInfo const* const info = aura->GetSpellInfo();
+    CcKind kind = CcKind::Root;
+    return !info->IsPositive() && CcKindOfAura(info->GetAllEffectsMechanicMask(), CcAuraBits(info), kind) &&
+           CcDispelWorth(kind);
+}
+
 // dispel cc on party's pick (CcDispelPick's refresh): self first (only a root: a loss of control keeps the bot from
 // casting), then the partners in group order (CcDispelBetter: a loss of control before a root), a CC the class's
 // spells remove with CC_DISPEL_MIN_LEFT_MS or more left, a partner in range and sight
@@ -1964,12 +1999,41 @@ CcBreaker CcBreakAnswer(PlayerbotAI* botAI)
     return state.BreakWith;
 }
 
+void CcNoteCountedCast(PlayerbotAI* botAI, Unit* target, SpellInfo const* spellInfo)
+{
+    Player* const bot = botAI->GetBot();
+    uint32 const spellId = spellInfo->Id;
+    bool const breaks = CcTrinketUseSpell(spellId) || spellId == SPELL_ESCAPE_ARTIST;
+    bool const dispel = target && target != bot && target->IsPlayer() && spellInfo->HasEffect(SPELL_EFFECT_DISPEL);
+    if (!breaks && !dispel)
+        return;
+
+    CcBotState& state = botAI->GetTactics().GetCcState();
+    if (dispel)
+    {
+        state.CountedDispel.Target = target->GetGUID().GetRawValue();
+        state.CountedDispel.AuraSpell = 0;
+        state.CountedDispel.CastMs = getMSTime();
+        state.CountedDispel.Spell = spellInfo->SpellName[0];
+        return;
+    }
+
+    CcAuraSeen worst;
+    state.CountedBreakAgeMs = CcWorstOnSelf(bot, worst) ? worst.AgeMs : 0;
+}
+
 void CcNoteBreakCast(PlayerbotAI* botAI, uint32 spellId)
 {
-    // A break the tactic answered (a racial of the old triggers outside its scope is not counted)
+    // CF.340: breakMs at every break; one the tactic did not answer (the old triggers' racials) with the age noted
+    // before its cast (CcNoteCountedCast)
     CcBotState& state = botAI->GetTactics().GetCcState();
+    uint32 const notedAgeMs = state.CountedBreakAgeMs;
+    state.CountedBreakAgeMs = 0;
     if (!botAI->TacticEnabledHere(TacticId::Trinket) || state.BreakWith == CcBreaker::None || !state.BreakAuraSpell)
+    {
+        botAI->CountTactic(TacticCounter::BreakMs, notedAgeMs);
         return;
+    }
 
     uint32 const nowMs = getMSTime();
     uint32 const answeredMs = state.BreakUntilMs - CC_BREAK_REFRESH_MS;
@@ -2364,6 +2428,7 @@ bool DispelCcOnPartyAction::Execute(Event /*event*/)
 
     state.DispelUntilMs = 0;  // asked again after the cast
     botAI->GetTactics().NoteTacticUse(TacticId::Dispel);
+    botAI->CountTactic(TacticCounter::DispelCcCasts);
     return true;
 }
 

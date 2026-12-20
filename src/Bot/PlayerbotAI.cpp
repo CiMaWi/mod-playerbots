@@ -1114,13 +1114,11 @@ void PlayerbotAI::UpdateAIInternal([[maybe_unused]] uint32 elapsed, bool minimal
     if (combatTableSnapshotRequested.load(std::memory_order_relaxed))
         TakeCombatTableSnapshot();
 
-    if (sPlayerbotAIConfig.Tactics.Enable)
-    {
-        tacticContext.store(static_cast<uint8>(tactics->GetCheckProbe()), std::memory_order_relaxed);
-        // Harness matches keep the "fight enemies" snapshot of .playerbots tactics show current
-        if (pvpTestCounting)
-            aiObjectContext->GetValue<GuidVector>("fight enemies")->Get();
-    }
+    // The context at every check (CF.338: a tactic's base scope needs it whatever the system switch)
+    tacticContext.store(static_cast<uint8>(tactics->GetCheckProbe()), std::memory_order_relaxed);
+    // Harness matches keep the "fight enemies" snapshot of .playerbots tactics show current
+    if (sPlayerbotAIConfig.Tactics.Enable && pvpTestCounting)
+        aiObjectContext->GetValue<GuidVector>("fight enemies")->Get();
 
     // Only build the metric name when the profiler is enabled; acquire() returns nullptr otherwise. A stall scope
     // keeps the row: a slow update names its longest part inside (StallLog.h)
@@ -4427,6 +4425,8 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
         drGroup = GetPvpTestCastGroup(spellInfo);
         atImmune = IsPvpTestCcGroup(drGroup) && target != bot && target->IsPlayer() &&
                    target->GetDiminishing(static_cast<DiminishingGroup>(drGroup)) == DIMINISHING_LEVEL_IMMUNE;
+        // CF.340: a dispel or a break, before the cast changes the auras
+        CcNoteCountedCast(this, target, spellInfo);
     }
     // CF.247: a traced bot's press, read before an instant spell's hits; a ground spell's at the place it lands on
     float dst[3] = {0.0f, 0.0f, 0.0f};

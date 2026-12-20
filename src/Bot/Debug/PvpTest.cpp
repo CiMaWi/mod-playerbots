@@ -97,7 +97,8 @@ constexpr char const* Usage =
     "Usage: .playerbots pvptest arena <teamA|name,name> <teamB|name,name> [map=na|be|rl|ds|rv|random] [rated=0|1] "
     "[seed=<n>] [skillA=<1-99>] [skillB=<1-99>] [tacticsA=<+name,-name>] [tacticsB=<+name,-name>] [trace=0|1] "
     "[copyA=<template>] [copyB=<template>] (quote team names with spaces; tactics edits start from the config mask, "
-    "an empty value means no tactic; copyX: the side plays as lab copies of the template, which gives the skill)";
+    "an empty value means no tactic; copyX: the side plays as lab copies of the template, which gives the skill; a "
+    "roster of 3 or 5 names plays 3v3 or 5v5, a team name 2v2)";
 
 std::string DescribeSide(PvpTestSide const& side)
 {
@@ -2066,6 +2067,21 @@ bool PvpTestMgr::HandleArenaCommand(ChatHandler* handler, char const* args)
 
     params.SideA = sides[0];
     params.SideB = sides[1];
+    // CF21b: a roster's size is the bracket (2v2, 3v3, 5v5); both sides must match it (ResolveSide)
+    if (params.SideA.find(',') != std::string::npos)
+    {
+        uint32 names = 0;
+        std::stringstream stream(params.SideA);
+        std::string name;
+        while (std::getline(stream, name, ','))
+            names += Trim(name).empty() ? 0 : 1;
+
+        if (names != 2 && names != 3 && names != 5)
+            return CommandFail(handler, Acore::StringFormat("A roster of {} names: 2, 3 or 5 (2v2, 3v3, 5v5)", names));
+
+        params.ArenaType = static_cast<uint8>(names);
+    }
+
     if (!seedGiven)
         params.Seed = urand(1, std::numeric_limits<int32>::max());
 

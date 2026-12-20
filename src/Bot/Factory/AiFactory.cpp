@@ -515,8 +515,11 @@ void AiFactory::AddDefaultCombatStrategies(Player* player, PlayerbotAI* const fa
 
     // Crowd control (G4b): "tactic cc" (cc ready -> team cc) and "pvp cc" (mutes the hold rows' old crowd-control
     // actions where the Cc tactic acts; the rows stay in the tables) in every context, with the Cc or OwnCc tactic
-    // enabled or the harness on; the trigger and the multiplier test the tactic's mask and scope at run time
-    if (tactics.TacticStrategyWanted(TacticId::Cc) || tactics.TacticStrategyWanted(TacticId::OwnCc))
+    // enabled or the harness on, and in every engine built in their base scope (CF.338: an arena's, built again at
+    // its entry); the trigger and the multiplier test the tactic's gate at run time
+    TacticContext const built = ClassifyTacticContext(player->InArena(), player->InBattleground(), false);
+    if (tactics.TacticStrategyWanted(TacticId::Cc) || tactics.TacticStrategyWanted(TacticId::OwnCc) ||
+        TacticInBaseScope(TacticId::Cc, built) || TacticInBaseScope(TacticId::OwnCc, built))
     {
         engine->addStrategy("tactic cc", false);
         engine->addStrategy("pvp cc", false);

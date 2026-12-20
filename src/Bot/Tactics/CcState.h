@@ -130,8 +130,12 @@ struct CcBotState
     uint32 DispelUntilMs = 0;
     uint32 Dispels = 0;
     uint32 LastDispelAgeMs = 0;
-    // The last cast, until its CC goes by a dispel (CcNoteDispelRemoval counts and logs it there) or a later cast
+    // The last cast, until its CC goes by a dispel (CcNoteDispelRemoval logs it there) or a later cast
     CcPendingDispel PendingDispel;
+    // CF.340, while the harness counts: the bot's last dispel at a party member, whoever decided it (AuraSpell 0: any
+    // loss of control or root; cc.partnerDispel), and the age of its worst CC at its last break cast (breakMs)
+    CcPendingDispel CountedDispel;
+    uint32 CountedBreakAgeMs = 0;
     // Avoid.EnsureTrinket (harness matches, the world thread at the fight start): the PvP trinket the bot was given
     // and the one it replaced in that slot (both back by CcRestoreTrinket: counting stops, the battleground leave, the
     // logout; a dead bot waits until it is alive); or the PvP trinket withheld for the match (2)
@@ -141,12 +145,22 @@ struct CcBotState
     bool TrinketWithheld = false;
 };
 
-// Whether an enemy stays out of the bot's targets (OwnCc): a forced CC always; a team breakable CC unless the bot's
-// own-break window (CcBreaksOwn, low skill) lets it break it
-inline bool CcKeepsOut(bool heldByTeam, bool forced, bool breaksOwn) { return forced || (heldByTeam && !breaksOwn); }
+// Whether an enemy stays out of the bot's targets (OwnCc): a forced CC always; a team breakable CC while the base's
+// control clause refuses it (CombatTarget::RefusedForControl: a free enemy lives or the bot uses the time, never an
+// ordered unit; CF.338 (6)) unless the bot's own-break window (CcBreaksOwn, low skill) lets it break it
+inline bool CcKeepsOut(bool heldByTeam, bool refused, bool forced, bool breaksOwn)
+{
+    return forced || (heldByTeam && refused && !breaksOwn);
+}
 
+class PlayerbotAI;
 class SpellInfo;
 class Unit;
+
+// CF.340: a counting bot's cast, before it is prepared (an instant changes the auras inside): a dispel at a party
+// member waits for its CC to go (cc.partnerDispel), a break notes the age of the bot's worst CC (breakMs).
+// CcTacticStrategy.cpp
+void CcNoteCountedCast(PlayerbotAI* botAI, Unit* target, SpellInfo const* spellInfo);
 
 // G4c-d review: whether the target is immune to the spell by anything besides its cyclone's immunities (a spell id,
 // dispel type, mechanic or aura state immunity: Berserker Rage, Lichborne, Icebound Fortitude); the chain through
