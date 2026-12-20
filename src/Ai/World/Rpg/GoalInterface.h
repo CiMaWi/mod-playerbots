@@ -2133,9 +2133,11 @@ inline Goals::RoutePlan const* FarRouteOf(Goals::GoalPlan const* plan, std::uint
 
 // Questing-3 QT3b (PLAN 4 point 2, design 6): the far goal's next step. Its order is its far route's first, taken
 // from the plan at the goal's first start (a later plan's routes do not change it; one without it, or whose node the
-// memory keeps the bot from, starts nothing). Not there (`arrived`, read on the bot's map thread): the trip to its
-// place, given again only after the bot was taken from it (Run::outside: an interlude, a status ended from outside),
-// at most FAR_TRIPS trips; a trip that ended by itself short of the place failed, and its node is remembered as not
+// memory keeps the bot from, starts nothing). There: the last trip's status itself ended `arrived` and was not ended
+// from outside (planner-4 PW6: the arrival even past FAR_ARRIVED_YARDS of the order's node), or else the stand-in test
+// `arrived` holds (read on the bot's map thread). Not there: the trip to its place, given again only after the bot
+// was taken from it (Run::outside: an interlude, a status ended from outside), at most FAR_TRIPS trips; a trip that
+// ended by itself short of the place failed, and its node is remembered as not
 // reached (the memory read above), so no route offers it for the block time and the goal cannot loop. There: the
 // order, the running order of the goal (EndRouteOrder); never one of another map. The goal is then the near route's
 // (questing-3 QT5a, ArrivedAsNear): its next orders come from the plan the arrival asked for (the far route's later

@@ -14,7 +14,6 @@
 #include "PlayerbotAIConfig.h"
 #include "PlayerbotFactory.h"
 #include "RandomPlayerbotMgr.h"
-#include "SpellMgr.h"
 #include "StartingHistoryRules.h"
 #include "WorldLog.h"
 
@@ -96,42 +95,12 @@ void AutoMaintenanceOnLevelupAction::AutoPickTalents()
     factory.InitPetTalents();
 }
 
+// The level-up's announcement and class quests; the bot learns no spell here (planner PW25)
 void AutoMaintenanceOnLevelupAction::AutoLearnSpell()
-{
-    std::ostringstream out;
-    LearnSpells(&out);
-
-    if (!out.str().empty())
-    {
-        std::string const temp = out.str();
-        out.seekp(0);
-        out << "Learned spells: ";
-        out << temp;
-        out.seekp(-2, out.cur);
-        out << ".";
-        botAI->TellMaster(out);
-    }
-    return;
-}
-
-void AutoMaintenanceOnLevelupAction::LearnSpells(std::ostringstream* out)
 {
     BroadcastHelper::BroadcastLevelup(botAI, bot);
 
     // The class quests due at the level-up (upkeep WU21a): a governed bot's automatic and failed ones
     if (Planner::ClassQuestCompletion::Governed(bot))
         Planner::ClassQuestCompletion::Request(bot, Planner::ClassQuests::When::LevelUp);
-}
-
-std::string const AutoMaintenanceOnLevelupAction::FormatSpell(SpellInfo const* sInfo)
-{
-    std::ostringstream out;
-    std::string const rank = sInfo->Rank[0];
-
-    if (rank.empty())
-        out << "|cffffffff|Hspell:" << sInfo->Id << "|h[" << sInfo->SpellName[LOCALE_enUS] << "]|h|r";
-    else
-        out << "|cffffffff|Hspell:" << sInfo->Id << "|h[" << sInfo->SpellName[LOCALE_enUS] << " " << rank << "]|h|r";
-
-    return out.str();
 }

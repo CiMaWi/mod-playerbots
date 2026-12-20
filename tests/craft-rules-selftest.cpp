@@ -370,9 +370,23 @@ void CheckFailedRecord()
     FailedCraft hammer = stew;
     hammer.categories = 0;
     lifts(hammer, "the tool categories held");
+    // The free slots count only for a record that ended bags_full (PWL1): a no_station or no_materials record stands
+    // while the bags change; a bags_full one is lifted by more room, not by less
     FailedCraft room = stew;
     room.freeSlots = 11;
-    lifts(room, "a freed bag slot");
+    FailedCraft fuller = stew;
+    fuller.freeSlots = 9;
+    records.clear();
+    Remember(records, stew);
+    Check(StillRefused(records, room) && StillRefused(records, fuller) && records.size() == 1,
+          "record: another end than bags_full stands while the free slots change");
+    FailedCraft full = stew;
+    full.bagsFull = true;
+    records.clear();
+    Remember(records, full);
+    Check(StillRefused(records, stew) && StillRefused(records, fuller) && records.size() == 1,
+          "record: a bags_full end stands at the same or fewer free slots");
+    Check(!StillRefused(records, room) && records.empty(), "record: a bags_full end is lifted by a freed bag slot");
 
     records.clear();
     Remember(records, stew);

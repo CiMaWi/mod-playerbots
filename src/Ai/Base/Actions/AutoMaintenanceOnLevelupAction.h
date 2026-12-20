@@ -25,8 +25,6 @@ protected:
     void AutoTeleportForLevel();
     void AutoPickTalents();
     void AutoLearnSpell();
-    void LearnSpells(std::ostringstream* out);
-    std::string const FormatSpell(SpellInfo const* sInfo);
 };
 
 #endif
