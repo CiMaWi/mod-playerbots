@@ -151,7 +151,7 @@ constexpr Set NODRAW = Set{1} << 50;
 // times shorter, so a test's order ends `time` or `dry` in a minute or two (questing-4 QU55; bit 51)
 constexpr Set QUICKORDER = Set{1} << 51;
 // the bot is slowed (Hamstring's aura on it: half its speed for 15 s), renewed while no flight is under way, so a
-// flight begins held (awareness-2 AS12b, the cases of `fleeing held`; bit 52: 46 is another branch's)
+// flight begins held (awareness-2 AS12b, the cases of the flight's get-free tools; bit 52: 46 is another branch's)
 constexpr Set SLOW = Set{1} << 52;
 constexpr std::uint32_t SLOW_SPELL = 1715;
 // groups and guilds WS13c (WS.31): a case bot forms and joins a questing group by itself only under it; a bot with any
@@ -167,14 +167,25 @@ constexpr Set NOLEAVE = Set{1} << 55;
 // prices the far lane and takes its far stop: a live case of the group's far trip needs no empty area (bit 56)
 constexpr Set NEARSPENT = Set{1} << 56;
 // awareness-3 AT61b: the walk prices the bot's fight at the first fight's default, whatever fights it has won since
-// its login, so a case of the way past against the fight (AT60 rule 2) does not hang on a pool bot's history (bit 57)
+// its login, so a case of the way past against the fight (AT60 rule 2) does not hang on a pool bot's history;
+// combat-foundation CF.209: item use's big cooldown rule (BurstsNow) reads no hard fight remembered (bit 57)
 constexpr Set FIRSTFIGHT = Set{1} << 57;
-// economy EC2a: the planner's situation holds no assembly offer, so the bot takes none and answers none: a held
-// profession case is not called into another case's dungeon party (bit 60: 58 and 59 are combat foundation's)
-constexpr Set NOOFFER = Set{1} << 60;
+// combat-foundation CF19a, bit 58 (56 and 57 are other plans' rows): the pull's wait holds while the bot has the
+// strategy
+constexpr Set PULLWAIT = Set{1} << 58;
+// combat-foundation CF16b (CF.259), bit 59: the bot casts no row of kind Taunt (SpecRowTrigger), so a case's tank
+// leaves the enemy to the threat it holds
+constexpr Set NOTAUNT = Set{1} << 59;
+// test-tools-4 TV.8: a bot under any other constraint asks for a dungeon party (PlannerService DungeonsOf) only under
+// it, so no case bot asks where its case does not mean it to (bit 60: 58 and 59 are combat foundation's)
+constexpr Set ASKS = Set{1} << 60;
 // economy EC4b: each money change closes the bot's open income hour with that change's copper in it, so a case
 // reads the hour's `decision earn roll` row at once instead of waiting an hour (bit 61)
 constexpr Set EARNHOUR = Set{1} << 61;
+// combat-foundation CF21c (CF.335): the bot's tactic mask is the order's set (TravelOrder::tactics, `route constraint
+// <bot> tactics=<name>+<name> on`) and the set's strategies are in its engines; off: the mask is empty and the
+// strategies leave, those of a base scope stay in an engine of that context (bit 62)
+constexpr Set TACTICS = Set{1} << 62;
 constexpr std::uint32_t SLOW_PLAN_MS = 40 * 1000;
 constexpr Set FLY_FAILS = FLYFAIL | FLYABORT;
 
@@ -300,13 +311,19 @@ constexpr Row ROWS[] = {
      "nothing to apply"},
     {"firstfight", Kind::Other, FIRSTFIGHT,
      "awareness fight time (Awareness::FightSeconds): the first fight's default, whatever fights the bot has won; "
-     "nothing to apply"},
-    {"nooffer", Kind::Other, NOOFFER,
-     "planner situation (PlannerService SituationOf): no assembly offer reaches the plan, the bot takes none; nothing "
-     "to apply"},
+     "item use's big cooldown rule (BurstsNow): no hard fight remembered; nothing to apply"},
+    {"pullwait", Kind::Other, PULLWAIT,
+     "the pull's wait holds (WaitForAttackStrategy::ShouldWait) while the bot has the strategy; nothing to apply"},
+    {"notaunt", Kind::Other, NOTAUNT,
+     "spec row (SpecRowTrigger RuleHolds): a row of kind Taunt is never live, its Instead too; nothing to apply"},
+    {"asks", Kind::Other, ASKS,
+     "dungeon candidates (PlannerService DungeonsOf): the bot's planner may ask for a dungeon party; nothing to "
+     "apply"},
     {"earnhour", Kind::Other, EARNHOUR,
      "income record (EarnFeed::OnMoney): each money change closes the open hour with its copper in it; nothing to "
      "apply"},
+    {"tactics", Kind::Other, TACTICS,
+     "applied: the mask is the order's set (tactics=<name>+<name>), its strategies in the engines; off: empty mask"},
 };
 
 constexpr Set BitsOf(Kind kind)
@@ -322,7 +339,7 @@ constexpr Set CHOICES = BitsOf(Kind::Hold);
 constexpr Set STATES = BitsOf(Kind::Other);
 // The rows with an apply and undo in STATE_OPS (TestConstraintStates.cpp); a row that only sets a bit its reader
 // checks needs no entry there
-constexpr Set APPLIED = NOFIGHT | NODAMAGE | CASTTRACE | CLIENTLOG | SLOW;
+constexpr Set APPLIED = NOFIGHT | NODAMAGE | CASTTRACE | CLIENTLOG | SLOW | TACTICS;
 constexpr Set HOLD = PLANNER | STATUS | ERRAND | HEARTH | NOQUEST;  // `route hold`: every hold row
 static_assert(HOLD == CHOICES && !(CHOICES & STATES), "hold is the hold rows; a bit is one row's");
 // The bits no row takes yet (the selftest prints them); a new row takes the lowest
@@ -565,10 +582,22 @@ inline bool Steers(Set set) { return (set & STEER) != 0; }
 inline bool KeepsQuestGroup(Set set) { return (set & NOLEAVE) != 0; }
 // nearspent, read where the planner's situation is built (Goals::Situation::nearSpent; nothing to apply or undo)
 inline bool NearSpent(Set set) { return (set & NEARSPENT) != 0; }
-// firstfight, read where the bot's fight time is priced (Awareness::FightSeconds; nothing to apply or undo)
+// firstfight, read where the bot's fight time is priced (Awareness::FightSeconds) and by item use's big cooldown
+// rule (BurstsNow; nothing to apply or undo)
 inline bool FirstFight(Set set) { return (set & FIRSTFIGHT) != 0; }
-// nooffer, read where the planner's situation is built (Goals::Situation::offers; nothing to apply or undo)
-inline bool SeesOffers(Set set) { return !(set & NOOFFER); }
+// pullwait, read by WaitForAttackStrategy::ShouldWait (nothing to apply)
+inline bool PullWaitForced(Set set) { return (set & PULLWAIT) != 0; }
+// notaunt, read by a Taunt row's trigger (SpecRowTrigger RuleHolds; nothing to apply or undo)
+inline bool Taunts(Set set) { return !(set & NOTAUNT); }
+// asks, read where the planner's dungeon candidates are listed (PlannerService DungeonsOf; nothing to apply or undo):
+// a bot without constraints asks freely
+inline bool MayAskDungeon(Set set) { return set == 0 || (set & ASKS) != 0; }
+// The offer rule (test-tools-4 TV.8), read where the planner lists the bot's assembly offers: a bot without constraints
+// reads the offers made with no crew, a bot under constraints only its own crew's (a case without a crew reads none)
+inline bool ReadsOffer(Set set, std::uint32_t botCrew, std::uint32_t offerCrew)
+{
+    return set == 0 ? offerCrew == 0 : (botCrew != 0 && botCrew == offerCrew);
+}
 // earnhour, read where the money hook feeds the income record (EarnFeed::OnMoney; nothing to apply or undo)
 inline bool ClosesEarnHour(Set set) { return (set & EARNHOUR) != 0; }
 // asplayer, read by the follow rules (LegReadableAI, FillFollowers): the bot is followed as a player (nothing to
@@ -645,6 +674,8 @@ bool NeedsNewRpg(Order const& order)
 template <typename Order>
 void Merge(Order& pending, Order&& incoming)
 {
+    if (incoming.on & TACTICS)  // the later set wins (CF.335)
+        pending.tactics = incoming.tactics;
     pending.on = Next(pending.on, incoming.on, incoming.off);
     pending.off = Next(pending.off, incoming.off, incoming.on);
     if (HasTrip(incoming))

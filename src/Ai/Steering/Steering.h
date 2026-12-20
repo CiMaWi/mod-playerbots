@@ -13,13 +13,17 @@
 #include <string>
 #include <string_view>
 
+#include "FightPlaceRules.h"
 #include "SteeringRanks.h"
 #include "SteeringRules.h"
 
 class ChatHandler;
+class Multiplier;
 class Player;
 class PlayerbotAI;
+class SpellInfo;
 class Unit;
+class WorldObject;
 
 // The steering layer's game side (awareness-2 AS5b; INTERFACE.md §3, §5, §7, §10, §13). Sources add ranked entries
 // with a lapse on the bot's map thread; while any source has entries, the layer steps on its own clock from the early
@@ -152,6 +156,70 @@ struct Store
     float recoverX = 0.0f;
     float recoverY = 0.0f;
     std::uint32_t recoverSets = 0;
+    // The fight source (CF13c, PHASES-D-E.md FP1 to FP5; FightPlaceRules.h): armed from the fight's start to its end,
+    // its entries computed anew at every step. The rule's memory; the bot's role, read at the start; the rows switched
+    // on (FP2: a bit per FightRow; Danger from the start, the others until the selected target changes from
+    // fightLatchTarget) with the reach's anchor and yards an action latched (and whether a melee reach named them);
+    // whether the cast gate refuses the casts a move breaks while the bot walks to that melee reach (CF.122, the
+    // step's walkFirst, set early by the grant); when a row was last refused only because
+    // the bot moved (FP5); FP3's clocks: since when a movement not the layer's has the bot, when the AI's last raw move
+    // went through; the anchor's sight as last asked; the last step's why for the anchor of an on reach row (FP4: the
+    // action orders the path; 0: no such step); per unit of `units` whether it fights the bot or its group; counters:
+    // fights armed, steps that ran the rule
+    bool fightArmed = false;
+    FightPlaceRules::Memory fightMemory;
+    FightPlaceRules::Role fightRole = FightPlaceRules::Role::Melee;
+    std::uint8_t fightAllow = 0;
+    std::uint64_t fightLatchTarget = 0;
+    std::uint64_t fightAnchor = 0;
+    float fightReach = 0.0f;
+    bool fightMelee = false;
+    bool fightWalkFirst = false;
+    bool fightRefused = false;
+    std::uint32_t fightRefusedMs = 0;
+    bool fightForeign = false;
+    std::uint32_t fightForeignMs = 0;
+    bool fightRaw = false;
+    std::uint32_t fightRawMs = 0;
+    std::uint64_t fightSightId = 0;
+    bool fightSight = true;
+    std::uint32_t fightSightMs = 0;
+    FightPlaceRules::Why fightWhy = FightPlaceRules::Why::Ended;
+    std::uint64_t fightWhyAnchor = 0;
+    // FP3/FP4 (CF13f): the path the action ordered for Fight, known by its end while it runs (`fightPathing`: the
+    // action orders it now, so its move stamps no foreign stop); the foreign move's generator when the step last
+    // looked (a chase after a point gets its own 5 s); the layer's stops then (an own move that ended short with no
+    // stop of the layer's was stopped by other code)
+    bool fightPath = false;
+    bool fightPathing = false;
+    float fightPathX = 0.0f;
+    float fightPathY = 0.0f;
+    std::uint8_t fightForeignType = 0;
+    std::uint32_t fightStopsSeen = 0;
+    // FP4 (CF13f): the reach triggers' and actions' sight of a unit, one ray per unit per SIGHT_RECHECK_MS (Sees)
+    struct Seen
+    {
+        std::uint64_t id = 0;
+        std::uint32_t ms = 0;
+        bool yes = true;
+    };
+    std::array<Seen, 2> seen{};
+    std::array<bool, SteeringRules::UNITS_MAX> fightsUs{};
+    std::uint32_t fightsArmed = 0;
+    std::uint32_t fightSteps = 0;
+    // FP6 (CF19a; CF.116, CF.117): when the last search for harmful areas ran (0: none yet), the health at the step
+    // before and whether it fell since that search (sticky until the next), whether the step before left the areas out
+    // for a multiplier's veto, the areas the search found; since when the escape runs (0: none), since when the bot has
+    // had danger rows with its target out of reach (CF.108; 0: not now) and whether that stretch's row was written
+    std::uint32_t areaSearchMs = 0;
+    std::uint32_t areaHealth = 0;
+    bool areaHarmed = false;
+    bool areaVetoed = false;
+    std::size_t areaCount = 0;
+    std::array<FightPlaceRules::Area, FightPlaceRules::AREAS_MAX> areas{};
+    std::uint32_t dangerFromMs = 0;
+    std::uint32_t dangerWaitFromMs = 0;
+    bool dangerWaitWritten = false;
 };
 
 // Replaces the source's entries; each ends lapseMs from now (capped at LAPSE_CAP_MS); the next step comes at the next
@@ -226,6 +294,60 @@ bool Carried(Player* bot);
 // bot stands and the source Recover sets its stay. The layer renews the stay while a creature is near and the bot
 // still recovers, and withdraws it otherwise. Call it before a source's Clear that would empty the list (EndFlight)
 void Recover(PlayerbotAI* botAI);
+
+// The fight source (CF13c, PHASES-D-E.md FP1 to FP5): the rows an action switches on (FP2)
+enum class FightRow : std::uint8_t
+{
+    Danger,
+    Reach,
+    Place,
+    Back
+};
+// A fight began (PlayerbotAI::ChangeEngineOnCombat): while it lasts the layer steps and computes Fight's entries anew
+// at each step (FightPlaceRules::Entries), also while a cast runs and the AI sleeps. FightDanger is on from the start,
+// the other rows off until an action switches them on. Fight holds entries only while one of its rows is on: its
+// drops of the creatures in the fight alone steer nothing. With no entries the fight stays armed (no target, a path,
+// another order has the bot), so no begin or end row comes between
+void BeginFight(PlayerbotAI* botAI);
+// The fight ended (the engine left combat, or the bot died): Fight's entries go and its order under way stops at the
+// next step. A flight leaves the fight armed: Fight has no entries while it runs and takes over after it
+void EndFight(PlayerbotAI* botAI);
+// FP2: an action switches its row on, for the anchor (`anchorId`: the target, a healer's patient; 0 keeps the last)
+// within `reach` yd of its centre, or off (a veto). A row switched on stays on until the bot's selected target changes
+// or the fight ends. False when no fight is armed: the action moves as before. CF.122: a reach the melee reach action
+// names is `melee`; with the bot `beyond` it the cast gate refuses the casts a move breaks at once (FightWalkFirst)
+bool FightAllow(PlayerbotAI* botAI, FightRow row, bool on, std::uint64_t anchorId = 0, float reach = 0.0f,
+                bool melee = false, bool beyond = false);
+// FP4: the last step with the reach row on for `anchorId` left the approach to the action's path (Why Path or
+// CannotOrder). False before such a step ran: the action waits one step
+bool FightWantsPath(PlayerbotAI* botAI, std::uint64_t anchorId);
+// FP4 (CF13f): the action orders that path now (`on`: its move stamps no foreign stop), or has ordered it (`moved`):
+// the move it started is Fight's own while it runs to its end, so the step does not count it as another code's (FP3)
+void FightPathOrdering(PlayerbotAI* botAI, bool on, bool moved = false);
+// FP4 (CF13f): the bot sees the unit, asked of the engine at most every SIGHT_RECHECK_MS for each of the last two
+// units asked (the reach triggers and actions: an enemy, a patient). True with no layer
+bool Sees(PlayerbotAI* botAI, Unit* unit);
+// CF.330: the bot would see the target from a path point: the map's sight from the point at the bot's eye height to
+// the target's eye, all checks. `castSight`: as a cast's check (M2 doodads ignored: a friend's, the line-of-sight
+// tactic's); else as Sees (the full sight, an enemy's)
+bool SeesFromPoint(Player* bot, float x, float y, float z, WorldObject const* target, bool castSight);
+// FP2: the row is on (the engine asks the action that switched it on about a veto at each check)
+bool FightRowOn(PlayerbotAI* botAI, FightRow row);
+// CF.120: the extra role's node that granted the reach row (its `node`-th role node) is no longer due: reach and
+// anchor return to the role's, the row stays on; `Steer` row `reach role`, id the node
+void FightRoleReach(PlayerbotAI* botAI, std::uint32_t node);
+// CF.121: a combat-engine multiplier switched a granted row off; `Steer` row `row veto <multiplier>`, id the row
+void FightRowVetoed(PlayerbotAI* botAI, FightRow row, Multiplier* by);
+// FP5: a row was refused only because the bot moves; in its role's reach the bot stands for REFUSED_HOLD_MS
+void FightMoveRefused(PlayerbotAI* botAI);
+// CF.122: the bot walks to a melee reach it stands beyond: the cast gate refuses a spell a move breaks as while it
+// moves. One bit
+bool FightWalkFirst(PlayerbotAI* botAI);
+// FP5's hold predicate for a spell (FightHold, CastingNow and the cast gate share it): a cast of `castMs` that a move
+// breaks, or a channel that a move breaks
+bool MoveBreaks(SpellInfo const* info, std::int32_t castMs);
+// CF.103: Fight's own order moves the bot now. O(list)
+bool FightMoves(PlayerbotAI* botAI);
 // The step, from the early block while BotWork::Steer is set; it never takes the update
 void Update(PlayerbotAI* botAI, Player* bot);
 // A teleport empties the list (PlayerbotAI::HandleTeleportAck: the world thread's loop, never while maps update)

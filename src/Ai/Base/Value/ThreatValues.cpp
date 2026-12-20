@@ -7,6 +7,7 @@
 #include "ThreatValues.h"
 
 #include "Playerbots.h"
+#include "ReachRule.h"
 #include "ThreatManager.h"
 #include "ThreatRules.h"
 
@@ -53,20 +54,40 @@ uint8 ThreatValue::Calculate(Unit* target)
     for (GroupReference* gref = group->GetFirstMember(); gref; gref = gref->next())
     {
         Player* player = gref->GetSource();
-        if (!player || !player->IsAlive() || player == bot)
+        if (!ThreatAbleTank(bot, player))
             continue;
 
-        if (PlayerbotAI::IsTank(player))
-        {
-            hasTank = true;
-            float threat = target->GetThreatMgr().GetThreat(player);
-            if (maxThreat < threat)
-                maxThreat = threat;
-        }
+        hasTank = true;
+        float threat = target->GetThreatMgr().GetThreat(player);
+        if (maxThreat < threat)
+            maxThreat = threat;
     }
 
-    bool fleeing = target->GetMotionMaster()->GetCurrentMovementGeneratorType() == FLEEING_MOTION_TYPE ||
-                   target->GetMotionMaster()->GetCurrentMovementGeneratorType() == TIMED_FLEEING_MOTION_TYPE;
+    return ThreatRules::Percent(botThreat, maxThreat, hasTank, target->IsInCombat(), ThreatFleeing(target));
+}
 
-    return ThreatRules::Percent(botThreat, maxThreat, hasTank, target->IsInCombat(), fleeing);
+bool AbleTankValue::Calculate()
+{
+    Group* group = bot->GetGroup();
+    if (!group)
+        return false;
+
+    for (GroupReference* gref = group->GetFirstMember(); gref; gref = gref->next())
+    {
+        if (ThreatAbleTank(bot, gref->GetSource()))
+            return true;
+    }
+    return false;
+}
+
+bool ThreatAbleTank(Player* bot, Player* member)
+{
+    return member && member != bot && ReachRule::InReach(bot, member) && member->IsAlive() && member->IsInCombat() &&
+           PlayerbotAI::IsTank(member);
+}
+
+bool ThreatFleeing(Unit* enemy)
+{
+    MovementGeneratorType const type = enemy->GetMotionMaster()->GetCurrentMovementGeneratorType();
+    return type == FLEEING_MOTION_TYPE || type == TIMED_FLEEING_MOTION_TYPE;
 }

@@ -8,6 +8,7 @@
 #include "Arrow.h"
 #include "Event.h"
 #include "Playerbots.h"
+#include "ReachRule.h"
 
 Unit* Stance::GetTarget()
 {
@@ -107,7 +108,8 @@ public:
         }
 
         float angle = GetFollowAngle() + target->GetOrientation();
-        if (Player* master = GetMaster())
+        // A master beyond the reach is unread (map chunks MC24)
+        if (Player* master = GetMaster(); master && ReachRule::InReach(bot, master))
             angle -= master->GetOrientation();
 
         return angle;

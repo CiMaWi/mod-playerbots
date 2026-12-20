@@ -22,6 +22,7 @@
 #include "FleeManager.h"
 #include "G3D/Vector3.h"
 #include "GameObject.h"
+#include "GroupPlaces.h"
 #include "LastMovementValue.h"
 #include "Log.h"
 #include "LootObjectStack.h"
@@ -46,6 +47,7 @@
 #include "PositionValue.h"
 #include "PvpTestCounters.h"
 #include "Random.h"
+#include "ReachRule.h"
 #include "ServerFacade.h"
 #include "SharedDefines.h"
 #include "SpellAuraEffects.h"
@@ -175,6 +177,8 @@ bool MovementAction::MoveToLOS(WorldObject* target, bool ranged)
     {
         // WT71: the order the mesh refused (the moves made are counted where they are ordered, as Combat)
         botAI->GetTravel().NoteMeshMove(MeshMove::Kind::Combat, type, 0.0f);
+        refusal = Refusal::Mesh;
+        refusalDetail = type;
         return false;
     }
 
@@ -192,6 +196,11 @@ bool MovementAction::MoveToLOS(WorldObject* target, bool ranged)
 
     float dist = FLT_MAX;
     PositionInfo dest;
+    // CF.323, CF.330: a point is judged by the sight from the bot's eye there to the target's, with the flags of the
+    // check that judges the arrival: a friend's by the cast's (M2 doodads ignored), an enemy's by Steering::Sees's
+    // (the full sight); IsWithinLOS(x, y, z) would add a second height to the point
+    Unit const* unit = target->ToUnit();
+    bool const castSight = unit && bot->IsFriendlyTo(unit);
 
     if (!path.GetPath().empty())
     {
@@ -201,7 +210,7 @@ bool MovementAction::MoveToLOS(WorldObject* target, bool ranged)
                 CreateWp(bot, point.x, point.y, point.z, 0.0, 2334);
 
             float distPoint = target->GetDistance(point.x, point.y, point.z);
-            if (distPoint < dist && target->IsWithinLOS(point.x, point.y, point.z + bot->GetCollisionHeight()))
+            if (distPoint < dist && Steering::SeesFromPoint(bot, point.x, point.y, point.z, target, castSight))
             {
                 dist = distPoint;
                 dest.Set(point.x, point.y, point.z, target->GetMapId());
@@ -217,6 +226,12 @@ bool MovementAction::MoveToLOS(WorldObject* target, bool ranged)
     else
         botAI->TellError("All paths not in LOS");
 
+    refusal = Refusal::NoLos;
+    refusalDetail = static_cast<uint32>(path.GetPath().size());
+    refusalPathType = type;
+    refusalYards = path.GetPath().empty()
+                       ? 0.0f
+                       : target->GetDistance(path.GetPath().back().x, path.GetPath().back().y, path.GetPath().back().z);
     return false;
 }
 
@@ -537,7 +552,10 @@ bool MovementAction::MoveTo(uint32 mapId, float x, float y, float z, bool /*idle
                             bool exact_waypoint, MovementPriority priority, bool lessDelay, bool backwards)
 {
     if (Steering::Refuses(botAI))
+    {
+        refusal = Refusal::Refused;
         return false;
+    }
     UpdateMovementState();
     if (!IsMovingAllowed())
     {
@@ -545,10 +563,12 @@ bool MovementAction::MoveTo(uint32 mapId, float x, float y, float z, bool /*idle
     }
     if (IsDuplicateMove(x, y, z))
     {
+        refusal = Refusal::Duplicate;
         return false;
     }
     if (IsWaitingForLastMove(priority))
     {
+        refusal = Refusal::Waiting;
         return false;
     }
 
@@ -566,7 +586,10 @@ bool MovementAction::MoveTo(uint32 mapId, float x, float y, float z, bool /*idle
         Unit* vehicleBase = vehicle->GetBase();
         generatePath = !vehicleBase || !vehicleBase->CanFly();
         if (!vehicleBase || !seat || !seat->CanControl())  // is passenger and cant move anyway
+        {
+            refusal = Refusal::Passenger;
             return false;
+        }
 
         float distance = vehicleBase->GetExactDist(x, y, z);  // use vehicle distance, not bot
         if (distance > 0.01f)
@@ -608,12 +631,21 @@ bool MovementAction::MoveTo(uint32 mapId, float x, float y, float z, bool /*idle
     }
     else
     {
-        float modifiedZ;
+        float modifiedZ = z;
         uint32 pathType = 0;
-        Movement::PointsArray path = SearchForBestPath(x, y, z, modifiedZ, sPlayerbotAIConfig.MaxMovementSearchTime,
-                                                       normal_only, 8.0f, &pathType);
-        if (modifiedZ == INVALID_HEIGHT)
-            return false;
+        Movement::PointsArray path;
+        if (ownPath)
+            path = *ownPath;
+        else
+        {
+            path = SearchForBestPath(x, y, z, modifiedZ, sPlayerbotAIConfig.MaxMovementSearchTime, normal_only, 8.0f,
+                                     &pathType);
+            if (modifiedZ == INVALID_HEIGHT)
+            {
+                refusal = Refusal::NoHeight;
+                return false;
+            }
+        }
         float distance = bot->GetExactDist(x, y, modifiedZ);
         if (distance > 0.01f)
         {
@@ -647,6 +679,7 @@ bool MovementAction::MoveTo(uint32 mapId, float x, float y, float z, bool /*idle
         }
     }
 
+    refusal = Refusal::Here;
     return false;
 }
 
@@ -797,15 +830,26 @@ bool MovementAction::ReachCombatTo(Unit* target, float distance)
     float const reachX = tracked ? target->GetPositionX() : tx;
     float const reachY = tracked ? target->GetPositionY() : ty;
     float const reachZ = tracked ? target->GetPositionZ() : tz;
+    // CF13f (FP4): in reach but out of sight, the path goes to the first of its points that sees the target (melee
+    // range: to the target)
     if (bot->GetExactDist(reachX, reachY, reachZ) <= distance)
+    {
+        if (!Steering::Sees(botAI, target))
+            return MoveToLOS(target, !bot->IsWithinMeleeRange(target));
+        refusal = Refusal::Sees;
         return false;
+    }
 
     PathGenerator path(bot);
     AskBoundedPath(path, botAI->GetTravel(), target->GetGUID(), Acore::CornerPath::Caller::FightApproach, tx, ty, tz);
     PathType type = path.GetPathType();
     int typeOk = PATHFIND_NORMAL | PATHFIND_INCOMPLETE | PATHFIND_SHORTCUT;
     if (!(type & typeOk))
+    {
+        refusal = Refusal::Mesh;
+        refusalDetail = type;
         return false;
+    }
     float shortenTo = distance;
 
     // Avoid walking too far when moving towards each other
@@ -842,8 +886,10 @@ bool MovementAction::ReachCombatTo(Unit* target, float distance)
 
     bool const skipWas = meshSkip;
     meshSkip = true;
+    ownPath = &path.GetPath();
     bool const moved = MoveTo(target->GetMapId(), endPos.x, endPos.y, endPos.z, false, false, false, false,
                               MovementPriority::MOVEMENT_COMBAT, true);
+    ownPath = nullptr;
     meshSkip = skipWas;
     if (moved)
         botAI->GetTravel().NoteMeshMove(meshKind == MeshMove::Kind::Other ? MeshMove::Kind::Follow : meshKind, meshType,
@@ -915,7 +961,10 @@ bool MovementAction::IsMovingAllowed(WorldObject* target)
         return false;
 
     if (bot->GetMapId() != target->GetMapId())
+    {
+        refusal = Refusal::Map;
         return false;
+    }
 
     // float distance = ServerFacade::instance().GetDistance2d(bot, target);
     // if (!bot->InBattleground() && distance > sPlayerbotAIConfig.ReactDistance)
@@ -952,7 +1001,10 @@ bool MovementAction::IsWaitingForLastMove(MovementPriority priority)
 
 bool MovementAction::IsMovingAllowed()
 {
-    return botAI->CanMove();
+    if (botAI->CanMove())
+        return true;
+    refusal = Refusal::CannotMove;
+    return false;
 }
 
 bool MovementAction::Follow(Unit* target, float distance) { return Follow(target, distance, GetFollowAngle()); }
@@ -966,7 +1018,8 @@ void MovementAction::UpdateMovementState()
     if (!isCurrentlyRestricted && bot->IsAlive())
     {
         // state flags
-        const auto master = botAI ? botAI->GetMaster() : nullptr;
+        // A master beyond the reach is unread (map chunks MC24): as without one
+        Player* const master = botAI && ReachRule::InReach(bot, botAI->GetMaster()) ? botAI->GetMaster() : nullptr;
         const auto liquidState = bot->GetLiquidData().Status;
         const float gZ = bot->GetMapWaterOrGroundLevel(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ());
         const bool onGroundZ = bot->GetPositionZ() < gZ + 1.f;
@@ -1127,12 +1180,22 @@ bool MovementAction::Follow(Unit* target, float distance, float angle)
         return false;
     UpdateMovementState();
 
-    if (!target)
+    // The member as the bot may read it (map chunks MC35): the live unit within the reach on the bot's map, else the
+    // list of whereabouts' entry by its id; its live object is never read beyond the reach. None (logged out): the
+    // far rule ends a follow trip held
+    std::optional<GroupPlaces::Place> const place =
+        target ? GroupPlaces::PlaceOf(bot, target->GetGUID()) : std::nullopt;
+    if (!place)
+    {
+        std::optional<Position> none;
+        NewRpgInternal::FollowFarStep(botAI, bot, FollowFar::Seen{}, distance, none);
         return false;
+    }
+    target = place->live;
 
-    // A master on another map is the far rule's alone (its x and y say nothing here). Beside it counts height
-    // (pathing PA170b way-round): a master below a ledge, a few yards off on the map, is followed
-    bool const sameMap = target->GetMap() == bot->GetMap();
+    // A master beyond the reach or on another map is the far rule's alone. Beside it counts height (pathing PA170b
+    // way-round): a master below a ledge, a few yards off on the map, is followed
+    bool const sameMap = target != nullptr;
     auto const beside = [&]()
     {
         return ServerFacade::instance().IsDistanceLessOrEqualThan(bot->GetDistance(target),
@@ -1146,8 +1209,8 @@ bool MovementAction::Follow(Unit* target, float distance, float angle)
         return false;
     }
 
-    // Move to target corpse if alive.
-    if (!target->IsAlive() && bot->IsAlive() && target->GetGUID().IsPlayer())
+    // Move to target corpse if alive (a far one's corpse is not read: the far rule takes the bot to the member)
+    if (sameMap && !target->IsAlive() && bot->IsAlive() && target->GetGUID().IsPlayer())
     {
         Player* pTarget = (Player*)target;
 
@@ -1166,7 +1229,7 @@ bool MovementAction::Follow(Unit* target, float distance, float angle)
     // The far rule (pathing PA170, PA.53): with no near way the follow code's trip carries the bot to its master's
     // spot (a taxi master's: its flight's end), planned at once; the follow generator walks only a way it finds
     std::optional<Position> walkTo;
-    if (NewRpgInternal::FollowFarStep(botAI, bot, target, distance, walkTo))
+    if (NewRpgInternal::FollowFarStep(botAI, bot, place->seen, distance, walkTo))
     {
         if (!walkTo)
             return true;
@@ -1307,7 +1370,8 @@ void MovementAction::SetNextMovementDelay(float delayMillis)
 
 bool MovementAction::Flee(Unit* target)
 {
-    Player* master = GetMaster();
+    // A master beyond the reach is no place to flee to and is unread (map chunks MC24)
+    Player* master = ReachRule::InReach(bot, GetMaster()) ? GetMaster() : nullptr;
     if (!target)
         target = master;
 
@@ -1341,9 +1405,8 @@ bool MovementAction::Flee(Unit* target)
             Unit* fleeTarget = nullptr;
             float fleeDistance = sPlayerbotAIConfig.SightDistance;
 
-            for (GroupReference* gref = group->GetFirstMember(); gref; gref = gref->next())
+            for (Player* player : ReachRule::MembersInReach(bot))
             {
-                Player* player = gref->GetSource();
                 if (!player || player == bot || !player->IsAlive())
                     continue;
 
@@ -1382,9 +1445,8 @@ bool MovementAction::Flee(Unit* target)
             float spareDistance = botAI->GetRange("shoot") * 2.0f;
             std::vector<Unit*> possibleTargets;
 
-            for (GroupReference* gref = group->GetFirstMember(); gref; gref = gref->next())
+            for (Player* player : ReachRule::MembersInReach(bot))
             {
-                Player* player = gref->GetSource();
                 if (!player || player == bot || !player->IsAlive())
                     continue;
 
@@ -1820,9 +1882,26 @@ void MovementAction::DoMovePoint(Unit* unit, float x, float y, float z, bool gen
     }
 }
 
+bool MovementAction::GrantFightRow(Steering::FightRow row, std::uint64_t anchorId)
+{
+    granted = false;
+    // Steering's cannot-order facts: on a vehicle or a transport, in flight or in water the layer orders nothing
+    if (!IsMovingAllowed() || bot->GetVehicle() || bot->GetTransport() || bot->IsInFlight() || bot->IsInWater() ||
+        !Steering::FightAllow(botAI, row, true, anchorId))
+        return false;
+    granted = true;
+    grantedRow = row;
+    return true;
+}
+
+// FP2 (CF13g): in a fight the back row keeps the bot out of the enemy's reach while that gains something
+// (FightPlaceRules: FightBack); outside one it runs as before
 bool FleeAction::Execute(Event /*event*/)
 {
-    if (!MoveAway(AI_VALUE(Unit*, "current target"), sPlayerbotAIConfig.FleeDistance, true))
+    granted = false;
+    Unit* target = AI_VALUE(Unit*, "current target");
+    if (!(target && GrantFightRow(Steering::FightRow::Back, 0)) &&
+        !MoveAway(target, sPlayerbotAIConfig.FleeDistance, true))
         return false;
 
     // G3a: fleeRuns (both arms of a counted match; the Kite tactic zeroes flee for a bot that knows it, DT.3)
@@ -1840,238 +1919,6 @@ bool FleeAction::isUseful()
         return false;
 
     return true;
-}
-
-bool FleeWithPetAction::Execute(Event /*event*/)
-{
-    if (bot->GetPet())
-        botAI->PetFollow();
-
-    return Flee(AI_VALUE(Unit*, "current target"));
-}
-
-bool AvoidAoeAction::isUseful()
-{
-    if (getMSTime() - moveInterval < uint32(lastMoveTimer))
-        return false;
-
-    GuidVector traps = AI_VALUE(GuidVector, "nearest trap with damage");
-    GuidVector triggers = AI_VALUE(GuidVector, "possible triggers");
-    return AI_VALUE(Aura*, "area debuff") || !traps.empty() || !triggers.empty();
-}
-
-bool AvoidAoeAction::Execute(Event /*event*/)
-{
-    // Case #1: Aura with dynamic object (e.g. rain of fire)
-    if (AvoidAuraWithDynamicObj())
-    {
-        return true;
-    }
-    // Case #2: Trap game object with spell (e.g. lava bomb)
-    if (AvoidGameObjectWithDamage())
-    {
-        return true;
-    }
-    // Case #3: Trigger npc (e.g. Lesser shadow fissure)
-    if (AvoidUnitWithDamageAura())
-    {
-        return true;
-    }
-    return false;
-}
-
-bool AvoidAoeAction::AvoidAuraWithDynamicObj()
-{
-    Aura* aura = AI_VALUE(Aura*, "area debuff");
-    if (!aura || aura->IsRemoved() || aura->IsExpired())
-    {
-        return false;
-    }
-    if (!aura->GetOwner() || !aura->GetOwner()->IsInWorld())
-    {
-        return false;
-    }
-    // Crash fix: maybe change owner due to check interval
-    if (aura->GetType() != DYNOBJ_AURA_TYPE)
-    {
-        return false;
-    }
-    SpellInfo const* spellInfo = aura->GetSpellInfo();
-    if (!spellInfo)
-    {
-        return false;
-    }
-    if (sPlayerbotAIConfig.AoeAvoidSpellWhitelist.find(spellInfo->Id) !=
-        sPlayerbotAIConfig.AoeAvoidSpellWhitelist.end())
-        return false;
-
-    DynamicObject* dynOwner = aura->GetDynobjOwner();
-    if (!dynOwner || !dynOwner->IsInWorld())
-    {
-        return false;
-    }
-    float radius = dynOwner->GetRadius();
-    if (!radius || radius > sPlayerbotAIConfig.MaxAoeAvoidRadius)
-        return false;
-    if (bot->GetDistance(dynOwner) > radius)
-    {
-        return false;
-    }
-    std::ostringstream name;
-    name << spellInfo->SpellName[LOCALE_enUS];  // << "] (aura)";
-    if (FleePosition(dynOwner->GetPosition(), radius))
-    {
-        if (sPlayerbotAIConfig.TellWhenAvoidAoe && lastTellTimer < time(NULL) - 10)
-        {
-            lastTellTimer = time(NULL);
-            lastMoveTimer = getMSTime();
-            std::ostringstream out;
-            out << "I'm avoiding " << name.str() << " (" << spellInfo->Id << ")" << " Radius " << radius << " - [Aura]";
-            bot->Say(out.str(), LANG_UNIVERSAL);
-        }
-        return true;
-    }
-    return false;
-}
-
-bool AvoidAoeAction::AvoidGameObjectWithDamage()
-{
-    GuidVector traps = AI_VALUE(GuidVector, "nearest trap with damage");
-    if (traps.empty())
-    {
-        return false;
-    }
-    for (ObjectGuid& guid : traps)
-    {
-        GameObject* go = botAI->GetGameObject(guid);
-        if (!go || !go->IsInWorld())
-        {
-            continue;
-        }
-        if (go->GetGoType() != GAMEOBJECT_TYPE_TRAP)
-        {
-            continue;
-        }
-        GameObjectTemplate const* goInfo = go->GetGOInfo();
-        if (!goInfo)
-        {
-            continue;
-        }
-        // 0 trap with no despawn after cast. 1 trap despawns after cast. 2 bomb casts on spawn.
-        if (goInfo->trap.type != 0)
-            continue;
-
-        uint32 spellId = goInfo->trap.spellId;
-        if (!spellId)
-        {
-            continue;
-        }
-
-        if (sPlayerbotAIConfig.AoeAvoidSpellWhitelist.find(spellId) !=
-            sPlayerbotAIConfig.AoeAvoidSpellWhitelist.end())
-            continue;
-
-        SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(spellId);
-        if (!spellInfo || spellInfo->IsPositive())
-        {
-            continue;
-        }
-
-        float radius = (float)goInfo->trap.diameter / 2 + go->GetCombatReach();
-        if (!radius || radius > sPlayerbotAIConfig.MaxAoeAvoidRadius)
-            continue;
-
-        if (bot->GetDistance(go) > radius)
-        {
-            continue;
-        }
-        std::ostringstream name;
-        name << spellInfo->SpellName[LOCALE_enUS];  // << "] (object)";
-        if (FleePosition(go->GetPosition(), radius))
-        {
-            if (sPlayerbotAIConfig.TellWhenAvoidAoe && lastTellTimer < time(NULL) - 10)
-            {
-                lastTellTimer = time(NULL);
-                lastMoveTimer = getMSTime();
-                std::ostringstream out;
-                out << "I'm avoiding " << name.str() << " (" << spellInfo->Id << ")" << " Radius " << radius
-                    << " - [Trap]";
-                bot->Say(out.str(), LANG_UNIVERSAL);
-            }
-            return true;
-        }
-    }
-    return false;
-}
-
-bool AvoidAoeAction::AvoidUnitWithDamageAura()
-{
-    GuidVector triggers = AI_VALUE(GuidVector, "possible triggers");
-    if (triggers.empty())
-    {
-        return false;
-    }
-    for (ObjectGuid& guid : triggers)
-    {
-        Unit* unit = botAI->GetUnit(guid);
-        if (!unit || !unit->IsInWorld())
-        {
-            continue;
-        }
-        if (!unit->HasUnitFlag(UNIT_FLAG_NOT_SELECTABLE))
-        {
-            return false;
-        }
-        Unit::AuraEffectList const& aurasPeriodicTriggerSpell =
-            unit->GetAuraEffectsByType(SPELL_AURA_PERIODIC_TRIGGER_SPELL);
-        Unit::AuraEffectList const& aurasPeriodicTriggerWithValueSpell =
-            unit->GetAuraEffectsByType(SPELL_AURA_PERIODIC_TRIGGER_SPELL_WITH_VALUE);
-        for (Unit::AuraEffectList const& list : {aurasPeriodicTriggerSpell, aurasPeriodicTriggerWithValueSpell})
-        {
-            for (auto i = list.begin(); i != list.end(); ++i)
-            {
-                AuraEffect* aurEff = *i;
-                SpellInfo const* spellInfo = aurEff->GetSpellInfo();
-                if (!spellInfo)
-                    continue;
-                SpellInfo const* triggerSpellInfo =
-                    sSpellMgr->GetSpellInfo(spellInfo->Effects[aurEff->GetEffIndex()].TriggerSpell);
-                if (!triggerSpellInfo)
-                    continue;
-                if (sPlayerbotAIConfig.AoeAvoidSpellWhitelist.find(triggerSpellInfo->Id) !=
-                    sPlayerbotAIConfig.AoeAvoidSpellWhitelist.end())
-                    return false;
-                for (int j = 0; j < MAX_SPELL_EFFECTS; j++)
-                {
-                    if (triggerSpellInfo->Effects[j].Effect == SPELL_EFFECT_SCHOOL_DAMAGE)
-                    {
-                        float radius = triggerSpellInfo->Effects[j].CalcRadius();
-                        if (bot->GetDistance(unit) > radius)
-                        {
-                            break;
-                        }
-                        if (!radius || radius > sPlayerbotAIConfig.MaxAoeAvoidRadius)
-                            continue;
-                        std::ostringstream name;
-                        name << triggerSpellInfo->SpellName[LOCALE_enUS];  //<< "] (unit)";
-                        if (FleePosition(unit->GetPosition(), radius))
-                        {
-                            if (sPlayerbotAIConfig.TellWhenAvoidAoe && lastTellTimer < time(NULL) - 10)
-                            {
-                                lastTellTimer = time(NULL);
-                                lastMoveTimer = getMSTime();
-                                std::ostringstream out;
-                                out << "I'm avoiding " << name.str() << " (" << triggerSpellInfo->Id << ")"
-                                    << " Radius " << radius << " - [Unit Trigger]";
-                                bot->Say(out.str(), LANG_UNIVERSAL);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-    return false;
 }
 
 Position MovementAction::BestPositionForMeleeToFlee(Position pos, float radius)
@@ -2318,13 +2165,9 @@ Position CombatFormationMoveAction::AverageGroupPos(float dis, bool ranged, bool
     {
         return Position();
     }
-    Group::MemberSlotList const& groupSlot = group->GetMemberSlots();
-    for (Group::member_citerator itr = groupSlot.begin(); itr != groupSlot.end(); itr++)
+    // map chunks MC29: the members within the reach (ReachRule); a far one is beyond the distance below anyway
+    for (Player* member : ReachRule::MembersInReach(bot))
     {
-        Player* member = ObjectAccessor::FindPlayer(itr->guid);
-        if (!member)
-            continue;
-
         if (!self && member == bot)
             continue;
 
@@ -2356,13 +2199,9 @@ float CombatFormationMoveAction::AverageGroupAngle(Unit* from, bool ranged, bool
     float sumX = 0.0f;
     float sumY = 0.0f;
     int cnt = 0;
-    Group::MemberSlotList const& groupSlot = group->GetMemberSlots();
-    for (Group::member_citerator itr = groupSlot.begin(); itr != groupSlot.end(); itr++)
+    // map chunks MC29: the members within the reach (ReachRule); a far one is beyond the distance below anyway
+    for (Player* member : ReachRule::MembersInReach(bot))
     {
-        Player* member = ObjectAccessor::FindPlayer(itr->guid);
-        if (!member)
-            continue;
-
         if (!self && member == bot)
             continue;
 
@@ -2407,12 +2246,11 @@ Player* CombatFormationMoveAction::NearestGroupMember(float dis)
     {
         return result;
     }
-    Group::MemberSlotList const& groupSlot = group->GetMemberSlots();
-    for (Group::member_citerator itr = groupSlot.begin(); itr != groupSlot.end(); itr++)
+    // map chunks MC29: the members within the reach (ReachRule); a far one is beyond the distance below anyway
+    for (Player* member : ReachRule::MembersInReach(bot))
     {
-        Player* member = ObjectAccessor::FindPlayer(itr->guid);
-        if (!member || !member->IsAlive() || member == bot || member->GetMapId() != bot->GetMapId() ||
-            member->IsCharmed() || ServerFacade::instance().GetDistance2d(bot, member) > dis)
+        if (!member->IsAlive() || member == bot || member->GetMapId() != bot->GetMapId() || member->IsCharmed() ||
+            ServerFacade::instance().GetDistance2d(bot, member) > dis)
             continue;
         if (nearestDis > bot->GetExactDist(member))
         {
@@ -2423,8 +2261,11 @@ Player* CombatFormationMoveAction::NearestGroupMember(float dis)
     return result;
 }
 
+// FP2 (CF13g): in a fight the place row turns the target away from the group (FightPlaceRules: FightPlace); outside
+// one, and where the layer orders nothing, the bot moves as before
 bool TankFaceAction::Execute(Event /*event*/)
 {
+    granted = false;
     Unit* target = AI_VALUE(Unit*, "current target");
     if (!target)
         return false;
@@ -2451,6 +2292,9 @@ bool TankFaceAction::Execute(Event /*event*/)
 
     if (fabs(deltaAngle) > tolerable)
         return false;
+
+    if (GrantFightRow(Steering::FightRow::Place, target->GetGUID().GetRawValue()))
+        return true;
 
     float goodAngle1 = Position::NormalizeOrientation(averageAngle + M_PI * 3 / 5);
     float goodAngle2 = Position::NormalizeOrientation(averageAngle - M_PI * 3 / 5);
@@ -2710,9 +2554,10 @@ bool SetFacingTargetAction::Execute(Event /*event*/)
 // 13e-polish: nor while the bot moves where the natural facing applies: its path sets the facing (the spline writes it
 // back at the next update), so the snap was only an instant 180 there and back (the 13e verification run's snap tags:
 // moving set facing); once the bot stands, the natural turn faces the target.
+// FP7 (CF13g): nor while the layer's own fight order moves the bot: its move sets the facing, as the path's does
 bool SetFacingTargetAction::isUseful()
 {
-    if (AI_VALUE2(bool, "facing", "current target") || NaturalDirectionTurnHolds(botAI))
+    if (AI_VALUE2(bool, "facing", "current target") || NaturalDirectionTurnHolds(botAI) || Steering::FightMoves(botAI))
         return false;
 
     return !bot->isMoving() || !NaturalFacingHere(botAI, getMSTime());
@@ -2728,8 +2573,11 @@ bool SetFacingTargetAction::isPossible()
     return true;
 }
 
+// FP2 (CF13g): in a fight the place row puts the bot behind the target (FightPlaceRules: FightPlace); outside one,
+// and where the layer orders nothing, the bot moves as before
 bool SetBehindTargetAction::Execute(Event /*event*/)
 {
+    granted = false;
     Unit* target = AI_VALUE(Unit*, "current target");
     if (!target)
         return false;
@@ -2748,6 +2596,9 @@ bool SetBehindTargetAction::Execute(Event /*event*/)
 
     if (fabs(deltaAngle) > tolerable)
         return false;
+
+    if (GrantFightRow(Steering::FightRow::Place, target->GetGUID().GetRawValue()))
+        return true;
 
     float goodAngle1 = Position::NormalizeOrientation(target->GetOrientation() + M_PI * 3 / 5);
     float goodAngle2 = Position::NormalizeOrientation(target->GetOrientation() - M_PI * 3 / 5);
@@ -2947,9 +2798,8 @@ bool MoveAwayFromPlayerWithDebuffAction::Execute(Event /*event*/)
 
     std::vector<Player*> debuffedPlayers;
 
-    for (GroupReference* gref = group->GetFirstMember(); gref; gref = gref->next())
+    for (Player* player : ReachRule::MembersInReach(bot))
     {
-        Player* player = gref->GetSource();
         if (player && player->IsAlive() && player->HasAura(spellId))
         {
             debuffedPlayers.push_back(player);

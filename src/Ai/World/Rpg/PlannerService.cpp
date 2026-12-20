@@ -247,8 +247,8 @@ std::vector<AssemblyMgr::OfferNote> const* OffersIn(AssemblyMgr::Inbox const& in
 
 // The inbox changed the bot's offers (T5: the state key has no room for them): one atomic load while its generation
 // stands; when it moved, the bot's offers are looked up, the answered ones no longer offered are forgotten, and a new
-// signature plans again
-bool OffersChanged(Planner::BotState& state, Player* bot)
+// signature plans again; the signature holds only the offers the bot reads (TestConstraints::ReadsOffer)
+bool OffersChanged(Planner::BotState& state, Player* bot, TestConstraints::Set constraints, uint32 crew)
 {
     uint32 const generation = AssemblyMgr::Instance().Generation();
     if (generation == state.offerGeneration)
@@ -260,7 +260,8 @@ bool OffersChanged(Planner::BotState& state, Player* bot)
     uint64 signature = 0;
     if (notes)
         for (AssemblyMgr::OfferNote const& note : *notes)
-            signature = (signature ^ ((static_cast<uint64>(note.asker) << 32) | note.serial)) * SIGNATURE_PRIME;
+            if (TestConstraints::ReadsOffer(constraints, crew, note.crew))
+                signature = (signature ^ ((static_cast<uint64>(note.asker) << 32) | note.serial)) * SIGNATURE_PRIME;
     std::erase_if(state.offersAnswered,
                   [notes](std::pair<uint32, uint32> const& answered)
                   {
@@ -288,8 +289,10 @@ bool FriendOrGuildMate(Player* bot, uint32 asker)
 
 // The offers the bot has not answered, for its situation: the meeting place, the wait until the step's end (when the
 // takers are seated) and the open slots; the job measures the way (Goals::FillOfferWays). A dungeon offer also reads
-// here, on the map thread, what its provider may not read on a worker: the tier's disables and the asker's ties
-std::vector<Goals::JoinOffer> OffersOf(Planner::BotState const& state, Player* bot)
+// here, on the map thread, what its provider may not read on a worker: the tier's disables and the asker's ties. A
+// test's bot reads only its crew's offers (TestConstraints::ReadsOffer)
+std::vector<Goals::JoinOffer> OffersOf(Planner::BotState const& state, Player* bot, TestConstraints::Set constraints,
+                                       uint32 crew)
 {
     std::vector<Goals::JoinOffer> offers;
     std::shared_ptr<AssemblyMgr::Inbox const> const inbox = AssemblyMgr::Instance().CurrentInbox();
@@ -299,7 +302,7 @@ std::vector<Goals::JoinOffer> OffersOf(Planner::BotState const& state, Player* b
     uint32 const now = static_cast<uint32>(GameTime::GetGameTime().count());
     for (AssemblyMgr::OfferNote const& note : *notes)
     {
-        if (Answered(state, note.asker, note.serial))
+        if (!TestConstraints::ReadsOffer(constraints, crew, note.crew) || Answered(state, note.asker, note.serial))
             continue;
         Goals::JoinOffer offer;
         offer.asker = note.asker;
@@ -338,10 +341,12 @@ std::vector<Goals::JoinOffer> OffersOf(Planner::BotState const& state, Player* b
 // at Ready (WD26), may ask a party for: the catalogue's offered entries in its level band, with its faction's facts,
 // the tier by the core's disables (as OffersOf reads it), its meeting place and whether it is a first visit. The job
 // fills the quests and the walks and checks the members' band (Goals::FillDungeons, DungeonPartyOf). O(catalogue) per
-// snapshot
-std::vector<Goals::DungeonCandidate> DungeonsOf(Player* bot)
+// snapshot. A bot under a test's constraints asks only under asks (TestConstraints::MayAskDungeon)
+std::vector<Goals::DungeonCandidate> DungeonsOf(Player* bot, TestConstraints::Set constraints)
 {
     std::vector<Goals::DungeonCandidate> candidates;
+    if (!TestConstraints::MayAskDungeon(constraints))
+        return candidates;
     // Assembly takes requests of lone random bots and of a questing group's asker through its Ready purpose, which
     // reopens as the request (AssemblyMgr::Want)
     Group const* const group = bot->GetGroup();
@@ -2644,9 +2649,9 @@ Goals::Situation SituationOf(PlayerbotAI* botAI, Player* bot, bool questing = fa
     situation.governed = botAI->KeepsPossessions();
     // Assembly's offers (groups and guilds WS12c): the ones not answered yet, with the candidate's own facts for its
     // check (Goals::OfferRefusal); a test's joins takes every one it may take
-    situation.offers = TestConstraints::SeesOffers(botAI->testConstraints) ? OffersOf(botAI->planner, bot)
-                                                                           : std::vector<Goals::JoinOffer>{};
-    situation.dungeons = DungeonsOf(bot);  // dungeons WD5e: the asker's candidates
+    situation.offers =
+        OffersOf(botAI->planner, bot, botAI->testConstraints, botAI->testCrew.load(std::memory_order_relaxed));
+    situation.dungeons = DungeonsOf(bot, botAI->testConstraints);  // dungeons WD5e: the asker's candidates
     situation.dead = !bot->IsAlive();
     situation.joinsForced = TestConstraints::JoinsForced(botAI->testConstraints);
     situation.noDraw = TestConstraints::DrawHeld(botAI->testConstraints);
@@ -3468,16 +3473,21 @@ std::vector<uint32> ListedNodes(Player* bot, uint32 questId)
 }
 
 // Planner-3 PVL1: whether the spawn's creature (object) stands alive (spawned) on the map
+// (map-chunks MC16: the map's spawn-id lookups, copied under its lock; in the bot's chunk task they leave out the ones
+// beyond its reach)
 bool LiveCreature(Map* map, uint32 spawn)
 {
-    auto const range = map->GetCreatureBySpawnIdStore().equal_range(spawn);
-    return std::any_of(range.first, range.second, [](auto const& pair) { return pair.second->IsAlive(); });
+    std::vector<Creature*> creatures;
+    map->GetCreaturesBySpawnId(spawn, creatures);
+    return std::any_of(creatures.begin(), creatures.end(),
+                       [](Creature const* creature) { return creature->IsAlive(); });
 }
 
 bool SpawnedObject(Map* map, uint32 spawn)
 {
-    auto const range = map->GetGameObjectBySpawnIdStore().equal_range(spawn);
-    return std::any_of(range.first, range.second, [](auto const& pair) { return pair.second->isSpawned(); });
+    std::vector<GameObject*> objects;
+    map->GetGameObjectsBySpawnId(spawn, objects);
+    return std::any_of(objects.begin(), objects.end(), [](GameObject const* object) { return object->isSpawned(); });
 }
 
 // Planner-3 PV6 (PV.2): the soonest return of the spawns that give the open objectives of the quest at its listed
@@ -4206,7 +4216,7 @@ void PlannerHook(PlayerbotAI* botAI, Player* bot, std::function<bool(uint32)> co
         return;
     // A change of the bot's assembly offers plans again (groups and guilds WS12c); looked at only while the planner
     // runs, so a hold's release still sees the change
-    if (OffersChanged(state, bot))
+    if (OffersChanged(state, bot, botAI->testConstraints, botAI->testCrew.load(std::memory_order_relaxed)))
     {
         state.AskPlan(ASK_SITUATION);
         if (state.goals)

@@ -23,7 +23,7 @@ inline constexpr auto DestructionRows = spec::Rows(
     // Flight (awareness AS12b): the move tools, the racials, the hinders
     race::RaceRows, FleeHinderRows,
     // Rotation
-    TapRow, ShardRows, CcRows, GlyphTapRow, CurseRows, TankRows, ImmolationAuraRow, AoeRows,
+    TapRow, ShardRows, CcRows, GlyphTapRow, CurseRows, TankRows, ImmolationAuraRow, AoeRows, race::RaceCooldownRows,
     spec::Renewal("immolate", Subject::TargetMine),
     // Conflagrate and Chaos Bolt whenever they are ready (their old nodes named no trigger; Conflagrate needs its
     // Immolate on the target, the spell's own state)

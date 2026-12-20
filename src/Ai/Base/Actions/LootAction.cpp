@@ -32,7 +32,6 @@
 #include "PlayerbotAIConfig.h"
 #include "PlayerbotSpellRepository.h"
 #include "Playerbots.h"
-#include "PvpGearMgr.h"
 #include "SellAction.h"
 #include "ServerFacade.h"
 #include "Steering.h"
@@ -99,7 +98,6 @@ int32 FindVictim(PlayerbotAI* botAI, AiObjectContext* context, std::vector<Item*
         bool const conjured = proto->IsConjuredConsumable() || proto->ItemLimitCategory == MANA_GEM_LIMIT_CATEGORY;
         bool const inKeptStock = keptStock.Take(item);
         candidate.Protected = inKeptStock || !WorldTravel::InGeneralSlot(bot, item) ||
-                              PvpGearMgr::Instance().IsWornItem(bot, item) ||
                               (conjured && bot->CanUseItem(proto) == EQUIP_ERR_OK);
         if (!candidate.Protected)
         {
@@ -155,9 +153,6 @@ bool DestroyForLoot(PlayerbotAI* botAI, AiObjectContext* context, uint32 lootWor
     WorldTravel::SlotMeasure& measure = context->GetValue<WorldTravel::SlotMeasure>("slot measure")->RefGet();
 
     uint32 const itemId = items[victim]->GetEntry();
-    if (PvpGearMgr::Instance().IsWornItem(bot, items[victim]))  // a worn PvP item or a displaced PvE item
-        return false;
-
     std::ostringstream out;
     out << botAI->GetChatHelper()->FormatItem(items[victim]->GetTemplate()) << " destroyed";
     botAI->TellMaster(out);

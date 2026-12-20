@@ -8,6 +8,7 @@
 #include "Bag.h"
 #include "Event.h"
 #include "GenericSpellActions.h"
+#include "LeapLanding.h"
 #include "NaturalTurn.h"
 #include "Pet.h"
 #include "PlayerbotAI.h"
@@ -153,7 +154,8 @@ bool CastAutoShotAction::isUseful()
 bool CastDisengageAction::Execute(Event event)
 {
     Unit* target = AI_VALUE(Unit*, "current target");
-    if (!target)
+    // A leap needs a landing (FP9): refused, the next row plays
+    if (!target || !LeapLanding::Holds(bot, target, AI_VALUE2(uint32, "spell id", getName())))
         return false;
 
     // can cast spell check passed in isUseful(); the leap goes the way the bot's back faces. G2a: where the bot turns

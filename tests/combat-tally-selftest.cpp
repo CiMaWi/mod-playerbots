@@ -7,7 +7,9 @@
 // Offline proof of the fight tally, second version (combat-foundation CFM2; src/Bot/Engine/CombatTally.h, MEASURES
 // §2): a case for each share of the sort rule, the invariant that the five shares sum to the fight's length exactly in
 // tenths, a fight without a tick (all idle, marked), the split at the bot's update every 50 minutes (CF.32), the
-// 0.1 s rule (CF.30), getMSTime's wrap, the power gate's window, the packed rows' round trip with the mark (CF.31).
+// 0.1 s rule (CF.30), getMSTime's wrap, the power gate's window, the packed rows' round trip with the mark (CF.31);
+// FightActs (CFD1): its acts and swinging time, their split and short part, the row's round trip with its caps, the
+// big cooldown's length and CanStop's flag table (CombatRecordRules.h).
 // Build (Git Bash, module root):
 //   clang-cl /std:c++20 /EHsc /W4 /WX /I src/Bot/Engine tests/combat-tally-selftest.cpp
 
@@ -15,6 +17,7 @@
 #include <cstdio>
 #include <string>
 
+#include "CombatRecordRules.h"
 #include "CombatTally.h"
 
 namespace
@@ -114,6 +117,31 @@ void TestShares()
     TickFacts cast;
     cast.executed = true;
     Check(Classify(cast) == Share::Acting, "a cast that ran is acting");
+
+    // CF.103: a tick on which the bot's flight or the layer's Fight moves it sorts as a move that ran
+    TickFacts layer = InReach();
+    layer.layerMoves = true;
+    Check(Classify(layer) == Share::Acting, "the layer's move with the target in reach is acting, never idle");
+    TickFacts layerGate = layer;
+    layerGate.gateUnmet = true;
+    Check(Classify(layerGate) == Share::Acting, "the layer's move with a gate unmet is acting, not waiting");
+    TickFacts layerFar = layer;
+    layerFar.targetInReach = false;
+    Check(Classify(layerFar) == Share::Reach, "the layer's move with the target beyond is out of reach");
+    TickFacts layerNone;
+    layerNone.layerMoves = true;
+    Check(Classify(layerNone) == Share::Reach, "the layer's move without a target is out of reach");
+    TickFacts layerSilenced = layer;
+    layerSilenced.silenced = true;
+    Check(Classify(layerSilenced) == Share::Acting, "a silenced bot the layer moves is acting in reach");
+    TickFacts layerStunned = layer;
+    layerStunned.lostControl = true;
+    Check(Classify(layerStunned) == Share::Controlled, "a stunned bot is controlled, also while the layer moves it");
+    TickFacts layerDead = layer;
+    layerDead.dead = true;
+    Check(Classify(layerDead) == Share::Controlled, "a dead bot is controlled, also while the layer moves it");
+    Check(NeedsReach(layer) && NeedsReach(layerSilenced) && !NeedsReach(layerStunned) && !NeedsReach(layerDead),
+          "a distance on a tick the layer moves, none while controlled");
 
     // The one distance: only where the rule needs it
     Check(!NeedsReach(cast) && !NeedsReach(casting) && !NeedsReach(stunned) && !NeedsReach(gcd),
@@ -379,6 +407,141 @@ void TestPacking()
     Check(AtCap(PowerKind::Energy, 100, 100) && !AtCap(PowerKind::Mana, 100, 100) && !AtCap(PowerKind::Rage, 999, 1000),
           "the cap counts for energy, not for mana");
 }
+
+void TestActs()
+{
+    TickReading pull;
+    TickReading swing;
+    swing.swinging = true;
+    swing.rank = 1;
+    TickReading still;
+
+    // Idle swinging 0-3 s (the first tick's reading counts from the open), acting 3-4 s, idle not swinging 4-5 s
+    Fight fight;
+    fight.NoteHeal(9, 9);
+    fight.Open(0, 1, pull, false);
+    fight.Tick(1000, Share::Idle, 1, false, swing);
+    fight.Tick(3000, Share::Acting, 1, true, still);
+    fight.Tick(4000, Share::Idle, 2, false, still);
+    fight.NoteInterrupt(false);
+    fight.NoteInterrupt(true);
+    fight.NoteInterrupt(true);
+    fight.NoteOwnMoveCut();
+    fight.NoteAreaOnControlled();
+    fight.NoteAreaOnControlled();
+    fight.NoteBigCooldown();
+    fight.NoteHeal(1000, 250);
+    fight.NoteHeal(500, 0);
+    fight.NoteRank(3);
+    fight.NoteRank(2);
+    fight.NoteBigReady();
+    std::optional<Summary> const s = fight.Close(5000);
+    Check(s && s->swingMs == 3000 && s->Of(Share::Idle) == 4000 && s->Of(Share::Acting) == 1000,
+          "swinging time is the idle time of swinging ticks, attributed as the cap's");
+    Check(s && s->interrupts == 3 && s->interruptsVain == 2 && s->ownMoveCuts == 1 && s->areaOnControlled == 2 &&
+              s->bigCooldowns == 1 && s->healLanded == 1500 && s->healOver == 250 && s->topRank == 3 && s->bigReady,
+          "the acts of the open fight sum; a note before the open is ignored; the highest rank stays");
+    fight.NoteInterrupt(true);
+    fight.NoteHeal(7, 7);
+    Check(!fight.Close(6000), "a note after the close opens nothing");
+
+    // A short part: its acts go with it, the next fight starts at zero
+    Fight brief;
+    brief.Open(0, 1, pull, false);
+    brief.NoteHeal(100, 100);
+    brief.NoteInterrupt(true);
+    std::optional<Summary> const shortPart = brief.Close(50);
+    brief.Open(100, 1, pull, false);
+    std::optional<Summary> const next = brief.Close(1100);
+    Check(shortPart && !Written(shortPart->lengthMs) && next && next->healLanded == 0 && next->interrupts == 0 &&
+              next->swingMs == 0,
+          "a part under 0.1 s writes no row and its acts are not carried into the next fight");
+
+    // The split: the part keeps its acts; the next part starts them again and keeps the rank and the ready bit
+    Fight longFight;
+    longFight.Open(0, 1, pull, false);
+    longFight.NoteBigReady();
+    longFight.Tick(1000, Share::Idle, 1, false, swing);
+    longFight.NoteBigCooldown();
+    longFight.NoteOwnMoveCut();
+    std::optional<Summary> const part = longFight.Split(SPLIT_MS, pull);
+    longFight.Tick(SPLIT_MS + 1000, Share::Idle, 1, false, still);
+    std::optional<Summary> const after = longFight.Close(SPLIT_MS + 2000);
+    Check(part && part->swingMs == SPLIT_MS && part->bigCooldowns == 1 && part->ownMoveCuts == 1 && part->bigReady &&
+              part->topRank == 1,
+          "the running part carries its acts and swinging time");
+    Check(after && after->swingMs == 0 && after->bigCooldowns == 0 && after->ownMoveCuts == 0 && after->bigReady &&
+              after->topRank == 1,
+          "after the split the acts start again, the rank and the ready bit go on");
+
+    // The row's round trip
+    Summary r;
+    r.lengthMs = 60000;
+    r.shareMs = {20000, 0, 0, 0, 40000};
+    r.swingMs = 12345;
+    r.interrupts = 5;
+    r.interruptsVain = 2;
+    r.topRank = 2;
+    r.bigReady = true;
+    r.healLanded = 123456;
+    r.healOver = 7890;
+    r.bigCooldowns = 3;
+    r.ownMoveCuts = 4;
+    r.areaOnControlled = 1;
+    std::uint64_t const id = ActsId(r);
+    std::uint64_t const amount = ActsAmount(r);
+    Check(ActsField(id, 0, TIME_BITS) == 123 && ActsField(id, ACTS_INTERRUPT_SHIFT, ACTS_COUNT_BITS) == 5 &&
+              ActsField(id, ACTS_VAIN_SHIFT, ACTS_COUNT_BITS) == 2 &&
+              ActsField(id, ACTS_RANK_SHIFT, ACTS_RANK_BITS) == 2 && ActsField(id, ACTS_READY_SHIFT, 1) == 1 &&
+              (id >> VERSION_SHIFT) == ACTS_VERSION,
+          "FightActs id: swinging tenths, interrupts, vain, rank, ready, version 1");
+    Check(ActsField(amount, 0, ACTS_HEAL_BITS) == 123456 &&
+              ActsField(amount, ACTS_OVER_SHIFT, ACTS_HEAL_BITS) == 7890 &&
+              ActsField(amount, ACTS_BIG_SHIFT, ACTS_COUNT_BITS) == 3 &&
+              ActsField(amount, ACTS_CUT_SHIFT, ACTS_SMALL_BITS) == 4 &&
+              ActsField(amount, ACTS_AREA_SHIFT, ACTS_SMALL_BITS) == 1 && (amount >> 62) == 0,
+          "FightActs amount: landed, over, big cooldowns, own-move cuts, area on controlled; the sign bit clear");
+
+    Summary capped = r;
+    capped.swingMs = 50000;  // more than the idle, which cannot be: the row never says more
+    capped.interrupts = 100;
+    capped.interruptsVain = 200;
+    capped.topRank = 9;
+    capped.healLanded = 20000000;
+    capped.healOver = 1ull << 40;
+    capped.bigCooldowns = 64;
+    capped.ownMoveCuts = 32;
+    capped.areaOnControlled = 1000;
+    std::uint64_t const cid = ActsId(capped);
+    std::uint64_t const camount = ActsAmount(capped);
+    Check(ActsField(cid, 0, TIME_BITS) == 200 && ActsField(cid, ACTS_INTERRUPT_SHIFT, ACTS_COUNT_BITS) == 63 &&
+              ActsField(cid, ACTS_VAIN_SHIFT, ACTS_COUNT_BITS) == 63 &&
+              ActsField(cid, ACTS_RANK_SHIFT, ACTS_RANK_BITS) == 3 && (cid >> VERSION_SHIFT) == ACTS_VERSION,
+          "FightActs id saturates each field without spilling into the next");
+    Check(ActsField(camount, 0, ACTS_HEAL_BITS) == (1u << ACTS_HEAL_BITS) - 1 &&
+              ActsField(camount, ACTS_OVER_SHIFT, ACTS_HEAL_BITS) == (1u << ACTS_HEAL_BITS) - 1 &&
+              ActsField(camount, ACTS_BIG_SHIFT, ACTS_COUNT_BITS) == 63 &&
+              ActsField(camount, ACTS_CUT_SHIFT, ACTS_SMALL_BITS) == 31 &&
+              ActsField(camount, ACTS_AREA_SHIFT, ACTS_SMALL_BITS) == 31 && (camount >> 62) == 0,
+          "FightActs amount saturates each field; it stays a positive int64");
+
+    Check(BigByRecovery(120000, 0) && BigByRecovery(0, 180000) && !BigByRecovery(119999, 60000),
+          "a big cooldown is two minutes or longer, the spell's own recovery or its category's");
+
+    using CombatRecordRules::CanStop;
+    constexpr std::uint32_t CAST = CombatRecordRules::CAST_FLAG_INTERRUPT;
+    constexpr std::uint32_t CHANNEL = CombatRecordRules::CHANNEL_FLAG_INTERRUPT;
+    constexpr std::uint32_t SILENCE = CombatRecordRules::PREVENTION_SILENCE;
+    Check(CanStop(false, CAST, 0, SILENCE, false) && !CanStop(false, 0, CHANNEL, SILENCE, false) &&
+              !CanStop(false, 0, 0, SILENCE, false),
+          "a cast stops by its own interrupt flag, not by the channel flag");
+    Check(CanStop(true, 0, CHANNEL, SILENCE, false) && !CanStop(true, CAST, 0, SILENCE, false) &&
+              !CanStop(true, 0, 0, SILENCE, false),
+          "a channel stops by the channel flag, not by the cast's flag");
+    Check(!CanStop(false, CAST, CHANNEL, 0, false) && !CanStop(true, CAST, CHANNEL, 2, false) &&
+              !CanStop(false, CAST, CHANNEL, SILENCE, true) && !CanStop(true, CAST, CHANNEL, SILENCE, true),
+          "no stop without silence prevention or against an immune caster");
+}
 }  // namespace
 
 int main()
@@ -389,6 +552,7 @@ int main()
     TestSplit();
     TestGate();
     TestPacking();
+    TestActs();
     std::printf("%d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

@@ -416,7 +416,8 @@ bool FindPathRegain(Player* bot, Unit* see, bool enemyTarget, uint32 maxRays, Co
             continue;
 
         ++rays;
-        if (!see->IsWithinLOS(point.x, point.y, point.z + bot->GetCollisionHeight()))
+        // CF.330: the tactic's own arrival check is SeesUnit, the cast's sight, from the bot's eye at the point
+        if (!Steering::SeesFromPoint(bot, point.x, point.y, point.z, see, true))
             continue;
 
         plan.Pillar = -1;
@@ -729,8 +730,8 @@ bool TargetOutOfLosTrigger::IsActive()
 
 bool PartnerOutOfLosTrigger::IsActive()
 {
-    // O(1) when the tactic is off and the harness does not count; with counting every healer measures
-    // partnerLosLostMs (so a side without the tactic is the baseline)
+    // O(1) when the tactic is off and the harness does not count; with counting every healer with the strategy
+    // measures partnerLosLostMs (since CF.335 only a bot whose mask holds Los has it: a side without it reads 0)
     bool const enabled = botAI->TacticEnabledHere(TacticId::Los);
     if ((!enabled && !botAI->IsPvpTestCounting()) || !PlayerbotAI::IsHeal(bot))
         return false;

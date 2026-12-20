@@ -111,11 +111,11 @@ Creature* SpawnedVendor(Player* bot, NewRpgInfo::ErrandStop const& stop)
         { return service.entry == entry && service.spawnId; }, WorldTravel::STOP_JOIN_YARDS);
     if (spawns.empty())
         return nullptr;
-    auto const bounds =
-        bot->GetMap()->GetCreatureBySpawnIdStore().equal_range(indexes->services[spawns[0].index].spawnId);
-    for (auto it = bounds.first; it != bounds.second; ++it)
-        if (it->second && it->second->IsInWorld())
-            return it->second;
+    std::vector<Creature*> creatures;
+    bot->GetMap()->GetCreaturesBySpawnId(indexes->services[spawns[0].index].spawnId, creatures);
+    for (Creature* creature : creatures)
+        if (creature && creature->IsInWorld())
+            return creature;
     return nullptr;
 }
 
@@ -389,6 +389,7 @@ bool NewRpgErrandsAction::Execute(Event /*event*/)
         if (shopping)
         {
             ShopAtVendor(botAI, vendor, repaired, stop.mountRank);
+            PvpAtVendor(botAI, vendor);
             // NR21: the ordered bag must leave the visit's upkeep reserve and what the trip's plan still gives the
             // later stops (MarketKept, PN32), read after the shopping (ErrandNeeds refreshes on the money it spent)
             std::shared_ptr<Planner::UpkeepIndex const> const index =

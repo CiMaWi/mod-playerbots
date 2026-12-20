@@ -502,6 +502,7 @@ bool BotTactics::DecideInterrupt(Unit* enemy)
             return false;
 
         slot = &state.Take(nowMs);
+        botAI->CountTactic(TacticCounter::IntDecided);  // CF.340: the tactic's own counter, while the harness counts
         slot->Guid = enemyGuid;
         slot->SpellId = bar.Info->Id;
         slot->StartMs = startMs;

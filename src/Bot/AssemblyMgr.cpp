@@ -326,6 +326,8 @@ std::string AssemblyMgr::Want(Player* asker, WantOrder const& order, int64* refu
 
     Request request;
     request.asker = asker->GetGUID().GetCounter();
+    PlayerbotAI const* const askerAI = GET_PLAYERBOT_AI(asker);
+    request.crew = askerAI ? askerAI->testCrew.load(std::memory_order_relaxed) : 0;  // a test's crew (test-tools-4)
     request.kind = order.kind;
     request.target = order.target;  // before Begin: the memory of failed requests is by kind and target
     request.worth = order.worth;
@@ -483,6 +485,7 @@ bool AssemblyMgr::MakeOffers(Request& request, uint32 now, Tuning const& tuning)
     note.step = request.step;
     note.worth = request.worth;
     note.workMinutes = request.workMinutes;
+    note.crew = request.crew;
     for (AssemblyRules::Slot const& slot : request.slots)
         if (!slot.member)
             note.open.push_back(slot);

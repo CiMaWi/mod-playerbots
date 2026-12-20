@@ -11,6 +11,7 @@
 
 #include "BotTactics.h"
 #include "BotTacticsInternal.h"
+#include "LeapLandingRules.h"
 #include "Log.h"
 #include "Map.h"
 #include "ObjectAccessor.h"
@@ -170,6 +171,13 @@ bool NaturalTurnForCast(PlayerbotAI* botAI, Unit* target, float offsetRad)
 {
     Player* const bot = botAI->GetBot();
     uint32 const nowMs = getMSTime();
+    // CF.194 (N1): a stunned, feared or confused bot cannot turn; the cast goes the way it faces
+    if (!LeapLanding::TurnsFirst(bot->HasUnitState(UNIT_STATE_CONTROLLED)))
+    {
+        if (sPlayerbotAIConfig.NaturalFacing.Enable)
+            TurnDirectionEnd(botAI->GetTactics().GetTurnState());
+        return true;
+    }
     if (bot->isMoving() || bot->HasUnitState(UNIT_STATE_LOST_CONTROL) || !NaturalFacingHere(botAI, nowMs))
     {
         if (sPlayerbotAIConfig.NaturalFacing.Enable)

@@ -5,10 +5,12 @@
  */
 
 #include "PetsAction.h"
+#include "AttackersValue.h"
 #include "CharmInfo.h"
 #include "Creature.h"
 #include "CreatureAI.h"
 #include "Pet.h"
+#include "PetRules.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
@@ -16,6 +18,7 @@
 #include "Playerbots.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
+#include "WorldSession.h"
 #include <algorithm>
 #include <array>
 #include <vector>
@@ -69,17 +72,63 @@ bool IsTaunt(SpellInfo const* spellInfo)
     return false;
 }
 
-bool ShouldAutocast(Player* bot, SpellInfo const* spellInfo)
+// A damage effect (school, weapon, normalized or percent weapon damage) at an area or on a chain (CF.307 (1))
+bool IsAreaDamage(SpellInfo const* spellInfo)
 {
-    if (std::find(disabledPetSpells.begin(), disabledPetSpells.end(), spellInfo->Id) != disabledPetSpells.end())
-        return false;
-
-    // Taunts help a solo or leveling bot but pull mobs off the tank in a grouped dungeon or raid.
-    bool const groupedInDungeon = bot->GetGroup() && bot->GetMap()->IsDungeon();
-    return !groupedInDungeon || !IsTaunt(spellInfo);
+    std::array<PetRules::EffectFacts, MAX_SPELL_EFFECTS> effects{};
+    std::size_t i = 0;
+    for (SpellEffectInfo const& effect : spellInfo->GetEffects())
+    {
+        if (i >= effects.size())
+            break;
+        PetRules::EffectFacts& facts = effects[i++];
+        switch (effect.Effect)
+        {
+            case SPELL_EFFECT_SCHOOL_DAMAGE:
+            case SPELL_EFFECT_WEAPON_DAMAGE:
+            case SPELL_EFFECT_WEAPON_DAMAGE_NOSCHOOL:
+            case SPELL_EFFECT_NORMALIZED_WEAPON_DMG:
+            case SPELL_EFFECT_WEAPON_PERCENT_DAMAGE:
+                facts.damage = true;
+                break;
+            default:
+                break;
+        }
+        facts.area = effect.HasRadius() || effect.IsTargetingArea();
+        facts.chainTargets = effect.ChainTarget;
+    }
+    return PetRules::IsAreaDamage(effects);
 }
 
-bool ToggleGuardianAutocast(Player* bot, Unit* guardian)
+// The pet's autocast rule (CF.307 (1)): off for the disabled list; a taunt while an able tank fights (it pulls the
+// enemy off the tank); an area damage while the bot's fight holds a unit under a breakable control (it breaks it)
+bool ShouldAutocast(SpellInfo const* spellInfo, bool ableTank, bool held)
+{
+    PetRules::AutocastFacts facts;
+    facts.disabled =
+        std::find(disabledPetSpells.begin(), disabledPetSpells.end(), spellInfo->Id) != disabledPetSpells.end();
+    facts.taunt = IsTaunt(spellInfo);
+    facts.ableTank = ableTank;
+    facts.areaDamage = IsAreaDamage(spellInfo);
+    facts.held = held;
+    return PetRules::Autocast(facts);
+}
+
+// The fight's held bit (CF.307 (1)): the attackers value asked as every reader asks it (its scan at most once a
+// second), then the bit its scan stored; no fight, nothing held
+bool HeldInFight(PlayerbotAI* botAI)
+{
+    if (!botAI->GetBot()->IsInCombat())
+        return false;
+
+    botAI->GetAiObjectContext()->GetValue<GuidVector>("attackers")->Get();
+    bool held = false;
+    bool freeBit = false;
+    AttackersValue::StoredBits(botAI, held, freeBit);
+    return held;
+}
+
+bool ToggleGuardianAutocast(Unit* guardian, bool ableTank, bool held)
 {
     CharmInfo* charmInfo = guardian->GetCharmInfo();
     if (!charmInfo)
@@ -97,7 +146,7 @@ bool ToggleGuardianAutocast(Player* bot, Unit* guardian)
         if (!spellInfo || !spellInfo->IsAutocastable())
             continue;
 
-        bool const shouldApply = ShouldAutocast(bot, spellInfo);
+        bool const shouldApply = ShouldAutocast(spellInfo, ableTank, held);
         if (shouldApply == (state == ACT_ENABLED))
             continue;
 
@@ -110,7 +159,7 @@ bool ToggleGuardianAutocast(Player* bot, Unit* guardian)
     return toggled;
 }
 
-bool TogglePetAutocast(Player* bot, Pet* pet)
+bool TogglePetAutocast(Pet* pet, bool ableTank, bool held)
 {
     // Drop autocast entries for spells the pet no longer knows, such as ranks left from setup at a lower level.
     std::erase_if(pet->m_autospells, [pet](uint32 autospellId) { return !pet->HasSpell(autospellId); });
@@ -126,7 +175,7 @@ bool TogglePetAutocast(Player* bot, Pet* pet)
         if (!spellInfo || !spellInfo->IsAutocastable())
             continue;
 
-        bool shouldApply = ShouldAutocast(bot, spellInfo);
+        bool shouldApply = ShouldAutocast(spellInfo, ableTank, held);
         bool isAutoCast =
             std::find(pet->m_autospells.begin(), pet->m_autospells.end(), spellId) != pet->m_autospells.end();
         if (shouldApply != isAutoCast)
@@ -142,6 +191,39 @@ bool TogglePetAutocast(Player* bot, Pet* pet)
     return toggled;
 }
 }  // namespace
+
+uint8 PetAutocastInputs(PlayerbotAI* botAI)
+{
+    bool const ableTank = botAI->GetAiObjectContext()->GetValue<bool>("able tank")->Get();
+    return PetRules::Inputs(ableTank, HeldInFight(botAI));
+}
+
+bool ApplyPetAutocast(PlayerbotAI* botAI)
+{
+    Player* bot = botAI->GetBot();
+    bool const ableTank = botAI->GetAiObjectContext()->GetValue<bool>("able tank")->Get();
+    bool const held = HeldInFight(botAI);
+    bool toggled = false;
+    for (Unit* unit : bot->m_Controlled)
+    {
+        if (Pet* pet = unit->ToPet())
+            toggled |= TogglePetAutocast(pet, ableTank, held);
+        else if (unit->HasUnitTypeMask(UNIT_MASK_CONTROLLABLE_GUARDIAN))
+            toggled |= ToggleGuardianAutocast(unit, ableTank, held);
+    }
+
+    // The client only redraws the pet bar from SMSG_PET_SPELLS; a charm bar takes precedence, as in Unit::SetMinion.
+    if (toggled && !bot->GetCharmGUID())
+    {
+        if (bot->GetPet())
+            bot->PetSpellInitialize();
+        else
+            bot->CharmSpellInitialize();
+    }
+
+    botAI->GetAiObjectContext()->GetValue<uint8>("pet autocast inputs")->Set(PetRules::Inputs(ableTank, held));
+    return toggled;
+}
 
 bool PetsAction::Execute(Event event)
 {
@@ -432,25 +514,53 @@ bool PetsAction::Execute(Event event)
     return true;
 }
 
+ReactStates DefaultPetReact(std::string* text)
+{
+    ReactStates react = REACT_DEFENSIVE;
+    char const* name = "defensive (from config, fallback)";
+    switch (sPlayerbotAIConfig.DefaultPetStance)
+    {
+        case 0:
+            react = REACT_PASSIVE;
+            name = "passive (from config)";
+            break;
+        case 1:
+            name = "defensive (from config)";
+            break;
+        case 2:
+            react = REACT_AGGRESSIVE;
+            name = "aggressive (from config)";
+            break;
+        default:
+            break;
+    }
+    if (text)
+        *text = name;
+    return react;
+}
+
+void NoteBotPet(Player* bot, ObjectGuid& petSeen)
+{
+    ObjectGuid const guid = bot->GetPetGUID();
+    if (guid == petSeen)
+        return;
+    Pet* const pet = bot->GetPet();
+    if (guid && !pet)
+        return;  // not out yet: noted at the update that finds it
+    petSeen = guid;
+    if (!pet || pet->GetReactState() != REACT_PASSIVE)
+        return;
+    ReactStates const react = DefaultPetReact();
+    if (react == REACT_PASSIVE)
+        return;
+    pet->SetReactState(react);
+    if (CharmInfo* charmInfo = pet->GetCharmInfo())
+        charmInfo->SetPlayerReactState(react);
+}
+
 bool TogglePetSpellAutoCastAction::Execute(Event /*event*/)
 {
-    bool toggled = false;
-    for (Unit* unit : bot->m_Controlled)
-    {
-        if (Pet* pet = unit->ToPet())
-            toggled |= TogglePetAutocast(bot, pet);
-        else if (unit->HasUnitTypeMask(UNIT_MASK_CONTROLLABLE_GUARDIAN))
-            toggled |= ToggleGuardianAutocast(bot, unit);
-    }
-
-    // The client only redraws the pet bar from SMSG_PET_SPELLS; a charm bar takes precedence, as in Unit::SetMinion.
-    if (toggled && !bot->GetCharmGUID())
-    {
-        if (bot->GetPet())
-            bot->PetSpellInitialize();
-        else
-            bot->CharmSpellInitialize();
-    }
+    bool const toggled = ApplyPetAutocast(botAI);
 
     // Debug message if pet spells have been toggled and debug is enabled
     if (toggled && sPlayerbotAIConfig.PetChatCommandDebug == 1)
@@ -462,7 +572,7 @@ bool TogglePetSpellAutoCastAction::Execute(Event /*event*/)
 bool PetAttackAction::Execute(Event /*event*/)
 {
     Guardian* pet = bot->GetGuardianPet();
-    if (!pet)
+    if (!pet || !pet->IsAlive() || !pet->GetCharmInfo())
         return false;
 
     // Do not attack if the pet's stance is set to "passive".
@@ -476,22 +586,14 @@ bool PetAttackAction::Execute(Event /*event*/)
     if (!bot->IsValidAttackTarget(target))
         return false;
 
-    // This section has been commented because it was overriding the
-    // pet's stance to "passive" every time the attack action was executed.
-    // pet->SetReactState(REACT_PASSIVE);
+    // CF.307 (3): no pet is sent with a stale area autocast
+    ApplyPetAutocast(botAI);
 
-    pet->ClearUnitState(UNIT_STATE_FOLLOW);
-    pet->AttackStop();
-    pet->SetTarget(target->GetGUID());
-
-    pet->GetCharmInfo()->SetIsCommandAttack(true);
-    pet->GetCharmInfo()->SetIsAtStay(false);
-    pet->GetCharmInfo()->SetIsFollowing(false);
-    pet->GetCharmInfo()->SetIsCommandFollow(false);
-    pet->GetCharmInfo()->SetIsReturning(false);
-
-    pet->ToCreature()->AI()->AttackStart(target);
-    return true;
+    // CF.306 (1): the pet bar's Attack, as a player's click (CF.90's path). The core checks pacify, a valid target and
+    // CanCreatureAttack, sets the command attack and clears stay, follow and returning; a master's chat order is the
+    // same click
+    bot->GetSession()->HandlePetActionHelper(pet, pet->GetGUID(), COMMAND_ATTACK, ACT_COMMAND, target->GetGUID());
+    return pet->GetVictim() == target;
 }
 
 bool SetPetStanceAction::Execute(Event /*event*/)
@@ -522,31 +624,9 @@ bool SetPetStanceAction::Execute(Event /*event*/)
         return false;
     }
 
-    // Get the default pet stance from the configuration
-    int32 stance = sPlayerbotAIConfig.DefaultPetStance;
-    ReactStates react = REACT_DEFENSIVE;
-    std::string stanceText = "defensive (from config, fallback)";
-
-    // Map the config stance integer to a ReactStates value and a message
-    switch (stance)
-    {
-        case 0:
-            react = REACT_PASSIVE;
-            stanceText = "passive (from config)";
-            break;
-        case 1:
-            react = REACT_DEFENSIVE;
-            stanceText = "defensive (from config)";
-            break;
-        case 2:
-            react = REACT_AGGRESSIVE;
-            stanceText = "aggressive (from config)";
-            break;
-        default:
-            react = REACT_DEFENSIVE;
-            stanceText = "defensive (from config, fallback)";
-            break;
-    }
+    // The default pet stance from the configuration
+    std::string stanceText;
+    ReactStates const react = DefaultPetReact(&stanceText);
 
     // Apply the stance to all target creatures (pets/guardians)
     for (Creature* target : targets)

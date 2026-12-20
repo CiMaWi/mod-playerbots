@@ -38,20 +38,15 @@ inline constexpr auto DashRows =
     spec::Rows(spec::MoveTool("dash", spec::Purpose::Escape).Instead("player has flag"),
                spec::MoveTool("dash", spec::Purpose::Close).Instead("enemy flagcarrier near"));
 
-// Rotation, at its head, option "cc": Cyclone, Hibernate, Entangling Roots on a crowd-control target
-inline constexpr auto CcRows =
-    spec::Rows(spec::Control("cyclone on cc").Instead("cyclone").Option("cc"),
-               spec::Control("hibernate on cc").Instead("hibernate").Option("cc"),
-               spec::Control("entangling roots on cc").Instead("entangling roots").Option("cc"));
+// Rotation, at its head, the hold: Cyclone, Hibernate, Entangling Roots on the hold's target
+inline constexpr auto CcRows = spec::Rows(spec::Control("cyclone on cc"), spec::Control("hibernate on cc"),
+                                          spec::Control("entangling roots on cc"));
 
 // The cat's: the same while Predator's Swiftness makes them instant
-inline constexpr auto CatCcRows = spec::Rows(
-    spec::Control("cyclone on cc").Instead("cyclone").When(spec::Trigger("predator's swiftness")).Option("cc"),
-    spec::Control("hibernate on cc").Instead("hibernate").When(spec::Trigger("predator's swiftness")).Option("cc"),
-    spec::Control("entangling roots on cc")
-        .Instead("entangling roots")
-        .When(spec::Trigger("predator's swiftness"))
-        .Option("cc"));
+inline constexpr auto CatCcRows =
+    spec::Rows(spec::Control("cyclone on cc").When(spec::Trigger("predator's swiftness")),
+               spec::Control("hibernate on cc").When(spec::Trigger("predator's swiftness")),
+               spec::Control("entangling roots on cc").When(spec::Trigger("predator's swiftness")));
 
 // Nature's Grasp while attacked
 inline constexpr auto GraspRow =
@@ -59,10 +54,10 @@ inline constexpr auto GraspRow =
 
 // Rebirth on a party member dead in combat (Balance, Restoration, Cat)
 inline constexpr auto RebirthRow =
-    spec::Rows(spec::Cooldown("rebirth").When(spec::Trigger("combat party member dead")));
+    spec::Rows(spec::Cooldown("rebirth", spec::CooldownUse::Revive).When(spec::Trigger("combat party member dead")));
 
 // Option "boost", feral: Berserk when a burst is due
-inline constexpr auto BerserkRow = spec::Rows(spec::Cooldown("berserk").Instead("berserk").Option("boost"));
+inline constexpr auto BerserkRow = spec::Rows(spec::Cooldown("berserk", spec::CooldownUse::Damage).Option("boost"));
 
 // Option "aoe": Hurricane on three enemies (the base ends its channel once the row's count no longer holds, CF.81)
 inline constexpr auto HurricaneRows = spec::Rows(spec::Aoe("hurricane", spec::Centre::Ground, 3).Option("aoe"));

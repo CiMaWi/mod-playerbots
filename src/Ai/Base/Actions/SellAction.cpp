@@ -20,7 +20,6 @@
 #include "PlannerService.h"
 #include "Playerbots.h"
 #include "ProfessionRules.h"
-#include "PvpGearMgr.h"
 
 namespace
 {
@@ -250,8 +249,7 @@ VendorSale SellAction::ReadSale()
         if (first)
             walk->second = {KeepsOf(proto), CarriedCount(proto->ItemId)};
 
-        WorldTravel::SaleAnswer const answer =
-            walk->second.Take(item->GetCount(), PvpGearMgr::Instance().IsWornItem(bot, item));
+        WorldTravel::SaleAnswer const answer = walk->second.Take(item->GetCount());
         if (answer.Why == WorldTravel::SaleKeep::None)
         {
             if (WorldTravel::InGeneralSlot(bot, item) &&
@@ -278,9 +276,8 @@ void SellAction::Sell(Item* item, bool force)
     uint32 itemId = item->GetEntry();
     ItemTemplate const* proto = item->GetTemplate();
 
-    // A forced sale (a chat order) skips the keeps, never a worn PvP item or a displaced PvE item
-    WorldTravel::SaleKeeps keeps = force ? WorldTravel::SaleKeeps{} : KeepsOf(proto);
-    keeps.Worn = PvpGearMgr::Instance().IsWornItem(bot, item);
+    // A forced sale (a chat order) skips the keeps
+    WorldTravel::SaleKeeps const keeps = force ? WorldTravel::SaleKeeps{} : KeepsOf(proto);
 
     uint32 const countToSell = WorldTravel::SaleOf(keeps, item->GetCount(), CarriedCount(itemId)).Sell;
     if (!countToSell)

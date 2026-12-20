@@ -30,7 +30,6 @@
 
 using ai::buff::BuffBelowRefreshTarget;
 using ai::buff::MakeAuraQualifierForBuff;
-using ai::spell::HasSpellOrCategoryCooldown;
 
 CastSpellAction::CastSpellAction(PlayerbotAI* botAI, std::string const spell)
     : Action(botAI, spell), spell(spell), range(botAI->GetRange("spell")) {}
@@ -363,6 +362,8 @@ Value<Unit*>* CastSpellOnEnemyHealerAction::GetTargetValue()
 
 Value<Unit*>* CastSnareSpellAction::GetTargetValue() { return context->GetValue<Unit*>("snare target", spell); }
 
+Value<Unit*>* CastRelieveSpellAction::GetTargetValue() { return context->GetValue<Unit*>("relieve target", spell); }
+
 Value<Unit*>* CastCrowdControlSpellAction::GetTargetValue() { return context->GetValue<Unit*>("cc target", getName()); }
 
 bool CastCrowdControlSpellAction::Execute(Event /*event*/) { return botAI->CastSpell(getName(), GetTarget()); }
@@ -389,18 +390,6 @@ bool CastVehicleSpellAction::Execute(Event /*event*/)
     return botAI->CastVehicleSpell(spellId, GetTarget());
 }
 
-bool CastEveryManForHimselfAction::isPossible()
-{
-    uint32 spellId = AI_VALUE2(uint32, "spell id", spell);
-    return spellId && !HasSpellOrCategoryCooldown(bot, spellId);
-}
-
-bool CastWillOfTheForsakenAction::isPossible()
-{
-    uint32 spellId = AI_VALUE2(uint32, "spell id", spell);
-    return spellId && !HasSpellOrCategoryCooldown(bot, spellId);
-}
-
 Value<Unit*>* BuffOnMainTankAction::GetTargetValue() { return context->GetValue<Unit*>("main tank", spell); }
 
 bool CastDebuffSpellAction::isUseful()
@@ -414,8 +403,8 @@ bool CastDebuffSpellAction::isUseful()
 
     // G4d: a CC that takes control (freezing trap, wyvern sting) on a player's unit controls it whatever its health;
     // the life time is for damage over time, roots, silences and PvE crowd control. G4d-c: only where the Cc tactic
-    // acts (Playerbots.Tactics.Enable, Tactics.Cc.Scope); elsewhere, and with the tactics off (the default), the life
-    // time applies to every debuff as before G4d
+    // acts (every arena, CF.338; elsewhere by the mask and Tactics.Cc.Scope); elsewhere the life time applies to every
+    // debuff as before G4d
     if (target->GetCharmerOrOwnerPlayerOrPlayerItself() && botAI->TacticEnabledHere(TacticId::Cc))
     {
         SpellInfo const* const info = sSpellMgr->GetSpellInfo(AI_VALUE2(uint32, "spell id", spell));

@@ -99,20 +99,6 @@ public:
     bool IsActive() override;
 };
 
-// Boost Triggers
-
-class HeroismTrigger : public BoostTrigger
-{
-public:
-    HeroismTrigger(PlayerbotAI* botAI) : BoostTrigger(botAI, "heroism") {}
-};
-
-class BloodlustTrigger : public BoostTrigger
-{
-public:
-    BloodlustTrigger(PlayerbotAI* botAI) : BoostTrigger(botAI, "bloodlust") {}
-};
-
 class ElementalMasteryTrigger : public BuffTrigger
 {
 public:
@@ -130,12 +116,6 @@ public:
 
 private:
     time_t lastSpiritWalkTime = 0;
-};
-
-class FireElementalTotemTrigger : public BoostTrigger
-{
-public:
-    FireElementalTotemTrigger(PlayerbotAI* botAI) : BoostTrigger(botAI, "fire elemental totem") {}
 };
 
     // CC, Interrupt, and Dispel Triggers

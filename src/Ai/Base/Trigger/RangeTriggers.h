@@ -90,6 +90,8 @@ class EnemyOutOfSpellRangeTrigger : public OutOfRangeTrigger
 {
 public:
     EnemyOutOfSpellRangeTrigger(PlayerbotAI* botAI);
+
+    bool IsActive() override;
 };
 
 class PartyMemberToHealOutOfSpellRangeTrigger : public OutOfRangeTrigger
@@ -98,7 +100,8 @@ public:
     PartyMemberToHealOutOfSpellRangeTrigger(PlayerbotAI* botAI);
 
     bool IsActive() override;
-    std::string const GetTargetName() override { return "party member to heal"; }
+    // CF.324: the pick's draw, else its patient
+    std::string const GetTargetName() override { return "party member to heal reach"; }
 };
 
 class FarFromMasterTrigger : public Trigger

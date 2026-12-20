@@ -6,10 +6,13 @@
 
 #include "RangeTriggers.h"
 #include "MoveSplineInit.h"
+#include "PartyMemberValue.h"
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
 #include "ServerFacade.h"
 #include "SharedDefines.h"
+#include "ReachRule.h"
+#include "Steering.h"
 
 bool EnemyTooCloseForSpellTrigger::IsActive()
 {
@@ -168,6 +171,14 @@ EnemyOutOfSpellRangeTrigger::EnemyOutOfSpellRangeTrigger(PlayerbotAI* botAI)
 {
 }
 
+// CF13f (FP4): out of the spell's range, or in it but out of the bot's sight (the layer's paced answer, no ray at each
+// check)
+bool EnemyOutOfSpellRangeTrigger::IsActive()
+{
+    Unit* target = AI_VALUE(Unit*, GetTargetName());
+    return target && (!bot->IsWithinCombatRange(target, distance + CONTACT_DISTANCE) || !Steering::Sees(botAI, target));
+}
+
 // bool EnemyOutOfSpellRangeTrigger::IsActive()
 // {
 //     Unit* target = AI_VALUE(Unit*, GetTargetName());
@@ -196,8 +207,9 @@ bool PartyMemberToHealOutOfSpellRangeTrigger::IsActive()
     if (!target)
         return false;
 
-    return target && (ServerFacade::instance().GetDistance2d(bot, target) > (distance + sPlayerbotAIConfig.ContactDistance) ||
-                      !bot->IsWithinLOSInMap(target));
+    return target &&
+           (ServerFacade::instance().GetDistance2d(bot, target) > (distance + sPlayerbotAIConfig.ContactDistance) ||
+            !PartyMemberValue::CastSees(bot, target));
 }
 
 PartyMemberToHealOutOfSpellRangeTrigger::PartyMemberToHealOutOfSpellRangeTrigger(PlayerbotAI* botAI)
@@ -226,9 +238,8 @@ bool TooCloseToPlayerWithDebuffTrigger::TooCloseToPlayerWithDebuff(uint32 spellI
 
     std::vector<Player*> debuffedPlayers;
 
-    for (GroupReference* gref = group->GetFirstMember(); gref; gref = gref->next())
+    for (Player* player : ReachRule::MembersInReach(bot))
     {
-        Player* player = gref->GetSource();
         if (player && player->IsAlive() && player->HasAura(spellId))
         {
             debuffedPlayers.push_back(player);
@@ -262,9 +273,8 @@ bool TooFarFromPlayerWithAuraTrigger::TooFarFromPlayerWithAura(uint32 spellId, f
 
     std::vector<Player*> debuffedPlayers;
 
-    for (GroupReference* gref = group->GetFirstMember(); gref; gref = gref->next())
+    for (Player* player : ReachRule::MembersInReach(bot))
     {
-        Player* player = gref->GetSource();
         if (player && player->IsAlive() && player->HasAura(spellId) &&
             (selfInclude || (!selfInclude && player->GetGUID() != bot->GetGUID())))
         {

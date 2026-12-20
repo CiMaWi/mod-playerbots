@@ -30,8 +30,7 @@ inline constexpr spec::ExtraRoles TrapWeave =
 
 // Survive and Dispel: Deterrence at low health, Feign Death on threat, Tranquilizing Shot on an enrage or a magic buff
 inline constexpr auto DefenceRows = spec::Rows(
-    spec::Defensive("deterrence", spec::HealthTier::Low),
-    spec::Defensive("feign death", spec::HealthTier::Low).Instead("medium threat"),
+    spec::Defensive("deterrence", spec::HealthTier::Low), spec::Shed("feign death"),
     spec::Dispel("tranquilizing shot", DispelOn::Enemy, DispelType::Magic).Instead("tranquilizing shot enrage"),
     spec::Dispel("tranquilizing shot", DispelOn::Enemy, DispelType::Magic));
 
@@ -46,21 +45,19 @@ inline constexpr auto PetRows = spec::Rows(spec::Pet("mend pet").Instead("hunter
 
 // The traps at an enemy in melee, ammunition, the mark, Rapid Fire and the mana aspect; Survival's Lock and Load rows
 // follow them
-inline constexpr auto UpkeepRows =
-    spec::Rows(spec::Spender("explosive trap").When(spec::Trigger("enemy within melee")),
-               spec::Spender("immolation trap").When(spec::Trigger("enemy within melee")),
-               // the ammunition the shots spend, equipped in the fight on a cast refused for it (CF.57, CF.78)
-               spec::Recover("equip upgrades packet action", spec::Resource::Ammo).When(spec::Trigger("no ammo")),
-               spec::Renewal("hunter's mark", Subject::TargetMine), spec::Cooldown("rapid fire").Instead("rapid fire"),
-               spec::Cooldown("readiness").Instead("rapid fire"),
-               spec::Renewal("aspect of the viper", Subject::Self).Instead("aspect of the viper"));
+inline constexpr auto UpkeepRows = spec::Rows(
+    spec::Spender("explosive trap").When(spec::Trigger("enemy within melee")),
+    spec::Spender("immolation trap").When(spec::Trigger("enemy within melee")),
+    // the ammunition the shots spend, equipped in the fight on a cast refused for it (CF.57, CF.78)
+    spec::Recover("equip upgrades packet action", spec::Resource::Ammo).When(spec::Trigger("no ammo")),
+    spec::Renewal("hunter's mark", Subject::TargetMine), spec::Cooldown("rapid fire", spec::CooldownUse::Damage),
+    spec::Cooldown("readiness", spec::CooldownUse::Reset).Instead("rapid fire"),
+    spec::Renewal("aspect of the viper", Subject::Self).Instead("aspect of the viper"));
 
 // Misdirection, the options' rows at their old places, the melee answers and the aspects, the snares last
 inline constexpr auto UtilityRows = spec::Rows(
-    spec::Cooldown("misdirection on main tank").Instead("low tank threat"),
-    spec::Control("scare beast on cc").Instead("scare beast").Option("cc"),
-    spec::Control("freezing trap on cc").Instead("freezing trap").Option("cc"),
-    spec::Aoe("volley", spec::Centre::Ground, 3).Option("aoe"),
+    spec::Redirect("misdirection on main tank"), spec::Control("scare beast on cc"),
+    spec::Control("freezing trap on cc"), spec::Aoe("volley", spec::Centre::Ground, 3).Option("aoe"),
     spec::Spender("mongoose bite").When(spec::Trigger("enemy within melee")),
     spec::Spender("raptor strike").When(spec::Trigger("enemy within melee")),
     spec::Aoe("multi-shot", spec::Centre::Target, 2).Option("aoe"),

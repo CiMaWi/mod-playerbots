@@ -50,6 +50,7 @@
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
+#include "PvpGearMgr.h"
 #include "QuestDef.h"
 #include "QuestIndex.h"
 #include "RouteService.h"
@@ -503,6 +504,7 @@ bool NewRpgInternal::StartErrand(PlayerbotAI* botAI, ErrandOrder const& order)
     UpkeepNeeds::Need const* riding = nullptr;  // one rank per trip, the lowest the funded gold pays
     UpkeepNeeds::Need const* weapon = nullptr;  // one weapon skill per trip, the first the funded gold pays
     UpkeepNeeds::Need const* pet = nullptr;     // a hunter without a pet: the beast to tame (WU21b)
+    UpkeepNeeds::Need const* pvp = nullptr;     // one PvP item per trip, the pick of the largest gain (WLO6b)
     bool const buysAtVendors = BuysAtVendors(botAI);
     // One profession learn or rank per trip (WR4b); a tool is a stock need, bought by the shop errand (WR5b)
     // A need whose share buys nothing puts no stop on the trip (UpkeepNeeds::StopBuys, PN.34)
@@ -539,6 +541,8 @@ bool NewRpgInternal::StartErrand(PlayerbotAI* botAI, ErrandOrder const& order)
             weapon = &need;
         else if (!pet && buysAtVendors && UpkeepNeeds::PetErrandDue(need) && UpkeepNeeds::StopBuys(need))
             pet = &need;
+        else if (!pvp && buysAtVendors && UpkeepNeeds::PvpErrandDue(need))
+            pvp = &need;
         Planner::StockMask const bit = Planner::StockBit(need.stock);
         if (!need.due || !UpkeepNeeds::StockPayable(need) || (dueInReach & bit))
             continue;
@@ -617,6 +621,20 @@ bool NewRpgInternal::StartErrand(PlayerbotAI* botAI, ErrandOrder const& order)
                 }
         snapshot.Riding = {riding->item, mountVendor, riding->trainer != 0};
     }
+    if (pvp)
+    {
+        // The PvP item at the nearest vendor in reach that sells it at its price (the pick named the nearest spawn
+        // on the map; another entry may stand nearer the bot now), else the pick's vendor
+        uint32 pvpVendor = pvp->vendor;
+        std::vector<uint32> const& sellers = PvpGearMgr::Instance().VendorsOf(pvp->item);
+        for (std::pair<float, Planner::Service const*> const& vendor : inReach)
+            if (std::find(sellers.begin(), sellers.end(), vendor.second->entry) != sellers.end())
+            {
+                pvpVendor = vendor.second->entry;
+                break;
+            }
+        snapshot.Pvp = {pvp->item, pvpVendor};
+    }
     if (weapon)
         snapshot.Weapon = {weapon->item};
     if (profession)
@@ -633,6 +651,7 @@ bool NewRpgInternal::StartErrand(PlayerbotAI* botAI, ErrandOrder const& order)
     Planner::StockMask dueTaken = 0;
     bool repairTaken = false;
     bool mountTaken = false;
+    bool pvpTaken = false;
     for (std::pair<float, Planner::Service const*> const& vendor : inReach)
     {
         uint32 const entry = vendor.second->entry;
@@ -642,10 +661,12 @@ bool NewRpgInternal::StartErrand(PlayerbotAI* botAI, ErrandOrder const& order)
         bool const repairs = creature && (creature->npcflag & UNIT_NPC_FLAG_REPAIR);
         bool const repairStop = repairing && repairs;
         bool const mountStop = snapshot.Riding.MountVendor && entry == snapshot.Riding.MountVendor;
-        // A stop answers a need only when it covers a due kind, repairs while a repair presses, or sells the mount
-        bool const answers = (covers & dueKinds) || repairStop || mountStop;
-        bool const answersNew =
-            (covers & dueKinds & ~dueTaken) || (repairStop && !repairTaken) || (mountStop && !mountTaken);
+        bool const pvpStop = snapshot.Pvp.Vendor && entry == snapshot.Pvp.Vendor;
+        // A stop answers a need only when it covers a due kind, repairs while a repair presses, sells the mount or
+        // the PvP item
+        bool const answers = (covers & dueKinds) || repairStop || mountStop || pvpStop;
+        bool const answersNew = (covers & dueKinds & ~dueTaken) || (repairStop && !repairTaken) ||
+                                (mountStop && !mountTaken) || (pvpStop && !pvpTaken);
         std::size_t& count = answers ? needStops : plainStops;
         if (count >= VENDOR_STOPS && !answersNew)
             continue;
@@ -653,6 +674,7 @@ bool NewRpgInternal::StartErrand(PlayerbotAI* botAI, ErrandOrder const& order)
         dueTaken |= static_cast<Planner::StockMask>(covers & dueKinds);
         repairTaken = repairTaken || repairStop;
         mountTaken = mountTaken || mountStop;
+        pvpTaken = pvpTaken || pvpStop;
         ++count;
         snapshot.Stops.push_back(
             {entry, ErrandPlaceOf(*vendor.second), WorldTravel::VendorServices(snapshot, entry, repairs, covers)});

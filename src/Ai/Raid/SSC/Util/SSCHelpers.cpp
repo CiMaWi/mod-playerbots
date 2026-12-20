@@ -1169,13 +1169,14 @@ std::vector<GameObject*> GetUsableVashjGenerators(Map* map)
     if (!map)
         return generators;
 
+    std::vector<GameObject*> objects;
     for (uint32 const spawnId : VASHJ_SHIELD_GENERATOR_SPAWN_IDS)
     {
-        auto const bounds = map->GetGameObjectBySpawnIdStore().equal_range(spawnId);
-        if (bounds.first == bounds.second)
+        map->GetGameObjectsBySpawnId(spawnId, objects);
+        if (objects.empty())
             continue;
 
-        GameObject* generator = bounds.first->second;
+        GameObject* generator = objects.front();
         // A used generator retains GO_STATE_READY.
         if (generator && !generator->HasGameObjectFlag(GO_FLAG_NOT_SELECTABLE))
             generators.push_back(generator);

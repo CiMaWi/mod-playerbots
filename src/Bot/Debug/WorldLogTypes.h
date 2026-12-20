@@ -76,7 +76,8 @@ enum class DecisionKind : uint8_t
                       // the worth, ref the asker
     Fight,            // awareness (AW57): the fight judgement's verdict changed (stay, leave), with its two ends
     Engine,           // combat foundation (CF9e): the engine rule's step (EngineRules.h): stuck_cast, noncombat_cast,
-                      // held, enter, wait, leave; reason the hold or the refusal, ref the unit's entry
+                      // held, enter, wait, leave, drop; reason the hold or the refusal, ref the unit's entry; stall
+                      // (CF.101): the flag on 5 min out of combat, reason the nearest creature's victim, value yards
     PlanMoment,       // questing-4 (QU35): a plan job asked for, choice its moment (first, situation, stall, other,
                       // status_end), reason the kind of the goal held, value the seconds since the bot's previous job
     Strength,         // strength (SG6): the choice at a checkpoint, choice the remedy or none, reason holds or why
@@ -100,9 +101,24 @@ enum class DecisionKind : uint8_t
     Earn,             // economy (EC4): the earning rate e a bot's rules read, at login (choice login) and at each
                       // closed hour of its income record (roll); reason own, stored or band; value e, alternatives
                       // the band's e and the record's minutes
+    CombatHold,       // casttrace (CF14b, CF.142): the crowd-control pick passed a unit over, choice the first failing
+                      // test's word, reason the tool, value the fight's danger; spell, guid; ref the unit's entry
+    CombatRelieve,    // casttrace (CF14d, CF.152): relieve's pick passed a unit over, combat_hold's layout (value 0)
+    BigCooldown,      // combat foundation (CF17b, CF.205): a big damage cooldown used or held (CooldownRules.h), choice
+                      // use or hold, reason the rule's word, value the judged danger; danger, skill, fight, place,
+                      // ready; ref the spell
+    ThreatHold,       // combat foundation (CF16a, CF.234): a grouped non-tank's threat hold per enemy (ThreatRules.h),
+                      // choice hold, wait or end, reason the line or the exit, value the share in %; notice or seconds;
+                      // ref the creature's entry
+    ThreatShift,      // combat foundation (CF16b, CF.258): a Shed or Redirect row due (ThreatRules ShedOf,
+                      // RedirectOf) with its spell ready, at the rising edge; choice shed or redirect, reason victim,
+                      // limit, pull or lead, value the share in %; ref the creature's entry
+    HealDraw,         // combat foundation (CF18c, CF.325): a heal pick's draw ended (an unseen member the heal reach
+                      // walked to see), choice end, reason seen, gone, other or contact, value its seconds; ref the
+                      // member's guid
 };
 
-constexpr size_t DECISION_KIND_COUNT = 52;
+constexpr size_t DECISION_KIND_COUNT = 58;
 // clang-format off: a grid of five words per line
 constexpr std::array<std::string_view, DECISION_KIND_COUNT> DECISION_KIND_WORDS = {
     "rpg_status",      "route",           "trip",            "errand",          "inn",
@@ -115,9 +131,10 @@ constexpr std::array<std::string_view, DECISION_KIND_COUNT> DECISION_KIND_WORDS 
     "leave",           "population",      "quest_field",     "assemble",        "offer",
     "fight",           "engine",          "plan_moment",     "strength",        "qgroup",
     "share",           "follow",          "dungeon",         "walk",            "recover",
-    "take",            "earn"};
+    "take",            "earn",            "combat_hold",     "combat_relieve",  "big_cooldown",
+    "threat_hold",     "threat_shift",    "heal_draw"};
 // clang-format on
-static_assert(static_cast<size_t>(DecisionKind::Earn) + 1 == DECISION_KIND_COUNT, "a word for every decision kind");
+static_assert(static_cast<size_t>(DecisionKind::HealDraw) + 1 == DECISION_KIND_COUNT, "a word for every decision kind");
 
 // The alternatives a row holds (the last two came with awareness AT2a, their columns after `ref`); Offer keeps the
 // best OFFERED_ALTERNATIVES

@@ -46,10 +46,11 @@ enum class ErrandKind : uint8_t
     Stable,        // a hunter stores an unwanted pet at a stable master, then tames a wanted one (upkeep WU21c)
     Profession,    // a profession, its next rank or a recipe at a profession trainer (professions plan)
     Craft,         // a craft at a station: an anvil, a forge or a fire (professions plan)
-    Auction        // listing and buying at an auctioneer (auction plan)
+    Auction,       // listing and buying at an auctioneer (auction plan)
+    PvpGear        // a PvP item bought at a PvP vendor into the PvP set (loadouts WLO6b)
 };
-constexpr uint8_t ERRAND_KIND_COUNT = 18;
-static_assert(static_cast<uint8_t>(ErrandKind::Auction) + 1 == ERRAND_KIND_COUNT, "a count for every errand kind");
+constexpr uint8_t ERRAND_KIND_COUNT = 19;
+static_assert(static_cast<uint8_t>(ErrandKind::PvpGear) + 1 == ERRAND_KIND_COUNT, "a count for every errand kind");
 
 inline char const* ErrandKindName(ErrandKind kind)
 {
@@ -91,6 +92,8 @@ inline char const* ErrandKindName(ErrandKind kind)
             return "craft";
         case ErrandKind::Auction:
             return "auction";
+        case ErrandKind::PvpGear:
+            return "pvp_gear";
     }
     return "other";
 }
@@ -110,8 +113,9 @@ constexpr uint32_t SERVICE_WEAPON_MASTER = 1u << 10;  // teaches the weapon skil
 constexpr uint32_t SERVICE_PROFESSION_TRAINER = 1u << 12;  // teaches the bot's professions (professions plan)
 constexpr uint32_t TRAINER_SERVICES =
     SERVICE_TRAINER | SERVICE_RIDING_TRAINER | SERVICE_WEAPON_MASTER | SERVICE_PROFESSION_TRAINER;
-// A vendor that sells the bot a stock kind: the kind's bit (Planner::StockBit, 16 bits) from this bit on
-constexpr uint32_t SERVICE_STOCK_SHIFT = 16;
+// A vendor that sells the bot a stock kind: the kind's bit (Planner::StockBit) from this bit on; 15 bits are left
+// for the kinds (9 used), the services below take bits 0 to 16
+constexpr uint32_t SERVICE_STOCK_SHIFT = 17;
 
 constexpr uint32_t StockServices(uint16_t stockKinds)
 {
@@ -122,13 +126,15 @@ constexpr uint32_t SERVICE_BANKER = 1u << 9;
 constexpr uint32_t SERVICE_STABLE_MASTER = 1u << 11;  // keeps a hunter's pets (WU21c)
 constexpr uint32_t SERVICE_STATION = 1u << 13;        // a crafting station the bot's craft needs (professions plan)
 constexpr uint32_t SERVICE_AUCTIONEER = 1u << 14;     // an auctioneer: the one house every auctioneer serves (WA.9)
-constexpr uint32_t SERVICE_SUPPLY_VENDOR = 1u << 15;  // sells a lagging craft's vendor-sold reagents (economy EC15a)
+constexpr uint32_t SERVICE_PVP_VENDOR = 1u << 15;     // sells the PvP item the bot buys (loadouts WLO6b)
+constexpr uint32_t SERVICE_SUPPLY_VENDOR = 1u << 16;  // sells a lagging craft's vendor-sold reagents (economy EC15a)
 // Every service has a bit of its own: two services merged onto one bit fail here
 constexpr uint32_t SERVICE_BITS[] = {
     SERVICE_QUEST_ENDER,        SERVICE_VENDOR,  SERVICE_REPAIR,         SERVICE_INNKEEPER,
     SERVICE_FLIGHT_MASTER,      SERVICE_TRAINER, SERVICE_RIDING_TRAINER, SERVICE_MOUNT_VENDOR,
     SERVICE_WEAPON_MASTER,      SERVICE_MAILBOX, SERVICE_BANKER,         SERVICE_STABLE_MASTER,
-    SERVICE_PROFESSION_TRAINER, SERVICE_STATION, SERVICE_AUCTIONEER,     SERVICE_SUPPLY_VENDOR};
+    SERVICE_PROFESSION_TRAINER, SERVICE_STATION, SERVICE_AUCTIONEER,     SERVICE_PVP_VENDOR,
+    SERVICE_SUPPLY_VENDOR};
 constexpr bool ServiceBitsDistinct()
 {
     uint32_t seen = 0;
@@ -328,6 +334,13 @@ struct StableAt
     ErrandPlace Place;   // its spawn
 };
 
+// The PvP item the bot buys (UpkeepNeeds' PvP gear need, PvpErrandDue: loadouts WLO6b); Item 0 = none
+struct PvpAt
+{
+    uint32_t Item = 0;
+    uint32_t Vendor = 0;  // the vendor entry that sells it at its price, the nearest in reach
+};
+
 // What the providers read: filled on the bot's map thread, never a Player
 struct ErrandSnapshot
 {
@@ -368,6 +381,7 @@ struct ErrandSnapshot
     CraftAt Craft;            // one station per trip
     PetAt Pet;
     StableAt Stable;
+    PvpAt Pvp;  // one PvP item per trip, the pick of the largest gain
     // The auction plan (WA3b fills the stock, WA4b the wanted lines)
     uint32_t AuctionStockWorth = 0;   // copper listing the bag stock fetches above a vendor's payout (CarriedKeeps)
     uint32_t AuctionWantedWorth = 0;  // copper the wanted lines of its buy list are worth to it
@@ -422,6 +436,8 @@ inline uint32_t VendorServices(ErrandSnapshot const& snapshot, uint32_t vendorEn
         services |= SERVICE_REPAIR;
     if (snapshot.Riding.MountVendor && vendorEntry == snapshot.Riding.MountVendor)
         services |= SERVICE_MOUNT_VENDOR;
+    if (snapshot.Pvp.Vendor && vendorEntry == snapshot.Pvp.Vendor)
+        services |= SERVICE_PVP_VENDOR;
     return services;
 }
 
@@ -517,6 +533,23 @@ inline void ProvideRiding(ErrandSnapshot const& snapshot, std::vector<ErrandOffe
 
     offer.Service = SERVICE_MOUNT_VENDOR;
     offer.Target = snapshot.Riding.MountVendor;
+    offers.push_back(offer);
+}
+
+// A PvP item (loadouts WLO6b, PLAN 3.5): due once the bot holds its honor, arena points and the funded gold, one trip
+// to the vendor that sells it; the visit buys it into the PvP set
+inline void ProvidePvpGear(ErrandSnapshot const& snapshot, std::vector<ErrandOffer>& offers)
+{
+    if (!snapshot.Pvp.Item || !snapshot.Pvp.Vendor)
+        return;
+
+    ErrandOffer offer;
+    offer.Kind = ErrandKind::PvpGear;
+    offer.Service = SERVICE_PVP_VENDOR;
+    offer.WorthCopper = DueWorth(snapshot.Rates);
+    offer.Id = snapshot.Pvp.Item;
+    offer.Target = snapshot.Pvp.Vendor;
+    offer.Due = true;
     offers.push_back(offer);
 }
 
@@ -1033,6 +1066,7 @@ inline std::vector<ProviderRow> const& TravelProviders()
         {ErrandKind::Shop, "shop", &ProvideShopping},
         {ErrandKind::Train, "train", &ProvideTraining},
         {ErrandKind::Ride, "ride", &ProvideRiding},
+        {ErrandKind::PvpGear, "pvp_gear", &ProvidePvpGear},
         {ErrandKind::Weapon, "weapon", &ProvideWeaponMaster},
         {ErrandKind::Profession, "profession", &ProvideProfession},
         {ErrandKind::Tame, "tame", &ProvideTame},

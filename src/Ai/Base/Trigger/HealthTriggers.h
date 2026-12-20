@@ -11,6 +11,7 @@
 #include "Trigger.h"
 #include <stdexcept>
 
+class PartyMemberToHeal;
 class PlayerbotAI;
 
 class ValueInRangeTrigger : public Trigger
@@ -108,6 +109,12 @@ public:
     }
 
     std::string const GetTargetName() override { return "party member to heal"; }
+    // CF.270: the pick's urgency (its predicted health held in its effective tier's band), one Get of the value
+    bool IsActive() override;
+    float GetValue() override;
+
+private:
+    PartyMemberToHeal* _heal = nullptr;
 };
 
 class PartyMemberCriticalHealthTrigger : public PartyMemberLowHealthTrigger

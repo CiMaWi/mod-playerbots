@@ -19,13 +19,13 @@
 #include "GearWorthInput.h"
 #include "Item.h"
 #include "ItemUsageValue.h"
+#include "LoadoutSwap.h"
 #include "ObjectMgr.h"
 #include "PlannerService.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
-#include "PvpGearMgr.h"
 #include "RandomPlayerbotMgr.h"
 
 static_assert(EQUIPMENT_SLOT_END == GearWorth::EQUIPMENT_SLOTS, "the pure rule numbers the core's equipment slots");
@@ -84,7 +84,7 @@ GearWorth::AuctionGear GearWorth::LinesAt(PlayerbotAI* botAI, AuctionIndex::Snap
     // equip pass would refuse
     if (!botAI->KeepsPossessions() ||
         (!sPlayerbotAIConfig.AutoEquipUpgradeLoot && !sRandomPlayerbotMgr.IsRandomBot(bot)) ||
-        PvpGearMgr::Instance().IsWorn(bot))
+        Loadout::GearUpkeepHeld(bot))
         return out;
     // A test's filter naming no weapon or armour asks nothing of gear: no line and no no_offer row
     if (!only.empty() && std::none_of(only.begin(), only.end(),

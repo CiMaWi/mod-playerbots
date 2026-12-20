@@ -23,12 +23,10 @@ struct Requirement
     char const* Update;  // the update file's name without .sql
 };
 
-inline constexpr std::array<Requirement, 29> Requirements = {{
+inline constexpr std::array<Requirement, 28> Requirements = {{
     {"playerbots_bot_profile", "", "2026_10_23_00_playerbots_bot_profile"},
     {"playerbots_acquaintance", "", "2026_10_25_00_playerbots_acquaintance"},
     {"playerbots_ladder_roster", "", "2026_10_26_00_playerbots_ladder_roster"},
-    {"playerbots_pvp_loadout", "", "2026_10_26_01_playerbots_pvp_gear"},
-    {"playerbots_pvp_worn", "", "2026_10_26_01_playerbots_pvp_gear"},
     {"playerbots_bot_profile", "percentile", "2026_10_27_00_playerbots_bot_profile_percentile"},
     {"playerbots_bot_traits", "", "2026_11_09_00_playerbots_bot_traits"},
     {"playerbots_quest_stats", "", "2026_11_09_01_playerbots_quest_stats"},
@@ -53,6 +51,7 @@ inline constexpr std::array<Requirement, 29> Requirements = {{
     {"playerbots_unreached_spawn", "", "2026_12_14_00_playerbots_unreached_spawn"},
     {"playerbots_dungeon_run", "", "2026_12_14_02_playerbots_dungeon_run"},
     {"playerbots_bot_earning", "", "2026_12_20_00_playerbots_bot_earning"},
+    {"playerbots_loadout_store", "", "2026_12_20_01_playerbots_loadout_store"},
 }};
 
 // A present table ("table") or column ("table.column"), as the startup query fills the set

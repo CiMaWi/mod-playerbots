@@ -15,7 +15,7 @@ struct ConfigFamily;
 // The numbers of the Fake tactic (Playerbots.Tactics.Fake.*, G5e), read once at config load
 // (PlayerbotAIConfig::TacticFake); the initial values are the conf.dist defaults (proposals). Kept apart from
 // NaturalCast.h so that the policy can change without rebuilding every PlayerbotAIConfig.h user.
-// Fake casts (G5e; Playerbots.Tactics.Fake.Enable, scope Arena,Battleground,World). With it on, a bot from
+// Fake casts (G5e; the Fake tactic in the bot's mask, scope Arena,Battleground,World). With it on, a bot from
 // KnownFromSkill (Knowledge) that starts a kickable cast of at least MinCastMs sees whether an enemy player of its
 // fight could kick it (its class has a kick aimed at one enemy; it is within that kick's reach (melee 5, Wind Shear
 // 25, Counterspell and Silence 30, Silencing Shot 35 yards) capped at KickerRangeYards, plus KickerRangeSlackYards;

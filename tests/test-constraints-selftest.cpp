@@ -48,6 +48,7 @@ struct Order
     std::uint32_t aboard{0};
     std::optional<int> aboardAt;  // the order's deck offset (TravelCrossing::Spot): its identity is enough here
     std::uint32_t quest{0};
+    std::uint32_t tactics{0};
     bool field{false};
     float minutes{0.0f};
     float detour{0.0f};
@@ -87,6 +88,7 @@ struct ModelUnits
     bool clientLog{false};  // the quest log keeps a client's 25 slots
     bool slowed{false};     // slow: the snare on the bot (renewed only while no flight is under way)
     bool fleeing{false};
+    bool tacticStrategies{false};  // tactics: the set's strategies in the engines
     int applies{0};
 };
 
@@ -119,12 +121,13 @@ void ApplySlow(ModelUnits& units)
         units.slowed = true;
 }
 void UndoSlow(ModelUnits& units) { units.slowed = false; }
+void ApplyTactics(ModelUnits& units) { units.tacticStrategies = true; }
+void UndoTactics(ModelUnits& units) { units.tacticStrategies = false; }
 
-constexpr StateOps<ModelUnits> MODEL_OPS[] = {{NOFIGHT, ApplyNoFight, UndoNoFight},
-                                              {NODAMAGE, ApplyNoDamage, UndoNoDamage},
-                                              {CASTTRACE, ApplyTrace, UndoTrace},
-                                              {CLIENTLOG, ApplyLog, UndoLog},
-                                              {SLOW, ApplySlow, UndoSlow}};
+constexpr StateOps<ModelUnits> MODEL_OPS[] = {
+    {NOFIGHT, ApplyNoFight, UndoNoFight}, {NODAMAGE, ApplyNoDamage, UndoNoDamage},
+    {CASTTRACE, ApplyTrace, UndoTrace},   {CLIENTLOG, ApplyLog, UndoLog},
+    {SLOW, ApplySlow, UndoSlow},          {TACTICS, ApplyTactics, UndoTactics}};
 static_assert(Covered(MODEL_OPS) == APPLIED, "the model covers every applied row");
 
 struct ModelBot
@@ -267,6 +270,11 @@ bool RowWorks(Row const& row)
         KeepStates(MODEL_OPS, freed, SLOW);
         return applied.slowed && !applied.god && !applied.botImmune && !units.slowed && !freed.slowed;
     }
+    // tactics (CF.335): its apply puts the set's strategies in, its undo takes them out; the hold never sets it and
+    // it ends no status
+    if (name == "tactics")
+        return applied.tacticStrategies && !applied.god && !applied.botImmune && !units.tacticStrategies &&
+               (TACTICS & HOLD) == 0 && !EndsStatus(0, TACTICS);
     // Fails only in the air and past the leg's middle; no other row fails a fly leg; nothing on the bot changes
     bool const untouched = !applied.god && !applied.botImmune && !applied.petImmune && applied.applies == 0;
     bool const failsRight = FlyLegFails(row.bit, 50.0f, 100.0f, true) && FlyLegFails(row.bit, 90.0f, 100.0f, true) &&
@@ -475,17 +483,29 @@ bool RowWorks(Row const& row)
         return untouched && NearSpent(NEARSPENT) && NearSpent(HOLD | NEARSPENT) && !NearSpent(0) &&
                !NearSpent(STATES & ~NEARSPENT) && !NearSpent(HOLD) && (NEARSPENT & HOLD) == 0 &&
                !EndsStatus(0, NEARSPENT);
-    // Only firstfight prices the bot's fight at the first fight's default (awareness-3 AT61b): nothing on the bot
-    // changes, the hold never sets it, it ends no status
+    // Only firstfight prices the bot's fight at the first fight's default (awareness-3 AT61b) and leaves item use's
+    // big cooldown rule no hard fight remembered (combat-foundation CF.209): nothing on the bot changes, the hold
+    // never sets it, it ends no status
     if (name == "firstfight")
         return untouched && FirstFight(FIRSTFIGHT) && FirstFight(HOLD | FIRSTFIGHT) && !FirstFight(0) &&
                !FirstFight(STATES & ~FIRSTFIGHT) && !FirstFight(HOLD) && (FIRSTFIGHT & HOLD) == 0 &&
                !EndsStatus(0, FIRSTFIGHT);
-    // Only nooffer keeps the assembly offers from the bot's plan (economy EC2a): nothing on the bot changes, the hold
+    // Only pullwait holds the pull's wait (combat-foundation CF19a): nothing on the bot changes, the hold never sets
+    // it, it ends no status
+    if (name == "pullwait")
+        return untouched && PullWaitForced(PULLWAIT) && PullWaitForced(HOLD | PULLWAIT) && !PullWaitForced(0) &&
+               !PullWaitForced(STATES & ~PULLWAIT) && !PullWaitForced(HOLD) && (PULLWAIT & HOLD) == 0 &&
+               !EndsStatus(0, PULLWAIT);
+    // Only notaunt keeps the bot's Taunt rows off (combat-foundation CF.259): nothing on the bot changes, the hold
     // never sets it, it ends no status
-    if (name == "nooffer")
-        return untouched && !SeesOffers(NOOFFER) && !SeesOffers(HOLD | NOOFFER) && SeesOffers(0) &&
-               SeesOffers(STATES & ~NOOFFER) && SeesOffers(HOLD) && (NOOFFER & HOLD) == 0 && !EndsStatus(0, NOOFFER);
+    if (name == "notaunt")
+        return untouched && !Taunts(NOTAUNT) && !Taunts(HOLD | NOTAUNT) && Taunts(0) && Taunts(STATES & ~NOTAUNT) &&
+               Taunts(HOLD) && (NOTAUNT & HOLD) == 0 && !EndsStatus(0, NOTAUNT);
+    // A bot without rows asks for dungeon parties, one with other rows only under asks (test-tools-4 TV.8): nothing on
+    // the bot changes, the hold never sets it, it ends no status
+    if (name == "asks")
+        return untouched && MayAskDungeon(ASKS) && MayAskDungeon(0) && MayAskDungeon(HOLD | ASKS) &&
+               !MayAskDungeon(HOLD) && !MayAskDungeon(STATES & ~ASKS) && (ASKS & HOLD) == 0 && !EndsStatus(0, ASKS);
     // Only earnhour closes the income hour at each money change (economy EC4b): nothing on the bot changes, the hold
     // never sets it, it ends no status
     if (name == "earnhour")
@@ -608,6 +628,21 @@ void TestTable()
               Parse(" nofight, nodamage ").set == (NOFIGHT | NODAMAGE),
           "parse: commas or spaces between names");
     Check(Parse("").set == 0 && Parse("").bad.empty(), "parse: an empty list is no names, not an unknown one");
+    {
+        Order first;
+        first.on = TACTICS;
+        first.tactics = 5;
+        Order other;
+        other.on = NOFIGHT;
+        Merge(first, std::move(other));
+        Order later;
+        later.on = TACTICS;
+        later.tactics = 9;
+        Order swapped = first;
+        Merge(swapped, std::move(later));
+        Check(first.tactics == 5 && (first.on & TACTICS) && swapped.tactics == 9,
+              "tactics: a pending order keeps its set through another row's order, a later set wins (CF.335)");
+    }
     Check(Format(0) == "none" && Format(NOFIGHT | HEARTH) == "hearth,nofight", "format: none and table order");
     Check(Names() ==
               "planner, status, errand, hearth, noquest, nofight, nodamage, flyfail, flyabort, nodestroy, notaxi, "
@@ -615,8 +650,17 @@ void TestTable()
               "shortgiveup, walkflush, casttrace, anypath, shortavoid, agedeath, passive, nofactory, "
               "freewalk, often, noprofession, ghoststall, slowplan, noauction, joins, nomeet, leavehold, nogrind, "
               "holder, bidleast, bidworth, bidend, flipper, noretreat, asplayer, redirect, nodraw, quickorder, "
-              "clientlog, steer, slow, qgroups, takequest, noleave, nearspent, firstfight, nooffer, earnhour",
+              "clientlog, steer, slow, qgroups, takequest, noleave, nearspent, firstfight, pullwait, notaunt, "
+              "asks, earnhour, tactics",
           "names: every row for refusals");
+    // The offer rule (test-tools-4 TV.8): a free bot reads the offers with no crew, a bot under constraints its crew's
+    Check(ReadsOffer(0, 0, 0), "offers: a free bot reads an offer with no crew");
+    Check(!ReadsOffer(0, 0, 3), "offers: a free bot does not read a crew's offer");
+    Check(ReadsOffer(HOLD, 3, 3), "offers: a constrained bot reads its own crew's offer");
+    Check(!ReadsOffer(HOLD, 3, 4), "offers: a constrained bot does not read another crew's offer");
+    Check(!ReadsOffer(HOLD, 3, 0), "offers: a constrained bot with a crew does not read an offer with no crew");
+    Check(!ReadsOffer(HOLD, 0, 0), "offers: a constrained bot without a crew reads no offer");
+    Check(!ReadsOffer(ASKS, 0, 0) && ReadsOffer(ASKS, 3, 3), "offers: asks is a constraint like the others");
     Check(
         Parse("flyfail").set == FLYFAIL && Format(FLYFAIL | NOFIGHT) == "nofight,flyfail" && (FLY_FAILS & CHOICES) == 0,
         "fly rows: state rows (hold never sets them), parsed and formatted");
@@ -875,17 +919,18 @@ void TestWidth()
                       std::is_same_v<decltype(&GateOf), IdleGate (*)(Set)> &&
                       std::is_same_v<decltype(StateOps<ModelUnits>::bit), Set>,
                   "every step that carries a set takes 64 bits");
-    constexpr Set HIGH = Set{1} << 62;
+    constexpr Set HIGH = Set{1} << 62;  // the state row tactics (CF21c): no hold row
     constexpr Set TOP = Set{1} << 63;
-    static_assert(!((HIGH | TOP) & (CHOICES | STATES)), "bits 62 and 63 are no row's yet");
+    static_assert(HIGH == TACTICS && !(HIGH & CHOICES) && !(TOP & (CHOICES | STATES)),
+                  "bit 62 is the state row tactics, bit 63 no row's yet");
     Check(Next(0, HIGH | TOP, 0) == (HIGH | TOP) && Next(HIGH | TOP | NOFIGHT, 0, HIGH) == (TOP | NOFIGHT) &&
               Next(FREEWALK, HIGH, FREEWALK) == HIGH,
           "width: Next sets and clears bits 62 and 63 beside bit 31 and a low one");
     Check(!EndsStatus(0, HIGH | TOP) && EndsStatus(HIGH, HIGH | HEARTH) && !Releases(HIGH | TOP, 0) &&
               Releases(HIGH | ERRAND, HIGH) && FreesErrands(TOP | ERRAND, TOP) && GateOf(HIGH | TOP).planner,
           "width: a high bit is no hold row (no status end, no release); hold rows beside it read as before");
-    Check(Format(HIGH | TOP | NOFIGHT | FREEWALK) == "nofight,freewalk" && Format(HIGH) == "none",
-          "width: Format names the rows beside a high bit, which is no row yet");
+    Check(Format(HIGH | TOP | NOFIGHT | FREEWALK) == "nofight,freewalk,tactics" && Format(TOP) == "none",
+          "width: Format names the rows beside bit 63, which is no row yet");
     Order merged = On(HIGH | NOFIGHT);
     Merge(merged, Off(NOFIGHT));
     Check(merged.on == HIGH && merged.off == NOFIGHT, "width: Merge keeps an earlier high on bit");

@@ -8,6 +8,7 @@
 #define PLAYERBOTS_MOVEMENTACTIONS_H
 
 #include <cmath>
+#include <cstdint>
 #include <limits>
 
 #include "Action.h"
@@ -24,6 +25,11 @@ class WorldObject;
 
 struct Position;
 
+namespace Steering
+{
+enum class FightRow : std::uint8_t;
+}
+
 #define ANGLE_45_DEG (static_cast<float>(M_PI) / 4.f)
 #define ANGLE_90_DEG M_PI_2
 #define ANGLE_120_DEG (2.f * static_cast<float>(M_PI) / 3.f)
@@ -33,7 +39,37 @@ class MovementAction : public Action
 public:
     MovementAction(PlayerbotAI* botAI, std::string const name);
 
+    // FP2: the last Execute only switched a row of the fight source on: the layer moves the bot, the engine asks this
+    // action's multipliers about the row while it stays on, and its pass goes on to casts and attacks
+    bool Granted() const { return granted; }
+    Steering::FightRow GrantedRow() const { return grantedRow; }
+
 protected:
+    // FP2: in a fight, switches the row on (anchor 0 keeps the reach's) instead of a move; false outside a fight and
+    // where the layer orders nothing (Steering's cannot-order facts), and the caller moves as before
+    bool GrantFightRow(Steering::FightRow row, std::uint64_t anchorId);
+    bool granted = false;
+    Steering::FightRow grantedRow{};
+    // CF.326: why the last ReachCombatTo, MoveToLOS or MoveTo gave no move (the heal reach's casttrace row reads it)
+    enum class Refusal : std::uint8_t
+    {
+        None,
+        Map,         // the target is on another map
+        CannotMove,  // PlayerbotAI::CanMove says no
+        Sees,        // ReachCombatTo: in reach and the layer's sight memo sees the target
+        Mesh,        // the path's type (refusalDetail) is not one the call walks
+        NoLos,       // MoveToLOS: no point of the path (refusalDetail: their count) sees the target
+        Refused,     // MoveTo: the steering layer holds the bot's raw moves back
+        Duplicate,   // MoveTo: the last move's point again
+        Waiting,     // MoveTo: the last move of this priority or above still runs
+        Passenger,   // MoveTo: a vehicle seat that does not steer
+        NoHeight,    // MoveTo: no ground under the point
+        Here         // MoveTo: the bot stands at the point
+    };
+    Refusal refusal = Refusal::None;
+    uint32 refusalDetail = 0;
+    uint32 refusalPathType = 0;  // NoLos: the path's type
+    float refusalYards = 0.0f;   // NoLos: the path's last point to the target (yd)
     bool JumpTo(uint32 mapId, float x, float y, float z, MovementPriority priority = MovementPriority::MOVEMENT_NORMAL);
     bool MoveNear(uint32 mapId, float x, float y, float z, float distance = sPlayerbotAIConfig.ContactDistance,
                   MovementPriority priority = MovementPriority::MOVEMENT_NORMAL);
@@ -100,6 +136,9 @@ private:
     // The kind a move counts as in MoveTo(Unit*) and MoveTo (WT71): MoveToLOS sets Combat around its own move
     MeshMove::Kind meshKind = MeshMove::Kind::Other;
     bool meshSkip = false;  // the caller counted this move itself: MoveTo does not count it again
+    // The path ReachCombatTo found and shortened, set around its own MoveTo: that move walks it to its end without a
+    // search of its own, whose height probe finds the lake floor under a target on water (FP8)
+    Movement::PointsArray const* ownPath = nullptr;
     bool wasMovementRestricted = false;
     void DoMovePoint(Unit* unit, float x, float y, float z, bool generatePath, bool backwards);
 };
@@ -115,32 +154,16 @@ public:
     bool isUseful() override;
 };
 
-class FleeWithPetAction : public MovementAction
-{
-public:
-    FleeWithPetAction(PlayerbotAI* botAI) : MovementAction(botAI, "flee with pet") {}
-
-    bool Execute(Event event) override;
-};
-
+// The old raw path out of harmful ground, now an identity (CF.115): it moves nothing. The steering layer's danger
+// rule moves the bot; the layer asks the combat engine's multipliers about this action while areas are near, and the
+// encounter code's multipliers (dynamic_cast<AvoidAoeAction*>) answer for it.
 class AvoidAoeAction : public MovementAction
 {
 public:
-    AvoidAoeAction(PlayerbotAI* botAI, int moveInterval = 1000)
-        : MovementAction(botAI, "avoid aoe"), moveInterval(moveInterval)
-    {
-    }
+    AvoidAoeAction(PlayerbotAI* botAI) : MovementAction(botAI, "avoid aoe") {}
 
-    bool isUseful() override;
-    bool Execute(Event event) override;
-
-protected:
-    bool AvoidAuraWithDynamicObj();
-    bool AvoidGameObjectWithDamage();
-    bool AvoidUnitWithDamageAura();
-    time_t lastTellTimer = 0;
-    int lastMoveTimer = 0;
-    int moveInterval;
+    bool isUseful() override { return false; }
+    bool Execute(Event /*event*/) override { return false; }
 };
 
 class CombatFormationMoveAction : public MovementAction

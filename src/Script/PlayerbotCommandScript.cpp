@@ -67,12 +67,14 @@
 #include "LabCopies.h"
 #include "LadderMgr.h"
 #include "LightweightPerf.h"
+#include "Loadout.h"
 #include "MailCommands.h"
 #include "MapMgr.h"
 #include "MatchLog.h"
 #include "MatchTrace.h"
 #include "Matchmaker.h"
 #include "Metric.h"
+#include "MoveSplineInit.h"
 #include "NaturalTrace.h"
 #include "NewRpgAction.h"
 #include "ObjectAccessor.h"
@@ -236,10 +238,6 @@ public:
             {"show", TacticCommands::HandleShowCommand, SEC_GAMEMASTER, Console::Yes},
             {"stats", TacticCommands::HandleStatsCommand, SEC_GAMEMASTER, Console::Yes},
             {"selftest", TacticCommands::HandleSelftestCommand, SEC_GAMEMASTER, Console::Yes},
-            {"force", TacticCommands::HandleForceCommand, SEC_GAMEMASTER, Console::Yes},
-            {"moon", TacticCommands::HandleMoonCommand, SEC_GAMEMASTER, Console::Yes},
-            {"ensuretrinket", TacticCommands::HandleEnsureTrinketCommand, SEC_GAMEMASTER, Console::Yes},
-            {"interrupt", TacticCommands::HandleInterruptCommand, SEC_GAMEMASTER, Console::Yes},
             {"cover", playerbotsTacticsCoverCommandTable},
             {"jump", playerbotsTacticsJumpCommandTable},
         };
@@ -296,6 +294,7 @@ public:
             {"clearevent", HandleRouteClearEventCommand, SEC_GAMEMASTER, Console::Yes},
             {"release", HandleRouteReleaseCommand, SEC_GAMEMASTER, Console::Yes},
             {"constraint", HandleRouteConstraintCommand, SEC_GAMEMASTER, Console::Yes},
+            {"crew", HandleRouteCrewCommand, SEC_GAMEMASTER, Console::Yes},
             {"constraints", HandleRouteConstraintsCommand, SEC_PLAYER, Console::Yes},
             {"aboard", HandleRouteAboardCommand, SEC_GAMEMASTER, Console::Yes},
             {"quest", HandleRouteQuestCommand, SEC_GAMEMASTER, Console::Yes},
@@ -389,6 +388,7 @@ public:
             {"names", CombatNames::HandleNamesCommand, SEC_PLAYER, Console::Yes},
             {"table", SpecTableView::HandleTableCommand, SEC_PLAYER, Console::Yes},
             {"mark", HandleCombatMarkCommand, SEC_PLAYER, Console::Yes},
+            {"step", HandleCombatStepCommand, SEC_GAMEMASTER, Console::Yes},
         };
 
         // Living conversation LC8: what the conversation bridge reads of a bot (LC9 adds facts; learnflight is the
@@ -521,6 +521,8 @@ public:
             {"aw", playerbotsAwCommandTable},
             {"combat", playerbotsCombatCommandTable},
             {"fixture", Fixture::HandleCommand, SEC_GAMEMASTER, Console::Yes},
+            // Loadouts WLO1b: a bot's talent groups (read only)
+            {"loadout", Loadout::HandleCommand, SEC_GAMEMASTER, Console::Yes},
             {"watch", playerbotsWatchCommandTable},
             // Awareness-3 AT3b: a player's own scene recording (only reads the player and the world)
             {"scene", Scene::HandleCommand, SEC_PLAYER, Console::Yes},
@@ -1034,16 +1036,19 @@ public:
 
     // A test's constraint change (TestConstraints, functional tests): posted like a travel order, so the bot's map
     // thread applies it ahead of the AI's delays and writes a Constraint row
-    static void PostConstraints(PlayerbotAI* botAI, TestConstraints::Set on, TestConstraints::Set off)
+    static void PostConstraints(PlayerbotAI* botAI, TestConstraints::Set on, TestConstraints::Set off,
+                                uint32 tactics = 0)
     {
         TravelOrder order;
         order.on = on;
         order.off = off;
+        order.tactics = tactics;
         order.postedMs = getMSTime();
         TravelOrders::Post(botAI, std::move(order));
     }
 
-    // `playerbots route constraint <bot> <name>[,<name>..] on|off`: sets or clears any row of `route constraints`
+    // `playerbots route constraint <bot> <name>[,<name>..] on|off`: sets or clears any row of `route constraints`; the
+    // row tactics carries its set when turned on: `tactics=<name>+<name>` (CF.335)
     static bool HandleRouteConstraintCommand(ChatHandler* handler, PlayerIdentifier target, Tail rest)
     {
         PlayerbotAI* botAI = GetOnlineBotAI(handler, target);
@@ -1055,8 +1060,22 @@ public:
         size_t const cut = text.find_last_of(' ');
         std::string_view const state = cut == std::string_view::npos ? std::string_view() : text.substr(cut + 1);
         bool const on = state == "on";
-        TestConstraints::Parsed const parsed =
-            TestConstraints::Parse(cut == std::string_view::npos ? std::string_view() : text.substr(0, cut));
+        std::string list(cut == std::string_view::npos ? std::string_view() : text.substr(0, cut));
+        uint32 tacticSet = 0;
+        constexpr std::string_view TACTICS_KEY = "tactics=";
+        if (size_t const at = list.find(TACTICS_KEY); at != std::string::npos)
+        {
+            size_t const end = list.find_first_of(", ", at);
+            size_t const length = (end == std::string::npos ? list.size() : end) - at;
+            std::string error;
+            if (!ParseTacticSet(list.substr(at + TACTICS_KEY.size(), length - TACTICS_KEY.size()), tacticSet, error))
+            {
+                handler->SendErrorMessage("ROUTE constraint: {}", error);
+                return false;
+            }
+            list.replace(at, length, "tactics");
+        }
+        TestConstraints::Parsed const parsed = TestConstraints::Parse(list);
         if ((!on && state != "off") || (!parsed.set && parsed.bad.empty()))
         {
             handler->SendErrorMessage("Usage: .playerbots route constraint <bot> <name>[,<name>..] on|off; names: {}",
@@ -1068,9 +1087,28 @@ public:
             handler->SendErrorMessage("ROUTE constraint: unknown '{}' ({})", parsed.bad, TestConstraints::Names());
             return false;
         }
-        PostConstraints(botAI, on ? parsed.set : 0, on ? 0 : parsed.set);
+        if (on && (parsed.set & TestConstraints::TACTICS) && !tacticSet)
+        {
+            handler->SendErrorMessage("ROUTE constraint: tactics needs its set: tactics=<name>+<name> ({})",
+                                      TacticNameList());
+            return false;
+        }
+        PostConstraints(botAI, on ? parsed.set : 0, on ? 0 : parsed.set, on ? tacticSet : 0);
         handler->PSendSysMessage("ROUTE constraint: {} {} {} ordered", target.GetName(),
                                  TestConstraints::Format(parsed.set), std::string(state));
+        return true;
+    }
+
+    // `playerbots route crew <bot> <number>` (test-tools-4 TV.8): the bot's test crew, 0 for none; a bot under
+    // constraints reads only its crew's offers (TestConstraints::ReadsOffer). Written at once, as map threads read it
+    // atomically; a relog clears it with the constraints
+    static bool HandleRouteCrewCommand(ChatHandler* handler, PlayerIdentifier target, uint32 crew)
+    {
+        PlayerbotAI* botAI = GetOnlineBotAI(handler, target);
+        if (!botAI)
+            return false;
+        botAI->testCrew.store(crew, std::memory_order_relaxed);
+        handler->PSendSysMessage("ROUTE crew: {} {}", target.GetName(), crew);
         return true;
     }
 
@@ -1094,6 +1132,25 @@ public:
         }
         EventLog::Emit(botAI->GetBot(), EventLog::EventType::Mark, word.c_str(), id, amount);
         handler->PSendSysMessage("COMBAT mark: {} {} {} {}", target.GetName(), word, id, amount);
+        return true;
+    }
+
+    // `playerbots combat step <bot> <yards>`: a test's move (combat-foundation CFD1b), a bare spline along the bot's
+    // facing. A movement generator refuses to move a unit in a cast time, so no other order shows the core's cancel of
+    // a cast for the caster's own move
+    static bool HandleCombatStepCommand(ChatHandler* handler, PlayerIdentifier target, float yards)
+    {
+        PlayerbotAI* botAI = GetOnlineBotAI(handler, target);
+        if (!botAI)
+            return false;
+        Player* const bot = botAI->GetBot();
+        bot->GetMotionMaster()->Clear();
+        Movement::MoveSplineInit init(bot);
+        float const facing = bot->GetOrientation();
+        init.MoveTo(bot->GetPositionX() + yards * std::cos(facing), bot->GetPositionY() + yards * std::sin(facing),
+                    bot->GetPositionZ(), false, false);
+        init.Launch();
+        handler->PSendSysMessage("COMBAT step: {} {} yd", target.GetName(), yards);
         return true;
     }
 

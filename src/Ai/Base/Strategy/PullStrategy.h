@@ -82,7 +82,6 @@ class PossibleAddsStrategy : public Strategy
 public:
     PossibleAddsStrategy(PlayerbotAI* botAI) : Strategy(botAI) {}
 
-    void InitTriggers(std::vector<TriggerNode*>& triggers) override;
     std::string const getName() override { return "adds"; }
 };
 

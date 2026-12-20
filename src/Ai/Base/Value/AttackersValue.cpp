@@ -13,6 +13,7 @@
 #include "NewRpgInfo.h"
 #include "NewRpgSoughtTarget.h"
 #include "Playerbots.h"
+#include "ReachRule.h"
 #include "ReputationMgr.h"
 #include "ServerFacade.h"
 
@@ -67,18 +68,25 @@ GuidVector AttackersValue::Calculate()
         }
     }
 
-    // The bit (CF.88): a unit of this scan free of every control the predicate reads
+    // The bits (CF.88, CF.302 (4)): a unit of this scan free of every control the predicate reads; one under a control
+    // damage breaks (the trace's bit)
+    bool const wasFree = freeEnemy;
+    uint32 const nowMs = getMSTime();
     freeEnemy = false;
+    heldEnemy = false;
     for (ObjectGuid const guid : result)
     {
         Unit* unit = botAI->GetUnit(guid);
-        if (unit && EngineRules::FreeOfControl(unit->HasBreakableByDamageCrowdControlAura(),
-                                               unit->HasUnitState(UNIT_STATE_ISOLATED)))
-        {
-            freeEnemy = true;
+        if (!unit)
+            continue;
+        bool const held = CombatTarget::BreakableControl(botAI, unit);
+        heldEnemy = heldEnemy || held;
+        freeEnemy = freeEnemy || EngineRules::FreeOfControl(held, unit->HasUnitState(UNIT_STATE_ISOLATED));
+        if (freeEnemy && heldEnemy)
             break;
-        }
     }
+    if (freeEnemy && !wasFree)
+        freeOnMs = nowMs;
 
     return result;
 }
@@ -93,13 +101,37 @@ bool AttackersValue::FreeEnemy(PlayerbotAI* botAI)
     return value->freeEnemy;
 }
 
+namespace
+{
+AttackersValue* AttackersOf(PlayerbotAI* botAI)
+{
+    return dynamic_cast<AttackersValue*>(botAI->GetAiObjectContext()->GetValue<GuidVector>("attackers"));
+}
+}  // namespace
+
+int64 AttackersValue::StoredFreeAge(PlayerbotAI* botAI, uint32 nowMs)
+{
+    AttackersValue* value = botAI ? AttackersOf(botAI) : nullptr;
+    if (!value || !value->freeEnemy)
+        return -1;
+    return getMSTimeDiff(value->freeOnMs, nowMs);
+}
+
+void AttackersValue::StoredBits(PlayerbotAI* botAI, bool& heldBit, bool& freeBit)
+{
+    AttackersValue* value = botAI ? AttackersOf(botAI) : nullptr;
+    heldBit = value && value->heldEnemy;
+    freeBit = value && value->freeEnemy;
+}
+
 void AttackersValue::AddAttackersOf(Group* group, std::unordered_set<Unit*>& targets)
 {
-    Group::MemberSlotList const& groupSlot = group->GetMemberSlots();
-    for (Group::member_citerator itr = groupSlot.begin(); itr != groupSlot.end(); itr++)
+    if (!group)
+        return;
+
+    for (Player* member : ReachRule::MembersInReach(bot))
     {
-        Player* member = ObjectAccessor::FindPlayer(itr->guid);
-        if (!member || !member->IsAlive() || member == bot || member->GetMapId() != bot->GetMapId() ||
+        if (!member->IsAlive() || member == bot ||
             ServerFacade::instance().GetDistance2d(bot, member) > sPlayerbotAIConfig.SightDistance)
             continue;
 

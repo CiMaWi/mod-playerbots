@@ -21,12 +21,8 @@ using spec::Knows;
 using spec::NotKnows;
 
 inline constexpr auto FuryRows = spec::Rows(
-    // Survive
-    spec::Defensive("berserker rage", spec::HealthTier::Critical)
-        .Instead("fear sleep sap")
-        .Requires(Knows("whirlwind")),
-    // before Whirlwind, the Arms list's two answers to damage as it had them (CF.20): Retaliation while the bot's
-    // health is between medium and almost full (its action asks for two melee attackers, WARRIOR-03), the fear at
+    // Survive: before Whirlwind, the Arms list's two answers to damage as it had them (CF.20): Retaliation while the
+    // bot's health is between medium and almost full (its action asks for two melee attackers, WARRIOR-03), the fear at
     // critical health (WARRIOR-09)
     spec::Defensive("retaliation", spec::HealthTier::AlmostFull).Requires(NotKnows("whirlwind")),
     spec::Defensive("intimidating shout", spec::HealthTier::Critical).Requires(NotKnows("whirlwind")),
@@ -39,8 +35,11 @@ inline constexpr auto FuryRows = spec::Rows(
     spec::Form("berserker stance").Requires(Knows("whirlwind")),
     spec::MoveTool("charge", spec::Purpose::Close).Requires(NotKnows("whirlwind")),
     spec::MoveTool("intercept", spec::Purpose::Close).Requires(Knows("whirlwind")),
-    // Flight (awareness AS12b): the move tools, the racials, the hinders
-    race::RaceRows, FleeHamstringRow,
+    // Flight (awareness AS12b): the move tools, the class's freeing tools (Heroic Fury a root, CF.192) and the race's,
+    // the hinders
+    BerserkerRage.Requires(Knows("whirlwind")),
+    spec::MoveTool("heroic fury", spec::Purpose::Free).Frees(spec::MechanicMask(spec::Mechanic::Root)), race::RaceRows,
+    FleeHamstringRow,
     // Rotation
     spec::Spender("victory rush").When(spec::Trigger("victory rush")),
     // the old trigger also skips the shout when a stronger attack power buff is on the bot
@@ -57,8 +56,8 @@ inline constexpr auto FuryRows = spec::Rows(
     spec::Aoe("thunder clap", spec::Centre::Self, 2).Option("aoe").Requires(NotKnows("whirlwind")),
     spec::Aoe("demoralizing shout without life time check", spec::Centre::Self, 2).Option("aoe"),
     spec::Aoe("cleave", spec::Centre::Target, 2).Option("aoe"),
-    spec::Recover("bloodrage", spec::Resource::Rage).When(spec::Trigger("bloodrage")),
-    spec::Cooldown("death wish").Instead("death wish"), spec::Cooldown("recklessness").Instead("recklessness"),
+    spec::Recover("bloodrage", spec::Resource::Rage).When(spec::Trigger("bloodrage")), race::RaceCooldownRows,
+    spec::Cooldown("death wish", spec::CooldownUse::Damage), spec::Cooldown("recklessness", spec::CooldownUse::Damage),
     spec::Spender("slam").When(spec::PowerAtLeast(60)).Requires(NotKnows("whirlwind")), spec::Spender("bloodthirst"),
     // above Sunder Armor (WARRIOR-10); Execute works below a fifth of the target's health
     spec::Spender("execute").When(spec::TargetHealthBelow(20)),

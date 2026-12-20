@@ -23,13 +23,16 @@
 #include "Bag.h"
 #include "Battleground.h"
 #include "BotTactics.h"
+#include "BotTacticsInternal.h"
 #include "CcState.h"
+#include "CombatTarget.h"
 #include "DefensiveTacticStrategy.h"
 #include "FocusState.h"
 #include "GenericSpellActions.h"
 #include "Group.h"
 #include "Item.h"
 #include "ItemUse.h"
+#include "Map.h"
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
 #include "Pet.h"
@@ -63,9 +66,10 @@ constexpr float TeamCcRelevance = ACTION_HIGH + 22.0f;
 // cast at it
 constexpr float CcRetargetRelevance = ACTION_HIGH + 28.0f;
 
-// The old "cc" strategies' actions (mage, druid, warlock, hunter; AiFactory adds "cc" for these classes). Rogue,
-// paladin and priest CC (blind, sap, repentance, hammer of justice, psychic scream, ...) belong to class rotations and
-// stay; "team cc" casts them on the CC target.
+// The hold rows' old crowd-control actions (mage, druid, warlock, hunter). The priest's Shackle Undead and the
+// paladin's Turn Evil hold by the same rule and are not muted (CF.162); other rogue, paladin and priest CC (blind, sap,
+// repentance, hammer of justice, psychic scream, ...) belong to class rotations and stay; "team cc" casts them on the
+// CC target.
 // G4d fix: Action::getName() is the action's own name, not its creator's name. The CastCrowdControlSpellAction
 // classes (CastPolymorphAction, CastCycloneCcAction, CastHibernateCcAction, CastEntanglingRootsCcAction,
 // CastFearOnCcAction, CastBanishOnCcAction) are named by their spell; the hunter's CastScareBeastCcAction (CFK6:
@@ -357,10 +361,15 @@ bool CcTeamBehind(Player* bot, CcParams const& params)
     return CcStopsBehind(params, static_cast<uint8>(ownSum / ownCount), static_cast<uint8>(enemySum / enemyCount));
 }
 
-bool CcFeedOn()
+// The DR memory's feed: on an arena's map always (the Cc tactic is the rule there, CF.338), elsewhere once a bot's mask
+// has held the tactic (CF.335)
+bool CcFeedOn(Unit const* unit)
 {
-    PlayerbotAIConfig const& config = sPlayerbotAIConfig;
-    return config.TacticStrategyWanted(TacticId::Cc);
+    if (tacticsSeen.load(std::memory_order_relaxed) & TacticBit(TacticId::Cc))
+        return true;
+
+    Map const* const map = unit->FindMap();
+    return map && map->IsBattleArena();
 }
 
 // The bots that see a CC land on or leave the unit (DT.12: the combat log of their own fight): the caster and the
@@ -403,9 +412,6 @@ void CcForEachObserver(Unit* unit, Player* caster, Fn const& fn)
                      });
 }
 
-// tactics force dr's casts are not chains (CcSetForcedCasts)
-std::atomic<bool> ccForcedCasts{false};
-
 // G4c: a loss-of-control CC of the team landing on the enemy. The caster's gap to the team's previous one on it (that
 // one still up or ended within CC_CHAIN_WINDOW_MS) is counted while the harness counts and traced for the spread
 // (Logger.playerbots=6): as a chain only for the landing of the caster's own team cc cast that it picked as a chain
@@ -415,7 +421,7 @@ void CcNoteChainLanding(Unit* unit, Player* caster, Aura const* aura, uint8 grou
 {
     uint64 const enemy = unit->GetGUID().GetRawValue();
     PlayerbotAI* const casterAI = GET_PLAYERBOT_AI(caster);
-    if (casterAI && casterAI->TacticEnabledHere(TacticId::Cc) && !ccForcedCasts.load(std::memory_order_relaxed))
+    if (casterAI && casterAI->TacticEnabledHere(TacticId::Cc))
     {
         CcBotState& state = casterAI->GetTactics().GetCcState();
         bool const own = state.CastAuraSpell && state.CastAuraSpell == aura->GetId() &&
@@ -630,35 +636,52 @@ void CcNoteOpponentAnswer(Unit* unit, Player* caster, Aura const* aura, AuraRemo
               nowMs);
 }
 
+bool CcDispelCountWorth(Aura const* aura);
+
 // G5a review: a CC that a group bot's dispel cc on party was cast for left the unit by a dispel within
-// CC_DISPEL_CONFIRM_MS: that bot counts it (cc.partnerDispel, tactics.partnerDispelMs for a partner) and logs it. The
-// unit's own bot first (a root on itself), then its group's bots on its map (the same map thread)
+// CC_DISPEL_CONFIRM_MS: that bot logs it (tactics show's dispels). CF.340: a loss of control or a root that left a
+// party member other than the dispeller within that window of a counting bot's dispel at it, whoever decided the
+// dispel, counts there (cc.partnerDispel, tactics.partnerDispelMs). The unit's own bot first (a root on itself), then
+// its group's bots on its map (the same map thread)
 void CcNoteDispelRemoval(Unit* unit, Aura const* aura)
 {
-    PlayerbotAIConfig const& config = sPlayerbotAIConfig;
     Player* const player = unit->ToPlayer();
-    if (!player || !config.TacticStrategyWanted(TacticId::Dispel))
+    bool const tactic = (tacticsSeen.load(std::memory_order_relaxed) & TacticBit(TacticId::Dispel)) != 0;
+    if (!player || (!tactic && !PvpTestHooksOn()))
         return;
 
     uint32 const nowMs = getMSTime();
     uint64 const target = unit->GetGUID().GetRawValue();
-    auto const confirm = [&](Player* member)
+    uint32 const ageMs =
+        static_cast<uint32>(std::max<int32>(aura->GetMaxDuration() - std::max<int32>(aura->GetDuration(), 0), 0));
+    bool logged = !tactic;
+    bool counted = !PvpTestHooksOn() || !CcDispelCountWorth(aura);
+    auto const visit = [&](Player* member)
     {
         PlayerbotAI* const memberAI = GET_PLAYERBOT_AI(member);
         if (!memberAI)
-            return false;
+            return;
+
+        bool const counts = !counted && member != player && memberAI->IsPvpTestCounting();
+        if (logged && !counts)
+            return;
 
         CcBotState& state = memberAI->GetTactics().GetCcState();
-        if (!CcDispelFreed(state.PendingDispel, target, aura->GetId(), true, nowMs, CC_DISPEL_CONFIRM_MS))
-            return false;
+        if (counts && state.CountedDispel.Target == target &&
+            nowMs - state.CountedDispel.CastMs <= CC_DISPEL_CONFIRM_MS)
+        {
+            memberAI->CountPvpTestPartnerDispel(ageMs);
+            state.CountedDispel = CcPendingDispel();
+            counted = true;
+        }
 
-        uint32 const ageMs =
-            static_cast<uint32>(std::max<int32>(aura->GetMaxDuration() - std::max<int32>(aura->GetDuration(), 0), 0));
+        if (logged || !CcDispelFreed(state.PendingDispel, target, aura->GetId(), true, nowMs, CC_DISPEL_CONFIRM_MS))
+            return;
+
         if (member != player)
         {
             ++state.Dispels;
             state.LastDispelAgeMs = ageMs;
-            memberAI->CountPvpTestPartnerDispel(ageMs);
         }
 
         LOG_TRACE("playerbots", "Dispel CC: {} freed {} {} ({}) after {} ms with {} cast {} ms before, at {} ms",
@@ -667,21 +690,19 @@ void CcNoteDispelRemoval(Unit* unit, Aura const* aura)
                   state.PendingDispel.Spell ? state.PendingDispel.Spell : "?", nowMs - state.PendingDispel.CastMs,
                   nowMs);
         state.PendingDispel = CcPendingDispel();
-        return true;
+        logged = true;
     };
 
-    if (confirm(player))
-        return;
-
+    visit(player);
     Group* const group = player->GetGroup();
     if (!group)
         return;
 
-    for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+    for (GroupReference* ref = group->GetFirstMember(); ref && !(logged && counted); ref = ref->next())
     {
         Player* const member = ref->GetSource();
-        if (member && member != player && member->IsInMap(player) && confirm(member))
-            return;
+        if (member && member != player && member->IsInMap(player))
+            visit(member);
     }
 }
 
@@ -787,7 +808,7 @@ public:
     // Fires for every aura of every unit: the config flags, then the aura's DR group, before anything else
     void OnAuraApply(Unit* unit, Aura* aura) override
     {
-        if (!CcFeedOn())
+        if (!CcFeedOn(unit))
             return;
 
         // G5a: an enemy's trinket use, seen by its immunity aura (a spell id test first; no DR group)
@@ -832,7 +853,7 @@ public:
             CcNoteDispelRemoval(unit, aura);
 
         // An expiry feeds only the harness's ccHeldMs (G4c-a review NOTE 3: without the harness G4b's cost)
-        if (!CcFeedOn() || (mode == AURA_REMOVE_BY_EXPIRE && !PvpTestHooksOn()))
+        if (!CcFeedOn(unit) || (mode == AURA_REMOVE_BY_EXPIRE && !PvpTestHooksOn()))
             return;
 
         Player* caster = nullptr;
@@ -1196,12 +1217,6 @@ std::vector<ObjectGuid> const& CcOwnExclusions(PlayerbotAI* botAI)
         return state.Excluded;
 
     Player* const bot = botAI->GetBot();
-    bool const forced = !state.ForcedCcGuid.IsEmpty() && FocusBefore(nowMs, state.ForcedCcUntilMs);
-    if (forced)
-        state.Excluded.push_back(state.ForcedCcGuid);
-    else
-        state.ForcedCcGuid = ObjectGuid::Empty;
-
     // The skill model (CcBreaksOwnNow): below the known skill, or in the own-break window, the bot breaks it
     bool const breaksOwn = CcBreaksOwnNow(botAI, state, nowMs);
     if (breaksOwn)
@@ -1220,8 +1235,12 @@ std::vector<ObjectGuid> const& CcOwnExclusions(PlayerbotAI* botAI)
             return;
 
         Unit* const unit = botAI->GetUnit(guid);
-        if (unit && unit->IsInMap(bot) && unit->IsAlive() &&
-            CcKeepsOut(CcTeamBreakableAura(unit, bot) != nullptr, false, breaksOwn))
+        if (!unit || !unit->IsInMap(bot) || !unit->IsAlive())
+            return;
+
+        // CF.338 (6): the base's control clause decides, read only for a unit the team holds
+        bool const held = CcTeamBreakableAura(unit, bot) != nullptr;
+        if (CcKeepsOut(held, held && CombatTarget::RefusedForControl(botAI, unit), false, breaksOwn))
             state.Excluded.push_back(guid);
     };
 
@@ -1249,8 +1268,6 @@ std::vector<ObjectGuid> const& CcOwnExclusions(PlayerbotAI* botAI)
 
     return state.Excluded;
 }
-
-void CcSetForcedCasts(bool on) { ccForcedCasts.store(on, std::memory_order_relaxed); }
 
 void CcCountOwnBreak(Unit* attacker, Unit* victim)
 {
@@ -1753,9 +1770,9 @@ Item* CcWornPvpTrinket(Player* bot)
     return nullptr;
 }
 
-bool CcTrinketReady(Player* bot, CcBotState const& state)
+bool CcTrinketReady(Player* bot, CcBotState const& /*state*/)
 {
-    if (state.TrinketWithheld || bot->HasSpellCooldown(SPELL_PVP_TRINKET))
+    if (bot->HasSpellCooldown(SPELL_PVP_TRINKET))
         return false;
 
     Item* const item = CcWornPvpTrinket(bot);
@@ -1798,6 +1815,15 @@ bool CcWorstOnSelf(Player* bot, CcAuraSeen& worst)
                         }
                     });
     return found;
+}
+
+// CF.340: a loss of control or a root, as dispel cc on party reads one (CcDispelWorth)
+bool CcDispelCountWorth(Aura const* aura)
+{
+    SpellInfo const* const info = aura->GetSpellInfo();
+    CcKind kind = CcKind::Root;
+    return !info->IsPositive() && CcKindOfAura(info->GetAllEffectsMechanicMask(), CcAuraBits(info), kind) &&
+           CcDispelWorth(kind);
 }
 
 // dispel cc on party's pick (CcDispelPick's refresh): self first (only a root: a loss of control keeps the bot from
@@ -1878,28 +1904,6 @@ void CcRefreshDispelPick(PlayerbotAI* botAI, CcBotState& state, uint32 nowMs)
     }
 }
 
-// The PvP trinkets of the item store (Avoid.EnsureTrinket's supply), the highest item level first; built once, on
-// the world thread at the first harness match start that asks
-std::vector<uint32> const& CcPvpTrinketItems()
-{
-    static std::vector<uint32> const items = []()
-    {
-        std::vector<std::pair<uint32, uint32>> found;
-        for (auto const& [id, proto] : *sObjectMgr->GetItemTemplateStore())
-        {
-            if (proto.InventoryType == INVTYPE_TRINKET && CcIsPvpTrinket(&proto))
-                found.emplace_back(proto.ItemLevel, id);
-        }
-
-        std::sort(found.begin(), found.end(), std::greater<>());
-        std::vector<uint32> ids;
-        for (auto const& entry : found)
-            ids.push_back(entry.second);
-
-        return ids;
-    }();
-    return items;
-}
 }  // namespace
 
 bool CcIsPvpTrinket(ItemTemplate const* proto)
@@ -1963,12 +1967,41 @@ CcBreaker CcBreakAnswer(PlayerbotAI* botAI)
     return state.BreakWith;
 }
 
+void CcNoteCountedCast(PlayerbotAI* botAI, Unit* target, SpellInfo const* spellInfo)
+{
+    Player* const bot = botAI->GetBot();
+    uint32 const spellId = spellInfo->Id;
+    bool const breaks = CcTrinketUseSpell(spellId) || spellId == SPELL_ESCAPE_ARTIST;
+    bool const dispel = target && target != bot && target->IsPlayer() && spellInfo->HasEffect(SPELL_EFFECT_DISPEL);
+    if (!breaks && !dispel)
+        return;
+
+    CcBotState& state = botAI->GetTactics().GetCcState();
+    if (dispel)
+    {
+        state.CountedDispel.Target = target->GetGUID().GetRawValue();
+        state.CountedDispel.AuraSpell = 0;
+        state.CountedDispel.CastMs = getMSTime();
+        state.CountedDispel.Spell = spellInfo->SpellName[0];
+        return;
+    }
+
+    CcAuraSeen worst;
+    state.CountedBreakAgeMs = CcWorstOnSelf(bot, worst) ? worst.AgeMs : 0;
+}
+
 void CcNoteBreakCast(PlayerbotAI* botAI, uint32 spellId)
 {
-    // A break the tactic answered (a racial of the old triggers outside its scope is not counted)
+    // CF.340: breakMs at every break; one the tactic did not answer (the old triggers' racials) with the age noted
+    // before its cast (CcNoteCountedCast)
     CcBotState& state = botAI->GetTactics().GetCcState();
+    uint32 const notedAgeMs = state.CountedBreakAgeMs;
+    state.CountedBreakAgeMs = 0;
     if (!botAI->TacticEnabledHere(TacticId::Trinket) || state.BreakWith == CcBreaker::None || !state.BreakAuraSpell)
+    {
+        botAI->CountTactic(TacticCounter::BreakMs, notedAgeMs);
         return;
+    }
 
     uint32 const nowMs = getMSTime();
     uint32 const answeredMs = state.BreakUntilMs - CC_BREAK_REFRESH_MS;
@@ -2009,178 +2042,6 @@ Unit* CcDispelPick(PlayerbotAI* botAI)
 
     Unit* const unit = botAI->GetUnit(state.DispelTarget);
     return unit && unit->IsInWorld() && unit->IsAlive() ? unit : nullptr;
-}
-
-namespace
-{
-// The given trinket goes, the item it replaced back into its slot when that is free (the restore, the login cleanup;
-// as Player::SwapItem moves an item from a bag into an equipment slot, no combat check: the bot's own item)
-void CcPutBackTrinket(Player* bot, Item* given, Item* replaced, uint8 slot)
-{
-    if (given)
-        bot->DestroyItem(given->GetBagSlot(), given->GetSlot(), true);
-
-    if (!replaced || replaced->IsEquipped() || slot >= EQUIPMENT_SLOT_END ||
-        bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot))
-        return;
-
-    bot->RemoveItem(replaced->GetBagSlot(), replaced->GetSlot(), true);
-    bot->EquipItem((static_cast<uint16>(INVENTORY_SLOT_BAG_0) << 8) | slot, replaced, true);
-}
-
-// A trinket Avoid.EnsureTrinket gave (CcEnsureTrinket's mark: a PvP trinket whose creator is the bot itself)
-bool CcEnsuredMark(Player* bot, Item* item)
-{
-    return item && CcIsPvpTrinket(item->GetTemplate()) && item->GetGuidValue(ITEM_FIELD_CREATOR) == bot->GetGUID();
-}
-}  // namespace
-
-bool CcEnsureTrinket(PlayerbotAI* botAI, uint32 mode)
-{
-    CcRestoreTrinket(botAI);  // a leftover of an earlier match
-    CcBotState& state = botAI->GetTactics().GetCcState();
-    if (mode == 2)
-    {
-        state.TrinketWithheld = true;
-        return false;
-    }
-
-    // A dead bot's leftover (restored once it is alive) keeps its slot
-    Player* const bot = botAI->GetBot();
-    if (mode != 1 || !bot->IsAlive() || !state.EnsuredTrinket.IsEmpty() || CcWornPvpTrinket(bot) ||
-        bot->getRace() == RACE_HUMAN || bot->getRace() == RACE_UNDEAD_PLAYER)
-        return false;
-
-    // The highest item level the bot can wear and use (G5a review: level, class, race, faction; none that needs a
-    // reputation or an honor rank, which CanUseItem(ItemTemplate) does not test)
-    uint32 itemId = 0;
-    for (uint32 const id : CcPvpTrinketItems())
-    {
-        ItemTemplate const* const proto = sObjectMgr->GetItemTemplate(id);
-        if (proto && proto->RequiredLevel <= bot->GetLevel() && !proto->RequiredReputationFaction &&
-            !proto->RequiredHonorRank && bot->CanUseItem(proto) == EQUIP_ERR_OK)
-        {
-            itemId = id;
-            break;
-        }
-    }
-
-    if (!itemId)
-    {
-        LOG_DEBUG("playerbots", "Avoid.EnsureTrinket: no PvP trinket {} can wear", bot->GetName());
-        return false;
-    }
-
-    // G5a review: PvP gear's wear (at the arena entry, before this) tracks its loadout items by slot; a slot without
-    // one is taken first (CcEnsureTrinketSlot), a tracked item comes back before PvP gear looks again (the leave)
-    PvpGearMgr const& gear = PvpGearMgr::Instance();
-    Item* const first = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_TRINKET1);
-    Item* const second = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_TRINKET2);
-    uint8 const slot = CcEnsureTrinketSlot(!first, gear.IsWornItem(bot, first), !second, gear.IsWornItem(bot, second))
-                           ? EQUIPMENT_SLOT_TRINKET2
-                           : EQUIPMENT_SLOT_TRINKET1;
-    Item* const old = slot == EQUIPMENT_SLOT_TRINKET1 ? first : second;
-    if (old)
-    {
-        ItemPosCountVec dest;
-        if (bot->CanStoreItem(NULL_BAG, NULL_SLOT, dest, old, false) != EQUIP_ERR_OK)
-        {
-            LOG_DEBUG("playerbots", "Avoid.EnsureTrinket: {} has no bag room for its trinket", bot->GetName());
-            return false;
-        }
-
-        state.EnsuredReplaced = old->GetGUID();
-        bot->RemoveItem(INVENTORY_SLOT_BAG_0, slot, true);
-        bot->StoreItem(dest, old, true);
-    }
-
-    state.EnsuredSlot = slot;
-    Item* const given = bot->EquipNewItem((static_cast<uint16>(INVENTORY_SLOT_BAG_0) << 8) | slot, itemId, true);
-    if (!given)
-    {
-        CcRestoreTrinket(botAI);
-        return false;
-    }
-
-    // The mark a save keeps (a crash, a save before the restore): CcCleanEnsuredTrinket finds it at the login. The
-    // creator is the bot (no PvP trinket is crafted), the gift creator field holds the replaced item's guid (no gift
-    // flag: nothing reads it as a gift)
-    given->SetGuidValue(ITEM_FIELD_CREATOR, bot->GetGUID());
-    given->SetGuidValue(ITEM_FIELD_GIFTCREATOR,
-                        ObjectGuid::Create<HighGuid::Player>(old ? old->GetGUID().GetCounter() : 0));
-    // The equip cooldown (30 s, Player::ApplyEquipCooldown; the arena entry's cooldown reset ran before it): the
-    // trinket is ready at the fight start
-    bot->RemoveSpellCooldown(SPELL_PVP_TRINKET, true);
-    state.EnsuredTrinket = given->GetGUID();
-    LOG_DEBUG("playerbots", "Avoid.EnsureTrinket: {} wears {} ({}) for the match in slot {}", bot->GetName(),
-              given->GetTemplate()->Name1, itemId, slot);
-    return true;
-}
-
-void CcRestoreTrinket(PlayerbotAI* botAI)
-{
-    CcBotState& state = botAI->GetTactics().GetCcState();
-    state.TrinketWithheld = false;
-    if (state.EnsuredTrinket.IsEmpty() && state.EnsuredReplaced.IsEmpty())
-        return;
-
-    // An item equipped by a dead player misses its stats (Player::EquipItem): a later call (the battleground leave
-    // resurrects first; the logout's save keeps the mark for the login)
-    Player* const bot = botAI->GetBot();
-    if (!bot->IsAlive())
-        return;
-
-    CcPutBackTrinket(bot, bot->GetItemByGuid(state.EnsuredTrinket), bot->GetItemByGuid(state.EnsuredReplaced),
-                     state.EnsuredSlot);
-    state.EnsuredTrinket.Clear();
-    state.EnsuredReplaced.Clear();
-}
-
-void CcCleanEnsuredTrinket(PlayerbotAI* botAI)
-{
-    // The trinket slots, the backpack and the bags (once per login, about a hundred slots)
-    Player* const bot = botAI->GetBot();
-    std::vector<Item*> marked;
-    auto const look = [&](Item* item)
-    {
-        if (CcEnsuredMark(bot, item))
-            marked.push_back(item);
-    };
-    look(bot->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_TRINKET1));
-    look(bot->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_TRINKET2));
-    for (uint8 slot = INVENTORY_SLOT_ITEM_START; slot < INVENTORY_SLOT_ITEM_END; ++slot)
-        look(bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot));
-
-    for (uint8 bagSlot = INVENTORY_SLOT_BAG_START; bagSlot < INVENTORY_SLOT_BAG_END; ++bagSlot)
-    {
-        Bag* const bag = bot->GetBagByPos(bagSlot);
-        for (uint32 slot = 0; bag && slot < bag->GetBagSize(); ++slot)
-            look(bag->GetItemByPos(static_cast<uint8>(slot)));
-    }
-
-    // Each goes through the restore; a dead bot keeps the first one in its state until it is alive
-    CcBotState& state = botAI->GetTactics().GetCcState();
-    for (Item* const given : marked)
-    {
-        uint32 const replacedCounter = given->GetGuidValue(ITEM_FIELD_GIFTCREATOR).GetCounter();
-        Item* const replaced =
-            replacedCounter ? bot->GetItemByGuid(ObjectGuid::Create<HighGuid::Item>(replacedCounter)) : nullptr;
-        uint8 slot = given->IsEquipped() ? given->GetSlot() : static_cast<uint8>(EQUIPMENT_SLOT_END);
-        for (uint8 const trinketSlot : {EQUIPMENT_SLOT_TRINKET1, EQUIPMENT_SLOT_TRINKET2})
-        {
-            if (slot == EQUIPMENT_SLOT_END && !bot->GetItemByPos(INVENTORY_SLOT_BAG_0, trinketSlot))
-                slot = trinketSlot;
-        }
-
-        LOG_INFO("playerbots", "Avoid.EnsureTrinket: {} logs in with a match's trinket {} (slot {}), item {} back",
-                 bot->GetName(), given->GetEntry(), slot, replaced ? replaced->GetEntry() : 0);
-        state.EnsuredTrinket = given->GetGUID();
-        state.EnsuredReplaced = replaced ? replaced->GetGUID() : ObjectGuid::Empty;
-        state.EnsuredSlot = slot;
-        CcRestoreTrinket(botAI);
-        if (!state.EnsuredTrinket.IsEmpty())
-            break;
-    }
 }
 
 float TacticTrinketMultiplier::GetValue(Action* action)
@@ -2297,8 +2158,7 @@ bool PvpTrinketAction::isUseful() { return CcBreakAnswer(botAI) == CcBreaker::Tr
 
 bool PvpTrinketAction::Execute(Event /*event*/)
 {
-    CcBotState& state = botAI->GetTactics().GetCcState();
-    Item* const item = state.TrinketWithheld ? nullptr : CcWornPvpTrinket(bot);
+    Item* const item = CcWornPvpTrinket(bot);
     if (!item)
         return false;
 
@@ -2363,6 +2223,7 @@ bool DispelCcOnPartyAction::Execute(Event /*event*/)
 
     state.DispelUntilMs = 0;  // asked again after the cast
     botAI->GetTactics().NoteTacticUse(TacticId::Dispel);
+    botAI->CountTactic(TacticCounter::DispelCcCasts);
     return true;
 }
 
@@ -2443,7 +2304,7 @@ Unit* DefensiveAimedAt(Unit* enemy)
 {
     for (CurrentSpellTypes const type : {CURRENT_GENERIC_SPELL, CURRENT_CHANNELED_SPELL})
         if (Spell* const spell = enemy->GetCurrentSpell(type))
-            if (Unit* const target = spell->m_targets.GetUnitTarget())
+            if (Unit* const target = ObjectAccessor::GetUnit(*enemy, spell->m_targets.GetUnitTargetGUID()))
                 return target;
 
     return enemy->GetVictim();

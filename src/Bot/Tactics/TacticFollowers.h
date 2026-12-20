@@ -40,7 +40,6 @@ using TacticFollowerTable = std::array<uint8, TACTIC_CONTEXT_COUNT>;
 // The switches the table is built from (config load and reload)
 struct TacticFollowerSwitches
 {
-    bool TacticsEnable = false;
     bool TrackEnable = false;                           // Playerbots.Natural.Track.Enable
     bool InterruptFollows = false;                      // InterruptFollows(TacticInterrupt)
     std::array<uint8, TACTIC_FOLLOWER_COUNT> Scopes{};  // the followers' tactics' scopes, in TacticFollower order
@@ -49,9 +48,6 @@ struct TacticFollowerSwitches
 constexpr TacticFollowerTable BuildTacticFollowerTable(TacticFollowerSwitches const& switches)
 {
     TacticFollowerTable table{};
-    if (!switches.TacticsEnable)
-        return table;
-
     for (uint32 context = 0; context < TACTIC_CONTEXT_COUNT; ++context)
     {
         for (uint32 index = 0; index < TACTIC_FOLLOWER_COUNT; ++index)

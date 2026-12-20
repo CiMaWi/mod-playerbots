@@ -21,7 +21,7 @@
 
 namespace spec
 {
-// The seventeen kinds; a kind selects the band and the shared "when" (its rule, owned by the base)
+// The twenty kinds; a kind selects the band and the shared "when" (its rule, owned by the base)
 enum class Kind : uint8_t
 {
     Defensive,
@@ -41,9 +41,24 @@ enum class Kind : uint8_t
     Builder,
     Spender,
     Filler,
-    Taunt
+    Taunt,
+    Shed,     // a spell that sheds the bot's threat while an enemy turns on it (CF.254)
+    Redirect  // a spell that gives the bot's threat to the tank (CF.255)
 };
-constexpr size_t KIND_COUNT = 18;
+
+// What a Cooldown row is for (CF.201): the kind stays, the use sorts the rows. Its owner is INTERFACE 15.39's: Damage
+// is the big cooldown rule's (CooldownRules.h), the others have none yet
+enum class CooldownUse : uint8_t
+{
+    Damage,   // a burst: the rule holds it for a hard fight
+    Recover,  // a resource back (rage, mana, energy)
+    Reset,    // other cooldowns reset
+    Move,     // a charge
+    Threat,   // threat given or redirected, a stun for the pet's threat
+    Revive,   // a dead party member back
+    Guard     // a ward used freely
+};
+constexpr size_t KIND_COUNT = 20;
 
 // In the order a table lists its rows, top to bottom
 enum class Band : uint8_t
@@ -101,12 +116,13 @@ enum class HealScope : uint8_t
 {
     One,
     Group,
-    GroupHard
+    GroupHard,
+    Self  // the bot itself, by the defensive rule (CF.189)
 };
 
+// Party: the group's members, the bot itself among them (CF.278 (1))
 enum class DispelOn : uint8_t
 {
-    Self,
     Party,
     Enemy
 };
@@ -120,7 +136,8 @@ enum class DispelType : uint8_t
     Poison = 4
 };
 
-// A Renewal row's subject; Totem and Pet are reserved (Instead only). Attacker: an attacker of the bot without the
+// A Renewal or Proc row's subject, whom its action acts on (a Renewal counts its effect there; CF.250); Totem and Pet
+// are reserved for Renewal (Instead only). Attacker: an attacker of the bot without the
 // bot's effect (the pick of the old "... on attacker" triggers)
 enum class Subject : uint8_t
 {
@@ -146,8 +163,41 @@ enum class Purpose : uint8_t
 {
     Close,
     Escape,
-    Free  // breaks a slow or root on the bot (awareness AS.28, AW.49); its rule is "fleeing held"
+    Free  // frees the bot from a hold: the row names what it frees (Frees), its rule is FreeRowTrigger (CF.191)
 };
+
+// The core's Mechanics values (SharedDefines.h) a Free row names, checked where the core is included
+enum class Mechanic : uint8_t
+{
+    Charm = 1,
+    Disoriented = 2,
+    Fear = 5,
+    Root = 7,
+    Sleep = 10,
+    Snare = 11,
+    Stun = 12,
+    Freeze = 13,
+    Knockout = 14,
+    Polymorph = 17,
+    Banish = 18,
+    Shackle = 20,
+    Turn = 23,
+    Horror = 24,
+    Daze = 27,
+    Sapped = 30
+};
+
+template <typename... Mechanics>
+constexpr uint64_t MechanicMask(Mechanics... mechanics)
+{
+    return ((uint64_t{1} << static_cast<uint8_t>(mechanics)) | ...);
+}
+
+// Every loss of control and movement mechanic: the core's IMMUNE_TO_MOVEMENT_IMPAIRMENT_AND_LOSS_CONTROL_MASK
+constexpr uint64_t LOSS_OF_CONTROL_AND_MOVEMENT = MechanicMask(
+    Mechanic::Charm, Mechanic::Disoriented, Mechanic::Fear, Mechanic::Root, Mechanic::Sleep, Mechanic::Snare,
+    Mechanic::Stun, Mechanic::Freeze, Mechanic::Knockout, Mechanic::Polymorph, Mechanic::Banish, Mechanic::Shackle,
+    Mechanic::Turn, Mechanic::Horror, Mechanic::Daze, Mechanic::Sapped);
 
 enum class Centre : uint8_t
 {
@@ -269,19 +319,21 @@ constexpr size_t MAX_REQUIRES = 2;
 struct Row
 {
     Kind kind = Kind::Filler;
-    std::string_view action;  // a registered action name
-    std::string_view effect;  // the aura the kind's rule looks for; empty: the action's spell
+    CooldownUse use = CooldownUse::Damage;  // a Cooldown row's use (its builder takes it, no default there)
+    std::string_view action;                // a registered action name
+    std::string_view effect;                // the aura the kind's rule looks for; empty: the action's spell
     uint32_t stacks = 1;
     HealthTier health = HealthTier::Critical;
     ManaTier mana = ManaTier::None;
     Resource resource = Resource::None;  // a Recover row of a resource other than mana
     HealScope scope = HealScope::One;
-    DispelOn dispelOn = DispelOn::Self;
+    DispelOn dispelOn = DispelOn::Party;
     DispelType dispelType = DispelType::Magic;
     Subject subject = Subject::Self;
     Who who = Who::Target;
     Purpose purpose = Purpose::Close;
     Centre centre = Centre::Target;
+    uint64_t frees = 0;  // a Free row's mechanics (MechanicMask)
     uint32_t count = 0;
     std::array<Term, MAX_WHEN> when{};
     uint8_t whenCount = 0;
@@ -325,6 +377,14 @@ struct Row
     {
         Row row = *this;
         row.effect = aura;
+        return row;
+    }
+
+    // A Free row's mechanics: the holds its tool ends (CF.191)
+    constexpr Row Frees(uint64_t mask) const
+    {
+        Row row = *this;
+        row.frees = mask;
         return row;
     }
 
@@ -410,16 +470,24 @@ constexpr Row Renewal(std::string_view action, Subject subject)
     return row;
 }
 
-constexpr Row Proc(std::string_view action, std::string_view effect, uint32_t stacks = 1)
+constexpr Row Proc(std::string_view action, std::string_view effect, Subject subject, uint32_t stacks = 1)
 {
     Row row = MakeRow(Kind::Proc, action);
     row.effect = effect;
+    row.subject = subject;
     row.stacks = stacks;
     return row;
 }
 
-constexpr Row Cooldown(std::string_view action) { return MakeRow(Kind::Cooldown, action); }
+constexpr Row Cooldown(std::string_view action, CooldownUse use)
+{
+    Row row = MakeRow(Kind::Cooldown, action);
+    row.use = use;
+    return row;
+}
 constexpr Row Taunt(std::string_view action) { return MakeRow(Kind::Taunt, action); }
+constexpr Row Shed(std::string_view action) { return MakeRow(Kind::Shed, action); }
+constexpr Row Redirect(std::string_view action) { return MakeRow(Kind::Redirect, action); }
 
 constexpr Row Recover(std::string_view action, ManaTier tier = ManaTier::None)
 {
@@ -546,6 +614,7 @@ constexpr Band BandOf(Kind kind)
     switch (kind)
     {
         case Kind::Defensive:
+        case Kind::Shed:  // a threat shed answers a danger as a defensive does (CF.253)
             return Band::Survive;
         case Kind::Dispel:
             return Band::Dispel;
@@ -566,8 +635,8 @@ constexpr Band BandOf(Kind kind)
 }
 
 constexpr std::array<std::string_view, KIND_COUNT> KIND_WORDS = {
-    "defensive", "dispel",  "interrupt", "move tool", "opener", "heal",    "form",    "renewal", "proc",
-    "cooldown",  "recover", "aoe",       "control",   "pet",    "builder", "spender", "filler",  "taunt"};
+    "defensive", "dispel", "interrupt", "move tool", "opener",  "heal",    "form",   "renewal", "proc", "cooldown",
+    "recover",   "aoe",    "control",   "pet",       "builder", "spender", "filler", "taunt",   "shed", "redirect"};
 
 constexpr std::string_view KindWord(Kind kind) { return KIND_WORDS[static_cast<size_t>(kind)]; }
 
@@ -645,10 +714,10 @@ constexpr bool RenewalDue(EffectState const& effect, uint32_t stackTarget, uint3
     return effect.leftMs >= 0 && static_cast<uint32_t>(effect.leftMs) <= leadMs;
 }
 
-// A reserved kind or subject has no rule yet: its row carries Instead
+// A reserved kind or subject has no rule yet: its row carries Instead (a Control row without it holds, CF.162)
 constexpr bool IsReserved(Row const& row)
 {
-    return row.kind == Kind::Control || row.kind == Kind::Pet ||
+    return row.kind == Kind::Pet ||
            (row.kind == Kind::Renewal && (row.subject == Subject::Totem || row.subject == Subject::Pet));
 }
 
@@ -672,7 +741,9 @@ enum class Fault : uint8_t
     NoFinalFiller,
     FinalFillerConditional,
     ExtraRoleWithoutNode,
-    FleeTriggerWithoutFlee
+    FleeTriggerWithoutFlee,
+    StateWithoutTrigger,
+    FreeWithoutMask
 };
 
 constexpr Fault CheckRow(Row const& row)
@@ -694,6 +765,8 @@ constexpr Fault CheckRow(Row const& row)
         return Fault::ProcWithoutEffect;
     if (row.kind == Kind::Aoe && (row.count < AOE_MIN || row.count > AOE_MAX))
         return Fault::AoeCount;
+    if (row.kind == Kind::MoveTool && row.purpose == Purpose::Free && row.instead.empty() && !row.frees)
+        return Fault::FreeWithoutMask;
     if (row.kind == Kind::Recover && row.instead.empty() &&
         (row.mana == ManaTier::None) == (row.resource == Resource::None || row.resource == Resource::Mana))
         return Fault::MissingInput;
@@ -757,13 +830,15 @@ constexpr bool ReachNodeOf(Role role, RoleNode& node)
     return true;
 }
 
-// Another role whose reach node a table adds: a second role of the table (option empty), or one an option adds while
-// it is on (the cat's `offheal`, the mage's `firestarter`)
+// Another role whose reach node a table adds: a second role of the table (option empty), one an option adds while it
+// is on (the cat's `offheal`, the hunter's `trap weave`), or a state: one its own trigger names (Demonology's walk-in
+// while Immolation Aura is up, CF.119)
 struct ExtraRole
 {
     Role role = Role::Melee;
     std::string_view option;
     std::string_view trigger;  // the trigger of the role's node; empty = the role's own
+    bool state = false;        // a state: its trigger alone makes the node due
 };
 
 constexpr ExtraRole SecondRole(Role role) { return ExtraRole{role, {}, {}}; }
@@ -771,6 +846,7 @@ constexpr ExtraRole OptionRole(Role role, std::string_view option, std::string_v
 {
     return ExtraRole{role, option, trigger};
 }
+constexpr ExtraRole StateRole(Role role, std::string_view trigger) { return ExtraRole{role, {}, trigger, true}; }
 
 constexpr size_t MAX_EXTRA_ROLES = 2;
 
@@ -796,6 +872,8 @@ constexpr Fault CheckExtra(ExtraRoles const& extra)
         RoleNode node{};
         if (!ReachNodeOf(extra.roles[e].role, node))
             return Fault::ExtraRoleWithoutNode;
+        if (extra.roles[e].state && extra.roles[e].trigger.empty())
+            return Fault::StateWithoutTrigger;
     }
     return Fault::None;
 }
@@ -844,23 +922,37 @@ struct Table
     }
 };
 
-// A role node a table emits; option empty: due always, else only while the option is on the combat engine
+// A role node a table emits; option empty: due by its trigger alone, else only while the option is on the combat
+// engine. `extra`: an extra role's node (second role, option, state); it goes through "spec role", and a reach it
+// grants lasts while the node is due (CF.120)
 struct RoleNodeEntry
 {
     RoleNode node = RoleNode::ReachMelee;
     std::string_view option;
     std::string_view trigger;  // an extra role's own trigger; empty = the role's
+    bool extra = false;
 };
 
+#ifdef SPEC_TABLE_MUTANTS
+// The selftest's wrong rules, switched at run time; none of it exists outside the test's build
+enum class Mutant : uint8_t
+{
+    None,
+    ExtraNodeDirect  // a state's node is not marked extra (its reach would outlive the state)
+};
+
+inline Mutant mutant = Mutant::None;
+#endif
+
 // The table's role nodes in emit order: its own role's (melee, tank: reach; healer: reach, flee; ranged: flee),
-// then each extra role's reach node that its own role does not already give
+// then each extra role's reach node that a node due by the role's trigger does not already give
 inline std::vector<RoleNodeEntry> RoleNodes(TableView const& table)
 {
     std::vector<RoleNodeEntry> nodes;
     if (RoleNode own{}; ReachNodeOf(table.role, own))
-        nodes.push_back({own, {}, {}});
+        nodes.push_back({own, {}, {}, false});
     if (table.role == Role::Healer || table.role == Role::Ranged)
-        nodes.push_back({RoleNode::Flee, {}, {}});
+        nodes.push_back({RoleNode::Flee, {}, {}, false});
     for (size_t e = 0; e < table.extraCount; ++e)
     {
         RoleNode node{};
@@ -868,9 +960,14 @@ inline std::vector<RoleNodeEntry> RoleNodes(TableView const& table)
             continue;
         bool always = false;
         for (RoleNodeEntry const& entry : nodes)
-            always |= entry.node == node && entry.option.empty();
+            always |= entry.node == node && entry.option.empty() && entry.trigger.empty();
+        bool extra = true;
+#ifdef SPEC_TABLE_MUTANTS
+        if (mutant == Mutant::ExtraNodeDirect && table.extra[e].state)
+            extra = false;
+#endif
         if (!always)
-            nodes.push_back({node, table.extra[e].option, table.extra[e].trigger});
+            nodes.push_back({node, table.extra[e].option, table.extra[e].trigger, extra});
     }
     return nodes;
 }
@@ -881,12 +978,14 @@ constexpr bool RoleNodeDue(RoleNodeEntry const& entry, bool optionOn) { return e
 // What a row's rule asks at tick time besides its kind's trigger or Instead, outside any check interval (INTERFACE
 // §15.4, §15.11): a Form row, Instead or not, waits while an action pushed again after its prerequisites is queued,
 // so the action that left the form is cast before the bot shifts back; an Opener row without Instead is due only
-// while the bot is stealthed
+// while the bot is stealthed; a Heal row (one patient or a group) yields while it is a long heal, a relieve row of the
+// bot's table is live and the patient can wait (CF.153, ControlRules::HealYields)
 enum class Gate : uint8_t
 {
     None,
     NoAgainQueued,
-    Stealthed
+    Stealthed,
+    HealYield
 };
 
 constexpr Gate GateOf(Row const& row)
@@ -895,11 +994,14 @@ constexpr Gate GateOf(Row const& row)
         return Gate::NoAgainQueued;
     if (row.kind == Kind::Opener && row.instead.empty())
         return Gate::Stealthed;
+    if (row.kind == Kind::Heal)
+        return Gate::HealYield;
     return Gate::None;
 }
 
-// The engine asks a fact only for the gate that needs it; the kind's trigger only when the gate is open
-constexpr bool GateOpen(Gate gate, bool againQueued, bool stealthed)
+// The engine asks a fact only for the gate that needs it; the kind's trigger only when the gate is open, except the
+// heal's yield, asked only once the heal is due (its facts cost more than the heal's own trigger)
+constexpr bool GateOpen(Gate gate, bool againQueued, bool stealthed, bool yields = false)
 {
     switch (gate)
     {
@@ -907,6 +1009,8 @@ constexpr bool GateOpen(Gate gate, bool againQueued, bool stealthed)
             return !againQueued;
         case Gate::Stealthed:
             return stealthed;
+        case Gate::HealYield:
+            return !yields;
         default:
             return true;
     }

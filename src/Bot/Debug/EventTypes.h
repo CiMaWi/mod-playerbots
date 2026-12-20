@@ -42,6 +42,7 @@ enum class EventType : uint8_t
     DungeonRun,  // a dungeon run of a bot party (dungeons WD1a)
     Equip,
     Fight,
+    FightActs,    // after its FightMore row, the same src (combat-foundation CFD1, MEASURES §6.3)
     FightEnemy,   // a unit that entered a bot's fight (awareness AW5)
     FightLesson,  // a bot's fight closed: what its worth read of it (awareness-2 AS.59)
     FightMore,    // directly after its Fight row, the same src (combat-foundation MEASURES §2.1)
@@ -63,6 +64,7 @@ enum class EventType : uint8_t
     ItemUse,
     Kill,
     Level,
+    Loadout,      // loadouts WLO3: the context swap of talent groups (pvp|pve swapped|deferred|refused)
     LockRefused,  // global progression GP10: a closed place refused a player
     Logout,
     MailVisit,
@@ -192,6 +194,7 @@ constexpr std::array<TypeRow, EVENT_TYPE_COUNT> TYPES = {{
     {EventType::DungeonRun, "DungeonRun", ROW_ONLY},
     {EventType::Equip, "Equip", STARTER_RECORD_ROW},
     {EventType::Fight, "Fight", ROW_ONLY},
+    {EventType::FightActs, "FightActs", ROW_ONLY},
     {EventType::FightEnemy, "FightEnemy", ROW_ONLY},
     {EventType::FightLesson, "FightLesson", ROW_ONLY},
     {EventType::FightMore, "FightMore", ROW_ONLY},
@@ -213,6 +216,7 @@ constexpr std::array<TypeRow, EVENT_TYPE_COUNT> TYPES = {{
     {EventType::ItemUse, "ItemUse", ROW_ONLY},
     {EventType::Kill, "Kill", STARTER_RECORD_ROW | READ_RECORDER},
     {EventType::Level, "Level", STARTER_RECORD_ROW},
+    {EventType::Loadout, "Loadout", ROW_ONLY},
     {EventType::LockRefused, "lock_refused", ROW_ONLY},
     {EventType::Logout, "Logout", ROW_ONLY},
     {EventType::MailVisit, "MailVisit", ROW_ONLY},

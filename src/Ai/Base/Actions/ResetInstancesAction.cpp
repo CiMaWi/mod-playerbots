@@ -5,16 +5,15 @@
  */
 
 #include "ResetInstancesAction.h"
-#include "InstancePackets.h"
 #include "PlayerbotAI.h"
+#include "PlayerbotOperations.h"
+#include "PlayerbotWorldThreadProcessor.h"
 
 bool ResetInstancesAction::Execute(Event /*event*/)
 {
-    WorldPacket packet(CMSG_RESET_INSTANCES, 0);
-    WorldPackets::Instance::ResetInstances resetInstance(std::move(packet));
-    bot->GetSession()->HandleResetInstancesOpcode(resetInstance);
-
-    return true;
+    // The reset unbinds the whole group's instances: the world thread handles it (map chunks MC34b)
+    return PlayerbotWorldThreadProcessor::instance().RunNowOrQueue(
+        std::make_unique<BotPacketOperation>(bot->GetGUID(), WorldPacket(CMSG_RESET_INSTANCES, 0)));
 }
 
 bool ResetInstancesAction::isUseful() { return botAI->GetGroupLeader() == bot; };

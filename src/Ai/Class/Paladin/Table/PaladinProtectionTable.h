@@ -38,8 +38,8 @@ inline constexpr auto ProtectionRows = spec::Rows(
     spec::Aoe("judgement of wisdom", spec::Centre::Target, 3), spec::Aoe("judgement of light", spec::Centre::Target, 3),
     spec::Aoe("avenger's shield", spec::Centre::Target, 2), spec::Aoe("judgement of wisdom", spec::Centre::Target, 2),
     spec::Aoe("judgement of light", spec::Centre::Target, 2),
-    spec::Spender("consecration").When(spec::Trigger("enough mana")),
-    spec::Cooldown("avenging wrath").Instead("avenging wrath"), UtilityRows, ProtSealRows, AuraRows,
+    spec::Spender("consecration").When(spec::Trigger("enough mana")), race::RaceCooldownRows,
+    spec::Cooldown("avenging wrath", spec::CooldownUse::Damage), UtilityRows, ProtSealRows, AuraRows,
     // the old defaults; Judgement of Light stands in for Judgement of Wisdom
     spec::Spender("shield of righteousness"), spec::Spender("hammer of the righteous"),
     spec::Spender("judgement of wisdom"), spec::Spender("judgement of light"),

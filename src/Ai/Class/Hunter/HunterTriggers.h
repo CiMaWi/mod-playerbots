@@ -94,26 +94,17 @@ class IntimidationTrigger : public BuffTrigger
 {
 public:
     IntimidationTrigger(PlayerbotAI* botAI) : BuffTrigger(botAI, "intimidation") {}
+
+    // CF.307 (4): with an able tank the pet makes no deliberate threat
+    bool IsActive() override;
 };
 
 // CC Triggers
 
-class FreezingTrapTrigger : public HasCcTargetTrigger
+class ConcussiveShotOnSnareTargetTrigger : public RelieveTargetTrigger
 {
 public:
-    FreezingTrapTrigger(PlayerbotAI* botAI) : HasCcTargetTrigger(botAI, "freezing trap") {}
-};
-
-class ConcussiveShotOnSnareTargetTrigger : public SnareTargetTrigger
-{
-public:
-    ConcussiveShotOnSnareTargetTrigger(PlayerbotAI* botAI) : SnareTargetTrigger(botAI, "concussive shot") {}
-};
-
-class ScareBeastTrigger : public HasCcTargetTrigger
-{
-public:
-    ScareBeastTrigger(PlayerbotAI* botAI) : HasCcTargetTrigger(botAI, "scare beast") {}
+    ConcussiveShotOnSnareTargetTrigger(PlayerbotAI* botAI) : RelieveTargetTrigger(botAI, "concussive shot") {}
 };
 
 class SilencingShotTrigger : public InterruptSpellTrigger

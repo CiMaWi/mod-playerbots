@@ -11,6 +11,7 @@
 
 #include "ArenaCcSpells.h"
 #include "ArenaInterrupt.h"
+#include "ObjectAccessor.h"
 #include "PvpTestCounters.h"
 #include "SharedDefines.h"
 #include "Spell.h"
@@ -162,7 +163,7 @@ inline bool ReadInterruptBar(Unit* unit, InterruptBar& bar)
 // The health of the cast's target (a heal's friend; the caster itself when it has none)
 inline uint8 InterruptBarTargetHpPct(Unit* caster, InterruptBar const& bar)
 {
-    Unit* target = bar.Cast ? bar.Cast->m_targets.GetUnitTarget() : nullptr;
+    Unit* target = bar.Cast ? ObjectAccessor::GetUnit(*caster, bar.Cast->m_targets.GetUnitTargetGUID()) : nullptr;
     if (!target)
         target = caster;
 

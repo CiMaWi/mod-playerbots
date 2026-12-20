@@ -30,6 +30,7 @@
 #include "ItemWorthRules.h"
 #include "LadderConfig.h"
 #include "LadderMgr.h"
+#include "LoadoutSwapPlan.h"
 #include "LoneKeys.h"
 #include "MatchLogConfig.h"
 #include "NaturalCastConfig.h"
@@ -257,11 +258,9 @@ bool PlayerbotAIConfig::Initialize()
         "Playerbots.MissingBuffReagentMessageCooldown", 300);
     ForceRebuffOnReadyCheck = sConfigMgr->GetOption<bool>("Playerbots.ForceRebuffOnReadyCheck", false);
     ForceRebuffMarginSecs = std::min(sConfigMgr->GetOption<uint32>("Playerbots.ForceRebuffMarginSecs", 60), 3600u);
-    AutoAvoidAoe = sConfigMgr->GetOption<bool>("Playerbots.AutoAvoidAoe", true);
     MaxAoeAvoidRadius = sConfigMgr->GetOption<float>("Playerbots.MaxAoeAvoidRadius", 15.0f);
     LoadSet<std::set<uint32>>(sConfigMgr->GetOption<std::string>("Playerbots.AoeAvoidSpellWhitelist", "50759,57491,13810,29946"),
                               AoeAvoidSpellWhitelist);
-    TellWhenAvoidAoe = sConfigMgr->GetOption<bool>("Playerbots.TellWhenAvoidAoe", false);
 
     RandomGearLoweringChance = sConfigMgr->GetOption<float>("Playerbots.RandomGearLoweringChance", 0.0f);
     RandomGearQualityLimit = sConfigMgr->GetOption<int32>("Playerbots.RandomGearQualityLimit", 3);
@@ -797,6 +796,7 @@ bool PlayerbotAIConfig::Initialize()
     }
     DisableDeathKnightLogin = sConfigMgr->GetOption<bool>("Playerbots.DisableDeathKnightLogin", 0);
     LimitTalentsExpansion = sConfigMgr->GetOption<bool>("Playerbots.LimitTalentsExpansion", 0);
+    LoadoutSwapMargin = sConfigMgr->GetOption<float>("Playerbots.Loadout.Swap.Margin", LoadoutRules::SWAP_MARGIN);
     // The activity ladder is gone (CS24b): a config that still throttles is told once
     if (sConfigMgr->GetOption<int32>("Playerbots.BotActiveAlone", 100) < 100 ||
         sConfigMgr->GetOption<bool>("Playerbots.botActiveAloneSmartScale", false))
@@ -876,11 +876,10 @@ bool PlayerbotAIConfig::Initialize()
 
     // CS5 design 6.4: which of the check hook's followers can pass their guard in each context
     TacticFollowerSwitches followerSwitches;
-    followerSwitches.TacticsEnable = Tactics.Enable;
     followerSwitches.TrackEnable = NaturalTrack.Enable;
     followerSwitches.InterruptFollows = InterruptFollows(TacticInterrupt);
     for (uint32 index = 0; index < TACTIC_FOLLOWER_COUNT; ++index)
-        followerSwitches.Scopes[index] = Tactics.Settings[static_cast<uint32>(TACTIC_FOLLOWER_TACTICS[index])].Scope;
+        followerSwitches.Scopes[index] = TacticDefaultScope(TACTIC_FOLLOWER_TACTICS[index]);
     TacticFollowersFor = BuildTacticFollowerTable(followerSwitches);
 
     RandomBotsWalkingRPG = sConfigMgr->GetOption<bool>("Playerbots.RandombotsWalkingRPG", false);
@@ -1207,11 +1206,6 @@ bool PlayerbotAIConfig::IsInPvpProhibitedZone(uint32 id)
 bool PlayerbotAIConfig::IsInPvpProhibitedArea(uint32 id)
 {
     return find(PvpProhibitedAreaIds.begin(), PvpProhibitedAreaIds.end(), id) != PvpProhibitedAreaIds.end();
-}
-
-bool PlayerbotAIConfig::TacticStrategyWanted(TacticId id) const
-{
-    return ::TacticStrategyWanted(Tactics.Enable, id, Tactics.Settings[static_cast<uint32>(id)].Enable, PvpTest.Enable);
 }
 
 bool PlayerbotAIConfig::IsRestrictedHealerDPSMap(uint32 mapId) const

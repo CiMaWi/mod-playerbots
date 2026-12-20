@@ -19,6 +19,7 @@
 #include <utility>
 
 #include "AiFactory.h"
+#include "AoeValues.h"
 #include "AuctionHouseMgr.h"
 #include "Awareness.h"
 #include "AwarenessRedirect.h"
@@ -39,6 +40,7 @@
 #include "ChannelMgr.h"
 #include "CharacterPackets.h"
 #include "ChatHelper.h"
+#include "ChunkPass.h"
 #include "ClassQuestCompletion.h"
 #include "CombatNames.h"
 #include "CastBreakRules.h"
@@ -61,6 +63,7 @@
 #include "GhostWait.h"
 #include "GridNotifiers.h"
 #include "GridNotifiersImpl.h"
+#include "GroupClaimsBot.h"
 #include "GroupPurposeMgr.h"
 #include "GuildMgr.h"
 #include "HeldTrip.h"
@@ -89,11 +92,13 @@
 #include "NewRpgStatusEnd.h"
 #include "NewRpgStrategy.h"
 #include "ObjectAccessor.h"
+#include "PartyMemberToHeal.h"
 #include "ObjectGuid.h"
 #include "ObjectMgr.h"
 #include "PathGenerator.h"
 #include "PerfMonitor.h"
 #include "PetCast.h"
+#include "PetsAction.h"
 #include "Player.h"
 #include "PlayerbotAIConfig.h"
 #include "PlayerbotGuildMgr.h"
@@ -108,6 +113,8 @@
 #include "RBAC.h"
 #include "RaceMgr.h"
 #include "RandomPlayerbotMgr.h"
+#include "ReachCounter.h"
+#include "ReachRule.h"
 #include "ReactionEngine.h"
 #include "SayAction.h"
 #include "Scene.h"
@@ -148,7 +155,10 @@ constexpr uint32 SPELL_DK_FROST_PRESENCE = 48263;
 constexpr uint32 SPELL_GRAVITY_LAPSE_TK = 39432;
 constexpr uint32 SPELL_GRAVITY_LAPSE_MGT = 44226;
 constexpr uint32 VEHICLE_FLAG_FIXED_POSITION = 0x00200000;
+// CF14a: a cone's press turns the bot until its target is within this whole angle ahead (a cone is 24 to 104 degrees)
+constexpr float AREA_CONE_FACE_ARC = static_cast<float>(M_PI) / 6.0f;
 constexpr std::size_t AUCTION_RESULT_BYTES = 3 * sizeof(uint32);  // SMSG_AUCTION_COMMAND_RESULT: id, action, error
+constexpr std::size_t CHAT_INBOX_LIMIT = 32;  // chat packets a bot keeps between two updates (HandleChatPacket)
 
 // PA17d: a near teleport of a bot that holds a trip (a walk order that a teleport undoes moves nothing, G202): the
 // `trip near_teleport` row, reason walk_order (the trip's walk has an order) or no_order, value the jump's yards, alt1
@@ -269,6 +279,7 @@ std::vector<std::string> PlayerbotAI::dispel_whitelist = {
     "dreamless sleep",
     "greater dreamless sleep",
     "major dreamless sleep",
+    "unstable affliction",  // its backlash would hit the remover (CF.280 (3))
 };
 
 std::vector<std::string>& split(std::string const s, char delim, std::vector<std::string>& elems);
@@ -291,11 +302,21 @@ void PacketHandlingHelper::AddHandler(uint16 opcode, std::string const handler) 
 
 void PacketHandlingHelper::Handle(ExternalEventHelper& helper)
 {
-    while (!queue.empty())
+    // Taken out whole under the lock and handled after it (a handler may queue more: the next update handles those);
+    // the stack keeps its order, the last packet first
+    std::stack<WorldPacket> packets;
     {
-        WorldPacket packet = queue.top();
-        queue.pop(); // remove first so handling can't modify the queue while we're using it
+        std::lock_guard<std::mutex> const guard(queueLock);
+        if (queue.empty())
+            return;
 
+        packets.swap(queue);
+    }
+
+    while (!packets.empty())
+    {
+        WorldPacket const packet = std::move(packets.top());
+        packets.pop();
         helper.HandlePacket(handlers, packet);
     }
 }
@@ -307,8 +328,12 @@ void PacketHandlingHelper::AddPacket(WorldPacket const& packet)
     // assert(handlers);
     // assert(packet);
     // assert(packet.GetOpcode());
-    if (handlers.find(packet.GetOpcode()) != handlers.end())
-        queue.push(WorldPacket(packet));
+    // The opcode test first and without the lock: most packets have no handler
+    if (handlers.find(packet.GetOpcode()) == handlers.end())
+        return;
+
+    std::lock_guard<std::mutex> const guard(queueLock);
+    queue.push(WorldPacket(packet));
 }
 
 PlayerbotAI::PlayerbotAI()
@@ -680,9 +705,12 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
     TakeEvents(isCasting);
 
     // The engine rule (EngineRules.h, CF9e): an attacked bot enters its combat engine, waits or leaves, before the
-    // meal, the reaction, the action delay and the cast wait can hold it. Three loads while out of combat
+    // meal, the reaction, the action delay and the cast wait can hold it. Three loads while out of combat. No ask
+    // runs once the flag is off with the engine out of combat, so the stall stretch (EngineRules::StallDue) ends here
     if (engineAskDue || inCombat || currentState == BOT_STATE_COMBAT)
         AskEngineRules();
+    else
+        engineMemory.stall = false;
 
     // A bot that eats or drinks stands up once what its meal restores is full (the user, 2026-11-28): the meal's wait
     // is its longest time. Standing up ends the meal's aura, so a buff meal is left to its wait
@@ -812,36 +840,13 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
                     return;
                 }
 
-                bool isHeal = false;
-                bool isSingleTarget = true;
-
-                for (uint8 i = 0; i < 3; ++i)
+                // CF.269: the target needs less than a quarter of the heal and is not in danger (needs nothing: always)
+                Unit* const patient = PartyMemberToHeal::WatchedPatient(currentSpell);
+                if (patient && PartyMemberToHeal::HealNotNeeded(this, currentSpell, patient))
                 {
-                    if (!spellInfo->Effects[i].Effect)
-                        continue;
-
-                    // Check if spell is a heal
-                    if (spellInfo->Effects[i].Effect == SPELL_EFFECT_HEAL ||
-                        spellInfo->Effects[i].Effect == SPELL_EFFECT_HEAL_MAX_HEALTH ||
-                        spellInfo->Effects[i].Effect == SPELL_EFFECT_HEAL_MECHANICAL)
-                        isHeal = true;
-
-                    // Check if spell is single-target
-                    if ((spellInfo->Effects[i].TargetA.GetTarget() &&
-                         spellInfo->Effects[i].TargetA.GetTarget() != TARGET_UNIT_TARGET_ALLY) ||
-                        (spellInfo->Effects[i].TargetB.GetTarget() &&
-                         spellInfo->Effects[i].TargetB.GetTarget() != TARGET_UNIT_TARGET_ALLY))
-                    {
-                        isSingleTarget = false;
-                    }
-                }
-
-                // Interrupt if target ally has full health (heal by other member)
-                if (isHeal && isSingleTarget && spellTarget && spellTarget->IsFullHealth())
-                {
-                    CombatRecord::StopOwnCast(bot, currentSpell, CastBreak::Reason::HealOnFull);
+                    CombatRecord::StopOwnCast(bot, currentSpell, CastBreak::Reason::HealNotNeeded);
                     YieldThread(bot, GetReactDelay());
-                    NoteReturn(this, "cast_full_health");
+                    NoteReturn(this, "cast_heal_not_needed");
                     return;
                 }
 
@@ -866,6 +871,8 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
                         yieldQueued(ownLeft);
                     else if (tactics->cadenceCombat)
                         YieldThread(bot, GetReactDelay());
+                    else if (currentSpell->GetCurrentContainer() == CURRENT_GENERIC_SPELL)
+                        SleepUntil(std::min(ownLeft, NextTimerMs()));  // CF.295: a watched heal's bound is the timer's
                     else
                         SleepUntil(ownLeft);
 
@@ -874,6 +881,7 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
                         CombatTrace::OffEngineCastWait(this,
                                                        busyModel                ? "queued"
                                                        : tactics->cadenceCombat ? "yield"
+                                                       : patient                ? "watch"
                                                                                 : "sleep",
                                                        spellInfo->Id, spellTarget, ownLeft);
                     return;
@@ -1081,7 +1089,7 @@ void PlayerbotAI::UpdateAIGroupMaster()
             {
                 botAI->ChangeStrategy("+follow", BOT_STATE_NON_COMBAT);
 
-                if (botAI->GetMaster() == botAI->GetGroupLeader())
+                if (botAI->GetMaster() == ReachRule::GroupLeaderAnyReach(botAI))
                     botAI->TellMaster(PlayerbotTextMgr::instance().GetBotTextOrDefault(
                         "hello_follow", "Hello, I follow you!", {}));
                 else
@@ -1117,18 +1125,18 @@ void PlayerbotAI::UpdateAIInternal([[maybe_unused]] uint32 elapsed, bool minimal
     if (TestProbe::On(testConstraints))
         TestProbe::Internal(this);
 
+    NoteBotPet(bot, petSeen);
+
     if (strategySnapshotRequested.load(std::memory_order_relaxed))
         TakeStrategySnapshot();
     if (combatTableSnapshotRequested.load(std::memory_order_relaxed))
         TakeCombatTableSnapshot();
 
-    if (sPlayerbotAIConfig.Tactics.Enable)
-    {
-        tacticContext.store(static_cast<uint8>(tactics->GetCheckProbe()), std::memory_order_relaxed);
-        // Harness matches keep the "fight enemies" snapshot of .playerbots tactics show current
-        if (pvpTestCounting)
-            aiObjectContext->GetValue<GuidVector>("fight enemies")->Get();
-    }
+    // The context at every check (CF.338: a tactic's base scope needs it whatever the system switch)
+    tacticContext.store(static_cast<uint8>(tactics->GetCheckProbe()), std::memory_order_relaxed);
+    // Harness matches of a bot with tactics keep the "fight enemies" snapshot of .playerbots tactics show current
+    if (pvpTestCounting && GetTacticMask())
+        aiObjectContext->GetValue<GuidVector>("fight enemies")->Get();
 
     // Only build the metric name when the profiler is enabled; acquire() returns nullptr otherwise. A stall scope
     // keeps the row: a slow update names its longest part inside (StallLog.h)
@@ -1143,12 +1151,25 @@ void PlayerbotAI::UpdateAIInternal([[maybe_unused]] uint32 elapsed, bool minimal
 
     ExternalEventHelper helper(aiObjectContext);
 
+    // The chat heard since the last update, then the replies that are due: both taken out under chatLock and handled
+    // after it; the replies not due yet go back in front of any queued meanwhile
+    std::vector<WorldPacket> heard;
+    std::list<ChatQueuedReply> replies;
+    {
+        std::lock_guard<std::mutex> const guard(chatLock);
+        heard.swap(chatInbox);
+        replies.splice(replies.end(), chatReplies);
+    }
+
+    for (WorldPacket const& packet : heard)
+        HandleChatPacket(packet);
+
     // chat replies, chat commands and packets: named parts of a slow update (StallLog.h). Their rows must not contain
     // "PlayerbotAI::UpdateAIInternal": the pmon report sums those rows as the bots' total time
-    if (!chatReplies.empty())
+    if (!replies.empty())
     {
         PerfMonitorScope const repliesScope(sPerfMonitor.acquire(PERF_MON_TOTAL, "PlayerbotAI::UpdateAI replies"));
-        for (auto it = chatReplies.begin(); it != chatReplies.end();)
+        for (auto it = replies.begin(); it != replies.end();)
         {
             time_t checkTime = it->m_time;
             if (checkTime && time(0) < checkTime)
@@ -1158,7 +1179,13 @@ void PlayerbotAI::UpdateAIInternal([[maybe_unused]] uint32 elapsed, bool minimal
             }
 
             ChatReplyAction::ChatReplyDo(bot, it->m_type, it->m_guid1, it->m_msg, it->m_chanName, it->m_name);
-            it = chatReplies.erase(it);
+            it = replies.erase(it);
+        }
+
+        if (!replies.empty())
+        {
+            std::lock_guard<std::mutex> const guard(chatLock);
+            chatReplies.splice(chatReplies.begin(), replies);
         }
     }
 
@@ -1903,118 +1930,11 @@ void PlayerbotAI::HandleBotOutgoingPacket(WorldPacket const& packet)
             if (!sPlayerbotAIConfig.RandomBotTalk)
                 return;
 
-            if (!AllowActivity())
-                return;
-
-            WorldPacket p(packet);
-            if (!p.empty() && (p.GetOpcode() == SMSG_MESSAGECHAT || p.GetOpcode() == SMSG_GM_MESSAGECHAT))
-            {
-                p.rpos(0);
-                uint8 msgtype, chatTag;
-                uint32 lang, textLen, unused;
-                ObjectGuid guid1, guid2;
-                std::string name = "";
-                std::string chanName = "";
-                std::string message = "";
-
-                p >> msgtype >> lang;
-                p >> guid1 >> unused;
-                if (guid1.IsEmpty() || p.size() > p.DEFAULT_SIZE)
-                    return;
-
-                if (lang == LANG_ADDON)
-                        return;
-
-                if (p.GetOpcode() == SMSG_GM_MESSAGECHAT)
-                {
-                    p >> textLen;
-                    p >> name;
-                }
-
-                switch (msgtype)
-                {
-                    case CHAT_MSG_CHANNEL:
-                        p >> chanName;
-                        [[fallthrough]];
-                    case CHAT_MSG_SAY:
-                    case CHAT_MSG_PARTY:
-                    case CHAT_MSG_YELL:
-                    case CHAT_MSG_WHISPER:
-                    case CHAT_MSG_GUILD:
-                        p >> guid2;
-                        p >> textLen >> message >> chatTag;
-                        break;
-                    default:
-                        return;
-                }
-
-                if (chanName == "World")
-                    return;
-
-                // do not reply to self but always try to reply to real player
-                if (guid1 != bot->GetGUID())
-                {
-                    time_t lastChat = GetAiObjectContext()->GetValue<time_t>("last said", "chat")->Get();
-                    bool isPaused = time(0) < lastChat;
-                    bool isFromFreeBot = false;
-                    sCharacterCache->GetCharacterNameByGuid(guid1, name);
-                    uint32 accountId = sCharacterCache->GetCharacterAccountIdByGuid(guid1);
-                    isFromFreeBot = sPlayerbotAIConfig.IsInRandomAccountList(accountId);
-                    bool isMentioned = message.find(bot->GetName()) != std::string::npos;
-
-                    // ChatChannelSource chatChannelSource = GetChatChannelSource(bot, msgtype, chanName);
-
-                    // random bot speaks, chat CD
-                    if (isFromFreeBot && isPaused)
-                        return;
-
-                    // BG: react only if mentioned or if not channel and real player spoke
-                    if (bot->InBattleground() && !(isMentioned || (msgtype != CHAT_MSG_CHANNEL && !isFromFreeBot)))
-                        return;
-
-                    if (HasGameClientMaster() && guid1 != GetMaster()->GetGUID())
-                        return;
-
-                    auto itemIds = GetChatHelper()->ExtractAllItemIds(message);
-                    if (message.starts_with(sPlayerbotAIConfig.ToxicLinksPrefix) &&
-                        (itemIds.size() > 0 || GetChatHelper()->ExtractAllQuestIds(message).size() > 0) &&
-                        sPlayerbotAIConfig.ToxicLinksRepliesChance)
-                    {
-                        if (urand(0, 50) > 0 || urand(1, 100) > sPlayerbotAIConfig.ToxicLinksRepliesChance)
-                            return;
-                    }
-                    else if (itemIds.count(19019) && sPlayerbotAIConfig.ThunderfuryRepliesChance)
-                    {
-                        if (urand(0, 60) > 0 || urand(1, 100) > sPlayerbotAIConfig.ThunderfuryRepliesChance)
-                            return;
-                    }
-                    else
-                    {
-                        if (isFromFreeBot && urand(0, 20))
-                            return;
-
-                        // if (msgtype == CHAT_MSG_GUILD && (!sPlayerbotAIConfig.GuildRepliesRate || urand(1, 100) >=
-                        // sPlayerbotAIConfig.GuildRepliesRate)) return;
-
-                        if (!isFromFreeBot)
-                        {
-                            if (!isMentioned && urand(0, 4))
-                                return;
-                        }
-                        else
-                        {
-                            if (urand(0, 20 + 10 * isMentioned))
-                                return;
-                        }
-                    }
-
-                    QueueChatResponse(ChatQueuedReply{msgtype, guid1.GetCounter(), guid2.GetCounter(), message,
-                                                      chanName, name,
-                                                      time(nullptr) + urand(inCombat ? 10 : 5, inCombat ? 25 : 15)});
-                    GetAiObjectContext()->GetValue<time_t>("last said", "chat")->Set(time(0) + urand(5, 25));
-                    return;
-                }
-            }
+            // The sender's thread: only queued, the bot's own update decides (HandleChatPacket); a bot that has not
+            // updated meanwhile keeps the first CHAT_INBOX_LIMIT
+            std::lock_guard<std::mutex> const guard(chatLock);
+            if (chatInbox.size() < CHAT_INBOX_LIMIT)
+                chatInbox.push_back(packet);
 
             return;
         }
@@ -2172,6 +2092,122 @@ int32 PlayerbotAI::CalculateGlobalCooldown(uint32 spellid)
     return sPlayerbotAIConfig.ReactDelay;
 }
 
+// The bot's own update: the chat it heard (queued by HandleBotOutgoingPacket), with its pause and reply rolls
+void PlayerbotAI::HandleChatPacket(WorldPacket const& packet)
+{
+    if (!AllowActivity())
+        return;
+
+    WorldPacket p(packet);
+    if (!p.empty() && (p.GetOpcode() == SMSG_MESSAGECHAT || p.GetOpcode() == SMSG_GM_MESSAGECHAT))
+    {
+        p.rpos(0);
+        uint8 msgtype, chatTag;
+        uint32 lang, textLen, unused;
+        ObjectGuid guid1, guid2;
+        std::string name = "";
+        std::string chanName = "";
+        std::string message = "";
+
+        p >> msgtype >> lang;
+        p >> guid1 >> unused;
+        if (guid1.IsEmpty() || p.size() > p.DEFAULT_SIZE)
+            return;
+
+        if (lang == LANG_ADDON)
+            return;
+
+        if (p.GetOpcode() == SMSG_GM_MESSAGECHAT)
+        {
+            p >> textLen;
+            p >> name;
+        }
+
+        switch (msgtype)
+        {
+            case CHAT_MSG_CHANNEL:
+                p >> chanName;
+                [[fallthrough]];
+            case CHAT_MSG_SAY:
+            case CHAT_MSG_PARTY:
+            case CHAT_MSG_YELL:
+            case CHAT_MSG_WHISPER:
+            case CHAT_MSG_GUILD:
+                p >> guid2;
+                p >> textLen >> message >> chatTag;
+                break;
+            default:
+                return;
+        }
+
+        if (chanName == "World")
+            return;
+
+        // do not reply to self but always try to reply to real player
+        if (guid1 != bot->GetGUID())
+        {
+            time_t lastChat = GetAiObjectContext()->GetValue<time_t>("last said", "chat")->Get();
+            bool isPaused = time(0) < lastChat;
+            bool isFromFreeBot = false;
+            sCharacterCache->GetCharacterNameByGuid(guid1, name);
+            uint32 accountId = sCharacterCache->GetCharacterAccountIdByGuid(guid1);
+            isFromFreeBot = sPlayerbotAIConfig.IsInRandomAccountList(accountId);
+            bool isMentioned = message.find(bot->GetName()) != std::string::npos;
+
+            // ChatChannelSource chatChannelSource = GetChatChannelSource(bot, msgtype, chanName);
+
+            // random bot speaks, chat CD
+            if (isFromFreeBot && isPaused)
+                return;
+
+            // BG: react only if mentioned or if not channel and real player spoke
+            if (bot->InBattleground() && !(isMentioned || (msgtype != CHAT_MSG_CHANNEL && !isFromFreeBot)))
+                return;
+
+            if (HasGameClientMaster() && guid1 != GetMaster()->GetGUID())
+                return;
+
+            auto itemIds = GetChatHelper()->ExtractAllItemIds(message);
+            if (message.starts_with(sPlayerbotAIConfig.ToxicLinksPrefix) &&
+                (itemIds.size() > 0 || GetChatHelper()->ExtractAllQuestIds(message).size() > 0) &&
+                sPlayerbotAIConfig.ToxicLinksRepliesChance)
+            {
+                if (urand(0, 50) > 0 || urand(1, 100) > sPlayerbotAIConfig.ToxicLinksRepliesChance)
+                    return;
+            }
+            else if (itemIds.count(19019) && sPlayerbotAIConfig.ThunderfuryRepliesChance)
+            {
+                if (urand(0, 60) > 0 || urand(1, 100) > sPlayerbotAIConfig.ThunderfuryRepliesChance)
+                    return;
+            }
+            else
+            {
+                if (isFromFreeBot && urand(0, 20))
+                    return;
+
+                // if (msgtype == CHAT_MSG_GUILD && (!sPlayerbotAIConfig.GuildRepliesRate || urand(1, 100) >=
+                // sPlayerbotAIConfig.GuildRepliesRate)) return;
+
+                if (!isFromFreeBot)
+                {
+                    if (!isMentioned && urand(0, 4))
+                        return;
+                }
+                else
+                {
+                    if (urand(0, 20 + 10 * isMentioned))
+                        return;
+                }
+            }
+
+            QueueChatResponse(ChatQueuedReply{msgtype, guid1.GetCounter(), guid2.GetCounter(), message, chanName, name,
+                                              time(nullptr) + urand(inCombat ? 10 : 5, inCombat ? 25 : 15)});
+            GetAiObjectContext()->GetValue<time_t>("last said", "chat")->Set(time(0) + urand(5, 25));
+            return;
+        }
+    }
+}
+
 void PlayerbotAI::HandleMasterIncomingPacket(WorldPacket const& packet)
 {
     masterIncomingPacketHandlers.AddPacket(packet);
@@ -2208,6 +2244,7 @@ void PlayerbotAI::ChangeEngine(BotState type)
                 break;
             case BOT_STATE_DEAD:
                 // LOG_DEBUG("playerbots",  "=== {} DEAD ===", bot->GetName().c_str());
+                Steering::EndFight(this);
                 break;
             default:
                 break;
@@ -2219,6 +2256,8 @@ void PlayerbotAI::ChangeEngineOnCombat()
 {
     // A fishing trip ends in a fight, its weapon back in hand (professions WR16b)
     NewRpgDoFishAction::OnCombat(this);
+    // The steering layer's fight source steps while the fight lasts (CF13c, PHASES-D-E.md FP1)
+    Steering::BeginFight(this);
 
     if (HasStrategy("wait for attack", BOT_STATE_COMBAT))
         aiObjectContext->GetValue<time_t>("combat start time")->Set(time(nullptr));
@@ -2232,6 +2271,7 @@ void PlayerbotAI::ChangeEngineOnCombat()
 
 void PlayerbotAI::ChangeEngineOnNonCombat()
 {
+    Steering::EndFight(this);
     if (HasStrategy("wait for attack", BOT_STATE_COMBAT))
         aiObjectContext->GetValue<time_t>("combat start time")->Set(0);
 
@@ -2356,6 +2396,8 @@ void PlayerbotAI::DoNextAction(bool min)
     }
 
     currentEngine->DoNextAction(nullptr, 0, (minimal || min));
+    if (CombatRecord::Any() && combatRecord)
+        CombatRecord::NoteDecision(this);
 
     if (minimal)
     {
@@ -3509,11 +3551,9 @@ Unit* PlayerbotAI::GetUnit(CreatureData const* creatureData)
     if (!spawnId)  // workaround for CreatureData with missing spawnId (this just uses first matching creatureId in DB,
                    // but thats ok this method is only used for battlemasters and theres only 1 of each type)
         spawnId = GetCreatureIdForCreatureTemplateId(creatureData->id);
-    auto creatureBounds = map->GetCreatureBySpawnIdStore().equal_range(spawnId);
-    if (creatureBounds.first == creatureBounds.second)
-        return nullptr;
-
-    return creatureBounds.first->second;
+    std::vector<Creature*> creatures;
+    map->GetCreaturesBySpawnId(spawnId, creatures);
+    return creatures.empty() ? nullptr : creatures.front();
 }
 
 Creature* PlayerbotAI::GetCreature(ObjectGuid guid)
@@ -4183,9 +4223,14 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
         {
             if (!PetPressable(pet, spellInfo, target))
                 return false;
+            // CF.125: the pet's press claims for its owner, read before it runs (it may stop the cast it claims)
+            GroupClaims::Press const claimPress = GroupClaims::ReadPress(pet, spellInfo, target);
             bot->GetSession()->HandlePetActionHelper(pet, pet->GetGUID(), spellId, ACT_ENABLED, target->GetGUID());
             // the action set the pet's cooldown when it cast (the check above left none)
-            return pet->HasSpellCooldown(spellId);
+            bool const pressed = pet->HasSpellCooldown(spellId);
+            if (pressed)
+                GroupClaims::Write(this, claimPress, spellId, spellInfo->CalcCastTime(pet));
+            return pressed;
         }
 
         bool autocast = false;
@@ -4254,7 +4299,11 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
 
     bot->SetSelection(target->GetGUID());
     WorldObject* faceTo = target;
-    if (!bot->HasInArc(CAST_ANGLE_IN_FRONT, faceTo) && (spellInfo->FacingCasterFlags & SPELL_FACING_FLAG_INFRONT))
+    // CF14a (CF.126 2): a cone is aimed at the target the area rule counted round, so the bot turns to it within
+    // AREA_CONE_FACE_ARC whatever the spell's facing flag
+    bool const cone = target != bot && AreaIsCone(spellInfo);
+    if (!bot->HasInArc(cone ? AREA_CONE_FACE_ARC : CAST_ANGLE_IN_FRONT, faceTo) &&
+        (cone || (spellInfo->FacingCasterFlags & SPELL_FACING_FLAG_INFRONT)))
     {
         // G2a: under the natural facing the bot turns, and the cast waits while the target is outside the core's
         // 180-degree arc (the engine tries again after CastRetryMs); else the snap, as before
@@ -4301,9 +4350,9 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
     }
     else if (spellInfo->Targets & TARGET_FLAG_DEST_LOCATION)
     {
-        // WorldLocation aoe = aiObjectContext->GetValue<WorldLocation>("aoe position")->Get();
-        // targets.SetDst(aoe);
-        targets.SetDst(*target);
+        // CF14a (CF.126 4): an area spell at the bot's own target lands on the ground place its row counted; the
+        // cast gate asks the same place (GroundPlaceOf, CF14c8)
+        targets.SetDst(*GroundPlaceOf(this, spellInfo, target));
     }
     else if (spellInfo->Targets & TARGET_FLAG_SOURCE_LOCATION)
     {
@@ -4373,10 +4422,14 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
 
     // Before prepare(): afterwards the event owns it and GetCastTime() becomes valid; a
     // CanPrepare veto returns before the event exists, so the spell would leak instead.
-    if (bot->isMoving() && (spellInfo->InterruptFlags & SPELL_INTERRUPT_FLAG_MOVEMENT) &&
-        spellInfo->CalcCastTime(bot) > 0)
+    // CF.122: so does a bot that walks to a melee reach it stands beyond (FightHold's own predicate)
+    if ((bot->isMoving() || Steering::FightWalkFirst(this)) &&
+        Steering::MoveBreaks(spellInfo, spellInfo->CalcCastTime(bot)))
     {
         // bot->StopMoving();
+        // FP5 (CF13c): refused only because the bot moves; inside its role's reach the fight source holds it
+        // REFUSED_HOLD_MS so the next check casts, outside it the bot keeps walking (the rule decides)
+        Steering::FightMoveRefused(this);
         SetNextCheckDelay(sPlayerbotAIConfig.ReactDelay);
         delete spell;
         restoreFocusSelection();
@@ -4403,13 +4456,30 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
         target != bot && InterruptFollows(sPlayerbotAIConfig.TacticInterrupt) && TacticEnabledHere(TacticId::Interrupt);
     if (counting || followsKick)
         interruptHit = ReadInterruptHit(bot, spellInfo, target);
+    // FightActs (CFD1): an interrupt pressed in the open fight, vain when its target has no cast it can stop (read
+    // before the cast, which stops it)
+    bool const tallyInterrupt = fightTally.IsOpen() && spellInfo->HasEffect(SPELL_EFFECT_INTERRUPT_CAST);
+    bool const interruptVain = tallyInterrupt && !CombatRecord::CastStoppable(target);
+    // CF.125: the press's claim by its effect, read before the cast (which may stop the cast it claims); a press at a
+    // place (no unit target) claims nothing
+    GroupClaims::Press const claimPress = GroupClaims::ReadPress(bot, spellInfo, targets.GetUnitTarget());
 
     if (counting)
     {
         drGroup = GetPvpTestCastGroup(spellInfo);
         atImmune = IsPvpTestCcGroup(drGroup) && target != bot && target->IsPlayer() &&
                    target->GetDiminishing(static_cast<DiminishingGroup>(drGroup)) == DIMINISHING_LEVEL_IMMUNE;
+        // CF.340: a dispel or a break, before the cast changes the auras
+        CcNoteCountedCast(this, target, spellInfo);
     }
+    // CF.247: a traced bot's press, read before an instant spell's hits; a ground spell's at the place it lands on
+    float dst[3] = {0.0f, 0.0f, 0.0f};
+    if (targets.HasDst())
+        targets.GetDstPos()->GetPosition(dst[0], dst[1], dst[2]);
+    CombatRecord::Press const press =
+        CombatRecord::Any() && combatRecord
+            ? CombatRecord::PressBefore(this, spellInfo, targets.GetUnitTarget(), targets.HasDst() ? dst : nullptr)
+            : CombatRecord::Press{};
 
     SpellCastResult result = spell->prepare(&targets);
 
@@ -4493,6 +4563,7 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
     // }
 
     // WaitForSpellCast(spell);
+    CombatRecord::PressDone(this, press);
 
     aiObjectContext->GetValue<LastSpellCast&>("last spell cast")->Get().Set(spellId, target->GetGUID(), time(nullptr));
 
@@ -4510,6 +4581,27 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
     }
 
     forceRebuff.NoteCast(spellInfo);
+    // the press started: its claim (a refused press wrote none above)
+    GroupClaims::Write(this, claimPress, spellId, static_cast<uint32>(std::max(0, spell->GetCastTime())));
+    // CF.169 (1): a control damage breaks, started at the bot's victim or with the victim in its area at its own
+    // centre, stops the bot's swing and shot (a player's stop-attack); the next pick decides
+    if (Unit* const victim = bot->GetVictim(); victim && GroupClaims::BreaksByDamage(spellInfo))
+    {
+        AreaRules::Area area;
+        if (target == victim ||
+            (CastAreaOf(bot, spellInfo, target, nullptr, false, area) &&
+             AreaRules::Contains(area, AreaPointOf(victim), victim->GetObjectSize(), victim->GetBoundaryRadius())))
+        {
+            if (bot->GetCurrentSpell(CURRENT_AUTOREPEAT_SPELL))
+                bot->InterruptSpell(CURRENT_AUTOREPEAT_SPELL);
+            bot->AttackStop();
+        }
+    }
+
+    if (tallyInterrupt)
+        fightTally.NoteInterrupt(interruptVain);
+    if (fightTally.IsOpen() && CombatRecord::BigCooldown(spellInfo))
+        fightTally.NoteBigCooldown();
 
     tactics->AfterCast(spellId, spellInfo, spell, target,
                        {.oldSel = oldSel,
@@ -4633,18 +4725,29 @@ bool PlayerbotAI::CastSpell(uint32 spellId, float x, float y, float z, Item* ite
 
     // Before prepare(): afterwards the event owns and deletes the spell (no double free).
     // A CanPrepare veto returns before the event exists, so the spell would leak instead.
-    if (bot->isMoving() && (spellInfo->InterruptFlags & SPELL_INTERRUPT_FLAG_MOVEMENT) &&
-        spellInfo->CalcCastTime(bot) > 0)
+    if ((bot->isMoving() || Steering::FightWalkFirst(this)) &&
+        Steering::MoveBreaks(spellInfo, spellInfo->CalcCastTime(bot)))
     {
         // bot->StopMoving();
+        Steering::FightMoveRefused(this);  // FP5 (CF13c), as the unit cast's wait; CF.122 as there
         SetNextCheckDelay(sPlayerbotAIConfig.ReactDelay);
         delete spell;
         return false;
     }
 
+    // CF.247: as the unit cast's press, at the press's place
+    float const place[3] = {x, y, z};
+    CombatRecord::Press const press = CombatRecord::Any() && combatRecord
+                                          ? CombatRecord::PressBefore(this, spellInfo, nullptr, place)
+                                          : CombatRecord::Press{};
     SpellCastResult result = spell->prepare(&targets);
     if (result != SPELL_CAST_OK)
         return false;
+    CombatRecord::PressDone(this, press);
+
+    // FightActs (CFD1): a big cooldown used in the open fight
+    if (fightTally.IsOpen() && CombatRecord::BigCooldown(spellInfo))
+        fightTally.NoteBigCooldown();
 
     // WaitForSpellCast(spell);
     aiObjectContext->GetValue<LastSpellCast&>("last spell cast")->Get().Set(spellId, bot->GetGUID(), time(nullptr));
@@ -5139,7 +5242,7 @@ Player* PlayerbotAI::FindNewMaster()
     if (!group)
         return nullptr;
 
-    Player* groupLeader = GetGroupLeader();
+    Player* groupLeader = ReachRule::GroupLeaderAnyReach(this);
     PlayerbotAI* leaderBotAI = GET_PLAYERBOT_AI(groupLeader);
     if (!leaderBotAI || IsSelfBot(groupLeader))
         return groupLeader;
@@ -5184,14 +5287,54 @@ bool PlayerbotAI::HasGameClientMaster() { return IsRealPlayer(master) || IsSelfB
 
 bool PlayerbotAI::IsSkillExempt() { return sPlayerbotAIConfig.Skill.ExemptRealMasterBots && HasGameClientMaster(); }
 
-Player* PlayerbotAI::GetGroupLeader()
+Player* ReachRule::GroupLeaderAnyReach(PlayerbotAI* botAI)
 {
+    Player* const bot = botAI ? botAI->GetBot() : nullptr;
+    if (!bot)
+        return nullptr;
+
     if (!bot->InBattleground())
         if (Group* group = bot->GetGroup())
             if (Player* player = ObjectAccessor::FindPlayer(group->GetLeaderGUID()))
                 return player;
 
-    return master;
+    return botAI->GetMaster();
+}
+
+// Within reach only (map chunks MC24, R5): a far leader's whereabouts come from GroupPlaces
+Player* PlayerbotAI::GetGroupLeader()
+{
+    Player* const leader = ReachRule::GroupLeaderAnyReach(this);
+    return ReachRule::InReach(bot, leader) ? leader : nullptr;
+}
+
+bool ReachRule::InReach(Player const* bot, WorldObject const* object)
+{
+    if (!object || !bot)
+        return false;
+
+    Map const* const map = bot->FindMap();
+    bool const sameMap = map && object->FindMap() == map;
+    bool const inTask = sameMap && ChunkPass::TaskOn(*map);
+    return Decide(object->IsInWorld(), sameMap, inTask, inTask && ReachCounter::Far(*bot, *object));
+}
+
+std::vector<Player*> ReachRule::MembersInReach(Player* bot)
+{
+    std::vector<Player*> members;
+    Group const* const group = bot ? bot->GetGroup() : nullptr;
+    if (!group)
+    {
+        if (bot)
+            members.push_back(bot);
+        return members;
+    }
+
+    // The live list needs no copy: members join and leave only on the world thread, never beside a map update (MC34)
+    for (GroupReference const* ref = group->GetFirstMember(); ref; ref = ref->next())
+        if (Player* const member = ref->GetSource(); member && InReach(bot, member))
+            members.push_back(member);
+    return members;
 }
 
 uint32 PlayerbotAI::GetFixedBotNumber(uint32 maxNum)
@@ -6495,7 +6638,11 @@ bool PlayerbotAI::IsInRealGuild()
     return PlayerbotGuildMgr::instance().IsRealGuild(bot->GetGuildId());
 }
 
-void PlayerbotAI::QueueChatResponse(const ChatQueuedReply chatReply) { chatReplies.push_back(std::move(chatReply)); }
+void PlayerbotAI::QueueChatResponse(const ChatQueuedReply chatReply)
+{
+    std::lock_guard<std::mutex> const guard(chatLock);
+    chatReplies.push_back(std::move(chatReply));
+}
 
 bool PlayerbotAI::EqualLowercaseName(std::string s1, std::string s2)
 {
@@ -6831,13 +6978,11 @@ uint8 PlayerbotAI::FindEquipSlot(ItemTemplate const* proto, uint32 slot, bool sw
 
 bool PlayerbotAI::IsSafe(Player* player)
 {
-    return player && player->GetMapId() == bot->GetMapId() && player->GetInstanceId() == bot->GetInstanceId() &&
-           !player->IsBeingTeleported();
+    return player && ReachRule::InReach(bot, player) && !player->IsBeingTeleported();
 }
 bool PlayerbotAI::IsSafe(WorldObject* obj)
 {
-    return obj && obj->GetMapId() == bot->GetMapId() && obj->GetInstanceId() == bot->GetInstanceId() &&
-           (!obj->IsPlayer() || !((Player*)obj)->IsBeingTeleported());
+    return obj && ReachRule::InReach(bot, obj) && (!obj->IsPlayer() || !((Player*)obj)->IsBeingTeleported());
 }
 ChatChannelSource PlayerbotAI::GetChatChannelSource(Player* bot, uint32 type, std::string channelName)
 {
@@ -7046,13 +7191,10 @@ std::set<uint32> PlayerbotAI::GetCurrentIncompleteQuestIds()
 
 // G2g: BotTactics::StepJumpTest (the jump test's step) is in ArenaJump.cpp, beside the commands that arm it
 
-void PlayerbotAI::SetTacticMask(uint32 mask, bool forced)
+void PlayerbotAI::SetTacticMask(uint32 mask)
 {
-    if (mask & TacticBit(TacticId::Fake))
-        fakeTacticSeen.store(true, std::memory_order_relaxed);
-
+    tacticsSeen.fetch_or(mask & TACTIC_ALL_MASK, std::memory_order_relaxed);
     tacticMask.store(mask & TACTIC_ALL_MASK, std::memory_order_relaxed);
-    tacticMaskForced.store(forced, std::memory_order_relaxed);
 }
 
 TacticContext PlayerbotAI::ProbeTacticContext(Player* player)

@@ -37,7 +37,6 @@ public:
         creators["cure"] = &MageStrategyFactoryInternal::cure;
         creators["buff"] = &MageStrategyFactoryInternal::buff;
         creators["boost"] = &MageStrategyFactoryInternal::boost;
-        creators["cc"] = &MageStrategyFactoryInternal::cc;
         creators["firestarter"] = &MageStrategyFactoryInternal::firestarter;
     }
 
@@ -48,7 +47,6 @@ private:
     static Strategy* cure(PlayerbotAI* botAI) { return new MageCureStrategy(botAI); }
     static Strategy* buff(PlayerbotAI* botAI) { return new MageBuffStrategy(botAI); }
     static Strategy* boost(PlayerbotAI* botAI) { return new OptionStrategy(botAI, "boost"); }
-    static Strategy* cc(PlayerbotAI* botAI) { return new OptionStrategy(botAI, "cc"); }
     static Strategy* firestarter(PlayerbotAI* botAI) { return new OptionStrategy(botAI, "firestarter"); }
 };
 
@@ -89,8 +87,6 @@ class MageTriggerFactoryInternal : public NamedObjectContext<Trigger>
 public:
     MageTriggerFactoryInternal()
     {
-        creators["combustion"] = &MageTriggerFactoryInternal::combustion;
-        creators["icy veins"] = &MageTriggerFactoryInternal::icy_veins;
         creators["arcane intellect"] = &MageTriggerFactoryInternal::arcane_intellect;
         creators["arcane intellect on party"] = &MageTriggerFactoryInternal::arcane_intellect_on_party;
         creators["mage armor"] = &MageTriggerFactoryInternal::mage_armor;
@@ -98,11 +94,8 @@ public:
         creators["remove curse"] = &MageTriggerFactoryInternal::remove_curse;
         creators["remove curse on party"] = &MageTriggerFactoryInternal::remove_curse_on_party;
         creators["tactic interrupt counterspell"] = &MageTriggerFactoryInternal::tactic_interrupt_counterspell;
-        creators["polymorph"] = &MageTriggerFactoryInternal::polymorph;
-        creators["arcane power"] = &MageTriggerFactoryInternal::arcane_power;
         creators["fire ward"] = &MageTriggerFactoryInternal::fire_ward;
         creators["frost ward"] = &MageTriggerFactoryInternal::frost_ward;
-        creators["mirror image"] = &MageTriggerFactoryInternal::mirror_image;
         creators["no focus magic"] = &MageTriggerFactoryInternal::no_focus_magic;
         creators["improved scorch"] = &MageTriggerFactoryInternal::improved_scorch;
         creators["flamestrike nearby"] = &MageTriggerFactoryInternal::flamestrike_nearby;
@@ -117,9 +110,6 @@ public:
 private:
     static Trigger* frost_ward(PlayerbotAI* botAI) { return new FrostWardTrigger(botAI); }
     static Trigger* fire_ward(PlayerbotAI* botAI) { return new FireWardTrigger(botAI); }
-    static Trigger* arcane_power(PlayerbotAI* botAI) { return new ArcanePowerTrigger(botAI); }
-    static Trigger* combustion(PlayerbotAI* botAI) { return new CombustionTrigger(botAI); }
-    static Trigger* icy_veins(PlayerbotAI* botAI) { return new IcyVeinsTrigger(botAI); }
     static Trigger* arcane_intellect(PlayerbotAI* botAI) { return new ArcaneIntellectTrigger(botAI); }
     static Trigger* arcane_intellect_on_party(PlayerbotAI* botAI) { return new ArcaneIntellectOnPartyTrigger(botAI); }
     static Trigger* mage_armor(PlayerbotAI* botAI) { return new MageArmorTrigger(botAI); }
@@ -131,8 +121,6 @@ private:
     {
         return new TacticInterruptTrigger(botAI, new CounterspellInterruptSpellTrigger(botAI));
     }
-    static Trigger* polymorph(PlayerbotAI* botAI) { return new PolymorphTrigger(botAI); }
-    static Trigger* mirror_image(PlayerbotAI* botAI) { return new MirrorImageTrigger(botAI); }
     static Trigger* no_focus_magic(PlayerbotAI* botAI) { return new NoFocusMagicTrigger(botAI); }
     static Trigger* improved_scorch(PlayerbotAI* botAI) { return new ImprovedScorchTrigger(botAI); }
     static Trigger* flamestrike_nearby(PlayerbotAI* botAI) { return new FlamestrikeNearbyTrigger(botAI); }
@@ -175,8 +163,6 @@ public:
         creators["counterspell"] = &MageAiObjectContextInternal::counterspell;
         creators["remove curse"] = &MageAiObjectContextInternal::remove_curse;
         creators["remove curse on party"] = &MageAiObjectContextInternal::remove_curse_on_party;
-        creators["remove lesser curse"] = &MageAiObjectContextInternal::remove_lesser_curse;
-        creators["remove lesser curse on party"] = &MageAiObjectContextInternal::remove_lesser_curse_on_party;
         creators["icy veins"] = &MageAiObjectContextInternal::icy_veins;
         creators["cold snap"] = &MageAiObjectContextInternal::cold_snap;
         creators["ice barrier"] = &MageAiObjectContextInternal::ice_barrier;
@@ -241,8 +227,6 @@ private:
     static Action* counterspell(PlayerbotAI* botAI) { return new CastCounterspellAction(botAI); }
     static Action* remove_curse(PlayerbotAI* botAI) { return new CastRemoveCurseAction(botAI); }
     static Action* remove_curse_on_party(PlayerbotAI* botAI) { return new CastRemoveCurseOnPartyAction(botAI); }
-    static Action* remove_lesser_curse(PlayerbotAI* botAI) { return new CastRemoveLesserCurseAction(botAI); }
-    static Action* remove_lesser_curse_on_party(PlayerbotAI* botAI) { return new CastRemoveLesserCurseOnPartyAction(botAI); }
     static Action* icy_veins(PlayerbotAI* botAI) { return new CastIcyVeinsAction(botAI); }
     static Action* cold_snap(PlayerbotAI* botAI) { return new CastColdSnapAction(botAI); }
     static Action* ice_barrier(PlayerbotAI* botAI) { return new CastIceBarrierAction(botAI); }

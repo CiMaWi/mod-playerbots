@@ -9,6 +9,7 @@
 #include "Event.h"
 #include "PlayerbotTextMgr.h"
 #include "Playerbots.h"
+#include "ReachRule.h"
 #include <regex>
 #include <string>
 
@@ -96,9 +97,10 @@ bool SayAction::Execute(Event /*event*/)
     if (group)
     {
         std::vector<Player*> members;
-        for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+        // Only the members within the reach hear it and have their timer set: a far bot's value is another task's
+        // (map chunks MC27)
+        for (Player* member : ReachRule::MembersInReach(bot))
         {
-            Player* member = ref->GetSource();
             PlayerbotAI* memberAi = GET_PLAYERBOT_AI(member);
             if (memberAi)
                 members.push_back(member);

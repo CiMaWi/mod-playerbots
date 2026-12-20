@@ -33,16 +33,6 @@ public:
     float GetValue(Action* action) override;
 };
 
-class AvoidAoeStrategy : public Strategy
-{
-public:
-    explicit AvoidAoeStrategy(PlayerbotAI* botAI);
-    const std::string getName() override { return "avoid aoe"; }
-    std::vector<NextAction> getDefaultActions() override;
-    void InitMultipliers(std::vector<Multiplier*>& multipliers) override;
-    void InitTriggers(std::vector<TriggerNode*>& triggers) override;
-};
-
 class TankFaceStrategy : public Strategy
 {
 public:
