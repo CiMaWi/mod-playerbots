@@ -1635,7 +1635,8 @@ void LogDangerLeft(Player* bot, GoalApply::BotGoals& goals, Goals::GoalPlan cons
 // kind, value its yards from the stop's point, alternatives its creature entry and the first order's node.
 // A plan whose first order is a hand-in, take or field stop other than the running one also writes `first_hand_in`,
 // `first_take` or `first_field` (planner PN4, PN.11): reason the tie's word, a need tie's `need_<errand kind>`; value
-// 0; alternatives the stop's quest and node; ref the tie. The watch says it (WatchWords.h)
+// 0; alternatives the stop's quest and node; ref the tie. The watch says it (WatchWords.h). Not while an interlude
+// (an errand) holds the goal slot (PW10)
 // Planner-3 PV8: a plan that compared routes for its first stop (NodeRoute::ComparedRoutes, the best first stops'
 // whole routes) writes one `compared` row per route after `route`: reason its first stop's word (QuestOrderWordName),
 // value its worth at the common time (the shortest route's minutes), alternatives its first node, minutes, worth and
@@ -1644,9 +1645,11 @@ void LogDangerLeft(Player* bot, GoalApply::BotGoals& goals, Goals::GoalPlan cons
 // plan writes reason `no_nodes`: no route is built and no field order given
 constexpr std::size_t ROUTE_ROW_QUESTS = 2;
 
-void LogFirstStop(Player* bot, GoalApply::RouteGoal const& held, Goals::RoutePlan const& route)
+void LogFirstStop(Player* bot, GoalApply::RouteGoal const& held, Goals::RoutePlan const& route, bool interlude)
 {
-    if (route.orders.empty() || held.farOrder)
+    // An errand holds the slot (PW10): the plan is only the quest goal's candidate and the order is planned again at
+    // the errand's end, so its first stop is no route taken
+    if (interlude || route.orders.empty() || held.farOrder)
         return;
     QuestOrder const& first = route.orders.front();
     if (first.word == QuestOrderWord::Way || first.expected.empty() ||
@@ -1672,7 +1675,7 @@ void LogFirstStop(Player* bot, GoalApply::RouteGoal const& held, Goals::RoutePla
                        route.tie);
 }
 
-void LogRoute(Player* bot, GoalApply::RouteGoal const& held, Goals::GoalPlan const& plan)
+void LogRoute(Player* bot, GoalApply::RouteGoal const& held, Goals::GoalPlan const& plan, bool interlude)
 {
     Goals::RoutePlan const& route = plan.route;
     if (!route.walkCalls)
@@ -1705,7 +1708,7 @@ void LogRoute(Player* bot, GoalApply::RouteGoal const& held, Goals::GoalPlan con
                            WorldTravel::ErrandKindName(route.tieService->Kind), route.tieServiceYards,
                            {{"entry", static_cast<float>(route.tieService->Entry)},
                             {"node", route.orders.empty() ? 0.0f : static_cast<float>(route.orders.front().node)}});
-    LogFirstStop(bot, held, route);
+    LogFirstStop(bot, held, route, interlude);
 }
 
 // The published data a goals job needs: the indexes, the quest index and the node targets once they are final
@@ -2191,7 +2194,7 @@ void TakeGoals(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Resu
         for (GapRow const& row : RouteGapRows(answer->plan->routeGaps))
             WorldLog::Decision(bot, WorldLogFormat::DecisionKind::RouteGap, row.choice, row.reason, row.value);
         LogDangerLeft(bot, goals, *answer->plan);
-        LogRoute(bot, goals.route, *answer->plan);
+        LogRoute(bot, goals.route, *answer->plan, Goals::IsInterlude(goals.slot.Query().kind));
     }
     Goals::Ranked const& ranked = answer->plan->ranked;
     switch (GoalApply::NoteShort(goals, ranked.shortfallCopper, ranked.shortKind))

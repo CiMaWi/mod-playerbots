@@ -297,6 +297,21 @@ int main()
     Says(Kind::Goal, "hearth:0", "bind_far", none, "Going home: the inn is far from here");
     Says(Kind::Goal, "gather:7", "skill_up", none, "Going to gather: to raise a skill");
     Says(Kind::Trip, "start", "errands", none, "Travelling: errands");
+    // The start row's first stop (PW10): a hand-in stop, an errand stop with no quest, a trip with only an area
+    Names const stopNames{"Marshal Dughan", "Gold Dust Exchange", "", "Goldshire"};
+    Names const stopWho{"William Pestle", "", "", "Goldshire"};
+    Names const areaOnly{"", "", "", "Goldshire"};
+    Reads(Numbered(Kind::Trip, "start", "errands", 0.0f, {{"area", 87}, {"entry", 240}, {"quest", 47}}), stopNames,
+          "Going to Marshal Dughan in Goldshire to hand in \"Gold Dust Exchange\"");
+    Reads(Numbered(Kind::Trip, "start", "errands", 0.0f, {{"area", 87}, {"entry", 1}}), stopWho,
+          "Going to William Pestle in Goldshire");
+    Reads(Numbered(Kind::Trip, "start", "errands", 0.0f, {{"area", 87}}), areaOnly, "Travelling to Goldshire: errands");
+    Reads(Numbered(Kind::Trip, "start", "do gather", 0.0f, {{"area", 87}}), areaOnly,
+          "Travelling to Goldshire: to gather");
+    Reads(Numbered(Kind::Trip, "start", "inn", 0.0f, {{"area", 87}}), areaOnly, "Travelling to Goldshire: to an inn");
+    // The kept order (MarkOrderKept): its quest, any order word
+    Says(Kind::QuestField, "kept_first", "hand_in", quest, "Keeping to the route: next \"Gold Dust Exchange\"");
+    Says(Kind::QuestField, "kept_working", "field", quest, "");
     Says(Kind::Trip, "start", "do gather", none, "Travelling: to gather");
     Says(Kind::Trip, "start", "inn", none, "Travelling: to an inn");
     Says(Kind::Trip, "start", "leave", none, "Travelling: away from danger");
