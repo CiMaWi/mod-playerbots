@@ -637,7 +637,16 @@ inline Plan Build(TravelGraph const& graph, NodeTargets const& targets, std::spa
 
     NodeRoute::Search const search =
         alone ? members.front().search : Detail::GroupSearch(members, slowest, lead.position);
-    NodeRoute::Plan plan = NodeRoute::Build(graph, targets, index, needs, ask, search);
+    // Groups and guilds WS20b (WS.80): the offers' reach from the group's first search, as a bot alone at its place
+    std::vector<Snapshot const*> bots;
+    for (Member const& member : members)
+        bots.push_back(member.bot);
+    GoalRoute::EliteReach reach = GoalRoute::EliteReachOf(graph, targets, index, eliteOffers, bots, ask.mapId);
+    NodeRoute::Search const reaching =
+        eliteOffers.empty() ? NodeRoute::Search{} : GoalRoute::ReachingSearch(search, reach);
+    NodeRoute::Plan plan = NodeRoute::Build(graph, targets, index, needs, ask, reaching ? reaching : search);
+    GoalRoute::PlaceEliteOffers(eliteOffers, reach, graph, ask.mapId,
+                                ask.boundMinutes * QuestFields::SECONDS_PER_MINUTE);
     result.route = GoalRoute::RoutePlanOf(plan);
     result.route.eliteOffers = std::move(eliteOffers);
     // Dungeons WD26: the members for the asker's dungeon option (Goals::RouteParty), their quests each once

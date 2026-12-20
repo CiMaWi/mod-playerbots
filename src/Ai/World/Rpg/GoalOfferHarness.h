@@ -362,22 +362,49 @@ inline std::vector<Check> OfferChecks()
             !Has(deadMember, GoalKind::Join) && !Has(askerless, GoalKind::Join),
         Summary(sickRanked) + " | " + Summary(deadMember) + " | " + Summary(askerless));
 
-    // Groups and guilds WS3a: an elite offer is an EliteQuest option with its missing members, at the bot's place,
-    // its minutes the work and the expected fill; an offer that lacks no member gives none
+    // Groups and guilds WS3a: an elite offer is an EliteQuest option with its missing members; an offer that lacks no
+    // member gives none. WS20b (WS.80) invariant 2: at the offer's place (the target's node), its minutes the way
+    // there, the work and the expected fill
     constexpr std::uint32_t ELITE_QUEST = 4031;
+    Place const elitePlace{bot.position.map, bot.position.x + 400.0f, bot.position.y, bot.position.z};
     Situation elite = Base();
-    elite.eliteOffers = {{ELITE_QUEST, 1.0f, 4.0f, 2, 10}, {ELITE_QUEST + 1, 1.0f, 4.0f, 0, 10}};
+    elite.eliteOffers = {{ELITE_QUEST, 1.0f, 4.0f, 2, 10, elitePlace, 3.0f},
+                         {ELITE_QUEST + 1, 1.0f, 4.0f, 0, 10, elitePlace, 3.0f}};
     elite.eliteFillMinutes = 5.0f;
     Ranked const eliteRanked = Rank(bot, elite);
     auto const eliteOption = std::find_if(eliteRanked.options.begin(), eliteRanked.options.end(),
                                           [](Option const& option) { return option.kind == GoalKind::EliteQuest; });
     bool const eliteShaped = eliteOption != eliteRanked.options.end() && eliteOption->target == ELITE_QUEST &&
-                             eliteOption->slots == 2 && std::fabs(eliteOption->minutes - 9.0f) < 1e-4f &&
-                             eliteOption->place.map == bot.position.map && eliteOption->place.x == bot.position.x;
+                             eliteOption->slots == 2 && std::fabs(eliteOption->minutes - 12.0f) < 1e-4f &&
+                             eliteOption->place.map == elitePlace.map && eliteOption->place.x == elitePlace.x &&
+                             eliteOption->place.y == elitePlace.y;
     bool const oneElite = std::count_if(eliteRanked.options.begin(), eliteRanked.options.end(),
                                         [](Option const& option) { return option.kind == GoalKind::EliteQuest; }) == 1;
-    Add(checks, "elite: an offer lacking two members is an EliteQuest option with 2 slots, work and fill minutes",
+    Add(checks,
+        "elite: an offer lacking two members is an EliteQuest option with 2 slots at the target's node, the way, work "
+        "and fill in its minutes",
         eliteShaped && oneElite && std::string(KindWord(GoalKind::EliteQuest)) == "elite_quest", Summary(eliteRanked));
+    // WS20b invariant 2: of two offers alike but for the way, the nearer is worth more per minute and ranks first
+    {
+        Situation ways = Base();
+        ways.eliteFillMinutes = 5.0f;
+        ways.eliteOffers = {{ELITE_QUEST + 3, 1.0f, 4.0f, 1, 10, elitePlace, 20.0f},
+                            {ELITE_QUEST + 4, 1.0f, 4.0f, 1, 10, elitePlace, 1.0f}};
+        Ranked const ranked = Rank(bot, ways);
+        auto const at = [&ranked](std::uint32_t quest)
+        {
+            return std::find_if(ranked.options.begin(), ranked.options.end(), [quest](Option const& option)
+                                { return option.kind == GoalKind::EliteQuest && option.target == quest; });
+        };
+        auto const farOption = at(ELITE_QUEST + 3);
+        auto const nearOption = at(ELITE_QUEST + 4);
+        Add(checks,
+            "elite (WS20b): the way to the target counts: a far node's offer costs more minutes and ranks "
+            "below a near one",
+            farOption != ranked.options.end() && nearOption != ranked.options.end() && nearOption < farOption &&
+                std::fabs(farOption->minutes - 29.0f) < 1e-4f && nearOption->valuePerMinute > farOption->valuePerMinute,
+            Summary(ranked));
+    }
 
     // WS3b: the option carries its request (the band's level, the work) to the executor; a test's noquest drops it
     Add(
@@ -463,6 +490,24 @@ inline std::vector<Check> OfferChecks()
         "elite: a lone bot or a questing group's asker at Ready asks, no questMember; the asked are left out; a "
         "group's asker only from its group's plan",
         whoAsks && copies, "");
+    // WS20b (WS.80) invariant 4, one memory: the planner leaves out exactly the quests assembly's published memory
+    // refuses the bot now, and offers one again once its block has ended. A handed-over ask leaves no block
+    // (FailedMemory remembers failed and deadline ends only): the asker is then in a group, which asks only while its
+    // party still lacks strength (AsksElite, the group's plan)
+    {
+        constexpr std::uint32_t NOW = 5000;
+        std::vector<std::pair<std::uint32_t, std::uint32_t>> const blocks = {
+            {ELITE_QUEST + 2, NOW + 1}, {ELITE_QUEST, NOW}, {ELITE_QUEST + 2, NOW + 30}};
+        std::vector<std::uint32_t> const blocked = EliteAskedOf(blocks, NOW);
+        std::vector<std::uint32_t> const later = EliteAskedOf(blocks, NOW + 30);
+        Add(checks,
+            "elite (WS20b): the published memory's blocks leave out the refused quest and give it back at its "
+            "end; an ended block refuses nothing",
+            blocked == std::vector<std::uint32_t>{ELITE_QUEST + 2} &&
+                copied(bot, true, blocked) == std::vector<std::uint32_t>{ELITE_QUEST} && later.empty() &&
+                copied(bot, true, later) == std::vector<std::uint32_t>{ELITE_QUEST, ELITE_QUEST + 2},
+            "");
+    }
 
     // WS3b, the worth provider (WS.32, WS.16): own credit is the quest's worth; a friend or guildmate is paid by its
     // loyalty, a stranger within earshot by its generosity, a stranger farther off nothing; no figures, no worth

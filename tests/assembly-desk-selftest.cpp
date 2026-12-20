@@ -19,6 +19,7 @@
 #include <random>
 #include <set>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -907,6 +908,57 @@ void RowIds()
     Check(HANDED_OVER_CODE > static_cast<int64_t>(GroupPurposeRules::END_WORDS.size() - 1),
           "the hand-over's end code is no purpose end reason's");
 }
+
+// Groups and guilds WS20b (WS.80) invariant 4: the one memory of elite asks. ForEach(EliteQuest) lists exactly the
+// blocks Blocks says hold, by asker and quest with their end; an expired block is left out; only failed and deadline
+// ends are remembered, so a request handed over, done or cancelled blocks nobody; another kind's block is not listed
+void EliteMemory()
+{
+    Tuning tuning;
+    tuning.memorySeconds = 60;
+    FailedMemory memory;
+    uint32_t const now = 1000;
+    auto const end = [&memory, &tuning](uint32_t asker, Kind kind, uint32_t quest, EndReason reason, uint32_t at)
+    {
+        Request request;
+        request.asker = asker;
+        request.kind = kind;
+        request.target = quest;
+        request.state = State::Ended;
+        request.reason = reason;
+        memory.Remember(request, at, tuning);
+    };
+    end(1, Kind::EliteQuest, 176, EndReason::Failed, now);
+    end(2, Kind::EliteQuest, 176, EndReason::Deadline, now - 30);
+    end(3, Kind::EliteQuest, 176, EndReason::Done, now);
+    end(4, Kind::EliteQuest, 176, EndReason::Cancelled, now);
+    end(5, Kind::Dungeon, 176, EndReason::Failed, now);
+    end(6, Kind::EliteQuest, 177, EndReason::Failed, now - 90);  // expired at now
+    auto const listed = [&memory](uint32_t at)
+    {
+        std::vector<std::tuple<uint32_t, uint32_t, uint32_t>> blocks;
+        memory.ForEach(Kind::EliteQuest, at, [&blocks](uint32_t asker, uint32_t quest, uint32_t until)
+                       { blocks.emplace_back(asker, quest, until); });
+        std::sort(blocks.begin(), blocks.end());
+        return blocks;
+    };
+    using Block = std::tuple<uint32_t, uint32_t, uint32_t>;
+    std::vector<Block> const atNow = listed(now);
+    bool agrees = true;
+    for (uint32_t asker = 1; asker <= 6; ++asker)
+        for (uint32_t quest : {176u, 177u})
+        {
+            bool const inList = std::any_of(atNow.begin(), atNow.end(), [asker, quest](Block const& block)
+                                            { return std::get<0>(block) == asker && std::get<1>(block) == quest; });
+            agrees = agrees && inList == memory.Blocks(asker, Kind::EliteQuest, quest, now);
+        }
+    Check(agrees && atNow == std::vector<Block>{{1, 176, now + 60}, {2, 176, now + 30}},
+          "elite memory (WS20b): ForEach lists exactly the holding blocks, a failed and a deadline end; done, "
+          "cancelled, expired and another kind's are not listed");
+    Check(listed(now + 30) == std::vector<Block>{{1, 176, now + 60}} && listed(now + 60).empty() &&
+              !memory.Blocks(1, Kind::EliteQuest, 176, now + 60),
+          "elite memory (WS20b): a block ends at its time and is listed no more");
+}
 }  // namespace
 
 int main()
@@ -921,6 +973,7 @@ int main()
     Gathering();
     Search();
     GatherSearch();
+    EliteMemory();
     std::cout << "assembly-desk: " << passed << " passed, " << failed << " failed\n";
     return failed ? 1 : 0;
 }

@@ -105,6 +105,7 @@ struct World
         std::uint32_t id{0};
         float x{0.0f};
         float y{0.0f};
+        std::uint32_t map{MAP};
     };
 
     std::vector<At> nodes;
@@ -117,7 +118,7 @@ struct World
     QuestIndex index;
     std::optional<NodeZones> zones;
 
-    void Node(std::uint32_t id, float x, float y = 0.0f) { nodes.push_back({id, x, y}); }
+    void Node(std::uint32_t id, float x, float y = 0.0f, std::uint32_t map = MAP) { nodes.push_back({id, x, y, map}); }
     void Link(std::uint32_t a, std::uint32_t b) { links.emplace_back(a, b); }
 
     At const& Find(std::uint32_t id) const
@@ -125,7 +126,7 @@ struct World
         return *std::find_if(nodes.begin(), nodes.end(), [id](At const& node) { return node.id == id; });
     }
 
-    Place PlaceOf(std::uint32_t id) const { return {MAP, Find(id).x, Find(id).y, 0.0f}; }
+    Place PlaceOf(std::uint32_t id) const { return {Find(id).map, Find(id).x, Find(id).y, 0.0f}; }
 
     void Spawn(std::uint32_t node, std::uint32_t entry, int count = 1)
     {
@@ -186,7 +187,7 @@ struct World
     {
         TravelGraphBuilder builder;
         for (At const& node : nodes)
-            builder.AddNode(node.id, "n" + std::to_string(node.id), MAP, node.x, node.y, 0.0f);
+            builder.AddNode(node.id, "n" + std::to_string(node.id), node.map, node.x, node.y, 0.0f);
         for (auto const& [a, b] : links)
             for (auto const& [from, to] : {std::pair{a, b}, std::pair{b, a}})
             {
@@ -1978,6 +1979,8 @@ std::string EliteText(GroupRoute::Plan const& plan)
     return text;
 }
 
+void EliteReach();
+
 void EliteQuests()
 {
     constexpr std::uint8_t LEVEL = 10;
@@ -2012,16 +2015,17 @@ void EliteQuests()
     GroupRoute::Plan const one = GroupRoute::Build(world.graph, *world.targets, MembersOf(world, lone));
     Check(Listed(one, NORMAL) && !OfferedSlots(one, NORMAL),
           "elite: a lone bot lists the elite quest whose normal target it holds (" + EliteText(one) + ")");
-    Check(!Listed(one, ELITE_UP) && OfferedSlots(one, ELITE_UP) == 1,
-          "elite: a lone bot below an elite two levels up lists none of it and gets the offer, 1 slot (" +
+    // WS20b (WS.80): the slots are counted at the band's floor, 4 levels down: 2 where 1 at the party's level did
+    Check(!Listed(one, ELITE_UP) && OfferedSlots(one, ELITE_UP) == 2,
+          "elite: a lone bot below an elite two levels up lists none of it and gets the offer, 2 slots (" +
               EliteText(one) + ")");
 
     std::vector<Bot> const pair = {MakeBot(world, 42, LEVEL, 1, {}), MakeBot(world, 43, LEVEL, 1, {})};
     GroupRoute::Plan const two = GroupRoute::Build(world.graph, *world.targets, MembersOf(world, pair));
     Check(Listed(two, NORMAL) && Listed(two, ELITE_UP) && !OfferedSlots(two, ELITE_UP),
           "elite: a pair that holds lists the quest and gets no offer (" + EliteText(two) + ")");
-    Check(!Listed(two, ELITE_FAR) && OfferedSlots(two, ELITE_FAR) == 1,
-          "elite: a pair below an elite six levels up lists none of it and gets the offer, 1 slot (" + EliteText(two) +
+    Check(!Listed(two, ELITE_FAR) && OfferedSlots(two, ELITE_FAR) == 2,
+          "elite: a pair below an elite six levels up lists none of it and gets the offer, 2 slots (" + EliteText(two) +
               ")");
     Check(!Listed(one, BOSS) && !OfferedSlots(one, BOSS) && !Listed(two, BOSS) && !OfferedSlots(two, BOSS) &&
               !Listed(one, DUNGEON) && !OfferedSlots(one, DUNGEON) && !Listed(two, DUNGEON) &&
@@ -2045,10 +2049,10 @@ void EliteQuests()
     halfAway[1].away = true;
     GroupRoute::Plan const halved = GroupRoute::Build(world.graph, *world.targets, halfAway);
     std::array<EliteQuest::Fighter, 1> const oneFighter{GoalRoute::FighterOf(pair[0].snapshot)};
-    Check(!Listed(halved, ELITE_UP) && OfferedSlots(halved, ELITE_UP) == 1 &&
+    Check(!Listed(halved, ELITE_UP) && OfferedSlots(halved, ELITE_UP) == 2 &&
               halved.side.Ours() == EliteQuest::FightStrength(oneFighter).Ours() && halved.side.size == 1 &&
               two.side.size == 2,
-          "elite (WS17e): one of the pair away, the side is the one present: none of the elite listed, 1 slot "
+          "elite (WS17e): one of the pair away, the side is the one present: none of the elite listed, 2 slots "
           "offered (" +
               EliteText(halved) + ")");
     // MarkParty's elite rule by itself, at the creatures' node and no danger: a normal target no, the elite above one
@@ -2091,10 +2095,22 @@ void EliteQuests()
     Check(closed.eliteListed.empty() && closed.route.eliteOffers.empty(),
           "elite: without eliteAllowed a group lists and offers none (" + EliteText(closed) + ")");
 
+    // WS20b (WS.80): the offer stands at the target's node, the creatures' node 3, with the first search's way there
+    auto const offerOf = [](GroupRoute::Plan const& plan, std::uint32_t quest)
+    {
+        auto const it = std::find_if(plan.route.eliteOffers.begin(), plan.route.eliteOffers.end(),
+                                     [quest](Goals::EliteOffer const& offer) { return offer.quest == quest; });
+        return it == plan.route.eliteOffers.end() ? Goals::EliteOffer{} : *it;
+    };
+    Goals::EliteOffer const atElite = offerOf(one, ELITE_UP);
+    Check(atElite.place.map == MAP && Near(atElite.place.x, world.PlaceOf(3).x) && Near(atElite.place.y, 0.0f) &&
+              Near(atElite.walkMinutes, 600.0f / RUN_SPEED / 60.0f),
+          "elite (WS20b): the offer stands at the target's node with the way there (" +
+              std::to_string(atElite.place.x) + ", " + std::to_string(atElite.walkMinutes) + " min)");
     // Held in the log: a lone bot below its target lists none of its needs and gets the offer; a pair works it
     std::vector<Bot> const holder = {MakeBot(world, 44, LEVEL, 1, {Slot(ELITE_UP)})};
     GroupRoute::Plan const held = GroupRoute::Build(world.graph, *world.targets, MembersOf(world, holder));
-    Check(!Listed(held, ELITE_UP) && OfferedSlots(held, ELITE_UP) == 1,
+    Check(!Listed(held, ELITE_UP) && OfferedSlots(held, ELITE_UP) == 2,
           "elite: a lone bot holding an elite quest above it lists none of it and gets the offer (" + EliteText(held) +
               ")");
     std::vector<Bot> const holders = {MakeBot(world, 45, LEVEL, 1, {Slot(ELITE_UP)}), MakeBot(world, 46, LEVEL, 1, {})};
@@ -2108,6 +2124,109 @@ void EliteQuests()
     Check(!Listed(weak, NORMAL) && OfferedSlots(weak, NORMAL) > 0,
           "elite: a lone bot at 30 % health lists none of the normal target's quest and gets the offer (" +
               EliteText(weak) + ")");
+}
+
+// Groups and guilds WS20b (WS.80) invariants 1 and 5: an elite offer only for a quest whose target a node of the bot's
+// map holds within the near route's reach (the first search's seconds within its bound), at the nearest such node by
+// that search. Planted: nodes 1-3 linked 300 yd apart, the bot at node 1; a quest's target at node 3 (near), at node 2
+// and 3 (two nodes: the nearer), at an unlinked node (no way), past a 30 km link (beyond the bound) and on another
+// map: only the first two are offered. A pair, the second member too weak to change the party, and the bot's own
+// route at node 1 list the same offers at the same places (invariant 5)
+void EliteReach()
+{
+    constexpr std::uint8_t LEVEL = 10;
+    constexpr std::uint32_t NEAR_Q = FIRST_QUEST + 20;
+    constexpr std::uint32_t TWO_Q = FIRST_QUEST + 21;
+    constexpr std::uint32_t NOWAY_Q = FIRST_QUEST + 22;
+    constexpr std::uint32_t FAR_Q = FIRST_QUEST + 23;
+    constexpr std::uint32_t OTHER_Q = FIRST_QUEST + 24;
+    World world;
+    world.Node(1, 0.0f);
+    world.Node(2, 300.0f);
+    world.Node(3, 600.0f);
+    world.Node(4, 1200.0f);          // no link
+    world.Node(5, 30600.0f);         // linked to 3: 30 km, past the search's bound
+    world.Node(6, 600.0f, 0.0f, 1);  // another map
+    world.Link(1, 2);
+    world.Link(2, 3);
+    world.Link(3, 5);
+    world.Npc(1, FIRST_NPC);
+    world.Spawn(3, FIRST_CREATURE, 4);
+    world.Spawn(2, FIRST_CREATURE + 1, 4);
+    world.Spawn(3, FIRST_CREATURE + 1, 4);
+    world.Spawn(4, FIRST_CREATURE + 2, 4);
+    world.Spawn(5, FIRST_CREATURE + 3, 4);
+    world.Spawn(6, FIRST_CREATURE + 4, 4);
+    std::uint32_t creature = FIRST_CREATURE;
+    for (std::uint32_t const id : {NEAR_Q, TWO_Q, NOWAY_Q, FAR_Q, OTHER_Q})
+    {
+        world.Quest(id, 2, {{creature++, 4}}, FIRST_NPC, FIRST_NPC, QuestFlag::ELITE);
+        world.gather.quests.back().foeLevel = LEVEL + 2;
+        world.gather.quests.back().foeRank = static_cast<std::uint8_t>(AwarenessRules::Rank::Elite);
+    }
+    Check(world.Plant(), "elite reach: the graph plants");
+    auto const quests = [](std::vector<Goals::EliteOffer> const& offers)
+    {
+        std::vector<std::uint32_t> ids;
+        for (Goals::EliteOffer const& offer : offers)
+            ids.push_back(offer.quest);
+        std::sort(ids.begin(), ids.end());
+        return ids;
+    };
+    auto const text = [](std::vector<Goals::EliteOffer> const& offers)
+    {
+        std::string out;
+        for (Goals::EliteOffer const& offer : offers)
+            out += " " + std::to_string(offer.quest) + "x" + std::to_string(offer.slots) + "@" +
+                   std::to_string(static_cast<int>(offer.place.x)) + "/" + std::to_string(offer.walkMinutes);
+        return out;
+    };
+    auto const find = [](std::vector<Goals::EliteOffer> const& offers, std::uint32_t quest)
+    {
+        auto const it = std::find_if(offers.begin(), offers.end(),
+                                     [quest](Goals::EliteOffer const& offer) { return offer.quest == quest; });
+        return it == offers.end() ? Goals::EliteOffer{} : *it;
+    };
+
+    // In the log or a take: the same rule
+    std::vector<Bot> const lone = {MakeBot(world, 61, LEVEL, 1, {Slot(NEAR_Q), Slot(NOWAY_Q), Slot(OTHER_Q)})};
+    std::vector<GroupRoute::Member> const loneMembers = MembersOf(world, lone);
+    GroupRoute::Plan const grouped = GroupRoute::Build(world.graph, *world.targets, loneMembers);
+    Goals::RoutePlan const own = GoalRoute::Build(world.graph, *world.targets, loneMembers[0].search, lone[0].snapshot,
+                                                  lone[0].context, lone[0].situation);
+    std::vector<std::uint32_t> const reached = {NEAR_Q, TWO_Q};
+    Goals::EliteOffer const nearOffer = find(own.eliteOffers, NEAR_Q);
+    Goals::EliteOffer const twoOffer = find(own.eliteOffers, TWO_Q);
+    Check(quests(own.eliteOffers) == reached && quests(grouped.route.eliteOffers) == reached,
+          "elite reach (WS20b invariant 1): only the quests whose target lies within the near route's reach on the "
+          "bot's map are offered, none with no way, beyond the bound or on another map (own:" +
+              text(own.eliteOffers) + " | group of one:" + text(grouped.route.eliteOffers) + ")");
+    Check(Near(nearOffer.place.x, 600.0f) && nearOffer.place.map == MAP && Near(twoOffer.place.x, 300.0f) &&
+              twoOffer.walkMinutes < nearOffer.walkMinutes && Near(twoOffer.walkMinutes, 300.0f / RUN_SPEED / 60.0f),
+          "elite reach (WS20b invariant 1): an offer carries its nearest target node's place and the way there (" +
+              text(own.eliteOffers) + ")");
+
+    // Invariant 5: a pair whose second member adds nothing to hold lists the same offers at the same places
+    std::vector<Bot> pair = {lone[0], MakeBot(world, 62, LEVEL, 1, {})};
+    pair[1].snapshot.healthPct = 1;
+    GroupRoute::Plan const two = GroupRoute::Build(world.graph, *world.targets, MembersOf(world, pair));
+    bool same = quests(two.route.eliteOffers) == quests(own.eliteOffers);
+    for (Goals::EliteOffer const& offer : own.eliteOffers)
+    {
+        Goals::EliteOffer const member = find(two.route.eliteOffers, offer.quest);
+        same = same && member.place.map == offer.place.map && Near(member.place.x, offer.place.x) &&
+               Near(member.place.y, offer.place.y) && Near(member.walkMinutes, offer.walkMinutes);
+    }
+    for (Goals::EliteOffer const& offer : grouped.route.eliteOffers)
+    {
+        Goals::EliteOffer const alone = find(own.eliteOffers, offer.quest);
+        same = same && alone.slots == offer.slots && Near(alone.place.x, offer.place.x) &&
+               Near(alone.walkMinutes, offer.walkMinutes);
+    }
+    Check(same,
+          "elite reach (WS20b invariant 5): a group's member lists the same offers as the bot alone at its "
+          "place (own:" +
+              text(own.eliteOffers) + " | pair:" + text(two.route.eliteOffers) + ")");
 }
 
 int main(int argc, char** argv)
@@ -2125,6 +2244,7 @@ int main(int argc, char** argv)
     SlowestWalk();
     ShareTakes();
     EliteQuests();
+    EliteReach();
     DangerMemory();
     CampAsk();
     GeneratedWorlds(seed);

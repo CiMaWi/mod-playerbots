@@ -564,8 +564,9 @@ void AssemblyMgr::OnPurposeEnded(uint32 asker, EndReason reason, uint8 step)
     std::optional<Request> const ended = _desk.Finish(asker, reason, step, _memory, Now(), TuningNow());
     if (!ended)
         return;
-    // A dungeon request's end may be remembered: the published blocks follow (dungeons WD5e-ii)
-    if (ended->kind == Kind::Dungeon)
+    // A dungeon or elite request's end may be remembered: the published blocks follow (dungeons WD5e-ii, groups and
+    // guilds WS20b)
+    if (ended->kind == Kind::Dungeon || ended->kind == Kind::EliteQuest)
         _inboxChanged = true;
 
     Emit(*ended, "end", static_cast<uint32>(ended->step), GroupPurposeRules::EndCode(reason, step));
@@ -1005,6 +1006,8 @@ void AssemblyMgr::PublishInbox()
     inbox->sequence = ++_inboxSequence;
     _memory.ForEach(Kind::Dungeon, Now(), [&inbox](uint32 asker, uint32 target, uint32 until)
                     { inbox->dungeonBlocks.emplace((static_cast<uint64>(asker) << 32) | target, until); });
+    _memory.ForEach(Kind::EliteQuest, Now(), [&inbox](uint32 asker, uint32 quest, uint32 until)
+                    { inbox->eliteBlocks[asker].emplace_back(quest, until); });
     inboxSlot.Publish(std::move(inbox));
     _generation.fetch_add(1, std::memory_order_release);
     _inboxChanged = false;

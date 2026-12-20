@@ -10,6 +10,7 @@
 #include <atomic>
 #include <memory>
 #include <mutex>
+#include <span>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -61,7 +62,8 @@ public:
         // The step's open slots (role, level band; member 0): the candidate's own check reads them (WS12c)
         std::vector<AssemblyRules::Slot> open;
     };
-    // What map threads read: one immutable copy per pass that changed an offer or the memory of a dungeon request
+    // What map threads read: one immutable copy per pass that changed an offer or the memory of a dungeon or elite
+    // request
     struct Inbox
     {
         std::unordered_map<uint32, std::vector<OfferNote>> byBot;
@@ -70,10 +72,22 @@ public:
         // time); an expired one may stay until the next copy, so a reader compares with its now
         std::unordered_map<uint64, uint32> dungeonBlocks;
 
+        // Groups and guilds WS20b (WS.80, one memory): the memory's blocks of elite requests by asker, (quest, until);
+        // the asker's planner reads its own (Goals::EliteAskedOf), comparing with its now
+        std::unordered_map<uint32, std::vector<std::pair<uint32, uint32>>> eliteBlocks;
+
         bool DungeonBlocked(uint32 asker, uint32 target, uint32 now) const
         {
             auto const it = dungeonBlocks.find((static_cast<uint64>(asker) << 32) | target);
             return it != dungeonBlocks.end() && it->second > now;
+        }
+
+        std::span<std::pair<uint32, uint32> const> EliteBlocksOf(uint32 asker) const
+        {
+            auto const it = eliteBlocks.find(asker);
+            if (it == eliteBlocks.end())
+                return {};
+            return it->second;
         }
     };
     // A bot's own request queued from its map thread (dungeons WD5e-ii, DungeonAsk::Request) with what its

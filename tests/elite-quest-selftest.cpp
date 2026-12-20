@@ -38,7 +38,9 @@ namespace
 {
 constexpr std::uint32_t DEFAULT_SEED = 20261213;
 constexpr int RANDOM_PARTIES = 2000;
-constexpr std::size_t CAP = 4;  // WS.3
+constexpr std::uint8_t GAP = 4;       // Playerbots.QuestGroup.LevelGap's default (WS20b)
+constexpr std::uint8_t MAX_GAP = 10;  // its largest
+constexpr std::size_t CAP = 4;        // WS.3
 constexpr std::uint8_t LEVEL = 20;
 constexpr std::uint32_t START = 200;  // the login prior in hundredths
 
@@ -92,26 +94,39 @@ void Planted()
 
     Foe const normal{LEVEL, RankOf(Rank::Normal)};
     Foe const elite{static_cast<std::uint8_t>(LEVEL + 2), RankOf(Rank::Elite)};
-    Check(Holds(lone, normal) && MissingSlots(lone, normal, CAP) == 0,
+    Check(Holds(lone, normal) && MissingSlots(lone, normal, CAP, 0) == 0,
           "planted: a lone bot above its target holds, no slots");
-    std::uint32_t const loneSlots = MissingSlots(lone, elite, CAP);
+    std::uint32_t const loneSlots = MissingSlots(lone, elite, CAP, 0);
     Check(!Holds(lone, elite) && loneSlots == 1,
           "planted: a lone bot below an elite two levels up lacks 1 slot, got " + std::to_string(loneSlots));
-    Check(Holds(WithNewcomers(lone, loneSlots), elite), "planted: with its newcomer it holds");
+    Check(Holds(WithNewcomers(lone, loneSlots, 0), elite), "planted: with its newcomer it holds");
 
     Party const pair = Of({{START, 100, LEVEL}, {START, 100, LEVEL}});
-    Check(Holds(pair, elite) && MissingSlots(pair, elite, CAP) == 0, "planted: a pair holds against that elite");
+    Check(Holds(pair, elite) && MissingSlots(pair, elite, CAP, 0) == 0, "planted: a pair holds against that elite");
     Foe const higher{static_cast<std::uint8_t>(LEVEL + 6), RankOf(Rank::Elite)};
-    Check(!Holds(pair, higher) && MissingSlots(pair, higher, CAP) == 1,
+    Check(!Holds(pair, higher) && MissingSlots(pair, higher, CAP, 0) == 1,
           "planted: a pair below an elite six levels up lacks 1 slot");
 
     Foe const boss{LEVEL, RankOf(Rank::Boss)};
     Party const full = Of({{START, 100, LEVEL}, {START, 100, LEVEL}, {START, 100, LEVEL}, {START, 100, LEVEL}});
-    Check(!Holds(full, boss) && MissingSlots(pair, boss, CAP) == 0 && MissingSlots(full, boss, CAP) == 0,
+    Check(!Holds(full, boss) && MissingSlots(pair, boss, CAP, 0) == 0 && MissingSlots(full, boss, CAP, 0) == 0,
           "planted: a boss beyond a full party gets no slots");
 
-    Check(!Holds(Party{}, normal) && MissingSlots(Party{}, normal, CAP) == 0,
+    Check(!Holds(Party{}, normal) && MissingSlots(Party{}, normal, CAP, 0) == 0,
           "planted: no party, nothing holds and no slots");
+
+    // WS20b (WS.80) invariant 3: the band is the level gap below and above the party's level, within 1 and the top
+    // level; the missing members are counted at its floor, so a party filled at the floor holds and one fewer does not
+    Check(BandFloor(LEVEL, GAP) == LEVEL - GAP && BandFloor(3, GAP) == 1 && BandFloor(LEVEL, 0) == LEVEL &&
+              BandTop(LEVEL, GAP, 80) == LEVEL + GAP && BandTop(78, GAP, 80) == 80 && BandTop(LEVEL, 0, 80) == LEVEL,
+          "planted (WS20b): the band is the gap below and above the party's level, within 1 and the top level");
+    std::uint32_t const floorSlots = MissingSlots(lone, elite, CAP, GAP);
+    Check(floorSlots >= loneSlots && floorSlots > 0 && Holds(WithNewcomers(lone, floorSlots, GAP), elite) &&
+              (floorSlots == 1 || !Holds(WithNewcomers(lone, floorSlots - 1, GAP), elite)),
+          "planted (WS20b): a lone bot below an elite two levels up lacks " + std::to_string(floorSlots) +
+              " newcomers at the band's floor (" + std::to_string(loneSlots) + " at its level), and with them holds");
+    Check(!Holds(WithNewcomers(lone, loneSlots, GAP), elite) || floorSlots == loneSlots,
+          "planted (WS20b): the slots counted at the party's level are too few once the newcomers stand at the floor");
 
     Check(Stronger(elite, normal) && Stronger(Foe{LEVEL, RankOf(Rank::Elite)}, Foe{LEVEL, RankOf(Rank::Normal)}) &&
               Stronger(Foe{static_cast<std::uint8_t>(LEVEL + 1), 0}, Foe{LEVEL, 0}) &&
@@ -158,6 +173,8 @@ void Random(std::uint32_t seed)
     int monotonic = 0;
     int reserveOnce = 0;
     int slotsExact = 0;
+    int floorSlots = 0;
+    int oldShort = 0;
     std::string firstFail;
     for (int round = 0; round < RANDOM_PARTIES; ++round)
     {
@@ -185,16 +202,43 @@ void Random(std::uint32_t seed)
 
         Foe const foe{static_cast<std::uint8_t>(base + pick(-3, 8)),
                       static_cast<std::uint8_t>(pick(0, static_cast<int>(Rank::Count) - 1))};
-        std::uint32_t const slots = MissingSlots(party, foe, CAP);
+        std::uint32_t const slots = MissingSlots(party, foe, CAP, 0);
         bool exact = false;
         if (slots)
-            exact = !Holds(party, foe) && Holds(WithNewcomers(party, slots), foe) &&
-                    (slots == 1 || !Holds(WithNewcomers(party, slots - 1), foe)) && party.size + slots <= CAP;
+            exact = !Holds(party, foe) && Holds(WithNewcomers(party, slots, 0), foe) &&
+                    (slots == 1 || !Holds(WithNewcomers(party, slots - 1, 0), foe)) && party.size + slots <= CAP;
         else
             exact =
-                Holds(party, foe) || !Holds(WithNewcomers(party, static_cast<std::uint32_t>(CAP - party.size)), foe);
+                Holds(party, foe) || !Holds(WithNewcomers(party, static_cast<std::uint32_t>(CAP - party.size), 0), foe);
         slotsExact += exact ? 0 : 1;
         ok = ok && exact;
+
+        // WS20b invariant 3 (b) to (e): with newcomers at the band's floor, at a random gap: the slots are exact
+        // there; none is beyond a full party; counted as "never enough" when 0 and the party lacks strength, the
+        // slots never fall as the gap grows; the old count (gap 0) is short at the floor in some parties (old_short)
+        std::uint8_t const gap = static_cast<std::uint8_t>(pick(0, MAX_GAP));
+        std::uint32_t const atFloor = MissingSlots(party, foe, CAP, gap);
+        bool floorExact = party.size + atFloor <= CAP;
+        if (atFloor)
+            floorExact = floorExact && !Holds(party, foe) && Holds(WithNewcomers(party, atFloor, gap), foe) &&
+                         (atFloor == 1 || !Holds(WithNewcomers(party, atFloor - 1, gap), foe));
+        else
+            floorExact =
+                floorExact && (Holds(party, foe) ||
+                               !Holds(WithNewcomers(party, static_cast<std::uint32_t>(CAP - party.size), gap), foe));
+        auto const needed = [&party, &foe](std::uint8_t g)
+        {
+            std::uint32_t const n = MissingSlots(party, foe, CAP, g);
+            return n || Holds(party, foe) ? n : static_cast<std::uint32_t>(CAP + 1);
+        };
+        bool ordered = true;
+        for (std::uint8_t g = 1; g <= MAX_GAP; ++g)
+            ordered = ordered && needed(g) >= needed(static_cast<std::uint8_t>(g - 1));
+        bool const sameAtZero = needed(0) == (slots || Holds(party, foe) ? slots : CAP + 1);
+        floorSlots += floorExact && ordered && sameAtZero ? 0 : 1;
+        ok = ok && floorExact && ordered && sameAtZero;
+        if (slots && party.level > GAP && !Holds(WithNewcomers(party, slots, GAP), foe))
+            ++oldShort;
         if (!ok && firstFail.empty())
             firstFail =
                 "round " + std::to_string(round) + " size " + std::to_string(size) + " level " + std::to_string(base);
@@ -205,6 +249,17 @@ void Random(std::uint32_t seed)
           "random: a member or health more never lowers the strength, " + std::to_string(monotonic) + " parties off");
     Check(slotsExact == 0, "random: missing slots are > 0 exactly when newcomers make it hold, " +
                                std::to_string(slotsExact) + " parties off");
+    Check(floorSlots == 0,
+          "random (WS20b): at the band's floor the slots are exact, within a full party, never fewer "
+          "as the gap grows and the old ones at gap 0, " +
+              std::to_string(floorSlots) + " parties off");
+    std::printf(
+        "info: elite-quest (WS20b): the old count (at the party's level) is short at a floor %d levels down "
+        "in %d of %d parties\n",
+        GAP, oldShort, RANDOM_PARTIES);
+    Check(oldShort > 0,
+          "random (WS20b): the rule of before, counted at the party's level, leaves some filled parties "
+          "short at the floor (the case WS.80 mends)");
     std::printf("elite-quest: seed %u, %d random parties\n", seed, RANDOM_PARTIES);
 }
 
@@ -289,8 +344,8 @@ void PartyStops()
     quest.foeLevel = target.level;
     quest.foeRank = target.rank;
     Party const sevenAlone = Of({{START, 100, 7}});
-    Check(MissingSlots(sevenAlone, target, CAP) == 2 &&
-              MissingSlots(Of({{START, 100, 7}, {START, 100, 7}}), target, CAP) == 1,
+    Check(MissingSlots(sevenAlone, target, CAP, 0) == 2 &&
+              MissingSlots(Of({{START, 100, 7}, {START, 100, 7}}), target, CAP, 0) == 1,
           "party stops: at level 7 a lone bot lacks two against the level-11 elite, a pair one (the case's note)");
     std::uint8_t pairLevel = 0;
     std::string table;
@@ -298,8 +353,8 @@ void PartyStops()
     {
         Party const one = Of({{START, 100, level}});
         Party const two = Of({{START, 100, level}, {START, 100, level}});
-        table += " " + std::to_string(level) + ":" + std::to_string(MissingSlots(one, target, CAP)) + "/" +
-                 std::to_string(MissingSlots(two, target, CAP));
+        table += " " + std::to_string(level) + ":" + std::to_string(MissingSlots(one, target, CAP, 0)) + "/" +
+                 std::to_string(MissingSlots(two, target, CAP, 0));
         if (!pairLevel && !Allows(quest, one) && Allows(quest, two))
             pairLevel = level;
     }
@@ -311,7 +366,7 @@ void PartyStops()
     {
         Party const one = Of({{START, 100, pairLevel}});
         Party const two = Of({{START, 100, pairLevel}, {START, 100, pairLevel}});
-        Check(!Allows(quest, one) && Allows(quest, two) && MissingSlots(one, target, CAP) == 1,
+        Check(!Allows(quest, one) && Allows(quest, two) && MissingSlots(one, target, CAP, 0) == 1,
               "party stops: at that level alone no, a pair yes, one member lacking");
         quest.flags = Planner::QuestFlag::ELITE | Planner::QuestFlag::DUNGEON;
         Check(!Allows(quest, two), "party stops: a dungeon quest is no party stop, whatever the strength");
