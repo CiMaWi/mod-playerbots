@@ -12,15 +12,6 @@
 class PlayerbotAI;
 class Unit;
 
-class CastSapAction : public CastMeleeSpellAction
-{
-public:
-    CastSapAction(PlayerbotAI* botAI) : CastMeleeSpellAction(botAI, "sap") {}
-
-    Value<Unit*>* GetTargetValue() override;
-    bool isUseful() override { return true; }
-};
-
 class CastGarroteAction : public CastDebuffSpellAction
 {
 public:

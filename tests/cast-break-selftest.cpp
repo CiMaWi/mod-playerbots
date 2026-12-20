@@ -183,7 +183,7 @@ void TestInvariant()
           "I-C6 over " + std::to_string(combos) + " combinations: " + std::to_string(bad) + " wrong");
 
     // The row's reason: named, an own stop without a name, someone else's
-    Check(CastBreak::RowReason(Reason::HealOnFull, false, false) == Reason::HealOnFull, "row reason: named");
+    Check(CastBreak::RowReason(Reason::HealNotNeeded, false, false) == Reason::HealNotNeeded, "row reason: named");
     Check(CastBreak::RowReason(Reason::Stuck, true, true) == Reason::Stuck, "row reason: named in the own update");
     Check(CastBreak::RowReason(Reason::None, true, false) == Reason::Other, "row reason: own update, unnamed");
     Check(CastBreak::RowReason(Reason::None, false, true) == Reason::Other, "row reason: by itself, unnamed");

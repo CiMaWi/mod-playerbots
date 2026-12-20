@@ -6,49 +6,35 @@
 
 #include "PartyMemberToDispel.h"
 
+#include <optional>
+
 #include "BotTactics.h"
+#include "DispelFacts.h"
+#include "Group.h"
+#include "GroupClaimsBot.h"
 #include "NaturalReaction.h"
+#include "Pet.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
 #include "SpellMgr.h"
-#include <optional>
 
-class PartyMemberToDispelPredicate : public FindPlayerPredicate, public PlayerbotAIAware
+namespace
 {
-public:
-    // Dispel Magic reaches 40 yd on a friendly unit but only 30 yd on a hostile (charmed) one.
-    struct Range
-    {
-        float Friendly;
-        float Hostile;
-    };
-
-    PartyMemberToDispelPredicate(PlayerbotAI* botAI, uint32 dispelType, std::optional<Range> range)
-        : FindPlayerPredicate(), PlayerbotAIAware(botAI), _dispelType(dispelType), _range(range)
-    {
-    }
-
-    bool Check(Unit* unit) override
-    {
-        if (!unit->IsAlive())
-            return false;
-
-        if (_range)
-        {
-            Player* bot = botAI->GetBot();
-            float const maxRange = bot->IsHostileTo(unit) ? _range->Hostile : _range->Friendly;
-            if (!bot->IsWithinCombatRange(unit, maxRange))
-                return false;
-        }
-
-        return botAI->HasAuraToDispel(unit, _dispelType);
-    }
-
-private:
-    uint32 _dispelType;
-    std::optional<Range> _range;
+// Dispel Magic reaches 40 yd on a friendly unit but only 30 yd on a hostile (charmed) one
+struct Range
+{
+    float friendly;
+    float hostile;
 };
+
+DispelRules::Role RoleOf(Player* player)
+{
+    if (PlayerbotAI::IsHeal(player))
+        return DispelRules::Role::Healer;
+    return PlayerbotAI::IsTank(player) ? DispelRules::Role::Tank : DispelRules::Role::Other;
+}
+}  // namespace
 
 Unit* PartyMemberToDispel::Get()
 {
@@ -61,22 +47,84 @@ Unit* PartyMemberToDispel::Get()
     return PartyMemberValue::Get();
 }
 
-// Qualifier "<dispel type>" or "<dispel type> <spell>". With a spell the bot knows, the pick is
-// limited to that spell's range, tested the way the core tests the cast.
+uint64 PartyMemberToDispel::ReadyFrees() const
+{
+    uint64 frees = 0;
+    for (FreeTool const& tool : freeTools)
+    {
+        uint32 const id = tool.spellId ? tool.spellId->Get() : 0;
+        if (id && bot->HasSpell(id) && !bot->HasSpellCooldown(id))
+            frees |= tool.frees;
+    }
+    return frees;
+}
+
+// One pass over the bot's group (its own subgroup first, then group order; without a group the bot and its pet), no
+// allocation. The tier walk first, the claim and line of sight only for a unit that would become the pick. With a
+// spell the bot knows, a unit is within that spell's range, tested the way the core tests the cast
 Unit* PartyMemberToDispel::Calculate()
 {
-    uint32 dispelType = atoi(qualifier.c_str());
+    pickRank = DispelRules::Rank{};
+    uint32 const dispelType = atoi(qualifier.c_str());
 
-    std::optional<PartyMemberToDispelPredicate::Range> range;
+    std::optional<Range> range;
     std::size_t const spellStart = qualifier.find(' ');
     if (spellStart != std::string::npos)
     {
         uint32 const spellId = AI_VALUE2(uint32, "spell id", qualifier.substr(spellStart + 1));
         if (SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(spellId))
-            range = PartyMemberToDispelPredicate::Range{spellInfo->GetMaxRange(true, bot),
-                                                        spellInfo->GetMaxRange(false, bot)};
+            range = Range{spellInfo->GetMaxRange(true, bot), spellInfo->GetMaxRange(false, bot)};
     }
 
-    PartyMemberToDispelPredicate predicate(botAI, dispelType, range);
-    return FindPartyMember(predicate);
+    uint64 const readyFrees = ReadyFrees();
+    Player* const master = GetMaster();
+    float const reach = sPlayerbotAIConfig.SpellDistance * 2;
+    Unit* best = nullptr;
+
+    auto const consider = [&](Unit* unit, DispelRules::Role role, bool isMaster, uint32 walk)
+    {
+        if (!unit || !unit->IsAlive() || !unit->IsInWorld() || unit->GetMapId() != bot->GetMapId())
+            return;
+        if (Player* const player = unit->ToPlayer())
+            if (player->IsGameMaster())
+                return;
+        if (bot->GetDistance(unit) >= reach)
+            return;
+        if (range && !bot->IsWithinCombatRange(unit, bot->IsHostileTo(unit) ? range->hostile : range->friendly))
+            return;
+
+        DispelRules::Rank const rank{DispelFacts::WorstTier(botAI, unit, dispelType, unit == bot ? readyFrees : 0),
+                                     role, isMaster, walk};
+        if (!DispelRules::Before(rank, pickRank) || GroupClaims::SeenDispel(botAI, unit, dispelType) ||
+            !bot->IsWithinLOS(unit->GetPositionX(), unit->GetPositionY(), unit->GetPositionZ()))
+            return;
+        best = unit;
+        pickRank = rank;
+    };
+    auto const member = [&](Player* player, uint32 walk)
+    {
+        consider(player, RoleOf(player), player == master, walk);
+        if (Pet* const pet = player->GetPet())
+            consider(pet, DispelRules::Role::Pet, false, walk);
+    };
+
+    Group* const group = bot->GetGroup();
+    if (!group)
+    {
+        member(bot, 0);
+        return best;
+    }
+
+    uint32 walk = 0;
+    for (bool const ownSubGroup : {true, false})
+        for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+        {
+            Player* const player = ref->GetSource();
+            if (!player || (ref->getSubGroup() == bot->GetSubGroup()) != ownSubGroup)
+                continue;
+            member(player, walk++);
+            if (DispelRules::Unbeatable(pickRank))
+                return best;
+        }
+    return best;
 }

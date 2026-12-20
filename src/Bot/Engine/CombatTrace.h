@@ -9,6 +9,7 @@
 
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <string>
 #include <string_view>
 
@@ -59,7 +60,8 @@ enum class RejectReason : uint8
     NoPower,    // the execute failed with SPELL_FAILED_NO_POWER (the cast gate's invariant I-C1 broken)
     PowerGate,  // a table row's power term was unmet (choice = the row's action, relevance 0), or the cast gate found
                 // the bot cannot pay the power or runes (relevance > 0)
-    Reagents    // the cast gate: a reagent or ammunition is missing
+    Reagents,   // the cast gate: a reagent or ammunition is missing
+    Held        // the cast gate: an area on a held enemy while one is free (CF.169 (1))
 };
 
 // The cast test's refusal as a reject reason (no refusal: impossible)
@@ -96,14 +98,17 @@ struct Rejects
 
 // The spell id of a CastSpellAction ("spell id" of its spell), else 0
 uint32 SpellOf(PlayerbotAI* botAI, Action* action);
-// combat_action: an executed action, its target's kind after the execute
+// combat_action: an executed action, its target's kind after the execute; a cast at another unit names the unit the
+// press cast at (`last spell cast`, CF.150 (1)), not a new read of the action's value
 void Executed(PlayerbotAI* botAI, Action* action, float relevance);
 // The tick's unmet table power gate as a power_gate reject (before the candidates)
 void AddPowerGate(PlayerbotAI* botAI, Rejects& rejects);
 // combat_reject: the first limit rejects of a tick, each pair of action and reason the first time in a fight and then
 // once every CombatRecord::REJECT_REPEAT_MS while it keeps meeting; swinging: the tick is "idle, swinging" (CF.80), the
-// rows without a veto carry it as alt1 "swinging" = 1
-void Rejected(PlayerbotAI* botAI, Rejects const& rejects, std::size_t limit, uint32 nowMs, bool swinging = false);
+// rows without a veto carry it as alt1 "swinging" = 1; skipImpossible (a controlled tick, CF.199): `impossible` rows
+// are not written and do not count against the limit
+void Rejected(PlayerbotAI* botAI, Rejects const& rejects, std::size_t limit, uint32 nowMs, bool swinging = false,
+              bool skipImpossible = false);
 // combat_known: the bot's active class abilities, highest ranks only, each row's value the bot's level; sets the bot's
 // combatKnownTraced
 void Known(PlayerbotAI* botAI);
@@ -139,6 +144,20 @@ void OffEngineCastWait(PlayerbotAI* botAI, std::string_view branch, uint32 spell
 void OffEngineRan(PlayerbotAI* botAI, Action* action, float relevance);
 void OffEngineRejected(PlayerbotAI* botAI, Action* action, std::string const& name, RejectReason reason,
                        float relevance, std::string const& veto = {}, float vetoValue = 0.0f);
+// combat_hold (CF14b, CF.142): the crowd-control pick passed a unit over. choice: the first failing test's word
+// (ControlRules::WordName), reason: the tool (the pick's spell name), value: the fight's danger, alternatives: spell
+// (the tool's id), guid (the unit's counter, 0 for none), and beside `cast` the cast test's combat_reject word = 1
+// where the test named a refusal; ref: the unit's entry as the off-engine unit row writes it (0 for a player or none;
+// the `danger` row names no unit). Each tool, unit and word the first time in the fight, then once every
+// REJECT_REPEAT_MS. combat_relieve (CF14d, CF.152 (2)): relieve's pick passed a unit over, the same layout and cadence
+// (value 0: relieve reads no danger)
+enum class PassRow : std::uint8_t
+{
+    Hold,
+    Relieve
+};
+void Hold(PlayerbotAI* botAI, std::string_view word, std::string_view tool, uint32 spellId, Unit* unit, float danger,
+          CombatTally::CastRefusal refusal, PassRow row = PassRow::Hold);
 }  // namespace CombatTrace
 
 #endif

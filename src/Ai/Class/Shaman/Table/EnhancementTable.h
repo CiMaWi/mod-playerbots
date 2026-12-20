@@ -31,20 +31,22 @@ inline constexpr auto EnhancementRows = spec::Rows(
     spec::Renewal("call of the elements", Subject::Totem)
         .Instead("call of the elements")
         .When(spec::Trigger("enemy within melee")),
-    CasterTotemRows, spec::Cooldown("heroism").Instead("heroism").Option("boost"),
-    spec::Cooldown("bloodlust").Instead("bloodlust").Option("boost"),
-    spec::Cooldown("fire elemental totem melee").Instead("fire elemental totem").Option("boost"),
+    CasterTotemRows, race::RaceCooldownRows, spec::Cooldown("heroism", spec::CooldownUse::Damage).Option("boost"),
+    spec::Cooldown("bloodlust", spec::CooldownUse::Damage).Option("boost"),
+    spec::Cooldown("fire elemental totem melee", spec::CooldownUse::Damage).Option("boost"),
     spec::Aoe("fire nova", spec::Centre::Totem, 3).Option("aoe"),
     spec::Recover("shamanistic rage", spec::ManaTier::Medium),
     // Maelstrom Weapon's instant casts: at five stacks, then at four
     spec::Aoe("chain lightning", spec::Centre::Target, 3).When(spec::Has("maelstrom weapon", 5)).Option("aoe"),
     spec::Aoe("chain lightning", spec::Centre::Target, 3).When(spec::Has("maelstrom weapon", 4)).Option("aoe"),
-    spec::Proc("lightning bolt", "maelstrom weapon", 5), spec::Proc("lightning bolt", "maelstrom weapon", 4),
+    spec::Proc("lightning bolt", "maelstrom weapon", spec::Subject::Target, 5),
+    spec::Proc("lightning bolt", "maelstrom weapon", spec::Subject::Target, 4),
     spec::Renewal("flame shock", Subject::TargetMine), spec::Renewal("lightning shield", Subject::Self),
     // the old default actions; Feral Spirit is a short summon used as an attack cooldown, Fire Nova on a foe in melee
     // reach asks for no count
-    spec::Spender("stormstrike"), spec::Cooldown("feral spirit"), spec::Spender("earth shock"),
-    spec::Spender("lava lash"), spec::Spender("fire nova").When(spec::Trigger("enemy within melee")).Option("aoe"),
+    spec::Spender("stormstrike"), spec::Cooldown("feral spirit", spec::CooldownUse::Damage),
+    spec::Spender("earth shock"), spec::Spender("lava lash"),
+    spec::Spender("fire nova").When(spec::Trigger("enemy within melee")).Option("aoe"),
     // Filler
     spec::Filler("melee"));
 

@@ -84,17 +84,13 @@ public:
         creators["party member almost full health"] = &TriggerContext::PartyMemberAlmostFullHealth;
         creators["healer low mana"] = &TriggerContext::HealerLowMana;
 
-        creators["generic boost"] = &TriggerContext::generic_boost;
         // the "item fight" strategy triggers, one per need (item use WI15b)
         for (ItemUse::Need const need : ItemUse::FIGHT_NEEDS)
             creators[ItemUse::FightTriggerName(need)] = [need](PlayerbotAI* botAI)
             { return new ItemFightTrigger(botAI, need); };
         creators["item flight"] = [](PlayerbotAI* botAI) { return new ItemFlightTrigger(botAI); };
-        creators["loss of control"] = &TriggerContext::loss_of_control;
-        creators["fear charm sleep"] = &TriggerContext::fear_charm_sleep;
         creators["fear sleep sap"] = &TriggerContext::fear_sleep_sap;
         creators["poison disease bleed"] = &TriggerContext::poison_disease_bleed;
-        creators["movement impaired"] = &TriggerContext::movement_impaired;
 
         creators["protect party member"] = &TriggerContext::protect_party_member;
 
@@ -131,7 +127,6 @@ public:
         creators["fight lost"] = &TriggerContext::fight_lost;
         creators["fleeing"] = [](PlayerbotAI* botAI) { return new FleeingTrigger(botAI); };
         creators["fleeing in reach"] = [](PlayerbotAI* botAI) { return new FleeingInReachTrigger(botAI); };
-        creators["fleeing held"] = [](PlayerbotAI* botAI) { return new FleeingHeldTrigger(botAI); };
         creators["not dps aoe target active"] = &TriggerContext::not_dps_aoe_target_active;
         creators["enemy player near"] = &TriggerContext::enemy_player_near;
 
@@ -167,8 +162,6 @@ public:
         creators["combo points not full"] = &TriggerContext::ComboPointsNotFull;
 
         creators["being attacked"] = &TriggerContext::BeingAttacked;
-        creators["medium threat"] = &TriggerContext::MediumThreat;
-        creators["low tank threat"] = &TriggerContext::low_tank_threat;
 
         creators["dead"] = &TriggerContext::Dead;
         creators["corpse near"] = &TriggerContext::corpse_near;
@@ -179,7 +172,8 @@ public:
         creators["combat party member dead"] = &TriggerContext::CombatPartyMemberDead;
         creators["no pet"] = &TriggerContext::no_pet;
         creators["has pet"] = &TriggerContext::has_pet;
-        creators["pet attack"] = &TriggerContext::pet_attack;
+        creators["pet should attack"] = &TriggerContext::pet_attack;
+        creators["pet autocast"] = &TriggerContext::pet_autocast;
 
         creators["has attackers"] = &TriggerContext::has_attackers;
         creators["no possible targets"] = &TriggerContext::no_possible_targets;
@@ -448,9 +442,6 @@ private:
     }
     static Trigger* ComboPointsNotFull(PlayerbotAI* botAI) { return new ComboPointsNotFullTrigger(botAI); }
     static Trigger* BeingAttacked(PlayerbotAI* botAI) { return new BeingAttackedTrigger(botAI); }
-    static Trigger* MediumThreat(PlayerbotAI* botAI) { return new MediumThreatTrigger(botAI); }
-    static Trigger* low_tank_threat(PlayerbotAI* botAI) { return new LowTankThreatTrigger(botAI); }
-    // static Trigger* MediumThreat(PlayerbotAI* botAI) { return new MediumThreatTrigger(botAI); }
     static Trigger* Dead(PlayerbotAI* botAI) { return new DeadTrigger(botAI); }
     static Trigger* corpse_near(PlayerbotAI* botAI) { return new CorpseNearTrigger(botAI); }
     static Trigger* recovering(PlayerbotAI* botAI) { return new RecoveringTrigger(botAI); }
@@ -464,12 +455,8 @@ private:
     {
         return new PartyMemberAlmostFullHealthTrigger(botAI);
     }
-    static Trigger* generic_boost(PlayerbotAI* botAI) { return new GenericBoostTrigger(botAI); }
-    static Trigger* loss_of_control(PlayerbotAI* botAI) { return new LossOfControlTrigger(botAI); }
-    static Trigger* fear_charm_sleep(PlayerbotAI* botAI) { return new FearCharmSleepTrigger(botAI); }
     static Trigger* fear_sleep_sap(PlayerbotAI* botAI) { return new FearSleepSapTrigger(botAI); }
     static Trigger* poison_disease_bleed(PlayerbotAI* botAI) { return new PoisonDiseaseBleedTrigger(botAI); }
-    static Trigger* movement_impaired(PlayerbotAI* botAI) { return new MovementImpairedTrigger(botAI); }
     static Trigger* PartyMemberCriticalHealth(PlayerbotAI* botAI)
     {
         return new PartyMemberCriticalHealthTrigger(botAI);
@@ -479,6 +466,7 @@ private:
     static Trigger* no_pet(PlayerbotAI* botAI) { return new NoPetTrigger(botAI); }
     static Trigger* has_pet(PlayerbotAI* botAI) { return new HasPetTrigger(botAI); }
     static Trigger* pet_attack(PlayerbotAI* botAI) { return new PetAttackTrigger(botAI); }
+    static Trigger* pet_autocast(PlayerbotAI* botAI) { return new PetAutocastTrigger(botAI); }
     static Trigger* has_attackers(PlayerbotAI* botAI) { return new HasAttackersTrigger(botAI); }
     static Trigger* random_bot_update_trigger(PlayerbotAI* botAI) { return new RandomBotUpdateTrigger(botAI); }
     static Trigger* no_non_bot_players_around(PlayerbotAI* botAI) { return new NoNonBotPlayersAroundTrigger(botAI); }

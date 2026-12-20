@@ -31,7 +31,8 @@ enum class CastRefusal : std::uint8_t
     Target,
     Impossible,
     PowerGate,
-    Reagents
+    Reagents,
+    Held  // CF.169 (1): an area at its own centre holds a unit under a control damage breaks, a free enemy alive
 };
 
 // What a gate waits for or a cast lacks (CF.77; INTERFACE §3.1, Recover names one): the core's Powers values first
@@ -84,6 +85,20 @@ struct Summary
     std::uint32_t pullPowerPct = 0;
     // the combat engine ticked in the part; false is FightMore's mark (CF.31)
     bool ticked = false;
+    // FightActs (CFD1, MEASURES §6.3): the idle time with the automatic attack running (a part of idle); the interrupts
+    // the bot pressed and those at a target with no cast they could stop; its own casts the core cut for its own move;
+    // its area hits on an enemy under a crowd control that damage breaks; its big cooldowns used; the landed and the
+    // over of its heals and its pets'; the highest rank among its enemies; a big cooldown known and ready at the open
+    std::uint32_t swingMs = 0;
+    std::uint32_t interrupts = 0;
+    std::uint32_t interruptsVain = 0;
+    std::uint32_t ownMoveCuts = 0;
+    std::uint32_t areaOnControlled = 0;
+    std::uint32_t bigCooldowns = 0;
+    std::uint64_t healLanded = 0;
+    std::uint64_t healOver = 0;
+    std::uint32_t topRank = 0;
+    bool bigReady = false;
 
     std::uint32_t Of(Share share) const { return shareMs[static_cast<std::size_t>(share)]; }
 };
@@ -94,6 +109,9 @@ struct TickReading
     std::uint32_t healthPct = PERCENT;
     std::uint32_t powerPct = 0;
     bool atCap = false;
+    // an idle tick's automatic attack runs at the target (CF.80); the victim's rank (AwarenessRules::Rank's value)
+    bool swinging = false;
+    std::uint32_t rank = 0;
 };
 
 // An unmet power gate (a table row's PowerAtLeast term, the base's rage and energy triggers, the cast gate's power or
@@ -168,6 +186,15 @@ public:
     // fight reset. The core can repeat the leave edge, so a close without an open fight returns nothing.
     std::optional<Summary> Close(std::uint32_t nowMs);
 
+    // FightActs' acts of the open fight (CFD1), each from the bot's own map thread; ignored while no fight is open
+    void NoteInterrupt(bool vain);
+    void NoteOwnMoveCut();
+    void NoteAreaOnControlled();
+    void NoteBigCooldown();
+    void NoteHeal(std::uint32_t landed, std::uint32_t over);
+    void NoteRank(std::uint32_t rank);
+    void NoteBigReady();
+
 private:
     // The part up to nowMs: the time since the last tick to its share, a part without a tick all idle; the mark
     Summary Part(std::uint32_t nowMs);
@@ -181,6 +208,7 @@ private:
     bool _open = false;
     bool _ticked = false;
     bool _lastAtCap = false;
+    bool _lastSwinging = false;
     bool _ranged = false;
 };
 }  // namespace CombatTally

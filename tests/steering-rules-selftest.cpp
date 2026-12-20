@@ -2434,8 +2434,25 @@ void CaseWatchQuiet()
     currentCase = "watch-quiet";
     for (int active = 0; active < 2; ++active)
         for (int armed = 0; armed < 2; ++armed)
+        {
             Check(20, RefusesRaw(active != 0, armed != 0) == (active != 0),
                   "a raw order is refused without entries, or let through with them");
+            // CF13c (FP3): the fight's entries alone refuse nothing; beside another source's they refuse as before
+            Check(20, !RefusesRaw(active != 0, armed != 0, true), "the fight's entries alone refused a raw order");
+        }
+    {
+        constexpr std::uint8_t fight = static_cast<std::uint8_t>(Steering::Source::Fight);
+        constexpr std::uint8_t walk = static_cast<std::uint8_t>(Steering::Source::Walk);
+        List list;
+        Check(20, OnlySource(list, fight), "an empty list held another source's entries");
+        Entry entry;
+        Replace(list, fight, &entry, 1, 0, 1000);
+        Check(20, OnlySource(list, fight) && !RefusesRaw(Active(list), false, OnlySource(list, fight)),
+              "a list of the fight's entries alone refused a raw order");
+        Replace(list, walk, &entry, 1, 0, 1000);
+        Check(20, !OnlySource(list, fight) && RefusesRaw(Active(list), false, OnlySource(list, fight)),
+              "a raw order went through beside another source's entries");
+    }
     for (int bits = 0; bits < 128; ++bits)
     {
         WatchIn in;
@@ -5730,7 +5747,7 @@ struct MutantRow
     int invariant;
 };
 
-constexpr std::array<MutantRow, 61> MUTANTS{{
+constexpr std::array<MutantRow, 62> MUTANTS{{
     {Mutant::NoGround, "takes the best candidate without asking the ground", 1},
     {Mutant::RanksReversed, "compares the ranks in reverse", 2},
     {Mutant::RanksSummed, "sums the ranks", 2},
@@ -5794,6 +5811,7 @@ constexpr std::array<MutantRow, 61> MUTANTS{{
     {Mutant::WalkOrderEndOnly, "takes the end of a walk's carried piece for the walk's end", 55},
     {Mutant::WalkPastNoReplan, "runs a detour whose way past another creature closed on to its time", 56},
     {Mutant::WalkPastReplansAgain, "plans a closed way past again without end", 56},
+    {Mutant::FightRefuses, "refuses raw orders while only the fight holds entries", 20},
 }};
 
 void Mutants()

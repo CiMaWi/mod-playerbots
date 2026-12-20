@@ -145,8 +145,8 @@ struct Walker
 
 // What the engine would look up for the class, judged where the referrer speaks: every strategy of the class (not the
 // active set: coarse on purpose) with its trigger rows, default actions and action nodes, then every registered
-// trigger's handlers and every action's prerequisites, alternatives and continuers. A referrer every class shares
-// fills `general`, a class's own `unresolved`. Action names resolve as the engine resolves them (ResolvesAction)
+// trigger's handlers and every action's prerequisites, alternatives, continuers and spell. A referrer every class
+// shares fills `general`, a class's own `unresolved`. Action names resolve as the engine resolves them (ResolvesAction)
 void Collect(Player* bot, PlayerbotAI* botAI, ClassResult& result)
 {
     std::unique_ptr<AiObjectContext> context(AiFactory::createAiObjectContext(bot, botAI));
@@ -259,6 +259,11 @@ void Collect(Player* bot, PlayerbotAI* botAI, ClassResult& result)
         }
         bool const general = context->IsGeneralAction(name);
         std::string const referrer = "action:" + name;
+        // A spell action whose spell names no spell, or only a passive one, can never cast (CF.179)
+        if (CastSpellAction* const cast = dynamic_cast<CastSpellAction*>(action))
+            if (std::string const spell = cast->getSpell();
+                !spell.empty() && SpellNamed(spell) != spec::SpellName::Active)
+                (general ? result.general : result.unresolved).emplace(Entry("action-spell", spell), referrer);
         walker.Handlers(general, action->getPrerequisites(), referrer);
         walker.Handlers(general, action->getAlternatives(), referrer);
         walker.Handlers(general, action->getContinuers(), referrer);

@@ -10,6 +10,9 @@
 //  2. I-C10 (the grep): the bodies of AttackAction::Attack and InvalidTargetValue::Calculate call
 //     CombatTarget::InvalidCause, and neither calls CombatTarget::Refusal or IsUnavailableCombatTarget beside it
 //     (comments and string literals blanked first; the scanner has its own cases).
+//  3. CombatTarget::DropsHeld (CF.110): invalid target keeps the held target without a cause and through a loss of
+//     sight, drops it for a clause before the predicate and for every other refusal unless it is the enemy player
+//     target, and drops nothing without a cause (I-C10 one way).
 // Reads files relative to the current directory (the module root, as the selftests runner sets it).
 // Build (Git Bash, module root):
 //   clang-cl /std:c++20 /EHsc /W4 /WX /I src/Ai/Base/Value /I src/Bot/Engine tests/attack-door-selftest.cpp
@@ -158,6 +161,46 @@ void Grep()
     Check(OneAnswer(Body(door, "bool AttackAction::Attack(")), "I-C10: the door asks the one function only");
     Check(OneAnswer(Body(value, "bool InvalidTargetValue::Calculate(")), "I-C10: invalid target asks it only");
 }
+
+// CF.110: invalid target's verdict on the held target over every cause, for the enemy player target and any other
+void Held()
+{
+    using CombatTarget::Cause;
+    using CombatTarget::Clause;
+    using CombatTarget::DropsHeld;
+    using EngineRules::Refusal;
+
+    int const count = static_cast<int>(Refusal::Count);
+    for (bool const enemy : {false, true})
+    {
+        std::string const who = enemy ? " (enemy player)" : " (other)";
+        Check(!DropsHeld(Cause{}, enemy), ("held: no cause keeps it" + who).c_str());
+        for (Clause const clause : {Clause::Unavailable, Clause::NoFight, Clause::LeftAlone})
+            for (int r = 0; r < count; ++r)
+                Check(DropsHeld(Cause{clause, static_cast<Refusal>(r)}, enemy),
+                      ("held: a clause before the predicate drops it, refusal " + std::to_string(r) + who).c_str());
+        Check(!DropsHeld(Cause{Clause::Predicate, Refusal::LineOfSight}, enemy),
+              ("held: a loss of sight keeps it (CF.110)" + who).c_str());
+        for (int r = 1; r < count; ++r)
+        {
+            Refusal const refusal = static_cast<Refusal>(r);
+            if (refusal == Refusal::LineOfSight)
+                continue;
+            Check(DropsHeld(Cause{Clause::Predicate, refusal}, enemy) == !enemy,
+                  ("held: the predicate's refusal " + std::to_string(r) + who).c_str());
+        }
+    }
+
+    // I-C10 one way: the value drops only for a cause, and the door refuses every cause
+    Clause const clauses[] = {Clause::None, Clause::Unavailable, Clause::NoFight, Clause::LeftAlone, Clause::Predicate};
+    for (Clause const clause : clauses)
+        for (int r = 0; r < count; ++r)
+            for (bool const enemy : {false, true})
+            {
+                Cause const cause{clause, static_cast<Refusal>(r)};
+                Check(!DropsHeld(cause, enemy) || static_cast<bool>(cause), "held: a drop has a cause (I-C10)");
+            }
+}
 }  // namespace
 
 int main()
@@ -165,6 +208,7 @@ int main()
     Words();
     Scanner();
     Grep();
+    Held();
     std::printf("attack-door selftest: %d passed, %d failed\n", passed, failed);
     return failed == 0 ? 0 : 1;
 }

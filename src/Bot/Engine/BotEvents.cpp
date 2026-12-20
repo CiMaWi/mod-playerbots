@@ -9,6 +9,7 @@
 #include "Creature.h"
 #include "FoodActions.h"
 #include "Group.h"
+#include "ItemUsable.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
@@ -84,7 +85,10 @@ public:
         if (!player)
             return;
         if (PlayerbotAI* const botAI = GET_PLAYERBOT_AI(const_cast<Player*>(player)))
+        {
             botAI->Notify(BotEvents::Damage);
+            ItemUse::NoteDamageTaken(botAI, damage);  // CF.267: the time to live's measured loss
+        }
         if (player->GetGroup() && BotEvents::CrossesHealthBand(victim->GetHealth(), damage, victim->GetMaxHealth()))
             NotifyGroup(player, BotEvents::AllyHurt);
     }

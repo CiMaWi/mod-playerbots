@@ -5,6 +5,8 @@
  */
 
 #include "CureTriggers.h"
+#include "DispelFacts.h"
+#include "GroupClaimsBot.h"
 #include "Playerbots.h"
 #include "WorldBuffAction.h"
 
@@ -14,9 +16,24 @@ bool NeedCureTrigger::IsActive()
     return target && target->IsInWorld() && botAI->HasAuraToDispel(target, dispelType);
 }
 
+bool NeedCureTrigger::Claimed()
+{
+    Unit* target = GetTarget();
+    return target && GroupClaims::SeenDispel(botAI, target, dispelType);
+}
+
+bool TargetAuraDispelTrigger::IsActive()
+{
+    Unit* target = GetTarget();
+    return target && target->IsInWorld() &&
+           DispelFacts::WorstTier(botAI, target, dispelType) != DispelRules::Tier::None;
+}
+
 Value<Unit*>* PartyMemberNeedCureTrigger::GetTargetValue()
 {
-    return context->GetValue<Unit*>("party member to dispel", dispelType);
+    if (!pick)
+        pick = context->GetValue<Unit*>("party member to dispel", std::to_string(dispelType) + " " + spell);
+    return pick;
 }
 
 bool PartyMemberNeedCureTrigger::IsActive()

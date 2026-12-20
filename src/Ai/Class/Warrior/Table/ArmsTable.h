@@ -19,7 +19,7 @@ namespace warrior
 inline constexpr auto ArmsRows = spec::Rows(
     // Survive: Retaliation while the bot's health is between medium and almost full (its action asks for two melee
     // attackers, WARRIOR-03); Enraged Regeneration at critical health (WARRIOR-04)
-    BerserkerRage, spec::Defensive("retaliation", spec::HealthTier::AlmostFull),
+    spec::Defensive("retaliation", spec::HealthTier::AlmostFull),
     spec::Defensive("intimidating shout", spec::HealthTier::Critical),
     spec::Defensive("enraged regeneration", spec::HealthTier::Critical),
     // Dispel: an enemy's magic shield broken before the approach (INTERFACE 15.13)
@@ -27,8 +27,8 @@ inline constexpr auto ArmsRows = spec::Rows(
         .Instead("shattering throw trigger"),
     // Move: the stance heads it, then Charge; walking is the role's node
     spec::Form("battle stance"), spec::MoveTool("charge", spec::Purpose::Close),
-    // Flight (awareness AS12b): the move tools, the racials, the hinders
-    race::RaceRows, FleeHamstringRow,
+    // Flight (awareness AS12b): the move tools, the class's and the race's freeing tools, the hinders
+    BerserkerRage, race::RaceRows, FleeHamstringRow,
     // Rotation
     spec::Spender("victory rush").When(spec::Trigger("victory rush")),
     spec::Renewal("battle shout", spec::Subject::Self).Instead("battle shout"),
@@ -36,13 +36,15 @@ inline constexpr auto ArmsRows = spec::Rows(
     spec::Renewal("rend on attacker", spec::Subject::Target).Instead("rend on attacker"), SweepingStrikesAoe,
     BladestormAoe, ThunderClapAoe, ShockwaveOnSnareTarget,
     // Execute works below a fifth of the target's health, or on Sudden Death
-    spec::Spender("execute").When(spec::TargetHealthBelow(20)), spec::Proc("execute", "sudden death"), ShockwaveAoe,
-    spec::Spender("overpower").When(spec::Trigger("overpower")), spec::Proc("overpower", "taste for blood"),
+    spec::Spender("execute").When(spec::TargetHealthBelow(20)),
+    spec::Proc("execute", "sudden death", spec::Subject::Target), ShockwaveAoe,
+    spec::Spender("overpower").When(spec::Trigger("overpower")),
+    spec::Proc("overpower", "taste for blood", spec::Subject::Target),
     // the action is no debuff action: the old trigger keeps the rule
     spec::Renewal("mortal strike", spec::Subject::Target).Instead("mortal strike"),
     // Bloodrage on a cast refused for rage, above its health bound (CF.78)
-    spec::Recover("bloodrage", spec::Resource::Rage).When(spec::Trigger("bloodrage")),
-    spec::Cooldown("death wish").Instead("death wish"), DemoralizingShoutAoe,
+    spec::Recover("bloodrage", spec::Resource::Rage).When(spec::Trigger("bloodrage")), race::RaceCooldownRows,
+    spec::Cooldown("death wish", spec::CooldownUse::Damage), DemoralizingShoutAoe,
     spec::Spender("slam").When(spec::PowerAtLeast(60)), spec::Spender("heroic strike").When(spec::PowerAtLeast(60)),
     // the snare of an enemy that runs or goes for a group member, answered with Hamstring alone (WARRIOR-08, CF.20)
     spec::Control("hamstring").Instead("hamstring"), CleaveAoe,

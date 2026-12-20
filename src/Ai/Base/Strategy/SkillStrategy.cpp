@@ -38,8 +38,8 @@ static_assert(static_cast<size_t>(SkillNoticeCategory::TargetSwitch) == SkillNot
 // Built once, read only afterwards (C++11 guarantees a thread-safe initialisation). The table also lists the
 // alternatives of its actions (ActionNode /*A*/), so a blocked action does not fall through to a twin under another
 // name: kick -> kidney shot, hibernate -> entangling roots, survival instincts -> barkskin, last stand -> intimidating
-// shout, divine shield -> divine protection, repentance -> hammer of justice, the cure/purify/remove lesser curse
-// fallbacks of the dispels.
+// shout, divine shield -> divine protection, repentance -> hammer of justice, the cure/purify fallbacks
+// of the dispels.
 std::unordered_map<std::string, SkillNoticeCategory> const& CategoryTable()
 {
     using C = SkillNoticeCategory;
@@ -76,6 +76,12 @@ std::unordered_map<std::string, SkillNoticeCategory> const& CategoryTable()
         {"evasion", C::Defensive},
         {"cloak of shadows", C::Defensive},
         {"vanish", C::Defensive},
+        // the threat drops beside vanish (CF.256): a bot under full skill notices its threat late
+        {"cower", C::Defensive},
+        {"feign death", C::Defensive},
+        {"fade", C::Defensive},
+        {"invisibility", C::Defensive},
+        {"soulshatter", C::Defensive},
         {"barkskin", C::Defensive},
         {"survival instincts", C::Defensive},
         {"shield wall", C::Defensive},
@@ -101,7 +107,6 @@ std::unordered_map<std::string, SkillNoticeCategory> const& CategoryTable()
         {"mass dispel", C::Dispel},
         {"purge", C::Dispel},
         {"devour magic purge", C::Dispel},
-        {"devour magic cleanse", C::Dispel},
         {"tranquilizing shot", C::Dispel},
         {"cleanse magic", C::Dispel},
         {"cleanse magic on party", C::Dispel},
@@ -124,8 +129,6 @@ std::unordered_map<std::string, SkillNoticeCategory> const& CategoryTable()
         {"set cleansing totem", C::Dispel},
         {"remove curse", C::Dispel},
         {"remove curse on party", C::Dispel},
-        {"remove lesser curse", C::Dispel},
-        {"remove lesser curse on party", C::Dispel},
         {"cure disease", C::Dispel},
         {"cure disease on party", C::Dispel},
         {"cure poison", C::Dispel},
@@ -159,6 +162,11 @@ std::unordered_map<std::string, SkillNoticeCategory> const& CategoryTable()
         {"every man for himself", C::CrowdControlBreak},
         {"will of the forsaken", C::CrowdControlBreak},
         {"escape artist", C::CrowdControlBreak},
+        // CF.199: the class freeing tools, noticed as the racials are (a hold on the bot is their event)
+        {"berserker rage", C::CrowdControlBreak},
+        {"heroic fury", C::CrowdControlBreak},
+        {"lichborne", C::CrowdControlBreak},
+        {"hand of freedom", C::CrowdControlBreak},
         // Freeing a party member from crowd control (G5a's Dispel tactic)
         {"dispel cc on party", C::Dispel},
         // Target switches ("attack my target" is a command from the master and is not delayed)
