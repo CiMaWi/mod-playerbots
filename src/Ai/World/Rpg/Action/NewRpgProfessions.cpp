@@ -80,9 +80,9 @@ void LearnAtProfessionTrainer(PlayerbotAI* botAI, Creature* creature)
         for (UpkeepNeeds::Need const& need : visit->needs.needs)
         {
             bool const mine = need.kind == UpkeepKind::Profession && need.step != UpkeepNeeds::ProfessionStep::Tool;
-            Trainer::Spell const* spell = mine ? trainer->GetSpell(need.item) : nullptr;
+            Trainer::Spell const* spell = mine && need.due ? trainer->GetSpell(need.item) : nullptr;
             if (!spell)
-                continue;  // not a profession need, or another trainer teaches it
+                continue;  // not a due profession need, or another trainer teaches it
             ++wanted;
             Choice const choice = need.step == UpkeepNeeds::ProfessionStep::Rank     ? Choice::Rank
                                   : need.step == UpkeepNeeds::ProfessionStep::Recipe ? Choice::Recipe
@@ -109,7 +109,7 @@ void LearnAtProfessionTrainer(PlayerbotAI* botAI, Creature* creature)
                     uint32 const spent = before > bot->GetMoney() ? before - bot->GetMoney() : 0;
                     SpendFunded(botAI, need, spent);
                     WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Profession, Professions::ChoiceWord(choice),
-                                       Professions::ReasonWord(Reason::Access), static_cast<float>(spent), weighed,
+                                       Professions::ReasonWord(Reason::Taught), static_cast<float>(spent), weighed,
                                        spell->SpellId);
                     continue;
                 }

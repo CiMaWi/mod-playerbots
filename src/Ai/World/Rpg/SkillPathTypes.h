@@ -280,9 +280,6 @@ struct PathInputs
     std::vector<UseWant> uses;
     bool anyStretch{false};  // a test's constraint anypath (TestConstraints.h): PathBot::anyStretch
     OwnSales own{};
-    // WPC29f: the session's skill climb (SkillPathBridge::SessionClimbs, PathBot::climbs): set while a session is due
-    // (every held crafter that lags its reference; no session crafts since economy EC42)
-    bool sessionClimb{false};
 };
 }  // namespace SkillPath
 

@@ -2979,9 +2979,9 @@ void Assumptions(std::ostream& file, Recipes::ServerRates const& server)
 
 // WPC29f: a crafter far behind its reference (skill 1 at level 20 and 40) on the dumped recipes. Its low recipes bring
 // nothing at its level, so the path weighs no stretch worth it and queues no craft of the line (control, WPC29e live).
-// With the session due the path climbs it (anypath's rule for that profession alone): a queue of the line's crafts
-// from the materials it carries, which its town run reads (economy EC42: no session crafts, the verdict stays
-// nothing_possible). A poor bot's chosen climb is one it can pay (the path's gold rule)
+// With the climb (every plan's since economy EC17) the path climbs it (anypath's rule for that profession alone): a
+// queue of the line's crafts from the materials it carries, which its town run reads (economy EC42: no session crafts,
+// the verdict stays nothing_possible). A poor bot's chosen climb is one it can pay (the path's gold rule)
 void CheckSessionClimb(RecipeIndex const& index, World const& facts)
 {
     PathWorld world = WorldOf(index, facts);
@@ -3025,10 +3025,9 @@ void CheckSessionClimb(RecipeIndex const& index, World const& facts)
                 std::vector<SessionRules::SkillState> const states = SkillPathBridge::FillReferences(bot, world, 0);
                 auto const decide = [&](bool due, Path& path)
                 {
-                    SkillPath::PathInputs inputs;
-                    inputs.sessionClimb = due;
                     PathBot climber = bot;
-                    climber.climbs = SkillPathBridge::SessionClimbs(states, inputs);
+                    if (due)
+                        climber.climbs = SkillPathBridge::LagClimbs(states);
                     path = Weigh(climber, world);
                     SessionRules::SessionInput in;
                     in.level = level;
@@ -3060,11 +3059,11 @@ void CheckSessionClimb(RecipeIndex const& index, World const& facts)
                           << "), with it " << SessionRules::ReasonWord(verdict.reason) << " ("
                           << ReasonWord(after.reason) << ", queue " << after.queue.size() << ")\n";
                 Check(reference > 1 && control.reason == SessionRules::Reason::NothingPossible && !queued(before),
-                      "WPC29f control: " + name + " lags and queues no craft of the line without the session's climb");
+                      "WPC29f control: " + name + " lags and queues no craft of the line without the climb");
                 // a poor bot whose climb buys what it does not carry (an alchemist's vials) is refused it: gold_short
                 Check((verdict.reason == SessionRules::Reason::NothingPossible && queued(after)) ||
                           (!money && after.reason == Reason::GoldShort),
-                      "WPC29f: " + name + " queues the line's crafts with the session's climb, and no session (EC42)");
+                      "WPC29f: " + name + " queues the line's crafts with the climb, and no session (EC42)");
                 Check(after.chosen == NONE || after.weighed[after.chosen].copper <= static_cast<double>(money),
                       "WPC29f: " + name + "'s chosen climb is one it can pay");
             }

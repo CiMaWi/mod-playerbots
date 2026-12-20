@@ -111,9 +111,10 @@ enum class Reason : std::uint8_t
     WithinReach,        // WPC29d: a status's nodes and hides within reach, taken or not, by cause (WPC.26's counts)
     Bought,             // WPC18: a disenchant of a green the bot bought at auction for its skill path
     WithinReachByLine,  // economy EC2b: WithinReach's status split by gathering line (above skill, no room, untaken)
-    Planned             // economy EC15b: the town row of a run the trip makes
+    Planned,            // economy EC15b: the town row of a run the trip makes
+    Taught              // economy EC17: a trainer taught the learn, rank or recipe (before it `access`, as a refusal)
 };
-constexpr std::size_t REASON_COUNT = 27;
+constexpr std::size_t REASON_COUNT = 28;
 constexpr std::array<std::string_view, REASON_COUNT> REASON_WORDS = {
     "use_soon",       "held_recipe",
     "access",         "income",
@@ -128,7 +129,7 @@ constexpr std::array<std::string_view, REASON_COUNT> REASON_WORDS = {
     "unarmed",        "no_recipe",
     "not_ready",      "within_reach",
     "bought",         "within_reach_by_line",
-    "planned",
+    "planned",        "taught",
 };
 
 constexpr std::string_view ChoiceWord(Choice choice)

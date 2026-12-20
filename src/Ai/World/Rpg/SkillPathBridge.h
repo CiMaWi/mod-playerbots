@@ -424,16 +424,14 @@ inline std::vector<SessionRules::SkillState> FillReferences(SkillPath::PathBot& 
     return states;
 }
 
-// WPC29f: the professions a session climbs (PathBot::climbs, anypath's rule for them alone): with the session due,
-// each held crafter (cooking and first aid too) that lags its reference (SessionRules::Lags). None otherwise: outside a
-// session a lagging crafter's low recipes keep the worth they bring (WPC.26). No session crafts (economy EC42): the
-// climb is the path a lagging line's town run reads (CraftLine)
-inline std::vector<std::uint16_t> SessionClimbs(std::vector<SessionRules::SkillState> const& states,
-                                                SkillPath::PathInputs const& inputs)
+// WPC29f: the professions the path climbs (PathBot::climbs, anypath's rule for them alone): each held crafter (cooking
+// and first aid too) that lags its reference (SessionRules::Lags), at every plan. The climb is the path a lagging
+// line's town run reads (CraftLine), and the run's own worth decides the trip (EC.12). Economy EC17: before, the climb
+// stood only in a session checkpoint's plan (WPC.26), so the newest plan's path held no stretch for a line whose low
+// recipes bring nothing at the bot's level (alchemy, engineering) and its town run never started (ec-start run 2)
+inline std::vector<std::uint16_t> LagClimbs(std::vector<SessionRules::SkillState> const& states)
 {
     std::vector<std::uint16_t> climbs;
-    if (!inputs.sessionClimb)
-        return climbs;
     for (SessionRules::SkillState const& state : states)
         if (state.crafter && SessionRules::Lags(state))
             climbs.push_back(state.skill);
@@ -466,7 +464,7 @@ inline Computed Compute(Snapshot const& snapshot, Planner::UpkeepIndex const& up
     Clock::time_point const needed = Clock::now();
     SkillPath::PathBot bot = BotOf(snapshot, inputs, computed.needs, zones, categories, rates.earnCopperPerMinute);
     std::vector<SessionRules::SkillState> session = FillReferences(bot, world, snapshot.zone);  // WPC29
-    bot.climbs = SessionClimbs(session, inputs);                                                // WPC29f
+    bot.climbs = LagClimbs(session);                                                            // WPC29f, EC17
     computed.path = SkillPath::Weigh(bot, world);
     computed.path.session = std::move(session);
     computed.path.second = SecondOf(snapshot, bot, ShortOfGold(snapshot, computed.needs, rates.earnCopperPerMinute),

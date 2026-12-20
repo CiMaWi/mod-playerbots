@@ -344,9 +344,9 @@ struct PathBot
     // a test's fixture (constraint anypath): every learnable recipe is a milestone and an open stretch is worth one
     // minute per point it climbs, so the fastest climb is taken whatever it brings
     bool anyStretch{false};
-    // WPC29f: the professions a profession session climbs (SkillPathBridge::SessionClimbs), anypath's rule for them
-    // alone: a crafter far behind its reference has low recipes that bring nothing at its level, and the climb is what
-    // makes its later products (WPC.21: its worth is the profession's whole later use). Empty outside a session
+    // WPC29f: the professions the path climbs (SkillPathBridge::LagClimbs), anypath's rule for them alone: a crafter
+    // far behind its reference has low recipes that bring nothing at its level, and the climb is what makes its later
+    // products (WPC.21: its worth is the profession's whole later use). Every plan's since economy EC17
     std::vector<std::uint16_t> climbs;
 };
 
