@@ -11,6 +11,7 @@
 
 #include "ObjectGuid.h"
 
+class LootObject;
 class PlayerbotAI;
 
 namespace Gather
@@ -24,8 +25,9 @@ struct PushOut;
 namespace GatherPassBy
 {
 // AddAllLootAction::AddLoot, on the bot's map thread: false when the target stays off the loot stack; reach: the
-// yards it may be fetched from beyond the loot distance (0: none)
-bool Admit(PlayerbotAI* botAI, ObjectGuid guid, float& reach);
+// yards it may be fetched from beyond the loot distance (0: none). known: the caller's loot object of the guid,
+// refreshed and found possible just now with nothing run since; one that rolled its loot table is not used (LG8)
+bool Admit(PlayerbotAI* botAI, ObjectGuid guid, float& reach, LootObject const* known = nullptr);
 
 // OpenLootAction::RequestLoot, at a harvest or a skin cast: the take row of a target the gate let through
 void NoteTake(PlayerbotAI* botAI, ObjectGuid guid, bool skin);

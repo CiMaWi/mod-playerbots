@@ -507,6 +507,52 @@ inline std::uint32_t PoolSelftest(std::vector<std::string>& failures, std::vecto
                         "the same search here " + std::to_string(here.totalSeconds) + " s");
         pool.Stop();
     }
+
+    // h) Logic cost LG17: a finished job leaves one mark for its own bot, read once and by no other bot; it goes with
+    // its result (taken, superseded, expired)
+    {
+        PlannerPool pool;
+        pool.Start(1);
+        check(!pool.TakeFinishedMark(1), "h: no result, no mark (the fast path)");
+        pool.Submit(1, job(1, 1));
+        check(waitFor([&pool] { return pool.Stats().results == 1; }), "h: the job's result is stored");
+        check(!pool.TakeFinishedMark(2), "h: another bot does not read the mark");
+        check(pool.TakeFinishedMark(1), "h: its own bot reads the mark");
+        check(!pool.TakeFinishedMark(1), "h: the mark is read once");
+        check(pool.TryTake(1).has_value(), "h: the result stays for its bot after the mark is read");
+        pool.Submit(3, job(3, 1));
+        check(waitFor([&pool] { return pool.Stats().results == 1; }), "h: the second bot's result is stored");
+        check(pool.TryTake(3).has_value() && !pool.TakeFinishedMark(3), "h: a taken result leaves no mark");
+        pool.Submit(4, job(4, 1));
+        check(waitFor([&pool] { return pool.Stats().results == 1; }), "h: the third bot's first result is stored");
+        std::atomic<bool> open{false};
+        Compute const gated = [&open](Snapshot const& snapshot) -> std::optional<Payload>
+        {
+            while (!open)
+                std::this_thread::yield();
+            return PoolTestCompute(snapshot);
+        };
+        pool.Submit(4, job(4, 2, gated));
+        check(!pool.TakeFinishedMark(4), "h: a superseded result's mark goes with it");
+        open = true;
+        check(waitFor([&pool] { return pool.Stats().results == 1; }), "h: the newer job's result is stored");
+        check(pool.TakeFinishedMark(4), "h: the newer job's result has its own mark");
+        std::optional<Result> const newer = pool.TryTake(4);
+        check(newer && newer->stateVersion == 2, "h: the mark was the newer job's");
+        sums(pool.Stats(), "h: marks");
+        pool.Stop();
+    }
+    {
+        PlannerPool pool(SHORT_KEEP_MS);
+        pool.Start(1);
+        pool.Submit(5, job(5, 1));
+        check(waitFor([&pool] { return pool.Stats().run == 1; }), "h: the job runs");
+        std::this_thread::sleep_for(std::chrono::milliseconds(SHORT_KEEP_MS * 3));
+        check(!pool.TakeFinishedMark(5), "h: an expired result leaves no mark");
+        check(!pool.TryTake(5), "h: the expired result is not taken");
+        sums(pool.Stats(), "h: an expired mark");
+        pool.Stop();
+    }
     return checks;
 }
 }  // namespace Planner

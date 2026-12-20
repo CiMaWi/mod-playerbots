@@ -126,7 +126,10 @@ bool NewRpgStatusUpdateAction::Execute(Event /*event*/)
             givenUp = NewRpgInternal::GivenUpQuests(bot);
         return !QuestFail::IsGivenUp(*givenUp, questId) && HasQuestPlace(questId);
     };
-    Planner::PlannerHook(botAI, bot, workable);
+    // One read of the sickness for the planner hook and the status below: nothing in between casts, applies or removes
+    // an aura (logic cost LG9)
+    bool const sick = bot->HasAura(Upkeep::SPELL_RESURRECTION_SICKNESS);
+    Planner::PlannerHook(botAI, bot, sick, workable);
     // Planner PN54: an idle test bot's pass is traced to its exit (ProbeIdle); one compare for any other bot
     bool const probeIdle = TestProbe::On(botAI->testConstraints) && info.GetStatus() == RPG_IDLE;
     // GM orders were taken before the engine ran (TravelOrders::TakeAndApply in PlayerbotAI::UpdateAI)
@@ -142,7 +145,6 @@ bool NewRpgStatusUpdateAction::Execute(Event /*event*/)
     // start and the travel orders keep it resting. A goal that started after the last rise goes on (NR3: once recover
     // has handed the bot over, Upkeep::SickErrandOpen, the goal model's sick gate starts its errand, its bind walk or a
     // route of safe hand-ins and takes, WorldTravel::SickGoalRuns); one from before the death ends
-    bool const sick = bot->HasAura(Upkeep::SPELL_RESURRECTION_SICKNESS);
     Awareness::Store const* aware = botAI->awareness.get();
     bool const goalSinceRise = sick && WorldTravel::SickGoalRuns(botAI) && aware && aware->rose &&
                                GetMSTimeDiffToNow(info.startT) <= GetMSTimeDiffToNow(aware->roseMs);

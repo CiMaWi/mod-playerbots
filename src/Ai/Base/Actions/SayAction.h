@@ -19,11 +19,18 @@ public:
 
     bool Execute(Event event) override;
     bool isUseful() override;
-    std::string const getName() override { return "say::" + qualifier; }
+    std::string const& getName() override
+    {
+        nameCache = "say::" + qualifier;
+        return nameCache;
+    }
 
 private:
     static std::map<std::string, std::vector<std::string>> stringTable;
     static std::map<std::string, uint32> probabilityTable;
+
+private:
+    std::string nameCache;
 };
 
 class ChatReplyAction : public Action

@@ -22,3 +22,13 @@ ActionBasket::ActionBasket(ActionNode* action, float relevance, bool skipPrerequ
 }
 
 bool ActionBasket::isExpired(uint32_t msecs) { return getMSTime() - created >= msecs; }
+
+void ActionBasket::Reset(ActionNode* action, float relevance, bool skipPrerequisites, Event const& event, bool fresh)
+{
+    this->action = action;
+    this->relevance = relevance;
+    kept = fresh ? 0.0f : relevance;
+    this->skipPrerequisites = skipPrerequisites;
+    this->event = event;
+    created = getMSTime();
+}

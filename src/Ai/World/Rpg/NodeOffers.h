@@ -62,8 +62,10 @@ constexpr float BOUND_MINUTES = 20.0f;              // a step's search prices no
 constexpr char const* GAP_UNREACHED = "unreached";  // the gap's word
 
 // One search of a route step: the bot's seconds from a place to every node within the bound (TravelRoute::CostsFrom,
-// bound by the caller to the graph and the bot's request)
-using Search = std::function<TravelRoute::NodeCosts(Place const& from, float boundSeconds)>;
+// bound by the caller to the graph and the bot's request). Logic cost LG18: `wanted`, the nodes the caller reads
+// (NodeCosts::wanted); empty: every node. A search may price more than these
+using Search =
+    std::function<TravelRoute::NodeCosts(Place const& from, float boundSeconds, std::span<std::uint32_t const> wanted)>;
 
 struct ListedChoice;    // NodeRoute.h
 struct ComparedRoutes;  // NodeRoute.h
@@ -113,6 +115,7 @@ struct Meter
     std::uint32_t candidates{0};   // nodes handed on as candidates, summed over the searches
     std::uint32_t expanded{0};     // logic cost LG5: nodes the searches settled (GraphSearch), summed over the searches
     std::uint32_t listedRead{0};   // logic cost LG5: listed nodes the offers' loop read, summed over the searches
+    std::uint32_t unsearched{0};   // logic cost LG18: listed nodes read that their search left unsettled: a logic error
     std::uint32_t deadlyAsks{0};   // awareness asked about a node's ground: once per node
     std::uint32_t deadlyNodes{0};  // nodes with an offer refused for their ground, each once
     std::uint32_t takes{0};        // QS24c, GoalRoute: the quests given on the bot's map asked as takes
@@ -730,6 +733,13 @@ public:
     // Questing-4 QU39: this listing asks awareness's answers of the other's (the look ahead's needs beside the log's)
     void ShareGround(Offers const& other) { _ground = other._ground; }
 
+    // Logic cost LG18: the graph nodes listed now, the ones Priced reads, added to `into` (NodeCosts::wanted)
+    void ListedNodes(std::vector<std::uint32_t>& into) const
+    {
+        for (Node const& node : _nodes)
+            into.push_back(node.index);
+    }
+
     // Questing-4 QU39 (QU.32): the stay at a listed node that takes the quests `quests`, with the work the takes open
     // there: the needs listed at the node and those `opening` (the look ahead's listing, its needs `openingNeeds`)
     // lists there of these quests, in one stay (Detail::Stay: the takes first). The opened needs' credits are
@@ -810,6 +820,13 @@ public:
         {
             if (node.index >= costs.seconds.size() || !(costs.seconds[node.index] < TravelRoute::UNREACHED))
                 continue;
+            if (!TravelRoute::Searched(costs.seconds[node.index]))
+            {
+                // Logic cost LG18: a node the search was not asked for (NodeCosts::wanted) has no price
+                if (_ask.meter)
+                    ++_ask.meter->unsearched;
+                continue;
+            }
             if (_ask.meter)
                 _ask.meter->priced += static_cast<std::uint32_t>(node.needs.size());
             if (!node.fresh)

@@ -12,9 +12,12 @@
 
 #include "AiObjectContext.h"
 #include "Bag.h"
+#include "CellImpl.h"
 #include "Creature.h"
 #include "Event.h"
 #include "EventLogFormat.h"
+#include "GridNotifiers.h"
+#include "GridNotifiersImpl.h"
 #include "Group.h"
 #include "ItemUseIndex.h"
 #include "ItemUseKinds.h"
@@ -46,14 +49,37 @@ Planner::StockMask KindsOf(Player const* bot, ItemTemplate const* proto)
            (Planner::StockBit(Planner::UpkeepStock::Food) | Planner::StockBit(Planner::UpkeepStock::Water));
 }
 
-// The vendors the bot can talk to from where it stands
+// The searcher's check of the "nearest npcs" list (live non-player units in the sight range) with the interaction
+// distance of Player::GetNPCIfCanInteractWith in front of the line-of-sight ray: all tests are pure
+class VendorReachCheck
+{
+public:
+    VendorReachCheck(Player* bot, float range) : _bot(bot), _inRange(bot, range) {}
+
+    bool operator()(Unit* unit)
+    {
+        return !unit->IsPlayer() && _inRange(unit) && _bot->IsWithinDistInMap(unit, INTERACTION_DISTANCE);
+    }
+
+private:
+    Player* _bot;
+    Acore::AnyUnitInObjectRangeCheck _inRange;
+};
+
+// The vendors the bot can talk to from where it stands: the units "nearest npcs" lists, in its order, that are within
+// interaction distance, seen (the same ray) and open to a talk (logic cost LG9: the ray runs only for these)
 GuidVector VendorsInReach(PlayerbotAI* botAI)
 {
     Player* bot = botAI->GetBot();
+    float const range = sPlayerbotAIConfig.SightDistance;
+    VendorReachCheck check(bot, range);
+    std::list<Unit*> inReach;
+    Acore::UnitListSearcher<VendorReachCheck> searcher(bot, inReach, check);
+    Cell::VisitObjects(bot, searcher, range);
     GuidVector vendors;
-    for (ObjectGuid const& guid : botAI->GetAiObjectContext()->GetValue<GuidVector>("nearest npcs")->Get())
-        if (bot->GetNPCIfCanInteractWith(guid, UNIT_NPC_FLAG_VENDOR))
-            vendors.push_back(guid);
+    for (Unit* unit : inReach)
+        if (bot->IsWithinLOSInMap(unit) && bot->GetNPCIfCanInteractWith(unit->GetGUID(), UNIT_NPC_FLAG_VENDOR))
+            vendors.push_back(unit->GetGUID());
     return vendors;
 }
 

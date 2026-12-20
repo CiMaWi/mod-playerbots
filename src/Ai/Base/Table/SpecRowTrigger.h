@@ -48,7 +48,7 @@ public:
 
     using Qualified::Qualify;
     void Qualify(std::string const qual) override;
-    std::string const getName() override { return displayName; }
+    std::string const& getName() override { return displayName; }
     bool IsActive() override;
     // The row is live in this tick, without counting it for the trace (another row's gate asks it, CF.153)
     bool Live();
@@ -112,7 +112,7 @@ public:
 
     using Qualified::Qualify;
     void Qualify(std::string const qual) override;
-    std::string const getName() override { return displayName; }
+    std::string const& getName() override { return displayName; }
     bool IsActive() override;
     // The node's place among the table's role nodes (spec::RoleNodes)
     size_t Index() const { return index; }

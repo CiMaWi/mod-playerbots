@@ -12,8 +12,11 @@
 #include "Queue.h"
 #include "Strategy.h"
 #include "Trigger.h"
+#include "TriggerPass.h"
 #include <array>
 #include <map>
+#include <unordered_map>
+#include <vector>
 
 class Action;
 class ActionNode;
@@ -102,7 +105,11 @@ public:
 private:
     std::string const ResolveStrategyName(std::string const name);
     void PushDefaultActions();
-    ActionNode* CreateActionNode(std::string const name);
+    ActionNode* CreateActionNode(std::string const& name);
+    // Logic cost LG12b: the node a push of this name copies (the factory's node, made at the first push after a build)
+    ActionNode const& NodeTemplate(NextAction& next);
+    // Logic cost LG12b: the handlers of the trigger node at `index`, kept from the first pass after a build
+    std::vector<NextAction> const& TriggerHandlers(std::size_t index);
 
     void LogValues();
 
@@ -110,12 +117,12 @@ private:
 
 protected:
     void LogAction(char const* format, ...);
-    bool MultiplyAndPush(std::vector<NextAction> actions, float forceRelevance, bool skipPrerequisites, Event event,
-                         char const* pushType);
+    bool MultiplyAndPush(std::vector<NextAction> const& actions, float forceRelevance, bool skipPrerequisites,
+                         Event const& event, char const* pushType);
     void Reset();
-    void ProcessTriggers(bool minimal) { ProcessTriggers(triggers, minimal); }
-    // One list of trigger nodes (the reaction engine also asks its cast reactions, CF.81)
-    void ProcessTriggers(std::vector<TriggerNode*>& nodes, bool minimal);
+    void ProcessTriggers(bool minimal) { ProcessTriggers(triggers, triggerLists, minimal); }
+    // One list of trigger nodes with the walks kept for it (the reaction engine also asks its cast reactions, CF.81)
+    void ProcessTriggers(std::vector<TriggerNode*>& nodes, TriggerPass::Lists& lists, bool minimal);
     void PushAgain(ActionNode* actionNode, float relevance, Event event);
     virtual Action* InitializeAction(ActionNode* actionNode);
     virtual bool ListenAndExecute(Action* action, Event event);
@@ -138,6 +145,16 @@ protected:
     // CF.120: per row, the extra role's node ("spec role") whose trigger granted it; null for any other source
     std::array<Trigger*, 4> permittedBy{};
     NamedObjectFactoryList<ActionNode> actionNodeFactories;
+    // Logic cost LG12b: kept per build (Reset clears them): node templates by the pushed name's id, the trigger nodes'
+    // handler lists (by index in `triggers`) and the strategies' default lists (in the order of `strategies`; a change
+    // of the strategies clears them too)
+    std::unordered_map<uint32, ActionNode*> nodeTemplates;
+    std::vector<std::vector<NextAction>> triggerHandlers;
+    std::vector<std::vector<NextAction>> defaultLists;
+    bool defaultsKept = false;
+    // Logic cost LG14: the walks of `triggers` (Reset clears them) and the triggers fired in a pass (reused)
+    TriggerPass::Lists triggerLists;
+    TriggerPass::Fired<Trigger*, Event> firedTriggers;
 };
 
 #endif

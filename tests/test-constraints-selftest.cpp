@@ -512,6 +512,12 @@ bool RowWorks(Row const& row)
         return untouched && ClosesEarnHour(EARNHOUR) && ClosesEarnHour(HOLD | EARNHOUR) && !ClosesEarnHour(0) &&
                !ClosesEarnHour(STATES & ~EARNHOUR) && !ClosesEarnHour(HOLD) && (EARNHOUR & HOLD) == 0 &&
                !EndsStatus(0, EARNHOUR);
+    // Only value_shadow makes the step-kept values compute at every read (logic cost LG6): nothing on the bot changes,
+    // the hold never sets it, it ends no status
+    if (name == "value_shadow")
+        return untouched && ValueShadow(VALUESHADOW) && ValueShadow(HOLD | VALUESHADOW) && !ValueShadow(0) &&
+               !ValueShadow(STATES & ~VALUESHADOW) && !ValueShadow(HOLD) && (VALUESHADOW & HOLD) == 0 &&
+               !EndsStatus(0, VALUESHADOW);
     // Only quickorder quickens the bot's field orders (questing-4 QU55): nothing on the bot changes, the hold never
     // sets it, it ends no status
     if (name == "quickorder")
@@ -651,7 +657,7 @@ void TestTable()
               "freewalk, often, noprofession, ghoststall, slowplan, noauction, joins, nomeet, leavehold, nogrind, "
               "holder, bidleast, bidworth, bidend, flipper, noretreat, asplayer, redirect, nodraw, quickorder, "
               "clientlog, steer, slow, qgroups, takequest, noleave, nearspent, firstfight, pullwait, notaunt, "
-              "asks, earnhour, tactics",
+              "asks, earnhour, tactics, value_shadow",
           "names: every row for refusals");
     // The offer rule (test-tools-4 TV.8): a free bot reads the offers with no crew, a bot under constraints its crew's
     Check(ReadsOffer(0, 0, 0), "offers: a free bot reads an offer with no crew");
@@ -920,17 +926,18 @@ void TestWidth()
                       std::is_same_v<decltype(StateOps<ModelUnits>::bit), Set>,
                   "every step that carries a set takes 64 bits");
     constexpr Set HIGH = Set{1} << 62;  // the state row tactics (CF21c): no hold row
-    constexpr Set TOP = Set{1} << 63;
-    static_assert(HIGH == TACTICS && !(HIGH & CHOICES) && !(TOP & (CHOICES | STATES)),
-                  "bit 62 is the state row tactics, bit 63 no row's yet");
+    constexpr Set TOP = Set{1} << 63;   // the state row value_shadow (logic cost LG6): no hold row
+    static_assert(HIGH == TACTICS && !(HIGH & CHOICES) && TOP == VALUESHADOW && (TOP & STATES) && !(TOP & CHOICES),
+                  "bit 62 is the state row tactics, bit 63 the state row value_shadow");
     Check(Next(0, HIGH | TOP, 0) == (HIGH | TOP) && Next(HIGH | TOP | NOFIGHT, 0, HIGH) == (TOP | NOFIGHT) &&
               Next(FREEWALK, HIGH, FREEWALK) == HIGH,
           "width: Next sets and clears bits 62 and 63 beside bit 31 and a low one");
     Check(!EndsStatus(0, HIGH | TOP) && EndsStatus(HIGH, HIGH | HEARTH) && !Releases(HIGH | TOP, 0) &&
               Releases(HIGH | ERRAND, HIGH) && FreesErrands(TOP | ERRAND, TOP) && GateOf(HIGH | TOP).planner,
           "width: a high bit is no hold row (no status end, no release); hold rows beside it read as before");
-    Check(Format(HIGH | TOP | NOFIGHT | FREEWALK) == "nofight,freewalk,tactics" && Format(TOP) == "none",
-          "width: Format names the rows beside bit 63, which is no row yet");
+    Check(Format(HIGH | TOP | NOFIGHT | FREEWALK) == "nofight,freewalk,tactics,value_shadow" &&
+              Format(TOP) == "value_shadow",
+          "width: Format names the rows up to bit 63");
     Order merged = On(HIGH | NOFIGHT);
     Merge(merged, Off(NOFIGHT));
     Check(merged.on == HIGH && merged.off == NOFIGHT, "width: Merge keeps an earlier high on bit");
@@ -952,7 +959,8 @@ void TestWidth()
         if (!((CHOICES | STATES) & (Set{1} << b)))
             free += (free.empty() ? "" : " ") + std::to_string(b);
     std::printf("free bits: %d of 64 (%s)\n", FREE_BITS, free.c_str());
-    Check(FREE_BITS == 64 - static_cast<int>(std::size(ROWS)) && FREE_BITS > 0,
+    // every bit is a row's since value_shadow took bit 63 (logic cost LGL2): a new row needs a wider set or a freed bit
+    Check(FREE_BITS == 64 - static_cast<int>(std::size(ROWS)) && FREE_BITS >= 0,
           "width: the free bits are the rows' rest");
 }
 }  // namespace

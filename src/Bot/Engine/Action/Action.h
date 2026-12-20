@@ -9,10 +9,12 @@
 
 #include "AiObject.h"
 #include "Event.h"
+#include "NameIds.h"
 #include "Value.h"
 
 class PlayerbotAI;
 class Unit;
+struct PerformanceData;
 
 class NextAction
 {
@@ -23,7 +25,14 @@ public:
     {
     }
 
-    std::string const getName() { return name; }
+    std::string const& getName() { return name; }
+    // Logic cost LG12a: the name's process-wide id (NameIds), looked up at the first call on this copy
+    uint32 getId() const
+    {
+        if (!id)
+            id = NameIds::Of(name);
+        return id;
+    }
     float getRelevance() { return relevance; }
     bool isFresh() const { return fresh; }
 
@@ -48,6 +57,7 @@ private:
     float relevance;
     std::string name;
     bool fresh;
+    mutable uint32 id = 0;
 };
 
 class Action : public AiNamedObject
@@ -108,6 +118,11 @@ public:
     virtual bool ShouldReactionInterruptCast() const { return false; }
     virtual bool ShouldReactionInterruptMovement() const { return false; }
 
+    // Logic cost LG12a, for LG12b's kept PerfMonitor row: the row this action's start last found and the parent
+    // row it was found under (a start under another parent looks its row up again)
+    PerformanceData* perfRow = nullptr;
+    PerformanceData const* perfRowParent = nullptr;
+
 protected:
     void SetDuration(uint32 inDuration) { duration = inDuration; }
     bool verbose;
@@ -136,7 +151,26 @@ public:
 
     Action* getAction() { return action; }
     void setAction(Action* action) { this->action = action; }
-    const std::string getName() { return name; }
+    std::string const& getName() { return name; }
+    // Logic cost LG12a: the name's process-wide id (NameIds), looked up at the first call on this node
+    uint32 getId() const
+    {
+        if (!id)
+            id = NameIds::Of(name);
+        return id;
+    }
+
+    // Logic cost LG12a, for LG12b's node templates: a pooled node takes a template's name, id and lists; its action
+    // is set per push (InitializeAction)
+    void Assign(ActionNode const& from)
+    {
+        name = from.name;
+        id = from.id;
+        action = nullptr;
+        continuers = from.continuers;
+        alternatives = from.alternatives;
+        prerequisites = from.prerequisites;
+    }
 
     // The node's own lists, without the action's (the names check reads them with no action set)
     std::vector<NextAction> const& ownContinuers() const { return continuers; }
@@ -157,7 +191,8 @@ public:
     }
 
 private:
-    const std::string name;
+    std::string name;
+    mutable uint32 id = 0;
     Action* action;
     std::vector<NextAction> continuers;
     std::vector<NextAction> alternatives;
@@ -181,6 +216,10 @@ public:
     float getKept() const { return kept; }
     void setKept(float kept) { this->kept = kept; }
     bool isExpired(uint32_t msecs);
+    // When the basket was made (getMSTime), the start of its expiry
+    uint32_t getCreated() const { return created; }
+    // Logic cost LG12a, for LG12b's basket pool: sets every field as the constructor does, `created` included
+    void Reset(ActionNode* action, float relevance, bool skipPrerequisites, Event const& event, bool fresh = false);
 
 private:
     ActionNode* action;

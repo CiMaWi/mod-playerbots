@@ -152,7 +152,9 @@ private:
 // is not read. Outside ROUTE_SEARCHES_PER_JOB: the route bounds its own searches, one per step. The walks are priced at
 // the snapshot's run speed, at least 1 yd/s as GraphSearch takes it (NodeSearchSpeed). Empty while the graph is not
 // ready; the graph outlives the search (the published one, as RouteCost's)
-using NodeCostSearch = std::function<TravelRoute::NodeCosts(Place const& from, float boundSeconds)>;
+// Logic cost LG18: `wanted`, the nodes the caller reads (TravelRoute::NodeCosts::wanted); empty: every node
+using NodeCostSearch =
+    std::function<TravelRoute::NodeCosts(Place const& from, float boundSeconds, std::span<std::uint32_t const> wanted)>;
 
 inline float NodeSearchSpeed(TravelRoute::Snapshot const& bot) { return std::max(bot.runSpeed, 1.0f); }
 
@@ -162,12 +164,12 @@ inline NodeCostSearch NodeSearch(TravelGraph const& graph, TravelRoute::Snapshot
         return {};
     std::shared_ptr<TravelRoute::StuckEdges const> stuck =
         inputs.stuck ? std::move(inputs.stuck) : std::make_shared<TravelRoute::StuckEdges const>();
-    return [&graph, bot, stuck = std::move(stuck), params = std::move(inputs.params)](Place const& from,
-                                                                                      float boundSeconds)
+    return [&graph, bot, stuck = std::move(stuck), params = std::move(inputs.params)](
+               Place const& from, float boundSeconds, std::span<std::uint32_t const> wanted)
     {
         TravelRoute::Request request(bot, RoutePoint(from));
         request.snapshot.position = RoutePoint(from);
-        return TravelRoute::CostsFrom(graph, request, *stuck, params, boundSeconds);
+        return TravelRoute::CostsFrom(graph, request, *stuck, params, boundSeconds, wanted);
     };
 }
 

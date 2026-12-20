@@ -285,7 +285,25 @@ inline SkillPath::SecondChoice SecondOf(Snapshot const& snapshot, SkillPath::Pat
     fresh.skills.push_back({choice.craft, 1, FIRST_CAP});
     for (Skill const gatherer : insteadOf)
         fresh.skills.push_back({static_cast<std::uint16_t>(gatherer), 1, FIRST_CAP});
-    SkillPath::Path const weighed = SkillPath::Weigh(fresh, world);
+    // Only the craft's and the gatherers' stretches are read below (FreshOf); the other held skills' stretches, the
+    // chosen one and the claims are left out (LG21), the bot's full skill set kept for the materials
+    std::vector<std::uint16_t> read{choice.craft};
+    for (Skill const gatherer : insteadOf)
+        read.push_back(static_cast<std::uint16_t>(gatherer));
+    SkillPath::Path weighed;
+    if (world.second == SkillPath::SecondWay::All)
+        weighed = SkillPath::Weigh(fresh, world);
+    else if (world.second == SkillPath::SecondWay::Narrow)
+    {
+        SkillPath::PathBot narrow = fresh;
+        narrow.skills.erase(
+            std::remove_if(narrow.skills.begin(), narrow.skills.end(), [&read](SkillPath::SkillLevel const& level)
+                           { return std::find(read.begin(), read.end(), level.skill) == read.end(); }),
+            narrow.skills.end());
+        weighed = SkillPath::WeighOnly(narrow, world, read);
+    }
+    else
+        weighed = SkillPath::WeighOnly(fresh, world, read);
     Fresh const crafted = FreshOf(weighed, choice.craft);
     choice.craftWorth = crafted.worth;
     if (crafted.open)
@@ -343,6 +361,31 @@ inline bool GathersBySkill(std::uint16_t skill)
            skill == static_cast<std::uint16_t>(Skill::Skinning) || skill == static_cast<std::uint16_t>(Skill::Fishing);
 }
 
+// The tables of a published recipe index (logic cost LG21): what the weigher groups and the references read of the
+// index alone, and, with an item level function, the crafting recipes whose product has a level (FillReferences' rows).
+// Built once per index; immutable, so the planner's workers share it
+inline std::shared_ptr<SkillPath::Tables const> BuildTables(
+    Recipes::RecipeIndex const& index, std::function<std::uint32_t(std::uint32_t)> const& itemLevel)
+{
+    auto tables = std::make_shared<SkillPath::Tables>(SkillPath::IndexTables(index));
+    if (!itemLevel)
+        return tables;
+    tables->hasProducts = true;
+    for (Recipes::Recipe const& recipe : index.Recipes())
+    {
+        if (!recipe.product || GathersBySkill(recipe.skill) || !IsProfession(recipe.skill))
+            continue;
+        std::uint32_t const level = itemLevel(recipe.product);
+        if (!level)
+            continue;
+        std::optional<std::uint32_t> const orange = SkillPath::FirstSkill(recipe);
+        if (!orange)
+            continue;
+        tables->products.push_back({recipe.skill, recipe.minRank, recipe.spell, level, *orange});
+    }
+    return tables;
+}
+
 inline std::vector<SessionRules::SkillState> FillReferences(SkillPath::PathBot& bot, SkillPath::PathWorld const& world,
                                                             std::uint32_t zone)
 {
@@ -368,7 +411,24 @@ inline std::vector<SessionRules::SkillState> FillReferences(SkillPath::PathBot& 
     std::sort(known.begin(), known.end());
     std::map<std::uint16_t, std::vector<SessionRules::Product>> products;
     std::map<std::uint16_t, std::uint32_t> gaps;
-    if (world.itemLevel)
+    auto const take =
+        [&](std::uint16_t skill, std::uint32_t minRank, std::uint32_t spell, std::uint32_t level, std::uint32_t orange)
+    {
+        products[skill].push_back({level, orange});
+        auto const held = std::find_if(bot.skills.begin(), bot.skills.end(),
+                                       [skill](SkillPath::SkillLevel const& s) { return s.skill == skill; });
+        if (held == bot.skills.end() || held->value < minRank || !std::binary_search(known.begin(), known.end(), spell))
+            return;
+        std::uint32_t const gap = level > bot.level ? level - bot.level : bot.level - level;
+        auto const [at, added] = gaps.try_emplace(skill, gap);
+        if (!added)
+            at->second = std::min(at->second, gap);
+    };
+    if (world.itemLevel && world.tables && world.tables->hasProducts)
+        // LG21: the rows the index's tables hold, in the index's order (built with the item levels the world reads)
+        for (SkillPath::Tables::Product const& row : world.tables->products)
+            take(row.skill, row.minRank, row.spell, row.level, row.orange);
+    else if (world.itemLevel)
         for (Recipes::Recipe const& recipe : world.index.Recipes())
         {
             if (!recipe.product || GathersBySkill(recipe.skill) || !IsProfession(recipe.skill))
@@ -380,17 +440,7 @@ inline std::vector<SessionRules::SkillState> FillReferences(SkillPath::PathBot& 
             std::optional<std::uint32_t> const orange = SkillPath::FirstSkill(recipe);
             if (!orange)
                 continue;
-            products[recipe.skill].push_back({level, *orange});
-            auto const held =
-                std::find_if(bot.skills.begin(), bot.skills.end(),
-                             [&recipe](SkillPath::SkillLevel const& s) { return s.skill == recipe.skill; });
-            if (held == bot.skills.end() || held->value < recipe.minRank ||
-                !std::binary_search(known.begin(), known.end(), recipe.spell))
-                continue;
-            std::uint32_t const gap = level > bot.level ? level - bot.level : bot.level - level;
-            auto const [at, added] = gaps.try_emplace(recipe.skill, gap);
-            if (!added)
-                at->second = std::min(at->second, gap);
+            take(recipe.skill, recipe.minRank, recipe.spell, level, *orange);
         }
     bot.references.clear();
     std::vector<SessionRules::SkillState> states;

@@ -11,6 +11,9 @@
 #include "Common.h"
 #include "SpecTable.h"
 
+#include <list>
+#include <vector>
+
 /**
  * @class Queue
  * @brief Manages a priority queue of actions for the playerbot system
@@ -22,24 +25,37 @@ class Queue
 {
 public:
     Queue() = default;
-    ~Queue() = default;
+    ~Queue();
+
+    Queue(Queue const&) = delete;
+    Queue& operator=(Queue const&) = delete;
 
     /**
-     * @brief Adds an action to the queue or updates existing action's relevance
-     * @param action Pointer to the ActionBasket to be added
+     * @brief Pushes a node at a relevance, or merges the push into the queued action of the same name
      *
-     * If an action with the same name exists, merges the new relevance into it (spec::Merge),
-     * then deletes the new action. Otherwise, adds the new
-     * action to the queue.
+     * Logic cost LG12b: the node's id stands for its name (NameIds). If a basket of the same id is queued, the push's
+     * relevance merges into it (spec::Merge) and the node goes back to the pool; otherwise a pooled basket that copies
+     * the event is added at the end.
      */
-    void Push(ActionBasket* action);
+    void Push(ActionNode* node, float relevance, bool skipPrerequisites, Event const& event, bool fresh);
+
+    /**
+     * @brief A node from the pool that copies the template's name, id and lists, with no action (logic cost LG12b)
+     */
+    ActionNode* NewNode(ActionNode const& from);
+
+    /**
+     * @brief Gives a node that is no longer used back to the pool (or deletes it when the pool is full)
+     */
+    void FreeNode(ActionNode* node);
 
     /**
      * @brief Removes and returns the action with highest relevance
      * @return Pointer to the highest relevance ActionNode, or nullptr if queue is empty
      *
-     * Ownership of the returned ActionNode is transferred to the caller.
-     * The associated ActionBasket is deleted.
+     * Ownership of the returned ActionNode is transferred to the caller (FreeNode when done).
+     * The associated ActionBasket goes back to the pool. Right after Peek it takes the peeked basket without a
+     * second scan: every change of the queue forgets the peeked basket.
      */
     ActionNode* Pop();
 
@@ -71,23 +87,27 @@ public:
 
 private:
     /**
-     * @brief Updates existing basket with new relevance and cleans up new basket
+     * @brief Gives a basket that left the queue back to the pool (or deletes it when the pool is full)
      */
-    void updateExistingBasket(ActionBasket* existing, ActionBasket* newBasket);
+    void FreeBasket(ActionBasket* basket);
 
     /**
-     * @brief Finds the basket with the highest relevance score
-     * @return Pointer to the highest relevance basket, or nullptr if queue is empty
+     * @brief Finds the basket with the highest relevance score (QueueRules::FindHighest)
+     * @return The highest relevance basket, or the end when the queue is empty
      */
-    ActionBasket* findHighestRelevanceBasket() const;
+    std::list<ActionBasket*>::iterator findHighestRelevanceBasket();
 
     /**
      * @brief Extracts action from basket and handles basket cleanup
      */
-    ActionNode* extractAndDeleteBasket(ActionBasket* basket);
+    ActionNode* extractAndDeleteBasket(std::list<ActionBasket*>::iterator basket);
 
     std::list<ActionBasket*> actions; /**< Container for action baskets */
     spec::AgainCount again;           /**< Baskets pushed again after their prerequisites */
+    // The basket the last Peek found; the end once the queue changed (logic cost LG12b)
+    std::list<ActionBasket*>::iterator peeked = actions.end();
+    std::vector<ActionNode*> freeNodes;     /**< Nodes kept for reuse (LG12b) */
+    std::vector<ActionBasket*> freeBaskets; /**< Baskets kept for reuse (LG12b) */
 };
 
 #endif

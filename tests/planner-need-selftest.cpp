@@ -464,6 +464,32 @@ double StandInSell(Recipes::RecipeIndex const& recipes, std::uint32_t item)
                 : 0.0;
 }
 
+std::string Serial(SkillPathBridge::Computed const& computed);
+
+// Logic cost LG21: the second choice and the path of every PathOf, against the old ways (every skill weighed for the
+// second profession; the weigher's own tables), and the mutant (the second weigh over a bot without its other skills)
+struct SecondTally
+{
+    int paths = 0;
+    int equal = 0;          // second weighs (and paths) the same as the old way, the choice field for field
+    int tabled = 0;         // the same over the index's tables
+    int narrowDiffers = 0;  // choices whose mutant differs
+    int withCraft = 0;      // a second craft was weighed
+    int gatherer = 0;       // a gatherer was taken instead
+    int goldShort = 0;      // the take waits for gold
+};
+SecondTally secondTally;
+
+std::string SecondDiff(SkillPathBridge::Computed const& a, SkillPathBridge::Computed const& b)
+{
+    SkillPath::SecondChoice const& x = a.path.second;
+    SkillPath::SecondChoice const& y = b.path.second;
+    bool const same = Serial(a) == Serial(b) && x.brings.useSoon == y.brings.useSoon &&
+                      x.brings.recipesHeld == y.brings.recipesHeld && x.brings.access == y.brings.access &&
+                      x.brings.income == y.brings.income && x.money == y.money;
+    return same ? std::string() : Serial(a) + " | " + Serial(b);
+}
+
 // market: the typical prices the path sees (WA7a); empty: only vendors buy and sell
 SkillPathBridge::Computed PathOf(Snapshot const& bot, UpkeepIndex const& index, PathSample const& sample,
                                  Recipes::RecipeIndex const& recipes, bool sells = true, Market::View market = {},
@@ -483,7 +509,46 @@ SkillPathBridge::Computed PathOf(Snapshot const& bot, UpkeepIndex const& index, 
     SkillPath::PathInputs inputs;
     inputs.consumables = sample.consumables;
     inputs.uses = sample.uses;
-    return SkillPathBridge::Compute(bot, index, Rates(bot.level), inputs, world, {}, sample.categories);
+    SkillPathBridge::Computed computed =
+        SkillPathBridge::Compute(bot, index, Rates(bot.level), inputs, world, {}, sample.categories);
+    SkillPath::PathWorld old = world;
+    old.second = SkillPath::SecondWay::All;
+    SkillPathBridge::Computed const was =
+        SkillPathBridge::Compute(bot, index, Rates(bot.level), inputs, old, {}, sample.categories);
+    SkillPath::PathWorld tabled = world;
+    tabled.tables = SkillPathBridge::BuildTables(recipes, world.itemLevel);
+    SkillPathBridge::Computed const over =
+        SkillPathBridge::Compute(bot, index, Rates(bot.level), inputs, tabled, {}, sample.categories);
+    SkillPath::PathWorld narrow = world;
+    narrow.second = SkillPath::SecondWay::Narrow;
+    SkillPathBridge::Computed const cut =
+        SkillPathBridge::Compute(bot, index, Rates(bot.level), inputs, narrow, {}, sample.categories);
+    ++secondTally.paths;
+    std::string const diff = SecondDiff(computed, was);
+    secondTally.equal += diff.empty();
+    secondTally.tabled += SecondDiff(over, was).empty();
+    secondTally.narrowDiffers += !SecondDiff(cut, was).empty();
+    secondTally.withCraft += computed.path.second.craft != 0;
+    secondTally.gatherer += computed.path.second.gatherer != 0;
+    secondTally.goldShort += computed.path.second.reason == SkillPath::Reason::GoldShort;
+    Check(diff.empty(), "LG21: the second profession weighed on its subset is the old way's choice: " + diff);
+    return computed;
+}
+
+void SecondCoverage()
+{
+    SecondTally const& tally = secondTally;
+    std::cout << "LG21 equality: " << tally.equal << " of " << tally.paths
+              << " computed paths give the old way's choice for the second profession field for field, " << tally.tabled
+              << " of them over the index's tables; the second weigh over a bot without its other "
+                 "skills (the mutant) differs in "
+              << tally.narrowDiffers << "; states: " << tally.withCraft << " with a second craft weighed, "
+              << tally.gatherer << " taking a gatherer instead, " << tally.goldShort << " waiting for gold\n";
+    Check(tally.paths > 0 && tally.equal == tally.paths && tally.tabled == tally.paths,
+          "LG21: every computed path is the old way's, subset and tables");
+    Check(tally.withCraft > 0 && tally.gatherer > 0 && tally.goldShort > 0,
+          "LG21: the states hold a second craft, a gatherer taken instead and a take waiting for gold");
+    Check(tally.narrowDiffers > 0, "LG21: the second weigh without the bot's full skill set (the mutant) fails");
 }
 
 // A harness market (WA7a): the items `priced` picks at MARKET_TIMES x the stand-in sell price (at least
@@ -1323,6 +1388,57 @@ void CraftReferencesLive(Recipes::RecipeIndex const& recipes, std::string const&
                   verdictOf(at) == SessionRules::Reason::AtReference,
               what + ": control: at the reference, no lag, at_reference");
     }
+    // LG21: the references over the index's tables (the products' rows built once, with the item levels) against the
+    // old way, every profession's state and the bot's references, with held skills and known recipes; and the mutant,
+    // tables built with out-of-date item levels
+    {
+        SkillPath::PathWorld tabled = world;
+        tabled.tables = SkillPathBridge::BuildTables(recipes, productLevel);
+        SkillPath::PathWorld stale = world;
+        stale.tables = SkillPathBridge::BuildTables(
+            recipes, [&productLevel](std::uint32_t item) { return productLevel(item) ? productLevel(item) + 5 : 0u; });
+        SkillPath::PathWorld tablesBlind = blind;
+        tablesBlind.tables = SkillPathBridge::BuildTables(recipes, {});  // no item levels in the tables: its own work
+        auto const everyState = [&recipes](SkillPath::PathWorld const& paths, std::uint32_t level)
+        {
+            SkillPath::PathBot bot;
+            bot.level = level;
+            bot.skills = {{static_cast<std::uint16_t>(Skill::Tailoring), 150, 225},
+                          {static_cast<std::uint16_t>(Skill::Blacksmithing), 60, 75},
+                          {static_cast<std::uint16_t>(Skill::Cooking), 1, 75},
+                          {static_cast<std::uint16_t>(Skill::FirstAid), 100, 150},
+                          {static_cast<std::uint16_t>(Skill::Mining), 50, 75}};
+            for (std::size_t at = 0; at < recipes.Recipes().size(); at += 3)
+                bot.knownRecipes.push_back(recipes.Recipes()[at].spell);
+            std::ostringstream out;
+            for (SessionRules::SkillState const& state : SkillPathBridge::FillReferences(bot, paths, 12))
+                out << state.skill << ':' << state.value << ':' << state.max << ':' << state.reference << ':'
+                    << state.nodesAboveShare << ':' << state.crafter << ':' << state.productLevelGap << ' ';
+            for (auto const& [skill, reference] : bot.references)
+                out << 'r' << skill << ':' << reference << ' ';
+            return out.str();
+        };
+        int same = 0;
+        int blindSame = 0;
+        int staleDiffers = 0;
+        int const levels[] = {5, 20, 40, 60, 80};
+        for (int const level : levels)
+        {
+            std::string const old = everyState(world, level);
+            same += old == everyState(tabled, level);
+            blindSame += everyState(blind, level) == everyState(tablesBlind, level);
+            staleDiffers += old != everyState(stale, level);
+            Check(
+                old == everyState(tabled, level),
+                "LG21: the references over the index's tables are the old way's (level " + std::to_string(level) + ")");
+        }
+        std::cout << "LG21 equality: " << same << " of " << std::size(levels)
+                  << " reference sets over the index's tables equal the old way's field for field, " << blindSame
+                  << " without item levels; out-of-date tables (the mutant) differ in " << staleDiffers << "\n";
+        Check(staleDiffers > 0, "LG21: tables with out-of-date item levels (the mutant) fail the references' equality");
+        Check(blindSame == static_cast<int>(std::size(levels)),
+              "LG21: tables built without item levels leave the references their own work");
+    }
     // a first aider at 40 has no bandage of its level (bandages are not leveled items in this band): no reference,
     // said as no_reference, not at_reference; so is any crafter in a world that knows no product level
     SessionRules::SkillState const bandages = stateOf(world, static_cast<std::uint16_t>(Skill::FirstAid), 40, 1);
@@ -1544,6 +1660,8 @@ int main(int argc, char** argv)
     SickRests(index);
     WaitingInMail();
     InvariantSearch(index, seed, count);
+    if (!root.empty())
+        SecondCoverage();
     std::cout << passed << " passed, " << failed << " failed\n";
     return failed ? 1 : 0;
 }

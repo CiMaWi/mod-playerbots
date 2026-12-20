@@ -29,9 +29,13 @@ public:
     Unit* Calculate() override;
 
 private:
+    // Logic cost LG6b: the possible-targets list of one calculation (GrindTargetValue.cpp)
+    struct Listed;
+
     uint32 GetTargetingPlayerCount(Unit* unit);
-    // picked: the awareness pick was asked (AW54), so the caller asks no other assist count
-    Unit* FindTargetForGrinding(uint32 assistCount, bool& picked);
+    // picked: the awareness pick was asked (AW54), so the caller asks no other assist count; listed: the calculation's
+    // list, shared by its passes
+    Unit* FindTargetForGrinding(uint32 assistCount, bool& picked, Listed& listed);
     void NoteLeft(uint64 guid, AwarenessRules::TargetAnswer const& answer, std::uint32_t worth, bool careful);
     void KeepValues();
 

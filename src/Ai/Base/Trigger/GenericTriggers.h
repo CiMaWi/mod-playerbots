@@ -162,7 +162,7 @@ public:
     }
 
     std::string const GetTargetName() override { return "current target"; }
-    std::string const getName() override { return spell; }
+    std::string const& getName() override { return spell; }
     bool IsActive() override;
 
 protected:
@@ -217,7 +217,11 @@ public:
         : Trigger(botAI), amount(amount), distance(distance) {}
 
     bool IsActive() override;
-    std::string const getName() override { return "attacker count"; }
+    std::string const& getName() override
+    {
+        static std::string const value("attacker count");
+        return value;
+    }
 
 protected:
     int32 amount;
@@ -236,14 +240,22 @@ public:
     MyAttackerCountTrigger(PlayerbotAI* botAI, int32 amount) : AttackerCountTrigger(botAI, amount) {}
 
     bool IsActive() override;
-    std::string const getName() override { return "my attacker count"; }
+    std::string const& getName() override
+    {
+        static std::string const value("my attacker count");
+        return value;
+    }
 };
 
 class BeingAttackedTrigger : public MyAttackerCountTrigger
 {
 public:
     BeingAttackedTrigger(PlayerbotAI* botAI) : MyAttackerCountTrigger(botAI, 1) {}
-    std::string const getName() override { return "being attacked"; }
+    std::string const& getName() override
+    {
+        static std::string const value("being attacked");
+        return value;
+    }
 };
 
 class AoeTrigger : public AttackerCountTrigger
@@ -253,7 +265,11 @@ public:
         : AttackerCountTrigger(botAI, amount), range(range) {}
 
     bool IsActive() override;
-    std::string const getName() override { return "aoe"; }
+    std::string const& getName() override
+    {
+        static std::string const value("aoe");
+        return value;
+    }
 
 private:
     float range;
@@ -324,7 +340,14 @@ public:
 
     Value<Unit*>* GetTargetValue() override;
     bool IsActive() override;
-    std::string const getName() override { return spell + " on party"; }
+    std::string const& getName() override
+    {
+        nameCache = spell + " on party";
+        return nameCache;
+    }
+
+private:
+    std::string nameCache;
 };
 
 class ProtectPartyMemberTrigger : public Trigger
@@ -399,7 +422,14 @@ public:
         : DebuffTrigger(botAI, spell, 1, checkIsOwner, needLifeTime) {}
 
     Value<Unit*>* GetTargetValue() override;
-    std::string const getName() override { return spell + " on attacker"; }
+    std::string const& getName() override
+    {
+        nameCache = spell + " on attacker";
+        return nameCache;
+    }
+
+private:
+    std::string nameCache;
 };
 
 class DebuffOnMeleeAttackerTrigger : public DebuffTrigger
@@ -410,7 +440,14 @@ public:
         : DebuffTrigger(botAI, spell, 1, checkIsOwner, needLifeTime) {}
 
     Value<Unit*>* GetTargetValue() override;
-    std::string const getName() override { return spell + " on attacker"; }
+    std::string const& getName() override
+    {
+        nameCache = spell + " on attacker";
+        return nameCache;
+    }
+
+private:
+    std::string nameCache;
 };
 
 class BoostTrigger : public BuffTrigger
@@ -465,11 +502,14 @@ public:
     }
 
     bool IsActive() override;
-    std::string const getName() override;
+    std::string const& getName() override;
 
 protected:
     Trigger* ls;
     Trigger* rs;
+
+private:
+    std::string nameCache;
 };
 
 class TwoTriggers : public Trigger
@@ -481,11 +521,14 @@ public:
         this->name2 = std::move(name2);
     }
     bool IsActive() override;
-    std::string const getName() override;
+    std::string const& getName() override;
 
 protected:
     std::string name1;
     std::string name2;
+
+private:
+    std::string nameCache;
 };
 
 class SnareTargetTrigger : public DebuffTrigger
@@ -494,7 +537,14 @@ public:
     SnareTargetTrigger(PlayerbotAI* botAI, std::string const spell) : DebuffTrigger(botAI, spell) {}
 
     Value<Unit*>* GetTargetValue() override;
-    std::string const getName() override { return spell + " on snare target"; }
+    std::string const& getName() override
+    {
+        nameCache = spell + " on snare target";
+        return nameCache;
+    }
+
+private:
+    std::string nameCache;
 };
 
 // A relieve tool's trigger (CF14d, CF.151 (4)): due when `relieve target` has a unit for the tool. The row's name
@@ -502,14 +552,19 @@ public:
 class RelieveTargetTrigger : public Trigger
 {
 public:
-    RelieveTargetTrigger(PlayerbotAI* botAI, std::string const spell) : Trigger(botAI, spell), spell(spell) {}
+    RelieveTargetTrigger(PlayerbotAI* botAI, std::string const spell)
+        : Trigger(botAI, spell), spell(spell), rowName(spell + " on snare target")
+    {
+    }
 
     Value<Unit*>* GetTargetValue() override;
     bool IsActive() override;
-    std::string const getName() override { return spell + " on snare target"; }
+    std::string const& getName() override { return rowName; }
 
 protected:
     std::string const spell;
+    // the name is fixed with the spell, so it is built once (logic cost LG11: names by reference)
+    std::string const rowName;
 };
 
 class LowManaTrigger : public Trigger
@@ -581,7 +636,11 @@ public:
         : Trigger(botAI, item, interval), item(item), count(count) {}
 
     bool IsActive() override;
-    std::string const getName() override { return "item count"; }
+    std::string const& getName() override
+    {
+        static std::string const value("item count");
+        return value;
+    }
 
 protected:
     std::string const item;
@@ -777,7 +836,14 @@ public:
     InterruptEnemyHealerTrigger(PlayerbotAI* botAI, std::string const spell) : SpellTrigger(botAI, spell) {}
 
     Value<Unit*>* GetTargetValue() override;
-    std::string const getName() override { return spell + " on enemy healer"; }
+    std::string const& getName() override
+    {
+        nameCache = spell + " on enemy healer";
+        return nameCache;
+    }
+
+private:
+    std::string nameCache;
 };
 
 class RandomBotUpdateTrigger : public RandomTrigger

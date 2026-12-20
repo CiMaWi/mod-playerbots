@@ -292,7 +292,7 @@ bool HoldsSkinningTool(Player* bot)
 }
 }  // namespace
 
-bool Admit(PlayerbotAI* botAI, ObjectGuid guid, float& reach)
+bool Admit(PlayerbotAI* botAI, ObjectGuid guid, float& reach, LootObject const* known)
 {
     reach = 0.0f;
     BotGoals* goals = RatedGoals(botAI);
@@ -304,11 +304,13 @@ bool Admit(PlayerbotAI* botAI, ObjectGuid guid, float& reach)
         GameObject* go = botAI->GetGameObject(guid);
         if (!go)
             return true;
-        // A node's skill comes with its lock requirement, which IsLootPossible sets (the stack's own check)
-        LootObject loot(bot, guid);
+        // A node's skill comes with its lock requirement, which IsLootPossible sets (the stack's own check). The
+        // caller's object without a roll is what a new one would read in the same state, possible as it found (LG8)
+        bool const same = known && !known->Rolled();
+        LootObject loot = same ? *known : LootObject(bot, guid);
         if (loot.IsEmpty())
             return true;
-        if (!loot.IsLootPossible(bot))
+        if (!same && !loot.IsLootPossible(bot, true))
         {
             auto const [skill, required] = GatherLock(go);
             CountRefused(botAI, *goals, guid, static_cast<uint16>(skill), required);

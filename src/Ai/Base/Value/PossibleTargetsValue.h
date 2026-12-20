@@ -9,6 +9,7 @@
 
 #include "NearestUnitsValue.h"
 #include "PlayerbotAIConfig.h"
+#include "StepKeptValue.h"
 
 class PlayerbotAI;
 
@@ -34,6 +35,10 @@ public:
     {
     }
 };
+
+// Logic cost LG6 (LG.10): "possible targets" and "possible targets no los" (ValueContext) keep their list while the
+// step stamp stands (StepKeptValue.h); "all targets" and the enemy players' list compute at every read as before
+using KeptPossibleTargetsValue = StepKeptValue<GuidVector, PossibleTargetsValue>;
 
 class PossibleTriggersValue : public NearestUnitsValue
 {

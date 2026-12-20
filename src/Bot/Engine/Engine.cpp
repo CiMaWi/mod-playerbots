@@ -34,6 +34,7 @@
 #include "SpecTable.h"
 #include "StallLog.h"
 #include "Steering.h"
+#include "StepStamp.h"
 #include "Strategy.h"
 #include "TestConstraints.h"
 #include "TestProbe.h"
@@ -192,8 +193,17 @@ void Engine::Reset()
 
     while ((action = queue.Pop()) != nullptr)
     {
-        delete action;
+        queue.FreeNode(action);
     }
+
+    for (auto const& [id, node] : nodeTemplates)
+        delete node;
+
+    nodeTemplates.clear();
+    triggerHandlers.clear();
+    defaultLists.clear();
+    defaultsKept = false;
+    triggerLists.Clear();
 
     for (TriggerNode* trigger : triggers)
     {
@@ -252,6 +262,7 @@ class StepCountRows
 public:
     StepCountRows()
         : _reads(BotStepRows::tally.valueReads),
+          _handleHits(BotStepRows::tally.valueHandleHits),
           _pushes(BotStepRows::tally.pushes),
           _triggers(BotStepRows::tally.triggers)
     {
@@ -264,6 +275,7 @@ public:
         Note(0, "Engine value reads", BotStepRows::tally.valueReads - _reads);
         Note(1, "Engine pushes", BotStepRows::tally.pushes - _pushes);
         Note(2, "Engine triggers checked", BotStepRows::tally.triggers - _triggers);
+        Note(3, "Engine value reads by handle", BotStepRows::tally.valueHandleHits - _handleHits);
     }
 
     StepCountRows(StepCountRows const&) = delete;
@@ -272,7 +284,7 @@ public:
 private:
     static void Note(uint32 index, char const* name, uint32 count)
     {
-        static std::atomic<PerformanceData*> rows[3] = {};
+        static std::atomic<PerformanceData*> rows[4] = {};
         PerformanceData* data = rows[index].load(std::memory_order_relaxed);
         if (!data)
         {
@@ -284,6 +296,7 @@ private:
     }
 
     uint32 _reads;
+    uint32 _handleHits;
     uint32 _pushes;
     uint32 _triggers;
 };
@@ -327,6 +340,10 @@ bool Engine::DoNextAction(Unit* /*unit*/, uint32 /*depth*/, bool minimal)
 
     // The triggers' unmet power gates are this tick's (the fight tally's waiting evidence)
     botAI->powerGate.NewTick();
+
+    // Logic cost LG6: the step stamp is open from here to the step's end (StepStamp.h); a step-kept value read by the
+    // triggers, the actions' tests and the multipliers computes once between two actions
+    StepStamp::Step const stepStamp(botAI);
 
     // Update triggers and push default actions
     {
@@ -498,7 +515,8 @@ bool Engine::DoNextAction(Unit* /*unit*/, uint32 /*depth*/, bool minimal)
 
                 PerfMonitorOperation* pmo =
                     PerfMonitor::IsEnabled()
-                        ? sPerfMonitor.start(PERF_MON_ACTION, action->getName(), &aiObjectContext->performanceStack)
+                        ? sPerfMonitor.start(PERF_MON_ACTION, action->getName(), &aiObjectContext->performanceStack,
+                                             action->perfRow, action->perfRowParent)
                         : nullptr;
                 // An action that casts nothing leaves no stale prepare result for the no-power test below
                 if (castRead)
@@ -536,7 +554,7 @@ bool Engine::DoNextAction(Unit* /*unit*/, uint32 /*depth*/, bool minimal)
                         CombatTrace::OffEngineRan(botAI, action, relevance);
                     MultiplyAndPush(actionNode->getContinuers(), relevance, false, event, "cont");
                     lastRelevance = relevance;
-                    delete actionNode;  // Safe memory management
+                    queue.FreeNode(actionNode);  // Safe memory management
                     // FP2 (CF13c, CF13g): a permission only switched its row on; the pass goes on, so a cast or an
                     // attack can run this tick (the tally keeps the move unless one does)
                     if (MovementAction const* move = dynamic_cast<MovementAction const*>(action);
@@ -611,7 +629,7 @@ bool Engine::DoNextAction(Unit* /*unit*/, uint32 /*depth*/, bool minimal)
                                                relevance);
         }
 
-        delete actionNode;  // Always delete after processing the action node
+        queue.FreeNode(actionNode);  // Always free after processing the action node
     }
     actionExecuted |= permissionRan;
 
@@ -734,7 +752,7 @@ bool Engine::DoNextAction(Unit* /*unit*/, uint32 /*depth*/, bool minimal)
     return actionExecuted;
 }
 
-ActionNode* Engine::CreateActionNode(std::string const name)
+ActionNode* Engine::CreateActionNode(std::string const& name)
 {
     ActionNode* node = actionNodeFactories.GetContextObject(name, botAI);
     if (node)
@@ -746,20 +764,47 @@ ActionNode* Engine::CreateActionNode(std::string const name)
                           /*C*/ {});
 }
 
+ActionNode const& Engine::NodeTemplate(NextAction& next)
+{
+    uint32 const id = next.getId();
+    auto const found = nodeTemplates.find(id);
+    if (found != nodeTemplates.end())
+        return *found->second;
+
+    // The factory's node, which the push made anew at every push before LG12b: the creators read no bot state, so the
+    // node of a name stays the same until the creators change (Init, which clears the templates). The ids of the node
+    // and of its own lists are looked up once here; its copies and their merged lists carry them
+    ActionNode* node = CreateActionNode(next.getName());
+    node->getId();
+    for (NextAction const& listed : node->ownPrerequisites())
+        listed.getId();
+    for (NextAction const& listed : node->ownAlternatives())
+        listed.getId();
+    for (NextAction const& listed : node->ownContinuers())
+        listed.getId();
+    nodeTemplates.emplace(id, node);
+    return *node;
+}
+
 bool Engine::MultiplyAndPush(
-    std::vector<NextAction> actions,
+    std::vector<NextAction> const& actions,
     float forceRelevance,
     bool skipPrerequisites,
-    Event event,
+    Event const& event,
     char const* pushType
 )
 {
     bool pushed = false;
 
-    for (NextAction nextAction : actions)
+    for (NextAction const& listed : actions)
     {
-        ActionNode* action = this->CreateActionNode(nextAction.getName());
+        // NextAction's getters are not const (Action.h keeps them); they only read
+        NextAction& nextAction = const_cast<NextAction&>(listed);
+        // Logic cost LG12b: a pooled copy of the name's node template; the event is copied only into a basket that
+        // is added (Queue::Push)
+        ActionNode* action = queue.NewNode(NodeTemplate(nextAction));
 
+        // Every push initializes the action, a merged one too (SetReaction and ResetDuration on the shared action)
         this->InitializeAction(action);
 
         float k = nextAction.getRelevance();
@@ -774,16 +819,14 @@ bool Engine::MultiplyAndPush(
             this->LogAction("PUSH:%s - %f (%s)", action->getName().c_str(), k, pushType);
             // Only a push at the node's own relevance can be fresh; prerequisite, alternative, continuer and
             // "again" pushes stay persistent
-            queue.Push(
-                new ActionBasket(action, k, skipPrerequisites, event, forceRelevance <= 0.0f && nextAction.isFresh()));
+            queue.Push(action, k, skipPrerequisites, event, forceRelevance <= 0.0f && nextAction.isFresh());
             pushed = true;
             ++BotStepRows::tally.pushes;
 
             continue;
         }
 
-        delete action;
-
+        queue.FreeNode(action);
     }
 
     return pushed;
@@ -844,6 +887,7 @@ void Engine::addStrategy(std::string const name, bool init)
 
         LogAction("S:+%s", strategy->getName().c_str());
         strategies[strategy->getName()] = strategy;
+        defaultsKept = false;
     }
     else if (CombatNames::FirstUnknownStrategy(name))
         LOG_ERROR("playerbots", "Unknown strategy '{}': no such name is registered for this class (reported once)",
@@ -898,6 +942,7 @@ bool Engine::removeStrategy(std::string const name, bool init)
 
     LogAction("S:-%s", name.c_str());
     strategies.erase(i);
+    defaultsKept = false;
     if (init)
         Init();
 
@@ -907,6 +952,7 @@ bool Engine::removeStrategy(std::string const name, bool init)
 void Engine::removeAllStrategies()
 {
     strategies.clear();
+    defaultsKept = false;
     Init();
 }
 
@@ -924,90 +970,115 @@ Strategy* Engine::GetStrategy(std::string const name)
     return i != strategies.end() ? i->second : nullptr;
 }
 
-void Engine::ProcessTriggers(std::vector<TriggerNode*>& nodes, bool minimal)
+void Engine::ProcessTriggers(std::vector<TriggerNode*>& nodes, TriggerPass::Lists& lists, bool minimal)
 {
-    std::unordered_map<Trigger*, Event> fires;
-    uint32 now = getMSTime();
-    // With no chat command pending every chat command trigger is unset: checking or resetting it is a no-op.
-    bool const skipChatCommands = !aiObjectContext->HasPendingChatCommands();
-    for (std::vector<TriggerNode*>::iterator i = nodes.begin(); i != nodes.end(); i++)
+    // Logic cost LG14: the pass is TriggerPass::Run (node order for checks, pushes and resets); these are its calls
+    struct Ops
     {
-        TriggerNode* node = *i;
-        if (!node)
-            continue;
+        using TriggerType = Trigger*;
+        using EventType = Event;
 
-        Trigger* trigger = node->getTrigger();
-        if (!trigger)
+        Engine& engine;
+        std::vector<TriggerNode*>& nodes;
+        bool const minimal;
+        uint32 const now;
+
+        std::size_t Count() const { return nodes.size(); }
+        bool HasNode(std::size_t index) const { return nodes[index] != nullptr; }
+        Trigger* TriggerOf(std::size_t index) const { return nodes[index]->getTrigger(); }
+        bool IsChat(std::size_t index) const { return nodes[index]->IsChatCommand(); }
+        static bool OverridesReset(Trigger* trigger) { return trigger->OverridesReset(); }
+        static void Reset(Trigger* trigger) { trigger->Reset(); }
+
+        Trigger* Resolve(std::size_t index) const
         {
-            trigger = aiObjectContext->GetTrigger(node->getName());
+            TriggerNode* node = nodes[index];
+            Trigger* trigger = engine.aiObjectContext->GetTrigger(node->getName());
             node->setTrigger(trigger);
+            return trigger;
         }
 
-        if (!trigger)
-            continue;
-
-        if (skipChatCommands && node->IsChatCommand())
-            continue;
-
-        if (fires.find(trigger) != fires.end())
-            continue;
-
-        if (testMode || trigger->needCheck(now))
+        bool Check(std::size_t index, Trigger* trigger, Event& event) const
         {
-            if (minimal && node->getFirstRelevance() < 100)
-                continue;
+            if (!engine.testMode && !trigger->needCheck(now))
+                return false;
 
-            PerfMonitorOperation* pmo =
-                PerfMonitor::IsEnabled()
-                    ? sPerfMonitor.start(PERF_MON_TRIGGER, trigger->getName(), &aiObjectContext->performanceStack)
-                    : nullptr;
+            if (minimal && nodes[index]->getFirstRelevance() < 100)
+                return false;
+
+            PerfMonitorOperation* pmo = PerfMonitor::IsEnabled()
+                                            ? sPerfMonitor.start(PERF_MON_TRIGGER, trigger->getName(),
+                                                                 &engine.aiObjectContext->performanceStack,
+                                                                 trigger->perfRow, trigger->perfRowParent)
+                                            : nullptr;
             ++BotStepRows::tally.triggers;
-            Event event = trigger->Check();
+            event = trigger->Check();
             if (pmo)
                 pmo->finish();
 
             if (!event)
-                continue;
+                return false;
 
             if (trigger->IsBuffTrigger() && !trigger->IsDebuffTrigger())
-                botAI->forceRebuff.NoteBuffProposed();
+                engine.botAI->forceRebuff.NoteBuffProposed();
 
-            fires[trigger] = event;
-            LogAction("T:%s", trigger->getName().c_str());
+            engine.LogAction("T:%s", trigger->getName().c_str());
+            return true;
         }
-    }
 
-    if (!fires.empty())
-    {
-        for (std::vector<TriggerNode*>::iterator i = nodes.begin(); i != nodes.end(); i++)
+        void Push(std::size_t index, Event const& event) const
         {
-            TriggerNode* node = *i;
-            Trigger* trigger = node->getTrigger();
-            if (fires.find(trigger) == fires.end())
-                continue;
-
-            Event event = fires[trigger];
-            MultiplyAndPush(node->getHandlers(), 0.0f, false, event, "trigger");
+            // Logic cost LG12b: the engine's own nodes push their kept handler lists; other lists (the reaction
+            // engine's cast reactions) ask the node
+            if (&nodes == &engine.triggers)
+                engine.MultiplyAndPush(engine.TriggerHandlers(index), 0.0f, false, event, "trigger");
+            else
+                engine.MultiplyAndPush(nodes[index]->getHandlers(), 0.0f, false, event, "trigger");
         }
-    }
+    };
 
-    for (std::vector<TriggerNode*>::iterator i = nodes.begin(); i != nodes.end(); i++)
+    Ops ops{*this, nodes, minimal, getMSTime()};
+    // With no chat command pending every chat command trigger is unset: checking or resetting it is a no-op.
+    TriggerPass::Run(ops, lists, firedTriggers, !aiObjectContext->HasPendingChatCommands());
+}
+
+// A trigger node's handlers (TriggerNode::getHandlers: its own list, then its trigger's) are fixed: the node's list is
+// set when it is made and no Trigger class overrides getHandlers (the base returns none). `triggers` changes only in
+// Init, after Reset cleared the kept lists, so they are made again at the first pass after a build
+std::vector<NextAction> const& Engine::TriggerHandlers(std::size_t index)
+{
+    if (triggerHandlers.size() != triggers.size())
     {
-        if (skipChatCommands && (*i)->IsChatCommand())
-            continue;
-
-        if (Trigger* trigger = (*i)->getTrigger())
-            trigger->Reset();
+        triggerHandlers.clear();
+        triggerHandlers.reserve(triggers.size());
+        for (TriggerNode* node : triggers)
+            triggerHandlers.push_back(node ? node->getHandlers() : std::vector<NextAction>());
     }
+
+    return triggerHandlers[index];
 }
 
 void Engine::PushDefaultActions()
 {
-    for (std::map<std::string, Strategy*>::iterator i = strategies.begin(); i != strategies.end(); i++)
+    // Logic cost LG12b: every getDefaultActions() returns a fixed list (each override returns literal actions), so the
+    // lists are kept, in the order of `strategies`, from the first push after the strategies changed
+    if (!defaultsKept)
+    {
+        defaultLists.clear();
+        defaultLists.reserve(strategies.size());
+        for (std::map<std::string, Strategy*>::iterator i = strategies.begin(); i != strategies.end(); i++)
+            defaultLists.push_back(i->second->getDefaultActions());
+        defaultsKept = true;
+    }
+
+    Event const emptyEvent;
+    std::size_t index = 0;
+    for (std::map<std::string, Strategy*>::iterator i = strategies.begin(); i != strategies.end(); i++, index++)
     {
         Strategy* strategy = i->second;
-        Event emptyEvent;
-        MultiplyAndPush(strategy->getDefaultActions(), 0.0f, false, emptyEvent, "default");
+        // An empty list pushes nothing
+        if (!defaultLists[index].empty())
+            MultiplyAndPush(defaultLists[index], 0.0f, false, emptyEvent, "default");
     }
 }
 
@@ -1044,7 +1115,7 @@ void Engine::PushAgain(ActionNode* actionNode, float relevance, Event event)
 
     MultiplyAndPush(nextAction, relevance, true, event, "again");
 
-    delete actionNode;
+    queue.FreeNode(actionNode);
 }
 
 bool Engine::ContainsStrategy(StrategyType type)
@@ -1087,6 +1158,10 @@ bool Engine::ListenAndExecute(Action* action, Event event)
         return actionExecuted;
     }
 
+    // Logic cost LG6: the action and its listeners run with the step stamp closed, so they read every step-kept value
+    // fresh; an open stamp reopens with a new serial when this returns
+    StepStamp::Acting const stampClosed;
+
     // Only bots in a PvP test match count executed casts of the skill categories (the match record)
     ObjectGuid countTarget;
     bool const counting = botAI->IsPvpTestCounting();
@@ -1119,6 +1194,10 @@ bool Engine::ListenAndExecute(Action* action, Event event)
 
         botAI->TellMasterNoFacing(out);
     }
+
+    // LG16: the action that took the check's step = the first executed one (counter only, PerfMonitor on)
+    if (actionExecuted && BotStepRows::tally.action.empty() && PerfMonitor::IsEnabled())
+        BotStepRows::tally.action = action->getName();
 
     actionExecuted = actionExecutionListeners.OverrideResult(action, actionExecuted, event);
     actionExecutionListeners.After(action, actionExecuted, event);
