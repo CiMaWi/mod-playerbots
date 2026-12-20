@@ -77,6 +77,14 @@ void Check(bool ok, std::string const& what)
 
 bool Near(double a, double b) { return std::abs(a - b) <= 1e-5 * std::max(1.0, std::abs(b)); }
 
+// Bags with this many free general slots (economy EC5: a take's room)
+Gather::Room Slots(std::uint32_t free)
+{
+    Gather::Room room;
+    room.freeSlots = free;
+    return room;
+}
+
 Gatherer BotWith(std::uint32_t herb, std::uint32_t mine, std::uint32_t skin)
 {
     Gatherer bot;
@@ -270,13 +278,13 @@ void HandCases()
     Hide hide;
     hide.creatureLevel = 10;
     hide.yields = {{2318, 1.5, 0, 0, 0}};
-    Check(!Gather::SkinPays(hide, BotWith(1, 1, 300), false, 4), "a worthless grey hide is not skinned");
+    Check(!Gather::SkinPays(hide, BotWith(1, 1, 300), false, Slots(4)), "a worthless grey hide is not skinned");
     hide.yields[0].vendorCopper = 15;
-    Check(Gather::SkinPays(hide, BotWith(1, 1, 300), false, 4), "a hide that sells is skinned");
-    Check(!Gather::SkinPays(hide, BotWith(1, 1, 300), true, 4), "never in a fight");
-    Check(!Gather::SkinPays(hide, BotWith(1, 1, 300), false, 0), "never without room");
+    Check(Gather::SkinPays(hide, BotWith(1, 1, 300), false, Slots(4)), "a hide that sells is skinned");
+    Check(!Gather::SkinPays(hide, BotWith(1, 1, 300), true, Slots(4)), "never in a fight");
+    Check(!Gather::SkinPays(hide, BotWith(1, 1, 300), false, Slots(0)), "never without room");
     hide.creatureLevel = 40;
-    Check(!Gather::SkinPays(hide, BotWith(1, 1, 100), false, 4), "never above the skill");
+    Check(!Gather::SkinPays(hide, BotWith(1, 1, 100), false, Slots(4)), "never above the skill");
 
     // A circuit: a small square is walked once, a large ring at a fast pace laps
     Point const anchor{0.0f, 0.0f, 0.0f};
@@ -336,21 +344,21 @@ void PassCases()
     Hide hide;
     hide.creatureLevel = 10;
     hide.yields = {{2318, 1.5, 0, 15, 0}};
-    Check(Gather::JudgeHide(hide, maxed, false, 4).take, "judge: a hide that sells is skinned");
-    Gather::Verdict const fight = Gather::JudgeHide(hide, maxed, true, 4);
+    Check(Gather::JudgeHide(hide, maxed, false, Slots(4)).take, "judge: a hide that sells is skinned");
+    Gather::Verdict const fight = Gather::JudgeHide(hide, maxed, true, Slots(4));
     Check(!fight.take && fight.cause == PassCause::Fight, "judge: no hide in a fight, and no pass (judged after)");
-    Check(Gather::JudgeHide(hide, maxed, false, 0).cause == PassCause::NoRoom, "judge: no room is no pass");
+    Check(Gather::JudgeHide(hide, maxed, false, Slots(0)).cause == PassCause::NoRoom, "judge: no room is no pass");
     Hide tough = hide;
     tough.creatureLevel = 60;
-    Check(Gather::JudgeHide(tough, BotWith(1, 1, 1), false, 4).cause == PassCause::AboveSkill,
+    Check(Gather::JudgeHide(tough, BotWith(1, 1, 1), false, Slots(4)).cause == PassCause::AboveSkill,
           "judge: a hide above the skill is no pass, counted above the skill");
-    Check(Gather::JudgeHide(hide, herbalist, true, 4).cause == PassCause::None,
+    Check(Gather::JudgeHide(hide, herbalist, true, Slots(4)).cause == PassCause::None,
           "judge: control: a bot without skinning has no cause, in a fight too");
     hide.yields[0].vendorCopper = 0;
-    Check(Gather::JudgeHide(hide, maxed, false, 4).cause == PassCause::NotWorthIt,
+    Check(Gather::JudgeHide(hide, maxed, false, Slots(4)).cause == PassCause::NotWorthIt,
           "judge: a worthless hide is not worth it");
     hide.risk.levelsAbove = 15.0f;
-    Check(Gather::JudgeHide(hide, maxed, false, 4).cause == PassCause::TooDangerous,
+    Check(Gather::JudgeHide(hide, maxed, false, Slots(4)).cause == PassCause::TooDangerous,
           "judge: a hide among creatures far above is too dangerous");
 
     auto const total = [](Gather::PassTally const& tally) { return tally.Passed(); };
@@ -404,7 +412,7 @@ void PassCases()
     Gather::Verdict const mineAbove = Gather::JudgeNode({high, 4.0f}, BotWith(1, 1, 1));
     Gather::Verdict const herbAbove = Gather::JudgeNode({herbHigh, 4.0f}, BotWith(1, 300, 1));
     Gather::Verdict const herbTaken = Gather::JudgeNode({herbHigh, 4.0f}, BotWith(300, 1, 1));
-    Gather::Verdict const noRoom = Gather::JudgeHide(hide, maxed, false, 0);
+    Gather::Verdict const noRoom = Gather::JudgeHide(hide, maxed, false, Slots(0));
     auto const judgeAll = [&](Gather::Passes& ring, bool lines)
     {
         auto const skillOf = [lines](std::uint16_t skill) { return lines ? skill : std::uint16_t{0}; };
@@ -565,7 +573,7 @@ void Search()
         hide.creatureLevel = static_cast<std::uint32_t>(1 + skillPick(rng) % 80);
         std::uint32_t const price = unit(rng) < 0.4f ? 0u : static_cast<std::uint32_t>(unit(rng) * 500.0f);
         hide.yields = {{4304, 1.0 + unit(rng), 0, price, 0}};
-        bool const skin = Gather::SkinPays(hide, bot, unit(rng) < 0.1f, unit(rng) < 0.1f ? 0u : 3u);
+        bool const skin = Gather::SkinPays(hide, bot, unit(rng) < 0.1f, Slots(unit(rng) < 0.1f ? 0u : 3u));
         skin ? ++skins : ++leaves;
         Gather::SkillValue const* skinning = bot.Find(SKINNING);
         std::uint32_t const skinValue = skinning ? skinning->value : 0;
@@ -1734,7 +1742,9 @@ void MarketSearch()
         listed += std::any_of(b.yields.begin(), b.yields.end(), [](Yield const& yield) { return yield.otherCopper; });
         Hide const hideA{20, a.yields, {}};
         Hide const hideB{20, b.yields, {}};
-        hideFell += Gather::JudgeHide(hideB, bot, false, 1).net < Gather::JudgeHide(hideA, bot, false, 1).net ? 1 : 0;
+        hideFell +=
+            Gather::JudgeHide(hideB, bot, false, Slots(1)).net < Gather::JudgeHide(hideA, bot, false, Slots(1)).net ? 1
+                                                                                                                    : 0;
         caught += flat(b.yields, bot.rates) < flat(a.yields, bot.rates) ||
                           flat(a.yields, bot.rates) < flat(none.yields, bot.rates)
                       ? 1
@@ -2498,6 +2508,157 @@ void DangerCases()
           "block time after the next refusal");
 }
 
+// Economy EC5 (DECISIONS EC.11): room for a single take. The rule invariants take the rule as an argument, so each has
+// a negative control: a broken rule fails it
+using RoomRule = Gather::RoomFor (*)(Gather::Room const&, double);
+using Gather::RoomFor;
+
+// Full bags that may push out an item of this worth
+Gather::Room FullBags(std::uint32_t victimWorth, std::uint32_t marginPercent, bool inInstance = false)
+{
+    Gather::Room room;
+    room.pushOut = {true, inInstance, victimWorth, marginPercent};
+    return room;
+}
+
+// (1) a take that stacks is never refused for room, whatever the bags and the take's worth
+bool StacksNeverRefused(RoomRule rule)
+{
+    std::mt19937 rng(SEED + 5);
+    std::uniform_int_distribution<std::uint32_t> slots(0, 2);
+    std::uniform_int_distribution<std::uint32_t> worth(0, 5000);
+    for (int at = 0; at < 2000; ++at)
+    {
+        Gather::Room room = FullBags(worth(rng), worth(rng) % 200, at % 3 == 0);
+        room.pushOut.may = at % 2 == 0;
+        room.freeSlots = slots(rng);
+        room.stacks = true;
+        if (rule(room, static_cast<double>(worth(rng))) == RoomFor::None)
+            return false;
+    }
+    return true;
+}
+
+// (2) a take never pushes out an item worth more than it: a push-out's take beats the item, in the world by the
+// margin; vacuous without any push-out
+bool NeverPushesOutWorthier(RoomRule rule)
+{
+    std::mt19937 rng(SEED + 6);
+    std::uniform_int_distribution<std::uint32_t> victim(0, 5000);
+    std::uniform_int_distribution<std::uint32_t> margin(0, 200);
+    std::uniform_real_distribution<double> worth(0.0, 9000.0);
+    int pushes = 0;
+    for (int at = 0; at < 4000; ++at)
+    {
+        Gather::Room const room = FullBags(victim(rng), margin(rng), at % 4 == 0);
+        double const take = worth(rng);
+        if (rule(room, take) != RoomFor::PushOut)
+            continue;
+        ++pushes;
+        double const needed = room.pushOut.inInstance
+                                  ? room.pushOut.victimWorth
+                                  : room.pushOut.victimWorth * (100.0 + room.pushOut.marginPercent) / 100.0;
+        if (!(take > needed))
+            return false;
+    }
+    return pushes > 0;
+}
+
+// (3) a take worth no more than the lowest-worth item held is refused (no_room)
+bool RefusesLesserTake(RoomRule rule)
+{
+    std::mt19937 rng(SEED + 7);
+    std::uniform_int_distribution<std::uint32_t> victim(1, 5000);
+    std::uniform_real_distribution<double> share(0.0, 1.0);
+    for (int at = 0; at < 2000; ++at)
+    {
+        Gather::Room const room = FullBags(victim(rng), at % 100, at % 5 == 0);
+        if (rule(room, share(rng) * room.pushOut.victimWorth) != RoomFor::None)
+            return false;
+    }
+    return true;
+}
+
+// Negative controls: a rule that does not see a held stack, and one that pushes out whatever the worth
+RoomFor IgnoresStacks(Gather::Room const& room, double worth)
+{
+    Gather::Room blind = room;
+    blind.stacks = false;
+    return Gather::TakeRoom(blind, worth);
+}
+
+RoomFor PushesAnything(Gather::Room const& room, double worth)
+{
+    if (!room.stacks && !room.freeSlots && room.pushOut.may)
+        return RoomFor::PushOut;
+    return Gather::TakeRoom(room, worth);
+}
+
+void RoomCases()
+{
+    Check(StacksNeverRefused(&Gather::TakeRoom), "room: a take that stacks is never refused for room");
+    Check(!StacksNeverRefused(&IgnoresStacks), "room: control: a rule blind to held stacks fails the stack invariant");
+    Check(NeverPushesOutWorthier(&Gather::TakeRoom), "room: a take never pushes out an item worth more than it");
+    Check(!NeverPushesOutWorthier(&PushesAnything),
+          "room: control: a rule that pushes out anything fails the worth invariant");
+    Check(RefusesLesserTake(&Gather::TakeRoom), "room: a take worth less than every item held is refused");
+    Check(!RefusesLesserTake(&PushesAnything), "room: control: a rule that pushes out anything takes the lesser take");
+
+    // One free slot is room at any bag fill: the fill limit is the lap's alone
+    Check(Gather::TakeRoom(Slots(1), 0.0) == RoomFor::Slot, "room: one free slot takes even a worthless take");
+    Check(Gather::TakeRoom(Slots(0), 1.0e6) == RoomFor::None, "room: full bags that may push out nothing refuse");
+    Check(Gather::BagsTooFull(Gather::BagUsedPercent(16, 3)) && !Gather::NoSlotFree(Gather::BagUsedPercent(16, 3)),
+          "room: 81 % is above the lap's limit, yet a slot is free");
+    Check(Gather::NoSlotFree(Gather::BagUsedPercent(96, 0)) && !Gather::NoSlotFree(Gather::BagUsedPercent(150, 1)),
+          "room: no slot free reads 100 %, one free slot of 150 does not");
+    Check(Gather::TakeRoom(FullBags(100, 50), 151.0) == RoomFor::PushOut &&
+              Gather::TakeRoom(FullBags(100, 50), 150.0) == RoomFor::None &&
+              Gather::TakeRoom(FullBags(100, 50, true), 101.0) == RoomFor::PushOut,
+          "room: the take beats the item by the margin in the world, by any amount in an instance");
+    Gather::Room priceless = FullBags(WorldTravel::WORTH_PRICELESS, 0, true);
+    Check(Gather::TakeRoom(priceless, 1.0e12) == RoomFor::None, "room: a priceless item is never pushed out");
+
+    // The skill point counts: a hide below the cap beats an item that the same hide at the cap does not
+    Hide hide;
+    hide.creatureLevel = 10;
+    hide.yields = {{2318, 1.0, 0, 15, 0}};
+    Gatherer const capped = BotWith(1, 1, 300);
+    Gatherer learner = BotWith(1, 1, 1);
+    learner.skills[2].max = 75;
+    double const cappedWorth = Gather::HideWorth(hide, capped);
+    double const learnerWorth = Gather::HideWorth(hide, learner);
+    auto const lowest = static_cast<std::uint32_t>(std::ceil(cappedWorth)) + 1;
+    Check(learnerWorth * 100.0 > lowest * 150.0,
+          "room: the learner's skill point lifts the hide by half above the capped hide (" +
+              std::to_string(cappedWorth) + " -> " + std::to_string(learnerWorth) + ")");
+    Gather::Room const full = FullBags(lowest, 50);
+    Check(Gather::JudgeHide(hide, capped, false, full).cause == Gather::PassCause::NoRoom &&
+              !Gather::SkinPays(hide, capped, false, full),
+          "room: a hide without a skill point, worth less than every item held, is no room");
+    Check(Gather::JudgeHide(hide, learner, false, full).take, "room: the same hide with a skill point pushes out");
+    Check(Gather::JudgeHide(hide, learner, false, FullBags(1000000, 50)).cause == Gather::PassCause::NoRoom,
+          "room: the hide never pushes out an item worth more than it with its skill point");
+    Gather::Room stack;
+    stack.stacks = true;
+    Check(Gather::JudgeHide(hide, capped, false, stack).take, "room: a hide that stacks onto a held one is skinned");
+
+    // A node's take: its material and its skill point, as the pass-by gate reads it (GatherPassBy::TakeWorth)
+    Node herb;
+    herb.skill = HERBALISM;
+    herb.required = 1;
+    herb.yields = {{2447, 1.0, 0, 10, 0}};
+    Gatherer herbalist = BotWith(1, 1, 1);
+    herbalist.skills[0].max = 75;
+    double const capWorth = Gather::NodeWorth(herb, BotWith(300, 1, 1));
+    double const herbWorth = Gather::NodeWorth(herb, herbalist);
+    auto const junk = static_cast<std::uint32_t>(std::floor(capWorth / 2.0));
+    Check(Gather::TakeRoom(FullBags(junk, 50), capWorth) == RoomFor::PushOut,
+          "room: a node's take pushes out junk worth a third of it");
+    auto const worthier = static_cast<std::uint32_t>(std::ceil(herbWorth)) + 1;
+    Check(Gather::TakeRoom(FullBags(worthier, 50), herbWorth) == RoomFor::None,
+          "room: a node's take, skill point and all, pushes out nothing worth more");
+}
+
 int main(int argc, char** argv)
 {
     std::string repo = ".";
@@ -2516,6 +2677,7 @@ int main(int argc, char** argv)
             repo = arg;
     }
     HandCases();
+    RoomCases();
     PassCases();
     DownCases();
     SightCases();

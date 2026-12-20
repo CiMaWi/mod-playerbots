@@ -13,6 +13,11 @@
 
 class PlayerbotAI;
 
+namespace Gather
+{
+struct PushOut;
+}
+
 // Passing by (professions plan WR13c, DECISIONS WR.14): the gather rules (GatherRules.h JudgeNode, JudgeHide) in front
 // of the loot stack, for a persistent bot whose newest plan brought gather rates (in every status, a trip's too);
 // every other bot adds as before. A planned circuit's stop (do_gather) passes ungated
@@ -34,6 +39,17 @@ bool Skins(PlayerbotAI* botAI, ObjectGuid corpse);
 
 // Every status change (NewRpgStatusEnd.cpp Change): the ended status's passes as one row, by cause
 void NoteStatusEnd(PlayerbotAI* botAI, std::uint32_t oldStatus);
+
+// LootObject::IsLootPossible, for a gathering target (herbalism, mining, skinning, engineering) of a bot without a
+// player master: room for its single take (economy EC5, DECISIONS EC.11, Gather::TakeRoom), no bag fill limit. A bot
+// that keeps no possessions keeps the bag fill limit its loot is stored by (StoreLootAction)
+bool HasRoom(PlayerbotAI* botAI, ObjectGuid guid);
 }  // namespace GatherPassBy
+
+// LootAction.cpp: what the bot's full bags may push out for a take (DestroyForLoot's rule without its destroy, EC5)
+namespace LootRoom
+{
+void PushOutOf(PlayerbotAI* botAI, Gather::PushOut& out);
+}  // namespace LootRoom
 
 #endif

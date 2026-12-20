@@ -431,7 +431,7 @@ struct Bags
     float minutesToNextStop{30.0f};  // until the bot passes a vendor anyway
     Vendor vendor;
     Vendor repairer;  // the nearest that repairs (planning WT63c); none known: the vendor's own flag decides
-    // Strength SG8 (PLAN 3.6): a running earning waits at full bags (the gather limit, Gather::BagsTooFull), so its
+    // Strength SG8 (PLAN 3.6): a running earning waits at full bags (no slot free, Gather::NoSlotFree), so its
     // bags press there whatever the bot's orderliness; an untidy bot's later pressure would leave it waiting
     bool earningHeld{false};
 };

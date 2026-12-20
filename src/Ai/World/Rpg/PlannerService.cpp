@@ -2341,7 +2341,7 @@ void FillErrandSeen(PlayerbotAI* botAI, Player* bot, PlannerIndexes const& index
     Goals::FillErrandInputs(situation, vendors, bags, runSpeed, ItemUsageValue::SmallestBagSize(bot));
     situation.bags.sellableSlots = sellable;
     situation.bags.earningHeld =
-        EarnRuns(botAI) && Gather::BagsTooFull(botAI->GetAiObjectContext()->GetValue<uint8>("bag space")->Get());
+        EarnRuns(botAI) && Gather::NoSlotFree(botAI->GetAiObjectContext()->GetValue<uint8>("bag space")->Get());
     situation.bags.minutesToNextStop = static_cast<float>(sPlayerbotAIConfig.WorldTravel.ErrandNextStopMinutes);
     // The bot's own slot rates, which the errand trip prices its stops by: the planner offers no sale the trip refuses.
     // An income hour no money change closed closes at this read (economy EC38)

@@ -445,7 +445,8 @@ void FillGatherCircuit(Snapshot const& snapshot, SkillPath::Path const* path, Ma
     // No circuit in a zone whose gathering ended for danger within the block time (WPC27c); refusals are still named
     if (nodes.empty() || snapshot.gatherStalled)
         return;
-    // Above the status's bag limit the circuit would end at once: none is planned and the refusal is named (WPC9)
+    // Above the lap's bag limit (room for its expected yield, economy EC5) none is planned and the refusal is named
+    // (WPC9)
     if (std::uint32_t const used = Gather::BagUsedPercent(snapshot.bagSlots, snapshot.bagFree);
         Gather::BagsTooFull(used))
     {

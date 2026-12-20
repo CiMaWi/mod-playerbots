@@ -18,6 +18,7 @@
 #include "GatherNodeMgr.h"
 #include "GatherRules.h"
 #include "GoalInterface.h"
+#include "InventorySlots.h"
 #include "LootObjectStack.h"
 #include "MoveSpline.h"
 #include "NewRpgInfo.h"
@@ -29,6 +30,7 @@
 #include "Playerbots.h"
 #include "ProfessionConfig.h"
 #include "SkillPathLive.h"
+#include "Timer.h"
 #include "WorldLog.h"
 #include "WorldLogFormat.h"
 
@@ -121,13 +123,60 @@ float DetourYards(Player* bot, WorldObject const* target)
     return there * THERE_AND_BACK;
 }
 
-Gather::Verdict JudgeCorpse(PlayerbotAI* botAI, Player* bot, BotGoals const& goals, Creature* creature, bool inCombat)
+// The yield of the most units, the take's main material; null without yields
+GatherYield const* MainYield(std::vector<GatherYield> const* yields)
+{
+    GatherYield const* main = nullptr;
+    if (yields)
+        for (GatherYield const& yield : *yields)
+            if (!main || yield.perCast > main->perCast)
+                main = &yield;
+    return main;
+}
+
+// The bags for a single take of these yields (economy EC5, DECISIONS EC.11): the free general slots; without one,
+// whether the main yield stores anyway (onto a held stack, or into a bag of its own kind); without either, what full
+// bags may push out (the loot's make-room rule, read at most every PUSH_OUT_MEMO_MS; none without goals)
+Gather::Room RoomOf(PlayerbotAI* botAI, BotGoals* goals, std::vector<GatherYield> const* yields)
+{
+    Player* bot = botAI->GetBot();
+    Gather::Room room;
+    room.freeSlots = WorldTravel::FreeGeneralSlots(bot);
+    if (room.freeSlots)
+        return room;
+    if (GatherYield const* main = MainYield(yields))
+    {
+        ItemPosCountVec dest;
+        room.stacks = bot->CanStoreNewItem(NULL_BAG, NULL_SLOT, dest, main->item, 1) == EQUIP_ERR_OK;
+    }
+    if (room.stacks || !goals)
+        return room;
+    Gather::PushOutMemo& memo = goals->passes.pushOut;
+    uint32 const now = getMSTime();
+    if (!memo.known || getMSTimeDiff(memo.atMs, now) >= Gather::PUSH_OUT_MEMO_MS)
+    {
+        LootRoom::PushOutOf(botAI, memo.value);
+        memo.atMs = now;
+        memo.known = true;
+    }
+    room.pushOut = memo.value;
+    return room;
+}
+
+Gather::Hide HideOf(PlayerbotAI* botAI, Player* bot, BotGoals const& goals, Creature* creature)
 {
     Gather::Hide hide;
     hide.creatureLevel = creature->GetLevel();
     hide.yields = YieldsOf(sGatherNodeMgr.HideYields(creature->GetCreatureTemplate()->SkinLootId), goals.path.get());
     hide.risk = LiveRisk(botAI, bot, creature);
-    return Gather::JudgeHide(hide, GathererOf(bot, *goals.gatherRates), inCombat, bot->GetFreeInventorySpace());
+    return hide;
+}
+
+Gather::Verdict JudgeCorpse(PlayerbotAI* botAI, Player* bot, BotGoals& goals, Creature* creature, bool inCombat)
+{
+    Gather::Room const room =
+        RoomOf(botAI, &goals, sGatherNodeMgr.HideYields(creature->GetCreatureTemplate()->SkinLootId));
+    return Gather::JudgeHide(HideOf(botAI, bot, goals, creature), GathererOf(bot, *goals.gatherRates), inCombat, room);
 }
 
 // A corpse of the current creature stop's kind (WR20c) is the circuit's: taken without a judgement, written by the
@@ -155,7 +204,47 @@ std::pair<uint32, uint32> GatherLock(GameObject const* go)
         }
     return {0, 0};
 }
+
+// A take's worth to the bot (EC.11): the node's or the hide's material and the skill point it can give; 0 for a
+// target of no herb, ore or hide yields
+double TakeWorth(PlayerbotAI* botAI, Player* bot, BotGoals const& goals, ObjectGuid guid)
+{
+    Gather::Gatherer const gatherer = GathererOf(bot, *goals.gatherRates);
+    if (guid.IsGameObject())
+    {
+        GameObject* go = botAI->GetGameObject(guid);
+        auto const [skill, required] = go ? GatherLock(go) : std::pair<uint32, uint32>{0, 0};
+        if (!skill)
+            return 0.0;
+        Gather::Node node;
+        node.skill = static_cast<uint16>(skill);
+        node.required = required;
+        node.yields = YieldsOf(sGatherNodeMgr.NodeYields(go->GetEntry()), goals.path.get());
+        return Gather::NodeWorth(node, gatherer);
+    }
+    Creature* creature = botAI->GetCreature(guid);
+    return creature ? Gather::HideWorth(HideOf(botAI, bot, goals, creature), gatherer) : 0.0;
+}
 }  // namespace
+
+bool HasRoom(PlayerbotAI* botAI, ObjectGuid guid)
+{
+    if (!botAI->KeepsPossessions())
+        return !Gather::BagsTooFull(botAI->GetAiObjectContext()->GetValue<uint8>("bag space")->Get());
+    BotGoals* goals = RatedGoals(botAI);
+    std::vector<GatherYield> const* yields = nullptr;
+    if (guid.IsGameObject())
+    {
+        if (GameObject* go = botAI->GetGameObject(guid))
+            yields = sGatherNodeMgr.NodeYields(go->GetEntry());
+    }
+    else if (Creature* creature = botAI->GetCreature(guid))
+        yields = sGatherNodeMgr.HideYields(creature->GetCreatureTemplate()->SkinLootId);
+    Gather::Room const room = RoomOf(botAI, goals, yields);
+    // the worth only where it decides: full bags that may push out
+    double const worth = room.pushOut.may ? TakeWorth(botAI, botAI->GetBot(), *goals, guid) : 0.0;
+    return Gather::TakeRoom(room, worth) != Gather::RoomFor::None;
+}
 
 bool Admit(PlayerbotAI* botAI, ObjectGuid guid, float& reach)
 {
@@ -175,14 +264,13 @@ bool Admit(PlayerbotAI* botAI, ObjectGuid guid, float& reach)
             return true;
         if (!loot.IsLootPossible(bot))
         {
-            // WPC29d: a node of a held gathering skill the stack leaves is counted: above the skill, or no room (the
-            // stack's gathering bag limit, IsLootPossible)
+            // WPC29d: a node of a held gathering skill the stack leaves is counted: above the skill, or no room (no
+            // room for its single take, HasRoom: nothing could be pushed out, economy EC5)
             auto const [skill, required] = GatherLock(go);
             uint16 const held = skill ? bot->GetSkillValue(skill) : 0;
-            constexpr uint8 GATHER_BAG_USE = 80;  // LootObject::IsLootPossible's
             if (held && held < required)
                 goals->passes.Judge(guid.GetRawValue(), {false, Gather::PassCause::AboveSkill, 0.0}, 0.0f, skill);
-            else if (held && botAI->GetAiObjectContext()->GetValue<uint8>("bag space")->Get() > GATHER_BAG_USE)
+            else if (held && !HasRoom(botAI, guid))
             {
                 // the bag's free slots only for the line's first no-room judgement, the one the line keeps
                 std::size_t const line = Gather::PassLine(skill);

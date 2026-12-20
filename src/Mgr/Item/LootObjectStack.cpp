@@ -11,6 +11,7 @@
 
 #include "BotTravel.h"
 #include "EventLog.h"
+#include "GatherPassBy.h"
 #include "InventorySlots.h"
 #include "LootMgr.h"
 #include "NewRpgInfo.h"
@@ -411,7 +412,7 @@ bool LootObject::IsLootPossible(Player* bot)
     if (go && go->HasFlag(GAMEOBJECT_FLAGS, GO_FLAG_INTERACT_COND) && !go->ActivateToQuest(bot))
         return false;
 
-    auto canUseRequirement = [bot, botAI](LootLockRequirement const& requirement)
+    auto canUseRequirement = [this, bot, botAI](LootLockRequirement const& requirement)
     {
         if (requirement.ReqItem)
             return bot->HasItemCount(requirement.ReqItem, 1);
@@ -423,12 +424,10 @@ bool LootObject::IsLootPossible(Player* bot)
                                      requirement.SkillId == SKILL_SKINNING || requirement.SkillId == SKILL_ENGINEERING;
         Player* master = botAI->GetMaster();
         bool const hasActivePlayerMaster = master && !GET_PLAYERBOT_AI(master);
-        if (gatheringObject && !hasActivePlayerMaster)
-        {
-            constexpr uint8 maxGatheringBagUsage = 80;
-            if (botAI->GetAiObjectContext()->GetValue<uint8>("bag space")->Get() > maxGatheringBagUsage)
-                return false;
-        }
+        // Economy EC5 (DECISIONS EC.11): room for the single take (its yield stacks, a slot is free, or full bags may
+        // push out an item it beats), not a bag fill limit
+        if (gatheringObject && !hasActivePlayerMaster && !GatherPassBy::HasRoom(botAI, guid))
+            return false;
 
         if (requirement.SkillId == SKILL_FISHING || !botAI->HasSkill((SkillType)requirement.SkillId) ||
             requirement.ReqSkillValue > uint32(bot->GetSkillValue(requirement.SkillId)))

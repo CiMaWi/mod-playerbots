@@ -866,8 +866,7 @@ bool NewRpgBaseAction::CheckRpgStatusAvailable(NewRpgStatus status)
             if (!botAI->HasSkill(SKILL_HERBALISM) && !botAI->HasSkill(SKILL_MINING))
                 return false;
 
-            // No point farming with (nearly) full bags - the loot pipeline
-            // can't store the harvest (see StoreLootAction).
+            // A lap needs room for its expected yield: none starts above the lap's bag limit (economy EC5)
             if (Gather::BagsTooFull(AI_VALUE(uint8, "bag space")))
                 return false;
 

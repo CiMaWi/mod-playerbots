@@ -243,13 +243,11 @@ bool NewRpgDoGatherAction::Execute(Event /*event*/)
         return true;
     }
 
-    // (Nearly) full bags: the loot pipeline refuses to store new items
-    // above this fill level (see StoreLootAction), so every harvest would
-    // open the node, store nothing and stall until the timeout. Stop
-    // farming and let the maintenance logic (sell/destroy) catch up.
+    // Full bags: no general slot free (economy EC5: the bag fill limit is the lap's planning, a single take asks for
+    // room of its own, Gather::TakeRoom). Stop farming and let the maintenance logic (sell/destroy) catch up.
     // Strength SG8: full bags are the needs' matter and do not end an earning; it waits while the needs' trip (an
     // interlude, after which it goes on) or the bag upkeep makes room
-    bool const bagsFull = Gather::BagsTooFull(AI_VALUE(uint8, "bag space"));
+    bool const bagsFull = Gather::NoSlotFree(AI_VALUE(uint8, "bag space"));
     bool const earns = Planner::EarnRuns(botAI);
     if (earns && Strength::AskAtFullBags(data.bagsAsked, bagsFull))
         Planner::SituationChanged(botAI);
