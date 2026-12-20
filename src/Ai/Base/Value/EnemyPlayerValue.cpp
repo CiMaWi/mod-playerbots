@@ -6,7 +6,10 @@
 
 #include "EnemyPlayerValue.h"
 #include "AttackersValue.h"
+#include "CellImpl.h"
 #include "CombatManager.h"
+#include "GridNotifiers.h"
+#include "GridNotifiersImpl.h"
 #include "PerfMonitor.h"
 #include "Playerbots.h"
 #include "PvpValues.h"
@@ -58,6 +61,29 @@ char const* EnemyRefusal(PlayerbotAI* botAI, Player* bot, Unit* unit, bool const
     return nullptr;
 }
 }  // namespace
+
+namespace
+{
+// The parent's searcher check on players only: AcceptUnit refuses every unit that is no player (EnemyRefusal's
+// dynamic_cast, StartsByRules' IsPlayer first), so a creature is not stored and not asked (logic cost LG9)
+class PlayersOnlyCheck
+{
+public:
+    PlayersOnlyCheck(Player* bot, float range) : _inner(bot, bot, range) {}
+
+    bool operator()(Unit* unit) { return unit->IsPlayer() && _inner(unit); }
+
+private:
+    Acore::AnyUnfriendlyUnitInObjectRangeCheck _inner;
+};
+}  // namespace
+
+void NearestEnemyPlayersValue::FindUnits(std::list<Unit*>& targets)
+{
+    PlayersOnlyCheck u_check(bot, range);
+    Acore::UnitListSearcher<PlayersOnlyCheck> searcher(bot, targets, u_check);
+    Cell::VisitObjects(bot, searcher, range);
+}
 
 bool NearestEnemyPlayersValue::AcceptUnit(Unit* unit)
 {

@@ -24,6 +24,7 @@ public:
 
 public:
     bool AcceptUnit(Unit* unit) override;
+    void FindUnits(std::list<Unit*>& targets) override;
 
 private:
     // nullptr when today's rules take the unit as an attack-on-sight target, else the word of the rule that passed;
