@@ -85,8 +85,8 @@ public:
     static void NoteCut(PlayerbotAI* botAI, Player* bot, AuraApplication const* aurApp, AuraRemoveMode mode);
 
     // PW21 (planner-4), a trace: one `upkeep rest_hold` row when a rest's exit with no row of its own changes its
-    // cause (`cause` + `detail`, e.g. "check:" + "busy"); at most a few rows a rest, a 30 s gap starts a new rest. It
-    // changes no decision
+    // cause (`cause` + `detail`, e.g. "check:" + "busy"); at most a few rows a rest, the rest's end or a 30 s gap
+    // starts a new one (the state is the bot's rest trigger's, RestToFullTrigger::HoldTrace). It changes no decision
     static void NoteHold(PlayerbotAI* botAI, Player* bot, std::string_view cause, std::string_view detail = {});
 };
 

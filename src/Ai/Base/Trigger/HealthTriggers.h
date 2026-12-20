@@ -10,6 +10,8 @@
 #include "PlayerbotAIConfig.h"
 #include "Trigger.h"
 #include <stdexcept>
+#include <string>
+#include <vector>
 
 class PartyMemberToHeal;
 class PlayerbotAI;
@@ -66,8 +68,22 @@ public:
 
     bool IsActive() override;
 
+    // PW21 (planner-4): the rest_hold trace's state of this bot's rest (RestToFullAction::NoteHold): the causes
+    // written, its first note, its last note and every note. The trigger is the bot's own and one bot's AI runs on one
+    // thread at a time, so it needs no lock; the rest's end clears it and the bot's logout takes it along
+    struct HoldTrace
+    {
+        std::vector<std::string> causes;
+        uint32 restMs = 0;
+        uint32 lastMs = 0;
+        uint32 notes = 0;
+    };
+
+    HoldTrace& Trace() { return _trace; }
+
 private:
     bool _resting{false};
+    HoldTrace _trace;
 };
 
 class CriticalHealthTrigger : public LowHealthTrigger

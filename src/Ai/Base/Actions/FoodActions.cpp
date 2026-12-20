@@ -9,6 +9,7 @@
 #include "Event.h"
 #include "EventLog.h"
 #include "GroupProvisions.h"
+#include "HealthTriggers.h"
 #include "ItemBuffRules.h"
 #include "NewRpgAction.h"
 #include "Playerbots.h"
@@ -22,10 +23,7 @@
 #include <algorithm>
 #include <array>
 #include <charconv>
-#include <mutex>
 #include <string>
-#include <unordered_map>
-#include <vector>
 
 namespace
 {
@@ -149,28 +147,22 @@ void NoteNoMeal(Player* bot, uint32& lastMs, char const* reason, float percent)
         WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Upkeep, "rest", reason, percent);
 }
 
-// PW21 (planner-4): the rest_hold trace's state per bot: the causes written this rest, its first hold, its last note
-// and every note (Meal asks whether the drink's exits wrote one). One map under a lock: a bot's map is updated by any
-// of the map threads, tick by tick
-struct RestHoldSeen
-{
-    std::vector<std::string> causes;
-    uint32 restMs = 0;
-    uint32 lastMs = 0;
-    uint32 notes = 0;
-};
-
 // The causes a rest writes at most
 constexpr size_t REST_HOLD_ROWS = 16;
 
-std::mutex restHoldLock;
-std::unordered_map<uint32, RestHoldSeen> restHoldSeen;
-
-uint32 RestHoldNotes(Player* bot)
+// PW21 (planner-4): the rest_hold trace's state is the bot's own rest trigger's (RestToFullTrigger::HoldTrace): no
+// shared map, no lock, and the rest's end or the bot's logout clears it
+RestToFullTrigger::HoldTrace* HoldTraceOf(PlayerbotAI* botAI)
 {
-    std::lock_guard<std::mutex> const guard(restHoldLock);
-    auto const found = restHoldSeen.find(bot->GetGUID().GetCounter());
-    return found == restHoldSeen.end() ? 0 : found->second.notes;
+    auto* const trigger = dynamic_cast<RestToFullTrigger*>(botAI->GetAiObjectContext()->GetTrigger("rest to full"));
+    return trigger ? &trigger->Trace() : nullptr;
+}
+
+// Meal asks whether the drink's exits wrote a note
+uint32 RestHoldNotes(PlayerbotAI* botAI)
+{
+    RestToFullTrigger::HoldTrace const* const trace = HoldTraceOf(botAI);
+    return trace ? trace->notes : 0;
 }
 
 // The seated drink aura's spell (Drinking's aura), 0 none
@@ -268,9 +260,9 @@ bool RestToFullAction::Meal(PlayerbotAI* botAI, Player* bot, Event event, ItemUs
     if (needMana && !drinking)
     {
         // PW21: a refusal whose exit wrote no rest_hold row of its own gets one here
-        uint32 const notes = rest ? RestHoldNotes(bot) : 0;
+        uint32 const notes = rest ? RestHoldNotes(botAI) : 0;
         drank = botAI->DoSpecificAction("drink", meal, true);
-        if (rest && !drank && RestHoldNotes(bot) == notes)
+        if (rest && !drank && RestHoldNotes(botAI) == notes)
             NoteHold(botAI, bot, "drink_refused:", DrinkRefusal(botAI, bot));
     }
     else if (rest && needMana)
@@ -336,30 +328,28 @@ bool RestToFullAction::isPossible()
 
 void RestToFullAction::NoteHold(PlayerbotAI* botAI, Player* bot, std::string_view cause, std::string_view detail)
 {
+    RestToFullTrigger::HoldTrace* const seen = HoldTraceOf(botAI);
+    if (!seen)
+        return;
     uint32 const now = getMSTime();
-    std::string word;
-    uint32 restMs = 0;
+    if (!seen->lastMs || getMSTimeDiff(seen->lastMs, now) > NO_MEAL_REST_GAP_MS)
     {
-        std::lock_guard<std::mutex> const guard(restHoldLock);
-        RestHoldSeen& seen = restHoldSeen[bot->GetGUID().GetCounter()];
-        if (!seen.lastMs || getMSTimeDiff(seen.lastMs, now) > NO_MEAL_REST_GAP_MS)
-        {
-            seen.restMs = now;
-            seen.causes.clear();
-        }
-        seen.lastMs = now;
-        ++seen.notes;
-        // one row per cause a rest
-        for (std::string const& seenCause : seen.causes)
-            if (seenCause.size() == cause.size() + detail.size() && seenCause.starts_with(cause) &&
-                seenCause.ends_with(detail))
-                return;
-        if (seen.causes.size() >= REST_HOLD_ROWS)
-            return;
-        word.assign(cause).append(detail);
-        seen.causes.push_back(word);
-        restMs = seen.restMs;
+        seen->restMs = now;
+        seen->causes.clear();
     }
+    seen->lastMs = now;
+    ++seen->notes;
+    // one row per cause a rest
+    for (std::string const& seenCause : seen->causes)
+        if (seenCause.size() == cause.size() + detail.size() && seenCause.starts_with(cause) &&
+            seenCause.ends_with(detail))
+            return;
+    if (seen->causes.size() >= REST_HOLD_ROWS)
+        return;
+    std::string word(cause);
+    word.append(detail);
+    seen->causes.push_back(word);
+    uint32 const restMs = seen->restMs;
 
     Engine* const engine = botAI->GetCurrentEngine();
     std::string const action = engine && !engine->GetLastTried().empty() ? engine->GetLastTried() : "-";
