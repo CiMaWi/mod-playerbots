@@ -536,6 +536,38 @@ std::vector<ObjectGuid> EquipAction::SelectInventoryItemsToEquip()
     return items;
 }
 
+namespace
+{
+// SMSG_ITEM_PUSH_RESULT: guid, received, created, sendChat (uint32 each), bag slot (uint8), slot, item id (uint32 each)
+constexpr std::size_t ITEM_PUSH_RESULT_BYTES = sizeof(uint64) + 3 * sizeof(uint32) + sizeof(uint8) + 2 * sizeof(uint32);
+}  // namespace
+
+void NoteItemPush(PlayerbotAI* botAI, WorldPacket const& packet)
+{
+    Player* const bot = botAI ? botAI->GetBot() : nullptr;
+    if (!bot || packet.size() < ITEM_PUSH_RESULT_BYTES)
+        return;
+
+    WorldPacket p(packet);
+    p.rpos(0);
+    ObjectGuid playerGuid;
+    uint32 received = 0;
+    uint32 created = 0;
+    uint32 sendChatMessage = 0;
+    uint8 bagSlot = 0;
+    uint32 itemSlot = 0;
+    uint32 itemId = 0;
+    p >> playerGuid >> received >> created >> sendChatMessage >> bagSlot >> itemSlot >> itemId;
+    if (playerGuid != bot->GetGUID())
+        return;
+
+    ItemTemplate const* item = sObjectMgr->GetItemTemplate(itemId);
+    botAI->GetAiObjectContext()
+        ->GetValue<EquipPushRecord&>("equip pushed")
+        ->Get()
+        .Note(item && item->InventoryType != INVTYPE_NON_EQUIP);
+}
+
 bool EquipUpgradesPacketAction::Execute(Event event)
 {
     if (!sPlayerbotAIConfig.AutoEquipUpgradeLoot && !sRandomPlayerbotMgr.IsRandomBot(bot))

@@ -162,8 +162,6 @@ constexpr uint32 VEHICLE_FLAG_FIXED_POSITION = 0x00200000;
 // CF14a: a cone's press turns the bot until its target is within this whole angle ahead (a cone is 24 to 104 degrees)
 constexpr float AREA_CONE_FACE_ARC = static_cast<float>(M_PI) / 6.0f;
 constexpr std::size_t AUCTION_RESULT_BYTES = 3 * sizeof(uint32);  // SMSG_AUCTION_COMMAND_RESULT: id, action, error
-// SMSG_ITEM_PUSH_RESULT: guid, received, created, sendChat (uint32 each), bag slot (uint8), slot, item id (uint32 each)
-constexpr std::size_t ITEM_PUSH_RESULT_BYTES = sizeof(uint64) + 3 * sizeof(uint32) + sizeof(uint8) + 2 * sizeof(uint32);
 constexpr std::size_t CHAT_INBOX_LIMIT = 32;  // chat packets a bot keeps between two updates (HandleChatPacket)
 
 // PA17d: a near teleport of a bot that holds a trip (a walk order that a teleport undoes moves nothing, G202): the
@@ -2101,33 +2099,8 @@ void PlayerbotAI::HandleBotOutgoingPacket(WorldPacket const& packet)
             return;
         }
         case SMSG_ITEM_PUSH_RESULT:
-        {
-            // PW18: every push of a wearable item (a bag too) is noted for the upgrade check; the trigger keeps only
-            // the last packet of a tick, so a bag pushed before cloth or reagents would otherwise be lost. The packet
-            // still goes to the trigger: its other actions read it.
-            if (packet.size() >= ITEM_PUSH_RESULT_BYTES)
-            {
-                WorldPacket p(packet);
-                p.rpos(0);
-                ObjectGuid playerGuid;
-                uint32 received = 0;
-                uint32 created = 0;
-                uint32 sendChatMessage = 0;
-                uint8 bagSlot = 0;
-                uint32 itemSlot = 0;
-                uint32 itemId = 0;
-                p >> playerGuid >> received >> created >> sendChatMessage >> bagSlot >> itemSlot >> itemId;
-                if (playerGuid == bot->GetGUID())
-                {
-                    ItemTemplate const* item = sObjectMgr->GetItemTemplate(itemId);
-                    aiObjectContext->GetValue<EquipPushRecord&>("equip pushed")
-                        ->Get()
-                        .Note(item && item->InventoryType != INVTYPE_NON_EQUIP);
-                }
-            }
-            botOutgoingPacketHandlers.AddPacket(packet);
-            return;
-        }
+            NoteItemPush(this, packet);  // PW18: a wearable push noted for the upgrade check; the trigger reads it too
+            [[fallthrough]];
         default:
             botOutgoingPacketHandlers.AddPacket(packet);
     }

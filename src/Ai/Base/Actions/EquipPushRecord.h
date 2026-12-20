@@ -32,4 +32,12 @@ struct EquipPushRecord
     }
 };
 
+class PlayerbotAI;
+class WorldPacket;
+
+// PlayerbotAI's outgoing packet hook: the bot's own SMSG_ITEM_PUSH_RESULT notes the push in its record (every push, a
+// bag too: the trigger keeps only a tick's last packet, so a bag pushed before cloth or reagents would be lost). The
+// packet still goes to the trigger, whose other actions read it (EquipAction.cpp)
+void NoteItemPush(PlayerbotAI* botAI, WorldPacket const& packet);
+
 #endif
