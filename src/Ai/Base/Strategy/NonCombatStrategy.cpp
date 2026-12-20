@@ -10,6 +10,8 @@ void NonCombatStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
 {
     triggers.push_back(new TriggerNode("random", { NextAction("clean quest log", 1.0f) }));
     triggers.push_back(new TriggerNode("timer", { NextAction("check mount state", 1.0f) }));
+    // CF.307 (3): the pet's autocasts back to the rule once the fight's tank and held unit are gone
+    triggers.push_back(new TriggerNode("pet autocast", {NextAction("toggle pet spell", 60.0f)}));
 }
 
 void CollisionStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)

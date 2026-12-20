@@ -25,11 +25,11 @@ inline constexpr auto ArcaneRows = spec::Rows(
     // Rotation
     ManaRows, CcRow,
     // option "boost": Arcane Power, Icy Veins (only a build that took the talent knows it), Mirror Image
-    spec::Cooldown("arcane power").Instead("arcane power").Option("boost"),
-    spec::Cooldown("icy veins").Instead("icy veins").Option("boost"),
-    spec::Cooldown("mirror image").Instead("mirror image").Option("boost"), AoeRows, ArmorRows,
+    race::RaceCooldownRows, spec::Cooldown("arcane power", spec::CooldownUse::Damage).Option("boost"),
+    spec::Cooldown("icy veins", spec::CooldownUse::Damage).Option("boost"),
+    spec::Cooldown("mirror image", spec::CooldownUse::Damage).Option("boost"), AoeRows, ArmorRows,
     // Missile Barrage on four Arcane Blast stacks
-    spec::Proc("arcane missiles", "missile barrage").When(spec::Has("arcane blast", 4)),
+    spec::Proc("arcane missiles", "missile barrage", spec::Subject::Target).When(spec::Has("arcane blast", 4)),
     // the old defaults; Arcane Barrage where Arcane Blast cannot be cast, again while moving
     spec::Spender("arcane blast"), spec::Spender("arcane barrage"), spec::Spender("arcane missiles"),
     spec::Spender("arcane barrage"), spec::Spender("fire blast"), spec::Spender("frostbolt"),

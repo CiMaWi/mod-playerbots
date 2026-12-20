@@ -41,10 +41,7 @@ bool CastDrainSoulAction::isUseful()
 // Checks if the bot's health is above a certain threshold, and if so, allows casting Life Tap
 bool CastLifeTapAction::isUseful() { return AI_VALUE2(uint8, "health", "self target") > sPlayerbotAIConfig.LowHealth; }
 
-Value<Unit*>* CastBanishOnCcAction::GetTargetValue() { return context->GetValue<Unit*>("rti cc target"); }
-Value<Unit*>* CastFearOnCcAction::GetTargetValue() { return context->GetValue<Unit*>("rti cc target"); }
-
-// Checks if the target marked with the moon icon can be banished
+// Banish holds only an elemental or a demon
 bool CastBanishOnCcAction::isPossible()
 {
     Unit* target = GetTarget();
@@ -60,7 +57,7 @@ bool CastBanishOnCcAction::isPossible()
     return CastCrowdControlSpellAction::isPossible();
 }
 
-// Checks if the target marked with the moon icon can be feared
+// Fear holds no mechanical or undead creature
 bool CastFearOnCcAction::isPossible()
 {
     Unit* target = GetTarget();
@@ -99,22 +96,6 @@ bool CastHellfireAction::isUseful()
 {
     Unit* target = AI_VALUE(Unit*, "current target");
     if (!target)
-        return false;
-
-    return bot->IsWithinCombatRange(target, 5.0f);  // 5 yard AoE radius
-}
-
-// Checks if the "meta melee aoe" strategy is active, OR if the bot is in melee range of the target
-bool CastImmolationAuraAction::isUseful()
-{
-    if (botAI->HasStrategy("meta melee", BOT_STATE_COMBAT))
-        return true;
-
-    Unit* target = AI_VALUE(Unit*, "current target");
-    if (!target)
-        return false;
-
-    if (!bot->HasAura(47241))  // 47241 is Metamorphosis spell ID (WotLK)
         return false;
 
     return bot->IsWithinCombatRange(target, 5.0f);  // 5 yard AoE radius

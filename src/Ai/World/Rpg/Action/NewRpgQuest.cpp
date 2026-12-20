@@ -860,6 +860,9 @@ bool NewRpgBaseAction::AcceptQuest(Quest const* quest, ObjectGuid guid)
 
 bool NewRpgBaseAction::OrganizeQuestLog()
 {
+    // Logic cost LG4: the whole pass is one row
+    PerfMonitorScope organizeScope(PerfMonitor::IsEnabled() ? sPerfMonitor.acquire(PERF_MON_TOTAL, "quest log organize")
+                                                            : nullptr);
     if (!TestConstraints::QuestChoicesAllowed(botAI->testConstraints))
         return false;
 

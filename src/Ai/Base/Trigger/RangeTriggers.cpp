@@ -11,6 +11,7 @@
 #include "ServerFacade.h"
 #include "SharedDefines.h"
 #include "ReachRule.h"
+#include "Steering.h"
 
 bool EnemyTooCloseForSpellTrigger::IsActive()
 {
@@ -167,6 +168,14 @@ bool OutOfRangeTrigger::IsActive()
 EnemyOutOfSpellRangeTrigger::EnemyOutOfSpellRangeTrigger(PlayerbotAI* botAI)
     : OutOfRangeTrigger(botAI, "enemy out of spell range", botAI->GetRange("spell"))
 {
+}
+
+// CF13f (FP4): out of the spell's range, or in it but out of the bot's sight (the layer's paced answer, no ray at each
+// check)
+bool EnemyOutOfSpellRangeTrigger::IsActive()
+{
+    Unit* target = AI_VALUE(Unit*, GetTargetName());
+    return target && (!bot->IsWithinCombatRange(target, distance + CONTACT_DISTANCE) || !Steering::Sees(botAI, target));
 }
 
 // bool EnemyOutOfSpellRangeTrigger::IsActive()

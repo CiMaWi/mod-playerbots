@@ -103,7 +103,6 @@ float MgTRoomLeashMultiplier::GetValue(Action* action)
 {
     bool const isFlight =
         dynamic_cast<FleeAction*>(action) ||
-        dynamic_cast<FleeWithPetAction*>(action) ||
         dynamic_cast<RunAwayAction*>(action);
 
     if (!isFlight)

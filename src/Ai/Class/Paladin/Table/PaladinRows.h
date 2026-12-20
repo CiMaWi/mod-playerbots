@@ -28,14 +28,9 @@ inline constexpr auto SurviveRows = spec::Rows(
     spec::Defensive("lay on hands", HealthTier::Critical), spec::Defensive("divine shield", HealthTier::Critical),
     spec::Defensive("divine protection", HealthTier::Critical).When(spec::Lacks("divine shield")));
 
-// Option "cure": Cleanse, Purify below it where Cleanse is not known yet; the bot first, then the party
+// Option "cure": Cleanse, Purify below it where Cleanse is not known yet; the party pick holds the bot itself (CF.278)
 inline constexpr auto CureRows =
-    spec::Rows(spec::Dispel("cleanse disease", DispelOn::Self, DispelType::Disease).Option("cure"),
-               spec::Dispel("purify disease", DispelOn::Self, DispelType::Disease).Option("cure"),
-               spec::Dispel("cleanse poison", DispelOn::Self, DispelType::Poison).Option("cure"),
-               spec::Dispel("purify poison", DispelOn::Self, DispelType::Poison).Option("cure"),
-               spec::Dispel("cleanse magic", DispelOn::Self, DispelType::Magic).Option("cure"),
-               spec::Dispel("cleanse disease on party", DispelOn::Party, DispelType::Disease).Option("cure"),
+    spec::Rows(spec::Dispel("cleanse disease on party", DispelOn::Party, DispelType::Disease).Option("cure"),
                spec::Dispel("purify disease on party", DispelOn::Party, DispelType::Disease).Option("cure"),
                spec::Dispel("cleanse poison on party", DispelOn::Party, DispelType::Poison).Option("cure"),
                spec::Dispel("purify poison on party", DispelOn::Party, DispelType::Poison).Option("cure"),
@@ -62,9 +57,9 @@ inline constexpr auto SnareRows =
 // Option "bthreat": Righteous Fury
 inline constexpr auto ThreatRows = spec::Rows(spec::Renewal("righteous fury", Subject::Self).Option("bthreat"));
 
-// Option "cc": Turn Evil on the crowd control target; then Divine Plea while mana is not high. Holy places its own
+// The hold: Turn Evil on the hold's target; then Divine Plea while mana is not high. Holy places its own
 // mana row between the two, the others take them together
-inline constexpr auto CcRows = spec::Rows(spec::Control("turn undead").Instead("turn undead").Option("cc"));
+inline constexpr auto CcRows = spec::Rows(spec::Control("turn undead"));
 inline constexpr auto PleaRows = spec::Rows(spec::Recover("divine plea", spec::ManaTier::High));
 inline constexpr auto UtilityRows = spec::Rows(CcRows, PleaRows);
 
@@ -131,8 +126,11 @@ inline constexpr spec::Row HealerDpsConsecration =
 inline constexpr spec::Row HealerDpsExorcism =
     spec::Spender("exorcism").When(spec::Trigger("healer should attack")).Option("healer dps");
 
-// Flight (awareness AS12b, AS.28): Hand of Freedom breaks a root or slow on the bot; Hammer of Justice on a chaser
-inline constexpr auto FleeMoveRows = spec::Rows(spec::MoveTool("hand of freedom on party", spec::Purpose::Free));
+// Flight (awareness AS12b, AS.28): Hand of Freedom frees the bot itself from a root or slow (CF.192); Hammer of Justice
+// on a chaser
+inline constexpr auto FleeMoveRows =
+    spec::Rows(spec::MoveTool("hand of freedom", spec::Purpose::Free)
+                   .Frees(spec::MechanicMask(spec::Mechanic::Root, spec::Mechanic::Snare)));
 inline constexpr auto FleeHinderRows =
     spec::Rows(spec::Control("hammer of justice on snare target").Instead("fleeing in reach"));
 }  // namespace paladin

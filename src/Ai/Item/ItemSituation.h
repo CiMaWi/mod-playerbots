@@ -80,10 +80,12 @@ struct NearUnit
     std::uint32_t health{0};
     bool inFight{false};
     bool onBot{false};
-    bool controlled{false};
+    bool controlled{false};  // the core's breakable test: damage frees it (item offers read this)
+    bool held{false};        // CF.148: the hold's test: a stun, fear, confusion, charm or banish; the danger reads this
     bool flees{false};
     bool casts{false};
     bool friendly{false};
+    bool onGroup{false};  // CF.124: its victim is the bot or a living member of its group near it (FightDangerOf)
 };
 
 constexpr std::size_t MAX_NEAR = 16;

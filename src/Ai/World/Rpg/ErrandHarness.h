@@ -29,7 +29,18 @@ namespace ErrandHarness
 {
 constexpr uint32_t MAP = 0;
 constexpr float RUN_YARDS_PER_SECOND = 7.0f;
-constexpr uint32_t BAND_LEVEL = 25;   // band 1: r 20, t 10, e 100
+constexpr uint32_t BAND_LEVEL = 25;  // band 1: r 20, t 10, e 100 (CaseBand)
+// The e the hand-made cases were written for: the band estimates before economy EC4 set the worlds' measure (80, 260)
+// for the first two bands. The cases prove the errand rules at these rates; what the measured rates shift is
+// RateShiftHarness.h's print
+constexpr std::array<uint32_t, LEVEL_BAND_COUNT> CASE_EARN = {30, 100, 250, 500, 1000};
+
+inline SlotBand CaseBand(uint32_t level)
+{
+    SlotBand band = DEFAULT_SLOT_BANDS[LevelBand(level)];
+    band.EarnCopperPerMinute = CASE_EARN[LevelBand(level)];
+    return band;
+}
 constexpr uint32_t REPAIR_HUB = 101;  // a vendor that repairs, in the hub
 constexpr uint32_t PLAIN_VENDOR = 102;
 constexpr uint32_t ROAD_VENDOR = 103;
@@ -81,7 +92,7 @@ inline ErrandSnapshot Bot(uint32_t freeSlots, uint32_t sellableSlots)
     ErrandSnapshot snapshot;
     snapshot.Level = BAND_LEVEL;
     snapshot.Money = FLUSH;
-    snapshot.Rates = CurrentRates(SlotMeasure{}, DEFAULT_SLOT_BANDS[LevelBand(BAND_LEVEL)]);
+    snapshot.Rates = CurrentRates(SlotMeasure{}, CaseBand(BAND_LEVEL));
     snapshot.BagHorizonHours = DEFAULT_SLOT_BANDS[LevelBand(BAND_LEVEL)].BagHorizonHours;
     snapshot.FreeSlots = freeSlots;
     snapshot.SellableSlots = sellableSlots;
@@ -330,7 +341,7 @@ inline void TwoAtOneStop(std::vector<Check>& checks)
 {
     ErrandSnapshot bot = Bot(6, 3);
     bot.Level = 45;  // band 2: r 25, t 8, e 250
-    bot.Rates = CurrentRates(SlotMeasure{}, DEFAULT_SLOT_BANDS[LevelBand(bot.Level)]);
+    bot.Rates = CurrentRates(SlotMeasure{}, CaseBand(bot.Level));
     bot.Stops = {{REPAIR_HUB, At(150.0f, 0.0f), SERVICE_VENDOR | SERVICE_REPAIR}};
     std::vector<ErrandOffer> const sale = CollectOffers(bot, TravelProviders());
     float const saleWorth = sale.empty() ? 0.0f : sale[0].WorthCopper;
@@ -413,7 +424,7 @@ inline void SaleRuleKept(std::vector<Check>& checks)
                 {
                     ErrandSnapshot bot = Bot(free, sellable);
                     bot.Level = level;
-                    bot.Rates = CurrentRates(SlotMeasure{}, DEFAULT_SLOT_BANDS[LevelBand(level)]);
+                    bot.Rates = CurrentRates(SlotMeasure{}, CaseBand(level));
                     bot.Stops = {{PLAIN_VENDOR, At(yards, 0.0f), SERVICE_VENDOR}};
                     TripInput in;
                     in.Rates = bot.Rates;
@@ -453,7 +464,7 @@ inline void GreyOnlyNoTrip(std::vector<Check>& checks)
             {
                 ErrandSnapshot grey = Bot(free, greyOnly);
                 grey.Level = level;
-                grey.Rates = CurrentRates(SlotMeasure{}, DEFAULT_SLOT_BANDS[LevelBand(level)]);
+                grey.Rates = CurrentRates(SlotMeasure{}, CaseBand(level));
                 grey.Stops = {{PLAIN_VENDOR, At(yards, 0.0f), SERVICE_VENDOR}};
                 greyTrips += Plan(grey, Request(grey)).Stops.empty() ? 0 : 1;
 
@@ -504,7 +515,7 @@ inline void ErrandEnds(std::vector<Check>& checks)
         ErrandEndWord(stuckLateRow));
     // NQ8 review: a sale at hand opened no trip; it records errand_run but its 6.4 s (the live run) do not become t.
     // With full bags the bot then still sells at 20 yd (its walk and visit) and at 300 yd (a trip of its own)
-    SlotBand const& band = DEFAULT_SLOT_BANDS[LevelBand(BAND_LEVEL)];
+    SlotBand const band = CaseBand(BAND_LEVEL);
     ErrandSnapshot handIn = Bot(6, 5);
     handIn.Stops = {{PLAIN_VENDOR, At(10.0f, 0.0f), SERVICE_VENDOR}};
     TripPlan const atHand = Plan(handIn, Request(handIn));
@@ -2527,7 +2538,7 @@ inline ErrandSnapshot RoundThreeBot(bool profession)
 {
     ErrandSnapshot bot = Bot(11, 2);
     bot.Level = 3;
-    bot.Rates = CurrentRates(SlotMeasure{}, DEFAULT_SLOT_BANDS[LevelBand(bot.Level)]);
+    bot.Rates = CurrentRates(SlotMeasure{}, CaseBand(bot.Level));
     bot.BagHorizonHours = DEFAULT_SLOT_BANDS[LevelBand(bot.Level)].BagHorizonHours;
     bot.Training = {1, 1, true, ROGUE_SPELL};
     if (profession)

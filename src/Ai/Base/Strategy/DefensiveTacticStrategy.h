@@ -71,7 +71,7 @@ void ObserveEnemyDefensive(PlayerbotAI* botAI, Unit* enemy, uint32 nowMs);
 // PlayerScript::OnPlayerSpellCast (the caster's map thread): a bot's self or partner defensive is counted
 // (tactics.defSelf, tactics.defPartner) and starts the self-defensive gap
 void NoteDefensiveCast(Player* caster, Spell* spell);
-// BoostTrigger and GenericBoostTrigger on an enemy player: the burst waits (DecideBurstHold) where the Defensive
+// BoostTrigger (Rapid Fire, Killing Machine) on an enemy player: the burst waits (DecideBurstHold) where the Defensive
 // tactic is on here and the bot's Foresight knows the memory
 bool DefensiveHoldsBurst(PlayerbotAI* botAI, Unit* target);
 // PartyMemberToProtect: the partner to protect where the Protect tactic is active (PvP only, DT.3), else nullptr

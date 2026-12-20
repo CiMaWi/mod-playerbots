@@ -10,9 +10,9 @@
 #include "CombatTallyState.h"
 
 // The fight tally's rules (combat-foundation CF1, second version CFM2; MEASURES §2): per bot and fight, the time of
-// each combat-engine tick sorted into five shares, and one world-log pair Fight + FightMore at the fight's end
-// (CombatTrace.cpp writes it). Pure: no Player, no clock of its own; the stamps are getMSTime() values, so every
-// difference is an unsigned subtraction and survives its wrap. The state is in CombatTallyState.h.
+// each combat-engine tick sorted into five shares, and the world-log rows Fight + FightMore (+ FightActs, CFD1) at the
+// fight's end (CombatTrace.cpp writes them). Pure: no Player, no clock of its own; the stamps are getMSTime() values,
+// so every difference is an unsigned subtraction and survives its wrap. The state is in CombatTallyState.h.
 namespace CombatTally
 {
 // What the engine knows of one combat tick; the target fields are read only when NeedsReach says so
@@ -23,6 +23,7 @@ struct TickFacts
     bool silenced = false;      // silenced or pacified
     bool executed = false;      // an action ran
     bool executedMove = false;  // the action that ran is a move (and not a cast)
+    bool layerMoves = false;    // the bot's flight or the steering's Fight moves it: a move that ran (CF.103)
     bool casting = false;       // a cast or channel in progress (an auto shot does not count)
     bool globalCooldown = false;
     bool hasTarget = false;
@@ -36,7 +37,7 @@ struct TickFacts
 // Controlled and acting decide without the target: the one distance of a tick is read only when this is true
 constexpr bool NeedsReach(TickFacts const& f)
 {
-    if (f.dead || f.lostControl || (!f.executed && f.silenced))
+    if (f.dead || f.lostControl || (!f.executed && !f.layerMoves && f.silenced))
         return false;
     if (f.executed && !f.executedMove)
         return false;
@@ -46,12 +47,12 @@ constexpr bool NeedsReach(TickFacts const& f)
 // MEASURES §2.2, first match wins
 constexpr Share Classify(TickFacts const& f)
 {
-    if (f.dead || f.lostControl || (!f.executed && f.silenced))
+    if (f.dead || f.lostControl || (!f.executed && !f.layerMoves && f.silenced))
         return Share::Controlled;
     if ((f.executed && !f.executedMove) || f.casting || f.globalCooldown)
         return Share::Acting;
     bool const inReach = f.hasTarget && f.targetInReach;
-    if (f.executed)
+    if (f.executed || f.layerMoves)
         return inReach ? Share::Acting : Share::Reach;
     if (!inReach || f.sightFailed)
         return Share::Reach;
@@ -178,6 +179,62 @@ constexpr std::uint64_t MoreAmount(Summary const& s)
            std::min(Tenths(s.capMs), Tenths(s.lengthMs)) << (2 * TIME_BITS) |
            std::uint64_t{std::min(s.pullHealthPct, PERCENT)} << (3 * TIME_BITS) |
            std::uint64_t{std::min(s.pullPowerPct, PERCENT)} << (3 * TIME_BITS + PERCENT_BITS);
+}
+
+// FightActs (CFD1, MEASURES §6.3), the third row of a fight, after its FightMore, the same src. Counts saturate at
+// their field's cap; the swinging tenths never exceed the Fight row's idle.
+// id: idle swinging tenths | interrupts << 15 | vain << 21 | top rank << 27 | big ready << 29 | version << 30
+// amount: heal landed | heal over << 23 | big cooldowns used << 46 | own-move cuts << 52 | area on controlled << 57
+constexpr std::uint32_t ACTS_VERSION = 1;
+constexpr std::uint32_t ACTS_COUNT_BITS = 6;
+constexpr std::uint32_t ACTS_SMALL_BITS = 5;
+constexpr std::uint32_t ACTS_RANK_BITS = 2;
+constexpr std::uint32_t ACTS_HEAL_BITS = 23;
+constexpr std::uint32_t ACTS_INTERRUPT_SHIFT = 15;
+constexpr std::uint32_t ACTS_VAIN_SHIFT = 21;
+constexpr std::uint32_t ACTS_RANK_SHIFT = 27;
+constexpr std::uint32_t ACTS_READY_SHIFT = 29;
+constexpr std::uint32_t ACTS_OVER_SHIFT = 23;
+constexpr std::uint32_t ACTS_BIG_SHIFT = 46;
+constexpr std::uint32_t ACTS_CUT_SHIFT = 52;
+constexpr std::uint32_t ACTS_AREA_SHIFT = 57;
+
+// A big cooldown (CFD1): two minutes or longer, the longer of the spell's own and its category's recovery
+constexpr std::uint32_t BIG_COOLDOWN_MS = 2 * 60 * 1000;
+constexpr bool BigByRecovery(std::uint32_t recoveryMs, std::uint32_t categoryRecoveryMs)
+{
+    return std::max(recoveryMs, categoryRecoveryMs) >= BIG_COOLDOWN_MS;
+}
+
+// A count at its field's cap
+constexpr std::uint64_t Capped(std::uint64_t value, std::uint32_t bits)
+{
+    return std::min(value, (std::uint64_t{1} << bits) - 1);
+}
+
+// One field of a packed id or amount
+constexpr std::uint64_t ActsField(std::uint64_t packed, std::uint32_t shift, std::uint32_t bits)
+{
+    return (packed >> shift) & ((std::uint64_t{1} << bits) - 1);
+}
+
+constexpr std::uint32_t ActsId(Summary const& s)
+{
+    std::uint64_t const swing = std::min(Tenths(s.swingMs), ShareTenths(s)[static_cast<std::size_t>(Share::Idle)]);
+    std::uint64_t const interrupts = Capped(s.interrupts, ACTS_COUNT_BITS);
+    std::uint64_t const vain = std::min(Capped(s.interruptsVain, ACTS_COUNT_BITS), interrupts);
+    return static_cast<std::uint32_t>(swing | interrupts << ACTS_INTERRUPT_SHIFT | vain << ACTS_VAIN_SHIFT |
+                                      Capped(s.topRank, ACTS_RANK_BITS) << ACTS_RANK_SHIFT |
+                                      std::uint64_t{s.bigReady ? 1u : 0u} << ACTS_READY_SHIFT |
+                                      std::uint64_t{ACTS_VERSION} << VERSION_SHIFT);
+}
+
+constexpr std::uint64_t ActsAmount(Summary const& s)
+{
+    return Capped(s.healLanded, ACTS_HEAL_BITS) | Capped(s.healOver, ACTS_HEAL_BITS) << ACTS_OVER_SHIFT |
+           Capped(s.bigCooldowns, ACTS_COUNT_BITS) << ACTS_BIG_SHIFT |
+           Capped(s.ownMoveCuts, ACTS_SMALL_BITS) << ACTS_CUT_SHIFT |
+           Capped(s.areaOnControlled, ACTS_SMALL_BITS) << ACTS_AREA_SHIFT;
 }
 
 // One 15-bit time field of an amount (index 0-3), in tenths

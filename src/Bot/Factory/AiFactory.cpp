@@ -295,9 +295,6 @@ void AiFactory::AddDefaultCombatStrategies(Player* player, PlayerbotAI* const fa
         AddBoost(facade, engine);
     }
 
-    if (sPlayerbotAIConfig.AutoAvoidAoe && facade->HasGameClientMaster())
-        engine->addStrategy("avoid aoe", false);
-
     engine->addStrategy("formation", false);
 
     switch (player->getClass())
@@ -324,7 +321,7 @@ void AiFactory::AddDefaultCombatStrategies(Player* player, PlayerbotAI* const fa
             }
             else // if (tab == MAGE_TAB_FROST)
                 engine->addStrategiesNoInit("frost", "bmana", nullptr);
-            engine->addStrategiesNoInit("dps assist", "cure", "cc", "aoe", nullptr);
+            engine->addStrategiesNoInit("dps assist", "cure", "aoe", nullptr);
             break;
 
         case CLASS_WARRIOR:
@@ -358,14 +355,14 @@ void AiFactory::AddDefaultCombatStrategies(Player* player, PlayerbotAI* const fa
         case CLASS_DRUID:
             if (tab == DRUID_TAB_BALANCE)
             {
-                engine->addStrategiesNoInit("balance", "cure", "aoe", "cc", "dps assist", nullptr);
+                engine->addStrategiesNoInit("balance", "cure", "aoe", "dps assist", nullptr);
             }
             else if (tab == DRUID_TAB_RESTORATION)
                 engine->addStrategiesNoInit("resto", "cure", "dps assist", "tranquility", nullptr);
             else
             {
                 if (druid::PlaysCat(player))
-                    engine->addStrategiesNoInit("cat", "aoe", "cc", "dps assist", "feral charge", nullptr);
+                    engine->addStrategiesNoInit("cat", "aoe", "dps assist", "feral charge", nullptr);
                 else
                     engine->addStrategiesNoInit("bear", "tank assist", "pull", "pull back", "feral charge", nullptr);
             }
@@ -378,7 +375,7 @@ void AiFactory::AddDefaultCombatStrategies(Player* player, PlayerbotAI* const fa
                 engine->addStrategy("mm", false);
             else // if (tab == HUNTER_TAB_SURVIVAL)
                 engine->addStrategy("surv", false);
-            engine->addStrategiesNoInit("cc", "dps assist", "aoe", "bdps", nullptr);
+            engine->addStrategiesNoInit("dps assist", "aoe", "bdps", nullptr);
             break;
 
         case CLASS_ROGUE:
@@ -393,10 +390,10 @@ void AiFactory::AddDefaultCombatStrategies(Player* player, PlayerbotAI* const fa
             if (tab == WARLOCK_TAB_AFFLICTION)
                 engine->addStrategiesNoInit("affli", "curse of agony", nullptr);
             else if (tab == WARLOCK_TAB_DEMONOLOGY)
-                engine->addStrategiesNoInit("demo", "curse of agony", "meta melee", nullptr);
+                engine->addStrategiesNoInit("demo", "curse of agony", nullptr);
             else // if (tab == WARLOCK_TAB_DESTRUCTION)
                 engine->addStrategiesNoInit("destro", "curse of elements", nullptr);
-            engine->addStrategiesNoInit("cc", "dps assist", "aoe", nullptr);
+            engine->addStrategiesNoInit("dps assist", "aoe", nullptr);
             break;
 
         case CLASS_DEATH_KNIGHT:
@@ -430,7 +427,6 @@ void AiFactory::AddDefaultCombatStrategies(Player* player, PlayerbotAI* const fa
             // change for heal spec
             AddBoost(facade, engine);
             engine->addStrategy("dps assist", false);
-            engine->removeStrategy("threat", false);
 
             switch (player->getClass())
             {
@@ -499,12 +495,13 @@ void AiFactory::AddDefaultCombatStrategies(Player* player, PlayerbotAI* const fa
             engine->addStrategiesNoInit("racials", "item fight", "chat", "default", "aoe", "dps assist", nullptr);
 
         engine->removeStrategy("custom::say", false);
-        engine->removeStrategy("threat", false);
         AddBoost(facade, engine);
     }
 
     // Skill knob 2, noticing, and natural reaction: the skill multiplier is always present; its numbers decide
     engine->addStrategy("skill", false);
+    // The threat hold (CF16a, CF.233): on every combat engine; its multiplier leaves at once for solo bots and tanks
+    engine->addStrategy("threat", false);
 
     // Target hold and team plan (G1b): only with the tactic system on and the Hold or Plan tactic enabled, or the PvP
     // harness on (it forces tactic masks per side); the multiplier and the triggers test their tactic per match
@@ -516,9 +513,9 @@ void AiFactory::AddDefaultCombatStrategies(Player* player, PlayerbotAI* const fa
             engine->addStrategy("arena focus", false);
     }
 
-    // Crowd control (G4b): "tactic cc" (cc ready -> team cc) and "pvp cc" (mutes the old "cc" actions where the Cc
-    // tactic acts; "cc" itself stays in the engine) in every context, with the Cc or OwnCc tactic enabled or the
-    // harness on; the trigger and the multiplier test the tactic's mask and scope at run time
+    // Crowd control (G4b): "tactic cc" (cc ready -> team cc) and "pvp cc" (mutes the hold rows' old crowd-control
+    // actions where the Cc tactic acts; the rows stay in the tables) in every context, with the Cc or OwnCc tactic
+    // enabled or the harness on; the trigger and the multiplier test the tactic's mask and scope at run time
     if (tactics.TacticStrategyWanted(TacticId::Cc) || tactics.TacticStrategyWanted(TacticId::OwnCc))
     {
         engine->addStrategy("tactic cc", false);

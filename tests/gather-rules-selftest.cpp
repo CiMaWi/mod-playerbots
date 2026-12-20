@@ -396,6 +396,57 @@ void PassCases()
               byCause.WithinReach() == 4,
           "ring: a corpse judged after its fight counts by its last cause; fight, no room and above the skill count "
           "once each, no pass by the rule (WPC29d)");
+
+    // Economy EC2b: the status by gathering line. A mining node above the skill counts on mining, a herb above it on
+    // herbalism; a hide without room on skinning with the free slots of the line's first no-room judgement; the lines
+    // sum to the totals, which stay as without the lines (the same ring judged without line gives the same tally)
+    Node herbHigh = NodeAt(13, HERBALISM, 200, 0.0f, 0.0f, 300, 1.0f, 50);
+    Gather::Verdict const mineAbove = Gather::JudgeNode({high, 4.0f}, BotWith(1, 1, 1));
+    Gather::Verdict const herbAbove = Gather::JudgeNode({herbHigh, 4.0f}, BotWith(1, 300, 1));
+    Gather::Verdict const herbTaken = Gather::JudgeNode({herbHigh, 4.0f}, BotWith(300, 1, 1));
+    Gather::Verdict const noRoom = Gather::JudgeHide(hide, maxed, false, 0);
+    auto const judgeAll = [&](Gather::Passes& ring, bool lines)
+    {
+        auto const skillOf = [lines](std::uint16_t skill) { return lines ? skill : std::uint16_t{0}; };
+        ring.Judge(20, mineAbove, 0.0f, skillOf(MINING));
+        ring.Judge(21, herbAbove, 0.0f, skillOf(HERBALISM));
+        ring.Judge(22, herbTaken, 4.0f, skillOf(HERBALISM));
+        ring.Take(22);
+        ring.Judge(23, pays, 5.0f, skillOf(HERBALISM));
+        ring.Judge(24, noRoom, 0.0f, skillOf(SKINNING), 3);
+        ring.Judge(25, noRoom, 0.0f, skillOf(SKINNING), 7);
+        ring.Judge(26, pass, 10.0f, skillOf(MINING));
+    };
+    Gather::Passes withLines;
+    judgeAll(withLines, true);
+    Gather::PassTally const lined = withLines.Flush();
+    Gather::Passes withoutLines;
+    judgeAll(withoutLines, false);
+    Gather::PassTally const plain = withoutLines.Flush();
+    Gather::LinePasses const& herbs = lined.lines[Gather::PassLine(HERBALISM)];
+    Gather::LinePasses const& ores = lined.lines[Gather::PassLine(MINING)];
+    Gather::LinePasses const& skins = lined.lines[Gather::PassLine(SKINNING)];
+    Check(mineAbove.cause == PassCause::AboveSkill && herbAbove.cause == PassCause::AboveSkill && herbTaken.take &&
+              noRoom.cause == PassCause::NoRoom,
+          "by line: the judges' causes (mining and herbalism above the skill, a herb at the skill taken, no room)");
+    Check(ores.Of(PassCause::AboveSkill) == 1 && herbs.Of(PassCause::AboveSkill) == 1 && herbs.taken == 1 &&
+              herbs.Of(PassCause::None) == 1 && skins.Of(PassCause::NoRoom) == 2 && skins.noRoomFree == 3 &&
+              ores.Of(PassCause::NotWorthIt) == 1 && ores.noRoomFree < 0 && herbs.noRoomFree < 0,
+          "by line: above the skill on its own line (mining, herbalism), the take and the untaken herb on herbalism, "
+          "no room on skinning with the first judgement's free slots; control: a line without no room keeps none");
+    std::uint32_t summed = 0;
+    std::uint32_t summedUntaken = 0;
+    for (Gather::LinePasses const& line : lined.lines)
+    {
+        summed += line.WithinReach();
+        summedUntaken += line.Of(PassCause::None);
+    }
+    Check(summed == lined.WithinReach() && summedUntaken == lined.Of(PassCause::None) && lined.taken == herbs.taken,
+          "by line: the lines sum to the status's totals");
+    Check(plain.causes == lined.causes && plain.taken == lined.taken && plain.Passed() == lined.Passed() &&
+              plain.WithinReach() == 7 && plain.lines[0].WithinReach() == 0 && plain.lines[2].noRoomFree < 0,
+          "by line: the totals are the same without lines (a judge of no line counts only in them; the within_reach "
+          "row unchanged)");
 }
 
 void Search()
@@ -1127,7 +1178,8 @@ Gatherer PlannerBot(std::uint32_t level, std::uint32_t money, std::vector<Gather
     snapshot.money = money;
     Planner::Goals::Weights const weights = Planner::Goals::FromTraits(snapshot);
     std::uint64_t const reserve = static_cast<std::uint64_t>(level) * level * 15;
-    Planner::Goals::Need const need = Planner::Goals::NeedFor(snapshot, weights, reserve);
+    Planner::Goals::Need const need =
+        Planner::Goals::NeedFor(snapshot, weights, reserve, Planner::Goals::BandEarnCopperPerMinute(snapshot.level));
     Gatherer bot;
     bot.skills = std::move(skills);
     bot.level = level;

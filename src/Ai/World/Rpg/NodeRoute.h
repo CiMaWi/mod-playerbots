@@ -891,6 +891,8 @@ public:
         if (_meter)
         {
             ++(read ? _meter->remembered : _meter->searches);
+            if (!read)
+                _meter->expanded += costs->expandedNodes;
             _meter->Lap(Meter::SEARCH);
         }
         return *costs;
@@ -1269,6 +1271,8 @@ inline void FarHandIns(TravelGraph const& graph, Walk const& walk, std::span<Can
     {
         Candidate const& at = *enders[i].candidate;
         enders[i].costs = search(Place{at.mapId, at.x, at.y, at.z}, bound);
+        if (ask.meter)
+            ask.meter->expanded += enders[i].costs->expandedNodes;
         ++chosen.handInSearches;
     }
     std::vector<bool> handedIn(needs.size(), false);

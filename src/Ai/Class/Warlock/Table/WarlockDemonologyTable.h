@@ -13,7 +13,7 @@
 
 // The Demonology warlock's combat (combat-foundation CFK10), one table at every level (every warlock below level 10
 // plays it): rows in band order, the rotation in the old list's order; a spell not learned yet stands unknown and the
-// next row plays. The flee answers an enemy too close only out of Metamorphosis; option "meta melee" walks into melee
+// next row plays. The flee answers an enemy too close only out of Metamorphosis; the table's state walks into melee
 // while Immolation Aura is up
 
 namespace warlock
@@ -28,16 +28,17 @@ inline constexpr auto DemonologyRows = spec::Rows(
     race::RaceRows, FleeHinderRows,
     // Rotation: Demonic Empowerment on the pet first, then the mana and shard upkeep
     spec::Pet("demonic empowerment").Instead("demonic empowerment"), TapRow, ShardRows, CcRows, GlyphTapRow, CurseRows,
-    spec::Cooldown("metamorphosis").Instead("metamorphosis"), TankRows, ImmolationAuraRow,
-    // Option "meta melee": Demon Charge while Immolation Aura is up
-    spec::Cooldown("demon charge").Instead("immolation aura active").Option("meta melee"), AoeRows,
+    race::RaceCooldownRows, spec::Cooldown("metamorphosis", spec::CooldownUse::Damage), TankRows, ImmolationAuraRow,
+    // Demon Charge while Immolation Aura is up
+    spec::Cooldown("demon charge", spec::CooldownUse::Move).Instead("immolation aura active"), AoeRows,
     spec::Renewal("corruption on attacker", Subject::Attacker).Instead("corruption on attacker"),
     spec::Renewal("immolate on attacker", Subject::Attacker), AgonyOnAttackerRow,
     spec::Renewal("corruption", Subject::TargetMine).When(spec::TargetLacks("seed of corruption", spec::Mine)),
     spec::Renewal("immolate", Subject::TargetMine),
     spec::Spender("drain soul").When(spec::Trigger("target critical health")), AgonyRow,
     // Soul Fire on Decimation with time left, Incinerate on Molten Core
-    spec::Proc("soul fire", "decimation").Instead("decimation"), spec::Proc("incinerate", "molten core"),
+    spec::Proc("soul fire", "decimation", spec::Subject::Target).Instead("decimation"),
+    spec::Proc("incinerate", "molten core", spec::Subject::Target),
     // the old defaults
     spec::Spender("corruption"), spec::Spender("immolate"), spec::Spender("shadow bolt"), spec::Spender("incinerate"),
     LastTapRow,

@@ -420,6 +420,8 @@ void TestPureNames()
 {
     Check(BaseName("cast::x") == "cast" && BaseName("plain") == "plain", "base name drops the qualifier");
     Check(Entry("action", "chaos bolt::x") == "action:chaos bolt", "entry is kind:name on the base name");
+    Check(IsKind("action-spell") && ParseKnown("druid action-spell:caster form\n").malformed.empty(),
+          "parse: action-spell is a kind (CF.179)");
     Check(std::string(ClassName(6)) == "deathknight" && std::string(ClassName(10)).empty(), "class names");
 
     std::string const text =

@@ -5,91 +5,583 @@
  */
 
 #include "CcTargetValue.h"
-#include "Action.h"
-#include "AiObjectContext.h"
-#include "Group.h"
-#include "PlayerbotAI.h"
-#include "ReachRule.h"
-#include "ServerFacade.h"
 
+#include <algorithm>
+#include <array>
+#include <cstddef>
+#include <span>
+
+#include "AiObjectContext.h"
+#include "Awareness.h"
+#include "CombatTarget.h"
+#include "CombatTrace.h"
+#include "ControlRules.h"
+#include "GameTime.h"
+#include "Group.h"
+#include "GroupClaimsBot.h"
+#include "ItemUsable.h"
+#include "PlayerbotAI.h"
+#include "PlayerbotAIConfig.h"
+#include "ReachRule.h"
+#include "RtiTargetValue.h"
+#include "ServerFacade.h"
+#include "SharedDefines.h"
+#include "SnareTargetValue.h"
+#include "SpellAuraDefines.h"
+#include "SpellInfo.h"
+#include "SpellMgr.h"
+#include "TestConstraints.h"
+#include "WorldLog.h"
+
+namespace
+{
+using ControlRules::DrStep;
+using ControlRules::Word;
+
+// At most this many units due in one pick (the bot's attackers that pass every test)
+constexpr std::size_t DUE_MAX = 24;
+// The step this cast would get in the tool's diminishing-returns group (CF.140 (5)); no group: full
+DrStep ReadDr(Unit* unit, DiminishingGroup group)
+{
+    if (group == DIMINISHING_NONE)
+        return DrStep::Full;
+    switch (unit->GetDiminishing(group))
+    {
+        case DIMINISHING_LEVEL_1:
+            return DrStep::Full;
+        case DIMINISHING_LEVEL_2:
+            return DrStep::Half;
+        case DIMINISHING_LEVEL_3:
+            return DrStep::Quarter;
+        default:
+            return DrStep::Immune;
+    }
+}
+
+// A periodic damage aura on the unit, whoever cast it (CF.140 (7))
+bool TakesDot(Unit* unit)
+{
+    return unit->HasAuraType(SPELL_AURA_PERIODIC_DAMAGE) || unit->HasAuraType(SPELL_AURA_PERIODIC_DAMAGE_PERCENT) ||
+           unit->HasAuraType(SPELL_AURA_PERIODIC_LEECH);
+}
+
+// The cast test at the unit and its refusal for the trace; the engine's own reading is left as it was
+bool CastTest(PlayerbotAI* botAI, uint32 spellId, Unit* unit, CombatTally::CastRefusal& refusal)
+{
+    CombatTally::CastRefusal const saved = botAI->castRefusal;
+    botAI->castRefusal = CombatTally::CastRefusal::None;
+    bool const castOk = botAI->CanCastSpell(spellId, unit);
+    refusal = botAI->castRefusal;
+    botAI->castRefusal = saved;
+    return castOk;
+}
+}  // namespace
+
+Unit* UpdatePickValue::Get()
+{
+    uint32 const now = static_cast<uint32>(GameTime::GetGameTimeMS().count());
+    Unit* const target = context->GetValue<Unit*>("current target")->Get();
+    ObjectGuid const targetNow = target ? target->GetGUID() : ObjectGuid::Empty;
+    if (picked && stampMs == now && targetGuid == targetNow)
+        return value = pickGuid.IsEmpty() ? nullptr : botAI->GetUnit(pickGuid);
+
+    Unit* const pick = TargetValue::Get();
+    picked = true;
+    stampMs = now;
+    targetGuid = targetNow;
+    pickGuid = pick ? pick->GetGUID() : ObjectGuid::Empty;
+    return pick;
+}
+
+// The crowd-control hold (CF14b, CF.139 to CF.142): every attacker is judged by ControlRules::HoldDue in its fixed
+// order, the inputs read only as far as the order reaches; a unit passed over leaves its word in combat_hold (traced
+// bots), the units due go to ControlRules::Pick. A cast refused for its cooldown ends the pick with no row (CF.149)
 class FindTargetForCcStrategy : public FindTargetStrategy
 {
 public:
-    FindTargetForCcStrategy(PlayerbotAI* botAI, std::string const spell)
-        : FindTargetStrategy(botAI), spell(spell), maxDistance(0.f)
+    FindTargetForCcStrategy(PlayerbotAI* botAI, std::string const& spell) : FindTargetStrategy(botAI), spell(spell) {}
+
+    // The tool and the fight, read once a pick; false: the bot knows no such spell (no pick, nothing written)
+    bool Begin()
     {
+        bot = botAI->GetBot();
+        AiObjectContext* context = botAI->GetAiObjectContext();
+        spellId = context->GetValue<uint32>("spell id", spell)->Get();
+        tool = spellId ? sSpellMgr->GetSpellInfo(spellId) : nullptr;
+        if (!bot || !tool)
+            return false;
+
+        grouped = bot->GetGroup() != nullptr;
+        mark = context->GetValue<Unit*>("rti cc target")->Get();
+        target = context->GetValue<Unit*>("current target")->Get();
+        ItemUse::FightDanger const& fight = ItemUse::GetFightDanger(botAI);
+        danger = std::max(fight.danger, fight.groupDanger);
+        castMs = tool->CalcCastTime(bot);
+        drGroup = GetDiminishingReturnsGroupForSpell(tool, false);
+        toolBreaks = GroupClaims::BreaksByDamage(tool);
+        trapReach = GroupClaims::TrapSpellOf(tool).reach;
+        return true;
     }
 
-public:
-    void CheckAttacker(Unit* creature, ThreatManager* /*threatMgr*/) override
+    void CheckAttacker(Unit* unit, ThreatManager* /*threatMgr*/) override
     {
-        Player* bot = botAI->GetBot();
-        if (!botAI->CanCastSpell(spell, creature))
+        if (ended)
             return;
-
-        if (*botAI->GetAiObjectContext()->GetValue<Unit*>("rti cc target") == creature)
+        ++judged;
+        Word const word = Judge(unit);
+        bool const endsPick = ControlRules::EndsPick(word, refusal == CombatTally::CastRefusal::Cooldown);
+        if (unit == mark)
         {
-            result = creature;
+            markJudged = true;
+            markWord = word;
+            markEnded = endsPick;
+        }
+        if (endsPick)
+        {
+            ended = true;
             return;
         }
-
-        if (*botAI->GetAiObjectContext()->GetValue<Unit*>("current target") == creature)
-            return;
-
-        uint8 health = static_cast<uint8>(creature->GetHealthPct());
-        if (health < sPlayerbotAIConfig.MediumHealth)
-            return;
-
-        float minDistance = botAI->GetRange("spell");
-        Group* group = bot->GetGroup();
-        if (!group)
-            return;
-
-        if (*botAI->GetAiObjectContext()->GetValue<uint8>("aoe count") > 2)
+        if (word == Word::None)
         {
-            WorldLocation aoe = *botAI->GetAiObjectContext()->GetValue<WorldLocation>("aoe position");
-            if (ServerFacade::instance().IsDistanceLessOrEqualThan(
-                    ServerFacade::instance().GetDistance2d(creature, aoe.GetPositionX(), aoe.GetPositionY()),
-                    sPlayerbotAIConfig.AoeRadius))
-                return;
-        }
-
-        uint32 tankCount = 0;
-        uint32 dpsCount = 0;
-        GetPlayerCount(creature, &tankCount, &dpsCount);
-        if (!tankCount || !dpsCount)
-        {
-            result = creature;
+            if (count < DUE_MAX)
+            {
+                due[count] = DueOf(unit);
+                units[count++] = unit;
+            }
             return;
         }
-
-        for (Player* member : ReachRule::MembersInReach(bot))
+        if (word == Word::Danger)
         {
-            if (!member->IsAlive() || member == bot)
-                continue;
-
-            if (!PlayerbotAI::IsTank(member))
-                continue;
-
-            float distance = ServerFacade::instance().GetDistance2d(member, creature);
-            if (distance < minDistance)
-                minDistance = distance;
+            underBar = true;
+            return;
         }
+        if (word != Word::Target)
+            CombatTrace::Hold(botAI, ControlRules::WordName(word), spell, spellId, unit, danger,
+                              word == Word::Cast ? refusal : CombatTally::CastRefusal::None);
+    }
 
-        if (!result || minDistance > maxDistance)
+    // Under the danger bar one row with no unit; then the pick among the units due
+    Unit* Finish()
+    {
+        if (underBar)
+            CombatTrace::Hold(botAI, ControlRules::WordName(Word::Danger), spell, spellId, nullptr, danger,
+                              CombatTally::CastRefusal::None);
+        Unit* answer = nullptr;
+        if (!ended)
         {
-            result = creature;
-            maxDistance = minDistance;
+            std::size_t const best = ControlRules::Pick(std::span<ControlRules::Due const>(due.data(), count), grouped);
+            answer = best == ControlRules::NO_PICK ? nullptr : units[best];
         }
+        TracePick(answer);
+        return answer;
     }
 
 private:
-    std::string const spell;
-    float maxDistance;
+    // CF14d6's trace line (casttrace, grouped bots; once per pick, so once per update): combat_hold `pick`, reason the
+    // tool, value the danger, ref the attackers judged; mark: the mark's guid counter, minus the icon's counter when
+    // the group has the icon but `rti cc target` refused it, 0 for none; word: the mark's word (ControlRules::Word),
+    // +100 when the pick ended on it (a cooldown refusal), -1 not judged (not among the attackers), -2 the pick ended
+    // before it; answer: the pick's guid counter, 0 for none
+    void TracePick(Unit* answer)
+    {
+        if (!grouped || !TestConstraints::CombatTraced(botAI->testConstraints) || !WorldLog::Active())
+            return;
+
+        float markId = mark ? static_cast<float>(mark->GetGUID().GetCounter()) : 0.0f;
+        if (!mark)
+        {
+            std::string const rti = botAI->GetAiObjectContext()->GetValue<std::string>("rti cc")->Get();
+            int32 const index = RtiTargetValue::GetRtiIndex(rti);
+            if (index != -1)
+                if (ObjectGuid const icon = bot->GetGroup()->GetTargetIcon(index))
+                    markId = -static_cast<float>(icon.GetCounter());
+        }
+        float const word = markJudged ? static_cast<float>(markWord) + (markEnded ? 100.0f : 0.0f)
+                           : ended    ? -2.0f
+                                      : -1.0f;
+        WorldLogFormat::Alternatives alternatives{
+            {"mark", markId},
+            {"word", word},
+            {"answer", answer ? static_cast<float>(answer->GetGUID().GetCounter()) : 0.0f}};
+        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::CombatHold, "pick", spell, danger, alternatives, judged);
+    }
+
+    // HoldDue after each group of inputs: a field not read yet passes, so the answer is the first failing test read
+    Word Judge(Unit* unit)
+    {
+        ControlRules::HoldInput in;
+        in.marked = unit == mark;
+        in.isTarget = unit == target;
+        in.danger = danger;
+        in.healthBar = sPlayerbotAIConfig.MediumHealth;
+        Word word = ControlRules::HoldDue(in);
+        if (word != Word::None)
+            return word;
+
+        in.lands = GroupClaims::ControlLands(tool, unit, bot);
+        if (!in.lands)
+            return ControlRules::HoldDue(in);
+
+        in.occupied = trapReach > 0.0f && Occupied(unit);
+        if (in.occupied)
+            return ControlRules::HoldDue(in);
+
+        in.castOk = CastTest(botAI, spellId, unit, refusal);
+        if (!in.castOk)
+            return ControlRules::HoldDue(in);
+
+        if (!in.marked)
+        {
+            in.healthPct = unit->GetHealthPct();
+            in.heldByTank = HeldByTank(unit);
+            in.inPack = InPack(unit);
+            word = ControlRules::HoldDue(in);
+            if (word != Word::None)
+                return word;
+        }
+
+        CombatTarget::ControlOn const on = CombatTarget::ReadControl(unit);
+        in.controlled = ControlRules::ControlBlocks(on.present, on.leftMs, castMs);
+        in.dr = ReadDr(unit, drGroup);
+        in.claimed = grouped && GroupClaims::SeenControl(botAI, unit).claimed;
+        in.toolBreaks = toolBreaks;
+        in.dot = toolBreaks && (TakesDot(unit) || (trapReach > 0.0f && catchDot));
+        return ControlRules::HoldDue(in);
+    }
+
+    // A trap tool (CF.169 (2)): another enemy within the trap's reach of the bot, where it lies. In the same pass, once
+    // a pick, the trap's catch (CF.175): an enemy whose victim is the bot comes to the trap, so its damage over time
+    // is the trap's `dot` too
+    bool Occupied(Unit* unit)
+    {
+        if (!trapRead)
+        {
+            trapRead = true;
+            for (ObjectGuid const guid : botAI->GetAiObjectContext()->GetValue<GuidVector>("attackers")->RefGet())
+            {
+                Unit* const other = botAI->GetUnit(guid);
+                if (!other || !other->IsAlive())
+                    continue;
+                if (bot->IsWithinDist(other, trapReach))
+                    ++withinReach;
+                catchDot = catchDot || (other->GetVictim() == bot && TakesDot(other));
+            }
+        }
+        return ControlRules::Occupied(withinReach, bot->IsWithinDist(unit, trapReach));
+    }
+
+    // The unit's victim is a player of the bot's group, not the bot, who is a tank (CF.139 (3))
+    bool HeldByTank(Unit* unit) const
+    {
+        Unit* const victim = unit->GetVictim();
+        Player* const player = victim ? victim->ToPlayer() : nullptr;
+        return ControlRules::HeldByTank(grouped, player && bot->IsInSameRaidWith(player), victim == bot,
+                                        player && PlayerbotAI::IsTank(player));
+    }
+
+    // The old `aoe count` skip, the values read once a pick
+    bool InPack(Unit* unit)
+    {
+        if (!aoeRead)
+        {
+            aoeRead = true;
+            AiObjectContext* context = botAI->GetAiObjectContext();
+            aoeCount = context->GetValue<uint8>("aoe count")->Get();
+            if (aoeCount > 2)
+                aoe = context->GetValue<WorldLocation>("aoe position")->Get();
+        }
+        float const distance =
+            aoeCount > 2 ? ServerFacade::instance().GetDistance2d(unit, aoe.GetPositionX(), aoe.GetPositionY()) : 0.0f;
+        return ControlRules::InPackMiddle(aoeCount, distance, sPlayerbotAIConfig.AoeRadius);
+    }
+
+    // The pick's order (CF.139 (5)): lacking a tank or a damage dealer among its attackers, else the distance from the
+    // group's nearest tank; only a grouped bot reads them
+    ControlRules::Due DueOf(Unit* unit)
+    {
+        ControlRules::Due d;
+        d.marked = unit == mark;
+        if (!grouped || d.marked)
+            return d;
+
+        uint32 tankCount = 0;
+        uint32 dpsCount = 0;
+        GetPlayerCount(unit, &tankCount, &dpsCount);
+        d.lacksRole = !tankCount || !dpsCount;
+        if (d.lacksRole)
+            return d;
+
+        float minDistance = botAI->GetRange("spell");
+        for (Player* member : ReachRule::MembersInReach(bot))
+        {
+            if (!member->IsAlive() || member == bot || !PlayerbotAI::IsTank(member))
+                continue;
+            minDistance = std::min(minDistance, ServerFacade::instance().GetDistance2d(member, unit));
+        }
+        d.tankDistance = minDistance;
+        return d;
+    }
+
+    std::string const& spell;
+    Player* bot = nullptr;
+    uint32 spellId = 0;
+    SpellInfo const* tool = nullptr;
+    bool grouped = false;
+    bool ended = false;
+    Unit* mark = nullptr;
+    Unit* target = nullptr;
+    float danger = 0.0f;
+    uint32 castMs = 0;
+    DiminishingGroup drGroup = DIMINISHING_NONE;
+    bool toolBreaks = false;
+    float trapReach = 0.0f;  // a trap tool's reach (GroupClaims::TrapSpellOf), 0 for another tool
+    bool trapRead = false;
+    std::uint32_t withinReach = 0;
+    bool catchDot = false;  // an enemy whose victim is the bot carries a periodic damage aura (CF.175)
+    CombatTally::CastRefusal refusal = CombatTally::CastRefusal::None;
+    bool aoeRead = false;
+    uint8 aoeCount = 0;
+    WorldLocation aoe;
+    bool underBar = false;
+    uint32 judged = 0;
+    bool markJudged = false;
+    Word markWord = Word::None;
+    bool markEnded = false;
+    std::array<ControlRules::Due, DUE_MAX> due{};
+    std::array<Unit*, DUE_MAX> units{};
+    std::size_t count = 0;
 };
 
 Unit* CcTargetValue::Calculate()
 {
     FindTargetForCcStrategy strategy(botAI, qualifier);
-    return FindTarget(&strategy);
+    if (!strategy.Begin())
+        return nullptr;
+    FindTarget(&strategy);
+    return strategy.Finish();
+}
+
+// Relieve (CF14d, CF.151, CF.152): every attacker whose victim is a candidate is judged by ControlRules::ReliefDue in
+// its order, the inputs read only as far as the order reaches; a candidate passed over leaves its word in
+// combat_relieve (traced bots), the units due go to ControlRules::ReliefPick. A cast refused for its cooldown ends the
+// pick with no row (CF.149). A tool kept for casts (CF.318) relieves nobody while an attacker in its reach can cast
+class FindTargetForRelieveStrategy : public FindTargetStrategy
+{
+public:
+    FindTargetForRelieveStrategy(PlayerbotAI* botAI, std::string const& spell, bool keepForCasts)
+        : FindTargetStrategy(botAI), spell(spell), keepForCasts(keepForCasts)
+    {
+    }
+
+    // The tool, read once a pick; false: the bot knows no such spell or the tool relieves nothing (no pick, nothing
+    // written)
+    bool Begin()
+    {
+        bot = botAI->GetBot();
+        AiObjectContext* context = botAI->GetAiObjectContext();
+        spellId = context->GetValue<uint32>("spell id", spell)->Get();
+        tool = spellId ? sSpellMgr->GetSpellInfo(spellId) : nullptr;
+        if (!bot || !tool)
+            return false;
+
+        GroupClaims::ReliefEffects const relief = GroupClaims::ReliefOf(tool);
+        kind = ControlRules::ReliefKindOf(relief.stuns, relief.roots, relief.slows, GroupClaims::BreaksByDamage(tool));
+        if (kind == ControlRules::ReliefKind::None)
+            return false;
+
+        grouped = bot->GetGroup() != nullptr;
+        target = context->GetValue<Unit*>("current target")->Get();
+        castMs = tool->CalcCastTime(bot);
+        drGroup = GetDiminishingReturnsGroupForSpell(tool, false);
+        if (keepForCasts)
+            reach = std::max(tool->GetMaxRange(false, bot), NOMINAL_MELEE_RANGE);
+        return true;
+    }
+
+    void CheckAttacker(Unit* unit, ThreatManager* /*threatMgr*/) override
+    {
+        if (ended)
+            return;
+        Player* const victim = VictimOf(unit);
+        Word const word = Judge(unit, victim);
+        if (ControlRules::EndsPick(word, refusal == CombatTally::CastRefusal::Cooldown))
+        {
+            ended = true;
+            return;
+        }
+        if (word == Word::None)
+        {
+            if (count < DUE_MAX)
+            {
+                due[count] = ControlRules::ReliefCandidate{PlayerbotAI::IsHeal(victim), unit == target};
+                units[count++] = unit;
+            }
+            return;
+        }
+        if (word != Word::Target)
+            CombatTrace::Hold(botAI, ControlRules::WordName(word), spell, spellId, unit, 0.0f,
+                              word == Word::Cast ? refusal : CombatTally::CastRefusal::None,
+                              CombatTrace::PassRow::Relieve);
+    }
+
+    Unit* Finish()
+    {
+        if (ended)
+            return nullptr;
+        std::size_t const best =
+            ControlRules::ReliefPick(std::span<ControlRules::ReliefCandidate const>(due.data(), count));
+        return best == ControlRules::NO_PICK ? nullptr : units[best];
+    }
+
+private:
+    // The attacker's victim when it is the bot or a player of its group on its map (CF.151 (1)), else none
+    Player* VictimOf(Unit* unit) const
+    {
+        Unit* const victim = unit->GetVictim();
+        Player* const player = victim ? victim->ToPlayer() : nullptr;
+        if (!player)
+            return nullptr;
+        bool const ours =
+            player == bot || (grouped && player->GetMap() == bot->GetMap() && bot->IsInSameRaidWith(player));
+        return ours ? player : nullptr;
+    }
+
+    // ReliefDue after each group of inputs: a field not read yet passes, so the answer is the first failing test read
+    Word Judge(Unit* unit, Player* victim)
+    {
+        ControlRules::ReliefInput in;
+        in.kind = kind;
+        in.victimOk = ControlRules::ReliefVictim(victim != nullptr, victim && PlayerbotAI::IsTank(victim));
+        in.onItsWay = true;
+        Word word = ControlRules::ReliefDue(in);
+        if (word != Word::None)
+            return word;
+
+        in.lands = GroupClaims::ReliefLands(tool, unit, bot);
+        if (!in.lands)
+            return ControlRules::ReliefDue(in);
+
+        in.castOk = CastTest(botAI, spellId, unit, refusal);
+        if (!in.castOk)
+            return ControlRules::ReliefDue(in);
+
+        bool const snare = kind == ControlRules::ReliefKind::Snare;
+        if (snare)
+        {
+            in.onItsWay = ControlRules::OnItsWay(unit->isMoving(), unit->IsWithinMeleeRange(victim));
+            if (!in.onItsWay)
+                return ControlRules::ReliefDue(in);
+        }
+
+        CombatTarget::ControlOn const on = CombatTarget::ReadControl(unit);
+        in.controlled = ControlRules::ControlBlocks(on.present, on.leftMs, castMs);
+        in.anySnare =
+            snare && (unit->HasAuraType(SPELL_AURA_MOD_ROOT) || unit->HasAuraType(SPELL_AURA_MOD_DECREASE_SPEED));
+        word = ControlRules::ReliefDue(in);
+        if (word != Word::None)
+            return word;
+
+        in.dr = ReadDr(unit, drGroup);
+        in.claimed = grouped && GroupClaims::SeenControl(botAI, unit).claimed;
+        word = ControlRules::ReliefDue(in);
+        if (word != Word::None || !keepForCasts)
+            return word;
+        in.kept = ControlRules::KeptForCasts(true, CasterInReach());
+        return ControlRules::ReliefDue(in);
+    }
+
+    // An attacker alive, in the tool's reach as the interrupt pick reads it, with mana (CF.318); read once a pick
+    bool CasterInReach()
+    {
+        if (casterRead)
+            return caster;
+        casterRead = true;
+        for (ObjectGuid const guid : botAI->GetAiObjectContext()->GetValue<GuidVector>("attackers")->RefGet())
+        {
+            Unit* const unit = botAI->GetUnit(guid);
+            if (unit && unit->IsAlive() && bot->IsWithinCombatRange(unit, reach) && unit->GetPower(POWER_MANA) > 0)
+            {
+                caster = true;
+                break;
+            }
+        }
+        return caster;
+    }
+
+    std::string const& spell;
+    bool const keepForCasts;
+    float reach = 0.0f;
+    bool casterRead = false;
+    bool caster = false;
+    Player* bot = nullptr;
+    uint32 spellId = 0;
+    SpellInfo const* tool = nullptr;
+    ControlRules::ReliefKind kind = ControlRules::ReliefKind::None;
+    bool grouped = false;
+    bool ended = false;
+    Unit* target = nullptr;
+    uint32 castMs = 0;
+    DiminishingGroup drGroup = DIMINISHING_NONE;
+    CombatTally::CastRefusal refusal = CombatTally::CastRefusal::None;
+    std::array<ControlRules::ReliefCandidate, DUE_MAX> due{};
+    std::array<Unit*, DUE_MAX> units{};
+    std::size_t count = 0;
+};
+
+Unit* RelieveTargetValue::Calculate()
+{
+    // CF.151 (5): in a flight the flight's aim, nothing judged
+    if (Awareness::Fleeing(botAI))
+        return SnareTargetValue::FlightAim(botAI);
+
+    FindTargetForRelieveStrategy strategy(botAI, qualifier, keepForCasts);
+    if (!strategy.Begin())
+        return nullptr;
+    FindTarget(&strategy);
+    return strategy.Finish();
+}
+
+bool UsesTimeValue::Get()
+{
+    uint32 const now = static_cast<uint32>(GameTime::GetGameTimeMS().count());
+    if (read && stampMs == now)
+        return value;
+    read = true;
+    stampMs = now;
+    return CalculatedValue<bool>::Get();
+}
+
+static_assert(ControlRules::HealsOutOfCombat(CLASS_PALADIN) && ControlRules::HealsOutOfCombat(CLASS_PRIEST) &&
+                  ControlRules::HealsOutOfCombat(CLASS_SHAMAN) && ControlRules::HealsOutOfCombat(CLASS_DRUID),
+              "OUT_OF_COMBAT_HEALERS holds the core's class ids");
+
+bool UsesTimeValue::Calculate()
+{
+    // A heal due in the time (CF.187): the patient below AlmostFull, and the bot or a living member of its group on
+    // its map heals out of combat
+    if (!patientHealth)
+        patientHealth = context->GetValue<uint8>("health", "party member to heal");
+    float const patientPct = static_cast<float>(patientHealth->Get());
+    float const almostFull = static_cast<float>(sPlayerbotAIConfig.AlmostFullHealth);
+    bool healerNear = false;
+    if (patientPct < almostFull)
+    {
+        std::array<uint8, MAXRAIDSIZE> members{};
+        std::size_t count = 0;
+        if (!ControlRules::HealsOutOfCombat(bot->getClass()))
+            if (Group* const group = bot->GetGroup())
+                for (GroupReference* ref = group->GetFirstMember(); ref && count < members.size(); ref = ref->next())
+                {
+                    Player* const member = ref->GetSource();
+                    if (member && member != bot && ReachRule::InReach(bot, member) && member->IsAlive())
+                        members[count++] = member->getClass();
+                }
+        healerNear = ControlRules::HealerNear(bot->getClass(), std::span<uint8 const>(members.data(), count));
+    }
+
+    // A bandage: item use's own need, offer and ChannelHeld
+    ItemUse::UsableEntry const* const offered = ItemUse::OfferedEntry(botAI, ItemUse::FightOffer(botAI));
+    bool const bandage = offered && offered->channeled && offered->kind == ItemUse::Kind::Heal;
+
+    return ControlRules::UsesTime(patientPct, almostFull, healerNear, bandage);
 }

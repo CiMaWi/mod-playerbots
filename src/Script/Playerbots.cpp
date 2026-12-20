@@ -23,6 +23,7 @@
 #include "BotTraitMgr.h"
 #include "BotTravel.h"
 #include "BotWatch.h"
+#include "EarnFeed.h"
 #include "BridgeNameIndex.h"
 #include "CcTacticStrategy.h"
 #include "CombatRecord.h"
@@ -395,6 +396,8 @@ public:
 
     void OnPlayerMoneyChanged(Player* player, int32& amount) override
     {
+        EarnFeed::OnMoney(player, amount);  // economy EC4: the bot's income record (O(1), bots only)
+
         // Playerbots.ArenaOnly.Enable: a test bot's money should not change outside its matches; one line per change
         // (rare), so the cause of any change shows in the log
         if (!sPlayerbotAIConfig.ArenaOnly.Enable || !amount || !sRandomPlayerbotMgr.IsRandomBot(player))
@@ -892,6 +895,7 @@ public:
         BotStores::RegisterForget("pvp gear", [](uint32 guid) { PvpGearMgr::Instance().ForgetBot(guid); });
         Awareness::LoadGraveSides();  // AW38a: which side may use each grave, one query before any bot dies
         BotProfessionMgr::instance().Load();  // One query for all rows, before any bot logs in; registers its forget
+        EarnFeed::Load();                     // The bots' income records (economy EC4): the same
         // The shipped travel graph loads on its own thread and never delays the world; IsReady() tells users
         // Route searches run on the route service's own workers; it refuses requests until the graph is ready
         if (sPlayerbotAIConfig.Enabled)

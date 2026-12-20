@@ -220,6 +220,16 @@
             "success": "cast-break selftest: \\d+ passed, 0 failed"
         },
         {
+            "file": "leap-landing-selftest.cpp",
+            "includes": [
+                "src/Ai/Base/Util"
+            ],
+            "flags": [
+                "/O2"
+            ],
+            "success": "leap-landing selftest: (\\d+)/\\1 checks passed"
+        },
+        {
             "file": "engine-rules-selftest.cpp",
             "includes": [
                 "src/Bot/Engine"
@@ -358,11 +368,31 @@
             "success": "earn-rules: \\d+ passed, 0 failed"
         },
         {
+            "file": "earn-record-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Rpg",
+                "src/Bot",
+                "src/Bot/Debug"
+            ],
+            "success": "earn-record: \\d+ passed, 0 failed"
+        },
+        {
             "file": "enthusiasm-selftest.cpp",
             "includes": [
                 "src/Ai/World/Pvp"
             ],
             "success": "\\d+ passed, 0 failed"
+        },
+        {
+            "file": "rate-shift-selftest.cpp",
+            "includes": [
+                "src/Ai/Item",
+                "src/Ai/World/Rpg",
+                "src/Bot",
+                "src/Mgr/Travel",
+                "src/Ai/Awareness"
+            ],
+            "success": "rate-shift: \\d+ passed, 0 failed"
         },
         {
             "file": "errand-trips-selftest.cpp",
@@ -392,6 +422,17 @@
             "success": "\\d+ passed, 0 failed"
         },
         {
+            "file": "fight-danger-selftest.cpp",
+            "includes": [
+                "src/Ai/Item",
+                "src/Ai/World/Rpg",
+                "src/Bot",
+                "src/Mgr/Travel",
+                "src/Ai/Awareness"
+            ],
+            "success": "fight-danger: \\d+ passed, 0 failed"
+        },
+        {
             "file": "fight-enthusiasm-selftest.cpp",
             "includes": [
                 "src/Ai/World/Pvp"
@@ -415,7 +456,8 @@
         {
             "file": "threat-rules-selftest.cpp",
             "includes": [
-                "src/Ai/Base/Value"
+                "src/Ai/Base/Value",
+                "src/Bot/Engine/Table"
             ],
             "success": "\\d+ passed, 0 failed"
         },
@@ -527,6 +569,85 @@
                 "src/Bot"
             ],
             "success": "group-purpose: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "group-claims-selftest.cpp",
+            "includes": [
+                "src/Bot/Engine",
+                "src/Util",
+                "{core}/src/common"
+            ],
+            "success": "group-claims: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "area-rules-selftest.cpp",
+            "includes": [
+                "src/Bot/Engine",
+                "src/Bot/Engine/Table"
+            ],
+            "success": "area-rules: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "pet-rules-selftest.cpp",
+            "includes": [
+                "src/Bot/Engine"
+            ],
+            "success": "pet-rules: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "control-rules-selftest.cpp",
+            "includes": [
+                "src/Bot/Engine",
+                "src/Ai/Item",
+                "src/Ai/World/Rpg",
+                "src/Bot",
+                "src/Mgr/Travel",
+                "src/Ai/Awareness"
+            ],
+            "success": "control-rules: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "heal-rules-selftest.cpp",
+            "includes": [
+                "src/Bot/Engine",
+                "src/Ai/Item",
+                "src/Ai/World/Rpg",
+                "src/Bot",
+                "src/Mgr/Travel",
+                "src/Ai/Awareness"
+            ],
+            "success": "heal-rules: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "cooldown-rules-selftest.cpp",
+            "includes": [
+                "src/Ai/Base/Table",
+                "src/Bot/Engine/Table"
+            ],
+            "success": "cooldown-rules: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "defensive-rules-selftest.cpp",
+            "includes": [
+                "src/Ai/Base/Table",
+                "src/Bot/Engine/Table"
+            ],
+            "success": "defensive-rules: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "free-rules-selftest.cpp",
+            "includes": [
+                "src/Ai/Base/Table",
+                "src/Bot/Engine/Table"
+            ],
+            "success": "free-rules: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "dispel-rules-selftest.cpp",
+            "includes": [
+                "src/Bot/Engine"
+            ],
+            "success": "dispel-rules: \\d+ passed, 0 failed"
         },
         {
             "file": "assembly-rules-selftest.cpp",
@@ -1124,6 +1245,17 @@
             "success": "stand: \\d+ passed, 0 failed"
         },
         {
+            "file": "perf-monitor-selftest.cpp",
+            "includes": [
+                "tests/stubs/perf-monitor",
+                "src/Bot/Debug"
+            ],
+            "flags": [
+                "/D_CRT_SECURE_NO_WARNINGS"
+            ],
+            "success": "perf-monitor: \\d+ passed, 0 failed"
+        },
+        {
             "file": "stall-record-selftest.cpp",
             "includes": [
                 "src/Bot/Debug"
@@ -1211,6 +1343,16 @@
             "success": "counterexamples: 0[\\s\\S]*steering-rules: \\d+ passed, 0 failed"
         },
         {
+            "file": "fight-place-selftest.cpp",
+            "includes": [
+                "src/Ai/Steering"
+            ],
+            "flags": [
+                "/O2"
+            ],
+            "success": "counterexamples: 0[\\s\\S]*fight-place: \\d+ passed, 0 failed"
+        },
+        {
             "file": "strength-selftest.cpp",
             "includes": [
                 "src/Ai/World/Rpg"
@@ -1296,6 +1438,7 @@
             "includes": [
                 "src/Bot/Engine/Table",
                 "tests/stubs/table",
+                "src/Ai/Base/Value",
                 "src/Ai/Class/Dk/Table",
                 "src/Ai/Class/Druid/Table",
                 "src/Ai/Class/Hunter/Table",

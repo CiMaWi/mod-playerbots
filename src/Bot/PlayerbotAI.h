@@ -55,6 +55,10 @@ namespace CombatRecord
 {
 struct State;  // CombatRecord.h
 }
+namespace GroupClaims
+{
+class Store;  // GroupClaims.h
+}
 class ReactionEngine;
 class Gameobject;
 class Item;
@@ -858,6 +862,9 @@ public:
     std::unique_ptr<Awareness::Store> awareness;
     // The steering layer's list, clock and order (Steering.h), at its first entries; not saved
     std::unique_ptr<Steering::Store> steering;
+    // The group's claims (GroupClaims.h, CF.125): the bot's presses that claim a cast or a unit, made at its first such
+    // press; a reader never makes it; not saved
+    std::unique_ptr<GroupClaims::Store> groupClaims;
     std::unordered_set<uint32> countedQuestCompletions;
     void RecordQuestAccepted(uint32 questId);
     void RecordQuestCompleted(uint32 questId);

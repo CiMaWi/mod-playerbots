@@ -14,6 +14,7 @@
 #include "BankMailConfig.h"
 #include "BankMailService.h"
 #include "BankMailState.h"
+#include "EarnFeed.h"
 #include "EventLog.h"
 #include "GameObject.h"
 #include "GameTime.h"
@@ -255,6 +256,8 @@ bool QueueMarkRead(Player* bot, ObjectGuid const& mailbox, uint32 mailId)
 
 bool QueueTakeMoney(Player* bot, ObjectGuid const& mailbox, uint32 mailId)
 {
+    // An auction sale's money is income when the take pays it (economy EC4); the hook does not see the mail
+    EarnFeed::NoteTake(bot, bot ? bot->GetMail(mailId) : nullptr);
     return Queue(bot, CMSG_MAIL_TAKE_MONEY, mailbox, mailId, std::nullopt);
 }
 

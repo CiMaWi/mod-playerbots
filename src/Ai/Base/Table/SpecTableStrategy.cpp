@@ -100,12 +100,13 @@ SpecTableStrategy::SpecTableStrategy(PlayerbotAI* botAI, spec::TableView table)
 void SpecTableStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
 {
     CombatStrategy::InitTriggers(triggers);
-    // The role nodes: one an option adds goes through "spec role", due only while the option is on (InitTriggers runs
-    // before the engine is the bot's combat engine, so it cannot ask the option here)
+    // The role nodes: an extra role's goes through "spec role" (an option's is due only while the option is on, which
+    // InitTriggers cannot ask: it runs before the engine is the bot's combat engine); the engine ends a reach it
+    // granted when it is no longer due (CF.120)
     std::vector<spec::RoleNodeEntry> const roleNodes = spec::RoleNodes(table);
     for (size_t k = 0; k < roleNodes.size(); ++k)
     {
-        std::string const trigger = roleNodes[k].option.empty()
+        std::string const trigger = !roleNodes[k].extra
                                         ? RoleNodeTrigger(table, roleNodes[k].node, roleNodes[k].trigger)
                                         : std::string(spec::ROLE_TRIGGER) + "::" + spec::RowQualifier(table.name, k);
         triggers.push_back(new TriggerNode(trigger, {RoleNodeAction(roleNodes[k].node)}));

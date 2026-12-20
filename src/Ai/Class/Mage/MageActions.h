@@ -286,23 +286,10 @@ public:
     CastRemoveCurseAction(PlayerbotAI* botAI) : CastCureSpellAction(botAI, "remove curse") {}
 };
 
-class CastRemoveLesserCurseAction : public CastCureSpellAction
-{
-public:
-    CastRemoveLesserCurseAction(PlayerbotAI* botAI) : CastCureSpellAction(botAI, "remove lesser curse") {}
-};
-
 class CastRemoveCurseOnPartyAction : public CurePartyMemberAction
 {
 public:
     CastRemoveCurseOnPartyAction(PlayerbotAI* botAI) : CurePartyMemberAction(botAI, "remove curse", DISPEL_CURSE) {}
-};
-
-class CastRemoveLesserCurseOnPartyAction : public CurePartyMemberAction
-{
-public:
-    CastRemoveLesserCurseOnPartyAction(PlayerbotAI* botAI)
-        : CurePartyMemberAction(botAI, "remove lesser curse", DISPEL_CURSE) {}
 };
 
 // Damage and Debuff Actions

@@ -1448,6 +1448,7 @@ struct Counted
     // a walk there and on can be shorter than the walk straight on); 1: the graph's own
     float scale{1.0f};
     Place bot{};
+    std::uint32_t expanded{0};  // logic cost LG5: the nodes the searches settled, summed
 
     NodeRoute::Search Search()
     {
@@ -1455,10 +1456,15 @@ struct Counted
         {
             ++calls;
             if (scale == 1.0f || (from.map == bot.map && from.x == bot.x && from.y == bot.y && from.z == bot.z))
-                return CostsAt(*graph, from, boundSeconds, transport);
+            {
+                TravelRoute::NodeCosts same = CostsAt(*graph, from, boundSeconds, transport);
+                expanded += same.expandedNodes;
+                return same;
+            }
             TravelRoute::NodeCosts costs = CostsAt(*graph, from, boundSeconds / scale, transport);
             for (float& seconds : costs.seconds)
                 seconds = std::isfinite(seconds) ? seconds * scale : seconds;
+            expanded += costs.expandedNodes;
             return costs;
         };
     }
@@ -1641,6 +1647,10 @@ void FieldThenHandIn()
     Counted counted{&f.world.graph};
     NodeRoute::Plan const plan =
         NodeRoute::Build(f.world.graph, *f.world.targets, f.index, f.needs, ask, counted.Search());
+    // Logic cost LG5: the meter's expanded nodes are the searches' own, and every search asked is counted
+    Check(meter.searches >= 1 && meter.searches == counted.calls && meter.expanded > 0 &&
+              meter.expanded == counted.expanded && meter.listedRead > 0,
+          "route: the meter counts the searches asked, the nodes they settled and the listed nodes read");
     double const walk = 200.0 / 7.0 / 60.0;
     double const far = 500.0 / 7.0 / 60.0;
     Check(plan.stops.size() == 3, "route: wolves, the NPC, then the boars: three orders: " + RouteText(plan));
@@ -5067,15 +5077,18 @@ void GoalRouteTakes()
               std::any_of(plan.ranked.options.begin(), plan.ranked.options.end(), IsRouteOption),
           "goals: the wolves' node, then the hand-in and the take at the NPC's, offered as the route's option: " +
               GoalText(plan.route, plan.ranked));
-    std::vector<std::string> const parts = {GoalRoute::PART_NEEDS, GoalRoute::PART_STOPS,  GoalRoute::PART_SEARCH,
-                                            GoalRoute::PART_LIST,  GoalRoute::PART_OFFERS, GoalRoute::PART_CHOOSE};
+    std::vector<std::string> const parts = {GoalRoute::PART_NEEDS,    GoalRoute::PART_STOPS,    GoalRoute::PART_SEARCH,
+                                            GoalRoute::PART_LIST,     GoalRoute::PART_OFFERS,   GoalRoute::PART_CHOOSE,
+                                            GoalRoute::PART_SEARCHES, GoalRoute::PART_EXPANDED, GoalRoute::PART_LISTED,
+                                            GoalRoute::PART_HANDIN};
     std::printf(
         "info: goals: a build asked %u takes, %u searches, %u needs listed, %u priced, %u offers, %u "
         "candidates\n",
         meter.takes, meter.searches, meter.listed, meter.priced, meter.offers, meter.candidates);
     Check(names == parts && meter.takes == 1 && meter.searches == plan.route.walkCalls && meter.searches >= 2 &&
               meter.offers > 0 && plan.route.unreached.empty(),
-          "goals: the build's six parts reported once each; the meter counts its searches, offers and the take asked");
+          "goals: the build's six parts and four counts reported once each; the meter counts its searches, offers and "
+          "the take asked");
 
     Goals::Situation gaveUp = situation;
     gaveUp.givenUpQuests = {91};

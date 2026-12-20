@@ -80,11 +80,12 @@ inline std::uint64_t ReserveBeforeProfession(UpkeepNeeds::NeedList const& list)
                                list.reserveRepair + list.reserveStock + list.reserveTraining + list.reserveRiding);
 }
 
-// The planner's own measures for the path: the need factor against that reserve, a minute at the band's rate
-inline Materials::Rates RatesOf(Snapshot const& snapshot, std::uint64_t reserve)
+// The planner's own measures for the path: the need factor against that reserve at the bot's e (its NeedRates'), a
+// minute at the band's rate
+inline Materials::Rates RatesOf(Snapshot const& snapshot, std::uint64_t reserve, float earnCopperPerMinute)
 {
     Planner::Goals::Weights const weights = Planner::Goals::FromTraits(snapshot);
-    Planner::Goals::Need const need = Planner::Goals::NeedFor(snapshot, weights, reserve);
+    Planner::Goals::Need const need = Planner::Goals::NeedFor(snapshot, weights, reserve, earnCopperPerMinute);
     Materials::Rates rates;
     rates.exchange = need.exchange;
     rates.factor = need.factor;
@@ -103,7 +104,7 @@ inline bool IsProfession(std::uint16_t skill)
 // The path's bot from its snapshot. categories: the totem categories its tools cover (the caller reads the store)
 inline SkillPath::PathBot BotOf(Snapshot const& snapshot, SkillPath::PathInputs const& inputs,
                                 UpkeepNeeds::NeedList const& base, std::vector<ZoneBracket> const& zones,
-                                std::vector<std::uint32_t> const& categories)
+                                std::vector<std::uint32_t> const& categories, float earnCopperPerMinute)
 {
     SkillPath::PathBot bot;
     bot.level = snapshot.level;
@@ -111,7 +112,7 @@ inline SkillPath::PathBot BotOf(Snapshot const& snapshot, SkillPath::PathInputs 
     bot.cls = snapshot.cls;
     std::uint64_t const reserve = ReserveBeforeProfession(base);
     bot.money = snapshot.money > reserve ? snapshot.money - reserve : 0;
-    bot.rates = RatesOf(snapshot, reserve);
+    bot.rates = RatesOf(snapshot, reserve, earnCopperPerMinute);
     for (ZoneBracket const& zone : zones)
         if (Plays(zone, snapshot.level))
         {
@@ -318,9 +319,10 @@ inline SkillPath::SecondChoice SecondOf(Snapshot const& snapshot, SkillPath::Pat
 }
 
 // Short of gold: money below the reserve before the professions (the need factor's own test, NeedFor)
-inline bool ShortOfGold(Snapshot const& snapshot, UpkeepNeeds::NeedList const& base)
+inline bool ShortOfGold(Snapshot const& snapshot, UpkeepNeeds::NeedList const& base, float earnCopperPerMinute)
 {
-    return Planner::Goals::NeedFor(snapshot, Planner::Goals::FromTraits(snapshot), ReserveBeforeProfession(base))
+    return Planner::Goals::NeedFor(snapshot, Planner::Goals::FromTraits(snapshot), ReserveBeforeProfession(base),
+                                   earnCopperPerMinute)
         .shortOfReserve;
 }
 
@@ -446,24 +448,43 @@ inline Planner::Goals::CraftQueue SessionCraftOf(SkillPath::Path const& path, Re
                                                  Snapshot const& snapshot)
 {
     Planner::Goals::CraftQueue queue;
+    // Economy EC2: the first craft passed over names why the queue offers none (a log field; the choice is unchanged)
+    SessionRules::Cause skipped = SessionRules::Cause::None;
+    auto const skip = [&skipped](SessionRules::Cause cause)
+    {
+        if (skipped == SessionRules::Cause::None)
+            skipped = cause;
+    };
     for (SkillPath::Craft const& craft : path.queue)
     {
         Recipes::Recipe const* recipe = craft.source ? nullptr : index.RecipeOf(craft.spell);
-        if (!recipe || recipe->focus || recipe->effect == Recipes::Effect::Enchant || !recipe->skill ||
-            !std::binary_search(snapshot.knownRecipes.begin(), snapshot.knownRecipes.end(),
-                                Recipes::CastSpell(craft.spell)))
+        if (!recipe || recipe->focus || recipe->effect == Recipes::Effect::Enchant || !recipe->skill)
             continue;
+        if (!std::binary_search(snapshot.knownRecipes.begin(), snapshot.knownRecipes.end(),
+                                Recipes::CastSpell(craft.spell)))
+        {
+            skip(SessionRules::Cause::NoRecipe);
+            continue;
+        }
         std::uint32_t casts = std::max<std::uint32_t>(craft.casts, 1);
+        std::uint32_t lacked = 0;
         for (Recipes::ItemCount const& reagent : recipe->reagents)
             if (reagent.count)
             {
                 auto const held = std::find_if(snapshot.materials.begin(), snapshot.materials.end(),
                                                [&reagent](Planner::MaterialHeld const& material)
                                                { return material.item == reagent.item; });
-                casts = std::min(casts, held == snapshot.materials.end() ? 0u : held->bags / reagent.count);
+                std::uint32_t const each = held == snapshot.materials.end() ? 0u : held->bags / reagent.count;
+                if (!each && !lacked)
+                    lacked = reagent.item;
+                casts = std::min(casts, each);
             }
         if (!casts)
+        {
+            SkillPath::Material const* material = lacked ? SkillPath::MaterialOf(path, lacked) : nullptr;
+            skip(material && material->source ? SessionRules::Cause::MaterialPlanned : SessionRules::Cause::NoMaterial);
             continue;
+        }
         auto const skill = std::find_if(snapshot.skills.begin(), snapshot.skills.end(),
                                         [recipe](Planner::Skill const& held) { return held.id == recipe->skill; });
         queue.worth = static_cast<float>(SkillPath::QueueWorth(path));
@@ -478,6 +499,7 @@ inline Planner::Goals::CraftQueue SessionCraftOf(SkillPath::Path const& path, Re
                 : SessionRules::CraftPoints(skill->value, skill->max, recipe->yellow, recipe->grey, casts);
         return queue;
     }
+    queue.cause = SkillPath::QueueCause(path, skipped);
     return queue;
 }
 
@@ -505,12 +527,13 @@ inline Computed Compute(Snapshot const& snapshot, Planner::UpkeepIndex const& up
     Clock::time_point const started = Clock::now();
     computed.needs = UpkeepNeeds::ComputeNeeds(snapshot, upkeep, base);
     Clock::time_point const needed = Clock::now();
-    SkillPath::PathBot bot = BotOf(snapshot, inputs, computed.needs, zones, categories);
+    SkillPath::PathBot bot = BotOf(snapshot, inputs, computed.needs, zones, categories, rates.earnCopperPerMinute);
     std::vector<SessionRules::SkillState> session = FillReferences(bot, world, snapshot.zone);  // WPC29
     bot.climbs = SessionClimbs(session, inputs);                                                // WPC29f
     computed.path = SkillPath::Weigh(bot, world);
     computed.path.session = std::move(session);
-    computed.path.second = SecondOf(snapshot, bot, ShortOfGold(snapshot, computed.needs), rates.gathererLevel, world);
+    computed.path.second = SecondOf(snapshot, bot, ShortOfGold(snapshot, computed.needs, rates.earnCopperPerMinute),
+                                    rates.gathererLevel, world);
     Clock::time_point const weighed = Clock::now();
     computed.needs = UpkeepNeeds::ComputeNeeds(snapshot, upkeep, WithPath(base, computed.path));
     computed.needsMicros = micros(started, needed) + micros(weighed, Clock::now());

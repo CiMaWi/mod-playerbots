@@ -259,20 +259,6 @@ void PullStrategy::InitMultipliers(std::vector<Multiplier*>& multipliers)
     multipliers.push_back(new MagePullMultiplier(botAI, action));
 }
 
-void PossibleAddsStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
-{
-    Strategy::InitTriggers(triggers);
-
-    triggers.push_back(
-        new TriggerNode(
-            "possible adds",
-            {
-                NextAction("flee with pet", 60)
-            }
-        )
-    );
-}
-
 void PullBackStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
 {
     Strategy::InitTriggers(triggers);

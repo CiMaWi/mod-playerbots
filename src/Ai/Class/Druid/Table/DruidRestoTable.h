@@ -56,7 +56,7 @@ inline constexpr auto RestoRows = spec::Rows(
     spec::Heal("regrowth on party", HealthTier::AlmostFull),
     // Rotation
     CcRows, GraspRow, RebirthRow, spec::Recover("innervate", spec::ManaTier::Medium), HurricaneRows,
-    spec::Proc("lifebloom on main tank", "clearcasting"),
+    race::RaceCooldownRows, spec::Proc("lifebloom on main tank", "clearcasting", Subject::Party),
     // option "blanketing": Wild Growth, then Rejuvenation, on a group member without it
     spec::Renewal("wild growth blanket", Subject::Party).Instead("wild growth blanket").Option("blanketing"),
     spec::Renewal("rejuvenation blanket", Subject::Party).Instead("rejuvenation blanket").Option("blanketing"),
