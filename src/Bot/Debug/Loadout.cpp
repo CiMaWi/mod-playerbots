@@ -14,8 +14,13 @@
 #include <vector>
 
 #include "Battleground.h"
+#include "BotStores.h"
+#include "CharacterCache.h"
 #include "Chat.h"
+#include "LabCopies.h"
 #include "LoadoutRules.h"
+#include "LoadoutStore.h"
+#include "LoadoutStoreRules.h"
 #include "LoadoutSwap.h"
 #include "Map.h"
 #include "ObjectAccessor.h"
@@ -395,11 +400,116 @@ void Login(ChatHandler* handler, Player* bot)
                              StepName(steps[1]));
 }
 
+// The slots a store or restore verb names: <slot> or all (the given list)
+bool SlotsOf(std::vector<std::string> const& rest, std::vector<uint8> const& all, std::vector<uint8>& slots)
+{
+    if (rest.empty())
+        return false;
+
+    if (rest[0] == "all")
+    {
+        slots = all;
+        return true;
+    }
+
+    int const slot = std::atoi(rest[0].c_str());
+    if (slot < 0 || slot >= LoadoutStoreRules::SLOTS || std::to_string(slot) != rest[0])
+        return false;
+
+    slots.push_back(uint8(slot));
+    return true;
+}
+
+std::string SlotList(std::vector<uint8> const& slots)
+{
+    std::string text;
+    for (uint8 const slot : slots)
+        text += (text.empty() ? "" : ",") + std::to_string(slot);
+
+    return text.empty() ? "none" : text;
+}
+
+// store|restore <bot> <slot>|all (WLO4, test-only): `LOADOUT check <bot>: ok|error, <verb> done=<n> slots=<list>
+// refused=<slot>:<reason>,..`; error when a slot was refused or none was named
+void StoreOrRestore(ChatHandler* handler, Player* bot, std::string const& verb, std::vector<std::string> const& rest)
+{
+    bool const store = verb == "store";
+    std::vector<uint8> worn;
+    for (uint8 slot = 0; slot < LoadoutStoreRules::SLOTS; ++slot)
+        if (bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot))
+            worn.push_back(slot);
+
+    std::vector<uint8> slots;
+    if (!SlotsOf(rest, store ? worn : LoadoutStore::StoredSlots(bot, 0), slots))
+    {
+        handler->PSendSysMessage("LOADOUT check {}: error, {} needs <slot 0-18>|all", bot->GetName(), verb);
+        return;
+    }
+
+    std::vector<uint8> done;
+    std::string refused;
+    for (uint8 const slot : slots)
+    {
+        std::string const refusal = store ? LoadoutStore::Store(bot, slot) : LoadoutStore::Restore(bot, 0, slot);
+        if (refusal.empty())
+            done.push_back(slot);
+        else
+            refused += (refused.empty() ? "" : ",") + std::to_string(slot) + ":" + refusal;
+    }
+
+    bool const ok = !done.empty() && refused.empty();
+    handler->PSendSysMessage("LOADOUT check {}: {}, {} done={} slots={} refused={}", bot->GetName(),
+                             ok ? "ok" : "error", verb, done.size(), SlotList(done),
+                             refused.empty() ? "none" : refused);
+}
+
+// items <bot> [<slot>] (WLO4): a count line, then one line per worn or stored item
+void Items(ChatHandler* handler, Player* bot, std::vector<std::string> const& rest)
+{
+    int32 const slot = rest.empty() ? -1 : std::atoi(rest[0].c_str());
+    std::vector<std::string> const lines = LoadoutStore::ItemLines(bot, slot);
+    uint32 const stored = uint32(LoadoutStore::StoredSlots(bot, 0).size());
+    handler->PSendSysMessage("LOADOUT items {}: count={} stored={}", bot->GetName(), lines.size(), stored);
+    for (std::string const& line : lines)
+        handler->PSendSysMessage("LOADOUT items {}: {}", bot->GetName(), line);
+}
+
+// delete <bot> (WLO4, test-only): an offline random bot's complete delete (BotStores::Delete, as a retire): `LOADOUT
+// check <bot>: ok|error, delete guid=<n> stored=<rows>`
+bool DeleteOffline(ChatHandler* handler, std::string const& name)
+{
+    ObjectGuid const guid = sCharacterCache->GetCharacterGuidByName(name);
+    if (guid.IsEmpty())
+    {
+        handler->SendErrorMessage("LOADOUT check {}: error, delete: no such character", name);
+        return false;
+    }
+
+    if (ObjectAccessor::FindConnectedPlayer(guid))
+    {
+        handler->SendErrorMessage("LOADOUT check {}: error, delete: online", name);
+        return false;
+    }
+
+    uint32 const account = sCharacterCache->GetCharacterAccountIdByGuid(guid);
+    if (!sPlayerbotAIConfig.IsInRandomAccountList(account))
+    {
+        handler->SendErrorMessage("LOADOUT check {}: error, delete: not a random bot's character", name);
+        return false;
+    }
+
+    uint32 const stored = LoadoutStore::StoredCount(guid.GetCounter());
+    BotStores::Delete(guid.GetCounter(), account);
+    handler->PSendSysMessage("LOADOUT check {}: ok, delete guid={} stored={}", name, guid.GetCounter(), stored);
+    return true;
+}
+
 void Usage(ChatHandler* handler)
 {
     handler->SendErrorMessage(
         "Usage: playerbots loadout show <bot> | check <bot> [<level>] | rank <bot> | reset <bot> [<g1> <g2>] | stamp "
-        "<bot> <1|2> cap <n> | pvpspec <bot> <n>|other | swap <bot> pvp|pve | context <bot> [prep] | login <bot>");
+        "<bot> <1|2> cap <n> | pvpspec <bot> <n>|other | swap <bot> pvp|pve | context <bot> [prep] | login <bot> | "
+        "items <bot> [<slot>] | store <bot> <slot>|all | restore <bot> <slot>|all | delete <bot>");
 }
 }  // namespace
 
@@ -418,6 +528,14 @@ bool HandleCommand(ChatHandler* handler, char const* args)
         Usage(handler);
         return false;
     }
+    // WLO4's test verbs move or delete a bot's items: only on a lab (the gate of lab copies)
+    if ((verb == "store" || verb == "restore" || verb == "delete") && !LabCopyMgr::IsLabServer())
+    {
+        handler->SendErrorMessage("LOADOUT check {}: error, {} is test-only: only on a lab server", botName, verb);
+        return false;
+    }
+    if (verb == "delete")
+        return DeleteOffline(handler, botName);
     Player* bot = ObjectAccessor::FindPlayerByName(botName, true);
     if (!bot || !PlayerbotsMgr::instance().GetPlayerbotAI(bot))
     {
@@ -442,6 +560,10 @@ bool HandleCommand(ChatHandler* handler, char const* args)
         Context(handler, bot, rest);
     else if (verb == "login")
         Login(handler, bot);
+    else if (verb == "items")
+        Items(handler, bot, rest);
+    else if (verb == "store" || verb == "restore")
+        StoreOrRestore(handler, bot, verb, rest);
     else
     {
         Usage(handler);

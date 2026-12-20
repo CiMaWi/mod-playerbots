@@ -243,6 +243,14 @@ void PlayerbotsDatabaseConnection::DoPrepareStatements()
                      "REPLACE INTO playerbots_pvp_worn (guid, slot, pvp_item_guid, pve_item_guid) VALUES (?, ?, ?, ?)",
                      CONNECTION_ASYNC);
     PrepareStatement(PLAYERBOTS_DEL_PVP_WORN, "DELETE FROM playerbots_pvp_worn WHERE guid = ?", CONNECTION_ASYNC);
+    PrepareStatement(PLAYERBOTS_SEL_LOADOUT_STORE_ALL,
+                     "SELECT guid, set_no, slot, item_guid FROM playerbots_loadout_store", CONNECTION_SYNCH);
+    PrepareStatement(PLAYERBOTS_REP_LOADOUT_STORE,
+                     "REPLACE INTO playerbots_loadout_store (guid, set_no, slot, item_guid) VALUES (?, ?, ?, ?)",
+                     CONNECTION_ASYNC);
+    PrepareStatement(PLAYERBOTS_DEL_LOADOUT_STORE,
+                     "DELETE FROM playerbots_loadout_store WHERE guid = ? AND set_no = ? AND slot = ?",
+                     CONNECTION_ASYNC);
 }
 PlayerbotsDatabaseConnection::PlayerbotsDatabaseConnection(MySQLConnectionInfo& connInfo) : MySQLConnection(connInfo)
 {

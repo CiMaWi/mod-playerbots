@@ -57,6 +57,7 @@
 #include "ItemUseIndex.h"
 #include "LabCopies.h"
 #include "LadderMgr.h"
+#include "LoadoutStore.h"
 #include "LoadoutSwap.h"
 #include "LootObjectStack.h"
 #include "MatchLog.h"
@@ -464,6 +465,7 @@ public:
 
         // G0j-b: a lab copy logged out by another path than LogoutPlayerBot, before the logout's save
         LabCopyMgr::Instance().OnLogout(player);
+        LoadoutStore::OnLogout(player);  // WLO4: its stored Items are freed, their rows stay
 
         // G5a: Avoid.EnsureTrinket's trinket comes off before the logout's save (a dead bot: after the battleground
         // leave's resurrect, or at its next login by the item's mark)
@@ -890,6 +892,7 @@ public:
         FriendMgr::Instance().Load();  // The bots' friendships (WS11a): one query, before any bot logs in
         BotStores::RegisterForget("friendship", [](uint32 guid) { FriendMgr::Instance().ForgetBot(guid); });
         PvpGearMgr::Instance().Load();  // Catalogue from the PvP vendors, one query for all loadouts
+        LoadoutStore::Load();  // The loadout store (WLO4): one query, before any bot logs in; registers its forget
         BotStores::RegisterForget("pvp gear", [](uint32 guid) { PvpGearMgr::Instance().ForgetBot(guid); });
         Awareness::LoadGraveSides();  // AW38a: which side may use each grave, one query before any bot dies
         BotProfessionMgr::instance().Load();  // One query for all rows, before any bot logs in; registers its forget

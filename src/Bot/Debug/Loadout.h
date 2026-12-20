@@ -9,9 +9,9 @@
 
 class ChatHandler;
 
-// Loadouts console command (WLO1b, WLO2, WLO3), on the world thread: reads a bot's talent groups without activating one
-// (the groups' talents from the talent map, their glyphs from the talent info packet the client gets); stamp, pvpspec
-// and reset are test-only fixture verbs.
+// Loadouts console command (WLO1b, WLO2, WLO3, WLO4), on the world thread: reads a bot's talent groups without
+// activating one (the groups' talents from the talent map, their glyphs from the talent info packet the client gets);
+// stamp, pvpspec and reset are test-only fixture verbs; items, store, restore and delete read and move stored items.
 namespace Loadout
 {
 // playerbots loadout <verb> <bot> [<level>]
@@ -34,6 +34,14 @@ namespace Loadout
 //   context <bot> [prep]   `LOADOUT check <bot>: ok|error, context map=<arena|bg|world> active= wanted= status=`: ok
 //                          when the active group is the place's (prep: and its battleground still before the gates)
 //   login <bot>            the login's block (the swap, then reset): `LOADOUT check <bot>: ok|wait|error, login ..`
+//   items <bot> [<slot>]   (WLO4) `LOADOUT items <bot>: count= stored=`, then per worn or stored item `LOADOUT items
+//                          <bot>: slot= guid= entry= ench=<perm>,<temp> gems=<1>,<2>,<3>,<bonus>,<prismatic> suffix=
+//                          dur= where=worn|stored`
+//   store <bot> <slot>|all, restore <bot> <slot>|all  (WLO4, test-only, a lab only, as delete) the store's
+//                          primitives on set 0: `LOADOUT
+//                          check <bot>: ok|error, store|restore done=<n> slots=<list> refused=<slot>:<reason>,..`
+//   delete <bot>           (WLO4, test-only) an offline random bot's complete delete (BotStores::Delete):
+//                          `LOADOUT check <bot>: ok|error, delete guid=<n> stored=<rows>`
 bool HandleCommand(ChatHandler* handler, char const* args);
 }  // namespace Loadout
 
