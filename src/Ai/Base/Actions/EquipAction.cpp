@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "Event.h"
+#include "EquipPassRules.h"
 #include "EquipPushRecord.h"
 #include "ItemCountValue.h"
 #include "ItemPackets.h"
@@ -498,45 +499,40 @@ std::vector<ObjectGuid> EquipAction::SelectInventoryItemsToEquip()
     // equipped from the lowest score up, the best of them ends worn
     StatsWeightCalculator calculator(bot);
     calculator.SetUpForEquipCompare();
-    std::vector<std::pair<float, ObjectGuid>> candidates;
-    std::unordered_set<std::string> judged;  // one copy per item and suffix
-    for (auto i = visitor.items.begin(); i != visitor.items.end(); ++i)
+    std::vector<EquipPass::BagCopy> copies;
+    copies.reserve(visitor.items.size());
+    for (Item* item : visitor.items)
     {
-        Item* item = *i;
         if (!item)
             continue;
 
         ItemTemplate const* itemTemplate = item->GetTemplate();
-        if (!itemTemplate)
-            continue;
-
-        //TODO Expand to Glyphs and Gems, that can be placed in equipment
-        //Pre-filter non-equipable items
-        if (itemTemplate->InventoryType == INVTYPE_NON_EQUIP)
-            continue;
-
-        int32 randomProperty = item->GetItemRandomPropertyId();
-        uint32 itemId = item->GetTemplate()->ItemId;
-        std::string itemUsageParam;
-        if (randomProperty != 0)
-            itemUsageParam = std::to_string(itemId) + "," + std::to_string(randomProperty);
-        else
-            itemUsageParam = std::to_string(itemId);
-
-        if (!judged.insert(itemUsageParam).second)
-            continue;
-
-        ItemUsage usage = AI_VALUE2(ItemUsage, "item upgrade", itemUsageParam);
-        if (usage == ITEM_USAGE_EQUIP || usage == ITEM_USAGE_REPLACE || usage == ITEM_USAGE_BAD_EQUIP)
-            candidates.emplace_back(calculator.CalculateItem(itemId, randomProperty), item->GetGUID());
+        // TODO Expand to Glyphs and Gems, that can be placed in equipment
+        bool const equippable = itemTemplate && itemTemplate->InventoryType != INVTYPE_NON_EQUIP;
+        copies.push_back({item->GetGUID().GetRawValue(), equippable ? itemTemplate->ItemId : 0,
+                          equippable ? item->GetItemRandomPropertyId() : 0, item->GetUInt32Value(ITEM_FIELD_DURABILITY),
+                          item->GetUInt32Value(ITEM_FIELD_MAXDURABILITY), equippable});
     }
 
-    std::stable_sort(candidates.begin(), candidates.end(),
-                     [](auto const& a, auto const& b) { return a.first < b.first; });
+    // A broken copy is left out (EquipPassRules.h): the usage value judges an entry by its most durable copy
+    std::vector<uint64_t> const selected = EquipPass::Select(
+        copies,
+        [this](uint32_t itemId, int32_t randomProperty)
+        {
+            std::string itemUsageParam = std::to_string(itemId);
+            if (randomProperty != 0)
+                itemUsageParam += "," + std::to_string(randomProperty);
+
+            ItemUsage usage = AI_VALUE2(ItemUsage, "item upgrade", itemUsageParam);
+            return usage == ITEM_USAGE_EQUIP || usage == ITEM_USAGE_REPLACE || usage == ITEM_USAGE_BAD_EQUIP;
+        },
+        [&calculator](uint32_t itemId, int32_t randomProperty)
+        { return calculator.CalculateItem(itemId, randomProperty); });
+
     std::vector<ObjectGuid> items;
-    items.reserve(candidates.size());
-    for (auto const& candidate : candidates)
-        items.push_back(candidate.second);
+    items.reserve(selected.size());
+    for (uint64_t guid : selected)
+        items.emplace_back(guid);
     return items;
 }
 

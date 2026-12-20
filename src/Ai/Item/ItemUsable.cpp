@@ -1077,7 +1077,28 @@ public:
         MarkDirty(player);
     }
 
-    void OnPlayerUnequip(Player* player, Item* /*it*/) override { MarkDirty(player); }
+    // A worn piece went to the bags (Player::SwapItem, after the move: the slot it left is not readable). The row
+    // names the action the bot's engine tried last (`none` when it has none; a packet handler shows the previous one).
+    // RemoveItem + StoreItem pairs (the fishing pole, the trinket swap) fire no hook and write no row
+    void OnPlayerUnequip(Player* player, Item* it) override
+    {
+        MarkDirty(player);
+        if (!it || !WorldLog::Active())
+            return;
+
+        PlayerbotAI* botAI = GET_PLAYERBOT_AI(player);
+        if (!botAI)
+            return;
+
+        std::string caller = "none";
+        if (Engine* engine = botAI->GetCurrentEngine())
+            if (!engine->GetLastTried().empty())
+                caller = engine->GetLastTried();
+        bool const broken =
+            it->GetUInt32Value(ITEM_FIELD_DURABILITY) == 0 && it->GetUInt32Value(ITEM_FIELD_MAXDURABILITY) > 0;
+        WorldLog::Decision(player, WorldLogFormat::DecisionKind::Gear, "unequip", caller, 0.0f,
+                           {{"broken", broken ? 1.0f : 0.0f}}, it->GetEntry());
+    }
 
     void OnPlayerStoreNewItem(Player* player, Item* /*item*/, uint32 /*count*/) override { MarkDirty(player); }
 
