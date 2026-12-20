@@ -426,7 +426,7 @@ void MealCases()
             shapes[0].givesMana = true;
         else if (spell == 45548)
             shapes[0].triggers = 0;  // no mana in it
-        else if (spell == 433)  // a plain food: a health aura only
+        else if (spell == 433)       // a plain food: a health aura only
             shapes[0].givesMana = false;
         return shapes;
     };

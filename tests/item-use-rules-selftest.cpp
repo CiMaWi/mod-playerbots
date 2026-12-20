@@ -523,7 +523,6 @@ void HandCases()
           "the row's words of 20 and 3");
 }
 
-// WI4: spots, objects, the one potion per fight, worn pieces and their tinkers
 // PW.10: a bot seated on a meal that runs uses no item that is not a meal, a heal below the critical health apart
 void MealCases()
 {
@@ -541,6 +540,12 @@ void MealCases()
     Record food = flask;
     food.exclude = Exclude::Food;
     Expect(CheapCheck(food, Ask(food, TargetKind::Self), seated, Self()), Cause::None, "m2 a meal while eating");
+    // the dump's Conjured Mana Strudel 43523: specific 0, exclude none, category 11 (its spell triggers the meal auras)
+    Record strudel = flask;
+    strudel.exclude = Exclude::None;
+    strudel.category = 11;
+    Expect(CheapCheck(strudel, Ask(strudel, TargetKind::Self), seated, Self()), Cause::None,
+           "m2b a food by its category while eating");
 
     Record const potion = Potion();
     Request const potionAsk = Ask(potion, TargetKind::Self);
@@ -575,6 +580,7 @@ void MealCases()
     Expect(CheapCheck(bear, flaskAsk, shaped, Self()), Cause::Form, "m10 form comes before seated");
 }
 
+// WI4: spots, objects, the one potion per fight, worn pieces and their tinkers
 void SpotObjectPotionCases()
 {
     BotView const bot = ReadyBot();

@@ -87,6 +87,9 @@ constexpr std::uint8_t RULE_AURA_PERIODIC_HEAL = 8;  // SPELL_AURA_PERIODIC_HEAL
 constexpr std::uint8_t RULE_SPECIFIC_FOOD = 19;      // SpellSpecificType, as ItemUseKinds.h
 constexpr std::uint8_t RULE_SPECIFIC_DRINK = 20;
 constexpr std::uint8_t RULE_SPECIFIC_FOOD_AND_DRINK = 21;
+// The food and drink spell categories (UseItemAction's isFood/isDrink)
+constexpr std::uint32_t RULE_CATEGORY_FOOD = 11;
+constexpr std::uint32_t RULE_CATEGORY_DRINK = 59;
 constexpr std::uint16_t RULE_EFFECT_ENERGIZE = 30;  // SPELL_EFFECT_ENERGIZE
 constexpr std::uint8_t RULE_TARGET_UNIT_PET = 5;    // TARGET_UNIT_PET: Spell::CheckItems skips its effects
 constexpr std::uint8_t RULE_CLASS_CONSUMABLE = 0;   // ITEM_CLASS_CONSUMABLE
@@ -248,12 +251,15 @@ constexpr bool Full(Record const& record, TargetView const& target)
     return full;
 }
 
-// A meal: a food, a drink or a well-fed buff (ItemUseKinds.h's food test)
+// A meal: a food, a drink or a well-fed buff (ItemUseKinds.h's food test), or an item of the food or drink category
+// whose spell only triggers its meal auras (Conjured Mana Strudel 43523: spell 58648 is no food to the game's
+// SpellSpecific, the rest eats and drinks it by its category)
 constexpr bool IsMeal(Record const& record)
 {
     return record.spellSpecific == RULE_SPECIFIC_FOOD || record.spellSpecific == RULE_SPECIFIC_DRINK ||
            record.spellSpecific == RULE_SPECIFIC_FOOD_AND_DRINK || record.exclude == Exclude::Food ||
-           record.exclude == Exclude::Drink || record.exclude == Exclude::WellFed;
+           record.exclude == Exclude::Drink || record.exclude == Exclude::WellFed ||
+           record.category == RULE_CATEGORY_FOOD || record.category == RULE_CATEGORY_DRINK;
 }
 
 // A heal, at once or over time (Upkeep::CastKeepsMeal's test of a spell)
