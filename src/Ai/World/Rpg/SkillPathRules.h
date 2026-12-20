@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <memory>
 #include <optional>
 #include <set>
 #include <tuple>
@@ -26,6 +27,7 @@
 #include "MaterialRules.h"
 #include "ProfessionRules.h"
 #include "RecipeIndex.h"
+#include "SkillPathTables.h"
 #include "SkillPathTypes.h"
 
 // The skill path (professions plan WR10, PLAN 3.8, DECISIONS WR.4-WR.6, WR.11): whether a stretch of skill is worth
@@ -366,6 +368,15 @@ enum class ClimbWay : std::uint8_t
     FarCap   // one climb, the capped last skill-ups left out (the mutant the equality check must fail)
 };
 
+// How the second profession's weigh reads the skills (logic cost LG21). A test seam: only the selftest sets another
+// than Subset
+enum class SecondWay : std::uint8_t
+{
+    Subset,  // only the craft and the gatherers the choice reads, the bot's full skill set kept for the materials
+    All,     // every skill of the bot weighed, the claims too (the old way: the equality's reference)
+    Narrow   // the subset weighed over a bot that holds only those skills (the mutant the equality must fail)
+};
+
 struct PathWorld
 {
     Recipes::RecipeIndex const& index;
@@ -383,6 +394,10 @@ struct PathWorld
     std::function<std::uint32_t(std::uint32_t)> itemLevel{};
     std::function<std::optional<std::int32_t>(std::uint32_t)> fishSkill{};
     ClimbWay climb{ClimbWay::Shared};  // the selftest's reference and mutant arms (LG20); Shared everywhere else
+    // LG21: the tables of this index (immutable, shared by the planner's workers); null: the weigher builds its own.
+    // The caller guarantees they were built from `index` (SkillPathLive's TablesFor keeps them per published index)
+    std::shared_ptr<Tables const> tables{};
+    SecondWay second{SecondWay::Subset};  // the selftest's reference and mutant arms (LG21); Subset everywhere else
 };
 
 // A recipe item's skill: the skill its recipe is learned at, its yellow less ITEM_RECIPE_YELLOW_GAP (LearnOf)
@@ -538,11 +553,35 @@ public:
             std::sort(_skills.begin(), _skills.end(),
                       [](SkillLevel const& a, SkillLevel const& b) { return a.skill < b.skill; });
 
+        if (_world.tables && ordered)
+        {
+            // LG21: the grouping and the order come from the index's tables, built once; only what the job's prices
+            // decide (the sum over a group's rows, in the rows' order) is worked out here
+            _recipesOf = &_world.tables->recipesOf;
+            std::vector<Recipes::NodeRow> const& rows = _world.index.Nodes();
+            for (auto const& [skill, groups] : _world.tables->nodesOf)
+            {
+                std::vector<NodeKind>& kinds = _nodesOf[skill];
+                kinds.reserve(groups.size());
+                for (Tables::NodeGroup const& group : groups)
+                {
+                    NodeKind kind;
+                    kind.zone = group.zone;
+                    kind.entry = group.entry;
+                    kind.reqSkill = group.reqSkill;
+                    kind.spacing = group.spacing;
+                    for (std::size_t const at : group.rows)
+                        kind.sellCopper += rows[at].perNode * Sell(rows[at].item);
+                    kinds.push_back(kind);
+                }
+            }
+            return;
+        }
         std::vector<Recipes::Recipe> const& recipes = _world.index.Recipes();
         for (std::size_t at = 0; at < recipes.size(); ++at)
-            _recipesOf[recipes[at].skill].push_back(at);
+            _ownRecipesOf[recipes[at].skill].push_back(at);
         if (ordered)
-            for (auto& [skill, positions] : _recipesOf)
+            for (auto& [skill, positions] : _ownRecipesOf)
                 std::sort(positions.begin(), positions.end(),
                           [&recipes](std::size_t a, std::size_t b) { return recipes[a].spell < recipes[b].spell; });
         std::map<std::tuple<std::uint16_t, std::uint32_t, std::uint32_t>, NodeKind> kinds;
@@ -558,6 +597,9 @@ public:
         for (auto const& [key, kind] : kinds)
             _nodesOf[std::get<0>(key)].push_back(kind);
     }
+
+    Weigher(Weigher const&) = delete;
+    Weigher& operator=(Weigher const&) = delete;
 
     // The material rules' bot at a skill of one profession
     [[nodiscard]] Materials::Bot MaterialBot(std::uint16_t skill, std::uint32_t at) const
@@ -668,7 +710,7 @@ public:
                 found = costs.emplace(item, pricer.UnitCost(item)).first;
             return found->second;
         };
-        if (auto const found = _recipesOf.find(skill); found != _recipesOf.end())
+        if (auto const found = _recipesOf->find(skill); found != _recipesOf->end())
             for (std::size_t const position : found->second)
             {
                 Option option;
@@ -755,7 +797,7 @@ public:
     {
         Brings brings;
         std::set<std::uint32_t> counted;
-        if (auto const found = _recipesOf.find(skill); found != _recipesOf.end())
+        if (auto const found = _recipesOf->find(skill); found != _recipesOf->end())
             for (std::size_t const position : found->second)
             {
                 Recipes::Recipe const& recipe = _world.index.Recipes()[position];
@@ -812,7 +854,7 @@ public:
             if (found == at.end() || std::make_pair(kind, id) < found->second)
                 at[skillAt] = {kind, id};
         };
-        if (auto const found = _recipesOf.find(skill); found != _recipesOf.end())
+        if (auto const found = _recipesOf->find(skill); found != _recipesOf->end())
             for (std::size_t const position : found->second)
             {
                 Recipes::Recipe const& recipe = _world.index.Recipes()[position];
@@ -846,9 +888,26 @@ public:
     [[nodiscard]] Path Weigh() const
     {
         Path path;
+        WeighStretches(path, nullptr);
+        return Settle(std::move(path));
+    }
+
+    // Only the stretches of the listed skills, weighed as Weigh does over the bot's full skill set (the materials and
+    // the claims read it): nothing chosen, no needs, wants or queue (logic cost LG21). A stretch of one skill reads
+    // no other skill's stretch, so each is the stretch Weigh gives, bar a Chosen reason, which reads as Open
+    [[nodiscard]] Path WeighOnly(std::vector<std::uint16_t> const& skills) const
+    {
+        Path path;
+        WeighStretches(path, &skills);
+        return path;
+    }
+
+    // The stretches of every skill held (or of the listed ones) into the path's weighed list
+    void WeighStretches(Path& path, std::vector<std::uint16_t> const* only) const
+    {
         for (SkillLevel const& level : _skills)
         {
-            if (!level.value)
+            if (!level.value || (only && std::find(only->begin(), only->end(), level.skill) == only->end()))
                 continue;
             std::vector<std::tuple<std::uint32_t, Milestone, std::uint32_t>> const milestones =
                 Milestones(level.skill, level.value);
@@ -877,6 +936,11 @@ public:
                 path.weighed.push_back(std::move(stretch));
             }
         }
+    }
+
+    // The stretches weighed: the one taken, its needs and what follows from it
+    [[nodiscard]] Path Settle(Path path) const
+    {
         for (std::size_t at = 0; at < path.weighed.size(); ++at)
         {
             Stretch const& stretch = path.weighed[at];
@@ -1484,7 +1548,7 @@ public:
         };
         std::map<std::uint32_t, Sale> best;  // by product
         std::vector<Recipes::Recipe> const& recipes = _world.index.Recipes();
-        for (auto const& [skill, positions] : _recipesOf)
+        for (auto const& [skill, positions] : *_recipesOf)
         {
             std::optional<Materials::Bot> bot;
             std::optional<Materials::Pricer> pricer;
@@ -1678,7 +1742,7 @@ private:
 
     [[nodiscard]] Recipes::Recipe const* RecipeOf(std::uint16_t skill, std::uint32_t spell) const
     {
-        if (auto const found = _recipesOf.find(skill); found != _recipesOf.end())
+        if (auto const found = _recipesOf->find(skill); found != _recipesOf->end())
             for (std::size_t const position : found->second)
                 if (_world.index.Recipes()[position].spell == spell)
                     return &_world.index.Recipes()[position];
@@ -1790,7 +1854,7 @@ private:
             return true;
         }
         Recipes::Recipe const* maker = nullptr;
-        if (auto const found = _recipesOf.find(skill); depth && found != _recipesOf.end())
+        if (auto const found = _recipesOf->find(skill); depth && found != _recipesOf->end())
             for (std::size_t const position : found->second)
             {
                 Recipes::Recipe const& recipe = _world.index.Recipes()[position];
@@ -2095,10 +2159,10 @@ private:
 
     // Whether a climb's next turn, its points capped at a nearer end, gives other points than capped at the farther
     // one: the only way a climb's end reaches its turn (Options reads it as Points' cap; a rank turn reads none)
-    [[nodiscard]] bool Diverges(Climbing const& climb, std::uint32_t to, std::uint32_t far) const
+    [[nodiscard]] bool Diverges(Climbing const& climb, std::uint32_t to, std::uint32_t farTo) const
     {
         std::uint32_t const nearCap = std::min(climb.max, to);
-        std::uint32_t const farCap = std::min(climb.max, far);
+        std::uint32_t const farCap = std::min(climb.max, farTo);
         return Points(true, climb.at, nearCap) != Points(true, climb.at, farCap) ||
                Points(false, climb.at, nearCap) != Points(false, climb.at, farCap);
     }
@@ -2122,8 +2186,8 @@ private:
         }
         if (open.empty())
             return stretches;
-        std::uint32_t const far = std::get<0>(milestones[open.back()]);
-        Climbing climb = StartClimb(skill, from, far);
+        std::uint32_t const farTo = std::get<0>(milestones[open.back()]);
+        Climbing climb = StartClimb(skill, from, farTo);
         std::vector<Recipes::Rung> const ladder = _world.index.Ladder(skill);
         auto const settle = [&stretches, &milestones](std::size_t index, Stretch stretch)
         {
@@ -2138,7 +2202,7 @@ private:
             std::uint32_t const to = std::get<0>(milestones[open[next]]);
             if (climb.at >= to)
                 settle(open[next++], climb.stretch);
-            else if (to != far && _world.climb != ClimbWay::FarCap && Diverges(climb, to, far))
+            else if (to != farTo && _world.climb != ClimbWay::FarCap && Diverges(climb, to, farTo))
             {
                 Climbing own = climb;
                 while (own.at < to)
@@ -2146,7 +2210,7 @@ private:
                         break;
                 settle(open[next++], std::move(own.stretch));
             }
-            else if (!ClimbOn(climb, skill, ladder, far))
+            else if (!ClimbOn(climb, skill, ladder, farTo))
                 for (; next < open.size(); ++next)
                     settle(open[next], climb.stretch);
         }
@@ -2177,7 +2241,9 @@ private:
     std::vector<ConsumableWant> _consumables;
     std::vector<UseWant> _uses;
     std::vector<SkillLevel> _skills;
-    std::map<std::uint16_t, std::vector<std::size_t>> _recipesOf;   // positions in the index's recipes
+    // positions in the index's recipes by skill: the index's tables (LG21) or the weigher's own
+    std::map<std::uint16_t, std::vector<std::size_t>> _ownRecipesOf;
+    std::map<std::uint16_t, std::vector<std::size_t>> const* _recipesOf{&_ownRecipesOf};
     std::map<std::uint16_t, std::vector<NodeKind>> _nodesOf;        // by zone and entry
     mutable std::unordered_map<std::uint32_t, double> _sold;        // Sell's answers with a market
     mutable std::vector<std::optional<Learning>> _learnings;        // LearnOf's, by the recipe's position (LG20)
@@ -2186,6 +2252,12 @@ private:
 
 // The skill path of a bot: every stretch weighed, the one taken, its needs, wants and crafts
 inline Path Weigh(PathBot const& bot, PathWorld const& world) { return Weigher(bot, world).Weigh(); }
+
+// The stretches of the listed skills only, over the bot's full skill set (LG21; Weigher::WeighOnly)
+inline Path WeighOnly(PathBot const& bot, PathWorld const& world, std::vector<std::uint16_t> const& skills)
+{
+    return Weigher(bot, world).WeighOnly(skills);
+}
 
 // The crafts for the bot's next stop, in the order of claims
 inline std::vector<Craft> NextCasts(Path const& path, PathBot const& bot, PathWorld const& world)

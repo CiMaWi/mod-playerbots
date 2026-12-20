@@ -454,6 +454,117 @@ std::string PathDiff(Path const& a, Path const& b)
     return diff;
 }
 
+// ---- logic cost LG21: the index's tables and the second profession's subset, against the old ways ----
+struct TablesTally
+{
+    int paths = 0;          // weighs held over the index's tables
+    int equal = 0;          // of them, the same Path field for field as the weigher's own tables
+    int sharedEqual = 0;    // a second weigher over the same tables object: the same Path
+    int staleDiffers = 0;   // weighs whose out-of-date tables (the mutant) differ
+    int second = 0;         // states that weigh a second profession (a fresh craft, and gatherers at their first point)
+    int secondEqual = 0;    // of them, the same stretches for the skills read as the full weigh gives
+    int narrowDiffers = 0;  // states whose subset weighed without the bot's full skill set (the mutant) differs
+    int gatherers[4] = {0, 0, 0, 0};  // second weighs with 0, 1, 2 and 3 gatherers
+    int held = 0;                     // of them, with other skills held beside the ones read
+};
+TablesTally tablesTally;
+
+// The stretches of the skills read, from a Path, a Chosen reason read as Open (what FreshOf does)
+std::vector<Stretch> StretchesOf(Path const& path, std::vector<std::uint16_t> const& skills)
+{
+    std::vector<Stretch> stretches;
+    for (Stretch const& stretch : path.weighed)
+        if (std::find(skills.begin(), skills.end(), stretch.skill) != skills.end())
+        {
+            stretches.push_back(stretch);
+            if (stretches.back().reason == Reason::Chosen)
+                stretches.back().reason = Reason::Open;
+        }
+    return stretches;
+}
+
+std::string StretchesDiff(std::vector<Stretch> const& a, std::vector<Stretch> const& b)
+{
+    if (a.size() != b.size())
+        return "stretches " + std::to_string(a.size()) + " against " + std::to_string(b.size());
+    for (std::size_t at = 0; at < a.size(); ++at)
+        if (std::string const diff = StretchDiff(a[at], b[at]); !diff.empty())
+            return "stretch " + std::to_string(at) + ": " + diff;
+    return {};
+}
+
+// LG21 item 1: a weigh over the index's tables, and a second weigher over the same tables object, against the weigher's
+// own tables; and the mutant, tables out of date (the recipes' spell order and the node groups' order reversed)
+void CheckTables(Path const& path, PathBot const& bot, PathWorld const& world)
+{
+    PathWorld shared = world;
+    shared.tables = std::make_shared<Tables const>(IndexTables(world.index));
+    Path const first = Weigher(bot, shared).Weigh();
+    Path const again = Weigher(bot, shared).Weigh();
+    std::string const diff = PathDiff(first, path);
+    ++tablesTally.paths;
+    tablesTally.equal += diff.empty();
+    tablesTally.sharedEqual += PathDiff(again, path).empty();
+    Check(diff.empty(), "LG21: the index's tables weigh as the weigher's own (level " + std::to_string(bot.level) +
+                            ", fault " + std::to_string(static_cast<int>(world.fault)) + "): " + diff);
+    Check(PathDiff(again, path).empty(), "LG21: a second weigher over the same tables weighs the same");
+    auto stale = std::make_shared<Tables>(*shared.tables);
+    for (auto& [skill, positions] : stale->recipesOf)
+        std::reverse(positions.begin(), positions.end());
+    for (auto& [skill, groups] : stale->nodesOf)
+    {
+        std::reverse(groups.begin(), groups.end());
+        for (Tables::NodeGroup& group : groups)
+            std::reverse(group.rows.begin(), group.rows.end());
+    }
+    shared.tables = stale;
+    tablesTally.staleDiffers += !PathDiff(Weigher(bot, shared).Weigh(), path).empty();
+}
+
+// LG21 item 2: the second profession's weigh. The bot plus a craft it does not hold and, by the state's turn, none, one
+// or several gatherers at their first point (SecondOf's `fresh`): only those skills' stretches weighed, against the
+// full weigh's stretches of those skills; and the mutant, the same over a bot without its other skills
+void CheckSecond(PathBot const& bot, PathWorld const& world)
+{
+    std::set<std::uint16_t> gathered;
+    for (Recipes::NodeRow const& row : world.index.Nodes())
+        gathered.insert(row.skill);
+    std::set<std::uint16_t> crafts;
+    for (Recipes::Recipe const& recipe : world.index.Recipes())
+        if (!gathered.count(recipe.skill))
+            crafts.insert(recipe.skill);
+    if (crafts.empty())
+        return;
+    std::size_t const turn = static_cast<std::size_t>(tablesTally.second);
+    std::vector<std::uint16_t> read{*std::next(crafts.begin(), static_cast<std::ptrdiff_t>(turn % crafts.size()))};
+    std::size_t const gatherers = std::min<std::size_t>(turn % 4, gathered.size());
+    for (auto at = gathered.begin(); read.size() < 1 + gatherers; ++at)
+        read.push_back(*at);
+    // the bot as it stands before the second slot: none of the skills read held
+    PathBot fresh = bot;
+    fresh.skills.erase(std::remove_if(fresh.skills.begin(), fresh.skills.end(), [&read](SkillLevel const& level)
+                                      { return std::find(read.begin(), read.end(), level.skill) != read.end(); }),
+                       fresh.skills.end());
+    for (std::uint16_t const skill : read)
+        fresh.skills.push_back({skill, 1, 75});
+    Path const full = Weigher(fresh, world).Weigh();
+    Path const subset = Weigher(fresh, world).WeighOnly(read);
+    std::string const diff = StretchesDiff(StretchesOf(subset, read), StretchesOf(full, read));
+    ++tablesTally.second;
+    tablesTally.secondEqual += diff.empty();
+    ++tablesTally.gatherers[gatherers];
+    tablesTally.held += fresh.skills.size() > read.size();
+    Check(diff.empty(), "LG21: the second profession's subset weighs as the full weigh (level " +
+                            std::to_string(bot.level) + ", fault " + std::to_string(static_cast<int>(world.fault)) +
+                            "): " + diff);
+    PathBot narrow = fresh;
+    narrow.skills.erase(std::remove_if(narrow.skills.begin(), narrow.skills.end(), [&read](SkillLevel const& level)
+                                       { return std::find(read.begin(), read.end(), level.skill) == read.end(); }),
+                        narrow.skills.end());
+    tablesTally.narrowDiffers +=
+        !StretchesDiff(StretchesOf(Weigher(narrow, world).WeighOnly(read), read), StretchesOf(full, read)).empty();
+}
+
 // LG20's equality: a weigh against the old way (a climb per milestone, nothing kept across calls) in the same world
 // and fault, and the mutant (the capped last skill-ups left out), which must differ somewhere over the states
 void CheckEach(Path const& path, PathBot const& bot, PathWorld const& world)
@@ -520,6 +631,8 @@ void CheckEach(Path const& path, PathBot const& bot, PathWorld const& world)
     }
     eachTally.climbs += bot.anyStretch || !bot.climbs.empty();
     eachTally.twoSkills += skills.size() >= 2;
+    CheckTables(path, bot, world);
+    CheckSecond(bot, world);
 }
 
 // A weigh held against the old way (LG20)
@@ -564,6 +677,27 @@ void CheckEachCoverage()
     Check(tally.eight > 0, "LG20: the states hold a skill at eight milestones");
     Check(tally.climbs > 0, "LG20: the states hold a session's climb");
     Check(tally.twoSkills > 0, "LG20: the states hold a bot with two skills");
+    TablesTally const& tables = tablesTally;
+    std::cout << "LG21 equality: " << tables.equal << " of " << tables.paths
+              << " weighs over the index's tables give the same Path field for field, " << tables.sharedEqual
+              << " of a second weigher over the same tables; out-of-date tables (the mutant) differ in "
+              << tables.staleDiffers << " weighs; " << tables.secondEqual << " of " << tables.second
+              << " second-profession weighs give the full weigh's stretches of the skills read (" << tables.held
+              << " beside other held skills; with 0, 1, 2, 3 gatherers: " << tables.gatherers[0] << ", "
+              << tables.gatherers[1] << ", " << tables.gatherers[2] << ", " << tables.gatherers[3]
+              << "); the subset over a bot without its other skills (the mutant) differs in " << tables.narrowDiffers
+              << "\n";
+    Check(tables.paths > 0 && tables.equal == tables.paths && tables.sharedEqual == tables.paths,
+          "LG21: every weigh over the index's tables is the weigher's own Path");
+    Check(tables.staleDiffers > 0, "LG21: out-of-date tables (the mutant) fail the equality");
+    Check(tables.second > 0 && tables.secondEqual == tables.second,
+          "LG21: every second-profession weigh gives the full weigh's stretches");
+    // the generated worlds have two gatherer skills at most (the fourth number of gatherers is the real index's)
+    for (int const count : {tables.gatherers[0], tables.gatherers[1], tables.gatherers[2]})
+        Check(count > 0, "LG21: the states hold a second weigh with none, one and several gatherers");
+    Check(tables.held > 0, "LG21: the states hold a second weigh beside other held skills");
+    Check(tables.narrowDiffers > 0,
+          "LG21: the subset without the bot's full skill set (the mutant) fails the equality");
 }
 
 // LG20's states the generated worlds do not reach, for the equality (Weighed): a locked rank below two milestones past
