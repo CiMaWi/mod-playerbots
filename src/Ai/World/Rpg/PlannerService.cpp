@@ -657,6 +657,8 @@ private:
 bool InScopeNow(PlayerbotAI* botAI) { return botAI->KeepsPossessions(); }
 
 constexpr char const* SWITCH_WORD = "switch";  // the Status row of a planner start over a running status
+// Groups-guilds WS20a2 (WS.78): the Status row of an offer's Join that ends a trip or an errand's walk
+constexpr char const* JOIN_REPLACES_WORD = "replaced";
 constexpr char const* RESUME_WORD = "resume";  // the Status row of the goal an interlude interrupted, going on
 // The same once its interludes passed the bound (GoalApply::INTERLUDE_SHIFT_MAX_MS): the excess counted against it
 constexpr char const* RESUME_BOUND_WORD = "resume_bound";
@@ -1838,6 +1840,19 @@ bool TargetInHand(PlayerbotAI* botAI, GoalApply::BotGoals const& goals)
            SameOrder(doing->order->order, *goals.route.running);
 }
 
+// Groups-guilds WS20a2 (WS.78): the running status against the fresh plan (GoalApply::YieldAtPlan) with its inputs: an
+// offer's Join that leads, a transport under the bot, an errand at its stop (its vendor or trainer in hand)
+GoalApply::StatusYield YieldOf(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals const& goals)
+{
+    GoalApply::StatusAtPlan at;
+    at.status = static_cast<uint32>(botAI->rpgInfo.GetStatus());
+    at.joinLeads = goals.plan && goals.plan->ranked.ok && Goals::OfferJoinLeads(goals.plan->ranked);
+    at.aboard = bot->GetTransport() != nullptr;
+    NewRpgInfo::Errands const* errands = std::get_if<NewRpgInfo::Errands>(&botAI->rpgInfo.data);
+    at.targetInHand = errands && errands->arrived;
+    return GoalApply::YieldAtPlan(at);
+}
+
 // What the plan's switch weighs (Goals::ReplanDecision): the current goal, the held plan, the moments, the bot's
 // weights, the order under way and the variation's draw
 Goals::ReplanInput ReplanInputOf(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals const& goals,
@@ -1921,8 +1936,12 @@ void ConsiderSwitch(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals,
     Goals::Delta const moments = GoalApply::MomentsOf(goals);
     NewRpgStatus const status = botAI->rpgInfo.GetStatus();
     bool const sickRest = status == RPG_REST && bot->HasAura(Upkeep::SPELL_RESURRECTION_SICKNESS);
-    // Groups-guilds WS20a: the status rule (YieldAtPlan); a leading Join's end of a trip comes with its take (WS20a2)
-    bool const breaks = GoalApply::YieldAtPlan({static_cast<uint32>(status)}) == GoalApply::StatusYield::Breaks;
+    // Groups-guilds WS20a: the status rule (YieldAtPlan)
+    bool const breaks = YieldOf(botAI, bot, goals) == GoalApply::StatusYield::Breaks;
+    // WS20a2 (WS.78): a trip or an errand's walk breaks only for a leading offer's Join, which starts now whoever
+    // started the trip (the planner, a fallback, an order); the status ends `replaced`. A start that is refused (a
+    // bridge goal) answers busy below
+    bool const joinEnds = breaks && GoalApply::STATUS_BREAKS[status] == GoalApply::StatusBreak::Join;
     GoalApply::FreshPlan const fresh = GoalApply::OnFreshPlan(goals, breaks, sickRest);
     // A test bot's trace (WT63c): what the fresh plan did; verdict -1 = no replan, result -1 = no start tried
     auto const probe = [&](int verdict, std::string const& reason, Goals::Option const* chosen, int result)
@@ -1934,6 +1953,22 @@ void ConsiderSwitch(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals,
                      bot->GetName(), static_cast<int>(fresh), static_cast<int>(status), moments.situation, verdict,
                      reason, chosen ? static_cast<int>(chosen->kind) : -1, chosen ? chosen->target : 0, result);
     };
+    if (joinEnds)
+    {
+        // Only the leading Join: a refused start keeps the trip, it never starts another option in its place
+        Goals::Option const& join = goals.plan->ranked.options.front();
+        LogStrength(bot, goals);
+        goals.planUsed = true;
+        GoalApply::StartResult const result =
+            StartOption(botAI, bot, goals, join, 0, now, LogNow(bot), tests, JOIN_REPLACES_WORD);
+        SpendPlanMoments(botAI, goals);
+        if (result == GoalApply::StartResult::Started)
+            goalSwitches.fetch_add(1, std::memory_order_relaxed);
+        else
+            NoteNotStarted(bot, result, join.kind);
+        probe(-1, JOIN_REPLACES_WORD, &join, static_cast<int>(result));
+        return;
+    }
     if (fresh == GoalApply::FreshPlan::Take)
     {
         FirstRefusal first;
@@ -2110,9 +2145,10 @@ void TakeGoals(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Resu
     // Assembly's offers (groups and guilds WS12c): a take started its Join goal above; every other offer the plan
     // answered is declined now (DeclineOffers). A bot in a status the plan does not break answers so too: late is
     // declined. An idle bot's unused plan is applied by the idle step next (ApplyPlan), which takes or declines its
-    // ranked Joins then (lab11 run 2: declined here, each Join's start was refused there as already answered)
+    // ranked Joins then (lab11 run 2: declined here, each Join's start was refused there as already answered). A trip
+    // aboard or an errand at its stop keeps its status: `target` (WS20a2, YieldOf)
     DeclineOffers(botAI, bot, ranked, !goals.planUsed && botAI->rpgInfo.GetStatus() == RPG_IDLE,
-                  TargetInHand(botAI, goals));
+                  TargetInHand(botAI, goals) || YieldOf(botAI, bot, goals) == GoalApply::StatusYield::KeepsTarget);
     Publish(bot, goals);
 }
 
@@ -2832,8 +2868,11 @@ bool QuestGroupLeave(PlayerbotAI* botAI, Player* bot, Group* group, GoalApply::B
         std::optional<GroupPurposeMgr::ViewEntry> const purpose =
             goal.kind == Goals::GoalKind::Join ? GroupPurposeMgr::Instance().PurposeOf(bot) : std::nullopt;
         bool const ownPurpose = purpose && purpose->asker == goal.target;
-        activity =
-            QuestGroupRules::Classify(goal.kind, classQuest, false, ownPurpose) == QuestGroupRules::Use::Activity;
+        // WS20a2 (WS.77): a Join to another asker is an activity, but its leave is the take's (AssemblyMgr::Join,
+        // GroupLeave offer), on the world thread once the seat is still there: a refused take keeps the group
+        bool const offerJoin = goal.kind == Goals::GoalKind::Join && !ownPurpose;
+        activity = !offerJoin && QuestGroupRules::Classify(goal.kind, classQuest, false, ownPurpose) ==
+                                     QuestGroupRules::Use::Activity;
         started = goal.startedMs;
         kind = Goals::KindWord(goal.kind);
     }
