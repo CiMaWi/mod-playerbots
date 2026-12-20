@@ -2952,8 +2952,10 @@ void PricedByWork()
           "the work's 2 (mutant: the work's seconds alone): " +
               OfferText(waiting));
     NodeRoute::Offer const most = offer(1, QUICK, 7);
-    Check(Near(CreditsOf(most, 0), 7.0) && Near(most.pricedMinutes, 4.5),
-          "priced: all seven the stay gives: 120 s and five kills, 4.5 minutes");
+    Check(Near(CreditsOf(most, 0), 7.0) && Near(most.pricedMinutes, 5.0),
+          "priced: all seven the stay gives: three waves of 120 s and a kill, 390 s, over the stay: the stay, 5 "
+          "minutes: " +
+              OfferText(most));
     NodeRoute::Offer const capped = offer(2, SLOW, 4);
     Check(Near(CreditsOf(capped, 0), 4.0) && capped.pricedMinutes == capped.minutes && Near(capped.minutes, 5.0),
           "priced: a wait beyond the stay (280 s and two kills) is priced at the stay, never over the bound");
@@ -2963,6 +2965,29 @@ void PricedByWork()
     NodeRoute::Offer const part = offer(1, QUICK, 2, 0.4f);
     Check(part.worth > 0.0f && Near(part.pricedMinutes, 0.4) && part.pricedMinutes >= Route::STAY_FLOOR_MINUTES,
           "priced: a stay its work fills is priced whole");
+
+    // Planner-4 PW7: seven kills at one spawn that respawns in 300 s wait six respawns and kill the last one (6 * 300 +
+    // 30 = 1830 s, not 300 + 6 * 30 = 480 s); a node of four such spawns takes 300 + 3 * 30 = 390 s and is preferred
+    constexpr std::uint32_t LONE = 642;
+    constexpr std::uint32_t PACK = 643;
+    Planting q = Line(2);
+    q.Spawns(1, LONE, 1, 300);
+    q.Spawns(2, PACK, 4, 300);
+    World lone;
+    Check(Plant(q, lone).empty(), "priced waves: the graph plants");
+    auto const wave = [&lone](std::uint32_t node, std::uint32_t entry)
+    {
+        std::vector<Need> const needs = {KillNeed(87, entry, 7, 10.0f)};
+        return NodeRoute::OfferAlone(*lone.targets, needs, node, 60.0f);
+    };
+    NodeRoute::Offer const one = wave(1, LONE);
+    NodeRoute::Offer const four = wave(2, PACK);
+    Check(Near(CreditsOf(one, 0), 7.0) && Near(one.pricedMinutes, 30.5) && Near(CreditsOf(four, 0), 7.0) &&
+              Near(four.pricedMinutes, 6.5) && four.worth / four.pricedMinutes > one.worth / one.pricedMinutes,
+          "priced waves: seven kills at one spawn cost six respawns and a kill (30.5 minutes, mutant: respawn and six "
+          "kills, 8), at four spawns 6.5 minutes, the node with more spawns is worth more a minute (mutant: the old "
+          "expression): " +
+              OfferText(one) + " / " + OfferText(four));
 }
 
 // Planner PN34 (PN.50): a look that sees its node empty stamps the order's need nodes in sight at the same moment, so
@@ -3953,7 +3978,8 @@ void GeneratedRoutes(std::uint32_t seed)
         "work "
         "at hand cut the first stops to one or is among them, or the stop is none of the first stops (beyond the "
         "margin of the best and the three by value), or its route earned less than the margin allows of the most at "
-        "the common time; at margin 0 the route is the one without the key"};
+        "the common time, or no route earned anything by then (no tie without a best: NodeRoute's `best > 0`); at "
+        "margin 0 the route is the one without the key"};
     Invariant underWayClosed{
         "route: a stop under way the bot's memory closed (a field order at a dry node, any order "
         "at a shut one) changes no route"};
@@ -4564,7 +4590,11 @@ void GeneratedRoutes(std::uint32_t seed)
                     common = std::min(common, route.minutes);
                 for (NodeRoute::Plan const& route : keyRoutes)
                     most = std::max(most, Earned(route, common));
-                outEarned = !AtLeast(Earned(keyRoutes[begun], common), (1.0f - NodeRoute::TIE_MARGIN) * most);
+                // Planner-4 PW7: the build ties routes only when the best earns something at the common time; when
+                // every first stop's route earns nothing by then (world 264: three worthless hand-ins) the value
+                // order stands and the stop under way has no claim
+                outEarned =
+                    !(most > 0.0f) || !AtLeast(Earned(keyRoutes[begun], common), (1.0f - NodeRoute::TIE_MARGIN) * most);
             }
             NodeRoute::Ask zeroAsk = keyAsk;
             zeroAsk.tieMargin = 0.0f;

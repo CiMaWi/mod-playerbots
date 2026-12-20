@@ -254,6 +254,32 @@ inline std::vector<Check> StrengthChecks()
             !Marked(noCircuit) && !earnOption(sickEarn),
         ChoiceText(earned) + ": " + TopWord(earned) + " / " + TopWord(noCircuit) + " / " + TopWord(sickEarn));
 
+    // Planner-4 PW7 (LT1a): the earning is no farming for money below level 10: at 1 and 5 the same short purse and
+    // circuit leave no Money option and the circuit dropped first_zone; at 12 the earn option stands
+    std::string firstText;
+    bool firstZone = true;
+    for (std::uint32_t const level : {1u, 5u, 12u})
+    {
+        Snapshot const young = Bot(level, POOR);
+        Situation situation = SituationOf(young, shortOf, true, route);
+        situation.strength.parts.level = level;
+        situation.earn = circuit;
+        Ranked const ranked = Rank(young, situation);
+        Option const* const trip = earnOption(ranked);
+        bool const dropsIt = std::any_of(
+            ranked.dropped.begin(), ranked.dropped.end(), [&circuit](Dropped const& drop)
+            { return drop.kind == GoalKind::Money && drop.target == circuit.id && drop.reason == FIRST_ZONE_REASON; });
+        bool const asked = ranked.strength && ranked.strength->choice.remedy == Remedy::Earn;
+        firstZone = firstZone && asked &&
+                    (FarTaste::InFirstZone(level) ? !trip && dropsIt
+                                                  : trip && trip->reason == STRENGTH_EARN_REASON && !dropsIt);
+        firstText += "level " + std::to_string(level) + ": " + ChoiceText(ranked) + " " + TopWord(ranked) + " | ";
+    }
+    Add(checks,
+        "strength (PW7, LT1a): a short purse and an earn circuit give no Money option at levels 1 and 5, the circuit "
+        "dropped first_zone, and the earn option at 12",
+        firstZone, firstText);
+
     // The earning's start (GoalApply::StartStrength): its scope is the part, its price (Choice::cost) and its bound,
     // the reserve the plan read; its end is remembered with what it lacked, the price (SG.5), so the part is not
     // chosen again until its lag grows or the purse covers that price

@@ -2360,6 +2360,13 @@ private:
         option.kind = GoalKind::Money;
         option.targetType = TargetType::Node;
         option.target = circuit.id;
+        // Planner-4 PW7 (LT1a): a first-zone bot is offered no farming for money, as AddSpots and AddNodes drop theirs
+        if (FarTaste::InFirstZone(_bot.level))
+        {
+            ++_ranked.considered;
+            Drop(option, FIRST_ZONE_REASON);
+            return;
+        }
         option.place = circuit.place;
         option.reason = STRENGTH_EARN_REASON;
         option.minutes = static_cast<float>(Strength::EARN_SHORT_BOUNDS) * _ranked.strength->choice.bound;
