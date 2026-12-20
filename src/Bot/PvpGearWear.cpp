@@ -25,6 +25,8 @@
 #include "ItemTemplate.h"
 #include "LadderConfig.h"
 #include "LadderMgr.h"
+#include "LoadoutStore.h"
+#include "LoadoutStoreRules.h"
 #include "Log.h"
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
@@ -326,6 +328,11 @@ bool PvpGearMgr::Wear(Player* bot, char const* reason)
     Battleground* bg = bot->GetBattleground();
     bool const inMatch = bg && bg->GetStatus() != STATUS_WAIT_LEAVE;
     if ((WearsAlways() ? LadderMgr::Instance().IsAway(guid) : !inMatch) || !IsLadderBot(bot))
+        return false;
+
+    // Loadouts WLO5b: a bot with a loadout PvP set (the store's sets 1-3) wears it by the context swap; the two paths
+    // never run for one bot (WLO8 deletes this one)
+    if (LoadoutStore::WearsPvpSet(guid) || !LoadoutStore::StoredSlots(bot, LoadoutStoreRules::PVP_SET).empty())
         return false;
 
     // G5a: Avoid.EnsureTrinket's given trinket would pass for the PvE item (a mid-match wear: a season reset, a

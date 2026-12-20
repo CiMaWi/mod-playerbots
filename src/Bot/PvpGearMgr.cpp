@@ -1097,6 +1097,29 @@ void PvpGearMgr::Store(uint32 guid, Loadout const& loadout)
 
 std::string PvpGearMgr::TierLabel(uint8 tier) const { return tier < _tierNames.size() ? _tierNames[tier] : "?"; }
 
+bool PvpGearMgr::PreviewLoadout(Player* bot, std::string const& tier, Loadout& loadout, std::string& label) const
+{
+    if (!_loaded)
+        return false;
+
+    uint8 index = _configBaseTier;
+    if (!tier.empty())
+    {
+        std::string const prefix = Lower(tier);
+        auto const found = std::find_if(_tierNames.begin(), _tierNames.end(),
+                                        [&prefix](std::string const& name) { return Lower(name).starts_with(prefix); });
+        if (found == _tierNames.end())
+            return false;
+
+        index = static_cast<uint8>(found - _tierNames.begin());
+    }
+
+    uint32 filled = 0;
+    loadout = BuildLoadout(bot, index, _season, filled);
+    label = TierLabel(index);
+    return true;
+}
+
 PvpGearMgr::CatalogueItem const* PvpGearMgr::NextItem(Player* bot, uint32 guid, Loadout const& loadout,
                                                       uint8 slot) const
 {

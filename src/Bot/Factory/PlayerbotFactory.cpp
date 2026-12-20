@@ -26,6 +26,7 @@
 #include "ItemVisitors.h"
 #include "LifecycleRules.h"
 #include "LoadoutRules.h"
+#include "LoadoutSwap.h"
 #include "Log.h"
 #include "LootMgr.h"
 #include "ObjectMgr.h"
@@ -2574,8 +2575,9 @@ void Shuffle(std::vector<uint32>& items)
 
 void PlayerbotFactory::InitEquipment(bool incremental, bool second_chance)
 {
-    // The PvP loadout is worn (an arena or battleground): the PvE gear waits in the bags untouched
-    if (PvpGearMgr::Instance().IsWorn(bot))
+    // A PvP set is worn (an arena or battleground): the PvE gear waits in the bags or the loadout store untouched,
+    // and a slot the set left empty stays empty
+    if (Loadout::GearUpkeepHeld(bot))
         return;
 
     if (level < 5)

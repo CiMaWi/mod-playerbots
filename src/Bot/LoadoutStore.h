@@ -7,19 +7,39 @@
 #ifndef _PLAYERBOT_LOADOUTSTORE_H
 #define _PLAYERBOT_LOADOUTSTORE_H
 
+#include <memory>
 #include <string>
 #include <vector>
 
 #include "Define.h"
 
+class Item;
 class Player;
 
-// Loadouts WLO4: a random bot's store of equipped items it took off (playerbots_loadout_store; rules in
-// Factory/LoadoutStoreRules.h). A stored item keeps its item_instance row and has no character_inventory row, as a
-// mailed item; while the bot is online the store holds it as an Item that is in no container, no world and no update
-// queue. The only mover of stored items (R1). World thread only.
+// Loadouts WLO4, WLO5b: a random bot's store of equipped items it took off (playerbots_loadout_store; rules and the
+// sets in Factory/LoadoutStoreRules.h). A stored item keeps its item_instance row and has no character_inventory row,
+// as a mailed item; while the bot is online the store holds it as an Item that is in no container, no world and no
+// update queue. A row of set 3 only marks a worn PvP item. The only mover of stored items (R1). World thread only,
+// except WearsPvpSet.
 namespace LoadoutStore
 {
+// One swap's writes (WLO5b, the two databases' crash window): a primitive given a batch adds its writes to it, and
+// Commit sends them in LoadoutStoreRules::BatchWrites' order: every store row, then one characters transaction with
+// the take-offs and one inventory save for the put-ons, then every row delete. Without a batch a primitive sends its
+// own at once
+struct Batch
+{
+    explicit Batch(Player* bot);
+    ~Batch();  // sends what Commit has not
+    Batch(Batch const&) = delete;
+    Batch& operator=(Batch const&) = delete;
+    void Commit();
+
+    struct Writes;
+    Player* bot;
+    std::unique_ptr<Writes> writes;
+};
+
 // Startup: every store row, one query; registers the store's forget
 void Load();
 
@@ -33,21 +53,41 @@ void OnLogout(Player* bot);
 // A bot's delete (BotStores' forget): its Items and rows in memory
 void Forget(uint32 guid);
 
-// The worn item of an equipment slot into set 0 of the store: "" when stored, else the refusal
-std::string Store(Player* bot, uint8 slot);
+// The worn item of an equipment slot into a set 0-2 under key; a set-3 marker of that item goes with it: "" when
+// stored, else the refusal
+std::string Store(Player* bot, uint8 slot, uint8 set, uint8 key, Batch* batch = nullptr);
 
-// A stored item back onto its empty slot: "" when restored, else the refusal
-std::string Restore(Player* bot, uint8 set, uint8 slot);
+// The item stored under the set's key onto the empty slot dest: "" when restored, else the refusal
+std::string Restore(Player* bot, uint8 set, uint8 key, uint8 dest, Batch* batch = nullptr);
 
-// The set's stored slots of an online bot, ascending
+// A set-3 row for the worn item of the slot (a PvP item put on), or its delete: "" when done, else the refusal
+std::string Mark(Player* bot, uint8 slot, Batch* batch = nullptr);
+std::string Unmark(Player* bot, uint8 slot, Batch* batch = nullptr);
+
+// Test-only (fixture pvpset): a new item of the bot (Item::CreateItem, in no container) into a set 0-2 under key: its
+// store row, then its item_instance row. "" when added (the store owns the Item), else the refusal (the caller's)
+std::string Add(Player* bot, uint8 set, uint8 key, Item* item, Batch* batch = nullptr);
+
+// The set's keys of an online bot, ascending (sets 0-2: the rows whose item is loaded)
 std::vector<uint8> StoredSlots(Player* bot, uint8 set);
+
+// The Item a row of sets 0-2 holds for an online bot, nullptr when there is none (the swap's plan reads it)
+Item* StoredItem(Player* bot, uint8 set, uint8 key);
+
+// The item guid a row names (any set; set 3: the worn PvP item), 0 when the bot has no such row
+uint32 RowItem(Player* bot, uint8 set, uint8 key);
 
 // The rows a bot has in memory (online or not)
 uint32 StoredCount(uint32 guid);
 
-// One text per item, the worn ones and the stored ones, of every equipment slot or of one (slot < 0: all):
+// Any thread (the gear upkeep's gates on map threads): the bot has a row of set 2 or 3, so it wears its PvP set; kept
+// from the rows at startup, at each login's drops and at every primitive, online or not
+bool WearsPvpSet(uint32 guid);
+
+// One text per item, the worn ones and the stored ones, of every equipment slot or key or of one (slot < 0: all):
 // `slot=<n> guid=<item> entry=<n> ench=<perm>,<temp> gems=<1>,<2>,<3>,<bonus>,<prismatic> suffix=<n> dur=<n>
-// where=worn|stored`
+// where=worn|stored[ set=<n>]` (a stored item's set; a worn item's set 3 when it is marked; slot is a stored item's
+// key)
 std::vector<std::string> ItemLines(Player* bot, int32 slot);
 }  // namespace LoadoutStore
 

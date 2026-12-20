@@ -11,10 +11,10 @@
 #include "ClassQuestCompletion.h"
 #include "Event.h"
 #include "EventLogFormat.h"
+#include "LoadoutSwap.h"
 #include "PlayerbotFactory.h"
 #include "PlayerbotTextMgr.h"
 #include "Playerbots.h"
-#include "PvpGearMgr.h"
 #include "ReputationMgr.h"
 #include "Trainer.h"
 #include "Upkeep.h"
@@ -361,7 +361,7 @@ bool BisGearAction::Execute(Event event)
     }
 
     // Wearing its PvP loadout (PvpGearWear.cpp): the bags hold the displaced PvE gear, which bis would destroy
-    if (PvpGearMgr::Instance().IsWorn(bot))
+    if (Loadout::GearUpkeepHeld(bot))
     {
         botAI->TellError(PlayerbotTextMgr::instance().GetBotTextOrDefault(
             "bis_pvp_gear_worn_error", "I wear my PvP gear; use bis after the match.", {}));

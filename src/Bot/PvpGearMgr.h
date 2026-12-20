@@ -127,6 +127,10 @@ public:
     void UnpinLoadout(uint32 copyGuid) { _pinnedLoadouts.erase(copyGuid); }
     // World thread. H4 (a retired bot): drops its loadout, worn state, wallet, retries and buy checks from memory
     void ForgetBot(uint32 guid);
+    // World thread, loadouts WLO5b (fixture pvpset, test-only): the loadout the catalogue chooses for the bot at a tier
+    // (the start of a tier name, case-insensitive; empty: the configured base tier), not stored; false when PvP gear
+    // is off or no tier has that name. label gets the tier's name
+    bool PreviewLoadout(Player* bot, std::string const& tier, Loadout& loadout, std::string& label) const;
 
     // Wearing (PvpGearWear.cpp). One playerbots_pvp_worn row per swapped slot
     struct WornSlot

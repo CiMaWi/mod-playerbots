@@ -7,20 +7,31 @@
 #include "LoadoutSwap.h"
 
 #include <algorithm>
+#include <array>
 #include <memory>
+#include <sstream>
 #include <string>
+#include <unordered_map>
 
 #include "EventLog.h"
+#include "Item.h"
+#include "LoadoutStore.h"
+#include "LoadoutStoreRules.h"
+#include "LoadoutSwapSteps.h"
+#include "Log.h"
 #include "Map.h"
 #include "ObjectAccessor.h"
 #include "PerfMonitor.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
+#include "PlayerbotAIConfig.h"
 #include "PlayerbotFactory.h"
 #include "PlayerbotOperation.h"
 #include "PlayerbotWorldThreadProcessor.h"
 #include "Playerbots.h"
+#include "PvpGearMgr.h"
 #include "RandomPlayerbotMgr.h"
+#include "StatsWeightCalculator.h"
 
 namespace Loadout
 {
@@ -59,37 +70,198 @@ bool OnPvpMap(Player* bot)
     return map && map->IsBattlegroundOrArena();
 }
 
+// The PvP plan each bot's last swap executed (world thread): `loadout plan` prints it, the way back takes the keys
+// from it (BackOfRows matches it by slot and item, so a stale one is never used)
+std::unordered_map<uint32, LoadoutRules::SwapPlan>& Plans()
+{
+    static std::unordered_map<uint32, LoadoutRules::SwapPlan> plans;
+    return plans;
+}
+
 // ActivateSpec, then what the group needs to be whole: the trained ranks carry the group's spec mask, so they are
 // taught while it is active (WLO2); group 2's glyph slots that opened after its setup are filled (empty slots only)
-void Apply(Player* bot, PlayerbotAI* botAI, uint8 want)
+void Activate(Player* bot, uint8 want)
 {
-    PerfMonitorOperation* const pmo = sPerfMonitor.start(PERF_MON_TOTAL, "Loadout swap");
-    float const healthPct = bot->GetHealthPct();
-    uint32 const maxMana = bot->GetMaxPower(POWER_MANA);
-    float const manaShare = maxMana ? float(bot->GetPower(POWER_MANA)) / float(maxMana) : 1.0f;
+    if (bot->GetActiveSpec() == want)
+        return;
 
     // the core interrupts a cast, saves the action bars, removes the pet, totems and controlled units (the AI summons
     // again) and swaps the talent and glyph auras; no activation spell is cast (WLO.14)
     bot->ActivateSpec(want);
-
-    // the shares stay (other talents change the maximum); a druid in a form loses its mana in ActivateSpec
-    bot->SetHealth(std::max<uint32>(1, bot->CountPctFromMaxHealth(healthPct)));
-    bot->SetPower(POWER_MANA, uint32(manaShare * float(bot->GetMaxPower(POWER_MANA)) + 0.5f));
 
     PlayerbotFactory factory(bot, bot->GetLevel());
     factory.LearnTalentSpellRanks();
     if (want == 1)
         factory.InitGlyphs(true);
     bot->SendTalentsInfoData(false);
+}
+
+// A PvP item could take the slot now, by the parts of CanEquipItem that do not depend on what is worn (level, skill,
+// armour proficiency, class, the slot); dual wield and Titan's Grip are the plan's (canDualWield, titanGrip), the
+// slot being free is the take-offs'. The put-on's CanEquipItem decides in the end (a refusal is a mismatch)
+bool Usable(Player* bot, Item* item, uint8 slot)
+{
+    return bot->CanUseItem(item, false) == EQUIP_ERR_OK && bot->FindEquipSlot(item->GetTemplate(), slot, true) == slot;
+}
+
+LoadoutRules::SwapItem ItemOf(Player* bot, Item* item, uint8 slot, StatsWeightCalculator& calc, bool pvp)
+{
+    LoadoutRules::SwapItem out;
+    if (!item)
+        return out;
+
+    ItemTemplate const* const proto = item->GetTemplate();
+    out.guid = item->GetGUID().GetCounter();
+    out.entry = item->GetEntry();
+    out.invType = uint8(proto->InventoryType);
+    out.unique = proto->HasFlag(ITEM_FLAG_UNIQUE_EQUIPPABLE);
+    out.score = calc.CalculateItem(out.entry, item->GetItemRandomPropertyId(), slot);
+    out.usable = !pvp || Usable(bot, item, slot);
+    return out;
+}
+
+// The plan's input, read with the PvP group active: its tree's weights, PvP weights (resilience counted) for every
+// spec, no set bonus or overflow (as every compare), and its dual wield and Titan's Grip
+LoadoutRules::SwapState StateOf(Player* bot)
+{
+    StatsWeightCalculator calc(bot);
+    calc.SetUpForEquipCompare();
+    calc.SetPvpSpec(true);
+    LoadoutRules::SwapState state;
+    for (uint8 slot = 0; slot < LoadoutStoreRules::SLOTS; ++slot)
+    {
+        state.worn[slot] = ItemOf(bot, bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot), slot, calc, false);
+        state.pvp[slot] =
+            ItemOf(bot, LoadoutStore::StoredItem(bot, LoadoutStoreRules::PVP_SET, slot), slot, calc, true);
+    }
+    state.canDualWield = bot->CanDualWield();
+    state.titanGrip = bot->CanTitanGrip();
+    return state;
+}
+
+// The way back's input: the store's rows (sets 1-3)
+LoadoutRules::BackRows RowsOf(Player* bot)
+{
+    LoadoutRules::BackRows rows;
+    for (uint8 slot = 0; slot < LoadoutStoreRules::SLOTS; ++slot)
+    {
+        Item const* const worn = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot);
+        uint32 const marked = LoadoutStore::RowItem(bot, LoadoutStoreRules::PVP_WORN_SET, slot);
+        if (worn && marked && worn->GetGUID().GetCounter() == marked)
+            rows.marked[slot] = marked;
+
+        if (LoadoutStore::StoredItem(bot, LoadoutStoreRules::PVE_SET, slot))
+            rows.pve[slot] = LoadoutStore::RowItem(bot, LoadoutStoreRules::PVE_SET, slot);
+
+        rows.keyHeld[slot] = LoadoutStore::StoredItem(bot, LoadoutStoreRules::PVP_SET, slot) != nullptr;
+    }
+    return rows;
+}
+
+struct GearDone
+{
+    uint32 moved = 0;  // the slots whose items changed as planned
+    uint32 wrong = 0;  // the slots a primitive the core refused left as they were or empty
+};
+
+// The steps in one batch (the store's write order across the two databases); a slot whose take-off was refused
+// takes nothing on. want: the group the Activate step activates
+GearDone RunSteps(Player* bot, std::vector<LoadoutRules::GearStep> const& steps, uint32 slots, uint8 want)
+{
+    GearDone done;
+    std::array<bool, LoadoutStoreRules::SLOTS> failed{};
+    LoadoutStore::Batch batch(bot);
+    for (LoadoutRules::GearStep const& step : steps)
+    {
+        if (step.op == LoadoutRules::GearOp::Activate)
+        {
+            Activate(bot, want);
+            continue;
+        }
+        if (failed[step.slot])
+            continue;
+
+        std::string refusal;
+        switch (step.op)
+        {
+            case LoadoutRules::GearOp::TakeOff:
+                refusal = LoadoutStore::Store(bot, step.slot, step.set, step.key, &batch);
+                break;
+            case LoadoutRules::GearOp::PutOn:
+                refusal = LoadoutStore::Restore(bot, step.set, step.key, step.slot, &batch);
+                break;
+            default:
+                refusal = LoadoutStore::Mark(bot, step.slot, &batch);
+                break;
+        }
+        if (!refusal.empty())
+        {
+            failed[step.slot] = true;
+            ++done.wrong;
+            LOG_WARN("playerbots", "Loadout swap: {} slot {} set {} key {} refused for {}: {}", uint32(step.op),
+                     uint32(step.slot), uint32(step.set), uint32(step.key), bot->GetName(), refusal);
+        }
+    }
+    batch.Commit();
+    done.moved = slots - done.wrong;
+    return done;
+}
+
+// The swap in one direction: the group and the gear. PvP: the group first (the plan is scored under it), then the
+// plan's take-offs and put-ons. PvE: the PvP items off, the group, the PvE items on (LeaveSteps). A set already worn
+// (or none to take off) moves no item
+GearDone Apply(Player* bot, PlayerbotAI* botAI, uint8 want)
+{
+    PerfMonitorOperation* const pmo = sPerfMonitor.start(PERF_MON_TOTAL, "Loadout swap");
+    float const healthPct = bot->GetHealthPct();
+    uint32 const maxMana = bot->GetMaxPower(POWER_MANA);
+    float const manaShare = maxMana ? float(bot->GetPower(POWER_MANA)) / float(maxMana) : 1.0f;
+    uint32 const guid = bot->GetGUID().GetCounter();
+    bool const wears = LoadoutStore::WearsPvpSet(guid);
+    GearDone done;
+    if (want == 1)
+    {
+        Activate(bot, 1);
+        if (!wears)
+        {
+            LoadoutRules::SwapPlan const plan =
+                LoadoutRules::PlanSwap(StateOf(bot), sPlayerbotAIConfig.LoadoutSwapMargin);
+            Plans()[guid] = plan;
+            if (!plan.moves.empty())
+                done = RunSteps(bot, LoadoutRules::EnterSteps(plan), uint32(plan.moves.size()), 1);
+        }
+    }
+    else if (wears)
+    {
+        auto const it = Plans().find(guid);
+        LoadoutRules::BackPlan const executed =
+            it == Plans().end() ? LoadoutRules::BackPlan() : LoadoutRules::PlanBack(it->second);
+        LoadoutRules::BackPlan const back = LoadoutRules::BackOfRows(RowsOf(bot), executed);
+        done = RunSteps(bot, LoadoutRules::LeaveSteps(back), uint32(back.moves.size()), 0);
+    }
+    else
+        Activate(bot, 0);
+
+    // the shares stay (other talents and other gear change the maximum); a druid in a form loses its mana in
+    // ActivateSpec
+    bot->SetHealth(std::max<uint32>(1, bot->CountPctFromMaxHealth(healthPct)));
+    bot->SetPower(POWER_MANA, uint32(manaShare * float(bot->GetMaxPower(POWER_MANA)) + 0.5f));
+
     // the strategies follow the active group's tree (a healer's PvP build of a damage dealer's PvE one)
     botAI->ResetStrategies();
 
     if (pmo)
         pmo->finish();
+
+    return done;
 }
 }  // namespace
 
 uint8_t WantedGroup(Player* bot) { return LoadoutRules::WantedGroup(OnPvpMap(bot)); }
+
+bool WearsPvpSet(Player const* bot) { return bot && LoadoutStore::WearsPvpSet(bot->GetGUID().GetCounter()); }
+
+bool GearUpkeepHeld(Player const* bot) { return PvpGearMgr::Instance().IsWorn(bot) || WearsPvpSet(bot); }
 
 bool OwnsBuild(Player* bot)
 {
@@ -109,10 +281,13 @@ LoadoutRules::SwapStep Converge(Player* bot, int8_t want, uint32_t id, bool chec
     in.inWorld = bot->IsInWorld();
     in.farTeleport = bot->IsBeingTeleportedFar();
     in.nearTeleport = bot->IsBeingTeleportedNear();
-    LoadoutRules::SwapStep const step = LoadoutRules::SwapStepOf(in);
+    bool const wears = LoadoutStore::WearsPvpSet(bot->GetGUID().GetCounter());
+    bool const holds = !LoadoutStore::StoredSlots(bot, LoadoutStoreRules::PVP_SET).empty();
+    LoadoutRules::SwapStep const step = LoadoutRules::SwapStepOf(in, LoadoutRules::GearMatches(in.want, wears, holds));
+    GearDone done;
     if (step == LoadoutRules::SwapStep::Swap)
     {
-        Apply(bot, GET_PLAYERBOT_AI(bot), in.want);
+        done = Apply(bot, GET_PLAYERBOT_AI(bot), in.want);
         // WLO2's reset rule skips a group while group 2 is active: back on group 1 it checks once (O(1) when nothing
         // differs); it tops up no free points, the next level-up's talent pass spends them
         if (check && in.want == 0)
@@ -121,9 +296,34 @@ LoadoutRules::SwapStep Converge(Player* bot, int8_t want, uint32_t id, bool chec
             factory.CheckTalentGroups();
         }
     }
+    // amount: the slots swapped (the plan's moves); a refused primitive adds a mismatch row (amount: the slots wrong)
     if (char const* const source = LoadoutRules::SwapRowSource(step, in.want))
-        EventLog::Emit(bot, EventLog::EventType::Loadout, source, id, 0);
+        EventLog::Emit(bot, EventLog::EventType::Loadout, source, id, done.moved);
+    if (done.wrong)
+        EventLog::Emit(bot, EventLog::EventType::Loadout, LoadoutRules::SwapMismatchSource(in.want), id, done.wrong);
     return step;
+}
+
+LoadoutRules::SwapPlan const* ExecutedPlan(Player* bot)
+{
+    auto const it = Plans().find(bot->GetGUID().GetCounter());
+    return it == Plans().end() ? nullptr : &it->second;
+}
+
+std::string PlanText(Player* bot)
+{
+    std::ostringstream out;
+    auto const it = Plans().find(bot->GetGUID().GetCounter());
+    size_t const moves = it == Plans().end() ? 0 : it->second.moves.size();
+    out << "moves=" << moves;
+    for (size_t i = 0; i < moves; ++i)
+    {
+        LoadoutRules::SwapMove const& move = it->second.moves[i];
+        out << (i ? "," : " ") << uint32(move.wear) << ":"
+            << (move.from == LoadoutRules::SWAP_NONE ? std::string("-") : std::to_string(move.from)) << ":"
+            << move.pvpGuid << ":" << move.pveGuid;
+    }
+    return out.str();
 }
 
 void QueueConverge(Player* bot)
@@ -136,7 +336,11 @@ void QueueConverge(Player* bot)
 
 void OnMapChanged(Player* bot)
 {
-    if (!bot || bot->GetActiveSpec() == WantedGroup(bot))
+    if (!bot)
+        return;
+
+    uint8 const want = WantedGroup(bot);
+    if (bot->GetActiveSpec() == want && (want || !WearsPvpSet(bot)))
         return;
 
     QueueConverge(bot);

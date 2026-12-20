@@ -23,6 +23,7 @@
 
 #include "LoadoutRules.h"
 #include "LoadoutSwapPlan.h"
+#include "LoadoutSwapSteps.h"
 
 using LoadoutRules::SwapInput;
 using LoadoutRules::SwapStep;
@@ -1051,6 +1052,334 @@ void SearchAll()
     Check(wrongBack > 0, "red proof: a way back that ignores the key is found");
     Check(wrongMargin > 0, "red proof: a plan at the wrong margin is found");
 }
+
+// ---- WLO5b: the gear in the swap's decision ----
+void GearDecision()
+{
+    using LoadoutRules::GearMatches;
+    Check(GearMatches(0, false, true) && !GearMatches(0, true, true), "elsewhere: the gear matches without a PvP set");
+    Check(GearMatches(1, true, true) && !GearMatches(1, false, true), "on the map: the PvP set worn matches");
+    Check(GearMatches(1, false, false), "on the map with no PvP item kept: the PvE gear matches");
+
+    Check(SwapStepOf(Able(0, 0), false) == SwapStep::Swap, "group 1 right, PvP set still worn: swap");
+    Check(SwapStepOf(Able(1, 1), false) == SwapStep::Swap, "group 2 right, PvP set not on: swap");
+    Check(SwapStepOf(Able(0, 0), true) == SwapStep::Nothing, "group and gear right: nothing");
+    Check(SwapStepOf(Able(1, 0), true) == SwapStep::Swap, "group wrong, gear right: swap (WLO3's case)");
+    SwapInput dead = Able(0, 0);
+    dead.alive = false;
+    Check(SwapStepOf(dead, false) == SwapStep::Defer, "gear wrong, dead: defer (one deferral for both halves)");
+    SwapInput fighting = Able(0, 0);
+    fighting.inCombat = true;
+    Check(SwapStepOf(fighting, false) == SwapStep::Defer, "gear wrong, in combat: defer");
+    SwapInput far = Able(0, 0);
+    far.farTeleport = true;
+    Check(SwapStepOf(far, false) == SwapStep::Wait, "gear wrong, far teleport: wait");
+    SwapInput led = Able(0, 0);
+    led.owned = false;
+    Check(SwapStepOf(led, false) == SwapStep::Nothing, "a led bot's gear is not touched");
+    SwapInput one = Able(0, 0);
+    one.groups = 1;
+    Check(SwapStepOf(one, false) == SwapStep::Swap, "gear wrong, one group: the gear swaps, no refuse row");
+    SwapInput oneAway = Able(1, 0);
+    oneAway.groups = 1;
+    Check(SwapStepOf(oneAway, true) == SwapStep::Refuse, "one group, group 2 wanted: still refuse");
+    Check(std::string(LoadoutRules::SwapMismatchSource(1)) == "pvp mismatch" &&
+              std::string(LoadoutRules::SwapMismatchSource(0)) == "pve mismatch",
+          "mismatch rows");
+}
+
+// ---- WLO5b: the swap's sequence over a model of the store ----
+// The store as LoadoutStore keeps it: worn items, and rows (set, key) -> item; its refusals as StoreStepOf and
+// RestoreStepOf give them (a key taken, a slot not worn, a slot taken, no row)
+struct FakeStore
+{
+    Arr worn;
+    std::map<std::pair<uint8_t, uint8_t>, SwapItem> rows;
+};
+
+std::vector<uint64_t> StoreGuids(FakeStore const& f)
+{
+    std::vector<uint64_t> g;
+    for (SwapItem const& i : f.worn)
+        if (i.guid)
+            g.push_back(i.guid);
+    for (auto const& [key, item] : f.rows)
+        if (key.first != LoadoutStoreRules::PVP_WORN_SET)
+            g.push_back(item.guid);
+    std::sort(g.begin(), g.end());
+    return g;
+}
+
+// One step as LoadoutStore's primitive: false when it refuses
+bool FakeStep(FakeStore& f, LoadoutRules::GearStep const& step)
+{
+    using LoadoutRules::GearOp;
+    auto const key = std::make_pair(step.set, step.key);
+    switch (step.op)
+    {
+        case GearOp::TakeOff:
+        {
+            if (!f.worn[step.slot].guid || f.rows.count(key))
+                return false;
+            f.rows[key] = f.worn[step.slot];
+            auto const mark = f.rows.find({LoadoutStoreRules::PVP_WORN_SET, step.slot});
+            if (mark != f.rows.end() && mark->second.guid == f.worn[step.slot].guid)
+                f.rows.erase(mark);
+            f.worn[step.slot] = SwapItem();
+            return true;
+        }
+        case GearOp::PutOn:
+        {
+            auto const row = f.rows.find(key);
+            if (row == f.rows.end() || f.worn[step.slot].guid)
+                return false;
+            f.worn[step.slot] = row->second;
+            f.rows.erase(row);
+            return true;
+        }
+        case GearOp::Mark:
+            if (!f.worn[step.slot].guid || f.rows.count({LoadoutStoreRules::PVP_WORN_SET, step.slot}))
+                return false;
+            f.rows[{LoadoutStoreRules::PVP_WORN_SET, step.slot}] = f.worn[step.slot];
+            return true;
+        default:
+            return true;  // Activate: the talent group, no item
+    }
+}
+
+// The swap's runner as LoadoutSwap's RunSteps: a slot whose step was refused takes no later step; the refusals
+int FakeRun(FakeStore& f, std::vector<LoadoutRules::GearStep> const& steps)
+{
+    int refused = 0;
+    std::array<bool, SWAP_SLOTS> failed{};
+    for (LoadoutRules::GearStep const& step : steps)
+    {
+        if (step.op != LoadoutRules::GearOp::Activate && failed[step.slot])
+            continue;
+        if (!FakeStep(f, step))
+        {
+            failed[step.slot] = true;
+            ++refused;
+        }
+    }
+    return refused;
+}
+
+SwapState FakeState(FakeStore const& f, bool canDualWield, bool titanGrip)
+{
+    SwapState s;
+    s.worn = f.worn;
+    for (auto const& [key, item] : f.rows)
+        if (key.first == LoadoutStoreRules::PVP_SET)
+            s.pvp[key.second] = item;
+    s.canDualWield = canDualWield;
+    s.titanGrip = titanGrip;
+    return s;
+}
+
+LoadoutRules::BackRows FakeRows(FakeStore const& f)
+{
+    LoadoutRules::BackRows rows;
+    for (uint8_t slot = 0; slot < SWAP_SLOTS; ++slot)
+    {
+        auto const mark = f.rows.find({LoadoutStoreRules::PVP_WORN_SET, slot});
+        if (mark != f.rows.end() && f.worn[slot].guid == mark->second.guid)
+            rows.marked[slot] = mark->second.guid;
+        auto const pve = f.rows.find({LoadoutStoreRules::PVE_SET, slot});
+        if (pve != f.rows.end())
+            rows.pve[slot] = pve->second.guid;
+        rows.keyHeld[slot] = f.rows.count({LoadoutStoreRules::PVP_SET, slot}) != 0;
+    }
+    return rows;
+}
+
+bool FakeWears(FakeStore const& f)
+{
+    std::vector<uint8_t> sets;
+    for (auto const& [key, item] : f.rows)
+        sets.push_back(key.first);
+    return LoadoutStoreRules::WearsPvpSet(sets);
+}
+
+// The worn guids after the plan of this state went on (on a copy)
+std::vector<uint64_t> WornAfterEnter(FakeStore f, float margin, bool canDualWield, bool titanGrip)
+{
+    FakeRun(f, LoadoutRules::EnterSteps(PlanSwap(FakeState(f, canDualWield, titanGrip), margin)));
+    return Guids(f.worn);
+}
+
+struct StepCounters
+{
+    long sequences = 0;
+    long enters = 0;
+    long restarts = 0;
+    long crossedRestarts = 0;
+    long counterexamples = 0;
+};
+
+StepCounters SearchSteps(uint32_t seed, int runs, bool verbose)
+{
+    StepCounters c;
+    std::mt19937 rng(seed);
+    uint64_t guid = 1;
+    for (int run = 0; run < runs; ++run)
+    {
+        ++c.sequences;
+        Model const home = RandomHome(rng, guid, run % 3);
+        FakeStore f;
+        f.worn = home.worn;
+        for (uint8_t key = 0; key < SWAP_SLOTS; ++key)
+            if (home.pvp[key].guid)
+                f.rows[{LoadoutStoreRules::PVP_SET, key}] = home.pvp[key];
+        FakeStore const start = f;
+        std::vector<uint64_t> const all = StoreGuids(f);
+        float const margin = DrawMargin(rng);
+        std::vector<uint64_t> const firstEntry = WornAfterEnter(f, margin, home.canDualWield, home.titanGrip);
+        bool bad = false;
+        auto fail = [&](std::string const& what)
+        {
+            if (!bad && verbose)
+                std::cout << "COUNTEREXAMPLE (steps) seed " << seed << " run " << run << ": " << what << "\n";
+            bad = true;
+        };
+        bool away = false;
+        SwapPlan executed;
+        FakeStore atEntry = f;
+        for (int moment = 0; moment < 8 && !bad; ++moment)
+        {
+            if (!away)
+            {
+                atEntry = f;
+                executed = PlanSwap(FakeState(f, home.canDualWield, home.titanGrip), margin);
+                if (FakeRun(f, LoadoutRules::EnterSteps(executed)))
+                    fail("the store refused a step of the way to PvP");
+                if (Guids(f.worn) != firstEntry)
+                    fail("an entry puts other items on than the first entry");
+                if (FakeWears(f) != !executed.moves.empty())
+                    fail("WearsPvpSet differs from a non-empty plan being worn");
+                ++c.enters;
+                away = true;
+            }
+            else
+            {
+                bool const restart = rng() % 2 == 0;
+                bool crossed = false;
+                for (SwapMove const& move : executed.moves)
+                    crossed = crossed || (move.from != SWAP_NONE && move.from != move.wear);
+                LoadoutRules::BackPlan const back =
+                    LoadoutRules::BackOfRows(FakeRows(f), restart ? LoadoutRules::BackPlan() : PlanBack(executed));
+                if (FakeRun(f, LoadoutRules::LeaveSteps(back)))
+                    fail("the store refused a step of the way back");
+                if (Guids(f.worn) != Guids(start.worn))
+                    fail("the way back does not restore every worn item");
+                if (FakeWears(f))
+                    fail("WearsPvpSet after the way back");
+                if (StoreGuids(f) != all)
+                    fail("conservation: an item appeared or vanished");
+                if (!restart && Guids(FakeState(f, false, false).pvp) != Guids(FakeState(atEntry, false, false).pvp))
+                    fail("the way back by the executed plan does not restore the PvP keys of the entry");
+                c.restarts += restart ? 1 : 0;
+                c.crossedRestarts += restart && crossed ? 1 : 0;
+                away = false;
+            }
+            if (StoreGuids(f) != all)
+                fail("conservation over worn, PvE rows and PvP rows");
+        }
+        if (bad)
+            ++c.counterexamples;
+    }
+    return c;
+}
+
+// A crossed put-on of a pair's one PvP item whose partner stayed off: after a restart the way back finds the key
+// the item came from (the worn slot's key holds the other item)
+void CrossedRestart()
+{
+    FakeStore f;
+    SwapItem ring;
+    ring.guid = 1;
+    ring.entry = 1;
+    ring.score = 10.0f;
+    f.worn[SWAP_FINGER1] = ring;
+    SwapItem weak = ring;
+    weak.guid = 2;
+    weak.score = 50.0f;
+    f.worn[SWAP_FINGER2] = weak;
+    SwapItem x = ring;
+    x.guid = 3;
+    x.entry = 2;
+    x.score = 40.0f;  // passes on finger 2 (40 >= 50 * 0.5) and on finger 1
+    SwapItem y = ring;
+    y.guid = 4;
+    y.entry = 3;
+    y.score = 1.0f;  // passes nowhere
+    f.rows[{LoadoutStoreRules::PVP_SET, SWAP_FINGER1}] = x;
+    f.rows[{LoadoutStoreRules::PVP_SET, SWAP_FINGER2}] = y;
+    SwapPlan plan = PlanSwap(FakeState(f, false, false), 0.5f);
+    bool crossedOne =
+        plan.moves.size() == 1 && plan.moves[0].wear == SWAP_FINGER2 && plan.moves[0].from == SWAP_FINGER1;
+    if (!crossedOne)
+    {
+        // the plan put x straight: force the crossed state by the plan's own shape
+        plan.moves.clear();
+        SwapMove move;
+        move.wear = SWAP_FINGER2;
+        move.from = SWAP_FINGER1;
+        move.pvpGuid = x.guid;
+        move.pveGuid = weak.guid;
+        plan.moves.push_back(move);
+    }
+    Check(FakeRun(f, LoadoutRules::EnterSteps(plan)) == 0, "crossed one: the way to PvP runs");
+    LoadoutRules::BackPlan const back = LoadoutRules::BackOfRows(FakeRows(f), LoadoutRules::BackPlan());
+    Check(back.moves.size() == 1 && back.moves[0].key == SWAP_FINGER1,
+          "crossed one after a restart: back under the key it came from (the partner's)");
+    Check(FakeRun(f, LoadoutRules::LeaveSteps(back)) == 0, "crossed one: the way back runs");
+    Check(f.rows.count({LoadoutStoreRules::PVP_SET, SWAP_FINGER1}) &&
+              f.rows[{LoadoutStoreRules::PVP_SET, SWAP_FINGER1}].guid == x.guid,
+          "crossed one: x is under its key again");
+
+    // the order: every take-off before every put-on, the activation between the way back's halves
+    SwapPlan two;
+    SwapMove main;
+    main.wear = SWAP_MAIN_HAND;
+    main.from = SWAP_MAIN_HAND;
+    main.pvpGuid = 9;
+    main.pveGuid = 7;
+    SwapMove off;
+    off.wear = SWAP_OFF_HAND;
+    off.from = SWAP_NONE;
+    off.pveGuid = 8;
+    two.moves = {main, off};
+    std::vector<LoadoutRules::GearStep> const enter = LoadoutRules::EnterSteps(two);
+    Check(enter.size() == 4 && enter[0].op == LoadoutRules::GearOp::TakeOff &&
+              enter[1].op == LoadoutRules::GearOp::TakeOff && enter[2].op == LoadoutRules::GearOp::PutOn &&
+              enter[2].slot == SWAP_MAIN_HAND && enter[3].op == LoadoutRules::GearOp::Mark,
+          "a two-hander: both hands off, then the two-hander on and marked");
+    std::vector<LoadoutRules::GearStep> const leave = LoadoutRules::LeaveSteps(PlanBack(two));
+    Check(leave.size() == 4 && leave[0].op == LoadoutRules::GearOp::TakeOff &&
+              leave[1].op == LoadoutRules::GearOp::Activate && leave[2].op == LoadoutRules::GearOp::PutOn &&
+              leave[3].op == LoadoutRules::GearOp::PutOn && leave[3].slot == SWAP_OFF_HAND,
+          "the way back: the two-hander off, the PvE group, both PvE hands on");
+}
+
+void SearchStepsAll()
+{
+    StepCounters sum;
+    for (uint32_t seed : {4711u, 20261220u, 7u, 99991u})
+    {
+        StepCounters const c = SearchSteps(seed, 3000, true);
+        sum.sequences += c.sequences;
+        sum.enters += c.enters;
+        sum.restarts += c.restarts;
+        sum.crossedRestarts += c.crossedRestarts;
+        sum.counterexamples += c.counterexamples;
+    }
+    std::cout << "loadout-swap steps search: " << sum.sequences << " sequences, " << sum.enters << " entries, "
+              << sum.restarts << " ways back after a restart (" << sum.crossedRestarts << " with a crossed pair), "
+              << sum.counterexamples << " counterexamples\n";
+    Check(sum.counterexamples == 0, "the steps search finds 0 counterexamples");
+    Check(sum.crossedRestarts > 100, "the steps search covers restarts with crossed pairs");
+}
 }  // namespace
 
 int main()
@@ -1065,6 +1394,9 @@ int main()
     Pairs();
     PairOracle();
     SearchAll();
+    GearDecision();
+    CrossedRestart();
+    SearchStepsAll();
     std::cout << "loadout-swap: " << passed << " passed, " << failed << " failed\n";
     return failed ? 1 : 0;
 }

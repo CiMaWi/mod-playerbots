@@ -22,11 +22,11 @@
 #include "ItemUsageValue.h"
 #include "ItemVisitors.h"
 #include "ItemWorthRules.h"
+#include "LoadoutSwap.h"
 #include "NewRpgErrandInternal.h"
 #include "PlannerService.h"
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
-#include "PvpGearMgr.h"
 #include "StatsWeightCalculator.h"
 #include "Upkeep.h"
 #include "UpkeepNeedRules.h"
@@ -358,7 +358,7 @@ void BuyAction::BuyGearByWorth(Creature* vendor, ObjectGuid vendorguid, VendorIt
 {
     // A bought item is worn at once (R4): nothing is bought where the equip pass would refuse
     if ((!sPlayerbotAIConfig.AutoEquipUpgradeLoot && !sRandomPlayerbotMgr.IsRandomBot(bot)) ||
-        PvpGearMgr::Instance().IsWorn(bot))
+        Loadout::GearUpkeepHeld(bot))
         return;
 
     std::vector<GearWorth::Offer> offers;

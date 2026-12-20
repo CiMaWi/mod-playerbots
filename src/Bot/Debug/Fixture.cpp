@@ -19,7 +19,13 @@
 #include "ClassQuestCompletion.h"
 #include "DBCStores.h"
 #include "Item.h"
+#include "LabCopies.h"
+#include "LoadoutStore.h"
+#include "LoadoutStoreRules.h"
+#include "LoadoutSwap.h"
+#include "Log.h"
 #include "ObjectAccessor.h"
+#include "ObjectMgr.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
@@ -27,6 +33,7 @@
 #include "Playerbots.h"
 #include "PvpGearMgr.h"
 #include "SpellMgr.h"
+#include "StringFormat.h"
 
 namespace Fixture
 {
@@ -226,7 +233,7 @@ void Spells(ChatHandler* handler, Player* bot)
 
 void Gear(ChatHandler* handler, Player* bot)
 {
-    if (PvpGearMgr::Instance().IsWorn(bot))
+    if (Loadout::GearUpkeepHeld(bot))
     {
         handler->PSendSysMessage("FIXTURE gear {}: ok, a PvP loadout is worn, left as it is", bot->GetName());
         return;
@@ -239,6 +246,131 @@ void Gear(ChatHandler* handler, Player* bot)
     Slots const slots = SlotsOf(bot);
     handler->PSendSysMessage("FIXTURE gear {}: ok, filled {} empty {} (quality limit {})", bot->GetName(),
                              slots.filled.size(), SlotList(slots.empty), sPlayerbotAIConfig.RandomGearQualityLimit);
+}
+
+// The store key of a named PvP item: its equipment slot, the first one not yet taken of a pair (rings, trinkets,
+// one-handed weapons); -1 when the item has no equipment slot
+int KeyOf(Player* bot, ItemTemplate const* proto, std::set<uint8> const& taken)
+{
+    std::vector<uint8> candidates;
+    switch (proto->InventoryType)
+    {
+        case INVTYPE_FINGER:
+            candidates = {EQUIPMENT_SLOT_FINGER1, EQUIPMENT_SLOT_FINGER2};
+            break;
+        case INVTYPE_TRINKET:
+            candidates = {EQUIPMENT_SLOT_TRINKET1, EQUIPMENT_SLOT_TRINKET2};
+            break;
+        case INVTYPE_WEAPON:
+            candidates = {EQUIPMENT_SLOT_MAINHAND, EQUIPMENT_SLOT_OFFHAND};
+            break;
+        default:
+            candidates = {bot->FindEquipSlot(proto, NULL_SLOT, true)};
+            break;
+    }
+
+    for (uint8 const slot : candidates)
+        if (slot < EQUIPMENT_SLOT_END && !taken.contains(slot))
+            return slot;
+
+    return -1;
+}
+
+// pvpset <bot> [<tier>|items <entry>,..] (loadouts WLO5b, test-only, a lab's): new PvP items into the bot's loadout
+// store (set 1, key = the slot), as bought ones would be: the catalogue's loadout of a tier (the start of its name;
+// none: the base tier) or the named entries. The only creator of stored items; refused while the bot has rows of sets
+// 1-3. `FIXTURE pvpset <bot>: ok|error, set 1 items <n> <tier|items> slots=<key>:<entry>,..[ refused=<key>:<why>,..]`
+void PvpSet(ChatHandler* handler, Player* bot, std::string const& rest)
+{
+    if (!LabCopyMgr::IsLabServer())
+    {
+        handler->PSendSysMessage("FIXTURE pvpset {}: error, test-only: only on a lab server", bot->GetName());
+        return;
+    }
+
+    for (uint8 const set : {LoadoutStoreRules::PVP_SET, LoadoutStoreRules::PVE_SET, LoadoutStoreRules::PVP_WORN_SET})
+        if (!LoadoutStore::StoredSlots(bot, set).empty())
+        {
+            handler->PSendSysMessage("FIXTURE pvpset {}: error, the store has rows of set {} already", bot->GetName(),
+                                     set);
+            return;
+        }
+
+    std::vector<std::pair<uint8, uint32>> picks;  // key, entry
+    std::string label = "items";
+    if (rest.starts_with("items"))
+    {
+        std::set<uint8> taken;
+        std::string list = rest.substr(5);
+        std::replace(list.begin(), list.end(), ',', ' ');
+        std::istringstream words(list);
+        for (uint32 entry = 0; words >> entry;)
+        {
+            ItemTemplate const* proto = sObjectMgr->GetItemTemplate(entry);
+            int const key = proto ? KeyOf(bot, proto, taken) : -1;
+            if (key < 0)
+            {
+                handler->PSendSysMessage("FIXTURE pvpset {}: error, item {} has {}", bot->GetName(), entry,
+                                         proto ? "no free equipment slot" : "no template");
+                return;
+            }
+
+            taken.insert(uint8(key));
+            picks.emplace_back(uint8(key), entry);
+        }
+    }
+    else
+    {
+        PvpGearMgr::Loadout loadout{};
+        if (!PvpGearMgr::Instance().PreviewLoadout(bot, rest, loadout, label))
+        {
+            handler->PSendSysMessage("FIXTURE pvpset {}: error, PvP gear is off or has no tier '{}'", bot->GetName(),
+                                     rest);
+            return;
+        }
+
+        for (uint8 slot = 0; slot < PvpGearMgr::SlotCount; ++slot)
+            if (loadout[slot].Item)
+                picks.emplace_back(slot, loadout[slot].Item);
+    }
+
+    if (picks.empty())
+    {
+        handler->PSendSysMessage("FIXTURE pvpset {}: error, {} gives no item the bot can use", bot->GetName(), label);
+        return;
+    }
+
+    LoadoutStore::Batch batch(bot);
+    std::string added;
+    std::string refused;
+    uint32 count = 0;
+    for (auto const& [key, entry] : picks)
+    {
+        Item* const item = Item::CreateItem(entry, 1, bot);
+        std::string const refusal =
+            item ? LoadoutStore::Add(bot, LoadoutStoreRules::PVP_SET, key, item, &batch) : "not created";
+        if (refusal.empty())
+        {
+            added += (added.empty() ? "" : ",") + std::to_string(key) + ":" + std::to_string(entry);
+            ++count;
+            continue;
+        }
+
+        refused += (refused.empty() ? "" : ",") + std::to_string(key) + ":" + refusal;
+        if (item)
+        {
+            item->RemoveFromUpdateQueueOf(bot);
+            delete item;
+        }
+    }
+    batch.Commit();
+
+    // no "refused" word in an ok reply: the scenario runner fails a setup reply that names one
+    std::string const reply = Acore::StringFormat(
+        "FIXTURE pvpset {}: {}, set 1 items {} {} slots={}{}", bot->GetName(), refused.empty() ? "ok" : "error", count,
+        label, added.empty() ? "none" : added, refused.empty() ? "" : " refused=" + refused);
+    LOG_INFO("playerbots", "Loadout fixture (test-only): {}", reply);
+    handler->SendSysMessage(reply);
 }
 
 void Show(ChatHandler* handler, Player* bot)
@@ -342,7 +474,7 @@ bool HandleCommand(ChatHandler* handler, char const* args)
     {
         handler->SendErrorMessage(
             "Usage: playerbots fixture spec <bot> <name>|list | spells <bot> | gear <bot> | "
-            "show <bot> | check <bot> <name> [gear]");
+            "show <bot> | check <bot> <name> [gear] | pvpset <bot> [<tier>|items <entry>,..]");
         return false;
     }
     Player* bot = ObjectAccessor::FindPlayerByName(botName, true);
@@ -358,6 +490,8 @@ bool HandleCommand(ChatHandler* handler, char const* args)
         Spells(handler, bot);
     else if (verb == "gear")
         Gear(handler, bot);
+    else if (verb == "pvpset")
+        PvpSet(handler, bot, rest);
     else if (verb == "show")
         Show(handler, bot);
     else if (verb == "check" && !rest.empty())
@@ -374,7 +508,7 @@ bool HandleCommand(ChatHandler* handler, char const* args)
     {
         handler->SendErrorMessage(
             "Usage: playerbots fixture spec <bot> <name>|list | spells <bot> | gear <bot> | "
-            "show <bot> | check <bot> <name> [gear]");
+            "show <bot> | check <bot> <name> [gear] | pvpset <bot> [<tier>|items <entry>,..]");
         return false;
     }
     return true;

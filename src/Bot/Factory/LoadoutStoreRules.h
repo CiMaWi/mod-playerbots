@@ -10,12 +10,38 @@
 #include <array>
 #include <cstdint>
 
-// The loadout store's rules (loadouts WLO4, R4, game-free): which store rows a login keeps, when Store and Restore
-// refuse, and the order of their writes in two databases. LoadoutStore.cpp and tests/loadout-store-selftest.cpp run
-// the same code.
+// The loadout store's rules (loadouts WLO4, WLO5b; R4, game-free): its sets, which store rows a login keeps, when
+// Store, Restore and Mark refuse, and the order of their writes in two databases. LoadoutStore.cpp and
+// tests/loadout-store-selftest.cpp run the same code.
 namespace LoadoutStoreRules
 {
 constexpr uint8_t SLOTS = 19;  // the equipment slots 0-18 (bags 19-22 are not stored)
+
+// The sets of a bot's rows (a row is (set, key)). Sets 0-2 hold a stored item; a set-3 row marks a worn item
+constexpr uint8_t TEST_SET = 0;      // WLO4's test verbs (key = the slot it was worn on)
+constexpr uint8_t PVP_SET = 1;       // the PvP items while the PvE set is worn (key = the item's slot in the PvP set)
+constexpr uint8_t PVE_SET = 2;       // the PvE items taken off while the PvP set is worn (key = the slot they left)
+constexpr uint8_t PVP_WORN_SET = 3;  // a PvP item that is worn (key = its slot; the item is in character_inventory)
+constexpr uint8_t SETS = 4;
+
+// The set's rows hold an item the store keeps out of the inventory (sets 0-2)
+inline bool HoldsItems(uint8_t set) { return set < PVP_WORN_SET; }
+
+// A row of this set means the bot wears its PvP set: from a swap's first take-off (a set-2 row) until the way back's
+// last restore, and while a set-3 marker remains. Rows of sets 0 and 1 never count (a test verb's store, the PvP
+// items kept while the PvE set is worn)
+inline bool MarksPvpWorn(uint8_t set) { return set == PVE_SET || set == PVP_WORN_SET; }
+
+// The bot's rows, one set per row: any row that marks the PvP set worn
+template <typename Sets>
+bool WearsPvpSet(Sets const& sets)
+{
+    for (uint8_t const set : sets)
+        if (MarksPvpWorn(set))
+            return true;
+
+    return false;
+}
 
 // A store row at the bot's login: kept only when its item row exists, belongs to the bot and is in no inventory
 enum class Load : uint8_t
@@ -26,24 +52,30 @@ enum class Load : uint8_t
     InInventory,  // a character_inventory row names it, or the bot's loaded inventory holds it: a stop between the
                   // two databases' writes, or a login whose inventory load ran before a store's take-off committed
     NoTemplate,   // its entry has no item template, or the core refused to load it
+    NotWorn,      // a set-3 marker whose item the bot does not wear on the marked slot
 };
 
 struct LoadInput
 {
+    uint8_t set = TEST_SET;
     bool itemRow = false;
     uint32_t owner = 0;
     uint32_t bot = 0;
     bool inInventory = false;
-    bool held = false;   // the bot's inventory in memory holds it (the core loaded its inventory row at this login)
-    bool loaded = true;  // the template exists and Item::LoadFromDB took the row
+    bool held = false;       // the bot's inventory in memory holds it (the core loaded its inventory row at this login)
+    bool loaded = true;      // the template exists and Item::LoadFromDB took the row
+    bool wornAtKey = false;  // the bot's loaded inventory holds it on the row's key slot (set 3)
 };
 
+// Sets 0-2: the item must be out of every inventory (a stored item); set 3: the item must be worn on the marked slot
 inline Load LoadOf(LoadInput const& in)
 {
     if (!in.itemRow)
         return Load::NoItemRow;
     if (in.owner != in.bot)
         return Load::OtherOwner;
+    if (!HoldsItems(in.set))
+        return in.wornAtKey ? Load::Keep : Load::NotWorn;
     if (in.inInventory || in.held)
         return Load::InInventory;
     return in.loaded ? Load::Keep : Load::NoTemplate;
@@ -63,19 +95,24 @@ inline char const* LoadName(Load load)
             return "in inventory";
         case Load::NoTemplate:
             return "not loadable";
+        case Load::NotWorn:
+            return "not worn";
     }
     return "?";
 }
 
-// Store(bot, slot): the worn item into the store
+// Store(bot, slot, set, key): the worn item of the slot into the set under key (a set 0-2). Mark(bot, slot): a set-3
+// row for the worn item of the slot (key = slot; nothing is taken off). Add (fixture pvpset): a new item into a set
+// 0-2, its refusals Store's with the item in hand
 enum class StoreStep : uint8_t
 {
     Store,
     NotRandom,
     NotInWorld,
-    BadSlot,
+    BadSet,   // a store into set 3, a mark into another set, or no such set
+    BadSlot,  // a slot or key past 18, or a mark whose key is not its slot
     SlotEmpty,
-    AlreadyStored,  // the set already holds an item of that slot
+    AlreadyStored,  // the set already has a row of that key
     CannotUnequip,  // the core refuses to take it off now (armour in combat)
 };
 
@@ -83,9 +120,12 @@ struct StoreInput
 {
     bool random = true;
     bool inWorld = true;
+    bool mark = false;  // Mark: the row only names the worn item
+    uint8_t set = TEST_SET;
     uint8_t slot = 0;
+    uint8_t key = 0;
     bool worn = true;
-    bool stored = false;
+    bool stored = false;  // the set has a row of the key
     bool canUnequip = true;
 };
 
@@ -95,21 +135,25 @@ inline StoreStep StoreStepOf(StoreInput const& in)
         return StoreStep::NotRandom;
     if (!in.inWorld)
         return StoreStep::NotInWorld;
-    if (in.slot >= SLOTS)
+    if (in.set >= SETS || HoldsItems(in.set) == in.mark)
+        return StoreStep::BadSet;
+    if (in.slot >= SLOTS || in.key >= SLOTS || (in.mark && in.key != in.slot))
         return StoreStep::BadSlot;
     if (!in.worn)
         return StoreStep::SlotEmpty;
     if (in.stored)
         return StoreStep::AlreadyStored;
-    return in.canUnequip ? StoreStep::Store : StoreStep::CannotUnequip;
+    return in.mark || in.canUnequip ? StoreStep::Store : StoreStep::CannotUnequip;
 }
 
-// Restore(bot, set, slot): the stored item onto its slot; never moves a worn item
+// Restore(bot, set, key, dest): the item stored under the set's key onto the empty slot dest (a crossed ring or
+// trinket pair puts key a's item on slot b); never moves a worn item
 enum class RestoreStep : uint8_t
 {
     Restore,
     NotRandom,
     NotInWorld,
+    BadSet,  // set 3 holds no item, or no such set
     BadSlot,
     NoRow,
     SlotOccupied,
@@ -120,7 +164,9 @@ struct RestoreInput
 {
     bool random = true;
     bool inWorld = true;
-    uint8_t slot = 0;
+    uint8_t set = TEST_SET;
+    uint8_t key = 0;
+    uint8_t slot = 0;  // the destination
     bool stored = true;
     bool worn = false;
     bool canEquip = true;
@@ -132,7 +178,9 @@ inline RestoreStep RestoreStepOf(RestoreInput const& in)
         return RestoreStep::NotRandom;
     if (!in.inWorld)
         return RestoreStep::NotInWorld;
-    if (in.slot >= SLOTS)
+    if (in.set >= SETS || !HoldsItems(in.set))
+        return RestoreStep::BadSet;
+    if (in.slot >= SLOTS || in.key >= SLOTS)
         return RestoreStep::BadSlot;
     if (!in.stored)
         return RestoreStep::NoRow;
@@ -151,6 +199,8 @@ inline char const* StoreStepName(StoreStep step)
             return "not a random bot";
         case StoreStep::NotInWorld:
             return "not in world";
+        case StoreStep::BadSet:
+            return "bad set";
         case StoreStep::BadSlot:
             return "bad slot";
         case StoreStep::SlotEmpty:
@@ -173,6 +223,8 @@ inline char const* RestoreStepName(RestoreStep step)
             return "not a random bot";
         case RestoreStep::NotInWorld:
             return "not in world";
+        case RestoreStep::BadSet:
+            return "bad set";
         case RestoreStep::BadSlot:
             return "bad slot";
         case RestoreStep::NoRow:
@@ -199,6 +251,15 @@ enum class Write : uint8_t
 inline std::array<Write, 2> StoreWrites() { return {Write::StoreRow, Write::TakeOff}; }
 
 inline std::array<Write, 2> RestoreWrites() { return {Write::PutOn, Write::DeleteStoreRow}; }
+
+// A batch (one swap's moves, WLO5b open item 2): every store row first (a mark's too), then one characters
+// transaction with every take-off before every put-on (an item leaves a slot before another takes it), then every row
+// delete (an unmark's too). Each primitive's own order holds inside it, so a stop between two writes leaves only what
+// a single primitive's stop leaves
+inline std::array<Write, 4> BatchWrites()
+{
+    return {Write::StoreRow, Write::TakeOff, Write::PutOn, Write::DeleteStoreRow};
+}
 }  // namespace LoadoutStoreRules
 
 #endif

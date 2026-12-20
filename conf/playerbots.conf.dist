@@ -800,6 +800,12 @@ Playerbots.DisableDeathKnightLogin = 0
 # Default: 0 (disabled)
 Playerbots.LimitTalentsExpansion = 0
 
+# The PvP set's margin (loadouts). A random bot that enters a battleground or arena puts on the PvP items it keeps
+# in its loadout store, slot by slot, unless an item's PvP score (resilience counted) is below this share of the worn
+# item's score; at the leave the same PvE items go back on. Nothing is created or destroyed by the swap.
+# Default: 0.85
+Playerbots.Loadout.Swap.Margin = 0.85
+
 # Configure randombot trading (0: Disabled, 1: Enabled, 2: Only Buy, 3: Only Sell)
 # Default: 1 (enabled)
 Playerbots.EnableRandomBotTrading = 1
