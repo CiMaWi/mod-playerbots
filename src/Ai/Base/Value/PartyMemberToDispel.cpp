@@ -97,7 +97,7 @@ Unit* PartyMemberToDispel::Calculate()
         DispelRules::Rank const rank{DispelFacts::WorstTier(botAI, unit, dispelType, unit == bot ? readyFrees : 0),
                                      role, isMaster, walk};
         if (!DispelRules::Before(rank, pickRank) || GroupClaims::SeenDispel(botAI, unit, dispelType) ||
-            !bot->IsWithinLOS(unit->GetPositionX(), unit->GetPositionY(), unit->GetPositionZ()))
+            !CastSees(bot, unit))
             return;
         best = unit;
         pickRank = rank;

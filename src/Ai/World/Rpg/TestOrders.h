@@ -32,6 +32,7 @@ struct TravelOrder
     uint64 on{0}, off{0};  // TestConstraints::Set: bits set, then those cleared (`off`), before the rest of the order
     uint32 aboard{0};      // `route aboard`: the transport entry to stand the bot on; 0 = none
     uint32 quest{0};       // `route quest`: the quest in the bot's log to start DoQuest for; 0 = none
+    uint32 tactics{0};     // the row `tactics` (CF.335): the tactic set its `on` puts into the bot's mask
     bool field{false};     // `route field` (questing WQ19a): a field order at dest on the bot's map
     float minutes{0.0f};   // and its stay
     float detour{0.0f};    // and the way's allowance in yards (planner PN48; a way's rides in minutes)

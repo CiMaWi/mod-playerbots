@@ -18,6 +18,14 @@ uint8 PetAutocastInputs(PlayerbotAI* botAI);
 // one changed
 bool ApplyPetAutocast(PlayerbotAI* botAI);
 
+// CF.336: the react state of `Playerbots.DefaultPetStance` (0 passive, 1 defensive, 2 aggressive; else defensive) and
+// its text; the one mapping the stance command and the new-pet rule share
+ReactStates DefaultPetReact(std::string* text = nullptr);
+// A bot's pet that has come out (summoned, at login, brought back) is told apart from the last one seen by its guid,
+// one compare; when it is passive it is set to the default stance. The pull's and the world-PvP leave's own passive
+// spells act on a pet that is already out and are not touched
+void NoteBotPet(Player* bot, ObjectGuid& petSeen);
+
 class PetsAction : public Action
 {
 public:

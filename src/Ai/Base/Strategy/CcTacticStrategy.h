@@ -24,10 +24,10 @@ class PlayerbotAI;
 class Unit;
 struct ItemTemplate;
 
-// The Cc tactic in play (G4b, PLAN 3.15; the policy in ArenaCc.h, per-bot state in CcState.h). Added to every combat
-// engine while Playerbots.Tactics.Enable is on and the Cc or OwnCc tactic is enabled, or the PvP harness is on
-// (AiFactory); each part tests its tactic at run time (the harness forces tactic masks per side), so with the tactic
-// off nothing changes and the hold rows act as before.
+// The Cc tactic in play (G4b, PLAN 3.15; the policy in ArenaCc.h, per-bot state in CcState.h). Added to every arena
+// engine (its base scope, CF.338) and to the combat engines of a bot whose mask (the test constraint row `tactics`,
+// CF.335) holds the Cc or OwnCc tactic (AiFactory, TacticStrategies.h); each part tests its tactic at run time, so
+// where the tactic is off nothing changes and the hold rows act as before.
 
 // Mutes the hold rows' old actions (polymorph and the "* on cc" ones) where the Cc tactic acts: enabled here
 // (mask and scope) and known at the bot's skill. Two systems on one bot double-cast and fight over DR (DT.3). Named
@@ -263,10 +263,6 @@ bool CcTargetKeptOut(PlayerbotAI* botAI, Unit const* target);
 
 // cc.ownBreaks: the bot's (or its pet's) damage hit an enemy in a breakable CC of its team (the harness counts it)
 void CcCountOwnBreak(Unit* attacker, Unit* victim);
-
-// tactics force dr (G4c): while on, a team CC landing is not counted as a chain (the forced casts land at once, one
-// after another); set on the world thread while the maps wait
-void CcSetForcedCasts(bool on);
 
 // The DR memory's feed (unit hooks: a CC aura landing on and leaving a player or a player's pet), registered by
 // Playerbots.cpp; with harness (PvpTestHooksOn) also the damage hooks of the own-break count

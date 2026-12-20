@@ -47,7 +47,7 @@ struct PvpTestArenaParams
     uint8 SkillB = 0;
     std::vector<std::string> CompA;
     std::vector<std::string> CompB;
-    // G0c: the tactic mask edit of each side ("+x,-y" on the config mask, "" = no tactic), unset = the config mask
+    // G0c: the tactic mask edit of each side ("+x,-y" on the empty mask, "" = no tactic), unset = no tactics row
     std::optional<std::string> TacticsA;
     std::optional<std::string> TacticsB;
     // G0e: trace=1: the bots leave a natural trace (when Playerbots.Natural.Trace.SampleEvery chooses the match)

@@ -196,6 +196,7 @@ struct Patient
     float ttl{ItemUse::NO_LOSS_SECONDS};
     float predicted{100.0f};
     float distance{0.0f};
+    bool pet{false};  // a pet or charmed unit (CF.324: never a draw)
     bool found{false};
 };
 
@@ -225,6 +226,7 @@ inline Patient Classify(Member const& member, Bars const& bars)
     patient.ttl = ttl;
     patient.predicted = predicted;
     patient.distance = std::isnan(member.distance) ? 0.0f : member.distance;
+    patient.pet = member.pet;
     patient.found = true;
     return patient;
 }
@@ -247,6 +249,14 @@ inline Patient Pick(std::span<Member const> members, Bars const& bars)
             best = patient;
     }
     return best;
+}
+
+// CF.324's draw: the most urgent member the pick skipped by sight alone draws the heal reach when he comes before the
+// patient (or there is none), is no pet or charmed unit (its owner brings it back) and stands beyond contact (a member
+// the healer touches no step shows)
+inline bool Draws(Patient const& unseen, Patient const& patient, float contact)
+{
+    return unseen.found && !unseen.pet && unseen.distance > contact && (!patient.found || Before(unseen, patient));
 }
 
 // CF14d's yield (CF.153 (3)): the patient can wait while its effective tier is Medium or milder
