@@ -419,7 +419,8 @@ uint32 BlockMs() { return sPlayerbotAIConfig.WorldTravel.PlannerBlockMinutes * M
 
 // Groups-guilds WS16d-1 (WS.40): a danger entry's row, `quest_field danger_mark` (written; reason the order's word) or
 // `danger_clear` (reason `held`, `level`, `expired`; WS20e: `evicted`, pushed out of the MAX_DANGER); value the node,
-// alternatives the fight's strength in ordinary creatures and the level it was judged at
+// alternatives the fight's strength in ordinary creatures and the level it was judged at (WS20e2: the mark's own row,
+// NoteDangerJudged, adds `own`)
 void LogDanger(Player* bot, std::string_view choice, std::string_view reason, DangerNode const& entry)
 {
     constexpr float PER_CREATURE = 1000.0f;
@@ -3868,7 +3869,7 @@ RememberEnd const* RememberEndOf(std::string_view cause)
 }
 }  // namespace
 
-void NoteDangerJudged(PlayerbotAI* botAI, QuestOrder const& order, DangerNode const& left)
+void NoteDangerJudged(PlayerbotAI* botAI, QuestOrder const& order, DangerNode const& left, std::uint32_t own)
 {
     Planner::BotState& state = botAI->planner;
     Player* const bot = botAI->GetBot();
@@ -3879,7 +3880,13 @@ void NoteDangerJudged(PlayerbotAI* botAI, QuestOrder const& order, DangerNode co
         return;
     if (written.evicted)  // groups-guilds WS20e (WS.83): the oldest entry pushed out of the MAX_DANGER
         LogDanger(bot, "danger_clear", "evicted", *written.evicted);
-    LogDanger(bot, "danger_mark", QuestOrderWordName(order.word), left);
+    // WS20e2: LogDanger's row with the unhurt side's strength beside the fight's (`own`, ordinary creatures)
+    constexpr float PER_CREATURE = 1000.0f;
+    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::QuestField, "danger_mark", QuestOrderWordName(order.word),
+                       static_cast<float>(left.node),
+                       {{"strength", static_cast<float>(left.strength) / PER_CREATURE},
+                        {"level", static_cast<float>(left.level)},
+                        {"own", static_cast<float>(own) / PER_CREATURE}});
     ++state.stateVersion;  // a job out from before the entry would list the node for the bot alone
 }
 

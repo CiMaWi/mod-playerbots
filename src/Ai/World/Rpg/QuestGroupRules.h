@@ -491,6 +491,36 @@ inline bool PartyReady(std::span<EliteQuest::Fighter const> atSpot, PartyFoe con
     return !foe.elite || EliteQuest::Holds(party, *foe.elite);
 }
 
+// Groups and guilds WS20e2: why a member takes at a party stop (`quest_exec party_take`): its memory names no foe at
+// the node (Unnamed), it holds the foes by itself (Alone, PartyReady over its own fighter), or only the members with it
+// hold them (Ready)
+enum class PartyTake : std::uint8_t
+{
+    Unnamed,
+    Alone,
+    Ready
+};
+
+inline char const* PartyTakeWord(PartyTake take)
+{
+    switch (take)
+    {
+        case PartyTake::Unnamed:
+            return "unnamed";
+        case PartyTake::Alone:
+            return "alone";
+        default:
+            return "ready";
+    }
+}
+
+inline PartyTake PartyTakeOf(EliteQuest::Fighter const& self, PartyFoe const& foe)
+{
+    if (!foe.danger && !foe.elite)
+        return PartyTake::Unnamed;
+    return PartyReady(std::span<EliteQuest::Fighter const>(&self, 1), foe) ? PartyTake::Alone : PartyTake::Ready;
+}
+
 // WS17f round 8: where the first look of a member at its group's held stop that sees a target sets the spot. At a group
 // stop the member's aim (its drawn wait place, else where it stands), so the order's own walk and the walk to the spot
 // have one aim; at a party stop where the member stands: the drawn place lies beside the spawn of a foe one member

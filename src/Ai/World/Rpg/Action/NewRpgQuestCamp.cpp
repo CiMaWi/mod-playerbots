@@ -222,8 +222,10 @@ void NoteSpot(Player* bot, uint32 node, SpotHow how, float x, float y, uint32 qu
 // so once a wait (`quest_exec wait_party`, reason `wait` when its clock starts, `away` when the wait lasted WaitSeconds
 // and the board marked the missing away; value the members missing, alternatives those with it, the node and the
 // spot's x, y). The member's map thread: the group's members on its map are read there
-Planner::QuestGroupRules::PartyStep PartyStepAt(Player* bot, Planner::QuestOrderRun const& run, float spotX,
-                                                float spotY, bool waiting, bool there, bool spotBusy, uint32 questId)
+// WS20e2: the order's first take there says why (`quest_exec party_take`, QuestGroupRules::PartyTakeOf: reason
+// `unnamed`, `alone` or `ready`; value the members with it, itself included; alternatives the node and the spot's x, y)
+Planner::QuestGroupRules::PartyStep PartyStepAt(Player* bot, Planner::QuestOrderRun& run, float spotX, float spotY,
+                                                bool waiting, bool there, bool spotBusy, uint32 questId)
 {
     using Planner::QuestGroupRules::PartyStep;
     PlayerbotAI* const botAI = GET_PLAYERBOT_AI(bot);
@@ -233,6 +235,7 @@ Planner::QuestGroupRules::PartyStep PartyStepAt(Player* bot, Planner::QuestOrder
     float const help = AwarenessRules::STRENGTH.helpYards;
     std::vector<Planner::EliteQuest::Fighter> atSpot;
     std::vector<uint64> missing;
+    Planner::EliteQuest::Fighter self{};
     for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
     {
         Player* const member = ref->GetSource();
@@ -249,6 +252,8 @@ Planner::QuestGroupRules::PartyStep PartyStepAt(Player* bot, Planner::QuestOrder
         atSpot.push_back({memberAI ? Awareness::WorthHundredths(memberAI) : 0,
                           static_cast<uint8>(std::clamp(std::lround(member->GetHealthPct()), 0L, 100L)),
                           static_cast<uint8>(member->GetLevel())});
+        if (member == bot)
+            self = atSpot.back();
     }
     Planner::QuestGroupRules::PartyFoe foe;
     if (botAI->planner.goals)
@@ -279,6 +284,14 @@ Planner::QuestGroupRules::PartyStep PartyStepAt(Player* bot, Planner::QuestOrder
     {
         if (ready && waiting)
             QuestGroupBoard::Instance().NotePartyReady(guid);
+        if (step == PartyStep::Take && !run.partyTaken)
+        {
+            run.partyTaken = true;
+            Trace(bot, "party_take",
+                  Planner::QuestGroupRules::PartyTakeWord(Planner::QuestGroupRules::PartyTakeOf(self, foe)),
+                  static_cast<float>(atSpot.size()), questId,
+                  {{"node", static_cast<float>(run.order.node)}, {"x", spotX}, {"y", spotY}});
+        }
         return step;
     }
     QuestGroupBoard::PartyWait const wait = QuestGroupBoard::Instance().NotePartyWait(guid, run.order.node, missing);
@@ -501,11 +514,12 @@ Planner::TargetJudgement NewRpgDoQuestAction::Judge(NewRpgInfo::DoQuest& data, C
         Planner::QuestOrderRun& run = *data.order;
         std::array<Planner::EliteQuest::Fighter, 1> const unhurt{
             Planner::EliteQuest::Fighter{Awareness::WorthHundredths(botAI), 100, bot->GetLevel()}};
+        Planner::EliteQuest::Party const side = Planner::EliteQuest::FightStrength(unhurt);
         if (run.order.word == Planner::QuestOrderWord::Field && run.arrivedAt &&
-            Planner::QuestFieldExec::NoteLeft(run, answer.weight, bot->GetLevel(),
-                                              Planner::EliteQuest::FightStrength(unhurt)))
+            Planner::QuestFieldExec::NoteLeft(run, answer.weight, bot->GetLevel(), side))
         {
-            Planner::NoteDangerJudged(botAI, data.order->order, data.order->left);
+            // WS20e2: the row carries the unhurt side's strength beside the fight's (`danger_mark` alternative `own`)
+            Planner::NoteDangerJudged(botAI, data.order->order, data.order->left, side.Ours());
             // Groups and guilds WS18d (WS.63): a new `left` judgement (a new lowest fight left) forgets the bot's
             // refusals, before the ask below: the camp the pair was refused at is no longer what it was
             QuestGroupBoard::Instance().ClearAsked(bot);

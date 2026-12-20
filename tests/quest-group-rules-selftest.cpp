@@ -923,6 +923,20 @@ void PartyTable()
     std::uint32_t const late = 0xFFFFFFFFu - 1000u;
     Check(!PartyWaitOver(late, late + waitMs - 1, tuning) && PartyWaitOver(late, late + waitMs, tuning),
           "party: the wait counts across the clock's wrap");
+    // WS20e2: the party take's reason (PartyTakeOf): the member's memory names no foe at the node, the member alone
+    // holds the foe, or only the members with it hold it
+    Planner::DangerNode const below{3, EliteQuest::FightStrength(one).Ours() / 2, 10};
+    Check(PartyTakeOf(one[0], {}) == PartyTake::Unnamed, "party take: no foe named: unnamed");
+    Check(PartyTakeOf(one[0], {below, std::nullopt}) == PartyTake::Alone, "party take: a foe one holds: alone");
+    Check(PartyTakeOf(one[0], {above, std::nullopt}) == PartyTake::Ready, "party take: a danger above one: ready");
+    Check(PartyTakeOf(one[0], {std::nullopt, eliteUp}) == PartyTake::Ready, "party take: an elite above one: ready");
+    Check(PartyTakeOf(one[0], {below, eliteUp}) == PartyTake::Ready, "party take: alone only when it holds both");
+    Check(PartyTakeOf(hurt[1], {below, std::nullopt}) != PartyTake::Unnamed,
+          "party take: a named foe is never unnamed");
+    Check(std::string(PartyTakeWord(PartyTake::Unnamed)) == "unnamed" &&
+              std::string(PartyTakeWord(PartyTake::Alone)) == "alone" &&
+              std::string(PartyTakeWord(PartyTake::Ready)) == "ready",
+          "party take: the row's words");
 }
 
 enum class PartyMutant : std::uint8_t

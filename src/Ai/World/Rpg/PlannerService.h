@@ -227,7 +227,9 @@ void OnServiceEnd(PlayerbotAI* botAI, StatusEnd::Outcome outcome, bool visited);
 // order's lowest fight left changed to `left` (QuestOrderRun::left, QuestFieldExec::NoteLeft): it is the node's danger
 // entry from this judgement on (GoalApply::NoteDanger; `quest_field danger_mark`, the order's word), so a camp ask
 // made at the same judgement reads it. The bot's map thread; O(1), a row and a state version only on a change
-void NoteDangerJudged(PlayerbotAI* botAI, QuestOrder const& order, DangerNode const& left);
+// WS20e2: `own` is the strength of the side the entry was judged against (the bot unhurt, EliteQuest::Party::Ours,
+// thousandths), the row's alternative `own`
+void NoteDangerJudged(PlayerbotAI* botAI, QuestOrder const& order, DangerNode const& left, std::uint32_t own);
 // Groups-guilds WS16d-1 (WS.40): a credit at the place of an order whose strongest fight begun alone was `taken`
 // (QuestOrderRun::taken; the bot in no group): the node's danger entry is cleared when that fight was at least as
 // strong (GoalApply::ClearHeld; `quest_field danger_clear held`). The bot's map thread, O(1). True: cleared
