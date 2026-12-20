@@ -23,6 +23,7 @@ class WorldObject;
 namespace Planner
 {
 struct QuestOrderRun;
+struct QuestSlot;
 class QuestIndex;
 namespace QuestLog
 {
@@ -59,6 +60,14 @@ bool KeepsLogRule(PlayerbotAI* botAI);
 bool HolidayEnded(Quest const* quest);
 // The quest of the bot's log as the one drop reads it (QuestLogRules' Abandon). Map thread
 Planner::QuestLog::Held LogHeld(Player* bot, Quest const* quest);
+// The log's slots one pass over the log reads for its green quests (logic-cost LG7): filled at the first quest that
+// needs them and kept while the log stays as it is; the pass clears filled after each drop. Map thread
+struct HeldSlots
+{
+    std::vector<Planner::QuestSlot> slots;
+    bool filled = false;
+};
+Planner::QuestLog::Held LogHeld(Player* bot, Quest const* quest, HeldSlots& kept);
 
 // Questing WQ18b: the failure record of a bot on an order as the accept and the log upkeep read it (QuestLogRules'
 // Read), kept by the order's run and read again only after a write to the record (QuestFail::Reread): the executor's
