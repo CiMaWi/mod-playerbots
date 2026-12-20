@@ -38,10 +38,10 @@ public:
 
 // repentance triggers
 
-class HammerOfJusticeSnareTrigger : public SnareTargetTrigger
+class HammerOfJusticeSnareTrigger : public RelieveTargetTrigger
 {
 public:
-    HammerOfJusticeSnareTrigger(PlayerbotAI* botAI) : SnareTargetTrigger(botAI, "hammer of justice") {}
+    HammerOfJusticeSnareTrigger(PlayerbotAI* botAI) : RelieveTargetTrigger(botAI, "hammer of justice") {}
 };
 
 class ShadowResistanceAuraTrigger : public BuffTrigger
@@ -125,12 +125,6 @@ public:
     bool IsActive() override;
 };
 
-class TurnUndeadTrigger : public HasCcTargetTrigger
-{
-public:
-    TurnUndeadTrigger(PlayerbotAI* botAI) : HasCcTargetTrigger(botAI, "turn evil") {}
-};
-
 class BeaconOfLightOnMainTankTrigger : public BuffOnMainTankTrigger
 {
 public:
@@ -153,12 +147,6 @@ public:
     Unit* GetTarget() override;
     std::string const GetTargetName() override { return "party member snared target"; }
     bool IsActive() override;
-};
-
-class AvengingWrathTrigger : public BoostTrigger
-{
-public:
-    AvengingWrathTrigger(PlayerbotAI* botAI) : BoostTrigger(botAI, "avenging wrath") {}
 };
 
 class BlessingNeededTrigger : public Trigger

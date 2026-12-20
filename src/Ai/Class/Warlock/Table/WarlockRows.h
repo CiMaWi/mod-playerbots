@@ -22,13 +22,12 @@ using spec::HealthTier;
 using spec::ManaTier;
 using spec::Subject;
 
-// Option "meta melee" (Demonology): the walk into melee while Immolation Aura is up (INTERFACE 15.25)
-inline constexpr spec::ExtraRoles MetaMelee =
-    spec::Also(spec::OptionRole(spec::Role::Melee, "meta melee", "immolation aura active"));
+// The Demonology state: the walk into melee while Immolation Aura is up, and its end with the aura (INTERFACE 15.25,
+// CF.119, CF.120)
+inline constexpr spec::ExtraRoles MetaMelee = spec::Also(spec::StateRole(spec::Role::Melee, "immolation aura active"));
 
 // Survive: Soulshatter on threat
-inline constexpr auto SurviveRows =
-    spec::Rows(spec::Defensive("soulshatter", HealthTier::Low).Instead("medium threat"));
+inline constexpr auto SurviveRows = spec::Rows(spec::Shed("soulshatter"));
 
 // Dispel and Interrupt: the felhunter's Devour Magic on an enemy's magic buff, its Spell Lock on a cast (known only
 // while the felhunter is out)
@@ -42,9 +41,8 @@ inline constexpr auto TapRow = spec::Rows(spec::Recover("life tap", ManaTier::Lo
 inline constexpr auto ShardRows = spec::Rows(spec::Recover("create soul shard").Instead("no soul shard"),
                                              spec::Recover("destroy soul shard").Instead("too many soul shards"));
 
-// Option "cc": Banish, then Fear on a crowd-control target
-inline constexpr auto CcRows = spec::Rows(spec::Control("banish on cc").Instead("banish").Option("cc"),
-                                          spec::Control("fear on cc").Instead("fear").Option("cc"));
+// The hold: Banish, then Fear on the hold's target
+inline constexpr auto CcRows = spec::Rows(spec::Control("banish on cc"), spec::Control("fear on cc"));
 
 // Life Tap while the glyph's buff is missing
 inline constexpr auto GlyphTapRow =
@@ -64,8 +62,8 @@ inline constexpr auto CurseRows = spec::Rows(
     spec::Renewal("curse of weakness", Subject::TargetMine).Instead("curse of weakness").Option("curse of weakness"));
 
 // Option "tank": Shadow Ward, then Searing Pain for threat
-inline constexpr auto TankRows =
-    spec::Rows(spec::Cooldown("shadow ward").Option("tank"), spec::Builder("searing pain").Option("tank"));
+inline constexpr auto TankRows = spec::Rows(spec::Cooldown("shadow ward", spec::CooldownUse::Guard).Option("tank"),
+                                            spec::Builder("searing pain").Option("tank"));
 
 // Option "aoe": Immolation Aura on a pack around the bot (Metamorphosis only)
 inline constexpr auto ImmolationAuraRow = spec::Rows(spec::Aoe("immolation aura", spec::Centre::Self, 3).Option("aoe"));

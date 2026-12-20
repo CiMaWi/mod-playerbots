@@ -28,8 +28,9 @@ struct FlightGateRow
 };
 
 // Whether a row's action may run: always outside a flight; during one only an instant tool of AS.28's four purposes:
-// survive (a defensive; a heal of one whose target is the bot itself), get away (a move tool of purpose Escape), hinder
-// (a control row), get free (a move tool of purpose Free, while held). Attacks, taunts and the pet's rows stay refused
+// survive (a defensive; a heal of the bot: scope Self, or of one whose target is the bot itself), get away (a move
+// tool of purpose Escape), hinder (a control row), get free (a move tool of purpose Free: its own mask and rule decide
+// when a hold is worth breaking, CF.210). Attacks, taunts and the pet's rows stay refused
 constexpr bool FlightRowPasses(FleeMoments const& moments, FlightGateRow const& row, bool healsBot)
 {
     if (!moments.fleeing)
@@ -39,12 +40,13 @@ constexpr bool FlightRowPasses(FleeMoments const& moments, FlightGateRow const& 
     switch (row.kind)
     {
         case spec::Kind::Defensive:
+        case spec::Kind::Shed:  // CF.253: a threat shed is a defensive's kind of tool
         case spec::Kind::Control:
             return true;
         case spec::Kind::MoveTool:
-            return row.purpose == spec::Purpose::Escape || (row.purpose == spec::Purpose::Free && moments.held);
+            return row.purpose == spec::Purpose::Escape || (row.purpose == spec::Purpose::Free);
         case spec::Kind::Heal:
-            return row.scope == spec::HealScope::One && healsBot;
+            return row.scope == spec::HealScope::Self || (row.scope == spec::HealScope::One && healsBot);
         default:
             return false;
     }
@@ -63,6 +65,7 @@ constexpr bool FlightAttackKind(spec::Kind kind)
         case spec::Kind::Aoe:
         case spec::Kind::Proc:
         case spec::Kind::Cooldown:
+        case spec::Kind::Redirect:  // as a Cooldown row of use Threat was refused
         case spec::Kind::Taunt:
         case spec::Kind::Pet:
         case spec::Kind::Interrupt:

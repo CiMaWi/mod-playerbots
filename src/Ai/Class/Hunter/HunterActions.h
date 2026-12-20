@@ -145,11 +145,11 @@ public:
         CastSpellAction(botAI, "silencing shot") {}
 };
 
-class CastConcussiveShotAction : public CastSnareSpellAction
+class CastConcussiveShotAction : public CastRelieveSpellAction
 {
 public:
     CastConcussiveShotAction(PlayerbotAI* botAI) :
-        CastSnareSpellAction(botAI, "concussive shot") {}
+        CastRelieveSpellAction(botAI, "concussive shot") {}
 };
 
 class CastIntimidationAction : public CastBuffSpellAction

@@ -18,20 +18,24 @@
 namespace deathknight
 {
 inline constexpr auto UnholyRows = spec::Rows(
-    // Survive
-    SurviveHeadRows, RuneTapRow,
+    // Survive: Anti-Magic Zone, an unholy talent, after the shared rows
+    SurviveHeadRows, RuneTapRow, spec::Defensive("anti-magic zone", HealthTier::Low),
     // Interrupt
     InterruptRows,
     // Move: Blood Presence
     spec::Form("blood presence"),
-    // Flight (awareness AS12b): the move tools, the racials, the hinders
-    race::RaceRows, FleeHinderRows,
+    // Flight (awareness AS12b): the move tools, the class's and the race's freeing tools, the hinders
+    FreeRows, race::RaceRows, FleeHinderRows,
     // Rotation, at its head: the ghoul raised when missing, its stance and spells set (INTERFACE 15.6)
     spec::Pet("raise dead").Instead("no pet"), spec::Pet("toggle pet spell").Instead("has pet"),
     spec::Pet("set pet stance").Instead("new pet"), spec::Pet("toggle pet spell").Instead("new pet"),
     // Rotation
-    AoeHeadRows, spec::Cooldown("army of the dead").Instead("army of the dead"), spec::Cooldown("death and decay"),
-    spec::Renewal("bone shield", Subject::Self),
+    AoeHeadRows, race::RaceCooldownRows,
+    // the runic power Arcane Torrent: the mana and energy forms share its name and keep the racials strategy
+    // (CF.218)
+    spec::Cooldown("arcane torrent", spec::CooldownUse::Damage),
+    spec::Cooldown("army of the dead", spec::CooldownUse::Damage),
+    spec::Cooldown("death and decay", spec::CooldownUse::Damage), spec::Renewal("bone shield", Subject::Self),
     spec::Renewal("icy touch", Subject::TargetMine)
         .Instead("icy touch 3s")
         .When(spec::Trigger("death and decay cooldown")),
@@ -52,7 +56,8 @@ inline constexpr auto UnholyRows = spec::Rows(
     spec::Builder("blood strike").When(spec::Trigger("death and decay cooldown")),
     spec::Builder("plague strike").When(spec::Trigger("death and decay cooldown")),
     // the old defaults
-    spec::Cooldown("summon gargoyle"), spec::Builder("horn of winter"), spec::Spender("death coil"),
+    spec::Cooldown("summon gargoyle", spec::CooldownUse::Damage), spec::Builder("horn of winter"),
+    spec::Spender("death coil"),
     // Filler
     spec::Filler("melee"));
 

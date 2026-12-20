@@ -226,6 +226,8 @@ public:
         creators["pos"] = &ValueContext::pos;
         creators["current position"] = &ValueContext::current_position;
         creators["threat"] = &ValueContext::threat;
+        creators["able tank"] = &ValueContext::able_tank;
+        creators["pet autocast inputs"] = &ValueContext::pet_autocast_inputs;
 
         creators["balance"] = &ValueContext::balance;
         creators["attackers"] = &ValueContext::attackers;
@@ -243,8 +245,11 @@ public:
         creators["repair cost"] = &ValueContext::repair_cost;
         creators["train cost"] = &ValueContext::train_cost;
         creators["enemy healer target"] = &ValueContext::enemy_healer_target;
+        creators["interrupt pick"] = &ValueContext::interrupt_pick;
         creators["focus target"] = &ValueContext::focus_target;
         creators["snare target"] = &ValueContext::snare_target;
+        creators["relieve target"] = &ValueContext::relieve_target;
+        creators["uses time"] = &ValueContext::uses_time;
         creators["formation"] = &ValueContext::formation;
         creators["stance"] = &ValueContext::stance;
         creators["item usage"] = &ValueContext::item_usage;
@@ -255,6 +260,8 @@ public:
 
         creators["aoe count"] = &ValueContext::aoe_count;
         creators["aoe position"] = &ValueContext::aoe_position;
+        creators["area ground"] = &ValueContext::area_ground;
+        creators["area bystanders"] = &ValueContext::area_bystanders;
         creators["outfit list"] = &ValueContext::outfit_list_value;
 
         creators["random bot update"] = &ValueContext::random_bot_update_value;
@@ -511,6 +518,12 @@ private:
     static UntypedValue* duel_target(PlayerbotAI* botAI) { return new DuelTargetValue(botAI); }
     static UntypedValue* has_totem(PlayerbotAI* botAI) { return new HasTotemValue(botAI); }
     static UntypedValue* threat(PlayerbotAI* botAI) { return new ThreatValue(botAI); }
+    static UntypedValue* able_tank(PlayerbotAI* botAI) { return new AbleTankValue(botAI); }
+    // CF.307 (3): PetRules::Inputs as last applied to the pet's autocasts, 0 before the first
+    static UntypedValue* pet_autocast_inputs(PlayerbotAI* botAI)
+    {
+        return new ManualSetValue<uint8>(botAI, 0, "pet autocast inputs");
+    }
     static UntypedValue* combat(PlayerbotAI* botAI) { return new IsInCombatValue(botAI); }
     static UntypedValue* lfg_proposal(PlayerbotAI* botAI) { return new LfgProposalValue(botAI); }
     static UntypedValue* bag_space(PlayerbotAI* botAI) { return new BagSpaceValue(botAI); }
@@ -519,13 +532,18 @@ private:
     static UntypedValue* repair_cost(PlayerbotAI* botAI) { return new RepairCostValue(botAI); }
     static UntypedValue* train_cost(PlayerbotAI* botAI) { return new TrainCostValue(botAI); }
     static UntypedValue* enemy_healer_target(PlayerbotAI* botAI) { return new EnemyHealerTargetValue(botAI); }
+    static UntypedValue* interrupt_pick(PlayerbotAI* botAI) { return new InterruptPickValue(botAI); }
     static UntypedValue* focus_target(PlayerbotAI* botAI) { return new FocusTargetValue(botAI); }
     static UntypedValue* snare_target(PlayerbotAI* botAI) { return new SnareTargetValue(botAI); }
+    static UntypedValue* relieve_target(PlayerbotAI* botAI) { return new RelieveTargetValue(botAI); }
+    static UntypedValue* uses_time(PlayerbotAI* botAI) { return new UsesTimeValue(botAI); }
     static UntypedValue* speed(PlayerbotAI* botAI) { return new SpeedValue(botAI); }
     static UntypedValue* last_said(PlayerbotAI* botAI) { return new LastSaidValue(botAI); }
     static UntypedValue* last_emote(PlayerbotAI* botAI) { return new LastEmoteValue(botAI); }
     static UntypedValue* aoe_count(PlayerbotAI* botAI) { return new AoeCountValue(botAI); }
     static UntypedValue* aoe_position(PlayerbotAI* botAI) { return new AoePositionValue(botAI); }
+    static UntypedValue* area_ground(PlayerbotAI* botAI) { return new AreaGroundValue(botAI); }
+    static UntypedValue* area_bystanders(PlayerbotAI* botAI) { return new AreaBystandersValue(botAI); }
     static UntypedValue* outfit_list_value(PlayerbotAI* botAI) { return new OutfitListValue(botAI); }
     static UntypedValue* random_bot_update_value(PlayerbotAI* botAI) { return new RandomBotUpdateValue(botAI); }
     static UntypedValue* nearest_non_bot_players(PlayerbotAI* botAI) { return new NearestNonBotPlayersValue(botAI); }

@@ -27,13 +27,11 @@ inline constexpr auto SurviveRows =
     spec::Rows(spec::Defensive("ice block", HealthTier::Critical),
                spec::Defensive("fire ward", HealthTier::Critical).Instead("fire ward"),
                spec::Defensive("frost ward", HealthTier::Critical).Instead("frost ward"),
-               spec::Defensive("mana shield", HealthTier::Low),
-               spec::Defensive("invisibility", HealthTier::Low).Instead("medium threat"));
+               spec::Defensive("mana shield", HealthTier::Low), spec::Shed("invisibility"));
 
-// Dispel, option "cure": Remove Curse on the bot, then on the party
+// Dispel, option "cure": Remove Curse on the party, the bot itself among it (CF.278)
 inline constexpr auto CureRows =
-    spec::Rows(spec::Dispel("remove curse", DispelOn::Self, DispelType::Curse).Option("cure"),
-               spec::Dispel("remove curse on party", DispelOn::Party, DispelType::Curse).Option("cure"));
+    spec::Rows(spec::Dispel("remove curse on party", DispelOn::Party, DispelType::Curse).Option("cure"));
 
 // Dispel: Spellsteal a magic buff off the enemy
 inline constexpr auto StealRow = spec::Rows(spec::Dispel("spellsteal", DispelOn::Enemy, DispelType::Magic));
@@ -62,8 +60,8 @@ inline constexpr auto ManaRows =
                spec::Recover("use mana agate", ManaTier::High).Requires(spec::Knows("conjure mana gem")),
                spec::Recover("evocation", ManaTier::Low));
 
-// Option "cc": Polymorph on a crowd-control target
-inline constexpr auto CcRow = spec::Rows(spec::Control("polymorph").Instead("polymorph").Option("cc"));
+// The hold: Polymorph on the hold's target
+inline constexpr auto CcRow = spec::Rows(spec::Control("polymorph"));
 
 // Option "aoe": Blizzard on a pack inside the bot's own Flamestrike, then Flamestrike and Blizzard on a pack
 inline constexpr auto AoeRows =
@@ -88,12 +86,13 @@ inline constexpr auto FireMoveRows =
                spec::MoveTool("blast wave", spec::Purpose::Escape));
 
 // Option "aoe": Flamestrike on a Firestarter proc, then Dragon's Breath and Blast Wave on a pack around the bot
-inline constexpr auto FireAoeRows = spec::Rows(spec::Proc("flamestrike", "firestarter").Option("aoe"),
-                                               spec::Aoe("dragon's breath", spec::Centre::Self, 3).Option("aoe"),
-                                               spec::Aoe("blast wave", spec::Centre::Self, 3).Option("aoe"));
+inline constexpr auto FireAoeRows =
+    spec::Rows(spec::Proc("flamestrike", "firestarter", spec::Subject::Target).Option("aoe"),
+               spec::Aoe("dragon's breath", spec::Centre::Self, 3).Option("aoe"),
+               spec::Aoe("blast wave", spec::Centre::Self, 3).Option("aoe"));
 
 // Pyroblast on a Hot Streak
-inline constexpr auto HotStreakRow = spec::Rows(spec::Proc("pyroblast", "hot streak"));
+inline constexpr auto HotStreakRow = spec::Rows(spec::Proc("pyroblast", "hot streak", spec::Subject::Target));
 
 // Option "aoe": Living Bomb on an attacker without it
 inline constexpr auto BombAttackersRow =
@@ -108,12 +107,13 @@ inline constexpr auto FireDebuffRows =
 inline constexpr auto FillerRows =
     spec::Rows(spec::Filler("shoot").Requires(spec::Wields(spec::Gear::Wand)), spec::Filler("melee"));
 
-// Flight (awareness AS12b, AS.28): Frost Nova and Blink away while a chaser is in strike reach; Blink also breaks a
-// root or stun on the bot
+// Flight (awareness AS12b, AS.28): Frost Nova and Blink away while a chaser is in strike reach; Blink also frees the
+// bot from a stun or root (CF.192)
 inline constexpr auto FleeMoveRows =
     spec::Rows(spec::MoveTool("frost nova", spec::Purpose::Escape).Instead("fleeing in reach"),
                spec::MoveTool("blink back", spec::Purpose::Escape).Instead("fleeing in reach"),
-               spec::MoveTool("blink back", spec::Purpose::Free));
+               spec::MoveTool("blink back", spec::Purpose::Free)
+                   .Frees(spec::MechanicMask(spec::Mechanic::Stun, spec::Mechanic::Root)));
 }  // namespace mage
 
 #endif

@@ -68,6 +68,7 @@ constexpr std::uint32_t EFFECT_PULL_TOWARDS_DEST = 145;
 constexpr std::uint32_t EFFECT_CHARGE_DEST = 149;
 // AuraType
 constexpr std::uint32_t AURA_MOD_POSSESS = 2;
+constexpr std::uint32_t AURA_PERIODIC_DAMAGE = 3;
 constexpr std::uint32_t AURA_MOD_CONFUSE = 5;
 constexpr std::uint32_t AURA_MOD_CHARM = 6;
 constexpr std::uint32_t AURA_MOD_FEAR = 7;
@@ -78,21 +79,30 @@ constexpr std::uint32_t AURA_MOD_STUN = 12;
 constexpr std::uint32_t AURA_OBS_MOD_HEALTH = 20;
 constexpr std::uint32_t AURA_OBS_MOD_POWER = 21;
 constexpr std::uint32_t AURA_PERIODIC_ENERGIZE = 24;
+constexpr std::uint32_t AURA_MOD_PACIFY = 25;
 constexpr std::uint32_t AURA_MOD_ROOT = 26;
 constexpr std::uint32_t AURA_MOD_SILENCE = 27;
 constexpr std::uint32_t AURA_MOD_INCREASE_SPEED = 31;
+constexpr std::uint32_t AURA_MOD_DECREASE_SPEED = 33;
 constexpr std::uint32_t AURA_SCHOOL_IMMUNITY = 39;
 constexpr std::uint32_t AURA_DAMAGE_IMMUNITY = 40;
 constexpr std::uint32_t AURA_MOD_PARRY_PERCENT = 47;
 constexpr std::uint32_t AURA_MOD_DODGE_PERCENT = 49;
+constexpr std::uint32_t AURA_PERIODIC_LEECH = 53;
 constexpr std::uint32_t AURA_MOD_PACIFY_SILENCE = 60;
+constexpr std::uint32_t AURA_MOD_CASTING_SPEED_NOT_STACK = 65;
 constexpr std::uint32_t AURA_FEIGN_DEATH = 66;
 constexpr std::uint32_t AURA_SCHOOL_ABSORB = 69;
 constexpr std::uint32_t AURA_MECHANIC_IMMUNITY = 77;
+constexpr std::uint32_t AURA_MOD_DAMAGE_PERCENT_DONE = 79;
 constexpr std::uint32_t AURA_MOD_DAMAGE_PERCENT_TAKEN = 87;
+constexpr std::uint32_t AURA_PERIODIC_DAMAGE_PERCENT = 89;
 constexpr std::uint32_t AURA_MOD_TOTAL_THREAT = 103;
 constexpr std::uint32_t AURA_MOD_SPEED_ALWAYS = 129;
+constexpr std::uint32_t AURA_MOD_MELEE_HASTE = 138;
+constexpr std::uint32_t AURA_MOD_RANGED_HASTE = 140;
 constexpr std::uint32_t AURA_MOD_SPEED_NOT_STACK = 171;
+constexpr std::uint32_t AURA_HASTE_SPELLS = 216;
 // Mechanics that take a unit's control (snare, daze and disarm do not)
 constexpr std::uint32_t MECHANIC_CHARM = 1;
 constexpr std::uint32_t MECHANIC_DISORIENTED = 2;
@@ -144,7 +154,8 @@ struct Effect
     std::int32_t misc = 0;   // a dispel's type
     std::int32_t value = 0;  // the amount, for its sign
     Aim aim = Aim::Other;
-    bool area = false;  // an area target
+    bool area = false;        // an area target
+    std::uint32_t chain = 0;  // the chain's targets (0 or 1: the one unit)
 };
 
 struct SpellFacts
@@ -329,8 +340,9 @@ constexpr std::uint32_t EffectKinds(Effect const& e, SpellFacts const& spell)
         }
     }
 
-    // an area target, or a persistent area effect on the ground (its first target is often only the place)
-    if (e.area || e.effect == EFFECT_PERSISTENT_AREA_AURA)
+    // an area target, a persistent area effect on the ground (its first target is often only the place), or an enemy
+    // effect that chains to more than one unit (Chain Lightning, Multi-Shot, Swipe (Cat); CF.133 3)
+    if (e.area || e.effect == EFFECT_PERSISTENT_AREA_AURA || (e.aim == Aim::Enemy && e.chain > 1))
         kinds |= AREA;
     return kinds;
 }

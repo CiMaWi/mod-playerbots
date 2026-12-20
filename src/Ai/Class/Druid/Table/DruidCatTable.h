@@ -21,7 +21,7 @@ namespace druid
 {
 inline constexpr auto CatRows = spec::Rows(
     // Survive: Survival Instincts and Barkskin at low health, Barkskin at almost full; Cower on threat
-    InstinctsRows, BarkskinRow, spec::Defensive("cower", HealthTier::Low).Instead("medium threat"),
+    InstinctsRows, BarkskinRow, spec::Shed("cower"),
     // Dispel (option "cure")
     CureRows,
     // Move, at its head: Cat Form, then Prowl toward the engage target
@@ -42,13 +42,16 @@ inline constexpr auto CatRows = spec::Rows(
     spec::Heal("healing touch on party", HealthTier::Critical).Option("offheal"),
     spec::Heal("healing touch on party", HealthTier::Low).Option("offheal"),
     spec::Heal("rejuvenation on party", HealthTier::Medium).Option("offheal"),
-    // Rotation, at its head: crowd control while Predator's Swiftness lasts (option "cc"); Nature's Grasp
+    // Rotation, at its head: the hold while Predator's Swiftness lasts; Nature's Grasp
     CatCcRows, GraspRow,
     // Innervate on a healer low on mana, Rebirth, Berserk (option "boost"), Tiger's Fury low on energy, Savage Roar
-    spec::Cooldown("innervate on healer").When(spec::Trigger("healer low mana")), RebirthRow, BerserkRow,
-    spec::Cooldown("tiger's fury").When(spec::PowerBelow(30)), spec::Renewal("savage roar", Subject::Self),
+    spec::Cooldown("innervate on healer", spec::CooldownUse::Recover).When(spec::Trigger("healer low mana")),
+    RebirthRow, race::RaceCooldownRows, BerserkRow,
+    spec::Cooldown("tiger's fury", spec::CooldownUse::Recover).When(spec::PowerBelow(30)),
+    spec::Renewal("savage roar", Subject::Self),
     // Swipe on three enemies (option "aoe"), Shred on Clearcasting, Ferocious Bite to execute
-    spec::Aoe("swipe (cat)", spec::Centre::Self, 3).Option("aoe"), spec::Proc("shred", "clearcasting"),
+    spec::Aoe("swipe (cat)", spec::Centre::Self, 3).Option("aoe"),
+    spec::Proc("shred", "clearcasting", spec::Subject::Target),
     spec::Spender("ferocious bite").When(spec::Trigger("ferocious bite execute")),
     // Innervate low on mana (option "offheal")
     spec::Recover("innervate", spec::ManaTier::Low).Option("offheal"),

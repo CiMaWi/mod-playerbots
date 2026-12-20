@@ -125,7 +125,7 @@ void HandFixtures()
     Check(grey < one, "danger: a grey enemy is less dangerous than one of the bot's level");
     Check(hurt > one, "danger: the same fight is more dangerous with less health");
     Situation controlled = Fight(20, 100.0f, 0.0f, {Enemy(20, Rank::Normal, 100.0f)});
-    controlled.units[0].controlled = true;
+    controlled.units[0].held = true;
     float const free = Danger(Fight(20, 100.0f, 0.0f, {Enemy(20, Rank::Normal, 100.0f)}));
     Check(Danger(controlled) > 0.0f && Danger(controlled) < free,
           "danger: a controlled enemy hurts later (no loss measured): above 0, below the same enemy free");
@@ -293,6 +293,7 @@ void RunSearch(std::uint32_t seed, std::uint32_t count)
             near.inFight = !chance(0.1f);
             near.onBot = chance(0.7f);
             near.controlled = chance(0.1f);
+            near.held = chance(0.1f);
             near.flees = chance(0.05f);
             near.friendly = chance(0.1f);
         }

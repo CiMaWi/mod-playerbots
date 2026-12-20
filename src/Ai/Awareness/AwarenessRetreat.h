@@ -90,13 +90,4 @@ public:
     bool IsActive() override;
 };
 
-// The fleeing bot is slowed, rooted or stunned (the get-free rows' rule)
-class FleeingHeldTrigger : public Trigger
-{
-public:
-    FleeingHeldTrigger(PlayerbotAI* botAI) : Trigger(botAI, "fleeing held") {}
-
-    bool IsActive() override;
-};
-
 #endif

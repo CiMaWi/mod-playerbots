@@ -14,6 +14,8 @@
 #include <vector>
 
 #include "Action.h"
+#include "AttackAction.h"
+#include "Awareness.h"
 #include "BotStepRows.h"
 #include "BotTravel.h"
 #include "CombatNames.h"
@@ -24,11 +26,14 @@
 #include "EventLog.h"
 #include "GenericSpellActions.h"
 #include "MoveSpline.h"
+#include "MovementActions.h"
 #include "PerfMonitor.h"
 #include "Playerbots.h"
 #include "Queue.h"
+#include "SpecRowTrigger.h"
 #include "SpecTable.h"
 #include "StallLog.h"
+#include "Steering.h"
 #include "Strategy.h"
 #include "TestConstraints.h"
 #include "TestProbe.h"
@@ -368,6 +373,45 @@ bool Engine::DoNextAction(Unit* /*unit*/, uint32 /*depth*/, bool minimal)
     float idleRelevance = 0.0f;
     char const* followerFate = "not reached";
 
+    // FP2 (CF13c, CF13g): a row a permission switched on (reach, place, back) stays on while that action's multipliers
+    // allow it; a veto (an encounter's, the skill layer's delay) switches it off at this check, as it would refuse the
+    // action itself
+    if (botAI->GetState() == BOT_STATE_COMBAT && this == botAI->GetCurrentEngine())
+    {
+        static constexpr std::array<char const*, 4> rowNames{"danger", "reach", "place", "back"};
+        for (std::size_t row = 0; row < permitted.size(); ++row)
+        {
+            Steering::FightRow const fightRow = static_cast<Steering::FightRow>(row);
+            if (!permitted[row] || !Steering::FightRowOn(botAI, fightRow))
+            {
+                permittedBy[row] = nullptr;
+                continue;
+            }
+            bool vetoed = false;
+            for (Multiplier* multiplier : multipliers)
+                if (multiplier->GetValue(permitted[row]) <= 0.0f)
+                {
+                    LogAction("Multiplier %s switched the %s row of %s off", multiplier->getName().c_str(),
+                              rowNames[row], permitted[row]->getName().c_str());
+                    Steering::FightAllow(botAI, fightRow, false);
+                    Steering::FightRowVetoed(botAI, fightRow, multiplier);
+                    permittedBy[row] = nullptr;
+                    vetoed = true;
+                    break;
+                }
+            // CF.120: a reach an extra role's node granted lasts while that node is due; then reach and anchor
+            // return to the role's (the row stays on)
+            if (!vetoed && fightRow == Steering::FightRow::Reach && permittedBy[row] && !permittedBy[row]->IsActive())
+            {
+                SpecRoleTrigger const* const node = dynamic_cast<SpecRoleTrigger const*>(permittedBy[row]);
+                Steering::FightRoleReach(botAI, node ? static_cast<std::uint32_t>(node->Index()) : 0u);
+                permittedBy[row] = nullptr;
+            }
+        }
+    }
+    // FP2: a permission ran this pass; later movement actions are skipped (casts and attacks still run)
+    bool permissionRan = false;
+
     while (++iterations <= iterationsPerTick)
     {
         basket = queue.Peek();
@@ -392,6 +436,14 @@ bool Engine::DoNextAction(Unit* /*unit*/, uint32 /*depth*/, bool minimal)
             if (offTraced)
                 CombatTrace::OffEngineRejected(botAI, nullptr, actionNode->getName(),
                                                CombatTrace::RejectReason::Unknown, relevance);
+        }
+        else if (permissionRan && CombatTally::IsMove(action) && !dynamic_cast<AttackAction*>(action))
+        {
+            // FP2: the layer moves the bot after a permission; a follow or formation step lower in the list cannot win
+            LogAction("A:%s - SKIPPED (a permission ran)", action->getName().c_str());
+            if (rejects)
+                rejects->Add(botAI, action, action->getName(), CombatTrace::RejectReason::Vetoed, relevance,
+                             "fight permission", 0.0f);
         }
         else if (bool const follower = idleTrip && action->getName() == "new rpg travel";
                  ClearRefusal(botAI, castRead) && action->isUseful())
@@ -423,7 +475,15 @@ bool Engine::DoNextAction(Unit* /*unit*/, uint32 /*depth*/, bool minimal)
                 }
             }
 
-            if (action->isPossible() && relevance > 0)
+            // The "Veto test" row (CF.198, N7): what isPossible costs when a multiplier has taken the relevance to 0;
+            // it is still called first and every time
+            PerfMonitorOperation* const vetoPmo = relevance <= 0 && PerfMonitor::IsEnabled()
+                                                      ? sPerfMonitor.start(PERF_MON_TOTAL, "Veto test", nullptr)
+                                                      : nullptr;
+            bool const possible = action->isPossible();
+            if (vetoPmo)
+                vetoPmo->finish();
+            if (possible && relevance > 0)
             {
                 if (!skipPrerequisites)
                 {
@@ -477,6 +537,21 @@ bool Engine::DoNextAction(Unit* /*unit*/, uint32 /*depth*/, bool minimal)
                     MultiplyAndPush(actionNode->getContinuers(), relevance, false, event, "cont");
                     lastRelevance = relevance;
                     delete actionNode;  // Safe memory management
+                    // FP2 (CF13c, CF13g): a permission only switched its row on; the pass goes on, so a cast or an
+                    // attack can run this tick (the tally keeps the move unless one does)
+                    if (MovementAction const* move = dynamic_cast<MovementAction const*>(action);
+                        move && move->Granted())
+                    {
+                        permissionRan = true;
+                        std::size_t const grantedRow = static_cast<std::size_t>(move->GrantedRow());
+                        permitted[grantedRow] = action;
+                        // CF.120: an extra role's node ("spec role") granted it: the engine ends its reach with
+                        // the node
+                        std::string const source = event.GetSource();
+                        permittedBy[grantedRow] =
+                            source.starts_with(spec::ROLE_TRIGGER) ? aiObjectContext->GetTrigger(source) : nullptr;
+                        continue;
+                    }
                     break;
                 }
                 else
@@ -538,6 +613,7 @@ bool Engine::DoNextAction(Unit* /*unit*/, uint32 /*depth*/, bool minimal)
 
         delete actionNode;  // Always delete after processing the action node
     }
+    actionExecuted |= permissionRan;
 
     if (time(nullptr) - currentTime > 1)
     {
@@ -581,6 +657,8 @@ bool Engine::DoNextAction(Unit* /*unit*/, uint32 /*depth*/, bool minimal)
             facts.silenced = bot->HasUnitFlag(UNIT_FLAG_SILENCED) || bot->HasUnitFlag(UNIT_FLAG_PACIFIED);
             facts.executed = actionExecuted;
             facts.executedMove = executedMove;
+            facts.layerMoves =
+                (Awareness::Fleeing(botAI) && !bot->movespline->Finalized()) || Steering::FightMoves(botAI);
             facts.casting = bot->IsNonMeleeSpellCast(false, false, true);
             facts.globalCooldown = botAI->forceRebuff.IsOnGlobalCooldown();
             facts.sightFailed = sightFailed;
@@ -618,6 +696,9 @@ bool Engine::DoNextAction(Unit* /*unit*/, uint32 /*depth*/, bool minimal)
                 reading.healthPct = static_cast<uint32>(bot->GetHealthPct());
                 reading.powerPct = CombatTally::Percent(power, maxPower);
                 reading.atCap = CombatTally::AtCap(powerKind, power, maxPower);
+                // FightActs (CFD1): the idle time swinging, the highest rank of the victims
+                reading.swinging = swinging;
+                reading.rank = CombatRecord::RankOf(bot->GetVictim());
                 // the 50-minute split is the bot's update's (CombatTally::OnUpdate, CF.32)
                 botAI->fightTally.Tick(now, share, enemies, executedCast, reading);
             }
@@ -633,6 +714,13 @@ bool Engine::DoNextAction(Unit* /*unit*/, uint32 /*depth*/, bool minimal)
             if (share == CombatTally::Share::Idle || share == CombatTally::Share::Waiting ||
                 share == CombatTally::Share::Reach)
                 CombatTrace::Rejected(botAI, *rejects, CombatTrace::REJECTS_PER_TICK, now, swinging);
+            else if (share == CombatTally::Share::Controlled)
+                // CF.199: a held bot's refusals are written as an idle tick's, except `impossible` (the core's
+                // refusal under control)
+                CombatTrace::Rejected(
+                    botAI, *rejects,
+                    actionExecuted ? CombatTrace::REJECTS_BEFORE_ACTION : CombatTrace::REJECTS_PER_TICK, now, false,
+                    true);
             else if (actionExecuted)
                 CombatTrace::Rejected(botAI, *rejects, CombatTrace::REJECTS_BEFORE_ACTION, now);
         }

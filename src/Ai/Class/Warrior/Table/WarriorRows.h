@@ -15,9 +15,10 @@
 
 namespace warrior
 {
-// Survive: the answer to a fear, sleep or sap on the bot
+// Move: Berserker Rage frees the bot from a fear, sap or knockout (CF.192)
 inline constexpr spec::Row BerserkerRage =
-    spec::Defensive("berserker rage", spec::HealthTier::Critical).Instead("fear sleep sap");
+    spec::MoveTool("berserker rage", spec::Purpose::Free)
+        .Frees(spec::MechanicMask(spec::Mechanic::Fear, spec::Mechanic::Sapped, spec::Mechanic::Knockout));
 
 // Rotation: the `aoe` option's rows
 inline constexpr spec::Row SweepingStrikesAoe = spec::Aoe("sweeping strikes", spec::Centre::Self, 2).Option("aoe");

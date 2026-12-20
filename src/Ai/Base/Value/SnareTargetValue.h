@@ -18,6 +18,10 @@ class SnareTargetValue : public UnitCalculatedValue, public Qualified
 public:
     SnareTargetValue(PlayerbotAI* botAI) : UnitCalculatedValue(botAI, "snare target", 1) {}
 
+    // AS12b (AS.36 (4)): in a flight the hinder's unit is the chaser the flight aims at (the current target, set
+    // without an attack) while it lives within spell range, else none; `snare target` and `relieve target` give it
+    static Unit* FlightAim(PlayerbotAI* botAI);
+
 protected:
     Unit* Calculate() override;
 };

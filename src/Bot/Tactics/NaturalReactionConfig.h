@@ -87,7 +87,7 @@ enum class ReactionThinkDepth : uint8
 //   (school lock, silence, stun, fear, death) is a cancel. The fake rate counts from MinCasts (1-100) casts; a
 //   bar gone within EndToleranceMs of its end finished. Anticipate reads it.
 // Movement: avoid aoe as a reaction, stamped with the ground effect's start (a trap or trigger NPC: the first
-//   look); only bots with the avoid aoe strategy have it (Playerbots.AutoAvoidAoe, bots with a real master).
+//   look); every bot has it where the steering layer asks the engine's multipliers about avoid aoe (CF.115).
 // Times 0-10000 ms. On a running server .reload config then .playerbots rndbot reload: changed prices reach a
 // logged-in bot at its next skill load. .playerbots tactics show <bot> lists the bot's prices.
 // The prices are tuning values (Playerbots.Natural.Reaction.<Part>.*, config table rows in NaturalReactionConfig.cpp)
