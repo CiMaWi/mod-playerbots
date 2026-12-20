@@ -237,10 +237,6 @@ public:
             {"show", TacticCommands::HandleShowCommand, SEC_GAMEMASTER, Console::Yes},
             {"stats", TacticCommands::HandleStatsCommand, SEC_GAMEMASTER, Console::Yes},
             {"selftest", TacticCommands::HandleSelftestCommand, SEC_GAMEMASTER, Console::Yes},
-            {"force", TacticCommands::HandleForceCommand, SEC_GAMEMASTER, Console::Yes},
-            {"moon", TacticCommands::HandleMoonCommand, SEC_GAMEMASTER, Console::Yes},
-            {"ensuretrinket", TacticCommands::HandleEnsureTrinketCommand, SEC_GAMEMASTER, Console::Yes},
-            {"interrupt", TacticCommands::HandleInterruptCommand, SEC_GAMEMASTER, Console::Yes},
             {"cover", playerbotsTacticsCoverCommandTable},
             {"jump", playerbotsTacticsJumpCommandTable},
         };
@@ -1036,16 +1032,19 @@ public:
 
     // A test's constraint change (TestConstraints, functional tests): posted like a travel order, so the bot's map
     // thread applies it ahead of the AI's delays and writes a Constraint row
-    static void PostConstraints(PlayerbotAI* botAI, TestConstraints::Set on, TestConstraints::Set off)
+    static void PostConstraints(PlayerbotAI* botAI, TestConstraints::Set on, TestConstraints::Set off,
+                                uint32 tactics = 0)
     {
         TravelOrder order;
         order.on = on;
         order.off = off;
+        order.tactics = tactics;
         order.postedMs = getMSTime();
         TravelOrders::Post(botAI, std::move(order));
     }
 
-    // `playerbots route constraint <bot> <name>[,<name>..] on|off`: sets or clears any row of `route constraints`
+    // `playerbots route constraint <bot> <name>[,<name>..] on|off`: sets or clears any row of `route constraints`; the
+    // row tactics carries its set when turned on: `tactics=<name>+<name>` (CF.335)
     static bool HandleRouteConstraintCommand(ChatHandler* handler, PlayerIdentifier target, Tail rest)
     {
         PlayerbotAI* botAI = GetOnlineBotAI(handler, target);
@@ -1057,8 +1056,22 @@ public:
         size_t const cut = text.find_last_of(' ');
         std::string_view const state = cut == std::string_view::npos ? std::string_view() : text.substr(cut + 1);
         bool const on = state == "on";
-        TestConstraints::Parsed const parsed =
-            TestConstraints::Parse(cut == std::string_view::npos ? std::string_view() : text.substr(0, cut));
+        std::string list(cut == std::string_view::npos ? std::string_view() : text.substr(0, cut));
+        uint32 tacticSet = 0;
+        constexpr std::string_view TACTICS_KEY = "tactics=";
+        if (size_t const at = list.find(TACTICS_KEY); at != std::string::npos)
+        {
+            size_t const end = list.find_first_of(", ", at);
+            size_t const length = (end == std::string::npos ? list.size() : end) - at;
+            std::string error;
+            if (!ParseTacticSet(list.substr(at + TACTICS_KEY.size(), length - TACTICS_KEY.size()), tacticSet, error))
+            {
+                handler->SendErrorMessage("ROUTE constraint: {}", error);
+                return false;
+            }
+            list.replace(at, length, "tactics");
+        }
+        TestConstraints::Parsed const parsed = TestConstraints::Parse(list);
         if ((!on && state != "off") || (!parsed.set && parsed.bad.empty()))
         {
             handler->SendErrorMessage("Usage: .playerbots route constraint <bot> <name>[,<name>..] on|off; names: {}",
@@ -1070,7 +1083,13 @@ public:
             handler->SendErrorMessage("ROUTE constraint: unknown '{}' ({})", parsed.bad, TestConstraints::Names());
             return false;
         }
-        PostConstraints(botAI, on ? parsed.set : 0, on ? 0 : parsed.set);
+        if (on && (parsed.set & TestConstraints::TACTICS) && !tacticSet)
+        {
+            handler->SendErrorMessage("ROUTE constraint: tactics needs its set: tactics=<name>+<name> ({})",
+                                      TacticNameList());
+            return false;
+        }
+        PostConstraints(botAI, on ? parsed.set : 0, on ? 0 : parsed.set, on ? tacticSet : 0);
         handler->PSendSysMessage("ROUTE constraint: {} {} {} ordered", target.GetName(),
                                  TestConstraints::Format(parsed.set), std::string(state));
         return true;

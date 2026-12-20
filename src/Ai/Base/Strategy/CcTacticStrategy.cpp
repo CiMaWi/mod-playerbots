@@ -23,6 +23,7 @@
 #include "Bag.h"
 #include "Battleground.h"
 #include "BotTactics.h"
+#include "BotTacticsInternal.h"
 #include "CcState.h"
 #include "CombatTarget.h"
 #include "DefensiveTacticStrategy.h"
@@ -360,11 +361,11 @@ bool CcTeamBehind(Player* bot, CcParams const& params)
     return CcStopsBehind(params, static_cast<uint8>(ownSum / ownCount), static_cast<uint8>(enemySum / enemyCount));
 }
 
-// The DR memory's feed: on an arena's map always (the Cc tactic is the rule there, CF.338), elsewhere with the tactic's
-// strategy wanted
+// The DR memory's feed: on an arena's map always (the Cc tactic is the rule there, CF.338), elsewhere once a bot's mask
+// has held the tactic (CF.335)
 bool CcFeedOn(Unit const* unit)
 {
-    if (sPlayerbotAIConfig.TacticStrategyWanted(TacticId::Cc))
+    if (tacticsSeen.load(std::memory_order_relaxed) & TacticBit(TacticId::Cc))
         return true;
 
     Map const* const map = unit->FindMap();
@@ -648,7 +649,7 @@ bool CcDispelCountWorth(Aura const* aura);
 void CcNoteDispelRemoval(Unit* unit, Aura const* aura)
 {
     Player* const player = unit->ToPlayer();
-    bool const tactic = sPlayerbotAIConfig.TacticStrategyWanted(TacticId::Dispel);
+    bool const tactic = (tacticsSeen.load(std::memory_order_relaxed) & TacticBit(TacticId::Dispel)) != 0;
     if (!player || (!tactic && !PvpTestHooksOn()))
         return;
 

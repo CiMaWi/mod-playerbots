@@ -530,7 +530,6 @@ void TestDistChecks(std::map<std::string, std::string> const& dist)
         visit(JumpFamily, 10, "Jump");
         for (uint32 index = 0; index < TACTIC_COUNT; ++index)
             visit(TacticSettingsFamily(index), 5, TACTIC_DEFINITIONS[index].ConfigName);
-        visit(TacticsEnableFamily, 1, "Tactics.Enable");
         visit(SkillFamily, 14, "Skill");
         visit(SkillGateFamily, 6, "Skill gate");
         visit(SkillGrowthFamily, 5, "Skill growth");
@@ -778,59 +777,35 @@ constexpr std::array<ConfigRow<FakeSwitches>, 1> FakeSwitchRows = {{
 
 ConfigFamily<FakeSwitches> const FakeSwitchFamily{"Playerbots.Fake.Enable", FakeSwitchRows};
 
-// CS22e: the per-tactic table (a family per tactic, its scope default from TACTIC_DEFINITIONS) and the system switch
+// CS22e, CF.335: the per-tactic table (a family per tactic): the skill gate's values; Enable and Scope are retired
+// rows, ignored without a warning
 void TestTacticFamilies()
 {
     TacticsConfig config;
     std::vector<std::string> warnings;
     auto const warn = [&warnings](std::string const& text) { warnings.push_back(text); };
     FakeReader reader;
-    reader.values = {{"Playerbots.Tactics.Enable", "1"},
-                     {"Playerbots.Tactics.Hold.Enable", "1"},
+    reader.values = {{"Playerbots.Tactics.Hold.Enable", "1"},
                      {"Playerbots.Tactics.Hold.Scope", " pve, Arena "},
-                     {"Playerbots.Tactics.Plan.Enable", "0"},
                      {"Playerbots.Tactics.Plan.Scope", "Moon"},
-                     {"Playerbots.Tactics.Cc.Scope", ""},
                      {"Playerbots.Tactics.Cc.KnownFromSkill", "150"},
                      {"Playerbots.Tactics.Cc.UseChanceAtSkill1", "40"}};
     uint32 warned = 0;
     for (uint32 index = 0; index < TACTIC_COUNT; ++index)
         warned += LoadConfigFamily(TacticSettingsFamily(index), config.Settings[index], reader, warn);
-    warned += LoadConfigFamily(TacticsEnableFamily, config, reader, warn);
-    TacticSettings const& hold = config.Settings[static_cast<uint32>(TacticId::Hold)];
-    TacticSettings const& plan = config.Settings[static_cast<uint32>(TacticId::Plan)];
     TacticSettings const& cc = config.Settings[static_cast<uint32>(TacticId::Cc)];
-    TacticSettings const& ownCc = config.Settings[static_cast<uint32>(TacticId::OwnCc)];
     auto const missing = [&reader](char const* key)
     { return std::count(reader.missingWarnings.begin(), reader.missingWarnings.end(), key); };
-    Check(warned == 3, "tactics: a refused scope, an empty scope and a gate value above 100 warn");
-    Check(hold.Enable && hold.Scope == (TACTIC_SCOPE_PVE | TACTIC_SCOPE_ARENA), "tactics: Hold's scope text parsed");
-    Check(plan.Scope == (TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND) && plan.ScopeText == "Arena,Battleground",
-          "tactics: a refused scope keeps the definition's default scope");
-    Check(cc.Scope == (TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD),
-          "tactics: an empty scope keeps the default");
+    Check(warned == 1, "tactics: only a gate value above 100 warns; a retired Enable or Scope is ignored");
     Check(cc.KnownFromSkill == 100 && cc.UseChanceAtSkill1 == 40 && cc.UseChanceAtSkill99 == 100,
           "tactics: the gate values clamp to 0-100, the use chances default to 100");
-    Check(ownCc.Scope == TACTIC_SCOPE_ALL && ownCc.ScopeText == "All" && !ownCc.Enable,
-          "tactics: a tactic without keys takes its definition's scope");
-    Check(config.ConfigMask == TacticBit(TacticId::Hold), "tactics: the mask holds the enabled tactic");
-    Check(missing("Playerbots.Tactics.OwnCc.Enable") == 1 && missing("Playerbots.Tactics.OwnCc.Scope") == 0 &&
+    Check(missing("Playerbots.Tactics.OwnCc.Enable") == 0 && missing("Playerbots.Tactics.OwnCc.Scope") == 0 &&
               missing("Playerbots.Tactics.OwnCc.KnownFromSkill") == 0,
-          "tactics: a missing Enable warns (listed), a missing Scope or gate value does not");
+          "tactics: no key of a tactic's family is listed, a missing one never warns");
     ConfigFamily<TacticSettings> const& drink = TacticSettingsFamily(static_cast<uint32>(TacticId::Drink));
-    ConfigFamily<TacticSettings> const& jump = TacticSettingsFamily(static_cast<uint32>(TacticId::Jump));
-    ConfigFamily<TacticSettings> const& kite = TacticSettingsFamily(static_cast<uint32>(TacticId::Kite));
-    Check(std::string(drink.Prefix) == "Playerbots.Tactics.Drink." && drink.Rows[0].Kind == ConfigKind::NotYet &&
-              jump.Rows[0].Kind == ConfigKind::NotYet && kite.Rows[0].Kind == ConfigKind::Test,
-          "tactics: Drink and Jump's switches are not-yet switches, the others test switches");
-    ConfigFamily<TacticSettings> const& trinket = TacticSettingsFamily(static_cast<uint32>(TacticId::Trinket));
-    Check(trinket.Rows[1].Kind == ConfigKind::TuningListed && trinket.Rows[0].Kind == ConfigKind::Test &&
-              kite.Rows[1].Kind == ConfigKind::Tuning,
-          "tactics: Trinket's scope is listed (a hub test sets it), the other scopes unlisted tuning values");
-
-    reader.values["Playerbots.Tactics.Enable"] = "0";
-    LoadConfigFamily(TacticsEnableFamily, config, reader, warn);
-    Check(config.ConfigMask == 0, "tactics: the system off empties the mask");
+    Check(std::string(drink.Prefix) == "Playerbots.Tactics.Drink." && drink.Rows[0].Kind == ConfigKind::Retired &&
+              drink.Rows[1].Kind == ConfigKind::Retired && drink.Rows[2].Kind == ConfigKind::Tuning,
+          "tactics: Enable and Scope are retired rows, the gate values tuning values");
 
     uint8 scope = 0;
     std::string error;

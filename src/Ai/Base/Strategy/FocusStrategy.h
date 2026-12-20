@@ -22,8 +22,8 @@ class PlayerbotAI;
 class Unit;
 
 // Target hold and team plan in play (G1b, PLAN 3.15; decisions in ArenaFocus.h, per-bot state in FocusState.h).
-// Added to the combat engine only while Playerbots.Tactics.Enable is on (AiFactory); each part tests its tactic per
-// match first (the harness forces tactic masks per side), so with the tactics off they change nothing.
+// Added to the combat engine of a bot whose mask holds Hold or Plan (AiFactory, TacticStrategies.h); each part tests
+// its tactic per match first, so without the tactics they change nothing.
 
 // The Hold tactic: a target switch by one of the skill strategy's target-switch actions passes only when HoldDecision
 // allows it; a switch to the group's skull always passes (the team plan), one off the skull only for a hard reason.
@@ -97,7 +97,7 @@ public:
     bool isUseful() override;
 };
 
-// Map thread, at the arena's end (Playerbots.Tactics.Enable): both teams' skull and moon are cleared
+// Map thread, at the arena's end (every arena): both teams' skull and moon are cleared
 void FocusClearArenaMarks(Battleground* bg);
 
 #endif

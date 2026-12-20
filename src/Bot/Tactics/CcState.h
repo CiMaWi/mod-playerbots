@@ -24,7 +24,6 @@ constexpr uint32 CC_READY_REFRESH_MS = 250;     // the ready mask and the trigge
 constexpr uint32 CC_TABLE_REFRESH_MS = 60000;   // the table is also rebuilt this often (a respec at the same level)
 constexpr uint32 CC_TARGET_KEEP_MS = 3000;      // a CC target outside a moon is kept this long, so it does not flip
 constexpr uint32 CC_FAILED_BACKOFF_MS = 1500;   // a row whose cast failed waits this long
-constexpr uint32 CC_FORCE_MS = 10000;           // tactics force cc (G4b-b)
 constexpr uint32 CC_EXCLUDE_REFRESH_MS = 250;   // the OwnCc exclusion list lives this long (G4b-b)
 constexpr uint8 CC_KILL_WINDOW_PCT = 50;        // the bot's target at or below it opens the kill window (CcHolds)
 constexpr uint32 CC_CHAIN_WINDOW_MS = 3000;     // a team CC landing at most this long after the last one ended chains
@@ -36,7 +35,6 @@ constexpr uint32 CC_CHAIN_AFTER_SPREAD_MS = 100;  // plus up to this (noise per 
 constexpr uint32 CC_BREAK_REFRESH_MS = 250;       // G5a: cc matters' answer lives this long
 constexpr uint32 CC_DISPEL_REFRESH_MS = 250;      // G5a: dispel cc on party's pick lives this long
 constexpr uint32 CC_DISPEL_MIN_LEFT_MS = 700;     // G5a: a CC with less left is not dispelled (DispelAuraDuration)
-constexpr uint32 CC_FORCE_STUN_SPELL = 10308;     // G5a tactics force stun: hammer of justice rank 4 (6 s, magic)
 constexpr uint32 CC_DISPEL_CONFIRM_MS = 1000;     // G5a review: a dispel's CC going this long after the cast counts
 
 struct CcBotState

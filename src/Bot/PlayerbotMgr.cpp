@@ -675,7 +675,6 @@ void PlayerbotHolder::OnBotLogin(Player* const bot)
     uint8 const skill = BotProfileMgr::instance().LoadOrCreate(low);
     // G6b: the fixed attributes read the first roll (0 = the skill while growth is off)
     botAI->SetPvpSkill(skill, BotProfileMgr::instance().FirstRoll(low));
-    botAI->ResetTacticMask();
     // G5a: Avoid.EnsureTrinket's trinket left by a crash or a save before its restore comes off first (its mark).
     // Only a harness match writes the mark: a server without the harness's hooks leaves it for one (CS25b).
     if (PvpTestHooksOn())

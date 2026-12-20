@@ -21,7 +21,6 @@
 
 constexpr uint8 FOCUS_ICON_MOON = 4;                // RtiTargetValue::GetRtiIndex("moon")
 constexpr uint8 FOCUS_ICON_SKULL = 7;               // RtiTargetValue::GetRtiIndex("skull")
-constexpr uint32 FOCUS_FORCE_IMMUNE_MS = 10000;     // tactics force immune: how long the enemy counts as immune
 constexpr uint32 FOCUS_MIN_PLAN_INTERVAL_MS = 100;  // floor of the plan cadence (a config of 0 plans every 100 ms)
 constexpr uint32 FOCUS_SIGHT_CHECK_MS = 250;        // the hold's line-of-sight check on its target, at most this often
 constexpr uint32 FOCUS_REACH_SAMPLE_MAX_MS = 500;   // G1b-d: the longest gap one skull-reach sample counts

@@ -25,7 +25,8 @@ class Unit;
 struct ItemTemplate;
 
 // The Cc tactic in play (G4b, PLAN 3.15; the policy in ArenaCc.h, per-bot state in CcState.h). Added to every arena
-// engine (its base scope, CF.338) and to every combat engine while Playerbots.Tactics.Enable is on and the Cc or OwnCc
+// engine (its base scope, CF.338) and to the combat engines of a bot whose mask (the test constraint row `tactics`,
+// CF.335) holds the Cc or OwnCc
 // tactic is enabled, or the PvP harness is on (AiFactory); each part tests its tactic at run time (the harness forces
 // tactic masks per side), so where the tactic is off nothing changes and the hold rows act as before.
 

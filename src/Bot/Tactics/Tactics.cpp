@@ -192,14 +192,11 @@ void RunScopeSelftest(ChatHandler* handler)
             for (uint32 index = 0; index < TACTIC_COUNT; ++index)
             {
                 TacticId const id = static_cast<TacticId>(index);
-                for (bool const enable : {false, true})
-                {
-                    check(IsTacticAllowed(enable, TACTIC_ALL_MASK, id, parsed, here) == (enable && listed),
-                          Acore::StringFormat("gate {} scope '{}' context {} enable {}", TacticName(id), text,
-                                              TACTIC_CONTEXT_NAMES[context], enable));
-                    check(!IsTacticAllowed(enable, TACTIC_ALL_MASK & ~TacticBit(id), id, parsed, here),
-                          Acore::StringFormat("gate {} outside the mask", TacticName(id)));
-                }
+                check(IsTacticAllowed(TACTIC_ALL_MASK, id, parsed, here) == listed,
+                      Acore::StringFormat("gate {} scope '{}' context {}", TacticName(id), text,
+                                          TACTIC_CONTEXT_NAMES[context]));
+                check(!IsTacticAllowed(TACTIC_ALL_MASK & ~TacticBit(id), id, parsed, here),
+                      Acore::StringFormat("gate {} outside the mask", TacticName(id)));
             }
         }
     }
@@ -226,6 +223,10 @@ void RunScopeSelftest(ChatHandler* handler)
     check(!ApplyTacticMaskEdit(0, "+moon", mask, error), "unknown tactic accepted");
     check(!ApplyTacticMaskEdit(0, "+hold,,-cc", mask, error), "empty entry accepted");
     check(FormatTacticMask(0) == "none", "format of the empty mask");
+    check(ParseTacticSet("hold+CC", mask, error) && mask == (hold | cc), "set hold+CC");
+    check(!ParseTacticSet("", mask, error) && !ParseTacticSet("hold+", mask, error) &&
+              !ParseTacticSet("-cc", mask, error) && !ParseTacticSet("hold+moon", mask, error),
+          "a set is names joined by '+': none empty, no sign, no unknown name");
     for (uint32 index = 0; index < TACTIC_COUNT; ++index)
     {
         uint32 const bit = TacticBit(static_cast<TacticId>(index));
@@ -2221,6 +2222,33 @@ bool ApplyTacticMaskEdit(uint32 baseMask, std::string const& edit, uint32& mask,
     return true;
 }
 
+bool ParseTacticSet(std::string const& text, uint32& mask, std::string& error)
+{
+    uint32 result = 0;
+    std::string rest = text;
+    while (true)
+    {
+        size_t const plus = rest.find('+');
+        std::string const name = Trim(rest.substr(0, plus));
+        std::optional<TacticId> const id = FindTactic(name);
+        if (!id)
+        {
+            error = Acore::StringFormat("tactics set '{}': '{}' is no tactic (names joined by '+': {})", text, name,
+                                        TacticNameList());
+            return false;
+        }
+
+        result |= TacticBit(*id);
+        if (plus == std::string::npos)
+            break;
+
+        rest = rest.substr(plus + 1);
+    }
+
+    mask = result;
+    return true;
+}
+
 std::string FormatTacticMask(uint32 mask)
 {
     std::string text;
@@ -2270,12 +2298,9 @@ bool TacticCommands::HandleShowCommand(ChatHandler* handler, char const* args)
     PlayerbotAIConfig const& config = sPlayerbotAIConfig;
     uint32 const mask = botAI->GetTacticMask();
     TacticGateState const& gate = botAI->GetTactics().GetTacticGate();
-    handler->PSendSysMessage("TACTICS {}: Playerbots.Tactics.Enable {}, context {}, skill {}", name,
-                             config.Tactics.Enable ? 1 : 0, TacticContextName(botAI->GetTacticContext()),
+    handler->PSendSysMessage("TACTICS {}: context {}, skill {}", name, TacticContextName(botAI->GetTacticContext()),
                              botAI->GetPvpSkill());
-    handler->PSendSysMessage("  mask: {} ({}); config mask: {}", FormatTacticMask(mask),
-                             botAI->IsTacticMaskForced() ? "forced by the harness" : "from config",
-                             FormatTacticMask(config.Tactics.ConfigMask));
+    handler->PSendSysMessage("  mask: {} (the test constraint row tactics)", FormatTacticMask(mask));
 
     uint32 here = 0;
     for (uint32 index = 0; index < TACTIC_COUNT; ++index)
@@ -2290,11 +2315,11 @@ bool TacticCommands::HandleShowCommand(ChatHandler* handler, char const* args)
         char const* const why = !enabledHere                                       ? "off here"
                                 : TacticInBaseScope(id, botAI->GetTacticContext()) ? "on here (base)"
                                                                                    : "on here (mask)";
-        handler->PSendSysMessage(
-            "  {}: enable {}, scope {}, base {}, in mask {}, {}; known from {} (base {}) {}, use {} %", TacticName(id),
-            settings.Enable ? 1 : 0, FormatTacticScope(settings.Scope), FormatTacticScope(TacticBaseScope(id)),
-            (mask & TacticBit(id)) ? 1 : 0, why, gate.KnownFrom[index], settings.KnownFromSkill,
-            (gate.KnownMask & TacticBit(id)) ? "yes" : "no", gate.UseChance[index]);
+        handler->PSendSysMessage("  {}: scope {}, base {}, in mask {}, {}; known from {} (base {}) {}, use {} %",
+                                 TacticName(id), FormatTacticScope(TacticDefaultScope(id)),
+                                 FormatTacticScope(TacticBaseScope(id)), (mask & TacticBit(id)) ? 1 : 0, why,
+                                 gate.KnownFrom[index], settings.KnownFromSkill,
+                                 (gate.KnownMask & TacticBit(id)) ? "yes" : "no", gate.UseChance[index]);
     }
 
     handler->PSendSysMessage("  effective here: {}", FormatTacticMask(here));
@@ -2748,11 +2773,7 @@ bool TacticCommands::HandleStatsCommand(ChatHandler* handler, char const* args)
         return false;
     }
 
-    PlayerbotAIConfig const& config = sPlayerbotAIConfig;
-    handler->PSendSysMessage(
-        "TACTICS stats: Playerbots.Tactics.Enable {}, config mask {}; activations per context "
-        "(Arena / Battleground / World / Pve)",
-        config.Tactics.Enable ? 1 : 0, FormatTacticMask(config.Tactics.ConfigMask));
+    handler->PSendSysMessage("TACTICS stats: activations per context (Arena / Battleground / World / Pve)");
     uint64 total = 0;
     for (uint32 index = 0; index < TACTIC_COUNT; ++index)
     {
@@ -2765,7 +2786,7 @@ bool TacticCommands::HandleStatsCommand(ChatHandler* handler, char const* args)
 
         handler->PSendSysMessage("  {}: {} / {} / {} / {} (scope {})", TACTIC_DEFINITIONS[index].Name, counts[0],
                                  counts[1], counts[2], counts[3],
-                                 FormatTacticScope(config.Tactics.Settings[index].Scope));
+                                 FormatTacticScope(TacticDefaultScope(static_cast<TacticId>(index))));
     }
 
     handler->PSendSysMessage("  total {}", total);
@@ -2824,274 +2845,6 @@ bool TacticCommands::HandleSelftestCommand(ChatHandler* handler, char const* arg
             RunTacticSuite(suite, inputs, print);
     }
 
-    return true;
-}
-
-// tactics force stun / force health (G5a's forced check of the Trinket tactic), on the world thread while the maps
-// wait: a real stun aura on the bot (CC_FORCE_STUN_SPELL, cast by its skull or target when there is one, else by
-// itself), or its health set to a share of its maximum
-static bool ForceBreakCheck(ChatHandler* handler, PlayerbotAI* botAI, std::string const& name, std::string const& kind,
-                            std::string const& percentText)
-{
-    Player* const bot = botAI->GetBot();
-    uint32 const nowMs = getMSTime();
-    if (kind == "health")
-    {
-        uint32 const percent = Acore::StringTo<uint32>(percentText).value_or(0);
-        if (!percent || percent > 100)
-        {
-            handler->PSendSysMessage("Usage: .playerbots tactics force health <bot name or guid> <percent 1-100>");
-            handler->SetSentErrorMessage(true);
-            return false;
-        }
-
-        bot->SetHealth(std::max<uint32>(1, static_cast<uint32>(uint64(bot->GetMaxHealth()) * percent / 100)));
-        handler->PSendSysMessage("TACTICS force health: {} at {} % ({} of {}); at {} ms", name, percent,
-                                 bot->GetHealth(), bot->GetMaxHealth(), nowMs);
-        return true;
-    }
-
-    Group* const group = bot->GetGroup();
-    ObjectGuid const skull = group ? group->GetTargetIcon(FOCUS_ICON_SKULL) : ObjectGuid::Empty;
-    ObjectGuid const enemyGuid = skull.IsEmpty() ? bot->GetTarget() : skull;
-    Unit* const enemy = enemyGuid.IsEmpty() ? nullptr : ObjectAccessor::GetUnit(*bot, enemyGuid);
-    Unit* const caster = enemy && enemy->IsAlive() && enemy->IsInMap(bot) ? enemy : bot;
-    Aura* const aura = caster->AddAura(CC_FORCE_STUN_SPELL, bot);
-    if (!aura)
-    {
-        handler->PSendSysMessage("TACTICS force stun: spell {} did not land on {}", CC_FORCE_STUN_SPELL, name);
-        handler->SetSentErrorMessage(true);
-        return false;
-    }
-
-    handler->PSendSysMessage(
-        "TACTICS force stun: {} stunned by {} ({} {}, {} ms) at {} ms, health {:.0f} %; trinket tactic {} here, "
-        "answer within {} ms plus the reaction",
-        name, caster->GetName(), aura->GetSpellInfo()->SpellName[0], CC_FORCE_STUN_SPELL, aura->GetDuration(), nowMs,
-        bot->GetHealthPct(), botAI->TacticEnabledHere(TacticId::Trinket) ? "enabled" : "not enabled",
-        CC_BREAK_REFRESH_MS);
-    return true;
-}
-
-// World thread while the map threads wait (as SetPvpSkill): the team's bots get the forced immunity at once, as they
-// would all see an immunity aura on the enemy; nothing else changes
-bool TacticCommands::HandleForceCommand(ChatHandler* handler, char const* args)
-{
-    PLAYERBOT_CHECK_WORLD_THREAD("TacticCommands::HandleForceCommand");
-    std::istringstream in(args ? args : "");
-    std::string verb;
-    std::string target;
-    std::string groupText;
-    std::string levelText;
-    in >> verb >> target >> groupText >> levelText;
-    std::string const kind = Lower(verb);
-    if ((kind != "immune" && kind != "cc" && kind != "dr" && kind != "stun" && kind != "health") || target.empty())
-    {
-        handler->PSendSysMessage(
-            "Usage: .playerbots tactics force immune|cc|stun <bot name or guid>, force health <bot name or guid> "
-            "<percent 1-100>, or force dr <bot name or guid> <DR group> <level 1-3>");
-        handler->SetSentErrorMessage(true);
-        return false;
-    }
-
-    std::string name;
-    PlayerbotAI* botAI = FindBot(handler, target, name);
-    if (!botAI)
-        return false;
-
-    // force stun / force health (G5a): the bot alone, no skull needed
-    if (kind == "stun" || kind == "health")
-        return ForceBreakCheck(handler, botAI, name, kind, groupText);
-
-    Player* const bot = botAI->GetBot();
-    Group* const group = bot->GetGroup();
-    ObjectGuid const skull = group ? group->GetTargetIcon(FOCUS_ICON_SKULL) : ObjectGuid::Empty;
-    ObjectGuid const enemy = skull.IsEmpty() ? bot->GetTarget() : skull;
-    if (enemy.IsEmpty())
-    {
-        handler->PSendSysMessage("TACTICS force {}: {} has no skull and no target.", kind, name);
-        handler->SetSentErrorMessage(true);
-        return false;
-    }
-
-    // force dr (G4c): real casts on the enemy, the DR level the core and the team's memories reach
-    if (kind == "dr")
-        return ForceCcDr(handler, botAI, name, enemy, skull.IsEmpty() ? "the bot's target" : "the skull", groupText,
-                         levelText);
-
-    uint32 const nowMs = getMSTime();
-    uint32 forced = 0;
-    bool const cc = kind == "cc";
-    auto const force = [&](PlayerbotAI* ai)
-    {
-        // force cc (G4b): the enemy counts as held in a breakable CC of the team (OwnCc keeps it out of the targets,
-        // whatever the own-break window); no CC is cast
-        if (cc)
-        {
-            CcBotState& ccState = ai->GetTactics().GetCcState();
-            ccState.ForcedCcGuid = enemy;
-            ccState.ForcedCcUntilMs = nowMs + CC_FORCE_MS;
-            ccState.ExcludedUntilMs = 0;
-            ++forced;
-            return;
-        }
-
-        FocusBotState& state = ai->GetTactics().GetFocusState();
-        state.ForcedImmuneGuid = enemy;
-        state.ForcedImmuneAtMs = nowMs;
-        state.ForcedImmuneUntilMs = nowMs + FOCUS_FORCE_IMMUNE_MS;
-        ++forced;
-    };
-
-    if (!group)
-        force(botAI);
-    else
-    {
-        for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
-        {
-            Player* const member = ref->GetSource();
-            PlayerbotAI* const memberAI = member && member->IsInMap(bot) ? GET_PLAYERBOT_AI(member) : nullptr;
-            if (memberAI)
-                force(memberAI);
-        }
-    }
-
-    if (cc)
-    {
-        handler->PSendSysMessage(
-            "TACTICS force cc: {} ({}) counts as held in a team CC for {} ms for {} bots of {}'s team; at {} ms",
-            GuidName(enemy), skull.IsEmpty() ? "the bot's target" : "the skull", CC_FORCE_MS, forced, name, nowMs);
-        return true;
-    }
-
-    handler->PSendSysMessage(
-        "TACTICS force immune: {} ({}) counts as immune to everything for {} ms for {} bots of "
-        "{}'s team; at {} ms",
-        GuidName(enemy), skull.IsEmpty() ? "the bot's target" : "the skull", FOCUS_FORCE_IMMUNE_MS, forced, name,
-        nowMs);
-    return true;
-}
-
-bool TacticCommands::HandleMoonCommand(ChatHandler* handler, char const* args)
-{
-    // The world thread while the maps wait: the plan passes read the value at a match start, the hold of a match
-    // without a plan pass yet live (FocusStrategy.cpp FocusMatchMoonMode)
-    PLAYERBOT_CHECK_WORLD_THREAD("TacticCommands::HandleMoonCommand");
-    uint32& mode = sPlayerbotAIConfig.TacticFocus.FocusMoonMode;
-    std::string const value = Trim(args ? args : "");
-    if (value.empty())
-    {
-        handler->PSendSysMessage("TACTICS moon: Playerbots.Tactics.Focus.MoonMode {}", mode);
-        return true;
-    }
-
-    if (value != "0" && value != "1" && value != "2")
-    {
-        handler->PSendSysMessage("Usage: .playerbots tactics moon [0|1|2] (0 no moon, 1 G1b, 2 only for a CC team)");
-        handler->SetSentErrorMessage(true);
-        return false;
-    }
-
-    uint32 const before = mode;
-    mode = static_cast<uint32>(value[0] - '0');
-    handler->PSendSysMessage(
-        "TACTICS moon: Playerbots.Tactics.Focus.MoonMode {} -> {}; teams take it at their next match start (a match "
-        "in progress keeps its mode); a restart or .playerbots rndbot reload restores the conf value",
-        before, mode);
-    return true;
-}
-
-bool TacticCommands::HandleEnsureTrinketCommand(ChatHandler* handler, char const* args)
-{
-    // The world thread while the maps wait: a harness fight start reads it (CcEnsureTrinket)
-    PLAYERBOT_CHECK_WORLD_THREAD("TacticCommands::HandleEnsureTrinketCommand");
-    uint32& mode = sPlayerbotAIConfig.TacticCc.AvoidEnsureTrinket;
-    std::string const value = Trim(args ? args : "");
-    if (value.empty())
-    {
-        handler->PSendSysMessage("TACTICS ensuretrinket: Playerbots.Tactics.Avoid.EnsureTrinket {}", mode);
-        return true;
-    }
-
-    if (value != "0" && value != "1" && value != "2")
-    {
-        handler->PSendSysMessage(
-            "Usage: .playerbots tactics ensuretrinket [0|1|2] (0 as geared, 1 a PvP trinket for a bot without one, 2 "
-            "no PvP trinket used)");
-        handler->SetSentErrorMessage(true);
-        return false;
-    }
-
-    uint32 const before = mode;
-    mode = static_cast<uint32>(value[0] - '0');
-    handler->PSendSysMessage(
-        "TACTICS ensuretrinket: Playerbots.Tactics.Avoid.EnsureTrinket {} -> {}; the next harness fight start takes "
-        "it (a match in progress keeps its trinkets); a restart or .playerbots rndbot reload restores the conf value",
-        before, mode);
-    return true;
-}
-
-bool TacticCommands::HandleInterruptCommand(ChatHandler* handler, char const* args)
-{
-    // The world thread while the maps wait: DecideInterrupt reads the keys at every decision (ComputeParams), the
-    // interrupt follower at every update (InterruptFollows); switch between matches, as an open hold episode is not
-    // closed here
-    PLAYERBOT_CHECK_WORLD_THREAD("TacticCommands::HandleInterruptCommand");
-    InterruptConfig& config = sPlayerbotAIConfig.TacticInterrupt;
-    struct Key
-    {
-        char const* Name;
-        uint32& Value;
-        uint32 Maximum;
-    };
-    std::array<Key, 6> const keys = {{{"HoldPolicy", config.HoldPolicy, 1},
-                                      {"HoldForHealer", config.HoldForHealer, 1},
-                                      {"UsePctAtSkill1", config.UsePctAtSkill1, 100},
-                                      {"UsePctAtSkill99", config.UsePctAtSkill99, 100},
-                                      {"AttentionMsAtSkill1", config.AttentionMsAtSkill1, 60000},
-                                      {"AttentionMsAtSkill99", config.AttentionMsAtSkill99, 60000}}};
-    std::string all;
-    for (Key const& key : keys)
-        all += " " + std::string(key.Name) + " " + std::to_string(key.Value);
-
-    std::istringstream words(Trim(args ? args : ""));
-    std::string name;
-    std::string value;
-    words >> name >> value;
-    if (name.empty())
-    {
-        handler->PSendSysMessage("TACTICS interrupt:{}", all);
-        return true;
-    }
-
-    auto const lower = [](std::string text)
-    {
-        std::transform(text.begin(), text.end(), text.begin(),
-                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-        return text;
-    };
-    Key const* found = nullptr;
-    for (Key const& key : keys)
-        if (lower(key.Name) == lower(name))
-            found = &key;
-
-    std::optional<uint32> const number = Acore::StringTo<uint32>(value);
-    if (!found || !number || *number > found->Maximum)
-    {
-        handler->PSendSysMessage(
-            "Usage: .playerbots tactics interrupt [<key> <value>] (keys and values now:{}; "
-            "HoldPolicy and HoldForHealer 0-1, UsePct 0-100, AttentionMs 0-60000)",
-            all);
-        handler->SetSentErrorMessage(true);
-        return false;
-    }
-
-    uint32 const before = found->Value;
-    found->Value = *number;
-    handler->PSendSysMessage(
-        "TACTICS interrupt: Playerbots.Tactics.Interrupt.{} {} -> {}; the next interrupt decision takes it; a restart "
-        "or .playerbots rndbot reload restores the conf value",
-        found->Name, before, found->Value);
     return true;
 }
 

@@ -874,11 +874,10 @@ bool PlayerbotAIConfig::Initialize()
 
     // CS5 design 6.4: which of the check hook's followers can pass their guard in each context
     TacticFollowerSwitches followerSwitches;
-    followerSwitches.TacticsEnable = Tactics.Enable;
     followerSwitches.TrackEnable = NaturalTrack.Enable;
     followerSwitches.InterruptFollows = InterruptFollows(TacticInterrupt);
     for (uint32 index = 0; index < TACTIC_FOLLOWER_COUNT; ++index)
-        followerSwitches.Scopes[index] = Tactics.Settings[static_cast<uint32>(TACTIC_FOLLOWER_TACTICS[index])].Scope;
+        followerSwitches.Scopes[index] = TacticDefaultScope(TACTIC_FOLLOWER_TACTICS[index]);
     TacticFollowersFor = BuildTacticFollowerTable(followerSwitches);
 
     RandomBotsWalkingRPG = sConfigMgr->GetOption<bool>("Playerbots.RandombotsWalkingRPG", false);
@@ -1205,11 +1204,6 @@ bool PlayerbotAIConfig::IsInPvpProhibitedZone(uint32 id)
 bool PlayerbotAIConfig::IsInPvpProhibitedArea(uint32 id)
 {
     return find(PvpProhibitedAreaIds.begin(), PvpProhibitedAreaIds.end(), id) != PvpProhibitedAreaIds.end();
-}
-
-bool PlayerbotAIConfig::TacticStrategyWanted(TacticId id) const
-{
-    return ::TacticStrategyWanted(Tactics.Enable, id, Tactics.Settings[static_cast<uint32>(id)].Enable, PvpTest.Enable);
 }
 
 bool PlayerbotAIConfig::IsRestrictedHealerDPSMap(uint32 mapId) const

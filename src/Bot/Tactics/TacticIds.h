@@ -76,7 +76,8 @@ constexpr uint32 TACTIC_FIGHT_ENEMIES_MAX = 8;
 
 struct TacticDefinition
 {
-    // Harness arguments and GM output; the config key part is ConfigName (Playerbots.Tactics.<ConfigName>.Enable)
+    // Harness arguments, the constraint row's set and GM output; the config key part is ConfigName
+    // (Playerbots.Tactics.<ConfigName>.*)
     char const* Name;
     char const* ConfigName;
     uint8 DefaultScope;
@@ -110,39 +111,31 @@ constexpr std::array<TacticDefinition, TACTIC_COUNT> TACTIC_DEFINITIONS = {{
 // (TacticsConfig::Settings, indexed by TacticId).
 struct TacticSettings
 {
-    // Enable (listed in conf.dist): the tactic is in every bot's mask while Playerbots.Tactics.Enable is 1
-    bool Enable = false;
-    // Scope: a comma list of the contexts the tactic acts in: Arena, Battleground, World (open-world PvP: duels and
-    // PvP combat outside battlegrounds), Pve, or All / None (any case). An unknown or empty entry logs a warning and
-    // keeps the default, the definition's DefaultScope. ScopeText is the text read, Scope its mask.
-    std::string ScopeText;
-    uint8 Scope = 0;
+    // The target of the retired rows Enable and Scope (CF.335: the test constraint row `tactics` puts a tactic into a
+    // bot's mask, the definition's DefaultScope says where it acts); never read
+    bool Retired = false;
     // Skill gate (TacticGate.h), 0-100: KnownFromSkill, the skill from which a bot knows the tactic (0 = every bot,
     // 100 = none), moved per bot by Playerbots.Skill.KnowledgeSpread; below it the bot never uses the tactic.
     // UseChanceAtSkill1/99: the chance that a bot that knows the tactic uses it in a window of
     // Playerbots.Skill.NoticeWindowMs, lerped by skill (Playerbots.Skill.CurveExponent applies); one answer per bot,
-    // tactic and window (a hash, not a roll per update). The defaults leave the tactic as Enable and Scope make it.
+    // tactic and window (a hash, not a roll per update). The defaults leave the tactic as the mask makes it.
     uint8 KnownFromSkill = 0;
     uint8 UseChanceAtSkill1 = 100;
     uint8 UseChanceAtSkill99 = 100;
 };
 
-// Playerbots.Tactics.*: the system switch, each tactic's settings (indexed by TacticId) and the mask of the tactics
-// enabled in config (0 while the system is off) (PlayerbotAIConfig::Tactics)
+// Playerbots.Tactics.<ConfigName>.*: each tactic's settings, indexed by TacticId (PlayerbotAIConfig::Tactics)
 struct TacticsConfig
 {
-    bool Enable = false;
     std::array<TacticSettings, TACTIC_COUNT> Settings{};
-    uint32 ConfigMask = 0;
 };
 
 template <typename Struct>
 struct ConfigFamily;
 
-// The config table families (TacticsConfig.cpp): one per tactic, its defaults from TACTIC_DEFINITIONS, and the
-// system switch Playerbots.Tactics.Enable, whose Finish computes ConfigMask (walk it after the tactics)
+// The config table families (TacticsConfig.cpp): one per tactic (the retired system switch
+// Playerbots.Tactics.Enable is a row of ConfigTables.cpp)
 ConfigFamily<TacticSettings> const& TacticSettingsFamily(uint32 index);
-extern ConfigFamily<TacticsConfig> const TacticsEnableFamily;
 
 // The one instance (TacticsConfig.cpp), filled by the config walk. Only PlayerbotAIConfig's constructor calls this:
 // readers use sPlayerbotAIConfig.Tactics.
@@ -168,11 +161,14 @@ constexpr TacticContext ClassifyTacticContext(bool inArena, bool inBattleground,
     return pvpFight ? TacticContext::OpenWorldPvp : TacticContext::Pve;
 }
 
-// The gate of PlayerbotAI::TacticEnabledHere: the system on, the tactic in the bot's mask and the context in its scope
-constexpr bool IsTacticAllowed(bool tacticsEnable, uint32 mask, TacticId id, uint8 scope, TacticContext context)
+// The mask's half of PlayerbotAI::TacticEnabledHere: the tactic in the bot's mask and the context in its scope
+constexpr bool IsTacticAllowed(uint32 mask, TacticId id, uint8 scope, TacticContext context)
 {
-    return tacticsEnable && (mask & TacticBit(id)) != 0 && ScopeAllows(scope, context);
+    return (mask & TacticBit(id)) != 0 && ScopeAllows(scope, context);
 }
+
+// The contexts a tactic acts in when the bot's mask holds it (TacticDefinition::DefaultScope)
+constexpr uint8 TacticDefaultScope(TacticId id) { return TACTIC_DEFINITIONS[static_cast<uint32>(id)].DefaultScope; }
 
 // A tactic's base scope (TacticDefinition::BaseScope) and whether it holds the context
 constexpr uint8 TacticBaseScope(TacticId id) { return TACTIC_DEFINITIONS[static_cast<uint32>(id)].BaseScope; }
@@ -180,6 +176,32 @@ constexpr uint8 TacticBaseScope(TacticId id) { return TACTIC_DEFINITIONS[static_
 constexpr bool TacticInBaseScope(TacticId id, TacticContext context)
 {
     return ScopeAllows(TacticBaseScope(id), context);
+}
+
+// The tactics whose base scope holds the context
+constexpr uint32 TacticsInBaseScope(TacticContext context)
+{
+    uint32 mask = 0;
+    for (uint32 index = 0; index < TACTIC_COUNT; ++index)
+    {
+        if (ScopeAllows(TACTIC_DEFINITIONS[index].BaseScope, context))
+            mask |= TacticBit(static_cast<TacticId>(index));
+    }
+
+    return mask;
+}
+
+// The tactics with a base scope: no mask edit takes them out there (CF.342)
+constexpr uint32 TacticsWithBaseScope()
+{
+    uint32 mask = 0;
+    for (uint32 index = 0; index < TACTIC_COUNT; ++index)
+    {
+        if (TACTIC_DEFINITIONS[index].BaseScope != 0)
+            mask |= TacticBit(static_cast<TacticId>(index));
+    }
+
+    return mask;
 }
 
 // An engine knows only the arena and the battleground when it is built (AiFactory), so no base scope goes beyond them
@@ -196,22 +218,11 @@ constexpr bool TacticBaseScopesKnownAtBuild()
 
 static_assert(TacticBaseScopesKnownAtBuild(), "a tactic's base scope lies within Arena | Battleground");
 
-// The gate of PlayerbotAI::TacticEnabledHere (CF.338): on in the tactic's base scope, else IsTacticAllowed
-constexpr bool TacticOnHere(uint8 baseScope, bool tacticsEnable, uint32 mask, TacticId id, uint8 scope,
-                            TacticContext context)
+// The gate of PlayerbotAI::TacticEnabledHere (CF.338, CF.335): on in the tactic's base scope, else by the mask's bit
+// and the scope
+constexpr bool TacticOnHere(uint8 baseScope, uint32 mask, TacticId id, uint8 scope, TacticContext context)
 {
-    return ScopeAllows(baseScope, context) || IsTacticAllowed(tacticsEnable, mask, id, scope, context);
-}
-
-// The tactics that do not work yet: they go into an engine by their own Enable only, not with the PvP harness
-constexpr bool TacticNotYet(TacticId id) { return id == TacticId::Los || id == TacticId::Jump; }
-
-// Does the strategy "tactic <x>" go into an engine (AiFactory.cpp, CcTacticStrategy.cpp): the system on, and the
-// tactic's own Enable or, for a tactic that works, the PvP harness on (PlayerbotAIConfig::TacticStrategyWanted reads
-// the three from the config)
-constexpr bool TacticStrategyWanted(bool tacticsEnable, TacticId id, bool ownEnable, bool harnessOn)
-{
-    return tacticsEnable && (ownEnable || (harnessOn && !TacticNotYet(id)));
+    return ScopeAllows(baseScope, context) || IsTacticAllowed(mask, id, scope, context);
 }
 
 #endif

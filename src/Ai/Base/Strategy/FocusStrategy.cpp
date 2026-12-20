@@ -823,7 +823,7 @@ bool ArenaPlanAction::Execute(Event /*event*/)
 
 void FocusClearArenaMarks(Battleground* bg)
 {
-    if (!sPlayerbotAIConfig.Tactics.Enable || !bg || !bg->isArena())
+    if (!bg || !bg->isArena())
         return;
 
     for (TeamId const team : {TEAM_ALLIANCE, TEAM_HORDE})

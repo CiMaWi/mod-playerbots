@@ -1116,8 +1116,8 @@ void PlayerbotAI::UpdateAIInternal([[maybe_unused]] uint32 elapsed, bool minimal
 
     // The context at every check (CF.338: a tactic's base scope needs it whatever the system switch)
     tacticContext.store(static_cast<uint8>(tactics->GetCheckProbe()), std::memory_order_relaxed);
-    // Harness matches keep the "fight enemies" snapshot of .playerbots tactics show current
-    if (sPlayerbotAIConfig.Tactics.Enable && pvpTestCounting)
+    // Harness matches of a bot with tactics keep the "fight enemies" snapshot of .playerbots tactics show current
+    if (pvpTestCounting && GetTacticMask())
         aiObjectContext->GetValue<GuidVector>("fight enemies")->Get();
 
     // Only build the metric name when the profiler is enabled; acquire() returns nullptr otherwise. A stall scope
@@ -7105,13 +7105,10 @@ std::set<uint32> PlayerbotAI::GetCurrentIncompleteQuestIds()
 
 // G2g: BotTactics::StepJumpTest (the jump test's step) is in ArenaJump.cpp, beside the commands that arm it
 
-void PlayerbotAI::SetTacticMask(uint32 mask, bool forced)
+void PlayerbotAI::SetTacticMask(uint32 mask)
 {
-    if (mask & TacticBit(TacticId::Fake))
-        fakeTacticSeen.store(true, std::memory_order_relaxed);
-
+    tacticsSeen.fetch_or(mask & TACTIC_ALL_MASK, std::memory_order_relaxed);
     tacticMask.store(mask & TACTIC_ALL_MASK, std::memory_order_relaxed);
-    tacticMaskForced.store(forced, std::memory_order_relaxed);
 }
 
 TacticContext PlayerbotAI::ProbeTacticContext(Player* player)

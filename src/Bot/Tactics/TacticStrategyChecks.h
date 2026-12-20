@@ -11,91 +11,101 @@
 #include <string>
 
 #include "TacticIds.h"
+#include "TacticStrategies.h"
 
-// CS25a: TacticStrategyWanted (TacticIds.h) for every tactic id, the master, the tactic's own switch and the harness
-// switch. The expected value is written here apart from the predicate: the system on, and the own switch or the
-// harness, except that Los and Jump (marked "does not work yet") are not added by the harness. check(ok, what) and
-// say(line) as TacticChecks.h's TacticCheck and TacticSay.
+// CF.335: the tactics' strategies by the bot's mask and the engine's build context (TacticRowWanted), and the gate
+// with the base scopes (TacticOnHere, each id's default scope). check(ok, what) and say(line) as TacticChecks.h's
+// TacticCheck and TacticSay.
 template <typename Check, typename Say>
 void RunStrategyChecks(Check const& check, Say const& say)
 {
-    uint32 cells = 0;
-    uint32 wanted = 0;
-    uint32 changed = 0;
-    std::string firstWrong;
-    std::string firstMasterOff;
-    std::string firstOwnOff;
-    for (uint32 index = 0; index < TACTIC_COUNT; ++index)
+    auto const rowsOf = [](uint32 mask, TacticContext built, bool cleanser, TacticEngine engine)
     {
-        TacticId const id = static_cast<TacticId>(index);
-        for (uint32 bits = 0; bits < 8; ++bits)
+        uint32 rows = 0;
+        for (uint32 index = 0; index < TACTIC_STRATEGY_ROWS.size(); ++index)
         {
-            bool const master = (bits & 1) != 0;
-            bool const own = (bits & 2) != 0;
-            bool const harness = (bits & 4) != 0;
-            bool const notYet = id == TacticId::Los || id == TacticId::Jump;
-            bool const expected = master && (own || (harness && !notYet));
-            bool const old = master && (own || harness);
-            if (expected != old)
-            {
-                ++changed;
-                say(std::format("change 1 cell: {} master 1 own 0 harness 1: wanted {} -> {}",
-                                TACTIC_DEFINITIONS[index].Name, old, expected));
-            }
+            TacticStrategyRow const& row = TACTIC_STRATEGY_ROWS[index];
+            if (row.Engine == engine && TacticRowWanted(row, mask, built, cleanser))
+                rows |= 1u << index;
+        }
 
-            bool const got = TacticStrategyWanted(master, id, own, harness);
-            ++cells;
-            if (got)
-                ++wanted;
+        return rows;
+    };
+    auto const rowBits = [](uint32 tactics, TacticEngine engine, bool arena, bool cleanser)
+    {
+        uint32 rows = 0;
+        for (uint32 index = 0; index < TACTIC_STRATEGY_ROWS.size(); ++index)
+        {
+            TacticStrategyRow const& row = TACTIC_STRATEGY_ROWS[index];
+            if (row.Engine == engine && (row.Tactics & tactics) && (arena || !row.ArenaOnly) &&
+                (cleanser || !row.Cleanser))
+                rows |= 1u << index;
+        }
 
-            std::string const cell =
-                std::format("{} master {} own {} harness {}", TACTIC_DEFINITIONS[index].Name, master, own, harness);
-            if (got != expected && firstWrong.empty())
-                firstWrong = cell;
+        return rows;
+    };
 
-            if (!master && got && firstMasterOff.empty())
-                firstMasterOff = cell;
-
-            if (master && own && !got && firstOwnOff.empty())
-                firstOwnOff = cell;
+    // An empty mask: no strategy outside an arena; in an arena's combat engine the control rows only (base scope)
+    std::string firstEmptyWrong;
+    for (uint32 context = 0; context < TACTIC_CONTEXT_COUNT; ++context)
+    {
+        TacticContext const built = static_cast<TacticContext>(context);
+        for (bool const cleanser : {false, true})
+        {
+            bool const arena = built == TacticContext::Arena;
+            uint32 const expected = arena ? rowBits(TACTICS_CC, TacticEngine::Combat, true, cleanser) : 0;
+            if ((rowsOf(0, built, cleanser, TacticEngine::Combat) != expected ||
+                 rowsOf(0, built, cleanser, TacticEngine::BattlegroundNonCombat) != 0) &&
+                firstEmptyWrong.empty())
+                firstEmptyWrong = std::format("context {} cleanser {}", TACTIC_CONTEXT_NAMES[context], cleanser);
         }
     }
 
-    check(cells == TACTIC_COUNT * 8, "every tactic id x master x own x harness cell ran");
-    check(firstWrong.empty(),
-          "every cell is the master and (the own switch or, if it works, the harness) " + firstWrong);
-    check(changed == 2, "change 1 alone differs from the old clause: Los and Jump, own off, harness on");
-    check(firstMasterOff.empty(), "with the master off no tactic's strategy is wanted " + firstMasterOff);
-    check(firstOwnOff.empty(), "with the master and the tactic's own switch on the strategy is wanted " + firstOwnOff);
+    check(firstEmptyWrong.empty(),
+          "an empty mask adds the control rows in an arena and nothing elsewhere " + firstEmptyWrong);
 
-    // The two-tactic sites (Hold or Plan, Cc or OwnCc) read the or of two tactics under the one master
-    std::string firstPairWrong;
-    for (uint32 bits = 0; bits < 32; ++bits)
+    // One tactic in the mask: exactly its rows (with the base's in an arena), the cleanser row only for a cleanser,
+    // arena focus only in an arena; the ids without a strategy add none
+    std::string firstOneWrong;
+    uint32 withRows = 0;
+    for (uint32 index = 0; index < TACTIC_COUNT; ++index)
     {
-        bool const master = (bits & 1) != 0;
-        bool const first = (bits & 2) != 0;
-        bool const second = (bits & 4) != 0;
-        bool const harness = (bits & 8) != 0;
-        bool const old = master && (first || second || harness);  // Hold, Plan, Cc and OwnCc are not "not yet"
-        bool const holdPlan = TacticStrategyWanted(master, TacticId::Hold, first, harness) ||
-                              TacticStrategyWanted(master, TacticId::Plan, second, harness);
-        bool const ccOwnCc = TacticStrategyWanted(master, TacticId::Cc, first, harness) ||
-                             TacticStrategyWanted(master, TacticId::OwnCc, second, harness);
-        if ((holdPlan != old || ccOwnCc != old) && firstPairWrong.empty())
-            firstPairWrong = std::format("master {} first {} second {} harness {}", master, first, second, harness);
+        uint32 const bit = TacticBit(static_cast<TacticId>(index));
+        withRows += rowBits(bit, TacticEngine::Combat, true, true) != 0 ? 1 : 0;
+        for (uint32 context = 0; context < TACTIC_CONTEXT_COUNT; ++context)
+        {
+            TacticContext const built = static_cast<TacticContext>(context);
+            bool const arena = built == TacticContext::Arena;
+            for (bool const cleanser : {false, true})
+            {
+                uint32 const base = arena ? TACTICS_CC : 0;
+                for (TacticEngine const engine : {TacticEngine::Combat, TacticEngine::BattlegroundNonCombat})
+                {
+                    if (rowsOf(bit, built, cleanser, engine) != rowBits(bit | base, engine, arena, cleanser) &&
+                        firstOneWrong.empty())
+                        firstOneWrong = std::format("{} context {} cleanser {}", TACTIC_DEFINITIONS[index].Name,
+                                                    TACTIC_CONTEXT_NAMES[context], cleanser);
+                }
+            }
+        }
     }
 
-    check(firstPairWrong.empty(),
-          "the Hold or Plan and Cc or OwnCc sites keep their one-clause meaning " + firstPairWrong);
+    check(firstOneWrong.empty(), "a mask of one tactic adds that tactic's rows " + firstOneWrong);
+    check(withRows == 12, std::format("12 ids have strategies (hold, plan, cc, owncc, trinket, dispel, interrupt, "
+                                      "defensive, los, pillar, kite, drink), {} found",
+                                      withRows));
 
-    // CF.338: the gate with the base scopes (TacticOnHere, each id's default scope). Cc and OwnCc in an arena: on with
-    // the master off and an empty mask; in a battleground: off, on with the mask bit and the master; in PvE: never
-    // without the mask. Every other id: no base scope, in an arena off without its bit.
-    auto const here = [](TacticId id, bool master, uint32 mask, TacticContext context)
-    {
-        return TacticOnHere(TacticBaseScope(id), master, mask, id,
-                            TACTIC_DEFINITIONS[static_cast<uint32>(id)].DefaultScope, context);
-    };
+    // The row's undo (CF.342): back to the empty mask, the control rows stay in an arena's engine
+    uint32 const arenaAll = rowsOf(TACTIC_ALL_MASK, TacticContext::Arena, true, TacticEngine::Combat);
+    uint32 const arenaNone = rowsOf(0, TacticContext::Arena, true, TacticEngine::Combat);
+    check((arenaAll & arenaNone) == arenaNone && arenaNone == rowBits(TACTICS_CC, TacticEngine::Combat, true, true) &&
+              rowsOf(0, TacticContext::Battleground, true, TacticEngine::Combat) == 0,
+          "the undo leaves the control rows in an arena's engine and none in a battleground's");
+
+    // CF.338 with CF.335: the gate. Cc and OwnCc in an arena: on with an empty mask; in a battleground: on with the bit
+    // only; in PvE: never (their default scope). Every other id: no base scope, in an arena off without its bit.
+    auto const here = [](TacticId id, uint32 mask, TacticContext context)
+    { return TacticOnHere(TacticBaseScope(id), mask, id, TacticDefaultScope(id), context); };
     std::string firstGateWrong;
     auto const expect = [&](bool ok, TacticId id, char const* what)
     {
@@ -105,44 +115,32 @@ void RunStrategyChecks(Check const& check, Say const& say)
     for (TacticId const id : {TacticId::Cc, TacticId::OwnCc})
     {
         uint32 const bit = TacticBit(id);
-        expect(here(id, false, 0, TacticContext::Arena) && here(id, true, 0, TacticContext::Arena), id,
-               "arena, empty mask: on whatever the master");
-        expect(!here(id, false, 0, TacticContext::Battleground) && !here(id, true, 0, TacticContext::Battleground), id,
-               "battleground without the bit: off");
-        expect(here(id, true, bit, TacticContext::Battleground) && !here(id, false, bit, TacticContext::Battleground),
-               id, "battleground: on with the bit and the master only");
-        expect(!here(id, false, 0, TacticContext::Pve) && !here(id, true, 0, TacticContext::Pve) &&
-                   !here(id, false, TACTIC_ALL_MASK, TacticContext::Pve) &&
-                   !here(id, false, 0, TacticContext::OpenWorldPvp),
-               id, "PvE and open-world PvP: never without the mask and the master");
+        expect(here(id, 0, TacticContext::Arena), id, "arena, empty mask: on");
+        expect(!here(id, 0, TacticContext::Battleground), id, "battleground without the bit: off");
+        expect(here(id, bit, TacticContext::Battleground), id, "battleground: on with the bit");
+        expect(!here(id, 0, TacticContext::Pve) && !here(id, 0, TacticContext::OpenWorldPvp), id,
+               "PvE and open-world PvP: never without the mask");
     }
 
-    expect(!here(TacticId::Cc, true, TACTIC_ALL_MASK, TacticContext::Pve), TacticId::Cc,
+    expect(!here(TacticId::Cc, TACTIC_ALL_MASK, TacticContext::Pve), TacticId::Cc,
            "PvE: never, its default scope leaves PvE out");
-    uint32 baseIds = 0;
+    expect(TacticsWithBaseScope() == TACTICS_CC && TacticsInBaseScope(TacticContext::Arena) == TACTICS_CC &&
+               TacticsInBaseScope(TacticContext::Battleground) == 0,
+           TacticId::Cc, "cc and owncc are the only ids with a base scope, the arena");
     for (uint32 index = 0; index < TACTIC_COUNT; ++index)
     {
         TacticId const id = static_cast<TacticId>(index);
-        bool const based = id == TacticId::Cc || id == TacticId::OwnCc;
-        baseIds += TacticBaseScope(id) != 0 ? 1 : 0;
-        expect(TacticInBaseScope(id, TacticContext::Arena) == based &&
-                   !TacticInBaseScope(id, TacticContext::Battleground) &&
-                   !TacticInBaseScope(id, TacticContext::OpenWorldPvp) && !TacticInBaseScope(id, TacticContext::Pve),
-               id, "the base scope is the arena for cc and owncc and nothing for the others");
-        if (based)
+        if (TacticBit(id) & TACTICS_CC)
             continue;
 
-        bool const scoped = ScopeAllows(TACTIC_DEFINITIONS[index].DefaultScope, TacticContext::Arena);
-        expect(!here(id, false, 0, TacticContext::Arena) && !here(id, true, 0, TacticContext::Arena) &&
-                   here(id, true, TacticBit(id), TacticContext::Arena) == scoped,
-               id, "another id in an arena: off without its bit, by the mask and its scope with it");
+        bool const scoped = ScopeAllows(TacticDefaultScope(id), TacticContext::Arena);
+        expect(!here(id, 0, TacticContext::Arena) && here(id, TacticBit(id), TacticContext::Arena) == scoped, id,
+               "another id in an arena: off without its bit, by the mask and its scope with it");
     }
 
-    check(firstGateWrong.empty() && baseIds == 2,
-          std::format("CF.338 gate: cc and owncc every bot's rule in arenas only, {} ids with a base scope {}", baseIds,
-                      firstGateWrong));
-    say(std::format("{} cells over {} tactics, {} wanted; every cell equals master and (own or, if it works, harness)",
-                    cells, static_cast<uint32>(TACTIC_COUNT), wanted));
+    check(firstGateWrong.empty(), "CF.338 gate: cc and owncc every bot's rule in arenas only " + firstGateWrong);
+    say(std::format("{} strategy rows, {} ids with strategies; the mask and the base scopes decide them",
+                    TACTIC_STRATEGY_ROWS.size(), withRows));
 }
 
 #endif

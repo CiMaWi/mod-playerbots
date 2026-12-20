@@ -57,6 +57,8 @@
 #include "StringConvert.h"
 #include "StringFormat.h"
 #include "Tactics.h"
+#include "TestConstraints.h"
+#include "TestOrders.h"
 #include "Transport.h"
 #include "World.h"
 #include "WorldPacket.h"
@@ -284,8 +286,7 @@ PvpTestArenaJob::PvpTestArenaJob(PvpTestArenaParams const& params, PvpTestSide s
         std::optional<std::string> const& forcedTactics = index == 0 ? _params.TacticsA : _params.TacticsB;
         uint32 forcedMask = 0;
         std::string tacticsError;
-        if (forcedTactics &&
-            ApplyTacticMaskEdit(sPlayerbotAIConfig.Tactics.ConfigMask, *forcedTactics, forcedMask, tacticsError))
+        if (forcedTactics && ApplyTacticMaskEdit(0, *forcedTactics, forcedMask, tacticsError))
         {
             sideRecord.ForcedTactics = *forcedTactics;
             sideRecord.ForcedTacticMask = forcedMask;
@@ -446,12 +447,11 @@ bool PvpTestArenaJob::GatherMember(PvpTestSide& side, size_t index)
     if (!player->IsInWorld() || player->IsBeingTeleported())
         return false;
 
+    // A bot in the world before its AI is made (a cold login) is not ready yet: the gather's deadline names it if the AI
+    // never comes (CF20b: whole pairs failed at once here)
     PlayerbotAI* botAI = GET_PLAYERBOT_AI(player);
     if (!botAI)
-    {
-        Fail(Acore::StringFormat("{} is online without bot AI", side.Names[index]));
         return false;
-    }
 
     if (botAI->HasGameClientMaster())
     {
@@ -692,6 +692,21 @@ bool PvpTestArenaJob::StartArena(std::string& error)
     return true;
 }
 
+namespace
+{
+// CF.335: a side's tactic set as the test constraint row tactics (on with a set, off with 0), taken on the bot's map
+// thread at its next update
+void PostTacticsRow(PlayerbotAI* botAI, uint32 tactics)
+{
+    TravelOrder order;
+    order.on = tactics ? TestConstraints::TACTICS : 0;
+    order.off = tactics ? 0 : TestConstraints::TACTICS;
+    order.tactics = tactics;
+    order.postedMs = getMSTime();
+    TravelOrders::Post(botAI, std::move(order));
+}
+}  // namespace
+
 // Class, race, level, spec and gear score of the bots while all of them are online
 void PvpTestArenaJob::CaptureRoster()
 {
@@ -702,7 +717,7 @@ void PvpTestArenaJob::CaptureRoster()
     {
         // G0a: the skill forced on this side, set once here before it is read into the record and counting starts
         uint8 const forcedSkill = index == 0 ? _params.SkillA : _params.SkillB;
-        // G0c: the side's tactic mask, until counting is turned off (PlayerbotAI::SetPvpTestCounting)
+        // G0c, CF.335: the side's tactic set, posted as the test constraint row tactics until the tear-down
         std::optional<uint32> const forcedMask = _record.Sides[index].ForcedTacticMask;
         for (PvpTestBotRecord& bot : _record.Sides[index].Bots)
         {
@@ -722,8 +737,8 @@ void PvpTestArenaJob::CaptureRoster()
                     _skillsApplied = true;
                 }
 
-                if (forcedMask)
-                    botAI->SetTacticMask(*forcedMask, true);
+                if (forcedMask && *forcedMask)
+                    PostTacticsRow(botAI, *forcedMask);
 
                 bot.GearScore = botAI->GetEquipGearScore(player);
                 if (botAI->GetPvpSkill())
@@ -1202,6 +1217,20 @@ void PvpTestArenaJob::FinishTearDown(bool timedOut)
     }
 
     SetCounting(false);
+    // CF.335: the sides' tactics rows end with the match
+    for (PvpTestSideRecord const& side : _record.Sides)
+    {
+        if (!side.ForcedTacticMask.value_or(0))
+            continue;
+
+        for (PvpTestBotRecord const& bot : side.Bots)
+        {
+            Player* player = ObjectAccessor::FindConnectedPlayer(ObjectGuid::Create<HighGuid::Player>(bot.Guid));
+            if (PlayerbotAI* botAI = player ? GET_PLAYERBOT_AI(player) : nullptr)
+                PostTacticsRow(botAI, 0);
+        }
+    }
+
     RestoreSkills();
     RestoreCopies();
     if (NaturalTrace::Any())
@@ -1773,18 +1802,24 @@ bool DrawCompRoster(PvpTestPlan& plan, std::set<ObjectGuid> const& inUse, PvpTes
     return shortage.empty();
 }
 
-// G0c: a side's tactic mask edit, checked against the names here so the match starts with a valid one
+// G0c, CF.335: a side's tactic set, an edit of the empty mask checked against the names here so the match starts
+// with a valid one. An edit that takes out a tactic of a base scope is refused: it is every bot's rule there (CF.342)
 bool ParseTactics(std::string const& value, std::optional<std::string>& tactics, std::string& error)
 {
-    if (!sPlayerbotAIConfig.Tactics.Enable)
+    uint32 mask = 0;
+    if (!ApplyTacticMaskEdit(0, value, mask, error))
+        return false;
+
+    uint32 kept = 0;
+    if (value.find('-') != std::string::npos && ApplyTacticMaskEdit(TACTIC_ALL_MASK, value, kept, error) &&
+        (TacticsWithBaseScope() & ~kept) != 0)
     {
-        error = "Forced tactics need Playerbots.Tactics.Enable = 1";
+        error = Acore::StringFormat(
+            "tactics '{}': {} cannot be switched off, their base scope makes them every "
+            "bot's rule there",
+            value, FormatTacticMask(TacticsWithBaseScope() & ~kept));
         return false;
     }
-
-    uint32 mask = 0;
-    if (!ApplyTacticMaskEdit(sPlayerbotAIConfig.Tactics.ConfigMask, value, mask, error))
-        return false;
 
     tactics = value;
     return true;
