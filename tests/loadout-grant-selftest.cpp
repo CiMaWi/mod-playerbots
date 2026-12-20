@@ -1,0 +1,239 @@
+/*
+ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
+ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
+ * or (at your option) any later version.
+ */
+
+// Standalone check of the ladder grant's rules (src/Bot/Factory/LoadoutGrantRules.h, loadouts WLO7): the gate (only a
+// ladder bot on an arena server or a lab, never on main, not while its team departs, waiting while the PvP set is
+// worn), the replace-by-slot rule (set 1 becomes the loadout; an equal entry stays, so a second grant plans nothing),
+// the discard's refusals and the order of its writes inside a batch.
+#include <array>
+#include <cstdint>
+#include <iostream>
+#include <string>
+#include <vector>
+
+#include "LoadoutGrantRules.h"
+
+using namespace LoadoutGrantRules;
+
+namespace
+{
+int passed = 0;
+int failed = 0;
+
+void Check(bool condition, std::string const& name)
+{
+    if (condition)
+    {
+        ++passed;
+        return;
+    }
+
+    ++failed;
+    std::cout << "FAIL: " << name << "\n";
+}
+
+GateInput Ladder()
+{
+    GateInput in;
+    in.loaded = true;
+    in.ladderBot = true;
+    in.arenaRole = true;
+    in.loadout = true;
+    return in;
+}
+
+void GateRule()
+{
+    Check(GateOf(Ladder()) == Gate::Grant, "gate: a ladder bot on an arena server is granted");
+
+    GateInput lab = Ladder();
+    lab.arenaRole = false;
+    lab.labServer = true;
+    Check(GateOf(lab) == Gate::Grant, "gate: a ladder bot on a lab is granted");
+
+    GateInput main = Ladder();
+    main.arenaRole = false;
+    main.mainRole = true;
+    Check(GateOf(main) == Gate::NotTestServer, "gate: never on main");
+    main.labServer = true;
+    Check(GateOf(main) == Gate::NotTestServer, "gate: never on main, whatever its server id");
+
+    GateInput world = Ladder();
+    world.arenaRole = false;
+    Check(GateOf(world) == Gate::NotTestServer, "gate: a server neither arena nor lab keeps the old path");
+
+    GateInput off = Ladder();
+    off.loaded = false;
+    Check(GateOf(off) == Gate::Off, "gate: PvP gear off grants nothing");
+
+    GateInput pve = Ladder();
+    pve.ladderBot = false;
+    Check(GateOf(pve) == Gate::NotLadder, "gate: a bot in no arena team gets no set");
+
+    GateInput away = Ladder();
+    away.away = true;
+    Check(GateOf(away) == Gate::Away, "gate: a departing team's member is left alone");
+
+    GateInput worn = Ladder();
+    worn.wearsPvp = true;
+    Check(GateOf(worn) == Gate::Worn, "gate: a worn PvP set waits for the next grant moment");
+
+    GateInput none = Ladder();
+    none.loadout = false;
+    Check(GateOf(none) == Gate::NoLoadout, "gate: no loadout, nothing to grant");
+
+    Check(TestServer(false, true, false) && TestServer(false, false, true) && !TestServer(true, true, true) &&
+              !TestServer(false, false, false),
+          "test server: arena or lab, never main");
+    for (Gate gate :
+         {Gate::Grant, Gate::Off, Gate::NotLadder, Gate::NotTestServer, Gate::Away, Gate::Worn, Gate::NoLoadout})
+        Check(std::string(GateName(gate)) != "?", "gate: every gate has a name");
+}
+
+void VendorRule()
+{
+    Check(!BuysAtVendor(true, true), "vendor: a ladder bot where the ladder grants buys at no vendor");
+    Check(BuysAtVendor(true, false), "vendor: any other bot there still buys");
+    Check(BuysAtVendor(false, true) && BuysAtVendor(false, false), "vendor: on main nothing changes");
+}
+
+void LadderRule()
+{
+    // What Player::GetArenaTeamId returns for slots 0..3 (the core's MAX_ARENA_SLOT is 4): slot 3 is the honor points
+    std::array<uint32_t, 4> const honorOnly{0, 0, 0, 75000};
+    std::array<uint32_t, 4> const team3v3{0, 1234, 0, 75000};
+    Check(!LadderBot(true, honorOnly), "ladder: honor in the fourth slot's field is no arena team");
+    Check(LadderBot(true, team3v3), "ladder: a team in a real slot makes a ladder bot");
+    Check(!LadderBot(false, team3v3), "ladder: not a random bot at the maximum level: no ladder bot");
+    Check(!LadderBot(true, std::array<uint32_t, 3>{}), "ladder: no team: no ladder bot");
+}
+
+void SlotRule()
+{
+    Check(SlotActionOf(0, 0) == SlotAction::Keep, "slot: empty and wanted empty stays");
+    Check(SlotActionOf(51, 51) == SlotAction::Keep, "slot: the same entry stays (no item recreated)");
+    Check(SlotActionOf(0, 51) == SlotAction::Add, "slot: an empty key gets the loadout's item");
+    Check(SlotActionOf(50, 51) == SlotAction::Replace, "slot: another entry is replaced");
+    Check(SlotActionOf(50, 0) == SlotAction::Discard, "slot: a key the loadout leaves empty is discarded");
+}
+
+void PlanRule()
+{
+    std::array<uint32_t, LoadoutStoreRules::SLOTS> stored{};
+    std::array<uint32_t, LoadoutStoreRules::SLOTS> wanted{};
+    for (uint8_t key = 0; key < LoadoutStoreRules::SLOTS; ++key)
+        if (key != 3 && key != 18)
+            wanted[key] = 1000 + key;
+
+    // The first hosting: every wanted key is added
+    std::vector<SlotPlan> first = PlanOf(stored, wanted);
+    bool allAdds = first.size() == LoadoutStoreRules::SLOTS - 2;
+    for (SlotPlan const& step : first)
+        allAdds = allAdds && step.action == SlotAction::Add && step.entry == 1000u + step.key;
+    Check(allAdds, "plan: the first grant adds every slot of the loadout");
+
+    // Applied, the second grant (a rehost, a login, a match entry) plans nothing: idempotent
+    for (SlotPlan const& step : first)
+        stored[step.key] = step.entry;
+    Check(PlanOf(stored, wanted).empty(), "plan: a second grant of the same loadout plans nothing");
+
+    // A purchase changes one slot: only that key is replaced
+    wanted[5] = 2005;
+    std::vector<SlotPlan> bought = PlanOf(stored, wanted);
+    Check(
+        bought.size() == 1 && bought[0].key == 5 && bought[0].action == SlotAction::Replace && bought[0].entry == 2005,
+        "plan: a bought slot alone is replaced");
+
+    // A two-hander bought: the main hand replaced, the off hand discarded
+    wanted[5] = 1005;
+    wanted[16] = 3016;
+    wanted[17] = 0;
+    std::vector<SlotPlan> twoHand = PlanOf(stored, wanted);
+    Check(twoHand.size() == 2 && twoHand[0].key == 16 && twoHand[0].action == SlotAction::Replace &&
+              twoHand[1].key == 17 && twoHand[1].action == SlotAction::Discard,
+          "plan: a two-hander's empty off hand is discarded");
+
+    // Ascending keys
+    bool ascending = true;
+    for (size_t i = 1; i < first.size(); ++i)
+        ascending = ascending && first[i - 1].key < first[i].key;
+    Check(ascending, "plan: keys ascend");
+}
+
+DiscardInput Stored()
+{
+    DiscardInput in;
+    in.random = true;
+    in.inWorld = true;
+    in.stored = true;
+    return in;
+}
+
+void DiscardRule()
+{
+    Check(DiscardStepOf(Stored()) == DiscardStep::Discard, "discard: a stored set-1 item is discarded");
+
+    DiscardInput player = Stored();
+    player.random = false;
+    Check(DiscardStepOf(player) == DiscardStep::NotRandom, "discard: only a random bot's");
+
+    DiscardInput away = Stored();
+    away.inWorld = false;
+    Check(DiscardStepOf(away) == DiscardStep::NotInWorld, "discard: only in the world");
+
+    for (uint8_t set : {LoadoutStoreRules::TEST_SET, LoadoutStoreRules::PVE_SET, LoadoutStoreRules::PVP_WORN_SET})
+    {
+        DiscardInput other = Stored();
+        other.set = set;
+        Check(DiscardStepOf(other) == DiscardStep::NotPvpSet,
+              "discard: set " + std::to_string(set) + " is never destroyed");
+    }
+
+    DiscardInput worn = Stored();
+    worn.wearsPvp = true;
+    Check(DiscardStepOf(worn) == DiscardStep::WearsPvp, "discard: not while the PvP set is worn");
+
+    DiscardInput empty = Stored();
+    empty.stored = false;
+    Check(DiscardStepOf(empty) == DiscardStep::NotStored, "discard: nothing stored under the key");
+
+    Check(std::string(DiscardStepName(DiscardStep::Discard)).empty(), "discard: done is the empty refusal");
+}
+
+int IndexIn(std::array<LoadoutStoreRules::Write, 4> const& order, LoadoutStoreRules::Write write)
+{
+    for (int i = 0; i < int(order.size()); ++i)
+        if (order[i] == write)
+            return i;
+    return -1;
+}
+
+void DiscardWritesRule()
+{
+    std::array<LoadoutStoreRules::Write, 2> const writes = DiscardWrites();
+    std::array<LoadoutStoreRules::Write, 4> const batch = LoadoutStoreRules::BatchWrites();
+    Check(writes[0] == LoadoutStoreRules::Write::TakeOff && writes[1] == LoadoutStoreRules::Write::DeleteStoreRow,
+          "discard writes: the item row, then the store row");
+    Check(IndexIn(batch, writes[0]) >= 0 && IndexIn(batch, writes[0]) < IndexIn(batch, writes[1]),
+          "discard writes: a batch keeps the item row's delete before the store row's");
+    // A replace is two batches: in one, the discarded key's row delete would follow the new row's write
+    Check(IndexIn(batch, LoadoutStoreRules::Write::StoreRow) < IndexIn(batch, LoadoutStoreRules::Write::DeleteStoreRow),
+          "replace: a batch's row delete follows its row writes, so a replace is two batches");
+}
+}  // namespace
+
+int main()
+{
+    GateRule();
+    VendorRule();
+    LadderRule();
+    SlotRule();
+    PlanRule();
+    DiscardRule();
+    DiscardWritesRule();
+    std::cout << "loadout-grant: " << passed << " passed, " << failed << " failed\n";
+    return failed ? 1 : 0;
+}

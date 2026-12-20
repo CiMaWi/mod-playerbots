@@ -7,6 +7,7 @@
 #include "PvpGearMgr.h"
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <ctime>
 #include <map>
@@ -23,6 +24,7 @@
 #include "DatabaseEnv.h"
 #include "ItemTemplate.h"
 #include "LadderMgr.h"
+#include "LoadoutGrantRules.h"
 #include "Log.h"
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
@@ -821,11 +823,12 @@ bool PvpGearMgr::IsLadderBot(Player* bot)
     if (!IsMaxLevelRandomBot(bot))
         return false;
 
-    for (uint8 slot = 0; slot < MAX_ARENA_SLOT; ++slot)
-        if (bot->GetArenaTeamId(slot))
-            return true;
+    // Only the three real slots (LoadoutGrantRules::ARENA_TEAM_SLOTS): the core's fourth reads the honor points
+    std::array<uint32, LoadoutGrantRules::ARENA_TEAM_SLOTS> teamIds{};
+    for (uint8 slot = 0; slot < LoadoutGrantRules::ARENA_TEAM_SLOTS; ++slot)
+        teamIds[slot] = bot->GetArenaTeamId(slot);
 
-    return false;
+    return LoadoutGrantRules::LadderBot(true, teamIds);
 }
 
 PvpGearMgr::Loadout const* PvpGearMgr::Find(uint32 guid) const
@@ -908,9 +911,9 @@ uint32 PvpGearMgr::MissingSlots(Loadout const& loadout)
 void PvpGearMgr::OnBotLogin(Player* bot)
 {
     PLAYERBOT_CHECK_WORLD_THREAD("PvpGearMgr::OnBotLogin");
-    // On an arena server a hosted ladder bot's rows are its gear, not a crash: it keeps them and wears the loadout.
-    // Elsewhere rows left by a crash or a logout during a match: the PvE gear goes back on first (also for a bot that
-    // is no longer a ladder bot, and with PvP gear off)
+    // On an arena server without the store's grant a hosted ladder bot's rows are its gear, not a crash: it keeps them
+    // and wears the loadout. Elsewhere rows left by a crash or a logout during a match: the PvE gear goes back on first
+    // (also for a bot that is no longer a ladder bot, and with PvP gear off)
     uint32 const guid = bot->GetGUID().GetCounter();
     bool const wearsAlways = WearsAlways() && IsLadderBot(bot) && !LadderMgr::Instance().IsAway(guid);
     if (!wearsAlways && !Unwear(bot, "login repair"))
@@ -920,7 +923,11 @@ void PvpGearMgr::OnBotLogin(Player* bot)
         return;
 
     EnsureLoadout(bot);
-    if (wearsAlways)
+    // Loadouts WLO7: on a test server WearsAlways is false, so the worn rows above were repaired, and the hosting is
+    // the grant of the loadout into the store's set 1 (LoadoutStore::LoadFor ran before this, in OnBotLoginInternal)
+    if (GrantsPvpSet())
+        GrantLadderSet(bot, "login");
+    else if (wearsAlways)
         Wear(bot, "login");
 }
 

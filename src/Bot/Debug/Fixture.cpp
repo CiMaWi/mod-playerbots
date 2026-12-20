@@ -7,6 +7,7 @@
 #include "Fixture.h"
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <map>
 #include <set>
@@ -15,12 +16,15 @@
 #include <vector>
 
 #include "AiFactory.h"
+#include "ArenaTeam.h"
+#include "ArenaTeamMgr.h"
 #include "Chat.h"
 #include "ClassQuestCompletion.h"
 #include "DBCStores.h"
 #include "Item.h"
 #include "LabCopies.h"
 #include "LoadoutBuy.h"
+#include "LoadoutGrantRules.h"
 #include "LoadoutStore.h"
 #include "LoadoutStoreRules.h"
 #include "LoadoutSwap.h"
@@ -277,10 +281,11 @@ int KeyOf(Player* bot, ItemTemplate const* proto, std::set<uint8> const& taken)
     return -1;
 }
 
-// pvpset <bot> [<tier>|items <entry>,..] (loadouts WLO5b, test-only, a lab's): new PvP items into the bot's loadout
-// store (set 1, key = the slot), as bought ones would be: the catalogue's loadout of a tier (the start of its name;
-// none: the base tier) or the named entries. The only creator of stored items; refused while the bot has rows of sets
-// 1-3. `FIXTURE pvpset <bot>: ok|error, set 1 items <n> <tier|items> slots=<key>:<entry>,..[ refused=<key>:<why>,..]`
+// pvpset <bot> [<tier>|items <entry>,..] (loadouts WLO5b, test-only, a lab's): the bot's PvP set (loadout store set 1,
+// key = the slot) made the catalogue's loadout of a tier (the start of its name; none: the base tier) or the named
+// entries, through the ladder's grant (Loadout::GrantPvpSet, WLO7: an equal item kept, every other one replaced or
+// discarded). Refused while the bot wears its PvP set (rows of sets 2-3). `FIXTURE pvpset <bot>: ok|error, set 1 items
+// <n held> <tier|items> slots=<key>:<entry>,..[ refused=<key>:<why>,..]`
 void PvpSet(ChatHandler* handler, Player* bot, std::string const& rest)
 {
     if (!LabCopyMgr::IsLabServer())
@@ -289,13 +294,12 @@ void PvpSet(ChatHandler* handler, Player* bot, std::string const& rest)
         return;
     }
 
-    for (uint8 const set : {LoadoutStoreRules::PVP_SET, LoadoutStoreRules::PVE_SET, LoadoutStoreRules::PVP_WORN_SET})
-        if (!LoadoutStore::StoredSlots(bot, set).empty())
-        {
-            handler->PSendSysMessage("FIXTURE pvpset {}: error, the store has rows of set {} already", bot->GetName(),
-                                     set);
-            return;
-        }
+    if (LoadoutStore::WearsPvpSet(bot->GetGUID().GetCounter()))
+    {
+        handler->PSendSysMessage("FIXTURE pvpset {}: error, the bot wears its PvP set (rows of set 2 or 3)",
+                                 bot->GetName());
+        return;
+    }
 
     std::vector<std::pair<uint8, uint32>> picks;  // key, entry
     std::string label = "items";
@@ -341,39 +345,145 @@ void PvpSet(ChatHandler* handler, Player* bot, std::string const& rest)
         return;
     }
 
-    LoadoutStore::Batch batch(bot);
-    std::string added;
-    std::string refused;
-    std::vector<uint32> stored;
-    uint32 count = 0;
+    std::array<uint32_t, LoadoutStoreRules::SLOTS> wanted{};
     for (auto const& [key, entry] : picks)
-    {
-        Item* const item = Item::CreateItem(entry, 1, bot);
-        std::string const refusal =
-            item ? LoadoutStore::Add(bot, LoadoutStoreRules::PVP_SET, key, item, &batch) : "not created";
-        if (refusal.empty())
-        {
-            added += (added.empty() ? "" : ",") + std::to_string(key) + ":" + std::to_string(entry);
-            stored.push_back(entry);
-            ++count;
-            continue;
-        }
+        wanted[key] = entry;
 
-        refused += (refused.empty() ? "" : ",") + std::to_string(key) + ":" + refusal;
-        if (item)
-        {
-            item->RemoveFromUpdateQueueOf(bot);
-            delete item;
-        }
-    }
-    batch.Commit();
-    for (uint32 entry : stored)
-        LoadoutStore::NotePvpStored(bot, entry, LoadoutStore::PvpStoredBy::Fixture);  // WLO6b: the test path's rows
-
+    Loadout::PvpGrant const grant = Loadout::GrantPvpSet(bot, wanted);
     // no "refused" word in an ok reply: the scenario runner fails a setup reply that names one
-    std::string const reply = Acore::StringFormat(
-        "FIXTURE pvpset {}: {}, set 1 items {} {} slots={}{}", bot->GetName(), refused.empty() ? "ok" : "error", count,
-        label, added.empty() ? "none" : added, refused.empty() ? "" : " refused=" + refused);
+    std::string const reply = Acore::StringFormat("FIXTURE pvpset {}: {}, set 1 items {} {} slots={}{}", bot->GetName(),
+                                                  grant.refused.empty() ? "ok" : "error", grant.held, label,
+                                                  grant.slots.empty() ? "none" : grant.slots,
+                                                  grant.refused.empty() ? "" : " refused=" + grant.refused);
+    LOG_INFO("playerbots", "Loadout fixture (test-only): {}", reply);
+    handler->SendSysMessage(reply);
+}
+
+// The arena team of the slot left: its captaincy to another member first, a team of one disbanded; true when left.
+// A slot naming a team the manager does not hold is cleared too: the player's own field is what
+// PvpGearMgr::IsLadderBot reads (WLO7b's "stale" ids on lab9 were the honor points read as a fourth slot: WLO7c)
+bool LeaveTeam(Player* player, uint8 slot)
+{
+    uint32 const teamId = player->GetArenaTeamId(slot);
+    ArenaTeam* const team = teamId ? sArenaTeamMgr->GetArenaTeamById(teamId) : nullptr;
+    if (!team)
+    {
+        if (!teamId)
+            return false;
+
+        for (uint32 field = 0; field < ARENA_TEAM_END; ++field)
+            player->SetArenaTeamInfoField(slot, ArenaTeamInfoType(field), 0);
+        return true;
+    }
+
+    if (team->GetMembersSize() <= 1)
+    {
+        team->Disband(nullptr);
+        delete team;
+        return true;
+    }
+
+    if (team->GetCaptain() == player->GetGUID())
+        for (ArenaTeamMember const& member : team->GetMembers())
+            if (member.Guid != player->GetGUID())
+            {
+                team->SetCaptain(member.Guid);
+                break;
+            }
+
+    team->DelMember(player->GetGUID(), true);
+    return true;
+}
+
+// team <bot> <mate>[,<mate>..] | leave (loadouts WLO7, test-only, a lab's): the bot and its mates (online bots, 2, 3
+// or 5 together) leave their teams of that size and found `wlo<bot><n>`, the bot its captain; a ladder bot among them
+// (a random bot at the maximum level) gets its PvP set by the ladder's grant at once, as at a login. `leave`: the bot
+// leaves every arena team (it is no ladder bot then). `FIXTURE team <bot>: ok|error, <n>v<n> '<name>' members
+// <a>,<b>,.. granted <k>` or `.., left <k>`
+void Team(ChatHandler* handler, Player* bot, std::string const& rest)
+{
+    if (!LabCopyMgr::IsLabServer())
+    {
+        handler->PSendSysMessage("FIXTURE team {}: error, test-only: only on a lab server", bot->GetName());
+        return;
+    }
+
+    if (rest == "leave")
+    {
+        uint32 left = 0;
+        // The three real slots: the core's fourth (MAX_ARENA_SLOT 4) reads and would clear the honor points
+        for (uint8 slot = 0; slot < LoadoutGrantRules::ARENA_TEAM_SLOTS; ++slot)
+            left += LeaveTeam(bot, slot) ? 1 : 0;
+
+        handler->PSendSysMessage("FIXTURE team {}: ok, left {}", bot->GetName(), left);
+        return;
+    }
+
+    std::vector<Player*> members{bot};
+    std::string list = rest;
+    std::replace(list.begin(), list.end(), ',', ' ');
+    std::istringstream words(list);
+    for (std::string name; words >> name;)
+    {
+        Player* const mate = ObjectAccessor::FindPlayerByName(name, true);
+        if (!mate || !PlayerbotsMgr::instance().GetPlayerbotAI(mate) ||
+            std::find(members.begin(), members.end(), mate) != members.end())
+        {
+            handler->PSendSysMessage("FIXTURE team {}: error, {} is not another online bot", bot->GetName(), name);
+            return;
+        }
+
+        members.push_back(mate);
+    }
+
+    uint8 const type = uint8(members.size());
+    if (type != ARENA_TYPE_2v2 && type != ARENA_TYPE_3v3 && type != ARENA_TYPE_5v5)
+    {
+        handler->PSendSysMessage("FIXTURE team {}: error, a team has 2, 3 or 5 members, not {}", bot->GetName(), type);
+        return;
+    }
+
+    uint8 const slot = ArenaTeam::GetSlotByType(type);
+    for (Player* member : members)
+        LeaveTeam(member, slot);
+
+    std::string const name = "wlo" + bot->GetName() + std::to_string(type);
+    if (ArenaTeam* const old = sArenaTeamMgr->GetArenaTeamByName(name))
+    {
+        old->Disband(nullptr);
+        delete old;
+    }
+
+    ArenaTeam* const team = new ArenaTeam();
+    if (!team->Create(bot->GetGUID(), type, name, 0, 0, 0, 0, 0))
+    {
+        delete team;
+        handler->PSendSysMessage("FIXTURE team {}: error, team '{}' not created", bot->GetName(), name);
+        return;
+    }
+
+    sArenaTeamMgr->AddArenaTeam(team);
+    std::string names = bot->GetName();
+    for (size_t i = 1; i < members.size(); ++i)
+    {
+        if (!team->AddMember(members[i]->GetGUID()))
+        {
+            team->Disband(nullptr);
+            delete team;
+            handler->PSendSysMessage("FIXTURE team {}: error, {} could not join '{}'", bot->GetName(),
+                                     members[i]->GetName(), name);
+            return;
+        }
+
+        names += "," + members[i]->GetName();
+    }
+
+    uint32 granted = 0;
+    for (Player* member : members)
+        granted += PvpGearMgr::Instance().GrantLadderSet(member, "team") ? 1 : 0;
+
+    std::string const reply = Acore::StringFormat("FIXTURE team {}: ok, {}v{} '{}' members {} granted {}",
+                                                  bot->GetName(), type, type, name, names, granted);
     LOG_INFO("playerbots", "Loadout fixture (test-only): {}", reply);
     handler->SendSysMessage(reply);
 }
@@ -576,7 +686,7 @@ bool HandleCommand(ChatHandler* handler, char const* args)
         handler->SendErrorMessage(
             "Usage: playerbots fixture spec <bot> <name>|list | spells <bot> | gear <bot> | "
             "show <bot> | check <bot> <name> [gear] | pvpset <bot> [<tier>|items <entry>,..] | honor <bot> <honor> "
-            "[<arena points>] | honor <bot> picks <n>|short");
+            "[<arena points>] | honor <bot> picks <n>|short | team <bot> <mate>,..|leave");
         return false;
     }
     Player* bot = ObjectAccessor::FindPlayerByName(botName, true);
@@ -596,6 +706,8 @@ bool HandleCommand(ChatHandler* handler, char const* args)
         PvpSet(handler, bot, rest);
     else if (verb == "honor")
         Honor(handler, bot, rest);
+    else if (verb == "team" && !rest.empty())
+        Team(handler, bot, rest);
     else if (verb == "show")
         Show(handler, bot);
     else if (verb == "check" && !rest.empty())
@@ -613,7 +725,7 @@ bool HandleCommand(ChatHandler* handler, char const* args)
         handler->SendErrorMessage(
             "Usage: playerbots fixture spec <bot> <name>|list | spells <bot> | gear <bot> | "
             "show <bot> | check <bot> <name> [gear] | pvpset <bot> [<tier>|items <entry>,..] | honor <bot> <honor> "
-            "[<arena points>] | honor <bot> picks <n>|short");
+            "[<arena points>] | honor <bot> picks <n>|short | team <bot> <mate>,..|leave");
         return false;
     }
     return true;

@@ -7,10 +7,13 @@
 #ifndef _PLAYERBOT_LOADOUTBUY_H
 #define _PLAYERBOT_LOADOUTBUY_H
 
+#include <array>
 #include <cstdint>
+#include <string>
 #include <vector>
 
 #include "LoadoutBuyPick.h"
+#include "LoadoutStoreRules.h"
 #include "ObjectGuid.h"
 
 class Player;
@@ -43,6 +46,25 @@ void ForgetBuyPick(uint32_t guid);
 // operation writes the rows: decision upkeep buy (reason pvp_gear, value the gold charged, alternatives honor, arena
 // and the key; ref the item) and Loadout pvp stored id 0, else decision upkeep skip with a pvp_* reason
 void QueuePurchase(Player* bot, ObjectGuid vendor, LoadoutRules::BuyChoice const& choice);
+
+// Loadouts WLO7, test-only (a test server's ladder grant, fixture pvpset): what one grant did
+struct PvpGrant
+{
+    uint32_t kept = 0;
+    uint32_t added = 0;
+    uint32_t replaced = 0;
+    uint32_t discarded = 0;
+    uint32_t held = 0;    // the items set 1 holds after it
+    std::string slots;    // <key>:<entry>,.. of set 1 after it
+    std::string refused;  // <key>:<why>,..
+    bool Changed() const { return added || replaced || discarded || !refused.empty(); }
+};
+
+// World thread, test-only: store set 1 made the wanted entries (per key, 0: none; LoadoutGrantRules::PlanOf): an equal
+// entry kept, so a repeated grant creates nothing; every other stored item discarded (LoadoutStore::Discard, one
+// batch), then each new item created into its key (LoadoutStore::Add, a second batch: a replace is two) with a Loadout
+// `pvp stored` id 1 row. The store refuses every move while the bot wears its PvP set
+PvpGrant GrantPvpSet(Player* bot, std::array<uint32_t, LoadoutStoreRules::SLOTS> const& wanted);
 }  // namespace Loadout
 
 #endif

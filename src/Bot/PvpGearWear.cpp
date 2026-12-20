@@ -13,6 +13,7 @@
 // since the rows stay on the server and a character must not leave it in PvP gear.
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <mutex>
 
@@ -23,8 +24,11 @@
 #include "DatabaseEnv.h"
 #include "Item.h"
 #include "ItemTemplate.h"
+#include "LabCopies.h"
 #include "LadderConfig.h"
 #include "LadderMgr.h"
+#include "LoadoutBuy.h"
+#include "LoadoutGrantRules.h"
 #include "LoadoutStore.h"
 #include "LoadoutStoreRules.h"
 #include "Log.h"
@@ -261,15 +265,71 @@ void PvpGearMgr::QueueUnwear(Player* bot)
 
 bool PvpGearMgr::WearsAlways() const
 {
-    // Playerbots.PvpGear.WearBetweenMatches: the same on any server but main (a lab)
-    return _loaded &&
+    // Playerbots.PvpGear.WearBetweenMatches: the same on any server but main (a lab). Loadouts WLO7: where the ladder
+    // grants the store's set 1 (arena servers, labs) this path never keeps a loadout on (WLO8 deletes it)
+    return _loaded && !GrantsPvpSet() &&
            (sPlayerbotAIConfig.Ladder.Role == LADDER_ROLE_ARENA ||
             (sPlayerbotAIConfig.PvpGear.WearBetweenMatches && sPlayerbotAIConfig.Ladder.Role != LADDER_ROLE_MAIN));
+}
+
+bool PvpGearMgr::GrantsPvpSet() const
+{
+    auto const role = sPlayerbotAIConfig.Ladder.Role;
+    return _loaded && LoadoutGrantRules::TestServer(role == LADDER_ROLE_MAIN, role == LADDER_ROLE_ARENA,
+                                                    LabCopyMgr::IsLabServer());
+}
+
+bool PvpGearMgr::GrantLadderSet(Player* bot, char const* reason)
+{
+    PLAYERBOT_CHECK_WORLD_THREAD("PvpGearMgr::GrantLadderSet");
+    uint32 const guid = bot->GetGUID().GetCounter();
+    LoadoutGrantRules::GateInput in;
+    in.loaded = _loaded;
+    in.ladderBot = IsLadderBot(bot);
+    auto const role = sPlayerbotAIConfig.Ladder.Role;
+    in.mainRole = role == LADDER_ROLE_MAIN;
+    in.arenaRole = role == LADDER_ROLE_ARENA;
+    in.labServer = LabCopyMgr::IsLabServer();
+    in.away = LadderMgr::Instance().IsAway(guid);
+    in.wearsPvp = LoadoutStore::WearsPvpSet(guid);
+    // A bot that became a ladder bot since its login (a new team) gets the base tier, as a login would give it
+    if (in.loaded && in.ladderBot && GrantsPvpSet())
+        EnsureLoadout(bot);
+
+    Loadout const* loadout = Find(guid);
+    in.loadout = loadout != nullptr;
+    LoadoutGrantRules::Gate const gate = LoadoutGrantRules::GateOf(in);
+    if (gate != LoadoutGrantRules::Gate::Grant)
+    {
+        LOG_DEBUG("playerbots", "Loadout grant (test-only): {} {}: {}", bot->GetName(), reason,
+                  LoadoutGrantRules::GateName(gate));
+        return false;
+    }
+
+    std::array<uint32, LoadoutStoreRules::SLOTS> wanted{};
+    static_assert(SlotCount == LoadoutStoreRules::SLOTS);
+    for (uint8 slot = 0; slot < SlotCount; ++slot)
+        wanted[slot] = (*loadout)[slot].Item;
+
+    ::Loadout::PvpGrant const grant = ::Loadout::GrantPvpSet(bot, wanted);
+    // A grant that changes nothing (each match entry of a bot whose set is current) writes nothing
+    if (grant.Changed())
+        LOG_INFO("playerbots",
+                 "Loadout grant (test-only): {} ladder {}: set 1 kept {} added {} replaced {} discarded {} held {}{}",
+                 bot->GetName(), reason, grant.kept, grant.added, grant.replaced, grant.discarded, grant.held,
+                 grant.refused.empty() ? "" : " refused=" + grant.refused);
+
+    return true;
 }
 
 bool PvpGearMgr::OnLoadoutChanged(Player* bot)
 {
     PLAYERBOT_CHECK_WORLD_THREAD("PvpGearMgr::OnLoadoutChanged");
+    // Loadouts WLO7: a purchase or a season reset changed the loadout: set 1 follows it (while the PvP set is worn, at
+    // the next login or match entry)
+    if (bot && GrantsPvpSet())
+        return GrantLadderSet(bot, "loadout changed");
+
     if (!bot || (!IsWorn(bot) && !WearsAlways()))
         return false;
 
@@ -319,6 +379,11 @@ uint32 PvpGearMgr::RefreshWorn(Player* bot, Worn& worn, Loadout const& loadout) 
 bool PvpGearMgr::Wear(Player* bot, char const* reason)
 {
     PLAYERBOT_CHECK_WORLD_THREAD("PvpGearMgr::Wear");
+    // Loadouts WLO7: on a test server the match entry (PvpGearWearOperation, queued before the context swap's
+    // converge) grants the store's set 1 instead, which the swap then wears
+    if (GrantsPvpSet())
+        return GrantLadderSet(bot, reason);
+
     if (!_loaded || !bot->IsInWorld() || bot->IsBeingTeleported() || !bot->IsAlive())
         return false;
 

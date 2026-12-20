@@ -191,8 +191,14 @@ public:
     static void QueueWear(Player* bot);
     static void QueueUnwear(Player* bot);
     // Arena server (Playerbots.Ladder.Role 2 with PvP gear and the wearing on): the ladder bots wear the loadout from
-    // login on, also between matches; a depart takes it off before the members log out
+    // login on, also between matches; a depart takes it off before the members log out. Never where GrantsPvpSet
     bool WearsAlways() const;
+    // Loadouts WLO7: PvP gear loaded on an arena server (Ladder.Role 2) or a lab, never on main: a ladder bot's PvP set
+    // is the loadout store's set 1, put there by GrantLadderSet and worn by the context swap; this path's wear is off
+    bool GrantsPvpSet() const;
+    // World thread, test-only (LoadoutGrantRules): the bot's loadout into store set 1 (Loadout::GrantPvpSet) at its
+    // login, each match entry, a purchase or a season reset; false when the gate stops it
+    bool GrantLadderSet(Player* bot, char const* reason);
     // World thread: the loadout's items on, the displaced PvE items to the bags, one row per swapped slot. Worn slots
     // whose loadout entry changed are swapped again (the old PvP item destroyed). Outside an arena or battleground only
     // on an arena server. false: nothing ran (not now, not a ladder bot, no loadout)

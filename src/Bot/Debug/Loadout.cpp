@@ -6,8 +6,10 @@
 
 #include "Loadout.h"
 
+#include <algorithm>
 #include <array>
 #include <cstdlib>
+#include <map>
 #include <set>
 #include <sstream>
 #include <string>
@@ -586,33 +588,53 @@ void Items(ChatHandler* handler, Player* bot, std::vector<std::string> const& re
         handler->PSendSysMessage("LOADOUT items {}: {}", bot->GetName(), line);
 }
 
-// trip <bot> home|entered [some]|back|again (WLO5b, test-only): the swap's round trip against a snapshot, a `LOADOUT
-// check <bot>: ok|error, trip <phase> ..` row each. home: every worn slot's item line (guid, entry, enchantments, gems,
-// suffix, durability) and the gear's guids (worn and stored in sets 0-2) kept; entered: the slots whose item changed
-// are the executed plan's wear slots (with some: at least one), the store's set 2 holds the displaced items, the gear
-// upkeep's gate (Loadout::GearUpkeepHeld) holds exactly while a row of set 2 or 3 exists, and the worn guids are kept
-// as the PvP set's; back: every slot as at home, no row of set 2 or 3, the gate open; again: the worn guids equal the
-// PvP set's of the first entry. Every phase after home: the gear's guids are home's (no item of the gear created,
-// destroyed or moved into the bags; total and bagged are printed, the bot's own AI uses and gains consumables)
+// trip <bot> home [pve]|entered [some]|back|again|granted (WLO5b, test-only): the swap's round trip against a snapshot,
+// a `LOADOUT check <bot>: ok|error, trip <phase> ..` row each. home: every worn slot's item line (guid, entry,
+// enchantments, gems, suffix, durability) and the gear's guids (worn and stored in sets 0-2) kept; entered: the slots
+// whose item changed are the executed plan's wear slots (with some: at least one), the store's set 2 holds the
+// displaced items, the gear upkeep's gate (Loadout::GearUpkeepHeld) holds exactly while a row of set 2 or 3 exists, and
+// the worn guids are kept as the PvP set's; back: every slot as at home, no row of set 2 or 3, the gate open; again:
+// the worn guids equal the PvP set's of the first entry. Every phase after home: the gear's guids are home's (no item
+// of the gear created, destroyed or moved into the bags; total and bagged are printed, the bot's own AI uses and gains
+// consumables). WLO7: `home pve` keeps only the PvE side's guids (worn items without a set-3 marker, sets 0 and 2), for
+// a bot whose PvP set the ladder's grant may replace during the trip; `granted` (the PvP set not worn) checks the
+// grant's replace-by-slot against set 1 at home or the last `granted`: a key whose entry is unchanged keeps its guid, a
+// changed or new key holds a new item, at least one key changed; it then takes set 1 and the gear as the new snapshot
 struct TripSnap
 {
     std::array<std::string, LoadoutStoreRules::SLOTS> lines;
     std::array<uint32, LoadoutStoreRules::SLOTS> pvp{};
     std::set<uint32> gear;
+    std::map<uint8, std::pair<uint32, uint32>> set1;  // key -> item guid, entry
     bool entered = false;
+    bool pve = false;
 };
 
-// The guids of the bot's gear: worn and stored in sets 0-2
-std::set<uint32> GearGuids(Player* bot)
+// The guids of the bot's gear: worn and stored in sets 0-2; pve: worn without a set-3 marker, sets 0 and 2
+std::set<uint32> GearGuids(Player* bot, bool pve = false)
 {
     std::set<uint32> gear;
+    std::vector<uint8> const marked =
+        pve ? LoadoutStore::StoredSlots(bot, LoadoutStoreRules::PVP_WORN_SET) : std::vector<uint8>{};
     for (uint8 s = 0; s < LoadoutStoreRules::SLOTS; ++s)
         if (Item const* const item = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, s))
-            gear.insert(item->GetGUID().GetCounter());
+            if (std::find(marked.begin(), marked.end(), s) == marked.end())
+                gear.insert(item->GetGUID().GetCounter());
     for (uint8 set = 0; set < LoadoutStoreRules::PVP_WORN_SET; ++set)
-        for (uint8 const key : LoadoutStore::StoredSlots(bot, set))
-            gear.insert(LoadoutStore::RowItem(bot, set, key));
+        if (!pve || set != LoadoutStoreRules::PVP_SET)
+            for (uint8 const key : LoadoutStore::StoredSlots(bot, set))
+                gear.insert(LoadoutStore::RowItem(bot, set, key));
     return gear;
+}
+
+// Set 1 by key: the stored item's guid and entry
+std::map<uint8, std::pair<uint32, uint32>> PvpSetOf(Player* bot)
+{
+    std::map<uint8, std::pair<uint32, uint32>> set1;
+    for (uint8 const key : LoadoutStore::StoredSlots(bot, LoadoutStoreRules::PVP_SET))
+        if (Item const* const item = LoadoutStore::StoredItem(bot, LoadoutStoreRules::PVP_SET, key))
+            set1[key] = {item->GetGUID().GetCounter(), item->GetEntry()};
+    return set1;
 }
 
 std::unordered_map<uint32, TripSnap>& Trips()
@@ -657,7 +679,9 @@ void Trip(ChatHandler* handler, Player* bot, std::vector<std::string> const& res
         TripSnap snap;
         for (uint8 s = 0; s < LoadoutStoreRules::SLOTS; ++s)
             snap.lines[s] = WornLine(bot, s);
-        snap.gear = GearGuids(bot);
+        snap.pve = rest.size() > 1 && rest[1] == "pve";
+        snap.gear = GearGuids(bot, snap.pve);
+        snap.set1 = PvpSetOf(bot);
         Trips()[guid] = snap;
         size_t const pvp = LoadoutStore::StoredSlots(bot, LoadoutStoreRules::PVP_SET).size();
         if (!pvp)
@@ -666,8 +690,43 @@ void Trip(ChatHandler* handler, Player* bot, std::vector<std::string> const& res
             faults.push_back("the PvP set is worn already");
         detail << " worn=" << worn << " pvp=" << pvp;
     }
-    else if (it == Trips().end() || (phase != "entered" && phase != "back" && phase != "again"))
-        faults.push_back(it == Trips().end() ? "no home snapshot" : "phase must be home|entered|back|again");
+    else if (it == Trips().end() || (phase != "entered" && phase != "back" && phase != "again" && phase != "granted"))
+        faults.push_back(it == Trips().end() ? "no home snapshot" : "phase must be home|entered|back|again|granted");
+    else if (phase == "granted")
+    {
+        TripSnap& snap = it->second;
+        std::map<uint8, std::pair<uint32, uint32>> const now = PvpSetOf(bot);
+        std::set<uint32> before;
+        for (auto const& [key, item] : snap.set1)
+            before.insert(item.first);
+        uint32 kept = 0;
+        std::string list;
+        for (auto const& [key, item] : now)
+        {
+            auto const was = snap.set1.find(key);
+            if (was != snap.set1.end() && was->second.second == item.second)
+            {
+                if (was->second.first != item.first)
+                    faults.push_back("key " + std::to_string(key) + " entry " + std::to_string(item.second) +
+                                     " unchanged but guid " + std::to_string(item.first) + " was " +
+                                     std::to_string(was->second.first));
+                else
+                    ++kept;
+                continue;
+            }
+            list += (list.empty() ? "" : ",") + std::to_string(key);
+            if (before.contains(item.first))
+                faults.push_back("key " + std::to_string(key) + " changed but keeps guid " +
+                                 std::to_string(item.first));
+        }
+        if (list.empty())
+            faults.push_back("the grant changed no key");
+        if (pveRows || marks)
+            faults.push_back("the PvP set is worn");
+        snap.set1 = now;
+        snap.gear = GearGuids(bot, snap.pve);
+        detail << " kept=" << kept << " changed=" << (list.empty() ? "none" : list);
+    }
     else if (phase == "back")
     {
         TripSnap const& snap = it->second;
@@ -735,9 +794,9 @@ void Trip(ChatHandler* handler, Player* bot, std::vector<std::string> const& res
         }
         detail << " moves=" << (plan ? plan->moves.size() : 0) << " changed=" << (list.empty() ? "none" : list);
     }
-    if (it != Trips().end() && phase != "home")
+    if (phase != "home" && phase != "granted" && it != Trips().end())
     {
-        std::set<uint32> const gear = GearGuids(bot);
+        std::set<uint32> const gear = GearGuids(bot, it->second.pve);
         for (uint32 const item : it->second.gear)
             if (!gear.contains(item))
                 faults.push_back("gear item " + std::to_string(item) + " missing");
@@ -795,7 +854,8 @@ void Usage(ChatHandler* handler)
     handler->SendErrorMessage(
         "Usage: playerbots loadout show <bot> | check <bot> [<level>] | rank <bot> | reset <bot> [<g1> <g2>] | stamp "
         "<bot> <1|2> cap <n> | pvpspec <bot> <n>|other | swap <bot> pvp|pve | context <bot> [prep] | login <bot> | "
-        "items <bot> [<slot>] | plan <bot> | trip <bot> home|entered [some]|back|again | store|restore <bot> "
+        "items <bot> [<slot>] | plan <bot> | trip <bot> home [pve]|entered [some]|back|again|granted | store|restore "
+        "<bot> "
         "<slot>|all "
         "[<set> [<key>]] | mark|unmark <bot> "
         "<slot>|all | take <bot> <item guid> [<set> [<key>]] | bag <bot> <key> [<set>] | delete <bot>");

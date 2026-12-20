@@ -17,6 +17,7 @@
 #include "DatabaseEnv.h"
 #include "EventLog.h"
 #include "Item.h"
+#include "LoadoutGrantRules.h"
 #include "LoadoutStoreRules.h"
 #include "Log.h"
 #include "ObjectMgr.h"
@@ -402,6 +403,40 @@ std::string PutBody(Batch& batch, Player* bot, uint8 set, uint8 key)
     return "";
 }
 
+std::string DiscardBody(Batch& batch, Player* bot, uint8 set, uint8 key)
+{
+    uint32 const guid = bot->GetGUID().GetCounter();
+    Entry* const entry = Find(guid, set, key);
+    LoadoutGrantRules::DiscardInput in;
+    in.random = sRandomPlayerbotMgr.IsRandomBot(bot);
+    in.inWorld = bot->IsInWorld();
+    in.set = set;
+    in.stored = entry && entry->item;
+    in.wearsPvp = WearsPvpSet(guid);
+    LoadoutGrantRules::DiscardStep const step = LoadoutGrantRules::DiscardStepOf(in);
+    if (step != LoadoutGrantRules::DiscardStep::Discard)
+        return LoadoutGrantRules::DiscardStepName(step);
+
+    for (Write const write : LoadoutGrantRules::DiscardWrites())
+    {
+        if (write == Write::DeleteStoreRow)
+        {
+            AppendDelete(batch, guid, set, key);
+            continue;
+        }
+
+        // The item row (it has no inventory row while stored)
+        Item::DeleteFromDB(batch.writes->chars, entry->itemGuid);
+        ++batch.writes->charCount;
+    }
+
+    delete entry->item;  // in no container, world or update queue (as Free)
+    entry->item = nullptr;
+    Erase(guid, set, key);
+    NoteRows(guid);
+    return "";
+}
+
 // One primitive: into the caller's batch, or into its own sent at once
 template <typename Body>
 std::string Run(Player* bot, Batch* batch, Body const& body)
@@ -632,6 +667,12 @@ std::string Add(Player* bot, uint8 set, uint8 key, Item* item, Batch* batch)
 {
     PLAYERBOT_CHECK_WORLD_THREAD("LoadoutStore::Add");
     return Run(bot, batch, [&](Batch& b) { return AddBody(b, bot, set, key, item); });
+}
+
+std::string Discard(Player* bot, uint8 set, uint8 key, Batch* batch)
+{
+    PLAYERBOT_CHECK_WORLD_THREAD("LoadoutStore::Discard");
+    return Run(bot, batch, [&](Batch& b) { return DiscardBody(b, bot, set, key); });
 }
 
 std::string TakeFromBags(Player* bot, uint32 itemGuid, uint8 set, uint8 key, Batch* batch)

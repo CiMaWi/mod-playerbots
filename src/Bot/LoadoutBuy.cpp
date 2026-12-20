@@ -20,6 +20,7 @@
 #include "DBCStores.h"
 #include "InventorySlots.h"
 #include "Item.h"
+#include "LoadoutGrantRules.h"
 #include "LoadoutStore.h"
 #include "LoadoutStoreRules.h"
 #include "Log.h"
@@ -292,7 +293,9 @@ void RefreshBuyPick(Player* bot)
     PvpGearMgr& mgr = PvpGearMgr::Instance();
     std::array<Item*, LoadoutStoreRules::SLOTS> setItems{};
     bool hasSet = false;
-    if (mgr.IsLoaded() && mgr.TierCount() && (bot->GetHonorPoints() || bot->GetArenaPoints()))
+    // Loadouts WLO7: where the ladder grants, a ladder bot's PvP set is the ladder's: no vendor pick
+    bool const vendorBuys = LoadoutGrantRules::BuysAtVendor(mgr.GrantsPvpSet(), PvpGearMgr::IsLadderBot(bot));
+    if (vendorBuys && mgr.IsLoaded() && mgr.TierCount() && (bot->GetHonorPoints() || bot->GetArenaPoints()))
         for (uint8 slot = 0; slot < LoadoutStoreRules::SLOTS; ++slot)
         {
             setItems[slot] = SetItemOf(bot, slot);
@@ -435,5 +438,86 @@ void QueuePurchase(Player* bot, ObjectGuid vendor, LoadoutRules::BuyChoice const
 {
     PlayerbotWorldThreadProcessor::instance().QueueOperation(
         std::make_unique<PvpPurchaseOperation>(bot->GetGUID(), vendor, choice));
+}
+
+PvpGrant GrantPvpSet(Player* bot, std::array<uint32_t, LoadoutStoreRules::SLOTS> const& wanted)
+{
+    PLAYERBOT_CHECK_WORLD_THREAD("Loadout::GrantPvpSet");
+    using LoadoutGrantRules::SlotAction;
+    uint8 const set = LoadoutStoreRules::PVP_SET;
+    std::array<uint32_t, LoadoutStoreRules::SLOTS> stored{};
+    for (uint8 key : LoadoutStore::StoredSlots(bot, set))
+        if (Item const* item = LoadoutStore::StoredItem(bot, set, key))
+            stored[key] = item->GetEntry();
+
+    PvpGrant grant;
+    for (uint8 key = 0; key < LoadoutStoreRules::SLOTS; ++key)
+        if (stored[key] && stored[key] == wanted[key])
+            ++grant.kept;
+
+    auto const refuse = [&grant](uint8 key, std::string const& why)
+    { grant.refused += (grant.refused.empty() ? "" : ",") + std::to_string(key) + ":" + why; };
+
+    // First every stored item that goes (a replace's too), in one batch; then the new ones in another
+    std::vector<LoadoutGrantRules::SlotPlan> plan = LoadoutGrantRules::PlanOf(stored, wanted);
+    {
+        LoadoutStore::Batch batch(bot);
+        for (LoadoutGrantRules::SlotPlan& step : plan)
+        {
+            if (step.action != SlotAction::Replace && step.action != SlotAction::Discard)
+                continue;
+
+            std::string const refusal = LoadoutStore::Discard(bot, set, step.key, &batch);
+            if (!refusal.empty())
+            {
+                refuse(step.key, refusal);
+                step.action = SlotAction::Keep;  // its item stays: nothing is added on top
+            }
+            else if (step.action == SlotAction::Discard)
+                ++grant.discarded;
+        }
+        batch.Commit();
+    }
+
+    std::vector<uint32> added;
+    {
+        LoadoutStore::Batch batch(bot);
+        for (LoadoutGrantRules::SlotPlan const& step : plan)
+        {
+            if (step.action != SlotAction::Add && step.action != SlotAction::Replace)
+                continue;
+
+            Item* const item = Item::CreateItem(step.entry, 1, bot);
+            std::string const refusal =
+                item ? LoadoutStore::Add(bot, set, step.key, item, &batch) : std::string("not created");
+            if (refusal.empty())
+            {
+                ++(step.action == SlotAction::Add ? grant.added : grant.replaced);
+                added.push_back(step.entry);
+                continue;
+            }
+
+            refuse(step.key, refusal);
+            if (item)
+            {
+                item->RemoveFromUpdateQueueOf(bot);
+                delete item;
+            }
+        }
+        batch.Commit();
+    }
+
+    for (uint32 entry : added)
+        LoadoutStore::NotePvpStored(bot, entry, LoadoutStore::PvpStoredBy::Fixture);
+
+    for (uint8 key : LoadoutStore::StoredSlots(bot, set))
+        if (Item const* item = LoadoutStore::StoredItem(bot, set, key))
+        {
+            grant.slots +=
+                (grant.slots.empty() ? "" : ",") + std::to_string(key) + ":" + std::to_string(item->GetEntry());
+            ++grant.held;
+        }
+
+    return grant;
 }
 }  // namespace Loadout

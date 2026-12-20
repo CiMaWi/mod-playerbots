@@ -68,6 +68,11 @@ std::string Unmark(Player* bot, uint8 slot, Batch* batch = nullptr);
 // store row, then its item_instance row. "" when added (the store owns the Item), else the refusal (the caller's)
 std::string Add(Player* bot, uint8 set, uint8 key, Item* item, Batch* batch = nullptr);
 
+// Loadouts WLO7, test-only (the ladder's grant on a test server, fixture pvpset): the item stored under a set-1 key
+// destroyed: its item row's delete, then its store row's (LoadoutGrantRules::DiscardWrites). "" when discarded, else
+// the refusal (LoadoutGrantRules::DiscardStepOf: never while the PvP set is worn, never another set)
+std::string Discard(Player* bot, uint8 set, uint8 key, Batch* batch = nullptr);
+
 // Loadouts WLO6b: the item of that guid in the bot's backpack or bags into set 0 or 1 under key (the equipment slot it
 // goes on), as Store takes a worn one: "" when stored, else the refusal (LoadoutStoreRules::BagMoveStepOf)
 std::string TakeFromBags(Player* bot, uint32 itemGuid, uint8 set, uint8 key, Batch* batch = nullptr);
