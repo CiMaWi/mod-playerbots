@@ -302,6 +302,11 @@ void WriteCraftRow(PlayerbotAI* botAI, Player* bot, CraftVisitData const& visit,
                                                       : Reason::Locked;
     bool const lacked = !visit.made && end == VisitEnd::NoMaterials;
     std::shared_ptr<Recipes::RecipeIndex const> const index = Planner::CurrentRecipeIndex();
+    // Economy EC15b: the town run's craft (TownRun) names its origin with the units it used beyond what the bot held
+    // at the plan: bought in the visit
+    TownRun const& run = botAI->bankMail.townRun;
+    bool const town = !visit.source && run.crafted && run.recipe == visit.spell;
+    uint64 bought = 0;
     uint64 products = 0;
     uint64 reagents = 0;
     Lacked missing;
@@ -326,6 +331,12 @@ void WriteCraftRow(PlayerbotAI* botAI, Player* bot, CraftVisitData const& visit,
             reagents += units * Planner::MaterialCopperEach(path, reagent.item);
             if (units)
                 EventLog::Emit(bot, EventLog::EventType::ItemOut, "craft", reagent.item, static_cast<int64>(units));
+            auto const held =
+                std::find_if(run.held.begin(), run.held.end(), [&reagent](std::pair<uint32, uint32> const& entry)
+                             { return entry.first == reagent.item; });
+            uint64 const before = held != run.held.end() ? held->second : 0;
+            if (town && units > before)
+                bought += units - before;
         }
         if (lacked)
             missing = LackedOf(bot, *recipe);
@@ -343,6 +354,8 @@ void WriteCraftRow(PlayerbotAI* botAI, Player* bot, CraftVisitData const& visit,
         alternatives.Add({"enchant", static_cast<float>(enchant)});
     if (product)
         alternatives.Add({"product", static_cast<float>(product)});
+    // The origin, last: a scroll's recipe (an enchant with a product) has no room left for it
+    alternatives.Add({town ? "town" : "queue", static_cast<float>(bought)});
     WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Profession,
                        Professions::ChoiceWord(visit.made ? Choice::Craft : Choice::Skip),
                        Professions::ReasonWord(reason), static_cast<float>(products), alternatives,

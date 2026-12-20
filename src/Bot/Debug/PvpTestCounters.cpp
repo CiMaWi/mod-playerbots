@@ -81,9 +81,7 @@ void PlayerbotAI::SetPvpTestCounting(bool on)
 
     pvpTestCounting = false;
 
-    // A tactic mask the harness forced lasts for the match only, Avoid.EnsureTrinket's trinket too (G5a)
-    CcRestoreTrinket(this);
-    ResetTacticMask();
+    // The side's tactics row ends at the tear-down (CF21c)
 }
 
 namespace
@@ -117,7 +115,7 @@ void PlayerbotAI::CountPvpTestCast(uint32 spellId, uint32 drGroup, bool atImmune
     else
         return;
 
-    // G5a: tactics.breakWasted and breakMs of a break the Trinket tactic answered
+    // G5a: tactics.breakMs of every break (CF.340), breakWasted of a break the Trinket tactic answered
     CcNoteBreakCast(this, spellId);
 }
 

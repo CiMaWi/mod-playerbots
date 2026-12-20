@@ -12,6 +12,7 @@
 #include <functional>
 #include <memory>
 #include <unordered_map>
+#include <vector>
 
 #include "AuctionConfig.h"
 #include "AuctionImperfect.h"
@@ -72,6 +73,30 @@ inline double FirstLotEach(AuctionIndex::Record const& itemRecord, std::uint32_t
     if (floor == AuctionRules::NEVER_LISTS || floor > AuctionRules::BeliefAsk(in, config))
         return 0.0;
     return static_cast<double>(AuctionRules::StockWorth(in, config)) / in.count;
+}
+
+// The price the asks buyers left unbought offered (economy EC19, EC.13): the median of their limits per unit, the
+// lower of the middle two; 0 without asks
+inline std::uint32_t AskedEach(AuctionIndex::UnmetAsks const& asks)
+{
+    if (asks.limits.empty())
+        return asks.topLimit;
+    std::vector<std::uint32_t> limits = asks.limits;
+    std::size_t const middle = (limits.size() - 1) / 2;
+    std::nth_element(limits.begin(), limits.begin() + middle, limits.end());
+    return limits[middle];
+}
+
+// The units the asks left unbought asked for that the standing offers do not answer (EC19): the offers count against
+// them once the cheapest buyout lies at or under the asks' median limit (a lot made for them, the maker's own included,
+// stands); an ask a dearer offer left unbought stays open
+inline std::uint32_t OpenAskedUnits(AuctionIndex::ItemEntry const& entry)
+{
+    if (entry.unmet.Empty())
+        return 0;
+    std::uint32_t const cheapest = entry.offers.cheapestUnitBuyout;
+    std::uint32_t const offered = cheapest && cheapest <= AskedEach(entry.unmet) ? entry.offers.units : 0;
+    return entry.unmet.units > offered ? entry.unmet.units - offered : 0;
 }
 
 struct View
@@ -146,6 +171,47 @@ struct View
         AuctionIndex::ItemEntry const* entry = snapshot->Find(item);
         return FirstLotEach(entry ? entry->record : AuctionIndex::Record{}, sellPrice, materialsEach, LotOf(item), fees,
                             config, bot, item);
+    }
+
+    // Economy EC19 (EC.13): the units the asks buyers left unbought (EC39's) still ask for: 0 without a market or an
+    // entry (OpenAskedUnits)
+    [[nodiscard]] std::uint32_t OpenAsks(std::uint32_t item) const
+    {
+        AuctionIndex::ItemEntry const* entry = Empty() ? nullptr : snapshot->Find(item);
+        return entry ? OpenAskedUnits(*entry) : 0;
+    }
+
+    // An item buyers want (EC19): asks they left unbought that no offer answers yet, or a sale in the window (its
+    // typical price's sales or its own record's); a product with neither is not made for sale
+    [[nodiscard]] bool Wanted(std::uint32_t item) const
+    {
+        AuctionIndex::ItemEntry const* entry = Empty() ? nullptr : snapshot->Find(item);
+        return entry && (OpenAskedUnits(*entry) || entry->typical.sample || entry->record.sales > 0.0);
+    }
+
+    // An item priced by its asks (EC19): open asks stand and no sale in the window priced it; the lot then follows the
+    // asks
+    [[nodiscard]] bool PricedByAsks(std::uint32_t item) const
+    {
+        AuctionIndex::ItemEntry const* entry = Empty() ? nullptr : snapshot->Find(item);
+        return entry && OpenAskedUnits(*entry) && !entry->typical.sample && !(vendorOnly && vendorOnly(item));
+    }
+
+    // The units the open asks ask for, at most MAX_LOT: a lot made for them; 0 without open asks
+    [[nodiscard]] std::uint32_t AskedLot(std::uint32_t item) const { return std::min(OpenAsks(item), MAX_LOT); }
+
+    // What one unit of a lot made for the asks fetches (EC19): ProceedsEach at the asks' median limit as the price, in
+    // a lot of the units asked, the chance from the item's own record; 0 without open asks or for a vendor's item.
+    // Read beside the typical price while open asks stand (a product that sold once is still asked for by the buyers
+    // left)
+    [[nodiscard]] double AskedOf(std::uint32_t item, std::uint32_t sellPrice) const
+    {
+        AuctionIndex::ItemEntry const* entry = Empty() ? nullptr : snapshot->Find(item);
+        if (!entry || !OpenAskedUnits(*entry) || (vendorOnly && vendorOnly(item)))
+            return 0.0;
+        AuctionIndex::TypicalPrice asked;
+        asked.unitPrice = AskedEach(entry->unmet);
+        return ProceedsEach(asked, entry->record, sellPrice, AskedLot(item), fees, config);
     }
 
     // What one unit fetches at best: the vendor's price or a listing's proceeds (the skill path's income term)

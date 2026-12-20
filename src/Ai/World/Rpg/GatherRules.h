@@ -292,19 +292,74 @@ inline double CoinsPerKill(std::uint32_t minGold, std::uint32_t maxGold, float m
     return mean * std::max(moneyRate, 0.0f);
 }
 
-// A corpse is skinned (WR.14) after the fight, with room, at the skill, when the hide (its sale or the path's price,
-// a skill point) is worth more than the skinning's minutes at the place
-inline bool SkinPays(Hide const& hide, Gatherer const& bot, bool inCombat, std::uint32_t freeSlots)
+// What full bags may push out for a take (economy EC5, DECISIONS EC.11): the loot's own make-room rule (LootAction
+// DestroyForLoot: the lowest-worth unprotected item, WorldTravel::ShouldDestroyFor) without its destroy
+struct PushOut
 {
-    if (inCombat || !freeSlots)
+    bool may{false};  // the bot destroys for space, holds an item it may give up, and no vendor trip is worth more
+    bool inInstance{false};  // no outlet: the take need only beat the item
+    std::uint32_t victimWorth{0};
+    std::uint32_t marginPercent{0};  // in the world the take beats the item by this much
+};
+
+// The bags for a single take (EC5): the free general slots; with none, whether the take's yield stores anyway (onto a
+// held stack, or into a bag of its own kind); with neither, what may be pushed out
+struct Room
+{
+    std::uint32_t freeSlots{0};
+    bool stacks{false};
+    PushOut pushOut;
+};
+
+enum class RoomFor : std::uint8_t
+{
+    None,  // nothing could be pushed out: the tally's no_room
+    Stack,
+    Slot,
+    PushOut
+};
+
+// Room for a single take worth `worth` (its material and the skill point it can give, EC.11): its yield stacks, a slot
+// is free, or full bags push out an item it beats by the margin. A bag fill limit is the lap's (BAG_LIMIT_PERCENT),
+// never a single take's
+inline RoomFor TakeRoom(Room const& room, double worth)
+{
+    if (room.stacks)
+        return RoomFor::Stack;
+    if (room.freeSlots)
+        return RoomFor::Slot;
+    if (!room.pushOut.may || !(worth > 0.0))
+        return RoomFor::None;
+    WorldTravel::DestroyForSpaceInput in;
+    in.InInstance = room.pushOut.inInstance;
+    in.LootWorth = static_cast<std::uint32_t>(std::min(worth, static_cast<double>(WorldTravel::WORTH_PRICELESS - 1)));
+    in.VictimWorth = room.pushOut.victimWorth;
+    in.MarginPercent = room.pushOut.marginPercent;
+    return WorldTravel::ShouldDestroyFor(in) ? RoomFor::PushOut : RoomFor::None;
+}
+
+// A hide's worth to the bot: its sale or the path's price and, at the skill, the skill point it can give
+inline double HideWorth(Hide const& hide, Gatherer const& bot)
+{
+    SkillValue const* skill = bot.Find(SKINNING);
+    std::uint32_t const required = SkillPath::SkinRequirement(hide.creatureLevel);
+    double const points = skill && skill->value >= required ? SkillPointWorth(*skill, required, bot) : 0.0;
+    return YieldsWorth(hide.yields, bot.rates) + points;
+}
+
+// A corpse is skinned (WR.14) after the fight, at the skill, with room for its take (TakeRoom), when the hide (its sale
+// or the path's price, a skill point) is worth more than the skinning's minutes at the place
+inline bool SkinPays(Hide const& hide, Gatherer const& bot, bool inCombat, Room const& room)
+{
+    if (inCombat)
         return false;
     SkillValue const* skill = bot.Find(SKINNING);
     std::uint32_t const required = SkillPath::SkinRequirement(hide.creatureLevel);
     double const minuteCost = Materials::MinuteCost(hide.risk, bot.rates);
     if (!skill || skill->value < required || minuteCost < 0.0)
         return false;
-    double const worth = YieldsWorth(hide.yields, bot.rates) + SkillPointWorth(*skill, required, bot);
-    return worth > SKIN_MINUTES * minuteCost;
+    double const worth = HideWorth(hide, bot);
+    return TakeRoom(room, worth) != RoomFor::None && worth > SKIN_MINUTES * minuteCost;
 }
 
 // A creature stop's hide, at the top of its levels (the skill it asks, as Materials::DropCost)
@@ -317,7 +372,22 @@ inline Hide HideOf(Node const& node)
 // skill its level asks
 inline bool Skins(Node const& node, Gatherer const& bot)
 {
-    return node.kind == StopKind::Creature && !node.creature.hide.empty() && SkinPays(HideOf(node), bot, false, 1);
+    return node.kind == StopKind::Creature && !node.creature.hide.empty() &&
+           SkinPays(HideOf(node), bot, false, Room{.freeSlots = 1, .stacks = false, .pushOut = {}});
+}
+
+// A skinning line's trip stops (economy EC6b): only the kinds the bot can skin at its skill now. A kind without a hide
+// (a bot short of gold also takes corpse loot) or whose top level asks more is no stop of the line's catch-up; the next
+// plan builds the circuit at the raised skill
+inline void KeepSkinnableAtSkill(std::vector<Node>& stops, Gatherer const& bot)
+{
+    SkillValue const* skill = bot.Find(SKINNING);
+    std::erase_if(stops,
+                  [skill](Node const& node)
+                  {
+                      return node.kind != StopKind::Creature || node.creature.hide.empty() || !skill ||
+                             skill->value < SkillPath::SkinRequirement(HideOf(node).creatureLevel);
+                  });
 }
 
 // A kill's XP in value units (the planner's value is XP): none at or below the bot's grey level
@@ -509,23 +579,26 @@ inline Verdict JudgeNode(Seen const& seen, Gatherer const& bot)
     return {false, atFeet ? PassCause::DetourTooLong : PassCause::NotWorthIt, net};
 }
 
-// A skinnable corpse (WR.14): skinned when the hide pays (SkinPays); in a fight, without room or above the skill it is
-// no pass (judged again after the fight; its cause says which); at a refused place it is too dangerous, else the
-// hide is not worth it. A bot without skinning has no cause
-inline Verdict JudgeHide(Hide const& hide, Gatherer const& bot, bool inCombat, std::uint32_t freeSlots)
+// A skinnable corpse (WR.14): skinned when the hide pays (SkinPays); in a fight, above the skill or without room for
+// its take (TakeRoom: nothing could be pushed out, economy EC5) it is no pass (judged again after the fight; its cause
+// says which); at a refused place it is too dangerous, else the hide is not worth it. A bot without skinning has no
+// cause
+inline Verdict JudgeHide(Hide const& hide, Gatherer const& bot, bool inCombat, Room const& room)
 {
     SkillValue const* skill = bot.Find(SKINNING);
     std::uint32_t const required = SkillPath::SkinRequirement(hide.creatureLevel);
     if (!skill || !skill->value)
         return {};
-    if (inCombat || !freeSlots || skill->value < required)
-        return {false, inCombat ? PassCause::Fight : !freeSlots ? PassCause::NoRoom : PassCause::AboveSkill, 0.0};
+    if (inCombat || skill->value < required)
+        return {false, inCombat ? PassCause::Fight : PassCause::AboveSkill, 0.0};
+    double const worth = HideWorth(hide, bot);
+    if (TakeRoom(room, worth) == RoomFor::None)
+        return {false, PassCause::NoRoom, 0.0};
     double const minuteCost = Materials::MinuteCost(hide.risk, bot.rates);
     if (minuteCost < 0.0)
         return {false, PassCause::TooDangerous, REFUSED};
-    double const net =
-        YieldsWorth(hide.yields, bot.rates) + SkillPointWorth(*skill, required, bot) - SKIN_MINUTES * minuteCost;
-    bool const take = SkinPays(hide, bot, inCombat, freeSlots);
+    double const net = worth - SKIN_MINUTES * minuteCost;
+    bool const take = SkinPays(hide, bot, inCombat, room);
     return {take, take ? PassCause::None : PassCause::NotWorthIt, net};
 }
 
@@ -584,9 +657,25 @@ inline void ApplySight(std::vector<Node>& nodes, std::vector<std::uint32_t> cons
             node.share = 0.0f;
 }
 
-// The bag fill above which gathering ends (the loot pipeline stores nothing above it, StoreLootAction) and no circuit
-// is planned (professions WPC9, DECISIONS WPC.12)
+// The bag fill above which no lap is planned (professions WPC9, DECISIONS WPC.12): a lap needs room for its expected
+// yield. Since economy EC5 (DECISIONS EC.11) it is the lap's alone: a single take asks TakeRoom, a running gather
+// status ends at NoSlotFree
 constexpr std::uint32_t BAG_LIMIT_PERCENT = 80;
+
+// No general slot is free: the "bag space" value (BagUsedPercent, truncated) reads 100 only then. A running gather
+// status ends and an earning waits here (EC5); a single take may still stack or push out (TakeRoom)
+constexpr bool NoSlotFree(std::uint32_t usedPercent) { return usedPercent >= 100; }
+
+// How long a bot's read of what its full bags may push out stands (EC5): the read walks the bags, the pass-by asks at
+// every look
+constexpr std::uint32_t PUSH_OUT_MEMO_MS = 5000;
+
+struct PushOutMemo
+{
+    PushOut value;
+    std::uint32_t atMs{0};
+    bool known{false};
+};
 
 // The used share of the general slots, truncated as the "bag space" value gives it; 0 without slots
 inline std::uint32_t BagUsedPercent(std::uint32_t slots, std::uint32_t free)
@@ -712,6 +801,8 @@ struct Passes
     std::array<PassEntry, PASS_RING> ring{};
     std::size_t next{0};
     PassTally counted{};
+    // EC5: what the bot's full bags may push out, as last read (Flush resets it; the next read rebuilds it)
+    PushOutMemo pushOut{};
 
     PassEntry const& Judge(std::uint64_t target, Verdict const& verdict, float detourYards, std::uint16_t skill = 0,
                            std::uint32_t freeSlots = 0, std::uint16_t hostiles = 0)
@@ -1033,9 +1124,12 @@ inline Circuit BuildCircuit(Planner::QuestPlan::Point const& anchor, std::vector
 // expected (the engine's chance x take x laps, at most the skill's room; a skinned hide's as a node's), the kills'
 // XP (none for grey) and the stops' mean risk. A stop's take is the circuit's (WPC27b: its part of its pool's live
 // nodes), its share without one. An empty circuit is no option (id 0); one of kills without a skin asks no skill
-// (skill 0)
+// (skill 0). line (economy EC6a): the option of that gathering line, its skill, requirement and points the line's
+// alone, so each lagging line is a candidate of its own, its target and place the line's first usable stop (none:
+// no option) and its walk the circuit's loop begun at that stop (the executor runs a circuit only from its target);
+// 0: the skill of the first usable stop
 inline Planner::Goals::GatherNode CircuitOption(Circuit const& circuit, std::vector<Node> const& nodes,
-                                                Gatherer const& bot, std::uint32_t map)
+                                                Gatherer const& bot, std::uint32_t map, std::uint16_t line = 0)
 {
     Planner::Goals::GatherNode option;
     float const laps = static_cast<float>(std::max(circuit.laps, 1u));
@@ -1064,6 +1158,8 @@ inline Planner::Goals::GatherNode CircuitOption(Circuit const& circuit, std::vec
     };
     auto const addPoints = [&](std::uint16_t skill, std::uint32_t required, double share)
     {
+        if (line && skill != line)
+            return;
         SkillValue const* value = bot.Find(skill);
         double const chance = ExpectedPoints(*value, required, bot.server) * share;
         auto const entry =
@@ -1078,6 +1174,8 @@ inline Planner::Goals::GatherNode CircuitOption(Circuit const& circuit, std::vec
             option.required = static_cast<std::uint16_t>(std::min<std::uint32_t>(required, UINT16_MAX));
         }
     };
+    bool placed = false;  // the target taken: the first usable stop, of the line when one is given
+    std::size_t placedAt = 0;
     for (std::size_t index = 0; index < circuit.stops.size(); ++index)
     {
         std::uint32_t const stop = circuit.stops[index];
@@ -1089,10 +1187,13 @@ inline Planner::Goals::GatherNode CircuitOption(Circuit const& circuit, std::vec
         if (at == nodes.end() || !Usable(*at, bot))
             continue;
         Node const& node = *at;
-        if (!counted)
+        if (!placed &&
+            (!line || (node.kind == StopKind::Creature ? line == SKINNING && Skins(node, bot) : node.skill == line)))
         {
             option.id = stop;
             option.place = {map, node.at.x, node.at.y, node.at.z};
+            placed = true;
+            placedAt = index;
         }
         ++counted;
         double const share = index < circuit.takes.size() ? std::clamp(circuit.takes[index], 0.0f, 1.0f)
@@ -1115,7 +1216,7 @@ inline Planner::Goals::GatherNode CircuitOption(Circuit const& circuit, std::vec
         levels += node.risk.levelsAbove;
         elite += node.risk.eliteShare;
     }
-    if (!counted)
+    if (!counted || !placed)
         return {};
     double skillPoints = 0.0;
     for (auto const& [skillId, expected] : points)
@@ -1133,6 +1234,7 @@ inline Planner::Goals::GatherNode CircuitOption(Circuit const& circuit, std::vec
     option.levelsAbove = static_cast<float>(levels / static_cast<double>(counted));
     option.eliteShare = static_cast<float>(elite / static_cast<double>(counted));
     option.stops = circuit.stops;
+    std::rotate(option.stops.begin(), option.stops.begin() + static_cast<std::ptrdiff_t>(placedAt), option.stops.end());
     option.laps = std::max(circuit.laps, 1u);
     option.takes = static_cast<float>(takes * laps);
     option.units = static_cast<float>(units * laps);

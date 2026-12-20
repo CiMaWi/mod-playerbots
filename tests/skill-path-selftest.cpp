@@ -17,6 +17,7 @@
 // market for each random world's items). AH11g: a product nobody lists priced by its first lot (CheckFirstLot).
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
@@ -26,11 +27,13 @@
 #include <iterator>
 #include <map>
 #include <memory>
+#include <optional>
 #include <random>
 #include <set>
 #include <sstream>
 #include <string>
 #include <tuple>
+#include <type_traits>
 #include <vector>
 
 #include "ItemWorthRules.h"
@@ -288,6 +291,450 @@ std::string Describe(Path const& path)
     return out.str();
 }
 
+// ---- logic cost LG20: one climb per skill against a climb per milestone (the old way), field for field ----
+struct EachTally
+{
+    int paths = 0;            // weighs held against the old way
+    int equal = 0;            // of them, the same Path field for field
+    int mutantDiffers = 0;    // weighs whose mutant (the capped last skill-ups left out) differs from the old way
+    int cappedLast = 0;       // stretches the mutant gets wrong: their last skill-up stops inside the farthest's
+    int boundary = 0;         // nearer stretches the mutant gets right: the farthest climb's skill-up ends at them
+    int rankAtMilestone = 0;  // nearer stretches at whose end the farthest climb buys a rank
+    int ranks = 0;            // stretches that buy a rank
+    int tools = 0;            // stretches that get a tool on the way
+    int eight = 0;            // skills weighed at MAX_STRETCHES milestones
+    int climbs = 0;           // weighs of a bot with a session's climb (PathBot::climbs) or any stretch
+    int twoSkills = 0;        // weighs with stretches of two skills or more
+    std::map<Reason, int> blocked;  // nearer stretches blocked below a farther milestone, by reason
+    int bigWeighs = 0;              // weighs over the recipe index dump (a reading, no check): their times
+    double sharedSeconds = 0.0;
+    double eachSeconds = 0.0;
+};
+EachTally eachTally;
+constexpr std::size_t BIG_INDEX = 1000;  // recipes: the dump's index, not a generated world
+
+template <class T>
+void Same(std::string& diff, std::string const& where, T const& a, T const& b)
+{
+    if (!diff.empty())
+        return;
+    bool same = a == b;
+    if constexpr (std::is_floating_point_v<T>)
+        same = same || (std::isnan(a) && std::isnan(b));
+    if (!same)
+        diff = where;
+}
+
+std::string StretchDiff(Stretch const& a, Stretch const& b)
+{
+    std::string diff;
+    Same(diff, "skill", a.skill, b.skill);
+    Same(diff, "from", a.from, b.from);
+    Same(diff, "to", a.to, b.to);
+    Same(diff, "milestone", a.milestone, b.milestone);
+    Same(diff, "milestoneId", a.milestoneId, b.milestoneId);
+    Same(diff, "brings.useSoon", a.brings.useSoon, b.brings.useSoon);
+    Same(diff, "brings.recipesHeld", a.brings.recipesHeld, b.brings.recipesHeld);
+    Same(diff, "brings.access", a.brings.access, b.brings.access);
+    Same(diff, "brings.income", a.brings.income, b.brings.income);
+    Same(diff, "cost.materials", a.cost.materials, b.cost.materials);
+    Same(diff, "cost.time", a.cost.time, b.cost.time);
+    Same(diff, "cost.fees", a.cost.fees, b.cost.fees);
+    Same(diff, "copper", a.copper, b.copper);
+    Same(diff, "minutes", a.minutes, b.minutes);
+    Same(diff, "nearness", a.nearness, b.nearness);
+    Same(diff, "netWorth", a.netWorth, b.netWorth);
+    Same(diff, "perMinute", a.perMinute, b.perMinute);
+    Same(diff, "reason", a.reason, b.reason);
+    Same(diff, "blockedAt", a.blockedAt, b.blockedAt);
+    Same(diff, "steps", a.steps.size(), b.steps.size());
+    for (std::size_t at = 0; diff.empty() && at < a.steps.size(); ++at)
+    {
+        PathStep const& left = a.steps[at];
+        PathStep const& right = b.steps[at];
+        std::string const step = "steps[" + std::to_string(at) + "].";
+        Same(diff, step + "kind", left.kind, right.kind);
+        Same(diff, step + "id", left.id, right.id);
+        Same(diff, step + "from", left.from, right.from);
+        Same(diff, step + "to", left.to, right.to);
+        Same(diff, step + "casts", left.casts, right.casts);
+        Same(diff, step + "copper", left.copper, right.copper);
+        Same(diff, step + "minutes", left.minutes, right.minutes);
+        Same(diff, step + "value", left.value, right.value);
+        Same(diff, step + "zone", left.zone, right.zone);
+    }
+    return diff;
+}
+
+// The first field two paths differ in; empty: the same Path, field for field (doubles to the bit)
+std::string PathDiff(Path const& a, Path const& b)
+{
+    std::string diff;
+    Same(diff, "version", a.version, b.version);
+    Same(diff, "weighed", a.weighed.size(), b.weighed.size());
+    for (std::size_t at = 0; diff.empty() && at < a.weighed.size(); ++at)
+        if (std::string const stretch = StretchDiff(a.weighed[at], b.weighed[at]); !stretch.empty())
+            diff = "weighed[" + std::to_string(at) + "]." + stretch;
+    Same(diff, "chosen", a.chosen, b.chosen);
+    Same(diff, "reason", a.reason, b.reason);
+    Same(diff, "needs", a.needs.size(), b.needs.size());
+    for (std::size_t at = 0; diff.empty() && at < a.needs.size(); ++at)
+    {
+        std::string const need = "needs[" + std::to_string(at) + "].";
+        Same(diff, need + "kind", a.needs[at].kind, b.needs[at].kind);
+        Same(diff, need + "spell", a.needs[at].spell, b.needs[at].spell);
+        Same(diff, need + "copper", a.needs[at].copper, b.needs[at].copper);
+        Same(diff, need + "item", a.needs[at].item, b.needs[at].item);
+    }
+    Same(diff, "wants", a.wants.size(), b.wants.size());
+    for (std::size_t at = 0; diff.empty() && at < a.wants.size(); ++at)
+    {
+        std::string const want = "wants[" + std::to_string(at) + "].";
+        Same(diff, want + "item", a.wants[at].item, b.wants[at].item);
+        Same(diff, want + "count", a.wants[at].count, b.wants[at].count);
+        Same(diff, want + "worthEach", a.wants[at].worthEach, b.wants[at].worthEach);
+    }
+    Same(diff, "queue", a.queue.size(), b.queue.size());
+    for (std::size_t at = 0; diff.empty() && at < a.queue.size(); ++at)
+    {
+        Craft const& left = a.queue[at];
+        Craft const& right = b.queue[at];
+        std::string const craft = "queue[" + std::to_string(at) + "].";
+        Same(diff, craft + "spell", left.spell, right.spell);
+        Same(diff, craft + "casts", left.casts, right.casts);
+        Same(diff, craft + "forSkill", left.forSkill, right.forSkill);
+        Same(diff, craft + "source", left.source, right.source);
+        Same(diff, craft + "forSale", left.forSale, right.forSale);
+        Same(diff, craft + "copperEach", left.copperEach, right.copperEach);
+        Same(diff, craft + "other", left.other, right.other);
+    }
+    Same(diff, "second.craft", a.second.craft, b.second.craft);
+    Same(diff, "second.gatherer", a.second.gatherer, b.second.gatherer);
+    Same(diff, "second.take", a.second.take, b.second.take);
+    Same(diff, "second.reason", a.second.reason, b.second.reason);
+    Same(diff, "second.craftWorth", a.second.craftWorth, b.second.craftWorth);
+    Same(diff, "second.gathererWorth", a.second.gathererWorth, b.second.gathererWorth);
+    Same(diff, "second.brings.useSoon", a.second.brings.useSoon, b.second.brings.useSoon);
+    Same(diff, "second.brings.recipesHeld", a.second.brings.recipesHeld, b.second.brings.recipesHeld);
+    Same(diff, "second.brings.access", a.second.brings.access, b.second.brings.access);
+    Same(diff, "second.brings.income", a.second.brings.income, b.second.brings.income);
+    Same(diff, "second.money", a.second.money, b.second.money);
+    Same(diff, "materials", a.materials.size(), b.materials.size());
+    for (std::size_t at = 0; diff.empty() && at < a.materials.size(); ++at)
+    {
+        Material const& left = a.materials[at];
+        Material const& right = b.materials[at];
+        std::string const material = "materials[" + std::to_string(at) + "].";
+        Same(diff, material + "item", left.item, right.item);
+        Same(diff, material + "used", left.used, right.used);
+        Same(diff, material + "wanted", left.wanted, right.wanted);
+        Same(diff, material + "copperEach", left.copperEach, right.copperEach);
+        Same(diff, material + "skill", left.skill, right.skill);
+        Same(diff, material + "dueSkill", left.dueSkill, right.dueSkill);
+        Same(diff, material + "source", left.source, right.source);
+        Same(diff, material + "via", left.via, right.via);
+        Same(diff, material + "otherCopperEach", left.otherCopperEach, right.otherCopperEach);
+        Same(diff, material + "paidCopperEach", left.paidCopperEach, right.paidCopperEach);
+    }
+    Same(diff, "useWorth", a.useWorth, b.useWorth);
+    Same(diff, "foodUnits", a.foodUnits, b.foodUnits);
+    Same(diff, "session", a.session.size(), b.session.size());
+    for (std::size_t at = 0; diff.empty() && at < a.session.size(); ++at)
+    {
+        SessionRules::SkillState const& left = a.session[at];
+        SessionRules::SkillState const& right = b.session[at];
+        std::string const state = "session[" + std::to_string(at) + "].";
+        Same(diff, state + "skill", left.skill, right.skill);
+        Same(diff, state + "value", left.value, right.value);
+        Same(diff, state + "max", left.max, right.max);
+        Same(diff, state + "reference", left.reference, right.reference);
+        Same(diff, state + "nodesAboveShare", left.nodesAboveShare, right.nodesAboveShare);
+        Same(diff, state + "crafter", left.crafter, right.crafter);
+        Same(diff, state + "productLevelGap", left.productLevelGap, right.productLevelGap);
+    }
+    return diff;
+}
+
+// ---- logic cost LG21: the index's tables and the second profession's subset, against the old ways ----
+struct TablesTally
+{
+    int paths = 0;          // weighs held over the index's tables
+    int equal = 0;          // of them, the same Path field for field as the weigher's own tables
+    int sharedEqual = 0;    // a second weigher over the same tables object: the same Path
+    int staleDiffers = 0;   // weighs whose out-of-date tables (the mutant) differ
+    int second = 0;         // states that weigh a second profession (a fresh craft, and gatherers at their first point)
+    int secondEqual = 0;    // of them, the same stretches for the skills read as the full weigh gives
+    int narrowDiffers = 0;  // states whose subset weighed without the bot's full skill set (the mutant) differs
+    int gatherers[4] = {0, 0, 0, 0};  // second weighs with 0, 1, 2 and 3 gatherers
+    int held = 0;                     // of them, with other skills held beside the ones read
+};
+TablesTally tablesTally;
+
+// The stretches of the skills read, from a Path, a Chosen reason read as Open (what FreshOf does)
+std::vector<Stretch> StretchesOf(Path const& path, std::vector<std::uint16_t> const& skills)
+{
+    std::vector<Stretch> stretches;
+    for (Stretch const& stretch : path.weighed)
+        if (std::find(skills.begin(), skills.end(), stretch.skill) != skills.end())
+        {
+            stretches.push_back(stretch);
+            if (stretches.back().reason == Reason::Chosen)
+                stretches.back().reason = Reason::Open;
+        }
+    return stretches;
+}
+
+std::string StretchesDiff(std::vector<Stretch> const& a, std::vector<Stretch> const& b)
+{
+    if (a.size() != b.size())
+        return "stretches " + std::to_string(a.size()) + " against " + std::to_string(b.size());
+    for (std::size_t at = 0; at < a.size(); ++at)
+        if (std::string const diff = StretchDiff(a[at], b[at]); !diff.empty())
+            return "stretch " + std::to_string(at) + ": " + diff;
+    return {};
+}
+
+// LG21 item 1: a weigh over the index's tables, and a second weigher over the same tables object, against the weigher's
+// own tables; and the mutant, tables out of date (the recipes' spell order and the node groups' order reversed)
+void CheckTables(Path const& path, PathBot const& bot, PathWorld const& world)
+{
+    PathWorld shared = world;
+    shared.tables = std::make_shared<Tables const>(IndexTables(world.index));
+    Path const first = Weigher(bot, shared).Weigh();
+    Path const again = Weigher(bot, shared).Weigh();
+    std::string const diff = PathDiff(first, path);
+    ++tablesTally.paths;
+    tablesTally.equal += diff.empty();
+    tablesTally.sharedEqual += PathDiff(again, path).empty();
+    Check(diff.empty(), "LG21: the index's tables weigh as the weigher's own (level " + std::to_string(bot.level) +
+                            ", fault " + std::to_string(static_cast<int>(world.fault)) + "): " + diff);
+    Check(PathDiff(again, path).empty(), "LG21: a second weigher over the same tables weighs the same");
+    auto stale = std::make_shared<Tables>(*shared.tables);
+    for (auto& [skill, positions] : stale->recipesOf)
+        std::reverse(positions.begin(), positions.end());
+    for (auto& [skill, groups] : stale->nodesOf)
+    {
+        std::reverse(groups.begin(), groups.end());
+        for (Tables::NodeGroup& group : groups)
+            std::reverse(group.rows.begin(), group.rows.end());
+    }
+    shared.tables = stale;
+    tablesTally.staleDiffers += !PathDiff(Weigher(bot, shared).Weigh(), path).empty();
+}
+
+// LG21 item 2: the second profession's weigh. The bot plus a craft it does not hold and, by the state's turn, none, one
+// or several gatherers at their first point (SecondOf's `fresh`): only those skills' stretches weighed, against the
+// full weigh's stretches of those skills; and the mutant, the same over a bot without its other skills
+void CheckSecond(PathBot const& bot, PathWorld const& world)
+{
+    std::set<std::uint16_t> gathered;
+    for (Recipes::NodeRow const& row : world.index.Nodes())
+        gathered.insert(row.skill);
+    std::set<std::uint16_t> crafts;
+    for (Recipes::Recipe const& recipe : world.index.Recipes())
+        if (!gathered.count(recipe.skill))
+            crafts.insert(recipe.skill);
+    if (crafts.empty())
+        return;
+    std::size_t const turn = static_cast<std::size_t>(tablesTally.second);
+    std::vector<std::uint16_t> read{*std::next(crafts.begin(), static_cast<std::ptrdiff_t>(turn % crafts.size()))};
+    std::size_t const gatherers = std::min<std::size_t>(turn % 4, gathered.size());
+    for (auto at = gathered.begin(); read.size() < 1 + gatherers; ++at)
+        read.push_back(*at);
+    // the bot as it stands before the second slot: none of the skills read held
+    PathBot fresh = bot;
+    fresh.skills.erase(std::remove_if(fresh.skills.begin(), fresh.skills.end(), [&read](SkillLevel const& level)
+                                      { return std::find(read.begin(), read.end(), level.skill) != read.end(); }),
+                       fresh.skills.end());
+    for (std::uint16_t const skill : read)
+        fresh.skills.push_back({skill, 1, 75});
+    Path const full = Weigher(fresh, world).Weigh();
+    Path const subset = Weigher(fresh, world).WeighOnly(read);
+    std::string const diff = StretchesDiff(StretchesOf(subset, read), StretchesOf(full, read));
+    ++tablesTally.second;
+    tablesTally.secondEqual += diff.empty();
+    ++tablesTally.gatherers[gatherers];
+    tablesTally.held += fresh.skills.size() > read.size();
+    Check(diff.empty(), "LG21: the second profession's subset weighs as the full weigh (level " +
+                            std::to_string(bot.level) + ", fault " + std::to_string(static_cast<int>(world.fault)) +
+                            "): " + diff);
+    PathBot narrow = fresh;
+    narrow.skills.erase(std::remove_if(narrow.skills.begin(), narrow.skills.end(), [&read](SkillLevel const& level)
+                                       { return std::find(read.begin(), read.end(), level.skill) == read.end(); }),
+                        narrow.skills.end());
+    tablesTally.narrowDiffers +=
+        !StretchesDiff(StretchesOf(Weigher(narrow, world).WeighOnly(read), read), StretchesOf(full, read)).empty();
+}
+
+// LG20's equality: a weigh against the old way (a climb per milestone, nothing kept across calls) in the same world
+// and fault, and the mutant (the capped last skill-ups left out), which must differ somewhere over the states
+void CheckEach(Path const& path, PathBot const& bot, PathWorld const& world)
+{
+    PathWorld old = world;
+    old.climb = ClimbWay::Each;
+    auto const started = std::chrono::steady_clock::now();
+    Path const reference = Weigher(bot, old).Weigh();
+    if (world.index.Recipes().size() > BIG_INDEX)
+    {
+        auto const between = std::chrono::steady_clock::now();
+        Path const again = Weigher(bot, world).Weigh();
+        auto const ended = std::chrono::steady_clock::now();
+        ++eachTally.bigWeighs;
+        eachTally.eachSeconds += std::chrono::duration<double>(between - started).count();
+        eachTally.sharedSeconds += std::chrono::duration<double>(ended - between).count();
+        Check(PathDiff(again, path).empty(), "LG20: a weigh over the dump repeats itself");
+    }
+    std::string const diff = PathDiff(path, reference);
+    ++eachTally.paths;
+    eachTally.equal += diff.empty();
+    Check(diff.empty(), "LG20: one climb per skill weighs as a climb per milestone (level " +
+                            std::to_string(bot.level) + ", fault " + std::to_string(static_cast<int>(world.fault)) +
+                            "): " + diff);
+    PathWorld mutant = world;
+    mutant.climb = ClimbWay::FarCap;
+    Path const cut = Weigher(bot, mutant).Weigh();
+    eachTally.mutantDiffers += !PathDiff(cut, reference).empty();
+    std::set<std::uint16_t> skills;
+    std::size_t run = 0;  // the stretches of the skill weighed so far
+    for (std::size_t at = 0; at < reference.weighed.size(); ++at)
+    {
+        Stretch const& stretch = reference.weighed[at];
+        skills.insert(stretch.skill);
+        std::size_t last = at;  // the skill's farthest stretch
+        while (last + 1 < reference.weighed.size() && reference.weighed[last + 1].skill == stretch.skill)
+            ++last;
+        run = at && reference.weighed[at - 1].skill == stretch.skill ? run + 1 : 1;
+        eachTally.eight += run == MAX_STRETCHES;
+        bool const nearer = last != at;
+        bool const wrong = at < cut.weighed.size() && !StretchDiff(cut.weighed[at], stretch).empty();
+        eachTally.cappedLast += wrong;
+        bool const blocked = stretch.reason == Reason::NoSource || stretch.reason == Reason::Locked ||
+                             stretch.reason == Reason::Level || stretch.reason == Reason::Bound;
+        eachTally.boundary += nearer && !wrong && !blocked && !stretch.steps.empty();
+        if (nearer && blocked)
+            ++eachTally.blocked[stretch.reason];
+        bool rank = false;
+        bool tool = false;
+        for (PathStep const& step : stretch.steps)
+        {
+            rank = rank || step.kind == StepKind::Rank;
+            tool = tool || step.kind == StepKind::Tool;
+        }
+        eachTally.ranks += rank;
+        eachTally.tools += tool;
+        if (nearer)
+            for (PathStep const& step : reference.weighed[last].steps)
+                if (step.kind == StepKind::Rank && step.from == stretch.to)
+                {
+                    ++eachTally.rankAtMilestone;
+                    break;
+                }
+    }
+    eachTally.climbs += bot.anyStretch || !bot.climbs.empty();
+    eachTally.twoSkills += skills.size() >= 2;
+    CheckTables(path, bot, world);
+    CheckSecond(bot, world);
+}
+
+// A weigh held against the old way (LG20)
+Path Weighed(PathBot const& bot, PathWorld const& world)
+{
+    Path path = Weigher(bot, world).Weigh();
+    CheckEach(path, bot, world);
+    return path;
+}
+
+void CheckEachCoverage()
+{
+    EachTally const& tally = eachTally;
+    auto const blocked = [](Reason reason)
+    {
+        auto const found = eachTally.blocked.find(reason);
+        return found == eachTally.blocked.end() ? 0 : found->second;
+    };
+    std::cout << "LG20 equality: " << tally.equal << " of " << tally.paths
+              << " weighs the same Path field for field as a climb per milestone; the mutant (capped last skill-ups "
+                 "left out) differs in "
+              << tally.mutantDiffers << " weighs, " << tally.cappedLast << " stretches; states: " << tally.boundary
+              << " nearer stretches ending at a skill-up's end, " << tally.rankAtMilestone
+              << " with a rank bought at their end, " << tally.ranks << " buying a rank, " << tally.tools
+              << " getting a tool, blocked below a farther milestone Locked " << blocked(Reason::Locked) << ", Level "
+              << blocked(Reason::Level) << ", NoSource " << blocked(Reason::NoSource) << ", Bound "
+              << blocked(Reason::Bound) << "; " << tally.eight << " skills at " << MAX_STRETCHES << " milestones, "
+              << tally.climbs << " weighs with a session's climb, " << tally.twoSkills << " with two skills or more\n";
+    double const weighs = std::max(tally.bigWeighs, 1);
+    std::cout << "LG20 reading over the dump's index: " << tally.bigWeighs << " weighs, one climb per skill "
+              << std::fixed << std::setprecision(2) << tally.sharedSeconds * 1000.0 / weighs
+              << " ms per weigh, a climb per milestone " << tally.eachSeconds * 1000.0 / weighs << " ms\n"
+              << std::defaultfloat << std::setprecision(6);
+    Check(tally.paths > 0 && tally.equal == tally.paths, "LG20: every weigh is the old way's Path");
+    Check(tally.mutantDiffers > 0, "LG20: the mutant (the capped last skill-ups left out) fails the equality");
+    Check(tally.boundary > 0, "LG20: the states hold a milestone at a skill-up's end");
+    Check(tally.rankAtMilestone > 0, "LG20: the states hold a rank bought at a nearer milestone");
+    Check(tally.tools > 0, "LG20: the states hold a tool got on the way");
+    for (Reason const reason : {Reason::Locked, Reason::Level, Reason::NoSource, Reason::Bound})
+        Check(blocked(reason) > 0, "LG20: the states hold a climb blocked below a farther milestone (reason " +
+                                       std::to_string(static_cast<int>(reason)) + ")");
+    Check(tally.eight > 0, "LG20: the states hold a skill at eight milestones");
+    Check(tally.climbs > 0, "LG20: the states hold a session's climb");
+    Check(tally.twoSkills > 0, "LG20: the states hold a bot with two skills");
+    TablesTally const& tables = tablesTally;
+    std::cout << "LG21 equality: " << tables.equal << " of " << tables.paths
+              << " weighs over the index's tables give the same Path field for field, " << tables.sharedEqual
+              << " of a second weigher over the same tables; out-of-date tables (the mutant) differ in "
+              << tables.staleDiffers << " weighs; " << tables.secondEqual << " of " << tables.second
+              << " second-profession weighs give the full weigh's stretches of the skills read (" << tables.held
+              << " beside other held skills; with 0, 1, 2, 3 gatherers: " << tables.gatherers[0] << ", "
+              << tables.gatherers[1] << ", " << tables.gatherers[2] << ", " << tables.gatherers[3]
+              << "); the subset over a bot without its other skills (the mutant) differs in " << tables.narrowDiffers
+              << "\n";
+    Check(tables.paths > 0 && tables.equal == tables.paths && tables.sharedEqual == tables.paths,
+          "LG21: every weigh over the index's tables is the weigher's own Path");
+    Check(tables.staleDiffers > 0, "LG21: out-of-date tables (the mutant) fail the equality");
+    Check(tables.second > 0 && tables.secondEqual == tables.second,
+          "LG21: every second-profession weigh gives the full weigh's stretches");
+    // the generated worlds have two gatherer skills at most (the fourth number of gatherers is the real index's)
+    for (int const count : {tables.gatherers[0], tables.gatherers[1], tables.gatherers[2]})
+        Check(count > 0, "LG21: the states hold a second weigh with none, one and several gatherers");
+    Check(tables.held > 0, "LG21: the states hold a second weigh beside other held skills");
+    Check(tables.narrowDiffers > 0,
+          "LG21: the subset without the bot's full skill set (the mutant) fails the equality");
+}
+
+// LG20's states the generated worlds do not reach, for the equality (Weighed): a locked rank below two milestones past
+// the cap, and milestones past the bound beside one within it
+void CheckEachEdges()
+{
+    constexpr std::uint32_t R_NEAR = 990101;    // a helm trained at 90 (past the first cap)
+    constexpr std::uint32_t R_FAR = 990102;     // one at 110
+    constexpr std::uint32_t R_IN = 990103;      // one at 290, within the bound
+    constexpr std::uint32_t R_PAST = 990104;    // one at 460, past it
+    constexpr std::uint32_t R_PASTER = 990105;  // one at 470
+    World world = HandWorld();
+    std::pair<std::uint32_t, std::uint32_t> const trained[] = {
+        {R_NEAR, 90}, {R_FAR, 110}, {R_IN, 290}, {R_PAST, 460}, {R_PASTER, 470}};
+    for (auto const& [spell, rank] : trained)
+    {
+        world.recipes.push_back(MakeRecipe(SMITH, spell, HELM, {{THREAD, 1}}, rank + 20, rank + 60, 1500));
+        Trainer(world.recipes.back(), rank, 100);
+    }
+    world.locked = {2019};  // Journeyman: the climb stops at 75
+    RecipeIndex const index = world.Index();
+    PathWorld const paths = WorldOf(index, world);
+    PathBot bot = HandBot();
+    bot.anyStretch = true;
+    bot.skills = {{SMITH, 70, 75}};
+    Path const locked = Weighed(bot, paths);
+    Stretch const* near = Find(locked, SMITH, 90);
+    Check(near && near->reason == Reason::Locked && Find(locked, SMITH, 110),
+          "LG20: a locked rank blocks a milestone below a farther one");
+    bot.skills = {{SMITH, 280, 300}};
+    Path const bound = Weighed(bot, paths);
+    Stretch const* past = Find(bound, SMITH, 460);
+    Check(past && past->reason == Reason::Bound && Find(bound, SMITH, 470) && Find(bound, SMITH, 290),
+          "LG20: milestones past the bound are Bound beside one within it");
+}
+
 // The craft errand's worth (WR14): the chosen stretch's net worth by the share of its craft casts the queue makes
 void CheckQueueWorth()
 {
@@ -376,7 +823,7 @@ void CheckSupply()
     cook.knownRecipes = {R_ROAST};
     cook.held = {{MEAT, 10}};
     cook.consumables = {{ROAST, 12, 0, 25.0f, FOOD_GROUP, true}};
-    Path const fed = Weigh(cook, paths);
+    Path const fed = Weighed(cook, paths);
     Check(fed.chosen == NONE && QueuedCasts(fed, R_ROAST, false) == 10 && fed.foodUnits == 10,
           "supply: a cook without a chosen stretch cooks its ten meat for its food (" + Describe(fed) + ")");
     Check(Near(fed.useWorth, 250.0) && Near(QueueWorth(fed), 250.0),
@@ -389,7 +836,7 @@ void CheckSupply()
     both.knownRecipes = {R_ROAST, R_CHARRED};
     both.held = {{MEAT, 10}, {WOLF_MEAT, 10}};
     both.consumables = {{ROAST, 12, 0, 25.0f, FOOD_GROUP, true}, {CHARRED, 12, 0, 25.0f, FOOD_GROUP, true}};
-    Path const shared = Weigh(both, paths);
+    Path const shared = Weighed(both, paths);
     Check(QueuedCasts(shared, R_CHARRED, false) == 10 && QueuedCasts(shared, R_ROAST, false) == 2 &&
               shared.foodUnits == 12,
           "supply: two foods share one gap of twelve (" + Describe(shared) + ")");
@@ -420,12 +867,12 @@ void CheckSupply()
     medic.knownRecipes = {R_BANDAGE};
     medic.held = {{CLOTH, 10}};
     medic.consumables = {{BANDAGE, 6, 0, 40.0f, HEAL_GROUP, false}};
-    Path const bandaged = Weigh(medic, paths);
+    Path const bandaged = Weighed(medic, paths);
     Check(QueuedCasts(bandaged, R_BANDAGE, false) == 6 && bandaged.foodUnits == 0,
           "supply: a first aider makes six bandages of its ten cloth (" + Describe(bandaged) + ")");
     PathBot tailor = medic;
     tailor.knownRecipes = {R_SHIRT};
-    Path const tailored = Weigh(tailor, paths);
+    Path const tailored = Weighed(tailor, paths);
     Check(tailored.queue.empty() && !MaterialOf(tailored, CLOTH),
           "supply: a tailor without first aid has no bandage claim and keeps no cloth for one");
 }
@@ -459,7 +906,7 @@ void CheckKnownAboveSkill()
     cook.knownRecipes = {R_STEW};
     cook.held = {{VULTURE, 2}, {EYE, 2}, {SNOUT, 2}};
     cook.consumables = {{STEW, 6, 0, 25.0f, FOOD_GROUP, true}};
-    Path const first = Weigh(cook, paths);
+    Path const first = Weighed(cook, paths);
     Check(QueuedCasts(first, R_STEW, false) == 2 && QueueWorth(first) > 0.0,
           "known above skill: the food claim queues a known recipe below its first rank (" + Describe(first) + ")");
 
@@ -700,7 +1147,7 @@ void CheckDropSources()
     Check(weighed.reason == Reason::Open && weighed.cost.materials > 0.0 && weighed.minutes > 0.0,
           "WR20a: with a drop row the tailor's stretch is weighed, its cloth at the kills' minutes");
     tailor.anyStretch = true;
-    Path const tailorPath = Weigh(tailor, WorldOf(dropped, tailoring));
+    Path const tailorPath = Weighed(tailor, WorldOf(dropped, tailoring));
     Material const* cloth = MaterialOf(tailorPath, LINEN);
     Check(tailorPath.chosen != NONE && cloth && cloth->source == static_cast<std::uint8_t>(Materials::Kind::Dropped) &&
               cloth->via == DROP_ZONE,
@@ -711,7 +1158,7 @@ void CheckDropSources()
     // a bot whose minute is worth twice as much counts the cloth at about twice the copper, so the cost is the time
     PathBot dear = tailor;
     dear.rates.minuteValue = tailor.rates.minuteValue * 2.0f;
-    Path const dearPath = Weigh(dear, WorldOf(dropped, tailoring));
+    Path const dearPath = Weighed(dear, WorldOf(dropped, tailoring));
     Material const* dearCloth = MaterialOf(dearPath, LINEN);
     std::cout << "  WPC15: looted linen wanted " << (cloth ? cloth->wanted : 0u) << " of " << (cloth ? cloth->used : 0u)
               << " at " << (cloth ? cloth->copperEach : 0u)
@@ -753,9 +1200,9 @@ void CheckDropSources()
     skinner.level = 15;
     skinner.side = killer.side;
     skinner.skills = {{SKINNER, 1, 75}};
-    Path const without = Weigh(skinner, WorldOf(skins, skinning));
+    Path const without = Weighed(skinner, WorldOf(skins, skinning));
     skinning.skinnables = met;
-    Path const with = Weigh(skinner, WorldOf(skins, skinning));
+    Path const with = Weighed(skinner, WorldOf(skins, skinning));
     auto const skinStretch = [](Path const& path)
     {
         return std::any_of(path.weighed.begin(), path.weighed.end(), [](Stretch const& stretch)
@@ -772,11 +1219,68 @@ void CheckDropSources()
     PathBot smith = HandBot();
     smith.side = Materials::SideBit(0);
     smith.anyStretch = true;  // a chosen stretch, so the path has materials
-    Path const before = Weigh(smith, WorldOf(plain, hand));
-    Path const after = Weigh(smith, WorldOf(withDrops, hand));
+    Path const before = Weighed(smith, WorldOf(plain, hand));
+    Path const after = Weighed(smith, WorldOf(withDrops, hand));
     Check(Describe(before) == Describe(after) && MaterialsOf(before) == MaterialsOf(after) && !before.materials.empty(),
           "WR20a: nothing changes for a bot whose materials had sources: " + Describe(after) + " | " +
               MaterialsOf(before) + "| " + MaterialsOf(after));
+}
+
+// Economy EC20: a recipe taught only by an item no vendor sells is learnable at the item's typical price at the house,
+// and the path's need names that item (the auction buy list's recipe line buys it). Controls: without a price at the
+// house nobody can learn it; a vendor-sold item keeps the vendor's price whatever the house asks
+void CheckAuctionRecipes()
+{
+    constexpr std::uint32_t PATTERN = 9500;
+    constexpr std::uint32_t LISTED = 150;
+    World world = HandWorld();
+    Recipe& helm = world.recipes[5];
+    helm.acquire = 0;
+    helm.trainers = 0;
+    helm.trainerCopper = 0;
+    helm.trainerRank = 0;
+    helm.items = {{PATTERN, 0, 400}};
+    world.items.push_back(Fact(PATTERN));
+    // a trainer's recipe at 125, the milestone the climb from 100 makes for
+    world.recipes.push_back(MakeRecipe(SMITH, 9003, 9993, {{THREAD, 1}}, 140, 180, 1500));
+    Trainer(world.recipes.back(), 125, 100);
+    world.items.push_back(Fact(9993));
+    RecipeIndex const index = world.Index();
+    auto snapshot = std::make_shared<AuctionIndex::Snapshot>();
+    snapshot->items[PATTERN].typical.unitPrice = LISTED;
+    snapshot->items[PATTERN].typical.basis = AuctionIndex::PriceBasis::Offers;
+    PathBot bot = HandBot();
+    bot.skills = {{SMITH, 100, 150}, {MINER, 100, 150}};
+    bot.anyStretch = true;
+    auto const helmOption = [](Weigher const& weigher) -> std::optional<Option>
+    {
+        for (Option const& option : weigher.Options(SMITH, 100))
+            if (option.id == R_HELM)
+                return option;
+        return std::nullopt;
+    };
+
+    PathWorld bare = WorldOf(index, world);
+    Check(!helmOption(Weigher(bot, bare)), "control: without a price at the house the pattern's recipe has no source");
+    PathWorld listed = WorldOf(index, world);
+    listed.market = Market::View{snapshot, {}, {}, {}};
+    std::optional<Option> const bought = helmOption(Weigher(bot, listed));
+    Check(bought && bought->learn == R_HELM && bought->fee == LISTED,
+          "EC20: the pattern only the house lists is learned at its typical price (150)");
+    Path const path = Weigh(bot, listed);
+    auto const need = std::find_if(path.needs.begin(), path.needs.end(),
+                                   [](Purchase const& purchase) { return purchase.spell == R_HELM; });
+    std::cout << "  EC20 path " << Describe(path) << '\n';
+    Check(need != path.needs.end() && need->kind == StepKind::Learn && need->item == PATTERN && need->copper == LISTED,
+          "EC20: the path's need names the pattern at the house's price: " + Describe(path));
+
+    World sold = world;
+    sold.recipes[5].items = {{PATTERN, 1, 400}};
+    RecipeIndex const soldIndex = sold.Index();
+    PathWorld vendor = WorldOf(soldIndex, sold);
+    vendor.market = Market::View{snapshot, {}, {}, {}};
+    std::optional<Option> const shop = helmOption(Weigher(bot, vendor));
+    Check(shop && shop->fee == 400, "control: a vendor-sold pattern keeps the vendor's price (400), not the house's");
 }
 
 void CheckHand()
@@ -845,20 +1349,20 @@ void CheckHand()
     Trainer(useWorld.recipes[2], 10, 50);
     RecipeIndex const useIndex = useWorld.Index();
     PathWorld const usePaths = WorldOf(useIndex, useWorld);
-    Path const worth = Weigh(bot, usePaths);
+    Path const worth = Weighed(bot, usePaths);
     Stretch const* toBracers = Find(worth, SMITH, 10);
     Check(toBracers && toBracers->milestone == Milestone::Recipe && toBracers->milestoneId == R_BRACERS,
           "the bracers' recipe at 10 is a milestone");
     Check(worth.chosen != NONE && worth.weighed[worth.chosen].netWorth > 0.0, "1: a stretch worth more is taken");
     bot.uses = {{BRACERS, 0, 1.0f, 20}};
-    Path const little = Weigh(bot, usePaths);
+    Path const little = Weighed(bot, usePaths);
     Check(little.chosen == NONE && little.reason == Reason::NotWorthIt, "1: a stretch worth less is not taken");
 
     // the test constraint anypath (WR14b): the same bot takes the fastest climb, worth a minute per point, and weighs
     // at least the stretches it weighs without the constraint
     PathBot anyBot = bot;
     anyBot.anyStretch = true;
-    Path const any = Weigh(anyBot, usePaths);
+    Path const any = Weighed(anyBot, usePaths);
     bool fastest = any.chosen != NONE;
     bool perPoint = fastest;
     for (Stretch const& stretch : any.weighed)
@@ -877,8 +1381,8 @@ void CheckHand()
     RecipeIndex const dearIndex = dear.Index();
     PathWorld const dearPaths = WorldOf(dearIndex, dear);
     bot.uses = {{BRACERS, 0, 5000.0f, 20}};
-    Path const cheapPath = Weigh(bot, usePaths);
-    Path const dearPath = Weigh(bot, dearPaths);
+    Path const cheapPath = Weighed(bot, usePaths);
+    Path const dearPath = Weighed(bot, dearPaths);
     Stretch const* cheapStretch = Find(cheapPath, SMITH, 10);
     Stretch const* dearStretch = Find(dearPath, SMITH, 10);
     Check(cheapStretch && dearStretch && dearStretch->netWorth < cheapStretch->netWorth,
@@ -932,7 +1436,7 @@ void CheckHand()
     std::reverse(reversed.nodes.begin(), reversed.nodes.end());
     RecipeIndex const reversedIndex = reversed.Index();
     PathWorld const reversedPaths = WorldOf(reversedIndex, reversed);
-    Check(Describe(Weigh(bot, usePaths)) == Describe(Weigh(bot, reversedPaths)),
+    Check(Describe(Weighed(bot, usePaths)) == Describe(Weighed(bot, reversedPaths)),
           "10: the path does not depend on the order of the recipes");
 
     // a gatherer climbs on nodes: at 100 a node of skill 1 is grey, so mining at 100 needs a node above 0
@@ -963,7 +1467,7 @@ void CheckDependencies()
     smith.uses = {{AXE, 0, 5000.0f, 20}};
     RecipeIndex const index = world.Index();
     PathWorld const paths = WorldOf(index, world);
-    Path const plain = Weigh(smith, paths);
+    Path const plain = Weighed(smith, paths);
     std::cout << "a smith with 10 ore who knows the smelt and the bracers: " << Describe(plain) << "\n";
     bool const bracers = plain.chosen != NONE && plain.weighed[plain.chosen].skill == SMITH;
     Check(bracers, "11: the smith takes a bracers stretch toward the axe");
@@ -988,7 +1492,7 @@ void CheckDependencies()
     Check(bracers && !wantsBar && wantsOre, "11: the stretch wants ore, not the bars it smelts");
     PathWorld noExpand = WorldOf(index, world, Fault::NoExpand);
     bool controlBar = false;
-    for (Want const& wanted : Weigh(smith, noExpand).wants)
+    for (Want const& wanted : Weighed(smith, noExpand).wants)
         controlBar = controlBar || wanted.item == BAR;
     Check(controlBar, "11: the negative control (no expansion) wants bars, as before the review");
     // WR12: the path's materials are what the bot keeps: the ten held ore with the ore it still wants
@@ -1005,7 +1509,7 @@ void CheckDependencies()
     Check(ore && ore->used == 10 + oreWanted && ore->wanted == oreWanted && ore->copperEach > 0 && ore->dueSkill == 0,
           "13: the held ore and the ore still wanted are the path's material, due now");
     Check(!MaterialOf(plain, BAR), "13: bars the smith smelts itself and holds none of are no material");
-    Material const* controlOre = MaterialOf(Weigh(smith, WorldOf(index, world, Fault::WantsOnly)), ORE);
+    Material const* controlOre = MaterialOf(Weighed(smith, WorldOf(index, world, Fault::WantsOnly)), ORE);
     Check(controlOre && controlOre->used == controlOre->wanted,
           "13: the negative control (wants only) loses the held ore, as a counterexample shows");
 
@@ -1028,11 +1532,11 @@ void CheckDependencies()
     };
     tooled.tools = {};
     RecipeIndex const noSourceIndex = tooled.Index();
-    Path const noSource = Weigh(smith, WorldOf(noSourceIndex, tooled));
+    Path const noSource = Weighed(smith, WorldOf(noSourceIndex, tooled));
     Check(noSource.chosen == NONE, "12: a tool without a source keeps the bracers out of the path");
     tooled.tools = {{HAMMER, HAMMER_CATEGORY, HAMMER_COPPER}};
     RecipeIndex const soldIndex = tooled.Index();
-    Path const bought = Weigh(smith, WorldOf(soldIndex, tooled));
+    Path const bought = Weighed(smith, WorldOf(soldIndex, tooled));
     std::cout << "the same smith without a hammer, a vendor selling it: " << Describe(bought) << "\n";
     bool const needed = std::any_of(bought.needs.begin(), bought.needs.end(), [](Purchase const& purchase)
                                     { return purchase.kind == StepKind::Tool && purchase.spell == HAMMER; });
@@ -1041,7 +1545,7 @@ void CheckDependencies()
           "12: a vendor's tool is bought once, at its price, as a step and a need");
     PathBot holds = smith;
     holds.categoriesHeld = {HAMMER_CATEGORY};
-    Check(Describe(Weigh(holds, WorldOf(soldIndex, tooled))) == Describe(plain),
+    Check(Describe(Weighed(holds, WorldOf(soldIndex, tooled))) == Describe(plain),
           "12: with the hammer held the path is the one without tools");
     // made: a smith recipe of its own makes the hammer from a stone (grey at 20: no skill point of its own)
     Recipe hammer = MakeRecipe(SMITH, R_HAMMER, HAMMER, {{STONE, 1}}, 5, 15, 1500);
@@ -1052,7 +1556,7 @@ void CheckDependencies()
     maker.knownRecipes.push_back(R_HAMMER);
     maker.held.push_back({STONE, 1});
     RecipeIndex const madeIndex = tooled.Index();
-    Path const made = Weigh(maker, WorldOf(madeIndex, tooled));
+    Path const made = Weighed(maker, WorldOf(madeIndex, tooled));
     std::cout << "the same smith making its hammer from a stone: " << Describe(made) << "\n";
     bool hammerFirst = false;
     for (std::size_t i = 0; i < made.queue.size(); ++i)
@@ -1063,7 +1567,7 @@ void CheckDependencies()
               std::none_of(made.needs.begin(), made.needs.end(),
                            [](Purchase const& purchase) { return purchase.kind == StepKind::Tool; }),
           "12: a made tool is a cast before the casts that need it, no purchase");
-    Check(Weigh(maker, WorldOf(madeIndex, tooled, Fault::ToolFree)).chosen != NONE,
+    Check(Weighed(maker, WorldOf(madeIndex, tooled, Fault::ToolFree)).chosen != NONE,
           "12: the negative control crafts without the tool");
 }
 
@@ -1120,7 +1624,7 @@ void CheckDisenchantOutlet()
     PathBot enchanter = HandBot();
     enchanter.skills = {{ENCHANTER, 1, 75}};
     enchanter.anyStretch = true;
-    Path const enchanting = Weigh(enchanter, paths);
+    Path const enchanting = Weighed(enchanter, paths);
     Material const* dust = MaterialOf(enchanting, DUST);
     Check(dust && dust->copperEach > 0, "an enchanter's path climbs on the dust of its own gear, at its cost");
     Check(keptForDisenchant(enchanting, 94),
@@ -1130,7 +1634,7 @@ void CheckDisenchantOutlet()
     PathBot tailor = HandBot();
     tailor.skills = {{TAILOR, 1, 75}};
     tailor.anyStretch = true;
-    Path const tailoring = Weigh(tailor, paths);
+    Path const tailoring = Weighed(tailor, paths);
     Check(!MaterialOf(tailoring, DUST) && !keptForDisenchant(tailoring, 94),
           "a non-enchanter's path uses no dust, so it sells the same green");
     std::cout << "disenchant outlet: enchanter dust " << (dust ? dust->copperEach : 0) << " c each, "
@@ -1219,7 +1723,7 @@ void CheckScrollClaims()
     snapshot->items[SCROLL].record = {10.0, 24.0};
     PathWorld sells = WorldOf(index, world);
     sells.market = Market::View{snapshot, {}, {}, {}};
-    Path const path = Weigh(bot, sells);
+    Path const path = Weighed(bot, sells);
     std::map<std::uint32_t, std::uint64_t> taken;
     bool scrollCast = false;
     for (Craft const& craft : path.queue)
@@ -1250,7 +1754,7 @@ void CheckScrollClaims()
     World taught = world;
     Trainer(taught.recipes[0], 1, 100);
     RecipeIndex const taughtIndex = taught.Index();
-    Path const learning = Weigh(learner, WorldOf(taughtIndex, taught));
+    Path const learning = Weighed(learner, WorldOf(taughtIndex, taught));
     bool learnsSpell = false;
     bool learnsKey = false;
     for (Stretch const& stretch : learning.weighed)
@@ -1334,7 +1838,7 @@ void CheckScrollFirstLot()
                 scroll = option.value;
                 both = true;
             }
-        Path const path = Weigh(bot, paths);
+        Path const path = Weighed(bot, paths);
         bool scrollStep = false;
         if (path.chosen != NONE)
             for (PathStep const& step : path.weighed[path.chosen].steps)
@@ -1368,7 +1872,7 @@ void CheckScrollFirstLot()
     PathWorld paths = WorldOf(index, world, Fault::None);
     paths.market = Market::View{snapshot, {}, LiveAuctionConfig(), {}};
     paths.own.drawId = 1;
-    Path const flushPath = Weigh(flush, paths);
+    Path const flushPath = Weighed(flush, paths);
     Material const* const kept = MaterialOf(flushPath, DUST);
     std::uint32_t const neutral = kept ? kept->copperEach : 0;
     std::uint32_t const paid = kept ? kept->paidCopperEach : 0;
@@ -1443,6 +1947,143 @@ void CheckSaleClaim()
     Check(starved, "control sale_first: the sale takes the use's bars (caught)");
     Check(std::any_of(loss.begin(), loss.end(), [](Craft const& craft) { return craft.forSale; }),
           "control sale_at_loss: a chain for sale where the bars fetch more (caught)");
+}
+
+// Economy EC19 (EC.13, EC.14): a craft for sale makes what buyers want. Ninety bars held; a bag (three bars) buyers
+// asked for and found no lot of, a pouch (one bar) others list and nobody buys or asks for (w7's cooked food). (a) bags
+// for sale, a lot of the four units asked for, priced at the asks' median limit; no pouch. Control asks_blind (today's
+// rule): the pouch is made at its standing price. (b) the lot stays within MAX_LOT where the asks ask for more. (c)
+// none where the asks offered less than the bars cost. (d) a pouch sold in the window is made without an ask. (e)
+// offers within the asks' limits answer them: no bag; dearer offers leave them open. (f) a bag that sold under its
+// bars' cost while asks stand is made at the asks, a lot of the units asked (control asks_blind: the typical price
+// alone, none)
+void CheckSaleAsks()
+{
+    constexpr std::uint32_t BAG = 9306;
+    constexpr std::uint32_t R_BAG = 9305;
+    constexpr std::uint32_t POUCH = 9308;
+    constexpr std::uint32_t R_POUCH = 9307;
+    World world = HandWorld();
+    world.recipes.push_back(MakeRecipe(SMITH, R_BAG, BAG, {{BAR, 3}}, 15, 50, 1000));
+    world.recipes.push_back(MakeRecipe(SMITH, R_POUCH, POUCH, {{BAR, 1}}, 15, 50, 1000));
+    world.items.push_back(Fact(BAG));
+    world.items.push_back(Fact(POUCH));
+    world.sell[BAG] = 5;
+    world.sell[POUCH] = 5;
+    world.sell[BAR] = 2;
+    RecipeIndex const index = world.Index();
+    PathBot bot = HandBot();
+    bot.knownRecipes = {R_BAG, R_POUCH};
+    bot.held = {{BAR, 90}};
+    // the bars priced at 100 and selling; the bag's asks (limits per unit, units in all); the pouch's sales
+    enum class Pouch
+    {
+        None,
+        Standing,
+        Sells
+    };
+    auto const marketOf = [&](std::vector<std::uint32_t> const& limits, std::uint32_t units, Pouch pouchState,
+                              std::uint32_t bagOffered = 0, std::uint32_t bagCheapest = 0, std::uint32_t bagSold = 0)
+    {
+        auto snapshot = std::make_shared<AuctionIndex::Snapshot>();
+        AuctionIndex::TypicalPrice& bar = snapshot->items[BAR].typical;
+        bar.unitPrice = 100;
+        bar.sample = 10;
+        bar.weight = 10.0;
+        snapshot->items[BAR].record = {10.0, 24.0};
+        if (!limits.empty())
+        {
+            AuctionIndex::UnmetAsks& asks = snapshot->items[BAG].unmet;
+            asks.asks = static_cast<std::uint32_t>(limits.size());
+            asks.units = units;
+            asks.limits = limits;
+            asks.topLimit = *std::max_element(limits.begin(), limits.end());
+        }
+        snapshot->items[BAG].offers.units = bagOffered;
+        snapshot->items[BAG].offers.auctions = bagOffered;
+        snapshot->items[BAG].offers.cheapestUnitBuyout = bagCheapest;
+        if (bagSold)
+        {
+            AuctionIndex::TypicalPrice& bag = snapshot->items[BAG].typical;
+            bag.unitPrice = bagSold;
+            bag.sample = 5;
+            bag.weight = 5.0;
+            bag.basis = AuctionIndex::PriceBasis::Sales;
+            snapshot->items[BAG].record = {5.0, 24.0};
+        }
+        if (pouchState != Pouch::None)
+        {
+            bool const sells = pouchState == Pouch::Sells;
+            AuctionIndex::TypicalPrice& pouch = snapshot->items[POUCH].typical;
+            pouch.unitPrice = sells ? 400 : 2000;
+            pouch.sample = sells ? 10 : 0;
+            pouch.weight = sells ? 10.0 : 0.0;
+            pouch.basis = sells ? AuctionIndex::PriceBasis::Sales : AuctionIndex::PriceBasis::Offers;
+            snapshot->items[POUCH].record = sells ? AuctionIndex::Record{10.0, 24.0} : AuctionIndex::Record{0.0, 1.0};
+        }
+        Market::View view{snapshot, {}, {}, [](std::uint32_t) { return 5u; }};
+        view.config.Imperfect.MarkUp = true;
+        return view;
+    };
+    auto const queueOf = [&](Market::View const& market, Fault fault)
+    {
+        PathWorld paths = WorldOf(index, world, fault);
+        paths.market = market;
+        paths.own.drawId = 1;
+        Weigher const weigher(bot, paths);
+        Path path;
+        weigher.TakeClaims(path, weigher.Claim(path));
+        return path.queue;
+    };
+    auto const castsOf = [](std::vector<Craft> const& queue, std::uint32_t spell)
+    {
+        for (Craft const& craft : queue)
+            if (craft.spell == spell && craft.forSale)
+                return craft.casts;
+        return 0u;
+    };
+    std::vector<std::uint32_t> const limits = {1500, 1200, 1800};
+    Market::View const asked = marketOf(limits, 4, Pouch::Standing);
+    std::vector<Craft> const made = queueOf(asked, Fault::None);
+    std::vector<Craft> const blind = queueOf(asked, Fault::AsksBlind);
+    std::uint32_t const median = Market::AskedEach(asked.snapshot->Find(BAG)->unmet);
+    double const each = asked.AskedOf(BAG, 5);
+    std::cout << "sale by asks (EC19): asks 3 for 4 bags " << QueueText(made) << " (median limit " << median
+              << ", proceeds " << each << " each); control asks_blind " << QueueText(blind) << "\n";
+    Check(castsOf(made, R_BAG) == 4 && !castsOf(made, R_POUCH) && median == 1500 && each > 300.0,
+          "sale by asks (a): four bags for the four units asked at the asks' median 1500, no pouch nobody asks for");
+    Check(
+        castsOf(blind, R_POUCH) > 0,
+        "control asks_blind (a): today's rule makes the pouch nobody buys or asks for at its standing price (caught)");
+
+    std::vector<Craft> const many = queueOf(marketOf(limits, 50, Pouch::None), Fault::None);
+    std::vector<Craft> const cheap = queueOf(marketOf({50, 60}, 4, Pouch::None), Fault::None);
+    std::vector<Craft> const sold = queueOf(marketOf({}, 0, Pouch::Sells), Fault::None);
+    std::vector<Craft> const none = queueOf(marketOf({}, 0, Pouch::None), Fault::None);
+    std::cout << "sale by asks (b-d): 50 units asked " << QueueText(many) << "; asks at 50-60 c " << QueueText(cheap)
+              << "; the pouch sells, no ask " << QueueText(sold) << "; nothing asked nor sold " << QueueText(none)
+              << "\n";
+    Check(castsOf(many, R_BAG) == Market::MAX_LOT,
+          "sale by asks (b): 50 units asked make a lot of MAX_LOT (" + std::to_string(Market::MAX_LOT) + ") bags");
+    Check(!castsOf(cheap, R_BAG), "sale by asks (c): no bag where the asks offered less than its three bars cost");
+    Check(
+        castsOf(sold, R_POUCH) > 0 && !castsOf(sold, R_BAG),
+        "sale by asks (d): the pouch sold in the window is made without an ask; the bag neither asked nor sold is not");
+    Check(none.empty(), "sale by asks (d): nothing asked nor sold, nothing made for sale");
+
+    std::vector<Craft> const answered = queueOf(marketOf(limits, 4, Pouch::None, 4, 1000), Fault::None);
+    std::vector<Craft> const dearer = queueOf(marketOf(limits, 4, Pouch::None, 4, 3000), Fault::None);
+    Market::View const soldLow = marketOf(limits, 4, Pouch::None, 0, 0, 200);
+    std::vector<Craft> const atAsks = queueOf(soldLow, Fault::None);
+    std::vector<Craft> const typicalOnly = queueOf(soldLow, Fault::AsksBlind);
+    std::cout << "sale by asks (e-f): 4 bags offered at 1000 " << QueueText(answered) << ", at 3000 "
+              << QueueText(dearer) << "; the bag sold at 200 with asks " << QueueText(atAsks) << "; control asks_blind "
+              << QueueText(typicalOnly) << "\n";
+    Check(!castsOf(answered, R_BAG) && castsOf(dearer, R_BAG) == 4,
+          "sale by asks (e): offers within the asks' limits answer them (no bag); dearer offers leave them open");
+    Check(castsOf(atAsks, R_BAG) == 4,
+          "sale by asks (f): a bag sold under its bars' cost while asks stand is made at the asks, four units");
+    Check(!castsOf(typicalOnly, R_BAG), "control asks_blind (f): the typical price alone makes no bag (caught)");
 }
 
 // AH11g (AH.17, AH.32): a product nobody lists (no typical price) is a craft for sale when its first lot would pay,
@@ -1824,7 +2465,7 @@ void CheckOtherLines()
     bot.skills = {{MINER, 30, 75}, {FIRST_AID, 1, 75}};
     bot.knownRecipes = {SMELT, R_BANDAGE};
     bot.held = {{ORE, 10}, {LINEN, 40}};
-    Path const path = Weigh(bot, WorldOf(index, world));
+    Path const path = Weighed(bot, WorldOf(index, world));
     std::cout << "a miner with first aid, 10 ore and 40 linen: " << Describe(path) << "\n";
     std::cout << "  its materials:" << MaterialsOf(path) << "\n";
     bool const mining = path.chosen != NONE && path.weighed[path.chosen].skill == MINER;
@@ -1856,11 +2497,11 @@ void CheckOtherLines()
         if (fact.id == LINEN)
             fact.stack = 5;
     RecipeIndex const smallIndex = small.Index();
-    Path const bounded = Weigh(bot, WorldOf(smallIndex, small));
+    Path const bounded = Weighed(bot, WorldOf(smallIndex, small));
     Material const* boundedLinen = MaterialOf(bounded, LINEN);
     Check(boundedLinen && boundedLinen->used == 2 * 5 && QueuedCasts(bounded, R_BANDAGE, true) == 2 * 5,
           "WPC31: the other profession keeps two stacks of linen and casts those");
-    Material const* control = MaterialOf(Weigh(bot, WorldOf(smallIndex, small, Fault::BoundOff)), LINEN);
+    Material const* control = MaterialOf(Weighed(bot, WorldOf(smallIndex, small, Fault::BoundOff)), LINEN);
     Check(control && control->used > 2 * 5, "WPC31: the negative control (bound off) keeps more than two stacks");
     // a shared material goes to the chosen stretch first: first aid's linen is taken by a chosen tailoring stretch
     std::cout << "  linen kept " << linen->used << ", with a stack of 5 " << (boundedLinen ? boundedLinen->used : 0)
@@ -1893,7 +2534,7 @@ void CheckSharedOthers()
     bot.skills = {{MINER, 30, 75}, {FIRST_AID, 1, 75}, {TAILOR, 1, 75}};
     bot.knownRecipes = {SMELT, R_BANDAGE, R_BOLT};
     bot.held = {{ORE, 10}, {LINEN, 6}};
-    Path const path = Weigh(bot, WorldOf(index, world));
+    Path const path = Weighed(bot, WorldOf(index, world));
     std::cout << "a miner with first aid and tailoring, 10 ore and 6 linen: " << Describe(path) << "\n";
     bool const mining = path.chosen != NONE && path.weighed[path.chosen].skill == MINER;
     Material const* linen = MaterialOf(path, LINEN);
@@ -2155,6 +2796,7 @@ void CheckCase(Case const& one, Fault fault, std::mt19937& rng, Tally& tally, in
     PathWorld const world = WorldOf(index, one.world, fault);
     Weigher const weigher(one.bot, world);
     Path const path = weigher.Weigh();
+    CheckEach(path, one.bot, world);
 
     if (want(1) && path.chosen != NONE)
         tally.Add(1, !(path.weighed[path.chosen].netWorth > 0.0));
@@ -2344,7 +2986,7 @@ void CheckCase(Case const& one, Fault fault, std::mt19937& rng, Tally& tally, in
                 tally.Add(15, craft.forSale);
         PathWorld marketWorld = WorldOf(index, one.world, fault);
         marketWorld.market = SaleMarket(one.world);
-        Path const sold = Weigher(one.bot, marketWorld).Weigh();
+        Path const sold = Weighed(one.bot, marketWorld);
         PathWorld referenceWorld = WorldOf(index, one.world);
         referenceWorld.market = marketWorld.market;
         Weigher const reference(one.bot, referenceWorld);
@@ -2441,7 +3083,7 @@ void CheckCase(Case const& one, Fault fault, std::mt19937& rng, Tally& tally, in
                 dear.bot.risks[node.zone].levelsAbove += 2.0f;
         RecipeIndex const dearIndex = dear.world.Index();
         PathWorld const dearWorld = WorldOf(dearIndex, dear.world, fault);
-        Matched(path, Weigh(dear.bot, dearWorld),
+        Matched(path, Weighed(dear.bot, dearWorld),
                 [&tally](Stretch const& before, Stretch const& after)
                 {
                     if (Weighable(before) && Weighable(after))
@@ -2454,7 +3096,7 @@ void CheckCase(Case const& one, Fault fault, std::mt19937& rng, Tally& tally, in
         PathBot poor = one.bot;
         poor.rates.factor *= 2.0f;
         poor.money /= 2;
-        Matched(Weigh(poor, world), path,
+        Matched(Weighed(poor, world), path,
                 [&tally](Stretch const& poorer, Stretch const& richer)
                 {
                     if (!Weighable(poorer) || !Weighable(richer))
@@ -2471,7 +3113,7 @@ void CheckCase(Case const& one, Fault fault, std::mt19937& rng, Tally& tally, in
         Case const higher = AtRates(one, EconomyCases::Ours());
         RecipeIndex const higherIndex = higher.world.Index();
         PathWorld const higherWorld = WorldOf(higherIndex, higher.world, fault);
-        Matched(path, Weigh(higher.bot, higherWorld),
+        Matched(path, Weighed(higher.bot, higherWorld),
                 [&tally](Stretch const& before, Stretch const& after)
                 {
                     bool const eachCosts = std::all_of(before.steps.begin(), before.steps.end(),
@@ -2493,7 +3135,7 @@ void CheckCase(Case const& one, Fault fault, std::mt19937& rng, Tally& tally, in
         std::reverse(shuffled.bot.skills.begin(), shuffled.bot.skills.end());
         RecipeIndex const shuffledIndex = shuffled.world.Index();
         PathWorld const shuffledWorld = WorldOf(shuffledIndex, shuffled.world, fault);
-        tally.Add(10, Describe(path) != Describe(Weigh(shuffled.bot, shuffledWorld)));
+        tally.Add(10, Describe(path) != Describe(Weighed(shuffled.bot, shuffledWorld)));
     }
 }
 
@@ -2881,6 +3523,7 @@ void Decisions(std::ostream& file, RecipeIndex const& index, World const& facts)
             Wants(index, bot);
             Weigher const weigher(bot, world);
             Path const path = weigher.Weigh();
+            CheckEach(path, bot, world);
             Materials::Rates const& rates = bot.rates;
             file << "### " << sample.name << " (" << variant.name << ": " << bot.money << " c, need factor "
                  << Fixed(rates.factor / rates.exchange, 2) << " x exchange, a minute "
@@ -2978,10 +3621,10 @@ void Assumptions(std::ostream& file, Recipes::ServerRates const& server)
 }
 
 // WPC29f: a crafter far behind its reference (skill 1 at level 20 and 40) on the dumped recipes. Its low recipes bring
-// nothing at its level, so the path weighs no stretch worth it and the session has no craft stop: nothing_possible
-// (control, WPC29e live). With the session due the path climbs it (anypath's rule for that profession alone): a queue
-// from the materials it carries, a craft stop where it stands, and the session chosen. A poor bot's chosen climb is one
-// it can pay (the path's gold rule); the craft stop casts only what the bags hold
+// nothing at its level, so the path weighs no stretch worth it and queues no craft of the line (control, WPC29e live).
+// With the climb (every plan's since economy EC17) the path climbs it (anypath's rule for that profession alone): a
+// queue of the line's crafts from the materials it carries, which its town run reads (economy EC42: no session crafts,
+// the verdict stays nothing_possible). A poor bot's chosen climb is one it can pay (the path's gold rule)
 void CheckSessionClimb(RecipeIndex const& index, World const& facts)
 {
     PathWorld world = WorldOf(index, facts);
@@ -3023,29 +3666,32 @@ void CheckSessionClimb(RecipeIndex const& index, World const& facts)
                     snapshot.materials.push_back({item, count, 0});
                 }
                 std::vector<SessionRules::SkillState> const states = SkillPathBridge::FillReferences(bot, world, 0);
-                auto const decide = [&](bool due, Path& path, Planner::Goals::CraftQueue& queue)
+                auto const decide = [&](bool due, Path& path)
                 {
-                    SkillPath::PathInputs inputs;
-                    inputs.sessionClimb = due;
                     PathBot climber = bot;
-                    climber.climbs = SkillPathBridge::SessionClimbs(states, inputs);
-                    path = Weigh(climber, world);
-                    queue = SkillPathBridge::SessionCraftOf(path, index, snapshot);
+                    if (due)
+                        climber.climbs = SkillPathBridge::LagClimbs(states);
+                    path = Weighed(climber, world);
                     SessionRules::SessionInput in;
                     in.level = level;
                     in.ordersSinceSession = 9;
                     in.skills = states;
-                    if (queue.skill && queue.worth > 0.0f)
-                        in.candidates.push_back({SessionRules::SessionKind::Craft, queue.skill, queue.minutes,
-                                                 queue.walkMinutes, queue.skillPoints, true});
                     return SessionRules::Decide(in);
+                };
+                // The line's craft without a station the path queues (a recipe of the skill the bot knows)
+                auto const queued = [&](Path const& path)
+                {
+                    return std::any_of(path.queue.begin(), path.queue.end(),
+                                       [&](SkillPath::Craft const& craft)
+                                       {
+                                           Recipe const* recipe = craft.source ? nullptr : index.RecipeOf(craft.spell);
+                                           return recipe && !recipe->focus && recipe->skill == skill;
+                                       });
                 };
                 Path before;
                 Path after;
-                Planner::Goals::CraftQueue none;
-                Planner::Goals::CraftQueue queue;
-                SessionRules::SessionVerdict const control = decide(false, before, none);
-                SessionRules::SessionVerdict const verdict = decide(true, after, queue);
+                SessionRules::SessionVerdict const control = decide(false, before);
+                SessionRules::SessionVerdict const verdict = decide(true, after);
                 std::uint32_t const reference = states.empty() ? 0 : states.front().reference;
                 std::string const name = std::string(which == Skill::Tailoring        ? "tailor"
                                                      : which == Skill::Leatherworking ? "leatherworker"
@@ -3054,14 +3700,13 @@ void CheckSessionClimb(RecipeIndex const& index, World const& facts)
                 std::cout << "  WPC29f: " << name << ": reference " << reference << ", without the climb "
                           << SessionRules::ReasonWord(control.reason) << " (" << ReasonWord(before.reason)
                           << "), with it " << SessionRules::ReasonWord(verdict.reason) << " ("
-                          << ReasonWord(after.reason) << ", queue " << after.queue.size() << ", craft " << queue.minutes
-                          << " min for " << queue.skillPoints << " points)\n";
-                Check(reference > 1 && control.reason == SessionRules::Reason::NothingPossible && !none.skill,
-                      "WPC29f control: " + name + " lags and gets no craft stop without the session's climb");
+                          << ReasonWord(after.reason) << ", queue " << after.queue.size() << ")\n";
+                Check(reference > 1 && control.reason == SessionRules::Reason::NothingPossible && !queued(before),
+                      "WPC29f control: " + name + " lags and queues no craft of the line without the climb");
                 // a poor bot whose climb buys what it does not carry (an alchemist's vials) is refused it: gold_short
-                bool const session = verdict.chosen && queue.skill == skill && queue.here && queue.skillPoints > 0.0f;
-                Check(session || (!money && after.reason == Reason::GoldShort),
-                      "WPC29f: " + name + " gets a craft session where it stands with the session's climb");
+                Check((verdict.reason == SessionRules::Reason::NothingPossible && queued(after)) ||
+                          (!money && after.reason == Reason::GoldShort),
+                      "WPC29f: " + name + " queues the line's crafts with the climb, and no session (EC42)");
                 Check(after.chosen == NONE || after.weighed[after.chosen].copper <= static_cast<double>(money),
                       "WPC29f: " + name + "'s chosen climb is one it can pay");
             }
@@ -3145,6 +3790,7 @@ int main(int argc, char** argv)
     CheckSupply();
     CheckKnownAboveSkill();
     CheckHand();
+    CheckAuctionRecipes();
     CheckAbilityGuard();
     CheckDropSources();
     CheckDependencies();
@@ -3152,6 +3798,7 @@ int main(int argc, char** argv)
     CheckProcessingClaims();
     CheckSaleClaim();
     CheckFirstLot();
+    CheckSaleAsks();
     CheckKeptReagent();
     CheckOtherLines();
     CheckSharedOthers();
@@ -3167,6 +3814,8 @@ int main(int argc, char** argv)
     file << search.str() << assumptions.str();
     std::ofstream written(out, std::ios::binary);
     written << file.str();
+    CheckEachEdges();
+    CheckEachCoverage();
     std::cout << "tables: " << out << '\n';
     std::cout << "SKILL path selftest: " << passed + failed << " checks, " << failed << " failed ("
               << (failed ? "FAIL" : "PASS") << ")\n";

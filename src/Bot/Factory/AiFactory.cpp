@@ -26,6 +26,7 @@
 #include "SharedDefines.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
+#include "TacticStrategies.h"
 #include "WarlockAiObjectContext.h"
 #include "WarriorAiObjectContext.h"
 
@@ -282,6 +283,20 @@ void AddBoost(PlayerbotAI* facade, Engine* engine)
     if (facade->GetAiObjectContext()->HasStrategy("boost"))
         engine->addStrategy("boost", false);
 }
+
+// The tactics' strategies of one engine (TacticStrategies.h): a row wanted by the bot's mask or by a base scope of
+// the context the engine is built in
+void AddTacticStrategies(Player* player, PlayerbotAI* const facade, Engine* engine, TacticEngine kind)
+{
+    TacticContext const built = ClassifyTacticContext(player->InArena(), player->InBattleground(), false);
+    bool const cleanser = TacticCleanser(player->getClass());
+    uint32 const mask = facade->GetTacticMask();
+    for (TacticStrategyRow const& row : TACTIC_STRATEGY_ROWS)
+    {
+        if (row.Engine == kind && TacticRowWanted(row, mask, built, cleanser))
+            engine->addStrategy(row.Strategy, false);
+    }
+}
 }  // namespace
 
 void AiFactory::AddDefaultCombatStrategies(Player* player, PlayerbotAI* const facade, Engine* engine)
@@ -503,66 +518,10 @@ void AiFactory::AddDefaultCombatStrategies(Player* player, PlayerbotAI* const fa
     // The threat hold (CF16a, CF.233): on every combat engine; its multiplier leaves at once for solo bots and tanks
     engine->addStrategy("threat", false);
 
-    // Target hold and team plan (G1b): only with the tactic system on and the Hold or Plan tactic enabled, or the PvP
-    // harness on (it forces tactic masks per side); the multiplier and the triggers test their tactic per match
-    PlayerbotAIConfig const& tactics = sPlayerbotAIConfig;
-    if (tactics.TacticStrategyWanted(TacticId::Hold) || tactics.TacticStrategyWanted(TacticId::Plan))
-    {
-        engine->addStrategy("pvp hold", false);
-        if (player->InArena())
-            engine->addStrategy("arena focus", false);
-    }
-
-    // Crowd control (G4b): "tactic cc" (cc ready -> team cc) and "pvp cc" (mutes the hold rows' old crowd-control
-    // actions where the Cc tactic acts; the rows stay in the tables) in every context, with the Cc or OwnCc tactic
-    // enabled or the harness on; the trigger and the multiplier test the tactic's mask and scope at run time
-    if (tactics.TacticStrategyWanted(TacticId::Cc) || tactics.TacticStrategyWanted(TacticId::OwnCc))
-    {
-        engine->addStrategy("tactic cc", false);
-        engine->addStrategy("pvp cc", false);
-    }
-
-    // CC avoidance (G5a): "tactic trinket" (cc matters -> pvp trinket and the racials) and "pvp trinket" (mutes the
-    // racials' old triggers where the Trinket tactic acts) with the Trinket tactic enabled or the harness on; "tactic
-    // dispel" (dispel cc on party) for the cleansers with the Dispel tactic enabled or the harness on. The trigger and
-    // the multiplier test the tactic's mask and scope at run time.
-    if (tactics.TacticStrategyWanted(TacticId::Trinket))
-    {
-        engine->addStrategy("tactic trinket", false);
-        engine->addStrategy("pvp trinket", false);
-    }
-
-    // Interrupt gaps (G5c): "tactic interrupt" (the class interrupts the specs' strategies lack) with the Interrupt
-    // tactic enabled or the harness on; its triggers test the tactic's mask and scope at run time
-    if (tactics.TacticStrategyWanted(TacticId::Interrupt))
-        engine->addStrategy("tactic interrupt", false);
-
-    // Defensives on burst (G5d): "tactic defensive" (burst -> the class's self-defensives, burst potion -> healthstone
-    // and healing potion) with the Defensive tactic enabled or the harness on; its triggers test the tactic's mask,
-    // scope and gate at run time. The Protect tactic needs no strategy: "party member to protect" answers only there.
-    if (tactics.TacticStrategyWanted(TacticId::Defensive))
-        engine->addStrategy("tactic defensive", false);
-
-    // Line of sight and pillar play (G2e, G2f): "tactic los" and "tactic pillar" (the triggers test the tactic's mask,
-    // scope and gate at run time); Pillar with the tactic enabled or the harness on, Los with its own switch only
-    if (tactics.TacticStrategyWanted(TacticId::Los))
-        engine->addStrategy("tactic los", false);
-
-    if (tactics.TacticStrategyWanted(TacticId::Pillar))
-        engine->addStrategy("tactic pillar", false);
-
-    // Kiting (G3a) and drinking (G3b; the combat engine for the safe-window break, the battleground non-combat engine
-    // below for the drinks): the triggers test the tactic's mask, scope and gate at run time
-    if (tactics.TacticStrategyWanted(TacticId::Kite))
-        engine->addStrategy("tactic kite", false);
-
-    if (tactics.TacticStrategyWanted(TacticId::Drink))
-        engine->addStrategy("tactic drink", false);
-
-    uint8 const cleanser = player->getClass();
-    if ((cleanser == CLASS_PRIEST || cleanser == CLASS_PALADIN || cleanser == CLASS_SHAMAN) &&
-        tactics.TacticStrategyWanted(TacticId::Dispel))
-        engine->addStrategy("tactic dispel", false);
+    // The tactics' strategies (CF.335, TacticStrategies.h): those of the bot's mask (the test constraint row
+    // `tactics`) and of the tactics whose base scope holds the engine's build context (CF.338: cc and owncc in an
+    // arena's engine, built again at its entry); their triggers and multipliers test the tactic's gate at run time
+    AddTacticStrategies(player, facade, engine, TacticEngine::Combat);
 
     // Playerbots.ArenaOnly.Enable: a waiting random bot does not fight outside a battleground (packet handlers and
     // chat commands only); if it dies, RandomPlayerbotMgr::ProcessBot revives it where it stands. "In" = on the
@@ -758,10 +717,8 @@ void AiFactory::AddDefaultNonCombatStrategies(Player* player, PlayerbotAI* const
         nonCombatEngine->removeStrategy("rpg", false);
         nonCombatEngine->removeStrategy("grind", false);
 
-        // G3b: the prep drink and the safe-window drink
-        PlayerbotAIConfig const& tactics = sPlayerbotAIConfig;
-        if (tactics.TacticStrategyWanted(TacticId::Drink))
-            nonCombatEngine->addStrategy("tactic drink", false);
+        // G3b: the prep drink by the bot's mask (CF.335)
+        AddTacticStrategies(player, facade, nonCombatEngine, TacticEngine::BattlegroundNonCombat);
 
         BattlegroundTypeId bgType = player->GetBattlegroundTypeId();
         if (bgType == BATTLEGROUND_RB)

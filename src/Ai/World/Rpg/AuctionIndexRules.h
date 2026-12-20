@@ -31,6 +31,7 @@ constexpr std::size_t OFFER_LINES_MAX = 5;  // the cheapest auctions per item a 
 constexpr std::size_t SALES_MAX = 48;       // sales kept per item, the newest
 constexpr std::int64_t SECONDS_PER_DAY = 86400;
 constexpr std::int64_t RECENT_WINDOW_PARTS = 4;  // [E] the short memory's window is this part of the long one
+constexpr std::size_t UNMET_ASKS_MAX = 16;       // [E] the newest asks left unbought an item keeps (EC39)
 
 // Copper per unit of a stack, rounded half up; a count of 0 is read as 1
 inline std::uint32_t UnitPrice(std::uint32_t copper, std::uint32_t count)
@@ -198,6 +199,36 @@ struct CurrentOffers
     std::vector<OfferLine> cheapest;       // by LineKey: the OFFER_LINES_MAX cheapest, then the lots LotFrontier adds
 };
 
+// An ask left unbought (EC39, EC.13): a buyer at the auctioneer found no offer of the item, or none within its limit
+// (AuctionRules::IsUnmetAsk; a skip for lack of gold or of bid room is none). limitEach: what the buyer would have
+// paid per unit, copper; units: the units it asked for; time: game time of the visit, s
+struct UnmetAsk
+{
+    std::uint32_t item = 0;
+    std::uint32_t limitEach = 0;
+    std::uint32_t units = 0;
+    std::int64_t time = 0;
+};
+
+// The window asks left unbought are kept in: the short memory's
+inline std::int64_t UnmetWindow(std::int64_t windowSeconds)
+{
+    return std::max<std::int64_t>(windowSeconds / RECENT_WINDOW_PARTS, 1);
+}
+
+// View 3 (EC39): an item's asks left unbought within the unmet window, the newest UNMET_ASKS_MAX: how many, the units
+// they asked for and the buyers' limits per unit, newest first. Windowed memory like the sales, rebuilt by the visits:
+// no table stores it
+struct UnmetAsks
+{
+    std::uint32_t asks = 0;
+    std::uint32_t units = 0;
+    std::uint32_t topLimit = 0;         // the highest limit per unit among them, copper
+    std::vector<std::uint32_t> limits;  // per ask, newest first
+
+    [[nodiscard]] bool Empty() const { return !asks; }
+};
+
 struct ItemEntry
 {
     TypicalPrice typical;  // the long memory, over the window
@@ -205,8 +236,9 @@ struct ItemEntry
     // half of that; without a sale there it is the long one. Only the market simulation reads it until AH11
     TypicalPrice recent;
     CurrentOffers offers;
-    Record record;  // the item's own
-    KindKey kind;   // its kind as the book resolved it at an add or a credit; none for an item only loaded
+    Record record;    // the item's own
+    KindKey kind;     // its kind as the book resolved it at an add or a credit; none for an item only loaded
+    UnmetAsks unmet;  // the asks left unbought (EC39)
 };
 
 // An item's evidence for an ask (PLAN 3.3, 3.10): its typical price, the cheapest standing buyout (the auction visit's
@@ -366,6 +398,18 @@ public:
         }
     }
 
+    // An ask left unbought (EC39), from the visits' inbox at a publication: kept newest last, the oldest leaving past
+    // UNMET_ASKS_MAX; an ask without an item or a unit is none
+    void Ask(UnmetAsk const& ask)
+    {
+        if (!ask.item || !ask.units)
+            return;
+        std::vector<UnmetAsk>& asks = _items[ask.item].unmet;
+        asks.push_back(ask);
+        if (asks.size() > UNMET_ASKS_MAX)
+            asks.erase(asks.begin());
+    }
+
     // The test seam (AuctionFixture `listed`, AH6): hours of listing credited to an item's record and its kind's as if
     // its lots had stood that long unsold; the item takes the kind even if it was never listed
     void CreditListing(std::uint32_t item, KindKey kind, double hours, std::int64_t now, std::int64_t windowSeconds)
@@ -429,15 +473,17 @@ public:
         return it->second.history.sales.size();
     }
 
-    // History older than the window goes, then items with nothing left (no offer, no history, a forgotten record) and
-    // forgotten kinds; an outcome whose Remove never came is forgotten (the core removes right after the outcome hook,
-    // so none is pending between two publications)
+    // History older than the window goes, asks left unbought older than the unmet window, then items with nothing left
+    // (no offer, no history, no ask, a forgotten record) and forgotten kinds; an outcome whose Remove never came is
+    // forgotten (the core removes right after the outcome hook, so none is pending between two publications)
     void Prune(std::int64_t now, std::int64_t windowSeconds)
     {
         std::int64_t const oldest = now - windowSeconds;
+        std::int64_t const oldestAsk = now - UnmetWindow(windowSeconds);
         _recordHalfLife = HalfLife(windowSeconds);
         for (auto it = _items.begin(); it != _items.end();)
         {
+            std::erase_if(it->second.unmet, [oldestAsk](UnmetAsk const& ask) { return ask.time < oldestAsk; });
             ItemHistory& history = it->second.history;
             std::size_t erased =
                 std::erase_if(history.sales, [oldest](SaleRecord const& sale) { return sale.time < oldest; });
@@ -449,7 +495,7 @@ public:
             if (erased)
                 _historyDirty = true;
             if (it->second.offers.empty() && history.sales.empty() && !history.standing.unitPrice &&
-                Forgotten(it->second.record, now, _recordHalfLife))
+                it->second.unmet.empty() && Forgotten(it->second.record, now, _recordHalfLife))
                 it = _items.erase(it);
             else
                 ++it;
@@ -477,6 +523,7 @@ public:
             FillTypical(entry.typical, entry.recent, book.history, now, windowSeconds);
             entry.record = WeighedAt(book.record, now, halfLife);
             entry.kind = book.kind;
+            FillUnmet(entry.unmet, book.unmet, now - UnmetWindow(windowSeconds));
         }
         out.kinds.reserve(_kinds.size());
         for (auto const& [code, recorded] : _kinds)
@@ -607,7 +654,22 @@ private:
         ItemHistory history;
         KindKey kind;
         Recorded record;
+        std::vector<UnmetAsk> unmet;  // the asks left unbought, newest last (EC39)
     };
+
+    // The asks within the unmet window (a Fill without a Prune before it too), newest first
+    static void FillUnmet(UnmetAsks& out, std::vector<UnmetAsk> const& asks, std::int64_t oldest)
+    {
+        for (auto it = asks.rbegin(); it != asks.rend(); ++it)
+        {
+            if (it->time < oldest)
+                continue;
+            ++out.asks;
+            out.units += it->units;
+            out.topLimit = std::max(out.topLimit, it->limitEach);
+            out.limits.push_back(it->limitEach);
+        }
+    }
 
     // Half the window, as the typical price weighs its sales
     static double HalfLife(std::int64_t windowSeconds)

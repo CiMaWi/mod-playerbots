@@ -23,6 +23,7 @@ class Player;
 class PlayerbotAI;
 class SpellInfo;
 class Unit;
+class WorldObject;
 
 // The steering layer's game side (awareness-2 AS5b; INTERFACE.md §3, §5, §7, §10, §13). Sources add ranked entries
 // with a lapse on the bot's map thread; while any source has entries, the layer steps on its own clock from the early
@@ -326,6 +327,10 @@ void FightPathOrdering(PlayerbotAI* botAI, bool on, bool moved = false);
 // FP4 (CF13f): the bot sees the unit, asked of the engine at most every SIGHT_RECHECK_MS for each of the last two
 // units asked (the reach triggers and actions: an enemy, a patient). True with no layer
 bool Sees(PlayerbotAI* botAI, Unit* unit);
+// CF.330: the bot would see the target from a path point: the map's sight from the point at the bot's eye height to
+// the target's eye, all checks. `castSight`: as a cast's check (M2 doodads ignored: a friend's, the line-of-sight
+// tactic's); else as Sees (the full sight, an enemy's)
+bool SeesFromPoint(Player* bot, float x, float y, float z, WorldObject const* target, bool castSight);
 // FP2: the row is on (the engine asks the action that switched it on about a veto at each check)
 bool FightRowOn(PlayerbotAI* botAI, FightRow row);
 // CF.120: the extra role's node that granted the reach row (its `node`-th role node) is no longer due: reach and

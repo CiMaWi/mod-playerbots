@@ -27,6 +27,7 @@
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
+#include "PossibleRpgTargetsValue.h"
 #include "QuestDef.h"
 #include "QuestExecRules.h"
 #include "QuestFailRecord.h"
@@ -108,16 +109,20 @@ std::uint32_t YellowTakes(Player* bot)
 }
 
 // PN22: the green rule's work left of a quest of the bot's log (QuestLogRules' GreenWork); 0 while the index builds
-float HeldGreenWork(Player* bot, uint32 questId)
+float HeldGreenWork(Player* bot, uint32 questId, HeldSlots& kept)
 {
     std::shared_ptr<Planner::QuestIndex const> const index = Planner::Quests();
     Planner::QuestRecord const* const record = index ? index->Find(questId) : nullptr;
     // the colour first: the log's slots are read only for a green quest
     if (!record || Planner::QuestLog::GreenWork(*record, bot->GetLevel(), 1.0f) == 0.0f)
         return 0.0f;
-    std::vector<Planner::QuestSlot> slots;
-    Planner::FillSlots(bot, slots);
-    for (Planner::QuestSlot const& slot : slots)
+    if (!kept.filled)
+    {
+        kept.slots.clear();
+        Planner::FillSlots(bot, kept.slots);
+        kept.filled = true;
+    }
+    for (Planner::QuestSlot const& slot : kept.slots)
         if (slot.quest == questId)
             return Planner::QuestFields::WorkLeft(*record, slot);
     return 0.0f;
@@ -125,6 +130,12 @@ float HeldGreenWork(Player* bot, uint32 questId)
 }  // namespace
 
 Planner::QuestLog::Held LogHeld(Player* bot, Quest const* quest)
+{
+    HeldSlots kept;
+    return LogHeld(bot, quest, kept);
+}
+
+Planner::QuestLog::Held LogHeld(Player* bot, Quest const* quest, HeldSlots& kept)
 {
     QuestStatus const status = bot->GetQuestStatus(quest->GetQuestId());
     Planner::QuestLog::Held held{.id = quest->GetQuestId(),
@@ -135,7 +146,7 @@ Planner::QuestLog::Held LogHeld(Player* bot, Quest const* quest)
                                  .yellowTakes = YellowTakes(bot)};
     // Runs at every tick of the giver search: nothing is read unless enough yellow takes are counted
     if (!held.ready && held.yellowTakes >= Planner::QuestLog::YELLOW_TAKES_IN_REACH)
-        held.greenWork = HeldGreenWork(bot, held.id);
+        held.greenWork = HeldGreenWork(bot, held.id, kept);
     return held;
 }
 
@@ -405,11 +416,32 @@ ObjectGuid FindQuestGiver(PlayerbotAI* botAI, float distanceLimit)
         return CanInteractWithQuestGiver(bot, object) &&
                HasQuestToAcceptOrReward(bot, object, botAI->testConstraints, take ? &*take : nullptr);
     };
-    for (char const* candidates : {"possible new rpg targets", "possible new rpg game objects"})
+    // QuestExec::TakeNearer over one cache's list (logic-cost LG7): the list is sorted by the exact distance yardsTo
+    // returns, so once an entry is not nearer than the best none after it is, and no yardsTo or offers is asked of the
+    // rest; only yardsTo's skip clock still runs over them, as the pass over the whole list did
+    std::vector<std::pair<ObjectGuid, float>> candidates;
+    auto const takeNearer = [&]()
     {
-        GuidVector const guids = botAI->GetAiObjectContext()->GetValue<GuidVector>(candidates)->Get();
-        Planner::QuestExec::TakeNearer<ObjectGuid>(guids, nearest, yardsTo, offers);
-    }
+        for (auto entry = candidates.begin(); entry != candidates.end(); ++entry)
+        {
+            if (nearest && entry->second >= nearest->second)
+            {
+                for (; entry != candidates.end() && !skipped.empty(); ++entry)
+                    Planner::QuestExec::GiverSkipped(skipped, entry->first, now);
+                return;
+            }
+            std::optional<float> const yards = yardsTo(entry->first);
+            if (yards && (!nearest || *yards < nearest->second) && offers(entry->first))
+                nearest.emplace(entry->first, *yards);
+        }
+    };
+    // The lists of "possible new rpg targets" and "possible new rpg game objects" (the value's ignoreLos), in that
+    // order, without the values' copies
+    PossibleNewRpgTargetsValue::Candidates(bot, candidates);
+    takeNearer();
+    candidates.clear();
+    PossibleNewRpgGameObjectsValue::Candidates(bot, true, candidates);
+    takeNearer();
 
     return nearest ? nearest->first : ObjectGuid();
 }

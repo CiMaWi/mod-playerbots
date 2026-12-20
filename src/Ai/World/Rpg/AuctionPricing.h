@@ -417,6 +417,10 @@ struct BuyInput
     std::int64_t patienceSeconds{BID_PATIENCE_SECONDS};
     std::uint64_t ownGuid{0};
     bool bidByWorth{false};  // AH10's buyer (RuleBuyer): a bid of the worth less a margin, not the least raise
+    // EC24 (SpreadBuyer): the band over the cheapest line cost per unit a buyout is drawn in, percent (0: the
+    // cheapest), and the buyer's draw in [0, 1) that picks within it
+    std::uint32_t spreadPercent{0};
+    double spreadDraw{0.0};
 };
 
 enum class BuyKind : std::uint8_t
@@ -566,14 +570,57 @@ inline int SkipWeight(AuctionWords::Reason reason)
     return reason == Reason::Budget ? 3 : reason == Reason::BidCap ? 2 : reason == Reason::OverCeiling ? 1 : 0;
 }
 
-// The first offer in rank order the bot buys out or bids on; else a skip with the nearest reason
+constexpr std::uint32_t SPREAD_BAND_PERCENT =
+    15;  // [E] EC24: a buyout is drawn among the lots this much over the cheapest
+constexpr std::uint32_t SPREAD_BAND_MAX = 100;  // keeps the band's cross products in 64 bits (LOT_UNITS_MAX)
+
+// Whether an offer's line cost per unit lies within percent over the base offer's (EC24)
+inline bool WithinBand(OfferInput const& base, std::uint64_t baseCost, OfferInput const& offer, std::uint64_t cost,
+                       std::uint32_t percent)
+{
+    return cost * Covered(base) * 100 <= baseCost * Covered(offer) * (100 + std::min(percent, SPREAD_BAND_MAX));
+}
+
+// The buyout a buyer takes among near-equal lots (EC24): from the first offer in rank order it buys out (at `first`),
+// the later ones it buys out too whose line cost per unit lies within the band over the first's form the band, and the
+// buyer's draw picks one. Buyers who read the same offers at once so spread over them instead of all taking the
+// cheapest, which the core gives to one and refuses to the others. Only buyouts are drawn: a bid and a skip stay the
+// first in rank order, so a skip's nearest reason is unchanged, and a band of 0 is the cheapest
+inline BuyChoice BandPick(std::vector<OfferInput> const& offers, std::vector<std::size_t> const& order,
+                          std::size_t first, BuyChoice const& firstChoice, BuyInput const& in)
+{
+    OfferInput const& base = offers[order[first]];
+    std::uint64_t const baseCost = LineCost(base, firstChoice.price);
+    std::vector<BuyChoice> band{firstChoice};
+    for (std::size_t at = first + 1; at < order.size(); ++at)
+    {
+        OfferInput const& offer = offers[order[at]];
+        BuyChoice const choice = Consider(offer, in);
+        if (choice.kind != BuyKind::Buyout)
+            continue;
+        // A buyout's rank price is its buyout, so the rank orders the later buyouts by this cost: the first out ends it
+        if (!WithinBand(base, baseCost, offer, LineCost(offer, choice.price), in.spreadPercent))
+            break;
+        band.push_back(choice);
+    }
+    double const draw = std::clamp(in.spreadDraw, 0.0, 1.0);
+    std::size_t const pick =
+        std::min(static_cast<std::size_t>(draw * static_cast<double>(band.size())), band.size() - 1);
+    return band[pick];
+}
+
+// The first offer in rank order the bot buys out or bids on, a buyout drawn within the buyer's band (BandPick); else a
+// skip with the nearest reason
 inline BuyChoice ChooseBuy(std::vector<OfferInput> const& offers, BuyInput const& in)
 {
     BuyChoice skip;
     bool seen = false;
-    for (std::size_t const index : Rank(offers))
+    std::vector<std::size_t> const order = Rank(offers);
+    for (std::size_t at = 0; at < order.size(); ++at)
     {
-        BuyChoice const choice = Consider(offers[index], in);
+        BuyChoice const choice = Consider(offers[order[at]], in);
+        if (choice.kind == BuyKind::Buyout && in.spreadPercent)
+            return BandPick(offers, order, at, choice, in);
         if (choice.kind != BuyKind::Skip)
             return choice;
         if (!seen || SkipWeight(choice.reason) > SkipWeight(skip.reason))
@@ -581,6 +628,26 @@ inline BuyChoice ChooseBuy(std::vector<OfferInput> const& offers, BuyInput const
         seen = true;
     }
     return skip;
+}
+
+// An ask left unbought (EC39, EC.13): a skip because no offer stood or none lay within the buyer's limit (no_offer,
+// over_ceiling, over_limit). A skip for lack of gold (budget) or of bid room (bid_cap) is none, and so is a flipper's
+// resale line (it buys to list again, for no need of its own) and a line that lost an offer it had chosen to the core
+// at this visit (lostRace: the house offered it within the limit, another buyer was first)
+inline bool IsUnmetAsk(BuyChoice const& choice, LineOwner owner, bool lostRace)
+{
+    using AuctionWords::Reason;
+    return choice.kind == BuyKind::Skip && owner != LineOwner::Resale && !lostRace &&
+           (choice.reason == Reason::NoOffer || choice.reason == Reason::OverCeiling ||
+            choice.reason == Reason::OverLimit);
+}
+
+// What the buyer of an unmet ask would have paid per unit, copper: the line's ceiling, with the visit's demand at most
+// its drawn limit (AuctionRules::ChooseAtVisit)
+inline std::uint32_t UnmetLimitEach(std::uint64_t ceilingEach, std::uint64_t limit, bool demand)
+{
+    std::uint64_t const each = demand ? std::min(ceilingEach, limit) : ceilingEach;
+    return static_cast<std::uint32_t>(std::min<std::uint64_t>(each, std::numeric_limits<std::uint32_t>::max()));
 }
 
 // ---- the queue rule (AH10, PLAN 3.12; the simulation's alternative, the server keeps Ask's) ----
@@ -598,6 +665,7 @@ constexpr std::uint64_t QUEUE_OPEN = std::numeric_limits<std::uint64_t>::max(); 
 constexpr std::uint32_t ITEM_CLASS_CONTAINER = 1;                                // the core's ItemClass
 constexpr std::uint32_t ITEM_CLASS_WEAPON = 2;
 constexpr std::uint32_t ITEM_CLASS_ARMOR = 4;
+constexpr std::uint32_t ITEM_CLASS_RECIPE = 9;
 
 constexpr std::uint32_t QUALITY_NORMAL = 1;  // the core's ItemQualities, InventoryType and ItemBondingType
 constexpr std::uint32_t INVENTORY_SHIRT = 4;
@@ -623,6 +691,24 @@ constexpr bool MayBeStock(std::uint32_t itemClass, std::uint32_t quality, std::u
 {
     return (sellPrice > 0 || valued) && quality >= QUALITY_NORMAL && bonding != BONDING_ON_PICKUP &&
            !IsWhiteGear(itemClass, quality, inventoryType);
+}
+
+// Economy EC20: the spell a recipe item teaches, by the core's convention (ItemTemplate.h,
+// ITEM_SPELLTRIGGER_LEARN_SPELL_ID, checked at load by ObjectMgr): its second item spell, whose trigger is "learn"; the
+// first is the learning cast (483). 0: the item teaches no spell
+constexpr std::uint32_t SPELLTRIGGER_LEARN = 6;
+constexpr std::uint32_t TaughtSpell(std::uint32_t secondSpell, std::uint32_t secondTrigger)
+{
+    return secondTrigger == SPELLTRIGGER_LEARN ? secondSpell : 0;
+}
+
+// Economy EC20: may a recipe item be auction stock, beside MayBeStock: only when a craft learns the spell it teaches
+// (craftLearns: the recipe index has a recipe of it, whose item sources then hold the item, so a skill path may buy it
+// at the house: SkillPathRules.h AuctionRecipeCopper, AuctionBuyList.h RecipeLines). One no craft learns, a class book
+// for one, has no buyer on the world: a vendor buys it. Any other item: true
+constexpr bool RecipeMayBeStock(std::uint32_t itemClass, bool craftLearns)
+{
+    return itemClass != ITEM_CLASS_RECIPE || craftLearns;
 }
 
 static_assert(LISTING_HOURS.size() == std::tuple_size_v<decltype(AuctionConfig::RunningSeconds)>,

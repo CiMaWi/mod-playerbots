@@ -11,6 +11,7 @@
 #include <cmath>
 #include <cstddef>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "GoalModel.h"
@@ -46,6 +47,10 @@ struct Row
 
 inline float Safe(float value) { return std::isfinite(value) ? value : 0.0f; }
 
+// Groups and guilds WS20f (WS.84): the reasons a none row names, the most dropped first (the world log's decision row
+// holds five alternatives, DECISION_ALTERNATIVES)
+constexpr std::size_t DROP_REASONS = 5;
+
 // The questing test's skipped options (questing WQ37): one more row after the ranking's when the setting dropped any,
 // choice skipped:questing_only, value their count, alternatives the first ones as <kind>:<target> at 0. Never a goal
 inline void AddSkipped(Goals::Ranked const& ranked, std::vector<Row>& rows)
@@ -68,6 +73,26 @@ inline void AddSkipped(Goals::Ranked const& ranked, std::vector<Row>& rows)
     rows.push_back(std::move(row));
 }
 
+// WS20f (WS.84): a none row's alternatives, how many options each reason dropped: <reason> at its count, the most
+// first, then by first drop. O(drops x reasons)
+inline void AddDropped(Goals::Ranked const& ranked, Row& row)
+{
+    std::vector<std::pair<std::string, std::size_t>> counts;
+    for (Goals::Dropped const& dropped : ranked.dropped)
+    {
+        std::string word = Goals::LogWord(dropped.reason);
+        auto const it =
+            std::find_if(counts.begin(), counts.end(), [&word](auto const& count) { return count.first == word; });
+        if (it != counts.end())
+            ++it->second;
+        else
+            counts.emplace_back(std::move(word), 1);
+    }
+    std::stable_sort(counts.begin(), counts.end(), [](auto const& a, auto const& b) { return a.second > b.second; });
+    for (std::size_t i = 0; i < counts.size() && i < DROP_REASONS; ++i)
+        row.alternatives.push_back({counts[i].first, static_cast<float>(counts[i].second)});
+}
+
 inline std::vector<Row> Rows(Goals::Ranked const& ranked)
 {
     std::vector<Row> rows;
@@ -76,6 +101,7 @@ inline std::vector<Row> Rows(Goals::Ranked const& ranked)
     {
         row.choice = "none:0";
         row.reason = Goals::LogWord(ranked.ok ? "no_options" : (ranked.failure.empty() ? "failed" : ranked.failure));
+        AddDropped(ranked, row);
         rows.push_back(std::move(row));
         AddSkipped(ranked, rows);
         return rows;

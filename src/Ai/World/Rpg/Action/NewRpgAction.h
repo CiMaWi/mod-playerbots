@@ -260,6 +260,11 @@ public:
 
     bool Execute(Event event) override;
     Unit* GetTarget() override;
+
+    // A module that owns the bot's fights for a while refuses its own attacks here (mod-dungeon-clear: a member of a
+    // live dungeon run, or one walking out of it, dungeons WD23-ii). Every caller of the door is covered: the quest
+    // and gather executors and the walk's attack. Set once at startup; null: nothing refuses
+    static inline bool (*refusesOwnFight)(PlayerbotAI* botAI) = nullptr;
 };
 
 // Plans a trip (WorldTravel::PlanTrip): the errands the providers offer go to friendly vendors and quest enders near

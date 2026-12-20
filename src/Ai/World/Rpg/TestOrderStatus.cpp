@@ -11,8 +11,10 @@
 #include <optional>
 #include <string>
 #include <utility>
+#include <variant>
 #include <vector>
 
+#include "BankMailState.h"
 #include "BotTravel.h"
 #include "Log.h"
 #include "NewRpgInfo.h"
@@ -159,6 +161,16 @@ bool TravelOrders::StartStatus(PlayerbotAI* botAI, Player* bot, TravelOrder cons
              order.status, order.place, order.dest.GetMapId(), order.dest.GetPositionX(), order.dest.GetPositionY(),
              order.dest.GetPositionZ(), order.entry);
     botAI->GetTravel().CancelLootInteraction("order");
+    // Economy EC15b: an ordered errand trip plans no town run (only a planned trip's NoteTownRun sets one), so the run
+    // state of an earlier trip must not buy, craft or post at its stop
+    if (std::holds_alternative<NewRpgInfo::Errands>(*next))
+    {
+        BankMail::TownRun& run = botAI->bankMail.townRun;
+        run.recipe = run.casts = 0;
+        run.post = run.crafted = run.postDue = run.began = false;
+        run.held.clear();
+        run.vendor.clear();
+    }
     // walkflush: the moves before the order are written ahead of its Status row, so the walk's rows are its own
     TravelOrders::FlushWalk(botAI);
     RpgStatus::Start(botAI, std::move(*next), "order", StatusEnd::Outcome::Ordered);

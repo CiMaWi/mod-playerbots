@@ -20,9 +20,9 @@ class Unit;
 
 // The Defensive tactic (G5d, PLAN 3.15; policy in ArenaDefensive.h, code in CcTacticStrategy.cpp): "tactic
 // defensive" ("burst" -> "self defensive" at ACTION_EMERGENCY - 5, below the classes' critical-health defensives;
-// "burst potion" -> healthstone and healing potion just below) in every context with the Defensive tactic enabled
-// or the harness on (AiFactory); the triggers test the tactic (mask, scope, gate) at run time. The old
-// health-triggered defensives stay as they are.
+// "burst potion" -> healthstone and healing potion just below) in every context for a bot whose mask holds the
+// Defensive tactic (AiFactory, TacticStrategies.h); the triggers test the tactic (mask, scope, gate) at run time.
+// The old health-triggered defensives stay as they are.
 class TacticDefensiveStrategy : public Strategy
 {
 public:

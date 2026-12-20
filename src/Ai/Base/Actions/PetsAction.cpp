@@ -514,6 +514,50 @@ bool PetsAction::Execute(Event event)
     return true;
 }
 
+ReactStates DefaultPetReact(std::string* text)
+{
+    ReactStates react = REACT_DEFENSIVE;
+    char const* name = "defensive (from config, fallback)";
+    switch (sPlayerbotAIConfig.DefaultPetStance)
+    {
+        case 0:
+            react = REACT_PASSIVE;
+            name = "passive (from config)";
+            break;
+        case 1:
+            name = "defensive (from config)";
+            break;
+        case 2:
+            react = REACT_AGGRESSIVE;
+            name = "aggressive (from config)";
+            break;
+        default:
+            break;
+    }
+    if (text)
+        *text = name;
+    return react;
+}
+
+void NoteBotPet(Player* bot, ObjectGuid& petSeen)
+{
+    ObjectGuid const guid = bot->GetPetGUID();
+    if (guid == petSeen)
+        return;
+    Pet* const pet = bot->GetPet();
+    if (guid && !pet)
+        return;  // not out yet: noted at the update that finds it
+    petSeen = guid;
+    if (!pet || pet->GetReactState() != REACT_PASSIVE)
+        return;
+    ReactStates const react = DefaultPetReact();
+    if (react == REACT_PASSIVE)
+        return;
+    pet->SetReactState(react);
+    if (CharmInfo* charmInfo = pet->GetCharmInfo())
+        charmInfo->SetPlayerReactState(react);
+}
+
 bool TogglePetSpellAutoCastAction::Execute(Event /*event*/)
 {
     bool const toggled = ApplyPetAutocast(botAI);
@@ -580,31 +624,9 @@ bool SetPetStanceAction::Execute(Event /*event*/)
         return false;
     }
 
-    // Get the default pet stance from the configuration
-    int32 stance = sPlayerbotAIConfig.DefaultPetStance;
-    ReactStates react = REACT_DEFENSIVE;
-    std::string stanceText = "defensive (from config, fallback)";
-
-    // Map the config stance integer to a ReactStates value and a message
-    switch (stance)
-    {
-        case 0:
-            react = REACT_PASSIVE;
-            stanceText = "passive (from config)";
-            break;
-        case 1:
-            react = REACT_DEFENSIVE;
-            stanceText = "defensive (from config)";
-            break;
-        case 2:
-            react = REACT_AGGRESSIVE;
-            stanceText = "aggressive (from config)";
-            break;
-        default:
-            react = REACT_DEFENSIVE;
-            stanceText = "defensive (from config, fallback)";
-            break;
-    }
+    // The default pet stance from the configuration
+    std::string stanceText;
+    ReactStates const react = DefaultPetReact(&stanceText);
 
     // Apply the stance to all target creatures (pets/guardians)
     for (Creature* target : targets)

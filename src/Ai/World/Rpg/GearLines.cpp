@@ -14,17 +14,18 @@
 #include <string>
 
 #include "AiObjectContext.h"
+#include "AuctionIndex.h"
 #include "GameTime.h"
 #include "GearWorthInput.h"
 #include "Item.h"
 #include "ItemUsageValue.h"
+#include "LoadoutSwap.h"
 #include "ObjectMgr.h"
 #include "PlannerService.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
-#include "PvpGearMgr.h"
 #include "RandomPlayerbotMgr.h"
 
 static_assert(EQUIPMENT_SLOT_END == GearWorth::EQUIPMENT_SLOTS, "the pure rule numbers the core's equipment slots");
@@ -74,7 +75,8 @@ struct SuffixRead
 }  // namespace
 
 GearWorth::AuctionGear GearWorth::LinesAt(PlayerbotAI* botAI, AuctionIndex::Snapshot const& snapshot, uint8 houseId,
-                                          std::vector<uint32> const& only, uint64 spendable)
+                                          std::vector<uint32> const& only, std::vector<uint32> const& excluded,
+                                          uint64 spendable)
 {
     AuctionGear out;
     Player* bot = botAI->GetBot();
@@ -82,7 +84,7 @@ GearWorth::AuctionGear GearWorth::LinesAt(PlayerbotAI* botAI, AuctionIndex::Snap
     // equip pass would refuse
     if (!botAI->KeepsPossessions() ||
         (!sPlayerbotAIConfig.AutoEquipUpgradeLoot && !sRandomPlayerbotMgr.IsRandomBot(bot)) ||
-        PvpGearMgr::Instance().IsWorn(bot))
+        Loadout::GearUpkeepHeld(bot))
         return out;
     // A test's filter naming no weapon or armour asks nothing of gear: no line and no no_offer row
     if (!only.empty() && std::none_of(only.begin(), only.end(),
@@ -114,7 +116,8 @@ GearWorth::AuctionGear GearWorth::LinesAt(PlayerbotAI* botAI, AuctionIndex::Snap
         std::optional<bool> usable;  // asked at the entry's first lot of this house
         for (AuctionIndex::OfferLine const& lot : entry.offers.cheapest)
         {
-            if (lot.houseId != houseId || lot.endTime < now)
+            if (lot.houseId != houseId || lot.endTime < now || AuctionIndex::Gone(lot.id) ||
+                std::find(excluded.begin(), excluded.end(), lot.id) != excluded.end())
                 continue;
             if (!usable)
                 usable = !bot->HasItemCount(item) && bot->CanUseItem(proto) == EQUIP_ERR_OK;

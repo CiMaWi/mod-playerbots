@@ -108,7 +108,7 @@ int main(int argc, char** argv)
     Check(Missing(other).size() == 1, "the percentile column counts only on the profile table");
 
     for (char const* table : {"playerbots_bot_traits", "playerbots_bot_record", "playerbots_acquaintance",
-                              "playerbots_ladder_roster", "playerbots_pvp_loadout", "playerbots_pvp_worn"})
+                              "playerbots_ladder_roster", "playerbots_loadout_store"})
         Check(Missing(Without(AllPresent(), table, "")).size() == 1, std::string("one item for a missing ") + table);
 
     // Every requirement names an update file that creates its table or adds its column

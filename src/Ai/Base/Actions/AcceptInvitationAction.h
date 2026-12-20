@@ -22,6 +22,8 @@ public:
     }
 
     bool Execute(Event event) override;
+    // The accept itself and what follows the join; on the world thread (GroupAcceptOperation): it changes the group
+    bool Accept();
 
 private:
     bool const summon;

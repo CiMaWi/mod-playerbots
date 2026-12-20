@@ -54,9 +54,15 @@ enum class EndReason : uint8_t
     Failed = 2,
     Deadline = 3,
     Cancelled = 4,
-    LostMember = 5
+    LostMember = 5,
+    // Groups and guilds WS20f2 (WS.84): a questing group whose newest plan gives no member on its map an order
+    // (QuestGroupRules::NoPlan, NO_PLAN_CAUSE). 6 is no purpose's: the `Assembly end` row's hand-over
+    // (AssemblyRules HANDED_OVER_CODE), so its word stays empty
+    NoPlan = 7
 };
-constexpr std::array<std::string_view, 6> END_WORDS = {"", "done", "failed", "deadline", "cancelled", "lost_member"};
+constexpr uint8_t HANDED_OVER_SLOT = 6;  // END_WORDS' empty slot: the hand-over's code, no end reason
+constexpr std::array<std::string_view, 8> END_WORDS = {"",          "done",        "failed", "deadline",
+                                                       "cancelled", "lost_member", "",       "no_plan"};
 
 // A console `group purpose` set without seconds; an assembly's default is Playerbots.Assembly.DeadlineSeconds
 constexpr uint32_t DEFAULT_DEADLINE_SECONDS = 3600;

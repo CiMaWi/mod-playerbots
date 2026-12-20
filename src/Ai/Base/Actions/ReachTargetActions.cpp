@@ -5,11 +5,15 @@
  */
 
 #include "ReachTargetActions.h"
+#include "CombatRecord.h"
 #include "Event.h"
+#include "MoveSpline.h"
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
 #include "ServerFacade.h"
 #include "Steering.h"
+#include "Timer.h"
+#include "WorldLog.h"
 
 namespace
 {
@@ -26,6 +30,65 @@ float FlatReach(Player* bot, Unit* anchor, float distance)
     float const flat = flat2 > 0.0f ? std::sqrt(flat2) : 0.0f;
     return std::max(flat - sPlayerbotAIConfig.ContactDistance, sPlayerbotAIConfig.ContactDistance);
 }
+
+// CF.326 (casttrace): PlayerbotAI::CanMove's first refusal, in its order
+std::string_view CannotMoveCause(PlayerbotAI* botAI, Player* bot)
+{
+    if (bot->HasUnitState(UNIT_STATE_LOST_CONTROL))
+        return "control";
+    if ((bot->isDead() && !bot->HasPlayerFlag(PLAYER_FLAGS_GHOST)) || bot->HasSpiritOfRedemptionAura())
+        return "dead";
+    if (!bot->GetVehicle() && bot->IsRooted())
+        return "rooted";
+    if (!bot->GetVehicle() && bot->IsCharmed())
+        return "charmed";
+    if (bot->isFrozen() || bot->IsPolymorphed())
+        return "frozen";
+    if (bot->GetMotionMaster()->GetMotionSlotType(MOTION_SLOT_CONTROLLED) != NULL_MOTION_TYPE)
+        return "controlled";
+    if (bot->IsInFlight() || bot->GetMotionMaster()->GetCurrentMovementGeneratorType() == FLIGHT_MOTION_TYPE ||
+        bot->IsBeingTeleported())
+        return "flight";
+    if (bot->GetVehicle() && !botAI->IsInVehicle(true))
+        return "vehicle";
+    return "none";
+}
+
+// CF.326 (casttrace): the fight layer's last why for the anchor (FightPlaceRules::Why); `elsewhere` when its last
+// step with the reach row on had another anchor
+std::string_view LayerWhyOf(PlayerbotAI* botAI, std::uint64_t anchor)
+{
+    Steering::Store const* store = botAI->steering.get();
+    if (!store || !store->fightArmed)
+        return "unarmed";
+    if (store->fightWhyAnchor != anchor)
+        return "elsewhere";
+    switch (store->fightWhy)
+    {
+        case FightPlaceRules::Why::Entries:
+            return "entries";
+        case FightPlaceRules::Why::Ended:
+            return "ended";
+        case FightPlaceRules::Why::CannotOrder:
+            return "cannotorder";
+        case FightPlaceRules::Why::Path:
+            return "path";
+        case FightPlaceRules::Why::ForeignMove:
+            return "foreignmove";
+        case FightPlaceRules::Why::ForeignStop:
+            return "foreignstop";
+    }
+    return "?";
+}
+
+// The layer's last sight of the anchor (AnchorInSight): 1 seen, 0 unseen, -1 not asked for this anchor
+float LayerSightOf(PlayerbotAI* botAI, std::uint64_t anchor)
+{
+    Steering::Store const* store = botAI->steering.get();
+    if (!store || store->fightSightId != anchor)
+        return -1.0f;
+    return store->fightSight ? 1.0f : 0.0f;
+}
 }  // namespace
 
 // FP2 (CF13c): in a fight the action is a permission. It switches the fight source's reach row on for its anchor (the
@@ -35,7 +98,16 @@ float FlatReach(Player* bot, Unit* anchor, float distance)
 bool ReachTargetAction::Execute(Event /*event*/)
 {
     granted = false;
+    refusal = Refusal::None;
     Unit* target = AI_VALUE(Unit*, GetTargetName());
+    bool const done = Reach(target);
+    if (traceBranches && target && CombatRecord::Any() && botAI->combatRecord)
+        TraceBranch(target, done);
+    return done;
+}
+
+bool ReachTargetAction::Reach(Unit* target)
+{
     if (!permission || !target)
         return ReachCombatTo(target, distance);
     if (!IsMovingAllowed(target))
@@ -57,6 +129,85 @@ bool ReachTargetAction::Execute(Event /*event*/)
     granted = true;
     grantedRow = Steering::FightRow::Reach;
     return true;
+}
+
+// CF.326 (casttrace): combat_sample traceLabel, the branch the Execute ended in: `granted` (the fight layer moves the
+// bot), `path` (a move ordered; `end`: the yards to its end), or the refusal (`move`, `sees`, `mesh`, `nolos`,
+// `moveto`, `none`); then the layer's why and sight for the anchor, and last the height to it (`dz`) where room is left
+void ReachTargetAction::TraceBranch(Unit* target, bool done)
+{
+    uint32 const nowMs = getMSTime();
+    if (nowMs < traceMs)
+        return;
+    traceMs = nowMs + 1000;
+    float const reach = distance + bot->GetCombatReach() + target->GetCombatReach();
+    std::uint64_t const anchor = target->GetGUID().GetRawValue();
+    WorldLogFormat::Alternatives alternatives;
+    alternatives.Add({LayerWhyOf(botAI, anchor), reach});
+    alternatives.Add({"sight", LayerSightOf(botAI, anchor)});
+    std::string_view branch = granted ? "granted" : "path";
+    if (done && !granted && !bot->movespline->Finalized())
+    {
+        G3D::Vector3 const end = bot->movespline->FinalDestination();
+        alternatives.Add({"end", bot->GetExactDist(end.x, end.y, end.z)});
+    }
+    if (!done)
+    {
+        switch (refusal)
+        {
+            case Refusal::Map:
+                branch = "move";
+                alternatives.Add({"map", 0.0f});
+                break;
+            case Refusal::CannotMove:
+                branch = "move";
+                alternatives.Add({CannotMoveCause(botAI, bot), 0.0f});
+                break;
+            case Refusal::Sees:
+                branch = "sees";
+                break;
+            case Refusal::Mesh:
+                branch = "mesh";
+                alternatives.Add({"type", static_cast<float>(refusalDetail)});
+                break;
+            case Refusal::NoLos:
+                branch = "nolos";
+                alternatives.Add({"points", static_cast<float>(refusalDetail)});
+                alternatives.Add({"type", static_cast<float>(refusalPathType)});
+                alternatives.Add({"last", refusalYards});
+                break;
+            case Refusal::Refused:
+                branch = "moveto";
+                alternatives.Add({"refused", 0.0f});
+                break;
+            case Refusal::Duplicate:
+                branch = "moveto";
+                alternatives.Add({"duplicate", 0.0f});
+                break;
+            case Refusal::Waiting:
+                branch = "moveto";
+                alternatives.Add({"waiting", 0.0f});
+                break;
+            case Refusal::Passenger:
+                branch = "moveto";
+                alternatives.Add({"passenger", 0.0f});
+                break;
+            case Refusal::NoHeight:
+                branch = "moveto";
+                alternatives.Add({"noheight", 0.0f});
+                break;
+            case Refusal::Here:
+                branch = "moveto";
+                alternatives.Add({"here", 0.0f});
+                break;
+            case Refusal::None:
+                branch = "none";
+                break;
+        }
+    }
+    alternatives.Add({"dz", bot->GetPositionZ() - target->GetPositionZ()});
+    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::CombatSample, traceLabel, branch, bot->GetExactDist(target),
+                       alternatives, target->GetGUID().GetCounter());
 }
 
 bool ReachTargetAction::isUseful()
@@ -99,9 +250,11 @@ ReachSpellAction::ReachSpellAction(PlayerbotAI* botAI)
 ReachPartyMemberToHealAction::ReachPartyMemberToHealAction(PlayerbotAI* botAI)
     : ReachTargetAction(botAI, "reach party member to heal", botAI->GetRange("heal"))
 {
+    traceBranches = true;
 }
 
-std::string const ReachPartyMemberToHealAction::GetTargetName() { return "party member to heal"; }
+// CF.324: the pick's draw, else its patient
+std::string const ReachPartyMemberToHealAction::GetTargetName() { return "party member to heal reach"; }
 
 ReachPartyMemberToResurrectAction::ReachPartyMemberToResurrectAction(PlayerbotAI* botAI)
     : ReachTargetAction(botAI, "reach party member to resurrect", botAI->GetRange("spell"))

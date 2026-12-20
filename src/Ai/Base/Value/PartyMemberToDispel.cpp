@@ -17,6 +17,7 @@
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
+#include "ReachRule.h"
 #include "SpellMgr.h"
 
 namespace
@@ -96,7 +97,7 @@ Unit* PartyMemberToDispel::Calculate()
         DispelRules::Rank const rank{DispelFacts::WorstTier(botAI, unit, dispelType, unit == bot ? readyFrees : 0),
                                      role, isMaster, walk};
         if (!DispelRules::Before(rank, pickRank) || GroupClaims::SeenDispel(botAI, unit, dispelType) ||
-            !bot->IsWithinLOS(unit->GetPositionX(), unit->GetPositionY(), unit->GetPositionZ()))
+            !CastSees(bot, unit))
             return;
         best = unit;
         pickRank = rank;
@@ -120,7 +121,8 @@ Unit* PartyMemberToDispel::Calculate()
         for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
         {
             Player* const player = ref->GetSource();
-            if (!player || (ref->getSubGroup() == bot->GetSubGroup()) != ownSubGroup)
+            if (!player || (ref->getSubGroup() == bot->GetSubGroup()) != ownSubGroup ||
+                !ReachRule::InReach(bot, player))
                 continue;
             member(player, walk++);
             if (DispelRules::Unbeatable(pickRank))

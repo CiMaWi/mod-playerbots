@@ -8,6 +8,7 @@
 #include "ChooseRpgTargetAction.h"
 #include "LootObjectStack.h"
 #include "Playerbots.h"
+#include "ReachRule.h"
 
 bool MoveToTravelTargetAction::Execute(Event /*event*/)
 {
@@ -19,9 +20,8 @@ bool MoveToTravelTargetAction::Execute(Event /*event*/)
     Group* group = bot->GetGroup();
     if (group && !urand(0, 1) && bot == botAI->GetGroupLeader() && !bot->IsInCombat())
     {
-        for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+        for (Player* member : ReachRule::MembersInReach(bot))
         {
-            Player* member = ref->GetSource();
             if (member == bot)
                 continue;
 

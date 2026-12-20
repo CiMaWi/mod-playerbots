@@ -22,6 +22,7 @@
 #include "Playerbots.h"
 #include "PositionValue.h"
 #include "RandomPlayerbotFactory.h"
+#include "ThreadCheck.h"
 
 namespace
 {
@@ -733,8 +734,53 @@ bool BGLeaveAction::Execute(Event /*event*/)
     return true;
 }
 
+namespace
+{
+bool LeaveBGNow(PlayerbotAI* botAI);
+
+// Leaving changes the battleground and the queues every map shares, and the strategy reset after it reads where the bot
+// is: all of LeaveBG runs on the world thread (map chunks MC34b)
+class BgLeaveOperation : public PlayerbotOperation
+{
+public:
+    explicit BgLeaveOperation(ObjectGuid botGuid) : _botGuid(botGuid) {}
+
+    bool Execute() override
+    {
+        Player* bot = ObjectAccessor::FindPlayer(_botGuid);
+        PlayerbotAI* botAI = bot ? GET_PLAYERBOT_AI(bot) : nullptr;
+        return botAI && LeaveBGNow(botAI);
+    }
+
+    ObjectGuid GetBotGuid() const override { return _botGuid; }
+
+    uint32 GetPriority() const override { return 50; }
+
+    std::string GetName() const override { return "BgLeave"; }
+
+    bool IsValid() const override { return ObjectAccessor::FindPlayer(_botGuid) != nullptr; }
+
+private:
+    ObjectGuid _botGuid;
+};
+}  // namespace
+
+// Every caller (the auto-remove status, the leave action, the battleground and arena tactics at the end) runs on the
+// bot's map thread: the leave is queued for the world thread, true when the bot is in a battleground to leave
 bool BGStatusAction::LeaveBG(PlayerbotAI* botAI)
 {
+    Player* bot = botAI->GetBot();
+    if (!bot->GetBattleground())
+        return false;
+
+    return PlayerbotWorldThreadProcessor::instance().RunNowOrQueue(std::make_unique<BgLeaveOperation>(bot->GetGUID()));
+}
+
+namespace
+{
+bool LeaveBGNow(PlayerbotAI* botAI)
+{
+    PLAYERBOT_CHECK_WORLD_THREAD("BGStatusAction::LeaveBG");
     Player* bot = botAI->GetBot();
     Battleground* bg = bot->GetBattleground();
     if (!bg)
@@ -780,6 +826,7 @@ bool BGStatusAction::LeaveBG(PlayerbotAI* botAI)
     posMap["bg objective"] = pos;
     return true;
 }
+}  // namespace
 
 bool BGStatusAction::isUseful() { return bot->InBattlegroundQueue(); }
 
@@ -1162,8 +1209,9 @@ bool BGStatusCheckAction::Execute(Event /*event*/)
     if (sPlayerbotAIConfig.ArenaOnly.Enable && AcceptArenaOnlyInvite(botAI, bot))
         return true;
 
-    WorldPacket packet(CMSG_BATTLEFIELD_STATUS);
-    bot->GetSession()->HandleBattlefieldStatusOpcode(packet);
+    // The status handler reads the battleground queues every map shares: the world thread answers it (map chunks MC34b)
+    PlayerbotWorldThreadProcessor::instance().RunNowOrQueue(
+        std::make_unique<BotPacketOperation>(bot->GetGUID(), WorldPacket(CMSG_BATTLEFIELD_STATUS)));
 
     LOG_INFO("playerbots", "Bot {} <{}> ({} {}) : Checking BG invite status", bot->GetGUID().ToString().c_str(),
              bot->GetName(), bot->GetLevel(), bot->GetTeamId() == TEAM_ALLIANCE ? "A" : "H");

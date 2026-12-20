@@ -17,7 +17,10 @@
 #include "ShamanAiObjectContext.h"
 #include "WarlockAiObjectContext.h"
 #include "WarriorAiObjectContext.h"
+#include "Log.h"
+#include "PlayerbotAI.h"
 #include <mutex>
+#include <unordered_map>
 
 SharedNamedObjectContextList<Strategy> AiObjectContext::sharedStrategyContexts;
 SharedNamedObjectContextList<Action> AiObjectContext::sharedActionContexts;
@@ -112,24 +115,68 @@ void AiObjectContext::Load(std::vector<std::string> data)
     }
 }
 
-Strategy* AiObjectContext::GetStrategy(std::string const name)
+Strategy* AiObjectContext::GetStrategy(std::string const& name)
 {
     return strategyContexts.GetContextObject(name, botAI);
 }
 
-std::set<std::string> AiObjectContext::GetSiblingStrategy(std::string const name)
+std::set<std::string> AiObjectContext::GetSiblingStrategy(std::string const& name)
 {
     return strategyContexts.GetSiblings(name);
 }
 
-Trigger* AiObjectContext::GetTrigger(std::string const name) { return triggerContexts.GetContextObject(name, botAI); }
+Trigger* AiObjectContext::GetTrigger(std::string const& name) { return triggerContexts.GetContextObject(name, botAI); }
 
-Action* AiObjectContext::GetAction(std::string const name) { return actionContexts.GetContextObject(name, botAI); }
+Action* AiObjectContext::GetAction(std::string const& name) { return actionContexts.GetContextObject(name, botAI); }
 
-UntypedValue* AiObjectContext::GetUntypedValue(std::string const name)
+UntypedValue* AiObjectContext::GetUntypedValue(std::string const& name)
 {
     ++BotStepRows::tally.valueReads;
     return valueContexts.GetContextObject(name, botAI);
+}
+
+namespace
+{
+// The slot index of a handle's name: one per name, in the order of the sites' first reads (a site's first read only,
+// so the lock is not on the read path)
+uint32 HandleIndexOf(std::string const& name)
+{
+    static std::mutex lock;
+    static std::unordered_map<std::string, uint32> indexes;
+    std::lock_guard<std::mutex> guard(lock);
+    return indexes.try_emplace(name, static_cast<uint32>(indexes.size())).first->second;
+}
+}  // namespace
+
+ValueHandle::ValueHandle(char const* name) : name(name), index(HandleIndexOf(this->name)) {}
+
+ValueSlot* AiObjectContext::SlotOf(ValueHandle const& handle)
+{
+    ++BotStepRows::tally.valueReads;
+    if (handle.index < valueById.size())
+    {
+        ValueSlot& slot = valueById[handle.index];
+        if (slot.value)
+        {
+            ++BotStepRows::tally.valueHandleHits;
+            return &slot;
+        }
+    }
+
+    // The read by name (it may create the value, whose construction may read other handles and grow the slots, so
+    // the slot is taken after it); an unknown name gives null and keeps no slot
+    UntypedValue* const value = valueContexts.GetContextObject(handle.name, botAI);
+    if (!value)
+        return nullptr;
+
+    if (handle.index >= valueById.size())
+        valueById.resize(handle.index + 1);
+
+    ValueSlot& slot = valueById[handle.index];
+    slot.value = value;
+    slot.type = nullptr;
+    slot.typed = nullptr;
+    return &slot;
 }
 
 std::set<std::string> AiObjectContext::GetValues() { return valueContexts.GetCreated(); }

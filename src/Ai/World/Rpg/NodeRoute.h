@@ -872,27 +872,43 @@ public:
     {
     }
 
+    // Logic cost LG18: the nodes the first, wide search is read for (Build: the first look's listings); it ends once
+    // they are settled (TravelRoute::NodeCosts::wanted)
+    void Want(std::vector<std::uint32_t> nodes) { _wanted = std::move(nodes); }
+
     TravelRoute::NodeCosts const& From(Place const& from, Plan& plan)
     {
-        TravelRoute::NodeCosts const* costs = nullptr;
+        TravelRoute::NodeCosts* costs = nullptr;
         if (_remember)
-            for (auto const& [place, known] : _seen)
+            for (auto& [place, known] : _seen)
                 if (place.map == from.map && place.x == from.x && place.y == from.y && place.z == from.z)
                     costs = &known;
         bool const read = costs != nullptr;
+        std::uint32_t searched = 0;  // the nodes this call settled
         if (!read)
         {
             if (!_remember)
                 _seen.clear();
-            costs = &_seen.emplace_back(from, _search(from, _wide ? TravelRoute::UNREACHED : _bound)).second;
+            costs = &_seen
+                         .emplace_back(from, _search(from, _wide ? TravelRoute::UNREACHED : _bound,
+                                                     _wide ? std::span<std::uint32_t const>(_wanted)
+                                                           : std::span<std::uint32_t const>()))
+                         .second;
             _wide = false;
+            searched = costs->expandedNodes;
+        }
+        else if (costs->cut)
+        {
+            // Logic cost LG18: the wide search (the only one asked for its nodes) read again, by a walk at the bot's
+            // place, knows only the first look's nodes: it is made whole, as it was before, and still counted as read
+            *costs = _search(from, TravelRoute::UNREACHED, {});
+            searched = costs->expandedNodes;
         }
         ++(read ? plan.remembered : plan.searches);
         if (_meter)
         {
             ++(read ? _meter->remembered : _meter->searches);
-            if (!read)
-                _meter->expanded += costs->expandedNodes;
+            _meter->expanded += searched;
             _meter->Lap(Meter::SEARCH);
         }
         return *costs;
@@ -904,6 +920,7 @@ private:
     bool _remember;
     bool _wide;  // the next search is the first, the wide one
     Meter* _meter;
+    std::vector<std::uint32_t> _wanted;  // logic cost LG18: the wide search's (Want); empty: every node
     std::deque<std::pair<Place, TravelRoute::NodeCosts>> _seen;
 };
 
@@ -1270,7 +1287,7 @@ inline void FarHandIns(TravelGraph const& graph, Walk const& walk, std::span<Can
     for (std::size_t i = 0; i < searched; ++i)
     {
         Candidate const& at = *enders[i].candidate;
-        enders[i].costs = search(Place{at.mapId, at.x, at.y, at.z}, bound);
+        enders[i].costs = search(Place{at.mapId, at.x, at.y, at.z}, bound, {});
         if (ask.meter)
             ask.meter->expanded += enders[i].costs->expandedNodes;
         ++chosen.handInSearches;
@@ -1445,6 +1462,20 @@ inline Plan Build(TravelGraph const& graph, NodeTargets const& targets, QuestInd
                                      Offers(targets, graph, Detail::OfferAskOf(ask))});
         farBase->aheadOffers.ShareGround(farBase->offers);
         farBase->aheadOffers.List(farBase->ahead.needs);
+    }
+    // Logic cost LG18: the wide search is read by the first look alone (Look: the offers, the look ahead's, the far
+    // walk's look ahead), at the nodes listed now; a later read at the same place searches whole (Searches::From)
+    if (ask.farPlaces)
+    {
+        std::vector<std::uint32_t> wanted;
+        base.offers.ListedNodes(wanted);
+        base.aheadOffers.ListedNodes(wanted);
+        if (farBase)
+        {
+            farBase->offers.ListedNodes(wanted);
+            farBase->aheadOffers.ListedNodes(wanted);
+        }
+        searches.Want(std::move(wanted));
     }
     std::vector<Detail::Walk> walks;
     std::optional<Detail::Walk> drawnWalk;  // questing-4 QU48: the draw's route from a stop none was begun at

@@ -261,6 +261,27 @@
             "success": "loadout-swap: \\d+ passed, 0 failed"
         },
         {
+            "file": "loadout-buy-selftest.cpp",
+            "includes": [
+                "src/Bot/Factory"
+            ],
+            "success": "loadout-buy: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "loadout-store-selftest.cpp",
+            "includes": [
+                "src/Bot/Factory"
+            ],
+            "success": "loadout-store: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "loadout-grant-selftest.cpp",
+            "includes": [
+                "src/Bot/Factory"
+            ],
+            "success": "loadout-grant: \\d+ passed, 0 failed"
+        },
+        {
             "file": "spell-id-rules-selftest.cpp",
             "includes": [
                 "src/Ai/Base/Value"
@@ -513,6 +534,21 @@
                 "/O2"
             ],
             "success": "\\d+ passed, 0 failed"
+        },
+        {
+            "file": "follow-far-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Rpg"
+            ],
+            "success": "follow-far: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "reach-rule-selftest.cpp",
+            "includes": [
+                "src/Bot",
+                "{core}/src/server/game/Maps"
+            ],
+            "success": "reach-rule: \\d+ passed, 0 failed"
         },
         {
             "file": "ghost-wait-selftest.cpp",
@@ -1414,6 +1450,27 @@
                 "src/Bot"
             ],
             "success": "\\d+ passed, 0 failed"
+        },
+        {
+            "file": "step-stamp-selftest.cpp",
+            "includes": [
+                "src/Bot/Engine/Value"
+            ],
+            "success": "step-stamp selftest: (\\d+)/\\1 checks passed"
+        },
+        {
+            "file": "engine-push-selftest.cpp",
+            "includes": [
+                "src/Bot/Engine",
+                "src/Bot/Engine/Table"
+            ],
+            "sources": [
+                "src/Bot/Engine/NameIds.cpp"
+            ],
+            "flags": [
+                "/O2"
+            ],
+            "success": "engine-push selftest: (\\d+)/\\1 checks passed"
         },
         {
             "file": "combat-names-selftest.cpp",

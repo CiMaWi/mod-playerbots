@@ -105,9 +105,12 @@ public:
     // WS17c: the group holds its stop (the route's first while the members' needs list it) until StopOver says it is
     // over. WS13c: `atBreak`, the member's natural break (the planner's checkpoint: a route order done; the shared
     // route ends with one too) not yet planned: its first write marks the plan old and asks the member's review, which
-    // the next job makes (the one rule on its shared and its own figures, QuestGroupRules)
+    // the next job makes (the one rule on its shared and its own figures, QuestGroupRules). WS20f2 (WS.84): `asker`,
+    // the group's purpose asker (GroupPurposeMgr, characters.guid; 0: none known), whose map the plan's is at a tie
+    // (QuestGroupRules::PlanMap). A member off the plan's map (GroupRoute::MemberShare::offMap) is away by map from
+    // that plan's publish; a plan that gives no member on its map an order (GroupRoute::NoPlan) ends the group (Update)
     Share Write(uint32 group, uint64 member, std::vector<uint64> roster, uint8 known, uint8 away, bool atBreak,
-                Planner::Snapshot const& snapshot, Planner::Goals::Situation const& situation);
+                Planner::Snapshot const& snapshot, Planner::Goals::Situation const& situation, uint32 asker = 0);
     // Why a member leaves its group (WS.36), or that the one rule kept it at a break; `word` null and `reviewed` false:
     // nothing to say. The figures are the member's rates (worth per minute) on the shared plan and alone and its margin
     struct Leave
@@ -121,7 +124,8 @@ public:
     };
     // The member's map thread, each planner tick of a questing member (one atomic load while no group has a board
     // entry): leaves at once for an activity chosen since it became a member (`activity`, its goal's start), after an
-    // interlude longer than AwaySeconds (the board's awaySince), or when its review at a break found it the member
+    // interlude longer than AwaySeconds (the board's awaySince; WS20f2: or off its plan's map that long, AwayUse), or
+    // when its review at a break found it the member
     // that falls shortest of the one rule (QuestGroupRules::Leaver); once per leave. A review it passed is said once
     Leave Leaving(uint64 member, bool activity, uint32 goalStartedMs);
     // Any thread, each planner tick of a questing member (one atomic load while no group has a board entry): true once
@@ -130,6 +134,11 @@ public:
     // held stop is over by its clocks (WS17c, QuestGroupRules::Hold::Tick: the wait for away members lasted
     // WaitSeconds, or the stop's bound passed): the plan is old and the next one leads elsewhere
     bool ShareWaiting(uint64 member, uint8 known, uint8 away);
+    // WS20f2 (WS.84), the member's map thread (one atomic load while no group has a board entry): the member's plan
+    // ranked no option (`goal none:0 no_options`). Once per inputs it wrote (QuestGroupKey), the group's plan is old:
+    // true, the member asks its plan, whose write asks the group's job; a plan that gives no member on its map an
+    // order ends the group. False: not a member, the group ends already, or these inputs asked once
+    bool NoteNoOptions(uint64 member);
     // WS17c, the member's map thread (one atomic load while no group has a board entry): a present member's route order
     // at `node` ended without success (dry, time, danger, a stall); at the group's held stop that ends the stop
     // (`failed`), and the plan is old
@@ -177,6 +186,10 @@ public:
     // The member's map thread: its order ended, it left the stop; its busy mark lapses (an away member's lapses on the
     // write that marks it away, a dead one is away)
     void NoteSpotRelease(uint64 member);
+    // Logic cost LG17, the member's own update: true once after the spot moved or freed by another member's look (its
+    // own order reads the changed spot at its next look, so its scheduler looks at once). One atomic load while no
+    // member has such a mark; the board holds guids only, never a bot
+    bool TakeWork(uint64 member);
     // Groups-guilds WS17f (WS.50): the member's map thread, a look at a party stop whose members at the spot do not
     // hold together (QuestGroupRules::PartyReady false; O(1) under the mutex). The first such look starts the member's
     // wait clock (`begun`); a look after it lasted WaitSeconds (QuestGroupRules::PartyWaitOver) marks the members
@@ -306,6 +319,7 @@ private:
     std::unique_ptr<State> _state;
     std::atomic<uint32> _members{0};    // members with a board entry: ShareWaiting's fast path
     std::atomic<uint32> _sharesDue{0};  // shares waiting for holder and recipient (WS13d): Update's fast path
+    std::atomic<uint32> _endsDue{0};    // WS20f2: groups whose plan was no plan, to end (Update's fast path)
 };
 
 // The game's quest share between group members (groups and guilds WS13d; dungeons WD27 shares a party's dungeon

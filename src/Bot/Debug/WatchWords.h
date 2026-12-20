@@ -181,7 +181,8 @@ constexpr Word PROFESSION_WORDS[] = {{"use_soon", "needs it soon"},
                                      {"on_the_way", "it is on the way"},
                                      {"circuit", "a gathering round"},
                                      {"interest", "likes it"},
-                                     {"sale", "to sell"}};
+                                     {"sale", "to sell"},
+                                     {"taught", "learned at the trainer"}};
 
 constexpr Word DANGER_WORDS[] = {{"no_target", "nothing here I could take"},
                                  {"wait_out", "the place did not clear"},

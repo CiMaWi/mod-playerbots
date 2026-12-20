@@ -11,6 +11,7 @@
 
 #include "BotTravel.h"
 #include "EventLog.h"
+#include "GatherPassBy.h"
 #include "GatherRules.h"
 #include "InventorySlots.h"
 #include "LootMgr.h"
@@ -108,6 +109,7 @@ void LootObject::Refresh(Player* bot, ObjectGuid lootGUID)
     _lockRequirementCount = 0;
     _lockType = 0;
     _hasUnsupportedLockRequirement = false;
+    _rolled = false;
     guid.Clear();
 
     PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot);
@@ -181,9 +183,14 @@ void LootObject::Refresh(Player* bot, ObjectGuid lootGUID)
         if (lootEntry == 0)
             return;
 
-        // Check the main loot template
-        if (LootTemplate const* lootTemplate = LootTemplates_Gameobject.GetLootFor(lootEntry))
+        // Check the main loot template. The roll can only clear onlyHasQuestItems, which decides nothing once a quest
+        // item is needed, the object lists none, or one listed is no quest item: then it is not rolled (LG8)
+        LootTemplate const* lootTemplate = !neededQuestItem && hasAnyQuestItems && onlyHasQuestItems
+                                               ? LootTemplates_Gameobject.GetLootFor(lootEntry)
+                                               : nullptr;
+        if (lootTemplate)
         {
+            _rolled = true;
             Loot loot;
             lootTemplate->Process(loot, LootTemplates_Gameobject, 1, bot);
 
@@ -336,7 +343,11 @@ bool LootObject::IsQuestExtraItemWanted(Player* bot, Quest const* quest, uint32 
 WorldObject* LootObject::GetWorldObject(Player* bot)
 {
     Refresh(bot, guid);
+    return FindWorldObject(bot);
+}
 
+WorldObject* LootObject::FindWorldObject(Player* bot)
+{
     PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot);
     if (!botAI)
     {
@@ -377,12 +388,13 @@ bool LootObject::IsAtInteractDistance(Player* bot)
     return false;
 }
 
-bool LootObject::IsLootPossible(Player* bot)
+bool LootObject::IsLootPossible(Player* bot, bool refreshed)
 {
     if (IsEmpty() || !bot)
         return false;
 
-    WorldObject* worldObj = GetWorldObject(bot);  // Store result to avoid multiple calls
+    // A refresh of the same state without a roll sets every member as it stands (LG8)
+    WorldObject* worldObj = refreshed && !_rolled ? FindWorldObject(bot) : GetWorldObject(bot);
     if (!worldObj)
         return false;
 
@@ -415,7 +427,7 @@ bool LootObject::IsLootPossible(Player* bot)
     if (go && go->HasFlag(GAMEOBJECT_FLAGS, GO_FLAG_INTERACT_COND) && !go->ActivateToQuest(bot))
         return false;
 
-    auto canUseRequirement = [bot, botAI](LootLockRequirement const& requirement)
+    auto canUseRequirement = [this, bot, botAI](LootLockRequirement const& requirement)
     {
         if (requirement.ReqItem)
             return bot->HasItemCount(requirement.ReqItem, 1);
@@ -427,12 +439,10 @@ bool LootObject::IsLootPossible(Player* bot)
                                      requirement.SkillId == SKILL_SKINNING || requirement.SkillId == SKILL_ENGINEERING;
         Player* master = botAI->GetMaster();
         bool const hasActivePlayerMaster = master && !GET_PLAYERBOT_AI(master);
-        if (gatheringObject && !hasActivePlayerMaster)
-        {
-            constexpr uint8 maxGatheringBagUsage = 80;
-            if (botAI->GetAiObjectContext()->GetValue<uint8>("bag space")->Get() > maxGatheringBagUsage)
-                return false;
-        }
+        // Economy EC5 (DECISIONS EC.11): room for the single take (its yield stacks, a slot is free, or full bags may
+        // push out an item it beats), not a bag fill limit
+        if (gatheringObject && !hasActivePlayerMaster && !GatherPassBy::HasRoom(botAI, guid))
+            return false;
 
         if (requirement.SkillId == SKILL_FISHING || !botAI->HasSkill((SkillType)requirement.SkillId) ||
             requirement.ReqSkillValue > uint32(bot->GetSkillValue(requirement.SkillId)))

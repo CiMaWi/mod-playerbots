@@ -96,7 +96,7 @@ bool ReactionEngine::FindReaction(bool minimal, bool canControlSelf, OwnCastNow 
                 own = nullptr;
             }
             else
-                ProcessTriggers(castTriggers, minimal);
+                ProcessTriggers(castTriggers, castLists, minimal);
         }
 
         ActionBasket* reactionItem = nullptr;
@@ -166,7 +166,7 @@ bool ReactionEngine::FindReaction(bool minimal, bool canControlSelf, OwnCastNow 
                                 incomingReaction.SetEvent(reactionEvent);
                                 incomingReaction.SetBreak(breakWhy, byPet);
                                 asksToBreak = false;
-                                delete reactionNode;
+                                queue.FreeNode(reactionNode);
                                 break;
                             }
                             else
@@ -178,7 +178,7 @@ bool ReactionEngine::FindReaction(bool minimal, bool canControlSelf, OwnCastNow 
                     }
 
                     asksToBreak = false;
-                    delete reactionNode;
+                    queue.FreeNode(reactionNode);
                 }
             }
         } while (reactionItem && ++iterations <= iterationsPerTick);
@@ -378,6 +378,7 @@ void ReactionEngine::ClearCastReactions()
     for (TriggerNode* node : castTriggers)
         delete node;
     castTriggers.clear();
+    castLists.Clear();
     castAskers.clear();
     areaRows.clear();
 }

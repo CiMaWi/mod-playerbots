@@ -497,7 +497,27 @@ PerfMonitorOperation* PerfMonitor::start(PerformanceMetric metric, std::string_v
         return nullptr;
 
     PerformanceData const* parent = stack && !stack->empty() ? stack->back() : nullptr;
-    PerformanceData* row = Find(metric, parent, name);
+    return Begin(Find(metric, parent, name), stack);
+}
+
+PerfMonitorOperation* PerfMonitor::start(PerformanceMetric metric, std::string_view name, PerformanceStack* stack,
+                                         PerformanceData*& row, PerformanceData const*& rowParent)
+{
+    if (!IsEnabled())
+        return nullptr;
+
+    PerformanceData const* parent = stack && !stack->empty() ? stack->back() : nullptr;
+    if (!row || rowParent != parent || row->Kind != static_cast<uint8_t>(metric) || row->Name != name)
+    {
+        row = Find(metric, parent, name);
+        rowParent = parent;
+    }
+
+    return Begin(row, stack);
+}
+
+PerfMonitorOperation* PerfMonitor::Begin(PerformanceData* row, PerformanceStack* stack)
+{
     if (stack)
         stack->push_back(row);
 

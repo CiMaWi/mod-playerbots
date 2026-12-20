@@ -16,9 +16,11 @@
 #include "Creature.h"
 #include "DBCStores.h"
 #include "GameObject.h"
+#include "GatherLive.h"
 #include "GatherNodeMgr.h"
 #include "GatherRules.h"
 #include "GoalInterface.h"
+#include "InventorySlots.h"
 #include "LootObjectStack.h"
 #include "MoveSpline.h"
 #include "NewRpgInfo.h"
@@ -30,6 +32,7 @@
 #include "Playerbots.h"
 #include "ProfessionConfig.h"
 #include "SkillPathLive.h"
+#include "Timer.h"
 #include "WorldLog.h"
 #include "WorldLogFormat.h"
 
@@ -124,14 +127,63 @@ float DetourYards(Player* bot, WorldObject const* target)
     return there * THERE_AND_BACK;
 }
 
-Gather::Verdict JudgeCorpse(PlayerbotAI* botAI, Player* bot, BotGoals const& goals, Creature* creature, bool inCombat,
-                            uint16& hostiles)
+// The yield of the most units, the take's main material; null without yields
+GatherYield const* MainYield(std::vector<GatherYield> const* yields)
+{
+    GatherYield const* main = nullptr;
+    if (yields)
+        for (GatherYield const& yield : *yields)
+            if (!main || yield.perCast > main->perCast)
+                main = &yield;
+    return main;
+}
+
+// The bags for a single take of these yields (economy EC5, DECISIONS EC.11): the free general slots; without one,
+// whether the main yield stores anyway (onto a held stack, or into a bag of its own kind); without either, what full
+// bags may push out (the loot's make-room rule, read at most every PUSH_OUT_MEMO_MS; none without goals)
+Gather::Room RoomOf(PlayerbotAI* botAI, BotGoals* goals, std::vector<GatherYield> const* yields)
+{
+    Player* bot = botAI->GetBot();
+    Gather::Room room;
+    room.freeSlots = WorldTravel::FreeGeneralSlots(bot);
+    if (room.freeSlots)
+        return room;
+    if (GatherYield const* main = MainYield(yields))
+    {
+        ItemPosCountVec dest;
+        room.stacks = bot->CanStoreNewItem(NULL_BAG, NULL_SLOT, dest, main->item, 1) == EQUIP_ERR_OK;
+    }
+    if (room.stacks || !goals)
+        return room;
+    Gather::PushOutMemo& memo = goals->passes.pushOut;
+    uint32 const now = getMSTime();
+    if (!memo.known || getMSTimeDiff(memo.atMs, now) >= Gather::PUSH_OUT_MEMO_MS)
+    {
+        LootRoom::PushOutOf(botAI, memo.value);
+        memo.atMs = now;
+        memo.known = true;
+    }
+    room.pushOut = memo.value;
+    return room;
+}
+
+// hostiles: the hostile creatures seen near the corpse (LiveRisk, PW17)
+Gather::Hide HideOf(PlayerbotAI* botAI, Player* bot, BotGoals const& goals, Creature* creature, uint16& hostiles)
 {
     Gather::Hide hide;
     hide.creatureLevel = creature->GetLevel();
     hide.yields = YieldsOf(sGatherNodeMgr.HideYields(creature->GetCreatureTemplate()->SkinLootId), goals.path.get());
     hide.risk = LiveRisk(botAI, bot, creature, hostiles);
-    return Gather::JudgeHide(hide, GathererOf(bot, *goals.gatherRates), inCombat, bot->GetFreeInventorySpace());
+    return hide;
+}
+
+Gather::Verdict JudgeCorpse(PlayerbotAI* botAI, Player* bot, BotGoals& goals, Creature* creature, bool inCombat,
+                            uint16& hostiles)
+{
+    Gather::Room const room =
+        RoomOf(botAI, &goals, sGatherNodeMgr.HideYields(creature->GetCreatureTemplate()->SkinLootId));
+    Gather::Hide const hide = HideOf(botAI, bot, goals, creature, hostiles);
+    return Gather::JudgeHide(hide, GathererOf(bot, *goals.gatherRates), inCombat, room);
 }
 
 // A corpse of the current creature stop's kind (WR20c) is the circuit's: taken without a judgement, written by the
@@ -159,9 +211,101 @@ std::pair<uint32, uint32> GatherLock(GameObject const* go)
         }
     return {0, 0};
 }
+
+// A take's worth to the bot (EC.11): the node's or the hide's material and the skill point it can give; 0 for a
+// target of no herb, ore or hide yields
+double TakeWorth(PlayerbotAI* botAI, Player* bot, BotGoals const& goals, ObjectGuid guid)
+{
+    Gather::Gatherer const gatherer = GathererOf(bot, *goals.gatherRates);
+    if (guid.IsGameObject())
+    {
+        GameObject* go = botAI->GetGameObject(guid);
+        auto const [skill, required] = go ? GatherLock(go) : std::pair<uint32, uint32>{0, 0};
+        if (!skill)
+            return 0.0;
+        Gather::Node node;
+        node.skill = static_cast<uint16>(skill);
+        node.required = required;
+        node.yields = YieldsOf(sGatherNodeMgr.NodeYields(go->GetEntry()), goals.path.get());
+        return Gather::NodeWorth(node, gatherer);
+    }
+    Creature* creature = botAI->GetCreature(guid);
+    if (!creature)
+        return 0.0;
+    uint16 hostiles = 0;
+    return Gather::HideWorth(HideOf(botAI, bot, goals, creature, hostiles), gatherer);
+}
 }  // namespace
 
-bool Admit(PlayerbotAI* botAI, ObjectGuid guid, float& reach)
+bool HasRoom(PlayerbotAI* botAI, ObjectGuid guid)
+{
+    if (!botAI->KeepsPossessions())
+        return !Gather::BagsTooFull(botAI->GetAiObjectContext()->GetValue<uint8>("bag space")->Get());
+    BotGoals* goals = RatedGoals(botAI);
+    std::vector<GatherYield> const* yields = nullptr;
+    if (guid.IsGameObject())
+    {
+        if (GameObject* go = botAI->GetGameObject(guid))
+            yields = sGatherNodeMgr.NodeYields(go->GetEntry());
+    }
+    else if (Creature* creature = botAI->GetCreature(guid))
+        yields = sGatherNodeMgr.HideYields(creature->GetCreatureTemplate()->SkinLootId);
+    Gather::Room const room = RoomOf(botAI, goals, yields);
+    // the worth only where it decides: full bags that may push out
+    double const worth = room.pushOut.may ? TakeWorth(botAI, botAI->GetBot(), *goals, guid) : 0.0;
+    return Gather::TakeRoom(room, worth) != Gather::RoomFor::None;
+}
+
+namespace
+{
+// WPC29d: a target of a held gathering skill the stack leaves is counted: above the skill, or no room for its single
+// take (HasRoom: nothing could be pushed out, economy EC5); one left for another cause (no tool, height) counts
+// nothing. True when it counted
+bool CountRefused(PlayerbotAI* botAI, BotGoals& goals, ObjectGuid guid, uint16 skill, uint32 required)
+{
+    Player* bot = botAI->GetBot();
+    uint16 const held = skill ? bot->GetSkillValue(skill) : 0;
+    if (held && held < required)
+    {
+        goals.passes.Judge(guid.GetRawValue(), {false, Gather::PassCause::AboveSkill, 0.0}, 0.0f, skill);
+        return true;
+    }
+    if (!held || HasRoom(botAI, guid))
+        return false;
+    // the bag's free slots only for the line's first no-room judgement, the one the line keeps
+    std::size_t const line = Gather::PassLine(skill);
+    bool const first = line < Gather::PASS_LINES && goals.passes.counted.lines[line].noRoomFree < 0;
+    goals.passes.Judge(guid.GetRawValue(), {false, Gather::PassCause::NoRoom, 0.0}, 0.0f, skill,
+                       first ? bot->GetFreeInventorySpace() : 0);
+    return true;
+}
+
+// A corpse another skinned first (the engine opens its skin loot, then removes the corpse): a race lost, not a hide the
+// bot left, so its entry let through and not taken is judged again as not the bot's (no cause, not let through), which
+// counts nothing (economy EC7)
+void ForgetSkinnedByOther(BotGoals& goals, Creature const* creature)
+{
+    if (creature->loot.loot_type != LOOT_SKINNING)
+        return;
+    std::uint64_t const target = creature->GetGUID().GetRawValue();
+    for (Gather::PassEntry const& entry : goals.passes.ring)
+        if (entry.target == target)
+        {
+            if (entry.admitted && !entry.taken)
+                goals.passes.Judge(target, Gather::Verdict{}, 0.0f, Gather::SKINNING);
+            return;
+        }
+}
+
+// The skinning cast's tool by the engine's rule (a knife's tool category), the one the planner asks too (EC7)
+bool HoldsSkinningTool(Player* bot)
+{
+    uint32 const tool = Planner::GatherToolCategory(SKILL_SKINNING);
+    return !tool || bot->HasItemTotemCategory(tool);
+}
+}  // namespace
+
+bool Admit(PlayerbotAI* botAI, ObjectGuid guid, float& reach, LootObject const* known)
 {
     reach = 0.0f;
     BotGoals* goals = RatedGoals(botAI);
@@ -173,31 +317,21 @@ bool Admit(PlayerbotAI* botAI, ObjectGuid guid, float& reach)
         GameObject* go = botAI->GetGameObject(guid);
         if (!go)
             return true;
-        // A node's skill comes with its lock requirement, which IsLootPossible sets (the stack's own check)
-        LootObject loot(bot, guid);
+        // A node's skill comes with its lock requirement, which IsLootPossible sets (the stack's own check). The
+        // caller's object without a roll is what a new one would read in the same state, possible as it found (LG8)
+        bool const same = known && !known->Rolled();
+        LootObject loot = same ? *known : LootObject(bot, guid);
         if (loot.IsEmpty())
             return true;
-        if (!loot.IsLootPossible(bot))
+        if (!same && !loot.IsLootPossible(bot, true))
         {
-            // WPC29d: a node of a held gathering skill the stack leaves is counted: above the skill, or no room (the
-            // stack's gathering bag limit, IsLootPossible)
             auto const [skill, required] = GatherLock(go);
             uint16 const held = skill ? bot->GetSkillValue(skill) : 0;
-            constexpr uint8 GATHER_BAG_USE = 80;  // LootObject::IsLootPossible's
-            if (held && held < required)
-                goals->passes.Judge(guid.GetRawValue(), {false, Gather::PassCause::AboveSkill, 0.0}, 0.0f, skill);
-            else if (held && botAI->GetAiObjectContext()->GetValue<uint8>("bag space")->Get() > GATHER_BAG_USE)
-            {
-                // the bag's free slots only for the line's first no-room judgement, the one the line keeps
-                std::size_t const line = Gather::PassLine(skill);
-                bool const first = line < Gather::PASS_LINES && goals->passes.counted.lines[line].noRoomFree < 0;
-                goals->passes.Judge(guid.GetRawValue(), {false, Gather::PassCause::NoRoom, 0.0}, 0.0f, skill,
-                                    first ? bot->GetFreeInventorySpace() : 0);
-            }
             // Within reach on the ground and out of reach above or below (a ledge): refused for the status, so the
             // stack drops it and no later look from farther off walks the bot back under it (PW17)
-            else if (held && Gather::HeightRefuses(bot->GetExactDist2d(go), go->GetPositionZ() - bot->GetPositionZ(),
-                                                   INTERACTION_DISTANCE, false))
+            if (!CountRefused(botAI, *goals, guid, static_cast<uint16>(skill), required) && held &&
+                Gather::HeightRefuses(bot->GetExactDist2d(go), go->GetPositionZ() - bot->GetPositionZ(),
+                                      INTERACTION_DISTANCE, false))
             {
                 goals->passes.Unreachable(guid.GetRawValue(), skill);
                 return false;
@@ -229,21 +363,40 @@ bool Admit(PlayerbotAI* botAI, ObjectGuid guid, float& reach)
     }
     // A corpse with loot is looted as before; a looted one that can be skinned is judged
     Creature* creature = botAI->GetCreature(guid);
-    if (!creature || creature->IsAlive() || creature->HasFlag(UNIT_DYNAMIC_FLAGS, UNIT_DYNFLAG_LOOTABLE) ||
-        !creature->HasFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_SKINNABLE) ||
+    if (!creature || creature->IsAlive())
+        return true;
+    if (!creature->HasFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_SKINNABLE))
+    {
+        ForgetSkinnedByOther(*goals, creature);
+        return true;
+    }
+    if (creature->HasFlag(UNIT_DYNAMIC_FLAGS, UNIT_DYNFLAG_LOOTABLE) ||
         creature->GetCreatureTemplate()->GetRequiredLootSkill() != SKILL_SKINNING || CircuitCorpse(botAI, creature))
         return true;
+    // The take's own question (economy EC7). A corpse has no reach of its own (a node's is the sight distance): the
+    // stack fetches it from the loot distance, so one farther off is judged when the bot comes that near (not added
+    // before: a hide the rules refuse there would else sit on the stack, fetched without its judgement).
+    // LootObject::IsLootPossible asks the skill, the knife, room and height: a hide the stack would not fetch is not
+    // let through, counted as a node is
+    if (bot->GetDistance(creature) > sPlayerbotAIConfig.LootDistance)
+        return false;
+    LootObject loot(bot, guid);
+    if (loot.IsEmpty() || !loot.IsLootPossible(bot))
+    {
+        CountRefused(botAI, *goals, guid, Gather::SKINNING, loot.reqSkillValue);
+        return false;
+    }
     uint16 hostiles = 0;
     Gather::Verdict const verdict = JudgeCorpse(botAI, bot, *goals, creature, bot->IsInCombat(), hostiles);
     goals->passes.Judge(guid.GetRawValue(), verdict, 0.0f, Gather::SKINNING, 0, hostiles);  // no room: 0 free
     return verdict.take;
 }
 
-bool Settle(PlayerbotAI* botAI, ObjectGuid guid)
+bool Settle(PlayerbotAI* botAI, ObjectGuid guid, LootObject const* known)
 {
     LootObjectStack* const stack = botAI->GetAiObjectContext()->GetValue<LootObjectStack*>("available loot")->Get();
     float reach = 0.0f;
-    if (Admit(botAI, guid, reach))
+    if (Admit(botAI, guid, reach, known))
         return stack->Add(guid, reach);
     // Refused at this look: off the stack an earlier look put it on (a node ahead came nearer to strong creatures),
     // unless the bot has its loot window open (the stack's interaction, or the window itself) or left it for room (its
@@ -287,6 +440,9 @@ bool LootsEmpty(PlayerbotAI* botAI, ObjectGuid corpse)
         return false;
     if (CircuitCorpse(botAI, creature))
         return botAI->HasSkill(SKILL_SKINNING);  // emptied, so the circuit's skinner can skin it
+    // A skinner without the cast's tool never skins it (EC7): looted as a bot without skinning, no pass entry
+    if (!HoldsSkinningTool(botAI->GetBot()))
+        return false;
     // Judged as after the fight: a corpse looted in part can never be skinned, so a hide left here is passed
     uint16 hostiles = 0;
     Gather::Verdict const verdict = JudgeCorpse(botAI, botAI->GetBot(), *goals, creature, false, hostiles);

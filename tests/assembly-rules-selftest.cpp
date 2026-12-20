@@ -12,7 +12,8 @@
 // 2. a party never exceeds its slots;
 // 3. at Gathering every slot's role and level band holds;
 // 4. no candidate is offered the same request twice in one step;
-// 5. a bot a purpose holds is offered nothing;
+// 5. a bot a purpose holds is offered nothing; every purpose holds its members but a questing group that plays
+//    (Questing at Ready, WS20a, WS.77), whose member is offered a seat like a lone bot;
 // 6. a failed request is not repeated inside its memory.
 
 #include <algorithm>
@@ -144,11 +145,15 @@ bool SlotsHold(Request const& request, std::map<uint32_t, Gave> const& gave)
 // 4. Each (step serial, bot) is offered once: the log refuses a second entry
 using OfferLog = std::set<std::pair<uint32_t, uint32_t>>;
 
-// 5. An offered bot is held by no purpose: not its own (the who bit or the caller's fresher check), not this one
+// 5. An offered bot is held by no purpose: not its own (the who bit or the caller's fresher check), not this one. A
+// questing group that plays holds nobody (WS20a, WS.77): kind questing (1) at Ready (2). Every other purpose holds, a
+// questing group that asks for itself too (its purpose reopened as a request: elite, or not at Ready)
+bool TruthHolds(uint8_t kind, uint8_t state) { return kind != 1 || state != 2; }
+
 bool FreeToOffer(Request const& request, WhoEntry const* entry, std::set<uint32_t> const& heldNow)
 {
-    return entry && !entry->purpose && !heldNow.count(entry->guid) && entry->guid != request.asker &&
-           !HasMember(request, entry->guid);
+    return entry && !(entry->purpose && TruthHolds(entry->purposeKind, entry->purposeState)) &&
+           !heldNow.count(entry->guid) && entry->guid != request.asker && !HasMember(request, entry->guid);
 }
 
 // 6. A request is refused exactly while a failed one (failed, deadline) of the same asker, kind and target lies
@@ -371,6 +376,59 @@ void CandidatesTable()
     request.step = Step::Zone;
     Check(Guids(Candidates(request, asker, who, friends, held, tuning)) == std::set<uint32_t>{17},
           "only bots that fit an open slot");
+
+    // WS20a (WS.77), invariant 5 over every live kind and state: a member of a questing group that plays is a
+    // candidate; a bot any other purpose holds is not, nor one whose questing group reopened its purpose as a request
+    {
+        WhoSnapshot roster;
+        roster.Add(asker);
+        std::set<uint32_t> expected;
+        std::set<uint32_t> fresh;  // the caller's fresher check finds a purpose the who bit missed
+        uint32_t guid = 200;
+        for (uint8_t kind = 0; kind < GroupPurposeRules::KIND_WORDS.size(); ++kind)
+            for (uint8_t state = 0; state < 3; ++state)
+                for (bool const bit : {false, true})
+                {
+                    WhoEntry entry = Who(guid, PRIEST, 20);
+                    entry.zoneId = 12;
+                    entry.purpose = bit;
+                    entry.purposeKind = kind;
+                    entry.purposeState = state;
+                    roster.Add(entry);
+                    if (!bit || !TruthHolds(kind, state))
+                        expected.insert(guid);
+                    ++guid;
+                }
+        WhoEntry member = Who(guid, PRIEST, 20);  // the request's own member, in a questing group that plays
+        member.zoneId = 12;
+        member.purpose = true;
+        member.purposeKind = static_cast<uint8_t>(Kind::Questing);
+        member.purposeState = static_cast<uint8_t>(State::Ready);
+        roster.Add(member);
+        WhoEntry stale = member;  // the who bit says its group plays; it reopened its purpose since
+        stale.guid = guid + 1;
+        roster.Add(stale);
+        fresh.insert(stale.guid);
+        Request healer = MakeRequest({Role::Healer, Role::Healer}, 15, 25, Steps({Step::Zone, Step::City}), now + 600);
+        Check(Begin(healer, memory, now, tuning) == Start::Ok, "a healer request begins");
+        healer.slots[1].member = member.guid;
+        auto const whoHeld = [&fresh](WhoEntry const& entry) { return WhoHeld(entry) || fresh.count(entry.guid) > 0; };
+        std::set<uint32_t> const got = Guids(Candidates(healer, asker, roster, {}, whoHeld, tuning));
+        Check(got == expected,
+              "WS20a: a questing group's member that plays is a candidate; every other purpose, a group that asks for "
+              "itself, the request's own member and a purpose only the fresher check sees hold (mutant: every purpose "
+              "holds)");
+        bool exact = true;
+        for (uint8_t kind = 0; kind < GroupPurposeRules::KIND_WORDS.size(); ++kind)
+            for (uint8_t state = 0; state < GroupPurposeRules::STATE_WORDS.size(); ++state)
+                exact = exact &&
+                        PurposeHolds(static_cast<Kind>(kind), static_cast<State>(state)) == TruthHolds(kind, state);
+        Check(exact, "WS20a: PurposeHolds is the truth over every kind and state");
+        healer.step = Step::City;
+        std::vector<Offer> const city = Candidates(healer, asker, roster, {}, whoHeld, tuning);
+        Check(city.size() == Guids(city).size() && Guids(city) == expected && !Guids(city).count(member.guid),
+              "WS20a: the city step (earshot and zone) offers each candidate once, never the request's own member");
+    }
 
     // Offers: once per round; never the asker, a member or one that could not come
     request.step = Step::Zone;
@@ -948,6 +1006,8 @@ std::array<Invariant, 7> invariants = {{{"every request ends by its deadline"},
                                         {"a failed request is not repeated inside its memory"},
                                         {"Ready only with the asker and every member at the meeting place now"}}};
 
+int questingOffered = 0;  // WS20a: how often the search offered a questing group's member that plays
+
 struct World
 {
     WhoSnapshot who;
@@ -979,7 +1039,9 @@ World MakeWorld(Rng& rng)
         entry.level = static_cast<uint8_t>(rng.Range(10, 30));
         entry.classId = CLASSES[rng.Below(CLASSES.size())];
         entry.team = rng.Chance(750) ? 0 : 1;
-        entry.purpose = rng.Chance(150);
+        entry.purpose = rng.Chance(250);
+        entry.purposeKind = static_cast<uint8_t>(rng.Below(GroupPurposeRules::KIND_WORDS.size()));
+        entry.purposeState = static_cast<uint8_t>(rng.Below(3));
         world.who.Add(entry);
         world.gaveLevel[entry.guid] = static_cast<uint8_t>(entry.level + (rng.Chance(100) ? 6 : 0));
     }
@@ -1295,7 +1357,7 @@ private:
         for (WhoEntry const& entry : _world.who.entries)
             if (_rng.Chance(100))
                 heldNow.insert(entry.guid);
-        auto const held = [&heldNow](WhoEntry const& entry) { return entry.purpose || heldNow.count(entry.guid) > 0; };
+        auto const held = [&heldNow](WhoEntry const& entry) { return WhoHeld(entry) || heldNow.count(entry.guid) > 0; };
         auto const nobodyHeld = [](WhoEntry const&) { return false; };
 
         for (Offer const& offer : Candidates(_request, _world.asker, _world.who, _world.friends, nobodyHeld, _tuning))
@@ -1309,6 +1371,8 @@ private:
             WhoEntry const* entry = _world.who.Find(offer.guid);
             if (!FreeToOffer(_request, entry, heldNow))
                 Broken(4, now, "offered a held bot " + std::to_string(offer.guid));
+            if (entry && entry->purpose)
+                ++questingOffered;  // WS20a: a questing group's member that plays
             if (!RecordOffer(_request, offer))
                 continue;
             _exercised[3] = true;
@@ -1377,6 +1441,7 @@ private:
 
 void Search()
 {
+    questingOffered = 0;
     for (int index = 0; index < CASES; ++index)
     {
         uint64_t const seed = SEED ^ (static_cast<uint64_t>(index + 1) * 0x9E3779B97F4A7C15ull);
@@ -1393,6 +1458,8 @@ void Search()
         Check(!entry.broken, std::string("invariant ") + entry.name + " (search seed " + Hex(SEED) + ")");
         Check(entry.held > 0, std::string("invariant ") + entry.name + " exercised by the search");
     }
+    std::cout << "WS20a: questing members that play offered " << questingOffered << " times\n";
+    Check(questingOffered > 0, "WS20a: the search offers questing members that play (mutant: every purpose holds)");
 }
 }  // namespace
 

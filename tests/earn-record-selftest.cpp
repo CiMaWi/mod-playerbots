@@ -54,8 +54,11 @@ uint32_t Feed(SlotMeasure& measure, bool lootOpen, std::string_view scopeWord, u
     return income;
 }
 
-// Loot (by the window, whatever the action), a vendor sale and a quest reward count whole; a returned bid, a refund,
-// plain mail, a trade and unknown money count nothing. Control: a rule that counts every mail counts the returned bid
+// Every copper received counts whole: loot (by the window, whatever the action), a vendor sale, a quest reward in a
+// quest-named or any other action (the travel's hand-in), the junk mod-junk-to-gold sells at loot (no action scope:
+// "other"). Money that only comes back or is given counts nothing: mail and auction money (a returned bid, a refund,
+// plain mail from another character), a trade, a manager's grant. Controls: a list of named sources (loot, vendor,
+// quest) misses the junk sale and the travel's reward; a rule that counts every mail counts the returned bid
 void Sources()
 {
     SlotMeasure measure;
@@ -63,14 +66,42 @@ void Sources()
     bool const lootInMail = Feed(measure, true, "mail", 7, START_MS) == 7;
     bool const vendor = Feed(measure, false, EventLog::SourceWordOf("sell item"), 55, START_MS) == 55;
     bool const quest = Feed(measure, false, EventLog::SourceWordOf("reward quest"), 900, START_MS) == 900;
+    bool const junk = Feed(measure, false, EventLog::SourceWordOf(""), 185, START_MS) == 185;
+    bool const travel = Feed(measure, false, EventLog::SourceWordOf("new rpg travel"), 650, START_MS) == 650;
+    bool const errands = Feed(measure, false, EventLog::SourceWordOf("new rpg errands"), 40, START_MS) == 40;
+    Check(loot && lootInMail && vendor && quest && junk && travel && errands,
+          "feed: loot, vendor and quest money, the junk sold at loot and a quest reward inside any action count whole");
     bool none = true;
-    for (std::string_view const word : {"mail", "auction", "trade", "other", "", "mgr_factory"})
-        none = none && Feed(measure, false, word, 300, START_MS) == 0;
-    Check(loot && lootInMail && vendor && quest && none,
-          "feed: loot, vendor and quest money count whole; mail, auction, trade and other money count nothing");
+    for (std::string_view const scope :
+         {"mail", "auction", "take mail", "trade status", "mgr_revive", "mgr_level", "mgr_rpg", "mgr_upkeep"})
+        none = none && Feed(measure, false, EventLog::SourceWordOf(scope), 300, START_MS) == 0;
+    Check(none, "feed: mail, auction and trade money and a manager's grant count nothing");
+
+    auto const namedList = [](std::string_view word) { return word == "loot" || word == "vendor" || word == "quest"; };
+    std::string_view const junkWord = EventLog::SourceWordOf("");
+    std::string_view const travelWord = EventLog::SourceWordOf("new rpg travel");
+    Check(!namedList(junkWord) && !namedList(travelWord) && EventLog::CountsAsIncome(junkWord) &&
+              EventLog::CountsAsIncome(travelWord),
+          "feed control: a list of named sources (loot, vendor, quest) misses the junk sale and the travel's reward");
     SlotMeasure control;
     bool const countsMail = !EventLog::CountsAsIncome("mail") && Earn::IncomeOf(control, true, 1000) == 1000;
     Check(countsMail, "feed control: a rule that counted mail money would count the returned bid");
+}
+
+// An hour with income and no money change after it ends closes at the rate's read (EarnFeed::OnRateRead: AddIncome
+// with no copper) once an hour old, with the hour's copper. Control: a read one ms early leaves the hour open
+void ReadClose()
+{
+    SlotMeasure measure;
+    Feed(measure, false, "", 0, START_MS);  // the login starts the clock
+    Feed(measure, true, "loot", 60 * 200, START_MS + 10);
+    bool const early = WorldTravel::AddIncome(measure, Band(), START_MS + HOUR_MS - 1, 0);
+    Check(!early && !measure.HasIncome, "read control: a read one ms short of the hour leaves the hour open");
+    bool const read = WorldTravel::AddIncome(measure, Band(), START_MS + HOUR_MS, 0);
+    float const e = WorldTravel::CurrentRates(measure, Band()).EarnCopperPerMinute;
+    Check(read && measure.HasIncome && e == 200.0f,
+          "read: an hour without a later money change closes at the read an hour after its start (e " +
+              std::to_string(e) + ")");
 }
 
 // The auction mail's subject: <item>:<random property>:<answer>:<auction>:<count>; a sale is answer 2 of an auction
@@ -98,8 +129,8 @@ void AuctionMail()
     SlotMeasure crowded;
     for (uint32_t copper = 1; copper <= SlotMeasure::SALE_NOTES + 1; ++copper)
         WorldTravel::NoteSale(crowded, copper * 10);
-    bool const oldestGone = Feed(crowded, false, "other", 10, START_MS) == 0;
-    bool const newestKept = Feed(crowded, false, "other", (SlotMeasure::SALE_NOTES + 1) * 10, START_MS) != 0;
+    bool const oldestGone = Feed(crowded, false, "auction", 10, START_MS) == 0;
+    bool const newestKept = Feed(crowded, false, "auction", (SlotMeasure::SALE_NOTES + 1) * 10, START_MS) != 0;
     Check(oldestGone && newestKept, "mail: past SALE_NOTES waiting sales the oldest note gives way");
 
     SlotMeasure unnoted;
@@ -205,6 +236,7 @@ void RoundTrip()
 int main()
 {
     Sources();
+    ReadClose();
     AuctionMail();
     Roll();
     RoundTrip();

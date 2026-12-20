@@ -5826,6 +5826,83 @@ constexpr std::array<std::pair<std::uint8_t, std::uint8_t>, 62> PLAYABLE = {{
 constexpr std::uint32_t ROLLED_BOTS = 100000;
 constexpr std::uint32_t TRAIT_VERSION = 1;  // BotTraitMgr.cpp FirstVersion
 
+// Economy EC20: recipes on the market. The buy side: a recipe the skill path learns from an item only the house lists
+// is one unit of a path line at the fee the path counted; none for a rank, a trainer's recipe, a known spell, a held
+// item or one a spawned vendor stocks. The sell side: a recipe item is stock only when a craft learns what it teaches,
+// read from its second item spell (the core's learn trigger); the third, which the item usage read, is empty on every
+// recipe (the real Pattern: Red Linen Robe row), so that reading kept every recipe of a held craft, known ones too
+void CheckRecipeMarket()
+{
+    enum class Kind : std::uint8_t
+    {
+        Learn,
+        Rank
+    };
+    struct Need
+    {
+        Kind kind;
+        std::uint32_t spell;
+        std::uint32_t copper;
+        std::uint32_t item;
+    };
+    CopperWeight const atReserve{0.5f, 0.5f};  // share 1: the ceiling is the fee
+    CopperWeight const poor{0.5f, 1.0f};       // share 2: half of it
+    auto const nobody = [](std::uint32_t) { return 0u; };
+    auto const payoutOf = [](std::uint32_t) { return 25u; };
+    std::vector<Need> const needs = {{Kind::Learn, 3847, 400, 4345},   // a pattern only the house lists
+                                     {Kind::Learn, 2389, 120, 0},      // a trainer's recipe
+                                     {Kind::Rank, 3909, 500, 0},       // a rank
+                                     {Kind::Learn, 3844, 300, 4346},   // known by now
+                                     {Kind::Learn, 2403, 250, 2601},   // its item held
+                                     {Kind::Learn, 7633, 200, 6272}};  // a spawned vendor stocks it
+    auto const known = [](std::uint32_t spell) { return spell == 3844u; };
+    auto const held = [](std::uint32_t item) { return item == 2601u ? 1u : 0u; };
+    auto const vendor = [](std::uint32_t item) { return item == 6272u ? 220u : 0u; };
+    std::vector<BuyLine> const lines =
+        BuyList(RecipeLines(needs, Kind::Learn, atReserve, known, held, payoutOf, vendor));
+    for (BuyLine const& line : lines)
+        std::cout << "  EC20 recipe line " << line.item << " x" << line.units << " ceiling " << CeilingOf(line) << '\n';
+    Check(lines.size() == 1 && lines[0].item == 4345 && lines[0].units == 1 && lines[0].owner == LineOwner::Path &&
+              CeilingOf(lines[0]) == 400 && lines[0].excessUnitWorth == 25,
+          "EC20: the pattern only the house lists is one path line at the fee the path counted (400)");
+    std::vector<BuyLine> const poorLines =
+        BuyList(RecipeLines(needs, Kind::Learn, poor, known, held, payoutOf, vendor));
+    Check(poorLines.size() == 1 && CeilingOf(poorLines[0]) == 200,
+          "EC20: a bot short of gold pays at most the fee over its need factor (200)");
+    std::vector<BuyLine> const every =
+        BuyList(RecipeLines(needs, Kind::Learn, atReserve, nobody, nobody, payoutOf, nobody));
+    Check(every.size() == 4, "control: without the known, held and vendor tests the three recipes they stop get lines");
+    Check(BuyList(RecipeLines(needs, Kind::Rank, atReserve, nobody, nobody, payoutOf, nobody)).empty(),
+          "EC20: a rank (no item) never gets a recipe line");
+
+    // the sell side: what the item teaches, and whether a craft learns it
+    struct Spell
+    {
+        std::uint32_t id;
+        std::uint32_t trigger;
+    };
+    std::array<Spell, 3> const pattern = {{{483, 0}, {2389, 6}, {0, 0}}};  // item 2598, as item_template has it
+    std::array<Spell, 3> const codex = {{{483, 0}, {600, 6}, {0, 0}}};     // item 3122, a priest's book
+    Check(TaughtSpell(pattern[1].id, pattern[1].trigger) == 2389 && TaughtSpell(pattern[0].id, pattern[0].trigger) == 0,
+          "EC20: a recipe teaches its second item spell, the one with the learn trigger");
+    Check(TaughtSpell(pattern[2].id, pattern[2].trigger) == 0,
+          "control: the third item spell, the old reading, teaches nothing on a real recipe (the fault, caught)");
+    Recipe robe;
+    robe.skill = static_cast<std::uint16_t>(Skill::Tailoring);
+    robe.spell = 2389;
+    robe.name = "Red Linen Robe";
+    RecipeIndex const index = RecipeIndex::FromRecords({robe}, {}, {}, {}, {}, {});
+    auto const stock = [&index](std::array<Spell, 3> const& spells)
+    {
+        return RecipeMayBeStock(ITEM_CLASS_RECIPE,
+                                index.RecipeOf(TaughtSpell(spells[1].id, spells[1].trigger)) != nullptr);
+    };
+    Check(stock(pattern), "EC20: a pattern a craft learns may be auction stock");
+    Check(!stock(codex), "EC20: a book no craft learns is not stock: a vendor buys it");
+    Check(RecipeMayBeStock(ITEM_CLASS_ARMOR, false) && RecipeMayBeStock(ITEM_CLASS_RECIPE, true),
+          "control: the rule leaves every other item and a learnable recipe as they were");
+}
+
 // The flipper's rank over bots rolled as the server rolls them (the pairs evenly): 1 in 100 within 0.8-1.2 %, every
 // flipper at least as greedy as every other bot less the jitter; control: a draw blind to greed of the same share is
 // not. Its kinds: three, stable per bot, each kind drawn over the bots. Its view: sales basis, a known kind, stock and
@@ -6120,6 +6197,173 @@ void CheckLiveSeller()
               " wrong); a single unit stays one");
 }
 
+// ---- the buyers' spread (EC24) ----
+// What one race counts: the core's refusals, the buyers left without a lot, the purchases over the ceiling
+struct RaceCount
+{
+    std::uint32_t refused{0};
+    std::uint32_t unserved{0};
+    std::uint32_t overCeiling{0};
+};
+
+enum class RaceDraw : std::uint8_t
+{
+    Cheapest,  // today's choice before EC24: no band
+    Band,      // the band, a draw per buyer (SpreadBuyer)
+    Shared     // the fault: the band with one draw for every buyer
+};
+
+// One race at one publication: buyers of one unit read the same snapshot of the lots and come in waves that decide at
+// once (one world tick: none sees another's purchase); the core takes a wave's buyouts in order and refuses a lot
+// already sold, and a refused buyer decides again without its refusals. With gone (AuctionIndex::Gone) a buyer leaves
+// out the lots sold before it decides; without, it reads the snapshot as published
+RaceCount RunRace(std::vector<OfferInput> const& lots, std::uint32_t buyers, std::uint32_t wave, RaceDraw draw,
+                  std::uint32_t band, bool gone, std::uint64_t seed, std::uint64_t ceiling)
+{
+    RaceCount count;
+    std::vector<std::uint32_t> sold;
+    auto const decide = [&](std::uint32_t buyer, std::vector<std::uint32_t> const& excluded)
+    {
+        std::vector<OfferInput> offers;
+        for (OfferInput const& lot : lots)
+            if (std::find(excluded.begin(), excluded.end(), lot.line.id) == excluded.end())
+                offers.push_back(lot);
+        BuyInput in = Wallet(ceiling, 1000000);
+        if (draw != RaceDraw::Cheapest)
+        {
+            in = SpreadBuyer(in, draw == RaceDraw::Shared ? seed : seed * 1000 + buyer, 1, 1725);
+            in.spreadPercent = band;
+        }
+        return ChooseBuy(offers, in);
+    };
+    auto const join = [](std::vector<std::uint32_t> a, std::vector<std::uint32_t> const& b)
+    {
+        a.insert(a.end(), b.begin(), b.end());
+        return a;
+    };
+    for (std::uint32_t first = 0; first < buyers; first += wave)
+    {
+        std::uint32_t const last = std::min(buyers, first + wave);
+        std::vector<std::uint32_t> const seen = gone ? sold : std::vector<std::uint32_t>{};
+        std::vector<BuyChoice> choices;
+        for (std::uint32_t buyer = first; buyer < last; ++buyer)
+            choices.push_back(decide(buyer, seen));
+        for (std::uint32_t buyer = first; buyer < last; ++buyer)
+        {
+            BuyChoice choice = choices[buyer - first];
+            std::vector<std::uint32_t> refused;
+            while (choice.kind == BuyKind::Buyout &&
+                   std::find(sold.begin(), sold.end(), choice.auctionId) != sold.end())
+            {
+                ++count.refused;
+                refused.push_back(choice.auctionId);
+                choice = decide(buyer, join(refused, gone ? sold : std::vector<std::uint32_t>{}));
+            }
+            if (choice.kind != BuyKind::Buyout)
+            {
+                ++count.unserved;
+                continue;
+            }
+            sold.push_back(choice.auctionId);
+            count.overCeiling += choice.price > ceiling ? 1 : 0;
+        }
+    }
+    return count;
+}
+
+void CheckSpread()
+{
+    // The band itself: lots of one unit at 1000, 1000, 1100 and 1200 for a need of 1 under a ceiling of 1300
+    std::vector<OfferInput> const lots = {Offer(1, 1, 1000, 1, 0, SECONDS_12H), Offer(2, 1, 1000, 1, 0, SECONDS_12H),
+                                          Offer(3, 1, 1100, 1, 0, SECONDS_12H), Offer(4, 1, 1200, 1, 0, SECONDS_12H)};
+    std::array<std::uint32_t, 5> picked{};
+    bool zeroSame = true;
+    for (std::uint64_t bot = 0; bot < 400; ++bot)
+    {
+        BuyInput const plain = Wallet(1300, 100000);
+        BuyInput spread = SpreadBuyer(plain, bot, 7, 1725);
+        BuyChoice const choice = ChooseBuy(lots, spread);
+        ++picked[choice.auctionId < picked.size() ? choice.auctionId : 0];
+        spread.spreadPercent = 0;
+        BuyChoice const zero = ChooseBuy(lots, spread);
+        BuyChoice const today = ChooseBuy(lots, plain);
+        zeroSame =
+            zeroSame && zero.auctionId == today.auctionId && zero.kind == today.kind && zero.price == today.price;
+    }
+    Check(picked[1] && picked[2] && picked[3] && !picked[4] && !picked[0],
+          "spread: a buyout is drawn among the lots within " + std::to_string(SPREAD_BAND_PERCENT) +
+              " % of the cheapest, never one over it (" + std::to_string(picked[1]) + "/" + std::to_string(picked[2]) +
+              "/" + std::to_string(picked[3]) + " of 1000/1000/1100, " + std::to_string(picked[4]) + " of 1200)");
+    Check(zeroSame, "spread control: a band of 0 is today's choice, the cheapest");
+    // Only buyouts the buyer would take: over the ceiling, out of the purse or a bid-only lot is never drawn
+    std::vector<OfferInput> mixed = {Offer(1, 1, 1000, 1, 0, SECONDS_12H), Offer(2, 1, 1080, 1, 0, SECONDS_12H),
+                                     Offer(3, 1, 0, 1, 0, SECONDS_12H)};
+    mixed[2].line.startBid = 1010;
+    bool kept = true;
+    for (std::uint64_t bot = 0; bot < 200; ++bot)
+    {
+        BuyChoice const capped = ChooseBuy(mixed, SpreadBuyer(Wallet(1050, 100000), bot, 7, 1725));
+        BuyChoice const purse = ChooseBuy(mixed, SpreadBuyer(Wallet(1300, 1050), bot, 7, 1725));
+        kept = kept && capped.kind == BuyKind::Buyout && capped.auctionId == 1 && purse.kind == BuyKind::Buyout &&
+               purse.auctionId == 1;
+    }
+    Check(kept, "spread: a lot over the ceiling, out of the purse or without a buyout is never drawn");
+    BuyChoice const skipBand = ChooseBuy(lots, SpreadBuyer(Wallet(900, 100000), 3, 7, 1725));
+    BuyChoice const skipToday = ChooseBuy(lots, Wallet(900, 100000));
+    Check(skipBand.kind == BuyKind::Skip && skipBand.reason == skipToday.reason &&
+              skipBand.auctionId == skipToday.auctionId,
+          "spread: a skip keeps its nearest reason");
+
+    // The race: five lots within the band, five buyers, many seeds; at once (one wave) and one after another in the
+    // same publication (waves of one)
+    std::vector<OfferInput> const shelf = {Offer(11, 1, 1000, 1, 0, SECONDS_12H), Offer(12, 1, 1000, 1, 0, SECONDS_12H),
+                                           Offer(13, 1, 1000, 1, 0, SECONDS_12H), Offer(14, 1, 1050, 1, 0, SECONDS_12H),
+                                           Offer(15, 1, 1100, 1, 0, SECONDS_12H)};
+    constexpr std::uint32_t BUYERS = 5;
+    constexpr std::uint64_t CEILING = 1300;
+    for (std::uint32_t const wave : {BUYERS, 1u})
+    {
+        RaceCount cheapest, band, shared, gone, both, zero;
+        for (std::uint64_t seed = 1; seed <= 200; ++seed)
+        {
+            auto const add = [](RaceCount& sum, RaceCount const& one)
+            {
+                sum.refused += one.refused;
+                sum.unserved += one.unserved;
+                sum.overCeiling += one.overCeiling;
+            };
+            add(cheapest, RunRace(shelf, BUYERS, wave, RaceDraw::Cheapest, 0, false, seed, CEILING));
+            add(band, RunRace(shelf, BUYERS, wave, RaceDraw::Band, SPREAD_BAND_PERCENT, false, seed, CEILING));
+            add(shared, RunRace(shelf, BUYERS, wave, RaceDraw::Shared, SPREAD_BAND_PERCENT, false, seed, CEILING));
+            add(gone, RunRace(shelf, BUYERS, wave, RaceDraw::Cheapest, 0, true, seed, CEILING));
+            add(both, RunRace(shelf, BUYERS, wave, RaceDraw::Band, SPREAD_BAND_PERCENT, true, seed, CEILING));
+            add(zero, RunRace(shelf, BUYERS, wave, RaceDraw::Band, 0, false, seed, CEILING));
+        }
+        std::string const name = wave == BUYERS ? "at once" : "one after another";
+        bool const served = !cheapest.unserved && !band.unserved && !shared.unserved && !gone.unserved &&
+                            !both.unserved && !cheapest.overCeiling && !band.overCeiling && !both.overCeiling;
+        Check(served, "spread race " + name + ": every buyer holds a lot, none over its ceiling");
+        Check(band.refused < cheapest.refused,
+              "spread race " + name + ": drawn within the band the buyers are refused less than with the cheapest " +
+                  "first (" + std::to_string(band.refused) + " against " + std::to_string(cheapest.refused) + ")");
+        Check(zero.refused == cheapest.refused, "spread race control " + name +
+                                                    ": a band of 0 is refused as the cheapest first (" +
+                                                    std::to_string(zero.refused) + ")");
+        Check(shared.refused > band.refused, "spread race control " + name + ": one draw for every buyer is caught (" +
+                                                 std::to_string(shared.refused) + " refusals against " +
+                                                 std::to_string(band.refused) + ")");
+        Check(both.refused <= band.refused && gone.refused <= cheapest.refused,
+              "spread race " + name + ": leaving out the lots gone since the snapshot refuses no more (" +
+                  std::to_string(both.refused) + " with the band, " + std::to_string(gone.refused) + " without)");
+        std::cout << "spread race " << name << ", " << BUYERS << " buyers x " << shelf.size()
+                  << " lots x 200 seeds, refusals: cheapest first " << cheapest.refused << ", band " << band.refused
+                  << ", one shared draw " << shared.refused << ", gone left out " << gone.refused << ", band and gone "
+                  << both.refused << '\n';
+    }
+    Check(RunRace(shelf, BUYERS, 1, RaceDraw::Cheapest, 0, true, 1, CEILING).refused == 0,
+          "spread race: buyers one after another who leave out the gone lots are never refused");
+}
+
 int main(int argc, char** argv)
 {
     CheckHand();
@@ -6152,6 +6396,8 @@ int main(int argc, char** argv)
     CheckMadeLot();
     CheckBuyer();
     CheckFlipperRules();
+    CheckRecipeMarket();
+    CheckSpread();
     SearchPricing();
     SearchChance();
     SearchBuying();

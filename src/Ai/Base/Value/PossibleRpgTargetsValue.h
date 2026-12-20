@@ -7,6 +7,9 @@
 #ifndef PLAYERBOTS_POSSIBLERPGTARGETSVALUE_H
 #define PLAYERBOTS_POSSIBLERPGTARGETSVALUE_H
 
+#include <utility>
+#include <vector>
+
 #include "NearestGameObjects.h"
 #include "NearestUnitsValue.h"
 #include "PlayerbotAIConfig.h"
@@ -35,6 +38,11 @@ public:
     static float GetSearchRange(Player* bot);
 
     static const std::vector<uint32> allowedNpcFlags;
+    // The list Calculate keeps, each creature with the bot's exact distance to it, sorted nearest first; the giver
+    // search reads it without the value's copies (logic-cost LG7)
+    static void Candidates(Player* bot, std::vector<std::pair<ObjectGuid, float>>& candidates);
+    // AcceptUnit's tests, the cheap NPC-flag test first
+    static bool Accepts(Player* bot, Unit* unit);
     GuidVector Calculate() override;
 protected:
     void FindUnits(std::list<Unit*>& targets) override;
@@ -50,6 +58,9 @@ public:
     }
 
     static const std::vector<GameobjectTypes> allowedGOFlags;
+    // The list Calculate keeps (ignoreLos as the value's), each game object with the bot's exact distance to it,
+    // sorted nearest first (logic-cost LG7)
+    static void Candidates(Player* bot, bool ignoreLos, std::vector<std::pair<ObjectGuid, float>>& candidates);
     GuidVector Calculate() override;
 
 private:

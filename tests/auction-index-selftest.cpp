@@ -1107,6 +1107,94 @@ void CheckMemories()
 
 // The publish's cost (AH26): a large seeded book taken again and again. Prints the fastest take, so a change to the
 // index's rules is timed before and after; checks only that every item is published
+// EC39: the asks left unbought. The visit's rule (AuctionRules::IsUnmetAsk) counts a skip with no offer or none within
+// the limit; a buy, a bid, a budget or bid_cap skip, a flipper's resale line and a lost race leave no mark (controls).
+// The book keeps the newest UNMET_ASKS_MAX per item within the unmet window and publishes them newest first; when the
+// asks stop the record falls back to empty and an item with nothing else leaves the book
+void CheckUnmetAsks()
+{
+    using AuctionRules::BuyChoice;
+    using AuctionRules::BuyKind;
+    using AuctionRules::IsUnmetAsk;
+    using AuctionRules::LineOwner;
+    using AuctionWords::Reason;
+    auto const skip = [](Reason reason) { return BuyChoice{BuyKind::Skip, 0, 0, reason}; };
+    Check(IsUnmetAsk(skip(Reason::NoOffer), LineOwner::Use, false), "unmet: a no_offer skip is an ask left unbought");
+    Check(IsUnmetAsk(skip(Reason::OverCeiling), LineOwner::Bag, false), "unmet: an over_ceiling skip is one");
+    Check(IsUnmetAsk(skip(Reason::OverLimit), LineOwner::Gear, false), "unmet: an over_limit skip is one");
+    Check(!IsUnmetAsk(skip(Reason::Budget), LineOwner::Use, false), "unmet control: a budget skip leaves no mark");
+    Check(!IsUnmetAsk(skip(Reason::BidCap), LineOwner::Use, false), "unmet control: a bid_cap skip leaves no mark");
+    Check(!IsUnmetAsk(BuyChoice{BuyKind::Buyout, 500, 1, Reason::UnderCeiling}, LineOwner::Use, false),
+          "unmet control: a bought ask leaves no mark");
+    Check(!IsUnmetAsk(BuyChoice{BuyKind::Bid, 500, 1, Reason::OverCeiling}, LineOwner::Use, false),
+          "unmet control: a bid leaves no mark");
+    Check(!IsUnmetAsk(skip(Reason::OverCeiling), LineOwner::Resale, false),
+          "unmet control: a flipper's resale line leaves no mark");
+    Check(!IsUnmetAsk(skip(Reason::NoOffer), LineOwner::Use, true), "unmet control: a lost race leaves no mark");
+
+    // The verdicts as ChooseBuy gives them: an empty house, an offer over the ceiling, one within it (bought), one
+    // the purse cannot pay
+    AuctionRules::BuyInput buyer;
+    buyer.ceilingPerUnit = 1000;
+    buyer.spendable = 100000;
+    buyer.now = NOW;
+    AuctionRules::OfferInput offer;
+    offer.line = Auction(1, 600, 1, 800, 900);
+    Check(IsUnmetAsk(AuctionRules::ChooseBuy({}, buyer), LineOwner::Use, false), "unmet: an empty house is an ask");
+    AuctionRules::BuyInput low = buyer;
+    low.ceilingPerUnit = 500;
+    Check(IsUnmetAsk(AuctionRules::ChooseBuy({offer}, low), LineOwner::Use, false),
+          "unmet: an offer over the ceiling is an ask");
+    Check(!IsUnmetAsk(AuctionRules::ChooseBuy({offer}, buyer), LineOwner::Use, false),
+          "unmet control: an offer within the ceiling is bought");
+    AuctionRules::BuyInput poor = buyer;
+    poor.spendable = 100;
+    Check(!IsUnmetAsk(AuctionRules::ChooseBuy({offer}, poor), LineOwner::Use, false),
+          "unmet control: an offer the purse cannot pay leaves no mark");
+    Check(
+        AuctionRules::UnmetLimitEach(1000, 700, true) == 700 && AuctionRules::UnmetLimitEach(1000, 700, false) == 1000,
+        "unmet: the limit is the ceiling, with demand at most the drawn limit");
+
+    // The book
+    Book book;
+    std::int64_t const unmetWindow = UnmetWindow(WINDOW);
+    book.Ask({601, 400, 2, NOW - 30});
+    book.Ask({601, 650, 1, NOW - 10});
+    book.Ask({0, 400, 1, NOW});    // no item
+    book.Ask({602, 400, 0, NOW});  // no unit
+    Snapshot snapshot = Take(book);
+    ItemEntry const* asked = Item(snapshot, 601);
+    Check(asked && asked->unmet.asks == 2 && asked->unmet.units == 3 && asked->unmet.topLimit == 650 &&
+              asked->unmet.limits.size() == 2 && asked->unmet.limits.front() == 650,
+          "unmet: two asks published with their units and limits, newest first");
+    Check(asked && asked->offers.auctions == 0 && asked->record.Empty(), "unmet: an ask feeds no offer and no record");
+    Check(!Item(snapshot, 602) && !snapshot.Find(0), "unmet control: an ask without an item or a unit is none");
+    Book other;
+    other.Add(Auction(7, 603, 1, 100, 200), KindOf(7, 1, 0, 10));
+    other.Sale(Bought(Auction(7, 603, 1, 100, 200), 99), NOW - 5);
+    Snapshot const sold = Take(other);
+    Check(Item(sold, 603) && Item(sold, 603)->unmet.Empty(), "unmet control: a sale leaves no ask");
+    Check(book.ExportRecords().empty(), "unmet: the asks are no stored record (windowed memory, rebuilt by visits)");
+
+    for (std::uint32_t i = 0; i < UNMET_ASKS_MAX + 4; ++i)
+        book.Ask({604, 100 + i, 1, NOW - 100 + i});
+    snapshot = Take(book);
+    ItemEntry const* capped = Item(snapshot, 604);
+    Check(capped && capped->unmet.asks == UNMET_ASKS_MAX && capped->unmet.limits.front() == 100 + UNMET_ASKS_MAX + 3 &&
+              capped->unmet.limits.back() == 104,
+          "unmet: an item keeps the newest UNMET_ASKS_MAX asks");
+
+    snapshot = Take(book, NOW + unmetWindow - 20);
+    Check(Item(snapshot, 601) && Item(snapshot, 601)->unmet.asks == 1, "unmet: an ask past the unmet window leaves");
+    snapshot = Take(book, NOW + unmetWindow + 1);
+    Check(!Item(snapshot, 601) && !Item(snapshot, 604), "unmet: when the asks stop the record falls back to empty");
+    Book seen;
+    seen.Ask({605, 300, 1, NOW - unmetWindow - 1});
+    Snapshot unpruned;
+    seen.Fill(unpruned, NOW, WINDOW);
+    Check(Item(unpruned, 605) && Item(unpruned, 605)->unmet.Empty(), "unmet: a fill reads only the unmet window");
+}
+
 void TimePublish()
 {
     constexpr std::uint32_t ITEMS = 4000;
@@ -1161,6 +1249,7 @@ int main()
     CheckStanding();
     CheckSuffix();
     CheckMemories();
+    CheckUnmetAsks();
     TimePublish();
     std::cout << "auction-index: " << passed << " passed, " << failed << " failed\n";
     return failed ? 1 : 0;

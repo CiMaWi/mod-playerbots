@@ -29,6 +29,7 @@
 #include "ItemWorthRules.h"
 #include "MailRulesInput.h"
 #include "PerfMonitor.h"
+#include "PlannerRecipes.h"
 #include "PlannerService.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
@@ -169,10 +170,15 @@ WornSlots SlotsFor(Player const* bot, ItemTemplate const* proto, uint32 level)
 
 // Auction house WA3a: what the item usage may sell at the auction house (AuctionRules::MayBeStock with the reference
 // table's value, the soulbound test apart): the bag items auction stock (AuctionStock) may hold. A consumable is stock
-// too (profession coverage WPC32): demand's keeps claim the bot's own units first (FillStock)
+// too (profession coverage WPC32): demand's keeps claim the bot's own units first (FillStock). Economy EC20: a recipe
+// no craft learns is no stock either, as the item usage says
 bool MaybeAuctionStock(ItemTemplate const* proto, AuctionRules::Table const& reference)
 {
-    return AuctionRules::MayBeStock(proto->Class, proto->Quality, proto->InventoryType, proto->SellPrice,
+    bool const craftLearns =
+        proto->Class != AuctionRules::ITEM_CLASS_RECIPE ||
+        Planner::CraftLearns(AuctionRules::TaughtSpell(proto->Spells[1].SpellId, proto->Spells[1].SpellTrigger));
+    return AuctionRules::RecipeMayBeStock(proto->Class, craftLearns) &&
+           AuctionRules::MayBeStock(proto->Class, proto->Quality, proto->InventoryType, proto->SellPrice,
                                     proto->Bonding, reference.Values(proto->ItemId));
 }
 

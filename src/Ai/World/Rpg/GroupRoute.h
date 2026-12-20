@@ -14,6 +14,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <iterator>
+#include <optional>
 #include <span>
 #include <tuple>
 #include <unordered_map>
@@ -26,6 +27,7 @@
 #include "PlannerRouteCost.h"
 #include "PlannerSnapshot.h"
 #include "QuestFields.h"
+#include "QuestGroupRules.h"
 #include "QuestIndex.h"
 #include "QuestOrderTypes.h"
 #include "QuestPlanTypes.h"
@@ -49,7 +51,8 @@ static_assert(MAX_MEMBERS <= QuestFields::MEMBER_BITS);
 
 // A member as the plan reads it: its snapshot, its route context (prices, the quest index, the crowd), its situation
 // and its walk's search (MemberSearch); they outlive the build. WS17e (WS.50): `away`, a member away during a wait,
-// adds nothing to the side's strength and keeps its needs and its share
+// adds nothing to the side's strength and keeps its needs and its share. WS20f (WS.84): `asker`, the group's purpose
+// asker (the board knows it, GroupPurposeMgr), whose map the plan's is at a tie (QuestGroupRules::PlanMap)
 struct Member
 {
     Snapshot const* bot{nullptr};
@@ -57,6 +60,7 @@ struct Member
     Goals::Situation const* situation{nullptr};
     NodeRoute::Search search;
     bool away{false};
+    bool asker{false};
 };
 
 // A member's search in a group of `members`: NodeSearch over its route snapshot, without its hearthstone in a group of
@@ -101,6 +105,12 @@ struct MemberShare
     // the server includes this header since WS13a's group job)
     std::vector<MemberRoute> farShares;
     std::vector<SharedQuest> shares;  // the quests shared to it
+    // WS20c (WS.81): the member's own yellow takes (Listing::yellowTakes), which its copy of the group's route carries
+    // so the log's accept and drop read its count, not the group's (none)
+    std::uint32_t yellowTakes{0};
+    // WS20f (WS.84): the member stands off the plan's map (Plan::map), away by map; its route is one far order, the
+    // trip to the group's stop (Detail::FarShare), or none with no stop
+    bool offMap{false};
 };
 
 // The group's plan: its route (each order's needs marked with their members, QuestOrderNeed::members), the group's
@@ -118,7 +128,19 @@ struct Plan
     // members', one per quest
     std::vector<std::uint32_t> eliteListed;
     EliteQuest::Party side;  // WS17e (WS.50): the strength the plan was made for, the members not away
+    std::uint32_t map{0};    // WS20f (WS.84): the map the plan is made for (QuestGroupRules::PlanMap)
 };
+
+// WS20f (WS.84): no plan, no group (QuestGroupRules::NoPlan over the plan's shares): no member on the plan's map has
+// an order, also a plan of no member; `leftOut`: a member waited out is still the group's (QuestGroupRules::NoPlan)
+inline bool NoPlan(Plan const& plan, bool leftOut = false)
+{
+    std::array<QuestGroupRules::PlanShare, MAX_MEMBERS> shares{};
+    std::size_t const count = std::min(plan.members.size(), MAX_MEMBERS);
+    for (std::size_t i = 0; i < count; ++i)
+        shares[i] = {plan.members[i].offMap, !plan.members[i].route.orders.empty()};
+    return QuestGroupRules::NoPlan(std::span<QuestGroupRules::PlanShare const>(shares.data(), count), leftOut);
+}
 
 namespace Detail
 {
@@ -186,24 +208,30 @@ inline void SortMemory(NodeMemory& memory)
 // group stands, and walks the slowest member's way. A failed search of any member fails the step
 inline NodeRoute::Search GroupSearch(std::span<Member const> members, std::size_t slowest, Place const& start)
 {
-    return [members, slowest, start](Place const& from, float boundSeconds)
+    return [members, slowest, start](Place const& from, float boundSeconds, std::span<std::uint32_t const> wanted)
     {
         NodeRoute::Search const& later = members[slowest].search;
-        TravelRoute::NodeCosts costs = later(from, boundSeconds);
+        TravelRoute::NodeCosts costs = later(from, boundSeconds, wanted);
         if (from.map != start.map || from.x != start.x || from.y != start.y || from.z != start.z)
             return costs;
         for (std::size_t i = 0; i < members.size(); ++i)
         {
             if (i == slowest)
                 continue;
-            TravelRoute::NodeCosts const other = members[i].search(members[i].bot->position, boundSeconds);
+            TravelRoute::NodeCosts const other = members[i].search(members[i].bot->position, boundSeconds, wanted);
             if (costs.failure == TravelRoute::Failure::None)
                 costs.failure = other.failure;
             costs.seconds.resize(std::max(costs.seconds.size(), other.seconds.size()), TravelRoute::UNREACHED);
+            // Logic cost LG18: a node either search left unsettled (NOT_SEARCHED, not a number) stays unsettled
             for (std::size_t node = 0; node < costs.seconds.size(); ++node)
-                costs.seconds[node] = std::max(
-                    costs.seconds[node], node < other.seconds.size() ? other.seconds[node] : TravelRoute::UNREACHED);
+            {
+                float const theirs = node < other.seconds.size() ? other.seconds[node] : TravelRoute::UNREACHED;
+                costs.seconds[node] = TravelRoute::Searched(costs.seconds[node]) && TravelRoute::Searched(theirs)
+                                          ? std::max(costs.seconds[node], theirs)
+                                          : TravelRoute::NOT_SEARCHED;
+            }
             costs.expandedNodes += other.expandedNodes;
+            costs.cut = costs.cut || other.cut;
         }
         return costs;
     };
@@ -430,6 +458,68 @@ inline std::vector<MemberRoute> Project(QuestIndex const& index, std::span<Quest
     }
     return routes;
 }
+
+// Groups and guilds WS20f3 (WS.84): whether a member's order gives it something to do: a need of its own, the kills
+// of a stop it helps at (Project), a service stop (WS18g: its errand there, or its wait) or a far stop (the group's
+// trip). A help order at a stop with no kill for a helper (a mate's drop, object, take or hand-in) seeks nothing
+inline bool Seeks(QuestOrder const& order)
+{
+    return !order.expected.empty() || order.stop == QuestStopKind::Service || order.stop == QuestStopKind::Far;
+}
+
+// WS20f (WS.84): the group's stop a member off the plan's map travels to: the route's first stop, past a service stop
+// when a quest or far stop follows; none without a route
+inline QuestOrder const* GroupStop(Goals::RoutePlan const& route)
+{
+    auto const stop = std::find_if(route.orders.begin(), route.orders.end(),
+                                   [](QuestOrder const& order) { return order.stop != QuestStopKind::Service; });
+    if (stop != route.orders.end())
+        return &*stop;
+    return route.orders.empty() ? nullptr : &route.orders.front();
+}
+
+// The share of a member with nothing to do in the plan: one far order, the way to the group's stop (its node and
+// place; no work of its own there), so it starts from any map (NextOrderOnMap passes a far stop) and ends on arrival;
+// no figure (idle). A member off the plan's map gets it (WS20f), and one on it whose share seeks nothing (Along)
+inline MemberRoute FarShare(QuestOrder const& stop)
+{
+    QuestOrder order;
+    order.word = QuestOrderWord::Way;
+    order.end = QuestOrderEnd::Arrived;
+    order.stop = QuestStopKind::Far;
+    order.node = stop.node;
+    order.mapId = stop.mapId;
+    order.x = stop.x;
+    order.y = stop.y;
+    order.z = stop.z;
+    order.cell = stop.cell;
+    MemberRoute route;
+    route.orders.push_back(order);
+    route.help.push_back(true);
+    route.party.push_back(false);
+    route.stops.push_back(0.0f);
+    route.idle = true;
+    return route;
+}
+
+// WSL3g-fix (WS.46, WS.48, WS.84; replaces WS20f3's empty share): a member's share that seeks nothing at any stop (a
+// help share at a mate's drop, object, take or hand-in) is the way to the group's stop, the share a member off the
+// map gets: the member goes with the group and has no work there, the walk ends on arrival, then it answers no option
+// once per inputs (QuestGroupBoard::NoteNoOptions). A share with one stop that seeks something keeps every stop. Its
+// time and worth stay the projection's
+inline void Along(MemberRoute& route, Goals::RoutePlan const& plan)
+{
+    if (route.orders.empty() || std::any_of(route.orders.begin(), route.orders.end(), Seeks))
+        return;
+    QuestOrder const* const stop = GroupStop(plan);
+    if (!stop)
+        return;
+    float const minutes = route.minutes;
+    float const worth = route.worth;
+    route = FarShare(*stop);
+    route.minutes = minutes;
+    route.worth = worth;
+}
 }  // namespace Detail
 
 // The group's plan (Plan) of up to MAX_MEMBERS members on one map. The members' lists are their own routes' (by their
@@ -452,10 +542,13 @@ inline std::vector<MemberRoute> Project(QuestIndex const& index, std::span<Quest
 // the area is spent (QuestOrder::stop); a depth with zones and far places is the board's to pass (WS18h). WS18h:
 // `heldFar`, the group's held far stop (its order when the hold took it) while a present member is short of it: the
 // plan's first stop stays that node until the hold ends it (a member crossing a zone border asks a plan from mid-way,
-// whose far pick may differ): the far route there as priced now, else the held order itself
-inline Plan Build(TravelGraph const& graph, NodeTargets const& targets, std::span<Member const> members,
-                  GoalRoute::Depth const& depth = {}, NodeRoute::Meter* meter = nullptr, bool eliteAllowed = true,
-                  UnderWay const& held = {}, QuestOrder const* heldFar = nullptr)
+// whose far pick may differ): the far route there as priced now, else the held order itself. WS20f (WS.84): this is
+// Detail::BuildOn, for the members on the plan's map in a group of `groupSize`; Build (below) splits them by map
+namespace Detail
+{
+inline Plan BuildOn(TravelGraph const& graph, NodeTargets const& targets, std::span<Member const> members,
+                    std::size_t groupSize, GoalRoute::Depth const& depth, NodeRoute::Meter* meter, bool eliteAllowed,
+                    UnderWay const& held, QuestOrder const* heldFar)
 {
     Plan result;
     std::size_t const count = members.size();
@@ -480,10 +573,7 @@ inline Plan Build(TravelGraph const& graph, NodeTargets const& targets, std::spa
             lowest = i;
     }
     Snapshot const& lead = *members[slowest].bot;
-    for (Member const& member : members)
-        if (member.bot->position.map != lead.position.map)
-            return result;
-    bool const alone = count == 1;
+    bool const alone = groupSize == 1;
     // QuestFields::Needs' size: a group's elite quests come from its strength (pricing.party), never its size
     std::uint8_t const listedSize = alone ? lead.groupSize : 1;
     result.slowest = slowest;
@@ -567,17 +657,26 @@ inline Plan Build(TravelGraph const& graph, NodeTargets const& targets, std::spa
         GoalRoute::ListNeeds(listings[i], index, *members[i].bot, *members[i].situation, listedSize, ask.mapId, ask.x,
                              ask.y, ask.farPlaces, *meter);
     result.members.resize(count);
+    for (std::size_t i = 0; i < count; ++i)
+        result.members[i].yellowTakes = listings[i].yellowTakes;
     for (std::size_t i = 0; i < count && !alone; ++i)
     {
         Take::Facts const facts = GoalRoute::FactsOf(*members[i].bot, *members[i].situation, listings[i]);
         std::vector<SharedQuest>& shares = result.members[i].shares;
+        // WS20c (WS.81): a share is a take, the receiver's own log rule decides (the green rule of ListNeeds)
+        auto const green = [&members, &listings, i](QuestRecord const& quest)
+        {
+            return QuestLog::GreenBesideYellow(
+                QuestLog::GreenWork(quest, members[i].bot->level, QuestFields::WorkLeft(quest, {})),
+                listings[i].yellowTakes);
+        };
         for (std::size_t k = 0; k < count; ++k)
             for (QuestSlot const& slot : members[k].bot->quests)
             {
                 if (k == i)
                     break;
                 QuestRecord const* quest = slot.quest ? index.Find(slot.quest) : nullptr;
-                if (!quest || !(quest->flags & QuestFlag::SHAREABLE) || Take::May(*quest, facts) ||
+                if (!quest || !(quest->flags & QuestFlag::SHAREABLE) || Take::May(*quest, facts) || green(*quest) ||
                     std::any_of(shares.begin(), shares.end(),
                                 [quest](SharedQuest const& share) { return share.quest == quest->id; }))
                     continue;
@@ -637,7 +736,16 @@ inline Plan Build(TravelGraph const& graph, NodeTargets const& targets, std::spa
 
     NodeRoute::Search const search =
         alone ? members.front().search : Detail::GroupSearch(members, slowest, lead.position);
-    NodeRoute::Plan plan = NodeRoute::Build(graph, targets, index, needs, ask, search);
+    // Groups and guilds WS20b (WS.80): the offers' reach from the group's first search, as a bot alone at its place
+    std::vector<Snapshot const*> bots;
+    for (Member const& member : members)
+        bots.push_back(member.bot);
+    GoalRoute::EliteReach reach = GoalRoute::EliteReachOf(graph, targets, index, eliteOffers, bots, ask.mapId);
+    NodeRoute::Search const reaching =
+        eliteOffers.empty() ? NodeRoute::Search{} : GoalRoute::ReachingSearch(search, reach);
+    NodeRoute::Plan plan = NodeRoute::Build(graph, targets, index, needs, ask, reaching ? reaching : search);
+    GoalRoute::PlaceEliteOffers(eliteOffers, reach, graph, ask.mapId,
+                                ask.boundMinutes * QuestFields::SECONDS_PER_MINUTE);
     result.route = GoalRoute::RoutePlanOf(plan);
     result.route.eliteOffers = std::move(eliteOffers);
     // Dungeons WD26: the members for the asker's dungeon option (Goals::RouteParty), their quests each once
@@ -749,6 +857,8 @@ inline Plan Build(TravelGraph const& graph, NodeTargets const& targets, std::spa
             if (!service.errands[i])
                 nearShares[i].orders.front().end = QuestOrderEnd::Time;
         }
+        if (!alone)
+            Along(nearShares[i], result.route);  // WSL3g-fix: a share that seeks nothing goes to the group's stop
         result.members[i].route = std::move(nearShares[i]);
     }
     for (std::size_t f = 0; f < result.route.farRoutes.size(); ++f)
@@ -761,6 +871,108 @@ inline Plan Build(TravelGraph const& graph, NodeTargets const& targets, std::spa
             result.members[i].farShares.push_back(std::move(projected[i]));
     }
     return result;
+}
+
+// The held stop's map: the held far order's, else the held node's; none without a held stop
+inline std::optional<std::uint32_t> HeldMap(TravelGraph const& graph, UnderWay const& held, QuestOrder const* heldFar)
+{
+    if (heldFar && heldFar->node)
+        return heldFar->mapId;
+    std::uint32_t const index = held.node ? graph.IndexOfId(held.node) : TravelGraph::NO_NODE;
+    if (index == TravelGraph::NO_NODE || index >= graph.NodeCount())
+        return std::nullopt;
+    return graph.GetNode(index).mapId;
+}
+}  // namespace Detail
+
+// Groups and guilds WS20f (plan 3.14 point 8, decision WS.84): the group's plan for members on any maps. It is made for
+// the members on the plan's map (QuestGroupRules::PlanMap: the held stop's while a member not away stands there, else
+// the most members', the purpose asker's at a tie), as Detail::BuildOn makes it for them in a group of all. A member
+// elsewhere is away by map (MemberShare::offMap): it adds nothing to the side and lists nothing, and its share is one
+// far order, the trip to the group's stop (Detail::FarShare). The plan names its members in the members' order (the
+// needs' marks, the shared quests' givers, the slowest) and its party (Goals::RouteParty) is every member's. With every
+// member on one map the plan is BuildOn's as before. O(members) beside the build; no search of its own
+inline Plan Build(TravelGraph const& graph, NodeTargets const& targets, std::span<Member const> members,
+                  GoalRoute::Depth const& depth = {}, NodeRoute::Meter* meter = nullptr, bool eliteAllowed = true,
+                  UnderWay const& held = {}, QuestOrder const* heldFar = nullptr)
+{
+    std::size_t const count = members.size();
+    if (!count || count > MAX_MEMBERS ||
+        std::any_of(members.begin(), members.end(), [](Member const& member) { return !member.bot; }))
+        return {};
+    std::array<QuestGroupRules::MapStand, MAX_MEMBERS> stands{};
+    for (std::size_t i = 0; i < count; ++i)
+        stands[i] = {members[i].bot->position.map, members[i].away, members[i].asker};
+    std::uint32_t const map = QuestGroupRules::PlanMap(std::span<QuestGroupRules::MapStand const>(stands.data(), count),
+                                                       Detail::HeldMap(graph, held, heldFar));
+    std::array<Member, MAX_MEMBERS> present;
+    std::array<std::size_t, MAX_MEMBERS> at{};
+    std::size_t on = 0;
+    for (std::size_t i = 0; i < count; ++i)
+        if (members[i].bot->position.map == map)
+        {
+            present[on] = members[i];
+            at[on++] = i;
+        }
+    if (on == count)
+    {
+        Plan plan = Detail::BuildOn(graph, targets, members, count, depth, meter, eliteAllowed, held, heldFar);
+        plan.map = map;
+        return plan;
+    }
+    Plan plan = Detail::BuildOn(graph, targets, std::span<Member const>(present.data(), on), count, depth, meter,
+                                eliteAllowed, held, heldFar);
+    plan.map = map;
+    if (plan.members.size() != on)
+        return plan;
+    auto const named = [&at, on](std::uint8_t bits)
+    {
+        std::uint8_t out = 0;
+        for (std::size_t p = 0; p < on; ++p)
+            if (bits & Detail::Bit(p))
+                out |= Detail::Bit(at[p]);
+        return out;
+    };
+    auto const rename = [&named](std::vector<QuestOrder>& orders)
+    {
+        for (QuestOrder& order : orders)
+            for (QuestOrderNeed& need : order.expected)
+                need.members = named(need.members);
+    };
+    rename(plan.route.orders);
+    std::vector<MemberShare> shares(count);
+    for (std::size_t p = 0; p < on; ++p)
+    {
+        MemberShare& share = plan.members[p];
+        rename(share.route.orders);
+        for (MemberRoute& farShare : share.farShares)
+            rename(farShare.orders);
+        for (SharedQuest& shared : share.shares)
+            shared.from = static_cast<std::uint8_t>(at[shared.from]);
+        shares[at[p]] = std::move(share);
+    }
+    QuestOrder const* const stop = Detail::GroupStop(plan.route);
+    for (std::size_t i = 0; i < count; ++i)
+        if (members[i].bot->position.map != map)
+        {
+            shares[i].offMap = true;
+            if (stop)
+                shares[i].route = Detail::FarShare(*stop);
+        }
+    plan.members = std::move(shares);
+    plan.slowest = at[plan.slowest];
+    // Dungeons WD26: the asker's party is every member's
+    Goals::RouteParty& party = plan.route.party;
+    party = {};
+    party.members = static_cast<std::uint8_t>(count);
+    party.minLevel = members.front().bot->level;
+    for (Member const& member : members)
+    {
+        party.minLevel = std::min(party.minLevel, member.bot->level);
+        party.maxLevel = std::max(party.maxLevel, member.bot->level);
+        DungeonWish::AddPartyQuests(*present.front().context->quests, *member.bot, party.dungeonQuests);
+    }
+    return plan;
 }
 
 }  // namespace GroupRoute

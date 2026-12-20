@@ -182,10 +182,15 @@ constexpr Set ASKS = Set{1} << 60;
 // economy EC4b: each money change closes the bot's open income hour with that change's copper in it, so a case
 // reads the hour's `decision earn roll` row at once instead of waiting an hour (bit 61)
 constexpr Set EARNHOUR = Set{1} << 61;
+// combat-foundation CF21c (CF.335): the bot's tactic mask is the order's set (TravelOrder::tactics, `route constraint
+// <bot> tactics=<name>+<name> on`) and the set's strategies are in its engines; off: the mask is empty and the
+// strategies leave, those of a base scope stay in an engine of that context (bit 62)
+constexpr Set TACTICS = Set{1} << 62;
 // planner-4 PW1b: the no-option bound's count and its fallback's clocks at seconds (PlannerService NoOptionBoundOf,
 // FallbackAskMsOf, FallbackStatusMsOf): the bound is SHORT_BOUND_ANSWERS unstarted answers, a fallback status asks
-// every SHORT_BOUND_ASK_MS and lasts SHORT_BOUND_FALLBACK_MS, so a case sees the stone home within a minute (bit 63:
-// 62 is logic cost's value_shadow on its branch)
+// every SHORT_BOUND_ASK_MS and lasts SHORT_BOUND_FALLBACK_MS, so a case sees the stone home within a minute (bit 63,
+// the last: freed at planner-4's landing PWL1 by removing logic cost's value_shadow, whose compare had shown 0
+// differences)
 constexpr Set SHORTBOUND = Set{1} << 63;
 constexpr std::uint8_t SHORT_BOUND_ANSWERS = 2;
 constexpr std::uint32_t SHORT_BOUND_ASK_MS = 5 * 1000;
@@ -326,6 +331,8 @@ constexpr Row ROWS[] = {
     {"earnhour", Kind::Other, EARNHOUR,
      "income record (EarnFeed::OnMoney): each money change closes the open hour with its copper in it; nothing to "
      "apply"},
+    {"tactics", Kind::Other, TACTICS,
+     "applied: the mask is the order's set (tactics=<name>+<name>), its strategies in the engines; off: empty mask"},
     {"shortbound", Kind::Other, SHORTBOUND,
      "no-option bound (PlannerService): 2 unstarted answers, a fallback asks every 5 s and lasts 10 s; nothing to "
      "apply"},
@@ -344,7 +351,7 @@ constexpr Set CHOICES = BitsOf(Kind::Hold);
 constexpr Set STATES = BitsOf(Kind::Other);
 // The rows with an apply and undo in STATE_OPS (TestConstraintStates.cpp); a row that only sets a bit its reader
 // checks needs no entry there
-constexpr Set APPLIED = NOFIGHT | NODAMAGE | CASTTRACE | CLIENTLOG | SLOW;
+constexpr Set APPLIED = NOFIGHT | NODAMAGE | CASTTRACE | CLIENTLOG | SLOW | TACTICS;
 constexpr Set HOLD = PLANNER | STATUS | ERRAND | HEARTH | NOQUEST;  // `route hold`: every hold row
 static_assert(HOLD == CHOICES && !(CHOICES & STATES), "hold is the hold rows; a bit is one row's");
 // The bits no row takes yet (the selftest prints them); a new row takes the lowest
@@ -682,6 +689,8 @@ bool NeedsNewRpg(Order const& order)
 template <typename Order>
 void Merge(Order& pending, Order&& incoming)
 {
+    if (incoming.on & TACTICS)  // the later set wins (CF.335)
+        pending.tactics = incoming.tactics;
     pending.on = Next(pending.on, incoming.on, incoming.off);
     pending.off = Next(pending.off, incoming.off, incoming.on);
     if (HasTrip(incoming))

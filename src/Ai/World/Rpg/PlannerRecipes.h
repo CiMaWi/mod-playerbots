@@ -24,6 +24,9 @@ namespace Planner
 void StartRecipeIndex();
 // Any thread: the published recipe index (null before the build); a reader keeps its copy alive
 std::shared_ptr<Recipes::RecipeIndex const> CurrentRecipeIndex();
+// Economy EC20, any thread: a craft learns the spell (the recipe index has a recipe of it), so a recipe item teaching
+// it may be auction stock (AuctionRules::RecipeMayBeStock); true while the index is not built, false for spell 0
+bool CraftLearns(std::uint32_t spell);
 // False until the build finished
 bool RecipeIndexReady();
 // Any thread, called by the quest and recipe index builds after each stored its ready flag: once both are ready, posts

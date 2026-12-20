@@ -14,6 +14,7 @@
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
 #include "ReachCounter.h"
+#include "ReachRule.h"
 #include "TravelMgr.h"
 
 namespace
@@ -37,14 +38,18 @@ void WalkBotLinks(Unit& unit, ReachCounter::LinkAction /*action*/, ReachCounter:
     if (!ai)
         return;
 
+    // The master and the leader as the bot reads them (map chunks MC24, PlayerbotAI::InReach): the stored far link
+    // stays (MC.35) and is followed from GroupPlaces, its state is not read
     Player* const master = ai->GetMaster();
-    if (master && master->IsInWorld())
+    if (ReachRule::InReach(bot, master))
         ReachCounter::CountLink(tally, familyMaster, *bot, master);
 
     // The leader as PlayerbotAI::GetGroupLeader finds it, without the master fallback
     if (!bot->InBattleground())
         if (Group const* group = bot->GetGroup())
-            ReachCounter::CountLink(tally, familyGroupLeader, *bot, ObjectAccessor::FindPlayer(group->GetLeaderGUID()));
+            if (Player* const leader = ObjectAccessor::FindPlayer(group->GetLeaderGUID());
+                ReachRule::InReach(bot, leader))
+                ReachCounter::CountLink(tally, familyGroupLeader, *bot, leader);
 
     AiObjectContext* const context = ai->GetAiObjectContext();
     if (!context)

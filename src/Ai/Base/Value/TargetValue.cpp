@@ -10,6 +10,7 @@
 #include "LastMovementValue.h"
 #include "ObjectGuid.h"
 #include "Playerbots.h"
+#include "ReachRule.h"
 #include "RtiTargetValue.h"
 #include "ScriptedCreature.h"
 #include "Strategy.h"
@@ -96,11 +97,10 @@ bool FindNonCcTargetStrategy::IsCcTarget(Unit* attacker)
 {
     if (Group* group = botAI->GetBot()->GetGroup())
     {
-        Group::MemberSlotList const& groupSlot = group->GetMemberSlots();
-        for (Group::member_citerator itr = groupSlot.begin(); itr != groupSlot.end(); itr++)
+        // The members within the reach: a far bot's "rti cc target" is another task's value (map chunks MC27)
+        for (Player* member : ReachRule::MembersInReach(botAI->GetBot()))
         {
-            Player* member = ObjectAccessor::FindPlayer(itr->guid);
-            if (!member || !member->IsAlive())
+            if (!member->IsAlive())
                 continue;
 
             if (PlayerbotAI* botAI = GET_PLAYERBOT_AI(member))

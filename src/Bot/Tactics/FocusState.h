@@ -15,13 +15,12 @@
 #include "ObjectGuid.h"
 
 // One bot's state of the target hold and the team plan (G1b, PLAN 3.15), owned by its PlayerbotAI
-// (BotTactics::GetFocusState). Touched by the bot's own update on its map thread; the GM commands (tactics show,
-// tactics force) read or write it on the world thread while the map threads wait, as SetPvpSkill does. There is no
+// (BotTactics::GetFocusState). Touched by the bot's own update on its map thread; tactics show reads it on the world
+// thread while the map threads wait, as SetPvpSkill writes it. There is no
 // team object: the team's only shared channel is its group's target icons (DT.1), skull = kill, moon = control.
 
 constexpr uint8 FOCUS_ICON_MOON = 4;                // RtiTargetValue::GetRtiIndex("moon")
 constexpr uint8 FOCUS_ICON_SKULL = 7;               // RtiTargetValue::GetRtiIndex("skull")
-constexpr uint32 FOCUS_FORCE_IMMUNE_MS = 10000;     // tactics force immune: how long the enemy counts as immune
 constexpr uint32 FOCUS_MIN_PLAN_INTERVAL_MS = 100;  // floor of the plan cadence (a config of 0 plans every 100 ms)
 constexpr uint32 FOCUS_SIGHT_CHECK_MS = 250;        // the hold's line-of-sight check on its target, at most this often
 constexpr uint32 FOCUS_REACH_SAMPLE_MAX_MS = 500;   // G1b-d: the longest gap one skull-reach sample counts
@@ -150,15 +149,6 @@ struct FocusBotState
     FocusHoldState Hold;
     FocusMatchState Match;
     FocusTargetState Target;
-    // tactics force immune: this enemy counts as immune to everything until ForcedImmuneUntilMs
-    ObjectGuid ForcedImmuneGuid;
-    uint32 ForcedImmuneAtMs = 0;
-    uint32 ForcedImmuneUntilMs = 0;
 };
-
-inline bool FocusForcedImmune(FocusBotState const& state, ObjectGuid guid, uint32 nowMs)
-{
-    return !guid.IsEmpty() && guid == state.ForcedImmuneGuid && FocusBefore(nowMs, state.ForcedImmuneUntilMs);
-}
 
 #endif

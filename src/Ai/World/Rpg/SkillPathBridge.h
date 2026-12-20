@@ -285,7 +285,25 @@ inline SkillPath::SecondChoice SecondOf(Snapshot const& snapshot, SkillPath::Pat
     fresh.skills.push_back({choice.craft, 1, FIRST_CAP});
     for (Skill const gatherer : insteadOf)
         fresh.skills.push_back({static_cast<std::uint16_t>(gatherer), 1, FIRST_CAP});
-    SkillPath::Path const weighed = SkillPath::Weigh(fresh, world);
+    // Only the craft's and the gatherers' stretches are read below (FreshOf); the other held skills' stretches, the
+    // chosen one and the claims are left out (LG21), the bot's full skill set kept for the materials
+    std::vector<std::uint16_t> read{choice.craft};
+    for (Skill const gatherer : insteadOf)
+        read.push_back(static_cast<std::uint16_t>(gatherer));
+    SkillPath::Path weighed;
+    if (world.second == SkillPath::SecondWay::All)
+        weighed = SkillPath::Weigh(fresh, world);
+    else if (world.second == SkillPath::SecondWay::Narrow)
+    {
+        SkillPath::PathBot narrow = fresh;
+        narrow.skills.erase(
+            std::remove_if(narrow.skills.begin(), narrow.skills.end(), [&read](SkillPath::SkillLevel const& level)
+                           { return std::find(read.begin(), read.end(), level.skill) == read.end(); }),
+            narrow.skills.end());
+        weighed = SkillPath::WeighOnly(narrow, world, read);
+    }
+    else
+        weighed = SkillPath::WeighOnly(fresh, world, read);
     Fresh const crafted = FreshOf(weighed, choice.craft);
     choice.craftWorth = crafted.worth;
     if (crafted.open)
@@ -343,6 +361,31 @@ inline bool GathersBySkill(std::uint16_t skill)
            skill == static_cast<std::uint16_t>(Skill::Skinning) || skill == static_cast<std::uint16_t>(Skill::Fishing);
 }
 
+// The tables of a published recipe index (logic cost LG21): what the weigher groups and the references read of the
+// index alone, and, with an item level function, the crafting recipes whose product has a level (FillReferences' rows).
+// Built once per index; immutable, so the planner's workers share it
+inline std::shared_ptr<SkillPath::Tables const> BuildTables(
+    Recipes::RecipeIndex const& index, std::function<std::uint32_t(std::uint32_t)> const& itemLevel)
+{
+    auto tables = std::make_shared<SkillPath::Tables>(SkillPath::IndexTables(index));
+    if (!itemLevel)
+        return tables;
+    tables->hasProducts = true;
+    for (Recipes::Recipe const& recipe : index.Recipes())
+    {
+        if (!recipe.product || GathersBySkill(recipe.skill) || !IsProfession(recipe.skill))
+            continue;
+        std::uint32_t const level = itemLevel(recipe.product);
+        if (!level)
+            continue;
+        std::optional<std::uint32_t> const orange = SkillPath::FirstSkill(recipe);
+        if (!orange)
+            continue;
+        tables->products.push_back({recipe.skill, recipe.minRank, recipe.spell, level, *orange});
+    }
+    return tables;
+}
+
 inline std::vector<SessionRules::SkillState> FillReferences(SkillPath::PathBot& bot, SkillPath::PathWorld const& world,
                                                             std::uint32_t zone)
 {
@@ -368,7 +411,24 @@ inline std::vector<SessionRules::SkillState> FillReferences(SkillPath::PathBot& 
     std::sort(known.begin(), known.end());
     std::map<std::uint16_t, std::vector<SessionRules::Product>> products;
     std::map<std::uint16_t, std::uint32_t> gaps;
-    if (world.itemLevel)
+    auto const take =
+        [&](std::uint16_t skill, std::uint32_t minRank, std::uint32_t spell, std::uint32_t level, std::uint32_t orange)
+    {
+        products[skill].push_back({level, orange});
+        auto const held = std::find_if(bot.skills.begin(), bot.skills.end(),
+                                       [skill](SkillPath::SkillLevel const& s) { return s.skill == skill; });
+        if (held == bot.skills.end() || held->value < minRank || !std::binary_search(known.begin(), known.end(), spell))
+            return;
+        std::uint32_t const gap = level > bot.level ? level - bot.level : bot.level - level;
+        auto const [at, added] = gaps.try_emplace(skill, gap);
+        if (!added)
+            at->second = std::min(at->second, gap);
+    };
+    if (world.itemLevel && world.tables && world.tables->hasProducts)
+        // LG21: the rows the index's tables hold, in the index's order (built with the item levels the world reads)
+        for (SkillPath::Tables::Product const& row : world.tables->products)
+            take(row.skill, row.minRank, row.spell, row.level, row.orange);
+    else if (world.itemLevel)
         for (Recipes::Recipe const& recipe : world.index.Recipes())
         {
             if (!recipe.product || GathersBySkill(recipe.skill) || !IsProfession(recipe.skill))
@@ -380,17 +440,7 @@ inline std::vector<SessionRules::SkillState> FillReferences(SkillPath::PathBot& 
             std::optional<std::uint32_t> const orange = SkillPath::FirstSkill(recipe);
             if (!orange)
                 continue;
-            products[recipe.skill].push_back({level, *orange});
-            auto const held =
-                std::find_if(bot.skills.begin(), bot.skills.end(),
-                             [&recipe](SkillPath::SkillLevel const& s) { return s.skill == recipe.skill; });
-            if (held == bot.skills.end() || held->value < recipe.minRank ||
-                !std::binary_search(known.begin(), known.end(), recipe.spell))
-                continue;
-            std::uint32_t const gap = level > bot.level ? level - bot.level : bot.level - level;
-            auto const [at, added] = gaps.try_emplace(recipe.skill, gap);
-            if (!added)
-                at->second = std::min(at->second, gap);
+            take(recipe.skill, recipe.minRank, recipe.spell, level, *orange);
         }
     bot.references.clear();
     std::vector<SessionRules::SkillState> states;
@@ -424,83 +474,18 @@ inline std::vector<SessionRules::SkillState> FillReferences(SkillPath::PathBot& 
     return states;
 }
 
-// WPC29f: the professions a session climbs (PathBot::climbs, anypath's rule for them alone): with the session due,
-// each held crafter (cooking and first aid too) that lags its reference (SessionRules::Lags); while a craft session
-// runs, its own skill. None otherwise: outside a session a lagging crafter's low recipes keep the worth they bring, so
-// the climb's materials, recipes and casts are a session's alone (WPC.26)
-inline std::vector<std::uint16_t> SessionClimbs(std::vector<SessionRules::SkillState> const& states,
-                                                SkillPath::PathInputs const& inputs)
+// WPC29f: the professions the path climbs (PathBot::climbs, anypath's rule for them alone): each held crafter (cooking
+// and first aid too) that lags its reference (SessionRules::Lags), at every plan. The climb is the path a lagging
+// line's town run reads (CraftLine), and the run's own worth decides the trip (EC.12). Economy EC17: before, the climb
+// stood only in a session checkpoint's plan (WPC.26), so the newest plan's path held no stretch for a line whose low
+// recipes bring nothing at the bot's level (alchemy, engineering) and its town run never started (ec-start run 2)
+inline std::vector<std::uint16_t> LagClimbs(std::vector<SessionRules::SkillState> const& states)
 {
     std::vector<std::uint16_t> climbs;
-    if (!inputs.sessionClimb)
-        return climbs;
     for (SessionRules::SkillState const& state : states)
-        if (state.crafter && (inputs.sessionSkill ? state.skill == inputs.sessionSkill : SessionRules::Lags(state)))
+        if (state.crafter && SessionRules::Lags(state))
             climbs.push_back(state.skill);
     return climbs;
-}
-
-// WPC29f: a session's craft stop from the checkpoint job's own path (the map thread's craft queue is the kept path's,
-// computed before the checkpoint without the session's climb): its first queued recipe craft without a station that the
-// bot knows and its bags allow now, done where it stands (WPC.26). The craft visit casts what the bags then hold, so
-// the session crafts only what it carries and ends when that runs out; nothing is bought for it. Skill 0: none
-inline Planner::Goals::CraftQueue SessionCraftOf(SkillPath::Path const& path, Recipes::RecipeIndex const& index,
-                                                 Snapshot const& snapshot)
-{
-    Planner::Goals::CraftQueue queue;
-    // Economy EC2: the first craft passed over names why the queue offers none (a log field; the choice is unchanged)
-    SessionRules::Cause skipped = SessionRules::Cause::None;
-    auto const skip = [&skipped](SessionRules::Cause cause)
-    {
-        if (skipped == SessionRules::Cause::None)
-            skipped = cause;
-    };
-    for (SkillPath::Craft const& craft : path.queue)
-    {
-        Recipes::Recipe const* recipe = craft.source ? nullptr : index.RecipeOf(craft.spell);
-        if (!recipe || recipe->focus || recipe->effect == Recipes::Effect::Enchant || !recipe->skill)
-            continue;
-        if (!std::binary_search(snapshot.knownRecipes.begin(), snapshot.knownRecipes.end(),
-                                Recipes::CastSpell(craft.spell)))
-        {
-            skip(SessionRules::Cause::NoRecipe);
-            continue;
-        }
-        std::uint32_t casts = std::max<std::uint32_t>(craft.casts, 1);
-        std::uint32_t lacked = 0;
-        for (Recipes::ItemCount const& reagent : recipe->reagents)
-            if (reagent.count)
-            {
-                auto const held = std::find_if(snapshot.materials.begin(), snapshot.materials.end(),
-                                               [&reagent](Planner::MaterialHeld const& material)
-                                               { return material.item == reagent.item; });
-                std::uint32_t const each = held == snapshot.materials.end() ? 0u : held->bags / reagent.count;
-                if (!each && !lacked)
-                    lacked = reagent.item;
-                casts = std::min(casts, each);
-            }
-        if (!casts)
-        {
-            SkillPath::Material const* material = lacked ? SkillPath::MaterialOf(path, lacked) : nullptr;
-            skip(material && material->source ? SessionRules::Cause::MaterialPlanned : SessionRules::Cause::NoMaterial);
-            continue;
-        }
-        auto const skill = std::find_if(snapshot.skills.begin(), snapshot.skills.end(),
-                                        [recipe](Planner::Skill const& held) { return held.id == recipe->skill; });
-        queue.worth = static_cast<float>(SkillPath::QueueWorth(path));
-        queue.walkMinutes = 0.0f;
-        queue.minutes = static_cast<float>(casts * recipe->castMs) / 60000.0f;
-        queue.safe = true;
-        queue.here = true;
-        queue.skill = recipe->skill;
-        queue.skillPoints =
-            skill == snapshot.skills.end()
-                ? 0.0f
-                : SessionRules::CraftPoints(skill->value, skill->max, recipe->yellow, recipe->grey, casts);
-        return queue;
-    }
-    queue.cause = SkillPath::QueueCause(path, skipped);
-    return queue;
 }
 
 // The worker's order (WR11): the needs without the path, the path and the second choice from them, the needs with the
@@ -529,7 +514,7 @@ inline Computed Compute(Snapshot const& snapshot, Planner::UpkeepIndex const& up
     Clock::time_point const needed = Clock::now();
     SkillPath::PathBot bot = BotOf(snapshot, inputs, computed.needs, zones, categories, rates.earnCopperPerMinute);
     std::vector<SessionRules::SkillState> session = FillReferences(bot, world, snapshot.zone);  // WPC29
-    bot.climbs = SessionClimbs(session, inputs);                                                // WPC29f
+    bot.climbs = LagClimbs(session);                                                            // WPC29f, EC17
     computed.path = SkillPath::Weigh(bot, world);
     computed.path.session = std::move(session);
     computed.path.second = SecondOf(snapshot, bot, ShortOfGold(snapshot, computed.needs, rates.earnCopperPerMinute),

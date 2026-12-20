@@ -105,7 +105,11 @@ class CastPummelSwapAction : public CastPummelAction
 public:
     CastPummelSwapAction(PlayerbotAI* botAI) : CastPummelAction(botAI) {}
 
-    std::string const getName() override { return "pummel swap"; }
+    std::string const& getName() override
+    {
+        static std::string const value("pummel swap");
+        return value;
+    }
     bool isPossible() override;
     bool Execute(Event event) override;
 };
@@ -115,7 +119,11 @@ class CastPummelSwapOnEnemyHealerAction : public CastPummelOnEnemyHealerAction
 public:
     CastPummelSwapOnEnemyHealerAction(PlayerbotAI* botAI) : CastPummelOnEnemyHealerAction(botAI) {}
 
-    std::string const getName() override { return "pummel swap on enemy healer"; }
+    std::string const& getName() override
+    {
+        static std::string const value("pummel swap on enemy healer");
+        return value;
+    }
     bool isUseful() override;
     bool isPossible() override;
     bool Execute(Event event) override;
@@ -162,7 +170,11 @@ public:
         range = ATTACK_DISTANCE;
     }
 
-    std::string const getName() override { return "concussion blow"; }
+    std::string const& getName() override
+    {
+        static std::string const value("concussion blow");
+        return value;
+    }
     ActionThreatType getThreatType() override { return ActionThreatType::Single; }
 };
 // protection talents 2.4.3

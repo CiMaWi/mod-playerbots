@@ -11,6 +11,7 @@
 
 #include "BotTravel.h"
 #include "CellImpl.h"
+#include "ChunkPass.h"
 #include "DBCStores.h"
 #include "EventLog.h"
 #include "GameObject.h"
@@ -107,6 +108,18 @@ struct PlayerNearPlace
                StandRules::CountsFor(target, player->GetPositionX(), player->GetPositionY(), player->GetPositionZ());
     }
 };
+
+// A target the bot's task may not search around: inside a chunk task of the bot's map, its search cell more than the
+// reach from the bot's (the chunk grid's rule on cells, as ReachCounter::Far)
+bool TargetBeyondReach(Player const* bot, StandRules::Target const& target)
+{
+    if (!bot->GetMap() || !ChunkPass::TaskOn(*bot->GetMap()))
+        return false;
+    CellCoord const from = Acore::ComputeCellCoord(bot->GetPositionX(), bot->GetPositionY());
+    CellCoord const to = Acore::ComputeCellCoord(target.x, target.y);
+    return ChunkGrid::Default::Far(static_cast<int>(from.x_coord), static_cast<int>(from.y_coord),
+                                   static_cast<int>(to.x_coord), static_cast<int>(to.y_coord));
+}
 }  // namespace
 
 namespace NewRpgInternal
@@ -115,9 +128,14 @@ std::vector<std::array<float, 3>> StandOccupants(Player* bot, StandRules::Target
 {
     std::vector<std::array<float, 3>> occupants;
     std::vector<Player*> players;
-    PlayerNearPlace check{target};
-    Acore::PlayerListSearcher<PlayerNearPlace> searcher(bot, players, check);
-    Cell::VisitObjects(target.x, target.y, bot->GetMap(), searcher, StandRules::OccupantYards(target));
+    // The search is centred on the target, not the bot: inside a chunk task a target beyond the reach (8 search cells
+    // from the bot) is not searched (map chunks MC27: it would leave the task's area); the claims below still count
+    if (!TargetBeyondReach(bot, target))
+    {
+        PlayerNearPlace check{target};
+        Acore::PlayerListSearcher<PlayerNearPlace> searcher(bot, players, check);
+        Cell::VisitObjects(target.x, target.y, bot->GetMap(), searcher, StandRules::OccupantYards(target));
+    }
     for (Player const* const player : players)
         if (player != bot)
             occupants.push_back({player->GetPositionX(), player->GetPositionY(), player->GetPositionZ()});

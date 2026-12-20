@@ -22,8 +22,8 @@
 #include "ItemPackets.h"
 #include "ItemUsageValue.h"
 #include "ItemVisitors.h"
+#include "LoadoutSwap.h"
 #include "Playerbots.h"
-#include "PvpGearMgr.h"
 #include "RandomItemMgr.h"
 #include "StatsWeightCalculator.h"
 #include "WorldLog.h"
@@ -547,7 +547,7 @@ bool EquipUpgradesPacketAction::Execute(Event event)
     bool const pushed = record.Take();
 
     // The PvP loadout is worn: no upgrade replaces a worn item or equips a displaced PvE item
-    if (PvpGearMgr::Instance().IsWorn(bot))
+    if (Loadout::GearUpkeepHeld(bot))
         return false;
     std::string const source = event.GetSource();
     if (source == "trade status")
@@ -575,7 +575,7 @@ bool EquipUpgradesPacketAction::Execute(Event event)
 
 bool EquipUpgradeAction::Execute(Event /*event*/)
 {
-    if (PvpGearMgr::Instance().IsWorn(bot))
+    if (Loadout::GearUpkeepHeld(bot))
         return false;
 
     std::vector<ObjectGuid> const items = SelectInventoryItemsToEquip();

@@ -79,7 +79,7 @@ SessionInput Draw(std::mt19937& rng)
         for (std::uint32_t c = 0; c < options; ++c)
         {
             Candidate candidate;
-            candidate.kind = static_cast<SessionKind>(roll(3));
+            candidate.kind = static_cast<SessionKind>(roll(static_cast<std::uint32_t>(KIND_COUNT)));
             candidate.skill = skill.skill;
             candidate.minutes = 1.0 + roll(30);
             candidate.walkMinutes = static_cast<double>(roll(100)) / 10.0;
@@ -274,8 +274,9 @@ void CheckHand()
     in.skills = {{HERB, 45, 75, 50, 0.9f, false, 99}};
     Check(Decide(in).chosen && Decide(in).reason == Reason::Due, "the same lag with most nodes above the skill is due");
     in.skills = {{COOKING, 35, 75, 50, 0.0f, true, 3}};
-    in.candidates = {{SessionKind::Craft, COOKING, 15, 1, 6, true}};
-    Check(Decide(in).reason == Reason::Lag, "a crafter with a product near its level and a small lag: not due");
+    in.candidates = {};
+    Check(!Due(in.skills.front()) && Decide(in).reason == Reason::NothingPossible,
+          "a crafter with a product near its level and a lag: not due, and no session (its town run's, economy EC42)");
     in.skills = {{HERB, 75, 75, 200, 1.0f, false, 99}};
     in.candidates = {Lap(HERB, 15, 2, 6)};
     Check(Decide(in).reason == Reason::NoPoint, "a skill at its cap gains no point");
@@ -366,11 +367,6 @@ SessionInput Bot(std::uint32_t level, float drive, bool interested, std::uint32_
     return in;
 }
 
-Candidate Craft(std::uint16_t skill, double minutes, double walk, double points, bool possible = true)
-{
-    return {SessionKind::Craft, skill, minutes, walk, points, possible};
-}
-
 Candidate Trip(std::uint16_t skill, double minutes, double walk, double points)
 {
     return {SessionKind::Fish, skill, minutes, walk, points, true};
@@ -389,29 +385,29 @@ std::vector<BotCase> Cases()
         Bot(10, 0, false, 5, {Gatherer(SKINNING, 20, 75, {0, 10, 20, 30, 40})}, {Lap(SKINNING, 15, 3, 4)}));
     add("L15 fisher at skill 1, waters ask 1,75,75",
         Bot(15, 0, false, 5, {Gatherer(FISHING, 1, 75, {1, 75, 75})}, {Trip(FISHING, 15, 3, 5)}));
-    add("L20 cook, no materials, food 10/15/20 asks 1/30/100",
-        Bot(20, 0, false, 5, {Crafter(COOKING, 5, 75, 20, {{10, 1}, {15, 30}, {20, 100}}, 10)},
-            {Craft(COOKING, 15, 1, 6, false)}));
-    add("L20 cook, materials held (or bought on the way)",
-        Bot(20, 0, false, 5, {Crafter(COOKING, 5, 75, 20, {{10, 1}, {15, 30}, {20, 100}}, 10)},
-            {Craft(COOKING, 15, 1, 6)}));
+    // EC42: a crafter has no session (its lag opens its town run): each crafter below is offered none
+    add("L20 cook, food 10/15/20 asks 1/30/100",
+        Bot(20, 0, false, 5, {Crafter(COOKING, 5, 75, 20, {{10, 1}, {15, 30}, {20, 100}}, 10)}, {}));
     add("L30 first aider at 92, bandages ask 150",
-        Bot(30, 0, false, 5, {Crafter(FIRST_AID, 92, 150, 30, {{25, 150}, {18, 80}}, 4)},
-            {Craft(FIRST_AID, 15, 1, 10)}));
+        Bot(30, 0, false, 5, {Crafter(FIRST_AID, 92, 150, 30, {{25, 150}, {18, 80}}, 4)}, {}));
     add("L40 first aider at 1, no bandage of its level (WPC29d: said, not at_reference)",
-        Bot(40, 0, false, 5, {Crafter(FIRST_AID, 1, 75, 40, {{25, 150}, {18, 80}}, 15)},
-            {Craft(FIRST_AID, 15, 1, 10)}));
+        Bot(40, 0, false, 5, {Crafter(FIRST_AID, 1, 75, 40, {{25, 150}, {18, 80}}, 15)}, {}));
     add("L30 alchemist 140/150, products ask 150",
-        Bot(30, 0, false, 5, {Crafter(ALCHEMY, 140, 150, 30, {{28, 150}, {20, 100}}, 3)}, {Craft(ALCHEMY, 15, 1, 4)}));
+        Bot(30, 0, false, 5, {Crafter(ALCHEMY, 140, 150, 30, {{28, 150}, {20, 100}}, 3)}, {}));
     add("L30 smith 150/150 (cap), products ask 175",
-        Bot(30, 0, false, 5, {Crafter(SMITH, 150, 150, 30, {{28, 175}}, 3)}, {Craft(SMITH, 15, 1, 5)}));
+        Bot(30, 0, false, 5, {Crafter(SMITH, 150, 150, 30, {{28, 175}}, 3)}, {}));
+    // its reference from the quest route's zones, its share above from the zone it stands in: a lag, not due
+    add("L30 herbalist 100/150, route zones ask 130, a third of this zone's herbs above",
+        Bot(30, 0, false, 5, {{HERB, 100, 150, 130, 0.3f, false, 99}}, {Lap(HERB, 15, 2, 6)}));
+    add("L30 miner 150/150 (cap), veins ask 175",
+        Bot(30, 0, false, 5, {Gatherer(MINING, 150, 150, {175, 175, 175})}, {Lap(MINING, 15, 1, 5)}));
     add("L40 miner 200/225, veins ask 150 to 230",
         Bot(40, 0, false, 5, {Gatherer(MINING, 200, 225, {150, 175, 175, 200, 230})}, {Lap(MINING, 15, 3, 5)}));
     add("L40 herbalist 150/225, near lap and far lap",
         Bot(40, 0, false, 5, {Gatherer(HERB, 150, 225, {185, 185, 210, 230, 230})},
             {Lap(HERB, 15, WALK_LIMIT_MINUTES + 2, 12), Lap(HERB, 15, 3, 6)}));
     add("L40 tailor 200/225, every recipe grey",
-        Bot(40, 0, false, 5, {Crafter(TAILOR, 200, 225, 40, {{38, 225}, {30, 150}}, 3)}, {Craft(TAILOR, 15, 1, 0)}));
+        Bot(40, 0, false, 5, {Crafter(TAILOR, 200, 225, 40, {{38, 225}, {30, 150}}, 3)}, {}));
     add("L50 skinner 300/375, hides ask 250 to 350",
         Bot(50, 0, false, 5, {Gatherer(SKINNING, 300, 375, {250, 275, 300, 325, 350})}, {Lap(SKINNING, 15, 3, 4)}));
     add("L50 miner 230/300, 1 order since a session",
@@ -419,17 +415,15 @@ std::vector<BotCase> Cases()
     add("L50 miner 230/300, drive 0.8 and interested, 1 order since",
         Bot(50, 0.8f, true, 1, {Gatherer(MINING, 230, 300, {275, 300, 300, 325, 325})}, {Lap(MINING, 15, 3, 7)}));
     {
-        SessionInput sick =
-            Bot(50, 0, false, 5, {Crafter(ENGINEER, 250, 300, 50, {{48, 300}}, 3)}, {Craft(ENGINEER, 15, 1, 5)});
+        SessionInput sick = Bot(50, 0, false, 5, {Crafter(ENGINEER, 250, 300, 50, {{48, 300}}, 3)}, {});
         sick.sick = true;
         add("L50 engineer 250/300, sick", sick);
-        SessionInput full =
-            Bot(50, 0, false, 5, {Crafter(JEWEL, 200, 300, 50, {{47, 275}}, 3)}, {Craft(JEWEL, 15, 1, 5)});
+        SessionInput full = Bot(50, 0, false, 5, {Crafter(JEWEL, 200, 300, 50, {{47, 275}}, 3)}, {});
         full.bagsFull = true;
         add("L50 jeweler 200/300, bags full", full);
     }
     add("L35 enchanter 100/150, products ask 125",
-        Bot(35, 0, false, 5, {Crafter(ENCHANT, 100, 150, 35, {{33, 125}}, 4)}, {Craft(ENCHANT, 15, 1, 5)}));
+        Bot(35, 0, false, 5, {Crafter(ENCHANT, 100, 150, 35, {{33, 125}}, 4)}, {}));
     add("L25 fisher 100/150, waters ask 75 to 150",
         Bot(25, 0, false, 5, {Gatherer(FISHING, 100, 150, {75, 100, 150, 150})}, {Trip(FISHING, 15, 1, 6)}));
     add("L25 herbalist 50/150 and fisher 30/150, both lag",
@@ -437,9 +431,9 @@ std::vector<BotCase> Cases()
             {Gatherer(HERB, 50, 150, {75, 100, 100, 125}), Gatherer(FISHING, 30, 150, {75, 100, 100, 125})},
             {Lap(HERB, 15, 2, 8), Trip(FISHING, 15, 1, 12)}));
     add("L45 scribe 120/225, drive -0.8, 2 orders since",
-        Bot(45, -0.8f, false, 2, {Crafter(INSCRIBE, 120, 225, 45, {{43, 175}}, 6)}, {Craft(INSCRIBE, 15, 1, 5)}));
+        Bot(45, -0.8f, false, 2, {Crafter(INSCRIBE, 120, 225, 45, {{43, 175}}, 6)}, {}));
     add("L45 scribe 120/225, drive -0.8, 3 orders since",
-        Bot(45, -0.8f, false, 3, {Crafter(INSCRIBE, 120, 225, 45, {{43, 175}}, 6)}, {Craft(INSCRIBE, 15, 1, 5)}));
+        Bot(45, -0.8f, false, 3, {Crafter(INSCRIBE, 120, 225, 45, {{43, 175}}, 6)}, {}));
     return cases;
 }
 
@@ -501,6 +495,93 @@ void CheckPrint()
 }
 }  // namespace
 
+// Economy EC6a: a gather trip in the choice. Its travel counts in its rate and is bounded by TRIP_TRAVEL_MINUTES in
+// place of the 6-minute walk limit, which still holds for a lap where the bot stands and a fishing trip; its working
+// time is TRIP_STAY_MINUTES; a lagging line the fill offered nothing for names why (no_zone, bags, stalled)
+void CheckTrips()
+{
+    SessionInput base;
+    base.ordersSinceSession = 10;
+    base.skills = {{MINING, 1, 75, 70, 1.0f, false, 0}};
+    auto const lap = [](double walk, double points, std::uint32_t zone)
+    {
+        Candidate candidate;
+        candidate.kind = SessionKind::Lap;
+        candidate.skill = MINING;
+        candidate.minutes = 60.0;
+        candidate.walkMinutes = walk;
+        candidate.expectedPoints = points;
+        candidate.possible = true;
+        candidate.zone = zone;
+        return candidate;
+    };
+    // a trip of 10 minutes' travel is chosen; the same walk without a zone (a lap here) is too far
+    SessionInput trip = base;
+    trip.candidates = {lap(10.0, 30.0, 40)};
+    SessionVerdict const went = Decide(trip);
+    Check(went.chosen && went.candidate == 0 && went.minutes == TRIP_STAY_MINUTES,
+          "EC6a: a trip of 10 min travel is chosen and works TRIP_STAY_MINUTES");
+    SessionInput here = base;
+    here.candidates = {lap(10.0, 30.0, 0)};
+    SessionVerdict const stayed = Decide(here);
+    Check(!stayed.chosen && stayed.reason == Reason::NothingPossible &&
+              stayed.cause[static_cast<std::size_t>(SessionKind::Lap)] == Cause::TooFar,
+          "EC6a control: a lap here with the same 10 min walk is too_far");
+    SessionInput lapHere = base;
+    lapHere.candidates = {lap(2.0, 30.0, 0)};
+    Check(Decide(lapHere).minutes == SESSION_MINUTES, "EC6a control: a lap here works SESSION_MINUTES");
+    // the rate counts the travel: a near trip beats a farther one with a few more points
+    SessionInput two = base;
+    two.candidates = {lap(18.0, 22.0, 41), lap(2.0, 20.0, 42)};
+    Check(Decide(two).candidate == 1, "EC6a: 20 points after 2 min travel beat 22 after 18 (the travel counts)");
+    two.candidates[0].walkMinutes = two.candidates[1].walkMinutes = 0.0;
+    Check(Decide(two).candidate == 0, "EC6a control: without the travel the 22 points win");
+    // the bound: travel beyond TRIP_TRAVEL_MINUTES is too far, within it is not
+    SessionInput far = base;
+    far.candidates = {lap(TRIP_TRAVEL_MINUTES + 1.0, 30.0, 43)};
+    SessionVerdict const tooFar = Decide(far);
+    Check(!tooFar.chosen && tooFar.cause[static_cast<std::size_t>(SessionKind::Lap)] == Cause::TooFar,
+          "EC6a: a trip past TRIP_TRAVEL_MINUTES is too_far");
+    far.candidates = {lap(TRIP_TRAVEL_MINUTES - 1.0, 30.0, 43)};
+    Check(Decide(far).chosen, "EC6a control: a trip within TRIP_TRAVEL_MINUTES is chosen");
+    // a fishing trip keeps the 6-minute walk limit
+    SessionInput fish;
+    fish.ordersSinceSession = 10;
+    fish.skills = {{FISHING, 1, 75, 70, 1.0f, false, 0}};
+    Candidate water{SessionKind::Fish, FISHING, 15.0, WALK_LIMIT_MINUTES + 4.0, 10.0, true};
+    fish.candidates = {water};
+    Check(!Decide(fish).chosen, "EC6a: a fishing trip of 10 min walk is still too far");
+    fish.candidates[0].walkMinutes = WALK_LIMIT_MINUTES - 1.0;
+    Check(Decide(fish).chosen, "EC6a control: a fishing trip within the walk limit is chosen");
+    // not_offered splits by the fill's reason, only for a kind no candidate got past it
+    for (Cause const why : {Cause::NoZone, Cause::Bags, Cause::Stalled})
+    {
+        SessionInput none = base;
+        none.unoffered = {{MINING, why}};
+        Check(Decide(none).cause[static_cast<std::size_t>(SessionKind::Lap)] == why,
+              std::string("EC6a: a lagging line offered nothing names ") + CauseWord(why));
+    }
+    SessionInput unnamed = base;
+    Check(Decide(unnamed).cause[static_cast<std::size_t>(SessionKind::Lap)] == Cause::NotOffered,
+          "EC6a control: no reason from the fill stays not_offered");
+    SessionInput offered = base;
+    offered.candidates = {lap(2.0, 30.0, 0)};
+    offered.unoffered = {{MINING, Cause::NoZone}};
+    Check(Decide(offered).cause[static_cast<std::size_t>(SessionKind::Lap)] == Cause::Weighed,
+          "EC6a control: a kind whose candidate was weighed keeps weighed");
+    SessionInput even = base;
+    even.skills[0].value = 70;
+    even.unoffered = {{MINING, Cause::NoZone}};
+    Check(Decide(even).cause[static_cast<std::size_t>(SessionKind::Lap)] == Cause::None,
+          "EC6a control: a line that does not lag names nothing");
+    // the codes: older rows' 0 to 13 read as before, the new from 14
+    Check(static_cast<int>(Cause::NoZone) == 14 && std::string(CauseWord(Cause::NoZone)) == "no_zone" &&
+              std::string(CauseWord(Cause::Bags)) == "bags" && std::string(CauseWord(Cause::Stalled)) == "stalled" &&
+              std::string(CauseWord(static_cast<Cause>(7))) == "no_recipe" &&
+              std::string(CauseWord(Cause::Weighed)) == "weighed",
+          "EC6a: cause codes 0-6 and 7-13 unchanged, no_zone bags stalled from 14");
+}
+
 int main(int argc, char** argv)
 {
     std::string const out =
@@ -508,6 +589,7 @@ int main(int argc, char** argv)
     CheckInvariants();
     CheckHand();
     CheckPrint();
+    CheckTrips();
     std::ostringstream table;
     Print(table);
     std::ofstream written(out, std::ios::binary);

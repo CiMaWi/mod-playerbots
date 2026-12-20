@@ -24,10 +24,10 @@ class PlayerbotAI;
 class Unit;
 struct ItemTemplate;
 
-// The Cc tactic in play (G4b, PLAN 3.15; the policy in ArenaCc.h, per-bot state in CcState.h). Added to every combat
-// engine while Playerbots.Tactics.Enable is on and the Cc or OwnCc tactic is enabled, or the PvP harness is on
-// (AiFactory); each part tests its tactic at run time (the harness forces tactic masks per side), so with the tactic
-// off nothing changes and the hold rows act as before.
+// The Cc tactic in play (G4b, PLAN 3.15; the policy in ArenaCc.h, per-bot state in CcState.h). Added to every arena
+// engine (its base scope, CF.338) and to the combat engines of a bot whose mask (the test constraint row `tactics`,
+// CF.335) holds the Cc or OwnCc tactic (AiFactory, TacticStrategies.h); each part tests its tactic at run time, so
+// where the tactic is off nothing changes and the hold rows act as before.
 
 // Mutes the hold rows' old actions (polymorph and the "* on cc" ones) where the Cc tactic acts: enabled here
 // (mask and scope) and known at the bot's skill. Two systems on one bot double-cast and fight over DR (DT.3). Named
@@ -255,18 +255,6 @@ bool CcIsPvpTrinket(ItemTemplate const* proto);
 // harness's tactics.breakWasted and breakMs, the state's counts and the "CC break:" trace line
 void CcNoteBreakCast(PlayerbotAI* botAI, uint32 spellId);
 
-// Avoid.EnsureTrinket at a harness fight start (world thread, after PvP gear's wear at the arena entry): 1 gives a
-// bot without a PvP trinket one (true: given; its equip cooldown cleared), 2 withholds it. The given item is marked
-// (its creator the bot, its gift creator the item it replaced) for CcCleanEnsuredTrinket. CcRestoreTrinket undoes it
-// when counting stops, at the battleground leave and before the logout's save; a dead bot keeps it until it is alive
-// (an item equipped by a dead player misses its stats)
-bool CcEnsureTrinket(PlayerbotAI* botAI, uint32 mode);
-void CcRestoreTrinket(PlayerbotAI* botAI);
-
-// The bot's login (before PvP gear's repair): a marked trinket left by a crash or a save before the restore goes, the
-// item it replaced back into its slot
-void CcCleanEnsuredTrinket(PlayerbotAI* botAI);
-
 // The OwnCc list of the bot (refreshed at most every CC_EXCLUDE_REFRESH_MS; empty with OwnCc not enabled here)
 std::vector<ObjectGuid> const& CcOwnExclusions(PlayerbotAI* botAI);
 
@@ -275,10 +263,6 @@ bool CcTargetKeptOut(PlayerbotAI* botAI, Unit const* target);
 
 // cc.ownBreaks: the bot's (or its pet's) damage hit an enemy in a breakable CC of its team (the harness counts it)
 void CcCountOwnBreak(Unit* attacker, Unit* victim);
-
-// tactics force dr (G4c): while on, a team CC landing is not counted as a chain (the forced casts land at once, one
-// after another); set on the world thread while the maps wait
-void CcSetForcedCasts(bool on);
 
 // The DR memory's feed (unit hooks: a CC aura landing on and leaving a player or a player's pet), registered by
 // Playerbots.cpp; with harness (PvpTestHooksOn) also the damage hooks of the own-break count

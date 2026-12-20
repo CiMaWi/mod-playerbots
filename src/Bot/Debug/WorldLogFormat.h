@@ -79,6 +79,7 @@ enum StateFlag : uint32_t
     STATE_FLAG_GROUPED = 64,
     STATE_FLAG_INSTANCE = 128,
     STATE_FLAG_HUMAN = 256,
+    STATE_FLAG_PVPSET = 512,  // the bot wears its PvP set (Loadouts WLO9: the check of worn sets outside)
 };
 
 // The state row's rpg column for players without bot AI

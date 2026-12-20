@@ -27,6 +27,9 @@ public:
 
     void SetActionDuration(uint32 duration);
     void ResetActionDuration();
+    // A wait the quest order asks for (logic cost LG17): as SetNextCheckDelay, and what changes the order's work ends
+    // it too (BotEvents::EndsWait). Every other write of the wait makes it an ordinary one again
+    void SetOrderWait(uint32 delay);
     bool IsActionDurationActive() const { return nextAICheckDelay > 0; }
     // The scheduler (BotEvents.h): a bot's AI looks when an event, a timer or the regular check wakes it.
     // A wait for an event of at most this long: a wake ends it
@@ -49,6 +52,8 @@ protected:
     // The part of nextAICheckDelay an action asked for (SetNextCheckDelay and its kin); the rest is the regular check's
     // wait, which Wake() ends
     uint32 holdDelay = 0;
+    // holdDelay is the quest order's (SetOrderWait)
+    bool orderWait = false;
     bool thinkDelay = false;
     bool chainOn = false;
     // YieldThread's stagger from the guid (Playerbots.Natural.Cadence.StaggerMs narrows it for bots in its scope)
