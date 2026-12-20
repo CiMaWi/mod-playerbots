@@ -15,6 +15,7 @@
 #include "ArenaFocus.h"
 #include "Battleground.h"
 #include "BotTactics.h"
+#include "BotTacticsInternal.h"
 #include "CcTacticStrategy.h"
 #include "FocusState.h"
 #include "Group.h"
@@ -112,10 +113,10 @@ bool FocusCanControl(uint8 playerClass) { return CcClassHasOption(playerClass); 
 
 bool FocusPhysical(Player* player) { return PlayerbotAI::IsMelee(player) || player->getClass() == CLASS_HUNTER; }
 
-// Immune to what this bot does: to everything, to physical damage for a physical bot, or forced by the GM command
-bool FocusTargetImmune(Unit const* target, Player* bot, FocusBotState const& state, uint32 nowMs)
+// Immune to what this bot does: to everything, or to physical damage for a physical bot
+bool FocusTargetImmune(Unit const* target, Player* bot)
 {
-    return FocusForcedImmune(state, target->GetGUID(), nowMs) || FocusImmuneAll(target) ||
+    return FocusImmuneAll(target) ||
            (target->IsImmunedToDamage(SPELL_SCHOOL_MASK_NORMAL) && FocusPhysical(bot));
 }
 
@@ -199,7 +200,7 @@ bool FocusTeamCastingCcAt(std::array<Player*, FOCUS_MAX_TEAM> const& members, ui
     return false;
 }
 
-// The moon mode of the bot's match as its plan pass took it at the start (so `tactics moon` and the plan switch
+// The moon mode of the bot's match as its plan pass took it at the start (so a reloaded MoonMode and the plan switch
 // together, from the next match), else as configured now
 uint8 FocusMatchMoonMode(Player* bot, FocusMatchState const& match)
 {
@@ -311,7 +312,7 @@ float TacticHoldMultiplier::GetValue(Action* action)
     input.TargetAlive = true;
     input.TargetInRange = bot->IsWithinDistInMap(current, sPlayerbotAIConfig.SpellDistance);
     // A target the team holds in a breakable CC (OwnCc, or forced) is left as an immune one: "cc retarget" drops it
-    input.TargetImmune = FocusTargetImmune(current, bot, state, nowMs) || CcTargetKeptOut(botAI, current);
+    input.TargetImmune = FocusTargetImmune(current, bot) || CcTargetKeptOut(botAI, current);
     input.TargetLosLostMs = nowMs - hold.LastSeenMs;
     input.TargetHpPct = FocusHealthPct(current);
     input.HeldSinceMs = hold.HeldSinceMs;
@@ -438,24 +439,18 @@ bool PlanDueTrigger::IsActive()
     if (match.MatchId != bg->GetInstanceID())
         StartMatch(match, bg->GetInstanceID(), nowMs);
 
-    ObjectGuid const skull = group->GetTargetIcon(FOCUS_ICON_SKULL);
-    Unit* const skullUnit = skull.IsEmpty() ? nullptr : botAI->GetUnit(skull);
-    if (!FocusBefore(nowMs, match.NextSampleMs))
-    {
-        match.NextSampleMs = nowMs + PlanIntervalMs(state);
-        SampleFocus(skullUnit, !skull.IsEmpty());
-    }
-
     if (!botAI->GetTactics().TacticActive(TacticId::Plan))
         return false;
 
     // At once (once per event) when the marked kill target dies, leaves or turns immune
+    ObjectGuid const skull = group->GetTargetIcon(FOCUS_ICON_SKULL);
+    Unit* const skullUnit = skull.IsEmpty() ? nullptr : botAI->GetUnit(skull);
     bool const skullAlive = skullUnit && skullUnit->IsAlive() && skullUnit->IsInWorld();
-    bool const immune = skullAlive && (FocusForcedImmune(state, skull, nowMs) || FocusImmuneAll(skullUnit));
+    bool const immune = skullAlive && FocusImmuneAll(skullUnit);
     if (immune && match.ImmuneGuid != skull)
     {
         match.ImmuneGuid = skull;
-        match.ImmuneSinceMs = FocusForcedImmune(state, skull, nowMs) ? state.ForcedImmuneAtMs : nowMs;
+        match.ImmuneSinceMs = nowMs;
     }
 
     bool const urgent = !skull.IsEmpty() && (!skullAlive || immune);
@@ -469,21 +464,41 @@ bool PlanDueTrigger::IsActive()
     return !FocusBefore(nowMs, match.NextPlanMs);
 }
 
-// tactics.focusSame / focusDiff: the bot's live target against the skull, or without marks against a partner's
-// visible target (a team without a plan); no sample while the skull is set but dead
-void PlanDueTrigger::SampleFocus(Unit* skullUnit, bool skullSet)
+// tactics.focusSame / focusDiff, base counters (CF.340): every counting bot in an arena fight, at its plan cadence, the
+// Plan tactic on or not. Its live target against the skull, or without marks against a partner's visible target (a
+// team without a plan); no sample while the skull is set but dead
+void FocusSampleTarget(PlayerbotAI* botAI, uint32 nowMs)
 {
-    if (!botAI->IsPvpTestCounting())
+    Player* const bot = botAI->GetBot();
+    if (!botAI->IsPvpTestCounting() || !bot->IsInCombat() || botAI->GetTacticContext() != TacticContext::Arena)
         return;
 
-    Unit* const current = AI_VALUE(Unit*, "current target");
+    Battleground* const bg = bot->GetBattleground();
+    Group* const group = bot->GetGroup();
+    if (!FocusArenaInProgress(bg) || !group)
+        return;
+
+    FocusBotState& state = botAI->GetTactics().GetFocusState();
+    FocusMatchState& match = state.Match;
+    if (match.MatchId != bg->GetInstanceID())
+        StartMatch(match, bg->GetInstanceID(), nowMs);
+
+    if (FocusBefore(nowMs, match.NextSampleMs))
+        return;
+
+    match.NextSampleMs = nowMs + PlanIntervalMs(state);
+    Unit* const current = botAI->GetAiObjectContext()->GetValue<Unit*>("current target")->Get();
     if (!current || !current->IsAlive())
         return;
 
+    ObjectGuid const skull = group->GetTargetIcon(FOCUS_ICON_SKULL);
     Unit* reference = nullptr;
-    if (skullSet)
+    if (!skull.IsEmpty())
+    {
+        Unit* const skullUnit = botAI->GetUnit(skull);
         reference = skullUnit && skullUnit->IsAlive() ? skullUnit : nullptr;
-    else if (Group* const group = botAI->GetBot()->GetGroup())
+    }
+    else
     {
         for (Player* const member : ReachRule::MembersInReach(botAI->GetBot()))
         {
@@ -634,7 +649,7 @@ bool ArenaPlanAction::Execute(Event /*event*/)
         memory.HealSeen = memory.HealSeen || FocusCastingHeal(foe);
         // The healer test (a player cannot see talents): a healer class seen casting a heal in this match
         info.Healer = FocusHealerClass(foe->getClass()) && memory.HealSeen;
-        info.ImmuneAll = FocusForcedImmune(state, memory.Guid, nowMs) || FocusImmuneAll(foe);
+        info.ImmuneAll = FocusImmuneAll(foe);
         info.ImmunePhys = foe->IsImmunedToDamage(SPELL_SCHOOL_MASK_NORMAL);
         info.CcBreakable = foe->HasBreakableByDamageCrowdControlAura();
         info.StunnedOrFeared = foe->HasAuraType(SPELL_AURA_MOD_STUN) || foe->HasAuraType(SPELL_AURA_MOD_FEAR);
@@ -706,7 +721,7 @@ bool ArenaPlanAction::Execute(Event /*event*/)
     if (prev.Kill != FOCUS_NONE && enemies[prev.Kill].ImmuneAll && match.ImmuneGuid != skull)
     {
         match.ImmuneGuid = skull;
-        match.ImmuneSinceMs = FocusForcedImmune(state, skull, nowMs) ? state.ForcedImmuneAtMs : nowMs;
+        match.ImmuneSinceMs = nowMs;
     }
 
     uint32 const switchCostMs = EaseCostMs(botAI->GetTactics().GetReactionTypes(), ReactionEase::NewTarget);
@@ -826,7 +841,9 @@ bool ArenaPlanAction::Execute(Event /*event*/)
 
 void FocusClearArenaMarks(Battleground* bg)
 {
-    if (!sPlayerbotAIConfig.Tactics.Enable || !bg || !bg->isArena())
+    // Only the hold and the plan write these marks: a server whose bots never held them leaves a group's own alone
+    if (!bg || !bg->isArena() ||
+        !(tacticsSeen.load(std::memory_order_relaxed) & (TacticBit(TacticId::Hold) | TacticBit(TacticId::Plan))))
         return;
 
     for (TeamId const team : {TEAM_ALLIANCE, TEAM_HORDE})

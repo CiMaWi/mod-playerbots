@@ -35,6 +35,9 @@ public:
 
     bool IsTargetOfSpellCast(Player* target, SpellEntryPredicate& predicate);
 
+    // CF.323: the sight a cast at the unit asks (Spell::CheckCast: M2 doodads do not block); for a heal or a cure
+    static bool CastSees(Player* bot, Unit* unit);
+
 protected:
     Unit* FindPartyMember(FindPlayerPredicate& predicate, bool ignoreOutOfGroup = false);
     Unit* FindPartyMember(std::vector<Player*>* party, FindPlayerPredicate& predicate);

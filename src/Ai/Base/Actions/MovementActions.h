@@ -50,6 +50,26 @@ protected:
     bool GrantFightRow(Steering::FightRow row, std::uint64_t anchorId);
     bool granted = false;
     Steering::FightRow grantedRow{};
+    // CF.326: why the last ReachCombatTo, MoveToLOS or MoveTo gave no move (the heal reach's casttrace row reads it)
+    enum class Refusal : std::uint8_t
+    {
+        None,
+        Map,         // the target is on another map
+        CannotMove,  // PlayerbotAI::CanMove says no
+        Sees,        // ReachCombatTo: in reach and the layer's sight memo sees the target
+        Mesh,        // the path's type (refusalDetail) is not one the call walks
+        NoLos,       // MoveToLOS: no point of the path (refusalDetail: their count) sees the target
+        Refused,     // MoveTo: the steering layer holds the bot's raw moves back
+        Duplicate,   // MoveTo: the last move's point again
+        Waiting,     // MoveTo: the last move of this priority or above still runs
+        Passenger,   // MoveTo: a vehicle seat that does not steer
+        NoHeight,    // MoveTo: no ground under the point
+        Here         // MoveTo: the bot stands at the point
+    };
+    Refusal refusal = Refusal::None;
+    uint32 refusalDetail = 0;
+    uint32 refusalPathType = 0;  // NoLos: the path's type
+    float refusalYards = 0.0f;   // NoLos: the path's last point to the target (yd)
     bool JumpTo(uint32 mapId, float x, float y, float z, MovementPriority priority = MovementPriority::MOVEMENT_NORMAL);
     bool MoveNear(uint32 mapId, float x, float y, float z, float distance = sPlayerbotAIConfig.ContactDistance,
                   MovementPriority priority = MovementPriority::MOVEMENT_NORMAL);

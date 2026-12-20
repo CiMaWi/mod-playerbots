@@ -231,19 +231,18 @@ FakeStep StepFakeCast(PlayerbotAI* botAI, Player* bot, FakeBotState& state, uint
     return FakeStep::Cancelled;
 }
 
-// G5e review note 1: set once any bot's tactic mask holds Fake (SetTacticMask: the config mask at login or reload, a
-// forced mask), never cleared; until then a kick needs no search for bots that note it
-std::atomic<bool> fakeTacticSeen{false};
+// G5e review note 1, CF.335: BotTacticsInternal.h
+std::atomic<uint32> tacticsSeen{0};
 
 // G5e (NaturalCast.h): a kick aimed at one enemy, cast by any player (OnPlayerSpellCast, the caster's map thread). The
-// filter comes first (the tactics on, the Fake tactic in some bot's mask, a kick, a player target on the caster's
+// filter comes first (the Fake tactic in some bot's mask, a kick, a player target on the caster's
 // map); then the players around the target on that map (the same thread) that are hostile to the caster and bots
 // with the Fake tactic on here note it in their own kick memory, and the target counts tactics.kicksBaited when the
 // kick came within BaitedWindowMs of its fake cancel. No unit pointer is kept; nothing of the caster's AI is read but
 // its skill for the trace line.
 void NoteFakeKickCast(Player* caster, Spell* spell)
 {
-    if (!sPlayerbotAIConfig.Tactics.Enable || !fakeTacticSeen.load(std::memory_order_relaxed) || !caster || !spell)
+    if (!(tacticsSeen.load(std::memory_order_relaxed) & TacticBit(TacticId::Fake)) || !caster || !spell)
         return;
 
     SpellInfo const* const info = spell->GetSpellInfo();

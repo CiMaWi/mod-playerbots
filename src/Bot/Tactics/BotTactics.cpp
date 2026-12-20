@@ -19,6 +19,7 @@
 #include "CcState.h"
 #include "DefensiveTacticStrategy.h"
 #include "FocusState.h"
+#include "FocusStrategy.h"
 #include "Group.h"
 #include "LoneKeys.h"
 #include "MapMgr.h"
@@ -400,6 +401,10 @@ bool BotTactics::OnCheck(uint32 nowMs, bool busyModel, TacticContext probed)
     // G4e: the focus target, while the FocusTarget tactic is on here or a focus is left to clear
     if (botAI->TacticEnabledHere(TacticId::FocusTarget) || (focusState && focusState->Target.Pick.Guid != 0))
         FollowFocusTarget(botAI, bot, nowMs);
+
+    // CF.340: the focus counters are the base's, for every counting bot
+    if (inputs.Counting)
+        FocusSampleTarget(botAI, nowMs);
 
     // G5d: the Defensive tactic's health sampler, focus and opener while it is on here; deaths with a self-defensive
     // ready on both sides of a harness match

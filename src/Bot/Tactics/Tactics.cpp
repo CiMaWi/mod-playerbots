@@ -34,6 +34,7 @@
 #include "CcTacticStrategy.h"
 #include "CharacterCache.h"
 #include "Chat.h"
+#include "EngineRules.h"
 #include "FocusState.h"
 #include "Group.h"
 #include "Item.h"
@@ -191,14 +192,11 @@ void RunScopeSelftest(ChatHandler* handler)
             for (uint32 index = 0; index < TACTIC_COUNT; ++index)
             {
                 TacticId const id = static_cast<TacticId>(index);
-                for (bool const enable : {false, true})
-                {
-                    check(IsTacticAllowed(enable, TACTIC_ALL_MASK, id, parsed, here) == (enable && listed),
-                          Acore::StringFormat("gate {} scope '{}' context {} enable {}", TacticName(id), text,
-                                              TACTIC_CONTEXT_NAMES[context], enable));
-                    check(!IsTacticAllowed(enable, TACTIC_ALL_MASK & ~TacticBit(id), id, parsed, here),
-                          Acore::StringFormat("gate {} outside the mask", TacticName(id)));
-                }
+                check(IsTacticAllowed(TACTIC_ALL_MASK, id, parsed, here) == listed,
+                      Acore::StringFormat("gate {} scope '{}' context {}", TacticName(id), text,
+                                          TACTIC_CONTEXT_NAMES[context]));
+                check(!IsTacticAllowed(TACTIC_ALL_MASK & ~TacticBit(id), id, parsed, here),
+                      Acore::StringFormat("gate {} outside the mask", TacticName(id)));
             }
         }
     }
@@ -225,6 +223,10 @@ void RunScopeSelftest(ChatHandler* handler)
     check(!ApplyTacticMaskEdit(0, "+moon", mask, error), "unknown tactic accepted");
     check(!ApplyTacticMaskEdit(0, "+hold,,-cc", mask, error), "empty entry accepted");
     check(FormatTacticMask(0) == "none", "format of the empty mask");
+    check(ParseTacticSet("hold+CC", mask, error) && mask == (hold | cc), "set hold+CC");
+    check(!ParseTacticSet("", mask, error) && !ParseTacticSet("hold+", mask, error) &&
+              !ParseTacticSet("-cc", mask, error) && !ParseTacticSet("hold+moon", mask, error),
+          "a set is names joined by '+': none empty, no sign, no unknown name");
     for (uint32 index = 0; index < TACTIC_COUNT; ++index)
     {
         uint32 const bit = TacticBit(static_cast<TacticId>(index));
@@ -329,122 +331,6 @@ struct CcReferenceDr
         }
     }
 };
-
-// tactics force dr's group: a DR group name of PvpTestCounters.h (any case) that counts as CC, else DIMINISHING_NONE
-uint8 CcDrGroupByName(std::string const& text)
-{
-    std::string const wanted = Lower(text);
-    for (uint8 group = 0; group < PVPTEST_DR_GROUP_COUNT; ++group)
-    {
-        if (IsPvpTestCcGroup(group) && Lower(PVPTEST_DR_GROUP_NAMES[group]) == wanted)
-            return group;
-    }
-
-    return DIMINISHING_NONE;
-}
-
-std::string CcDrGroupList()
-{
-    std::string names;
-    for (uint8 group = 0; group < PVPTEST_DR_GROUP_COUNT; ++group)
-    {
-        if (IsPvpTestCcGroup(group))
-            names += (names.empty() ? "" : ", ") + std::string(PVPTEST_DR_GROUP_NAMES[group]);
-    }
-
-    return names;
-}
-
-// tactics force dr (G4c): the bot casts the group's CC (CcForceDrRow, rank 1) on the enemy `level` times, triggered
-// (no cast time, cost or cooldown), each one landing anew (its aura of the bot removed first), so the core's DR and
-// the team's memories (the aura hooks) count them as any CC; the last one stays up. The world thread while the maps
-// wait; the landings are not chains (CcSetForcedCasts).
-bool ForceCcDr(ChatHandler* handler, PlayerbotAI* botAI, std::string const& name, ObjectGuid enemy, char const* source,
-               std::string const& groupText, std::string const& levelText)
-{
-    uint8 const drGroup = CcDrGroupByName(groupText);
-    uint32 const level = Acore::StringTo<uint32>(levelText).value_or(0);
-    if (!drGroup || level < 1 || level > CC_DR_LEVEL_IMMUNE)
-    {
-        handler->PSendSysMessage("Usage: .playerbots tactics force dr <bot name or guid> <group> <1-{}>; groups: {}",
-                                 static_cast<uint32>(CC_DR_LEVEL_IMMUNE), CcDrGroupList());
-        handler->SetSentErrorMessage(true);
-        return false;
-    }
-
-    Player* const bot = botAI->GetBot();
-    Unit* const target = botAI->GetUnit(enemy);
-    if (!target || !target->IsInMap(bot) || !target->IsAlive())
-    {
-        handler->PSendSysMessage("TACTICS force dr: {} ({}) is not alive on {}'s map.", GuidName(enemy), source, name);
-        handler->SetSentErrorMessage(true);
-        return false;
-    }
-
-    // G4c-a review NOTE 2: real casts go only on an enemy (not the GM or a teammate)
-    if (!bot->IsValidAttackTarget(target))
-    {
-        handler->PSendSysMessage("TACTICS force dr: {} ({}) is no enemy {} may attack.", GuidName(enemy), source, name);
-        handler->SetSentErrorMessage(true);
-        return false;
-    }
-
-    int8 const row = CcForceDrRow(drGroup, target->IsPlayer(), static_cast<uint8>(target->GetCreatureType()));
-    if (row == CC_NO_ROW)
-    {
-        handler->PSendSysMessage("TACTICS force dr: no CC row of group {} lands on {}.",
-                                 PVPTEST_DR_GROUP_NAMES[drGroup], GuidName(enemy));
-        handler->SetSentErrorMessage(true);
-        return false;
-    }
-
-    uint32 const spellId = GetCcSpellTable()[row].AuraSpellId;
-    std::string casts;
-    CcSetForcedCasts(true);
-    for (uint32 cast = 0; cast < level; ++cast)
-    {
-        if (cast)
-            target->RemoveAurasDueToSpell(spellId, bot->GetGUID());
-
-        SpellCastResult const result = bot->CastSpell(target, spellId, true);
-        Aura const* const aura = target->GetAura(spellId, bot->GetGUID());
-        casts += (casts.empty() ? "" : ", ") +
-                 (aura ? Acore::StringFormat("{} ms", aura->GetDuration())
-                       : Acore::StringFormat("none (cast result {})", static_cast<uint32>(result)));
-    }
-
-    CcSetForcedCasts(false);
-
-    // What each bot of the team believes now (its own memory) against the core's count
-    uint32 const nowMs = getMSTime();
-    std::string memories;
-    auto const note = [&](Player* member)
-    {
-        PlayerbotAI* const memberAI = member && member->IsInMap(bot) ? GET_PLAYERBOT_AI(member) : nullptr;
-        if (!memberAI)
-            return;
-
-        CcBotState const& state = memberAI->GetTactics().GetCcState();
-        memories += Acore::StringFormat("{}{} {}{}", memories.empty() ? "" : ", ", member->GetName(),
-                                        static_cast<uint32>(state.Memory.Level(enemy.GetRawValue(), drGroup, nowMs)),
-                                        state.Params.DrAware ? "" : " (not DR aware)");
-    };
-
-    Group* const group = bot->GetGroup();
-    if (!group)
-        note(bot);
-    else
-    {
-        for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
-            note(ref->GetSource());
-    }
-
-    handler->PSendSysMessage(
-        "TACTICS force dr: {} cast {} ({}) {} times on {} ({}): [{}]; core level {}; memories [{}]; at {} ms", name,
-        CC_OPTIONS[row].Action, spellId, level, GuidName(enemy), source, casts,
-        static_cast<uint32>(target->GetDiminishing(static_cast<DiminishingGroup>(drGroup))), memories, nowMs);
-    return true;
-}
 
 // G5b: the Interrupt tactic's pure policy (ArenaInterrupt.h) and its spell facts (ArenaInterruptSpells.h, DBC)
 void RunInterruptSelftest(ChatHandler* handler)
@@ -1466,13 +1352,25 @@ void RunCcSelftest(ChatHandler* handler)
                                   kidney ? kidney->GetDuration() : 0, kidney ? kidney->GetMaxDuration() : 0));
     }
 
-    // 17. G4b-b own CC: a team breakable CC keeps the enemy out of the targets unless the own-break window breaks it;
-    // a forced one whatever the window; at or above OwnBreakNeverFromSkill the window never opens
+    // 17. G4b-b own CC: a team breakable CC the base's control clause refuses keeps the enemy out of the targets
+    // unless the own-break window breaks it; a forced one whatever the window; at or above OwnBreakNeverFromSkill the
+    // window never opens. CF.338 (6): the clause (EngineRules::RefusedForControl) decides the last enemy
     {
-        check(CcKeepsOut(true, false, false) && !CcKeepsOut(true, false, true) && !CcKeepsOut(false, false, false),
-              "a team CC is kept out unless the own-break window breaks it");
-        check(CcKeepsOut(false, true, true) && CcKeepsOut(true, true, true) && CcKeepsOut(false, true, false),
+        check(CcKeepsOut(true, true, false, false) && !CcKeepsOut(true, true, false, true) &&
+                  !CcKeepsOut(false, false, false, false) && !CcKeepsOut(false, true, false, false),
+              "a team CC the clause refuses is kept out unless the own-break window breaks it");
+        check(CcKeepsOut(false, false, true, true) && CcKeepsOut(true, true, true, true) &&
+                  CcKeepsOut(false, false, true, false),
               "a forced CC is kept out whatever the own-break window");
+        // The clause on a held (breakable) enemy: a free enemy alive or the time used refuses it, an order never
+        auto const refused = [](bool freeEnemy, bool usesTime, bool ordered)
+        { return EngineRules::RefusedForControl(true, false, freeEnemy || usesTime, ordered); };
+        check(CcKeepsOut(true, refused(true, false, false), false, false), "a held enemy beside a free one: out");
+        check(!CcKeepsOut(true, refused(false, false, false), false, false),
+              "the last enemy held and no time to use: not out");
+        check(CcKeepsOut(true, refused(false, true, false), false, false), "the last enemy held, the time used: out");
+        check(!CcKeepsOut(true, refused(true, false, true), false, false), "an ordered held enemy: not out");
+        check(CcKeepsOut(true, refused(false, false, false), true, false), "a forced CC on the last enemy: out");
         CcConfig ownConfig = config;
         ownConfig.AvoidOwnBreakNeverFromSkill = 65;
         ownConfig.AvoidOwnBreakPctAtSkill1 = 60;
@@ -1552,29 +1450,6 @@ void RunCcSelftest(ChatHandler* handler)
                   !CcGroupLosesControl(DIMINISHING_SILENCE) && !CcGroupLosesControl(DIMINISHING_NONE) &&
                   CcGroupLosesControl(DIMINISHING_CYCLONE),
               Acore::StringFormat("loss-of-control groups and row kinds differ: {}", mismatches));
-    }
-
-    // 21. G4c tactics force dr: the group names, the row cast for a group (no stealth, no combo points, usable on a
-    // player)
-    {
-        constexpr int8 Hammer = CcOptionIndex("hammer of justice");
-        constexpr int8 CycloneRow = CcOptionIndex("cyclone on cc");
-        static_assert(Hammer != CC_NO_ROW && CycloneRow != CC_NO_ROW, "the selftest's rows are in CC_OPTIONS");
-        bool const names = CcDrGroupByName("fear") == Fear && CcDrGroupByName("FEAR") == Fear &&
-                           CcDrGroupByName("controlledstun") == Stun && CcDrGroupByName("charge") == DIMINISHING_NONE &&
-                           CcDrGroupByName("bogus") == DIMINISHING_NONE;
-        int8 const fearRow = CcForceDrRow(Fear, true, 0);
-        int8 const disorientRow = CcForceDrRow(Disorient, true, 0);
-        int8 const stunRow = CcForceDrRow(Stun, true, 0);
-        int8 const cycloneRow = CcForceDrRow(DIMINISHING_CYCLONE, true, 0);
-        int8 const openingRow = CcForceDrRow(DIMINISHING_OPENING_STUN, true, 0);
-        auto const rowName = [](int8 row) { return row == CC_NO_ROW ? "none" : CC_OPTIONS[row].Action; };
-        check(names && fearRow == FearOption && disorientRow == Polymorph && stunRow == Hammer &&
-                  cycloneRow == CycloneRow && openingRow == CC_NO_ROW,
-              Acore::StringFormat("force dr: names {}, fear {}, disorient {}, controlled stun {}, cyclone {}, opening "
-                                  "stun {}",
-                                  names, rowName(fearRow), rowName(disorientRow), rowName(stunRow), rowName(cycloneRow),
-                                  rowName(openingRow)));
     }
 
     // 22. G4c the chain's choice at skill 80 (chains) and 20 (none): polymorph on the target, the next CC is fear (the
@@ -1992,8 +1867,7 @@ void RunCcSelftest(ChatHandler* handler)
     }
 
     // 27. G4d: the twelve rows that had none (their classes and the core's DR groups), hungering cold's aura (a
-    // database script casts it), bash and maim only in their forms, the self-centred reach, the 64-bit row masks and
-    // tactics force dr's horror and scatter shot rows
+    // database script casts it), bash and maim only in their forms, the self-centred reach, the 64-bit row masks
     {
         struct NewRow
         {
@@ -2084,13 +1958,6 @@ void RunCcSelftest(ChatHandler* handler)
                   !(CcClassMask(CLASS_WARRIOR) & CcOptionBit(Bash)) &&
                   (CcClassMask(CLASS_DEATH_KNIGHT) & CcOptionBit(Cold)),
               "the row masks are not 64 bits wide, or a class mask misses its G4d rows");
-
-        int8 const horrorRow = CcForceDrRow(DIMINISHING_HORROR, true, 0);
-        int8 const scatterRow = CcForceDrRow(DIMINISHING_SCATTER_SHOT, true, 0);
-        check(horrorRow == Coil && scatterRow == Scatter,
-              Acore::StringFormat("force dr: horror {}, scatter shot {} (death coil, scatter shot expected)",
-                                  horrorRow == CC_NO_ROW ? "none" : CC_OPTIONS[horrorRow].Action,
-                                  scatterRow == CC_NO_ROW ? "none" : CC_OPTIONS[scatterRow].Action));
     }
 
     // 28. G4d fix: the mute list matches the names Action::getName() returns (the spell for a crowd control action;
@@ -2199,6 +2066,33 @@ bool ApplyTacticMaskEdit(uint32 baseMask, std::string const& edit, uint32& mask,
     return true;
 }
 
+bool ParseTacticSet(std::string const& text, uint32& mask, std::string& error)
+{
+    uint32 result = 0;
+    std::string rest = text;
+    while (true)
+    {
+        size_t const plus = rest.find('+');
+        std::string const name = Trim(rest.substr(0, plus));
+        std::optional<TacticId> const id = FindTactic(name);
+        if (!id)
+        {
+            error = Acore::StringFormat("tactics set '{}': '{}' is no tactic (names joined by '+': {})", text, name,
+                                        TacticNameList());
+            return false;
+        }
+
+        result |= TacticBit(*id);
+        if (plus == std::string::npos)
+            break;
+
+        rest = rest.substr(plus + 1);
+    }
+
+    mask = result;
+    return true;
+}
+
 std::string FormatTacticMask(uint32 mask)
 {
     std::string text;
@@ -2248,12 +2142,9 @@ bool TacticCommands::HandleShowCommand(ChatHandler* handler, char const* args)
     PlayerbotAIConfig const& config = sPlayerbotAIConfig;
     uint32 const mask = botAI->GetTacticMask();
     TacticGateState const& gate = botAI->GetTactics().GetTacticGate();
-    handler->PSendSysMessage("TACTICS {}: Playerbots.Tactics.Enable {}, context {}{}, skill {}", name,
-                             config.Tactics.Enable ? 1 : 0, TacticContextName(botAI->GetTacticContext()),
-                             config.Tactics.Enable ? "" : " (not probed while off)", botAI->GetPvpSkill());
-    handler->PSendSysMessage("  mask: {} ({}); config mask: {}", FormatTacticMask(mask),
-                             botAI->IsTacticMaskForced() ? "forced by the harness" : "from config",
-                             FormatTacticMask(config.Tactics.ConfigMask));
+    handler->PSendSysMessage("TACTICS {}: context {}, skill {}", name, TacticContextName(botAI->GetTacticContext()),
+                             botAI->GetPvpSkill());
+    handler->PSendSysMessage("  mask: {} (the test constraint row tactics)", FormatTacticMask(mask));
 
     uint32 here = 0;
     for (uint32 index = 0; index < TACTIC_COUNT; ++index)
@@ -2264,11 +2155,15 @@ bool TacticCommands::HandleShowCommand(ChatHandler* handler, char const* args)
         if (enabledHere)
             here |= TacticBit(id);
 
-        handler->PSendSysMessage("  {}: enable {}, scope {}, in mask {}, here {}; known from {} (base {}) {}, use {} %",
-                                 TacticName(id), settings.Enable ? 1 : 0, FormatTacticScope(settings.Scope),
-                                 (mask & TacticBit(id)) ? 1 : 0, enabledHere ? 1 : 0, gate.KnownFrom[index],
-                                 settings.KnownFromSkill, (gate.KnownMask & TacticBit(id)) ? "yes" : "no",
-                                 gate.UseChance[index]);
+        // CF.338: why it is on here, the base scope (every bot's rule) or the mask
+        char const* const why = !enabledHere                                       ? "off here"
+                                : TacticInBaseScope(id, botAI->GetTacticContext()) ? "on here (base)"
+                                                                                   : "on here (mask)";
+        handler->PSendSysMessage("  {}: scope {}, base {}, in mask {}, {}; known from {} (base {}) {}, use {} %",
+                                 TacticName(id), FormatTacticScope(TacticDefaultScope(id)),
+                                 FormatTacticScope(TacticBaseScope(id)), (mask & TacticBit(id)) ? 1 : 0, why,
+                                 gate.KnownFrom[index], settings.KnownFromSkill,
+                                 (gate.KnownMask & TacticBit(id)) ? "yes" : "no", gate.UseChance[index]);
     }
 
     handler->PSendSysMessage("  effective here: {}", FormatTacticMask(here));
@@ -2415,9 +2310,6 @@ bool TacticCommands::HandleShowCommand(ChatHandler* handler, char const* args)
         iconName(match.SeenMoon), RemarkEventName(match.PendingEvent),
         match.PendingEvent == RemarkEvent::None ? 0u : getMSTimeDiff(match.EventAtMs, nowMs), remarks,
         match.PlanSwitches, match.MarkWrites, match.MarginRemarks, match.HumanMarksSeen);
-    if (FocusForcedImmune(focus, focus.ForcedImmuneGuid, nowMs))
-        handler->PSendSysMessage("  forced immune: {} for {} ms more", GuidName(focus.ForcedImmuneGuid),
-                                 focus.ForcedImmuneUntilMs - nowMs);
 
     // G1b-c's moon and G4b's crowd control (the bot's own state; nothing of it is shared with the team, DT.1)
     handler->PSendSysMessage("  moon: mode {}, capable {}, releases {}, blocked {} ms more", match.MoonMode,
@@ -2663,18 +2555,17 @@ bool TacticCommands::HandleShowCommand(ChatHandler* handler, char const* args)
         onOff(botAI->TacticEnabledHere(TacticId::Dispel)), iconName(cc.DispelTarget),
         cc.DispelSpell ? cc.DispelSpell : "none", cc.Dispels, cc.LastDispelAgeMs, trinketReady, nowMs);
 
-    // OwnCc (G4b-b): what the bot keeps out of its targets now, the forced CC, its swing (G4b's forced proof)
+    // OwnCc (G4b-b): what the bot keeps out of its targets now, its swing
     std::string keptOut;
     for (ObjectGuid const& guid : cc.Excluded)
         keptOut += (keptOut.empty() ? "" : ", ") + GuidName(guid);
 
     Unit* const victim = botAI->GetBot()->GetVictim();
-    handler->PSendSysMessage(
-        "  own cc: kept out [{}] ({} ms old), forced {} ({} ms more), swing {}, at {} ms", keptOut,
-        FocusBefore(nowMs, cc.ExcludedUntilMs) ? CC_EXCLUDE_REFRESH_MS - (cc.ExcludedUntilMs - nowMs)
-                                               : CC_EXCLUDE_REFRESH_MS,
-        iconName(cc.ForcedCcGuid), FocusBefore(nowMs, cc.ForcedCcUntilMs) ? cc.ForcedCcUntilMs - nowMs : 0,
-        victim ? GuidName(victim->GetGUID()) : std::string("none"), nowMs);
+    handler->PSendSysMessage("  own cc: kept out [{}] ({} ms old), swing {}, at {} ms", keptOut,
+                             FocusBefore(nowMs, cc.ExcludedUntilMs)
+                                 ? CC_EXCLUDE_REFRESH_MS - (cc.ExcludedUntilMs - nowMs)
+                                 : CC_EXCLUDE_REFRESH_MS,
+                             victim ? GuidName(victim->GetGUID()) : std::string("none"), nowMs);
 
     // getMSTime stamps, comparable with the force's: G1b's forced proof polls these
     handler->PSendSysMessage("  timing: now {} ms, current target {}, last mark at {} ms", nowMs,
@@ -2722,11 +2613,7 @@ bool TacticCommands::HandleStatsCommand(ChatHandler* handler, char const* args)
         return false;
     }
 
-    PlayerbotAIConfig const& config = sPlayerbotAIConfig;
-    handler->PSendSysMessage(
-        "TACTICS stats: Playerbots.Tactics.Enable {}, config mask {}; activations per context "
-        "(Arena / Battleground / World / Pve)",
-        config.Tactics.Enable ? 1 : 0, FormatTacticMask(config.Tactics.ConfigMask));
+    handler->PSendSysMessage("TACTICS stats: activations per context (Arena / Battleground / World / Pve)");
     uint64 total = 0;
     for (uint32 index = 0; index < TACTIC_COUNT; ++index)
     {
@@ -2739,7 +2626,7 @@ bool TacticCommands::HandleStatsCommand(ChatHandler* handler, char const* args)
 
         handler->PSendSysMessage("  {}: {} / {} / {} / {} (scope {})", TACTIC_DEFINITIONS[index].Name, counts[0],
                                  counts[1], counts[2], counts[3],
-                                 FormatTacticScope(config.Tactics.Settings[index].Scope));
+                                 FormatTacticScope(TacticDefaultScope(static_cast<TacticId>(index))));
     }
 
     handler->PSendSysMessage("  total {}", total);
@@ -2798,244 +2685,6 @@ bool TacticCommands::HandleSelftestCommand(ChatHandler* handler, char const* arg
             RunTacticSuite(suite, inputs, print);
     }
 
-    return true;
-}
-
-// tactics force stun / force health (G5a's forced check of the Trinket tactic), on the world thread while the maps
-// wait: a real stun aura on the bot (CC_FORCE_STUN_SPELL, cast by its skull or target when there is one, else by
-// itself), or its health set to a share of its maximum
-static bool ForceBreakCheck(ChatHandler* handler, PlayerbotAI* botAI, std::string const& name, std::string const& kind,
-                            std::string const& percentText)
-{
-    Player* const bot = botAI->GetBot();
-    uint32 const nowMs = getMSTime();
-    if (kind == "health")
-    {
-        uint32 const percent = Acore::StringTo<uint32>(percentText).value_or(0);
-        if (!percent || percent > 100)
-        {
-            handler->PSendSysMessage("Usage: .playerbots tactics force health <bot name or guid> <percent 1-100>");
-            handler->SetSentErrorMessage(true);
-            return false;
-        }
-
-        bot->SetHealth(std::max<uint32>(1, static_cast<uint32>(uint64(bot->GetMaxHealth()) * percent / 100)));
-        handler->PSendSysMessage("TACTICS force health: {} at {} % ({} of {}); at {} ms", name, percent,
-                                 bot->GetHealth(), bot->GetMaxHealth(), nowMs);
-        return true;
-    }
-
-    Group* const group = bot->GetGroup();
-    ObjectGuid const skull = group ? group->GetTargetIcon(FOCUS_ICON_SKULL) : ObjectGuid::Empty;
-    ObjectGuid const enemyGuid = skull.IsEmpty() ? bot->GetTarget() : skull;
-    Unit* const enemy = enemyGuid.IsEmpty() ? nullptr : ObjectAccessor::GetUnit(*bot, enemyGuid);
-    Unit* const caster = enemy && enemy->IsAlive() && enemy->IsInMap(bot) ? enemy : bot;
-    Aura* const aura = caster->AddAura(CC_FORCE_STUN_SPELL, bot);
-    if (!aura)
-    {
-        handler->PSendSysMessage("TACTICS force stun: spell {} did not land on {}", CC_FORCE_STUN_SPELL, name);
-        handler->SetSentErrorMessage(true);
-        return false;
-    }
-
-    handler->PSendSysMessage(
-        "TACTICS force stun: {} stunned by {} ({} {}, {} ms) at {} ms, health {:.0f} %; trinket tactic {} here, "
-        "answer within {} ms plus the reaction",
-        name, caster->GetName(), aura->GetSpellInfo()->SpellName[0], CC_FORCE_STUN_SPELL, aura->GetDuration(), nowMs,
-        bot->GetHealthPct(), botAI->TacticEnabledHere(TacticId::Trinket) ? "enabled" : "not enabled",
-        CC_BREAK_REFRESH_MS);
-    return true;
-}
-
-// World thread while the map threads wait (as SetPvpSkill): the team's bots get the forced immunity at once, as they
-// would all see an immunity aura on the enemy; nothing else changes
-bool TacticCommands::HandleForceCommand(ChatHandler* handler, char const* args)
-{
-    PLAYERBOT_CHECK_WORLD_THREAD("TacticCommands::HandleForceCommand");
-    std::istringstream in(args ? args : "");
-    std::string verb;
-    std::string target;
-    std::string groupText;
-    std::string levelText;
-    in >> verb >> target >> groupText >> levelText;
-    std::string const kind = Lower(verb);
-    if ((kind != "immune" && kind != "cc" && kind != "dr" && kind != "stun" && kind != "health") || target.empty())
-    {
-        handler->PSendSysMessage(
-            "Usage: .playerbots tactics force immune|cc|stun <bot name or guid>, force health <bot name or guid> "
-            "<percent 1-100>, or force dr <bot name or guid> <DR group> <level 1-3>");
-        handler->SetSentErrorMessage(true);
-        return false;
-    }
-
-    std::string name;
-    PlayerbotAI* botAI = FindBot(handler, target, name);
-    if (!botAI)
-        return false;
-
-    // force stun / force health (G5a): the bot alone, no skull needed
-    if (kind == "stun" || kind == "health")
-        return ForceBreakCheck(handler, botAI, name, kind, groupText);
-
-    Player* const bot = botAI->GetBot();
-    Group* const group = bot->GetGroup();
-    ObjectGuid const skull = group ? group->GetTargetIcon(FOCUS_ICON_SKULL) : ObjectGuid::Empty;
-    ObjectGuid const enemy = skull.IsEmpty() ? bot->GetTarget() : skull;
-    if (enemy.IsEmpty())
-    {
-        handler->PSendSysMessage("TACTICS force {}: {} has no skull and no target.", kind, name);
-        handler->SetSentErrorMessage(true);
-        return false;
-    }
-
-    // force dr (G4c): real casts on the enemy, the DR level the core and the team's memories reach
-    if (kind == "dr")
-        return ForceCcDr(handler, botAI, name, enemy, skull.IsEmpty() ? "the bot's target" : "the skull", groupText,
-                         levelText);
-
-    uint32 const nowMs = getMSTime();
-    uint32 forced = 0;
-    bool const cc = kind == "cc";
-    auto const force = [&](PlayerbotAI* ai)
-    {
-        // force cc (G4b): the enemy counts as held in a breakable CC of the team (OwnCc keeps it out of the targets,
-        // whatever the own-break window); no CC is cast
-        if (cc)
-        {
-            CcBotState& ccState = ai->GetTactics().GetCcState();
-            ccState.ForcedCcGuid = enemy;
-            ccState.ForcedCcUntilMs = nowMs + CC_FORCE_MS;
-            ccState.ExcludedUntilMs = 0;
-            ++forced;
-            return;
-        }
-
-        FocusBotState& state = ai->GetTactics().GetFocusState();
-        state.ForcedImmuneGuid = enemy;
-        state.ForcedImmuneAtMs = nowMs;
-        state.ForcedImmuneUntilMs = nowMs + FOCUS_FORCE_IMMUNE_MS;
-        ++forced;
-    };
-
-    if (!group)
-        force(botAI);
-    else
-    {
-        for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
-        {
-            Player* const member = ref->GetSource();
-            PlayerbotAI* const memberAI = member && member->IsInMap(bot) ? GET_PLAYERBOT_AI(member) : nullptr;
-            if (memberAI)
-                force(memberAI);
-        }
-    }
-
-    if (cc)
-    {
-        handler->PSendSysMessage(
-            "TACTICS force cc: {} ({}) counts as held in a team CC for {} ms for {} bots of {}'s team; at {} ms",
-            GuidName(enemy), skull.IsEmpty() ? "the bot's target" : "the skull", CC_FORCE_MS, forced, name, nowMs);
-        return true;
-    }
-
-    handler->PSendSysMessage(
-        "TACTICS force immune: {} ({}) counts as immune to everything for {} ms for {} bots of "
-        "{}'s team; at {} ms",
-        GuidName(enemy), skull.IsEmpty() ? "the bot's target" : "the skull", FOCUS_FORCE_IMMUNE_MS, forced, name,
-        nowMs);
-    return true;
-}
-
-bool TacticCommands::HandleMoonCommand(ChatHandler* handler, char const* args)
-{
-    // The world thread while the maps wait: the plan passes read the value at a match start, the hold of a match
-    // without a plan pass yet live (FocusStrategy.cpp FocusMatchMoonMode)
-    PLAYERBOT_CHECK_WORLD_THREAD("TacticCommands::HandleMoonCommand");
-    uint32& mode = sPlayerbotAIConfig.TacticFocus.FocusMoonMode;
-    std::string const value = Trim(args ? args : "");
-    if (value.empty())
-    {
-        handler->PSendSysMessage("TACTICS moon: Playerbots.Tactics.Focus.MoonMode {}", mode);
-        return true;
-    }
-
-    if (value != "0" && value != "1" && value != "2")
-    {
-        handler->PSendSysMessage("Usage: .playerbots tactics moon [0|1|2] (0 no moon, 1 G1b, 2 only for a CC team)");
-        handler->SetSentErrorMessage(true);
-        return false;
-    }
-
-    uint32 const before = mode;
-    mode = static_cast<uint32>(value[0] - '0');
-    handler->PSendSysMessage(
-        "TACTICS moon: Playerbots.Tactics.Focus.MoonMode {} -> {}; teams take it at their next match start (a match "
-        "in progress keeps its mode); a restart or .playerbots rndbot reload restores the conf value",
-        before, mode);
-    return true;
-}
-
-bool TacticCommands::HandleInterruptCommand(ChatHandler* handler, char const* args)
-{
-    // The world thread while the maps wait: DecideInterrupt reads the keys at every decision (ComputeParams), the
-    // interrupt follower at every update (InterruptFollows); switch between matches, as an open hold episode is not
-    // closed here
-    PLAYERBOT_CHECK_WORLD_THREAD("TacticCommands::HandleInterruptCommand");
-    InterruptConfig& config = sPlayerbotAIConfig.TacticInterrupt;
-    struct Key
-    {
-        char const* Name;
-        uint32& Value;
-        uint32 Maximum;
-    };
-    std::array<Key, 6> const keys = {{{"HoldPolicy", config.HoldPolicy, 1},
-                                      {"HoldForHealer", config.HoldForHealer, 1},
-                                      {"UsePctAtSkill1", config.UsePctAtSkill1, 100},
-                                      {"UsePctAtSkill99", config.UsePctAtSkill99, 100},
-                                      {"AttentionMsAtSkill1", config.AttentionMsAtSkill1, 60000},
-                                      {"AttentionMsAtSkill99", config.AttentionMsAtSkill99, 60000}}};
-    std::string all;
-    for (Key const& key : keys)
-        all += " " + std::string(key.Name) + " " + std::to_string(key.Value);
-
-    std::istringstream words(Trim(args ? args : ""));
-    std::string name;
-    std::string value;
-    words >> name >> value;
-    if (name.empty())
-    {
-        handler->PSendSysMessage("TACTICS interrupt:{}", all);
-        return true;
-    }
-
-    auto const lower = [](std::string text)
-    {
-        std::transform(text.begin(), text.end(), text.begin(),
-                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-        return text;
-    };
-    Key const* found = nullptr;
-    for (Key const& key : keys)
-        if (lower(key.Name) == lower(name))
-            found = &key;
-
-    std::optional<uint32> const number = Acore::StringTo<uint32>(value);
-    if (!found || !number || *number > found->Maximum)
-    {
-        handler->PSendSysMessage(
-            "Usage: .playerbots tactics interrupt [<key> <value>] (keys and values now:{}; "
-            "HoldPolicy and HoldForHealer 0-1, UsePct 0-100, AttentionMs 0-60000)",
-            all);
-        handler->SetSentErrorMessage(true);
-        return false;
-    }
-
-    uint32 const before = found->Value;
-    found->Value = *number;
-    handler->PSendSysMessage(
-        "TACTICS interrupt: Playerbots.Tactics.Interrupt.{} {} -> {}; the next interrupt decision takes it; a restart "
-        "or .playerbots rndbot reload restores the conf value",
-        found->Name, before, found->Value);
     return true;
 }
 

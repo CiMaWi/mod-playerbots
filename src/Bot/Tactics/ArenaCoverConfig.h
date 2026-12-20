@@ -16,8 +16,8 @@ struct ConfigFamily;
 // G2f), read once at config load (PlayerbotAIConfig::TacticLos, TacticPillar); the initial values are the conf.dist
 // defaults (proposals). Kept apart from ArenaCover.h so that the policy can change without rebuilding every
 // PlayerbotAIConfig.h user.
-// Line of sight and pillar play (G2e, G2f; Playerbots.Tactics.Los.Enable, scope Arena,Battleground,World, and
-// Playerbots.Tactics.Pillar.Enable, scope Arena). Los: a ranged bot that loses sight of its target, or a healer of an
+// Line of sight and pillar play (G2e, G2f; the Los tactic, scope Arena,Battleground,World, and the Pillar tactic,
+// scope Arena, in the bot's mask). Los: a ranged bot that loses sight of its target, or a healer of an
 // alive partner, moves to a point that sees it again instead of running into melee or not healing (cover points in
 // arenas), known from KnownFromSkill; the lower the skill the later (LateMsAtSkill1..99 ms) and the more often into the
 // open (IntoOpenPctAtSkill1..99); from HidesFromCasterFromSkill the point also hides the bot from the enemy caster; a

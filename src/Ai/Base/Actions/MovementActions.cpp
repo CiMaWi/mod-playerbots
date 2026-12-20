@@ -177,6 +177,8 @@ bool MovementAction::MoveToLOS(WorldObject* target, bool ranged)
     {
         // WT71: the order the mesh refused (the moves made are counted where they are ordered, as Combat)
         botAI->GetTravel().NoteMeshMove(MeshMove::Kind::Combat, type, 0.0f);
+        refusal = Refusal::Mesh;
+        refusalDetail = type;
         return false;
     }
 
@@ -194,6 +196,11 @@ bool MovementAction::MoveToLOS(WorldObject* target, bool ranged)
 
     float dist = FLT_MAX;
     PositionInfo dest;
+    // CF.323, CF.330: a point is judged by the sight from the bot's eye there to the target's, with the flags of the
+    // check that judges the arrival: a friend's by the cast's (M2 doodads ignored), an enemy's by Steering::Sees's
+    // (the full sight); IsWithinLOS(x, y, z) would add a second height to the point
+    Unit const* unit = target->ToUnit();
+    bool const castSight = unit && bot->IsFriendlyTo(unit);
 
     if (!path.GetPath().empty())
     {
@@ -203,7 +210,7 @@ bool MovementAction::MoveToLOS(WorldObject* target, bool ranged)
                 CreateWp(bot, point.x, point.y, point.z, 0.0, 2334);
 
             float distPoint = target->GetDistance(point.x, point.y, point.z);
-            if (distPoint < dist && target->IsWithinLOS(point.x, point.y, point.z + bot->GetCollisionHeight()))
+            if (distPoint < dist && Steering::SeesFromPoint(bot, point.x, point.y, point.z, target, castSight))
             {
                 dist = distPoint;
                 dest.Set(point.x, point.y, point.z, target->GetMapId());
@@ -219,6 +226,12 @@ bool MovementAction::MoveToLOS(WorldObject* target, bool ranged)
     else
         botAI->TellError("All paths not in LOS");
 
+    refusal = Refusal::NoLos;
+    refusalDetail = static_cast<uint32>(path.GetPath().size());
+    refusalPathType = type;
+    refusalYards = path.GetPath().empty()
+                       ? 0.0f
+                       : target->GetDistance(path.GetPath().back().x, path.GetPath().back().y, path.GetPath().back().z);
     return false;
 }
 
@@ -539,7 +552,10 @@ bool MovementAction::MoveTo(uint32 mapId, float x, float y, float z, bool /*idle
                             bool exact_waypoint, MovementPriority priority, bool lessDelay, bool backwards)
 {
     if (Steering::Refuses(botAI))
+    {
+        refusal = Refusal::Refused;
         return false;
+    }
     UpdateMovementState();
     if (!IsMovingAllowed())
     {
@@ -547,10 +563,12 @@ bool MovementAction::MoveTo(uint32 mapId, float x, float y, float z, bool /*idle
     }
     if (IsDuplicateMove(x, y, z))
     {
+        refusal = Refusal::Duplicate;
         return false;
     }
     if (IsWaitingForLastMove(priority))
     {
+        refusal = Refusal::Waiting;
         return false;
     }
 
@@ -568,7 +586,10 @@ bool MovementAction::MoveTo(uint32 mapId, float x, float y, float z, bool /*idle
         Unit* vehicleBase = vehicle->GetBase();
         generatePath = !vehicleBase || !vehicleBase->CanFly();
         if (!vehicleBase || !seat || !seat->CanControl())  // is passenger and cant move anyway
+        {
+            refusal = Refusal::Passenger;
             return false;
+        }
 
         float distance = vehicleBase->GetExactDist(x, y, z);  // use vehicle distance, not bot
         if (distance > 0.01f)
@@ -620,7 +641,10 @@ bool MovementAction::MoveTo(uint32 mapId, float x, float y, float z, bool /*idle
             path = SearchForBestPath(x, y, z, modifiedZ, sPlayerbotAIConfig.MaxMovementSearchTime, normal_only, 8.0f,
                                      &pathType);
             if (modifiedZ == INVALID_HEIGHT)
+            {
+                refusal = Refusal::NoHeight;
                 return false;
+            }
         }
         float distance = bot->GetExactDist(x, y, modifiedZ);
         if (distance > 0.01f)
@@ -655,6 +679,7 @@ bool MovementAction::MoveTo(uint32 mapId, float x, float y, float z, bool /*idle
         }
     }
 
+    refusal = Refusal::Here;
     return false;
 }
 
@@ -808,14 +833,23 @@ bool MovementAction::ReachCombatTo(Unit* target, float distance)
     // CF13f (FP4): in reach but out of sight, the path goes to the first of its points that sees the target (melee
     // range: to the target)
     if (bot->GetExactDist(reachX, reachY, reachZ) <= distance)
-        return !Steering::Sees(botAI, target) && MoveToLOS(target, !bot->IsWithinMeleeRange(target));
+    {
+        if (!Steering::Sees(botAI, target))
+            return MoveToLOS(target, !bot->IsWithinMeleeRange(target));
+        refusal = Refusal::Sees;
+        return false;
+    }
 
     PathGenerator path(bot);
     AskBoundedPath(path, botAI->GetTravel(), target->GetGUID(), Acore::CornerPath::Caller::FightApproach, tx, ty, tz);
     PathType type = path.GetPathType();
     int typeOk = PATHFIND_NORMAL | PATHFIND_INCOMPLETE | PATHFIND_SHORTCUT;
     if (!(type & typeOk))
+    {
+        refusal = Refusal::Mesh;
+        refusalDetail = type;
         return false;
+    }
     float shortenTo = distance;
 
     // Avoid walking too far when moving towards each other
@@ -927,7 +961,10 @@ bool MovementAction::IsMovingAllowed(WorldObject* target)
         return false;
 
     if (bot->GetMapId() != target->GetMapId())
+    {
+        refusal = Refusal::Map;
         return false;
+    }
 
     // float distance = ServerFacade::instance().GetDistance2d(bot, target);
     // if (!bot->InBattleground() && distance > sPlayerbotAIConfig.ReactDistance)
@@ -964,7 +1001,10 @@ bool MovementAction::IsWaitingForLastMove(MovementPriority priority)
 
 bool MovementAction::IsMovingAllowed()
 {
-    return botAI->CanMove();
+    if (botAI->CanMove())
+        return true;
+    refusal = Refusal::CannotMove;
+    return false;
 }
 
 bool MovementAction::Follow(Unit* target, float distance) { return Follow(target, distance, GetFollowAngle()); }
