@@ -188,8 +188,8 @@ void RecordPerf(std::uint64_t computeUs, std::uint64_t waitUs)
 }
 
 // Level, zone, life, group and resurrection sickness: cached fields and one aura lookup, no scan. A change bumps the
-// bot's state version (the sickness is read by the caller, once for the status update). The sickness's end asks a plan at once (questing-3 QT8): a sick bot's plan holds only safe
-// visits (Goals::RoutePlan::safeVisits) and rest
+// bot's state version (the caller reads the sickness once for the status update). The sickness's end asks a plan at
+// once (questing-3 QT8): a sick bot's plan holds only safe visits (Goals::RoutePlan::safeVisits) and rest
 uint32 StateKey(Player* bot, bool const sick)
 {
     uint32 key = bot->GetLevel() | (bot->GetZoneId() << STATE_ZONE_SHIFT);
