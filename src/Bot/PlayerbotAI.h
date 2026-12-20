@@ -934,6 +934,8 @@ protected:
     bool wasMoving = false;
     bool wasCasting = false;
     ObjectGuid lastVictim;
+    // CF.336: the pet last seen out; a new one that came out passive is set to the default stance
+    ObjectGuid petSeen;
     // The hold after a kill (HoldAfterKill) while it goes on, and when it began
     bool killHold = false;
     uint32 killHoldAtMs = 0;
