@@ -6,6 +6,8 @@
 
 #include "HealthTriggers.h"
 
+#include "Engine.h"
+#include "FoodActions.h"
 #include "PartyMemberToHeal.h"
 #include "Playerbots.h"
 #include "UpkeepRules.h"
@@ -19,6 +21,11 @@ bool RestToFullTrigger::IsActive()
                                : -1.0f;
     _resting = Upkeep::RestGoesOn(_resting, bot->GetHealthPct(), mana, !bot->IsAlive(), sPlayerbotAIConfig.LowHealth,
                                   sPlayerbotAIConfig.MediumMana);
+    // PW21 (planner-4), a trace: a rest short of mana whose action did not take the last tick names the one that did
+    if (_resting && maxMana && bot->GetPower(POWER_MANA) < maxMana)
+        if (Engine const* const engine = botAI->GetCurrentEngine();
+            engine && !engine->GetLastTried().empty() && engine->GetLastTried() != "rest to full")
+            RestToFullAction::NoteHold(botAI, bot, "other:", engine->GetLastTried());
     return _resting;
 }
 

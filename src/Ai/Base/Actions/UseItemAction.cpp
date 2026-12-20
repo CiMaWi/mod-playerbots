@@ -14,6 +14,7 @@
 #include "ChatHelper.h"
 #include "CheckMountStateAction.h"
 #include "Event.h"
+#include "FoodActions.h"
 #include "ItemUsageValue.h"
 #include "ItemUse.h"
 #include "LootObjectStack.h"
@@ -158,6 +159,17 @@ bool UseItemAction::UseGameObject(ObjectGuid guid)
     return true;
 }
 
+namespace
+{
+// PW21 (planner-4): a rest's meal stopped at an exit with no row of its own names it (RestToFullAction::NoteHold)
+void NoteRestHold(PlayerbotAI* botAI, Player* bot, ItemUse::Caller caller, std::string_view cause,
+                  std::string_view detail = {})
+{
+    if (caller == ItemUse::Caller::Rest)
+        RestToFullAction::NoteHold(botAI, bot, cause, detail);
+}
+}  // namespace
+
 bool UseItemAction::UseItemAuto(Item* item) { return UseItem(item, ObjectGuid::Empty); }
 
 bool UseItemAction::UseItemOnGameObject(Item* item, ObjectGuid go) { return UseItem(item, go); }
@@ -166,13 +178,22 @@ bool UseItemAction::UseItem(Item* item, ObjectGuid goGuid, Unit* unitTarget)
 {
     // the test's nouse: a bot that makes no request of its own reaches none of the side effects below either
     if (!ItemUse::Allowed(bot, caller))
+    {
+        NoteRestHold(botAI, bot, caller, "use_gate:nouse");
         return false;
+    }
 
     if (bot->CanUseItem(item) != EQUIP_ERR_OK)
+    {
+        NoteRestHold(botAI, bot, caller, "use_gate:cantuse");
         return false;
+    }
 
     if (bot->IsNonMeleeSpellCast(false))
+    {
+        NoteRestHold(botAI, bot, caller, "use_gate:casting");
         return false;
+    }
 
     // nothing is used on a flight path: the stop below would end the taxi's spline and leave the bot hanging in the air
     if (bot->IsInFlight())
@@ -349,8 +370,11 @@ bool UseItemAction::UseItem(Item* item, ObjectGuid goGuid, Unit* unitTarget)
     }
 
     // Check first: a caller that polls (its trigger holds while a cast runs) writes no row per update
-    if (ItemUse::Check(bot, request) != ItemUse::Cause::None)
+    if (ItemUse::Cause const cause = ItemUse::Check(bot, request); cause != ItemUse::Cause::None)
+    {
+        NoteRestHold(botAI, bot, caller, "check:", ItemUse::CauseWord(cause));
         return false;
+    }
 
     bool isDrink = itemProto->Spells[0].SpellCategory == 59;
     bool isFood = itemProto->Spells[0].SpellCategory == 11;
@@ -359,7 +383,10 @@ bool UseItemAction::UseItem(Item* item, ObjectGuid goGuid, Unit* unitTarget)
         (isFood || isDrink))
     {
         if (bot->IsInCombat())
+        {
+            NoteRestHold(botAI, bot, caller, "use_gate:combat");
             return false;
+        }
 
         // bot->SetStandState(UNIT_STAND_STATE_SIT);
         bot->CastStop();
