@@ -68,6 +68,8 @@ protected:
     };
     Refusal refusal = Refusal::None;
     uint32 refusalDetail = 0;
+    uint32 refusalPathType = 0;  // NoLos: the path's type
+    float refusalYards = 0.0f;   // NoLos: the path's last point to the target (yd)
     bool JumpTo(uint32 mapId, float x, float y, float z, MovementPriority priority = MovementPriority::MOVEMENT_NORMAL);
     bool MoveNear(uint32 mapId, float x, float y, float z, float distance = sPlayerbotAIConfig.ContactDistance,
                   MovementPriority priority = MovementPriority::MOVEMENT_NORMAL);

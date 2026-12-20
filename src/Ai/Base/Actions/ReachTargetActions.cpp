@@ -155,6 +155,8 @@ void ReachTargetAction::TraceBranch(Unit* target, bool done)
             case Refusal::NoLos:
                 branch = "nolos";
                 alternatives.Add({"points", static_cast<float>(refusalDetail)});
+                alternatives.Add({"type", static_cast<float>(refusalPathType)});
+                alternatives.Add({"last", refusalYards});
                 break;
             case Refusal::Refused:
                 branch = "moveto";
