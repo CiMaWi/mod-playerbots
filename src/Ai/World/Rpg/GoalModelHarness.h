@@ -49,6 +49,7 @@ constexpr std::uint32_t HOME_HUB = 1;
 constexpr std::uint32_t FLUSH = 100000;  // copper
 constexpr int STRONG_TRAIT = 80;
 constexpr std::uint16_t HERBALISM = 182;
+constexpr std::uint16_t MINING = 186;
 constexpr std::uint32_t TIMING_RUNS = 200;
 constexpr std::uint32_t GIVER = 90001;
 constexpr std::uint32_t PLAIN_QUEST = 501;
@@ -665,21 +666,21 @@ inline void Errands(std::vector<Check>& checks)
             { return option.kind == GoalKind::Errand && option.target == 0 && option.reason == "craft"; });
     };
     Situation queued = situation;
-    queued.craft = {1000000.0f, 3.0f, 2.0f};
+    queued.stationCraft = {1000000.0f, 3.0f, 2.0f};
     Ranked const queuedRanked = Rank(half, queued);
     Add(checks, "errand: a craft queue worth its walk makes a craft trip", crafts(queuedRanked), Summary(queuedRanked));
     Situation worthless = queued;
-    worthless.craft.worth = 0.0f;
+    worthless.stationCraft.worth = 0.0f;
     Ranked const worthlessRanked = Rank(half, worthless);
     Add(checks, "errand: a craft queue worth nothing makes no trip", !Has(worthlessRanked, GoalKind::Errand),
         Summary(worthlessRanked));
     Situation little = queued;
-    little.craft.worth = 1.0f;
+    little.stationCraft.worth = 1.0f;
     Ranked const littleRanked = Rank(half, little);
     Add(checks, "errand: a craft queue worth less than the errand rules' detour makes no trip", !crafts(littleRanked),
         Summary(littleRanked));
     Situation farStation = queued;
-    farStation.craft.walkMinutes = WorldTravel::ERRAND_MAX_WALK_MINUTES + 5.0f;
+    farStation.stationCraft.walkMinutes = WorldTravel::ERRAND_MAX_WALK_MINUTES + 5.0f;
     Ranked const farStationRanked = Rank(half, farStation);
     Add(checks, "errand: no craft trip to a station beyond the walk limit", !crafts(farStationRanked),
         Summary(farStationRanked));
@@ -3357,7 +3358,7 @@ inline void QuestingOnly(std::vector<Check>& checks)
                     {
                         situation.route = &route;
                         // The craft queue and the far bind outrank a grind: only beside the quest inputs
-                        situation.craft = {1000000.0f, 3.0f, 2.0f};
+                        situation.stationCraft = {1000000.0f, 3.0f, 2.0f};
                         situation.inns = {{701, {EASTERN, -9460.0f, 20.0f, 0.0f}, 60.0f, true, false}};
                         situation.inns.front().rating = HOME_RATING_MIN;  // NQ1: quests call it back
                     }
@@ -4367,7 +4368,7 @@ inline void Session(std::vector<Check>& checks)
                         GoalApply::SessionEndOf(run, 17.0, 1) == GoalApply::SessionEnd::Time &&
                         GoalApply::SessionEndOf(run, 3.0, 65) == GoalApply::SessionEnd::Closed;
     timed.slot.Set(GoalApply::FromOption(lap, GoalApply::Source::Planner, 1000));
-    std::optional<GoalApply::SessionRun> const lastStop = GoalApply::NoteSessionEnd(timed);
+    std::optional<GoalApply::SessionRun> const lastStop = GoalApply::NoteSessionEnd(timed, true);
     std::uint32_t const since = GoalApply::OrdersSinceSession(timed);
     Ranked afterPlan = Fresh({quest, plain});
     in.current = {GoalKind::Gather, 82, 0.1f, true, false};
@@ -4415,31 +4416,33 @@ inline void Session(std::vector<Check>& checks)
         said(draw) + ", " + said(noDraw));
 }
 
-// WPC29 (WPC.26): a session's craft needs no station. A tailor, leatherworker, alchemist and first aider with a queued
-// craft without a station (CraftQueue::here, walk 0) get the craft session, its errand marked and costing no walk; the
-// same queue as the fill left it before WPC.26 (no station: nothing filled) says nothing_possible (negative control);
-// a smith's station craft still walks to the station; outside a session the craft without a station opens no trip
-inline Ranked CraftSessionRanked(std::uint16_t skill, CraftQueue const& queue, bool asked)
+// Economy EC42 (EC.12): no session crafts. A lagging tailor and a lagging smith at a checkpoint get no session: the
+// verdict is nothing_possible, no kind names a cause and no option is marked (a lagging crafter's catch-up is its town
+// run, the errand trip's). The smith's station queue still opens the errand trip's craft stop, unmarked (the queue, not
+// a session, opens it); the tailor's queue without a station opens none. Negative control: a lagging herbalist without
+// a lap names the lap kind not_offered (the causes still run for the gatherers)
+inline Ranked CrafterRanked(std::uint16_t skill, CraftQueue const& queue, bool crafter = true)
 {
     Snapshot bot = Bot(15, FLUSH);
     bot.skills = {{skill, 1, 75}};
     Situation situation = Base(15);
-    situation.craft = queue;
-    situation.craft.skill = queue.worth > 0.0f ? skill : 0;
-    situation.sessionAsked = asked;
+    situation.stationCraft = queue;
+    situation.sessionAsked = true;
     situation.session.ordersSinceSession = 5;
     SessionRules::SkillState state;
     state.skill = skill;
     state.value = 1;
     state.max = 75;
     state.reference = 65;
-    state.crafter = true;
+    state.crafter = crafter;
     situation.session.skills = {state};
     return Rank(bot, situation);
 }
 
 inline void SessionCraft(std::vector<Check>& checks)
 {
+    using SessionRules::Cause;
+    using SessionRules::SessionKind;
     auto const craftOption = [](Ranked const& ranked) -> Option const*
     {
         for (Option const& option : ranked.options)
@@ -4447,59 +4450,140 @@ inline void SessionCraft(std::vector<Check>& checks)
                 return &option;
         return nullptr;
     };
-    auto const word = [](Ranked const& ranked)
-    { return std::string(ranked.session ? SessionRules::ReasonWord(ranked.session->verdict.reason) : "none"); };
-    constexpr std::uint16_t TAILORING = 197;
-    constexpr std::uint16_t LEATHERWORKING = 165;
-    constexpr std::uint16_t ALCHEMY = 171;
-    constexpr std::uint16_t FIRST_AID = 129;
-    constexpr std::uint16_t BLACKSMITHING = 164;
-    CraftQueue here;
-    here.worth = 1000000.0f;
-    here.walkMinutes = 0.0f;
-    here.minutes = 2.0f;
-    here.safe = true;
-    here.skillPoints = 10.0f;
-    here.here = true;
-    bool all = true;
-    std::string text;
-    for (std::uint16_t const skill : {TAILORING, LEATHERWORKING, ALCHEMY, FIRST_AID})
+    auto const marked = [](Ranked const& ranked)
     {
-        Ranked const ranked = CraftSessionRanked(skill, here, true);
-        Option const* const option = craftOption(ranked);
-        bool const ok = ranked.session && ranked.session->verdict.chosen &&
-                        ranked.session->chosen.kind == SessionRules::SessionKind::Craft &&
-                        ranked.session->chosen.skill == skill && ranked.session->chosen.walkMinutes == 0.0f && option &&
-                        option->session && option->minutes == VISIT_MINUTES + here.minutes;
-        all = all && ok;
-        text += std::to_string(skill) + " " + word(ranked) + (option && option->session ? "+craft" : "") + "; ";
-    }
-    // The fill before WPC.26: a craft without a station left the queue empty
-    Ranked const before = CraftSessionRanked(TAILORING, CraftQueue{}, true);
-    CraftQueue station = here;
-    station.here = false;
+        return std::any_of(ranked.options.begin(), ranked.options.end(),
+                           [](Option const& option) { return option.session; });
+    };
+    auto const cause = [](Ranked const& ranked, SessionKind kind)
+    { return ranked.session ? ranked.session->verdict.cause[static_cast<std::size_t>(kind)] : Cause::Count; };
+    auto const word = [&cause](Ranked const& ranked)
+    {
+        return std::string(ranked.session ? SessionRules::ReasonWord(ranked.session->verdict.reason) : "none") +
+               " lap " + SessionRules::CauseWord(cause(ranked, SessionKind::Lap)) + " fish " +
+               SessionRules::CauseWord(cause(ranked, SessionKind::Fish));
+    };
+    auto const crafterSaid = [&](Ranked const& ranked)
+    {
+        return ranked.session && !ranked.session->verdict.chosen &&
+               ranked.session->verdict.reason == SessionRules::Reason::NothingPossible &&
+               cause(ranked, SessionKind::Lap) == Cause::None && cause(ranked, SessionKind::Fish) == Cause::None &&
+               !marked(ranked);
+    };
+    constexpr std::uint16_t TAILORING = 197;
+    constexpr std::uint16_t BLACKSMITHING = 164;
+    CraftQueue station;
+    station.worth = 1000000.0f;
     station.walkMinutes = 3.0f;
-    Ranked const smith = CraftSessionRanked(BLACKSMITHING, station, true);
-    Ranked const unasked = CraftSessionRanked(TAILORING, here, false);
-    Ranked const stationUnasked = CraftSessionRanked(BLACKSMITHING, station, false);
+    station.minutes = 2.0f;
+    station.safe = true;
+    Ranked const tailor = CrafterRanked(TAILORING, CraftQueue{});
+    Ranked const smith = CrafterRanked(BLACKSMITHING, station);
+    Ranked const herbalist = CrafterRanked(HERBALISM, CraftQueue{}, false);
     Add(checks,
-        "session craft (WPC.26): a tailor, leatherworker, alchemist and first aider with a craft without a station get "
-        "the craft session where they stand (walk 0, the craft errand marked); without the queue nothing_possible "
-        "(negative control); a smith's station craft walks 3 min; outside a session only the station craft opens a "
-        "trip",
-        all && before.session && before.session->verdict.reason == SessionRules::Reason::NothingPossible &&
-            !craftOption(before) && smith.session && smith.session->verdict.chosen &&
-            smith.session->chosen.walkMinutes == 3.0f && craftOption(smith) && craftOption(smith)->session &&
-            !craftOption(unasked) && craftOption(stationUnasked) && !craftOption(stationUnasked)->session,
-        text + "before " + word(before) + ", smith " + word(smith) + ", unasked " +
-            (craftOption(unasked) ? "craft" : "none") + ", station unasked " +
-            (craftOption(stationUnasked) ? "craft" : "none"));
+        "session craft (EC42): a lagging tailor and smith get no session (nothing_possible, no kind's cause, nothing "
+        "marked); the smith's station queue still opens the errand trip's craft stop unmarked, the tailor none; a "
+        "lagging herbalist without a lap names it not_offered (negative control)",
+        crafterSaid(tailor) && !craftOption(tailor) && crafterSaid(smith) && craftOption(smith) &&
+            !craftOption(smith)->session && herbalist.session &&
+            cause(herbalist, SessionKind::Lap) == Cause::NotOffered,
+        "tailor " + word(tailor) + ", smith " + word(smith) + (craftOption(smith) ? " +craft" : "") + ", herbalist " +
+            word(herbalist));
+}
+
+// Economy EC42 (EC.12): a lagging line opens its town run itself. The map thread's snapshot of the run (a town 60 yd
+// away, a tailor 30 points behind, one cloth a cast) through Goals::CraftRunOf (EC15a's CraftTownOf) into the
+// situation: cloth listed within the ceiling gets the planner's craft errand; nothing listed and nothing held gets
+// none (nothing_buyable), and so does no lag; the cloth in the bags without a listing still makes the run (the town
+// is the craft's stop); a 1-point lag does not pay the round trip to a town 600 yd off. The run's walk is to its
+// farthest stop (a supply vendor beyond the town for a vendor-sold reagent)
+inline void TownRunErrand(std::vector<Check>& checks)
+{
+    Snapshot const bot = Bot(15, FLUSH);
+    Situation const base = Base(15);
+    WorldTravel::ErrandPlace const here{bot.position.map, bot.position.x, bot.position.y, bot.position.z};
+    auto const at = [&here](float yards)
+    {
+        WorldTravel::ErrandPlace place = here;
+        place.X += yards;
+        return place;
+    };
+    WorldTravel::ErrandSnapshot lag;
+    lag.Rates = BagRates(base.bags, WorldTravel::LevelBand(bot.level));
+    lag.Governed = true;
+    lag.FreeSlots = 10;
+    lag.Stops = {{1, at(60.0f), WorldTravel::SERVICE_TOWN}};
+    WorldTravel::CraftLine& line = lag.Craft.Line;
+    line.Recipe = 3914;
+    line.Known = true;
+    line.LagPoints = 30;
+    line.PointsPerCast = 1.0f;
+    line.PointMinutes = SKILLUP_MINUTES;
+    line.SpendCopper = 1000000;
+    WorldTravel::CraftReagent cloth;
+    cloth.Item = 2996;
+    cloth.PerCast = 1;
+    cloth.HouseUnits = 40;
+    cloth.HouseCopper = 50;
+    line.Reagents = {cloth};
+
+    auto const runOf = [&](WorldTravel::ErrandSnapshot const& snapshot)
+    { return CraftRunOf(snapshot, here, bot.runSpeed); };
+    auto const ranked = [&](WorldTravel::ErrandSnapshot const& snapshot)
+    {
+        Situation situation = base;
+        situation.craftRun = runOf(snapshot);
+        return Rank(bot, situation);
+    };
+    auto const crafts = [](Ranked const& rank)
+    {
+        return std::any_of(
+            rank.options.begin(), rank.options.end(), [](Option const& option)
+            { return option.kind == GoalKind::Errand && option.target == 0 && option.reason == "craft"; });
+    };
+    WorldTravel::ErrandSnapshot none = lag;
+    none.Craft.Line.Reagents[0].HouseUnits = 0;
+    WorldTravel::ErrandSnapshot noLag = lag;
+    noLag.Craft.Line.LagPoints = 0;
+    WorldTravel::ErrandSnapshot held = none;
+    held.Craft.Line.Reagents[0].Bags = 30;
+    WorldTravel::ErrandSnapshot distant = lag;
+    distant.Craft.Line.LagPoints = 1;
+    distant.Stops = {{1, at(600.0f), WorldTravel::SERVICE_TOWN}};
+    WorldTravel::ErrandSnapshot vendor = lag;
+    vendor.Craft.Line.Reagents[0].VendorCopper = 10;
+    vendor.Stops.push_back({2, at(90.0f), WorldTravel::SERVICE_VENDOR | WorldTravel::SERVICE_SUPPLY_VENDOR});
+
+    Ranked const lagRanked = ranked(lag);
+    Ranked const noneRanked = ranked(none);
+    Ranked const noLagRanked = ranked(noLag);
+    Ranked const heldRanked = ranked(held);
+    Ranked const farRanked = ranked(distant);
+    CraftRun const vendorRun = runOf(vendor);
+    float const vendorWalk = WorldTravel::WalkMinutes(90.0f, bot.runSpeed);
+    auto const said = [&](char const* name, Ranked const& rank, WorldTravel::ErrandSnapshot const& snapshot)
+    {
+        CraftRun const run = runOf(snapshot);
+        return std::string(name) + " " + WorldTravel::CraftCauseWord(WorldTravel::CraftTownOf(snapshot).Cause) +
+               " worth " + std::to_string(static_cast<int>(run.worthCopper)) + (crafts(rank) ? " +craft" : " -");
+    };
+    Add(checks,
+        "town run (EC42): a lagging line with cloth listed within its ceiling gets the planner's craft errand; nothing "
+        "listed and nothing held gets none (nothing_buyable), nor does no lag; the cloth held makes the run without a "
+        "listing; a 1-point lag does not pay the round trip to a town 600 yd off",
+        crafts(lagRanked) && !crafts(noneRanked) &&
+            WorldTravel::CraftTownOf(none).Cause == WorldTravel::CraftCause::NothingBuyable && !crafts(noLagRanked) &&
+            crafts(heldRanked) && !crafts(farRanked),
+        said("lag", lagRanked, lag) + ", " + said("none", noneRanked, none) + ", " + said("nolag", noLagRanked, noLag) +
+            ", " + said("held", heldRanked, held) + ", " + said("far", farRanked, distant) + "; " + Summary(lagRanked));
+    Add(checks, "town run (EC42): the run's walk is to its farthest stop (the supply vendor beyond the town)",
+        vendorRun.worthCopper > 0.0f && std::abs(vendorRun.walkMinutes - vendorWalk) < 0.01f,
+        "walk " + std::to_string(vendorRun.walkMinutes) + " of " + std::to_string(vendorWalk));
 }
 
 // Economy EC2: the no-session row names per kind why it gave no session. Decide's causes by the furthest check a
 // lagging profession's candidate passed: none offered, not possible, beyond the walk limit, no point, at its cap; each
-// with its control (a lap in reach is weighed and chosen). The craft queue's own cause stands in for not_offered
-// through ChooseSession (a station craft beyond the walk limit is too_far; the queue that offers a stop is weighed).
+// with its control (a lap in reach is weighed and chosen); a lagging crafter names no kind (economy EC42).
 // Consistency over every input: nothing_possible has no kind past the walk check, no_point has one, a chosen
 // verdict's kind is weighed; the choice itself is Decide's unchanged pass (Causes runs beside it on the same input)
 inline void SessionCause(std::vector<Check>& checks)
@@ -4512,8 +4596,7 @@ inline void SessionCause(std::vector<Check>& checks)
     {
         return std::string(SessionRules::ReasonWord(verdict.reason)) + " lap " +
                SessionRules::CauseWord(at(verdict, SessionKind::Lap)) + " fish " +
-               SessionRules::CauseWord(at(verdict, SessionKind::Fish)) + " craft " +
-               SessionRules::CauseWord(at(verdict, SessionKind::Craft));
+               SessionRules::CauseWord(at(verdict, SessionKind::Fish));
     };
     SessionRules::SkillState fishing;
     fishing.skill = SessionRules::FISHING_LINE;
@@ -4549,24 +4632,25 @@ inline void SessionCause(std::vector<Check>& checks)
     capped.skills.front().max = 75;
     SessionRules::SessionVerdict const cap = SessionRules::Decide(capped);
     text += said(cap);
+    SessionRules::SessionInput crafting;
+    crafting.ordersSinceSession = 5;
+    crafting.skills = {LaggingHerbs(1, 65)};
+    crafting.skills.front().crafter = true;
+    SessionRules::SessionVerdict const crafter = SessionRules::Decide(crafting);
+    text += "; crafter " + said(crafter);
     bool const ordered =
         at(verdicts[0], SessionKind::Lap) == Cause::NotOffered &&
         at(verdicts[1], SessionKind::Lap) == Cause::NotPossible && at(verdicts[2], SessionKind::Lap) == Cause::TooFar &&
         at(verdicts[3], SessionKind::Lap) == Cause::NoPoints && at(verdicts[4], SessionKind::Lap) == Cause::Weighed &&
         verdicts[4].chosen && at(verdicts[5], SessionKind::Lap) == Cause::NoPoints &&
         at(cap, SessionKind::Lap) == Cause::AtCap;
-    bool const kinds = std::all_of(verdicts.begin(), verdicts.end(),
-                                   [&at](SessionRules::SessionVerdict const& verdict)
-                                   {
-                                       return at(verdict, SessionKind::Fish) == Cause::NotOffered &&
-                                              at(verdict, SessionKind::Craft) == Cause::None;
-                                   });
+    bool const kinds = std::all_of(verdicts.begin(), verdicts.end(), [&at](SessionRules::SessionVerdict const& verdict)
+                                   { return at(verdict, SessionKind::Fish) == Cause::NotOffered; });
     bool consistent = true;
     verdicts.push_back(cap);
     for (SessionRules::SessionVerdict const& verdict : verdicts)
     {
-        Cause const furthest =
-            std::max({at(verdict, SessionKind::Lap), at(verdict, SessionKind::Fish), at(verdict, SessionKind::Craft)});
+        Cause const furthest = std::max(at(verdict, SessionKind::Lap), at(verdict, SessionKind::Fish));
         consistent =
             consistent && (verdict.chosen                                            ? furthest == Cause::Weighed
                            : verdict.reason == SessionRules::Reason::NothingPossible ? furthest < Cause::NoPoints
@@ -4577,80 +4661,214 @@ inline void SessionCause(std::vector<Check>& checks)
     Add(checks,
         "session cause (EC2): a lagging herbalist's lap names none offered, not possible, too far, no point, at cap "
         "(the furthest of its candidates); in reach it is weighed and chosen (control); the lagging fisher without a "
-        "trip is not_offered, the crafter kind without a crafter none; the causes agree with every verdict",
+        "trip is not_offered; a lagging crafter alone is nothing_possible and names no kind (EC42); the causes agree "
+        "with every verdict",
         ordered && kinds && consistent && verdicts[0].reason == SessionRules::Reason::NothingPossible &&
-            verdicts[3].reason == SessionRules::Reason::NoPoint,
+            verdicts[3].reason == SessionRules::Reason::NoPoint &&
+            crafter.reason == SessionRules::Reason::NothingPossible && at(crafter, SessionKind::Lap) == Cause::None &&
+            at(crafter, SessionKind::Fish) == Cause::None,
         text);
+}
 
-    // The craft queue through ChooseSession: its cause stands in for not_offered; a station beyond the walk limit
-    // but within the errand walk is too_far, beyond the errand walk not_possible; the stop offered is weighed
-    constexpr std::uint16_t TAILORING = 197;
-    constexpr std::uint16_t BLACKSMITHING = 164;
-    CraftQueue empty;
-    CraftQueue lacking;
-    lacking.cause = Cause::NoMaterial;
-    CraftQueue station;
-    station.worth = 1000000.0f;
-    station.minutes = 2.0f;
-    station.skillPoints = 10.0f;
-    station.walkMinutes = static_cast<float>(SessionRules::WALK_LIMIT_MINUTES) + 1.0f;
-    CraftQueue errandFar = station;
-    errandFar.walkMinutes = WorldTravel::ERRAND_MAX_WALK_MINUTES + 1.0f;
-    CraftQueue close = station;
-    close.walkMinutes = 1.0f;
-    auto const craftCause = [&at](Ranked const& ranked)
-    { return ranked.session ? at(ranked.session->verdict, SessionKind::Craft) : Cause::Count; };
-    auto const word = [&craftCause](Ranked const& ranked)
+// Economy EC6a (EC.11): a catch-up trip (the fill's GatherNode with a zone, CatchUpRules.h) reaches the session past
+// the lap's walk limit: its travel is the candidate's walk, its working time the trip's own; the same node without a
+// zone is a lap where the bot stands and too far (control)
+inline void SessionTrip(std::vector<Check>& checks)
+{
+    using SessionRules::Cause;
+    using SessionRules::SessionKind;
+    auto const rankedAt = [](std::uint32_t zone)
     {
-        return std::string(ranked.session ? SessionRules::ReasonWord(ranked.session->verdict.reason) : "none") + " " +
-               SessionRules::CauseWord(craftCause(ranked));
+        Snapshot bot = Bot(15, FLUSH);
+        bot.skills = {{HERBALISM, 1, 75}};
+        Situation situation = Base(15);
+        GatherNode node;
+        node.id = 83;
+        node.skill = HERBALISM;
+        node.required = 1;
+        node.walkMinutes = 10.0f;
+        node.zone = zone;
+        node.gatherMinutes = static_cast<float>(SessionRules::TRIP_STAY_MINUTES);
+        node.copperWorth = 60.0f;
+        node.skillPoints = 30.0f;
+        situation.nodes = {node};
+        situation.sessionAsked = true;
+        situation.session.ordersSinceSession = 5;
+        situation.session.skills = {LaggingHerbs(1, 65)};
+        return Rank(bot, situation);
     };
-    Ranked const none = CraftSessionRanked(TAILORING, empty, true);
-    Ranked const material = CraftSessionRanked(TAILORING, lacking, true);
-    Ranked const beyond = CraftSessionRanked(BLACKSMITHING, station, true);
-    Ranked const errand = CraftSessionRanked(BLACKSMITHING, errandFar, true);
-    Ranked const taken = CraftSessionRanked(BLACKSMITHING, close, true);
+    auto const lapCause = [](Ranked const& ranked)
+    {
+        return ranked.session ? ranked.session->verdict.cause[static_cast<std::size_t>(SessionKind::Lap)] : Cause::None;
+    };
+    auto const said = [&lapCause](Ranked const& ranked)
+    {
+        return ranked.session ? std::string(SessionRules::ReasonWord(ranked.session->verdict.reason)) + " lap " +
+                                    SessionRules::CauseWord(lapCause(ranked)) + " zone " +
+                                    std::to_string(ranked.session->chosen.zone) + " walk " +
+                                    std::to_string(ranked.session->chosen.walkMinutes) + " minutes " +
+                                    std::to_string(ranked.session->verdict.minutes)
+                              : std::string("none");
+    };
+    Ranked const trip = rankedAt(40);
+    Ranked const lap = rankedAt(0);
+    bool const chosen = trip.session && trip.session->verdict.chosen && trip.session->chosen.zone == 40 &&
+                        trip.session->chosen.walkMinutes == 10.0 &&
+                        trip.session->verdict.minutes == SessionRules::TRIP_STAY_MINUTES &&
+                        lapCause(trip) == Cause::Weighed;
+    bool const control = lap.session && !lap.session->verdict.chosen && lapCause(lap) == Cause::TooFar;
     Add(checks,
-        "session cause (EC2): a lagging crafter without a queued stop is not_offered, with the queue's cause it names "
-        "it (no_material); a station beyond the walk limit is too_far, beyond the errand walk not_possible; a near "
-        "station's stop is weighed and chosen (control)",
-        craftCause(none) == Cause::NotOffered && craftCause(material) == Cause::NoMaterial &&
-            material.session->verdict.reason == SessionRules::Reason::NothingPossible &&
-            craftCause(beyond) == Cause::TooFar && craftCause(errand) == Cause::NotPossible &&
-            craftCause(taken) == Cause::Weighed && taken.session->verdict.chosen,
-        "none " + word(none) + ", material " + word(material) + ", far " + word(beyond) + ", errand " + word(errand) +
-            ", near " + word(taken));
+        "session trip (EC6a): a lagging herbalist's catch-up trip 10 min away is chosen with its zone, its travel as "
+        "the walk and the trip's working time; the same node as a lap where the bot stands is too far (control)",
+        chosen && control, said(trip) + "; " + said(lap));
+}
 
-    // The queue's cause from the path (SkillPath::QueueCause: the map thread's with the kept path, the job's
-    // SessionCraftOf with its own, a first plan's): a craft passed over names it; an empty queue of a chosen stretch
-    // names its first want, planned where the path has a source for it; no stretch for want of gold lacks material, any
-    // other has no recipe to make
-    constexpr std::uint32_t CLOTH = 2589;
-    SkillPath::Path lacks;
-    lacks.chosen = 0;
-    lacks.reason = SkillPath::Reason::Chosen;
-    lacks.wants.push_back({CLOTH, 20, 1.0});
-    SkillPath::Path planned = lacks;
-    SkillPath::Material sourced;
-    sourced.item = CLOTH;
-    sourced.source = 1;
-    planned.materials.push_back(sourced);
-    SkillPath::Path broke;
-    broke.reason = SkillPath::Reason::GoldShort;
-    SkillPath::Path noStretch;
-    Cause const lackWord = SkillPath::QueueCause(lacks, Cause::None);
-    Cause const plannedWord = SkillPath::QueueCause(planned, Cause::None);
-    Cause const brokeWord = SkillPath::QueueCause(broke, Cause::None);
-    Cause const noneWord = SkillPath::QueueCause(noStretch, Cause::None);
-    Cause const skippedWord = SkillPath::QueueCause(planned, Cause::NoRecipe);
+// Economy EC6b: the plan's circuit is the chosen gather goal's. A checkpoint offers the lap where the bot stands first
+// and a catch-up trip after it; the session chooses the trip, so the plan carries the trip's stops (the executor runs
+// a circuit only when its first stop is the goal's target). Mutant: the first node with stops (the lap's). Control:
+// the lap alone, no session asked, carries its own stops
+inline void SessionTripStops(std::vector<Check>& checks)
+{
+    auto const herbs = [](std::uint32_t id, std::uint32_t zone, float walk, float points)
+    {
+        GatherNode node;
+        node.id = id;
+        node.stops = {id, id + 1};
+        node.skill = HERBALISM;
+        node.required = 1;
+        node.walkMinutes = walk;
+        node.zone = zone;
+        node.gatherMinutes = static_cast<float>(zone ? SessionRules::TRIP_STAY_MINUTES : SessionRules::SESSION_MINUTES);
+        node.copperWorth = 60.0f;
+        node.skillPoints = points;
+        return node;
+    };
+    Snapshot bot = Bot(15, FLUSH);
+    bot.skills = {{HERBALISM, 1, 75}};
+    Situation situation = Base(15);
+    situation.nodes = {herbs(71, 0, 0.0f, 0.0f), herbs(83, 40, 10.0f, 30.0f)};
+    situation.sessionAsked = true;
+    situation.session.ordersSinceSession = 5;
+    situation.session.skills = {LaggingHerbs(1, 65)};
+    GoalPlan const trip = Goals::PlanGoals(bot, RouteContext{}, situation);
+    Situation alone = Base(15);
+    alone.nodes = {herbs(71, 0, 0.0f, 0.0f)};
+    GoalPlan const lap = Goals::PlanGoals(bot, RouteContext{}, alone);
+    std::uint32_t const tripFirst = trip.gatherStops.empty() ? 0 : trip.gatherStops.front();
+    std::uint32_t const lapFirst = lap.gatherStops.empty() ? 0 : lap.gatherStops.front();
+    bool const chosenTrip =
+        trip.ranked.session && trip.ranked.session->verdict.chosen && trip.ranked.session->chosen.zone == 40;
     Add(checks,
-        "session cause (EC2): the queue's cause from the path: a chosen stretch's want without a source no_material, "
-        "with one material_planned; no stretch for gold no_material, none at all no_recipe; a craft passed over wins",
-        lackWord == Cause::NoMaterial && plannedWord == Cause::MaterialPlanned && brokeWord == Cause::NoMaterial &&
-            noneWord == Cause::NoRecipe && skippedWord == Cause::NoRecipe,
-        std::string("lacks ") + SessionRules::CauseWord(lackWord) + ", planned " +
-            SessionRules::CauseWord(plannedWord) + ", broke " + SessionRules::CauseWord(brokeWord) + ", none " +
-            SessionRules::CauseWord(noneWord) + ", skipped " + SessionRules::CauseWord(skippedWord));
+        "session trip stops (EC6b): the session's trip behind a lap carries the trip's circuit (83), not the first "
+        "node's (71, the mutant); the lap alone carries its own (control)",
+        chosenTrip && tripFirst == 83 && situation.nodes.front().stops.front() == 71 && lapFirst == 71,
+        "trip chosen " + std::to_string(chosenTrip) + ", trip plan first stop " + std::to_string(tripFirst) +
+            ", lap plan first stop " + std::to_string(lapFirst));
+}
+
+// Economy EC6b (EC6b review A): a session under way is its line in its zone, not its first stop. A trip's session
+// begins at stop 83 (herbalism, zone 40); after a level-up the re-plan finds 83 spent and offers the line's circuit
+// there from 91: 91 is marked as the session and carries its stops, its start keeps the run and moves its goal to 91.
+// Mutant: the first stop alone (the old rule) holds 91 not. Controls: the same line in another zone and another line in
+// the zone are not marked, and the start of one ends the session `replaced`; a fishing session keeps its target rule
+inline void SessionLineZone(std::vector<Check>& checks)
+{
+    auto const circuit = [](std::uint32_t id, std::uint16_t skill, std::uint32_t zone)
+    {
+        GatherNode node;
+        node.id = id;
+        node.stops = {id, id + 1};
+        node.skill = skill;
+        node.required = 1;
+        node.walkMinutes = 1.0f;
+        node.zone = zone;
+        node.gatherMinutes = static_cast<float>(SessionRules::TRIP_STAY_MINUTES);
+        node.copperWorth = 60.0f;
+        node.skillPoints = 30.0f;
+        return node;
+    };
+    auto plan = std::make_shared<GoalPlan>();
+    plan->sessionAsked = true;
+    SessionPlan chosen;
+    chosen.verdict.chosen = true;
+    chosen.verdict.minutes = SessionRules::TRIP_STAY_MINUTES;
+    chosen.chosen = {SessionRules::SessionKind::Lap, HERBALISM, 45.0, 10.0, 30.0, true, 40};
+    chosen.reference = 65;
+    chosen.value = 1;
+    plan->ranked.session = chosen;
+    auto const runner = [&plan]()
+    {
+        GoalApply::BotGoals goals;
+        goals.plan = plan;
+        goals.ordersDone = 3;
+        return goals;
+    };
+    Option trip = Made(GoalKind::Gather, 83, 0.1f);
+    trip.session = true;
+    trip.gatherLine = HERBALISM;
+    trip.gatherZone = 40;
+    GoalApply::BotGoals goals = runner();
+    bool const began = GoalApply::StartSession(goals, trip, 1000).began;
+    Goals::SessionGoal const goal = goals.sessionRun ? goals.sessionRun->goal : Goals::SessionGoal{};
+
+    // the re-plan after a level-up: 83 spent, the fill offers the line's circuit in zone 40 from 91
+    Snapshot bot = Bot(16, FLUSH);
+    bot.skills = {{HERBALISM, 1, 75}, {MINING, 1, 75}};
+    auto const replan = [&bot, &goal](GatherNode const& node)
+    {
+        Situation situation = Base(16);
+        situation.sessionGoal = goal;
+        situation.nodes = {node};
+        return Goals::PlanGoals(bot, RouteContext{}, situation);
+    };
+    auto const marked = [](GoalPlan const& planned) -> Option const*
+    {
+        for (Option const& option : planned.ranked.options)
+            if (option.session)
+                return &option;
+        return nullptr;
+    };
+    GoalPlan const kept = replan(circuit(91, HERBALISM, 40));
+    GoalPlan const elsewhere = replan(circuit(93, HERBALISM, 41));
+    GoalPlan const otherLine = replan(circuit(95, MINING, 40));
+    Option const* keptOption = marked(kept);
+    bool const keptMarked =
+        keptOption && keptOption->target == 91 && !kept.gatherStops.empty() && kept.gatherStops.front() == 91;
+    // the old rule compared the first stop alone: a goal without its line and zone holds 91 not
+    bool const mutant =
+        !Goals::SessionHolds(Goals::SessionGoal{goal.kind, goal.target}, GoalKind::Gather, 91, HERBALISM, 40);
+    bool const controls = !marked(elsewhere) && !marked(otherLine);
+
+    GoalApply::BotGoals going = goals;
+    Option next = keptOption ? *keptOption : Option{};
+    GoalApply::SessionStart const on = GoalApply::StartSession(going, next, 2000);
+    bool const goesOn = !on.ended && going.sessionRun && going.sessionRun->goal.target == 91;
+    // the switch then ends the old goal's status (interrupted, not idle) with 91 in the slot: no end (run 3's Hittlic
+    // ended `last_stop` there); the new goal's own end (idle) ends it (control)
+    going.slot.Set(GoalApply::FromOption(next, GoalApply::Source::Planner, 2000));
+    bool const switchKept = !GoalApply::NoteSessionEnd(going, false) && going.sessionRun.has_value();
+    bool const ownEnd = GoalApply::NoteSessionEnd(going, true).has_value() && !going.sessionRun;
+    GoalApply::BotGoals moved = goals;
+    Option away = Made(GoalKind::Gather, 93, 0.1f);
+    away.gatherLine = HERBALISM;
+    away.gatherZone = 41;
+    GoalApply::SessionStart const ended = GoalApply::StartSession(moved, away, 2000);
+    Goals::SessionGoal const fishing{GoalKind::Fish, 7, 0, 0};
+    bool const fish =
+        Goals::SessionHolds(fishing, GoalKind::Fish, 7, 0, 0) && !Goals::SessionHolds(fishing, GoalKind::Fish, 8, 0, 0);
+    Add(checks,
+        "session line and zone (EC6b review A): after a level-up the re-plan's circuit of the trip's line in its zone "
+        "from another first stop (91, 83 spent) is the session's, carries its stops and goes on with the run, its goal "
+        "now 91, and the switch's end of the old status (not idle) ends it not; the old first-stop rule holds it not "
+        "(mutant); the line in another zone or another line in the zone is not marked and its start ends the session "
+        "replaced, the new goal's own end ends it, a fishing session keeps its target (controls)",
+        began && goal.skill == HERBALISM && goal.zone == 40 && keptMarked && mutant && controls && goesOn &&
+            switchKept && ownEnd && ended.ended && ended.end == GoalApply::SessionEnd::Replaced && fish,
+        "began " + std::to_string(began) + ", goal " + std::to_string(goal.target) + "/" + std::to_string(goal.skill) +
+            "/" + std::to_string(goal.zone) + ", kept marked " + std::to_string(keptMarked) + ", controls " +
+            std::to_string(controls) + ", goes on " + std::to_string(goesOn) + ", switch kept " +
+            std::to_string(switchKept) + ", own end " + std::to_string(ownEnd) + ", other zone end " +
+            GoalApply::SessionEndWord(ended.end));
 }
 
 inline std::vector<Check> SyntheticChecks()
@@ -4660,7 +4878,11 @@ inline std::vector<Check> SyntheticChecks()
     Variation(checks);
     Session(checks);
     SessionCraft(checks);
+    TownRunErrand(checks);
     SessionCause(checks);
+    SessionTrip(checks);
+    SessionTripStops(checks);
+    SessionLineZone(checks);
     Broke(checks);
     FirstZone(checks);
     Errands(checks);

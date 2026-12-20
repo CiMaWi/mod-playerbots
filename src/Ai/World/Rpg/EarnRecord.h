@@ -87,8 +87,8 @@ inline bool SaleMail(bool auctionMail, std::string_view subject)
     return auctionMail && AuctionAnswerOf(subject) == AUCTION_ANSWER_SUCCESSFUL;
 }
 
-// The copper of a money change the record counts (EC.7): all of it from an income source (EventLog::CountsAsIncome
-// of its source word), a noted sale's mail money once, else none
+// The copper of a money change the record counts (EC.7): all of it unless its source only returns or grants money
+// (EventLog::CountsAsIncome of its source word), a noted sale's mail money once, else none
 inline uint32_t IncomeOf(SlotMeasure& measure, bool incomeSource, uint32_t copper)
 {
     return incomeSource || TakeSale(measure, copper) ? copper : 0;

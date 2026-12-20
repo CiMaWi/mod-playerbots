@@ -11,6 +11,7 @@
 #include <array>
 #include <atomic>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "AuctionLineTypes.h"
@@ -212,6 +213,24 @@ struct StrengthTrip
     uint32 spent{0};      // copper they cost
 };
 
+// Economy EC15b (EC.12): the lagging line's town run the errand trip planned (NoteTownRun, at every trip's plan): its
+// craft, the casts and the units held at the start, and the stop's post of what its crafts made (a second auction
+// visit after them, PostsAfterCraft). The craft stop tries the run's craft first (BeginQueuedCraft)
+struct TownRun
+{
+    uint32 recipe{0};  // the run's craft (a skill path recipe key); 0 = no run on this trip
+    uint32 casts{0};
+    uint32 lag{0};        // the line's lag at the plan: the need that put the craft into the run
+    bool post{false};     // the run's craft stop has an auctioneer: its crafts post after them
+    bool crafted{false};  // the run's craft visit began
+    bool postDue{false};  // the stop's crafts post what they make after them (its auction errand ran, or post)
+    bool began{false};    // a craft visit began since postDue was set
+    uint8 lastWord{0};    // the last town row's word and recipe: the row is written once per change
+    uint32 lastRecipe{0};
+    std::vector<std::pair<uint32, uint32>> held;    // per reagent: units in the bags, the bank and the mail at the plan
+    std::vector<std::pair<uint32, uint32>> vendor;  // per reagent: the units the plan buys at a supply vendor (EC21)
+};
+
 struct BotBankMail
 {
     MailKnowledge mail;
@@ -222,6 +241,7 @@ struct BotBankMail
     CraftVisitData craftData;
     AuctionVisitData auctionData;
     StrengthTrip strengthTrip;
+    TownRun townRun;
     // Planner PN9: the crafts whose last visit made nothing for the station's or the core's own answer, each with the
     // state it ended at; the craft queue skips them until that state changes (CraftVisit.cpp, QueuedCraft)
     std::vector<CraftRules::FailedCraft> failedCrafts;

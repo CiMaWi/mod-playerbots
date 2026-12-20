@@ -25,9 +25,13 @@
 namespace SessionRules
 {
 // ---- [E] starting values, read from the nights (WPC.26); written down in the plan's NOTES Facts ----
-constexpr double SESSION_MINUTES = 15.0;         // a session's longest working time
-constexpr double WALK_LIMIT_MINUTES = 6.0;       // a lap's, trip's or stop's longest walk to its place
-constexpr std::uint32_t ORDERS_BETWEEN = 2;      // quest orders between two sessions
+constexpr double SESSION_MINUTES = 15.0;    // a session's longest working time
+constexpr double WALK_LIMIT_MINUTES = 6.0;  // a lap's, fishing trip's or stop's longest walk to its place
+// Economy EC6a (EC.11): a gather trip (a lagging line's lap in another zone, CatchUpRules.h) is priced by its travel
+// in the rate and bounded by these in place of the walk limit and the session's working time
+constexpr double TRIP_TRAVEL_MINUTES = 20.0;  // a gather trip's longest travel to its first stop
+constexpr double TRIP_STAY_MINUTES = 45.0;    // a gather trip's longest working time; it ends sooner at the reference
+constexpr std::uint32_t ORDERS_BETWEEN = 2;   // quest orders between two sessions
 constexpr std::uint32_t ORDERS_BETWEEN_MIN = 1;  // however much it cares: never two sessions in a row
 constexpr std::uint32_t ORDERS_BETWEEN_MAX = 4;
 constexpr float DRIVE_CARES = 0.5f;              // a drive (-1..1) from here counts as caring, from -here as not caring
@@ -37,9 +41,8 @@ constexpr std::uint32_t DUE_PRODUCT_LEVELS = 5;  // due: no product within this 
 
 enum class SessionKind : std::uint8_t
 {
-    Lap,   // a lap of nodes or skins in the best zone the skill can work in
-    Fish,  // a fishing trip
-    Craft  // a craft stop with held materials and what the auctioneer on the way sells
+    Lap,  // a lap of nodes or skins in the best zone the skill can work in
+    Fish  // a fishing trip; a crafter's lag is its town run's, no session's (economy EC42, EC.12)
 };
 
 // The reason words of a verdict (translatable log words, `.claude/docs/world-log.md`)
@@ -65,42 +68,39 @@ constexpr char const* ReasonWord(Reason reason)
                                                                                : "";
 }
 
-constexpr char const* KindWord(SessionKind kind)
-{
-    return kind == SessionKind::Lap ? "lap" : kind == SessionKind::Fish ? "fish" : "craft";
-}
+constexpr char const* KindWord(SessionKind kind) { return kind == SessionKind::Lap ? "lap" : "fish"; }
 
-constexpr std::size_t KIND_COUNT = 3;
+constexpr std::size_t KIND_COUNT = 2;
 constexpr std::uint16_t FISHING_LINE = 356;
 
-// Economy EC2: why a kind (lap, fish, craft) gave no session, the no-session row's codes (`.claude/docs/world-log.md`).
+// Economy EC2: why a kind (lap, fish) gave no session, the no-session row's codes (`.claude/docs/world-log.md`).
 // Decide's own causes run in the order its checks pass a candidate (None to Weighed); of a kind's candidates the one
-// that got furthest names the kind. The craft queue's causes stand in for NotOffered on the craft kind: why the
-// queue offered no stop (GoalBuilder::ChooseSession, CraftQueue::cause)
+// that got furthest names the kind. The craft kind and its queue's causes (codes 7 to 13) went with the session's
+// craft (economy EC42): a lagging crafter's cause is its town run's row (WorldTravel::CraftCause); their codes stay
+// unused, so older rows read as before. Economy EC6a: a kind left at NotOffered names why its lagging line got no lap
+// when the fill said so (SessionInput::unoffered), codes from 14
 enum class Cause : std::uint8_t
 {
-    None,             // no lagging profession of the kind: not weighed
-    NotOffered,       // a lagging profession of the kind, and no lap, trip or stop offered for it
-    NotPossible,      // offered, not possible now (no option of the plan for it)
-    TooFar,           // possible, its walk beyond WALK_LIMIT_MINUTES
-    NoPoints,         // within the walk, no skill point expected (nodes, waters or recipes above or below the skill)
-    AtCap,            // the skill at its cap
-    Weighed,          // weighed by its rate (the chosen one, or one that lost on its rate)
-    NoRecipe,         // craft queue: nothing the path would craft now (no stretch, or a queued recipe unknown)
-    NoMaterial,       // craft queue: a material lacks, and no source of the path stands for it
-    MaterialPlanned,  // craft queue: a material lacks, and the path has a source for it (bought, gathered, ...)
-    NoTarget,         // craft queue: an enchant, and no worn piece of the bot's own takes it
-    Refused,          // craft queue: the record of a visit at the bot's present state refuses the craft
-    NoStation,        // craft queue: no station of the craft within the errand walk
-    NoWorth,          // craft queue: a craft, worth nothing to a session (for sale, another line's, no skill raised)
+    None,         // no lagging profession of the kind: not weighed
+    NotOffered,   // a lagging profession of the kind, and no lap, trip or stop offered for it
+    NotPossible,  // offered, not possible now (no option of the plan for it)
+    TooFar,       // possible, its walk beyond its limit (WalkLimit)
+    NoPoints,     // within the walk, no skill point expected (nodes, waters or recipes above or below the skill)
+    AtCap,        // the skill at its cap
+    Weighed,      // weighed by its rate (the chosen one, or one that lost on its rate)
+    NoZone = 14,  // not offered: no zone of the bot's map within the trip's travel has a stop at the skill
+    Bags,         // not offered: the bags refused the lap (the gather status's bag limit)
+    Stalled,      // not offered: gathering in the bot's zone ended for danger within the block time
     Count
 };
 
 constexpr char const* CauseWord(Cause cause)
 {
+    // 7 to 13: the session craft's causes before economy EC42, read only from older rows
     constexpr char const* WORDS[] = {"none",      "not_offered", "not_possible", "too_far",     "no_points",
                                      "at_cap",    "weighed",     "no_recipe",    "no_material", "material_planned",
-                                     "no_target", "refused",     "no_station",   "no_worth"};
+                                     "no_target", "refused",     "no_station",   "no_worth",    "no_zone",
+                                     "bags",      "stalled"};
     return static_cast<std::size_t>(cause) < sizeof(WORDS) / sizeof(WORDS[0]) ? WORDS[static_cast<std::size_t>(cause)]
                                                                               : "";
 }
@@ -177,8 +177,8 @@ inline std::uint32_t CraftReference(std::vector<Product> const& products, std::u
     return best;
 }
 
-// The skill points a craft stop's casts are expected to give (a session's craft candidate): a cast's chance falls in a
-// straight line from 1 at its yellow to 0 at its grey [E], at most to the cap
+// The skill points a craft's casts are expected to give (a lagging line's town run, economy EC15a): a cast's chance
+// falls in a straight line from 1 at its yellow to 0 at its grey [E], at most to the cap
 inline float CraftPoints(std::uint32_t value, std::uint32_t max, std::uint32_t yellow, std::uint32_t grey,
                          std::uint32_t casts)
 {
@@ -204,6 +204,22 @@ struct Candidate
     double walkMinutes{0.0};     // the walk to its place
     double expectedPoints{0.0};  // skill points the working time is expected to give
     bool possible{false};        // a place, nodes, water, materials: all there now
+    std::uint32_t zone{0};       // a gather trip's zone (economy EC6a): walkMinutes is its travel; 0: no trip
+};
+
+// A candidate's longest walk and working time: a gather trip's own bounds, else the walk limit and the session's time
+constexpr double WalkLimit(Candidate const& candidate)
+{
+    return candidate.zone ? TRIP_TRAVEL_MINUTES : WALK_LIMIT_MINUTES;
+}
+
+constexpr double WorkLimit(Candidate const& candidate) { return candidate.zone ? TRIP_STAY_MINUTES : SESSION_MINUTES; }
+
+// Economy EC6a: a lagging line the fill offered no lap for, and why (NoZone, Bags, Stalled)
+struct Unoffered
+{
+    std::uint16_t skill{0};
+    Cause cause{Cause::NotOffered};
 };
 
 struct SessionInput
@@ -216,6 +232,7 @@ struct SessionInput
     bool bagsFull{false};
     std::vector<SkillState> skills;
     std::vector<Candidate> candidates;
+    std::vector<Unoffered> unoffered;  // a log field (Causes), read by no decision
 };
 
 struct SessionVerdict
@@ -224,7 +241,7 @@ struct SessionVerdict
     int candidate{-1};  // the index in SessionInput::candidates
     Reason reason{Reason::AtReference};
     std::uint32_t lag{0};  // the chosen skill's, else the largest lag seen
-    double minutes{0.0};   // the working time of the session, at most SESSION_MINUTES
+    double minutes{0.0};   // the working time of the session, at most its candidate's WorkLimit
     // Economy EC2: per kind (SessionKind's order) why it gave no session; a log field, read by no decision
     std::array<Cause, KIND_COUNT> cause{};
 };
@@ -260,11 +277,12 @@ inline bool Lags(SkillState const& state)
     return lag && (lag >= MIN_LAG || Due(state));
 }
 
-// The kind a held profession's session would be: a crafter's (or cook's, first aider's) a craft stop, fishing a trip,
-// a gatherer's a lap
+// The kind a held gathering profession's session would be: fishing a trip, a gatherer's a lap. A crafter (cooking and
+// first aid too) has none: its lag opens its town run (economy EC42), so it still counts as lagging for the verdict's
+// reason but names no kind's cause
 inline SessionKind KindOf(SkillState const& state)
 {
-    return state.crafter ? SessionKind::Craft : state.skill == FISHING_LINE ? SessionKind::Fish : SessionKind::Lap;
+    return state.skill == FISHING_LINE ? SessionKind::Fish : SessionKind::Lap;
 }
 
 // Economy EC2: per kind, how far the candidates of the lagging professions got through Decide's checks (Cause's
@@ -281,22 +299,27 @@ inline std::array<Cause, KIND_COUNT> Causes(SessionInput const& in)
         return nullptr;
     };
     for (SkillState const& skill : in.skills)
-        if (Lags(skill))
+        if (Lags(skill) && !skill.crafter)
             causes[static_cast<std::size_t>(KindOf(skill))] = Cause::NotOffered;
     for (Candidate const& candidate : in.candidates)
     {
         SkillState const* state = lagging(candidate.skill);
         if (!state)
             continue;
-        double const total = std::min(candidate.minutes, SESSION_MINUTES) + candidate.walkMinutes;
+        double const total = std::min(candidate.minutes, WorkLimit(candidate)) + candidate.walkMinutes;
         Cause const reached = !candidate.possible                               ? Cause::NotPossible
-                              : candidate.walkMinutes > WALK_LIMIT_MINUTES      ? Cause::TooFar
+                              : candidate.walkMinutes > WalkLimit(candidate)    ? Cause::TooFar
                               : state->max && state->value >= state->max        ? Cause::AtCap
                               : candidate.expectedPoints <= 0.0 || total <= 0.0 ? Cause::NoPoints
                                                                                 : Cause::Weighed;
         Cause& kind = causes[static_cast<std::size_t>(candidate.kind)];
         kind = std::max(kind, reached);
     }
+    // Economy EC6a: a kind no candidate got past NotOffered names the fill's reason for its first lagging line
+    for (Unoffered const& line : in.unoffered)
+        if (SkillState const* state = lagging(line.skill); state && !state->crafter)
+            if (Cause& kind = causes[static_cast<std::size_t>(KindOf(*state))]; kind == Cause::NotOffered)
+                kind = line.cause;
     return causes;
 }
 
@@ -339,10 +362,11 @@ inline SessionVerdict Decide(SessionInput const& in)
                 state = &skill;
         if (!state || !Lags(*state))
             continue;
-        if (!candidate.possible || candidate.walkMinutes > WALK_LIMIT_MINUTES)
+        // a gather trip's travel counts in its rate and is bounded by its own limit (economy EC6a, EC.11)
+        if (!candidate.possible || candidate.walkMinutes > WalkLimit(candidate))
             continue;
         anyPossible = true;
-        double const total = std::min(candidate.minutes, SESSION_MINUTES) + candidate.walkMinutes;
+        double const total = std::min(candidate.minutes, WorkLimit(candidate)) + candidate.walkMinutes;
         // a skill at its cap gains nothing, whatever the candidate expects
         if (candidate.expectedPoints <= 0.0 || total <= 0.0 || (state->max && state->value >= state->max))
             continue;
@@ -351,7 +375,7 @@ inline SessionVerdict Decide(SessionInput const& in)
         {
             verdict.candidate = static_cast<int>(i);
             bestRate = rate;
-            verdict.minutes = std::min(candidate.minutes, SESSION_MINUTES);
+            verdict.minutes = std::min(candidate.minutes, WorkLimit(candidate));
         }
     }
     if (verdict.candidate >= 0)

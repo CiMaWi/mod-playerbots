@@ -27,6 +27,7 @@
 #include <iterator>
 #include <map>
 #include <memory>
+#include <optional>
 #include <random>
 #include <set>
 #include <sstream>
@@ -1225,6 +1226,63 @@ void CheckDropSources()
               MaterialsOf(before) + "| " + MaterialsOf(after));
 }
 
+// Economy EC20: a recipe taught only by an item no vendor sells is learnable at the item's typical price at the house,
+// and the path's need names that item (the auction buy list's recipe line buys it). Controls: without a price at the
+// house nobody can learn it; a vendor-sold item keeps the vendor's price whatever the house asks
+void CheckAuctionRecipes()
+{
+    constexpr std::uint32_t PATTERN = 9500;
+    constexpr std::uint32_t LISTED = 150;
+    World world = HandWorld();
+    Recipe& helm = world.recipes[5];
+    helm.acquire = 0;
+    helm.trainers = 0;
+    helm.trainerCopper = 0;
+    helm.trainerRank = 0;
+    helm.items = {{PATTERN, 0, 400}};
+    world.items.push_back(Fact(PATTERN));
+    // a trainer's recipe at 125, the milestone the climb from 100 makes for
+    world.recipes.push_back(MakeRecipe(SMITH, 9003, 9993, {{THREAD, 1}}, 140, 180, 1500));
+    Trainer(world.recipes.back(), 125, 100);
+    world.items.push_back(Fact(9993));
+    RecipeIndex const index = world.Index();
+    auto snapshot = std::make_shared<AuctionIndex::Snapshot>();
+    snapshot->items[PATTERN].typical.unitPrice = LISTED;
+    snapshot->items[PATTERN].typical.basis = AuctionIndex::PriceBasis::Offers;
+    PathBot bot = HandBot();
+    bot.skills = {{SMITH, 100, 150}, {MINER, 100, 150}};
+    bot.anyStretch = true;
+    auto const helmOption = [](Weigher const& weigher) -> std::optional<Option>
+    {
+        for (Option const& option : weigher.Options(SMITH, 100))
+            if (option.id == R_HELM)
+                return option;
+        return std::nullopt;
+    };
+
+    PathWorld bare = WorldOf(index, world);
+    Check(!helmOption(Weigher(bot, bare)), "control: without a price at the house the pattern's recipe has no source");
+    PathWorld listed = WorldOf(index, world);
+    listed.market = Market::View{snapshot, {}, {}, {}};
+    std::optional<Option> const bought = helmOption(Weigher(bot, listed));
+    Check(bought && bought->learn == R_HELM && bought->fee == LISTED,
+          "EC20: the pattern only the house lists is learned at its typical price (150)");
+    Path const path = Weigh(bot, listed);
+    auto const need = std::find_if(path.needs.begin(), path.needs.end(),
+                                   [](Purchase const& purchase) { return purchase.spell == R_HELM; });
+    std::cout << "  EC20 path " << Describe(path) << '\n';
+    Check(need != path.needs.end() && need->kind == StepKind::Learn && need->item == PATTERN && need->copper == LISTED,
+          "EC20: the path's need names the pattern at the house's price: " + Describe(path));
+
+    World sold = world;
+    sold.recipes[5].items = {{PATTERN, 1, 400}};
+    RecipeIndex const soldIndex = sold.Index();
+    PathWorld vendor = WorldOf(soldIndex, sold);
+    vendor.market = Market::View{snapshot, {}, {}, {}};
+    std::optional<Option> const shop = helmOption(Weigher(bot, vendor));
+    Check(shop && shop->fee == 400, "control: a vendor-sold pattern keeps the vendor's price (400), not the house's");
+}
+
 void CheckHand()
 {
     World const world = HandWorld();
@@ -1889,6 +1947,143 @@ void CheckSaleClaim()
     Check(starved, "control sale_first: the sale takes the use's bars (caught)");
     Check(std::any_of(loss.begin(), loss.end(), [](Craft const& craft) { return craft.forSale; }),
           "control sale_at_loss: a chain for sale where the bars fetch more (caught)");
+}
+
+// Economy EC19 (EC.13, EC.14): a craft for sale makes what buyers want. Ninety bars held; a bag (three bars) buyers
+// asked for and found no lot of, a pouch (one bar) others list and nobody buys or asks for (w7's cooked food). (a) bags
+// for sale, a lot of the four units asked for, priced at the asks' median limit; no pouch. Control asks_blind (today's
+// rule): the pouch is made at its standing price. (b) the lot stays within MAX_LOT where the asks ask for more. (c)
+// none where the asks offered less than the bars cost. (d) a pouch sold in the window is made without an ask. (e)
+// offers within the asks' limits answer them: no bag; dearer offers leave them open. (f) a bag that sold under its
+// bars' cost while asks stand is made at the asks, a lot of the units asked (control asks_blind: the typical price
+// alone, none)
+void CheckSaleAsks()
+{
+    constexpr std::uint32_t BAG = 9306;
+    constexpr std::uint32_t R_BAG = 9305;
+    constexpr std::uint32_t POUCH = 9308;
+    constexpr std::uint32_t R_POUCH = 9307;
+    World world = HandWorld();
+    world.recipes.push_back(MakeRecipe(SMITH, R_BAG, BAG, {{BAR, 3}}, 15, 50, 1000));
+    world.recipes.push_back(MakeRecipe(SMITH, R_POUCH, POUCH, {{BAR, 1}}, 15, 50, 1000));
+    world.items.push_back(Fact(BAG));
+    world.items.push_back(Fact(POUCH));
+    world.sell[BAG] = 5;
+    world.sell[POUCH] = 5;
+    world.sell[BAR] = 2;
+    RecipeIndex const index = world.Index();
+    PathBot bot = HandBot();
+    bot.knownRecipes = {R_BAG, R_POUCH};
+    bot.held = {{BAR, 90}};
+    // the bars priced at 100 and selling; the bag's asks (limits per unit, units in all); the pouch's sales
+    enum class Pouch
+    {
+        None,
+        Standing,
+        Sells
+    };
+    auto const marketOf = [&](std::vector<std::uint32_t> const& limits, std::uint32_t units, Pouch pouchState,
+                              std::uint32_t bagOffered = 0, std::uint32_t bagCheapest = 0, std::uint32_t bagSold = 0)
+    {
+        auto snapshot = std::make_shared<AuctionIndex::Snapshot>();
+        AuctionIndex::TypicalPrice& bar = snapshot->items[BAR].typical;
+        bar.unitPrice = 100;
+        bar.sample = 10;
+        bar.weight = 10.0;
+        snapshot->items[BAR].record = {10.0, 24.0};
+        if (!limits.empty())
+        {
+            AuctionIndex::UnmetAsks& asks = snapshot->items[BAG].unmet;
+            asks.asks = static_cast<std::uint32_t>(limits.size());
+            asks.units = units;
+            asks.limits = limits;
+            asks.topLimit = *std::max_element(limits.begin(), limits.end());
+        }
+        snapshot->items[BAG].offers.units = bagOffered;
+        snapshot->items[BAG].offers.auctions = bagOffered;
+        snapshot->items[BAG].offers.cheapestUnitBuyout = bagCheapest;
+        if (bagSold)
+        {
+            AuctionIndex::TypicalPrice& bag = snapshot->items[BAG].typical;
+            bag.unitPrice = bagSold;
+            bag.sample = 5;
+            bag.weight = 5.0;
+            bag.basis = AuctionIndex::PriceBasis::Sales;
+            snapshot->items[BAG].record = {5.0, 24.0};
+        }
+        if (pouchState != Pouch::None)
+        {
+            bool const sells = pouchState == Pouch::Sells;
+            AuctionIndex::TypicalPrice& pouch = snapshot->items[POUCH].typical;
+            pouch.unitPrice = sells ? 400 : 2000;
+            pouch.sample = sells ? 10 : 0;
+            pouch.weight = sells ? 10.0 : 0.0;
+            pouch.basis = sells ? AuctionIndex::PriceBasis::Sales : AuctionIndex::PriceBasis::Offers;
+            snapshot->items[POUCH].record = sells ? AuctionIndex::Record{10.0, 24.0} : AuctionIndex::Record{0.0, 1.0};
+        }
+        Market::View view{snapshot, {}, {}, [](std::uint32_t) { return 5u; }};
+        view.config.Imperfect.MarkUp = true;
+        return view;
+    };
+    auto const queueOf = [&](Market::View const& market, Fault fault)
+    {
+        PathWorld paths = WorldOf(index, world, fault);
+        paths.market = market;
+        paths.own.drawId = 1;
+        Weigher const weigher(bot, paths);
+        Path path;
+        weigher.TakeClaims(path, weigher.Claim(path));
+        return path.queue;
+    };
+    auto const castsOf = [](std::vector<Craft> const& queue, std::uint32_t spell)
+    {
+        for (Craft const& craft : queue)
+            if (craft.spell == spell && craft.forSale)
+                return craft.casts;
+        return 0u;
+    };
+    std::vector<std::uint32_t> const limits = {1500, 1200, 1800};
+    Market::View const asked = marketOf(limits, 4, Pouch::Standing);
+    std::vector<Craft> const made = queueOf(asked, Fault::None);
+    std::vector<Craft> const blind = queueOf(asked, Fault::AsksBlind);
+    std::uint32_t const median = Market::AskedEach(asked.snapshot->Find(BAG)->unmet);
+    double const each = asked.AskedOf(BAG, 5);
+    std::cout << "sale by asks (EC19): asks 3 for 4 bags " << QueueText(made) << " (median limit " << median
+              << ", proceeds " << each << " each); control asks_blind " << QueueText(blind) << "\n";
+    Check(castsOf(made, R_BAG) == 4 && !castsOf(made, R_POUCH) && median == 1500 && each > 300.0,
+          "sale by asks (a): four bags for the four units asked at the asks' median 1500, no pouch nobody asks for");
+    Check(
+        castsOf(blind, R_POUCH) > 0,
+        "control asks_blind (a): today's rule makes the pouch nobody buys or asks for at its standing price (caught)");
+
+    std::vector<Craft> const many = queueOf(marketOf(limits, 50, Pouch::None), Fault::None);
+    std::vector<Craft> const cheap = queueOf(marketOf({50, 60}, 4, Pouch::None), Fault::None);
+    std::vector<Craft> const sold = queueOf(marketOf({}, 0, Pouch::Sells), Fault::None);
+    std::vector<Craft> const none = queueOf(marketOf({}, 0, Pouch::None), Fault::None);
+    std::cout << "sale by asks (b-d): 50 units asked " << QueueText(many) << "; asks at 50-60 c " << QueueText(cheap)
+              << "; the pouch sells, no ask " << QueueText(sold) << "; nothing asked nor sold " << QueueText(none)
+              << "\n";
+    Check(castsOf(many, R_BAG) == Market::MAX_LOT,
+          "sale by asks (b): 50 units asked make a lot of MAX_LOT (" + std::to_string(Market::MAX_LOT) + ") bags");
+    Check(!castsOf(cheap, R_BAG), "sale by asks (c): no bag where the asks offered less than its three bars cost");
+    Check(
+        castsOf(sold, R_POUCH) > 0 && !castsOf(sold, R_BAG),
+        "sale by asks (d): the pouch sold in the window is made without an ask; the bag neither asked nor sold is not");
+    Check(none.empty(), "sale by asks (d): nothing asked nor sold, nothing made for sale");
+
+    std::vector<Craft> const answered = queueOf(marketOf(limits, 4, Pouch::None, 4, 1000), Fault::None);
+    std::vector<Craft> const dearer = queueOf(marketOf(limits, 4, Pouch::None, 4, 3000), Fault::None);
+    Market::View const soldLow = marketOf(limits, 4, Pouch::None, 0, 0, 200);
+    std::vector<Craft> const atAsks = queueOf(soldLow, Fault::None);
+    std::vector<Craft> const typicalOnly = queueOf(soldLow, Fault::AsksBlind);
+    std::cout << "sale by asks (e-f): 4 bags offered at 1000 " << QueueText(answered) << ", at 3000 "
+              << QueueText(dearer) << "; the bag sold at 200 with asks " << QueueText(atAsks) << "; control asks_blind "
+              << QueueText(typicalOnly) << "\n";
+    Check(!castsOf(answered, R_BAG) && castsOf(dearer, R_BAG) == 4,
+          "sale by asks (e): offers within the asks' limits answer them (no bag); dearer offers leave them open");
+    Check(castsOf(atAsks, R_BAG) == 4,
+          "sale by asks (f): a bag sold under its bars' cost while asks stand is made at the asks, four units");
+    Check(!castsOf(typicalOnly, R_BAG), "control asks_blind (f): the typical price alone makes no bag (caught)");
 }
 
 // AH11g (AH.17, AH.32): a product nobody lists (no typical price) is a craft for sale when its first lot would pay,
@@ -3426,10 +3621,10 @@ void Assumptions(std::ostream& file, Recipes::ServerRates const& server)
 }
 
 // WPC29f: a crafter far behind its reference (skill 1 at level 20 and 40) on the dumped recipes. Its low recipes bring
-// nothing at its level, so the path weighs no stretch worth it and the session has no craft stop: nothing_possible
-// (control, WPC29e live). With the session due the path climbs it (anypath's rule for that profession alone): a queue
-// from the materials it carries, a craft stop where it stands, and the session chosen. A poor bot's chosen climb is one
-// it can pay (the path's gold rule); the craft stop casts only what the bags hold
+// nothing at its level, so the path weighs no stretch worth it and queues no craft of the line (control, WPC29e live).
+// With the climb (every plan's since economy EC17) the path climbs it (anypath's rule for that profession alone): a
+// queue of the line's crafts from the materials it carries, which its town run reads (economy EC42: no session crafts,
+// the verdict stays nothing_possible). A poor bot's chosen climb is one it can pay (the path's gold rule)
 void CheckSessionClimb(RecipeIndex const& index, World const& facts)
 {
     PathWorld world = WorldOf(index, facts);
@@ -3471,29 +3666,32 @@ void CheckSessionClimb(RecipeIndex const& index, World const& facts)
                     snapshot.materials.push_back({item, count, 0});
                 }
                 std::vector<SessionRules::SkillState> const states = SkillPathBridge::FillReferences(bot, world, 0);
-                auto const decide = [&](bool due, Path& path, Planner::Goals::CraftQueue& queue)
+                auto const decide = [&](bool due, Path& path)
                 {
-                    SkillPath::PathInputs inputs;
-                    inputs.sessionClimb = due;
                     PathBot climber = bot;
-                    climber.climbs = SkillPathBridge::SessionClimbs(states, inputs);
+                    if (due)
+                        climber.climbs = SkillPathBridge::LagClimbs(states);
                     path = Weighed(climber, world);
-                    queue = SkillPathBridge::SessionCraftOf(path, index, snapshot);
                     SessionRules::SessionInput in;
                     in.level = level;
                     in.ordersSinceSession = 9;
                     in.skills = states;
-                    if (queue.skill && queue.worth > 0.0f)
-                        in.candidates.push_back({SessionRules::SessionKind::Craft, queue.skill, queue.minutes,
-                                                 queue.walkMinutes, queue.skillPoints, true});
                     return SessionRules::Decide(in);
+                };
+                // The line's craft without a station the path queues (a recipe of the skill the bot knows)
+                auto const queued = [&](Path const& path)
+                {
+                    return std::any_of(path.queue.begin(), path.queue.end(),
+                                       [&](SkillPath::Craft const& craft)
+                                       {
+                                           Recipe const* recipe = craft.source ? nullptr : index.RecipeOf(craft.spell);
+                                           return recipe && !recipe->focus && recipe->skill == skill;
+                                       });
                 };
                 Path before;
                 Path after;
-                Planner::Goals::CraftQueue none;
-                Planner::Goals::CraftQueue queue;
-                SessionRules::SessionVerdict const control = decide(false, before, none);
-                SessionRules::SessionVerdict const verdict = decide(true, after, queue);
+                SessionRules::SessionVerdict const control = decide(false, before);
+                SessionRules::SessionVerdict const verdict = decide(true, after);
                 std::uint32_t const reference = states.empty() ? 0 : states.front().reference;
                 std::string const name = std::string(which == Skill::Tailoring        ? "tailor"
                                                      : which == Skill::Leatherworking ? "leatherworker"
@@ -3502,14 +3700,13 @@ void CheckSessionClimb(RecipeIndex const& index, World const& facts)
                 std::cout << "  WPC29f: " << name << ": reference " << reference << ", without the climb "
                           << SessionRules::ReasonWord(control.reason) << " (" << ReasonWord(before.reason)
                           << "), with it " << SessionRules::ReasonWord(verdict.reason) << " ("
-                          << ReasonWord(after.reason) << ", queue " << after.queue.size() << ", craft " << queue.minutes
-                          << " min for " << queue.skillPoints << " points)\n";
-                Check(reference > 1 && control.reason == SessionRules::Reason::NothingPossible && !none.skill,
-                      "WPC29f control: " + name + " lags and gets no craft stop without the session's climb");
+                          << ReasonWord(after.reason) << ", queue " << after.queue.size() << ")\n";
+                Check(reference > 1 && control.reason == SessionRules::Reason::NothingPossible && !queued(before),
+                      "WPC29f control: " + name + " lags and queues no craft of the line without the climb");
                 // a poor bot whose climb buys what it does not carry (an alchemist's vials) is refused it: gold_short
-                bool const session = verdict.chosen && queue.skill == skill && queue.here && queue.skillPoints > 0.0f;
-                Check(session || (!money && after.reason == Reason::GoldShort),
-                      "WPC29f: " + name + " gets a craft session where it stands with the session's climb");
+                Check((verdict.reason == SessionRules::Reason::NothingPossible && queued(after)) ||
+                          (!money && after.reason == Reason::GoldShort),
+                      "WPC29f: " + name + " queues the line's crafts with the climb, and no session (EC42)");
                 Check(after.chosen == NONE || after.weighed[after.chosen].copper <= static_cast<double>(money),
                       "WPC29f: " + name + "'s chosen climb is one it can pay");
             }
@@ -3593,6 +3790,7 @@ int main(int argc, char** argv)
     CheckSupply();
     CheckKnownAboveSkill();
     CheckHand();
+    CheckAuctionRecipes();
     CheckAbilityGuard();
     CheckDropSources();
     CheckDependencies();
@@ -3600,6 +3798,7 @@ int main(int argc, char** argv)
     CheckProcessingClaims();
     CheckSaleClaim();
     CheckFirstLot();
+    CheckSaleAsks();
     CheckKeptReagent();
     CheckOtherLines();
     CheckSharedOthers();

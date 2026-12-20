@@ -63,11 +63,23 @@ inline std::string_view MoneySourceWord(bool lootOpen, std::string_view scopeWor
     return lootOpen ? std::string_view{"loot"} : scopeWord;
 }
 
-// Economy EC.7: the money a bot earns by its play: loot, a vendor sale, a quest reward. Mail money counts only as an
-// auction sale's (ItemWorthRules.h TakeSale); a trade, a returned bid, a refund, a gift or a GM's money is no income
+// Economy EC.7: every copper a bot receives is income (loot, the junk sold at loot, a vendor sale, a quest reward in
+// any action) except money that only comes back or is given: mail and auction money return a bid, a cancelled
+// auction or another character's mail (an auction sale's mail money counts by its note, ItemWorthRules.h TakeSale),
+// a trade is another character's money and a manager's scope (mgr_...) grants it
+inline constexpr std::string_view NOT_EARNED_WORDS[] = {"mail", "auction", "trade"};
+constexpr std::string_view GRANT_SCOPE_PREFIX = "mgr_";
+
 inline bool CountsAsIncome(std::string_view sourceWord)
 {
-    return sourceWord == "loot" || sourceWord == "vendor" || sourceWord == "quest";
+    if (sourceWord.starts_with(GRANT_SCOPE_PREFIX))
+        return false;
+
+    for (std::string_view const word : NOT_EARNED_WORDS)
+        if (sourceWord == word)
+            return false;
+
+    return true;
 }
 
 // The item StoreNewItem stored last on this thread, with its entry. The item hooks that follow StoreNewItem (loot,

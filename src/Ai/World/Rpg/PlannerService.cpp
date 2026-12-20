@@ -44,6 +44,7 @@
 #include "DungeonCatalog.h"
 #include "DungeonVisits.h"
 #include "DungeonWishRules.h"
+#include "EarnFeed.h"
 #include "EliteQuestRules.h"
 #include "EventLog.h"
 #include "FarTaste.h"
@@ -1441,7 +1442,8 @@ void LogStrength(Player* bot, GoalApply::BotGoals const& goals)
 // a session (a bot holding a profession): reason why none (SessionRules::ReasonWord), value the largest lag,
 // alternatives that line's skill and reference, ref its skill line (WPC29f). At its
 // start: reason lag or due, value the lag, alternatives the skill, its reference, the minutes it may run (working time
-// and walk) and its kind (lap, fish or craft) with the walk's minutes; ref the skill line. At its end: reason the end
+// and walk) and its kind (lap, fish or craft) with the walk's minutes, and for a catch-up trip (economy EC6b) its
+// `zone` (the lap's walk is then the trip's travel minutes); ref the skill line. At its end: reason the end
 // (GoalApply::SessionEndWord), value the skill points gained, alternatives the minutes it ran and the lag it was for;
 // ref the skill line
 constexpr char const* SESSION_WORD = "session";
@@ -1494,6 +1496,8 @@ void LogSessionStart(Player* bot, GoalApply::SessionRun const& run, Goals::Sessi
     alternatives.Add({"reference", static_cast<float>(run.reference)});
     alternatives.Add({"minutes", static_cast<float>(run.minutes)});
     alternatives.Add({SessionRules::KindWord(run.kind), static_cast<float>(plan.chosen.walkMinutes)});
+    if (plan.chosen.zone)
+        alternatives.Add({"zone", static_cast<float>(plan.chosen.zone)});
     WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Profession, SESSION_WORD,
                        SessionRules::ReasonWord(plan.verdict.reason), static_cast<float>(plan.verdict.lag),
                        alternatives, run.skill);
@@ -2426,71 +2430,51 @@ void FillErrandSeen(PlayerbotAI* botAI, Player* bot, PlannerIndexes const& index
     Goals::FillErrandInputs(situation, vendors, bags, runSpeed, ItemUsageValue::SmallestBagSize(bot));
     situation.bags.sellableSlots = sellable;
     situation.bags.earningHeld =
-        EarnRuns(botAI) && Gather::BagsTooFull(botAI->GetAiObjectContext()->GetValue<uint8>("bag space")->Get());
+        EarnRuns(botAI) && Gather::NoSlotFree(botAI->GetAiObjectContext()->GetValue<uint8>("bag space")->Get());
     situation.bags.minutesToNextStop = static_cast<float>(sPlayerbotAIConfig.WorldTravel.ErrandNextStopMinutes);
-    // The bot's own slot rates, which the errand trip prices its stops by: the planner offers no sale the trip refuses
+    // The bot's own slot rates, which the errand trip prices its stops by: the planner offers no sale the trip refuses.
+    // An income hour no money change closed closes at this read (economy EC38)
+    EarnFeed::OnRateRead(bot);
     situation.bags.ratesSet = true;
     situation.bags.rates = WorldTravel::CurrentRates(
         botAI->GetAiObjectContext()->GetValue<WorldTravel::SlotMeasure>("slot measure")->RefGet(),
         sPlayerbotAIConfig.WorldTravel.SlotBands[WorldTravel::LevelBand(bot->GetLevel())]);
 
+    // Economy EC42 (EC.12): a lagging line's town run, so the lag opens its trip itself: the errand start's own view of
+    // the run (TownRunSnapshot) and its rule (CraftTownOf, in Goals::CraftRunOf). In memory at the plan's fill, the
+    // trip start's reads and no more (the path, the recipe, the buy list and the market's offers per reagent, the
+    // nearest supply vendors, stations, mailboxes, bankers and auctioneers); a bot without a lagging line stops at the
+    // path's stretch. None for a sick bot or under a test's noprofession (the errand start drops the run's offers)
+    if (!sick && TestConstraints::ProfessionErrandsOffered(botAI->testConstraints))
+    {
+        WorldTravel::ErrandSnapshot run;
+        run.Rates = situation.bags.rates;
+        run.FreeSlots = WorldTravel::FreeGeneralSlots(bot);
+        run.SellableSlots = sellable;
+        if (NewRpgInternal::TownRunSnapshot(botAI, bot, indexes, reach, run))
+            situation.craftRun = Goals::CraftRunOf(run, {mapId, x, y, z}, runSpeed);
+    }
+
     // The craft queue (professions WR14b): the kept path's first doable queued craft at a station and the nearest
     // station of its focus within the errand walk. A craft without a station brings the errand trip nothing (it joins
-    // a trip made anyway); with none at a station queued it is a session's craft, done where the bot stands (WPC.26)
+    // a trip made anyway, or a lagging line's town run takes it: economy EC15a); no session crafts (economy EC42)
     float worthCopper = 0.0f;
-    std::optional<BankMail::CraftOrder> craft = BankMail::QueuedStationCraft(botAI, worthCopper);
-    bool const here = !craft;
-    SessionRules::Cause skipped = SessionRules::Cause::None;
-    if (here)
-    {
-        std::size_t at = 0;
-        craft = BankMail::QueuedCraft(botAI, 0, at, worthCopper, &skipped);
-    }
-    if (!goals || !goals->path)
+    std::optional<BankMail::CraftOrder> const craft = BankMail::QueuedStationCraft(botAI, worthCopper);
+    if (!goals || !goals->path || !craft)
         return;
-    if (!craft)
-    {
-        situation.craft.cause = SkillPath::QueueCause(*goals->path, skipped);
+    auto const station = [&](Service const& spot)
+    { return spot.focus == craft->focus && FarTaste::HomeService(spot.zoneId, bot->getRace(), bot->GetLevel()); };
+    std::vector<Nearby> const stations = indexes.NearestWhere(ServiceKind::Station, mapId, x, y, z, 1, station, reach);
+    if (stations.empty())
         return;
-    }
-    if (here)
-    {
-        situation.craft.here = true;
-        situation.craft.walkMinutes = 0.0f;
-        situation.craft.safe = true;
-    }
-    else
-    {
-        auto const station = [&](Service const& spot)
-        { return spot.focus == craft->focus && FarTaste::HomeService(spot.zoneId, bot->getRace(), bot->GetLevel()); };
-        std::vector<Nearby> const stations =
-            indexes.NearestWhere(ServiceKind::Station, mapId, x, y, z, 1, station, reach);
-        if (stations.empty())
-        {
-            situation.craft.cause = SessionRules::Cause::NoStation;
-            return;
-        }
-        situation.craft.walkMinutes = WorldTravel::WalkMinutes(stations.front().distance, runSpeed);
-        situation.craft.safe = sick && SafeWalk(bot, indexes, *sick, indexes.services[stations.front().index]);
-    }
+    situation.stationCraft.walkMinutes = WorldTravel::WalkMinutes(stations.front().distance, runSpeed);
+    situation.stationCraft.safe = sick && SafeWalk(bot, indexes, *sick, indexes.services[stations.front().index]);
     std::shared_ptr<Recipes::RecipeIndex const> const recipes = CurrentRecipeIndex();
     Recipes::Recipe const* recipe = recipes ? recipes->RecipeOf(craft->spell) : nullptr;
-    situation.craft.worth = static_cast<float>(SkillPath::QueueWorth(*goals->path));
-    situation.craft.minutes =
+    situation.stationCraft.worth = static_cast<float>(SkillPath::QueueWorth(*goals->path));
+    situation.stationCraft.minutes =
         recipe ? static_cast<float>(craft->casts * recipe->castMs) / static_cast<float>(MINUTE * IN_MILLISECONDS)
                : 0.0f;
-    // Profession coverage WPC29: the profession the queued craft raises and the points its casts are expected to give,
-    // a session's craft stop: a cast's chance falls in a straight line from 1 at its yellow to 0 at its grey [E], at
-    // most to the cap
-    if (recipe && recipe->skill)
-    {
-        situation.craft.skill = recipe->skill;
-        situation.craft.skillPoints =
-            SessionRules::CraftPoints(bot->GetSkillValue(recipe->skill), bot->GetMaxSkillValue(recipe->skill),
-                                      recipe->yellow, recipe->grey, craft->casts);
-    }
-    if (!situation.craft.skill || situation.craft.worth <= 0.0f)
-        situation.craft.cause = SessionRules::Cause::NoWorth;
 }
 
 // Strength SG7 (PLAN 3.3 rule 3): the walk in minutes to the nearest auctioneer of the bot's side within the errand
@@ -3526,7 +3510,7 @@ void OnStatusEnd(PlayerbotAI* botAI, StatusEnd::Outcome outcome, bool toIdle, ch
         LogStrengthEnd(botAI, *state.goals);       // strength SG7: a buy trip's end row
         GoalApply::NoteStrengthEnd(*state.goals);  // strength SG6: a strength goal's end, however it ends
         // WPC29: the session's goal ended by its executor; the next plan, without its mark, goes on with the quests
-        if (std::optional<GoalApply::SessionRun> const ended = GoalApply::NoteSessionEnd(*state.goals))
+        if (std::optional<GoalApply::SessionRun> const ended = GoalApply::NoteSessionEnd(*state.goals, toIdle))
         {
             LogSessionEnd(botAI, *ended, GoalApply::SessionEnd::LastStop);
             SituationChanged(botAI);
@@ -4527,7 +4511,7 @@ IdleStep OnIdle(PlayerbotAI* botAI, Player* bot, std::function<bool(uint32)> con
             NoteResumeNotStarted(bot, resumed, executor);
             LogStrengthEnd(botAI, goals);  // strength SG8: a strength goal that cannot go on ends here
             GoalApply::NoteStrengthEnd(goals);
-            if (std::optional<GoalApply::SessionRun> const ended = GoalApply::NoteSessionEnd(goals))  // WPC29
+            if (std::optional<GoalApply::SessionRun> const ended = GoalApply::NoteSessionEnd(goals, true))  // WPC29
             {
                 LogSessionEnd(botAI, *ended, GoalApply::SessionEnd::LastStop);
                 SituationChanged(botAI);

@@ -756,6 +756,16 @@ constexpr double WORTH_BIDDER_SHARE = 1.0 / 3.0;  // [E] the bots that bid their
 
 constexpr std::uint64_t SALT_BIDDER = 0x2C7F000000000000ull;
 constexpr std::uint64_t SALT_DEMAND = 0x93D1000000000000ull;
+constexpr std::uint64_t SALT_SPREAD = 0x4B1D000000000000ull;
+
+// The buyer's spread over near-equal lots at one visit (EC24, BandPick): a draw per bot, visit and item, no stored
+// state, so a line decided again after a refusal draws among the lots left as before
+inline BuyInput SpreadBuyer(BuyInput buyer, std::uint64_t bot, std::uint64_t visit, std::uint32_t item)
+{
+    buyer.spreadPercent = SPREAD_BAND_PERCENT;
+    buyer.spreadDraw = DrawShare(bot, SALT_SPREAD ^ (visit << 32) ^ item);
+    return buyer;
+}
 
 // Whether a line answers price against worth (AH.34): every line but the bag for full bags, which pays up to its
 // ceiling (AH.5), and the flipper's resale line, whose ceiling follows the price from below (AH.35), where the item's

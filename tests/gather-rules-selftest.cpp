@@ -34,10 +34,12 @@
 #include <limits>
 #include <map>
 #include <random>
+#include <set>
 #include <sstream>
 #include <string>
 #include <vector>
 
+#include "CatchUpRules.h"
 #include "GatherMemoryState.h"
 #include "GatherRules.h"
 #include "economy-cases.h"
@@ -76,6 +78,14 @@ void Check(bool ok, std::string const& what)
 }
 
 bool Near(double a, double b) { return std::abs(a - b) <= 1e-5 * std::max(1.0, std::abs(b)); }
+
+// Bags with this many free general slots (economy EC5: a take's room)
+Gather::Room Slots(std::uint32_t free)
+{
+    Gather::Room room;
+    room.freeSlots = free;
+    return room;
+}
 
 Gatherer BotWith(std::uint32_t herb, std::uint32_t mine, std::uint32_t skin)
 {
@@ -270,13 +280,13 @@ void HandCases()
     Hide hide;
     hide.creatureLevel = 10;
     hide.yields = {{2318, 1.5, 0, 0, 0}};
-    Check(!Gather::SkinPays(hide, BotWith(1, 1, 300), false, 4), "a worthless grey hide is not skinned");
+    Check(!Gather::SkinPays(hide, BotWith(1, 1, 300), false, Slots(4)), "a worthless grey hide is not skinned");
     hide.yields[0].vendorCopper = 15;
-    Check(Gather::SkinPays(hide, BotWith(1, 1, 300), false, 4), "a hide that sells is skinned");
-    Check(!Gather::SkinPays(hide, BotWith(1, 1, 300), true, 4), "never in a fight");
-    Check(!Gather::SkinPays(hide, BotWith(1, 1, 300), false, 0), "never without room");
+    Check(Gather::SkinPays(hide, BotWith(1, 1, 300), false, Slots(4)), "a hide that sells is skinned");
+    Check(!Gather::SkinPays(hide, BotWith(1, 1, 300), true, Slots(4)), "never in a fight");
+    Check(!Gather::SkinPays(hide, BotWith(1, 1, 300), false, Slots(0)), "never without room");
     hide.creatureLevel = 40;
-    Check(!Gather::SkinPays(hide, BotWith(1, 1, 100), false, 4), "never above the skill");
+    Check(!Gather::SkinPays(hide, BotWith(1, 1, 100), false, Slots(4)), "never above the skill");
 
     // A circuit: a small square is walked once, a large ring at a fast pace laps
     Point const anchor{0.0f, 0.0f, 0.0f};
@@ -336,21 +346,21 @@ void PassCases()
     Hide hide;
     hide.creatureLevel = 10;
     hide.yields = {{2318, 1.5, 0, 15, 0}};
-    Check(Gather::JudgeHide(hide, maxed, false, 4).take, "judge: a hide that sells is skinned");
-    Gather::Verdict const fight = Gather::JudgeHide(hide, maxed, true, 4);
+    Check(Gather::JudgeHide(hide, maxed, false, Slots(4)).take, "judge: a hide that sells is skinned");
+    Gather::Verdict const fight = Gather::JudgeHide(hide, maxed, true, Slots(4));
     Check(!fight.take && fight.cause == PassCause::Fight, "judge: no hide in a fight, and no pass (judged after)");
-    Check(Gather::JudgeHide(hide, maxed, false, 0).cause == PassCause::NoRoom, "judge: no room is no pass");
+    Check(Gather::JudgeHide(hide, maxed, false, Slots(0)).cause == PassCause::NoRoom, "judge: no room is no pass");
     Hide tough = hide;
     tough.creatureLevel = 60;
-    Check(Gather::JudgeHide(tough, BotWith(1, 1, 1), false, 4).cause == PassCause::AboveSkill,
+    Check(Gather::JudgeHide(tough, BotWith(1, 1, 1), false, Slots(4)).cause == PassCause::AboveSkill,
           "judge: a hide above the skill is no pass, counted above the skill");
-    Check(Gather::JudgeHide(hide, herbalist, true, 4).cause == PassCause::None,
+    Check(Gather::JudgeHide(hide, herbalist, true, Slots(4)).cause == PassCause::None,
           "judge: control: a bot without skinning has no cause, in a fight too");
     hide.yields[0].vendorCopper = 0;
-    Check(Gather::JudgeHide(hide, maxed, false, 4).cause == PassCause::NotWorthIt,
+    Check(Gather::JudgeHide(hide, maxed, false, Slots(4)).cause == PassCause::NotWorthIt,
           "judge: a worthless hide is not worth it");
     hide.risk.levelsAbove = 15.0f;
-    Check(Gather::JudgeHide(hide, maxed, false, 4).cause == PassCause::TooDangerous,
+    Check(Gather::JudgeHide(hide, maxed, false, Slots(4)).cause == PassCause::TooDangerous,
           "judge: a hide among creatures far above is too dangerous");
 
     auto const total = [](Gather::PassTally const& tally) { return tally.Passed(); };
@@ -383,6 +393,22 @@ void PassCases()
     Check(total(lets) == 0, "ring: what is let through or no pass counts no pass");
     Check(lets.Of(PassCause::None) == 1 && lets.WithinReach() == 1,
           "ring: let through and never taken counts untaken; a target not the bot's counts nothing (WPC29d)");
+    // Economy EC7: a hide another skinned first is a race lost, judged again as not the bot's (GatherPassBy
+    // ForgetSkinnedByOther): it counts nothing on the skinning line; control: the hide left as let through is untaken
+    std::size_t const skinLine = Gather::PassLine(Gather::SKINNING);
+    Gather::Passes race;
+    race.Judge(13, pays, 0.0f, Gather::SKINNING);
+    race.Judge(14, pays, 0.0f, Gather::SKINNING);
+    race.Judge(13, Gather::Verdict{}, 0.0f, Gather::SKINNING);
+    Gather::PassTally const raced = race.Flush();
+    Check(raced.Of(PassCause::None) == 1 && raced.WithinReach() == 1 &&
+              raced.lines[skinLine].Of(PassCause::None) == 1 && raced.lines[skinLine].WithinReach() == 1,
+          "ring: a hide another skinned first counts nothing; the one left let through counts untaken (EC7)");
+    Gather::Passes kept;
+    kept.Judge(13, pays, 0.0f, Gather::SKINNING);
+    kept.Judge(14, pays, 0.0f, Gather::SKINNING);
+    Check(kept.Flush().lines[skinLine].Of(PassCause::None) == 2,
+          "ring: control: both hides left as let through count untaken (EC7)");
     Gather::Passes causes;
     causes.Judge(9, {false, PassCause::Fight, 0.0}, 0.0f);
     causes.Judge(9, pass, 0.0f);
@@ -404,7 +430,7 @@ void PassCases()
     Gather::Verdict const mineAbove = Gather::JudgeNode({high, 4.0f}, BotWith(1, 1, 1));
     Gather::Verdict const herbAbove = Gather::JudgeNode({herbHigh, 4.0f}, BotWith(1, 300, 1));
     Gather::Verdict const herbTaken = Gather::JudgeNode({herbHigh, 4.0f}, BotWith(300, 1, 1));
-    Gather::Verdict const noRoom = Gather::JudgeHide(hide, maxed, false, 0);
+    Gather::Verdict const noRoom = Gather::JudgeHide(hide, maxed, false, Slots(0));
     auto const judgeAll = [&](Gather::Passes& ring, bool lines)
     {
         auto const skillOf = [lines](std::uint16_t skill) { return lines ? skill : std::uint16_t{0}; };
@@ -565,7 +591,7 @@ void Search()
         hide.creatureLevel = static_cast<std::uint32_t>(1 + skillPick(rng) % 80);
         std::uint32_t const price = unit(rng) < 0.4f ? 0u : static_cast<std::uint32_t>(unit(rng) * 500.0f);
         hide.yields = {{4304, 1.0 + unit(rng), 0, price, 0}};
-        bool const skin = Gather::SkinPays(hide, bot, unit(rng) < 0.1f, unit(rng) < 0.1f ? 0u : 3u);
+        bool const skin = Gather::SkinPays(hide, bot, unit(rng) < 0.1f, Slots(unit(rng) < 0.1f ? 0u : 3u));
         skin ? ++skins : ++leaves;
         Gather::SkillValue const* skinning = bot.Find(SKINNING);
         std::uint32_t const skinValue = skinning ? skinning->value : 0;
@@ -1734,7 +1760,9 @@ void MarketSearch()
         listed += std::any_of(b.yields.begin(), b.yields.end(), [](Yield const& yield) { return yield.otherCopper; });
         Hide const hideA{20, a.yields, {}};
         Hide const hideB{20, b.yields, {}};
-        hideFell += Gather::JudgeHide(hideB, bot, false, 1).net < Gather::JudgeHide(hideA, bot, false, 1).net ? 1 : 0;
+        hideFell +=
+            Gather::JudgeHide(hideB, bot, false, Slots(1)).net < Gather::JudgeHide(hideA, bot, false, Slots(1)).net ? 1
+                                                                                                                    : 0;
         caught += flat(b.yields, bot.rates) < flat(a.yields, bot.rates) ||
                           flat(a.yields, bot.rates) < flat(none.yields, bot.rates)
                       ? 1
@@ -2498,6 +2526,641 @@ void DangerCases()
           "block time after the next refusal");
 }
 
+// Economy EC5 (DECISIONS EC.11): room for a single take. The rule invariants take the rule as an argument, so each has
+// a negative control: a broken rule fails it
+using RoomRule = Gather::RoomFor (*)(Gather::Room const&, double);
+using Gather::RoomFor;
+
+// Full bags that may push out an item of this worth
+Gather::Room FullBags(std::uint32_t victimWorth, std::uint32_t marginPercent, bool inInstance = false)
+{
+    Gather::Room room;
+    room.pushOut = {true, inInstance, victimWorth, marginPercent};
+    return room;
+}
+
+// (1) a take that stacks is never refused for room, whatever the bags and the take's worth
+bool StacksNeverRefused(RoomRule rule)
+{
+    std::mt19937 rng(SEED + 5);
+    std::uniform_int_distribution<std::uint32_t> slots(0, 2);
+    std::uniform_int_distribution<std::uint32_t> worth(0, 5000);
+    for (int at = 0; at < 2000; ++at)
+    {
+        Gather::Room room = FullBags(worth(rng), worth(rng) % 200, at % 3 == 0);
+        room.pushOut.may = at % 2 == 0;
+        room.freeSlots = slots(rng);
+        room.stacks = true;
+        if (rule(room, static_cast<double>(worth(rng))) == RoomFor::None)
+            return false;
+    }
+    return true;
+}
+
+// (2) a take never pushes out an item worth more than it: a push-out's take beats the item, in the world by the
+// margin; vacuous without any push-out
+bool NeverPushesOutWorthier(RoomRule rule)
+{
+    std::mt19937 rng(SEED + 6);
+    std::uniform_int_distribution<std::uint32_t> victim(0, 5000);
+    std::uniform_int_distribution<std::uint32_t> margin(0, 200);
+    std::uniform_real_distribution<double> worth(0.0, 9000.0);
+    int pushes = 0;
+    for (int at = 0; at < 4000; ++at)
+    {
+        Gather::Room const room = FullBags(victim(rng), margin(rng), at % 4 == 0);
+        double const take = worth(rng);
+        if (rule(room, take) != RoomFor::PushOut)
+            continue;
+        ++pushes;
+        double const needed = room.pushOut.inInstance
+                                  ? room.pushOut.victimWorth
+                                  : room.pushOut.victimWorth * (100.0 + room.pushOut.marginPercent) / 100.0;
+        if (!(take > needed))
+            return false;
+    }
+    return pushes > 0;
+}
+
+// (3) a take worth no more than the lowest-worth item held is refused (no_room)
+bool RefusesLesserTake(RoomRule rule)
+{
+    std::mt19937 rng(SEED + 7);
+    std::uniform_int_distribution<std::uint32_t> victim(1, 5000);
+    std::uniform_real_distribution<double> share(0.0, 1.0);
+    for (int at = 0; at < 2000; ++at)
+    {
+        Gather::Room const room = FullBags(victim(rng), at % 100, at % 5 == 0);
+        if (rule(room, share(rng) * room.pushOut.victimWorth) != RoomFor::None)
+            return false;
+    }
+    return true;
+}
+
+// Negative controls: a rule that does not see a held stack, and one that pushes out whatever the worth
+RoomFor IgnoresStacks(Gather::Room const& room, double worth)
+{
+    Gather::Room blind = room;
+    blind.stacks = false;
+    return Gather::TakeRoom(blind, worth);
+}
+
+RoomFor PushesAnything(Gather::Room const& room, double worth)
+{
+    if (!room.stacks && !room.freeSlots && room.pushOut.may)
+        return RoomFor::PushOut;
+    return Gather::TakeRoom(room, worth);
+}
+
+void RoomCases()
+{
+    Check(StacksNeverRefused(&Gather::TakeRoom), "room: a take that stacks is never refused for room");
+    Check(!StacksNeverRefused(&IgnoresStacks), "room: control: a rule blind to held stacks fails the stack invariant");
+    Check(NeverPushesOutWorthier(&Gather::TakeRoom), "room: a take never pushes out an item worth more than it");
+    Check(!NeverPushesOutWorthier(&PushesAnything),
+          "room: control: a rule that pushes out anything fails the worth invariant");
+    Check(RefusesLesserTake(&Gather::TakeRoom), "room: a take worth less than every item held is refused");
+    Check(!RefusesLesserTake(&PushesAnything), "room: control: a rule that pushes out anything takes the lesser take");
+
+    // One free slot is room at any bag fill: the fill limit is the lap's alone
+    Check(Gather::TakeRoom(Slots(1), 0.0) == RoomFor::Slot, "room: one free slot takes even a worthless take");
+    Check(Gather::TakeRoom(Slots(0), 1.0e6) == RoomFor::None, "room: full bags that may push out nothing refuse");
+    Check(Gather::BagsTooFull(Gather::BagUsedPercent(16, 3)) && !Gather::NoSlotFree(Gather::BagUsedPercent(16, 3)),
+          "room: 81 % is above the lap's limit, yet a slot is free");
+    Check(Gather::NoSlotFree(Gather::BagUsedPercent(96, 0)) && !Gather::NoSlotFree(Gather::BagUsedPercent(150, 1)),
+          "room: no slot free reads 100 %, one free slot of 150 does not");
+    Check(Gather::TakeRoom(FullBags(100, 50), 151.0) == RoomFor::PushOut &&
+              Gather::TakeRoom(FullBags(100, 50), 150.0) == RoomFor::None &&
+              Gather::TakeRoom(FullBags(100, 50, true), 101.0) == RoomFor::PushOut,
+          "room: the take beats the item by the margin in the world, by any amount in an instance");
+    Gather::Room priceless = FullBags(WorldTravel::WORTH_PRICELESS, 0, true);
+    Check(Gather::TakeRoom(priceless, 1.0e12) == RoomFor::None, "room: a priceless item is never pushed out");
+
+    // The skill point counts: a hide below the cap beats an item that the same hide at the cap does not
+    Hide hide;
+    hide.creatureLevel = 10;
+    hide.yields = {{2318, 1.0, 0, 15, 0}};
+    Gatherer const capped = BotWith(1, 1, 300);
+    Gatherer learner = BotWith(1, 1, 1);
+    learner.skills[2].max = 75;
+    double const cappedWorth = Gather::HideWorth(hide, capped);
+    double const learnerWorth = Gather::HideWorth(hide, learner);
+    auto const lowest = static_cast<std::uint32_t>(std::ceil(cappedWorth)) + 1;
+    Check(learnerWorth * 100.0 > lowest * 150.0,
+          "room: the learner's skill point lifts the hide by half above the capped hide (" +
+              std::to_string(cappedWorth) + " -> " + std::to_string(learnerWorth) + ")");
+    Gather::Room const full = FullBags(lowest, 50);
+    Check(Gather::JudgeHide(hide, capped, false, full).cause == Gather::PassCause::NoRoom &&
+              !Gather::SkinPays(hide, capped, false, full),
+          "room: a hide without a skill point, worth less than every item held, is no room");
+    Check(Gather::JudgeHide(hide, learner, false, full).take, "room: the same hide with a skill point pushes out");
+    Check(Gather::JudgeHide(hide, learner, false, FullBags(1000000, 50)).cause == Gather::PassCause::NoRoom,
+          "room: the hide never pushes out an item worth more than it with its skill point");
+    Gather::Room stack;
+    stack.stacks = true;
+    Check(Gather::JudgeHide(hide, capped, false, stack).take, "room: a hide that stacks onto a held one is skinned");
+
+    // A node's take: its material and its skill point, as the pass-by gate reads it (GatherPassBy::TakeWorth)
+    Node herb;
+    herb.skill = HERBALISM;
+    herb.required = 1;
+    herb.yields = {{2447, 1.0, 0, 10, 0}};
+    Gatherer herbalist = BotWith(1, 1, 1);
+    herbalist.skills[0].max = 75;
+    double const capWorth = Gather::NodeWorth(herb, BotWith(300, 1, 1));
+    double const herbWorth = Gather::NodeWorth(herb, herbalist);
+    auto const junk = static_cast<std::uint32_t>(std::floor(capWorth / 2.0));
+    Check(Gather::TakeRoom(FullBags(junk, 50), capWorth) == RoomFor::PushOut,
+          "room: a node's take pushes out junk worth a third of it");
+    auto const worthier = static_cast<std::uint32_t>(std::ceil(herbWorth)) + 1;
+    Check(Gather::TakeRoom(FullBags(worthier, 50), herbWorth) == RoomFor::None,
+          "room: a node's take, skill point and all, pushes out nothing worth more");
+}
+
+// ---- Economy EC6a: the catch-up trip (CatchUpRules.h) ----
+namespace
+{
+using CatchUp::Spot;
+using CatchUp::Tier;
+constexpr std::uint32_t HOME = 10;    // the bot's zone
+constexpr std::uint32_t PLAYED = 20;  // a zone it plays
+constexpr float RUN = 7.0f;           // yards per second
+
+SessionRules::SkillState LineAt(std::uint16_t skill, std::uint32_t value, std::uint32_t reference)
+{
+    SessionRules::SkillState line;
+    line.skill = skill;
+    line.value = value;
+    line.max = 75;
+    line.reference = reference;
+    line.nodesAboveShare = value < reference ? 1.0f : 0.0f;
+    return line;
+}
+
+Spot SpotAt(std::uint16_t skill, std::uint32_t required, std::uint32_t zone, float x, std::uint32_t map = 0)
+{
+    Spot spot;
+    spot.skill = skill;
+    spot.required = required;
+    spot.zone = zone;
+    spot.map = map;
+    spot.at = {x, 0.0f, 0.0f};
+    return spot;
+}
+
+CatchUp::Input TrappedMiner()
+{
+    CatchUp::Input in;
+    in.zone = HOME;
+    in.played = {PLAYED};
+    in.lines = {LineAt(MINING, 1, 70)};
+    in.runSpeed = RUN;
+    in.spots = {SpotAt(MINING, 65, HOME, 500.0f)};  // its zone's veins all ask 65
+    return in;
+}
+
+CatchUp::Plan const* PlanOf(std::vector<CatchUp::Plan> const& plans, std::uint16_t skill)
+{
+    for (CatchUp::Plan const& plan : plans)
+        if (plan.skill == skill)
+            return &plan;
+    return nullptr;
+}
+
+void TripCases()
+{
+    // 1. trapped, an easier zone in reach: a trip there, its travel the straight yards at the run speed
+    CatchUp::Input trapped = TrappedMiner();
+    trapped.spots.push_back(SpotAt(MINING, 1, 30, 3000.0f));
+    std::vector<CatchUp::Plan> plans = CatchUp::Plans(trapped);
+    CatchUp::Plan const* trip = PlanOf(plans, MINING);
+    Check(trip && trip->cause == SessionRules::Cause::None && trip->zone == 30 && trip->tier == Tier::Nearest &&
+              std::fabs(trip->travelMinutes - 3000.0 / RUN / 60.0) < 1e-6 && trip->expectedPoints > 0.0,
+          "EC6a 1: a trapped miner gets a trip to the easier zone, travel > 0");
+    CatchUp::Input even = trapped;
+    even.lines = {LineAt(MINING, 70, 70)};
+    SessionRules::SessionInput none;
+    none.ordersSinceSession = 10;
+    none.skills = even.lines;
+    Check(CatchUp::Plans(even).empty() && SessionRules::Decide(none).reason == SessionRules::Reason::AtReference,
+          "EC6a 1 control: at the reference no trip, at_reference");
+    // 2. no zone fits the skill: no_zone; a node at the skill in a played zone: a trip
+    plans = CatchUp::Plans(TrappedMiner());
+    Check(plans.size() == 1 && plans[0].cause == SessionRules::Cause::NoZone, "EC6a 2: no zone fits: no_zone");
+    CatchUp::Input withPlayed = TrappedMiner();
+    withPlayed.spots.push_back(SpotAt(MINING, 1, PLAYED, 4000.0f));
+    plans = CatchUp::Plans(withPlayed);
+    Check(plans.size() == 1 && plans[0].cause == SessionRules::Cause::None && plans[0].zone == PLAYED &&
+              plans[0].tier == Tier::Played,
+          "EC6a 2 control: one node at the skill in a played zone: a trip there");
+    // 3. a line that does not lag gets none (the lagging one beside it still does)
+    CatchUp::Input mixed = withPlayed;
+    mixed.lines.push_back(LineAt(HERBALISM, 50, 50));
+    mixed.spots.push_back(SpotAt(HERBALISM, 1, PLAYED, 100.0f));
+    plans = CatchUp::Plans(mixed);
+    Check(plans.size() == 1 && !PlanOf(plans, HERBALISM), "EC6a 3: a line that does not lag gets no trip");
+    // 4. the bound: a zone past TRIP_TRAVEL_MINUTES is not chosen, a nearer one is; a route dearer than the straight
+    // line counts, and the searches stop at TRIP_SEARCHES
+    double const boundYards = SessionRules::TRIP_TRAVEL_MINUTES * 60.0 * RUN;
+    CatchUp::Input bounded = TrappedMiner();
+    bounded.spots.push_back(SpotAt(MINING, 1, 31, static_cast<float>(boundYards + 300.0)));
+    plans = CatchUp::Plans(bounded);
+    Check(plans.size() == 1 && plans[0].cause == SessionRules::Cause::NoZone, "EC6a 4: a zone past the bound: none");
+    bounded.spots.push_back(SpotAt(MINING, 1, 32, static_cast<float>(boundYards - 300.0)));
+    plans = CatchUp::Plans(bounded);
+    Check(plans.size() == 1 && plans[0].zone == 32 && plans[0].travelMinutes <= SessionRules::TRIP_TRAVEL_MINUTES,
+          "EC6a 4 control: the nearer zone within the bound is chosen");
+    CatchUp::Input routed = bounded;
+    routed.travel = [](Spot const& spot) { return std::fabs(spot.at.x) * 1.2 / RUN / 60.0; };
+    plans = CatchUp::Plans(routed);
+    Check(plans.size() == 1 && plans[0].cause == SessionRules::Cause::NoZone,
+          "EC6a 4: a route 1.2 x the straight line past the bound is no trip");
+    std::size_t asked = 0;
+    CatchUp::Input noWay = TrappedMiner();
+    for (std::uint32_t zone = 40; zone < 46; ++zone)
+        noWay.spots.push_back(SpotAt(MINING, 1, zone, 1000.0f + 100.0f * static_cast<float>(zone)));
+    noWay.travel = [&asked](Spot const&)
+    {
+        ++asked;
+        return -1.0;
+    };
+    plans = CatchUp::Plans(noWay);
+    Check(plans.size() == 1 && plans[0].cause == SessionRules::Cause::NoZone && asked == CatchUp::TRIP_SEARCHES,
+          "EC6a 4: no way to any spot: no_zone after TRIP_SEARCHES searches");
+    // 5. two lagging lines: two trips; one lagging: one
+    CatchUp::Input both = withPlayed;
+    both.lines.push_back(LineAt(HERBALISM, 1, 60));
+    both.spots.push_back(SpotAt(HERBALISM, 1, 33, 2000.0f));
+    plans = CatchUp::Plans(both);
+    Check(plans.size() == 2 && PlanOf(plans, MINING) && PlanOf(plans, HERBALISM) &&
+              PlanOf(plans, HERBALISM)->zone == 33 && PlanOf(plans, MINING)->zone == PLAYED,
+          "EC6a 5: two lagging lines get two trips, each its own zone");
+    both.lines[1] = LineAt(HERBALISM, 60, 60);
+    Check(CatchUp::Plans(both).size() == 1, "EC6a 5 control: one lagging line, one trip");
+    // 5b. a circuit's option per line: the line's skill, not its first stop's
+    Gatherer const two = BotWith(20, 20, 0);
+    std::vector<Node> const mixedNodes = {NodeAt(1, MINING, 1, 10.0f, 0.0f, 300, 1.0f, 10),
+                                          NodeAt(2, HERBALISM, 1, 20.0f, 0.0f, 300, 1.0f, 10)};
+    Circuit const circuit = Gather::BuildCircuit({0.0f, 0.0f, 0.0f}, mixedNodes, two);
+    Planner::Goals::GatherNode const herbs = Gather::CircuitOption(circuit, mixedNodes, two, 0, HERBALISM);
+    Planner::Goals::GatherNode const mines = Gather::CircuitOption(circuit, mixedNodes, two, 0, MINING);
+    Planner::Goals::GatherNode const first = Gather::CircuitOption(circuit, mixedNodes, two, 0);
+    Check(circuit.stops.size() == 2 && herbs.skill == HERBALISM && mines.skill == MINING && herbs.required == 1 &&
+              herbs.skillPoints > 0.0f && herbs.skillPoints < first.skillPoints,
+          "EC6a 5: a circuit gives each line its own option, its points the line's alone");
+    // EC6b (EC6a review): with a line given, the target and place are the line's first usable stop; a line with no
+    // stop in the circuit is no option (control: without a line the first stop names it)
+    std::uint32_t const herbKey = 2;
+    std::uint32_t const mineKey = 1;
+    Gatherer const herbsOnly = BotWith(20, 0, 0);
+    Planner::Goals::GatherNode const noMines = Gather::CircuitOption(circuit, mixedNodes, herbsOnly, 0, MINING);
+    Check(herbs.id == herbKey && herbs.place.x == 20.0f && mines.id == mineKey && mines.place.x == 10.0f &&
+              noMines.id == 0 && (first.id == herbKey || first.id == mineKey),
+          "EC6b: a line's option takes its target and place from the line's stops only; none without one (herbs " +
+              std::to_string(herbs.id) + ", mines " + std::to_string(mines.id) + ", none " +
+              std::to_string(noMines.id) + ")");
+    // EC6b review: the executor runs a circuit only when its first stop is the goal's target (PlannerService.cpp
+    // StartGoal), so a line's option walks its circuit from its own first stop; the circuit's stops all kept. Mutant:
+    // the circuit's order unrotated (one of the two lines then starts at the other's stop)
+    auto const startsAtTarget = [&circuit](Planner::Goals::GatherNode const& option)
+    {
+        return !option.stops.empty() && option.stops.front() == option.id &&
+               option.stops.size() == circuit.stops.size() &&
+               std::is_permutation(option.stops.begin(), option.stops.end(), circuit.stops.begin());
+    };
+    Check(startsAtTarget(herbs) && startsAtTarget(mines) && startsAtTarget(first),
+          "EC6b review: each line's option starts its circuit at its target (herbs first " +
+              std::to_string(herbs.stops.empty() ? 0 : herbs.stops.front()) + ", mines first " +
+              std::to_string(mines.stops.empty() ? 0 : mines.stops.front()) + ")");
+    std::uint16_t const firstStop = circuit.stops.empty() ? 0 : (circuit.stops[0] == 1 ? MINING : HERBALISM);
+    Check(first.skill == firstStop && first.skill != (firstStop == MINING ? HERBALISM : MINING),
+          "EC6a 5 control: without a line one option, named by its first stop's skill");
+    // EC6b review (NOTE): a skinning trip's circuit is creature stops alone, and BuildCircuit keeps creature stops only
+    // when one gives a material the skill path wants or the bot is short of gold. What the rule does: a level-25
+    // skinner at skill 1 with gold whose path wants no hide (no leatherworking) gets no circuit at the trip's place,
+    // so no trip (OfferTrips: no option, cause no_zone); short of gold it gets one, and so does a skinner whose path
+    // wants the hide (controls). An open design point for the planner (NOTES), not widened here
+    Yield const hide{2318, 1.0, 0, 15, 15};         // item, per kill, the path's copper (none), vendor, market
+    Yield const wantedHide{2318, 1.0, 40, 15, 15};  // the path pays 40 copper a hide (a leatherworker's)
+    std::vector<Node> const beasts = {CreatureAt(0x80000001u, 30.0f, 0.0f, 8, 9, 100.0f, {}, {hide}),
+                                      CreatureAt(0x80000002u, 60.0f, 0.0f, 8, 9, 100.0f, {}, {hide})};
+    std::vector<Node> wantedBeasts = beasts;
+    for (Node& node : wantedBeasts)
+        node.creature.hide = {wantedHide};
+    float const stay = static_cast<float>(SessionRules::TRIP_STAY_MINUTES);
+    auto const skinTrip = [stay](std::vector<Node> const& nodes, Gatherer const& bot)
+    {
+        Circuit const trip = Gather::BuildCircuit({0.0f, 0.0f, 0.0f}, nodes, bot, Gather::CIRCUIT_YARDS, stay);
+        return Gather::CircuitOption(trip, nodes, bot, 0, SKINNING);
+    };
+    Planner::Goals::GatherNode const rich = skinTrip(beasts, FighterWith(25, 0, 1, false));
+    Planner::Goals::GatherNode const poor = skinTrip(beasts, FighterWith(25, 0, 1, true));
+    Planner::Goals::GatherNode const leather = skinTrip(wantedBeasts, FighterWith(25, 0, 1, false));
+    Check(rich.id == 0 && poor.id != 0 && poor.skillPoints > 0.0f && leather.id != 0,
+          "EC6b review: a skinner with gold and no path use for hides gets no trip circuit (id " +
+              std::to_string(rich.id) + "); short of gold (" + std::to_string(poor.id) + ") or wanting the hide (" +
+              std::to_string(leather.id) + ") it gets one (controls)");
+    // EC6b run 4 (Cenelor, skill 1, short of gold): the skinning trip's stops were troggs and spiders without a hide,
+    // 15 kills and no skin. A skinning line's stops keep only kinds skinnable at the skill: a beast without a hide and
+    // a level-11 beast (asks 10) go, a level-9 beast stays (control); at skill 10 the level-11 beast stays (control)
+    std::vector<Node> lineStops = {CreatureAt(0x80000011u, 30.0f, 0.0f, 11, 12, 100.0f, {}, {}),
+                                   CreatureAt(0x80000012u, 40.0f, 0.0f, 10, 11, 100.0f, {}, {hide}),
+                                   CreatureAt(0x80000013u, 50.0f, 0.0f, 8, 9, 100.0f, {}, {hide})};
+    std::vector<Node> atOne = lineStops;
+    Gather::KeepSkinnableAtSkill(atOne, FighterWith(25, 0, 1, true));
+    std::vector<Node> atTen = lineStops;
+    Gather::KeepSkinnableAtSkill(atTen, FighterWith(25, 0, 10, true));
+    Check(atOne.size() == 1 && atOne[0].id == 0x80000013u && atTen.size() == 2 && atTen[0].id == 0x80000012u,
+          "EC6b run 4: a skinning line's stops keep the kinds skinnable at the skill (skill 1: " +
+              std::to_string(atOne.size()) + " of 3, the level-9 beast; skill 10: " + std::to_string(atTen.size()) +
+              ", the level-11 beast too); no hide never stays");
+    // 6. tier order: the bot's zone (past the lap's radius) beats a played zone beats the nearest zone
+    CatchUp::Input tiers = TrappedMiner();
+    tiers.spots = {SpotAt(MINING, 1, HOME, 2500.0f), SpotAt(MINING, 1, PLAYED, 1500.0f), SpotAt(MINING, 1, 34, 600.0f)};
+    plans = CatchUp::Plans(tiers);
+    Check(plans.size() == 1 && plans[0].tier == Tier::Zone && plans[0].zone == HOME,
+          "EC6a 6: a node in its own zone past the lap's radius comes first");
+    tiers.spots.erase(tiers.spots.begin());
+    plans = CatchUp::Plans(tiers);
+    Check(plans.size() == 1 && plans[0].tier == Tier::Played, "EC6a 6: then a played zone, though farther");
+    tiers.spots.erase(tiers.spots.begin());
+    plans = CatchUp::Plans(tiers);
+    Check(plans.size() == 1 && plans[0].tier == Tier::Nearest && plans[0].zone == 34, "EC6a 6: then the nearest zone");
+    // 7. only the bot's map: the gather status ends map_changed on a trip that changes map
+    CatchUp::Input otherMap = TrappedMiner();
+    otherMap.spots.push_back(SpotAt(MINING, 1, 35, 100.0f, 1));
+    Check(CatchUp::Plans(otherMap)[0].cause == SessionRules::Cause::NoZone, "EC6a 7: a spot on another map: no trip");
+    otherMap.spots.back().map = 0;
+    Check(CatchUp::Plans(otherMap)[0].zone == 35, "EC6a 7 control: the same spot on its map: a trip");
+    // 8. a grey spot gives no point: no trip there
+    CatchUp::Input grey = TrappedMiner();
+    grey.lines = {LineAt(MINING, 150, 175)};
+    grey.lines[0].max = 225;
+    grey.spots = {SpotAt(MINING, 1, 36, 100.0f)};
+    Check(CatchUp::Plans(grey)[0].cause == SessionRules::Cause::NoZone, "EC6a 8: a grey vein is no trip");
+    grey.spots.push_back(SpotAt(MINING, 125, 37, 900.0f));
+    Check(CatchUp::Plans(grey)[0].zone == 37, "EC6a 8 control: an iron vein at 150 is");
+    // 9. the session takes the trip: its travel counts, past the 6-minute walk limit
+    SessionRules::SessionInput session;
+    session.ordersSinceSession = 10;
+    session.skills = trapped.lines;
+    for (CatchUp::Plan const& plan : CatchUp::Plans(trapped))
+        session.candidates.push_back(CatchUp::CandidateOf(plan));
+    SessionRules::SessionVerdict const verdict = SessionRules::Decide(session);
+    Check(verdict.chosen && session.candidates[0].walkMinutes > SessionRules::WALK_LIMIT_MINUTES &&
+              session.candidates[0].zone == 30,
+          "EC6a 9: the session chooses the trip past the 6-minute walk limit");
+}
+
+// A seeded search: a trip's travel never exceeds the bound, its points never the lag or the room, only usable spots
+// of the bot's map are taken (the trip's spot is one of the input's on the bot's map), and the same input gives the
+// same plans, field by field. Control: the nearest usable spot without the bound must be caught by the same checker
+bool TripHolds(CatchUp::Input const& in, std::vector<CatchUp::Plan> const& plans)
+{
+    for (CatchUp::Plan const& plan : plans)
+    {
+        if (plan.cause != SessionRules::Cause::None)
+            continue;
+        SessionRules::SkillState const* line = nullptr;
+        for (SessionRules::SkillState const& held : in.lines)
+            if (held.skill == plan.skill)
+                line = &held;
+        bool const onMap = std::any_of(in.spots.begin(), in.spots.end(),
+                                       [&](Spot const& spot)
+                                       {
+                                           return spot.map == in.map && spot.zone == plan.zone &&
+                                                  spot.skill == plan.skill && spot.required == plan.required &&
+                                                  spot.at.x == plan.at.x && spot.at.y == plan.at.y;
+                                       });
+        if (!line || !onMap || plan.travelMinutes > SessionRules::TRIP_TRAVEL_MINUTES || plan.travelMinutes < 0.0 ||
+            plan.required > line->value ||
+            plan.expectedPoints > static_cast<double>(SessionRules::Lag(line->reference, line->value)) + 1e-9)
+            return false;
+    }
+    return true;
+}
+
+void TripSearch()
+{
+    std::mt19937 rng(SEED + 6);
+    auto roll = [&](std::uint32_t n) { return static_cast<std::uint32_t>(rng() % n); };
+    int broken = 0;
+    int caught = 0;
+    for (int world = 0; world < WORLDS; ++world)
+    {
+        CatchUp::Input in;
+        in.zone = HOME;
+        in.played = {PLAYED, PLAYED + 1};
+        in.runSpeed = RUN;
+        for (std::uint16_t const skill : {HERBALISM, MINING, SKINNING})
+            if (roll(2))
+                in.lines.push_back(LineAt(skill, 1 + roll(70), 1 + roll(75)));
+        for (std::uint32_t at = roll(12); at > 0; --at)
+        {
+            std::uint16_t const skills[] = {HERBALISM, MINING, SKINNING};
+            Spot spot =
+                SpotAt(skills[roll(3)], 1 + roll(80), roll(4) ? HOME + roll(30) : PLAYED, 0.0f, roll(5) ? 0 : 1);
+            spot.at = {static_cast<float>(roll(14000)) - 7000.0f, static_cast<float>(roll(14000)) - 7000.0f, 0.0f};
+            in.spots.push_back(spot);
+        }
+        std::vector<CatchUp::Plan> const plans = CatchUp::Plans(in);
+        if (!TripHolds(in, plans))
+            ++broken;
+        std::vector<CatchUp::Plan> const again = CatchUp::Plans(in);
+        bool same = again.size() == plans.size();
+        for (std::size_t i = 0; same && i < plans.size(); ++i)
+            same = again[i].skill == plans[i].skill && again[i].cause == plans[i].cause &&
+                   again[i].zone == plans[i].zone && again[i].required == plans[i].required &&
+                   again[i].at.x == plans[i].at.x && again[i].at.y == plans[i].at.y &&
+                   again[i].travelMinutes == plans[i].travelMinutes;
+        if (!same)
+            ++broken;
+        // the control: the nearest usable spot of the line on any distance
+        std::vector<CatchUp::Plan> unbounded = plans;
+        for (CatchUp::Plan& plan : unbounded)
+            for (Spot const& spot : in.spots)
+                if (spot.skill == plan.skill && spot.map == 0 && spot.required <= 75 &&
+                    CatchUp::StraightMinutes(in.here, spot.at, RUN) > SessionRules::TRIP_TRAVEL_MINUTES)
+                {
+                    plan.cause = SessionRules::Cause::None;
+                    plan.travelMinutes = CatchUp::StraightMinutes(in.here, spot.at, RUN);
+                    plan.required = 0;
+                    plan.expectedPoints = 0.0;
+                }
+        if (!TripHolds(in, unbounded))
+            ++caught;
+    }
+    Check(broken == 0, "EC6a search: travel within the bound, points within the lag, deterministic (" +
+                           std::to_string(broken) + " broken)");
+    Check(caught > 0, "EC6a search control: a trip past the bound is caught (" + std::to_string(caught) + ")");
+}
+
+// `--trips <zones.tsv> <out.md> [note]`: the print over a zone table (scratchpad/economy/ec6/zones.py writes it). Rows:
+// `zone map id low high side name`; `spot map zone skill required x y count level` (level: a skinnable creature's top
+// level, 0 for a node); `bot side level skill value label map zone x y played...`. A skinning spot counts only when the
+// bot takes the fight (Materials::FightRefused, alone, not elite: SkinnablesOf's KillOf). Each bot's reference is the
+// lower median ask over its played zones of every continent and its own (FillReferences: nodes by spawn, skinnables
+// one ask per zone and level); the trip is CatchUp::Plans over the spots, which reads only the bot's map
+int PrintTrips(std::string const& table, std::string const& out, std::string const& note)
+{
+    std::ifstream in(table);
+    if (!in)
+    {
+        std::cout << "no zone table " << table << '\n';
+        return 1;
+    }
+    std::map<std::uint32_t, std::string> names;
+    std::vector<Spot> spots;
+    std::vector<std::uint32_t> levels;  // per spot: the creature's top level, 0 for a node
+    struct Bot
+    {
+        std::string side;
+        std::uint32_t level{0};
+        std::uint16_t skill{0};
+        std::uint32_t value{0};
+        std::string label;
+        CatchUp::Input input;
+    };
+    std::vector<Bot> bots;
+    std::string line;
+    while (std::getline(in, line))
+    {
+        std::istringstream row(line);
+        std::string kind;
+        row >> kind;
+        if (kind == "zone")
+        {
+            std::uint32_t map = 0, id = 0, low = 0, high = 0;
+            std::string side;
+            std::string name;
+            row >> map >> id >> low >> high >> side;
+            std::getline(row >> std::ws, name);
+            names[id] = name;
+        }
+        else if (kind == "spot")
+        {
+            Spot spot;
+            std::uint32_t level = 0;
+            row >> spot.map >> spot.zone >> spot.skill >> spot.required >> spot.at.x >> spot.at.y >> spot.count >>
+                level;
+            spots.push_back(spot);
+            levels.push_back(level);
+        }
+        else if (kind == "bot")
+        {
+            Bot bot;
+            row >> bot.side >> bot.level >> bot.skill >> bot.value >> bot.label >> bot.input.map >> bot.input.zone >>
+                bot.input.here.x >> bot.input.here.y;
+            for (std::uint32_t zone = 0; row >> zone;)
+                bot.input.played.push_back(zone);
+            bots.push_back(std::move(bot));
+        }
+    }
+    auto const nameOf = [&names](std::uint32_t zone) { return names.count(zone) ? names[zone] : std::to_string(zone); };
+    char const* const lineName[] = {"herbalism", "mining", "skinning"};
+    auto const lineOf = [](std::uint16_t skill) { return skill == HERBALISM ? 0 : skill == MINING ? 1 : 2; };
+    std::ostringstream rows;
+    std::map<std::string, int> tally;
+    std::map<std::string, std::string> playedBy;  // "side level" -> the zones it plays
+    for (Bot& bot : bots)
+    {
+        std::vector<SessionRules::Ask> asks;
+        std::set<std::pair<std::uint32_t, std::uint32_t>> kinds;  // skinnables: (zone, level)
+        std::vector<Spot> mine;
+        for (std::size_t at = 0; at < spots.size(); ++at)
+        {
+            Spot const& spot = spots[at];
+            if (spot.skill != bot.skill || (levels[at] && Materials::FightRefused(levels[at], 0.0f, bot.level, 1)))
+                continue;
+            mine.push_back(spot);
+            bool const played =
+                spot.zone == bot.input.zone ||
+                std::find(bot.input.played.begin(), bot.input.played.end(), spot.zone) != bot.input.played.end();
+            if (played && !levels[at])
+                asks.push_back({spot.required, spot.count});
+            else if (played)
+                kinds.insert({spot.zone, levels[at]});
+        }
+        for (auto const& [zone, level] : kinds)
+            asks.push_back({Materials::SkinRequirement(level), 1});
+        SessionRules::SkillState state;
+        state.skill = bot.skill;
+        state.value = bot.value;
+        state.max = std::max<std::uint32_t>(75, ((bot.value + 74) / 75) * 75);
+        state.reference = SessionRules::AskedReference(asks);
+        state.nodesAboveShare = SessionRules::AboveShare(asks, bot.value);
+        Gather::SkillValue const value{bot.skill, bot.value, state.max};
+        std::size_t near = 0;  // usable spots the in-place lap reaches (CIRCUIT_YARDS): the live caller asks no trip
+        for (Spot const& spot : mine)
+            if (spot.map == bot.input.map && spot.required <= bot.value &&
+                Gather::ExpectedPoints(value, spot.required, bot.input.server) > 0.0 &&
+                Planner::QuestPlan::Yards(bot.input.here, spot.at) <= Gather::CIRCUIT_YARDS)
+                ++near;
+        bot.input.lines = {state};
+        bot.input.runSpeed = RUN;
+        bot.input.spots = std::move(mine);
+        std::vector<CatchUp::Plan> const plans = CatchUp::Plans(bot.input);
+        std::string played;
+        for (std::uint32_t zone : bot.input.played)
+            played += (played.empty() ? "" : ", ") + nameOf(zone);
+        playedBy[bot.side + " " + std::to_string(bot.level)] = played;
+        rows << "| " << bot.side << " | " << bot.level << " | " << lineName[lineOf(bot.skill)] << " | " << bot.value
+             << " (" << bot.label << ") | " << state.reference << " | " << nameOf(bot.input.zone) << " | "
+             << bot.input.played.size() << " | " << near << " | ";
+        if (plans.empty())
+        {
+            rows << "no | not behind | | | | | |\n";
+            ++tally["not behind"];
+        }
+        else if (near)
+        {
+            // the lap where the bot stands gives the line a stop: the live caller asks for no trip
+            rows << "no | lap in reach | | | | | |\n";
+            ++tally["lap in reach"];
+        }
+        else if (plans[0].cause != SessionRules::Cause::None)
+        {
+            rows << "no | " << SessionRules::CauseWord(plans[0].cause) << " | | | | | |\n";
+            ++tally[SessionRules::CauseWord(plans[0].cause)];
+        }
+        else
+        {
+            char minutes[16];
+            char points[16];
+            std::snprintf(minutes, sizeof(minutes), "%.1f", plans[0].travelMinutes);
+            std::snprintf(points, sizeof(points), "%.1f", plans[0].expectedPoints);
+            rows << "yes | | " << CatchUp::TierWord(plans[0].tier) << " | " << nameOf(plans[0].zone) << " | "
+                 << plans[0].required << " | " << minutes << " | " << points << " |\n";
+            ++tally[std::string("trip, ") + CatchUp::TierWord(plans[0].tier)];
+        }
+    }
+    std::ostringstream md;
+    md << "# EC6 print: catch-up trips of gatherers behind their zone\n\n"
+       << note << "\n\nBounds [E]: travel at most " << SessionRules::TRIP_TRAVEL_MINUTES << " min, working time "
+       << SessionRules::TRIP_STAY_MINUTES << " min (ends sooner at the reference), " << CatchUp::TRIP_SEARCHES
+       << " route searches per line; travel here = straight yards at " << RUN
+       << " yd/s (the live fill prices the route), expected points at 1 take per minute, capped at the lag. "
+       << "Reference = the lower median ask over the quest zones (FillReferences' rule). \"in reach\" = usable spots "
+       << "within " << Gather::CIRCUIT_YARDS << " yd of where the bot stands: the in-place lap serves a lagging line "
+       << "with any (\"lap in reach\"), and the live caller asks for a trip only when the lap gives the line no "
+       << "stop.\n\n";
+    md << "Rows: " << bots.size() << ";";
+    for (auto const& [word, count] : tally)
+        md << ' ' << word << ' ' << count << ';';
+    md << "\n\n| side | level | line | skill | reference | stands in | zones played | in reach | trip | cause | tier "
+          "| zone | required | travel min | expected points "
+          "|\n|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"
+          "---|\n"
+       << rows.str() << "\n## Zones played (SkillPathBridge::Plays, open to the side, every continent)\n\n";
+    for (auto const& [who, played] : playedBy)
+        md << "- " << who << ": " << played << '\n';
+    std::ofstream written(out, std::ios::binary);
+    written << md.str();
+    std::cout << "trips: " << bots.size() << " bots, " << out << '\n';
+    return 0;
+}
+}  // namespace
+
 int main(int argc, char** argv)
 {
     std::string repo = ".";
@@ -2510,12 +3173,15 @@ int main(int argc, char** argv)
             PrintDecisions();
             return 0;
         }
+        if (arg == "--trips" && at + 2 < argc)
+            return PrintTrips(argv[at + 1], argv[at + 2], at + 3 < argc ? argv[at + 3] : "");
         if (arg == "--night")
             everyPair = true;
         else
             repo = arg;
     }
     HandCases();
+    RoomCases();
     PassCases();
     DownCases();
     SightCases();
@@ -2532,6 +3198,8 @@ int main(int argc, char** argv)
     MarketSearch();
     GatherRateSearch();
     GatherRateReaders();
+    TripCases();
+    TripSearch();
     NightTable(repo, everyPair);
     std::cout << "GATHER rules selftest: " << (passed + failed) << " checks, " << failed << " failed ("
               << (failed ? "FAIL" : "PASS") << ")\n";

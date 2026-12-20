@@ -16,6 +16,7 @@
 #include "Event.h"
 #include "EventLog.h"
 #include "GatherPassBy.h"
+#include "GatherRules.h"
 #include "GuildMgr.h"
 #include "GuildTaskMgr.h"
 #include "InventorySlots.h"
@@ -57,12 +58,13 @@ float NewSlotsFor(Player* bot, ItemPosCountVec const& dest)
     return slots;
 }
 
-// Full bags of a persistent bot: destroys the lowest-worth item in a general slot when loot worth lootWorth beats it
-// (WorldTravel::ShouldDestroyFor) and records an Inventory event; true when a slot was freed
-bool DestroyForLoot(PlayerbotAI* botAI, AiObjectContext* context, uint32 lootWorth)
+// Full bags of a persistent bot: the lowest-worth item in a general slot it may give up (an index into items) and the
+// make-room rule's input for it, the loot's worth not yet set; NO_VICTIM when it keeps every item or destroys nothing
+int32 FindVictim(PlayerbotAI* botAI, AiObjectContext* context, std::vector<Item*>& items,
+                 WorldTravel::DestroyForSpaceInput& input)
 {
     if (!TestConstraints::DestroysForSpace(botAI->testConstraints))
-        return false;
+        return WorldTravel::NO_VICTIM;
 
     Player* bot = botAI->GetBot();
     // Gear kept for a later level counts at its later worth, from what the bags hold now
@@ -113,10 +115,9 @@ bool DestroyForLoot(PlayerbotAI* botAI, AiObjectContext* context, uint32 lootWor
 
     int32 const victim = WorldTravel::LowestWorthVictim(candidates);
     if (victim == WorldTravel::NO_VICTIM)
-        return false;
+        return victim;
 
     WorldTravel::SlotMeasure& measure = context->GetValue<WorldTravel::SlotMeasure>("slot measure")->RefGet();
-    WorldTravel::DestroyForSpaceInput input;
     input.InInstance = bot->GetMap()->Instanceable();
     // The errand rule with the vendor of the bot's last errand check (when on this map), walked from here
     if (!input.InInstance && measure.HasVendor && measure.VendorMapId == bot->GetMapId())
@@ -130,20 +131,35 @@ bool DestroyForLoot(PlayerbotAI* botAI, AiObjectContext* context, uint32 lootWor
                                        WorldTravel::FreeGeneralSlots(bot), SellAction(botAI).ReadSale().slots,
                                        walkMinutes, config.ErrandNextStopMinutes));
     }
-    input.LootWorth = lootWorth;
     input.VictimWorth = candidates[victim].Worth;
     input.MarginPercent = sPlayerbotAIConfig.WorldTravel.DestroyMarginPercent;
+    items = std::move(visitor.items);
+    return victim;
+}
+
+// Full bags of a persistent bot: destroys the lowest-worth item in a general slot when loot worth lootWorth beats it
+// (WorldTravel::ShouldDestroyFor) and records an Inventory event; true when a slot was freed
+bool DestroyForLoot(PlayerbotAI* botAI, AiObjectContext* context, uint32 lootWorth)
+{
+    Player* bot = botAI->GetBot();
+    std::vector<Item*> items;
+    WorldTravel::DestroyForSpaceInput input;
+    int32 const victim = FindVictim(botAI, context, items, input);
+    if (victim == WorldTravel::NO_VICTIM)
+        return false;
+    input.LootWorth = lootWorth;
     if (!WorldTravel::ShouldDestroyFor(input))
         return false;
+    WorldTravel::SlotMeasure& measure = context->GetValue<WorldTravel::SlotMeasure>("slot measure")->RefGet();
 
-    uint32 const itemId = visitor.items[victim]->GetEntry();
+    uint32 const itemId = items[victim]->GetEntry();
     std::ostringstream out;
-    out << botAI->GetChatHelper()->FormatItem(visitor.items[victim]->GetTemplate()) << " destroyed";
+    out << botAI->GetChatHelper()->FormatItem(items[victim]->GetTemplate()) << " destroyed";
     botAI->TellMaster(out);
     // Destroyed units are no use: the use measure does not count them (NE8a)
-    uint16 const nonUse = Planner::NonUseKindsOf(botAI, visitor.items[victim]->GetTemplate());
-    uint32 const units = visitor.items[victim]->GetCount();
-    bot->DestroyItem(visitor.items[victim]->GetBagSlot(), visitor.items[victim]->GetSlot(), true);
+    uint16 const nonUse = Planner::NonUseKindsOf(botAI, items[victim]->GetTemplate());
+    uint32 const units = items[victim]->GetCount();
+    bot->DestroyItem(items[victim]->GetBagSlot(), items[victim]->GetSlot(), true);
     Planner::NoteNonUse(botAI, nonUse, units);
 
     EventLog::Emit(bot, EventLog::EventType::Inventory, "destroyed_for_space", itemId, input.VictimWorth);
@@ -196,6 +212,19 @@ bool MakeRoomForLoot(Player* bot, AiObjectContext* context, ItemTemplate const* 
     return false;
 }
 }  // namespace
+
+void LootRoom::PushOutOf(PlayerbotAI* botAI, Gather::PushOut& out)
+{
+    out = {};
+    std::vector<Item*> items;
+    WorldTravel::DestroyForSpaceInput input;
+    if (FindVictim(botAI, botAI->GetAiObjectContext(), items, input) == WorldTravel::NO_VICTIM || input.TripWorthIt)
+        return;
+    out.may = true;
+    out.inInstance = input.InInstance;
+    out.victimWorth = input.VictimWorth;
+    out.marginPercent = input.MarginPercent;
+}
 
 bool LootAction::Execute(Event /*event*/)
 {

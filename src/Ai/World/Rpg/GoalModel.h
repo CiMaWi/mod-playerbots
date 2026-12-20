@@ -392,7 +392,8 @@ struct GatherNode
     std::uint16_t skill{0};  // herbalism, mining, skinning ...
     std::uint16_t required{0};
     Place place;
-    float walkMinutes{0.0f};
+    float walkMinutes{0.0f};              // a catch-up trip's: its travel to the first stop (economy EC6a)
+    std::uint32_t zone{0};                // a catch-up trip's zone (CatchUpRules.h); 0: a lap where the bot stands
     float gatherMinutes{GATHER_MINUTES};  // a circuit: its laps' minutes
     float copperWorth{0.0f};              // what its yield sells for
     float itemWorth{0.0f};                // copper the skill path pays for its yield beyond a vendor's price
@@ -431,30 +432,65 @@ struct Bags
     float minutesToNextStop{30.0f};  // until the bot passes a vendor anyway
     Vendor vendor;
     Vendor repairer;  // the nearest that repairs (planning WT63c); none known: the vendor's own flag decides
-    // Strength SG8 (PLAN 3.6): a running earning waits at full bags (the gather limit, Gather::BagsTooFull), so its
+    // Strength SG8 (PLAN 3.6): a running earning waits at full bags (no slot free, Gather::NoSlotFree), so its
     // bags press there whatever the bot's orderliness; an untidy bot's later pressure would leave it waiting
     bool earningHeld{false};
 };
 
 // The skill path's craft queue at a station (professions WR14b): what the queue is worth and the walk to the nearest
-// station of its first doable craft; a craft without a station brings none here (it joins a trip made anyway)
+// station of its first doable craft, the errand trip's; a craft without a station brings none here (it joins a trip
+// made anyway, or a lagging line's town run takes it: economy EC15a). No session crafts (economy EC42)
 struct CraftQueue
 {
     float worth{0.0f};         // value units (SkillPath::QueueWorth); 0: no queued craft the bags allow now
     float walkMinutes{-1.0f};  // to the station; < 0: none within the errand walk
     float minutes{0.0f};       // the visit's casts
     bool safe{false};          // NR3, a sick bot's only: the station lies in the bot's safe area (Vendor::safe)
-    // Profession coverage WPC29: the profession its casts raise and the skill points they are expected to give, a
-    // session's craft stop (GoalBuilder::ChooseSession); 0: none
-    std::uint16_t skill{0};
-    float skillPoints{0.0f};
-    // WPC.26: the queued craft needs no station, done where the bot stands (walk 0): a session's craft only, the errand
-    // trip of its own the queue's worth opens is for a station's
-    bool here{false};
-    // Economy EC2: why the queue offers no stop (a craft queue cause of SessionRules::Cause; None: it offers one, or
-    // the bot has no path); the session row's craft field, read by no decision
-    SessionRules::Cause cause{SessionRules::Cause::None};
 };
+
+// Economy EC42 (EC.12): a lagging line's town run as the planner's errand reads it, so the lag opens the trip itself:
+// the errand trip's own rule (WorldTravel::CraftTownOf) on the snapshot the errand start builds for the run
+// (NewRpgInternal::TownRunSnapshot, the map thread's at a plan's fill): its worth in copper and the walk to the
+// farthest stop it needs, each the nearest of its kind (the craft's: the town without a station, the station with one;
+// the town for a purchase, a mailbox for the mail, a supply vendor, the banker). No casts (no lag, a refusal cause) or
+// a stop the snapshot lacks: no run
+struct CraftRun
+{
+    float worthCopper{0.0f};   // WorldTravel::CraftTown::WorthCopper; 0: no run
+    float walkMinutes{-1.0f};  // < 0: none
+};
+
+inline CraftRun CraftRunOf(WorldTravel::ErrandSnapshot const& snapshot, WorldTravel::ErrandPlace const& here,
+                           float yardsPerSecond)
+{
+    WorldTravel::CraftTown const town = WorldTravel::CraftTownOf(snapshot);
+    if (!town.Casts || !(town.WorthCopper > 0.0f) || !std::isfinite(town.WorthCopper))
+        return {};
+    WorldTravel::CraftLine const& line = snapshot.Craft.Line;
+    std::array<std::uint32_t, 5> needs{};
+    std::size_t count = 0;
+    needs[count++] = line.Focus && !line.Carried ? WorldTravel::SERVICE_STATION : WorldTravel::SERVICE_TOWN;
+    if (town.Auction)
+        needs[count++] = WorldTravel::SERVICE_TOWN;
+    if (town.Mail)
+        needs[count++] = WorldTravel::SERVICE_MAILBOX;
+    if (town.Vendor)
+        needs[count++] = WorldTravel::SERVICE_VENDOR | WorldTravel::SERVICE_SUPPLY_VENDOR;
+    if (town.Bank)
+        needs[count++] = WorldTravel::SERVICE_BANKER;
+    float farthest = 0.0f;
+    for (std::size_t i = 0; i < count; ++i)
+    {
+        float nearest = std::numeric_limits<float>::infinity();
+        for (WorldTravel::ServiceStop const& stop : snapshot.Stops)
+            if ((stop.Services & needs[i]) == needs[i])
+                nearest = std::min(nearest, WorldTravel::Yards(here, stop.Place));
+        if (!std::isfinite(nearest))
+            return {};
+        farthest = std::max(farthest, nearest);
+    }
+    return {town.WorthCopper, WorldTravel::WalkMinutes(farthest, yardsPerSecond)};
+}
 
 // NR14 (NR.14): a stop upkeep's need rules make worth a trip of its own once the gold pays it (UpkeepNeedRules.h
 // TrainingLevel pressing, RidingErrandDue, PetErrandDue): a pressing need (NQ29). NeedBridge sets due, target and place
@@ -649,12 +685,26 @@ inline float EliteJoinOffer(JoinOffer const& offer, Snapshot const& bot, OfferRe
 }
 
 // Profession coverage WPC29: the goal of the session under way (GoalApply::SessionRun), which every plan marks as the
-// session option while it runs
+// session option while it runs. Economy EC6b: a gather session is its line in its zone (a catch-up trip's zone, 0 for
+// a lap where the bot stood), so a plan whose circuit starts elsewhere (the first stop taken, seen down or re-pruned,
+// a level-up) still holds it; skill 0 (a fishing trip): the target alone
 struct SessionGoal
 {
     GoalKind kind{GoalKind::None};
     std::uint32_t target{0};
+    std::uint16_t skill{0};
+    std::uint32_t zone{0};
 };
+
+// Whether a plan's option (its kind and target; for a gather its line and zone, Option::gatherLine and gatherZone)
+// goes on with the session under way
+inline bool SessionHolds(SessionGoal const& goal, GoalKind kind, std::uint32_t target, std::uint16_t line,
+                         std::uint32_t zone)
+{
+    if (goal.kind != kind)
+        return false;
+    return goal.target == target || (kind == GoalKind::Gather && goal.skill && goal.skill == line && goal.zone == zone);
+}
 
 // Profession coverage WPC29 (WPC.22): a checkpoint's session: the verdict (SessionRules::Decide), its candidate and
 // the chosen skill's reference and value, for the session's rows and its run (GoalApply::StartSession)
@@ -744,10 +794,11 @@ struct Situation
     // options that serve levelling are kept (GoalBuilder::Add)
     bool questingOnly{false};
     Bags bags;
-    CraftQueue craft;
-    OwnStop training;  // NR14: the class trainer
-    OwnStop riding;    // the riding trainer, or the mount vendor for a known rank
-    OwnStop pet;       // a hunter's beast to tame
+    CraftQueue stationCraft;  // the errand trip's station craft (WR14b); no session reads it (economy EC42)
+    CraftRun craftRun;        // economy EC42: a lagging line's town run (EC15a's worth); none for a sick bot
+    OwnStop training;         // NR14: the class trainer
+    OwnStop riding;           // the riding trainer, or the mount vendor for a known rank
+    OwnStop pet;              // a hunter's beast to tame
     // The stops the own stops' walks come from (NeedBridge::PlaceOwnStops), nearest first: the riding trainers and the
     // vendors that sell a mount for gold within the errand walk; the class trainers of the bot's class on every map,
     // map by map (the bot's map, the bind's, the others), each map's nearest first (NQ7: no walk cut, the job prices
@@ -952,6 +1003,9 @@ struct Option : Goal
     // Profession coverage WPC29 (WPC.22): the profession session the checkpoint chose (Ranked::session), or the one
     // under way (Situation::sessionGoal): it ranks as Tier::Session, above the quest goal
     bool session{false};
+    // Economy EC6b: a gather's line and zone (GatherNode::skill, zone), the session's identity (SessionHolds)
+    std::uint16_t gatherLine{0};
+    std::uint32_t gatherZone{0};
     std::vector<std::string> traitNotes;
 };
 
@@ -1522,14 +1576,15 @@ private:
     }
 
     // Profession coverage WPC29 (WPC.22): at a checkpoint the session ahead of the next quest order
-    // (SessionRules::Decide) over the laps and fishing trips the plan offers and the craft queue's stop; the chosen
-    // option is marked and ranks as Tier::Session. A craft stop the errand rules would not make for its worth alone
-    // gets an errand of its own. The session under way keeps its goal marked in every plan until it ends
+    // (SessionRules::Decide) over the laps and fishing trips the plan offers; the chosen option is marked and ranks as
+    // Tier::Session. A lagging crafter gets no session: its town run is the errand trip's (economy EC42, EC.12). The
+    // session under way keeps its goal marked in every plan until it ends
     void ChooseSession()
     {
         if (_situation.sessionGoal)
             for (Option& option : _options)
-                if (option.kind == _situation.sessionGoal->kind && option.target == _situation.sessionGoal->target)
+                if (SessionHolds(*_situation.sessionGoal, option.kind, option.target, option.gatherLine,
+                                 option.gatherZone))
                     option.session = true;
         if (!_situation.sessionAsked)
             return;
@@ -1550,22 +1605,9 @@ private:
             in.candidates.push_back(offered);
             goals.emplace_back(candidate.kind, candidate.target);
         }
-        CraftQueue const& queue = _situation.craft;
-        if (queue.skill && queue.worth > 0.0f && queue.walkMinutes >= 0.0f)
-        {
-            bool const possible = queue.walkMinutes <= WorldTravel::ERRAND_MAX_WALK_MINUTES && (!Sick() || queue.safe);
-            in.candidates.push_back({SessionRules::SessionKind::Craft, queue.skill, queue.minutes, queue.walkMinutes,
-                                     queue.skillPoints, possible});
-            goals.emplace_back(GoalKind::Errand, 0);
-        }
         SessionPlan plan;
         plan.held = in.skills.size();
         plan.verdict = SessionRules::Decide(in);
-        // EC2: a lagging crafter the queue offered no stop names the queue's cause
-        SessionRules::Cause& craftCause =
-            plan.verdict.cause[static_cast<std::size_t>(SessionRules::SessionKind::Craft)];
-        if (craftCause == SessionRules::Cause::NotOffered && queue.cause != SessionRules::Cause::None)
-            craftCause = queue.cause;
         if (plan.verdict.chosen)
         {
             std::size_t const index = static_cast<std::size_t>(plan.verdict.candidate);
@@ -1576,34 +1618,13 @@ private:
                     plan.reference = skill.reference;
                     plan.value = skill.value;
                 }
-            MarkSession(goals[index], plan.chosen);
+            MarkSession(goals[index]);
         }
         _ranked.session = plan;
     }
 
-    void MarkSession(std::pair<GoalKind, std::uint32_t> const& goal, SessionRules::Candidate const& chosen)
+    void MarkSession(std::pair<GoalKind, std::uint32_t> const& goal)
     {
-        if (goal.first == GoalKind::Errand)
-        {
-            for (Option& option : _options)
-                if (option.kind == GoalKind::Errand && option.reason == "craft")
-                {
-                    option.session = true;
-                    return;
-                }
-            // The craft stop as an errand of its own: the session's points are its worth (the errand entry plans the
-            // station stop)
-            Option option;
-            option.kind = GoalKind::Errand;
-            option.reason = "craft";
-            option.session = true;
-            option.minutes = chosen.walkMinutes + VISIT_MINUTES + chosen.minutes;
-            option.expected = std::max(_situation.craft.worth, 0.0f);
-            option.peaceful = true;
-            option.safeStops = true;
-            Add(std::move(option), {});
-            return;
-        }
         for (Option& option : _options)
             if (option.kind == goal.first && option.target == goal.second)
                 option.session = true;
@@ -2021,6 +2042,8 @@ private:
             option.target = node.id;
             option.place = node.place;
             option.minutes = node.walkMinutes + node.gatherMinutes;
+            option.gatherLine = node.skill;
+            option.gatherZone = node.zone;
             // LT1a (the user's rule): in its first zone a bot farms no kills; a node of a learned skill stays
             if (FarTaste::InFirstZone(_bot.level) && Fights(node))
             {
@@ -2053,9 +2076,9 @@ private:
             option.ownInterest = own;
             option.profession = skill && std::find(GATHERING_SKILLS.begin(), GATHERING_SKILLS.end(), node.skill) !=
                                              GATHERING_SKILLS.end();
-            if (option.profession)  // WPC29: a lap a session may take
+            if (option.profession)  // WPC29: a lap a session may take; economy EC6a: a trip carries its zone
                 _sessionCandidates.push_back({{SessionRules::SessionKind::Lap, node.skill, node.gatherMinutes,
-                                               node.walkMinutes, skillUp ? node.skillPoints : 0.0f, true},
+                                               node.walkMinutes, skillUp ? node.skillPoints : 0.0f, true, node.zone},
                                               GoalKind::Gather,
                                               node.id});
             Apply(option, Factor(W().greed, GREED_GATHER_SPAN), W().greed, "greedy", "content");
@@ -2161,11 +2184,18 @@ private:
         // round trip of a trip of its own (WorldTravel::RoundTripCost, the most PlanTrip prices it by; WR14b run 2: a
         // chosen craft errand whose stop the errand plan then refused as detour_not_worth)
         WorldTravel::SlotRates const rates = Rates();
-        CraftQueue const& queue = _situation.craft;
-        bool const craft = !queue.here && queue.worth > 0.0f && queue.walkMinutes >= 0.0f &&
+        CraftQueue const& queue = _situation.stationCraft;
+        bool const craft = queue.worth > 0.0f && queue.walkMinutes >= 0.0f &&
                            queue.walkMinutes <= WorldTravel::ERRAND_MAX_WALK_MINUTES && _model.need.exchange > 0.0f &&
                            queue.worth / _model.need.exchange > WorldTravel::RoundTripCost(rates, queue.walkMinutes) &&
                            (!sick || queue.safe);
+        // Economy EC42 (EC.12): a lagging line's town run opens its trip by the same rule, its worth (EC15a's
+        // CraftTownOf) above the round trip to the farthest stop it needs; it takes the station queue's place (the
+        // queued craft is the run's fallback, ProvideCraft's Held). Not for a sick bot (the fill gives it none)
+        CraftRun const& run = _situation.craftRun;
+        bool const townRun = !sick && run.worthCopper > 0.0f && run.walkMinutes >= 0.0f &&
+                             run.walkMinutes <= WorldTravel::ERRAND_MAX_WALK_MINUTES && _model.need.exchange > 0.0f &&
+                             run.worthCopper > WorldTravel::RoundTripCost(rates, run.walkMinutes);
         NeedLevel const bagsLevel = ErrandBagsLevel(_bot, bags, W());
         // The level a sick bot's stone errand answers (AddSickHearthErrand): bags with nothing to sell ask no trip
         NeedLevel const sickLevel = std::max(repairLevel, bags.sellableSlots ? bagsLevel : NeedLevel::None);
@@ -2198,7 +2228,7 @@ private:
         // the level wanted, picked up at an order's end and never ending one (ReplanDecision). The sale is the branch
         // below (its slots pay the stop); a sick bot's stops are its safe ones above
         WorldTravel::WantedService const* const atHand = sick ? nullptr : ServiceAtHand(repairLevel);
-        if (!known(bags.vendor) && !repair && !craft && !ownDue && !atHand)
+        if (!known(bags.vendor) && !repair && !craft && !townRun && !ownDue && !atHand)
         {
             if (sick)
                 AddSickHearthErrand(sickLevel, rates);
@@ -2252,9 +2282,21 @@ private:
                 option.minutes = repairer.walkMinutes + VISIT_MINUTES;
             }
         }
+        // A lagging line's town run (economy EC42): its worth in value units; a trip of its own names no vendor, the
+        // errand entry plans the run's stops (CraftTownOf there too)
+        if (townRun)
+        {
+            option.expected += run.worthCopper * _model.need.exchange;
+            if (option.reason.empty())
+            {
+                option.reason = "craft";
+                option.target = 0;
+                option.minutes = run.walkMinutes + VISIT_MINUTES;
+            }
+        }
         // The craft queue (professions WR14b): its net worth; a trip of its own names no vendor, the errand entry plans
         // the station stop (the craft errand's own detour rule)
-        if (craft)
+        else if (craft)
         {
             option.expected += queue.worth;
             if (option.reason.empty())
@@ -2959,14 +3001,34 @@ inline GoalPlan PlanGoals(Snapshot const& bot, RouteContext context, Situation s
     FillDungeons(bot, context, model.runSpeed, situation);
     plan.routeGaps = situation.routeGaps;
     plan.ranked = Rank(bot, situation);
-    for (GatherNode const& node : situation.nodes)
-        if (!node.stops.empty())
+    // The circuit of the gather goal the plan may start (the executor runs it only when its first stop is the goal's
+    // target): the session's gather option, else the best ranked one, else the variation's; the first node with stops
+    // when none matches. Economy EC6b: a checkpoint offers a lap and catch-up trips side by side, so the first node
+    // need not be the chosen one
+    std::uint32_t gatherTarget = 0;
+    for (Option const& option : plan.ranked.options)
+        if (option.kind == GoalKind::Gather && (!gatherTarget || option.session))
         {
-            plan.gatherStops = node.stops;
-            plan.gatherHerbStops = node.herbStops;
-            plan.gatherLaps = std::max<std::uint32_t>(node.laps, 1);
-            break;
+            gatherTarget = option.target;
+            if (option.session)
+                break;
         }
+    if (!gatherTarget && plan.ranked.variation && plan.ranked.variation->kind == GoalKind::Gather)
+        gatherTarget = plan.ranked.variation->target;
+    GatherNode const* gatherNode = nullptr;
+    for (GatherNode const& node : situation.nodes)
+        if (!node.stops.empty() && (!gatherNode || node.stops.front() == gatherTarget))
+        {
+            gatherNode = &node;
+            if (node.stops.front() == gatherTarget)
+                break;
+        }
+    if (gatherNode)
+    {
+        plan.gatherStops = gatherNode->stops;
+        plan.gatherHerbStops = gatherNode->herbStops;
+        plan.gatherLaps = std::max<std::uint32_t>(gatherNode->laps, 1);
+    }
     if (situation.earn)
         plan.earnStops = situation.earn->stops;
     plan.gatherRefusedItem = situation.gatherRefusedItem;

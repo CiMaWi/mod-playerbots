@@ -24,6 +24,7 @@ namespace WorldTravel
 struct ErrandPlace;
 struct ErrandSnapshot;
 struct ServiceStop;
+struct TripPlan;
 struct TripStop;
 }  // namespace WorldTravel
 
@@ -131,10 +132,25 @@ UpkeepNeeds::Need const* ProfessionErrand(UpkeepNeeds::NeedList const& needs, bo
 void AddProfessionTeachers(Player* bot, Planner::PlannerIndexes const& indexes, Planner::UpkeepIndex const& index,
                            uint32 spellId, float reachYards, std::vector<WorldTravel::ServiceStop>& stops);
 void LearnAtProfessionTrainer(PlayerbotAI* botAI, Creature* creature);
-// The craft errand (WR14): the skill path's queued craft for the trip and the stations of its focus within reach; an
-// ordered craft without a station (a session's, WPC.26) is done where the bot stands
-void AddCraft(PlayerbotAI* botAI, Player* bot, Planner::PlannerIndexes const& indexes, float reachYards, bool ordered,
+// The craft errand (WR14): the skill path's queued craft for the trip and the stations of its focus within reach
+void AddCraft(PlayerbotAI* botAI, Player* bot, Planner::PlannerIndexes const& indexes, float reachYards,
               WorldTravel::ErrandSnapshot& snapshot);
+// Economy EC15b: the lagging line of the skill path's chosen stretch and its next craft, with what the bags, the bank,
+// the mail, the house within the buy line's ceiling and the nearest supply vendors give for it (CraftLine, the town
+// run's inputs); the supply vendors and, for a station craft, the stations within reach join the stops. Before
+// AddBankMail and AddCraft
+void AddCraftLine(PlayerbotAI* botAI, Player* bot, Planner::PlannerIndexes const& indexes, float reachYards,
+                  WorldTravel::ErrandSnapshot& snapshot);
+// Economy EC42 (EC.12): the town run's part of the trip planner's view as the errand start builds it (AddCraftLine,
+// then the bank and mail part with the run's town), for the planner's errand option at a plan's fill (map thread).
+// The caller sets the rates and the slots. False, and nothing else added, while no line lags
+bool TownRunSnapshot(PlayerbotAI* botAI, Player* bot, Planner::PlannerIndexes const& indexes, float reachYards,
+                     WorldTravel::ErrandSnapshot& snapshot);
+// The town run the trip planned (BankMail::TownRun), or none; its row once per change of word or recipe
+void NoteTownRun(PlayerbotAI* botAI, Player* bot, WorldTravel::ErrandSnapshot const& snapshot,
+                 WorldTravel::TripPlan const& plan);
+// At a vendor of the trip: the town run's reagents this vendor sells that the bags, the bank and the mail lack
+void BuyCraftSupply(PlayerbotAI* botAI, Player* bot, Creature* vendor);
 
 // Stable, called by the errand visit: the tame and the stable parts of an errand stop
 enum class TameStep : uint8

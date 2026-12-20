@@ -99,6 +99,20 @@ void WriteRate(Player* bot, WorldTravel::SlotMeasure const& measure, WorldTravel
                         {"minutes", measure.IncomeMinutes},
                         {"copper", hourCopper}});
 }
+
+// A closed window: the rate changed, so the item use's cached e is read again, and the record is stored
+void OnClosed(Player* bot, PlayerbotAI* botAI, WorldTravel::SlotMeasure const& measure,
+              WorldTravel::SlotBand const& band, uint32 nowMs, float hourCopper)
+{
+    ItemUse::MarkUsableDirty(botAI);
+    WriteRate(bot, measure, band, "roll", WorldTravel::Earn::SOURCE_OWN, hourCopper);
+    uint32 const guid = bot->GetGUID().GetCounter();
+    WorldTravel::Earn::Row const row = WorldTravel::Earn::RowOf(measure, nowMs);
+    if (PlayerbotThreadCheck::IsWorldThread())
+        Store(guid, row);
+    else
+        PlayerbotWorldThreadProcessor::instance().QueueOperation(std::make_unique<EarnSaveOperation>(guid, row));
+}
 }  // namespace
 
 namespace EarnFeed
@@ -152,18 +166,25 @@ void OnMoney(Player* player, int32 amount)
         hourCopper = measure.IncomeWindowCopper;
         closed = WorldTravel::AddIncome(measure, band, nowMs, 0);
     }
-    if (!closed)
+    if (closed)
+        OnClosed(player, botAI, measure, band, nowMs, hourCopper);
+}
+
+void OnRateRead(Player* bot)
+{
+    PlayerbotAI* botAI = bot ? GET_PLAYERBOT_AI(bot) : nullptr;
+    if (!botAI)
         return;
 
-    // A closed window: the rate changed, so the item use's cached e is read again, and the record is stored
-    ItemUse::MarkUsableDirty(botAI);
-    WriteRate(player, measure, band, "roll", WorldTravel::Earn::SOURCE_OWN, hourCopper);
-    uint32 const guid = player->GetGUID().GetCounter();
-    WorldTravel::Earn::Row const row = WorldTravel::Earn::RowOf(measure, nowMs);
-    if (PlayerbotThreadCheck::IsWorldThread())
-        Store(guid, row);
-    else
-        PlayerbotWorldThreadProcessor::instance().QueueOperation(std::make_unique<EarnSaveOperation>(guid, row));
+    WorldTravel::SlotMeasure& measure = MeasureOf(botAI);
+    if (!measure.IncomeStarted)
+        return;  // the login starts the clock
+
+    WorldTravel::SlotBand const& band = BandOf(bot);
+    uint32 const nowMs = getMSTime();
+    float const hourCopper = measure.IncomeWindowCopper;
+    if (WorldTravel::AddIncome(measure, band, nowMs, 0))
+        OnClosed(bot, botAI, measure, band, nowMs, hourCopper);
 }
 
 void NoteTake(Player* bot, Mail const* mail)

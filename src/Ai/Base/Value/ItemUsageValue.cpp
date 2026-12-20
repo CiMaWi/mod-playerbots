@@ -64,6 +64,12 @@ static std::pair<ItemUse::Kind, std::uint8_t> StockKindOf(uint32 itemId, bool ha
 namespace
 {
 constexpr uint32 ITEM_HEARTHSTONE = 6948;
+
+// Economy EC20: the spell a recipe item teaches (AuctionRules::TaughtSpell: its second spell), 0 none
+uint32 TaughtSpellOf(ItemTemplate const* proto)
+{
+    return AuctionRules::TaughtSpell(proto->Spells[1].SpellId, proto->Spells[1].SpellTrigger);
+}
 }  // namespace
 
 ItemUsage ItemUsageValue::Calculate()
@@ -98,6 +104,13 @@ ItemUsage ItemUsageValue::Calculate()
         SkillPath::Material const* const material = path ? SkillPath::MaterialOf(*path, itemId) : nullptr;
         if (material && bot->GetSkillValue(material->skill) >= material->dueSkill)
             return bot->GetItemCount(itemId, false) < material->used ? ITEM_USAGE_SKILL : ITEM_USAGE_KEEP;
+
+        // A recipe item the path learns from is kept (economy EC20): bought at the house or a vendor before the
+        // skill its item asks for, it is not sold again meanwhile
+        if (path && proto->Class == ITEM_CLASS_RECIPE &&
+            std::any_of(path->needs.begin(), path->needs.end(),
+                        [itemId](SkillPath::Purchase const& need) { return need.item == itemId; }))
+            return ITEM_USAGE_KEEP;
 
         if (KeepsByCount(proto, path))
         {
@@ -279,8 +292,12 @@ ItemUsage ItemUsageValue::Calculate()
         std::shared_ptr<AuctionRules::Table const> const reference = AuctionReference::Current();
         valued = reference && reference->Values(proto->ItemId);
     }
-    if (!isSoulbound && AuctionRules::MayBeStock(proto->Class, proto->Quality, proto->InventoryType, proto->SellPrice,
-                                                 proto->Bonding, valued))
+    // A recipe item is stock only when a craft learns it (EC20): one nobody can learn goes to a vendor
+    bool const recipeSold = AuctionRules::RecipeMayBeStock(
+        proto->Class, proto->Class != ITEM_CLASS_RECIPE || Planner::CraftLearns(TaughtSpellOf(proto)));
+    if (!isSoulbound && recipeSold &&
+        AuctionRules::MayBeStock(proto->Class, proto->Quality, proto->InventoryType, proto->SellPrice, proto->Bonding,
+                                 valued))
         return ITEM_USAGE_AH;
     if (proto->SellPrice > 0)
         return ITEM_USAGE_VENDOR;
@@ -538,8 +555,10 @@ bool ItemUsageValue::KeepsByCount(ItemTemplate const* proto, SkillPath::Path con
         bool const lowBagSpace = AI_VALUE(uint8, "bag space") > 50;
         return path ? IsItemNeededForClassSpell(proto) : IsItemNeededForUsefullSpell(proto, lowBagSpace);
     }
+    // A recipe the bot may learn and does not know (EC20: the taught spell is the second, not the third, which no
+    // recipe has, so every recipe of a held craft was kept, known ones too)
     if (proto->Class == ITEM_CLASS_RECIPE)
-        return !bot->HasSpell(proto->Spells[2].SpellId) && bot->CanUseItem(proto) == EQUIP_ERR_OK;
+        return !bot->HasSpell(TaughtSpellOf(proto)) && bot->CanUseItem(proto) == EQUIP_ERR_OK;
     return false;
 }
 
@@ -909,7 +928,7 @@ bool ItemUsageValue::IsItemUsefulForSkill(ItemTemplate const* proto)
         }
         case ITEM_CLASS_RECIPE:
         {
-            if (bot->HasSpell(proto->Spells[2].SpellId))
+            if (bot->HasSpell(TaughtSpellOf(proto)))
                 break;
 
             switch (proto->SubClass)

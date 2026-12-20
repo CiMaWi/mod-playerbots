@@ -1363,9 +1363,13 @@ inline SessionStart StartSession(BotGoals& goals, Goals::Option const& option, s
     SessionStart start;
     if (goals.sessionRun)
     {
-        Goals::SessionGoal const& goal = goals.sessionRun->goal;
-        if (goal.kind == option.kind && goal.target == option.target)
+        // economy EC6b: the session's line in its zone from another first stop goes on, its goal now that stop
+        Goals::SessionGoal& goal = goals.sessionRun->goal;
+        if (Goals::SessionHolds(goal, option.kind, option.target, option.gatherLine, option.gatherZone))
+        {
+            goal.target = option.target;
             return start;
+        }
         if (Goals::IsInterlude(option.kind) && option.level < Goals::NeedLevel::Pressing)
             return start;
         start.end = option.level >= Goals::NeedLevel::Pressing ? SessionEnd::Need : SessionEnd::Replaced;
@@ -1376,7 +1380,7 @@ inline SessionStart StartSession(BotGoals& goals, Goals::Option const& option, s
         !OrdersSinceSession(goals))
         return start;
     Goals::SessionPlan const& plan = *goals.plan->ranked.session;
-    goals.sessionRun = SessionRun{{option.kind, option.target},
+    goals.sessionRun = SessionRun{{option.kind, option.target, option.gatherLine, option.gatherZone},
                                   plan.chosen.kind,
                                   plan.chosen.skill,
                                   startedMs,
@@ -1388,11 +1392,12 @@ inline SessionStart StartSession(BotGoals& goals, Goals::Option const& option, s
 }
 
 // A status ended (Planner::OnStatusEnd): the session's goal ended by its executor (its last stop) when it holds the
-// slot. The run, for its end row
-inline std::optional<SessionRun> NoteSessionEnd(BotGoals& goals)
+// slot. Economy EC6b: a status replaced by the next one (toIdle false) is no end: the goal that took the slot first
+// kept the session (its line in its zone from another first stop, StartSession) or ended it. The run, for its end row
+inline std::optional<SessionRun> NoteSessionEnd(BotGoals& goals, bool toIdle)
 {
     Active const& current = goals.slot.Query();
-    if (!goals.sessionRun || !current.Is() || current.kind != goals.sessionRun->goal.kind ||
+    if (!toIdle || !goals.sessionRun || !current.Is() || current.kind != goals.sessionRun->goal.kind ||
         current.target != goals.sessionRun->goal.target)
         return std::nullopt;
     return EndSession(goals);

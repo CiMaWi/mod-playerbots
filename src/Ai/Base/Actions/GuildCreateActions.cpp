@@ -8,6 +8,7 @@
 #include "ArenaTeam.h"
 #include "BudgetValues.h"
 #include "Event.h"
+#include "EventLog.h"
 #include "GuildMgr.h"
 #include "PlayerbotOperations.h"
 #include "PlayerbotWorldThreadProcessor.h"
@@ -42,6 +43,8 @@ void SetUpNewGuild(Player* bot)
     if (have < REQUIRED && Upkeep::Granted(bot, UpkeepKind::Gold))
     {
         Upkeep::Note(bot, UpkeepKind::Gold, "guild_charter", 0, int64(REQUIRED - have));
+        // A grant, no income (EventLog::CountsAsIncome)
+        EventLog::SourceScope const grant("mgr_upkeep");
         bot->ModifyMoney(int32(REQUIRED - have));  // add only the missing amount to bot to reach 10g
     }
 

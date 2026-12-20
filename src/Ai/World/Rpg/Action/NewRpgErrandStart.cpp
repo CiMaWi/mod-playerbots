@@ -170,37 +170,67 @@ void AddBankMail(PlayerbotAI* botAI, Player* bot, float reachYards, WorldTravel:
     // for them (and the strength buy trip's claim, SG7)
     bool const auction = snapshot.AuctionStockWorth || snapshot.AuctionWantedWorth || snapshot.AuctionGearWorth ||
                          snapshot.BankStockWorth;
+    // Economy EC15b: a lagging line's town run (AddCraftLine) needs a stop with an auctioneer and a mailbox
+    // (SERVICE_TOWN), and the banker when its reagents lie in the bank. noauction (AH20): no auctioneer joins for the
+    // run either (a craft without a station then has no town, no_town); a station run still takes its bank units
+    WorldTravel::CraftLine const& line = snapshot.Craft.Line;
+    bool const run = line.LagPoints && line.Recipe && line.Known;
+    bool const town = run && TestConstraints::AuctionStopsOffered(botAI->testConstraints);
+    bool const townBank = run && std::any_of(line.Reagents.begin(), line.Reagents.end(),
+                                             [](WorldTravel::CraftReagent const& unit) { return unit.Bank > 0; });
     std::shared_ptr<Planner::PlannerIndexes const> const indexes =
         Planner::IndexesReady() ? Planner::Indexes() : nullptr;
-    if (!indexes || (!mail && !bank && !auction))
+    if (!indexes || (!mail && !bank && !auction && !town && !townBank))
         return;
 
     std::vector<WorldTravel::ServiceStop> extras;
-    auto add = [&](Planner::ServiceKind kind, uint32 service)
+    // NQ21: the cap counts only what the bot may use; a mailbox has no faction, only a zone
+    auto const mailboxUsable = [&](Planner::Service const& spot)
+    { return Planner::FarTaste::HomeService(spot.zoneId, bot->getRace(), bot->GetLevel()); };
+    auto const npcUsable = [&](Planner::Service const& spot)
+    { return Planner::Usable(bot, spot.factionTemplate, spot.zoneId); };
+    auto const nearestOf = [&](Planner::ServiceKind kind)
     {
-        // NQ21: the cap counts only what the bot may use; a mailbox has no faction, only a zone
-        auto const usable = [&](Planner::Service const& spot)
-        {
-            return kind == Planner::ServiceKind::Mailbox
-                       ? Planner::FarTaste::HomeService(spot.zoneId, bot->getRace(), bot->GetLevel())
-                       : Planner::Usable(bot, spot.factionTemplate, spot.zoneId);
-        };
-        for (Planner::Nearby const& found :
-             indexes->NearestWhere(kind, bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(),
-                                   BANK_MAIL_STOPS, usable, reachYards))
-        {
-            Planner::Service const& spot = indexes->services[found.index];
-            extras.push_back({kind == Planner::ServiceKind::Mailbox ? 0 : spot.entry,
-                              {spot.mapId, spot.x, spot.y, spot.z},
-                              service});
-        }
+        return kind == Planner::ServiceKind::Mailbox
+                   ? indexes->NearestWhere(kind, bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(),
+                                           bot->GetPositionZ(), BANK_MAIL_STOPS, mailboxUsable, reachYards)
+                   : indexes->NearestWhere(kind, bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(),
+                                           bot->GetPositionZ(), BANK_MAIL_STOPS, npcUsable, reachYards);
+    };
+    auto const push = [&](Planner::ServiceKind kind, Planner::Service const& spot, uint32 service)
+    {
+        extras.push_back(
+            {kind == Planner::ServiceKind::Mailbox ? 0 : spot.entry, {spot.mapId, spot.x, spot.y, spot.z}, service});
     };
     if (mail)
-        add(Planner::ServiceKind::Mailbox, WorldTravel::SERVICE_MAILBOX);
-    if (bank)
-        add(Planner::ServiceKind::Banker, WorldTravel::SERVICE_BANKER);
-    if (auction)
-        add(Planner::ServiceKind::Auctioneer, WorldTravel::SERVICE_AUCTIONEER);
+        for (Planner::Nearby const& found : nearestOf(Planner::ServiceKind::Mailbox))
+            push(Planner::ServiceKind::Mailbox, indexes->services[found.index], WorldTravel::SERVICE_MAILBOX);
+    if (bank || townBank)
+        for (Planner::Nearby const& found : nearestOf(Planner::ServiceKind::Banker))
+            push(Planner::ServiceKind::Banker, indexes->services[found.index], WorldTravel::SERVICE_BANKER);
+    if (auction || town)
+    {
+        // EC15b: a town run's auctioneer brings the mailbox nearest it within STOP_JOIN_YARDS, whatever mailboxes
+        // lie nearest the bot (from a trainer or the field those stand elsewhere, and the run found no town). With a
+        // town run only such auctioneers are offered, so the purchase falls where its mail is taken; with none of
+        // them (a city whose auctioneers stand apart from its mailboxes) the nearest serve the auction errand alone
+        std::vector<Planner::Nearby> const auctioneers = nearestOf(Planner::ServiceKind::Auctioneer);
+        std::vector<Planner::Nearby> joined;
+        if (town)
+            for (Planner::Nearby const& found : auctioneers)
+            {
+                Planner::Service const& spot = indexes->services[found.index];
+                std::vector<Planner::Nearby> const box =
+                    indexes->NearestWhere(Planner::ServiceKind::Mailbox, spot.mapId, spot.x, spot.y, spot.z, 1,
+                                          mailboxUsable, WorldTravel::STOP_JOIN_YARDS);
+                if (box.empty())
+                    continue;
+                push(Planner::ServiceKind::Mailbox, indexes->services[box.front().index], WorldTravel::SERVICE_MAILBOX);
+                joined.push_back(found);
+            }
+        for (Planner::Nearby const& found : joined.empty() ? auctioneers : joined)
+            push(Planner::ServiceKind::Auctioneer, indexes->services[found.index], WorldTravel::SERVICE_AUCTIONEER);
+    }
     WorldTravel::MergeServiceStops(snapshot.Stops, extras);
 }
 
@@ -329,6 +359,16 @@ WorldTravel::TripPlan PlanErrandTrip(PlayerbotAI* botAI, WorldTravel::TripReques
     return WorldTravel::PlanTripByRoute(request, stops, offers, routeSeconds, dropped);
 }
 }  // namespace
+
+bool NewRpgInternal::TownRunSnapshot(PlayerbotAI* botAI, Player* bot, Planner::PlannerIndexes const& indexes,
+                                     float reachYards, WorldTravel::ErrandSnapshot& snapshot)
+{
+    AddCraftLine(botAI, bot, indexes, reachYards, snapshot);
+    if (!snapshot.Craft.Line.LagPoints)
+        return false;
+    AddBankMail(botAI, bot, reachYards, snapshot, false);
+    return true;
+}
 
 char const* NewRpgInternal::ErrandBlocked(PlayerbotAI* botAI)
 {
@@ -680,9 +720,10 @@ bool NewRpgInternal::StartErrand(PlayerbotAI* botAI, ErrandOrder const& order)
         AddTrainerStops(StableMasterSpawns(bot, *indexes, reachYards), WorldTravel::SERVICE_STABLE_MASTER,
                         snapshot.Stops);
     AddCompletedQuests(bot, snapshot.Completed);
+    // Economy EC15b: the lagging line's town run, before the bank and mail part, which adds its town's stops
+    AddCraftLine(botAI, bot, *indexes, reachYards, snapshot);
     AddBankMail(botAI, bot, reachYards, snapshot, order.strengthGear);
-    // The planner's craft order (GoalModel reason craft: a session's without a station, WPC.26)
-    AddCraft(botAI, bot, *indexes, reachYards, order.reason && std::string_view(order.reason) == "craft", snapshot);
+    AddCraft(botAI, bot, *indexes, reachYards, snapshot);
 
     // No stop the bot makes anyway yet (WT16's goals bring the route): every stop is a detour that must pay
     WorldTravel::TripRequest request;
@@ -750,6 +791,7 @@ bool NewRpgInternal::StartErrand(PlayerbotAI* botAI, ErrandOrder const& order)
     }
     std::vector<WorldTravel::DroppedVendor> dropped;
     WorldTravel::TripPlan const plan = PlanErrandTrip(botAI, request, snapshot.Stops, offers, dropped);
+    NoteTownRun(botAI, bot, snapshot, plan);
     if (WorldLog::Active())
         for (WorldTravel::DroppedVendor const& vendor : dropped)
             WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Errand, "vendor_drop", vendor.Reason,
