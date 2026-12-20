@@ -56,6 +56,12 @@ std::size_t AgeSales(std::uint32_t item, std::int64_t seconds);
 // drops the ask (counted, logged at the publication)
 void NoteUnmetAsk(UnmetAsk const& ask);
 
+// Any thread, the buyer's on its map thread (EC24): whether the auction left the house since the snapshot, sold,
+// cancelled or expired, so a buyer leaves it out at once instead of at the next publication. The world thread's removal
+// hook marks it in a small lock-free table, one relaxed load here; a later removal may take its mark (then the core's
+// refusal answers, as before). Never true of a standing auction: the core does not reuse an auction id while it runs
+bool Gone(std::uint32_t auctionId);
+
 // World thread, the auction fixture's `asked` seam (EC39, test only: asks without a buyer's visit, for EC19's and
 // EC40b's cases): that many asks left unbought of the item, each of units at limitEach per unit, then publishes; the
 // item's asks published now

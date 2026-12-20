@@ -958,9 +958,12 @@ VisitTurn AwaitPurchase(PlayerbotAI* botAI, Player* bot)
     {
         AuctionWords::Reason const reason = RefusalOf(visit.bidError, bot->GetMoney() < visit.awaitPrice);
         WriteRefusedRow(bot, reason, visit.awaitPrice, visit.awaitAge, visit.awaitKind, visit.awaitingEntry);
-        // As a player clicks the next lot: the line is decided again without this auction (a gear line, which names
-        // it, then skips)
+        // As a player clicks the next lot: the line is decided again without this auction; a gear line, which names
+        // it, is built again so its slot takes its next-best piece (EC24), while no gear purchase was taken on the
+        // visit: a piece taken comes by mail, so a rebuild would line its slot again (the strength trip buys several)
         visit.refusedAuctions.push_back(visit.awaitAuction);
+        if (visit.awaitGear && !visit.gearTaken)
+            visit.gearBuilt = false;
         std::erase(visit.decided, visit.awaitKey);
         LOG_DEBUG("playerbots",
                   "[Auction] {} {} of item {} at {} copper on auction {} not taken by the core: {} (index {} s old)",
@@ -1108,6 +1111,7 @@ bool DecideLine(PlayerbotAI* botAI, Player* bot, Creature const* auctioneer, uin
     buyer.now = static_cast<std::int64_t>(GameTime::GetGameTime().count());
     buyer.ownGuid = ownGuid;
     buyer = AuctionRules::VisitBuyer(buyer, at.kind, line.owner, at.fees, config);
+    buyer = AuctionRules::SpreadBuyer(buyer, at.facts.drawId, at.visitKey, line.item);
     double factor = 1.0;
     uint64 reference = 0;
     if (ItemTemplate const* proto = sObjectMgr->GetItemTemplate(line.item))
@@ -1122,8 +1126,15 @@ bool DecideLine(PlayerbotAI* botAI, Player* bot, Creature const* auctioneer, uin
     }
     AuctionRules::BuyLine const drawn = AuctionRules::DrawnLine(led, factor);
     uint64 const limit = AuctionRules::DemandLimit(drawn, reference, factor, at.facts.drawId, at.visitKey);
-    AuctionRules::BuyChoice const choice = AuctionRules::ChooseAtVisit(offers, drawn, houseId, visit.refusedAuctions,
-                                                                       buyer, limit, config.Imperfect.Demand);
+    // EC24: a lot of this house sold or removed since the snapshot is left out at once, as one the core refused on
+    // this visit
+    std::vector<uint32> excluded = visit.refusedAuctions;
+    for (AuctionIndex::OfferLine const& candidate : offers.cheapest)
+        if (candidate.houseId == houseId && AuctionIndex::Gone(candidate.id) &&
+            std::find(excluded.begin(), excluded.end(), candidate.id) == excluded.end())
+            excluded.push_back(candidate.id);
+    AuctionRules::BuyChoice const choice =
+        AuctionRules::ChooseAtVisit(offers, drawn, houseId, excluded, buyer, limit, config.Imperfect.Demand);
 
     // The chosen offer, or a skip's nearest, for the row's amounts
     AuctionRules::OfferInput offer;
@@ -1147,14 +1158,19 @@ bool DecideLine(PlayerbotAI* botAI, Player* bot, Creature const* auctioneer, uin
     if (choice.kind == AuctionRules::BuyKind::Skip)
     {
         // EC39: an ask left unbought goes to the index's inbox, which the world thread drains into its book; a line
-        // that lost one of its offers to a refusal at this visit lost a race, it found an offer
-        bool const lostRace =
-            std::any_of(offers.cheapest.begin(), offers.cheapest.end(),
-                        [&visit](AuctionIndex::OfferLine const& candidate)
-                        {
-                            return std::find(visit.refusedAuctions.begin(), visit.refusedAuctions.end(),
-                                             candidate.id) != visit.refusedAuctions.end();
-                        });
+        // that lost one of its offers to a refusal at this visit lost a race, it found an offer; so did one that would
+        // have bought or bid on a lot gone since the snapshot (EC24: another buyer took it). A gone lot over the limit
+        // or of another house is no lost race, the ask stays unmet
+        bool lostRace = std::any_of(offers.cheapest.begin(), offers.cheapest.end(),
+                                    [&visit](AuctionIndex::OfferLine const& candidate)
+                                    {
+                                        return std::find(visit.refusedAuctions.begin(), visit.refusedAuctions.end(),
+                                                         candidate.id) != visit.refusedAuctions.end();
+                                    });
+        if (!lostRace && excluded.size() > visit.refusedAuctions.size())
+            lostRace = AuctionRules::ChooseAtVisit(offers, drawn, houseId, visit.refusedAuctions, buyer, limit,
+                                                   config.Imperfect.Demand)
+                           .kind != AuctionRules::BuyKind::Skip;
         if (AuctionRules::IsUnmetAsk(choice, line.owner, lostRace))
             AuctionIndex::NoteUnmetAsk(
                 {line.item,
@@ -1204,7 +1220,8 @@ void BuildGearLines(PlayerbotAI* botAI, Player* bot, AuctionIndex::Snapshot cons
     visit.gearBuilt = true;
     auto const started = std::chrono::steady_clock::now();
     uint64 const spendable = AuctionRules::Spendable(bot->GetMoney(), visit.kept, 0);
-    GearWorth::AuctionGear gear = GearWorth::LinesAt(botAI, index, houseId, visit.only, spendable);
+    GearWorth::AuctionGear gear =
+        GearWorth::LinesAt(botAI, index, houseId, visit.only, visit.refusedAuctions, spendable);
     BankMail::StrengthTrip& trip = botAI->bankMail.strengthTrip;
     if (trip.on)
     {

@@ -7,6 +7,8 @@
 #include "AuctionIndex.h"
 
 #include <algorithm>
+#include <array>
+#include <atomic>
 #include <cstdlib>
 #include <mutex>
 #include <string>
@@ -52,6 +54,10 @@ constexpr std::size_t UNMET_INBOX_MAX = 4096;  // [E] asks waiting for the next 
 std::mutex unmetLock;
 std::vector<UnmetAsk> unmetInbox;  // under unmetLock
 std::uint64_t unmetDropped = 0;    // under unmetLock: asks dropped since the last publication
+// The auctions removed since they were read (EC24): the world thread's removal hook writes a slot per auction id, the
+// buyers read it; ids, no pointers, so a relaxed store and load suffice
+constexpr std::size_t GONE_SLOTS = 4096;  // [E] a power of two: removals marked at once before one overwrites another
+std::array<std::atomic<std::uint32_t>, GONE_SLOTS> gone{};
 
 std::int64_t GameNow() { return static_cast<std::int64_t>(GameTime::GetGameTime().count()); }
 
@@ -325,6 +331,7 @@ public:
         if (!entry)
             return;
         book.Remove(entry->Id);
+        gone[entry->Id & (GONE_SLOTS - 1)].store(entry->Id, std::memory_order_relaxed);
         AuctionMemory::Removed(entry);
     }
 
@@ -449,6 +456,11 @@ std::size_t AgeSales(std::uint32_t item, std::int64_t seconds)
     std::size_t const moved = book.AgeSales(item, seconds);
     Publish();
     return moved;
+}
+
+bool Gone(std::uint32_t auctionId)
+{
+    return auctionId && gone[auctionId & (GONE_SLOTS - 1)].load(std::memory_order_relaxed) == auctionId;
 }
 
 void NoteUnmetAsk(UnmetAsk const& ask)

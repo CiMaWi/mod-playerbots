@@ -417,6 +417,10 @@ struct BuyInput
     std::int64_t patienceSeconds{BID_PATIENCE_SECONDS};
     std::uint64_t ownGuid{0};
     bool bidByWorth{false};  // AH10's buyer (RuleBuyer): a bid of the worth less a margin, not the least raise
+    // EC24 (SpreadBuyer): the band over the cheapest line cost per unit a buyout is drawn in, percent (0: the
+    // cheapest), and the buyer's draw in [0, 1) that picks within it
+    std::uint32_t spreadPercent{0};
+    double spreadDraw{0.0};
 };
 
 enum class BuyKind : std::uint8_t
@@ -566,14 +570,57 @@ inline int SkipWeight(AuctionWords::Reason reason)
     return reason == Reason::Budget ? 3 : reason == Reason::BidCap ? 2 : reason == Reason::OverCeiling ? 1 : 0;
 }
 
-// The first offer in rank order the bot buys out or bids on; else a skip with the nearest reason
+constexpr std::uint32_t SPREAD_BAND_PERCENT =
+    15;  // [E] EC24: a buyout is drawn among the lots this much over the cheapest
+constexpr std::uint32_t SPREAD_BAND_MAX = 100;  // keeps the band's cross products in 64 bits (LOT_UNITS_MAX)
+
+// Whether an offer's line cost per unit lies within percent over the base offer's (EC24)
+inline bool WithinBand(OfferInput const& base, std::uint64_t baseCost, OfferInput const& offer, std::uint64_t cost,
+                       std::uint32_t percent)
+{
+    return cost * Covered(base) * 100 <= baseCost * Covered(offer) * (100 + std::min(percent, SPREAD_BAND_MAX));
+}
+
+// The buyout a buyer takes among near-equal lots (EC24): from the first offer in rank order it buys out (at `first`),
+// the later ones it buys out too whose line cost per unit lies within the band over the first's form the band, and the
+// buyer's draw picks one. Buyers who read the same offers at once so spread over them instead of all taking the
+// cheapest, which the core gives to one and refuses to the others. Only buyouts are drawn: a bid and a skip stay the
+// first in rank order, so a skip's nearest reason is unchanged, and a band of 0 is the cheapest
+inline BuyChoice BandPick(std::vector<OfferInput> const& offers, std::vector<std::size_t> const& order,
+                          std::size_t first, BuyChoice const& firstChoice, BuyInput const& in)
+{
+    OfferInput const& base = offers[order[first]];
+    std::uint64_t const baseCost = LineCost(base, firstChoice.price);
+    std::vector<BuyChoice> band{firstChoice};
+    for (std::size_t at = first + 1; at < order.size(); ++at)
+    {
+        OfferInput const& offer = offers[order[at]];
+        BuyChoice const choice = Consider(offer, in);
+        if (choice.kind != BuyKind::Buyout)
+            continue;
+        // A buyout's rank price is its buyout, so the rank orders the later buyouts by this cost: the first out ends it
+        if (!WithinBand(base, baseCost, offer, LineCost(offer, choice.price), in.spreadPercent))
+            break;
+        band.push_back(choice);
+    }
+    double const draw = std::clamp(in.spreadDraw, 0.0, 1.0);
+    std::size_t const pick =
+        std::min(static_cast<std::size_t>(draw * static_cast<double>(band.size())), band.size() - 1);
+    return band[pick];
+}
+
+// The first offer in rank order the bot buys out or bids on, a buyout drawn within the buyer's band (BandPick); else a
+// skip with the nearest reason
 inline BuyChoice ChooseBuy(std::vector<OfferInput> const& offers, BuyInput const& in)
 {
     BuyChoice skip;
     bool seen = false;
-    for (std::size_t const index : Rank(offers))
+    std::vector<std::size_t> const order = Rank(offers);
+    for (std::size_t at = 0; at < order.size(); ++at)
     {
-        BuyChoice const choice = Consider(offers[index], in);
+        BuyChoice const choice = Consider(offers[order[at]], in);
+        if (choice.kind == BuyKind::Buyout && in.spreadPercent)
+            return BandPick(offers, order, at, choice, in);
         if (choice.kind != BuyKind::Skip)
             return choice;
         if (!seen || SkipWeight(choice.reason) > SkipWeight(skip.reason))

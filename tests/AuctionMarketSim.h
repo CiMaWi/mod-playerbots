@@ -243,7 +243,8 @@ enum class Fault : std::uint8_t
     RefusedLineDropped,  // the buy step drops a line the core refused for the visit instead of trying its next offer
     SponsorShutOut,      // the buy step leaves the sponsors' lines unbought (a buyer type shut out)
     BankFillIgnored,     // a holder's rules read an empty bank, so the bank's filling holds nothing back
-    ResaleDrawn          // the buy step draws a resale line's price limit under demand as any other line's
+    ResaleDrawn,         // the buy step draws a resale line's price limit under demand as any other line's
+    CheapestFirst        // the buy step takes the cheapest buyout, not one drawn within the buyer's band (EC24)
 };
 
 enum class Invariant : std::uint8_t
@@ -1470,7 +1471,9 @@ private:
     // AuctionVisit.cpp BuyNext and AwaitPurchase: the buy list once per visit at the published offers and the bot's
     // weight then, one decision per item, one bag per visit, the purse re-read at every line above the reserve, the
     // house's offers without leaving out the bot's own (the core refuses them); a line the core refused is decided
-    // again without the auctions refused on the visit (AH19); a bid the core took counts as open
+    // again without the auctions refused on the visit (AH19); a bid the core took counts as open; a buyout is drawn
+    // within the buyer's band (EC24). The live visit also leaves out at once a lot gone since the snapshot
+    // (AuctionIndex::Gone); the model reads the snapshot alone, so its vanished refusals are the live ones' bound
     void Buy(std::uint32_t index, std::int64_t now)
     {
         Bot& bot = _bots[index];
@@ -1569,6 +1572,8 @@ private:
             buyer.now = now;
             buyer.ownGuid = Guid(index);
             buyer = AuctionRules::VisitBuyer(buyer, kind, line.owner, _market.fees, _market.config);
+            if (_fault != Fault::CheapestFirst)
+                buyer = AuctionRules::SpreadBuyer(buyer, bot.drawId, static_cast<std::uint64_t>(now), line.item);
             AuctionRules::BuyChoice const choice = AuctionRules::ChooseAtVisit(
                 offers, bounded, _market.houseId, refused, buyer, limit, _market.config.Imperfect.Demand);
             if (choice.kind == AuctionRules::BuyKind::Skip)

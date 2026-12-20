@@ -398,11 +398,14 @@ void Controls()
 // out at 3000 to 3600 and one at 4500; one round of the house's publish interval, every buyer visiting about once a
 // second at that round's snapshot. Each loses the race for the cheaper lots the others took and buys the next lot
 // under its ceiling in the same visit, so every buyer holds a lot and the one over the ceiling stands. The negative
-// control drops a refused line for the visit: a buyer that lost the race finds the same gone lot at each visit
+// control drops a refused line for the visit: a buyer that lost the race finds the same gone lot at each visit. EC24:
+// over RACE_SEEDS seeds, buyers who draw their buyout within the band lose fewer races than the control's, which takes
+// the cheapest
 constexpr std::uint32_t RACE_ITEM = 1101;
 constexpr std::uint32_t RACE_CLASS = 7;  // trade goods
 constexpr std::uint32_t RACE_BUYERS = 4;
 constexpr std::uint32_t RACE_CEILING = 4000;
+constexpr std::uint64_t RACE_SEEDS = 30;
 
 MarketSim::Market RaceMarket()
 {
@@ -451,8 +454,28 @@ void CheckRace()
           "race: in one round every buyer holds a lot (" + std::to_string(sales) + " of " +
               std::to_string(RACE_BUYERS) + " bought, " + std::to_string(result.rounds) + " rounds), the lot over " +
               "the ceiling stands");
-    Check(vanished > 0 && !others, "race: the lost races are refused as vanished (" + std::to_string(vanished) +
-                                       " vanished, " + std::to_string(others) + " other refusals)");
+    Check(!others, "race: the lost races are refused as vanished (" + std::to_string(vanished) + " vanished, " +
+                       std::to_string(others) + " other refusals)");
+    std::uint64_t bandVanished = 0;
+    std::uint64_t cheapestVanished = 0;
+    bool served = true;
+    for (std::uint64_t seed = market.seed; seed < market.seed + RACE_SEEDS; ++seed)
+    {
+        MarketSim::Market seeded = market;
+        seeded.seed = seed;
+        for (Fault const fault : {Fault::None, Fault::CheapestFirst})
+        {
+            Result const one = Sim(seeded, fault).Run();
+            auto const item = one.items.find(RACE_ITEM);
+            served = served && item != one.items.end() && item->second.bandSales[0] == RACE_BUYERS;
+            (fault == Fault::None ? bandVanished : cheapestVanished) += one.Total().refused[Slot(Refusal::Vanished)];
+        }
+    }
+    Check(served && bandVanished < cheapestVanished,
+          "race: drawn within the band the buyers lose fewer races than with the cheapest first (EC24, " +
+              std::to_string(RACE_SEEDS) + " seeds: " + std::to_string(bandVanished) + " against " +
+              std::to_string(cheapestVanished) + " vanished, every buyer holds a lot: " + (served ? "yes" : "no") +
+              ")");
     Check(Digest(Sim(market).Run()) == Digest(result), "race: the same seed gives the same run");
     auto const [dropped, droppedSales] = run(Fault::RefusedLineDropped);
     CheckClean(dropped, "race, a refused line dropped");
@@ -460,7 +483,8 @@ void CheckRace()
           "control a refused line dropped for the visit is caught: " + std::to_string(droppedSales) + " of " +
               std::to_string(RACE_BUYERS) + " buyers hold a lot");
     std::cout << "race: " << sales << " of " << RACE_BUYERS << " buyers hold a lot after " << vanished
-              << " vanished refusals; with the line dropped " << droppedSales << '\n';
+              << " vanished refusals (over " << RACE_SEEDS << " seeds " << bandVanished << ", with the cheapest first "
+              << cheapestVanished << "); with the line dropped " << droppedSales << '\n';
 }
 
 // ---- the print ----
@@ -2294,7 +2318,9 @@ void CheckProposal()
 
 // The way back (AH28): a stopped run as AH10's (balanced-flush, a listing's time a sixth, few visits; seed 3, which
 // stops when the sale chance reads the item's own record only, AH.44; seed 5 stopped under the kind's record) lists
-// the material again in its last four days with the way back; control: without it nothing is listed there
+// the material again in its last four days with the way back; control: without it nothing is listed there. The stopped
+// run is the buyers' choice before EC24 (CheapestFirst): drawn within the band, seed 3's run no longer stops (20
+// listings in its last four days without the way back)
 void CheckWayBack()
 {
     using namespace MarketStates;
@@ -2310,7 +2336,7 @@ void CheckWayBack()
         params.visitsPerHour = 0.1;
         params.arm = PROPOSAL;
         params.arm.imperfect.WayBack = wayBack;
-        Result const result = Sim(StateMarket(params, STOPPED_SEED)).Run();
+        Result const result = Sim(StateMarket(params, STOPPED_SEED), Fault::CheapestFirst).Run();
         CheckClean(result, std::string("way back ") + (wayBack ? "on" : "off"));
         std::uint64_t listings = 0;
         for (std::size_t hour = LAST_FROM; hour < result.hours.size(); ++hour)
