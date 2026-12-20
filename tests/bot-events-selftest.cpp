@@ -10,6 +10,7 @@
 #include <iostream>
 #include <set>
 #include <string>
+#include <vector>
 
 #include "BotEvents.h"
 #include "BotStepRows.h"
@@ -52,6 +53,27 @@ int main()
         Check(WakeFor(urgent, 300).urgent && WakeFor(urgent, 300).inMs == 0,
               std::string("urgent, at once: ") + Name(urgent));
     Check(WakeFor(Damage | CombatBegin, 300).urgent, "the first hit comes with the combat edge: urgent");
+
+    // LG17: a change of the bot's work from outside (a finished plan, the group's spot, a flight's danger): at once,
+    // not urgent, not a surprise
+    Check(WakeFor(Work, 300).any && WakeFor(Work, 300).inMs == 0 && !WakeFor(Work, 300).urgent && !(Work & SURPRISE),
+          "work: at once, not urgent, not a surprise");
+    Check(WakeFor(Damage | Work, 300).inMs == 0, "a surprise with a change of work: at once");
+    // An action's wait (a meal, the hold after a kill): only an urgent edge ends it, for every kind as WakeFor says
+    for (std::uint32_t bit = 1; bit < KindEnd; bit <<= 1)
+        Check(EndsWait(bit, false) == WakeFor(bit, 300).urgent,
+              std::string("an action's wait ends only at an urgent edge: ") + Name(bit));
+    Check(!EndsWait(Work, false) && !EndsWait(Kill, false) && !EndsWait(Work | Kill | Damage, false),
+          "an action's wait goes on through a change of work and a kill");
+    // The quest order's wait ends at the urgent edges and at what changes its work, and at nothing else
+    for (std::uint32_t const ends : {Work, Kill, CombatBegin, CombatEnd, Died})
+        Check(EndsWait(ends, true), std::string("the order's wait ends: ") + Name(ends));
+    std::uint32_t const goOn[] = {Damage, AuraOn,  AuraOwn, AuraOff,    AuraGone, EnemyCast, AllyHurt,
+                                  Hit,    CastEnd, MoveEnd, VictimGone, Packet,   Steer};
+    for (std::uint32_t const stays : goOn)
+        Check(!EndsWait(stays, true), std::string("the order's wait goes on: ") + Name(stays));
+    Check(EndsWait(Damage | Work, true) && !EndsWait(Damage | Hit | MoveEnd, true),
+          "the order's wait: one change of work among other events ends it");
 
     // The wake's delay: not before the action's wait is over, not later than the check already due
     Check(WakeDelayMs(2000, 0, 0) == 0, "a regular wait of 2 s, a foreseen event: now");
@@ -116,6 +138,7 @@ int main()
     Check(Names(0) == "none", "no events: none");
     Check(Names(Damage | AuraOn) == "damage+aura", "damage+aura");
     Check(Names(CombatBegin | Packet) == "combat+packet", "combat+packet");
+    Check(Names(Kill | Work) == "kill+work" && std::string(Name(Work)) == "work", "work's name");
     for (std::uint32_t bit = 1; bit < KindEnd; bit <<= 1)
         Check(std::string(Name(bit)) != "?", "every kind has a name");
     Check(std::string(CauseName(Cause::Event)) == "event" && std::string(CauseName(Cause::Fallback)) == "regular" &&
@@ -154,6 +177,26 @@ int main()
               "status words");
         Check(std::string(PartWord(PartWalk)) == "walk" && std::string(PartWord(PartCount + 3)) == "other",
               "poll part words");
+        // LG16: the `other` poll's row and the empty event rows
+        Check(PollOtherName("new rpg do quest") == "Standing poll other: new rpg do quest", "poll other: name");
+        Check(PollOtherName(nullptr) == "Standing poll other: none" && PollOtherName("") == "Standing poll other: none",
+              "poll other: none");
+        Check(EmptyEventName(BotEvents::Kill, 5) == "Scheduler empty event: kill do quest", "empty event: name");
+        Check(EmptyEventName(0, 11) == "Scheduler empty event: none errands", "empty event: none kind");
+        Check(EmptyEventKinds(0) == std::vector<std::uint32_t>{0}, "empty event: no bit is kind none");
+        Check(EmptyEventKinds(BotEvents::Kill | BotEvents::Packet | BotEvents::Damage).size() == 3,
+              "empty event: one count per bit");
+        {
+            // Every bit is counted once: the kinds of all bits together are every kind, in order
+            std::vector<std::uint32_t> const all = EmptyEventKinds(BotEvents::KindEnd - 1);
+            bool every = all.size() == 18;
+            for (std::uint32_t i = 0; i < all.size(); ++i)
+                every = every && all[i] == (1u << i);
+            Check(every, "empty event: all bits, each once");
+            Check(EmptyEventKinds(BotEvents::Kill | BotEvents::Packet)[0] == BotEvents::Kill &&
+                      EmptyEventKinds(BotEvents::Kill | BotEvents::Packet)[1] == BotEvents::Packet,
+                  "empty event: the higher bit is counted too (a lowest-bit-only rule fails)");
+        }
     }
 
     std::cout << "bot-events selftest: " << (checks - failed) << "/" << checks << " checks passed\n";

@@ -169,6 +169,22 @@ public:
         return result;
     }
 
+    // The bot's own update (logic cost LG17): true once for each result stored for the bot, so its scheduler looks at
+    // once instead of at its next regular check. The worker leaves the mark beside the result under _mutex and never
+    // touches the bot; the mark lives and dies with that result (taken, superseded, expired), so it never wakes the
+    // bot for a later job's result. One atomic load when no result waits for any bot
+    bool TakeFinishedMark(std::uint64_t bot)
+    {
+        if (!_resultCount.load(std::memory_order_acquire))
+            return false;
+        std::lock_guard<std::mutex> lock(_mutex);
+        auto const done = _done.find(bot);
+        if (done == _done.end() || !done->second.marked || Clock::now() - done->second.at > _resultKeep)
+            return false;
+        done->second.marked = false;
+        return true;
+    }
+
     // Any thread: the bot's job waits or runs, or its result waits for it. False for a bot that still waits: its job
     // left no result (failed, or waiting at Stop) or the result expired
     bool Outstanding(std::uint64_t bot) const
@@ -246,6 +262,7 @@ private:
         Result result;
         Clock::time_point at;
         std::uint64_t sequence{0};
+        bool marked{true};  // LG17: its bot's wake is still to be read (TakeFinishedMark)
     };
 
     static constexpr std::uint64_t NANOS_PER_MICRO = 1000;

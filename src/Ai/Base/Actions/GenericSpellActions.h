@@ -113,8 +113,15 @@ public:
         : CastDebuffSpellAction(botAI, spell, isOwner, needLifeTime) {}
 
     Value<Unit*>* GetTargetValue() override;
-    std::string const getName() override { return spell + " on attacker"; }
+    std::string const& getName() override
+    {
+        nameCache = spell + " on attacker";
+        return nameCache;
+    }
     // ActionThreatType getThreatType() override { return ActionThreatType::Aoe; }
+
+private:
+    std::string nameCache;
 };
 
 class CastDebuffSpellOnMeleeAttackerAction : public CastDebuffSpellAction
@@ -125,8 +132,15 @@ public:
         : CastDebuffSpellAction(botAI, spell, isOwner, needLifeTime) {}
 
     Value<Unit*>* GetTargetValue() override;
-    std::string const getName() override { return spell + " on attacker"; }
+    std::string const& getName() override
+    {
+        nameCache = spell + " on attacker";
+        return nameCache;
+    }
     // ActionThreatType getThreatType() override { return ActionThreatType::Aoe; }
+
+private:
+    std::string nameCache;
 };
 
 class CastBuffSpellAction : public CastAuraSpellAction
@@ -208,7 +222,7 @@ class PartyMemberActionNameSupport
 public:
     PartyMemberActionNameSupport(std::string const spell) { name = std::string(spell + " on party"); }
 
-    std::string const getName() { return name; }
+    std::string const& getName() { return name; }
 
 private:
     std::string name;
@@ -222,7 +236,7 @@ public:
         : CastHealingSpellAction(botAI, spell, estAmount, manaEfficiency, isOwner), PartyMemberActionNameSupport(spell) {}
 
     std::string const GetTargetName() override { return "party member to heal"; }
-    std::string const getName() override { return PartyMemberActionNameSupport::getName(); }
+    std::string const& getName() override { return PartyMemberActionNameSupport::getName(); }
 };
 
 class ResurrectPartyMemberAction : public CastSpellAction
@@ -247,7 +261,7 @@ public:
         : CastSpellAction(botAI, spell), PartyMemberActionNameSupport(spell), dispelType(dispelType) {}
 
     Value<Unit*>* GetTargetValue() override;
-    std::string const getName() override { return PartyMemberActionNameSupport::getName(); }
+    std::string const& getName() override { return PartyMemberActionNameSupport::getName(); }
 
 protected:
     uint32 dispelType;
@@ -260,7 +274,7 @@ public:
         : CastBuffSpellAction(botAI, spell), PartyMemberActionNameSupport(spell) {}
 
     Value<Unit*>* GetTargetValue() override;
-    std::string const getName() override { return PartyMemberActionNameSupport::getName(); }
+    std::string const& getName() override { return PartyMemberActionNameSupport::getName(); }
 };
 
 class GroupBuffOnPartyAction : public GroupBuffSpellAction, public PartyMemberActionNameSupport
@@ -270,7 +284,7 @@ public:
         : GroupBuffSpellAction(botAI, spell), PartyMemberActionNameSupport(spell) {}
 
     Value<Unit*>* GetTargetValue() override;
-    std::string const getName() override { return PartyMemberActionNameSupport::getName(); }
+    std::string const& getName() override { return PartyMemberActionNameSupport::getName(); }
 };
 
 class CastShootAction : public CastSpellAction
@@ -361,7 +375,14 @@ public:
     CastSpellOnEnemyHealerAction(PlayerbotAI* botAI, std::string const spell) : CastSpellAction(botAI, spell) {}
 
     Value<Unit*>* GetTargetValue() override;
-    std::string const getName() override { return spell + " on enemy healer"; }
+    std::string const& getName() override
+    {
+        nameCache = spell + " on enemy healer";
+        return nameCache;
+    }
+
+private:
+    std::string nameCache;
 };
 
 class CastSnareSpellAction : public CastDebuffSpellAction
@@ -370,8 +391,15 @@ public:
     CastSnareSpellAction(PlayerbotAI* botAI, std::string const spell) : CastDebuffSpellAction(botAI, spell) {}
 
     Value<Unit*>* GetTargetValue() override;
-    std::string const getName() override { return spell + " on snare target"; }
+    std::string const& getName() override
+    {
+        nameCache = spell + " on snare target";
+        return nameCache;
+    }
     ActionThreatType getThreatType() override { return ActionThreatType::None; }
+
+private:
+    std::string nameCache;
 };
 
 // A relieve tool's press (CF14d, CF.151 (4)): at `relieve target`'s pick. The name stays the snare's (CF14c owns rows)
@@ -381,8 +409,15 @@ public:
     CastRelieveSpellAction(PlayerbotAI* botAI, std::string const spell) : CastSpellAction(botAI, spell) {}
 
     Value<Unit*>* GetTargetValue() override;
-    std::string const getName() override { return spell + " on snare target"; }
+    std::string const& getName() override
+    {
+        nameCache = spell + " on snare target";
+        return nameCache;
+    }
     ActionThreatType getThreatType() override { return ActionThreatType::None; }
+
+private:
+    std::string nameCache;
 };
 
 class CastCrowdControlSpellAction : public CastBuffSpellAction
@@ -490,7 +525,7 @@ class MainTankActionNameSupport
 public:
     MainTankActionNameSupport(std::string spell) { name = std::string(spell) + " on main tank"; }
 
-    virtual std::string const getName() { return name; }
+    virtual std::string const& getName() { return name; }
 
 private:
     std::string name;
@@ -504,7 +539,7 @@ public:
 
 public:
     virtual Value<Unit*>* GetTargetValue();
-    virtual std::string const getName() { return MainTankActionNameSupport::getName(); }
+    virtual std::string const& getName() { return MainTankActionNameSupport::getName(); }
 };
 
 #endif

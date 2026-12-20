@@ -145,6 +145,11 @@ public:
     static bool IsEnabled();
 
     PerfMonitorOperation* start(PerformanceMetric metric, std::string_view name, PerformanceStack* stack = nullptr);
+    // Logic cost LG15: the same, for a caller that keeps its last row and that row's parent (an Action or Trigger
+    // object): the row is looked up only when the parent, the name or the metric differ from the kept row's (a row
+    // is unique per metric, parent and name and never freed, so the kept one is the one the lookup would give)
+    PerfMonitorOperation* start(PerformanceMetric metric, std::string_view name, PerformanceStack* stack,
+                                PerformanceData*& row, PerformanceData const*& rowParent);
     PerformanceData* acquire(PerformanceMetric metric, std::string_view name);
     static void CountBlock(PerformanceData* data);
     // One call with no time of its own: raises `count` as a timed row does (the scheduler's rows, QS33)
@@ -166,6 +171,7 @@ private:
     PerfMonitor& operator=(PerfMonitor&&) = delete;
 
     PerformanceData* Find(PerformanceMetric metric, PerformanceData const* parent, std::string_view name);
+    static PerfMonitorOperation* Begin(PerformanceData* row, PerformanceStack* stack);
     PerformanceData* GetOrCreate(PerformanceMetric metric, PerformanceData const* parent, std::string_view name);
     Snapshots TakeSnapshots();
 

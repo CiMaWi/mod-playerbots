@@ -312,12 +312,12 @@ bool OftenTrigger::IsActive()
 
 bool AndTrigger::IsActive() { return ls && rs && ls->IsActive() && rs->IsActive(); }
 
-std::string const AndTrigger::getName()
+std::string const& AndTrigger::getName()
 {
-    std::string name(ls->getName());
-    name = name + " and ";
-    name = name + rs->getName();
-    return name;
+    nameCache = ls->getName();
+    nameCache = nameCache + " and ";
+    nameCache = nameCache + rs->getName();
+    return nameCache;
 }
 
 bool TwoTriggers::IsActive()
@@ -334,11 +334,10 @@ bool TwoTriggers::IsActive()
     return trigger1->IsActive() && trigger2->IsActive();
 }
 
-std::string const TwoTriggers::getName()
+std::string const& TwoTriggers::getName()
 {
-    std::string name;
-    name = name1 + " and " + name2;
-    return name;
+    nameCache = name1 + " and " + name2;
+    return nameCache;
 }
 
 bool BoostTrigger::IsActive()

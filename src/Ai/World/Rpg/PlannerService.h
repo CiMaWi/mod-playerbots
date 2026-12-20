@@ -196,7 +196,7 @@ bool StatusOver(PlayerbotAI* botAI, std::uint32_t status, bool timerOver, bool s
 // The bot's map thread, first in its new rpg status update, for persistent bots without a real master: takes and
 // rechecks its result, tracks its state version and submits a job when one is due; a taken plan may start its goal
 // at once (a switch, ConsiderSwitch). `workable` as for OnIdle. O(1) unless a snapshot is built or a plan is taken
-void PlannerHook(PlayerbotAI* botAI, Player* bot, std::function<bool(std::uint32_t)> const& workable);
+void PlannerHook(PlayerbotAI* botAI, Player* bot, bool sick, std::function<bool(std::uint32_t)> const& workable);
 // The status core (RpgStatus::End) on the bot's map thread, for every status that ends: an end to idle makes a
 // snapshot due and ends a wait for a plan; the goal's run learns the outcome and its note (a literal: the trip's
 // source or the Status row's word; GoalApply::NoteStatusEnd). O(1)

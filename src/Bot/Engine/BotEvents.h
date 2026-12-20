@@ -42,7 +42,9 @@ enum Kind : std::uint32_t
     Packet = 1u << 14,      // a packet it waits for came (the loot window)
     Died = 1u << 15,        // it died
     Steer = 1u << 16,       // the steering layer's state changed, an entry of a high rank broke, or it handed back
-    KindEnd = 1u << 17
+    Work = 1u << 17,        // its work changed outside its check: its plan's job finished, its group's spot moved, a
+                            // flight's end raised a danger for its order (logic cost LG17)
+    KindEnd = 1u << 18
 };
 
 // What ends a wait an action asked for too (a meal, a pause), unless the bot casts: as upstream's combat edges did
@@ -50,6 +52,16 @@ constexpr std::uint32_t URGENT = CombatBegin | CombatEnd | Died;
 // What comes unforeseen: the bot looks one reaction time after it. The rest (the end of its own action, what it
 // waits for, what it has watched coming) wakes it at once
 constexpr std::uint32_t SURPRISE = Damage | AuraOn | EnemyCast | AllyHurt;
+// What ends a wait the quest order asked for (PlayerbotAIBase::SetOrderWait; logic cost LG17): the urgent edges and
+// what changes the order's work, a kill (its credit) and a change from outside. Any other wait an action asked for (a
+// meal, the hold after a kill) ends only at the urgent edges
+constexpr std::uint32_t ORDER_WAIT_ENDS = URGENT | Kill | Work;
+
+// Whether the events end the wait an action asked for; orderWait: it is the quest order's
+inline bool EndsWait(std::uint32_t events, bool orderWait)
+{
+    return (events & (orderWait ? ORDER_WAIT_ENDS : URGENT)) != 0;
+}
 
 // The reaction time to a surprise where no reaction model times the bot (NaturalReaction.h does in its contexts,
 // per event; there the wake is at once): a simple visual reaction, times the bot's skill stretch
@@ -178,6 +190,8 @@ inline char const* Name(std::uint32_t bit)
             return "died";
         case Steer:
             return "steer";
+        case Work:
+            return "work";
         default:
             return "?";
     }

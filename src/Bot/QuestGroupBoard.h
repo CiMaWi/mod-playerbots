@@ -177,6 +177,10 @@ public:
     // The member's map thread: its order ended, it left the stop; its busy mark lapses (an away member's lapses on the
     // write that marks it away, a dead one is away)
     void NoteSpotRelease(uint64 member);
+    // Logic cost LG17, the member's own update: true once after the spot moved or freed by another member's look (its
+    // own order reads the changed spot at its next look, so its scheduler looks at once). One atomic load while no
+    // member has such a mark; the board holds guids only, never a bot
+    bool TakeWork(uint64 member);
     // Groups-guilds WS17f (WS.50): the member's map thread, a look at a party stop whose members at the spot do not
     // hold together (QuestGroupRules::PartyReady false; O(1) under the mutex). The first such look starts the member's
     // wait clock (`begun`); a look after it lasted WaitSeconds (QuestGroupRules::PartyWaitOver) marks the members

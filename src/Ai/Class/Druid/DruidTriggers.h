@@ -262,7 +262,11 @@ class HealerShouldAttackAndNotBlanketingTrigger : public HealerShouldAttackTrigg
 public:
     HealerShouldAttackAndNotBlanketingTrigger(PlayerbotAI* botAI) : HealerShouldAttackTrigger(botAI) {}
 
-    std::string const getName() override { return "healer should attack and not blanketing"; }
+    std::string const& getName() override
+    {
+        static std::string const value("healer should attack and not blanketing");
+        return value;
+    }
     bool IsActive() override;
 };
 
