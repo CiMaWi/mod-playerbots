@@ -593,10 +593,11 @@ struct CraftTown
     float Points = 0.0f;
     float WorthCopper = 0.0f;
     uint64_t BuyCopper = 0;
-    bool Bank = false;     // units from the bank: withdrawn before the craft
-    bool Mail = false;     // units from the mail, waiting or bought at the house
-    bool Auction = false;  // units bought at the house
-    bool Vendor = false;   // units bought at a supply vendor
+    bool Bank = false;                                         // units from the bank: withdrawn before the craft
+    bool Mail = false;                                         // units from the mail, waiting or bought at the house
+    bool Auction = false;                                      // units bought at the house
+    bool Vendor = false;                                       // units bought at a supply vendor
+    std::vector<std::pair<uint32_t, uint32_t>> VendorUnits{};  // per reagent: the units bought at a supply vendor
 };
 
 // The sources a town run may take a lacking unit from, after the bags
@@ -608,12 +609,15 @@ struct CraftSources
     bool Vendor = false;
 };
 
-// Whether `casts` casts find their reagents: the bags first, then the bank, the mail, a supply vendor, the house up to
-// its listed units. `copper` is what the purchases cost, `town` notes the sources taken
+// Whether `casts` casts find their reagents: the bags first, then the bank, the mail, then the cheaper seller (economy
+// EC21, as the path's materials take their cheapest source): the house up to its listed units where it lists them
+// below a supply vendor's price, the vendor for the rest. `copper` is what the purchases cost, `town` notes the sources
+// taken and the units bought at a vendor
 inline bool CraftCastsFit(CraftLine const& line, uint64_t casts, CraftSources const& from, uint64_t& copper,
                           CraftTown& town)
 {
     copper = 0;
+    town.VendorUnits.clear();
     for (CraftReagent const& reagent : line.Reagents)
     {
         uint64_t lack = casts * reagent.PerCast;
@@ -628,17 +632,22 @@ inline bool CraftCastsFit(CraftLine const& line, uint64_t casts, CraftSources co
         town.Mail = take(from.Mail, reagent.Mail) || town.Mail;
         if (!lack)
             continue;
-        if (from.Vendor && reagent.VendorCopper)
+        bool const vendor = from.Vendor && reagent.VendorCopper;
+        if (from.House && reagent.HouseUnits && (!vendor || reagent.HouseCopper < reagent.VendorCopper))
         {
-            copper += lack * reagent.VendorCopper;
-            town.Vendor = true;
-            continue;
+            uint64_t const bought = std::min<uint64_t>(lack, reagent.HouseUnits);
+            copper += bought * reagent.HouseCopper;
+            lack -= bought;
+            town.Auction = true;
+            town.Mail = true;
         }
-        if (!from.House || lack > reagent.HouseUnits)
+        if (!lack)
+            continue;
+        if (!vendor)
             return false;
-        copper += lack * reagent.HouseCopper;
-        town.Auction = true;
-        town.Mail = true;
+        copper += lack * reagent.VendorCopper;
+        town.Vendor = true;
+        town.VendorUnits.emplace_back(reagent.Item, static_cast<uint32_t>(std::min<uint64_t>(lack, UINT32_MAX)));
     }
     return true;
 }

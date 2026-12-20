@@ -2685,6 +2685,35 @@ inline void TownVisit(std::vector<Check>& checks)
         "tip's order crafts first)",
         between(town) && !between(tip), "order:" + TownSteps(town) + "; tip's order:" + TownSteps(tip));
 
+    // EC21: the cheaper seller. The house lists the dust below the supply vendor's price: the run buys it there and
+    // takes the mail before the craft, nothing at the vendor. Controls: a vendor cheaper than the house sells all 38
+    // lacking units; with 10 cheaper listed units the vendor sells the other 28
+    uint32_t const houseEach = enchanter.Reagents[0].HouseCopper;
+    ErrandSnapshot dear = buys;
+    dear.Craft.Line.Reagents[0].VendorCopper = houseEach * 20;
+    CraftTown const dearTown = CraftTownOf(dear);
+    TripPlan const dearTrip = Plan(dear, Request(dear), TripProviders());
+    ErrandSnapshot cheap = buys;
+    cheap.Craft.Line.Reagents[0].VendorCopper = houseEach / 2;
+    CraftTown const cheapTown = CraftTownOf(cheap);
+    ErrandSnapshot part = dear;
+    part.Craft.Line.Reagents[0].HouseUnits = 10;
+    CraftTown const partTown = CraftTownOf(part);
+    uint32_t const lacking = TOWN_POINTS_LARGE - TOWN_HELD_CASTS;
+    auto const vendorUnits = [](CraftTown const& run)
+    { return run.VendorUnits.size() == 1 ? run.VendorUnits[0].second : 0u; };
+    Add(checks,
+        "town: the house's units listed below the supply vendor's price are bought there, the mail before the craft "
+        "(controls: a cheaper vendor sells all 38; 10 cheaper listed units, the vendor the other 28)",
+        dearTown.Casts == TOWN_POINTS_LARGE && dearTown.Auction && dearTown.Mail && !dearTown.Vendor &&
+            dearTown.VendorUnits.empty() && between(dearTrip) && cheapTown.Vendor && !cheapTown.Auction &&
+            vendorUnits(cheapTown) == lacking && partTown.Auction && partTown.Vendor &&
+            vendorUnits(partTown) == lacking - 10,
+        "dear vendor: order:" + TownSteps(dearTrip) + ", vendor units " + std::to_string(vendorUnits(dearTown)) +
+            "; cheap vendor: house " + std::to_string(cheapTown.Auction) + ", vendor units " +
+            std::to_string(vendorUnits(cheapTown)) + "; 10 listed: vendor units " +
+            std::to_string(vendorUnits(partTown)));
+
     // A craft never before its purchase: with nothing to sell (the sale's own rule stays out), the anvil lies on the
     // way to the town and its stop still comes after the town's. Control: holding the bars with mail waiting, nothing
     // is bought and the stops keep the way's order, the anvil first

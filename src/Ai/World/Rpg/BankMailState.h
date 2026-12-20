@@ -227,7 +227,8 @@ struct TownRun
     bool began{false};    // a craft visit began since postDue was set
     uint8 lastWord{0};    // the last town row's word and recipe: the row is written once per change
     uint32 lastRecipe{0};
-    std::vector<std::pair<uint32, uint32>> held;  // per reagent: units in the bags, the bank and the mail at the plan
+    std::vector<std::pair<uint32, uint32>> held;    // per reagent: units in the bags, the bank and the mail at the plan
+    std::vector<std::pair<uint32, uint32>> vendor;  // per reagent: the units the plan buys at a supply vendor (EC21)
 };
 
 struct BotBankMail

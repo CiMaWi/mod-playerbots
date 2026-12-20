@@ -431,9 +431,13 @@ void NoteTownRun(PlayerbotAI* botAI, Player* bot, WorldTravel::ErrandSnapshot co
     run.post = at && WorldTravel::PostsAfterCraft(*at) && TestConstraints::AuctionStopsOffered(botAI->testConstraints);
     run.crafted = run.postDue = run.began = false;
     run.held.clear();
+    run.vendor.clear();
     if (at)
+    {
         for (WorldTravel::CraftReagent const& unit : line.Reagents)
             run.held.emplace_back(unit.Item, unit.Bags + unit.Bank + unit.Mail);
+        run.vendor.assign(town.VendorUnits.begin(), town.VendorUnits.end());
+    }
 
     // The row: planned; not worth it (the run makes casts, the trip took no stop for it); or the refusal's cause
     uint8 word = 0;
@@ -485,11 +489,16 @@ void BuyCraftSupply(PlayerbotAI* botAI, Player* bot, Creature* vendor)
         uint64 const wanted = uint64(run.casts) * reagent.count;
         // The bank's units were withdrawn at the stop's start or are on the trip; the mail's are taken at the town
         uint64 const held = HeldUnits(botAI, bot, reagent.item);
-        if (!proto || held >= wanted)
+        // economy EC21: only what the plan buys here; a unit the house lists cheaper comes from there, by mail
+        auto const planned =
+            std::find_if(run.vendor.begin(), run.vendor.end(),
+                         [&reagent](std::pair<uint32, uint32> const& unit) { return unit.first == reagent.item; });
+        if (!proto || planned == run.vendor.end() || held >= wanted)
             continue;
+        uint64 const units = std::min<uint64>(wanted - held, planned->second);
         uint32 const perLot = std::max<uint32>(proto->BuyCount, 1);
-        uint32 const lots = static_cast<uint32>(
-            std::min<uint64>((wanted - held + perLot - 1) / perLot, std::numeric_limits<uint8>::max()));
+        uint32 const lots =
+            static_cast<uint32>(std::min<uint64>((units + perLot - 1) / perLot, std::numeric_limits<uint8>::max()));
         uint32 const before = bot->GetItemCount(reagent.item, false);
         uint64 const money = bot->GetMoney();
         uint32 const bought = BuyLots(bot, vendor, slot, reagent.item, lots);
