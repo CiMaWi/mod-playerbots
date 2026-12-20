@@ -20,6 +20,7 @@
 #include "Creature.h"
 #include "DBCStores.h"
 #include "EventLog.h"
+#include "FoodActions.h"
 #include "GameObject.h"
 #include "Item.h"
 #include "ItemUsableRules.h"
@@ -205,6 +206,8 @@ BotView ViewOfBot(Player* bot, Record const& record, SpellInfo const* spellInfo,
         (bot->HasUnitState(UNIT_STATE_CONFUSED) ? LostControl::Confused : 0) |
         (bot->HasUnitState(UNIT_STATE_LOST_CONTROL & ~UNIT_STATE_CONTROLLED) ? LostControl::Other : 0));
     view.inFight = bot->IsInCombat();
+    view.mealSeated = bot->IsSitState() && RestToFullAction::MealRuns(bot);
+    view.criticalPct = static_cast<float>(sPlayerbotAIConfig.CriticalHealth);
     view.inFlight = bot->IsInFlight();
     view.inArena = bot->InArena();
     // a stance is no shapeshift for spells (SpellInfo::CheckShapeshift)
@@ -236,6 +239,7 @@ TargetView ViewOfUnit(Player* bot, Record const& record, Unit* unit, TargetKind 
     view.friendly = view.isBot || bot->IsFriendlyTo(unit);
     view.hostile = !view.isBot && bot->IsValidAttackTarget(unit);
     view.healthFull = unit->IsFullHealth();
+    view.healthPct = unit->GetHealthPct();
     Powers const power = PowerOf(record);
     view.powerFull = power != MAX_POWERS && unit->GetPower(power) == unit->GetMaxPower(power);
     view.inSight = view.isBot || bot->IsWithinLOSInMap(unit);
