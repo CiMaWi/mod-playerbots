@@ -167,7 +167,7 @@ inline std::vector<std::uint32_t> EmptyEventKinds(std::uint32_t wokenBy)
 // counters are exact and cost one add. Read as deltas (a nested step does not lose the outer count).
 struct Tally
 {
-    std::uint32_t valueReads = 0;   // AiObjectContext::GetUntypedValue
+    std::uint32_t valueReads = 0;   // AiObjectContext::GetUntypedValue and reads by handle (SlotOf)
     std::uint32_t pushes = 0;       // MultiplyAndPush elements pushed
     std::uint32_t triggers = 0;     // triggers that reached Check()
     std::uint32_t casts = 0;        // spells started (PlayerbotAI::CastSpell)
@@ -176,6 +176,8 @@ struct Tally
     // LG16: the first action the engine executed (its Execute returned true) in the check; empty for none. A copy of
     // the name (getName builds a string), taken only with the PerfMonitor on
     std::string action;
+    // LG15: of the value reads, those by handle the context's slot answered
+    std::uint32_t valueHandleHits = 0;
 };
 
 inline thread_local Tally tally;

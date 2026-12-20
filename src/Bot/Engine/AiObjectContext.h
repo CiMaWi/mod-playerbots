@@ -24,6 +24,30 @@ typedef Action* (*ActionCreator)(PlayerbotAI* botAI);
 typedef Trigger* (*TriggerCreator)(PlayerbotAI* botAI);
 typedef UntypedValue* (*ValueCreator)(PlayerbotAI* botAI);
 
+// Logic cost LG15: a value name read by a literal at a call site (AI_VALUE and its kin, Playerbots.h). Made at the
+// site's first read, never at static initialization; it holds only the name and the name's slot index (dense, shared
+// by every site of the name, never reused), never an object, so one handle serves every bot and thread
+class ValueHandle
+{
+public:
+    explicit ValueHandle(char const* name);
+
+    std::string const name;
+    uint32 const index;
+};
+
+// A context's slot of a handle's index: the created value of the name (null until a read finds one; the context's
+// created values live as long as the context and are never replaced) and its last Value<T> cast
+struct ValueSlot
+{
+    UntypedValue* value = nullptr;
+    void const* type = nullptr;  // &valueSlotType<T> of the cast below
+    void* typed = nullptr;       // dynamic_cast<Value<T>*>(value)
+};
+
+template <class T>
+inline constexpr char valueSlotType = 0;
+
 class AiObjectContext : public PlayerbotAIAware
 {
 public:
@@ -56,9 +80,30 @@ public:
     template <class T>
     Value<T>* GetValue(std::string const& name, int32 param)
     {
-        std::ostringstream out;
-        out << param;
-        return GetValue<T>(name, out.str());
+        return GetValue<T>(name, std::to_string(param));
+    }
+
+    // Logic cost LG15: a read by handle counts as GetUntypedValue does and gives the same object; the slot keeps the
+    // created value, and the Value<T> cast runs once per slot and type (a type mismatch stays nullptr, as by name)
+    template <class T>
+    Value<T>* ById(ValueHandle const& handle)
+    {
+        bool shadowed = false;
+        ValueSlot* const slot = SlotOf(handle, shadowed);
+        if (!slot)
+            return nullptr;
+
+        if (slot->type != &valueSlotType<T>)
+        {
+            slot->typed = dynamic_cast<Value<T>*>(slot->value);
+            slot->type = &valueSlotType<T>;
+        }
+
+        Value<T>* const typed = static_cast<Value<T>*>(slot->typed);
+        if (shadowed && typed != dynamic_cast<Value<T>*>(slot->value))
+            NoteHandleDiffers(handle, "cast", typed, dynamic_cast<Value<T>*>(slot->value));
+
+        return typed;
     }
 
     std::set<std::string> GetValues();
@@ -83,10 +128,6 @@ public:
 
     PerformanceStack performanceStack;
 
-    // Logic cost LG12a, for LG15: a created value by its name's id (NameIds), so a read by handle needs no name
-    // lookup; LG15 fills and clears it (empty until then)
-    std::vector<UntypedValue*> valueById;
-
     // Chat command triggers that are set and not yet reset; only this bot's own update changes it.
     void NotePendingChatCommand() { ++_pendingChatCommands; }
     void ClearPendingChatCommand() { --_pendingChatCommands; }
@@ -107,7 +148,16 @@ protected:
     NamedObjectContextList<UntypedValue> valueContexts;
 
 private:
+    // Counts the read; the handle's slot with its created value, or nullptr when the name has none (an unknown name:
+    // read by name at every read, which leaves its null entry in `created` as before). `shadowed`: under the test
+    // constraint value_shadow a slot read was compared with the read by name (a difference writes its line)
+    ValueSlot* SlotOf(ValueHandle const& handle, bool& shadowed);
+    // value_shadow: `[Route] <bot> [ValueShadow] handle differs: <name> <where> handle <..> name <..>`
+    void NoteHandleDiffers(ValueHandle const& handle, char const* where, void const* kept, void const* byName);
+
     uint32 _pendingChatCommands = 0;
+    // Logic cost LG15 (reserved by LG12a): the slots of the handles' indexes, grown at a handle's first read here
+    std::vector<ValueSlot> valueById;
 
     static SharedNamedObjectContextList<Strategy> sharedStrategyContexts;
     static SharedNamedObjectContextList<Action> sharedActionContexts;

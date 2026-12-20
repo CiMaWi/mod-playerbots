@@ -17,7 +17,11 @@
 #include "ShamanAiObjectContext.h"
 #include "WarlockAiObjectContext.h"
 #include "WarriorAiObjectContext.h"
+#include "Log.h"
+#include "PlayerbotAI.h"
+#include "StepKeptValue.h"
 #include <mutex>
+#include <unordered_map>
 
 SharedNamedObjectContextList<Strategy> AiObjectContext::sharedStrategyContexts;
 SharedNamedObjectContextList<Action> AiObjectContext::sharedActionContexts;
@@ -130,6 +134,69 @@ UntypedValue* AiObjectContext::GetUntypedValue(std::string const& name)
 {
     ++BotStepRows::tally.valueReads;
     return valueContexts.GetContextObject(name, botAI);
+}
+
+namespace
+{
+// The slot index of a handle's name: one per name, in the order of the sites' first reads (a site's first read only,
+// so the lock is not on the read path)
+uint32 HandleIndexOf(std::string const& name)
+{
+    static std::mutex lock;
+    static std::unordered_map<std::string, uint32> indexes;
+    std::lock_guard<std::mutex> guard(lock);
+    return indexes.try_emplace(name, static_cast<uint32>(indexes.size())).first->second;
+}
+}  // namespace
+
+ValueHandle::ValueHandle(char const* name) : name(name), index(HandleIndexOf(this->name)) {}
+
+ValueSlot* AiObjectContext::SlotOf(ValueHandle const& handle, bool& shadowed)
+{
+    ++BotStepRows::tally.valueReads;
+    if (handle.index < valueById.size())
+    {
+        ValueSlot& slot = valueById[handle.index];
+        if (slot.value)
+        {
+            ++BotStepRows::tally.valueHandleHits;
+            if (StepStamp::Shadowed(botAI))
+            {
+                // the read by name, without its side effects: the entry the slot was filled from
+                auto const it = valueContexts.created.find(handle.name);
+                UntypedValue* const byName = it != valueContexts.created.end() ? it->second : nullptr;
+                if (byName != slot.value)
+                    NoteHandleDiffers(handle, "object", slot.value, byName);
+
+                shadowed = true;
+            }
+
+            return &slot;
+        }
+    }
+
+    // The read by name (it may create the value, whose construction may read other handles and grow the slots, so
+    // the slot is taken after it); an unknown name gives null and keeps no slot
+    UntypedValue* const value = valueContexts.GetContextObject(handle.name, botAI);
+    if (!value)
+        return nullptr;
+
+    if (handle.index >= valueById.size())
+        valueById.resize(handle.index + 1);
+
+    ValueSlot& slot = valueById[handle.index];
+    slot.value = value;
+    slot.type = nullptr;
+    slot.typed = nullptr;
+    return &slot;
+}
+
+void AiObjectContext::NoteHandleDiffers(ValueHandle const& handle, char const* where, void const* kept,
+                                        void const* byName)
+{
+    Player* bot = botAI ? botAI->GetBot() : nullptr;
+    LOG_INFO("playerbots", "[Route] {} [ValueShadow] handle differs: {} {} handle {} name {}",
+             bot ? bot->GetName() : "?", handle.name, where, kept, byName);
 }
 
 std::set<std::string> AiObjectContext::GetValues() { return valueContexts.GetCreated(); }

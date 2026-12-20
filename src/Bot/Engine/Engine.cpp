@@ -257,6 +257,7 @@ class StepCountRows
 public:
     StepCountRows()
         : _reads(BotStepRows::tally.valueReads),
+          _handleHits(BotStepRows::tally.valueHandleHits),
           _pushes(BotStepRows::tally.pushes),
           _triggers(BotStepRows::tally.triggers)
     {
@@ -269,6 +270,7 @@ public:
         Note(0, "Engine value reads", BotStepRows::tally.valueReads - _reads);
         Note(1, "Engine pushes", BotStepRows::tally.pushes - _pushes);
         Note(2, "Engine triggers checked", BotStepRows::tally.triggers - _triggers);
+        Note(3, "Engine value reads by handle", BotStepRows::tally.valueHandleHits - _handleHits);
     }
 
     StepCountRows(StepCountRows const&) = delete;
@@ -277,7 +279,7 @@ public:
 private:
     static void Note(uint32 index, char const* name, uint32 count)
     {
-        static std::atomic<PerformanceData*> rows[3] = {};
+        static std::atomic<PerformanceData*> rows[4] = {};
         PerformanceData* data = rows[index].load(std::memory_order_relaxed);
         if (!data)
         {
@@ -289,6 +291,7 @@ private:
     }
 
     uint32 _reads;
+    uint32 _handleHits;
     uint32 _pushes;
     uint32 _triggers;
 };
@@ -452,7 +455,8 @@ bool Engine::DoNextAction(Unit* /*unit*/, uint32 /*depth*/, bool minimal)
 
                 PerfMonitorOperation* pmo =
                     PerfMonitor::IsEnabled()
-                        ? sPerfMonitor.start(PERF_MON_ACTION, action->getName(), &aiObjectContext->performanceStack)
+                        ? sPerfMonitor.start(PERF_MON_ACTION, action->getName(), &aiObjectContext->performanceStack,
+                                             action->perfRow, action->perfRowParent)
                         : nullptr;
                 // An action that casts nothing leaves no stale prepare result for the no-power test below
                 if (castRead)
@@ -916,7 +920,8 @@ void Engine::ProcessTriggers(std::vector<TriggerNode*>& nodes, TriggerPass::List
 
             PerfMonitorOperation* pmo = PerfMonitor::IsEnabled()
                                             ? sPerfMonitor.start(PERF_MON_TRIGGER, trigger->getName(),
-                                                                 &engine.aiObjectContext->performanceStack)
+                                                                 &engine.aiObjectContext->performanceStack,
+                                                                 trigger->perfRow, trigger->perfRowParent)
                                             : nullptr;
             ++BotStepRows::tally.triggers;
             event = trigger->Check();
