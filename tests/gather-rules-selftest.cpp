@@ -449,6 +449,43 @@ void PassCases()
           "row unchanged)");
 }
 
+// Planner-4 PW17: height refuses a target only within reach on the ground (the game's reach is three-dimensional, the
+// stack's INTERACTION_DISTANCE of 5.5 yd); a refusing look takes back an earlier let-through; the rows' hostile count
+void HeightAndRefusalCases()
+{
+    using Gather::PassCause;
+    constexpr float REACH = 5.5f;  // INTERACTION_DISTANCE, the figure LootObject::IsLootPossible passes
+    Check(!Gather::HeightRefuses(40.0f, -3.7f, REACH, false), "height: 3.7 yd below at 40 yd is judged, not refused");
+    Check(!Gather::HeightRefuses(1.0f, -3.7f, REACH, false),
+          "height: 3.7 yd below at 1 yd is in reach (the old 3.5 yd limit refused it)");
+    Check(Gather::HeightRefuses(1.0f, -7.0f, REACH, false), "height: 7 yd below at 1 yd is refused");
+    Check(Gather::HeightRefuses(1.0f, 7.0f, REACH, false), "height: 7 yd above at 1 yd is refused too");
+    Check(Gather::HeightRefuses(1.0f, -6.0f, REACH, false) && !Gather::HeightRefuses(1.0f, 5.4f, REACH, false),
+          "height: the limit is the reach, 6 yd below refused, 5.4 yd above in reach");
+    Check(!Gather::HeightRefuses(40.0f, -7.0f, REACH, false) && !Gather::HeightRefuses(5.6f, 9.0f, REACH, false),
+          "height: a far target is judged at any height (beyond ground reach, 5.6 yd)");
+    Check(Gather::HeightRefuses(REACH, 9.0f, REACH, false), "height: at the edge of ground reach it refuses");
+    Check(!Gather::HeightRefuses(1.0f, -7.0f, REACH, true), "height: a chest the chest rule took is never refused");
+
+    Gather::Verdict const pays{true, PassCause::None, 3.0};
+    Gather::Verdict const danger{false, PassCause::TooDangerous, -1.0};
+    Gather::Passes ring;
+    ring.Judge(1, pays, 10.0f, HERBALISM, 0, 0);
+    ring.Judge(1, danger, 10.0f, HERBALISM, 0, 3);
+    Check(!ring.Take(1), "refused: a target let through and then refused at a later look gives no take");
+    ring.Judge(1, pays, 8.0f, HERBALISM, 0, 1);
+    Gather::PassEntry const* again = ring.Take(1);
+    Check(again && again->hostiles == 1 && again->detourYards == 8.0f,
+          "refused: let through again (it became worth it), the take reads that look and its hostile count");
+    ring.Judge(2, danger, 20.0f, HERBALISM, 0, 4);
+    ring.Judge(2, danger, 20.0f, HERBALISM, 0, 3);
+    ring.Judge(3, {}, 20.0f, 0, 0, 9);
+    Gather::PassTally const tally = ring.Flush();
+    Check(tally.hostiles == 3 && tally.Of(PassCause::TooDangerous) == 1 && tally.taken == 1,
+          "hostiles: the status keeps the most a counted target had at its last look; a target not the bot's adds "
+          "none");
+}
+
 void Search()
 {
     std::mt19937 rng(SEED);
@@ -2517,6 +2554,7 @@ int main(int argc, char** argv)
     }
     HandCases();
     PassCases();
+    HeightAndRefusalCases();
     DownCases();
     SightCases();
     RefusalCases();

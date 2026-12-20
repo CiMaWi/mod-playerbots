@@ -18,9 +18,14 @@ class PlayerbotAI;
 // every other bot adds as before. A planned circuit's stop (do_gather) passes ungated
 namespace GatherPassBy
 {
-// AddAllLootAction::AddLoot, on the bot's map thread: false when the target stays off the loot stack; reach: the
-// yards it may be fetched from beyond the loot distance (0: none)
+// Settle's judge, on the bot's map thread: false when the target stays off the loot stack; reach: the yards it may be
+// fetched from beyond the loot distance (0: none)
 bool Admit(PlayerbotAI* botAI, ObjectGuid guid, float& reach);
+
+// AddAllLootAction::AddLoot and AddLootAction (the event path), on the bot's map thread: the target on the loot stack
+// with its reach when Admit lets it through; refused, it leaves the stack an earlier look put it on, unless its loot
+// window is open (planner-4 PW17). True when it was added
+bool Settle(PlayerbotAI* botAI, ObjectGuid guid);
 
 // OpenLootAction::RequestLoot, at a harvest or a skin cast: the take row of a target the gate let through
 void NoteTake(PlayerbotAI* botAI, ObjectGuid guid, bool skin);

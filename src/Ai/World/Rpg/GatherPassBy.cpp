@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <array>
+#include <limits>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -81,8 +82,9 @@ std::vector<Gather::Yield> YieldsOf(std::vector<GatherYield> const* yields, Skil
 
 // The live danger at a target: the hostile creatures within RISK_YARDS of it, the strongest one's level above the
 // bot's (a mean let a few low creatures around hide a strong one beside the node) and their elite share (the bot's
-// cached nearest hostile npcs, no search of its own)
-Materials::PlaceRisk LiveRisk(PlayerbotAI* botAI, Player* bot, WorldObject const* at)
+// nearest hostile npcs, no search of its own: a value computed at each read, so the list is never older than the look;
+// it holds the creatures within sight distance of the bot and in its line of sight, PW17); hostilesSeen: their number
+Materials::PlaceRisk LiveRisk(PlayerbotAI* botAI, Player* bot, WorldObject const* at, uint16& hostilesSeen)
 {
     Materials::PlaceRisk risk;
     uint32 hostiles = 0;
@@ -99,6 +101,7 @@ Materials::PlaceRisk LiveRisk(PlayerbotAI* botAI, Player* bot, WorldObject const
         if (Creature* creature = unit->ToCreature(); creature && creature->isElite())
             ++elites;
     }
+    hostilesSeen = static_cast<uint16>(std::min<uint32>(hostiles, std::numeric_limits<uint16>::max()));
     if (!hostiles)
         return risk;
     risk.levelsAbove = std::max(static_cast<float>(strongest) - static_cast<float>(bot->GetLevel()), 0.0f);
@@ -121,12 +124,13 @@ float DetourYards(Player* bot, WorldObject const* target)
     return there * THERE_AND_BACK;
 }
 
-Gather::Verdict JudgeCorpse(PlayerbotAI* botAI, Player* bot, BotGoals const& goals, Creature* creature, bool inCombat)
+Gather::Verdict JudgeCorpse(PlayerbotAI* botAI, Player* bot, BotGoals const& goals, Creature* creature, bool inCombat,
+                            uint16& hostiles)
 {
     Gather::Hide hide;
     hide.creatureLevel = creature->GetLevel();
     hide.yields = YieldsOf(sGatherNodeMgr.HideYields(creature->GetCreatureTemplate()->SkinLootId), goals.path.get());
-    hide.risk = LiveRisk(botAI, bot, creature);
+    hide.risk = LiveRisk(botAI, bot, creature, hostiles);
     return Gather::JudgeHide(hide, GathererOf(bot, *goals.gatherRates), inCombat, bot->GetFreeInventorySpace());
 }
 
@@ -203,11 +207,12 @@ bool Admit(PlayerbotAI* botAI, ObjectGuid guid, float& reach)
         seen.node.skill = static_cast<uint16>(loot.skillId);
         seen.node.required = loot.reqSkillValue;
         seen.node.at = {go->GetPositionX(), go->GetPositionY(), go->GetPositionZ()};
-        seen.node.risk = LiveRisk(botAI, bot, go);
+        uint16 hostiles = 0;
+        seen.node.risk = LiveRisk(botAI, bot, go, hostiles);
         seen.node.yields = YieldsOf(sGatherNodeMgr.NodeYields(go->GetEntry()), goals->path.get());
         seen.detourYards = DetourYards(bot, go);
         Gather::Verdict const verdict = Gather::JudgeNode(seen, GathererOf(bot, *goals->gatherRates));
-        goals->passes.Judge(guid.GetRawValue(), verdict, seen.detourYards, seen.node.skill);
+        goals->passes.Judge(guid.GetRawValue(), verdict, seen.detourYards, seen.node.skill, 0, hostiles);
         if (!verdict.take)
             return false;
         reach = sPlayerbotAIConfig.SightDistance;
@@ -219,9 +224,23 @@ bool Admit(PlayerbotAI* botAI, ObjectGuid guid, float& reach)
         !creature->HasFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_SKINNABLE) ||
         creature->GetCreatureTemplate()->GetRequiredLootSkill() != SKILL_SKINNING || CircuitCorpse(botAI, creature))
         return true;
-    Gather::Verdict const verdict = JudgeCorpse(botAI, bot, *goals, creature, bot->IsInCombat());
-    goals->passes.Judge(guid.GetRawValue(), verdict, 0.0f, Gather::SKINNING);  // a hide without room has 0 free
+    uint16 hostiles = 0;
+    Gather::Verdict const verdict = JudgeCorpse(botAI, bot, *goals, creature, bot->IsInCombat(), hostiles);
+    goals->passes.Judge(guid.GetRawValue(), verdict, 0.0f, Gather::SKINNING, 0, hostiles);  // no room: 0 free
     return verdict.take;
+}
+
+bool Settle(PlayerbotAI* botAI, ObjectGuid guid)
+{
+    LootObjectStack* const stack = botAI->GetAiObjectContext()->GetValue<LootObjectStack*>("available loot")->Get();
+    float reach = 0.0f;
+    if (Admit(botAI, guid, reach))
+        return stack->Add(guid, reach);
+    // Refused at this look: off the stack an earlier look put it on (a node ahead came nearer to strong creatures),
+    // unless the bot has its loot window open (the stack's interaction, or the window itself)
+    if (stack->InteractionGuid() != guid && botAI->GetBot()->GetLootGUID() != guid)
+        stack->Remove(guid);
+    return false;
 }
 
 void NoteTake(PlayerbotAI* botAI, ObjectGuid guid, bool skin)
@@ -239,10 +258,13 @@ void NoteTake(PlayerbotAI* botAI, ObjectGuid guid, bool skin)
     }
     else if (GameObject* go = botAI->GetGameObject(guid))
         spawnId = go->GetSpawnId();
-    // The take (WR13c): its net, the target's entry (skin: the creature's) and the detour; ref the spawn (0: none)
+    // The take (WR13c): its net, the target's entry (skin: the creature's), the detour and the hostile creatures seen
+    // near it at its last look (PW17); ref the spawn (0: none)
     WorldLog::Decision(botAI->GetBot(), WorldLogFormat::DecisionKind::Profession, ChoiceWord(Choice::Gather),
                        ReasonWord(Reason::OnTheWay), static_cast<float>(entry->net),
-                       {{skin ? "skin" : "entry", static_cast<float>(guid.GetEntry())}, {"detour", entry->detourYards}},
+                       {{skin ? "skin" : "entry", static_cast<float>(guid.GetEntry())},
+                        {"detour", entry->detourYards},
+                        {"hostiles", static_cast<float>(entry->hostiles)}},
                        spawnId);
 }
 
@@ -256,8 +278,9 @@ bool LootsEmpty(PlayerbotAI* botAI, ObjectGuid corpse)
     if (CircuitCorpse(botAI, creature))
         return botAI->HasSkill(SKILL_SKINNING);  // emptied, so the circuit's skinner can skin it
     // Judged as after the fight: a corpse looted in part can never be skinned, so a hide left here is passed
-    Gather::Verdict const verdict = JudgeCorpse(botAI, botAI->GetBot(), *goals, creature, false);
-    goals->passes.Judge(corpse.GetRawValue(), verdict, 0.0f, Gather::SKINNING);
+    uint16 hostiles = 0;
+    Gather::Verdict const verdict = JudgeCorpse(botAI, botAI->GetBot(), *goals, creature, false, hostiles);
+    goals->passes.Judge(corpse.GetRawValue(), verdict, 0.0f, Gather::SKINNING, 0, hostiles);
     return verdict.take;
 }
 
@@ -270,8 +293,9 @@ bool Skins(PlayerbotAI* botAI, ObjectGuid corpse)
         return true;
     // A corpse kept on the stack from its loot reaches the cast unjudged: the rules decide here too
     Player* bot = botAI->GetBot();
-    Gather::Verdict const verdict = JudgeCorpse(botAI, bot, *goals, creature, bot->IsInCombat());
-    goals->passes.Judge(corpse.GetRawValue(), verdict, 0.0f, Gather::SKINNING);
+    uint16 hostiles = 0;
+    Gather::Verdict const verdict = JudgeCorpse(botAI, bot, *goals, creature, bot->IsInCombat(), hostiles);
+    goals->passes.Judge(corpse.GetRawValue(), verdict, 0.0f, Gather::SKINNING, 0, hostiles);
     return verdict.take;
 }
 
@@ -285,13 +309,15 @@ void NoteStatusEnd(PlayerbotAI* botAI, std::uint32_t oldStatus)
         return;
     using namespace Professions;
     auto const of = [&tally](Gather::PassCause cause) { return static_cast<float>(tally.Of(cause)); };
-    // The status's passes (WR13c): their number, by cause; ref the ended status
+    // The status's passes (WR13c): their number, by cause, and the most hostile creatures a target within reach had at
+    // its last look (PW17); ref the ended status
     if (uint32 const passed = tally.Passed())
         WorldLog::Decision(botAI->GetBot(), WorldLogFormat::DecisionKind::Profession, ChoiceWord(Choice::Skip),
                            ReasonWord(Reason::OnTheWay), static_cast<float>(passed),
                            {{ReasonWord(Reason::DetourTooLong), of(Gather::PassCause::DetourTooLong)},
                             {ReasonWord(Reason::TooDangerous), of(Gather::PassCause::TooDangerous)},
-                            {ReasonWord(Reason::NotWorthIt), of(Gather::PassCause::NotWorthIt)}},
+                            {ReasonWord(Reason::NotWorthIt), of(Gather::PassCause::NotWorthIt)},
+                            {"hostiles", static_cast<float>(tally.hostiles)}},
                            oldStatus);
     // WPC29d (WPC.26's counts): the nodes and hides judged within reach in the status, taken or not, by cause; the
     // passes by the rule are the rest (the row above); untaken: let through, never taken. Ref the ended status

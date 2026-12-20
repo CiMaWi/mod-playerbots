@@ -480,6 +480,15 @@ struct Verdict
     double net{0.0};  // its worth less its minutes; REFUSED at a refused place
 };
 
+// A target too far above or below to reach (planner-4 PW17): the game's reach is three-dimensional, so height refuses a
+// target only where the bot stands within reach of it on the ground (flatYards) and it is still beyond that reach above
+// or below (another floor). A far target is judged like any other: the bot walks up to it and looks again there. A
+// chest the chest rule took is never refused for height (its walk and its open decide)
+constexpr bool HeightRefuses(float flatYards, float dz, float reachYards, bool chest)
+{
+    return !chest && flatYards <= reachYards && (dz > reachYards || dz < -reachYards);
+}
+
 // A node in sight (WR.14): taken when its net pays (Net); else passed as too dangerous (a refused place), not worth it
 // (it does not pay even at the bot's feet) or a detour too long; a node the bot cannot gather is no pass: above its
 // skill, or none when it lacks the skill
@@ -633,8 +642,9 @@ struct PassEntry
     bool taken{false};
     double net{0.0};
     float detourYards{0.0f};
-    bool admitted{false};    // the last judgement let it through
-    std::uint16_t skill{0};  // its gathering line (EC2b), 0 when the judge did not name one
+    bool admitted{false};       // the last judgement let it through
+    std::uint16_t skill{0};     // its gathering line (EC2b), 0 when the judge did not name one
+    std::uint16_t hostiles{0};  // the hostile creatures seen near it at its last look (PW17)
 };
 
 // Targets within reach (WPC29d): the taken ones, the rest by their last cause; causes[None] the ones let through and
@@ -643,6 +653,7 @@ struct PassCounts
 {
     std::array<std::uint32_t, PASS_CAUSES> causes{};
     std::uint32_t taken{0};
+    std::uint16_t hostiles{0};  // the most hostile creatures a counted target had at its last look (PW17)
 
     [[nodiscard]] std::uint32_t Passed() const
     {
@@ -669,6 +680,9 @@ struct PassCounts
             ++taken;
         else if (entry.admitted || entry.cause != PassCause::None)
             ++causes[static_cast<std::size_t>(entry.cause)];
+        else
+            return;
+        hostiles = std::max(hostiles, entry.hostiles);
     }
 };
 
@@ -689,7 +703,9 @@ struct PassTally : PassCounts
 // The targets judged in a status (WR13c): each is judged again at every look (a node ahead comes nearer) and counted
 // once, by its last cause, when it leaves the ring or the status ends untaken; a take clears its pass. A target that
 // is not the bot's (no cause, not let through) counts nothing. A judge names the target's gathering line (skill) and,
-// at a no-room judgement, the bag's free slots (EC2b): the line keeps the first
+// at a no-room judgement, the bag's free slots (EC2b): the line keeps the first; and the hostile creatures the look saw
+// near the target (PW17). A refusing judgement takes back an earlier let-through: Take gives nothing then, until a
+// later look lets it through again
 struct Passes
 {
     std::array<PassEntry, PASS_RING> ring{};
@@ -697,7 +713,7 @@ struct Passes
     PassTally counted{};
 
     PassEntry const& Judge(std::uint64_t target, Verdict const& verdict, float detourYards, std::uint16_t skill = 0,
-                           std::uint32_t freeSlots = 0)
+                           std::uint32_t freeSlots = 0, std::uint16_t hostiles = 0)
     {
         if (std::size_t const line = PassLine(skill);
             verdict.cause == PassCause::NoRoom && line < PASS_LINES && counted.lines[line].noRoomFree < 0)
@@ -711,13 +727,14 @@ struct Passes
                     entry.net = verdict.net;
                     entry.detourYards = detourYards;
                     entry.admitted = verdict.take;
+                    entry.hostiles = hostiles;
                 }
                 return entry;
             }
         PassEntry& slot = ring[next];
         next = (next + 1) % PASS_RING;
         Count(slot);
-        slot = {target, verdict.cause, false, verdict.net, detourYards, verdict.take, skill};
+        slot = {target, verdict.cause, false, verdict.net, detourYards, verdict.take, skill, hostiles};
         return slot;
     }
 
