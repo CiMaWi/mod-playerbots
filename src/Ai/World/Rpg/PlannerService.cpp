@@ -3489,16 +3489,21 @@ std::vector<uint32> ListedNodes(Player* bot, uint32 questId)
 }
 
 // Planner-3 PVL1: whether the spawn's creature (object) stands alive (spawned) on the map
+// (map-chunks MC16: the map's spawn-id lookups, copied under its lock; in the bot's chunk task they leave out the ones
+// beyond its reach)
 bool LiveCreature(Map* map, uint32 spawn)
 {
-    auto const range = map->GetCreatureBySpawnIdStore().equal_range(spawn);
-    return std::any_of(range.first, range.second, [](auto const& pair) { return pair.second->IsAlive(); });
+    std::vector<Creature*> creatures;
+    map->GetCreaturesBySpawnId(spawn, creatures);
+    return std::any_of(creatures.begin(), creatures.end(),
+                       [](Creature const* creature) { return creature->IsAlive(); });
 }
 
 bool SpawnedObject(Map* map, uint32 spawn)
 {
-    auto const range = map->GetGameObjectBySpawnIdStore().equal_range(spawn);
-    return std::any_of(range.first, range.second, [](auto const& pair) { return pair.second->isSpawned(); });
+    std::vector<GameObject*> objects;
+    map->GetGameObjectsBySpawnId(spawn, objects);
+    return std::any_of(objects.begin(), objects.end(), [](GameObject const* object) { return object->isSpawned(); });
 }
 
 // Planner-3 PV6 (PV.2): the soonest return of the spawns that give the open objectives of the quest at its listed

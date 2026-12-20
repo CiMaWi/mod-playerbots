@@ -13,6 +13,7 @@
 #include "Playerbots.h"
 #include "TotemsShamanStrategy.h"
 #include "Unit.h"
+#include "ReachRule.h"
 #include <ctime>
 
 bool MainHandWeaponNoImbueTrigger::IsActive()
@@ -199,9 +200,8 @@ bool TotemicRecallTrigger::IsActive()
     Group* group = bot->GetGroup();
     if (group)
     {
-        for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+        for (Player* member : ReachRule::MembersInReach(bot))
         {
-            Player* member = ref->GetSource();
             if (!member)
                 continue;
 

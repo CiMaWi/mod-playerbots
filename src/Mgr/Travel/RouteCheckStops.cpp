@@ -241,10 +241,11 @@ void LiveStaticTransports(std::vector<std::string>& lines, LiveStaticCounts& cou
         Map* map = sMapMgr->FindBaseMap(data.mapid);
         if (!map)
             continue;
-        auto const range = map->GetGameObjectBySpawnIdStore().equal_range(spawnId);
-        for (auto it = range.first; it != range.second; ++it)
+        std::vector<GameObject*> objects;
+        map->GetGameObjectsBySpawnId(spawnId, objects);
+        for (GameObject const* object : objects)
         {
-            StaticTransport const* car = it->second ? it->second->ToStaticTransport() : nullptr;
+            StaticTransport const* car = object ? object->ToStaticTransport() : nullptr;
             if (!car || !car->IsInWorld())
                 continue;
             ++counts.loaded;

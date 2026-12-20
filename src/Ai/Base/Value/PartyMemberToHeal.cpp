@@ -17,6 +17,7 @@
 #include "GroupClaimsBot.h"
 #include "ItemUsable.h"
 #include "Playerbots.h"
+#include "ReachRule.h"
 #include "ServerFacade.h"
 #include "Spell.h"
 #include "SpellMgr.h"
@@ -136,7 +137,7 @@ void CollectHeals(PlayerbotAI* botAI, HealsUnderWay& heals)
     }
     for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
         if (Player* const member = ref->GetSource())
-            if (member->IsInMap(bot))
+            if (ReachRule::InReach(bot, member))
                 read(member);
 }
 
@@ -246,16 +247,15 @@ Unit* PartyMemberToHeal::Calculate()
         for (ObjectGuid const& focusHealTarget : focusHealTargets)
         {
             Player* player = ObjectAccessor::FindPlayer(focusHealTarget);
-            if (player && player->IsInWorld() && player->IsInSameGroupWith(bot))
+            if (player && ReachRule::InReach(bot, player) && player->IsInSameGroupWith(bot))
                 consider(player, false);
         }
         return best;
     }
 
-    for (GroupReference* gref = group->GetFirstMember(); gref; gref = gref->next())
+    for (Player* player : ReachRule::MembersInReach(bot))
     {
-        Player* player = gref->GetSource();
-        if (!player || player->IsGameMaster() || !player->IsInMap(bot))
+        if (!player || player->IsGameMaster())
             continue;
         consider(player, false);
         consider(player->GetPet(), true);
@@ -335,9 +335,8 @@ Unit* HealerLowMana::Calculate()
 
     MinValueCalculator calc(100);
 
-    for (GroupReference* gref = group->GetFirstMember(); gref; gref = gref->next())
+    for (Player* player : ReachRule::MembersInReach(bot))
     {
-        Player* player = gref->GetSource();
         if (!player || player == bot)
             continue;
         if (player->IsGameMaster() || !player->IsAlive())
@@ -367,9 +366,8 @@ Unit* PartyMemberToProtect::Calculate()
     constexpr float protectHealthPct = 30.0f;
     MinValueCalculator calc(protectHealthPct);
 
-    for (GroupReference* gref = group->GetFirstMember(); gref; gref = gref->next())
+    for (Player* player : ReachRule::MembersInReach(bot))
     {
-        Player* player = gref->GetSource();
         if (!player || player == bot)
             continue;
         if (player->IsGameMaster() || !player->IsAlive())

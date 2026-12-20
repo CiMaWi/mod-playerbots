@@ -9,6 +9,7 @@
 #include "PlayerbotAIConfig.h"
 #include "PlayerbotTextMgr.h"
 #include "Playerbots.h"
+#include "ReachRule.h"
 
 bool LeaveGroupAction::Execute(Event event)
 {
@@ -112,7 +113,7 @@ bool LeaveFarAwayAction::isUseful()
     if (!bot->GetGroup())
         return false;
 
-    Player* groupLeader = botAI->GetGroupLeader();
+    Player* groupLeader = ReachRule::GroupLeaderAnyReach(botAI);
     Player* trueMaster = botAI->GetMaster();
     if (!groupLeader || (bot == groupLeader && !IsSelfBot(bot)))
         return false;

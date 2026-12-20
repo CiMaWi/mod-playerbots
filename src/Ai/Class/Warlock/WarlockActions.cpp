@@ -15,6 +15,7 @@
 #include "Timer.h"
 #include "Unit.h"
 #include "Upkeep.h"
+#include "ReachRule.h"
 #include <mutex>
 #include <string>
 #include <unordered_map>
@@ -311,9 +312,8 @@ bool UseSoulstoneTankAction::Execute(Event /*event*/)
     // First: Try to soulstone the main tank
     if (group)
     {
-        for (GroupReference* gref = group->GetFirstMember(); gref; gref = gref->next())
+        for (Player* member : ReachRule::MembersInReach(bot))
         {
-            Player* member = gref->GetSource();
             if (member && member->IsAlive() && PlayerbotAI::IsTank(member) && PlayerbotAI::IsMainTank(member) &&
                 !HasSoulstoneAura(member))
             {
@@ -334,9 +334,8 @@ bool UseSoulstoneTankAction::Execute(Event /*event*/)
         // If no main tank found, soulstone another tank
         if (!chosenTank)
         {
-            for (GroupReference* gref = group->GetFirstMember(); gref; gref = gref->next())
+            for (Player* member : ReachRule::MembersInReach(bot))
             {
-                Player* member = gref->GetSource();
                 if (member && member->IsAlive() && PlayerbotAI::IsTank(member) && !HasSoulstoneAura(member))
                 {
                     std::lock_guard<std::mutex> lock(soulstoneReservationsMutex);
@@ -377,9 +376,8 @@ bool UseSoulstoneHealerAction::Execute(Event /*event*/)
     uint32 now = getMSTime();
     if (group)
     {
-        for (GroupReference* gref = group->GetFirstMember(); gref; gref = gref->next())
+        for (Player* member : ReachRule::MembersInReach(bot))
         {
-            Player* member = gref->GetSource();
             if (member && member->IsAlive() && PlayerbotAI::IsHeal(member) && !HasSoulstoneAura(member))
             {
                 {

@@ -7,6 +7,7 @@
 #include "SecurityCheckAction.h"
 #include "Event.h"
 #include "Playerbots.h"
+#include "ReachRule.h"
 
 bool SecurityCheckAction::isUseful()
 {
@@ -24,8 +25,9 @@ bool SecurityCheckAction::Execute(Event /*event*/)
         ItemQualities threshold = group->GetLootThreshold();
         if (method == MASTER_LOOT || method == FREE_FOR_ALL || threshold > ITEM_QUALITY_UNCOMMON)
         {
-            if ((botAI->GetGroupLeader()->GetSession()->GetSecurity() == SEC_PLAYER) &&
-                (!bot->GetGuildId() || bot->GetGuildId() != botAI->GetGroupLeader()->GetGuildId()))
+            Player* const leader = ReachRule::GroupLeaderAnyReach(botAI);
+            if (leader && leader->GetSession()->GetSecurity() == SEC_PLAYER &&
+                (!bot->GetGuildId() || bot->GetGuildId() != leader->GetGuildId()))
             {
                 botAI->TellError("I will play with this loot type only if I'm in your guild :/");
                 botAI->ChangeStrategy("+passive,+stay", BOT_STATE_NON_COMBAT);

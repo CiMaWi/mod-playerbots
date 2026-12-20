@@ -10,6 +10,7 @@
 #include "PaladinBlessingHelper.h"
 #include "Pet.h"
 #include "PlayerbotAI.h"
+#include "ReachRule.h"
 #include "Playerbots.h"
 #include "SharedDefines.h"
 #include "SpellInfo.h"
@@ -79,10 +80,12 @@ PendingBlessing PaladinBlessingPlanner::Plan()
     _coverage.clear();
     _humanCaster.clear();
 
-    if (Group* group = _bot->GetGroup())
+    if (_bot->GetGroup())
     {
-        for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
-            ProcessMember(ref->GetSource(), constraints, classGroups, renewedHopePresent, recentLogin);
+        // map chunks MC29: the members within the reach (ReachRule); off a chunk task those on the bot's map, which
+        // ProcessMember kept before as well
+        for (Player* member : ReachRule::MembersInReach(_bot))
+            ProcessMember(member, constraints, classGroups, renewedHopePresent, recentLogin);
     }
     else
     {

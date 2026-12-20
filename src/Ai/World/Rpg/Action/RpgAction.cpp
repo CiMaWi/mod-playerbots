@@ -10,6 +10,7 @@
 #include "Event.h"
 #include "Formations.h"
 #include "Playerbots.h"
+#include "ReachRule.h"
 #include "RpgSubActions.h"
 #include "ServerFacade.h"
 #include <random>
@@ -17,7 +18,7 @@
 bool RpgAction::Execute(Event /*event*/)
 {
     GuidPosition guidP = AI_VALUE(GuidPosition, "rpg target");
-    if (!guidP && botAI->GetMaster())
+    if (!guidP && ReachRule::InReach(bot, botAI->GetMaster()))
     {
         if (WorldObject* target = ObjectAccessor::GetWorldObject(*bot, botAI->GetMaster()->GetTarget()))
         {

@@ -940,9 +940,10 @@ bool NewRpgDoQuestAction::LookOrder(NewRpgInfo::DoQuest& data)
                     creature->GetPositionX(), creature->GetPositionY());
             }
         // Groups and guilds WS16d-2, WS18d: the sight trigger's cause tap (WS.41): the pass-over of a target another
-        // tapped, its tapper a candidate
+        // tapped, its tapper a candidate. Map chunks MC29: the tapper on the bot's map, cut beyond the reach in a task
         if (passedOver)
-            AskBotsSeen(botAI, bot, passedOver->GetLootRecipient(), QuestGroupBoard::Trigger::Tap, campLookMs);
+            AskBotsSeen(botAI, bot, ObjectAccessor::GetPlayer(*bot, passedOver->GetLootRecipientGUID()),
+                        QuestGroupBoard::Trigger::Tap, campLookMs);
     }
     if (!objectEntries.empty())
     {

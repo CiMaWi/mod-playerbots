@@ -9,6 +9,7 @@
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
 #include "PlayerbotFactory.h"
+#include "ReachRule.h"
 #include "Playerbots.h"
 #include "SharedDefines.h"
 
@@ -36,9 +37,8 @@ float EstimatedGroupDpsValue::Calculate()
     std::vector<Player*> groupPlayer = {bot};
     if (Group* group = bot->GetGroup())
     {
-        for (GroupReference* gref = group->GetFirstMember(); gref; gref = gref->next())
+        for (Player* member : ReachRule::MembersInReach(bot))
         {
-            Player* member = gref->GetSource();
             if (member == bot)  // calculated
                 continue;
 

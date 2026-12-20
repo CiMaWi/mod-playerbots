@@ -24,6 +24,7 @@
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
+#include "ReachRule.h"
 #include "SharedDefines.h"
 #include "Spell.h"
 #include "SpellInfo.h"
@@ -143,12 +144,11 @@ std::size_t Others(PlayerbotAI* botAI, std::array<Store const*, MAXRAIDSIZE>& ou
     if (!group)
         return 0;
 
-    Map* const map = bot->FindMap();
     std::size_t count = 0;
     for (GroupReference* ref = group->GetFirstMember(); ref && count < out.size(); ref = ref->next())
     {
         Player* const member = ref->GetSource();
-        if (!member || member == bot || !member->IsInWorld() || member->FindMap() != map)
+        if (!member || member == bot || !ReachRule::InReach(bot, member))
             continue;
         PlayerbotAI* const memberAI = GET_PLAYERBOT_AI(member);
         if (memberAI && memberAI->groupClaims)

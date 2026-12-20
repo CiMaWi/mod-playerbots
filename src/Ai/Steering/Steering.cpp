@@ -54,6 +54,7 @@
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
 #include "PointMovementGenerator.h"
+#include "ReachRule.h"
 #include "Spell.h"
 #include "SpellInfo.h"
 #include "StringFormat.h"
@@ -729,7 +730,7 @@ bool GroupAngle(Player* bot, Unit const* target, float& angle)
     for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
     {
         Player* member = ref->GetSource();
-        if (!member || member == bot || !member->IsAlive() || !bot->IsInMap(member) || member->IsCharmed() ||
+        if (!member || member == bot || !ReachRule::InReach(bot, member) || !member->IsAlive() || member->IsCharmed() ||
             !PlayerbotAI::IsRanged(member) || bot->GetDistance2d(member) > sPlayerbotAIConfig.SightDistance)
             continue;
         sumX += member->GetPositionX() - target->GetPositionX();
