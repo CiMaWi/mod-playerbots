@@ -275,13 +275,15 @@ std::string Plant(Planting const& p, World& world)
     return error;
 }
 
-TravelRoute::NodeCosts CostsAt(TravelGraph const& graph, Place const& from, float boundSeconds, bool transport = false)
+TravelRoute::NodeCosts CostsAt(TravelGraph const& graph, Place const& from, float boundSeconds, bool transport = false,
+                               std::span<std::uint32_t const> wanted = {})
 {
     TravelRoute::Request request;
     request.snapshot.position = {from.map, from.x, from.y, from.z};
     request.snapshot.runSpeed = RUN_SPEED;
     request.snapshot.allowTransport = transport;
-    return TravelRoute::CostsFrom(graph, request, TravelRoute::StuckEdges{}, TravelRoute::Params{}, boundSeconds);
+    return TravelRoute::CostsFrom(graph, request, TravelRoute::StuckEdges{}, TravelRoute::Params{}, boundSeconds,
+                                  wanted);
 }
 
 // --- Needs made by hand
@@ -1449,19 +1451,25 @@ struct Counted
     float scale{1.0f};
     Place bot{};
     std::uint32_t expanded{0};  // logic cost LG5: the nodes the searches settled, summed
+    // Logic cost LG18: the old arm, a wide search that settles every node it reaches (the wanted nodes left out);
+    // and the wanted nodes kept (the rest dropped: the look then reads nodes the search did not settle)
+    bool wideAll{false};
+    std::size_t wantedKept{std::numeric_limits<std::size_t>::max()};
 
     NodeRoute::Search Search()
     {
-        return [this](Place const& from, float boundSeconds)
+        return [this](Place const& from, float boundSeconds, std::span<std::uint32_t const> wanted)
         {
             ++calls;
+            std::span<std::uint32_t const> const asked =
+                wideAll ? std::span<std::uint32_t const>() : wanted.first(std::min(wanted.size(), wantedKept));
             if (scale == 1.0f || (from.map == bot.map && from.x == bot.x && from.y == bot.y && from.z == bot.z))
             {
-                TravelRoute::NodeCosts same = CostsAt(*graph, from, boundSeconds, transport);
+                TravelRoute::NodeCosts same = CostsAt(*graph, from, boundSeconds, transport, asked);
                 expanded += same.expandedNodes;
                 return same;
             }
-            TravelRoute::NodeCosts costs = CostsAt(*graph, from, boundSeconds / scale, transport);
+            TravelRoute::NodeCosts costs = CostsAt(*graph, from, boundSeconds / scale, transport, asked);
             for (float& seconds : costs.seconds)
                 seconds = std::isfinite(seconds) ? seconds * scale : seconds;
             expanded += costs.expandedNodes;
@@ -2855,7 +2863,7 @@ void FailedSearch()
 {
     Fixed f;
     WolvesAndBoars(f, true);
-    NodeRoute::Search const failing = [](Place const&, float)
+    NodeRoute::Search const failing = [](Place const&, float, std::span<std::uint32_t const>)
     {
         TravelRoute::NodeCosts costs;
         costs.failure = TravelRoute::Failure::GraphNotReady;
@@ -2875,7 +2883,8 @@ void FailedSearch()
     Counted counted{&f.world.graph};
     NodeRoute::Search const inner = counted.Search();
     std::uint32_t calls = 0;
-    NodeRoute::Search const laterFails = [&inner, &calls](Place const& from, float boundSeconds)
+    NodeRoute::Search const laterFails =
+        [&inner, &calls](Place const& from, float boundSeconds, std::span<std::uint32_t const> wanted)
     {
         if (++calls == 2)
         {
@@ -2883,7 +2892,7 @@ void FailedSearch()
             costs.failure = TravelRoute::Failure::NoStartNode;
             return costs;
         }
-        return inner(from, boundSeconds);
+        return inner(from, boundSeconds, wanted);
     };
     NodeRoute::Plan const later =
         NodeRoute::Build(f.world.graph, *f.world.targets, f.index, f.needs, stepwise, laterFails);
@@ -3445,6 +3454,28 @@ bool SameStops(NodeRoute::Plan const& a, NodeRoute::Plan const& b)
     return same;
 }
 
+// Logic cost LG18: the whole plan, its far routes and their hand-ins, stop for stop and price for price
+bool SamePlan(NodeRoute::Plan const& a, NodeRoute::Plan const& b)
+{
+    bool same = SameStops(a, b) && a.unreached == b.unreached && a.failure == b.failure && a.tie == b.tie &&
+                a.tieServiceYards == b.tieServiceYards && a.tieService.has_value() == b.tieService.has_value() &&
+                a.searches == b.searches && a.remembered == b.remembered && a.handInSearches == b.handInSearches &&
+                a.farRoutes.size() == b.farRoutes.size() && a.handInStops.size() == b.handInStops.size() &&
+                a.handIns.size() == b.handIns.size();
+    for (std::size_t k = 0; same && k < a.farRoutes.size(); ++k)
+        same = SamePlan(a.farRoutes[k], b.farRoutes[k]);
+    for (std::size_t k = 0; same && k < a.handInStops.size(); ++k)
+        same = a.handInStops[k].node == b.handInStops[k].node &&
+               a.handInStops[k].expected == b.handInStops[k].expected &&
+               a.handInStops[k].walkMinutes == b.handInStops[k].walkMinutes &&
+               a.handInStops[k].pricedMinutes == b.handInStops[k].pricedMinutes;
+    for (std::size_t k = 0; same && k < a.handIns.size(); ++k)
+        same = a.handIns[k].quest == b.handIns[k].quest && a.handIns[k].node == b.handIns[k].node &&
+               a.handIns[k].worth == b.handIns[k].worth && a.handIns[k].minutes == b.handIns[k].minutes &&
+               a.handIns[k].taken == b.handIns[k].taken && a.handIns[k].unpriced == b.handIns[k].unpriced;
+    return same;
+}
+
 // --- Generated routes: quests, a log and the takes over a grid of nodes that hold the spawns within reach
 
 constexpr std::size_t ROUTE_WORLDS = 500;
@@ -3917,6 +3948,14 @@ void GeneratedRoutes(std::uint32_t seed)
         "node's own, at least the floor and at most the stay that bounds the order"};
     Invariant memo{"route: the build that remembers no search gives the same route, from a search per step"};
     Invariant farSame{"route: with the far lane on (2 far places) the near route is today's, stop by stop"};
+    Invariant wideSame{
+        "route (logic cost LG18): the wide search ended at its listed nodes gives the plan of the whole one (the old "
+        "arm), stop for stop and price for price, far routes and hand-ins too, and the look reads no node it left "
+        "unsettled"};
+    std::uint64_t wideExpandedCut = 0;    // the far builds' settled nodes, the wide search ended at its listed nodes
+    std::uint64_t wideExpandedWhole = 0;  // and the whole one's (the old arm)
+    std::uint64_t wideCut = 0;            // far builds whose wide search ended before the whole one
+    std::uint64_t unsearchedReads = 0;    // the look's reads of nodes left unsettled, the search asked for one node
     Invariant farRoutes{
         "route: a far route begins at a far node (another map or beyond the bound), its later stops lie on that map "
         "within the bound, each begun before the trip plus the horizon, and no two begin at one node"};
@@ -4011,6 +4050,36 @@ void GeneratedRoutes(std::uint32_t seed)
         NodeRoute::Ask farAsk = ask;
         farAsk.farPlaces = 2;
         NodeRoute::Plan const withFar = RouteOf(world, r.index, r.needs, farAsk);
+        {
+            // Logic cost LG18: the old arm beside the new one; then a search asked for one listed node, whose look
+            // reads the others unsettled: the offers count them (a logic error) and price none
+            NodeRoute::Meter cutMeter;
+            NodeRoute::Meter wholeMeter;
+            NodeRoute::Ask cutAsk = farAsk;
+            cutAsk.meter = &cutMeter;
+            NodeRoute::Ask wholeAsk = farAsk;
+            wholeAsk.meter = &wholeMeter;
+            Counted cutCounted{&world.graph};
+            Counted wholeCounted{&world.graph};
+            wholeCounted.wideAll = true;
+            NodeRoute::Plan const cutPlan =
+                NodeRoute::Build(world.graph, *world.targets, r.index, r.needs, cutAsk, cutCounted.Search());
+            NodeRoute::Plan const wholePlan =
+                NodeRoute::Build(world.graph, *world.targets, r.index, r.needs, wholeAsk, wholeCounted.Search());
+            wideSame.Note(SamePlan(cutPlan, wholePlan) && SamePlan(withFar, wholePlan) && cutMeter.unsearched == 0 &&
+                              wholeMeter.unsearched == 0,
+                          w, RouteText(cutPlan) + " against " + RouteText(wholePlan));
+            wideExpandedCut += cutCounted.expanded;
+            wideExpandedWhole += wholeCounted.expanded;
+            wideCut += cutCounted.expanded < wholeCounted.expanded ? 1 : 0;
+            NodeRoute::Meter oneMeter;
+            NodeRoute::Ask oneAsk = farAsk;
+            oneAsk.meter = &oneMeter;
+            Counted oneCounted{&world.graph};
+            oneCounted.wantedKept = 1;
+            NodeRoute::Build(world.graph, *world.targets, r.index, r.needs, oneAsk, oneCounted.Search());
+            unsearchedReads += oneMeter.unsearched;
+        }
         farSame.Note(RouteText(withFar) == text && withFar.tie == plan.tie && plan.farRoutes.empty(), w,
                      RouteText(withFar));
         farRouted += withFar.farRoutes.size();
@@ -4055,6 +4124,13 @@ void GeneratedRoutes(std::uint32_t seed)
             Counted plainCounted{&world.graph, 0, false, scale, botAt};
             NodeRoute::Plan const withFar =
                 NodeRoute::Build(world.graph, *world.targets, r.index, r.needs, shareAsk, plainCounted.Search());
+            Counted plainWhole{&world.graph, 0, false, scale, botAt};
+            plainWhole.wideAll = true;
+            wideSame.Note(SamePlan(withFar, NodeRoute::Build(world.graph, *world.targets, r.index, r.needs, shareAsk,
+                                                             plainWhole.Search())),
+                          w, "at a share of the bound: " + RouteText(withFar));
+            wideExpandedCut += plainCounted.expanded;
+            wideExpandedWhole += plainWhole.expanded;
             if (withFar.farRoutes.empty())
                 continue;
             std::string const text = RouteText(withFar);
@@ -4617,12 +4693,22 @@ void GeneratedRoutes(std::uint32_t seed)
         seed, ROUTE_WORLDS, skipped, routes, stops, fieldOrders, handInOrders, several, projected, joinedStays,
         gapCount, handsNear, compared, otherFirst, tiedFirst, underWayKept, farRouted, farPicked, farTaken, shorter,
         farLeft, farUnpriced);
+    std::printf(
+        "routes (logic cost LG18): wide search ended at its listed nodes: far builds %u, %llu of them "
+        "ended before the whole search; nodes settled %llu, the whole search's %llu; reads of unsettled "
+        "nodes with one node asked %llu\n",
+        wideSame.checked, static_cast<unsigned long long>(wideCut), static_cast<unsigned long long>(wideExpandedCut),
+        static_cast<unsigned long long>(wideExpandedWhole), static_cast<unsigned long long>(unsearchedReads));
+    Check(
+        wideExpandedCut <= wideExpandedWhole && unsearchedReads > 0,
+        "route (logic cost LG18): the wide search ended at its listed nodes settles no more nodes than the whole one, "
+        "and a look over a search not asked for its listed nodes reads them unsettled, counted");
     for (Invariant const* inv :
-         {&work,         &shut,         &same,        &reach,          &giver,       &atHand,
-          &longer,       &closing,      &nodes,       &ends,           &bounds,      &searches,
-          &best,         &sums,         &memo,        &single,         &whole,       &kept,
-          &gaps,         &tied,         &underWay,    &underWayClosed, &farSame,     &farRoutes,
-          &farStopsNear, &farStopsNone, &farStopsPay, &farStopsLeft,   &farStopsEnd, &farStopsRate})
+         {&work,           &shut,        &same,        &reach,     &giver,        &atHand,       &longer,
+          &closing,        &nodes,       &ends,        &bounds,    &searches,     &best,         &sums,
+          &memo,           &single,      &whole,       &kept,      &gaps,         &tied,         &underWay,
+          &underWayClosed, &farSame,     &wideSame,    &farRoutes, &farStopsNear, &farStopsNone, &farStopsPay,
+          &farStopsLeft,   &farStopsEnd, &farStopsRate})
     {
         std::string what = inv->name;
         if (inv->broken)
@@ -4692,7 +4778,7 @@ void HearthWalks()
         bot.hearth = {MAP_A, 6300.0f, 0.0f, 0.0f};
         bot.hearthCooldownMs = cooldownMs;
         NodeCostSearch const search = NodeSearch(world.graph, bot, RouteCostInputs{});
-        return search(p.PlaceOf(from), BOUND_SECONDS).seconds[index];
+        return search(p.PlaceOf(from), BOUND_SECONDS, {}).seconds[index];
     };
     float const stone = TravelRoute::HEARTH_CAST_SECONDS + TravelRoute::HEARTH_WORTH_SECONDS;
     Check(Near(price(false, 0, 1), 900.0), "hearth walks: no stone, on foot");
@@ -5002,10 +5088,10 @@ struct JobSearch
 
     NodeRoute::Search Search()
     {
-        return [this](Place const& from, float boundSeconds)
+        return [this](Place const& from, float boundSeconds, std::span<std::uint32_t const> wanted)
         {
             ++calls;
-            return inner(from, boundSeconds);
+            return inner(from, boundSeconds, wanted);
         };
     }
 };
@@ -5150,7 +5236,7 @@ void GoalNoWay()
     context.quests = &f.index;
     Goals::Situation situation;
     NodeTargets const targets = TargetsOf(f.p, f.p.rows, f.p.spawns);
-    NodeRoute::Search const failing = [](Place const&, float)
+    NodeRoute::Search const failing = [](Place const&, float, std::span<std::uint32_t const>)
     {
         TravelRoute::NodeCosts costs;
         costs.failure = TravelRoute::Failure::NoStartNode;
@@ -5165,8 +5251,9 @@ void GoalNoWay()
     // QS24d: the second search fails: the first order stays, the plan and its world-log word say it was cut short
     NodeCostSearch const working = NodeSearch(f.world.graph, bot.route, {});
     std::uint32_t calls = 0;
-    NodeRoute::Search const laterFails = [&working, &failing, &calls](Place const& from, float boundSeconds)
-    { return ++calls == 1 ? working(from, boundSeconds) : failing(from, boundSeconds); };
+    NodeRoute::Search const laterFails =
+        [&working, &failing, &calls](Place const& from, float boundSeconds, std::span<std::uint32_t const> wanted)
+    { return ++calls == 1 ? working(from, boundSeconds, wanted) : failing(from, boundSeconds, wanted); };
     Goals::RoutePlan const cut = GoalRoute::Build(f.world.graph, targets, laterFails, bot, context, situation);
     Check(cut.orders.size() == 1 && cut.cutShort && !cut.noWay && cut.walkCalls == 2 &&
               cut.orders[0].node == some.orders[0].node && std::string(Goals::RouteWord(cut)) == "cut_short" &&

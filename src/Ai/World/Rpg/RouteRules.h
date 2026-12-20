@@ -86,6 +86,7 @@
 #include <optional>
 #include <queue>
 #include <random>
+#include <span>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -115,6 +116,9 @@ constexpr float NODE_REACH_YARDS = 10.0f;      // an end this close to a node is
 constexpr std::size_t STUCK_QUEUE_MAX = 4096;  // reports waiting for the world thread; more are dropped
 constexpr std::uint32_t NO_LINK = std::numeric_limits<std::uint32_t>::max();
 constexpr float UNREACHED = std::numeric_limits<float>::infinity();
+// Logic cost LG18: a node's seconds that a search ended before settling (NodeCosts::wanted); no price, and not
+// UNREACHED either: a read of one is a logic error (Searched)
+constexpr float NOT_SEARCHED = -1.0f;
 constexpr std::uint32_t FLY_MAP_OUTLAND = 530;  // the two maps 3.3.5 lets players fly on
 constexpr std::uint32_t FLY_MAP_NORTHREND = 571;
 constexpr float FLY_OVERHEAD_SECONDS = 10.0f;  // a fly leg's mount cast, steep climb and descent, and dismount
@@ -457,13 +461,20 @@ struct NodeCosts
 {
     float boundSeconds{UNREACHED};   // in: the search ends there, no node beyond it is priced
     Failure failure{Failure::None};  // GraphNotReady or NoStartNode, else None
+    // Logic cost LG18, in: the nodes the caller reads; the search ends once each is settled, unless the start's retry
+    // still reads the labels. Empty: every node. Not kept after the search (CostsFrom)
+    std::span<std::uint32_t const> wanted;
     // By node index: the bot's seconds to the node as the search counts them (a test's free rides at no time);
-    // UNREACHED without a way and beyond the bound
+    // UNREACHED without a way and beyond the bound; NOT_SEARCHED where the search ended at its wanted nodes first
     std::vector<float> seconds;
     SearchCounts counts;
     std::uint32_t expandedNodes{0};
     bool retried{false};  // the start's node led to no other: priced once more from the END_NODES nearest
+    bool cut{false};      // logic cost LG18: ended at the wanted nodes; the nodes not settled read NOT_SEARCHED
 };
+
+// Logic cost LG18: the seconds are a price or UNREACHED, not a node the search ended before (NOT_SEARCHED)
+inline bool Searched(float seconds) { return seconds >= 0.0f; }
 
 // Copper the route's flights cost together: the search keeps it within the snapshot's money
 inline std::uint32_t RouteFare(Result const& route)
@@ -1054,6 +1065,41 @@ Result GraphSearch(TravelGraph const& graph, Request const& request, StuckEdges 
         }
     };
 
+    // The start's side of the retry (below): the start's node led to no other node, by its links, by the hearthstone or
+    // by a class teleport. Read from the labels and the bind point's walks, not from what the bound let the search open
+    auto const led = [&]()
+    {
+        std::uint32_t const own = startNodes.front();
+        bool ledOn = hearth && std::any_of(bindNodes.begin(), bindNodes.end(), [&](std::uint32_t node)
+                                           { return node != own && !refusals.AvoidsWalk(bot.hearth, pointOf(node)); });
+        for (std::size_t i = 0; i < teleports.size() && !ledOn; ++i)
+            ledOn = std::any_of(landNodes[i].begin(), landNodes[i].end(), [&](std::uint32_t node)
+                                { return node != own && !refusals.AvoidsWalk(teleports[i].to, pointOf(node)); });
+        for (std::uint32_t node = 0; node < nodeCount && !ledOn; ++node)
+            ledOn = node != own && best[node] != UNREACHED;
+        return ledOn;
+    };
+    // Logic cost LG18: the wanted nodes not settled yet. The search's steps up to its end are the whole search's
+    // first steps, and no later step lowers a settled label (no step costs less than nothing: RoadDiscount takes at
+    // most a fifth of a walk's seconds), so a settled node's seconds are the whole search's. It ends once the last is
+    // settled, unless the retry would read labels the whole search sets later: a start that has led nowhere yet runs
+    // on as before. The nodes it settled: their seconds; every other node reads NOT_SEARCHED
+    std::vector<bool> wanted;
+    std::uint32_t wantedLeft = 0;
+    std::vector<std::uint32_t> settled;
+    if (costs && !costs->wanted.empty())
+    {
+        wanted.assign(nodeCount, false);
+        for (std::uint32_t const node : costs->wanted)
+            if (node < nodeCount && !wanted[node])
+            {
+                wanted[node] = true;
+                ++wantedLeft;
+            }
+    }
+    bool const ending = wantedLeft > 0;
+    bool cut = false;
+
     best[source] = 0.0f;
     actual[source] = 0.0f;
     open.push({estimate(source), 0.0f, source});
@@ -1069,6 +1115,19 @@ Result GraphSearch(TravelGraph const& graph, Request const& request, StuckEdges 
         std::uint32_t const vertex = top.vertex;
         if (vertex == target)
             break;
+        if (ending && vertex < nodeCount)
+        {
+            settled.push_back(vertex);
+            if (wanted[vertex])
+            {
+                wanted[vertex] = false;
+                if (--wantedLeft == 0 && (!(Ends::Retries() && startAtNode) || led()))
+                {
+                    cut = true;
+                    break;
+                }
+            }
+        }
 
         if (vertex == source || vertex == bind || vertex >= firstLanding)
         {
@@ -1143,28 +1202,22 @@ Result GraphSearch(TravelGraph const& graph, Request const& request, StuckEdges 
 
     if (costs)
     {
-        // The start's side of the retry: the start's node led to no other node, by its links, by the hearthstone or by
-        // a class teleport.
-        // Read from the labels and the bind point's walks, not from what the bound let the search open: a trip from
-        // there fails its first try too, whatever its goal beyond the direct walks, and joins its start this way
-        if (Ends::Retries() && startAtNode)
+        // The start's side of the retry (led): a trip from there fails its first try too, whatever its goal beyond
+        // the direct walks, and joins its start this way. A search cut at its wanted nodes has led on
+        if (Ends::Retries() && startAtNode && !cut && !led())
         {
-            std::uint32_t const own = startNodes.front();
-            bool led =
-                hearth && std::any_of(bindNodes.begin(), bindNodes.end(), [&](std::uint32_t node)
-                                      { return node != own && !refusals.AvoidsWalk(bot.hearth, pointOf(node)); });
-            for (std::size_t i = 0; i < teleports.size() && !led; ++i)
-                led = std::any_of(landNodes[i].begin(), landNodes[i].end(), [&](std::uint32_t node)
-                                  { return node != own && !refusals.AvoidsWalk(teleports[i].to, pointOf(node)); });
-            for (std::uint32_t node = 0; node < nodeCount && !led; ++node)
-                led = node != own && best[node] != UNREACHED;
-            if (!led)
-            {
-                Result retried = GraphSearch<Ends>(graph, request, stuck, params, closed, false, costs);
-                retried.expandedNodes += result.expandedNodes;
-                costs->retried = true;
-                return retried;
-            }
+            Result retried = GraphSearch<Ends>(graph, request, stuck, params, closed, false, costs);
+            retried.expandedNodes += result.expandedNodes;
+            costs->retried = true;
+            return retried;
+        }
+        costs->cut = cut;
+        if (cut)
+        {
+            costs->seconds.assign(nodeCount, NOT_SEARCHED);
+            for (std::uint32_t const node : settled)
+                costs->seconds[node] = actual[node] <= costs->boundSeconds ? actual[node] : UNREACHED;
+            return result;
         }
         // A label beyond the bound is no price: the search ended before it was final. A price is its way's seconds,
         // never below the choice's label, so a node priced within the bound has a final label
@@ -1450,12 +1503,15 @@ inline Result Search(TravelGraph const& graph, Request const& request, StuckEdge
 // A bot that may fly is priced over the ground and the graph's air links, the fly edges left out: never below its
 // trip, but from a start the retry served, where the trip's first try flies off the start's node and is kept though
 // the walk to a node beside it would be cheaper. Pure, as Search is
+// Logic cost LG18: `wanted`, the nodes the caller reads (NodeCosts::wanted); empty: every node
 inline NodeCosts CostsFrom(TravelGraph const& graph, Request const& request, StuckEdges const& stuck,
-                           Params const& params, float boundSeconds)
+                           Params const& params, float boundSeconds, std::span<std::uint32_t const> wanted = {})
 {
     NodeCosts costs;
     costs.boundSeconds = boundSeconds;
+    costs.wanted = wanted;
     Result const run = GraphSearch(graph, request, stuck, params, FlyClosures{}, true, &costs);
+    costs.wanted = {};
     costs.failure = run.failure;
     costs.counts = run.counts;
     costs.expandedNodes = run.expandedNodes;

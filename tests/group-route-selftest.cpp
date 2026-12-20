@@ -1760,6 +1760,11 @@ void GeneratedWorlds(std::uint32_t seed)
 {
     ServiceCounts service;
     std::size_t farKept = 0;  // WS18f: group plans with a far route beside their own
+    // Logic cost LG18: groups with the far lane whose plan with the members' wide searches ended at the listed nodes
+    // is the plan of the whole searches (the old arm)
+    std::size_t wideChecked = 0;
+    std::size_t wideSame = 0;
+    std::string firstWide;
     HelpCounts help;
     AwayCounts away;
     HeldCounts held;
@@ -1869,6 +1874,27 @@ void GeneratedWorlds(std::uint32_t seed)
         Gen errands{std::mt19937(seed + 15485863u * static_cast<std::uint32_t>(w + 1))};
         ServiceAcross(world, bots, errands, w, service);
         farKept += plan.route.farRoutes.empty() ? 0 : 1;
+        if (depth.farPlaces)
+        {
+            std::vector<GroupRoute::Member> whole = members;
+            for (GroupRoute::Member& member : whole)
+                member.search =
+                    [inner = member.search](Place const& from, float boundSeconds, std::span<std::uint32_t const>)
+                { return inner(from, boundSeconds, {}); };
+            GroupRoute::Plan const wholePlan = GroupRoute::Build(world.graph, *world.targets, whole, depth);
+            bool same = SameRoute(plan.route, wholePlan.route) && plan.members.size() == wholePlan.members.size();
+            for (std::size_t m = 0; same && m < plan.members.size(); ++m)
+                same = SameOrders(plan.members[m].route.orders, wholePlan.members[m].route.orders) &&
+                       plan.members[m].route.help == wholePlan.members[m].route.help &&
+                       plan.members[m].route.party == wholePlan.members[m].route.party &&
+                       plan.members[m].route.worth == wholePlan.members[m].route.worth &&
+                       plan.members[m].route.minutes == wholePlan.members[m].route.minutes &&
+                       plan.members[m].route.idle == wholePlan.members[m].route.idle;
+            ++wideChecked;
+            wideSame += same ? 1 : 0;
+            if (!same && firstWide.empty())
+                firstWide = "world " + std::to_string(w);
+        }
         // Twins: a bot beside a copy of itself at its place, each at least at its own route's worth per minute
         Bot const twin = GenerateBot(gen, world, 3000 + w, start);
         std::vector<Bot> twins = {twin, twin};
@@ -1924,6 +1950,14 @@ void GeneratedWorlds(std::uint32_t seed)
               std::to_string(service.off) + " off" + (service.first.empty() ? "" : "; first: " + service.first));
     Check(farKept == 0,
           "generated (WS18f): a group's plan keeps no far route beside its own (" + std::to_string(farKept) + " do)");
+    std::printf(
+        "info: wide search (logic cost LG18): %zu groups with the far lane, %zu with the whole searches' plan\n",
+        wideChecked, wideSame);
+    Check(wideChecked > 0 && wideSame == wideChecked,
+          "generated (logic cost LG18): the members' wide searches ended at their listed nodes give the whole "
+          "searches' group plan in " +
+              std::to_string(wideSame) + " of " + std::to_string(wideChecked) + " groups with the far lane" +
+              (firstWide.empty() ? "" : "; first: " + firstWide));
     std::printf("info: held stop: %zu builds held at a listed stop, %zu stops over, %zu begin elsewhere without it\n",
                 held.steps, held.ends, held.before);
     Check(

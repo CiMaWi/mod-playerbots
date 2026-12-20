@@ -2165,8 +2165,12 @@ struct CostsTally
     std::uint64_t noRoute{0};        // not priced: Search has no route either
     std::uint64_t retryAlone{0};     // not priced: Search's retry at the goal's side reaches the point
     std::uint32_t retriedStarts{0};  // starts CostsFrom's own retry served
-    std::uint64_t searchBelow{0};    // from those: nodes Search reaches cheaper
-    std::uint64_t searchAbove{0};    // q2, from those: nodes a flyer's Search reaches dearer
+    // Logic cost LG18: the whole searches asked for some nodes (NodeCosts::wanted) that ended before the whole one,
+    // and the nodes they left unsettled (NOT_SEARCHED)
+    std::uint64_t wantedCut{0};
+    std::uint64_t unsettled{0};
+    std::uint64_t searchBelow{0};  // from those: nodes Search reaches cheaper
+    std::uint64_t searchAbove{0};  // q2, from those: nodes a flyer's Search reaches dearer
     std::string firstAbove;
     std::uint64_t onlySearch{0};   // q2: nodes of the start's map only Search reaches within the bound
     std::vector<float> ratios;     // q2: CostsFrom / Search
@@ -2224,6 +2228,8 @@ struct CostsTally
         noRoute += other.noRoute;
         retryAlone += other.retryAlone;
         retriedStarts += other.retriedStarts;
+        wantedCut += other.wantedCut;
+        unsettled += other.unsettled;
         searchBelow += other.searchBelow;
         if (!searchAbove)
             firstAbove = other.firstAbove;
@@ -2276,6 +2282,38 @@ void HoldWalker(TravelGraph const& graph, TravelRoute::Request const& request, s
         return;
     }
     tally.retriedStarts += costs.retried ? 1 : 0;
+    // Logic cost LG18: the whole search asked for every third node, and for the last node alone, ends once they are
+    // settled: their seconds and the retry are the whole search's, every other node is the same or NOT_SEARCHED
+    std::vector<std::uint32_t> thirds;
+    for (std::uint32_t node = phase % 3; node < nodeCount; node += 3)
+        thirds.push_back(node);
+    std::vector<std::uint32_t> const last{nodeCount ? nodeCount - 1 : 0};
+    std::array<std::vector<std::uint32_t> const*, 2> const wantedSets{&thirds, &last};
+    for (std::vector<std::uint32_t> const* wanted : wantedSets)
+    {
+        TravelRoute::NodeCosts const cut = TravelRoute::CostsFrom(graph, request, TravelRoute::StuckEdges{}, dijkstra,
+                                                                  TravelRoute::UNREACHED, *wanted);
+        if (cut.seconds.size() != nodeCount || cut.retried != whole.retried || cut.expandedNodes > whole.expandedNodes)
+        {
+            tally.Break("wanted", label + ": asked for " + std::to_string(wanted->size()) +
+                                      " nodes, the search differs from the whole one in its nodes, retry or end");
+            continue;
+        }
+        tally.wantedCut += cut.cut ? 1 : 0;
+        std::vector<bool> asked(nodeCount, false);
+        for (std::uint32_t const node : *wanted)
+            asked[node] = true;
+        for (std::uint32_t node = 0; node < nodeCount; ++node)
+        {
+            bool const unsettled = cut.seconds[node] == TravelRoute::NOT_SEARCHED;
+            tally.unsettled += unsettled ? 1 : 0;
+            if (cut.seconds[node] != whole.seconds[node] && (asked[node] || !unsettled))
+                tally.Break("wanted", label + ", node " + std::to_string(graph.GetNode(node).id) + " (" +
+                                          (asked[node] ? "asked" : "not asked") +
+                                          "): " + std::to_string(cut.seconds[node]) + " s, the whole search " +
+                                          std::to_string(whole.seconds[node]) + " s");
+        }
+    }
     auto const near = [](TravelRoute::Point const& a, TravelRoute::Point const& b)
     { return a.mapId == b.mapId && TravelRoute::Distance(a, b) <= TravelRoute::DIRECT_YARDS; };
     for (std::uint32_t node = 0; node < nodeCount; ++node)
@@ -2559,7 +2597,7 @@ std::uint32_t CostsSelftest(TravelGraph const& graph, bool everyNode, std::vecto
                            : std::to_string(found->second.first) + " nodes, first " + found->second.second));
         }
     };
-    std::vector<std::string> const walkerRules{"cut", "differs", "above"};
+    std::vector<std::string> const walkerRules{"cut", "differs", "above", "wanted"};
     auto const costsOf = [](TravelGraph const& on, TravelRoute::Request const& request, float bound)
     { return TravelRoute::CostsFrom(on, request, TravelRoute::StuckEdges{}, {}, bound); };
     auto const price = [&costsOf](TravelGraph const& on, TravelRoute::Request const& request, std::uint32_t id)
@@ -2598,6 +2636,7 @@ std::uint32_t CostsSelftest(TravelGraph const& graph, bool everyNode, std::vecto
     TravelRoute::Request const atT = from(0, 3000.0f, 3.0f, 0.0f);
     CostsTally dead;
     HoldWalker(ends, atT, "z's T", dead);
+    kept(dead, "q1) the dead start T (logic cost LG18):", {"wanted"});
     check(dead.retriedStarts == 1 && dead.compared > 0 && dead.searchBelow > 0,
           "the dead start T: " + std::to_string(dead.retriedStarts) + " retried, " + std::to_string(dead.compared) +
               " nodes compared, Search below at " + std::to_string(dead.searchBelow));
@@ -2861,6 +2900,15 @@ std::uint32_t CostsSelftest(TravelGraph const& graph, bool everyNode, std::vecto
     check(walkers.compared > 1000 && shaped > 0, "q1) shipped graph: " + std::to_string(walkers.compared) +
                                                      " nodes compared, a tight purse shaped " + std::to_string(shaped) +
                                                      " prices");
+    kept(fliers, "q2) shipped graph (logic cost LG18):", {"wanted"});
+    notes.push_back("q1) logic cost LG18: " + std::to_string(walkers.wantedCut) + " of the searches asked for some " +
+                    "nodes ended before the whole one, " + std::to_string(walkers.unsettled) +
+                    " nodes left unsettled; asked nodes off the whole search's seconds: " +
+                    std::to_string(walkers.Broken("wanted")) + ", flyers " + std::to_string(fliers.Broken("wanted")));
+    check(walkers.wantedCut > 0 && walkers.unsettled > 0,
+          "q1) shipped graph (logic cost LG18): " + std::to_string(walkers.wantedCut) +
+              " searches asked for some nodes ended before the whole one, leaving " +
+              std::to_string(walkers.unsettled) + " nodes unsettled");
     check(fliers.compared > 1000 && !fliers.ratios.empty(),
           "q2) shipped graph: " + std::to_string(fliers.compared) + " nodes compared");
     notes.push_back(
