@@ -65,17 +65,13 @@ public:
     std::string const getName() override { return "arena focus"; }
 };
 
-// Due every PlanIntervalMs once the gates are open, and at once when the skull dies or turns immune. Also samples the
-// focus counters (tactics.focusSame / focusDiff) at the same cadence, for every bot of the arena.
+// Due every PlanIntervalMs once the gates are open, and at once when the skull dies or turns immune.
 class PlanDueTrigger : public Trigger
 {
 public:
     PlanDueTrigger(PlayerbotAI* botAI) : Trigger(botAI, "plan due") {}
 
     bool IsActive() override;
-
-private:
-    void SampleFocus(Unit* skullUnit, bool skullSet);
 };
 
 class FocusMarkTrigger : public Trigger
@@ -97,7 +93,10 @@ public:
     bool isUseful() override;
 };
 
-// Map thread, at the arena's end (every arena): both teams' skull and moon are cleared
+// Map thread, at the arena's end (once any bot held the hold or the plan): both teams' skull and moon are cleared
 void FocusClearArenaMarks(Battleground* bg);
+
+// BotTactics::OnCheck, while the harness counts: tactics.focusSame / focusDiff in an arena fight (CF.340)
+void FocusSampleTarget(PlayerbotAI* botAI, uint32 nowMs);
 
 #endif

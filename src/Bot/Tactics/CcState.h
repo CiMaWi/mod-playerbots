@@ -66,11 +66,8 @@ struct CcBotState
     uint32 PickUntilMs = 0;
     uint32 ReadySinceMs = 0;  // a CC ready with a target since (the patient hold); 0 = not ready
     uint32 Casts = 0;         // team cc casts started (tactics show)
-    // tactics force cc (G4b-b): this enemy counts as held in a team breakable CC until ForcedCcUntilMs
-    ObjectGuid ForcedCcGuid;
-    uint32 ForcedCcUntilMs = 0;
     // OwnCc (G4b-b): the enemies the bot keeps out of its dps, debuff and AoE targets (the team's breakable CC on
-    // them, or forced) until ExcludedUntilMs; the bot's own update only
+    // them) until ExcludedUntilMs; the bot's own update only
     std::vector<ObjectGuid> Excluded;
     uint32 ExcludedUntilMs = 0;
     // cc.ownBreaks: the team CC aura the bot's damage last hit (one count per aura; compared, never dereferenced)

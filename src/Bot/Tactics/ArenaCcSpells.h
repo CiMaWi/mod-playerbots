@@ -378,25 +378,6 @@ inline CcRowMask BuildCcBotTable(uint8 playerClass, Knows const& knows, std::arr
     return knownMask;
 }
 
-// tactics force dr (G4c): the row whose rank-1 aura counts under the DR group and that a triggered cast can land on
-// the target (usable on it, no stealth, no combo points), CC_NO_ROW for none
-inline int8 CcForceDrRow(uint8 group, bool targetIsPlayer, uint8 creatureType)
-{
-    CcSpellTable const& table = GetCcSpellTable();
-    for (uint8 index = 0; index < CC_OPTION_COUNT; ++index)
-    {
-        CcOption const& option = CC_OPTIONS[index];
-        SpellInfo const* const info = sSpellMgr->GetSpellInfo(option.SpellId);
-        if (!table[index].Valid || table[index].Group != group || option.NeedsStealth || !info ||
-            info->NeedsComboPoints() || !CcOptionUsableOn(option, targetIsPlayer, creatureType))
-            continue;
-
-        return static_cast<int8>(index);
-    }
-
-    return CC_NO_ROW;
-}
-
 // The unit is controlled as a player sees it (stunned, incapacitated, asleep, cyclone, banished, feared,
 // polymorphed): no CC of the team goes on top of it unless the team's own CC and the bot chains (G4c), and the moon
 // counts as held (G1b-c)

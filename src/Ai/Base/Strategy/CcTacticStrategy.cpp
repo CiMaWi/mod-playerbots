@@ -412,9 +412,6 @@ void CcForEachObserver(Unit* unit, Player* caster, Fn const& fn)
                      });
 }
 
-// tactics force dr's casts are not chains (CcSetForcedCasts)
-std::atomic<bool> ccForcedCasts{false};
-
 // G4c: a loss-of-control CC of the team landing on the enemy. The caster's gap to the team's previous one on it (that
 // one still up or ended within CC_CHAIN_WINDOW_MS) is counted while the harness counts and traced for the spread
 // (Logger.playerbots=6): as a chain only for the landing of the caster's own team cc cast that it picked as a chain
@@ -424,7 +421,7 @@ void CcNoteChainLanding(Unit* unit, Player* caster, Aura const* aura, uint8 grou
 {
     uint64 const enemy = unit->GetGUID().GetRawValue();
     PlayerbotAI* const casterAI = GET_PLAYERBOT_AI(caster);
-    if (casterAI && casterAI->TacticEnabledHere(TacticId::Cc) && !ccForcedCasts.load(std::memory_order_relaxed))
+    if (casterAI && casterAI->TacticEnabledHere(TacticId::Cc))
     {
         CcBotState& state = casterAI->GetTactics().GetCcState();
         bool const own = state.CastAuraSpell && state.CastAuraSpell == aura->GetId() &&
@@ -1220,12 +1217,6 @@ std::vector<ObjectGuid> const& CcOwnExclusions(PlayerbotAI* botAI)
         return state.Excluded;
 
     Player* const bot = botAI->GetBot();
-    bool const forced = !state.ForcedCcGuid.IsEmpty() && FocusBefore(nowMs, state.ForcedCcUntilMs);
-    if (forced)
-        state.Excluded.push_back(state.ForcedCcGuid);
-    else
-        state.ForcedCcGuid = ObjectGuid::Empty;
-
     // The skill model (CcBreaksOwnNow): below the known skill, or in the own-break window, the bot breaks it
     bool const breaksOwn = CcBreaksOwnNow(botAI, state, nowMs);
     if (breaksOwn)
@@ -1277,8 +1268,6 @@ std::vector<ObjectGuid> const& CcOwnExclusions(PlayerbotAI* botAI)
 
     return state.Excluded;
 }
-
-void CcSetForcedCasts(bool on) { ccForcedCasts.store(on, std::memory_order_relaxed); }
 
 void CcCountOwnBreak(Unit* attacker, Unit* victim)
 {

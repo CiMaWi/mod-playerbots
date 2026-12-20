@@ -276,10 +276,6 @@ bool CcTargetKeptOut(PlayerbotAI* botAI, Unit const* target);
 // cc.ownBreaks: the bot's (or its pet's) damage hit an enemy in a breakable CC of its team (the harness counts it)
 void CcCountOwnBreak(Unit* attacker, Unit* victim);
 
-// tactics force dr (G4c): while on, a team CC landing is not counted as a chain (the forced casts land at once, one
-// after another); set on the world thread while the maps wait
-void CcSetForcedCasts(bool on);
-
 // The DR memory's feed (unit hooks: a CC aura landing on and leaving a player or a player's pet), registered by
 // Playerbots.cpp; with harness (PvpTestHooksOn) also the damage hooks of the own-break count
 void AddCcTacticScripts(bool harness);
