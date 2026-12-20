@@ -6,6 +6,7 @@
 
 #include "LineTargetValue.h"
 #include "Playerbots.h"
+#include "ReachRule.h"
 
 Unit* LineTargetValue::Calculate()
 {
@@ -13,16 +14,17 @@ Unit* LineTargetValue::Calculate()
     if (!master)
         return nullptr;
 
-    Group* group = master->GetGroup();
-    if (!group)
+    // A leader beyond the reach reads as absent: the follower takes the far rule (map chunks MC27)
+    if (!ReachRule::InReach(bot, master))
+        return nullptr;
+
+    if (!bot->GetGroup())
         return nullptr;
 
     Player* prev = master;
-    Group::MemberSlotList const& groupSlot = group->GetMemberSlots();
-    for (Group::member_citerator itr = groupSlot.begin(); itr != groupSlot.end(); itr++)
+    for (Player* player : ReachRule::MembersInReach(bot))
     {
-        Player* player = ObjectAccessor::FindPlayer(itr->guid);
-        if (!player || !player->IsAlive() || player == master)
+        if (!player->IsAlive() || player == master)
             continue;
 
         if (player == bot)

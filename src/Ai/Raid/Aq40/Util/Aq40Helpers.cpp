@@ -1888,7 +1888,7 @@ void AssignCthunSpots(Player* bot)
         if (ElapsedSinceEncounterStart(bot) < CTHUN_PULLER_BEAM_MS)
             if (Spell* beam = eye->GetCurrentSpell(CURRENT_GENERIC_SPELL))
                 if (beam->m_spellInfo->Id == Id(Aq40Spells::SPELL_EYE_BEAM))
-                    if (Unit* target = beam->m_targets.GetUnitTarget())
+                    if (Unit* target = ObjectAccessor::GetUnit(*bot, beam->m_targets.GetUnitTargetGUID()))
                         if (target->IsPlayer())
                             state.cthunPuller = target->GetGUID();
     }

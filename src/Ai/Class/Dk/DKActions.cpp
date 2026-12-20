@@ -10,6 +10,7 @@
 #include "Playerbots.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
+#include "ReachRule.h"
 
 namespace
 {
@@ -64,9 +65,8 @@ Unit* CastHysteriaAction::GetTarget()
     Unit* rangedDps = nullptr;
     Unit* tank = nullptr;
 
-    for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+    for (Player* member : ReachRule::MembersInReach(bot))
     {
-        Player* member = ref->GetSource();
         if (!member || !member->IsAlive())
             continue;
 

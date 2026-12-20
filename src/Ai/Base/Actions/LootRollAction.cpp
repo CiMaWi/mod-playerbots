@@ -41,21 +41,20 @@ bool LootRollAction::Execute(Event /*event*/)
     if (!group)
         return false;
 
-    std::vector<Roll const*> rolls = group->GetRolls();
     bool voted = false;
-    for (Roll const* roll : rolls)
+    for (Group::RollSnapshot const& roll : group->GetRollSnapshots())
     {
-        auto voteItr = roll->playerVote.find(bot->GetGUID());
-        if (voteItr == roll->playerVote.end() || voteItr->second != NOT_EMITED_YET)
+        auto voteItr = roll.PlayerVote.find(bot->GetGUID());
+        if (voteItr == roll.PlayerVote.end() || voteItr->second != NOT_EMITED_YET)
             continue;
 
-        ObjectGuid guid = roll->itemGUID;
-        uint32 itemId = roll->itemid;
+        ObjectGuid guid = roll.ItemGuid;
+        uint32 itemId = roll.ItemId;
         int32 randomProperty = 0;
-        if (roll->itemRandomPropId)
-            randomProperty = roll->itemRandomPropId;
-        else if (roll->itemRandomSuffix)
-            randomProperty = -((int)roll->itemRandomSuffix);
+        if (roll.ItemRandomPropId)
+            randomProperty = roll.ItemRandomPropId;
+        else if (roll.ItemRandomSuffix)
+            randomProperty = -((int)roll.ItemRandomSuffix);
 
         RollVote vote = PASS;
         uint32 worthCopper = 0;

@@ -529,6 +529,21 @@
             "success": "\\d+ passed, 0 failed"
         },
         {
+            "file": "follow-far-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Rpg"
+            ],
+            "success": "follow-far: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "reach-rule-selftest.cpp",
+            "includes": [
+                "src/Bot",
+                "{core}/src/server/game/Maps"
+            ],
+            "success": "reach-rule: \\d+ passed, 0 failed"
+        },
+        {
             "file": "ghost-wait-selftest.cpp",
             "includes": [
                 "src/Ai/World/Pvp"

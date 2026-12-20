@@ -19,7 +19,7 @@ public:
     OPvPCapturePoint* SelectNewObjective(OutdoorPvP::OPvPCapturePointMap const& capturePointMap);
 
 private:
-    bool PatrolCapturePoint(GameObject* objectiveGO, float radius);
+    bool PatrolCapturePoint(float radius);
 };
 
 #endif

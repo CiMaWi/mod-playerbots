@@ -8,6 +8,7 @@
 #include "LFGMgr.h"
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
+#include "ReachRule.h"
 
 PlayerbotSecurity::PlayerbotSecurity(Player* const bot) : bot(bot)
 {
@@ -254,7 +255,7 @@ bool PlayerbotSecurity::CheckLevelFor(PlayerbotSecurityLevel level, bool silent,
                     out << "I am currently leading a group. I can invite you if you want.";
                     break;
                 case PLAYERBOT_DENY_NOT_LEADER:
-                    if (Player* leader = botAI->GetGroupLeader())
+                    if (Player* leader = ReachRule::GroupLeaderAnyReach(botAI))
                         out << "I am in a group with " << leader->GetName() << ". You can ask him for invite.";
                     else
                         out << "I am in a group with someone else. You can ask him for invite.";

@@ -7,6 +7,7 @@
 #include "PriestActions.h"
 #include "Event.h"
 #include "Playerbots.h"
+#include "ReachRule.h"
 
 bool CastRemoveShadowformAction::Execute(Event /*event*/)
 {
@@ -24,10 +25,8 @@ bool CastRemoveShadowformAction::isUseful() { return botAI->HasAura("shadowform"
 
 Unit* CastPowerWordShieldOnAlmostFullHealthBelowAction::GetTarget()
 {
-    Group* group = bot->GetGroup();
-    for (GroupReference* gref = group->GetFirstMember(); gref; gref = gref->next())
+    for (Player* player : ReachRule::MembersInReach(bot))
     {
-        Player* player = gref->GetSource();
         if (!player)
             continue;
         if (player->isDead())
@@ -53,10 +52,8 @@ Unit* CastPowerWordShieldOnAlmostFullHealthBelowAction::GetTarget()
 
 bool CastPowerWordShieldOnAlmostFullHealthBelowAction::isUseful()
 {
-    Group* group = bot->GetGroup();
-    for (GroupReference* gref = group->GetFirstMember(); gref; gref = gref->next())
+    for (Player* player : ReachRule::MembersInReach(bot))
     {
-        Player* player = gref->GetSource();
         if (!player)
             continue;
         if (player->isDead())
@@ -82,11 +79,9 @@ bool CastPowerWordShieldOnAlmostFullHealthBelowAction::isUseful()
 
 Unit* CastPowerWordShieldOnNotFullAction::GetTarget()
 {
-    Group* group = bot->GetGroup();
     MinValueCalculator calc(100);
-    for (GroupReference* gref = group->GetFirstMember(); gref; gref = gref->next())
+    for (Player* player : ReachRule::MembersInReach(bot))
     {
-        Player* player = gref->GetSource();
         if (!player)
             continue;
         if (player->isDead() || player->IsFullHealth())

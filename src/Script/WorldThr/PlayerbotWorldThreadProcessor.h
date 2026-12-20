@@ -62,6 +62,16 @@ public:
     bool QueueOperation(std::unique_ptr<PlayerbotOperation> operation);
 
     /**
+     * @brief Run an operation now on the world thread, else queue it
+     *
+     * The world thread never runs beside a map update, so there the caller reads the result at once (the chat
+     * bridge); a map thread's caller finds it a world update later.
+     *
+     * @return The operation's result when it ran now, else whether it was queued
+     */
+    bool RunNowOrQueue(std::unique_ptr<PlayerbotOperation> operation);
+
+    /**
      * @brief Get current queue size
      *
      * Thread-safe method for monitoring queue size.

@@ -7,6 +7,8 @@
 #include "AcceptBattlegroundInvitationAction.h"
 #include "Event.h"
 #include "PlayerbotAI.h"
+#include "PlayerbotOperations.h"
+#include "PlayerbotWorldThreadProcessor.h"
 
 bool AcceptBgInvitationAction::Execute(Event /*event*/)
 {
@@ -18,7 +20,9 @@ bool AcceptBgInvitationAction::Execute(Event /*event*/)
 
     WorldPacket packet(CMSG_BATTLEFIELD_PORT, 20);
     packet << type << unk2 << (uint32)bgTypeId_ << unk << action;
-    bot->GetSession()->HandleBattleFieldPortOpcode(packet);
+    // The port changes the battleground queues every map shares: the world thread handles it (map chunks MC34b)
+    PlayerbotWorldThreadProcessor::instance().RunNowOrQueue(
+        std::make_unique<BotPacketOperation>(bot->GetGUID(), std::move(packet)));
 
     botAI->ResetStrategies();
 
