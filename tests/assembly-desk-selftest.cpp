@@ -905,7 +905,8 @@ void RowIds()
     Check(RowId(Kind::Meet, 3) == 3 && RowId(Kind::Dungeon, 0) == 512 && RowId(Kind::Dungeon, 5) == 517 &&
               RowId(Kind::EliteQuest, 0) == 768 && RowId(Kind::EliteQuest, 2) == 770,
           "row ids: id + 256 x kind");
-    Check(HANDED_OVER_CODE > static_cast<int64_t>(GroupPurposeRules::END_WORDS.size() - 1),
+    Check(HANDED_OVER_CODE == GroupPurposeRules::HANDED_OVER_SLOT &&
+              GroupPurposeRules::END_WORDS[GroupPurposeRules::HANDED_OVER_SLOT].empty(),
           "the hand-over's end code is no purpose end reason's");
 }
 

@@ -137,6 +137,10 @@ public:
     // World thread (GroupPurposeMgr's drain): a bot left the group of the asker's purpose some other way; a member is
     // lost the same way (no row, no removal), the asker's leave ends the request cancelled while the group lives
     void PushLeft(uint32 asker, uint32 guid);
+    // World thread (`playerbots route crew`, test-tools-4 TV.8): the asker's live request and its standing offers take
+    // its new test crew. A crew is not saved, so a request loaded after a restart has none until its asker's crew is
+    // posted again (group-restart.js); the offers are published at the next pass
+    void SetCrew(uint32 asker, uint32 crew);
 
     // Any thread: the published inbox (never null) and its number (a reader keeps what it read with the number)
     std::shared_ptr<Inbox const> CurrentInbox() const;

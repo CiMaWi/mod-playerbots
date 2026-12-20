@@ -1082,13 +1082,15 @@ public:
 
     // `playerbots route crew <bot> <number>` (test-tools-4 TV.8): the bot's test crew, 0 for none; a bot under
     // constraints reads only its crew's offers (TestConstraints::ReadsOffer). Written at once, as map threads read it
-    // atomically; a relog clears it with the constraints
+    // atomically; a relog clears it with the constraints. The bot's own assembly request and its offers take it too
+    // (AssemblyMgr::SetCrew: a request loaded after a restart has no crew until it is posted again)
     static bool HandleRouteCrewCommand(ChatHandler* handler, PlayerIdentifier target, uint32 crew)
     {
         PlayerbotAI* botAI = GetOnlineBotAI(handler, target);
         if (!botAI)
             return false;
         botAI->testCrew.store(crew, std::memory_order_relaxed);
+        AssemblyMgr::Instance().SetCrew(target.GetGUID().GetCounter(), crew);
         handler->PSendSysMessage("ROUTE crew: {} {}", target.GetName(), crew);
         return true;
     }

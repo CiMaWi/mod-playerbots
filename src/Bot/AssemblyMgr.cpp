@@ -652,6 +652,27 @@ void AssemblyMgr::Withdraw(uint32 asker)
     _inboxChanged = true;
 }
 
+void AssemblyMgr::SetCrew(uint32 asker, uint32 crew)
+{
+    Request* request = _desk.Find(asker);
+    if (!request || request->crew == crew)
+        return;
+    request->crew = crew;
+    auto const it = _offeredBy.find(asker);
+    if (it == _offeredBy.end())
+        return;
+    for (uint32 const bot : it->second)
+    {
+        auto const box = _inbox.find(bot);
+        if (box == _inbox.end())
+            continue;
+        for (OfferNote& note : box->second)
+            if (note.asker == asker)
+                note.crew = crew;
+    }
+    _inboxChanged = true;
+}
+
 void AssemblyMgr::PushAnswer(uint32 asker, AssemblyRules::Answer const& answer)
 {
     std::lock_guard<std::mutex> const lock(_answersLock);

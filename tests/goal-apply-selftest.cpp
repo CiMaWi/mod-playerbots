@@ -2787,6 +2787,17 @@ void MemberFarStop()
               "far stop: the group's far stop on another map is given, not passed over (mutant: the map filter)");
     }
     {
+        // WS20f2 (WS.84): an off-map member's share is the trip to its group's stop, a far order that expects no need
+        QuestOrder trip = OrderAt(3, 3, Word::Field, {}, 1);
+        trip.stop = QuestStopKind::Far;
+        QuestOrder spent = OrderAt(5, 5, Word::Field, {}, 0);  // a near order with no need is still passed over
+        BotGoals goals;
+        TakePlan(goals, RouteOf({spent, trip}), 1000);
+        RouteNext const next = NextOrderOnMap(goals, anyOpen, none, 0);
+        Check(next.step == RouteStep::Order && next.order && next.order->node == trip.node,
+              "far stop: an off-map member's trip with no need is its order (mutant: passed over as done)");
+    }
+    {
         BotGoals goals;
         goals.run.running = true;
         FarStopNext const first = NextFarStop(goals, far, false);

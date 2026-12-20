@@ -2868,9 +2868,11 @@ std::shared_ptr<Goals::RoutePlan const> QuestShare(Player* bot, GoalsInputs& inp
         return nullptr;
     AwayView const view = AwayViewOf(bot, group);
     std::vector<uint64> roster(view.roster.begin(), view.roster.begin() + view.count);
+    // WS20f2 (WS.84): the purpose asker, whose map the group's plan is made for at a tie
+    std::optional<GroupPurposeMgr::ViewEntry> const purpose = GroupPurposeMgr::Instance().PurposeOf(bot);
     QuestGroupBoard::Share const share = QuestGroupBoard::Instance().Write(
         group->GetGUID().GetCounter(), bot->GetGUID().GetRawValue(), std::move(roster), view.known, view.away, atBreak,
-        inputs.snapshot, inputs.situation);
+        inputs.snapshot, inputs.situation, purpose ? purpose->asker : 0);
     inputs.situation.route = share.route.get();
     return share.route;
 }
@@ -4563,6 +4565,12 @@ IdleStep OnIdle(PlayerbotAI* botAI, Player* bot, std::function<bool(uint32)> con
         }
         reason = goals.plan && !goals.plan->ranked.ok ? GoalApply::Fallback::Failed
                                                       : GoalApply::NotStartedReason(first.options, first.stalled);
+        // Groups and guilds WS20f2 (WS.84): a questing member's no-option answer asks its group's plan anew, once per
+        // inputs; a plan that gives no member on its map an order ends the group
+        if (reason == GoalApply::Fallback::NoOption && goals.plan && bot->GetGroup() &&
+            (botAI->planner.purposeBits & STATE_PURPOSE_KIND_BIT) &&
+            QuestGroupBoard::Instance().NoteNoOptions(bot->GetGUID().GetRawValue()))
+            botAI->planner.AskPlan(ASK_SITUATION);
     }
     // A fallback the plan did not go through (groups and guilds WS12d): its offers are answered here, as ApplyPlan
     // would, so no asker waits out the step for a bot that will not come

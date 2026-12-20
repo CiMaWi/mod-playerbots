@@ -1062,11 +1062,22 @@ inline void RefreshRoute(RouteGoal& goal, Goals::RoutePlan const* fresh, OrderAt
     goal.next = same ? 1 : 0;
     bool const elsewhere = at.share && goal.running && fresh && !fresh->orders.empty() && !same &&
                            !(goal.running->node && goal.running->node == fresh->orders.front().node);
+    // Groups and guilds WS20f2 (WS.84): a running trip to the group's stop (a far stop's order) goes on when the newer
+    // share names the same stop (its first stop past a service stop in front); the share's order there comes after
+    // the arrival (next 0)
+    bool tripKept = false;
+    if (goal.running && !same && fresh && goal.running->stop == QuestStopKind::Far && goal.running->node)
+    {
+        auto const stop = std::find_if(fresh->orders.begin(), fresh->orders.end(),
+                                       [](QuestOrder const& order) { return order.stop != QuestStopKind::Service; });
+        tripKept = stop != fresh->orders.end() && stop->node == goal.running->node;
+    }
     goal.replaced =
         goal.running.has_value() && !same &&
-        (at.Breaks() || provisional || !QuestInRoute(fresh, *goal.running) || (elsewhere && !at.targetInHand));
+        (at.Breaks() ||
+         (!tripKept && (provisional || !QuestInRoute(fresh, *goal.running) || (elsewhere && !at.targetInHand))));
     goal.held = goal.running.has_value() && !same && !goal.replaced;
-    goal.toTargetEnd = goal.held && elsewhere;
+    goal.toTargetEnd = goal.held && elsewhere && !tripKept;
     goal.heldAt = 0;
     if (goal.held)
         for (std::size_t index = 0; index < fresh->orders.size() && !goal.heldAt; ++index)
@@ -1748,10 +1759,12 @@ inline RouteNext AdvanceRoute(BotGoals& goals, std::function<bool(QuestOrderNeed
             QuestOrder const& order = orders[goal.next++];
             if (goal.next == goal.heldAt)  // questing-4 QU34: the kept order ran there already
                 continue;
-            // Groups-guilds WS18g (WS.65): the group's service stop expects no need and is still the member's order
+            // Groups-guilds WS18g (WS.65): the group's service stop expects no need and is still the member's order;
+            // WS20f2 (WS.84): so is an off-map member's trip to its group's stop (a far order with no need)
             bool const service = order.stop == QuestStopKind::Service;
+            bool const trip = order.stop == QuestStopKind::Far && order.expected.empty();
             if (Remembered(memory, order) ||
-                (!service && std::none_of(order.expected.begin(), order.expected.end(), open)))
+                (!service && !trip && std::none_of(order.expected.begin(), order.expected.end(), open)))
                 continue;
             goal.running = order;
             return {RouteStep::Order, &order};
