@@ -2611,6 +2611,90 @@ void MarketNeeds()
     Check(controlParts > 0, "control: PartsOf without the market's exclusion adds them as parts (caught)");
 }
 
+// The PvP pick's lines (loadouts WLO6a, AddPvpGearNeeds): last in the order, funded only from the gold above the
+// reserve, due only with a known vendor, no line without a pick, and no change to the market's or any earlier need
+void PvpGearNeeds()
+{
+    std::cout << "Scenario: the PvP gear lines (loadouts WLO6a): last, from the gold above the reserve\n";
+    UpkeepIndex const index = UseFixture();
+    NeedRates plain = Rates(60);
+    plain.marketWants.push_back({ITEM_MARKET_CLOTH, 20, 3000});
+    NeedRates pvp = plain;
+    pvp.pvpWants.push_back({41000, 60000, 12000, 300, 0, 0, 4, 31.5f});
+    pvp.pvpWants.push_back({0, 100, 1, 1, 0, 0, 0, 1.0f});  // no item: no need
+    pvp.pvpWants.push_back({41001, 0, 8000, 0, 0, 12345, 9, 12.0f});
+    Snapshot bot = Bot(index, CLASS_WARRIOR, 60, 100 * GOLD, 60);
+    NeedList const shown = Show("warrior 60 with two PvP picks and a market line", bot, index, pvp);
+    NeedList const base = ComputeNeeds(bot, index, plain);
+    std::size_t const n = shown.needs.size();
+    bool const last = n >= 3 && shown.needs[n - 1].order == NeedOrder::PvpGear &&
+                      shown.needs[n - 2].order == NeedOrder::PvpGear && shown.needs[n - 3].order == NeedOrder::Market;
+    Check(last, "two PvP gear needs (a pick without an item adds none), last in the order, after the market");
+    if (n < 2)
+        return;
+
+    Need const& first = shown.needs[n - 2];
+    Need const& second = shown.needs[n - 1];
+    Check(first.item == 41000 && first.copper == 60000 && first.honor == 12000 && first.arenaPoints == 300 &&
+              first.gearSlot == 4 && first.kind == UpkeepKind::Gold &&
+              std::string(OrderWord(first.order)) == "pvp gear",
+          "the need carries the item, the gold, the honor, the arena points and the slot");
+    Check(!first.due && !PvpErrandDue(first) && second.due && second.vendor == 12345,
+          "without a vendor the need joins a passing trip, with one it is due");
+    Check(first.funded == first.copper && second.copper == 0 && second.funded == 0,
+          "a bot with gold above the reserve funds the price, a pick with no gold funds nothing");
+    Check(PvpErrandDue(second) == (second.funded >= second.copper), "a due need with a vendor is a trip's reason");
+    // WLO6b: the errand check's trigger (AnyErrandDue) starts a trip for it alone; the need without a vendor, or with
+    // its gold funded short, starts none
+    NeedList alone;
+    alone.needs = {second};
+    NeedList passing;
+    passing.needs = {first};
+    Need unfunded = first;
+    unfunded.vendor = 12345;
+    unfunded.due = true;
+    unfunded.funded = unfunded.copper - 1;
+    NeedList shortList;
+    shortList.needs = {unfunded};
+    Check(AnyErrandDue(alone) && !AnyErrandDue(passing) && !AnyErrandDue(shortList),
+          "a due PvP need starts the errand check, one without a vendor or funded short does not");
+    std::string const text = Describe(first);
+    Check(text.find("pvp gear: ") == 0, "the line is described as 'pvp gear'");
+    Check(text.find("honor 12000") != std::string::npos && text.find("ap 300") != std::string::npos &&
+              text.find("item/spell 41000") != std::string::npos && text.find("slot 4") != std::string::npos &&
+              text.find("gain 31.5") != std::string::npos,
+          "the description names the item, honor, arena points, slot and gain");
+    Check(shown.reserve == base.reserve && shown.shortfall == base.shortfall,
+          "the PvP gear lines change no reserve or shortfall");
+    bool same = n == base.needs.size() + 2;
+    for (std::size_t i = 0; same && i < base.needs.size(); ++i)
+        same = shown.needs[i].order == base.needs[i].order && shown.needs[i].funded == base.needs[i].funded;
+    Check(same, "no earlier need, the market's included, changes its funding");
+
+    // gold from nothing to well above the reserve: the line takes only what is above the reserve after the market
+    int over = 0;
+    int partly = 0;
+    for (std::uint64_t money = 0; money <= base.reserve + 90000; money += 2500)
+    {
+        Snapshot purse = bot;
+        purse.money = money;
+        NeedList const with = ComputeNeeds(purse, index, pvp);
+        std::uint64_t pvpFunded = 0;
+        for (Need const& need : with.needs)
+            pvpFunded += need.order == NeedOrder::PvpGear ? need.funded : 0;
+        std::uint64_t const above = money > with.reserve ? money - with.reserve : 0;
+        over += FundedOf(with, NeedOrder::Use) + FundedOf(with, NeedOrder::Market) + pvpFunded > above ? 1 : 0;
+        partly += pvpFunded > 0 && pvpFunded < 60000 ? 1 : 0;
+    }
+    Check(over == 0, "the use items, the market and the PvP gear together stay within the gold above the reserve");
+    Check(partly > 0, "the sweep passes purses that fund the PvP gear's price only in part");
+    NeedList const without = ComputeNeeds(bot, index, plain);
+    bool none = true;
+    for (Need const& need : without.needs)
+        none = none && need.order != NeedOrder::PvpGear;
+    Check(none, "no pick: no PvP gear line");
+}
+
 // The market's kept copper (UpkeepNeeds::MarketKept, WA3-4 review N1): what the purse keeps from the auction visit and
 // the stop's worth. Over a sweep of purses, the spendable gold (the purse above it) never reaches into what Fund paid a
 // need before the market, and buys exactly the market's share. Its control, the reserve and the funded use items alone
@@ -3130,6 +3214,7 @@ int main(int argc, char** argv)
     UseNeeds();
     MarketNeeds();
     MarketKeptNeeds(index);
+    PvpGearNeeds();
     DemandStockNeeds();
 
     MageHandout();

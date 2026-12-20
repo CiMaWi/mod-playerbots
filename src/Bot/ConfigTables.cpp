@@ -137,7 +137,7 @@ struct RetiredSwitches
     bool NaturalCadence = false;
     bool MatchLogEnable = false;
     bool PvpGearEnable = false;
-    bool PvpGearWear = false;
+    bool PvpWear = false;
     bool SkillEnable = false;
     bool ArenaGroupOnWorldThread = false;
     bool ArenaRatingMode = false;
@@ -146,6 +146,8 @@ struct RetiredSwitches
     bool LadderEnable = false;
     bool NearRealPlayerYards = false;
     bool MatchmakerEnable = false;
+    bool AutoAvoidAoe = false;
+    bool TellWhenAvoidAoe = false;
 };
 
 RetiredSwitches RetiredSwitchValues;
@@ -276,10 +278,10 @@ constexpr std::array<ConfigRow<RetiredSwitches>, 1> RetiredPvpGearEnableRows = {
     {"", &RetiredSwitches::PvpGearEnable, 0, 0, ConfigKind::Retired},
 }};
 ConfigFamily<RetiredSwitches> const RetiredPvpGearEnableFamily{"Playerbots.PvpGear.Enable", RetiredPvpGearEnableRows};
-constexpr std::array<ConfigRow<RetiredSwitches>, 1> RetiredPvpGearWearRows = {{
-    {"", &RetiredSwitches::PvpGearWear, 0, 0, ConfigKind::Retired},
+constexpr std::array<ConfigRow<RetiredSwitches>, 1> RetiredPvpWearRows = {{
+    {"", &RetiredSwitches::PvpWear, 0, 0, ConfigKind::Retired},
 }};
-ConfigFamily<RetiredSwitches> const RetiredPvpGearWearFamily{"Playerbots.PvpGear.Wear", RetiredPvpGearWearRows};
+ConfigFamily<RetiredSwitches> const RetiredPvpWearFamily{"Playerbots.PvpGear.Wear", RetiredPvpWearRows};
 constexpr std::array<ConfigRow<RetiredSwitches>, 1> RetiredSkillEnableRows = {{
     {"", &RetiredSwitches::SkillEnable, 0, 0, ConfigKind::Retired},
 }};
@@ -318,6 +320,15 @@ constexpr std::array<ConfigRow<RetiredSwitches>, 1> RetiredMatchmakerEnableRows 
 }};
 ConfigFamily<RetiredSwitches> const RetiredMatchmakerEnableFamily{"Playerbots.Ladder.Matchmaker.Enable",
                                                                   RetiredMatchmakerEnableRows};
+constexpr std::array<ConfigRow<RetiredSwitches>, 1> RetiredAutoAvoidAoeRows = {{
+    {"", &RetiredSwitches::AutoAvoidAoe, 0, 0, ConfigKind::Retired},
+}};
+ConfigFamily<RetiredSwitches> const RetiredAutoAvoidAoeFamily{"Playerbots.AutoAvoidAoe", RetiredAutoAvoidAoeRows};
+constexpr std::array<ConfigRow<RetiredSwitches>, 1> RetiredTellWhenAvoidAoeRows = {{
+    {"", &RetiredSwitches::TellWhenAvoidAoe, 0, 0, ConfigKind::Retired},
+}};
+ConfigFamily<RetiredSwitches> const RetiredTellWhenAvoidAoeFamily{"Playerbots.TellWhenAvoidAoe",
+                                                                  RetiredTellWhenAvoidAoeRows};
 
 // CS22c-j add one line per family
 std::vector<ConfigTableEntry> BuildRegistry()
@@ -416,7 +427,7 @@ std::vector<ConfigTableEntry> BuildRegistry()
         MakeEntry(RetiredNaturalCadenceFamily, RetiredSwitchValues),
         MakeEntry(RetiredMatchLogEnableFamily, RetiredSwitchValues),
         MakeEntry(RetiredPvpGearEnableFamily, RetiredSwitchValues),
-        MakeEntry(RetiredPvpGearWearFamily, RetiredSwitchValues),
+        MakeEntry(RetiredPvpWearFamily, RetiredSwitchValues),
         MakeEntry(RetiredSkillEnableFamily, RetiredSwitchValues),
         MakeEntry(RetiredArenaGroupOnWorldThreadFamily, RetiredSwitchValues),
         MakeEntry(RetiredArenaRatingModeFamily, RetiredSwitchValues),
@@ -425,6 +436,8 @@ std::vector<ConfigTableEntry> BuildRegistry()
         MakeEntry(RetiredLadderEnableFamily, RetiredSwitchValues),
         MakeEntry(RetiredNearRealPlayerYardsFamily, RetiredSwitchValues),
         MakeEntry(RetiredMatchmakerEnableFamily, RetiredSwitchValues),
+        MakeEntry(RetiredAutoAvoidAoeFamily, RetiredSwitchValues),
+        MakeEntry(RetiredTellWhenAvoidAoeFamily, RetiredSwitchValues),
     };
     // One family per tactic (Playerbots.Tactics.<ConfigName>.), then the system switch: its Finish reads them
     for (uint32 index = 0; index < TACTIC_COUNT; ++index)

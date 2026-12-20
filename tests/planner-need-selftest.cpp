@@ -71,9 +71,11 @@ constexpr float TOLERANCE = 1e-4f;
 
 float BandXp(std::uint8_t level) { return Goals::BAND_XP_PER_MINUTE[WorldTravel::LevelBand(level)]; }
 
+// The e the cases were written for: the band estimates before economy EC4 set the measured 80 and 260
 float BandEarn(std::uint8_t level)
 {
-    return static_cast<float>(WorldTravel::DEFAULT_SLOT_BANDS[WorldTravel::LevelBand(level)].EarnCopperPerMinute);
+    constexpr std::array<std::uint32_t, WorldTravel::LEVEL_BAND_COUNT> CASE_EARN = {30, 100, 250, 500, 1000};
+    return static_cast<float>(CASE_EARN[WorldTravel::LevelBand(level)]);
 }
 
 // The named scenarios' rates, as the bot's slot measure would give them

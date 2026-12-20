@@ -23,6 +23,7 @@
 #include "PathGenerator.h"
 #include "Playerbots.h"
 #include "RaceMgr.h"
+#include "ReachCounter.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
 #include "StartingHistoryRules.h"
@@ -1119,7 +1120,7 @@ std::vector<WorldPosition*> TravelDestination::nextPoint(WorldPosition* pos, boo
 
 bool TravelDestination::isFull(bool ignoreFull)
 {
-    if (!ignoreFull && maxVisitors > 0 && visitors >= maxVisitors)
+    if (!ignoreFull && maxVisitors > 0 && getVisitors() >= maxVisitors)
         return true;
 
     if (maxVisitorsPerPoint > 0)
@@ -2206,8 +2207,10 @@ uint32 QuestObjectiveTravelDestination::ReqGOId()
 
 uint32 QuestObjectiveTravelDestination::ReqCount() { return GetQuestTemplate()->RequiredNpcOrGoCount[objective]; }
 
+// The world thread at startup: the caches are read only afterwards (a later call inside a chunk task is counted)
 void TravelMgr::Init()
 {
+    ReachCounter::BotSharedWrite(ReachCounter::BotSharedTravelMgr);
     if (sPlayerbotAIConfig.Enabled)
     {
         PrepareZone2LevelBracket();

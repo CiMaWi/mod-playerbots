@@ -7,6 +7,7 @@
 #include "RtiTargetValue.h"
 #include "AttackersValue.h"
 #include "Playerbots.h"
+#include "ReachRule.h"
 #include "ServerFacade.h"
 
 int32 RtiTargetValue::GetRtiIndex(std::string const rti)
@@ -66,11 +67,13 @@ Unit* RtiTargetValue::Calculate()
 
     // Also prevent chasing raid icon targets that are too far away from the master,
     // even if they are technically visible to the bot.
+    // A master beyond the reach on this map (map chunks MC24) is farther from the unit than that, unread
     if (Player* master = botAI->GetMaster())
     {
-        if (master->IsInWorld() && master->GetMapId() == unit->GetMapId() &&
-            ServerFacade::instance().IsDistanceGreaterThan(ServerFacade::instance().GetDistance2d(master, unit),
-                sPlayerbotAIConfig.SightDistance))
+        if (master->IsInWorld() && master->FindMap() == bot->FindMap() &&
+            (!ReachRule::InReach(bot, master) ||
+             ServerFacade::instance().IsDistanceGreaterThan(ServerFacade::instance().GetDistance2d(master, unit),
+                                                            sPlayerbotAIConfig.SightDistance)))
             return nullptr;
     }
 

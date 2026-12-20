@@ -17,6 +17,7 @@
 #include "CombatTallyState.h"
 #include "GameTime.h"
 #include "LastSpellCastValue.h"
+#include "PartyMemberToHeal.h"
 #include "PerfMonitor.h"
 #include "Pet.h"
 #include "PlannerBotState.h"
@@ -177,7 +178,14 @@ uint32 PlayerbotAI::NextTimerMs()
 
     if (Spell* const spell = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL);
         spell && spell->getState() == SPELL_STATE_PREPARING)
-        return static_cast<uint32>(std::max(0, spell->GetCastTimeRemaining()));
+    {
+        uint32 const left = static_cast<uint32>(std::max(0, spell->GetCastTimeRemaining()));
+        if (!PartyMemberToHeal::WatchedPatient(spell))
+            return left;
+        // CF.292, CF.295: a watched heal is looked at every notice delay (at least the react delay) from its start
+        uint32 const noticeMs = tactics->HasFullSkillAbility() ? 0 : tactics->GetSkillNoticeDelayMs();
+        return std::min(left, std::max<uint32>(noticeMs, sPlayerbotAIConfig.ReactDelay));
+    }
 
     if (!bot->IsInCombat())
         return next;

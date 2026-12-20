@@ -10,11 +10,15 @@
 #include <array>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "NamedObjectContext.h"
 #include "SpecTable.h"
 #include "Trigger.h"
 
+class NeedCureTrigger;
+class PartyMemberToDispel;
+class PartyMemberToHeal;
 class SpecTableStrategy;
 class Unit;
 template <class T>
@@ -46,14 +50,23 @@ public:
     void Qualify(std::string const qual) override;
     std::string const& getName() override { return displayName; }
     bool IsActive() override;
+    // The row is live in this tick, without counting it for the trace (another row's gate asks it, CF.153)
+    bool Live();
     // A Form or Renewal row answers as its rule's class, so the force-rebuff cycle sees it
     bool IsBuffTrigger() override { return rule.owned && rule.owned->IsBuffTrigger(); }
     bool IsDebuffTrigger() override { return rule.owned && rule.owned->IsDebuffTrigger(); }
 
 private:
+    // Resolves the row when the combat engine was rebuilt; false when the row does not stand in the bot's table
+    bool Resolved();
     void Resolve();
     bool RuleHolds(uint32 now);
     bool TermHolds(spec::Term const& term, uint32 now);
+    // CF.153: a long heal yields while a relieve row of the table is live and the patient can wait
+    bool HealYields();
+    // CF.278: a Party Dispel row yields while a sibling Party Dispel row of the table is live and its pick ranks
+    // strictly before this row's
+    bool DispelYields();
 
     std::string strategyName;
     size_t index = 0;
@@ -67,7 +80,17 @@ private:
 
     KindRule::Rule rule;
     spec::Gate gate = spec::Gate::None;
+    // A Heal row's yield (CF.153): the table's relieve rows, the heal's spell id and the patient's pick (CF.270)
+    std::vector<SpecRowTrigger*> relieveRows;
+    Value<uint32>* healSpellId = nullptr;
+    PartyMemberToHeal* patient = nullptr;
+    // A Party Dispel row's yield (CF.278): its pick and the table's other Party Dispel rows
+    PartyMemberToDispel* dispelPick = nullptr;
+    std::vector<SpecRowTrigger*> dispelSiblings;
+    bool askingSiblings = false;
     Trigger* shared = nullptr;
+    // A Dispel row's claim read (CF.290): its rule trigger where that is a cure trigger, asked in every check
+    NeedCureTrigger* claimRead = nullptr;
     spec::SharedAnswer* sharedAnswer = nullptr;
     bool ownedAnswer = false;
 
@@ -91,6 +114,8 @@ public:
     void Qualify(std::string const qual) override;
     std::string const& getName() override { return displayName; }
     bool IsActive() override;
+    // The node's place among the table's role nodes (spec::RoleNodes)
+    size_t Index() const { return index; }
 
 private:
     void Resolve();

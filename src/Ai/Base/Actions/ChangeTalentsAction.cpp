@@ -9,6 +9,7 @@
 #include "AiObjectContext.h"
 #include "ChatHelper.h"
 #include "Event.h"
+#include "LoadoutSwap.h"
 #include "Log.h"
 #include "PlayerbotAIConfig.h"
 #include "PlayerbotFactory.h"
@@ -32,6 +33,11 @@ bool ChangeTalentsAction::Execute(Event event)
         if (param.find("help") != std::string::npos)
         {
             out << TalentsHelp();
+        }
+        else if (param.find("switch") != std::string::npos && Loadout::OwnsBuild(bot))
+        {
+            // loadouts WLO3 (R1): a random bot nobody leads plays the build of its place (the context swap)
+            out << "I choose my own build";
         }
         else if (param.find("switch") != std::string::npos)
         {
@@ -63,6 +69,10 @@ bool ChangeTalentsAction::Execute(Event event)
         else if (param.find("spec list") != std::string::npos)
         {
             out << SpecList();
+        }
+        else if (param.find("spec ") != std::string::npos && Loadout::OwnsBuild(bot))
+        {
+            out << "I choose my own build";
         }
         else if (param.find("spec ") != std::string::npos)
         {

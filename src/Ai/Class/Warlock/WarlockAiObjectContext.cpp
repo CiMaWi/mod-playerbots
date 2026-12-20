@@ -28,9 +28,7 @@ public:
         creators["nc"] = &WarlockStrategyFactoryInternal::nc;
         creators["pull"] = &WarlockStrategyFactoryInternal::pull;
         creators["boost"] = &WarlockStrategyFactoryInternal::boost;
-        creators["cc"] = &WarlockStrategyFactoryInternal::cc;
         creators["pet"] = &WarlockStrategyFactoryInternal::pet;
-        creators["meta melee"] = &WarlockStrategyFactoryInternal::meta_melee_aoe;
         creators["tank"] = &WarlockStrategyFactoryInternal::tank;
         creators["aoe"] = &WarlockStrategyFactoryInternal::aoe;
     }
@@ -39,9 +37,7 @@ private:
     static Strategy* nc(PlayerbotAI* botAI) { return new GenericWarlockNonCombatStrategy(botAI); }
     static Strategy* pull(PlayerbotAI* botAI) { return new PullStrategy(botAI, "shoot"); }
     static Strategy* boost(PlayerbotAI* botAI) { return new OptionStrategy(botAI, "boost"); }
-    static Strategy* cc(PlayerbotAI* botAI) { return new OptionStrategy(botAI, "cc"); }
     static Strategy* pet(PlayerbotAI* botAI) { return new OptionStrategy(botAI, "pet"); }
-    static Strategy* meta_melee_aoe(PlayerbotAI* botAI) { return new OptionStrategy(botAI, "meta melee"); }
     static Strategy* tank(PlayerbotAI* botAI) { return new OptionStrategy(botAI, "tank"); }
     static Strategy* aoe(PlayerbotAI* botAI) { return new OptionStrategy(botAI, "aoe"); }
 };
@@ -166,13 +162,10 @@ public:
         creators["firestone"] = &WarlockTriggerFactoryInternal::firestone;
         creators["spellstone"] = &WarlockTriggerFactoryInternal::spellstone;
         creators["soulstone"] = &WarlockTriggerFactoryInternal::soulstone;
-        creators["banish"] = &WarlockTriggerFactoryInternal::banish;
-        creators["fear"] = &WarlockTriggerFactoryInternal::fear;
         creators["corruption on attacker"] = &WarlockTriggerFactoryInternal::corruption_on_attacker;
         creators["haunt"] = &WarlockTriggerFactoryInternal::haunt;
         creators["decimation"] = &WarlockTriggerFactoryInternal::decimation;
         creators["life tap"] = &WarlockTriggerFactoryInternal::life_tap;
-        creators["metamorphosis"] = &WarlockTriggerFactoryInternal::metamorphosis;
         creators["demonic empowerment"] = &WarlockTriggerFactoryInternal::demonic_empowerment;
         creators["immolation aura active"] = &WarlockTriggerFactoryInternal::immolation_aura_active;
         creators["metamorphosis not active"] = &WarlockTriggerFactoryInternal::metamorphosis_not_active;
@@ -201,12 +194,9 @@ private:
     static Trigger* spellstone(PlayerbotAI* botAI) { return new SpellstoneTrigger(botAI); }
     static Trigger* soulstone(PlayerbotAI* botAI) { return new SoulstoneTrigger(botAI); }
     static Trigger* corruption_on_attacker(PlayerbotAI* botAI) { return new CorruptionOnAttackerTrigger(botAI); }
-    static Trigger* banish(PlayerbotAI* botAI) { return new BanishTrigger(botAI); }
-    static Trigger* fear(PlayerbotAI* botAI) { return new FearTrigger(botAI); }
     static Trigger* haunt(PlayerbotAI* botAI) { return new HauntTrigger(botAI); }
     static Trigger* decimation(PlayerbotAI* botAI) { return new DecimationTrigger(botAI); }
     static Trigger* life_tap(PlayerbotAI* botAI) { return new LifeTapTrigger(botAI); }
-    static Trigger* metamorphosis(PlayerbotAI* botAI) { return new MetamorphosisTrigger(botAI); }
     static Trigger* demonic_empowerment(PlayerbotAI* botAI) { return new DemonicEmpowermentTrigger(botAI); }
     static Trigger* immolation_aura_active(PlayerbotAI* botAI) { return new ImmolationAuraActiveTrigger(botAI); }
     static Trigger* metamorphosis_not_active(PlayerbotAI* botAI) { return new MetamorphosisNotActiveTrigger(botAI); }
@@ -264,7 +254,6 @@ public:
         creators["fear on cc"] = &WarlockAiObjectContextInternal::fear_on_cc;
         creators["spell lock"] = &WarlockAiObjectContextInternal::spell_lock;
         creators["devour magic purge"] = &WarlockAiObjectContextInternal::devour_magic_purge;
-        creators["devour magic cleanse"] = &WarlockAiObjectContextInternal::devour_magic_cleanse;
         creators["seed of corruption"] = &WarlockAiObjectContextInternal::seed_of_corruption;
         creators["seed of corruption on attacker"] = &WarlockAiObjectContextInternal::seed_of_corruption_on_attacker;
         creators["rain of fire"] = &WarlockAiObjectContextInternal::rain_of_fire;
@@ -338,7 +327,6 @@ private:
     static Action* fear_on_cc(PlayerbotAI* botAI) { return new CastFearOnCcAction(botAI); }
     static Action* spell_lock(PlayerbotAI* botAI) { return new CastSpellLockAction(botAI); }
     static Action* devour_magic_purge(PlayerbotAI* botAI) { return new CastDevourMagicPurgeAction(botAI); }
-    static Action* devour_magic_cleanse(PlayerbotAI* botAI) { return new CastDevourMagicCleanseAction(botAI); }
     static Action* seed_of_corruption(PlayerbotAI* botAI) { return new CastSeedOfCorruptionAction(botAI); }
     static Action* seed_of_corruption_on_attacker(PlayerbotAI* botAI)
     {

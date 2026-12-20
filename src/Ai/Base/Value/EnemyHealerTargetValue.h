@@ -16,6 +16,19 @@
 class PlayerbotAI;
 class Unit;
 
+// The cast a tool takes (combat-foundation CF15b, CF.125 (4)): one value per tool, qualified by the tool's spell, for
+// both interrupt rows; the stoppable cast with enough left and no seen claim, by rank (GroupClaims::Pick)
+class InterruptPickValue : public UnitCalculatedValue, public Qualified
+{
+public:
+    InterruptPickValue(PlayerbotAI* botAI) : UnitCalculatedValue(botAI, "interrupt pick") {}
+
+protected:
+    Unit* Calculate() override;
+};
+
+// The EnemyHealer row's unit: the tool's pick when it is not the bot's target; where the Interrupt tactic is on, the
+// tactic's own choice (CF.129)
 class EnemyHealerTargetValue : public UnitCalculatedValue, public Qualified
 {
 public:

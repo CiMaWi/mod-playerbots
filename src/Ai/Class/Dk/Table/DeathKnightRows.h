@@ -20,10 +20,10 @@ using spec::HealthTier;
 using spec::Subject;
 
 // Survive, at its head: Raise Dead and Death Pact at critical health (a summon used as a defensive, INTERFACE 15.6),
-// then Icebound Fortitude at low health
-inline constexpr auto SurviveHeadRows =
-    spec::Rows(spec::Defensive("raise dead", HealthTier::Critical), spec::Defensive("death pact", HealthTier::Critical),
-               spec::Defensive("icebound fortitude", HealthTier::Low));
+// then Icebound Fortitude and Anti-Magic Shell at low health
+inline constexpr auto SurviveHeadRows = spec::Rows(
+    spec::Defensive("raise dead", HealthTier::Critical), spec::Defensive("death pact", HealthTier::Critical),
+    spec::Defensive("icebound fortitude", HealthTier::Low), spec::Defensive("anti-magic shell", HealthTier::Low));
 
 // Survive: Rune Tap at low health
 inline constexpr auto RuneTapRow = spec::Rows(spec::Defensive("rune tap", HealthTier::Low));
@@ -53,6 +53,11 @@ inline constexpr auto HornRows = spec::Rows(spec::Renewal("horn of winter", Subj
 inline constexpr auto DiseaseRows =
     spec::Rows(spec::Renewal("icy touch", Subject::TargetMine).Instead("icy touch"),
                spec::Renewal("plague strike", Subject::TargetMine).Instead("plague strike"));
+
+// Move: Lichborne frees the bot from a charm, fear or sleep (CF.192)
+inline constexpr auto FreeRows =
+    spec::Rows(spec::MoveTool("lichborne", spec::Purpose::Free)
+                   .Frees(spec::MechanicMask(spec::Mechanic::Charm, spec::Mechanic::Fear, spec::Mechanic::Sleep)));
 
 // Flight (awareness AS12b, AS.28): Chains of Ice on the nearest chaser in strike reach
 inline constexpr auto FleeHinderRows = spec::Rows(spec::Control("chains of ice").Instead("fleeing in reach"));

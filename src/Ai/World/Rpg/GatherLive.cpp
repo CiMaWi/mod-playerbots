@@ -285,10 +285,13 @@ bool HandleNodesCommand(ChatHandler* handler, std::string name)
     PLAYERBOT_CHECK_WORLD_THREAD("professions nodes");
     Snapshot const snapshot = FillSnapshot(bot, 0);
     UpkeepNeeds::NeedList needs;
+    UpkeepNeeds::NeedRates const rates = BotNeedRates(botAI, snapshot);
     std::shared_ptr<SkillPath::Path const> const path =
-        NeedsWithPath(snapshot, *upkeep, BotNeedRates(botAI, snapshot), PathInputsOf(botAI), data, needs);
+        NeedsWithPath(snapshot, *upkeep, rates, PathInputsOf(botAI), data, needs);
     Gather::Gatherer const gatherer = GathererOf(
-        bot, SkillPathBridge::RatesOf(snapshot, SkillPathBridge::ReserveBeforeProfession(needs)), data.gatherRates);
+        bot,
+        SkillPathBridge::RatesOf(snapshot, SkillPathBridge::ReserveBeforeProfession(needs), rates.earnCopperPerMinute),
+        data.gatherRates);
 
     uint32 const mapId = bot->GetMapId();
     uint32 const zone = bot->GetZoneId();

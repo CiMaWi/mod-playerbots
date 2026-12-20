@@ -22,18 +22,14 @@ using spec::Subject;
 // Survive: Evasion and Feint at low health, Cloak of Shadows at critical health, Vanish on threat
 inline constexpr auto SurviveRows =
     spec::Rows(spec::Defensive("evasion", HealthTier::Low), spec::Defensive("feint", HealthTier::Low),
-               spec::Defensive("cloak of shadows", HealthTier::Critical),
-               spec::Defensive("vanish", HealthTier::Low).Instead("medium threat"));
+               spec::Defensive("cloak of shadows", HealthTier::Critical), spec::Shed("vanish"));
 
-// Interrupt: Kick, Kidney Shot as its link on Kick's own condition, Kick on an enemy healer
-inline constexpr auto InterruptRows =
-    spec::Rows(spec::Interrupt("kick"), spec::Interrupt("kidney shot").Instead("kick"),
-               spec::Interrupt("kick on enemy healer", spec::Who::EnemyHealer));
+// Interrupt: Kick, Kidney Shot (a stun stops any cast of a unit it lands on: CF.125), Kick on an enemy healer
+inline constexpr auto InterruptRows = spec::Rows(spec::Interrupt("kick"), spec::Interrupt("kidney shot"),
+                                                 spec::Interrupt("kick on enemy healer", spec::Who::EnemyHealer));
 
-// Move, at its head: Stealth for a crowd-control target (option "cc"), on the engaged target (option "stealth") and
-// on the approach to a target out of melee
-inline constexpr auto FormRows = spec::Rows(spec::Form("stealth").When(spec::Trigger("sap")).Option("cc"),
-                                            spec::Form("stealth").Instead("stealth").Option("stealth"),
+// Move, at its head: Stealth on the engaged target (option "stealth") and on the approach to a target out of melee
+inline constexpr auto FormRows = spec::Rows(spec::Form("stealth").Instead("stealth").Option("stealth"),
                                             spec::Form("stealth").When(spec::Trigger("enemy out of melee")));
 
 // Move: the stealth set's Sprint at an enemy flag carrier, Cheap Shot on a cast to interrupt, the set's Sprint
@@ -52,21 +48,17 @@ inline constexpr auto PositionalOpenerRows =
                spec::Opener("garrote").When(spec::Trigger("behind target")),
                spec::Opener("cheap shot").When(spec::Trigger("not behind target")));
 
-// Rotation, at its head: Sap on a crowd-control target (option "cc")
-inline constexpr auto SapRow = spec::Rows(spec::Control("sap").Instead("sap").Option("cc"));
-
-// Tricks of the Trade on the main tank at low tank threat
-inline constexpr auto TricksRow =
-    spec::Rows(spec::Cooldown("tricks of the trade on main tank").Instead("low tank threat"));
+// Tricks of the Trade on the main tank: a Redirect row (CF.255)
+inline constexpr auto TricksRow = spec::Rows(spec::Redirect("tricks of the trade on main tank"));
 
 // Option "aoe": Blade Flurry on two enemies around the bot
 inline constexpr auto FlurryAoeRow = spec::Rows(spec::Aoe("blade flurry", spec::Centre::Self, 2).Option("aoe"));
 
 // Option "boost": Blade Flurry, then Adrenaline Rush, when a burst is due
 inline constexpr auto FlurryBoostRow =
-    spec::Rows(spec::Cooldown("blade flurry").Instead("blade flurry").Option("boost"));
+    spec::Rows(spec::Cooldown("blade flurry", spec::CooldownUse::Damage).Option("boost"));
 inline constexpr auto RushRow =
-    spec::Rows(spec::Cooldown("adrenaline rush").Instead("adrenaline rush").Option("boost"));
+    spec::Rows(spec::Cooldown("adrenaline rush", spec::CooldownUse::Damage).Option("boost"));
 
 // Option "aoe": Fan of Knives on three enemies around the bot
 inline constexpr auto KnivesRow = spec::Rows(spec::Aoe("fan of knives", spec::Centre::Self, 3).Option("aoe"));

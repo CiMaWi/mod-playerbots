@@ -11,6 +11,7 @@
 #include "Playerbots.h"
 #include "ServerFacade.h"
 #include "TargetValue.h"
+#include "ReachRule.h"
 
 constexpr uint32 SPELL_ECLIPSE_SOLAR = 48517;
 constexpr uint32 SPELL_ECLIPSE_LUNAR = 48518;
@@ -150,15 +151,6 @@ std::vector<NextAction> CastMoonfireAction::getPrerequisites()
     return NextAction::merge(druid::LeaveFormFor(botAI, spell), CastDebuffSpellAction::getPrerequisites());
 }
 
-Value<Unit*>* CastEntanglingRootsCcAction::GetTargetValue()
-{
-    return context->GetValue<Unit*>("rti cc target");
-}
-
-Value<Unit*>* CastHibernateCcAction::GetTargetValue() { return context->GetValue<Unit*>("rti cc target"); }
-
-Value<Unit*>* CastCycloneCcAction::GetTargetValue() { return context->GetValue<Unit*>("rti cc target"); }
-
 std::vector<NextAction> CastEntanglingRootsCcAction::getPrerequisites()
 {
     return NextAction::merge(druid::LeaveFormFor(botAI, spell), CastCrowdControlSpellAction::getPrerequisites());
@@ -293,11 +285,9 @@ std::vector<NextAction> CastHealingTouchOnPartyAction::getPrerequisites()
 
 Unit* CastRejuvenationOnNotFullAction::GetTarget()
 {
-    Group* group = bot->GetGroup();
     MinValueCalculator calc(100);
-    for (GroupReference* gref = group->GetFirstMember(); gref; gref = gref->next())
+    for (Player* player : ReachRule::MembersInReach(bot))
     {
-        Player* player = gref->GetSource();
         if (!player)
             continue;
         if (player->isDead() || player->IsFullHealth())
@@ -342,9 +332,8 @@ ObjectGuid BlanketHotTargetValue::Calculate()
     Player* firstMelee  = nullptr;
     Player* firstRanged = nullptr;
 
-    for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+    for (Player* member : ReachRule::MembersInReach(bot))
     {
-        Player* member = ref->GetSource();
         if (!eligible(member))
             continue;
 

@@ -189,10 +189,8 @@ public:
     uint32 MissingBuffReagentMessageCooldown;
     bool ForceRebuffOnReadyCheck;
     uint32 ForceRebuffMarginSecs;
-    bool AutoAvoidAoe;
     float MaxAoeAvoidRadius;
     std::set<uint32> AoeAvoidSpellWhitelist;
-    bool TellWhenAvoidAoe;
     std::set<uint32> DisallowedGameObjects;
     std::set<uint32> AttunementQuests;
     std::set<uint32> UnobtainableItems;
@@ -421,6 +419,9 @@ public:
     uint32 RandomBotHordeRatio;
     bool DisableDeathKnightLogin;
     bool LimitTalentsExpansion;
+    // Playerbots.Loadout.Swap.Margin (loadouts WLO5b): a stored PvP item goes on at a battleground or arena entry
+    // unless its PvP score is below this share of the worn item's (LoadoutRules::PlanSwap)
+    float LoadoutSwapMargin;
     // TestPlayer: see TestPlayerConfig.h
     TestPlayerConfig& TestPlayer;
     // PvpTest: see PvpTestConfig.h

@@ -9,6 +9,7 @@
 #ifndef _PLAYERBOT_REACTIONENGINE_H
 #define _PLAYERBOT_REACTIONENGINE_H
 
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -101,11 +102,13 @@ private:
         CastBreak::Asker asker = CastBreak::Asker::Defensive;
         Value<uint32>* spellId = nullptr;
     };
-    // An AoE row's spell and its kind's rule (the count), for the base's area rule
+    // An AoE row's spell and its kind's rule (the area rule, CF14a, owned here; or the row's Instead), for the base's
+    // area rule
     struct AreaRow
     {
         Value<uint32>* spellId = nullptr;
         Trigger* holds = nullptr;
+        std::unique_ptr<Trigger> owned;
     };
 
     bool FindReaction(bool minimal, bool canControlSelf, OwnCastNow const* own);

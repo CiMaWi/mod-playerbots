@@ -55,6 +55,10 @@ namespace CombatRecord
 {
 struct State;  // CombatRecord.h
 }
+namespace GroupClaims
+{
+class Store;  // GroupClaims.h
+}
 class ReactionEngine;
 class Gameobject;
 class Item;
@@ -353,7 +357,10 @@ public:
     void AddPacket(WorldPacket const& packet);
 
 private:
-    std::map<uint16, std::string> handlers;
+    std::map<uint16, std::string> handlers;  // filled by the constructor, read only afterwards
+    // AddPacket pushes on the sender's thread (any map's or chunk's, the world thread), Handle drains on the bot's
+    // own update: queueLock (a leaf) guards queue, and no packet is handled while it is held
+    std::mutex queueLock;
     std::stack<WorldPacket> queue;
 };
 
@@ -821,6 +828,9 @@ public:
     BankMail::BotBankMail& bankMail;
     // A test's constraints (a TestConstraints::Set, `playerbots route constraint`); a reset keeps them; not saved
     uint64 testConstraints{0};
+    // A test's crew (`playerbots route crew`, TestConstraints::ReadsOffer): the console writes it on the world thread,
+    // the bot's map thread and assembly read it; 0 outside a case; a reset keeps it; not saved
+    std::atomic<uint32> testCrew{0};
     // The open fight's tally (CombatTallyState.h; the core's combat edges open and close it, the combat engine's ticks
     // fill it); numbers only
     CombatTally::Fight& fightTally;
@@ -855,6 +865,9 @@ public:
     std::unique_ptr<Awareness::Store> awareness;
     // The steering layer's list, clock and order (Steering.h), at its first entries; not saved
     std::unique_ptr<Steering::Store> steering;
+    // The group's claims (GroupClaims.h, CF.125): the bot's presses that claim a cast or a unit, made at its first such
+    // press; a reader never makes it; not saved
+    std::unique_ptr<GroupClaims::Store> groupClaims;
     std::unordered_set<uint32> countedQuestCompletions;
     void RecordQuestAccepted(uint32 questId);
     void RecordQuestCompleted(uint32 questId);
@@ -906,6 +919,12 @@ protected:
     BotState currentState;
     ChatHelper chatHelper;
     std::list<ChatCommandHolder> chatCommands;
+    // Chat the bot hears (SMSG_MESSAGECHAT while Playerbots.RandomBotTalk) arrives on the sender's thread: the hook
+    // only queues it, and the bot's own update decides on it (HandleChatPacket) and sends the replies that are due.
+    // chatLock (a leaf, never held while a packet or a reply is handled) guards chatInbox and chatReplies
+    void HandleChatPacket(WorldPacket const& packet);
+    std::mutex chatLock;
+    std::vector<WorldPacket> chatInbox;
     std::list<ChatQueuedReply> chatReplies;
     PacketHandlingHelper botOutgoingPacketHandlers;
     PacketHandlingHelper masterIncomingPacketHandlers;

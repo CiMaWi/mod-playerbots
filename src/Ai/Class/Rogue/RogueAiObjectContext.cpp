@@ -30,7 +30,6 @@ public:
         creators["aoe"] = &RogueStrategyFactoryInternal::aoe;
         creators["boost"] = &RogueStrategyFactoryInternal::boost;
         creators["stealth"] = &RogueStrategyFactoryInternal::stealth;
-        creators["cc"] = &RogueStrategyFactoryInternal::cc;
     }
 
 private:
@@ -39,7 +38,6 @@ private:
     static Strategy* nc(PlayerbotAI* botAI) { return new GenericRogueNonCombatStrategy(botAI); }
     static Strategy* pull(PlayerbotAI* botAI) { return new PullStrategy(botAI, "shoot"); }
     static Strategy* stealth(PlayerbotAI* botAI) { return new OptionStrategy(botAI, "stealth"); }
-    static Strategy* cc(PlayerbotAI* botAI) { return new OptionStrategy(botAI, "cc"); }
 };
 
 class RogueCombatStrategyFactoryInternal : public NamedObjectContext<Strategy>
@@ -69,11 +67,8 @@ public:
         creators["expose armor"] = &RogueTriggerFactoryInternal::expose_armor;
         creators["kick on enemy healer"] = &RogueTriggerFactoryInternal::kick_on_enemy_healer;
         creators["unstealth"] = &RogueTriggerFactoryInternal::unstealth;
-        creators["sap"] = &RogueTriggerFactoryInternal::sap;
         creators["stealth"] = &RogueTriggerFactoryInternal::stealth;
         creators["sprint"] = &RogueTriggerFactoryInternal::sprint;
-        creators["adrenaline rush"] = &RogueTriggerFactoryInternal::adrenaline_rush;
-        creators["blade flurry"] = &RogueTriggerFactoryInternal::blade_flurry;
     }
 
 private:
@@ -85,11 +80,8 @@ private:
         return new KickInterruptEnemyHealerSpellTrigger(botAI);
     }
     static Trigger* unstealth(PlayerbotAI* botAI) { return new UnstealthTrigger(botAI); }
-    static Trigger* sap(PlayerbotAI* botAI) { return new SapTrigger(botAI); }
     static Trigger* stealth(PlayerbotAI* botAI) { return new StealthTrigger(botAI); }
     static Trigger* sprint(PlayerbotAI* botAI) { return new SprintTrigger(botAI); }
-    static Trigger* adrenaline_rush(PlayerbotAI* botAI) { return new AdrenalineRushTrigger(botAI); }
-    static Trigger* blade_flurry(PlayerbotAI* botAI) { return new BladeFlurryTrigger(botAI); }
 };
 
 class RogueAiObjectContextInternal : public NamedObjectContext<Action>
@@ -123,7 +115,6 @@ public:
         creators["cheap shot"] = &RogueAiObjectContextInternal::cheap_shot;
         creators["blind"] = &RogueAiObjectContextInternal::blind;
         creators["unstealth"] = &RogueAiObjectContextInternal::unstealth;
-        creators["sap"] = &RogueAiObjectContextInternal::sap;
         creators["envenom"] = &RogueAiObjectContextInternal::envenom;
         creators["tricks of the trade on main tank"] =
             &RogueAiObjectContextInternal::tricks_of_the_trade_on_main_tank;
@@ -173,7 +164,6 @@ private:
     static Action* garrote(PlayerbotAI* botAI) { return new CastGarroteAction(botAI); }
     static Action* cheap_shot(PlayerbotAI* botAI) { return new CastCheapShotAction(botAI); }
     static Action* blind(PlayerbotAI* botAI) { return new CastBlindAction(botAI); }
-    static Action* sap(PlayerbotAI* botAI) { return new CastSapAction(botAI); }
     static Action* unstealth(PlayerbotAI* botAI) { return new UnstealthAction(botAI); }
     static Action* envenom(PlayerbotAI* botAI) { return new CastEnvenomAction(botAI); }
     static Action* tricks_of_the_trade_on_main_tank(PlayerbotAI* botAI)

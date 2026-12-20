@@ -25,6 +25,7 @@
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
 #include "PointMovementGenerator.h"
+#include "ReachCounter.h"
 #include "RouteRules.h"
 #include "TestConstraints.h"
 #include "Transport.h"
@@ -43,7 +44,8 @@ constexpr uint32 ABOARD_DEADLINE_MS = 5000;
 // membership is read, and only on the bot's map; no surface is searched for it
 uint64 MasterTransportGuid(Player const& bot, Player const* master)
 {
-    if (!master || master == &bot || !master->IsInWorld() || master->FindMap() != bot.FindMap())
+    if (!master || master == &bot || !master->IsInWorld() || master->FindMap() != bot.FindMap() ||
+        ReachCounter::Far(bot, *master))
         return 0;
     Transport const* const transport = master->GetTransport();
     return transport ? transport->GetGUID().GetRawValue() : 0;

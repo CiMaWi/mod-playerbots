@@ -57,7 +57,12 @@ public:
 
 MELEE_ACTION(CastThunderClapAction, "thunder clap");
 SNARE_ACTION(CastThunderClapSnareAction, "thunder clap");
-SNARE_ACTION(CastHamstringAction, "hamstring");
+// Relieve tools (CF14d, CF.151 (4)): at `relieve target`'s pick
+class CastHamstringAction : public CastRelieveSpellAction
+{
+public:
+    CastHamstringAction(PlayerbotAI* botAI) : CastRelieveSpellAction(botAI, "hamstring") {}
+};
 MELEE_ACTION(CastOverpowerAction, "overpower");
 MELEE_ACTION(CastMockingBlowAction, "mocking blow");
 // BUFF_ACTION(CastRetaliationAction, "retaliation");
@@ -85,7 +90,6 @@ public:
     CastBerserkerRageAction(PlayerbotAI* botAI) : CastSpellAction(botAI, "berserker rage") {}
 
     std::string const GetTargetName() override { return "self target"; }
-    bool isPossible() override;
     bool isUseful() override;
 };
 MELEE_ACTION(CastWhirlwindAction, "whirlwind");
@@ -157,12 +161,31 @@ BUFF_ACTION(CastSpellReflectionAction, "spell reflection");
 // protection talents
 BUFF_ACTION(CastLastStandAction, "last stand");
 MELEE_ACTION(CastShieldSlamAction, "shield slam");
-MELEE_ACTION(CastConcussionBlowAction, "concussion blow");
+// A relieve tool at its pick (CF.151 (4)), no longer the current target; its name and melee reach stay
+class CastConcussionBlowAction : public CastRelieveSpellAction
+{
+public:
+    CastConcussionBlowAction(PlayerbotAI* botAI) : CastRelieveSpellAction(botAI, "concussion blow")
+    {
+        range = ATTACK_DISTANCE;
+    }
+
+    std::string const& getName() override
+    {
+        static std::string const value("concussion blow");
+        return value;
+    }
+    ActionThreatType getThreatType() override { return ActionThreatType::Single; }
+};
 // protection talents 2.4.3
 MELEE_ACTION(CastDevastateAction, "devastate");
 // protection talents 3.3.5
 DEBUFF_ACTION_R(CastShockwaveAction, "shockwave", 8.0f);
-SNARE_ACTION(CastShockwaveSnareAction, "shockwave");
+class CastShockwaveSnareAction : public CastRelieveSpellAction
+{
+public:
+    CastShockwaveSnareAction(PlayerbotAI* botAI) : CastRelieveSpellAction(botAI, "shockwave") {}
+};
 
 class CastSunderArmorAction : public CastDebuffSpellAction
 {

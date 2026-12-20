@@ -32,14 +32,14 @@ inline constexpr auto HolyDpsRows = spec::Rows(
     // Flight (awareness AS12b): the hinders
     FleeHinderRows,
     // Rotation
-    RotationRows, ManaRows,
+    race::RaceCooldownRows, RotationRows, ManaRows,
     // option "shadow aoe"
     spec::Aoe("mind sear", spec::Centre::Target, 3).Option("shadow aoe"),
     // option "shadow debuff"
     spec::Renewal("vampiric touch", spec::Subject::TargetMine).Option("shadow debuff"),
     spec::Renewal("devouring plague", spec::Subject::TargetMine).Option("shadow debuff"),
     spec::Renewal("shadow word: pain", spec::Subject::TargetMine).Option("shadow debuff"),
-    spec::Cooldown("shadowfiend").Instead("shadowfiend"), spec::Renewal("holy fire", spec::Subject::TargetMine),
+    spec::Renewal("holy fire", spec::Subject::TargetMine),
     // option "shadow aoe": the other attackers
     spec::Renewal("shadow word: pain on attacker", spec::Subject::Target)
         .Instead("shadow word: pain on attacker")

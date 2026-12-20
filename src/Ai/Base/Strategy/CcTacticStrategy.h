@@ -27,9 +27,9 @@ struct ItemTemplate;
 // The Cc tactic in play (G4b, PLAN 3.15; the policy in ArenaCc.h, per-bot state in CcState.h). Added to every combat
 // engine while Playerbots.Tactics.Enable is on and the Cc or OwnCc tactic is enabled, or the PvP harness is on
 // (AiFactory); each part tests its tactic at run time (the harness forces tactic masks per side), so with the tactic
-// off nothing changes and the old "cc" strategies act as before.
+// off nothing changes and the hold rows act as before.
 
-// Mutes the old "cc" strategies' actions (polymorph and the "* on cc" ones) where the Cc tactic acts: enabled here
+// Mutes the hold rows' old actions (polymorph and the "* on cc" ones) where the Cc tactic acts: enabled here
 // (mask and scope) and known at the bot's skill. Two systems on one bot double-cast and fight over DR (DT.3). Named
 // "pvp cc" so that the engine (strategies by name) asks it before the "skill" multiplier: a muted action does not
 // start a notice or reaction event.
@@ -72,7 +72,7 @@ public:
     void AppendTargetExclusions(GuidSet& exclusions, TargetValueExclusionType type) override;
 };
 
-// The action name (Action::getName()) is one of the old "cc" strategies' actions that the Cc tactic mutes;
+// The action name (Action::getName()) is one of the hold rows' old actions that the Cc tactic mutes;
 // crowdControlAction: the action is a CastCrowdControlSpellAction (named by its spell), else the hunter's two (named
 // "scare beast" and "freezing trap"). Pure, for the selftest.
 bool CcOldActionName(std::string_view name, bool crowdControlAction);
@@ -127,8 +127,8 @@ public:
 // on (AiFactory); "tactic dispel" ("dispel cc on party") into the cleansers' (priest, paladin, shaman) while the
 // Dispel tactic is. Each part tests its tactic at run time: with it off nothing changes.
 
-// Mutes the racial breaks' old triggers (loss of control, fear charm sleep, movement impaired) where the Trinket
-// tactic acts (enabled here, known at the bot's skill): a racial then fires only as cc matters' answer. Named "pvp
+// Mutes the racial breaks' table rows (RaceRows.h, the Free rule of CF.191) where the Trinket tactic acts (enabled
+// here, known at the bot's skill): a racial then fires only as cc matters' answer. Named "pvp
 // trinket" so that the engine asks it before the "skill" multiplier (a muted action starts no notice or reaction).
 class TacticTrinketMultiplier : public Multiplier
 {
@@ -254,18 +254,6 @@ bool CcIsPvpTrinket(ItemTemplate const* proto);
 // A break cast of the bot (the trinket's or a racial's spell; PlayerbotAI::CountPvpTestCast while counting): the
 // harness's tactics.breakWasted and breakMs, the state's counts and the "CC break:" trace line
 void CcNoteBreakCast(PlayerbotAI* botAI, uint32 spellId);
-
-// Avoid.EnsureTrinket at a harness fight start (world thread, after PvP gear's wear at the arena entry): 1 gives a
-// bot without a PvP trinket one (true: given; its equip cooldown cleared), 2 withholds it. The given item is marked
-// (its creator the bot, its gift creator the item it replaced) for CcCleanEnsuredTrinket. CcRestoreTrinket undoes it
-// when counting stops, at the battleground leave and before the logout's save; a dead bot keeps it until it is alive
-// (an item equipped by a dead player misses its stats)
-bool CcEnsureTrinket(PlayerbotAI* botAI, uint32 mode);
-void CcRestoreTrinket(PlayerbotAI* botAI);
-
-// The bot's login (before PvP gear's repair): a marked trinket left by a crash or a save before the restore goes, the
-// item it replaced back into its slot
-void CcCleanEnsuredTrinket(PlayerbotAI* botAI);
 
 // The OwnCc list of the bot (refreshed at most every CC_EXCLUDE_REFRESH_MS; empty with OwnCc not enabled here)
 std::vector<ObjectGuid> const& CcOwnExclusions(PlayerbotAI* botAI);

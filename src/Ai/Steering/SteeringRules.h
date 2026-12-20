@@ -29,7 +29,7 @@ namespace SteeringRules
 constexpr std::size_t UNITS_MAX = 32;                      // the near picture's units
 constexpr std::size_t LIST_MAX = 32;                       // the sources' entries
 constexpr std::size_t ENTRIES_MAX = LIST_MAX + UNITS_MAX;  // with one default per unit
-constexpr std::size_t RANKS_MAX = 16;
+constexpr std::size_t RANKS_MAX = 24;                      // CF13b (FP5): 16 ranks, room for awareness-3's rows
 constexpr std::size_t DIRECTIONS = 24;
 constexpr std::size_t CANDIDATES = DIRECTIONS + 1;
 constexpr std::size_t STANDING = DIRECTIONS;          // the candidate index of standing
@@ -130,7 +130,8 @@ enum class Mutant : std::uint8_t
     WalkPastFirstPoint,
     WalkOrderEndOnly,
     WalkPastNoReplan,
-    WalkPastReplansAgain
+    WalkPastReplansAgain,
+    FightRefuses
 };
 
 inline Mutant mutant = Mutant::None;
@@ -387,6 +388,15 @@ inline bool Holds(List const& list, std::uint8_t source)
         if (list.entries[i].source == source)
             return true;
     return false;
+}
+
+// Whether every entry of the list is this source's (true for an empty list)
+inline bool OnlySource(List const& list, std::uint8_t source)
+{
+    for (std::size_t i = 0; i < list.count; ++i)
+        if (list.entries[i].source != source)
+            return false;
+    return true;
 }
 
 // Invariant 5: a velocity is the direction of the current move at the allowed speed, never measured
@@ -1549,14 +1559,18 @@ inline bool Watches(WatchIn const& in)
     return in.resting || (!in.inFight && (in.moves || in.sick));
 }
 
-// The refusal (§7) by the layer's state: only a source's entries refuse a raw order, the watch never does
-inline bool RefusesRaw(bool listActive, [[maybe_unused]] bool watching)
+// The refusal (§7) by the layer's state: only a source's entries refuse a raw order, the watch never does. Nor do the
+// fight's alone (CF13c, PHASES-D-E.md FP3): with Fight the only source, another movement takes the bot and the fight's
+// step gives no order until that movement ended; with any other source the refusal is as before
+inline bool RefusesRaw(bool listActive, [[maybe_unused]] bool watching, bool fightOnly = false)
 {
 #ifdef STEERING_RULES_MUTANTS
     if (mutant == Mutant::WatchRefuses)
         return listActive || watching;
+    if (mutant == Mutant::FightRefuses)
+        return listActive;
 #endif
-    return listActive;
+    return listActive && !fightOnly;
 }
 
 // The watching bot: its place, its move now (its spline's direction at the spline's speed; none while it stands) and

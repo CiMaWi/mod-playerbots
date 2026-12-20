@@ -33,6 +33,15 @@ using WorldTravel::TripInput;
 namespace
 {
 constexpr uint32_t BAND_LEVEL_30 = 1;
+// The 20-39 band with the e its worked examples were written for (100 copper a minute, the estimate before economy EC4
+// set the measured 260): the checks below prove the rules, not the table's tuning
+constexpr WorldTravel::SlotBand RuleBand()
+{
+    WorldTravel::SlotBand band = WorldTravel::DEFAULT_SLOT_BANDS[BAND_LEVEL_30];
+    band.EarnCopperPerMinute = 100;
+    return band;
+}
+constexpr WorldTravel::SlotBand RULE_BAND = RuleBand();
 // Heavy Brown Bag: a 10-slot vendor bag for 2 gold
 constexpr uint32_t BAG_SLOTS = 10;
 constexpr uint32_t FAIR_PRICE = 20000;
@@ -73,13 +82,19 @@ void CheckBands()
 
     SlotMeasure const fresh;
     SlotRates const rates = WorldTravel::CurrentRates(fresh, WorldTravel::DEFAULT_SLOT_BANDS[BAND_LEVEL_30]);
-    Check(rates.LootSlotsPerHour == 20.0f && rates.TripMinutes == 10.0f && rates.EarnCopperPerMinute == 100.0f &&
+    Check(rates.LootSlotsPerHour == 20.0f && rates.TripMinutes == 10.0f &&
+              rates.EarnCopperPerMinute ==
+                  static_cast<float>(WorldTravel::DEFAULT_SLOT_BANDS[BAND_LEVEL_30].EarnCopperPerMinute) &&
               rates.LostCopperPerHour == 0.0f,
           "a bot without its own numbers uses its band's defaults");
+    // EC4: bands 1-19 and 20-39 hold the worlds' measure, 40-80 their estimates; the measured 20-39 (260) stands above
+    // the 40-59 estimate (250), so the order holds within each kind
+    constexpr uint32_t FIRST_ESTIMATE = 2;
     for (uint32_t band = 1; band < WorldTravel::LEVEL_BAND_COUNT; ++band)
-        Check(WorldTravel::DEFAULT_SLOT_BANDS[band].EarnCopperPerMinute >
-                  WorldTravel::DEFAULT_SLOT_BANDS[band - 1].EarnCopperPerMinute,
-              "higher bands earn more per minute (band " + std::to_string(band) + ")");
+        if (band != FIRST_ESTIMATE)
+            Check(WorldTravel::DEFAULT_SLOT_BANDS[band].EarnCopperPerMinute >
+                      WorldTravel::DEFAULT_SLOT_BANDS[band - 1].EarnCopperPerMinute,
+                  "higher bands earn more per minute (band " + std::to_string(band) + ")");
 }
 
 void CheckItemWorth()
@@ -270,7 +285,7 @@ void CheckMeasure()
     }
     Check(left.WindowLostCopper == 600.0f, "three scans of one left corpse add its worth once");
 
-    SlotRates const own = WorldTravel::CurrentRates(measure, WorldTravel::DEFAULT_SLOT_BANDS[BAND_LEVEL_30]);
+    SlotRates const own = WorldTravel::CurrentRates(measure, RULE_BAND);
     Check(own.LootSlotsPerHour == 16.25f && own.TripMinutes == 10.0f, "own r once measured, t from the band");
 }
 
@@ -326,12 +341,12 @@ SlotRates HighLootRates()
     SlotMeasure measure;
     measure.HasOwn = true;
     measure.LootSlotsPerHour = static_cast<float>(HIGH_LOOT_SLOTS_PER_HOUR);
-    return WorldTravel::CurrentRates(measure, WorldTravel::DEFAULT_SLOT_BANDS[BAND_LEVEL_30]);
+    return WorldTravel::CurrentRates(measure, RULE_BAND);
 }
 
 void CheckSlotWorth()
 {
-    SlotRates const rates = WorldTravel::CurrentRates(SlotMeasure{}, WorldTravel::DEFAULT_SLOT_BANDS[BAND_LEVEL_30]);
+    SlotRates const rates = WorldTravel::CurrentRates(SlotMeasure{}, RULE_BAND);
     float const at4 = WorldTravel::SlotWorthPerHour(rates, 4);
     float const at8 = WorldTravel::SlotWorthPerHour(rates, 8);
     float const at20 = WorldTravel::SlotWorthPerHour(rates, 20);
@@ -355,8 +370,7 @@ void CheckSlotWorth()
 void CheckBagPurchase()
 {
     SlotRates const rates = HighLootRates();
-    uint32_t const worth = WorldTravel::BagWorth(rates, FREE_SLOTS, BAG_SLOTS, 0,
-                                                 WorldTravel::DEFAULT_SLOT_BANDS[BAND_LEVEL_30].BagHorizonHours);
+    uint32_t const worth = WorldTravel::BagWorth(rates, FREE_SLOTS, BAG_SLOTS, 0, RULE_BAND.BagHorizonHours);
 
     BagBuyInput fair;
     fair.Price = FAIR_PRICE;
@@ -399,8 +413,7 @@ void CheckBagPurchase()
 
 TripInput FullBotTrip(uint32_t sellableSlots, float walkMinutes)
 {
-    return WorldTravel::MakeTripInput(SlotMeasure{}, WorldTravel::DEFAULT_SLOT_BANDS[BAND_LEVEL_30], 0, sellableSlots,
-                                      walkMinutes, NEXT_STOP_MINUTES);
+    return WorldTravel::MakeTripInput(SlotMeasure{}, RULE_BAND, 0, sellableSlots, walkMinutes, NEXT_STOP_MINUTES);
 }
 
 void CheckErrands()
@@ -443,10 +456,8 @@ void CheckErrands()
     Check(trips.HasTrip && trips.TripMinutes == 6.0f, "the first errand sets t");
     WorldTravel::AddTripMinutes(trips, 4.0f);
     Check(trips.TripMinutes == 5.0f, "t is the average of the old value and the new trip");
-    Check(WorldTravel::CurrentRates(trips, WorldTravel::DEFAULT_SLOT_BANDS[BAND_LEVEL_30]).TripMinutes == 5.0f,
-          "own t once measured");
-    TripInput quick = WorldTravel::MakeTripInput(trips, WorldTravel::DEFAULT_SLOT_BANDS[BAND_LEVEL_30], 0, 5, 5.0f,
-                                                 NEXT_STOP_MINUTES);
+    Check(WorldTravel::CurrentRates(trips, RULE_BAND).TripMinutes == 5.0f, "own t once measured");
+    TripInput quick = WorldTravel::MakeTripInput(trips, RULE_BAND, 0, 5, 5.0f, NEXT_STOP_MINUTES);
     Check(WorldTravel::TripWorthIt(quick), "a bot with short trips makes one the band's t refused");
 
     DestroyForSpaceInput destroy;
@@ -648,7 +659,7 @@ void CheckSaleKeeps()
         uint32_t sold = 0;     // units sold
         SaleKeep why = SaleKeep::None;
     };
-    auto const run = [](SaleKeeps const& keeps, std::vector<uint32_t> bags, bool worn = false)
+    auto const run = [](SaleKeeps const& keeps, std::vector<uint32_t> bags)
     {
         Result result;
         uint32_t carried = 0;
@@ -657,7 +668,7 @@ void CheckSaleKeeps()
         WorldTravel::SaleWalk walk{keeps, carried};
         for (uint32_t stack : bags)
         {
-            WorldTravel::SaleAnswer const answer = walk.Take(stack, worn);
+            WorldTravel::SaleAnswer const answer = walk.Take(stack);
             result.counted += answer.Sell == stack;
             if (answer.Why != SaleKeep::None)
                 result.why = answer.Why;
@@ -667,9 +678,7 @@ void CheckSaleKeeps()
             uint32_t now = 0;
             for (uint32_t other : bags)
                 now += other;
-            SaleKeeps mine = keeps;
-            mine.Worn = worn;
-            uint32_t const sell = WorldTravel::SaleOf(mine, stack, now).Sell;
+            uint32_t const sell = WorldTravel::SaleOf(keeps, stack, now).Sell;
             stack -= sell;
             result.sold += sell;
             result.freed += sell && !stack;
@@ -698,13 +707,11 @@ void CheckSaleKeeps()
               "sale " + name + ": several stacks, one whole and one partly, by a running total");
     }
     Check(is(run(SaleKeeps{}, {20, 7}), 2, 27, SaleKeep::None), "sale: nothing kept sells every stack whole");
-    Check(is(run(SaleKeeps{}, {1}, true), 0, 0, SaleKeep::Worn), "sale: a worn stack is kept");
     SaleKeeps most;
     most.Quest = 5;
     most.Reagent = 40;
     most.Stock = 10;
     Check(is(run(most, {20, 20, 20}), 1, 20, SaleKeep::Reagent), "sale: the largest keep holds and names the reason");
-    Check(std::string(WorldTravel::SaleKeepWord(SaleKeep::Worn)) == "kept_worn", "sale: the worn word");
 }
 
 // Planner PN49 (PN.53): the kept stock is what a full bag gives up last; the units beyond it are ordinary items

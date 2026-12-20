@@ -122,12 +122,14 @@ void Mark(Player* bot, char const* word, uint32 id, int64 amount)
     EventLog::Emit(bot, EventLog::EventType::Mark, word, id, amount);
 }
 
+// The spawn's creatures as a copy taken under the map's list lock (map-chunks MC12e), not the raw spawn-id store
 Creature* FindCreature(Player* bot, uint32 spawnId)
 {
-    auto const range = bot->GetMap()->GetCreatureBySpawnIdStore().equal_range(spawnId);
-    for (auto it = range.first; it != range.second; ++it)
-        if (it->second && it->second->IsInWorld() && it->second->IsAlive())
-            return it->second;
+    std::vector<Creature*> creatures;
+    bot->GetMap()->GetCreaturesBySpawnId(spawnId, creatures);
+    for (Creature* creature : creatures)
+        if (creature && creature->IsInWorld() && creature->IsAlive())
+            return creature;
     return nullptr;
 }
 

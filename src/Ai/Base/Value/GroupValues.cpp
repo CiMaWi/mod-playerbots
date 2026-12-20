@@ -6,22 +6,15 @@
 
 #include "GroupValues.h"
 #include "Playerbots.h"
+#include "ReachRule.h"
 #include "ServerFacade.h"
 
 GuidVector GroupMembersValue::Calculate()
 {
+    // Only the members within reach (map chunks MC24): a far one is absent
     GuidVector members;
-
-    Group* group = bot->GetGroup();
-    if (group)
-    {
-        for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
-        {
-            members.push_back(ref->GetSource()->GetGUID());
-        }
-    }
-    else
-        members.push_back(bot->GetGUID());
+    for (Player* member : ReachRule::MembersInReach(bot))
+        members.push_back(member->GetGUID());
 
     return members;
 }
@@ -71,10 +64,7 @@ uint32 GroupBoolCountValue::Calculate()
     {
         Player* player = ObjectAccessor::FindPlayer(guid);
 
-        if (!player)
-            continue;
-
-        if (player->GetMapId() != bot->GetMapId())
+        if (!player || !ReachRule::InReach(bot, player))
             continue;
 
         if (!GET_PLAYERBOT_AI(player))
@@ -93,10 +83,7 @@ bool GroupBoolANDValue::Calculate()
     {
         Player* player = ObjectAccessor::FindPlayer(guid);
 
-        if (!player)
-            continue;
-
-        if (player->GetMapId() != bot->GetMapId())
+        if (!player || !ReachRule::InReach(bot, player))
             continue;
 
         if (!GET_PLAYERBOT_AI(player))
@@ -115,10 +102,7 @@ bool GroupBoolORValue::Calculate()
     {
         Player* player = ObjectAccessor::FindPlayer(guid);
 
-        if (!player)
-            continue;
-
-        if (player->GetMapId() != bot->GetMapId())
+        if (!player || !ReachRule::InReach(bot, player))
             continue;
 
         if (!GET_PLAYERBOT_AI(player))
@@ -139,7 +123,7 @@ bool GroupReadyValue::Calculate()
     {
         Player* member = ObjectAccessor::FindPlayer(guid);
 
-        if (!member)
+        if (!member || !ReachRule::InReach(bot, member))
             continue;
 
         if (inDungeon)  // In dungeons all following members need to be alive before continueing.

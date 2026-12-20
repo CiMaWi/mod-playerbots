@@ -7,6 +7,7 @@
 #include "Value.h"
 #include "PerfMonitor.h"
 #include "Playerbots.h"
+#include "ReachRule.h"
 #include "StepKeptValue.h"
 #include "TestConstraints.h"
 #include "Timer.h"
@@ -121,6 +122,22 @@ std::string const ObjectGuidListCalculatedValue::Format()
     return out.str();
 }
 
+// A stored unit as the bot may read it (map chunks MC24): in the world and within reach, else none. One in the world
+// beyond the reach or on another map is dropped, so its pointer is not read again once its own task may free it; one
+// out of the world is kept, as before (a teleport)
+static Unit* ReadInReach(PlayerbotAI* botAI, Unit*& value)
+{
+    if (!value || !value->IsInWorld())
+        return nullptr;
+
+    if (botAI && !ReachRule::InReach(botAI->GetBot(), value))
+    {
+        value = nullptr;
+        return nullptr;
+    }
+    return value;
+}
+
 Unit* UnitCalculatedValue::Get()
 {
     if (checkInterval < 2)
@@ -149,19 +166,10 @@ Unit* UnitCalculatedValue::Get()
                 pmo->finish();
         }
     }
-    // Prevent crashing by InWorld check
-    if (value && value->IsInWorld())
-        return value;
-    return nullptr;
+    return ReadInReach(botAI, value);
 }
 
-Unit* UnitManualSetValue::Get()
-{
-    // Prevent crashing by InWorld check
-    if (value && value->IsInWorld())
-        return value;
-    return nullptr;
-}
+Unit* UnitManualSetValue::Get() { return ReadInReach(botAI, value); }
 
 bool StepStamp::Shadowed(PlayerbotAI* botAI) { return botAI && TestConstraints::ValueShadow(botAI->testConstraints); }
 

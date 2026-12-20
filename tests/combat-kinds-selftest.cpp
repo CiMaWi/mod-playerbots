@@ -145,6 +145,14 @@ void Kinds()
     Check(Classify(One(nova, 25000, 8000)) == (CONTROL | AREA), "area: an area root");
     Check(Classify(One(Make(EFFECT_PERSISTENT_AREA_AURA, Aim::Other), 0, 8000)) == AREA,
           "area: a persistent area effect on the ground");
+    Effect chain = Make(2, Aim::Enemy);
+    chain.chain = 3;
+    Check(Classify(One(chain)) == AREA, "area: damage that chains to three enemies");
+    chain.chain = 1;
+    Check(Classify(One(chain)) == 0, "area edge: a chain of one is a single target");
+    Effect chainHeal = Make(EFFECT_HEAL, Aim::Ally);
+    chainHeal.chain = 3;
+    Check(Classify(One(chainHeal)) == HEAL, "area edge: a heal that chains to allies is no area");
 
     Check(Classify(One(Make(EFFECT_ENERGIZE, Aim::Self), 60000)) == (RECOVER | COOLDOWN),
           "recover: power to the caster");

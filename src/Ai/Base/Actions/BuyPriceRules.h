@@ -25,6 +25,15 @@ inline std::uint32_t GoldCharged(std::uint32_t buyPrice, float reputationDiscoun
 
     return static_cast<std::uint32_t>(std::floor(static_cast<float>(buyPrice) * reputationDiscount));
 }
+
+// Who spends honor and arena points (loadouts WLO6b): for a bot that keeps its possessions only its PvP purchase
+// (Loadout::QueuePurchase), so its automatic shop refuses an offer that costs either; it would spend what the queued
+// pick needs and wear PvP gear as PvE gear. Token items and the rating stay the core's test; a named buy command is
+// not the shop and is not asked
+inline bool ShopMaySpend(bool keeperShop, std::uint32_t honor, std::uint32_t arenaPoints)
+{
+    return !keeperShop || (honor == 0 && arenaPoints == 0);
+}
 }  // namespace BuyPriceRules
 
 #endif

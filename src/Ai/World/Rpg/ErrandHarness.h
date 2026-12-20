@@ -29,7 +29,18 @@ namespace ErrandHarness
 {
 constexpr uint32_t MAP = 0;
 constexpr float RUN_YARDS_PER_SECOND = 7.0f;
-constexpr uint32_t BAND_LEVEL = 25;   // band 1: r 20, t 10, e 100
+constexpr uint32_t BAND_LEVEL = 25;  // band 1: r 20, t 10, e 100 (CaseBand)
+// The e the hand-made cases were written for: the band estimates before economy EC4 set the worlds' measure (80, 260)
+// for the first two bands. The cases prove the errand rules at these rates; what the measured rates shift is
+// RateShiftHarness.h's print
+constexpr std::array<uint32_t, LEVEL_BAND_COUNT> CASE_EARN = {30, 100, 250, 500, 1000};
+
+inline SlotBand CaseBand(uint32_t level)
+{
+    SlotBand band = DEFAULT_SLOT_BANDS[LevelBand(level)];
+    band.EarnCopperPerMinute = CASE_EARN[LevelBand(level)];
+    return band;
+}
 constexpr uint32_t REPAIR_HUB = 101;  // a vendor that repairs, in the hub
 constexpr uint32_t PLAIN_VENDOR = 102;
 constexpr uint32_t ROAD_VENDOR = 103;
@@ -43,6 +54,8 @@ constexpr uint32_t FAR_TRAINER = 602;
 constexpr uint32_t RIDING_TRAINER = 603;
 constexpr uint32_t MOUNT_VENDOR = 604;        // sells the mount of the bot's race
 constexpr uint32_t OTHER_MOUNT_VENDOR = 605;  // sells another race's mount, cheaper
+constexpr uint32_t PVP_VENDOR = 640;          // sells the bot's PvP pick (loadouts WLO6b)
+constexpr uint32_t PVP_ITEM = 40810;
 constexpr uint32_t CLASS_SPELL = 6673;
 constexpr uint32_t WEAPON_MASTER = 606;
 constexpr uint32_t PROFESSION_TRAINER = 607;
@@ -81,7 +94,7 @@ inline ErrandSnapshot Bot(uint32_t freeSlots, uint32_t sellableSlots)
     ErrandSnapshot snapshot;
     snapshot.Level = BAND_LEVEL;
     snapshot.Money = FLUSH;
-    snapshot.Rates = CurrentRates(SlotMeasure{}, DEFAULT_SLOT_BANDS[LevelBand(BAND_LEVEL)]);
+    snapshot.Rates = CurrentRates(SlotMeasure{}, CaseBand(BAND_LEVEL));
     snapshot.BagHorizonHours = DEFAULT_SLOT_BANDS[LevelBand(BAND_LEVEL)].BagHorizonHours;
     snapshot.FreeSlots = freeSlots;
     snapshot.SellableSlots = sellableSlots;
@@ -330,7 +343,7 @@ inline void TwoAtOneStop(std::vector<Check>& checks)
 {
     ErrandSnapshot bot = Bot(6, 3);
     bot.Level = 45;  // band 2: r 25, t 8, e 250
-    bot.Rates = CurrentRates(SlotMeasure{}, DEFAULT_SLOT_BANDS[LevelBand(bot.Level)]);
+    bot.Rates = CurrentRates(SlotMeasure{}, CaseBand(bot.Level));
     bot.Stops = {{REPAIR_HUB, At(150.0f, 0.0f), SERVICE_VENDOR | SERVICE_REPAIR}};
     std::vector<ErrandOffer> const sale = CollectOffers(bot, TravelProviders());
     float const saleWorth = sale.empty() ? 0.0f : sale[0].WorthCopper;
@@ -413,7 +426,7 @@ inline void SaleRuleKept(std::vector<Check>& checks)
                 {
                     ErrandSnapshot bot = Bot(free, sellable);
                     bot.Level = level;
-                    bot.Rates = CurrentRates(SlotMeasure{}, DEFAULT_SLOT_BANDS[LevelBand(level)]);
+                    bot.Rates = CurrentRates(SlotMeasure{}, CaseBand(level));
                     bot.Stops = {{PLAIN_VENDOR, At(yards, 0.0f), SERVICE_VENDOR}};
                     TripInput in;
                     in.Rates = bot.Rates;
@@ -453,7 +466,7 @@ inline void GreyOnlyNoTrip(std::vector<Check>& checks)
             {
                 ErrandSnapshot grey = Bot(free, greyOnly);
                 grey.Level = level;
-                grey.Rates = CurrentRates(SlotMeasure{}, DEFAULT_SLOT_BANDS[LevelBand(level)]);
+                grey.Rates = CurrentRates(SlotMeasure{}, CaseBand(level));
                 grey.Stops = {{PLAIN_VENDOR, At(yards, 0.0f), SERVICE_VENDOR}};
                 greyTrips += Plan(grey, Request(grey)).Stops.empty() ? 0 : 1;
 
@@ -504,7 +517,7 @@ inline void ErrandEnds(std::vector<Check>& checks)
         ErrandEndWord(stuckLateRow));
     // NQ8 review: a sale at hand opened no trip; it records errand_run but its 6.4 s (the live run) do not become t.
     // With full bags the bot then still sells at 20 yd (its walk and visit) and at 300 yd (a trip of its own)
-    SlotBand const& band = DEFAULT_SLOT_BANDS[LevelBand(BAND_LEVEL)];
+    SlotBand const band = CaseBand(BAND_LEVEL);
     ErrandSnapshot handIn = Bot(6, 5);
     handIn.Stops = {{PLAIN_VENDOR, At(10.0f, 0.0f), SERVICE_VENDOR}};
     TripPlan const atHand = Plan(handIn, Request(handIn));
@@ -2191,11 +2204,65 @@ inline void StableTrip(std::vector<Check>& checks)
             (TRAINER_SERVICES & SERVICE_PROFESSION_TRAINER) && !(TRAINER_SERVICES & SERVICE_STATION),
         "");
     // The auction plan's kind and service (WA1a): appended last, named, the auctioneer a bit of its own, no trainer
-    Add(checks, "auction: the errand kind is named auction and appended last, the auctioneer's bit distinct",
-        std::string(ErrandKindName(ErrandKind::Auction)) == "auction" && ERRAND_KIND_COUNT == 18 &&
-            static_cast<uint8_t>(ErrandKind::Auction) + 1 == ERRAND_KIND_COUNT && ServiceBitsDistinct() &&
+    Add(checks, "auction: the errand kind is named auction and appended, the auctioneer's bit distinct",
+        std::string(ErrandKindName(ErrandKind::Auction)) == "auction" &&
+            static_cast<uint8_t>(ErrandKind::Auction) == 17 && ServiceBitsDistinct() &&
             !(TRAINER_SERVICES & SERVICE_AUCTIONEER),
         "");
+    // The loadouts plan's kind and service (WLO6b): appended last, named, the PvP vendor a bit of its own, no trainer
+    Add(checks, "pvp gear: the errand kind is named pvp_gear and appended last, the PvP vendor's bit distinct",
+        std::string(ErrandKindName(ErrandKind::PvpGear)) == "pvp_gear" && ERRAND_KIND_COUNT == 19 &&
+            static_cast<uint8_t>(ErrandKind::PvpGear) + 1 == ERRAND_KIND_COUNT && ServiceBitsDistinct() &&
+            SERVICE_PVP_VENDOR < (1u << SERVICE_STOCK_SHIFT) && !(TRAINER_SERVICES & SERVICE_PVP_VENDOR),
+        "");
+}
+
+// Loadouts WLO6b: a due PvP item (PvpErrandDue) is a trip of its own to the vendor that sells it, past a nearer
+// vendor that does not; another vendor of the map is no PvP stop; without the item (not due: no vendor, the gold short)
+// no PvP stop is offered
+inline void PvpGearTrip(std::vector<Check>& checks)
+{
+    ErrandSnapshot bot = Bot(10, 0);
+    bot.Pvp = {PVP_ITEM, PVP_VENDOR};
+    bot.Stops = {{REPAIR_HUB, At(60.0f, 0.0f), VendorServices(bot, REPAIR_HUB, true, 0)},
+                 {PVP_VENDOR, At(600.0f, 0.0f), VendorServices(bot, PVP_VENDOR, false, 0)}};
+    TripPlan const plan = Plan(bot, Request(bot));
+    bool pvpStop = false;
+    bool elsewhere = false;
+    for (TripStop const& stop : plan.Stops)
+    {
+        pvpStop = pvpStop || (stop.Id == PVP_VENDOR && HasErrand(stop, ErrandKind::PvpGear));
+        elsewhere = elsewhere || (stop.Id != PVP_VENDOR && HasErrand(stop, ErrandKind::PvpGear));
+    }
+    bool const services = (VendorServices(bot, PVP_VENDOR, false, 0) & SERVICE_PVP_VENDOR) &&
+                          !(VendorServices(bot, REPAIR_HUB, true, 0) & SERVICE_PVP_VENDOR);
+    Add(checks, "pvp gear: a due PvP item is a trip to the vendor that sells it, at no other stop",
+        pvpStop && !elsewhere && services && plan.Refused.empty(), Describe(plan));
+
+    // The errand check's gate (UpkeepNeeds::PvpErrandDue): no vendor or gold funded short is no PvP item in the
+    // snapshot, so no PvP offer
+    UpkeepNeeds::Need need;
+    need.order = UpkeepNeeds::NeedOrder::PvpGear;
+    need.kind = UpkeepKind::Gold;
+    need.item = PVP_ITEM;
+    need.copper = 5000;
+    need.funded = need.copper - 1;
+    need.vendor = PVP_VENDOR;
+    need.due = true;
+    ErrandSnapshot shortGold = bot;
+    shortGold.Pvp = {};
+    if (UpkeepNeeds::PvpErrandDue(need))
+        shortGold.Pvp = {need.item, need.vendor};
+    std::vector<ErrandOffer> const none = CollectOffers(shortGold, TravelProviders());
+    need.funded = need.copper;
+    bool const paid = UpkeepNeeds::PvpErrandDue(need);
+    need.vendor = 0;
+    need.due = false;
+    bool const noVendor = UpkeepNeeds::PvpErrandDue(need);
+    Add(checks, "pvp gear: funded short or without a vendor the PvP item offers no stop; funded with one it does",
+        std::none_of(none.begin(), none.end(), [](ErrandOffer const& o) { return o.Kind == ErrandKind::PvpGear; }) &&
+            paid && !noVendor,
+        std::to_string(none.size()) + " offers");
 }
 
 // A vendor within STOP_JOIN_YARDS of the weapon master takes the weapon skill on a route that passes it; a class
@@ -2527,7 +2594,7 @@ inline ErrandSnapshot RoundThreeBot(bool profession)
 {
     ErrandSnapshot bot = Bot(11, 2);
     bot.Level = 3;
-    bot.Rates = CurrentRates(SlotMeasure{}, DEFAULT_SLOT_BANDS[LevelBand(bot.Level)]);
+    bot.Rates = CurrentRates(SlotMeasure{}, CaseBand(bot.Level));
     bot.BagHorizonHours = DEFAULT_SLOT_BANDS[LevelBand(bot.Level)].BagHorizonHours;
     bot.Training = {1, 1, true, ROGUE_SPELL};
     if (profession)
@@ -2703,6 +2770,7 @@ inline std::vector<Check> SyntheticChecks(uint64_t seed = DEFAULT_SEED)
     RidingTrip(checks);
     RidingWithoutVendor(checks);
     RidingCrowded(checks);
+    PvpGearTrip(checks);
     WeaponTrip(checks);
     WeaponAtVendor(checks);
     ProfessionTrips(checks);

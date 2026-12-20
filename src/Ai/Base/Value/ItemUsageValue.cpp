@@ -34,6 +34,7 @@
 #include "QuestAction.h"
 #include "QuestItemUse.h"
 #include "RandomItemMgr.h"
+#include "ReachRule.h"
 #include "ServerFacade.h"
 #include "SkillPathLive.h"
 #include "StatsWeightCalculator.h"
@@ -205,7 +206,8 @@ ItemUsage ItemUsageValue::Calculate()
             return ITEM_USAGE_DISENCHANT;
     }
 
-    Player* master = botAI->GetMaster();
+    // A master beyond the reach is unread (map chunks MC24): its quest log and bags belong to another task
+    Player* master = ReachRule::InReach(bot, botAI->GetMaster()) ? botAI->GetMaster() : nullptr;
     bool botNeedsItemForQuest = IsItemUsefulForQuest(bot, proto);
     bool masterNeedsItemForQuest = master && sPlayerbotAIConfig.SyncQuestWithPlayer && IsItemUsefulForQuest(master, proto);
 

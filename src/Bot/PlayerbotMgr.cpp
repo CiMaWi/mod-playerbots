@@ -23,6 +23,7 @@
 #include "Containers.h"
 #include "DatabaseEnv.h"
 #include "Define.h"
+#include "EarnFeed.h"
 #include "EventLog.h"
 #include "Group.h"
 #include "GroupPurposeMgr.h"
@@ -42,6 +43,7 @@
 #include "PlayerbotTextMgr.h"
 #include "PlayerbotWorldThreadProcessor.h"
 #include "Playerbots.h"
+#include "ReachCounter.h"
 #include "PvpGearMgr.h"
 #include "PvpTestUtil.h"
 #include "RandomPlayerbotMgr.h"
@@ -477,9 +479,7 @@ void PlayerbotHolder::LogoutPlayerBot(ObjectGuid guid)
 
         // G0j-b: a lab copy gets its own talents back before the save (O(1), nothing to do without copies)
         LabCopyMgr::Instance().OnLogout(bot);
-        // G5a: Avoid.EnsureTrinket's trinket comes off before this save too, not only before LogoutPlayer's (a dead
-        // bot keeps it until the battleground leave's resurrect, or its next login by the item's mark)
-        CcRestoreTrinket(botAI);
+        EarnFeed::OnLogout(bot, botAI);  // economy EC4: the income record with its open hour
         bot->SaveToDB(false, false);
 
         WorldSession* botWorldSessionPtr = bot->GetSession();
@@ -560,6 +560,7 @@ void PlayerbotHolder::DisablePlayerBot(ObjectGuid guid)
 
 void PlayerbotHolder::RemoveFromPlayerbotsMap(ObjectGuid guid)
 {
+    ReachCounter::BotSharedWrite(ReachCounter::BotSharedHolderBots);
     playerBots.erase(guid);
 }
 
@@ -585,6 +586,7 @@ void PlayerbotHolder::OnBotLogin(Player* const bot)
     }
 
     PlayerbotsMgr::instance().AddPlayerbotData(bot, true);
+    ReachCounter::BotSharedWrite(ReachCounter::BotSharedHolderBots);
     playerBots[bot->GetGUID()] = bot;
 
     // World thread, set once: the bot's own sight range on world maps (real players keep the map range)
@@ -606,6 +608,7 @@ void PlayerbotHolder::OnBotLogin(Player* const bot)
 
     // World thread: the bank and the mail as the character load brought them, so the AI never queries them
     BankMail::BuildBankKnowledge(botAI);
+    EarnFeed::OnLogin(bot, botAI);  // economy EC4: the stored income record, or the band's e
 
     Player* master = botAI->GetMaster();
 
@@ -673,12 +676,7 @@ void PlayerbotHolder::OnBotLogin(Player* const bot)
     // G6b: the fixed attributes read the first roll (0 = the skill while growth is off)
     botAI->SetPvpSkill(skill, BotProfileMgr::instance().FirstRoll(low));
     botAI->ResetTacticMask();
-    // G5a: Avoid.EnsureTrinket's trinket left by a crash or a save before its restore comes off first (its mark).
-    // Only a harness match writes the mark: a server without the harness's hooks leaves it for one (CS25b).
-    if (PvpTestHooksOn())
-        CcCleanEnsuredTrinket(botAI);
-    // PvP gear left on by a stop during a match comes off (also with PvP gear off); a ladder bot without a PvP
-    // loadout gets the base tier (memory, async write)
+    // Loadouts WLO7: on a test server a ladder bot's PvP set is granted into the store (after LoadoutStore::LoadFor)
     PvpGearMgr::Instance().OnBotLogin(bot);
     // LC18e: the login's zone is a visit (the login's own zone entry ran before the bot had its AI)
     BotRecordMgr::Instance().OnZoneEnter(bot, bot->GetZoneId(), bot->GetAreaId());
@@ -1918,12 +1916,16 @@ void PlayerbotMgr::CheckTellErrors(uint32 /*elapsed*/)
     errors.clear();
 }
 
+// The two maps are written only on the world thread while the maps wait (logins, and logouts through
+// PlayerbotWorldThreadProcessor), and read without a lock from any thread (GET_PLAYERBOT_AI, the packet hooks)
 void PlayerbotsMgr::AddPlayerbotData(Player* player, bool isBotAI)
 {
     if (!player)
     {
         return;
     }
+
+    ReachCounter::BotSharedWrite(isBotAI ? ReachCounter::BotSharedAiMap : ReachCounter::BotSharedMgrMap);
     // If the guid already exists in the map, remove it
 
     if (!isBotAI)
@@ -1953,6 +1955,7 @@ void PlayerbotsMgr::AddPlayerbotData(Player* player, bool isBotAI)
 
 void PlayerbotsMgr::RemovePlayerBotData(ObjectGuid const& guid, bool is_AI)
 {
+    ReachCounter::BotSharedWrite(is_AI ? ReachCounter::BotSharedAiMap : ReachCounter::BotSharedMgrMap);
     if (is_AI)
     {
         std::unordered_map<ObjectGuid, PlayerbotAIBase*>::iterator itr = _playerbotsAIMap.find(guid);

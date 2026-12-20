@@ -82,6 +82,8 @@ Unit* NewRpgAttackQuestTargetAction::GetTarget()
 bool NewRpgAttackQuestTargetAction::Execute(Event /*event*/)
 {
     verbose = false;
+    if (refusesOwnFight && refusesOwnFight(botAI))
+        return false;
 
     Unit* target = GetTarget();
     if (!target || !target->IsInWorld() || !target->IsAlive())

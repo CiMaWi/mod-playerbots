@@ -343,7 +343,6 @@ public:
     CastEveryManForHimselfAction(PlayerbotAI* botAI) : CastSpellAction(botAI, "every man for himself") {}
 
     std::string const GetTargetName() override { return "self target"; }
-    bool isPossible() override;
 };
 
 class CastWillOfTheForsakenAction : public CastSpellAction
@@ -352,7 +351,6 @@ public:
     CastWillOfTheForsakenAction(PlayerbotAI* botAI) : CastSpellAction(botAI, "will of the forsaken") {}
 
     std::string const GetTargetName() override { return "self target"; }
-    bool isPossible() override;
 };
 
 class CastStoneformAction : public CastSpellAction
@@ -391,6 +389,24 @@ class CastSnareSpellAction : public CastDebuffSpellAction
 {
 public:
     CastSnareSpellAction(PlayerbotAI* botAI, std::string const spell) : CastDebuffSpellAction(botAI, spell) {}
+
+    Value<Unit*>* GetTargetValue() override;
+    std::string const& getName() override
+    {
+        nameCache = spell + " on snare target";
+        return nameCache;
+    }
+    ActionThreatType getThreatType() override { return ActionThreatType::None; }
+
+private:
+    std::string nameCache;
+};
+
+// A relieve tool's press (CF14d, CF.151 (4)): at `relieve target`'s pick. The name stays the snare's (CF14c owns rows)
+class CastRelieveSpellAction : public CastSpellAction
+{
+public:
+    CastRelieveSpellAction(PlayerbotAI* botAI, std::string const spell) : CastSpellAction(botAI, spell) {}
 
     Value<Unit*>* GetTargetValue() override;
     std::string const& getName() override

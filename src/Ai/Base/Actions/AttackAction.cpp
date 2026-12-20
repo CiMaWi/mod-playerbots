@@ -10,6 +10,7 @@
 
 #include "Awareness.h"
 #include "CheckMountStateAction.h"
+#include "CombatRecord.h"
 #include "CombatTarget.h"
 #include "CreatureAI.h"
 #include "Event.h"
@@ -226,6 +227,8 @@ bool AttackAction::Attack(Unit* target, bool /*with_pet*/ /*true*/, bool immedia
             CheckMountStateAction::Dismount(bot, MountRules::How::Plain);
     }
 
+    // CF.246 (2) ii: a traced bot's attack start at a unit under a control damage breaks
+    CombatRecord::AttackTrace(botAI, target);
     botAI->ChangeEngine(BOT_STATE_COMBAT);
 
     if (immediate)

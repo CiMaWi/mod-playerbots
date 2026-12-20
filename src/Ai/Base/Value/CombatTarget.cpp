@@ -7,10 +7,15 @@
 #include "CombatTarget.h"
 
 #include "AttackersValue.h"
+#include "ControlRules.h"
 #include "GameTime.h"
+#include "GroupClaimsBot.h"
 #include "NewRpgSoughtTarget.h"
 #include "Playerbots.h"
 #include "PvpValues.h"
+#include "SpellAuraEffects.h"
+#include "SpellAuras.h"
+#include "SpellInfo.h"
 #include "TestConstraints.h"
 #include "WorldPvp.h"
 
@@ -213,13 +218,64 @@ bool CombatTarget::Ordered(PlayerbotAI* botAI, Unit* unit)
     return EngineRules::Exempts(ordered.GetRawValue(), unit->GetGUID().GetRawValue());
 }
 
+namespace
+{
+constexpr uint64 BANISH_MASK = uint64(1) << MECHANIC_BANISH;
+
+void AddControl(CombatTarget::ControlOn& on, Aura const* aura)
+{
+    if (!aura)
+        return;
+    int32 const left = aura->GetDuration();
+    if (!on.present)
+    {
+        on.present = true;
+        on.leftMs = left;
+    }
+    else if (on.leftMs >= 0 && (left < 0 || left > on.leftMs))
+        on.leftMs = left;
+}
+}  // namespace
+
+CombatTarget::ControlOn CombatTarget::ReadControl(Unit* unit)
+{
+    ControlOn on;
+    for (AuraType const type : {SPELL_AURA_MOD_STUN, SPELL_AURA_MOD_FEAR, SPELL_AURA_MOD_CONFUSE, SPELL_AURA_MOD_CHARM})
+        for (AuraEffect const* effect : unit->GetAuraEffectsByType(type))
+            AddControl(on, effect->GetBase());
+    for (auto const& [spellId, application] : unit->GetAppliedAuras())
+    {
+        Aura const* aura = application->GetBase();
+        SpellInfo const* info = aura->GetSpellInfo();
+        if (info->Mechanic == MECHANIC_BANISH || (info->GetAllEffectsMechanicMask() & BANISH_MASK))
+            AddControl(on, aura);
+    }
+    return on;
+}
+
+bool CombatTarget::BreakableControl(PlayerbotAI* botAI, Unit* unit)
+{
+    // The aura first; the other bots' claims only for a unit without one and a grouped bot (CF.141 (1), I-CC2, I-CC3)
+    bool const auraBreakable = unit->HasBreakableByDamageCrowdControlAura();
+    Player* const bot = botAI ? botAI->GetBot() : nullptr;
+    bool const grouped = bot && bot->GetGroup();
+    if (!ControlRules::ReadsClaims(auraBreakable, grouped))
+        return auraBreakable;
+    return ControlRules::ControlledBy(auraBreakable, grouped, GroupClaims::SeenControl(botAI, unit).breaks);
+}
+
 bool CombatTarget::RefusedForControl(PlayerbotAI* botAI, Unit* unit)
 {
     // The unit's own state first, so a free unit costs no value read
     bool const banished = unit->HasUnitState(UNIT_STATE_ISOLATED);
-    bool const breakable = !banished && unit->HasBreakableByDamageCrowdControlAura();
+    bool const breakable = !banished && BreakableControl(botAI, unit);
     if (!banished && !breakable)
         return false;
-    return EngineRules::RefusedForControl(breakable, banished, banished || AttackersValue::FreeEnemy(botAI),
-                                          !banished && Ordered(botAI, unit));
+    bool const freeEnemy = banished || AttackersValue::FreeEnemy(botAI);
+    bool const ordered = !banished && Ordered(botAI, unit);
+    // CF.154: with no free enemy the unit is still refused while the bot uses the time (a heal to give, a bandage);
+    // read only in that branch, once per update
+    bool const usesTime = ControlRules::NeedsTimeUse(breakable, banished, freeEnemy, ordered) &&
+                          botAI->GetAiObjectContext()->GetValue<bool>("uses time")->Get();
+    return EngineRules::RefusedForControl(breakable, banished, freeEnemy || usesTime, ordered);
 }

@@ -502,10 +502,6 @@ Playerbots.DropObsoleteQuests = 1
 # Auto add dungeon/raid strategies when entering the instance if implemented
 Playerbots.ApplyInstanceStrategies = 1
 
-# Enable auto avoid aoe strategy
-# Default: 1 (enabled)
-Playerbots.AutoAvoidAoe = 1
-
 # Only avoid aoe spells with a radius smaller than this value
 Playerbots.MaxAoeAvoidRadius = 15.0
 
@@ -803,6 +799,12 @@ Playerbots.DisableDeathKnightLogin = 0
 # and 8 rows plus the middle talent of the 9th row for bots from level 61 until level 71
 # Default: 0 (disabled)
 Playerbots.LimitTalentsExpansion = 0
+
+# The PvP set's margin (loadouts). A random bot that enters a battleground or arena puts on the PvP items it keeps
+# in its loadout store, slot by slot, unless an item's PvP score (resilience counted) is below this share of the worn
+# item's score; at the leave the same PvE items go back on. Nothing is created or destroyed by the swap.
+# Default: 0.85
+Playerbots.Loadout.Swap.Margin = 0.85
 
 # Configure randombot trading (0: Disabled, 1: Enabled, 2: Only Buy, 3: Only Sell)
 # Default: 1 (enabled)
@@ -2213,11 +2215,13 @@ Playerbots.Ladder.Matchmaker.TimeoutSeconds = 60
 # level cap + 1 up to the cap (71-80 at 80), grouped into the tiers of Playerbots.PvpGear.TierOrder. Below tier 12 of
 # mod-global-progression the catalogue holds only the items of its open PvP gear steps, one tier per step in the
 # steps' order, also the step items sold for tokens only (worn, never bought); the base tier is then the lowest step.
-# It keeps for every ladder bot a stored PvP loadout: one item entry per equipment slot, chosen for the bot's class
-# and spec, in the playerbots table playerbots_pvp_loadout. A missing loadout is created at the base tier at the bot's
-# login. Playerbots.PvpGear.Buy.Enable lets the bots buy upgrades; the bots wear the loadout in arenas and
-# battlegrounds (see below).
-# All loadouts are loaded with one query at startup; a login reads memory only, writes are asynchronous.
+# On a test server (an arena server, Playerbots.Ladder.Role = 2, or a lab) it keeps for every ladder bot a PvP loadout
+# in memory: one item entry per equipment slot, chosen for the bot's class and spec. A ladder bot gets one at its login
+# (the items of its stored PvP set, else the base tier), and the ladder grants it into the bot's loadout store (set 1;
+# test-only, logged) at the login, every match entry, a purchase and a pvpgear reset. Playerbots.PvpGear.Buy.Enable
+# lets the ladder bots buy upgrades there. On main a bot buys its PvP set at a PvP vendor. Every bot wears its PvP set
+# in arenas and battlegrounds and its PvE set between matches (the loadout swap); nothing is created or destroyed
+# for a match.
 # Commands: .playerbots pvpgear status | reset [season] [tier] | show <bot> | check [count] [all] | selftest |
 # stats [count] | grant <bot|all> <honor> <arena points>
 # reset starts a season: every online ladder bot gets the given tier (default Playerbots.PvpGear.BaseTier) at once, the
@@ -2271,26 +2275,6 @@ Playerbots.PvpGear.Buy.CheckIntervalMinutes = 60
 # Bots checked per world tick (1-100; the match-end checks first).
 # Default: 5
 Playerbots.PvpGear.Buy.BatchPerTick = 5
-
-# Ladder bots wear their PvP loadout in arenas and battlegrounds. When a ladder bot
-# enters an arena or a battleground, a world-thread operation creates the loadout's items and equips them; the PvE
-# items they replace go to the bags (a slot whose PvE item does not fit in the bags keeps it, logged). At the leave the
-# PvP items are destroyed and the PvE items equipped again. While the loadout is worn, the upgrade actions, the
-# level-up gear upkeep, selling and destroying leave the worn and the displaced items alone. Each swapped slot is a row
-# in the playerbots table playerbots_pvp_worn, so a crash during a match is repaired at the bot's next login (rows are
-# loaded and repaired at every start). On an arena server
-# (Playerbots.Ladder.Role = 2) the hosted ladder bots wear the loadout from login on, also between matches; a depart
-# takes it off before the members log out, so a team never leaves in PvP gear. A changed loadout (a pvpgear reset)
-# swaps the changed slots of the bots that wear it.
-
-# Ladder bots keep their PvP loadout on between matches, as on an arena server. For
-# servers that host only matches (a lab, Playerbots.ArenaOnly.Enable): the loadout goes on at the bot's login and
-# stays on, so no world-thread swap runs at every arena entry and leave. Inside a match the bot wears the same items
-# as with 0. Ignored on the main server (Playerbots.Ladder.Role = 1), where the bots wear their PvE gear between
-# matches; on an arena server (Role 2) the loadout stays on anyway. A bot that logs out keeps the loadout on (its
-# playerbots_pvp_worn rows); with this option at 0 its next login takes it off.
-# Default: 0 (the loadout comes off at every leave)
-Playerbots.PvpGear.WearBetweenMatches = 0
 
 # Hidden bot skill. Every bot gets a persistent skill 1-99 at its first login (normal distribution, mean 50,
 # sd 15, rounded and clamped, seeded from the bot's guid so a reset reproduces it), stored in the playerbots table
@@ -2486,9 +2470,9 @@ Playerbots.Tactics.Natural.Enable = 0
 # yet. With the Cc tactic enabled and known at the bot's skill (arena, battleground, open-world PvP), the strategy
 # "tactic cc" casts the bot's longest-lasting usable CC (its highest known rank; a loss of control before a root, no
 # root on a rooted target or on the moon; a healer waits while a teammate is below CriticalHealth) on the team's CC
-# target: the moon in an arena, else the strongest enemy other than its own target and the skull; the old "cc"
-# strategy's actions are
-# muted there ("pvp cc"); outside the scope, or below Cc.KnownFromSkill, "cc" acts as before. An
+# target: the moon in an arena, else the strongest enemy other than its own target and the skull; the class tables'
+# old hold actions (polymorph and the "* on cc" ones) are muted there ("pvp cc"); outside the scope, or below
+# Cc.KnownFromSkill, they act as before. An
 # ...AtSkill1 / ...AtSkill99 pair is lerped over one attribute of the bot along Playerbots.Skill.CurveExponent (with the
 # attribute defaults that is the skill; skill 0 takes the skill-99 value and passes every ...FromSkill threshold).
 # When a bot knows crowd control at all is Playerbots.Tactics.Cc.KnownFromSkill (the gate key above; 30 is the
@@ -2515,13 +2499,8 @@ Playerbots.Tactics.Natural.Enable = 0
 # line of a bot's own breaks by its Caution (Caution 100: LowHealthPct + CautiousLowHealthPct, Caution 0: minus it;
 # 0 = every bot at LowHealthPct). A cleanser (priest, paladin, shaman) that knows the Dispel tactic frees a party
 # member (itself first) from a loss of control or a root its class removes ("dispel cc on party") before its other
-# cleanses. EnsureTrinket (harness matches only): 1 gives a bot without a PvP trinket one at the fight start (after
-# the PvP gear's wear; not Human or Undead: their racial shares its cooldown) and takes it back at the end, the leave
-# or the logout (a crash: at the next login, by the item's mark), 2 withholds every bot's PvP trinket (the racial and
-# dispel fallbacks), 0 leaves the gear as it is; .playerbots tactics ensuretrinket 0|1|2 switches it on a running
-# server (the next fight start takes it).
+# cleanses.
 # Playerbots.Tactics.Avoid.CautiousLowHealthPct = 0
-# Playerbots.Tactics.Avoid.EnsureTrinket = 0
 #
 # OwnCc's own-break guards (G4c-b; 1 = on, 0 = G4b's behaviour): AoeGuardEnable mutes an area, cone or chain spell
 # whose reach (its radius + AoeGuardMarginYards) covers an enemy the bot keeps out; DotGuardEnable casts no CC that
@@ -2537,7 +2516,7 @@ Playerbots.Tactics.Natural.Enable = 0
 # Playerbots.Tactics.Avoid.DotGuardExemptClasses = 0
 # Playerbots.Tactics.Avoid.PetCallOffEnable = 0
 # Playerbots.Tactics.Avoid.ExcludeFightEnemies = 0
-# (Ranges: CautiousLowHealthPct 0-100, EnsureTrinket 0-2, the switches 0-1; larger values are capped. A class mask
+# (Ranges: CautiousLowHealthPct 0-100, the switches 0-1; larger values are capped. A class mask
 # keeps bits 0-10, other bits are dropped.)
 #
 # Interrupt (G5b; Playerbots.Tactics.Interrupt.Enable, scope All: PvE too). Off (the default), every interrupt
@@ -4103,10 +4082,6 @@ Playerbots.SpellDump = 0
 Playerbots.LogInGroupOnly = 1
 Playerbots.LogValuesPerTick = 0
 Playerbots.RandomChangeMultiplier = 1
-
-# Tell which spell is avoiding (experimental)
-# Default: 0 (disabled)
-Playerbots.TellWhenAvoidAoe = 0
 
 # Enable/Disable performance monitor
 # On by default: its timers name the cause of a slow update (Playerbots.WorldLog.StallMs). Read at startup.

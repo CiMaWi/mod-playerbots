@@ -2900,7 +2900,8 @@ void PrintPays(std::vector<SampleItem> const& items, Table const& table)
             Planner::Snapshot bot;
             bot.level = static_cast<std::uint8_t>(level);
             bot.money = static_cast<std::uint32_t>(rich ? reserve * 4 : reserve * 6 / 5);
-            Planner::Goals::Need const need = Planner::Goals::NeedFor(bot, Planner::Goals::Weights{}, reserve);
+            Planner::Goals::Need const need = Planner::Goals::NeedFor(
+                bot, Planner::Goals::Weights{}, reserve, Planner::Goals::BandEarnCopperPerMinute(bot.level));
             std::uint64_t const spendable = bot.money > reserve ? bot.money - reserve : 0;
             for (SampleItem const& item : items)
             {
@@ -3535,7 +3536,8 @@ void SearchNeedWorth()
         std::uint32_t const templatePrice = dice.Range(1, 200000);
         bool const stocked = dice.Pick(50);
         bool const use = dice.Pick(50);
-        Planner::Goals::Need const need = Planner::Goals::NeedFor(bot, weights, reserve);
+        Planner::Goals::Need const need =
+            Planner::Goals::NeedFor(bot, weights, reserve, Planner::Goals::BandEarnCopperPerMinute(bot.level));
         auto const weightAt = [&need](std::uint64_t money)
         {
             Planner::Goals::Need const at = Planner::Goals::NeedAt(need, money);
@@ -3563,7 +3565,8 @@ void SearchNeedWorth()
             std::uint64_t const before = std::min(worth, templatePrice);
             reserveDiffers += ceiling(weightAt(need.reserve), vendor) != before ? 1 : 0;
             bot.money = static_cast<std::uint32_t>(std::min<std::uint64_t>(need.reserve, 0xFFFFFFFFu));
-            Planner::Goals::Need const unknown = Planner::Goals::NeedFor(bot, weights, 0);
+            Planner::Goals::Need const unknown =
+                Planner::Goals::NeedFor(bot, weights, 0, Planner::Goals::BandEarnCopperPerMinute(bot.level));
             zeroReserveCaught += ceiling({unknown.exchange, unknown.factor}, vendor) != before ? 1 : 0;
         }
         if (!use)

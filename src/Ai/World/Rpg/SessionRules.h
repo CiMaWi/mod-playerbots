@@ -15,6 +15,7 @@
 // a checkpoint, where the order that ran has ended.
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <vector>
@@ -67,6 +68,41 @@ constexpr char const* ReasonWord(Reason reason)
 constexpr char const* KindWord(SessionKind kind)
 {
     return kind == SessionKind::Lap ? "lap" : kind == SessionKind::Fish ? "fish" : "craft";
+}
+
+constexpr std::size_t KIND_COUNT = 3;
+constexpr std::uint16_t FISHING_LINE = 356;
+
+// Economy EC2: why a kind (lap, fish, craft) gave no session, the no-session row's codes (`.claude/docs/world-log.md`).
+// Decide's own causes run in the order its checks pass a candidate (None to Weighed); of a kind's candidates the one
+// that got furthest names the kind. The craft queue's causes stand in for NotOffered on the craft kind: why the
+// queue offered no stop (GoalBuilder::ChooseSession, CraftQueue::cause)
+enum class Cause : std::uint8_t
+{
+    None,             // no lagging profession of the kind: not weighed
+    NotOffered,       // a lagging profession of the kind, and no lap, trip or stop offered for it
+    NotPossible,      // offered, not possible now (no option of the plan for it)
+    TooFar,           // possible, its walk beyond WALK_LIMIT_MINUTES
+    NoPoints,         // within the walk, no skill point expected (nodes, waters or recipes above or below the skill)
+    AtCap,            // the skill at its cap
+    Weighed,          // weighed by its rate (the chosen one, or one that lost on its rate)
+    NoRecipe,         // craft queue: nothing the path would craft now (no stretch, or a queued recipe unknown)
+    NoMaterial,       // craft queue: a material lacks, and no source of the path stands for it
+    MaterialPlanned,  // craft queue: a material lacks, and the path has a source for it (bought, gathered, ...)
+    NoTarget,         // craft queue: an enchant, and no worn piece of the bot's own takes it
+    Refused,          // craft queue: the record of a visit at the bot's present state refuses the craft
+    NoStation,        // craft queue: no station of the craft within the errand walk
+    NoWorth,          // craft queue: a craft, worth nothing to a session (for sale, another line's, no skill raised)
+    Count
+};
+
+constexpr char const* CauseWord(Cause cause)
+{
+    constexpr char const* WORDS[] = {"none",      "not_offered", "not_possible", "too_far",     "no_points",
+                                     "at_cap",    "weighed",     "no_recipe",    "no_material", "material_planned",
+                                     "no_target", "refused",     "no_station",   "no_worth"};
+    return static_cast<std::size_t>(cause) < sizeof(WORDS) / sizeof(WORDS[0]) ? WORDS[static_cast<std::size_t>(cause)]
+                                                                              : "";
 }
 
 // ---- the reference ----
@@ -189,6 +225,8 @@ struct SessionVerdict
     Reason reason{Reason::AtReference};
     std::uint32_t lag{0};  // the chosen skill's, else the largest lag seen
     double minutes{0.0};   // the working time of the session, at most SESSION_MINUTES
+    // Economy EC2: per kind (SessionKind's order) why it gave no session; a log field, read by no decision
+    std::array<Cause, KIND_COUNT> cause{};
 };
 
 // Quest orders between two sessions: two, one fewer for a bot that cares (drive from DRIVE_CARES or interested),
@@ -220,6 +258,46 @@ inline bool Lags(SkillState const& state)
 {
     std::uint32_t const lag = Lag(state.reference, state.value);
     return lag && (lag >= MIN_LAG || Due(state));
+}
+
+// The kind a held profession's session would be: a crafter's (or cook's, first aider's) a craft stop, fishing a trip,
+// a gatherer's a lap
+inline SessionKind KindOf(SkillState const& state)
+{
+    return state.crafter ? SessionKind::Craft : state.skill == FISHING_LINE ? SessionKind::Fish : SessionKind::Lap;
+}
+
+// Economy EC2: per kind, how far the candidates of the lagging professions got through Decide's checks (Cause's
+// order); a kind with a lagging profession and no candidate is NotOffered, one without None. A pass of its own beside
+// the choice, which it does not touch: the same input gives the same verdict with or without it
+inline std::array<Cause, KIND_COUNT> Causes(SessionInput const& in)
+{
+    std::array<Cause, KIND_COUNT> causes{};
+    auto const lagging = [&in](std::uint16_t line) -> SkillState const*
+    {
+        for (SkillState const& skill : in.skills)
+            if (skill.skill == line && Lags(skill))
+                return &skill;
+        return nullptr;
+    };
+    for (SkillState const& skill : in.skills)
+        if (Lags(skill))
+            causes[static_cast<std::size_t>(KindOf(skill))] = Cause::NotOffered;
+    for (Candidate const& candidate : in.candidates)
+    {
+        SkillState const* state = lagging(candidate.skill);
+        if (!state)
+            continue;
+        double const total = std::min(candidate.minutes, SESSION_MINUTES) + candidate.walkMinutes;
+        Cause const reached = !candidate.possible                               ? Cause::NotPossible
+                              : candidate.walkMinutes > WALK_LIMIT_MINUTES      ? Cause::TooFar
+                              : state->max && state->value >= state->max        ? Cause::AtCap
+                              : candidate.expectedPoints <= 0.0 || total <= 0.0 ? Cause::NoPoints
+                                                                                : Cause::Weighed;
+        Cause& kind = causes[static_cast<std::size_t>(candidate.kind)];
+        kind = std::max(kind, reached);
+    }
+    return causes;
 }
 
 // The session ahead of the next quest order: the best points per minute (walk included) among what is possible now
@@ -286,6 +364,7 @@ inline SessionVerdict Decide(SessionInput const& in)
                 verdict.reason = Due(skill) ? Reason::Due : Reason::Lag;
             }
         verdict.chosen = true;
+        verdict.cause = Causes(in);
         return verdict;
     }
     // A held profession without a reference is said so: its skill would stand for one and hide the gap (WPC29d)
@@ -294,6 +373,7 @@ inline SessionVerdict Decide(SessionInput const& in)
     verdict.reason = anyLagging     ? (anyPossible ? Reason::NoPoint : Reason::NothingPossible)
                      : unreferenced ? Reason::NoReference
                                     : Reason::AtReference;
+    verdict.cause = Causes(in);
     return verdict;
 }
 }  // namespace SessionRules

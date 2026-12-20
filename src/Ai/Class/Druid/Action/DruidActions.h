@@ -214,7 +214,6 @@ class CastEntanglingRootsCcAction : public CastCrowdControlSpellAction
 {
 public:
     CastEntanglingRootsCcAction(PlayerbotAI* botAI) : CastCrowdControlSpellAction(botAI, "entangling roots") {}
-    Value<Unit*>* GetTargetValue() override;
     std::vector<NextAction> getPrerequisites() override;
 };
 
@@ -228,7 +227,6 @@ class CastHibernateCcAction : public CastCrowdControlSpellAction
 {
 public:
     CastHibernateCcAction(PlayerbotAI* botAI) : CastCrowdControlSpellAction(botAI, "hibernate") {}
-    Value<Unit*>* GetTargetValue() override;
     std::vector<NextAction> getPrerequisites() override;
 };
 
@@ -236,7 +234,6 @@ class CastCycloneCcAction : public CastCrowdControlSpellAction
 {
 public:
     CastCycloneCcAction(PlayerbotAI* botAI) : CastCrowdControlSpellAction(botAI, "cyclone") {}
-    Value<Unit*>* GetTargetValue() override;
     std::vector<NextAction> getPrerequisites() override;
 };
 

@@ -5,6 +5,7 @@
  */
 
 #include "MageActions.h"
+#include "LeapLanding.h"
 #include "NaturalTurn.h"
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
@@ -156,7 +157,8 @@ Unit* CastFocusMagicOnPartyAction::GetTarget()
 bool CastBlinkBackAction::Execute(Event event)
 {
     Unit* target = AI_VALUE(Unit*, "current target");
-    if (!target)
+    // A leap needs a landing (FP9): refused, the next row plays
+    if (!target || !LeapLanding::Holds(bot, target, AI_VALUE2(uint32, "spell id", "blink")))
         return false;
 
     // G2a: where the bot turns naturally it turns its back on the target first and blinks once the flick is over (the

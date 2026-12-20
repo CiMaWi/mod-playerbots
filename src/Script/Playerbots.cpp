@@ -23,6 +23,7 @@
 #include "BotTraitMgr.h"
 #include "BotTravel.h"
 #include "BotWatch.h"
+#include "EarnFeed.h"
 #include "BridgeNameIndex.h"
 #include "CcTacticStrategy.h"
 #include "CombatRecord.h"
@@ -51,11 +52,15 @@
 #include "GatherLive.h"
 #include "GatherNodeMgr.h"
 #include "GlobalScript.h"
+#include "GroupPlaces.h"
 #include "GroupPurposeMgr.h"
 #include "GuildTaskMgr.h"
 #include "ItemUseIndex.h"
 #include "LabCopies.h"
 #include "LadderMgr.h"
+#include "LoadoutBuy.h"
+#include "LoadoutStore.h"
+#include "LoadoutSwap.h"
 #include "LootObjectStack.h"
 #include "MatchLog.h"
 #include "Matchmaker.h"
@@ -344,26 +349,22 @@ public:
 class PlayerbotsPlayerScript : public PlayerScript
 {
 public:
-    PlayerbotsPlayerScript() : PlayerScript("PlayerbotsPlayerScript", {
-        PLAYERHOOK_ON_LOGIN,
-        PLAYERHOOK_ON_LOAD_FROM_DB,
-        PLAYERHOOK_ON_BEFORE_LOGOUT,
-        PLAYERHOOK_ON_AFTER_UPDATE,
-        PLAYERHOOK_ON_CREATURE_KILL_CREDIT,
-        PLAYERHOOK_ON_BEFORE_PETITION_SIGN,
-        PLAYERHOOK_ON_BEFORE_CRITERIA_PROGRESS,
-        PLAYERHOOK_ON_BEFORE_ACHI_COMPLETE,
-        PLAYERHOOK_CAN_PLAYER_USE_PRIVATE_CHAT,
-        PLAYERHOOK_CAN_PLAYER_USE_GROUP_CHAT,
-        PLAYERHOOK_CAN_PLAYER_USE_GUILD_CHAT,
-        PLAYERHOOK_CAN_PLAYER_USE_CHANNEL_CHAT,
-        PLAYERHOOK_ON_GIVE_EXP,
-        PLAYERHOOK_ON_BEFORE_TELEPORT,
-        PLAYERHOOK_ON_MONEY_CHANGED,
-        PLAYERHOOK_ON_VICTIM_REWARD_AFTER,
-        PLAYERHOOK_ON_SPELL_CAST,
-        PLAYERHOOK_ON_SET_SKILL
-    }) {}
+    PlayerbotsPlayerScript()
+        : PlayerScript(
+              "PlayerbotsPlayerScript",
+              {PLAYERHOOK_ON_LOGIN, PLAYERHOOK_ON_LOAD_FROM_DB, PLAYERHOOK_ON_BEFORE_LOGOUT, PLAYERHOOK_ON_AFTER_UPDATE,
+               PLAYERHOOK_ON_CREATURE_KILL_CREDIT, PLAYERHOOK_ON_BEFORE_PETITION_SIGN,
+               PLAYERHOOK_ON_BEFORE_CRITERIA_PROGRESS, PLAYERHOOK_ON_BEFORE_ACHI_COMPLETE,
+               PLAYERHOOK_CAN_PLAYER_USE_PRIVATE_CHAT, PLAYERHOOK_CAN_PLAYER_USE_GROUP_CHAT,
+               PLAYERHOOK_CAN_PLAYER_USE_GUILD_CHAT, PLAYERHOOK_CAN_PLAYER_USE_CHANNEL_CHAT, PLAYERHOOK_ON_GIVE_EXP,
+               PLAYERHOOK_ON_BEFORE_TELEPORT, PLAYERHOOK_ON_MONEY_CHANGED, PLAYERHOOK_ON_VICTIM_REWARD_AFTER,
+               PLAYERHOOK_ON_SPELL_CAST, PLAYERHOOK_ON_SET_SKILL, PLAYERHOOK_ON_MAP_CHANGED})
+    {
+    }
+
+    // The player's map thread, every map arrival: a bot whose active talent group is not its place's queues the
+    // context swap (loadouts WLO3; the carrier of the leave's teleport and of a deferral)
+    void OnPlayerMapChanged(Player* player) override { Loadout::OnMapChanged(player); }
 
     // The player's thread, every skill line set: a bot's profession learned or lost (WR2's ProfessionHeld row)
     void OnPlayerSetSkill(Player* player, uint32 skillId, uint32 value, uint32 /*max*/, uint32 /*step*/,
@@ -394,6 +395,8 @@ public:
 
     void OnPlayerMoneyChanged(Player* player, int32& amount) override
     {
+        EarnFeed::OnMoney(player, amount);  // economy EC4: the bot's income record (O(1), bots only)
+
         // Playerbots.ArenaOnly.Enable: a test bot's money should not change outside its matches; one line per change
         // (rare), so the cause of any change shows in the log
         if (!sPlayerbotAIConfig.ArenaOnly.Enable || !amount || !sRandomPlayerbotMgr.IsRandomBot(player))
@@ -464,11 +467,9 @@ public:
 
         // G0j-b: a lab copy logged out by another path than LogoutPlayerBot, before the logout's save
         LabCopyMgr::Instance().OnLogout(player);
-
-        // G5a: Avoid.EnsureTrinket's trinket comes off before the logout's save (a dead bot: after the battleground
-        // leave's resurrect, or at its next login by the item's mark)
-        if (PlayerbotAI* const ensuredAI = GET_PLAYERBOT_AI(player))
-            CcRestoreTrinket(ensuredAI);
+        LoadoutStore::OnLogout(player);  // WLO4: its stored Items are freed, their rows stay
+        // WLO6b: its PvP buy picks are dropped
+        Loadout::ForgetBuyPick(player->GetGUID().GetCounter());
     }
 
     void OnPlayerCreatureKillCredit(Player* player, Creature* killed) override
@@ -557,6 +558,8 @@ public:
         }
         else
         {
+            // A watcher's health and power as the mirror set them, after the regeneration of this update
+            BotWatch::HoldVitals(player);
             // G0e: a traced real player (or the headless test player) is sampled after its update
             if (NaturalTrace::Any())
                 NaturalTrace::Sample(player);
@@ -887,10 +890,12 @@ public:
         AssemblyMgr::Instance().Load();
         FriendMgr::Instance().Load();  // The bots' friendships (WS11a): one query, before any bot logs in
         BotStores::RegisterForget("friendship", [](uint32 guid) { FriendMgr::Instance().ForgetBot(guid); });
-        PvpGearMgr::Instance().Load();  // Catalogue from the PvP vendors, one query for all loadouts
+        PvpGearMgr::Instance().Load();  // Catalogue from the PvP vendors (the loadouts are memory only)
+        LoadoutStore::Load();  // The loadout store (WLO4): one query, before any bot logs in; registers its forget
         BotStores::RegisterForget("pvp gear", [](uint32 guid) { PvpGearMgr::Instance().ForgetBot(guid); });
         Awareness::LoadGraveSides();  // AW38a: which side may use each grave, one query before any bot dies
         BotProfessionMgr::instance().Load();  // One query for all rows, before any bot logs in; registers its forget
+        EarnFeed::Load();                     // The bots' income records (economy EC4): the same
         // The shipped travel graph loads on its own thread and never delays the world; IsReady() tells users
         // Route searches run on the route service's own workers; it refuses requests until the graph is ready
         if (sPlayerbotAIConfig.Enabled)
@@ -932,6 +937,8 @@ public:
             TimeHookCall("WorldHook PendingLogins", [] { PlayerbotHolder::UpdatePendingLogins(); });
             // Per-bot packet queues, world thread only
             TimeHookCall("WorldHook UpdateSessions", [] { sRandomPlayerbotMgr.UpdateSessions(); });
+            // Where each grouped player is (map chunks MC35): every map has finished, none runs until the next tick
+            TimeHookCall("WorldHook GroupPlaces", [] { GroupPlaces::Update(); });
             // Headless test player; returns at once when there is none
             TimeHookCall("WorldHook TestPlayer", [diff] { TestPlayerMgr::Instance().Update(diff); });
             // The watch (questing WQ53); returns at once while no bot is watched
@@ -963,6 +970,8 @@ public:
             TimeHookCall("WorldHook QuestGroup", [] { QuestGroupBoard::Instance().Update(); });
             // The bots' friendships: a pass over the groups every group sample, a write every FlushSeconds
             TimeHookCall("WorldHook Friends", [diff] { FriendMgr::Instance().Update(diff); });
+            // Loadouts WLO6b: the PvP buy picks, every online random bot once per 300 s, a few per tick
+            TimeHookCall("WorldHook LoadoutBuy", [diff] { Loadout::UpdateBuyPicks(diff); });
             // The dungeon catalogue's provisions places: once, when the indexes are built; afterwards one bool
             TimeHookCall("WorldHook DungeonCatalog", [] { DungeonCatalog::TryResolve(); });
             // Opt-in; bot arena team rosters, every UpdateSeconds
@@ -1074,18 +1083,18 @@ public:
         BotProfileMgr::QueueMatchEnd(bg);  // Map thread: the bots' skill growth (Playerbots.Skill.Growth.Enable)
     }
 
-    // Map thread: a ladder bot puts its PvP loadout on (queued to the world thread)
-    void OnBattlegroundAddPlayer(Battleground* /*bg*/, Player* player) override { PvpGearMgr::QueueWear(player); }
+    // Map thread: the PvP build and set go on (queued to the world thread)
+    void OnBattlegroundAddPlayer(Battleground* /*bg*/, Player* player) override
+    {
+        PvpGearMgr::QueueGrant(player);  // loadouts WLO7: a ladder bot's set 1 on a test server, before the swap
+        Loadout::QueueConverge(player);  // loadouts WLO3: the PvP build and set, before the gates open
+    }
 
-    // Map thread: the loadout comes off and the PvE gear back on (queued to the world thread)
+    // Map thread: the PvE build and set come back (queued to the world thread)
     void OnBattlegroundRemovePlayerAtLeave(Battleground* bg, Player* player) override
     {
-        MatchLog::OnLeave(bg, player);  // Map thread: an arena bot stops counting and keeps its casts
-        // G5a: Avoid.EnsureTrinket's trinket comes off (the leave has resurrected a dead bot) before PvP gear's unwear
-        if (PlayerbotAI* const botAI = GET_PLAYERBOT_AI(player))
-            CcRestoreTrinket(botAI);
-
-        PvpGearMgr::QueueUnwear(player);
+        MatchLog::OnLeave(bg, player);   // Map thread: an arena bot stops counting and keeps its casts
+        Loadout::QueueConverge(player);  // loadouts WLO3: the PvE build (the map arrival after the teleport carries it)
     }
 };
 

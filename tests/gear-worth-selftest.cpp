@@ -374,7 +374,8 @@ AuctionRules::CopperWeight MedianWeight(std::uint32_t level)
     bot.money = static_cast<std::uint64_t>(MEDIAN_MONEY[band]);
     Planner::Goals::Weights const weights{};
     Planner::Goals::Need const need =
-        Planner::Goals::NeedFor(bot, weights, static_cast<std::uint64_t>(MEDIAN_RESERVE[band]));
+        Planner::Goals::NeedFor(bot, weights, static_cast<std::uint64_t>(MEDIAN_RESERVE[band]),
+                                Planner::Goals::BandEarnCopperPerMinute(bot.level));
     return {need.exchange, need.factor};
 }
 
