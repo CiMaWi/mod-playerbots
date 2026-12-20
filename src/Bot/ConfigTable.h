@@ -204,7 +204,7 @@ std::string ConfigRowLine(ConfigFamily<Struct> const& family, ConfigRow<Struct> 
 
 // Does the family know the key: it starts with the family's prefix and a row (a retired row too: old configs may still
 // set it) or a code tail names the rest. A family named by a full key (no trailing dot) holds that key only: a longer
-// key with the same start is a live sibling (Playerbots.PvpGear.Wear, Playerbots.PvpGear.WearBetweenMatches). A code
+// key with the same start is a live sibling (Playerbots.Population.Retire.DryRun, ...Retire.TestTarget). A code
 // tail is a key part that code outside the table still reads; one ending in a dot covers every key below it (Corr.).
 template <typename Struct>
 bool KnowsConfigKey(ConfigFamily<Struct> const& family, std::string const& key,

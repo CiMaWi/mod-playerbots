@@ -85,6 +85,7 @@ struct BackMove
 struct BackPlan
 {
     std::vector<BackMove> moves;
+    std::vector<uint8_t> unmark;  // stale set-3 markers (BackOfRows): their rows go first
 };
 
 // The per-slot rule: a usable PvP item goes on unless it scores below the worn item's score (at least 0) times margin;

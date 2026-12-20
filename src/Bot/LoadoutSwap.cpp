@@ -29,7 +29,6 @@
 #include "PlayerbotOperation.h"
 #include "PlayerbotWorldThreadProcessor.h"
 #include "Playerbots.h"
-#include "PvpGearMgr.h"
 #include "RandomPlayerbotMgr.h"
 #include "StatsWeightCalculator.h"
 
@@ -37,8 +36,8 @@ namespace Loadout
 {
 namespace
 {
-// The world-thread operation the hooks queue (as PvpGearWearOperation): the bot is found also while it is between
-// maps; Converge decides with what it finds then
+// The world-thread operation the hooks queue: the bot is found also while it is between maps; Converge decides with
+// what it finds then
 class LoadoutSwapOperation : public PlayerbotOperation
 {
 public:
@@ -149,6 +148,8 @@ LoadoutRules::BackRows RowsOf(Player* bot)
         uint32 const marked = LoadoutStore::RowItem(bot, LoadoutStoreRules::PVP_WORN_SET, slot);
         if (worn && marked && worn->GetGUID().GetCounter() == marked)
             rows.marked[slot] = marked;
+        else if (marked)
+            rows.staleMark[slot] = true;
 
         if (LoadoutStore::StoredItem(bot, LoadoutStoreRules::PVE_SET, slot))
             rows.pve[slot] = LoadoutStore::RowItem(bot, LoadoutStoreRules::PVE_SET, slot);
@@ -189,6 +190,9 @@ GearDone RunSteps(Player* bot, std::vector<LoadoutRules::GearStep> const& steps,
                 break;
             case LoadoutRules::GearOp::PutOn:
                 refusal = LoadoutStore::Restore(bot, step.set, step.key, step.slot, &batch);
+                break;
+            case LoadoutRules::GearOp::Unmark:
+                refusal = LoadoutStore::Unmark(bot, step.slot, &batch);
                 break;
             default:
                 refusal = LoadoutStore::Mark(bot, step.slot, &batch);
@@ -261,7 +265,7 @@ uint8_t WantedGroup(Player* bot) { return LoadoutRules::WantedGroup(OnPvpMap(bot
 
 bool WearsPvpSet(Player const* bot) { return bot && LoadoutStore::WearsPvpSet(bot->GetGUID().GetCounter()); }
 
-bool GearUpkeepHeld(Player const* bot) { return PvpGearMgr::Instance().IsWorn(bot) || WearsPvpSet(bot); }
+bool GearUpkeepHeld(Player const* bot) { return WearsPvpSet(bot); }
 
 bool OwnsBuild(Player* bot)
 {

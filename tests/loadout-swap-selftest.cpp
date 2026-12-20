@@ -1142,6 +1142,8 @@ bool FakeStep(FakeStore& f, LoadoutRules::GearStep const& step)
                 return false;
             f.rows[{LoadoutStoreRules::PVP_WORN_SET, step.slot}] = f.worn[step.slot];
             return true;
+        case GearOp::Unmark:
+            return f.rows.erase({LoadoutStoreRules::PVP_WORN_SET, step.slot}) != 0;
         default:
             return true;  // Activate: the talent group, no item
     }
@@ -1185,6 +1187,8 @@ LoadoutRules::BackRows FakeRows(FakeStore const& f)
         auto const mark = f.rows.find({LoadoutStoreRules::PVP_WORN_SET, slot});
         if (mark != f.rows.end() && f.worn[slot].guid == mark->second.guid)
             rows.marked[slot] = mark->second.guid;
+        else if (mark != f.rows.end())
+            rows.staleMark[slot] = true;
         auto const pve = f.rows.find({LoadoutStoreRules::PVE_SET, slot});
         if (pve != f.rows.end())
             rows.pve[slot] = pve->second.guid;
@@ -1362,6 +1366,41 @@ void CrossedRestart()
           "the way back: the two-hander off, the PvE group, both PvE hands on");
 }
 
+// WLO8 (WLO5b review finding 2): a set-3 marker whose item is not worn on its slot (a refused primitive, a crash) is
+// dropped by the way back, so WearsPvpSet and the gear upkeep's gate clear; the slot's displaced PvE item comes back
+void StaleMarkers()
+{
+    constexpr uint8_t SWAP_HEAD = 0;
+    constexpr uint8_t SWAP_CHEST = 4;
+    FakeStore f;
+    SwapItem pvp;
+    pvp.guid = 5;
+    pvp.entry = 5;
+    SwapItem pve = pvp;
+    pve.guid = 6;
+    pve.entry = 6;
+    SwapItem other = pvp;
+    other.guid = 7;
+    other.entry = 7;
+    // head: the marker names 5, the slot is empty and 6 waits in set 2; chest: the marker names 5, 7 is worn there
+    f.rows[{LoadoutStoreRules::PVP_WORN_SET, SWAP_HEAD}] = pvp;
+    f.rows[{LoadoutStoreRules::PVE_SET, SWAP_HEAD}] = pve;
+    f.rows[{LoadoutStoreRules::PVP_WORN_SET, SWAP_CHEST}] = pvp;
+    f.worn[SWAP_CHEST] = other;
+    Check(FakeWears(f), "stale markers: the rows say the PvP set is worn");
+    LoadoutRules::BackPlan const back = LoadoutRules::BackOfRows(FakeRows(f), LoadoutRules::BackPlan());
+    Check(back.unmark.size() == 2 && back.unmark[0] == SWAP_HEAD && back.unmark[1] == SWAP_CHEST,
+          "stale markers: both are dropped by the way back");
+    std::vector<LoadoutRules::GearStep> const steps = LoadoutRules::LeaveSteps(back);
+    Check(!steps.empty() && steps[0].op == LoadoutRules::GearOp::Unmark, "stale markers: their rows go first");
+    Check(FakeRun(f, steps) == 0, "stale markers: the way back runs");
+    Check(!FakeWears(f), "stale markers: no row of set 2 or 3 is left (the gate opens)");
+    Check(f.worn[SWAP_HEAD].guid == pve.guid && f.worn[SWAP_CHEST].guid == other.guid,
+          "stale markers: the PvE item is back on the head, the chest keeps its item");
+    Check(LoadoutRules::BackOfRows(FakeRows(f), LoadoutRules::BackPlan()).unmark.empty(),
+          "stale markers: a second way back finds none");
+}
+
 void SearchStepsAll()
 {
     StepCounters sum;
@@ -1396,6 +1435,7 @@ int main()
     SearchAll();
     GearDecision();
     CrossedRestart();
+    StaleMarkers();
     SearchStepsAll();
     std::cout << "loadout-swap: " << passed << " passed, " << failed << " failed\n";
     return failed ? 1 : 0;

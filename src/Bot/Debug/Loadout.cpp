@@ -877,9 +877,9 @@ bool HandleCommand(ChatHandler* handler, char const* args)
         Usage(handler);
         return false;
     }
-    // WLO4's test verbs move or delete a bot's items, WLO5b's trip keeps test snapshots: only on a lab (the gate of
-    // lab copies)
-    bool const moves = verb == "store" || verb == "restore" || verb == "mark" || verb == "unmark";
+    // WLO4's test verbs move or delete a bot's items, WLO5b's trip keeps test snapshots and the forced swap moves its
+    // gear (WLO8): only on a lab (the gate of lab copies)
+    bool const moves = verb == "store" || verb == "restore" || verb == "mark" || verb == "unmark" || verb == "swap";
     bool const bagMoves = verb == "take" || verb == "bag";
     if ((moves || bagMoves || verb == "delete" || verb == "trip") && !LabCopyMgr::IsLabServer())
     {

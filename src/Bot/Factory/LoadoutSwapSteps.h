@@ -50,6 +50,7 @@ enum class GearOp : uint8_t
     TakeOff,   // LoadoutStore::Store(slot -> set, key)
     PutOn,     // LoadoutStore::Restore(set, key -> slot)
     Mark,      // LoadoutStore::Mark(slot): a PvP item is worn there
+    Unmark,    // LoadoutStore::Unmark(slot): the way back drops a stale marker (its item is not worn there)
     Activate,  // the way back: the PvE talent group is activated here (between the take-offs and the put-ons)
 };
 
@@ -81,12 +82,16 @@ inline std::vector<GearStep> EnterSteps(SwapPlan const& plan)
     return steps;
 }
 
-// The PvE set comes back: every PvP item off (its marker goes with it), the PvE group activated, then every PvE item
-// on. The core judges a PvE weapon by the group it belongs to (dual wield, Titan's Grip: CanEquipItem), and the
-// activation finds no PvP off hand it would have to unequip into the bags (Player::AutoUnequipOffhandIfNeed)
+// The PvE set comes back: the stale markers dropped, every PvP item off (its marker goes with it), the PvE group
+// activated, then every PvE item on. The core judges a PvE weapon by the group it belongs to (dual wield, Titan's Grip:
+// CanEquipItem), and the activation finds no PvP off hand it would have to unequip into the bags
+// (Player::AutoUnequipOffhandIfNeed)
 inline std::vector<GearStep> LeaveSteps(BackPlan const& back)
 {
     std::vector<GearStep> steps;
+    for (uint8_t slot : back.unmark)
+        steps.push_back({GearOp::Unmark, slot, LoadoutStoreRules::PVP_WORN_SET, slot});
+
     for (BackMove const& move : back.moves)
         if (move.key != SWAP_NONE)
             steps.push_back({GearOp::TakeOff, move.wear, LoadoutStoreRules::PVP_SET, move.key});
@@ -100,10 +105,12 @@ inline std::vector<GearStep> LeaveSteps(BackPlan const& back)
 }
 
 // What the store's rows say while the PvP set is worn, per slot: the marked PvP item worn there (set 3), the PvE item
-// it displaced (set 2, key = slot), and which PvP keys still hold an item (set 1)
+// it displaced (set 2, key = slot), which PvP keys still hold an item (set 1), and the stale markers (a set-3 row whose
+// item is not worn on its slot: a refused take-off or put-on, a crash; WearsPvpSet would hold on them for good)
 struct BackRows
 {
     std::array<uint64_t, SWAP_SLOTS> marked{};
+    std::array<bool, SWAP_SLOTS> staleMark{};
     std::array<uint64_t, SWAP_SLOTS> pve{};
     std::array<bool, SWAP_SLOTS> keyHeld{};
 };
@@ -125,16 +132,19 @@ inline uint8_t PairPartner(uint8_t slot)
     }
 }
 
-// The way back from the rows: every slot with a marker or a displaced PvE item. A worn PvP item returns under the key
-// the executed plan took it from (`executed`: PlanBack of it, matched by slot and item); without it (a restart) under
-// its worn slot's key, or the pair partner's when that key holds a PvP item that stayed off (a crossed put-on of
-// one item). Two crossed items both worn return straight: the pair rule puts the same items on the same slots again
-// (the straight order wins its ties), so only the keys' order differs
+// The way back from the rows: every slot with a marker or a displaced PvE item; a stale marker is dropped. A worn PvP
+// item returns under the key the executed plan took it from (`executed`: PlanBack of it, matched by slot and item);
+// without it (a restart) under its worn slot's key, or the pair partner's when that key holds a PvP item that stayed
+// off (a crossed put-on of one item). Two crossed items both worn return straight: the pair rule puts the same items on
+// the same slots again (the straight order wins its ties), so only the keys' order differs
 inline BackPlan BackOfRows(BackRows const& rows, BackPlan const& executed)
 {
     BackPlan back;
     for (uint8_t slot = 0; slot < SWAP_SLOTS; ++slot)
     {
+        if (rows.staleMark[slot])
+            back.unmark.push_back(slot);
+
         if (!rows.marked[slot] && !rows.pve[slot])
             continue;
 

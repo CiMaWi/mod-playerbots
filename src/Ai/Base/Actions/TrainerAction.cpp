@@ -360,7 +360,7 @@ bool BisGearAction::Execute(Event event)
         return false;
     }
 
-    // Wearing its PvP loadout (PvpGearWear.cpp): the bags hold the displaced PvE gear, which bis would destroy
+    // Wearing its PvP set (the loadout swap): bis would replace the worn PvP items and the store's markers
     if (Loadout::GearUpkeepHeld(bot))
     {
         botAI->TellError(PlayerbotTextMgr::instance().GetBotTextOrDefault(

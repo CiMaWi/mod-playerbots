@@ -1754,9 +1754,9 @@ Item* CcWornPvpTrinket(Player* bot)
     return nullptr;
 }
 
-bool CcTrinketReady(Player* bot, CcBotState const& state)
+bool CcTrinketReady(Player* bot, CcBotState const& /*state*/)
 {
-    if (state.TrinketWithheld || bot->HasSpellCooldown(SPELL_PVP_TRINKET))
+    if (bot->HasSpellCooldown(SPELL_PVP_TRINKET))
         return false;
 
     Item* const item = CcWornPvpTrinket(bot);
@@ -1879,28 +1879,6 @@ void CcRefreshDispelPick(PlayerbotAI* botAI, CcBotState& state, uint32 nowMs)
     }
 }
 
-// The PvP trinkets of the item store (Avoid.EnsureTrinket's supply), the highest item level first; built once, on
-// the world thread at the first harness match start that asks
-std::vector<uint32> const& CcPvpTrinketItems()
-{
-    static std::vector<uint32> const items = []()
-    {
-        std::vector<std::pair<uint32, uint32>> found;
-        for (auto const& [id, proto] : *sObjectMgr->GetItemTemplateStore())
-        {
-            if (proto.InventoryType == INVTYPE_TRINKET && CcIsPvpTrinket(&proto))
-                found.emplace_back(proto.ItemLevel, id);
-        }
-
-        std::sort(found.begin(), found.end(), std::greater<>());
-        std::vector<uint32> ids;
-        for (auto const& entry : found)
-            ids.push_back(entry.second);
-
-        return ids;
-    }();
-    return items;
-}
 }  // namespace
 
 bool CcIsPvpTrinket(ItemTemplate const* proto)
@@ -2010,178 +1988,6 @@ Unit* CcDispelPick(PlayerbotAI* botAI)
 
     Unit* const unit = botAI->GetUnit(state.DispelTarget);
     return unit && unit->IsInWorld() && unit->IsAlive() ? unit : nullptr;
-}
-
-namespace
-{
-// The given trinket goes, the item it replaced back into its slot when that is free (the restore, the login cleanup;
-// as Player::SwapItem moves an item from a bag into an equipment slot, no combat check: the bot's own item)
-void CcPutBackTrinket(Player* bot, Item* given, Item* replaced, uint8 slot)
-{
-    if (given)
-        bot->DestroyItem(given->GetBagSlot(), given->GetSlot(), true);
-
-    if (!replaced || replaced->IsEquipped() || slot >= EQUIPMENT_SLOT_END ||
-        bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot))
-        return;
-
-    bot->RemoveItem(replaced->GetBagSlot(), replaced->GetSlot(), true);
-    bot->EquipItem((static_cast<uint16>(INVENTORY_SLOT_BAG_0) << 8) | slot, replaced, true);
-}
-
-// A trinket Avoid.EnsureTrinket gave (CcEnsureTrinket's mark: a PvP trinket whose creator is the bot itself)
-bool CcEnsuredMark(Player* bot, Item* item)
-{
-    return item && CcIsPvpTrinket(item->GetTemplate()) && item->GetGuidValue(ITEM_FIELD_CREATOR) == bot->GetGUID();
-}
-}  // namespace
-
-bool CcEnsureTrinket(PlayerbotAI* botAI, uint32 mode)
-{
-    CcRestoreTrinket(botAI);  // a leftover of an earlier match
-    CcBotState& state = botAI->GetTactics().GetCcState();
-    if (mode == 2)
-    {
-        state.TrinketWithheld = true;
-        return false;
-    }
-
-    // A dead bot's leftover (restored once it is alive) keeps its slot
-    Player* const bot = botAI->GetBot();
-    if (mode != 1 || !bot->IsAlive() || !state.EnsuredTrinket.IsEmpty() || CcWornPvpTrinket(bot) ||
-        bot->getRace() == RACE_HUMAN || bot->getRace() == RACE_UNDEAD_PLAYER)
-        return false;
-
-    // The highest item level the bot can wear and use (G5a review: level, class, race, faction; none that needs a
-    // reputation or an honor rank, which CanUseItem(ItemTemplate) does not test)
-    uint32 itemId = 0;
-    for (uint32 const id : CcPvpTrinketItems())
-    {
-        ItemTemplate const* const proto = sObjectMgr->GetItemTemplate(id);
-        if (proto && proto->RequiredLevel <= bot->GetLevel() && !proto->RequiredReputationFaction &&
-            !proto->RequiredHonorRank && bot->CanUseItem(proto) == EQUIP_ERR_OK)
-        {
-            itemId = id;
-            break;
-        }
-    }
-
-    if (!itemId)
-    {
-        LOG_DEBUG("playerbots", "Avoid.EnsureTrinket: no PvP trinket {} can wear", bot->GetName());
-        return false;
-    }
-
-    // G5a review: PvP gear's wear (at the arena entry, before this) tracks its loadout items by slot; a slot without
-    // one is taken first (CcEnsureTrinketSlot), a tracked item comes back before PvP gear looks again (the leave)
-    PvpGearMgr const& gear = PvpGearMgr::Instance();
-    Item* const first = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_TRINKET1);
-    Item* const second = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_TRINKET2);
-    uint8 const slot = CcEnsureTrinketSlot(!first, gear.IsWornItem(bot, first), !second, gear.IsWornItem(bot, second))
-                           ? EQUIPMENT_SLOT_TRINKET2
-                           : EQUIPMENT_SLOT_TRINKET1;
-    Item* const old = slot == EQUIPMENT_SLOT_TRINKET1 ? first : second;
-    if (old)
-    {
-        ItemPosCountVec dest;
-        if (bot->CanStoreItem(NULL_BAG, NULL_SLOT, dest, old, false) != EQUIP_ERR_OK)
-        {
-            LOG_DEBUG("playerbots", "Avoid.EnsureTrinket: {} has no bag room for its trinket", bot->GetName());
-            return false;
-        }
-
-        state.EnsuredReplaced = old->GetGUID();
-        bot->RemoveItem(INVENTORY_SLOT_BAG_0, slot, true);
-        bot->StoreItem(dest, old, true);
-    }
-
-    state.EnsuredSlot = slot;
-    Item* const given = bot->EquipNewItem((static_cast<uint16>(INVENTORY_SLOT_BAG_0) << 8) | slot, itemId, true);
-    if (!given)
-    {
-        CcRestoreTrinket(botAI);
-        return false;
-    }
-
-    // The mark a save keeps (a crash, a save before the restore): CcCleanEnsuredTrinket finds it at the login. The
-    // creator is the bot (no PvP trinket is crafted), the gift creator field holds the replaced item's guid (no gift
-    // flag: nothing reads it as a gift)
-    given->SetGuidValue(ITEM_FIELD_CREATOR, bot->GetGUID());
-    given->SetGuidValue(ITEM_FIELD_GIFTCREATOR,
-                        ObjectGuid::Create<HighGuid::Player>(old ? old->GetGUID().GetCounter() : 0));
-    // The equip cooldown (30 s, Player::ApplyEquipCooldown; the arena entry's cooldown reset ran before it): the
-    // trinket is ready at the fight start
-    bot->RemoveSpellCooldown(SPELL_PVP_TRINKET, true);
-    state.EnsuredTrinket = given->GetGUID();
-    LOG_DEBUG("playerbots", "Avoid.EnsureTrinket: {} wears {} ({}) for the match in slot {}", bot->GetName(),
-              given->GetTemplate()->Name1, itemId, slot);
-    return true;
-}
-
-void CcRestoreTrinket(PlayerbotAI* botAI)
-{
-    CcBotState& state = botAI->GetTactics().GetCcState();
-    state.TrinketWithheld = false;
-    if (state.EnsuredTrinket.IsEmpty() && state.EnsuredReplaced.IsEmpty())
-        return;
-
-    // An item equipped by a dead player misses its stats (Player::EquipItem): a later call (the battleground leave
-    // resurrects first; the logout's save keeps the mark for the login)
-    Player* const bot = botAI->GetBot();
-    if (!bot->IsAlive())
-        return;
-
-    CcPutBackTrinket(bot, bot->GetItemByGuid(state.EnsuredTrinket), bot->GetItemByGuid(state.EnsuredReplaced),
-                     state.EnsuredSlot);
-    state.EnsuredTrinket.Clear();
-    state.EnsuredReplaced.Clear();
-}
-
-void CcCleanEnsuredTrinket(PlayerbotAI* botAI)
-{
-    // The trinket slots, the backpack and the bags (once per login, about a hundred slots)
-    Player* const bot = botAI->GetBot();
-    std::vector<Item*> marked;
-    auto const look = [&](Item* item)
-    {
-        if (CcEnsuredMark(bot, item))
-            marked.push_back(item);
-    };
-    look(bot->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_TRINKET1));
-    look(bot->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_TRINKET2));
-    for (uint8 slot = INVENTORY_SLOT_ITEM_START; slot < INVENTORY_SLOT_ITEM_END; ++slot)
-        look(bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot));
-
-    for (uint8 bagSlot = INVENTORY_SLOT_BAG_START; bagSlot < INVENTORY_SLOT_BAG_END; ++bagSlot)
-    {
-        Bag* const bag = bot->GetBagByPos(bagSlot);
-        for (uint32 slot = 0; bag && slot < bag->GetBagSize(); ++slot)
-            look(bag->GetItemByPos(static_cast<uint8>(slot)));
-    }
-
-    // Each goes through the restore; a dead bot keeps the first one in its state until it is alive
-    CcBotState& state = botAI->GetTactics().GetCcState();
-    for (Item* const given : marked)
-    {
-        uint32 const replacedCounter = given->GetGuidValue(ITEM_FIELD_GIFTCREATOR).GetCounter();
-        Item* const replaced =
-            replacedCounter ? bot->GetItemByGuid(ObjectGuid::Create<HighGuid::Item>(replacedCounter)) : nullptr;
-        uint8 slot = given->IsEquipped() ? given->GetSlot() : static_cast<uint8>(EQUIPMENT_SLOT_END);
-        for (uint8 const trinketSlot : {EQUIPMENT_SLOT_TRINKET1, EQUIPMENT_SLOT_TRINKET2})
-        {
-            if (slot == EQUIPMENT_SLOT_END && !bot->GetItemByPos(INVENTORY_SLOT_BAG_0, trinketSlot))
-                slot = trinketSlot;
-        }
-
-        LOG_INFO("playerbots", "Avoid.EnsureTrinket: {} logs in with a match's trinket {} (slot {}), item {} back",
-                 bot->GetName(), given->GetEntry(), slot, replaced ? replaced->GetEntry() : 0);
-        state.EnsuredTrinket = given->GetGUID();
-        state.EnsuredReplaced = replaced ? replaced->GetGUID() : ObjectGuid::Empty;
-        state.EnsuredSlot = slot;
-        CcRestoreTrinket(botAI);
-        if (!state.EnsuredTrinket.IsEmpty())
-            break;
-    }
 }
 
 float TacticTrinketMultiplier::GetValue(Action* action)
@@ -2298,8 +2104,7 @@ bool PvpTrinketAction::isUseful() { return CcBreakAnswer(botAI) == CcBreaker::Tr
 
 bool PvpTrinketAction::Execute(Event /*event*/)
 {
-    CcBotState& state = botAI->GetTactics().GetCcState();
-    Item* const item = state.TrinketWithheld ? nullptr : CcWornPvpTrinket(bot);
+    Item* const item = CcWornPvpTrinket(bot);
     if (!item)
         return false;
 

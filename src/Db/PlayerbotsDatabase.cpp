@@ -228,21 +228,6 @@ void PlayerbotsDatabaseConnection::DoPrepareStatements()
                      "REPLACE INTO playerbots_ladder_roster (guid, team_id, state) VALUES (?, ?, ?)", CONNECTION_ASYNC);
     PrepareStatement(PLAYERBOTS_DEL_LADDER_ROSTER_TEAM, "DELETE FROM playerbots_ladder_roster WHERE team_id = ?",
                      CONNECTION_ASYNC);
-    PrepareStatement(PLAYERBOTS_SEL_PVP_LOADOUT_ALL,
-                     "SELECT guid, slot, item_entry, tier, season, bought_at FROM playerbots_pvp_loadout",
-                     CONNECTION_SYNCH);
-    PrepareStatement(PLAYERBOTS_REP_PVP_LOADOUT,
-                     "REPLACE INTO playerbots_pvp_loadout (guid, slot, item_entry, tier, season, bought_at) "
-                     "VALUES (?, ?, ?, ?, ?, ?)",
-                     CONNECTION_ASYNC);
-    PrepareStatement(PLAYERBOTS_DEL_PVP_LOADOUT, "DELETE FROM playerbots_pvp_loadout WHERE guid = ?", CONNECTION_ASYNC);
-    PrepareStatement(PLAYERBOTS_DEL_PVP_LOADOUT_ALL, "DELETE FROM playerbots_pvp_loadout", CONNECTION_ASYNC);
-    PrepareStatement(PLAYERBOTS_SEL_PVP_WORN_ALL,
-                     "SELECT guid, slot, pvp_item_guid, pve_item_guid FROM playerbots_pvp_worn", CONNECTION_SYNCH);
-    PrepareStatement(PLAYERBOTS_REP_PVP_WORN,
-                     "REPLACE INTO playerbots_pvp_worn (guid, slot, pvp_item_guid, pve_item_guid) VALUES (?, ?, ?, ?)",
-                     CONNECTION_ASYNC);
-    PrepareStatement(PLAYERBOTS_DEL_PVP_WORN, "DELETE FROM playerbots_pvp_worn WHERE guid = ?", CONNECTION_ASYNC);
     PrepareStatement(PLAYERBOTS_SEL_LOADOUT_STORE_ALL,
                      "SELECT guid, set_no, slot, item_guid FROM playerbots_loadout_store", CONNECTION_SYNCH);
     PrepareStatement(PLAYERBOTS_REP_LOADOUT_STORE,
