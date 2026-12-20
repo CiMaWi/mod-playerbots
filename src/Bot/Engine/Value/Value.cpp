@@ -7,6 +7,8 @@
 #include "Value.h"
 #include "PerfMonitor.h"
 #include "Playerbots.h"
+#include "StepKeptValue.h"
+#include "TestConstraints.h"
 #include "Timer.h"
 
 UnitCalculatedValue::UnitCalculatedValue(PlayerbotAI* botAI, std::string const name, int32 checkInterval)
@@ -160,3 +162,27 @@ Unit* UnitManualSetValue::Get()
         return value;
     return nullptr;
 }
+
+bool StepStamp::Shadowed(PlayerbotAI* botAI) { return botAI && TestConstraints::ValueShadow(botAI->testConstraints); }
+
+void StepStamp::NoteDiffers(PlayerbotAI* botAI, std::string const& name, std::string const& kept,
+                            std::string const& fresh)
+{
+    Player* bot = botAI ? botAI->GetBot() : nullptr;
+    LOG_INFO("playerbots", "[Route] {} [ValueShadow] {} differs: kept {} fresh {}", bot ? bot->GetName() : "?", name,
+             kept, fresh);
+}
+
+std::string StepStamp::Describe(GuidVector const& guids)
+{
+    std::string out = "[";
+    for (ObjectGuid const& guid : guids)
+    {
+        if (out.size() > 1)
+            out += ' ';
+        out += std::to_string(guid.GetRawValue());
+    }
+    return out + "]";
+}
+
+std::string StepStamp::Describe(Unit* unit) { return unit ? std::to_string(unit->GetGUID().GetRawValue()) : "none"; }

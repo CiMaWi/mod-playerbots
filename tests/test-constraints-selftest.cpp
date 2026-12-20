@@ -481,6 +481,12 @@ bool RowWorks(Row const& row)
         return untouched && FirstFight(FIRSTFIGHT) && FirstFight(HOLD | FIRSTFIGHT) && !FirstFight(0) &&
                !FirstFight(STATES & ~FIRSTFIGHT) && !FirstFight(HOLD) && (FIRSTFIGHT & HOLD) == 0 &&
                !EndsStatus(0, FIRSTFIGHT);
+    // Only value_shadow makes the step-kept values compute at every read (logic cost LG6): nothing on the bot changes,
+    // the hold never sets it, it ends no status
+    if (name == "value_shadow")
+        return untouched && ValueShadow(VALUESHADOW) && ValueShadow(HOLD | VALUESHADOW) && !ValueShadow(0) &&
+               !ValueShadow(STATES & ~VALUESHADOW) && !ValueShadow(HOLD) && (VALUESHADOW & HOLD) == 0 &&
+               !EndsStatus(0, VALUESHADOW);
     // Only quickorder quickens the bot's field orders (questing-4 QU55): nothing on the bot changes, the hold never
     // sets it, it ends no status
     if (name == "quickorder")
@@ -604,7 +610,7 @@ void TestTable()
               "shortgiveup, walkflush, casttrace, anypath, shortavoid, agedeath, passive, nofactory, "
               "freewalk, often, noprofession, ghoststall, slowplan, noauction, joins, nomeet, leavehold, nogrind, "
               "holder, bidleast, bidworth, bidend, flipper, noretreat, asplayer, redirect, nodraw, quickorder, "
-              "clientlog, steer, slow, qgroups, takequest, noleave, nearspent, firstfight",
+              "clientlog, steer, slow, qgroups, takequest, noleave, nearspent, firstfight, value_shadow",
           "names: every row for refusals");
     Check(
         Parse("flyfail").set == FLYFAIL && Format(FLYFAIL | NOFIGHT) == "nofight,flyfail" && (FLY_FAILS & CHOICES) == 0,
@@ -864,17 +870,18 @@ void TestWidth()
                       std::is_same_v<decltype(&GateOf), IdleGate (*)(Set)> &&
                       std::is_same_v<decltype(StateOps<ModelUnits>::bit), Set>,
                   "every step that carries a set takes 64 bits");
+    // Bit 62 is value_shadow's, a state row (logic cost LG6); bit 63 is no row's yet
     constexpr Set HIGH = Set{1} << 62;
     constexpr Set TOP = Set{1} << 63;
-    static_assert(!((HIGH | TOP) & (CHOICES | STATES)), "bits 62 and 63 are no row's yet");
+    static_assert(HIGH == VALUESHADOW && (HIGH & STATES) && !(TOP & (CHOICES | STATES)), "bit 63 is no row's yet");
     Check(Next(0, HIGH | TOP, 0) == (HIGH | TOP) && Next(HIGH | TOP | NOFIGHT, 0, HIGH) == (TOP | NOFIGHT) &&
               Next(FREEWALK, HIGH, FREEWALK) == HIGH,
           "width: Next sets and clears bits 62 and 63 beside bit 31 and a low one");
     Check(!EndsStatus(0, HIGH | TOP) && EndsStatus(HIGH, HIGH | HEARTH) && !Releases(HIGH | TOP, 0) &&
               Releases(HIGH | ERRAND, HIGH) && FreesErrands(TOP | ERRAND, TOP) && GateOf(HIGH | TOP).planner,
           "width: a high bit is no hold row (no status end, no release); hold rows beside it read as before");
-    Check(Format(HIGH | TOP | NOFIGHT | FREEWALK) == "nofight,freewalk" && Format(HIGH) == "none",
-          "width: Format names the rows beside a high bit, which is no row yet");
+    Check(Format(HIGH | TOP | NOFIGHT | FREEWALK) == "nofight,freewalk,value_shadow" && Format(TOP) == "none",
+          "width: Format names the rows up to bit 62 beside bit 63, which is no row yet");
     Order merged = On(HIGH | NOFIGHT);
     Merge(merged, Off(NOFIGHT));
     Check(merged.on == HIGH && merged.off == NOFIGHT, "width: Merge keeps an earlier high on bit");

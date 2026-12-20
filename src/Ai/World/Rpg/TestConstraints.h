@@ -169,6 +169,10 @@ constexpr Set NEARSPENT = Set{1} << 56;
 // awareness-3 AT61b: the walk prices the bot's fight at the first fight's default, whatever fights it has won since
 // its login, so a case of the way past against the fight (AT60 rule 2) does not hang on a pool bot's history (bit 57)
 constexpr Set FIRSTFIGHT = Set{1} << 57;
+// logic cost LG6 (LG.10): the bot's step-kept values (StepKeptValue.h) compute at every read and the bot uses that
+// fresh result; a read the keep would have answered writes `[ValueShadow] <value> differs` when the kept result is
+// another (bit 62: 58 to 61 are taken on the main line)
+constexpr Set VALUESHADOW = Set{1} << 62;
 constexpr std::uint32_t SLOW_PLAN_MS = 40 * 1000;
 constexpr Set FLY_FAILS = FLYFAIL | FLYABORT;
 
@@ -295,6 +299,9 @@ constexpr Row ROWS[] = {
     {"firstfight", Kind::Other, FIRSTFIGHT,
      "awareness fight time (Awareness::FightSeconds): the first fight's default, whatever fights the bot has won; "
      "nothing to apply"},
+    {"value_shadow", Kind::Other, VALUESHADOW,
+     "step-kept values (StepKeptValue.h, logic cost LG6): computed at every read, a kept result that differs writes "
+     "its [ValueShadow] line; nothing to apply"},
 };
 
 constexpr Set BitsOf(Kind kind)
@@ -555,6 +562,9 @@ inline bool KeepsQuestGroup(Set set) { return (set & NOLEAVE) != 0; }
 inline bool NearSpent(Set set) { return (set & NEARSPENT) != 0; }
 // firstfight, read where the bot's fight time is priced (Awareness::FightSeconds; nothing to apply or undo)
 inline bool FirstFight(Set set) { return (set & FIRSTFIGHT) != 0; }
+// value_shadow, read by the step-kept values (StepKeptValue.h): they compute at every read and compare (nothing to
+// apply)
+inline bool ValueShadow(Set set) { return (set & VALUESHADOW) != 0; }
 // asplayer, read by the follow rules (LegReadableAI, FillFollowers): the bot is followed as a player (nothing to
 // apply)
 inline bool FollowedAsPlayer(Set set) { return (set & ASPLAYER) != 0; }

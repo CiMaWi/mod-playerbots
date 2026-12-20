@@ -1250,6 +1250,13 @@
             "success": "\\d+ passed, 0 failed"
         },
         {
+            "file": "step-stamp-selftest.cpp",
+            "includes": [
+                "src/Bot/Engine/Value"
+            ],
+            "success": "step-stamp selftest: (\\d+)/\\1 checks passed"
+        },
+        {
             "file": "combat-names-selftest.cpp",
             "includes": [
                 "src/Bot/Engine"

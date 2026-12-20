@@ -29,6 +29,7 @@
 #include "Queue.h"
 #include "SpecTable.h"
 #include "StallLog.h"
+#include "StepStamp.h"
 #include "Strategy.h"
 #include "TestConstraints.h"
 #include "TestProbe.h"
@@ -322,6 +323,10 @@ bool Engine::DoNextAction(Unit* /*unit*/, uint32 /*depth*/, bool minimal)
 
     // The triggers' unmet power gates are this tick's (the fight tally's waiting evidence)
     botAI->powerGate.NewTick();
+
+    // Logic cost LG6: the step stamp is open from here to the step's end (StepStamp.h); a step-kept value read by the
+    // triggers, the actions' tests and the multipliers computes once between two actions
+    StepStamp::Step const stepStamp(botAI);
 
     // Update triggers and push default actions
     {
@@ -998,6 +1003,10 @@ bool Engine::ListenAndExecute(Action* action, Event event)
 
         return actionExecuted;
     }
+
+    // Logic cost LG6: the action and its listeners run with the step stamp closed, so they read every step-kept value
+    // fresh; an open stamp reopens with a new serial when this returns
+    StepStamp::Acting const stampClosed;
 
     // Only bots in a PvP test match count executed casts of the skill categories (the match record)
     ObjectGuid countTarget;
